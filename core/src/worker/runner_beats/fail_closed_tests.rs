@@ -620,6 +620,7 @@ fn a_slow_beat_counts_from_its_landing() {
             started_at,
             answered_at: started_at,
         },
+        newest_unread_pass_start: started_at,
         consecutive_failures: 0,
         last_failure: LastFailure::NoFailure,
     };
@@ -937,6 +938,7 @@ async fn with_recovery_off_a_late_beat_names_the_last_failed_write() {
             started_at,
             answered_at: started_at,
         },
+        newest_unread_pass_start: started_at,
         consecutive_failures: 0,
         last_failure: LastFailure::NoFailure,
     };

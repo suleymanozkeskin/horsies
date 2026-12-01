@@ -378,6 +378,14 @@ impl PassCoverage {
     pub fn confirm(self) {
         self.coverage.record_confirmed(self.times);
     }
+
+    /// The read of the claim states of the misses of the pass failed: the
+    /// pass stays unconfirmed, and its start is recorded as the newest pass
+    /// whose misses were not read. The resume check after a host suspend
+    /// reads it to ring the writer again.
+    pub fn read_failed(self) {
+        self.coverage.record_read_failed(self.times.started_at);
+    }
 }
 
 /// When a beat pass started, and when the beat statement answered it.
@@ -796,6 +804,11 @@ impl TestCoverage {
     pub(crate) fn covered_at(&self) -> Instant {
         self.0.read().covered_at
     }
+
+    /// The start of the newest pass whose misses were not all read.
+    pub(crate) fn newest_unread_pass_start(&self) -> Instant {
+        self.0.read().newest_unread_pass_start
+    }
 }
 
 /// Half of the stale threshold: the time with no landed beat after which the
@@ -849,6 +862,12 @@ struct Coverage {
     /// check after a host suspend reads it.
     #[cfg_attr(not(any(test, target_os = "linux")), allow(dead_code))]
     newest_answer: PassAnswer,
+    /// The start of the newest pass whose misses the claim-state read did
+    /// not all read, or the start of the coverage. The resume check after a
+    /// host suspend reads it: a failed read in its confirmation stage rings
+    /// the writer again.
+    #[cfg_attr(not(any(test, target_os = "linux")), allow(dead_code))]
+    newest_unread_pass_start: Instant,
     consecutive_failures: u32,
     last_failure: LastFailure,
 }
@@ -874,6 +893,7 @@ impl SharedCoverage {
                     started_at: now,
                     answered_at: now,
                 },
+                newest_unread_pass_start: now,
                 consecutive_failures: 0,
                 last_failure: LastFailure::NoFailure,
             })),
@@ -942,6 +962,13 @@ impl SharedCoverage {
         if answer.started_at >= coverage.newest_answer.started_at {
             coverage.newest_answer = answer;
         }
+    }
+
+    /// Record a pass that started at `started_at` whose misses were not
+    /// all read. A pass that started later already stays.
+    fn record_read_failed(&self, started_at: Instant) {
+        let mut coverage = self.lock();
+        coverage.newest_unread_pass_start = coverage.newest_unread_pass_start.max(started_at);
     }
 
     /// Record a failed write; returns the failures in a row.

@@ -1,10 +1,11 @@
 //! The suspend watch with scripted clocks: one test per outcome of the
-//! clock comparison, the suspend count, each stage of the resume check and
-//! the boot-clock reading; the watchdog on real time with a scripted boot
+//! clock comparison, the suspend count, each stage of the resume check (with
+//! the ring after a failed claim-state read) and the boot-clock reading; the watchdog on real time with a scripted boot
 //! clock; and the writer's pass at once.
 
 use std::collections::VecDeque;
 
+use futures::FutureExt;
 use tokio_util::sync::CancellationToken;
 
 use chrono::Utc;
@@ -71,7 +72,8 @@ fn reading(origin: Instant, monotonic: Duration, suspended: Duration) -> ClockRe
 }
 
 /// A coverage from `covered_at`, whose newest confirmed pass started at
-/// `newest_pass_start` and whose newest answer is `newest_answer`.
+/// `newest_pass_start` and whose newest answer is `newest_answer`. No read
+/// of a pass after the newest confirmed one failed.
 fn coverage(
     covered_at: Instant,
     newest_pass_start: Instant,
@@ -81,6 +83,7 @@ fn coverage(
         covered_at,
         newest_pass_start,
         newest_answer,
+        newest_unread_pass_start: newest_pass_start,
         consecutive_failures: 0,
         last_failure: LastFailure::NoFailure,
     }
@@ -129,8 +132,24 @@ fn pass_now(step: SuspendStep) -> (SeenSuspend, Instant) {
         SuspendStep::PassNow { suspend, answer_by } => (suspend, answer_by),
         other @ (SuspendStep::Quiet
         | SuspendStep::BootClockUnread(_)
+        | SuspendStep::PassAgain { .. }
         | SuspendStep::ResumeCheckOverdue(_)) => panic!("expected a pass now, got {other:?}"),
     }
+}
+
+/// `covered` with the claim-state read of the pass that started at
+/// `started_at` failed.
+fn read_failed(covered: &Coverage, started_at: Instant) -> Coverage {
+    Coverage {
+        newest_unread_pass_start: started_at,
+        ..covered.clone()
+    }
+}
+
+/// Whether the writer of `shared` was rung since the last ring was taken;
+/// takes the ring.
+fn rung(shared: &SharedCoverage) -> bool {
+    shared.pass_now_rung().now_or_never().is_some()
 }
 
 #[test]
@@ -375,6 +394,172 @@ fn an_answer_moves_the_check_to_the_confirmation_stage() {
         SuspendStep::ResumeCheckOverdue(overdue),
     );
     assert!(overdue.describe().contains("not read within 3.0s"));
+}
+
+/// The claim-state read of the answered pass failed: the watch rings the
+/// writer again at once, one time per suspend, with the same confirmation
+/// deadline. A pass of that ring confirmed within the read bound of the
+/// first answer ends the check.
+#[test]
+fn a_failed_read_rings_the_writer_again_and_a_second_read_confirms() {
+    let origin = Instant::now();
+    let mut watch = watch_from(origin);
+    let seen_at = origin + seconds(1);
+    let (suspend, _) = pass_now(watch.observe(
+        reading(origin, seconds(1), seconds(20)),
+        &at_start(origin),
+        WINDOW,
+    ));
+    let answered_at = seen_at + millis(500);
+    let answered = coverage(origin, origin, answer(seen_at, answered_at));
+    assert_eq!(
+        watch.observe(
+            reading(origin, millis(1_600), seconds(20)),
+            &answered,
+            WINDOW
+        ),
+        SuspendStep::Quiet,
+    );
+    let first_failed = read_failed(&answered, seen_at);
+    assert_eq!(
+        watch.observe(
+            reading(origin, seconds(2), seconds(20)),
+            &first_failed,
+            WINDOW
+        ),
+        SuspendStep::PassAgain {
+            suspend,
+            confirm_by: answered_at + READ,
+        },
+    );
+    let second_failed = read_failed(&answered, seen_at + millis(1_500));
+    assert_eq!(
+        watch.observe(
+            reading(origin, millis(2_500), seconds(20)),
+            &second_failed,
+            WINDOW
+        ),
+        SuspendStep::Quiet,
+    );
+    let rung_start = origin + millis(2_100);
+    let confirmed = read_failed(
+        &coverage(
+            rung_start + millis(40),
+            rung_start,
+            answer(rung_start, rung_start + millis(40)),
+        ),
+        seen_at + millis(1_500),
+    );
+    let at_read_deadline = seconds(1) + millis(500) + READ;
+    assert_eq!(
+        watch.observe(
+            reading(origin, at_read_deadline, seconds(20)),
+            &confirmed,
+            WINDOW
+        ),
+        SuspendStep::Quiet,
+    );
+    assert_eq!(
+        watch.observe(
+            reading(origin, seconds(60), seconds(20)),
+            &confirmed,
+            WINDOW
+        ),
+        SuspendStep::Quiet,
+    );
+}
+
+/// The ring after a failed read does not move the confirmation deadline:
+/// with no confirmed pass after it, the check runs out at the read bound of
+/// the first answer.
+#[test]
+fn a_failed_read_with_no_confirmation_after_the_ring_fails_closed_at_the_read_bound() {
+    let origin = Instant::now();
+    let mut watch = watch_from(origin);
+    let seen_at = origin + seconds(1);
+    let (suspend, _) = pass_now(watch.observe(
+        reading(origin, seconds(1), seconds(20)),
+        &at_start(origin),
+        WINDOW,
+    ));
+    let answered_at = seen_at + millis(500);
+    let failed = read_failed(
+        &coverage(origin, origin, answer(seen_at, answered_at)),
+        seen_at,
+    );
+    assert!(matches!(
+        watch.observe(reading(origin, seconds(2), seconds(20)), &failed, WINDOW),
+        SuspendStep::PassAgain { .. },
+    ));
+    let past_read_deadline = seconds(1) + millis(500) + READ + millis(1);
+    assert_eq!(
+        watch.observe(
+            reading(origin, past_read_deadline, seconds(20)),
+            &failed,
+            WINDOW
+        ),
+        SuspendStep::ResumeCheckOverdue(ResumeOverdue::NotConfirmed {
+            suspend,
+            bound: READ,
+        }),
+    );
+}
+
+/// A failed read of a pass that started before the suspend proves nothing
+/// after it: it rings nothing.
+#[test]
+fn a_failed_read_of_a_pass_started_before_the_suspend_rings_nothing() {
+    let origin = Instant::now();
+    let mut watch = watch_from(origin);
+    let seen_at = origin + seconds(1);
+    let _pass_now = watch.observe(
+        reading(origin, seconds(1), seconds(20)),
+        &at_start(origin),
+        WINDOW,
+    );
+    let failed_before = read_failed(
+        &coverage(origin, origin, answer(seen_at, seen_at + millis(500))),
+        origin + millis(500),
+    );
+    assert_eq!(
+        watch.observe(
+            reading(origin, seconds(2), seconds(20)),
+            &failed_before,
+            WINDOW
+        ),
+        SuspendStep::Quiet,
+    );
+}
+
+/// The watch rings the writer at the suspend, and again, one time, when the
+/// claim-state read of the answered pass failed.
+#[test]
+fn the_watch_rings_the_writer_again_after_a_failed_read() {
+    let origin = Instant::now();
+    let seen_at = origin + seconds(1);
+    let answered = coverage(origin, origin, answer(seen_at, seen_at + millis(500)));
+    let failed = read_failed(&answered, seen_at);
+    let readings = VecDeque::from([
+        reading(origin, Duration::ZERO, Duration::ZERO),
+        reading(origin, seconds(1), seconds(20)),
+        reading(origin, millis(1_600), seconds(20)),
+        reading(origin, seconds(2), seconds(20)),
+        reading(origin, millis(2_500), seconds(20)),
+    ]);
+    let mut watch = BootClockWatch::start(Box::new(ScriptedClocks(readings)), bounds())
+        .expect("the first scripted reading reads");
+    let shared = SharedCoverage::new(origin);
+    for (covered, rings) in [
+        (at_start(origin), true),
+        (answered, false),
+        (failed.clone(), true),
+        (failed, false),
+    ] {
+        watch
+            .watch(&shared, &covered, WINDOW)
+            .expect("the check has time");
+        assert_eq!(rung(&shared), rings, "{covered:?}");
+    }
 }
 
 /// A pass with no misses is answered and confirmed together: the check

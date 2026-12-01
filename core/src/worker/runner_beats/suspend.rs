@@ -16,8 +16,11 @@
 //!   started at or after the watch that saw the suspend must get an answer
 //!   from the beat statement by the answer deadline, and then be confirmed
 //!   (the claim-state read of its misses ended) within
-//!   [`ResumeBounds::read`] of that answer. Otherwise the worker fails
-//!   closed ([`ResumeOverdue`]).
+//!   [`ResumeBounds::read`] of that answer. When the read of the misses of
+//!   such a pass fails in that stage, the watch rings the writer again at
+//!   once, one time per suspend: the pass of that ring and its read are the
+//!   second read of the bound. Otherwise the worker fails closed
+//!   ([`ResumeOverdue`]).
 //! - The windows stay on the monotonic clock: a suspend alone kills no run
 //!   whose claim holds.
 //!
@@ -50,9 +53,9 @@ const SUSPEND_GAP_FLOOR: Duration = WATCH_INTERVAL;
 const RESUME_BEAT_ATTEMPTS: u32 = 2;
 
 /// The claim-state reads that the confirmation after the answer may wait
-/// for: the cancel router is one task, so a read can be ahead of ours (the
-/// gap read after the listener reconnects, or the read of the misses of
-/// the pass in flight at the suspend), then ours.
+/// for: the read of the misses of the answered pass, and, when that read
+/// failed, the read of the misses of the pass that the watch rings again at
+/// once ([`ConfirmationRing`]).
 const RESUME_CLAIM_READS: u32 = 2;
 
 /// Nanoseconds in one second: the bound of the `tv_nsec` field of a
@@ -345,12 +348,25 @@ pub(super) enum ResumeCheck {
     },
     /// Such a pass got its answer at `answered_at`; it must be confirmed
     /// (the claim-state read of its misses ended) by `fail_at`. A pass
-    /// with no misses is confirmed with its answer.
+    /// with no misses is confirmed with its answer. `ring` tells whether
+    /// the watch rang the writer again after a failed read.
     AwaitingConfirmation {
         suspend: SeenSuspend,
         answered_at: Instant,
         fail_at: Instant,
+        ring: ConfirmationRing,
     },
+}
+
+/// Whether the confirmation stage rang the writer again after a failed
+/// claim-state read of a pass that started after the suspend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ConfirmationRing {
+    /// No read of such a pass failed yet.
+    NotRung,
+    /// A read failed, and the writer was rung for one more pass. A later
+    /// failed read rings nothing more: the bound holds two reads.
+    RungAgain,
 }
 
 /// A resume check that ran out: the worker fails closed.
@@ -415,6 +431,13 @@ pub(super) enum SuspendStep {
     PassNow {
         suspend: SeenSuspend,
         answer_by: Instant,
+    },
+    /// The claim-state read of a pass that started after `suspend` failed
+    /// in the confirmation stage: a beat pass runs again now, and its
+    /// confirmation is still due by `confirm_by`.
+    PassAgain {
+        suspend: SeenSuspend,
+        confirm_by: Instant,
     },
     /// The resume check ran out.
     ResumeCheckOverdue(ResumeOverdue),
@@ -487,6 +510,22 @@ impl BootClockWatch {
                 log_suspend(suspend, answer_by, self.bounds);
                 Ok(())
             }
+            SuspendStep::PassAgain {
+                suspend,
+                confirm_by,
+            } => {
+                coverage.ring_pass_now();
+                tracing::warn!(
+                    suspended_s = suspend.gap.as_secs_f64(),
+                    "the claim-state read of the runner heartbeat pass after the resume failed; \
+                     a pass runs again now, and the worker fails closed unless a pass is \
+                     confirmed within {:.1}s",
+                    confirm_by
+                        .saturating_duration_since(Instant::now())
+                        .as_secs_f64(),
+                );
+                Ok(())
+            }
             SuspendStep::ResumeCheckOverdue(overdue) => Err(overdue),
         }
     }
@@ -499,13 +538,18 @@ impl BootClockWatch {
         covered: &Coverage,
         window: Duration,
     ) -> SuspendStep {
-        self.resume = advance(self.resume, covered, self.bounds);
+        let (resume, writer_ring) =
+            ring_after_failed_read(advance(self.resume, covered, self.bounds), covered);
+        self.resume = resume;
         let clocks = match reading {
             ClockReading::Read(clocks) => clocks,
             ClockReading::BootClockUnread { monotonic, cause } => {
-                return match overdue_at(self.resume, monotonic) {
-                    ResumeState::Overdue(overdue) => SuspendStep::ResumeCheckOverdue(overdue),
-                    ResumeState::InTime => SuspendStep::BootClockUnread(cause),
+                return match (overdue_at(self.resume, monotonic), writer_ring) {
+                    (ResumeState::Overdue(overdue), _) => SuspendStep::ResumeCheckOverdue(overdue),
+                    (ResumeState::InTime, WriterRing::RingAgain(step)) => step,
+                    (ResumeState::InTime, WriterRing::NoRing) => {
+                        SuspendStep::BootClockUnread(cause)
+                    }
                 };
             }
         };
@@ -515,10 +559,13 @@ impl BootClockWatch {
             .ledger
             .note(covered.newest_pass_start, seen, clocks.monotonic);
         match seen {
-            SuspendSeen::NoSuspend => match overdue_at(self.resume, clocks.monotonic) {
-                ResumeState::Overdue(overdue) => SuspendStep::ResumeCheckOverdue(overdue),
-                ResumeState::InTime => SuspendStep::Quiet,
-            },
+            SuspendSeen::NoSuspend => {
+                match (overdue_at(self.resume, clocks.monotonic), writer_ring) {
+                    (ResumeState::Overdue(overdue), _) => SuspendStep::ResumeCheckOverdue(overdue),
+                    (ResumeState::InTime, WriterRing::RingAgain(step)) => step,
+                    (ResumeState::InTime, WriterRing::NoRing) => SuspendStep::Quiet,
+                }
+            }
             SuspendSeen::Suspended { gap } => {
                 let boot_uncovered = clocks
                     .monotonic
@@ -570,11 +617,48 @@ fn advance(check: ResumeCheck, covered: &Coverage, bounds: ResumeBounds) -> Resu
                 suspend,
                 answered_at,
                 fail_at: answered_at + bounds.read,
+                ring: ConfirmationRing::NotRung,
             }
         }
         check @ (ResumeCheck::Idle
         | ResumeCheck::AwaitingAnswer { .. }
         | ResumeCheck::AwaitingConfirmation { .. }) => check,
+    }
+}
+
+/// Whether the watch rings the writer again.
+enum WriterRing {
+    NoRing,
+    /// Ring it, with this step.
+    RingAgain(SuspendStep),
+}
+
+/// The check after the coverage `covered`, in the confirmation stage: when
+/// the claim-state read of a pass that started at or after the suspend
+/// failed, and the writer was not rung again for this suspend yet, ring it
+/// now, one time. The confirmation stays due by the same `fail_at`. Pure.
+fn ring_after_failed_read(check: ResumeCheck, covered: &Coverage) -> (ResumeCheck, WriterRing) {
+    match check {
+        ResumeCheck::AwaitingConfirmation {
+            suspend,
+            answered_at,
+            fail_at,
+            ring: ConfirmationRing::NotRung,
+        } if covered.newest_unread_pass_start >= suspend.seen_at => (
+            ResumeCheck::AwaitingConfirmation {
+                suspend,
+                answered_at,
+                fail_at,
+                ring: ConfirmationRing::RungAgain,
+            },
+            WriterRing::RingAgain(SuspendStep::PassAgain {
+                suspend,
+                confirm_by: fail_at,
+            }),
+        ),
+        check @ (ResumeCheck::Idle
+        | ResumeCheck::AwaitingAnswer { .. }
+        | ResumeCheck::AwaitingConfirmation { .. }) => (check, WriterRing::NoRing),
     }
 }
 
@@ -598,6 +682,7 @@ fn overdue_at(check: ResumeCheck, monotonic: Instant) -> ResumeState {
             suspend,
             answered_at,
             fail_at,
+            ..
         } if monotonic > fail_at => ResumeState::Overdue(ResumeOverdue::NotConfirmed {
             suspend,
             bound: fail_at.saturating_duration_since(answered_at),

@@ -777,7 +777,9 @@ there is no migration contract between pre-1.0 versions.
   beat attempts plus the first retry wait (2 x (interval + 10 s) + 250 ms:
   22.25 s at a 1 s interval, 80.25 s at 30 s). The claim-state read of its
   misses must then end within two reads (2 x (2 s + 5 s + 10 s) = 34 s) of
-  that answer; a pass with no misses ends the check at its answer.
+  that answer; a pass with no misses ends the check at its answer. When
+  that read fails, the watchdog asks the writer for one more pass at once,
+  one time per suspend, and the read of that pass is the second read.
   Otherwise the worker fails closed with exit code 77, as when its beats
   stop; the log line names the cause (`reason` = `beats_overdue`,
   `resume_unanswered` or `resume_unconfirmed`). The windows and the child
