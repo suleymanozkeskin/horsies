@@ -71,7 +71,10 @@ The Python client checks a status with `is_terminal` and holds the terminal stat
 ```
 
 Not drawn: an operator cancel moves a `PENDING` or `CLAIMED` task to
-`CANCELLED`, and a `RUNNING` task when the cancel asks for it.
+`CANCELLED`, and a `RUNNING` task when the cancel asks for it. A start
+refused for good moves a `CLAIMED` task to `PENDING` (a charged retry) or to
+`FAILED`, and a start that is not confirmed returns it to `PENDING` with no
+attempt charged (see below).
 
 ## Transition Details
 
@@ -132,6 +135,40 @@ Not drawn: an operator cancel moves a `PENDING` or `CLAIMED` task to
 - Sets `next_retry_at` based on retry policy intervals, and sets `enqueued_at` to the same time
 - A RUNNING row goes back to PENDING only with `retry_count + 1`, so the next attempt that runs has a greater [fencing token](/horsies/concepts/fencing-token/)
 
+### CLAIMED → PENDING (unconfirmed start)
+
+- The start of the child is not confirmed, and no server refused it for
+  good: nothing reached the server (no connection, a refused login, a closed
+  pool), its reply was lost, its cause may clear (SQLSTATE classes 08, 40,
+  53, 55, 57), or the server answered `read_only_sql_transaction` (25006)
+- The worker returns the row to the queue in one statement
+  (`horsies_release_unstarted_attempt`), from `CLAIMED`, or from `RUNNING`
+  when the start committed and its reply was lost; no attempt row is written
+- Sets `status=PENDING`, clears the claim and run columns, and sets
+  `next_retry_at` to now + the reclaim wait: 1 s and a jitter of up to 25 %,
+  so 1 s to 1.25 s. No claim takes the row before then
+- `enqueued_at` is kept (the row keeps its place in the queue order), and
+  `retry_count` is kept (no attempt is charged)
+- The worker wakes the queue when the wait ends, at most once per queue per
+  1.25 s
+
+### CLAIMED → PENDING (retry) and CLAIMED → FAILED (start refused)
+
+- The start of the child was refused for good: the server ran the start
+  statement, or the stop of a workflow task whose start missed, and refused
+  it with a permanent SQLSTATE, or its answer does not decode. No task code
+  ran
+- The worker charges the attempt with the error code `START_REFUSED`, as a
+  failed `RUNNING` attempt is charged: one `FAILED` attempt row, with the
+  worker process that holds the claim as its host and pid
+- When `retry_for` names `START_REFUSED` and retries remain: `status=PENDING`,
+  `retry_count + 1`, `next_retry_at` after the policy's backoff (at least
+  1 s), and `enqueued_at` set to the same time
+- Otherwise: the task moves to history with `status=FAILED`,
+  `terminalization_kind` `FAIL_RUNNING` and the error code `START_REFUSED`
+- A start that committed and whose answer does not decode leaves the row
+  `RUNNING`; it is charged the same way from `RUNNING`
+
 ### PENDING → EXPIRED
 
 - Task has `good_until` set and deadline has passed without being claimed
@@ -164,7 +201,7 @@ Each task records timing information:
 | `enqueued_at` | When task becomes eligible for claiming (updated on retry) |
 | `claimed_at` | Worker claims task |
 | `started_at` | Execution begins in child process |
-| `next_retry_at` | Scheduled retry time |
+| `next_retry_at` | The time before which no claim takes the row: a scheduled retry (with `retry_count + 1`), or the reclaim wait after an unconfirmed start (with `retry_count` unchanged) |
 | `terminal_at` | The task moved to history in a terminal status (`horsies_task_history`) |
 
 ## Heartbeats

@@ -49,6 +49,69 @@ and there is no migration contract between pre-1.0 versions.
   Python `AttemptMissed.reason`), which the worker handles as
   `WORKFLOW_CANCELLED`.
 
+- **Core: a start refused for good charges an attempt (migration 1018).** A
+  start is refused for good when the server ran the start statement (or the
+  stop of a workflow task whose start missed) and refused it with a permanent
+  SQLSTATE, or when its answer does not decode or breaks the function's
+  contract. One core function decides this for the Rust, TypeScript and
+  Python children. Such a start ends the run with the new stop reason
+  `START_REFUSED`, and the worker charges the attempt with the new error code
+  `START_REFUSED` under the retry policy of the task. No task code ran. What
+  changes against 0.8.2:
+  - A task with no retry policy, or whose `retry_for` does not name
+    `START_REFUSED` (`retry_for=[WORKER_CRASHED]` included), ends `FAILED`
+    at the first refused start: history status `FAILED` with
+    `terminalization_kind` `FAIL_RUNNING`; the result is a `TaskError` with
+    the code `START_REFUSED` and `data` `{task_id, worker_id}`; one `FAILED`
+    attempt row, with the worker process that holds the claim as its host
+    and pid; a workflow node fails, and its workflow follows its failure
+    rules. In 0.8.2 the row went back to the queue with no attempt charged,
+    and the next claim took it again at once, with no bound.
+  - A task whose `retry_for` names `START_REFUSED` retries after the
+    policy's backoff (at least 1 s), and the attempts count against
+    `max_retries`.
+  - A start that committed and whose answer does not decode: in 0.8.2 stale
+    RUNNING recovery charged it `WORKER_CRASHED` after the stale threshold,
+    so `retry_for=[WORKER_CRASHED]` retried it. It is now charged
+    `START_REFUSED` at once, and that policy does not retry it.
+  - A failure that never reached the server (no connection; a refused login
+    such as 28P01, 28000 or 3D000; a refused TLS certificate; a closed pool;
+    a statement-pooled URL; refused pool settings), a lost reply, a cause
+    that may clear (SQLSTATE classes 08, 40, 53, 55, 57) and
+    `read_only_sql_transaction` (25006, the answer of a standby or a demoted
+    primary during a failover) are not refusals: the start is unconfirmed,
+    and the row goes back to the queue with no attempt charged, as in 0.8.2.
+    The row is now not claimed again for 1 s to 1.25 s (1 s and a jitter of
+    up to 25 %): `horsies_release_unstarted_attempt` takes a fourth argument,
+    the reclaim wait, and sets `next_retry_at`; `enqueued_at` and
+    `retry_count` are kept. The worker wakes the queue when the wait ends, at
+    most once per queue per 1.25 s.
+
+  The charge is one statement, the new function
+  `horsies_charge_refused_start`, fenced on the worker, the claim generation
+  and, for a retry, the retry count: it charges the row from `CLAIMED` (it
+  records the hostname and process id of the worker that holds the claim,
+  since no start wrote a child's) or from `RUNNING`, through
+  `horsies_finish_failed_attempt` with the new claimed-row rule `CHARGE`. The
+  charge is an end of the attempt, held and sent again within the end-write
+  span. A charge that the database refuses for good too releases nothing: a
+  `CLAIMED` row waits until its claim lease ends (the claimer heartbeat
+  renews the lease until `claimed_at` + `max_claim_renew_age_ms`, then the
+  lease runs out: about 4 minutes with the defaults of 180 s and 60 s), a
+  `RUNNING` row for stale RUNNING recovery. In a `SHARED_ASYNC` or
+  `SHARED_THREAD` child only the refused run ends; the other runs of the
+  child go on. An isolated child sends the end, then ends itself with exit
+  code 1; the worker replaces it as a child that died. The stop reason is
+  the new value `START_REFUSED` of the event `AttemptNotStarted` (event
+  contract version 12), followed by the attempt record, and the new value
+  `start_refused` of the label `reason` of `horsies.task.starts.refused`. The
+  charged attempt counts in `horsies.task.attempts` with the outcome `FAILED`
+  and the code `START_REFUSED`, and a retry it schedules in
+  `horsies.task.retries` under that code. Protocol version 7: a version-6
+  child and a version-7 worker refuse each other by the protocol check. The
+  migration declares `Online`. Breaking: exhaustive matches on the stop
+  reason and on the operational error codes see one more value.
+
 - **Python: repr and equality of a workflow node stay linear in the chain
   length.** `repr` and `==` of a `TaskNode`, a `SubWorkflowNode` and a
   `WorkflowSpec` read the linked nodes of `waits_for`, `args_from` and
@@ -158,12 +221,9 @@ and there is no migration contract between pre-1.0 versions.
   itself after a failed start: the worker's release is the only write, as for
   a Python child. A start that fails with an error that no resend clears (an
   answer that does not decode, a row outside the function's contract, a
-  refusal that the same statement meets again) is a defect, not an
-  unconfirmed start: the child ends with exit code 1 and sends no frame, and
-  the worker records the attempt `WORKER_CRASHED` under the retry policy of
-  the task, so such a start cannot return the row to the queue with no bound.
-  A shared child that ends this way takes its other runs with it, on the
-  crashed-child path. New counter `horsies.finalize.unstarted_released` with
+  refusal that the same statement meets again) is not an unconfirmed start:
+  the worker charges its attempt (see the entry of migration 1018). New
+  counter `horsies.finalize.unstarted_released` with
   the label `from` (`claimed`, `running`; Prometheus
   `horsies_finalize_unstarted_released_total`). An added function is not a
   contract change: the contract snapshot gains one line and the release line

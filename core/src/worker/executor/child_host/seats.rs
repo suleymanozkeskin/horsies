@@ -63,6 +63,11 @@
 //! the end with `child: ends_itself`, no start or no marker, and the serve
 //! loop ends with [`TaskServeEnd::CoreStopped`] once the frame is queued. A
 //! shared child ends after the first such frame.
+//!
+//! A start refused for good (`Started::Refused`): the run ends with the stop
+//! `START_REFUSED`, and the worker charges the attempt. A shared child ends
+//! only that run; its other seats run on. An isolated child sends the end
+//! with `child: ends_itself` and then ends itself with exit code 1.
 
 use std::collections::HashMap;
 use std::io;
@@ -83,9 +88,9 @@ use super::link::FrameWriter;
 use super::panic::PanicRecord;
 use super::rss::read_rss;
 use super::run::{
-    async_body_in, exit_for_start_defect, flush_for_start_defect, kind_mismatch_end,
-    mark_finalizing, prepare, refusal_end, result_end, run_blocking_body, start_attempt,
-    HostContext, Prepared, RunFacts, Started,
+    async_body_in, exit_after_refused_start, flush_before_refused_start_exit, kind_mismatch_end,
+    mark_finalizing, prepare, refusal_end, refused_start_end, result_end, run_blocking_body,
+    start_attempt, HostContext, Prepared, RunFacts, Started,
 };
 use super::run_work::{
     left_report, millis_since, stuck_report, Alive, CancelCause, Fire, PollsNow, RoundsEnd,
@@ -360,6 +365,21 @@ fn body_end_of(end: &RunEnd) -> BodyEnd {
     }
 }
 
+/// The result frame of the isolated run of `task_id` whose start was
+/// refused for good: the end [`StopReason::StartRefused`], no start, and
+/// `ends_itself`: the child ends after it, so the worker sends it no other
+/// run. Pure.
+pub(super) fn refused_start_frame(task_id: Uuid) -> ChildFrame {
+    ChildFrame::Result(ResultFrame {
+        task_id,
+        end: refused_start_end(),
+        started_at: AttemptStart::NotReported,
+        rss: read_rss(),
+        task_loop: NoLeftWork::NoTaskLoop,
+        child: ChildAfterFrame::EndsItself,
+    })
+}
+
 /// Queue the result frame of the isolated run of `task_id`, and give
 /// `after` back.
 async fn send_isolated_result(
@@ -430,9 +450,13 @@ pub(super) async fn run_isolated(
             return send_isolated_result(context, task_id, end, AttemptStart::NotReported, after)
                 .await;
         }
-        Started::Defect(defect) => {
-            flush_for_start_defect(context, &defect).await;
-            exit_for_start_defect(context)
+        Started::Refused(refusal) => {
+            // The attempt is charged by the worker; this child ends after
+            // the frame, as an isolated child ends after a defect.
+            let frame = refused_start_frame(task_id);
+            context.writer.send(frame).await;
+            flush_before_refused_start_exit(context, &refusal).await;
+            exit_after_refused_start(context)
         }
     };
     match scope.cancel_state() {
@@ -1044,10 +1068,12 @@ async fn async_seat_run(
             AttemptStart::NotReported,
             RunAfter::ServesOn,
         ),
-        Started::Defect(defect) => {
-            flush_for_start_defect(context, &defect).await;
-            exit_for_start_defect(context)
-        }
+        // Only this run ends: the other seats of the child run on.
+        Started::Refused(_) => (
+            SeatEnd::Finished(refused_start_end()),
+            AttemptStart::NotReported,
+            RunAfter::ServesOn,
+        ),
         Started::Running {
             started_at,
             workflow,
@@ -1661,10 +1687,12 @@ fn thread_seat_run(
             AttemptStart::NotReported,
             RunAfter::ServesOn,
         ),
-        Started::Defect(defect) => {
-            runtime.block_on(flush_for_start_defect(context, &defect));
-            exit_for_start_defect(context)
-        }
+        // Only this run ends: the other seats of the child run on.
+        Started::Refused(_) => (
+            SeatEnd::Finished(refused_start_end()),
+            AttemptStart::NotReported,
+            RunAfter::ServesOn,
+        ),
         Started::Running {
             started_at,
             workflow,

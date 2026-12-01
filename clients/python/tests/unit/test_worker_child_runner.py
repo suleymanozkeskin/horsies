@@ -820,12 +820,30 @@ class TestStopBeforeStart:
                     core.StopBeforeStartFailed,
                     task_id=uuid.UUID(TASK_ID),
                     message='connection lost',
-                    retryable=True,
+                    kind='UNCONFIRMED',
                 ),
             ],
         )
 
         assert _start_with(handle) == StoppedBeforeRunning('OWNERSHIP_UNCONFIRMED')
+
+    def test_a_stop_refused_for_good_is_start_refused(self) -> None:
+        """A stop that the server refused for good gives START_REFUSED: the
+        worker charges the attempt from CLAIMED, so the next claim does not
+        meet the refusal again with no bound."""
+        handle = _FakeChildHandle(
+            starts=[_missed('WORKFLOW_PAUSED')],
+            stops=[
+                _record(
+                    core.StopBeforeStartFailed,
+                    task_id=uuid.UUID(TASK_ID),
+                    message='statement `stop_before_start` was refused: ERROR P0001',
+                    kind='REFUSED',
+                ),
+            ],
+        )
+
+        assert _start_with(handle) == StoppedBeforeRunning('START_REFUSED')
 
 
 # ===================================================================
@@ -2005,33 +2023,50 @@ class TestStartAttempt:
                     core.StartFailed,
                     task_id=uuid.UUID(TASK_ID),
                     message='statement `start_attempt` has an unknown outcome',
-                    retryable=True,
+                    kind='UNCONFIRMED',
                 ),
             ],
         )
 
         assert _start_with(handle) == StoppedBeforeRunning('OWNERSHIP_UNCONFIRMED')
 
-    def test_a_start_whose_answer_does_not_decode_is_a_defect_not_a_release(self) -> None:
-        """A start that no resend clears raises ``StartDefect``: it escapes
-        the task runner, the child ends, and the worker records the attempt
-        ``WORKER_CRASHED`` under the retry policy, instead of releasing a row
-        that the next claim takes again at once."""
-        from horsies.core.worker.child_runner import StartDefect
+    def test_a_refused_login_is_unconfirmed(self) -> None:
+        """A login that the server refuses (28P01, a permanent class) sent no
+        statement: the core gives the kind UNCONFIRMED, and the task is not
+        charged for a fault of the child's environment."""
+        handle = _FakeChildHandle(
+            starts=[
+                _record(
+                    core.StartFailed,
+                    task_id=uuid.UUID(TASK_ID),
+                    message=(
+                        'statement `start_attempt` was not sent: the main pool could not '
+                        'open a connection: the server refused the connection: FATAL 28P01'
+                    ),
+                    kind='UNCONFIRMED',
+                ),
+            ],
+        )
 
+        assert _start_with(handle) == StoppedBeforeRunning('OWNERSHIP_UNCONFIRMED')
+
+    def test_a_start_refused_for_good_is_start_refused(self) -> None:
+        """A start refused for good gives START_REFUSED: the child keeps
+        running, and the worker charges the attempt ``START_REFUSED`` under
+        the retry policy, instead of releasing a row that the next claim
+        takes again at once."""
         handle = _FakeChildHandle(
             starts=[
                 _record(
                     core.StartFailed,
                     task_id=uuid.UUID(TASK_ID),
                     message='horsies_start_attempt returned 0 rows',
-                    retryable=False,
+                    kind='REFUSED',
                 ),
             ],
         )
 
-        with pytest.raises(StartDefect, match='returned 0 rows'):
-            _start_with(handle)
+        assert _start_with(handle) == StoppedBeforeRunning('START_REFUSED')
         assert len(handle.calls) == 1
 
     def test_a_core_that_cannot_run_the_call_is_unconfirmed(self) -> None:

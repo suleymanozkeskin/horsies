@@ -696,6 +696,7 @@ fn the_core_types_keep_their_own_names_on_the_wire() {
     let stop_reasons = [
         (StopReason::ClaimLost, "CLAIM_LOST"),
         (StopReason::OwnershipUnconfirmed, "OWNERSHIP_UNCONFIRMED"),
+        (StopReason::StartRefused, "START_REFUSED"),
         (StopReason::WorkflowStopped, "WORKFLOW_STOPPED"),
         (StopReason::TaskExpired, "TASK_EXPIRED"),
         (StopReason::NodeNotLinked, "NODE_NOT_LINKED"),

@@ -677,6 +677,70 @@ fn run_child_host_probe(url: &str, task_id: Uuid, claimed_at: DateTime<Utc>) -> 
     }
 }
 
+/// How a run of the real child host ended: the child frames it sent after
+/// its ready frame, at most [`MAX_CHILD_FRAMES`], and its exit code.
+pub(super) struct ChildHostEnd {
+    pub(super) frames: Vec<ChildFrame>,
+    pub(super) code: Option<i32>,
+}
+
+/// Run the `child-host` probe as the worker parent of the real child host:
+/// the init frame on the test database `url`, the wait for the ready frame,
+/// then the run frame of the claimed row `task_id` with no claim lease.
+/// Reads the child frames until the child closes its socket, then waits for
+/// its exit, each within [`PROBE_WAIT`]; a probe still running then is
+/// killed and has no exit code.
+pub(super) fn run_child_host_to_its_end(
+    url: &str,
+    task_id: Uuid,
+    claimed_at: DateTime<Utc>,
+) -> ChildHostEnd {
+    let (parent, child_end) = UnixStream::pair().expect("a socket pair");
+    let child_fd = child_end.as_raw_fd();
+    let mut command = std::process::Command::new(std::env::current_exe().expect("the test binary"));
+    let _command = command
+        .args(["--exact", PROBE_TEST, "--nocapture", "--test-threads=1"])
+        .env(PROBE_ENV, "child-host")
+        .env(PROBE_SOCKET_FD_ENV, child_fd.to_string())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    // SAFETY: as in `run_child_host_probe`: fcntl only, in the forked child
+    // before exec, on a descriptor it inherited.
+    unsafe {
+        let _command = command.pre_exec(move || match libc::fcntl(child_fd, libc::F_SETFD, 0) {
+            -1 => Err(std::io::Error::last_os_error()),
+            _ => Ok(()),
+        });
+    }
+    let mut process = command.spawn().expect("the probe process runs");
+    drop(child_end);
+    write_parent_frame(&parent, &ParentFrame::Init(probe_init(url)));
+    until_ready(&parent);
+    write_parent_frame(
+        &parent,
+        &ParentFrame::Run {
+            run: cancel_run_frame(task_id, claimed_at),
+            claim_lease: ClaimLease::NotEnforced,
+        },
+    );
+    let mut reader = FrameReader::new();
+    let mut stream = &parent;
+    let mut frames = Vec::new();
+    for _ in 0..MAX_CHILD_FRAMES {
+        let Ok(raw) = read_frame(&mut stream, &mut reader) else {
+            break;
+        };
+        match decode_child_frame(&raw.meta, raw.body) {
+            Ok(frame) => frames.push(frame),
+            Err(refusal) => panic!("the child host sent a frame that does not decode: {refusal}"),
+        }
+    }
+    let code = exit_code_within(&mut process, PROBE_WAIT);
+    drop(parent);
+    ChildHostEnd { frames, code }
+}
+
 /// A log that writes each error event to the standard error with one
 /// blocking write, as the Rust client's log does.
 struct BlockingStderrLog;

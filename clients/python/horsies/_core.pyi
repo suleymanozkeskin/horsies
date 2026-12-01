@@ -1416,14 +1416,15 @@ class DeadlineBeforeStart:
 @final
 class StartFailed:
     """The start failed. It wrote nothing, or it committed and its reply was lost: the row may
-    be RUNNING.
+    be RUNNING. kind UNCONFIRMED: no server refused this start for good; REFUSED: the server
+    refused it with a permanent SQLSTATE, or its answer broke the contract.
     """
     @property
     def task_id(self) -> uuid.UUID: ...
     @property
     def message(self) -> str: ...
     @property
-    def retryable(self) -> bool: ...
+    def kind(self) -> Literal['UNCONFIRMED', 'REFUSED']: ...
 
 
 @final
@@ -1480,14 +1481,15 @@ class ResumedBeforeStart:
 @final
 class StopBeforeStartFailed:
     """The stop failed. It wrote nothing, or it committed and its reply was lost: the same stop
-    sent again reports a committed move as ALREADY_APPLIED, or the row as not held.
+    sent again reports a committed move as ALREADY_APPLIED, or the row as not held. kind as
+    for StartFailed.
     """
     @property
     def task_id(self) -> uuid.UUID: ...
     @property
     def message(self) -> str: ...
     @property
-    def retryable(self) -> bool: ...
+    def kind(self) -> Literal['UNCONFIRMED', 'REFUSED']: ...
 
 
 @final
@@ -3318,7 +3320,7 @@ class TaskResult:
 @final
 class StoppedBeforeRunning:
     """The child stopped before it set the row RUNNING; no task code ran."""
-    def __init__(self, *, reason: Literal['CLAIM_LOST', 'OWNERSHIP_UNCONFIRMED', 'WORKFLOW_STOPPED', 'TASK_EXPIRED', 'NODE_NOT_LINKED', 'ORPHAN_CANCELLED']) -> None: ...
+    def __init__(self, *, reason: Literal['CLAIM_LOST', 'OWNERSHIP_UNCONFIRMED', 'START_REFUSED', 'WORKFLOW_STOPPED', 'TASK_EXPIRED', 'NODE_NOT_LINKED', 'ORPHAN_CANCELLED']) -> None: ...
 
 
 @final

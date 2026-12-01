@@ -113,7 +113,7 @@ from horsies.core.worker.child_main import (
     BAD_PARENT_FRAME_EXIT_CODE,
     bounded_end,
     bounded_envelope,
-    end_child_after_frame,
+    end_shared_child_after_frame,
     _read_rss,
     _send_child_frame,
     exit_after_stop,
@@ -351,7 +351,7 @@ class FrameWriter:
     on the loop. A full queue is a defect of the caller: the process ends at
     once. A failed write ends the process in ``write`` (the parent is gone).
     Once a result frame of a run that met the stopped core of the child is
-    written, the thread ends the process (``end_child_after_frame``): the
+    written, the thread ends the process (``end_shared_child_after_frame``): the
     worker has the release of a refused start, or the result of a body that
     finished, first.
     """
@@ -416,11 +416,11 @@ class FrameWriter:
 
 def _end_after_written(frame: FrameWithResult) -> None:
     """After the write of ``frame``: end the child when the run that it
-    reports met the stopped core of the child (``end_child_after_frame``).
+    reports met the stopped core of the child (``end_shared_child_after_frame``).
     Every other frame returns."""
     match frame:
         case SharedResultFrame(task_id=task_id, end=end):
-            end_child_after_frame(end, task_id)
+            end_shared_child_after_frame(end, task_id)
         case LeftoverCancelFrame() | LeftoverStuckFrame():
             return
         case _ as unreachable:

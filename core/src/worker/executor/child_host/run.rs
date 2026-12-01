@@ -23,6 +23,7 @@ use crate::broker::child_writes::PRE_START_CONFIRM_ATTEMPTS;
 use crate::broker::claims::{
     start_attempt as start_statement, RunWorkflow, StartAttempt, StartMiss, StartOutcome,
 };
+use crate::broker::start_failure::StartFailureKind;
 use crate::broker::workflow_stop_before_start::stop_before_start;
 use crate::broker::{BrokerError, OrphanSelfHeal, PostgresBroker, PrestartExpiry, StopBeforeStart};
 use crate::core::codec::JsonText;
@@ -88,37 +89,58 @@ pub(super) enum Started {
         workflow: RunWorkflow,
     },
     Stopped(StopReason),
-    /// The start statement failed with an error that no resend clears: a
-    /// defect. The caller ends the child ([`flush_for_start_defect`],
-    /// [`exit_for_start_defect`]).
-    Defect(StartDefect),
+    /// The start statement, or the stop of a workflow task whose start
+    /// missed, was refused for good ([`StartFailureKind::Refused`]). The
+    /// run ends with [`StopReason::StartRefused`] ([`refused_start_end`]),
+    /// and the worker charges the attempt.
+    Refused(StartRefusal),
 }
 
-/// A start statement that failed with an error that no resend clears: an
-/// answer that does not decode, a row outside the function's contract, or
-/// a refusal that the same statement meets again. The start may have
-/// committed, so the row may be RUNNING. The child ends with
-/// [`CHILD_DEFECT_EXIT_CODE`] and sends no frame for the run: the worker
-/// reads the lost child as a crash and records the attempt
-/// `WORKER_CRASHED` under the retry policy of the task (a row that is
-/// still CLAIMED goes back to the queue in the same statement). A release
-/// with no attempt charged would take the row again at once, with no
-/// bound.
-pub(super) struct StartDefect {
+/// A start that was refused for good ([`StartFailureKind::Refused`]): the
+/// server ran the start statement, or the stop of a workflow task whose
+/// start missed, and refused it with a permanent SQLSTATE; or its answer
+/// does not decode or breaks the function's contract. No task code ran. A
+/// start that committed and whose answer does not decode leaves the row
+/// RUNNING; every other refusal leaves it CLAIMED.
+///
+/// The run ends with [`StopReason::StartRefused`]: the worker charges the
+/// attempt `START_REFUSED` under the retry policy of the task, from CLAIMED
+/// or from RUNNING, fenced on the claim generation. A release with no
+/// attempt charged would take the row again at once, with no bound. A
+/// shared child ends only this run and serves on. An isolated child sends
+/// the end with `ends_itself`, then ends itself with
+/// [`CHILD_DEFECT_EXIT_CODE`] ([`flush_before_refused_start_exit`],
+/// [`exit_after_refused_start`]).
+pub(super) struct StartRefusal {
     pub(super) task_id: Uuid,
     pub(super) error: BrokerError,
 }
 
 /// The exit code of a child that met a defect in its own code (Python
-/// `CHILD_DEFECT_EXIT_CODE`). It is not a code of the protocol: the worker
-/// reads the end as a lost child, and each run that the child held takes
-/// the crashed-child path.
-const CHILD_DEFECT_EXIT_CODE: i32 = 1;
+/// `CHILD_DEFECT_EXIT_CODE`), and of an isolated child after a start that
+/// was refused for good. It is not a code of the protocol: the worker reads
+/// it as the end of a child that died.
+pub(super) const CHILD_DEFECT_EXIT_CODE: i32 = 1;
 
-/// The longest wait for the frames queued before the end of a child that
-/// met a defect: the bound of the end after a stopped host core, for the
-/// same local socket.
-const DEFECT_FLUSH_BOUND: Duration = CORE_STOPPED_FLUSH_BOUND;
+/// The longest wait for the frames queued before an isolated child ends
+/// after a refused start: the bound of the end after a stopped host core,
+/// for the same local socket.
+const REFUSED_START_FLUSH_BOUND: Duration = CORE_STOPPED_FLUSH_BOUND;
+
+/// A write of the path of a missed start that failed, by the write.
+enum MissPathFailure {
+    /// The expiry of an owned claim whose deadline passed
+    /// (`horsies_expire_owned_claim`). The run ends `OWNERSHIP_UNCONFIRMED`
+    /// whatever the error: the released row is past its deadline, and no
+    /// claim takes a row past `good_until`, so the release does not lead to
+    /// another start.
+    Expiry(BrokerError),
+    /// The stop of a workflow task whose start missed
+    /// (`horsies_workflow_task_stop_before_start`). The run ends as a
+    /// failed start does ([`start_failed`]): a refusal for good is charged,
+    /// so the next claim does not meet it again with no bound.
+    WorkflowStop(BrokerError),
+}
 
 /// What the path of a missed start ended with.
 enum MissedStart {
@@ -143,13 +165,15 @@ enum MissedStart {
 /// after the bound. One attempt takes at most
 /// [`crate::broker::child_writes::START_ATTEMPT_END`].
 ///
-/// A failed start statement ends by its error ([`start_failed`]): an error
-/// that may clear (a lost reply, a cancel at the bound, a failed checkout)
-/// ends the run `OWNERSHIP_UNCONFIRMED`; any other error is
-/// [`Started::Defect`]. A database error of the miss path ends the run
-/// `OWNERSHIP_UNCONFIRMED`: the miss wrote no RUNNING row. The child sends
-/// no write after a failed start: the worker releases the unstarted attempt
-/// of an `OWNERSHIP_UNCONFIRMED` stop, from CLAIMED or from RUNNING.
+/// A failed start statement ends by the kind of its error
+/// ([`start_failed`], [`StartFailureKind::of`]): an unconfirmed start ends
+/// the run `OWNERSHIP_UNCONFIRMED`; a start refused for good is
+/// [`Started::Refused`]. A failed stop of a workflow task whose start
+/// missed ends the same way; a failed expiry of a claim whose deadline
+/// passed ends the run `OWNERSHIP_UNCONFIRMED` ([`MissPathFailure`]). The
+/// child sends no write after a failed start: the worker releases the
+/// unstarted attempt of an `OWNERSHIP_UNCONFIRMED` stop, from CLAIMED or
+/// from RUNNING, and charges the attempt of a `START_REFUSED` stop.
 pub(super) async fn start_attempt(context: &HostContext, facts: &RunFacts) -> Started {
     let command = StartAttempt::of_process(
         facts.task_id,
@@ -192,14 +216,17 @@ pub(super) async fn start_attempt(context: &HostContext, facts: &RunFacts) -> St
         match missed {
             Ok(MissedStart::Stop(reason)) => return Started::Stopped(reason),
             Ok(MissedStart::WorkflowResumed) => continue,
-            Err(error) => {
+            Err(MissPathFailure::Expiry(error)) => {
                 tracing::error!(
                     task_id = %facts.task_id,
-                    "Failed to transition task {} to RUNNING: the path after the missed start \
+                    "Failed to transition task {} to RUNNING: the expiry after the missed start \
                      failed: {error}",
                     facts.task_id,
                 );
                 return Started::Stopped(StopReason::OwnershipUnconfirmed);
+            }
+            Err(MissPathFailure::WorkflowStop(error)) => {
+                return start_failed(facts.task_id, error);
             }
         }
     }
@@ -212,56 +239,74 @@ pub(super) async fn start_attempt(context: &HostContext, facts: &RunFacts) -> St
     Started::Stopped(StopReason::OwnershipUnconfirmed)
 }
 
-/// The end of a start statement of `task_id` that failed with `error`, by
-/// whether a resend can clear it ([`BrokerError::is_retryable`]):
+/// The end of a start of `task_id` (the start statement, or the stop of a
+/// workflow task whose start missed) that failed with `error`, by its kind
+/// ([`StartFailureKind::of`]):
 ///
-/// - It can (a lost reply, a cancel at the bound, a failed checkout): the
-///   start is unconfirmed, the run ends `OWNERSHIP_UNCONFIRMED`, and the
-///   worker releases the unstarted attempt. Logs an error.
-/// - It cannot: [`Started::Defect`].
+/// - [`StartFailureKind::Unconfirmed`] (nothing reached the server, a lost
+///   reply, a cause that may clear, a server in read-only state): the run
+///   ends `OWNERSHIP_UNCONFIRMED`, and the worker releases the unstarted
+///   attempt with no charge. Logs an error.
+/// - [`StartFailureKind::Refused`]: [`Started::Refused`]. Logs an error
+///   with the task and the cause.
 fn start_failed(task_id: Uuid, error: BrokerError) -> Started {
-    match error.is_retryable() {
-        true => {
+    match StartFailureKind::of(&error) {
+        StartFailureKind::Unconfirmed => {
             tracing::error!(
                 task_id = %task_id,
                 "Failed to transition task {task_id} to RUNNING: {error}",
             );
             Started::Stopped(StopReason::OwnershipUnconfirmed)
         }
-        false => Started::Defect(StartDefect { task_id, error }),
+        StartFailureKind::Refused => {
+            tracing::error!(
+                task_id = %task_id,
+                error = %error,
+                "the start of task {task_id} was refused for good: {error}; no task code ran, \
+                 and the worker charges the attempt START_REFUSED under the retry policy of the \
+                 task",
+            );
+            Started::Refused(StartRefusal { task_id, error })
+        }
     }
 }
 
-/// Before the end of this child after the start defect `defect`: log the
-/// task and the error, and wait for the frames queued before this call, at
-/// most [`DEFECT_FLUSH_BOUND`]. The caller then ends the child
-/// ([`exit_for_start_defect`]).
-pub(super) async fn flush_for_start_defect(context: &HostContext, defect: &StartDefect) {
-    tracing::error!(
-        task_id = %defect.task_id,
-        error = %defect.error,
-        "the start of task {} failed with an error that no resend clears: {}; the child ends \
-         with exit code {CHILD_DEFECT_EXIT_CODE}, and the worker records the attempt \
-         WORKER_CRASHED under the retry policy of the task",
-        defect.task_id,
-        defect.error,
+/// The end of a run whose start was refused for good. Pure.
+pub(super) fn refused_start_end() -> RunEnd {
+    RunEnd::StoppedBeforeRunning(StopReason::StartRefused)
+}
+
+/// Before an isolated child ends after the refused start `refusal`: log the
+/// end with its cause, and wait for the frames queued before this call (the
+/// result frame of the run included), at most [`REFUSED_START_FLUSH_BOUND`].
+/// The caller then ends the child ([`exit_after_refused_start`]).
+pub(super) async fn flush_before_refused_start_exit(context: &HostContext, refusal: &StartRefusal) {
+    tracing::warn!(
+        task_id = %refusal.task_id,
+        error = %refusal.error,
+        "the isolated child ends with exit code {CHILD_DEFECT_EXIT_CODE} after the refused start \
+         of task {}: {}",
+        refusal.task_id,
+        refusal.error,
     );
-    match tokio::time::timeout(DEFECT_FLUSH_BOUND, context.writer.flush()).await {
+    match tokio::time::timeout(REFUSED_START_FLUSH_BOUND, context.writer.flush()).await {
         Ok(Flushed::Written) => {}
         // The writer thread exits the process when its write fails.
         Ok(Flushed::WriterGone) => {}
         Err(_elapsed) => tracing::warn!(
-            "the frames of a child that met a start defect were not written within {} ms; the \
-             child exits",
-            DEFECT_FLUSH_BOUND.as_millis(),
+            task_id = %refusal.task_id,
+            "the frames of an isolated child whose start of task {} was refused were not \
+             written within {} ms; the child exits",
+            refusal.task_id,
+            REFUSED_START_FLUSH_BOUND.as_millis(),
         ),
     }
 }
 
-/// End this child after a start defect, with [`CHILD_DEFECT_EXIT_CODE`],
-/// through the exit of the app. Sends no frame for the run. Does not
+/// End an isolated child after a refused start, with
+/// [`CHILD_DEFECT_EXIT_CODE`], through the exit of the app. Does not
 /// return.
-pub(super) fn exit_for_start_defect(context: &HostContext) -> ! {
+pub(super) fn exit_after_refused_start(context: &HostContext) -> ! {
     context.app.exit.end(CHILD_DEFECT_EXIT_CODE)
 }
 
@@ -277,20 +322,22 @@ pub(super) fn exit_for_start_defect(context: &HostContext) -> ! {
 /// Each write of the path ends by `deadline`, the deadline of the start
 /// attempt.
 ///
-/// Errors: the [`BrokerError`] of a write of the path; a write whose
-/// deadline passed first sends nothing.
+/// Errors: the [`BrokerError`] of a write of the path, by its write
+/// ([`MissPathFailure`]); a write whose deadline passed first sends
+/// nothing.
 async fn after_missed_start(
     context: &HostContext,
     facts: &RunFacts,
     miss: StartMiss,
     deadline: WorkDeadline,
-) -> Result<MissedStart, BrokerError> {
+) -> Result<MissedStart, MissPathFailure> {
     match miss {
         StartMiss::DeadlinePassed => {
             match context
                 .broker
                 .expire_claimed_task_before_start(facts.task_id, &facts.worker_id, deadline)
-                .await?
+                .await
+                .map_err(MissPathFailure::Expiry)?
             {
                 PrestartExpiry::Expired => {
                     tracing::info!(
@@ -307,7 +354,9 @@ async fn after_missed_start(
         StartMiss::WorkflowPaused
         | StartMiss::WorkflowCancelled
         | StartMiss::WorkflowExpired
-        | StartMiss::NodeNotLinked => stop_for_workflow(context, facts, miss, deadline).await,
+        | StartMiss::NodeNotLinked => stop_for_workflow(context, facts, miss, deadline)
+            .await
+            .map_err(MissPathFailure::WorkflowStop),
     }
 }
 

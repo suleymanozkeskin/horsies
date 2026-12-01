@@ -181,14 +181,15 @@ pub struct StoppedBeforeRunning {
 #[pymethods]
 impl StoppedBeforeRunning {
     /// `reason`: `'CLAIM_LOST'`, `'OWNERSHIP_UNCONFIRMED'`,
-    /// `'WORKFLOW_STOPPED'`, `'TASK_EXPIRED'`, `'NODE_NOT_LINKED'` or
-    /// `'ORPHAN_CANCELLED'`.
+    /// `'START_REFUSED'`, `'WORKFLOW_STOPPED'`, `'TASK_EXPIRED'`,
+    /// `'NODE_NOT_LINKED'` or `'ORPHAN_CANCELLED'`.
     #[new]
     #[pyo3(signature = (*, reason))]
     fn new(reason: &str) -> PyResult<Self> {
         let reason = match reason {
             "CLAIM_LOST" => StopReason::ClaimLost,
             "OWNERSHIP_UNCONFIRMED" => StopReason::OwnershipUnconfirmed,
+            "START_REFUSED" => StopReason::StartRefused,
             "WORKFLOW_STOPPED" => StopReason::WorkflowStopped,
             "TASK_EXPIRED" => StopReason::TaskExpired,
             "NODE_NOT_LINKED" => StopReason::NodeNotLinked,
@@ -196,8 +197,8 @@ impl StoppedBeforeRunning {
             other => {
                 return Err(PyValueError::new_err(format!(
                     "reason must be 'CLAIM_LOST', 'OWNERSHIP_UNCONFIRMED', \
-                     'WORKFLOW_STOPPED', 'TASK_EXPIRED', 'NODE_NOT_LINKED' or \
-                     'ORPHAN_CANCELLED', not {other:?}"
+                     'START_REFUSED', 'WORKFLOW_STOPPED', 'TASK_EXPIRED', \
+                     'NODE_NOT_LINKED' or 'ORPHAN_CANCELLED', not {other:?}"
                 )))
             }
         };

@@ -155,8 +155,18 @@ def test_a_resume_that_came_first_runs_the_start_again() -> None:
 
 
 def test_a_failed_stop_is_an_unconfirmed_start() -> None:
-    record = _record(core.StopBeforeStartFailed, message='connection lost', retryable=True)
+    record = _record(core.StopBeforeStartFailed, message='connection lost', kind='UNCONFIRMED')
 
     assert stopped_before_start_of(TASK_ID, record) == StoppedBeforeRunning(
         'OWNERSHIP_UNCONFIRMED',
     )
+
+
+def test_a_stop_refused_for_good_is_a_refused_start() -> None:
+    record = _record(
+        core.StopBeforeStartFailed,
+        message='statement `stop_before_start` was refused: ERROR P0001',
+        kind='REFUSED',
+    )
+
+    assert stopped_before_start_of(TASK_ID, record) == StoppedBeforeRunning('START_REFUSED')

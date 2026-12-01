@@ -23,7 +23,8 @@ use crate::broker::migrations::{
     LIFECYCLE_RECORD_MIGRATION_VERSION, OUTPUTLESS_PLAIN_RESULT_MIGRATION_VERSION,
     RELEASE_LINE_MIGRATION_VERSION, RELEASE_UNSTARTED_ATTEMPT_MIGRATION_VERSION,
     RETRY_POLICY_KEYS_AND_CUSTOM_CATEGORY_MIGRATION_VERSION, RUN_CLAIM_STATES_MIGRATION_VERSION,
-    START_COMMAND_FINGERPRINT_MIGRATION_VERSION, SUB_WORKFLOW_FAILED_CODE_MIGRATION_VERSION,
+    START_COMMAND_FINGERPRINT_MIGRATION_VERSION, START_REFUSAL_MIGRATION_VERSION,
+    SUB_WORKFLOW_FAILED_CODE_MIGRATION_VERSION,
     TERMINALIZATION_MISS_CLAIM_GENERATION_MIGRATION_VERSION,
     TYPESCRIPT_CLIENT_FAMILY_MIGRATION_VERSION, WORKER_PROFILE_NAME_MIGRATION_VERSION,
     WORKFLOW_SETTLE_ENDED_NODE_MIGRATION_VERSION,
@@ -405,6 +406,17 @@ const LATER_MIGRATION_OBJECTS: [MigrationObjects; LATER_MIGRATION_FILES.len()] =
         added_tables: &[],
         dropped_tables: &[],
         added_functions: &["horsies_workflow_settle_ended_node"],
+        dropped_functions: &[],
+    },
+    // The charge of a start refused for good: horsies_charge_refused_start
+    // is added; horsies_finish_failed_attempt is replaced in place, and
+    // horsies_release_unstarted_attempt is dropped and created again with
+    // its reclaim delay (the same name).
+    MigrationObjects {
+        version: START_REFUSAL_MIGRATION_VERSION,
+        added_tables: &[],
+        dropped_tables: &[],
+        added_functions: &["horsies_charge_refused_start"],
         dropped_functions: &[],
     },
 ];

@@ -35,6 +35,7 @@ type StopReason = Literal[
     'TASK_EXPIRED',
     'NODE_NOT_LINKED',
     'ORPHAN_CANCELLED',
+    'START_REFUSED',
 ]
 """Why a run stopped before it set its row RUNNING, as the frame names it:
 
@@ -47,6 +48,9 @@ type StopReason = Literal[
 - ``NODE_NOT_LINKED``: no node links the task, and the orphan self-heal is
   off; the row stays CLAIMED.
 - ``ORPHAN_CANCELLED``: no node links the task, and the stop cancelled it.
+- ``START_REFUSED``: the start statement was refused with a cause that no
+  resend clears; no task code ran; the worker charges the attempt
+  ``START_REFUSED`` under the retry policy of the task.
 """
 
 

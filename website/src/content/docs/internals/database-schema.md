@@ -1,7 +1,7 @@
 ---
 title: Database Schema
 section: shared
-summary: PostgreSQL tables for live tasks, the task-history archive, workflows, heartbeats, worker states, and schedules (migration chain 1000 to 1017).
+summary: PostgreSQL tables for live tasks, the task-history archive, workflows, heartbeats, worker states, and schedules (migration chain 1000 to 1018).
 related: [../../configuration/broker-config]
 tags: [internals, database, schema, PostgreSQL, task-history]
 ---
@@ -30,6 +30,7 @@ The schema is a chain of migrations. Each migration runs in its own transaction,
 | 1015 | `core/migrations/1015_key_horizon_validate.sql` | Validates the CHECK `horsies_key_reservations_window_range` of 1014, in its own transaction |
 | 1016 | `core/migrations/1016_release_unstarted_attempt.sql` | The release of an attempt whose child ran no task code: `horsies_release_unstarted_attempt` returns the row to `PENDING` in its class from `CLAIMED` (`RELEASED_CLAIMED`) or from `RUNNING` with no finalizing marker (`RELEASED_STARTED`) at the caller's owner and claim generation, with no attempt row and the retry count kept; any other row is `NOT_HELD` |
 | 1017 | `core/migrations/1017_workflow_settle_ended_node.sql` | The settle of a `RUNNING` node of a `CANCELLED` or `EXPIRED` workflow: `horsies_workflow_settle_ended_node` writes the node `SKIPPED` when its task ended with a workflow-cancel kind (`SKIPPED_TASK_CANCELLED`, at the task's terminal time), its task's record is past retention (`SKIPPED_TASK_RECORD_ABSENT`), or its child workflow was `CANCELLED` or `EXPIRED` (`SKIPPED_CHILD_ENDED`); a `COMPLETED` or `FAILED` child gives the node the row of the parent advance (`CHILD_RESULT_APPLIED`); a live task, a live child or a phase-2 record leaves it unchanged. Replaced in place, same arguments and results: `horsies_workflow_phase2_record_raise` fails the node of a record at the attempt bound when its workflow has ended (limit outcome `WORKFLOW_ENDED`); `horsies_start_attempt` misses a task of an `EXPIRED` workflow with `WORKFLOW_EXPIRED`; `horsies_workflow_claimed_tasks_settle` and `horsies_workflow_task_stop_before_start` cancel a task of an `EXPIRED` workflow as one of a `CANCELLED` workflow |
+| 1018 | `core/migrations/1018_start_refusal.sql` | The charge of a start refused for good: `horsies_finish_failed_attempt` gains the claimed-row rule `CHARGE` (a `CLAIMED` row of the caller's claim is charged as a `RUNNING` row is), and the new `horsies_charge_refused_start` records the identity of the worker that holds the claim on a `CLAIMED` row, then writes the attempt with the retry or the terminal failure. `horsies_release_unstarted_attempt` takes a fourth argument, the reclaim wait (the worker sends 1 s to 1.25 s): the released row gets `next_retry_at` = now + the wait and is not claimed before it; `enqueued_at` and the retry count are kept |
 
 The files of migration 1000:
 
@@ -246,7 +247,7 @@ Live task storage.
 | `claimed_at`, `claimed_by_worker_id`, `claim_expires_at` | | Claim lease |
 | `started_at`, `finalizing_at`, `finalizing_by_worker_id` | | Start and finalization markers |
 | `worker_pid`, `worker_hostname`, `worker_process_name` | | Executing process identity |
-| `retry_count`, `max_retries`, `next_retry_at` | | Automatic retry state; `max_retries` 0-20 |
+| `retry_count`, `max_retries`, `next_retry_at` | | Automatic retry state; `max_retries` 0-20. `next_retry_at` is the time before which no claim takes the row: a scheduled retry (`retry_count` + 1), or the reclaim wait after the release of an unstarted attempt (`retry_count` unchanged). A claim does not clear it |
 | `good_until` | `timestamptz` | Expiry deadline |
 | `is_workflow_task` | `boolean` | Whether a workflow node owns the row |
 | `updated_at` | `timestamptz` | Last write |
@@ -442,7 +443,11 @@ version-1 record with `enqueued_at` and `claimed_at` set, both claim columns set
 a step of the database clock can break the order, and a write is never refused for it.
 
 Primary key: `(task_id, attempt)`. Pre-execution aborts (`CLAIM_LOST`, `OWNERSHIP_UNCONFIRMED`,
-`WORKFLOW_CHECK_FAILED`, `WORKFLOW_STOPPED`) do not create attempt rows.
+`WORKFLOW_CHECK_FAILED`, `WORKFLOW_STOPPED`) do not create attempt rows. A start refused for good
+(`START_REFUSED`) creates one: the attempt is charged with the code `START_REFUSED`, and a row that was
+still `CLAIMED` records the worker that held the claim as its host and process. Such a row has
+`started_at` = `finished_at` (the database time of the charge, a run of zero length); the history row
+of a terminal failure has `terminalization_kind` `FAIL_RUNNING` and `started_at` NULL.
 
 ## horsies_heartbeats
 

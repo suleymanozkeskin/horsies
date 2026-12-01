@@ -195,32 +195,29 @@ class TestSetRunning:
                 _record(
                     core.StartFailed,
                     message='statement `start_attempt` has an unknown outcome',
-                    retryable=True,
+                    kind='UNCONFIRMED',
                 ),
             ],
         )
 
         assert _confirm(handle) == StoppedBeforeRunning('OWNERSHIP_UNCONFIRMED')
 
-    def test_a_start_whose_answer_does_not_decode_is_a_defect_not_a_release(self) -> None:
-        """A start that no resend clears raises ``StartDefect``: it escapes
-        the seat runner, the child ends, and the worker records the attempt
-        ``WORKER_CRASHED`` under the retry policy, instead of releasing a row
+    def test_a_start_refused_for_good_is_start_refused(self) -> None:
+        """A start refused for good gives START_REFUSED: the seat ends with
+        it, the child keeps running, and the worker charges the attempt
+        ``START_REFUSED`` under the retry policy, instead of releasing a row
         that the next claim takes again at once."""
-        from horsies.core.worker.child_runner import StartDefect
-
         handle = _Handle(
             starts=[
                 _record(
                     core.StartFailed,
                     message='horsies_start_attempt returned 0 rows',
-                    retryable=False,
+                    kind='REFUSED',
                 ),
             ],
         )
 
-        with pytest.raises(StartDefect, match='returned 0 rows'):
-            _confirm(handle)
+        assert _confirm(handle) == StoppedBeforeRunning('START_REFUSED')
         assert handle.names() == ['start_attempt_async']
 
     def test_a_core_that_cannot_run_the_call_is_ownership_unconfirmed(self) -> None:
@@ -394,11 +391,25 @@ class TestMissedStart:
         handle = _Handle(
             starts=[_missed('WORKFLOW_PAUSED')],
             stops=[
-                _record(core.StopBeforeStartFailed, message='connection lost', retryable=True),
+                _record(core.StopBeforeStartFailed, message='connection lost', kind='UNCONFIRMED'),
             ],
         )
 
         assert _confirm(handle) == StoppedBeforeRunning('OWNERSHIP_UNCONFIRMED')
+
+    def test_a_stop_refused_for_good_is_start_refused(self) -> None:
+        handle = _Handle(
+            starts=[_missed('WORKFLOW_PAUSED')],
+            stops=[
+                _record(
+                    core.StopBeforeStartFailed,
+                    message='statement `stop_before_start` was refused: ERROR P0001',
+                    kind='REFUSED',
+                ),
+            ],
+        )
+
+        assert _confirm(handle) == StoppedBeforeRunning('START_REFUSED')
 
 
 def _mark(handle: Any) -> MarkerEnd:

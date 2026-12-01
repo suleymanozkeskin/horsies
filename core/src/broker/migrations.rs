@@ -67,6 +67,10 @@
 //!   `horsies_workflow_claimed_tasks_settle` and
 //!   `horsies_workflow_task_stop_before_start` stop a task of an EXPIRED
 //!   workflow as one of a CANCELLED workflow.
+//!   Version 1018 (`1018_start_refusal.sql`) charges a start refused for
+//!   good: the claimed-row rule `CHARGE` of `horsies_finish_failed_attempt`
+//!   and `horsies_charge_refused_start`; and gives
+//!   `horsies_release_unstarted_attempt` a reclaim delay.
 //!
 //! The released text of a migration never changes: a database that applied
 //! another text of it is refused ([`SchemaRefusal::MigrationEdited`]), so a
@@ -282,13 +286,17 @@ pub(crate) const RELEASE_UNSTARTED_ATTEMPT_MIGRATION_VERSION: i64 = 1016;
 /// Version of the migration that adds the settle of a RUNNING node of an
 /// ended workflow (`core/migrations/1017_workflow_settle_ended_node.sql`).
 pub(crate) const WORKFLOW_SETTLE_ENDED_NODE_MIGRATION_VERSION: i64 = 1017;
+/// Version of the migration that charges a start refused for good and gives
+/// the release of an unstarted attempt its reclaim delay
+/// (`core/migrations/1018_start_refusal.sql`).
+pub(crate) const START_REFUSAL_MIGRATION_VERSION: i64 = 1018;
 
 /// The files of `core/migrations/`, one per migration after the baseline,
 /// in apply order: the version of the migration, the file name and the text.
 /// The core includes them by relative path and keeps no copy. A file added to
 /// the folder without a line here fails
 /// `later_migration_list_is_the_whole_folder`.
-pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 17] = [
+pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 18] = [
     (
         LIFECYCLE_RECORD_MIGRATION_VERSION,
         "1001_lifecycle_record.sql",
@@ -373,6 +381,11 @@ pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 17] = [
         WORKFLOW_SETTLE_ENDED_NODE_MIGRATION_VERSION,
         "1017_workflow_settle_ended_node.sql",
         include_str!("../../migrations/1017_workflow_settle_ended_node.sql"),
+    ),
+    (
+        START_REFUSAL_MIGRATION_VERSION,
+        "1018_start_refusal.sql",
+        include_str!("../../migrations/1018_start_refusal.sql"),
     ),
 ];
 
@@ -538,7 +551,7 @@ struct MigrationSource {
 /// The embedded chain, in apply order: the baseline, then the migrations of
 /// [`LATER_MIGRATION_FILES`]. The Python client installs through the core,
 /// so both clients apply the same chain.
-const MIGRATION_SOURCES: [MigrationSource; 18] = [
+const MIGRATION_SOURCES: [MigrationSource; 19] = [
     // The baseline creates horsies_client_family with the CHECK
     // horsies_client_family_family_known: family IN ('PYTHON', 'RUST')
     // (baseline `0001_tables.sql`). Online: it runs on an empty database
@@ -834,6 +847,21 @@ const MIGRATION_SOURCES: [MigrationSource; 18] = [
             "migration_1017_workflow_settle_ended_node",
             LATER_MIGRATION_FILES[16].2,
         ),
+        admitted_families: &[],
+        readers: ReaderPublication::NotPublished,
+        locking: MigrationLocking::Online,
+        exact_indexes: &[],
+        retired_indexes: &[],
+    },
+    // The migration adds no column, builds no index and changes no CHECK: it
+    // replaces horsies_finish_failed_attempt in place (the rule CHARGE), adds
+    // horsies_charge_refused_start, and drops and adds
+    // horsies_release_unstarted_attempt with its reclaim delay. It writes no
+    // row. Online: no table lock.
+    MigrationSource {
+        version: LATER_MIGRATION_FILES[17].0,
+        description: "start refusal",
+        script: SqlScript::new("migration_1018_start_refusal", LATER_MIGRATION_FILES[17].2),
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         locking: MigrationLocking::Online,

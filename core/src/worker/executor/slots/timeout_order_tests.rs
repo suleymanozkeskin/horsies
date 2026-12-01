@@ -257,6 +257,7 @@ fn writer(pool: &TestPool) -> OutcomeWriter {
         PayloadPolicy::default(),
         successes,
         crate::worker::executor::slots::outcome::test_holding(),
+        crate::worker::executor::slots::outcome::test_claim_holder(),
     )
 }
 

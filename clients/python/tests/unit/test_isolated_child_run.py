@@ -299,7 +299,35 @@ class TestTheMarkerOfARun:
             'reason': 'CLAIM_LOST',
         }
         assert metas[0]['started_at'] == {'kind': 'not_reported'}
+        assert metas[0]['child'] == 'serves_on'
         assert after is child_main._AfterRun.SERVES
+
+    def test_a_refused_start_reports_start_refused_then_ends_the_child(
+        self,
+        exits: None,
+    ) -> None:
+        """The frame names the end and says that the child ends itself; once
+        the frame is written the child exits with the defect code. The worker
+        charges the attempt ``START_REFUSED`` and replaces the child."""
+        events: list[str] = []
+        metas: list[dict[str, Any]] = []
+
+        with pytest.raises(_Exited) as exited:
+            _report(
+                TaskLoop(),
+                StoppedBeforeRunning('START_REFUSED'),
+                events=events,
+                metas=metas,
+            )
+
+        assert exited.value.code == child_main.CHILD_DEFECT_EXIT_CODE
+        assert events == ['result']
+        assert metas[0]['end'] == {
+            'kind': 'stopped_before_running',
+            'reason': 'START_REFUSED',
+        }
+        assert metas[0]['started_at'] == {'kind': 'not_reported'}
+        assert metas[0]['child'] == 'ends_itself'
 
 
 class TestACancelledRun:

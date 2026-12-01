@@ -180,6 +180,7 @@ class TestChildFrames:
             'TASK_EXPIRED',
             'NODE_NOT_LINKED',
             'ORPHAN_CANCELLED',
+            'START_REFUSED',
         ],
     )
     def test_a_stop_before_running_names_its_reason(self, reason: str) -> None:
@@ -1422,7 +1423,7 @@ class TestVersionThreeParentFrames:
         match _parent(init_meta(protocol=2)):
             case core.ParentProtocolMismatch(received=received, expected=expected):
                 assert received == 2
-                assert expected == 6
+                assert expected == 7
             case other:
                 pytest.fail(f'a version-2 init frame is a mismatch, got {other!r}')
 
@@ -1432,7 +1433,7 @@ class TestVersionThreeParentFrames:
         match _parent(init_meta(protocol=3)):
             case core.ParentProtocolMismatch(received=received, expected=expected):
                 assert received == 3
-                assert expected == 6
+                assert expected == 7
             case other:
                 pytest.fail(f'a version-3 init frame is a mismatch, got {other!r}')
 

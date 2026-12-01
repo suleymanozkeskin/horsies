@@ -1,11 +1,12 @@
 //! The error data vectors (`tests/fixtures/stored_forms/error_data.json`)
-//! through the slot writes: `TASK_TIMEOUT` with each `cancel_end`, and
-//! `WORKER_CRASHED` of a killed child.
+//! through the slot writes: `TASK_TIMEOUT` with each `cancel_end`,
+//! `WORKER_CRASHED` of a killed child, and `START_REFUSED` of a start
+//! refused for good.
 
 use chrono::{TimeZone, Utc};
 use uuid::Uuid;
 
-use super::outcome::{killed_child_write, timeout_write};
+use super::outcome::{killed_child_write, refused_start_write, timeout_write};
 use super::*;
 use crate::broker::attempt_writes::RetryPlacement;
 use crate::core::task::error::OperationalCode;
@@ -83,6 +84,21 @@ fn the_killed_child_write_stores_python_s_text() {
         OperationalCode::WorkerCrashed.into(),
         message,
         RetryPlacement::SameClass,
+        crate::core::lifecycle::AttemptPlacement::NotObserved,
+    );
+    assert_eq!(write.result_json, vector.text);
+}
+
+#[test]
+fn the_refused_start_write_stores_its_text() {
+    let vector = vector("start_refused_claimed");
+    let worker_id = vector.inputs["worker_id"]
+        .as_str()
+        .expect("a worker id")
+        .to_owned();
+    let write = refused_start_write(
+        &claimed(&vector),
+        &worker_id,
         crate::core::lifecycle::AttemptPlacement::NotObserved,
     );
     assert_eq!(write.result_json, vector.text);
