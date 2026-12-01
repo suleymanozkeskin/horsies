@@ -7,14 +7,18 @@ use std::collections::VecDeque;
 
 use tokio_util::sync::CancellationToken;
 
+use chrono::Utc;
+use uuid::Uuid;
+
 use super::super::{
-    run_beats, run_watch, test_beat_pool, watch_until_end, BeatSender, DeadWriter, FailClosedCause,
-    FailClosedState, FailClosedStop, LastFailure, LiveDispatches, MonotonicOnlyCause, PassAnswer,
-    PassTimes, StaleRunningRecovery, SuspendWatch, WatchContext, WatchEnd,
-    FAIL_CLOSED_WINDOW_DIVISOR,
+    end_child, run_beats, run_watch, sleeping_child, test_beat_pool, watch_until_end, AttemptLog,
+    BeatSender, DeadWriter, FailClosedCause, FailClosedState, FailClosedStop, LastFailure,
+    LiveDispatches, MonotonicOnlyCause, PassAnswer, PassTimes, StaleRunningRecovery, SuspendWatch,
+    WatchContext, WatchEnd, FAIL_CLOSED_WINDOW_DIVISOR,
 };
 use super::*;
 use crate::process_exit::ProcessExit;
+use crate::worker::executor::supervisor::Spawner;
 
 /// The fail-closed window of the pure tests.
 const WINDOW: Duration = Duration::from_secs(10);
@@ -737,6 +741,74 @@ async fn a_rung_pass_runs_at_once() {
     writer.await.expect("the writer does not panic");
     assert!(ran.is_ok(), "the rung pass did not run within {WAIT:?}");
     assert!(coverage.read().newest_answer.started_at >= rung_at);
+}
+
+/// An older answer never replaces a newer one: the answers of two passes
+/// can be recorded out of their start order.
+#[test]
+fn an_older_answer_does_not_replace_a_newer_one() {
+    let origin = Instant::now();
+    let coverage = SharedCoverage::new(origin);
+    let newer = answer(origin + seconds(2), origin + seconds(3));
+    coverage.record_answered(newer);
+    coverage.record_answered(answer(origin + seconds(1), origin + seconds(4)));
+    assert_eq!(coverage.read().newest_answer, newer);
+}
+
+/// A beat statement that runs records the answer of its pass at once; a
+/// pass whose run missed (no row) is confirmed only by the claim-state
+/// read, which no router runs here. Needs the test database.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pass_that_ran_records_its_answer_before_its_confirmation() {
+    let database = crate::test_support::migrated_pool().await;
+    let spawner = Spawner::start().expect("the spawner starts");
+    let (spawned, child) = sleeping_child(&spawner).await;
+    let live = LiveDispatches::default();
+    let held = live
+        .hold(
+            Uuid::new_v4(),
+            Utc::now(),
+            AttemptLog::FIRST_UNTRACED,
+            child,
+        )
+        .expect("the registry is open");
+    // The coverage starts before the ring, so only a pass after it moves
+    // the newest answer to the ring or later.
+    let coverage = SharedCoverage::new(Instant::now() - seconds(1));
+    let cancel = CancellationToken::new();
+    let writer = tokio::spawn(run_beats(
+        test_beat_pool(database.url()),
+        BeatSender {
+            worker_id: "suspend-test-worker".to_owned(),
+            hostname: "suspend-test-host".to_owned(),
+            pid: 7,
+        },
+        LONG_WINDOW,
+        StaleRunningRecovery::On {
+            threshold: LONG_WINDOW * FAIL_CLOSED_WINDOW_DIVISOR as u32,
+        },
+        live.clone(),
+        coverage.clone(),
+        cancel.clone(),
+    ));
+    let rung_at = Instant::now();
+    coverage.ring_pass_now();
+    let answered = tokio::time::timeout(WAIT, async {
+        while coverage.read().newest_answer.started_at < rung_at {
+            tokio::time::sleep(POLL).await;
+        }
+    })
+    .await;
+    let newest_pass_start = coverage.read().newest_pass_start;
+    cancel.cancel();
+    writer.await.expect("the writer does not panic");
+    drop(held);
+    end_child(spawner, spawned).await;
+    assert!(answered.is_ok(), "the pass got no answer within {WAIT:?}");
+    assert!(
+        newest_pass_start < rung_at,
+        "a pass whose run missed is not confirmed before the read of its claim state",
+    );
 }
 
 /// The platform's watch: Linux reads the boot clock; another platform reads
