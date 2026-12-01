@@ -287,7 +287,7 @@ class ClientFamily(StrEnum):
     RUST = 'RUST'
     """The Rust client."""
 
-    TYPE_SCRIPT = 'TYPESCRIPT'
+    TYPESCRIPT = 'TYPESCRIPT'
     """The TypeScript client. The schema admits its value from migration
     1006 on; the Python and the Rust clients never write it.
     """

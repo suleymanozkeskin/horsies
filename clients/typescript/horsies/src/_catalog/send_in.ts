@@ -97,7 +97,7 @@ export type InputDisposition = (typeof InputDisposition)[keyof typeof InputDispo
 export const ClientFamily = {
   PYTHON: "PYTHON",
   RUST: "RUST",
-  TYPE_SCRIPT: "TYPESCRIPT",
+  TYPESCRIPT: "TYPESCRIPT",
 } as const;
 
 export type ClientFamily = (typeof ClientFamily)[keyof typeof ClientFamily];

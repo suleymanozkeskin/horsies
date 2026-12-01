@@ -223,8 +223,8 @@ and there is no migration contract between pre-1.0 versions.
   code of the new generated catalog `RerunInErrorCode` (module `send_in`); a
   command id that cannot be minted is `ValidationFailed`, as for a send. The
   client family is the generated catalog `ClientFamily` (module `send_in`;
-  Python `StrEnum`). Rust `TaskSendInFailure` and `RerunInFailure` are both
-  public. Breaking:
+  Python `StrEnum`; members `PYTHON`, `RUST` and `TYPESCRIPT`). Rust
+  `TaskSendInFailure` and `RerunInFailure` are both public. Breaking:
   - A rerun in the caller's transaction needs the app database of the
     transaction declared in `app_databases`; without it the call is
     `AppDatabaseNotDeclared`.

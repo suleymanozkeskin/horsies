@@ -801,7 +801,7 @@ class TestErrorMapping:
         assert isinstance(rust, RerunInClientFamilyMismatch)
         assert rust.stored == FamilyRecorded(family=ClientFamily.RUST)
         typescript = _error(FakeFamilyRecord("TYPESCRIPT", "text", "USABLE_NOTHING_WRITTEN", "NEVER"))
-        assert typescript.stored == FamilyRecorded(family=ClientFamily.TYPE_SCRIPT)
+        assert typescript.stored == FamilyRecorded(family=ClientFamily.TYPESCRIPT)
         none = _error(FakeFamilyRecord(None, "text", "USABLE_NOTHING_WRITTEN", "NEVER"))
         assert none.stored == FamilyNotRecorded()
 
