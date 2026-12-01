@@ -711,7 +711,7 @@ async def tier2_env() -> AsyncGenerator[Tier2FaultEnv, None]:
             env.repoint_all_to_primary()
         except Exception:
             pass
-        reporter.write_reports()
+        reporter.flush()
 
 
 @pytest_asyncio.fixture(autouse=True, loop_scope='session')

@@ -420,3 +420,9 @@ def test_promote_standby_flushes_checkpoint_before_reading_timeline(
     assert timeline == 2
     assert any('pg_promote' in sql for sql in executed_sql)
     assert any(sql.strip().upper() == 'CHECKPOINT' for sql in executed_sql)
+
+    conftest_text = (REPO_ROOT / 'faults' / 'tier2' / 'tests' / 'conftest.py').read_text(
+        encoding='utf-8',
+    )
+    assert 'reporter.flush()' in conftest_text
+    assert 'write_reports' not in conftest_text
