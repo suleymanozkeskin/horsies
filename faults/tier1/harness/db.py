@@ -390,6 +390,7 @@ class TableLockWaiter:
     query_start_epoch: float | None
     xact_start_epoch: float | None
     pg_clock_epoch: float
+    query: str = ''
 
 
 def list_table_lock_waiters(
@@ -399,6 +400,7 @@ def list_table_lock_waiters(
     application_name: str | None = None,
     lock_mode: str | None = None,
     query_contains: str | None = None,
+    query_any_contains: Sequence[str] | None = None,
 ) -> tuple[float, list[TableLockWaiter]]:
     """Return ``(pg_clock_epoch, waiters)`` for ungranted lock requests on ``table_name``."""
     clauses = ['l.relation = to_regclass(%s)', 'NOT l.granted', 'a.pid <> pg_backend_pid()']
@@ -412,6 +414,12 @@ def list_table_lock_waiters(
     if query_contains is not None:
         clauses.append('a.query ILIKE %s')
         params.append(f'%{query_contains}%')
+    if query_any_contains:
+        or_clauses: list[str] = []
+        for fragment in query_any_contains:
+            or_clauses.append('a.query ILIKE %s')
+            params.append(f'%{fragment}%')
+        clauses.append('(' + ' OR '.join(or_clauses) + ')')
     where_sql = ' AND '.join(clauses)
     with psycopg.connect(db_url, autocommit=True) as conn:
         with conn.cursor() as cur:
@@ -427,7 +435,8 @@ def list_table_lock_waiters(
                     a.application_name,
                     l.mode,
                     EXTRACT(EPOCH FROM a.query_start)::double precision,
-                    EXTRACT(EPOCH FROM a.xact_start)::double precision
+                    EXTRACT(EPOCH FROM a.xact_start)::double precision,
+                    COALESCE(a.query, '')
                 FROM pg_locks l
                 JOIN pg_stat_activity a ON a.pid = l.pid
                 WHERE {where_sql}
@@ -443,6 +452,7 @@ def list_table_lock_waiters(
                     query_start_epoch=float(r[3]) if r[3] is not None else None,
                     xact_start_epoch=float(r[4]) if r[4] is not None else None,
                     pg_clock_epoch=now_epoch,
+                    query=str(r[5] or ''),
                 )
                 for r in cur.fetchall()
             ]

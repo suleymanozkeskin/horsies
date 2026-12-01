@@ -89,7 +89,7 @@ pub use crate::broker::{PoolProfile, PoolSettingsError, RowDecodeError};
 // The release line of a build and of a database (`BrokerError::ReleaseLineAdvanced`,
 // `BrokerError::ReleaseLine`).
 pub use crate::broker::release_line::{
-    upgrade_connect_failed_report, upgrade_report, AdvanceRequester, InterruptedAt, LineStage,
+    upgrade_connect_failed_report, upgrade_report, AdvanceRequester, AdvanceState, LineStage,
     LivenessLock, ReleaseLine, ReleaseLineRefusal, StoredLine, UpgradeCancel, UpgradeError,
     UpgradeOutcome, UpgradeReport, WaitedRecord, WaitedWorker, WorkerListReach,
 };

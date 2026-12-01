@@ -168,10 +168,12 @@ use crate::broker::core_rows::{
     column, execute_in, one_row, query_in, query_on, RowDecodeError, StatementLog,
 };
 use crate::broker::error::{BrokerError, InstallLockFailure};
+use crate::broker::release_line::upgrade::database::{read_lineless_workers_on, ReadFailure};
 use crate::broker::release_line::{
     line_stage_of_rows, line_verdict_under_install_lock, read_line_on,
-    upgrade_settle_under_install_lock, InstallLineVerdict, LineCheckError, LineRole, LineStage,
-    LockedLineVerdict, ReleaseLine, ReleaseLineRefusal, RELEASE_LINE, RELEASE_LINE_STAGE,
+    upgrade_settle_under_install_lock, InstallLineVerdict, LineCheckError, LineReading, LineRole,
+    LineStage, LockedLineVerdict, ReleaseLine, ReleaseLineRefusal, StoredLine, WorkerListReach,
+    RELEASE_LINE, RELEASE_LINE_STAGE,
 };
 use crate::db::{
     CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, PooledConnection,
@@ -1747,6 +1749,20 @@ pub enum SchemaInstallError {
          lock and the read under it; nothing was written"
     )]
     ReleaseLineChanged,
+    /// The install of `horsies upgrade` into a database with no release
+    /// line (`stored`) found, under the install lock, workers of a build
+    /// before the release line that hold their liveness lock. Nothing was
+    /// changed. Retryable after they stop.
+    #[error(
+        "schema install refused: the database is at {stored}, and workers of a build before the \
+         release line are live: {}; nothing was written",
+        .workers.join(", ")
+    )]
+    PreLineWorkersLive {
+        stored: StoredLine,
+        workers: Vec<String>,
+        reach: WorkerListReach,
+    },
 }
 
 fn family_name(family: &ClientFamily) -> &'static str {
@@ -1771,7 +1787,8 @@ impl SchemaInstallError {
             | SchemaInstallError::RowDecode(_)
             | SchemaInstallError::LockWaitExhausted { .. }
             | SchemaInstallError::ReleaseLine(_)
-            | SchemaInstallError::ReleaseLineChanged => false,
+            | SchemaInstallError::ReleaseLineChanged
+            | SchemaInstallError::PreLineWorkersLive { .. } => false,
         }
     }
 }
@@ -1848,6 +1865,15 @@ impl From<SchemaInstallError> for BrokerError {
             }
             SchemaInstallError::ReleaseLine(refusal) => BrokerError::ReleaseLine(refusal),
             SchemaInstallError::ReleaseLineChanged => BrokerError::ReleaseLineChanged,
+            // Only the install of `horsies upgrade` meets live workers of
+            // an earlier build; the database does not admit this build's
+            // line yet.
+            SchemaInstallError::PreLineWorkersLive { stored, .. } => {
+                BrokerError::ReleaseLine(ReleaseLineRefusal::NotYetAdvanced {
+                    stored,
+                    own: RELEASE_LINE,
+                })
+            }
         }
     }
 }
@@ -2736,8 +2762,20 @@ pub(crate) async fn install_schema_on(
     rule: InstallLineRule,
     lock: InstallLockPlan,
     log: StatementLog,
-) -> Result<(), SchemaInstallError> {
+) -> Result<InstallRan, SchemaInstallError> {
     install_chain_on(pool, embedded_migrations(), own, rule, lock, log).await
+}
+
+/// Whether an install applied migrations: a run of the install that reached
+/// the end of the chain from a pending migration. A run that failed after
+/// some commits and a later run that applied nothing cannot both happen
+/// without the last migration committed, which carries the line row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InstallRan {
+    /// At least one migration committed.
+    Migrations,
+    /// No migration was pending, or none committed.
+    NoMigration,
 }
 
 /// How one run of the install failed.
@@ -2845,12 +2883,13 @@ async fn install_chain_on(
     rule: InstallLineRule,
     lock: InstallLockPlan,
     log: StatementLog,
-) -> Result<(), SchemaInstallError> {
+) -> Result<InstallRan, SchemaInstallError> {
     let mut attempt: u32 = 1;
+    let mut applied = InstallRan::NoMigration;
     loop {
-        let outcome = install_once(pool, chain, own, rule, lock, log).await;
+        let outcome = install_once(pool, chain, own, rule, lock, log, &mut applied).await;
         let cause = match after_run(outcome, attempt) {
-            AfterRun::Finished(result) => return result,
+            AfterRun::Finished(result) => return result.map(|()| applied),
             AfterRun::RunAgain(cause) => cause,
         };
         let backoff = run_again_backoff(attempt);
@@ -2892,6 +2931,7 @@ async fn install_once(
     rule: InstallLineRule,
     lock: InstallLockPlan,
     log: StatementLog,
+    applied: &mut InstallRan,
 ) -> Result<(), RunFailure> {
     let state = read_state_unlocked(pool, chain, log).await?;
     match decide(&state, own) {
@@ -2907,6 +2947,7 @@ async fn install_once(
         own,
         rule,
         log,
+        applied,
     )
     .await;
     let released = session.release(lock.key, log).await;
@@ -2969,6 +3010,7 @@ async fn install_under_lock(
     own: ClientFamily,
     rule: InstallLineRule,
     log: StatementLog,
+    applied: &mut InstallRan,
 ) -> Result<(), RunFailure> {
     let settle = check_line_under_lock(connection, rule, log, lock.step_deadline()).await?;
     let mut state = read_state(connection, chain, log, lock.step_deadline()).await?;
@@ -2978,6 +3020,9 @@ async fn install_under_lock(
             InstallAction::Refuse(refusal) => return Err(SchemaInstallError::from(refusal).into()),
             InstallAction::ApplyFrom(first) => {
                 apply_chain(connection, lock, chain, first, own, settle, log).await?;
+                // The chain reached its end: at least the migration at
+                // `first` committed in this run.
+                *applied = InstallRan::Migrations;
             }
             InstallAction::CompleteInstall => {
                 complete_install(connection, own, log, lock.step_deadline()).await?;
@@ -3036,12 +3081,56 @@ async fn check_line_under_lock(
                 LockedLineVerdict::Changed => InstallLineVerdict::Changed,
             }
         }
-        InstallLineRule::Upgrade => upgrade_settle_under_install_lock(reading, RELEASE_LINE),
+        InstallLineRule::Upgrade => {
+            let verdict = upgrade_settle_under_install_lock(reading, RELEASE_LINE);
+            check_no_pre_line_workers(connection, verdict, reading, log, deadline).await?;
+            verdict
+        }
     };
     match verdict {
         InstallLineVerdict::Continue(settle) => Ok(settle),
         InstallLineVerdict::Refuse(refusal) => Err(SchemaInstallError::ReleaseLine(refusal)),
         InstallLineVerdict::Changed => Err(SchemaInstallError::ReleaseLineChanged),
+    }
+}
+
+/// For the install of `horsies upgrade` that continues into a database
+/// with no release line (`reading`), one read of the live workers on
+/// `connection`, which holds the install lock: a worker of an earlier build
+/// that started after the run's own read refuses the install. A pre-line
+/// worker that takes its lock after this read, before migration 1012
+/// commits, is not seen: the one-time stop of every older worker stays the
+/// documented rule. Reads only.
+///
+/// Errors: `PreLineWorkersLive`; `Statement`; `RowDecode`.
+async fn check_no_pre_line_workers(
+    connection: &mut PooledConnection,
+    verdict: InstallLineVerdict,
+    reading: LineReading,
+    log: StatementLog,
+    deadline: WorkDeadline,
+) -> Result<(), SchemaInstallError> {
+    match (verdict, reading) {
+        (
+            InstallLineVerdict::Continue(_),
+            LineReading::NoSchema | LineReading::SchemaBeforeLine | LineReading::NotSettled,
+        ) => {}
+        (InstallLineVerdict::Continue(_), LineReading::Stored { .. })
+        | (InstallLineVerdict::Refuse(_) | InstallLineVerdict::Changed, _) => return Ok(()),
+    }
+    let live = read_lineless_workers_on(connection, log, deadline, reading)
+        .await
+        .map_err(|failure| match failure {
+            ReadFailure::Statement(failure) => SchemaInstallError::Statement(failure),
+            ReadFailure::RowDecode(error) => SchemaInstallError::RowDecode(error),
+        })?;
+    match live.workers.is_empty() {
+        true => Ok(()),
+        false => Err(SchemaInstallError::PreLineWorkersLive {
+            stored: reading.stored_line(),
+            workers: live.workers,
+            reach: live.reach,
+        }),
     }
 }
 

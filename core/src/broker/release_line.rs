@@ -39,7 +39,7 @@ pub(crate) use boot::{
 };
 pub use boot::{ReleaseLineRefusal, StoredLine};
 pub use upgrade::{
-    upgrade_connect_failed_report, upgrade_report, AdvanceRequester, InterruptedAt, LivenessLock,
+    upgrade_connect_failed_report, upgrade_report, AdvanceRequester, AdvanceState, LivenessLock,
     UpgradeCancel, UpgradeError, UpgradeOutcome, UpgradeReport, WaitedRecord, WaitedWorker,
     WorkerListReach,
 };

@@ -2,16 +2,22 @@
 //! a database to the line of this build.
 //!
 //! Steps of one run ([`run::run_upgrade`]):
+//! 0. A session-work pool that admits fewer than [`UPGRADE_SESSIONS`] batch
+//!    checkouts is refused ([`UpgradeError::SessionPoolTooSmall`]): the run
+//!    holds the holder session and the install session at once.
 //! 1. Try the advance holder lock (`horsies_release_line_advance_key()`) on a
 //!    session of its own, with no wait. Another session holds it:
 //!    [`UpgradeError::AdvanceInProgress`]. A database with no line table has
-//!    no key function and no request; the run takes no holder lock.
+//!    no key function and no request; the run takes the holder lock when a
+//!    later read finds a stored line (another build installed it), before
+//!    any write.
 //! 2. Read the stored line and decide ([`start_step`]):
 //!    - no line (an empty database, a schema before the release line, or the
 //!      table with no row): when a live worker exists (a liveness row whose
 //!      lock is granted), [`UpgradeError::WorkersWithoutReleaseLine`]; else
 //!      the install runs the chain and settles the first line
-//!      ([`UpgradeOutcome::FirstLineSettled`]);
+//!      ([`UpgradeOutcome::FirstLineSettled`]). The install reads the live
+//!      workers again under the install lock;
 //!    - settled at this build's line: the install applies pending same-line
 //!      migrations ([`UpgradeOutcome::AlreadySettled`]);
 //!    - settled at an older line: the request is written, then the drain;
@@ -24,24 +30,33 @@
 //!      `MIGRATING` to another line: [`UpgradeError::AdvanceConflict`].
 //! 3. The drain: one read of the waited workers every
 //!    [`LIVENESS_PROBE_INTERVAL`] ([`DrainLedger`]), until no worker of an
-//!    older line holds its liveness lock and every worker that left a row
-//!    with a free lock was seen free in two reads at least its owner-gone
-//!    span apart. Past the advance wait ([`advance_wait_bound`]):
+//!    older line holds its liveness lock and every worker seen with a free
+//!    lock (also one whose row is gone since) was first seen free at least
+//!    its owner-gone span before the read. Past the advance wait (the
+//!    largest [`worker_wait_bound`] seen, plus [`drain_observation_slack`]):
 //!    [`UpgradeError::OlderLineWorkersLive`].
 //! 4. `horsies_begin_line_migration` writes `MIGRATING`, in one READ
 //!    COMMITTED transaction with `lock_timeout` = the caller work bound. A
-//!    worker that took its lock after the last read (`WORKERS_LIVE`), or a
-//!    lock wait met, returns to the drain within the same advance wait.
+//!    worker that took its lock after the last read (`WORKERS_LIVE`)
+//!    returns to the drain; a lock wait met returns to the drain at most
+//!    [`MIGRATING_LOCK_WAIT_TRIES`] times
+//!    ([`UpgradeError::LineTableLockWaitExhausted`]).
 //! 5. The install under the install lock (`InstallLineRule::Upgrade`): the
-//!    pending migrations, the last one with `horsies_settle_line_advance`;
-//!    with no pending migration the settle runs alone.
+//!    pending migrations, the last one with `horsies_settle_line_advance`.
+//!    The settle runs alone only when the install applied no migration;
+//!    applied migrations with the line still `MIGRATING` are a defect of the
+//!    install, and the run panics.
 //!
-//! Cancel: the caller's `CancellationToken` is read before each write and
-//! during each wait. A cancelled run ends with [`UpgradeError::Interrupted`]
-//! and names what stays ([`InterruptedAt`]). The install of step 5 and of
-//! the first and same-line paths is not cut once it started: it runs to its
-//! end within its own bounds (the install lock wait, the lock wait of each
-//! migration), so no migration transaction is left by a cancel.
+//! Every end after the request names what stays ([`AdvanceState`]); in the
+//! drain that is the request and its two ways out: run `horsies upgrade`
+//! again, or start one worker of the older line, which withdraws it.
+//!
+//! Cancel: the caller's cancel ([`UpgradeCancel`]) is read before each
+//! write and during each wait. A cancelled run ends with
+//! [`UpgradeError::Interrupted`]. The install of step 5 and of the first and
+//! same-line paths is not cut once it started: it runs to its end within its
+//! own bounds (the install lock wait, the lock wait of each migration), so
+//! no migration transaction is left by a cancel.
 //!
 //! What a run never does: start, stop or kill a process; refuse producers
 //! of the older line during the drain; roll back a committed migration;
@@ -56,6 +71,8 @@ use crate::broker::error::BrokerError;
 use crate::broker::migrations::ChainSettle;
 use crate::broker::release_line::{LineReading, LineStage, ReleaseLine, ReleaseLineRefusal};
 use crate::broker::stale_recovery::OwnerRegainBound;
+use crate::broker::PoolSettingsError;
+use crate::core::config::worker_profile::MAX_DRAIN_TIMEOUT;
 use crate::db::StatementFailure;
 use crate::worker::liveness::{LIVENESS_PROBE_INTERVAL, OWNER_GONE_MARGIN};
 use crate::worker::recovery::owner_gone::owner_gone_span;
@@ -78,6 +95,49 @@ pub(crate) const WAITED_WORKER_BATCH: i32 = 10_000;
 /// The most worker ids of one read of the live workers of a database with no
 /// release line, which [`UpgradeError::WorkersWithoutReleaseLine`] names.
 pub(crate) const LINELESS_WORKER_BATCH: i32 = 100;
+
+/// The connections of the session-work pool that one run holds at once: the
+/// advance holder session, held for the whole run, and the session of the
+/// install (its state read, then the install lock). A pool that admits
+/// fewer batch checkouts is refused before the first write
+/// ([`UpgradeError::SessionPoolTooSmall`]): such a run would write
+/// `MIGRATING` and then fail to check out the install session.
+pub(crate) const UPGRADE_SESSIONS: u32 = 2;
+
+/// The most tries of the step that writes `MIGRATING` that meet the lock
+/// wait on `horsies_release_line` (55P03). Each try queues every fence call
+/// (every producer write and liveness take) behind it for up to the caller
+/// work bound, so the tries are few; past them the run ends with
+/// [`UpgradeError::LineTableLockWaitExhausted`].
+pub(crate) const MIGRATING_LOCK_WAIT_TRIES: u32 = 3;
+
+/// The most workers that the drain remembers as seen with a free lock,
+/// also after their row is gone, until their owner-gone span passed. A
+/// worker that does not fit is not remembered, and the drain does not end
+/// while any such worker could be left out: a judgement only comes later,
+/// never earlier.
+pub(crate) const DRAIN_LEDGER_CAP: usize = 10_000;
+
+/// The largest lock release bound or regain bound that a liveness row may
+/// record: twice the largest drain timeout of a worker profile
+/// ([`MAX_DRAIN_TIMEOUT`], 24 hours). A lock release bound is the drain
+/// timeout plus stop steps of minutes; a regain bound is at most the
+/// fail-closed window (1 hour). A larger value is a row that no build of
+/// the line writes, and is refused as a row decode error, so one row cannot
+/// make the advance wait unbounded.
+pub(crate) const RECORDED_BOUND_CEILING: Duration = MAX_DRAIN_TIMEOUT.saturating_mul(2);
+
+/// The observation slack of the advance wait, for a caller work bound of
+/// `caller_work_bound`: two probe intervals and one caller work bound. A
+/// worker that loses its session at the end of its drain is first read
+/// free up to one probe interval and one read later, and the read that
+/// judges it starts up to one more probe interval and read after its span.
+/// Pure.
+pub(crate) const fn drain_observation_slack(caller_work_bound: Duration) -> Duration {
+    LIVENESS_PROBE_INTERVAL
+        .saturating_mul(2)
+        .saturating_add(caller_work_bound)
+}
 
 /// The cancel of one `horsies upgrade` run: the CLIs cancel it on `SIGTERM`
 /// and `SIGINT`. A clone cancels the same run. The run reads it before each
@@ -181,15 +241,17 @@ pub enum WorkerListReach {
     Cut,
 }
 
-/// What stays when a run was cancelled.
+/// The state that a run leaves when it ends before it settles: what stays,
+/// and the ways out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum InterruptedAt {
+pub enum AdvanceState {
     /// The run wrote nothing: the database is as it was.
     NothingWritten,
     /// The advance request from `from` to `to` stays. Once this process
     /// ends, no session holds the advance: older workers that exited stay
-    /// out, a rerun continues the drain, and an older worker that starts
-    /// withdraws the request.
+    /// out. Two ways out: run `horsies upgrade` again (it continues the
+    /// drain), or start one worker of `from` (it withdraws the request, and
+    /// the fleet runs on at `from`).
     Draining { from: ReleaseLine, to: ReleaseLine },
     /// `MIGRATING` from `from` to `to` committed and the install did not
     /// start: no line is admitted for writes and no worker of either line
@@ -197,14 +259,15 @@ pub enum InterruptedAt {
     Migrating { from: ReleaseLine, to: ReleaseLine },
 }
 
-impl fmt::Display for InterruptedAt {
+impl fmt::Display for AdvanceState {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NothingWritten => write!(formatter, "nothing was written"),
             Self::Draining { from, to } => write!(
                 formatter,
                 "the advance request from release line {from} to {to} stays; run horsies upgrade \
-                 again to continue the drain (an older worker that starts withdraws the request)"
+                 again to continue the drain, or start one worker of release line {from}, which \
+                 withdraws the request"
             ),
             Self::Migrating { from, to } => write!(
                 formatter,
@@ -223,9 +286,12 @@ pub enum UpgradeError {
     /// retryable with this build.
     #[error(
         "the database is ahead of this build: it is at {stored}, this build is release line \
-         {own}; nothing was written"
+         {own_line}; nothing was written"
     )]
-    ReleaseLineNewer { stored: LineStage, own: ReleaseLine },
+    ReleaseLineNewer {
+        stored: LineStage,
+        own_line: ReleaseLine,
+    },
     /// Another run holds the advance. Nothing was written. Retryable after
     /// that run ends.
     #[error("another horsies upgrade holds the advance ({requested_by}); nothing was written")]
@@ -235,36 +301,68 @@ pub enum UpgradeError {
     /// this build.
     #[error(
         "the database is migrating to release line {migrating_to}; run horsies upgrade with a \
-         build of that line; this build is release line {own}; nothing was written"
+         build of that line; this build is release line {own_line}; nothing was written"
     )]
     AdvanceConflict {
         migrating_to: ReleaseLine,
-        own: ReleaseLine,
+        own_line: ReleaseLine,
     },
+    /// The session-work pool admits fewer batch checkouts than a run holds
+    /// at once ([`UPGRADE_SESSIONS`]). Nothing was written. Retryable after
+    /// `pool_size + max_overflow` is raised.
+    #[error(
+        "the session pool admits {sessions} connection(s) for this work; horsies upgrade holds \
+         {required} at once (the advance and the install); raise pool_size + max_overflow; \
+         nothing was written"
+    )]
+    SessionPoolTooSmall { sessions: u32, required: u32 },
+    /// The pools of the handle could not open again. Nothing was written.
+    #[error("the pools of the handle did not open: {cause}; nothing was written")]
+    PoolSettingsRefused { cause: PoolSettingsError },
     /// Workers of a build before the release line hold their liveness
-    /// lock; they never drain for an advance. Nothing was written (in the
-    /// drain, the request stays). Retryable after they stop.
+    /// lock; they never drain for an advance. `state` is what stays.
+    /// Retryable after they stop.
     #[error(
         "workers of a build before the release line are live: {}; stop them, then run \
-         horsies upgrade again",
+         horsies upgrade again; {state}",
         worker_list(.workers, *.reach)
     )]
     WorkersWithoutReleaseLine {
         workers: Vec<String>,
         reach: WorkerListReach,
+        state: AdvanceState,
     },
-    /// The advance wait ended with workers of an older line still waited
-    /// for. The request stays. Retryable: a rerun continues the drain.
+    /// The advance wait ended with workers of `from` still waited for. The
+    /// request stays.
     #[error(
-        "workers of an older release line did not drain within {} s: {}; the advance request \
-         stays; run horsies upgrade again to continue",
+        "workers of an older release line did not drain within {} s: {}; {}",
         .waited.as_secs(),
-        waited_list(.workers, *.reach)
+        waited_list(.workers, *.reach),
+        AdvanceState::Draining { from: *.from, to: *.to }
     )]
     OlderLineWorkersLive {
         workers: Vec<WaitedWorker>,
         reach: WorkerListReach,
         waited: Duration,
+        from: ReleaseLine,
+        to: ReleaseLine,
+    },
+    /// The step that writes `MIGRATING` met its lock wait on
+    /// `horsies_release_line` (a transaction holds the line table: a
+    /// producer write or a liveness take that did not end) on
+    /// [`MIGRATING_LOCK_WAIT_TRIES`] tries. Nothing of it committed; the
+    /// request stays.
+    #[error(
+        "the step that writes MIGRATING waited longer than {} ms for the lock on \
+         horsies_release_line on {attempts} tries; {}",
+        .lock_wait.as_millis(),
+        AdvanceState::Draining { from: *.from, to: *.to }
+    )]
+    LineTableLockWaitExhausted {
+        attempts: u32,
+        lock_wait: Duration,
+        from: ReleaseLine,
+        to: ReleaseLine,
     },
     /// A migration met its lock wait on every run of the install; it rolled
     /// back each time and the migrations before it stay. Retryable: a rerun
@@ -294,12 +392,15 @@ pub enum UpgradeError {
     LineChanged,
     /// The caller cancelled the run.
     #[error("horsies upgrade was interrupted: {at}")]
-    Interrupted { at: InterruptedAt },
-    /// A statement of the run failed. What it wrote is what the steps
-    /// before it wrote, and a `COMMIT` with an unknown outcome may have
-    /// written its step. Retryable when the failure is transient.
-    #[error("a statement of horsies upgrade failed: {cause}")]
-    DatabaseUnavailable { cause: StatementFailure },
+    Interrupted { at: AdvanceState },
+    /// A statement of the run failed. `state` is what the steps before it
+    /// left; a `COMMIT` with an unknown outcome may also have written its
+    /// own step. Retryable when the failure is transient.
+    #[error("a statement of horsies upgrade failed: {cause}; {state}")]
+    DatabaseUnavailable {
+        cause: StatementFailure,
+        state: AdvanceState,
+    },
     /// A row did not have the shape its reader requires. Not retryable.
     #[error("horsies upgrade: {0}")]
     RowDecode(RowDecodeError),
@@ -312,6 +413,9 @@ impl UpgradeError {
             Self::ReleaseLineNewer { .. } => "RELEASE_LINE_NEWER",
             Self::AdvanceInProgress { .. } => "ADVANCE_IN_PROGRESS",
             Self::AdvanceConflict { .. } => "ADVANCE_CONFLICT",
+            Self::SessionPoolTooSmall { .. } => "SESSION_POOL_TOO_SMALL",
+            Self::PoolSettingsRefused { .. } => "POOL_SETTINGS_REFUSED",
+            Self::LineTableLockWaitExhausted { .. } => "LINE_TABLE_LOCK_WAIT_EXHAUSTED",
             Self::WorkersWithoutReleaseLine { .. } => "WORKERS_WITHOUT_RELEASE_LINE",
             Self::OlderLineWorkersLive { .. } => "OLDER_LINE_WORKERS_LIVE",
             Self::LockWaitExhausted { .. } => "LOCK_WAIT_EXHAUSTED",
@@ -582,54 +686,128 @@ pub(crate) enum DrainVerdict {
     WorkersWithoutLine { workers: Vec<String> },
 }
 
-/// The memory of the drain: for each worker whose lock a read found free,
-/// the end of the first read of the run of reads that found it free. One
-/// per run of the command; it holds only the workers of the latest read, so
-/// it is bounded by [`WAITED_WORKER_BATCH`].
-#[derive(Debug, Default)]
+/// A worker that a read found with its lock free: the end of the first
+/// read of the run of reads that found it free, and its owner-gone span.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FreeSeen {
+    first: tokio::time::Instant,
+    span: Duration,
+}
+
+/// Whether every worker seen free fitted in the memory of the drain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LedgerOverflow {
+    /// Every worker seen free is remembered.
+    NoneLeftOut,
+    /// A worker seen free did not fit ([`DRAIN_LEDGER_CAP`]): the drain
+    /// does not end before this instant, the latest end of the span of a
+    /// worker left out.
+    LeftOutUntil(tokio::time::Instant),
+}
+
+/// The memory of the drain, one per run of the command: each worker that a
+/// read found with its lock free, until its owner-gone span passed, also
+/// after its row is gone (the sweep of ended liveness rows can delete a row
+/// before the owner-gone span of the drain: a missing row is not a clean
+/// end). A worker whose lock a read found held forgets its free reads. At
+/// most [`DRAIN_LEDGER_CAP`] workers.
+#[derive(Debug)]
 pub(crate) struct DrainLedger {
-    first_free: std::collections::BTreeMap<String, tokio::time::Instant>,
+    free_seen: std::collections::BTreeMap<String, FreeSeen>,
+    overflow: LedgerOverflow,
+}
+
+impl Default for DrainLedger {
+    fn default() -> Self {
+        Self {
+            free_seen: std::collections::BTreeMap::new(),
+            overflow: LedgerOverflow::NoneLeftOut,
+        }
+    }
 }
 
 impl DrainLedger {
     /// The verdict of `read`, which started at `started` and ended at
-    /// `ended`. A worker whose lock is held forgets its free reads; a worker
-    /// absent from the read ended cleanly (its row was deleted) and is not
-    /// waited for.
+    /// `ended`. The drain ends when the read is complete, no row has a held
+    /// lock, and every worker seen free (in this read or an earlier one) was
+    /// first seen free at least its owner-gone span before `started`.
     pub(crate) fn judge(
         &mut self,
         read: &WaitedRead,
         started: tokio::time::Instant,
         ended: tokio::time::Instant,
     ) -> DrainVerdict {
-        let mut kept = std::collections::BTreeMap::new();
         let mut lineless = Vec::new();
         let mut drained = matches!(read.reach, WorkerListReach::Complete);
+        let mut free_now = std::collections::BTreeSet::new();
         for worker in &read.workers {
             match (worker.lock, worker.record) {
                 (LivenessLock::Held, WaitedRecord::NotRecorded) => {
                     lineless.push(worker.worker_id.clone());
                 }
-                (LivenessLock::Held, WaitedRecord::Recorded { .. }) => drained = false,
+                (LivenessLock::Held, WaitedRecord::Recorded { .. }) => {
+                    drained = false;
+                    let _forgotten = self.free_seen.remove(&worker.worker_id);
+                }
                 (LivenessLock::Free, record) => {
-                    let first = self
-                        .first_free
-                        .get(&worker.worker_id)
-                        .copied()
-                        .unwrap_or(ended);
-                    if started < first + free_worker_span(record) {
+                    let _first_in_read = free_now.insert(worker.worker_id.as_str());
+                    let span = free_worker_span(record);
+                    let first = self.remember(&worker.worker_id, span, ended);
+                    if started < first + span {
                         drained = false;
                     }
-                    let _replaced = kept.insert(worker.worker_id.clone(), first);
                 }
             }
         }
-        self.first_free = kept;
-        match (lineless.is_empty(), drained) {
+        // A worker seen free earlier whose row is gone stays until its span
+        // passed.
+        self.free_seen.retain(|worker_id, seen| {
+            free_now.contains(worker_id.as_str()) || started < seen.first + seen.span
+        });
+        let waiting_absent = self.free_seen.iter().any(|(worker_id, seen)| {
+            !free_now.contains(worker_id.as_str()) && started < seen.first + seen.span
+        });
+        let left_out = match self.overflow {
+            LedgerOverflow::NoneLeftOut => false,
+            LedgerOverflow::LeftOutUntil(until) => started < until,
+        };
+        match (lineless.is_empty(), drained && !waiting_absent && !left_out) {
             (false, _) => DrainVerdict::WorkersWithoutLine { workers: lineless },
             (true, true) => DrainVerdict::Drained,
             (true, false) => DrainVerdict::Waiting,
         }
+    }
+
+    /// The first free read of `worker_id`: the remembered one, or `ended`
+    /// for a worker seen free for the first time, which is remembered when
+    /// it fits ([`DRAIN_LEDGER_CAP`]) and else keeps the drain from ending
+    /// until its span passed.
+    fn remember(
+        &mut self,
+        worker_id: &str,
+        span: Duration,
+        ended: tokio::time::Instant,
+    ) -> tokio::time::Instant {
+        if let Some(seen) = self.free_seen.get(worker_id) {
+            return seen.first;
+        }
+        match self.free_seen.len() < DRAIN_LEDGER_CAP {
+            true => {
+                let _new = self
+                    .free_seen
+                    .insert(worker_id.to_owned(), FreeSeen { first: ended, span });
+            }
+            false => {
+                let until = ended + span;
+                self.overflow = match self.overflow {
+                    LedgerOverflow::NoneLeftOut => LedgerOverflow::LeftOutUntil(until),
+                    LedgerOverflow::LeftOutUntil(earlier) => {
+                        LedgerOverflow::LeftOutUntil(earlier.max(until))
+                    }
+                };
+            }
+        }
+        ended
     }
 }
 
@@ -662,8 +840,9 @@ pub(crate) enum BeginAnswer {
     Migrating,
     /// A worker of an older line holds its lock: nothing changed.
     WorkersLive,
-    /// The step met its lock wait (55P03) and rolled back: nothing changed.
-    LockWaitMet,
+    /// The step met its lock wait of `lock_wait` (55P03) and rolled back:
+    /// nothing changed.
+    LockWaitMet { lock_wait: Duration },
     /// The stored line is not a request: nothing changed.
     NotRequested,
     /// A request to another line: nothing changed.

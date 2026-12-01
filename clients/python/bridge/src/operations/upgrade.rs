@@ -71,14 +71,14 @@ pub async fn upgrade_operation(connection: BrokerConnection, cancel: UpgradeCanc
 
 #[cfg(test)]
 mod tests {
-    use horsies_core::{InterruptedAt, UpgradeError};
+    use horsies_core::{AdvanceState, UpgradeError};
 
     use super::*;
 
     #[test]
     fn a_refused_run_keeps_the_name_and_the_text_of_the_core_report() {
         let record = end_record(upgrade_report(&Err(UpgradeError::Interrupted {
-            at: InterruptedAt::NothingWritten,
+            at: AdvanceState::NothingWritten,
         })));
         assert_eq!(
             record,
