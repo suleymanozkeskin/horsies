@@ -25,16 +25,17 @@ use rand::RngExt;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
-use crate::worker::liveness::LIVENESS_PROBE_INTERVAL;
-
 #[cfg(test)]
 mod tests;
 
 /// `J`: the longest random wait of a held end before its first send after a
-/// confirmation of the liveness lock after a loss. It is the probe interval
-/// of the liveness lock (`P_probe`): the workers that one outage stopped
-/// find the database again within one probe of each other.
-pub(crate) const RECONNECT_JITTER: Duration = LIVENESS_PROBE_INTERVAL;
+/// confirmation of the liveness lock after a loss. Declared: it spreads the
+/// arrivals of the held ends of every worker that one outage stopped (at
+/// the connection pooler, at the database), and how wide that must be
+/// depends on the deployment, not on how fast a worker detects a loss. It
+/// is independent of the liveness probe interval, which may change for
+/// faster detection without changing the burst after a reconnect.
+pub(crate) const RECONNECT_JITTER: Duration = Duration::from_secs(5);
 
 /// How long after a confirmation of the liveness lock after a loss the
 /// finalize batcher runs its steady flushers only: [`RECONNECT_JITTER`],
@@ -43,6 +44,7 @@ pub(crate) const RECONNECT_RAMP: Duration = RECONNECT_JITTER;
 
 /// The part of the jitter window that one wait takes: a value from 0 to 1.
 /// Built only by [`JitterFraction::random`] (and a test constructor).
+/// [`LockRegains::draw_jitter`] gives the fraction of each wait.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct JitterFraction(f64);
 
@@ -77,6 +79,16 @@ pub(crate) fn reconnect_jitter(span_left: Duration, fraction: JitterFraction) ->
     reconnect_jitter_bound(span_left).mul_f64(fraction.0)
 }
 
+/// How the fraction of each reconnect jitter is drawn.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum JitterDraw {
+    /// Uniform from 0 to 1, a new draw per wait.
+    Uniform,
+    /// The same fraction for every wait, for the tests that place a send.
+    #[cfg(test)]
+    Fixed(JitterFraction),
+}
+
 /// Whether the finalize batcher may run surge flushers at an instant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SurgeFlushers {
@@ -99,6 +111,7 @@ enum LastRegain {
 
 struct Shared {
     last: Mutex<LastRegain>,
+    draw: JitterDraw,
     /// Notified at each confirmation after a loss.
     woken: Notify,
 }
@@ -119,12 +132,34 @@ impl fmt::Debug for LockRegains {
 }
 
 impl LockRegains {
-    /// A record with no confirmation after a loss.
+    /// A record with no confirmation after a loss, whose jitter fractions
+    /// are drawn uniformly.
     pub(crate) fn new() -> LockRegains {
+        LockRegains::with_draw(JitterDraw::Uniform)
+    }
+
+    /// A record whose every jitter takes `fraction` of its window, for the
+    /// tests that place a woken send.
+    #[cfg(test)]
+    pub(crate) fn with_fixed_jitter(fraction: JitterFraction) -> LockRegains {
+        LockRegains::with_draw(JitterDraw::Fixed(fraction))
+    }
+
+    fn with_draw(draw: JitterDraw) -> LockRegains {
         LockRegains(Arc::new(Shared {
             last: Mutex::new(LastRegain::NotRegained),
+            draw,
             woken: Notify::new(),
         }))
+    }
+
+    /// The fraction of the next reconnect jitter.
+    pub(crate) fn draw_jitter(&self) -> JitterFraction {
+        match self.0.draw {
+            JitterDraw::Uniform => JitterFraction::random(),
+            #[cfg(test)]
+            JitterDraw::Fixed(fraction) => fraction,
+        }
     }
 
     fn last(&self) -> LastRegain {

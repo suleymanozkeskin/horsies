@@ -108,6 +108,12 @@ horsies.finalize.span_ended
   unit: 1
   recorder: worker
   help: Attempt ends whose end-write span ended before a send applied; stale recovery decides each row.
+horsies.finalize.queue_full
+  prometheus: horsies_finalize_queue_full_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: Plain-success rows that the finalize batcher did not queue because its queue held its bound; each row was not sent and did not change.
 horsies.finalize.unstarted_released
   prometheus: horsies_finalize_unstarted_released_total
   kind: counter
@@ -200,7 +206,7 @@ horsies.telemetry.series.dropped
   unit: 1
   recorder: worker
   help: Samples that were dropped because their metric holds its greatest number of series, by metric.
-  label metric (horsies.metric): "horsies.task.attempts" "horsies.task.attempts.end_not_known" "horsies.task.run.duration" "horsies.task.queue.duration" "horsies.task.slot_wait.duration" "horsies.task.record.duration" "horsies.task.retries" "horsies.task.claims.released" "horsies.task.starts.refused" "horsies.finalize.retries" "horsies.finalize.held_bytes" "horsies.finalize.held_ends" "horsies.finalize.unheld_ends" "horsies.finalize.span_ended" "horsies.finalize.unstarted_released" "horsies.recovery.tasks" "horsies.recovery.pass.failures" "horsies.worker.children.started" "horsies.worker.children.replaced" "horsies.worker.child.boot.duration" "horsies.worker.seats" "horsies.worker.seats.in_use" "horsies.worker.slots.down" "horsies.worker.claim.passes" "horsies.worker.memory.rss" "horsies.telemetry.events.dropped" "horsies.telemetry.series.dropped" "horsies.telemetry.handler.errors" "horsies.telemetry.handler.dropped" "horsies.spans.worker_ended.read_failures" "horsies.worker.info" "horsies.task.sent" "horsies.task.send.duration" "horsies.queue.tasks" "horsies.queue.pending.more_than" "horsies.queue.oldest_pending.age" "horsies.fleet.workers" "horsies.fleet.workers.telemetry_down" "horsies.fleet.seats" "horsies.fleet.seats.in_use" "horsies.fleet.unserved_classes" "horsies.workflows" "horsies.schedule.last_run.age" "horsies.schema.version" "horsies.exporter.collect.duration" "horsies.exporter.collect.errors" "horsies.exporter.collect.failed"
+  label metric (horsies.metric): "horsies.task.attempts" "horsies.task.attempts.end_not_known" "horsies.task.run.duration" "horsies.task.queue.duration" "horsies.task.slot_wait.duration" "horsies.task.record.duration" "horsies.task.retries" "horsies.task.claims.released" "horsies.task.starts.refused" "horsies.finalize.retries" "horsies.finalize.held_bytes" "horsies.finalize.held_ends" "horsies.finalize.unheld_ends" "horsies.finalize.span_ended" "horsies.finalize.queue_full" "horsies.finalize.unstarted_released" "horsies.recovery.tasks" "horsies.recovery.pass.failures" "horsies.worker.children.started" "horsies.worker.children.replaced" "horsies.worker.child.boot.duration" "horsies.worker.seats" "horsies.worker.seats.in_use" "horsies.worker.slots.down" "horsies.worker.claim.passes" "horsies.worker.memory.rss" "horsies.telemetry.events.dropped" "horsies.telemetry.series.dropped" "horsies.telemetry.handler.errors" "horsies.telemetry.handler.dropped" "horsies.spans.worker_ended.read_failures" "horsies.worker.info" "horsies.task.sent" "horsies.task.send.duration" "horsies.queue.tasks" "horsies.queue.pending.more_than" "horsies.queue.oldest_pending.age" "horsies.fleet.workers" "horsies.fleet.workers.telemetry_down" "horsies.fleet.seats" "horsies.fleet.seats.in_use" "horsies.fleet.unserved_classes" "horsies.workflows" "horsies.schedule.last_run.age" "horsies.schema.version" "horsies.exporter.collect.duration" "horsies.exporter.collect.errors" "horsies.exporter.collect.failed"
 horsies.telemetry.handler.errors
   prometheus: horsies_telemetry_handler_errors_total
   kind: counter

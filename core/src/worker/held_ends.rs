@@ -43,7 +43,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use crate::core::config::{ByteSize, HeldResultsBudget, ResolvedHeldResults, WorkerProfile};
 use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::liveness::{LockHold, LockHoldView};
-use crate::worker::reconnect_flush::LockRegains;
+use crate::worker::reconnect_flush::{JitterFraction, LockRegains};
 
 #[cfg(test)]
 mod tests;
@@ -378,6 +378,12 @@ impl HeldEnds {
     /// Complete at the next [`HeldEnds::note_lock_regained`] after this call.
     pub(crate) async fn lock_regained(&self) {
         self.0.regains.regained().await;
+    }
+
+    /// The fraction of the reconnect jitter of an end that a lock
+    /// confirmation after a loss woke now.
+    pub(crate) fn reconnect_jitter_fraction(&self) -> JitterFraction {
+        self.0.regains.draw_jitter()
     }
 
     /// The attempts in hand-over, for the tests of the hand-over order.

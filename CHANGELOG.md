@@ -17,11 +17,21 @@ and there is no migration contract between pre-1.0 versions.
   ends plus the tasks in flight; the earlier bound, `2 x claim budget`, was
   full with 16 held ends and 16 tasks in flight on a worker of 16 seats with
   no prefetch buffer and a claimed limit at most the seats, and the next
-  submit stopped the worker. When the liveness lock is confirmed again
-  after a loss, each held end that waits between two sends waits a random
-  time from 0 to `min(5 s, half of the time left in its span)` before its
-  send, and for 5 s the batcher runs its steady flushers only: no surge
-  flusher starts, and a running surge flusher takes no new batch.
+  submit stopped the worker. A submit on a full queue no longer stops the
+  worker: the row is not queued and not sent, a held end sends it again
+  within its span, an end that is not held ends its span, and the new
+  counter `horsies.finalize.queue_full` (Prometheus
+  `horsies_finalize_queue_full_total`) counts it. A row joins a batch when
+  at least `runner_heartbeat_interval_ms` less 250 ms of its span is left,
+  so a batch statement's deadline is cut by at most 250 ms; before, the one
+  send of an end that is not held (every end under
+  `OutageTolerance.none()`) always had less than that left at the take and
+  was written in a statement of its own. When the liveness lock is
+  confirmed again after a loss, each held end that waits between two sends
+  waits a random time from 0 to `min(5 s, half of the time left in its
+  span)` before its send, and for 5 s the batcher runs its steady flushers
+  only: no surge flusher starts, and a running surge flusher takes no new
+  batch.
 
 - **TypeScript: send a task in the caller's transaction.** `appDatabases` in
   the config of `Horsies.create` declares the databases whose transactions a

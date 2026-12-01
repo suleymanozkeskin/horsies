@@ -211,6 +211,7 @@ pub enum MetricId {
     FinalizeHeldEnds,
     FinalizeUnheldEnds,
     FinalizeSpanEnded,
+    FinalizeQueueFull,
     FinalizeUnstartedReleased,
     RecoveryTasks,
     RecoveryPassFailures,
@@ -248,7 +249,7 @@ pub enum MetricId {
 
 impl MetricId {
     /// Every metric, in declaration order.
-    pub const ALL: [Self; 47] = [
+    pub const ALL: [Self; 48] = [
         Self::TaskAttempts,
         Self::TaskAttemptsEndNotKnown,
         Self::TaskRunDuration,
@@ -263,6 +264,7 @@ impl MetricId {
         Self::FinalizeHeldEnds,
         Self::FinalizeUnheldEnds,
         Self::FinalizeSpanEnded,
+        Self::FinalizeQueueFull,
         Self::FinalizeUnstartedReleased,
         Self::RecoveryTasks,
         Self::RecoveryPassFailures,
@@ -315,6 +317,7 @@ impl MetricId {
             Self::FinalizeHeldEnds => &FINALIZE_HELD_ENDS,
             Self::FinalizeUnheldEnds => &FINALIZE_UNHELD_ENDS,
             Self::FinalizeSpanEnded => &FINALIZE_SPAN_ENDED,
+            Self::FinalizeQueueFull => &FINALIZE_QUEUE_FULL,
             Self::FinalizeUnstartedReleased => &FINALIZE_UNSTARTED_RELEASED,
             Self::RecoveryTasks => &RECOVERY_TASKS,
             Self::RecoveryPassFailures => &RECOVERY_PASS_FAILURES,
@@ -525,6 +528,15 @@ static FINALIZE_SPAN_ENDED: MetricSpec = MetricSpec {
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
     help: "Attempt ends whose end-write span ended before a send applied; stale recovery decides each row.",
+    labels: &[],
+};
+
+static FINALIZE_QUEUE_FULL: MetricSpec = MetricSpec {
+    name: "horsies.finalize.queue_full",
+    kind: MetricKind::Counter,
+    unit: MetricUnit::Count,
+    recorder: Recorder::Worker,
+    help: "Plain-success rows that the finalize batcher did not queue because its queue held its bound; each row was not sent and did not change.",
     labels: &[],
 };
 

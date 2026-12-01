@@ -481,7 +481,7 @@ async fn plain_success_send(
         Err(RowNotWritten::WriteFailed(_)) => {
             Err(failed_send(task_id, WriteFailure::CommitUnknown))
         }
-        Err(RowNotWritten::SpanEndedInQueue) => {
+        Err(RowNotWritten::SpanEndedInQueue | RowNotWritten::QueueFull { .. }) => {
             Err(failed_send(task_id, WriteFailure::RowUnchanged))
         }
         Err(RowNotWritten::StatementCancelledAtStop | RowNotWritten::NotSentAtStop) => {

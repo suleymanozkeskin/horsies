@@ -681,32 +681,37 @@ async fn a_cancelled_caller_leaves_its_row_written() {
         .is_cancelled());
 }
 
+/// A submit on a full queue is not queued: its answer is `QueueFull` with
+/// the bound, at once, and its row is never sent. The rows queued before it
+/// are written.
 #[tokio::test]
-async fn a_full_queue_is_a_defect() {
+async fn a_submit_on_a_full_queue_is_answered_queue_full_and_not_sent() {
+    let bound_of_two = NonZeroUsize::new(2).expect("2 is not zero");
     let harness = harness_with(
         Gate::opened(),
         Box::new(all_applied),
-        NonZeroUsize::new(2).expect("2 is not zero"),
+        bound_of_two,
         steady_only(),
     );
     let first = call(&harness.batcher, "a");
     let second = call(&harness.batcher, "b");
 
     // The three submit with no yield, before a flusher takes a row.
-    let third = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        harness.batcher.submit(row("c"), far_span_end())
-    }));
+    let third = harness.batcher.submit(row("c"), far_span_end());
 
-    let payload = match third {
-        Ok(_pending) => panic!("a third row passed a queue bound of two"),
-        Err(payload) => payload,
-    };
-    assert!(panic_text(payload.as_ref()).contains("its bound"));
+    assert_eq!(
+        third.answer().await,
+        Err(RowNotWritten::QueueFull {
+            bound: bound_of_two
+        })
+    );
     let answers = answers_of(vec![first, second]).await;
     assert_eq!(
         answers.iter().map(ok_task_id).collect::<Vec<_>>(),
         tasks(&["a", "b"])
     );
+    let written: Vec<Uuid> = harness.record.batches().into_iter().flatten().collect();
+    assert_eq!(written, tasks(&["a", "b"]));
 }
 
 // ---------------------------------------------------------------------------
@@ -1631,7 +1636,15 @@ async fn no_surge_flusher_starts_in_the_reconnect_ramp() {
     ];
     harness.batcher.lock_regains().note();
 
-    handles.extend(submit_together(&harness.batcher, &numbered("w", FUSED_BATCH_MAX_ROWS)).await);
+    // No yield between the submits and the read: `admit` raises the count
+    // of a surge flusher in the submit itself, so the read sees a surge
+    // flusher that the submit started before its first take could end it.
+    handles.extend(calls(
+        &harness.batcher,
+        &numbered("w", FUSED_BATCH_MAX_ROWS),
+    ));
+    assert_eq!(harness.batcher.running_flushers().surge, 0);
+    settle().await;
 
     assert_eq!(harness.record.out(), STEADY_FLUSHERS);
     assert_eq!(harness.batcher.running_flushers().surge, 0);
@@ -1696,4 +1709,49 @@ async fn a_running_surge_flusher_takes_no_batch_in_the_reconnect_ramp() {
             .expect("the answer task ended without a panic");
         assert!(answer.is_ok(), "{answer:?}");
     }
+}
+
+// ---------------------------------------------------------------------------
+// The slack of the short-span rule
+// ---------------------------------------------------------------------------
+
+/// A row with `I` less the slack of its span left is `Full`; a row with
+/// less is `Short`.
+#[tokio::test(start_paused = true)]
+async fn a_row_within_the_slack_of_the_statement_bound_is_full() {
+    let now = tokio::time::Instant::now();
+    let at_slack = now + STATEMENT_BOUND - SHORT_SPAN_SLACK;
+    assert_eq!(span_left_at(at_slack, now, STATEMENT_BOUND), SpanLeft::Full);
+    assert_eq!(
+        span_left_at(at_slack - Duration::from_millis(1), now, STATEMENT_BOUND),
+        SpanLeft::Short
+    );
+}
+
+/// On a real clock: two ends that are not held, each with a span of `I`
+/// from its submit (as the writer sets the one send of such an end), wait
+/// behind a busy statement. The take comes after their submits, so each
+/// has less than `I` left; within the slack, they form one batch instead of
+/// one statement each.
+#[tokio::test]
+async fn rows_with_a_span_of_the_statement_bound_from_their_submit_batch_together() {
+    let harness = harness_with(Gate::shut(), Box::new(all_applied), QUEUE_BOUND, bound(1));
+    let busy = submit_alone(&harness.batcher, "busy").await;
+    let unheld: Vec<JoinHandle<RowAnswer>> = ["u1", "u2"]
+        .into_iter()
+        .map(|name| {
+            let span_end = tokio::time::Instant::now() + STATEMENT_BOUND;
+            tokio::spawn(harness.batcher.submit(row(name), span_end).answer())
+        })
+        .collect();
+    settle().await;
+    harness.gate.open();
+
+    assert!(answer_of(busy).await.is_ok());
+    let answers = answers_of(unheld).await;
+    assert!(answers.iter().all(Result::is_ok), "{answers:?}");
+    assert_eq!(
+        harness.record.batches(),
+        vec![tasks(&["busy"]), tasks(&["u1", "u2"])]
+    );
 }

@@ -38,11 +38,18 @@
 //! Each row comes with the end of the end-write span of its send. At each
 //! take, a flusher first answers each queued row whose span ended, with
 //! [`RowNotWritten::SpanEndedInQueue`] and no statement. Then a row with at
-//! least the statement bound `I` of its span left (the uncut end-write
-//! deadline) joins a batch of such rows, whose statement has the deadline
-//! `I`; a row with less left is written alone, with the time it has left.
+//! least the statement bound `I` of its span left, less
+//! [`SHORT_SPAN_SLACK`], joins a batch of such rows, whose statement has the
+//! deadline of the earliest span end of its rows: at least `I` less the
+//! slack. A row with less left is written alone, with the time it has left.
 //! So no row's send runs past its own span, and no row cuts the deadline of
-//! a row with more time left.
+//! another row by more than the slack. The slack lets a row whose span is
+//! `I` from its read (the one send of an end that is not held) join a batch
+//! when a flusher takes it within the slack of its read.
+//!
+//! The queue holds at most `max_queued_rows` rows. A submit on a full queue
+//! is answered at once with [`RowNotWritten::QueueFull`]: the row is not
+//! sent and does not change.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
@@ -305,6 +312,14 @@ pub enum RowNotWritten {
     /// the queue: the row was not sent and did not change.
     #[error("the end-write span of the row ended before its batch was sent; the row was not sent")]
     SpanEndedInQueue,
+    /// The queue held `bound` rows, its bound, at the submit: the row was not
+    /// queued, not sent, and did not change. Only ends whose rows recovery
+    /// or a cancel moved away while their send ran can fill the queue.
+    #[error(
+        "the finalize batch queue held {bound} rows, its bound; the row was not queued and not \
+         sent"
+    )]
+    QueueFull { bound: NonZeroUsize },
 }
 
 /// What [`FinalizeBatcher::close`] saw.
@@ -426,27 +441,40 @@ struct QueuedRow {
     span_end: SpanEnd,
 }
 
-/// Why a submit is refused. Both are defects of the caller.
+/// Why a submit is not queued.
 enum SubmitRefusal {
+    /// The batcher closed: a defect of the caller.
     Closed,
-    QueueFull { held: usize },
+    /// The queue holds its bound: the row is answered at once through
+    /// `answer` with [`RowNotWritten::QueueFull`].
+    QueueFull { answer: oneshot::Sender<RowAnswer> },
 }
+
+/// How much of its span a queued row may lack against the statement bound
+/// `I` and still join a batch of rows with `I` left: the time between the
+/// read of an end and the take of its row, when a flusher takes it at once
+/// or after one statement of normal latency. A batch statement's deadline
+/// is cut by at most this much.
+pub(crate) const SHORT_SPAN_SLACK: Duration = Duration::from_millis(250);
 
 /// How much of its span a queued row has left at a take, against the
 /// statement bound `I` of the batcher.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SpanLeft {
-    /// At least `I`: its send has the uncut deadline, as every row of a
-    /// batch of such rows.
+    /// At least `I` less [`SHORT_SPAN_SLACK`]: it joins a batch of such
+    /// rows, whose deadline is cut by at most the slack.
     Full,
-    /// Less than `I`: its send has the time left, so it is written alone.
+    /// Less than `I` less the slack: its send has the time left, so it is
+    /// written alone.
     Short,
 }
 
 /// How much of its span a row whose span ends at `span_end` has left at
-/// `now`, against `statement_bound`. Pure.
+/// `now`, against `statement_bound` less [`SHORT_SPAN_SLACK`]. Pure.
 fn span_left_at(span_end: SpanEnd, now: Instant, statement_bound: Duration) -> SpanLeft {
-    match span_end.saturating_duration_since(now) >= statement_bound {
+    match span_end.saturating_duration_since(now)
+        >= statement_bound.saturating_sub(SHORT_SPAN_SLACK)
+    {
         true => SpanLeft::Full,
         false => SpanLeft::Short,
     }
@@ -657,9 +685,7 @@ impl State {
             BatcherState::Closed => return Err(SubmitRefusal::Closed),
         }
         if self.queue.len() >= max_queued_rows.get() {
-            return Err(SubmitRefusal::QueueFull {
-                held: self.queue.len(),
-            });
+            return Err(SubmitRefusal::QueueFull { answer });
         }
         let key = RowKey(self.next_key);
         self.next_key = self.next_key.wrapping_add(1);
@@ -807,8 +833,9 @@ impl<W: SuccessBatchWrite> Shared<W> {
     /// cause: each row is then written alone, once, and gets the answer of
     /// its own write. A failure that is not about one row (not sent, an
     /// unknown outcome, a broken contract) is the answer of every row.
-    async fn write_and_answer(&self, rows: &[QueuedRow]) {
-        let batch = batch_of(rows);
+    async fn write_and_answer(&self, fused: &FusedBatch) {
+        let rows = fused.rows();
+        let batch = batch_of(fused);
         let error = match self.write.write(&batch, earliest_span_end(rows)).await {
             Ok(outcomes) => {
                 tracing::debug!(rows = rows.len(), "the finalize batch wrote its rows");
@@ -847,7 +874,8 @@ impl<W: SuccessBatchWrite> Shared<W> {
 
     /// Write one row as a batch of one.
     async fn write_alone(&self, queued: &QueuedRow) -> RowAnswer {
-        let batch = batch_of(std::slice::from_ref(queued));
+        let batch = SuccessBatch::new(vec![queued.row.clone()])
+            .expect("one row is a batch inside its bound");
         match self.write.write(&batch, queued.span_end).await {
             Ok(outcomes) => Ok(outcomes
                 .into_outcomes()
@@ -890,11 +918,17 @@ fn earliest_span_end(rows: &[QueuedRow]) -> SpanEnd {
         .expect("take_batch takes at least one row")
 }
 
-/// The batch of rows that [`State::take_batch`] took: 1 to the maximum, no
-/// task id twice.
-fn batch_of(rows: &[QueuedRow]) -> SuccessBatch {
-    SuccessBatch::new(rows.iter().map(|queued| queued.row.clone()).collect())
-        .expect("take_batch takes 1 to FUSED_BATCH_MAX_ROWS rows with distinct task ids")
+/// The statement rows of a checked fused batch: 1 to the maximum, no task
+/// id twice.
+fn batch_of(fused: &FusedBatch) -> SuccessBatch {
+    SuccessBatch::new(
+        fused
+            .rows()
+            .iter()
+            .map(|queued| queued.row.clone())
+            .collect(),
+    )
+    .expect("take_batch takes 1 to FUSED_BATCH_MAX_ROWS rows with distinct task ids")
 }
 
 /// The count and the rows of one running flusher. It lowers the count when
@@ -971,7 +1005,7 @@ async fn flush<W: SuccessBatchWrite>(shared: Arc<Shared<W>>, role: FlusherRole) 
         // A shape defect panics here, outside the lock: the drop of `running`
         // drops the answers of its rows, so each caller fails loud.
         let batch = FusedBatch::of_taken(rows);
-        shared.write_and_answer(batch.rows()).await;
+        shared.write_and_answer(&batch).await;
         running.finish_batch();
     }
 }
@@ -1015,10 +1049,11 @@ impl PendingRow {
 
 /// Group commit of plain-success writes; see the module documentation.
 ///
-/// Each end submits one row at a time, so the queue never holds more rows
-/// than the worker has ends held and tasks in flight. `max_queued_rows`
-/// bounds it (on a worker: `finalize_queue_bound`, strictly above both); a
-/// full queue is a defect.
+/// Each end submits one row at a time, so the queue holds at most one row
+/// per end in a plain-success send. `max_queued_rows` bounds it (on a
+/// worker: `finalize_queue_bound`, strictly above the held ends plus the
+/// tasks in flight); a submit on a full queue is answered
+/// [`RowNotWritten::QueueFull`].
 pub struct FinalizeBatcher<W: SuccessBatchWrite> {
     shared: Arc<Shared<W>>,
 }
@@ -1098,9 +1133,11 @@ impl<W: SuccessBatchWrite> FinalizeBatcher<W> {
     ///
     /// Must run inside a tokio runtime: a flusher is a task.
     ///
-    /// Panics (defects of the caller): the batcher is closed; the queue
-    /// holds `max_queued_rows` rows. Also raises the panic of a flusher that
-    /// ended with one.
+    /// A queue that holds `max_queued_rows` rows does not take the row: its
+    /// answer is [`RowNotWritten::QueueFull`] at once.
+    ///
+    /// Panics (a defect of the caller): the batcher is closed. Also raises
+    /// the panic of a flusher that ended with one.
     pub fn submit(&self, row: PlainSuccess, span_end: SpanEnd) -> PendingRow {
         let task_id = row.task_id;
         let (sender, receiver) = oneshot::channel();
@@ -1128,10 +1165,13 @@ impl<W: SuccessBatchWrite> FinalizeBatcher<W> {
             Err(SubmitRefusal::Closed) => {
                 panic!("task {task_id}: a plain-success write after the finalize batcher closed")
             }
-            Err(SubmitRefusal::QueueFull { held }) => panic!(
-                "task {task_id}: the finalize batch queue holds {held} rows, its bound; each row \
-                 in flight submits once"
-            ),
+            Err(SubmitRefusal::QueueFull { answer }) => {
+                // The receiver is held below, so the answer is read.
+                let _sent = answer.send(Err(RowNotWritten::QueueFull {
+                    bound: self.shared.max_queued_rows,
+                }));
+                PendingRow { task_id, receiver }
+            }
         }
     }
 

@@ -44,7 +44,7 @@ use crate::worker::held_ends::{
     HeldEndTicket, HeldEnds, HeldEndsCapacity, Reservation, UnheldEndSend,
 };
 use crate::worker::liveness::LIVENESS_PROBE_INTERVAL;
-use crate::worker::reconnect_flush::{reconnect_jitter, JitterFraction};
+use crate::worker::reconnect_flush::reconnect_jitter;
 
 #[cfg(test)]
 mod tests;
@@ -369,12 +369,13 @@ pub(crate) fn left_after(earlier: SpanEndState, this_send: SpanEndState) -> Span
 
 /// The wait of an end that a confirmation of the liveness lock after a loss
 /// woke, before its next send: [`reconnect_jitter`] of the span that `hold`
-/// has left now, with a random [`JitterFraction`]. An end with no span left
-/// waits nothing.
-async fn wait_reconnect_jitter(hold: &EndHold, sends_done: u32) {
+/// has left now, with the fraction that `wake` draws (uniform on a worker).
+/// An end with no span left waits nothing.
+async fn wait_reconnect_jitter(hold: &EndHold, sends_done: u32, wake: &HeldEnds) {
     match hold.span_left(sends_done) {
         Some(span_left) => {
-            tokio::time::sleep(reconnect_jitter(span_left, JitterFraction::random())).await;
+            let fraction = wake.reconnect_jitter_fraction();
+            tokio::time::sleep(reconnect_jitter(span_left, fraction)).await;
         }
         None => {}
     }
@@ -462,7 +463,7 @@ where
                 tokio::select! {
                     () = tokio::time::sleep(wait.min(time_left)) => {}
                     () = wake.lock_regained() => {
-                        wait_reconnect_jitter(hold, sends_before + sends).await;
+                        wait_reconnect_jitter(hold, sends_before + sends, wake).await;
                     }
                 }
             }
