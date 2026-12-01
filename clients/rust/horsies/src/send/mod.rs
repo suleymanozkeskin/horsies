@@ -29,9 +29,10 @@ pub use crate::rerun::TokioPostgresCaller;
 /// (`SendInRetry`).
 pub use horsies_core::{
     AppDatabaseName, AppDatabaseNameRefused, AppDatabaseNotDeclared, AppDatabases,
-    AppDatabasesRefused, CallerTransactionAfter, CommandIdInvalid, CommandReadError, CommandResult,
-    FoundInstallation, InstallationId, LineAdvanceSeen, LineReadFailure, LineStage, ReleaseLine,
-    SendInHandleError, SendInRetry, TaskSendInError, TaskSendRefused, TransactionNotUsableReason,
+    AppDatabasesRefused, CallerTransactionAfter, CommandIdInvalid, CommandReadError,
+    CommandReadHandleError, CommandResult, FoundInstallation, InstallationId, LineAdvanceSeen,
+    LineReadFailure, LineStage, ReleaseLine, SendInHandleError, SendInRetry, TaskSendInError,
+    TaskSendRefused, TransactionNotUsableReason,
 };
 /// The caller's transaction and its adapters, shared with the rerun in the
 /// caller's transaction (`horsies::rerun`).

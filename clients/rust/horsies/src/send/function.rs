@@ -46,7 +46,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use super::options::{send_retention, SendStart, TaskSendOptions};
-use super::send_in::{AppTransaction, Queued, TaskSendApplied};
+use super::send_in::{AppTransaction, CommandId, Queued, TaskSendApplied};
 use crate::app::SendSuppression;
 use crate::process_state::refuse_in_a_fork;
 use crate::task::body::encode_send_input;
@@ -588,7 +588,10 @@ where
         &self,
         transaction: &mut AppTransaction<'_, C>,
         input: A,
-    ) -> Result<Queued<TaskSendApplied<T, E>, TaskSendRefused>, TaskSendInError<C::Error>> {
+    ) -> Result<
+        Queued<TaskSendApplied<T, E>, TaskSendRefused>,
+        TaskSendInError<C::Error, CommandId<TaskSendApplied<T, E>, TaskSendRefused>>,
+    > {
         self.function
             .send_in_with_options(transaction, self.options.clone(), input)
             .await

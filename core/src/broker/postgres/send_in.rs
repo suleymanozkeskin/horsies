@@ -17,9 +17,9 @@ use crate::core::history::rerun::caller::{
 };
 use crate::core::task::send_in::{
     classify_send_in_failure, send_in_answer, task_send_result, CommandId, CommandIdInvalid,
-    CommandReadError, CommandResult, LineAdvanceSeen, LineReadFailure, RecordedCommand,
-    SendInFailure, SendInHandleError, SendInRefusal, TaskSendApplied, TaskSendInError,
-    TaskSendRefused, SEND_IN, SEND_IN_COLUMNS,
+    CommandReadError, CommandReadHandleError, CommandResult, LineAdvanceSeen, LineReadFailure,
+    RecordedCommand, SendInFailure, SendInHandleError, SendInRefusal, TaskSendApplied,
+    TaskSendInError, TaskSendRefused, SEND_IN, SEND_IN_COLUMNS,
 };
 use crate::db::{CheckoutClass, ParameterType, Row, TypedStatement};
 
@@ -294,18 +294,18 @@ impl PostgresBroker {
     /// checked out as batch work, within its caller deadline. Reads only;
     /// installs no schema.
     ///
-    /// Errors: [`CommandReadError::HandleConnectFailed`] (the pools could
-    /// not be opened again), [`CommandReadError::ReadFailed`],
+    /// Errors: [`CommandReadError::HandleConnectFailed`] with
+    /// [`CommandReadHandleError::PoolsNotReopened`] (the pools could not be
+    /// opened again), [`CommandReadError::ReadFailed`],
     /// [`CommandReadError::AnswerUnreadable`] (a row outside the function's
     /// contract).
     pub async fn read_command(
         &self,
         command_id: CommandId,
     ) -> Result<RecordedCommand, CommandReadError> {
-        let open = self
-            .core
-            .pools()
-            .map_err(CommandReadError::HandleConnectFailed)?;
+        let open = self.core.pools().map_err(|refused| {
+            CommandReadError::HandleConnectFailed(CommandReadHandleError::PoolsNotReopened(refused))
+        })?;
         let statement = &COMMAND_RESULT;
         let id = command_id.as_uuid();
         let bound = statement.bind().value(&id).finish();

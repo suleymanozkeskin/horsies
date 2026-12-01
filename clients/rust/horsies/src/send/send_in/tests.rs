@@ -37,6 +37,12 @@ async fn lossy_receipt(receipt: LossyReceipt) -> Result<u32, TaskError<Infallibl
     Ok(receipt.order_id)
 }
 
+/// A task that no app of these tests registers.
+#[horsies::task("unregistered_receipt")]
+async fn unregistered_receipt(order_id: u32) -> Result<u32, TaskError<Infallible>> {
+    Ok(order_id)
+}
+
 /// A transaction that records each statement it is asked to run and runs
 /// none: every test here expects no statement.
 #[derive(Default)]
@@ -109,7 +115,10 @@ async fn send_in_recorded(
     database: &DeclaredAppDatabase,
     options: TaskSendOptions,
 ) -> (
-    Result<Queued<TaskSendApplied<u32, Infallible>, TaskSendRefused>, TaskSendInError<NotRun>>,
+    Result<
+        Queued<TaskSendApplied<u32, Infallible>, TaskSendRefused>,
+        TaskSendInFailure<u32, Infallible, NotRun>,
+    >,
     Vec<&'static str>,
 ) {
     let mut caller = RecordingTransaction::default();
@@ -269,6 +278,32 @@ async fn a_database_that_the_sending_app_does_not_declare_is_refused_and_runs_no
     assert!(ran.is_empty());
 }
 
+/// The generated `send_in` through an app that does not register the task
+/// is `ValidationFailed` with the cause `Check`, and runs nothing in the
+/// caller's transaction.
+#[tokio::test]
+async fn the_generated_send_in_through_an_app_without_the_task_runs_nothing() {
+    let app = Horsies::new(config_declaring(core_declared())).unwrap();
+    let core = app.app_database("core").unwrap();
+    let mut caller = RecordingTransaction::default();
+    let refused =
+        unregistered_receipt::send_in(&app, &mut AppTransaction::new(&mut caller, &core), 7)
+            .await
+            .unwrap_err();
+    match &refused {
+        TaskSendInError::ValidationFailed { message, cause } => {
+            assert_eq!(*cause, horsies_core::BrokerRefusalCause::Check);
+            assert!(message.contains("unregistered_receipt"), "{message}");
+        }
+        other => panic!("expected ValidationFailed, got {other:?}"),
+    }
+    assert_eq!(
+        refused.transaction_after(),
+        CallerTransactionAfter::Unchanged
+    );
+    assert!(caller.ran.is_empty());
+}
+
 /// A command id reads back from its text; a text outside the rule names
 /// the rule.
 #[test]
@@ -316,7 +351,9 @@ fn each_record_of_a_task_send_is_its_typed_answer() {
     let id = horsies_core::CommandId::mint().expect("a command id");
     let holder = Uuid::new_v4();
     let read = |recorded: RecordedCommand| -> ReceiptResult {
-        TaskSendApplied::<u32, Infallible>::of_recorded(id, recorded, &reads)
+        <TaskSendApplied<u32, Infallible> as sealed::Sealed<TaskSendRefused>>::of_recorded(
+            id, recorded, &reads,
+        )
     };
     match read(RecordedCommand::Task) {
         Ok(CommandResult::Applied(TaskSendApplied::Enqueued(handle))) => {
