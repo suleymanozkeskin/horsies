@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from datetime import datetime
 from typing import (
     TYPE_CHECKING,
@@ -11,6 +11,7 @@ from typing import (
     Generic,
     Literal,
     assert_never,
+    cast,
 )
 
 from horsies.core.errors import HorsiesErrorCode, WorkflowValidationError
@@ -31,6 +32,79 @@ if TYPE_CHECKING:
 
 
 # =============================================================================
+# Node comparison and display
+# =============================================================================
+
+_LINK_FIELD_NAMES: frozenset[str] = frozenset(
+    {'waits_for', 'args_from', 'workflow_context_from'},
+)
+"""The fields that hold other nodes. Equality and repr read them by label, never by value."""
+
+
+def _node_label(node: AnyNode) -> str:
+    """A short name for a linked node: its target name and its node id. Pure."""
+    return f'{node_target_name(node)}[node_id={node.node_id!r}]'
+
+
+def _link_labels(links: Sequence[AnyNode] | None) -> tuple[str, ...] | None:
+    match links:
+        case None:
+            return None
+        case _:
+            return tuple(_node_label(link) for link in links)
+
+
+def _args_from_labels(args_from: Mapping[str, AnyNode]) -> tuple[tuple[str, str], ...]:
+    return tuple(sorted((name, _node_label(source)) for name, source in args_from.items()))
+
+
+def _node_links_signature(node: AnyNode) -> tuple[Any, ...]:
+    """The links of a node as labels, in one level. Cost is linear in the link count."""
+    return (
+        _link_labels(node.waits_for),
+        _args_from_labels(node.args_from),
+        _link_labels(node.workflow_context_from),
+    )
+
+
+def _node_value_fields(node: AnyNode) -> dict[str, Any]:
+    """Own (non-link) fields that take part in equality."""
+    return {
+        node_field.name: getattr(node, node_field.name)
+        for node_field in fields(node)
+        if node_field.compare and node_field.name not in _LINK_FIELD_NAMES
+    }
+
+
+def _nodes_equal(left: AnyNode, right: AnyNode) -> bool:
+    """Equal when own fields are equal and the links name the same nodes.
+
+    A linked node is compared by target name and `node_id`, not by value. A value
+    comparison walks every path of the graph and grows with the chain length twice
+    per link kind. Pure.
+    """
+    return _node_value_fields(left) == _node_value_fields(right) and (
+        _node_links_signature(left) == _node_links_signature(right)
+    )
+
+
+def _node_repr(node: AnyNode) -> str:
+    """The repr of a node: own fields by value, linked nodes by label. Pure."""
+    parts = [
+        f'{node_field.name}={getattr(node, node_field.name)!r}'
+        for node_field in fields(node)
+        if node_field.repr and node_field.name not in _LINK_FIELD_NAMES
+    ]
+    waits_for, args_from, context_from = _node_links_signature(node)
+    parts.append(f'waits_for={list(waits_for)!r}')
+    parts.append(f'args_from={dict(args_from)!r}')
+    parts.append(
+        f'workflow_context_from={None if context_from is None else list(context_from)!r}',
+    )
+    return f'{type(node).__name__}({", ".join(parts)})'
+
+
+# =============================================================================
 # NodeKey (typed, stable id)
 # =============================================================================
 
@@ -48,7 +122,7 @@ class NodeKey(Generic[OkT_co, CodeT_co]):
 # =============================================================================
 
 
-@dataclass
+@dataclass(eq=False, repr=False)
 class TaskNode(Generic[OkT_co, CodeT_co]):
     """
     A node in the workflow DAG representing a single task execution.
@@ -185,6 +259,14 @@ class TaskNode(Generic[OkT_co, CodeT_co]):
     _frozen: bool = field(default=False, init=False, repr=False, compare=False)
     """Set by WorkflowSpec._freeze_graph() to make this node immutable."""
 
+    def __eq__(self, other: object) -> bool:
+        if other.__class__ is not self.__class__:
+            return NotImplemented
+        return _nodes_equal(self, cast('TaskNode[Any, Any]', other))
+
+    def __repr__(self) -> str:
+        return _node_repr(self)
+
     def __setattr__(self, name: str, value: Any) -> None:
         """Frozen guard + clear _node_id_auto_derived when node_id is set."""
         if getattr(self, '_frozen', False):
@@ -225,7 +307,7 @@ class TaskNode(Generic[OkT_co, CodeT_co]):
 # =============================================================================
 
 
-@dataclass
+@dataclass(eq=False, repr=False)
 class SubWorkflowNode(Generic[OkT_co]):
     """
     A node that runs a child workflow as a composite task.
@@ -346,6 +428,14 @@ class SubWorkflowNode(Generic[OkT_co]):
 
     _frozen: bool = field(default=False, init=False, repr=False, compare=False)
     """Set by WorkflowSpec._freeze_graph() to make this node immutable."""
+
+    def __eq__(self, other: object) -> bool:
+        if other.__class__ is not self.__class__:
+            return NotImplemented
+        return _nodes_equal(self, cast('SubWorkflowNode[Any]', other))
+
+    def __repr__(self) -> str:
+        return _node_repr(self)
 
     def __setattr__(self, name: str, value: Any) -> None:
         """Frozen guard + clear _node_id_auto_derived when node_id is set."""

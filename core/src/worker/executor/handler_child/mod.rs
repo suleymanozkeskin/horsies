@@ -120,7 +120,21 @@ impl HandlerChildBounds {
         stop_flush: HANDLER_STOP_FLUSH,
         stop_exit: CHILD_STOP_TIMEOUT,
     };
+
+    /// The longest [`HandlerChildRun::stop`] of a child with these bounds
+    /// whose exit after a `SIGKILL` is awaited for `kill_wait`: the stop
+    /// flush, the stop exit, and two kill waits. Past it the supervision is
+    /// aborted. Pure.
+    pub(crate) const fn stop_bound(self, kill_wait: Duration) -> Duration {
+        self.stop_flush
+            .saturating_add(self.stop_exit)
+            .saturating_add(kill_wait.saturating_mul(STOP_KILL_WAITS))
+    }
 }
+
+/// The kill waits that [`HandlerChildBounds::stop_bound`] gives a stop of
+/// the handler child after its stop exit bound.
+const STOP_KILL_WAITS: u32 = 2;
 
 /// What the handler child of a worker runs.
 #[derive(Debug, Clone)]
@@ -338,7 +352,7 @@ impl HandlerChildRun {
     /// within these bounds and two kill waits is aborted.
     pub async fn stop(mut self) -> HandlerChildStopped {
         self.stop.request(Instant::now() + self.bounds.stop_flush);
-        let bound = self.bounds.stop_flush + self.bounds.stop_exit + self.kill_wait * 2;
+        let bound = self.bounds.stop_bound(self.kill_wait);
         match tokio::time::timeout(bound, &mut self.task.0).await {
             Ok(Ok(())) => HandlerChildStopped::Ended,
             Ok(Err(joined)) if joined.is_panic() => std::panic::resume_unwind(joined.into_panic()),

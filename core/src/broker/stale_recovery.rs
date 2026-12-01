@@ -52,7 +52,7 @@ use crate::telemetry::trace_carrier::StoredTraceId;
 use super::error::BrokerError;
 
 /// The largest batch that a recovery function takes (`p_batch_size`).
-const RECOVERY_BATCH_LIMIT: i32 = 10_000;
+pub(crate) const RECOVERY_BATCH_LIMIT: i32 = 10_000;
 
 /// The rows of one recovery statement: 1 to 10 000, the range the recovery
 /// functions accept.
@@ -225,6 +225,29 @@ static REQUEUE_STALE_CLAIMS: TypedStatement = TypedStatement::new(
         ParameterType::Timestamptz,
         ParameterType::Int4,
     ],
+);
+
+/// `horsies_requeue_stale_claims` with the evidence `OWNER_GONE` for the
+/// claims of a stopping worker: the owner is the worker itself, and the
+/// claim bound is the time of this statement on the database clock, so
+/// every claim that committed before it is in. In the same statement, one
+/// wake (`'new'`, the payload of a new PENDING row) per queue of the
+/// requeued rows; the uncorrelated subquery runs the wakes once, when the
+/// first requeued row is read, and not at all when no row was requeued.
+/// Parameters in order: owner, batch size.
+static REQUEUE_OWN_CLAIMS_AT_STOP: TypedStatement = TypedStatement::new(
+    "requeue_own_claims_at_stop",
+    "WITH requeued AS MATERIALIZED ( \
+         SELECT task_id, task_name, queue_name \
+         FROM horsies_requeue_stale_claims('OWNER_GONE', NULL, $1, statement_timestamp(), $2) \
+     ), woken AS MATERIALIZED ( \
+         SELECT pg_notify('task_queue_' || q.queue_name, 'new') \
+         FROM (SELECT DISTINCT queue_name FROM requeued) AS q \
+     ) \
+     SELECT r.task_id, r.task_name, r.queue_name \
+     FROM requeued AS r \
+     WHERE (SELECT count(*) FROM woken) >= 0",
+    &[ParameterType::Text, ParameterType::Int4],
 );
 
 /// The wake of a retried row's queue. Parameters: channel, payload.
@@ -757,6 +780,55 @@ pub(crate) async fn requeue_gone_owner_claims(
     requeue_batch(pool, log, RequeueEvidence::OwnerGone(owner), batch).await
 }
 
+/// Requeue one bounded batch of the CLAIMED rows of `worker_id`, a worker in
+/// its stop: at most `batch` rows that it claimed before this statement go
+/// back to PENDING with every claim and run field cleared. The stop calls
+/// it once no part of the worker starts a claimed row any more: the claim
+/// loop ended, the pools stopped and the held rows went back. A workflow
+/// task whose node is not runnable stays (the orphan audit cancels it); a
+/// row that another transaction holds is skipped. Wakes the queue of the
+/// requeued rows (`'new'`, once per queue) at its commit.
+///
+/// One statement on `pool`, checked out as reserved work, within the
+/// deadline of a unit of parent work; it commits alone. Returns each row
+/// requeued, at most `batch`.
+///
+/// Errors: as [`requeue_stale_claims`].
+pub(crate) async fn requeue_own_claims_at_stop(
+    pool: &CorePool,
+    log: StatementLog,
+    worker_id: &str,
+    batch: RecoveryBatch,
+) -> Result<Vec<RecoveredTask>, BrokerError> {
+    let statement = &REQUEUE_OWN_CLAIMS_AT_STOP;
+    let batch_size = batch.get();
+    let bound = statement
+        .bind()
+        .value(&worker_id)
+        .value(&batch_size)
+        .finish();
+    let rows = run_reserved(pool, log, &bound).await?;
+    let requeued = read_rows(&rows, statement, recovered_task)?;
+    within_batch(statement, requeued, batch_size)
+}
+
+/// `requeued` when it holds at most `batch_size` rows, else the contract
+/// error of `statement`.
+fn within_batch(
+    statement: &TypedStatement,
+    requeued: Vec<RecoveredTask>,
+    batch_size: i32,
+) -> Result<Vec<RecoveredTask>, BrokerError> {
+    match usize::try_from(batch_size).is_ok_and(|bound| requeued.len() <= bound) {
+        true => Ok(requeued),
+        false => Err(BrokerError::ClaimContract(format!(
+            "{}: requeued {} rows with a batch of {batch_size}",
+            statement.name(),
+            requeued.len(),
+        ))),
+    }
+}
+
 /// One `horsies_requeue_stale_claims` batch with `evidence`.
 async fn requeue_batch(
     pool: &CorePool,
@@ -790,15 +862,7 @@ async fn requeue_batch(
         .finish();
     let rows = run_reserved(pool, log, &bound).await?;
     let requeued = read_rows(&rows, statement, recovered_task)?;
-    let within_batch = usize::try_from(batch_size).is_ok_and(|bound| requeued.len() <= bound);
-    match within_batch {
-        true => Ok(requeued),
-        false => Err(BrokerError::ClaimContract(format!(
-            "{}: requeued {} rows with a batch of {batch_size}",
-            statement.name(),
-            requeued.len(),
-        ))),
-    }
+    within_batch(statement, requeued, batch_size)
 }
 
 fn recovered_task(row: &Row, statement: &TypedStatement) -> Result<RecoveredTask, RowDecodeError> {
