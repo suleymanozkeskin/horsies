@@ -5711,3 +5711,269 @@ def test_l23_rewind_drop_lists_cover_all_non_idempotent_migrations_from_1014() -
                     f'{path.name} adds column {alter_table}.{col_name} without IF NOT EXISTS; '
                     'add it to REWIND_DROP_COLUMNS in faults/tier1/harness/db.py'
                 )
+
+
+def test_parse_cgroup_memory_snapshot_and_safety_gate() -> None:
+    from faults.tier1.harness.docker_ctl import (
+        ContainerMemoryLimits,
+        parse_cgroup_memory_snapshot,
+    )
+    from faults.tier1.tests.test_l06_child_oom import (
+        L6_IMMEDIATE_CRASH_BOUND_S,
+        L6_MAX_SAFE_MEMORY_LIMIT_BYTES,
+        _compute_min_livez_samples,
+        _verify_cgroup_safety,
+    )
+    from faults.tier1.app.config import DEFAULT_BOUNDS_TIMING, FAST_TIMING
+
+    raw_capped = (
+        'memory.max=1073741824\n'
+        'memory.swap.max=0\n'
+        'memory.oom.group=0\n'
+        'memory.current=412345678\n'
+        '---EVENTS---\n'
+        'low 0\n'
+        'high 0\n'
+        'max 12\n'
+        'oom 1\n'
+        'oom_kill 2\n'
+        'oom_group_kill 0\n'
+    )
+    snap = parse_cgroup_memory_snapshot(raw_capped)
+    assert snap.memory_max_bytes == 1073741824
+    assert snap.swap_max_bytes == 0
+    assert snap.oom_group == 0
+    assert snap.memory_current_bytes == 412345678
+    assert snap.oom == 1
+    assert snap.oom_kill == 2
+    assert snap.oom_group_kill == 0
+
+    raw_uncapped = (
+        'memory.max=max\n'
+        'memory.swap.max=max\n'
+        'memory.oom.group=0\n'
+        'memory.current=123456\n'
+        '---EVENTS---\n'
+        'oom 0\n'
+        'oom_kill 0\n'
+        'oom_group_kill 0\n'
+    )
+    snap_uncapped = parse_cgroup_memory_snapshot(raw_uncapped)
+    assert snap_uncapped.memory_max_bytes is None
+    assert snap_uncapped.swap_max_bytes is None
+
+    ok_limits = ContainerMemoryLimits(
+        memory_bytes=1073741824,
+        memory_swap_bytes=1073741824,
+        oom_killed=False,
+    )
+    assert _verify_cgroup_safety(ok_limits, snap) == (True, 'ok')
+    assert not _verify_cgroup_safety(replace(ok_limits, memory_bytes=0), snap)[0]
+    assert not _verify_cgroup_safety(
+        replace(ok_limits, memory_bytes=L6_MAX_SAFE_MEMORY_LIMIT_BYTES + 1),
+        snap,
+    )[0]
+    assert not _verify_cgroup_safety(replace(ok_limits, memory_swap_bytes=2 * 1073741824), snap)[0]
+    assert not _verify_cgroup_safety(ok_limits, snap_uncapped)[0]
+    assert not _verify_cgroup_safety(ok_limits, replace(snap, swap_max_bytes=1024))[0]
+    assert not _verify_cgroup_safety(ok_limits, replace(snap, oom_group=1))[0]
+
+    # Immediate crash bound stays strictly below stale-running threshold on both profiles.
+    assert L6_IMMEDIATE_CRASH_BOUND_S < FAST_TIMING.running_stale_s
+    assert L6_IMMEDIATE_CRASH_BOUND_S < DEFAULT_BOUNDS_TIMING.running_stale_s
+    assert _compute_min_livez_samples(0.5) == 2
+    assert _compute_min_livez_samples(10.0) == 5
+
+
+def test_parse_children_replaced_and_catalog_pin() -> None:
+    from faults.tier1.harness.metrics import parse_children_replaced
+
+    sample = (
+        '# TYPE horsies_worker_children_replaced_total counter\n'
+        'horsies_worker_children_replaced_total{execution="ISOLATED",reason="child_died"} 1\n'
+        'horsies_worker_children_replaced_total{execution="ISOLATED",reason="channel_lost"} 2\n'
+        'horsies_worker_children_replaced_total{execution="SHARED_ASYNC",reason="child_died"} 4\n'
+    )
+    assert parse_children_replaced('', execution='ISOLATED') == 0
+    assert parse_children_replaced(sample, execution='ISOLATED') == 3
+    assert parse_children_replaced(sample, execution='SHARED_ASYNC') == 4
+    assert parse_children_replaced(sample, execution='SHARED_THREAD') == 0
+
+    catalog_path = REPO_ROOT / 'core' / 'src' / 'telemetry' / 'catalog_snapshot.txt'
+    assert catalog_path.is_file()
+    assert 'horsies_worker_children_replaced_total' in catalog_path.read_text(encoding='utf-8')
+
+
+def _sample_l6_base() -> tuple[Any, Any]:
+    from faults.tier1.harness.docker_ctl import ChildProcState
+    from faults.tier1.harness.verdicts import (
+        L6IsolatedSubcaseObservation,
+        L6SharedAsyncSubcaseObservation,
+    )
+
+    iso = L6IsolatedSubcaseObservation(
+        expected_siblings=3,
+        immediate_crash_bound_s=20.0,
+        mode_proven=True,
+        marker_ids_match_sent=True,
+        distinct_pids_count=4,
+        parent_pid_shared=True,
+        started_before_fault_proven=True,
+        worker_running_throughout=True,
+        worker_running_after=True,
+        worker_container_oom_killed=False,
+        worker_exit_code=None,
+        worker_restart_count=0,
+        watchdog_triggered=False,
+        oom_kill_delta=1,
+        oom_group_kill_delta=0,
+        metrics_scrape_ok_count=2,
+        metrics_scrape_failed_count=0,
+        children_replaced_delta=1,
+        worker_livez_attempts=4,
+        worker_livez_ok=4,
+        min_worker_livez_samples=2,
+        worker_livez_and_readyz_ok_after=True,
+        rogue_status='FAILED',
+        rogue_error_code='WORKER_CRASHED',
+        rogue_attempts_count=1,
+        rogue_start_markers_count=1,
+        rogue_recorded_by='worker',
+        rogue_time_to_terminal_s=2.4,
+        rogue_proc_state_after=ChildProcState.GONE,
+        sibling_proc_states_after=(
+            ChildProcState.RUNNING,
+            ChildProcState.RUNNING,
+            ChildProcState.RUNNING,
+        ),
+        siblings_completed_count=3,
+        siblings_value_matched_count=3,
+        siblings_single_attempt_count=3,
+        siblings_same_pid_count=3,
+        followup_isolated_succeeded=True,
+    )
+    sa = L6SharedAsyncSubcaseObservation(
+        expected_tasks=4,
+        immediate_crash_bound_s=20.0,
+        mode_proven=True,
+        marker_ids_match_sent=True,
+        shared_distinct_pids_count=1,
+        parent_pid_shared=True,
+        started_before_fault_proven=True,
+        worker_running_throughout=True,
+        worker_running_after=True,
+        worker_container_oom_killed=False,
+        worker_exit_code=None,
+        worker_restart_count=0,
+        watchdog_triggered=False,
+        oom_kill_delta=1,
+        oom_group_kill_delta=0,
+        metrics_scrape_ok_count=2,
+        metrics_scrape_failed_count=0,
+        children_replaced_delta=1,
+        worker_livez_attempts=4,
+        worker_livez_ok=4,
+        min_worker_livez_samples=2,
+        worker_livez_and_readyz_ok_after=True,
+        failed_worker_crashed_count=4,
+        single_attempt_tasks_count=4,
+        single_start_marker_tasks_count=4,
+        worker_recorded_tasks_count=4,
+        max_time_to_terminal_s=2.1,
+        shared_proc_state_after=ChildProcState.GONE,
+        followup_shared_async_succeeded=True,
+        followup_shared_async_new_pid=True,
+    )
+    return iso, sa
+
+
+@pytest.mark.parametrize(
+    ('case_id', 'safety', 'iso_patch', 'sa_patch', 'extra', 'expected'),
+    [
+        ('green', True, {}, {}, {}, Verdict.GREEN),
+        ('unsafe_cgroup_not_exercised', False, {}, {}, {}, Verdict.NOT_EXERCISED),
+        ('iso_setup_failed', True, None, {}, {'isolated_setup_error': 'timeout'}, Verdict.SETUP_FAILED),
+        ('sa_post_fault_inconclusive', True, {}, None, {'shared_async_post_fault_error': 'pg'}, Verdict.INCONCLUSIVE),
+        ('iso_wrong_distinct_pids', True, {'distinct_pids_count': 3}, {}, {}, Verdict.INCONCLUSIVE),
+        ('iso_no_oom_kill', True, {'oom_kill_delta': 0}, {}, {}, Verdict.INCONCLUSIVE),
+        ('iso_oom_group_kill', True, {'oom_group_kill_delta': 1}, {}, {}, Verdict.INCONCLUSIVE),
+        ('iso_watchdog_without_oom', True, {'watchdog_triggered': True, 'oom_kill_delta': 0}, {}, {}, Verdict.INCONCLUSIVE),
+        ('iso_zero_metrics_scrapes', True, {'metrics_scrape_ok_count': 0}, {}, {}, Verdict.INCONCLUSIVE),
+        ('iso_too_few_livez', True, {'worker_livez_attempts': 1}, {}, {}, Verdict.INCONCLUSIVE),
+        ('iso_parent_oom_killed_red', True, {'worker_container_oom_killed': True, 'worker_running_throughout': False, 'oom_kill_delta': 0}, None, {}, Verdict.RED),
+        ('iso_worker_restarted_red', True, {'worker_restart_count': 1}, {}, {}, Verdict.RED),
+        ('iso_livez_failed_red', True, {'worker_livez_ok': 3}, {}, {}, Verdict.RED),
+        ('iso_rogue_completed_red', True, {'rogue_status': 'COMPLETED', 'rogue_error_code': None}, {}, {}, Verdict.RED),
+        ('iso_rogue_two_starts_red', True, {'rogue_start_markers_count': 2}, {}, {}, Verdict.RED),
+        ('iso_rogue_stale_recovery_red', True, {'rogue_recorded_by': 'recovery'}, {}, {}, Verdict.RED),
+        ('iso_rogue_slow_crash_red', True, {'rogue_time_to_terminal_s': 25.0}, {}, {}, Verdict.RED),
+        ('iso_not_replaced_red', True, {'children_replaced_delta': 0}, {}, {}, Verdict.RED),
+        ('iso_sibling_killed_red', True, {'siblings_completed_count': 2}, {}, {}, Verdict.RED),
+        ('iso_sibling_pid_changed_red', True, {'siblings_same_pid_count': 2}, {}, {}, Verdict.RED),
+        ('iso_followup_failed_red', True, {'followup_isolated_succeeded': False}, {}, {}, Verdict.RED),
+        ('sa_not_colocated_inconclusive', True, {}, {'shared_distinct_pids_count': 2}, {}, Verdict.INCONCLUSIVE),
+        ('sa_no_oom_kill_inconclusive', True, {}, {'oom_kill_delta': 0}, {}, Verdict.INCONCLUSIVE),
+        ('sa_parent_oom_red', True, {}, {'worker_container_oom_killed': True, 'worker_running_throughout': False, 'oom_kill_delta': 0}, {}, Verdict.RED),
+        ('sa_neighbor_survived_red', True, {}, {'failed_worker_crashed_count': 3}, {}, Verdict.RED),
+        ('sa_double_start_red', True, {}, {'single_start_marker_tasks_count': 3}, {}, Verdict.RED),
+        ('sa_not_replaced_red', True, {}, {'children_replaced_delta': 0}, {}, Verdict.RED),
+        ('sa_followup_same_pid_red', True, {}, {'followup_shared_async_new_pid': False}, {}, Verdict.RED),
+        ('red_beats_sibling_inconclusive', True, {'siblings_completed_count': 2}, {'oom_kill_delta': 0}, {}, Verdict.RED),
+    ],
+    ids=lambda val: val if isinstance(val, str) else '',
+)
+def test_decide_l06_verdict_all_paths(
+    case_id: str,
+    safety: bool,
+    iso_patch: dict[str, Any] | None,
+    sa_patch: dict[str, Any] | None,
+    extra: dict[str, Any],
+    expected: Verdict,
+) -> None:
+    from faults.tier1.harness.verdicts import L6Observation, decide_l06_verdict
+
+    iso_ok, sa_ok = _sample_l6_base()
+    obs = L6Observation(
+        cgroup_safety_proven=safety,
+        memory_max_bytes=1024 * 1024 * 1024,
+        swap_max_bytes=0,
+        oom_group=0,
+        isolated_case=None if iso_patch is None else replace(iso_ok, **iso_patch),
+        shared_async_case=None if sa_patch is None else replace(sa_ok, **sa_patch),
+        **extra,
+    )
+    dec = decide_l06_verdict(obs)
+    assert dec.verdict is expected, f'{case_id}: got {dec}'
+    if expected in (Verdict.GREEN, Verdict.RED):
+        assert dec.fault_proof is not None
+        assert dec.fault_proof.startswith('child_oom_cgroup(')
+
+
+def test_l6_manifest_entries_and_compose_cap_configured() -> None:
+    import tomllib
+
+    manifest_path = Path(__file__).resolve().parents[2] / 'manifest.toml'
+    entries = tomllib.loads(manifest_path.read_text(encoding='utf-8')).get('entry', [])
+    by_cell_id = {(str(e['cell']), str(e['id'])): e for e in entries}
+
+    for cell in ('crash-at-most-once/oom', 'child-containment/oom'):
+        entry = by_cell_id[(cell, 'L6')]
+        assert entry['runner'] == 'harness-row'
+        assert entry['client'] == 'python'
+        assert entry['kind'] == 'ROW'
+        assert entry['requires'] == ['docker-toxiproxy']
+        assert 'Shared L6 row verdict' in entry['note']
+
+    compose_text = (Path(__file__).resolve().parents[1] / 'compose.yaml').read_text(encoding='utf-8')
+    assert 'worker-oom:' in compose_text
+    assert 'mem_limit: 1024m' in compose_text
+    assert 'memswap_limit: 1024m' in compose_text
+
+
+def test_l6_extract_error_code_str_reads_task_error_code() -> None:
+    from horsies import OperationalCode, TaskError
+
+    from faults.tier1.tests.test_l06_child_oom import _extract_error_code_str
+
+    assert _extract_error_code_str(TaskError(code=OperationalCode.WORKER_CRASHED, message='oom')) == 'WORKER_CRASHED'
+    assert _extract_error_code_str(TaskError(code='CUSTOM', message='c')) == 'CUSTOM'

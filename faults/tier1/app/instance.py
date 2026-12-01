@@ -111,6 +111,10 @@ L36_GATE_POLL_INTERVAL_S: Final = 0.002
 L36_RETURN_BARRIER_TIMEOUT_S: Final = 2.0
 L1_SHARED_TIMEOUT_MS: Final = 180_000
 L5_SHARED_TIMEOUT_MS: Final = 600_000
+L6_SHARED_TIMEOUT_MS: Final = 180_000
+L6_ALLOC_CHUNK_BYTES: Final = 16 * 1024 * 1024
+L6_PAGE_BYTES: Final = 4096
+L6_ALLOC_STEP_SLEEP_S: Final = 0.02
 _SHARED_ASYNC_GATE_EVENTS: dict[tuple[str, str], asyncio.Event] = {}
 _SHARED_ASYNC_RETURN_BARRIERS: dict[tuple[str, str], tuple[int, asyncio.Event]] = {}
 _SHARED_THREAD_GATE_LOCK = threading.Lock()
@@ -1671,6 +1675,189 @@ def fault_l23_ddl_runner(
         },
     )
     return Ok(f'l23_ok:{case_id}')
+
+
+# ---------------------------------------------------------------------------
+# L6: Child OOM containment (ISOLATED siblings survive; SHARED_ASYNC all seats lost)
+# ---------------------------------------------------------------------------
+
+
+def _allocate_touched_chunk(chunk_bytes: int = L6_ALLOC_CHUNK_BYTES) -> bytearray:
+    """Allocate ``chunk_bytes`` and touch every 4 KiB page so Linux commits real anonymous RSS."""
+    buf = bytearray(chunk_bytes)
+    page_count = len(buf) // L6_PAGE_BYTES
+    buf[::L6_PAGE_BYTES] = b'\xaa' * page_count
+    return buf
+
+
+@app.task(
+    name='fault_l6_oom_isolated',
+    execution=Execution.ISOLATED,
+)
+def fault_l6_oom_isolated(
+    runtime: TaskRuntime,
+    *,
+    run_id: str,
+    case_id: str,
+    hold_timeout_s: float = 90.0,
+    max_alloc_mib: int = 1280,
+    max_wall_s: float = 25.0,
+) -> Result[str, TaskError]:
+    """Default no-retry ISOLATED rogue task that allocates touched memory until cgroup OOM kills it."""
+    payload: dict[str, object] = {
+        'task_id': str(runtime.task_id),
+        'attempt': runtime.attempt.value,
+        'pid': os.getpid(),
+        'ppid': os.getppid(),
+        **_runtime_execution_observables(),
+        'ts_wall': time.time(),
+    }
+    _append_jsonl(run_id, f'{case_id}_starts.jsonl', payload)
+    _write_marker(run_id, f'{case_id}_ready.json', payload)
+    if not _wait_for_gate(run_id, f'{case_id}_go', hold_timeout_s):
+        return Ok(f'l6_gate_timeout:{case_id}')
+
+    chunks: list[bytearray] = []
+    allocated_mib = 0
+    chunk_mib = L6_ALLOC_CHUNK_BYTES // (1024 * 1024)
+    deadline = time.monotonic() + max_wall_s
+    while allocated_mib < max_alloc_mib and time.monotonic() < deadline:
+        chunks.append(_allocate_touched_chunk(L6_ALLOC_CHUNK_BYTES))
+        allocated_mib += chunk_mib
+        time.sleep(L6_ALLOC_STEP_SLEEP_S)
+    return Ok(f'l6_oom_did_not_kill:{case_id}:mib={allocated_mib}')
+
+
+@app.task(
+    name='fault_l6_sibling_isolated',
+    execution=Execution.ISOLATED,
+)
+def fault_l6_sibling_isolated(
+    runtime: TaskRuntime,
+    *,
+    run_id: str,
+    case_id: str,
+    hold_timeout_s: float = 90.0,
+) -> Result[str, TaskError]:
+    """Default no-retry ISOLATED healthy sibling that stays alive across rogue child OOM."""
+    ready_payload: dict[str, object] = {
+        'task_id': str(runtime.task_id),
+        'attempt': runtime.attempt.value,
+        'pid': os.getpid(),
+        'ppid': os.getppid(),
+        **_runtime_execution_observables(),
+        'ts_wall': time.time(),
+    }
+    _append_jsonl(run_id, f'{case_id}_starts.jsonl', ready_payload)
+    _write_marker(run_id, f'{case_id}_ready.json', ready_payload)
+    _wait_for_gate(run_id, f'{case_id}_finish', hold_timeout_s)
+    _write_marker(
+        run_id,
+        f'{case_id}_finishing.json',
+        {
+            'task_id': str(runtime.task_id),
+            'attempt': runtime.attempt.value,
+            'pid': os.getpid(),
+            'ppid': os.getppid(),
+            'ts_wall': time.time(),
+        },
+    )
+    return Ok(f'l6_sibling_ok:{case_id}')
+
+
+@app.task(
+    name='fault_l6_oom_shared_async',
+    execution=Execution.SHARED_ASYNC,
+    timeout_ms=L6_SHARED_TIMEOUT_MS,
+)
+async def fault_l6_oom_shared_async(
+    runtime: TaskRuntime,
+    *,
+    run_id: str,
+    case_id: str,
+    hold_timeout_s: float = 90.0,
+    max_alloc_mib: int = 1280,
+    max_wall_s: float = 25.0,
+) -> Result[str, TaskError]:
+    """Default no-retry SHARED_ASYNC rogue task that allocates touched memory until cgroup OOM."""
+    payload: dict[str, object] = {
+        'task_id': str(runtime.task_id),
+        'attempt': runtime.attempt.value,
+        'pid': os.getpid(),
+        'ppid': os.getppid(),
+        **_runtime_execution_observables(),
+        'ts_wall': time.time(),
+    }
+    await asyncio.to_thread(_append_jsonl, run_id, f'{case_id}_starts.jsonl', payload)
+    await asyncio.to_thread(_write_marker, run_id, f'{case_id}_ready.json', payload)
+    if not await _wait_for_gate_async(run_id, f'{case_id}_go', hold_timeout_s):
+        return Ok(f'l6_gate_timeout:{case_id}')
+
+    chunks: list[bytearray] = []
+    allocated_mib = 0
+    chunk_mib = L6_ALLOC_CHUNK_BYTES // (1024 * 1024)
+    deadline = time.monotonic() + max_wall_s
+    while allocated_mib < max_alloc_mib and time.monotonic() < deadline:
+        chunks.append(_allocate_touched_chunk(L6_ALLOC_CHUNK_BYTES))
+        allocated_mib += chunk_mib
+        await asyncio.sleep(L6_ALLOC_STEP_SLEEP_S)
+    return Ok(f'l6_oom_did_not_kill:{case_id}:mib={allocated_mib}')
+
+
+@app.task(
+    name='fault_l6_neighbor_shared_async',
+    execution=Execution.SHARED_ASYNC,
+    timeout_ms=L6_SHARED_TIMEOUT_MS,
+)
+async def fault_l6_neighbor_shared_async(
+    runtime: TaskRuntime,
+    *,
+    run_id: str,
+    case_id: str,
+    hold_timeout_s: float = 90.0,
+) -> Result[str, TaskError]:
+    """Default no-retry SHARED_ASYNC neighbor co-located in the same child as the rogue OOM task."""
+    payload: dict[str, object] = {
+        'task_id': str(runtime.task_id),
+        'attempt': runtime.attempt.value,
+        'pid': os.getpid(),
+        'ppid': os.getppid(),
+        **_runtime_execution_observables(),
+        'ts_wall': time.time(),
+    }
+    await asyncio.to_thread(_append_jsonl, run_id, f'{case_id}_starts.jsonl', payload)
+    await asyncio.to_thread(_write_marker, run_id, f'{case_id}_ready.json', payload)
+    await _wait_for_gate_async(run_id, f'{case_id}_finish', hold_timeout_s)
+    return Ok(f'l6_neighbor_survived:{case_id}')
+
+
+@app.task(
+    name='fault_l6_shared_async_echo',
+    execution=Execution.SHARED_ASYNC,
+    timeout_ms=L6_SHARED_TIMEOUT_MS,
+)
+async def fault_l6_shared_async_echo(
+    runtime: TaskRuntime,
+    *,
+    run_id: str,
+    case_id: str,
+    label: str,
+) -> Result[str, TaskError]:
+    """Follow-up SHARED_ASYNC task that records its child OS PID to prove replacement after OOM."""
+    await asyncio.to_thread(
+        _write_marker,
+        run_id,
+        f'{case_id}_done.json',
+        {
+            'task_id': str(runtime.task_id),
+            'attempt': runtime.attempt.value,
+            'pid': os.getpid(),
+            'ppid': os.getppid(),
+            **_runtime_execution_observables(),
+            'ts_wall': time.time(),
+        },
+    )
+    return Ok(label)
 
 
 app.discover_tasks(['faults.tier1.app.instance'])

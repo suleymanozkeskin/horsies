@@ -349,11 +349,11 @@ kind = "LINK"
 cell = "crash-at-most-once/oom"
 guarantee = "crash-at-most-once"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L6"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L6 (gha host) not built yet"
+note = "Shared L6 row verdict (covers both isolated_oom_siblings_survive and shared_async_oom_all_seats_lost; any failing sub-case colors both L6 cells): Linux cgroup v2 OOM kill (mem_limit=1024m, swap=0, memory.oom.group=0) of rogue ISOLATED and SHARED_ASYNC children proves each lost task fails FAILED (WORKER_CRASHED) immediately with 1 attempt and 1 start marker while worker stays alive"
 
 [[entry]]
 cell = "crash-at-most-once/stalled-parent"
@@ -1156,11 +1156,11 @@ kind = "LINK"
 cell = "child-containment/oom"
 guarantee = "child-containment"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L6"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L6 (gha host) not built yet"
+note = "Shared L6 row verdict (covers both isolated_oom_siblings_survive and shared_async_oom_all_seats_lost; any failing sub-case colors both L6 cells): Linux cgroup v2 OOM kill (mem_limit=1024m, swap=0, memory.oom.group=0) proves 3 healthy ISOLATED siblings survive on their original PIDs, all 4 co-located SHARED_ASYNC seats fail immediately, worker stays alive with 0 restarts, and replacement children serve follow-up tasks"
 
 [[entry]]
 cell = "child-containment/parent-death"
