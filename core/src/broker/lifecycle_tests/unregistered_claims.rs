@@ -23,9 +23,9 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::core_pool_for_test_url;
 use crate::broker::release_line::RELEASE_LINE;
 use crate::broker::stale_recovery::{mark_worker_draining, DrainMark};
-use crate::worker::recovery::forget_ended_workers;
 use crate::test_support::sql::{self, TestConnection, TestPool};
 use crate::test_support::TestDatabase;
+use crate::worker::recovery::forget_ended_workers;
 
 /// The regain bound that each test worker records, in milliseconds.
 const REGAIN_BOUND_MS: i64 = 60_000;
@@ -72,7 +72,12 @@ async fn live_worker(url: &str, worker_id: &str, capability: &Capability<'_>) ->
 
 /// A row of `task_name` on `queue` in `execution`, CLAIMED by `WORKER` at
 /// `generation()`.
-async fn claimed_row(pool: &TestPool, queue: &'static str, task_name: &str, execution: &'static str) -> Uuid {
+async fn claimed_row(
+    pool: &TestPool,
+    queue: &'static str,
+    task_name: &str,
+    execution: &'static str,
+) -> Uuid {
     let task_id = seed_task(
         pool,
         &TaskSeed {
@@ -181,14 +186,15 @@ async fn a_row_that_a_live_worker_can_run_goes_back_and_that_worker_claims_it() 
         worker_id: capable.clone(),
         ..claim_request(QUEUE)
     };
-    let pass = claim_pass(&core_pool_for_test_url(pool.url()), StatementLog::Off, &request)
-        .await
-        .expect("the capable worker's claim pass");
+    let pass = claim_pass(
+        &core_pool_for_test_url(pool.url()),
+        StatementLog::Off,
+        &request,
+    )
+    .await
+    .expect("the capable worker's claim pass");
     assert!(pass.claimed.iter().any(|row| row.id == task_id));
-    assert_eq!(
-        row_state(&pool, task_id).await.1,
-        Some(capable.clone())
-    );
+    assert_eq!(row_state(&pool, task_id).await.1, Some(capable.clone()));
     session.close().await;
     cleanup_tasks(&pool, &[task_id]).await;
 }
@@ -276,9 +282,13 @@ async fn a_draining_worker_does_not_count() {
         DrainMark::Draining
     );
     assert_eq!(
-        mark_worker_draining(&core, StatementLog::Off, &format!("absent-{}", Uuid::new_v4()))
-            .await
-            .expect("mark an absent worker draining"),
+        mark_worker_draining(
+            &core,
+            StatementLog::Off,
+            &format!("absent-{}", Uuid::new_v4())
+        )
+        .await
+        .expect("mark an absent worker draining"),
         DrainMark::NoLivenessRow
     );
     let task_id = claimed_row(&pool, QUEUE, &name, "ISOLATED").await;

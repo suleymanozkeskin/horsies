@@ -40,8 +40,7 @@ use rand::RngExt;
 use crate::broker::claims::{
     claim_pass, release_claims, release_unregistered_claims, unregistered_reclaim_delay_seconds,
     ClaimPass, ClaimPassRequest, ClaimTake, ClaimedRow, ReleaseBatch, ReleaseClaims,
-    ReleaseOutcome, ReleasePlacement, ReturnUnregistered, UnregisteredReturn,
-    MAX_RELEASED_CLAIMS,
+    ReleaseOutcome, ReleasePlacement, ReturnUnregistered, UnregisteredReturn, MAX_RELEASED_CLAIMS,
 };
 use crate::broker::{BrokerError, PostgresBroker};
 use crate::core::task::Execution;
@@ -318,8 +317,11 @@ async fn return_unregistered_rows<S: ClaimPassSteps>(
     if claims.is_empty() {
         return Ok(UnregisteredStep { rows, returned: 0 });
     }
-    let outcomes: HashMap<Uuid, UnregisteredReturn> =
-        steps.return_unregistered(&claims).await?.into_iter().collect();
+    let outcomes: HashMap<Uuid, UnregisteredReturn> = steps
+        .return_unregistered(&claims)
+        .await?
+        .into_iter()
+        .collect();
     let mut kept = Vec::with_capacity(rows.len());
     let mut returned: usize = 0;
     for row in rows {

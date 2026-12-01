@@ -63,8 +63,9 @@ use crate::worker::executor::slots::outcome::EndWrites;
 use crate::worker::executor::slots::{
     describe_claim_plan, guard_new_kind_baselines, start_children, unserved_classes_line,
     watched_placement, AttemptEnd, BaselineOverLimit, ChildrenStart, ChildrenStartFailed,
-    ClaimPlan, ClaimRoute, Claimed, ClaimedTask, NotRunCause, OrphanSelfHeal, OutcomeWriter, PlacementReceipt,
-    PoolBoard, PoolFailure, PoolStopReport, RetryFacts, Settlement, Submitted, TaskKind,
+    ClaimPlan, ClaimRoute, Claimed, ClaimedTask, NotRunCause, OrphanSelfHeal, OutcomeWriter,
+    PlacementReceipt, PoolBoard, PoolFailure, PoolStopReport, RetryFacts, Settlement, Submitted,
+    TaskKind,
 };
 use crate::worker::executor::supervisor::{
     PreloadMode, PreloadStart, PreloadUnsupported, Spawner, SpawnerHandle, SpawnerStopReport,
@@ -1070,10 +1071,9 @@ async fn mark_draining(broker: Arc<PostgresBroker>, worker_id: String) {
         Err(error) => Err(error),
     };
     match marked {
-        Ok(DrainMark::Draining) => tracing::debug!(
-            worker_id,
-            "the liveness row is marked draining",
-        ),
+        Ok(DrainMark::Draining) => {
+            tracing::debug!(worker_id, "the liveness row is marked draining")
+        }
         Ok(DrainMark::NoLivenessRow) => tracing::info!(
             worker_id,
             "the drain flag found no liveness row of this worker; the next take of the lock \

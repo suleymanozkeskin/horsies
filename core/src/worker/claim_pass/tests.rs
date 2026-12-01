@@ -505,7 +505,10 @@ async fn an_unregistered_row_that_no_worker_can_run_is_dispatched_in_its_place()
 #[tokio::test]
 async fn an_unregistered_row_whose_claim_was_lost_is_not_dispatched() {
     let mut steps = ScriptedSteps::new(
-        vec![row("t1", "elsewhere", ISOLATED), row("t2", "here", ISOLATED)],
+        vec![
+            row("t1", "elsewhere", ISOLATED),
+            row("t2", "here", ISOLATED),
+        ],
         ClaimTake::Full,
     );
     steps.unregistered = HashMap::from([(task("t1"), UnregisteredReturn::NotHeld)]);
