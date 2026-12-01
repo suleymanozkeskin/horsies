@@ -22,6 +22,8 @@ export type {
   TaskSendPayload,
   TaskSendPayloadMismatch,
   TaskSendPayloadTooLarge,
+  TaskSendReleaseLineAdvanced,
+  TaskSendReleaseLineNotYetAdvanced,
   TaskSendSuppressed,
   TaskSendValidationFailed,
 } from "../_catalog/task_send_errors.ts";

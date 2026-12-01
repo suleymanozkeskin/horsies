@@ -66,6 +66,14 @@ export async function startAndRead(workflowId: WorkflowId): Promise<void> {
         }
 
         break;
+      case "RELEASE_LINE_NOT_YET_ADVANCED":
+        // Nothing was written; `resendStart` takes it after the advance of the line settles.
+        void (await app.resendStart(started.error));
+        break;
+      case "RELEASE_LINE_ADVANCED":
+        // Not retryable for this build: `resendStart` does not take it.
+        console.warn(started.error.stored, started.error.ownLine);
+        break;
       default:
         assertNever(started.error);
     }

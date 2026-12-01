@@ -22,6 +22,7 @@ import { createHorsies } from "../../../horsies/src/app.ts";
 import type { CoreHandle } from "../../../horsies/src/native/handle/core-handle.ts";
 import type { LaunchFacts } from "../../../horsies/src/worker/child-command.ts";
 import {
+  outcomeOf,
   processWorkerRunDeps,
   runtimeNameOf,
   seatIsolateMemoryOf,
@@ -256,6 +257,59 @@ describe("the worker run", () => {
       kind: "failed",
       cause: "CLAIM_FAILED",
       message: "claim",
+    });
+  });
+
+  test("each boot cause of the release line is a failed start with that cause", async () => {
+    const context = contextOf(implementedApp());
+
+    for (const cause of ["RELEASE_LINE_NEWER", "RELEASE_LINE_SUPERSEDED", "RELEASE_LINE_NOT_YET_ADVANCED"] as const) {
+      assert.deepEqual(await runError(context, { run: async () => ({ kind: "bootFailed", cause, message: "line" }) }), {
+        kind: "bootFailed",
+        cause,
+        message: "line",
+      });
+      assert.equal(
+        workerRunErrorText({ kind: "bootFailed", cause, message: "line" }),
+        `worker start failed (${cause}): line`,
+      );
+    }
+  });
+
+  test("a superseded run of each reason is superseded with its target line and reason, after the run", async () => {
+    const context = contextOf(implementedApp());
+
+    for (const reason of ["ADVANCE_REQUESTED", "ADVANCED_WHILE_RUNNING"] as const) {
+      const { deps, steps } = fakeDeps({ run: async () => ({ kind: "superseded", toLine: 2, reason }) });
+
+      assert.deepEqual(await runWorkerOf(context, START, deps), {
+        ok: false,
+        error: { kind: "superseded", toLine: 2, reason },
+      });
+      assert.deepEqual(
+        steps.slice(-2).map((step) => step.kind),
+        ["handlers", "run"],
+      );
+      assert.equal(
+        workerRunErrorText({ kind: "superseded", toLine: 2, reason }),
+        `worker superseded (${reason}): an advance to release line 2 superseded this build; do not restart this build`,
+      );
+    }
+  });
+
+  test("outcomeOf: each run end is its outcome", () => {
+    assert.deepEqual(outcomeOf({ kind: "stopped" }), { ok: true, value: { kind: "stopped" } });
+    assert.deepEqual(outcomeOf({ kind: "bootFailed", cause: "RELEASE_LINE_NEWER", message: "newer" }), {
+      ok: false,
+      error: { kind: "bootFailed", cause: "RELEASE_LINE_NEWER", message: "newer" },
+    });
+    assert.deepEqual(outcomeOf({ kind: "failed", cause: "RELEASE_LINE_NOT_YET_ADVANCED", message: "moved back" }), {
+      ok: false,
+      error: { kind: "failed", cause: "RELEASE_LINE_NOT_YET_ADVANCED", message: "moved back" },
+    });
+    assert.deepEqual(outcomeOf({ kind: "superseded", toLine: 4, reason: "ADVANCED_WHILE_RUNNING" }), {
+      ok: false,
+      error: { kind: "superseded", toLine: 4, reason: "ADVANCED_WHILE_RUNNING" },
     });
   });
 

@@ -373,9 +373,11 @@ export async function runCheckout(app: Horsies, orderId: string): Promise<void> 
         }
 
         break;
+      case "releaseLineNotYetAdvanced":
       case "idConflict":
       case "commandConflict":
       case "validationFailed":
+      case "releaseLineAdvanced":
         console.error(started.error.message);
         break;
     }
@@ -448,10 +450,13 @@ the caller's, or the one minted for it) and `retryable`.
 | `idConflict` | `WORKFLOW_ID_CONFLICT` | `existingWorkflowName` | The id belongs to another workflow name. Nothing was written. Not retryable |
 | `commandConflict` | `WORKFLOW_COMMAND_CONFLICT` | - | The id holds a workflow of the same name with another start command, or a sub-workflow. Nothing was written. Not retryable |
 | `enqueueFailed` | `ENQUEUE_FAILED` | `cause` | The connect, the schema install or the start failed. `retryable` is the classification of the cause. A start again with the same id finds the workflow when the commit reply was lost |
+| `releaseLineAdvanced` | `RELEASE_LINE_ADVANCED` | `stored`, `ownLine` (`bigint`) | The database admits a newer release line than this build's (`ownLine`); `stored` is the stored line as text. Nothing was written. Not retryable: a build of the database's line starts it |
+| `releaseLineNotYetAdvanced` | `RELEASE_LINE_NOT_YET_ADVANCED` | `stored`, `ownLine` (`bigint`) | The database does not admit this build's release line yet. Nothing was written. Retryable: `resendStart` succeeds after the advance settles |
 
 `app.resendStart(error)` sends the same spec text, workflow id and sent
-instant again. It takes an `ENQUEUE_FAILED` error that a start of this
-process gave; another error is `VALIDATION_FAILED`.
+instant again. It takes an `ENQUEUE_FAILED` or a
+`RELEASE_LINE_NOT_YET_ADVANCED` error that a start of this process gave
+(`RetryableStartError<R>`); another error is `VALIDATION_FAILED`.
 
 ## `WorkflowHandle`
 

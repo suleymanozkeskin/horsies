@@ -41,11 +41,35 @@ export interface WorkflowStartEnqueueFailed {
   readonly cause: CoreCause;
 }
 
+export interface WorkflowStartReleaseLineAdvanced {
+  readonly kind: "releaseLineAdvanced";
+  readonly code: "RELEASE_LINE_ADVANCED";
+  readonly retryable: false;
+  readonly message: string;
+  readonly workflowName: string;
+  readonly workflowId: string;
+  readonly stored: string;
+  readonly ownLine: bigint;
+}
+
+export interface WorkflowStartReleaseLineNotYetAdvanced {
+  readonly kind: "releaseLineNotYetAdvanced";
+  readonly code: "RELEASE_LINE_NOT_YET_ADVANCED";
+  readonly retryable: true;
+  readonly message: string;
+  readonly workflowName: string;
+  readonly workflowId: string;
+  readonly stored: string;
+  readonly ownLine: bigint;
+}
+
 export type WorkflowStartCoreError =
   | WorkflowStartValidationFailed
   | WorkflowStartIdConflict
   | WorkflowStartCommandConflict
-  | WorkflowStartEnqueueFailed;
+  | WorkflowStartEnqueueFailed
+  | WorkflowStartReleaseLineAdvanced
+  | WorkflowStartReleaseLineNotYetAdvanced;
 
 export interface NativeWorkflowStartValidationFailed {
   readonly class: "WorkflowStartValidationFailed";
@@ -87,12 +111,36 @@ export interface NativeWorkflowStartEnqueueFailed {
   };
 }
 
+export interface NativeWorkflowStartReleaseLineAdvanced {
+  readonly class: "WorkflowStartReleaseLineAdvanced";
+  readonly slots: {
+    readonly message: string;
+    readonly workflow_name: string;
+    readonly workflow_id: string;
+    readonly stored: string;
+    readonly own_line: bigint;
+  };
+}
+
+export interface NativeWorkflowStartReleaseLineNotYetAdvanced {
+  readonly class: "WorkflowStartReleaseLineNotYetAdvanced";
+  readonly slots: {
+    readonly message: string;
+    readonly workflow_name: string;
+    readonly workflow_id: string;
+    readonly stored: string;
+    readonly own_line: bigint;
+  };
+}
+
 /** The value that the bridge gives: the class name and the instance slots by core name. */
 export type NativeWorkflowStartCoreError =
   | NativeWorkflowStartValidationFailed
   | NativeWorkflowStartIdConflict
   | NativeWorkflowStartCommandConflict
-  | NativeWorkflowStartEnqueueFailed;
+  | NativeWorkflowStartEnqueueFailed
+  | NativeWorkflowStartReleaseLineAdvanced
+  | NativeWorkflowStartReleaseLineNotYetAdvanced;
 
 function unknownClass(converter: string, raw: { readonly class: string }): never {
   throw new Error(`${converter}: unknown class name ${raw.class}`);
@@ -170,6 +218,44 @@ export function workflowStartCoreErrorFromNative(raw: NativeWorkflowStartCoreErr
         Object.defineProperties(value, {
           message: { enumerable: false },
           cause: { enumerable: false },
+        }),
+      );
+    }
+
+    case "WorkflowStartReleaseLineAdvanced": {
+      const value: WorkflowStartReleaseLineAdvanced = {
+        kind: "releaseLineAdvanced",
+        code: "RELEASE_LINE_ADVANCED",
+        retryable: false,
+        message: raw.slots.message,
+        workflowName: raw.slots.workflow_name,
+        workflowId: raw.slots.workflow_id,
+        stored: raw.slots.stored,
+        ownLine: raw.slots.own_line,
+      };
+
+      return Object.freeze(
+        Object.defineProperties(value, {
+          message: { enumerable: false },
+        }),
+      );
+    }
+
+    case "WorkflowStartReleaseLineNotYetAdvanced": {
+      const value: WorkflowStartReleaseLineNotYetAdvanced = {
+        kind: "releaseLineNotYetAdvanced",
+        code: "RELEASE_LINE_NOT_YET_ADVANCED",
+        retryable: true,
+        message: raw.slots.message,
+        workflowName: raw.slots.workflow_name,
+        workflowId: raw.slots.workflow_id,
+        stored: raw.slots.stored,
+        ownLine: raw.slots.own_line,
+      };
+
+      return Object.freeze(
+        Object.defineProperties(value, {
+          message: { enumerable: false },
         }),
       );
     }

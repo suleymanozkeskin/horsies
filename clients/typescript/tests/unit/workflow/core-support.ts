@@ -124,6 +124,21 @@ export function rawStartEnqueueFailed(workflowName: string, retryable: boolean):
   };
 }
 
+/** The class of a start that the release line refused. */
+export type ReleaseLineStartClass = "WorkflowStartReleaseLineAdvanced" | "WorkflowStartReleaseLineNotYetAdvanced";
+
+/** A raw start error of `className`: the stored line `Settled(3)`, the line of this build 2. */
+export function rawStartReleaseLineRefused(workflowName: string, className: ReleaseLineStartClass): RawCatalogError {
+  return {
+    class: className,
+    slots: [
+      ...startSlots(workflowName),
+      { name: "stored", value: { kind: "text", text: "Settled(3)" } },
+      { name: "own_line", value: { kind: "integer", value: 2n } },
+    ],
+  };
+}
+
 /** A raw `WorkflowStartIdConflict`. */
 export function rawIdConflict(workflowName: string, existing: string): RawCatalogError {
   return {

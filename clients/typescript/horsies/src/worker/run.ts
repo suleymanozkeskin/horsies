@@ -10,7 +10,8 @@
 //    child spec source that the app registers there builds the sub-workflow children), and the stop on `SIGTERM`
 //    and `SIGINT`. The stop handlers stay until the process ends: `cli.run` ends it after the log wait.
 //
-// Each failure is one `WorkerRunError` variant; nothing starts before step 5. A defect of the package follows the
+// Each failure is one `WorkerRunError` variant, and so is a run that an advance of the release line superseded; nothing
+// starts before step 5. A defect of the package follows the
 // defect rule (`raiseDefect`): in a worker process it aborts. The JavaScript thread stays free during the run: the
 // core runs on its own threads, and the run's Promise keeps the event loop alive.
 
@@ -22,6 +23,7 @@ import { staticCheck } from "../check/static-check.ts";
 import type {
   NativePreparedWorker,
   SeatIsolateMemory,
+  SupersededReasonName,
   WorkerBootCauseName,
   WorkerFailCauseName,
   WorkerPreparation,
@@ -64,7 +66,10 @@ export type WorkerStart = {
 /** The worker ran until a stop request and drained. */
 export type WorkerStopped = { readonly kind: "stopped" };
 
-/** Why a worker run ended without a stop request. The `worker` command exits 1 for each. */
+/**
+ * Why a worker run ended without a stop request. The `worker` command exits 82 for `superseded` and for the boot
+ * causes `RELEASE_LINE_NEWER` and `RELEASE_LINE_SUPERSEDED`, and 1 for each other error (`workerExitCode`).
+ */
 export type WorkerRunError =
   /** The static check refused the app (the `worker-startup` report). Nothing started. */
   | { readonly kind: "checkRefused"; readonly report: CheckReport }
@@ -89,7 +94,12 @@ export type WorkerRunError =
   /** The start failed; the worker claimed nothing. */
   | { readonly kind: "bootFailed"; readonly cause: WorkerBootCauseName; readonly message: string }
   /** The worker was ready, then failed; its running tasks drained first. */
-  | { readonly kind: "failed"; readonly cause: WorkerFailCauseName; readonly message: string };
+  | { readonly kind: "failed"; readonly cause: WorkerFailCauseName; readonly message: string }
+  /**
+   * An advance to the release line `toLine` superseded the line of this build: the worker stopped claiming and
+   * drained. A build of the newer line replaces it; a supervisor must not restart this build.
+   */
+  | { readonly kind: "superseded"; readonly toLine: number; readonly reason: SupersededReasonName };
 
 /** What the worker run does that has effects. The process gives the addon's; a test gives fakes. */
 export interface WorkerRunDeps {
@@ -211,6 +221,8 @@ export function outcomeOf(ended: WorkerRunEnded): Result<WorkerStopped, WorkerRu
       return err({ kind: "bootFailed", cause: ended.cause, message: ended.message });
     case "failed":
       return err({ kind: "failed", cause: ended.cause, message: ended.message });
+    case "superseded":
+      return err({ kind: "superseded", toLine: ended.toLine, reason: ended.reason });
     default:
       return unreachable(ended);
   }
@@ -262,6 +274,8 @@ export function workerRunErrorText(error: WorkerRunError): string {
       return `worker start failed (${error.cause}): ${error.message}`;
     case "failed":
       return `worker failed (${error.cause}): ${error.message}`;
+    case "superseded":
+      return `worker superseded (${error.reason}): an advance to release line ${String(error.toLine)} superseded this build; do not restart this build`;
     default:
       return unreachable(error);
   }

@@ -66,13 +66,37 @@ export interface TaskSendIdempotencyKeyConflict {
   readonly ownerTaskId: string;
 }
 
+export interface TaskSendReleaseLineAdvanced {
+  readonly kind: "releaseLineAdvanced";
+  readonly code: "RELEASE_LINE_ADVANCED";
+  readonly retryable: false;
+  readonly taskId: string;
+  readonly payload: TaskSendPayload;
+  readonly message: string;
+  readonly stored: string;
+  readonly ownLine: bigint;
+}
+
+export interface TaskSendReleaseLineNotYetAdvanced {
+  readonly kind: "releaseLineNotYetAdvanced";
+  readonly code: "RELEASE_LINE_NOT_YET_ADVANCED";
+  readonly retryable: true;
+  readonly taskId: string;
+  readonly payload: TaskSendPayload;
+  readonly message: string;
+  readonly stored: string;
+  readonly ownLine: bigint;
+}
+
 export type TaskSendCoreError =
   | TaskSendSuppressed
   | TaskSendValidationFailed
   | TaskSendEnqueueFailed
   | TaskSendPayloadMismatch
   | TaskSendPayloadTooLarge
-  | TaskSendIdempotencyKeyConflict;
+  | TaskSendIdempotencyKeyConflict
+  | TaskSendReleaseLineAdvanced
+  | TaskSendReleaseLineNotYetAdvanced;
 
 export interface NativeTaskSendPayload {
   readonly task_name: string;
@@ -142,6 +166,28 @@ export interface NativeTaskSendIdempotencyKeyConflict {
   };
 }
 
+export interface NativeTaskSendReleaseLineAdvanced {
+  readonly class: "TaskSendReleaseLineAdvanced";
+  readonly slots: {
+    readonly task_id: string;
+    readonly payload: NativeTaskSendPayload;
+    readonly message: string;
+    readonly stored: string;
+    readonly own_line: bigint;
+  };
+}
+
+export interface NativeTaskSendReleaseLineNotYetAdvanced {
+  readonly class: "TaskSendReleaseLineNotYetAdvanced";
+  readonly slots: {
+    readonly task_id: string;
+    readonly payload: NativeTaskSendPayload;
+    readonly message: string;
+    readonly stored: string;
+    readonly own_line: bigint;
+  };
+}
+
 /** The value that the bridge gives: the class name and the instance slots by core name. */
 export type NativeTaskSendCoreError =
   | NativeTaskSendSuppressed
@@ -149,7 +195,9 @@ export type NativeTaskSendCoreError =
   | NativeTaskSendEnqueueFailed
   | NativeTaskSendPayloadMismatch
   | NativeTaskSendPayloadTooLarge
-  | NativeTaskSendIdempotencyKeyConflict;
+  | NativeTaskSendIdempotencyKeyConflict
+  | NativeTaskSendReleaseLineAdvanced
+  | NativeTaskSendReleaseLineNotYetAdvanced;
 
 const NANOSECONDS_PER_MICROSECOND = 1000n;
 
@@ -282,6 +330,46 @@ export function taskSendCoreErrorFromNative(raw: NativeTaskSendCoreError): TaskS
         payload: taskSendPayloadFromNative(raw.slots.payload),
         message: raw.slots.message,
         ownerTaskId: raw.slots.owner_task_id,
+      };
+
+      return Object.freeze(
+        Object.defineProperties(value, {
+          payload: { enumerable: false },
+          message: { enumerable: false },
+        }),
+      );
+    }
+
+    case "TaskSendReleaseLineAdvanced": {
+      const value: TaskSendReleaseLineAdvanced = {
+        kind: "releaseLineAdvanced",
+        code: "RELEASE_LINE_ADVANCED",
+        retryable: false,
+        taskId: raw.slots.task_id,
+        payload: taskSendPayloadFromNative(raw.slots.payload),
+        message: raw.slots.message,
+        stored: raw.slots.stored,
+        ownLine: raw.slots.own_line,
+      };
+
+      return Object.freeze(
+        Object.defineProperties(value, {
+          payload: { enumerable: false },
+          message: { enumerable: false },
+        }),
+      );
+    }
+
+    case "TaskSendReleaseLineNotYetAdvanced": {
+      const value: TaskSendReleaseLineNotYetAdvanced = {
+        kind: "releaseLineNotYetAdvanced",
+        code: "RELEASE_LINE_NOT_YET_ADVANCED",
+        retryable: true,
+        taskId: raw.slots.task_id,
+        payload: taskSendPayloadFromNative(raw.slots.payload),
+        message: raw.slots.message,
+        stored: raw.slots.stored,
+        ownLine: raw.slots.own_line,
       };
 
       return Object.freeze(

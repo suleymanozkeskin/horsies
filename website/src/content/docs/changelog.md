@@ -55,6 +55,29 @@ there is no migration contract between pre-1.0 versions.
   an operator runs the upgrade again or starts one older worker, which
   withdraws the request.
 
+- **TypeScript: release line run end, exit code 82, send and start
+  errors.** The worker run of `<entry> worker` ends `superseded` (with the
+  target line and the reason `ADVANCE_REQUESTED` or `ADVANCED_WHILE_RUNNING`) when
+  an advance of the release line superseded it, and a start can fail with
+  `RELEASE_LINE_NEWER`, `RELEASE_LINE_SUPERSEDED` or
+  `RELEASE_LINE_NOT_YET_ADVANCED`. `<entry> worker` exits 82 ("superseded, do not restart") for a superseded
+  run, after the bounded wait of `cli.run` for the core log records, and for
+  the start causes `RELEASE_LINE_NEWER` and `RELEASE_LINE_SUPERSEDED`;
+  `RELEASE_LINE_NOT_YET_ADVANCED` exits 1. The code comes from the
+  generated `RELEASE_LINE_SUPERSEDED_EXIT_CODE`. `TaskSendError` gains
+  `TaskSendReleaseLineAdvanced` and `TaskSendReleaseLineNotYetAdvanced`,
+  and `WorkflowStartError` gains `WorkflowStartReleaseLineAdvanced` and
+  `WorkflowStartReleaseLineNotYetAdvanced`, each with `stored` (the stored
+  line as text) and `ownLine` (`bigint`). `app.resend` takes
+  `RELEASE_LINE_NOT_YET_ADVANCED` (`RetryableSendError`), and
+  `app.resendStart` takes it as `RetryableStartError<R>`; the automatic
+  resend of `resendOnTransientError` does not send it again. The web
+  handler gives the core's 503 `RELEASE_LINE_INCOMPATIBLE` unchanged.
+  Breaking: new members in `TaskSendError`, `SendFailure`,
+  `RetryableSendError`, `WorkflowStartError` and `DatabaseErrorCode`; the
+  parameter of `app.resendStart` is `RetryableStartError<R>`; the
+  documented exit codes of `<entry> worker` were 0, 1 and 2.
+
 - **TypeScript: send a task in the caller's transaction.** `appDatabases` in
   the config of `Horsies.create` declares the databases whose transactions a
   send joins (`{ core: AppDatabase.sameAsHorsiesDatabase() }`; the core's

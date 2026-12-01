@@ -1,5 +1,5 @@
 // The `worker` and `check` commands with fakes: each flag and its default, each usage error, and the exit code of
-// each outcome.
+// each outcome (for `worker`: each run error, each boot cause, and the superseded end of each reason).
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
@@ -15,11 +15,23 @@ import {
   parseCheckFlags,
   runCheckCommand,
 } from "../../../horsies/src/cli/check-command.ts";
-import type { CommandOutput } from "../../../horsies/src/cli/usage.ts";
-import { parseWorkerStart, runWorkerCommand, type WorkerCommandDeps } from "../../../horsies/src/cli/worker-command.ts";
+import { type CommandOutput, EXIT_SUPERSEDED, type WorkerExitCode } from "../../../horsies/src/cli/usage.ts";
+import {
+  bootCauseExitCode,
+  parseWorkerStart,
+  runWorkerCommand,
+  type WorkerCommandDeps,
+  workerExitCode,
+} from "../../../horsies/src/cli/worker-command.ts";
+import { RELEASE_LINE_SUPERSEDED_EXIT_CODE } from "../../../horsies/src/_catalog/exit_codes.ts";
 import { type CheckOutcome, checkReport } from "../../../horsies/src/check/report.ts";
 import type { WorkerLogLevel } from "../../../horsies/src/_catalog/worker_manifest.ts";
-import type { ListenAddressCheck } from "../../../horsies/src/native/worker/addon.ts";
+import type {
+  ListenAddressCheck,
+  SupersededReasonName,
+  WorkerBootCauseName,
+  WorkerFailCauseName,
+} from "../../../horsies/src/native/worker/addon.ts";
 import { ClientDefect, CoreStopped, RuntimeStartFailed, TooManyPendingCalls } from "../../../horsies/src/thrown-errors.ts";
 import type { SchemaMode } from "../../../horsies/src/_catalog/manifest.ts";
 import type { LiveCheckOutcome } from "../../../horsies/src/native/worker/addon.ts";
@@ -125,7 +137,92 @@ describe("the worker command", () => {
       assert.equal(output.errors.length, 1);
     }
   });
+
+  test("a superseded run of each reason gives 82, with the target line and the reason on stderr", async () => {
+    for (const reason of SUPERSEDED_REASONS) {
+      const output = recordingOutput();
+      const error: WorkerRunError = { kind: "superseded", toLine: 3, reason };
+      const deps: WorkerCommandDeps = { output, parseListenAddress: checkAddress, runWorker: async () => err(error) };
+
+      assert.equal(await runWorkerCommand(["--profile", "io"], deps), 82, reason);
+      assert.equal(workerExitCode(error), 82, reason);
+      assert.deepEqual(output.errors, [
+        `worker superseded (${reason}): an advance to release line 3 superseded this build; do not restart this build`,
+      ]);
+    }
+  });
+
+  test("each boot cause gives its exit code: 82 for a newer and a superseded line, 1 for every other cause", async () => {
+    // SAFETY: the type of BOOT_CAUSE_EXIT_CODES names each WorkerBootCauseName once as a key, with a WorkerExitCode.
+    for (const [cause, code] of Object.entries(BOOT_CAUSE_EXIT_CODES) as [WorkerBootCauseName, WorkerExitCode][]) {
+      const output = recordingOutput();
+      const error: WorkerRunError = { kind: "bootFailed", cause, message: "refused" };
+      const deps: WorkerCommandDeps = { output, parseListenAddress: checkAddress, runWorker: async () => err(error) };
+
+      assert.equal(bootCauseExitCode(cause), code, cause);
+      assert.equal(await runWorkerCommand(["--profile", "io"], deps), code, cause);
+      assert.deepEqual(output.errors, [`worker start failed (${cause}): refused`]);
+    }
+  });
+
+  test("a worker that failed after it was ready gives 1 for each cause, a line that moved back included", async () => {
+    for (const cause of FAIL_CAUSES) {
+      const output = recordingOutput();
+      const error: WorkerRunError = { kind: "failed", cause, message: "ended" };
+      const deps: WorkerCommandDeps = { output, parseListenAddress: checkAddress, runWorker: async () => err(error) };
+
+      assert.equal(await runWorkerCommand(["--profile", "io"], deps), 1, cause);
+      assert.deepEqual(output.errors, [`worker failed (${cause}): ended`]);
+    }
+  });
+
+  test("the superseded exit code is the generated catalog's 82", () => {
+    assert.equal(RELEASE_LINE_SUPERSEDED_EXIT_CODE, 82);
+    assert.equal(EXIT_SUPERSEDED, RELEASE_LINE_SUPERSEDED_EXIT_CODE);
+  });
 });
+
+/** Each reason of a superseded run, by itself: the record names each member of `SupersededReasonName` once. */
+const SUPERSEDED_REASON_SET: { readonly [Reason in SupersededReasonName]: Reason } = {
+  ADVANCE_REQUESTED: "ADVANCE_REQUESTED",
+  ADVANCED_WHILE_RUNNING: "ADVANCED_WHILE_RUNNING",
+};
+
+const SUPERSEDED_REASONS: readonly SupersededReasonName[] = Object.values(SUPERSEDED_REASON_SET);
+
+/** Each cause of a worker that failed after it was ready, by itself: the record names each member once. */
+const FAIL_CAUSE_SET: { readonly [Cause in WorkerFailCauseName]: Cause } = {
+  SERVICE_LOOP_DIED: "SERVICE_LOOP_DIED",
+  RUNNER_HEARTBEAT_LOST: "RUNNER_HEARTBEAT_LOST",
+  POOL_FAILED: "POOL_FAILED",
+  BASELINE_OVER_LIMIT: "BASELINE_OVER_LIMIT",
+  CLAIM_FAILED: "CLAIM_FAILED",
+  RELEASE_LINE_NOT_YET_ADVANCED: "RELEASE_LINE_NOT_YET_ADVANCED",
+};
+
+const FAIL_CAUSES: readonly WorkerFailCauseName[] = Object.values(FAIL_CAUSE_SET);
+
+/** The exit code of each boot cause. A new cause fails the type check here until the test names its code. */
+const BOOT_CAUSE_EXIT_CODES: { readonly [Cause in WorkerBootCauseName]: WorkerExitCode } = {
+  SCHEMA_REFUSED: 1,
+  CLIENT_FAMILY_REFUSED: 1,
+  STATEMENT_POOLED_URL: 1,
+  SESSION_NOT_CAPABLE: 1,
+  START_TIMED_OUT: 1,
+  DATABASE_UNAVAILABLE: 1,
+  DATABASE_REFUSED: 1,
+  BOOT_ATTEMPTS_EXHAUSTED: 1,
+  CHILD_HOOK_FAILED: 1,
+  PRELOAD_REFUSED: 1,
+  BASELINE_OVER_LIMIT: 1,
+  PLACEMENT_REFUSED: 1,
+  SPAWNER_START_FAILED: 1,
+  CONFIG_REFUSED: 1,
+  LISTENER_REFUSED: 1,
+  RELEASE_LINE_NEWER: 82,
+  RELEASE_LINE_SUPERSEDED: 82,
+  RELEASE_LINE_NOT_YET_ADVANCED: 1,
+};
 
 /** Fake deps of `check` with the outcomes of the static and the live check. */
 function checkDeps(staticOutcome: CheckOutcome, liveOutcome: LiveStepsOutcome): CheckCommandDeps & {

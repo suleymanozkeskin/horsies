@@ -39,6 +39,7 @@ import {
   processOutput,
   usageError,
   type UsageError,
+  type WorkerExitCode,
 } from "./usage.ts";
 import { processMetricsCommandDeps, runMetricsCommand } from "./metrics-command.ts";
 import { processSchedulerCommandDeps, runSchedulerCommand } from "./scheduler-command.ts";
@@ -61,10 +62,16 @@ const COMMAND_NAME_SET: { readonly [Name in CommandName]: Name } = {
 export const COMMAND_NAMES: readonly CommandName[] = Object.values(COMMAND_NAME_SET);
 
 /** The runner of one command: the app and the arguments after the command name; resolves with the exit code. */
-export type CommandRunner = (app: Horsies, args: readonly string[]) => Promise<CommandExitCode>;
+export type CommandRunner<Code extends WorkerExitCode = CommandExitCode> = (
+  app: Horsies,
+  args: readonly string[],
+) => Promise<Code>;
+
+/** The exit codes of the command `Name`: `worker` also exits 82 (`WorkerExitCode`); every other command does not. */
+export type ExitCodeOf<Name extends CommandName> = Name extends "worker" ? WorkerExitCode : CommandExitCode;
 
 /** The command table: one runner per command name. */
-export type CommandTable = { readonly [Name in CommandName]: CommandRunner };
+export type CommandTable = { readonly [Name in CommandName]: CommandRunner<ExitCodeOf<Name>> };
 
 /** The commands of this package. */
 export const COMMANDS: CommandTable = {
@@ -193,7 +200,7 @@ export async function commandExitCode(
   app: Horsies,
   mode: Extract<ProcessMode, { readonly kind: "usageError" | "command" }>,
   deps: CliDeps,
-): Promise<CommandExitCode> {
+): Promise<WorkerExitCode> {
   switch (mode.kind) {
     case "usageError":
       deps.output.writeError(`usage: ${CLI_USAGE}`);
@@ -229,7 +236,7 @@ function failedCommand(command: CommandName, cause: unknown, deps: Pick<CliDeps,
 }
 
 /** Wait for the core log records, then end the process with `code`. */
-async function endProcess(code: CommandExitCode, deps: CliDeps): Promise<never> {
+async function endProcess(code: WorkerExitCode, deps: CliDeps): Promise<never> {
   await waitForLogRecords(deps);
 
   return deps.exit(code);

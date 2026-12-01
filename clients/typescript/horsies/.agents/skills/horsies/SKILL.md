@@ -276,7 +276,9 @@ npx horsies skills install --target DIR [--force]
 - `app.ts` is the app's own entry script. `bun app.ts ...` runs the same
   commands on Bun.
 - Exit codes of the entry: 0 after an operator stop or a passing check, 1
-  for a failure, 2 for arguments that do not parse.
+  for a failure, 2 for arguments that do not parse, 82 for a `worker` that
+  an advance of the release line superseded ("superseded, do not restart").
+  See `configs.md`.
 - `--profile` has no default. Worker settings are in named profiles in
   `workerProfiles`, not in flags. See `configs.md`.
 - The `horsies` bin of the package copies this skill folder to

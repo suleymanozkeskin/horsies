@@ -1,5 +1,5 @@
 // expect: TS2345 at 22
-// resendStart takes only ENQUEUE_FAILED.
+// resendStart takes only ENQUEUE_FAILED and RELEASE_LINE_NOT_YET_ADVANCED.
 
 import { defineTask, defineWorkflow, h, type Horsies } from "../../../horsies/src/index.ts";
 
