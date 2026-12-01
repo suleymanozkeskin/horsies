@@ -933,11 +933,11 @@ note = "Planned fault row L7 (gha host) not built yet"
 cell = "worker-fails-closed/conn-exhaust"
 guarantee = "worker-fails-closed"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L40"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L40 (gha host) not built yet"
+note = "PostgreSQL max_connections exhaustion (SQLSTATE 53300) below W and past W"
 
 [[entry]]
 cell = "worker-fails-closed/disk-full"
@@ -1637,11 +1637,11 @@ kind = "LINK"
 cell = "beats-independent-of-task-code/cpu-starve"
 guarantee = "beats-independent-of-task-code"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L45"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L45 (gha host) not built yet"
+note = "Worker container CPU quota starvation with CPU-bound ISOLATED children and beat lateness measurement"
 
 # === drain-on-stop ===
 
@@ -2867,11 +2867,11 @@ note = "Planned fault row L28 (gha host) not built yet"
 cell = "connection-bounds/exhaust"
 guarantee = "connection-bounds"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L40"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L40 (gha host) not built yet"
+note = "PostgreSQL max_connections exhaustion (SQLSTATE 53300): retryable send errors, ride-through below W, fail-closed past W, recovery after release"
 
 [[entry]]
 cell = "connection-bounds/silent-socket"

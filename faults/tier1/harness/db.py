@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any, Final
 
 import psycopg
@@ -346,3 +347,190 @@ def terminate_backends(db_url: str, pids: Sequence[int]) -> list[tuple[int, bool
                 ok = bool(row[0]) if row is not None else False
                 results.append((pid, ok))
     return results
+
+
+PG_TOO_MANY_CONNECTIONS_SQLSTATE: Final = '53300'
+HOG_CONNECT_TIMEOUT_S: Final = 2
+HOG_APP_NAME: Final = 'fault_l40_conn_hog'
+HOG_EVICT_ROUNDS: Final = 4
+HOG_EVICT_SETTLE_S: Final = 0.05
+
+
+@dataclass(frozen=True, slots=True)
+class ConnectionExhaustionSnapshot:
+    """Observed PostgreSQL ``max_connections`` saturation state."""
+
+    max_connections: int
+    active_connections: int
+    hog_connections: int
+    exhaustion_sqlstate: str | None
+    worker_backends_remaining: int
+
+
+def _with_application_name(db_url: str, app_name: str) -> str:
+    base, sep, qs = db_url.partition('?')
+    parts = [
+        p
+        for p in (qs.split('&') if sep and qs else [])
+        if p and not p.startswith('application_name=')
+    ]
+    parts.append(f'application_name={app_name}')
+    return f'{base}?{"&".join(parts)}'
+
+
+def _extract_exhaustion_sqlstate(exc: BaseException) -> str | None:
+    sqlstate = getattr(exc, 'sqlstate', None)
+    if isinstance(sqlstate, str) and sqlstate == PG_TOO_MANY_CONNECTIONS_SQLSTATE:
+        return sqlstate
+    msg = str(exc).lower()
+    if 'too many clients' in msg or '53300' in msg:
+        return PG_TOO_MANY_CONNECTIONS_SQLSTATE
+    return None
+
+
+class ConnectionExhaustionHog:
+    """Saturates PostgreSQL ``max_connections`` while retaining one control connection."""
+
+    def __init__(self, db_url: str, *, hog_app_name: str = HOG_APP_NAME) -> None:
+        self._db_url = db_url
+        self._hog_url = _with_application_name(db_url, hog_app_name)
+        self._control_conn: psycopg.Connection[Any] | None = None
+        self._hog_conns: list[psycopg.Connection[Any]] = []
+        self._max_connections: int = 0
+
+    def _ensure_control(self) -> psycopg.Connection[Any]:
+        if self._control_conn is None or self._control_conn.closed:
+            self._control_conn = psycopg.connect(
+                _with_application_name(self._db_url, 'fault_l40_control'),
+                connect_timeout=POSTGRES_CONNECT_TIMEOUT_S,
+                autocommit=True,
+            )
+            with self._control_conn.cursor() as cur:
+                cur.execute('SHOW max_connections')
+                row = cur.fetchone()
+                self._max_connections = int(row[0]) if row is not None else 0
+        return self._control_conn
+
+    def _fill_until_53300(self) -> str | None:
+        cap = max(self._max_connections + 16, 256)
+        while len(self._hog_conns) < cap:
+            try:
+                conn = psycopg.connect(
+                    self._hog_url,
+                    connect_timeout=HOG_CONNECT_TIMEOUT_S,
+                    autocommit=True,
+                )
+            except psycopg.OperationalError as exc:
+                state = _extract_exhaustion_sqlstate(exc)
+                if state is not None:
+                    return state
+                raise
+            self._hog_conns.append(conn)
+        return None
+
+    def probe_exhausted_sqlstate(self) -> str | None:
+        """Attempt one fresh connection; return ``'53300'`` if refused, else ``None``."""
+        try:
+            with psycopg.connect(
+                _with_application_name(self._db_url, 'fault_l40_probe'),
+                connect_timeout=HOG_CONNECT_TIMEOUT_S,
+                autocommit=True,
+            ):
+                return None
+        except psycopg.OperationalError as exc:
+            return _extract_exhaustion_sqlstate(exc)
+
+    def top_up(self) -> str | None:
+        """Claim any slots freed by unrelated idle sessions to keep ``53300`` pinned."""
+        self._ensure_control()
+        return self._fill_until_53300()
+
+    def active_counts(self, worker_app_names: Sequence[str]) -> tuple[int, int]:
+        """Return ``(total_active_connections, matching_worker_backends)`` via control conn."""
+        ctrl = self._ensure_control()
+        with ctrl.cursor() as cur:
+            cur.execute('SELECT COUNT(*) FROM pg_stat_activity')
+            total = int((cur.fetchone() or (0,))[0])
+            cur.execute(
+                'SELECT COUNT(*) FROM pg_stat_activity WHERE application_name = ANY(%s)',
+                (list(worker_app_names),),
+            )
+            worker_count = int((cur.fetchone() or (0,))[0])
+        return total, worker_count
+
+    def fill_and_evict_worker(
+        self,
+        *,
+        worker_app_names: Sequence[str],
+    ) -> ConnectionExhaustionSnapshot:
+        """Fill all PostgreSQL slots, terminate existing worker backends, and claim their slots."""
+        ctrl = self._ensure_control()
+        sqlstate = self._fill_until_53300()
+        names = list(worker_app_names)
+        for _ in range(HOG_EVICT_ROUNDS):
+            if names:
+                with ctrl.cursor() as cur:
+                    cur.execute(
+                        """
+                        SELECT pg_terminate_backend(pid)
+                        FROM pg_stat_activity
+                        WHERE application_name = ANY(%s)
+                          AND pid <> pg_backend_pid()
+                        """,
+                        (names,),
+                    )
+                    cur.fetchall()
+            time.sleep(HOG_EVICT_SETTLE_S)
+            sqlstate = self._fill_until_53300() or sqlstate
+            _, worker_rem = self.active_counts(names)
+            if worker_rem == 0 and sqlstate == PG_TOO_MANY_CONNECTIONS_SQLSTATE:
+                break
+        probe_state = self.probe_exhausted_sqlstate()
+        total, worker_rem = self.active_counts(names)
+        return ConnectionExhaustionSnapshot(
+            max_connections=self._max_connections,
+            active_connections=total,
+            hog_connections=len(self._hog_conns),
+            exhaustion_sqlstate=probe_state or sqlstate,
+            worker_backends_remaining=worker_rem,
+        )
+
+    def release_all(self) -> int:
+        """Close all hog connections and the control connection; returns count closed."""
+        closed = 0
+        for conn in self._hog_conns:
+            if not conn.closed:
+                conn.close()
+                closed += 1
+        self._hog_conns.clear()
+        if self._control_conn is not None:
+            if not self._control_conn.closed:
+                self._control_conn.close()
+            self._control_conn = None
+        return closed
+
+
+def fetch_runner_heartbeat_timestamps(
+    db_url: str,
+    *,
+    task_ids: Sequence[str],
+) -> dict[str, list[float]]:
+    """Return per-task ordered UTC epoch timestamps of ``role = 'runner'`` heartbeats."""
+    if not task_ids:
+        return {}
+    by_task: dict[str, list[float]] = {tid: [] for tid in task_ids}
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT task_id::text, EXTRACT(EPOCH FROM sent_at)::double precision
+                FROM horsies_heartbeats
+                WHERE role = 'runner'
+                  AND task_id = ANY(%s::uuid[])
+                ORDER BY task_id, sent_at
+                """,
+                (list(task_ids),),
+            )
+            for tid, ts in cur.fetchall():
+                by_task.setdefault(str(tid), []).append(float(ts))
+    return by_task

@@ -8,11 +8,12 @@ directly unit-testable without Docker or PostgreSQL.
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from typing import Final, assert_never
 
+from faults.tier1.harness.docker_ctl import ChildProcState
 from faults.tier1.harness.report import Verdict
 
 
@@ -1408,6 +1409,287 @@ def decide_l39b_verdict(obs: L39BObservation) -> VerdictDecision:
         and obs.worker_crashed_attempts == 0
         and obs.max_attempts == 1
         and obs.worker_running_after
+    )
+    return VerdictDecision(
+        verdict=Verdict.GREEN if ok else Verdict.RED,
+        fault_proof=proof,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# L40: PostgreSQL max_connections exhaustion (below W and past W)
+# --------------------------------------------------------------------------- #
+
+
+@dataclass(frozen=True, slots=True)
+class L40BelowWObservation:
+    """Short max_connections exhaustion (< fail-closed window W) during returning ISOLATED tasks."""
+
+    exhaustion_53300_proven: bool
+    worker_backends_zero_during_exhaustion: bool
+    returning_during_exhaustion_count: int
+    expected_returning_count: int
+    hold_duration_s: float
+    fail_closed_window_s: float
+    producer_send_failed_retryable: bool
+    worker_running_throughout: bool
+    completed_single_attempt_count: int
+    post_release_send_succeeded: bool
+    drain_timed_out: bool = False
+    setup_failed: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class L40PastWObservation:
+    """Extended max_connections exhaustion (> fail-closed window W) during a ticking ISOLATED task."""
+
+    exhaustion_53300_proven: bool
+    worker_backends_zero_during_exhaustion: bool
+    producer_send_failed_retryable: bool
+    child_state_during_fault: ChildProcState
+    child_gone_wall_s: float | None
+    attempt2_start_wall_s: float | None
+    stop_before_start_min_margin_s: float
+    attempt1_finished_normally: bool
+    child_stopped_after_fault_s: float | None
+    child_kill_upper_bound_s: float
+    worker_exited_during_fault: bool
+    worker_exit_code: int | None
+    recovered: bool
+    recovered_status: str | None
+    recovered_attempts: tuple[int, ...]
+    fenced_commits: tuple[int, ...]
+    post_release_send_succeeded: bool
+    setup_failed: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class L40Observation:
+    """Combined L40 observation across below-W and past-W connection exhaustion."""
+
+    below_w: L40BelowWObservation | None
+    past_w: L40PastWObservation | None
+
+
+def decide_l40_verdict(obs: L40Observation) -> VerdictDecision:
+    """Decide L40 verdict across below-W ride-through and past-W fail-closed exhaustion. Pure."""
+    if obs.below_w is None and obs.past_w is None:
+        return VerdictDecision(verdict=Verdict.SETUP_FAILED)
+    if obs.below_w is None or obs.past_w is None:
+        return VerdictDecision(verdict=Verdict.SETUP_FAILED)
+
+    b = obs.below_w
+    p = obs.past_w
+    if b.setup_failed or p.setup_failed:
+        return VerdictDecision(verdict=Verdict.SETUP_FAILED)
+
+    # Fault proofs checked BEFORE RED.
+    below_w_proven = (
+        b.exhaustion_53300_proven
+        and b.worker_backends_zero_during_exhaustion
+        and b.expected_returning_count > 0
+        and b.returning_during_exhaustion_count >= b.expected_returning_count
+        and 0.0 < b.hold_duration_s < b.fail_closed_window_s
+    )
+    child_sample_inconclusive = (
+        not p.worker_exited_during_fault
+        and p.child_state_during_fault in (ChildProcState.NOT_SAMPLED, ChildProcState.PROBE_FAILED)
+    )
+    past_w_proven = (
+        p.exhaustion_53300_proven
+        and p.worker_backends_zero_during_exhaustion
+        and not child_sample_inconclusive
+    )
+    if not (below_w_proven and past_w_proven):
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+
+    stop_before_start_gap_s = (
+        round(p.attempt2_start_wall_s - p.child_gone_wall_s, 3)
+        if (p.child_gone_wall_s is not None and p.attempt2_start_wall_s is not None)
+        else None
+    )
+    proof = (
+        f'below_w:sqlstate53300=True,worker_backends=0,'
+        f'returning={b.returning_during_exhaustion_count}/{b.expected_returning_count},'
+        f'hold={b.hold_duration_s}s<{b.fail_closed_window_s}s;'
+        f'past_w:sqlstate53300=True,worker_backends=0,'
+        f'child_state={p.child_state_during_fault.value},'
+        f'child_stop=+{p.child_stopped_after_fault_s}s,'
+        f'stop_to_a2_start={stop_before_start_gap_s}s,exit={p.worker_exit_code}'
+    )
+
+    below_w_ok = (
+        not b.drain_timed_out
+        and b.producer_send_failed_retryable
+        and b.worker_running_throughout
+        and b.completed_single_attempt_count == b.expected_returning_count
+        and b.post_release_send_succeeded
+    )
+    child_gone_proven = p.worker_exited_during_fault or p.child_state_during_fault in (
+        ChildProcState.GONE,
+        ChildProcState.STOPPED_OR_ZOMBIE,
+    )
+    child_killed_in_bounds = (
+        child_gone_proven
+        and not p.attempt1_finished_normally
+        and p.child_stopped_after_fault_s is not None
+        and 0.0 <= p.child_stopped_after_fault_s <= p.child_kill_upper_bound_s
+    )
+    stop_before_start_ok = (
+        stop_before_start_gap_s is not None
+        and stop_before_start_gap_s >= p.stop_before_start_min_margin_s
+    )
+    past_w_ok = (
+        p.producer_send_failed_retryable
+        and child_killed_in_bounds
+        and stop_before_start_ok
+        and p.worker_exited_during_fault
+        and p.worker_exit_code in FAIL_CLOSED_EXIT_CODES
+        and p.recovered
+        and p.recovered_status == 'COMPLETED'
+        and p.recovered_attempts == (1, 2)
+        and p.fenced_commits == (2,)
+        and p.post_release_send_succeeded
+    )
+    return VerdictDecision(
+        verdict=Verdict.GREEN if (below_w_ok and past_w_ok) else Verdict.RED,
+        fault_proof=proof,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# L45: Worker container CPU quota starvation with CPU-bound ISOLATED children
+# --------------------------------------------------------------------------- #
+
+
+@dataclass(frozen=True, slots=True)
+class BeatLatenessStats:
+    """Runner heartbeat interval and lateness summary across one or more tasks."""
+
+    task_count: int
+    total_beats: int
+    min_beats_per_task: int
+    gap_count: int
+    median_gap_s: float | None
+    p95_gap_s: float | None
+    max_gap_s: float | None
+    p95_lateness_s: float | None
+    max_lateness_s: float | None
+
+
+def compute_beat_lateness_stats(
+    timestamps_by_task: Mapping[str, Sequence[float]],
+    *,
+    expected_interval_s: float,
+) -> BeatLatenessStats:
+    """Compute consecutive inter-beat gap and lateness stats from ordered epoch lists. Pure."""
+    if not timestamps_by_task:
+        return BeatLatenessStats(
+            task_count=0,
+            total_beats=0,
+            min_beats_per_task=0,
+            gap_count=0,
+            median_gap_s=None,
+            p95_gap_s=None,
+            max_gap_s=None,
+            p95_lateness_s=None,
+            max_lateness_s=None,
+        )
+
+    counts: list[int] = []
+    gaps: list[float] = []
+    for raw_ts in timestamps_by_task.values():
+        ordered = sorted(float(t) for t in raw_ts)
+        counts.append(len(ordered))
+        for prev, curr in zip(ordered, ordered[1:], strict=False):
+            gaps.append(max(0.0, curr - prev))
+
+    if not gaps:
+        return BeatLatenessStats(
+            task_count=len(counts),
+            total_beats=sum(counts),
+            min_beats_per_task=min(counts),
+            gap_count=0,
+            median_gap_s=None,
+            p95_gap_s=None,
+            max_gap_s=None,
+            p95_lateness_s=None,
+            max_lateness_s=None,
+        )
+
+    gaps.sort()
+    n = len(gaps)
+    median_idx = (n - 1) // 2
+    p95_idx = min(n - 1, math.ceil(0.95 * n) - 1)
+    median_gap = round(gaps[median_idx], 3)
+    p95_gap = round(gaps[p95_idx], 3)
+    max_gap = round(gaps[-1], 3)
+    p95_late = round(max(0.0, p95_gap - expected_interval_s), 3)
+    max_late = round(max(0.0, max_gap - expected_interval_s), 3)
+    return BeatLatenessStats(
+        task_count=len(counts),
+        total_beats=sum(counts),
+        min_beats_per_task=min(counts),
+        gap_count=n,
+        median_gap_s=median_gap,
+        p95_gap_s=p95_gap,
+        max_gap_s=max_gap,
+        p95_lateness_s=p95_late,
+        max_lateness_s=max_late,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class L45Observation:
+    """Worker CPU-quota starvation observation with concurrent CPU-bound ISOLATED children."""
+
+    quota_applied_proven: bool
+    cgroup_throttled_proven: bool
+    children_cpu_time_proven: bool
+    nr_throttled_delta: int
+    throttled_usec_delta: int
+    expected_tasks: int
+    completed_tasks: int
+    max_attempts: int
+    worker_crashed_attempts: int
+    worker_running_after: bool
+    reaper_running_after: bool
+    followup_succeeded: bool
+    min_beats_per_task: int
+    max_gap_s: float | None
+    max_lateness_s: float | None
+    fail_closed_window_s: float
+
+
+def decide_l45_verdict(obs: L45Observation) -> VerdictDecision:
+    """Decide L45 verdict under proven container CPU throttling and CPU-bound children. Pure."""
+    if obs.expected_tasks <= 0:
+        return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
+
+    if not (
+        obs.quota_applied_proven
+        and obs.cgroup_throttled_proven
+        and obs.children_cpu_time_proven
+    ):
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+
+    proof = (
+        f'quota_applied=True,nr_throttled_delta={obs.nr_throttled_delta},'
+        f'throttled_usec_delta={obs.throttled_usec_delta},'
+        f'min_beats={obs.min_beats_per_task},'
+        f'max_gap_s={obs.max_gap_s},max_lateness_s={obs.max_lateness_s}'
+    )
+
+    ok = (
+        obs.completed_tasks == obs.expected_tasks
+        and obs.max_attempts == 1
+        and obs.worker_crashed_attempts == 0
+        and obs.worker_running_after
+        and obs.reaper_running_after
+        and obs.followup_succeeded
+        and obs.min_beats_per_task >= 2
+        and obs.max_gap_s is not None
+        and obs.max_gap_s < obs.fail_closed_window_s
     )
     return VerdictDecision(
         verdict=Verdict.GREEN if ok else Verdict.RED,

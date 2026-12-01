@@ -2440,3 +2440,195 @@ def test_l37_verdict_and_client_mode_marker_helpers() -> None:
     }
     for pat, expected in ts_fast_checks.items():
         assert _extract_int(ts_src, pat) == expected, f'TypeScript drift for {pat}'
+
+
+def test_l40_l45_helpers_parse_proc_cgroup_and_beat_lateness() -> None:
+    from faults.tier1.harness.docker_ctl import (
+        ChildProcState,
+        classify_proc_state_sample,
+        parse_cgroup_cpu_stat,
+    )
+    from faults.tier1.harness.verdicts import compute_beat_lateness_stats
+
+    assert classify_proc_state_sample(1, '') is ChildProcState.PROBE_FAILED
+    assert classify_proc_state_sample(0, 'GONE\n') is ChildProcState.GONE
+    assert classify_proc_state_sample(0, '') is ChildProcState.GONE
+    assert classify_proc_state_sample(0, 'Z\n') is ChildProcState.STOPPED_OR_ZOMBIE
+    assert classify_proc_state_sample(0, 'T\n') is ChildProcState.STOPPED_OR_ZOMBIE
+    assert classify_proc_state_sample(0, 'S\n') is ChildProcState.RUNNING
+    assert classify_proc_state_sample(0, 'R\n') is ChildProcState.RUNNING
+
+    v2 = parse_cgroup_cpu_stat(
+        'usage_usec 999999\nnr_periods 180\nnr_throttled 142\nthrottled_usec 8500000\n',
+    )
+    assert v2.nr_periods == 180 and v2.nr_throttled == 142 and v2.throttled_usec == 8_500_000
+    v1 = parse_cgroup_cpu_stat('nr_periods 50\nnr_throttled 40\nthrottled_time 2500000000\n')
+    assert v1.nr_throttled == 40 and v1.throttled_usec == 2_500_000
+
+    empty_stats = compute_beat_lateness_stats({}, expected_interval_s=1.0)
+    assert empty_stats.total_beats == 0 and empty_stats.max_gap_s is None
+    one_beat = compute_beat_lateness_stats({'t1': [100.0]}, expected_interval_s=1.0)
+    assert one_beat.total_beats == 1 and one_beat.gap_count == 0 and one_beat.max_gap_s is None
+    stats = compute_beat_lateness_stats(
+        {'t1': [10.0, 11.05, 12.15, 13.55], 't2': [10.0, 11.0, 12.0, 13.0]},
+        expected_interval_s=1.0,
+    )
+    assert stats.task_count == 2
+    assert stats.total_beats == 8
+    assert stats.min_beats_per_task == 4
+    assert stats.gap_count == 6
+    assert stats.max_gap_s == 1.4
+    assert stats.max_lateness_s == 0.4
+    assert stats.median_gap_s == 1.0
+
+
+def _sample_l40_base() -> tuple[Any, Any]:
+    from faults.tier1.harness.docker_ctl import ChildProcState
+    from faults.tier1.harness.verdicts import L40BelowWObservation, L40PastWObservation
+
+    below_ok = L40BelowWObservation(
+        exhaustion_53300_proven=True,
+        worker_backends_zero_during_exhaustion=True,
+        returning_during_exhaustion_count=2,
+        expected_returning_count=2,
+        hold_duration_s=4.8,
+        fail_closed_window_s=25.0,
+        producer_send_failed_retryable=True,
+        worker_running_throughout=True,
+        completed_single_attempt_count=2,
+        post_release_send_succeeded=True,
+    )
+    past_ok = L40PastWObservation(
+        exhaustion_53300_proven=True,
+        worker_backends_zero_during_exhaustion=True,
+        producer_send_failed_retryable=True,
+        child_state_during_fault=ChildProcState.GONE,
+        child_gone_wall_s=1025.0,
+        attempt2_start_wall_s=1052.0,
+        stop_before_start_min_margin_s=0.5,
+        attempt1_finished_normally=False,
+        child_stopped_after_fault_s=24.6,
+        child_kill_upper_bound_s=40.0,
+        worker_exited_during_fault=True,
+        worker_exit_code=79,
+        recovered=True,
+        recovered_status='COMPLETED',
+        recovered_attempts=(1, 2),
+        fenced_commits=(2,),
+        post_release_send_succeeded=True,
+    )
+    return below_ok, past_ok
+
+
+@pytest.mark.parametrize(
+    ('case_id', 'below_patch', 'past_patch', 'expected'),
+    [
+        ('green', {}, {}, Verdict.GREEN),
+        ('below_setup_failed', {'setup_failed': True}, {}, Verdict.SETUP_FAILED),
+        ('past_setup_failed', {}, {'setup_failed': True}, Verdict.SETUP_FAILED),
+        (
+            'below_missing_53300_inconclusive_before_red',
+            {'exhaustion_53300_proven': False, 'completed_single_attempt_count': 0},
+            {},
+            Verdict.INCONCLUSIVE,
+        ),
+        ('below_hold_at_w', {'hold_duration_s': 26.0}, {}, Verdict.INCONCLUSIVE),
+        (
+            'past_worker_backends_not_zero',
+            {},
+            {'worker_backends_zero_during_exhaustion': False, 'recovered': False},
+            Verdict.INCONCLUSIVE,
+        ),
+        (
+            'past_child_probe_failed_no_exit',
+            {},
+            {'worker_exited_during_fault': False, 'child_state_during_fault': 'PROBE_FAILED'},
+            Verdict.INCONCLUSIVE,
+        ),
+        ('below_lost_end', {'completed_single_attempt_count': 1}, {}, Verdict.RED),
+        ('below_drain_timed_out', {'drain_timed_out': True}, {}, Verdict.RED),
+        ('below_premature_exit', {'worker_running_throughout': False}, {}, Verdict.RED),
+        ('below_send_not_retryable', {'producer_send_failed_retryable': False}, {}, Verdict.RED),
+        ('past_overlap_margin_violated', {}, {'attempt2_start_wall_s': 1025.2}, Verdict.RED),
+        ('past_child_gone_missing', {}, {'child_gone_wall_s': None}, Verdict.RED),
+        ('past_not_recovered', {}, {'recovered': False, 'recovered_status': 'RUNNING'}, Verdict.RED),
+        ('past_worker_did_not_exit', {}, {'worker_exited_during_fault': False}, Verdict.RED),
+        ('past_clean_exit_code_0', {}, {'worker_exit_code': 0}, Verdict.RED),
+    ],
+    ids=lambda val: val if isinstance(val, str) else '',
+)
+def test_decide_l40_verdict_cases(
+    case_id: str,
+    below_patch: dict[str, Any],
+    past_patch: dict[str, Any],
+    expected: Verdict,
+) -> None:
+    from faults.tier1.harness.docker_ctl import ChildProcState
+    from faults.tier1.harness.verdicts import L40Observation, decide_l40_verdict
+
+    below_ok, past_ok = _sample_l40_base()
+    if 'child_state_during_fault' in past_patch and isinstance(past_patch['child_state_during_fault'], str):
+        past_patch = {
+            **past_patch,
+            'child_state_during_fault': ChildProcState(past_patch['child_state_during_fault']),
+        }
+    dec = decide_l40_verdict(
+        L40Observation(
+            below_w=replace(below_ok, **below_patch),
+            past_w=replace(past_ok, **past_patch),
+        ),
+    )
+    assert dec.verdict is expected, f'{case_id}: got {dec}'
+    if expected is Verdict.GREEN:
+        assert dec.fault_proof is not None and 'sqlstate53300=True' in dec.fault_proof
+
+
+@pytest.mark.parametrize(
+    ('case_id', 'patch', 'expected'),
+    [
+        ('not_exercised', {'expected_tasks': 0}, Verdict.NOT_EXERCISED),
+        ('green', {}, Verdict.GREEN),
+        (
+            'unthrottled_inconclusive_before_red',
+            {'cgroup_throttled_proven': False, 'worker_running_after': False},
+            Verdict.INCONCLUSIVE,
+        ),
+        ('quota_not_applied', {'quota_applied_proven': False}, Verdict.INCONCLUSIVE),
+        ('children_cpu_not_proven', {'children_cpu_time_proven': False}, Verdict.INCONCLUSIVE),
+        ('false_fail_closed', {'worker_running_after': False}, Verdict.RED),
+        ('worker_crashed_attempt', {'worker_crashed_attempts': 1, 'max_attempts': 2}, Verdict.RED),
+        ('beat_gap_past_w', {'max_gap_s': 26.0}, Verdict.RED),
+        ('too_few_beats', {'min_beats_per_task': 1}, Verdict.RED),
+        ('followup_failed', {'followup_succeeded': False}, Verdict.RED),
+    ],
+    ids=lambda val: val if isinstance(val, str) else '',
+)
+def test_decide_l45_verdict_cases(
+    case_id: str,
+    patch: dict[str, Any],
+    expected: Verdict,
+) -> None:
+    from faults.tier1.harness.verdicts import L45Observation, decide_l45_verdict
+
+    base = L45Observation(
+        quota_applied_proven=True,
+        cgroup_throttled_proven=True,
+        children_cpu_time_proven=True,
+        nr_throttled_delta=150,
+        throttled_usec_delta=12_000_000,
+        expected_tasks=4,
+        completed_tasks=4,
+        max_attempts=1,
+        worker_crashed_attempts=0,
+        worker_running_after=True,
+        reaper_running_after=True,
+        followup_succeeded=True,
+        min_beats_per_task=15,
+        max_gap_s=1.45,
+        max_lateness_s=0.45,
+        fail_closed_window_s=25.0,
+    )
+    dec = decide_l45_verdict(replace(base, **patch))
+    assert dec.verdict is expected, f'{case_id}: got {dec}'
+    if expected is Verdict.GREEN:
+        assert dec.fault_proof is not None and 'nr_throttled_delta=150' in dec.fault_proof

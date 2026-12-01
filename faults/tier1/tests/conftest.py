@@ -92,6 +92,24 @@ class PostgresUnpauseError(RuntimeError):
     """Raised when inspecting or unpausing the ``postgres`` container fails."""
 
 
+class WorkerCpuResetError(RuntimeError):
+    """Raised when resetting the ``worker`` container CPU quota fails."""
+
+
+def _ensure_worker_cpu_unlimited(docker: DockerCtl, *, phase: str) -> None:
+    """Reset ``worker`` container CPU quota to unlimited if active; fail closed with cause."""
+    try:
+        quota = docker.inspect_cpu_quota('worker')
+        if quota.cpu_quota > 0:
+            after = docker.reset_cpu_quota('worker')
+            if after.cpu_quota > 0:
+                raise RuntimeError(f'CpuQuota remained {after.cpu_quota} after reset')
+    except Exception as exc:
+        raise WorkerCpuResetError(
+            f"Failed to reset container 'worker' CPU quota during {phase}: {exc}",
+        ) from exc
+
+
 def _ensure_postgres_unpaused(docker: DockerCtl, *, phase: str) -> None:
     """Ensure ``postgres`` is not paused; fail closed with subject and cause."""
     try:
@@ -775,6 +793,7 @@ async def reset_between_tests(fault_env: FaultEnv) -> AsyncGenerator[None, None]
         source='worker session URL',
     )
     _ensure_postgres_unpaused(fault_env.docker, phase='test_setup')
+    _ensure_worker_cpu_unlimited(fault_env.docker, phase='test_setup')
     fault_env.toxiproxy.reset_all()
     fault_env.docker.ensure_stopped('worker')
     fault_env.docker.ensure_stopped('reaper')
@@ -794,8 +813,15 @@ async def reset_between_tests(fault_env: FaultEnv) -> AsyncGenerator[None, None]
         except PostgresUnpauseError as exc:
             unpause_err = exc
         fault_env.toxiproxy.reset_all()
+        cpu_reset_err: WorkerCpuResetError | None = None
+        try:
+            _ensure_worker_cpu_unlimited(fault_env.docker, phase='test_teardown')
+        except WorkerCpuResetError as exc:
+            cpu_reset_err = exc
         fault_env.docker.ensure_stopped('worker')
         fault_env.docker.ensure_stopped('reaper')
         _stop_optional_client_services(fault_env.docker)
         if unpause_err is not None:
             raise unpause_err
+        if cpu_reset_err is not None:
+            raise cpu_reset_err

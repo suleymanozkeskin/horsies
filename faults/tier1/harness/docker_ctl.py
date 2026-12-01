@@ -15,6 +15,7 @@ import struct
 import time
 import urllib.parse
 from dataclasses import dataclass
+from enum import Enum
 from typing import Any
 
 
@@ -44,6 +45,66 @@ class ContainerState:
     pid: int
     started_at: str
     finished_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class CpuQuotaInfo:
+    """Container CFS CPU quota settings from Docker ``HostConfig``."""
+
+    cpu_period: int
+    cpu_quota: int
+
+
+class ChildProcState(str, Enum):
+    """Closed classification of a child process sample from ``/proc/<pid>/status``."""
+
+    RUNNING = 'RUNNING'
+    STOPPED_OR_ZOMBIE = 'STOPPED_OR_ZOMBIE'
+    GONE = 'GONE'
+    NOT_SAMPLED = 'NOT_SAMPLED'
+    PROBE_FAILED = 'PROBE_FAILED'
+
+
+def classify_proc_state_sample(rc: int, stdout: str) -> ChildProcState:
+    """Classify ``proc_state`` shell probe ``(rc, stdout)`` into a closed ``ChildProcState``. Pure."""
+    if rc != 0:
+        return ChildProcState.PROBE_FAILED
+    val = stdout.strip()
+    if not val or val == 'GONE':
+        return ChildProcState.GONE
+    if val in ('Z', 'T', 't', 'X', 'x'):
+        return ChildProcState.STOPPED_OR_ZOMBIE
+    return ChildProcState.RUNNING
+
+
+@dataclass(frozen=True, slots=True)
+class CgroupCpuStat:
+    """Linux cgroup CPU throttling counters (cgroup v2 ``cpu.stat`` or v1 fallback)."""
+
+    nr_periods: int
+    nr_throttled: int
+    throttled_usec: int
+
+
+def parse_cgroup_cpu_stat(content: str) -> CgroupCpuStat:
+    """Parse Linux cgroup v2 or v1 ``cpu.stat`` content into counters. Pure."""
+    values: dict[str, int] = {}
+    for line in content.splitlines():
+        parts = line.split()
+        if len(parts) != 2:
+            continue
+        key, raw_val = parts[0], parts[1]
+        if raw_val.isdigit():
+            values[key] = int(raw_val)
+    throttled_usec = values.get('throttled_usec')
+    if throttled_usec is None and 'throttled_time' in values:
+        # cgroup v1 reports throttled_time in nanoseconds.
+        throttled_usec = values['throttled_time'] // 1_000
+    return CgroupCpuStat(
+        nr_periods=values.get('nr_periods', 0),
+        nr_throttled=values.get('nr_throttled', 0),
+        throttled_usec=throttled_usec or 0,
+    )
 
 
 class DockerCtl:
@@ -383,6 +444,74 @@ class DockerCtl:
             return None
         val = out.strip()
         return None if (not val or val == 'GONE') else val
+
+    def sample_proc_state(self, service: str, pid: int) -> ChildProcState:
+        """Sample ``/proc/<pid>/status`` and distinguish gone from probe failure."""
+        script = (
+            'p="/proc/$1/status"; '
+            'if [ ! -f "$p" ]; then echo GONE; exit 0; fi; '
+            'while IFS= read -r line; do '
+            'case "$line" in State:*) set -- $line; echo "$2"; exit 0;; esac; '
+            'done < "$p"; echo GONE'
+        )
+        try:
+            rc, out = self.exec_run(
+                service,
+                ['/bin/sh', '-c', script, '--', str(pid)],
+            )
+        except Exception:
+            return ChildProcState.PROBE_FAILED
+        return classify_proc_state_sample(rc, out)
+
+    def inspect_cpu_quota(self, service: str) -> CpuQuotaInfo:
+        """Return ``HostConfig.CpuPeriod`` and ``HostConfig.CpuQuota`` for ``service``."""
+        cid = self.find_service(service)
+        info = self._request_json('GET', f'/containers/{cid}/json')
+        host_cfg = info.get('HostConfig') or {}
+        return CpuQuotaInfo(
+            cpu_period=int(host_cfg.get('CpuPeriod', 0) or 0),
+            cpu_quota=int(host_cfg.get('CpuQuota', 0) or 0),
+        )
+
+    def update_cpu_quota(
+        self,
+        service: str,
+        *,
+        cpu_period: int,
+        cpu_quota: int,
+    ) -> CpuQuotaInfo:
+        """Update container CFS CPU period/quota via Docker Engine API and verify."""
+        cid = self.find_service(service)
+        self._request_json(
+            'POST',
+            f'/containers/{cid}/update',
+            body={'CpuPeriod': int(cpu_period), 'CpuQuota': int(cpu_quota)},
+            allowed_statuses=(200,),
+        )
+        return self.inspect_cpu_quota(service)
+
+    def reset_cpu_quota(self, service: str) -> CpuQuotaInfo:
+        """Remove any CFS CPU quota on ``service`` (Docker Engine uses ``CpuQuota=-1``)."""
+        cid = self.find_service(service)
+        self._request_json(
+            'POST',
+            f'/containers/{cid}/update',
+            body={'CpuQuota': -1},
+            allowed_statuses=(200,),
+        )
+        return self.inspect_cpu_quota(service)
+
+    def read_cgroup_cpu_stat(self, service: str) -> CgroupCpuStat:
+        """Read cgroup v2 (or v1 fallback) ``cpu.stat`` inside a running container."""
+        script = (
+            'if [ -f /sys/fs/cgroup/cpu.stat ]; then cat /sys/fs/cgroup/cpu.stat; '
+            'elif [ -f /sys/fs/cgroup/cpu/cpu.stat ]; then cat /sys/fs/cgroup/cpu/cpu.stat; '
+            'else exit 1; fi'
+        )
+        rc, out = self.exec_run(service, ['/bin/sh', '-c', script])
+        if rc != 0:
+            raise RuntimeError(f'Failed to read cgroup cpu.stat in {service!r} (rc={rc}): {out}')
+        return parse_cgroup_cpu_stat(out)
 
 
 def _demux_docker_streams(raw: bytes) -> tuple[str, str]:
