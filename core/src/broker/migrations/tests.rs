@@ -4610,8 +4610,9 @@ fn rerun_in_position() -> usize {
 /// beyond a catalog change (`Online`), and its checksum is SHA-384 of its
 /// file. Its text names no schema, holds no transaction control, builds no
 /// index and writes no row at the top level. It alters only
-/// `horsies_command_answers` (the column `answer_detail`, and the answer
-/// shape CHECK dropped and added `NOT VALID`), and it creates four
+/// `horsies_command_answers` (the columns `answer_detail` and
+/// `source_task_id`, and the answer shape CHECK dropped and added
+/// `NOT VALID`), and it creates four
 /// functions; it replaces none in place. Migration 1022 follows it.
 #[test]
 fn the_rerun_in_the_caller_transaction_is_the_twenty_second_migration() {
@@ -4678,6 +4679,7 @@ fn the_rerun_in_the_caller_transaction_is_the_twenty_second_migration() {
         starting("ALTER "),
         [
             "ALTER TABLE horsies_command_answers ADD COLUMN answer_detail text;",
+            "ALTER TABLE horsies_command_answers ADD COLUMN source_task_id uuid;",
             "ALTER TABLE horsies_command_answers DROP CONSTRAINT horsies_command_answers_answer_shape;",
             "ALTER TABLE horsies_command_answers ADD CONSTRAINT horsies_command_answers_answer_shape CHECK (",
         ]

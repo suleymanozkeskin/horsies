@@ -17,13 +17,14 @@ that a statement or the app's handle gives.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from enum import Enum
 from typing import ClassVar
 from uuid import UUID
 
 from horsies._catalog.history import TaskAbsenceReason
 from horsies._catalog.send_in import (
     CallerTransactionAfter,
+    ClientFamily,
+    InputDisposition,
     RerunInErrorCode,
     SendInRetry,
     TransactionNotUsableReason,
@@ -64,8 +65,10 @@ type RerunApplied = RerunEnqueued | RerunKeyReplayed
 
 @dataclass(frozen=True, slots=True)
 class RerunSourceLive:
-    '''The source is live; its own lifecycle owns its retry. The rerun created
-    no task.'''
+    '''The source `source_task_id` is live; its own lifecycle owns its retry.
+    The rerun created no task.'''
+
+    source_task_id: UUID
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +76,7 @@ class RerunSourceAbsent:
     '''No live or history record has the source id. `reason` says whether
     retention can explain the absence.'''
 
+    source_task_id: UUID
     reason: TaskAbsenceReason
 
 
@@ -80,9 +84,12 @@ class RerunSourceAbsent:
 class RerunSourceCorrupt:
     '''The source history row does not decode; `detail` names why: a stored
     status that is not a `TaskStatus` member, an attempt snapshot that does
-    not decode, or a location that the staged read does not define. A repeat
-    gives the same answer until the stored row or the server changes.'''
+    not decode, or a location that the staged read does not define. The core
+    bounds `detail` to 1024 bytes and writes each control character escaped.
+    A repeat gives the same answer until the stored row or the server
+    changes.'''
 
+    source_task_id: UUID
     detail: str
 
 
@@ -90,22 +97,25 @@ class RerunSourceCorrupt:
 class RerunNotEligible:
     '''The source cannot be rerun (`reason`).'''
 
+    source_task_id: UUID
     reason: NotEligibleReason
 
 
 @dataclass(frozen=True, slots=True)
 class RerunInputUnavailable:
     '''The source stores no input envelope. `disposition` is the stored
-    reason, for example `DECLINED_BY_POLICY` or `OVER_BOUND`.'''
+    reason.'''
 
-    disposition: str
+    source_task_id: UUID
+    disposition: InputDisposition
 
 
 @dataclass(frozen=True, slots=True)
 class RerunInputCorrupt:
     '''The stored envelope, its input or its options fail their checks;
-    `detail` names why.'''
+    `detail` names why (bounded and escaped as for `RerunSourceCorrupt`).'''
 
+    source_task_id: UUID
     detail: str
 
 
@@ -115,6 +125,7 @@ class RerunKeyConflict:
     command. The source request itself is one such owner: its fingerprint
     differs from its rerun's by lineage."""
 
+    source_task_id: UUID
     owner_task_id: UUID
 
 
@@ -124,6 +135,7 @@ class RerunRetentionClassNotRegistered:
     so the command id reads `CommandNotRecorded`. A rerun in a new
     transaction can succeed once the class is registered.'''
 
+    source_task_id: UUID
     class_key: str
 
 
@@ -145,14 +157,6 @@ type RerunCommandId = CommandId[RerunApplied, RerunRefused]
 
 type RerunQueued = Queued[RerunApplied, RerunRefused]
 """The rerun is written in the caller's transaction."""
-
-
-class ClientFamily(Enum):
-    '''A client family that installs a horsies database.'''
-
-    PYTHON = "PYTHON"
-    RUST = "RUST"
-    TYPESCRIPT = "TYPESCRIPT"
 
 
 @dataclass(frozen=True, slots=True)
@@ -222,19 +226,21 @@ class RerunInTransactionNotUsable:
 
 
 @dataclass(frozen=True, slots=True)
-class RerunInIdMintRefused:
-    '''The command id of the rerun could not be minted: the clock of the id
-    source is outside the UUIDv7 range (`cause`). No statement ran.'''
+class RerunInValidationFailed:
+    '''The rerun was refused before any statement: its command id could not be
+    minted (the clock of the id source is outside the UUIDv7 range).
+    `cause` is the exception of the cause, or `NoCause()` when a check refused
+    it without an exception.'''
 
-    code: ClassVar[RerunInErrorCode] = RerunInErrorCode.ID_MINT_REFUSED
-    cause: str
+    code: ClassVar[RerunInErrorCode] = RerunInErrorCode.VALIDATION_FAILED
     message: str = field(repr=False)
+    cause: BaseException | NoCause = field(repr=False)
     transaction_after: CallerTransactionAfter = CallerTransactionAfter.UNCHANGED
     retry: SendInRetry = SendInRetry.NEVER
 
     def failure_cause(self) -> BaseException | NoCause:
-        '''The exception of the cause: none, the id source refused.'''
-        return NoCause()
+        '''The exception of the cause, or `NoCause()`.'''
+        return self.cause
 
 
 @dataclass(frozen=True, slots=True)
@@ -498,9 +504,9 @@ class RerunInRowRefused:
 
 type RerunInCheckError = (
     RerunInAsyncContext
+    | RerunInValidationFailed
     | RerunInAppDatabaseNotDeclared
     | RerunInTransactionNotUsable
-    | RerunInIdMintRefused
     | RerunInHandleConnectFailed
 )
 """The errors of a rerun in the caller's transaction before any statement:
@@ -535,7 +541,6 @@ caller's transaction is unchanged, and the same rerun is refused again
 
 
 __all__ = [
-    "ClientFamily",
     "FamilyNotRecorded",
     "FamilyRecorded",
     "RecordedFamily",
@@ -549,7 +554,6 @@ __all__ = [
     "RerunInError",
     "RerunInHandleConnectFailed",
     "RerunInHorsiesSchemaMissing",
-    "RerunInIdMintRefused",
     "RerunInIdempotencyKeyRefused",
     "RerunInReleaseLineAdvanced",
     "RerunInReleaseLineNotRead",
@@ -559,6 +563,7 @@ __all__ = [
     "RerunInRowRefused",
     "RerunInStatementError",
     "RerunInStatementFailed",
+    "RerunInValidationFailed",
     "RerunInTaskNotRegistered",
     "RerunInTransactionNotUsable",
     "RerunInTransactionOnOtherDatabase",

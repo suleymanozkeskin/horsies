@@ -21,11 +21,12 @@
 -- forever class).
 --
 -- Changes:
--- - horsies_command_answers: the nullable column answer_detail (the detail that a rerun refusal carries), and the
---   CHECK horsies_command_answers_answer_shape admits the answers of the kind TASK_RERUN. The constraint is dropped
+-- - horsies_command_answers: the nullable columns answer_detail (the detail that a rerun refusal carries) and
+--   source_task_id (the source task of a rerun command), and the CHECK horsies_command_answers_answer_shape admits
+--   the answers of the kind TASK_RERUN. The constraint is dropped
 --   and added again under its name as NOT VALID: new rows are checked at once, and no row is scanned. Migration 1022
---   validates it in its own transaction. Every stored row is of kind TASK_SEND with no detail, which the new
---   constraint admits, so the validation cannot fail.
+--   validates it in its own transaction. Every stored row is of kind TASK_SEND with no detail and no source, which
+--   the new constraint admits, so the validation cannot fail.
 -- - horsies_rerun_in_read: new. The first statement of a rerun in the caller's transaction.
 -- - horsies_rerun_in: new. The new task of an eligible source.
 -- - horsies_rerun_in_refusal: new. The recorded refusal of a source.
@@ -34,53 +35,72 @@
 -- Rules of the file, as migration 1000: objects in the current schema, no transaction control. The comment above each
 -- function is its contract.
 --
--- Locks: ADD COLUMN (nullable, no default), DROP CONSTRAINT and ADD CONSTRAINT ... NOT VALID take ACCESS EXCLUSIVE on
--- horsies_command_answers until the migration commits; none of them reads a row, so the lock is held for catalog work
--- only. CREATE FUNCTION locks only its own catalog rows. The migration writes no row.
+-- Locks: the two ADD COLUMN (nullable, no default), DROP CONSTRAINT and ADD CONSTRAINT ... NOT VALID take ACCESS
+-- EXCLUSIVE on horsies_command_answers until the migration commits; none of them reads a row, so the lock is held for
+-- catalog work only. CREATE FUNCTION locks only its own catalog rows. The migration writes no row.
 
 ------------------------------------------------------------------------------------------------------------------------
 -- The answers of rerun commands
 ------------------------------------------------------------------------------------------------------------------------
 
--- answer_detail: the detail of a rerun refusal; NULL for every other answer.
--- The CHECK, per kind (subject_task_id is never NULL):
+-- answer_detail: the detail of a rerun refusal; NULL for every other answer. At most 1024 bytes
+-- (REFUSAL_DETAIL_MAX_BYTES of the core, which escapes control characters and shortens a longer text before the
+-- statement: the bound fires only on a defect of the core).
+-- source_task_id: the source task of a rerun command (kind TASK_RERUN); NULL for every other kind.
+-- The CHECK, per kind:
 -- - TASK_SEND (horsies_send_in): KEY_REPLAYED (subject: the task of the key), KEY_CONFLICT (subject: the holder of
---   the key); no detail.
--- - TASK_RERUN (horsies_rerun_in, horsies_rerun_in_refusal):
+--   the key); no detail, no source.
+-- - TASK_RERUN (horsies_rerun_in, horsies_rerun_in_refusal), each with its source:
 --   - KEY_REPLAYED: the idempotency key holds the task subject_task_id with the same rerun command; no detail.
 --   - KEY_CONFLICT: the key holds the task subject_task_id with another command; no detail.
---   - SOURCE_LIVE: the source subject_task_id is live; no detail.
---   - SOURCE_ABSENT: no live or history row holds the source subject_task_id; the detail is the absence reason
+--   - SOURCE_LIVE: the source is live; no subject, no detail.
+--   - SOURCE_ABSENT: no live or history row holds the source; no subject; the detail is the absence reason
 --     (PREDATES_RETAINED_HISTORY, WITHIN_RETAINED_HISTORY, NOT_CLASSIFIED).
---   - NOT_ELIGIBLE: the source subject_task_id cannot be rerun; the detail is the reason (COMPLETED_SOURCE,
+--   - NOT_ELIGIBLE: the source cannot be rerun; no subject; the detail is the reason (COMPLETED_SOURCE,
 --     WORKFLOW_TASK).
---   - SOURCE_CORRUPT: the history row of the source does not decode; the detail names why.
---   - INPUT_UNAVAILABLE: the source stores no input envelope; the detail is its stored disposition.
---   - INPUT_CORRUPT: the stored envelope, its input or its options fail their checks; the detail names why.
+--   - INPUT_UNAVAILABLE: the source stores no input envelope; no subject; the detail is its stored disposition
+--     (OVER_BOUND, DECLINED_BY_POLICY, NEVER_ELIGIBLE).
+--   - SOURCE_CORRUPT: the history row of the source does not decode; no subject; the detail names why.
+--   - INPUT_CORRUPT: the stored envelope, its input or its options fail their checks; no subject; the detail names
+--     why.
 ALTER TABLE horsies_command_answers ADD COLUMN answer_detail text;
+
+ALTER TABLE horsies_command_answers ADD COLUMN source_task_id uuid;
 
 ALTER TABLE horsies_command_answers DROP CONSTRAINT horsies_command_answers_answer_shape;
 
 ALTER TABLE horsies_command_answers ADD CONSTRAINT horsies_command_answers_answer_shape CHECK (
-    subject_task_id IS NOT NULL
+    (answer_detail IS NULL OR octet_length(answer_detail) <= 1024)
     AND (
         (
             command_kind = 'TASK_SEND'
             AND answer IN ('KEY_REPLAYED', 'KEY_CONFLICT')
+            AND subject_task_id IS NOT NULL
             AND answer_detail IS NULL
+            AND source_task_id IS NULL
         )
         OR (
             command_kind = 'TASK_RERUN'
+            AND source_task_id IS NOT NULL
             AND (
-                (answer IN ('KEY_REPLAYED', 'KEY_CONFLICT', 'SOURCE_LIVE') AND answer_detail IS NULL)
+                (answer IN ('KEY_REPLAYED', 'KEY_CONFLICT') AND subject_task_id IS NOT NULL AND answer_detail IS NULL)
                 OR (
-                    answer = 'SOURCE_ABSENT'
-                    AND answer_detail IN ('PREDATES_RETAINED_HISTORY', 'WITHIN_RETAINED_HISTORY', 'NOT_CLASSIFIED')
-                )
-                OR (answer = 'NOT_ELIGIBLE' AND answer_detail IN ('COMPLETED_SOURCE', 'WORKFLOW_TASK'))
-                OR (
-                    answer IN ('SOURCE_CORRUPT', 'INPUT_UNAVAILABLE', 'INPUT_CORRUPT')
-                    AND answer_detail IS NOT NULL
+                    subject_task_id IS NULL
+                    AND (
+                        (answer = 'SOURCE_LIVE' AND answer_detail IS NULL)
+                        OR (
+                            answer = 'SOURCE_ABSENT'
+                            AND answer_detail IN (
+                                'PREDATES_RETAINED_HISTORY', 'WITHIN_RETAINED_HISTORY', 'NOT_CLASSIFIED'
+                            )
+                        )
+                        OR (answer = 'NOT_ELIGIBLE' AND answer_detail IN ('COMPLETED_SOURCE', 'WORKFLOW_TASK'))
+                        OR (
+                            answer = 'INPUT_UNAVAILABLE'
+                            AND answer_detail IN ('OVER_BOUND', 'DECLINED_BY_POLICY', 'NEVER_ELIGIBLE')
+                        )
+                        OR (answer IN ('SOURCE_CORRUPT', 'INPUT_CORRUPT') AND answer_detail IS NOT NULL)
+                    )
                 )
             )
         )
@@ -212,10 +232,10 @@ $$;
 -- 5. The rerun: horsies_enqueue_task with the task id p_command_id, start NOW, lineage RERUN of p_rerun_of_task_id
 --    with the root p_rerun_root_task_id, and send kind FIRST.
 --    - INSERTED returns ENQUEUED: the new PENDING task row is the answer; no answer row is written.
---    - KEY_REPLAY writes the answer KEY_REPLAYED of kind TASK_RERUN and returns KEY_REPLAYED, each with the holder in
---      subject_task_id.
---    - KEY_CONFLICT writes the answer KEY_CONFLICT of kind TASK_RERUN and returns REFUSED_KEY_CONFLICT, each with the
---      holder in subject_task_id.
+--    - KEY_REPLAY writes the answer KEY_REPLAYED of kind TASK_RERUN (source p_rerun_of_task_id) and returns
+--      KEY_REPLAYED, each with the holder in subject_task_id.
+--    - KEY_CONFLICT writes the answer KEY_CONFLICT of kind TASK_RERUN (source p_rerun_of_task_id) and returns
+--      REFUSED_KEY_CONFLICT, each with the holder in subject_task_id.
 --    - SAME_COMMAND, PAYLOAD_MISMATCH and CONFLICT_UNVERIFIABLE: a task with the command id committed after step 3
 --      read. The function raises 23505, and the caller's transaction is aborted.
 -- - An answer row expires at its recorded_at plus the retention period of the rerun's class, as whole periods of 24
@@ -226,7 +246,9 @@ $$;
 --
 -- Arguments: p_release_line (1..65535, else 22023 by the fence). p_installation_id, p_command_id and
 -- p_retention_class_key: each NOT NULL, else 22023 (after the fence). The other arguments are those of
--- horsies_enqueue_task for a rerun, with its checks.
+-- horsies_enqueue_task for a rerun, with its checks. Unlike horsies_send_in, a class key that is not registered is
+-- not checked for the form of a task class: the clients build it from a retention period (EnqueueRetention), so it
+-- always has that form.
 -- Locks: ACCESS SHARE on horsies_release_line until the caller's transaction ends (the fence), then the locks of
 --   horsies_enqueue_task: a keyed rerun that claims its key holds the new reservation row until the caller's
 --   transaction ends; a keyed rerun that replays the key or is refused by it holds the found reservation FOR KEY
@@ -355,19 +377,21 @@ BEGIN
                 NULL::text, NULL::integer, NULL::integer;
         WHEN 'KEY_REPLAY' THEN
             INSERT INTO horsies_command_answers (
-                command_id, command_kind, answer, subject_task_id, answer_detail, recorded_at, expires_at
+                command_id, command_kind, answer, subject_task_id, answer_detail, source_task_id, recorded_at,
+                expires_at
             ) VALUES (
-                p_command_id, 'TASK_RERUN', 'KEY_REPLAYED', v_send_task_id, NULL, statement_timestamp(),
-                v_expires_at
+                p_command_id, 'TASK_RERUN', 'KEY_REPLAYED', v_send_task_id, NULL, p_rerun_of_task_id,
+                statement_timestamp(), v_expires_at
             );
             RETURN QUERY SELECT 'KEY_REPLAYED'::text, v_send_task_id, NULL::text, NULL::uuid,
                 NULL::text, NULL::integer, NULL::integer;
         WHEN 'KEY_CONFLICT' THEN
             INSERT INTO horsies_command_answers (
-                command_id, command_kind, answer, subject_task_id, answer_detail, recorded_at, expires_at
+                command_id, command_kind, answer, subject_task_id, answer_detail, source_task_id, recorded_at,
+                expires_at
             ) VALUES (
-                p_command_id, 'TASK_RERUN', 'KEY_CONFLICT', v_send_task_id, NULL, statement_timestamp(),
-                v_expires_at
+                p_command_id, 'TASK_RERUN', 'KEY_CONFLICT', v_send_task_id, NULL, p_rerun_of_task_id,
+                statement_timestamp(), v_expires_at
             );
             RETURN QUERY SELECT 'REFUSED_KEY_CONFLICT'::text, v_send_task_id, NULL::text, NULL::uuid,
                 NULL::text, NULL::integer, NULL::integer;
@@ -393,7 +417,7 @@ $$;
 -- 3. The command id is new, as horsies_rerun_in step 3 (23505 before any write).
 -- 4. The retention class p_retention_class_key of the rerun: a class that the database does not hold returns
 --    REFUSED_RETENTION_CLASS_NOT_REGISTERED with class_key and writes nothing.
--- 5. One answer row of kind TASK_RERUN: the answer p_answer, the subject p_source_task_id, the detail
+-- 5. One answer row of kind TASK_RERUN: the answer p_answer, the source p_source_task_id, no subject, the detail
 --    p_answer_detail; it expires as an answer of horsies_rerun_in. Returns REFUSAL_RECORDED.
 -- - The answer is a returned row, so the caller's transaction stays usable. The caller's commit keeps the answer; a
 --   rollback removes it.
@@ -500,9 +524,10 @@ BEGIN
 
     -- 5. The answer.
     INSERT INTO horsies_command_answers (
-        command_id, command_kind, answer, subject_task_id, answer_detail, recorded_at, expires_at
+        command_id, command_kind, answer, subject_task_id, answer_detail, source_task_id, recorded_at, expires_at
     ) VALUES (
-        p_command_id, 'TASK_RERUN', p_answer, p_source_task_id, p_answer_detail, statement_timestamp(), v_expires_at
+        p_command_id, 'TASK_RERUN', p_answer, NULL, p_answer_detail, p_source_task_id, statement_timestamp(),
+        v_expires_at
     );
     RETURN QUERY SELECT 'REFUSAL_RECORDED'::text, NULL::uuid, NULL::text, NULL::uuid,
         NULL::text, NULL::integer, NULL::integer;
@@ -517,7 +542,7 @@ $$;
 --
 -- Guarantee: one row, from the first source that holds the command, in this order:
 -- - ANSWER: an answer row whose expires_at is NULL or later than statement_timestamp(). command_kind, answer,
---   subject_task_id and answer_detail are its columns.
+--   subject_task_id, answer_detail and source_task_id are its columns.
 -- - TASK: no unexpired answer row, and a task holds the id: the live table, else history (through the published
 --   reader horsies_task_detail_staged). rerun_of_task_id and rerun_root_task_id are the lineage of that task (both
 --   NULL for a task that is not a rerun); the other columns are NULL.
@@ -535,6 +560,7 @@ RETURNS TABLE(
     answer text,
     subject_task_id uuid,
     answer_detail text,
+    source_task_id uuid,
     rerun_of_task_id uuid,
     rerun_root_task_id uuid
 )
@@ -557,22 +583,24 @@ BEGIN
       AND (a.expires_at IS NULL OR a.expires_at > statement_timestamp());
     IF FOUND THEN
         RETURN QUERY SELECT 'ANSWER'::text, v_answer.command_kind::text, v_answer.answer::text,
-            v_answer.subject_task_id, v_answer.answer_detail, NULL::uuid, NULL::uuid;
+            v_answer.subject_task_id, v_answer.answer_detail, v_answer.source_task_id, NULL::uuid, NULL::uuid;
         RETURN;
     END IF;
     SELECT t.rerun_of_task_id, t.rerun_root_task_id INTO v_rerun_of, v_rerun_root
     FROM horsies_tasks t
     WHERE t.id = p_command_id;
     IF FOUND THEN
-        RETURN QUERY SELECT 'TASK'::text, NULL::text, NULL::text, NULL::uuid, NULL::text, v_rerun_of, v_rerun_root;
+        RETURN QUERY SELECT 'TASK'::text, NULL::text, NULL::text, NULL::uuid, NULL::text, NULL::uuid, v_rerun_of,
+            v_rerun_root;
         RETURN;
     END IF;
     SELECT d.location, d.task_row INTO v_detail FROM horsies_task_detail_staged(p_command_id) AS d;
     IF FOUND AND v_detail.location = 'HISTORY' THEN
-        RETURN QUERY SELECT 'TASK'::text, NULL::text, NULL::text, NULL::uuid, NULL::text,
+        RETURN QUERY SELECT 'TASK'::text, NULL::text, NULL::text, NULL::uuid, NULL::text, NULL::uuid,
             (v_detail.task_row).rerun_of_task_id, (v_detail.task_row).rerun_root_task_id;
         RETURN;
     END IF;
-    RETURN QUERY SELECT 'NOT_RECORDED'::text, NULL::text, NULL::text, NULL::uuid, NULL::text, NULL::uuid, NULL::uuid;
+    RETURN QUERY SELECT 'NOT_RECORDED'::text, NULL::text, NULL::text, NULL::uuid, NULL::text, NULL::uuid, NULL::uuid,
+        NULL::uuid;
 END
 $$;

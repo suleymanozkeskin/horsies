@@ -35,6 +35,7 @@ from horsies import (
     CommandIdNotCanonical,
     CommandIdNotVersion7,
     CommandNotRecorded,
+    CommandPending,
     CommandRefused,
     ConnectionLostSqlState,
     FamilyNotRecorded,
@@ -54,7 +55,9 @@ from horsies import (
     RerunInHandleConnectFailed,
     RerunInHorsiesSchemaMissing,
     RerunInIdempotencyKeyRefused,
-    RerunInIdMintRefused,
+    RerunInValidationFailed,
+    ClientFamily,
+    InputDisposition,
     RerunInputCorrupt,
     RerunInputUnavailable,
     RerunInRefused,
@@ -87,14 +90,14 @@ from horsies.core.models.app import AppConfig
 from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.models.tasks import RetryPolicy, TaskError
 from horsies.core.send_in import flow, rerun_flow
-from horsies.core.send_in.flow import TaskSendAnswers, read_command_blocking
-from horsies.core.send_in.rerun_flow import RERUN_ANSWERS, rerun_request, statement_error
-from horsies.core.send_in.rerun_types import ClientFamily
-from horsies.core.send_in.types import (
-    CommandKind,
-    CommandReadAsyncContext,
-    CommandReadHandleConnectFailed,
+from horsies.core.send_in.flow import TaskSendAnswers
+from horsies.core.send_in.rerun_flow import (
+    RERUN_ANSWERS,
+    RerunAnswers,
+    rerun_request,
+    statement_error,
 )
+from horsies.core.send_in.types import CommandReadAsyncContext, CommandReadHandleConnectFailed
 from horsies.core.telemetry.send_telemetry import NO_TRACE_CARRIER
 from horsies.core.types.result import Err, Result
 
@@ -313,7 +316,7 @@ class TestRerunCommandIdText:
         match app.parse_rerun_command_id(str(command_id)):
             case Ok(parsed):
                 assert parsed == command_id
-                assert parsed.answers.kind is CommandKind.RERUN
+                assert isinstance(parsed.answers, RerunAnswers)
             case other:
                 raise AssertionError(f"{other!r}")
 
@@ -338,10 +341,10 @@ class TestRerunCommandIdText:
 
 RERUN_IN_ERROR_CLASSES: Final[tuple[type, ...]] = (
     RerunInAsyncContext,
+    RerunInValidationFailed,
     RerunInAppDatabaseNotDeclared,
     RerunInTransactionNotUsable,
     RerunInHandleConnectFailed,
-    RerunInIdMintRefused,
     RerunInReleaseLineAdvanced,
     RerunInReleaseLineNotYetAdvanced,
     RerunInTransactionOnOtherDatabase,
@@ -502,41 +505,48 @@ class FakeRowRefused:
 
 @dataclasses.dataclass(frozen=True)
 class FakeSourceLive:
-    pass
+    source_task_id: UUID
 
 
 @dataclasses.dataclass(frozen=True)
 class FakeSourceAbsent:
+    source_task_id: UUID
     reason: str
 
 
 @dataclasses.dataclass(frozen=True)
 class FakeSourceCorrupt:
+    source_task_id: UUID
     detail: str
 
 
 @dataclasses.dataclass(frozen=True)
 class FakeNotEligible:
+    source_task_id: UUID
     reason: str
 
 
 @dataclasses.dataclass(frozen=True)
 class FakeInputUnavailable:
+    source_task_id: UUID
     disposition: str
 
 
 @dataclasses.dataclass(frozen=True)
 class FakeInputCorrupt:
+    source_task_id: UUID
     detail: str
 
 
 @dataclasses.dataclass(frozen=True)
 class FakeKeyConflict:
+    source_task_id: UUID
     owner_task_id: UUID
 
 
 @dataclasses.dataclass(frozen=True)
 class FakeClassNotRegistered:
+    source_task_id: UUID
     class_key: str
 
 
@@ -607,8 +617,7 @@ class FakeSendInHandleFailed:
 
 
 @dataclasses.dataclass(frozen=True)
-class FakeIdMintRecord:
-    cause: str
+class FakeValidationFailedRecord:
     message: str
 
 
@@ -625,7 +634,7 @@ RERUN_FLOW_RECORDS: Final[dict[str, type]] = {
     "RerunInIdempotencyKeyRefusedRecord": FakeKeyRecord,
     "RerunInRetryCodeNotDeclaredRecord": FakeRetryCodeRecord,
     "RerunInTaskNotRegisteredRecord": FakeTaskRecord,
-    "RerunInIdMintRefusedRecord": FakeIdMintRecord,
+    "RerunInValidationFailedRecord": FakeValidationFailedRecord,
     "RerunInReadPrepared": FakeReadPrepared,
     "SendInLineAdvanced": FakeLineAdvanced,
     "SendInLineNotYetAdvanced": FakeLineNotYetAdvanced,
@@ -684,7 +693,7 @@ def _refused(refusal: object) -> RerunInRefused:
     error = statement_error(cast(Any, record), None)
     assert isinstance(error, RerunInRefused)
     assert error.command_id == CommandId(NEW, RERUN_ANSWERS)
-    assert error.command_id.answers.kind is CommandKind.RERUN
+    assert isinstance(error.command_id.answers, RerunAnswers)
     assert error.message == "the core text"
     assert error.transaction_after is CallerTransactionAfter.USABLE_ANSWER_WRITTEN
     assert error.retry is SendInRetry.NEVER
@@ -693,36 +702,56 @@ def _refused(refusal: object) -> RerunInRefused:
 
 @pytest.mark.usefixtures("fake_records")
 class TestRefusalMapping:
+    '''Each refusal carries the source task id that the core gave.'''
+
     def test_a_live_source(self) -> None:
-        assert _refused(FakeSourceLive()).refusal == RerunSourceLive()
+        assert _refused(FakeSourceLive(SOURCE)).refusal == RerunSourceLive(source_task_id=SOURCE)
 
     @pytest.mark.parametrize("reason", list(TaskAbsenceReason), ids=lambda reason: reason.value)
     def test_an_absent_source_has_the_staged_reason(self, reason: TaskAbsenceReason) -> None:
-        assert _refused(FakeSourceAbsent(reason.value)).refusal == RerunSourceAbsent(reason=reason)
+        assert _refused(FakeSourceAbsent(SOURCE, reason.value)).refusal == RerunSourceAbsent(
+            source_task_id=SOURCE, reason=reason,
+        )
 
     def test_a_source_that_does_not_decode(self) -> None:
-        assert _refused(FakeSourceCorrupt("bad status")).refusal == RerunSourceCorrupt(
-            detail="bad status",
+        assert _refused(FakeSourceCorrupt(SOURCE, "bad status")).refusal == RerunSourceCorrupt(
+            source_task_id=SOURCE, detail="bad status",
         )
 
     @pytest.mark.parametrize("reason", list(NotEligibleReason), ids=lambda reason: reason.value)
     def test_a_source_that_cannot_be_rerun(self, reason: NotEligibleReason) -> None:
-        assert _refused(FakeNotEligible(reason.value)).refusal == RerunNotEligible(reason=reason)
-
-    def test_input_that_is_not_stored(self) -> None:
-        assert _refused(FakeInputUnavailable("DECLINED_BY_POLICY")).refusal == RerunInputUnavailable(
-            disposition="DECLINED_BY_POLICY",
+        assert _refused(FakeNotEligible(SOURCE, reason.value)).refusal == RerunNotEligible(
+            source_task_id=SOURCE, reason=reason,
         )
 
+    @pytest.mark.parametrize(
+        "disposition", list(InputDisposition), ids=lambda disposition: disposition.value,
+    )
+    def test_input_that_is_not_stored_has_its_disposition(
+        self, disposition: InputDisposition,
+    ) -> None:
+        refusal = _refused(FakeInputUnavailable(SOURCE, disposition.value)).refusal
+        assert refusal == RerunInputUnavailable(source_task_id=SOURCE, disposition=disposition)
+        assert isinstance(refusal, RerunInputUnavailable)
+        assert isinstance(refusal.disposition, InputDisposition)
+
+    def test_a_disposition_outside_the_catalog_is_a_defect(self) -> None:
+        with pytest.raises(ValueError):
+            _ = _refused(FakeInputUnavailable(SOURCE, "INLINE"))
+
     def test_input_that_does_not_decode(self) -> None:
-        assert _refused(FakeInputCorrupt("digest")).refusal == RerunInputCorrupt(detail="digest")
+        assert _refused(FakeInputCorrupt(SOURCE, "digest")).refusal == RerunInputCorrupt(
+            source_task_id=SOURCE, detail="digest",
+        )
 
     def test_a_key_conflict(self) -> None:
-        assert _refused(FakeKeyConflict(OWNER)).refusal == RerunKeyConflict(owner_task_id=OWNER)
+        assert _refused(FakeKeyConflict(SOURCE, OWNER)).refusal == RerunKeyConflict(
+            source_task_id=SOURCE, owner_task_id=OWNER,
+        )
 
     def test_a_class_that_is_not_registered(self) -> None:
-        assert _refused(FakeClassNotRegistered("standard_8d")).refusal == (
-            RerunRetentionClassNotRegistered(class_key="standard_8d")
+        assert _refused(FakeClassNotRegistered(SOURCE, "standard_8d")).refusal == (
+            RerunRetentionClassNotRegistered(source_task_id=SOURCE, class_key="standard_8d")
         )
 
 
@@ -772,7 +801,7 @@ class TestErrorMapping:
         assert isinstance(rust, RerunInClientFamilyMismatch)
         assert rust.stored == FamilyRecorded(family=ClientFamily.RUST)
         typescript = _error(FakeFamilyRecord("TYPESCRIPT", "text", "USABLE_NOTHING_WRITTEN", "NEVER"))
-        assert typescript.stored == FamilyRecorded(family=ClientFamily.TYPESCRIPT)
+        assert typescript.stored == FamilyRecorded(family=ClientFamily.TYPE_SCRIPT)
         none = _error(FakeFamilyRecord(None, "text", "USABLE_NOTHING_WRITTEN", "NEVER"))
         assert none.stored == FamilyNotRecorded()
 
@@ -850,7 +879,7 @@ class TestCommandResult:
             rerun=FakeCommandEnqueued(NEW, SOURCE, ROOT),
         )
 
-        result = read_command_blocking(broker, CommandId(NEW, RERUN_ANSWERS))
+        result = RERUN_ANSWERS.read_blocking(broker, NEW)
 
         assert fake.reads == [f"rerun:{NEW}"]
         assert result == Ok(
@@ -863,12 +892,25 @@ class TestCommandResult:
         fake, broker = _broker(task_send=FakePending(), rerun=FakeCommandEnqueued(NEW, SOURCE, ROOT))
         answers: TaskSendAnswers[Any, Any] = TaskSendAnswers(handle_of=_no_handle)
 
-        _ = read_command_blocking(broker, CommandId(NEW, answers))
+        result = answers.read_blocking(broker, NEW)
 
         assert fake.reads == [f"task_send:{NEW}"]
+        assert result == Ok(CommandPending())
+
+    def test_the_app_reads_through_the_answers_of_the_id(self) -> None:
+        fake, broker = _broker(task_send=FakePending(), rerun=FakeKeyConflict(SOURCE, OWNER))
+        app = _app()
+        setattr(app, "get_broker", lambda: broker)
+
+        result = app.command_result(CommandId(NEW, RERUN_ANSWERS))
+
+        assert fake.reads == [f"rerun:{NEW}"]
+        assert result == Ok(
+            CommandRefused(RerunKeyConflict(source_task_id=SOURCE, owner_task_id=OWNER)),
+        )
 
     @pytest.mark.asyncio
-    async def test_the_async_form_reads_by_the_same_kind(self) -> None:
+    async def test_the_async_form_reads_the_record_of_its_own_kind(self) -> None:
         class AsyncBroker(_FakeBroker):
             async def rerun_command_result_async(self, command_id: UUID) -> object:
                 return self.rerun_command_result(command_id)
@@ -876,14 +918,17 @@ class TestCommandResult:
             async def task_send_command_result_async(self, command_id: UUID) -> object:
                 return self.task_send_command_result(command_id)
 
-        fake = AsyncBroker(task_send=FakePending(), rerun=FakeKeyConflict(OWNER))
+        fake = AsyncBroker(task_send=FakePending(), rerun=FakeKeyConflict(SOURCE, OWNER))
 
-        result = await flow.read_command_async(
-            cast(PostgresBroker, fake), CommandId(NEW, RERUN_ANSWERS),
-        )
+        result = await RERUN_ANSWERS.read_async(cast(PostgresBroker, fake), NEW)
 
         assert fake.reads == [f"rerun:{NEW}"]
-        assert result == Ok(CommandRefused(RerunKeyConflict(owner_task_id=OWNER)))
+        assert result == Ok(
+            CommandRefused(RerunKeyConflict(source_task_id=SOURCE, owner_task_id=OWNER)),
+        )
+        answers: TaskSendAnswers[Any, Any] = TaskSendAnswers(handle_of=_no_handle)
+        _ = await answers.read_async(cast(PostgresBroker, fake), NEW)
+        assert fake.reads == [f"rerun:{NEW}", f"task_send:{NEW}"]
 
     def test_each_recorded_rerun_answer_has_its_public_value(self) -> None:
         command_id = NEW
@@ -891,8 +936,8 @@ class TestCommandResult:
         assert answers.result_of(command_id, cast(Any, FakeCommandKeyReplayed(OWNER))) == Ok(
             CommandApplied(RerunKeyReplayed(existing_task_id=OWNER)),
         )
-        assert answers.result_of(command_id, cast(Any, FakeSourceLive())) == Ok(
-            CommandRefused(RerunSourceLive()),
+        assert answers.result_of(command_id, cast(Any, FakeSourceLive(SOURCE))) == Ok(
+            CommandRefused(RerunSourceLive(source_task_id=SOURCE)),
         )
         assert answers.result_of(command_id, cast(Any, FakeNotRecorded())) == Ok(CommandNotRecorded())
 
@@ -912,15 +957,6 @@ class TestCommandResult:
             case other:
                 raise AssertionError(f"{other!r}")
 
-    def test_a_rerun_never_reads_a_task_send_record(self) -> None:
-        with pytest.raises(AssertionError, match="task send record"):
-            _ = RERUN_ANSWERS.result_of(NEW, cast(Any, FakeTaskSendEnqueued(NEW)))
-
-    def test_a_task_send_never_reads_a_rerun_record(self) -> None:
-        answers: TaskSendAnswers[Any, Any] = TaskSendAnswers(handle_of=_no_handle)
-        with pytest.raises(AssertionError, match="rerun record"):
-            _ = answers.result_of(NEW, cast(Any, FakeCommandEnqueued(NEW, SOURCE, ROOT)))
-
 
 class TestPreparedRerun:
     @pytest.mark.usefixtures("fake_records")
@@ -930,7 +966,7 @@ class TestPreparedRerun:
         broker = app.get_broker()
 
         for answer, expected in [
-            (FakeIdMintRecord("clock out of range", "text of the mint"), RerunInIdMintRefused),
+            (FakeValidationFailedRecord("text of the mint"), RerunInValidationFailed),
             (FakeSendInHandleFailed("could not connect", "WHEN_CAUSE_CLEARS"), RerunInHandleConnectFailed),
             (TooManyPendingCalls("CoreHandle.prepare_rerun_in", 65_536), RerunInHandleConnectFailed),
         ]:

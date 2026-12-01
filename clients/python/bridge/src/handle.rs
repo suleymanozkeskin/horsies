@@ -645,7 +645,7 @@ impl CoreHandle {
     /// Mint the command id of one rerun in the caller's transaction, read
     /// the installation id on the handle (installing the schema once, by its
     /// schema mode) and build the first statement: `RerunInReadPrepared`,
-    /// `RerunInIdMintRefused` or `SendInHandleFailed`. Nothing is written in
+    /// `RerunInValidationFailedRecord` or `SendInHandleFailed`. Nothing is written in
     /// the caller's transaction.
     fn prepare_rerun_in(
         &self,

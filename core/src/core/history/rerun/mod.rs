@@ -17,8 +17,9 @@ pub use operations::{
     RerunError, RerunOutcome,
 };
 pub use rerun_in::{
-    rerun_command_result, rerun_in_read, RecordedRerunCommand, RerunApplied, RerunInError,
-    RerunInErrorCode, RerunInRead, RerunInStop, RerunInWrite, RerunRefused,
+    rerun_command_result, rerun_in_read, InputDisposition, RecordedRerunCommand, RefusalDetail,
+    RerunApplied, RerunInError, RerunInErrorCode, RerunInRead, RerunInStop, RerunInWrite,
+    RerunRefused, REFUSAL_DETAIL_MAX_BYTES,
 };
 pub use steps::{
     decode_rerun_write, prepare_rerun_write, rerun_read, RerunPreparation, RerunRefusal,

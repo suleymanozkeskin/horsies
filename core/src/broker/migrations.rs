@@ -91,8 +91,8 @@
 //!   (`horsies_rerun_in`), the recorded refusal of a source
 //!   (`horsies_rerun_in_refusal`) and the read of a rerun's answer
 //!   (`horsies_rerun_command_result`); `horsies_command_answers` gains the
-//!   column `answer_detail`, and its answer shape CHECK admits the answers of
-//!   the kind `TASK_RERUN` (added `NOT VALID`). Version 1022
+//!   columns `answer_detail` and `source_task_id`, and its answer shape CHECK
+//!   admits the answers of the kind `TASK_RERUN` (added `NOT VALID`). Version 1022
 //!   (`1022_rerun_in_validate.sql`) validates that CHECK.
 //!
 //! The released text of a migration never changes: a database that applied
@@ -971,8 +971,8 @@ const MIGRATION_SOURCES: [MigrationSource; 23] = [
         retired_indexes: &[],
     },
     // The migration builds no index, publishes no reader and writes no row.
-    // It adds the nullable column answer_detail (no default) to
-    // horsies_command_answers, replaces the CHECK
+    // It adds the nullable columns answer_detail and source_task_id (no
+    // default) to horsies_command_answers, replaces the CHECK
     // horsies_command_answers_answer_shape (dropped, then added NOT VALID;
     // migration 1022 validates it) and adds four functions. Online: the ADD
     // COLUMN, the DROP and the ADD ... NOT VALID hold ACCESS EXCLUSIVE for a

@@ -463,7 +463,7 @@ const SEND_IN_FAILURE_PARAMETERS: &[StubParameter] = &[
 ];
 const COMMAND_RESULT_OUTCOME: &str = "CommandEnqueuedRecord | CommandKeyReplayedRecord | CommandKeyConflictRecord | CommandClassNotRegisteredRecord | CommandPendingRecord | CommandNotRecordedRecord | CommandReadHandleFailedRecord | CommandReadFailedRecord | CommandAnswerUnreadableRecord";
 const RERUN_IN_PREPARE_OUTCOME: &str =
-    "RerunInReadPrepared | RerunInIdMintRefusedRecord | SendInHandleFailed";
+    "RerunInReadPrepared | RerunInValidationFailedRecord | SendInHandleFailed";
 const RERUN_IN_DECISION: &str = "RerunInWritePrepared | RerunInRefusedRecord | SendInLineAdvanced | SendInLineNotYetAdvanced | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused";
 const RERUN_IN_ANSWER: &str = "SendInQueued | RerunInRefusedRecord | SendInLineAdvanced | SendInLineNotYetAdvanced | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused";
 const RERUN_IN_FAILURE_OUTCOME: &str = "RerunInRefusedRecord | SendInLineAdvanced | SendInLineNotYetAdvanced | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused";
@@ -3517,66 +3517,66 @@ const HISTORY_CLASSES: &[StubClass] = &[
         methods: &[],
     },
     StubClass {
-        name: "RerunInIdMintRefusedRecord",
-        doc: "The command id of the rerun could not be minted (cause). message is the core's text.\nNothing was sent; the caller's transaction is unchanged.",
+        name: "RerunInValidationFailedRecord",
+        doc: "The rerun was refused before any statement: its command id could not be minted. message\nis the core's text. Nothing was sent; the caller's transaction is unchanged.",
         constructor: Constructor::NoConstructor,
-        properties: &[property("cause", "str"), property("message", "str")],
+        properties: &[property("message", "str")],
         methods: &[],
     },
     StubClass {
         name: "RerunSourceLiveRecord",
         doc: "The source is live; its own lifecycle owns its retry.",
         constructor: Constructor::NoConstructor,
-        properties: &[],
+        properties: &[property("source_task_id", "uuid.UUID")],
         methods: &[],
     },
     StubClass {
         name: "RerunSourceAbsentRecord",
         doc: "No live or history record has the source id; reason says whether retention can explain\nthe absence.",
         constructor: Constructor::NoConstructor,
-        properties: &[property("reason", "Literal['PREDATES_RETAINED_HISTORY', 'WITHIN_RETAINED_HISTORY', 'NOT_CLASSIFIED']")],
+        properties: &[property("source_task_id", "uuid.UUID"), property("reason", "Literal['PREDATES_RETAINED_HISTORY', 'WITHIN_RETAINED_HISTORY', 'NOT_CLASSIFIED']")],
         methods: &[],
     },
     StubClass {
         name: "RerunSourceCorruptRecord",
         doc: "The source history row does not decode; detail names why.",
         constructor: Constructor::NoConstructor,
-        properties: &[property("detail", "str")],
+        properties: &[property("source_task_id", "uuid.UUID"), property("detail", "str")],
         methods: &[],
     },
     StubClass {
         name: "RerunNotEligibleRecord",
         doc: "The source is not eligible for a rerun.",
         constructor: Constructor::NoConstructor,
-        properties: &[property("reason", "Literal['COMPLETED_SOURCE', 'WORKFLOW_TASK']")],
+        properties: &[property("source_task_id", "uuid.UUID"), property("reason", "Literal['COMPLETED_SOURCE', 'WORKFLOW_TASK']")],
         methods: &[],
     },
     StubClass {
         name: "RerunInputUnavailableRecord",
         doc: "The source stores no input envelope; disposition is its stored reason.",
         constructor: Constructor::NoConstructor,
-        properties: &[property("disposition", "str")],
+        properties: &[property("source_task_id", "uuid.UUID"), property("disposition", "Literal['OVER_BOUND', 'DECLINED_BY_POLICY', 'NEVER_ELIGIBLE']")],
         methods: &[],
     },
     StubClass {
         name: "RerunInputCorruptRecord",
         doc: "The stored envelope, its input or its options fail their checks; detail names why.",
         constructor: Constructor::NoConstructor,
-        properties: &[property("detail", "str")],
+        properties: &[property("source_task_id", "uuid.UUID"), property("detail", "str")],
         methods: &[],
     },
     StubClass {
         name: "RerunKeyConflictRecord",
         doc: "The idempotency key holds the task owner_task_id with another command (the source's own\nincluded).",
         constructor: Constructor::NoConstructor,
-        properties: &[property("owner_task_id", "uuid.UUID")],
+        properties: &[property("source_task_id", "uuid.UUID"), property("owner_task_id", "uuid.UUID")],
         methods: &[],
     },
     StubClass {
         name: "RerunClassNotRegisteredRecord",
         doc: "The database has no retention class class_key.",
         constructor: Constructor::NoConstructor,
-        properties: &[property("class_key", "str")],
+        properties: &[property("source_task_id", "uuid.UUID"), property("class_key", "str")],
         methods: &[],
     },
     StubClass {

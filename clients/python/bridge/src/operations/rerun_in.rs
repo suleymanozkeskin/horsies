@@ -101,20 +101,20 @@ impl RerunInWritePrepared {
     }
 }
 
-/// The command id of the rerun could not be minted: the clock of the id
-/// source is outside the UUIDv7 range (`cause`). `message` is the core's
-/// text. Nothing was sent; the caller's transaction is unchanged.
+/// The rerun was refused before any statement because its command id could
+/// not be minted (the clock of the id source is outside the UUIDv7 range).
+/// `message` is the core's text. Nothing was sent; the caller's transaction
+/// is unchanged.
 #[pyclass(module = "horsies._core", frozen, get_all)]
 #[derive(Clone, Debug)]
-pub struct RerunInIdMintRefusedRecord {
-    pub cause: String,
+pub struct RerunInValidationFailedRecord {
     pub message: String,
 }
 
 /// What `CoreHandle.prepare_rerun_in` gives.
 pub enum RerunInPrepareOutcome {
     Prepared(RerunInReadPrepared),
-    IdMintRefused(RerunInIdMintRefusedRecord),
+    ValidationFailed(RerunInValidationFailedRecord),
     HandleFailed(SendInHandleFailed),
 }
 
@@ -126,7 +126,7 @@ impl<'py> IntoPyObject<'py> for RerunInPrepareOutcome {
     fn into_pyobject(self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         match self {
             Self::Prepared(record) => record.into_bound_py_any(py),
-            Self::IdMintRefused(record) => record.into_bound_py_any(py),
+            Self::ValidationFailed(record) => record.into_bound_py_any(py),
             Self::HandleFailed(record) => record.into_bound_py_any(py),
         }
     }
@@ -155,9 +155,8 @@ pub async fn prepare_rerun_in_operation(
     let command_id = match CommandId::mint() {
         Ok(command_id) => command_id,
         Err(error) => {
-            return RerunInPrepareOutcome::IdMintRefused(RerunInIdMintRefusedRecord {
-                cause: error.to_string(),
-                message: BridgeRerunError::IdMintRefused(error).to_string(),
+            return RerunInPrepareOutcome::ValidationFailed(RerunInValidationFailedRecord {
+                message: BridgeRerunError::of_mint_refused(error).to_string(),
             })
         }
     };
@@ -179,9 +178,11 @@ pub async fn prepare_rerun_in_operation(
 }
 
 /// The source is live; its own lifecycle owns its retry.
-#[pyclass(module = "horsies._core", frozen)]
+#[pyclass(module = "horsies._core", frozen, get_all)]
 #[derive(Clone, Debug)]
-pub struct RerunSourceLiveRecord {}
+pub struct RerunSourceLiveRecord {
+    pub source_task_id: Uuid,
+}
 
 /// No live or history record has the source id; `reason` is
 /// `PREDATES_RETAINED_HISTORY`, `WITHIN_RETAINED_HISTORY` or
@@ -189,6 +190,7 @@ pub struct RerunSourceLiveRecord {}
 #[pyclass(module = "horsies._core", frozen, get_all)]
 #[derive(Clone, Debug)]
 pub struct RerunSourceAbsentRecord {
+    pub source_task_id: Uuid,
     pub reason: &'static str,
 }
 
@@ -196,6 +198,7 @@ pub struct RerunSourceAbsentRecord {
 #[pyclass(module = "horsies._core", frozen, get_all)]
 #[derive(Clone, Debug)]
 pub struct RerunSourceCorruptRecord {
+    pub source_task_id: Uuid,
     pub detail: String,
 }
 
@@ -204,6 +207,7 @@ pub struct RerunSourceCorruptRecord {
 #[pyclass(module = "horsies._core", frozen, get_all)]
 #[derive(Clone, Debug)]
 pub struct RerunNotEligibleRecord {
+    pub source_task_id: Uuid,
     pub reason: &'static str,
 }
 
@@ -211,7 +215,8 @@ pub struct RerunNotEligibleRecord {
 #[pyclass(module = "horsies._core", frozen, get_all)]
 #[derive(Clone, Debug)]
 pub struct RerunInputUnavailableRecord {
-    pub disposition: String,
+    pub source_task_id: Uuid,
+    pub disposition: &'static str,
 }
 
 /// The stored envelope, its input or its options fail their checks;
@@ -219,6 +224,7 @@ pub struct RerunInputUnavailableRecord {
 #[pyclass(module = "horsies._core", frozen, get_all)]
 #[derive(Clone, Debug)]
 pub struct RerunInputCorruptRecord {
+    pub source_task_id: Uuid,
     pub detail: String,
 }
 
@@ -227,6 +233,7 @@ pub struct RerunInputCorruptRecord {
 #[pyclass(module = "horsies._core", frozen, get_all)]
 #[derive(Clone, Debug)]
 pub struct RerunKeyConflictRecord {
+    pub source_task_id: Uuid,
     pub owner_task_id: Uuid,
 }
 
@@ -234,6 +241,7 @@ pub struct RerunKeyConflictRecord {
 #[pyclass(module = "horsies._core", frozen, get_all)]
 #[derive(Clone, Debug)]
 pub struct RerunClassNotRegisteredRecord {
+    pub source_task_id: Uuid,
     pub class_key: String,
 }
 
@@ -272,32 +280,58 @@ impl<'py> IntoPyObject<'py> for RerunRefusalRecord {
 /// The record of a refusal. Pure.
 pub fn refusal_record(refusal: RerunRefused) -> RerunRefusalRecord {
     match refusal {
-        RerunRefused::SourceLive => RerunRefusalRecord::SourceLive(RerunSourceLiveRecord {}),
-        RerunRefused::SourceAbsent { reason } => {
-            RerunRefusalRecord::SourceAbsent(RerunSourceAbsentRecord {
-                reason: reason.as_str(),
-            })
+        RerunRefused::SourceLive { source_task_id } => {
+            RerunRefusalRecord::SourceLive(RerunSourceLiveRecord { source_task_id })
         }
-        RerunRefused::SourceCorrupt { detail } => {
-            RerunRefusalRecord::SourceCorrupt(RerunSourceCorruptRecord { detail })
-        }
-        RerunRefused::NotEligible { reason } => {
-            RerunRefusalRecord::NotEligible(RerunNotEligibleRecord {
-                reason: reason.as_str(),
-            })
-        }
-        RerunRefused::InputUnavailable { disposition } => {
-            RerunRefusalRecord::InputUnavailable(RerunInputUnavailableRecord { disposition })
-        }
-        RerunRefused::InputCorrupt { detail } => {
-            RerunRefusalRecord::InputCorrupt(RerunInputCorruptRecord { detail })
-        }
-        RerunRefused::KeyConflict { owner_task_id } => {
-            RerunRefusalRecord::KeyConflict(RerunKeyConflictRecord { owner_task_id })
-        }
-        RerunRefused::RetentionClassNotRegistered { class_key } => {
-            RerunRefusalRecord::ClassNotRegistered(RerunClassNotRegisteredRecord { class_key })
-        }
+        RerunRefused::SourceAbsent {
+            source_task_id,
+            reason,
+        } => RerunRefusalRecord::SourceAbsent(RerunSourceAbsentRecord {
+            source_task_id,
+            reason: reason.as_str(),
+        }),
+        RerunRefused::SourceCorrupt {
+            source_task_id,
+            detail,
+        } => RerunRefusalRecord::SourceCorrupt(RerunSourceCorruptRecord {
+            source_task_id,
+            detail: detail.as_str().to_owned(),
+        }),
+        RerunRefused::NotEligible {
+            source_task_id,
+            reason,
+        } => RerunRefusalRecord::NotEligible(RerunNotEligibleRecord {
+            source_task_id,
+            reason: reason.as_str(),
+        }),
+        RerunRefused::InputUnavailable {
+            source_task_id,
+            disposition,
+        } => RerunRefusalRecord::InputUnavailable(RerunInputUnavailableRecord {
+            source_task_id,
+            disposition: disposition.as_str(),
+        }),
+        RerunRefused::InputCorrupt {
+            source_task_id,
+            detail,
+        } => RerunRefusalRecord::InputCorrupt(RerunInputCorruptRecord {
+            source_task_id,
+            detail: detail.as_str().to_owned(),
+        }),
+        RerunRefused::KeyConflict {
+            source_task_id,
+            owner_task_id,
+        } => RerunRefusalRecord::KeyConflict(RerunKeyConflictRecord {
+            source_task_id,
+            owner_task_id,
+        }),
+        RerunRefused::RetentionClassNotRegistered {
+            source_task_id,
+            class_key,
+        } => RerunRefusalRecord::ClassNotRegistered(RerunClassNotRegisteredRecord {
+            source_task_id,
+            class_key,
+        }),
     }
 }
 
@@ -418,7 +452,7 @@ impl<'py> IntoPyObject<'py> for RerunInErrorRecord {
 ///
 /// Panics: for a variant that only a client produces before any statement
 /// (`AsyncContext`, `AppDatabaseNotDeclared`, `TransactionNotUsable`,
-/// `HandleConnectFailed`, `IdMintRefused`): neither `RerunInStop::into_error`
+/// `HandleConnectFailed`, `ValidationFailed`): neither `RerunInStop::into_error`
 /// nor `PostgresBroker::caller_statement_failure` gives one, so it is a
 /// defect of this bridge.
 pub fn rerun_error_record(error: BridgeRerunError) -> RerunInErrorRecord {
@@ -564,7 +598,7 @@ pub fn rerun_error_record(error: BridgeRerunError) -> RerunInErrorRecord {
         | RerunInError::AppDatabaseNotDeclared(_)
         | RerunInError::TransactionNotUsable { .. }
         | RerunInError::HandleConnectFailed(_)
-        | RerunInError::IdMintRefused(_) => panic!(
+        | RerunInError::ValidationFailed { .. } => panic!(
             "the core gave the rerun error {error:?} after a statement; only a client gives it, \
              before any statement"
         ),
@@ -875,7 +909,8 @@ pub async fn rerun_command_result_operation(
 #[cfg(test)]
 mod tests {
     use horsies_core::{
-        rerun_command_result, NotEligibleReason, RecordedRerunCommand, TaskAbsenceReason,
+        rerun_command_result, InputDisposition, NotEligibleReason, RecordedRerunCommand,
+        RefusalDetail, TaskAbsenceReason,
     };
 
     use super::*;
@@ -891,38 +926,69 @@ mod tests {
     #[test]
     fn each_refusal_has_its_record_with_python_values() {
         assert!(matches!(
-            refusal_record(RerunRefused::SourceLive),
-            RerunRefusalRecord::SourceLive(_)
+            refusal_record(RerunRefused::SourceLive {
+                source_task_id: SOURCE
+            }),
+            RerunRefusalRecord::SourceLive(RerunSourceLiveRecord { source_task_id })
+                if source_task_id == SOURCE
         ));
         assert!(matches!(
             refusal_record(RerunRefused::SourceAbsent {
+                source_task_id: SOURCE,
                 reason: TaskAbsenceReason::PredatesRetainedHistory,
             }),
             RerunRefusalRecord::SourceAbsent(RerunSourceAbsentRecord {
-                reason: "PREDATES_RETAINED_HISTORY"
+                reason: "PREDATES_RETAINED_HISTORY",
+                ..
             })
         ));
         assert!(matches!(
             refusal_record(RerunRefused::NotEligible {
+                source_task_id: SOURCE,
                 reason: NotEligibleReason::WorkflowTask,
             }),
             RerunRefusalRecord::NotEligible(RerunNotEligibleRecord {
-                reason: "WORKFLOW_TASK"
+                reason: "WORKFLOW_TASK",
+                ..
             })
         ));
         assert!(matches!(
+            refusal_record(RerunRefused::InputUnavailable {
+                source_task_id: SOURCE,
+                disposition: InputDisposition::DeclinedByPolicy,
+            }),
+            RerunRefusalRecord::InputUnavailable(RerunInputUnavailableRecord {
+                disposition: "DECLINED_BY_POLICY",
+                ..
+            })
+        ));
+        assert!(matches!(
+            refusal_record(RerunRefused::SourceCorrupt {
+                source_task_id: SOURCE,
+                detail: RefusalDetail::of("bad\u{0}status"),
+            }),
+            RerunRefusalRecord::SourceCorrupt(RerunSourceCorruptRecord { ref detail, .. })
+                if !detail.contains('\u{0}')
+        ));
+        assert!(matches!(
             refusal_record(RerunRefused::KeyConflict {
+                source_task_id: SOURCE,
                 owner_task_id: OWNER
             }),
-            RerunRefusalRecord::KeyConflict(RerunKeyConflictRecord { owner_task_id })
-                if owner_task_id == OWNER
+            RerunRefusalRecord::KeyConflict(RerunKeyConflictRecord {
+                source_task_id,
+                owner_task_id,
+            }) if source_task_id == SOURCE && owner_task_id == OWNER
         ));
         assert!(matches!(
             refusal_record(RerunRefused::RetentionClassNotRegistered {
+                source_task_id: SOURCE,
                 class_key: "standard_8d".to_owned()
             }),
-            RerunRefusalRecord::ClassNotRegistered(RerunClassNotRegisteredRecord { ref class_key })
-                if class_key == "standard_8d"
+            RerunRefusalRecord::ClassNotRegistered(RerunClassNotRegisteredRecord {
+                ref class_key,
+                ..
+            }) if class_key == "standard_8d"
         ));
     }
 
@@ -931,7 +997,9 @@ mod tests {
         let command_id = command_id();
         match rerun_error_record(RerunInError::Refused {
             command_id,
-            refusal: RerunRefused::SourceLive,
+            refusal: RerunRefused::SourceLive {
+                source_task_id: SOURCE,
+            },
         }) {
             RerunInErrorRecord::Refused(record) => {
                 assert_eq!(record.command_id, command_id.as_uuid());
@@ -952,6 +1020,7 @@ mod tests {
         match rerun_error_record(RerunInError::Refused {
             command_id: command_id(),
             refusal: RerunRefused::RetentionClassNotRegistered {
+                source_task_id: SOURCE,
                 class_key: "standard_8d".to_owned(),
             },
         }) {

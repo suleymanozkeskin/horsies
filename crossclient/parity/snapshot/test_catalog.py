@@ -124,7 +124,7 @@ BASELINE_COLUMNS_BY_SOURCE: Final = (
     ('migration 1019: the new table horsies_command_answers', 6),
     ('migration 1020: horsies_worker_liveness', 3),
     ('migration 1020: the new table horsies_worker_capabilities', 5),
-    ('migration 1021: horsies_command_answers', 1),
+    ('migration 1021: horsies_command_answers', 2),
     ('tableoid of the two partitioned parents', 2),
 )
 """The columns that the baseline catalog has a rule for, by the migration

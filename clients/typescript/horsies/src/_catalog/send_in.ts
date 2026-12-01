@@ -65,10 +65,10 @@ export type CommandReadErrorCode = (typeof CommandReadErrorCode)[keyof typeof Co
 
 export const RerunInErrorCode = {
   ASYNC_CONTEXT: "ASYNC_CONTEXT",
+  VALIDATION_FAILED: "VALIDATION_FAILED",
   APP_DATABASE_NOT_DECLARED: "APP_DATABASE_NOT_DECLARED",
   TRANSACTION_NOT_USABLE: "TRANSACTION_NOT_USABLE",
   HANDLE_CONNECT_FAILED: "HANDLE_CONNECT_FAILED",
-  ID_MINT_REFUSED: "ID_MINT_REFUSED",
   RELEASE_LINE_ADVANCED: "RELEASE_LINE_ADVANCED",
   RELEASE_LINE_NOT_YET_ADVANCED: "RELEASE_LINE_NOT_YET_ADVANCED",
   TRANSACTION_ON_OTHER_DATABASE: "TRANSACTION_ON_OTHER_DATABASE",
@@ -85,3 +85,19 @@ export const RerunInErrorCode = {
 } as const;
 
 export type RerunInErrorCode = (typeof RerunInErrorCode)[keyof typeof RerunInErrorCode];
+
+export const InputDisposition = {
+  OVER_BOUND: "OVER_BOUND",
+  DECLINED_BY_POLICY: "DECLINED_BY_POLICY",
+  NEVER_ELIGIBLE: "NEVER_ELIGIBLE",
+} as const;
+
+export type InputDisposition = (typeof InputDisposition)[keyof typeof InputDisposition];
+
+export const ClientFamily = {
+  PYTHON: "PYTHON",
+  RUST: "RUST",
+  TYPE_SCRIPT: "TYPESCRIPT",
+} as const;
+
+export type ClientFamily = (typeof ClientFamily)[keyof typeof ClientFamily];

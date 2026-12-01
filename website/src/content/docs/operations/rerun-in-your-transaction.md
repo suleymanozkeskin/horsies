@@ -127,27 +127,46 @@ from horsies import (
 
 def describe_refusal(refusal: RerunRefused) -> str:
     match refusal:
-        case RerunSourceLive():
-            return "the source is still live"
-        case RerunSourceAbsent(reason=reason):
-            return f"the source is held nowhere: {reason.value}"
-        case RerunSourceCorrupt(detail=detail):
-            return f"the source does not decode: {detail}"
-        case RerunNotEligible(reason=reason):
-            return f"the source is not eligible: {reason.value}"
-        case RerunInputUnavailable(disposition=disposition):
-            return f"the source has no stored input: {disposition}"
-        case RerunInputCorrupt(detail=detail):
-            return f"the stored input is corrupt: {detail}"
-        case RerunKeyConflict(owner_task_id=owner_task_id):
-            return f"the key is held by {owner_task_id}"
-        case RerunRetentionClassNotRegistered(class_key=class_key):
-            return f"class {class_key} is not registered"
+        case RerunSourceLive(source_task_id=source):
+            return f"{source} is still live"
+        case RerunSourceAbsent(source_task_id=source, reason=reason):
+            return f"{source} is held nowhere: {reason.value}"
+        case RerunSourceCorrupt(source_task_id=source, detail=detail):
+            return f"{source} does not decode: {detail}"
+        case RerunNotEligible(source_task_id=source, reason=reason):
+            return f"{source} is not eligible: {reason.value}"
+        case RerunInputUnavailable(source_task_id=source, disposition=disposition):
+            return f"{source} has no stored input: {disposition.value}"
+        case RerunInputCorrupt(source_task_id=source, detail=detail):
+            return f"the stored input of {source} is corrupt: {detail}"
+        case RerunKeyConflict(source_task_id=source, owner_task_id=owner_task_id):
+            return f"the key of the rerun of {source} is held by {owner_task_id}"
+        case RerunRetentionClassNotRegistered(source_task_id=source, class_key=class_key):
+            return f"class {class_key} is not registered (rerun of {source})"
         case _ as unreachable:
             assert_never(unreachable)
 ```
 
 Match every variant. `assert_never` in the last case makes a missing variant a type error.
+
+Every refusal carries `source_task_id`, the source of the rerun. The `detail` of `RerunSourceCorrupt` and `RerunInputCorrupt` is at most 1024 bytes: the core writes each control character escaped and cuts a longer text, marked ` [truncated]`. The `disposition` of `RerunInputUnavailable` is an `InputDisposition`, a closed enum: `OVER_BOUND`, `DECLINED_BY_POLICY`, `NEVER_ELIGIBLE`.
+
+`RerunSourceLive` has the retry rule `WHEN_CAUSE_CLEARS`: the cause ends when the source ends. The retry is a new `rerun_task_in` call with a new command id, after the source ended. Under `REPEATABLE READ` and `SERIALIZABLE` it needs a new transaction, because your snapshot still shows the source as live. The recorded answer of the first command stays `RerunSourceLive`.
+
+Two reruns of one source with no idempotency key create two tasks. To rerun a source once for one action of your own, give the command a key made from the source id and the id of your action:
+
+```python
+from uuid import uuid4
+
+action_id = uuid4()  # the id of your own action, kept with its row
+command = RerunCommand(
+    source_task_id=UUID("0192f0a0-0000-7000-8000-000000000001"),
+    good_until=None,
+    idempotency_key=f"rerun-{action_id}",
+)
+```
+
+A second call with the same command gives `Queued`, and its answer is `RerunKeyReplayed`. A key that another command holds gives `RerunKeyConflict`.
 
 ## Read the Answer
 
@@ -188,7 +207,7 @@ def rerun_answer(text: str) -> str:
 |--------|---------|
 | `CommandApplied(RerunEnqueued(new_task_id, source_task_id, rerun_root_task_id))` | The rerun created the task; `new_task_id` is the command id, and the lineage names the source and the root of the chain |
 | `CommandApplied(RerunKeyReplayed(existing_task_id))` | The idempotency key held a task with the same rerun command. The rerun created no task |
-| `CommandRefused(refusal)` | The statements refused the rerun, and your commit recorded the refusal. Each `RerunRefused` variant except `RerunRetentionClassNotRegistered` can be read here |
+| `CommandRefused(refusal)` | The statements refused the rerun, and your commit recorded the refusal. Each `RerunRefused` variant except `RerunRetentionClassNotRegistered` can be read here, with its `source_task_id` |
 | `CommandPending()` | Not given by a rerun: its statements run in the horsies database |
 | `CommandNotRecorded()` | Your transaction has not committed, it rolled back, the rerun wrote nothing (an unregistered retention class), or the answer is past its retention |
 
@@ -260,10 +279,10 @@ async def rerun_from_support_request(engine: AsyncEngine, source_task_id: UUID) 
 | Class | Cause | Your transaction after it | Retry |
 |-------|-------|---------------------------|-------|
 | `RerunInAsyncContext` | The blocking `rerun_task_in` ran on a thread that runs an event loop | `UNCHANGED` | `USE_ASYNC_FORM` |
+| `RerunInValidationFailed(message, cause)` | The command id could not be minted: the clock is outside the UUIDv7 range. No statement ran | `UNCHANGED` | `NEVER` |
 | `RerunInAppDatabaseNotDeclared(database, declared)` | `AppConfig.app_databases` has no entry `database` | `UNCHANGED` | `NEVER` |
 | `RerunInTransactionNotUsable(database, reason)` | The connection cannot hold the statements; `reason` is a `TransactionNotUsableReason`, as on [Send in Your Transaction](/horsies/operations/send-in-your-transaction/#errors) | `UNCHANGED` | `NEVER` |
 | `RerunInHandleConnectFailed(message, retry)` | The app's handle could not connect, install the schema, check the client family or read the installation id | `UNCHANGED` | `WHEN_CAUSE_CLEARS` or `NEVER` |
-| `RerunInIdMintRefused(cause)` | The command id could not be minted: the clock is outside the UUIDv7 range | `UNCHANGED` | `NEVER` |
 | `RerunInReleaseLineAdvanced(stored, own_line, seen)` | The database admits a newer release line than this build's | `USABLE_NOTHING_WRITTEN`; `ABORTED` when `seen` is `MissingFunction` | `NEVER` for this build |
 | `RerunInReleaseLineNotYetAdvanced(stored, own_line)` | The database does not admit this build's line yet | `USABLE_NOTHING_WRITTEN` | `AFTER_LINE_SETTLES` |
 | `RerunInTransactionOnOtherDatabase(database, expected, found)` | Your transaction runs on a horsies database of another installation | `USABLE_NOTHING_WRITTEN` | `NEVER` |
@@ -295,11 +314,13 @@ The new row replays what the source request specified: its input, its options an
 
 ## Semantics
 
-**Isolation, locks, release line, time, wake-up, database role and installation id** are as for a send: see [Semantics](/horsies/operations/send-in-your-transaction/#semantics) on [Send in Your Transaction](/horsies/operations/send-in-your-transaction/).
+**Isolation, release line, time, wake-up, database role and installation id** are as for a send: see [Semantics](/horsies/operations/send-in-your-transaction/#semantics) on [Send in Your Transaction](/horsies/operations/send-in-your-transaction/).
+
+**Locks.** The first statement holds `ACCESS SHARE` on the history leaf of the source until your transaction ends. The prune of that leaf waits for your transaction. While it waits, readers and writers of that leaf queue behind it, up to the `lock_timeout` of the prune. Keep a transaction that reruns short. The release-line fence and the locks of a keyed rerun are as for a send.
 
 **Install at startup.** The statement reads the retention classes in its snapshot. Install the schema on the app's handle at startup, before the first transaction that reruns: `await app.get_broker().ensure_schema_initialized()`. A class that the first install of the handle registers after your snapshot is not seen, and the rerun is `RerunInRefused` with `RerunRetentionClassNotRegistered`.
 
-**Answer rows.** A refusal and a key replay each write one row of `horsies_command_answers`; a rerun that enqueued has the task row as its answer. An answer row expires after the retention period of the class of the new task.
+**Answer rows.** Each refusal (except an unregistered retention class) and each key replay writes one row of `horsies_command_answers`. A rerun that enqueued has the task row as its answer. A row is kept for the retention period of the class of the new task. No row expires for the `forever` class.
 
 **Cancellation.** A cancelled `rerun_task_in_async` (`CancelledError` while a statement runs) may have run it: roll your transaction back.
 
@@ -359,13 +380,13 @@ The constructor raises `ValueError` for a period that is not whole days or is ou
 |---------|--------|-----------------|
 | `RerunEnqueued` | `new_task_id`, `source_task_id`, `rerun_root_task_id` | Enqueued |
 | `RerunKeyReplayed` | `existing_task_id` | Key replay |
-| `RerunKeyConflict` | `owner_task_id` (the task that holds the key) | Key conflict |
-| `RerunSourceLive` | none | Source live |
-| `RerunSourceAbsent` | `reason: TaskAbsenceReason` | Source absent |
-| `RerunSourceCorrupt` | `detail: str` | Source corrupt |
-| `RerunNotEligible` | `reason: NotEligibleReason` (`COMPLETED_SOURCE`, `WORKFLOW_TASK`) | Not eligible |
-| `RerunInputUnavailable` | `disposition: str`, the stored reason, for example `DECLINED_BY_POLICY` or `OVER_BOUND` | Input unavailable |
-| `RerunInputCorrupt` | `detail: str` | Input corrupt |
-| `RerunRetentionClassNotRegistered` | `class_key: str` | None: nothing is recorded, so there is no answer to read |
+| `RerunKeyConflict` | `source_task_id`, `owner_task_id` (the task that holds the key) | Key conflict |
+| `RerunSourceLive` | `source_task_id` | Source live |
+| `RerunSourceAbsent` | `source_task_id`, `reason: TaskAbsenceReason` | Source absent |
+| `RerunSourceCorrupt` | `source_task_id`, `detail: str` (at most 1024 bytes, control characters escaped) | Source corrupt |
+| `RerunNotEligible` | `source_task_id`, `reason: NotEligibleReason` (`COMPLETED_SOURCE`, `WORKFLOW_TASK`) | Not eligible |
+| `RerunInputUnavailable` | `source_task_id`, `disposition: InputDisposition` (`OVER_BOUND`, `DECLINED_BY_POLICY`, `NEVER_ELIGIBLE`) | Input unavailable |
+| `RerunInputCorrupt` | `source_task_id`, `detail: str` (bounded as `RerunSourceCorrupt`) | Input corrupt |
+| `RerunRetentionClassNotRegistered` | `source_task_id`, `class_key: str` | None: nothing is recorded, so there is no answer to read |
 
-`RerunCommand`, `RerunEnqueuePolicy`, `RerunApplied`, `RerunRefused`, their variants, `RerunInError`, its classes, `RerunInErrorCode`, `RerunCommandId`, `RerunQueued`, `TaskAbsenceReason`, `NotEligibleReason` and `TransactionNotUsableReason` are exported from `horsies`. `rerun_task_in`, `rerun_task_in_async`, `parse_rerun_command_id`, `command_result`, `command_result_async` and `registered_task_codes` are methods of `Horsies`.
+`RerunCommand`, `RerunEnqueuePolicy`, `RerunApplied`, `RerunRefused`, their variants, `RerunInError`, its classes, `RerunInErrorCode`, `RerunCommandId`, `RerunQueued`, `InputDisposition`, `ClientFamily`, `TaskAbsenceReason`, `NotEligibleReason` and `TransactionNotUsableReason` are exported from `horsies`. `rerun_task_in`, `rerun_task_in_async`, `parse_rerun_command_id`, `command_result`, `command_result_async` and `registered_task_codes` are methods of `Horsies`.

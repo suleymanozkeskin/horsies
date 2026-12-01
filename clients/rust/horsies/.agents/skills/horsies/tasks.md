@@ -785,13 +785,17 @@ async fn rerun_with_audit(
   `RerunCommandId` is a `CommandId<RerunApplied, RerunRefused>`: it is not
   the command id of a task send. `horsies::rerun::parse_rerun_command_id`
   reads it back from its text.
-- `RerunRefused`: `SourceLive`, `SourceAbsent { reason }`, `SourceCorrupt {
-  detail }`, `NotEligible { reason }`, `InputUnavailable { disposition }`,
-  `InputCorrupt { detail }`, `KeyConflict { owner_task_id }` (each recorded
-  as the answer), `RetentionClassNotRegistered { class_key }` (not
-  recorded).
+- `RerunRefused`, each with `source_task_id`: `SourceLive`, `SourceAbsent {
+  reason }`, `SourceCorrupt { detail }`, `NotEligible { reason }`,
+  `InputUnavailable { disposition }` (`InputDisposition`), `InputCorrupt {
+  detail }`, `KeyConflict { owner_task_id }` (each recorded as the answer),
+  `RetentionClassNotRegistered { class_key }` (not recorded). `detail` is a
+  `RefusalDetail`: control characters escaped, at most 1024 bytes.
+  `SourceLive` retries `WhenCauseClears`: a new rerun after the source
+  ends. Two reruns of one source without a key write two tasks.
 - `RerunInError<E, RerunCommandId>`: `AppDatabaseNotDeclared`,
-  `HandleConnectFailed`, `IdMintRefused`, `ReleaseLineAdvanced`,
+  `HandleConnectFailed`, `ValidationFailed` (the command id could not be
+  minted), `ReleaseLineAdvanced`,
   `ReleaseLineNotYetAdvanced`, `TransactionOnOtherDatabase`, `Refused {
   command_id, refusal }` (returned at the call; the transaction is usable),
   `ClientFamilyMismatch`, `UnknownStoredFamily`, `IdempotencyKeyRefused`,
@@ -907,6 +911,6 @@ use horsies::blocking::{HorsiesView, TaskFunctionView, TaskHandleView};
 use horsies::rerun::{
     parse_rerun_command_id, rerun_task_in, AppRerunError, CallerTransaction, EnqueueRetention,
     NotEligibleReason, RerunApplied, RerunCommand, RerunCommandId, RerunEnqueuePolicy, RerunError,
-    RerunInError, RerunInErrorCode, RerunOutcome, RerunRefused,
+    InputDisposition, RefusalDetail, RerunInError, RerunInErrorCode, RerunOutcome, RerunRefused,
 };
 ```

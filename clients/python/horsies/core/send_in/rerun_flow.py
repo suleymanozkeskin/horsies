@@ -7,7 +7,7 @@ A rerun, in order:
    (`RerunInAppDatabaseNotDeclared`);
 2. the checks of the caller's connection (`RerunInTransactionNotUsable`);
 3. the command id mint and the installation id on the app's handle
-   (`RerunInIdMintRefused`, `RerunInHandleConnectFailed`);
+   (`RerunInValidationFailed`, `RerunInHandleConnectFailed`);
 4. the first statement on the caller's connection: it reads the source;
 5. the core's decision on its row (`decide_rerun_in`): the second statement,
    or the error that ends the rerun;
@@ -30,15 +30,19 @@ from uuid import UUID
 from horsies._catalog.history import TaskAbsenceReason
 from horsies._catalog.send_in import (
     CallerTransactionAfter,
+    ClientFamily,
+    InputDisposition,
     SendInRetry,
     TransactionNotUsableReason,
 )
 from horsies._core import (
     AppDatabaseNotDeclaredRecord,
-    CommandClassNotRegisteredRecord,
-    CommandEnqueuedRecord,
-    CommandKeyConflictRecord,
-    CommandKeyReplayedRecord,
+    CommandAnswerUnreadableRecord,
+    CommandNotRecordedRecord,
+    CommandPendingRecord,
+    CommandReadFailedRecord,
+    CommandReadHandleFailedRecord,
+    CoreCallTimedOut,
     DeclaredAppDatabase,
     RerunClassNotRegisteredRecord,
     RerunCommandEnqueuedRecord,
@@ -46,12 +50,12 @@ from horsies._core import (
     RerunCommandRecord,
     RerunInClientFamilyMismatchRecord,
     RerunInIdempotencyKeyRefusedRecord,
-    RerunInIdMintRefusedRecord,
     RerunInReadPrepared,
     RerunInRefusedRecord,
     RerunInRetryCodeNotDeclaredRecord,
     RerunInTaskNotRegisteredRecord,
     RerunInUnknownStoredFamilyRecord,
+    RerunInValidationFailedRecord,
     RerunInWritePrepared,
     RerunInputCorruptRecord,
     RerunInputUnavailableRecord,
@@ -61,6 +65,7 @@ from horsies._core import (
     RerunSourceAbsentRecord,
     RerunSourceCorruptRecord,
     RerunSourceLiveRecord,
+    RuntimeStartFailed,
     SendInHandleFailed,
     SendInLineAdvanced,
     SendInLineNotRead,
@@ -70,11 +75,12 @@ from horsies._core import (
     SendInRowRefused,
     SendInSchemaMissing,
     SendInStatementFailed,
+    TooManyPendingCalls,
     decide_rerun_in,
     decode_rerun_in,
 )
 from horsies.core.brokers.postgres import (
-    CommandRecorded,
+    RerunCommandResultAnswer,
     PostgresBroker,
     RerunInFailureRecord,
     RerunInPrepareAnswer,
@@ -102,7 +108,6 @@ from horsies.core.send_in.flow import (
     unclassified_sql_state,
 )
 from horsies.core.send_in.rerun_types import (
-    ClientFamily,
     FamilyNotRecorded,
     FamilyRecorded,
     RecordedFamily,
@@ -114,7 +119,6 @@ from horsies.core.send_in.rerun_types import (
     RerunInHandleConnectFailed,
     RerunInHorsiesSchemaMissing,
     RerunInIdempotencyKeyRefused,
-    RerunInIdMintRefused,
     RerunInReleaseLineAdvanced,
     RerunInReleaseLineNotRead,
     RerunInReleaseLineNotYetAdvanced,
@@ -127,6 +131,7 @@ from horsies.core.send_in.rerun_types import (
     RerunInTransactionNotUsable,
     RerunInTransactionOnOtherDatabase,
     RerunInUnknownStoredFamily,
+    RerunInValidationFailed,
     RerunInputCorrupt,
     RerunInputUnavailable,
     RerunKeyConflict,
@@ -145,7 +150,6 @@ from horsies.core.send_in.types import (
     BlockingCallerConnection,
     CommandApplied,
     CommandId,
-    CommandKind,
     CommandReadError,
     CommandRefused,
     CommandResult,
@@ -155,28 +159,31 @@ from horsies.core.send_in.types import (
 )
 from horsies.core.telemetry.send_telemetry import TraceArgument
 from horsies.core.types.core_failure import CoreCallRefusal, core_error_retryable
+from horsies.core.types.error_detail import NoCause
 from horsies.core.types.result import Err, Ok, Result
 
 
 def _refusal_of(record: RerunRefusalRecord) -> RerunRefused:
     '''The refusal of the core's record. Pure.'''
     match record:
-        case RerunSourceLiveRecord():
-            return RerunSourceLive()
-        case RerunSourceAbsentRecord(reason=reason):
-            return RerunSourceAbsent(reason=TaskAbsenceReason(reason))
-        case RerunSourceCorruptRecord(detail=detail):
-            return RerunSourceCorrupt(detail=detail)
-        case RerunNotEligibleRecord(reason=reason):
-            return RerunNotEligible(reason=NotEligibleReason(reason))
-        case RerunInputUnavailableRecord(disposition=disposition):
-            return RerunInputUnavailable(disposition=disposition)
-        case RerunInputCorruptRecord(detail=detail):
-            return RerunInputCorrupt(detail=detail)
-        case RerunKeyConflictRecord(owner_task_id=owner_task_id):
-            return RerunKeyConflict(owner_task_id=owner_task_id)
-        case RerunClassNotRegisteredRecord(class_key=class_key):
-            return RerunRetentionClassNotRegistered(class_key=class_key)
+        case RerunSourceLiveRecord(source_task_id=source):
+            return RerunSourceLive(source_task_id=source)
+        case RerunSourceAbsentRecord(source_task_id=source, reason=reason):
+            return RerunSourceAbsent(source_task_id=source, reason=TaskAbsenceReason(reason))
+        case RerunSourceCorruptRecord(source_task_id=source, detail=detail):
+            return RerunSourceCorrupt(source_task_id=source, detail=detail)
+        case RerunNotEligibleRecord(source_task_id=source, reason=reason):
+            return RerunNotEligible(source_task_id=source, reason=NotEligibleReason(reason))
+        case RerunInputUnavailableRecord(source_task_id=source, disposition=disposition):
+            return RerunInputUnavailable(
+                source_task_id=source, disposition=InputDisposition(disposition),
+            )
+        case RerunInputCorruptRecord(source_task_id=source, detail=detail):
+            return RerunInputCorrupt(source_task_id=source, detail=detail)
+        case RerunKeyConflictRecord(source_task_id=source, owner_task_id=owner_task_id):
+            return RerunKeyConflict(source_task_id=source, owner_task_id=owner_task_id)
+        case RerunClassNotRegisteredRecord(source_task_id=source, class_key=class_key):
+            return RerunRetentionClassNotRegistered(source_task_id=source, class_key=class_key)
         case _ as unreachable:
             assert_never(unreachable)
 
@@ -186,18 +193,25 @@ class RerunAnswers:
     '''The answers of a rerun: the record of `PostgresBroker.rerun_command_result`
     gives `RerunApplied` or `RerunRefused`.'''
 
-    @property
-    def kind(self) -> CommandKind:
-        return CommandKind.RERUN
+    def read_blocking(
+        self, broker: PostgresBroker, command_id: UUID,
+    ) -> Result[CommandResult[RerunApplied, RerunRefused], CommandReadError]:
+        '''The answer of the rerun `command_id`: one read on the app's handle,
+        of the rerun record. The caller checked that no event loop runs on
+        this thread.'''
+        return self.result_of(command_id, broker.rerun_command_result(command_id))
+
+    async def read_async(
+        self, broker: PostgresBroker, command_id: UUID,
+    ) -> Result[CommandResult[RerunApplied, RerunRefused], CommandReadError]:
+        '''`read_blocking` on the event loop.'''
+        return self.result_of(command_id, await broker.rerun_command_result_async(command_id))
 
     def result_of(
-        self, command_id: UUID, recorded: CommandRecorded,
+        self, command_id: UUID, recorded: RerunCommandResultAnswer,
     ) -> Result[CommandResult[RerunApplied, RerunRefused], CommandReadError]:
         '''The answer of the rerun `command_id` from `recorded`, the record of
-        `PostgresBroker.rerun_command_result`. Pure.
-
-        Raises AssertionError: a record of a task send (a defect: the kind of
-        the command names the record that is read).'''
+        `PostgresBroker.rerun_command_result`. Pure.'''
         match recorded:
             case RerunCommandEnqueuedRecord(
                 new_task_id=new_task_id,
@@ -225,16 +239,17 @@ class RerunAnswers:
             ):
                 return Ok(CommandRefused(_refusal_of(recorded)))
             case (
-                CommandEnqueuedRecord()
-                | CommandKeyReplayedRecord()
-                | CommandKeyConflictRecord()
-                | CommandClassNotRegisteredRecord()
+                CommandPendingRecord()
+                | CommandNotRecordedRecord()
+                | CommandReadHandleFailedRecord()
+                | CommandReadFailedRecord()
+                | CommandAnswerUnreadableRecord()
             ):
-                raise AssertionError(
-                    f"the answer of a rerun was read as a task send record: {recorded!r}",
-                )
-            case _:
                 return read_outcome_of(command_id, recorded)
+            case TooManyPendingCalls() | CoreCallTimedOut() | RuntimeStartFailed():
+                return read_outcome_of(command_id, recorded)
+            case _ as unreachable:
+                assert_never(unreachable)
 
 
 RERUN_ANSWERS = RerunAnswers()
@@ -310,14 +325,14 @@ def _call_refused(refusal: CoreCallRefusal) -> RerunInHandleConnectFailed:
 
 def _prepared(
     answer: RerunInPrepareAnswer,
-) -> Result[RerunInReadPrepared, RerunInIdMintRefused | RerunInHandleConnectFailed]:
+) -> Result[RerunInReadPrepared, RerunInValidationFailed | RerunInHandleConnectFailed]:
     '''The first statement of a prepared rerun, or the error of its
     preparation. Pure.'''
     match answer:
         case RerunInReadPrepared():
             return Ok(answer)
-        case RerunInIdMintRefusedRecord(cause=cause, message=message):
-            return Err(RerunInIdMintRefused(cause=cause, message=message))
+        case RerunInValidationFailedRecord(message=message):
+            return Err(RerunInValidationFailed(message=message, cause=NoCause()))
         case SendInHandleFailed(message=message, retry=retry):
             return Err(RerunInHandleConnectFailed(message=message, retry=SendInRetry(retry)))
         case _:

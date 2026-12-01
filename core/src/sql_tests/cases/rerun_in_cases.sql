@@ -123,12 +123,13 @@ CREATE FUNCTION rin_refuse(
     FROM horsies_rerun_in_refusal(p_line, p_installation, p_command, p_class, p_source, p_answer, p_detail) r
 $$;
 
--- The answer row of p_command: kind, answer, subject, detail, and the expiry as the interval after recorded_at ('-'
--- for none); 'none' when no row.
+-- The answer row of p_command: kind, answer, subject, detail, source, and the expiry as the interval after
+-- recorded_at ('-' for none); 'none' when no row.
 CREATE FUNCTION rin_answer(p_command uuid) RETURNS text LANGUAGE sql AS $$
     SELECT COALESCE(
         (SELECT concat_ws(':', a.command_kind, a.answer, COALESCE(a.subject_task_id::text, '-'),
-            COALESCE(a.answer_detail, '-'), COALESCE((a.expires_at - a.recorded_at)::text, '-'))
+            COALESCE(a.answer_detail, '-'), COALESCE(a.source_task_id::text, '-'),
+            COALESCE((a.expires_at - a.recorded_at)::text, '-'))
          FROM horsies_command_answers a WHERE a.command_id = p_command),
         'none')
 $$;
@@ -136,7 +137,7 @@ $$;
 -- What horsies_rerun_command_result answers for p_command, as one text.
 CREATE FUNCTION rin_result(p_command uuid) RETURNS text LANGUAGE sql AS $$
     SELECT concat_ws(':', r.source, COALESCE(r.command_kind, '-'), COALESCE(r.answer, '-'),
-        COALESCE(r.subject_task_id::text, '-'), COALESCE(r.answer_detail, '-'),
+        COALESCE(r.subject_task_id::text, '-'), COALESCE(r.answer_detail, '-'), COALESCE(r.source_task_id::text, '-'),
         COALESCE(r.rerun_of_task_id::text, '-'), COALESCE(r.rerun_root_task_id::text, '-'))
     FROM horsies_rerun_command_result(p_command) r
 $$;
@@ -197,7 +198,7 @@ SELECT rin_expect('rerun: the task carries the lineage',
     'PENDING:t:t');
 SELECT rin_expect('rerun: no answer row for ENQUEUED', rin_answer(rin_id(1)), 'none');
 SELECT rin_expect('rerun: the result is the task with its lineage', rin_result(rin_id(1)),
-    'TASK:-:-:-:-:' || rin_id(900) || ':' || rin_id(900));
+    'TASK:-:-:-:-:-:' || rin_id(900) || ':' || rin_id(900));
 
 SELECT rin_expect('rerun: a keyed first rerun',
     rin_rerun(build_release_line(), rin_installation(), rin_id(2), 'standard_7d', rin_id(900), 'k2', 'f2'),
@@ -206,21 +207,22 @@ SELECT rin_expect('rerun: KEY_REPLAYED with the same command names the first tas
     rin_rerun(build_release_line(), rin_installation(), rin_id(3), 'standard_7d', rin_id(900), 'k2', 'f2'),
     'KEY_REPLAYED:' || rin_id(2) || ':-:-:-:-:-');
 SELECT rin_expect('rerun: the replay is recorded as TASK_RERUN, expiring with the class', rin_answer(rin_id(3)),
-    'TASK_RERUN:KEY_REPLAYED:' || rin_id(2) || ':-:7 days');
+    'TASK_RERUN:KEY_REPLAYED:' || rin_id(2) || ':-:' || rin_id(900) || ':7 days');
 SELECT rin_expect('rerun: the replay wrote no task and no reservation', rin_written(rin_id(3)), '0:1:0');
 SELECT rin_expect('rerun: REFUSED_KEY_CONFLICT with another command names the holder',
     rin_rerun(build_release_line(), rin_installation(), rin_id(4), 'forever', rin_id(900), 'k2', 'other'),
     'REFUSED_KEY_CONFLICT:' || rin_id(2) || ':-:-:-:-:-');
 SELECT rin_expect('rerun: the conflict is recorded with no expiry for forever', rin_answer(rin_id(4)),
-    'TASK_RERUN:KEY_CONFLICT:' || rin_id(2) || ':-:-');
+    'TASK_RERUN:KEY_CONFLICT:' || rin_id(2) || ':-:' || rin_id(900) || ':-');
 SELECT rin_expect('rerun: the result of the conflict', rin_result(rin_id(4)),
-    'ANSWER:TASK_RERUN:KEY_CONFLICT:' || rin_id(2) || ':-:-:-');
+    'ANSWER:TASK_RERUN:KEY_CONFLICT:' || rin_id(2) || ':-:' || rin_id(900) || ':-:-');
 
 SELECT rin_expect('rerun: a class that is not registered writes nothing',
     rin_rerun(build_release_line(), rin_installation(), rin_id(5), 'standard_9d', rin_id(900), 'k5', 'f5'),
     'REFUSED_RETENTION_CLASS_NOT_REGISTERED:-:standard_9d:-:-:-:-');
 SELECT rin_expect('rerun: the unregistered class wrote nothing', rin_written(rin_id(5)), '0:0:0');
-SELECT rin_expect('rerun: the unregistered class is not recorded', rin_result(rin_id(5)), 'NOT_RECORDED:-:-:-:-:-:-');
+SELECT rin_expect('rerun: the unregistered class is not recorded', rin_result(rin_id(5)),
+    'NOT_RECORDED:-:-:-:-:-:-:-');
 SELECT rin_expect('rerun: another installation writes nothing',
     rin_rerun(build_release_line(), '00000000-0000-4000-8000-000000000001', rin_id(6), 'forever', rin_id(900), NULL,
         'f6'),
@@ -240,16 +242,16 @@ SELECT rin_expect_sqlstate('rerun: a command id that an answer holds is refused'
 SELECT rin_expect('refusal: SOURCE_LIVE is recorded',
     rin_refuse(build_release_line(), rin_installation(), rin_id(10), 'standard_7d', rin_id(900), 'SOURCE_LIVE', NULL),
     'REFUSAL_RECORDED:-:-:-:-:-:-');
-SELECT rin_expect('refusal: SOURCE_LIVE names the source and expires with the class', rin_answer(rin_id(10)),
-    'TASK_RERUN:SOURCE_LIVE:' || rin_id(900) || ':-:7 days');
+SELECT rin_expect('refusal: SOURCE_LIVE names the source, no subject, and expires with the class',
+    rin_answer(rin_id(10)), 'TASK_RERUN:SOURCE_LIVE:-:-:' || rin_id(900) || ':7 days');
 SELECT rin_expect('refusal: the result of SOURCE_LIVE', rin_result(rin_id(10)),
-    'ANSWER:TASK_RERUN:SOURCE_LIVE:' || rin_id(900) || ':-:-:-');
+    'ANSWER:TASK_RERUN:SOURCE_LIVE:-:-:' || rin_id(900) || ':-:-');
 SELECT rin_expect('refusal: SOURCE_ABSENT with its reason',
     rin_refuse(build_release_line(), rin_installation(), rin_id(11), 'forever', rin_id(901), 'SOURCE_ABSENT',
         'NOT_CLASSIFIED'),
     'REFUSAL_RECORDED:-:-:-:-:-:-');
 SELECT rin_expect('refusal: the result of SOURCE_ABSENT carries the reason', rin_result(rin_id(11)),
-    'ANSWER:TASK_RERUN:SOURCE_ABSENT:' || rin_id(901) || ':NOT_CLASSIFIED:-:-');
+    'ANSWER:TASK_RERUN:SOURCE_ABSENT:-:NOT_CLASSIFIED:' || rin_id(901) || ':-:-');
 SELECT rin_expect('refusal: NOT_ELIGIBLE with its reason',
     rin_refuse(build_release_line(), rin_installation(), rin_id(12), 'forever', rin_id(901), 'NOT_ELIGIBLE',
         'WORKFLOW_TASK'),
@@ -269,10 +271,22 @@ SELECT rin_expect('refusal: INPUT_CORRUPT with its detail',
 SELECT rin_expect('refusal: the details are stored as given',
     concat_ws('|', rin_answer(rin_id(12)), rin_answer(rin_id(13)), rin_answer(rin_id(14)), rin_answer(rin_id(15))),
     concat_ws('|',
-        'TASK_RERUN:NOT_ELIGIBLE:' || rin_id(901) || ':WORKFLOW_TASK:-',
-        'TASK_RERUN:SOURCE_CORRUPT:' || rin_id(901) || ':a detail:-',
-        'TASK_RERUN:INPUT_UNAVAILABLE:' || rin_id(901) || ':DECLINED_BY_POLICY:-',
-        'TASK_RERUN:INPUT_CORRUPT:' || rin_id(901) || ':digest mismatch:-'));
+        'TASK_RERUN:NOT_ELIGIBLE:-:WORKFLOW_TASK:' || rin_id(901) || ':-',
+        'TASK_RERUN:SOURCE_CORRUPT:-:a detail:' || rin_id(901) || ':-',
+        'TASK_RERUN:INPUT_UNAVAILABLE:-:DECLINED_BY_POLICY:' || rin_id(901) || ':-',
+        'TASK_RERUN:INPUT_CORRUPT:-:digest mismatch:' || rin_id(901) || ':-'));
+SELECT rin_expect_sqlstate('refusal: a disposition outside the closed set breaks the CHECK',
+    $q$SELECT rin_refuse(build_release_line(), rin_installation(), rin_id(24), 'forever', rin_id(901),
+        'INPUT_UNAVAILABLE', 'INLINE')$q$,
+    '23514');
+SELECT rin_expect_sqlstate('refusal: a detail over 1024 bytes breaks the CHECK',
+    $q$SELECT rin_refuse(build_release_line(), rin_installation(), rin_id(25), 'forever', rin_id(901),
+        'SOURCE_CORRUPT', repeat('x', 1025))$q$,
+    '23514');
+SELECT rin_expect('refusal: a detail of 1024 bytes is recorded',
+    rin_refuse(build_release_line(), rin_installation(), rin_id(26), 'forever', rin_id(901), 'INPUT_CORRUPT',
+        repeat('x', 1024)),
+    'REFUSAL_RECORDED:-:-:-:-:-:-');
 SELECT rin_expect_sqlstate('refusal: an answer that is not a source refusal',
     $q$SELECT rin_refuse(build_release_line(), rin_installation(), rin_id(16), 'forever', rin_id(901), 'KEY_CONFLICT',
         NULL)$q$,
@@ -303,13 +317,13 @@ SELECT rin_expect('refusal: nothing written for 18 and 19',
 -- horsies_rerun_command_result and the answer shape
 ------------------------------------------------------------------------------------------------------------------------
 
-SELECT rin_expect('result: no source holds the id', rin_result(rin_id(20)), 'NOT_RECORDED:-:-:-:-:-:-');
+SELECT rin_expect('result: no source holds the id', rin_result(rin_id(20)), 'NOT_RECORDED:-:-:-:-:-:-:-');
 SELECT rin_expect('result: a task that is not a rerun has no lineage',
-    rin_result(rin_id(900)), 'TASK:-:-:-:-:-:-');
+    rin_result(rin_id(900)), 'TASK:-:-:-:-:-:-:-');
 UPDATE horsies_command_answers SET recorded_at = now() - interval '8 days', expires_at = now() - interval '1 day'
 WHERE command_id = rin_id(10);
 SELECT rin_expect('result: an expired answer reads as not recorded', rin_result(rin_id(10)),
-    'NOT_RECORDED:-:-:-:-:-:-');
+    'NOT_RECORDED:-:-:-:-:-:-:-');
 SELECT rin_expect_sqlstate('result: a NULL command id',
     $q$SELECT * FROM horsies_rerun_command_result(NULL)$q$, '22023');
 SELECT rin_expect_sqlstate('shape: a TASK_SEND answer with a detail',
@@ -322,7 +336,23 @@ SELECT rin_expect_sqlstate('shape: a TASK_SEND answer of a rerun refusal',
     '23514');
 SELECT rin_expect_sqlstate('shape: a corrupt source without its detail',
     $q$INSERT INTO horsies_command_answers (command_id, command_kind, answer, subject_task_id, answer_detail,
-        recorded_at, expires_at) VALUES (rin_id(23), 'TASK_RERUN', 'SOURCE_CORRUPT', rin_id(1), NULL, now(), NULL)$q$,
+        source_task_id, recorded_at, expires_at)
+        VALUES (rin_id(23), 'TASK_RERUN', 'SOURCE_CORRUPT', NULL, NULL, rin_id(1), now(), NULL)$q$,
+    '23514');
+SELECT rin_expect_sqlstate('shape: a rerun answer without its source',
+    $q$INSERT INTO horsies_command_answers (command_id, command_kind, answer, subject_task_id, answer_detail,
+        source_task_id, recorded_at, expires_at)
+        VALUES (rin_id(27), 'TASK_RERUN', 'SOURCE_LIVE', NULL, NULL, NULL, now(), NULL)$q$,
+    '23514');
+SELECT rin_expect_sqlstate('shape: a source refusal with a subject',
+    $q$INSERT INTO horsies_command_answers (command_id, command_kind, answer, subject_task_id, answer_detail,
+        source_task_id, recorded_at, expires_at)
+        VALUES (rin_id(28), 'TASK_RERUN', 'SOURCE_LIVE', rin_id(1), NULL, rin_id(1), now(), NULL)$q$,
+    '23514');
+SELECT rin_expect_sqlstate('shape: a send answer with a source',
+    $q$INSERT INTO horsies_command_answers (command_id, command_kind, answer, subject_task_id, answer_detail,
+        source_task_id, recorded_at, expires_at)
+        VALUES (rin_id(29), 'TASK_SEND', 'KEY_REPLAYED', rin_id(1), NULL, rin_id(1), now(), NULL)$q$,
     '23514');
 SELECT rin_expect('shape: the constraint is validated',
     (SELECT convalidated::text FROM pg_constraint WHERE conname = 'horsies_command_answers_answer_shape'), 'true');

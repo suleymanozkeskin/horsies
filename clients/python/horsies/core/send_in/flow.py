@@ -39,18 +39,9 @@ from horsies._core import (
     CommandPendingRecord,
     CommandReadFailedRecord,
     CommandReadHandleFailedRecord,
+    CoreCallTimedOut,
     DeclaredAppDatabase,
     EnqueueRequest,
-    RerunClassNotRegisteredRecord,
-    RerunCommandEnqueuedRecord,
-    RerunCommandKeyReplayedRecord,
-    RerunInputCorruptRecord,
-    RerunInputUnavailableRecord,
-    RerunKeyConflictRecord,
-    RerunNotEligibleRecord,
-    RerunSourceAbsentRecord,
-    RerunSourceCorruptRecord,
-    RerunSourceLiveRecord,
     SendInClassNotRegistered,
     SendInHandleFailed,
     SendInKeyConflict,
@@ -62,7 +53,9 @@ from horsies._core import (
     SendInQueued,
     SendInRowRefused,
     SendInSchemaMissing,
+    RuntimeStartFailed,
     SendInStatementFailed,
+    TooManyPendingCalls,
     decode_send_in,
 )
 from horsies.core.brokers.result_types import (
@@ -71,7 +64,7 @@ from horsies.core.brokers.result_types import (
     DatabaseInvalidTaskOptions,
 )
 from horsies.core.brokers.postgres import (
-    CommandRecorded,
+    CommandResultAnswer,
     PostgresBroker,
     SendInFailureRecord,
     SendInPrepareAnswer,
@@ -93,7 +86,6 @@ from horsies.core.send_in.types import (
     CommandAnswerUnreadable,
     CommandApplied,
     CommandId,
-    CommandKind,
     CommandNotRecorded,
     CommandPending,
     CommandReadError,
@@ -147,18 +139,25 @@ class TaskSendAnswers[T, C]:
 
     handle_of: Callable[[UUID], TaskHandle[T, C]]
 
-    @property
-    def kind(self) -> CommandKind:
-        return CommandKind.TASK_SEND
+    def read_blocking(
+        self, broker: PostgresBroker, command_id: UUID,
+    ) -> Result[CommandResult[TaskSendApplied[T, C], TaskSendRefused], CommandReadError]:
+        '''The answer of the task send `command_id`: one read on the app's
+        handle, of the task-send record. The caller checked that no event loop
+        runs on this thread.'''
+        return self.result_of(command_id, broker.task_send_command_result(command_id))
+
+    async def read_async(
+        self, broker: PostgresBroker, command_id: UUID,
+    ) -> Result[CommandResult[TaskSendApplied[T, C], TaskSendRefused], CommandReadError]:
+        '''`read_blocking` on the event loop.'''
+        return self.result_of(command_id, await broker.task_send_command_result_async(command_id))
 
     def result_of(
-        self, command_id: UUID, recorded: CommandRecorded,
+        self, command_id: UUID, recorded: CommandResultAnswer,
     ) -> Result[CommandResult[TaskSendApplied[T, C], TaskSendRefused], CommandReadError]:
         '''The answer of the task send `command_id` from `recorded`, the record
-        of `PostgresBroker.task_send_command_result`. Pure.
-
-        Raises AssertionError: a record of a rerun (a defect: the kind of the
-        command names the record that is read).'''
+        of `PostgresBroker.task_send_command_result`. Pure.'''
         match recorded:
             case CommandEnqueuedRecord(task_id=task_id):
                 return Ok(CommandApplied(self.enqueued(task_id)))
@@ -169,22 +168,17 @@ class TaskSendAnswers[T, C]:
             case CommandClassNotRegisteredRecord(class_key=class_key):
                 return Ok(CommandRefused(self.class_not_registered(class_key)))
             case (
-                RerunCommandEnqueuedRecord()
-                | RerunCommandKeyReplayedRecord()
-                | RerunSourceLiveRecord()
-                | RerunSourceAbsentRecord()
-                | RerunSourceCorruptRecord()
-                | RerunNotEligibleRecord()
-                | RerunInputUnavailableRecord()
-                | RerunInputCorruptRecord()
-                | RerunKeyConflictRecord()
-                | RerunClassNotRegisteredRecord()
+                CommandPendingRecord()
+                | CommandNotRecordedRecord()
+                | CommandReadHandleFailedRecord()
+                | CommandReadFailedRecord()
+                | CommandAnswerUnreadableRecord()
             ):
-                raise AssertionError(
-                    f"the answer of a task send was read as a rerun record: {recorded!r}",
-                )
-            case _:
                 return read_outcome_of(command_id, recorded)
+            case TooManyPendingCalls() | CoreCallTimedOut() | RuntimeStartFailed():
+                return read_outcome_of(command_id, recorded)
+            case _ as unreachable:
+                assert_never(unreachable)
 
     def enqueued(self, task_id: UUID) -> TaskSendApplied[T, C]:
         return TaskEnqueued(self.handle_of(task_id))
@@ -664,45 +658,13 @@ def read_outcome_of[A, R](
             return Err(CommandAnswerUnreadable(
                 command_id=command_id, detail=detail, message=message,
             ))
-        case _:
+        case TooManyPendingCalls() | CoreCallTimedOut() | RuntimeStartFailed():
             return Err(CommandReadHandleConnectFailed(
                 message=f"the core of this process could not run the read: {outcome}",
                 retry=retry_of(core_error_retryable(outcome)),
             ))
-
-
-def read_command_blocking[A, R](
-    broker: PostgresBroker, command_id: CommandId[A, R],
-) -> Result[CommandResult[A, R], CommandReadError]:
-    '''The answer of `command_id`: one read on the app's handle, of the record
-    that the kind of the command names. The caller checked that no event loop
-    runs on this thread.'''
-    answers = command_id.answers
-    match answers.kind:
-        case CommandKind.TASK_SEND:
-            recorded: CommandRecorded = broker.task_send_command_result(command_id.value)
-        case CommandKind.RERUN:
-            recorded = broker.rerun_command_result(command_id.value)
         case _ as unreachable:
             assert_never(unreachable)
-    return answers.result_of(command_id.value, recorded)
-
-
-async def read_command_async[A, R](
-    broker: PostgresBroker, command_id: CommandId[A, R],
-) -> Result[CommandResult[A, R], CommandReadError]:
-    '''`read_command_blocking` on the event loop.'''
-    answers = command_id.answers
-    match answers.kind:
-        case CommandKind.TASK_SEND:
-            recorded: CommandRecorded = await broker.task_send_command_result_async(
-                command_id.value,
-            )
-        case CommandKind.RERUN:
-            recorded = await broker.rerun_command_result_async(command_id.value)
-        case _ as unreachable:
-            assert_never(unreachable)
-    return answers.result_of(command_id.value, recorded)
 
 
 SQL_STATE_LENGTH: Final = 5
@@ -718,8 +680,6 @@ __all__ = [
     "SQL_STATE_LENGTH",
     "classified_sql_state",
     "line_seen",
-    "read_command_async",
-    "read_command_blocking",
     "read_outcome_of",
     "retry_of",
     "send_in_async",

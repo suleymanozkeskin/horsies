@@ -55,6 +55,15 @@ async fn install_template(url: &str) {
     broker.close().await;
 }
 
+/// The connections of the test pool: two transactions of the caller and
+/// the session that watches for a lock wait.
+const POOL_CONNECTIONS: u32 = 4;
+
+/// The bound of the wait for a session that waits for a lock: polls, and
+/// the time between two polls.
+const LOCK_WAIT_POLLS: u32 = 100;
+const LOCK_WAIT_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
+
 /// The app database of every test.
 const CORE: &str = "core";
 /// The retention class of the seeded source and of the reruns.
@@ -87,7 +96,7 @@ type RerunResult = CommandResult<RerunApplied, RerunRefused>;
 
 async fn pool_of(url: &str) -> PgPool {
     PgPoolOptions::new()
-        .max_connections(2)
+        .max_connections(POOL_CONNECTIONS)
         .connect(url)
         .await
         .unwrap()
@@ -380,13 +389,20 @@ async fn a_live_source_is_refused_at_the_call_and_recorded_at_the_commit() {
     );
     assert_eq!(refused.retry(), SendInRetry::WhenCauseClears);
     let (committed_id, refusal) = refusal_of(refused);
-    assert_eq!(refusal, RerunRefused::SourceLive);
+    assert_eq!(
+        refusal,
+        RerunRefused::SourceLive {
+            source_task_id: live
+        }
+    );
     assert_usable(&mut transaction).await;
     transaction.commit().await.unwrap();
     assert_eq!(answer_rows(&pool, committed_id.as_uuid()).await, 1);
     assert_eq!(
         result_of(&app, &committed_id).await,
-        CommandResult::Refused(RerunRefused::SourceLive)
+        CommandResult::Refused(RerunRefused::SourceLive {
+            source_task_id: live
+        })
     );
 
     let mut transaction = pool.begin().await.unwrap();
@@ -415,6 +431,7 @@ async fn an_absent_source_is_refused_through_both_adapters() {
     let (app, core) = app_on(database.url());
     let command = RerunCommand::new(Uuid::new_v4(), None, None);
     let absent = RerunRefused::SourceAbsent {
+        source_task_id: command.source_task_id(),
         reason: TaskAbsenceReason::NotClassified,
     };
 
@@ -473,7 +490,10 @@ async fn a_source_without_a_retained_input_is_refused_with_its_disposition() {
     );
     transaction.commit().await.unwrap();
     assert!(
-        matches!(&refusal, RerunRefused::InputUnavailable { disposition } if !disposition.is_empty()),
+        matches!(
+            &refusal,
+            RerunRefused::InputUnavailable { source_task_id, .. } if *source_task_id == source
+        ),
         "{refusal:?}"
     );
     assert_eq!(
@@ -526,6 +546,7 @@ async fn a_key_replay_is_queued_and_a_key_conflict_is_refused() {
     assert_eq!(refused.retry(), SendInRetry::Never);
     let (conflict_id, refusal) = refusal_of(refused);
     let expected = RerunRefused::KeyConflict {
+        source_task_id: other_source,
         owner_task_id: first.as_uuid(),
     };
     assert_eq!(refusal, expected);
@@ -568,6 +589,7 @@ async fn a_retention_class_that_is_not_registered_is_refused_and_writes_nothing(
     assert_eq!(
         refusal,
         RerunRefused::RetentionClassNotRegistered {
+            source_task_id: source,
             class_key: UNREGISTERED_CLASS.to_owned()
         }
     );
@@ -735,15 +757,21 @@ async fn a_transaction_on_another_installation_is_refused_with_the_stored_id() {
     let (app, core) = app_on(horsies_database.url());
 
     let mut transaction = other_pool.begin().await.unwrap();
-    let refused = rerun_sqlx(
+    let mut caller = CountingCaller {
+        inner: SqlxCaller::new(&mut transaction),
+        ran: Vec::new(),
+    };
+    let refused = rerun_task_in(
         &app,
-        &mut transaction,
-        &core,
+        &mut AppTransaction::new(&mut caller, &core),
         &RerunCommand::new(source, None, None),
         &policy(),
     )
     .await
     .unwrap_err();
+    // The read answers the installation before the source read: one
+    // statement ran, and no write was decided.
+    assert_eq!(caller.ran, ["rerun_in_read"]);
     match &refused {
         RerunInError::TransactionOnOtherDatabase {
             database,
@@ -944,6 +972,276 @@ async fn a_failed_transaction_is_a_statement_failure_with_its_sqlstate() {
     assert_eq!(refused.transaction_after(), CallerTransactionAfter::Aborted);
     assert_eq!(refused.retry(), SendInRetry::DriverRule);
     transaction.rollback().await.unwrap();
+    pool.close().await;
+    database.drop().await;
+}
+
+/// An adapter that records the name of each statement that it runs on its
+/// inner adapter.
+struct CountingCaller<C> {
+    inner: C,
+    ran: Vec<&'static str>,
+}
+
+impl<C: CallerTransaction> CallerTransaction for CountingCaller<C> {
+    type Error = C::Error;
+
+    fn query_one(
+        &mut self,
+        statement: &CallerStatement,
+    ) -> impl std::future::Future<Output = Result<horsies_core::CallerRow, Self::Error>> + Send
+    {
+        self.ran.push(statement.name());
+        self.inner.query_one(statement)
+    }
+
+    fn sql_state(error: &Self::Error) -> SqlStateOf {
+        C::sql_state(error)
+    }
+}
+
+/// Ends the live task `task_id` with a failure, so that it moves to
+/// history, as the seed of a source does.
+async fn end_task(pool: &PgPool, task_id: Uuid) {
+    let claimed = sqlx::query(
+        "UPDATE horsies_tasks SET status = 'RUNNING', claimed_at = NOW(), started_at = NOW(), \
+         claimed_by_worker_id = $2, worker_pid = 81, worker_hostname = 'adapter-host', \
+         worker_process_name = 'adapter-process', updated_at = NOW() \
+         WHERE id = $1 AND status = 'PENDING'",
+    )
+    .bind(task_id)
+    .bind(WORKER)
+    .execute(pool)
+    .await
+    .unwrap();
+    assert_eq!(claimed.rows_affected(), 1);
+    let result_json = serde_json::to_string(&TaskResult::<serde_json::Value>::Err(
+        horsies_core::TaskError::built_in(OperationalCode::TaskException, "ended rerun"),
+    ))
+    .unwrap();
+    let finished: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM horsies_finish_failed_attempt(
+             $1, $2, (SELECT t.claimed_at FROM horsies_tasks t WHERE t.id = $1),
+             'NONE', NULL, NULL, NULL, $3, $4, $5, $6, $7, $8, 'REFUSE', TRUE,
+             'NOT_OBSERVED', NULL)",
+    )
+    .bind(task_id)
+    .bind(WORKER)
+    .bind(result_json.as_str())
+    .bind(Some("ADAPTER"))
+    .bind(Some("ended rerun"))
+    .bind("FAILED")
+    .bind(None::<&str>)
+    .bind(Some("ended rerun"))
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(finished, 1);
+    assert!(!task_exists(pool, task_id).await);
+}
+
+/// The answer of a rerun whose new task has ended and moved to history is
+/// read from history: `Enqueued` with the source and the root of the task.
+#[tokio::test]
+async fn the_answer_of_a_rerun_is_read_from_history_after_its_task_ended() {
+    let database = TestDatabase::create().await;
+    let pool = pool_of(database.url()).await;
+    let source = seed_source(&pool).await;
+    let (app, core) = app_on(database.url());
+
+    let mut transaction = pool.begin().await.unwrap();
+    let queued = rerun_sqlx(
+        &app,
+        &mut transaction,
+        &core,
+        &RerunCommand::new(source, None, None),
+        &policy(),
+    )
+    .await
+    .unwrap();
+    transaction.commit().await.unwrap();
+    end_task(&pool, queued.command_id().as_uuid()).await;
+    assert_eq!(
+        result_of(&app, &queued.command_id()).await,
+        CommandResult::Applied(RerunApplied::Enqueued {
+            new_task_id: queued.command_id().as_uuid(),
+            source_task_id: source,
+            rerun_root_task_id: source,
+        })
+    );
+    pool.close().await;
+    database.drop().await;
+}
+
+/// The sessions of the test database that wait for a lock.
+async fn lock_waiters(pool: &PgPool) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM pg_stat_activity \
+         WHERE datname = current_database() AND wait_event_type = 'Lock'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// Waits until a session of the test database waits for a lock, at most
+/// [`LOCK_WAIT_POLLS`] polls.
+async fn until_a_session_waits(pool: &PgPool) {
+    for _poll in 0..LOCK_WAIT_POLLS {
+        if lock_waiters(pool).await > 0 {
+            return;
+        }
+        tokio::time::sleep(LOCK_WAIT_POLL_INTERVAL).await;
+    }
+    panic!("no session waited for the key reservation within the bound");
+}
+
+/// The isolation level of a caller's transaction in a test.
+#[derive(Clone, Copy)]
+enum Isolation {
+    ReadCommitted,
+    Serializable,
+}
+
+impl Isolation {
+    /// The statement that sets the level, first in the transaction.
+    fn statement(self) -> &'static str {
+        match self {
+            Self::ReadCommitted => "SET TRANSACTION ISOLATION LEVEL READ COMMITTED",
+            Self::Serializable => "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
+        }
+    }
+}
+
+/// Begins a transaction on `pool` at `isolation`.
+async fn begin_at(pool: &PgPool, isolation: Isolation) -> sqlx::Transaction<'static, Postgres> {
+    let mut transaction = pool.begin().await.unwrap();
+    let _isolation = sqlx::query(isolation.statement())
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+    transaction
+}
+
+/// Two transactions rerun one source with one key under `READ COMMITTED`.
+/// The second waits for the first. After the first commits, the second is
+/// `Queued` and its answer is `KeyReplayed` with the first task: one task.
+/// After the first rolls back, the second writes its own task.
+#[tokio::test]
+async fn two_read_committed_transactions_with_one_rerun_key_make_one_task() {
+    let database = TestDatabase::create().await;
+    let pool = pool_of(database.url()).await;
+    let source = seed_source(&pool).await;
+    let (app, core) = app_on(database.url());
+    let keyed = RerunCommand::new(source, None, Some("one-key".to_owned()));
+    let policy = policy();
+    let _ping = app.ping_database().await.unwrap();
+
+    for first_commits in [true, false] {
+        let mut first = begin_at(&pool, Isolation::ReadCommitted).await;
+        let first_id = rerun_sqlx(&app, &mut first, &core, &keyed, &policy)
+            .await
+            .unwrap()
+            .command_id();
+        let mut second = begin_at(&pool, Isolation::ReadCommitted).await;
+        let (second_rerun, ()) = tokio::join!(
+            rerun_sqlx(&app, &mut second, &core, &keyed, &policy),
+            async {
+                until_a_session_waits(&pool).await;
+                match first_commits {
+                    true => first.commit().await.unwrap(),
+                    false => first.rollback().await.unwrap(),
+                }
+            },
+        );
+        let second_id = second_rerun.unwrap().command_id();
+        second.commit().await.unwrap();
+        match first_commits {
+            true => {
+                assert!(!task_exists(&pool, second_id.as_uuid()).await);
+                assert_eq!(
+                    result_of(&app, &second_id).await,
+                    CommandResult::Applied(RerunApplied::KeyReplayed {
+                        existing_task_id: first_id.as_uuid(),
+                    })
+                );
+                // End the first task so the key can serve the next round.
+                end_task(&pool, first_id.as_uuid()).await;
+                sqlx::query("DELETE FROM horsies_key_reservations")
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
+            false => {
+                assert!(task_exists(&pool, second_id.as_uuid()).await);
+                assert_eq!(result_of(&app, &first_id).await, CommandResult::NotRecorded);
+                assert_eq!(
+                    result_of(&app, &second_id).await,
+                    CommandResult::Applied(RerunApplied::Enqueued {
+                        new_task_id: second_id.as_uuid(),
+                        source_task_id: source,
+                        rerun_root_task_id: source,
+                    })
+                );
+            }
+        }
+    }
+    pool.close().await;
+    database.drop().await;
+}
+
+/// Two transactions rerun one source with one key under `SERIALIZABLE`.
+/// The second waits for the first; after the first commits, the second
+/// fails with `40001`, retried as a whole transaction. Its retry is
+/// `KeyReplayed` with the first task: one task.
+#[tokio::test]
+async fn two_serializable_transactions_with_one_rerun_key_retry_the_second() {
+    let database = TestDatabase::create().await;
+    let pool = pool_of(database.url()).await;
+    let source = seed_source(&pool).await;
+    let (app, core) = app_on(database.url());
+    let keyed = RerunCommand::new(source, None, Some("one-key".to_owned()));
+    let policy = policy();
+    let _ping = app.ping_database().await.unwrap();
+
+    let mut first = begin_at(&pool, Isolation::Serializable).await;
+    let first_id = rerun_sqlx(&app, &mut first, &core, &keyed, &policy)
+        .await
+        .unwrap()
+        .command_id();
+    let mut second = begin_at(&pool, Isolation::Serializable).await;
+    let (second_rerun, ()) = tokio::join!(
+        rerun_sqlx(&app, &mut second, &core, &keyed, &policy),
+        async {
+            until_a_session_waits(&pool).await;
+            first.commit().await.unwrap();
+        },
+    );
+    let refused = second_rerun.unwrap_err();
+    let serialization = SqlStateOf::Database(SqlStateCode::parse("40001").unwrap());
+    assert!(
+        matches!(
+            &refused,
+            RerunInError::StatementFailed { sql_state, .. } if *sql_state == serialization
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(refused.retry(), SendInRetry::WholeTransaction);
+    assert_eq!(refused.transaction_after(), CallerTransactionAfter::Aborted);
+    second.rollback().await.unwrap();
+
+    let mut retry = begin_at(&pool, Isolation::Serializable).await;
+    let retried = rerun_sqlx(&app, &mut retry, &core, &keyed, &policy)
+        .await
+        .unwrap()
+        .command_id();
+    retry.commit().await.unwrap();
+    assert_eq!(
+        result_of(&app, &retried).await,
+        CommandResult::Applied(RerunApplied::KeyReplayed {
+            existing_task_id: first_id.as_uuid(),
+        })
+    );
     pool.close().await;
     database.drop().await;
 }

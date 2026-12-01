@@ -306,8 +306,9 @@ pub use crate::core::history::rerun::{
 };
 // The rerun of a terminal task in the caller's transaction, as a command.
 pub use crate::core::history::rerun::{
-    rerun_command_result, rerun_in_read, RecordedRerunCommand, RerunApplied, RerunInError,
-    RerunInErrorCode, RerunInRead, RerunInStop, RerunInWrite, RerunRefused,
+    rerun_command_result, rerun_in_read, InputDisposition, RecordedRerunCommand, RefusalDetail,
+    RerunApplied, RerunInError, RerunInErrorCode, RerunInRead, RerunInStop, RerunInWrite,
+    RerunRefused, REFUSAL_DETAIL_MAX_BYTES,
 };
 pub use crate::core::task::send_in::{
     classify_send_in_failure, statement_retry, CallerStatementFailure, CallerTransactionAfter,

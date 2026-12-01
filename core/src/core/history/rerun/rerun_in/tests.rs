@@ -269,6 +269,7 @@ fn the_checks_of_the_read_row_end_the_rerun_with_nothing_written() {
     assert_eq!(
         decide(&source_read(unregistered)).expect_err("an unregistered class stops"),
         RerunInStop::Refused(RerunRefused::RetentionClassNotRegistered {
+            source_task_id: SOURCE,
             class_key: CLASS.to_owned()
         })
     );
@@ -421,6 +422,7 @@ fn each_answer_of_the_new_task_maps_onto_its_result() {
     assert_eq!(
         write.answer(&write_row("REFUSED_KEY_CONFLICT", Some(HOLDER), None)),
         Err(RerunInStop::Refused(RerunRefused::KeyConflict {
+            source_task_id: SOURCE,
             owner_task_id: HOLDER
         }))
     );
@@ -432,6 +434,7 @@ fn each_answer_of_the_new_task_maps_onto_its_result() {
         )),
         Err(RerunInStop::Refused(
             RerunRefused::RetentionClassNotRegistered {
+                source_task_id: SOURCE,
                 class_key: CLASS.to_owned()
             }
         ))
@@ -447,7 +450,9 @@ fn each_answer_of_the_refusal_maps_onto_its_result() {
     let write = refusal_write();
     assert_eq!(
         write.answer(&write_row("REFUSAL_RECORDED", None, None)),
-        Err(RerunInStop::Refused(RerunRefused::SourceLive))
+        Err(RerunInStop::Refused(RerunRefused::SourceLive {
+            source_task_id: SOURCE
+        }))
     );
     assert_eq!(
         write.answer(&write_row(
@@ -457,6 +462,7 @@ fn each_answer_of_the_refusal_maps_onto_its_result() {
         )),
         Err(RerunInStop::Refused(
             RerunRefused::RetentionClassNotRegistered {
+                source_task_id: SOURCE,
                 class_key: CLASS.to_owned()
             }
         ))
@@ -545,10 +551,10 @@ fn each_error_states_its_transaction_after_its_retry_and_its_code() {
             RerunInErrorCode::HandleConnectFailed,
         ),
         (
-            Error::IdMintRefused(Uuid7Error::ClockOutOfRange),
+            Error::of_mint_refused(Uuid7Error::ClockOutOfRange),
             CallerTransactionAfter::Unchanged,
             SendInRetry::Never,
-            RerunInErrorCode::IdMintRefused,
+            RerunInErrorCode::ValidationFailed,
         ),
         (
             Error::ReleaseLineAdvanced {
@@ -580,13 +586,16 @@ fn each_error_states_its_transaction_after_its_retry_and_its_code() {
             RerunInErrorCode::TransactionOnOtherDatabase,
         ),
         (
-            refused(RerunRefused::SourceLive),
+            refused(RerunRefused::SourceLive {
+                source_task_id: SOURCE,
+            }),
             CallerTransactionAfter::UsableAnswerWritten,
             SendInRetry::WhenCauseClears,
             RerunInErrorCode::Refused,
         ),
         (
             refused(RerunRefused::KeyConflict {
+                source_task_id: SOURCE,
                 owner_task_id: HOLDER,
             }),
             CallerTransactionAfter::UsableAnswerWritten,
@@ -595,6 +604,7 @@ fn each_error_states_its_transaction_after_its_retry_and_its_code() {
         ),
         (
             refused(RerunRefused::RetentionClassNotRegistered {
+                source_task_id: SOURCE,
                 class_key: CLASS.to_owned(),
             }),
             CallerTransactionAfter::UsableNothingWritten,
@@ -677,13 +687,17 @@ fn each_error_states_its_transaction_after_its_retry_and_its_code() {
 
 #[test]
 fn a_stop_names_the_app_database_and_the_command_id() {
-    let error: RerunInError<&str> =
-        RerunInStop::Refused(RerunRefused::SourceLive).into_error(database(), command_id());
+    let error: RerunInError<&str> = RerunInStop::Refused(RerunRefused::SourceLive {
+        source_task_id: SOURCE,
+    })
+    .into_error(database(), command_id());
     assert!(
         matches!(
             &error,
-            RerunInError::Refused { command_id: id, refusal: RerunRefused::SourceLive }
-                if *id == command_id()
+            RerunInError::Refused {
+                command_id: id,
+                refusal: RerunRefused::SourceLive { source_task_id },
+            } if *id == command_id() && *source_task_id == SOURCE
         ),
         "{error:?}"
     );
@@ -696,11 +710,19 @@ fn a_stop_names_the_app_database_and_the_command_id() {
 
 #[test]
 fn each_recorded_answer_reads_as_its_rerun_answer() {
-    let answer = |answer: &str, detail: Option<&str>| RecordedRerunCommand::Answer {
+    let key = |answer: &str| RecordedRerunCommand::Answer {
         command_kind: "TASK_RERUN".to_owned(),
         answer: answer.to_owned(),
         subject_task_id: Some(HOLDER),
+        answer_detail: None,
+        source_task_id: Some(SOURCE),
+    };
+    let answer = |answer: &str, detail: Option<&str>| RecordedRerunCommand::Answer {
+        command_kind: "TASK_RERUN".to_owned(),
+        answer: answer.to_owned(),
+        subject_task_id: None,
         answer_detail: detail.map(str::to_owned),
+        source_task_id: Some(SOURCE),
     };
     let cases: Vec<(
         RecordedRerunCommand,
@@ -718,49 +740,57 @@ fn each_recorded_answer_reads_as_its_rerun_answer() {
             }),
         ),
         (
-            answer("KEY_REPLAYED", None),
+            key("KEY_REPLAYED"),
             CommandResult::Applied(RerunApplied::KeyReplayed {
                 existing_task_id: HOLDER,
             }),
         ),
         (
-            answer("KEY_CONFLICT", None),
+            key("KEY_CONFLICT"),
             CommandResult::Refused(RerunRefused::KeyConflict {
+                source_task_id: SOURCE,
                 owner_task_id: HOLDER,
             }),
         ),
         (
             answer("SOURCE_LIVE", None),
-            CommandResult::Refused(RerunRefused::SourceLive),
+            CommandResult::Refused(RerunRefused::SourceLive {
+                source_task_id: SOURCE,
+            }),
         ),
         (
             answer("SOURCE_ABSENT", Some("PREDATES_RETAINED_HISTORY")),
             CommandResult::Refused(RerunRefused::SourceAbsent {
+                source_task_id: SOURCE,
                 reason: TaskAbsenceReason::PredatesRetainedHistory,
             }),
         ),
         (
             answer("NOT_ELIGIBLE", Some("COMPLETED_SOURCE")),
             CommandResult::Refused(RerunRefused::NotEligible {
+                source_task_id: SOURCE,
                 reason: NotEligibleReason::CompletedSource,
             }),
         ),
         (
             answer("SOURCE_CORRUPT", Some("bad row")),
             CommandResult::Refused(RerunRefused::SourceCorrupt {
-                detail: "bad row".to_owned(),
+                source_task_id: SOURCE,
+                detail: RefusalDetail::of("bad row"),
             }),
         ),
         (
             answer("INPUT_UNAVAILABLE", Some("OVER_BOUND")),
             CommandResult::Refused(RerunRefused::InputUnavailable {
-                disposition: "OVER_BOUND".to_owned(),
+                source_task_id: SOURCE,
+                disposition: InputDisposition::OverBound,
             }),
         ),
         (
             answer("INPUT_CORRUPT", Some("digest")),
             CommandResult::Refused(RerunRefused::InputCorrupt {
-                detail: "digest".to_owned(),
+                source_task_id: SOURCE,
+                detail: RefusalDetail::of("digest"),
             }),
         ),
         (
@@ -789,18 +819,35 @@ fn a_record_that_is_no_rerun_answer_is_unreadable() {
             answer: "KEY_REPLAYED".to_owned(),
             subject_task_id: Some(HOLDER),
             answer_detail: None,
+            source_task_id: None,
         },
         RecordedRerunCommand::Answer {
             command_kind: "TASK_RERUN".to_owned(),
             answer: "SOURCE_ABSENT".to_owned(),
-            subject_task_id: Some(HOLDER),
+            subject_task_id: None,
             answer_detail: Some("SOMEWHERE".to_owned()),
+            source_task_id: Some(SOURCE),
         },
         RecordedRerunCommand::Answer {
             command_kind: "TASK_RERUN".to_owned(),
             answer: "SOURCE_LIVE".to_owned(),
             subject_task_id: None,
             answer_detail: None,
+            source_task_id: None,
+        },
+        RecordedRerunCommand::Answer {
+            command_kind: "TASK_RERUN".to_owned(),
+            answer: "INPUT_UNAVAILABLE".to_owned(),
+            subject_task_id: None,
+            answer_detail: Some("INLINE".to_owned()),
+            source_task_id: Some(SOURCE),
+        },
+        RecordedRerunCommand::Answer {
+            command_kind: "TASK_RERUN".to_owned(),
+            answer: "SOURCE_CORRUPT".to_owned(),
+            subject_task_id: None,
+            answer_detail: Some("a\u{0}b".to_owned()),
+            source_task_id: Some(SOURCE),
         },
     ];
     for recorded in unreadable {
@@ -812,4 +859,51 @@ fn a_record_that_is_no_rerun_answer_is_unreadable() {
             "{recorded:?}"
         );
     }
+}
+
+#[test]
+fn a_refusal_detail_escapes_control_characters_and_stays_within_its_bound() {
+    assert_eq!(RefusalDetail::of("plain").as_str(), "plain");
+    assert_eq!(
+        RefusalDetail::of("a\u{0}b\nc").as_str(),
+        "a\\u{0000}b\\u{000a}c"
+    );
+    let long = "é".repeat(REFUSAL_DETAIL_MAX_BYTES);
+    let detail = RefusalDetail::of(&long);
+    assert!(
+        detail.as_str().len() <= REFUSAL_DETAIL_MAX_BYTES,
+        "{}",
+        detail.as_str().len()
+    );
+    assert!(detail.as_str().ends_with(" [truncated]"));
+    let exact = "x".repeat(REFUSAL_DETAIL_MAX_BYTES);
+    assert_eq!(RefusalDetail::of(&exact).as_str(), exact);
+}
+
+#[test]
+fn a_stored_disposition_outside_the_closed_set_is_a_corrupt_source() {
+    let unknown = with(
+        history_source(),
+        "rerun_input_disposition",
+        StatementValue::Text("ARCHIVED".to_owned()),
+    );
+    let write = decide(&source_read(unknown)).expect("a corrupt source is recorded");
+    let values = write.statement().parameters();
+    assert_eq!(values[5], StatementValue::Text("SOURCE_CORRUPT".to_owned()));
+    assert!(
+        matches!(&values[6], StatementValue::Text(detail) if detail.contains("ARCHIVED")),
+        "{:?}",
+        values[6]
+    );
+    for disposition in [
+        InputDisposition::OverBound,
+        InputDisposition::DeclinedByPolicy,
+        InputDisposition::NeverEligible,
+    ] {
+        assert_eq!(
+            InputDisposition::parse(disposition.as_str()),
+            Some(disposition)
+        );
+    }
+    assert_eq!(InputDisposition::parse("INLINE"), None);
 }

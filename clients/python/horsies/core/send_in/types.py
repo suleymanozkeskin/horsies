@@ -18,7 +18,6 @@ error that a statement or the app's handle gives.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from enum import Enum
 from typing import TYPE_CHECKING, Any, ClassVar, Protocol
 from uuid import UUID
 
@@ -43,7 +42,7 @@ from horsies.core.types.error_detail import NoCause
 from horsies.core.types.result import Result
 
 if TYPE_CHECKING:
-    from horsies.core.brokers.postgres import CommandRecorded
+    from horsies.core.brokers.postgres import PostgresBroker
     from horsies.core.task_decorator import TaskHandle
 
 
@@ -69,30 +68,22 @@ class AppTransaction[ConnectionT: BlockingCallerConnection | AsyncCallerConnecti
     database: str
 
 
-class CommandKind(Enum):
-    '''The kind of a command: it decides which record the answer of the command is
-    read from.'''
-
-    TASK_SEND = "TASK_SEND"
-    RERUN = "RERUN"
-
-
 class CommandAnswers[A, R](Protocol):
-    '''How the answer of one command kind is built from what the database
-    records. `kind` names the record that is read; `result_of` builds the
-    answer from it.'''
+    '''The answers of one command kind. The object runs the read of the record
+    of its own kind and builds the typed answer from it, so an id never reads
+    the record of another kind.'''
 
-    @property
-    def kind(self) -> CommandKind:
-        '''The kind of the commands that this object answers.'''
+    def read_blocking(
+        self, broker: PostgresBroker, command_id: UUID,
+    ) -> Result[CommandResult[A, R], CommandReadError]:
+        '''The answer of the command `command_id`: one read on the app's
+        handle, on the calling thread.'''
         ...
 
-    def result_of(
-        self, command_id: UUID, recorded: CommandRecorded,
+    async def read_async(
+        self, broker: PostgresBroker, command_id: UUID,
     ) -> Result[CommandResult[A, R], CommandReadError]:
-        '''The answer of the command `command_id` from `recorded`, the record
-        that `kind` names. A record of another kind is a defect of the
-        caller.'''
+        '''The awaitable form of `read_blocking`.'''
         ...
 
 
