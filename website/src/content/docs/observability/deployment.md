@@ -71,6 +71,7 @@ spec:
 - The label `app.kubernetes.io/component: horsies-worker` and the port name `metrics` are what the Kubernetes receiver of `deploy/otel-collector/collector.yaml` selects.
 - `/livez` answers 503 only when the claim loop of the worker is stuck. During the start and the drain it answers 200.
 - `/readyz` answers 503 while the worker starts or stops, while no child serves, and while the worker does not hold its liveness lock. A rollout waits for it.
+- `terminationGracePeriodSeconds` is the stop grace of the supervisor. Set it to at least the worker stop bound. The worker logs the bound at start. With a shorter grace, the platform kills the worker with `SIGKILL` during its stop: the held results that no write stored are lost, and the reaper ends those tasks `WORKER_CRASHED`, or retries them by policy. See [What a Process Death Loses](/horsies/workers/heartbeats-recovery/#what-a-process-death-loses) and [Stop Grace of the Supervisor](/horsies/workers/worker-architecture/#stop-grace-of-the-supervisor).
 - The probes answer only once the address is bound. A worker whose port does not bind runs its tasks, but its liveness probe fails, and the kubelet restarts it.
 
 ### The Fleet Collector

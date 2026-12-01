@@ -95,6 +95,8 @@ services:
       - faults.tier1.app.instance:app
       - --profile
       - fault-reaper
+      - --metrics-listen
+      - 0.0.0.0:9100
     networks:
       - fault_net
 
@@ -397,6 +399,7 @@ services:
       FAULT_PRODUCER_PROXY_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_producer_proxy
       FAULT_TOXIPROXY_URL: http://toxiproxy:8474
       FAULT_WORKER_METRICS_URL: http://worker:9100
+      FAULT_REAPER_METRICS_URL: http://reaper:9100
       FAULT_SHARED_DIR: /fault-shared
       FAULT_REPORT_DIR: /fault-out
       FAULT_CI_RUN_URL: ${FAULT_CI_RUN_URL:-}

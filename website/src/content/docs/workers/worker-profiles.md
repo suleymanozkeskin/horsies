@@ -583,7 +583,7 @@ A pool opens a connection only when a write finds none free, so a worker can ope
 | `shared_thread` | `SharedThreadChildren \| NoSharedThreadChildren` | `NoSharedThreadChildren()` | The shared thread children. A profile needs at least one child of any mode |
 | `pool` | `ParentPool` | `ParentPool()` | The connection pool of the worker process. See [The Pool of the Worker Process](#the-pool-of-the-worker-process) |
 | `claim` | `ClaimLimits` | `ClaimLimits()` | Limits on the tasks that the worker claims |
-| `drain_timeout` | `timedelta` | 300 seconds | How long a stopping worker waits for running tasks. Above 0, at most 24 hours. See [Graceful Shutdown](/horsies/workers/worker-architecture/#graceful-shutdown) |
+| `drain_timeout` | `timedelta` | 300 seconds | How long a stopping worker waits for running tasks. Above 0, at most 24 hours. It is part of the worker stop bound. See [Graceful Shutdown](/horsies/workers/worker-architecture/#graceful-shutdown) |
 | `preload` | `ChildPreload` | `ChildPreload.LIBRARY` | What a Linux worker imports once before it forks children. See [Preload Parent](/horsies/workers/worker-architecture/#preload-parent) |
 | `parent_cpu` | `ParentCpu` | `ParentCpu.SHARED` | Where the worker process runs. See [The Core of the Worker Process](#the-core-of-the-worker-process) |
 | `held_results_budget` | `ByteSize \| None` | `None` | Replaces the held results budget of `AppConfig.database_outage_tolerance` for the workers of this profile: 1 byte to 16 GiB. `None` keeps the app's budget. Refused with `HELD_RESULTS_BUDGET_WITHOUT_TOLERANCE` when the app declares `OutageTolerance.none()`. See [Database Outage Tolerance](/horsies/configuration/app-config/#database-outage-tolerance) |
