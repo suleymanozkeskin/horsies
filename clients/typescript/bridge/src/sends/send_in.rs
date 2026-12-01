@@ -484,6 +484,10 @@ pub enum SendInAnswerRecord {
     object_from_js = false
 )]
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::enum_variant_names,
+    reason = "each variant name is the JavaScript `kind` of a command answer (`commandApplied`, `commandRefused`, `commandPending`, `commandNotRecorded`)"
+)]
 pub enum CommandResultRecord {
     CommandApplied { answer: TaskSendAppliedRecord },
     CommandRefused { refusal: TaskSendRefusedRecord },
