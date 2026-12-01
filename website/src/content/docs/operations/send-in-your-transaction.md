@@ -157,20 +157,27 @@ def receipt_answer(text: str) -> str:
         case Err(invalid):
             return f"not a command id: {invalid}"
     match app.command_result(command_id):
-        case Ok(CommandApplied(TaskEnqueued(handle))):
-            return f"enqueued as {handle.task_id}"
-        case Ok(CommandApplied(TaskKeyReplayed(handle))):
-            return f"the key's first task {handle.task_id}"
-        case Ok(CommandRefused(TaskKeyConflict(holder_task_id=holder))):
-            return f"the key holds task {holder}"
-        case Ok(CommandRefused(TaskRetentionClassNotRegistered(class_key=key))):
-            return f"class {key} not registered"
-        case Ok(CommandPending()):
-            return "pending"
-        case Ok(CommandNotRecorded()):
-            return "not recorded"
+        case Ok(answer):
+            pass
         case Err(read_error):
             return f"not read: {read_error}"
+    match answer:
+        case CommandApplied(applied):
+            match applied:
+                case TaskEnqueued(handle):
+                    return f"enqueued as {handle.task_id}"
+                case TaskKeyReplayed(handle):
+                    return f"the key's first task {handle.task_id}"
+        case CommandRefused(refused):
+            match refused:
+                case TaskKeyConflict(holder_task_id=holder):
+                    return f"the key holds task {holder}"
+                case TaskRetentionClassNotRegistered(class_key=key):
+                    return f"class {key} not registered"
+        case CommandPending():
+            return "pending"
+        case CommandNotRecorded():
+            return "not recorded"
 ```
 
 | Answer | Meaning |
