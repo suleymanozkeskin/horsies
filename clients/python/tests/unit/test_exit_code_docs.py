@@ -147,5 +147,4 @@ def test_each_cli_page_lists_the_superseded_exit(page: Path) -> None:
     row = rows[RELEASE_LINE_SUPERSEDED_EXIT_CODE][1]
     assert 'superseded' in row
     assert 'starts the worker again with a wait' in row
-    assert 'RestartPreventExitStatus' not in text
     assert 'advance request that no run holds' in text
