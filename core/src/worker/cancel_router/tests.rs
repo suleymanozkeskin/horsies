@@ -687,11 +687,30 @@ impl Beats {
     }
 }
 
-/// The router loop of the worker on beat misses only, with the reader of
-/// the test database, until `stop` fires.
-fn spawn_miss_router(
+/// A reader that counts the reads it was asked for, and gives each to
+/// `inner`.
+struct CountedReads<R> {
+    inner: R,
+    reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl<R: ClaimStatesReader> ClaimStatesReader for CountedReads<R> {
+    async fn read_claim_states(
+        &self,
+        runs: &[RunClaim],
+    ) -> Result<Vec<ClaimStateOfRun>, RunClaimStatesReadError> {
+        let _before = self
+            .reads
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.read_claim_states(runs).await
+    }
+}
+
+/// The router loop of the worker on beat misses only, with `reader`, until
+/// `stop` fires.
+fn spawn_miss_router<R: ClaimStatesReader + 'static>(
     live: LiveDispatches,
-    reader: PoolReader,
+    reader: R,
     stop: CancellationToken,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
@@ -751,8 +770,9 @@ async fn the_read_gives_each_run_its_claim_state() {
 /// The cancel notice was lost and the listener stays down, and another
 /// worker took the claim of a second run: neither beat lands, and the router
 /// reads the misses and routes the operator cancel and the stop of the lost
-/// claim within one beat interval. A finalizing row also misses its beat;
-/// its claim holds, and it is not stopped.
+/// claim within one beat interval. A finalizing row gets no beat either; the
+/// beat statement answers it as held, so it is no miss, and it is not
+/// stopped.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_beat_miss_read_stops_a_cancelled_and_a_lost_run_only() {
     let pool = migrated_pool().await;
@@ -777,7 +797,7 @@ async fn the_beat_miss_read_stops_a_cancelled_and_a_lost_run_only() {
     let (_, routes) = on_step(RouterStep::BeatMisses(misses), &held.live, &reader).await;
 
     missed.sort_by_key(|run| run.task_id);
-    let mut expected = vec![cancelled, taken, finalizing];
+    let mut expected = vec![cancelled, taken];
     expected.sort_by_key(|run| run.task_id);
     assert_eq!(missed, expected);
     let lost_claim = StopCause::ClaimLost(LostEvidence::LiveAtOtherClaim);
@@ -823,15 +843,16 @@ fn recovery_with_test_window() -> StaleRunningRecovery {
     }
 }
 
-/// A finalizing run gets no beat (the fence leaves out a row with the
-/// marker). A beat pass that ran, but whose beat did not land, is not a
-/// covered pass: with no read of the claim state, the worker fails closed
-/// when the window passes, and kills the child.
+/// Another worker took the claim of a held run: its beat does not land,
+/// and the beat statement does not answer it as held. A beat pass that ran
+/// with such a miss is not a covered pass: with no read of the claim state,
+/// the worker fails closed when the window passes, and kills the child.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_pass_whose_beat_did_not_land_is_not_covered_without_the_read() {
     let pool = migrated_pool().await;
-    let finalizing = seed_running(&pool, true).await;
-    let held = hold(&[finalizing]).await;
+    let taken = seed_running(&pool, false).await;
+    take_by_another_worker(&pool, taken.task_id).await;
+    let held = hold(&[taken]).await;
     let beats = start_beats(
         &pool,
         &held.live,
@@ -849,21 +870,27 @@ async fn a_pass_whose_beat_did_not_land_is_not_covered_without_the_read() {
     ));
     beats.stop().await;
     held.end().await;
-    cleanup(&pool, &[finalizing.task_id]).await;
+    cleanup(&pool, &[taken.task_id]).await;
 }
 
-/// A finalizing run is held: the router reads its claim state at each miss,
-/// does not stop it, and confirms each pass. The worker does not fail
-/// closed, and the child that serves the run is not killed.
+/// A finalizing run is held: the beat statement answers it as held without
+/// a beat, so no pass has a miss, the router never reads, and each pass is
+/// covered on the beat connection alone. The window does not depend on the
+/// time of a read. The worker does not fail closed, and the child that
+/// serves the run is not killed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_finalizing_run_is_neither_stopped_nor_killed() {
     let pool = migrated_pool().await;
     let finalizing = seed_running(&pool, true).await;
     let held = hold(&[finalizing]).await;
     let router_stop = CancellationToken::new();
+    let reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let router = spawn_miss_router(
         held.live.clone(),
-        PoolReader(crate::broker::pools::core_pool_for_test_url(pool.url())),
+        CountedReads {
+            inner: PoolReader(crate::broker::pools::core_pool_for_test_url(pool.url())),
+            reads: std::sync::Arc::clone(&reads),
+        },
         router_stop.clone(),
     );
     let beats = start_beats(
@@ -880,6 +907,7 @@ async fn a_finalizing_run_is_neither_stopped_nor_killed() {
     assert_eq!(*held.spawned.exit.borrow(), ExitState::Running);
     assert_eq!(held.guards[0].take_stop(), StopTake::NoRequest);
     assert_eq!(held.live.held_task_ids(), vec![finalizing.task_id]);
+    assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 0);
     beats.stop().await;
     router_stop.cancel();
     router.await.expect("the router ends");
