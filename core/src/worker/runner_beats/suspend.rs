@@ -1,17 +1,23 @@
 //! Host suspend detection of the fail-closed watchdog (Linux).
 //!
-//! - Linux `CLOCK_MONOTONIC` ([`Instant`]) does not count a host suspend;
-//!   `CLOCK_BOOTTIME` does. Each watch reads both ([`WatchClocks`]). When
-//!   the boot clock moved more than the monotonic clock by at least
-//!   [`SUSPEND_GAP_FLOOR`] since the previous watch, the host was
-//!   suspended ([`SuspendSeen::Suspended`]).
+//! - Linux `CLOCK_MONOTONIC` ([`Instant`]) does not count a suspend that
+//!   the worker's kernel goes through (suspend to RAM, suspend to idle,
+//!   hibernate); `CLOCK_BOOTTIME` does. Each watch reads both
+//!   ([`WatchClocks`]). When the boot clock moved more than the monotonic
+//!   clock by at least [`SUSPEND_GAP_FLOOR`] since the previous watch, the
+//!   host was suspended ([`SuspendSeen::Suspended`]).
+//! - A hypervisor pause, a live-migration stop or a stop of the VM process
+//!   does not go through the kernel's suspend path: both clocks stop
+//!   together or move together, so no suspend is seen. When they move
+//!   together, the monotonic windows and the child leases count the pause.
 //! - At a suspend the watchdog asks the beat writer for one pass at once:
 //!   its misses go to the claim-state read, and lost runs are stopped.
-//! - When the boot-clock time since the coverage is past the fail-closed
-//!   window, the reaper may have recovered the rows of held runs. A pass
-//!   that started after the suspend was seen must then be confirmed within
-//!   the resume check bound ([`super::resume_check_bound`]), or the worker
-//!   fails closed ([`ResumeOverdue`]).
+//! - Every suspend arms the resume check ([`ResumeCheck`]). A pass that
+//!   started at or after the watch that saw the suspend must get an answer
+//!   from the beat statement by the answer deadline, and then be confirmed
+//!   (the claim-state read of its misses ended) within
+//!   [`ResumeBounds::read`] of that answer. Otherwise the worker fails
+//!   closed ([`ResumeOverdue`]).
 //! - The windows stay on the monotonic clock: a suspend alone kills no run
 //!   whose claim holds.
 //!
@@ -20,7 +26,14 @@
 
 use std::time::{Duration, Instant};
 
-use super::{Coverage, LogGate, SharedCoverage, BEAT_FAILURE_LOG_INTERVAL, WATCH_INTERVAL};
+use super::{
+    Coverage, LogGate, SharedCoverage, BEAT_FAILURE_LOG_INTERVAL, BEAT_RETRY_FIRST_DELAY,
+    WATCH_INTERVAL,
+};
+use crate::broker::child_writes::CANCELLED_WRITE_END;
+use crate::broker::run_claim_states::{
+    RUN_CLAIM_STATES_CHECKOUT_WAIT, RUN_CLAIM_STATES_STATEMENT_BOUND,
+};
 
 /// The least excess of the boot clock over the monotonic clock between two
 /// watches that counts as a suspend: one watch interval. Between two
@@ -29,9 +42,66 @@ use super::{Coverage, LogGate, SharedCoverage, BEAT_FAILURE_LOG_INTERVAL, WATCH_
 /// allow (the kill margin is two watch intervals).
 const SUSPEND_GAP_FLOOR: Duration = WATCH_INTERVAL;
 
+/// The beat attempts that the answer after a suspend may take: the attempt
+/// in flight at the suspend (or the rung pass on the pooled beat
+/// connection), which waits on a socket that the suspend broke and ends at
+/// its deadline plus the worst end after a deadline, then the attempt that
+/// lands.
+const RESUME_BEAT_ATTEMPTS: u32 = 2;
+
+/// The claim-state reads that the confirmation after the answer may wait
+/// for: the cancel router is one task, so a read can be ahead of ours (the
+/// gap read after the listener reconnects, or the read of the misses of
+/// the pass in flight at the suspend), then ours.
+const RESUME_CLAIM_READS: u32 = 2;
+
 /// Nanoseconds in one second: the bound of the `tv_nsec` field of a
 /// `timespec`.
 const NANOSECONDS_PER_SECOND: u32 = 1_000_000_000;
+
+/// The clock that counts a suspend of the kernel.
+#[cfg(target_os = "linux")]
+const BOOT_CLOCK: libc::clockid_t = libc::CLOCK_BOOTTIME;
+
+/// The time that each stage of the resume check gets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ResumeBounds {
+    /// From the watch that saw the suspend to the answer of a pass that
+    /// started after it, at least.
+    answer: Duration,
+    /// From that answer to its confirmation.
+    read: Duration,
+}
+
+impl ResumeBounds {
+    /// The bounds of a worker whose runner beat interval is `interval` (`I`,
+    /// the deadline of one beat attempt, its connect included):
+    /// - answer: [`RESUME_BEAT_ATTEMPTS`] × (`I` + [`CANCELLED_WRITE_END`])
+    ///   \+ [`BEAT_RETRY_FIRST_DELAY`]: 22.25 s at `I` = 1 s, 80.25 s at 30 s;
+    /// - read: [`RESUME_CLAIM_READS`] × ([`RUN_CLAIM_STATES_CHECKOUT_WAIT`]
+    ///   \+ [`RUN_CLAIM_STATES_STATEMENT_BOUND`] + [`CANCELLED_WRITE_END`]):
+    ///   34 s.
+    ///
+    /// Pure.
+    pub(super) fn of_interval(interval: Duration) -> Self {
+        let beat_attempt = interval.saturating_add(CANCELLED_WRITE_END);
+        let claim_read = RUN_CLAIM_STATES_CHECKOUT_WAIT
+            .saturating_add(RUN_CLAIM_STATES_STATEMENT_BOUND)
+            .saturating_add(CANCELLED_WRITE_END);
+        Self {
+            answer: beat_attempt
+                .saturating_mul(RESUME_BEAT_ATTEMPTS)
+                .saturating_add(BEAT_RETRY_FIRST_DELAY),
+            read: claim_read.saturating_mul(RESUME_CLAIM_READS),
+        }
+    }
+
+    /// Bounds of the given lengths (a test on real time).
+    #[cfg(test)]
+    pub(super) fn fixed(answer: Duration, read: Duration) -> Self {
+        Self { answer, read }
+    }
+}
 
 /// A reading of the boot clock: the time since boot, suspends included.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -93,7 +163,7 @@ pub(super) trait WatchClockReader: Send {
     fn read(&mut self) -> ClockReading;
 }
 
-/// The OS clocks: [`Instant`] (`CLOCK_MONOTONIC`) and `CLOCK_BOOTTIME`.
+/// The OS clocks: [`Instant`] (`CLOCK_MONOTONIC`) and [`BOOT_CLOCK`].
 #[cfg(target_os = "linux")]
 pub(super) struct SystemClocks;
 
@@ -108,7 +178,7 @@ impl WatchClockReader for SystemClocks {
     }
 }
 
-/// Read `CLOCK_BOOTTIME` through `libc::clock_gettime`.
+/// Read [`BOOT_CLOCK`] through `libc::clock_gettime`.
 ///
 /// Errors: the call failed, or its time is outside the range of a duration.
 #[cfg(target_os = "linux")]
@@ -119,7 +189,7 @@ fn read_boot_clock() -> Result<BootInstant, BootClockUnread> {
     };
     // SAFETY: `spec` is a live, writable `timespec`; the call writes only
     // into it.
-    let status = unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut spec) };
+    let status = unsafe { libc::clock_gettime(BOOT_CLOCK, &mut spec) };
     match status {
         0 => boot_instant_of(spec),
         _ => Err(BootClockUnread::ReadFailed {
@@ -204,16 +274,6 @@ pub(super) enum SuspendSeen {
     },
 }
 
-impl SuspendSeen {
-    /// The suspend time this watch saw: zero with no suspend. Pure.
-    fn gap(self) -> Duration {
-        match self {
-            Self::NoSuspend => Duration::ZERO,
-            Self::Suspended { gap } => gap,
-        }
-    }
-}
-
 /// Compare the clocks of two watches: a suspend when the boot clock moved
 /// more than the monotonic clock by at least [`SUSPEND_GAP_FLOOR`]. Pure.
 pub(super) fn suspend_seen(previous: WatchClocks, current: WatchClocks) -> SuspendSeen {
@@ -227,72 +287,117 @@ pub(super) fn suspend_seen(previous: WatchClocks, current: WatchClocks) -> Suspe
     }
 }
 
-/// The suspend time that the watch saw since the coverage it last read.
+/// The suspend time that the watch counts against the coverage: the
+/// suspends seen since the start of the newest confirmed pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct SuspendLedger {
-    covered_at: Instant,
+    /// The time of the watch that saw the newest counted suspend, or the
+    /// start of the watch.
+    last_seen_at: Instant,
     suspended: Duration,
 }
 
 impl SuspendLedger {
-    /// Count `gap`, seen at this watch, against the coverage `covered_at`.
-    /// A coverage that moved since the last watch starts a new count with
-    /// `gap`: the watch cannot tell whether the suspend came before or after
-    /// the move, so it counts the suspend (the longer boot-clock time).
-    /// Pure.
-    fn note(self, covered_at: Instant, gap: Duration) -> Self {
-        match covered_at == self.covered_at {
-            true => Self {
-                covered_at,
-                suspended: self.suspended.saturating_add(gap),
+    /// The count after one watch at `watched_at` that saw `seen`, with the
+    /// newest confirmed pass started at `newest_pass_start`. The count
+    /// starts again only when that pass started after the newest counted
+    /// suspend was seen: a pass that started before it may have written its
+    /// beats before the suspend, also when it was confirmed after it. Pure.
+    fn note(self, newest_pass_start: Instant, seen: SuspendSeen, watched_at: Instant) -> Self {
+        let counted = match newest_pass_start > self.last_seen_at {
+            true => Duration::ZERO,
+            false => self.suspended,
+        };
+        match seen {
+            SuspendSeen::NoSuspend => Self {
+                last_seen_at: self.last_seen_at,
+                suspended: counted,
             },
-            false => Self {
-                covered_at,
-                suspended: gap,
+            SuspendSeen::Suspended { gap } => Self {
+                last_seen_at: watched_at,
+                suspended: counted.saturating_add(gap),
             },
         }
     }
 }
 
-/// Whether a pass after a suspend must be confirmed by a deadline.
+/// A suspend that armed the resume check: seen at `seen_at`, `gap` long,
+/// with `boot_uncovered` of boot-clock time since the coverage against the
+/// fail-closed window `window`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ResumeCheck {
-    /// No suspend past the window waits for its pass.
-    Idle,
-    /// A suspend of `gap` was seen at `seen_at`, with `boot_uncovered` of
-    /// boot-clock time since the coverage, past `window`. A pass that starts
-    /// at or after `seen_at` must be confirmed by `fail_at`.
-    Pending {
-        seen_at: Instant,
-        fail_at: Instant,
-        gap: Duration,
-        boot_uncovered: Duration,
-        window: Duration,
-    },
-}
-
-/// No pass that started after a suspend past the window was confirmed
-/// within the resume check bound: the worker fails closed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct ResumeOverdue {
+pub(super) struct SeenSuspend {
+    seen_at: Instant,
     gap: Duration,
     boot_uncovered: Duration,
     window: Duration,
-    bound: Duration,
+}
+
+/// The resume check: what the watch waits for after a suspend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ResumeCheck {
+    /// No suspend waits for a pass.
+    Idle,
+    /// A pass that starts at or after `suspend.seen_at` must get an answer
+    /// from the beat statement by `fail_at`.
+    AwaitingAnswer {
+        suspend: SeenSuspend,
+        fail_at: Instant,
+    },
+    /// Such a pass got its answer at `answered_at`; it must be confirmed
+    /// (the claim-state read of its misses ended) by `fail_at`. A pass
+    /// with no misses is confirmed with its answer.
+    AwaitingConfirmation {
+        suspend: SeenSuspend,
+        answered_at: Instant,
+        fail_at: Instant,
+    },
+}
+
+/// A resume check that ran out: the worker fails closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ResumeOverdue {
+    /// No pass that started after the suspend got an answer from the beat
+    /// statement within `bound` of the watch that saw the suspend.
+    NoAnswer {
+        suspend: SeenSuspend,
+        bound: Duration,
+    },
+    /// A pass that started after the suspend got its answer, and was not
+    /// confirmed within `bound` of it.
+    NotConfirmed {
+        suspend: SeenSuspend,
+        bound: Duration,
+    },
 }
 
 impl ResumeOverdue {
-    /// The cause line of the fail-closed stop.
+    /// The cause text of the fail-closed stop.
     pub(super) fn describe(&self) -> String {
+        let (suspend, waited) = match self {
+            Self::NoAnswer { suspend, bound } => (
+                suspend,
+                format!(
+                    "no runner heartbeat pass that started after the resume got an answer \
+                     within {:.1}s",
+                    bound.as_secs_f64(),
+                ),
+            ),
+            Self::NotConfirmed { suspend, bound } => (
+                suspend,
+                format!(
+                    "the claim states of the runs that the pass after the resume missed were \
+                     not read within {:.1}s of its answer",
+                    bound.as_secs_f64(),
+                ),
+            ),
+        };
         format!(
-            "the host was suspended for {:.1}s, which put {:.1}s of boot-clock time since the \
-             last covered runner heartbeat pass, past {:.1}s (half of \
-             running_stale_threshold_ms); no pass that started after the resume was confirmed \
-             within {:.1}s",
-            self.gap.as_secs_f64(),
-            self.boot_uncovered.as_secs_f64(),
-            self.window.as_secs_f64(),
-            self.bound.as_secs_f64(),
+            "the host was suspended for {:.1}s, with {:.1}s of boot-clock time since the last \
+             covered runner heartbeat pass (window {:.1}s, half of running_stale_threshold_ms); \
+             {waited}",
+            suspend.gap.as_secs_f64(),
+            suspend.boot_uncovered.as_secs_f64(),
+            suspend.window.as_secs_f64(),
         )
     }
 }
@@ -305,49 +410,46 @@ pub(super) enum SuspendStep {
     /// The boot clock gave no reading. The next reading is compared with
     /// the last one read, so a suspend across this watch is still seen.
     BootClockUnread(BootClockUnread),
-    /// A suspend of `gap` was seen, with `boot_uncovered` of boot-clock time
-    /// since the coverage: a beat pass runs now. `check` is the resume
-    /// check after this watch.
+    /// A suspend was seen: a beat pass runs now, and a pass that started
+    /// after it must get an answer by `answer_by`.
     PassNow {
-        gap: Duration,
-        boot_uncovered: Duration,
-        check: ResumeCheck,
+        suspend: SeenSuspend,
+        answer_by: Instant,
     },
     /// The resume check ran out.
     ResumeCheckOverdue(ResumeOverdue),
 }
 
 /// The suspend watch of one watchdog: its reader, the clocks of its last
-/// reading, the suspend time since the coverage, and its resume check.
+/// reading, the suspend time it counts, and its resume check.
 pub(super) struct BootClockWatch {
     reader: Box<dyn WatchClockReader>,
     last: WatchClocks,
     ledger: SuspendLedger,
     resume: ResumeCheck,
-    bound: Duration,
+    bounds: ResumeBounds,
     unread_log: LogGate,
 }
 
 impl BootClockWatch {
-    /// Start from the first reading of `reader`, with the coverage at
-    /// `covered_at` and the resume check bound `bound`.
+    /// Start from the first reading of `reader`, with the resume check
+    /// bounds `bounds`.
     ///
     /// Errors: the boot clock gave no first reading; nothing is watched.
     pub(super) fn start(
         mut reader: Box<dyn WatchClockReader>,
-        covered_at: Instant,
-        bound: Duration,
+        bounds: ResumeBounds,
     ) -> Result<Self, BootClockUnread> {
         match reader.read() {
             ClockReading::Read(first) => Ok(Self {
                 reader,
                 last: first,
                 ledger: SuspendLedger {
-                    covered_at,
+                    last_seen_at: first.monotonic,
                     suspended: Duration::ZERO,
                 },
                 resume: ResumeCheck::Idle,
-                bound,
+                bounds,
                 unread_log: LogGate::new(BEAT_FAILURE_LOG_INTERVAL),
             }),
             ClockReading::BootClockUnread { cause, .. } => Err(cause),
@@ -380,13 +482,9 @@ impl BootClockWatch {
                 }
                 Ok(())
             }
-            SuspendStep::PassNow {
-                gap,
-                boot_uncovered,
-                check,
-            } => {
+            SuspendStep::PassNow { suspend, answer_by } => {
                 coverage.ring_pass_now();
-                log_suspend(gap, boot_uncovered, window, check, self.bound);
+                log_suspend(suspend, answer_by, self.bounds);
                 Ok(())
             }
             SuspendStep::ResumeCheckOverdue(overdue) => Err(overdue),
@@ -401,16 +499,11 @@ impl BootClockWatch {
         covered: &Coverage,
         window: Duration,
     ) -> SuspendStep {
-        self.resume = match self.resume {
-            ResumeCheck::Pending { seen_at, .. } if covered.newest_pass_start >= seen_at => {
-                ResumeCheck::Idle
-            }
-            check @ (ResumeCheck::Idle | ResumeCheck::Pending { .. }) => check,
-        };
+        self.resume = advance(self.resume, covered, self.bounds);
         let clocks = match reading {
             ClockReading::Read(clocks) => clocks,
             ClockReading::BootClockUnread { monotonic, cause } => {
-                return match self.overdue_at(monotonic) {
+                return match overdue_at(self.resume, monotonic) {
                     ResumeState::Overdue(overdue) => SuspendStep::ResumeCheckOverdue(overdue),
                     ResumeState::InTime => SuspendStep::BootClockUnread(cause),
                 };
@@ -418,9 +511,11 @@ impl BootClockWatch {
         };
         let seen = suspend_seen(self.last, clocks);
         self.last = clocks;
-        self.ledger = self.ledger.note(covered.covered_at, seen.gap());
+        self.ledger = self
+            .ledger
+            .note(covered.newest_pass_start, seen, clocks.monotonic);
         match seen {
-            SuspendSeen::NoSuspend => match self.overdue_at(clocks.monotonic) {
+            SuspendSeen::NoSuspend => match overdue_at(self.resume, clocks.monotonic) {
                 ResumeState::Overdue(overdue) => SuspendStep::ResumeCheckOverdue(overdue),
                 ResumeState::InTime => SuspendStep::Quiet,
             },
@@ -429,78 +524,109 @@ impl BootClockWatch {
                     .monotonic
                     .saturating_duration_since(covered.covered_at)
                     .saturating_add(self.ledger.suspended);
-                if boot_uncovered > window {
-                    self.resume = ResumeCheck::Pending {
-                        seen_at: clocks.monotonic,
-                        fail_at: clocks.monotonic + self.bound,
-                        gap,
-                        boot_uncovered,
-                        window,
-                    };
-                }
-                SuspendStep::PassNow {
+                let suspend = SeenSuspend {
+                    seen_at: clocks.monotonic,
                     gap,
                     boot_uncovered,
-                    check: self.resume,
-                }
+                    window,
+                };
+                let answer_by = answer_deadline(suspend, self.bounds);
+                self.resume = ResumeCheck::AwaitingAnswer {
+                    suspend,
+                    fail_at: answer_by,
+                };
+                SuspendStep::PassNow { suspend, answer_by }
             }
         }
     }
+}
 
-    /// Whether the resume check ran out at `monotonic`. Pure.
-    fn overdue_at(&self, monotonic: Instant) -> ResumeState {
-        match self.resume {
-            ResumeCheck::Pending {
-                fail_at,
-                gap,
-                boot_uncovered,
-                window,
-                ..
-            } if monotonic > fail_at => ResumeState::Overdue(ResumeOverdue {
-                gap,
-                boot_uncovered,
-                window,
-                bound: self.bound,
-            }),
-            ResumeCheck::Idle | ResumeCheck::Pending { .. } => ResumeState::InTime,
+/// The answer deadline that a suspend arms: the end of the boot-clock
+/// window (`window` less `boot_uncovered` after the watch that saw it), and
+/// never sooner than [`ResumeBounds::answer`] after that watch. Every
+/// suspend arms the check, and a newer suspend replaces a pending one:
+/// passes from before it prove nothing after it. Pure.
+fn answer_deadline(suspend: SeenSuspend, bounds: ResumeBounds) -> Instant {
+    let window_left = suspend.window.saturating_sub(suspend.boot_uncovered);
+    suspend.seen_at + window_left.max(bounds.answer)
+}
+
+/// The check after the coverage `covered`: it ends when a pass that
+/// started at or after the suspend was confirmed, and waits for the
+/// confirmation once such a pass got its answer. Pure.
+fn advance(check: ResumeCheck, covered: &Coverage, bounds: ResumeBounds) -> ResumeCheck {
+    match check {
+        ResumeCheck::AwaitingAnswer { suspend, .. }
+        | ResumeCheck::AwaitingConfirmation { suspend, .. }
+            if covered.newest_pass_start >= suspend.seen_at =>
+        {
+            ResumeCheck::Idle
         }
+        ResumeCheck::AwaitingAnswer { suspend, .. }
+            if covered.newest_answer.started_at >= suspend.seen_at =>
+        {
+            let answered_at = covered.newest_answer.answered_at;
+            ResumeCheck::AwaitingConfirmation {
+                suspend,
+                answered_at,
+                fail_at: answered_at + bounds.read,
+            }
+        }
+        check @ (ResumeCheck::Idle
+        | ResumeCheck::AwaitingAnswer { .. }
+        | ResumeCheck::AwaitingConfirmation { .. }) => check,
     }
 }
 
 /// Whether a resume check ran out.
 enum ResumeState {
-    /// No check is pending, or its pass still has time.
+    /// No check is pending, or its stage still has time.
     InTime,
     Overdue(ResumeOverdue),
 }
 
-/// Log a suspend that a watch saw, and the resume check it left.
-fn log_suspend(
-    gap: Duration,
-    boot_uncovered: Duration,
-    window: Duration,
-    check: ResumeCheck,
-    bound: Duration,
-) {
+/// Whether `check` ran out at `monotonic`. Pure.
+fn overdue_at(check: ResumeCheck, monotonic: Instant) -> ResumeState {
     match check {
-        ResumeCheck::Idle => tracing::warn!(
-            suspended_s = gap.as_secs_f64(),
-            "the host was suspended for {:.1}s; a runner heartbeat pass runs now \
-             ({:.1}s of boot-clock time since the last covered pass, within {:.1}s)",
-            gap.as_secs_f64(),
-            boot_uncovered.as_secs_f64(),
-            window.as_secs_f64(),
-        ),
-        ResumeCheck::Pending { .. } => tracing::error!(
-            suspended_s = gap.as_secs_f64(),
-            "the host was suspended for {:.1}s, which put {:.1}s of boot-clock time since the \
-             last covered runner heartbeat pass, past {:.1}s; a pass runs now, and the worker \
-             fails closed unless a pass that started after the resume is confirmed within {:.1}s",
-            gap.as_secs_f64(),
-            boot_uncovered.as_secs_f64(),
-            window.as_secs_f64(),
-            bound.as_secs_f64(),
-        ),
+        ResumeCheck::AwaitingAnswer { suspend, fail_at } if monotonic > fail_at => {
+            ResumeState::Overdue(ResumeOverdue::NoAnswer {
+                suspend,
+                bound: fail_at.saturating_duration_since(suspend.seen_at),
+            })
+        }
+        ResumeCheck::AwaitingConfirmation {
+            suspend,
+            answered_at,
+            fail_at,
+        } if monotonic > fail_at => ResumeState::Overdue(ResumeOverdue::NotConfirmed {
+            suspend,
+            bound: fail_at.saturating_duration_since(answered_at),
+        }),
+        ResumeCheck::Idle
+        | ResumeCheck::AwaitingAnswer { .. }
+        | ResumeCheck::AwaitingConfirmation { .. } => ResumeState::InTime,
+    }
+}
+
+/// Log a suspend that a watch saw, and the check it armed: at error level
+/// when the boot-clock time since the coverage is past the window.
+fn log_suspend(suspend: SeenSuspend, answer_by: Instant, bounds: ResumeBounds) {
+    let answer_s = answer_by
+        .saturating_duration_since(suspend.seen_at)
+        .as_secs_f64();
+    let line = format!(
+        "the host was suspended for {:.1}s, with {:.1}s of boot-clock time since the last \
+         covered runner heartbeat pass (window {:.1}s); a pass runs now, and the worker fails \
+         closed unless a pass that started after the resume gets an answer within {answer_s:.1}s \
+         and the claim states of its misses are read within {:.1}s of it",
+        suspend.gap.as_secs_f64(),
+        suspend.boot_uncovered.as_secs_f64(),
+        suspend.window.as_secs_f64(),
+        bounds.read.as_secs_f64(),
+    );
+    match suspend.boot_uncovered > suspend.window {
+        true => tracing::error!(suspended_s = suspend.gap.as_secs_f64(), "{line}"),
+        false => tracing::warn!(suspended_s = suspend.gap.as_secs_f64(), "{line}"),
     }
 }
 
