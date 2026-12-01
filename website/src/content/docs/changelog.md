@@ -13,6 +13,25 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
+- **Core: migration locking.** Each migration declares how it locks the
+  tables that a live worker uses: `Online` (catalog changes, new functions
+  and tables) or `Exclusive` (a table rewrite, or a full read of an existing
+  table under ACCESS EXCLUSIVE, such as a CHECK validated in the same
+  transaction; migrations 1001-1006 and 1012). The transaction of each
+  migration sets `lock_timeout` before its text. `Online`: the smallest
+  outage tolerance of the live workers (liveness rows whose advisory lock is
+  held; a row with a free lock does not count) and the installer's
+  `pool_timeout_seconds`. `Exclusive`: the installer's `pool_timeout_seconds`.
+  The wait is at least 1 ms (PostgreSQL reads 0 as no limit): a live worker
+  with `OutageTolerance.none()`, or with no recorded tolerance, gives 1 ms. A
+  migration that meets its wait (SQLSTATE 55P03) rolls back and the install
+  runs again, as after a deadlock, at most 5 runs; then the install fails with
+  the retryable statement error of the last run, which names the migration.
+  An `Exclusive` migration that is pending on a database settled at the
+  build's own release line stops the install with a panic that names it (a
+  release defect). The contract snapshot lists each `Exclusive` migration
+  (`migration <version> EXCLUSIVE`).
+
 - **Core: the worker claims nothing while its liveness lock is not held.**
   The claim loop claims nothing, and starts no row held for its queue cap,
   while the liveness lock is lost or taken again with no confirmation yet.
