@@ -41,6 +41,7 @@ fn millis(count: u64) -> Duration {
 
 /// One worker of a test profile: its outage tolerance and the recovery and
 /// profile values that its stop bounds read.
+#[derive(Clone, Copy)]
 struct Profile {
     outage: OutageTolerance,
     /// `I`: the runner heartbeat interval.
