@@ -309,7 +309,7 @@ export function fastRecovery(): RecoveryConfigInput {
   return FAST_RECOVERY;
 }
 
-/** The profiles of `instance`: every `Profile`, and the thread profiles for `thread_profiles` and `worker_ended_spans`. */
+/** The profiles of `instance`: every `Profile`, and the thread profiles for `thread_profiles`, `worker_ended_spans` and `recovery`. */
 function workerProfiles(instance: Instance): Readonly<Record<string, WorkerProfileInput>> {
   const profiles: Record<string, WorkerProfileInput> = {};
 
@@ -317,7 +317,7 @@ function workerProfiles(instance: Instance): Readonly<Record<string, WorkerProfi
     profiles[profile] = workerProfile(profile);
   }
 
-  if (instance === "thread_profiles" || instance === "worker_ended_spans") {
+  if (instance === "thread_profiles" || instance === "worker_ended_spans" || instance === "recovery") {
     for (const profile of THREAD_PROFILES) {
       profiles[profile] = threadProfile(profile);
     }

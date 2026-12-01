@@ -41,8 +41,10 @@ fn a_config_change_keeps_the_run_record() {
 fn the_fire_names_every_argument_of_the_function() {
     assert!(FIRE_SCHEDULE_SQL.contains("FROM horsies_fire_schedule("));
     assert!(FIRE_SCHEDULE_SQL.contains("$15::bytea"));
-    assert!(!FIRE_SCHEDULE_SQL.contains("$16"));
-    assert_eq!(FIRE_SCHEDULE.parameter_types().len(), 15);
+    // The release line of the build, last (migration 1012).
+    assert!(FIRE_SCHEDULE_SQL.contains("$16::integer"));
+    assert!(!FIRE_SCHEDULE_SQL.contains("$17"));
+    assert_eq!(FIRE_SCHEDULE.parameter_types().len(), 16);
 }
 
 /// The database time, read in its own statement.

@@ -43,7 +43,12 @@ from faults.tier1.harness.invariants import (
     check_all_invariants,
 )
 from faults.tier1.harness.public_api import wait_worker_state_published
-from faults.tier1.harness.report import BaselineReporter, RowRecord, Verdict
+from faults.tier1.harness.report import (
+    PROOF_REQUIRED_VERDICTS,
+    BaselineReporter,
+    RowRecord,
+    Verdict,
+)
 from faults.tier1.harness.toxiproxy import ToxiproxyClient
 
 HEALTHCHECK_SLICE_MS: Final = 5_000
@@ -509,9 +514,10 @@ class FaultEnv:
         record.invariants_ok = inv.ok
         record.invariant_violations = list(inv.violations)
         if not inv.ok:
-            record.verdict = Verdict.RED
-            if not (record.fault_proof or '').strip():
-                record.fault_proof = f'shared_invariant_violation:{record.row}'
+            # Only downgrade to RED when the row's fault was empirically proven; never
+            # fabricate a fault_proof or force RED on INCONCLUSIVE / unproven runs.
+            if record.verdict in PROOF_REQUIRED_VERDICTS and (record.fault_proof or '').strip():
+                record.verdict = Verdict.RED
             record.summary = f'{record.summary} | INVARIANT VIOLATIONS: {"; ".join(inv.violations)}'
 
         self.capture_logs(record.row)

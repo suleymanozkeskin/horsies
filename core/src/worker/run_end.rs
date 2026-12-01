@@ -200,6 +200,11 @@ fn boot_cause(error: &WorkerError) -> WorkerBootCause {
         WorkerError::LivenessLock(
             LivenessStartError::Plan(_) | LivenessStartError::WatchThread(_),
         ) => WorkerBootCause::ConfigRefused,
+        // The database is not settled at this build's release line: the same
+        // build is refused again until the line changes.
+        WorkerError::LivenessLock(LivenessStartError::ReleaseLine(_)) => {
+            WorkerBootCause::DatabaseRefused
+        }
         // `run_end_of` maps these before it asks for a boot cause.
         WorkerError::ServiceLoopDied { .. }
         | WorkerError::RunnerHeartbeatLost { .. }
@@ -266,6 +271,40 @@ mod tests {
             assert_eq!(
                 run_end_of(Err(error), RunPhase::Starting),
                 WorkerRunEnd::BootFailed { cause, message }
+            );
+        }
+    }
+
+    /// A take that the release line refused at the start is
+    /// `DATABASE_REFUSED`, in both directions: the same build is refused
+    /// again until the line of the database changes.
+    #[test]
+    fn a_line_refusal_of_the_liveness_take_is_a_database_refusal() {
+        use crate::broker::release_line::{LineStage, ReleaseLine, RELEASE_LINE};
+        use crate::worker::liveness::LivenessLineRefusal;
+
+        let newer = ReleaseLine::from_stored(RELEASE_LINE.as_sql() + 1)
+            .expect("the line after this build's line is a line");
+        let refusals = [
+            LivenessLineRefusal::Superseded {
+                own: RELEASE_LINE,
+                stored: LineStage::Settled { line: newer },
+            },
+            LivenessLineRefusal::NotYetAdvanced {
+                own: newer,
+                stored: LineStage::Settled { line: RELEASE_LINE },
+            },
+        ];
+        for refusal in refusals {
+            let error = WorkerError::LivenessLock(LivenessStartError::ReleaseLine(refusal));
+            assert!(!error.is_retryable(), "{error}");
+            let message = error.to_string();
+            assert_eq!(
+                run_end_of(Err(error), RunPhase::Starting),
+                WorkerRunEnd::BootFailed {
+                    cause: WorkerBootCause::DatabaseRefused,
+                    message,
+                }
             );
         }
     }

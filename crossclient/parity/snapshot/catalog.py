@@ -449,6 +449,22 @@ _CLIENT_FAMILY: Final = TableRules(
     identity=('only_row',),
 )
 
+_RELEASE_LINE: Final = TableRules(
+    name='horsies_release_line',
+    columns=_columns(
+        ('only_row', EXACT),
+        ('state', EXACT),
+        ('settled_line', EXACT),
+        ('settled_at', RUN_CLOCK),
+        ('target_line', EXACT),
+        ('requested_at', RUN_CLOCK),
+        ('requested_by', EXACT),
+        ('migrating_at', RUN_CLOCK),
+    ),
+    order_by=('only_row',),
+    identity=('only_row',),
+)
+
 _RETENTION_CLASSES: Final = TableRules(
     name='horsies_retention_classes',
     columns=_columns(
@@ -784,6 +800,10 @@ _WORKER_LIVENESS: Final = TableRules(
                 ),
             ),
         ),
+        ('release_line', EXACT),
+        ('regain_bound_ms', EXACT),
+        ('outage_tolerance_ms', EXACT),
+        ('lock_release_bound_ms', EXACT),
     ),
     order_by=('worker_id',),
     identity=('worker_id',),
@@ -952,6 +972,7 @@ BASELINE_CATALOG: Final = SnapshotCatalog(
         _MIGRATIONS,
         _SCHEMA_VERSION,
         _CLIENT_FAMILY,
+        _RELEASE_LINE,
         _RETENTION_CLASSES,
         _LEAF_CATALOG,
         _LOOKUP_MANIFEST,
@@ -973,7 +994,7 @@ BASELINE_CATALOG: Final = SnapshotCatalog(
         _SCHEDULE_STATE,
     ),
 )
-"""The rules of the 22 tables of the migration chain, in labelling order."""
+"""The rules of the 23 tables of the migration chain, in labelling order."""
 
 
 # ---- Notifications ----

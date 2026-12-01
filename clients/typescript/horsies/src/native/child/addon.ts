@@ -12,10 +12,10 @@ import type { NativeEnvelope } from "../call/envelope.ts";
 import type { NativeTaskError } from "../sends/addon.ts";
 
 /** Why the cancel signal of a run fired. */
-export type CancelCauseName = "DEADLINE" | "OPERATOR";
+export type CancelCauseName = "DEADLINE" | "OPERATOR" | "CLAIM_LOST";
 
 /** Why a cancel round asks a piece of spawned work to stop: the run's signal after the grace, or the stop of left work. */
-export type WorkStopCauseName = "DEADLINE" | "OPERATOR" | "LEFT_WORK";
+export type WorkStopCauseName = "DEADLINE" | "OPERATOR" | "CLAIM_LOST" | "LEFT_WORK";
 
 /** The execution class of the child that runs a body. */
 export type BodyExecution = "ISOLATED" | "SHARED_ASYNC" | "SHARED_THREAD";

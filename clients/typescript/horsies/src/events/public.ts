@@ -8,6 +8,7 @@ export type { EventTypeName } from "../_catalog/worker_manifest.ts";
 export type {
   AnyEvent,
   AttemptEnd,
+  AttemptEndClaimLost,
   AttemptEndDecidedByWorker,
   AttemptEnded,
   AttemptEndNotKnown,
@@ -42,6 +43,10 @@ export type {
   ChildResultWorkerFailure,
   ChildStarted,
   ClaimReleased,
+  LostClaimEnd,
+  LostClaimEndChildKilled,
+  LostClaimEndChildLost,
+  LostClaimEndReportedByChild,
   OperatorCancelEnd,
   RecoveryAction,
   ReleaseReason,

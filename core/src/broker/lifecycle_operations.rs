@@ -60,6 +60,7 @@ use crate::broker::expiry_and_orphans::{
     OrphanAuditPage, PendingExpiryFailed, PendingExpiryPass, TaskRowEnd,
 };
 use crate::broker::postgres::PostgresBroker;
+use crate::broker::release_line::{classify_producer_failure, RELEASE_LINE};
 use crate::broker::stale_recovery::{
     requeue_stale_claimed_pass, StaleClaimsRequeueFailed, StaleClaimsRequeuePass, StaleRunningPass,
     StaleRunningThresholds, ThresholdMs, STALE_RUNNING_SCAN_BATCH,
@@ -71,7 +72,9 @@ use crate::core::lifecycle::{
 };
 use crate::core::types::status::TaskStatus;
 use crate::db::WorkDeadline;
-use crate::db::{CheckoutClass, ParameterType, StatementFailure, Transience, TypedStatement};
+use crate::db::{
+    CheckoutClass, CorePool, ParameterType, StatementFailure, Transience, TypedStatement,
+};
 use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::execution::{mark_task_finalizing, FinalizingMark};
 use crate::worker::finalize_batch::statement::complete_plain_successes;
@@ -79,11 +82,16 @@ use crate::worker::finalize_batch::{BatchOutcomes, BatchWriteError, SuccessBatch
 use crate::worker::recovery::stale_running_pass;
 
 /// `horsies_cancel_task`. Parameters in order: task id, whether a RUNNING
-/// row may be cancelled.
+/// row may be cancelled, the release line of the build ([`RELEASE_LINE`]),
+/// which the function checks first.
 static CANCEL_TASK: TypedStatement = TypedStatement::new(
     "cancel_task",
-    "SELECT * FROM horsies_cancel_task($1, $2)",
-    &[ParameterType::Uuid, ParameterType::Bool],
+    "SELECT * FROM horsies_cancel_task($1, $2, $3)",
+    &[
+        ParameterType::Uuid,
+        ParameterType::Bool,
+        ParameterType::Int4,
+    ],
 );
 
 /// What one administrative cancel answered (Python `_cancel_answer`).
@@ -462,21 +470,27 @@ impl PostgresBroker {
             .core_pools_for_write()
             .map_err(CancelTaskError::Broker)?;
         let statement = &CANCEL_TASK;
+        let release_line = RELEASE_LINE.as_sql();
         let bound = statement
             .bind()
             .value(&task_id)
             .value(&include_running)
+            .value(&release_line)
             .finish();
         self.statement_log().log(statement);
-        let rows = open
+        // One deadline for the unit: the cancel, and the line read after a
+        // cancel that met a missing function.
+        let deadline = open.main().caller_work_deadline();
+        let sent = open
             .main()
-            .query(
-                CheckoutClass::Batch,
-                &bound,
-                open.main().caller_work_deadline(),
-            )
-            .await
-            .map_err(cancel_statement_failure)?;
+            .query(CheckoutClass::Batch, &bound, deadline)
+            .await;
+        let rows = match sent {
+            Ok(rows) => rows,
+            Err(failure) => {
+                return Err(cancel_statement_failure(open.main(), failure, deadline).await)
+            }
+        };
         let [row] = rows.as_slice() else {
             panic!(
                 "horsies_cancel_task returned {} rows for task {task_id}; it returns one",
@@ -650,15 +664,22 @@ fn cancel_answer(task_id: Uuid, outcome: &TerminalizationOutcome) -> CancelAnswe
 
 /// The error of a failed cancel statement: a reply lost after the send is
 /// [`CancelTaskError::OutcomeUnknown`]; a statement that was not sent or that
-/// the server refused wrote nothing, and is [`CancelTaskError::Broker`]. Pure.
-fn cancel_statement_failure(failure: StatementFailure) -> CancelTaskError {
+/// the server refused wrote nothing, and is [`CancelTaskError::Broker`]
+/// ([`classify_producer_failure`]: a refusal of a missing function reads the
+/// stored release line once on `pool`, before `deadline`, the deadline of
+/// the cancel).
+async fn cancel_statement_failure(
+    pool: &CorePool,
+    failure: StatementFailure,
+    deadline: WorkDeadline,
+) -> CancelTaskError {
     match failure {
         unknown @ StatementFailure::OutcomeUnknown { .. } => {
             CancelTaskError::OutcomeUnknown(unknown)
         }
         not_committed @ (StatementFailure::NotSent { .. }
         | StatementFailure::StatementRefused { .. }) => {
-            CancelTaskError::Broker(BrokerError::from(not_committed))
+            CancelTaskError::Broker(classify_producer_failure(pool, not_committed, deadline).await)
         }
     }
 }
@@ -705,15 +726,28 @@ mod tests {
         assert_eq!(starts, QueueStarts::default());
     }
 
+    /// A pool that no server serves: a failure that is not a missing
+    /// function never reads the release line, so no statement reaches it.
+    fn unserved_pool() -> CorePool {
+        crate::broker::pools::core_pool_for_test_url("postgresql://horsies@127.0.0.1:1/horsies")
+    }
+
     /// A statement that was not sent wrote nothing.
-    #[test]
-    fn a_cancel_statement_that_was_not_sent_is_a_broker_error() {
-        let error = cancel_statement_failure(StatementFailure::NotSent {
-            statement: "cancel_task",
-            cause: crate::db::NotSentCause::TransactionAborted {
-                failed_statement: "earlier",
+    #[tokio::test]
+    async fn a_cancel_statement_that_was_not_sent_is_a_broker_error() {
+        let pool = unserved_pool();
+        let deadline = pool.caller_work_deadline();
+        let error = cancel_statement_failure(
+            &pool,
+            StatementFailure::NotSent {
+                statement: "cancel_task",
+                cause: crate::db::NotSentCause::TransactionAborted {
+                    failed_statement: "earlier",
+                },
             },
-        });
+            deadline,
+        )
+        .await;
         assert!(matches!(
             error,
             CancelTaskError::Broker(BrokerError::Statement(StatementFailure::NotSent { .. }))
@@ -721,16 +755,23 @@ mod tests {
     }
 
     /// A reply lost after the send leaves the cancel's outcome unknown.
-    #[test]
-    fn a_cancel_statement_with_a_lost_reply_is_an_unknown_outcome() {
-        let error = cancel_statement_failure(StatementFailure::OutcomeUnknown {
-            statement: "cancel_task",
-            cause: crate::db::UnknownOutcomeCause::NoReplyWithinBound {
-                bound: std::time::Duration::from_secs(1),
-                grace: std::time::Duration::from_secs(1),
-                cancel: crate::db::CancelRequestOutcome::Sent,
+    #[tokio::test]
+    async fn a_cancel_statement_with_a_lost_reply_is_an_unknown_outcome() {
+        let pool = unserved_pool();
+        let deadline = pool.caller_work_deadline();
+        let error = cancel_statement_failure(
+            &pool,
+            StatementFailure::OutcomeUnknown {
+                statement: "cancel_task",
+                cause: crate::db::UnknownOutcomeCause::NoReplyWithinBound {
+                    bound: std::time::Duration::from_secs(1),
+                    grace: std::time::Duration::from_secs(1),
+                    cancel: crate::db::CancelRequestOutcome::Sent,
+                },
             },
-        });
+            deadline,
+        )
+        .await;
         assert!(matches!(
             error,
             CancelTaskError::OutcomeUnknown(StatementFailure::OutcomeUnknown { .. })

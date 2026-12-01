@@ -24,9 +24,10 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_en
 from tests.attempt_snapshot_support import encode_attempt_snapshot
 from tests.baseline_sql import chain_sql
 from tests.integration.history_seeding import publish_history_readers
+from tests.release_line import settle_first_line_sql
 from tests.session_database import base_database_url
-from tests.task_ids import mint_task_id
 from tests.sqlalchemy_url import sqlalchemy_url
+from tests.task_ids import mint_task_id
 
 TASK_HISTORY_PARENT: Final = 'horsies_task_history'
 """The history parent table of the baseline."""
@@ -48,7 +49,9 @@ class HistorySchema:
 
 
 async def install_chain_schema(connection: AsyncConnection) -> None:
-    """Run the text of the migration chain in the connection's current schema.
+    """Run the text of the migration chain in the connection's current schema,
+    then write the first release line row at the line of this build, as the
+    install writes it at the end of the chain.
 
     The text goes through the driver connection with no parameters, so
     psycopg sends it with the simple query protocol and reads no
@@ -58,6 +61,7 @@ async def install_chain_schema(connection: AsyncConnection) -> None:
     driver = raw.driver_connection
     assert driver is not None, 'the engine has a driver connection'
     await driver.execute(chain_sql().encode('utf-8'))
+    await driver.execute(settle_first_line_sql().encode('utf-8'))
 
 
 def task_history_schema_fixture(schema_name: str):  # type: ignore[no-untyped-def]

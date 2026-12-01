@@ -34,6 +34,7 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 use crate::broker::core_rows::{column, one_row, query_in, query_on, roll_back, RowDecodeError};
+use crate::broker::release_line::{classify_producer_failure, RELEASE_LINE};
 use crate::broker::{BrokerError, PostgresBroker};
 use crate::core::workflow::node::SubWorkflowParameters;
 use crate::db::{
@@ -49,23 +50,26 @@ use crate::workflow_engine::start::MAX_SUBWORKFLOW_DEPTH;
 // Statements
 // ---------------------------------------------------------------------------
 
-/// `horsies_workflow_pause(workflow_id)`: pauses a RUNNING workflow and its
-/// RUNNING descendants, abandons the CLAIMED tasks behind their live nodes and
-/// puts those nodes back to READY, in one statement.
+/// `horsies_workflow_pause(workflow_id, release_line)`: pauses a RUNNING
+/// workflow and its RUNNING descendants, abandons the CLAIMED tasks behind
+/// their live nodes and puts those nodes back to READY, in one statement. The
+/// release line of the build ([`RELEASE_LINE`]) is checked first.
 pub(crate) static PAUSE: TypedStatement = TypedStatement::new(
     "horsies_workflow_pause",
     "SELECT outcome, paused_workflow_ids, abandoned_task_ids
-     FROM horsies_workflow_pause($1)",
-    &[ParameterType::Uuid],
+     FROM horsies_workflow_pause($1, $2)",
+    &[ParameterType::Uuid, ParameterType::Int4],
 );
 
-/// `horsies_workflow_cancel(workflow_id)`: cancels a workflow tree, the tasks
-/// behind its ENQUEUED nodes, and skips its waiting nodes, in one statement.
+/// `horsies_workflow_cancel(workflow_id, release_line)`: cancels a workflow
+/// tree, the tasks behind its ENQUEUED nodes, and skips its waiting nodes, in
+/// one statement. The release line of the build ([`RELEASE_LINE`]) is checked
+/// first.
 pub(crate) static CANCEL: TypedStatement = TypedStatement::new(
     "horsies_workflow_cancel",
     "SELECT outcome, cancelled_workflow_ids, cancelled_task_ids
-     FROM horsies_workflow_cancel($1)",
-    &[ParameterType::Uuid],
+     FROM horsies_workflow_cancel($1, $2)",
+    &[ParameterType::Uuid, ParameterType::Int4],
 );
 
 /// The columns that the core reads from a row of `horsies_workflow_step_row`:
@@ -117,13 +121,17 @@ pub(crate) static PHASE2_RECOVER: TypedStatement = TypedStatement::new(
     &[ParameterType::Uuid, ParameterType::Int4],
 );
 
-/// `horsies_workflow_resume(workflow_id)`: resumes a PAUSED workflow tree, in
-/// the caller's transaction.
+/// `horsies_workflow_resume(workflow_id, release_line)`: resumes a PAUSED
+/// workflow tree, in the caller's transaction. The release line of the build
+/// ([`RELEASE_LINE`]) is checked first.
 pub(crate) static RESUME: TypedStatement = TypedStatement::new(
     "horsies_workflow_resume",
-    step_row_select!("horsies_workflow_resume($1)"),
-    &[ParameterType::Uuid],
+    step_row_select!("horsies_workflow_resume($1, $2)"),
+    &[ParameterType::Uuid, ParameterType::Int4],
 );
+
+/// The SQL value of the release line of this build, bound by reference.
+static PRODUCER_RELEASE_LINE: i32 = RELEASE_LINE.as_sql();
 
 // ---------------------------------------------------------------------------
 // Outcomes
@@ -591,54 +599,66 @@ pub(crate) enum CancelOutcome {
 // ---------------------------------------------------------------------------
 
 /// Pauses a workflow tree in one statement in autocommit, as producer work
-/// ([`CheckoutClass::Batch`]).
+/// ([`run_producer_write_alone`]).
 ///
 /// Errors: [`WorkflowError::Broker`] when the statement failed (nothing of it
-/// committed, or its outcome is unknown: `OutcomeUnknown`);
-/// [`WorkflowError::StepContract`] for a row outside the function's contract.
-/// Does not check the client family; the caller does.
+/// committed, or its outcome is unknown: `OutcomeUnknown`; `HR001` when the
+/// database admits a newer release line, `55H02` when an older one or the
+/// advance migrations run; `ReleaseLineAdvanced` when an advance dropped the
+/// function that this build calls); [`WorkflowError::StepContract`] for a
+/// row outside the function's contract. Does not check the client family;
+/// the caller does.
 pub(crate) async fn pause(
     broker: &PostgresBroker,
     workflow_id: Uuid,
 ) -> Result<PauseOutcome, WorkflowError> {
-    let rows = run_alone(
+    let rows = run_producer_write_alone(
         broker,
-        CheckoutClass::Batch,
-        &PAUSE.bind().value(&workflow_id).finish(),
+        &PAUSE
+            .bind()
+            .value(&workflow_id)
+            .value(&PRODUCER_RELEASE_LINE)
+            .finish(),
     )
     .await?;
     Ok(pause_outcome(rows)?)
 }
 
 /// Cancels a workflow tree in one statement in autocommit, as producer work
-/// ([`CheckoutClass::Batch`]).
+/// ([`run_producer_write_alone`]).
 ///
 /// Errors as [`pause`]. Does not check the client family; the caller does.
 pub(crate) async fn cancel(
     broker: &PostgresBroker,
     workflow_id: Uuid,
 ) -> Result<CancelOutcome, WorkflowError> {
-    let rows = run_alone(
+    let rows = run_producer_write_alone(
         broker,
-        CheckoutClass::Batch,
-        &CANCEL.bind().value(&workflow_id).finish(),
+        &CANCEL
+            .bind()
+            .value(&workflow_id)
+            .value(&PRODUCER_RELEASE_LINE)
+            .finish(),
     )
     .await?;
     Ok(cancel_outcome(rows)?)
 }
 
 /// Resumes a workflow tree in a transaction with its owed child starts, as
-/// producer work ([`CheckoutClass::Batch`]). Errors as
-/// [`run_in_transaction`].
+/// producer work ([`run_producer_write_in_transaction`]). Errors as
+/// [`run_in_transaction`], with the release line errors of [`pause`].
 pub(crate) async fn resume(
     broker: &PostgresBroker,
     workflow_id: Uuid,
     build: &dyn ChildSpecSource,
 ) -> Result<CommittedStep<ResumeDisposition>, WorkflowError> {
-    Box::pin(run_in_transaction(
+    Box::pin(run_producer_write_in_transaction(
         broker,
-        CheckoutClass::Batch,
-        &RESUME.bind().value(&workflow_id).finish(),
+        &RESUME
+            .bind()
+            .value(&workflow_id)
+            .value(&PRODUCER_RELEASE_LINE)
+            .finish(),
         build,
     ))
     .await
@@ -830,6 +850,36 @@ pub(crate) async fn run_alone(
     Ok(query_on(&mut connection, broker.statement_log(), statement, deadline).await?)
 }
 
+/// Runs one producer write alone, in autocommit, as [`run_alone`] with
+/// [`CheckoutClass::Batch`]. A statement that the server refused because it
+/// names a missing function or table reads the stored release line once,
+/// before the same deadline as the write ([`classify_producer_failure`]):
+/// [`BrokerError::ReleaseLineAdvanced`] when an advance moved the database
+/// past this build's line.
+///
+/// Errors: as [`run_alone`], and [`BrokerError::ReleaseLineAdvanced`].
+pub(crate) async fn run_producer_write_alone(
+    broker: &PostgresBroker,
+    statement: &BoundStatement<'_>,
+) -> Result<Vec<Row>, BrokerError> {
+    let (open, _write) = broker.core_pools_for_write()?;
+    let deadline = open.main().worker_parent_work_deadline();
+    let mut connection = checkout(
+        open.main(),
+        CheckoutClass::Batch,
+        statement.statement(),
+        deadline,
+    )
+    .await?;
+    let sent = query_on(&mut connection, broker.statement_log(), statement, deadline).await;
+    // The read of the line checks out a connection of its own.
+    drop(connection);
+    match sent {
+        Ok(rows) => Ok(rows),
+        Err(failure) => Err(classify_producer_failure(open.main(), failure, deadline).await),
+    }
+}
+
 /// Checks out a connection of `pool` with `class` for a step whose first
 /// statement is `first` and whose unit has `deadline`, built by the caller
 /// before this checkout.
@@ -875,7 +925,65 @@ pub(crate) async fn run_in_transaction<D: StepDisposition>(
     // One deadline for the unit: the checkout, BEGIN, the step, every owed
     // child start and COMMIT.
     let deadline = open.main().worker_parent_work_deadline();
-    let mut connection = checkout(open.main(), class, statement.statement(), deadline).await?;
+    Box::pin(run_in_transaction_on(
+        broker,
+        open.main(),
+        class,
+        statement,
+        build,
+        deadline,
+    ))
+    .await
+}
+
+/// Runs one producer write in a transaction, as [`run_in_transaction`] with
+/// [`CheckoutClass::Batch`]. A failed statement of the unit that the server
+/// refused because it names a missing function or table reads the stored
+/// release line once, before the same deadline as the unit, after the
+/// transaction was discarded ([`classify_producer_failure`]):
+/// [`BrokerError::ReleaseLineAdvanced`] when an advance moved the database
+/// past this build's line.
+///
+/// Errors: as [`run_in_transaction`], and
+/// [`BrokerError::ReleaseLineAdvanced`].
+pub(crate) async fn run_producer_write_in_transaction<D: StepDisposition>(
+    broker: &PostgresBroker,
+    statement: &BoundStatement<'_>,
+    build: &dyn ChildSpecSource,
+) -> Result<CommittedStep<D>, WorkflowError> {
+    let (open, _write) = broker.core_pools_for_write()?;
+    let deadline = open.main().worker_parent_work_deadline();
+    let committed = Box::pin(run_in_transaction_on(
+        broker,
+        open.main(),
+        CheckoutClass::Batch,
+        statement,
+        build,
+        deadline,
+    ))
+    .await;
+    match committed {
+        Err(WorkflowError::Broker(BrokerError::Statement(failure))) => {
+            Err(classify_producer_failure(open.main(), failure, deadline)
+                .await
+                .into())
+        }
+        other => other,
+    }
+}
+
+/// The body of [`run_in_transaction`] on `pool`, within `deadline`, the one
+/// deadline of the unit. The transaction ends (or is discarded) before it
+/// returns.
+async fn run_in_transaction_on<D: StepDisposition>(
+    broker: &PostgresBroker,
+    pool: &CorePool,
+    class: CheckoutClass,
+    statement: &BoundStatement<'_>,
+    build: &dyn ChildSpecSource,
+    deadline: WorkDeadline,
+) -> Result<CommittedStep<D>, WorkflowError> {
+    let mut connection = checkout(pool, class, statement.statement(), deadline).await?;
     let mut transaction = connection
         .begin(IsolationLevel::ServerDefault, deadline)
         .await
