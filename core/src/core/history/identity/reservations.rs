@@ -149,7 +149,7 @@ pub const RESERVATION_CLEANUP_BATCHES_PER_PASS: u32 = 20;
 /// What one bounded cleanup pass did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReservationCleanupPass {
-    /// The last batch was not full: no expired `TERMINAL` row was left.
+    /// The last batch was not full: no expired row was left.
     Complete { deleted: u64 },
     /// Every batch of the pass was full: expired rows may remain for the next
     /// pass.
@@ -161,6 +161,14 @@ pub enum ReservationCleanupPass {
 static KEY_RESERVATION_CLEANUP: TypedStatement = TypedStatement::new(
     "key_reservation_cleanup",
     "SELECT horsies_key_reservation_cleanup($1)",
+    &[ParameterType::Int4],
+);
+
+/// `horsies_command_answer_cleanup($1)`: delete at most `$1` expired
+/// command answers. One row: the count deleted.
+static COMMAND_ANSWER_CLEANUP: TypedStatement = TypedStatement::new(
+    "command_answer_cleanup",
+    "SELECT horsies_command_answer_cleanup($1)",
     &[ParameterType::Int4],
 );
 
@@ -182,12 +190,47 @@ pub async fn cleanup_expired_reservations_pass(
     batch_size: i32,
     max_batches: u32,
 ) -> Result<ReservationCleanupPass, HistoryError> {
+    cleanup_pass(pool, log, &KEY_RESERVATION_CLEANUP, batch_size, max_batches).await
+}
+
+/// Delete expired command answers (`horsies_command_answers`) in batches of
+/// `batch_size`, at most `max_batches` statements, each in autocommit on one
+/// connection of `pool`, checked out as reserved work. The reaper runs it in
+/// the same maintenance step as [`cleanup_expired_reservations_pass`], with
+/// the same bounds.
+///
+/// A failed statement ends the pass with its error; the batches before it
+/// stay committed. An answer with no expiry, or an expiry later than the
+/// statement, is never touched.
+///
+/// Errors: as [`cleanup_expired_reservations_pass`].
+pub async fn cleanup_expired_command_answers_pass(
+    pool: &CorePool,
+    log: StatementLog,
+    batch_size: i32,
+    max_batches: u32,
+) -> Result<ReservationCleanupPass, HistoryError> {
+    cleanup_pass(pool, log, &COMMAND_ANSWER_CLEANUP, batch_size, max_batches).await
+}
+
+/// One bounded cleanup pass of `statement`, a cleanup function that takes
+/// the batch size and returns the count it deleted: at most `max_batches`
+/// statements, each in autocommit on one connection of `pool`, all within
+/// one deadline.
+///
+/// Errors: as [`cleanup_expired_reservations_pass`].
+async fn cleanup_pass(
+    pool: &CorePool,
+    log: StatementLog,
+    statement: &'static TypedStatement,
+    batch_size: i32,
+    max_batches: u32,
+) -> Result<ReservationCleanupPass, HistoryError> {
     if batch_size <= 0 {
         return Err(HistoryError::contract(
             "cleanup batch size must be positive",
         ));
     }
-    let statement = &KEY_RESERVATION_CLEANUP;
     // One unit: the checkout and every batch share one deadline.
     let deadline = pool.worker_parent_work_deadline();
     let mut connection = maintenance_connection(pool, statement, deadline).await?;
@@ -201,10 +244,12 @@ pub async fn cleanup_expired_reservations_pass(
         )
         .await?;
         let batch: Option<i32> = scalar(&one_row(rows, statement)?, statement)?;
-        let batch = batch
-            .ok_or_else(|| HistoryError::contract("reservation cleanup did not return a count"))?;
-        let batch_deleted = u64::try_from(batch)
-            .map_err(|_| HistoryError::contract("reservation cleanup returned a negative count"))?;
+        let batch = batch.ok_or_else(|| {
+            HistoryError::contract(format!("{} did not return a count", statement.name()))
+        })?;
+        let batch_deleted = u64::try_from(batch).map_err(|_| {
+            HistoryError::contract(format!("{} returned a negative count", statement.name()))
+        })?;
         deleted += batch_deleted;
         if batch < batch_size {
             return Ok(ReservationCleanupPass::Complete { deleted });
@@ -382,5 +427,81 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    /// Seeds one `TASK_SEND` answer row of `command_id`: `KEY_REPLAYED`,
+    /// recorded two hours ago, with the expiry `expires_at` (SQL text).
+    async fn seed_answer(
+        pool: &crate::test_support::sql::TestPool,
+        command_id: Uuid,
+        expires_at: &str,
+    ) {
+        sql::query(&format!(
+            "INSERT INTO horsies_command_answers (
+                command_id, command_kind, answer, subject_task_id, recorded_at, expires_at
+             ) VALUES ($1, 'TASK_SEND', 'KEY_REPLAYED', $2, NOW() - INTERVAL '2 hours',
+                       {expires_at})"
+        ))
+        .bind(command_id)
+        .bind(Uuid::new_v4())
+        .execute(pool)
+        .await
+        .expect("seed a command answer");
+    }
+
+    /// The answer cleanup deletes only expired answers, at most its batch
+    /// bound per pass; an answer with no expiry or a later expiry stays.
+    #[tokio::test]
+    async fn command_answer_cleanup_pass_deletes_only_expired_answers_within_its_bound() {
+        let pool = crate::test_support::migrated_pool().await;
+        let core = crate::broker::pools::core_pool_for_test_url(pool.url());
+        // Start from no expired answer in the database.
+        cleanup_expired_command_answers_pass(&core, StatementLog::Off, 10_000, 100)
+            .await
+            .expect("clear expired answers");
+        let expired: Vec<Uuid> = (0..3).map(|_| Uuid::new_v4()).collect();
+        for command_id in &expired {
+            seed_answer(&pool, *command_id, "NOW() - INTERVAL '1 hour'").await;
+        }
+        let (later, forever) = (Uuid::new_v4(), Uuid::new_v4());
+        seed_answer(&pool, later, "NOW() + INTERVAL '1 hour'").await;
+        seed_answer(&pool, forever, "NULL").await;
+        assert_eq!(
+            cleanup_expired_command_answers_pass(&core, StatementLog::Off, 1, 2)
+                .await
+                .unwrap(),
+            ReservationCleanupPass::Truncated { deleted: 2 }
+        );
+        assert_eq!(
+            cleanup_expired_command_answers_pass(&core, StatementLog::Off, 2, 2)
+                .await
+                .unwrap(),
+            ReservationCleanupPass::Complete { deleted: 1 }
+        );
+        assert!(
+            cleanup_expired_command_answers_pass(&core, StatementLog::Off, 0, 2)
+                .await
+                .is_err()
+        );
+        let remaining: Vec<Uuid> = sql::query_scalar(
+            "SELECT command_id FROM horsies_command_answers
+             WHERE command_id = ANY($1) ORDER BY expires_at NULLS LAST",
+        )
+        .bind(
+            expired
+                .iter()
+                .copied()
+                .chain([later, forever])
+                .collect::<Vec<Uuid>>(),
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(remaining, vec![later, forever]);
+        sql::query("DELETE FROM horsies_command_answers WHERE command_id = ANY($1)")
+            .bind(vec![later, forever])
+            .execute(&pool)
+            .await
+            .unwrap();
     }
 }

@@ -13,6 +13,7 @@
 //!   `horsies_core::manifest::producer_manifest`) and the coverage values of its retention
 //!   (`CoverageRequest::of_retention`).
 
+use horsies_core::core::config::app_databases::AppDatabases;
 use horsies_core::core::config::SessionDatabase as CoreSessionDatabase;
 use horsies_core::core::task::crash_rule::CrashRule;
 use horsies_core::manifest::{
@@ -229,7 +230,7 @@ fn app_config_check(mut config: AppConfig, schema: SchemaMode) -> AppConfigCheck
 
     let errors = config.validate();
     let mut refusals: Vec<CoreRefusal> = errors.iter().map(CoreRefusal::of_config_error).collect();
-    let manifest = producer_manifest(&config.database, schema);
+    let manifest = producer_manifest(&config.database, schema, &AppDatabases::none());
     let coverage = match errors
         .iter()
         .any(|error| matches!(error, AppConfigError::InvalidRetention(_)))

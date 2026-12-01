@@ -13,6 +13,7 @@
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::core::config::app_databases::AppDatabasesManifest;
 use crate::core::config::no_member_after_the_tag;
 use crate::core::config::socket::{TcpKeepalivesConfig, TcpUserTimeoutConfig};
 use crate::core::{mask_database_url, PostgresConfig};
@@ -42,6 +43,9 @@ pub struct ProducerManifest {
     pub database: DatabaseManifest,
     pub schema: SchemaMode,
     pub send: SendManifest,
+    /// The app databases that the app declares, by name; empty when it
+    /// declares none. A send in the caller's transaction names one of them.
+    pub app_databases: AppDatabasesManifest,
 }
 
 /// The manifest version. Only the parser constructs it, and it accepts only
@@ -424,6 +428,9 @@ mod tests {
                 "schema": "MIGRATE_AND_VALIDATE",
                 "send": {{
                     "retain_rerun_input_default": false
+                }},
+                "app_databases": {{
+                    "core": {{"kind": "SAME_AS_HORSIES_DATABASE"}}
                 }}
             }}"#
         )
@@ -443,6 +450,41 @@ mod tests {
         );
         assert_eq!(config.pool_size, 30);
         assert_eq!(config.socket_settings(), crate::db::DEFAULT_SOCKET_SETTINGS);
+        let declared = manifest.app_databases.app_databases();
+        assert_eq!(
+            declared.declared("core").map(|core| core.location()),
+            Ok(crate::core::config::app_databases::AppDatabaseLocation::SameAsHorsiesDatabase)
+        );
+    }
+
+    /// The app databases are required: an app that declares none sends an
+    /// empty map. A name outside the name rule is refused with its path.
+    #[test]
+    fn the_app_databases_are_required_and_their_names_are_checked() {
+        let text = manifest_text(r#"{"kind": "SAME_AS_DATABASE_URL"}"#);
+        let with_app_databases = |value: Option<serde_json::Value>| {
+            let mut document: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let object = document.as_object_mut().unwrap();
+            match value {
+                Some(value) => object.insert("app_databases".to_owned(), value),
+                None => object.remove("app_databases"),
+            };
+            document.to_string()
+        };
+        let refused = parse_producer_manifest(&with_app_databases(None))
+            .expect_err("the app databases are required");
+        assert_eq!(refused.field_path, ".");
+        let manifest = parse_producer_manifest(&with_app_databases(Some(serde_json::json!({}))))
+            .expect("none declared");
+        assert_eq!(
+            manifest.app_databases.app_databases(),
+            crate::core::config::app_databases::AppDatabases::none()
+        );
+        let refused = parse_producer_manifest(&with_app_databases(Some(
+            serde_json::json!({"Core": {"kind": "SAME_AS_HORSIES_DATABASE"}}),
+        )))
+        .expect_err("a name outside the rule");
+        assert_eq!(refused.field_path, "app_databases");
     }
 
     /// The manifest text with its database section changed by `change`.

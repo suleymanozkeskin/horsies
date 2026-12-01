@@ -25,7 +25,8 @@ use crate::core::config::recovery::RecoveryConfig;
 use crate::core::config::retention::RetentionConfig;
 use crate::core::history::errors::HistoryError;
 use crate::core::history::identity::reservations::{
-    cleanup_expired_reservations_pass, ReservationCleanupPass, RESERVATION_CLEANUP_BATCHES_PER_PASS,
+    cleanup_expired_command_answers_pass, cleanup_expired_reservations_pass,
+    ReservationCleanupPass, RESERVATION_CLEANUP_BATCHES_PER_PASS,
 };
 use crate::core::history::maintenance::coverage::{
     CoverageOutcome, CoverageRequest, CoverageSerialization,
@@ -728,6 +729,7 @@ mod p7_maintenance_tests {
             .contains(history_leaves[0].leaf_name()));
         assert_eq!(pruning["errors"].as_array().unwrap().len(), 0);
         assert_eq!(pruning["key_reservations"]["state"], "complete");
+        assert_eq!(pruning["command_answers"]["state"], "complete");
         assert_eq!(pruning["reach"], "within_bounds");
         let phase2 = snapshot.phase2_recovery.unwrap();
         assert_eq!(phase2["considered"], 0);
@@ -1571,27 +1573,21 @@ async fn run_reaper_pass(
         // Coverage and pruning are independently contained: either half runs
         // and publishes health even when the other refuses.
         let prune = broker.prune_expired_partitions().await;
-        // Expired key reservations are removed after pruning, in bounded
-        // batches; the rest waits for the next pass.
-        let key_reservations = match cleanup_expired_key_reservations(
-            broker,
-            i32::try_from(retention.retention_delete_batch_size).unwrap_or(i32::MAX),
-        )
-        .await
-        {
-            Ok(ReservationCleanupPass::Complete { deleted }) => {
-                failures.succeeded(RecoveryStep::KeyReservationCleanup);
-                serde_json::json!({"state": "complete", "deleted": deleted})
+        // Expired key reservations and expired command answers are removed
+        // after pruning, in bounded batches; the rest waits for the next
+        // pass. Each table is its own unit; the step fails when either does.
+        let cleanup_batch =
+            i32::try_from(retention.retention_delete_batch_size).unwrap_or(i32::MAX);
+        let key_reservation_pass = cleanup_expired_key_reservations(broker, cleanup_batch).await;
+        let command_answer_pass = cleanup_expired_command_answers(broker, cleanup_batch).await;
+        match (&key_reservation_pass, &command_answer_pass) {
+            (Ok(_), Ok(_)) => failures.succeeded(RecoveryStep::KeyReservationCleanup),
+            (Err(error), _) | (Ok(_), Err(error)) => {
+                failures.failed(RecoveryStep::KeyReservationCleanup, error);
             }
-            Ok(ReservationCleanupPass::Truncated { deleted }) => {
-                failures.succeeded(RecoveryStep::KeyReservationCleanup);
-                serde_json::json!({"state": "truncated", "deleted": deleted})
-            }
-            Err(error) => {
-                failures.failed(RecoveryStep::KeyReservationCleanup, &error);
-                serde_json::json!({"state": "error", "error": error.to_string()})
-            }
-        };
+        }
+        let key_reservations = cleanup_pass_health(&key_reservation_pass);
+        let command_answers = cleanup_pass_health(&command_answer_pass);
         let pruning_health = match prune {
             Ok(prune) => {
                 failures.succeeded(RecoveryStep::PartitionPruning);
@@ -1606,6 +1602,7 @@ async fn run_reaper_pass(
                         PruneReach::Truncated => "truncated",
                     },
                     "key_reservations": key_reservations,
+                    "command_answers": command_answers,
                 })
             }
             Err(error) => {
@@ -1614,6 +1611,7 @@ async fn run_reaper_pass(
                     "state": "error",
                     "error": error.to_string(),
                     "key_reservations": key_reservations,
+                    "command_answers": command_answers,
                 })
             }
         };
@@ -1624,8 +1622,8 @@ async fn run_reaper_pass(
     }
 }
 
-/// Why the expired key reservation cleanup of a maintenance pass has no
-/// outcome.
+/// Why an expired-row cleanup of a maintenance pass (the key reservations,
+/// the command answers) has no outcome.
 #[derive(Debug, thiserror::Error)]
 enum KeyReservationCleanupFailed {
     /// The core pools could not open; nothing was deleted.
@@ -1635,6 +1633,22 @@ enum KeyReservationCleanupFailed {
     /// contract. The batches before it stay committed.
     #[error(transparent)]
     Cleanup(HistoryError),
+}
+
+/// The health of one cleanup pass: its state and the count it deleted, or
+/// its error. Pure.
+fn cleanup_pass_health(
+    pass: &Result<ReservationCleanupPass, KeyReservationCleanupFailed>,
+) -> serde_json::Value {
+    match pass {
+        Ok(ReservationCleanupPass::Complete { deleted }) => {
+            serde_json::json!({"state": "complete", "deleted": deleted})
+        }
+        Ok(ReservationCleanupPass::Truncated { deleted }) => {
+            serde_json::json!({"state": "truncated", "deleted": deleted})
+        }
+        Err(error) => serde_json::json!({"state": "error", "error": error.to_string()}),
+    }
 }
 
 /// The expired key reservation cleanup of a maintenance pass
@@ -1652,6 +1666,30 @@ async fn cleanup_expired_key_reservations(
         .core_pools_for_write()
         .map_err(KeyReservationCleanupFailed::Pools)?;
     cleanup_expired_reservations_pass(
+        open.main(),
+        broker.statement_log(),
+        batch_size,
+        RESERVATION_CLEANUP_BATCHES_PER_PASS,
+    )
+    .await
+    .map_err(KeyReservationCleanupFailed::Cleanup)
+}
+
+/// The expired command answer cleanup of a maintenance pass
+/// ([`cleanup_expired_command_answers_pass`]), with the bounds of the key
+/// reservation cleanup: at most [`RESERVATION_CLEANUP_BATCHES_PER_PASS`]
+/// batches of `batch_size` on the main core pool, as reserved work. Holds a
+/// write token, so [`PostgresBroker::close`] waits for it.
+///
+/// Errors: [`KeyReservationCleanupFailed`].
+async fn cleanup_expired_command_answers(
+    broker: &PostgresBroker,
+    batch_size: i32,
+) -> Result<ReservationCleanupPass, KeyReservationCleanupFailed> {
+    let (open, _write) = broker
+        .core_pools_for_write()
+        .map_err(KeyReservationCleanupFailed::Pools)?;
+    cleanup_expired_command_answers_pass(
         open.main(),
         broker.statement_log(),
         batch_size,

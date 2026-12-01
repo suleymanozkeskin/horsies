@@ -377,7 +377,8 @@ mod tests {
         "schema": "MIGRATE_AND_VALIDATE",
         "send": {
             "retain_rerun_input_default": false
-        }
+        },
+        "app_databases": {}
     }"#;
 
     fn built(profile: HandleProfile) -> CoreHandle {

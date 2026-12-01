@@ -112,6 +112,63 @@ and there is no migration contract between pre-1.0 versions.
   migration declares `Online`. Breaking: exhaustive matches on the stop
   reason and on the operational error codes see one more value.
 
+- **Core: the send of a task in the caller's transaction (migration 1019).**
+  The new function `horsies_send_in` sends one task inside a transaction that
+  the caller owns, on the caller's connection: the task commits or rolls back
+  with the caller's own writes, and the call never commits, rolls back or
+  changes a setting. The statement calls the release-line fence first, then
+  checks that the database holds the installation id of the caller's handle,
+  then that the command id is new, then that the retention class is
+  registered, and only then sends the task as `horsies_enqueue_task` does,
+  with the command id as the task id. Every answer is a returned row, never
+  an SQL error, so a refusal leaves the caller's transaction usable:
+  `ENQUEUED`, `KEY_REPLAYED`, `REFUSED_KEY_CONFLICT`,
+  `REFUSED_RETENTION_CLASS_NOT_REGISTERED`, `RELEASE_LINE_ADVANCED`,
+  `RELEASE_LINE_NOT_YET_ADVANCED` (both with the stored line), and
+  `OTHER_INSTALLATION` (with the stored id). A key replay and a key conflict
+  write one row of the new table `horsies_command_answers`; a send that
+  enqueued has its task row as its answer; a class that is not registered
+  writes nothing, so a new transaction can send the same command once the
+  class is registered. An answer row expires after the retention period of
+  the send's class (never for `forever`); the reaper's key reservation
+  cleanup also deletes expired answers (`horsies_command_answer_cleanup`,
+  same batch bounds), and the worker health of the pruning pass reports it
+  under `command_answers`. `horsies_command_result` reads the answer of a
+  command after the caller's commit: an unexpired answer row, else a live or
+  history task with the command id, else `NOT_RECORDED` (not committed,
+  rolled back, nothing written, or past its retention). A command id that a
+  live task, a history task or an answer row (expired or not) holds already
+  is refused with `23505` before any write; two transactions that use one
+  command id at once are refused the same way when both write a task row or
+  both write an answer row. `horsies_key_reservation_claim` now reads a
+  found reservation `FOR KEY SHARE` (it read it `FOR UPDATE`): a send that
+  replays a key or is refused by it, in a caller's transaction or in a plain
+  send, no longer makes the end of the key's task or another send of the key
+  wait; a send that claims a key still holds its new reservation until its
+  transaction ends. The core builds the statement from a checked send
+  (`CheckedSend::send_in_statement`), maps its row
+  (`SendInStatement::answer`), classifies a driver error by its SQLSTATE
+  (`42883`/`42P01` read the stored line on the app's handle:
+  `ReleaseLineAdvanced`, `HorsiesSchemaMissing`, or `ReleaseLineNotRead`
+  when that read fails; class `40` and `08` retry the whole transaction),
+  installs the schema on the app's handle by its schema mode before the
+  first send (`PostgresBroker::send_in_installation`, as a plain send does),
+  and reads answers (`PostgresBroker::task_send_command_result`). The
+  catalogs of the send are defined once in the core: `TaskSendInError` (each
+  variant states the caller's transaction after it and its retry rule),
+  `CommandResult`, `TaskSendApplied`, `TaskSendRefused`, `CommandReadError`,
+  `LineReadFailure`, `TransactionNotUsableReason`, `CommandId` (a UUIDv7 in
+  canonical text). The producer manifest gains the required field
+  `app_databases`, a map from an app database name (1 to 63 bytes of
+  `[a-z][a-z0-9_]*`, at most 64 entries) to its location
+  (`SAME_AS_HORSIES_DATABASE`); every client sends an empty map until its
+  send in the caller's transaction exists. Breaking: a hand-written producer
+  manifest without `app_databases` is refused, and
+  `horsies_core::manifest::producer_manifest` takes the declared app
+  databases as a third argument. The migration adds one table and three
+  functions, replaces `horsies_key_reservation_claim` in place and changes no
+  table: `Online`.
+
 - **Python: repr and equality of a workflow node stay linear in the chain
   length.** `repr` and `==` of a `TaskNode`, a `SubWorkflowNode` and a
   `WorkflowSpec` read the linked nodes of `waits_for`, `args_from` and

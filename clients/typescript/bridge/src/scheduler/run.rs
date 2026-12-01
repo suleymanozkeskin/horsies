@@ -266,7 +266,8 @@ mod tests {
             "tcp_user_timeout": {"kind": "AFTER", "milliseconds": 30000}
         },
         "schema": "MIGRATE_AND_VALIDATE",
-        "send": {"retain_rerun_input_default": false}
+        "send": {"retain_rerun_input_default": false},
+        "app_databases": {}
     }"#;
 
     /// A scheduler manifest of `schedules` with the section defaults.

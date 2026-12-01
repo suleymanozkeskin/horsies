@@ -29,6 +29,8 @@ __all__ = [
     'TcpUserTimeoutConfig',
     'DatabaseManifest',
     'SendManifest',
+    'AppDatabaseManifestSameAsHorsiesDatabase',
+    'AppDatabaseManifest',
     'ProducerManifest',
     'dump_producer_manifest',
     'MANIFEST_VERSION',
@@ -225,6 +227,17 @@ class SendManifest:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class AppDatabaseManifestSameAsHorsiesDatabase:
+    """The app's tables are in the horsies database."""
+
+    kind: Literal['SAME_AS_HORSIES_DATABASE'] = 'SAME_AS_HORSIES_DATABASE'
+
+
+type AppDatabaseManifest = AppDatabaseManifestSameAsHorsiesDatabase
+"""The manifest form of one app database entry."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ProducerManifest:
     """The manifest of a process that sends tasks and reads their state."""
 
@@ -236,6 +249,11 @@ class ProducerManifest:
     schema: SchemaMode
 
     send: SendManifest
+
+    app_databases: dict[str, AppDatabaseManifest]
+    """The app databases that the app declares, by name; empty when it
+    declares none. A send in the caller's transaction names one of them.
+    """
 
 
 def dump_producer_manifest(manifest: ProducerManifest) -> str:

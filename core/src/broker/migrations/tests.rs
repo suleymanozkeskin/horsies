@@ -4047,24 +4047,21 @@ fn start_refusal_position() -> usize {
         .expect("migration 1018 is a link of the chain")
 }
 
-/// Migration 1018 is the newest link of the chain: it publishes no reader,
-/// declares no index step, admits no client family, locks no table
+/// Migration 1018 is the nineteenth link of the chain: it publishes no
+/// reader, declares no index step, admits no client family, locks no table
 /// (`Online`), and its checksum is SHA-384 of its file. Its text names no
 /// schema, holds no transaction control, alters no table, builds no index
 /// and writes no row: it replaces `horsies_finish_failed_attempt` in place,
 /// creates `horsies_charge_refused_start`, and drops and creates
-/// `horsies_release_unstarted_attempt`. The file list of the harnesses ends
-/// with this file.
+/// `horsies_release_unstarted_attempt`. Migration 1019 follows it.
 #[test]
-fn the_start_refusal_is_the_newest_migration() {
+fn the_start_refusal_is_the_nineteenth_migration() {
     let chain = embedded_migrations();
-    let (version, name, text) = *LATER_MIGRATION_FILES
-        .last()
-        .expect("the chain has migrations after the baseline");
-    let migration = chain.last().expect("the chain is not empty");
+    let (version, name, text) = LATER_MIGRATION_FILES[17];
     let position = start_refusal_position();
-    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
-    assert_eq!(position, chain.len() - 1);
+    let migration = &chain[position];
+    assert_eq!(position, 18);
+    assert_eq!(send_in_position(), position + 1);
     assert_eq!(version, START_REFUSAL_MIGRATION_VERSION);
     assert_eq!(migration.version, 1018);
     assert_eq!(migration.description, "start refusal");
@@ -4085,7 +4082,6 @@ fn the_start_refusal_is_the_newest_migration() {
         migration.checksum.as_slice(),
         Sha384::digest(text.as_bytes()).as_slice()
     );
-    assert_eq!(expected_schema_version(), START_REFUSAL_MIGRATION_VERSION);
     assert!(
         !text.contains("public."),
         "the migration names the public schema"
@@ -4134,10 +4130,147 @@ fn the_start_refusal_is_the_newest_migration() {
     assert_eq!(text.matches("\nDROP ").count(), 1);
     let files = migration_sql_file_texts();
     assert_eq!(
+        files[BASELINE_SQL_FILE_TEXTS.len() + 17],
+        (version, name, text)
+    );
+}
+
+/// The position of migration 1019 in the embedded chain: the number of
+/// migrations that a database before it holds.
+fn send_in_position() -> usize {
+    embedded_migrations()
+        .iter()
+        .position(|migration| migration.version == SEND_IN_MIGRATION_VERSION)
+        .expect("migration 1019 is a link of the chain")
+}
+
+/// The text of `horsies_key_reservation_claim` in the migration text
+/// `text`: from its `CREATE OR REPLACE FUNCTION` line to the end of its
+/// body.
+fn key_claim_text_of(text: &str) -> &str {
+    let start = text
+        .find("\nCREATE OR REPLACE FUNCTION horsies_key_reservation_claim(")
+        .expect("the migration replaces the key claim");
+    let length = text[start..]
+        .find("\n$$;")
+        .expect("the key claim body ends");
+    &text[start..start + length]
+}
+
+/// Migration 1019 is the newest link of the chain: it publishes no reader,
+/// declares no index step, admits no client family, locks no existing table
+/// (`Online`), and its checksum is SHA-384 of its file. Its text names no
+/// schema, holds no transaction control, drops nothing, alters nothing and
+/// writes no row: it creates one table (`horsies_command_answers`) with one
+/// index, and three functions (`horsies_send_in`, `horsies_command_result`,
+/// `horsies_command_answer_cleanup`), and it replaces one function in place
+/// (`horsies_key_reservation_claim`, whose read of a found reservation is
+/// `FOR KEY SHARE`, not `FOR UPDATE`). The file list of the harnesses ends
+/// with this file.
+#[test]
+fn the_send_in_the_caller_transaction_is_the_newest_migration() {
+    let chain = embedded_migrations();
+    let (version, name, text) = *LATER_MIGRATION_FILES
+        .last()
+        .expect("the chain has migrations after the baseline");
+    let migration = chain.last().expect("the chain is not empty");
+    let position = send_in_position();
+    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
+    assert_eq!(position, chain.len() - 1);
+    assert_eq!(version, SEND_IN_MIGRATION_VERSION);
+    assert_eq!(migration.version, 1019);
+    assert_eq!(migration.description, "send in");
+    assert_eq!(migration.locking, MigrationLocking::Online);
+    assert!(migration.admitted_families.is_empty());
+    for own in [
+        ClientFamily::Python,
+        ClientFamily::Rust,
+        ClientFamily::TypeScript,
+    ] {
+        assert_eq!(family_row_at(chain, position, own), FamilyRow::NotWritten);
+    }
+    assert_eq!(migration.readers, ReaderPublication::NotPublished);
+    assert!(migration.exact_indexes.is_empty());
+    assert!(migration.retired_indexes.is_empty());
+    assert_eq!(migration.script.sql(), text);
+    assert_eq!(
+        migration.checksum.as_slice(),
+        Sha384::digest(text.as_bytes()).as_slice()
+    );
+    assert_eq!(expected_schema_version(), SEND_IN_MIGRATION_VERSION);
+    assert!(
+        !text.contains("public."),
+        "the migration names the public schema"
+    );
+    for statement in text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("--"))
+        .map(|line| line.trim().to_uppercase())
+    {
+        assert!(
+            !["BEGIN;", "COMMIT;", "ROLLBACK;", "START TRANSACTION;"].contains(&statement.as_str()),
+            "the migration holds transaction control: {statement}"
+        );
+        for refused in ["ALTER ", "DROP "] {
+            assert!(
+                !statement.starts_with(refused),
+                "the migration changes an existing object: {statement}"
+            );
+        }
+        assert!(
+            !statement.starts_with("CREATE OR REPLACE ")
+                || statement
+                    .starts_with("CREATE OR REPLACE FUNCTION HORSIES_KEY_RESERVATION_CLAIM("),
+            "the migration replaces another object: {statement}"
+        );
+    }
+    let claim = key_claim_text_of(text);
+    assert!(claim.contains("\n        FOR KEY SHARE;\n"), "{claim}");
+    assert!(!claim.contains("FOR UPDATE"), "{claim}");
+    assert_eq!(text.matches("\nCREATE OR REPLACE ").count(), 1);
+    assert_eq!(text.matches("\nCREATE TABLE ").count(), 1);
+    assert_eq!(
+        text.matches("\nCREATE TABLE horsies_command_answers (")
+            .count(),
+        1
+    );
+    assert_eq!(text.matches("\nCREATE INDEX ").count(), 1);
+    assert_eq!(text.matches("\nCREATE FUNCTION ").count(), 3);
+    for function in [
+        "horsies_send_in(",
+        "horsies_command_result(",
+        "horsies_command_answer_cleanup(",
+    ] {
+        assert_eq!(
+            text.matches(&format!("\nCREATE FUNCTION {function}"))
+                .count(),
+            1,
+            "{function}"
+        );
+    }
+    let files = migration_sql_file_texts();
+    assert_eq!(
         files.len(),
         BASELINE_SQL_FILE_TEXTS.len() + LATER_MIGRATION_FILES.len()
     );
     assert_eq!(files.last(), Some(&(version, name, text)));
+}
+
+/// A build whose chain ends before migration 1019 meets a database that
+/// applied migration 1019: the classification refuses it as newer.
+#[test]
+fn a_chain_without_the_send_in_refuses_a_database_that_has_it() {
+    let chain = embedded_migrations();
+    let position = send_in_position();
+    let applied: Vec<AppliedMigration> = chain[..=position].iter().map(succeeded).collect();
+
+    assert_eq!(
+        classify(ledger(applied, RUST), &chain[..position]),
+        Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
+            stored: SEND_IN_MIGRATION_VERSION,
+            own: chain[position - 1].version,
+        })),
+    );
 }
 
 /// A build whose chain ends before migration 1018 meets a database that
@@ -6197,6 +6330,7 @@ fn each_migration_declares_how_it_locks() {
             (1016, online),
             (1017, online),
             (1018, online),
+            (1019, online),
         ]
     );
     assert_eq!(

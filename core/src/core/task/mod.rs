@@ -8,6 +8,7 @@ pub mod info;
 pub mod options;
 pub mod result;
 pub mod seat_relay;
+pub mod send_in;
 pub mod send_types;
 
 pub use error::{
