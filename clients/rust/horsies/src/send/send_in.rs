@@ -22,6 +22,7 @@
 //! opens no span of its own.
 
 use std::fmt;
+use std::future::Future;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
@@ -115,6 +116,12 @@ impl<'a, C: CallerTransaction> AppTransaction<'a, C> {
     pub fn database(&self) -> &DeclaredAppDatabase {
         self.database
     }
+
+    /// The caller's transaction and its app database, for a statement of
+    /// the `_in` family.
+    pub(crate) fn parts(&mut self) -> (&mut C, &DeclaredAppDatabase) {
+        (&mut *self.caller, self.database)
+    }
 }
 
 impl<C: CallerTransaction> fmt::Debug for AppTransaction<'_, C> {
@@ -136,7 +143,8 @@ pub struct CommandId<A, R> {
 }
 
 impl<A, R> CommandId<A, R> {
-    fn of(id: horsies_core::CommandId) -> Self {
+    /// The typed id of the core's command id `id`.
+    pub(crate) fn of(id: horsies_core::CommandId) -> Self {
         Self {
             id,
             answers: PhantomData,
@@ -192,6 +200,11 @@ pub struct Queued<A, R> {
 }
 
 impl<A, R> Queued<A, R> {
+    /// The queued command `command_id`.
+    pub(crate) fn of(command_id: CommandId<A, R>) -> Self {
+        Self { command_id }
+    }
+
     /// The id of the queued command.
     pub fn command_id(&self) -> CommandId<A, R> {
         self.command_id
@@ -252,57 +265,76 @@ impl<T, E> fmt::Debug for TaskSendApplied<T, E> {
     }
 }
 
-mod sealed {
+pub(crate) mod sealed {
+    use std::future::Future;
     use std::sync::Arc;
 
-    use horsies_core::core::task::send_in::RecordedCommand;
     use horsies_core::handle::CoreConnection;
-    use horsies_core::{CommandReadError, CommandResult};
+    use horsies_core::{CommandReadError, CommandResult, PostgresBroker};
 
-    /// The decode of a command kind's answer. Only the command kinds of
+    /// The read of a command kind's answer. Only the command kinds of
     /// horsies implement it, and no caller outside this crate can name it,
     /// so `CommandAnswer` is a marker bound with no callable method.
     pub trait Sealed<R>: Sized {
-        /// The answer of what the read found for `command_id`; a task
-        /// handle of the answer reads through `reads`. Pure.
+        /// The answer of the command `command_id`, read on `broker` with the
+        /// reader of this command kind (one statement); a task handle of the
+        /// answer reads through `reads`.
         ///
-        /// Errors: [`CommandReadError::AnswerUnreadable`] for a record that
-        /// is no answer of this kind.
-        fn of_recorded(
+        /// Errors: [`CommandReadError`]; `AnswerUnreadable` for a record
+        /// that is no answer of this kind.
+        fn read<'a>(
+            broker: &'a PostgresBroker,
             command_id: horsies_core::CommandId,
-            recorded: RecordedCommand,
-            reads: &Arc<CoreConnection>,
-        ) -> Result<CommandResult<Self, R>, CommandReadError>;
+            reads: &'a Arc<CoreConnection>,
+        ) -> impl Future<Output = Result<CommandResult<Self, R>, CommandReadError>> + Send;
     }
 }
 
 /// The applied answer of one command kind, whose refused answer is `R`.
 /// [`Horsies::command_result`] reads a command id of each kind that
 /// implements it. Sealed: horsies implements it for each command kind
-/// ([`TaskSendApplied`] with [`TaskSendRefused`]).
+/// ([`TaskSendApplied`] with [`TaskSendRefused`], and
+/// [`crate::rerun::RerunApplied`] with [`crate::rerun::RerunRefused`]).
 pub trait CommandAnswer<R>: sealed::Sealed<R> {}
 
 impl<T, E> CommandAnswer<TaskSendRefused> for TaskSendApplied<T, E> {}
 
 impl<T, E> sealed::Sealed<TaskSendRefused> for TaskSendApplied<T, E> {
-    fn of_recorded(
+    fn read<'a>(
+        broker: &'a PostgresBroker,
         command_id: horsies_core::CommandId,
-        recorded: RecordedCommand,
-        reads: &Arc<CoreConnection>,
-    ) -> Result<CommandResult<Self, TaskSendRefused>, CommandReadError> {
-        let handle = |task_id: Uuid| TaskHandle::new(task_id, Arc::clone(reads));
-        Ok(match task_send_result(command_id, recorded)? {
-            CommandResult::Applied(horsies_core::TaskSendApplied::Enqueued { task_id }) => {
-                CommandResult::Applied(Self::Enqueued(handle(task_id)))
-            }
-            CommandResult::Applied(horsies_core::TaskSendApplied::KeyReplayed { task_id }) => {
-                CommandResult::Applied(Self::KeyReplayed(handle(task_id)))
-            }
-            CommandResult::Refused(refused) => CommandResult::Refused(refused),
-            CommandResult::Pending => CommandResult::Pending,
-            CommandResult::NotRecorded => CommandResult::NotRecorded,
-        })
+        reads: &'a Arc<CoreConnection>,
+    ) -> impl Future<Output = Result<CommandResult<Self, TaskSendRefused>, CommandReadError>> + Send
+    {
+        async move {
+            let recorded = broker.read_command(command_id).await?;
+            task_send_answer(command_id, recorded, reads)
+        }
     }
+}
+
+/// The task-send answer of what the read found for `command_id`; a task
+/// handle of the answer reads through `reads`. Pure.
+///
+/// Errors: [`CommandReadError::AnswerUnreadable`] for a record that is no
+/// task-send answer.
+fn task_send_answer<T, E>(
+    command_id: horsies_core::CommandId,
+    recorded: RecordedCommand,
+    reads: &Arc<CoreConnection>,
+) -> Result<CommandResult<TaskSendApplied<T, E>, TaskSendRefused>, CommandReadError> {
+    let handle = |task_id: Uuid| TaskHandle::new(task_id, Arc::clone(reads));
+    Ok(match task_send_result(command_id, recorded)? {
+        CommandResult::Applied(horsies_core::TaskSendApplied::Enqueued { task_id }) => {
+            CommandResult::Applied(TaskSendApplied::Enqueued(handle(task_id)))
+        }
+        CommandResult::Applied(horsies_core::TaskSendApplied::KeyReplayed { task_id }) => {
+            CommandResult::Applied(TaskSendApplied::KeyReplayed(handle(task_id)))
+        }
+        CommandResult::Refused(refused) => CommandResult::Refused(refused),
+        CommandResult::Pending => CommandResult::Pending,
+        CommandResult::NotRecorded => CommandResult::NotRecorded,
+    })
 }
 
 impl Horsies {
@@ -353,8 +385,7 @@ impl Horsies {
         let broker = reads.broker().await.map_err(|error| {
             CommandReadError::HandleConnectFailed(CommandReadHandleError::Open(error))
         })?;
-        let recorded = broker.read_command(command_id.id).await?;
-        <A as sealed::Sealed<R>>::of_recorded(command_id.id, recorded, &reads)
+        <A as sealed::Sealed<R>>::read(&broker, command_id.id, &reads).await
     }
 }
 
@@ -447,7 +478,7 @@ where
     ) -> Result<horsies_core::CommandId, TaskSendInError<C::Error>> {
         let handle = self.send_handle();
         let database = transaction.database.name().clone();
-        declared_on(&handle, &database)?;
+        declared_on(&handle, &database).map_err(TaskSendInError::AppDatabaseNotDeclared)?;
         let checked = checked_send(&handle, task_id, payload)?;
         let broker = handle.broker().await.map_err(|error| {
             TaskSendInError::HandleConnectFailed(SendInHandleError::Connect(error))
@@ -515,14 +546,12 @@ fn prepared_refusal<D>(refused: TaskSendError) -> TaskSendInError<D> {
 /// The app database `database` as `handle` declares it: a declared
 /// database of another app is refused by the handle that sends. Pure.
 ///
-/// Errors: [`TaskSendInError::AppDatabaseNotDeclared`]. Nothing ran.
-fn declared_on<D>(
+/// Errors: [`AppDatabaseNotDeclared`]. Nothing ran.
+pub(crate) fn declared_on(
     handle: &CoreConnection,
     database: &AppDatabaseName,
-) -> Result<(), TaskSendInError<D>> {
-    let declared = handle
-        .app_database(database.as_str())
-        .map_err(TaskSendInError::AppDatabaseNotDeclared)?;
+) -> Result<(), AppDatabaseNotDeclared> {
+    let declared = handle.app_database(database.as_str())?;
     match declared.location() {
         // The statement joins the caller's transaction directly.
         AppDatabaseLocation::SameAsHorsiesDatabase => Ok(()),

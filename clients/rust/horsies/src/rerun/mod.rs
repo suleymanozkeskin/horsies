@@ -1,19 +1,24 @@
 //! Rerun of a retained terminal task: in the app's own transaction, or in
-//! the caller's transaction through `CallerTransaction` (Python
-//! `rerun_task_in_async(connection, command, policy)`).
+//! the caller's transaction as a command of the `_in` family.
 //!
-//! A rerun reads the source task in one statement and, for an eligible
-//! source with a retained input, writes one new task with the lineage
-//! `RERUN` (`horsies_enqueue_task`), which claims the idempotency key of a
-//! keyed rerun first. Every outcome but [`RerunOutcome::Enqueued`] writes nothing.
+//! - [`Horsies::rerun_task`] reads the source and writes the new task in a
+//!   transaction of the app's handle, commits it, and answers at once
+//!   ([`RerunOutcome`]).
+//! - [`rerun_task_in`] runs in a transaction that the caller owns
+//!   ([`AppTransaction`]), so the rerun commits or rolls back with the
+//!   caller's own writes. It returns [`Queued`] with the [`RerunCommandId`]
+//!   of the command, the id of the new task. The answer of the command
+//!   ([`RerunApplied`] or [`RerunRefused`]) is read with
+//!   [`Horsies::command_result`] after the caller's commit. A refusal that
+//!   the statements know returns at the call ([`RerunInError::Refused`]),
+//!   and its answer is recorded.
 //!
-//! - [`Horsies::rerun_task`] runs both statements in a transaction of the
-//!   app's handle and commits it.
-//! - [`rerun_task_in`] runs them in a transaction that the caller owns, so
-//!   the rerun commits or rolls back with the caller's own writes. The core
-//!   builds each statement and decides the outcome; the caller's driver runs
-//!   the statements. Nothing commits inside. Adapters: `TokioPostgresCaller`
-//!   (feature `tokio-postgres`) and `SqlxCaller` (feature `sqlx`).
+//! [`rerun_task_in`] runs two statements on the caller's transaction: the
+//! read (`horsies_rerun_in_read`: the write fence, the installation check,
+//! the source read), then the new task (`horsies_rerun_in`) or the recorded
+//! refusal of the source (`horsies_rerun_in_refusal`). Nothing commits
+//! inside. Adapters: `TokioPostgresCaller` (feature `tokio-postgres`) and
+//! `SqlxCaller` (feature `sqlx`).
 //!
 //! With the feature `otel`, both hand the core the trace carrier that the
 //! global propagator injects for the caller's current OpenTelemetry context
@@ -34,123 +39,127 @@ mod sqlx_adapter;
 #[cfg(feature = "tokio-postgres")]
 mod tokio_postgres_adapter;
 
-use chrono::{DateTime, Utc};
+use std::future::Future;
+use std::sync::Arc;
+
+use chrono::Utc;
+use horsies_core::core::config::app_databases::AppDatabaseName;
+use horsies_core::handle::CoreConnection;
 use horsies_core::{
-    decode_rerun_write, prepare_rerun_write, rerun_read, BrokerError, ClientFamily,
-    RerunPreparation,
+    rerun_command_result, rerun_in_read, BrokerError, ClientFamily, CommandIdInvalid,
+    CommandReadError, CommandResult, PostgresBroker, RerunInWrite,
 };
 
 use crate::config::declared_codes;
 use crate::process_state::refuse_in_a_fork;
+use crate::send::send_in::{declared_on, sealed};
+use crate::send::{AppTransaction, CommandAnswer, CommandId, Queued};
 use crate::telemetry::rerun_trace;
 use crate::Horsies;
 
 pub use horsies_core::{
     CallerColumn, CallerRow, CallerStatement, CallerTransaction, CallerType, EnqueueRetention,
-    IdempotencyKeyError, NotEligibleReason, RecordedFamily, RegisteredTaskCodes, RerunCommand,
-    RerunEnqueuePolicy, RerunError, RerunOutcome, RerunRowError, SqlStateCode, SqlStateCodeRefused,
-    SqlStateOf, StatementValue, TaskAbsenceReason, UnknownStoredFamily, Uuid7Error,
+    IdempotencyKeyError, NotEligibleReason, RecordedFamily, RegisteredTaskCodes, RerunApplied,
+    RerunCommand, RerunEnqueuePolicy, RerunError, RerunInError, RerunInErrorCode, RerunOutcome,
+    RerunRefused, SqlStateCode, SqlStateCodeRefused, SqlStateOf, StatementValue,
+    TaskAbsenceReason, UnknownStoredFamily, Uuid7Error,
 };
 #[cfg(feature = "sqlx")]
 pub use sqlx_adapter::SqlxCaller;
 #[cfg(feature = "tokio-postgres")]
 pub use tokio_postgres_adapter::TokioPostgresCaller;
 
-/// Why a rerun in the caller's transaction failed. The rerun's write did
-/// not run, or its outcome is the driver's error; the caller decides
-/// whether to commit or roll back, and does not commit after an error.
-#[derive(Debug, thiserror::Error)]
-pub enum CallerRerunError<E> {
-    /// A statement of the rerun failed in the caller's driver. Its retry
-    /// rule is the driver's.
-    #[error("a rerun statement failed in the caller's transaction: {0}")]
-    DriverFailed(#[source] E),
-    /// The retention class of the new task has no class row: the new task
-    /// would have no history partition. Nothing is written. A precondition
-    /// of the call (Python `ValueError`).
-    #[error(
-        "retention class {key:?} is not registered: the new task would have no history \
-         partition; register the class, then rerun"
-    )]
-    ClassNotRegistered { key: String },
-    /// The database was installed by another client family, or records
-    /// none. Nothing is written. Not retryable.
-    #[error("rerun refused: this database was installed by {stored}; this is the Rust client")]
-    ClientFamilyMismatch { stored: RecordedFamily },
-    /// The family row of the database holds a value that is not a client
-    /// family: corrupt stored data. Nothing is written. Not retryable: the
-    /// same row is refused again until it is repaired.
-    #[error("rerun refused: {0}")]
-    UnknownStoredFamily(UnknownStoredFamily),
-    /// The idempotency key of the command is not valid. Nothing is written.
-    #[error("the idempotency key of the rerun is refused: {0}")]
-    IdempotencyKeyRefused(IdempotencyKeyError),
-    /// The stored retry list of the source names the custom code `code`,
-    /// and the task `task_name` of the app does not declare it. Nothing is
-    /// written. Not retryable: the same call meets it again until the app
-    /// declares the code.
-    #[error(
-        "rerun refused: the stored retry list of task '{task_name}' names the code '{retry_code}', \
-         which the task does not declare"
-    )]
-    RetryCodeNotDeclared {
-        task_name: String,
-        retry_code: String,
-    },
-    /// The stored retry list of the source names a custom code, and the app
-    /// does not register the task `task_name`, so the code cannot be
-    /// checked. Nothing is written. Not retryable: the same call meets it
-    /// again until the app registers the task.
-    #[error(
-        "rerun refused: the app does not register task '{task_name}', so the custom codes of \
-         its stored retry list cannot be checked"
-    )]
-    TaskNotRegistered { task_name: String },
-    /// The task id source refused to mint the new task's id. Nothing is
-    /// written.
-    #[error("the task id of the rerun could not be minted: {0}")]
-    IdMintRefused(Uuid7Error),
-    /// A row did not fit its statement: a defect of the adapter, or a row
-    /// outside the function's contract. Not retryable.
-    #[error("{0}")]
-    Row(RerunRowError),
+/// The id of one rerun command: a UUIDv7, the id of the task that the rerun
+/// creates. Its applied answer is [`RerunApplied`] and its refused answer
+/// [`RerunRefused`], so [`Horsies::command_result`] reads it as a rerun.
+/// The command id of a task send has other answer types: the two cannot be
+/// passed for each other.
+///
+/// ```compile_fail
+/// use horsies::rerun::RerunCommandId;
+/// use horsies::{CommandId, TaskSendApplied, TaskSendRefused};
+///
+/// fn rerun_only(_: RerunCommandId) {}
+///
+/// fn a_send_id_is_not_a_rerun_id(sent: CommandId<TaskSendApplied<u32, ()>, TaskSendRefused>) {
+///     rerun_only(sent);
+/// }
+/// ```
+pub type RerunCommandId = CommandId<RerunApplied, RerunRefused>;
+
+/// The error of a rerun in the caller's transaction on a caller's driver
+/// with the error `D`: a refusal carries the [`RerunCommandId`].
+pub type RerunInFailure<D> = RerunInError<D, RerunCommandId>;
+
+impl CommandAnswer<RerunRefused> for RerunApplied {}
+
+impl sealed::Sealed<RerunRefused> for RerunApplied {
+    fn read<'a>(
+        broker: &'a PostgresBroker,
+        command_id: horsies_core::CommandId,
+        _reads: &'a Arc<CoreConnection>,
+    ) -> impl Future<Output = Result<CommandResult<Self, RerunRefused>, CommandReadError>> + Send
+    {
+        async move {
+            let recorded = broker.read_rerun_command(command_id).await?;
+            rerun_command_result(command_id, recorded)
+        }
+    }
 }
 
-/// Rerun `command` in `transaction`, a transaction that the caller owns
-/// (Python `rerun_task_in_async(connection, command, policy,
-/// registered_task_codes=...)`), with the new task sent at `sent_at`.
-/// `codes` are the declared custom codes of the app's tasks
-/// ([`Horsies::registered_task_codes`]); the stored retry list of the
-/// source is checked against them before the write.
+/// The command id of a rerun, from its text form ([`RerunCommandId`]'s
+/// `Display`), for a read with [`Horsies::command_result`]. Pure.
 ///
-/// Statements, on `transaction`: the source read
-/// (`horsies_rerun_source_read`); for an eligible source with a retained
-/// input, one `horsies_enqueue_task` with the lineage `RERUN`. The read
-/// keeps ACCESS SHARE on the source's history leaf until the transaction
-/// ends. Nothing commits: the caller's commit keeps the new task and the
-/// key claim, its rollback drops them.
+/// Errors: [`CommandIdInvalid`] for a text that is not the canonical text
+/// of a UUIDv7.
+pub fn parse_rerun_command_id(text: &str) -> Result<RerunCommandId, CommandIdInvalid> {
+    horsies_core::CommandId::parse(text).map(CommandId::of)
+}
+
+/// Rerun `command` with `policy` in `transaction`, a transaction that the
+/// caller owns, on the app's handle (in a worker child, the child's producer
+/// handle). The rerun commits or rolls back with the caller's own writes;
+/// the call commits nothing, rolls back nothing and changes no setting.
 ///
-/// Outcomes: Python's catalog ([`RerunOutcome`]); every outcome but
-/// `Enqueued` writes nothing.
+/// In order: the app database of `transaction` on the handle, the mint of
+/// the command id, the connect of the handle with its schema install by its
+/// schema mode and its installation id (on the handle's own connections,
+/// never in `transaction`), then two statements on `transaction`: the read
+/// (the write fence, the installation check, the source read), and the new
+/// task of an eligible source or the recorded refusal of the source. The
+/// stored retry list of the source is checked against
+/// [`Horsies::registered_task_codes`] between them. The new task is sent at
+/// the time of the decision and stores the trace carrier of the caller's
+/// current context (feature `otel`), in place of a carrier that `command`
+/// holds.
 ///
-/// The new task stores the trace carrier of the caller's current context
-/// (feature `otel`; see the module doc), in place of a carrier that
-/// `command` holds.
+/// Errors: [`RerunInError`]. Each error states the transaction after it
+/// ([`RerunInError::transaction_after`]) and its retry rule
+/// ([`RerunInError::retry`]). A refusal ([`RerunInError::Refused`]) carries
+/// the [`RerunCommandId`], for [`Horsies::command_result`] after the
+/// caller's commit, and leaves the transaction usable. `AsyncContext` and
+/// `TransactionNotUsable` do not occur here: the adapter types prove an
+/// open transaction.
 ///
-/// Errors: [`CallerRerunError`]. After an error the transaction may hold
-/// the key claim or the new row; the caller does not commit it.
-pub async fn rerun_task_in<T>(
-    transaction: &mut T,
+/// # Panics
+///
+/// In a process that was forked without `exec` after the core's process
+/// runtime started. Nothing ran.
+pub async fn rerun_task_in<C: CallerTransaction>(
+    app: &Horsies,
+    transaction: &mut AppTransaction<'_, C>,
     command: &RerunCommand,
     policy: &RerunEnqueuePolicy,
-    codes: &RegisteredTaskCodes,
-    sent_at: DateTime<Utc>,
-) -> Result<RerunOutcome, CallerRerunError<T::Error>>
-where
-    T: CallerTransaction,
-{
+) -> Result<Queued<RerunApplied, RerunRefused>, RerunInFailure<C::Error>> {
+    refuse_in_a_fork(format_args!(
+        "rerun in the caller's transaction of task {}",
+        command.source_task_id()
+    ));
     let command = traced(command.clone());
-    rerun_command_in(transaction, &command, policy, codes, sent_at).await
+    match rerun_command_in(app, transaction, &command, policy).await {
+        Ok(command_id) => Ok(Queued::of(CommandId::of(command_id))),
+        Err(error) => Err(error.map_command_id(CommandId::of)),
+    }
 }
 
 /// `command` with the trace carrier of the caller's current context
@@ -159,72 +168,81 @@ fn traced(command: RerunCommand) -> RerunCommand {
     command.with_trace(rerun_trace())
 }
 
-/// The statements of [`rerun_task_in`] for `command` as it is: its trace
-/// is the one that the new task stores.
+/// The steps of [`rerun_task_in`] for `command` as it is: its trace is the
+/// one that the new task stores.
 ///
-/// Errors: [`CallerRerunError`], as [`rerun_task_in`].
-async fn rerun_command_in<T>(
-    transaction: &mut T,
+/// Errors: [`RerunInError`] with the core's command id.
+async fn rerun_command_in<C: CallerTransaction>(
+    app: &Horsies,
+    transaction: &mut AppTransaction<'_, C>,
     command: &RerunCommand,
     policy: &RerunEnqueuePolicy,
-    codes: &RegisteredTaskCodes,
-    sent_at: DateTime<Utc>,
-) -> Result<RerunOutcome, CallerRerunError<T::Error>>
-where
-    T: CallerTransaction,
-{
-    let read = rerun_read(command, policy);
-    let row = transaction
-        .query_one(&read)
+) -> Result<horsies_core::CommandId, RerunInError<C::Error>> {
+    let handle = app.reads_handle();
+    let (caller, database) = transaction.parts();
+    let database = database.name().clone();
+    declared_on(&handle, &database).map_err(RerunInError::AppDatabaseNotDeclared)?;
+    let command_id = horsies_core::CommandId::mint().map_err(RerunInError::IdMintRefused)?;
+    let broker = handle.broker().await.map_err(|error| {
+        RerunInError::HandleConnectFailed(horsies_core::SendInHandleError::Connect(error))
+    })?;
+    let installation = broker
+        .send_in_installation()
         .await
-        .map_err(CallerRerunError::DriverFailed)?;
-    let prepared = prepare_rerun_write(
-        &read,
-        &row,
-        command,
-        policy,
-        codes,
-        ClientFamily::Rust,
-        sent_at,
-    )
-    .map_err(CallerRerunError::Row)?;
-    let write = match prepared {
-        RerunPreparation::Write(write) => write,
-        RerunPreparation::Refused(refusal) => return Ok(refusal.into()),
-        RerunPreparation::ClassNotRegistered { class_key } => {
-            return Err(CallerRerunError::ClassNotRegistered { key: class_key })
+        .map_err(RerunInError::HandleConnectFailed)?;
+    let read = rerun_in_read(command, policy, command_id, installation);
+    let row = run(&broker, &mut *caller, &database, read.statement()).await?;
+    let write = read
+        .decide(
+            &row,
+            &app.registered_task_codes(),
+            ClientFamily::Rust,
+            Utc::now(),
+        )
+        .map_err(|stop| stop.into_error(database.clone(), command_id))?;
+    answer_of(&broker, caller, database, &write).await
+}
+
+/// Run `write` on `caller` and read its answer: the command id when the
+/// rerun is queued.
+///
+/// Errors: the refusal of the row, or the classified driver error.
+async fn answer_of<C: CallerTransaction>(
+    broker: &PostgresBroker,
+    caller: &mut C,
+    database: AppDatabaseName,
+    write: &RerunInWrite,
+) -> Result<horsies_core::CommandId, RerunInError<C::Error>> {
+    let row = run(broker, caller, &database, write.statement()).await?;
+    match write.answer(&row) {
+        Ok(_applied) => Ok(write.command_id()),
+        Err(stop) => Err(stop.into_error(database, write.command_id())),
+    }
+}
+
+/// Run `statement` on `caller`, the caller's transaction on `database`, and
+/// read its one row. A driver error is classified on the app's handle
+/// `broker` ([`PostgresBroker::caller_statement_failure`]: a missing
+/// function or table reads the stored line there, never in the caller's
+/// transaction).
+///
+/// Errors: the classified driver error.
+async fn run<C: CallerTransaction>(
+    broker: &PostgresBroker,
+    caller: &mut C,
+    database: &AppDatabaseName,
+    statement: &CallerStatement,
+) -> Result<CallerRow, RerunInError<C::Error>> {
+    match caller.query_one(statement).await {
+        Ok(row) => Ok(row),
+        Err(driver_error) => {
+            let sql_state = C::sql_state(&driver_error);
+            Err(broker
+                .caller_statement_failure(database.clone(), sql_state, driver_error)
+                .await
+                .into())
         }
-        RerunPreparation::ClientFamilyMismatch { stored, own: _ } => {
-            return Err(CallerRerunError::ClientFamilyMismatch { stored })
-        }
-        RerunPreparation::UnknownStoredFamily(unknown) => {
-            return Err(CallerRerunError::UnknownStoredFamily(unknown))
-        }
-        RerunPreparation::IdempotencyKeyRefused(refused) => {
-            return Err(CallerRerunError::IdempotencyKeyRefused(refused))
-        }
-        RerunPreparation::RetryCodeNotDeclared {
-            task_name,
-            retry_code,
-        } => {
-            return Err(CallerRerunError::RetryCodeNotDeclared {
-                task_name,
-                retry_code,
-            })
-        }
-        RerunPreparation::TaskNotRegistered { task_name } => {
-            return Err(CallerRerunError::TaskNotRegistered { task_name })
-        }
-        RerunPreparation::IdMintRefused(refused) => {
-            return Err(CallerRerunError::IdMintRefused(refused))
-        }
-    };
-    let row = transaction
-        .query_one(write.statement())
-        .await
-        .map_err(CallerRerunError::DriverFailed)?;
-    let written = decode_rerun_write(&write, &row).map_err(CallerRerunError::Row)?;
-    Ok(written.into())
+    }
 }
 
 /// Why a rerun in the app's own transaction failed.
@@ -298,244 +316,99 @@ mod tests {
     use std::future::Future;
 
     use super::*;
+    use crate::send::DeclaredAppDatabase;
     use uuid::Uuid;
 
-    /// A transaction that answers each statement with the next row, and
-    /// records the statements it ran.
-    struct ScriptedTransaction {
-        rows: Vec<CallerRow>,
+    /// A transaction that records the statements it was given and answers
+    /// none of them.
+    struct RecordingTransaction {
         ran: Vec<&'static str>,
     }
 
     #[derive(Debug, thiserror::Error)]
-    #[error("scripted driver failure")]
-    struct ScriptedFailure;
+    #[error("recording driver failure")]
+    struct RecordingFailure;
 
-    impl CallerTransaction for ScriptedTransaction {
-        type Error = ScriptedFailure;
+    impl CallerTransaction for RecordingTransaction {
+        type Error = RecordingFailure;
 
         fn query_one(
             &mut self,
             statement: &CallerStatement,
-        ) -> impl Future<Output = Result<CallerRow, ScriptedFailure>> + Send {
+        ) -> impl Future<Output = Result<CallerRow, RecordingFailure>> + Send {
             self.ran.push(statement.name());
-            let next = match self.rows.is_empty() {
-                true => Err(ScriptedFailure),
-                false => Ok(self.rows.remove(0)),
-            };
-            async move { next }
+            async move { Err(RecordingFailure) }
         }
 
-        fn sql_state(_error: &ScriptedFailure) -> SqlStateOf {
+        fn sql_state(_error: &RecordingFailure) -> SqlStateOf {
             SqlStateOf::NotADatabaseError
         }
     }
 
-    fn source_read_row(
-        statement: &CallerStatement,
-        values: &[(&str, StatementValue)],
-    ) -> CallerRow {
-        CallerRow::new(
-            statement
-                .columns()
+    /// An app that declares the app databases `names`, on an address with
+    /// no server: no test here reaches it.
+    fn app_declaring(names: &[&'static str]) -> Horsies {
+        let databases = crate::AppDatabases::new(
+            names
                 .iter()
-                .map(|column: &CallerColumn| {
-                    values
-                        .iter()
-                        .find(|(name, _)| *name == column.name)
-                        .map(|(_, value)| value.clone())
-                        .unwrap_or(StatementValue::Null(column.value_type))
-                })
-                .collect(),
+                .map(|name| (*name, crate::AppDatabase::same_as_horsies_database())),
         )
+        .expect("valid app database names");
+        Horsies::new(crate::AppConfig {
+            app_databases: databases,
+            ..crate::AppConfig::from_database_url(
+                "postgresql://127.0.0.1:1/nothing",
+                crate::OutageTolerance::none(),
+                crate::TEST_KEY_HORIZON,
+            )
+        })
+        .expect("an app")
     }
 
-    fn command() -> RerunCommand {
-        RerunCommand::new(Uuid::new_v4(), None, None)
+    /// The app database `core` of an app that declares it.
+    fn core_of(app: &Horsies) -> DeclaredAppDatabase {
+        app.app_database("core").expect("a declared app database")
     }
 
+    /// A rerun through an app that does not declare the app database of the
+    /// transaction (resolved by another app) is refused by the handle that
+    /// reruns, before any statement and before any connect.
     #[tokio::test]
-    async fn an_absent_source_answers_python_s_outcome_and_writes_nothing() {
-        let command = command();
-        let policy = RerunEnqueuePolicy::standard(true);
-        let read = rerun_read(&command, &policy);
-        let row = source_read_row(
-            &read,
-            &[
-                ("class_registered", StatementValue::Bool(true)),
-                ("client_family", StatementValue::Text("RUST".to_owned())),
-                ("location", StatementValue::Text("ABSENT".to_owned())),
-                (
-                    "absence_reason",
-                    StatementValue::Text("WITHIN_RETAINED_HISTORY".to_owned()),
-                ),
-            ],
-        );
-        let mut transaction = ScriptedTransaction {
-            rows: vec![row],
-            ran: Vec::new(),
-        };
-        let outcome = rerun_task_in(
-            &mut transaction,
-            &command,
-            &policy,
-            &RegisteredTaskCodes::NONE,
-            Utc::now(),
-        )
-        .await
-        .unwrap();
-        assert!(
-            matches!(outcome, RerunOutcome::SourceAbsent { task_id, .. } if task_id == command.source_task_id()),
-            "{outcome:?}"
-        );
-        assert_eq!(transaction.ran, vec![read.name()]);
-    }
-
-    #[tokio::test]
-    async fn a_database_of_the_python_client_is_refused_before_the_write() {
-        let command = command();
-        let policy = RerunEnqueuePolicy::standard(true);
-        let read = rerun_read(&command, &policy);
-        let row = source_read_row(
-            &read,
-            &[
-                ("class_registered", StatementValue::Bool(true)),
-                ("client_family", StatementValue::Text("PYTHON".to_owned())),
-            ],
-        );
-        let mut transaction = ScriptedTransaction {
-            rows: vec![row],
-            ran: Vec::new(),
-        };
+    async fn a_database_that_the_rerunning_app_does_not_declare_is_refused_first() {
+        let declaring = app_declaring(&["core"]);
+        let other = app_declaring(&["billing"]);
+        let core = core_of(&declaring);
+        let mut caller = RecordingTransaction { ran: Vec::new() };
+        let command = RerunCommand::new(Uuid::new_v4(), None, None);
         let refused = rerun_task_in(
-            &mut transaction,
+            &other,
+            &mut AppTransaction::new(&mut caller, &core),
             &command,
-            &policy,
-            &RegisteredTaskCodes::NONE,
-            Utc::now(),
-        )
-        .await
-        .unwrap_err();
-        assert!(
-            matches!(
-                refused,
-                CallerRerunError::ClientFamilyMismatch {
-                    stored: RecordedFamily::Recorded(ClientFamily::Python)
-                }
-            ),
-            "{refused:?}"
-        );
-        assert_eq!(transaction.ran.len(), 1);
-    }
-
-    /// A family value that is not a client family ends the rerun with the
-    /// named error and its stored value, before the write; no panic.
-    #[tokio::test]
-    async fn a_family_value_that_is_no_client_family_is_refused_before_the_write() {
-        let command = command();
-        let policy = RerunEnqueuePolicy::standard(true);
-        let read = rerun_read(&command, &policy);
-        let row = source_read_row(
-            &read,
-            &[
-                ("class_registered", StatementValue::Bool(true)),
-                ("client_family", StatementValue::Text("GO".to_owned())),
-            ],
-        );
-        let mut transaction = ScriptedTransaction {
-            rows: vec![row],
-            ran: Vec::new(),
-        };
-        let refused = rerun_task_in(
-            &mut transaction,
-            &command,
-            &policy,
-            &RegisteredTaskCodes::NONE,
-            Utc::now(),
-        )
-        .await
-        .unwrap_err();
-        assert!(
-            matches!(
-                &refused,
-                CallerRerunError::UnknownStoredFamily(UnknownStoredFamily { stored })
-                    if stored == "GO"
-            ),
-            "{refused:?}"
-        );
-        assert_eq!(transaction.ran.len(), 1);
-    }
-
-    #[tokio::test]
-    async fn an_unregistered_class_is_refused_before_the_write() {
-        let command = command();
-        let retention = EnqueueRetention::Period(
-            horsies_core::RetentionDays::parse_period(chrono::Duration::days(9)).unwrap(),
-        );
-        let policy = RerunEnqueuePolicy::new(retention, true, chrono::Duration::hours(24)).unwrap();
-        let read = rerun_read(&command, &policy);
-        let row = source_read_row(
-            &read,
-            &[
-                ("class_registered", StatementValue::Bool(false)),
-                ("client_family", StatementValue::Text("RUST".to_owned())),
-            ],
-        );
-        let mut transaction = ScriptedTransaction {
-            rows: vec![row],
-            ran: Vec::new(),
-        };
-        let refused = rerun_task_in(
-            &mut transaction,
-            &command,
-            &policy,
-            &RegisteredTaskCodes::NONE,
-            Utc::now(),
-        )
-        .await
-        .unwrap_err();
-        assert!(
-            matches!(&refused, CallerRerunError::ClassNotRegistered { key } if key == "standard_9d"),
-            "{refused:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_driver_failure_is_the_driver_error() {
-        let mut transaction = ScriptedTransaction {
-            rows: Vec::new(),
-            ran: Vec::new(),
-        };
-        let refused = rerun_task_in(
-            &mut transaction,
-            &command(),
             &RerunEnqueuePolicy::standard(true),
-            &RegisteredTaskCodes::NONE,
-            Utc::now(),
         )
         .await
-        .unwrap_err();
+        .expect_err("the app does not declare core");
         assert!(
-            matches!(refused, CallerRerunError::DriverFailed(ScriptedFailure)),
+            matches!(&refused, RerunInError::AppDatabaseNotDeclared(_)),
             "{refused:?}"
         );
+        assert_eq!(
+            refused.transaction_after(),
+            horsies_core::CallerTransactionAfter::Unchanged
+        );
+        assert!(caller.ran.is_empty(), "{:?}", caller.ran);
     }
 
-    #[tokio::test]
-    async fn a_row_that_does_not_fit_the_read_is_a_row_error() {
-        let mut transaction = ScriptedTransaction {
-            rows: vec![CallerRow::new(vec![StatementValue::Bool(true)])],
-            ran: Vec::new(),
-        };
-        let refused = rerun_task_in(
-            &mut transaction,
-            &command(),
-            &RerunEnqueuePolicy::standard(true),
-            &RegisteredTaskCodes::NONE,
-            Utc::now(),
-        )
-        .await
-        .unwrap_err();
-        assert!(matches!(refused, CallerRerunError::Row(_)), "{refused:?}");
+    /// The text form of a rerun command id reads back as the same id, and a
+    /// text that is not a UUIDv7 is refused.
+    #[test]
+    fn a_rerun_command_id_reads_back_from_its_text() {
+        let id = horsies_core::CommandId::mint().expect("a command id");
+        let typed: RerunCommandId = CommandId::of(id);
+        assert_eq!(parse_rerun_command_id(&typed.to_string()), Ok(typed));
+        assert_eq!(
+            parse_rerun_command_id(&Uuid::new_v4().to_string()),
+            Err(CommandIdInvalid::NotVersion7 { version: 4 })
+        );
     }
 }

@@ -7,7 +7,7 @@
 mod catalog;
 mod function;
 mod options;
-mod send_in;
+pub(crate) mod send_in;
 
 pub use catalog::TaskFunctionNotFound;
 pub use function::{TaskFunction, TaskFunctionWithOptions};
