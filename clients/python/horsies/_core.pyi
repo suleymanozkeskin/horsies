@@ -207,12 +207,12 @@ class CoreHandle:
         """
     def task_send_command_result_async(self, command_id: uuid.UUID) -> asyncio.Future[CommandEnqueuedRecord | CommandKeyReplayedRecord | CommandKeyConflictRecord | CommandClassNotRegisteredRecord | CommandPendingRecord | CommandNotRecordedRecord | CommandReadHandleFailedRecord | CommandReadFailedRecord | CommandAnswerUnreadableRecord]:
         """The awaitable form of the method above."""
-    def prepare_rerun_in(self, command: RerunCommandRecord, policy: RerunPolicyRecord) -> RerunInReadPrepared | RerunInIdMintRefusedRecord | SendInHandleFailed:
+    def prepare_rerun_in(self, command: RerunCommandRecord, policy: RerunPolicyRecord) -> RerunInReadPrepared | RerunInValidationFailedRecord | SendInHandleFailed:
         """Mint the command id of one rerun in the caller's transaction, read the installation id
         on the handle (installing the schema once, by its schema mode) and build the first
         statement. Nothing is written in the caller's transaction.
         """
-    def prepare_rerun_in_async(self, command: RerunCommandRecord, policy: RerunPolicyRecord) -> asyncio.Future[RerunInReadPrepared | RerunInIdMintRefusedRecord | SendInHandleFailed]:
+    def prepare_rerun_in_async(self, command: RerunCommandRecord, policy: RerunPolicyRecord) -> asyncio.Future[RerunInReadPrepared | RerunInValidationFailedRecord | SendInHandleFailed]:
         """The awaitable form of the method above."""
     def rerun_in_failure(self, database: DeclaredAppDatabase, sql_state: str | None, *, connection_lost: bool) -> RerunInRefusedRecord | SendInLineAdvanced | SendInLineNotYetAdvanced | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused:
         """The rerun error of a rerun statement that the caller's driver failed on database, with
@@ -2857,12 +2857,10 @@ class RerunInWritePrepared:
 
 
 @final
-class RerunInIdMintRefusedRecord:
-    """The command id of the rerun could not be minted (cause). message is the core's text.
-    Nothing was sent; the caller's transaction is unchanged.
+class RerunInValidationFailedRecord:
+    """The rerun was refused before any statement: its command id could not be minted. message
+    is the core's text. Nothing was sent; the caller's transaction is unchanged.
     """
-    @property
-    def cause(self) -> str: ...
     @property
     def message(self) -> str: ...
 
@@ -2870,6 +2868,8 @@ class RerunInIdMintRefusedRecord:
 @final
 class RerunSourceLiveRecord:
     """The source is live; its own lifecycle owns its retry."""
+    @property
+    def source_task_id(self) -> uuid.UUID: ...
 
 
 @final
@@ -2878,12 +2878,16 @@ class RerunSourceAbsentRecord:
     the absence.
     """
     @property
+    def source_task_id(self) -> uuid.UUID: ...
+    @property
     def reason(self) -> Literal['PREDATES_RETAINED_HISTORY', 'WITHIN_RETAINED_HISTORY', 'NOT_CLASSIFIED']: ...
 
 
 @final
 class RerunSourceCorruptRecord:
     """The source history row does not decode; detail names why."""
+    @property
+    def source_task_id(self) -> uuid.UUID: ...
     @property
     def detail(self) -> str: ...
 
@@ -2892,6 +2896,8 @@ class RerunSourceCorruptRecord:
 class RerunNotEligibleRecord:
     """The source is not eligible for a rerun."""
     @property
+    def source_task_id(self) -> uuid.UUID: ...
+    @property
     def reason(self) -> Literal['COMPLETED_SOURCE', 'WORKFLOW_TASK']: ...
 
 
@@ -2899,12 +2905,16 @@ class RerunNotEligibleRecord:
 class RerunInputUnavailableRecord:
     """The source stores no input envelope; disposition is its stored reason."""
     @property
-    def disposition(self) -> str: ...
+    def source_task_id(self) -> uuid.UUID: ...
+    @property
+    def disposition(self) -> Literal['OVER_BOUND', 'DECLINED_BY_POLICY', 'NEVER_ELIGIBLE']: ...
 
 
 @final
 class RerunInputCorruptRecord:
     """The stored envelope, its input or its options fail their checks; detail names why."""
+    @property
+    def source_task_id(self) -> uuid.UUID: ...
     @property
     def detail(self) -> str: ...
 
@@ -2915,12 +2925,16 @@ class RerunKeyConflictRecord:
     included).
     """
     @property
+    def source_task_id(self) -> uuid.UUID: ...
+    @property
     def owner_task_id(self) -> uuid.UUID: ...
 
 
 @final
 class RerunClassNotRegisteredRecord:
     """The database has no retention class class_key."""
+    @property
+    def source_task_id(self) -> uuid.UUID: ...
     @property
     def class_key(self) -> str: ...
 

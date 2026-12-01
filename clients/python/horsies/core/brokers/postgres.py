@@ -79,7 +79,7 @@ from horsies._core import (
     RerunCommandRecord,
     RerunInClientFamilyMismatchRecord,
     RerunInIdempotencyKeyRefusedRecord,
-    RerunInIdMintRefusedRecord,
+    RerunInValidationFailedRecord,
     RerunInReadPrepared,
     RerunInRefusedRecord,
     RerunInRetryCodeNotDeclaredRecord,
@@ -885,7 +885,7 @@ type CommandResultAnswer = (
 )
 """What the read of a task send's answer gives, or the refusal of the core
 call."""
-type RerunInPrepareAnswer = RerunInReadPrepared | RerunInIdMintRefusedRecord | SendInHandleFailed | CoreCallRefusal
+type RerunInPrepareAnswer = RerunInReadPrepared | RerunInValidationFailedRecord | SendInHandleFailed | CoreCallRefusal
 """What the preparation of a rerun in the caller's transaction gives: the
 first statement, the refusal to mint the command id, the failure of the
 app's handle, or the refusal of the core call."""
@@ -928,8 +928,6 @@ type RerunCommandResultAnswer = (
     | CoreCallRefusal
 )
 """What the read of a rerun's answer gives, or the refusal of the core call."""
-type CommandRecorded = CommandResultAnswer | RerunCommandResultAnswer
-"""What the read of the answer of a command of any kind gives."""
 type RerunInputPolicy = Literal['APP_DEFAULT', 'KEEP', 'DROP']
 
 

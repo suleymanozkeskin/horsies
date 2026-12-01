@@ -31,6 +31,7 @@ from horsies import (
     CommandNotRecorded,
     CommandRefused,
     Err,
+    InputDisposition,
     InstallationRecorded,
     Ok,
     Queued,
@@ -261,12 +262,12 @@ def test_a_live_source_is_refused_at_the_call_and_the_transaction_commits(
     source = seed(failed=False)
     with blocking_transaction(driver) as connection:
         refused = _refusal(_rerun(connection, app, _command(source)))
-        assert refused.refusal == RerunSourceLive()
+        assert refused.refusal == RerunSourceLive(source_task_id=source)
         assert refused.transaction_after is CallerTransactionAfter.USABLE_ANSWER_WRITTEN
         assert refused.retry is SendInRetry.WHEN_CAUSE_CLEARS
         # The transaction is usable after the refusal.
         _ = connection.execute(text("SELECT 1") if driver is Driver.SQLALCHEMY else "SELECT 1")
-    assert app.command_result(refused.command_id) == Ok(CommandRefused(RerunSourceLive()))
+    assert app.command_result(refused.command_id) == Ok(CommandRefused(RerunSourceLive(source_task_id=source)))
 
 
 @DRIVERS
@@ -284,12 +285,15 @@ def test_a_refusal_that_rolls_back_is_not_recorded(app: Horsies, driver: Driver)
 @DRIVERS
 def test_an_absent_source_is_refused_with_its_reason(app: Horsies, driver: Driver) -> None:
     _ = seed()  # registers the retention class of the policy
+    absent = uuid4()
     with blocking_transaction(driver) as connection:
-        refused = _refusal(_rerun(connection, app, _command(uuid4())))
+        refused = _refusal(_rerun(connection, app, _command(absent)))
     assert isinstance(refused.refusal, RerunSourceAbsent)
+    assert refused.refusal.source_task_id == absent
     match app.command_result(refused.command_id):
-        case Ok(CommandRefused(RerunSourceAbsent(reason=reason))):
+        case Ok(CommandRefused(RerunSourceAbsent(source_task_id=found, reason=reason))):
             assert reason == refused.refusal.reason
+            assert found == absent
         case other:
             raise AssertionError(f"the recorded absence gave {other!r}")
 
@@ -299,9 +303,15 @@ def test_input_that_was_not_retained_is_unavailable(app: Horsies, driver: Driver
     source = seed(retain=False)
     with blocking_transaction(driver) as connection:
         refused = _refusal(_rerun(connection, app, _command(source)))
-    assert refused.refusal == RerunInputUnavailable(disposition="DECLINED_BY_POLICY")
+    assert refused.refusal == RerunInputUnavailable(
+        source_task_id=source, disposition=InputDisposition.DECLINED_BY_POLICY,
+    )
     assert app.command_result(refused.command_id) == Ok(
-        CommandRefused(RerunInputUnavailable(disposition="DECLINED_BY_POLICY")),
+        CommandRefused(
+            RerunInputUnavailable(
+                source_task_id=source, disposition=InputDisposition.DECLINED_BY_POLICY,
+            ),
+        ),
     )
 
 
@@ -332,10 +342,16 @@ def test_a_key_held_by_another_command_is_a_conflict(app: Horsies, driver: Drive
         first = _queued(_rerun(connection, app, _command(first_source, key=key)))
     with blocking_transaction(driver) as connection:
         refused = _refusal(_rerun(connection, app, _command(second_source, key=key)))
-    assert refused.refusal == RerunKeyConflict(owner_task_id=first.command_id.value)
+    assert refused.refusal == RerunKeyConflict(
+        source_task_id=second_source, owner_task_id=first.command_id.value,
+    )
     assert refused.transaction_after is CallerTransactionAfter.USABLE_ANSWER_WRITTEN
     assert app.command_result(refused.command_id) == Ok(
-        CommandRefused(RerunKeyConflict(owner_task_id=first.command_id.value)),
+        CommandRefused(
+            RerunKeyConflict(
+                source_task_id=second_source, owner_task_id=first.command_id.value,
+            ),
+        ),
     )
 
 
@@ -345,6 +361,7 @@ def test_a_class_that_is_not_registered_writes_nothing(app: Horsies, driver: Dri
     with blocking_transaction(driver) as connection:
         refused = _refusal(_rerun(connection, app, _command(source), days=UNREGISTERED_DAYS))
     assert refused.refusal == RerunRetentionClassNotRegistered(
+        source_task_id=source,
         class_key=_class_key(UNREGISTERED_DAYS),
     )
     assert refused.transaction_after is CallerTransactionAfter.USABLE_NOTHING_WRITTEN

@@ -37,6 +37,7 @@ from horsies import (
     CallerTransactionAfter,
     FamilyNotRecorded,
     FamilyRecorded,
+    InputDisposition,
     RerunInClientFamilyMismatch,
     RerunInRefused,
     RerunInRetryCodeNotDeclared,
@@ -401,12 +402,15 @@ class TestRerunEndToEnd:
                 case Err(
                     RerunInRefused(
                         command_id=command_id,
-                        refusal=RerunRetentionClassNotRegistered(class_key=class_key),
+                        refusal=RerunRetentionClassNotRegistered(
+                            source_task_id=refused_source, class_key=class_key
+                        ),
                         transaction_after=CallerTransactionAfter.USABLE_NOTHING_WRITTEN,
                         retry=SendInRetry.IN_NEW_TRANSACTION,
                     )
                 ):
                     assert class_key == period_class_key(NEVER_REGISTERED_DAYS)
+                    assert refused_source == UUID(source)
                 case other:
                     raise AssertionError(f'an unregistered class gave {other!r}')
             assert await task_count(connection) == before, 'a refused rerun must write nothing'
@@ -475,7 +479,7 @@ class TestTypedRefusals:
                 RerunCommand(source_task_id=UUID(live), good_until=None),
                 policy(),
             )
-            assert refusal_of(result) == RerunSourceLive()
+            assert refusal_of(result) == RerunSourceLive(source_task_id=UUID(live))
 
     @pytest.mark.asyncio
     async def test_absent_source_classifies(
@@ -491,7 +495,7 @@ class TestTypedRefusals:
                 policy(),
             )
             assert refusal_of(result) == RerunSourceAbsent(
-                reason=TaskAbsenceReason.NOT_CLASSIFIED
+                source_task_id=UUID(ghost), reason=TaskAbsenceReason.NOT_CLASSIFIED
             )
 
     @pytest.mark.asyncio
@@ -526,7 +530,7 @@ class TestTypedRefusals:
                 policy(),
             )
             assert refusal_of(result) == RerunNotEligible(
-                reason=NotEligibleReason.COMPLETED_SOURCE
+                source_task_id=UUID(task_id), reason=NotEligibleReason.COMPLETED_SOURCE
             )
 
     @pytest.mark.asyncio
@@ -564,7 +568,7 @@ class TestTypedRefusals:
                 policy(),
             )
             assert refusal_of(result) == RerunNotEligible(
-                reason=NotEligibleReason.WORKFLOW_TASK
+                source_task_id=UUID(task_id), reason=NotEligibleReason.WORKFLOW_TASK
             )
 
     @pytest.mark.asyncio
@@ -593,7 +597,7 @@ class TestTypedRefusals:
                 policy(),
             )
             assert refusal_of(result) == RerunInputUnavailable(
-                disposition='DECLINED_BY_POLICY'
+                source_task_id=UUID(source), disposition=InputDisposition.DECLINED_BY_POLICY
             )
 
     @pytest.mark.asyncio
@@ -679,12 +683,12 @@ class TestTypedRefusals:
                 case Err(
                     RerunInRefused(
                         command_id=command_id,
-                        refusal=RerunSourceLive(),
+                        refusal=RerunSourceLive(source_task_id=live_source),
                         transaction_after=CallerTransactionAfter.USABLE_ANSWER_WRITTEN,
                         retry=SendInRetry.WHEN_CAUSE_CLEARS,
                     )
                 ):
-                    pass
+                    assert live_source == UUID(live)
                 case other:
                     raise AssertionError(f'a live source gave {other!r}')
             answer = await recorded_answer(connection, command_id.value)

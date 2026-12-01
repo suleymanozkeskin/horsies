@@ -141,7 +141,6 @@ from horsies.core.models.workflow.nodes import stored_kwargs
 from horsies.core.codec.validation_errors import ValueValidationError, exception_text
 from horsies.core.types.core_failure import call_refusal_or_raise
 from horsies.core.types.result import Err, Ok, Result, is_err
-from horsies.core.send_in.flow import read_command_async, read_command_blocking
 from horsies.core.send_in.rerun_flow import (
     RERUN_ANSWERS,
     rerun_in_async,
@@ -2289,13 +2288,13 @@ class Horsies:
                     'Horsies.command_result()', 'app.command_result_async(...)',
                 ),
             ))
-        return read_command_blocking(self.get_broker(), command_id)
+        return command_id.answers.read_blocking(self.get_broker(), command_id.value)
 
     async def command_result_async[A, R](
         self, command_id: CommandId[A, R],
     ) -> Result[CommandResult[A, R], CommandReadError]:
         """The awaitable form of `command_result`."""
-        return await read_command_async(self.get_broker(), command_id)
+        return await command_id.answers.read_async(self.get_broker(), command_id.value)
 
     def get_broker(self) -> 'PostgresBroker':
         """Get the configured PostgreSQL broker for this app.

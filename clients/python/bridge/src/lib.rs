@@ -339,7 +339,7 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<operations::rerun::PreparedStatementRecord>()?;
     module.add_class::<operations::rerun_in::RerunInReadPrepared>()?;
     module.add_class::<operations::rerun_in::RerunInWritePrepared>()?;
-    module.add_class::<operations::rerun_in::RerunInIdMintRefusedRecord>()?;
+    module.add_class::<operations::rerun_in::RerunInValidationFailedRecord>()?;
     module.add_class::<operations::rerun_in::RerunSourceLiveRecord>()?;
     module.add_class::<operations::rerun_in::RerunSourceAbsentRecord>()?;
     module.add_class::<operations::rerun_in::RerunSourceCorruptRecord>()?;

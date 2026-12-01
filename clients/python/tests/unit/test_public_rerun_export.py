@@ -28,6 +28,8 @@ CATALOG_EXPORTS = (
     'RerunInErrorCode',
     'TransactionNotUsableReason',
     'TaskAbsenceReason',
+    'ClientFamily',
+    'InputDisposition',
 )
 
 REMOVED = (
@@ -37,6 +39,7 @@ REMOVED = (
     'RerunOutcome',
     'RerunKeyReplay',
     'TransactionNotUsable',
+    'RerunInIdMintRefused',
 )
 
 
