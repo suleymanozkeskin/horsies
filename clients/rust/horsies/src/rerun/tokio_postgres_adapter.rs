@@ -5,15 +5,19 @@ use horsies_core::{
     CallerColumn, CallerRow, CallerStatement, CallerTransaction, CallerType, SqlStateOf,
     StatementValue,
 };
-use tokio_postgres::types::{FromSql, ToSql};
+use tokio_postgres::types::{FromSql, ToSql, Type};
 use tokio_postgres::{Row, Transaction};
 
 /// The caller's `tokio_postgres` transaction, for [`super::rerun_task_in`]
 /// and for `TaskFunction::send_in` (through `AppTransaction`).
 /// Each statement runs with its positional text, each value with its own
-/// Rust type (the text casts every parameter), and each column is read as
-/// its declared type. Nothing commits: the caller commits or rolls back
-/// `transaction`.
+/// Rust type and the PostgreSQL type of its declared type (the text casts
+/// every parameter), and each column is read as its declared type. The
+/// statement is unnamed and runs in one round trip
+/// (`Transaction::query_typed_one`: parse, bind, describe, execute, sync):
+/// no prepared statement outlives the call, so a PgBouncer transaction pool
+/// with `max_prepared_statements = 0` serves it. Nothing commits: the
+/// caller commits or rolls back `transaction`.
 pub struct TokioPostgresCaller<'a, 't> {
     transaction: &'a mut Transaction<'t>,
 }
@@ -33,11 +37,14 @@ impl CallerTransaction for TokioPostgresCaller<'_, '_> {
         &mut self,
         statement: &CallerStatement,
     ) -> Result<CallerRow, tokio_postgres::Error> {
-        let parameters: Vec<&(dyn ToSql + Sync)> =
-            statement.parameters().iter().map(sql_value).collect();
+        let parameters: Vec<(&(dyn ToSql + Sync), Type)> = statement
+            .parameters()
+            .iter()
+            .map(|value| (sql_value(value), sql_type(value.caller_type())))
+            .collect();
         let row = self
             .transaction
-            .query_one(statement.sql(), &parameters)
+            .query_typed_one(statement.sql(), &parameters)
             .await?;
         statement
             .columns()
@@ -83,6 +90,21 @@ fn sql_value(value: &StatementValue) -> &(dyn ToSql + Sync) {
         StatementValue::Uuid(value) => value,
         StatementValue::Timestamptz(value) => value,
         StatementValue::Null(value_type) => null_of(*value_type),
+    }
+}
+
+/// The PostgreSQL type of `value_type`, sent with the parameter so that
+/// the statement needs no prepare round trip. Pure.
+fn sql_type(value_type: CallerType) -> Type {
+    match value_type {
+        CallerType::Bool => Type::BOOL,
+        CallerType::Int2 => Type::INT2,
+        CallerType::Int4 => Type::INT4,
+        CallerType::Int8 => Type::INT8,
+        CallerType::Text => Type::TEXT,
+        CallerType::Bytea => Type::BYTEA,
+        CallerType::Uuid => Type::UUID,
+        CallerType::Timestamptz => Type::TIMESTAMPTZ,
     }
 }
 
@@ -142,7 +164,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use tokio_postgres::types::{IsNull, Type};
+    use tokio_postgres::types::IsNull;
 
     use super::*;
 
@@ -176,8 +198,8 @@ mod tests {
         }
     }
 
-    /// Each value encodes as the type that its cast names; a null encodes
-    /// as SQL `NULL`.
+    /// Each value is sent as the type that its cast names, and encodes as
+    /// that type; a null encodes as SQL `NULL`.
     #[test]
     fn each_value_encodes_as_its_declared_type() {
         let values = [
@@ -194,6 +216,7 @@ mod tests {
             ),
         ];
         for (value, sql_type) in values {
+            assert_eq!(super::sql_type(value.caller_type()), sql_type, "{value:?}");
             let mut written = bytes::BytesMut::new();
             let encoded = sql_value(&value).to_sql_checked(&sql_type, &mut written);
             assert!(

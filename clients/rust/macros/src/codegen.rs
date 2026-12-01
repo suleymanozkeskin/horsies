@@ -109,10 +109,15 @@ fn task_module(
     let function_type = quote! { ::horsies::TaskFunction<#input, #output, #code> };
     let handle_type = quote! { ::horsies::TaskHandle<#output, #code> };
     let send_result = quote! { ::std::result::Result<#handle_type, ::horsies::TaskSendError> };
+    let applied_type = quote! { ::horsies::TaskSendApplied<#output, #code> };
+    // A refusal carries the typed command id of the send.
     let send_in_result = quote! {
         ::std::result::Result<
-            ::horsies::Queued<::horsies::TaskSendApplied<#output, #code>, ::horsies::TaskSendRefused>,
-            ::horsies::TaskSendInError<<__HorsiesCaller as ::horsies::CallerTransaction>::Error>,
+            ::horsies::Queued<#applied_type, ::horsies::TaskSendRefused>,
+            ::horsies::TaskSendInError<
+                <__HorsiesCaller as ::horsies::CallerTransaction>::Error,
+                ::horsies::CommandId<#applied_type, ::horsies::TaskSendRefused>,
+            >,
         >
     };
     // The app parameter of the send helpers resolves at the definition site

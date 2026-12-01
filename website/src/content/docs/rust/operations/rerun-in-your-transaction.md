@@ -98,7 +98,7 @@ async fn rerun_with_audit(
 - `rerun_task_in` commits nothing. The caller's commit keeps the new task and the key claim; its rollback drops them.
 - After an error, the transaction may hold the key claim or the new row: do not commit it.
 - `sent_at` is the sent instant of the new task.
-- `SqlxCaller` runs each statement unnamed, so a PgBouncer transaction pool with `max_prepared_statements = 0` serves it.
+- Both adapters run each statement unnamed, so a PgBouncer transaction pool with `max_prepared_statements = 0` serves it. `TokioPostgresCaller` runs a statement in one round trip (`query_typed_one`: the PostgreSQL type of each parameter is sent with its value). `SqlxCaller` runs it in two: sqlx parses and describes an unnamed statement, then binds and executes it.
 
 `CallerRerunError<E>`, with `E` the error of the caller's driver:
 

@@ -31,6 +31,7 @@ use horsies_core::core::config::app_databases::{
 use horsies_core::core::task::send_in::{task_send_result, RecordedCommand};
 use horsies_core::core::task::send_types::send_error_from_enqueue;
 use horsies_core::handle::CoreConnection;
+use horsies_core::CommandReadHandleError;
 use horsies_core::{
     CallerTransaction, CheckedSend, CommandIdInvalid, CommandReadError, CommandResult,
     PostgresBroker, SendInHandleError, SendInStatement, TaskSendError, TaskSendInError,
@@ -252,31 +253,38 @@ impl<T, E> fmt::Debug for TaskSendApplied<T, E> {
 }
 
 mod sealed {
-    /// Only the command kinds of horsies implement `CommandAnswer`.
-    pub trait Sealed {}
+    use std::sync::Arc;
+
+    use horsies_core::core::task::send_in::RecordedCommand;
+    use horsies_core::handle::CoreConnection;
+    use horsies_core::{CommandReadError, CommandResult};
+
+    /// The decode of a command kind's answer. Only the command kinds of
+    /// horsies implement it, and no caller outside this crate can name it,
+    /// so `CommandAnswer` is a marker bound with no callable method.
+    pub trait Sealed<R>: Sized {
+        /// The answer of what the read found for `command_id`; a task
+        /// handle of the answer reads through `reads`. Pure.
+        ///
+        /// Errors: [`CommandReadError::AnswerUnreadable`] for a record that
+        /// is no answer of this kind.
+        fn of_recorded(
+            command_id: horsies_core::CommandId,
+            recorded: RecordedCommand,
+            reads: &Arc<CoreConnection>,
+        ) -> Result<CommandResult<Self, R>, CommandReadError>;
+    }
 }
 
 /// The applied answer of one command kind, whose refused answer is `R`.
 /// [`Horsies::command_result`] reads a command id of each kind that
 /// implements it. Sealed: horsies implements it for each command kind
 /// ([`TaskSendApplied`] with [`TaskSendRefused`]).
-pub trait CommandAnswer<R>: sealed::Sealed + Sized {
-    /// The answer of what the read found for `command_id`; a task handle of
-    /// the answer reads through `reads`. Pure.
-    ///
-    /// Errors: [`CommandReadError::AnswerUnreadable`] for a record that is
-    /// no answer of this kind.
-    #[doc(hidden)]
-    fn of_recorded(
-        command_id: horsies_core::CommandId,
-        recorded: RecordedCommand,
-        reads: &Arc<CoreConnection>,
-    ) -> Result<CommandResult<Self, R>, CommandReadError>;
-}
+pub trait CommandAnswer<R>: sealed::Sealed<R> {}
 
-impl<T, E> sealed::Sealed for TaskSendApplied<T, E> {}
+impl<T, E> CommandAnswer<TaskSendRefused> for TaskSendApplied<T, E> {}
 
-impl<T, E> CommandAnswer<TaskSendRefused> for TaskSendApplied<T, E> {
+impl<T, E> sealed::Sealed<TaskSendRefused> for TaskSendApplied<T, E> {
     fn of_recorded(
         command_id: horsies_core::CommandId,
         recorded: RecordedCommand,
@@ -324,8 +332,8 @@ impl Horsies {
     /// - A command whose statement ran in the horsies database is never
     ///   [`CommandResult::Pending`].
     ///
-    /// Errors: [`CommandReadError`]; `Connect` and `ReadFailed` retry by
-    /// [`CommandReadError::transience`].
+    /// Errors: [`CommandReadError`]; `HandleConnectFailed` and `ReadFailed`
+    /// retry by [`CommandReadError::transience`].
     ///
     /// # Panics
     ///
@@ -342,11 +350,21 @@ impl Horsies {
             "Horsies::command_result for command {command_id}"
         ));
         let reads = self.reads_handle();
-        let broker = reads.broker().await.map_err(CommandReadError::Connect)?;
+        let broker = reads.broker().await.map_err(|error| {
+            CommandReadError::HandleConnectFailed(CommandReadHandleError::Open(error))
+        })?;
         let recorded = broker.read_command(command_id.id).await?;
-        A::of_recorded(command_id.id, recorded, &reads)
+        <A as sealed::Sealed<R>>::of_recorded(command_id.id, recorded, &reads)
     }
 }
+
+/// The command id of a send of a task with output `T` and code type `E`.
+type TaskSendCommandId<T, E> = CommandId<TaskSendApplied<T, E>, TaskSendRefused>;
+
+/// The error of a send in the caller's transaction of a task with output
+/// `T` and code type `E`, on a caller's driver with the error `D`: a
+/// refusal carries the typed command id.
+type TaskSendInFailure<T, E, D> = TaskSendInError<D, TaskSendCommandId<T, E>>;
 
 impl<A, T, E> TaskFunction<A, T, E>
 where
@@ -362,7 +380,8 @@ where
         &self,
         transaction: &mut AppTransaction<'_, C>,
         input: A,
-    ) -> Result<Queued<TaskSendApplied<T, E>, TaskSendRefused>, TaskSendInError<C::Error>> {
+    ) -> Result<Queued<TaskSendApplied<T, E>, TaskSendRefused>, TaskSendInFailure<T, E, C::Error>>
+    {
         self.send_in_with_options(transaction, TaskSendOptions::new(), input)
             .await
     }
@@ -382,9 +401,11 @@ where
     /// Errors: [`TaskSendInError`]. Each error states the transaction after
     /// it ([`TaskSendInError::transaction_after`]) and its retry rule
     /// ([`TaskSendInError::retry`]). A refusal of the statement
-    /// ([`TaskSendInError::Refused`]) leaves the transaction usable. The
-    /// blocking form `AsyncContext` and `TransactionNotUsable` do not occur
-    /// here: the adapter types prove an open transaction.
+    /// ([`TaskSendInError::Refused`]) carries the [`CommandId`] of the send,
+    /// for [`Horsies::command_result`] after the caller's commit, and leaves
+    /// the transaction usable. The blocking form `AsyncContext` and
+    /// `TransactionNotUsable` do not occur here: the adapter types prove an
+    /// open transaction.
     ///
     /// # Panics
     ///
@@ -395,16 +416,39 @@ where
         transaction: &mut AppTransaction<'_, C>,
         options: TaskSendOptions,
         input: A,
-    ) -> Result<Queued<TaskSendApplied<T, E>, TaskSendRefused>, TaskSendInError<C::Error>> {
+    ) -> Result<Queued<TaskSendApplied<T, E>, TaskSendRefused>, TaskSendInFailure<T, E, C::Error>>
+    {
         refuse_in_a_fork(format_args!(
             "send in the caller's transaction of task '{}'",
             self.task_name()
         ));
-        let (task_id, payload) = self.prepare(&options, &input).map_err(prepared_refusal)?;
+        let sent = match self.prepare(&options, &input) {
+            Ok((task_id, payload)) => self.send_prepared(transaction, task_id, &payload).await,
+            Err(refused) => Err(prepared_refusal(refused)),
+        };
+        match sent {
+            Ok(command_id) => Ok(Queued {
+                command_id: CommandId::of(command_id),
+            }),
+            Err(error) => Err(error.map_command_id(CommandId::of)),
+        }
+    }
+
+    /// The send of the checked `payload` as the task `task_id` in
+    /// `transaction`, after the checks of [`Self::prepare`] (the order of
+    /// [`Self::send_in_with_options`]): the command id of the queued send.
+    ///
+    /// Errors: [`TaskSendInError`] with the core's command id.
+    async fn send_prepared<C: CallerTransaction>(
+        &self,
+        transaction: &mut AppTransaction<'_, C>,
+        task_id: Uuid,
+        payload: &TaskSendPayload,
+    ) -> Result<horsies_core::CommandId, TaskSendInError<C::Error>> {
         let handle = self.send_handle();
         let database = transaction.database.name().clone();
         declared_on(&handle, &database)?;
-        let checked = checked_send(&handle, task_id, &payload)?;
+        let checked = checked_send(&handle, task_id, payload)?;
         let broker = handle.broker().await.map_err(|error| {
             TaskSendInError::HandleConnectFailed(SendInHandleError::Connect(error))
         })?;
@@ -419,11 +463,7 @@ where
                     "the task id of a checked send is a UUIDv7, and this one is refused: {refused}"
                 )
             });
-        let command_id =
-            run_statement(&broker, &mut *transaction.caller, database, &statement).await?;
-        Ok(Queued {
-            command_id: CommandId::of(command_id),
-        })
+        run_statement(&broker, &mut *transaction.caller, database, &statement).await
     }
 
     /// The command id of a send of this task, from its text form
@@ -435,7 +475,7 @@ where
     pub fn parse_command_id(
         &self,
         text: &str,
-    ) -> Result<CommandId<TaskSendApplied<T, E>, TaskSendRefused>, CommandIdInvalid> {
+    ) -> Result<TaskSendCommandId<T, E>, CommandIdInvalid> {
         horsies_core::CommandId::parse(text).map(CommandId::of)
     }
 }
@@ -535,7 +575,7 @@ async fn run_statement<C: CallerTransaction>(
     match caller.query_one(statement.statement()).await {
         Ok(row) => statement
             .answer(&row)
-            .map_err(|refusal| refusal.into_error(database)),
+            .map_err(|refusal| refusal.into_error(database, statement.command_id())),
         Err(driver_error) => {
             let sql_state = C::sql_state(&driver_error);
             Err(broker

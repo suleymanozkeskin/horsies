@@ -90,9 +90,11 @@ there is no migration contract between pre-1.0 versions.
   `task_name::with_options(options).send_in(...)` run one statement in that
   transaction and return `Queued` with the command id, the id of the task
   that the send creates; they never commit, roll back or change a setting.
-  A refusal that the statement knows returns at the call:
-  `TaskSendInError::Refused(TaskSendRefused::KeyConflict { holder_task_id })`
-  leaves the transaction usable with only the answer written. The app that
+  A refusal that the statement knows returns at the call with the typed
+  command id: `TaskSendInError::Refused { command_id, refusal:
+  TaskSendRefused::KeyConflict { holder_task_id } }` leaves the transaction
+  usable with only the answer written, and `app.command_result(&command_id)`
+  reads that answer after the commit. The app that
   sends checks the database name again on its own handle, so a
   `DeclaredAppDatabase` of another app is `AppDatabaseNotDeclared`.
   `app.command_result(&command_id)` reads the answer after the commit
@@ -107,9 +109,14 @@ there is no migration contract between pre-1.0 versions.
   JSON and TOML form is the manifest map `{"core": {"kind":
   "SAME_AS_HORSIES_DATABASE"}}`), `AppDatabases` reads and writes that
   form, `AppDatabases::new` takes any location value that converts into
-  `AppDatabaseLocation`, and `SendInHandleError` and `CommandReadError`
-  gain `Connect(BrokerError)` for a handle whose settings were refused at
-  open. The new page "Send in Your Transaction" states the semantics:
+  `AppDatabaseLocation`, `SendInHandleError` gains `Connect(BrokerError)`
+  for a handle whose settings were refused at open, `TaskSendInError`
+  gains the command id type `I` (default `CommandId`, mapped by
+  `map_command_id`) and its refusal becomes `Refused { command_id, refusal
+  }`, and `CommandReadError::HandleConnectFailed` takes the closed cause
+  `CommandReadHandleError` (`Open(BrokerError)` or
+  `PoolsNotReopened(PoolSettingsError)`). `TokioPostgresCaller` runs its
+  statement in one round trip (`query_typed_one`), for a rerun too. The new page "Send in Your Transaction" states the semantics:
   isolation and `40001`, locks, the release-line fence, delay and wake-up
   timing, the database role, the installation id after a reset, the cost
   of answer rows, and sends from task bodies.

@@ -365,7 +365,7 @@ async fn a_class_that_is_not_registered_is_refused_at_the_call_and_the_command_s
     );
     assert_eq!(
         refusal
-            .into_error::<std::io::Error>(core_database())
+            .into_error::<std::io::Error>(core_database(), send.command_id())
             .transaction_after(),
         CallerTransactionAfter::UsableNothingWritten
     );

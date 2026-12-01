@@ -185,10 +185,13 @@ impl AppDatabases {
         Ok(Self { entries: parsed })
     }
 
-    /// The declared database `name`.
+    /// The declared database `name`. Hidden from the docs: a client
+    /// resolves a name through its own handle and its own type
+    /// (`Horsies::app_database` in Rust).
     ///
     /// Errors: [`AppDatabaseNotDeclared`] when the app declares no entry of
     /// that name (also for a text that is not a name).
+    #[doc(hidden)]
     pub fn declared(&self, name: &str) -> Result<DeclaredAppDatabase, AppDatabaseNotDeclared> {
         let not_declared = || AppDatabaseNotDeclared {
             database: name.to_owned(),
@@ -204,14 +207,18 @@ impl AppDatabases {
         }
     }
 
-    /// The declared entries, in name order.
+    /// The declared entries, in name order. Hidden from the docs: a client
+    /// keeps the location opaque.
+    #[doc(hidden)]
     pub fn entries(&self) -> impl Iterator<Item = (&AppDatabaseName, AppDatabaseLocation)> {
         self.entries
             .iter()
             .map(|(name, location)| (name, *location))
     }
 
-    /// The manifest form of the set.
+    /// The manifest form of the set. Hidden from the docs: the manifest is
+    /// the form between a client and the core.
+    #[doc(hidden)]
     pub fn manifest(&self) -> AppDatabasesManifest {
         AppDatabasesManifest(
             self.entries
