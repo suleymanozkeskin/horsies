@@ -23,8 +23,9 @@ run returned, or the timeout of a run whose deadline came first in its
 child: each body place gives the order of the two (`BodyEndOrder`), read
 when the steps return, and a `DeadlineFirst` ends the span with
 `RunTimedOut` (`TASK_TIMEOUT`), the end that the child reports. An
-`OperatorCancelFirst` ends it with `RunCancelledByOperator`
-(`TASK_CANCELLED`): an operator cancelled the task while the steps ran. A
+`ParentStopFirst` ends it with `RunCancelledByOperator`
+(`TASK_CANCELLED`): the parent stopped the run while the steps ran (an
+operator cancel, or a lost claim). A
 run that the worker ends (an isolated timeout, a kill, a lost child) is not
 ended here: the handler child of the worker makes its span.
 
@@ -142,14 +143,14 @@ class BodyFirst:
 
 
 @dataclass(frozen=True, slots=True)
-class OperatorCancelFirst:
-    """An operator cancel reached the run before its steps returned: the
-    run ends cancelled."""
+class ParentStopFirst:
+    """A stop that the parent sent (an operator cancel, or a lost claim)
+    reached the run before its steps returned: the run ends cancelled."""
 
 
-type BodyEndOrder = DeadlineFirst | BodyFirst | OperatorCancelFirst
-"""Which came first in the child: the deadline of the run, an operator
-cancel, or the end of its steps."""
+type BodyEndOrder = DeadlineFirst | BodyFirst | ParentStopFirst
+"""Which came first in the child: the deadline of the run, a stop that the
+parent sent, or the end of its steps."""
 
 
 def isolated_body_end() -> BodyEndOrder:
@@ -425,7 +426,7 @@ def _span_end(ran: EncodedResult | BodyInterrupted, order: BodyEndOrder) -> Atte
     match order:
         case DeadlineFirst():
             return RUN_TIMED_OUT
-        case OperatorCancelFirst():
+        case ParentStopFirst():
             return RUN_CANCELLED_BY_OPERATOR
         case BodyFirst():
             return _end_of(ran)

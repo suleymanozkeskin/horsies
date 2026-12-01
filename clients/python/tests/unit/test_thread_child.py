@@ -23,7 +23,7 @@ from horsies.core.telemetry.attempt_span import (
     BodyEndOrder,
     BodyFirst,
     DeadlineFirst,
-    OperatorCancelFirst,
+    ParentStopFirst,
 )
 from horsies.core.worker import thread_child
 from horsies import CancelCause, CancelNotRequested, CancelRequested
@@ -1035,7 +1035,7 @@ class TestAnOperatorCancel:
 
         assert writer.frames == [CancelFiredFrame(dispatch=1, task_id=_task_id(1))]
         assert cancel.cell.state() == CancelRequested(cause=CancelCause.OPERATOR)
-        assert table.body_ended(1) == OperatorCancelFirst()
+        assert table.body_ended(1) == ParentStopFirst()
         cancel.end_body()
         assert table.returned(1, set_running(OK_END)) == NoMarker()
         table.finish(1, RssMb(5.0))
@@ -1186,4 +1186,4 @@ def _kept(table: ThreadRunTable) -> bool:
             case None:
                 return False
             case _:
-                return isinstance(run.state, thread_child._CancelledByOperator)
+                return isinstance(run.state, thread_child._StoppedByParent)

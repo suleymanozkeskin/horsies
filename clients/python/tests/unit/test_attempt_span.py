@@ -64,7 +64,7 @@ from horsies.core.telemetry.attempt_span import (
     FlushRaised,
     FlushTimedOut,
     NothingToFlush,
-    OperatorCancelFirst,
+    ParentStopFirst,
     OtelAttemptSpans,
     ProviderFlush,
     ProviderHasNoFlush,
@@ -981,7 +981,7 @@ class TestTheOrderAtTheEndOfTheSteps:
         recorder = _EndRecorder()
         use_attempt_spans(OtelAttemptSpans(recorder=recorder))
         try:
-            returned = run_in_attempt_span(_subject(), _ok_steps, OperatorCancelFirst)
+            returned = run_in_attempt_span(_subject(), _ok_steps, ParentStopFirst)
         finally:
             use_attempt_spans(NO_ATTEMPT_SPANS)
 
