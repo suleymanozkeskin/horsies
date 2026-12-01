@@ -46,6 +46,7 @@ from faults.tier1.harness.verdicts import (
     L4_FAIL_CLOSED_DOC_REF,
     L5_DOC_LIMIT_REF,
     L44_DOC_LIMIT_REF,
+    L45_DOC_LIMIT_REF,
     L36_MIN_BATCH_COALESCED_ROWS,
     L36_MIN_TASK_OVERLAP_FRACTION,
     L36_MIN_WORKFLOW_OVERLAP_FRACTION,
@@ -157,7 +158,13 @@ def test_validate_row_record_enforces_fault_proof_and_amber_citation() -> None:
 
 
 def test_amber_doc_limit_refs_point_to_real_doc_files_and_valid_lines() -> None:
-    refs = {L2_DOC_LIMIT_REF, L4_FAIL_CLOSED_DOC_REF, L5_DOC_LIMIT_REF, L44_DOC_LIMIT_REF}
+    refs = {
+        L2_DOC_LIMIT_REF,
+        L4_FAIL_CLOSED_DOC_REF,
+        L5_DOC_LIMIT_REF,
+        L44_DOC_LIMIT_REF,
+        L45_DOC_LIMIT_REF,
+    }
     for py_path in [*sorted(TESTS_DIR.glob('test_*.py')), HARNESS_DIR / 'verdicts.py']:
         text = py_path.read_text(encoding='utf-8')
         for match in re.finditer(r"'(website/src/content/docs/[^']+:\d+(?:-\d+)?)'", text):
@@ -2442,6 +2449,413 @@ def test_l37_verdict_and_client_mode_marker_helpers() -> None:
     }
     for pat, expected in ts_fast_checks.items():
         assert _extract_int(ts_src, pat) == expected, f'TypeScript drift for {pat}'
+
+
+@pytest.mark.parametrize(
+    ('rc', 'stdout', 'expected'),
+    [
+        (1, '', ChildProcState.PROBE_FAILED),
+        (0, 'GONE\n', ChildProcState.GONE),
+        (0, '', ChildProcState.GONE),
+        (0, 'Z\n', ChildProcState.STOPPED_OR_ZOMBIE),
+        (0, 'T\n', ChildProcState.STOPPED_OR_ZOMBIE),
+        (0, 'S\n', ChildProcState.RUNNING),
+        (0, 'R\n', ChildProcState.RUNNING),
+    ],
+    ids=['probe_failed', 'gone', 'empty', 'zombie', 'stopped', 'sleeping', 'running'],
+)
+def test_classify_proc_state_sample_l40(rc: int, stdout: str, expected: ChildProcState) -> None:
+    from faults.tier1.harness.docker_ctl import classify_proc_state_sample
+
+    assert classify_proc_state_sample(rc, stdout) is expected
+
+
+def test_parse_cgroup_cpu_stat() -> None:
+    from faults.tier1.harness.docker_ctl import parse_cgroup_cpu_stat
+
+    v2 = parse_cgroup_cpu_stat(
+        'usage_usec 999999\nnr_periods 180\nnr_throttled 142\nthrottled_usec 8500000\n',
+    )
+    assert v2.nr_periods == 180
+    assert v2.nr_throttled == 142
+    assert v2.throttled_usec == 8_500_000
+    v1 = parse_cgroup_cpu_stat('nr_periods 50\nnr_throttled 40\nthrottled_time 2500000000\n')
+    assert v1.nr_periods == 50
+    assert v1.nr_throttled == 40
+    assert v1.throttled_usec == 2_500_000
+
+
+def test_extract_exhaustion_sqlstate() -> None:
+    from types import SimpleNamespace
+
+    from faults.tier1.harness.db import (
+        PG_TOO_MANY_CONNECTIONS_SQLSTATE,
+        _extract_exhaustion_sqlstate,
+    )
+
+    class _WithSqlstate(RuntimeError):
+        sqlstate = PG_TOO_MANY_CONNECTIONS_SQLSTATE
+
+    class _WithDiagSqlstate(RuntimeError):
+        sqlstate = None
+        diag = SimpleNamespace(sqlstate=PG_TOO_MANY_CONNECTIONS_SQLSTATE)
+
+    assert _extract_exhaustion_sqlstate(_WithSqlstate('err')) == (
+        PG_TOO_MANY_CONNECTIONS_SQLSTATE,
+        'sqlstate',
+    )
+    assert _extract_exhaustion_sqlstate(_WithDiagSqlstate('err')) == (
+        PG_TOO_MANY_CONNECTIONS_SQLSTATE,
+        'diag_sqlstate',
+    )
+    assert _extract_exhaustion_sqlstate(
+        RuntimeError('FATAL: sorry, too many clients already'),
+    ) == (PG_TOO_MANY_CONNECTIONS_SQLSTATE, 'message_text')
+    # Bare 53300 substring without structured sqlstate or PostgreSQL message must NOT match.
+    assert _extract_exhaustion_sqlstate(RuntimeError('connect to port 53300 failed')) == (
+        None,
+        'none',
+    )
+    assert _extract_exhaustion_sqlstate(RuntimeError('connection refused')) == (None, 'none')
+
+
+def test_connection_exhaustion_hog_release_all_non_lossy() -> None:
+    from faults.tier1.harness.db import ConnectionExhaustionHog
+
+    class _FakeConn:
+        def __init__(self, *, fail_close: bool = False) -> None:
+            self.closed = False
+            self._fail_close = fail_close
+            self.close_called = False
+
+        def close(self) -> None:
+            self.close_called = True
+            if self._fail_close:
+                raise OSError('broken pipe')
+            self.closed = True
+
+    hog = ConnectionExhaustionHog('postgresql://unused')
+    c0 = _FakeConn(fail_close=True)
+    c1 = _FakeConn(fail_close=False)
+    ctrl = _FakeConn(fail_close=False)
+    hog._hog_conns = [c0, c1]  # type: ignore[assignment]
+    hog._control_conn = ctrl  # type: ignore[assignment]
+
+    with pytest.raises(RuntimeError, match='hog\\[0\\]: broken pipe'):
+        hog.release_all()
+
+    # Remaining hog and control connections were still closed and lists cleared.
+    assert c0.close_called and c1.close_called and c1.closed
+    assert ctrl.close_called and ctrl.closed
+    assert hog._hog_conns == []
+    assert hog._control_conn is None
+
+
+def test_docker_ctl_cpu_quota_and_ensure_unlimited(monkeypatch: pytest.MonkeyPatch) -> None:
+    from faults.tier1.harness.docker_ctl import DockerCtl
+    from faults.tier1.tests.conftest import WorkerCpuResetError, _ensure_worker_cpu_unlimited
+
+    monkeypatch.setattr(DockerCtl, '_discover_api_prefix', lambda self: '/v1.45')
+    ctl = DockerCtl(project='proj-cpu-test')
+    state = {'CpuPeriod': 0, 'CpuQuota': 0}
+    updates: list[dict[str, Any]] = []
+    sticky_quota = {'enabled': False}
+
+    def _fake_request_json(
+        method: str,
+        path: str,
+        *,
+        body: Any = None,
+        allowed_statuses: tuple[int, ...] = (200,),
+        timeout: float | None = None,
+    ) -> Any:
+        if method == 'GET' and path.startswith('/containers/json?'):
+            return [{'Id': 'cid-worker'}]
+        if method == 'GET' and path == '/containers/cid-worker/json':
+            return {'HostConfig': dict(state)}
+        if method == 'POST' and path == '/containers/cid-worker/update':
+            updates.append(dict(body))
+            if 'CpuPeriod' in body:
+                state['CpuPeriod'] = body['CpuPeriod']
+            if 'CpuQuota' in body and not sticky_quota['enabled']:
+                state['CpuQuota'] = body['CpuQuota']
+            return {}
+        raise AssertionError(f'Unexpected request: {method} {path}')
+
+    monkeypatch.setattr(ctl, '_request_json', _fake_request_json)
+
+    applied = ctl.update_cpu_quota('worker', cpu_period=100_000, cpu_quota=25_000)
+    assert applied.cpu_period == 100_000 and applied.cpu_quota == 25_000
+
+    # Reset via helper succeeds when Docker accepts CpuQuota=-1.
+    _ensure_worker_cpu_unlimited(ctl, phase='test_teardown')
+    assert updates[-1] == {'CpuQuota': -1}
+    assert ctl.inspect_cpu_quota('worker').cpu_quota == -1
+
+    # Calling again when already unlimited issues no update.
+    count_before = len(updates)
+    _ensure_worker_cpu_unlimited(ctl, phase='test_setup')
+    assert len(updates) == count_before
+
+    # When Docker refuses to clear quota, WorkerCpuResetError names the found quota.
+    ctl.update_cpu_quota('worker', cpu_period=100_000, cpu_quota=25_000)
+    sticky_quota['enabled'] = True
+    with pytest.raises(WorkerCpuResetError, match='found CpuQuota=25000'):
+        _ensure_worker_cpu_unlimited(ctl, phase='test_teardown')
+
+
+def test_compute_beat_lateness_stats() -> None:
+    from faults.tier1.harness.verdicts import compute_beat_lateness_stats
+
+    empty_stats = compute_beat_lateness_stats({}, expected_interval_s=1.0)
+    assert empty_stats.total_beats == 0 and empty_stats.max_gap_s is None
+
+    one_beat = compute_beat_lateness_stats({'t1': [100.0]}, expected_interval_s=1.0)
+    assert one_beat.total_beats == 1 and one_beat.gap_count == 0 and one_beat.max_gap_s is None
+
+    # > 20 gaps exercises non-trivial p95 indexing (ceil(0.95 * 22) - 1 = 20).
+    ts_23 = [100.0 + i * 1.0 for i in range(21)] + [121.5, 125.0]  # 22 gaps: twenty 1.0s, one 1.5s, one 3.5s
+    stats_p95 = compute_beat_lateness_stats({'t1': ts_23}, expected_interval_s=1.0)
+    assert stats_p95.gap_count == 22
+    assert stats_p95.median_gap_s == 1.0
+    assert stats_p95.p95_gap_s == 1.5
+    assert stats_p95.max_gap_s == 3.5
+    assert stats_p95.p95_lateness_s == 0.5
+    assert stats_p95.max_lateness_s == 2.5
+
+    # Head and tail gaps from public attempt windows catch silent head/tail.
+    silent_tail = compute_beat_lateness_stats(
+        {'t1': [102.0, 103.0, 104.0]},
+        expected_interval_s=1.0,
+        attempt_windows={'t1': (100.0, 118.0)},
+    )
+    assert silent_tail.max_head_gap_s == 2.0
+    assert silent_tail.max_tail_gap_s == 14.0
+    assert silent_tail.max_gap_s == 14.0
+
+    # Zero beats with an attempt window yields head/tail equal to the whole attempt span.
+    zero_beats = compute_beat_lateness_stats(
+        {'t1': []},
+        expected_interval_s=1.0,
+        attempt_windows={'t1': (100.0, 115.0)},
+    )
+    assert zero_beats.min_beats_per_task == 0
+    assert zero_beats.max_head_gap_s == 15.0
+    assert zero_beats.max_tail_gap_s == 15.0
+    assert zero_beats.max_gap_s == 15.0
+
+
+def _sample_l40_base() -> tuple[Any, Any]:
+    from faults.tier1.harness.verdicts import L40BelowWObservation, L40PastWObservation
+
+    below_ok = L40BelowWObservation(
+        max_connections=100,
+        reserved_connections=3,
+        active_connections_start=100,
+        active_connections_end=100,
+        exhaustion_53300_proven=True,
+        exhaustion_match_source_start='message_text',
+        exhaustion_match_source_end='message_text',
+        max_worker_backends_during_hold=0,
+        returning_during_exhaustion_count=2,
+        expected_returning_count=2,
+        hold_duration_s=4.8,
+        fail_closed_window_s=25.0,
+        producer_send_returned_ok_during_exhaustion=False,
+        producer_send_failed_retryable=True,
+        worker_running_throughout=True,
+        completed_single_attempt_count=2,
+        post_release_send_succeeded=True,
+    )
+    past_ok = L40PastWObservation(
+        max_connections=100,
+        reserved_connections=3,
+        active_connections_start=100,
+        active_connections_end=100,
+        exhaustion_53300_proven=True,
+        exhaustion_match_source_start='sqlstate',
+        exhaustion_match_source_end='sqlstate',
+        worker_backends_zero_during_exhaustion=True,
+        hold_duration_s=24.0,
+        fail_closed_window_s=25.0,
+        runner_heartbeat_s=1.0,
+        liveness_regain_bound_s=25.0,
+        early_exit_tolerance_s=5.0,
+        producer_send_returned_ok_during_exhaustion=False,
+        producer_send_failed_retryable=True,
+        child_state_during_fault=ChildProcState.GONE,
+        child_gone_db_s=1023.0,
+        release_db_s=1024.5,
+        attempt2_start_db_s=1052.0,
+        stop_before_start_min_margin_s=0.5,
+        attempt1_recovered_as_crashed=True,
+        child_stopped_after_fault_s=23.0,
+        child_kill_upper_bound_s=40.0,
+        worker_exited_during_fault=True,
+        worker_exit_code=79,
+        worker_exit_after_fault_s=23.4,
+        worker_exit_upper_bound_s=40.0,
+        reaper_running_after_fault=True,
+        recovered=True,
+        recovered_status='COMPLETED',
+        recovered_attempts=(1, 2),
+        fenced_commits=(2,),
+        post_release_send_succeeded=True,
+    )
+    return below_ok, past_ok
+
+
+@pytest.mark.parametrize(
+    ('case_id', 'below_patch', 'past_patch', 'cleanup_failed', 'expected'),
+    [
+        ('green', {}, {}, False, Verdict.GREEN),
+        ('past_stopped_or_zombie_green', {}, {'child_state_during_fault': ChildProcState.STOPPED_OR_ZOMBIE}, False, Verdict.GREEN),
+        ('below_none', None, {}, False, Verdict.SETUP_FAILED),
+        ('past_none', {}, None, False, Verdict.SETUP_FAILED),
+        ('both_none', None, None, False, Verdict.SETUP_FAILED),
+        ('below_setup_failed', {'setup_failed': True}, {}, False, Verdict.SETUP_FAILED),
+        ('past_setup_failed', {}, {'setup_failed': True}, False, Verdict.SETUP_FAILED),
+        ('cleanup_failed_overrides_green', {}, {}, True, Verdict.SETUP_FAILED),
+        ('cleanup_failed_does_not_hide_red', {'completed_single_attempt_count': 1}, {}, True, Verdict.RED),
+        ('below_server_not_saturated', {'active_connections_end': 50}, {}, False, Verdict.INCONCLUSIVE),
+        ('past_server_not_saturated', {}, {'active_connections_start': 50}, False, Verdict.INCONCLUSIVE),
+        ('below_missing_53300', {'exhaustion_53300_proven': False, 'completed_single_attempt_count': 0}, {}, False, Verdict.INCONCLUSIVE),
+        ('below_worker_backends_nonzero', {'max_worker_backends_during_hold': 1}, {}, False, Verdict.INCONCLUSIVE),
+        ('below_returning_short', {'returning_during_exhaustion_count': 1}, {}, False, Verdict.INCONCLUSIVE),
+        ('below_hold_zero', {'hold_duration_s': 0.0}, {}, False, Verdict.INCONCLUSIVE),
+        ('below_hold_at_w', {'hold_duration_s': 26.0}, {}, False, Verdict.INCONCLUSIVE),
+        ('below_send_ok_during_exhaustion', {'producer_send_returned_ok_during_exhaustion': True, 'producer_send_failed_retryable': False}, {}, False, Verdict.INCONCLUSIVE),
+        ('past_send_ok_during_exhaustion', {}, {'producer_send_returned_ok_during_exhaustion': True, 'producer_send_failed_retryable': False}, False, Verdict.INCONCLUSIVE),
+        ('past_worker_backends_not_zero', {}, {'worker_backends_zero_during_exhaustion': False, 'recovered': False}, False, Verdict.INCONCLUSIVE),
+        ('past_hold_below_w_without_exit', {}, {'worker_exited_during_fault': False, 'hold_duration_s': 10.0}, False, Verdict.INCONCLUSIVE),
+        ('past_harness_kill_137', {}, {'worker_exit_code': 137}, False, Verdict.INCONCLUSIVE),
+        ('past_reaper_not_running', {}, {'reaper_running_after_fault': False}, False, Verdict.INCONCLUSIVE),
+        ('past_child_not_sampled', {}, {'child_state_during_fault': ChildProcState.NOT_SAMPLED}, False, Verdict.INCONCLUSIVE),
+        ('past_child_probe_failed', {}, {'child_state_during_fault': ChildProcState.PROBE_FAILED}, False, Verdict.INCONCLUSIVE),
+        ('below_red_not_hidden_by_past_inconclusive', {'completed_single_attempt_count': 1}, {'exhaustion_53300_proven': False}, False, Verdict.RED),
+        ('past_red_not_hidden_by_below_inconclusive', {'returning_during_exhaustion_count': 1}, {'recovered': False}, False, Verdict.RED),
+        ('below_lost_end', {'completed_single_attempt_count': 1}, {}, False, Verdict.RED),
+        ('below_drain_timed_out', {'drain_timed_out': True}, {}, False, Verdict.RED),
+        ('below_premature_exit', {'worker_running_throughout': False}, {}, False, Verdict.RED),
+        ('below_send_not_retryable', {'producer_send_failed_retryable': False}, {}, False, Verdict.RED),
+        ('below_post_release_failed', {'post_release_send_succeeded': False}, {}, False, Verdict.RED),
+        ('past_premature_exit_before_floor', {}, {'worker_exit_after_fault_s': 2.0, 'child_stopped_after_fault_s': 1.8}, False, Verdict.RED),
+        ('past_exit_over_upper_bound', {}, {'worker_exit_after_fault_s': 45.0}, False, Verdict.RED),
+        ('past_send_not_retryable', {}, {'producer_send_failed_retryable': False}, False, Verdict.RED),
+        ('past_post_release_failed', {}, {'post_release_send_succeeded': False}, False, Verdict.RED),
+        ('past_child_still_running', {}, {'child_state_during_fault': ChildProcState.RUNNING}, False, Verdict.RED),
+        ('past_child_stop_over_bound', {}, {'child_stopped_after_fault_s': 45.0}, False, Verdict.RED),
+        ('past_attempt1_not_crashed', {}, {'attempt1_recovered_as_crashed': False}, False, Verdict.RED),
+        ('past_child_gone_after_release', {}, {'child_gone_db_s': 1025.0, 'release_db_s': 1024.5}, False, Verdict.RED),
+        ('past_overlap_margin_violated', {}, {'attempt2_start_db_s': 1023.2}, False, Verdict.RED),
+        ('past_child_gone_missing', {}, {'child_gone_db_s': None}, False, Verdict.RED),
+        ('past_not_recovered', {}, {'recovered': False, 'recovered_status': 'RUNNING'}, False, Verdict.RED),
+        ('past_wrong_attempts', {}, {'recovered_attempts': (1,)}, False, Verdict.RED),
+        ('past_wrong_fenced_commits', {}, {'fenced_commits': (1, 2)}, False, Verdict.RED),
+        ('past_worker_did_not_exit_past_w', {}, {'worker_exited_during_fault': False, 'hold_duration_s': 30.0}, False, Verdict.RED),
+        ('past_clean_exit_code_0', {}, {'worker_exit_code': 0}, False, Verdict.RED),
+    ],
+    ids=lambda val: val if isinstance(val, str) else '',
+)
+def test_decide_l40_verdict_cases(
+    case_id: str,
+    below_patch: dict[str, Any] | None,
+    past_patch: dict[str, Any] | None,
+    cleanup_failed: bool,
+    expected: Verdict,
+) -> None:
+    from faults.tier1.harness.verdicts import L40Observation, decide_l40_verdict
+
+    below_ok, past_ok = _sample_l40_base()
+    dec = decide_l40_verdict(
+        L40Observation(
+            below_w=None if below_patch is None else replace(below_ok, **below_patch),
+            past_w=None if past_patch is None else replace(past_ok, **past_patch),
+            cleanup_failed=cleanup_failed,
+        ),
+    )
+    assert dec.verdict is expected, f'{case_id}: got {dec}'
+    if expected is Verdict.GREEN:
+        assert dec.fault_proof is not None
+        assert 'active=100->100/(100-3)' in dec.fault_proof
+        assert 'gone_before_release=1.5s' in dec.fault_proof
+    if case_id == 'cleanup_failed_overrides_green':
+        assert dec.fault_proof is not None
+
+
+@pytest.mark.parametrize(
+    ('case_id', 'patch', 'expected', 'expect_doc_ref'),
+    [
+        ('not_exercised', {'expected_tasks': 0}, Verdict.NOT_EXERCISED, None),
+        ('setup_failed', {'setup_failed': True}, Verdict.SETUP_FAILED, None),
+        ('green', {}, Verdict.GREEN, None),
+        ('amber_high_beat_gap_share', {'max_gap_s': 13.0, 'max_lateness_s': 12.0}, Verdict.AMBER, L45_DOC_LIMIT_REF),
+        ('cleanup_failed_overrides_green', {'cleanup_failed': True}, Verdict.SETUP_FAILED, None),
+        ('cleanup_failed_does_not_hide_red', {'cleanup_failed': True, 'completed_tasks': 3}, Verdict.RED, None),
+        ('quota_not_applied', {'quota_applied_proven': False}, Verdict.INCONCLUSIVE, None),
+        ('tasks_stolen_by_other_worker', {'tasks_on_throttled_worker': 2}, Verdict.INCONCLUSIVE, None),
+        ('throttled_period_ratio_below_floor', {'nr_throttled_delta': 10, 'nr_periods_delta': 180}, Verdict.INCONCLUSIVE, None),
+        ('throttled_wall_share_below_floor', {'throttled_usec_delta': 1_000_000}, Verdict.INCONCLUSIVE, None),
+        ('zero_burn_window', {'burn_window_s': 0.0}, Verdict.INCONCLUSIVE, None),
+        ('children_cpu_unthrottled_sum', {'children_cpu_ratios': (0.9, 0.9, 0.9, 0.9)}, Verdict.INCONCLUSIVE, None),
+        ('child_cpu_ratio_zero', {'children_cpu_ratios': (0.0, 0.08, 0.08, 0.08)}, Verdict.INCONCLUSIVE, None),
+        ('reaper_not_running', {'reaper_running_after': False}, Verdict.INCONCLUSIVE, None),
+        ('completed_tasks_short', {'completed_tasks': 3}, Verdict.RED, None),
+        ('max_attempts_two_alone', {'max_attempts': 2}, Verdict.RED, None),
+        ('worker_crashed_attempt', {'worker_crashed_attempts': 1, 'max_attempts': 2}, Verdict.RED, None),
+        ('false_fail_closed', {'worker_running_after': False}, Verdict.RED, None),
+        ('followup_failed', {'followup_succeeded': False}, Verdict.RED, None),
+        ('too_few_beats_below_derived_min', {'min_beats_per_task': 2}, Verdict.RED, None),
+        ('max_gap_none', {'max_gap_s': None}, Verdict.RED, None),
+        ('beat_gap_past_w', {'max_gap_s': 26.0}, Verdict.RED, None),
+    ],
+    ids=lambda val: val if isinstance(val, str) else '',
+)
+def test_decide_l45_verdict_cases(
+    case_id: str,
+    patch: dict[str, Any],
+    expected: Verdict,
+    expect_doc_ref: str | None,
+) -> None:
+    from faults.tier1.harness.verdicts import L45Observation, decide_l45_verdict
+
+    base = L45Observation(
+        quota_applied_proven=True,
+        nr_periods_delta=180,
+        nr_throttled_delta=170,
+        throttled_usec_delta=20_000_000,
+        burn_window_s=18.0,
+        min_throttled_period_ratio=0.5,
+        min_throttled_wall_share=0.5,
+        children_cpu_ratios=(0.06, 0.06, 0.06, 0.06),
+        min_child_cpu_ratio=0.01,
+        max_children_cpu_ratio_sum=0.40,
+        expected_tasks=4,
+        tasks_on_throttled_worker=4,
+        completed_tasks=4,
+        max_attempts=1,
+        worker_crashed_attempts=0,
+        worker_running_after=True,
+        reaper_running_after=True,
+        followup_succeeded=True,
+        min_beats_per_task=15,
+        min_expected_beats_per_task=13,
+        max_head_gap_s=1.05,
+        max_tail_gap_s=1.1,
+        max_gap_s=1.45,
+        max_lateness_s=0.45,
+        fail_closed_window_s=25.0,
+        amber_gap_window_share=0.5,
+    )
+    dec = decide_l45_verdict(replace(base, **patch))
+    assert dec.verdict is expected, f'{case_id}: got {dec}'
+    assert dec.doc_limit_ref == expect_doc_ref
+    if expected is Verdict.GREEN:
+        assert dec.fault_proof is not None
+        assert 'throttled_periods=170/180' in dec.fault_proof
+        assert 'margin_s=23.55' in dec.fault_proof
+    if case_id == 'cleanup_failed_overrides_green':
+        assert dec.fault_proof is not None
 
 
 def _make_l44_base_subcases() -> tuple[Any, Any]:
