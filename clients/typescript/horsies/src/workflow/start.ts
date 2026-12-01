@@ -25,9 +25,11 @@ import { type WorkflowHandle, workflowHandleOf } from "./handle.ts";
 import type { NodeTarget } from "./node-checks.ts";
 import type { BuildReturn } from "./node.ts";
 import { buildParams, type WorkflowRegistry } from "./registry.ts";
+import type { WorkflowStartCoreError } from "../_catalog/workflow_start_errors.ts";
 import {
   keptRetry,
-  type StartEnqueueFailed,
+  type RetryableStartError,
+  type StartRetry,
   startErrorOfRaw,
   startValidationFailed,
   type WorkflowStartError,
@@ -219,13 +221,8 @@ function startOutcome<R extends BuildReturn>(
         case "started":
         case "exists":
           return ok(handleOf<R>(context, facts));
-        case "failed": {
-          const error = startErrorOfRaw(call.outcome.error);
-
-          return err(
-            error.code === "ENQUEUE_FAILED" ? withRetry<R>(error, { ...facts, specData: call.specData }) : error,
-          );
-        }
+        case "failed":
+          return err(startErrorWithRetry<R>(startErrorOfRaw(call.outcome.error), { ...facts, specData: call.specData }));
 
         default:
           return unreachable(call.outcome, "startOutcome");
@@ -233,6 +230,25 @@ function startOutcome<R extends BuildReturn>(
 
     default:
       return unreachable(call, "startOutcome");
+  }
+}
+
+/**
+ * The start error `error`; one that `resendStart` takes (`ENQUEUE_FAILED`, `RELEASE_LINE_NOT_YET_ADVANCED`) keeps
+ * `retry`. Pure apart from the kept retry.
+ */
+function startErrorWithRetry<R extends BuildReturn>(error: WorkflowStartCoreError, retry: StartRetry): WorkflowStartError<R> {
+  switch (error.kind) {
+    case "enqueueFailed":
+    case "releaseLineNotYetAdvanced":
+      return withRetry<R, typeof error>(error, retry);
+    case "validationFailed":
+    case "idConflict":
+    case "commandConflict":
+    case "releaseLineAdvanced":
+      return error;
+    default:
+      return unreachable(error, "startErrorWithRetry");
   }
 }
 
@@ -250,17 +266,19 @@ function handleOf<R extends BuildReturn>(context: StartContext, facts: StartFact
 }
 
 /**
- * Send again the spec data of `ENQUEUE_FAILED`, under the same workflow id and sent instant. A run that the failed
- * attempt wrote comes back as the existing run. An error that no start of this process gave is `VALIDATION_FAILED`.
+ * Send again the spec data of `ENQUEUE_FAILED` or `RELEASE_LINE_NOT_YET_ADVANCED`, under the same workflow id and sent
+ * instant. A run that the failed attempt wrote comes back as the existing run. An error that no start of this process
+ * gave is `VALIDATION_FAILED`.
  */
 export async function resendStart<R extends BuildReturn>(
   context: StartContext,
-  error: StartEnqueueFailed<R>,
+  error: RetryableStartError<R>,
 ): Promise<StartOutcome<R>> {
   const kept = keptRetry(error);
 
   if (kept.kind === "missing") {
-    const message = "resendStart takes an ENQUEUE_FAILED error that a start of this process gave";
+    const message =
+      "resendStart takes an ENQUEUE_FAILED or RELEASE_LINE_NOT_YET_ADVANCED error that a start of this process gave";
 
     return err(startValidationFailed(message, error.workflowName, error.workflowId, ruleRefused(message)));
   }

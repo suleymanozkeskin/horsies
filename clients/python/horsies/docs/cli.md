@@ -148,6 +148,18 @@ horsies web myapp.tasks:app --host 0.0.0.0 \
     --authorization trusted-header --trusted-header X-Forwarded-User --enable-actions
 ```
 
+### horsies upgrade
+
+Advance the release line of the app's database to the line of this build. Run it once for each release that changes the release line, before the workers of that build start. The workers of the older line drain and exit with code 82. The command waits for them, runs the migrations and settles the line.
+
+```bash
+horsies upgrade <module> [--log-level LEVEL]
+```
+
+- The report is one line: `horsies upgrade: <OUTCOME>: <text>`. The text names what stays in the database.
+- Exit code 0 with the report on stdout when the database is at the line of this build (`SETTLED`, `FIRST_LINE_SETTLED`, `ALREADY_SETTLED`). Exit code 1 with the report on stderr for every other outcome. Exit code 2 when the arguments do not parse.
+- The first `SIGTERM` or `SIGINT` cancels the run at its next safe point. A second signal leaves the run (`LEFT`). A rerun continues from the stored state.
+
 ### horsies get-docs
 
 Fetch documentation locally for AI agents.
@@ -271,6 +283,7 @@ Workers wait up to the `drain_timeout` of their profile (default 300 seconds) fo
 | 2 | Invalid `horsies web` arguments, a removed worker flag, or an argparse error |
 | 77 | `horsies worker`: the worker could not write runner heartbeats, and it had not stopped 120 seconds after it started to stop. See [When the Worker Cannot Write Heartbeats](workers/heartbeats-recovery#when-the-worker-cannot-write-heartbeats) |
 | 79 | `horsies worker`: the worker held a task, and its liveness lock was not held for its regain bound. See [Worker Liveness Lock](workers/heartbeats-recovery#worker-liveness-lock) |
+| 82 | `horsies worker`: superseded. An advance of the release line superseded the worker: it stopped claiming, drained and stopped; or its start met a database whose release line moved past this build (start cause `RELEASE_LINE_NEWER` or `RELEASE_LINE_SUPERSEDED`). The supervisor starts the worker again with a wait. A start of a newer build before the advance settles (`RELEASE_LINE_NOT_YET_ADVANCED`) exits 1. See [Exit Code 82](#exit-code-82) |
 
 A worker child exits with one of these codes; the worker reads it to name how the child ended.
 
@@ -286,6 +299,25 @@ A worker child exits with one of these codes; the worker reads it to name how th
 | 78 | The worker speaks another protocol version: the worker and its children come from different builds |
 | 80 | The core of the child stopped (a panic in a core background task), or the child was forked after its core started. The child ended itself at its next core call |
 | 173 | A child start hook failed or ran past its bound |
+
+### Exit Code 82
+
+Exit code 82 means "superseded". `horsies worker` exits with it in two cases:
+
+- A running worker: `horsies upgrade` of a newer build requested an advance of the release line. The worker stopped claiming, drained its tasks, ended its liveness row, and returned. The client wrote its logs and exited 82. A worker that finds the database moved past its line while it runs (it missed the request, for example after a lost session) kills the children that hold a task and exits 82 at once, with no drain; if its stop ends first, it exits 82 too, also after a failed stop.
+- A starting worker: the database is at a newer release line (`RELEASE_LINE_NEWER`), or an advance away from this build's line runs (`RELEASE_LINE_SUPERSEDED`).
+
+Start the worker again with a wait, as after every other exit code. A restart of the same build does no harm:
+
+- While `horsies upgrade` of the newer build runs, a restarted worker of the older line exits 82 again at once. It takes no lock and does not delay the advance.
+- After the advance settles, a restarted worker of the older build exits 82 (`RELEASE_LINE_NEWER`) until the rollout replaces its image. A worker of the newer build starts.
+
+A start of a newer build before the advance settles (`RELEASE_LINE_NOT_YET_ADVANCED`) exits 1: run `horsies upgrade` with that build, and the same build starts after the settle.
+
+When the `horsies upgrade` run dies during the drain, the advance request stays and no session holds the advance. The older workers have exited with 82. Two ways out:
+
+- Run `horsies upgrade` with the newer build again. It continues the drain.
+- Let a worker of the older line start. A worker of the older line that finds an advance request that no run holds withdraws it, and the fleet runs on at the older line. A supervisor that restarts after 82 does this by itself.
 
 ## Environment Variables
 
@@ -317,6 +349,7 @@ config = AppConfig(
 [Unit]
 Description=Horsies Worker
 After=postgresql.service
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -324,6 +357,7 @@ User=app
 WorkingDirectory=/app
 ExecStart=/usr/bin/horsies worker myapp.instance:app --profile default
 Restart=always
+RestartSec=5s
 
 [Install]
 WantedBy=multi-user.target

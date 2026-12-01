@@ -422,7 +422,7 @@ impl<'py> IntoPyObject<'py> for SendInAnswer {
 }
 
 /// The text of the `SqlStateOf` kind of a statement failure. Pure.
-fn sql_state_kind(sql_state: SqlStateOf) -> &'static str {
+pub(crate) fn sql_state_kind(sql_state: SqlStateOf) -> &'static str {
     match sql_state {
         SqlStateOf::Database(_) => "DATABASE",
         SqlStateOf::DatabaseCodeAbsent => "DATABASE_CODE_ABSENT",
@@ -465,30 +465,33 @@ pub fn error_record(error: BridgeSendInError) -> SendInErrorRecord {
             transaction_after,
             retry,
         }),
-        TaskSendInError::ReleaseLineAdvanced { stored, own, seen } => {
-            SendInErrorRecord::LineAdvanced(SendInLineAdvanced {
-                stored: stored.to_string(),
-                own_line: own.get(),
-                missing_function_sql_state: match seen {
-                    LineAdvanceSeen::FenceAnswered => None,
-                    LineAdvanceSeen::MissingFunction { sql_state } => {
-                        Some(sql_state.as_str().to_owned())
-                    }
-                },
-                message,
-                transaction_after,
-                retry,
-            })
-        }
-        TaskSendInError::ReleaseLineNotYetAdvanced { stored, own } => {
-            SendInErrorRecord::LineNotYetAdvanced(SendInLineNotYetAdvanced {
-                stored: stored.to_string(),
-                own_line: own.get(),
-                message,
-                transaction_after,
-                retry,
-            })
-        }
+        TaskSendInError::ReleaseLineAdvanced {
+            stored,
+            own_line: own,
+            seen,
+        } => SendInErrorRecord::LineAdvanced(SendInLineAdvanced {
+            stored: stored.to_string(),
+            own_line: own.get(),
+            missing_function_sql_state: match seen {
+                LineAdvanceSeen::FenceAnswered => None,
+                LineAdvanceSeen::MissingFunction { sql_state } => {
+                    Some(sql_state.as_str().to_owned())
+                }
+            },
+            message,
+            transaction_after,
+            retry,
+        }),
+        TaskSendInError::ReleaseLineNotYetAdvanced {
+            stored,
+            own_line: own,
+        } => SendInErrorRecord::LineNotYetAdvanced(SendInLineNotYetAdvanced {
+            stored: stored.to_string(),
+            own_line: own.get(),
+            message,
+            transaction_after,
+            retry,
+        }),
         TaskSendInError::TransactionOnOtherDatabase {
             database,
             expected,

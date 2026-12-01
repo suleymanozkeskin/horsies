@@ -72,7 +72,7 @@ With `fail_stale_running=True`, each child that holds a task also has a claim le
 - When the lease ends while the child holds a task, the child ends itself with exit code 83, with every task it holds. Each of those tasks takes the [child crash](#child-process-crash) path when the worker runs again, or stale RUNNING recovery. A child with no task ignores its lease.
 - The child checks its lease every 100 ms. When the last heartbeat write took almost the whole half, the reaper may act 0.5 s after the end of the lease; the check, the delivery of the lease and the exit of the child fit in that time.
 - The exit waits at most 100 ms for its log line, then ends the child at once. It runs no exit handlers and does not flush buffered output, so a log stream that blocks (for example a full pipe that nobody reads) cannot delay it.
-- A host suspend stops the child's clock with the host, so a suspend alone never ends a child.
+- A suspend that the host's kernel goes through (suspend to RAM, suspend to idle, hibernate) is not counted by the child's monotonic clock, so such a suspend alone never ends a child. A hypervisor pause, a live-migration stop or a stop of the VM process can be counted by that clock: the lease then ends at the resume when the pause was longer than the time left in it.
 - In a Python child, the reader of the worker's frames, the lease check and the exit run on native threads, not on Python threads: a task body that holds the GIL, for example in a long C call, does not delay them. The exit does not flush Python's output buffers.
 
 With `fail_stale_running=False`, the worker gives its children no lease that ends. Recovery configs are per process: when another process on the same database runs a reaper with `fail_stale_running=True`, that reaper can recover the RUNNING rows of a stopped worker whose config has it off, while the bodies of those tasks still run. Give every process that shares a database the same `fail_stale_running`.
@@ -105,6 +105,55 @@ The reaper then recovers the rows that the gone worker claimed before the first 
 - Its CLAIMED rows, with `requeue_stale_claimed=True`, back to PENDING as [Stale CLAIMED → PENDING](#stale-claimed--pending) states, whatever their heartbeats.
 
 Each statement checks again, under the row lock, that the row still belongs to the gone worker: at the claim generation that the reaper read for a RUNNING row, and claimed before the first of the two passes for a CLAIMED row. The lock takes one connection per worker; see [Connections](/horsies/workers/worker-profiles/#connections).
+
+## Formulas of the Outage Tolerance
+
+The declared outage tolerance sets four times that you can compute before you deploy: the regain bound of a worker, the owner-gone span, the end-write span and the advance wait. This section gives the formulas. The values to pick are on [Choose the Outage Tolerance](/horsies/operations/deployment-topology/#choose-the-outage-tolerance).
+
+| Symbol | Meaning | Default |
+| ------ | ------- | ------- |
+| `T` | The declared outage duration. 0 for `OutageTolerance.none()` | None: you declare it |
+| `I` | `recovery.runner_heartbeat_interval_ms` | 30 s |
+| `W` | The fail-closed window: half of `recovery.running_stale_threshold_ms` | 150 s |
+| `F` | `recovery.finalizing_stale_threshold_ms` | 300 s |
+| `E` | The longest end of a statement after its deadline: the cancel request (5 s) and the wait for its reply (5 s) | 10 s |
+| `R` | The wait before a heartbeat is sent again: the smaller of 5 s and `I` | 5 s |
+| `P` | The interval of the lock checks of a worker | 5 s |
+| `C` | The connect bound of the session URL: `connect_timeout` times the number of hosts | 10 s with one host |
+| `L` | The longest wait between two connect tries of the lock | 5 s |
+| `S` | The bound of the lock statement | 5 s |
+
+Formulas, in the order in which a worker uses them:
+
+```text
+O   (regain overhead)   = P + 2 x C + L + S
+RB  (regain bound)      = T + O
+owner-gone span         = RB + 15 s
+end-write span (held)   = min(RB, F)
+end-write span (not held) = one send, at most min(I, F)
+T_max                   = min(max(0, W - I - E - R), W - O)
+smallest running_stale_threshold_ms
+                        = max(2 x (I + 2 s), 2 x O)
+```
+
+Rules that follow:
+
+- The worker refuses to start when `W` is below `O`. No outage duration is valid then, `OutageTolerance.none()` included. Raise `running_stale_threshold_ms`, or lower `connect_timeout`, or remove hosts from the session URL.
+- The worker refuses to start when `T` is above `T_max`. The message gives the maximum. A `T_max` of 0 is possible: a frozen connection can then use the whole window, and only `OutageTolerance.none()` is valid.
+- With `fail_stale_running` off, no reaper acts on `RB`: `T` is not capped. The budget of held results still applies.
+- The first term of `T_max` is the beat side: a heartbeat in flight when the outage ends takes at most `I + E`, then one wait `R`. The second term is the regain side: the regain must end inside the window.
+- A reaper judges a worker gone only after its owner-gone span. A worker that was never recorded (a build before the regain bound was recorded) has a span of 75 s.
+
+Values with the defaults (`I` = 30 s, `W` = 150 s, `E` = 10 s, `R` = 5 s, `P` = `L` = `S` = 5 s):
+
+| Hosts | `C` | `O` | `W - I - E - R` | `W - O` | `T_max` | `T` | `RB` | Owner-gone span |
+| ----- | --- | --- | --------------- | ------- | ------- | --- | ---- | --------------- |
+| 1 | 10 s | 35 s | 105 s | 115 s | 105 s | 60 s | 95 s | 110 s |
+| 2 | 20 s | 55 s | 105 s | 95 s | 95 s | 60 s | 115 s | 130 s |
+| 1 | 10 s | 35 s | 105 s | 115 s | 105 s | 25 s | 60 s | 75 s |
+| 1 | 10 s | 35 s | 105 s | 115 s | 105 s | `none()` (0) | 35 s | 50 s |
+
+A `T` of 25 s with one host keeps the recovery time of earlier releases: `RB` is 60 s. A `T` of 60 s rides through an outage of 60 s. It recovers the tasks of a dead worker 35 s later than a `T` of 25 s does.
 
 ## The End of an Attempt
 
@@ -213,6 +262,7 @@ With the default interval of 30 s, this is 77 s.
 
 The stop of a lost claim sends the cancel with the cause `CLAIM_LOST` to the run:
 
+<!-- members: Execution -->
 | Mode | The stop |
 | ---- | -------- |
 | `ISOLATED` | The worker kills the child `cancel_grace_ms` after the cancel when the task declares a grace (100 to 10,000 ms). Without a declared grace, it kills the child at once |
@@ -227,7 +277,9 @@ Result:
 - Between the loss and the cancel, the body runs on for the time stated above.
 - A run whose result reached the worker before the stop reached the body is written as without a stop. The fence answers that the claim is not held, and nothing is stored.
 
-The stop needs a worker that runs. For a worker that cannot act, see [The Claim Lease of a Child](#the-claim-lease-of-a-child). A suspend of the host is not proven. No fault row covers it.
+The stop needs a worker that runs. For a worker that cannot act, see [The Claim Lease of a Child](#the-claim-lease-of-a-child).
+
+On Linux, with `fail_stale_running=True`, the worker sees a suspend that its kernel goes through (suspend to RAM, suspend to idle, hibernate): its heartbeat watchdog reads the boot clock next to the monotonic clock every 250 ms. At a suspend the worker runs one heartbeat pass at once, so the runs whose claims were recovered during the suspend are stopped without waiting for the next pass. A pass that started after the suspend must get an answer from the heartbeat statement by the end of the fail-closed window counted on the boot clock, and never sooner than `2 × (runner_heartbeat_interval_ms + 10 s) + 250 ms`. The claim-state read of the runs that it missed must then end within 34 s of that answer; when that read fails, the worker runs one more pass at once. Otherwise the worker fails closed with exit code 77. A hypervisor pause, a live-migration stop or a stop of the VM process does not go through the kernel's suspend path, and the worker does not see it as a suspend. On other platforms, and when the boot clock cannot be read, the worker sees no suspend. No fault row covers a suspend.
 
 ## Heartbeat Flow
 
@@ -463,9 +515,11 @@ The worker held a task, and its liveness lock was not held for its regain bound 
 
 ### Worker Exits With Code 82
 
-The worker's release line was superseded: an advance of the database to a newer release line was requested from the worker's line, so the worker stopped claiming, drained, and exited with code 82 ("superseded, do not restart"). A worker that read a database already past its line (it missed the request) kills every child that holds a task and exits with code 82 at once, with no drain. Replace the worker with a build of the newer line.
+The worker's release line was superseded: an advance of the database to a newer release line was requested from the worker's line, so the worker stopped claiming, drained, and exited with code 82. A worker that read a database already past its line (it missed the request) kills every child that holds a task and exits with code 82 at once, with no drain. A worker that starts while the database is at a newer line, or while an advance away from its line runs, exits 82 at its start.
 
-With `RestartPreventExitStatus=82` (systemd) or any supervisor that does not restart after code 82, an abandoned advance request (the command that requested the advance was killed during its wait) stops every worker of the older line, and nothing withdraws the request until an operator starts a worker of the older line, which withdraws it at its start, or runs the advance again. A supervisor that restarts the worker (for example a Kubernetes pod) withdraws the abandoned request at the restart, and the worker claims again.
+Start the worker again with a wait, as after every other exit code. See [Supervisor](/horsies/workers/worker-architecture/#supervisor). A restarted worker of the older line exits 82 again until the rollout replaces its image. The restart takes no lock and does not delay the advance.
+
+An abandoned advance request (the command that requested the advance was killed during its wait) has no holder. The older workers exit 82, and a supervisor that does not restart them keeps them stopped. A worker of the older line that starts and finds such a request withdraws it, and the fleet claims again. A supervisor that restarts after exit code 82 does this by itself. The other way out is to run `horsies upgrade` again. See [Abandoned Drain](/horsies/operations/upgrading-the-release-line/#an-abandoned-drain).
 
 ### Worker Exits With a Runner Heartbeat Error
 

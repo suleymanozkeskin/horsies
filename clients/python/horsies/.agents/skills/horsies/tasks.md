@@ -587,12 +587,14 @@ type TaskSendError = (
     | TaskSendPayloadMismatch        # task_id, payload, message
     | TaskSendPayloadTooLarge        # message, size_bytes, limit_bytes
     | TaskSendIdempotencyKeyConflict # task_id, payload, message, owner_task_id; retryable is False
+    | TaskSendReleaseLineAdvanced    # task_id, payload, message, stored, own_line; retryable is False
+    | TaskSendReleaseLineNotYetAdvanced  # task_id, payload, message, stored, own_line; retryable is True
 )
 type TaskSendResendable = (
     TaskSendEnqueueFailed
     | TaskSendAsyncContext
+    | TaskSendReleaseLineNotYetAdvanced
 )
-type TaskSendResendable = TaskSendEnqueueFailed | TaskSendAsyncContext
 ```
 
 `cause` is `BaseException | NoCause` on `TaskSendValidationFailed` and `TaskSendEnqueueFailed`. `NoCause()` means a check found the failure without a Python exception. `NoCause` is not an exception: match on `exception` before `raise ... from`, `exc_info=` or an error tracker call.
@@ -611,6 +613,8 @@ Validation failure text never contains the refused value: each failure is `<loc>
 | `PAYLOAD_MISMATCH` | Refused | The task id exists, and the command or the idempotency key differs from the original send — the payload was altered between send and resend |
 | `IDEMPOTENCY_KEY_CONFLICT` | Refused | The idempotency key is reserved by another task with a different command; nothing was enqueued. `owner_task_id` names the owner task. `retryable` is `False`: a repeat of the same send does not complete it; send the same command, or use another key |
 | `PAYLOAD_TOO_LARGE` | Refused | The serialized input exceeded `payload.reject_bytes` bytes of UTF-8 text (off by default); nothing was enqueued — shrink the payload (pass a reference to external storage) or raise the limit |
+| `RELEASE_LINE_ADVANCED` | Refused | The database admits a newer release line than this build's; nothing was enqueued. `retryable` is `False`: a build of the database's line sends. `stored` is the stored line as text, `own_line` this build's line |
+| `RELEASE_LINE_NOT_YET_ADVANCED` | Accepted | The database does not admit this build's release line yet (an older line, or an advance that has not settled); nothing was enqueued. `retryable` is `True`: the resend succeeds after the advance settles |
 
 ### `TaskSendPayload`
 
@@ -989,10 +993,11 @@ from horsies import (
     # Node data flow helper
     from_node,
     # Rerun (re-execute a terminal task as a new request)
-    rerun_task_in_async, RerunCommand, RerunEnqueuePolicy, RerunOutcome,
-    RerunEnqueued, RerunSourceLive, RerunSourceAbsent, RerunSourceCorrupt,
-    RerunNotEligible, RerunInputUnavailable, RerunInputCorrupt,
-    RerunKeyConflict, RerunKeyReplay, TransactionNotUsable, NotEligibleReason,
+    RerunCommand, RerunEnqueuePolicy, RerunApplied, RerunRefused,
+    RerunEnqueued, RerunKeyReplayed, RerunSourceLive, RerunSourceAbsent,
+    RerunSourceCorrupt, RerunNotEligible, RerunInputUnavailable,
+    RerunInputCorrupt, RerunKeyConflict, RerunRetentionClassNotRegistered,
+    RerunInError, RerunInRefused, RerunCommandId, NotEligibleReason,
     # Result primitives
     Result, Ok, Err, is_ok, is_err,
 )
@@ -1006,7 +1011,7 @@ code and callers:
 
 - **Manual in-place retry is removed.** `RetryPolicy` still governs automatic
   retry of a live task; re-executing a *terminal* task is a new request via
-  `rerun_task_in_async`, with a new task id and recorded lineage.
+  `app.rerun_task_in_async`, with a new task id and recorded lineage.
 - Result and info reads still work after the move — they resolve across live
   and history.
 - Rerun eligibility is decided **at enqueue**: `retain_rerun_input_default`

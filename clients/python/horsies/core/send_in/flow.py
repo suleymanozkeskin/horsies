@@ -39,6 +39,7 @@ from horsies._core import (
     CommandPendingRecord,
     CommandReadFailedRecord,
     CommandReadHandleFailedRecord,
+    CoreCallTimedOut,
     DeclaredAppDatabase,
     EnqueueRequest,
     SendInClassNotRegistered,
@@ -52,7 +53,9 @@ from horsies._core import (
     SendInQueued,
     SendInRowRefused,
     SendInSchemaMissing,
+    RuntimeStartFailed,
     SendInStatementFailed,
+    TooManyPendingCalls,
     decode_send_in,
 )
 from horsies.core.brokers.result_types import (
@@ -136,6 +139,47 @@ class TaskSendAnswers[T, C]:
 
     handle_of: Callable[[UUID], TaskHandle[T, C]]
 
+    def read_blocking(
+        self, broker: PostgresBroker, command_id: UUID,
+    ) -> Result[CommandResult[TaskSendApplied[T, C], TaskSendRefused], CommandReadError]:
+        '''The answer of the task send `command_id`: one read on the app's
+        handle, of the task-send record. The caller checked that no event loop
+        runs on this thread.'''
+        return self.result_of(command_id, broker.task_send_command_result(command_id))
+
+    async def read_async(
+        self, broker: PostgresBroker, command_id: UUID,
+    ) -> Result[CommandResult[TaskSendApplied[T, C], TaskSendRefused], CommandReadError]:
+        '''`read_blocking` on the event loop.'''
+        return self.result_of(command_id, await broker.task_send_command_result_async(command_id))
+
+    def result_of(
+        self, command_id: UUID, recorded: CommandResultAnswer,
+    ) -> Result[CommandResult[TaskSendApplied[T, C], TaskSendRefused], CommandReadError]:
+        '''The answer of the task send `command_id` from `recorded`, the record
+        of `PostgresBroker.task_send_command_result`. Pure.'''
+        match recorded:
+            case CommandEnqueuedRecord(task_id=task_id):
+                return Ok(CommandApplied(self.enqueued(task_id)))
+            case CommandKeyReplayedRecord(task_id=task_id):
+                return Ok(CommandApplied(self.key_replayed(task_id)))
+            case CommandKeyConflictRecord(holder_task_id=holder):
+                return Ok(CommandRefused(self.key_conflict(holder)))
+            case CommandClassNotRegisteredRecord(class_key=class_key):
+                return Ok(CommandRefused(self.class_not_registered(class_key)))
+            case (
+                CommandPendingRecord()
+                | CommandNotRecordedRecord()
+                | CommandReadHandleFailedRecord()
+                | CommandReadFailedRecord()
+                | CommandAnswerUnreadableRecord()
+            ):
+                return read_outcome_of(command_id, recorded)
+            case TooManyPendingCalls() | CoreCallTimedOut() | RuntimeStartFailed():
+                return read_outcome_of(command_id, recorded)
+            case _ as unreachable:
+                assert_never(unreachable)
+
     def enqueued(self, task_id: UUID) -> TaskSendApplied[T, C]:
         return TaskEnqueued(self.handle_of(task_id))
 
@@ -164,7 +208,7 @@ class SendInPayload:
     trace: TraceArgument
 
 
-def _retry_of(retryable: bool) -> SendInRetry:
+def retry_of(retryable: bool) -> SendInRetry:
     '''The retry rule of a cause that may clear or not. Pure.'''
     match retryable:
         case True:
@@ -258,7 +302,7 @@ def _call_refused(refusal: CoreCallRefusal) -> TaskSendInHandleConnectFailed:
     '''The error of a core call that this process could not run. Pure.'''
     return TaskSendInHandleConnectFailed(
         message=f"the core of this process could not run the send: {refusal}",
-        retry=_retry_of(core_error_retryable(refusal)),
+        retry=retry_of(core_error_retryable(refusal)),
     )
 
 
@@ -286,7 +330,7 @@ def _line_error(
             return TaskSendInReleaseLineAdvanced(
                 stored=record.stored,
                 own_line=record.own_line,
-                seen=_line_seen(record.missing_function_sql_state),
+                seen=line_seen(record.missing_function_sql_state),
                 message=record.message,
                 transaction_after=after,
                 retry=retry,
@@ -295,7 +339,7 @@ def _line_error(
             assert_never(unreachable)
 
 
-def _line_seen(missing_function_sql_state: str | None) -> FenceAnswered | MissingFunction:
+def line_seen(missing_function_sql_state: str | None) -> FenceAnswered | MissingFunction:
     '''How the send learned of the advance: the write fence (no SQLSTATE), or
     a missing function or table and a read of the stored line. Pure.'''
     match missing_function_sql_state:
@@ -370,7 +414,7 @@ def statement_error[T, C](
             assert driver is not None, "only a driver failure gives SendInStatementFailed"
             return TaskSendInStatementFailed(
                 database=database,
-                sql_state=_driver_sql_state(kind, driver.sql_state),
+                sql_state=classified_sql_state(kind, driver.sql_state),
                 driver_error=driver.error,
                 message=_statement_failed_message(database, driver),
                 transaction_after=after,
@@ -394,7 +438,7 @@ def _statement_failed_message(database: str, driver: StatementDriverFailed) -> s
     return f"the send statement failed on app database {database}: {driver.error}"
 
 
-def _driver_sql_state(kind: str, code: str | None) -> DriverSqlState:
+def classified_sql_state(kind: str, code: str | None) -> DriverSqlState:
     '''The SQLSTATE of a driver failure as the core classified it. Pure.
 
     Raises AssertionError: a kind that does not fit `code` (a defect).'''
@@ -551,7 +595,7 @@ def _failure_error[T, C](
         case _:
             return TaskSendInStatementFailed(
                 database=database.name,
-                sql_state=_unclassified_sql_state(driver.sql_state, driver.connection_lost),
+                sql_state=unclassified_sql_state(driver.sql_state, driver.connection_lost),
                 driver_error=driver.error,
                 message=_statement_failed_message(database.name, driver),
                 transaction_after=CallerTransactionAfter.ABORTED,
@@ -559,13 +603,13 @@ def _failure_error[T, C](
             )
 
 
-def _unclassified_sql_state(code: str | None, connection_lost: bool) -> DriverSqlState:
+def unclassified_sql_state(code: str | None, connection_lost: bool) -> DriverSqlState:
     '''The SQLSTATE of a driver failure that the core did not classify: a
     code of five ASCII digits or uppercase letters, another text, or none
     (with a lost connection, or not). Pure.'''
     match code:
         case None:
-            return _no_sql_state(connection_lost)
+            return no_sql_state(connection_lost)
         case str() as text if len(text) == SQL_STATE_LENGTH and all(
             character.isdigit() or character.isupper() for character in text
         ) and text.isascii():
@@ -574,7 +618,7 @@ def _unclassified_sql_state(code: str | None, connection_lost: bool) -> DriverSq
             return MalformedSqlState(text=text)
 
 
-def _no_sql_state(connection_lost: bool) -> ConnectionLostSqlState | NoSqlState:
+def no_sql_state(connection_lost: bool) -> ConnectionLostSqlState | NoSqlState:
     '''The SQLSTATE class of a driver failure with no code. Pure.'''
     match connection_lost:
         case True:
@@ -583,21 +627,25 @@ def _no_sql_state(connection_lost: bool) -> ConnectionLostSqlState | NoSqlState:
             return NoSqlState()
 
 
-def command_result_of[A, R](
-    command_id: CommandId[A, R],
-    answer: CommandResultAnswer,
+type CommandReadOutcome = (
+    CommandPendingRecord
+    | CommandNotRecordedRecord
+    | CommandReadHandleFailedRecord
+    | CommandReadFailedRecord
+    | CommandAnswerUnreadableRecord
+    | CoreCallRefusal
+)
+"""What the read of a command's answer gives besides an answer: the states
+of the command, a read error, or the refusal of the core call. The same for
+every command kind."""
+
+
+def read_outcome_of[A, R](
+    command_id: UUID,
+    outcome: CommandReadOutcome,
 ) -> Result[CommandResult[A, R], CommandReadError]:
-    '''The answer of `command_id` from what the core read. Pure.'''
-    answers = command_id.answers
-    match answer:
-        case CommandEnqueuedRecord(task_id=task_id):
-            return Ok(CommandApplied(answers.enqueued(task_id)))
-        case CommandKeyReplayedRecord(task_id=task_id):
-            return Ok(CommandApplied(answers.key_replayed(task_id)))
-        case CommandKeyConflictRecord(holder_task_id=holder):
-            return Ok(CommandRefused(answers.key_conflict(holder)))
-        case CommandClassNotRegisteredRecord(class_key=class_key):
-            return Ok(CommandRefused(answers.class_not_registered(class_key)))
+    '''The result of a read that gave no answer of the command's kind. Pure.'''
+    match outcome:
         case CommandPendingRecord():
             return Ok(CommandPending())
         case CommandNotRecordedRecord():
@@ -608,13 +656,15 @@ def command_result_of[A, R](
             return Err(CommandReadFailed(message=message, retry=SendInRetry(retry)))
         case CommandAnswerUnreadableRecord(detail=detail, message=message):
             return Err(CommandAnswerUnreadable(
-                command_id=command_id.value, detail=detail, message=message,
+                command_id=command_id, detail=detail, message=message,
             ))
-        case _:
+        case TooManyPendingCalls() | CoreCallTimedOut() | RuntimeStartFailed():
             return Err(CommandReadHandleConnectFailed(
-                message=f"the core of this process could not run the read: {answer}",
-                retry=_retry_of(core_error_retryable(answer)),
+                message=f"the core of this process could not run the read: {outcome}",
+                retry=retry_of(core_error_retryable(outcome)),
             ))
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 SQL_STATE_LENGTH: Final = 5
@@ -626,8 +676,14 @@ __all__ = [
     "TaskSendAnswers",
     "TaskSendCommandId",
     "TaskSendQueued",
-    "command_result_of",
+    "CommandReadOutcome",
+    "SQL_STATE_LENGTH",
+    "classified_sql_state",
+    "line_seen",
+    "read_outcome_of",
+    "retry_of",
     "send_in_async",
     "send_in_blocking",
     "statement_error",
+    "unclassified_sql_state",
 ]

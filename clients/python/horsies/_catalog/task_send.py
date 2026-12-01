@@ -50,6 +50,18 @@ class TaskSendErrorCode(StrEnum):
     external storage) or raise the configured limit.
     """
 
+    RELEASE_LINE_ADVANCED = 'RELEASE_LINE_ADVANCED'
+    """The database admits a newer release line than this build's; nothing
+    was written. Non-retryable for this build: a build of the database's
+    line sends. The resend methods refuse it.
+    """
+
+    RELEASE_LINE_NOT_YET_ADVANCED = 'RELEASE_LINE_NOT_YET_ADVANCED'
+    """The database does not admit this build's release line yet (an older
+    line, or the advance migrations run); nothing was written. Retryable:
+    the send can succeed after the advance settles.
+    """
+
 
 class SeatRelayCode(StrEnum):
     """The failure code of a call that the seat relay of a seat isolate did not

@@ -90,13 +90,20 @@ fn run_worker(app: Horsies) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match runtime.block_on(app.run_worker(WorkerRunOptions::profile("default"))) {
-        Ok(_stopped) => ExitCode::SUCCESS,
+    let exit = match runtime.block_on(app.run_worker(WorkerRunOptions::profile("default"))) {
+        Ok(ended) => {
+            eprintln!("{ended}");
+            ended.exit()
+        }
         Err(error) => {
             eprintln!("{error}");
-            ExitCode::FAILURE
+            error.exit()
         }
-    }
+    };
+    // 0 after a stop, 82 for a worker that an advance of the release line
+    // superseded, 1 for every other end.
+    let code = exit.code();
+    ExitCode::from(u8::try_from(code).expect("a worker exit code is 0, 1 or 82"))
 }
 ```
 
@@ -106,7 +113,7 @@ fn run_worker(app: Horsies) -> ExitCode {
 | Command of `run` | Method |
 |------------------|--------|
 | child mode | `horsies::child_mode() -> ChildMode`, then `Horsies::serve_child(self, ChildArgs) -> ExitCode` |
-| `worker --profile <name>` | `Horsies::run_worker(self, WorkerRunOptions) -> Result<WorkerStopped, WorkerRunError>` (async) |
+| `worker --profile <name>` | `Horsies::run_worker(self, WorkerRunOptions) -> Result<WorkerEnded, WorkerRunError>` (async): `WorkerEnded::Stopped` after a stop, `WorkerEnded::Superseded` when an advance of the release line ended the run |
 | `scheduler` | `Horsies::run_scheduler(&self) -> Result<SchedulerStopped, SchedulerRunError>` (async), or `Horsies::scheduler(&self)` for a `PreparedScheduler` with `run()` and `stop_handle()` |
 | `check` | `Horsies::check(&self) -> Result<CheckPassed, ValidationReport>` |
 | `check --live` | `Horsies::check_live(&self) -> Result<LiveCheckPassed, ValidationReport>` (async) |
@@ -122,6 +129,7 @@ fn run_worker(app: Horsies) -> ExitCode {
 | `<binary> check [--live] [--log-level LEVEL]` | Checks the app without starting a service | [`horsies check`](/horsies/cli/#horsies-check) |
 | `<binary> metrics --metrics-listen HOST:PORT [--log-level LEVEL]` | Serves the fleet metrics of the app's database at `GET /metrics` | [`horsies metrics`](/horsies/cli/#horsies-metrics) |
 | `<binary> installation reset --current ID [--log-level LEVEL]` | Gives the app's database a new installation id when it stores `ID` | [`horsies installation reset`](/horsies/cli/#horsies-installation-reset) |
+| `<binary> upgrade [--log-level LEVEL]` | Advances the release line of the app's database to the line of this build | [`horsies upgrade`](/horsies/cli/#horsies-upgrade) |
 
 An unknown command, or no command, is an argument error: exit code 2.
 
@@ -205,6 +213,26 @@ A check that passes prints its text on stdout and exits with code 0. The text ho
 - A repeat with the same `--current` changes nothing. A running process keeps the id that it read until it restarts.
 - The texts and the exit codes are those of [`horsies installation reset`](/horsies/cli/#horsies-installation-reset): 0 when the database stores a new id, 1 when nothing was changed or the outcome is not known (the text says which: an unknown outcome tells you to run `check --live`; an id other than `--current` means the reset happened), 2 when `--current` is missing or is not a UUID.
 
+### `upgrade`
+
+```bash
+./myapp upgrade
+./myapp upgrade --log-level debug
+```
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--log-level LEVEL` | `INFO` | See [Logs](#logs) |
+
+- Run it once for each release that changes the release line, before the workers of that build start. The workers of the older line drain and exit with code 82. The run waits for them, runs the migrations and settles the line. The steps, the outcomes and the deploy order are on [Upgrading the Release Line](/horsies/operations/upgrading-the-release-line/).
+- The command runs the same core operation as [`horsies upgrade`](/horsies/cli/#horsies-upgrade) and prints the same report: `horsies upgrade: <OUTCOME>: <text>`. The outcome name is also in the last log record of the run.
+- Exit code 0 with the report on stdout when the database is at the line of this build (`SETTLED`, `FIRST_LINE_SETTLED`, `ALREADY_SETTLED`). Exit code 1 with the report on stderr for every other outcome.
+- The command starts, stops and kills no other process.
+
+## Supervisor
+
+Run the worker under a supervisor that starts it again after every exit that you did not ask for, with a wait between starts, and with a stop window of at least the worker stop bound. Do not exclude exit code 82. The unit files, the Docker flags and the Kubernetes settings are on [Supervisor](/horsies/workers/worker-architecture/#supervisor).
+
 ## Logs
 
 `--log-level` takes `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`, in any case.
@@ -274,10 +302,11 @@ The exit codes of `run`, the codes of the app's own binary:
 | Code | Meaning |
 |------|---------|
 | 0 | The worker or the scheduler stopped at `SIGTERM` or `SIGINT`, the check passed, `installation reset` wrote a new id, or `--help` printed the usage |
-| 1 | Any other end: a refused check, a refused profile, a start that failed, a worker or a scheduler that failed, or `run` inside a tokio runtime |
+| 1 | Any other end: a refused check, a refused profile, a start that failed (other than the two causes of 82), a worker or a scheduler that failed, or `run` inside a tokio runtime |
 | 2 | Arguments that do not parse, or a removed flag |
 | 77 | `worker`: the worker could not write runner heartbeats, and it had not stopped 120 seconds after it started to stop. See [When the Worker Cannot Write Heartbeats](/horsies/workers/heartbeats-recovery/#when-the-worker-cannot-write-heartbeats) |
 | 79 | `worker`: the worker held a task, and its liveness lock was not held for its regain bound. See [Worker Liveness Lock](/horsies/workers/heartbeats-recovery/#worker-liveness-lock) |
+| 82 | `worker`: superseded. An advance of the release line superseded the worker: it stopped claiming, drained and stopped; or its start met a database whose release line moved past this build (start cause `RELEASE_LINE_NEWER` or `RELEASE_LINE_SUPERSEDED`). The supervisor starts the worker again with a wait. A start of a newer build before the advance settles (`RELEASE_LINE_NOT_YET_ADVANCED`) exits 1. See [Exit Code 82](/horsies/cli/#exit-code-82) |
 
 A worker child exits with the code of `ChildHostExit`. The worker reads it to name how the child ended.
 

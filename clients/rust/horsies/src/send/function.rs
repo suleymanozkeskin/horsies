@@ -251,8 +251,9 @@ where
     /// finished.
     ///
     /// Errors: `VALIDATION_FAILED` for an error the resend does not accept
-    /// (only `ASYNC_CONTEXT`, `ENQUEUE_FAILED` and `IDEMPOTENCY_KEY_CONFLICT`
-    /// carry a payload to send again) and for the error of another task;
+    /// (only `ASYNC_CONTEXT`, `ENQUEUE_FAILED` and
+    /// `RELEASE_LINE_NOT_YET_ADVANCED` are sent again) and for the error of
+    /// another task;
     /// else the errors of a send.
     pub async fn resend(&self, error: &TaskSendError) -> Result<TaskHandle<T, E>, TaskSendError> {
         let (task_id, payload) = self.checked_resend_target(error)?;
@@ -386,8 +387,8 @@ where
     ) -> Result<(Uuid, TaskSendPayload), TaskSendError> {
         let Some(target) = error.resend_target() else {
             return Err(self.validation_failed(&format!(
-                "cannot resend a send that failed with {}: only ASYNC_CONTEXT and \
-                 ENQUEUE_FAILED are sent again",
+                "cannot resend a send that failed with {}: only ASYNC_CONTEXT, \
+                 ENQUEUE_FAILED and RELEASE_LINE_NOT_YET_ADVANCED are sent again",
                 error.code()
             )));
         };

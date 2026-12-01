@@ -68,12 +68,7 @@ from horsies.core.telemetry.send_telemetry import (
 from horsies.core.history.rerun.operations import (
     RerunCommand,
     RerunEnqueuePolicy,
-    RerunOutcome,
-    rerun_with_trace,
-    rerun_with_trace_async,
 )
-from sqlalchemy import Connection
-from sqlalchemy.ext.asyncio import AsyncConnection
 from horsies.core.declared_error_codes import (
     NO_ERROR_CODES,
     CodeRefusal,
@@ -146,9 +141,27 @@ from horsies.core.models.workflow.nodes import stored_kwargs
 from horsies.core.codec.validation_errors import ValueValidationError, exception_text
 from horsies.core.types.core_failure import call_refusal_or_raise
 from horsies.core.types.result import Err, Ok, Result, is_err
-from horsies.core.send_in.flow import command_result_of
+from horsies.core.send_in.rerun_flow import (
+    RERUN_ANSWERS,
+    rerun_in_async,
+    rerun_in_blocking,
+    rerun_request,
+)
+from horsies.core.send_in.rerun_types import (
+    RerunCommandId,
+    RerunInAsyncContext,
+    RerunInError,
+    RerunQueued,
+)
 from horsies.core.send_in.types import (
+    AppTransaction,
+    AsyncCallerConnection,
+    BlockingCallerConnection,
     CommandId,
+    CommandIdInvalid,
+    CommandIdNotAUuid,
+    CommandIdNotCanonical,
+    CommandIdNotVersion7,
     CommandReadAsyncContext,
     CommandReadError,
     CommandResult,
@@ -157,6 +170,7 @@ from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.schema_mode import AppRole, SchemaMode
 from horsies._catalog.manifest import dump_producer_manifest
 from horsies._core import (
+    CommandIdRefused,
     ConnectivityPassed,
     ConnectivityRefused,
     CoreError,
@@ -170,6 +184,7 @@ from horsies._core import (
     WorkerConnectionError,
     crash_rule_of_stored_options,
     key_horizon_refusal,
+    parse_command_id as core_parse_command_id,
 )
 from horsies.core.installation import RecordedInstallation
 from horsies.core.models.key_horizon import (
@@ -2111,7 +2126,7 @@ class Horsies:
         """The error codes that each registered task declares
         (`error_codes`), by task name, for every task of the app: `()`
         for a task that declares none. A rerun checks the stored retry list
-        of its source against them (`horsies.rerun_task`). Pure."""
+        of its source against them (`Horsies.rerun_task_in`). Pure."""
         return {
             name: self.tasks[name].error_codes
             for name in self.tasks.keys_list()
@@ -2155,62 +2170,112 @@ class Horsies:
         (`horsies.core.telemetry.send_telemetry`). Pure."""
         return self._send_telemetry
 
-    async def rerun_task_in_async(
+    def rerun_task_in(
         self,
-        connection: AsyncConnection,
+        transaction: AppTransaction[BlockingCallerConnection],
+        /,
         command: RerunCommand,
         policy: RerunEnqueuePolicy,
-    ) -> RerunOutcome:
-        """``horsies.rerun_task_in_async`` with the tracing setting of this
-        app: the same statements on ``connection``, in its transaction, with
-        the same outcomes and errors. It does not commit. The stored retry list of the
-        source is checked against ``registered_task_codes()``.
+    ) -> Result[RerunQueued, RerunInError]:
+        """Rerun a terminal task in the caller's open transaction on
+        `transaction.connection`: two statements, no commit. Returns
+        `Ok(Queued(command_id))`; the new task, whose id is the command id,
+        exists once the caller commits, and `app.command_result(command_id)`
+        reads its answer then (`RerunEnqueued` with the lineage, or
+        `RerunKeyReplayed`).
 
-        With ``OtelTracing`` the new task stores the carrier that the
+        A refusal that the statements know returns at the call
+        (`RerunInRefused`), leaves the transaction usable and records its
+        answer. The stored retry list of the source is checked against
+        `registered_task_codes()`.
+
+        With `OtelTracing` the new task stores the carrier that the
         configured propagator injects for the caller's current context, with
         the trace id of its span, so the attempts of the new task are
         children of the caller's span. The rerun opens no span and records no
         metric. With no valid span in the current context, or with
-        ``NoTracing``, the new task stores no carrier; ``NoTracing`` imports
-        no ``opentelemetry`` module. A failure of the user's OpenTelemetry
-        SDK never changes the outcome of the rerun.
-        """
-        return await rerun_with_trace_async(
-            connection,
-            command,
-            policy,
-            current_context_trace(self._send_telemetry),
-            registered_task_codes=self.registered_task_codes(),
+        `NoTracing`, the new task stores no carrier; `NoTracing` imports no
+        `opentelemetry` module. A failure of the user's OpenTelemetry SDK
+        never changes the result of the rerun.
+
+        On a thread that runs an event loop it is `RerunInAsyncContext`: the
+        app's handle would block the loop.
+
+        Raises `ValueError` for a declared code set that the core refuses
+        (see `registered_task_codes`), `ForkedAfterCoreStart` and
+        `CoreStopped`."""
+        if in_running_event_loop():
+            return Err(RerunInAsyncContext(
+                message=async_context_message(
+                    'Horsies.rerun_task_in()', 'app.rerun_task_in_async(...)',
+                ),
+            ))
+        return rerun_in_blocking(
+            self.get_broker(),
+            transaction,
+            rerun_request(
+                command,
+                policy,
+                current_context_trace(self._send_telemetry),
+                self.registered_task_codes(),
+            ),
         )
 
-    def rerun_task_in(
+    async def rerun_task_in_async(
         self,
-        connection: Connection,
+        transaction: AppTransaction[AsyncCallerConnection],
+        /,
         command: RerunCommand,
         policy: RerunEnqueuePolicy,
-    ) -> RerunOutcome:
-        """``rerun_task_in_async`` on a blocking SQLAlchemy ``Connection`` of the
+    ) -> Result[RerunQueued, RerunInError]:
+        """The awaitable form of `rerun_task_in`, on an async connection of the
         caller: the same statements in its transaction, the same trace
-        carrier, outcomes and errors. It does not commit."""
-        return rerun_with_trace(
-            connection,
-            command,
-            policy,
-            current_context_trace(self._send_telemetry),
-            registered_task_codes=self.registered_task_codes(),
+        carrier, results and errors. It does not commit."""
+        return await rerun_in_async(
+            self.get_broker(),
+            transaction,
+            rerun_request(
+                command,
+                policy,
+                current_context_trace(self._send_telemetry),
+                self.registered_task_codes(),
+            ),
         )
+
+    def parse_rerun_command_id(
+        self, text: str,
+    ) -> Result[RerunCommandId, CommandIdInvalid]:
+        """The command id of a rerun from its text form (`str(command_id)`),
+        to read its answer later with `command_result`. Pure."""
+        match core_parse_command_id(text):
+            case UUID() as command_id:
+                return Ok(CommandId(command_id, RERUN_ANSWERS))
+            case CommandIdRefused(reason='NOT_A_UUID', message=message):
+                return Err(CommandIdNotAUuid(message=message))
+            case CommandIdRefused(reason='NOT_CANONICAL', message=message):
+                return Err(CommandIdNotCanonical(message=message))
+            case CommandIdRefused(reason='NOT_VERSION_7', version=int() as version, message=message):
+                return Err(CommandIdNotVersion7(version=version, message=message))
+            case refused:
+                raise AssertionError(f'the core refused a command id with {refused!r}')
 
     def command_result[A, R](
         self, command_id: CommandId[A, R],
     ) -> Result[CommandResult[A, R], CommandReadError]:
-        """The answer of the command `command_id` (from `send_in`, or from a
-        task function's `parse_command_id`), read on the app's handle: one
-        statement, on the calling thread. Reads only.
+        """The answer of the command `command_id` (from `send_in` or
+        `rerun_task_in`, or from a task function's `parse_command_id` or
+        `parse_rerun_command_id`), read on the app's handle: one statement, on
+        the calling thread. Reads only. The kind of the id decides what is
+        read: a rerun id never reads the answer of a task send.
 
         - `Ok(CommandApplied(TaskEnqueued(handle)))`: the send created its
           task; `Ok(CommandApplied(TaskKeyReplayed(handle)))`: the key held a
           task with the same command.
-        - `Ok(CommandRefused(TaskKeyConflict(holder_task_id)))`.
+        - `Ok(CommandApplied(RerunEnqueued(...)))`: the rerun created its
+          task, with its lineage; `Ok(CommandApplied(RerunKeyReplayed(...)))`:
+          the key held a task with the same rerun command.
+        - `Ok(CommandRefused(TaskKeyConflict(holder_task_id)))`, or the
+          refusal of a rerun (`RerunSourceLive`, `RerunKeyConflict`, ...).
         - `Ok(CommandNotRecorded())`: the caller's transaction has not
           committed, rolled back, or the answer is past its retention.
         - `Err(CommandReadError)`; `CommandReadAsyncContext` on a thread that
@@ -2223,16 +2288,13 @@ class Horsies:
                     'Horsies.command_result()', 'app.command_result_async(...)',
                 ),
             ))
-        return command_result_of(
-            command_id, self.get_broker().task_send_command_result(command_id.value),
-        )
+        return command_id.answers.read_blocking(self.get_broker(), command_id.value)
 
     async def command_result_async[A, R](
         self, command_id: CommandId[A, R],
     ) -> Result[CommandResult[A, R], CommandReadError]:
         """The awaitable form of `command_result`."""
-        answer = await self.get_broker().task_send_command_result_async(command_id.value)
-        return command_result_of(command_id, answer)
+        return await command_id.answers.read_async(self.get_broker(), command_id.value)
 
     def get_broker(self) -> 'PostgresBroker':
         """Get the configured PostgreSQL broker for this app.

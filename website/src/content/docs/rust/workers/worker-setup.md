@@ -114,7 +114,7 @@ The rules are on [Concurrency](/horsies/workers/concurrency/#process-recycling).
 | `drain_timeout` | Above 0 and at most 24 hours. At the deadline the worker kills the children that still run a task |
 | `ParentCpu::OwnCore` | The worker process runs on one physical core and the children on the other CPUs. Linux only: the start fails on another platform or with fewer than 2 physical cores |
 
-The claim limits are on [Concurrency](/horsies/workers/concurrency/#claiming-controls). Set the stop window of the supervisor to at least the worker stop bound. The bound includes the drain timeout, and the worker logs it at start. See [Stop Grace of the Supervisor](/horsies/workers/worker-architecture/#stop-grace-of-the-supervisor).
+The claim limits are on [Concurrency](/horsies/workers/concurrency/#claiming-controls). Set the stop window of the supervisor to at least the worker stop bound. The bound includes the drain timeout, and the worker logs it at start. See [Stop Grace of the Supervisor](/horsies/workers/worker-architecture/#stop-grace-of-the-supervisor). The restart rules are on [Supervisor](/horsies/workers/worker-architecture/#supervisor).
 
 ### Bounds
 
@@ -166,9 +166,9 @@ To give task bodies a value that each child builds, use `provide` in `main`: eve
 |------|------|
 | `WorkerRunOptions::profile(name)` | A worker of the profile `name`, whose children log at `INFO` |
 | `.with_log_level(WorkerLogLevel)` | The log level of the children: `Debug`, `Info`, `Warning`, `Error`, `Critical` |
-| `app.run_worker(start).await` | `Result<WorkerStopped, WorkerRunError>`. Runs until `SIGTERM` or `SIGINT`, then drains |
+| `app.run_worker(start).await` | `Result<WorkerEnded, WorkerRunError>`. Runs until `SIGTERM` or `SIGINT`, then drains |
 
-`run_worker` runs these steps in order: the role of the app becomes `Worker`; the check without the schedules; the worker manifest of the app; the profile and the connection settings; then the worker process of the core, which connects, starts the children and claims. It returns `Ok(WorkerStopped)` only at a stop request.
+`run_worker` runs these steps in order: the role of the app becomes `Worker`; the check without the schedules; the worker manifest of the app; the profile and the connection settings; then the worker process of the core, which connects, starts the children and claims. It returns `Ok(WorkerEnded::Stopped)` at a stop request, and `Ok(WorkerEnded::Superseded { to_line, reason })` when an advance of the release line superseded the worker's line: the worker drained and stopped, and a build of `to_line` replaces it.
 
 | `WorkerRunError` | When |
 |------------------|------|

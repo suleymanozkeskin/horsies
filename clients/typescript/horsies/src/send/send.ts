@@ -107,8 +107,9 @@ export async function sendTask<O, E extends string>(
 }
 
 /**
- * Send again the payload of an `ENQUEUE_FAILED` error, under the same task id, with `REPEAT`. An
- * `IDEMPOTENCY_KEY_CONFLICT` is not retryable: the type refuses it, and untyped code gets `VALIDATION_FAILED`.
+ * Send again the payload of an `ENQUEUE_FAILED` or `RELEASE_LINE_NOT_YET_ADVANCED` error, under the same task id, with
+ * `REPEAT`. `IDEMPOTENCY_KEY_CONFLICT` and `RELEASE_LINE_ADVANCED` are not retryable: the type refuses them, and
+ * untyped code gets `VALIDATION_FAILED`.
  */
 export async function resend<O, E extends string>(
   context: SendContext,
@@ -118,7 +119,7 @@ export async function resend<O, E extends string>(
   const code: string = error.code;
 
   if (!isResendCode(code)) {
-    const message = `resend takes ENQUEUE_FAILED only; ${code} is not retryable`;
+    const message = `resend takes ENQUEUE_FAILED and RELEASE_LINE_NOT_YET_ADVANCED only; ${code} is not retryable`;
 
     return err(validationFailed(message, ruleRefused(message)));
   }
@@ -142,6 +143,7 @@ export async function resend<O, E extends string>(
 function isResendCode(code: string): boolean {
   switch (code) {
     case "ENQUEUE_FAILED":
+    case "RELEASE_LINE_NOT_YET_ADVANCED":
       return true;
     default:
       return false;
@@ -386,6 +388,11 @@ async function enqueueOnce(
   }
 }
 
+/**
+ * Whether the automatic resend sends `sent` again: a retryable `ENQUEUE_FAILED` only, as in the Python client.
+ * `RELEASE_LINE_NOT_YET_ADVANCED` clears only when an advance of the release line settles, so the caller sends it
+ * again with `resend`. Pure.
+ */
 function isTransient(sent: Result<TaskId, SendFailure>): boolean {
   return !sent.ok && sent.error.code === "ENQUEUE_FAILED" && sent.error.retryable;
 }

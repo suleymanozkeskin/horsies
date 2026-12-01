@@ -33,6 +33,8 @@ from horsies._catalog.workflow_start_errors import (
     WorkflowStartCoreError as WorkflowStartCoreError,
     WorkflowStartEnqueueFailed as WorkflowStartEnqueueFailed,
     WorkflowStartIdConflict as WorkflowStartIdConflict,
+    WorkflowStartReleaseLineAdvanced as WorkflowStartReleaseLineAdvanced,
+    WorkflowStartReleaseLineNotYetAdvanced as WorkflowStartReleaseLineNotYetAdvanced,
     WorkflowStartValidationFailed as WorkflowStartValidationFailed,
 )
 from horsies.core.types.error_detail import NoCause
@@ -67,7 +69,13 @@ type WorkflowStartError = WorkflowStartCoreError | WorkflowStartDatabaseNotConfi
 The classes of the core's catalog, and ``WorkflowStartDatabaseNotConfigured``,
 which only this client produces."""
 
-type WorkflowStartResendable = WorkflowStartEnqueueFailed | WorkflowStartAsyncContext
-"""The variants that the retry methods accept. Each carries the id of its start."""
+type WorkflowStartResendable = (
+    WorkflowStartEnqueueFailed
+    | WorkflowStartAsyncContext
+    | WorkflowStartReleaseLineNotYetAdvanced
+)
+"""The variants that the retry methods accept. Each carries the id of its start.
+``WorkflowStartReleaseLineNotYetAdvanced`` starts after the advance to this
+build's release line settles."""
 
 type WorkflowStartResult[T] = Result[T, WorkflowStartError]

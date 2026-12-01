@@ -1,12 +1,15 @@
-// The core operations of a send in the caller's transaction and of the read of a command's answer, through the core
-// access of this thread: the addon on a main thread, the seat relay in a seat isolate. Each value that crosses is plain
-// data: the caller's transaction object stays in the thread of the call, and only its statement and its row cross.
+// The core operations of the commands of the `_in` family (a send and a rerun in the caller's transaction) and of the
+// read of a command's answer, through the core access of this thread: the addon on a main thread, the seat relay in a
+// seat isolate. Each value that crosses is plain data: the caller's transaction object stays in the thread of the call,
+// and only its statements and their rows cross.
 //
-// - A send starts first (`start`). In a seat isolate the relay admits it: at its bound of admitted sends the start is
-//   `seatRelayFull`, and nothing was sent. The admitted send holds its place until it ends (`end`).
+// - A send starts first (`start`), a rerun too (`startRerun`). In a seat isolate the relay admits it: at its bound of
+//   admitted sends the start is `seatRelayFull`, and nothing was sent. The admitted command holds its place until it
+//   ends (`end`).
 // - In a seat isolate the prepare can answer `seatRelayFull`: the relay held its bound and sent nothing; no statement
-//   ran. The answer of the row and the failure classification come after the statement: they go on the place of the
-//   admitted send and never answer `seatRelayFull`.
+//   ran. Every operation after the first statement (the answer of a row, the decision on the row of a rerun's first
+//   statement, the failure classification) goes on the place of the admitted command and never answers
+//   `seatRelayFull`.
 // - A core operation in a worker thread with no core throws `AddonOutsideMainThread`.
 // - The area adds its entry to `SeatOperationMap` here (declaration merging); the seats package serves each operation
 //   on the main thread with `serveSendInSeatOperation`.
@@ -14,7 +17,7 @@
 import { threadId } from "node:worker_threads";
 
 import type { CoreAccess, RelayAdmission, SeatRelay } from "../app/core-access.ts";
-import type { CallerRowArg } from "../native/facades/rerun.ts";
+import type { CallerRowArg, RerunCommandArg, RerunPolicyArg } from "../native/facades/rerun.ts";
 import type { CoreHandle } from "../native/handle/core-handle.ts";
 import type { EnqueueRequest } from "../native/sends/addon.ts";
 import {
@@ -28,6 +31,19 @@ import {
   type SendInPreparation,
   type SqlStateRecord,
 } from "../native/sends/send-in.ts";
+import {
+  decideRerunIn,
+  prepareRerunIn,
+  rerunCommandResult,
+  type RerunCommandRead,
+  rerunInAnswer,
+  type RerunInAnswerRecord,
+  type RerunInDecision,
+  type RerunInErrorRecord,
+  rerunInFailure,
+  type RerunInPreparation,
+  type RerunInValues,
+} from "../native/sends/rerun-in.ts";
 import type { TraceArgument } from "../native/values/records.ts";
 import type { SeatRelayFullOutcome } from "../seats/relay-full.ts";
 import { AddonOutsideMainThread, ClientDefect } from "../thrown-errors.ts";
@@ -59,10 +75,50 @@ export interface SendInOperations {
 /** The start of one send: its operations, or `seatRelayFull` (the relay of a seat isolate holds its bound of sends). */
 export type SendInStart = { readonly kind: "started"; readonly send: SendInOperations } | SeatRelayFullOutcome;
 
-/** The core operations of a send in the caller's transaction, in the form of any thread. */
+/** The command, the policy and the app database of one rerun in the caller's transaction. */
+export interface RerunInRequest {
+  readonly command: RerunCommandArg;
+  readonly policy: RerunPolicyArg;
+  readonly database: string;
+}
+
+/** The row of a rerun's first statement, with the values of the rerun. */
+export interface RerunInReadRow {
+  readonly values: RerunInValues;
+  readonly readRow: CallerRowArg;
+}
+
+/** The row of a rerun's second statement, with the values of the rerun and the row of its first statement. */
+export interface RerunInWriteRow {
+  readonly values: RerunInValues;
+  readonly readRow: CallerRowArg;
+  readonly writeRow: CallerRowArg;
+}
+
+/** The core's error of a driver failure of a statement of a rerun. */
+export type RerunInFailureRead = { readonly kind: "failed"; readonly error: RerunInErrorRecord };
+
+/**
+ * The operations of one started rerun in the caller's transaction. The rerun calls `end` once, after its last
+ * operation: in a seat isolate its place of the relay is free again.
+ */
+export interface RerunInOperations {
+  prepare(request: RerunInRequest): Promise<RerunInPreparation | SeatRelayFullOutcome>;
+  decide(row: RerunInReadRow): Promise<RerunInDecision>;
+  answer(row: RerunInWriteRow): Promise<RerunInAnswerRecord>;
+  failure(database: string, sqlState: SqlStateRecord): Promise<RerunInFailureRead>;
+  end(): void;
+}
+
+/** The start of one rerun: its operations, or `seatRelayFull` (the relay of a seat isolate holds its bound). */
+export type RerunInStart = { readonly kind: "started"; readonly rerun: RerunInOperations } | SeatRelayFullOutcome;
+
+/** The core operations of the commands in the caller's transaction, in the form of any thread. */
 export interface SendInCore {
   start(): SendInStart;
+  startRerun(): RerunInStart;
   commandResult(commandId: string): Promise<CommandRead | SeatRelayFullOutcome>;
+  rerunCommandResult(commandId: string): Promise<RerunCommandRead | SeatRelayFullOutcome>;
 }
 
 /** The calls of the addon of a main thread: no relay, so none answers `seatRelayFull`. */
@@ -71,6 +127,11 @@ export interface SendInAddonCalls {
   answer(row: SendInRow): Promise<SendInAnswerRecord>;
   failure(database: string, sqlState: SqlStateRecord): Promise<SendInFailureRead>;
   commandResult(commandId: string): Promise<CommandRead>;
+  rerunPrepare(request: RerunInRequest): Promise<RerunInPreparation>;
+  rerunDecide(row: RerunInReadRow): Promise<RerunInDecision>;
+  rerunAnswer(row: RerunInWriteRow): Promise<RerunInAnswerRecord>;
+  rerunFailure(database: string, sqlState: SqlStateRecord): Promise<RerunInFailureRead>;
+  rerunCommandResult(commandId: string): Promise<RerunCommandRead>;
 }
 
 /** One operation that a seat isolate asks its child's main thread for. */
@@ -78,14 +139,24 @@ export type SendInSeatOperation =
   | { readonly kind: "prepare"; readonly request: EnqueueRequest; readonly trace: TraceArgument; readonly database: string }
   | { readonly kind: "answer"; readonly row: SendInRow }
   | { readonly kind: "failure"; readonly database: string; readonly sqlState: SqlStateRecord }
-  | { readonly kind: "commandResult"; readonly commandId: string };
+  | { readonly kind: "commandResult"; readonly commandId: string }
+  | { readonly kind: "rerunPrepare"; readonly request: RerunInRequest }
+  | { readonly kind: "rerunDecide"; readonly row: RerunInReadRow }
+  | { readonly kind: "rerunAnswer"; readonly row: RerunInWriteRow }
+  | { readonly kind: "rerunFailure"; readonly database: string; readonly sqlState: SqlStateRecord }
+  | { readonly kind: "rerunCommandResult"; readonly commandId: string };
 
 /** The answer to a `SendInSeatOperation`, of the same `kind`. */
 export type SendInSeatReply =
   | { readonly kind: "prepare"; readonly prepared: SendInPreparation }
   | { readonly kind: "answer"; readonly answer: SendInAnswerRecord }
   | { readonly kind: "failure"; readonly failed: SendInFailureRead }
-  | { readonly kind: "commandResult"; readonly read: CommandRead };
+  | { readonly kind: "commandResult"; readonly read: CommandRead }
+  | { readonly kind: "rerunPrepare"; readonly prepared: RerunInPreparation }
+  | { readonly kind: "rerunDecide"; readonly decision: RerunInDecision }
+  | { readonly kind: "rerunAnswer"; readonly answer: RerunInAnswerRecord }
+  | { readonly kind: "rerunFailure"; readonly failed: RerunInFailureRead }
+  | { readonly kind: "rerunCommandResult"; readonly read: RerunCommandRead };
 
 declare module "../app/core-access.ts" {
   interface SeatOperationMap {
@@ -124,10 +195,18 @@ export function addonSendInCalls(handle: CoreHandle): SendInAddonCalls {
       error: await sendInFailure(handle, database, sqlState),
     }),
     commandResult: async (commandId: string) => commandResult(handle, commandId),
+    rerunPrepare: async (request: RerunInRequest) => prepareRerunIn(handle, request.command, request.policy, request.database),
+    rerunDecide: async (row: RerunInReadRow) => decideRerunIn(row.values, row.readRow),
+    rerunAnswer: async (row: RerunInWriteRow) => rerunInAnswer(row.values, row.readRow, row.writeRow),
+    rerunFailure: async (database: string, sqlState: SqlStateRecord): Promise<RerunInFailureRead> => ({
+      kind: "failed",
+      error: await rerunInFailure(handle, database, sqlState),
+    }),
+    rerunCommandResult: async (commandId: string) => rerunCommandResult(handle, commandId),
   });
 }
 
-/** The operations of a main thread on `calls`: a send starts at once, and its end frees nothing. */
+/** The operations of a main thread on `calls`: a send or a rerun starts at once, and its end frees nothing. */
 export function mainThreadSendInCore(calls: SendInAddonCalls): SendInCore {
   const send: SendInOperations = Object.freeze({
     prepare: calls.prepare,
@@ -136,9 +215,19 @@ export function mainThreadSendInCore(calls: SendInAddonCalls): SendInCore {
     end: () => undefined,
   });
 
+  const rerun: RerunInOperations = Object.freeze({
+    prepare: calls.rerunPrepare,
+    decide: calls.rerunDecide,
+    answer: calls.rerunAnswer,
+    failure: calls.rerunFailure,
+    end: () => undefined,
+  });
+
   return Object.freeze({
     start: (): SendInStart => Object.freeze({ kind: "started", send }),
+    startRerun: (): RerunInStart => Object.freeze({ kind: "started", rerun }),
     commandResult: calls.commandResult,
+    rerunCommandResult: calls.rerunCommandResult,
   });
 }
 
@@ -148,11 +237,15 @@ function noSendInCore(): SendInCore {
     throw new AddonOutsideMainThread({ threadId });
   };
 
+  const noStart = (): never => {
+    throw new AddonOutsideMainThread({ threadId });
+  };
+
   return Object.freeze({
-    start: (): SendInStart => {
-      throw new AddonOutsideMainThread({ threadId });
-    },
+    start: noStart,
+    startRerun: noStart,
     commandResult: refuse,
+    rerunCommandResult: refuse,
   });
 }
 
@@ -164,10 +257,49 @@ function relayedSendInCore(relay: SeatRelay): SendInCore {
 
       return admitted.kind === "admitted" ? Object.freeze({ kind: "started", send: admittedSend(relay, admitted.admission) }) : admitted;
     },
+    startRerun: (): RerunInStart => {
+      const admitted = relay.admit();
+
+      return admitted.kind === "admitted" ? Object.freeze({ kind: "started", rerun: admittedRerun(relay, admitted.admission) }) : admitted;
+    },
     commandResult: async (commandId: string) => {
       const reply = await ask(relay, { kind: "commandResult", commandId });
 
       return reply.kind === "commandResult" ? reply.read : relayFullOr(reply, "commandResult");
+    },
+    rerunCommandResult: async (commandId: string) => {
+      const reply = await ask(relay, { kind: "rerunCommandResult", commandId });
+
+      return reply.kind === "rerunCommandResult" ? reply.read : relayFullOr(reply, "rerunCommandResult");
+    },
+  });
+}
+
+/** The operations of the rerun that `admission` admitted: the prepare under the relay's bounds, the rest on its place. */
+function admittedRerun(relay: SeatRelay, admission: RelayAdmission): RerunInOperations {
+  return Object.freeze({
+    prepare: async (request: RerunInRequest) => {
+      const reply = await ask(relay, { kind: "rerunPrepare", request });
+
+      return reply.kind === "rerunPrepare" ? reply.prepared : relayFullOr(reply, "rerunPrepare");
+    },
+    decide: async (row: RerunInReadRow) => {
+      const reply = await admission.followUp("sendIn", { kind: "rerunDecide", row });
+
+      return reply.kind === "rerunDecide" ? reply.decision : otherReply(reply, "rerunDecide");
+    },
+    answer: async (row: RerunInWriteRow) => {
+      const reply = await admission.followUp("sendIn", { kind: "rerunAnswer", row });
+
+      return reply.kind === "rerunAnswer" ? reply.answer : otherReply(reply, "rerunAnswer");
+    },
+    failure: async (database: string, sqlState: SqlStateRecord) => {
+      const reply = await admission.followUp("sendIn", { kind: "rerunFailure", database, sqlState });
+
+      return reply.kind === "rerunFailure" ? reply.failed : otherReply(reply, "rerunFailure");
+    },
+    end: () => {
+      admission.end();
     },
   });
 }
@@ -231,6 +363,16 @@ export async function serveSendInSeatOperation(calls: SendInAddonCalls, operatio
       return { kind: "failure", failed: await calls.failure(operation.database, operation.sqlState) };
     case "commandResult":
       return { kind: "commandResult", read: await calls.commandResult(operation.commandId) };
+    case "rerunPrepare":
+      return { kind: "rerunPrepare", prepared: await calls.rerunPrepare(operation.request) };
+    case "rerunDecide":
+      return { kind: "rerunDecide", decision: await calls.rerunDecide(operation.row) };
+    case "rerunAnswer":
+      return { kind: "rerunAnswer", answer: await calls.rerunAnswer(operation.row) };
+    case "rerunFailure":
+      return { kind: "rerunFailure", failed: await calls.rerunFailure(operation.database, operation.sqlState) };
+    case "rerunCommandResult":
+      return { kind: "rerunCommandResult", read: await calls.rerunCommandResult(operation.commandId) };
     default:
       return unreachable(operation, "serveSendInSeatOperation");
   }

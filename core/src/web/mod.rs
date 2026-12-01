@@ -9,6 +9,7 @@ mod common;
 mod events;
 mod fleet_metrics;
 mod handler;
+mod line;
 mod request_body;
 mod routes;
 mod schema;
@@ -35,6 +36,7 @@ pub use handler::{
 /// The HTTP types of the handler's request and response parts, from the
 /// `http` crate: no web framework's own type.
 pub use http::{HeaderName, HeaderValue, Method, StatusCode};
+pub use line::RELEASE_LINE_INCOMPATIBLE;
 pub use schema::{
     SchemaIncompatible, SchemaProbe, SchemaState, SchemaStatus, SCHEMA_INCOMPATIBLE, SCHEMA_UNKNOWN,
 };

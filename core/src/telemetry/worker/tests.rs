@@ -1083,6 +1083,23 @@ fn each_unstarted_release_counts_under_the_status_it_left() {
     );
 }
 
+/// Each plain-success row that the finalize batcher refused at its queue
+/// bound counts once in `horsies.finalize.queue_full`; telemetry off counts
+/// nothing.
+#[test]
+fn each_row_refused_at_the_finalize_queue_bound_counts_once() {
+    let watched = declaring_telemetry();
+
+    watched.telemetry.finalize_queue_full();
+    watched.telemetry.finalize_queue_full();
+    WorkerTelemetry::Off.finalize_queue_full();
+
+    assert_eq!(
+        watched.series(MetricId::FinalizeQueueFull),
+        vec![(Vec::<String>::new(), SampleValue::Counter(2))]
+    );
+}
+
 #[test]
 fn each_recovered_row_gives_one_task_recovered_with_its_action_and_one_count() {
     use crate::broker::stale_recovery::RecoveredTask;

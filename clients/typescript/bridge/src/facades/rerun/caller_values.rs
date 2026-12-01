@@ -355,12 +355,27 @@ fn instant_of_iso_text(text: &str) -> Result<DateTime<Utc>, &'static str> {
 #[cfg(test)]
 mod tests {
     use chrono::{Duration, TimeZone};
-    use horsies_core::{rerun_read, EnqueueRetention, RerunCommand, RerunEnqueuePolicy};
+    use horsies_core::{
+        rerun_in_read, CommandId, EnqueueRetention, InstallationId, RerunCommand,
+        RerunEnqueuePolicy,
+    };
     use uuid::Uuid;
 
     use super::*;
 
     const SOURCE: Uuid = Uuid::from_u128(0x0189_0a5d_ac96_774b_bcce_b302_099a_8057);
+
+    /// The command id of the read: a UUIDv7.
+    const COMMAND: &str = "01890a5d-ac96-774b-bcce-b302099a8058";
+
+    const INSTALLATION: Uuid = Uuid::from_u128(0x0189_0a5d_ac96_774b_bcce_b302_099a_8059);
+
+    /// The cells of a row of the read: its answer columns, then the 19
+    /// source columns.
+    const READ_CELLS: usize = 24;
+
+    /// The position of `class_registered`, the first source column.
+    const CLASS_REGISTERED: usize = 5;
 
     fn text(value: &str) -> SqlTextValue {
         SqlTextValue::Text {
@@ -375,10 +390,18 @@ mod tests {
         }
     }
 
+    /// The read of a rerun in the caller's transaction.
     fn read_statement() -> CallerStatement {
         let policy = RerunEnqueuePolicy::new(EnqueueRetention::Forever, true, Duration::hours(24))
             .expect("a valid policy");
-        rerun_read(&RerunCommand::new(SOURCE, None, None), &policy)
+        rerun_in_read(
+            &RerunCommand::new(SOURCE, None, None),
+            &policy,
+            CommandId::parse(COMMAND).expect("a UUIDv7"),
+            InstallationId::from_uuid(INSTALLATION),
+        )
+        .statement()
+        .clone()
     }
 
     #[test]
@@ -434,32 +457,37 @@ mod tests {
     }
 
     #[test]
-    fn the_record_of_the_source_read_casts_and_lists_its_columns() {
+    fn the_record_of_the_read_casts_and_lists_its_columns() {
         let record = statement_record(&read_statement());
-        assert_eq!(record.name, "rerun_source_read");
+        assert_eq!(record.name, "rerun_in_read");
         assert!(
             record
                 .sql
-                .ends_with("FROM horsies_rerun_source_read($1::uuid, $2::text)"),
+                .ends_with("FROM horsies_rerun_in_read($1::int4, $2::uuid, $3::uuid, $4::text)"),
             "{}",
             record.sql
         );
         assert_eq!(
             record.parameters,
             vec![
+                text(&horsies_core::RELEASE_LINE.get().to_string()),
+                text("01890a5d-ac96-774b-bcce-b302099a8059"),
                 text("01890a5d-ac96-774b-bcce-b302099a8057"),
                 text("forever")
             ]
         );
-        assert_eq!(record.columns.len(), 19);
+        assert_eq!(record.columns.len(), READ_CELLS);
         assert_eq!(
-            record.columns[0],
+            record.columns[CLASS_REGISTERED],
             CallerColumnRecord {
                 name: "class_registered".to_owned(),
                 value_type: CallerTypeName::Bool,
             }
         );
-        assert_eq!(record.columns[18].value_type, CallerTypeName::Bytea);
+        assert_eq!(
+            record.columns[READ_CELLS - 1].value_type,
+            CallerTypeName::Bytea
+        );
     }
 
     #[test]
@@ -615,8 +643,8 @@ mod tests {
         assert_eq!(
             refused,
             Err(RowTextRefused::CountMismatch {
-                statement: "rerun_source_read",
-                declared: 19,
+                statement: "rerun_in_read",
+                declared: READ_CELLS,
                 given: 1,
             })
         );
@@ -624,13 +652,13 @@ mod tests {
 
     #[test]
     fn a_cell_that_breaks_its_rule_names_the_statement_and_the_column() {
-        let mut cells = vec![SqlTextValue::Null; 19];
-        cells[0] = text("yes");
+        let mut cells = vec![SqlTextValue::Null; READ_CELLS];
+        cells[CLASS_REGISTERED] = text("yes");
         let refused = caller_row(&read_statement(), CallerRowArg { cells });
         assert_eq!(
             refused,
             Err(RowTextRefused::Cell {
-                statement: "rerun_source_read",
+                statement: "rerun_in_read",
                 column: "class_registered",
                 declared: "bool",
                 rule: BOOL_RULE,
@@ -648,12 +676,20 @@ mod tests {
 
     #[test]
     fn a_row_that_fits_has_one_value_per_column() {
-        let mut cells = vec![SqlTextValue::Null; 19];
-        cells[0] = text("t");
-        cells[1] = text("TYPESCRIPT");
+        let mut cells = vec![SqlTextValue::Null; READ_CELLS];
+        cells[0] = text("SOURCE_READ");
+        cells[CLASS_REGISTERED] = text("t");
+        cells[CLASS_REGISTERED + 1] = text("TYPESCRIPT");
         let row = caller_row(&read_statement(), CallerRowArg { cells }).expect("the row fits");
-        assert_eq!(row.values().len(), 19);
-        assert_eq!(row.values()[0], StatementValue::Bool(true));
-        assert_eq!(row.values()[2], StatementValue::Null(CallerType::Text));
+        assert_eq!(row.values().len(), READ_CELLS);
+        assert_eq!(
+            row.values()[0],
+            StatementValue::Text("SOURCE_READ".to_owned())
+        );
+        assert_eq!(row.values()[CLASS_REGISTERED], StatementValue::Bool(true));
+        assert_eq!(
+            row.values()[CLASS_REGISTERED + 2],
+            StatementValue::Null(CallerType::Text)
+        );
     }
 }

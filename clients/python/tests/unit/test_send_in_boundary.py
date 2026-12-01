@@ -59,8 +59,8 @@ from horsies.core.send_in.connection import (
     sqlalchemy_reason,
 )
 from horsies.core.send_in.flow import (
-    _driver_sql_state,  # pyright: ignore[reportPrivateUsage]
-    _unclassified_sql_state,  # pyright: ignore[reportPrivateUsage]
+    classified_sql_state,
+    unclassified_sql_state,
 )
 
 pytestmark = [pytest.mark.unit]
@@ -206,20 +206,20 @@ class TestDriverSqlState:
         assert driver_sql_state(without) is None
 
     def test_an_unclassified_code_keeps_its_shape(self) -> None:
-        assert _unclassified_sql_state("40P01", False) == ServerSqlState(code="40P01")
-        assert _unclassified_sql_state("08006", True) == ServerSqlState(code="08006")
-        assert _unclassified_sql_state("4000", False) == MalformedSqlState(text="4000")
-        assert _unclassified_sql_state("4000a", False) == MalformedSqlState(text="4000a")
-        assert _unclassified_sql_state(None, False) == NoSqlState()
-        assert _unclassified_sql_state(None, True) == ConnectionLostSqlState()
+        assert unclassified_sql_state("40P01", False) == ServerSqlState(code="40P01")
+        assert unclassified_sql_state("08006", True) == ServerSqlState(code="08006")
+        assert unclassified_sql_state("4000", False) == MalformedSqlState(text="4000")
+        assert unclassified_sql_state("4000a", False) == MalformedSqlState(text="4000a")
+        assert unclassified_sql_state(None, False) == NoSqlState()
+        assert unclassified_sql_state(None, True) == ConnectionLostSqlState()
 
     def test_each_core_kind_has_its_class(self) -> None:
-        assert _driver_sql_state("DATABASE", "40001") == ServerSqlState(code="40001")
-        assert _driver_sql_state("DATABASE_CODE_MALFORMED", "x") == MalformedSqlState(text="x")
-        assert _driver_sql_state("CONNECTION_LOST", None) == ConnectionLostSqlState()
-        assert _driver_sql_state("NOT_A_DATABASE_ERROR", None) == NoSqlState()
+        assert classified_sql_state("DATABASE", "40001") == ServerSqlState(code="40001")
+        assert classified_sql_state("DATABASE_CODE_MALFORMED", "x") == MalformedSqlState(text="x")
+        assert classified_sql_state("CONNECTION_LOST", None) == ConnectionLostSqlState()
+        assert classified_sql_state("NOT_A_DATABASE_ERROR", None) == NoSqlState()
         with pytest.raises(AssertionError):
-            _ = _driver_sql_state("CONNECTION_LOST", "08006")
+            _ = classified_sql_state("CONNECTION_LOST", "08006")
 
 
 def _config(**app_databases: SameAsHorsiesDatabase) -> AppConfig:

@@ -351,9 +351,7 @@ fn each_record_of_a_task_send_is_its_typed_answer() {
     let id = horsies_core::CommandId::mint().expect("a command id");
     let holder = Uuid::new_v4();
     let read = |recorded: RecordedCommand| -> ReceiptResult {
-        <TaskSendApplied<u32, Infallible> as sealed::Sealed<TaskSendRefused>>::of_recorded(
-            id, recorded, &reads,
-        )
+        task_send_answer::<u32, Infallible>(id, recorded, &reads)
     };
     match read(RecordedCommand::Task) {
         Ok(CommandResult::Applied(TaskSendApplied::Enqueued(handle))) => {

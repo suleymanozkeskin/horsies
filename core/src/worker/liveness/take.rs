@@ -185,17 +185,23 @@ pub enum LivenessLineRefusal {
     /// The database moved past the worker's line, or an advance away from
     /// it runs: this worker must not run on this database.
     #[error(
-        "release line {own} is superseded: the database is at {stored}; run a build of the \
+        "release line {own_line} is superseded: the database is at {stored}; run a build of the \
          database's line"
     )]
-    Superseded { own: ReleaseLine, stored: LineStage },
+    Superseded {
+        own_line: ReleaseLine,
+        stored: LineStage,
+    },
     /// The database runs an older line: the advance to the worker's line
     /// has not settled.
     #[error(
-        "release line {own} is not yet admitted: the database is at {stored}; advance the \
+        "release line {own_line} is not yet admitted: the database is at {stored}; advance the \
          database with this build first"
     )]
-    NotYetAdvanced { own: ReleaseLine, stored: LineStage },
+    NotYetAdvanced {
+        own_line: ReleaseLine,
+        stored: LineStage,
+    },
 }
 
 impl LivenessLineRefusal {
@@ -223,10 +229,14 @@ impl LivenessTake {
         match self {
             Self::Taken => Ok(LockTake::Taken),
             Self::HeldElsewhere => Ok(LockTake::HeldElsewhere),
-            Self::LineSuperseded { stored } => Err(LivenessLineRefusal::Superseded { own, stored }),
-            Self::LineNotYetAdvanced { stored } => {
-                Err(LivenessLineRefusal::NotYetAdvanced { own, stored })
-            }
+            Self::LineSuperseded { stored } => Err(LivenessLineRefusal::Superseded {
+                own_line: own,
+                stored,
+            }),
+            Self::LineNotYetAdvanced { stored } => Err(LivenessLineRefusal::NotYetAdvanced {
+                own_line: own,
+                stored,
+            }),
         }
     }
 
@@ -355,14 +365,14 @@ mod tests {
         assert_eq!(
             LivenessTake::LineSuperseded { stored }.lock_take(line(2)),
             Err(LivenessLineRefusal::Superseded {
-                own: line(2),
+                own_line: line(2),
                 stored,
             })
         );
         assert_eq!(
             LivenessTake::LineNotYetAdvanced { stored }.lock_take(line(4)),
             Err(LivenessLineRefusal::NotYetAdvanced {
-                own: line(4),
+                own_line: line(4),
                 stored,
             })
         );

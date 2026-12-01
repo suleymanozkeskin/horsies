@@ -58,6 +58,11 @@ function recordingTable(code: CommandExitCode): CommandTable & { readonly calls:
 
       return code;
     },
+    upgrade: async (_app, args) => {
+      calls.push(["upgrade", ...args]);
+
+      return code;
+    },
   };
 }
 
@@ -131,6 +136,9 @@ function throwingTable(cause: Error): CommandTable {
     metrics: async () => {
       throw cause;
     },
+    upgrade: async () => {
+      throw cause;
+    },
   };
 }
 
@@ -187,7 +195,7 @@ describe("the mode of a process", () => {
   });
 
   test("the command names", () => {
-    assert.deepEqual(COMMAND_NAMES, ["worker", "check", "scheduler", "web", "metrics"]);
+    assert.deepEqual(COMMAND_NAMES, ["worker", "check", "scheduler", "web", "metrics", "upgrade"]);
   });
 });
 
@@ -227,11 +235,19 @@ describe("cli.run", () => {
     assert.deepEqual(table.calls, [["check", "--live"]]);
   });
 
+  test("a worker command that resolves with 82 ends the process with 82 after the wait for the core log records", async () => {
+    const table: CommandTable = { ...recordingTable(0), worker: async () => 82 };
+    const deps = fakeDeps(main("worker", "--profile", "io"), table, ["waiting", "waiting", "empty"]);
+
+    assert.equal(await endedCode(runCli(testApp(), deps)), 82);
+    assert.deepEqual(deps.pauses, [EXIT_LOG_POLL_MS, EXIT_LOG_POLL_MS]);
+  });
+
   test("an unknown command ends the process with 2 and the usage", async () => {
     const deps = fakeDeps(main("serve"), recordingTable(0));
 
     assert.equal(await endedCode(runCli(testApp(), deps)), 2);
-    assert.ok(deps.errors[0]?.startsWith("usage: <entry> {worker,check,scheduler,web,metrics}"));
+    assert.ok(deps.errors[0]?.startsWith("usage: <entry> {worker,check,scheduler,web,metrics,upgrade}"));
     assert.ok(deps.errors[1]?.startsWith("horsies: error: unknown command"));
   });
 

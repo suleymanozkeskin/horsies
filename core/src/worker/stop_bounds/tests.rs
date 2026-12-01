@@ -229,6 +229,37 @@ fn the_fast_profile() {
     );
 }
 
+/// The advance wait of `horsies upgrade` for one worker of each fault
+/// profile: one probe interval, the lock release bound of the row above and
+/// the owner-gone span of its regain bound (the regain bound plus 15 s).
+/// The observation slack of the run comes on top.
+#[test]
+fn the_advance_wait_of_a_worker_of_each_fault_profile() {
+    use crate::broker::release_line::upgrade::worker_wait_bound;
+    use crate::broker::release_line::{LivenessLock, WaitedRecord, WaitedWorker, RELEASE_LINE};
+
+    let two_hosts = Profile {
+        connect_bound_s: 20,
+        ..with_outage(DEFAULT_ONE_HOST, tolerate(60))
+    };
+    for (profile, expected_ms) in [
+        (with_outage(DEFAULT_ONE_HOST, tolerate(60)), 747_500),
+        (two_hosts, 787_500),
+        (with_outage(FAST, tolerate(8)), 259_500),
+    ] {
+        let worker = WaitedWorker {
+            worker_id: "older-worker".to_owned(),
+            record: WaitedRecord::Recorded {
+                line: RELEASE_LINE,
+                lock_release_bound: stop_bounds(&profile).lock_release(),
+                regain_bound: ride_through(&profile).regain_bound(),
+            },
+            lock: LivenessLock::Held,
+        };
+        assert_eq!(worker_wait_bound(&worker), millis(expected_ms));
+    }
+}
+
 /// With no outage tolerance no end is held: the drain is `I` + `E`.
 #[test]
 fn the_fast_profile_with_no_outage_tolerance() {
@@ -481,7 +512,7 @@ async fn plain_success_send(
         Err(RowNotWritten::WriteFailed(_)) => {
             Err(failed_send(task_id, WriteFailure::CommitUnknown))
         }
-        Err(RowNotWritten::SpanEndedInQueue) => {
+        Err(RowNotWritten::SpanEndedInQueue | RowNotWritten::QueueFull { .. }) => {
             Err(failed_send(task_id, WriteFailure::RowUnchanged))
         }
         Err(RowNotWritten::StatementCancelledAtStop | RowNotWritten::NotSentAtStop) => {
@@ -527,6 +558,7 @@ impl StopRig {
         let ends = HeldEnds::new(
             HeldEndsCapacity::of_count(NonZeroUsize::new(8).expect("eight")),
             ride_through(profile).held_results(),
+            crate::worker::reconnect_flush::LockRegains::new(),
             WorkerTelemetry::Off,
         );
         let outage = Outage {
@@ -767,9 +799,11 @@ async fn unheld_rows_behind_statements_past_their_span_are_answered_not_sent() {
     assert_eq!(rig.ends.ends_in_flight(), 0);
 }
 
-/// The same queue, with the database back while the three rows wait: each
-/// row has less than `I` of its span left at the take, so it is sent alone
-/// with the time it has left, and its one send ends within `I` of its read.
+/// The same queue, with the database back while the three rows wait. The
+/// flushers are free again only when their statements end, `I` + `E` after
+/// they started; each queued row then has less than `I` less
+/// `SHORT_SPAN_SLACK` of its span left, so it is written alone with the time
+/// it has left, and its one send ends within `I` of its read.
 #[tokio::test(start_paused = true)]
 async fn unheld_rows_behind_statements_are_sent_within_their_span() {
     let profile = DEFAULT_ONE_HOST;

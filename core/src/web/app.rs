@@ -23,6 +23,7 @@ use super::common::{ApiError, CodeBody, DetailBody, InvalidInputRefused, INVALID
 use super::events::EventBroadcaster;
 use super::fleet_metrics::WebFleetMetrics;
 use super::handler::Actions;
+use super::line::{WebLineVerdict, RELEASE_LINE_INCOMPATIBLE};
 use super::routes;
 use super::schema::{
     SchemaIncompatible, SchemaProbe, SchemaState, SCHEMA_INCOMPATIBLE, SCHEMA_UNKNOWN,
@@ -58,6 +59,8 @@ pub(crate) struct MetaResponse {
 pub(crate) struct WebState {
     pub broker: Arc<PostgresBroker>,
     pub authorization_policy: Arc<dyn MonitoringAuthorizationPolicy>,
+    /// The cached schema and release line verdict: an action of a build
+    /// whose line the database does not admit is refused with 503.
     pub schema_probe: Arc<SchemaProbe>,
     pub task_stats_cache: Arc<TaskStatsCache>,
     pub task_facets_cache: Arc<ReadCache<crate::monitoring::Facets>>,
@@ -182,7 +185,9 @@ async fn action_guard(State(state): State<WebState>, request: Request, next: Nex
         return forbidden(&format!("Missing {INTENT_HEADER}: {INTENT_VALUE} header."));
     }
 
-    let status = state.schema_probe.status().await;
+    // One probe read at most: the schema and the release line.
+    let reading = state.schema_probe.reading().await;
+    let status = reading.status;
     if !status.compatible() {
         let incompatible = SchemaIncompatible::from_status(status);
         tracing::warn!(
@@ -198,6 +203,24 @@ async fn action_guard(State(state): State<WebState>, request: Request, next: Nex
             }),
         )
             .into_response();
+    }
+    match reading.line {
+        WebLineVerdict::Admitted | WebLineVerdict::Unread => {}
+        WebLineVerdict::Incompatible(refusal) => {
+            tracing::warn!(
+                "monitoring action refused path={} http=503 result={RELEASE_LINE_INCOMPATIBLE}: \
+                 {refusal}",
+                request_path(&request),
+            );
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(CodeBody {
+                    code: RELEASE_LINE_INCOMPATIBLE,
+                    detail: refusal.to_string(),
+                }),
+            )
+                .into_response();
+        }
     }
     next.run(request).await
 }
@@ -235,20 +258,28 @@ async fn read_meta(State(state): State<WebState>, request: Request) -> Response 
         .can_act(MonitoringRequest::from_request(&request))
         .await;
     let base_path = base_path(&request, true);
-    let schema = state.schema_probe.status().await;
-    let disabled_reason = match schema.state {
-        SchemaState::Match => None,
-        SchemaState::Unknown => Some(SCHEMA_UNKNOWN.to_owned()),
-        SchemaState::Mismatch | SchemaState::Absent | SchemaState::ZeroX => {
+    let reading = state.schema_probe.reading().await;
+    let schema = reading.status;
+    let line_admits = match reading.line {
+        WebLineVerdict::Admitted | WebLineVerdict::Unread => true,
+        WebLineVerdict::Incompatible(_) => false,
+    };
+    let disabled_reason = match (schema.state, line_admits) {
+        (SchemaState::Match, true) => None,
+        (SchemaState::Match, false) => Some(RELEASE_LINE_INCOMPATIBLE.to_owned()),
+        (SchemaState::Unknown, _) => Some(SCHEMA_UNKNOWN.to_owned()),
+        (SchemaState::Mismatch | SchemaState::Absent | SchemaState::ZeroX, _) => {
             Some(SCHEMA_INCOMPATIBLE.to_owned())
         }
     };
     Json(MetaResponse {
         horsies_version: state.client_version.clone(),
         base_path,
-        actions: match (state.actions, schema.compatible()) {
-            (Actions::Enabled, true) => Actions::Enabled,
-            (Actions::Enabled, false) | (Actions::Disabled, _) => Actions::Disabled,
+        actions: match (state.actions, schema.compatible(), line_admits) {
+            (Actions::Enabled, true, true) => Actions::Enabled,
+            (Actions::Enabled, false, _)
+            | (Actions::Enabled, true, false)
+            | (Actions::Disabled, _, _) => Actions::Disabled,
         },
         can_act,
         schema_version: schema.version,

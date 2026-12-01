@@ -13,7 +13,9 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::{column, StatementLog};
 use crate::broker::postgres::SendCommand;
-use crate::broker::release_line::RELEASE_LINE;
+use crate::broker::release_line::{
+    classify_write_failure, ReleaseLine, StoredLine, WriteFailure, RELEASE_LINE,
+};
 use crate::broker::{BrokerError, RowDecodeError};
 use crate::db::{
     CheckoutClass, CorePool, ParameterType, Row, StatementFailure, Transience, TypedStatement,
@@ -270,6 +272,68 @@ pub enum ScheduleFireError {
         schedule_name: String,
         cause: StatementFailure,
     },
+    /// The release line refused the fire: the database moved past this
+    /// build's line (`stored` is the stored line that the read after the
+    /// refusal found). Nothing committed. The schedule stays due: a
+    /// scheduler of the newer line fires it, and the line watch stops this
+    /// worker.
+    #[error(
+        "the fire of schedule '{schedule_name}' was refused: the database is at {stored}, past \
+         release line {own_line}; nothing committed: {cause}"
+    )]
+    ReleaseLineAdvanced {
+        schedule_name: String,
+        stored: StoredLine,
+        own_line: ReleaseLine,
+        cause: StatementFailure,
+    },
+    /// The release line refused the fire: the database does not admit this
+    /// build's line yet (`stored` as above). Nothing committed. The schedule
+    /// stays due; a later tick fires it after the advance settles.
+    #[error(
+        "the fire of schedule '{schedule_name}' was refused: the database ({stored}) does not \
+         admit release line {own_line} yet; nothing committed: {cause}"
+    )]
+    ReleaseLineNotYetAdvanced {
+        schedule_name: String,
+        stored: StoredLine,
+        own_line: ReleaseLine,
+        cause: StatementFailure,
+    },
+}
+
+impl ScheduleFireError {
+    /// The fire error of `failure` after its classification
+    /// ([`classify_write_failure`]): a refusal of the release line is its own
+    /// variant; any other failure is [`Self::OutcomeUnknown`] when it may
+    /// clear ([`Transience::Transient`]), else [`Self::Refused`]. Pure.
+    fn of_write_failure(schedule_name: &str, failure: WriteFailure) -> Self {
+        let schedule_name = schedule_name.to_owned();
+        match failure {
+            WriteFailure::LineAdvanced { stored, cause } => Self::ReleaseLineAdvanced {
+                schedule_name,
+                stored,
+                own_line: RELEASE_LINE,
+                cause,
+            },
+            WriteFailure::LineNotYetAdvanced { stored, cause } => Self::ReleaseLineNotYetAdvanced {
+                schedule_name,
+                stored,
+                own_line: RELEASE_LINE,
+                cause,
+            },
+            WriteFailure::Statement(cause) => match cause.transience() {
+                Transience::Transient => Self::OutcomeUnknown {
+                    schedule_name,
+                    cause,
+                },
+                Transience::Permanent => Self::Refused {
+                    schedule_name,
+                    cause,
+                },
+            },
+        }
+    }
 }
 
 /// The three parallel arrays that `unnest` reads.
@@ -460,9 +524,13 @@ fn is_caller_defect(failure: &StatementFailure) -> bool {
 /// values) and moves the row to `fire.next_run_at`. The slot rows and the
 /// row move commit together or not at all.
 ///
-/// Errors: [`ScheduleFireError::OutcomeUnknown`] for a failure that may
-/// clear ([`Transience::Transient`]); [`ScheduleFireError::Refused`] for any
-/// other failure.
+/// Errors: a refusal of the write fence (`HR001`, `55H02`) or a missing
+/// function reads the stored line once within the deadline of the fire
+/// ([`classify_write_failure`]): [`ScheduleFireError::ReleaseLineAdvanced`]
+/// or [`ScheduleFireError::ReleaseLineNotYetAdvanced`].
+/// [`ScheduleFireError::OutcomeUnknown`] for another failure that may clear
+/// ([`Transience::Transient`]); [`ScheduleFireError::Refused`] for any other
+/// failure.
 ///
 /// Panics: SQLSTATE 22023 or 22004, an argument that breaks the function's
 /// precondition (a defect of the caller; nothing committed); and an answer
@@ -496,24 +564,22 @@ pub async fn fire_schedule(
         .value(&command.fingerprint)
         .value(&release_line)
         .finish();
-    let rows = match query(pool, log, &bound).await {
+    // One deadline for the unit: the fire, and the line read after a fire
+    // that the release line refused.
+    let deadline = pool.worker_parent_work_deadline();
+    log.log(bound.statement());
+    let rows = match pool.query(CheckoutClass::Batch, &bound, deadline).await {
         Ok(rows) => rows,
         Err(failure) if is_caller_defect(&failure) => panic!(
             "the fire of schedule '{}' broke a precondition of horsies_fire_schedule: {failure}",
             fire.schedule_name
         ),
         Err(failure) => {
-            let schedule_name = fire.schedule_name.to_owned();
-            return Err(match failure.transience() {
-                Transience::Transient => ScheduleFireError::OutcomeUnknown {
-                    schedule_name,
-                    cause: failure,
-                },
-                Transience::Permanent => ScheduleFireError::Refused {
-                    schedule_name,
-                    cause: failure,
-                },
-            });
+            let classified = classify_write_failure(pool, failure, deadline).await;
+            return Err(ScheduleFireError::of_write_failure(
+                fire.schedule_name,
+                classified,
+            ));
         }
     };
     Ok(fire_answer(fire, &rows))

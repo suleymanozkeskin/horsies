@@ -22,6 +22,7 @@ import { createHorsies } from "../../../horsies/src/app.ts";
 import type { CoreHandle } from "../../../horsies/src/native/handle/core-handle.ts";
 import type { LaunchFacts } from "../../../horsies/src/worker/child-command.ts";
 import {
+  outcomeOf,
   processWorkerRunDeps,
   runtimeNameOf,
   seatIsolateMemoryOf,
@@ -29,6 +30,7 @@ import {
   type WorkerRunDeps,
   type WorkerRunError,
   workerRunErrorText,
+  workerSupersededText,
   type WorkerStart,
 } from "../../../horsies/src/worker/run.ts";
 import { catalogRefusal, DATABASE_URL, fakeChecks, fakeCoreHandle, fakeEnvironment } from "../app/support.ts";
@@ -96,7 +98,7 @@ function fakeDeps(script: Script = {}): { readonly deps: WorkerRunDeps; readonly
       assert.equal(worker, WORKER);
       steps.push({ kind: "run" });
 
-      return (script.run ?? (async () => ({ kind: "stopped" })))(stopHandler);
+      return (script.run ?? (async () => ({ kind: "stopped", exitCode: 0 })))(stopHandler);
     },
     requestStop: (worker) => {
       assert.equal(worker, WORKER);
@@ -138,11 +140,11 @@ describe("the worker run", () => {
       run: async (stopHandler) => {
         stopHandler();
 
-        return { kind: "stopped" };
+        return { kind: "stopped", exitCode: 0 };
       },
     });
 
-    assert.deepEqual(await runWorkerOf(contextOf(implementedApp()), START, deps), { ok: true, value: { kind: "stopped" } });
+    assert.deepEqual(await runWorkerOf(contextOf(implementedApp()), START, deps), { ok: true, value: { kind: "stopped", exitCode: 0 } });
     assert.deepEqual(
       steps.map((step) => step.kind),
       ["panicRule", "logLevel", "line", "prepare", "handlers", "run", "stop"],
@@ -242,20 +244,75 @@ describe("the worker run", () => {
 
   test("a failed start and a failed worker are their errors; the stop handlers stay after the run", async () => {
     const context = contextOf(implementedApp());
-    const { deps, steps } = fakeDeps({ run: async () => ({ kind: "bootFailed", cause: "SCHEMA_REFUSED", message: "schema" }) });
+    const { deps, steps } = fakeDeps({ run: async () => ({ kind: "bootFailed", cause: "SCHEMA_REFUSED", message: "schema", exitCode: 1 }) });
 
     assert.deepEqual(await runWorkerOf(context, START, deps), {
       ok: false,
-      error: { kind: "bootFailed", cause: "SCHEMA_REFUSED", message: "schema" },
+      error: { kind: "bootFailed", cause: "SCHEMA_REFUSED", message: "schema", exitCode: 1 },
     });
     assert.deepEqual(
       steps.slice(-2).map((step) => step.kind),
       ["handlers", "run"],
     );
-    assert.deepEqual(await runError(context, { run: async () => ({ kind: "failed", cause: "CLAIM_FAILED", message: "claim" }) }), {
+    assert.deepEqual(await runError(context, { run: async () => ({ kind: "failed", cause: "CLAIM_FAILED", message: "claim", exitCode: 1 }) }), {
       kind: "failed",
       cause: "CLAIM_FAILED",
       message: "claim",
+      exitCode: 1,
+    });
+  });
+
+  test("each boot cause of the release line is a failed start with that cause", async () => {
+    const context = contextOf(implementedApp());
+
+    for (const cause of ["RELEASE_LINE_NEWER", "RELEASE_LINE_SUPERSEDED", "RELEASE_LINE_NOT_YET_ADVANCED"] as const) {
+      assert.deepEqual(await runError(context, { run: async () => ({ kind: "bootFailed", cause, message: "line", exitCode: 1 }) }), {
+        kind: "bootFailed",
+        cause,
+        message: "line",
+        exitCode: 1,
+      });
+      assert.equal(
+        workerRunErrorText({ kind: "bootFailed", cause, message: "line", exitCode: 1 }),
+        `worker start failed (${cause}): line`,
+      );
+    }
+  });
+
+  test("a superseded run of each reason is an orderly end with its target line and reason, after the run", async () => {
+    const context = contextOf(implementedApp());
+
+    for (const reason of ["ADVANCE_REQUESTED", "ADVANCED_WHILE_RUNNING"] as const) {
+      const { deps, steps } = fakeDeps({ run: async () => ({ kind: "superseded", toLine: 2, reason, exitCode: 82 }) });
+
+      assert.deepEqual(await runWorkerOf(context, START, deps), {
+        ok: true,
+        value: { kind: "superseded", toLine: 2, reason, exitCode: 82 },
+      });
+      assert.deepEqual(
+        steps.slice(-2).map((step) => step.kind),
+        ["handlers", "run"],
+      );
+      assert.equal(
+        workerSupersededText({ kind: "superseded", toLine: 2, reason, exitCode: 82 }),
+        `worker superseded (${reason}): an advance to release line 2 superseded this build; do not restart this build`,
+      );
+    }
+  });
+
+  test("outcomeOf: each run end is its outcome", () => {
+    assert.deepEqual(outcomeOf({ kind: "stopped", exitCode: 0 }), { ok: true, value: { kind: "stopped", exitCode: 0 } });
+    assert.deepEqual(outcomeOf({ kind: "bootFailed", cause: "RELEASE_LINE_NEWER", message: "newer", exitCode: 82 }), {
+      ok: false,
+      error: { kind: "bootFailed", cause: "RELEASE_LINE_NEWER", message: "newer", exitCode: 82 },
+    });
+    assert.deepEqual(outcomeOf({ kind: "failed", cause: "RELEASE_LINE_NOT_YET_ADVANCED", message: "moved back", exitCode: 1 }), {
+      ok: false,
+      error: { kind: "failed", cause: "RELEASE_LINE_NOT_YET_ADVANCED", message: "moved back", exitCode: 1 },
+    });
+    assert.deepEqual(outcomeOf({ kind: "superseded", toLine: 4, reason: "ADVANCED_WHILE_RUNNING", exitCode: 82 }), {
+      ok: true,
+      value: { kind: "superseded", toLine: 4, reason: "ADVANCED_WHILE_RUNNING", exitCode: 82 },
     });
   });
 
@@ -270,8 +327,8 @@ describe("the worker run", () => {
       workerRunErrorText({ kind: "connectionSettingsRefused", cause: "no session URL" }),
       workerRunErrorText({ kind: "sharedThreadUnavailable", profile: "cpu" }),
       workerRunErrorText({ kind: "coreRefused", error: new RuntimeStartFailed({ cause: "no threads" }) }),
-      workerRunErrorText({ kind: "bootFailed", cause: "SCHEMA_REFUSED", message: "schema" }),
-      workerRunErrorText({ kind: "failed", cause: "CLAIM_FAILED", message: "claim" }),
+      workerRunErrorText({ kind: "bootFailed", cause: "SCHEMA_REFUSED", message: "schema", exitCode: 1 }),
+      workerRunErrorText({ kind: "failed", cause: "CLAIM_FAILED", message: "claim", exitCode: 1 }),
     ];
 
     assert.equal(texts[3], "claim.prefetchBuffer: outside 0 to 2147483647, the bound of its worker manifest field");
@@ -298,7 +355,7 @@ describe("the worker run", () => {
     app.onEvent("AttemptEnded", { name: "alerts" }, () => undefined);
     app.onEvent("TaskClaimed", { name: "claims" }, () => undefined);
 
-    assert.deepEqual(await runWorkerOf(contextOf(app), START, deps), { ok: true, value: { kind: "stopped" } });
+    assert.deepEqual(await runWorkerOf(contextOf(app), START, deps), { ok: true, value: { kind: "stopped", exitCode: 0 } });
     assert.deepEqual(startMember(steps, "handlers"), {
       kind: "HANDLERS",
       handlers: [
@@ -320,7 +377,7 @@ describe("the worker run", () => {
       assert.fail("the app is created");
     }
 
-    assert.deepEqual(await runWorkerOf(contextOf(created.value), START, deps), { ok: true, value: { kind: "stopped" } });
+    assert.deepEqual(await runWorkerOf(contextOf(created.value), START, deps), { ok: true, value: { kind: "stopped", exitCode: 0 } });
     assert.equal(startMember(steps, "worker_ended_spans"), "MAKE_SPANS");
   });
 });
@@ -341,12 +398,12 @@ describe("the worker run of this process", () => {
       runWorker: async (_worker, given) => {
         handles.push(given);
 
-        return { kind: "stopped" };
+        return { kind: "stopped", exitCode: 0 };
       },
       requestWorkerStop: () => undefined,
     });
 
-    assert.deepEqual(await deps.run(WORKER), { kind: "stopped" });
+    assert.deepEqual(await deps.run(WORKER), { kind: "stopped", exitCode: 0 });
     assert.equal(handles.length, 1);
     assert.equal(handles[0], handle);
     assert.equal(appCoreHandle(contextOf(created.value).core), handle);
@@ -367,7 +424,7 @@ describe("the worker run of this process", () => {
 
         return { kind: "prepared", worker: WORKER };
       },
-      runWorker: async () => ({ kind: "stopped" }),
+      runWorker: async () => ({ kind: "stopped", exitCode: 0 }),
       requestWorkerStop: () => undefined,
     });
 

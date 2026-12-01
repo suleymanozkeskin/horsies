@@ -242,7 +242,9 @@ class TestForkedChild:
     ) -> None:
         """No socket of another child or of the preload program. The app has
         no async task, so the child has no task loop and no socket pair of
-        one."""
+        one. The child holds its own socket as more than one descriptor: the
+        frame link keeps a copy. The list is compared as a set of inodes."""
         run = cast('dict[str, Any]', request.getfixturevalue(run_name))
         for child in _children_served(run):
-            assert child['sockets'] == [child['given_socket']], child
+            assert child['given_socket'] in child['sockets'], child
+            assert set(child['sockets']) == {child['given_socket']}, child

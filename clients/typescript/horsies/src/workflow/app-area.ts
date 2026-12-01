@@ -9,7 +9,7 @@ import type { WorkflowContract } from "./define.ts";
 import { type WorkflowHandle, type WorkflowHandleById, workflowHandleByIdOf } from "./handle.ts";
 import type { BuildReturn } from "./node.ts";
 import { resendStart, type StartContext, type StartOptions, startWorkflow } from "./start.ts";
-import type { StartEnqueueFailed, WorkflowStartError } from "./start-error.ts";
+import type { RetryableStartError, WorkflowStartError } from "./start-error.ts";
 
 /** The members of the workflows area. */
 export interface WorkflowArea {
@@ -19,7 +19,7 @@ export interface WorkflowArea {
     options?: StartOptions,
   ): Promise<Result<WorkflowHandle<R>, WorkflowStartError<R>>>;
   resendStart<R extends BuildReturn>(
-    error: StartEnqueueFailed<R>,
+    error: RetryableStartError<R>,
   ): Promise<Result<WorkflowHandle<R>, WorkflowStartError<R>>>;
   workflowHandle<P extends ParameterSchemas, R extends BuildReturn>(
     workflow: WorkflowContract<P, R>,
@@ -35,7 +35,7 @@ export function createWorkflowArea(context: StartContext): WorkflowArea {
       parameters: NoInfer<SendableInput<P>>,
       options: StartOptions = {},
     ) => startWorkflow<R>(context, workflow, Object(parameters), options),
-    resendStart: async <R extends BuildReturn>(error: StartEnqueueFailed<R>) => resendStart<R>(context, error),
+    resendStart: async <R extends BuildReturn>(error: RetryableStartError<R>) => resendStart<R>(context, error),
     workflowHandle: <P extends ParameterSchemas, R extends BuildReturn>(
       workflow: WorkflowContract<P, R>,
       workflowId: WorkflowId,

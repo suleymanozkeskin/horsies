@@ -318,19 +318,19 @@ A fork is never an error value. Every public call that runs on the core,
 async or blocking, panics in a process that was forked without `exec`
 after the core's process runtime started in its parent: the sends, the
 reads, `check_live`, the workflow starts, `WorkflowHandle`,
-`horsies::monitoring`, `rerun_task`, `run_worker` and `run_scheduler`.
-The panic names the call, both process ids and the fix; nothing ran. Start
-child processes with `exec` (`std::process::Command`), or fork before the
-parent's first call that runs on the core. Python raises
-`ForkedAfterCoreStart` in the same state. `rerun_task_in` runs on the
-caller's transaction, not on the core's runtime, so it runs in a fork.
+`horsies::monitoring`, `rerun_task`, `rerun_task_in`, `command_result`,
+`run_worker` and `run_scheduler`. The panic names the call, both process
+ids and the fix; nothing ran. Start child processes with `exec`
+(`std::process::Command`), or fork before the parent's first call that runs
+on the core. Python raises `ForkedAfterCoreStart` in the same state.
 
 ## Rerun a Terminal Task
 
 A terminal record is immutable. A rerun is a new task with a new id and a
 recorded lineage: `app.rerun_task(command, policy)` in a transaction of the
-app, or `horsies::rerun::rerun_task_in` in a transaction that the caller
-owns. See `tasks.md`, Rerun a Terminal Task.
+app, or `horsies::rerun::rerun_task_in` as a command in a transaction that
+the caller owns (`Queued`; the answer comes from `app.command_result`). See
+`tasks.md`, Rerun a Terminal Task.
 
 ## CLI
 

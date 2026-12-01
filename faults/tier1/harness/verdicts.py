@@ -88,6 +88,7 @@ L5_DOC_LIMIT_REF: Final = (
 FAIL_CLOSED_EXIT_CODES: Final[frozenset[int]] = frozenset({1, 77, 79})
 L17_ALLOWED_EXIT_CODES: Final[frozenset[int]] = frozenset({1, 77})
 LIVENESS_LOCK_LOST_EXIT_CODE: Final = 79
+CLAIM_LEASE_ENDED_EXIT_CODE: Final = 83
 SIGKILL_EXIT_CODE: Final = 137
 
 
@@ -579,6 +580,14 @@ def decide_l04_verdict(obs: L4Observation) -> VerdictDecision:
 # --------------------------------------------------------------------------- #
 
 
+class L5LeasePhase(str, Enum):
+    """Which child claim-lease phase L5 exercises (``UNSPECIFIED`` for legacy callers)."""
+
+    UNSPECIFIED = 'UNSPECIFIED'
+    AFTER_BEATS = 'AFTER_BEATS'
+    BEFORE_FIRST_BEAT = 'BEFORE_FIRST_BEAT'
+
+
 @dataclass(frozen=True, slots=True)
 class L5SubcaseObservation:
     case_id: str
@@ -599,6 +608,21 @@ class L5SubcaseObservation:
     unfenced_attempts: tuple[int, ...]
     attempt1_finished_while_parent_stopped: bool
     attempt1_resumed_while_parent_stopped: bool
+    runner_beats_before_sigstop: int | None = None
+    child_initial_state: ChildProcState = ChildProcState.NOT_SAMPLED
+    child_exit_proc_state: ChildProcState = ChildProcState.NOT_SAMPLED
+    child_exit_raw_code: str | None = None
+    child_exit_code: int | None = None
+    child_exit_term_signal: int | None = None
+    child_exit_elapsed_s: float | None = None
+    child_exit_db_epoch: float | None = None
+    attempt2_started_db_epoch: float | None = None
+    lease_exit_lower_bound_s: float | None = None
+    beat_head_gap_s: float | None = None
+    beat_tail_gap_s: float | None = None
+    initial_hold_s: float | None = None
+    beats_stable_while_stopped: bool | None = None
+    attempt1_history_unchanged_after_sigcont: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -607,100 +631,269 @@ class L5Observation:
     post_sigcont_worker_running: bool
     post_sigcont_worker_exit_code: int | None
     subcases: tuple[L5SubcaseObservation, ...]
+    lease_phase: L5LeasePhase = L5LeasePhase.UNSPECIFIED
+    min_beats_required: int = 0
+    max_beats_allowed: int | None = None
+    lease_exit_upper_bound_s: float | None = None
+    post_sigcont_worker_restart_count: int = 0
+    parent_state_after_sigcont: ChildProcState = ChildProcState.NOT_SAMPLED
+    sigcont_cleanup_error: str | None = None
+    min_beat_head_gap_s: float = -0.5
+    max_beat_head_gap_s: float | None = None
+    max_beat_tail_gap_s: float | None = None
+    max_initial_hold_s: float | None = None
+    stop_before_attempt2_margin_s: float = 0.5
+
+
+def _l5_subcase_lease_inconclusive(
+    sub: L5SubcaseObservation,
+    obs: L5Observation,
+) -> bool:
+    """Return True if any lease-phase harness-proof check is inconclusive for ``sub``. Pure."""
+    if sub.child_initial_state is not ChildProcState.RUNNING:
+        return True
+    if sub.child_exit_proc_state in (ChildProcState.NOT_SAMPLED, ChildProcState.PROBE_FAILED):
+        return True
+    upper = obs.lease_exit_upper_bound_s
+    if (
+        upper is None
+        or sub.lease_exit_lower_bound_s is None
+        or sub.lease_exit_lower_bound_s <= 0.0
+        or sub.lease_exit_lower_bound_s >= upper
+    ):
+        return True
+    if sub.beats_stable_while_stopped is not True:
+        return True
+    if obs.lease_phase is L5LeasePhase.AFTER_BEATS:
+        beats = sub.runner_beats_before_sigstop
+        if beats is None or beats < obs.min_beats_required:
+            return True
+        if obs.max_beats_allowed is not None and beats > obs.max_beats_allowed:
+            return True
+        if (
+            sub.beat_head_gap_s is None
+            or sub.beat_head_gap_s < obs.min_beat_head_gap_s
+            or (obs.max_beat_head_gap_s is not None and sub.beat_head_gap_s > obs.max_beat_head_gap_s)
+        ):
+            return True
+        if (
+            sub.beat_tail_gap_s is None
+            or sub.beat_tail_gap_s < 0.0
+            or (obs.max_beat_tail_gap_s is not None and sub.beat_tail_gap_s > obs.max_beat_tail_gap_s)
+        ):
+            return True
+    elif obs.lease_phase is L5LeasePhase.BEFORE_FIRST_BEAT:
+        if sub.runner_beats_before_sigstop != 0:
+            return True
+        if (
+            sub.initial_hold_s is None
+            or sub.initial_hold_s < 0.0
+            or (obs.max_initial_hold_s is not None and sub.initial_hold_s > obs.max_initial_hold_s)
+        ):
+            return True
+
+    if sub.child_exit_proc_state is ChildProcState.GONE:
+        if sub.child_exit_elapsed_s is None:
+            return True
+        if (
+            sub.child_exit_raw_code in ('Z', 'X', 'x')
+            and sub.child_exit_code is None
+            and sub.child_exit_term_signal is None
+        ):
+            return True
+    if sub.attempt1_history_unchanged_after_sigcont is None:
+        return True
+    if sub.retryable and 2 in sub.attempts:
+        if not sub.attempt2_entry_seen:
+            return True
+        if sub.child_exit_proc_state is ChildProcState.GONE and (
+            sub.child_exit_db_epoch is None or sub.attempt2_started_db_epoch is None
+        ):
+            return True
+    return False
+
+
+def _l5_observation_inconclusive(obs: L5Observation, *, enforce_lease: bool) -> bool:
+    """Evaluate every INCONCLUSIVE check across ``obs`` and all subcases before any RED. Pure."""
+    if not obs.parent_stopped_proven:
+        return True
+    if any(not s.child_running_while_stopped or not s.mode_proven for s in obs.subcases):
+        return True
+    if not enforce_lease:
+        return any(s.retryable and 2 in s.attempts and not s.attempt2_entry_seen for s in obs.subcases)
+    if obs.sigcont_cleanup_error is not None:
+        return True
+    if obs.parent_state_after_sigcont not in (ChildProcState.RUNNING, ChildProcState.GONE):
+        return True
+    if obs.lease_exit_upper_bound_s is None or obs.lease_exit_upper_bound_s <= 0.0:
+        return True
+    if obs.stop_before_attempt2_margin_s < 0.0:
+        return True
+    return any(_l5_subcase_lease_inconclusive(s, obs) for s in obs.subcases)
+
+
+def _l5_build_proof(obs: L5Observation, *, enforce_lease: bool) -> str:
+    """Build deterministic fault-proof string for L5. Pure."""
+    parts: list[str] = ['parent_proc_state_T=True']
+    if enforce_lease:
+        parts.append(f'phase={obs.lease_phase.value}')
+        parts.append(
+            f'post_sigcont(running={obs.post_sigcont_worker_running},'
+            f'exit={obs.post_sigcont_worker_exit_code},'
+            f'restarts={obs.post_sigcont_worker_restart_count},'
+            f'parent_after={obs.parent_state_after_sigcont.value})',
+        )
+    sub_labels: list[str] = []
+    for s in obs.subcases:
+        base = f'{s.case_id}({s.execution_mode.value}/retry={s.retryable}'
+        if enforce_lease:
+            gap_str = (
+                f'{round(s.attempt2_started_db_epoch - s.child_exit_db_epoch, 3)}s'
+                if (s.attempt2_started_db_epoch is not None and s.child_exit_db_epoch is not None)
+                else 'n/a'
+            )
+            base += (
+                f'/beats={s.runner_beats_before_sigstop}'
+                f'/proc={s.child_exit_proc_state.value}'
+                f'/code={s.child_exit_code}'
+                f'/sig={s.child_exit_term_signal}'
+                f'/exit={s.child_exit_elapsed_s}s'
+                f'/bounds=[{s.lease_exit_lower_bound_s},{obs.lease_exit_upper_bound_s}]'
+                f'/gap_to_att2={gap_str}'
+                f'/att1_unchanged={s.attempt1_history_unchanged_after_sigcont}'
+            )
+        sub_labels.append(base + ')')
+    parts.append('subcases=' + ','.join(sub_labels))
+    return ','.join(parts)
+
+
+def _l5_subcase_check(
+    sub: L5SubcaseObservation,
+    obs: L5Observation,
+    *,
+    enforce_lease: bool,
+) -> tuple[bool, bool]:
+    """Check one subcase for product correctness; returns ``(ok, overlap_or_zombie)``. Pure."""
+    if enforce_lease:
+        upper = obs.lease_exit_upper_bound_s
+        lower = sub.lease_exit_lower_bound_s
+        assert upper is not None and lower is not None
+        if sub.child_exit_proc_state is not ChildProcState.GONE:
+            return False, False
+        if sub.child_exit_term_signal is not None:
+            return False, False
+        if sub.child_exit_code is not None and sub.child_exit_code != CLAIM_LEASE_ENDED_EXIT_CODE:
+            return False, False
+        if sub.child_exit_elapsed_s is None or not (lower <= sub.child_exit_elapsed_s <= upper):
+            return False, False
+        if sub.attempt1_history_unchanged_after_sigcont is not True:
+            return False, False
+        if sub.retryable and 2 in sub.attempts:
+            assert sub.child_exit_db_epoch is not None and sub.attempt2_started_db_epoch is not None
+            if not (
+                sub.child_exit_db_epoch
+                < sub.attempt2_started_db_epoch - obs.stop_before_attempt2_margin_s
+            ):
+                return False, False
+
+    if sub.retryable:
+        horsies_ok = (
+            sub.status == 'COMPLETED'
+            and sub.attempts == (1, 2)
+            and sub.post_sigcont_status == 'COMPLETED'
+            and sub.post_sigcont_attempts == (1, 2)
+        )
+        fenced_ok = sub.committed_attempts == (2,)
+        refusal_ok = (not sub.attempt1_finished_while_parent_stopped) or (
+            sub.refused_attempts == (1,)
+        )
+        host_token_ok = (
+            sub.attempt2_entry_seen
+            and sub.attempt2_distinct_host
+            and sub.attempt2_token_strictly_greater
+        )
+        if not (horsies_ok and fenced_ok and refusal_ok and host_token_ok):
+            return False, False
+        overlap = (
+            len(sub.unfenced_attempts) > 1
+            or sub.attempt1_finished_while_parent_stopped
+            or sub.attempt1_resumed_while_parent_stopped
+        )
+        return True, overlap
+
+    horsies_ok = (
+        sub.status == 'FAILED'
+        and sub.error_code == 'WORKER_CRASHED'
+        and sub.attempts == (1,)
+        and sub.post_sigcont_status == 'FAILED'
+        and sub.post_sigcont_attempts == (1,)
+    )
+    fenced_ok = len(sub.committed_attempts) <= 1 and all(
+        attempt == 1 for attempt in sub.committed_attempts
+    )
+    no_second_attempt_unfenced = all(attempt == 1 for attempt in sub.unfenced_attempts)
+    if not (
+        horsies_ok
+        and fenced_ok
+        and no_second_attempt_unfenced
+        and not sub.attempt2_entry_seen
+    ):
+        return False, False
+    overlap = (
+        sub.attempt1_finished_while_parent_stopped
+        or sub.attempt1_resumed_while_parent_stopped
+    )
+    return True, overlap
 
 
 def decide_l05_verdict(obs: L5Observation) -> VerdictDecision:
-    """Decide L5 verdict across execution modes, default policy, and post-SIGCONT exit. Pure.
+    """Decide L5 verdict across execution modes, claim-lease phase, and post-SIGCONT exit. Pure.
 
-    Note:
-        Under current worker behavior, the ``GREEN`` branch is unreachable for
-        retryable subcases because the unfrozen child process resumes attempt 1
-        and executes its unfenced write while the worker parent is ``SIGSTOP``d
-        (producing two ``unfenced_attempts`` and
-        ``attempt1_resumed_while_parent_stopped=True``). ``GREEN`` is retained
-        for completeness in case a future child-side lease prevents attempt 1
-        from resuming while its parent is stopped.
+    All ``INCONCLUSIVE`` harness-proof checks across every subcase execute strictly
+    before any ``RED`` decision. Under ``AFTER_BEATS`` / ``BEFORE_FIRST_BEAT``:
+    - Closed ``ChildProcState`` distinguishes ``GONE`` from ``PROBE_FAILED`` / ``NOT_SAMPLED``.
+    - Child lease exit must fall inside ``[lease_exit_lower_bound_s, lease_exit_upper_bound_s]``,
+      carry exit code ``83`` (``CLAIM_LEASE_ENDED_EXIT_CODE``) whenever readable from zombie
+      ``/proc/<pid>/stat``, and precede attempt 2's PostgreSQL ``started_at`` by at least
+      ``stop_before_attempt2_margin_s`` on PostgreSQL's single clock.
+    - Post-``SIGCONT`` worker parent must exit strictly with ``79`` (not running,
+      ``restart_count == 0``) and leave attempt-1 history unchanged.
+
+    Under ``UNSPECIFIED`` (legacy callers such as L37), preserves backward-compatible
+    ``AMBER``/``GREEN`` classification while still running ``INCONCLUSIVE`` checks first.
     """
     if not obs.subcases:
         return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
 
-    if not obs.parent_stopped_proven or any(
-        not s.child_running_while_stopped or not s.mode_proven
-        for s in obs.subcases
-    ):
+    enforce_lease = obs.lease_phase is not L5LeasePhase.UNSPECIFIED
+    if _l5_observation_inconclusive(obs, enforce_lease=enforce_lease):
         return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
 
-    proof = (
-        'parent_proc_state_T=True,subcases='
-        + ','.join(
-            f'{s.case_id}({s.execution_mode.value}/retry={s.retryable})'
-            for s in obs.subcases
+    proof = _l5_build_proof(obs, enforce_lease=enforce_lease)
+    if enforce_lease:
+        post_sigcont_exit_ok = (
+            not obs.post_sigcont_worker_running
+            and obs.post_sigcont_worker_exit_code == LIVENESS_LOCK_LOST_EXIT_CODE
+            and obs.post_sigcont_worker_restart_count == 0
         )
-    )
-    post_sigcont_exit_ok = obs.post_sigcont_worker_running or (
-        obs.post_sigcont_worker_exit_code in FAIL_CLOSED_EXIT_CODES
-    )
+    else:
+        post_sigcont_exit_ok = obs.post_sigcont_worker_running or (
+            obs.post_sigcont_worker_exit_code in FAIL_CLOSED_EXIT_CODES
+        )
     if not post_sigcont_exit_ok:
         return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
 
     overlap_or_zombie_observed = False
-    saw_missing_attempt2_entry = False
     for sub in obs.subcases:
-        if sub.retryable:
-            horsies_ok = (
-                sub.status == 'COMPLETED'
-                and sub.attempts == (1, 2)
-                and sub.post_sigcont_status == 'COMPLETED'
-                and sub.post_sigcont_attempts == (1, 2)
-            )
-            fenced_ok = sub.committed_attempts == (2,)
-            refusal_ok = (not sub.attempt1_finished_while_parent_stopped) or (
-                sub.refused_attempts == (1,)
-            )
-            if not (horsies_ok and fenced_ok and refusal_ok):
-                return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
-            if not sub.attempt2_entry_seen:
-                saw_missing_attempt2_entry = True
-                continue
-            if not (sub.attempt2_distinct_host and sub.attempt2_token_strictly_greater):
-                return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
-            if (
-                len(sub.unfenced_attempts) > 1
-                or sub.attempt1_finished_while_parent_stopped
-                or sub.attempt1_resumed_while_parent_stopped
-            ):
-                overlap_or_zombie_observed = True
-        else:
-            horsies_ok = (
-                sub.status == 'FAILED'
-                and sub.error_code == 'WORKER_CRASHED'
-                and sub.attempts == (1,)
-                and sub.post_sigcont_status == 'FAILED'
-                and sub.post_sigcont_attempts == (1,)
-            )
-            fenced_ok = len(sub.committed_attempts) <= 1 and all(
-                attempt == 1 for attempt in sub.committed_attempts
-            )
-            no_second_attempt_unfenced = all(
-                attempt == 1 for attempt in sub.unfenced_attempts
-            )
-            if not (
-                horsies_ok
-                and fenced_ok
-                and no_second_attempt_unfenced
-                and not sub.attempt2_entry_seen
-            ):
-                return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
-            if (
-                sub.attempt1_finished_while_parent_stopped
-                or sub.attempt1_resumed_while_parent_stopped
-            ):
-                overlap_or_zombie_observed = True
-
-    if saw_missing_attempt2_entry:
-        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+        ok, overlap = _l5_subcase_check(sub, obs, enforce_lease=enforce_lease)
+        if not ok:
+            return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+        if overlap:
+            overlap_or_zombie_observed = True
 
     if overlap_or_zombie_observed:
+        if enforce_lease:
+            return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
         return VerdictDecision(
             verdict=Verdict.AMBER,
             fault_proof=proof,

@@ -190,8 +190,8 @@ The command id prints as its canonical UUID text (`queued.command_id().to_string
 | `PayloadTooLarge { size_bytes, limit_bytes }` | The input is over `payload.reject_bytes` | `Unchanged` | `Never` |
 | `AppDatabaseNotDeclared(AppDatabaseNotDeclared)` | The app that sends does not declare the database (a `DeclaredAppDatabase` of another app) | `Unchanged` | `Never` |
 | `HandleConnectFailed(SendInHandleError)` | The app's handle could not connect, install the schema, check the client family or read the installation id | `Unchanged` | `WhenCauseClears` or `Never`, by the cause |
-| `ReleaseLineAdvanced { stored, own, seen }` | The database admits a newer release line than this build's | `UsableNothingWritten`; `Aborted` when `seen` is `MissingFunction` | `Never` for this build |
-| `ReleaseLineNotYetAdvanced { stored, own }` | The database does not admit this build's line yet | `UsableNothingWritten` | `AfterLineSettles` |
+| `ReleaseLineAdvanced { stored, own_line, seen }` | The database admits a newer release line than this build's | `UsableNothingWritten`; `Aborted` when `seen` is `MissingFunction` | `Never` for this build |
+| `ReleaseLineNotYetAdvanced { stored, own_line }` | The database does not admit this build's line yet | `UsableNothingWritten` | `AfterLineSettles` |
 | `TransactionOnOtherDatabase { database, expected, found }` | Your transaction runs on a horsies database of another installation | `UsableNothingWritten` | `Never` |
 | `Refused { command_id, refusal: TaskSendRefused::KeyConflict { holder_task_id } }` | The idempotency key holds another command's task | `UsableAnswerWritten`: a commit records the refusal | `Never` |
 | `Refused { command_id, refusal: TaskSendRefused::RetentionClassNotRegistered { class_key } }` | The database has no class row for the send's retention, in the snapshot of the statement | `UsableNothingWritten`; `command_id` reads `NotRecorded` | `InNewTransaction`, once the class is registered |

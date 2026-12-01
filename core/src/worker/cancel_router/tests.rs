@@ -487,7 +487,8 @@ async fn beat_misses_are_routed_by_their_claim_state() {
 }
 
 /// The beat pass of a step of misses is confirmed once the read answered for
-/// every miss, and stays unconfirmed when a read failed.
+/// every miss, and stays unconfirmed when a read failed: its start is then
+/// the newest pass whose misses were not read.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_beat_pass_counts_as_covered_only_after_every_miss_was_read() {
     let finalizing = run(Uuid::new_v4(), generation());
@@ -522,7 +523,9 @@ async fn a_beat_pass_counts_as_covered_only_after_every_miss_was_read() {
 
     assert_eq!(failing.reads(), vec![vec![finalizing]]);
     assert_eq!(failed.covered_at(), start);
+    assert_eq!(failed.newest_unread_pass_start(), pass_time);
     assert_eq!(read.covered_at(), pass_time);
+    assert_eq!(read.newest_unread_pass_start(), start);
     assert_eq!(routes, Vec::new());
     assert_eq!(held.guards[0].take_stop(), StopTake::NoRequest);
     held.end().await;

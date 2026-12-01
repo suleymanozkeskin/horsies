@@ -45,8 +45,12 @@ SCHEMA_TTL_SECONDS = 60.0
 
 SCHEMA_INCOMPATIBLE = 'SCHEMA_INCOMPATIBLE'
 SCHEMA_UNKNOWN = 'SCHEMA_UNKNOWN'
+RELEASE_LINE_INCOMPATIBLE = 'RELEASE_LINE_INCOMPATIBLE'
+"""The code of a monitoring action that the app refuses with HTTP 503: the
+stored release line does not admit the writes of this build (an advance moved
+the database past it, or does not admit it yet). The core's handler gives it."""
 
-EXPECTED_SCHEMA_VERSION: Final = 1020
+EXPECTED_SCHEMA_VERSION: Final = 1022
 """The schema version this build writes through: the version of the
 newest migration of the chain (``MIGRATION_SOURCES``,
 ``core/src/broker/migrations.rs``). The core answers an

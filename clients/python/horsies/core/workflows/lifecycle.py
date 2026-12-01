@@ -32,6 +32,8 @@ from horsies.core.workflows.start_types import (
     WorkflowStartCommandConflict,
     WorkflowStartEnqueueFailed,
     WorkflowStartIdConflict,
+    WorkflowStartReleaseLineAdvanced,
+    WorkflowStartReleaseLineNotYetAdvanced,
     WorkflowStartResult,
     WorkflowStartValidationFailed,
 )
@@ -390,7 +392,8 @@ def _start_answer(
 
     A refused or failed start is the generated class that the core built
     (``WorkflowStartIdConflict``, ``WorkflowStartCommandConflict``,
-    ``WorkflowStartEnqueueFailed``), returned
+    ``WorkflowStartEnqueueFailed``, ``WorkflowStartReleaseLineAdvanced``,
+    ``WorkflowStartReleaseLineNotYetAdvanced``), returned
     as it is: its ``workflow_id`` is the canonical text of ``workflow_key``,
     and ``wf_id`` as given when the caller gave that text."""
     from horsies._core import (
@@ -403,7 +406,13 @@ def _start_answer(
             pass
         case WorkflowExists():
             logger.warning(f'Workflow {wf_id} already exists, returning existing handle')
-        case WorkflowStartIdConflict() | WorkflowStartCommandConflict() | WorkflowStartEnqueueFailed():
+        case (
+            WorkflowStartIdConflict()
+            | WorkflowStartCommandConflict()
+            | WorkflowStartEnqueueFailed()
+            | WorkflowStartReleaseLineAdvanced()
+            | WorkflowStartReleaseLineNotYetAdvanced()
+        ):
             return Err(outcome)
         case _ as unreachable:
             assert_never(unreachable)

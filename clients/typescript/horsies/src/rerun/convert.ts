@@ -1,5 +1,5 @@
-// The public values of the records that the addon gives: the outcome, the errors and their causes,
-// and the caller statement and row in text form.
+// The public values of the records that the addon gives: the outcome and the errors of a rerun in the app's
+// transaction and their causes, and the caller statement and row in text form.
 
 import type { CoreFailure } from "../_catalog/error_detail.ts";
 import { RerunErrorCode } from "../_catalog/history.ts";
@@ -10,7 +10,6 @@ import type {
   AppRerunFailure,
   CallerRowArg,
   CallerStatementRecord,
-  CallerStepRefusal,
   RerunOutcomeRecord,
   SqlTextValue,
 } from "../native/facades/rerun.ts";
@@ -31,19 +30,19 @@ export function rerunOutcome(record: RerunOutcomeRecord): RerunOutcome {
         rerunRootTaskId: id(record.rerunRootTaskId),
       };
     case "sourceLive":
-      return { kind: "sourceLive", taskId: id(record.taskId) };
+      return { kind: "sourceLive", sourceTaskId: id(record.sourceTaskId) };
     case "sourceAbsent":
-      return { kind: "sourceAbsent", taskId: id(record.taskId), reason: record.reason };
+      return { kind: "sourceAbsent", sourceTaskId: id(record.sourceTaskId), reason: record.reason };
     case "sourceCorrupt":
-      return { kind: "sourceCorrupt", taskId: id(record.taskId), detail: record.detail };
+      return { kind: "sourceCorrupt", sourceTaskId: id(record.sourceTaskId), detail: record.detail };
     case "notEligible":
-      return { kind: "notEligible", taskId: id(record.taskId), reason: record.reason };
+      return { kind: "notEligible", sourceTaskId: id(record.sourceTaskId), reason: record.reason };
     case "inputUnavailable":
-      return { kind: "inputUnavailable", taskId: id(record.taskId), disposition: record.disposition };
+      return { kind: "inputUnavailable", sourceTaskId: id(record.sourceTaskId), disposition: record.disposition };
     case "inputCorrupt":
-      return { kind: "inputCorrupt", taskId: id(record.taskId), detail: record.detail };
+      return { kind: "inputCorrupt", sourceTaskId: id(record.sourceTaskId), detail: record.detail };
     case "keyConflict":
-      return { kind: "keyConflict", taskId: id(record.taskId), ownerTaskId: id(record.ownerTaskId) };
+      return { kind: "keyConflict", sourceTaskId: id(record.sourceTaskId), ownerTaskId: id(record.ownerTaskId) };
     case "keyReplay":
       return { kind: "keyReplay", existingTaskId: id(record.existingTaskId) };
     default:
@@ -101,8 +100,11 @@ export function appRerunError(failure: AppRerunFailure): RerunError {
   }
 }
 
+/** A failure of the rerun in the app's transaction that refuses a step: nothing is written. */
+type StepRefusal = Extract<AppRerunFailure, { readonly code: RerunStepRefused["code"] }>;
+
 /** The public error of a refusal of the rerun steps. Nothing is retryable: nothing is written. Pure. */
-export function stepRefused(refusal: CallerStepRefusal): RerunStepRefused {
+function stepRefused(refusal: StepRefusal): RerunStepRefused {
   switch (refusal.code) {
     case RerunErrorCode.CLASS_NOT_REGISTERED:
       return {

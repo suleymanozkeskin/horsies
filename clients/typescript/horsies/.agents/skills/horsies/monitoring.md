@@ -4,7 +4,7 @@ Reference for the health reads on the app, the monitoring reads of
 `app.monitoring`, the task cancel, the web UI (`createMonitoringHandler` and
 the `web` command), the fleet metrics (the `metrics` command and the
 worker's `--metrics-listen`), and the rerun of a terminal task
-(`app.rerunTask`, `app.rerunTaskIn` and the `pg` and `postgres` adapters), and the
+(`app.rerunTask`, `app.rerunTaskIn` as a command and the `pg` and `postgres` adapters), and the
 event handlers of the worker (`app.onEvent`, `app.onHandlerChildStart`). The core
 serves every route, guard and event of the web UI, so a TypeScript app, a
 Python app and a Rust app answer alike.
@@ -555,7 +555,7 @@ export async function rerunFailedCharge(app: Horsies, storedId: string): Promise
 | Method | Returns |
 |---|---|
 | `app.rerunTask(command, policy)` | `Result<RerunOutcome, RerunError>`: the rerun in a transaction of the app's handle, committed. The handle connects and installs the schema once, as a send does |
-| `app.rerunTaskIn(transaction, command, policy)` | `Result<RerunOutcome, CallerRerunError>`: the rerun in `transaction`, which the caller owns. Nothing commits here |
+| `app.rerunTaskIn({ transaction, database }, command, policy)` | `Result<Queued<RerunApplied, RerunRefused>, RerunInError>`: the rerun in `transaction`, which the caller owns, as a command. Nothing commits here; `app.commandResult(commandId)` reads its answer after the commit |
 
 `RerunCommand`:
 
@@ -588,42 +588,38 @@ nothing):
 | `keyConflict` | `taskId`, `ownerTaskId` | The idempotency key holds another command; `ownerTaskId` holds it |
 | `keyReplay` | `existingTaskId` | The idempotency key holds this command already |
 
-Errors (each with `kind`, the code in camelCase, `code` and `message`;
-`RerunErrorCode` names the codes):
+Errors of `app.rerunTask` (`RerunError`, each with `kind`, the code in
+camelCase, `code` and `message`; `RerunErrorCode` names the codes):
 
-| Code | Union | When |
-|---|---|---|
-| `INVALID_COMMAND`, `INVALID_POLICY` | both | A field breaks its rule. Nothing ran |
-| `CLASS_NOT_REGISTERED` | both | The retention class of the new task has no class row (`classKey`). Nothing is written |
-| `IDEMPOTENCY_KEY_REFUSED` | both | The idempotency key is empty or more than 255 UTF-8 bytes |
-| `ID_MINT_REFUSED` | both | The task id source refused to mint the new id |
-| `CLIENT_FAMILY_MISMATCH`, `UNKNOWN_STORED_FAMILY` | both | Another client family installed the database, or its family row is not a family |
-| `RETRY_CODE_NOT_DECLARED` | both | The stored retry list of the source names a custom code that the contract of `taskName` does not declare in `errorCodes` (`retryCode`). Nothing is written |
-| `TASK_NOT_REGISTERED` | both | The stored retry list names a custom code, and the app does not list the contract of `taskName`. Nothing is written |
-| `CONTRACT_VIOLATION` | both | A row or stored data broke the rerun's contract. Nothing committed |
-| `CONNECT_FAILED` | `RerunError` | The app's handle could not connect or install the schema. Nothing ran |
-| `STATEMENT_FAILED` | `RerunError` | A statement failed; `stateAfter` is `"notCommitted"` or `"unknown"` (the `COMMIT` reply was lost: a keyed rerun sent again answers `keyReplay` if the first one committed) |
-| `FAMILY_CHECK_FAILED` | `RerunError` | The family row could not be read |
-| `SEAT_RELAY_FULL` | `RerunError` | A `SHARED_THREAD` body only: the seat relay holds its bound of waiting calls. Nothing ran |
-| `DRIVER_FAILED` | `CallerRerunError` | A statement failed in the caller's driver: `statement`, `driverError`. The transaction is aborted: roll it back |
-| `NO_OPEN_TRANSACTION` | `CallerRerunError` | The connection had no open transaction, so the statement did not run; `state` tells why (`idle`, `failedTransaction`, `notConnected`, `unrecognized`, `notATransaction`: the root `sql` of postgres.js) |
-| `RESULT_NOT_TEXT` | `CallerRerunError` | The driver gave a column in a format other than text (`column`, `format`), for example a `pg` client with `binary: true`. Roll back |
+| Code | When |
+|---|---|
+| `INVALID_COMMAND`, `INVALID_POLICY` | A field breaks its rule. Nothing ran |
+| `CLASS_NOT_REGISTERED` | The retention class of the new task has no class row (`classKey`). Nothing is written |
+| `IDEMPOTENCY_KEY_REFUSED` | The idempotency key is empty or more than 255 UTF-8 bytes |
+| `ID_MINT_REFUSED` | The task id source refused to mint the new id |
+| `CLIENT_FAMILY_MISMATCH`, `UNKNOWN_STORED_FAMILY` | Another client family installed the database, or its family row is not a family |
+| `RETRY_CODE_NOT_DECLARED` | The stored retry list of the source names a custom code that the contract of `taskName` does not declare in `errorCodes` (`retryCode`). Nothing is written |
+| `TASK_NOT_REGISTERED` | The stored retry list names a custom code, and the app does not list the contract of `taskName`. Nothing is written |
+| `CONTRACT_VIOLATION` | A row or stored data broke the rerun's contract. Nothing committed |
+| `CONNECT_FAILED` | The app's handle could not connect or install the schema. Nothing ran |
+| `STATEMENT_FAILED` | A statement failed; `stateAfter` is `"notCommitted"` or `"unknown"` (the `COMMIT` reply was lost: a keyed rerun sent again answers `keyReplay` if the first one committed) |
+| `FAMILY_CHECK_FAILED` | The family row could not be read |
+| `SEAT_RELAY_FULL` | A `SHARED_THREAD` body only: the seat relay holds its bound of waiting calls. Nothing ran |
 
 ### Rerun in the Caller's Transaction
 
-`app.rerunTaskIn` runs the source read and, for an eligible source, the write on
-the caller's transaction, so the rerun commits or rolls back with the
-caller's own writes. After an error, do not commit. Two adapters give a
-`CallerTransaction`:
+`app.rerunTaskIn` is a command, as `app.sendIn` is (`tasks.md`): it takes an
+`AppTransaction` (`{ transaction, database }`, a name of `appDatabases`),
+runs two statements on the caller's transaction (`horsies_rerun_in_read`: the
+write fence, the installation check and the source read; then the new task or
+the recorded refusal of the source), and returns `Queued` with `commandId`, a
+`RerunCommandId`: the id of the new task. It never commits, rolls back or
+changes a setting. The adapters are the ones of `app.sendIn`:
 
 | Entry | Adapter | Takes |
 |---|---|---|
-| `horsies/caller/pg` | `pgTransaction(client)` | A `pg` `Client` or `PoolClient` on which the caller ran `BEGIN`. A `Pool` does not compile: each query of a pool can run on another connection |
-| `horsies/caller/postgres` | `postgresTransaction(sql)` | The transaction `sql` that `sql.begin` of `postgres` gives its callback. The root `sql` does not compile; at run time it runs nothing (`NO_OPEN_TRANSACTION`) |
-
-`pg` (peer range `>=8.23.1 <8.24.0`) and `postgres` (peer range
-`>=3.4.9 <3.5.0`) are optional peer dependencies. Each adapter imports
-nothing of its driver: it calls the object that the caller passes.
+| `horsies/caller/pg` | `pgTransaction(client)` | A `pg` `Client` or `PoolClient` on which the caller ran `BEGIN`. A `Pool` does not compile |
+| `horsies/caller/postgres` | `postgresTransaction(sql)` | The transaction `sql` that `sql.begin` of `postgres` gives its callback. The root `sql` does not compile |
 
 <!-- ts-check: alone -->
 ```ts
@@ -636,71 +632,79 @@ export async function rerunWithAudit(
   client: PoolClient,
   command: RerunCommand,
   policy: RerunEnqueuePolicy,
-): Promise<boolean> {
+): Promise<string> {
   await client.query("BEGIN");
   await client.query("INSERT INTO rerun_audit (source_task_id) VALUES ($1)", [command.sourceTaskId]);
 
-  const rerun = await app.rerunTaskIn(pgTransaction(client), command, policy);
+  const rerun = await app.rerunTaskIn({ transaction: pgTransaction(client), database: "core" }, command, policy);
 
-  if (!rerun.ok || rerun.value.kind !== "enqueued") {
+  if (!rerun.ok) {
     await client.query("ROLLBACK");
 
-    return false;
+    return rerun.error.kind === "refused" ? `refused: ${rerun.error.refusal.kind}` : `${rerun.error.code}: ${rerun.error.message}`;
   }
 
   await client.query("COMMIT");
 
-  return true;
-}
-```
+  const answer = await app.commandResult(rerun.value.commandId);
 
-<!-- ts-check: alone -->
-```ts
-import type { Sql } from "postgres";
-import type { Horsies, RerunCommand, RerunOutcome, RerunEnqueuePolicy } from "horsies";
-import { postgresTransaction } from "horsies/caller/postgres";
+  if (!answer.ok) {
+    return `${answer.error.code}: ${answer.error.message}`;
+  }
 
-/** Thrown inside `sql.begin` so that postgres.js rolls the transaction back. */
-class RerunRolledBack extends Error {
-  readonly code: string;
+  switch (answer.value.kind) {
+    case "commandApplied":
+      return answer.value.answer.kind === "enqueued" ? `new task ${answer.value.answer.newTaskId}` : `already rerun as ${answer.value.answer.existingTaskId}`;
+    case "commandRefused":
+      return `refused: ${answer.value.refusal.kind}`;
+    case "commandPending":
+    case "commandNotRecorded":
+      return answer.value.kind;
+    default: {
+      const unknownAnswer: never = answer.value;
 
-  constructor(code: string) {
-    super(`the rerun failed with ${code}; the transaction rolled back`);
-    this.code = code;
+      throw new Error(`no case for ${String(unknownAnswer)}`);
+    }
   }
 }
-
-export async function rerunInPostgres(
-  app: Horsies,
-  sql: Sql,
-  command: RerunCommand,
-  policy: RerunEnqueuePolicy,
-): Promise<RerunOutcome> {
-  return sql.begin(async (transaction) => {
-    await transaction`INSERT INTO rerun_audit (source_task_id) VALUES (${command.sourceTaskId})`;
-
-    const rerun = await app.rerunTaskIn(postgresTransaction(transaction), command, policy);
-
-    if (!rerun.ok) {
-      throw new RerunRolledBack(rerun.error.code);
-    }
-
-    return rerun.value;
-  });
-}
 ```
 
-- The `pg` adapter checks the transaction status of the client before each
-  statement: a client with no open transaction runs nothing
-  (`NO_OPEN_TRANSACTION`).
-- The `postgres` adapter sends each parameter as text and reads each row
-  raw, so the stored result is the same as with `pg`.
-- postgres.js rolls back when the `sql.begin` callback throws or rejects.
+Answers of a rerun command (`app.commandResult(commandId)` after the commit):
+`commandApplied` with `RerunApplied` (`enqueued` with `newTaskId`,
+`sourceTaskId`, `rerunRootTaskId`; or `keyReplay` with `existingTaskId`),
+`commandRefused` with `RerunRefused`, `commandNotRecorded` (not committed,
+rolled back, nothing written, or past its retention); never
+`commandPending`. `app.parseRerunCommandId(text)` gives the id of a stored
+text. A rerun id and a task-send id are distinct types.
+
+`RerunRefused` (`kind`; each with `sourceTaskId`): `sourceLive`,
+`sourceAbsent` (`reason`), `sourceCorrupt` (`detail`), `notEligible`
+(`reason`), `inputUnavailable` (`disposition`, an `InputDisposition`),
+`inputCorrupt` (`detail`), `keyConflict` (`ownerTaskId`),
+`retentionClassNotRegistered` (`classKey`). A `detail` is the core's text, at
+most 1,024 bytes. A refusal returns at the call as
+the error `refused` with `commandId` and `refusal`; the transaction stays
+usable, and a commit records every refusal but `retentionClassNotRegistered`.
+
+`RerunInError` (`kind`; each but `invalidCommand`, `invalidPolicy`,
+`validationFailed` (a command id that could not be minted, as for a send) and
+`seatRelayFull` has a `RerunInErrorCode`, `transactionAfter` and `retry`):
+`appDatabaseNotDeclared`, `transactionNotUsable`, `handleConnectFailed`,
+`releaseLineAdvanced`, `releaseLineNotYetAdvanced`,
+`transactionOnOtherDatabase`, `refused`, `clientFamilyMismatch`,
+`unknownStoredFamily`, `idempotencyKeyRefused`, `retryCodeNotDeclared`,
+`taskNotRegistered`, `horsiesSchemaMissing`, `releaseLineNotRead`,
+`statementFailed`, `rowRefused`. Commit only when `transactionAfter` is
+`UNCHANGED`, `USABLE_NOTHING_WRITTEN` or `USABLE_ANSWER_WRITTEN`.
+
+- In a `SHARED_THREAD` body the rerun goes through the seat relay; the
+  caller's transaction stays in the isolate.
 - Whether a task can be rerun is decided at its send: the broker setting
   `retainRerunInputDefault` (see `configs.md`) and the send's own choice.
   The rules and the lineage of a rerun are on the shared docs page
   `https://suleymanozkeskin.github.io/horsies/monitoring/action-semantics/`
   ("Task rerun").
+
 
 ## Event Handlers
 
@@ -805,8 +809,8 @@ allows every read and every action.
 The types refuse them: a query of a pool can run outside the caller's
 transaction.
 
-**Do not commit the caller's transaction after a `rerunTaskIn` error.** Roll it
-back.
+**Do not commit the caller's transaction after a `rerunTaskIn` error whose
+`transactionAfter` is `ABORTED` or `MAY_HAVE_WRITTEN`.** Roll it back.
 
 **Do not use an event handler as the record of a task.** An event can drop.
 Read the outcome from a result read or from `app.monitoring`.
@@ -845,7 +849,9 @@ import {
   // Rerun
   RerunErrorCode,
   type RerunCommand, type RerunEnqueuePolicy, type RerunDeadline, type RerunRetention, type RerunInputChoice,
-  type RerunOutcome, type RerunEnqueued, type RerunError, type CallerRerunError, type CallerTransaction,
+  type RerunOutcome, type RerunEnqueued, type RerunError, type CallerTransaction,
+  RerunInErrorCode,
+  type RerunApplied, type RerunRefused, type RerunCommandId, type RerunInError, type RerunInRefused,
   // Event handlers
   type EventTypeName, type EventHandler, type EventHandlerOptions, type EventOf, type HandlerChildStartHook,
   type AnyEvent, type AttemptEnded, type AttemptEnd, type ChildResult, type WorkerDecision, type TaskClaimed,

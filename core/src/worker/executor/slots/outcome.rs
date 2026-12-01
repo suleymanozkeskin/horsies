@@ -82,7 +82,7 @@ use crate::worker::executor::protocol::{
 };
 use crate::worker::finalize_batch::statement::WorkerPoolSuccessWrite;
 use crate::worker::finalize_batch::{
-    BatchWriteError, FinalizeBatcher, PlainSuccess, RowNotWritten,
+    BatchWriteError, FinalizeBatcher, PlainSuccess, RowAnswer, RowNotWritten,
 };
 use crate::worker::retry::{admit_retry, RetryAdmission};
 use crate::worker::unstarted_reclaim::{reclaim_delay, ReclaimWakes};
@@ -819,6 +819,7 @@ pub(crate) fn test_holding_without_budget() -> EndHolding {
         crate::worker::held_ends::HeldEnds::new(
             crate::worker::held_ends::HeldEndsCapacity::of_count(TEST_SEATS),
             crate::core::config::ResolvedHeldResults::NotHeld,
+            crate::worker::reconnect_flush::LockRegains::new(),
             WorkerTelemetry::Off,
         ),
         crate::worker::end_write_span::HeldSpan::of_config(
@@ -830,6 +831,62 @@ pub(crate) fn test_holding_without_budget() -> EndHolding {
             TEST_END_WRITE_SPAN,
         ),
     )
+}
+
+/// The end of the plain success of `task_id` from the answer of its row in
+/// the finalize batcher:
+/// - applied, or applied before: finalized;
+/// - the claim lost, the source state changed, or the row gone: refused;
+/// - the batch statement failed: the failure of its error
+///   ([`batch_write_failure`]);
+/// - the span ended in the queue: the row is unchanged;
+/// - the queue at its bound: the row is unchanged, and the refusal is
+///   counted in `horsies.finalize.queue_full`;
+/// - the worker stop cancelled the statement or the send: refused.
+fn plain_success_end(
+    task_id: Uuid,
+    answer: RowAnswer,
+    telemetry: &WorkerTelemetry,
+) -> Result<FinalizeOutcome, FinalizeError> {
+    match answer {
+        Ok(
+            TerminalizationOutcome::Applied { .. } | TerminalizationOutcome::AlreadyApplied { .. },
+        ) => Ok(FinalizeOutcome::Finalized),
+        Ok(
+            TerminalizationOutcome::LostClaim { .. }
+            | TerminalizationOutcome::SourceStateConflict { .. }
+            | TerminalizationOutcome::TaskAbsent { .. },
+        ) => Ok(FinalizeOutcome::Refused),
+        Err(RowNotWritten::WriteFailed(error)) => Err(FinalizeError {
+            stage: FinalizeStage::Phase1Persist,
+            task_id,
+            message: format!("the batched success write failed: {error}"),
+            failure: batch_write_failure(&error),
+        }),
+        Err(RowNotWritten::SpanEndedInQueue) => Err(FinalizeError {
+            stage: FinalizeStage::Phase1Persist,
+            task_id,
+            message: RowNotWritten::SpanEndedInQueue.to_string(),
+            failure: WriteFailure::RowUnchanged,
+        }),
+        Err(full @ RowNotWritten::QueueFull { .. }) => {
+            telemetry.finalize_queue_full();
+            Err(FinalizeError {
+                stage: FinalizeStage::Phase1Persist,
+                task_id,
+                message: full.to_string(),
+                failure: WriteFailure::RowUnchanged,
+            })
+        }
+        Err(stopped @ (RowNotWritten::StatementCancelledAtStop | RowNotWritten::NotSentAtStop)) => {
+            Err(FinalizeError {
+                stage: FinalizeStage::Phase1Persist,
+                task_id,
+                message: stopped.to_string(),
+                failure: WriteFailure::Refused,
+            })
+        }
+    }
 }
 
 /// What a failed batch write left for its rows. Pure.
@@ -1427,7 +1484,11 @@ impl OutcomeWriter {
     /// Errors: a [`FinalizeError`] of phase 1, with what the batch write
     /// left ([`WriteFailure`]): an unknown outcome is
     /// [`WriteFailure::CommitUnknown`] (the replay finds the row
-    /// `AlreadyApplied` when it committed).
+    /// `AlreadyApplied` when it committed). A batcher queue at its bound
+    /// ([`RowNotWritten::QueueFull`]) leaves the row unchanged
+    /// ([`WriteFailure::RowUnchanged`]) and is counted in
+    /// `horsies.finalize.queue_full`: a held end sends again within its
+    /// span, an end that is not held ends its span.
     async fn complete_plain_success(
         &self,
         task: &ClaimedTask,
@@ -1447,37 +1508,7 @@ impl OutcomeWriter {
                 span_end,
             )
             .await;
-        match answer {
-            Ok(
-                TerminalizationOutcome::Applied { .. }
-                | TerminalizationOutcome::AlreadyApplied { .. },
-            ) => Ok(FinalizeOutcome::Finalized),
-            Ok(
-                TerminalizationOutcome::LostClaim { .. }
-                | TerminalizationOutcome::SourceStateConflict { .. }
-                | TerminalizationOutcome::TaskAbsent { .. },
-            ) => Ok(FinalizeOutcome::Refused),
-            Err(RowNotWritten::WriteFailed(error)) => Err(FinalizeError {
-                stage: FinalizeStage::Phase1Persist,
-                task_id: task.task_id,
-                message: format!("the batched success write failed: {error}"),
-                failure: batch_write_failure(&error),
-            }),
-            Err(RowNotWritten::SpanEndedInQueue) => Err(FinalizeError {
-                stage: FinalizeStage::Phase1Persist,
-                task_id: task.task_id,
-                message: RowNotWritten::SpanEndedInQueue.to_string(),
-                failure: WriteFailure::RowUnchanged,
-            }),
-            Err(
-                stopped @ (RowNotWritten::StatementCancelledAtStop | RowNotWritten::NotSentAtStop),
-            ) => Err(FinalizeError {
-                stage: FinalizeStage::Phase1Persist,
-                task_id: task.task_id,
-                message: stopped.to_string(),
-                failure: WriteFailure::Refused,
-            }),
-        }
+        plain_success_end(task.task_id, answer, &self.telemetry)
     }
 
     /// The write of phase 1 within the span of `hold`, each send the same
@@ -1888,6 +1919,7 @@ impl OutcomeWriter {
                     &self.broker,
                     &task.queue_name,
                     task.task_id,
+                    task.log(),
                     reclaim_wait,
                 );
                 Settlement::Written(WrittenEnd::ClaimReleased)
@@ -2016,3 +2048,6 @@ impl EndWrites for OutcomeWriter {
         OutcomeWriter::write_end(self, task, read, placement)
     }
 }
+
+#[cfg(test)]
+mod plain_success_end_tests;

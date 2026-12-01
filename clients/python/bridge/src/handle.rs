@@ -22,7 +22,9 @@ use pyo3::prelude::*;
 use pyo3::IntoPyObjectExt;
 use uuid::Uuid;
 
-use crate::bridge::blocking::{call_blocking, call_blocking_within};
+use crate::bridge::blocking::{
+    call_blocking, call_blocking_cancel_on_signal, call_blocking_within,
+};
 use crate::bridge::completion_queue::{call_async, done_future};
 use crate::bridge::CallKind;
 use crate::child_spec::{PythonChildSpecSource, RaisedExceptions, RegisteredSource};
@@ -52,6 +54,10 @@ use crate::operations::paused_expiry::expire_paused_workflows_operation;
 use crate::operations::pruning::prune_expired_partitions_operation;
 use crate::operations::queue_starts::{count_queue_starts_operation, QueueStartsRequest};
 use crate::operations::release::{release_claims_operation, ReleaseClaimsRequest};
+use crate::operations::rerun::{RerunCommandArgument, RerunPolicyArgument};
+use crate::operations::rerun_in::{
+    prepare_rerun_in_operation, rerun_command_result_operation, rerun_in_failure_operation,
+};
 use crate::operations::result::{raw_result_record_operation, result_wait_bound};
 use crate::operations::schema::{install_operation, schema_status_operation};
 use crate::operations::send_in::{
@@ -70,6 +76,7 @@ use crate::operations::task_lists::{
     expired_tasks_operation, stale_tasks_operation, stale_threshold,
 };
 use crate::operations::task_workflow_node::task_workflow_node_operation;
+use crate::operations::upgrade::upgrade_operation;
 use crate::operations::worker_connections::check_worker_connections_operation;
 use crate::operations::worker_ping::{ping_request, ping_wait_bound, ping_workers_operation};
 use crate::operations::worker_reads::{
@@ -400,6 +407,27 @@ impl CoreHandle {
         )
     }
 
+    /// `horsies upgrade` (`PostgresBroker::upgrade`): advance the release
+    /// line of the database to this build's line. Answers `UpgradeDone` or
+    /// `UpgradeRefused` with the core's report. The first signal (Ctrl+C,
+    /// or `SIGTERM` when the caller routes it to `KeyboardInterrupt`)
+    /// cancels the run, which ends at its next safe point and answers
+    /// `UpgradeRefused` with the outcome `INTERRUPTED`; a second signal
+    /// leaves it. No bound: every wait of the run is bounded in the core.
+    /// Blocking only: its caller, the CLI, is sync.
+    fn upgrade(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let core = checked_core(py)?;
+        let cancel = horsies_core::UpgradeCancel::new();
+        let on_signal = cancel.clone();
+        call_blocking_cancel_on_signal(
+            py,
+            core,
+            "CoreHandle.upgrade",
+            move || on_signal.cancel(),
+            upgrade_operation(self.connection(), cancel),
+        )
+    }
+
     /// The worker connection step of the live check
     /// (`check_handle_worker_connections`, the rule of both clients): one
     /// `WorkerConnectionError` per profile of `profiles_json` whose worker
@@ -635,6 +663,136 @@ impl CoreHandle {
             "CoreHandle.task_send_command_result_async",
             CallKind::Read,
             task_send_command_result_operation(self.connection(), command_id),
+        )
+    }
+
+    /// Mint the command id of one rerun in the caller's transaction, read
+    /// the installation id on the handle (installing the schema once, by its
+    /// schema mode) and build the first statement: `RerunInReadPrepared`,
+    /// `RerunInValidationFailedRecord` or `SendInHandleFailed`. Nothing is written in
+    /// the caller's transaction.
+    fn prepare_rerun_in(
+        &self,
+        py: Python<'_>,
+        command: &Bound<'_, RerunCommandArgument>,
+        policy: &Bound<'_, RerunPolicyArgument>,
+    ) -> PyResult<Py<PyAny>> {
+        let core = checked_core(py)?;
+        call_blocking(
+            py,
+            core,
+            "CoreHandle.prepare_rerun_in",
+            CallKind::Write,
+            prepare_rerun_in_operation(
+                self.connection(),
+                command.get().command().clone(),
+                policy.get().policy().clone(),
+            ),
+        )
+    }
+
+    /// The awaitable form of `prepare_rerun_in`.
+    fn prepare_rerun_in_async<'py>(
+        &self,
+        py: Python<'py>,
+        command: &Bound<'_, RerunCommandArgument>,
+        policy: &Bound<'_, RerunPolicyArgument>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let core = checked_core(py)?;
+        call_async(
+            py,
+            core,
+            "CoreHandle.prepare_rerun_in_async",
+            CallKind::Write,
+            prepare_rerun_in_operation(
+                self.connection(),
+                command.get().command().clone(),
+                policy.get().policy().clone(),
+            ),
+        )
+    }
+
+    /// The rerun error of a rerun statement that the caller's driver failed
+    /// on `database`, with the SQLSTATE `sql_state` that the driver gave
+    /// (`None`: it gave none); `connection_lost` is true when the driver
+    /// reports its connection gone after the error. A missing function or
+    /// table reads the stored release line once on the handle. Reads only.
+    #[pyo3(signature = (database, sql_state, *, connection_lost))]
+    fn rerun_in_failure(
+        &self,
+        py: Python<'_>,
+        database: &Bound<'_, DeclaredAppDatabaseRecord>,
+        sql_state: Option<String>,
+        connection_lost: bool,
+    ) -> PyResult<Py<PyAny>> {
+        let core = checked_core(py)?;
+        call_blocking(
+            py,
+            core,
+            "CoreHandle.rerun_in_failure",
+            CallKind::Read,
+            rerun_in_failure_operation(
+                self.connection(),
+                database.get().declared(),
+                sql_state,
+                DriverConnection::of_lost(connection_lost),
+            ),
+        )
+    }
+
+    /// The awaitable form of `rerun_in_failure`.
+    #[pyo3(signature = (database, sql_state, *, connection_lost))]
+    fn rerun_in_failure_async<'py>(
+        &self,
+        py: Python<'py>,
+        database: &Bound<'_, DeclaredAppDatabaseRecord>,
+        sql_state: Option<String>,
+        connection_lost: bool,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let core = checked_core(py)?;
+        call_async(
+            py,
+            core,
+            "CoreHandle.rerun_in_failure_async",
+            CallKind::Read,
+            rerun_in_failure_operation(
+                self.connection(),
+                database.get().declared(),
+                sql_state,
+                DriverConnection::of_lost(connection_lost),
+            ),
+        )
+    }
+
+    /// The answer of the rerun command `command_id` (a UUIDv7): one read on
+    /// the handle. Reads only; installs no schema. An id that is not a
+    /// UUIDv7 raises `ValueError`.
+    fn rerun_command_result(&self, py: Python<'_>, command_id: Uuid) -> PyResult<Py<PyAny>> {
+        let command_id = command_id_of(command_id)?;
+        let core = checked_core(py)?;
+        call_blocking(
+            py,
+            core,
+            "CoreHandle.rerun_command_result",
+            CallKind::Read,
+            rerun_command_result_operation(self.connection(), command_id),
+        )
+    }
+
+    /// The awaitable form of `rerun_command_result`.
+    fn rerun_command_result_async<'py>(
+        &self,
+        py: Python<'py>,
+        command_id: Uuid,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let command_id = command_id_of(command_id)?;
+        let core = checked_core(py)?;
+        call_async(
+            py,
+            core,
+            "CoreHandle.rerun_command_result_async",
+            CallKind::Read,
+            rerun_command_result_operation(self.connection(), command_id),
         )
     }
 

@@ -1014,13 +1014,17 @@ _COMMAND_ANSWERS: Final = TableRules(
         ('subject_task_id', TASK_ID),
         ('recorded_at', RUN_CLOCK),
         ('expires_at', ORDER),
+        ('answer_detail', EXACT),
+        ('source_task_id', TASK_ID),
     ),
     order_by=('command_id',),
     identity=('command_id',),
 )
 """``command_id`` is the id of the task that a task send creates, so it is a
 task id; ``expires_at`` is ``recorded_at`` plus the retention period of the
-send's class, which can be past the run window."""
+send's class, which can be past the run window. ``answer_detail`` (migration
+1021) is the closed reason or the core's detail text of a rerun refusal;
+``source_task_id`` (migration 1021) is the source task of a rerun command."""
 
 BASELINE_CATALOG: Final = SnapshotCatalog(
     tables=(

@@ -581,6 +581,37 @@ class FaultEnv:
             ),
         )
 
+    def record_setup_failed(
+        self,
+        *,
+        row: str,
+        fault: str,
+        invariant: str,
+        clients: str,
+        precondition: str,
+        reason: str,
+        duration_s: float = 0.0,
+        metrics: dict[str, Any] | None = None,
+    ) -> None:
+        """Record a ``SETUP_FAILED`` row explicitly when pre-fault setup fails."""
+        self.capture_logs(row)
+        self.reporter.record(
+            RowRecord(
+                row=row,
+                fault=fault,
+                invariant=invariant,
+                clients=clients,
+                precondition=precondition,
+                verdict=Verdict.SETUP_FAILED,
+                calibrated=False,
+                summary=reason,
+                duration_s=round(duration_s, 2),
+                invariants_ok=False,
+                invariant_violations=[f'SETUP_FAILED: {reason}'],
+                metrics=metrics or {},
+            ),
+        )
+
     async def verify_and_record(
         self,
         record: RowRecord,
@@ -592,6 +623,28 @@ class FaultEnv:
         extra_violations: Sequence[str] = (),
     ) -> InvariantReport:
         """Run all shared invariants, record the row verdict, and enforce gates."""
+        return await self.verify_and_record_many(
+            (record,),
+            expected_task_ids=expected_task_ids,
+            expected_workflow_ids=expected_workflow_ids,
+            reaper_settle_s=reaper_settle_s,
+            final_exit_expectation=final_exit_expectation,
+            extra_violations=extra_violations,
+        )
+
+    async def verify_and_record_many(
+        self,
+        records: Sequence[RowRecord],
+        *,
+        expected_task_ids: Sequence[str] | None = None,
+        expected_workflow_ids: Sequence[str] | None = None,
+        reaper_settle_s: float = 0.0,
+        final_exit_expectation: ExitExpectation = ExitExpectation.CLEAN_OR_FAIL_CLOSED,
+        extra_violations: Sequence[str] = (),
+    ) -> InvariantReport:
+        """Run shared invariants once and record every independent row verdict before asserting."""
+        if not records:
+            raise ValueError('verify_and_record_many requires at least one RowRecord')
         self._collect_final_worker_exits(default_expectation=final_exit_expectation)
         try:
             inv = await check_all_invariants(
@@ -604,34 +657,37 @@ class FaultEnv:
                 reaper_settle_s=reaper_settle_s,
             )
         except HarnessCheckError as exc:
-            record.verdict = Verdict.SETUP_FAILED
-            record.invariants_ok = False
-            record.invariant_violations = [f'HARNESS CHECK ERROR: {exc}']
-            record.summary = f'{record.summary} | HARNESS CHECK ERROR: {exc}'
-            self.capture_logs(record.row)
-            self.reporter.record(record)
+            self.capture_logs(records[0].row)
+            for rec in records:
+                rec.verdict = Verdict.SETUP_FAILED
+                rec.invariants_ok = False
+                rec.invariant_violations = [f'HARNESS CHECK ERROR: {exc}']
+                rec.summary = f'{rec.summary} | HARNESS CHECK ERROR: {exc}'
+                self.reporter.record(rec)
             raise
 
         if extra_violations:
             inv.violations.extend(extra_violations)
 
-        record.invariants_ok = inv.ok
-        record.invariant_violations = list(inv.violations)
-        if not inv.ok:
-            # Only downgrade to RED when the row's fault was empirically proven; never
-            # fabricate a fault_proof or force RED on INCONCLUSIVE / unproven runs.
-            if record.verdict in PROOF_REQUIRED_VERDICTS and (record.fault_proof or '').strip():
-                record.verdict = Verdict.RED
-            record.summary = f'{record.summary} | INVARIANT VIOLATIONS: {"; ".join(inv.violations)}'
+        self.capture_logs(records[0].row)
+        for rec in records:
+            rec.invariants_ok = inv.ok
+            rec.invariant_violations = list(inv.violations)
+            if not inv.ok:
+                # Only downgrade to RED when the row's fault was empirically proven; never
+                # fabricate a fault_proof or force RED on INCONCLUSIVE / unproven runs.
+                if rec.verdict in PROOF_REQUIRED_VERDICTS and (rec.fault_proof or '').strip():
+                    rec.verdict = Verdict.RED
+                rec.summary = f'{rec.summary} | INVARIANT VIOLATIONS: {"; ".join(inv.violations)}'
+            self.reporter.record(rec)
 
-        self.capture_logs(record.row)
-        self.reporter.record(record)
-
-        assert inv.ok, f'{record.row} violated shared invariants: {inv.violations}'
+        row_names = ', '.join(rec.row for rec in records)
+        assert inv.ok, f'{row_names} violated shared invariants: {inv.violations}'
         if self.assert_all_green:
-            assert record.verdict is Verdict.GREEN, (
-                f'{record.row} verdict is {record.verdict.value} under FAULT_ASSERT_ALL_GREEN=1: '
-                f'{record.summary}'
+            non_green = [rec for rec in records if rec.verdict is not Verdict.GREEN]
+            assert not non_green, (
+                'Non-GREEN verdicts under FAULT_ASSERT_ALL_GREEN=1: '
+                + '; '.join(f'{rec.row}={rec.verdict.value} ({rec.summary})' for rec in non_green)
             )
         return inv
 
@@ -723,19 +779,22 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> 
     env = _ACTIVE_ENV
     if env is None:
         return
-    marker = item.get_closest_marker('fault_row')
-    if marker is None or not marker.args:
+    markers = [m for m in item.iter_markers('fault_row') if m.args]
+    if not markers:
         return
-    record_pytest_outcome(
-        env,
-        row_id=str(marker.args[0]),
-        item_name=item.name,
-        when=rep.when,
-        failed=bool(rep.failed),
-        skipped=bool(rep.skipped),
-        reason=_extract_report_reason(rep),
-        duration_s=float(getattr(rep, 'duration', 0.0)),
-    )
+    reason = _extract_report_reason(rep)
+    duration_s = float(getattr(rep, 'duration', 0.0))
+    for marker in markers:
+        record_pytest_outcome(
+            env,
+            row_id=str(marker.args[0]),
+            item_name=item.name,
+            when=rep.when,
+            failed=bool(rep.failed),
+            skipped=bool(rep.skipped),
+            reason=reason,
+            duration_s=duration_s,
+        )
 
 
 @pytest_asyncio.fixture(scope='session', loop_scope='session')

@@ -725,14 +725,15 @@ async fn rerun_failed(app: &Horsies, source_task_id: Uuid) -> Result<Option<Uuid
 }
 ```
 
-In a transaction that the caller owns (feature `sqlx`; feature
-`tokio-postgres` gives `TokioPostgresCaller::new(&mut transaction)` for a
-`tokio_postgres::Transaction`):
+In a transaction that the caller owns, as a command of the `_in` family
+(feature `sqlx`; feature `tokio-postgres` gives
+`TokioPostgresCaller::new(&mut transaction)` for a
+`tokio_postgres::Transaction`). The app declares the app database in
+`AppConfig::app_databases`:
 
 ```rust
-use chrono::Utc;
-use horsies::rerun::{rerun_task_in, RerunCommand, RerunEnqueuePolicy, RerunOutcome, SqlxCaller};
-use horsies::Horsies;
+use horsies::rerun::{rerun_task_in, RerunCommand, RerunCommandId, RerunEnqueuePolicy, SqlxCaller};
+use horsies::{AppTransaction, Horsies};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -740,22 +741,23 @@ async fn rerun_with_audit(
     app: &Horsies,
     pool: &PgPool,
     source_task_id: Uuid,
-) -> Result<RerunOutcome, Box<dyn std::error::Error>> {
+) -> Result<RerunCommandId, Box<dyn std::error::Error>> {
+    let core = app.app_database("core")?;
     let mut transaction = pool.begin().await?;
     sqlx::query("INSERT INTO audit_log (action, task_id) VALUES ('rerun', $1)")
         .bind(source_task_id)
         .execute(&mut *transaction)
         .await?;
-    let outcome = rerun_task_in(
-        &mut SqlxCaller::new(&mut transaction),
+    let mut caller = SqlxCaller::new(&mut transaction);
+    let queued = rerun_task_in(
+        app,
+        &mut AppTransaction::new(&mut caller, &core),
         &RerunCommand::new(source_task_id, None, None),
         &RerunEnqueuePolicy::standard(true),
-        &app.registered_task_codes(),
-        Utc::now(),
     )
     .await?;
     transaction.commit().await?;
-    Ok(outcome)
+    Ok(queued.command_id())
 }
 ```
 
@@ -770,36 +772,60 @@ async fn rerun_with_audit(
   from it.
   `RerunEnqueuePolicy::standard(retain_rerun_input)` uses the class
   `standard_30d` and a 24-hour window.
-- `rerun_task_in` commits nothing. The caller's commit keeps the new task
-  and the key claim; its rollback drops them. After an error the
-  transaction may hold the key claim or the new row: do not commit it.
+- `rerun_task_in` returns `Queued<RerunApplied, RerunRefused>` with a
+  `RerunCommandId`, the id of the new task. It commits nothing. The caller's
+  commit keeps the new task (or the answer) and the key claim; its rollback
+  drops them. Two statements run on the caller's transaction: the read
+  (release line fence, installation check, source read), then the new task
+  or the recorded refusal of the source.
+- `app.command_result(&command_id)` after the commit:
+  `Applied(RerunApplied::Enqueued { new_task_id, source_task_id,
+  rerun_root_task_id })`, `Applied(RerunApplied::KeyReplayed {
+  existing_task_id })`, `Refused(RerunRefused)`, or `NotRecorded`. A
+  `RerunCommandId` is a `CommandId<RerunApplied, RerunRefused>`: it is not
+  the command id of a task send. `horsies::rerun::parse_rerun_command_id`
+  reads it back from its text.
+- `RerunRefused`, each with `source_task_id`: `SourceLive`, `SourceAbsent {
+  reason }`, `SourceCorrupt { detail }`, `NotEligible { reason }`,
+  `InputUnavailable { disposition }` (`InputDisposition`), `InputCorrupt {
+  detail }`, `KeyConflict { owner_task_id }` (each recorded as the answer),
+  `RetentionClassNotRegistered { class_key }` (not recorded). `detail` is a
+  `RefusalDetail`: control characters escaped, at most 1024 bytes.
+  `SourceLive` retries `WhenCauseClears`: a new rerun after the source
+  ends. Two reruns of one source without a key write two tasks.
+- `RerunInError<E, RerunCommandId>`: `AppDatabaseNotDeclared`,
+  `HandleConnectFailed`, `ValidationFailed` (the command id could not be
+  minted), `ReleaseLineAdvanced`,
+  `ReleaseLineNotYetAdvanced`, `TransactionOnOtherDatabase`, `Refused {
+  command_id, refusal }` (returned at the call; the transaction is usable),
+  `ClientFamilyMismatch`, `UnknownStoredFamily`, `IdempotencyKeyRefused`,
+  `RetryCodeNotDeclared`, `TaskNotRegistered`, `HorsiesSchemaMissing`,
+  `ReleaseLineNotRead`, `StatementFailed`, `RowRefused`. Each has
+  `transaction_after()`, `retry()` and `code()` (`RerunInErrorCode`). Roll
+  back after `Aborted` or `MayHaveWritten`.
 - `AppRerunError`: `ConnectFailed(BrokerError)` (nothing ran) or
   `Rerun(RerunError)`.
-- `CallerRerunError<E>`: `DriverFailed(E)`, `ClassNotRegistered { key }`,
-  `ClientFamilyMismatch { stored }`, `UnknownStoredFamily` (a family row
-  that holds no client family), `IdempotencyKeyRefused`,
-  `RetryCodeNotDeclared { task_name, retry_code }`, `TaskNotRegistered
-  { task_name }`, `IdMintRefused`, `Row`.
-- The stored retry list of the source is checked before the write: a
-  built-in code passes; a custom code passes when the app registers the
-  task and the task declares the code. `app.rerun_task` reads the app's
-  registry; `rerun_task_in` takes `&app.registered_task_codes()`. A custom
-  code that the task does not declare is `RetryCodeNotDeclared`
+- The stored retry list of the source is checked before the write, against
+  `app.registered_task_codes()`: a built-in code passes; a custom code
+  passes when the app registers the task and the task declares the code. A
+  custom code that the task does not declare is `RetryCodeNotDeclared`
   (`RerunErrorCode::RetryCodeNotDeclared`); a custom code of a task that
   the app does not register is `TaskNotRegistered`
   (`RerunErrorCode::TaskNotRegistered`). Nothing is written; not
-  retryable. `RerunError` has the same two variants.
+  retryable.
+
+The immediate outcome of `app.rerun_task`:
 
 | `RerunOutcome` | Meaning |
 |---|---|
 | `Enqueued { new_task_id, source_task_id, rerun_root_task_id }` | The new task is written |
-| `SourceLive { task_id }` | The source has not ended |
-| `SourceAbsent { task_id, reason }` | No record has the id; `reason` is a `TaskAbsenceReason` |
-| `SourceCorrupt { task_id, detail }` | The source history row does not decode |
-| `NotEligible { task_id, reason }` | `NotEligibleReason::CompletedSource` or `WorkflowTask` |
-| `InputUnavailable { task_id, disposition }` | The source stores no input; `disposition` is the stored reason (`DECLINED_BY_POLICY`, `OVER_BOUND`) |
-| `InputCorrupt { task_id, detail }` | The stored input fails its integrity or shape check |
-| `KeyConflict { task_id, owner_task_id }` | Another command holds the idempotency key; `owner_task_id` is its task |
+| `SourceLive { source_task_id }` | The source has not ended |
+| `SourceAbsent { source_task_id, reason }` | No record has the id; `reason` is a `TaskAbsenceReason` |
+| `SourceCorrupt { source_task_id, detail }` | The source history row does not decode |
+| `NotEligible { source_task_id, reason }` | `NotEligibleReason::CompletedSource` or `WorkflowTask` |
+| `InputUnavailable { source_task_id, disposition }` | The source stores no input; `disposition` is the stored reason (`DECLINED_BY_POLICY`, `OVER_BOUND`) |
+| `InputCorrupt { source_task_id, detail }` | The stored input fails its integrity or shape check |
+| `KeyConflict { source_task_id, owner_task_id }` | Another command holds the idempotency key; `owner_task_id` is its task |
 | `KeyReplay { existing_task_id }` | The idempotency key already holds this rerun command; the existing task answers |
 
 The rules are on the shared docs page `monitoring/action-semantics`
@@ -883,7 +909,8 @@ use horsies::{
 };
 use horsies::blocking::{HorsiesView, TaskFunctionView, TaskHandleView};
 use horsies::rerun::{
-    rerun_task_in, AppRerunError, CallerRerunError, CallerTransaction, EnqueueRetention,
-    NotEligibleReason, RerunCommand, RerunEnqueuePolicy, RerunError, RerunOutcome,
+    parse_rerun_command_id, rerun_task_in, AppRerunError, CallerTransaction, EnqueueRetention,
+    NotEligibleReason, RerunApplied, RerunCommand, RerunCommandId, RerunEnqueuePolicy, RerunError,
+    InputDisposition, RefusalDetail, RerunInError, RerunInErrorCode, RerunOutcome, RerunRefused,
 };
 ```

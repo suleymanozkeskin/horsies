@@ -174,8 +174,8 @@ async fn an_observe_only_send_in_handle_installs_nothing() {
             &refused,
             SendInHandleError::SchemaInstall(BrokerError::ReleaseLine(
                 ReleaseLineRefusal::NotYetAdvanced {
-                    stored: StoredLine::NoLineTable,
-                    own,
+                    stored: StoredLine::NoSchema,
+                    own_line: own,
                 }
             )) if *own == RELEASE_LINE
         ),
@@ -547,7 +547,7 @@ async fn a_missing_function_is_schema_missing_until_the_line_advances() {
             error,
             TaskSendInError::ReleaseLineAdvanced {
                 stored: LineStage::Migrating { from, to },
-                own,
+                own_line: own,
                 seen: LineAdvanceSeen::MissingFunction { sql_state },
             } if from == RELEASE_LINE && to == next && own == RELEASE_LINE && sql_state == missing
         ),
@@ -561,7 +561,7 @@ async fn a_missing_function_is_schema_missing_until_the_line_advances() {
 #[tokio::test]
 async fn a_failed_line_read_after_a_missing_function_is_release_line_not_read() {
     let fixture = fixture().await;
-    sql::query("ALTER FUNCTION horsies_release_line_state() RENAME TO moved_release_line_state")
+    sql::query("ALTER FUNCTION horsies_release_line_stage() RENAME TO moved_release_line_stage")
         .execute(&fixture.pool)
         .await
         .expect("move the line read away on the database of this test");

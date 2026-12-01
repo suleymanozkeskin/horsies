@@ -230,7 +230,7 @@ Each error has `code` (a `CommandReadErrorCode`), `message` (the core's text) an
 | `appDatabaseNotDeclared` | The app, or the handle that sends, does not declare `database`; `declared` lists the names | `UNCHANGED` | `NEVER` |
 | `transactionNotUsable` | `reason`: `NO_OPEN_TRANSACTION` (run `BEGIN` first), `FAILED_TRANSACTION` (roll back), `NOT_CONNECTED`; `RESULT_NOT_TEXT` (a `pg` client with `binary: true`) | `UNCHANGED`; for `RESULT_NOT_TEXT` the statement ran: `MAY_HAVE_WRITTEN` | `NEVER` |
 | `handleConnectFailed` | The app's handle could not be opened, install the schema, check the client family or read the installation id | `UNCHANGED` | `WHEN_CAUSE_CLEARS` or `NEVER`, by the cause |
-| `releaseLineAdvanced` | The database admits a newer release line (`stored`) than this build's (`own`) | `USABLE_NOTHING_WRITTEN`; `ABORTED` when `seen.kind` is `missingFunction` | `NEVER` for this build |
+| `releaseLineAdvanced` | The database admits a newer release line (`stored`) than this build's (`ownLine`) | `USABLE_NOTHING_WRITTEN`; `ABORTED` when `seen.kind` is `missingFunction` | `NEVER` for this build |
 | `releaseLineNotYetAdvanced` | The database does not admit this build's line yet | `USABLE_NOTHING_WRITTEN` | `AFTER_LINE_SETTLES` |
 | `transactionOnOtherDatabase` | Your transaction runs on a horsies database of another installation (`found`) | `USABLE_NOTHING_WRITTEN` | `NEVER` |
 | `refused`, `refusal.kind: "taskKeyConflict"` | The idempotency key holds another command's task. `commandId` names the refused command: after a commit, `app.commandResult(commandId)` reads the refusal | `USABLE_ANSWER_WRITTEN`: a commit records the refusal | `NEVER` |

@@ -23,10 +23,11 @@
 use std::cmp::Ordering;
 use std::fmt;
 
-use crate::broker::core_rows::{column, one_row, RowDecodeError};
+use crate::broker::core_rows::{column, one_row, query_on, RowDecodeError, StatementLog};
 use crate::broker::release_line::{names_a_missing_object, LineStage, ReleaseLine};
 use crate::db::{
-    CheckoutClass, CorePool, ParameterType, Row, StatementFailure, TypedStatement, WorkDeadline,
+    CheckoutClass, CorePool, ParameterType, PooledConnection, Row, StatementFailure,
+    TypedStatement, WorkDeadline,
 };
 
 #[cfg(test)]
@@ -69,8 +70,15 @@ pub(crate) enum AdvanceHolder {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LineReading {
     /// The database has no `horsies_release_line_state` (SQLSTATE `42883`
-    /// or `42P01`): no schema, or a schema before the release line.
-    NoLineTable,
+    /// or `42P01`) and no migration bookkeeping table
+    /// (`horsies_migrations`): an empty database, or horsies objects that
+    /// no install of a migration chain wrote (the install classifies and
+    /// refuses those). A first install settles the line of its build.
+    NoSchema,
+    /// The database has no `horsies_release_line_state` and has the
+    /// migration bookkeeping table: a horsies schema of a chain before the
+    /// release line. Only `horsies upgrade` installs into it.
+    SchemaBeforeLine,
     /// The table holds no row: an install stopped after the migration that
     /// created it and before its last migration.
     NotSettled,
@@ -85,9 +93,12 @@ pub(crate) enum LineReading {
 /// What the check found stored, as a refusal names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StoredLine {
-    /// The database has no release line table: no schema, or a schema
-    /// before the release line.
-    NoLineTable,
+    /// No release line table and no migration bookkeeping table: an empty
+    /// database (or horsies objects that no install of a chain wrote).
+    NoSchema,
+    /// No release line table, and the migration bookkeeping table: a
+    /// horsies schema of a chain before the release line.
+    SchemaBeforeLine,
     /// The stored stage.
     Stage(LineStage),
 }
@@ -95,11 +106,24 @@ pub enum StoredLine {
 impl fmt::Display for StoredLine {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NoLineTable => write!(
+            Self::NoSchema => write!(formatter, "no horsies schema"),
+            Self::SchemaBeforeLine => write!(
                 formatter,
-                "no release line (no schema, or a schema before the release line)"
+                "a horsies schema before the release line (no release line table)"
             ),
             Self::Stage(stage) => write!(formatter, "{stage}"),
+        }
+    }
+}
+
+impl LineReading {
+    /// The stored line that a refusal names for this reading. Pure.
+    pub(crate) fn stored_line(self) -> StoredLine {
+        match self {
+            Self::NoSchema => StoredLine::NoSchema,
+            Self::SchemaBeforeLine => StoredLine::SchemaBeforeLine,
+            Self::NotSettled => StoredLine::Stage(LineStage::NotSettled),
+            Self::Stored { stage, .. } => StoredLine::Stage(stage),
         }
     }
 }
@@ -130,27 +154,33 @@ pub(crate) enum LineCheckMode {
 pub enum ReleaseLineRefusal {
     /// The database is at a line above this build's line.
     #[error(
-        "release line {own} is older than the database: the database is at {stored}; run a \
+        "release line {own_line} is older than the database: the database is at {stored}; run a \
          build of the database's line"
     )]
-    Newer { stored: LineStage, own: ReleaseLine },
+    Newer {
+        stored: LineStage,
+        own_line: ReleaseLine,
+    },
     /// The database does not admit this build's line yet: an older line,
     /// an advance to it that has not settled, or no settled line.
     #[error(
-        "release line {own} is not yet admitted: the database is at {stored}; advance the \
-         database to this build's line first"
+        "release line {own_line} is not yet admitted: the database is at {stored}; run horsies \
+         upgrade with this build first"
     )]
     NotYetAdvanced {
         stored: StoredLine,
-        own: ReleaseLine,
+        own_line: ReleaseLine,
     },
     /// An advance away from this build's line runs: its workers drain, or
     /// its migrations run.
     #[error(
-        "release line {own} is superseded: an advance to release line {to} runs; run a build \
+        "release line {own_line} is superseded: an advance to release line {to} runs; run a build \
          of release line {to}"
     )]
-    Superseded { own: ReleaseLine, to: ReleaseLine },
+    Superseded {
+        own_line: ReleaseLine,
+        to: ReleaseLine,
+    },
 }
 
 /// The decision of the check.
@@ -164,19 +194,46 @@ pub(crate) enum LineVerdict {
     Refuse(ReleaseLineRefusal),
 }
 
+/// The decision of the stored line for a process of line `own` before its
+/// role decides a drain of `own`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StageVerdict {
+    /// The process continues; an install applies the pending migrations.
+    Current,
+    /// An advance away from `own` to `to` is requested, and its holder is
+    /// `holder`: the workers of `own` drain.
+    OwnLineDraining {
+        to: ReleaseLine,
+        holder: AdvanceHolder,
+    },
+    /// The process stops at once, whatever its role.
+    Refuse(ReleaseLineRefusal),
+}
+
+/// The decision of a process that is not a worker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProducerLineVerdict {
+    /// The process continues; an install applies the pending migrations.
+    Current,
+    /// The process stops at once.
+    Refuse(ReleaseLineRefusal),
+}
+
 /// The decision for a process of line `own` in `role` and `mode` that read
 /// `reading`. Pure.
 ///
-/// - No line table: an install continues (the migration that creates the
-///   table runs, and the install settles at `own`); a process that does
-///   not install is refused as not yet advanced.
-/// - No settled line: the same.
+/// - No schema (an empty database): an install continues (the chain runs,
+///   and the install settles at `own`); a process that does not install is
+///   refused as not yet advanced.
+/// - A schema before the release line: every process is refused as not
+///   yet advanced; only `horsies upgrade` installs into it.
+/// - No settled line (the table and no row): an install continues; a
+///   process that does not install is refused as not yet advanced.
 /// - Settled at `own`: continue. Below `own`: not yet advanced. Above:
 ///   newer.
 /// - An advance from `own` requested: a worker is superseded while the
 ///   holder is live, and withdraws the request when it is abandoned; every
-///   other process continues (writers of `own` are admitted during the
-///   drain).
+///   other process continues ([`producer_line_verdict`]).
 /// - An advance from `own` migrating: superseded, every role.
 /// - An advance from a line below `own`: not yet advanced; from a line
 ///   above `own`: newer.
@@ -186,9 +243,55 @@ pub(crate) fn line_verdict(
     role: LineRole,
     mode: LineCheckMode,
 ) -> LineVerdict {
+    match role {
+        LineRole::Other => match producer_line_verdict(reading, own, mode) {
+            ProducerLineVerdict::Current => LineVerdict::Current,
+            ProducerLineVerdict::Refuse(refusal) => LineVerdict::Refuse(refusal),
+        },
+        LineRole::Worker => match stage_verdict(reading, own, mode) {
+            StageVerdict::Current => LineVerdict::Current,
+            StageVerdict::OwnLineDraining {
+                to,
+                holder: AdvanceHolder::Live,
+            } => LineVerdict::Refuse(ReleaseLineRefusal::Superseded { own_line: own, to }),
+            StageVerdict::OwnLineDraining {
+                to,
+                holder: AdvanceHolder::Abandoned,
+            } => LineVerdict::Withdraw { to },
+            StageVerdict::Refuse(refusal) => LineVerdict::Refuse(refusal),
+        },
+    }
+}
+
+/// The decision for a process of line `own` that is not a worker, in
+/// `mode`, that read `reading`: a drain of `own` admits it (writers of
+/// `own` are admitted during the drain); every other stage decides as for
+/// a worker ([`line_verdict`]). Pure.
+pub(crate) fn producer_line_verdict(
+    reading: LineReading,
+    own: ReleaseLine,
+    mode: LineCheckMode,
+) -> ProducerLineVerdict {
+    match stage_verdict(reading, own, mode) {
+        StageVerdict::Current | StageVerdict::OwnLineDraining { .. } => {
+            ProducerLineVerdict::Current
+        }
+        StageVerdict::Refuse(refusal) => ProducerLineVerdict::Refuse(refusal),
+    }
+}
+
+/// The decision of the stored line in `reading` for a process of line
+/// `own` in `mode`, before its role decides a drain of `own`. Pure.
+fn stage_verdict(reading: LineReading, own: ReleaseLine, mode: LineCheckMode) -> StageVerdict {
     let (stage, holder) = match reading {
-        LineReading::NoLineTable => {
-            return not_settled_verdict(StoredLine::NoLineTable, own, mode);
+        LineReading::NoSchema => {
+            return not_settled_verdict(StoredLine::NoSchema, own, mode);
+        }
+        LineReading::SchemaBeforeLine => {
+            return StageVerdict::Refuse(ReleaseLineRefusal::NotYetAdvanced {
+                stored: StoredLine::SchemaBeforeLine,
+                own_line: own,
+            });
         }
         LineReading::NotSettled => {
             return not_settled_verdict(StoredLine::Stage(LineStage::NotSettled), own, mode);
@@ -200,23 +303,19 @@ pub(crate) fn line_verdict(
             not_settled_verdict(StoredLine::Stage(LineStage::NotSettled), own, mode)
         }
         LineStage::Settled { line } => match line.cmp(&own) {
-            Ordering::Equal => LineVerdict::Current,
+            Ordering::Equal => StageVerdict::Current,
             Ordering::Less => not_yet_advanced(stage, own),
             Ordering::Greater => newer(stage, own),
         },
         LineStage::AdvanceRequested { from, to } => match from.cmp(&own) {
-            Ordering::Equal => match (role, holder) {
-                (LineRole::Other, _) => LineVerdict::Current,
-                (LineRole::Worker, AdvanceHolder::Live) => {
-                    LineVerdict::Refuse(ReleaseLineRefusal::Superseded { own, to })
-                }
-                (LineRole::Worker, AdvanceHolder::Abandoned) => LineVerdict::Withdraw { to },
-            },
+            Ordering::Equal => StageVerdict::OwnLineDraining { to, holder },
             Ordering::Less => not_yet_advanced(stage, own),
             Ordering::Greater => newer(stage, own),
         },
         LineStage::Migrating { from, to } => match from.cmp(&own) {
-            Ordering::Equal => LineVerdict::Refuse(ReleaseLineRefusal::Superseded { own, to }),
+            Ordering::Equal => {
+                StageVerdict::Refuse(ReleaseLineRefusal::Superseded { own_line: own, to })
+            }
             Ordering::Less => not_yet_advanced(stage, own),
             Ordering::Greater => newer(stage, own),
         },
@@ -225,24 +324,28 @@ pub(crate) fn line_verdict(
 
 /// The verdict when no line has settled: an install settles `own`, and a
 /// process that does not install is refused. Pure.
-fn not_settled_verdict(stored: StoredLine, own: ReleaseLine, mode: LineCheckMode) -> LineVerdict {
+fn not_settled_verdict(stored: StoredLine, own: ReleaseLine, mode: LineCheckMode) -> StageVerdict {
     match mode {
-        LineCheckMode::Install => LineVerdict::Current,
-        LineCheckMode::NoInstall => {
-            LineVerdict::Refuse(ReleaseLineRefusal::NotYetAdvanced { stored, own })
-        }
+        LineCheckMode::Install => StageVerdict::Current,
+        LineCheckMode::NoInstall => StageVerdict::Refuse(ReleaseLineRefusal::NotYetAdvanced {
+            stored,
+            own_line: own,
+        }),
     }
 }
 
-fn not_yet_advanced(stored: LineStage, own: ReleaseLine) -> LineVerdict {
-    LineVerdict::Refuse(ReleaseLineRefusal::NotYetAdvanced {
+fn not_yet_advanced(stored: LineStage, own: ReleaseLine) -> StageVerdict {
+    StageVerdict::Refuse(ReleaseLineRefusal::NotYetAdvanced {
         stored: StoredLine::Stage(stored),
-        own,
+        own_line: own,
     })
 }
 
-fn newer(stored: LineStage, own: ReleaseLine) -> LineVerdict {
-    LineVerdict::Refuse(ReleaseLineRefusal::Newer { stored, own })
+fn newer(stored: LineStage, own: ReleaseLine) -> StageVerdict {
+    StageVerdict::Refuse(ReleaseLineRefusal::Newer {
+        stored,
+        own_line: own,
+    })
 }
 
 /// The answer of `horsies_withdraw_line_advance`.
@@ -396,7 +499,7 @@ async fn run_line_check<P: LineCheckPort>(
             }
             WithdrawAnswer::HolderLive | WithdrawAnswer::MigrationStarted => {
                 return Err(LineCheckError::Refused(ReleaseLineRefusal::Superseded {
-                    own,
+                    own_line: own,
                     to,
                 }));
             }
@@ -440,7 +543,9 @@ pub(crate) fn line_verdict_under_install_lock(
 }
 
 /// One read of the stored line on `pool` before `deadline`. A database with
-/// no `horsies_release_line_state` is [`LineReading::NoLineTable`].
+/// no `horsies_release_line_state` is [`LineReading::NoSchema`] or
+/// [`LineReading::SchemaBeforeLine`], by a second read of the catalog
+/// ([`MIGRATION_LEDGER_PRESENCE`]) within the same deadline.
 ///
 /// Errors: [`LineCheckError::Statement`] for every other failure,
 /// [`LineCheckError::RowDecode`].
@@ -448,9 +553,83 @@ async fn read_line(pool: &CorePool, deadline: WorkDeadline) -> Result<LineReadin
     let bound = RELEASE_LINE_READING.bind().finish();
     match pool.query(CheckoutClass::Batch, &bound, deadline).await {
         Ok(rows) => line_reading_of_rows(&rows).map_err(LineCheckError::RowDecode),
-        Err(failure) if names_a_missing_object(&failure) => Ok(LineReading::NoLineTable),
+        Err(failure) if names_a_missing_object(&failure) => {
+            let ledger = MIGRATION_LEDGER_PRESENCE.bind().finish();
+            let rows = pool
+                .query(CheckoutClass::Batch, &ledger, deadline)
+                .await
+                .map_err(LineCheckError::Statement)?;
+            reading_without_line_table(&rows).map_err(LineCheckError::RowDecode)
+        }
         Err(failure) => Err(LineCheckError::Statement(failure)),
     }
+}
+
+/// One read of the stored line on `pool` before `deadline`, for a reader
+/// that only reports it (the monitoring app): as [`read_line`], with its
+/// errors as broker errors. Reads only.
+///
+/// Errors: [`crate::broker::BrokerError::Statement`],
+/// [`crate::broker::BrokerError::RowDecode`].
+#[cfg(feature = "web")]
+pub(crate) async fn read_line_reading(
+    pool: &CorePool,
+    deadline: WorkDeadline,
+) -> Result<LineReading, crate::broker::error::BrokerError> {
+    read_line(pool, deadline).await.map_err(Into::into)
+}
+
+/// One read of the stored line on `connection` before `deadline`: the read
+/// of [`read_line`] on a connection that the caller holds (the install
+/// lock session, the advance holder session).
+///
+/// Errors: [`LineCheckError::Statement`], [`LineCheckError::RowDecode`].
+pub(crate) async fn read_line_on(
+    connection: &mut PooledConnection,
+    log: StatementLog,
+    deadline: WorkDeadline,
+) -> Result<LineReading, LineCheckError> {
+    let bound = RELEASE_LINE_READING.bind().finish();
+    match query_on(connection, log, &bound, deadline).await {
+        Ok(rows) => line_reading_of_rows(&rows).map_err(LineCheckError::RowDecode),
+        Err(failure) if names_a_missing_object(&failure) => {
+            let ledger = MIGRATION_LEDGER_PRESENCE.bind().finish();
+            let rows = query_on(connection, log, &ledger, deadline)
+                .await
+                .map_err(LineCheckError::Statement)?;
+            reading_without_line_table(&rows).map_err(LineCheckError::RowDecode)
+        }
+        Err(failure) => Err(LineCheckError::Statement(failure)),
+    }
+}
+
+/// Whether the migration bookkeeping table (`horsies_migrations`) exists
+/// in the current schema. No parameter; one row.
+pub(crate) static MIGRATION_LEDGER_PRESENCE: TypedStatement = TypedStatement::new(
+    "migration_ledger_presence",
+    "SELECT to_regclass('horsies_migrations') IS NOT NULL AS ledger",
+    &[],
+);
+
+/// The reading of a database with no `horsies_release_line_state`, from
+/// the row of [`MIGRATION_LEDGER_PRESENCE`]: the bookkeeping table is
+/// [`LineReading::SchemaBeforeLine`], no table is [`LineReading::NoSchema`].
+/// Pure.
+///
+/// Errors: no row, or a column that does not decode.
+pub(crate) fn reading_without_line_table(rows: &[Row]) -> Result<LineReading, RowDecodeError> {
+    let statement = &MIGRATION_LEDGER_PRESENCE;
+    let [row] = rows else {
+        return Err(RowDecodeError::Shape {
+            statement: statement.name(),
+            reason: format!("{} rows; the statement returns one", rows.len()),
+        });
+    };
+    let ledger: bool = column(row, statement, "ledger")?;
+    Ok(match ledger {
+        true => LineReading::SchemaBeforeLine,
+        false => LineReading::NoSchema,
+    })
 }
 
 /// The reading of the rows of [`RELEASE_LINE_READING`]: no row is

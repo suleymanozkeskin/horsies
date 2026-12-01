@@ -1,10 +1,22 @@
 // `rerun <task-id> [--reason TEXT]`: run a retained failed task again, in a transaction of the Acme store, with the
 // store's audit row of the rerun in the same transaction (`app.rerunTaskIn` with the `pg` adapter of `horsies/caller/pg`).
-// The rerun and the audit row commit together, or neither is written.
+// The rerun and the audit row commit together, or neither is written; `app.commandResult` reads the answer after the
+// commit.
 
 import { parseArgs } from "node:util";
 
-import { type CallerRerunError, type RerunCommand, type RerunOutcome, type RerunEnqueuePolicy, type Result, TaskId } from "horsies";
+import {
+  type CommandReadError,
+  type CommandResult,
+  type RerunApplied,
+  type RerunCommand,
+  type RerunCommandId,
+  type RerunEnqueuePolicy,
+  type RerunInError,
+  type RerunRefused,
+  type Result,
+  TaskId,
+} from "horsies";
 import { pgTransaction } from "horsies/caller/pg";
 
 import type { ShowcaseApp } from "../app.ts";
@@ -28,80 +40,93 @@ export const RERUN_POLICY: RerunEnqueuePolicy = {
   reservationWindow: Temporal.Duration.from({ hours: RERUN_KEY_WINDOW_HOURS }),
 };
 
-/** Why a rerun wrote nothing. */
+/** Why a rerun wrote nothing, or why its answer could not be read. */
 export type RerunFailure =
   | { readonly kind: "store"; readonly failure: StoreFailure }
-  | { readonly kind: "rerun"; readonly error: CallerRerunError };
+  | { readonly kind: "rerun"; readonly error: RerunInError }
+  | { readonly kind: "read"; readonly error: CommandReadError };
 
 /** The caller key of a rerun of `sourceTaskId`: one rerun of a source per key window. Pure. */
 export function rerunCallerKey(sourceTaskId: TaskId): string {
   return `acme-rerun:${sourceTaskId}`;
 }
 
-/** The rerun of `sourceTaskId`, and its audit row when it enqueued a task, in one transaction of `store`. */
+/**
+ * The rerun of `sourceTaskId` and its audit row in one transaction of `store`, then the answer of the rerun command
+ * after the commit. A refusal at the call rolls the transaction back.
+ */
 export async function rerunWithAudit(
   showcase: ShowcaseApp,
   store: Store,
   sourceTaskId: TaskId,
   reason: string,
-): Promise<Result<RerunOutcome, RerunFailure>> {
+): Promise<Result<CommandResult<RerunApplied, RerunRefused>, RerunFailure>> {
   const command: RerunCommand = { sourceTaskId, goodUntil: { kind: "none" }, idempotencyKey: rerunCallerKey(sourceTaskId) };
 
   const ran = await inTransactionUntilFailure(store, "rerun_with_audit", async (client) => {
-    const outcome = await showcase.app.rerunTaskIn(pgTransaction(client), command, RERUN_POLICY);
+    const queued = await showcase.app.rerunTaskIn({ transaction: pgTransaction(client), database: "core" }, command, RERUN_POLICY);
 
-    if (!outcome.ok) {
-      return err(outcome.error);
+    if (!queued.ok) {
+      return err(queued.error);
     }
 
-    if (outcome.value.kind === "enqueued") {
-      await recordRerun(client, outcome.value.newTaskId, sourceTaskId, reason);
-    }
+    await recordRerun(client, queued.value.commandId, sourceTaskId, reason);
 
-    return ok(outcome.value);
+    return ok(queued.value.commandId);
   });
 
   if (!ran.ok) {
     return err({ kind: "store", failure: ran.error });
   }
 
-  return ran.value.ok ? ok(ran.value.value) : err({ kind: "rerun", error: ran.value.error });
+  if (!ran.value.ok) {
+    return err({ kind: "rerun", error: ran.value.error });
+  }
+
+  const answer = await showcase.app.commandResult(ran.value.value);
+
+  return answer.ok ? ok(answer.value) : err({ kind: "read", error: answer.error });
 }
 
-async function recordRerun(client: StoreClient, newTaskId: TaskId, sourceTaskId: TaskId, reason: string): Promise<void> {
-  await client.query("INSERT INTO acme_reruns (rerun_id, source_task_id, new_task_id, reason) VALUES ($1, $2, $3, $4)", [
-    `rerun_${newTaskId}`,
+/** The audit row of the rerun command `commandId`: the id of the new task when its answer is `enqueued`. */
+async function recordRerun(client: StoreClient, commandId: RerunCommandId, sourceTaskId: TaskId, reason: string): Promise<void> {
+  await client.query("INSERT INTO acme_reruns (rerun_id, source_task_id, command_id, reason) VALUES ($1, $2, $3, $4)", [
+    `rerun_${commandId.text}`,
     sourceTaskId,
-    newTaskId,
+    commandId.text,
     reason,
   ]);
 }
 
-/** The line of a rerun outcome. Pure. */
-export function rerunOutcomeLine(outcome: RerunOutcome): string {
-  switch (outcome.kind) {
-    case "enqueued":
-      return `enqueued ${outcome.newTaskId} (source ${outcome.sourceTaskId}, chain root ${outcome.rerunRootTaskId}); audit row written`;
-    case "sourceLive":
-      return `${outcome.taskId} is still live: its own retries own it; nothing written`;
-    case "sourceAbsent":
-      return `no record of ${outcome.taskId} (${outcome.reason}); nothing written`;
-    case "sourceCorrupt":
-      return `the history row of ${outcome.taskId} does not decode: ${outcome.detail}; nothing written`;
-    case "notEligible":
-      return `${outcome.taskId} is not eligible (${outcome.reason}); nothing written`;
-    case "inputUnavailable":
-      return `${outcome.taskId} stores no input (${outcome.disposition}); nothing written`;
-    case "inputCorrupt":
-      return `the stored input of ${outcome.taskId} fails its checks: ${outcome.detail}; nothing written`;
-    case "keyConflict":
-      return `the caller key of ${outcome.taskId} holds the rerun ${outcome.ownerTaskId}; nothing written`;
-    case "keyReplay":
-      return `this rerun exists already as ${outcome.existingTaskId}; nothing written`;
+/** The line of the answer of a rerun command. Pure. */
+export function rerunOutcomeLine(answer: CommandResult<RerunApplied, RerunRefused>): string {
+  switch (answer.kind) {
+    case "commandApplied":
+      return appliedLine(answer.answer);
+    case "commandRefused":
+      return `the rerun was refused (${answer.refusal.kind}); its answer is recorded`;
+    case "commandPending":
+    case "commandNotRecorded":
+      return `the rerun has no applied answer (${answer.kind})`;
     default: {
-      const unexpected: never = outcome;
+      const unexpected: never = answer;
 
-      throw new TypeError(`rerunOutcomeLine: an outcome outside its type: ${String(unexpected)}`);
+      throw new TypeError(`rerunOutcomeLine: an answer outside its type: ${String(unexpected)}`);
+    }
+  }
+}
+
+/** The line of an applied rerun. Pure. */
+function appliedLine(applied: RerunApplied): string {
+  switch (applied.kind) {
+    case "enqueued":
+      return `enqueued ${applied.newTaskId} (source ${applied.sourceTaskId}, chain root ${applied.rerunRootTaskId}); audit row written`;
+    case "keyReplay":
+      return `this rerun exists already as ${applied.existingTaskId}; no new task`;
+    default: {
+      const unexpected: never = applied;
+
+      throw new TypeError(`appliedLine: an answer outside its type: ${String(unexpected)}`);
     }
   }
 }
@@ -112,7 +137,11 @@ export function rerunFailureLine(failure: RerunFailure): string {
     case "store":
       return `the store transaction failed: ${storeFailureText(failure.failure)}; nothing written`;
     case "rerun":
-      return `the rerun failed (${failure.error.code}); the transaction rolled back`;
+      return failure.error.kind === "refused"
+        ? `the rerun was refused (${failure.error.refusal.kind}); the transaction rolled back`
+        : `the rerun failed (${failure.error.code}); the transaction rolled back`;
+    case "read":
+      return `the rerun committed, and its answer could not be read (${failure.error.code})`;
     default: {
       const unexpected: never = failure;
 

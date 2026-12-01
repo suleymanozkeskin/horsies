@@ -10,10 +10,13 @@ import { ClientDefect } from "../thrown-errors.ts";
 import { err, ok, type Result } from "../wire/result.ts";
 import { parseToolFlags, type ToolFlagValues, type ToolUsageError } from "../tools/command-line.ts";
 
-/** The exit code of a command: 0 after an operator stop or a passing check, 1 for a failure, 2 for a usage error. */
+/**
+ * The exit code of a command: 0 after an operator stop, a passing check or a settled upgrade, 1 for a failure, 2 for a
+ * usage error.
+ */
 export type CommandExitCode = 0 | 1 | 2;
 
-/** An operator stop after the drain, or a passing check. */
+/** An operator stop after the drain, a passing check, or an upgrade that ends with the database at this build's line. */
 export const EXIT_PASSED: CommandExitCode = 0;
 
 /** A check report, a refused start, a failed run. */
@@ -21,6 +24,13 @@ export const EXIT_FAILED: CommandExitCode = 1;
 
 /** Arguments that do not parse. */
 export const EXIT_USAGE: CommandExitCode = 2;
+
+/**
+ * The exit code of the `worker` command: a code of every command, or the exit code that the core gives to a run end
+ * (`WorkerRunEnded.exitCode`: 0, 1 or 82). No other command takes a code from the core, so the type of the other
+ * commands stays `CommandExitCode`.
+ */
+export type WorkerExitCode = number;
 
 /** Where a command writes its lines. */
 export interface CommandOutput {

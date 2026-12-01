@@ -64,6 +64,7 @@ from horsies.core.models.worker_profile import (
     describe_worker_profile,
 )
 from horsies.core.scheduler import Scheduler
+from horsies.core.upgrade import UpgradeExit, left_exit, upgrade_database, upgrade_exit
 from horsies.core.worker.core_run import EXIT_STOPPED, WorkerLaunch, run_core_worker
 from horsies.core.types.result import Err, Ok, Result, is_err, is_ok
 from horsies.core.utils.imports import (
@@ -832,6 +833,50 @@ def installation_reset_command(args: argparse.Namespace) -> None:
             sys.exit(1)
 
 
+def upgrade_command(args: argparse.Namespace) -> None:
+    """Handle ``upgrade``: advance the release line of the app's database to
+    this build's line (``horsies.core.upgrade``).
+
+    ``SIGTERM`` is routed to ``KeyboardInterrupt`` as ``SIGINT`` is: the
+    first one cancels the run at its next safe point, and the report names
+    what stays; a second one leaves the run.
+
+    Exit contract: 2 for arguments that do not parse (argparse); 0 when the
+    database is at this build's line, with the report on stdout; 1
+    otherwise (the app cannot be discovered, or the run did not settle the
+    line), with the report on stderr. The outcome name is in the report and
+    in the last log line.
+    """
+    logger = get_logger('cli')
+    setup_logging(args.log_level)
+    try:
+        module_locator: str = _resolve_module_argument(args)
+        app, _var_name, _module_name, _sys_path_root = discover_app(module_locator)
+    except HorsiesError as e:
+        logger.error(str(e))
+        sys.exit(1)
+    except ValueError as e:
+        logger.error(str(e))
+        sys.exit(1)
+    except Exception as e:
+        logger.error(f'Failed to discover app: {e}')
+        sys.exit(1)
+    _ = signal.signal(signal.SIGTERM, signal.default_int_handler)
+    ended: UpgradeExit
+    try:
+        ended = upgrade_exit(upgrade_database(app.config.database))
+    except KeyboardInterrupt:
+        ended = left_exit()
+    match ended.to_stderr:
+        case False:
+            logger.info('horsies upgrade ended: %s', ended.text)
+            print(ended.text)
+        case True:
+            logger.error('horsies upgrade ended: %s', ended.text)
+            print(ended.text, file=sys.stderr)
+    sys.exit(ended.status)
+
+
 def metrics_command(args: argparse.Namespace) -> None:
     """Handle the metrics command: serve the fleet metrics of the app's
     database at `GET /metrics` on `--metrics-listen`.
@@ -1495,6 +1540,36 @@ Examples:
             help='Logging level (default: WARNING)',
         )
 
+        # Upgrade command
+        upgrade_parser = subparsers.add_parser(
+            'upgrade',
+            help=(
+                "Advance the release line of the app's database to this build's line: "
+                'workers of the older line drain and exit with code 82, then the '
+                'migrations run and the line settles. Run it before the workers of '
+                'this build start'
+            ),
+        )
+        upgrade_parser.add_argument(
+            '-m',
+            '--module',
+            dest='module',
+            help='Module path (e.g., app.configs.horsies:app)',
+        )
+        upgrade_parser.add_argument(
+            'module_positional',
+            metavar='module',
+            nargs='?',
+            help='Module path (e.g., app.configs.horsies:app)',
+        )
+        upgrade_parser.add_argument(
+            '--log-level',
+            choices=['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL'],
+            default='INFO',
+            type=str.upper,
+            help='Logging level (default: INFO)',
+        )
+
         # Metrics command
         metrics_parser = subparsers.add_parser(
             'metrics',
@@ -1665,6 +1740,8 @@ Examples:
                 metrics_command(args)
             case 'installation':
                 installation_reset_command(args)
+            case 'upgrade':
+                upgrade_command(args)
             case 'web':
                 web_command(args)
             case 'get-docs':
