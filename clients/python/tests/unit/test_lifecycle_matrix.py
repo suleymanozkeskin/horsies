@@ -94,6 +94,7 @@ _RUNNING_ATTEMPT_INSERT: Final = "IF v_row.status = 'RUNNING' THEN INSERT INTO h
 """The attempt insert of a writer that records the attempt of a RUNNING row only."""
 _TERMINAL_TIME: Final = 'v_terminal_at := NOW()'
 _LINE_COMMENT_RE: Final = re.compile(r'--[^\n]*')
+_SIGNATURE_END_RE: Final = re.compile(r'\)\s+RETURNS\b')
 
 
 def _body(writer_id: str) -> str:
@@ -112,7 +113,9 @@ def _normalised(writer_id: str) -> str:
 def _signature(writer_id: str) -> str:
     """The parameter list of the writer's function."""
     body = _body(writer_id)
-    return body[: body.index(') RETURNS')]
+    returns = _SIGNATURE_END_RE.search(body)
+    assert returns is not None, writer_id
+    return body[: returns.start()]
 
 
 def _predicate(writer_id: str) -> str:

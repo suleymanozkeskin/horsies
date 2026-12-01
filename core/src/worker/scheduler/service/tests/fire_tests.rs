@@ -12,6 +12,12 @@ use crate::test_support::LogCapture;
 
 const SCHEDULE_INTERVAL_SECONDS: u32 = 60;
 
+/// The checkout wait of the saturated pool. The first checkout of a pool
+/// opens its one connection inside this wait, so it must cover the connect
+/// on a loaded server: a wait that the connect can pass fails the checkout
+/// of `held` instead of the tick. The saturated tick waits all of it.
+const SATURATED_CHECKOUT_WAIT: Duration = Duration::from_secs(5);
+
 /// A core pool of one connection on the test database of `pool`, with no
 /// idle ping, no age limit and the given checkout wait.
 fn one_connection_pool(pool: &TestPool, checkout_wait: Duration) -> CorePool {
@@ -393,7 +399,7 @@ async fn a_tick_fires_a_due_slot_on_a_pool_of_one_connection() {
 #[tokio::test]
 async fn a_tick_with_no_free_connection_fails_at_the_due_read_and_writes_nothing() {
     let pool = test_pool().await;
-    let core = one_connection_pool(&pool, Duration::from_millis(200));
+    let core = one_connection_pool(&pool, SATURATED_CHECKOUT_WAIT);
     let schedule = own_schedule("saturation");
     let slot = whole_second_database_time(&pool).await - chrono::Duration::seconds(1);
     state::test_rows::seed_state(&pool, &schedule.name, slot).await;

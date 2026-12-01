@@ -282,11 +282,15 @@ async fn a_finalizing_task_never_enters_the_beat_set() {
     drop(dispatch);
 
     assert_eq!(held.dispatches.held_task_ids(), Vec::<Uuid>::new());
-    assert!(held.dispatches.cancel_candidates().is_empty());
+    assert!(held.dispatches.stop_candidates().is_empty());
     assert_eq!(held.dispatches.held_child_pids(), Vec::new());
     assert!(matches!(
-        held.dispatches.request_cancel(task_id, claimed_at),
-        crate::worker::runner_beats::CancelRouting::NotHeld
+        held.dispatches.request_stop(
+            task_id,
+            claimed_at,
+            crate::worker::runner_beats::StopCause::OperatorCancel
+        ),
+        crate::worker::runner_beats::StopRouting::NotHeld
     ));
     assert_eq!(held.tasks_at_risk(), TasksAtRisk::Held);
 
