@@ -269,7 +269,7 @@ node app.ts check [--live] [--log-level LEVEL]
 node app.ts scheduler [--log-level LEVEL]
 node app.ts web [--host HOST] [--port PORT] [--authorization none|trusted-header] [--trusted-header NAME] [--enable-actions] [--trace-link TEMPLATE] [--log-level LEVEL]
 node app.ts metrics --metrics-listen HOST:PORT [--log-level LEVEL]
-node app.ts upgrade [--log-level LEVEL]
+node app.ts upgrade [--withdraw] [--log-level LEVEL]
 npx horsies get-docs [--output DIR] [--ref main]
 npx horsies skills install --target DIR [--force]
 ```
@@ -288,7 +288,10 @@ npx horsies skills install --target DIR [--force]
   report from the drain names two ways out: run it again to finish the job,
   or start one worker of the older line, which withdraws the request. A
   session pool below 2 connections (`poolSize + maxOverflow`) is refused with
-  `SESSION_POOL_TOO_SMALL`. See `configs.md`.
+  `SESSION_POOL_TOO_SMALL`. `upgrade --withdraw` withdraws, at once, an
+  advance request that no running `upgrade` holds: `WITHDRAWN` is exit code
+  0; `NOT_REQUESTED`, `ADVANCE_IN_PROGRESS` and `MIGRATION_STARTED` are exit
+  code 1 with nothing written. See `configs.md`.
 - `--profile` has no default. Worker settings are in named profiles in
   `workerProfiles`, not in flags. See `configs.md`.
 - The `horsies` bin of the package copies this skill folder to

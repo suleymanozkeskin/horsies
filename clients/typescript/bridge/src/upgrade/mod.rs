@@ -15,12 +15,20 @@
 //!   did not connect): the outcome name and the text, the same text for
 //!   every client. Before it answers, it writes the outcome name as the
 //!   last record of the run to the logger `horsies.cli`.
+//! - `withdrawUpgrade(handle)`: a service run as `runUpgrade`, for
+//!   `horsies upgrade --withdraw` (`PostgresBroker::withdraw_advance`): one
+//!   read of the stored line and, for an advance request that no run holds,
+//!   its withdraw. It answers the core's report (`withdraw_report`, or
+//!   `upgrade_connect_failed_report`) as the same record. It has no cancel:
+//!   the core operation is one read and one statement.
 //! - `UpgradeCancel.cancel()`: idempotent, returns at once, any thread. The
 //!   run ends at its next safe point (before a write, during a wait) with
 //!   `INTERRUPTED`; an install that started runs to its end. A cancel
 //!   before the run ends the run at its first safe point.
 
-use horsies_core::{upgrade_connect_failed_report, upgrade_report, UpgradeReport};
+use horsies_core::{
+    upgrade_connect_failed_report, upgrade_report, withdraw_report, UpgradeReport,
+};
 use napi::bindgen_prelude::Object;
 use napi::Env;
 use napi_derive::napi;
@@ -35,6 +43,9 @@ const CANCEL_NEW_SUBJECT: &str = "new_upgrade_cancel";
 
 /// The subject of the run, in its refusals.
 const RUN_SUBJECT: &str = "run_upgrade";
+
+/// The subject of the withdraw, in its refusals.
+const WITHDRAW_SUBJECT: &str = "withdraw_upgrade";
 
 /// The subject of a cancel.
 const CANCEL_SUBJECT: &str = "UpgradeCancel.cancel";
@@ -119,6 +130,31 @@ pub fn run_upgrade<'env>(
     })
 }
 
+/// Run `horsies upgrade --withdraw` on the broker of `handle`: withdraw the
+/// advance request of the stored line when no run holds it. The record is
+/// the core's report: `WITHDRAWN` is done; every refusal names what stays.
+#[napi(ts_return_type = "Promise<NativeEnvelope<UpgradeEnded>>")]
+pub fn withdraw_upgrade<'env>(
+    env: &'env Env,
+    handle: &CoreHandle,
+) -> napi::Result<Object<'env>> {
+    let connection = handle.connection();
+    spawn_service_run(env, WITHDRAW_SUBJECT, move |_core| {
+        withdraw_run(connection)
+    })
+}
+
+/// Connect the broker, withdraw the request, write the last record, and
+/// give the record of the report.
+async fn withdraw_run(connection: BrokerConnection) -> UpgradeEnded {
+    let report = match connection.broker().await {
+        Ok(broker) => withdraw_report(&broker.withdraw_advance().await),
+        Err(error) => upgrade_connect_failed_report(&error),
+    };
+    log_end(&report);
+    ended_record(report)
+}
+
 /// Connect the broker, run the upgrade, write the last record, and give
 /// the record of the report.
 async fn upgrade_run(
@@ -162,7 +198,7 @@ fn ended_record(report: UpgradeReport) -> UpgradeEnded {
 
 #[cfg(test)]
 mod tests {
-    use horsies_core::{AdvanceState, UpgradeError};
+    use horsies_core::{AdvanceState, UpgradeError, WithdrawError};
 
     use super::*;
 
@@ -256,5 +292,16 @@ mod tests {
             "{text}"
         );
         assert!(text.ends_with("nothing was written"), "{text}");
+    }
+
+    #[test]
+    fn a_refused_withdraw_keeps_the_name_and_the_text_of_the_core_report() {
+        let ended = ended_record(withdraw_report(&Err(WithdrawError::LineChanged)));
+        assert!(
+            matches!(&ended, UpgradeEnded::Refused { outcome, text }
+                if outcome == "LINE_CHANGED"
+                    && text.starts_with("horsies upgrade --withdraw: LINE_CHANGED: ")),
+            "{ended:?}"
+        );
     }
 }

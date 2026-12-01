@@ -88,7 +88,7 @@ export function appRerunError(failure: AppRerunFailure): RerunError {
       return invalidPolicy(failure.message);
     case RerunErrorCode.CLASS_NOT_REGISTERED:
     case RerunErrorCode.IDEMPOTENCY_KEY_REFUSED:
-    case RerunErrorCode.ID_MINT_REFUSED:
+    case RerunErrorCode.VALIDATION_FAILED:
     case RerunErrorCode.CLIENT_FAMILY_MISMATCH:
     case RerunErrorCode.UNKNOWN_STORED_FAMILY:
     case RerunErrorCode.RETRY_CODE_NOT_DECLARED:
@@ -149,8 +149,8 @@ function stepRefused(refusal: StepRefusal): RerunStepRefused {
       };
     case RerunErrorCode.IDEMPOTENCY_KEY_REFUSED:
       return { kind: "idempotencyKeyRefused", code: refusal.code, retryable: false, message: refusal.message };
-    case RerunErrorCode.ID_MINT_REFUSED:
-      return { kind: "idMintRefused", code: refusal.code, retryable: false, message: refusal.message };
+    case RerunErrorCode.VALIDATION_FAILED:
+      return { kind: "validationFailed", code: refusal.code, retryable: false, message: refusal.message };
     case RerunErrorCode.CONTRACT_VIOLATION:
       return contractViolation(refusal.message);
     default:

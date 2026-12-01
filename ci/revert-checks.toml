@@ -1970,3 +1970,56 @@ replace = '''    IdMintRefused,'''
 command = 'cargo test -p horsies-core --lib -- catalog::tests::rerun_codes_match_their_serde_form'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "g5-ts-withdraw-runs-the-advance"
+file = "clients/typescript/horsies/src/cli/upgrade-command.ts"
+find = '''    case "withdraw":
+      return deps.withdraw();'''
+replace = '''    case "withdraw":
+      return deps.upgrade();'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/cli/upgrade-command.test.ts -t "--withdraw WITHDRAWN: the withdraw runs, not the advance"'''
+expect = "fail"
+timeout_minutes = 20
+
+[[check]]
+id = "g5-ts-withdraw-flag-ignored"
+file = "clients/typescript/horsies/src/cli/upgrade-command.ts"
+find = '''ok({ action: switchFlag(flags.value, "withdraw") ? "withdraw" : "advance", logLevel: logLevel.value })'''
+replace = '''ok({ action: "advance", logLevel: logLevel.value })'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/cli/upgrade-command.test.ts -t "--withdraw is the withdraw action"'''
+expect = "fail"
+timeout_minutes = 20
+
+[[check]]
+id = "g5-ts-withdraw-leaves-the-handle-open"
+file = "clients/typescript/horsies/src/cli/upgrade-command.ts"
+find = '''        return await native.withdraw(handle);
+      } finally {
+        await closeOwnHandle(handle, native);
+      }'''
+replace = '''        return await native.withdraw(handle);
+      } finally {
+        void handle;
+      }'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/cli/upgrade-command.test.ts -t "a withdraw that rejects still closes the handle"'''
+expect = "fail"
+timeout_minutes = 20
+
+[[check]]
+id = "g5-ts-withdraw-refused-is-done-record"
+file = "clients/typescript/bridge/src/upgrade/mod.rs"
+find = "        UpgradeReport::Refused { outcome, text } => UpgradeEnded::Refused {"
+replace = "        UpgradeReport::Refused { outcome, text } => UpgradeEnded::Done {"
+command = "cargo test -p horsies-typescript --lib -- upgrade::tests::a_refused_withdraw_keeps_the_name_and_the_text_of_the_core_report"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "g5-ts-rerun-validation-failed-kind"
+file = "clients/typescript/horsies/src/rerun/convert.ts"
+find = '''return { kind: "validationFailed", code: refusal.code, retryable: false, message: refusal.message };'''
+replace = '''return { kind: "idempotencyKeyRefused", code: refusal.code, retryable: false, message: refusal.message };'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/rerun/app-rerun.test.ts -t "each refusal of the rerun steps is not retryable and keeps its fields"'''
+expect = "fail"
+timeout_minutes = 20

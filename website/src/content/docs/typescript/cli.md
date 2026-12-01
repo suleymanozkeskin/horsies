@@ -58,7 +58,7 @@ The contract of `cli.run(app: Horsies): Promise<number>`:
 | `<entry> scheduler [--log-level LEVEL]` | Runs the scheduler of the schedules of the app | [`horsies scheduler`](/horsies/cli/#horsies-scheduler) |
 | `<entry> web [--host HOST] [--port PORT] [--authorization none\|trusted-header] [--trusted-header NAME] [--enable-actions] [--trace-link TEMPLATE] [--log-level LEVEL]` | Serves the monitoring web UI of the app | [`horsies web`](/horsies/cli/#horsies-web) |
 | `<entry> metrics --metrics-listen HOST:PORT [--log-level LEVEL]` | Serves the fleet metrics of the app's database at `GET /metrics` | [`horsies metrics`](/horsies/cli/#horsies-metrics) |
-| `<entry> upgrade [--log-level LEVEL]` | Advances the release line of the app's database to the line of this build | `horsies upgrade` |
+| `<entry> upgrade [--withdraw] [--log-level LEVEL]` | Advances the release line of the app's database to the line of this build | `horsies upgrade` |
 
 `<entry>` is the runtime and the entry file: `node main.ts` or `bun main.ts`. A flag takes its value as `--flag value` or `--flag=value`. An unknown flag, a flag with no value, a value given to a switch, and a positional argument are argument errors: exit code 2, with the usage line of the command.
 
@@ -149,11 +149,13 @@ node main.ts scheduler --log-level debug
 
 ```bash
 node main.ts upgrade
+node main.ts upgrade --withdraw
 node main.ts upgrade --log-level debug
 ```
 
 | Flag | Default | Description |
 |------|---------|-------------|
+| `--withdraw` | off | Withdraw the advance request that no running `upgrade` holds, at once. See [Withdraw](#withdraw) |
 | `--log-level LEVEL` | `INFO` | See [Logs](#logs) |
 
 - The command advances the release line of the app's database to the line of this build. Run it once per contract change, before the workers of the new build start, for example as a pre-upgrade job. The workers of the older line drain and exit with code 82. The run waits for them, runs the migrations and settles the line.
@@ -167,8 +169,20 @@ The report is one line: `horsies upgrade: <OUTCOME>: <text>`. The text names wha
 | Outcome | Exit code | Stream |
 |---------|-----------|--------|
 | `SETTLED`, `FIRST_LINE_SETTLED`, `ALREADY_SETTLED` | 0 | stdout |
+| `WITHDRAWN` (only with `--withdraw`) | 0 | stdout |
 | `RELEASE_LINE_NEWER`, `ADVANCE_IN_PROGRESS`, `ADVANCE_CONFLICT`, `SESSION_POOL_TOO_SMALL`, `POOL_SETTINGS_REFUSED`, `WORKERS_WITHOUT_RELEASE_LINE`, `OLDER_LINE_WORKERS_LIVE`, `LINE_TABLE_LOCK_WAIT_EXHAUSTED`, `LOCK_WAIT_EXHAUSTED`, `INSTALL_FAILED`, `LINE_CHANGED`, `INTERRUPTED`, `DATABASE_UNAVAILABLE`, `ROW_DECODE`, `CONNECT_FAILED` | 1 | stderr |
+| `--withdraw` only: `NOT_REQUESTED`, `MIGRATION_STARTED` | 1 | stderr |
 | `CORE_CALL_REFUSED`: the core of this process refused the run (it could not start, it stopped, or the process is a fork) | 1 | stderr |
+
+#### Withdraw
+
+- `upgrade --withdraw` reads the stored release line once. It withdraws an advance request that no running `upgrade` holds. The database stays at its settled line, and the workers of the older line start again.
+- Outcome `WITHDRAWN` ends with exit code 0 and the report on stdout. Every refusal ends with exit code 1 and the report on stderr, and writes nothing.
+- `NOT_REQUESTED`: the database has no advance request.
+- `ADVANCE_IN_PROGRESS`: a running `upgrade` holds the request. Stop that run first.
+- `MIGRATION_STARTED`: the migrations of the advance started. They are never withdrawn. Run `upgrade` again to finish them.
+- `LINE_CHANGED`, `POOL_SETTINGS_REFUSED`, `DATABASE_UNAVAILABLE`, `ROW_DECODE`, `CONNECT_FAILED`: the same meaning as for the run. Nothing is written.
+- The command takes no stop signal: its work is one read and one statement. It is the same core operation as `horsies upgrade --withdraw` of Python and Rust.
 
 #### Interruption
 
