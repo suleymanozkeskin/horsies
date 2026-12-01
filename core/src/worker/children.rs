@@ -50,6 +50,7 @@ use crate::worker::executor::slots::{
 use crate::worker::executor::supervisor::{
     ChildCommand, PreloadMode, PreloadPlan, SpawnerHandle, CHILD_KILL_WAIT,
 };
+use crate::worker::held_ends::HeldEndsCapacity;
 use crate::worker::runner_beats::{LiveDispatches, StaleRunningRecovery};
 
 /// The process name of every child (Python `process_name='horsies-child'`).
@@ -142,6 +143,29 @@ const PENDING_TASKS_PER_CLAIM_BUDGET: NonZeroUsize = match NonZeroUsize::new(2) 
     Some(count) => count,
     None => panic!("2 is not zero"),
 };
+
+/// The rows of the finalize batch queue above the most rows that can wait in
+/// it: one, so the bound is strictly above them.
+const FINALIZE_QUEUE_MARGIN_ROWS: usize = 1;
+
+/// The bound of the finalize batch queue of the worker (`Q`):
+/// `max(2·B, H + B + 1)`. Pure.
+///
+/// Each end submits one row and submits again only after its answer, so
+/// the queue holds at most one row per held end (`H`, the held ends
+/// capacity: the seats of the profile) plus one per task in flight (`B`,
+/// the claim budget, [`claim_budget`]). `Q` is strictly above `H + B` and
+/// never below the pending task limit `2·B` ([`pending_task_limit`]). Only
+/// ends whose rows recovery or a cancel moved away while their send ran can
+/// fill it; a submit on a full queue is answered `QueueFull`.
+pub(crate) fn finalize_queue_bound(profile: &WorkerProfile, prefetch_buffer: u32) -> NonZeroUsize {
+    let held_ends = HeldEndsCapacity::of_profile(profile).get();
+    let in_flight = claim_budget(profile, prefetch_buffer);
+    let above_held_and_in_flight = held_ends
+        .saturating_add(in_flight.get())
+        .saturating_add(FINALIZE_QUEUE_MARGIN_ROWS);
+    pending_task_limit(profile, prefetch_buffer).max(above_held_and_in_flight)
+}
 
 /// The children of each kind of the profile, on the board.
 pub fn child_layout(profile: &WorkerProfile) -> ChildLayout {

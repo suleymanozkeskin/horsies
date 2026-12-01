@@ -192,6 +192,7 @@ fn test_held_ends() -> HeldEnds {
             )
             .expect("a budget in its bound"),
         ),
+        crate::worker::reconnect_flush::LockRegains::new(),
         WorkerTelemetry::Off,
     )
 }

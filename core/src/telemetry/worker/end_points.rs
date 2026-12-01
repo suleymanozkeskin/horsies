@@ -11,6 +11,7 @@
 //! | [`WorkerTelemetry::held_ends_changed`] | none | `horsies.finalize.held_ends`, `horsies.finalize.held_bytes` |
 //! | [`WorkerTelemetry::end_not_held`] | none | `horsies.finalize.unheld_ends` |
 //! | [`WorkerTelemetry::end_write_span_ended`] | none | `horsies.finalize.span_ended` |
+//! | [`WorkerTelemetry::finalize_queue_full`] | none | `horsies.finalize.queue_full` |
 //! | [`WorkerTelemetry::unstarted_released`] | none | `horsies.finalize.unstarted_released` |
 //!
 //! A run whose task an operator cancelled counts with the outcome
@@ -322,6 +323,17 @@ impl WorkerTelemetry {
             Self::Off => {}
             Self::On(on) => {
                 let _recorded = on.metrics.finalize_unheld_ends.add((), 1);
+            }
+        }
+    }
+
+    /// The finalize batcher refused a plain-success row because its queue
+    /// held its bound: the row was not sent.
+    pub(crate) fn finalize_queue_full(&self) {
+        match self {
+            Self::Off => {}
+            Self::On(on) => {
+                let _recorded = on.metrics.finalize_queue_full.add((), 1);
             }
         }
     }

@@ -481,7 +481,7 @@ async fn plain_success_send(
         Err(RowNotWritten::WriteFailed(_)) => {
             Err(failed_send(task_id, WriteFailure::CommitUnknown))
         }
-        Err(RowNotWritten::SpanEndedInQueue) => {
+        Err(RowNotWritten::SpanEndedInQueue | RowNotWritten::QueueFull { .. }) => {
             Err(failed_send(task_id, WriteFailure::RowUnchanged))
         }
         Err(RowNotWritten::StatementCancelledAtStop | RowNotWritten::NotSentAtStop) => {
@@ -527,6 +527,7 @@ impl StopRig {
         let ends = HeldEnds::new(
             HeldEndsCapacity::of_count(NonZeroUsize::new(8).expect("eight")),
             ride_through(profile).held_results(),
+            crate::worker::reconnect_flush::LockRegains::new(),
             WorkerTelemetry::Off,
         );
         let outage = Outage {

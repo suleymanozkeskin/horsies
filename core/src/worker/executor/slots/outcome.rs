@@ -819,6 +819,7 @@ pub(crate) fn test_holding_without_budget() -> EndHolding {
         crate::worker::held_ends::HeldEnds::new(
             crate::worker::held_ends::HeldEndsCapacity::of_count(TEST_SEATS),
             crate::core::config::ResolvedHeldResults::NotHeld,
+            crate::worker::reconnect_flush::LockRegains::new(),
             WorkerTelemetry::Off,
         ),
         crate::worker::end_write_span::HeldSpan::of_config(
@@ -1427,7 +1428,11 @@ impl OutcomeWriter {
     /// Errors: a [`FinalizeError`] of phase 1, with what the batch write
     /// left ([`WriteFailure`]): an unknown outcome is
     /// [`WriteFailure::CommitUnknown`] (the replay finds the row
-    /// `AlreadyApplied` when it committed).
+    /// `AlreadyApplied` when it committed). A batcher queue at its bound
+    /// ([`RowNotWritten::QueueFull`]) leaves the row unchanged
+    /// ([`WriteFailure::RowUnchanged`]) and is counted in
+    /// `horsies.finalize.queue_full`: a held end sends again within its
+    /// span, an end that is not held ends its span.
     async fn complete_plain_success(
         &self,
         task: &ClaimedTask,
@@ -1469,6 +1474,15 @@ impl OutcomeWriter {
                 message: RowNotWritten::SpanEndedInQueue.to_string(),
                 failure: WriteFailure::RowUnchanged,
             }),
+            Err(full @ RowNotWritten::QueueFull { .. }) => {
+                self.telemetry.finalize_queue_full();
+                Err(FinalizeError {
+                    stage: FinalizeStage::Phase1Persist,
+                    task_id: task.task_id,
+                    message: full.to_string(),
+                    failure: WriteFailure::RowUnchanged,
+                })
+            }
             Err(
                 stopped @ (RowNotWritten::StatementCancelledAtStop | RowNotWritten::NotSentAtStop),
             ) => Err(FinalizeError {
