@@ -345,6 +345,7 @@ function instanceReadinessTask(
     case "cluster_cap":
     case "recovery":
     case "single_connection_pool":
+    case "short_pool_timeout":
     case "soft_cap":
     case "queue_retention":
     case "declared_retention":

@@ -207,6 +207,11 @@ export async function runUpgradeCommand(args: readonly string[], deps: UpgradeCo
 
       return EXIT_PASSED;
     case "refused":
+      // Every refused outcome ends with exit 1, `POOL_SETTINGS_REFUSED` included. That outcome cannot come from this
+      // command: the run builds the broker first (`bridge/src/upgrade/mod.rs`, `connection.broker()`), and its connect
+      // builds the pools (`core/src/broker/postgres.rs` `connect_with_profile`, `CoreHandle::open`), so a pool settings
+      // refusal there is `CONNECT_FAILED`. The pools stay open for the whole run, so the second pool check of
+      // `PostgresBroker::upgrade` (`core/src/broker/postgres.rs` `pools_for_write`) always finds them open.
       deps.output.writeError(end.text);
 
       return EXIT_FAILED;

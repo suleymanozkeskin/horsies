@@ -98,6 +98,7 @@ export function buildApp(instance: Instance, connection: Connection): Result<Hor
     case "cluster_cap":
     case "recovery":
     case "single_connection_pool":
+    case "short_pool_timeout":
     case "soft_cap":
     case "queue_retention":
     case "declared_retention":
@@ -129,6 +130,7 @@ function instanceTasks(instance: Instance): readonly AnyTaskContract[] {
     case "cluster_cap":
     case "recovery":
     case "single_connection_pool":
+    case "short_pool_timeout":
     case "soft_cap":
     case "queue_retention":
     case "declared_retention":
@@ -207,6 +209,7 @@ function addFailingStartMember(app: Horsies, instance: DefaultTaskInstance): voi
     case "cluster_cap":
     case "recovery":
     case "single_connection_pool":
+    case "short_pool_timeout":
     case "soft_cap":
     case "queue_retention":
     case "declared_retention":

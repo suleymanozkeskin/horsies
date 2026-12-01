@@ -235,6 +235,33 @@ describe("upgrade", () => {
     assert.deepEqual(await storedLine(suite), { state: "SETTLED", line: before });
   });
 
+  e2eTest(
+    "a transaction that holds the line table lock through every try of MIGRATING: LINE_TABLE_LOCK_WAIT_EXHAUSTED on stderr and exit 1, the request stays",
+    "default",
+    async (suite) => {
+      const before = await settleAtTheLineBefore(suite);
+      const holder = await testSession(suite);
+
+      try {
+        // ACCESS SHARE blocks only the ACCESS EXCLUSIVE lock of `horsies_begin_line_migration`. The reads and the request of
+        // the run do not wait. The lock wait of each try is the pool timeout of the instance (`SHORT_POOL_TIMEOUT_SECONDS`).
+        const began = await holder.query("BEGIN");
+        const locked = await holder.query("LOCK TABLE horsies_release_line IN ACCESS SHARE MODE");
+
+        assert.ok(began.ok && locked.ok, "the test holds ACCESS SHARE on the line table");
+
+        const end = await runUpgrade(suite, { [INSTANCE_ENV]: "short_pool_timeout" });
+
+        assertOutcome(end, 1, "LINE_TABLE_LOCK_WAIT_EXHAUSTED");
+        assert.deepEqual(await storedLine(suite), { state: "ADVANCE_REQUESTED", line: before });
+      } finally {
+        // Ends the transaction and frees the lock. A closed session frees it too.
+        await holder.query("ROLLBACK");
+        await holder.close();
+      }
+    },
+  );
+
   e2eTest("a port with no server: refused on stderr and exit 1", "default", async (suite) => {
     const end = await runUpgrade(suite, { [DATABASE_URL_ENV]: UNREACHABLE_DATABASE_URL });
 
