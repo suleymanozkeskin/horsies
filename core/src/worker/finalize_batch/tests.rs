@@ -56,11 +56,19 @@ fn numbered(prefix: &str, count: usize) -> Vec<String> {
     (0..count).map(|index| format!("{prefix}{index}")).collect()
 }
 
+/// The span of a row in these tests: longer than any test runs.
+const FAR_SPAN: Duration = Duration::from_secs(3_600);
+
+/// A span end that no test reaches.
+fn far_span_end() -> SpanEnd {
+    tokio::time::Instant::now() + FAR_SPAN
+}
+
 fn row(name: &str) -> PlainSuccess {
     PlainSuccess {
         task_id: task(name),
         claimed_at: claimed_at(),
-        result_json: r#"{"__type":"ok","value":null}"#.to_owned(),
+        result_json: r#"{"__type":"ok","value":null}"#.into(),
         placement: crate::core::lifecycle::AttemptPlacement::NotObserved,
     }
 }
@@ -216,7 +224,11 @@ struct ScriptedWrite {
 }
 
 impl SuccessBatchWrite for ScriptedWrite {
-    async fn write(&self, batch: &SuccessBatch) -> Result<BatchOutcomes, BatchWriteError> {
+    async fn write(
+        &self,
+        batch: &SuccessBatch,
+        _span_end: SpanEnd,
+    ) -> Result<BatchOutcomes, BatchWriteError> {
         self.record.begin(batch);
         self.gate.pass().await;
         self.record.end();
@@ -269,7 +281,7 @@ async fn settle() {
 
 /// Submit `name` and wait for its answer in a task of its own.
 fn call(batcher: &FinalizeBatcher<ScriptedWrite>, name: &str) -> JoinHandle<RowAnswer> {
-    tokio::spawn(batcher.submit(row(name)).answer())
+    tokio::spawn(batcher.submit(row(name), far_span_end()).answer())
 }
 
 fn calls(batcher: &FinalizeBatcher<ScriptedWrite>, names: &[String]) -> Vec<JoinHandle<RowAnswer>> {
@@ -337,9 +349,12 @@ fn panic_text(payload: &(dyn Any + Send)) -> String {
 async fn a_lone_row_is_written_at_once() {
     let harness = open_harness(steady_only());
 
-    let answer = tokio::time::timeout(OUTER_BOUND, harness.batcher.complete(row("a")))
-        .await
-        .expect("the answer came within the outer bound");
+    let answer = tokio::time::timeout(
+        OUTER_BOUND,
+        harness.batcher.complete(row("a"), far_span_end()),
+    )
+    .await
+    .expect("the answer came within the outer bound");
 
     assert_eq!(ok_task_id(&answer), task("a"));
     assert_eq!(harness.record.batches(), vec![tasks(&["a"])]);
@@ -521,7 +536,7 @@ async fn a_refused_row_of_one_is_not_written_again() {
         steady_only(),
     );
 
-    let answer = harness.batcher.complete(row("a")).await;
+    let answer = harness.batcher.complete(row("a"), far_span_end()).await;
 
     assert_eq!(harness.record.batches(), vec![tasks(&["a"])]);
     assert_eq!(answer, Err(RowNotWritten::WriteFailed(refused())));
@@ -616,7 +631,7 @@ async fn a_defect_of_the_write_is_raised_to_every_row() {
     let harness = harness_with(Gate::opened(), script, QUEUE_BOUND, steady_only());
 
     let answers = answers_of(calls(&harness.batcher, &["a".to_owned(), "b".to_owned()])).await;
-    let later = harness.batcher.complete(row("c")).await;
+    let later = harness.batcher.complete(row("c"), far_span_end()).await;
 
     for answer in &answers {
         assert!(
@@ -672,7 +687,9 @@ async fn a_full_queue_is_a_defect() {
     let second = call(&harness.batcher, "b");
 
     // The three submit with no yield, before a flusher takes a row.
-    let third = std::panic::catch_unwind(AssertUnwindSafe(|| harness.batcher.submit(row("c"))));
+    let third = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        harness.batcher.submit(row("c"), far_span_end())
+    }));
 
     let payload = match third {
         Ok(_pending) => panic!("a third row passed a queue bound of two"),
@@ -757,7 +774,9 @@ async fn a_closed_batcher_refuses_rows() {
         CloseReport::FlushersDrained
     );
     assert_eq!(harness.batcher.state(), BatcherState::Closed);
-    let refused = std::panic::catch_unwind(AssertUnwindSafe(|| harness.batcher.submit(row("a"))));
+    let refused = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        harness.batcher.submit(row("a"), far_span_end())
+    }));
     let payload = match refused {
         Ok(_pending) => panic!("a closed batcher took a row"),
         Err(payload) => payload,
@@ -936,11 +955,15 @@ async fn a_surge_flusher_leaves_a_partial_batch_to_the_steady_flushers() {
     let batcher = FinalizeBatcher::new(write, QUEUE_BOUND, bound(3));
     let mut handles = Vec::new();
     for name in ["a", "b"] {
-        handles.push(tokio::spawn(batcher.submit(row(name)).answer()));
+        handles.push(tokio::spawn(
+            batcher.submit(row(name), far_span_end()).answer(),
+        ));
         settle().await;
     }
     for name in numbered("w", FUSED_BATCH_MAX_ROWS + 10) {
-        handles.push(tokio::spawn(batcher.submit(row(&name)).answer()));
+        handles.push(tokio::spawn(
+            batcher.submit(row(&name), far_span_end()).answer(),
+        ));
     }
     settle().await;
     assert_eq!(record.sizes(), vec![1, 1, FUSED_BATCH_MAX_ROWS]);
@@ -991,7 +1014,11 @@ struct PerWriteGatedWrite {
 }
 
 impl SuccessBatchWrite for PerWriteGatedWrite {
-    async fn write(&self, batch: &SuccessBatch) -> Result<BatchOutcomes, BatchWriteError> {
+    async fn write(
+        &self,
+        batch: &SuccessBatch,
+        _span_end: SpanEnd,
+    ) -> Result<BatchOutcomes, BatchWriteError> {
         self.record.begin(batch);
         let gate = self.gates.next();
         gate.pass().await;
@@ -1084,7 +1111,7 @@ async fn a_flusher_holds_no_connection_after_its_batch() {
         steady_only(),
     );
     for name in ["a", "b", "c", "d", "e"] {
-        let _answer = harness.batcher.complete(row(name)).await;
+        let _answer = harness.batcher.complete(row(name), far_span_end()).await;
         settle().await;
         assert_eq!(harness.record.out(), 0);
         assert_eq!(
@@ -1110,7 +1137,7 @@ async fn a_flusher_holds_no_connection_after_its_batch() {
 async fn a_bound_of_one_writes_on_one_connection_at_a_time() {
     let harness = open_harness(bound(1));
     for name in ["a", "b", "c"] {
-        let _answer = harness.batcher.complete(row(name)).await;
+        let _answer = harness.batcher.complete(row(name), far_span_end()).await;
     }
 
     assert_eq!(harness.record.batches().len(), 3);
@@ -1132,7 +1159,7 @@ async fn an_idle_batcher_holds_no_connection() {
         RunningFlushers::default()
     );
     assert_eq!(harness.record.out(), 0);
-    let _answer = harness.batcher.complete(row("a")).await;
+    let _answer = harness.batcher.complete(row("a"), far_span_end()).await;
     settle().await;
 
     assert_eq!(
@@ -1157,7 +1184,7 @@ async fn stop_closes_the_finalize_batcher_after_the_outcome_write_drain() {
     let harness = gated_harness(steady_only());
     let mut writes: JoinSet<RowAnswer> = JoinSet::new();
     let writer = harness.batcher.clone();
-    let _abort = writes.spawn(async move { writer.complete(row("a")).await });
+    let _abort = writes.spawn(async move { writer.complete(row("a"), far_span_end()).await });
     settle().await;
     assert_eq!(harness.record.batches(), vec![tasks(&["a"])]);
     let gate = Arc::clone(&harness.gate);
@@ -1207,7 +1234,7 @@ async fn stop_reports_the_rows_of_a_close_that_timed_out() {
     let mut writes: JoinSet<RowAnswer> = JoinSet::new();
     for name in ["a", "b", "c"] {
         let writer = harness.batcher.clone();
-        let _abort = writes.spawn(async move { writer.complete(row(name)).await });
+        let _abort = writes.spawn(async move { writer.complete(row(name), far_span_end()).await });
         settle().await;
     }
 
@@ -1224,4 +1251,62 @@ async fn stop_reports_the_rows_of_a_close_that_timed_out() {
             },
         }
     );
+}
+
+/// A batch write that notes the span end of each batch, waits at its gate,
+/// and applies every row.
+struct SpanEndWrite {
+    span_ends: Arc<Mutex<Vec<SpanEnd>>>,
+    gate: Arc<Gate>,
+}
+
+impl SuccessBatchWrite for SpanEndWrite {
+    async fn write(
+        &self,
+        batch: &SuccessBatch,
+        span_end: SpanEnd,
+    ) -> Result<BatchOutcomes, BatchWriteError> {
+        self.span_ends
+            .lock()
+            .expect("the span ends lock is not poisoned")
+            .push(span_end);
+        self.gate.pass().await;
+        all_applied(batch)
+    }
+}
+
+/// The statement of a batch ends by the earliest span end of its rows: no
+/// row's send runs past its own span. One flusher: the first row is written
+/// alone while the next two wait, then those two form one batch.
+#[tokio::test]
+async fn the_statement_of_a_batch_has_the_earliest_span_end_of_its_rows() {
+    let span_ends = Arc::new(Mutex::new(Vec::new()));
+    let gate = Gate::shut();
+    let batcher = FinalizeBatcher::new(
+        SpanEndWrite {
+            span_ends: Arc::clone(&span_ends),
+            gate: Arc::clone(&gate),
+        },
+        QUEUE_BOUND,
+        bound(1),
+    );
+    let now = tokio::time::Instant::now();
+    let first = tokio::spawn(batcher.submit(row("a"), now + FAR_SPAN).answer());
+    settle().await;
+    let later = now + FAR_SPAN / 2;
+    let earliest = now + FAR_SPAN / 4;
+    let second = tokio::spawn(batcher.submit(row("b"), later).answer());
+    let third = tokio::spawn(batcher.submit(row("c"), earliest).answer());
+    settle().await;
+    gate.open();
+    for answer in [first, second, third] {
+        let answered = answer.await.expect("the answer task ends");
+        assert!(answered.is_ok(), "{answered:?}");
+    }
+
+    let span_ends = span_ends
+        .lock()
+        .expect("the span ends lock is not poisoned")
+        .clone();
+    assert_eq!(span_ends, vec![now + FAR_SPAN, earliest]);
 }

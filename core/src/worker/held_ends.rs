@@ -15,13 +15,23 @@
 //! - The liveness watchdog counts a held end as a task at risk. The runner
 //!   beats, the stop routing and the fail-closed kill never read this
 //!   registry: a held end has no child and no beat.
-//! - Each change of the held bytes sets the gauge
-//!   `horsies.finalize.held_bytes`, inside the same critical section, so the
-//!   gauge holds the last state.
+//! - An attempt is handed over from its slot to its end writer with an
+//!   [`EndHandOver`]: it is taken when a child takes the run, before the
+//!   dispatch guard of the run can drop, and it drops after the writer read
+//!   the end and took its reservation. So the liveness watchdog sees the
+//!   attempt held at every moment from its dispatch to the end of its write.
+//!   A hand-over counts for liveness only: it charges no count and no bytes.
+//! - A confirmation of the liveness lock after a loss wakes the ends that
+//!   wait between two sends ([`HeldEnds::lock_regained`]).
+//! - Each change of the held count and bytes sets the gauges
+//!   `horsies.finalize.held_ends` and `horsies.finalize.held_bytes`, inside
+//!   the same critical section, so the gauges hold the last state.
 
 use std::fmt;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use tokio::sync::Notify;
 
 use crate::core::config::{ByteSize, HeldResultsBudget, ResolvedHeldResults, WorkerProfile};
 use crate::telemetry::worker::WorkerTelemetry;
@@ -78,13 +88,6 @@ pub(crate) enum ClaimGate {
 /// The answer of the reservation that an end asks for when its writer reads
 /// it.
 #[derive(Debug)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the end writer does not hold its ends yet: only the tests read the answer"
-    )
-)]
 pub(crate) enum Reservation {
     /// The end fits: it is held, and its count and bytes count until the
     /// ticket drops.
@@ -97,12 +100,15 @@ pub(crate) enum Reservation {
     NoBudget,
 }
 
-/// The count and the bytes of the held ends.
+/// The count and the bytes of the held ends, and the attempts in hand-over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Ledger {
     held_count: usize,
     /// At most the budget: [`HeldEnds::reserve`] checks it.
     held_bytes: ByteSize,
+    /// The attempts between their slot and the read of their end
+    /// ([`EndHandOver`]). Read by the liveness watchdog only.
+    handed_over: usize,
 }
 
 struct Shared {
@@ -110,6 +116,8 @@ struct Shared {
     budget: ResolvedHeldResults,
     ledger: Mutex<Ledger>,
     telemetry: WorkerTelemetry,
+    /// Notified at each confirmation of the liveness lock after a loss.
+    lock_regained: Notify,
 }
 
 /// The ends that this worker holds while their writes wait. Clones share
@@ -137,6 +145,22 @@ pub(crate) struct HeldEndTicket {
     bytes: ByteSize,
 }
 
+/// One attempt between its slot and the read of its end. While it lives the
+/// liveness watchdog counts the attempt as held; it charges no count and no
+/// bytes of the held ends. Built only by [`HeldEnds::hand_over`].
+#[must_use = "dropping the hand-over ends it at once"]
+pub(crate) struct EndHandOver {
+    ends: HeldEnds,
+}
+
+impl fmt::Debug for EndHandOver {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("EndHandOver")
+            .finish_non_exhaustive()
+    }
+}
+
 impl fmt::Debug for HeldEndTicket {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
@@ -147,8 +171,9 @@ impl fmt::Debug for HeldEndTicket {
 }
 
 impl HeldEnds {
-    /// An empty registry with `capacity` and `budget`, whose byte changes go
-    /// to `telemetry`. Sets `horsies.finalize.held_bytes` to 0.
+    /// An empty registry with `capacity` and `budget`, whose count and byte
+    /// changes go to `telemetry`. Sets `horsies.finalize.held_ends` and
+    /// `horsies.finalize.held_bytes` to 0.
     pub(crate) fn new(
         capacity: HeldEndsCapacity,
         budget: ResolvedHeldResults,
@@ -157,13 +182,15 @@ impl HeldEnds {
         let empty = Ledger {
             held_count: 0,
             held_bytes: ByteSize::from_bytes(0),
+            handed_over: 0,
         };
-        telemetry.held_bytes_changed(empty.held_bytes);
+        telemetry.held_ends_changed(empty.held_count, empty.held_bytes);
         Self(Arc::new(Shared {
             capacity,
             budget,
             ledger: Mutex::new(empty),
             telemetry,
+            lock_regained: Notify::new(),
         }))
     }
 
@@ -180,13 +207,6 @@ impl HeldEnds {
     /// Outcomes: [`Reservation::Held`] (count and bytes charged, the gauge
     /// set); [`Reservation::HeldEndsFull`], [`Reservation::DoesNotFit`],
     /// [`Reservation::NoBudget`] (nothing changed). Never waits.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the end writer does not hold its ends yet: only the tests reserve"
-        )
-    )]
     pub(crate) fn reserve(&self, needed: ByteSize) -> Reservation {
         let budget = match self.0.budget {
             ResolvedHeldResults::NotHeld => return Reservation::NoBudget,
@@ -206,7 +226,9 @@ impl HeldEnds {
                 ledger.held_count += 1;
                 ledger.held_bytes =
                     ByteSize::from_bytes(ledger.held_bytes.size_bytes() + needed.size_bytes());
-                self.0.telemetry.held_bytes_changed(ledger.held_bytes);
+                self.0
+                    .telemetry
+                    .held_ends_changed(ledger.held_count, ledger.held_bytes);
                 Reservation::Held(HeldEndTicket {
                     ends: self.clone(),
                     bytes: needed,
@@ -221,10 +243,35 @@ impl HeldEnds {
         gate_of(self.0.capacity, self.0.budget, ledger)
     }
 
-    /// Whether an end is held now: a task whose row a peer must not recover
-    /// while its end write waits.
+    /// Whether an end is held or handed over now: a task whose row a peer
+    /// must not recover while its end write waits or is about to.
     pub(crate) fn holds_any(&self) -> bool {
-        self.lock().held_count > 0
+        let ledger = *self.lock();
+        ledger.held_count > 0 || ledger.handed_over > 0
+    }
+
+    /// Count one attempt as held for liveness from now until the returned
+    /// hand-over drops. Charges no count and no bytes. Never waits.
+    pub(crate) fn hand_over(&self) -> EndHandOver {
+        self.lock().handed_over += 1;
+        EndHandOver { ends: self.clone() }
+    }
+
+    /// The liveness lock was confirmed after a loss: wake every end that
+    /// waits between two sends now.
+    pub(crate) fn note_lock_regained(&self) {
+        self.0.lock_regained.notify_waiters();
+    }
+
+    /// Complete at the next [`HeldEnds::note_lock_regained`] after this call.
+    pub(crate) async fn lock_regained(&self) {
+        self.0.lock_regained.notified().await;
+    }
+
+    /// The attempts in hand-over, for the tests of the hand-over order.
+    #[cfg(test)]
+    pub(crate) fn handed_over(&self) -> usize {
+        self.lock().handed_over
     }
 
     /// The held count and the held bytes, for the tests of the accounting.
@@ -255,8 +302,43 @@ impl Drop for HeldEndTicket {
         };
         ledger.held_count = held_count;
         ledger.held_bytes = ByteSize::from_bytes(held_bytes);
-        self.ends.0.telemetry.held_bytes_changed(ledger.held_bytes);
+        self.ends
+            .0
+            .telemetry
+            .held_ends_changed(ledger.held_count, ledger.held_bytes);
     }
+}
+
+impl Drop for EndHandOver {
+    fn drop(&mut self) {
+        let mut ledger = self.ends.lock();
+        // Only `hand_over` counts one up, and each hand-over drops once.
+        let Some(handed_over) = ledger.handed_over.checked_sub(1) else {
+            panic!(
+                "an end hand-over gives back more than the ledger holds ({:?})",
+                *ledger
+            );
+        };
+        ledger.handed_over = handed_over;
+    }
+}
+
+/// Held ends of 64 ends and 64 MiB with telemetry off, for the tests that
+/// need a registry and do not read it.
+#[cfg(test)]
+pub(crate) fn test_held_ends() -> HeldEnds {
+    const TEST_CAPACITY: NonZeroUsize = match NonZeroUsize::new(64) {
+        Some(count) => count,
+        None => panic!("64 is not zero"),
+    };
+    const TEST_BUDGET_BYTES: u64 = 64 * 1_048_576;
+    let budget = HeldResultsBudget::new(ByteSize::from_bytes(TEST_BUDGET_BYTES))
+        .expect("64 MiB is a valid held results budget");
+    HeldEnds::new(
+        HeldEndsCapacity::of_count(TEST_CAPACITY),
+        ResolvedHeldResults::Budget(budget),
+        WorkerTelemetry::Off,
+    )
 }
 
 /// The bytes of `budget` that `held` leaves free. Pure. `held` never

@@ -65,7 +65,7 @@ impl SuccessBatchRequest {
                 Ok(PlainSuccess {
                     task_id,
                     claimed_at: utc_instant(&claimed_at)?,
-                    result_json,
+                    result_json: result_json.into(),
                     placement: AttemptPlacement::NotObserved,
                 })
             })

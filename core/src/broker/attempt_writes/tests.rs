@@ -103,12 +103,9 @@ async fn write_failed_attempt(
     pool: &TestPool,
     command: &FinishFailedAttempt,
 ) -> Result<FailedAttemptOutcome, BrokerError> {
-    finish_failed_attempt(
-        &core_pool_for_test_url(pool.url()),
-        StatementLog::Off,
-        command,
-    )
-    .await
+    let core = core_pool_for_test_url(pool.url());
+    let deadline = core.end_write_deadline();
+    finish_failed_attempt(&core, StatementLog::Off, command, deadline).await
 }
 
 /// The workflow-success write on a core pool on the test database.
@@ -116,12 +113,9 @@ async fn write_workflow_success(
     pool: &TestPool,
     command: &FinishWorkflowSuccess,
 ) -> Result<WorkflowSuccessOutcome, BrokerError> {
-    finish_workflow_success(
-        &core_pool_for_test_url(pool.url()),
-        StatementLog::Off,
-        command,
-    )
-    .await
+    let core = core_pool_for_test_url(pool.url());
+    let deadline = core.end_write_deadline();
+    finish_workflow_success(&core, StatementLog::Off, command, deadline).await
 }
 
 fn retry_after(retry_count: i32, delay_seconds: f64) -> RetryRequest {

@@ -95,6 +95,7 @@ fn writer_with_payload(pool: &TestPool, payload: PayloadPolicy) -> OutcomeWriter
         WORKER.to_owned(),
         payload,
         successes,
+        crate::worker::executor::slots::outcome::test_holding(),
     )
 }
 

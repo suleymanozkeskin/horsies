@@ -34,6 +34,7 @@ use crate::worker::executor::protocol::{
 use crate::worker::executor::supervisor::{
     ChildCommand, ChildSource, SpawnerHandle, CHILD_KILL_WAIT,
 };
+use crate::worker::held_ends::{EndHandOver, HeldEnds};
 use crate::worker::runner_beats::LiveDispatches;
 
 /// After the drain deadline kills the busy children, the slot tasks get
@@ -98,16 +99,53 @@ pub struct Placed {
     pub wall: DateTime<Utc>,
 }
 
-/// Where the submitter of a task is told that a child took it: the
-/// placement goes to this sender, at most once.
+/// A placement as it travels to the submitter: the placement, and the
+/// hand-over of the held ends that the attempt took when its child took it.
 #[derive(Debug)]
-pub struct PlacementWatch(oneshot::Sender<Placed>);
+struct PlacedHandOver {
+    placed: Placed,
+    hand_over: EndHandOver,
+}
+
+/// Where the submitter of a task is told that a child took it: the
+/// placement goes to this sender, at most once, with the hand-over that it
+/// takes from `ends` when the child takes the task.
+#[derive(Debug)]
+pub struct PlacementWatch {
+    to: oneshot::Sender<PlacedHandOver>,
+    ends: HeldEnds,
+}
 
 /// The submitter's end of a watched placement ([`watched_placement`]): the
 /// placement comes on this receiver; the sender drops when the task ends
 /// before a child takes it.
 #[derive(Debug)]
-pub struct PlacementReceipt(oneshot::Receiver<Placed>);
+pub struct PlacementReceipt(oneshot::Receiver<PlacedHandOver>);
+
+/// What a submitter received of a watched placement.
+#[derive(Debug)]
+pub(crate) enum ReceivedPlacement {
+    /// A child took the task. Until this value drops, the liveness watchdog
+    /// counts the attempt as held, also after the slot dropped its
+    /// dispatch.
+    Placed {
+        placed: Placed,
+        /// Held for its drop: it ends the hand-over.
+        _hand_over: EndHandOver,
+    },
+    /// The task ended before a child took it.
+    NotPlaced,
+}
+
+impl ReceivedPlacement {
+    /// The placement, with no hand-over.
+    pub(crate) fn placement(&self) -> ChildPlacement {
+        match self {
+            Self::Placed { placed, .. } => ChildPlacement::Placed(*placed),
+            Self::NotPlaced => ChildPlacement::NotPlaced,
+        }
+    }
+}
 
 /// Whether a child took a submitted task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,10 +159,13 @@ pub enum ChildPlacement {
 impl PlacementReceipt {
     /// Wait until a child takes the task, or until the task ends before a
     /// child takes it.
-    pub async fn placement(self) -> ChildPlacement {
+    pub(crate) async fn placement(self) -> ReceivedPlacement {
         match self.0.await {
-            Ok(placed) => ChildPlacement::Placed(placed),
-            Err(_no_child_took_it) => ChildPlacement::NotPlaced,
+            Ok(PlacedHandOver { placed, hand_over }) => ReceivedPlacement::Placed {
+                placed,
+                _hand_over: hand_over,
+            },
+            Err(_no_child_took_it) => ReceivedPlacement::NotPlaced,
         }
     }
 }
@@ -145,10 +186,24 @@ impl ChildPlacement {
 }
 
 /// A watched placement: the watch that a submit takes, and the receipt that
-/// its submitter waits on.
-pub fn watched_placement() -> (PlacementWatch, PlacementReceipt) {
+/// its submitter waits on. The hand-over of a placed attempt comes from
+/// `ends`.
+pub(crate) fn watched_placement(ends: &HeldEnds) -> (PlacementWatch, PlacementReceipt) {
     let (sender, receiver) = oneshot::channel();
-    (PlacementWatch(sender), PlacementReceipt(receiver))
+    (
+        PlacementWatch {
+            to: sender,
+            ends: ends.clone(),
+        },
+        PlacementReceipt(receiver),
+    )
+}
+
+/// A watched placement whose hand-over comes from held ends of its own, for
+/// the tests that do not read the hand-over.
+#[cfg(test)]
+pub(crate) fn test_watched_placement() -> (PlacementWatch, PlacementReceipt) {
+    watched_placement(&crate::worker::held_ends::test_held_ends())
 }
 
 /// Where the placement of one task goes, once its pool knows the execution
@@ -156,7 +211,7 @@ pub fn watched_placement() -> (PlacementWatch, PlacementReceipt) {
 enum PlacementNotice {
     Unwatched,
     Watched {
-        to: oneshot::Sender<Placed>,
+        watch: PlacementWatch,
         child_execution: ExecutionClass,
     },
 }
@@ -173,7 +228,7 @@ pub(super) struct Answer {
 impl Answer {
     #[cfg(test)]
     pub(super) fn new(sender: oneshot::Sender<AttemptEnd>) -> Self {
-        let (watch, _receipt) = watched_placement();
+        let (watch, _receipt) = test_watched_placement();
         Self::watched(sender, watch, ExecutionClass::Isolated)
     }
 
@@ -185,7 +240,7 @@ impl Answer {
         child_execution: ExecutionClass,
     ) -> Self {
         let placement = PlacementNotice::Watched {
-            to: watch.0,
+            watch,
             child_execution,
         };
         Self {
@@ -196,22 +251,29 @@ impl Answer {
     }
 
     /// The frame goes to the child `pid`: from now on, an answer that never
-    /// comes means its end is not known. A watched placement is told now.
+    /// comes means its end is not known. A watched placement is told now,
+    /// with the hand-over that the attempt takes now: the slot still holds
+    /// the dispatch of the run, so the attempt is held for liveness with no
+    /// gap until its end is read.
     pub(super) fn child_took_it(&mut self, pid: ProcessId) {
         self.fallback = AttemptEnd::EndUnknown { pid };
         match std::mem::replace(&mut self.placement, PlacementNotice::Unwatched) {
             PlacementNotice::Unwatched => {}
             PlacementNotice::Watched {
-                to,
+                watch,
                 child_execution,
             } => {
-                // The submitter may have gone away; the placement is then
-                // not needed.
-                let _unread = to.send(Placed {
-                    child_pid: pid,
-                    child_execution,
-                    at: Instant::now(),
-                    wall: Utc::now(),
+                let hand_over = watch.ends.hand_over();
+                // The submitter may have gone away; the placement and its
+                // hand-over then drop at once.
+                let _unread = watch.to.send(PlacedHandOver {
+                    placed: Placed {
+                        child_pid: pid,
+                        child_execution,
+                        at: Instant::now(),
+                        wall: Utc::now(),
+                    },
+                    hand_over,
                 });
             }
         }
@@ -524,7 +586,7 @@ impl IsolatedPool {
         deadline: IsolatedDeadline,
         cancel_stop: IsolatedCancelStop,
     ) -> Submitted {
-        let (watch, _receipt) = watched_placement();
+        let (watch, _receipt) = test_watched_placement();
         self.submit_watched(task, input, work, deadline, cancel_stop, watch)
     }
 

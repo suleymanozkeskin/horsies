@@ -228,11 +228,15 @@ async fn a_finalizing_task_never_enters_the_beat_set() {
     drop(dispatch);
 
     assert_eq!(held.dispatches.held_task_ids(), Vec::<Uuid>::new());
-    assert!(held.dispatches.cancel_candidates().is_empty());
+    assert!(held.dispatches.stop_candidates().is_empty());
     assert_eq!(held.dispatches.held_child_pids(), Vec::new());
     assert!(matches!(
-        held.dispatches.request_cancel(task_id, claimed_at),
-        crate::worker::runner_beats::CancelRouting::NotHeld
+        held.dispatches.request_stop(
+            task_id,
+            claimed_at,
+            crate::worker::runner_beats::StopCause::OperatorCancel,
+        ),
+        crate::worker::runner_beats::StopRouting::NotHeld
     ));
     assert_eq!(held.tasks_at_risk(), TasksAtRisk::Held);
 
@@ -1129,6 +1133,7 @@ fn test_holder(url: &str, worker_id: &str) -> Holder {
         release_line: record.release_line,
         probe_interval: PROBE_INTERVAL,
         shared: SharedConfirmation::new(Instant::now()),
+        regained: crate::worker::held_ends::test_held_ends(),
         cancel: CancellationToken::new(),
     }
 }
@@ -1527,4 +1532,35 @@ fn an_immediate_fail_closed_exit_of_the_liveness_watch_gives_79() {
         .expect("the probe process runs");
     assert_eq!(status.code(), Some(LIVENESS_LOCK_LOST_EXIT_CODE));
     assert_eq!(LIVENESS_LOCK_LOST_EXIT_CODE, 79);
+}
+
+/// The longest wait for the wake of the held ends in the regain test.
+const REGAIN_WAKE_WAIT: Duration = Duration::from_secs(5);
+/// How long the regain test lets a waiter run to show that it stays asleep.
+const STAYS_ASLEEP: Duration = Duration::from_millis(50);
+
+/// A confirmation of the lock after a loss wakes the held ends that wait
+/// between two sends; a confirmation while the lock is held wakes nothing.
+#[tokio::test]
+async fn a_confirmation_after_a_loss_wakes_the_held_ends() {
+    let holder = test_holder("postgresql://horsies@127.0.0.1:1/horsies", "regain-worker");
+    let ends = holder.regained.clone();
+    let waiter = tokio::spawn(async move { ends.lock_regained().await });
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+
+    holder.confirm(Instant::now());
+    tokio::time::sleep(STAYS_ASLEEP).await;
+    assert!(
+        !waiter.is_finished(),
+        "a confirmation while held woke the ends"
+    );
+
+    holder.shared.lose("the session was lost".to_owned());
+    holder.confirm(Instant::now());
+    tokio::time::timeout(REGAIN_WAKE_WAIT, waiter)
+        .await
+        .expect("the regain wakes the held ends")
+        .expect("the waiter ends");
 }

@@ -15,9 +15,8 @@ use crate::core::task::{CustomCode, Execution, TaskErrorCode};
 use crate::core::{BuiltInTaskCode, OutcomeCode};
 use crate::events::{
     self, AttemptErrorCode, AttemptRecord, AttemptStart, ChildResult, LostClaimEnd,
-    OperatorCancelEnd,
-    RetryCount, RunTrace, SlotIndex, SlotRecovered, TraceCarrierText, WorkerDecision, WorkerIdText,
-    WorkflowPlace,
+    OperatorCancelEnd, RetryCount, RunTrace, SlotIndex, SlotRecovered, TraceCarrierText,
+    WorkerDecision, WorkerIdText, WorkflowPlace,
 };
 use crate::telemetry::labels::ReleaseReason;
 use crate::telemetry::registry::SampleValue;
@@ -914,8 +913,16 @@ fn each_settlement_gives_one_attempt_recorded_with_its_record() {
         ),
         (Settlement::LeftToRecovery, AttemptRecord::LeftToRecovery),
         (
-            Settlement::RetriesExhausted,
-            AttemptRecord::RetriesExhausted,
+            Settlement::EndWriteSpanEnded(crate::events::SpanEndState::RowUnchanged),
+            AttemptRecord::EndWriteSpanEnded {
+                last_send: crate::events::SpanEndState::RowUnchanged,
+            },
+        ),
+        (
+            Settlement::EndWriteSpanEnded(crate::events::SpanEndState::CommitUnknown),
+            AttemptRecord::EndWriteSpanEnded {
+                last_send: crate::events::SpanEndState::CommitUnknown,
+            },
         ),
         (Settlement::WriteFailed, AttemptRecord::WriteFailed),
     ];

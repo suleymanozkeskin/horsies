@@ -286,6 +286,14 @@ enum Hold {
     Lost { cause: String },
 }
 
+/// What the hold was before a confirmation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HoldBefore {
+    Confirmed,
+    /// The confirmation regained the lock after a loss.
+    Lost,
+}
+
 /// What the holder last confirmed, shared with the watchdog thread.
 #[derive(Debug, Clone)]
 struct Confirmation {
@@ -312,13 +320,19 @@ impl SharedConfirmation {
             .clone()
     }
 
-    /// A statement that started at `started` confirmed the lock.
-    fn confirm(&self, started: Instant) {
+    /// A statement that started at `started` confirmed the lock. Returns
+    /// what the hold was before.
+    fn confirm(&self, started: Instant) -> HoldBefore {
         let mut confirmation = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = match confirmation.hold {
+            Hold::Confirmed => HoldBefore::Confirmed,
+            Hold::Lost { .. } => HoldBefore::Lost,
+        };
         *confirmation = Confirmation {
             confirmed_at: confirmation.confirmed_at.max(started),
             hold: Hold::Confirmed,
         };
+        before
     }
 
     /// The lock is not confirmed since the last confirmation, for `cause`.
@@ -488,6 +502,7 @@ pub(crate) async fn start_liveness_lock(
     // returns, so every peer read that returns this worker comes after it.
     let (dropped, _start_verdict) = DroppedSessions::MayHoldUnrecorded.after_answer(take);
     let shared = SharedConfirmation::new(started);
+    let regained = held.ends.clone();
     let (watch_stop, stop_received) = std::sync::mpsc::channel::<()>();
     let context = WatchContext {
         shared: shared.clone(),
@@ -522,6 +537,7 @@ pub(crate) async fn start_liveness_lock(
                 release_line: record.release_line,
                 probe_interval: rule.probe_interval,
                 shared,
+                regained,
                 cancel: holder_cancel.clone(),
             },
             session,
@@ -599,7 +615,21 @@ struct Holder {
     release_line: ReleaseLine,
     probe_interval: Duration,
     shared: SharedConfirmation,
+    /// Woken at each confirmation after a loss: its ends that wait between
+    /// two sends send again at once.
+    regained: HeldEnds,
     cancel: CancellationToken,
+}
+
+impl Holder {
+    /// A statement that started at `started` confirmed the lock. A
+    /// confirmation after a loss wakes the held ends.
+    fn confirm(&self, started: Instant) {
+        match self.shared.confirm(started) {
+            HoldBefore::Lost => self.regained.note_lock_regained(),
+            HoldBefore::Confirmed => {}
+        }
+    }
 }
 
 /// How one held session ended.
@@ -676,7 +706,7 @@ async fn hold(
                         dropped = next;
                         match verdict {
                             TakeVerdict::Confirms => {
-                                holder.shared.confirm(started);
+                                holder.confirm(started);
                                 tracing::info!(
                                     worker_id = %holder.worker_id,
                                     held = ?take,
@@ -719,7 +749,7 @@ async fn hold_session(
         let started = Instant::now();
         match take {
             LockTake::Taken => match session.probe().await {
-                Ok(()) => holder.shared.confirm(started),
+                Ok(()) => holder.confirm(started),
                 Err(failure) => return HoldEnd::Lost(failure.to_string()),
             },
             LockTake::HeldElsewhere => match session.take().await {
@@ -733,7 +763,7 @@ async fn hold_session(
                     let (next, verdict) = dropped.after_answer(now_held);
                     *dropped = next;
                     match verdict {
-                        TakeVerdict::Confirms => holder.shared.confirm(started),
+                        TakeVerdict::Confirms => holder.confirm(started),
                         TakeVerdict::Unconfirmed => {
                             holder.shared.lose(UNRECORDED_HOLDER_CAUSE.to_owned());
                         }

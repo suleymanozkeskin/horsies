@@ -6,9 +6,10 @@
 //! - A task that never reached a child goes back to the queue.
 //! - A reported success and a lost child each end the row.
 //! - A crash write on a row that this claim no longer holds writes nothing.
-//! - A write that cannot reach the database is sent again at most three
-//!   times (phase 2: five), then the end is left to recovery; it never reads
-//!   as written. An error that cannot clear is not sent again.
+//! - A write that cannot reach the database is sent again while its
+//!   end-write span has time left (phase 2: five more times), then the end
+//!   is left to recovery; it never reads as written. An error that cannot
+//!   clear is not sent again.
 //! - After the write for a lost child, a phase-2 error that can clear is
 //!   tried again until the node finishes.
 
@@ -47,6 +48,7 @@ fn writer(broker: Arc<PostgresBroker>) -> OutcomeWriter {
         WORKER.to_owned(),
         PayloadPolicy::default(),
         successes,
+        crate::worker::executor::slots::outcome::test_holding(),
     )
 }
 
@@ -367,13 +369,16 @@ async fn a_release_that_cannot_reach_the_database_is_not_written() {
             AttemptEnd::NotDispatched(NotRunCause::QueueFull),
         )
         .await;
-    assert_eq!(settled, Settlement::RetriesExhausted);
+    assert_eq!(
+        settled,
+        Settlement::EndWriteSpanEnded(crate::events::SpanEndState::RowUnchanged)
+    );
 }
 
 /// An end of a run whose task an operator cancelled sends no statement:
 /// the cancel statement recorded the attempt and moved the row. On a
 /// database that cannot be reached, any statement would end as
-/// `RetriesExhausted`; each cancelled end settles as `RecordedByCancel`.
+/// `EndWriteSpanEnded`; each cancelled end settles as `RecordedByCancel`.
 #[tokio::test]
 async fn a_cancelled_end_sends_no_statement() {
     let ends = [
@@ -396,7 +401,7 @@ async fn a_cancelled_end_sends_no_statement() {
 
 /// An end of a run whose claim is lost sends no statement: the row belongs
 /// to recovery or to the later claim. On a database that cannot be reached,
-/// any statement would end as `RetriesExhausted`; each lost-claim end
+/// any statement would end as `EndWriteSpanEnded`; each lost-claim end
 /// settles as `NotHeld`.
 #[tokio::test]
 async fn a_claim_lost_end_sends_no_statement() {
@@ -560,26 +565,27 @@ async fn a_crash_write_on_a_row_this_claim_does_not_hold_writes_nothing() {
 /// `::test_future_retryable_spawns_future_retry` and
 /// `TestRetryFinalizeFuture::test_requeue_db_error_delegates_to_handle_finalize_error`:
 /// the write of a reported value and the write of a lost child, when they
-/// cannot reach the database, are each sent again three times, after waits
-/// of 0.5 s, 1 s and 2 s; then the end is left to recovery.
+/// cannot reach the database, are sent again after waits of 0.5 s, 1 s and
+/// 2 s while the end-write span has time left; the span ends the sends and
+/// the end is left to recovery, with the row unchanged.
 #[tokio::test]
-async fn a_write_that_cannot_reach_the_database_is_sent_three_more_times() {
+async fn a_write_that_cannot_reach_the_database_is_sent_again_until_its_span_ends() {
     let ends = [crashed(), reported_value()];
-    let three_waits: f64 = (1..=3).map(phase_retry_delay).sum();
-    let four_waits = three_waits + phase_retry_delay(4);
+    let span = crate::worker::executor::slots::outcome::TEST_END_WRITE_SPAN;
     for end in ends {
         let started = std::time::Instant::now();
         let settled = writer(unreachable_broker())
             .settle(&claimed_now(), end.clone())
             .await;
         let elapsed = started.elapsed();
-        assert_eq!(settled, Settlement::RetriesExhausted, "{end:?}");
-        assert!(
-            elapsed >= Duration::from_secs_f64(three_waits),
-            "{end:?}: {elapsed:?}"
+        assert_eq!(
+            settled,
+            Settlement::EndWriteSpanEnded(crate::events::SpanEndState::RowUnchanged),
+            "{end:?}"
         );
+        assert!(elapsed >= span, "{end:?}: {elapsed:?}");
         assert!(
-            elapsed < Duration::from_secs_f64(four_waits),
+            elapsed < span + Duration::from_secs_f64(phase_retry_delay(1)),
             "{end:?}: {elapsed:?}"
         );
     }
@@ -653,4 +659,36 @@ fn the_retry_wait_doubles_up_to_its_cap() {
     let waits: Vec<f64> = (1..=7).map(phase_retry_delay).collect();
     assert_eq!(waits, vec![0.5, 1.0, 2.0, 4.0, 8.0, 15.0, 15.0]);
     assert_eq!(phase_retry_delay(1_000), 15.0);
+}
+
+/// An end that the worker does not hold (no held results budget) gets one
+/// send: on a database that cannot be reached, that send fails once and the
+/// span ends at once with the row unchanged; no wait and no second send
+/// follow.
+#[tokio::test]
+async fn an_end_that_is_not_held_is_sent_once_on_a_database_that_cannot_be_reached() {
+    let broker = unreachable_broker();
+    let successes = crate::worker::executor::slots::outcome::test_successes(&broker, WORKER);
+    let writer = OutcomeWriter::new(
+        broker,
+        crate::test_support::child_specs::no_child_specs(),
+        WORKER.to_owned(),
+        PayloadPolicy::default(),
+        successes,
+        crate::worker::executor::slots::outcome::test_holding_without_budget(),
+    );
+    for end in [crashed(), reported_value()] {
+        let started = std::time::Instant::now();
+        let settled = writer.settle(&claimed_now(), end.clone()).await;
+        assert_eq!(
+            settled,
+            Settlement::EndWriteSpanEnded(crate::events::SpanEndState::RowUnchanged),
+            "{end:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs_f64(phase_retry_delay(1)),
+            "{end:?}: a wait between sends passed: {:?}",
+            started.elapsed()
+        );
+    }
 }

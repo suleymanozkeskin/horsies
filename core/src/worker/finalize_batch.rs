@@ -27,6 +27,11 @@
 //!
 //! An answer resolves only after the statement of its batch returned: an
 //! `Applied` row is committed when its writer reads it.
+//!
+//! Each row comes with the end of the end-write span of its send. The
+//! statement of a batch has the end-write deadline of its earliest row: the
+//! runner heartbeat interval, or the time left to that row's span end when
+//! it is shorter. So no row's send runs past its own span.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
@@ -37,6 +42,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use tokio::sync::oneshot;
 use tokio::task::{JoinError, JoinSet};
+use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::core::config::child_sizing::{FINALIZE_BATCH_FLUSHERS, PARENT_POOL_CLAIM_CONNECTIONS};
@@ -64,11 +70,12 @@ const STEADY_FLUSHERS: usize = FINALIZE_BATCH_FLUSHERS as usize;
 /// One plain success to write: the task, the claim generation that fences
 /// the write, the result envelope text that history stores, and the
 /// placement of the attempt that the phase record of its attempt row keeps.
+/// The envelope is shared: a send again clones the pointer, not the text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlainSuccess {
     pub task_id: Uuid,
     pub claimed_at: DateTime<Utc>,
-    pub result_json: String,
+    pub result_json: Arc<str>,
     pub placement: AttemptPlacement,
 }
 
@@ -113,6 +120,10 @@ impl SuccessBatch {
         &self.rows
     }
 }
+
+/// The end of the end-write span of one row's send: the statement that
+/// carries the row ends by then (and by its deadline plus the cancel end).
+pub type SpanEnd = Instant;
 
 /// Why the statement of a batch gave no outcome per row. The same error is
 /// the answer of every row of the batch.
@@ -230,13 +241,16 @@ impl BatchOutcomes {
 /// Writes one batch as one statement: the batched success statement on the
 /// worker pool, or a scripted write in a test.
 pub trait SuccessBatchWrite: Send + Sync + 'static {
-    /// Write `batch` in one statement, on one checkout of the worker pool.
+    /// Write `batch` in one statement, on one checkout of the worker pool,
+    /// with the end-write deadline of `span_end`, the earliest span end of
+    /// its rows.
     ///
     /// Outcomes: `Ok` with one outcome per row; `Err` with the error of the
     /// statement, which every row of the batch gets.
     fn write(
         &self,
         batch: &SuccessBatch,
+        span_end: SpanEnd,
     ) -> impl Future<Output = Result<BatchOutcomes, BatchWriteError>> + Send;
 }
 
@@ -376,6 +390,7 @@ struct RowKey(u64);
 struct QueuedRow {
     key: RowKey,
     row: PlainSuccess,
+    span_end: SpanEnd,
 }
 
 /// Why a submit is refused. Both are defects of the caller.
@@ -413,6 +428,7 @@ impl State {
     fn admit(
         &mut self,
         row: PlainSuccess,
+        span_end: SpanEnd,
         answer: oneshot::Sender<RowAnswer>,
         max_queued_rows: NonZeroUsize,
         bounds: FlusherBounds,
@@ -428,7 +444,7 @@ impl State {
         }
         let key = RowKey(self.next_key);
         self.next_key = self.next_key.wrapping_add(1);
-        self.queue.push_back(QueuedRow { key, row });
+        self.queue.push_back(QueuedRow { key, row, span_end });
         let _absent = self.answers.insert(key, answer);
         let role = match (
             self.running.steady < bounds.steady,
@@ -540,7 +556,7 @@ impl<W: SuccessBatchWrite> Shared<W> {
     /// unknown outcome, a broken contract) is the answer of every row.
     async fn write_and_answer(&self, rows: &[QueuedRow]) {
         let batch = batch_of(rows);
-        let error = match self.write.write(&batch).await {
+        let error = match self.write.write(&batch, earliest_span_end(rows)).await {
             Ok(outcomes) => {
                 tracing::debug!(rows = rows.len(), "the finalize batch wrote its rows");
                 for (queued, outcome) in rows.iter().zip(outcomes.into_outcomes()) {
@@ -579,7 +595,7 @@ impl<W: SuccessBatchWrite> Shared<W> {
     /// Write one row as a batch of one.
     async fn write_alone(&self, queued: &QueuedRow) -> RowAnswer {
         let batch = batch_of(std::slice::from_ref(queued));
-        match self.write.write(&batch).await {
+        match self.write.write(&batch, queued.span_end).await {
             Ok(outcomes) => Ok(outcomes
                 .into_outcomes()
                 .into_iter()
@@ -609,6 +625,15 @@ fn after_failure(error: &BatchWriteError, rows: usize) -> AfterFailure {
         ) => AfterFailure::AnswerEveryRow,
         (BatchWriteError::Refused { .. }, _) => AfterFailure::WriteEachAlone,
     }
+}
+
+/// The earliest span end of `rows`, which [`State::take_batch`] took: one
+/// row at least. Pure.
+fn earliest_span_end(rows: &[QueuedRow]) -> SpanEnd {
+    rows.iter()
+        .map(|queued| queued.span_end)
+        .min()
+        .expect("take_batch takes at least one row")
 }
 
 /// The batch of rows that [`State::take_batch`] took: 1 to the maximum, no
@@ -785,21 +810,27 @@ impl<W: SuccessBatchWrite> FinalizeBatcher<W> {
         self.shared.lock_state().running
     }
 
-    /// Queue `row` and start the flusher that the flush rule asks for.
-    /// Returns at once; the row is queued when this returns.
+    /// Queue `row`, whose send ends by `span_end`, and start the flusher
+    /// that the flush rule asks for. Returns at once; the row is queued when
+    /// this returns.
     ///
     /// Must run inside a tokio runtime: a flusher is a task.
     ///
     /// Panics (defects of the caller): the batcher is closed; the queue
     /// holds `max_queued_rows` rows. Also raises the panic of a flusher that
     /// ended with one.
-    pub fn submit(&self, row: PlainSuccess) -> PendingRow {
+    pub fn submit(&self, row: PlainSuccess, span_end: SpanEnd) -> PendingRow {
         let task_id = row.task_id;
         let (sender, receiver) = oneshot::channel();
         let (admitted, flusher_panic) = {
             let mut state = self.shared.lock_state();
-            let admitted =
-                state.admit(row, sender, self.shared.max_queued_rows, self.shared.bounds);
+            let admitted = state.admit(
+                row,
+                span_end,
+                sender,
+                self.shared.max_queued_rows,
+                self.shared.bounds,
+            );
             if let Ok(Some(role)) = admitted {
                 let _abort = state.flushers.spawn(flush(Arc::clone(&self.shared), role));
             }
@@ -820,10 +851,10 @@ impl<W: SuccessBatchWrite> FinalizeBatcher<W> {
         }
     }
 
-    /// Queue `row` and wait for its answer ([`FinalizeBatcher::submit`],
-    /// then [`PendingRow::answer`]).
-    pub async fn complete(&self, row: PlainSuccess) -> RowAnswer {
-        self.submit(row).answer().await
+    /// Queue `row`, whose send ends by `span_end`, and wait for its answer
+    /// ([`FinalizeBatcher::submit`], then [`PendingRow::answer`]).
+    pub async fn complete(&self, row: PlainSuccess, span_end: SpanEnd) -> RowAnswer {
+        self.submit(row, span_end).answer().await
     }
 
     /// Refuse new rows, and wait up to `timeout` for the flushers to write

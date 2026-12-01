@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use super::outcome::{
     crash_recovery_writes, killed_child_write, retry_request, task_error_write,
-    timeout_recovery_writes, timeout_write, worker_failure_write, WriteStage,
+    timeout_recovery_writes, timeout_write, worker_failure_write,
 };
 use super::pool::Answer;
 use super::scripted::{drop_bytes, exit_at_stop, take_init, ScriptCount, Shown};
@@ -641,13 +641,11 @@ fn a_killed_child_write_stores_the_task_and_the_worker() {
     assert_eq!(stored_error_data(&recovery.result_json), expected);
 }
 
-/// Python `_max_retries_of`: the timeout write, crash recovery and phase 1
-/// are each sent again at most 3 times.
+/// Python `_FINALIZE_TIMEOUT_MAX_RETRIES`: the `TASK_TIMEOUT` write hands
+/// over to its crash-recovery form after its first send and 3 more.
 #[test]
-fn each_write_stage_keeps_the_retry_bound_of_python() {
-    assert_eq!(WriteStage::PhaseOne.max_retries(), 3);
-    assert_eq!(WriteStage::TimeoutWrite.max_retries(), 3);
-    assert_eq!(WriteStage::CrashRecovery.max_retries(), 3);
+fn the_timeout_write_hands_over_after_four_sends() {
+    assert_eq!(super::outcome::TIMEOUT_WRITE_SENDS.get(), 4);
 }
 
 /// The `data` of the error that a failed-attempt write stores.

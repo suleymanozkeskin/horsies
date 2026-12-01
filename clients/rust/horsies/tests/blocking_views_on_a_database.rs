@@ -364,7 +364,7 @@ async fn complete_the_task(database: &TestDatabase, worker: &PostgresBroker, tas
     let batch = SuccessBatch::new(vec![PlainSuccess {
         task_id,
         claimed_at,
-        result_json: success_text(SENT_VALUE),
+        result_json: success_text(SENT_VALUE).into(),
         placement: horsies_core::core::lifecycle::AttemptPlacement::NotObserved,
     }])
     .expect("a batch of one row");
@@ -424,7 +424,7 @@ async fn end_the_node(database: &TestDatabase, worker: &PostgresBroker, workflow
                 worker_id: WORKER.to_owned(),
                 claimed_at,
             },
-            result_json: success_text(ANSWER),
+            result_json: success_text(ANSWER).into(),
             placement: horsies_core::core::lifecycle::AttemptPlacement::NotObserved,
         })
         .await
