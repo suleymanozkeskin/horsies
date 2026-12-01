@@ -1,5 +1,5 @@
 //! A `sqlx::Transaction<'_, Postgres>` as the caller's transaction of a
-//! rerun.
+//! rerun or of a send.
 
 use horsies_core::{
     CallerColumn, CallerRow, CallerStatement, CallerTransaction, CallerType, SqlStateOf,
@@ -9,7 +9,8 @@ use sqlx::postgres::{PgArguments, PgRow};
 use sqlx::query::Query;
 use sqlx::{Postgres, Row, Transaction};
 
-/// The caller's `sqlx` transaction, for [`super::rerun_task_in`]. Each
+/// The caller's `sqlx` transaction, for [`super::rerun_task_in`] and for
+/// `TaskFunction::send_in` (through `AppTransaction`). Each
 /// statement runs with its positional text, each value bound with its own
 /// Rust type (the text casts every parameter), and each column is read as
 /// its declared type. Nothing commits: the caller commits or rolls back

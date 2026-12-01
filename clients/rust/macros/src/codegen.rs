@@ -109,9 +109,18 @@ fn task_module(
     let function_type = quote! { ::horsies::TaskFunction<#input, #output, #code> };
     let handle_type = quote! { ::horsies::TaskHandle<#output, #code> };
     let send_result = quote! { ::std::result::Result<#handle_type, ::horsies::TaskSendError> };
+    let send_in_result = quote! {
+        ::std::result::Result<
+            ::horsies::Queued<::horsies::TaskSendApplied<#output, #code>, ::horsies::TaskSendRefused>,
+            ::horsies::TaskSendInError<<__HorsiesCaller as ::horsies::CallerTransaction>::Error>,
+        >
+    };
     // The app parameter of the send helpers resolves at the definition site
     // of the expansion, so a task parameter named `app` binds apart from it.
     let app = syn::Ident::new("app", proc_macro2::Span::mixed_site());
+    // The transaction parameter of `send_in` binds apart from a task
+    // parameter named `transaction` in the same way.
+    let transaction = syn::Ident::new("transaction", proc_macro2::Span::mixed_site());
     let input_items = input_struct(signature);
     let fields_items = fields_module(signature);
     let send_params = send_params(signature);
@@ -175,6 +184,29 @@ fn task_module(
                     .await
             }
 
+            /// Send the task now through `app`, the app that registered
+            /// it, in `transaction`, a transaction that the caller owns.
+            /// The task commits or rolls back with the caller's writes.
+            ///
+            /// Errors: the errors of a send in the caller's transaction;
+            /// `ValidationFailed` when `app` does not register the task, and
+            /// nothing ran in `transaction`.
+            pub async fn send_in<__HorsiesCaller: ::horsies::CallerTransaction>(
+                #app: &::horsies::Horsies,
+                #transaction: &mut ::horsies::AppTransaction<'_, __HorsiesCaller>,
+                #send_params
+            ) -> #send_in_result {
+                let input: #input = #build_input;
+                ::horsies::__private::send_in_function::<
+                    #input,
+                    #output,
+                    #code,
+                    <__HorsiesCaller as ::horsies::CallerTransaction>::Error,
+                >(#app, TASK_NAME)?
+                    .send_in(#transaction, input)
+                    .await
+            }
+
             /// The send helpers with per-send options: a delay, a deadline,
             /// an idempotency key, a retention.
             pub fn with_options(options: ::horsies::TaskSendOptions) -> WithOptions {
@@ -204,6 +236,27 @@ fn task_module(
                     let input: #input = #build_input;
                     ::horsies::__private::send_function::<#input, #output, #code>(#app, TASK_NAME)?
                         .send_with_options(self.options, input)
+                        .await
+                }
+
+                /// Send the task through `app` with these options, in
+                /// `transaction`, a transaction that the caller owns.
+                ///
+                /// Errors: as `send_in`.
+                pub async fn send_in<__HorsiesCaller: ::horsies::CallerTransaction>(
+                    self,
+                    #app: &::horsies::Horsies,
+                    #transaction: &mut ::horsies::AppTransaction<'_, __HorsiesCaller>,
+                    #send_params
+                ) -> #send_in_result {
+                    let input: #input = #build_input;
+                    ::horsies::__private::send_in_function::<
+                        #input,
+                        #output,
+                        #code,
+                        <__HorsiesCaller as ::horsies::CallerTransaction>::Error,
+                    >(#app, TASK_NAME)?
+                        .send_in_with_options(#transaction, self.options, input)
                         .await
                 }
             }

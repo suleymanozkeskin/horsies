@@ -1,4 +1,5 @@
-//! A `tokio_postgres::Transaction` as the caller's transaction of a rerun.
+//! A `tokio_postgres::Transaction` as the caller's transaction of a rerun
+//! or of a send.
 
 use horsies_core::{
     CallerColumn, CallerRow, CallerStatement, CallerTransaction, CallerType, SqlStateOf,
@@ -7,7 +8,8 @@ use horsies_core::{
 use tokio_postgres::types::{FromSql, ToSql};
 use tokio_postgres::{Row, Transaction};
 
-/// The caller's `tokio_postgres` transaction, for [`super::rerun_task_in`].
+/// The caller's `tokio_postgres` transaction, for [`super::rerun_task_in`]
+/// and for `TaskFunction::send_in` (through `AppTransaction`).
 /// Each statement runs with its positional text, each value with its own
 /// Rust type (the text casts every parameter), and each column is read as
 /// its declared type. Nothing commits: the caller commits or rolls back

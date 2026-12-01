@@ -128,6 +128,31 @@ mod tests {
         assert!(sized.send.retain_rerun_input_default);
     }
 
+    /// The task-send manifest keeps the app's declared app databases, so a
+    /// task body's send in the caller's transaction resolves the names that
+    /// the app declares.
+    #[test]
+    fn the_task_send_manifest_keeps_the_app_databases_of_the_app() {
+        use crate::core::config::app_databases::{AppDatabaseLocation, AppDatabases};
+        let mut app = test_producer_manifest();
+        app.app_databases =
+            AppDatabases::new([("core", AppDatabaseLocation::SameAsHorsiesDatabase)])
+                .expect("core is an app database name")
+                .manifest();
+        let connections = TaskSendPool::new(3).expect("3 is a task-send pool");
+        let sized = task_send_manifest(&app, connections);
+        assert_eq!(sized.app_databases, app.app_databases);
+        let handle = CoreConnection::new(sized, PoolProfile::Producer, ClientFamily::Rust);
+        assert_eq!(
+            handle
+                .app_database("core")
+                .expect("the child's handle declares core")
+                .name()
+                .as_str(),
+            "core"
+        );
+    }
+
     /// No child host runs in a test process, so nothing is published.
     #[test]
     fn a_process_with_no_child_host_has_no_child_producer() {

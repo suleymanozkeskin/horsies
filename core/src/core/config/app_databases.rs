@@ -145,7 +145,11 @@ pub enum AppDatabasesRefused {
 
 /// The app databases that an app declares: at most [`MAX_APP_DATABASES`],
 /// each name once. Empty when the app declares none. Frozen.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+///
+/// The JSON form is the manifest form ([`AppDatabasesManifest`]): a map from
+/// the entry name to its entry, `{"core": {"kind": "SAME_AS_HORSIES_DATABASE"}}`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(from = "AppDatabasesManifest", into = "AppDatabasesManifest")]
 pub struct AppDatabases {
     entries: BTreeMap<AppDatabaseName, AppDatabaseLocation>,
 }
@@ -157,14 +161,16 @@ impl AppDatabases {
         Self::default()
     }
 
-    /// The set of `entries`, by name.
+    /// The set of `entries`, by name. An entry's location is any value that
+    /// converts into an [`AppDatabaseLocation`]: a client passes its own
+    /// opaque location value, so its users never match on the core enum.
     ///
     /// Errors: [`AppDatabasesRefused`] for more than [`MAX_APP_DATABASES`]
     /// entries, a name outside the name rule, or a name given twice.
-    pub fn new<'a>(
-        entries: impl IntoIterator<Item = (&'a str, AppDatabaseLocation)>,
+    pub fn new<'a, L: Into<AppDatabaseLocation>>(
+        entries: impl IntoIterator<Item = (&'a str, L)>,
     ) -> Result<Self, AppDatabasesRefused> {
-        let given: Vec<(&str, AppDatabaseLocation)> = entries.into_iter().collect();
+        let given: Vec<(&str, L)> = entries.into_iter().collect();
         if given.len() > MAX_APP_DATABASES {
             return Err(AppDatabasesRefused::TooMany { given: given.len() });
         }
@@ -172,7 +178,7 @@ impl AppDatabases {
         for (position, (name, location)) in given.into_iter().enumerate() {
             let name = AppDatabaseName::parse(name)
                 .map_err(|cause| AppDatabasesRefused::Name { position, cause })?;
-            if parsed.insert(name, location).is_some() {
+            if parsed.insert(name, location.into()).is_some() {
                 return Err(AppDatabasesRefused::Duplicate { position });
             }
         }
@@ -274,6 +280,18 @@ impl TryFrom<BTreeMap<String, AppDatabaseManifest>> for AppDatabasesManifest {
             (name.as_str(), location)
         }))?;
         Ok(manifest)
+    }
+}
+
+impl From<AppDatabasesManifest> for AppDatabases {
+    fn from(manifest: AppDatabasesManifest) -> Self {
+        manifest.app_databases()
+    }
+}
+
+impl From<AppDatabases> for AppDatabasesManifest {
+    fn from(databases: AppDatabases) -> Self {
+        databases.manifest()
     }
 }
 
@@ -416,5 +434,27 @@ mod tests {
             serde_json::from_str::<AppDatabasesManifest>(r#"{"core":{"kind":"SEPARATE"}}"#)
                 .is_err()
         );
+    }
+
+    /// The JSON form of a declared set is its manifest form, and its parser
+    /// applies the same rules.
+    #[test]
+    fn a_declared_set_has_the_json_form_of_the_manifest() {
+        let databases =
+            AppDatabases::new([("core", AppDatabaseLocation::SameAsHorsiesDatabase)]).unwrap();
+        let text = serde_json::to_string(&databases).unwrap();
+        assert_eq!(text, r#"{"core":{"kind":"SAME_AS_HORSIES_DATABASE"}}"#);
+        assert_eq!(
+            serde_json::from_str::<AppDatabases>(&text).unwrap(),
+            databases
+        );
+        assert_eq!(
+            serde_json::from_str::<AppDatabases>("{}").unwrap(),
+            AppDatabases::none()
+        );
+        assert!(serde_json::from_str::<AppDatabases>(
+            r#"{"Core":{"kind":"SAME_AS_HORSIES_DATABASE"}}"#
+        )
+        .is_err());
     }
 }
