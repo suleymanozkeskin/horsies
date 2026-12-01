@@ -258,7 +258,7 @@ def promote_standby(
     wait_seconds: int = DEFAULT_PROMOTE_WAIT_S,
     poll_s: float = DEFAULT_POLL_INTERVAL_S,
 ) -> tuple[bool, int]:
-    """Promote ``standby_db_url`` to primary and wait until recovery ends and timeline advances."""
+    """Promote ``standby_db_url`` to primary, flush end-of-recovery checkpoint, and return timeline."""
     with psycopg.connect(standby_db_url, connect_timeout=DB_CONNECT_TIMEOUT_S, autocommit=True) as conn:
         with conn.cursor() as cur:
             cur.execute('SELECT pg_promote(true, %s)', (wait_seconds,))
@@ -272,6 +272,17 @@ def promote_standby(
         try:
             last_in_recovery, last_timeline = fetch_node_role_and_timeline(standby_db_url)
             if not last_in_recovery:
+                # PostgreSQL fast promotion exits recovery before the spread
+                # end-of-recovery checkpoint completes, so pg_control_checkpoint()
+                # continues reporting the old timeline until CHECKPOINT flushes pg_control.
+                with psycopg.connect(
+                    standby_db_url,
+                    connect_timeout=DB_CONNECT_TIMEOUT_S,
+                    autocommit=True,
+                ) as ckpt_conn:
+                    with ckpt_conn.cursor() as ckpt_cur:
+                        ckpt_cur.execute('CHECKPOINT')
+                last_in_recovery, last_timeline = fetch_node_role_and_timeline(standby_db_url)
                 return promoted, last_timeline
         except psycopg.Error:
             pass

@@ -365,3 +365,58 @@ def test_tier2_compose_workflow_and_manifest_contracts() -> None:
     markers = _extract_fault_row_markers(REPO_ROOT)
     assert 'L24' in markers
     assert 'L25' in markers
+
+
+def test_promote_standby_flushes_checkpoint_before_reading_timeline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import faults.tier2.harness.replication as repl_mod
+
+    executed_sql: list[str] = []
+    checkpoint_done = False
+
+    class _FakeCursor:
+        def __enter__(self) -> _FakeCursor:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def execute(self, sql: str, params: object = None) -> None:
+            nonlocal checkpoint_done
+            executed_sql.append(sql)
+            if sql.strip().upper() == 'CHECKPOINT':
+                checkpoint_done = True
+
+        def fetchone(self) -> tuple[object, ...]:
+            return (True,)
+
+    class _FakeConn:
+        def __enter__(self) -> _FakeConn:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def cursor(self) -> _FakeCursor:
+            return _FakeCursor()
+
+    def _fake_connect(db_url: str, **kwargs: object) -> _FakeConn:
+        assert db_url == 'postgresql://standby/test'
+        assert kwargs.get('autocommit') is True
+        return _FakeConn()
+
+    def _fake_role_and_timeline(db_url: str) -> tuple[bool, int]:
+        assert db_url == 'postgresql://standby/test'
+        # Before CHECKPOINT, pg_control_checkpoint() still reports timeline 1;
+        # after CHECKPOINT, pg_control reports promoted timeline 2.
+        return (False, 2 if checkpoint_done else 1)
+
+    monkeypatch.setattr(repl_mod.psycopg, 'connect', _fake_connect)
+    monkeypatch.setattr(repl_mod, 'fetch_node_role_and_timeline', _fake_role_and_timeline)
+
+    promoted, timeline = repl_mod.promote_standby('postgresql://standby/test', wait_seconds=5, poll_s=0.01)
+    assert promoted is True
+    assert timeline == 2
+    assert any('pg_promote' in sql for sql in executed_sql)
+    assert any(sql.strip().upper() == 'CHECKPOINT' for sql in executed_sql)

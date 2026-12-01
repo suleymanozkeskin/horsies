@@ -27,7 +27,8 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import Any, Final
+from typing import Any, Final, assert_never
+from uuid import UUID
 
 import psycopg
 import pytest
@@ -47,7 +48,14 @@ from horsies import (
     WorkflowSpec,
     is_ok,
 )
-from horsies.monitoring import TaskDetail
+from horsies.monitoring import (
+    MonitoringQueryDatabaseOperationFailed,
+    MonitoringQueryHistoryContractViolation,
+    TaskDetail,
+    WorkflowNodeDetail,
+    WorkflowRunDetail,
+    get_workflow_node,
+)
 
 from faults.tier1.app import instance
 from faults.tier1.app.config import (
@@ -72,8 +80,10 @@ from faults.tier1.harness.metrics import (
 from faults.tier1.harness.public_api import (
     MIN_WAIT_SLICE_MS,
     TERMINAL_TASK_STATUSES,
+    TERMINAL_WORKFLOW_STATUSES,
     TRANSIENT_READ_RETRY_S,
     MonitoringReadError,
+    MonitoringReadErrorKind,
     count_live_tasks,
     read_task_detail,
     read_workflow_detail,
@@ -356,17 +366,40 @@ def _build_tier2_diamond_workflow(
     )
 
 
-async def _wait_workflow_terminal(
+async def _read_workflow_node_detail(
     workflow_id: str,
+    node_index: int,
+) -> WorkflowNodeDetail | None:
+    """Read per-node detail and attempt history through ``horsies.monitoring.get_workflow_node``."""
+    result = await get_workflow_node(instance.app, workflow_id, node_index)
+    match result:
+        case Ok(ok_value=detail):
+            return detail
+        case Err(err_value=MonitoringQueryDatabaseOperationFailed() as err):
+            raise MonitoringReadError(
+                MonitoringReadErrorKind.DATABASE_OPERATION_FAILED,
+                f'get_workflow_node({workflow_id}, {node_index}) database failure: {err.message}',
+            )
+        case Err(err_value=MonitoringQueryHistoryContractViolation() as err):
+            raise MonitoringReadError(
+                MonitoringReadErrorKind.HISTORY_CONTRACT_VIOLATION,
+                f'get_workflow_node({workflow_id}, {node_index}) history contract violation: {err.message}',
+            )
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+async def _wait_workflow_terminal(
+    workflow_id: UUID,
     *,
     timeout_s: float = WORKFLOW_WAIT_TIMEOUT_S,
-) -> Any:
+) -> WorkflowRunDetail | None:
     deadline = time.monotonic() + timeout_s
-    last_detail = None
+    last_detail: WorkflowRunDetail | None = None
     while time.monotonic() < deadline:
         detail = await read_workflow_detail(instance.app, workflow_id)
         last_detail = detail
-        if detail is not None and detail.workflow.status in TERMINAL_TASK_STATUSES:
+        if detail is not None and detail.run.status in TERMINAL_WORKFLOW_STATUSES:
             return detail
         await asyncio.sleep(WORKFLOW_POLL_S)
     return last_detail
@@ -518,8 +551,10 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
     pre_keyed_tid = ''
     pre_keyed_key = f'l24_key_{run_id}'
     pre_keyed_label = f'l24_pre_keyed:{run_id}'
+    pre_wf_uuid: UUID | None = None
     pre_wf_id = ''
     pre_wf_label = f'l24_pre_{run_id[-6:]}'
+    inflight_wf_uuid: UUID | None = None
     inflight_wf_id = ''
     inflight_wf_label = f'l24_live_{run_id[-6:]}'
 
@@ -621,10 +656,11 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
             pre_wf_res = await pre_wf_spec.start_async()
             if not is_ok(pre_wf_res):
                 raise _PreFaultSetupError(f'pre-failover workflow start failed: {pre_wf_res}')
-            pre_wf_id = str(pre_wf_res.ok_value.workflow_id)
+            pre_wf_uuid = pre_wf_res.ok_value.workflow_id
+            pre_wf_id = str(pre_wf_uuid)
             expected_workflow_ids.append(pre_wf_id)
-            pre_wf_detail = await _wait_workflow_terminal(pre_wf_id, timeout_s=45.0)
-            if pre_wf_detail is None or pre_wf_detail.workflow.status != 'COMPLETED':
+            pre_wf_detail = await _wait_workflow_terminal(pre_wf_uuid, timeout_s=45.0)
+            if pre_wf_detail is None or pre_wf_detail.run.status != 'COMPLETED':
                 raise _PreFaultSetupError(
                     f'pre-failover workflow {pre_wf_id} did not complete: {pre_wf_detail}',
                 )
@@ -655,7 +691,8 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
             inflight_wf_res = await inflight_wf_spec.start_async()
             if not is_ok(inflight_wf_res):
                 raise _PreFaultSetupError(f'in-flight workflow start failed: {inflight_wf_res}')
-            inflight_wf_id = str(inflight_wf_res.ok_value.workflow_id)
+            inflight_wf_uuid = inflight_wf_res.ok_value.workflow_id
+            inflight_wf_id = str(inflight_wf_uuid)
             expected_workflow_ids.append(inflight_wf_id)
 
             for idx in range(L24_HELD_TASK_COUNT):
@@ -669,7 +706,7 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
                 f'{inflight_wf_label}_A_ready.json',
                 timeout_s=MARKER_READY_TIMEOUT_S,
             )
-            step_a_tid = str(step_a_marker['task_id'])
+            step_a_tid = UUID(str(step_a_marker['task_id']))
 
             # Prove all 3 attempts started on primary before fault.
             pg_before_fault = await asyncio.to_thread(
@@ -842,11 +879,12 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
                     and pre_keyed_detail.task_row.status == 'COMPLETED'
                     and len(pre_keyed_detail.attempts) == 1
                 )
-                pre_wf_after = await read_workflow_detail(instance.app, pre_wf_id)
+                assert pre_wf_uuid is not None and inflight_wf_uuid is not None
+                pre_wf_after = await read_workflow_detail(instance.app, pre_wf_uuid)
                 pre_completed_workflow_preserved = (
                     pre_wf_after is not None
-                    and pre_wf_after.workflow.status == 'COMPLETED'
-                    and len(pre_wf_after.tasks) == L24_DIAMOND_NODE_COUNT
+                    and pre_wf_after.run.status == 'COMPLETED'
+                    and len(pre_wf_after.nodes) == L24_DIAMOND_NODE_COUNT
                 )
 
                 # 8. Verify both held-end tasks commit once after restore on promoted standby.
@@ -884,18 +922,20 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
 
                 # 9. Verify in-flight diamond workflow completes phase-2 on promoted standby with 1 attempt per node.
                 inflight_wf_after = await _wait_workflow_terminal(
-                    inflight_wf_id,
+                    inflight_wf_uuid,
                     timeout_s=WORKFLOW_WAIT_TIMEOUT_S,
                 )
                 if inflight_wf_after is not None:
-                    inflight_wf_completed = inflight_wf_after.workflow.status == 'COMPLETED'
-                    for wf_node in inflight_wf_after.tasks:
-                        if wf_node.status == 'COMPLETED':
+                    inflight_wf_completed = inflight_wf_after.run.status == 'COMPLETED'
+                    for wf_node in inflight_wf_after.nodes:
+                        if wf_node.node_status == 'COMPLETED':
                             inflight_wf_completed_nodes += 1
-                        if wf_node.task_id is not None:
-                            node_detail = await read_task_detail(instance.app, wf_node.task_id)
-                            if node_detail is not None and len(node_detail.attempts) != 1:
-                                inflight_wf_duplicate_node_runs += 1
+                        node_detail = await _read_workflow_node_detail(
+                            inflight_wf_id,
+                            wf_node.node_index,
+                        )
+                        if node_detail is None or len(node_detail.attempts) != 1:
+                            inflight_wf_duplicate_node_runs += 1
                     expected_join = f'{inflight_wf_label}:joined:{inflight_wf_label}:B+{inflight_wf_label}:C'
                     wf_result = await inflight_wf_res.ok_value.get_async(wait_ms=10_000)
                     inflight_wf_join_output_exact = (
