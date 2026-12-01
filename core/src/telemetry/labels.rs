@@ -983,6 +983,7 @@ mod tests {
             StopReason::TaskExpired,
             StopReason::NodeNotLinked,
             StopReason::OrphanCancelled,
+            StopReason::StartRefused,
         ]);
         assert_positions(&[
             WriteStage::PhaseOne,
