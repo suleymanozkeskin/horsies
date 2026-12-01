@@ -633,6 +633,15 @@ pub const TASK_SEND_PAYLOAD: RecordClass = RecordClass {
                    claims with the same key it first sent.",
         },
         RecordField {
+            name: "idempotency_key_horizon_micros",
+            field_type: RecordFieldType::OptionalInt,
+            default: FieldDefault::NoneValue,
+            note: "The key horizon that the send resolved, in microseconds: the key's,\n\
+                   else the task's, else the app's. ``None`` exactly when\n\
+                   ``idempotency_key`` is ``None``. A replayed send claims with the same\n\
+                   horizon.",
+        },
+        RecordField {
             name: "retention_class_key",
             field_type: RecordFieldType::OptionalRetentionClassKey,
             default: FieldDefault::DefaultRetentionClassKey,
@@ -984,7 +993,10 @@ mod tests {
             good_until: None,
             enqueue_delay_seconds: Some(30),
             task_options: None,
-            idempotency_key: Some("key".to_owned()),
+            idempotency_key: Some(crate::core::task::send_types::SentKey {
+                key: "key".to_owned(),
+                horizon: crate::KeyHorizon::from_days(1).expect("one day is a key horizon"),
+            }),
             retention,
         };
         let defaulted = payload(crate::core::config::EnqueueRetention::Default);
@@ -1117,6 +1129,11 @@ mod tests {
                 (
                     "idempotency_key",
                     RecordFieldType::OptionalStr,
+                    FieldDefault::NoneValue
+                ),
+                (
+                    "idempotency_key_horizon_micros",
+                    RecordFieldType::OptionalInt,
                     FieldDefault::NoneValue
                 ),
                 (
@@ -1320,11 +1337,6 @@ mod tests {
             (
                 BrokerError::ClaimContract("ordinality 3 has no answer".to_owned()),
                 FailureCause::ContractViolation,
-                false,
-            ),
-            (
-                BrokerError::InvalidIdempotencyReservationWindow("0 s".to_owned()),
-                FailureCause::PreconditionFailed,
                 false,
             ),
         ];
@@ -2038,29 +2050,24 @@ mod tests {
         assert!(!underived.retryable());
     }
 
-    /// A value that does not serialize and a reservation window out of
-    /// range refuse a fact of the call: `INVALID_INPUT` with the error's
-    /// text and `NoCause()`.
+    /// A value that does not serialize refuses a fact of the call:
+    /// `INVALID_INPUT` with the error's text and `NoCause()`.
     #[test]
-    fn an_unserializable_value_and_a_window_out_of_range_are_invalid_input_with_no_cause() {
+    fn an_unserializable_value_is_invalid_input_with_no_cause() {
         let parse_error =
             serde_json::from_str::<serde_json::Value>("{").expect_err("the text is not JSON");
-        for error in [
-            BrokerError::Serialization(parse_error),
-            BrokerError::InvalidIdempotencyReservationWindow("0 s".to_owned()),
-        ] {
-            let text = error.to_string();
-            let refused = DatabaseOperationError::enqueue_error(SENT_TASK, error);
-            assert_eq!(
-                enqueue_values(&refused),
-                (
-                    "DatabaseInvalidInput",
-                    text.as_str(),
-                    ExceptionValue::NoCause
-                )
-            );
-            assert!(!refused.retryable(), "{text}");
-        }
+        let error = BrokerError::Serialization(parse_error);
+        let text = error.to_string();
+        let refused = DatabaseOperationError::enqueue_error(SENT_TASK, error);
+        assert_eq!(
+            enqueue_values(&refused),
+            (
+                "DatabaseInvalidInput",
+                text.as_str(),
+                ExceptionValue::NoCause
+            )
+        );
+        assert!(!refused.retryable(), "{text}");
     }
 
     /// A task id that holds another command is `PAYLOAD_MISMATCH` with the

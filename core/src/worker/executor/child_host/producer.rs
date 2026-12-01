@@ -100,8 +100,7 @@ pub(crate) fn test_producer_manifest() -> ProducerManifest {
             },
             "schema": "MIGRATE_AND_VALIDATE",
             "send": {
-                "retain_rerun_input_default": true,
-                "idempotency_reservation_window": 86400000000
+                "retain_rerun_input_default": true
             }
         }"#,
     )

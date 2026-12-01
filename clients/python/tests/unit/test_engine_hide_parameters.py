@@ -9,6 +9,7 @@ those kwargs fails here.
 # pyright: reportPrivateUsage=false
 
 from __future__ import annotations
+from datetime import timedelta
 
 import uuid
 from unittest import mock
@@ -39,6 +40,7 @@ class TestEngineKwargsHideParameters:
         app = Horsies(
             config=AppConfig(
                 database_outage_tolerance=OutageTolerance.none(),
+                idempotency_key_horizon=timedelta(days=1),
                 database=PostgresConfig(database_url=RUNTIME_URL),
                 worker_profiles={
                     'small': WorkerProfile(isolated=IsolatedChildren(count=1)),

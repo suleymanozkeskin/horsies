@@ -26,7 +26,7 @@ import { OutageTolerance } from "../../../horsies/src/config/outage-tolerance.ts
 const listed = defineTask({ name: "listed", input: {}, output: h.null() });
 
 function app(): Horsies {
-  const created = createHorsies({ database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), tasks: [listed] }, fakeEnvironment());
+  const created = createHorsies({ database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }), tasks: [listed] }, fakeEnvironment());
 
   if (!created.ok) {
     throw new Error("the app of the event tests is refused");

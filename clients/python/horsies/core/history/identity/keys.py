@@ -1,9 +1,10 @@
-"""The reservation window of an idempotency key: its default, its bound and
-its check.
+"""The reservation window of a rerun's idempotency key: its bound and its
+check (`RerunPolicy.reservation_window`).
 
 The core frames and hashes the caller's key under the task-name scope
 (``ScopedIdempotencyKey``, ``core/src/core/history/identity/keys.rs``).
-The client checks the configured window before any write.
+The client checks the window before any write. A send's key takes the key
+horizon instead (``horsies.core.models.key_horizon``).
 """
 
 from __future__ import annotations
@@ -12,7 +13,6 @@ from datetime import timedelta
 from typing import Final
 
 
-IDEMPOTENCY_WINDOW_DEFAULT: Final = timedelta(hours=24)
 IDEMPOTENCY_WINDOW_MAX: Final = timedelta(days=30)
 
 

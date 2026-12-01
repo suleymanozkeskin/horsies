@@ -25,6 +25,8 @@ import {
   crashRuleLines,
   enqueue,
   getResult,
+  keyHorizonCheck,
+  keyHorizonLines,
   parseDeclaredErrorCodes,
   prepareSendFacts,
   processRole,
@@ -56,7 +58,13 @@ import {
   type ListedEntry,
   type ListRefusal,
 } from "./contract-list.ts";
-import { type AcceptedConfig, checkConfigWithCore, checkTaskWithCore, type CoreChecks } from "./core-checks.ts";
+import {
+  type AcceptedConfig,
+  checkConfigWithCore,
+  checkTaskWithCore,
+  type CoreChecks,
+  keyHorizonRefusals,
+} from "./core-checks.ts";
 import type { AddonCore, CoreAccess, ProducerCore } from "./core-access.ts";
 import type { HorsiesError } from "./refusal.ts";
 import { RefusalSink } from "./refusals.ts";
@@ -111,7 +119,14 @@ export function processEnvironment(): CreateEnvironment {
     mainThread: isMainThread,
     environment: (name) => process.env[name],
     processStart: processStart(),
-    coreChecks: () => ({ checkAppConfig, parseDeclaredErrorCodes, checkTaskOptions, crashRuleLines }),
+    coreChecks: () => ({
+      checkAppConfig,
+      parseDeclaredErrorCodes,
+      checkTaskOptions,
+      crashRuleLines,
+      keyHorizonLines,
+      keyHorizonCheck,
+    }),
     addonCore: addonCoreOf,
     otelApi: requireOtelApi,
     scheduleCalls: () => NATIVE_SCHEDULE_CALLS,
@@ -148,11 +163,12 @@ export function createApp(config: HorsiesConfig, environment: CreateEnvironment)
   const checks = environment.coreChecks();
   const accepted = checkConfigWithCore(checks, parsed.value.coreConfigJson, parsed.value.schemaMode);
   const options = coreCheckedOptions(checks, list.entries);
+  const horizons = accepted.kind === "accepted" ? keyHorizonCaps(checks, accepted.value, list.entries) : [];
 
   const refusals = [
     ...tracingRefusals,
     ...(accepted.kind === "refused" ? accepted.refusals : []),
-    ...inListOrder([...list.refusals, ...options.refusals]),
+    ...inListOrder([...list.refusals, ...options.refusals, ...horizons]),
     ...workflows.refusals,
   ];
 
@@ -204,6 +220,20 @@ function coreCheckedOptions(
   return { options, refusals };
 }
 
+/**
+ * The core's cap check of the key horizon of each listed contract under the rules of the accepted config, in list
+ * order: one `KEY_HORIZON_ABOVE_RETENTION` refusal per task whose horizon (its own, else the app's) is above the
+ * retention period of its queue's class.
+ */
+function keyHorizonCaps(checks: CoreChecks, accepted: AcceptedConfig, entries: readonly ListedEntry[]): readonly ListRefusal[] {
+  return entries.flatMap((entry) =>
+    keyHorizonRefusals(checks, accepted.rules, entry.task.compiled.record, entry.task.route, entry.path).map((refused) => ({
+      index: entry.index,
+      refusal: refused,
+    })),
+  );
+}
+
 function refused(refusals: readonly HorsiesError[]): Result<AppContext, ValidationReport> {
   const [first, ...rest] = refusals;
 
@@ -236,6 +266,7 @@ function contextOf(
     send: {
       contracts: contractLookupOf(listed),
       resendOnTransientError: resendOnTransientError(config),
+      keyHorizon: config.keyHorizon,
       core,
       observer: tracing.sendObserver,
       suppression,

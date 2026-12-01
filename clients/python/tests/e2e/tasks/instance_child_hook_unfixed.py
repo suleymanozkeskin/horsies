@@ -7,6 +7,7 @@ instance's ~0 floor is the hook's doing and that attribution works.
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 import os
 
@@ -38,6 +39,7 @@ app_engine: Engine = create_engine(
 
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     queue_mode=QueueMode.DEFAULT,
     database=PostgresConfig(
         database_url=DB_URL,

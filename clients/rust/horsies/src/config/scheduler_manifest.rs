@@ -225,6 +225,7 @@ mod tests {
         AppConfig::from_database_url(
             "postgresql://app@db.example/horsies",
             crate::OutageTolerance::none(),
+            crate::TEST_KEY_HORIZON,
         )
     }
 

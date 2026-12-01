@@ -6,6 +6,7 @@ their own task id, and each send writes one row.
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 import asyncio
 import threading
@@ -60,6 +61,7 @@ def _echo_app() -> EchoApp:
     app = Horsies(
         AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             queue_mode=QueueMode.DEFAULT,
             database=PostgresConfig(database_url=SecretStr(DB_URL)),
         ),

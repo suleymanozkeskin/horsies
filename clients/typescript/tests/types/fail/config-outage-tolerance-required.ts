@@ -6,9 +6,10 @@ import { type AppConfigInput, type DatabaseConfigInput, OutageTolerance } from "
 
 const database: DatabaseConfigInput = { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } };
 
-export const undeclared: AppConfigInput = { database };
+export const undeclared: AppConfigInput = { database, idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }) };
 
 export const durationOnly: AppConfigInput = {
   database,
   databaseOutageTolerance: OutageTolerance.tolerate({ durationMs: 60_000 }),
+  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
 };

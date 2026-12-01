@@ -232,6 +232,7 @@ mod tests {
         AppConfig::from_database_url(
             "postgresql://localhost/horsies",
             crate::OutageTolerance::none(),
+            crate::TEST_KEY_HORIZON,
         )
     }
 

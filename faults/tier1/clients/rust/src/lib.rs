@@ -19,7 +19,7 @@ use horsies::monitoring::{
 };
 use horsies::{
     blocking_task, task, AppConfig, ByteSize, ChildPreload, CustomErrorCode, Horsies, HorsiesError,
-    IsolatedChildren, OutageTolerance, RecoveryConfig, RetryPolicy, SessionDatabase,
+    IsolatedChildren, KeyHorizon, OutageTolerance, RecoveryConfig, RetryPolicy, SessionDatabase,
     SharedAsyncChildren, SharedThreadChildren, TaskError, TaskFunction, TaskOutcome, TaskRuntime,
     WaitLimit, WorkerProfile,
 };
@@ -755,7 +755,8 @@ pub fn build_app(db_url_override: Option<&str>) -> Result<FaultApp, HorsiesError
             .expect("fast outage tolerance is valid")
     };
 
-    let mut config = AppConfig::from_database_url(&resolved_db_url, tolerance);
+    let key_horizon = KeyHorizon::from_days(1).expect("one day is a valid key horizon");
+    let mut config = AppConfig::from_database_url(&resolved_db_url, tolerance, key_horizon);
     config.database.pool_size = 5;
     config.database.max_overflow = 5;
     config.database.pool_pre_ping = true;

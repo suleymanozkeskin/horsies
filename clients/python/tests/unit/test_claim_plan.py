@@ -11,6 +11,7 @@
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 # pyright: reportPrivateUsage=false
 
@@ -68,6 +69,7 @@ class TestRegisteredClasses:
         app = Horsies(
             AppConfig(
                 database_outage_tolerance=OutageTolerance.none(),
+                idempotency_key_horizon=timedelta(days=1),
                 database=PostgresConfig(
                     database_url=SecretStr('postgresql://u:p@localhost/db'),
                 ),

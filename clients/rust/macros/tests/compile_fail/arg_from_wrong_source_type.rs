@@ -25,6 +25,7 @@ fn main() {
 fn app() -> Horsies {
     Horsies::new(AppConfig::from_database_url(
         "postgresql://localhost/horsies",
-     horsies::OutageTolerance::none(),))
+     horsies::OutageTolerance::none(),
+     horsies::KeyHorizon::from_days(1).expect("one day is a key horizon"),))
     .unwrap()
 }

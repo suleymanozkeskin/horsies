@@ -17,7 +17,7 @@ import struct
 import threading
 import uuid
 from collections.abc import Iterator
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Final
 from unittest.mock import MagicMock, patch
 
@@ -93,6 +93,7 @@ WAIT_S: Final = 10.0
 APP = Horsies(
     AppConfig(
         database_outage_tolerance=OutageTolerance.none(),
+        idempotency_key_horizon=timedelta(days=1),
         database=PostgresConfig(
             database_url=SecretStr('postgresql://user:password@localhost/unused'),
         ),

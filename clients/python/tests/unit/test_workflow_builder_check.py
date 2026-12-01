@@ -1,6 +1,7 @@
 """Unit tests for workflow builder check contract (Workstream A)."""
 
 from __future__ import annotations
+from datetime import timedelta
 
 import logging
 import sys
@@ -39,6 +40,7 @@ def _make_app() -> Horsies:
     return Horsies(
         config=AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             database=PostgresConfig(
                 database_url='postgresql://user:pass@localhost/db',
             ),
@@ -734,6 +736,7 @@ def _make_custom_app(*queues: tuple[str, int]) -> Horsies:
     return Horsies(
         config=AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             database=PostgresConfig(
                 database_url='postgresql://user:pass@localhost/db',
             ),

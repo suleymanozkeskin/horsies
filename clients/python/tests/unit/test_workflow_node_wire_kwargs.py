@@ -1,6 +1,7 @@
 """The wire form of node kwargs: what a workflow start stores."""
 
 from __future__ import annotations
+from datetime import timedelta
 
 import dataclasses
 from typing import Any
@@ -45,6 +46,7 @@ def _app() -> Horsies:
     return Horsies(
         AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             database=PostgresConfig(database_url='postgresql://u:p@localhost/x'),
         ),
     )

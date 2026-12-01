@@ -6,6 +6,7 @@ recorder, since the real call would kill the pytest process.
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 import asyncio
 import threading
@@ -38,6 +39,7 @@ def _make_app() -> Horsies:
     return Horsies(
         config=AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             database=PostgresConfig(
                 database_url=SecretStr('postgresql://user:pass@localhost/db'),
             ),

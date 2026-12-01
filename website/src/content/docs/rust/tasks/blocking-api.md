@@ -14,7 +14,7 @@ A program with no tokio runtime calls the blocking views of `horsies::blocking`.
 ```rust
 use std::convert::Infallible;
 
-use horsies::{task, AppConfig, OutageTolerance, Horsies, TaskError, TaskOutcome, WaitLimit};
+use horsies::{task, AppConfig, KeyHorizon, OutageTolerance, Horsies, TaskError, TaskOutcome, WaitLimit};
 
 #[task("add_numbers")]
 async fn add_numbers(a: i64, b: i64) -> Result<i64, TaskError<Infallible>> {
@@ -24,7 +24,8 @@ async fn add_numbers(a: i64, b: i64) -> Result<i64, TaskError<Infallible>> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut app = Horsies::new(AppConfig::from_database_url(
         "postgresql://app:secret@db.example.com:5432/horsies",
-     OutageTolerance::none(),))?;
+     OutageTolerance::none(),
+     KeyHorizon::from_days(1).expect("one day is a key horizon"),))?;
     let add = add_numbers::register(&mut app)?;
 
     let handle = add.blocking().send(add_numbers::Input { a: 2, b: 3 })?;
@@ -42,12 +43,13 @@ With `DailyReport` and `register_daily_report` of [Workflow API](/horsies/rust/c
 
 <!-- rust-check: skip partial -- register_daily_report is defined on the Workflow API page -->
 ```rust
-use horsies::{AppConfig, OutageTolerance, Horsies, TaskOutcome, WaitLimit};
+use horsies::{AppConfig, KeyHorizon, OutageTolerance, Horsies, TaskOutcome, WaitLimit};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut app = Horsies::new(AppConfig::from_database_url(
         "postgresql://app:secret@db.example.com:5432/horsies",
-     OutageTolerance::none(),))?;
+     OutageTolerance::none(),
+     KeyHorizon::from_days(1).expect("one day is a key horizon"),))?;
     let daily_report = register_daily_report(&mut app)?;
 
     let handle = daily_report.blocking().start()?;

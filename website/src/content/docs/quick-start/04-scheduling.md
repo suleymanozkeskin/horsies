@@ -78,6 +78,7 @@ schedule_config = ScheduleConfig(
 
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     queue_mode=QueueMode.CUSTOM,
     custom_queues=[
         CustomQueueConfig(name="urgent", priority=1, max_concurrency=10),

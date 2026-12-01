@@ -83,6 +83,7 @@ from horsies import (
 
 app = Horsies(AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     broker=PostgresConfig(
         database_url=SecretStr('postgresql+psycopg://user:pass@localhost:5432/mydb'),
     ),

@@ -361,6 +361,14 @@ pub enum HorsiesErrorCode {
     /// does not decode.
     #[code_catalog(value = "HRS-232")]
     CheckInstallationReadFailed,
+    /// An idempotency key horizon is outside its bound: below 1
+    /// microsecond, not a whole number of microseconds, or above 1825 days.
+    #[code_catalog(value = "HRS-233")]
+    KeyHorizonInvalid,
+    /// The key horizon of a task (declared on the task, or the app's) is
+    /// above the retention period of the task's history record.
+    #[code_catalog(value = "HRS-234")]
+    KeyHorizonAboveRetention,
 
     // Registry (HRS-300-HRS-399)
     /// The task is not registered.
@@ -475,7 +483,9 @@ impl HorsiesErrorCode {
             | Self::WindowBelowRegainFloor
             | Self::OutageToleranceInvalid
             | Self::HeldResultsBudgetWithoutTolerance
-            | Self::CheckInstallationReadFailed => HorsiesErrorCategory::Config,
+            | Self::CheckInstallationReadFailed
+            | Self::KeyHorizonInvalid
+            | Self::KeyHorizonAboveRetention => HorsiesErrorCategory::Config,
 
             Self::TaskNotRegistered | Self::TaskDuplicateName | Self::WorkflowUnregisteredTask => {
                 HorsiesErrorCategory::Registry
@@ -765,6 +775,13 @@ mod tests {
             "HRS-232"
         );
         assert!(HorsiesErrorCode::CheckInstallationReadFailed.is_config_error());
+        assert_eq!(HorsiesErrorCode::KeyHorizonInvalid.to_string(), "HRS-233");
+        assert!(HorsiesErrorCode::KeyHorizonInvalid.is_config_error());
+        assert_eq!(
+            HorsiesErrorCode::KeyHorizonAboveRetention.to_string(),
+            "HRS-234"
+        );
+        assert!(HorsiesErrorCode::KeyHorizonAboveRetention.is_config_error());
     }
 
     #[test]

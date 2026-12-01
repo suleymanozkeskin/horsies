@@ -83,6 +83,12 @@ from horsies.core.utils.loop_runner import (
     in_running_event_loop,
 )
 from horsies._core import IdMintRefused, mint_task_id as core_mint_task_id
+from horsies.core.models.key_horizon import (
+    IdempotencyKey,
+    SendKey,
+    key_horizon_micros,
+    resolve_key_horizon,
+)
 from horsies.core.utils.wait_timeout import wait_timeout_seconds
 
 from horsies.core.types.error_detail import NoCause
@@ -842,6 +848,9 @@ class _TaskFunctionMembers(Protocol[P, T, C]):
     task_code_type: CustomCodeType
     """The type of the custom codes: `EnumCodes(E)` for a task that returns
     `Result[T, TaskError[E]]`, else `TextCodes()`."""
+    idempotency_key_horizon: timedelta | None
+    """The key horizon that the task declares (`idempotency_key_horizon=`),
+    or None when its keyed sends take the app's."""
 
     @abstractmethod
     def send(
@@ -862,7 +871,7 @@ class _TaskFunctionMembers(Protocol[P, T, C]):
         self,
         *,
         good_until: datetime | None = None,
-        idempotency_key: str | None = None,
+        idempotency_key: str | IdempotencyKey | None = None,
         retention: SendRetention = _UNSET_RETENTION,
         delay_seconds: int | None = None,
     ) -> 'TaskFunctionWithOptions[P, T, C]': ...
@@ -1094,6 +1103,25 @@ class TaskFunctionWithOptions(Protocol[P, T, C]):
 
 
 # ---- Broker-to-TaskSendError mapping ----
+
+def _keyed_send(payload: TaskSendPayload) -> SendKey | None:
+    """The core's key of the send of `payload`: its key and horizon, or None
+    for an unkeyed send. Pure.
+
+    The send path sets both payload fields or neither (`_keyed_payload`); a
+    payload with one of them is a defect and fails an assertion.
+    """
+    match payload.idempotency_key, payload.idempotency_key_horizon_micros:
+        case None, None:
+            return None
+        case str() as key, int() as horizon_micros:
+            return SendKey(key=key, horizon_micros=horizon_micros)
+        case key, horizon_micros:
+            raise AssertionError(
+                'a send payload holds the key and its horizon together; '
+                f'got key={key!r}, horizon_micros={horizon_micros!r}'
+            )
+
 
 def _map_broker_err(
     broker_err: DatabaseEnqueueError | DatabaseSyncCallError,
@@ -1690,6 +1718,7 @@ def create_task_wrapper(  # pyright: ignore[reportOverlappingOverload]
     default_unhandled_error_code: str | None = None,
     error_codes: tuple[str, ...] = (),
     code_enum: type[Enum] | None = None,
+    idempotency_key_horizon: timedelta | None = None,
 ) -> 'AsyncRuntimeTaskFunction[P, T, C]': ...
 
 
@@ -1704,6 +1733,7 @@ def create_task_wrapper(  # pyright: ignore[reportOverlappingOverload]
     default_unhandled_error_code: str | None = None,
     error_codes: tuple[str, ...] = (),
     code_enum: type[Enum] | None = None,
+    idempotency_key_horizon: timedelta | None = None,
 ) -> 'RuntimeTaskFunction[P, T, C]': ...
 
 
@@ -1718,6 +1748,7 @@ def create_task_wrapper(
     default_unhandled_error_code: str | None = None,
     error_codes: tuple[str, ...] = (),
     code_enum: type[Enum] | None = None,
+    idempotency_key_horizon: timedelta | None = None,
 ) -> 'AsyncTaskFunction[P, T, C]': ...
 
 
@@ -1732,6 +1763,7 @@ def create_task_wrapper(
     default_unhandled_error_code: str | None = None,
     error_codes: tuple[str, ...] = (),
     code_enum: type[Enum] | None = None,
+    idempotency_key_horizon: timedelta | None = None,
 ) -> 'TaskFunction[P, T, C]': ...
 
 
@@ -1746,6 +1778,7 @@ def create_task_wrapper(
     default_unhandled_error_code: str | None = None,
     error_codes: tuple[str, ...] = (),
     code_enum: type[Enum] | None = None,
+    idempotency_key_horizon: timedelta | None = None,
 ) -> 'TaskFunction[P, T, C] | AsyncTaskFunction[P, T, C] | RuntimeTaskFunction[Any, T, C] | AsyncRuntimeTaskFunction[Any, T, C]':
     """
     Create a task wrapper for a specific app instance.
@@ -1763,7 +1796,10 @@ def create_task_wrapper(
     `error_codes`. `code_enum` is the `Enum` class of `error_codes=`,
     or None for a tuple or no declaration. A return annotation
     `Result[T, TaskError[E]]` needs `code_enum` to be `E`; the wrapper keeps
-    the code type as `task_code_type`.
+    the code type as `task_code_type`. `idempotency_key_horizon` is the key
+    horizon that the task declares, which the decorator checked, or None for
+    the app's; a keyed send takes the key's horizon, else this one, else the
+    app's (`resolve_key_horizon`).
     """
 
     function_location = SourceLocation.from_function(function)
@@ -2169,7 +2205,7 @@ def create_task_wrapper(
                 sent_at=payload.sent_at,
                 delay_seconds=payload.enqueue_delay_seconds,
                 task_options=payload.task_options,
-                idempotency_key=payload.idempotency_key,
+                idempotency_key=_keyed_send(payload),
                 retention_class_key=payload.retention_class_key,
                 trace=trace,
             )
@@ -2230,7 +2266,7 @@ def create_task_wrapper(
                 sent_at=payload.sent_at,
                 delay_seconds=payload.enqueue_delay_seconds,
                 task_options=payload.task_options,
-                idempotency_key=payload.idempotency_key,
+                idempotency_key=_keyed_send(payload),
                 retention_class_key=payload.retention_class_key,
                 trace=trace,
             )
@@ -2445,7 +2481,7 @@ def create_task_wrapper(
         kwargs_dict: dict[str, Any],
         good_until_override: datetime | None | object,
         *,
-        idempotency_key: str | None = None,
+        idempotency_key: str | IdempotencyKey | None = None,
         retention: SendRetention = _UNSET_RETENTION,
         delay_seconds: int | None = None,
     ) -> TaskSendResult[TaskHandle[T, C]]:
@@ -2476,10 +2512,7 @@ def create_task_wrapper(
         if is_err(prep):
             return prep
         task_id, payload = prep.ok_value
-        if idempotency_key is not None:
-            payload = dataclasses.replace(
-                payload, idempotency_key=idempotency_key
-            )
+        payload = _keyed_payload(payload, idempotency_key)
         payload = dataclasses.replace(
             payload,
             retention_class_key=_stamped_class(stamp, payload.queue),
@@ -2491,7 +2524,7 @@ def create_task_wrapper(
         kwargs_dict: dict[str, Any],
         good_until_override: datetime | None | object,
         *,
-        idempotency_key: str | None = None,
+        idempotency_key: str | IdempotencyKey | None = None,
         retention: SendRetention = _UNSET_RETENTION,
         delay_seconds: int | None = None,
     ) -> TaskSendResult[TaskHandle[T, C]]:
@@ -2522,15 +2555,39 @@ def create_task_wrapper(
         if is_err(prep):
             return prep
         task_id, payload = prep.ok_value
-        if idempotency_key is not None:
-            payload = dataclasses.replace(
-                payload, idempotency_key=idempotency_key
-            )
+        payload = _keyed_payload(payload, idempotency_key)
         payload = dataclasses.replace(
             payload,
             retention_class_key=_stamped_class(stamp, payload.queue),
         )
         return await _do_send_async(task_id, payload, SendKind.FIRST)
+
+    def _keyed_payload(
+        payload: TaskSendPayload,
+        idempotency_key: str | IdempotencyKey | None,
+    ) -> TaskSendPayload:
+        """`payload` with the key of the send and its horizon: the key's
+        horizon, else the task's, else the app's (`resolve_key_horizon`),
+        read from the app at send time. An unkeyed send keeps no key and no
+        horizon. The payload is the replay envelope, so a resend claims with
+        the same key and horizon. Pure."""
+        match idempotency_key:
+            case None:
+                return payload
+            case str() as key:
+                key_text, key_horizon = key, None
+            case IdempotencyKey() as keyed:
+                key_text, key_horizon = keyed.key, keyed.horizon
+        horizon = resolve_key_horizon(
+            app.config.idempotency_key_horizon,
+            idempotency_key_horizon,
+            key_horizon,
+        )
+        return dataclasses.replace(
+            payload,
+            idempotency_key=key_text,
+            idempotency_key_horizon_micros=key_horizon_micros(horizon),
+        )
 
     def _stamped_class(
         stamp: _RetentionStamp, queue_name: str
@@ -2704,7 +2761,7 @@ def create_task_wrapper(
         def __init__(
             self,
             good_until: datetime | None,
-            idempotency_key: str | None,
+            idempotency_key: str | IdempotencyKey | None,
             retention: SendRetention,
             delay_seconds: int | None,
         ) -> None:
@@ -2744,7 +2801,7 @@ def create_task_wrapper(
     def with_options(
         *,
         good_until: datetime | None = None,
-        idempotency_key: str | None = None,
+        idempotency_key: str | IdempotencyKey | None = None,
         retention: SendRetention = _UNSET_RETENTION,
         delay_seconds: int | None = None,
     ) -> TaskFunctionWithOptions[P, T, C]:
@@ -2759,6 +2816,11 @@ def create_task_wrapper(
         ``delay_seconds``: omit or pass ``None`` to make the task due now;
         pass a whole number of seconds, 0 or more, to make it due after that
         delay. Any other value is refused before the enqueue writes anything.
+
+        ``idempotency_key``: a ``str`` key takes the task's key horizon, else
+        the app's; an ``IdempotencyKey`` with a ``horizon`` replaces both for
+        this send. A horizon above the retention period of the send's class
+        is ``VALIDATION_FAILED``, and nothing is written.
         """
         return _TaskFunctionWithOptionsImpl(
             good_until, idempotency_key, retention, delay_seconds,
@@ -2854,6 +2916,7 @@ def create_task_wrapper(
             )
             self.default_unhandled_error_code: str | None = default_unhandled_error_code
             self.error_codes: tuple[str, ...] = error_codes
+            self.idempotency_key_horizon: timedelta | None = idempotency_key_horizon
             # The exception mapping of this task, for the worker's await of
             # an async call (`await_task_call_in_worker`).
             self._map_exception = exception_result
@@ -2876,7 +2939,7 @@ def create_task_wrapper(
             self,
             *,
             good_until: datetime | None = None,
-            idempotency_key: str | None = None,
+            idempotency_key: str | IdempotencyKey | None = None,
             retention: SendRetention = _UNSET_RETENTION,
             delay_seconds: int | None = None,
         ) -> TaskFunctionWithOptions[P, T, C]:

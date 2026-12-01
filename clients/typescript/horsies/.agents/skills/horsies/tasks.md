@@ -43,6 +43,7 @@ reports each refusal with its `HRS-nnn` code.
 | `timeoutMs` | 1,000 to 4,294,967,295 | The deadline of a run. Required for `SHARED_ASYNC` and `SHARED_THREAD` (typecheck). Below 1,000 is `HRS-102` |
 | `cancelGraceMs` | 100 to 10,000 | Not taken by `SHARED_THREAD` (typecheck; `HRS-110`). See The Cancel Signal |
 | `retryPolicy` | a `RetryPolicy` | See Retry Policy |
+| `idempotencyKeyHorizon` | a `Temporal.Duration` | How long a key holds a task of this contract after the end of that task: days and smaller units, 1 microsecond to 1825 days, at most the retention period of the task's queue (`HRS-233`, `HRS-234` at `Horsies.create`). Left out: the app's `idempotencyKeyHorizon`. See The Key Horizon |
 | `workflowContext` | `true` | A workflow node of the task may name `workflowContextFrom`, and the body reads `runtime.workflowContext` (see `workflows.md`, The Workflow Context) |
 
 - `errorCodes` takes literal codes; no `as const` is needed. A list of the
@@ -308,6 +309,7 @@ import { Horsies, OutageTolerance } from "horsies";
 const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
   databaseOutageTolerance: OutageTolerance.none(),
+  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
   tasks: [validateOrder, importFeed, recordShipment],
 });
 
@@ -695,10 +697,47 @@ task child are suppressed: the child lifts the suppression when it serves.
 
 | `TaskSendOptions` | Does |
 |---|---|
-| `idempotencyKey` | 1 to 255 UTF-8 bytes. Stores the task once per key within the reservation window (24 hours). A second send of the same command gives the task that holds the key |
+| `idempotencyKey` | `string` or `IdempotencyKey` (`{ key, horizon }`). The key has 1 to 255 UTF-8 bytes. Until the key horizon after the end of its task, a second send of the same command with the key gives the task that holds the key |
 | `goodUntil` | A `Temporal.Instant`: the task expires (`TASK_EXPIRED`) when no worker started it by then. Cut to the microsecond, toward the past |
 | `delaySeconds` | Whole seconds, 0 to 4,294,967,295, before a worker may start the task |
 | `retention` | `{ kind: "period", days }`: a period that the app registers; `{ kind: "forever" }`. Left out: the queue's retention, else 30 days |
+
+### The Key Horizon
+
+A key holds its task while the task is live and for the key horizon after
+the task ends; then the key is free. A send takes the key's horizon, else
+the task's (`idempotencyKeyHorizon` of `defineTask`), else the app's
+(`idempotencyKeyHorizon` of `Horsies.create`, required).
+
+```ts
+import type { IdempotencyKey } from "horsies";
+
+const sendInvoice = defineTask({
+  name: "send_invoice",
+  input: { orderId: h.string() },
+  output: h.null(),
+  idempotencyKeyHorizon: Temporal.Duration.from({ days: 7 }),
+});
+
+export async function sendInvoiceOnce(orderId: string): Promise<void> {
+  const key: IdempotencyKey = { key: `invoice:${orderId}`, horizon: Temporal.Duration.from({ days: 3 }) };
+  const sent = await app.send(sendInvoice, { orderId }, { idempotencyKey: key });
+
+  console.log(sent.ok ? sent.value.taskId : sent.error.code);
+}
+```
+
+- Each horizon is a `Temporal.Duration` in days and smaller units, a whole
+  number of microseconds, 1 microsecond to 1825 days. Outside: `HRS-233`
+  at `Horsies.create`, `VALIDATION_FAILED` for a key's horizon.
+- The horizon of a task (its own, else the app's) is at most the retention
+  period of its queue's history class (30 days by default): else `HRS-234`
+  at `Horsies.create`. A send whose horizon is above the period of its own
+  class (a key's horizon, or a shorter `retention`) is `VALIDATION_FAILED`,
+  and nothing is written.
+- A repeat with the same key and another horizon is a repeat: the first
+  reservation keeps its horizon. `resend` sends the horizon of the first
+  send.
 
 `TaskSendError<O, E>`, told apart by `kind`, the variant name, named after
 its `code`:
@@ -955,7 +994,7 @@ import {
   TaskRuntime, AttemptNumber, type CancelState, type CancelCause, type FencingToken,
   type SpawnRefused, type StateKey, type WorkflowTaskRuntime, type StoredWorkflowContext,
   // Sends
-  type TaskSendOptions, type SendRetention, type TaskSendError, type RetryableSendError,
+  type TaskSendOptions, type IdempotencyKey, type SendRetention, type TaskSendError, type RetryableSendError,
   // Reads
   TaskId, type TaskHandle, type ReadError, type TaskInfo, type TaskAttempt, type Recorded,
 } from "horsies";

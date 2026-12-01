@@ -7,6 +7,7 @@
 // module imports it statically: a bundled producer compiles its zod contracts as an unbundled one does.
 
 import { ROOT_PATH } from "../codec/refusal.ts";
+import { KEY_HORIZON_HELP } from "../config/key-horizon.ts";
 import { checkKind, checkParameters, type KindRefused, type KindRule } from "../wire/check.ts";
 import type { Kind, Member, ObjectKind } from "../wire/kinds.ts";
 import { objectKind } from "../wire/kinds.ts";
@@ -33,6 +34,8 @@ export type ContractRule =
   | "ParameterName"
   /** An `errorCodes` list with no code. */
   | "ErrorCodes"
+  /** An `idempotencyKeyHorizon` that is not a key horizon. */
+  | "KeyHorizon"
   /** A Standard Schema that is not a zod schema. */
   | "SchemaVendor"
   /** A zod 3 schema: zod 3.24 and later, or the `zod/v3` export of zod 4. */
@@ -125,6 +128,8 @@ function definitionRefused(refused: DefinitionRefused): ContractRefused {
       return contractRefused("ParameterName", refused.path, refused.detail, []);
     case "ErrorCodes":
       return contractRefused("ErrorCodes", refused.path, refused.detail, []);
+    case "KeyHorizon":
+      return contractRefused("KeyHorizon", refused.path, refused.detail, [KEY_HORIZON_HELP]);
     default:
       return unreachable(refused, "definitionRefused");
   }

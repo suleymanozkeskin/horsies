@@ -189,10 +189,6 @@ pub enum BrokerError {
     #[error(transparent)]
     RetentionClassKey(RetentionClassKeyRefused),
 
-    /// The broker's keyed-enqueue reservation window is outside `(0, 30d]`.
-    #[error("invalid idempotency reservation window: {0}")]
-    InvalidIdempotencyReservationWindow(String),
-
     /// The database records another client family, or none. Nothing was
     /// written. Not retryable: the database stays of its family.
     #[error(
@@ -344,7 +340,6 @@ impl BrokerError {
             | Self::IdempotencyKeyConflict { .. }
             | Self::EnqueueContract(_)
             | Self::RetentionClassKey(_)
-            | Self::InvalidIdempotencyReservationWindow(_)
             | Self::TerminalizationContract(_)
             | Self::HistoryReadContract(_)
             | Self::InvalidClaimArgument(_)

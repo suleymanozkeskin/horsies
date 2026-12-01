@@ -360,6 +360,14 @@ fn config_source(args: &WebArgs) -> ConfigSource<'_> {
     }
 }
 
+/// The key horizon of the config that `--database-url` builds: one day. The
+/// web server sends no keyed task, so no send reads it; `AppConfig` requires
+/// a value.
+const WEB_KEY_HORIZON: crate::KeyHorizon = match crate::KeyHorizon::from_days(1) {
+    Ok(horizon) => horizon,
+    Err(_) => panic!("one day is a key horizon"),
+};
+
 /// The config of `source`. A TOML file is read up to [`MAX_CONFIG_BYTES`]
 /// and parsed as `AppConfig`, whose sections refuse an unknown key by name.
 /// `--database-url` gives the default value of every other setting.
@@ -378,8 +386,10 @@ fn resolve_config(source: &ConfigSource<'_>) -> Result<AppConfig, WebError> {
             pgbouncer_transaction_mode,
         } => {
             // The web server runs no worker, so no result is held through an
-            // outage: it declares no tolerance.
-            let mut config = AppConfig::from_database_url(*url, OutageTolerance::none());
+            // outage: it declares no tolerance. It sends no keyed task, so
+            // no send reads its key horizon.
+            let mut config =
+                AppConfig::from_database_url(*url, OutageTolerance::none(), WEB_KEY_HORIZON);
             config.database.session_database = match session_url {
                 None => SessionDatabase::SameAsDatabaseUrl,
                 Some(url) => SessionDatabase::Separate {
@@ -485,7 +495,7 @@ mod tests {
     fn a_toml_config_keeps_its_broker_section() {
         let config = parse_config(
             Path::new("horsies.toml"),
-            "[database_outage_tolerance]\nkind = \"none\"\n[database]\ndatabase_url = \"postgresql://pool/horsies\"\npgbouncer_transaction_mode = \
+            "idempotency_key_horizon_micros = 86400000000\n[database_outage_tolerance]\nkind = \"none\"\n[database]\ndatabase_url = \"postgresql://pool/horsies\"\npgbouncer_transaction_mode = \
              true\n[database.session_database]\nkind = \"SEPARATE\"\nurl = \
              \"postgresql://direct/horsies\"\n",
         )
@@ -503,11 +513,11 @@ mod tests {
     fn an_unknown_toml_key_is_refused_by_name() {
         for (text, key) in [
             (
-                "databse_url = \"x\"\n[database_outage_tolerance]\nkind = \"none\"\n[database]\ndatabase_url = \"postgresql://h/d\"\n",
+                "databse_url = \"x\"\nidempotency_key_horizon_micros = 86400000000\n[database_outage_tolerance]\nkind = \"none\"\n[database]\ndatabase_url = \"postgresql://h/d\"\n",
                 "databse_url",
             ),
             (
-                "[database_outage_tolerance]\nkind = \"none\"\n[database]\ndatabase_url = \"postgresql://h/d\"\npool_sise = 3\n",
+                "idempotency_key_horizon_micros = 86400000000\n[database_outage_tolerance]\nkind = \"none\"\n[database]\ndatabase_url = \"postgresql://h/d\"\npool_sise = 3\n",
                 "pool_sise",
             ),
         ] {

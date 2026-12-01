@@ -31,6 +31,7 @@ from horsies.core.brokers.result_types import (
 from tests.task_ids import mint_task_id
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.types.result import Err, Ok, is_ok
+from horsies.core.models.key_horizon import SendKey
 from tests.broker_resources_support import current_resources
 from tests.integration.terminal_writes import cancel_live_task
 
@@ -76,7 +77,9 @@ async def enqueue(
         send_kind=SendKind.FIRST,
         input_json=send.input_json,
         sent_at=send.sent_at,
-        idempotency_key=key,
+        idempotency_key=(
+            None if key is None else SendKey(key=key, horizon_micros=86_400_000_000)
+        ),
     )
 
 

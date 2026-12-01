@@ -86,7 +86,7 @@ async fn enqueue_payload(
             payload.task_options.as_deref(),
             Some(task_id),
             payload.enqueue_delay_seconds,
-            payload.idempotency_key.as_deref(),
+            payload.send_key(),
             payload.retention,
             None,
             SendKind::First,
@@ -412,12 +412,18 @@ async fn a_key_held_by_another_command_names_its_owner_and_is_refused_for_a_rese
     let task_name = unique_task_name("key_owner");
     let key = format!("conflict-key-{}", Uuid::new_v4());
     let mut first = plain_payload(&task_name, "{\"value\":1}", None);
-    first.idempotency_key = Some(key.clone());
+    first.idempotency_key = Some(crate::SentKey {
+        key: key.clone(),
+        horizon: crate::test_support::TEST_KEY_HORIZON,
+    });
     let owner = enqueue_payload(&broker, new_task_id(), &first)
         .await
         .expect("the first keyed send is applied");
     let mut second = plain_payload(&task_name, "{\"value\":2}", None);
-    second.idempotency_key = Some(key);
+    second.idempotency_key = Some(crate::SentKey {
+        key,
+        horizon: crate::test_support::TEST_KEY_HORIZON,
+    });
     let second_task_id = new_task_id();
 
     let conflict = enqueue_payload(&broker, second_task_id, &second)
@@ -644,7 +650,7 @@ async fn the_row_stores_the_sent_input_text_byte_for_byte() {
                 None,
                 Some(new_task_id()),
                 None,
-                None,
+                crate::SendKey::Unkeyed,
                 EnqueueRetention::Forever,
                 Some(true),
                 SendKind::First,
@@ -684,7 +690,7 @@ async fn send_traced(broker: &PostgresBroker, task_name: &str, trace: SendTrace)
         None,
         Some(new_task_id()),
         None,
-        None,
+        crate::SendKey::Unkeyed,
         EnqueueRetention::Forever,
         false,
     )

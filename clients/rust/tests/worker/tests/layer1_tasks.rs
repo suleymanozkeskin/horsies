@@ -1059,7 +1059,8 @@ async fn test_attempt_recorded_on_retry_exhausted() {
 async fn test_idempotency_key_same_input_returns_the_first_task() {
     let suite = Suite::start(BIN, Instance::Default).await;
     let simple = suite.function(basic::simple::function);
-    let options = TaskSendOptions::new().idempotency_key("order-7");
+    let options = TaskSendOptions::new()
+        .idempotency_key(horsies::IdempotencyKey::new("order-7").expect("a key of 7 bytes"));
     let first = simple
         .send_with_options(options.clone(), basic::simple::Input { x: 7 })
         .await
@@ -1085,7 +1086,8 @@ async fn test_idempotency_key_same_input_returns_the_first_task() {
 async fn test_idempotency_key_other_input_is_a_conflict() {
     let suite = Suite::start(BIN, Instance::Default).await;
     let simple = suite.function(basic::simple::function);
-    let options = TaskSendOptions::new().idempotency_key("order-8");
+    let options = TaskSendOptions::new()
+        .idempotency_key(horsies::IdempotencyKey::new("order-8").expect("a key of 7 bytes"));
     let _first = simple
         .send_with_options(options.clone(), basic::simple::Input { x: 8 })
         .await

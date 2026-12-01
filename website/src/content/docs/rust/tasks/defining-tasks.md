@@ -56,6 +56,7 @@ The task name comes first. The attributes after it:
 | `cancel_grace_ms` | `100..=10000` | `shared_async`: the time from the cancel signal (the deadline, or an operator cancel) to the drop of the body; default 1,000. `isolated`: the time from an operator cancel to the kill of the child, when the body has not ended; no default, so no kill. On `shared_thread` it is a compile error |
 | `retry_policy` | a `RetryPolicy` expression | Goes with `retry_for` |
 | `retry_for` | `["CODE", ...]` | Goes with `retry_policy`, with at least one code |
+| `idempotency_key_horizon` | a const `Result<KeyHorizon, KeyHorizonInvalid>`, such as `KeyHorizon::from_days(7)` | The key horizon of the task's keyed sends, in place of `AppConfig::idempotency_key_horizon`; a key can replace it (`IdempotencyKey::with_horizon`). The compiler evaluates it: a value outside 1 µs to 1825 days is a compile error. `register` refuses a horizon above the retention period of the task's queue (`KEY_HORIZON_ABOVE_RETENTION`) |
 | `workflow_context` | no value | The input gets the workflow context |
 
 `good_until` is not a task attribute: set a deadline per send with `TaskSendOptions::good_until`. An unknown attribute is a compile error that lists the known ones. The class and the options are stored with every send. The behaviour of each class is on [Choosing an Execution Mode](/horsies/workers/execution-modes/).

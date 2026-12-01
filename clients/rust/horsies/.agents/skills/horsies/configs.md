@@ -28,9 +28,9 @@ operation. Every process of a deployment builds the same app in `main`.
 
 ## `AppConfig`
 
-`AppConfig::from_database_url(url, database_outage_tolerance)` builds the config
-with every default but the outage tolerance, which has none. Change fields with
-struct update syntax.
+`AppConfig::from_database_url(url, database_outage_tolerance, idempotency_key_horizon)`
+builds the config with every default but the outage tolerance and the key
+horizon, which have none. Change fields with struct update syntax.
 
 | Field | Type | Shared docs page |
 |---|---|---|
@@ -38,6 +38,7 @@ struct update syntax.
 | `custom_queues` | `Option<Vec<CustomQueueConfig>>` (`name`, `priority`, `max_concurrency`) | `concepts/queue-modes` |
 | `database` | `PostgresConfig` | `configuration/broker-config` |
 | `database_outage_tolerance` | `OutageTolerance`: `OutageTolerance::none()` or `OutageTolerance::tolerate(duration, held_results_budget)?`; required | `rust/configuration/app-config` |
+| `idempotency_key_horizon` | `KeyHorizon` (`KeyHorizon::from_days(n)?`, `from_hours`, `from_minutes`, `from_seconds`, `from_micros`, `from_duration`), 1 µs to 1825 days; required. A task (`idempotency_key_horizon = KeyHorizon::from_days(n)` attribute) or a key (`IdempotencyKey::with_horizon`) replaces it | Rust page `rust/tasks/sending-tasks` |
 | `cluster_wide_cap` | `ClusterCapSetting::ClusterCap { tasks }` or `ClusterCapSetting::NoClusterCap` (default) | `workers/concurrency` |
 | `prefetch_buffer` | `u32` | `workers/concurrency` |
 | `claim_lease_ms` | `Option<u32>` | `workers/concurrency` |
@@ -51,7 +52,7 @@ struct update syntax.
 | `resend_on_transient_error` | `bool` | `operations/atomic-enqueue-and-topology` |
 
 ```rust
-use horsies::{AppConfig, OutageTolerance, CustomQueueConfig, Horsies, QueueMode, ValidationReport};
+use horsies::{AppConfig, KeyHorizon, OutageTolerance, CustomQueueConfig, Horsies, QueueMode, ValidationReport};
 
 fn build_app(database_url: &str) -> Result<Horsies, ValidationReport> {
     let config = AppConfig {
@@ -60,7 +61,7 @@ fn build_app(database_url: &str) -> Result<Horsies, ValidationReport> {
             CustomQueueConfig { name: "critical".to_owned(), priority: 1, max_concurrency: None },
             CustomQueueConfig { name: "standard".to_owned(), priority: 50, max_concurrency: Some(10) },
         ]),
-        ..AppConfig::from_database_url(database_url, OutageTolerance::none())
+        ..AppConfig::from_database_url(database_url, OutageTolerance::none(), KeyHorizon::from_days(1).expect("one day is a key horizon"))
     };
     Horsies::new(config)
 }
@@ -103,7 +104,7 @@ more under load. The Python client has the same defaults.
 Raise both values for a producer that sends at a high rate:
 
 ```rust
-use horsies::{AppConfig, OutageTolerance, Horsies, PostgresConfig, ValidationReport};
+use horsies::{AppConfig, KeyHorizon, OutageTolerance, Horsies, PostgresConfig, ValidationReport};
 
 fn build_high_traffic_app(database_url: &str) -> Result<Horsies, ValidationReport> {
     let config = AppConfig {
@@ -112,7 +113,7 @@ fn build_high_traffic_app(database_url: &str) -> Result<Horsies, ValidationRepor
             max_overflow: 40,
             ..PostgresConfig::from_database_url(database_url)
         },
-        ..AppConfig::from_database_url(database_url, OutageTolerance::none())
+        ..AppConfig::from_database_url(database_url, OutageTolerance::none(), KeyHorizon::from_days(1).expect("one day is a key horizon"))
     };
     Horsies::new(config)
 }
@@ -384,10 +385,10 @@ A Rust app has two command-line programs:
 ```rust
 use std::process::ExitCode;
 
-use horsies::{AppConfig, OutageTolerance, Horsies, ValidationReport};
+use horsies::{AppConfig, KeyHorizon, OutageTolerance, Horsies, ValidationReport};
 
 fn build_app() -> Result<Horsies, ValidationReport> {
-    let config = AppConfig::from_database_url("postgresql://app:secret@db.example.com:5432/horsies", OutageTolerance::none());
+    let config = AppConfig::from_database_url("postgresql://app:secret@db.example.com:5432/horsies", OutageTolerance::none(), KeyHorizon::from_days(1).expect("one day is a key horizon"));
     Horsies::new(config)
 }
 
@@ -456,10 +457,10 @@ A worker child exits with a `ChildHostExit` code: 0 `Stopped`, 71
 ```rust
 use std::process::ExitCode;
 
-use horsies::{AppConfig, OutageTolerance, ChildHostExit, ChildMode, Horsies, ValidationReport, WorkerRunOptions};
+use horsies::{AppConfig, KeyHorizon, OutageTolerance, ChildHostExit, ChildMode, Horsies, ValidationReport, WorkerRunOptions};
 
 fn build_app() -> Result<Horsies, ValidationReport> {
-    let config = AppConfig::from_database_url("postgresql://app:secret@db.example.com:5432/horsies", OutageTolerance::none());
+    let config = AppConfig::from_database_url("postgresql://app:secret@db.example.com:5432/horsies", OutageTolerance::none(), KeyHorizon::from_days(1).expect("one day is a key horizon"));
     Horsies::new(config)
 }
 

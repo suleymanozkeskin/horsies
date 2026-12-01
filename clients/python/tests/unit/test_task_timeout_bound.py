@@ -1,6 +1,7 @@
 """`timeout_ms` on a task is bounded where the task is defined."""
 
 from __future__ import annotations
+from datetime import timedelta
 
 import pytest
 from pydantic import SecretStr, ValidationError
@@ -25,6 +26,7 @@ def _app() -> Horsies:
     return Horsies(
         AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             database=PostgresConfig(
                 database_url=SecretStr('postgresql://user:pass@127.0.0.1:1/none'),
             ),

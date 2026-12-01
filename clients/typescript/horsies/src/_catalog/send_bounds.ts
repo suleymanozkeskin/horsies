@@ -4,6 +4,8 @@ export const MAX_WAIT_LIMIT_MS = 4_294_967_295;
 
 export const IDEMPOTENCY_KEY_MAX_BYTES = 255;
 
+export const IDEMPOTENCY_WINDOW_MAX_DAYS = 30;
+
 export const DEFAULT_QUEUE_NAME = "default";
 
 export const DEFAULT_QUEUE_PRIORITY = 100;

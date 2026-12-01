@@ -23,6 +23,7 @@ use uuid::Uuid;
 
 use crate::broker::error::{BrokerError, EnqueueRefusal};
 use crate::core::history::enqueue::SendPart;
+use crate::core::history::identity::key_horizon::KeyHorizon;
 use crate::core::history::identity::keys::IDEMPOTENCY_SCOPE_VERSION;
 use crate::db::{ParameterType, TypedStatement};
 
@@ -141,35 +142,24 @@ impl EnqueueStart {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EnqueueKey {
     Unkeyed,
-    /// The scoped key digest, reserved for `window_micros` microseconds
-    /// after its task finishes.
+    /// The scoped key digest, reserved for `horizon` after its task
+    /// finishes.
     Keyed {
         digest: [u8; 32],
-        window_micros: i64,
+        horizon: KeyHorizon,
     },
 }
 
 impl EnqueueKey {
-    /// The key of a send with the optional digest of its scoped key.
-    pub(crate) fn of(digest: Option<[u8; 32]>, window_micros: i64) -> EnqueueKey {
-        match digest {
-            Some(digest) => Self::Keyed {
-                digest,
-                window_micros,
-            },
-            None => Self::Unkeyed,
-        }
-    }
-
     /// `p_key_kind`, `p_key_scope_version` and the microseconds of
     /// `p_key_window`; the digest is [`EnqueueKey::digest`].
     pub(crate) fn columns(&self) -> (&'static str, Option<i16>, Option<i64>) {
         match self {
             Self::Unkeyed => ("UNKEYED", None, None),
-            Self::Keyed { window_micros, .. } => (
+            Self::Keyed { horizon, .. } => (
                 "KEYED",
                 Some(IDEMPOTENCY_SCOPE_VERSION),
-                Some(*window_micros),
+                Some(horizon.micros_as_i64()),
             ),
         }
     }
@@ -351,13 +341,16 @@ mod tests {
 
     #[test]
     fn a_key_names_its_digest_scope_and_window_and_no_key_names_none() {
-        let keyed = EnqueueKey::of(Some([7; 32]), 1_500_000);
+        let keyed = EnqueueKey::Keyed {
+            digest: [7; 32],
+            horizon: KeyHorizon::from_micros(1_500_000).expect("inside the bounds"),
+        };
         assert_eq!(
             keyed.columns(),
             ("KEYED", Some(IDEMPOTENCY_SCOPE_VERSION), Some(1_500_000))
         );
         assert_eq!(keyed.digest(), Some([7_u8; 32].as_slice()));
-        let unkeyed = EnqueueKey::of(None, 1_500_000);
+        let unkeyed = EnqueueKey::Unkeyed;
         assert_eq!(unkeyed.columns(), ("UNKEYED", None, None));
         assert_eq!(unkeyed.digest(), None);
     }

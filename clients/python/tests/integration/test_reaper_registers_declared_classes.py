@@ -40,6 +40,7 @@ class TestReaperRegistersDeclaredClasses:
         reads to register the declared classes."""
         config = AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             database=PostgresConfig(database_url=SecretStr('postgresql://unused:unused@localhost/unused')),
             retention=RetentionConfig(retention_periods=(DECLARED_DURATION,)),
         )
@@ -61,7 +62,6 @@ class TestReaperRegistersDeclaredClasses:
             tasks={},
             handlers=(),
             child_launch=launch,
-            idempotency_reservation_window=timedelta(hours=24),
         )
 
         assert manifest.retention.retention_periods == (DECLARED_DURATION.days,)

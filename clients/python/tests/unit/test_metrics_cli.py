@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import argparse
 import sys
-from datetime import time as datetime_time
+from datetime import time as datetime_time, timedelta
 from typing import Any, Final
 
 import pytest
@@ -148,7 +148,7 @@ class TestLabelNames:
     """The label names are the queues and the schedules of the app config."""
 
     def test_a_default_config_has_the_default_queue_and_no_schedule(self) -> None:
-        app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), database=broker_config()))
+        app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), idempotency_key_horizon=timedelta(days=1), database=broker_config()))
 
         assert fleet_label_names(app) == FleetLabelNames(
             queues=('default',), schedules=()
@@ -158,6 +158,7 @@ class TestLabelNames:
         app = Horsies(
             AppConfig(
                 database_outage_tolerance=OutageTolerance.none(),
+                idempotency_key_horizon=timedelta(days=1),
                 database=broker_config(),
                 queue_mode=QueueMode.CUSTOM,
                 custom_queues=[
@@ -176,6 +177,7 @@ class TestLabelNames:
         app = Horsies(
             AppConfig(
                 database_outage_tolerance=OutageTolerance.none(),
+                idempotency_key_horizon=timedelta(days=1),
                 database=broker_config(),
                 schedule=ScheduleConfig(
                     schedules=[daily('(unknown)'), daily('nightly')]

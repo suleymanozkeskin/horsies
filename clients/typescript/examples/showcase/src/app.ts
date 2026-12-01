@@ -57,6 +57,7 @@ export function appConfig(url: string, schedule: ScheduleSection = ACME_SCHEDULE
     // Each send keeps its input, so `rerun` can run a failed task again.
     database: { databaseUrl: { kind: "value", value: url }, retainRerunInputDefault: "keep" },
     databaseOutageTolerance: OutageTolerance.none(),
+    idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
     queueMode: "custom",
     customQueues: QUEUES,
     workerProfiles: { [WORKER_PROFILE]: ACME_PROFILE },

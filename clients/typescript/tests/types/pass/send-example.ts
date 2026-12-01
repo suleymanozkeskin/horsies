@@ -2,7 +2,7 @@
 // `ENQUEUE_FAILED`; `IDEMPOTENCY_KEY_CONFLICT` has `retryable: false`), the send
 // options, and the read switch over the tag and the code of the task error.
 
-import { defineTask, type Horsies, TaskId } from "../../../horsies/src/index.ts";
+import { defineTask, type Horsies, type IdempotencyKey, TaskId } from "../../../horsies/src/index.ts";
 import { h } from "../../../horsies/src/wire/public.ts";
 
 declare const app: Horsies;
@@ -120,6 +120,21 @@ export async function sendWithOptions(): Promise<void> {
     },
   ));
   void (await app.send(validateOrder, { orderId: crypto.randomUUID(), lines: [] }, { retention: { kind: "forever" } }));
+}
+
+/** A key with its own horizon, and a task that declares the horizon of its keyed sends. */
+export async function sendWithKeyHorizon(): Promise<void> {
+  const sendReceipt = defineTask({
+    name: "send_receipt",
+    input: { orderId: h.uuid() },
+    output: h.null(),
+    idempotencyKeyHorizon: Temporal.Duration.from({ days: 7 }),
+  });
+
+  const key: IdempotencyKey = { key: "receipt:42", horizon: Temporal.Duration.from({ days: 3 }) };
+
+  void (await app.send(sendReceipt, { orderId: crypto.randomUUID() }, { idempotencyKey: key }));
+  void (await app.send(sendReceipt, { orderId: crypto.randomUUID() }, { idempotencyKey: "receipt:43" }));
 }
 
 /** A key conflict is not retryable (`retryable: false`). */

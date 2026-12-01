@@ -1,4 +1,5 @@
 # app/core/models/app.py
+from datetime import timedelta
 from typing import ClassVar, List, Optional
 from pydantic import BaseModel, model_validator, Field, ConfigDict
 from horsies._catalog.worker_manifest import (
@@ -16,6 +17,7 @@ from horsies.core.models.outage_tolerance import (
     OutageToleranceSetting,
     ToleratedOutage,
 )
+from horsies.core.models.key_horizon import key_horizon_error
 from horsies.core.models.payload import PayloadPolicy
 from horsies.core.models.recovery import RecoveryConfig
 from horsies.core.models.retention import RetentionConfig
@@ -175,6 +177,12 @@ class AppConfig(BaseModel):
     # (`OutageTolerance.tolerate(...)`), or hold none (`OutageTolerance.none()`).
     # Required, with no default: the right value is a choice of the workload.
     database_outage_tolerance: OutageToleranceSetting
+    # How long an idempotency key holds its task after the end of that task,
+    # for every keyed send of the app: 1 microsecond to 1825 days. A task
+    # (`@app.task(..., idempotency_key_horizon=...)`) or a key
+    # (`IdempotencyKey(key, horizon=...)`) can replace it. Required, with no
+    # default: the right value is how late a repeat of the workload can arrive.
+    idempotency_key_horizon: timedelta = Field(strict=True)
     # Cluster-wide cap on concurrently RUNNING tasks across all queues:
     # ClusterCap(tasks=N), or NoClusterCap() (the default).
     cluster_wide_cap: ClusterCapSetting = Field(default_factory=NoClusterCap)
@@ -218,6 +226,15 @@ class AppConfig(BaseModel):
         Collects all independent errors and raises them together.
         """
         report = ValidationReport('config')
+
+        match key_horizon_error(
+            self.idempotency_key_horizon,
+            field='AppConfig.idempotency_key_horizon',
+        ):
+            case None:
+                pass
+            case ConfigurationError() as horizon_error:
+                report.add(horizon_error)
 
         if self.queue_mode == QueueMode.DEFAULT:
             if self.custom_queues is not None:
@@ -524,6 +541,7 @@ class AppConfig(BaseModel):
             case NoClusterCap():
                 pass
         lines.append(f'  prefetch_buffer: {self.prefetch_buffer}')
+        lines.append(f'  idempotency_key_horizon: {self.idempotency_key_horizon}')
         if self.claim_lease_ms is not None:
             lines.append(f'  claim_lease_ms: {self.claim_lease_ms}ms')
 

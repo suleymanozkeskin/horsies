@@ -11,6 +11,7 @@ when the session URL differs (it does not here).
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 import asyncio
 
@@ -93,6 +94,7 @@ async def test_each_child_kind_counts_its_own_pool_against_the_server(
     app = Horsies(
         AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             database=PostgresConfig(database_url=SecretStr(db_url)),
             worker_profiles={'big': big, 'small': small},
         ),
@@ -154,6 +156,7 @@ async def test_the_parent_pool_of_the_profile_is_counted_against_the_server(
     app = Horsies(
         AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             database=PostgresConfig(
                 database_url=SecretStr(db_url),
                 pool_size=1,
