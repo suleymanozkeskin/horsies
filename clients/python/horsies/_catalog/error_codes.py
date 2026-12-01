@@ -356,6 +356,11 @@ class HorsiesErrorCode(StrEnum):
     above the retention period of the task's history record.
     """
 
+    CONFIG_INVALID_APP_DATABASES = 'HRS-235'
+    """The app databases of the app config are not valid: a name that is
+    not 1 to 63 bytes of `[a-z][a-z0-9_]*`, or more than 64 entries.
+    """
+
     TASK_NOT_REGISTERED = 'HRS-300'
     """The task is not registered."""
 

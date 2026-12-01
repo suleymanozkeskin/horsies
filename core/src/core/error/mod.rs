@@ -369,6 +369,10 @@ pub enum HorsiesErrorCode {
     /// above the retention period of the task's history record.
     #[code_catalog(value = "HRS-234")]
     KeyHorizonAboveRetention,
+    /// The app databases of the app config are not valid: a name that is
+    /// not 1 to 63 bytes of `[a-z][a-z0-9_]*`, or more than 64 entries.
+    #[code_catalog(value = "HRS-235")]
+    ConfigInvalidAppDatabases,
 
     // Registry (HRS-300-HRS-399)
     /// The task is not registered.
@@ -485,7 +489,8 @@ impl HorsiesErrorCode {
             | Self::HeldResultsBudgetWithoutTolerance
             | Self::CheckInstallationReadFailed
             | Self::KeyHorizonInvalid
-            | Self::KeyHorizonAboveRetention => HorsiesErrorCategory::Config,
+            | Self::KeyHorizonAboveRetention
+            | Self::ConfigInvalidAppDatabases => HorsiesErrorCategory::Config,
 
             Self::TaskNotRegistered | Self::TaskDuplicateName | Self::WorkflowUnregisteredTask => {
                 HorsiesErrorCategory::Registry
@@ -782,6 +787,11 @@ mod tests {
             "HRS-234"
         );
         assert!(HorsiesErrorCode::KeyHorizonAboveRetention.is_config_error());
+        assert_eq!(
+            HorsiesErrorCode::ConfigInvalidAppDatabases.to_string(),
+            "HRS-235"
+        );
+        assert!(HorsiesErrorCode::ConfigInvalidAppDatabases.is_config_error());
     }
 
     #[test]

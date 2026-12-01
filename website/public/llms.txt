@@ -698,6 +698,7 @@ Config/broker (HRS-200-HRS-299):
 - HRS-232 CHECK_INSTALLATION_READ_FAILED (the live check could not read the installation id after the connection check passed: the statement failed, or the row does not decode)
 - HRS-233 KEY_HORIZON_INVALID (an idempotency key horizon is outside 1 microsecond to 1825 days)
 - HRS-234 KEY_HORIZON_ABOVE_RETENTION (the key horizon of a task, its own or the app's, is above the retention period of the task's history record)
+- HRS-235 CONFIG_INVALID_APP_DATABASES (an app_databases entry of the app config is not valid: a name outside 1 to 63 bytes of [a-z][a-z0-9_]*, or more than 64 entries)
 Registry (HRS-300-HRS-399):
 <!-- members: HorsiesErrorCode part -->
 - HRS-300 TASK_NOT_REGISTERED

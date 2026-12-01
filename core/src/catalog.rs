@@ -22,10 +22,10 @@ use crate::monitoring::{
     MonitoringQueryErrorCode, MonitoringQueryRefusalCode, TaskActionErrorCode,
 };
 use crate::{
-    ContractCode, DatabaseErrorCode, HorsiesErrorCode, OperationalCode, OutcomeCode,
-    RerunErrorCode, RetrievalCode, TaskAbsenceReason, TaskAttemptOutcome, TaskSendErrorCode,
-    TaskStatus, WorkflowHandleErrorCode, WorkflowNodeStatus, WorkflowStartErrorCode,
-    WorkflowStatus,
+    CallerTransactionAfter, ContractCode, DatabaseErrorCode, HorsiesErrorCode, OperationalCode,
+    OutcomeCode, RerunErrorCode, RetrievalCode, SendInRetry, TaskAbsenceReason,
+    TaskAttemptOutcome, TaskSendErrorCode, TaskStatus, TransactionNotUsableReason,
+    WorkflowHandleErrorCode, WorkflowNodeStatus, WorkflowStartErrorCode, WorkflowStatus,
 };
 
 /// What the value of a member of a catalog is.
@@ -138,6 +138,9 @@ pub const CODE_CATALOGS: &[CodeCatalog] = &[
     <MonitoringQueryRefusalCode as CodeEnum>::CATALOG,
     <TaskAbsenceReason as CodeEnum>::CATALOG,
     <RerunErrorCode as CodeEnum>::CATALOG,
+    <TransactionNotUsableReason as CodeEnum>::CATALOG,
+    <CallerTransactionAfter as CodeEnum>::CATALOG,
+    <SendInRetry as CodeEnum>::CATALOG,
     <HorsiesErrorCode as CodeEnum>::CATALOG,
 ];
 
@@ -253,6 +256,50 @@ mod tests {
                 "TASK_NOT_REGISTERED",
             ]
         );
+    }
+
+    #[test]
+    fn send_in_catalogs_match_their_text() {
+        assert_wire_values::<TransactionNotUsableReason>(|reason| reason.as_str().to_owned());
+        let after: Vec<&str> = <CallerTransactionAfter as CodeEnum>::CATALOG
+            .members
+            .iter()
+            .map(|member| member.value)
+            .collect();
+        assert_eq!(
+            after,
+            [
+                "UNCHANGED",
+                "USABLE_NOTHING_WRITTEN",
+                "USABLE_ANSWER_WRITTEN",
+                "ABORTED",
+                "MAY_HAVE_WRITTEN",
+            ]
+        );
+        let retry: Vec<&str> = <SendInRetry as CodeEnum>::CATALOG
+            .members
+            .iter()
+            .map(|member| member.value)
+            .collect();
+        assert_eq!(
+            retry,
+            [
+                "NEVER",
+                "USE_ASYNC_FORM",
+                "WHEN_CAUSE_CLEARS",
+                "AFTER_LINE_SETTLES",
+                "IN_NEW_TRANSACTION",
+                "WHOLE_TRANSACTION",
+                "DRIVER_RULE",
+            ]
+        );
+        for catalog in [
+            <TransactionNotUsableReason as CodeEnum>::CATALOG,
+            <CallerTransactionAfter as CodeEnum>::CATALOG,
+            <SendInRetry as CodeEnum>::CATALOG,
+        ] {
+            assert_eq!(catalog.module, "send_in", "{}", catalog.type_name);
+        }
     }
 
     /// The core catalog holds exactly `python`, the members of the Python

@@ -23,6 +23,7 @@ pub mod release;
 pub mod rerun;
 pub mod result;
 pub mod schema;
+pub mod send_in;
 pub mod stale_claims;
 pub mod stale_running;
 pub mod start;

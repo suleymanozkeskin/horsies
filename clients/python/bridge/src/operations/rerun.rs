@@ -102,11 +102,13 @@ impl RerunPolicyArgument {
 
 /// One statement for the caller's connection: `sql` (named binds with a
 /// cast each), `parameters` (one value per bind, `p1` first), `columns`
-/// (the result columns as (name, SQL type), in row order).
+/// (the result columns as (name, SQL type), in row order). A driver with
+/// positional binds (psycopg) runs `positional_sql` with
+/// `positional_parameters`.
 #[pyclass(module = "horsies._core", name = "PreparedStatement", frozen)]
 #[derive(Clone)]
 pub struct PreparedStatementRecord {
-    statement: CallerStatement,
+    pub(crate) statement: CallerStatement,
 }
 
 #[pymethods]
@@ -128,6 +130,24 @@ impl PreparedStatementRecord {
             parameters.set_item(named_bind(index + 1), python_value(py, value)?)?;
         }
         Ok(parameters)
+    }
+
+    /// The SQL text with the PostgreSQL placeholders `$1`, `$2`, ..., with a
+    /// cast on each, for a driver that sends positional parameters
+    /// (psycopg's `RawCursor`).
+    #[getter]
+    fn positional_sql(&self) -> String {
+        self.statement.sql().to_owned()
+    }
+
+    /// One value per placeholder of `positional_sql`, `$1` first.
+    #[getter]
+    fn positional_parameters<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyAny>>> {
+        self.statement
+            .parameters()
+            .iter()
+            .map(|value| python_value(py, value))
+            .collect()
     }
 
     #[getter]
@@ -159,7 +179,10 @@ fn python_value<'py>(py: Python<'py>, value: &StatementValue) -> PyResult<Bound<
 /// types. A row of another length, or a value of another type than its
 /// column, is a defect of the caller: `CoreDefect` names the statement and
 /// the column.
-fn caller_row(statement: &CallerStatement, row: &Bound<'_, PyTuple>) -> PyResult<CallerRow> {
+pub(crate) fn caller_row(
+    statement: &CallerStatement,
+    row: &Bound<'_, PyTuple>,
+) -> PyResult<CallerRow> {
     let columns = statement.columns();
     if row.len() != columns.len() {
         return Err(CoreDefect::new_err(format!(
@@ -670,7 +693,7 @@ fn write_outcome_record(outcome: &RerunWriteOutcome) -> WriteOutcomeRecord {
 }
 
 /// Refuses a pure call in a forked or stopped core process.
-fn pure_call_allowed() -> PyResult<()> {
+pub(crate) fn pure_call_allowed() -> PyResult<()> {
     match process_core::pure_call_refusal() {
         Some(refusal) => Err(errors::refusal_error(refusal)),
         None => Ok(()),

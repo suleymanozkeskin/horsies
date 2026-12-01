@@ -353,6 +353,32 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<operations::rerun::RerunEnqueuedRecord>()?;
     module.add_class::<operations::rerun::RerunKeyReplayRecord>()?;
     module.add_class::<operations::rerun::RerunKeyConflictRecord>()?;
+    module.add_class::<operations::send_in::DeclaredAppDatabaseRecord>()?;
+    module.add_class::<operations::send_in::AppDatabaseNotDeclaredRecord>()?;
+    module.add_class::<operations::send_in::SendInPrepared>()?;
+    module.add_class::<operations::send_in::SendInHandleFailed>()?;
+    module.add_class::<operations::send_in::SendInQueued>()?;
+    module.add_class::<operations::send_in::SendInKeyConflict>()?;
+    module.add_class::<operations::send_in::SendInClassNotRegistered>()?;
+    module.add_class::<operations::send_in::SendInLineAdvanced>()?;
+    module.add_class::<operations::send_in::SendInLineNotYetAdvanced>()?;
+    module.add_class::<operations::send_in::SendInOtherInstallation>()?;
+    module.add_class::<operations::send_in::SendInSchemaMissing>()?;
+    module.add_class::<operations::send_in::SendInLineNotRead>()?;
+    module.add_class::<operations::send_in::SendInStatementFailed>()?;
+    module.add_class::<operations::send_in::SendInRowRefused>()?;
+    module.add_class::<operations::send_in::CommandEnqueuedRecord>()?;
+    module.add_class::<operations::send_in::CommandKeyReplayedRecord>()?;
+    module.add_class::<operations::send_in::CommandKeyConflictRecord>()?;
+    module.add_class::<operations::send_in::CommandClassNotRegisteredRecord>()?;
+    module.add_class::<operations::send_in::CommandPendingRecord>()?;
+    module.add_class::<operations::send_in::CommandNotRecordedRecord>()?;
+    module.add_class::<operations::send_in::CommandReadHandleFailedRecord>()?;
+    module.add_class::<operations::send_in::CommandReadFailedRecord>()?;
+    module.add_class::<operations::send_in::CommandAnswerUnreadableRecord>()?;
+    module.add_class::<operations::send_in::CommandIdRefused>()?;
+    module.add_class::<operations::send_in::AppDatabasesAccepted>()?;
+    module.add_class::<operations::send_in::AppDatabasesRefusedRecord>()?;
     module.add_class::<operations::enqueue::SentKey>()?;
     module.add_class::<operations::enqueue::EnqueueRequest>()?;
     module.add_class::<operations::enqueue::Enqueued>()?;
@@ -515,6 +541,18 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     )?)?;
     module.add_function(wrap_pyfunction!(
         operations::rerun::decode_rerun_write_function,
+        module
+    )?)?;
+    module.add_function(wrap_pyfunction!(
+        operations::send_in::decode_send_in_function,
+        module
+    )?)?;
+    module.add_function(wrap_pyfunction!(
+        operations::send_in::parse_command_id_function,
+        module
+    )?)?;
+    module.add_function(wrap_pyfunction!(
+        operations::send_in::check_app_databases_function,
         module
     )?)?;
     module.add_function(wrap_pyfunction!(worker::prepare_worker, module)?)?;

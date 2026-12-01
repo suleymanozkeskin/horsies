@@ -208,7 +208,8 @@ pub enum LineAdvanceSeen {
 
 /// Why a caller's connection cannot hold the statement. Each client checks
 /// the reasons that its connection types can show, before any statement.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, horsies_core_derive::CodeCatalog)]
+#[code_catalog(module = "send_in", values = "equal_text")]
 pub enum TransactionNotUsableReason {
     /// The connection has no open transaction: a statement would start one
     /// that the caller may never commit.
@@ -286,7 +287,8 @@ impl SendInHandleError {
 }
 
 /// What the caller's transaction is after a send in it failed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::CodeCatalog)]
+#[code_catalog(module = "send_in", values = "equal_text")]
 pub enum CallerTransactionAfter {
     /// No statement ran: the transaction is as it was.
     Unchanged,
@@ -306,7 +308,8 @@ pub enum CallerTransactionAfter {
 
 /// Whether a send in the caller's transaction can succeed when it is tried
 /// again.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::CodeCatalog)]
+#[code_catalog(module = "send_in", values = "equal_text")]
 pub enum SendInRetry {
     /// The same send meets the same refusal.
     Never,

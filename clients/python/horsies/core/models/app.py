@@ -18,6 +18,7 @@ from horsies.core.models.outage_tolerance import (
     ToleratedOutage,
 )
 from horsies.core.models.key_horizon import key_horizon_error
+from horsies.core.models.app_database import AppDatabase, app_databases_error
 from horsies.core.models.payload import PayloadPolicy
 from horsies.core.models.recovery import RecoveryConfig
 from horsies.core.models.retention import RetentionConfig
@@ -183,6 +184,11 @@ class AppConfig(BaseModel):
     # (`IdempotencyKey(key, horizon=...)`) can replace it. Required, with no
     # default: the right value is how late a repeat of the workload can arrive.
     idempotency_key_horizon: timedelta = Field(strict=True)
+    # The databases whose transactions a send in the caller's transaction
+    # joins, by the name that `AppTransaction(connection, database=...)`
+    # gives: `{"core": SameAsHorsiesDatabase()}`. Empty when the app sends in
+    # no caller's transaction.
+    app_databases: dict[str, AppDatabase] = Field(default_factory=dict)
     # Cluster-wide cap on concurrently RUNNING tasks across all queues:
     # ClusterCap(tasks=N), or NoClusterCap() (the default).
     cluster_wide_cap: ClusterCapSetting = Field(default_factory=NoClusterCap)
@@ -235,6 +241,12 @@ class AppConfig(BaseModel):
                 pass
             case ConfigurationError() as horizon_error:
                 report.add(horizon_error)
+
+        match app_databases_error(self.app_databases):
+            case None:
+                pass
+            case ConfigurationError() as app_databases_refused:
+                report.add(app_databases_refused)
 
         if self.queue_mode == QueueMode.DEFAULT:
             if self.custom_queues is not None:
@@ -542,6 +554,8 @@ class AppConfig(BaseModel):
                 pass
         lines.append(f'  prefetch_buffer: {self.prefetch_buffer}')
         lines.append(f'  idempotency_key_horizon: {self.idempotency_key_horizon}')
+        if self.app_databases:
+            lines.append(f'  app_databases: {", ".join(sorted(self.app_databases))}')
         if self.claim_lease_ms is not None:
             lines.append(f'  claim_lease_ms: {self.claim_lease_ms}ms')
 

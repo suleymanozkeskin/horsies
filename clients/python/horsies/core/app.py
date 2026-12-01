@@ -1970,6 +1970,7 @@ class Horsies:
                 to_producer_manifest(
                     self.config.database,
                     schema='OBSERVE_ONLY',
+                    app_databases=self.config.app_databases,
                 ),
             ),
             pool_profile='PRODUCER',
