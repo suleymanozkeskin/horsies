@@ -604,7 +604,7 @@ bun app.ts check --live
 | `<entry> scheduler [--log-level LEVEL]` | Runs the schedules of the `schedule` section. The static check runs first, with the schedules. `--log-level` default `INFO`. No section, `enabled: false` or a refused check exits 1 and starts nothing. Sends stay suppressed until the scheduler serves |
 | `<entry> web [--host HOST] [--port PORT] [--authorization none\|trusted-header] [--trusted-header NAME] [--enable-actions] [--trace-link TEMPLATE] [--log-level LEVEL]` | Serves the monitoring web UI of the app (see `monitoring.md`) |
 | `<entry> metrics --metrics-listen HOST:PORT [--log-level LEVEL]` | Serves the fleet metrics of the app's database at `GET /metrics` (see `monitoring.md`). The `queue` and `schedule` label values are the queues and the schedule names of the config; other names are `(unknown)` |
-| `<entry> upgrade [--log-level LEVEL]` | Advances the release line of the app's database to this build's line: the workers of the older line drain and exit with code 82, then the migrations run and the line settles. The core runs every step on a handle of its own (`OBSERVE_ONLY`) and writes the report. Every refusal of the drain names two ways out: run it again, or start one worker of the older line (it withdraws the request). A pool of fewer than 2 connections (`poolSize + maxOverflow`) is `SESSION_POOL_TOO_SMALL`, nothing written. `--log-level` default `INFO`. Sends stay suppressed |
+| `<entry> upgrade [--withdraw] [--log-level LEVEL]` | Advances the release line of the app's database to this build's line: the workers of the older line drain and exit with code 82, then the migrations run and the line settles. The core runs every step on a handle of its own (`OBSERVE_ONLY`) and writes the report. Every refusal of the drain names two ways out: run it again, or start one worker of the older line (it withdraws the request). A pool of fewer than 2 connections (`poolSize + maxOverflow`) is `SESSION_POOL_TOO_SMALL`, nothing written. `--withdraw` withdraws, at once, an advance request that no running `upgrade` holds (`WITHDRAWN`, exit 0; refused with exit 1 and nothing written: `NOT_REQUESTED`, `ADVANCE_IN_PROGRESS`, `MIGRATION_STARTED`, `LINE_CHANGED`, `POOL_SETTINGS_REFUSED`, `DATABASE_UNAVAILABLE`, `ROW_DECODE`). `--log-level` default `INFO`. Sends stay suppressed |
 
 - `--log-level` takes `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`, in
   any case.
@@ -613,8 +613,8 @@ bun app.ts check --live
   line to stderr and does nothing more. The worker drains within the
   profile's `drainTimeoutMs`.
 - `upgrade` prints the core's report, `horsies upgrade: <OUTCOME>: <text>`:
-  on stdout with exit code 0 for `SETTLED`, `FIRST_LINE_SETTLED` and
-  `ALREADY_SETTLED`; on stderr with exit code 1 for every other outcome. The
+  on stdout with exit code 0 for `SETTLED`, `FIRST_LINE_SETTLED`,
+  `ALREADY_SETTLED` and, with `--withdraw`, `WITHDRAWN`; on stderr with exit code 1 for every other outcome. The
   first `SIGTERM` or `SIGINT` cancels the run at its next safe point (an
   install that started runs to its end) and the outcome is `INTERRUPTED`,
   whose text names what stays. Run `upgrade` again to finish the job: a

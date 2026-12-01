@@ -114,7 +114,7 @@ export type AppRerunFailure =
   | { readonly code: typeof RerunErrorCode.CLASS_NOT_REGISTERED; readonly message: string; readonly classKey: string }
   | { readonly code: typeof RerunErrorCode.INVALID_POLICY; readonly message: string }
   | { readonly code: typeof RerunErrorCode.IDEMPOTENCY_KEY_REFUSED; readonly message: string }
-  | { readonly code: typeof RerunErrorCode.ID_MINT_REFUSED; readonly message: string }
+  | { readonly code: typeof RerunErrorCode.VALIDATION_FAILED; readonly message: string }
   | { readonly code: typeof RerunErrorCode.CLIENT_FAMILY_MISMATCH; readonly message: string; readonly stored: StoredFamilyRecord }
   | { readonly code: typeof RerunErrorCode.UNKNOWN_STORED_FAMILY; readonly message: string; readonly stored: string }
   | { readonly code: typeof RerunErrorCode.FAMILY_CHECK_FAILED; readonly message: string; readonly cause: CauseRecord }

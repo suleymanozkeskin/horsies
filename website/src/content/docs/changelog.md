@@ -270,6 +270,20 @@ there is no migration contract between pre-1.0 versions.
   of `RerunError::Identity`; the rerun code `ID_MINT_REFUSED` is replaced by
   `VALIDATION_FAILED` (Python `RerunErrorCode.VALIDATION_FAILED`).
 
+- **Breaking (TypeScript): the mint failure of a plain rerun is
+  `RerunValidationFailed`.** The rerun refusal `RerunIdMintRefused`
+  (`kind: "idMintRefused"`, `code: "ID_MINT_REFUSED"`) is replaced by
+  `RerunValidationFailed` (`kind: "validationFailed"`,
+  `code: "VALIDATION_FAILED"`) in `RerunStepRefused`.
+
+- **TypeScript: `<entry> upgrade --withdraw`.** The command withdraws an
+  advance request that no running `upgrade` holds, at once: the outcome
+  `WITHDRAWN` ends with exit code 0, and `NOT_REQUESTED`,
+  `ADVANCE_IN_PROGRESS`, `MIGRATION_STARTED`, `LINE_CHANGED`,
+  `POOL_SETTINGS_REFUSED`, `DATABASE_UNAVAILABLE`, `ROW_DECODE` and
+  `CONNECT_FAILED` end with exit code 1 and write nothing. The report text is
+  the core's, as in Python and Rust.
+
 - **Breaking (TypeScript): a superseded worker run is an orderly end, not
   an error.** The run of `<entry> worker` returns `ok` with
   `{ kind: "superseded", toLine, reason, exitCode }` next to
