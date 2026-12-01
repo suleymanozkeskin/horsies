@@ -217,7 +217,7 @@ Each class has `code` (a `CommandReadErrorCode`), `message`, `retry` (a `SendInR
 | `TaskSendInRefused(command_id, TaskRetentionClassNotRegistered(class_key))` | The database has no class row for the send's retention | `USABLE_NOTHING_WRITTEN`: `command_result(command_id)` reads `CommandNotRecorded()` | `IN_NEW_TRANSACTION`: send again in a new transaction once the class is registered |
 | `TaskSendInHorsiesSchemaMissing(database, sql_state)` | `42883` or `42P01`: no horsies schema, a schema older than this build, or a `search_path` that does not reach it | `ABORTED`: roll back | `NEVER` |
 | `TaskSendInReleaseLineNotRead(database, sql_state, message)` | `42883` or `42P01`, and the read of the stored line on the app's handle failed | `ABORTED` | `WHEN_CAUSE_CLEARS` or `NEVER` |
-| `TaskSendInStatementFailed(database, sql_state, driver_error)` | Any other driver error | `ABORTED` | `WHOLE_TRANSACTION` for class `40` and `08`, and for a lost connection (`ConnectionLostSqlState`); else `DRIVER_RULE` |
+| `TaskSendInStatementFailed(database, sql_state, driver_error)` | Any other driver error | `ABORTED` | `WHOLE_TRANSACTION` for class `40` and `08`, for the server shutdown states `57P01`, `57P02` and `57P03`, and for a lost connection (`ConnectionLostSqlState`); else `DRIVER_RULE` |
 | `TaskSendInRowRefused(database, detail)` | The statement gave a row that does not fit it | `MAY_HAVE_WRITTEN`: roll back | `NEVER` |
 
 Retry means: run your whole transaction again. The send never sends again inside the call.
@@ -231,7 +231,7 @@ Retry means: run your whole transaction again. The send never sends again inside
 | `ConnectionLostSqlState()` | No SQLSTATE, and the driver reports its connection gone: psycopg `connection.closed`, or SQLAlchemy `DBAPIError.connection_invalidated`. The server rolled the transaction back |
 | `NoSqlState()` | No SQLSTATE, and the connection is not known to be gone |
 
-A server that ends the session with an error code gives that code: after `pg_terminate_backend` psycopg reports `57P01` (`ServerSqlState`, `DRIVER_RULE`), though the connection is gone.
+A server that ends the session with an error code gives that code: after `pg_terminate_backend` psycopg reports `57P01` (`ServerSqlState`, `WHOLE_TRANSACTION`, as for a lost connection). `57014` (query canceled) is not a lost connection and keeps `DRIVER_RULE`.
 
 <!-- members: TransactionNotUsableReason -->
 | `reason` | Connection |

@@ -109,7 +109,10 @@ and there is no migration contract between pre-1.0 versions.
   `TaskSendInError`, `TaskSendInError::code()`) and `CommandReadErrorCode`
   (`CommandReadError::code()`, and `ASYNC_CONTEXT` for a blocking read);
   `CommandReadError::retry()` gives the retry rule of a read in the
-  `SendInRetry` catalog.
+  `SendInRetry` catalog. The server shutdown SQLSTATEs `57P01`
+  (`admin_shutdown`, the state after `pg_terminate_backend`), `57P02` and
+  `57P03` have the rule of class `08`: `WholeTransaction`, the caller's
+  transaction is aborted. `57014` keeps `DriverRule`.
 
 - **Rust: send a task in the caller's transaction.** The new
   `AppConfig::app_databases` declares the databases whose transactions a

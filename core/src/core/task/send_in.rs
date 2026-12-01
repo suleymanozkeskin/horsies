@@ -705,15 +705,27 @@ impl LineReadFailure {
 /// (a serialization failure or a deadlock) and `08` (the connection).
 const WHOLE_TRANSACTION_RETRY_CLASSES: [&str; 2] = ["40", "08"];
 
+/// The SQLSTATEs after which the session is gone because the server shuts
+/// down: `57P01` (admin_shutdown, also the answer to `pg_terminate_backend`),
+/// `57P02` (crash_shutdown) and `57P03` (cannot_connect_now). They have the
+/// rule of class `08`. Exact states, not class `57`: `57014`
+/// (query_canceled) keeps its rule.
+const SERVER_SHUTDOWN_SQLSTATES: [&str; 3] = ["57P01", "57P02", "57P03"];
+
 /// The retry rule of a driver error of the statement. Pure.
 ///
-/// A lost connection is one rule on every driver: a SQLSTATE of class `08`
-/// and [`SqlStateOf::ConnectionLost`] (no SQLSTATE, the driver reports its
-/// connection gone) both retry the whole transaction. The server rolled the
-/// transaction back.
+/// A lost connection is one rule on every driver: a SQLSTATE of class `08`,
+/// a server shutdown state (`57P01`, `57P02`, `57P03`) and
+/// [`SqlStateOf::ConnectionLost`] (no SQLSTATE, the driver reports its
+/// connection gone) all retry the whole transaction. The server rolled the
+/// transaction back. Any other state of class `57`, for example `57014`,
+/// follows the driver.
 pub fn statement_retry(sql_state: SqlStateOf) -> SendInRetry {
     match sql_state {
         SqlStateOf::Database(state) if WHOLE_TRANSACTION_RETRY_CLASSES.contains(&state.class()) => {
+            SendInRetry::WholeTransaction
+        }
+        SqlStateOf::Database(state) if SERVER_SHUTDOWN_SQLSTATES.contains(&state.as_str()) => {
             SendInRetry::WholeTransaction
         }
         SqlStateOf::ConnectionLost => SendInRetry::WholeTransaction,
