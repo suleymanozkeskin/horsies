@@ -32,9 +32,7 @@ mod boot;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use boot::{
-    check_line_at_first_operation, LineCheckError, LineCheckMode, LineRole, LINE_CHECK_READS,
-};
+pub(crate) use boot::{check_line_at_first_operation, LineCheckMode, LineRole};
 pub use boot::{ReleaseLineRefusal, StoredLine};
 
 /// A release line: 1 to 65535. Frozen.
