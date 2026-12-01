@@ -272,6 +272,7 @@ impl BrokerError {
             | Self::InstallLock(_)
             | Self::InvalidClaimArgument(_)
             | Self::PoolSettings(_)
+            | Self::ReleaseLineAdvanced { .. }
             | Self::ProcessRuntime(_) => FailureCause::PreconditionFailed,
         }
     }

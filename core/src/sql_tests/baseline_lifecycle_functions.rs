@@ -122,9 +122,11 @@ const ROW_LOCK_NOWAIT_SQL: &str =
 const WAIT_STATE_SQL: &str =
     "SELECT wait_event_type, wait_event FROM pg_stat_activity WHERE pid = $1";
 const LIVE_COUNT_SQL: &str = "SELECT count(*) FROM horsies_tasks WHERE id = $1::uuid";
-const CANCEL_ROWS_SQL: &str = "SELECT * FROM horsies_cancel_task($1::uuid, TRUE)";
+const CANCEL_ROWS_SQL: &str =
+    "SELECT * FROM horsies_cancel_task($1::uuid, TRUE, build_release_line())";
 
-const CANCEL_SQL: &str = "SELECT outcome FROM horsies_cancel_task($1::uuid, TRUE)";
+const CANCEL_SQL: &str =
+    "SELECT outcome FROM horsies_cancel_task($1::uuid, TRUE, build_release_line())";
 const COMPLETE_SQL: &str = "SELECT outcome FROM horsies_complete_task_fused(
     $1::uuid, 'w1', $2::timestamptz, '{}', TRUE, 'NOT_OBSERVED', NULL)";
 const FAIL_SQL: &str = "SELECT outcome FROM horsies_finish_failed_attempt(
@@ -144,12 +146,13 @@ const START_SQL: &str = "SELECT outcome, miss_reason
 const KEYED_SEND_SQL: &str = r#"SELECT outcome FROM horsies_enqueue_task(
     $1::uuid, 'lc.task', 'q_sessions', 100, '{"x":1}', NULL, 'ISOLATED', 'forever', TRUE, 3, NULL,
     $2::timestamptz, 'NOW', NULL, NULL, 1::smallint, sha256('lc'::bytea), 'FIRST_RUN', NULL, NULL,
-    'KEYED', sha256('session-key'::bytea), 1::smallint, interval '1 hour', 'FIRST', 'NO_CARRIER', NULL, NULL)"#;
+    'KEYED', sha256('session-key'::bytea), 1::smallint, interval '1 hour', 'FIRST', 'NO_CARRIER', NULL, NULL,
+    build_release_line())"#;
 
 const REPEAT_SEND_SQL: &str = r#"SELECT outcome FROM horsies_enqueue_task(
     $1::uuid, 'lc.task', 'q_sessions', 100, '{"x":1}', NULL, 'ISOLATED', 'forever', TRUE, 3, NULL,
     $2::timestamptz, 'NOW', NULL, NULL, 1::smallint, sha256('lc'::bytea), 'FIRST_RUN', NULL, NULL,
-    'UNKEYED', NULL, NULL, NULL, 'REPEAT', 'NO_CARRIER', NULL, NULL)"#;
+    'UNKEYED', NULL, NULL, NULL, 'REPEAT', 'NO_CARRIER', NULL, NULL, build_release_line())"#;
 
 const SESSION_KEY_RESERVATIONS_SQL: &str = "SELECT count(*) FROM horsies_key_reservations
     WHERE idempotency_key_digest = sha256('session-key'::bytea)";
@@ -161,7 +164,7 @@ const CLAIM_SQL: &str = r#"SELECT row_kind, short_by FROM horsies_claim(
 const WAKE_SEND_SQL: &str = "SELECT * FROM horsies_enqueue_task(
     $1::uuid, 'lc.task', 'q_wake', 100, '{}', NULL, 'ISOLATED', 'forever', TRUE, 3, NULL, now(), 'NOW', NULL,
     NULL, 1::smallint, sha256('wake'::bytea), 'FIRST_RUN', NULL, NULL, 'UNKEYED', NULL, NULL, NULL,
-    'FIRST', 'NO_CARRIER', NULL, NULL)";
+    'FIRST', 'NO_CARRIER', NULL, NULL, build_release_line())";
 const WAKE_BATCH_SUCCESS_SQL: &str = "SELECT * FROM horsies_complete_tasks_fused(
     ARRAY[$1::uuid, $2::uuid]::uuid[], ARRAY[$3::timestamptz, $4::timestamptz]::timestamptz[],
     ARRAY['{}', '{}'], 'w1', TRUE, ARRAY['NOT_OBSERVED', 'NOT_OBSERVED'], ARRAY[NULL, NULL]::bigint[])";
@@ -180,7 +183,10 @@ const RELEASE_SAME_CLASS_SQL: &str = "SELECT * FROM horsies_release_claims(
 const START_ROWS_SQL: &str =
     "SELECT * FROM horsies_start_attempt($1::uuid, 'w1', $2::timestamptz, 7, 'h', 'p')";
 
-const TAKE_LIVENESS_SQL: &str = "SELECT horsies_take_worker_liveness($1::text)";
+/// The take at the line of this build (`build_release_line()`), with its
+/// bounds.
+const TAKE_LIVENESS_SQL: &str = "SELECT outcome FROM horsies_take_worker_liveness(
+    $1::text, build_release_line(), 60000, 25000, 400000)";
 const LIVENESS_GENERATION_SQL: &str =
     "SELECT generation FROM horsies_worker_liveness WHERE worker_id = $1::text";
 
@@ -294,7 +300,7 @@ async fn count(session: &Session, statement: &str, parameters: &[&(dyn ToSql + S
 /// # Panics
 ///
 /// When the session does not wait within [`WAIT_POLL_LIMIT`] reads.
-async fn wait_for_lock(observer: &Session, pid: i32, wait_event: &str, case: &str) {
+pub(super) async fn wait_for_lock(observer: &Session, pid: i32, wait_event: &str, case: &str) {
     for _ in 0..WAIT_POLL_LIMIT {
         let row = observer
             .client()
@@ -537,27 +543,33 @@ async fn claim_skips_a_locked_row(database: &BaselineDatabase) {
     );
 }
 
-/// The liveness take of a lock that another session holds answers false
-/// and writes no generation: the generation stays the one of the session
-/// that holds the lock.
+/// The liveness take of a lock that another session holds answers
+/// HELD_ELSEWHERE and writes no generation: the generation stays the one of
+/// the session that holds the lock.
 async fn liveness_take_of_a_lock_held_elsewhere_writes_nothing(database: &BaselineDatabase) {
     let case = "liveness take of a lock held elsewhere";
     let worker_id = "w-liveness";
     let (holder, taker) = (connect(database).await, connect(database).await);
-    let taken: bool = first_row(&holder, TAKE_LIVENESS_SQL, &[&worker_id])
+    let taken: String = first_row(&holder, TAKE_LIVENESS_SQL, &[&worker_id])
         .await
         .get(0);
     let held_generation: i64 = first_row(&taker, LIVENESS_GENERATION_SQL, &[&worker_id])
         .await
         .get(0);
-    let answer: bool = first_row(&taker, TAKE_LIVENESS_SQL, &[&worker_id])
+    let answer: String = first_row(&taker, TAKE_LIVENESS_SQL, &[&worker_id])
         .await
         .get(0);
     let generation_after: i64 = first_row(&taker, LIVENESS_GENERATION_SQL, &[&worker_id])
         .await
         .get(0);
-    assert!(taken, "{case}: the first session takes the free lock");
-    assert!(!answer, "{case}: the second session finds the lock held");
+    assert_eq!(
+        taken, "TAKEN",
+        "{case}: the first session takes the free lock"
+    );
+    assert_eq!(
+        answer, "HELD_ELSEWHERE",
+        "{case}: the second session finds the lock held"
+    );
     assert_eq!(
         generation_after, held_generation,
         "{case}: the refused take writes no generation"

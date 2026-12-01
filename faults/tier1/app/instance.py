@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import socket
@@ -94,27 +95,46 @@ def _runtime_execution_observables() -> dict[str, object]:
 
 
 GATE_POLL_INTERVAL_S: Final = 0.02
+L36_GATE_POLL_INTERVAL_S: Final = 0.002
+L36_RETURN_BARRIER_TIMEOUT_S: Final = 2.0
 L1_SHARED_TIMEOUT_MS: Final = 180_000
 L5_SHARED_TIMEOUT_MS: Final = 600_000
+_SHARED_ASYNC_GATE_EVENTS: dict[tuple[str, str], asyncio.Event] = {}
+_SHARED_ASYNC_RETURN_BARRIERS: dict[tuple[str, str], tuple[int, asyncio.Event]] = {}
+_SHARED_THREAD_GATE_LOCK = threading.Lock()
+_SHARED_THREAD_GATE_EVENTS: dict[tuple[str, str], threading.Event] = {}
+_SHARED_THREAD_RETURN_BARRIERS: dict[tuple[str, str], tuple[int, threading.Event]] = {}
 
 
-def _wait_for_gate(run_id: str, gate_name: str, timeout_s: float) -> bool:
+def _wait_for_gate(
+    run_id: str,
+    gate_name: str,
+    timeout_s: float,
+    *,
+    poll_interval_s: float = GATE_POLL_INTERVAL_S,
+) -> bool:
     gate = _run_dir(run_id) / gate_name
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         if gate.exists():
             return True
-        time.sleep(GATE_POLL_INTERVAL_S)
+        time.sleep(poll_interval_s)
     return gate.exists()
 
 
-async def _wait_for_gate_async(run_id: str, gate_name: str, timeout_s: float) -> bool:
+async def _wait_for_gate_async(
+    run_id: str,
+    gate_name: str,
+    timeout_s: float,
+    *,
+    poll_interval_s: float = GATE_POLL_INTERVAL_S,
+) -> bool:
     gate = _run_dir(run_id) / gate_name
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         if gate.exists():
             return True
-        await asyncio.sleep(GATE_POLL_INTERVAL_S)
+        await asyncio.sleep(poll_interval_s)
     return gate.exists()
 
 
@@ -996,6 +1016,386 @@ def fault_l17_locked(
             case_id='l17',
         )
     )
+
+
+# ---------------------------------------------------------------------------
+# L36: Downstream reset_peer on finalize (all modes + batch) and workflow phase 2
+# ---------------------------------------------------------------------------
+
+
+def _run_l36_end_sync_body(
+    runtime: TaskRuntime,
+    *,
+    run_id: str,
+    case_id: str,
+    item_idx: int,
+    hold_timeout_s: float,
+) -> Result[str, TaskError]:
+    """Signal ready with runtime observables, hold at shared gate, then return Ok."""
+    _write_marker(
+        run_id,
+        f'{case_id}_{item_idx:02d}_ready.json',
+        {
+            'task_id': str(runtime.task_id),
+            'attempt': runtime.attempt.value,
+            'item_idx': item_idx,
+            'pid': os.getpid(),
+            'ppid': os.getppid(),
+            **_runtime_execution_observables(),
+            'ts_wall': time.time(),
+        },
+    )
+    _wait_for_gate(
+        run_id,
+        f'{case_id}_go',
+        hold_timeout_s,
+        poll_interval_s=L36_GATE_POLL_INTERVAL_S,
+    )
+    _write_marker(
+        run_id,
+        f'{case_id}_{item_idx:02d}_returning.json',
+        {
+            'task_id': str(runtime.task_id),
+            'attempt': runtime.attempt.value,
+            'item_idx': item_idx,
+            'pid': os.getpid(),
+            'ts_wall': time.time(),
+        },
+    )
+    return Ok(f'l36_ok:{case_id}:{item_idx}')
+
+
+@app.task(name='fault_l36_end_isolated')
+def fault_l36_end_isolated(
+    runtime: TaskRuntime,
+    *,
+    run_id: str,
+    case_id: str,
+    item_idx: int,
+    hold_timeout_s: float = 60.0,
+) -> Result[str, TaskError]:
+    return _run_l36_end_sync_body(
+        runtime,
+        run_id=run_id,
+        case_id=case_id,
+        item_idx=item_idx,
+        hold_timeout_s=hold_timeout_s,
+    )
+
+
+@app.task(
+    name='fault_l36_end_shared_async',
+    execution=Execution.SHARED_ASYNC,
+    timeout_ms=L1_SHARED_TIMEOUT_MS,
+)
+async def fault_l36_end_shared_async(
+    runtime: TaskRuntime,
+    *,
+    run_id: str,
+    case_id: str,
+    item_idx: int,
+    hold_timeout_s: float = 60.0,
+    burst_size: int = 1,
+) -> Result[str, TaskError]:
+    """Shared-async L36 task: non-blocking gate poll and synchronized return barrier."""
+    exec_obs = _runtime_execution_observables()
+    await asyncio.to_thread(
+        _write_marker,
+        run_id,
+        f'{case_id}_{item_idx:02d}_ready.json',
+        {
+            'task_id': str(runtime.task_id),
+            'attempt': runtime.attempt.value,
+            'item_idx': item_idx,
+            'pid': os.getpid(),
+            'ppid': os.getppid(),
+            **exec_obs,
+            'ts_wall': time.time(),
+        },
+    )
+    gate_key = (run_id, f'{case_id}_go')
+    gate_event = _SHARED_ASYNC_GATE_EVENTS.get(gate_key)
+    if gate_event is None:
+        gate_event = asyncio.Event()
+        _SHARED_ASYNC_GATE_EVENTS[gate_key] = gate_event
+        await _wait_for_gate_async(
+            run_id,
+            f'{case_id}_go',
+            hold_timeout_s,
+            poll_interval_s=L36_GATE_POLL_INTERVAL_S,
+        )
+        gate_event.set()
+    else:
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(gate_event.wait(), timeout=hold_timeout_s)
+    _write_marker(
+        run_id,
+        f'{case_id}_{item_idx:02d}_returning.json',
+        {
+            'task_id': str(runtime.task_id),
+            'attempt': runtime.attempt.value,
+            'item_idx': item_idx,
+            'pid': os.getpid(),
+            'ts_wall': time.time(),
+        },
+    )
+    if burst_size > 1:
+        count, ret_event = _SHARED_ASYNC_RETURN_BARRIERS.get(gate_key, (0, asyncio.Event()))
+        count += 1
+        _SHARED_ASYNC_RETURN_BARRIERS[gate_key] = (count, ret_event)
+        if count >= burst_size:
+            ret_event.set()
+        else:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(ret_event.wait(), timeout=L36_RETURN_BARRIER_TIMEOUT_S)
+    return Ok(f'l36_ok:{case_id}:{item_idx}')
+
+
+@app.task(
+    name='fault_l36_end_shared_thread',
+    execution=Execution.SHARED_THREAD,
+    timeout_ms=L1_SHARED_TIMEOUT_MS,
+)
+def fault_l36_end_shared_thread(
+    runtime: TaskRuntime,
+    *,
+    run_id: str,
+    case_id: str,
+    item_idx: int,
+    hold_timeout_s: float = 60.0,
+    burst_size: int = 1,
+) -> Result[str, TaskError]:
+    _write_marker(
+        run_id,
+        f'{case_id}_{item_idx:02d}_ready.json',
+        {
+            'task_id': str(runtime.task_id),
+            'attempt': runtime.attempt.value,
+            'item_idx': item_idx,
+            'pid': os.getpid(),
+            'ppid': os.getppid(),
+            **_runtime_execution_observables(),
+            'ts_wall': time.time(),
+        },
+    )
+    gate_key = (run_id, f'{case_id}_go')
+    is_poller = False
+    with _SHARED_THREAD_GATE_LOCK:
+        gate_event = _SHARED_THREAD_GATE_EVENTS.get(gate_key)
+        if gate_event is None:
+            gate_event = threading.Event()
+            _SHARED_THREAD_GATE_EVENTS[gate_key] = gate_event
+            is_poller = True
+    if is_poller:
+        _wait_for_gate(
+            run_id,
+            f'{case_id}_go',
+            hold_timeout_s,
+            poll_interval_s=L36_GATE_POLL_INTERVAL_S,
+        )
+        gate_event.set()
+    else:
+        gate_event.wait(timeout=hold_timeout_s)
+    _write_marker(
+        run_id,
+        f'{case_id}_{item_idx:02d}_returning.json',
+        {
+            'task_id': str(runtime.task_id),
+            'attempt': runtime.attempt.value,
+            'item_idx': item_idx,
+            'pid': os.getpid(),
+            'ts_wall': time.time(),
+        },
+    )
+    if burst_size > 1:
+        with _SHARED_THREAD_GATE_LOCK:
+            count, ret_event = _SHARED_THREAD_RETURN_BARRIERS.get(gate_key, (0, threading.Event()))
+            count += 1
+            _SHARED_THREAD_RETURN_BARRIERS[gate_key] = (count, ret_event)
+            if count >= burst_size:
+                ret_event.set()
+        ret_event.wait(timeout=L36_RETURN_BARRIER_TIMEOUT_S)
+    return Ok(f'l36_ok:{case_id}:{item_idx}')
+
+
+def _run_l36_wf_step_sync_body(
+    runtime: TaskRuntime,
+    *,
+    run_id: str,
+    wf_label: str,
+    step: str,
+    gate_name: str,
+    sleep_ms: int,
+    hold_timeout_s: float,
+) -> Result[str, TaskError]:
+    obs = _runtime_execution_observables()
+    if gate_name:
+        _write_marker(
+            run_id,
+            f'{wf_label}_{step}_ready.json',
+            {
+                'task_id': str(runtime.task_id),
+                'attempt': runtime.attempt.value,
+                'pid': os.getpid(),
+                'ppid': os.getppid(),
+                **obs,
+                'ts_wall': time.time(),
+            },
+        )
+        _wait_for_gate(run_id, gate_name, hold_timeout_s)
+        _write_marker(
+            run_id,
+            f'{wf_label}_{step}_returning.json',
+            {
+                'task_id': str(runtime.task_id),
+                'attempt': runtime.attempt.value,
+                'pid': os.getpid(),
+                'ts_wall': time.time(),
+            },
+        )
+    else:
+        if sleep_ms > 0:
+            time.sleep(sleep_ms / 1000.0)
+        _write_marker(
+            run_id,
+            f'{wf_label}_{step}_mode.json',
+            {
+                'task_id': str(runtime.task_id),
+                'attempt': runtime.attempt.value,
+                'pid': os.getpid(),
+                **obs,
+                'ts_wall': time.time(),
+            },
+        )
+    return Ok(f'{wf_label}:{step}')
+
+
+@app.task(name='fault_l36_wf_step_isolated')
+def fault_l36_wf_step_isolated(
+    runtime: TaskRuntime,
+    *,
+    run_id: str,
+    wf_label: str,
+    step: str,
+    gate_name: str = '',
+    sleep_ms: int = 50,
+    hold_timeout_s: float = 60.0,
+) -> Result[str, TaskError]:
+    return _run_l36_wf_step_sync_body(
+        runtime,
+        run_id=run_id,
+        wf_label=wf_label,
+        step=step,
+        gate_name=gate_name,
+        sleep_ms=sleep_ms,
+        hold_timeout_s=hold_timeout_s,
+    )
+
+
+@app.task(
+    name='fault_l36_wf_step_shared_async',
+    execution=Execution.SHARED_ASYNC,
+    timeout_ms=L1_SHARED_TIMEOUT_MS,
+)
+async def fault_l36_wf_step_shared_async(
+    runtime: TaskRuntime,
+    *,
+    run_id: str,
+    wf_label: str,
+    step: str,
+    gate_name: str = '',
+    sleep_ms: int = 50,
+    hold_timeout_s: float = 60.0,
+) -> Result[str, TaskError]:
+    obs = _runtime_execution_observables()
+    if gate_name:
+        await asyncio.to_thread(
+            _write_marker,
+            run_id,
+            f'{wf_label}_{step}_ready.json',
+            {
+                'task_id': str(runtime.task_id),
+                'attempt': runtime.attempt.value,
+                'pid': os.getpid(),
+                'ppid': os.getppid(),
+                **obs,
+                'ts_wall': time.time(),
+            },
+        )
+        await _wait_for_gate_async(run_id, gate_name, hold_timeout_s)
+        await asyncio.to_thread(
+            _write_marker,
+            run_id,
+            f'{wf_label}_{step}_returning.json',
+            {
+                'task_id': str(runtime.task_id),
+                'attempt': runtime.attempt.value,
+                'pid': os.getpid(),
+                'ts_wall': time.time(),
+            },
+        )
+    else:
+        if sleep_ms > 0:
+            await asyncio.sleep(sleep_ms / 1000.0)
+        await asyncio.to_thread(
+            _write_marker,
+            run_id,
+            f'{wf_label}_{step}_mode.json',
+            {
+                'task_id': str(runtime.task_id),
+                'attempt': runtime.attempt.value,
+                'pid': os.getpid(),
+                **obs,
+                'ts_wall': time.time(),
+            },
+        )
+    return Ok(f'{wf_label}:{step}')
+
+
+@app.task(
+    name='fault_l36_wf_step_shared_thread',
+    execution=Execution.SHARED_THREAD,
+    timeout_ms=L1_SHARED_TIMEOUT_MS,
+)
+def fault_l36_wf_step_shared_thread(
+    runtime: TaskRuntime,
+    *,
+    run_id: str,
+    wf_label: str,
+    step: str,
+    gate_name: str = '',
+    sleep_ms: int = 50,
+    hold_timeout_s: float = 60.0,
+) -> Result[str, TaskError]:
+    return _run_l36_wf_step_sync_body(
+        runtime,
+        run_id=run_id,
+        wf_label=wf_label,
+        step=step,
+        gate_name=gate_name,
+        sleep_ms=sleep_ms,
+        hold_timeout_s=hold_timeout_s,
+    )
+
+
+@app.task(name='fault_l36_wf_join')
+def fault_l36_wf_join(
+    *,
+    wf_label: str,
+    left: TaskOutcome[str, TaskError],
+    right: TaskOutcome[str, TaskError],
+) -> Result[str, TaskError]:
+    match left:
+        case Succeeded(left_val):
+            pass
+        case Failed(err):
+            return Err(err)
+    match right:
+        case Succeeded(right_val):
+            pass
+        case Failed(err):
+            return Err(err)
+    return Ok(f'{wf_label}:joined:{left_val}+{right_val}')
 
 
 app.discover_tasks(['faults.tier1.app.instance'])

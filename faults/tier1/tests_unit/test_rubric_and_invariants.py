@@ -44,6 +44,9 @@ from faults.tier1.harness.verdicts import (
     L2_DOC_LIMIT_REF,
     L4_FAIL_CLOSED_DOC_REF,
     L5_DOC_LIMIT_REF,
+    L36_MIN_BATCH_COALESCED_ROWS,
+    L36_MIN_TASK_OVERLAP_FRACTION,
+    L36_MIN_WORKFLOW_OVERLAP_FRACTION,
     L1FaultMode,
     L1Observation,
     L1SubcaseObservation,
@@ -59,6 +62,9 @@ from faults.tier1.harness.verdicts import (
     L10Observation,
     L16Observation,
     L17Observation,
+    L36Observation,
+    L36TaskBurstObservation,
+    L36WorkflowBurstObservation,
     TaskExecutionKind,
     decide_l01_verdict,
     decide_l02_verdict,
@@ -70,6 +76,7 @@ from faults.tier1.harness.verdicts import (
     decide_l10_verdict,
     decide_l16_verdict,
     decide_l17_verdict,
+    decide_l36_verdict,
     execution_mode_matches_marker,
 )
 
@@ -883,6 +890,350 @@ def test_decide_l17_verdict_all_outcomes() -> None:
     ).verdict is Verdict.RED
 
 
+def test_decide_l36_verdict_all_outcomes() -> None:
+    def _burst(
+        case_id: str,
+        mode: TaskExecutionKind,
+        batch_size: int,
+        *,
+        requires_batch_proof: bool = False,
+    ) -> L36TaskBurstObservation:
+        overlapped = max(1, int(batch_size * L36_MIN_TASK_OVERLAP_FRACTION))
+        return L36TaskBurstObservation(
+            case_id=case_id,
+            execution_mode=mode,
+            batch_size=batch_size,
+            toxicity=0.75,
+            toxic_proven_initial=True,
+            toxic_proven_after_returning=True,
+            toxic_proven_before_clear=True,
+            mode_proven=True,
+            marker_ids_match_sent=True,
+            returning_spread_ms=30.0,
+            max_returning_spread_ms=1_000.0,
+            dropped_backend_count=2,
+            tasks_committed_in_window=overlapped,
+            min_overlap_fraction=L36_MIN_TASK_OVERLAP_FRACTION,
+            warmup_max_same_commit_batch=16 if requires_batch_proof else 4,
+            max_same_commit_batch_in_window=12 if requires_batch_proof else 2,
+            requires_batch_proof=requires_batch_proof,
+            completed_count=batch_size,
+            failed_count=0,
+            worker_crashed_count=0,
+            payload_mismatch_count=0,
+            max_attempts=1,
+            worker_running_after=True,
+        )
+
+    iso = _burst('isolated_burst', TaskExecutionKind.ISOLATED, 4)
+    sh_async = _burst('shared_async_burst', TaskExecutionKind.SHARED_ASYNC, 4)
+    sh_thread = _burst('shared_thread_burst', TaskExecutionKind.SHARED_THREAD, 4)
+    batch64 = _burst(
+        'batch64_shared_async',
+        TaskExecutionKind.SHARED_ASYNC,
+        64,
+        requires_batch_proof=True,
+    )
+    bursts = (iso, sh_async, sh_thread, batch64)
+    wf_ok = L36WorkflowBurstObservation(
+        workflow_count=10,
+        promote_workflow_count=6,
+        iso_workflow_count=4,
+        expected_total_tasks=40,
+        observed_total_tasks=40,
+        wf_toxicity=0.75,
+        toxic_proven_initial=True,
+        toxic_proven_before_clear=True,
+        pre_fault_mode_proven=True,
+        post_fault_mode_proven=True,
+        promote_dropped_backend_count=3,
+        iso_dropped_backend_count=2,
+        promote_workflows_overlapped=6,
+        iso_workflows_overlapped=4,
+        min_overlap_fraction=L36_MIN_WORKFLOW_OVERLAP_FRACTION,
+        promote_dependents_started_after_clear=True,
+        iso_dependents_started_after_clear=True,
+        completed_workflows=10,
+        output_mismatch_count=0,
+        failed_task_count=0,
+        worker_crashed_count=0,
+        max_task_attempts=1,
+        worker_running_after=True,
+    )
+
+    # Empty bursts or missing workflow burst -> NOT_EXERCISED.
+    assert decide_l36_verdict(L36Observation((), wf_ok)).verdict is Verdict.NOT_EXERCISED
+    assert decide_l36_verdict(L36Observation(bursts, None)).verdict is Verdict.NOT_EXERCISED
+
+    # All task bursts and workflow burst proven and healthy -> GREEN.
+    green = decide_l36_verdict(L36Observation(bursts, wf_ok))
+    assert green.verdict is Verdict.GREEN
+    assert green.fault_proof is not None
+    assert 'SHARED_ASYNCx64' in green.fault_proof
+    assert 'SHARED_THREADx4' in green.fault_proof
+    assert 'overlapped=32/64' in green.fault_proof
+    assert 'max_batch=12' in green.fault_proof
+    assert 'toxicity=0.75' in green.fault_proof
+    assert 'promote_overlapped=6/6' in green.fault_proof
+    assert 'iso_overlapped=4/4' in green.fault_proof
+    assert 'no_dep_start_in_window=True' in green.fault_proof
+
+    # Missing toxic/mode/marker/spread/backend-drop/overlap/batch proof on task bursts -> INCONCLUSIVE.
+    assert decide_l36_verdict(
+        L36Observation((replace(iso, toxic_proven_initial=False), sh_async), wf_ok),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l36_verdict(
+        L36Observation((replace(iso, toxic_proven_after_returning=False), sh_async), wf_ok),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l36_verdict(
+        L36Observation((replace(iso, toxic_proven_before_clear=False), sh_async), wf_ok),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l36_verdict(
+        L36Observation((replace(sh_async, mode_proven=False), iso), wf_ok),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l36_verdict(
+        L36Observation((replace(batch64, marker_ids_match_sent=False),), wf_ok),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l36_verdict(
+        L36Observation((replace(batch64, returning_spread_ms=1_500.0),), wf_ok),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l36_verdict(
+        L36Observation((replace(iso, dropped_backend_count=0),), wf_ok),
+    ).verdict is Verdict.INCONCLUSIVE
+    # Below minimum overlapped fraction (1/4 < 50%, 31/64 < 50%) -> INCONCLUSIVE.
+    assert decide_l36_verdict(
+        L36Observation((replace(iso, tasks_committed_in_window=1),), wf_ok),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l36_verdict(
+        L36Observation((replace(batch64, tasks_committed_in_window=31),), wf_ok),
+    ).verdict is Verdict.INCONCLUSIVE
+    # batch64 without multi-row warmup or multi-row in-window commit -> INCONCLUSIVE.
+    assert decide_l36_verdict(
+        L36Observation(
+            (replace(batch64, warmup_max_same_commit_batch=L36_MIN_BATCH_COALESCED_ROWS - 1),),
+            wf_ok,
+        ),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l36_verdict(
+        L36Observation(
+            (replace(batch64, max_same_commit_batch_in_window=L36_MIN_BATCH_COALESCED_ROWS - 1),),
+            wf_ok,
+        ),
+    ).verdict is Verdict.INCONCLUSIVE
+
+    # Missing toxic/mode/backend-drop/overlap/no-start-in-window on workflow burst -> INCONCLUSIVE.
+    assert decide_l36_verdict(
+        L36Observation(bursts, replace(wf_ok, toxic_proven_initial=False)),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l36_verdict(
+        L36Observation(bursts, replace(wf_ok, toxic_proven_before_clear=False)),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l36_verdict(
+        L36Observation(bursts, replace(wf_ok, pre_fault_mode_proven=False)),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l36_verdict(
+        L36Observation(bursts, replace(wf_ok, post_fault_mode_proven=False)),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l36_verdict(
+        L36Observation(bursts, replace(wf_ok, promote_dropped_backend_count=0)),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l36_verdict(
+        L36Observation(bursts, replace(wf_ok, iso_dropped_backend_count=0)),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l36_verdict(
+        L36Observation(bursts, replace(wf_ok, promote_workflows_overlapped=2)),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l36_verdict(
+        L36Observation(bursts, replace(wf_ok, iso_workflows_overlapped=1)),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l36_verdict(
+        L36Observation(bursts, replace(wf_ok, promote_dependents_started_after_clear=False)),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l36_verdict(
+        L36Observation(bursts, replace(wf_ok, iso_dependents_started_after_clear=False)),
+    ).verdict is Verdict.INCONCLUSIVE
+
+    # Overlap MUST be checked BEFORE RED: failures without proven overlap -> INCONCLUSIVE, never RED.
+    assert decide_l36_verdict(
+        L36Observation(
+            (replace(iso, tasks_committed_in_window=0, completed_count=3, failed_count=1, worker_crashed_count=1),),
+            wf_ok,
+        ),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l36_verdict(
+        L36Observation(
+            (replace(batch64, max_same_commit_batch_in_window=1, failed_count=1, worker_crashed_count=1),),
+            wf_ok,
+        ),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l36_verdict(
+        L36Observation(
+            bursts,
+            replace(wf_ok, promote_workflows_overlapped=0, completed_workflows=9, failed_task_count=1, worker_crashed_count=1),
+        ),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l36_verdict(
+        L36Observation(
+            bursts,
+            replace(wf_ok, promote_dependents_started_after_clear=False, completed_workflows=9, failed_task_count=1),
+        ),
+    ).verdict is Verdict.INCONCLUSIVE
+
+    # Proven overlap + any product failure (including isolated completed != batch or failed > 0) -> RED.
+    assert decide_l36_verdict(
+        L36Observation((replace(iso, completed_count=3),), wf_ok),
+    ).verdict is Verdict.RED
+    assert decide_l36_verdict(
+        L36Observation((replace(iso, failed_count=1),), wf_ok),
+    ).verdict is Verdict.RED
+    assert decide_l36_verdict(
+        L36Observation((replace(iso, worker_crashed_count=1),), wf_ok),
+    ).verdict is Verdict.RED
+    assert decide_l36_verdict(
+        L36Observation((replace(sh_thread, payload_mismatch_count=1),), wf_ok),
+    ).verdict is Verdict.RED
+    assert decide_l36_verdict(
+        L36Observation((replace(batch64, max_attempts=2),), wf_ok),
+    ).verdict is Verdict.RED
+    assert decide_l36_verdict(
+        L36Observation((replace(iso, worker_running_after=False),), wf_ok),
+    ).verdict is Verdict.RED
+    assert decide_l36_verdict(
+        L36Observation(bursts, replace(wf_ok, completed_workflows=9)),
+    ).verdict is Verdict.RED
+    assert decide_l36_verdict(
+        L36Observation(bursts, replace(wf_ok, failed_task_count=1)),
+    ).verdict is Verdict.RED
+    assert decide_l36_verdict(
+        L36Observation(bursts, replace(wf_ok, observed_total_tasks=41)),
+    ).verdict is Verdict.RED
+    assert decide_l36_verdict(
+        L36Observation(bursts, replace(wf_ok, output_mismatch_count=1)),
+    ).verdict is Verdict.RED
+    assert decide_l36_verdict(
+        L36Observation(
+            bursts,
+            replace(
+                wf_ok,
+                completed_workflows=9,
+                observed_total_tasks=39,
+                failed_task_count=1,
+                worker_crashed_count=1,
+                post_fault_mode_proven=False,
+            ),
+        ),
+    ).verdict is Verdict.RED
+    assert decide_l36_verdict(
+        L36Observation(bursts, replace(wf_ok, max_task_attempts=2)),
+    ).verdict is Verdict.RED
+    assert decide_l36_verdict(
+        L36Observation(bursts, replace(wf_ok, worker_running_after=False)),
+    ).verdict is Verdict.RED
+
+
+def test_l36_public_timestamp_overlap_helpers() -> None:
+    from types import SimpleNamespace
+
+    from faults.tier1.harness.l36_helpers import (
+        check_iso_dependents_started_after_clear,
+        check_promote_dependents_started_after_clear,
+        count_iso_workflows_overlapped,
+        count_promote_workflows_overlapped,
+        count_tasks_committed_in_window,
+        index_workflow_task_details,
+        max_same_commit_batch,
+    )
+
+    def _dt(ts: float) -> datetime:
+        return datetime.fromtimestamp(ts, tz=timezone.utc)
+
+    def _td(
+        *,
+        completed: float | None = None,
+        enqueued: float | None = None,
+        started: float | None = None,
+        wf_id: str | None = None,
+        node_idx: int | None = None,
+        attempts: int = 1,
+    ) -> Any:
+        return SimpleNamespace(
+            workflow_id=wf_id,
+            workflow_node_index=node_idx,
+            task_row=SimpleNamespace(
+                completed_at=_dt(completed) if completed is not None else None,
+                enqueued_at=_dt(enqueued) if enqueued is not None else None,
+                started_at=_dt(started) if started is not None else None,
+            ),
+            attempts=[SimpleNamespace(attempt=i + 1) for i in range(attempts)],
+        )
+
+    # Task window + batch coalescing counts.
+    t0, t1 = 1_700_000_000.0, 1_700_000_001.5
+    details = [
+        _td(completed=t0 - 0.1),
+        _td(completed=t0 + 0.2),
+        _td(completed=t0 + 0.5),
+        _td(completed=t0 + 0.5),
+        _td(completed=t0 + 0.5),
+        _td(completed=t1 + 0.2),
+    ]
+    assert count_tasks_committed_in_window(details, start_wall=t0, end_wall=t1) == 4
+    assert max_same_commit_batch(details, start_wall=t0, end_wall=t1) == 3
+    assert max_same_commit_batch(details) == 3
+
+    # Workflow promote + iso overlap and post-clear start checks.
+    wf_p = SimpleNamespace(
+        run=SimpleNamespace(workflow_id='wf-p'),
+        nodes=[
+            SimpleNamespace(node_id='step_a', node_index=0, completed_at=_dt(t0 + 0.3)),
+            SimpleNamespace(node_id='step_b', node_index=1, completed_at=_dt(t1 + 0.5)),
+            SimpleNamespace(node_id='step_c', node_index=2, completed_at=_dt(t1 + 0.6)),
+            SimpleNamespace(node_id='step_d', node_index=3, completed_at=_dt(t1 + 0.9)),
+        ],
+    )
+    wf_i = SimpleNamespace(
+        run=SimpleNamespace(workflow_id='wf-i'),
+        nodes=[
+            SimpleNamespace(node_id='step_a', node_index=0, completed_at=_dt(t0 - 0.5)),
+            SimpleNamespace(node_id='step_b', node_index=1, completed_at=_dt(t0 + 0.4)),
+            SimpleNamespace(node_id='step_c', node_index=2, completed_at=_dt(t1 + 0.2)),
+            SimpleNamespace(node_id='step_d', node_index=3, completed_at=_dt(t1 + 0.7)),
+        ],
+    )
+    wf_tasks = index_workflow_task_details(
+        [
+            _td(wf_id='wf-p', node_idx=1, enqueued=t0 + 0.31, started=t1 + 0.1, attempts=1),
+            _td(wf_id='wf-p', node_idx=2, enqueued=t0 + 0.31, started=t1 + 0.2, attempts=1),
+            _td(wf_id='wf-i', node_idx=3, enqueued=t1 + 0.3, started=t1 + 0.4, attempts=1),
+        ],
+    )
+    assert count_promote_workflows_overlapped([wf_p], wf_tasks, start_wall=t0, end_wall=t1) == 1
+    assert count_iso_workflows_overlapped([wf_i], start_wall=t0, end_wall=t1) == 1
+    markers_ok = {
+        ('wf_p', 'B'): {'ts_wall': t1 + 0.15},
+        ('wf_p', 'C'): {'ts_wall': t1 + 0.25},
+    }
+    assert check_promote_dependents_started_after_clear(
+        [('wf_p', wf_p)],
+        wf_tasks,
+        markers_ok,
+        clear_wall=t1,
+    )
+    # Marker inside window -> False.
+    assert not check_promote_dependents_started_after_clear(
+        [('wf_p', wf_p)],
+        wf_tasks,
+        {('wf_p', 'B'): {'ts_wall': t1 - 0.05}, ('wf_p', 'C'): {'ts_wall': t1 + 0.25}},
+        clear_wall=t1,
+    )
+    assert check_iso_dependents_started_after_clear([wf_i], wf_tasks, clear_wall=t1)
+    assert not check_iso_dependents_started_after_clear(
+        [wf_i],
+        {('wf-i', 3): _td(wf_id='wf-i', node_idx=3, enqueued=t1 - 0.1, started=t1 + 0.4, attempts=1)},
+        clear_wall=t1,
+    )
+
+
 # --------------------------------------------------------------------------- #
 # Invariants 1, 2, 4, 5, 6 unit tests
 # --------------------------------------------------------------------------- #
@@ -1109,6 +1460,15 @@ def test_verify_and_record_downgrades_to_red_on_invariant_violation(
         asyncio.run(env.verify_and_record(rec))
     assert reporter._rows['L1'].verdict is Verdict.RED
     assert not reporter._rows['L1'].invariants_ok
+
+    # Unproven / INCONCLUSIVE row must NOT be forced to RED or given a fabricated fault_proof.
+    inc_rec = _make_record(Verdict.INCONCLUSIVE, fault_proof=None)
+    inc_rec.row = 'L36'
+    with pytest.raises(AssertionError, match='violated shared invariants'):
+        asyncio.run(env.verify_and_record(inc_rec))
+    assert reporter._rows['L36'].verdict is Verdict.INCONCLUSIVE
+    assert reporter._rows['L36'].fault_proof is None
+    assert not reporter._rows['L36'].invariants_ok
 
 
 def test_ensure_postgres_unpaused_handles_state_and_raises_named_error() -> None:

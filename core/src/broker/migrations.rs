@@ -43,7 +43,11 @@
 //!   for the miss of a terminal write fenced on its claim generation when
 //!   history holds an end of its class from another claim generation. Version
 //!   1011 (`1011_run_claim_states.sql`) adds `horsies_run_claim_states`, the
-//!   claim state of each run that a worker holds.
+//!   claim state of each run that a worker holds. Version 1012
+//!   (`1012_release_line.sql`) adds the release line (`horsies_release_line`),
+//!   its write fence and its transitions, records the release line and the
+//!   bounds of each worker in its liveness row, and gives the producer
+//!   functions the writer's release line.
 //!
 //! The released text of a migration never changes: a database that applied
 //! another text of it is refused ([`SchemaRefusal::MigrationEdited`]), so a
@@ -67,7 +71,11 @@
 //!      publishes the history readers (`horsies_publish_history_readers`),
 //!      and the transaction of the first migration that admits this
 //!      client's family also writes this client's family row when the
-//!      database has none ([`family_row_at`]). A migration that declares
+//!      database has none ([`family_row_at`]). The transaction of the last
+//!      migration that the install applies, when the release line table
+//!      exists by then, also writes the first release line row, settled at
+//!      this build's line, when the table holds none ([`line_settle_at`]).
+//!      A migration that declares
 //!      index steps first gives its exact indexes their form outside a
 //!      transaction (concurrent builds), and after its transaction commits
 //!      the retired indexes are dropped concurrently ([`apply_chain`]);
@@ -98,6 +106,7 @@ use crate::broker::core_rows::{
     column, execute_in, one_row, query_in, query_on, RowDecodeError, StatementLog,
 };
 use crate::broker::error::{BrokerError, InstallLockFailure};
+use crate::broker::release_line::{ReleaseLine, RELEASE_LINE};
 use crate::db::{
     CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, PooledConnection,
     RefusalCause, RollbackOutcome, Row, SqlScript, StatementFailure, Transaction, TypedStatement,
@@ -207,12 +216,17 @@ pub(crate) const TERMINALIZATION_MISS_CLAIM_GENERATION_MIGRATION_VERSION: i64 = 
 /// worker holds (`core/migrations/1011_run_claim_states.sql`).
 pub(crate) const RUN_CLAIM_STATES_MIGRATION_VERSION: i64 = 1011;
 
+/// Version of the migration that adds the release line, its write fence and
+/// the release line of each live worker
+/// (`core/migrations/1012_release_line.sql`).
+pub(crate) const RELEASE_LINE_MIGRATION_VERSION: i64 = 1012;
+
 /// The files of `core/migrations/`, one per migration after the baseline,
 /// in apply order: the version of the migration, the file name and the text.
 /// The core includes them by relative path and keeps no copy. A file added to
 /// the folder without a line here fails
 /// `later_migration_list_is_the_whole_folder`.
-pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 11] = [
+pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 12] = [
     (
         LIFECYCLE_RECORD_MIGRATION_VERSION,
         "1001_lifecycle_record.sql",
@@ -267,6 +281,11 @@ pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 11] = [
         RUN_CLAIM_STATES_MIGRATION_VERSION,
         "1011_run_claim_states.sql",
         include_str!("../../migrations/1011_run_claim_states.sql"),
+    ),
+    (
+        RELEASE_LINE_MIGRATION_VERSION,
+        "1012_release_line.sql",
+        include_str!("../../migrations/1012_release_line.sql"),
     ),
 ];
 
@@ -332,6 +351,40 @@ fn family_row_at(chain: &[EmbeddedMigration], position: usize, own: ClientFamily
     }
 }
 
+/// Whether the transaction of a migration also writes the first row of
+/// `horsies_release_line`. The install decides it from the position of the
+/// migration in the chain that it applies ([`line_settle_at`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LineSettle {
+    /// After the family row, the transaction writes the row `SETTLED` at
+    /// this line when the table holds none ([`SETTLE_FIRST_LINE`]).
+    Written(ReleaseLine),
+    /// The transaction writes no release line row.
+    NotWritten,
+}
+
+/// The release line row of the transaction of the migration at `position`
+/// of `chain`, in an install of a build of line `own`. Pure.
+///
+/// The transaction of the last migration of `chain` writes the row, when
+/// migration 1012 (the one that creates the table) is at or before it; no
+/// other transaction writes it. So a database that an install brought to
+/// the end of the chain holds the line of the installing build, the line
+/// commits with the last migration, and a database whose install stopped
+/// after migration 1012 holds no row until the next install reaches the end
+/// of the chain. A chain that ends before migration 1012 writes no row.
+fn line_settle_at(chain: &[EmbeddedMigration], position: usize, own: ReleaseLine) -> LineSettle {
+    let creates_the_table = chain
+        .iter()
+        .position(|migration| migration.version == RELEASE_LINE_MIGRATION_VERSION);
+    match creates_the_table {
+        Some(creating) if creating <= position && position + 1 == chain.len() => {
+            LineSettle::Written(own)
+        }
+        Some(_) | None => LineSettle::NotWritten,
+    }
+}
+
 /// Whether the transaction of a migration publishes the history readers
 /// (`horsies_publish_history_readers`, baseline `0008`) after its text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -371,7 +424,7 @@ struct MigrationSource {
 /// The embedded chain, in apply order: the baseline, then the migrations of
 /// [`LATER_MIGRATION_FILES`]. The Python client installs through the core,
 /// so both clients apply the same chain.
-const MIGRATION_SOURCES: [MigrationSource; 12] = [
+const MIGRATION_SOURCES: [MigrationSource; 13] = [
     // The baseline creates horsies_client_family with the CHECK
     // horsies_client_family_family_known: family IN ('PYTHON', 'RUST')
     // (baseline `0001_tables.sql`).
@@ -543,6 +596,23 @@ const MIGRATION_SOURCES: [MigrationSource; 12] = [
             "migration_1011_run_claim_states",
             LATER_MIGRATION_FILES[10].2,
         ),
+        admitted_families: &[],
+        readers: ReaderPublication::NotPublished,
+        exact_indexes: &[],
+        retired_indexes: &[],
+    },
+    // The migration builds no index and publishes no reader. It creates the
+    // one-row table horsies_release_line with no row (the install writes the
+    // row in the transaction of the last migration it applies:
+    // `line_settle_at`), adds four nullable columns and three CHECKs (NOT
+    // VALID, then validated) to horsies_worker_liveness, adds the functions
+    // of the line, and replaces horsies_take_worker_liveness,
+    // horsies_unheld_worker_owners and the seven producer functions with new
+    // signatures (DROP, then CREATE).
+    MigrationSource {
+        version: LATER_MIGRATION_FILES[11].0,
+        description: "release line",
+        script: SqlScript::new("migration_1012_release_line", LATER_MIGRATION_FILES[11].2),
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         exact_indexes: &[],
@@ -761,6 +831,15 @@ static READ_READERS_PUBLISHED: TypedStatement = TypedStatement::new(
          WHERE to_regprocedure(s.signature) IS NULL
      ) AS readers_published",
     &[],
+);
+
+/// The first row of `horsies_release_line` (`horsies_settle_first_line`),
+/// in the transaction of the last migration of an install. Parameter: the
+/// release line of this build. One row: `SETTLED` or `LINE_RECORDED`.
+static SETTLE_FIRST_LINE: TypedStatement = TypedStatement::new(
+    "settle_first_line",
+    "SELECT horsies_settle_first_line($1) AS outcome",
+    &[ParameterType::Int4],
 );
 
 /// One try of the install lock; it never waits.
@@ -2200,9 +2279,11 @@ async fn apply_pending(
 /// Applies the migrations of `chain` from index `first` on, in order
 /// (Python 0.7.0 `_run_schema_upgrade`). For each migration:
 /// 1. its exact indexes, outside a transaction ([`install_exact_indexes`]);
-/// 2. its transaction with its bookkeeping row, and for the first migration
-///    of `chain` that admits `own` this client's family row
-///    ([`apply_migration`], [`family_row_at`]);
+/// 2. its transaction with its bookkeeping row, for the first migration of
+///    `chain` that admits `own` this client's family row
+///    ([`apply_migration`], [`family_row_at`]), and for the last migration of
+///    `chain` the first release line row, settled at [`RELEASE_LINE`]
+///    ([`line_settle_at`]);
 /// 3. after that commit, the retired indexes of every migration of `chain`
 ///    up to it, outside a transaction ([`remove_retired_indexes`]). A
 ///    removal that a failure stopped runs again with the next migration that
@@ -2229,17 +2310,29 @@ async fn apply_chain(
             "installing schema migration",
         );
         install_exact_indexes(connection, lock, migration, log).await?;
-        let family_row = family_row_at(chain, position, own);
-        apply_migration(connection, lock, migration, family_row, log).await?;
+        let rows = TransactionRows {
+            family: family_row_at(chain, position, own),
+            line: line_settle_at(chain, position, RELEASE_LINE),
+        };
+        apply_migration(connection, lock, migration, rows, log).await?;
         remove_retired_indexes(connection, lock, &chain[..=position], log).await?;
     }
     Ok(())
 }
 
+/// The rows that the transaction of one migration writes after its
+/// bookkeeping row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TransactionRows {
+    family: FamilyRow,
+    line: LineSettle,
+}
+
 /// Runs one migration in one READ COMMITTED transaction (Python
 /// `install_baseline`): its text, then for migration 1000 the publication of
 /// the history readers, then its bookkeeping row, then, for
-/// `FamilyRow::Written`, the family row when the table has none. READ
+/// `FamilyRow::Written`, the family row when the table has none, then, for
+/// `LineSettle::Written`, the first release line row. READ
 /// COMMITTED is named, not taken from the server default, because the
 /// publication refuses any other isolation. On a failure nothing of the
 /// migration stays; the failure is returned.
@@ -2247,14 +2340,14 @@ async fn apply_migration(
     connection: &mut PooledConnection,
     lock: &InstallLockHeld,
     migration: &EmbeddedMigration,
-    family_row: FamilyRow,
+    rows: TransactionRows,
     log: StatementLog,
 ) -> Result<(), SchemaInstallError> {
     let deadline = lock.step_deadline();
     let mut transaction = connection
         .begin(IsolationLevel::ReadCommitted, deadline)
         .await?;
-    match migration_statements(&mut transaction, lock, migration, family_row, log).await {
+    match migration_statements(&mut transaction, lock, migration, rows, log).await {
         // The bookkeeping after the migration text and the COMMIT share one
         // deadline.
         Ok(bookkeeping) => Ok(transaction.commit(bookkeeping).await?),
@@ -2271,13 +2364,14 @@ async fn apply_migration(
 
 /// The statements of one migration in its transaction: the migration text
 /// (no deadline), then the reader publication when the migration carries
-/// it, the bookkeeping row and the family row, all within one new deadline.
-/// Returns that deadline, for the `COMMIT` of the transaction.
+/// it, the bookkeeping row, the family row and the first release line row,
+/// all within one new deadline. Returns that deadline, for the `COMMIT` of
+/// the transaction.
 async fn migration_statements(
     transaction: &mut Transaction<'_>,
     lock: &InstallLockHeld,
     migration: &EmbeddedMigration,
-    family_row: FamilyRow,
+    rows: TransactionRows,
     log: StatementLog,
 ) -> Result<WorkDeadline, SchemaInstallError> {
     let started = Instant::now();
@@ -2313,7 +2407,7 @@ async fn migration_statements(
         deadline,
     )
     .await?;
-    match family_row {
+    match rows.family {
         FamilyRow::Written(own) => {
             let family = own.as_str();
             let _recorded = execute_in(
@@ -2326,7 +2420,69 @@ async fn migration_statements(
         }
         FamilyRow::NotWritten => {}
     }
+    match rows.line {
+        LineSettle::Written(own) => {
+            let settled = settle_first_line(transaction, own, log, deadline).await?;
+            tracing::info!(
+                version = migration.version,
+                release_line = %own,
+                outcome = settled.as_str(),
+                "release line recorded with the last schema migration of the install",
+            );
+        }
+        LineSettle::NotWritten => {}
+    }
     Ok(deadline)
+}
+
+/// What the write of the first release line row did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FirstLine {
+    /// The table held no row: it holds the line now, and the fence admits it.
+    Settled,
+    /// The table held a row already; nothing changed.
+    LineRecorded,
+}
+
+impl FirstLine {
+    fn as_str(self) -> &'static str {
+        match self {
+            FirstLine::Settled => "SETTLED",
+            FirstLine::LineRecorded => "LINE_RECORDED",
+        }
+    }
+}
+
+/// Writes the first release line row, settled at `own`, in `transaction`
+/// when the table holds none (`horsies_settle_first_line`).
+///
+/// Errors: `Statement` when the call fails (the caller's transaction then
+/// rolls back with the migration); `RowDecode` when it returns no row or an
+/// outcome outside its two.
+async fn settle_first_line(
+    transaction: &mut Transaction<'_>,
+    own: ReleaseLine,
+    log: StatementLog,
+    deadline: WorkDeadline,
+) -> Result<FirstLine, SchemaInstallError> {
+    let statement = &SETTLE_FIRST_LINE;
+    let line = own.as_sql();
+    let rows = query_in(
+        transaction,
+        log,
+        &statement.bind().value(&line).finish(),
+        deadline,
+    )
+    .await?;
+    let outcome: String = column(&one_row(rows, statement)?, statement, "outcome")?;
+    match outcome.as_str() {
+        "SETTLED" => Ok(FirstLine::Settled),
+        "LINE_RECORDED" => Ok(FirstLine::LineRecorded),
+        other => Err(SchemaInstallError::RowDecode(RowDecodeError::Shape {
+            statement: statement.name(),
+            reason: format!("unknown first line outcome {other:?}"),
+        })),
+    }
 }
 
 /// What one reader publication did.

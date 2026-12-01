@@ -27,6 +27,7 @@ from tests.integration.task_history_harness import (
     prepare_move_storage,
     terminalization_schema_fixture,
 )
+from tests.release_line import RELEASE_LINE
 
 pytestmark = [pytest.mark.integration]
 
@@ -45,14 +46,20 @@ async def cancel_admin(
     include_running: bool,
 ) -> Any:
     """The administrative cancel (``horsies_cancel_task``); a RUNNING row
-    only with ``include_running``."""
+    only with ``include_running``, as a writer of the release line of this
+    build (``RELEASE_LINE``)."""
     return (
         await connection.execute(
             text(
                 'SELECT * FROM horsies_cancel_task('
-                'CAST(:task_id AS uuid), CAST(:include_running AS BOOLEAN))'
+                'CAST(:task_id AS uuid), CAST(:include_running AS BOOLEAN), '
+                'CAST(:release_line AS INTEGER))'
             ),
-            {'task_id': task_id, 'include_running': include_running},
+            {
+                'task_id': task_id,
+                'include_running': include_running,
+                'release_line': RELEASE_LINE,
+            },
         )
     ).one()
 

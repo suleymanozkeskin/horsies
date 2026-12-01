@@ -1,8 +1,10 @@
 //! The databases, the sessions and the case-file runner of the SQL tests.
 //!
 //! - [`BaselineDatabase::create`] creates an empty database for the test
-//!   and applies the text of every migration of the chain, then each setup
-//!   text, in one transaction that commits.
+//!   and applies the text of every migration of the chain, the first release
+//!   line row at the line of this build (as the install writes it at the end
+//!   of the chain) with `build_release_line()`, then each setup text, in one
+//!   transaction that commits.
 //! - A [`Session`] is one connection to that database. It keeps the notices
 //!   and the notifications that the server sends to it, in arrival order.
 //! - [`Session::run_script`] sends a text as one simple-query message, so
@@ -13,6 +15,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio_postgres::{AsyncMessage, Client};
 
+use crate::broker::release_line::RELEASE_LINE;
 use crate::db::{
     open_connection, parse_connection_url, ConnectPlan, ConnectionEnvironment,
     DEFAULT_SOCKET_SETTINGS,
@@ -40,6 +43,29 @@ pub(super) fn chain_sql() -> String {
         .into_iter()
         .map(|(_, _, text)| text)
         .collect()
+}
+
+/// The text after the chain on a database of [`BaselineDatabase::create`]:
+/// the first release line row, settled at the line of this build
+/// (`horsies_settle_first_line`, as the install writes it in the transaction
+/// of the last migration), and `build_release_line()`, which answers that
+/// line: the case files pass it to every producer function.
+fn release_line_sql() -> String {
+    let line = RELEASE_LINE.get();
+    format!(
+        "SELECT horsies_settle_first_line({line});\n\
+         CREATE FUNCTION build_release_line() RETURNS integer LANGUAGE sql IMMUTABLE \
+         AS $$ SELECT {line} $$;"
+    )
+}
+
+/// Whether a test database holds the first release line row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FirstLine {
+    /// The row at the line of this build, and `build_release_line()`.
+    Settled,
+    /// No row: the state between migration 1012 and the end of the install.
+    NotWritten,
 }
 
 /// The text of a server error: SQLSTATE, message, detail and context.
@@ -70,7 +96,28 @@ impl BaselineDatabase {
     ///
     /// When a statement fails: the test cannot run.
     pub(super) async fn create(setup: &[&str]) -> BaselineDatabase {
-        BaselineDatabase::install(TestDatabase::create_empty().await, setup).await
+        BaselineDatabase::install(
+            TestDatabase::create_empty().await,
+            FirstLine::Settled,
+            setup,
+        )
+        .await
+    }
+
+    /// [`BaselineDatabase::create`] with no release line row and no
+    /// `build_release_line()`: the chain as the migrations leave it, before
+    /// the install writes the first line.
+    ///
+    /// # Panics
+    ///
+    /// When a statement fails: the test cannot run.
+    pub(super) async fn create_with_no_line(setup: &[&str]) -> BaselineDatabase {
+        BaselineDatabase::install(
+            TestDatabase::create_empty().await,
+            FirstLine::NotWritten,
+            setup,
+        )
+        .await
     }
 
     /// [`BaselineDatabase::create`] on a database whose default collation
@@ -84,17 +131,23 @@ impl BaselineDatabase {
     pub(super) async fn create_ignoring_punctuation(setup: &[&str]) -> BaselineDatabase {
         BaselineDatabase::install(
             TestDatabase::create_empty_ignoring_punctuation().await,
+            FirstLine::Settled,
             setup,
         )
         .await
     }
 
-    /// Applies the text of the migration chain and then each text of `setup`
-    /// to the empty `database`, in one transaction that commits.
-    async fn install(database: TestDatabase, setup: &[&str]) -> BaselineDatabase {
+    /// Applies the text of the migration chain, the first release line row
+    /// when `line` says so, and then each text of `setup` to the empty
+    /// `database`, in one transaction that commits.
+    async fn install(database: TestDatabase, line: FirstLine, setup: &[&str]) -> BaselineDatabase {
         let client = database.client();
         run(client, "BEGIN", "BEGIN").await;
         run(client, "the migration chain", &chain_sql()).await;
+        match line {
+            FirstLine::Settled => run(client, "the first release line", &release_line_sql()).await,
+            FirstLine::NotWritten => {}
+        }
         for text in setup {
             run(client, "a setup text", text).await;
         }

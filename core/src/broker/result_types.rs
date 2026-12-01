@@ -589,6 +589,7 @@ impl DatabaseOperationError {
             | BrokerError::Statement(_)
             | BrokerError::PoolSettings(_)
             | BrokerError::RowDecode(_)
+            | BrokerError::ReleaseLineAdvanced { .. }
             | BrokerError::ProcessRuntime(_) => Self::enqueue_failed(task_name, error),
         }
     }

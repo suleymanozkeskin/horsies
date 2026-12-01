@@ -220,12 +220,13 @@ const STALE_ATTEMPT_SQL: &str = "
 ";
 
 /// The writer of CANCEL_ADMIN: the administrative cancel of a plain task.
-/// Parameters: `$1` task id, `$2` whether a RUNNING row may be cancelled.
+/// Parameters: `$1` task id, `$2` whether a RUNNING row may be cancelled,
+/// `$3` the release line of this build.
 const CANCEL_TASK_SQL: &str = "
     SELECT task_id, ordinality, outcome, terminal_at, terminalization_kind,
            observed_status, observed_worker_id, observed_claimed_at,
            guard_kind, observed_guard
-    FROM horsies_cancel_task(CAST($1 AS uuid), CAST($2 AS BOOLEAN))
+    FROM horsies_cancel_task(CAST($1 AS uuid), CAST($2 AS BOOLEAN), CAST($3 AS INTEGER))
 ";
 
 /// Sets the row's started_at to `$2` and finalizing_at to `$3`; NULL clears
@@ -591,7 +592,11 @@ async fn cancel_admin(
         session,
         "horsies_cancel_task",
         CANCEL_TASK_SQL,
-        &[&task_id, &include_running],
+        &[
+            &task_id,
+            &include_running,
+            &crate::broker::release_line::RELEASE_LINE.as_sql(),
+        ],
     )
     .await
 }
