@@ -8,6 +8,55 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+- **Rerun in the caller's transaction is a command (Python, Rust).** A rerun
+  in a transaction that the caller owns now has the shape of a send in it,
+  and its answer is read after the commit. Rust:
+  `horsies::rerun::rerun_task_in(&app, &mut AppTransaction::new(&mut caller,
+  &core), &command, &policy)`; Python: `app.rerun_task_in(AppTransaction(
+  connection, database="core"), command, policy)` and
+  `rerun_task_in_async(...)` (the transaction is positional-only). The call
+  returns `Queued` with the command id, the id of the new task (Rust
+  `RerunCommandId`, a `CommandId<RerunApplied, RerunRefused>`; Python
+  `CommandId[RerunApplied, RerunRefused]`), which is not the command id of a
+  task send. It never commits, rolls back or changes a setting. Two
+  statements run on the caller's transaction: `horsies_rerun_in_read` (the
+  write fence, the installation check, then the source read) and, decided
+  from its row, `horsies_rerun_in` (the new task, lineage `RERUN`) or
+  `horsies_rerun_in_refusal` (the refusal of the source, recorded). Each
+  answer is a row, so a refusal leaves the transaction usable. A refusal
+  that the statements know returns at the call (`RerunInError::Refused` /
+  `RerunInRefused`, with the command id) and is recorded as a
+  `horsies_command_answers` row of kind `TASK_RERUN`: `SourceLive`,
+  `SourceAbsent`, `SourceCorrupt`, `NotEligible`, `InputUnavailable`,
+  `InputCorrupt`, `KeyConflict`. A retention class that is not registered
+  (`RetentionClassNotRegistered`) writes nothing and reads as not recorded.
+  `command_result` reads a rerun's answer: `RerunApplied` (`Enqueued` with
+  the source and the root of the new task, or `KeyReplayed`),
+  `RerunRefused`, or not recorded; a recorded answer lives for the
+  retention period of the rerun's class. Rust
+  `horsies::rerun::parse_rerun_command_id` and Python
+  `app.parse_rerun_command_id` read a stored id back. Every `RerunInError`
+  states the caller's transaction after it and its retry rule, and has a
+  code of the new generated catalog `RerunInErrorCode` (module `send_in`).
+  Breaking: the Rust `rerun_task_in(transaction, &command, &policy,
+  &codes, sent_at)` and `CallerRerunError` are removed; the codes of the
+  stored retry list come from the app's registry and the send time from
+  the clock. The Python module functions
+  `horsies.rerun_task_in_async(connection, ...)`, `rerun_with_trace` and
+  `rerun_with_trace_async` are removed; `app.rerun_task_in` /
+  `rerun_task_in_async` take an `AppTransaction` and return a `Result`;
+  `RerunOutcome`, `RerunKeyReplay` and `TransactionNotUsable` are removed,
+  and the refusal classes (`RerunSourceLive`, `RerunSourceAbsent`, ...,
+  `RerunKeyConflict`) and `RerunEnqueued` lose `task_id`. The Rust
+  `app.rerun_task` (the app's own transaction) keeps its immediate outcome.
+  Schema: migration 1021 adds the column
+  `horsies_command_answers.answer_detail`, admits the answers of kind
+  `TASK_RERUN` in its CHECK (added `NOT VALID`), and adds
+  `horsies_rerun_in_read`, `horsies_rerun_in`, `horsies_rerun_in_refusal`
+  and `horsies_rerun_command_result`; migration 1022 validates the CHECK.
+  Both are online. The core's `PostgresBroker::caller_statement_failure`
+  classifies a driver error of a statement of either command.
+
 - **TypeScript: send a task in the caller's transaction.** `appDatabases` in
   the config of `Horsies.create` declares the databases whose transactions a
   send joins (`{ core: AppDatabase.sameAsHorsiesDatabase() }`; the core's
