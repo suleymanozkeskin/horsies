@@ -50,9 +50,10 @@ past the lease."""
 GIL_HELD_PAUSE_S: Final = 0.3
 """The wait after the child said it enters the C call, before the lease is
 sent: the main thread holds the GIL by then."""
-EXIT_SLACK_S: Final = 1.0
+EXIT_SLACK_S: Final = 0.5
 """The longest time from the end of the lease to the exit of the child that
-the test accepts: ten watch ticks of 100 ms."""
+the test accepts: the stated budget of the exit, the 500 ms kill margin of
+the worker between the end of its fail-closed window and the reaper."""
 READY_LINE: Final = 'holding the GIL'
 
 GIL_CHILD: Final = """
@@ -153,6 +154,13 @@ class TestTheLink:
             _ = frames.next_frame_within(LINK_WAIT_S)
         with pytest.raises(EOFError):
             _ = frames.next_frame_within(LINK_WAIT_S)
+
+    @pytest.mark.parametrize('fd', [-1, -2])
+    def test_a_negative_descriptor_raises_value_error(self, fd: int) -> None:
+        """``socket.fileno()`` of a closed socket is -1: the link refuses it
+        before it borrows the descriptor."""
+        with pytest.raises(ValueError, match='at least 0'):
+            _ = core.ChildFrameLink(fd)
 
     def test_the_runs_held_count_from_begin_to_end(
         self,

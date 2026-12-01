@@ -10,9 +10,11 @@ The core keeps the lease on native threads of the child's frame link
 - The watch thread (``core.ChildFrameLink.start_lease_watch``) reads the
   lease and the runs held every 100 ms. When the lease ended while the child
   holds a run, it writes the cause to the standard error and ends the
-  process with ``CLAIM_LEASE_ENDED_EXIT_CODE``. A child with no run, a lease
-  that is not enforced, and a child that has received no lease yet never end
-  there.
+  process with ``CLAIM_LEASE_ENDED_EXIT_CODE``. It waits for that line at
+  most 100 ms (a full pipe that nobody reads cannot hold the exit), then
+  ends the process at once, with no exit handler. A child with no run, a
+  lease that is not enforced, and a child that has received no lease yet
+  never end there.
 - Neither needs the GIL: a body that holds the GIL, for example in a C call,
   delays neither the receipt of a lease nor the watch nor the exit. The exit
   flushes no Python buffer; a log record that a handler already wrote is on

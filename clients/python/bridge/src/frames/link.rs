@@ -29,13 +29,21 @@ impl ChildFrameLinkHandle {
     /// the channel. The link reads the channel from now on; the caller only
     /// writes to it.
     ///
-    /// Raises `OSError` when the descriptor cannot be copied or the OS
-    /// refuses the thread.
+    /// Raises `ValueError` for a negative `fd` (`socket.fileno()` of a closed
+    /// socket is -1), and `OSError` when the descriptor cannot be copied or
+    /// the OS refuses the thread.
     #[new]
     fn new(fd: i32) -> PyResult<Self> {
         refuse_by_fork_rule()?;
-        // SAFETY: `fd` is open for the length of this call: the caller holds
-        // the socket it came from. It is only borrowed to copy it.
+        if fd < 0 {
+            return Err(PyValueError::new_err(format!(
+                "fd must be an open descriptor number, at least 0, got {fd}"
+            )));
+        }
+        // SAFETY: `fd` is at least 0, as `borrow_raw` requires, and open for
+        // the length of this call: the caller holds the socket it came from.
+        // It is only borrowed to copy it; a number that is not open fails
+        // the copy with `EBADF`.
         let borrowed = unsafe { BorrowedFd::borrow_raw(fd) };
         let owned: OwnedFd = borrowed
             .try_clone_to_owned()

@@ -3281,7 +3281,9 @@ class FrameReader:
 class ChildFrameLink:
     """The reader of the channel from the worker parent, on a native thread of the core,
     with the claim lease of the child: the lease of each frame is recorded at its receipt,
-    the runs held are counted, and the lease watch runs, none of it under the GIL.
+    the runs held are counted, and the lease watch runs, none of it under the GIL. The
+    constructor raises ValueError for a negative fd, and OSError when fd cannot be copied
+    or the OS refuses the thread.
     """
     def __init__(self, fd: int) -> None: ...
     def next_frame(self, timeout_s: float | None) -> InitFrame | RunFrame | SharedRunFrame | CancelRunFrame | ClaimLeaseFrame | EventsFrame | StopFrame | FrameOverBound | FrameRefused | ParentProtocolMismatch:

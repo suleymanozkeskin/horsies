@@ -3709,7 +3709,7 @@ const FRAME_CLASSES: &[StubClass] = &[
     },
     StubClass {
         name: "ChildFrameLink",
-        doc: "The reader of the channel from the worker parent, on a native thread of the core,\nwith the claim lease of the child: the lease of each frame is recorded at its receipt,\nthe runs held are counted, and the lease watch runs, none of it under the GIL.",
+        doc: "The reader of the channel from the worker parent, on a native thread of the core,\nwith the claim lease of the child: the lease of each frame is recorded at its receipt,\nthe runs held are counted, and the lease watch runs, none of it under the GIL. The\nconstructor raises ValueError for a negative fd, and OSError when fd cannot be copied\nor the OS refuses the thread.",
         constructor: Constructor::Parameters(&[positional("fd", "int")]),
         properties: &[],
         methods: &[
