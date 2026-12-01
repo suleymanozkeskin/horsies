@@ -36,7 +36,9 @@ export type ShortageErrnoName = "EMFILE" | "ENFILE" | "ENOMEM" | "EAGAIN";
 /** A boot failure cause that can clear by itself. */
 export type BootCauseRecord =
   | { readonly kind: "resourceShortage"; readonly errno: ShortageErrnoName }
-  | { readonly kind: "threadStartRefused" };
+  | { readonly kind: "threadStartRefused" }
+  | { readonly kind: "childPoolSetupFailed" }
+  | { readonly kind: "notReadyInTime" };
 
 /** A worker slot whose last child boot failed for a cause that can clear. */
 export interface DownSlotRecord {

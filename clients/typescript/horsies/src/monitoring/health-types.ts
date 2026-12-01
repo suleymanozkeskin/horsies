@@ -51,7 +51,9 @@ export type { ShortageErrno };
 /** A boot failure cause that can clear by itself. */
 export type ClearableBootCause =
   | { readonly kind: "resourceShortage"; readonly errno: ShortageErrno }
-  | { readonly kind: "threadStartRefused" };
+  | { readonly kind: "threadStartRefused" }
+  | { readonly kind: "childPoolSetupFailed" }
+  | { readonly kind: "notReadyInTime" };
 
 /** A worker slot whose last child boot failed for a cause that can clear. */
 export interface DownSlot {

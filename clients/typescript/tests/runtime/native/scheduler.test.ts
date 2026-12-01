@@ -73,9 +73,17 @@ function enabledSchedule(name: string, patternJson: string, timezone = "UTC"): o
   };
 }
 
+/** The resilience section of the manifests of this file: the core's defaults. */
+const RESILIENCE = {
+  database_retry_initial_ms: 500,
+  database_retry_max_ms: 30_000,
+  database_retry_max_attempts: { kind: "NO_LIMIT" },
+  notify_poll_interval_ms: 5_000,
+};
+
 /** The text of a scheduler manifest of `schedules`, with the section defaults. */
 function manifestText(schedules: readonly object[]): string {
-  return JSON.stringify({ manifest_version: 1, enabled: true, check_interval_seconds: 1, schedules });
+  return JSON.stringify({ manifest_version: 1, enabled: true, check_interval_seconds: 1, resilience: RESILIENCE, schedules });
 }
 
 /** The most reads of the schedule state while a test waits for the start to write its row. */
