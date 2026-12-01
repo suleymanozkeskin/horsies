@@ -4004,7 +4004,7 @@ mod tests {
                 .find(text)
                 .unwrap_or_else(|| panic!("{text} in serve"))
         };
-        let claim_loop = at(".claim_loop(&children");
+        let claim_loop = at(".claim_loop(");
         let cancel = at("self.cancel.cancel();\n        let drain");
         let pools = at("RunningChildren::stop_pools(children, drain).await");
         let held = at("return_held_rows(&mut hold, &writer, &mut writes, &self.telemetry);");
@@ -4051,9 +4051,12 @@ mod tests {
         let liveness = serve
             .find("ends: held_ends.clone(),")
             .expect("the liveness start gets the held ends");
-        let loop_call = serve
-            .find("&claim_wakes, &held_ends)")
-            .expect("the claim loop gets the held ends");
+        let loop_call = serve.find(".claim_loop(").expect("the claim loop");
+        let loop_held_ends = serve[loop_call..]
+            .find(".await")
+            .map(|end| &serve[loop_call..loop_call + end])
+            .expect("the claim loop call ends with its await");
+        assert!(loop_held_ends.contains("&held_ends,"), "{loop_held_ends}");
         assert!(liveness < loop_call);
     }
 
@@ -4083,7 +4086,7 @@ mod tests {
         let serving = serve
             .find("self.serving.store(true, Ordering::Release)")
             .expect("serve marks the worker serving");
-        let claim_loop = serve.find(".claim_loop(&children").expect("the claim loop");
+        let claim_loop = serve.find(".claim_loop(").expect("the claim loop");
         assert!(first_boot < serving);
         assert!(serving < claim_loop);
     }
