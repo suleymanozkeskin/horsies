@@ -164,7 +164,7 @@ export interface NativeSendRules {
 }
 
 /** The key horizon that a task declares: none (its keyed sends take the app's), or whole microseconds. */
-export type DeclaredKeyHorizon = { readonly kind: "notDeclared" } | { readonly kind: "declared"; readonly micros: bigint };
+export type DeclaredKeyHorizon = { readonly kind: "notDeclared" } | { readonly kind: "declared"; readonly micros: number };
 
 /** The outcome of the cap check of a task's key horizon: accepted, or the core's `KEY_HORIZON_ABOVE_RETENTION`. */
 export type KeyHorizonCheck = { readonly kind: "accepted" } | { readonly kind: "refused"; readonly refusal: CoreRefusal };
@@ -181,7 +181,7 @@ export interface KeyHorizonLines {
 /** The key of one send: no key, or the key and the horizon that the send resolved, in whole microseconds. */
 export type SendKeyArg =
   | { readonly kind: "unkeyed" }
-  | { readonly kind: "keyed"; readonly key: string; readonly horizonMicros: bigint };
+  | { readonly kind: "keyed"; readonly key: string; readonly horizonMicros: number };
 
 /** A delay before a worker may start the task. */
 export type DelayFact = { readonly kind: "noDelay" } | { readonly kind: "seconds"; readonly seconds: number };
@@ -377,7 +377,7 @@ export interface SendsAddon {
   parseDeclaredErrorCodes(codes: string[]): NativeEnvelope<DeclaredCodesCheck>;
   checkTaskOptions(facts: TaskOptionsFacts): NativeEnvelope<TaskOptionsCheck>;
   crashRuleLines(storedOptions: string[]): NativeEnvelope<string[]>;
-  keyHorizonLines(appHorizonMicros: bigint, tasks: DeclaredKeyHorizon[]): NativeEnvelope<KeyHorizonLines>;
+  keyHorizonLines(appHorizonMicros: number, tasks: DeclaredKeyHorizon[]): NativeEnvelope<KeyHorizonLines>;
   enqueue(
     handle: NativeCoreHandle,
     request: EnqueueRequest,

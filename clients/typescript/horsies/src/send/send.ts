@@ -303,14 +303,14 @@ function optionalText(text: string | null): OptionalText {
  */
 function payloadKey(payload: TaskSendPayload): SendKeyArg {
   const key = payload.idempotencyKey;
-  const horizonMicros = payload.idempotencyKeyHorizonUs;
+  const horizonMicros = payload.idempotencyKeyHorizonMicros;
 
   if (key === null && horizonMicros === null) {
     return { kind: "unkeyed" };
   }
 
   if (key !== null && horizonMicros !== null) {
-    return { kind: "keyed", key, horizonMicros: BigInt(horizonMicros) };
+    return { kind: "keyed", key, horizonMicros };
   }
 
   throw new ClientDefect({ subject: "resend", rule: "a send payload holds the key and its horizon together" });

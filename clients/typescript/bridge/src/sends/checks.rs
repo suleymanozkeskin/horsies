@@ -370,7 +370,7 @@ mod tests {
     /// The JSON text of an app config with `broker` as its broker section.
     fn config_text(broker: &str) -> String {
         format!(
-            r#"{{"database_outage_tolerance": {{"kind": "none"}}, "idempotency_key_horizon": 86400000000, "database": {broker}}}"#
+            r#"{{"database_outage_tolerance": {{"kind": "none"}}, "idempotency_key_horizon_micros": 86400000000, "database": {broker}}}"#
         )
     }
 
@@ -450,7 +450,7 @@ mod tests {
     #[test]
     fn a_text_that_the_config_reader_refuses_is_a_client_defect() {
         let Err(NativeThrown::ClientDefect { subject, rule }) = read_app_config(&format!(
-            r#"{{"database_outage_tolerance": {{"kind": "none"}}, "idempotency_key_horizon": 86400000000, "database": {BROKER}, "unknown_key": 1}}"#
+            r#"{{"database_outage_tolerance": {{"kind": "none"}}, "idempotency_key_horizon_micros": 86400000000, "database": {BROKER}, "unknown_key": 1}}"#
         )) else {
             panic!("a text with an unknown key is a client defect");
         };
@@ -464,7 +464,7 @@ mod tests {
     #[test]
     fn a_rule_of_the_core_validation_is_refused_with_its_catalog_code() {
         let text = format!(
-            r#"{{"database_outage_tolerance": {{"kind": "none"}}, "idempotency_key_horizon": 86400000000, "database": {BROKER}, "queue_mode": "custom"}}"#
+            r#"{{"database_outage_tolerance": {{"kind": "none"}}, "idempotency_key_horizon_micros": 86400000000, "database": {BROKER}, "queue_mode": "custom"}}"#
         );
         let refusals = refusals_of(check_of(&text));
         assert_eq!(refusals[0].code, "HRS-200");
@@ -491,7 +491,7 @@ mod tests {
             ),
         ] {
             let text = format!(
-                r#"{{"database_outage_tolerance": {{"kind": "none"}}, "idempotency_key_horizon": 86400000000, "database": {{"database_url": "{database}", "session_database": {{"kind": "SEPARATE", "url": "{session}"}}, "pgbouncer_transaction_mode": true}}}}"#
+                r#"{{"database_outage_tolerance": {{"kind": "none"}}, "idempotency_key_horizon_micros": 86400000000, "database": {{"database_url": "{database}", "session_database": {{"kind": "SEPARATE", "url": "{session}"}}, "pgbouncer_transaction_mode": true}}}}"#
             );
             let refusals = refusals_of(check_of(&text));
             assert_eq!(refusals.len(), 1, "{database} {session}: {refusals:?}");
@@ -507,14 +507,14 @@ mod tests {
 
     #[test]
     fn two_urls_of_different_hosts_are_accepted_in_transaction_mode() {
-        let text = r#"{"database_outage_tolerance": {"kind": "none"}, "idempotency_key_horizon": 86400000000, "database": {"database_url": "postgres://127.0.0.1:6432/horsies", "session_database": {"kind": "SEPARATE", "url": "postgresql://127.0.0.1:5432/horsies"}, "pgbouncer_transaction_mode": true}}"#;
+        let text = r#"{"database_outage_tolerance": {"kind": "none"}, "idempotency_key_horizon_micros": 86400000000, "database": {"database_url": "postgres://127.0.0.1:6432/horsies", "session_database": {"kind": "SEPARATE", "url": "postgresql://127.0.0.1:5432/horsies"}, "pgbouncer_transaction_mode": true}}"#;
         assert!(matches!(check_of(text), AppConfigCheck::Accepted { .. }));
     }
 
     #[test]
     fn a_payload_rule_is_refused_with_hrs_227() {
         let text = format!(
-            r#"{{"database_outage_tolerance": {{"kind": "none"}}, "idempotency_key_horizon": 86400000000, "database": {BROKER}, "payload": {{"warn_bytes": 0}}}}"#
+            r#"{{"database_outage_tolerance": {{"kind": "none"}}, "idempotency_key_horizon_micros": 86400000000, "database": {BROKER}, "payload": {{"warn_bytes": 0}}}}"#
         );
         let refusals = refusals_of(check_of(&text));
         assert_eq!(refusals.len(), 1, "{refusals:?}");
@@ -603,7 +603,7 @@ mod tests {
     #[test]
     fn a_retention_refusal_leaves_the_coverage_not_checked() {
         let text = format!(
-            r#"{{"database_outage_tolerance": {{"kind": "none"}}, "idempotency_key_horizon": 86400000000, "database": {BROKER}, "retention": {{"history_leaf_horizon_days": 1}}}}"#
+            r#"{{"database_outage_tolerance": {{"kind": "none"}}, "idempotency_key_horizon_micros": 86400000000, "database": {BROKER}, "retention": {{"history_leaf_horizon_days": 1}}}}"#
         );
         let refusals = refusals_of(check_of(&text));
         assert_eq!(refusals.len(), 1, "{refusals:?}");

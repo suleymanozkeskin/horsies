@@ -48,6 +48,8 @@ const PYTHON_SCENARIO_NAMES = [
   "shared_async_timeout_cancel_grace",
   "shared_thread_timeout",
   "idempotency_key",
+  "idempotency_key_task_horizon",
+  "idempotency_key_key_horizon",
   "workflow_chain",
   "several_workers",
   "send_retry",
@@ -114,6 +116,14 @@ describe("the send options", () => {
 
   test("a key gives the idempotency key", () => {
     assert.deepEqual(sendOptions({ kind: "key", key: "parity-key" }), { idempotencyKey: "parity-key" });
+  });
+
+  test("a key with a horizon gives the key with its own horizon", () => {
+    const horizon = Temporal.Duration.from({ hours: 36, microseconds: 500 });
+
+    assert.deepEqual(sendOptions({ kind: "keyWithHorizon", key: "parity-key", horizon }), {
+      idempotencyKey: { key: "parity-key", horizon },
+    });
   });
 });
 

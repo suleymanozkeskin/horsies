@@ -29,7 +29,7 @@ import { OutageTolerance } from "../../../horsies/src/config/outage-tolerance.ts
 class RateLimited extends Error {}
 
 /** The app's key horizon of the test apps: 1 day, in microseconds. */
-const APP_HORIZON_MICROS = 86_400_000_000n;
+const APP_HORIZON_MICROS = 86_400_000_000;
 
 function report(outcome: CheckOutcome): CheckReport {
   if (outcome.kind === "passed") {
@@ -164,7 +164,7 @@ describe("the static check", () => {
       app: fakeHorizonText(APP_HORIZON_MICROS, "app"),
       tasks: new Map([
         ["ping", fakeHorizonText(APP_HORIZON_MICROS, "app")],
-        ["receipt", fakeHorizonText(36n * 3_600_000_000n, "task")],
+        ["receipt", fakeHorizonText(36 * 3_600_000_000, "task")],
       ]),
     });
   });

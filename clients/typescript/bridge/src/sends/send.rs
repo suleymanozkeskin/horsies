@@ -1051,7 +1051,7 @@ mod tests {
                 task_options: OptionalText::None,
                 idempotency_key: SendKeyArg::Keyed {
                     key: "report:1".to_owned(),
-                    horizon_micros: bigint_of_i64(1_500),
+                    horizon_micros: 1_500.0,
                 },
                 retention: RetentionRecord::ClassKey {
                     key: "standard_30d".to_owned(),
@@ -1132,12 +1132,12 @@ mod tests {
 
     /// A first send of the task `report` with the key `report:1` and a
     /// horizon of `horizon_days` days, on the 30-day default class.
-    fn keyed_report_command(horizon_days: i64) -> EnqueueCommand {
+    fn keyed_report_command(horizon_days: f64) -> EnqueueCommand {
         command_of(
             EnqueueRequest {
                 idempotency_key: SendKeyArg::Keyed {
                     key: "report:1".to_owned(),
-                    horizon_micros: bigint_of_i64(horizon_days * 86_400_000_000),
+                    horizon_micros: horizon_days * 86_400_000_000.0,
                 },
                 ..report_request()
             },
@@ -1152,8 +1152,8 @@ mod tests {
     /// `VALIDATION_FAILED`.
     #[test]
     fn a_key_horizon_above_the_class_of_the_send_is_validation_failed() {
-        assert!(checked_send(false, &keyed_report_command(30)).is_ok());
-        let command = keyed_report_command(31);
+        assert!(checked_send(false, &keyed_report_command(30.0)).is_ok());
+        let command = keyed_report_command(31.0);
         let refused = match checked_send(false, &command) {
             Ok(_send) => panic!("a 31-day horizon on the 30-day class is refused"),
             Err(error) => error,

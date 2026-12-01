@@ -237,7 +237,7 @@ mod tests {
     /// The JSON text of an app config with `rest` after its broker section.
     fn config_text(rest: &str) -> String {
         format!(
-            r#"{{"database_outage_tolerance": {{"kind": "none"}}, "idempotency_key_horizon": 86400000000, "database": {{"database_url": "postgres://127.0.0.1:55432/horsies"}}{rest}}}"#
+            r#"{{"database_outage_tolerance": {{"kind": "none"}}, "idempotency_key_horizon_micros": 86400000000, "database": {{"database_url": "postgres://127.0.0.1:55432/horsies"}}{rest}}}"#
         )
     }
 

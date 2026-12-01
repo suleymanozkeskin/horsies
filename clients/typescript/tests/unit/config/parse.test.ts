@@ -47,6 +47,7 @@ describe("parseAppConfig", () => {
     assert.deepEqual(coreObjectOf(configWith({})), {
       database: { database_url: DATABASE_URL },
       database_outage_tolerance: { kind: "none" },
+      idempotency_key_horizon_micros: 86_400_000_000,
       resend_on_transient_error: false,
     });
   });
@@ -63,6 +64,7 @@ describe("parseAppConfig", () => {
     assert.deepEqual(coreObjectOf(input, environment), {
       database: { database_url: DATABASE_URL },
       database_outage_tolerance: { kind: "none" },
+      idempotency_key_horizon_micros: 86_400_000_000,
       resend_on_transient_error: false,
     });
   });
@@ -306,6 +308,7 @@ describe("parseAppConfig", () => {
     assert.deepEqual(Object.keys(coreObjectOf(configWith({ schemaMode: "OBSERVE_ONLY", logFormat: { kind: "jsonLogs" } }))), [
       "database",
       "database_outage_tolerance",
+      "idempotency_key_horizon_micros",
       "resend_on_transient_error",
     ]);
   });
@@ -343,7 +346,7 @@ describe("parseAppConfig", () => {
     }
 
     assert.equal(Object.isFrozen(parsed.value), true);
-    assert.deepEqual(Object.keys(parsed.value), ["queues", "resendOnTransientError", "schemaMode", "logFormat"]);
+    assert.deepEqual(Object.keys(parsed.value), ["queues", "resendOnTransientError", "schemaMode", "logFormat", "keyHorizon"]);
     assert.equal(JSON.stringify(parsed.value).includes("secret"), false);
     assert.match(parsed.value.coreConfigJson, /secret/);
   });

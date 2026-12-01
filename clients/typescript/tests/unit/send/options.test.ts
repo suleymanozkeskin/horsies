@@ -154,12 +154,12 @@ describe("checkSendOptions: accepted forms", () => {
     assert.deepEqual(keyOf(Temporal.Duration.from({ microseconds: 1 })), {
       kind: "keyed",
       key: "key-1",
-      horizon: { kind: "declared", micros: 1n },
+      horizon: { kind: "declared", micros: 1 },
     });
     assert.deepEqual(keyOf(Temporal.Duration.from({ days: 1825 })), {
       kind: "keyed",
       key: "key-1",
-      horizon: { kind: "declared", micros: 157_680_000_000_000n },
+      horizon: { kind: "declared", micros: 157_680_000_000_000 },
     });
   });
 

@@ -199,9 +199,8 @@ function coreConfigObject(
       "database_outage_tolerance",
       outageToleranceJson(input.databaseOutageTolerance, "databaseOutageTolerance"),
     ),
-    // The core reads the horizon as a count of microseconds. The longest horizon is a safe integer (the generated
-    // catalog writes a bound above that range as a bigint).
-    entry("idempotency_key_horizon", mapChecked(horizon, (micros) => Number(micros))),
+    // The core reads the horizon as a count of microseconds.
+    entry("idempotency_key_horizon_micros", mapChecked(horizon, (micros): ConfigJson => micros)),
     optionalEntry("cluster_wide_cap", input.clusterWideCap, (cap) => clusterCapJson(cap, "clusterWideCap")),
     claimEntries(input.claim, "claim"),
     optionalEntry("max_claim_renew_age_ms", input.maxClaimRenewAgeMs, (value) =>

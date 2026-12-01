@@ -32,7 +32,7 @@ export interface CoreChecks {
   /** The `check` line of the crash rule of each stored options text, in list order. */
   crashRuleLines(storedOptions: readonly string[]): readonly string[];
   /** The `check` text of the app's key horizon and of the declared horizon of each task, in list order. */
-  keyHorizonLines(appHorizonMicros: bigint, tasks: readonly DeclaredKeyHorizon[]): KeyHorizonLines;
+  keyHorizonLines(appHorizonMicros: number, tasks: readonly DeclaredKeyHorizon[]): KeyHorizonLines;
   /**
    * The cap check of the key horizon of the task `taskName` on `queueName` (its declared horizon, else the app's)
    * under the `rules` of the accepted config.

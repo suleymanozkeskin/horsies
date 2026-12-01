@@ -312,7 +312,7 @@ describe("Horsies.create: the key horizon", () => {
     assert.equal(created.ok, true);
     assert.deepEqual(environment.checks.horizonChecks, [
       { taskName: "ping", queueName: "default", declared: { kind: "notDeclared" } },
-      { taskName: "receipt", queueName: "default", declared: { kind: "declared", micros: 7n * 86_400_000_000n } },
+      { taskName: "receipt", queueName: "default", declared: { kind: "declared", micros: 7 * 86_400_000_000 } },
     ]);
   });
 

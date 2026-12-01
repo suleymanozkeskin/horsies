@@ -64,7 +64,7 @@ export function crashRuleLines(storedOptions: readonly string[]): readonly strin
  * The text of `check` for the app's key horizon of `appHorizonMicros` and the declared horizon of each task, in list
  * order, from the core: the count in the largest whole unit, then the source. Pure.
  */
-export function keyHorizonLines(appHorizonMicros: bigint, tasks: readonly DeclaredKeyHorizon[]): KeyHorizonLines {
+export function keyHorizonLines(appHorizonMicros: number, tasks: readonly DeclaredKeyHorizon[]): KeyHorizonLines {
   return nativeValue("keyHorizonLines", () => sendsAddon().keyHorizonLines(appHorizonMicros, [...tasks]));
 }
 

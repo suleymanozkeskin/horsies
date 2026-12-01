@@ -17,7 +17,7 @@ import { unreachable } from "../wire/unreachable.ts";
 declare const keyHorizonBrand: unique symbol;
 
 /** A key horizon in whole microseconds, inside the core's bounds. Only `parseKeyHorizon` makes one. */
-export type KeyHorizonMicros = bigint & { readonly [keyHorizonBrand]: "KeyHorizonMicros" };
+export type KeyHorizonMicros = number & { readonly [keyHorizonBrand]: "KeyHorizonMicros" };
 
 /** The horizon that a task or a key declares: none (the horizon of the next source applies), or a parsed horizon. */
 export type KeyHorizonSetting =
@@ -63,8 +63,9 @@ export function parseKeyHorizon(value: Temporal.Duration): Result<KeyHorizonMicr
     return err("outOfRange");
   }
 
-  // SAFETY: the brand is the fact that the count is inside the core's bounds, checked on the line above.
-  return ok(micros.value as KeyHorizonMicros);
+  // SAFETY: the brand is the fact that the count is inside the core's bounds, checked on the line above; the bound is a
+  // safe integer (the generated catalog writes a bound above that range as a bigint), so the number is exact.
+  return ok(Number(micros.value) as KeyHorizonMicros);
 }
 
 /** The setting of an optional horizon: none when left out, else the parsed horizon. Pure. */

@@ -72,7 +72,7 @@ export function fakeSendRules(): NativeSendRules {
 }
 
 /** The text that the fake core gives for a key horizon of `micros` microseconds from `source`. Pure. */
-export function fakeHorizonText(micros: bigint, source: "app" | "task"): string {
+export function fakeHorizonText(micros: number, source: "app" | "task"): string {
   return `${micros} µs (${source})`;
 }
 
@@ -143,7 +143,7 @@ export function fakeChecks(script: CheckScript = {}): FakeChecks {
     crashRuleLines: (storedOptions: readonly string[]): readonly string[] => {
       return storedOptions.map(() => FAKE_CRASH_RULE_LINE);
     },
-    keyHorizonLines: (appHorizonMicros: bigint, tasks: readonly DeclaredKeyHorizon[]): KeyHorizonLines => ({
+    keyHorizonLines: (appHorizonMicros: number, tasks: readonly DeclaredKeyHorizon[]): KeyHorizonLines => ({
       app: fakeHorizonText(appHorizonMicros, "app"),
       tasks: tasks.map((declared) =>
         declared.kind === "declared" ? fakeHorizonText(declared.micros, "task") : fakeHorizonText(appHorizonMicros, "app"),
@@ -363,7 +363,7 @@ export function payloadFields(taskName: string): RawRecordField[] {
     { name: "enqueue_delay_seconds", value: { kind: "integer", value: 30n } },
     { name: "task_options", value: { kind: "text", text: OPTIONS_TEXT } },
     { name: "idempotency_key", value: { kind: "text", text: "key-1" } },
-    { name: "idempotency_key_horizon_us", value: { kind: "integer", value: PAYLOAD_KEY_HORIZON_MICROS } },
+    { name: "idempotency_key_horizon_micros", value: { kind: "integer", value: PAYLOAD_KEY_HORIZON_MICROS } },
     { name: "retention_class_key", value: { kind: "retainForever" } },
   ];
 }

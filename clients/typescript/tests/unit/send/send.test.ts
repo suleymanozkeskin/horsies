@@ -60,7 +60,7 @@ const receipt = defineTask({
   idempotencyKeyHorizon: Temporal.Duration.from({ days: 7 }),
 });
 
-const MICROSECONDS_PER_DAY = 86_400_000_000n;
+const MICROSECONDS_PER_DAY = 86_400_000_000;
 
 /** The horizon of `days` days. Throws for a count outside the bounds: a defect of the test. */
 function daysHorizon(days: number): KeyHorizonMicros {
@@ -433,7 +433,7 @@ describe("the key horizon of a send", () => {
     assert.deepEqual(await sentKey(receipt, { idempotencyKey: "receipt:42" }), {
       kind: "keyed",
       key: "receipt:42",
-      horizonMicros: 7n * MICROSECONDS_PER_DAY,
+      horizonMicros: 7 * MICROSECONDS_PER_DAY,
     });
   });
 
@@ -443,7 +443,7 @@ describe("the key horizon of a send", () => {
     assert.deepEqual(await sentKey(receipt, options), {
       kind: "keyed",
       key: "receipt:42",
-      horizonMicros: 3n * 3_600_000_000n,
+      horizonMicros: 3 * 3_600_000_000,
     });
   });
 
@@ -475,7 +475,7 @@ describe("resend", () => {
       deadline: { kind: "until", epochMicros: SENT_AT_MICROS + 60_000_000n },
       delay: { kind: "seconds", seconds: 30 },
       taskOptions: { kind: "text", text: OPTIONS_TEXT },
-      idempotencyKey: { kind: "keyed", key: "key-1", horizonMicros: PAYLOAD_KEY_HORIZON_MICROS },
+      idempotencyKey: { kind: "keyed", key: "key-1", horizonMicros: Number(PAYLOAD_KEY_HORIZON_MICROS) },
       retention: { kind: "forever" },
     });
     assert.equal(producer.prepares.length, 0);
@@ -494,7 +494,7 @@ describe("resend", () => {
               value: {
                 kind: "sendPayload",
                 fields: slot.value.fields.map((field) =>
-                  field.name === "idempotency_key_horizon_us" ? { ...field, value: { kind: "absent" } } : field,
+                  field.name === "idempotency_key_horizon_micros" ? { ...field, value: { kind: "absent" } } : field,
                 ),
               },
             }

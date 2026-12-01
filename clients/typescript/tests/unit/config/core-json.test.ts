@@ -121,6 +121,7 @@ const FULL_CORE_OBJECT = {
     tcp_user_timeout: { kind: "AFTER", milliseconds: 20_000 },
   },
   database_outage_tolerance: { kind: "tolerate", duration_ms: 60_000, held_results_budget_bytes: 268_435_456 },
+  idempotency_key_horizon_micros: 86_400_000_000,
   cluster_wide_cap: { kind: "cluster_cap", tasks: 200 },
   prefetch_buffer: 4,
   claim_lease_ms: 30_000,
@@ -177,7 +178,7 @@ describe("coreAppConfigJson", () => {
 
     assert.equal(
       coreAppConfigJson(config),
-      `{"database":{"database_url":"${DATABASE_URL}"},"database_outage_tolerance":{"kind":"none"},"resend_on_transient_error":false}`,
+      `{"database":{"database_url":"${DATABASE_URL}"},"database_outage_tolerance":{"kind":"none"},"idempotency_key_horizon_micros":86400000000,"resend_on_transient_error":false}`,
     );
   });
 
@@ -238,11 +239,11 @@ describe("coreAppConfigJson", () => {
 
     assert.equal(
       coreAppConfigJson(withoutLease),
-      `{"database":{"database_url":"${DATABASE_URL}"},"database_outage_tolerance":{"kind":"none"},"prefetch_buffer":0,"resend_on_transient_error":false}`,
+      `{"database":{"database_url":"${DATABASE_URL}"},"database_outage_tolerance":{"kind":"none"},"idempotency_key_horizon_micros":86400000000,"prefetch_buffer":0,"resend_on_transient_error":false}`,
     );
     assert.equal(
       coreAppConfigJson(withLease),
-      `{"database":{"database_url":"${DATABASE_URL}"},"database_outage_tolerance":{"kind":"none"},"prefetch_buffer":0,"claim_lease_ms":90000,"resend_on_transient_error":false}`,
+      `{"database":{"database_url":"${DATABASE_URL}"},"database_outage_tolerance":{"kind":"none"},"idempotency_key_horizon_micros":86400000000,"prefetch_buffer":0,"claim_lease_ms":90000,"resend_on_transient_error":false}`,
     );
   });
 

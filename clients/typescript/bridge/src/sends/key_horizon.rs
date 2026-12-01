@@ -22,13 +22,12 @@
 use horsies_core::{
     check_key_horizon, EffectiveKeyHorizon, HorsiesErrorCode, KeyHorizon, RetentionConfig, SentKey,
 };
-use napi::bindgen_prelude::BigInt;
 use napi_derive::napi;
 
 use crate::call::guard::sync_call;
 use crate::call::thrown::Envelope;
 use crate::sends::refusals::{CoreRefusal, RefusalHelp};
-use crate::values::boundary::{u64_of_bigint, BoundaryRefusal};
+use crate::values::boundary::BoundaryRefusal;
 
 /// The horizon that a task declares for its keyed sends.
 #[napi(
@@ -41,7 +40,7 @@ pub enum DeclaredKeyHorizon {
     /// The task declares none: its keyed sends take the app's horizon.
     NotDeclared,
     /// Whole microseconds.
-    Declared { micros: BigInt },
+    Declared { micros: f64 },
 }
 
 impl DeclaredKeyHorizon {
@@ -50,7 +49,7 @@ impl DeclaredKeyHorizon {
     pub fn horizon(&self, subject: &str) -> Result<Option<KeyHorizon>, BoundaryRefusal> {
         match self {
             Self::NotDeclared => Ok(None),
-            Self::Declared { micros } => key_horizon_of(subject, micros).map(Some),
+            Self::Declared { micros } => key_horizon_of(subject, *micros).map(Some),
         }
     }
 }
@@ -65,7 +64,7 @@ impl DeclaredKeyHorizon {
 #[derive(Clone, Debug, PartialEq)]
 pub enum SendKeyArg {
     Unkeyed,
-    Keyed { key: String, horizon_micros: BigInt },
+    Keyed { key: String, horizon_micros: f64 },
 }
 
 impl SendKeyArg {
@@ -78,7 +77,7 @@ impl SendKeyArg {
             Self::Keyed {
                 key,
                 horizon_micros,
-            } => key_horizon_of("idempotencyKey.horizonMicros", &horizon_micros)
+            } => key_horizon_of("idempotencyKey.horizonMicros", horizon_micros)
                 .map(|horizon| Some(SentKey { key, horizon })),
         }
     }
@@ -150,11 +149,11 @@ pub struct KeyHorizonLines {
     reason = "napi-rs passes the arguments of a JavaScript call by value"
 )]
 pub fn key_horizon_lines(
-    app_horizon_micros: BigInt,
+    app_horizon_micros: f64,
     tasks: Vec<DeclaredKeyHorizon>,
 ) -> Envelope<KeyHorizonLines> {
     sync_call("key_horizon_lines", || {
-        match lines_of(&app_horizon_micros, &tasks) {
+        match lines_of(app_horizon_micros, &tasks) {
             Ok(lines) => Envelope::Value(lines),
             Err(refusal) => Envelope::Thrown(refusal.into()),
         }
@@ -163,7 +162,7 @@ pub fn key_horizon_lines(
 
 /// The lines of the app's horizon and of each task's. Pure.
 fn lines_of(
-    app_micros: &BigInt,
+    app_micros: f64,
     tasks: &[DeclaredKeyHorizon],
 ) -> Result<KeyHorizonLines, BoundaryRefusal> {
     let app = key_horizon_of("appHorizonMicros", app_micros)?;
@@ -187,10 +186,25 @@ fn source_text(resolved: EffectiveKeyHorizon) -> String {
     format!("{} ({})", resolved.horizon(), resolved.source().as_str())
 }
 
+/// The largest whole number that a JavaScript number holds exactly: 2^53 - 1.
+/// The longest key horizon in microseconds is below it.
+const MAX_EXACT_NUMBER: f64 = 9_007_199_254_740_991.0;
+
 /// The horizon of `micros` microseconds, or the refusal of `subject`: a
-/// count outside 1 microsecond to 1825 days. Pure.
-fn key_horizon_of(subject: &str, micros: &BigInt) -> Result<KeyHorizon, BoundaryRefusal> {
-    let count = u64_of_bigint(subject, micros)?;
+/// number that is not a whole count from 0 to 2^53 - 1, or a count outside
+/// 1 microsecond to 1825 days. Pure.
+fn key_horizon_of(subject: &str, micros: f64) -> Result<KeyHorizon, BoundaryRefusal> {
+    let whole = micros.is_finite() && micros.fract() == 0.0;
+    let count = match whole && (0.0..=MAX_EXACT_NUMBER).contains(&micros) {
+        // The value is whole and in range, so the cast is exact.
+        true => micros as u64,
+        false => {
+            return Err(BoundaryRefusal::new(
+                subject,
+                "a whole number of microseconds from 0 to 9007199254740991",
+            ))
+        }
+    };
     KeyHorizon::from_micros(count)
         .map_err(|refused| BoundaryRefusal::new(subject, &refused.to_string()))
 }
@@ -200,17 +214,17 @@ mod tests {
     use horsies_core::{EnqueueRetention, RetentionDays};
 
     use super::*;
-    use crate::values::boundary::bigint_of_u64;
 
-    const MICROS_PER_DAY: u64 = 86_400_000_000;
+    /// One day in microseconds, as the JavaScript number of the package.
+    const MICROS_PER_DAY_NUMBER: f64 = 86_400_000_000.0;
 
     fn days(count: u64) -> KeyHorizon {
         KeyHorizon::from_days(count).expect("the test horizon is inside the bounds")
     }
 
-    fn declared_days(count: u64) -> DeclaredKeyHorizon {
+    fn declared_days(count: f64) -> DeclaredKeyHorizon {
         DeclaredKeyHorizon::Declared {
-            micros: bigint_of_u64(count * MICROS_PER_DAY),
+            micros: count * MICROS_PER_DAY_NUMBER,
         }
     }
 
@@ -300,13 +314,11 @@ mod tests {
     #[test]
     fn the_lines_name_each_horizon_in_the_largest_whole_unit_with_its_source() {
         let lines = lines_of(
-            &bigint_of_u64(36 * 3_600_000_000),
+            36.0 * 3_600_000_000.0,
             &[
                 DeclaredKeyHorizon::NotDeclared,
-                declared_days(7),
-                DeclaredKeyHorizon::Declared {
-                    micros: bigint_of_u64(1_500),
-                },
+                declared_days(7.0),
+                DeclaredKeyHorizon::Declared { micros: 1_500.0 },
             ],
         )
         .expect("each horizon is inside the bounds");
@@ -326,20 +338,30 @@ mod tests {
     #[test]
     fn a_count_outside_the_bounds_is_a_boundary_refusal() {
         assert_eq!(
-            lines_of(&bigint_of_u64(0), &[]).map_err(|refusal| refusal.subject),
+            lines_of(0.0, &[]).map_err(|refusal| refusal.subject),
             Err("appHorizonMicros".to_owned()),
         );
         assert_eq!(
-            lines_of(&bigint_of_u64(1), &[declared_days(1826)]).map_err(|refusal| refusal.subject),
+            lines_of(1.0, &[declared_days(1826.0)]).map_err(|refusal| refusal.subject),
             Err("tasks".to_owned()),
         );
+    }
+
+    #[test]
+    fn a_fraction_or_a_negative_count_is_a_boundary_refusal() {
+        for micros in [1.5, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(
+                key_horizon_of("appHorizonMicros", micros).is_err(),
+                "{micros}"
+            );
+        }
     }
 
     #[test]
     fn a_keyed_send_carries_its_horizon_into_the_payload_key() {
         let keyed = SendKeyArg::Keyed {
             key: "receipt:42".to_owned(),
-            horizon_micros: bigint_of_u64(3 * MICROS_PER_DAY),
+            horizon_micros: 3.0 * MICROS_PER_DAY_NUMBER,
         };
         assert_eq!(
             keyed.sent_key(),
@@ -352,7 +374,7 @@ mod tests {
         assert_eq!(
             SendKeyArg::Keyed {
                 key: "receipt:42".to_owned(),
-                horizon_micros: bigint_of_u64(0),
+                horizon_micros: 0.0,
             }
             .sent_key()
             .map_err(|refusal| refusal.subject),
