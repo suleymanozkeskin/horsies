@@ -102,7 +102,7 @@ describe("TaskRuntime.forTest", () => {
     assert.equal(await (spawned.ok ? spawned.value : Promise.reject(new Error("refused"))), false);
   });
 
-  for (const cause of ["OPERATOR", "DEADLINE"] as const) {
+  for (const cause of ["OPERATOR", "DEADLINE", "CLAIM_LOST"] as const) {
     test(`a requested cancel state with the cause ${cause}: the state, and both signals fired with that cause`, async () => {
       const forTest = TaskRuntime.forTest({ taskId: TASK_ID, attempt: attempt(1), cancelState: { kind: "requested", cause } });
       const spawned = forTest.spawn("work", async (signal) => [signal.aborted, signal.reason]);

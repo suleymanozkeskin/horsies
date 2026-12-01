@@ -124,7 +124,7 @@ async fn the_charge_is_keyed_by_the_task_id() {
 | Item | Does |
 |------|------|
 | `TestRun::new(task_id, attempt, max_retries)` | The facts of attempt `attempt` of the task `task_id`. The cancel state is `NotRequested` |
-| `.with_cancel_state(TestRunCancel::Requested { cause })` | A cancel is requested with `cause` (`CancelCause::Operator` or `CancelCause::Deadline`). `cancelled()` completes at once, `is_cancelled()` is `true` and `cancel_state()` is `Requested { cause }` |
+| `.with_cancel_state(TestRunCancel::Requested { cause })` | A cancel is requested with `cause` (`CancelCause::Operator`, `CancelCause::Deadline` or `CancelCause::ClaimLost`). `cancelled()` completes at once, `is_cancelled()` is `true` and `cancel_state()` is `Requested { cause }` |
 | `.run(future).await` | Drives the async body `future` with the facts, and gives its output |
 | `.run_blocking(\|\| ...)` | Calls the blocking body on this thread with the facts, and gives its output |
 

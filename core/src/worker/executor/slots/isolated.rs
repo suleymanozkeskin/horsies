@@ -33,6 +33,13 @@
 //!   left on its loop retires the child. A result that the child sent before
 //!   it read the cancel is the end, as without a cancel; its write finds the
 //!   row moved.
+//! - A stop for a lost claim routed to the run sends `cancel_run` with the
+//!   cause `claim_lost`, then kills the child after the task's
+//!   `cancel_grace_ms` when it declares one, else at once
+//!   ([`IsolatedClaimLostStop`]); the deadline stays a bound. The end is
+//!   `ClaimLost`, and nothing is written. A result that the child sent before
+//!   it read the stop is the end, as without a stop; its write finds the row
+//!   not held.
 
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -52,24 +59,24 @@ use super::dispatch::{
 };
 use super::pool::{Answer, ExitNotSeen, MemoryLimit, PoolShared, QueuedRun, TaskLimit};
 use super::replacement::{reason_of_loss, tell_replaced, ChildLeave, GenerationChild};
-use super::route::{IsolatedCancelStop, IsolatedDeadline};
+use super::route::{IsolatedCancelStop, IsolatedClaimLostStop, IsolatedDeadline};
 use super::seat_runs::SHARED_BACKSTOP_MARGIN;
 use crate::broker::attempt_writes::RetryPlacement;
 use crate::broker::child_writes::{longer, FINALIZING_MARKER_END};
 use crate::db::CANCEL_REQUEST_BOUND;
-use crate::events::AttemptStart;
+use crate::events::{AttemptStart, LostClaimEnd};
 use crate::telemetry::labels::ReplaceReason;
 use crate::worker::executor::protocol::{
-    CancelTarget, CancelledLoop, ChildAfterFrame, ChildFrame, IsolatedWork, ParentFrame, ProcessId,
-    RssReading, RunCancelledFrame, RunFrame, TaskTimeoutMs, ISOLATED_LEFTOVER_GRACE,
-    STUCK_REPORT_DELAY,
+    CancelGraceMs, CancelRunCause, CancelTarget, CancelledLoop, ChildAfterFrame, ChildFrame,
+    IsolatedWork, ParentFrame, ProcessId, RssReading, RunCancelledFrame, RunFrame, TaskTimeoutMs,
+    ISOLATED_LEFTOVER_GRACE, STUCK_REPORT_DELAY,
 };
 use crate::worker::executor::supervisor::{
     log_core_stopped_child, ChildChannel, ChildExit, ChildLost, EndWithoutTask, ExitState,
     FrameWait, LossCause, MailboxBound, SendFailure, CHANNEL_LOST_GRACE,
 };
 use crate::worker::runner_beats::{
-    CancelBell, CancelTake, HeldChild, HeldDispatch, RegistryClosed,
+    CancelBell, HeldChild, HeldDispatch, RegistryClosed, StopCause, StopTake,
 };
 
 /// The longest wait of the finalizing marker of a version-1 Python isolated
@@ -155,11 +162,11 @@ enum IsolatedReturn {
     Seen(AttemptEnd),
 }
 
-/// Whether the slot sent `cancel_run` for the task.
+/// Whether the slot sent `cancel_run` for the task, and for which stop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CancelSent {
     NotSent,
-    Sent,
+    Sent(StopCause),
 }
 
 /// The answer of the task on the child, kept by the slot outside the code
@@ -180,10 +187,11 @@ impl TaskAnswer {
         }
     }
 
-    /// The slot sent `cancel_run` for the task: an end at a loss or a
-    /// defect is `Cancelled`, unless the body returned first.
-    fn cancel_sent(&mut self) {
-        self.cancel = CancelSent::Sent;
+    /// The slot sent `cancel_run` for the task for `cause`: an end at a
+    /// loss or a defect is the end of that stop, unless the body returned
+    /// first.
+    fn cancel_sent(&mut self, cause: StopCause) {
+        self.cancel = CancelSent::Sent(cause);
     }
 
     fn child_took_it(&mut self, pid: ProcessId) {
@@ -212,15 +220,13 @@ impl TaskAnswer {
 
     /// The answer, when it is still open, and the end of the task once the
     /// exit of its child, lost by `lost`, is seen: what the body returned,
-    /// else the end of a cancelled run killed by the worker, else the crash
+    /// else the end of a stopped run killed by the worker, else the crash
     /// path.
     fn open_at_loss(&mut self, lost: &ChildLost) -> Option<(Answer, AttemptEnd)> {
         let answer = self.answer.take()?;
         let seen_end = match (&self.returned, self.cancel) {
             (IsolatedReturn::Seen(returned), _) => returned.clone(),
-            (IsolatedReturn::NotSeen, CancelSent::Sent) => {
-                AttemptEnd::Cancelled(CancelledEnd::ChildKilled)
-            }
+            (IsolatedReturn::NotSeen, CancelSent::Sent(cause)) => killed_after_stop(cause),
             (IsolatedReturn::NotSeen, CancelSent::NotSent) => AttemptEnd::of_lost_child(lost),
         };
         Some((answer, seen_end))
@@ -245,16 +251,16 @@ enum FirstAnswer {
     DrainDeadline,
 }
 
-/// What came first for a task in flight whose slot watches for an operator
-/// cancel.
+/// What came first for a task in flight whose slot watches for a stop.
 enum RunWait {
     Answer(FirstAnswer),
-    /// An operator cancel was routed to the run, and the slot took it.
-    CancelRequested,
+    /// A stop was routed to the run for this cause, and the slot took it.
+    StopRequested(StopCause),
 }
 
-/// Whether the slot watches for an operator cancel of the run: only a run
-/// of task code; a refusal of the stored options runs none.
+/// Whether the slot watches for a stop of the run (an operator cancel, or
+/// the loss of its claim): only a run of task code; a refusal of the stored
+/// options runs none.
 #[derive(Clone, Copy)]
 enum CancelWatch<'a> {
     Watching(&'a CancelBell, &'a HeldDispatch),
@@ -262,25 +268,40 @@ enum CancelWatch<'a> {
 }
 
 /// The bound of the wait after `cancel_run`: the deadline of the run, or
-/// the end of the grace of its cancel stop, whichever comes first.
+/// the end of the grace of its stop, whichever comes first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CancelBound {
-    /// Neither bound: the run has no deadline and no kill for the cancel.
+    /// Neither bound: the run has no deadline and no kill for the stop.
     Unbounded,
     Deadline(Instant),
     GraceEnd(Instant),
 }
 
-impl CancelBound {
-    /// The earlier of `deadline` and the end of the grace of `cancel_stop`
-    /// counted from `sent_at`. Pure.
-    fn of(deadline: Option<Instant>, cancel_stop: IsolatedCancelStop, sent_at: Instant) -> Self {
-        let grace_end = match cancel_stop {
+/// When the parent kills the child of a run that it stopped for `cause`,
+/// counted from `sent_at`, when the run has not ended: an operator cancel
+/// kills after the grace of `cancel_stop`, or never; a lost claim kills
+/// after the same grace, or at once ([`IsolatedClaimLostStop`]). Pure.
+fn grace_end_of(
+    cause: StopCause,
+    cancel_stop: IsolatedCancelStop,
+    sent_at: Instant,
+) -> Option<Instant> {
+    let after = |grace: CancelGraceMs| sent_at + Duration::from_millis(grace.get());
+    match cause {
+        StopCause::OperatorCancel => match cancel_stop {
             IsolatedCancelStop::CooperativeOnly => None,
-            IsolatedCancelStop::KillAfterGrace(grace) => {
-                Some(sent_at + Duration::from_millis(grace.get()))
-            }
-        };
+            IsolatedCancelStop::KillAfterGrace(grace) => Some(after(grace)),
+        },
+        StopCause::ClaimLost(_) => match IsolatedClaimLostStop::of(cancel_stop) {
+            IsolatedClaimLostStop::KillAfterGrace(grace) => Some(after(grace)),
+            IsolatedClaimLostStop::KillAtOnce => Some(sent_at),
+        },
+    }
+}
+
+impl CancelBound {
+    /// The earlier of `deadline` and `grace_end`. Pure.
+    fn of(deadline: Option<Instant>, grace_end: Option<Instant>) -> Self {
         match (deadline, grace_end) {
             (None, None) => Self::Unbounded,
             (Some(deadline), None) => Self::Deadline(deadline),
@@ -657,9 +678,9 @@ async fn first_answer(
     }
 }
 
-/// As [`first_answer`], and an operator cancel of the run when `watch` names
-/// its bell: a ring whose cancel the slot takes ends the wait. A ring with no
-/// cancel to take (the registry closed since) waits again.
+/// As [`first_answer`], and a stop of the run when `watch` names its bell: a
+/// ring whose stop the slot takes ends the wait. A ring with no stop to take
+/// (the registry closed since) waits again.
 async fn first_answer_or_cancel(
     shared: &PoolShared,
     channel: &mut ChildChannel,
@@ -679,11 +700,11 @@ async fn first_answer_or_cancel(
             () = shared.board.drain_deadline.cancelled() => {
                 return RunWait::Answer(FirstAnswer::DrainDeadline)
             }
-            () = bell.rung() => held.take_cancel(),
+            () = bell.rung() => held.take_stop(),
         };
         match rung {
-            CancelTake::Requested => return RunWait::CancelRequested,
-            CancelTake::NoRequest => {}
+            StopTake::Requested(cause) => return RunWait::StopRequested(cause),
+            StopTake::NoRequest => {}
         }
     }
 }
@@ -754,14 +775,15 @@ async fn run_one(
                 timeout.map(|timeout| Instant::now() + Duration::from_millis(timeout.get()));
             match first_answer_or_cancel(shared, channel, until, watch).await {
                 RunWait::Answer(first) => first,
-                RunWait::CancelRequested => {
-                    let cancel = CancelPhase {
+                RunWait::StopRequested(cause) => {
+                    let stop = StopPhase {
                         task_id,
                         log,
                         until,
                         cancel_stop: bounds.cancel_stop,
+                        cause,
                     };
-                    return end_after_cancel(shared, channel, cancel, held, answer).await;
+                    return end_after_stop(shared, channel, stop, held, answer).await;
                 }
             }
         }
@@ -872,40 +894,106 @@ fn timeout_end(timeout: Option<TaskTimeoutMs>) -> AttemptEnd {
 }
 
 /// What the wait after `cancel_run` needs to know of the run.
-struct CancelPhase {
+struct StopPhase {
     task_id: uuid::Uuid,
     log: AttemptLog,
     /// The deadline of the run, if it has one.
     until: Option<Instant>,
     cancel_stop: IsolatedCancelStop,
+    cause: StopCause,
 }
 
-/// An operator cancel was routed to the run: send `cancel_run`, then wait
-/// for the end of the run, bounded by its deadline, by the end of the grace
-/// of its cancel stop, and by the drain deadline of the pool. The end is
-/// `Cancelled` unless the child ended the run before it read the cancel.
-async fn end_after_cancel(
+/// The cause of the `cancel_run` frame of a stop. Pure.
+fn cancel_run_cause(cause: StopCause) -> CancelRunCause {
+    match cause {
+        StopCause::OperatorCancel => CancelRunCause::Operator,
+        StopCause::ClaimLost(_) => CancelRunCause::ClaimLost,
+    }
+}
+
+/// The end of a stopped run whose child the worker killed before the child
+/// reported the end. Pure.
+fn killed_after_stop(cause: StopCause) -> AttemptEnd {
+    match cause {
+        StopCause::OperatorCancel => AttemptEnd::Cancelled(CancelledEnd::ChildKilled),
+        StopCause::ClaimLost(_) => AttemptEnd::ClaimLost(LostClaimEnd::ChildKilled),
+    }
+}
+
+/// The end of a stopped run whose child was lost before it reported the
+/// end. Pure.
+fn lost_after_stop(cause: StopCause) -> AttemptEnd {
+    match cause {
+        StopCause::OperatorCancel => AttemptEnd::Cancelled(CancelledEnd::ChildLost),
+        StopCause::ClaimLost(_) => AttemptEnd::ClaimLost(LostClaimEnd::ChildLost),
+    }
+}
+
+/// The end of a stopped run that the child reported (`run_cancelled`).
+/// Pure.
+fn reported_after_stop(cause: StopCause, cancelled: &RunCancelledFrame) -> AttemptEnd {
+    match cause {
+        StopCause::OperatorCancel => cancelled_end(cancelled),
+        StopCause::ClaimLost(_) => AttemptEnd::ClaimLost(LostClaimEnd::ReportedByChild {
+            start: AttemptStart::Reported {
+                started_at: cancelled.started_at,
+            },
+        }),
+    }
+}
+
+/// Log the stop that the slot sends to the child of the run.
+fn log_stop(stop: &StopPhase, pid: ProcessId) {
+    let StopPhase {
+        task_id,
+        log,
+        cancel_stop,
+        cause,
+        ..
+    } = stop;
+    match cause {
+        StopCause::OperatorCancel => tracing::info!(
+            task_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(),
+            pid = pid.get(), cancel_stop = ?cancel_stop,
+            "an operator cancelled the task; sending the cancel to its child",
+        ),
+        StopCause::ClaimLost(evidence) => tracing::warn!(
+            task_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(),
+            pid = pid.get(), evidence = ?evidence,
+            claim_lost_stop = ?IsolatedClaimLostStop::of(*cancel_stop),
+            "the claim of the task is lost; sending the stop to its child",
+        ),
+    }
+}
+
+/// A stop was routed to the run (an operator cancel, or the loss of its
+/// claim): send `cancel_run` with its cause, then wait for the end of the
+/// run, bounded by its deadline, by the end of the grace of its stop, and by
+/// the drain deadline of the pool. The end is the end of the stop
+/// (`Cancelled`, or `ClaimLost`) unless the child ended the run before it
+/// read the stop.
+async fn end_after_stop(
     shared: &PoolShared,
     channel: &mut ChildChannel,
-    cancel: CancelPhase,
+    stop: StopPhase,
     held: HeldDispatch,
     answer: &mut TaskAnswer,
 ) -> AfterRun {
-    let CancelPhase {
+    log_stop(&stop, channel.pid());
+    let StopPhase {
         task_id,
         log,
         until,
         cancel_stop,
-    } = cancel;
-    tracing::info!(
-        task_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(),
-        pid = channel.pid().get(), cancel_stop = ?cancel_stop,
-        "an operator cancelled the task; sending the cancel to its child",
-    );
-    answer.cancel_sent();
+        cause,
+    } = stop;
+    answer.cancel_sent(cause);
     let sent_at = Instant::now();
     let sent = channel
-        .send(&ParentFrame::CancelRun(CancelTarget::Isolated { task_id }))
+        .send(&ParentFrame::CancelRun {
+            target: CancelTarget::Isolated { task_id },
+            cause: cancel_run_cause(cause),
+        })
         .await;
     match sent {
         Ok(()) => {}
@@ -917,7 +1005,7 @@ async fn end_after_cancel(
             );
             drop(held);
             let _lost = defect_kill(channel).await;
-            answer.send(AttemptEnd::Cancelled(CancelledEnd::ChildKilled));
+            answer.send(killed_after_stop(cause));
             return AfterRun::Defect(SlotDefect::frame_not_encoded(&error));
         }
         Err(failure @ (SendFailure::Write(_) | SendFailure::TimedOut)) => {
@@ -928,20 +1016,20 @@ async fn end_after_cancel(
             );
             drop(held);
             let lost = lost_after_kill(channel).await;
-            answer.send(AttemptEnd::Cancelled(CancelledEnd::ChildKilled));
+            answer.send(killed_after_stop(cause));
             return AfterRun::ChildGone {
                 finished: TasksFinished::NoTask,
                 reason: reason_of_loss(&lost),
             };
         }
     }
-    let bound = CancelBound::of(until, cancel_stop, sent_at);
+    let bound = CancelBound::of(until, grace_end_of(cause, cancel_stop, sent_at));
     match first_answer(shared, channel, bound.until()).await {
         FirstAnswer::Wait(FrameWait::Frame(ChildFrame::RunCancelled(cancelled)))
             if cancelled.task_id == task_id =>
         {
             drop(held);
-            answer.send(cancelled_end(&cancelled));
+            answer.send(reported_after_stop(cause, &cancelled));
             after_cancelled_run(&cancelled)
         }
         FirstAnswer::Wait(FrameWait::Frame(ChildFrame::Result(result)))
@@ -968,10 +1056,10 @@ async fn end_after_cancel(
             end_after_return(shared, channel, task_id, log, body_return, held, answer).await
         }
         FirstAnswer::Wait(FrameWait::Frame(other)) => {
-            tracing::error!(task_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(), frame = ?other, "an isolated child sent a frame out of turn after a cancel");
+            tracing::error!(task_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(), frame = ?other, "an isolated child sent a frame out of turn after a stop");
             drop(held);
             let lost = channel.discard_violating_child().await;
-            answer.send(AttemptEnd::Cancelled(CancelledEnd::ChildKilled));
+            answer.send(killed_after_stop(cause));
             AfterRun::ChildGone {
                 finished: TasksFinished::NoTask,
                 reason: reason_of_loss(&lost),
@@ -979,7 +1067,7 @@ async fn end_after_cancel(
         }
         FirstAnswer::Wait(FrameWait::Lost(lost)) => {
             drop(held);
-            answer.send(AttemptEnd::Cancelled(CancelledEnd::ChildLost));
+            answer.send(lost_after_stop(cause));
             AfterRun::ChildGone {
                 finished: TasksFinished::NoTask,
                 reason: reason_of_loss(&lost),
@@ -988,11 +1076,11 @@ async fn end_after_cancel(
         FirstAnswer::Wait(FrameWait::Expired) => {
             tracing::warn!(
                 task_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(),
-                bound = ?bound,
-                "a cancelled task did not end by its deadline or its cancel grace; killing its child",
+                bound = ?bound, cause = ?cause,
+                "a stopped task did not end by its deadline or its stop grace; killing its child",
             );
             drop(held);
-            answer.send(end_after_cancel_kill(channel).await);
+            answer.send(end_after_stop_kill(channel, cause).await);
             AfterRun::ChildGone {
                 finished: TasksFinished::AtLeastOne,
                 reason: bound.replace_reason(),
@@ -1002,7 +1090,7 @@ async fn end_after_cancel(
             drop(held);
             shared.drain_kills.note([task_id]);
             let lost = lost_after_kill(channel).await;
-            answer.send(AttemptEnd::Cancelled(CancelledEnd::ChildKilled));
+            answer.send(killed_after_stop(cause));
             AfterRun::ChildGone {
                 finished: TasksFinished::NoTask,
                 reason: reason_of_loss(&lost),
@@ -1036,19 +1124,21 @@ fn after_cancelled_run(cancelled: &RunCancelledFrame) -> AfterRun {
     }
 }
 
-/// Kill the child of a cancelled run that did not end by its bound, and
-/// wait for its exit. The cancel recorded the attempt, so the end does not
-/// wait for an exit that is not seen: the child is disposed of by the slot.
-async fn end_after_cancel_kill(channel: &mut ChildChannel) -> AttemptEnd {
+/// Kill the child of a run stopped for `cause` that did not end by its
+/// bound, and wait for its exit. No write of the end depends on the exit
+/// (the cancel recorded the attempt, or the claim is lost), so the end does
+/// not wait for an exit that is not seen: the child is disposed of by the
+/// slot.
+async fn end_after_stop_kill(channel: &mut ChildChannel, cause: StopCause) -> AttemptEnd {
     let _ = channel.kill_for_caller().await;
     match channel.wait_exit(channel.kill_wait()).await {
         ChildExit::Reaped(_) | ChildExit::ReapedElsewhere => {}
         ChildExit::ExitUnknown => tracing::warn!(
             pid = channel.pid().get(),
-            "the exit of the killed child of a cancelled task was not seen",
+            "the exit of the killed child of a stopped task was not seen",
         ),
     }
-    AttemptEnd::Cancelled(CancelledEnd::ChildKilled)
+    killed_after_stop(cause)
 }
 
 /// Kill the child, wait for its exit, and end the task with `seen_end`

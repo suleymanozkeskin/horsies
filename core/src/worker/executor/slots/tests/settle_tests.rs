@@ -394,6 +394,53 @@ async fn a_cancelled_end_sends_no_statement() {
     }
 }
 
+/// An end of a run whose claim is lost sends no statement: the row belongs
+/// to recovery or to the later claim. On a database that cannot be reached,
+/// any statement would end as `RetriesExhausted`; each lost-claim end
+/// settles as `NotHeld`.
+#[tokio::test]
+async fn a_claim_lost_end_sends_no_statement() {
+    let ends = [
+        crate::events::LostClaimEnd::ReportedByChild {
+            start: crate::events::AttemptStart::Reported {
+                started_at: DateTime::<Utc>::UNIX_EPOCH,
+            },
+        },
+        crate::events::LostClaimEnd::ChildKilled,
+        crate::events::LostClaimEnd::ChildLost,
+    ];
+    for end in ends {
+        let settled = writer(unreachable_broker())
+            .settle(&claimed_now(), AttemptEnd::ClaimLost(end))
+            .await;
+        assert_eq!(settled, Settlement::NotHeld, "{end:?}");
+    }
+}
+
+/// A run that returned its value before its child read the stop of a lost
+/// claim reports a plain result, which the worker writes; the fence refuses
+/// it on a row that another claim holds, and the row does not change.
+#[tokio::test]
+async fn a_result_of_a_run_whose_claim_is_lost_is_refused_by_the_fence() {
+    let pool = crate::test_support::migrated_pool().await;
+    let claimed = claimed_now();
+    seed_running(&pool, claimed.task_id, OTHER_WORKER, claimed.claimed_at).await;
+
+    let settled = writer(Arc::new(PostgresBroker::from_test_url(
+        pool.url(),
+        crate::ClientFamily::Rust,
+    )))
+    .settle(&claimed, reported_value())
+    .await;
+
+    assert_eq!(settled, Settlement::NotHeld);
+    assert_eq!(
+        live_row(&pool, claimed.task_id).await,
+        ("RUNNING".to_owned(), Some(OTHER_WORKER.to_owned()))
+    );
+    assert_eq!(phase_two_records(&pool, claimed.task_id).await, 0);
+}
+
 /// Python `TestFinalizeAfterSlotOutcome::test_finished_task_goes_to_persist`:
 /// a reported value completes the task.
 #[tokio::test]

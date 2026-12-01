@@ -1,7 +1,7 @@
 // The cancel cells of a `SHARED_THREAD` child: one `Int32Array` over a `SharedArrayBuffer`, one cell per seat, that
 // the main thread writes and the seat isolates read with `Atomics`.
 //
-// - A cell holds the cancel state of the run of its seat: 0 not requested, 1 deadline, 2 operator (the core's
+// - A cell holds the cancel state of the run of its seat: 0 not requested, 1 deadline, 2 operator, 3 claim lost (the core's
 //   spellings of `CancelCause`).
 // - The main thread clears the cell of a seat before it posts a run there, and writes the cause when the run's cancel
 //   signal fires. The first cause stays.
@@ -22,6 +22,9 @@ const DEADLINE_CELL = 1;
 /** The value of a cell whose run an operator cancelled. */
 const OPERATOR_CELL = 2;
 
+/** The value of a cell whose run lost its claim. */
+const CLAIM_LOST_CELL = 3;
+
 /** The bytes of one cell. */
 const CELL_BYTES: number = Int32Array.BYTES_PER_ELEMENT;
 
@@ -37,6 +40,8 @@ function cellOf(cause: CancelCauseName): number {
       return DEADLINE_CELL;
     case "OPERATOR":
       return OPERATOR_CELL;
+    case "CLAIM_LOST":
+      return CLAIM_LOST_CELL;
     default: {
       const unexpected: never = cause;
 
@@ -67,6 +72,8 @@ export function cancelStateOf(cells: Int32Array, seat: number): CancelState {
       return requestedState("DEADLINE");
     case OPERATOR_CELL:
       return requestedState("OPERATOR");
+    case CLAIM_LOST_CELL:
+      return requestedState("CLAIM_LOST");
     default:
       throw new ClientDefect({ subject: "cancel cell", rule: `the cell of seat ${String(seat)} holds ${String(value)}` });
   }

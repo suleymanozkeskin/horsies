@@ -17,9 +17,12 @@
 //! ([`run_cancel_state`]). It fires at most once, with the first cause:
 //!
 //! - [`CancelCause::Operator`] in every child kind, when the parent sends
-//!   `cancel_run` for the run: an operator cancelled the task with the
-//!   policy `INCLUDE_RUNNING`, and the cancel statement already recorded the
-//!   attempt as `CANCELLED`.
+//!   `cancel_run` for the run with the cause `operator`: an operator
+//!   cancelled the task with the policy `INCLUDE_RUNNING`, and the cancel
+//!   statement already recorded the attempt as `CANCELLED`.
+//! - [`CancelCause::ClaimLost`] in every child kind, when the parent sends
+//!   `cancel_run` for the run with the cause `claim_lost`: recovery or
+//!   another claim took the task, and the writes of the run are refused.
 //! - [`CancelCause::Deadline`] in a shared async child at the run's deadline,
 //!   and in a shared thread child at the run's deadline. In an isolated
 //!   child the parent holds the deadline and kills the child, so the
@@ -335,6 +338,11 @@ pub enum CancelCause {
     /// An operator cancelled the task with the policy `INCLUDE_RUNNING`.
     /// The task is `CANCELLED` already; what the body returns is dropped.
     Operator,
+    /// The claim of the run is lost: recovery or another claim took the
+    /// task while the run held it. What the body returns is dropped, and
+    /// the writes of the run are refused. An `ISOLATED` run is killed after
+    /// its `cancel_grace_ms` when it declares one, else at once.
+    ClaimLost,
 }
 
 /// The cancel state of the current run, as task code reads it.
@@ -369,6 +377,8 @@ const SIGNAL_NOT_FIRED: u8 = 0;
 const SIGNAL_DEADLINE: u8 = 1;
 /// The stored state of a signal fired at an operator cancel.
 const SIGNAL_OPERATOR: u8 = 2;
+/// The stored state of a signal fired at the loss of the claim.
+const SIGNAL_CLAIM_LOST: u8 = 3;
 
 /// Whether a cancel signal fired, and for which cause.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -433,6 +443,9 @@ impl RunCancelSignal {
             SIGNAL_OPERATOR => SignalState::Fired {
                 cause: CancelCause::Operator,
             },
+            SIGNAL_CLAIM_LOST => SignalState::Fired {
+                cause: CancelCause::ClaimLost,
+            },
             other => unreachable!("a cancel signal holds the unknown state {other}"),
         }
     }
@@ -458,6 +471,7 @@ impl RunCancelSignal {
         let stored = match cause {
             CancelCause::Deadline => SIGNAL_DEADLINE,
             CancelCause::Operator => SIGNAL_OPERATOR,
+            CancelCause::ClaimLost => SIGNAL_CLAIM_LOST,
         };
         match self.shared.state.compare_exchange(
             SIGNAL_NOT_FIRED,

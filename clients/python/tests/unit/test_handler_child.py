@@ -1120,6 +1120,7 @@ class TestControlThread:
             {
                 'kind': 'cancel_run',
                 'target': {'kind': 'shared', 'dispatch': 1, 'task_id': str(uuid.UUID(int=1))},
+                'cause': 'operator',
             },
         )
         stopped = threading.Event()

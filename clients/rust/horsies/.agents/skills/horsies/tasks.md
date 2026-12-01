@@ -210,9 +210,9 @@ fn register_mail(app: &mut Horsies) -> Result<(), HorsiesError> {
 | Method | Returns |
 |---|---|
 | `state::<T>()` | `Result<Arc<T>, StateNotProvided>`: the value that `Horsies::provide` gave. The first read freezes the app's state |
-| `cancelled()` | A future that completes when the run is cancelled: an operator cancel, or the deadline of a `shared_async` run |
+| `cancelled()` | A future that completes when the run is cancelled: an operator cancel, the deadline of a `shared_async` run, or a lost claim |
 | `is_cancelled()` | Whether the run is cancelled; works in the async body, in `spawn` work and in a blocking body; `false` outside a run |
-| `cancel_state()` | `RunCancelState`: `NotRequested`, `Requested { cause: CancelCause::Operator \| CancelCause::Deadline }`, or `NotInARun` |
+| `cancel_state()` | `RunCancelState`: `NotRequested`, `Requested { cause: CancelCause::Operator \| CancelCause::Deadline \| CancelCause::ClaimLost }`, or `NotInARun` |
 | `spawn(name, future)` | `Result<tokio::task::JoinHandle<_>, RunSpawnRefused>`: starts `future` as work of the run |
 | `fencing_token()` | `Result<FencingToken, FencingTokenRefused>`: the task id (`task_id()`) and the value (`value().get()`) of the run |
 | `task_id()`, `attempt()`, `max_retries()`, `retries_left()` | `Result<_, TaskAttemptRefused>`: the task id (the same on every attempt: an idempotency key), the attempt number (`AttemptNumber`, 1 = first run), the retry budget (`MaxRetries`, 0 to 20), and `max_retries - (attempt - 1)` (`RetriesLeft`, 0 past the budget); each number via `.get()`; outside a run `Err(TaskAttemptRefused::NotInARun)` |
@@ -268,7 +268,7 @@ async fn export_report(
 
 ## Cancel Signals
 
-The cancel signal of a run fires for two causes. The first cause stays.
+The cancel signal of a run fires for three causes. The first cause stays.
 
 - `CancelCause::Operator`: an operator cancel of the task
   (`horsies::monitoring::cancel_task` with `CancelPolicy::IncludeRunning`, or the
@@ -281,6 +281,14 @@ The cancel signal of a run fires for two causes. The first cause stays.
   `shared_thread` run, at its `timeout_ms`. The run ends as `TASK_TIMEOUT`
   whatever the body returns. An `isolated` run is killed at its deadline
   with no signal.
+- `CancelCause::ClaimLost`: the claim of the run is lost (recovery or
+  another worker took the task while the run held it), in every execution
+  class. The worker writes nothing for the attempt: what the body returns is
+  dropped, and its fenced writes are refused. An `isolated` run is killed
+  `cancel_grace_ms` after the cancel when the task declares a grace, else at
+  once; until then an effect that no fencing token guards can overlap the new
+  attempt. A `shared_thread` child takes no new task, and is killed when no
+  task in it has time left.
 
 The worker gets an operator cancel through a `NOTIFY` on
 `horsies_task_cancel`; a lost notice is found by one read after a listener

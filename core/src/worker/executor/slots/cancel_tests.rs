@@ -3,7 +3,7 @@
 //! each kind that answer `cancel_run`.
 //!
 //! In each scripted test the run is held, the test routes the cancel
-//! through the registry of held dispatches ([`LiveDispatches::request_cancel`])
+//! through the registry of held dispatches ([`LiveDispatches::request_stop`])
 //! as the cancel router does, and the child answers the `cancel_run` frame
 //! that the slot sends.
 
@@ -22,9 +22,9 @@ use super::scripted::{
     Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::seat_runs::{
-    end_at_loss, end_past_deadlines, CancelSend, CloseCulprit, CloseReason, LossSight,
-    OperatorCancel, OutOfTurn, RunStopReport, RunWork, SeatRun, SeatRuns, SharedChildKind,
-    StopReportFrame, StopStep,
+    end_at_loss, end_past_deadlines, CancelSend, CloseCulprit, CloseReason, LossSight, OutOfTurn,
+    RunStopReport, RunStopSent, RunWork, SeatRun, SeatRuns, SharedChildKind, StopReportFrame,
+    StopStep,
 };
 use super::shared_stop::ChildKill;
 use super::*;
@@ -37,7 +37,7 @@ use crate::worker::executor::supervisor::{
     ChildExit, ChildLost, LossCause, PartialFrame, ReapedExit, Spawner,
 };
 use crate::worker::retry::MIN_TASK_TIMEOUT_MS;
-use crate::worker::runner_beats::{CancelRouting, LiveDispatches};
+use crate::worker::runner_beats::{LiveDispatches, StopCause, StopRouting};
 
 /// A long deadline: no deadline or backstop of such a run comes due in a
 /// test.
@@ -76,8 +76,8 @@ async fn route_cancel_when_held(live: &LiveDispatches, task: &ClaimedTask) {
     })
     .await;
     assert_eq!(
-        live.request_cancel(task.task_id, claimed_at()),
-        CancelRouting::Routed { log: task.log() }
+        live.request_stop(task.task_id, claimed_at(), StopCause::OperatorCancel),
+        StopRouting::Routed { log: task.log() }
     );
 }
 
@@ -130,11 +130,17 @@ fn cancelled_result(
 fn only_a_run_of_task_code_whose_stop_is_not_reported_gets_the_cancel() {
     let mut runs = runs_with(seat(async_work(), RunStopReport::NotReported));
     let run = runs.iter().next().unwrap().run;
-    assert_eq!(runs.note_cancel_sent(run.dispatch), CancelSend::Send(run));
-    assert_eq!(runs.note_cancel_sent(run.dispatch), CancelSend::Skip);
     assert_eq!(
-        runs.get(run.dispatch).unwrap().report.operator_cancel(),
-        OperatorCancel::Sent
+        runs.note_cancel_sent(run.dispatch, StopCause::OperatorCancel),
+        CancelSend::Send(run)
+    );
+    assert_eq!(
+        runs.note_cancel_sent(run.dispatch, StopCause::OperatorCancel),
+        CancelSend::Skip
+    );
+    assert_eq!(
+        runs.get(run.dispatch).unwrap().report.stop_sent(),
+        RunStopSent::Sent(StopCause::OperatorCancel)
     );
     for (work, report) in [
         (RunWork::Refusal, RunStopReport::NotReported),
@@ -143,7 +149,7 @@ fn only_a_run_of_task_code_whose_stop_is_not_reported_gets_the_cancel() {
     ] {
         let mut runs = runs_with(seat(work, report.clone()));
         assert_eq!(
-            runs.note_cancel_sent(run.dispatch),
+            runs.note_cancel_sent(run.dispatch, StopCause::OperatorCancel),
             CancelSend::Skip,
             "{work:?} {report:?}"
         );
@@ -160,7 +166,7 @@ fn a_cancel_report_out_of_turn_is_a_violation() {
         runs.note_cancel_fired(run).unwrap_err().why,
         OutOfTurn::StepOutOfOrder
     );
-    let _sent = runs.note_cancel_sent(run.dispatch);
+    let _sent = runs.note_cancel_sent(run.dispatch, StopCause::OperatorCancel);
     assert_eq!(
         runs.end_run(cancelled_result(run, CancelledBody::Ran))
             .unwrap_err()
@@ -183,7 +189,12 @@ fn a_cancel_report_out_of_turn_is_a_violation() {
 /// child; the stuck run has no time left.
 #[test]
 fn an_async_run_alive_after_the_cancel_grace_is_dropped() {
-    let mut runs = runs_with(seat(async_work(), RunStopReport::CancelReported));
+    let mut runs = runs_with(seat(
+        async_work(),
+        RunStopReport::CancelReported {
+            cause: StopCause::OperatorCancel,
+        },
+    ));
     let run = runs.iter().next().unwrap().run;
     assert_eq!(
         runs.note_stop_report(&StopReportFrame::SecondCancel(run))
@@ -212,13 +223,22 @@ fn an_async_run_alive_after_the_cancel_grace_is_dropped() {
 #[test]
 fn a_cancelled_async_run_with_time_left_is_no_reason_to_kill() {
     for report in [
-        RunStopReport::CancelRequested,
-        RunStopReport::CancelReported,
-        RunStopReport::CancelSecondReported,
+        RunStopReport::CancelRequested {
+            cause: StopCause::OperatorCancel,
+        },
+        RunStopReport::CancelReported {
+            cause: StopCause::OperatorCancel,
+        },
+        RunStopReport::CancelSecondReported {
+            cause: StopCause::OperatorCancel,
+        },
     ] {
         assert!(!report.out_of_time(SharedChildKind::Async), "{report:?}");
     }
-    assert!(RunStopReport::CancelStuckReported.out_of_time(SharedChildKind::Async));
+    assert!(RunStopReport::CancelStuckReported {
+        cause: StopCause::OperatorCancel
+    }
+    .out_of_time(SharedChildKind::Async));
 }
 
 /// The deadline fired in the child before it read the cancel: the deadline
@@ -227,7 +247,7 @@ fn a_cancelled_async_run_with_time_left_is_no_reason_to_kill() {
 fn a_deadline_before_the_cancel_ends_the_run_as_a_timeout() {
     let mut runs = runs_with(seat(async_work(), RunStopReport::NotReported));
     let run = runs.iter().next().unwrap().run;
-    let _sent = runs.note_cancel_sent(run.dispatch);
+    let _sent = runs.note_cancel_sent(run.dispatch, StopCause::OperatorCancel);
     runs.note_deadline(run).unwrap();
     assert_eq!(
         runs.get(run.dispatch).unwrap().report,
@@ -250,7 +270,12 @@ fn a_deadline_before_the_cancel_ends_the_run_as_a_timeout() {
 /// on past its deadline and ends cancelled.
 #[test]
 fn after_the_cancel_the_deadline_adds_nothing() {
-    let mut runs = runs_with(seat(async_work(), RunStopReport::CancelReported));
+    let mut runs = runs_with(seat(
+        async_work(),
+        RunStopReport::CancelReported {
+            cause: StopCause::OperatorCancel,
+        },
+    ));
     let run = runs.iter().next().unwrap().run;
     assert_eq!(
         runs.note_deadline(run).unwrap_err().why,
@@ -269,11 +294,18 @@ fn after_the_cancel_the_deadline_adds_nothing() {
         OutOfTurn::StepOutOfOrder
     );
 
-    let mut threads = runs_with(seat(thread_work(), RunStopReport::CancelReported));
+    let mut threads = runs_with(seat(
+        thread_work(),
+        RunStopReport::CancelReported {
+            cause: StopCause::OperatorCancel,
+        },
+    ));
     let _timeout = threads.note_deadline(run).unwrap();
     assert_eq!(
         threads.get(run.dispatch).unwrap().report,
-        RunStopReport::CancelDeadlineReported
+        RunStopReport::CancelDeadlineReported {
+            cause: StopCause::OperatorCancel
+        }
     );
     assert!(threads.all_out_of_time(SharedChildKind::Thread));
     let (_seat, end) = threads
@@ -286,7 +318,12 @@ fn after_the_cancel_the_deadline_adds_nothing() {
 /// reported as without a cancel, and the run ends with what it returned.
 #[test]
 fn a_return_before_the_cancel_keeps_what_the_body_returned() {
-    let mut runs = runs_with(seat(async_work(), RunStopReport::CancelRequested));
+    let mut runs = runs_with(seat(
+        async_work(),
+        RunStopReport::CancelRequested {
+            cause: StopCause::OperatorCancel,
+        },
+    ));
     let run = runs.iter().next().unwrap().run;
     let cancel = match super::scripted::leftover_cancel(run, 4) {
         ChildFrame::LeftoverCancel(cancel) => cancel,
@@ -298,8 +335,8 @@ fn a_return_before_the_cancel_keeps_what_the_body_returned() {
         StopStep::Close(CloseReason::LeftoverWork)
     );
     assert_eq!(
-        runs.get(run.dispatch).unwrap().report.operator_cancel(),
-        OperatorCancel::NotSent
+        runs.get(run.dispatch).unwrap().report.stop_sent(),
+        RunStopSent::NotSent
     );
 }
 
@@ -322,10 +359,18 @@ fn seen_loss(cause: LossCause) -> super::seat_runs::SeenLoss {
 fn a_kill_or_a_loss_after_the_cancel_ends_the_run_cancelled() {
     let now = tokio::time::Instant::now();
     for report in [
-        RunStopReport::CancelRequested,
-        RunStopReport::CancelReported,
-        RunStopReport::CancelSecondReported,
-        RunStopReport::CancelStuckReported,
+        RunStopReport::CancelRequested {
+            cause: StopCause::OperatorCancel,
+        },
+        RunStopReport::CancelReported {
+            cause: StopCause::OperatorCancel,
+        },
+        RunStopReport::CancelSecondReported {
+            cause: StopCause::OperatorCancel,
+        },
+        RunStopReport::CancelStuckReported {
+            cause: StopCause::OperatorCancel,
+        },
     ] {
         let cancelled_seat = seat(async_work(), report.clone());
         assert_eq!(
@@ -363,7 +408,12 @@ fn a_kill_or_a_loss_after_the_cancel_ends_the_run_cancelled() {
     ));
     assert_eq!(
         end_past_deadlines(
-            &seat(async_work(), RunStopReport::CancelStuckReported),
+            &seat(
+                async_work(),
+                RunStopReport::CancelStuckReported {
+                    cause: StopCause::OperatorCancel
+                }
+            ),
             SharedChildKind::Async,
             CloseReason::SecondCancel,
         ),
@@ -371,7 +421,12 @@ fn a_kill_or_a_loss_after_the_cancel_ends_the_run_cancelled() {
     );
     assert_eq!(
         end_past_deadlines(
-            &seat(thread_work(), RunStopReport::CancelDeadlineReported),
+            &seat(
+                thread_work(),
+                RunStopReport::CancelDeadlineReported {
+                    cause: StopCause::OperatorCancel
+                }
+            ),
             SharedChildKind::Thread,
             CloseReason::AtDeadline {
                 culprit: run_ref(&task(1, ExecutionClass::SharedThread), 1)
@@ -432,8 +487,8 @@ async fn an_isolated_child_gets_the_cancel_and_ends_the_run_cancelled() {
         assert_eq!(answer_of(receiver).await, cancelled(end), "{body:?}");
         assert!(live.held_task_ids().is_empty());
         assert_eq!(
-            live.request_cancel(first.task_id, claimed_at()),
-            CancelRouting::NotHeld
+            live.request_stop(first.task_id, claimed_at(), StopCause::OperatorCancel),
+            StopRouting::NotHeld
         );
         stop_isolated(pool, spawner).await;
     }
@@ -562,8 +617,8 @@ async fn a_deadline_before_the_cancel_is_a_timeout() {
 
     assert!(matches!(end, AttemptEnd::TimedOut { .. }), "{end:?}");
     assert_eq!(
-        live.request_cancel(first.task_id, claimed_at()),
-        CancelRouting::NotHeld
+        live.request_stop(first.task_id, claimed_at(), StopCause::OperatorCancel),
+        StopRouting::NotHeld
     );
     stop_isolated(pool, spawner).await;
 }
@@ -819,8 +874,8 @@ async fn a_neighbour_of_a_stuck_cancelled_run_ends_in_its_own_time() {
     })
     .await;
     assert_eq!(
-        live.request_cancel(stuck_task.task_id, claimed_at()),
-        CancelRouting::Routed {
+        live.request_stop(stuck_task.task_id, claimed_at(), StopCause::OperatorCancel),
+        StopRouting::Routed {
             log: stuck_task.log()
         }
     );

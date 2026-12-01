@@ -729,7 +729,7 @@ function firstCancel(cancel: RunCancel, cause: CancelCauseName): RunCancel {
 }
 
 /**
- * The verdict of a run: a deadline cancel is `timedOut` and an operator cancel `cancelled` (the core ends the run so,
+ * The verdict of a run: a deadline cancel is `timedOut`, an operator cancel and a lost claim are `cancelled` (the core ends the run so,
  * whatever the body gives); else the outcome. The rule of the body adapter of the child (`bodyEnd`). Pure.
  */
 export function verdictOf(cancel: RunCancel, outcome: SeatOutcome): BodyEnd {
@@ -748,6 +748,7 @@ function cancelVerdict(cause: CancelCauseName): BodyEnd {
     case "DEADLINE":
       return { kind: "timedOut" };
     case "OPERATOR":
+    case "CLAIM_LOST":
       return { kind: "cancelled" };
     default:
       return unreachable(cause, "cancelVerdict");

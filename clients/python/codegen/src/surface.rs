@@ -3538,9 +3538,9 @@ const FRAME_CLASSES: &[StubClass] = &[
     },
     StubClass {
         name: "CancelRunFrame",
-        doc: "An operator cancelled the task of a run: the cancel statement moved its row to\nhistory and recorded the attempt as CANCELLED. A cancel of a run that the child does\nnot run now is ignored.",
+        doc: "The parent stops a run: an operator cancelled its task ('OPERATOR'), or its claim\nis lost ('CLAIM_LOST'). The cause is the value of the Python CancelCause. A cancel of\na run that the child does not run now is ignored.",
         constructor: Constructor::NoConstructor,
-        properties: &[property("target", "IsolatedCancelTarget | SharedCancelTarget")],
+        properties: &[property("target", "IsolatedCancelTarget | SharedCancelTarget"), property("cause", "Literal['OPERATOR', 'CLAIM_LOST']")],
         methods: &[],
     },
     StubClass {

@@ -330,6 +330,7 @@ fn end_kind(end: &AttemptEnd) -> &'static str {
         AttemptEnd::DecidedByWorker { .. } => "decided",
         AttemptEnd::ReportedByChild { .. } => "reported",
         AttemptEnd::NotKnown { .. } => "not known",
+        AttemptEnd::ClaimLost { .. } => "claim lost",
     }
 }
 

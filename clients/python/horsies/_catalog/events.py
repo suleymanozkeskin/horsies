@@ -44,9 +44,14 @@ __all__ = [
     'RunTraceNoCarrier',
     'RunTrace',
     'WorkflowPlace',
+    'LostClaimEndReportedByChild',
+    'LostClaimEndChildKilled',
+    'LostClaimEndChildLost',
+    'LostClaimEnd',
     'AttemptEndReportedByChild',
     'AttemptEndDecidedByWorker',
     'AttemptEndNotKnown',
+    'AttemptEndClaimLost',
     'AttemptEnd',
     'AttemptRecordCompleted',
     'AttemptRecordFailed',
@@ -84,7 +89,7 @@ __all__ = [
     'decode_event',
 ]
 
-EVENT_CONTRACT_VERSION: Final = 9
+EVENT_CONTRACT_VERSION: Final = 10
 """The version of the event contract that this module reads."""
 
 
@@ -321,6 +326,37 @@ ends an attempt of the task itself.
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class LostClaimEndReportedByChild:
+    """The child reported the end of the stopped run, with the start of the
+    attempt.
+    """
+
+    start: AttemptStart
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LostClaimEndChildKilled:
+    """The worker killed the child before the child reported the end."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LostClaimEndChildLost:
+    """The child was lost before it reported the end."""
+
+
+type LostClaimEnd = (
+    LostClaimEndReportedByChild
+    | LostClaimEndChildKilled
+    | LostClaimEndChildLost
+)
+"""How a run ended after the worker stopped it because its claim was lost:
+recovery or another claim took the task while the run held it. The worker
+wrote nothing for the attempt; recovery or the later claim records the
+task.
+"""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class AttemptEndReportedByChild:
     """The child reported how the run ended, in a result frame. The span
     that the child opened for the attempt is its span.
@@ -376,10 +412,21 @@ class AttemptEndNotKnown:
     child_pid: int
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AttemptEndClaimLost:
+    """The claim of the attempt was lost while the run held it, and the
+    worker stopped the run; `end` says how the run ended. Nothing was
+    written for the attempt.
+    """
+
+    end: LostClaimEnd
+
+
 type AttemptEnd = (
     AttemptEndReportedByChild
     | AttemptEndDecidedByWorker
     | AttemptEndNotKnown
+    | AttemptEndClaimLost
 )
 """How an attempt ended."""
 
@@ -1392,6 +1439,65 @@ def _read_workflow_place(value: object, at: _At) -> Result[WorkflowPlace, Malfor
             return at.refuse('expected a JSON string')
 
 
+def _read_lost_claim_end(value: object, at: _At) -> Result[LostClaimEnd, MalformedEvent]:
+    """A value of `LostClaimEnd`: `[variant tag, field, ...]`."""
+    match _read_variant(value, at, 'LostClaimEnd'):
+        case Ok((tag, fields)):
+            pass
+        case Err() as refused:
+            return refused
+    match tag:
+        case 'ReportedByChild':
+            return _read_lost_claim_end_reported_by_child(fields, at.inside('ReportedByChild'))
+        case 'ChildKilled':
+            return _read_lost_claim_end_child_killed(fields, at.inside('ChildKilled'))
+        case 'ChildLost':
+            return _read_lost_claim_end_child_lost(fields, at.inside('ChildLost'))
+        case _:
+            return at.refuse(f'LostClaimEnd has no value {tag[:_MAX_REFUSED_NAME_CHARS]!r}')
+
+
+def _read_lost_claim_end_reported_by_child(fields: list[object], here: _At) -> Result[LostClaimEndReportedByChild, MalformedEvent]:
+    """A variant `LostClaimEndReportedByChild` from the items of its fields."""
+    match fields:
+        case [
+            wire_start,
+        ]:
+            pass
+        case _:
+            return here.refuse(f'expected 1 items, found {len(fields)}')
+    match _read_attempt_start(wire_start, here.inside('start')):
+        case Ok(value_start):
+            pass
+        case Err() as refused:
+            return refused
+    return Ok(
+        LostClaimEndReportedByChild(
+            start=value_start,
+        )
+    )
+
+
+def _read_lost_claim_end_child_killed(fields: list[object], here: _At) -> Result[LostClaimEndChildKilled, MalformedEvent]:
+    """A variant `LostClaimEndChildKilled` from the items of its fields."""
+    match fields:
+        case []:
+            pass
+        case _:
+            return here.refuse(f'expected 0 items, found {len(fields)}')
+    return Ok(LostClaimEndChildKilled())
+
+
+def _read_lost_claim_end_child_lost(fields: list[object], here: _At) -> Result[LostClaimEndChildLost, MalformedEvent]:
+    """A variant `LostClaimEndChildLost` from the items of its fields."""
+    match fields:
+        case []:
+            pass
+        case _:
+            return here.refuse(f'expected 0 items, found {len(fields)}')
+    return Ok(LostClaimEndChildLost())
+
+
 def _read_attempt_end(value: object, at: _At) -> Result[AttemptEnd, MalformedEvent]:
     """A value of `AttemptEnd`: `[variant tag, field, ...]`."""
     match _read_variant(value, at, 'AttemptEnd'):
@@ -1406,6 +1512,8 @@ def _read_attempt_end(value: object, at: _At) -> Result[AttemptEnd, MalformedEve
             return _read_attempt_end_decided_by_worker(fields, at.inside('DecidedByWorker'))
         case 'NotKnown':
             return _read_attempt_end_not_known(fields, at.inside('NotKnown'))
+        case 'ClaimLost':
+            return _read_attempt_end_claim_lost(fields, at.inside('ClaimLost'))
         case _:
             return at.refuse(f'AttemptEnd has no value {tag[:_MAX_REFUSED_NAME_CHARS]!r}')
 
@@ -1518,6 +1626,27 @@ def _read_attempt_end_not_known(fields: list[object], here: _At) -> Result[Attem
     return Ok(
         AttemptEndNotKnown(
             child_pid=value_child_pid,
+        )
+    )
+
+
+def _read_attempt_end_claim_lost(fields: list[object], here: _At) -> Result[AttemptEndClaimLost, MalformedEvent]:
+    """A variant `AttemptEndClaimLost` from the items of its fields."""
+    match fields:
+        case [
+            wire_end,
+        ]:
+            pass
+        case _:
+            return here.refuse(f'expected 1 items, found {len(fields)}')
+    match _read_lost_claim_end(wire_end, here.inside('end')):
+        case Ok(value_end):
+            pass
+        case Err() as refused:
+            return refused
+    return Ok(
+        AttemptEndClaimLost(
+            end=value_end,
         )
     )
 

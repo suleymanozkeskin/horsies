@@ -388,7 +388,11 @@ class TestFrameReader:
     def test_a_cancel_frame_reaches_the_reader_after_the_init_frame(self) -> None:
         task_id = uuid.UUID(int=5)
         data = framed(init_meta()) + framed(
-            {'kind': 'cancel_run', 'target': {'kind': 'isolated', 'task_id': str(task_id)}},
+            {
+                'kind': 'cancel_run',
+                'target': {'kind': 'isolated', 'task_id': str(task_id)},
+                'cause': 'operator',
+            },
         )
         reader = ParentFrameReader(_ScriptedSocket(data, 1 << 16))  # pyright: ignore[reportArgumentType]
         assert isinstance(reader.next_frame(), core.InitFrame)
@@ -1416,7 +1420,7 @@ class TestVersionThreeParentFrames:
         match _parent(init_meta(protocol=2)):
             case core.ParentProtocolMismatch(received=received, expected=expected):
                 assert received == 2
-                assert expected == 4
+                assert expected == 5
             case other:
                 pytest.fail(f'a version-2 init frame is a mismatch, got {other!r}')
 
@@ -1426,7 +1430,7 @@ class TestVersionThreeParentFrames:
         match _parent(init_meta(protocol=3)):
             case core.ParentProtocolMismatch(received=received, expected=expected):
                 assert received == 3
-                assert expected == 4
+                assert expected == 5
             case other:
                 pytest.fail(f'a version-3 init frame is a mismatch, got {other!r}')
 
