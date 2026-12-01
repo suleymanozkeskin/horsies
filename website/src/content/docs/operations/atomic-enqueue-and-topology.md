@@ -1,7 +1,7 @@
 ---
 title: Atomic Enqueue and Topology
 section: shared
-summary: The two topologies of the horsies database (horsies tables in the app database, or a separate database), what a send or a rerun in the caller's transaction needs from each, what joins a caller transaction and what does not, and the patterns for a send outside a transaction - send after commit, automatic resend, and an idempotency key.
+summary: The two topologies of the horsies database and what each gives. What joins a caller transaction and what does not. The patterns for a send outside a transaction - send after commit, automatic resend, and an idempotency key.
 related: [deployment-topology, send-in-your-transaction, rerun-in-your-transaction, ../concepts/guarantees, ../configuration/retention-config, ../tasks/sending-tasks, ../rust/tasks/sending-tasks, ../tasks/errors, ../monitoring/action-semantics]
 tags: [operations, topology, enqueue, send_in, rerun_task_in, app_databases, command_result, idempotency, idempotency_key, resend_on_transient_error, transaction, isolation]
 ---
@@ -69,7 +69,7 @@ What the separate database costs:
 - No send or rerun in the caller's transaction. The application write and the enqueue are two transactions, on two databases.
 - The patterns [Send After Commit](#send-after-commit), [Resend Transient Failures](#resend-transient-failures) and [Make the Send Repeatable](#make-the-send-repeatable-with-an-idempotency-key) apply.
 
-A transaction on a database without the horsies schema gets the outcome `HorsiesSchemaMissing` (Python `TaskSendInHorsiesSchemaMissing`, TypeScript `horsiesSchemaMissing`). A transaction on a horsies database of another installation than the app's handle uses gets `TransactionOnOtherDatabase`. Both outcomes write nothing.
+A transaction on a database without the horsies schema gets the outcome `HorsiesSchemaMissing` (Python `TaskSendInHorsiesSchemaMissing`, TypeScript `horsiesSchemaMissing`). A transaction on a horsies database of another installation than the app's handle uses gets `TransactionOnOtherDatabase`. Both outcomes write nothing. `HorsiesSchemaMissing` is an SQL error: the transaction is aborted, so roll back. To reach either outcome, declare the app database as `SameAsHorsiesDatabase` and pass a transaction of the application database, which is not the horsies database.
 
 A path for the separate database that joins the caller's transaction (an outbox that horsies applies later) is not built. No constructor, no setting and no command for it exist.
 
@@ -98,24 +98,30 @@ No other operation takes the caller's connection:
 - After `ROLLBACK`, or a connection lost before `COMMIT`, neither exists. The key reservation of the send does not exist.
 - The statement proves the release line and the installation of the database before it writes. On a mismatch it writes nothing.
 - Every outcome that the statement knows is a returned row, not an SQL error. The caller's transaction stays usable after it.
+- Three exits are SQL errors, and they abort the transaction. A missing horsies schema raises `42883` or `42P01`. A command id that is used already raises `23505`, which is a defect of the id source. An argument that the statement refuses raises `22023`.
 - The call never sends again. A retry is the caller's retry of the whole transaction.
 - A call that returns `Queued` has applied its command in the caller's transaction. A refusal that the statement knows never returns `Queued`.
 
 ### The Outcomes
 
-| Outcome at the call | What it means | The caller's transaction after it |
-| ------------------- | ------------- | --------------------------------- |
-| `Queued(command_id)` | The task, or the replay of a key, is part of the caller's transaction. The command id is the id of the task | Usable. The commit keeps the task |
-| Refused: key conflict | The key holds another command's task | Usable. A commit records the refusal under `command_id`. A rollback removes it |
-| Refused: retention class not registered | The database has no class row for the retention of the send | Usable. Nothing is written. Send again in a new transaction after the class is registered |
-| Refused (rerun only): source live, source absent, source corrupt, not eligible, input unavailable, input corrupt | The source of the rerun cannot be rerun | Usable. A commit records the refusal under `command_id` |
-| Release line advanced, or not yet advanced | The database admits another release line than this build's | Usable. Nothing is written. Aborted when the function is missing |
-| Transaction on another database | The database of the transaction is a horsies installation that the app's handle did not read | Usable. Nothing is written |
-| App database not declared, transaction not usable, handle connect failed, validation failed, payload too large | The call stopped before any statement | Unchanged |
-| Horsies schema missing, release line not read, statement failed | The driver reported an error | Aborted. Roll back |
-| Row refused | The statement gave a row that does not fit the call | May have written. Roll back |
+| Outcome at the call | What it means | The caller's transaction after it | Retry rule |
+| ------------------- | ------------- | --------------------------------- | ---------- |
+| `Queued(command_id)` | The command is part of the caller's transaction. For an enqueue, the command id is the id of the new task. For a key replay, no task has the command id: the answer row names the first task of the key | Usable. The commit keeps the task or the answer | None |
+| Refused: key conflict | The key holds another command's task | Usable. A commit records the refusal under `command_id`. A rollback removes it | `NEVER` |
+| Refused: retention class not registered | The database has no class row for the retention of the send | Usable. Nothing is written | `IN_NEW_TRANSACTION`: send again in a new transaction after the class is registered |
+| Refused (rerun only): source live, source absent, source corrupt, not eligible, input unavailable, input corrupt | The source of the rerun cannot be rerun | Usable. A commit records the refusal under `command_id` | `WHEN_CAUSE_CLEARS` for source live, else `NEVER` |
+| Release line advanced | The database admits a newer release line than this build's | Usable. Nothing is written. Aborted when the function is missing | `NEVER` |
+| Release line not yet advanced | The database does not admit this build's line yet | Usable. Nothing is written | `AFTER_LINE_SETTLES` |
+| Transaction on another database | The database of the transaction is a horsies installation that the app's handle did not read | Usable. Nothing is written | `NEVER` |
+| Sends suppressed, validation failed, payload too large, app database not declared, transaction not usable | The call stopped before any statement | Unchanged | `NEVER` |
+| Blocking form on an event-loop thread (`AsyncContext`) | The blocking call cannot run on this thread | Unchanged | `USE_ASYNC_FORM`: use the async form |
+| Handle connect failed | The app's handle could not connect, install the schema or read the installation id | Unchanged | `WHEN_CAUSE_CLEARS` or `NEVER` |
+| Horsies schema missing | `42883` or `42P01`: no horsies schema, an older schema, or a `search_path` that does not reach it | Aborted. Roll back | `NEVER` |
+| Release line not read | `42883` or `42P01`, and the read of the stored line failed | Aborted. Roll back | `WHEN_CAUSE_CLEARS` or `NEVER` |
+| Statement failed | The driver reported another error | Aborted. Roll back | `WHOLE_TRANSACTION` for class `40` and `08`, the shutdown states `57P01`, `57P02`, `57P03` and a lost connection. Else `DRIVER_RULE` |
+| Row refused | The statement gave a row that does not fit the call | May have written. Roll back | `NEVER` |
 
-The retry rule of each error (`NEVER`, `WHOLE_TRANSACTION`, `IN_NEW_TRANSACTION`, `AFTER_LINE_SETTLES`) is a field of the error. The full table is on the client pages. The classes of the `40` and `08` SQLSTATE, the server shutdown states and a lost connection are `WHOLE_TRANSACTION`: roll back and run the whole transaction again.
+The retry rule is a field of each error. `SendInRetry` has seven values: `NEVER`, `USE_ASYNC_FORM`, `WHEN_CAUSE_CLEARS`, `AFTER_LINE_SETTLES`, `IN_NEW_TRANSACTION`, `WHOLE_TRANSACTION` and `DRIVER_RULE`. `WHOLE_TRANSACTION` means: roll back and run the whole transaction again. The full table is on the client pages.
 
 ### The Answer After the Commit
 
@@ -123,10 +129,10 @@ The retry rule of each error (`NEVER`, `WHOLE_TRANSACTION`, `IN_NEW_TRANSACTION`
 
 | Answer | When |
 | ------ | ---- |
-| Applied: enqueued | The task of the command exists, live or in history |
+| Applied: enqueued | The task of the command exists, live or in history. After the history record is deleted, the answer is not recorded |
 | Applied: key replayed | An answer row names the first task of the key |
 | Refused | An answer row holds the refusal |
-| Not recorded | The caller's transaction has not committed, it rolled back, the call wrote nothing, or the answer row is past its retention |
+| Not recorded | The caller's transaction has not committed, it rolled back, the call wrote nothing, the task of the command is past its history retention, or the answer row is past its retention |
 | Pending | Never, for a send or rerun in the caller's transaction on the horsies database |
 
 `Not recorded` is final only after the session of the caller has ended on the server. After a lost reply to the `COMMIT`, `command_result` tells whether the transaction committed.
@@ -135,8 +141,8 @@ The retry rule of each error (`NEVER`, `WHOLE_TRANSACTION`, `IN_NEW_TRANSACTION`
 
 | Isolation level of the caller | Result |
 | ----------------------------- | ------ |
-| `READ COMMITTED` | The claim of a key reads committed state again, up to 3 rounds |
-| `REPEATABLE READ`, `SERIALIZABLE` | The statement reads the snapshot of the caller's transaction. A key that another transaction commits after the snapshot fails the statement with `40001`. The error is retryable with `WHOLE_TRANSACTION`. The retry answers with the key replay or the key conflict |
+| `READ COMMITTED` | The claim of a key reads committed state again, up to 3 rounds. If no round gives an answer, the claim raises `40001`. This is `WHOLE_TRANSACTION`, and it aborts the caller's transaction |
+| `REPEATABLE READ`, `SERIALIZABLE` | The statement reads the snapshot of the caller's transaction. Another transaction can commit the key after that snapshot. The statement then fails with `40001`. The error is `WHOLE_TRANSACTION`. The retry answers with the key replay or the key conflict |
 | `SERIALIZABLE` | `40001` can also come at the caller's `COMMIT`, outside the call |
 
 One more rule follows from the snapshot. The statement reads the retention classes of the database in the snapshot of the caller. The schema install of the app's handle registers them, on its own connections. A class that the first install registers after the snapshot is not seen. The call is then refused with "retention class not registered".
@@ -147,12 +153,12 @@ Install the schema on the app's handle before the first transaction that sends o
 
 - A keyed send that claims a new key holds the reservation row until the caller's transaction ends. Another send of the key waits for that end.
 - A keyed send that replays the key, or is refused by it, holds the found reservation `FOR KEY SHARE`. The end of the key's task and other sends of the key do not wait for it.
-- The caller's own `lock_timeout` and `statement_timeout` bound the wait. Horsies sets none in the caller's transaction.
-- The call holds `ACCESS SHARE` on `horsies_release_line` until the transaction ends. A release-line transition waits for it. While it waits, every writer of the fleet queues behind it.
+- The caller's own `lock_timeout` and `statement_timeout` bound the wait. Horsies sets none in the caller's transaction. A send that waits has no other bound.
+- The call holds `ACCESS SHARE` on `horsies_release_line` until the transaction ends. A release-line transition waits for it. While it waits, every writer of the fleet queues behind it, at most the `lock_timeout` of the transition.
 - The due time of a delayed send counts from the statement, not from the commit. `good_until` is absolute.
 - A worker claims the task only after the commit. The queue wait of the task includes the rest of the caller's transaction.
 - The wake-up of the workers goes out at the commit. A transaction that ran `NOTIFY` cannot `PREPARE TRANSACTION`.
-- A transaction pooler in transaction mode serves the call when the driver runs the statement unnamed. See the client pages for the driver rules.
+- A transaction pooler in transaction mode serves the call when the driver runs the statement unnamed. Python with psycopg 3 does. Other drivers can prepare a named statement: see the client pages.
 
 ### Inside a Task Body
 
@@ -212,7 +218,7 @@ Why the cap: after the history record of the task is gone, a replay names a task
 
 A rerun does not use the key horizon. It takes its own reservation window in `RerunEnqueuePolicy` (`reservation_window`, or `reservationWindow` in TypeScript), more than 0 and at most 30 days. See the rerun page of the client.
 
-The command compared on a repeat includes the task name, queue, priority, kwargs, `good_until`, delay and task options. A repeat with changed kwargs is a conflict, not a replay.
+The command compared on a repeat includes the task name, queue, priority, kwargs, `good_until`, delay, retention class, `retain_rerun_input` and task options. A repeat with changed kwargs or another retention is a conflict, not a replay.
 
 A workflow start has no idempotency key. A start with a fixed workflow id compares its start command with the stored one: the same command returns the existing workflow, and another command is a conflict (`WORKFLOW_COMMAND_CONFLICT`). The start command holds the workflow name, the nodes and their kwargs, queues, priorities and task options. See [Start a Workflow Once per Entity](/horsies/guides/start-workflow-once/).
 

@@ -16,6 +16,8 @@ Read this page before the first production deployment of horsies. Read it again 
 
 ## Use a Dedicated Instance
 
+The choice is between two topologies. One instance for the application and horsies gives atomic enqueue: a send in the caller's transaction commits with the application write. A dedicated instance gives isolation of load and of commit settings, and gives no send in a transaction. Choose the one instance when the application needs atomic enqueue. Choose the dedicated instance when the load or the commit settings of horsies must not touch the application. The recommendation below holds when the application does not need atomic enqueue.
+
 Run horsies on its own PostgreSQL instance, apart from the instance of the application database. Each row of the table is one reason:
 
 | Resource | What horsies uses | On a dedicated instance |
