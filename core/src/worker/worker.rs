@@ -83,8 +83,9 @@ use crate::worker::heartbeat::spawn_claimer_heartbeat;
 use crate::worker::held_ends::{claim_gate, ClaimGate, HeldEnds, HeldEndsCapacity};
 use crate::worker::liveness::{
     liveness_connect_plan, start_liveness_lock, CapabilityTooLarge, HeldWork, LeftWork,
-    LivenessEnd, LivenessRecord, LivenessRule, LivenessStartError, LockHoldView, RideThrough,
-    StartedLivenessLock, StopOutcome, WorkerCapability, RELEASE_LINE_SUPERSEDED_EXIT_CODE,
+    LivenessEnd, LivenessExitFacts, LivenessRecord, LivenessRule, LivenessStartError, LockHoldView,
+    RideThrough, StartedLivenessLock, StopOutcome, WorkerCapability,
+    RELEASE_LINE_SUPERSEDED_EXIT_CODE,
 };
 use crate::worker::metrics_endpoint::WorkerEndpoint;
 use crate::worker::profile_fit::{log_connection_fit_at_boot, log_memory_fit_at_boot};
@@ -1253,8 +1254,9 @@ fn log_serve_end(
         reason = reason.as_str(),
         exit_code = RELEASE_LINE_SUPERSEDED_EXIT_CODE,
         "the worker of release line {RELEASE_LINE} is superseded by release line {to_line} \
-         ({}): it stopped; its client exits with {RELEASE_LINE_SUPERSEDED_EXIT_CODE}; do not \
-         restart it with this build",
+         ({}): it stopped; its client exits with {RELEASE_LINE_SUPERSEDED_EXIT_CODE}; restart it \
+         with backoff: a restart of this build is refused while the advance runs, and starts \
+         again once the request is withdrawn",
         reason.as_str(),
     );
 }
@@ -2692,6 +2694,7 @@ impl Worker {
                 cancel_notices,
             },
             liveness_holder,
+            liveness.exit_facts(),
             handler.view(),
         ) {
             Ok(services) => services,
@@ -2884,6 +2887,7 @@ impl Worker {
         stops: &ChildrenStopCell,
         listeners: ServiceListeners,
         liveness_holder: JoinHandle<()>,
+        liveness_exits: LivenessExitFacts,
         handler_child: HandlerChildView,
     ) -> Result<Services, WorkerError> {
         let ServiceListeners {
@@ -2925,8 +2929,9 @@ impl Worker {
         // task a child holds, on its own connection, and a fail-closed
         // watchdog thread (exit 77). They run until the pools drained, so
         // they have their own token, cancelled after the outcome writes. A
-        // watchdog that fails closed kills the children that hold tasks and
-        // stops the worker through its token.
+        // watchdog that fails closed first reads the exits of the liveness
+        // lock (82, then 79: the fixed order), then kills the children that
+        // hold tasks and stops the worker through its token.
         let beats_cancel = CancellationToken::new();
         let fail_closed_stop = FailClosedStop::new(self.cancel.clone());
         let beat_pool = runner_beat_pool(&self.app_config.database).map_err(|error| {
@@ -2944,6 +2949,7 @@ impl Worker {
             live.clone(),
             beats_cancel.clone(),
             fail_closed_stop.clone(),
+            liveness_exits,
             self.process_exit.clone(),
         )
         .map_err(|error| {

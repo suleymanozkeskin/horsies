@@ -36,6 +36,10 @@ use crate::worker::executor::supervisor::channel::KillMark;
 use crate::worker::executor::supervisor::{
     wait_for_exit, ChildCommand, ChildExit, ExitState, ReapedExit, Spawner, CHILD_KILL_WAIT,
 };
+use crate::worker::liveness::{
+    spawn_watch_for_test, HeldWork, LivenessExitFacts, LIVENESS_LOCK_LOST_EXIT_CODE,
+    RELEASE_LINE_SUPERSEDED_EXIT_CODE,
+};
 use crate::worker::retry::read_stored_options;
 
 /// The longest wait for an event a test expects.
@@ -174,6 +178,24 @@ fn launch_with_interval(
     stale_running: StaleRunningRecovery,
     interval: Duration,
 ) -> Launched {
+    launch_after_liveness(
+        pool,
+        live,
+        stale_running,
+        interval,
+        LivenessExitFacts::without_exits_for_test(HeldWork::of_dispatches_for_test(live.clone())),
+    )
+}
+
+/// [`launch_with_interval`] whose watchdog reads `preceding`, the facts of
+/// the liveness lock, before its own fail-closed exit.
+fn launch_after_liveness(
+    pool: Arc<CorePool>,
+    live: &LiveDispatches,
+    stale_running: StaleRunningRecovery,
+    interval: Duration,
+    preceding: LivenessExitFacts,
+) -> Launched {
     let worker_stop = CancellationToken::new();
     let beats_cancel = CancellationToken::new();
     let fail_closed_stop = FailClosedStop::new(worker_stop.clone());
@@ -185,6 +207,7 @@ fn launch_with_interval(
         live.clone(),
         beats_cancel.clone(),
         fail_closed_stop.clone(),
+        preceding,
         ProcessExit::Standard,
     )
     .expect("the watchdog thread starts");
@@ -750,6 +773,9 @@ fn launch_defective(live: &LiveDispatches, stale_running: StaleRunningRecovery) 
         live.clone(),
         beats_cancel.clone(),
         fail_closed_stop.clone(),
+        crate::worker::liveness::LivenessExitFacts::without_exits_for_test(
+            crate::worker::liveness::HeldWork::of_dispatches_for_test(live.clone()),
+        ),
         ProcessExit::Standard,
         |_coverage| defective_writer(),
     )
@@ -1156,6 +1182,128 @@ fn an_immediate_exit_after_a_worker_that_did_not_stop_gives_77() {
         );
     }
     assert_eq!(RUNNER_HEARTBEAT_LOST_EXIT_CODE, 77);
+}
+
+/// Set only in the probe processes of the fixed exit order tests; names
+/// the case.
+const ORDER_PROBE_ENV: &str = "HORSIES_TEST_RUNNER_BEATS_EXIT_ORDER_PROBE";
+const ORDER_PROBE_TEST: &str = "worker::runner_beats::fail_closed_tests::exit_order_probe";
+/// The regain bound of the liveness lock in the exit order probes, and how
+/// long before the probe its lock was last confirmed: past the bound.
+const ORDER_REGAIN_BOUND: Duration = Duration::from_secs(1);
+const ORDER_UNCONFIRMED: Duration = Duration::from_secs(2);
+
+/// The body of the exit order probes: a child holds a task, every beat
+/// write fails, and the beats fail closed within [`SHORT_WINDOW`]. The case:
+/// - `lock-lost`: the liveness lock is lost past its regain bound: the
+///   beats read it before they close the registry, and end the process with
+///   79 at once.
+/// - `line-during-grace`: the liveness lock is confirmed, so the beats close
+///   the registry, ask for the stop and wait their grace; the liveness
+///   watchdog runs on its own thread, and the line watch then sees a
+///   database past the worker's line: the liveness watchdog ends the
+///   process with 82 during the grace.
+///
+/// Without the probe variable this test returns at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn exit_order_probe() {
+    let Some(case) = std::env::var_os(ORDER_PROBE_ENV) else {
+        return;
+    };
+    let spawner = Spawner::start().expect("the spawner starts");
+    let (_spawned, child) = sleeping_child(&spawner).await;
+    let live = LiveDispatches::default();
+    let _held = live
+        .hold(
+            Uuid::new_v4(),
+            Utc::now(),
+            AttemptLog::FIRST_UNTRACED,
+            child,
+        )
+        .expect("the registry is open");
+    let held_work = HeldWork::of_dispatches_for_test(live.clone());
+    // Each binding lives until the end of the probe: a dropped watchdog
+    // handle would end the grace of the beats.
+    let (_launched, _liveness_watch) = match case.to_str() {
+        Some("lock-lost") => {
+            let facts = LivenessExitFacts::lock_lost_for_test(
+                ORDER_UNCONFIRMED,
+                ORDER_REGAIN_BOUND,
+                held_work,
+            );
+            let launched = launch_after_liveness(
+                refusing_pool(),
+                &live,
+                recovery_on(SHORT_WINDOW),
+                INTERVAL,
+                facts,
+            );
+            (launched, None)
+        }
+        Some("line-during-grace") => {
+            let facts = LivenessExitFacts::without_exits_for_test(held_work);
+            let liveness_watch = spawn_watch_for_test(facts.clone(), ProcessExit::Standard);
+            let launched = launch_after_liveness(
+                refusing_pool(),
+                &live,
+                recovery_on(SHORT_WINDOW),
+                INTERVAL,
+                facts.clone(),
+            );
+            let _cause = launched.failed_closed().await;
+            let past = crate::broker::release_line::ReleaseLine::from_stored(
+                crate::broker::release_line::RELEASE_LINE.as_sql() + 1,
+            )
+            .expect("a line above this build's line");
+            facts
+                .line_for_test()
+                .note(crate::broker::release_line::LineStage::Settled { line: past });
+            (launched, Some(liveness_watch))
+        }
+        other => panic!("unknown probe case {other:?}"),
+    };
+    tokio::time::sleep(FAIL_CLOSED_EXIT_GRACE + WAIT).await;
+    panic!("no watchdog ended the process");
+}
+
+/// The exit code of the exit order probe of `case`, and how long it ran.
+fn run_order_probe(case: &str) -> (Option<i32>, Duration) {
+    let started = Instant::now();
+    let status = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+        .args([
+            "--exact",
+            ORDER_PROBE_TEST,
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(ORDER_PROBE_ENV, case)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .expect("the probe process runs");
+    (status.code(), started.elapsed())
+}
+
+/// The fixed exit order: when the beats fail closed while the liveness lock
+/// is lost past its regain bound with a task held, the process ends with 79
+/// at once, not 1 after the stop nor 77 after the grace. The beats read the
+/// held task before they close the registry.
+#[test]
+fn beats_that_fail_closed_with_the_liveness_lock_lost_end_the_process_with_79() {
+    let (code, ran) = run_order_probe("lock-lost");
+    assert_eq!(code, Some(LIVENESS_LOCK_LOST_EXIT_CODE));
+    assert!(ran < FAIL_CLOSED_EXIT_GRACE, "{ran:?}");
+}
+
+/// The grace of the beats does not hold back the exit 82: after the beats
+/// failed closed and wait for the stop, a database past the worker's line
+/// ends the process with 82 through the liveness watchdog, long before the
+/// grace ends.
+#[test]
+fn the_beat_grace_does_not_hold_back_the_exit_82() {
+    let (code, ran) = run_order_probe("line-during-grace");
+    assert_eq!(code, Some(RELEASE_LINE_SUPERSEDED_EXIT_CODE));
+    assert!(ran < FAIL_CLOSED_EXIT_GRACE, "{ran:?}");
 }
 
 /// A worker that stopped within the grace: nothing ends the process.

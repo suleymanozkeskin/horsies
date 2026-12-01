@@ -17,9 +17,19 @@
 //!   whatever the host's streams do (the claim lease of a child): the last
 //!   words of the process, bounded, then `libc::_exit`, with no drain and no
 //!   flush.
+//!
+//! One exit per process: the first call of [`ProcessExit::end`] or of
+//! [`exit_after_within`] ends the process. A later call, on another thread
+//! (the liveness watch and the runner heartbeat watch of a worker can fail
+//! closed at once), runs no drain and no exit handler: the host's drain runs
+//! at most once, and no two threads run the exit handlers. It waits
+//! [`LATER_EXIT_WAIT`] for the first exit, then ends the process with its
+//! own code at once ([`exit_at_once`]). A later [`exit_after_within`] (the
+//! claim lease of a child) does not wait: it ends the process at once.
 
 use std::fmt;
 use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::Arc;
 use std::thread;
@@ -29,6 +39,46 @@ use std::time::Duration;
 /// the log drain of a worker process of the Python bridge before an abort
 /// (`ABORT_LOG_DRAIN_BOUND`). A drain past it is left; the process ends.
 pub const EXIT_DRAIN_BOUND: Duration = Duration::from_secs(2);
+
+/// What a later exit adds to [`EXIT_DRAIN_BOUND`] for the end of the first
+/// exit: the exit handlers of a standard exit and the `_exit` call.
+const LATER_EXIT_MARGIN: Duration = Duration::from_secs(1);
+
+/// The longest wait of a later exit for the first exit to end the process:
+/// the drain of the first exit, at most [`EXIT_DRAIN_BOUND`], and
+/// [`LATER_EXIT_MARGIN`]. Past it the later exit ends the process itself.
+pub(crate) const LATER_EXIT_WAIT: Duration = EXIT_DRAIN_BOUND.saturating_add(LATER_EXIT_MARGIN);
+
+/// Set by the first exit of the process. Process-wide: a process exits once,
+/// whatever value of [`ProcessExit`] the exit comes from.
+static EXIT_STARTED: AtomicBool = AtomicBool::new(false);
+
+/// Which exit of the process a call is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExitTurn {
+    /// No exit started before: this call ends the process.
+    First,
+    /// Another call started the exit of the process.
+    AlreadyEnding,
+}
+
+/// Claim the exit of the process on `started`: the first call is
+/// [`ExitTurn::First`], every later one [`ExitTurn::AlreadyEnding`]. Sets
+/// `started`.
+fn claim_exit(started: &AtomicBool) -> ExitTurn {
+    match started.swap(true, Ordering::AcqRel) {
+        false => ExitTurn::First,
+        true => ExitTurn::AlreadyEnding,
+    }
+}
+
+/// A later exit with `code`: wait [`LATER_EXIT_WAIT`] for the first exit to
+/// end the process, then end it at once with `code`. Runs no drain and no
+/// exit handler. Does not return.
+fn wait_for_first_exit(code: i32) -> ! {
+    thread::sleep(LATER_EXIT_WAIT);
+    exit_at_once(code)
+}
 
 const EXIT_DRAIN_THREAD_NAME: &str = "horsies-exit-drain";
 
@@ -80,8 +130,14 @@ impl fmt::Debug for ExitDrain {
 
 impl ProcessExit {
     /// End the process with `code`. With [`Self::Immediate`] the drain runs
-    /// first, at most [`EXIT_DRAIN_BOUND`]. Does not return.
+    /// first, at most [`EXIT_DRAIN_BOUND`]. Only the first exit of the
+    /// process drains and ends it; a later call waits for it (see the module
+    /// documentation). Does not return.
     pub fn end(&self, code: i32) -> ! {
+        match claim_exit(&EXIT_STARTED) {
+            ExitTurn::First => {}
+            ExitTurn::AlreadyEnding => wait_for_first_exit(code),
+        }
         match self {
             Self::Standard => std::process::exit(code),
             Self::Immediate(drain) => {
@@ -97,14 +153,20 @@ impl ProcessExit {
 /// and no output buffer is flushed: `last_words` writes all that must reach
 /// a stream. `last_words` that block (a write to a full pipe that nobody
 /// reads) are left at the bound, so the exit comes at most `bound` after
-/// the call.
+/// the call. After another exit of the process started, `last_words` do not
+/// run and the process ends at once.
 pub(crate) fn exit_after_within(
     last_words: impl FnOnce() + Send + 'static,
     bound: Duration,
     code: i32,
 ) -> ! {
-    let _spoken = run_within(last_words, bound);
-    exit_at_once(code)
+    match claim_exit(&EXIT_STARTED) {
+        ExitTurn::First => {
+            let _spoken = run_within(last_words, bound);
+            exit_at_once(code)
+        }
+        ExitTurn::AlreadyEnding => exit_at_once(code),
+    }
 }
 
 /// `libc::_exit(code)`. Does not return.
@@ -306,5 +368,84 @@ mod tests {
     fn a_standard_exit_ends_the_process_with_its_code() {
         let (code, _stdout, _ran) = run_probe("standard");
         assert_eq!(code, Some(PROBE_CODE));
+    }
+
+    /// The first claim of the exit is the first exit; every later claim
+    /// finds the exit started.
+    #[test]
+    fn only_the_first_claim_of_the_exit_is_the_first_exit() {
+        let started = AtomicBool::new(false);
+        assert_eq!(claim_exit(&started), ExitTurn::First);
+        assert_eq!(claim_exit(&started), ExitTurn::AlreadyEnding);
+        assert_eq!(claim_exit(&started), ExitTurn::AlreadyEnding);
+    }
+
+    /// Set only in the process that the racing exit test starts.
+    const RACE_PROBE_ENV: &str = "HORSIES_TEST_PROCESS_EXIT_RACE_PROBE";
+    const RACE_PROBE_TEST: &str = "process_exit::tests::racing_exit_probe";
+    /// The codes of the two racing exits.
+    const RACE_CODES: [i32; 2] = [72, 73];
+    /// The line that each run of the host drain writes.
+    const RACE_DRAIN_LINE: &str = "the racing host drain ran";
+    /// How long the host drain runs after its line: both exits reach their
+    /// drain within it when nothing guards the drain.
+    const RACE_DRAIN_RUN: Duration = Duration::from_millis(300);
+
+    /// The body of the racing probe: two threads end the process at the same
+    /// moment, each with its own code, through one immediate exit whose host
+    /// drain writes a line. Without the probe variable this test returns at
+    /// once.
+    #[test]
+    fn racing_exit_probe() {
+        if std::env::var_os(RACE_PROBE_ENV).is_none() {
+            return;
+        }
+        let exit = ProcessExit::Immediate(ExitDrain::WithHost(Arc::new(|| {
+            let _written = writeln!(std::io::stdout(), "{RACE_DRAIN_LINE}");
+            let _flushed = std::io::stdout().flush();
+            thread::sleep(RACE_DRAIN_RUN);
+        })));
+        let start = Arc::new(std::sync::Barrier::new(RACE_CODES.len()));
+        for code in RACE_CODES {
+            let exit = exit.clone();
+            let start = Arc::clone(&start);
+            let _ender = thread::spawn(move || {
+                let _released = start.wait();
+                exit.end(code);
+            });
+        }
+        let until = Instant::now() + PROBE_WAIT;
+        while Instant::now() < until {
+            std::hint::spin_loop();
+        }
+        panic!("no exit thread ended the process");
+    }
+
+    /// Two threads that end the process at once: the host drain runs once,
+    /// and the process ends with the code of one of them.
+    #[test]
+    fn two_racing_exits_run_the_host_drain_once() {
+        let started = Instant::now();
+        let output = Command::new(std::env::current_exe().expect("the test binary"))
+            .args([
+                "--exact",
+                RACE_PROBE_TEST,
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(RACE_PROBE_ENV, "1")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .expect("the probe process runs");
+        let ran = started.elapsed();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(stdout.matches(RACE_DRAIN_LINE).count(), 1, "{stdout}");
+        let code = output.status.code();
+        assert!(
+            RACE_CODES.iter().any(|race| Some(*race) == code),
+            "{code:?}"
+        );
+        assert!(ran < LATER_EXIT_WAIT + PROBE_WAIT, "{ran:?}");
     }
 }

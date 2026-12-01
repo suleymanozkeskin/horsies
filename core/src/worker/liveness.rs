@@ -55,6 +55,16 @@
 //!   has no child. The process ends through the worker's [`ProcessExit`].
 //!   With no task held, no task is at risk: it runs
 //!   on and keeps taking the lock again.
+//! - The fail-closed exits of a worker have a fixed order: a database that
+//!   moved past the worker's line (82), then the lock not confirmed past
+//!   its regain bound with a task held (79), then the runner heartbeats (1,
+//!   or 77 past their grace). The runner heartbeat watchdog reads the
+//!   decision of this watchdog ([`LivenessExitFacts::decide`]) before it
+//!   closes the dispatch registry, and ends the process with 82 or 79 when
+//!   it gives one; this watchdog keeps running on its own thread during the
+//!   grace of the runner heartbeats. So one fault gives one exit code. A
+//!   worker that holds no task never exits 79. The process exits once
+//!   ([`ProcessExit`]): a second watchdog that ends it runs no second drain.
 //! - The claim pass claims nothing while the lock is not confirmed held
 //!   ([`LockHoldView`], read by the claim gate of the worker): a worker
 //!   never claims a task that its lock does not cover. The gate opens again
@@ -103,7 +113,7 @@ use crate::db::{
 };
 use crate::process_exit::ProcessExit;
 use crate::worker::held_ends::HeldEnds;
-use crate::worker::runner_beats::{kill_held_children, LiveDispatches};
+use crate::worker::runner_beats::{kill_held_children, BeatCoverageView, LiveDispatches};
 use crate::worker::thread_dispatch::with_starter_dispatch;
 
 /// What the peers add to the regain bound that the owner recorded before
@@ -492,6 +502,15 @@ pub(crate) struct HeldWork {
 }
 
 impl HeldWork {
+    /// `dispatches` with no held end, for a test.
+    #[cfg(test)]
+    pub(crate) fn of_dispatches_for_test(dispatches: LiveDispatches) -> Self {
+        Self {
+            dispatches,
+            ends: tests::test_held_ends(),
+        }
+    }
+
     /// [`TasksAtRisk::Held`] when a dispatch or an end is held. Takes the
     /// lock of each registry once, one after the other.
     fn tasks_at_risk(&self) -> TasksAtRisk {
@@ -542,14 +561,171 @@ fn watch_verdict(unconfirmed: Duration, rule: LivenessRule, tasks: TasksAtRisk) 
     }
 }
 
-/// What the watchdog acts on.
-struct WatchContext {
+/// What one watch decides, in the fixed order of the fail-closed exits of
+/// a worker: the release line (exit 82) before the liveness lock (exit 79),
+/// and both before the runner heartbeats (exit 1, or 77 past the grace),
+/// which read this decision before they act ([`LivenessExitFacts::decide`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum WatchDecision {
+    /// The line watch saw `stored`, a database that moved past the worker's
+    /// line while it ran: exit [`RELEASE_LINE_SUPERSEDED_EXIT_CODE`].
+    Superseded { stored: LineStage },
+    /// The lock was not confirmed for `unconfirmed`, past the regain bound,
+    /// with a task held, and a peer recovers RUNNING rows: exit
+    /// [`LIVENESS_LOCK_LOST_EXIT_CODE`]. `cause` names why it is not held.
+    LockLost {
+        unconfirmed: Duration,
+        cause: String,
+    },
+    /// Past the regain bound, and no task is at risk: the worker runs on.
+    PastBoundRunOn {
+        unconfirmed: Duration,
+        cause: String,
+    },
+    /// The lock was confirmed within the regain bound.
+    WithinBound,
+}
+
+/// What the runner heartbeats report to the exit of the liveness lock:
+/// the time since the coverage start of their newest covered pass, once
+/// they started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BeatsUncovered {
+    /// The runner heartbeats start after the liveness lock; they have not
+    /// started yet.
+    NotStarted,
+    /// No covered pass for this long.
+    Uncovered(Duration),
+}
+
+/// The read-only facts that decide the fail-closed exits 82 and 79 of a
+/// worker: the record of the holder, the rule, the held work and the line
+/// watch. The liveness watchdog acts on them, and the runner heartbeat
+/// watchdog reads them before it acts, so one fault gives one exit code.
+/// Clones read the same state.
+#[derive(Clone)]
+pub(crate) struct LivenessExitFacts {
     shared: SharedConfirmation,
     rule: LivenessRule,
     held: HeldWork,
     /// What the line watch has seen: a database that moved past the
     /// worker's line makes the watchdog fail closed.
     line: LineWatcher,
+    /// The coverage of the runner heartbeats, set when they start: the exit
+    /// 79 logs it next to the time without a confirmed lock.
+    beats: Arc<OnceLock<BeatCoverageView>>,
+}
+
+impl LivenessExitFacts {
+    /// The decision at `now`, in the fixed order: the line watch first, then
+    /// the lock by [`watch_verdict`]. The held work is read here, so a caller
+    /// that closes the dispatch registry for its own exit decides first.
+    pub(crate) fn decide(&self, now: Instant) -> WatchDecision {
+        match self.line.seen() {
+            LineSeen::AdvancedWhileRunning { stored } => {
+                return WatchDecision::Superseded { stored };
+            }
+            LineSeen::AtOwnLine | LineSeen::Draining { .. } | LineSeen::NotAdmitted { .. } => {}
+        }
+        let confirmation = self.shared.read();
+        let unconfirmed = now.saturating_duration_since(confirmation.confirmed_at);
+        match watch_verdict(unconfirmed, self.rule, self.held.tasks_at_risk()) {
+            WatchVerdict::WithinBound => WatchDecision::WithinBound,
+            WatchVerdict::PastBoundRunOn => WatchDecision::PastBoundRunOn {
+                unconfirmed,
+                cause: describe(&confirmation.hold),
+            },
+            WatchVerdict::FailClosed => WatchDecision::LockLost {
+                unconfirmed,
+                cause: describe(&confirmation.hold),
+            },
+        }
+    }
+
+    /// Attach the coverage of the runner heartbeats, when they start. A
+    /// second attach keeps the first: a worker starts its runner heartbeats
+    /// once.
+    pub(crate) fn attach_beat_coverage(&self, coverage: BeatCoverageView) {
+        let _first = self.beats.set(coverage);
+    }
+
+    /// The runner heartbeat coverage at `now`.
+    fn beats_uncovered(&self, now: Instant) -> BeatsUncovered {
+        match self.beats.get() {
+            Some(coverage) => BeatsUncovered::Uncovered(coverage.uncovered(now)),
+            None => BeatsUncovered::NotStarted,
+        }
+    }
+
+    /// Facts that never decide an exit: the lock confirmed now with a
+    /// regain bound that no test reaches, no reaper recovery, the worker's
+    /// own line, and `held` as the held work.
+    #[cfg(test)]
+    pub(crate) fn without_exits_for_test(held: HeldWork) -> Self {
+        Self::for_test(
+            SharedConfirmation::new(Instant::now()),
+            LivenessRule {
+                regain_bound: Duration::from_secs(24 * 3600),
+                probe_interval: LIVENESS_PROBE_INTERVAL,
+                recovery: LivenessRecovery::LogOnly,
+            },
+            held,
+        )
+    }
+
+    /// Facts of a lock last confirmed `unconfirmed` ago, lost for a test
+    /// cause, with `regain_bound`, stale running recovery on, and `held` as
+    /// the held work.
+    #[cfg(test)]
+    pub(crate) fn lock_lost_for_test(
+        unconfirmed: Duration,
+        regain_bound: Duration,
+        held: HeldWork,
+    ) -> Self {
+        let confirmed_at = Instant::now()
+            .checked_sub(unconfirmed)
+            .expect("the monotonic clock is past the test's span");
+        let shared = SharedConfirmation::with_hold(
+            confirmed_at,
+            Hold::Lost {
+                cause: "a test lost the lock".to_owned(),
+            },
+        );
+        Self::for_test(
+            shared,
+            LivenessRule {
+                regain_bound,
+                probe_interval: LIVENESS_PROBE_INTERVAL,
+                recovery: LivenessRecovery::FailClosed,
+            },
+            held,
+        )
+    }
+
+    #[cfg(test)]
+    fn for_test(shared: SharedConfirmation, rule: LivenessRule, held: HeldWork) -> Self {
+        Self {
+            shared,
+            rule,
+            held,
+            line: LineWatcher::new(
+                crate::broker::release_line::RELEASE_LINE,
+                CancellationToken::new(),
+            ),
+            beats: Arc::new(OnceLock::new()),
+        }
+    }
+
+    /// The line watch of the facts, for a test that moves it.
+    #[cfg(test)]
+    pub(crate) fn line_for_test(&self) -> &LineWatcher {
+        &self.line
+    }
+}
+
+/// What the watchdog acts on.
+struct WatchContext {
+    facts: LivenessExitFacts,
     /// How the watchdog ends the process when it fails closed.
     exit: ProcessExit,
 }
@@ -560,6 +736,8 @@ pub(crate) struct RunningLivenessLock {
     /// What the holder last found, for the claim gate and the readiness
     /// probe.
     shared: SharedConfirmation,
+    /// What decides the exits 82 and 79, for the runner heartbeat watchdog.
+    exit_facts: LivenessExitFacts,
     /// What the line watch has seen, read by the stop.
     line: LineWatcher,
     /// The stop, set before the cancel of the holder: the end of the
@@ -688,11 +866,15 @@ pub(crate) async fn start_liveness_lock(
     let regained = held.ends.clone();
     let line = LineWatcher::new(record.release_line, stop);
     let (watch_stop, stop_received) = std::sync::mpsc::channel::<()>();
-    let context = WatchContext {
+    let exit_facts = LivenessExitFacts {
         shared: shared.clone(),
         rule,
         held,
         line: line.clone(),
+        beats: Arc::new(OnceLock::new()),
+    };
+    let context = WatchContext {
+        facts: exit_facts.clone(),
         exit,
     };
     let watch = std::thread::Builder::new()
@@ -737,6 +919,7 @@ pub(crate) async fn start_liveness_lock(
     Ok(StartedLivenessLock {
         running: RunningLivenessLock {
             shared: view,
+            exit_facts,
             line,
             stop_request,
             holder_cancel,
@@ -753,6 +936,12 @@ impl RunningLivenessLock {
     /// readiness probe.
     pub(crate) fn hold_view(&self) -> LockHoldView {
         LockHoldView(self.shared.clone())
+    }
+
+    /// What decides the exits 82 and 79, for the runner heartbeat watchdog,
+    /// which reads it before its own fail-closed exit.
+    pub(crate) fn exit_facts(&self) -> LivenessExitFacts {
+        self.exit_facts.clone()
     }
 
     /// Stop the watchdog, then the holder, and wait at most the statement
@@ -1259,8 +1448,21 @@ async fn end_row_of_superseded(
     }
 }
 
-/// The watchdog thread body: one verdict per [`WATCH_INTERVAL`] until the
-/// stop.
+/// Start the liveness watchdog on `facts` with `exit`, on a thread of its
+/// own, for a test: the sender stops it.
+#[cfg(test)]
+pub(crate) fn spawn_watch_for_test(
+    facts: LivenessExitFacts,
+    exit: ProcessExit,
+) -> (Sender<()>, std::thread::JoinHandle<()>) {
+    let (watch_stop, stop_received) = std::sync::mpsc::channel::<()>();
+    let context = WatchContext { facts, exit };
+    let watch = std::thread::spawn(move || run_watch(&context, &stop_received));
+    (watch_stop, watch)
+}
+
+/// The watchdog thread body: one decision per [`WATCH_INTERVAL`] until the
+/// stop ([`LivenessExitFacts::decide`]).
 fn run_watch(context: &WatchContext, stop: &Receiver<()>) {
     let mut last_log: Option<Instant> = None;
     loop {
@@ -1268,30 +1470,29 @@ fn run_watch(context: &WatchContext, stop: &Receiver<()>) {
             Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
             Err(RecvTimeoutError::Timeout) => {}
         }
-        match context.line.seen() {
-            LineSeen::AdvancedWhileRunning { stored } => fail_closed_superseded(context, stored),
-            LineSeen::AtOwnLine | LineSeen::Draining { .. } | LineSeen::NotAdmitted { .. } => {}
-        }
-        let confirmation = context.shared.read();
         let now = Instant::now();
-        let unconfirmed = now.saturating_duration_since(confirmation.confirmed_at);
-        match watch_verdict(unconfirmed, context.rule, context.held.tasks_at_risk()) {
-            WatchVerdict::WithinBound => last_log = None,
-            WatchVerdict::PastBoundRunOn => {
+        match context.facts.decide(now) {
+            WatchDecision::Superseded { stored } => {
+                end_superseded(&context.facts, &context.exit, stored)
+            }
+            WatchDecision::LockLost { unconfirmed, cause } => {
+                end_lock_lost(&context.facts, &context.exit, unconfirmed, &cause)
+            }
+            WatchDecision::PastBoundRunOn { unconfirmed, cause } => {
                 let due = last_log
                     .is_none_or(|at| now.saturating_duration_since(at) >= UNCONFIRMED_LOG_INTERVAL);
                 if due {
                     last_log = Some(now);
                     tracing::warn!(
                         unconfirmed_s = unconfirmed.as_secs_f64(),
-                        regain_bound_s = context.rule.regain_bound.as_secs_f64(),
-                        cause = %describe(&confirmation.hold),
+                        regain_bound_s = context.facts.rule.regain_bound.as_secs_f64(),
+                        cause = %cause,
                         "the worker liveness lock is not held; no task is at risk, so the worker \
                          runs on and takes the lock again",
                     );
                 }
             }
-            WatchVerdict::FailClosed => fail_closed(context, unconfirmed, &confirmation.hold),
+            WatchDecision::WithinBound => last_log = None,
         }
     }
 }
@@ -1304,40 +1505,59 @@ fn describe(hold: &Hold) -> String {
 }
 
 /// The lock was not confirmed for `unconfirmed`, past the regain bound,
-/// while a task is held: a peer may judge this worker gone and recover the
-/// task. Close the dispatch registry, kill every child that holds a
-/// dispatch, and end the process at once through the worker's
-/// [`ProcessExit`], with no drain of its tasks. A held end has no child: the
-/// exit ends its write. A panic while killing also ends the process.
-fn fail_closed(context: &WatchContext, unconfirmed: Duration, hold: &Hold) -> ! {
-    tracing::error!(
-        exit_code = LIVENESS_LOCK_LOST_EXIT_CODE,
-        unconfirmed_s = unconfirmed.as_secs_f64(),
-        regain_bound_s = context.rule.regain_bound.as_secs_f64(),
-        cause = %describe(hold),
-        "worker failed closed: its liveness lock is not held past its regain bound; every child \
-         that holds a task is killed and the process ends, so no peer recovers a task that \
-         still runs",
-    );
-    match std::panic::catch_unwind(AssertUnwindSafe(|| {
-        kill_held_children(&context.held.dispatches);
-    })) {
-        Ok(()) => {}
-        Err(_panic) => {
-            tracing::error!("killing the children panicked; ending the process");
-        }
+/// while a task is held ([`WatchDecision::LockLost`], `cause`): a peer may
+/// judge this worker gone and recover the task. Close the dispatch registry,
+/// kill every child that holds a dispatch, and end the process at once
+/// through `exit`, with no drain of its tasks. A held end has no child: the
+/// exit ends its write. A panic while killing also ends the process. The
+/// liveness watchdog and the runner heartbeat watchdog both end the process
+/// here; the log line names both clocks.
+pub(crate) fn end_lock_lost(
+    facts: &LivenessExitFacts,
+    exit: &ProcessExit,
+    unconfirmed: Duration,
+    cause: &str,
+) -> ! {
+    let regain_bound_s = facts.rule.regain_bound.as_secs_f64();
+    let unconfirmed_s = unconfirmed.as_secs_f64();
+    match facts.beats_uncovered(Instant::now()) {
+        BeatsUncovered::Uncovered(uncovered) => tracing::error!(
+            exit_code = LIVENESS_LOCK_LOST_EXIT_CODE,
+            unconfirmed_s,
+            uncovered_s = uncovered.as_secs_f64(),
+            regain_bound_s,
+            cause = %cause,
+            "worker failed closed: its liveness lock is not held past its regain bound; every \
+             child that holds a task is killed and the process ends, so no peer recovers a task \
+             that still runs",
+        ),
+        BeatsUncovered::NotStarted => tracing::error!(
+            exit_code = LIVENESS_LOCK_LOST_EXIT_CODE,
+            unconfirmed_s,
+            runner_beats = "not started",
+            regain_bound_s,
+            cause = %cause,
+            "worker failed closed: its liveness lock is not held past its regain bound; every \
+             child that holds a task is killed and the process ends, so no peer recovers a task \
+             that still runs",
+        ),
     }
-    context.exit.end(LIVENESS_LOCK_LOST_EXIT_CODE)
+    kill_then_end(facts, exit, LIVENESS_LOCK_LOST_EXIT_CODE)
 }
 
 /// The database moved past the worker's release line while it ran
-/// (`stored`): the worker missed the advance request, which breaks the rule
-/// that no advance migration runs while a worker of the older line holds its
-/// lock. Its writes would meet a schema in change. Close the dispatch
-/// registry, kill every child that holds a dispatch, and end the process at
-/// once with [`RELEASE_LINE_SUPERSEDED_EXIT_CODE`], with no drain. A panic
-/// while killing also ends the process.
-fn fail_closed_superseded(context: &WatchContext, stored: LineStage) -> ! {
+/// (`stored`, [`WatchDecision::Superseded`]): the worker missed the advance
+/// request, which breaks the rule that no advance migration runs while a
+/// worker of the older line holds its lock. Its writes would meet a schema
+/// in change. Close the dispatch registry, kill every child that holds a
+/// dispatch, and end the process at once with
+/// [`RELEASE_LINE_SUPERSEDED_EXIT_CODE`], with no drain. A panic while
+/// killing also ends the process. Both watchdogs end the process here.
+pub(crate) fn end_superseded(
+    facts: &LivenessExitFacts,
+    exit: &ProcessExit,
+    stored: LineStage,
+) -> ! {
     tracing::error!(
         exit_code = RELEASE_LINE_SUPERSEDED_EXIT_CODE,
         stored = %stored,
@@ -1345,15 +1565,22 @@ fn fail_closed_superseded(context: &WatchContext, stored: LineStage) -> ! {
          an invariant of the release line advance is broken; every child that holds a task is \
          killed and the process ends with no drain",
     );
+    kill_then_end(facts, exit, RELEASE_LINE_SUPERSEDED_EXIT_CODE)
+}
+
+/// Close the dispatch registry of `facts`, kill every child that holds a
+/// dispatch, and end the process through `exit` with `code`. A panic while
+/// killing also ends the process.
+fn kill_then_end(facts: &LivenessExitFacts, exit: &ProcessExit, code: i32) -> ! {
     match std::panic::catch_unwind(AssertUnwindSafe(|| {
-        kill_held_children(&context.held.dispatches);
+        kill_held_children(&facts.held.dispatches);
     })) {
         Ok(()) => {}
         Err(_panic) => {
             tracing::error!("killing the children panicked; ending the process");
         }
     }
-    context.exit.end(RELEASE_LINE_SUPERSEDED_EXIT_CODE)
+    exit.end(code)
 }
 
 #[cfg(test)]

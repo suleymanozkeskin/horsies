@@ -183,7 +183,7 @@ fn test_record() -> LivenessRecord {
 }
 
 /// Held ends of a test: 4 ends and a budget of 1 MiB, telemetry off.
-fn test_held_ends() -> HeldEnds {
+pub(super) fn test_held_ends() -> HeldEnds {
     HeldEnds::new(
         HeldEndsCapacity::of_count(std::num::NonZeroUsize::new(4).expect("four")),
         crate::core::config::ResolvedHeldResults::Budget(
@@ -390,6 +390,55 @@ fn the_watch_fails_closed_only_past_the_bound_with_a_task_at_risk() {
         watch_verdict(past, log_only, TasksAtRisk::Held),
         WatchVerdict::PastBoundRunOn
     );
+}
+
+/// The fixed order of the fail-closed exits: a database past the worker's
+/// line decides exit 82 before a lock lost with a task held decides exit
+/// 79; an idle worker past the regain bound runs on (never 79), and a lock
+/// confirmed within the bound decides nothing.
+#[test]
+fn the_decision_puts_the_line_before_the_lock_and_needs_a_held_task_for_79() {
+    let bound = Duration::from_secs(1);
+    let past = Duration::from_secs(5);
+    let now = Instant::now;
+
+    let ends = test_held_ends();
+    let _ticket = hold_end(&ends, 1);
+    let lost_with_task = LivenessExitFacts::lock_lost_for_test(
+        past,
+        bound,
+        HeldWork {
+            dispatches: LiveDispatches::default(),
+            ends,
+        },
+    );
+    match lost_with_task.decide(now()) {
+        WatchDecision::LockLost { unconfirmed, .. } => assert!(unconfirmed >= past),
+        other => panic!("expected LockLost, got {other:?}"),
+    }
+
+    let advanced = crate::broker::release_line::ReleaseLine::from_stored(
+        crate::broker::release_line::RELEASE_LINE.as_sql() + 1,
+    )
+    .expect("a line above this build's line");
+    lost_with_task
+        .line_for_test()
+        .note(LineStage::Settled { line: advanced });
+    assert_eq!(
+        lost_with_task.decide(now()),
+        WatchDecision::Superseded {
+            stored: LineStage::Settled { line: advanced },
+        },
+    );
+
+    let idle = LivenessExitFacts::lock_lost_for_test(past, bound, no_held_work());
+    match idle.decide(now()) {
+        WatchDecision::PastBoundRunOn { unconfirmed, .. } => assert!(unconfirmed >= past),
+        other => panic!("an idle worker never exits 79; got {other:?}"),
+    }
+
+    let within = LivenessExitFacts::without_exits_for_test(no_held_work());
+    assert_eq!(within.decide(now()), WatchDecision::WithinBound);
 }
 
 /// The worker fails closed by the same flag with which its peers recover
@@ -1724,18 +1773,10 @@ fn immediate_exit_probe() {
     let Some(_probe) = std::env::var_os(EXIT_PROBE_ENV) else {
         return;
     };
-    let context = WatchContext {
-        shared: SharedConfirmation::new(Instant::now()),
-        rule: rule(LivenessRecovery::FailClosed),
-        held: no_held_work(),
-        line: LineWatcher::new(
-            crate::broker::release_line::RELEASE_LINE,
-            CancellationToken::new(),
-        ),
-        exit: ProcessExit::Immediate(crate::process_exit::ExitDrain::OutputOnly),
-    };
+    let facts = LivenessExitFacts::without_exits_for_test(no_held_work());
+    let exit = ProcessExit::Immediate(crate::process_exit::ExitDrain::OutputOnly);
     let _watch = std::thread::spawn(move || {
-        fail_closed(&context, Duration::from_secs(60), &Hold::Confirmed);
+        end_lock_lost(&facts, &exit, Duration::from_secs(60), "a scripted loss");
     });
     let until = Instant::now() + WAIT;
     while Instant::now() < until {

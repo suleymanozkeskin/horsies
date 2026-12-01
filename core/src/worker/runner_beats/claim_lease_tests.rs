@@ -226,6 +226,9 @@ async fn the_launch_enforces_the_lease_only_with_stale_running_recovery_on() {
             live.clone(),
             beats_cancel.clone(),
             FailClosedStop::new(CancellationToken::new()),
+            crate::worker::liveness::LivenessExitFacts::without_exits_for_test(
+                crate::worker::liveness::HeldWork::of_dispatches_for_test(live.clone()),
+            ),
             ProcessExit::Standard,
             |_coverage| async {},
         )
