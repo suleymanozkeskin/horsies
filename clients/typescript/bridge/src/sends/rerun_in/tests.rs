@@ -1,7 +1,7 @@
 use horsies_core::{
-    CommandReadError, CommandResult, FoundInstallation, InstallationId, LineStage,
-    NotEligibleReason, RecordedFamily, RerunApplied, RerunInError, RerunRefused, SqlStateCode,
-    TaskAbsenceReason, UnknownStoredFamily,
+    CommandReadError, CommandResult, FoundInstallation, InstallationId, NotEligibleReason,
+    RecordedFamily, RerunApplied, RerunInError, RerunRefused, SqlStateCode, TaskAbsenceReason,
+    UnknownStoredFamily,
 };
 use uuid::Uuid;
 
@@ -414,10 +414,6 @@ fn bridge_errors() -> Vec<BridgeRerunError> {
     let installation = InstallationId::from_uuid(Uuid::parse_str(INSTALLATION).expect("a UUID"));
     vec![
         RerunInError::IdMintRefused(horsies_core::Uuid7Error::EntropyOutOfRange),
-        RerunInError::ReleaseLineNotYetAdvanced {
-            stored: LineStage::NotSettled,
-            own: horsies_core::RELEASE_LINE,
-        },
         RerunInError::TransactionOnOtherDatabase {
             database: database(),
             expected: installation,
