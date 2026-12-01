@@ -17,6 +17,7 @@ import { createOnce, markerErrorText } from "./markers.ts";
 import { BASIC_CONTRACTS, implementBasic } from "./tasks/basic.ts";
 import { CANCEL_CONTRACTS, implementCancel } from "./tasks/cancel.ts";
 import { CORE_PANIC_CONTRACTS, implementCorePanic } from "./tasks/core-panic.ts";
+import { CRASH_CONTRACTS, implementCrash } from "./tasks/crash.ts";
 import { CUSTOM_CONTRACTS, implementCustom } from "./tasks/custom.ts";
 import { ENDED_SPANS_CONTRACTS, implementEndedSpans } from "./tasks/ended-spans.ts";
 import { FENCING_CONTRACTS, implementFencing } from "./tasks/fencing.ts";
@@ -64,6 +65,7 @@ const DEFAULT_CONTRACTS = [
   ...CANCEL_CONTRACTS,
   ...ENDED_SPANS_CONTRACTS,
   ...CORE_PANIC_CONTRACTS,
+  ...CRASH_CONTRACTS,
   ...WORKFLOW_NODE_CONTRACTS,
   ...CHILD_NODE_CONTRACTS,
   providedState,
@@ -154,6 +156,7 @@ function implementDefault(app: Horsies, instance: DefaultTaskInstance): void {
   implementCancel(app);
   implementEndedSpans(app);
   implementCorePanic(app);
+  implementCrash(app);
   implementWorkflowNodes(app);
   implementChildNodes(app);
 

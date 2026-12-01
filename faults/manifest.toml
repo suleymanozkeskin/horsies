@@ -340,11 +340,10 @@ note = "Assert single attempt row and single body marker after mid-body crash"
 cell = "crash-at-most-once/one-start"
 guarantee = "crash-at-most-once"
 client = "typescript"
-runner = "missing"
-id = "clients/typescript/tests/e2e/layers/child-model.ts"
-requires = []
-kind = "SUITE-GAP"
-note = "Assert single attempt row and single body marker after mid-body crash"
+runner = "ts-e2e"
+id = "child-model::a crash in the middle of a body gives one attempt row and one body start: FAILED with WORKER_CRASHED"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
 
 [[entry]]
 cell = "crash-at-most-once/oom"
@@ -479,11 +478,10 @@ note = "Add bounded repeated crash-retry test to Rust e2e"
 cell = "crash-retry-bounded/clients"
 guarantee = "crash-retry-bounded"
 client = "typescript"
-runner = "missing"
-id = "clients/typescript/tests/e2e/layers/child-model.ts"
-requires = []
-kind = "SUITE-GAP"
-note = "Add bounded repeated crash-retry test to TypeScript e2e"
+runner = "ts-e2e"
+id = "child-model::a task that crashes in every attempt, with a bounded retry on WORKER_CRASHED, runs max_retries + 1 attempts and ends FAILED with WORKER_CRASHED"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
 
 # === unstarted-is-not-a-crash ===
 
@@ -684,11 +682,10 @@ kind = "LINK"
 cell = "no-overlapping-attempts/in-worker"
 guarantee = "no-overlapping-attempts"
 client = "typescript"
-runner = "missing"
-id = "clients/typescript/tests/e2e/layers/shared-thread.ts"
-requires = []
-kind = "SUITE-GAP"
-note = "Add timed-out thread non-overlap test to TypeScript e2e"
+runner = "ts-e2e"
+id = "shared-thread::a timed-out thread run does not overlap its retry"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
 
 [[entry]]
 cell = "no-overlapping-attempts/clients"
@@ -1084,11 +1081,10 @@ kind = "LINK"
 cell = "child-containment/isolated"
 guarantee = "child-containment"
 client = "typescript"
-runner = "missing"
-id = "clients/typescript/tests/e2e/layers/child-model.ts"
-requires = []
-kind = "SUITE-GAP"
-note = "Add isolated child crash sibling-continuation test to TypeScript e2e"
+runner = "ts-e2e"
+id = "child-model::a crash of an isolated child leaves a sibling task in another child running to its result"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
 
 [[entry]]
 cell = "child-containment/shared-all-tasks"
@@ -1114,11 +1110,19 @@ note = "Assert shared child crash fails all resident tasks with WORKER_CRASHED"
 cell = "child-containment/shared-all-tasks"
 guarantee = "child-containment"
 client = "typescript"
-runner = "missing"
-id = "clients/typescript/tests/e2e/layers/child-model.ts"
-requires = []
-kind = "SUITE-GAP"
-note = "Assert shared child crash fails all resident tasks with WORKER_CRASHED"
+runner = "ts-e2e"
+id = "child-model::a crash of a shared async child fails every task in it with WORKER_CRASHED; an isolated task runs on, and a new shared child serves"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
+
+[[entry]]
+cell = "child-containment/shared-all-tasks"
+guarantee = "child-containment"
+client = "typescript"
+runner = "ts-e2e"
+id = "shared-thread::a crash of a thread child fails every task in it with WORKER_CRASHED; an isolated task runs on, and a new thread child serves"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
 
 [[entry]]
 cell = "child-containment/oom"
@@ -1153,11 +1157,10 @@ note = "Assert children stop promptly when parent worker dies in Rust e2e"
 cell = "child-containment/parent-death"
 guarantee = "child-containment"
 client = "typescript"
-runner = "missing"
-id = "clients/typescript/tests/e2e/layers/child-model.ts"
-requires = []
-kind = "SUITE-GAP"
-note = "Assert children stop promptly when parent worker dies in TypeScript e2e"
+runner = "ts-e2e"
+id = "child-model::the children of a worker that dies stop within the bound"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
 
 # === timeout-per-mode ===
 
@@ -3079,11 +3082,28 @@ note = "Event-handler fault tests not mapped yet"
 cell = "telemetry-never-affects-tasks/handler-crash"
 guarantee = "telemetry-never-affects-tasks"
 client = "typescript"
-runner = "missing"
-id = "UNMAPPED"
+runner = "ts-e2e"
+id = "event-handlers::a throwing onHandlerChildStart hook ends the handler child; the worker runs its tasks on"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
+
+[[entry]]
+cell = "telemetry-never-affects-tasks/handler-crash"
+guarantee = "telemetry-never-affects-tasks"
+client = "typescript"
+runner = "ts-e2e"
+id = "event-handlers::an onHandlerChildStart hook past 10 s ends the handler child; the worker runs its tasks on"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
+
+[[entry]]
+cell = "telemetry-never-affects-tasks/handler-crash"
+guarantee = "telemetry-never-affects-tasks"
+client = "typescript"
+runner = "ts-unit"
+id = "clients/typescript/tests/unit/events/handler-child/dispatch.test.ts::a throwing handler answers failed with the type and message, and takes the next event"
 requires = []
-kind = "UNMAPPED"
-note = "Event-handler fault tests not mapped yet"
+kind = "LINK"
 
 [[entry]]
 cell = "telemetry-never-affects-tasks/overflow"
@@ -3121,11 +3141,37 @@ note = "Boot and check config refusal tests not mapped yet"
 cell = "config-refused-at-boot/check"
 guarantee = "config-refused-at-boot"
 client = "typescript"
-runner = "missing"
-id = "UNMAPPED"
+runner = "ts-unit"
+id = "clients/typescript/tests/unit/app/create.test.ts::a core config refusal keeps its catalog code, at the path config"
 requires = []
-kind = "UNMAPPED"
-note = "Boot and check config refusal tests not mapped yet"
+kind = "LINK"
+
+[[entry]]
+cell = "config-refused-at-boot/check"
+guarantee = "config-refused-at-boot"
+client = "typescript"
+runner = "ts-unit"
+id = "clients/typescript/tests/unit/worker/run.test.ts::a check refusal ends the run before the preparation"
+requires = []
+kind = "LINK"
+
+[[entry]]
+cell = "config-refused-at-boot/check"
+guarantee = "config-refused-at-boot"
+client = "typescript"
+runner = "ts-unit"
+id = "clients/typescript/tests/unit/cli/commands.test.ts::a check report gives 1 with the report on stderr"
+requires = []
+kind = "LINK"
+
+[[entry]]
+cell = "config-refused-at-boot/check"
+guarantee = "config-refused-at-boot"
+client = "typescript"
+runner = "ts-unit"
+id = "clients/typescript/tests/unit/cli/commands.test.ts::a passing check gives 0 with its summary on stdout, and no live step"
+requires = []
+kind = "LINK"
 
 # === type-contract ===
 
@@ -3153,8 +3199,25 @@ note = "Codec and type-contract tests not mapped yet"
 cell = "type-contract/codecs"
 guarantee = "type-contract"
 client = "typescript"
-runner = "missing"
-id = "UNMAPPED"
+runner = "ts-unit"
+id = "clients/typescript/tests/unit/app/create.test.ts::a wire type that checkKind refuses is HRS-105"
 requires = []
-kind = "UNMAPPED"
-note = "Codec and type-contract tests not mapped yet"
+kind = "LINK"
+
+[[entry]]
+cell = "type-contract/codecs"
+guarantee = "type-contract"
+client = "typescript"
+runner = "ts-unit"
+id = "clients/typescript/tests/unit/send/send.test.ts::VALIDATION_FAILED for an input that does not fit the contract"
+requires = []
+kind = "LINK"
+
+[[entry]]
+cell = "type-contract/codecs"
+guarantee = "type-contract"
+client = "typescript"
+runner = "ts-unit"
+id = "clients/typescript/tests/unit/child/body.test.ts::a value that does not read back is WORKER_SERIALIZATION_ERROR"
+requires = []
+kind = "LINK"
