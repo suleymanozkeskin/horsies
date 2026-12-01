@@ -38,7 +38,8 @@ use crate::broker::health::{
 use crate::broker::history_reads::{read_history_detail, read_task_result, ResultReaderSeen};
 use crate::broker::release_line::{
     check_line_at_first_operation, classify_missing_function, classify_producer_failure,
-    LineCheckMode, LineRole, ProducerFailure, RELEASE_LINE,
+    LineCheckMode, LineRole, ProducerFailure, UpgradeCancel, UpgradeError, UpgradeOutcome,
+    RELEASE_LINE,
 };
 use crate::broker::result_types::{
     BrokerCheckCause, BrokerOperationSource, DatabaseOperationError, DatabaseResult, RawResultRead,
@@ -1355,12 +1356,44 @@ impl PostgresBroker {
         crate::broker::migrations::install_schema_on(
             open.pools().session_work(),
             self.client_family,
-            role,
+            crate::broker::migrations::InstallLineRule::FirstOperation(role),
             crate::broker::migrations::InstallLockPlan::fleet(),
             self.statement_log,
         )
         .await
+        .map(|_ran: crate::broker::migrations::InstallRan| ())
         .map_err(BrokerError::from)
+    }
+
+    /// `horsies upgrade`: advance the release line of the database to this
+    /// build's line ([`crate::broker::release_line::upgrade`]): the advance
+    /// holder lock, the request, the drain of the workers of the older line,
+    /// `MIGRATING`, the install of the chain and the settle. The run holds
+    /// one session of the session-work pool for its whole length and
+    /// installs with this handle's client family. It runs no first-operation
+    /// check of the line and no coverage pass, whatever the schema mode of
+    /// the handle.
+    ///
+    /// `cancel` ends the run at its next safe point (before a write, during
+    /// a wait) with [`UpgradeError::Interrupted`]; an install that started
+    /// runs to its end. Every wait is bounded: each statement by the caller
+    /// work deadline, the drain by the advance wait derived from the waited
+    /// workers' recorded bounds, the install by its own bounds.
+    ///
+    /// Errors: [`UpgradeError`]; each variant states what remains true, and
+    /// a rerun continues from the stored state.
+    pub async fn upgrade(&self, cancel: &UpgradeCancel) -> Result<UpgradeOutcome, UpgradeError> {
+        let (open, _write) = self
+            .core
+            .pools_for_write()
+            .map_err(|cause| UpgradeError::PoolSettingsRefused { cause })?;
+        crate::broker::release_line::upgrade::database::upgrade_on(
+            open.pools().session_work(),
+            self.client_family,
+            self.statement_log,
+            cancel.token(),
+        )
+        .await
     }
 
     /// The client family of this handle: the family that its install records

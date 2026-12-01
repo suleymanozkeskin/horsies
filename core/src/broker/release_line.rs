@@ -31,12 +31,19 @@ use crate::db::{CheckoutClass, CorePool, Row, StatementFailure, TypedStatement, 
 mod boot;
 #[cfg(test)]
 mod tests;
+pub(crate) mod upgrade;
 
 pub(crate) use boot::{
-    check_line_at_first_operation, line_reading_of_rows, line_verdict_under_install_lock,
-    LineCheckMode, LineReading, LineRole, LockedLineVerdict, RELEASE_LINE_READING,
+    check_line_at_first_operation, line_verdict_under_install_lock, read_line_on, LineCheckError,
+    LineCheckMode, LineReading, LineRole, LockedLineVerdict,
 };
 pub use boot::{ReleaseLineRefusal, StoredLine};
+pub use upgrade::{
+    upgrade_connect_failed_report, upgrade_report, AdvanceRequester, AdvanceState, LivenessLock,
+    UpgradeCancel, UpgradeError, UpgradeOutcome, UpgradeReport, WaitedRecord, WaitedWorker,
+    WorkerListReach,
+};
+pub(crate) use upgrade::{upgrade_settle_under_install_lock, InstallLineVerdict};
 
 /// A release line: 1 to 65535. Frozen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

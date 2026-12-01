@@ -307,6 +307,8 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<operations::installation::InstallationCurrentDiffers>()?;
     module.add_class::<operations::installation::InstallationQueryFailed>()?;
     module.add_class::<operations::installation::InstallationResetOutcomeUnknown>()?;
+    module.add_class::<operations::upgrade::UpgradeDone>()?;
+    module.add_class::<operations::upgrade::UpgradeRefused>()?;
     module.add_class::<operations::worker_connections::WorkerConnectionError>()?;
     module.add_class::<IdMintRefused>()?;
     module.add_class::<operations::arguments::StartNow>()?;

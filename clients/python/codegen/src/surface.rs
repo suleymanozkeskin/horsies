@@ -695,6 +695,12 @@ const CORE_HANDLE_METHODS: &[StubFunction] = &[
         doc: "Give the database a new installation id when it stores current. Writes only the\ninstallation row; no schema step.",
     },
     StubFunction {
+        name: "upgrade",
+        parameters: &[],
+        returns: TypeText::Plain("UpgradeDone | UpgradeRefused"),
+        doc: "horsies upgrade: advance the release line of the database to this build's line. The\nfirst signal cancels the run at its next safe point (outcome INTERRUPTED); a second one\nleaves it.",
+    },
+    StubFunction {
         name: "check_worker_connections",
         parameters: &[positional("profiles_json", "str")],
         returns: TypeText::Plain("list[WorkerConnectionError]"),
@@ -1591,6 +1597,20 @@ const RECORD_CLASSES: &[StubClass] = &[
         doc: "The reset statement was sent and its answer is lost or unreadable: the new id may have\nbeen committed. A repeat of the same reset can answer InstallationCurrentDiffers although\nthe first reset wrote; read the id again.",
         constructor: Constructor::NoConstructor,
         properties: &[property("message", "str")],
+        methods: &[],
+    },
+    StubClass {
+        name: "UpgradeDone",
+        doc: "The database is at this build's release line: the text for stdout.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("outcome", "str"), property("text", "str")],
+        methods: &[],
+    },
+    StubClass {
+        name: "UpgradeRefused",
+        doc: "The run did not settle this build's line: the text, which names what stays, for stderr.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("outcome", "str"), property("text", "str")],
         methods: &[],
     },
     StubClass {
