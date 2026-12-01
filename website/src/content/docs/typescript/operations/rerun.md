@@ -54,7 +54,7 @@ export async function rerunFailed(app: Horsies, sourceTaskId: TaskId): Promise<T
     case "inputUnavailable":
     case "inputCorrupt":
     case "keyConflict":
-      console.warn(`no rerun of ${outcome.taskId}: ${outcome.kind}`);
+      console.warn(`no rerun of ${outcome.sourceTaskId}: ${outcome.kind}`);
       return undefined;
     default:
       return assertNever(outcome);
@@ -318,13 +318,13 @@ The new task does not take the policy of its source.
 |--------|---------|---------|
 | `"enqueued"` | `newTaskId`, `sourceTaskId`, `rerunRootTaskId` | The new task is written. `rerunRootTaskId` is the first task of the rerun chain |
 | `"keyReplay"` | `existingTaskId` | The idempotency key holds this rerun command already; the existing task answers |
-| `"keyConflict"` | `taskId`, `ownerTaskId` | The idempotency key holds another command, the source's own included; `ownerTaskId` holds it |
-| `"sourceLive"` | `taskId` | The source has not ended: its own lifecycle owns its retry |
-| `"sourceAbsent"` | `taskId`, `reason` | No record has the id. `reason` is a `TaskAbsenceReason`: `PREDATES_RETAINED_HISTORY`, `WITHIN_RETAINED_HISTORY` or `NOT_CLASSIFIED` |
-| `"sourceCorrupt"` | `taskId`, `detail` | The source history row does not decode; a repeat gives the same answer |
-| `"notEligible"` | `taskId`, `reason` | `reason` is `"COMPLETED_SOURCE"` or `"WORKFLOW_TASK"` |
-| `"inputUnavailable"` | `taskId`, `disposition` | The source stores no input; `disposition` is the stored reason, for example `DECLINED_BY_POLICY` |
-| `"inputCorrupt"` | `taskId`, `detail` | The stored input or its options fail their checks |
+| `"keyConflict"` | `sourceTaskId`, `ownerTaskId` | The idempotency key holds another command, the source's own included; `ownerTaskId` holds it |
+| `"sourceLive"` | `sourceTaskId` | The source has not ended: its own lifecycle owns its retry |
+| `"sourceAbsent"` | `sourceTaskId`, `reason` | No record has the id. `reason` is a `TaskAbsenceReason`: `PREDATES_RETAINED_HISTORY`, `WITHIN_RETAINED_HISTORY` or `NOT_CLASSIFIED` |
+| `"sourceCorrupt"` | `sourceTaskId`, `detail` | The source history row does not decode; a repeat gives the same answer |
+| `"notEligible"` | `sourceTaskId`, `reason` | `reason` is `"COMPLETED_SOURCE"` or `"WORKFLOW_TASK"` |
+| `"inputUnavailable"` | `sourceTaskId`, `disposition` | The source stores no input; `disposition` is the stored reason, for example `DECLINED_BY_POLICY` |
+| `"inputCorrupt"` | `sourceTaskId`, `detail` | The stored input or its options fail their checks |
 
 ## Things to Avoid
 

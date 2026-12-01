@@ -106,26 +106,32 @@ pub enum RerunRefusal {
 impl From<RerunRefusal> for RerunOutcome {
     fn from(refusal: RerunRefusal) -> Self {
         match refusal {
-            RerunRefusal::SourceLive { task_id } => RerunOutcome::SourceLive { task_id },
-            RerunRefusal::SourceAbsent { task_id, reason } => {
-                RerunOutcome::SourceAbsent { task_id, reason }
-            }
-            RerunRefusal::SourceCorrupt { task_id, detail } => {
-                RerunOutcome::SourceCorrupt { task_id, detail }
-            }
-            RerunRefusal::NotEligible { task_id, reason } => {
-                RerunOutcome::NotEligible { task_id, reason }
-            }
+            RerunRefusal::SourceLive { task_id } => RerunOutcome::SourceLive {
+                source_task_id: task_id,
+            },
+            RerunRefusal::SourceAbsent { task_id, reason } => RerunOutcome::SourceAbsent {
+                source_task_id: task_id,
+                reason,
+            },
+            RerunRefusal::SourceCorrupt { task_id, detail } => RerunOutcome::SourceCorrupt {
+                source_task_id: task_id,
+                detail,
+            },
+            RerunRefusal::NotEligible { task_id, reason } => RerunOutcome::NotEligible {
+                source_task_id: task_id,
+                reason,
+            },
             RerunRefusal::InputUnavailable {
                 task_id,
                 disposition,
             } => RerunOutcome::InputUnavailable {
-                task_id,
+                source_task_id: task_id,
                 disposition,
             },
-            RerunRefusal::InputCorrupt { task_id, detail } => {
-                RerunOutcome::InputCorrupt { task_id, detail }
-            }
+            RerunRefusal::InputCorrupt { task_id, detail } => RerunOutcome::InputCorrupt {
+                source_task_id: task_id,
+                detail,
+            },
         }
     }
 }
@@ -235,7 +241,7 @@ impl From<RerunWriteOutcome> for RerunOutcome {
                 task_id,
                 owner_task_id,
             } => RerunOutcome::KeyConflict {
-                task_id,
+                source_task_id: task_id,
                 owner_task_id,
             },
         }

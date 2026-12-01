@@ -340,7 +340,7 @@ describe("layer 1: tasks", () => {
       { retention: { kind: "forever" }, retainRerunInput: "keep", reservationWindow: Temporal.Duration.from({ days: 1 }) },
     );
 
-    assert.deepEqual(rerun, { ok: true, value: { kind: "notEligible", taskId: handle.taskId, reason: "COMPLETED_SOURCE" } });
+    assert.deepEqual(rerun, { ok: true, value: { kind: "notEligible", sourceTaskId: handle.taskId, reason: "COMPLETED_SOURCE" } });
   });
 
   e2eTest(

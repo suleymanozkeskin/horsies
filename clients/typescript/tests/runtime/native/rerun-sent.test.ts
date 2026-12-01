@@ -91,7 +91,7 @@ describe("app.rerunTask on sent tasks", () => {
   test("sourceLive: a PENDING task", async () => {
     const source = await sendPending(keeping, 11);
 
-    assert.deepEqual(await outcomeOf(keeping, commandFor(source)), { kind: "sourceLive", taskId: source });
+    assert.deepEqual(await outcomeOf(keeping, commandFor(source)), { kind: "sourceLive", sourceTaskId: source });
   });
 
   test("notEligible with WORKFLOW_TASK: the task of a cancelled workflow", async () => {
@@ -100,7 +100,7 @@ describe("app.rerunTask on sent tasks", () => {
     const cancelled = await keeping.workflowHandle(sentWorkflow, workflowId).cancel();
 
     assert.ok(cancelled.ok, "the workflow cancels");
-    assert.deepEqual(await outcomeOf(keeping, commandFor(source)), { kind: "notEligible", taskId: source, reason: "WORKFLOW_TASK" });
+    assert.deepEqual(await outcomeOf(keeping, commandFor(source)), { kind: "notEligible", sourceTaskId: source, reason: "WORKFLOW_TASK" });
   });
 
   test("inputUnavailable: a task sent with its input dropped", async () => {
@@ -108,7 +108,7 @@ describe("app.rerunTask on sent tasks", () => {
 
     assert.deepEqual(await outcomeOf(dropping, commandFor(source)), {
       kind: "inputUnavailable",
-      taskId: source,
+      sourceTaskId: source,
       disposition: "DECLINED_BY_POLICY",
     });
   });
@@ -119,7 +119,7 @@ describe("app.rerunTask on sent tasks", () => {
     const key = newKey();
     const owner = enqueuedId(await outcomeOf(keeping, commandFor(first, key)));
 
-    assert.deepEqual(await outcomeOf(keeping, commandFor(second, key)), { kind: "keyConflict", taskId: second, ownerTaskId: owner });
+    assert.deepEqual(await outcomeOf(keeping, commandFor(second, key)), { kind: "keyConflict", sourceTaskId: second, ownerTaskId: owner });
   });
 
   test("keyReplay: the same keyed command twice gives the first new task", async () => {

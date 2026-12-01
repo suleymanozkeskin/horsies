@@ -84,13 +84,13 @@ export type RerunOutcomeRecord =
       readonly sourceTaskId: string;
       readonly rerunRootTaskId: string;
     }
-  | { readonly kind: "sourceLive"; readonly taskId: string }
-  | { readonly kind: "sourceAbsent"; readonly taskId: string; readonly reason: AbsenceReasonName }
-  | { readonly kind: "sourceCorrupt"; readonly taskId: string; readonly detail: string }
-  | { readonly kind: "notEligible"; readonly taskId: string; readonly reason: NotEligibleName }
-  | { readonly kind: "inputUnavailable"; readonly taskId: string; readonly disposition: string }
-  | { readonly kind: "inputCorrupt"; readonly taskId: string; readonly detail: string }
-  | { readonly kind: "keyConflict"; readonly taskId: string; readonly ownerTaskId: string }
+  | { readonly kind: "sourceLive"; readonly sourceTaskId: string }
+  | { readonly kind: "sourceAbsent"; readonly sourceTaskId: string; readonly reason: AbsenceReasonName }
+  | { readonly kind: "sourceCorrupt"; readonly sourceTaskId: string; readonly detail: string }
+  | { readonly kind: "notEligible"; readonly sourceTaskId: string; readonly reason: NotEligibleName }
+  | { readonly kind: "inputUnavailable"; readonly sourceTaskId: string; readonly disposition: string }
+  | { readonly kind: "inputCorrupt"; readonly sourceTaskId: string; readonly detail: string }
+  | { readonly kind: "keyConflict"; readonly sourceTaskId: string; readonly ownerTaskId: string }
   | { readonly kind: "keyReplay"; readonly existingTaskId: string };
 
 /** A client family, by its stored value. */

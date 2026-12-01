@@ -30,19 +30,19 @@ export function rerunOutcome(record: RerunOutcomeRecord): RerunOutcome {
         rerunRootTaskId: id(record.rerunRootTaskId),
       };
     case "sourceLive":
-      return { kind: "sourceLive", taskId: id(record.taskId) };
+      return { kind: "sourceLive", sourceTaskId: id(record.sourceTaskId) };
     case "sourceAbsent":
-      return { kind: "sourceAbsent", taskId: id(record.taskId), reason: record.reason };
+      return { kind: "sourceAbsent", sourceTaskId: id(record.sourceTaskId), reason: record.reason };
     case "sourceCorrupt":
-      return { kind: "sourceCorrupt", taskId: id(record.taskId), detail: record.detail };
+      return { kind: "sourceCorrupt", sourceTaskId: id(record.sourceTaskId), detail: record.detail };
     case "notEligible":
-      return { kind: "notEligible", taskId: id(record.taskId), reason: record.reason };
+      return { kind: "notEligible", sourceTaskId: id(record.sourceTaskId), reason: record.reason };
     case "inputUnavailable":
-      return { kind: "inputUnavailable", taskId: id(record.taskId), disposition: record.disposition };
+      return { kind: "inputUnavailable", sourceTaskId: id(record.sourceTaskId), disposition: record.disposition };
     case "inputCorrupt":
-      return { kind: "inputCorrupt", taskId: id(record.taskId), detail: record.detail };
+      return { kind: "inputCorrupt", sourceTaskId: id(record.sourceTaskId), detail: record.detail };
     case "keyConflict":
-      return { kind: "keyConflict", taskId: id(record.taskId), ownerTaskId: id(record.ownerTaskId) };
+      return { kind: "keyConflict", sourceTaskId: id(record.sourceTaskId), ownerTaskId: id(record.ownerTaskId) };
     case "keyReplay":
       return { kind: "keyReplay", existingTaskId: id(record.existingTaskId) };
     default:

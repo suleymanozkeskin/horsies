@@ -63,28 +63,34 @@ pub enum RerunOutcomeRecord {
         rerun_root_task_id: String,
     },
     /// The source is live; its own lifecycle owns its retry.
-    SourceLive { task_id: String },
+    SourceLive { source_task_id: String },
     SourceAbsent {
-        task_id: String,
+        source_task_id: String,
         reason: AbsenceReasonName,
     },
     /// The source history row does not decode; `detail` names why.
-    SourceCorrupt { task_id: String, detail: String },
+    SourceCorrupt {
+        source_task_id: String,
+        detail: String,
+    },
     NotEligible {
-        task_id: String,
+        source_task_id: String,
         reason: NotEligibleName,
     },
     /// The source stores no input; `disposition` is its stored reason, for
     /// example `DECLINED_BY_POLICY`.
     InputUnavailable {
-        task_id: String,
+        source_task_id: String,
         disposition: String,
     },
     /// The stored input or its options fail their checks.
-    InputCorrupt { task_id: String, detail: String },
+    InputCorrupt {
+        source_task_id: String,
+        detail: String,
+    },
     /// The idempotency key holds another command (the source's own included).
     KeyConflict {
-        task_id: String,
+        source_task_id: String,
         owner_task_id: String,
     },
     /// The idempotency key holds this rerun command already.
@@ -103,37 +109,49 @@ impl From<RerunOutcome> for RerunOutcomeRecord {
                 source_task_id: text_of_uuid(source_task_id),
                 rerun_root_task_id: text_of_uuid(rerun_root_task_id),
             },
-            RerunOutcome::SourceLive { task_id } => Self::SourceLive {
-                task_id: text_of_uuid(task_id),
+            RerunOutcome::SourceLive { source_task_id } => Self::SourceLive {
+                source_task_id: text_of_uuid(source_task_id),
             },
-            RerunOutcome::SourceAbsent { task_id, reason } => Self::SourceAbsent {
-                task_id: text_of_uuid(task_id),
+            RerunOutcome::SourceAbsent {
+                source_task_id,
+                reason,
+            } => Self::SourceAbsent {
+                source_task_id: text_of_uuid(source_task_id),
                 reason: absence_reason_name(reason),
             },
-            RerunOutcome::SourceCorrupt { task_id, detail } => Self::SourceCorrupt {
-                task_id: text_of_uuid(task_id),
+            RerunOutcome::SourceCorrupt {
+                source_task_id,
+                detail,
+            } => Self::SourceCorrupt {
+                source_task_id: text_of_uuid(source_task_id),
                 detail,
             },
-            RerunOutcome::NotEligible { task_id, reason } => Self::NotEligible {
-                task_id: text_of_uuid(task_id),
+            RerunOutcome::NotEligible {
+                source_task_id,
+                reason,
+            } => Self::NotEligible {
+                source_task_id: text_of_uuid(source_task_id),
                 reason: not_eligible_name(reason),
             },
             RerunOutcome::InputUnavailable {
-                task_id,
+                source_task_id,
                 disposition,
             } => Self::InputUnavailable {
-                task_id: text_of_uuid(task_id),
+                source_task_id: text_of_uuid(source_task_id),
                 disposition,
             },
-            RerunOutcome::InputCorrupt { task_id, detail } => Self::InputCorrupt {
-                task_id: text_of_uuid(task_id),
+            RerunOutcome::InputCorrupt {
+                source_task_id,
+                detail,
+            } => Self::InputCorrupt {
+                source_task_id: text_of_uuid(source_task_id),
                 detail,
             },
             RerunOutcome::KeyConflict {
-                task_id,
+                source_task_id,
                 owner_task_id,
             } => Self::KeyConflict {
-                task_id: text_of_uuid(task_id),
+                source_task_id: text_of_uuid(source_task_id),
                 owner_task_id: text_of_uuid(owner_task_id),
             },
             RerunOutcome::KeyReplay { existing_task_id } => Self::KeyReplay {
@@ -411,68 +429,70 @@ mod tests {
                 },
             ),
             (
-                RerunOutcome::SourceLive { task_id: SOURCE },
+                RerunOutcome::SourceLive {
+                    source_task_id: SOURCE,
+                },
                 RerunOutcomeRecord::SourceLive {
-                    task_id: SOURCE_TEXT.to_owned(),
+                    source_task_id: SOURCE_TEXT.to_owned(),
                 },
             ),
             (
                 RerunOutcome::SourceAbsent {
-                    task_id: SOURCE,
+                    source_task_id: SOURCE,
                     reason: TaskAbsenceReason::PredatesRetainedHistory,
                 },
                 RerunOutcomeRecord::SourceAbsent {
-                    task_id: SOURCE_TEXT.to_owned(),
+                    source_task_id: SOURCE_TEXT.to_owned(),
                     reason: AbsenceReasonName::PredatesRetainedHistory,
                 },
             ),
             (
                 RerunOutcome::SourceCorrupt {
-                    task_id: SOURCE,
+                    source_task_id: SOURCE,
                     detail: "digest".to_owned(),
                 },
                 RerunOutcomeRecord::SourceCorrupt {
-                    task_id: SOURCE_TEXT.to_owned(),
+                    source_task_id: SOURCE_TEXT.to_owned(),
                     detail: "digest".to_owned(),
                 },
             ),
             (
                 RerunOutcome::NotEligible {
-                    task_id: SOURCE,
+                    source_task_id: SOURCE,
                     reason: NotEligibleReason::WorkflowTask,
                 },
                 RerunOutcomeRecord::NotEligible {
-                    task_id: SOURCE_TEXT.to_owned(),
+                    source_task_id: SOURCE_TEXT.to_owned(),
                     reason: NotEligibleName::WorkflowTask,
                 },
             ),
             (
                 RerunOutcome::InputUnavailable {
-                    task_id: SOURCE,
+                    source_task_id: SOURCE,
                     disposition: "DECLINED_BY_POLICY".to_owned(),
                 },
                 RerunOutcomeRecord::InputUnavailable {
-                    task_id: SOURCE_TEXT.to_owned(),
+                    source_task_id: SOURCE_TEXT.to_owned(),
                     disposition: "DECLINED_BY_POLICY".to_owned(),
                 },
             ),
             (
                 RerunOutcome::InputCorrupt {
-                    task_id: SOURCE,
+                    source_task_id: SOURCE,
                     detail: "envelope".to_owned(),
                 },
                 RerunOutcomeRecord::InputCorrupt {
-                    task_id: SOURCE_TEXT.to_owned(),
+                    source_task_id: SOURCE_TEXT.to_owned(),
                     detail: "envelope".to_owned(),
                 },
             ),
             (
                 RerunOutcome::KeyConflict {
-                    task_id: SOURCE,
+                    source_task_id: SOURCE,
                     owner_task_id: OTHER,
                 },
                 RerunOutcomeRecord::KeyConflict {
-                    task_id: SOURCE_TEXT.to_owned(),
+                    source_task_id: SOURCE_TEXT.to_owned(),
                     owner_task_id: OTHER_TEXT.to_owned(),
                 },
             ),

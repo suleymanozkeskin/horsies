@@ -819,13 +819,13 @@ The immediate outcome of `app.rerun_task`:
 | `RerunOutcome` | Meaning |
 |---|---|
 | `Enqueued { new_task_id, source_task_id, rerun_root_task_id }` | The new task is written |
-| `SourceLive { task_id }` | The source has not ended |
-| `SourceAbsent { task_id, reason }` | No record has the id; `reason` is a `TaskAbsenceReason` |
-| `SourceCorrupt { task_id, detail }` | The source history row does not decode |
-| `NotEligible { task_id, reason }` | `NotEligibleReason::CompletedSource` or `WorkflowTask` |
-| `InputUnavailable { task_id, disposition }` | The source stores no input; `disposition` is the stored reason (`DECLINED_BY_POLICY`, `OVER_BOUND`) |
-| `InputCorrupt { task_id, detail }` | The stored input fails its integrity or shape check |
-| `KeyConflict { task_id, owner_task_id }` | Another command holds the idempotency key; `owner_task_id` is its task |
+| `SourceLive { source_task_id }` | The source has not ended |
+| `SourceAbsent { source_task_id, reason }` | No record has the id; `reason` is a `TaskAbsenceReason` |
+| `SourceCorrupt { source_task_id, detail }` | The source history row does not decode |
+| `NotEligible { source_task_id, reason }` | `NotEligibleReason::CompletedSource` or `WorkflowTask` |
+| `InputUnavailable { source_task_id, disposition }` | The source stores no input; `disposition` is the stored reason (`DECLINED_BY_POLICY`, `OVER_BOUND`) |
+| `InputCorrupt { source_task_id, detail }` | The stored input fails its integrity or shape check |
+| `KeyConflict { source_task_id, owner_task_id }` | Another command holds the idempotency key; `owner_task_id` is its task |
 | `KeyReplay { existing_task_id }` | The idempotency key already holds this rerun command; the existing task answers |
 
 The rules are on the shared docs page `monitoring/action-semantics`

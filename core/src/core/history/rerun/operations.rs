@@ -204,10 +204,10 @@ pub enum RerunOutcome {
         rerun_root_task_id: Uuid,
     },
     SourceLive {
-        task_id: Uuid,
+        source_task_id: Uuid,
     },
     SourceAbsent {
-        task_id: Uuid,
+        source_task_id: Uuid,
         reason: TaskAbsenceReason,
     },
     /// The source history row does not decode: a stored status that is not a
@@ -215,23 +215,23 @@ pub enum RerunOutcome {
     /// the staged read does not define. Nothing is written; a repeat gives the
     /// same outcome until the stored row or the server changes.
     SourceCorrupt {
-        task_id: Uuid,
+        source_task_id: Uuid,
         detail: String,
     },
     NotEligible {
-        task_id: Uuid,
+        source_task_id: Uuid,
         reason: NotEligibleReason,
     },
     InputUnavailable {
-        task_id: Uuid,
+        source_task_id: Uuid,
         disposition: String,
     },
     InputCorrupt {
-        task_id: Uuid,
+        source_task_id: Uuid,
         detail: String,
     },
     KeyConflict {
-        task_id: Uuid,
+        source_task_id: Uuid,
         owner_task_id: Uuid,
     },
     KeyReplay {

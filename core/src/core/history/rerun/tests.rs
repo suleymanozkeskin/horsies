@@ -629,7 +629,7 @@ async fn eligibility_live_absence_and_purged_floor_are_typed_before_input() {
         .await
         .unwrap(),
         RerunOutcome::NotEligible {
-            task_id: completed,
+            source_task_id: completed,
             reason: NotEligibleReason::CompletedSource,
         }
     );
@@ -646,7 +646,7 @@ async fn eligibility_live_absence_and_purged_floor_are_typed_before_input() {
         .await
         .unwrap(),
         RerunOutcome::NotEligible {
-            task_id: workflow_task,
+            source_task_id: workflow_task,
             reason: NotEligibleReason::WorkflowTask,
         }
     );
@@ -678,7 +678,9 @@ async fn eligibility_live_absence_and_purged_floor_are_typed_before_input() {
             )
             .await
             .unwrap(),
-        RerunOutcome::SourceLive { task_id: live }
+        RerunOutcome::SourceLive {
+            source_task_id: live
+        }
     );
     let live_snapshot = broker
         .get_raw_result_record(live, Some(std::time::Duration::ZERO))
@@ -755,7 +757,7 @@ async fn eligibility_live_absence_and_purged_floor_are_typed_before_input() {
             .await
             .unwrap(),
         RerunOutcome::SourceAbsent {
-            task_id,
+            source_task_id: task_id,
             reason: TaskAbsenceReason::NotClassified,
         } if task_id == absent
     ));
@@ -791,7 +793,7 @@ async fn eligibility_live_absence_and_purged_floor_are_typed_before_input() {
     assert_eq!(
         outcome,
         RerunOutcome::SourceAbsent {
-            task_id: old_absent,
+            source_task_id: old_absent,
             reason: TaskAbsenceReason::PredatesRetainedHistory,
         }
     );
@@ -837,7 +839,7 @@ async fn non_inline_and_corrupt_input_shapes_fail_without_writes() {
                 .await
                 .unwrap(),
             RerunOutcome::InputUnavailable {
-                task_id: source,
+                source_task_id: source,
                 disposition: disposition.to_owned(),
             }
         );
@@ -887,7 +889,7 @@ async fn non_inline_and_corrupt_input_shapes_fail_without_writes() {
         )
         .await
         .unwrap(),
-        RerunOutcome::InputCorrupt { task_id, ref detail }
+        RerunOutcome::InputCorrupt { source_task_id: task_id, ref detail }
             if task_id == source && detail.contains("incomplete")
     ));
     let deadline = crate::test_support::test_deadline();
@@ -916,7 +918,7 @@ async fn non_inline_and_corrupt_input_shapes_fail_without_writes() {
             )
             .await
             .unwrap(),
-        RerunOutcome::InputCorrupt { task_id, ref detail }
+        RerunOutcome::InputCorrupt { source_task_id: task_id, ref detail }
             if task_id == source && detail.contains("version 2")
     ));
 
@@ -943,7 +945,7 @@ async fn non_inline_and_corrupt_input_shapes_fail_without_writes() {
                 )
                 .await
                 .unwrap(),
-            RerunOutcome::InputCorrupt { task_id, .. } if task_id == source
+            RerunOutcome::InputCorrupt { source_task_id: task_id, .. } if task_id == source
         ));
     }
     sql::query(
@@ -963,7 +965,7 @@ async fn non_inline_and_corrupt_input_shapes_fail_without_writes() {
             )
             .await
             .unwrap(),
-        RerunOutcome::InputCorrupt { task_id, ref detail }
+        RerunOutcome::InputCorrupt { source_task_id: task_id, ref detail }
             if task_id == source && detail.contains("digest")
     ));
     let new_count: i64 =
@@ -1022,7 +1024,7 @@ async fn an_unknown_stored_status_is_source_corrupt() {
             )
             .await
             .unwrap(),
-        RerunOutcome::SourceCorrupt { task_id, ref detail }
+        RerunOutcome::SourceCorrupt { source_task_id: task_id, ref detail }
             if task_id == source && detail.contains("BOGUS")
     ));
     assert_eq!(rerun_count(&pool, source).await, 0);
@@ -1070,7 +1072,7 @@ async fn an_invalid_stored_execution_is_input_corrupt() {
             )
             .await
             .unwrap(),
-        RerunOutcome::InputCorrupt { task_id, ref detail }
+        RerunOutcome::InputCorrupt { source_task_id: task_id, ref detail }
             if task_id == source && detail.starts_with("stored task options: ")
     ));
     assert_eq!(rerun_count(&pool, source).await, 0);
@@ -1242,7 +1244,7 @@ async fn keyed_replay_and_source_owned_key_conflict_are_exact() {
             .await
             .unwrap(),
         RerunOutcome::KeyConflict {
-            task_id: conflict_source,
+            source_task_id: conflict_source,
             owner_task_id: conflict_source,
         }
     );
@@ -1610,7 +1612,7 @@ fn public_facade_exports_the_complete_typed_surface() {
     let command = crate::RerunCommand::new(Uuid::nil(), None, None);
     assert_eq!(command.source_task_id(), Uuid::nil());
     let _: crate::RerunOutcome = crate::RerunOutcome::SourceLive {
-        task_id: Uuid::nil(),
+        source_task_id: Uuid::nil(),
     };
     let _: crate::NotEligibleReason = crate::NotEligibleReason::CompletedSource;
     let _: crate::NotEligibleReason = crate::NotEligibleReason::WorkflowTask;
@@ -1630,7 +1632,7 @@ fn public_facade_exports_the_complete_typed_surface() {
         }
     }
     exhaustive(&crate::RerunOutcome::SourceLive {
-        task_id: Uuid::nil(),
+        source_task_id: Uuid::nil(),
     });
 }
 

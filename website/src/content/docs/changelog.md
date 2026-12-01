@@ -291,6 +291,14 @@ there is no migration contract between pre-1.0 versions.
   `appDatabases`. `app.rerunTask` (the app's own transaction) keeps its
   outcome.
 
+- **Rerun: the source task is `source_task_id` in every refusal of a rerun
+  in the app's transaction (Rust, TypeScript). Breaking.** The refusals of
+  Rust `app.rerun_task` (`RerunOutcome::SourceLive`, `SourceAbsent`,
+  `SourceCorrupt`, `NotEligible`, `InputUnavailable`, `InputCorrupt` and
+  `KeyConflict`) carry `source_task_id` in place of `task_id`, and the same
+  kinds of TypeScript `app.rerunTask` carry `sourceTaskId` in place of
+  `taskId`, as the refusals of a rerun in the caller's transaction do.
+
 - **TypeScript: send a task in the caller's transaction.** `appDatabases` in
   the config of `Horsies.create` declares the databases whose transactions a
   send joins (`{ core: AppDatabase.sameAsHorsiesDatabase() }`; the core's

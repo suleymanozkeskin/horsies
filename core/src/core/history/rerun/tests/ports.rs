@@ -52,7 +52,7 @@ async fn a_refused_value_in_a_stored_envelope_fails_closed() {
         assert!(
             matches!(
                 &outcome,
-                RerunOutcome::InputCorrupt { task_id, detail }
+                RerunOutcome::InputCorrupt { source_task_id: task_id, detail }
                     if *task_id == source && detail.contains(python_text)
             ),
             "{input}: {outcome:?}"
