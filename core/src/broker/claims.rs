@@ -11,8 +11,9 @@
 //! - [`release_claims`]: `horsies_release_claims`, the return of claimed rows
 //!   that no child started.
 //! - [`release_unstarted_attempt`], with `horsies_release_unstarted_attempt`
-//!   of migration 1016: the return of the row of an attempt whose child ran
-//!   no task code, CLAIMED or RUNNING with no finalizing marker.
+//!   of migration 1018: the return of the row of an attempt whose child ran
+//!   no task code, CLAIMED or RUNNING with no finalizing marker, which no
+//!   claim takes again before its reclaim wait.
 //!
 //! And one read with no 0004 function:
 //! - [`count_queue_starts`]: the start check of soft-cap mode, the count of
@@ -32,6 +33,7 @@
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
@@ -48,7 +50,6 @@ use crate::db::{
 };
 use crate::events::{Priority, RunTrace, TraceCarrierText};
 use crate::telemetry::trace_carrier::{StoredTraceId, TRACE_ID_BYTES};
-use crate::worker::retry::MIN_RETRY_DELAY_SECONDS;
 
 /// The most rows one release statement takes (the bound of
 /// `horsies_release_claims`).
@@ -117,17 +118,6 @@ static RELEASE_UNSTARTED_ATTEMPT: TypedStatement = TypedStatement::new(
         ParameterType::Float8,
     ],
 );
-
-/// The wait, in seconds, before the next claim of a row that the release of
-/// an unstarted attempt returned to the queue (the row's `next_retry_at`).
-/// No attempt is charged for such a release, so the policy's backoff never
-/// applies to it. The value is the floor of a charged retry
-/// ([`MIN_RETRY_DELAY_SECONDS`], 1 s): an uncharged turn never comes back
-/// sooner than a charged one, and a start that keeps failing with a fault
-/// that may clear (a lost connection, a timeout) is claimed at most once per
-/// second. One second is short next to the start deadline that a slow start
-/// already took, so a fault that cleared costs the task at most that second.
-pub(crate) const UNSTARTED_RECLAIM_DELAY_SECONDS: f64 = MIN_RETRY_DELAY_SECONDS;
 
 /// The start check of soft-cap mode, one row per queue that has a row it
 /// counts: the queue's RUNNING rows on every worker, and its rows CLAIMED by
@@ -1277,8 +1267,9 @@ pub(crate) enum UnstartedRelease {
 /// Release the row of an attempt whose child ran no task code:
 /// `horsies_release_unstarted_attempt` for `claim` of `task_id` on `pool`,
 /// as a per-task write within `deadline`. Writes no attempt row. The
-/// released row is not claimed again before
-/// [`UNSTARTED_RECLAIM_DELAY_SECONDS`].
+/// released row is not claimed again before `reclaim_wait` passed
+/// (`next_retry_at`, on the database clock); the caller picks the wait
+/// (`crate::worker::unstarted_reclaim::reclaim_delay`).
 ///
 /// Errors: [`BrokerError::Statement`]; [`BrokerError::RowDecode`];
 /// [`BrokerError::ClaimContract`] when the call does not answer with one
@@ -1289,15 +1280,17 @@ pub(crate) async fn release_unstarted_attempt(
     log: StatementLog,
     task_id: Uuid,
     claim: &OwnedClaim,
+    reclaim_wait: Duration,
     deadline: WorkDeadline,
 ) -> Result<UnstartedRelease, BrokerError> {
     let statement = &RELEASE_UNSTARTED_ATTEMPT;
+    let reclaim_wait_s = reclaim_wait.as_secs_f64();
     let bound = statement
         .bind()
         .value(&task_id)
         .value(&claim.claimed_at)
         .value(&claim.worker_id)
-        .value(&UNSTARTED_RECLAIM_DELAY_SECONDS)
+        .value(&reclaim_wait_s)
         .finish();
     log.log(statement);
     let rows = pool

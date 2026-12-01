@@ -311,13 +311,16 @@ $$;
 -- horsies_charge_refused_start: the failed attempt of a start that the database refused for good. No task code ran.
 --
 -- Guarantee:
--- - Takes the task advisory lock, then, when the row is CLAIMED by p_worker_id at the claim generation p_claimed_at,
---   writes p_worker_hostname, p_worker_pid and p_worker_process_name into it: no start wrote the identity of a child,
---   and the attempt row needs one. The identity is the worker process that holds the claim.
+-- - Takes the task advisory lock, then, when the row is CLAIMED by p_worker_id at the claim generation p_claimed_at
+--   and, for a retry (p_retry_kind RETRY), at the retry count p_expected_retry_count, writes p_worker_hostname,
+--   p_worker_pid and p_worker_process_name into it: no start wrote the identity of a child, and the attempt row needs
+--   one. The identity is the worker process that holds the claim. The conditions are the fence of the charge, so the
+--   identity is written only on a row that the charge then charges.
 -- - Then calls horsies_finish_failed_attempt with the claimed-row rule CHARGE, the attempt outcome FAILED and the wake
 --   TRUE, and returns its row: APPLIED (terminal), RETRY_SCHEDULED, or a miss. The caller computes the retry request
 --   from the task's retry policy for the code p_error_code, as for every failed attempt.
--- - A row in any other state is not touched by the identity write; the call answers its miss.
+-- - A row in any other state, or at another retry count for a retry, is not touched by the identity write; the call
+--   answers its miss.
 -- - After a lost reply the same call sent again answers as horsies_finish_failed_attempt does: ALREADY_APPLIED for a
 --   terminal failure that committed, LOST_CLAIM for a retry that committed.
 -- Arguments: the arguments of horsies_finish_failed_attempt less the attempt outcome, the rule and the wake, then the
@@ -381,7 +384,8 @@ BEGIN
     WHERE t.id = p_task_id
       AND t.status = 'CLAIMED'
       AND t.claimed_by_worker_id = p_worker_id
-      AND t.claimed_at = p_claimed_at;
+      AND t.claimed_at = p_claimed_at
+      AND (p_retry_kind <> 'RETRY' OR t.retry_count = p_expected_retry_count);
     RETURN QUERY
     SELECT f.task_id, f.ordinality, f.outcome, f.terminal_at, f.terminalization_kind, f.observed_status,
            f.observed_worker_id, f.observed_claimed_at, f.guard_kind, f.observed_guard, f.retry_disposition,

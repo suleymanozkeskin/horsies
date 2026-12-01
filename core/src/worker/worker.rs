@@ -2292,6 +2292,11 @@ impl Worker {
             end_writes.held_span,
             end_writes.single_send_span,
         );
+        // The worker process holds the claims: the attempt row of a start
+        // refused while its row is CLAIMED records it.
+        let worker_pid = crate::worker::executor::protocol::ProcessId::new(std::process::id())
+            .expect("the OS gives a process a pid from 1 to the largest pid_t")
+            .as_pid_t();
         let writer = Arc::new(
             OutcomeWriter::new(
                 Arc::clone(&self.broker),
@@ -2300,7 +2305,7 @@ impl Worker {
                 self.app_config.payload.clone(),
                 batcher.clone(),
                 holding,
-                ClaimHolder::of_process(self.hostname.clone(), std::process::id() as i32),
+                ClaimHolder::of_process(self.hostname.clone(), worker_pid),
             )
             .with_telemetry(self.telemetry.clone()),
         );

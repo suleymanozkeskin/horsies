@@ -430,6 +430,7 @@ async fn an_unstarted_release_sent_again_after_a_lost_reply_is_not_held() {
             broker.statement_log(),
             task_id,
             &claim,
+            crate::worker::unstarted_reclaim::UNSTARTED_RECLAIM_DELAY,
             crate::test_support::test_deadline(),
         )
         .await
@@ -456,7 +457,14 @@ async fn an_unstarted_release_sent_again_after_a_lost_reply_is_not_held() {
         })
     };
 
-    let settled = writer.release_unstarted_with(&task, hold, send).await;
+    let settled = writer
+        .release_unstarted_with(
+            &task,
+            hold,
+            crate::worker::unstarted_reclaim::UNSTARTED_RECLAIM_DELAY,
+            send,
+        )
+        .await;
 
     assert_eq!(settled, Settlement::NotHeld);
     assert_eq!(snapshot(&pool, task_id).await["status"], "PENDING");
@@ -886,12 +894,12 @@ async fn a_refused_start_whose_charge_is_refused_waits_for_the_claim_lease() {
 }
 
 /// An unconfirmed start (a fault that may clear) is not charged, and its
-/// row is not claimed again before the reclaim delay: `next_retry_at` is
-/// at least the delay after the release, the retry count stays 0, and no
-/// attempt row is written.
+/// row is not claimed again before the reclaim wait: `next_retry_at` is
+/// from the base wait to the reclaim window after the release, the retry
+/// count stays 0, and no attempt row is written.
 #[tokio::test]
 async fn an_unconfirmed_start_is_not_charged_and_waits_before_the_next_claim() {
-    use crate::broker::claims::UNSTARTED_RECLAIM_DELAY_SECONDS;
+    use crate::worker::unstarted_reclaim::{UNSTARTED_RECLAIM_DELAY, UNSTARTED_RECLAIM_WINDOW};
     let pool = migrated_pool().await;
     let task_id = Uuid::new_v4();
     let generation = seed_claimed(&pool, task_id).await;
@@ -914,9 +922,85 @@ async fn an_unconfirmed_start_is_not_charged_and_waits_before_the_next_claim() {
     .expect("read the released row");
     assert_eq!(retry_count, 0);
     assert!(
-        wait_s >= UNSTARTED_RECLAIM_DELAY_SECONDS - 0.05,
+        wait_s >= UNSTARTED_RECLAIM_DELAY.as_secs_f64() - 0.05
+            && wait_s <= UNSTARTED_RECLAIM_WINDOW.as_secs_f64() + 0.05,
         "the next claim waits {wait_s} s"
     );
     assert_eq!(attempts(&pool, task_id).await, 0);
     remove(&pool, task_id).await;
+}
+
+/// The most wakes that the wake test reads.
+const MAX_WAKES_READ: usize = 4;
+
+/// The queue of released unstarted rows is woken once their reclaim wait
+/// passed, and the releases of one queue share the wakes of one chain, at
+/// most one wake per reclaim window: the first wake comes no sooner than
+/// the base wait after the releases, with the payload of the first
+/// release; a second wake (a row of the second release due after the
+/// first wake) comes at least one window later; then the channel stays
+/// quiet for two windows.
+#[tokio::test]
+async fn the_releases_of_one_queue_share_one_wake_per_reclaim_window() {
+    use crate::test_support::sql::TestListener;
+    use crate::worker::unstarted_reclaim::{UNSTARTED_RECLAIM_DELAY, UNSTARTED_RECLAIM_WINDOW};
+    // Timer and delivery slack of one wake.
+    const SLACK: std::time::Duration = std::time::Duration::from_millis(50);
+    let pool = migrated_pool().await;
+    let first = Uuid::new_v4();
+    let second = Uuid::new_v4();
+    let first_generation = seed_claimed(&pool, first).await;
+    let second_generation = seed_claimed(&pool, second).await;
+    let mut listener = TestListener::connect_with(&pool)
+        .await
+        .expect("open a listener");
+    listener
+        .listen("task_queue_default")
+        .await
+        .expect("listen on the queue channel");
+    let writer = writer(&pool);
+    let released_at = std::time::Instant::now();
+
+    for (task_id, generation) in [(first, first_generation), (second, second_generation)] {
+        let settled = writer
+            .settle(
+                &dispatched(task_id, generation),
+                stopped(StopReason::OwnershipUnconfirmed),
+            )
+            .await;
+        assert_eq!(settled, Settlement::Written(WrittenEnd::ClaimReleased));
+    }
+    let mut wakes: Vec<(std::time::Duration, String)> = Vec::new();
+    for _ in 0..MAX_WAKES_READ {
+        match tokio::time::timeout(UNSTARTED_RECLAIM_WINDOW * 2, listener.recv()).await {
+            Ok(received) => {
+                let wake = received.expect("receive a wake");
+                wakes.push((released_at.elapsed(), wake.payload().to_owned()));
+            }
+            Err(_quiet) => break,
+        }
+    }
+
+    let [(first_after, first_payload), rest @ ..] = wakes.as_slice() else {
+        panic!("the queue is woken within two reclaim windows");
+    };
+    assert_eq!(*first_payload, first.to_string());
+    assert!(
+        *first_after >= UNSTARTED_RECLAIM_DELAY,
+        "the queue was woken {first_after:?} after the releases"
+    );
+    match rest {
+        [] => {}
+        [(second_after, second_payload)] => {
+            assert_eq!(*second_payload, first.to_string());
+            assert!(
+                *second_after + SLACK >= *first_after + UNSTARTED_RECLAIM_WINDOW,
+                "two wakes {first_after:?} and {second_after:?} after the releases, less than \
+                 one window apart"
+            );
+        }
+        more => panic!("two releases gave {} wakes: {wakes:?}", more.len() + 1),
+    }
+    remove(&pool, first).await;
+    remove(&pool, second).await;
 }

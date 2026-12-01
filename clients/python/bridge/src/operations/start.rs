@@ -22,7 +22,8 @@ use chrono::{DateTime, Utc};
 use horsies_core::core::lifecycle::OwnedClaim;
 use horsies_core::db::WorkDeadline;
 use horsies_core::{
-    BrokerError, RunWorkflow, StartAttempt, StartOutcome, StartWindow, WindowedStart,
+    BrokerError, RunWorkflow, StartAttempt, StartFailureKind, StartOutcome, StartWindow,
+    WindowedStart,
 };
 use pyo3::prelude::*;
 use pyo3::IntoPyObjectExt;
@@ -116,15 +117,18 @@ pub struct DeadlineBeforeStart {
 /// The start failed: a failed connect, client family check or checkout
 /// (nothing sent), a failed statement (it wrote nothing, or it committed
 /// and its reply was lost, so the row may be RUNNING), or a row outside the
-/// function's contract (not retryable). Python ends the run
-/// `OWNERSHIP_UNCONFIRMED`.
+/// function's contract. `kind` is the core's kind of the failure
+/// (`StartFailureKind::of`): `UNCONFIRMED`, and Python ends the run
+/// `OWNERSHIP_UNCONFIRMED`; or `REFUSED`, and Python ends it
+/// `START_REFUSED`.
 #[pyclass(module = "horsies._core", frozen, get_all)]
 #[derive(Clone, Debug)]
 pub struct StartFailed {
     pub task_id: Uuid,
     /// The cause, with its subject.
     pub message: String,
-    pub retryable: bool,
+    /// `UNCONFIRMED` or `REFUSED` ([`StartFailureKind::as_str`]).
+    pub kind: String,
 }
 
 /// The outcome of one start.
@@ -194,7 +198,7 @@ fn failed(task_id: Uuid, error: &BrokerError) -> StartRecord {
     StartRecord::Failed(StartFailed {
         task_id,
         message: error.to_string(),
-        retryable: error.is_retryable(),
+        kind: StartFailureKind::of(error).as_str().to_owned(),
     })
 }
 
@@ -312,7 +316,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_start_keeps_its_cause_and_retry_rule() {
+    fn a_failed_start_keeps_its_cause_and_its_kind() {
         let StartRecord::Failed(failed) = start_record(
             task(),
             Err(BrokerError::ClaimContract(
@@ -322,7 +326,26 @@ mod tests {
             panic!("a failed start gives StartFailed");
         };
         assert!(failed.message.contains("0 rows"), "{}", failed.message);
-        assert!(!failed.retryable);
+        assert_eq!(failed.kind, "REFUSED");
+    }
+
+    /// A closed pool is permanent, and no statement reached the server: the
+    /// record says `UNCONFIRMED`, so Python releases the row with no
+    /// attempt charged.
+    #[test]
+    fn a_start_that_reached_no_server_is_unconfirmed() {
+        use horsies_core::db::{CheckoutFailure, NotSentCause, PoolRole, StatementFailure};
+        let closed = BrokerError::Statement(StatementFailure::NotSent {
+            statement: "start_attempt",
+            cause: NotSentCause::Checkout(CheckoutFailure::PoolClosed {
+                role: PoolRole::Main,
+            }),
+        });
+        assert!(!closed.is_retryable());
+        let StartRecord::Failed(failed) = start_record(task(), Err(closed)) else {
+            panic!("a failed start gives StartFailed");
+        };
+        assert_eq!(failed.kind, "UNCONFIRMED");
     }
 
     #[test]

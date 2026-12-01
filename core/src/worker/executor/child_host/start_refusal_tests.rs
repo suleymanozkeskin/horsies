@@ -4,7 +4,8 @@
 //! ends, with the stop `START_REFUSED`, no start and `serves_on`; the other
 //! run of the child keeps running, reports its own result, and the serve
 //! loop serves on until the stop frame. An isolated child sends the stop
-//! with `ends_itself` before it ends.
+//! with `ends_itself`, then exits with the code of a child defect (the real
+//! child host, in a probe process).
 
 use std::future::Future;
 use std::pin::Pin;
@@ -19,6 +20,8 @@ use super::cancel_tests::{
     async_task, async_work, blocking_task, context_with, dispatch, returns_one, shared_run_frame,
     thread_work, ChildFrames, LONG_TIMEOUT_MS,
 };
+use super::claim_lease_tests::run_child_host_to_its_end;
+use super::run::CHILD_DEFECT_EXIT_CODE;
 use super::seats::{
     refused_start_frame, serve_shared_async, serve_shared_thread, PollWatch, TaskServeEnd,
 };
@@ -304,4 +307,43 @@ fn an_isolated_refused_start_says_that_the_child_ends_itself() {
     assert_eq!(started_at, AttemptStart::NotReported);
     assert_eq!(task_loop, NoLeftWork::NoTaskLoop);
     assert_eq!(child, ChildAfterFrame::EndsItself);
+}
+
+/// The real child host of an isolated Rust child, whose start is refused
+/// for good: it sends the end `START_REFUSED` with `ends_itself`, then
+/// exits with the code of a child defect, which the worker reads as a
+/// child that died. The row stays CLAIMED for the worker's charge.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_isolated_child_exits_after_the_frame_of_its_refused_start() {
+    let pool = migrated_pool().await;
+    let (task_id, claimed_at) = seed_claimed(&pool, false).await;
+    let refusal = refuse_the_start_of(&pool, task_id).await;
+    let url = pool.url().to_owned();
+
+    let ended =
+        tokio::task::spawn_blocking(move || run_child_host_to_its_end(&url, task_id, claimed_at))
+            .await
+            .expect("the probe runner does not panic");
+
+    let results: Vec<&ResultFrame> = ended
+        .frames
+        .iter()
+        .filter_map(|frame| match frame {
+            ChildFrame::Result(result) => Some(result),
+            _ => None,
+        })
+        .collect();
+    let [result] = results.as_slice() else {
+        panic!("one result frame, not {:?}", ended.frames);
+    };
+    assert_eq!(result.task_id, task_id);
+    assert_eq!(
+        result.end,
+        RunEnd::StoppedBeforeRunning(StopReason::StartRefused)
+    );
+    assert_eq!(result.child, ChildAfterFrame::EndsItself);
+    assert_eq!(ended.code, Some(CHILD_DEFECT_EXIT_CODE));
+    assert_eq!(status_of(&pool, task_id).await, "CLAIMED");
+    drop_refusal(&pool, &refusal).await;
+    remove_task(&pool, task_id).await;
 }

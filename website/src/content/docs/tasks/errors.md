@@ -41,7 +41,7 @@ Errors from task execution, broker, and worker internals.
 | `TASK_BLOCKED_LOOP` | The task held the event loop of its shared async child for the block limit (5 s) or longer, before its `timeout_ms`. The worker killed the child. The retry runs in an isolated child. See [Shared Async Tasks](/horsies/workers/shared-async-tasks/#a-blocked-event-loop) | Yes, if in `retry_for` |
 | `NEIGHBOUR_BLOCKED_LOOP` | Another task held the event loop of this task's shared async child for the block limit (5 s) or longer, before this task's `timeout_ms`. The worker killed the child, with this task in it. See [Shared Async Tasks](/horsies/workers/shared-async-tasks/#a-blocked-event-loop) | Yes, if in `retry_for` |
 | `WORKFLOW_START_INCOMPLETE` | A RUNNING workflow has no node rows: its start did not finish. Recovery fails the workflow with this code | No |
-| `START_REFUSED` | The database refused the start of the attempt with an error that no resend clears, or its answer did not decode. No task code ran; the worker charges the attempt | Yes, if in `retry_for` |
+| `START_REFUSED` | The database ran the start of the attempt and refused it with a permanent SQLSTATE, or its answer did not decode. No task code ran; the worker charges the attempt. A start that never reached the server (a failed connection or login, a closed pool) or that a read-only server refused is not charged | Yes, if in `retry_for` |
 
 #### ContractCode
 

@@ -87,7 +87,15 @@ const HISTORY_CODE_SQL: &str = "
 #[derive(Clone, Copy)]
 enum ChargeRetry {
     NoRetry,
-    After { delay_s: f64 },
+    /// A retry of a row at retry count 0.
+    After {
+        delay_s: f64,
+    },
+    /// A retry that expects the retry count `expected`.
+    AtRetryCount {
+        expected: i32,
+        delay_s: f64,
+    },
 }
 
 /// The one row of a charge of `task_id` at `claimed_at` by `worker_id`.
@@ -102,6 +110,9 @@ async fn charge_at(
         match retry {
             ChargeRetry::NoRetry => ("NONE", None, None, None),
             ChargeRetry::After { delay_s } => ("RETRY", Some(0), Some(delay_s), Some("SAME_CLASS")),
+            ChargeRetry::AtRetryCount { expected, delay_s } => {
+                ("RETRY", Some(expected), Some(delay_s), Some("SAME_CLASS"))
+            }
         };
     let mut rows = session
         .client()
@@ -352,6 +363,34 @@ async fn a_row_of_another_claim_is_not_charged() {
             "{case}"
         );
     }
+}
+
+/// A retry charge that expects another retry count is a miss, and it
+/// writes nothing: the identity write has the fence of the charge, so the
+/// CLAIMED row keeps no identity, and no attempt row is written.
+#[tokio::test]
+async fn a_retry_charge_at_another_retry_count_writes_no_identity() {
+    let session = covered().await;
+    let task_id = claimed_row(&session, false).await;
+    let before = row_text(&session, task_id).await;
+
+    let row = charge(
+        &session,
+        task_id,
+        ChargeRetry::AtRetryCount {
+            expected: 5,
+            delay_s: 1.0,
+        },
+    )
+    .await;
+
+    let outcome = row.get::<_, String>("outcome");
+    assert!(
+        !["APPLIED", "RETRY_SCHEDULED"].contains(&outcome.as_str()),
+        "a miss, not {outcome}"
+    );
+    assert_eq!(row_text(&session, task_id).await, before);
+    assert_eq!(attempt_history(&session, task_id).await, Vec::new());
 }
 
 /// The charge sent again after it applied answers its replay: ALREADY_APPLIED

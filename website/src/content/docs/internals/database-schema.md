@@ -29,7 +29,7 @@ The schema is a chain of migrations. Each migration runs in its own transaction,
 | 1014 | `core/migrations/1014_key_horizon.sql` | The key horizon: `horsies_key_reservation_claim` and the CHECK `horsies_key_reservations_window_range` admit a reservation window up to 1825 days (the CHECK added `NOT VALID`) |
 | 1015 | `core/migrations/1015_key_horizon_validate.sql` | Validates the CHECK `horsies_key_reservations_window_range` of 1014, in its own transaction |
 | 1016 | `core/migrations/1016_release_unstarted_attempt.sql` | The release of an attempt whose child ran no task code: `horsies_release_unstarted_attempt` returns the row to `PENDING` in its class from `CLAIMED` (`RELEASED_CLAIMED`) or from `RUNNING` with no finalizing marker (`RELEASED_STARTED`) at the caller's owner and claim generation, with no attempt row and the retry count kept; any other row is `NOT_HELD` |
-| 1018 | `core/migrations/1018_start_refusal.sql` | The charge of a start refused for good: `horsies_finish_failed_attempt` gains the claimed-row rule `CHARGE` (a `CLAIMED` row of the caller's claim is charged as a `RUNNING` row is), and the new `horsies_charge_refused_start` records the identity of the worker that holds the claim on a `CLAIMED` row, then writes the attempt with the retry or the terminal failure. `horsies_release_unstarted_attempt` takes a fourth argument, the reclaim delay: the released row gets `next_retry_at` = now + the delay and is not claimed before it; `enqueued_at` and the retry count are kept |
+| 1018 | `core/migrations/1018_start_refusal.sql` | The charge of a start refused for good: `horsies_finish_failed_attempt` gains the claimed-row rule `CHARGE` (a `CLAIMED` row of the caller's claim is charged as a `RUNNING` row is), and the new `horsies_charge_refused_start` records the identity of the worker that holds the claim on a `CLAIMED` row, then writes the attempt with the retry or the terminal failure. `horsies_release_unstarted_attempt` takes a fourth argument, the reclaim wait (the worker sends 1 s to 1.25 s): the released row gets `next_retry_at` = now + the wait and is not claimed before it; `enqueued_at` and the retry count are kept |
 
 The files of migration 1000:
 
@@ -246,7 +246,7 @@ Live task storage.
 | `claimed_at`, `claimed_by_worker_id`, `claim_expires_at` | | Claim lease |
 | `started_at`, `finalizing_at`, `finalizing_by_worker_id` | | Start and finalization markers |
 | `worker_pid`, `worker_hostname`, `worker_process_name` | | Executing process identity |
-| `retry_count`, `max_retries`, `next_retry_at` | | Automatic retry state; `max_retries` 0-20 |
+| `retry_count`, `max_retries`, `next_retry_at` | | Automatic retry state; `max_retries` 0-20. `next_retry_at` is the time before which no claim takes the row: a scheduled retry (`retry_count` + 1), or the reclaim wait after the release of an unstarted attempt (`retry_count` unchanged). A claim does not clear it |
 | `good_until` | `timestamptz` | Expiry deadline |
 | `is_workflow_task` | `boolean` | Whether a workflow node owns the row |
 | `updated_at` | `timestamptz` | Last write |
@@ -444,7 +444,9 @@ a step of the database clock can break the order, and a write is never refused f
 Primary key: `(task_id, attempt)`. Pre-execution aborts (`CLAIM_LOST`, `OWNERSHIP_UNCONFIRMED`,
 `WORKFLOW_CHECK_FAILED`, `WORKFLOW_STOPPED`) do not create attempt rows. A start refused for good
 (`START_REFUSED`) creates one: the attempt is charged with the code `START_REFUSED`, and a row that was
-still `CLAIMED` records the worker that held the claim as its host and process.
+still `CLAIMED` records the worker that held the claim as its host and process. Such a row has
+`started_at` = `finished_at` (the database time of the charge, a run of zero length); the history row
+of a terminal failure has `terminalization_kind` `FAIL_RUNNING` and `started_at` NULL.
 
 ## horsies_heartbeats
 

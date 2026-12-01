@@ -195,16 +195,16 @@ class TestSetRunning:
                 _record(
                     core.StartFailed,
                     message='statement `start_attempt` has an unknown outcome',
-                    retryable=True,
+                    kind='UNCONFIRMED',
                 ),
             ],
         )
 
         assert _confirm(handle) == StoppedBeforeRunning('OWNERSHIP_UNCONFIRMED')
 
-    def test_a_start_that_no_resend_clears_is_start_refused(self) -> None:
-        """A start that no resend clears gives START_REFUSED: the seat ends
-        with it, the child keeps running, and the worker charges the attempt
+    def test_a_start_refused_for_good_is_start_refused(self) -> None:
+        """A start refused for good gives START_REFUSED: the seat ends with
+        it, the child keeps running, and the worker charges the attempt
         ``START_REFUSED`` under the retry policy, instead of releasing a row
         that the next claim takes again at once."""
         handle = _Handle(
@@ -212,7 +212,7 @@ class TestSetRunning:
                 _record(
                     core.StartFailed,
                     message='horsies_start_attempt returned 0 rows',
-                    retryable=False,
+                    kind='REFUSED',
                 ),
             ],
         )
@@ -370,11 +370,25 @@ class TestMissedStart:
         handle = _Handle(
             starts=[_missed('WORKFLOW_PAUSED')],
             stops=[
-                _record(core.StopBeforeStartFailed, message='connection lost', retryable=True),
+                _record(core.StopBeforeStartFailed, message='connection lost', kind='UNCONFIRMED'),
             ],
         )
 
         assert _confirm(handle) == StoppedBeforeRunning('OWNERSHIP_UNCONFIRMED')
+
+    def test_a_stop_refused_for_good_is_start_refused(self) -> None:
+        handle = _Handle(
+            starts=[_missed('WORKFLOW_PAUSED')],
+            stops=[
+                _record(
+                    core.StopBeforeStartFailed,
+                    message='statement `stop_before_start` was refused: ERROR P0001',
+                    kind='REFUSED',
+                ),
+            ],
+        )
+
+        assert _confirm(handle) == StoppedBeforeRunning('START_REFUSED')
 
 
 def _mark(handle: Any) -> MarkerEnd:

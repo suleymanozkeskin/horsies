@@ -139,8 +139,9 @@ async def _confirm_ownership_and_set_running(
     failure record of the core and a ``CoreError`` of the core boundary
     become ``OWNERSHIP_UNCONFIRMED``, except ``CoreStopped`` and
     ``ForkedAfterCoreStart`` (``start_ended_by``), and a failed start
-    statement whose cause no resend clears, which gives START_REFUSED
-    (``start_failed_of``). The core bounds each write of the
+    statement or a failed stop of a workflow task whose start missed that
+    the core gives the kind ``REFUSED``, which gives START_REFUSED
+    (``start_failed_of``, ``stopped_before_start_of``). The core bounds each write of the
     attempt by ``RUNNING_ATTEMPT_TIMEOUT_S`` (its ``START_ATTEMPT_BOUND``): a
     start that waits on a row lock gets a cancel request at its bound and
     ends with a failure record, and it does not commit after the bound. The

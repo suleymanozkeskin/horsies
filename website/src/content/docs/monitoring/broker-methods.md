@@ -153,7 +153,8 @@ elif result.ok_value is not None:
     info = result.ok_value
     print(f"{info.task_name} {info.retry_count}/{info.max_retries}")
     if info.next_retry_at:
-        print(f"Next retry at: {info.next_retry_at}")
+        # A scheduled retry, or the wait after an unconfirmed start.
+        print(f"Not claimed before: {info.next_retry_at}")
 ```
 
 ### `mark_stale_tasks_as_failed(stale_threshold_ms: int = 300_000, finalizing_stale_threshold_ms: int = 300_000) -> DatabaseResult[int]`

@@ -134,18 +134,22 @@ fn a_loss_after_the_stop_of_a_lost_claim_is_a_lost_claim_end() {
 }
 
 /// A child that said it ends itself is replaced by its exit code: the
-/// core-stopped code is `CoreStopped`; the exit code 1 of an isolated child
-/// after a start refused for good, and an exit not seen, are a child that
-/// died.
+/// core-stopped code is `CoreStopped`, the memory-limit code is
+/// `MemoryLimit`; the exit code 1 of an isolated child after a start
+/// refused for good, and an exit not seen, are a child that died.
 #[test]
 fn a_child_that_ends_itself_is_replaced_by_its_exit_code() {
     use super::own_end_reason;
     use crate::telemetry::labels::ReplaceReason;
-    use crate::worker::executor::protocol::CORE_STOPPED_EXIT_CODE;
+    use crate::worker::executor::protocol::{CORE_STOPPED_EXIT_CODE, MEMORY_LIMIT_EXIT_CODE};
     for (exit, reason) in [
         (
             ChildExit::Reaped(ReapedExit::ExitedWith(CORE_STOPPED_EXIT_CODE)),
             ReplaceReason::CoreStopped,
+        ),
+        (
+            ChildExit::Reaped(ReapedExit::ExitedWith(MEMORY_LIMIT_EXIT_CODE)),
+            ReplaceReason::MemoryLimit,
         ),
         (
             ChildExit::Reaped(ReapedExit::ExitedWith(1)),

@@ -967,7 +967,7 @@ fn wake_when_retry_due(
 /// now, from a spawned task. A failed wake is logged: the row is PENDING
 /// and the worker's poll finds it. `log` names the attempt whose write made
 /// the row due later.
-pub(crate) fn wake_queue_after(
+fn wake_queue_after(
     broker: &PostgresBroker,
     task_id: Uuid,
     log: AttemptLog,

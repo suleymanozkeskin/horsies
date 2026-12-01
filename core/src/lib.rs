@@ -140,6 +140,7 @@ pub use crate::broker::stale_recovery::{
     StaleClaimsRequeueFailed, StaleClaimsRequeuePass, StaleRunningPass, StaleRunningThresholds,
     ThresholdMs, ThresholdOutOfRange, STALE_CLAIMED_REQUEUE_MAX_BATCHES_PER_PASS,
 };
+pub use crate::broker::start_failure::StartFailureKind;
 pub use crate::broker::{
     CancelAnswer, CancelTaskError, EnqueueRefusal, EnqueueRefusalCause, OrphanSelfHeal, SendKind,
     StopBeforeStart, StopMove, WorkflowRetentionFailed, WorkflowRetentionPass,

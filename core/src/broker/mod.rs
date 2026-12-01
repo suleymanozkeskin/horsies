@@ -47,6 +47,7 @@ pub mod slot_health;
 pub mod stale_recovery;
 #[cfg(test)]
 mod start_deadline_tests;
+pub mod start_failure;
 pub mod task_lists;
 pub mod task_workflow_node;
 pub mod terminalization;

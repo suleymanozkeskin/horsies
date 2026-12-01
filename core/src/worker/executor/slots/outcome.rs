@@ -54,7 +54,7 @@ use crate::broker::attempt_writes::{
 };
 use crate::broker::claims::{
     release_claims, release_unstarted_attempt, ReleaseBatch, ReleaseClaims, ReleaseOutcome,
-    ReleasePlacement, UnstartedRelease, UNSTARTED_RECLAIM_DELAY_SECONDS,
+    ReleasePlacement, UnstartedRelease,
 };
 use crate::broker::{BrokerError, PostgresBroker};
 use crate::core::config::payload::{enforce_payload_policy, PayloadKind, PayloadPolicy};
@@ -74,7 +74,7 @@ use crate::worker::end_write_span::{
 use crate::worker::execution::{
     end_write_deadline, persist_failed_attempt, persist_refused_start, persist_undecodable_result,
     persist_unreported_attempt, persist_workflow_success, phase_retry_delay, run_phase2,
-    wake_queue_after, FinalizeError, FinalizeOutcome, FinalizeStage, Phase2Work, PhaseTwoForm,
+    FinalizeError, FinalizeOutcome, FinalizeStage, Phase2Work, PhaseTwoForm,
     UnreportedAttemptWrite, WriteFailure,
 };
 use crate::worker::executor::protocol::{
@@ -85,6 +85,7 @@ use crate::worker::finalize_batch::{
     BatchWriteError, FinalizeBatcher, PlainSuccess, RowNotWritten,
 };
 use crate::worker::retry::{admit_retry, RetryAdmission};
+use crate::worker::unstarted_reclaim::{reclaim_delay, ReclaimWakes};
 use crate::workflow_engine::child_spec::ChildSpecSource;
 
 /// The text of a worker failure with no detail (Python
@@ -1072,6 +1073,9 @@ pub struct OutcomeWriter {
     /// Where each finalize write sent again, each end that is not held, and
     /// each span that ends are counted.
     telemetry: WorkerTelemetry,
+    /// The wakes of the queues of released unstarted rows: one per queue
+    /// per reclaim window.
+    reclaim_wakes: ReclaimWakes,
 }
 
 /// What one stage of an end write sends: its first write, the write of each
@@ -1104,6 +1108,7 @@ impl OutcomeWriter {
             successes,
             holding,
             telemetry: WorkerTelemetry::Off,
+            reclaim_wakes: ReclaimWakes::default(),
         }
     }
 
@@ -1747,9 +1752,10 @@ impl OutcomeWriter {
     /// its class from CLAIMED (the start did not commit) or from RUNNING
     /// with no finalizing marker (the start committed and its reply was
     /// lost), with no attempt charged; a row in any other state is left
-    /// alone. A released row is not claimed again before the reclaim delay
-    /// ([`UNSTARTED_RECLAIM_DELAY_SECONDS`]); its queue is woken when the
-    /// delay ends.
+    /// alone. A released row is not claimed again before its reclaim wait
+    /// ([`reclaim_delay`], chosen once for every send of the release); its
+    /// queue is woken when the wait ends, at most once per queue per reclaim
+    /// window ([`ReclaimWakes`]).
     ///
     /// A RUNNING row has no claim lease to return it, so this release is an
     /// end of the attempt under the end-write span, not under
@@ -1764,17 +1770,22 @@ impl OutcomeWriter {
     /// [`Settlement::EndWriteSpanEnded`], and stale recovery decides the row.
     async fn release_unstarted(&self, task: &ClaimedTask, hold: WriteHold) -> Settlement {
         let claim = fence(task, &self.worker_id);
-        let send = |send: EndSend| Box::pin(self.release_unstarted_once(task, &claim, send));
-        self.release_unstarted_with(task, hold, send).await
+        let reclaim_wait = reclaim_delay();
+        let send =
+            |send: EndSend| Box::pin(self.release_unstarted_once(task, &claim, reclaim_wait, send));
+        self.release_unstarted_with(task, hold, reclaim_wait, send)
+            .await
     }
 
     /// [`OutcomeWriter::release_unstarted`] with `send` as one send of the
-    /// release: the sends within the span of `hold`, each send again
-    /// counted and logged, then the settlement. A test scripts `send`.
+    /// release with the reclaim wait `reclaim_wait`: the sends within the
+    /// span of `hold`, each send again counted and logged, then the
+    /// settlement. A test scripts `send`.
     pub(super) async fn release_unstarted_with<S, Fut>(
         &self,
         task: &ClaimedTask,
         hold: WriteHold,
+        reclaim_wait: Duration,
         send: S,
     ) -> Settlement
     where
@@ -1809,7 +1820,7 @@ impl OutcomeWriter {
             send_again,
         )
         .await;
-        let settled = self.settle_unstarted_release(task, &hold, outcome);
+        let settled = self.settle_unstarted_release(task, &hold, reclaim_wait, outcome);
         // The release ended with an answer, a refusal or the span end: the
         // held ends no longer count it.
         drop(hold);
@@ -1817,7 +1828,8 @@ impl OutcomeWriter {
     }
 
     /// One send of the release of an unstarted attempt of `task` at `claim`,
-    /// with the end-write deadline of `send`.
+    /// with the reclaim wait `reclaim_wait` and the end-write deadline of
+    /// `send`.
     ///
     /// Errors: a phase-1 [`FinalizeError`], with what the send left
     /// ([`WriteFailure::of_broker_error`]).
@@ -1825,6 +1837,7 @@ impl OutcomeWriter {
         &self,
         task: &ClaimedTask,
         claim: &OwnedClaim,
+        reclaim_wait: Duration,
         send: EndSend,
     ) -> Result<UnstartedRelease, FinalizeError> {
         let deadline = end_write_deadline(&self.broker, task.task_id, send.span_left)?;
@@ -1837,6 +1850,7 @@ impl OutcomeWriter {
             self.broker.statement_log(),
             task.task_id,
             claim,
+            reclaim_wait,
             deadline,
         )
         .await
@@ -1845,11 +1859,13 @@ impl OutcomeWriter {
 
     /// The settlement of the sends of the release of an unstarted attempt,
     /// with its log line and its count. `hold` is the hold of the release,
-    /// for the log line of a span that ended.
+    /// for the log line of a span that ended; a release wakes the queue of
+    /// the row once `reclaim_wait` passed ([`ReclaimWakes::wake_when_due`]).
     fn settle_unstarted_release(
         &self,
         task: &ClaimedTask,
         hold: &EndHold,
+        reclaim_wait: Duration,
         outcome: StageOutcome<UnstartedRelease>,
     ) -> Settlement {
         match outcome {
@@ -1865,14 +1881,14 @@ impl OutcomeWriter {
                     released.answer(),
                 );
                 self.telemetry.unstarted_released(released);
-                // The row is due again after the reclaim delay: wake its
-                // queue then, as a charged retry wakes it at its time.
-                wake_queue_after(
+                // The row is due again after its reclaim wait: wake its
+                // queue then, as a charged retry wakes it at its time; the
+                // releases of one queue in one window share one wake.
+                self.reclaim_wakes.wake_when_due(
                     &self.broker,
+                    &task.queue_name,
                     task.task_id,
-                    task.log(),
-                    task.queue_name.clone(),
-                    Duration::from_secs_f64(UNSTARTED_RECLAIM_DELAY_SECONDS),
+                    reclaim_wait,
                 );
                 Settlement::Written(WrittenEnd::ClaimReleased)
             }
