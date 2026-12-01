@@ -60,8 +60,8 @@ use crate::Horsies;
 pub use horsies_core::{
     CallerColumn, CallerRow, CallerStatement, CallerTransaction, CallerType, EnqueueRetention,
     IdempotencyKeyError, NotEligibleReason, RecordedFamily, RegisteredTaskCodes, RerunApplied,
-    RerunCommand, RerunEnqueuePolicy, RerunError, RerunInError, RerunInErrorCode, RerunOutcome,
-    RerunRefused, SqlStateCode, SqlStateCodeRefused, SqlStateOf, StatementValue, TaskAbsenceReason,
+    InputDisposition, RefusalDetail, RerunCommand, RerunEnqueuePolicy, RerunError, RerunInError,
+    RerunInErrorCode, RerunOutcome, RerunRefused, REFUSAL_DETAIL_MAX_BYTES, SqlStateCode, SqlStateCodeRefused, SqlStateOf, StatementValue, TaskAbsenceReason,
     UnknownStoredFamily, Uuid7Error,
 };
 #[cfg(feature = "sqlx")]
@@ -75,7 +75,7 @@ pub use tokio_postgres_adapter::TokioPostgresCaller;
 /// The command id of a task send has other answer types: the two cannot be
 /// passed for each other.
 ///
-/// ```compile_fail
+/// ```compile_fail,E0308
 /// use horsies::rerun::RerunCommandId;
 /// use horsies::{CommandId, TaskSendApplied, TaskSendRefused};
 ///
@@ -88,7 +88,8 @@ pub use tokio_postgres_adapter::TokioPostgresCaller;
 pub type RerunCommandId = CommandId<RerunApplied, RerunRefused>;
 
 /// The error of a rerun in the caller's transaction on a caller's driver
-/// with the error `D`: a refusal carries the [`RerunCommandId`].
+/// with the error `D`: a refusal carries the [`RerunCommandId`]. Public, as
+/// the send's `TaskSendInFailure` is.
 pub type RerunInFailure<D> = RerunInError<D, RerunCommandId>;
 
 impl CommandAnswer<RerunRefused> for RerunApplied {}
@@ -182,7 +183,7 @@ async fn rerun_command_in<C: CallerTransaction>(
     let (caller, database) = transaction.parts();
     let database = database.name().clone();
     declared_on(&handle, &database).map_err(RerunInError::AppDatabaseNotDeclared)?;
-    let command_id = horsies_core::CommandId::mint().map_err(RerunInError::IdMintRefused)?;
+    let command_id = horsies_core::CommandId::mint().map_err(RerunInError::of_mint_refused)?;
     let broker = handle.broker().await.map_err(|error| {
         RerunInError::HandleConnectFailed(horsies_core::SendInHandleError::Connect(error))
     })?;

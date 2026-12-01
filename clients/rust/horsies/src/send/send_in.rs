@@ -394,8 +394,10 @@ type TaskSendCommandId<T, E> = CommandId<TaskSendApplied<T, E>, TaskSendRefused>
 
 /// The error of a send in the caller's transaction of a task with output
 /// `T` and code type `E`, on a caller's driver with the error `D`: a
-/// refusal carries the typed command id.
-pub(crate) type TaskSendInFailure<T, E, D> = TaskSendInError<D, TaskSendCommandId<T, E>>;
+/// refusal carries the typed command id. Public, as the rerun's
+/// `RerunInFailure` is.
+pub type TaskSendInFailure<T, E, D> =
+    TaskSendInError<D, CommandId<TaskSendApplied<T, E>, TaskSendRefused>>;
 
 impl<A, T, E> TaskFunction<A, T, E>
 where

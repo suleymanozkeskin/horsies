@@ -96,7 +96,7 @@ async fn rerun_with_audit(
         // The source is live: the transaction holds only the answer.
         Err(RerunInError::Refused {
             command_id,
-            refusal: RerunRefused::SourceLive,
+            refusal: RerunRefused::SourceLive { .. },
         }) => {
             transaction.commit().await?;
             return Ok(command_id);
@@ -121,11 +121,12 @@ async fn rerun_answer(app: &Horsies, command_id: &RerunCommandId) -> Option<Uuid
 
 - Resolve the app database once, at startup: `app.app_database("core")` gives the `DeclaredAppDatabase` for each `AppTransaction`.
 - In order: the app database on the app's handle, the mint of the command id, the connect of the handle with its schema install and its installation id (on the handle's own connections), then two statements on the caller's transaction.
-- The first statement checks the release line and the installation of the app's handle, then reads the source. It keeps an `ACCESS SHARE` lock on the history leaf of the source until the transaction ends.
-- The second statement writes the new task of an eligible source (it first claims the idempotency key of a keyed rerun), or records the refusal of the source. Each statement checks the release line and the installation before it writes.
+- The first statement checks the release line and the installation of the app's handle, then reads the source. It keeps an `ACCESS SHARE` lock on `horsies_release_line` and on the history leaf of the source until the transaction ends. The prune of that leaf waits for your transaction, and while the prune waits, the readers and writers of that leaf wait behind it, up to the prune's `lock_timeout`. Keep the transaction short.
+- The second statement writes the new task of an eligible source (it first claims the idempotency key of a keyed rerun), or records the refusal of the source. It checks the release line and the installation again before it writes: the check of the line repeats what the read already holds, so each statement is safe alone; the check of the installation catches a reset of the installation id that commits between the two statements.
 - The call returns `Queued` with a `RerunCommandId`: the id of the new task. It commits nothing, rolls back nothing and changes no setting. The caller's commit keeps the new task (or the answer) and the key claim; its rollback drops them.
 - A refusal that the statements know returns at the call as `RerunInError::Refused { command_id, refusal }`. Its answer is recorded, so after the commit `app.command_result(&command_id)` gives the same refusal. The transaction stays usable.
 - The new task is sent at the time of the decision between the two statements.
+- Two reruns of one source without a key write two tasks. To make a rerun repeatable, give it a key made from the source and your own action, for example `RerunCommand::new(source_task_id, None, Some(format!("rerun:{source_task_id}:{action_id}")))`. The same key and the same source replay the first task (`KeyReplayed`); the same key with another source is a `KeyConflict`.
 - `TokioPostgresCaller` runs each statement unnamed in one round trip (`query_typed_one`). `SqlxCaller` runs it unnamed in two: sqlx parses and describes an unnamed statement, then binds and executes it. A PgBouncer transaction pool with `max_prepared_statements = 0` serves both.
 
 ### The Answer of a Rerun
@@ -136,25 +137,29 @@ async fn rerun_answer(app: &Horsies, command_id: &RerunCommandId) -> Option<Uuid
 |--------|---------|
 | `Applied(RerunApplied::Enqueued { new_task_id, source_task_id, rerun_root_task_id })` | The rerun wrote the new task; `new_task_id` is the command id |
 | `Applied(RerunApplied::KeyReplayed { existing_task_id })` | The idempotency key held a task of the same rerun command; no task was written |
-| `Refused(RerunRefused)` | The rerun was refused; it wrote only its answer |
+| `Refused(RerunRefused)` | The rerun was refused; it wrote only its answer. Each refusal names `source_task_id` |
 | `NotRecorded` | The caller's transaction has not committed, it rolled back, the rerun wrote nothing (a retention class that is not registered), or the answer is past its retention |
 
 A rerun whose statements ran in the horsies database is never `Pending`.
 
 `RerunRefused`:
 
-| Variant | Meaning | Recorded |
-|---------|---------|----------|
-| `SourceLive` | The source has not ended | Yes |
-| `SourceAbsent { reason }` | No record has the source; `reason` is a `TaskAbsenceReason` | Yes |
-| `SourceCorrupt { detail }` | The source history row does not decode | Yes |
-| `NotEligible { reason }` | `NotEligibleReason::CompletedSource` or `WorkflowTask` | Yes |
-| `InputUnavailable { disposition }` | The source stores no input; `disposition` is the stored reason, for example `DECLINED_BY_POLICY` or `OVER_BOUND` | Yes |
-| `InputCorrupt { detail }` | The stored input fails its integrity or shape check | Yes |
-| `KeyConflict { owner_task_id }` | Another command holds the idempotency key; `owner_task_id` is its task | Yes |
-| `RetentionClassNotRegistered { class_key }` | The database has no retention class `class_key`. Rerun again in a new transaction once the class is registered | No |
+Every variant carries `source_task_id`, the source of the rerun.
 
-A recorded answer lives for the retention period of the rerun's class; it does not expire for the class `forever`.
+| Variant | Meaning | Retry | Recorded |
+|---------|---------|-------|----------|
+| `SourceLive { source_task_id }` | The source has not ended | `WhenCauseClears`: a new rerun (a new command id) after the source ends; under `REPEATABLE READ` or `SERIALIZABLE`, in a new transaction. The recorded answer of this command stays `SourceLive` | Yes |
+| `SourceAbsent { source_task_id, reason }` | No record has the source; `reason` is a `TaskAbsenceReason` | `Never` | Yes |
+| `SourceCorrupt { source_task_id, detail }` | The source history row does not decode | `Never` | Yes |
+| `NotEligible { source_task_id, reason }` | `NotEligibleReason::CompletedSource` or `WorkflowTask` | `Never` | Yes |
+| `InputUnavailable { source_task_id, disposition }` | The source stores no input; `disposition` is an `InputDisposition`: `OverBound`, `DeclinedByPolicy` or `NeverEligible` | `Never` | Yes |
+| `InputCorrupt { source_task_id, detail }` | The stored input fails its integrity or shape check | `Never` | Yes |
+| `KeyConflict { source_task_id, owner_task_id }` | Another command holds the idempotency key; `owner_task_id` is its task | `Never` | Yes |
+| `RetentionClassNotRegistered { source_task_id, class_key }` | The database has no retention class `class_key` | `InNewTransaction`: rerun again in a new transaction once the class is registered | No |
+
+`detail` is a `RefusalDetail`: the text of the decode error, with each control character written as `\u{..}`, at most 1024 bytes (`REFUSAL_DETAIL_MAX_BYTES`; a longer text ends with ` [truncated]`).
+
+Answer rows: one row per recorded refusal and per key replay, about 200 bytes plus its detail. A row lives for the retention period of the rerun's class; it does not expire for the class `forever`. Rows ≈ (recorded refusals + key replays per second) × the class period.
 
 ### Errors
 
@@ -164,7 +169,7 @@ A recorded answer lives for the retention period of the rerun's class; it does n
 |---------|------|-------------------|
 | `AppDatabaseNotDeclared` | The app does not declare the app database of the transaction | Unchanged |
 | `HandleConnectFailed(SendInHandleError)` | The app's handle could not connect, install the schema, check the client family or read the installation id | Unchanged |
-| `IdMintRefused(Uuid7Error)` | The command id could not be minted | Unchanged |
+| `ValidationFailed { message, cause }` | A check before any statement refused the rerun: the command id could not be minted. The send gives the same variant | Unchanged |
 | `ReleaseLineAdvanced { stored, own, seen }` | The database admits a newer release line than this build's | Usable, nothing written (`seen: FenceAnswered`); aborted (`seen: MissingFunction`) |
 | `ReleaseLineNotYetAdvanced { stored, own }` | The database does not admit this build's line yet. Retry after the line settles | Usable, nothing written |
 | `TransactionOnOtherDatabase { database, expected, found }` | The transaction runs on a horsies database of another installation | Usable, nothing written |
