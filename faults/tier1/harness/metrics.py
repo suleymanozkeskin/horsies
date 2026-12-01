@@ -15,6 +15,15 @@ from dataclasses import dataclass
 from typing import Final
 
 DEFAULT_METRICS_TIMEOUT_S: Final = 3.0
+FLEET_QUERY_NAMES: Final[tuple[str, ...]] = (
+    'queue_tasks',
+    'oldest_pending',
+    'workers',
+    'class_coverage',
+    'workflows',
+    'schedules',
+    'schema_version',
+)
 
 _SAMPLE_LINE_RE: Final = re.compile(
     r'^([a-zA-Z_:][a-zA-Z0-9_:]*)'
@@ -101,6 +110,65 @@ def parse_unstarted_released(text: str) -> dict[str, int]:
     }
 
 
+@dataclass(frozen=True, slots=True)
+class FleetMetricsSnapshot:
+    """Parsed fleet collector Prometheus metrics from ``GET /metrics``."""
+
+    failed_by_query: Mapping[str, int]
+    errors_by_query: Mapping[str, int]
+    schema_version_present: bool
+    schema_version_value: int | None
+
+    @property
+    def failed_queries_count(self) -> int:
+        return sum(1 for v in self.failed_by_query.values() if v == 1)
+
+    @property
+    def healthy_queries_count(self) -> int:
+        return sum(1 for v in self.failed_by_query.values() if v == 0)
+
+    @property
+    def total_errors(self) -> int:
+        return sum(self.errors_by_query.values())
+
+
+def parse_fleet_metrics(text: str) -> FleetMetricsSnapshot:
+    """Parse fleet collector failure gauges, error counters, and ``horsies_schema_version``. Pure."""
+    failed: dict[str, int] = {}
+    errors: dict[str, int] = {}
+    schema_present = False
+    schema_val: int | None = None
+
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith('#'):
+            continue
+        match = _SAMPLE_LINE_RE.match(line)
+        if match is None:
+            continue
+        name = match.group(1)
+        sample_labels = _parse_labels(match.group(2))
+        val = float(match.group(3))
+        if name == 'horsies_exporter_collect_failed':
+            query = sample_labels.get('query')
+            if query:
+                failed[query] = int(round(val))
+        elif name == 'horsies_exporter_collect_errors_total':
+            query = sample_labels.get('query')
+            if query:
+                errors[query] = int(round(val))
+        elif name == 'horsies_schema_version' and not sample_labels:
+            schema_present = True
+            schema_val = int(round(val))
+
+    return FleetMetricsSnapshot(
+        failed_by_query=failed,
+        errors_by_query=errors,
+        schema_version_present=schema_present,
+        schema_version_value=schema_val,
+    )
+
+
 def parse_recovery_pass_failures(text: str, *, step: str) -> int:
     """Parse ``horsies_recovery_pass_failures_total`` for one recovery ``step``. Pure."""
     return int(
@@ -112,6 +180,11 @@ def parse_recovery_pass_failures(text: str, *, step: str) -> int:
             ),
         ),
     )
+
+
+def parse_held_ends(text: str) -> int:
+    """Parse ``horsies_finalize_held_ends`` gauge value from worker ``/metrics``. Pure."""
+    return int(round(parse_prometheus_counter_sum(text, 'horsies_finalize_held_ends')))
 
 
 class WorkerMetricsClient:

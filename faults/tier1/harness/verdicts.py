@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Final, assert_never
 
+from faults.tier1.harness.db import PostgresProbeResult
 from faults.tier1.harness.docker_ctl import ChildProcState
 from faults.tier1.harness.report import Verdict
 
@@ -110,12 +111,34 @@ class L1SubcaseObservation:
     outage_tolerance_s: float
     returning_spread_ms: float
     max_returning_spread_ms: float
-    pause_terminal_epoch_proven: bool
+    terminal_epoch_proven: bool
+    started_before_fault_proven: bool
     completed_during_outage: bool
     terminal_during_outage: bool
     completed_count: int
     status: str
     error_code: str | None
+    attempts_total: int | None = None
+    single_attempt_tasks_count: int | None = None
+    verified_results_count: int | None = None
+    result_mismatches_count: int = 0
+    never_terminal_count: int = 0
+    metrics_scraped: bool = True
+    held_ends_max_during_outage: int = 1
+    outage_overflow_tolerance_s: float = 5.0
+    declared_tolerance_margin_s: float = 1.0
+    max_db_flush_after_restore_s: float | None = 0.0
+    db_flush_upper_bound_s: float = 20.0
+    worker_running_after: bool = True
+    worker_exit_code: int = 0
+    worker_restart_count: int = 0
+    pre_outage_backends_connected: bool = True
+    refuse_backends_dropped_to_zero: bool = True
+    refuse_backends_zero_before_restore: bool = True
+    blackhole_backends_present_before_restore: bool = True
+    pause_probe_initial: PostgresProbeResult = PostgresProbeResult.NO_ANSWER_WITHIN_TIMEOUT
+    pause_probe_before_unpause: PostgresProbeResult = PostgresProbeResult.NO_ANSWER_WITHIN_TIMEOUT
+    setup_failed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,68 +146,181 @@ class L1Observation:
     is_default_bounds: bool
     fail_closed_window_s: float
     cases: tuple[L1SubcaseObservation, ...]
+    outage_tolerance_s: float | None = None
+    cleanup_failed: bool = False
 
 
 def _l1_subcase_proof_label(case: L1SubcaseObservation) -> str:
     match case.fault_mode:
         case L1FaultMode.REFUSE:
-            mechanism = 'toxiproxy_refuse'
+            mechanism = 'toxiproxy_refuse/pg_backends=0_start_and_end'
         case L1FaultMode.BLACKHOLE:
-            mechanism = 'toxiproxy_blackhole'
+            mechanism = 'toxiproxy_blackhole/pg_backends_present'
         case L1FaultMode.PAUSE:
-            mechanism = 'postgres_paused=True'
+            mechanism = (
+                f'postgres_paused=True/'
+                f'probes={case.pause_probe_initial.value}+{case.pause_probe_before_unpause.value}'
+            )
         case _ as unreachable:
             assert_never(unreachable)
-    return f'{case.case_id}({mechanism}/{case.execution_mode.value}x{case.batch_size})'
+    attempts = case.batch_size if case.attempts_total is None else case.attempts_total
+    single_att = (
+        case.batch_size
+        if case.single_attempt_tasks_count is None
+        else case.single_attempt_tasks_count
+    )
+    verified = (
+        case.batch_size
+        if case.verified_results_count is None
+        else case.verified_results_count
+    )
+    return (
+        f'{case.case_id}({mechanism}/{case.execution_mode.value}x{case.batch_size},'
+        f'held_ends_max={case.held_ends_max_during_outage},'
+        f'completed={case.completed_count}/{case.batch_size},'
+        f'verified_results={verified}/{case.batch_size},'
+        f'single_attempt={single_att}/{case.batch_size},'
+        f'attempts={attempts},never_terminal={case.never_terminal_count},'
+        f'worker_alive={case.worker_running_after},restarts={case.worker_restart_count})'
+    )
+
+
+def _evaluate_l01_subcase(
+    case: L1SubcaseObservation,
+    *,
+    is_default_bounds: bool,
+    fail_closed_window_s: float,
+    outage_tolerance_s: float | None,
+) -> tuple[Verdict, str | None]:
+    """Evaluate one L1 sub-case independently: SETUP_FAILED, INCONCLUSIVE before RED, then GREEN/RED."""
+    if case.setup_failed:
+        return Verdict.SETUP_FAILED, None
+
+    outage_proven = (
+        case.outage_proven_initial
+        and case.outage_proven_after_returning
+        and case.outage_proven_before_restore
+    )
+    if not outage_proven:
+        return Verdict.INCONCLUSIVE, None
+    if case.fault_mode is L1FaultMode.REFUSE and (
+        not case.pre_outage_backends_connected
+        or not case.refuse_backends_dropped_to_zero
+        or not case.refuse_backends_zero_before_restore
+    ):
+        return Verdict.INCONCLUSIVE, None
+    if case.fault_mode is L1FaultMode.BLACKHOLE and (
+        not case.pre_outage_backends_connected
+        or not case.blackhole_backends_present_before_restore
+    ):
+        return Verdict.INCONCLUSIVE, None
+    if case.fault_mode is L1FaultMode.PAUSE and (
+        case.pause_probe_initial is not PostgresProbeResult.NO_ANSWER_WITHIN_TIMEOUT
+        or case.pause_probe_before_unpause is not PostgresProbeResult.NO_ANSWER_WITHIN_TIMEOUT
+    ):
+        return Verdict.INCONCLUSIVE, None
+    if not case.mode_proven or not case.marker_ids_match_sent:
+        return Verdict.INCONCLUSIVE, None
+    if not case.started_before_fault_proven or not case.terminal_epoch_proven:
+        return Verdict.INCONCLUSIVE, None
+    if not case.metrics_scraped or case.held_ends_max_during_outage < 1:
+        return Verdict.INCONCLUSIVE, None
+    if (
+        case.effective_outage_after_last_return_s is None
+        or case.effective_outage_after_last_return_s
+        < (case.outage_s - case.outage_tolerance_s)
+        or case.effective_outage_after_last_return_s
+        > (case.outage_s + case.outage_overflow_tolerance_s)
+    ):
+        return Verdict.INCONCLUSIVE, None
+    if (
+        outage_tolerance_s is not None
+        and (case.effective_outage_after_last_return_s + case.declared_tolerance_margin_s)
+        > outage_tolerance_s
+    ):
+        return Verdict.INCONCLUSIVE, None
+    if case.batch_size > 1 and case.returning_spread_ms > case.max_returning_spread_ms:
+        return Verdict.INCONCLUSIVE, None
+    # Any task whose PostgreSQL completed_at preceded restore missed the outage window.
+    # A task reaching FAILED during the outage is not a missed window and is evaluated below.
+    if case.completed_during_outage:
+        return Verdict.INCONCLUSIVE, None
+    # External SIGKILL (137, e.g. OOM or harness kill) is not a product fail-closed/crash -> INCONCLUSIVE.
+    if not case.worker_running_after and case.worker_exit_code == SIGKILL_EXIT_CODE:
+        return Verdict.INCONCLUSIVE, None
+
+    frag = _l1_subcase_proof_label(case)
+    attempts_ok = (
+        (case.attempts_total is None or case.attempts_total == case.batch_size)
+        and (
+            case.single_attempt_tasks_count is None
+            or case.single_attempt_tasks_count == case.batch_size
+        )
+    )
+    results_ok = (
+        (
+            case.verified_results_count is None
+            or case.verified_results_count == case.batch_size
+        )
+        and case.result_mismatches_count == 0
+    )
+    flush_ok = (
+        case.max_db_flush_after_restore_s is not None
+        and case.max_db_flush_after_restore_s <= case.db_flush_upper_bound_s
+    )
+    worker_ok = case.worker_running_after and case.worker_restart_count == 0
+    succeeded = (
+        case.never_terminal_count == 0
+        and case.status == 'COMPLETED'
+        and case.completed_count == case.batch_size
+        and attempts_ok
+        and results_ok
+        and flush_ok
+        and worker_ok
+    )
+    if succeeded:
+        return Verdict.GREEN, frag
+
+    effective_window = (
+        min(fail_closed_window_s, outage_tolerance_s)
+        if outage_tolerance_s is not None
+        else fail_closed_window_s
+    )
+    if is_default_bounds or case.outage_s < effective_window:
+        return Verdict.RED, frag
+    return Verdict.INCONCLUSIVE, frag
 
 
 def decide_l01_verdict(obs: L1Observation) -> VerdictDecision:
-    """Decide L1 verdict across refuse, blackhole, pause, shared-mode, and batch subcases. Pure."""
+    """Decide L1 verdict across refuse, blackhole, pause, shared-mode, and batch subcases. Pure.
+
+    Evaluates each sub-case independently so a proven RED in one sub-case is never
+    hidden by INCONCLUSIVE or SETUP_FAILED in a sibling sub-case. Cleanup errors are
+    reported beside the verdict rather than replacing it.
+    """
     if not obs.cases:
         return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
 
+    verdicts: list[Verdict] = []
+    proof_parts: list[str] = []
     for case in obs.cases:
-        outage_proven = (
-            case.outage_proven_initial
-            and case.outage_proven_after_returning
-            and case.outage_proven_before_restore
+        v, frag = _evaluate_l01_subcase(
+            case,
+            is_default_bounds=obs.is_default_bounds,
+            fail_closed_window_s=obs.fail_closed_window_s,
+            outage_tolerance_s=obs.outage_tolerance_s,
         )
-        if not outage_proven:
-            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
-        if not case.mode_proven or not case.marker_ids_match_sent:
-            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
-        if (
-            case.effective_outage_after_last_return_s is None
-            or case.effective_outage_after_last_return_s
-            < (case.outage_s - case.outage_tolerance_s)
-        ):
-            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
-        if case.batch_size > 1 and case.returning_spread_ms > case.max_returning_spread_ms:
-            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
-        if case.fault_mode is L1FaultMode.PAUSE and not case.pause_terminal_epoch_proven:
-            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
-        # Any task that already reached COMPLETED before the outage lifted missed the outage window.
-        # A task reaching FAILED during the outage is not a missed window and is evaluated below.
-        if case.completed_during_outage:
-            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+        verdicts.append(v)
+        if frag is not None:
+            proof_parts.append(frag)
 
-    proof = 'outage_verified:' + ','.join(_l1_subcase_proof_label(c) for c in obs.cases)
-
-    saw_confounded = False
-    for case in obs.cases:
-        succeeded = case.status == 'COMPLETED' and case.completed_count == case.batch_size
-        if succeeded:
-            continue
-        match case.fault_mode:
-            case L1FaultMode.REFUSE | L1FaultMode.BLACKHOLE | L1FaultMode.PAUSE:
-                if obs.is_default_bounds or case.outage_s < obs.fail_closed_window_s:
-                    return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
-                saw_confounded = True
-            case _ as unreachable:
-                assert_never(unreachable)
-
-    if saw_confounded:
-        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+    proof = 'outage_verified:' + ','.join(proof_parts) if proof_parts else None
+    if Verdict.RED in verdicts:
+        return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+    if Verdict.SETUP_FAILED in verdicts:
+        return VerdictDecision(verdict=Verdict.SETUP_FAILED, fault_proof=proof)
+    if Verdict.INCONCLUSIVE in verdicts:
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE, fault_proof=proof)
     return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof)
 
 
@@ -2264,4 +2400,258 @@ def decide_l45_verdict(obs: L45Observation) -> VerdictDecision:
             doc_limit_ref=L45_DOC_LIMIT_REF,
             all_doc_limit_refs=(L45_DOC_LIMIT_REF,),
         )
+    return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof)
+
+
+# --------------------------------------------------------------------------- #
+# L15: Mounted monitoring web UI & fleet collector under db.refuse and db.pause
+# --------------------------------------------------------------------------- #
+
+
+class L15FaultMechanism(str, Enum):
+    """Database outage injection mechanism exercised by L15."""
+
+    REFUSE = 'refuse'
+    PAUSE = 'pause'
+
+
+@dataclass(frozen=True, slots=True)
+class L15HttpRequestObservation:
+    """Observed HTTP result and runner-monotonic latency of one monitoring API request."""
+
+    route: str
+    method: str
+    status_code: int | None
+    elapsed_s: float
+    timed_out: bool = False
+    transport_error: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class L15ColdBootObservation:
+    """Cold-started observe-only web mount against an unreachable database (``db.refuse``)."""
+
+    client: str
+    proxy_disabled_proven: bool
+    ddl_trigger_installed: bool
+    ddl_events_count: int
+    meta_status_code: int | None
+    meta_schema_state: str | None
+    meta_actions: str | None
+    meta_disabled_reason: str | None
+    meta_base_path: str | None
+    read_status_code: int | None
+    read_elapsed_s: float | None
+    read_upper_bound_s: float
+    recovered_meta_status_code: int | None
+    recovered_meta_schema_state: str | None
+    recovered_meta_actions: str | None
+    recovered_read_status_code: int | None
+    web_running_after: bool
+    setup_failed: bool = False
+    cleanup_failed: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class L15FaultSubcaseObservation:
+    """Warm observe-only mounted web UI and standalone fleet collector under ``db.refuse`` or ``db.pause``."""
+
+    client: str
+    mechanism: L15FaultMechanism
+    fault_proven_at_source: bool
+    pre_fault_backends_connected: bool
+    ddl_trigger_installed: bool
+    ddl_events_count: int
+    web_requests: tuple[L15HttpRequestObservation, ...]
+    request_lower_bound_s: float
+    request_upper_bound_s: float
+    meta_status_during_fault: int | None
+    meta_schema_state_during_fault: str | None
+    web_metrics_status: int | None
+    web_metrics_elapsed_s: float | None
+    web_metrics_lower_bound_s: float
+    web_metrics_upper_bound_s: float
+    web_metrics_failed_queries_count: int
+    expected_fleet_queries: tuple[str, ...]
+    collector_running_during_fault: bool
+    collector_status_during_fault: int | None
+    collector_failed_queries_during_fault: int
+    collector_per_query_errors_delta: tuple[tuple[str, int], ...]
+    collector_stale_gauge_absent: bool
+    web_running_after_fault: bool
+    collector_running_after_fault: bool
+    post_recovery_read_status: int | None
+    post_recovery_meta_schema_state: str | None
+    post_recovery_collector_failed_queries: int
+    post_recovery_collector_schema_gauge_present: bool
+    setup_failed: bool = False
+    cleanup_failed: bool = False
+
+
+def decide_l15_cold_boot_verdict(obs: L15ColdBootObservation) -> VerdictDecision:
+    """Decide per-client L15 cold-boot verdict under ``db.refuse``. Pure.
+
+    Checks SETUP_FAILED and INCONCLUSIVE before RED, enforces zero DDL captured by
+    the database event trigger, requires ``schema_state="UNKNOWN"`` (never ``ABSENT``),
+    bounded HTTP 503 on ``/api/tasks``, and recovery to ``MATCH``/``ENABLED`` plus a
+    real ``GET /api/tasks`` 200 without restarting the web process. Cleanup errors
+    never hide a proven RED.
+    """
+    if obs.setup_failed:
+        return VerdictDecision(verdict=Verdict.SETUP_FAILED)
+
+    if (
+        not obs.proxy_disabled_proven
+        or not obs.ddl_trigger_installed
+        or obs.meta_status_code is None
+        or obs.meta_schema_state == 'MATCH'
+        or obs.read_status_code == 200
+    ):
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+
+    proof = (
+        f'client={obs.client};cold_boot:proxy_disabled=True,ddl_events={obs.ddl_events_count},'
+        f'meta={obs.meta_status_code}/{obs.meta_schema_state}/{obs.meta_actions}/'
+        f'{obs.meta_disabled_reason},'
+        f'read={obs.read_status_code}@{obs.read_elapsed_s}s<={obs.read_upper_bound_s:g}s,'
+        f'recovered_meta={obs.recovered_meta_status_code}/{obs.recovered_meta_schema_state}/'
+        f'{obs.recovered_meta_actions},'
+        f'recovered_read={obs.recovered_read_status_code},'
+        f'web_alive={obs.web_running_after}'
+    )
+    ok = (
+        obs.ddl_events_count == 0
+        and obs.meta_status_code == 200
+        and obs.meta_schema_state == 'UNKNOWN'
+        and obs.meta_actions == 'DISABLED'
+        and obs.meta_disabled_reason == 'SCHEMA_UNKNOWN'
+        and obs.meta_base_path == '/monitoring'
+        and obs.read_status_code == 503
+        and obs.read_elapsed_s is not None
+        and 0.0 <= obs.read_elapsed_s <= obs.read_upper_bound_s
+        and obs.recovered_meta_status_code == 200
+        and obs.recovered_meta_schema_state == 'MATCH'
+        and obs.recovered_meta_actions == 'ENABLED'
+        and obs.recovered_read_status_code == 200
+        and obs.web_running_after
+    )
+    if not ok:
+        return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+    return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof)
+
+
+def decide_l15_fault_subcase_verdict(obs: L15FaultSubcaseObservation) -> VerdictDecision:
+    """Decide per-client L15 warm ``db.refuse`` or ``db.pause`` verdict. Pure.
+
+    Checks SETUP_FAILED and INCONCLUSIVE before RED:
+    - source fault proof (proxy disabled + zero backends for refuse; paused + unresponsive
+      protocol probe for pause);
+    - pre-fault backend presence and active DDL guard trigger;
+    - no DB leak (200/409) during the fault;
+    - for ``db.pause``, lower-bound latency check so an instant refusal cannot masquerade
+      as a frozen server;
+    - per-query collector error counter growth (>= 1 on every expected fleet query),
+      strict retained ``MATCH`` on warm ``/api/meta``, zero DDL events, bounded latency,
+      and clean zero-restart recovery. Cleanup errors never hide a proven RED.
+    """
+    if obs.setup_failed:
+        return VerdictDecision(verdict=Verdict.SETUP_FAILED)
+
+    if (
+        not obs.fault_proven_at_source
+        or not obs.pre_fault_backends_connected
+        or not obs.ddl_trigger_installed
+        or not obs.web_requests
+        or not obs.expected_fleet_queries
+    ):
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+    # If any read/action request succeeded (HTTP 200) or returned 409 (DB answered
+    # ALREADY_TERMINAL on cancel) during the fault, the DB outage did not hold.
+    if any(r.status_code in (200, 409) for r in obs.web_requests):
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+    # Under db.pause (lower bound > 0), an HTTP 503 finishing below the derived wait floor
+    # cannot be distinguished from an instant TCP refusal -> INCONCLUSIVE before RED.
+    if obs.request_lower_bound_s > 0.0 and any(
+        r.status_code == 503 and r.elapsed_s < obs.request_lower_bound_s
+        for r in obs.web_requests
+    ):
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+    if (
+        obs.web_metrics_lower_bound_s > 0.0
+        and obs.web_metrics_status == 200
+        and obs.web_metrics_elapsed_s is not None
+        and obs.web_metrics_elapsed_s < obs.web_metrics_lower_bound_s
+    ):
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+
+    expected_count = len(obs.expected_fleet_queries)
+    delta_map = dict(obs.collector_per_query_errors_delta)
+    min_query_err_delta = min(
+        (delta_map.get(q, 0) for q in obs.expected_fleet_queries),
+        default=0,
+    )
+    total_query_err_delta = sum(delta_map.get(q, 0) for q in obs.expected_fleet_queries)
+    statuses = [r.status_code for r in obs.web_requests]
+    min_req_s = round(min(r.elapsed_s for r in obs.web_requests), 3)
+    max_req_s = round(max(r.elapsed_s for r in obs.web_requests), 3)
+    proof = (
+        f'client={obs.client};{obs.mechanism.value}:fault_proven=True,'
+        f'ddl_events={obs.ddl_events_count},'
+        f'statuses={statuses},req_s=[{min_req_s},{max_req_s}]'
+        f'in[{obs.request_lower_bound_s:g},{obs.request_upper_bound_s:g}],'
+        f'meta={obs.meta_status_during_fault}/{obs.meta_schema_state_during_fault},'
+        f'web_metrics={obs.web_metrics_status}@{obs.web_metrics_elapsed_s}s'
+        f'in[{obs.web_metrics_lower_bound_s:g},{obs.web_metrics_upper_bound_s:g}]'
+        f'(failed={obs.web_metrics_failed_queries_count}/{expected_count}),'
+        f'collector_alive={obs.collector_running_during_fault}/{obs.collector_running_after_fault},'
+        f'collector_failed={obs.collector_failed_queries_during_fault}/{expected_count},'
+        f'collector_per_query_err_min={min_query_err_delta}(sum={total_query_err_delta}),'
+        f'recovered_read={obs.post_recovery_read_status},'
+        f'recovered_collector_failed={obs.post_recovery_collector_failed_queries}'
+    )
+
+    requests_ok = all(
+        (not r.timed_out)
+        and r.transport_error is None
+        and r.status_code == 503
+        and obs.request_lower_bound_s <= r.elapsed_s <= obs.request_upper_bound_s
+        for r in obs.web_requests
+    )
+    meta_ok = (
+        obs.meta_status_during_fault == 200
+        and obs.meta_schema_state_during_fault == 'MATCH'
+    )
+    web_metrics_ok = (
+        obs.web_metrics_status == 200
+        and obs.web_metrics_elapsed_s is not None
+        and obs.web_metrics_lower_bound_s
+        <= obs.web_metrics_elapsed_s
+        <= obs.web_metrics_upper_bound_s
+        and obs.web_metrics_failed_queries_count == expected_count
+    )
+    collector_fault_ok = (
+        obs.collector_running_during_fault
+        and obs.collector_status_during_fault == 200
+        and obs.collector_failed_queries_during_fault == expected_count
+        and all(delta_map.get(q, 0) >= 1 for q in obs.expected_fleet_queries)
+        and obs.collector_stale_gauge_absent
+    )
+    recovery_ok = (
+        obs.web_running_after_fault
+        and obs.collector_running_after_fault
+        and obs.post_recovery_read_status == 200
+        and obs.post_recovery_meta_schema_state == 'MATCH'
+        and obs.post_recovery_collector_failed_queries == 0
+        and obs.post_recovery_collector_schema_gauge_present
+    )
+    ok = (
+        obs.ddl_events_count == 0
+        and requests_ok
+        and meta_ok
+        and web_metrics_ok
+        and collector_fault_ok
+        and recovery_ok
+    )
+    if not ok:
+        return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
     return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof)

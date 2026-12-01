@@ -581,15 +581,26 @@ def _run_harness_rows_batch(
     try:
         dist_dir = repo_root / 'faults' / 'tier1' / 'dist'
         build_services: list[str] = []
-        create_services: list[str] = ['worker', 'reaper', 'worker-direct', 'client-direct']
+        create_services: list[str] = [
+            'worker',
+            'reaper',
+            'worker-direct',
+            'client-direct',
+            'web-python',
+            'metrics-python',
+        ]
         if dist_dir.is_dir() and any(dist_dir.glob('horsies-*.whl')):
             build_services.append('worker')
         if (dist_dir / 'rust' / 'horsies-fault-rust').is_file():
             build_services.append('worker-rust')
-            create_services.extend(['worker-rust', 'reaper-rust', 'client-rust'])
+            create_services.extend(
+                ['worker-rust', 'reaper-rust', 'client-rust', 'web-rust', 'metrics-rust'],
+            )
         if (dist_dir / 'ts' / 'horsies.linux-x64-gnu.node').is_file():
             build_services.append('worker-ts')
-            create_services.extend(['worker-ts', 'reaper-ts', 'client-ts'])
+            create_services.extend(
+                ['worker-ts', 'reaper-ts', 'client-ts', 'web-ts', 'metrics-ts'],
+            )
 
         if build_services:
             build = subprocess.run(
