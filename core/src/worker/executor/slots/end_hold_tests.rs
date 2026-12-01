@@ -83,6 +83,50 @@ async fn the_read_without_a_budget_gives_one_send() {
     assert_eq!(result.hold().span(), EndWriteSpan::SingleSend);
     assert!(result.success_envelope().is_some());
     assert_eq!(holding.ends().held(), (0, ByteSize::from_bytes(0)));
+    // The end counts for liveness until its one send ends, when the write
+    // drops its hold.
+    assert!(holding.ends().holds_any());
+    drop(read);
+    assert!(!holding.ends().holds_any());
+}
+
+/// A task error moves its reported envelope into its failed attempt once,
+/// before the first send: the command that every send borrows holds the
+/// text that the child reported, not a copy of it.
+#[tokio::test]
+async fn a_task_error_moves_its_envelope_into_the_command_of_its_sends() {
+    let holding = super::outcome::test_holding();
+    let error = crate::core::task::error::TaskError::custom("MY_OWN_CODE", "boom")
+        .expect("a code of the task's own");
+    let text = serde_json::to_string(
+        &crate::core::task::result::TaskResult::<serde_json::Value>::Err(error),
+    )
+    .expect("a task error encodes");
+    let read = read_with(
+        &holding,
+        reported(crate::worker::executor::protocol::ResultEnvelopeText::new(
+            text,
+        )),
+    );
+    let ReadEnd::Result { result, .. } = read else {
+        panic!("a reported result reads as a result");
+    };
+    let reported_text = result
+        .task_error_envelope()
+        .expect("a task error keeps its envelope")
+        .as_str()
+        .as_ptr();
+    let command = result
+        .task_error_command(
+            &task(1, ExecutionClass::Isolated),
+            "worker-1",
+            AttemptPlacement::NotObserved,
+        )
+        .expect("a task error writes a failed attempt");
+    assert!(
+        std::ptr::eq(command.result_json.as_ptr(), reported_text),
+        "the command holds a copy of the reported envelope"
+    );
 }
 
 /// An end that writes nothing (an operator cancel, a lost claim, an end not
@@ -199,9 +243,11 @@ async fn an_attempt_is_held_from_its_dispatch_to_the_end_of_its_write() {
         }
     );
     // The slot drops its dispatch guard when it reads the end, then sends
-    // the end: the hand-over still counts.
+    // the end: the hand-over still counts, and the end is in transit for the
+    // claim gate until its read.
     answer.send(reported(ok_envelope(3)));
     assert!(ends.holds_any());
+    assert_eq!(ends.in_transit(), 1);
 
     let writer = NotingWriter {
         holding,
@@ -259,6 +305,7 @@ async fn an_attempt_is_held_from_its_dispatch_to_the_end_of_its_write() {
             held: 0
         }
     );
+    assert_eq!(ends.in_transit(), 0);
 }
 
 /// The text of `function` in `source`: from its signature to the next

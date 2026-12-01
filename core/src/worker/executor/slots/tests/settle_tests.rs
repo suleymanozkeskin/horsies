@@ -360,19 +360,24 @@ async fn a_task_that_never_reached_a_child_goes_back_to_the_queue() {
 /// and `TestRequeueDbErrorContainment::test_requeue_db_error_logs_critical`:
 /// a release that cannot reach the database is tried again, never panics,
 /// and does not read as written: the row is still CLAIMED, and its lease
-/// returns it.
+/// returns it. No attempt ran and no result exists, so it is left to
+/// recovery, not a span that ended: `horsies.finalize.span_ended` stays 0.
 #[tokio::test]
-async fn a_release_that_cannot_reach_the_database_is_not_written() {
+async fn a_release_that_cannot_reach_the_database_is_left_to_recovery() {
+    let watched = crate::test_support::telemetry::WatchedTelemetry::new();
     let settled = writer(unreachable_broker())
+        .with_telemetry(watched.telemetry.clone())
         .settle(
             &claimed_now(),
             AttemptEnd::NotDispatched(NotRunCause::QueueFull),
         )
         .await;
-    assert_eq!(
-        settled,
-        Settlement::EndWriteSpanEnded(crate::events::SpanEndState::RowUnchanged)
+    assert_eq!(settled, Settlement::LeftToRecovery);
+    let span_ended = crate::test_support::telemetry::series_of(
+        &watched.registry,
+        crate::telemetry::catalog::MetricId::FinalizeSpanEnded,
     );
+    assert!(span_ended.is_empty(), "{span_ended:?}");
 }
 
 /// An end of a run whose task an operator cancelled sends no statement:

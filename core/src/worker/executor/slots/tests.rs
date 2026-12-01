@@ -874,7 +874,7 @@ fn a_reported_task_error_keeps_its_envelope_and_retries_by_policy() {
         &claimed,
         "worker-1",
         &error,
-        &envelope,
+        envelope.clone(),
         crate::core::lifecycle::AttemptPlacement::NotObserved,
     );
     assert_eq!(write.result_json, envelope.as_str());

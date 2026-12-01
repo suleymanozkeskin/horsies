@@ -52,7 +52,7 @@ fn workflow_success(task_id: Uuid) -> FinishWorkflowSuccess {
     FinishWorkflowSuccess {
         task_id,
         fence: owned_claim(),
-        result_json: r#"{"ok": 1}"#.to_owned(),
+        result_json: r#"{"ok": 1}"#.into(),
         placement: crate::core::lifecycle::AttemptPlacement::NotObserved,
     }
 }

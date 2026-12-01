@@ -467,7 +467,25 @@ impl HeldWork {
     /// [`TasksAtRisk::Held`] when a dispatch or an end is held. Takes the
     /// lock of each registry once, one after the other.
     fn tasks_at_risk(&self) -> TasksAtRisk {
-        match (self.dispatches.holds_any(), self.ends.holds_any()) {
+        self.tasks_at_risk_between(|| {})
+    }
+
+    /// [`HeldWork::tasks_at_risk`], with `between` run after the read of the
+    /// dispatches and before the read of the ends. The tests of the read
+    /// order move an attempt from its dispatch to its hand-over there.
+    ///
+    /// The order is load-bearing. An attempt takes its hand-over of the held
+    /// ends while its slot still holds its dispatch, and the hand-over drops
+    /// only after the end is held. So a read of the dispatches that finds
+    /// none, followed by a read of the ends, finds the hand-over or the held
+    /// end of every attempt that is not done. In the other order, both reads
+    /// can miss one attempt: the ends before its hand-over, the dispatches
+    /// after its dispatch dropped.
+    fn tasks_at_risk_between(&self, between: impl FnOnce()) -> TasksAtRisk {
+        let dispatch_held = self.dispatches.holds_any();
+        between();
+        let end_held = self.ends.holds_any();
+        match (dispatch_held, end_held) {
             (true, _) | (_, true) => TasksAtRisk::Held,
             (false, false) => TasksAtRisk::NoneHeld,
         }

@@ -206,6 +206,41 @@ fn a_held_end_alone_is_a_task_at_risk() {
     assert_eq!(held.tasks_at_risk(), TasksAtRisk::NoneHeld);
 }
 
+/// The read order of the liveness watchdog: it reads the dispatches, then
+/// the ends. An attempt that moves from its dispatch to its hand-over
+/// between the two reads (the hand-over is taken while the dispatch is held,
+/// then the dispatch drops) is found held by the second read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_attempt_that_moves_from_its_dispatch_to_its_hand_over_between_the_reads_is_held() {
+    let spawner = Spawner::start().expect("the spawner starts");
+    let (spawned, child) = sleeping_child(&spawner).await;
+    let held = no_held_work();
+    let dispatch = held
+        .dispatches
+        .hold(
+            Uuid::new_v4(),
+            Utc::now(),
+            AttemptLog::FIRST_UNTRACED,
+            child,
+        )
+        .expect("the registry is open");
+    let hand_over = std::sync::Mutex::new(None);
+
+    // Before the first read the hand-over is not taken; between the reads
+    // the slot takes it and drops the dispatch, as `child_took_it` and the
+    // slot do.
+    let at_risk = held.tasks_at_risk_between(|| {
+        let taken = held.ends.hand_over();
+        drop(dispatch);
+        *hand_over.lock().expect("the hand-over lock") = Some(taken);
+    });
+
+    assert_eq!(at_risk, TasksAtRisk::Held);
+    drop(hand_over);
+    assert_eq!(held.tasks_at_risk(), TasksAtRisk::NoneHeld);
+    end_child(spawner, spawned).await;
+}
+
 /// How long a test waits for a regain wake that must not come.
 const NO_WAKE_WAIT: Duration = Duration::from_millis(200);
 

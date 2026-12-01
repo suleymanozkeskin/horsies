@@ -10,7 +10,8 @@
 //! - An end that is not held (no held results budget, the held ends at the
 //!   seat count, or a payload larger than the free bytes) gets
 //!   [`EndWriteSpan::SingleSend`]: one send at once, whose end-write
-//!   deadline is `min(I, F)`. It is never dropped before that send.
+//!   deadline is `min(I, F)`. It is never dropped before that send, and it
+//!   counts for liveness until that send ends ([`UnheldEndSend`]).
 //! - [`send_within_span`] is the one send loop. Each send has the end-write
 //!   deadline `min(I, time left in the span)`. Between two sends it waits
 //!   [`END_SEND_FIRST_WAIT`], doubled after each failed send, at most
@@ -19,7 +20,11 @@
 //!   count constant applies, apart from the sends of a stage that hands over
 //!   to another stage ([`StageSends::AtMost`]).
 //! - A span that ends is a named outcome ([`StageOutcome::SpanEnded`]) with
-//!   the state of the row after the last send, never a silent drop.
+//!   the state of the row after the sends of the end, never a silent drop.
+//!   Once a send of the end may have committed, the state stays
+//!   [`SpanEndState::CommitUnknown`], across both stages of a write.
+//! - A stage after an earlier stage of the same end ([`StageStart::After`])
+//!   sends nothing when the span ended before it starts.
 
 use std::future::Future;
 use std::num::NonZeroU32;
@@ -31,7 +36,9 @@ use crate::core::config::ByteSize;
 use crate::events::SpanEndState;
 use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::execution::{FinalizeError, WriteFailure};
-use crate::worker::held_ends::{HeldEndTicket, HeldEnds, HeldEndsCapacity, Reservation};
+use crate::worker::held_ends::{
+    HeldEndTicket, HeldEnds, HeldEndsCapacity, Reservation, UnheldEndSend,
+};
 use crate::worker::liveness::LIVENESS_PROBE_INTERVAL;
 
 #[cfg(test)]
@@ -105,10 +112,13 @@ pub(crate) enum EndHold {
         ends_at: Instant,
     },
     /// The end is not held: one send, whose deadline has
-    /// `single_send_bound` (`F`) as the time left in its span.
+    /// `single_send_bound` (`F`) as the time left in its span. Counted for
+    /// liveness until the hold drops.
     NotHeld {
         cause: NotHeldCause,
         single_send_bound: Duration,
+        /// Held for its drop: it ends the liveness count of the send.
+        _liveness: UnheldEndSend,
     },
 }
 
@@ -190,15 +200,17 @@ impl EndHolding {
         &self.ends
     }
 
-    /// Hold an end read now whose stored payload is `needed` bytes. Counts
-    /// `horsies.finalize.unheld_ends` in `telemetry` for an end that is not
-    /// held. Never waits.
+    /// Hold an end read now whose stored payload is `needed` bytes. An end
+    /// that is not held counts for liveness from now until its hold drops;
+    /// it is counted in `horsies.finalize.unheld_ends` of `telemetry`. Never
+    /// waits.
     pub(crate) fn hold(&self, needed: ByteSize, telemetry: &WorkerTelemetry) -> EndHold {
         let not_held = |cause: NotHeldCause| {
             telemetry.end_not_held();
             EndHold::NotHeld {
                 cause,
                 single_send_bound: self.single_send_bound,
+                _liveness: self.ends.unheld_send(),
             }
         };
         match self.ends.reserve(needed) {
@@ -248,6 +260,26 @@ pub(crate) struct SendAgain<'a> {
     pub(crate) wait: Duration,
 }
 
+/// The sends of an end so far, every one failed with an error that may
+/// clear: their count, what they left of the row, and the last error.
+#[derive(Debug)]
+pub(crate) struct FailedSends {
+    pub(crate) sends: u32,
+    /// [`SpanEndState::CommitUnknown`] once any of the sends may have
+    /// committed.
+    pub(crate) left: SpanEndState,
+    pub(crate) error: FinalizeError,
+}
+
+/// Where a stage starts in the sends of its end.
+#[derive(Debug)]
+pub(crate) enum StageStart {
+    /// The first stage: no send before it.
+    First,
+    /// A stage after an earlier stage of the same end spent its sends.
+    After(FailedSends),
+}
+
 /// What the sends of one stage came to.
 #[derive(Debug)]
 pub(crate) enum StageOutcome<T> {
@@ -257,15 +289,13 @@ pub(crate) enum StageOutcome<T> {
     Refused { error: FinalizeError },
     /// The span ended before a send applied: every send failed with an
     /// error that may clear, or the one send of an end that is not held
-    /// failed. `last_send` is what the last send left.
-    SpanEnded {
-        last_send: SpanEndState,
-        sends: u32,
-        error: FinalizeError,
-    },
+    /// failed, or the span ended before a later stage started. `failed`
+    /// holds the sends of the whole end.
+    SpanEnded(FailedSends),
     /// The stage took its [`StageSends::AtMost`] sends, each failed with an
-    /// error that may clear, and the span has time left.
-    StageSendsSpent { error: FinalizeError },
+    /// error that may clear, and the span has time left. `failed` holds the
+    /// sends of the whole end, for the next stage ([`StageStart::After`]).
+    StageSendsSpent(FailedSends),
 }
 
 /// The wait after the `sends`-th failed send of a stage (the first is 1):
@@ -288,22 +318,37 @@ fn state_after(failure: WriteFailure) -> Option<SpanEndState> {
     }
 }
 
+/// What the sends of an end left after one more failed send: a send that
+/// may have committed keeps the commit unknown whatever the sends after it
+/// left. [`SpanEndState::RowUnchanged`] is the state before any send. Pure.
+pub(crate) fn left_after(earlier: SpanEndState, this_send: SpanEndState) -> SpanEndState {
+    match (earlier, this_send) {
+        (SpanEndState::CommitUnknown, _) | (_, SpanEndState::CommitUnknown) => {
+            SpanEndState::CommitUnknown
+        }
+        (SpanEndState::RowUnchanged, SpanEndState::RowUnchanged) => SpanEndState::RowUnchanged,
+    }
+}
+
 /// Send one stage of an end write within the span of `hold`: the one send
 /// loop of the end path.
 ///
-/// `send` makes one send with its [`EndSend`]; `send_again` is told of each
-/// failed send that is sent again, before its wait. `wake` wakes a wait when
-/// the liveness lock is confirmed again after a loss.
+/// `start` says what earlier stages of the end sent; `send` makes one send
+/// with its [`EndSend`]; `send_again` is told of each failed send that is
+/// sent again, before its wait. `wake` wakes a wait when the liveness lock
+/// is confirmed again after a loss.
 ///
 /// Outcomes: [`StageOutcome::Applied`] at the first send that answers;
 /// [`StageOutcome::Refused`] at the first send whose error no send can clear;
 /// [`StageOutcome::SpanEnded`] when no send may start (span ended, or the one
-/// send of an end that is not held failed); [`StageOutcome::StageSendsSpent`]
-/// after the sends of [`StageSends::AtMost`]. Writes nothing itself; holds
-/// the end only through `hold`, which the caller owns.
+/// send of an end that is not held failed), also before the first send of a
+/// stage [`StageStart::After`] an earlier one; [`StageOutcome::StageSendsSpent`]
+/// after the sends of [`StageSends::AtMost`]. The state of the row that
+/// these outcomes carry covers every send of the end. Writes nothing itself;
+/// holds the end only through `hold`, which the caller owns.
 pub(crate) async fn send_within_span<T, S, Fut, A>(
     hold: &EndHold,
-    sends_before: u32,
+    start: StageStart,
     stage: StageSends,
     wake: &HeldEnds,
     mut send: S,
@@ -314,11 +359,21 @@ where
     Fut: Future<Output = Result<T, FinalizeError>>,
     A: FnMut(SendAgain<'_>),
 {
+    let (sends_before, mut left, mut span_left) = match start {
+        // A first stage starts at the read of its end, so its span has time
+        // left; a span that ended in the instant before the start gives the
+        // first send no time, so it is not sent and leaves the row unchanged.
+        StageStart::First => (
+            0,
+            SpanEndState::RowUnchanged,
+            hold.span_left(0).unwrap_or(Duration::ZERO),
+        ),
+        StageStart::After(earlier) => match hold.span_left(earlier.sends) {
+            Some(span_left) => (earlier.sends, earlier.left, span_left),
+            None => return StageOutcome::SpanEnded(earlier),
+        },
+    };
     let mut sends: u32 = 0;
-    // A stage starts while its end may send; a span that ended in the
-    // instant before the start gives the first send no time, so it is not
-    // sent and the span ends with the row unchanged.
-    let mut span_left = hold.span_left(sends_before).unwrap_or(Duration::ZERO);
     loop {
         let error = match send(EndSend {
             number: sends,
@@ -330,8 +385,14 @@ where
             Err(error) => error,
         };
         sends += 1;
-        let Some(last_send) = state_after(error.failure) else {
+        let Some(this_send) = state_after(error.failure) else {
             return StageOutcome::Refused { error };
+        };
+        left = left_after(left, this_send);
+        let failed = |error: FinalizeError| FailedSends {
+            sends: sends_before + sends,
+            left,
+            error,
         };
         let spent = match stage {
             StageSends::WithinSpan => false,
@@ -339,35 +400,23 @@ where
         };
         let wait = wait_after(sends);
         match (hold.span_left(sends_before + sends), spent) {
-            (None, _) => {
-                return StageOutcome::SpanEnded {
-                    last_send,
-                    sends,
-                    error,
-                }
-            }
-            (Some(_), true) => return StageOutcome::StageSendsSpent { error },
-            (Some(left), false) => {
+            (None, _) => return StageOutcome::SpanEnded(failed(error)),
+            (Some(_), true) => return StageOutcome::StageSendsSpent(failed(error)),
+            (Some(time_left), false) => {
                 send_again(SendAgain {
                     sends,
                     error: &error,
-                    wait: wait.min(left),
+                    wait: wait.min(time_left),
                 });
                 tokio::select! {
-                    () = tokio::time::sleep(wait.min(left)) => {}
+                    () = tokio::time::sleep(wait.min(time_left)) => {}
                     () = wake.lock_regained() => {}
                 }
             }
         }
         span_left = match hold.span_left(sends_before + sends) {
-            Some(left) => left,
-            None => {
-                return StageOutcome::SpanEnded {
-                    last_send,
-                    sends,
-                    error,
-                }
-            }
+            Some(time_left) => time_left,
+            None => return StageOutcome::SpanEnded(failed(error)),
         };
     }
 }
