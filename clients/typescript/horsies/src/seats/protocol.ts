@@ -406,9 +406,10 @@ function causeField(message: object): CancelCauseName {
   switch (value) {
     case "DEADLINE":
     case "OPERATOR":
+    case "CLAIM_LOST":
       return value;
     default:
-      throw protocolDefect(`the cancel cause ${String(value)} of a seat message is not DEADLINE or OPERATOR`);
+      throw protocolDefect(`the cancel cause ${String(value)} of a seat message is not DEADLINE, OPERATOR or CLAIM_LOST`);
   }
 }
 

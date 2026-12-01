@@ -227,10 +227,12 @@ describe("sync and async bodies, the loop marks, the observer", () => {
   test("the end is the run's cancel cause when its signal fired", async () => {
     const timedOut = await adapterRun(parts(add, (_input, { ok }) => ok(2)), '{"a":1,"b":1}', "DEADLINE");
     const cancelled = await adapterRun(parts(add, (_input, { ok }) => ok(2)), '{"a":1,"b":1}', "OPERATOR");
+    const lost = await adapterRun(parts(add, (_input, { ok }) => ok(2)), '{"a":1,"b":1}', "CLAIM_LOST");
     const returned = await adapterRun(parts(add, (_input, { ok }) => ok(2)), '{"a":1,"b":1}');
 
     assert.deepEqual(timedOut.observation.ends, [{ kind: "timedOut" }]);
     assert.deepEqual(cancelled.observation.ends, [{ kind: "cancelled" }]);
+    assert.deepEqual(lost.observation.ends, [{ kind: "cancelled" }]);
     assert.deepEqual(returned.observation.ends, [{ kind: "returned" }]);
   });
 });

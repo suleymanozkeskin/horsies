@@ -119,7 +119,7 @@ app.implement(importBatches, ({ batchIds }, { ok, cancelState }) => {
 | `cancelState()` | Means |
 |-----------------|-------|
 | `{ kind: "notRequested" }` | No cancel and no deadline yet |
-| `{ kind: "requested", cause }` | The signal fired; `cause` is `"OPERATOR"` or `"DEADLINE"` |
+| `{ kind: "requested", cause }` | The signal fired; `cause` is `"OPERATOR"`, `"DEADLINE"` or `"CLAIM_LOST"` |
 
 ## A Body That Does Not Stop
 

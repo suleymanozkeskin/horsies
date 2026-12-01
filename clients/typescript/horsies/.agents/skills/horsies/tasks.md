@@ -396,8 +396,8 @@ runtime to a test, and `implementation.run` adds `ok` and `err`.
 | `maxRetries` | The `MaxRetries` of the task: the retries that follow its first attempt, 0 to 20 |
 | `retriesLeft` | The `RetriesLeft` after this attempt: `maxRetries - (attempt - 1)`, and 0 past the budget. It is not a last-attempt flag: a code that the retry policy does not retry, or `goodUntil`, can end the retries before it reaches 0 |
 | `fencingToken` | `{ taskId, value }`: `value` is the attempt number (Fencing Token) |
-| `signal` | An `AbortSignal` that fires at an operator cancel, and at the deadline of a `SHARED_ASYNC` run |
-| `cancelState()` | `{ kind: "notRequested" }` or `{ kind: "requested", cause: "DEADLINE" \| "OPERATOR" }`, with no turn of the event loop |
+| `signal` | An `AbortSignal` that fires at an operator cancel, and at the deadline of a `SHARED_ASYNC` run, and when the claim of the run is lost |
+| `cancelState()` | `{ kind: "notRequested" }` or `{ kind: "requested", cause: "DEADLINE" \| "OPERATOR" \| "CLAIM_LOST" }`, with no turn of the event loop |
 | `spawn(name, (signal) => work)` | `Result<Promise<T>, SpawnRefused>`: work that belongs to the run |
 | `state(key)` | The value that the provider of `key` built in this process (App State) |
 | `workflowContext` | Only for a task with `workflowContext: true` (typecheck): `{ kind: "context", context }` or `{ kind: "noContext" }` (`workflows.md`, The Workflow Context) |
@@ -464,8 +464,9 @@ the value depends on no clock. Compare values of one task id only.
 
 ## The Cancel Signal
 
-`runtime.signal` fires for two causes, and the first cause stays. Its
-`reason` is `{ cause: "OPERATOR" }` or `{ cause: "DEADLINE" }`.
+`runtime.signal` fires for three causes, and the first cause stays. Its
+`reason` is `{ cause: "OPERATOR" }`, `{ cause: "DEADLINE" }` or
+`{ cause: "CLAIM_LOST" }`.
 
 - `OPERATOR`: an operator cancel of the running task
   (`app.monitoring.cancelTask`, or the web UI), in every execution class.
@@ -475,6 +476,11 @@ the value depends on no clock. Compare values of one task id only.
 - `DEADLINE`: the deadline of a `SHARED_ASYNC` run, at its `timeoutMs`. The
   run ends `TASK_TIMEOUT` whatever the body returns. An `ISOLATED` run is
   killed at its deadline with no signal.
+- `CLAIM_LOST`: the worker lost its claim of the run, in every execution
+  class. Another attempt may run. The writes of this run are refused, and
+  what the body returns is dropped. An `ISOLATED` run is killed
+  `cancelGraceMs` after the signal when the task declares a grace, else at
+  once.
 
 <!-- ts-check: alone -->
 ```ts

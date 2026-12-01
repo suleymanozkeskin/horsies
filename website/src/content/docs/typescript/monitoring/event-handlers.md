@@ -36,6 +36,8 @@ function howItEnded(event: AttemptEnded): string {
       return event.end.reason;
     case "notKnown":
       return `not known (child ${String(event.end.childPid)})`;
+    case "claimLost":
+      return `claim lost (${event.end.end.kind})`;
   }
 }
 
@@ -117,6 +119,7 @@ An event holds ids, names, codes, numbers and times. It never holds a task input
 | `"reportedByChild"` | `result: ChildResult`, `start: AttemptStart` | The child reported the end of the attempt |
 | `"decidedByWorker"` | `reason: WorkerDecision` | The worker ended the attempt itself: its child is gone |
 | `"notKnown"` | `childPid`, `value` | The worker did not see how the attempt ended |
+| `"claimLost"` | `end: LostClaimEnd` | The claim of the run was lost, and the worker stopped the run. The worker wrote nothing for the attempt. `end.kind` is `"reportedByChild"` (with `start: AttemptStart`), `"childKilled"` or `"childLost"` |
 
 | `ChildResult` `kind` | Fields |
 |----------------------|--------|

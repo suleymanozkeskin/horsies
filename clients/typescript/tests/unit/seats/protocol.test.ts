@@ -104,6 +104,7 @@ describe("the messages of the main thread", () => {
     runMessage(6n, "crunch", '{"n":1}', RECORDED_FACTS),
     cancelMessage(5n, "DEADLINE"),
     cancelMessage(5n, "OPERATOR"),
+    cancelMessage(5n, "CLAIM_LOST"),
     bodyEndedMessage(5n, { kind: "returned" }),
     bodyEndedMessage(6n, { kind: "failed", code: "TOO_BIG" }),
     bodyEndedMessage(7n, { kind: "timedOut" }),
@@ -138,7 +139,7 @@ describe("the messages of the main thread", () => {
     );
   });
 
-  test("a cancel cause outside the two causes and a defect code as a refusal are defects", () => {
+  test("a cancel cause outside the three causes and a defect code as a refusal are defects", () => {
     assert.throws(() => parseMainToSeat({ ...cancelMessage(1n, "DEADLINE"), cause: "LEFT_WORK" }), /LEFT_WORK/);
 
     const defectRefusal: object = {
