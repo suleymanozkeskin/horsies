@@ -24,6 +24,7 @@ from horsies._catalog.broker_errors import DatabaseOperationFailed
 from horsies._catalog.manifest import dump_producer_manifest
 from horsies._core import CoreHandle, SchemaInstalled, SchemaInstallNotRun
 from horsies.core.manifest import install_coverage_of, to_producer_manifest
+from horsies.core.models.app_database import NO_APP_DATABASES
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.retention import RetentionConfig
 from horsies.core.types.result import Err, Ok, Result
@@ -113,6 +114,7 @@ def install_baseline_schema(
             to_producer_manifest(
                 PostgresConfig(database_url=SecretStr(database.url)),
                 schema='MIGRATE_AND_VALIDATE',
+                app_databases=NO_APP_DATABASES,
             ),
         ),
         pool_profile='PRODUCER',
