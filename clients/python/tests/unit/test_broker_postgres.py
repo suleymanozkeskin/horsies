@@ -1914,11 +1914,13 @@ class TestEnsureSchemaInitialized:
         """The core's schema step reads the stored release line in every
         schema mode, so a broker of ``OBSERVE_ONLY`` or ``ASSUME_INITIALIZED``
         calls it once, as an installing broker does."""
+        from pydantic import SecretStr
+
         from horsies.core.models.broker import PostgresConfig
         from horsies.core.brokers.postgres import PostgresBroker
 
         broker = PostgresBroker(
-            PostgresConfig(database_url='postgresql://u:p@localhost/db'),
+            PostgresConfig(database_url=SecretStr('postgresql://u:p@localhost/db')),
             schema_mode=schema_mode,
         )
         assert broker._initialized is False
