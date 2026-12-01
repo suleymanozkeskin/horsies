@@ -1,8 +1,14 @@
 // Entry point for TypeScript fault worker, children, and black-box `ctl` CLI.
 
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { isMainThread } from "node:worker_threads";
 
-import { cli, type Horsies } from "../../../../clients/typescript/horsies/src/index.ts";
+import {
+  allowAll,
+  cli,
+  createMonitoringHandler,
+  type Horsies,
+} from "../../../../clients/typescript/horsies/src/index.ts";
 import { requireDevAddon } from "../../../../clients/typescript/horsies/src/native/dev-addon.ts";
 import {
   buildApp,
@@ -314,8 +320,126 @@ async function runCtl(app: Horsies, args: readonly string[]): Promise<unknown> {
   throw new Error(`unknown ctl args: ${JSON.stringify(args)}`);
 }
 
+async function readNodeRequestBody(incoming: IncomingMessage): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of incoming) {
+    chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : Buffer.from(chunk as Uint8Array));
+  }
+  return Buffer.concat(chunks);
+}
+
+async function runWebMount(app: Horsies, args: readonly string[]): Promise<number> {
+  let host = "0.0.0.0";
+  let port = 8082;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === "--host" && i + 1 < args.length) {
+      host = args[i + 1]!;
+      i += 1;
+    } else if (arg === "--port" && i + 1 < args.length) {
+      port = Math.trunc(parseFiniteNumber(args[i + 1]!, "port"));
+      i += 1;
+    } else {
+      process.stderr.write(`horsies-fault-ts web-mount unknown arg: ${JSON.stringify(arg)}\n`);
+      return 2;
+    }
+  }
+
+  const handler = createMonitoringHandler(app, {
+    authorizationPolicy: allowAll(),
+    basePath: "/monitoring",
+  });
+
+  const server = createServer((incoming: IncomingMessage, outgoing: ServerResponse) => {
+    void (async () => {
+      try {
+        const method = incoming.method ?? "GET";
+        const url = `http://${incoming.headers.host ?? `127.0.0.1:${port}`}${incoming.url ?? "/"}`;
+        const headers = new Headers();
+        for (const [key, value] of Object.entries(incoming.headers)) {
+          if (value === undefined) {
+            continue;
+          }
+          if (Array.isArray(value)) {
+            for (const item of value) {
+              headers.append(key, item);
+            }
+          } else {
+            headers.set(key, value);
+          }
+        }
+        const hasBody = method !== "GET" && method !== "HEAD";
+        const body = hasBody ? await readNodeRequestBody(incoming) : undefined;
+        const fetchReq = new Request(url, {
+          method,
+          headers,
+          body: body && body.length > 0 ? body : undefined,
+        });
+        const response = await handler(fetchReq);
+        const outHeaders: Record<string, string | string[]> = {};
+        response.headers.forEach((v, k) => {
+          outHeaders[k] = v;
+        });
+        outgoing.writeHead(response.status, outHeaders);
+        const payload = Buffer.from(await response.arrayBuffer());
+        outgoing.end(payload);
+      } catch (cause) {
+        const msg = cause instanceof Error ? cause.message : String(cause);
+        process.stderr.write(`horsies-fault-ts web-mount request error: ${msg}\n`);
+        if (!outgoing.headersSent) {
+          outgoing.writeHead(500, { "content-type": "text/plain" });
+        }
+        outgoing.end("Internal Server Error");
+      }
+    })();
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen({ host, port }, () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+
+  await new Promise<void>((resolve) => {
+    const stop = (): void => {
+      void handler.close().catch(() => undefined);
+      server.close(() => resolve());
+      server.closeIdleConnections();
+      setTimeout(() => {
+        server.closeAllConnections();
+        resolve();
+      }, 2_000).unref();
+    };
+    process.once("SIGTERM", stop);
+    process.once("SIGINT", stop);
+  });
+  return 0;
+}
+
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
+  if (argv[0] === "web-mount") {
+    const built = buildApp(undefined, { observeOnly: true });
+    if (!built.ok) {
+      process.stderr.write(`horsies-fault-ts: buildApp refused: ${built.error}\n`);
+      process.exitCode = 1;
+      return;
+    }
+    process.exitCode = await runWebMount(built.value, argv.slice(1));
+    return;
+  }
+  if (argv[0] === "metrics") {
+    const built = buildApp(undefined, { observeOnly: true });
+    if (!built.ok) {
+      process.stderr.write(`horsies-fault-ts: buildApp refused: ${built.error}\n`);
+      process.exitCode = 1;
+      return;
+    }
+    process.exitCode = await cli.run(built.value);
+    return;
+  }
   if (argv[0] === "ctl") {
     const directUrl = process.env["FAULT_DIRECT_DB_URL"] ?? "";
     const built = buildApp(directUrl.length > 0 ? directUrl : undefined);
