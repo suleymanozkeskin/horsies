@@ -1,9 +1,10 @@
 //! Schema install and schema status.
 //!
-//! - Install applies the embedded migrations once per handle, checks the
-//!   version and runs the startup coverage pass of the handle's request
-//!   (`PostgresBroker::ensure_schema_initialized`); a handle built with
-//!   `OBSERVE_ONLY` runs nothing.
+//! - Install reads the stored release line, applies the embedded migrations
+//!   once per handle, checks the version and runs the startup coverage pass
+//!   of the handle's request (`PostgresBroker::ensure_schema_initialized`); a
+//!   handle built with `OBSERVE_ONLY` or `ASSUME_INITIALIZED` runs no schema
+//!   statement, and reads only the release line.
 //! - Status is the web schema gate's read: the version that the last
 //!   successful migration reached, against the version this core expects. A
 //!   database that cannot be read answers `UNKNOWN`, as the gate does.
@@ -83,16 +84,20 @@ impl<'py> IntoPyObject<'py> for InstallOutcome {
     }
 }
 
-/// Install the schema through the handle's broker: the migrations, then the
-/// startup coverage pass. Writes. The broker keeps a success, so a second
-/// install on the same handle runs nothing.
+/// Install the schema through the handle's broker: the read of the stored
+/// release line, the migrations, then the startup coverage pass. Writes. A
+/// handle of `OBSERVE_ONLY` or `ASSUME_INITIALIZED` reads the release line
+/// only. The broker keeps a success, so a second install on the same handle
+/// runs nothing.
 pub async fn install_operation(connection: BrokerConnection) -> InstallOutcome {
-    match connection.schema_mode() {
+    let installed = match connection.schema_mode() {
         SchemaMode::ObserveOnly | SchemaMode::AssumeInitialized => {
-            return InstallOutcome::NotRun(SchemaInstallNotRun {});
+            InstallOutcome::NotRun(SchemaInstallNotRun {})
         }
-        SchemaMode::MigrateAndValidate => {}
-    }
+        SchemaMode::MigrateAndValidate => InstallOutcome::Installed(SchemaInstalled {
+            version: expected_schema_version(),
+        }),
+    };
     let broker = match connection.broker().await {
         Ok(broker) => broker,
         Err(error) => {
@@ -103,9 +108,7 @@ pub async fn install_operation(connection: BrokerConnection) -> InstallOutcome {
         }
     };
     match broker.ensure_schema_initialized().await {
-        Ok(()) => InstallOutcome::Installed(SchemaInstalled {
-            version: expected_schema_version(),
-        }),
+        Ok(()) => installed,
         Err(error) => InstallOutcome::Failed(BrokerFailure::of_operation_error(
             INSTALL_SUBJECT,
             DatabaseOperationError::schema_init_failed(error),

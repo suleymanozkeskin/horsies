@@ -64,6 +64,50 @@ pub(crate) fn test_deadline() -> WorkDeadline {
 /// tests, and a wait past it fails the test.
 const TRANSITION_LOCK_WAIT_SQL: &str = "SET LOCAL lock_timeout = '10s'";
 
+/// Requests the advance from this build's release line to the next on
+/// `pool`, with no holder: an abandoned request until a session holds the
+/// advance holder lock ([`hold_the_advance`]). Returns the next line.
+///
+/// # Panics
+///
+/// When the request fails or answers another outcome: the test cannot run.
+pub(crate) async fn request_advance_past_this_build(
+    pool: &sql::TestPool,
+) -> crate::broker::release_line::ReleaseLine {
+    let own = crate::broker::release_line::RELEASE_LINE.as_sql();
+    let requested: String = sql::query_scalar(
+        "SELECT outcome FROM horsies_request_line_advance($1, $1 + 1, 'release line test')",
+    )
+    .bind(own)
+    .fetch_one(pool)
+    .await
+    .expect("request the advance past this build's line");
+    assert_eq!(requested, "REQUESTED");
+    crate::broker::release_line::ReleaseLine::from_stored(own + 1)
+        .expect("the line after this build's line is a line")
+}
+
+/// A session of the database of `url` that holds the advance holder lock
+/// (`horsies_release_line_advance_key()`), as a running advance does, until
+/// the returned client is dropped.
+///
+/// # Panics
+///
+/// When the lock cannot be taken: the test cannot run.
+pub(crate) async fn hold_the_advance(url: &str) -> tokio_postgres::Client {
+    let holder = connect(url).await;
+    let taken: bool = holder
+        .query_one(
+            "SELECT pg_try_advisory_lock(horsies_release_line_advance_key())",
+            &[],
+        )
+        .await
+        .expect("try the advance holder lock")
+        .get(0);
+    assert!(taken, "no other session holds the advance holder lock");
+    holder
+}
+
 /// Moves the database of `pool` from this build's release line to the next
 /// line, through `MIGRATING`: a request, then the start of the advance
 /// migrations in a transaction with a bounded lock wait. From then on the

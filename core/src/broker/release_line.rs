@@ -16,6 +16,10 @@
 //!   when the database moved past this build's line, the failure is
 //!   [`BrokerError::ReleaseLineAdvanced`] (`RerunError::ReleaseLineAdvanced`
 //!   for a rerun); else it stays as it was.
+//! - Every handle reads the stored line once, at its first operation and
+//!   before any migration, in every schema mode
+//!   ([`check_line_at_first_operation`]); a worker that meets an abandoned
+//!   advance request of its own line withdraws it.
 
 use std::fmt;
 use std::num::NonZeroU16;
@@ -24,8 +28,14 @@ use crate::broker::core_rows::{column, RowDecodeError};
 use crate::broker::error::BrokerError;
 use crate::db::{CheckoutClass, CorePool, Row, StatementFailure, TypedStatement, WorkDeadline};
 
+mod boot;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use boot::{
+    check_line_at_first_operation, LineCheckError, LineCheckMode, LineRole, LINE_CHECK_READS,
+};
+pub use boot::{ReleaseLineRefusal, StoredLine};
 
 /// A release line: 1 to 65535. Frozen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

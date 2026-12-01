@@ -13,6 +13,36 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
+- **Core: the release line check at the first operation, and the line watch
+  of a running worker. Breaking.** Every handle reads the stored release line
+  once at its first schema step, before any migration, in every schema mode
+  (`ObserveOnly` and `AssumeInitialized` run no schema statement, but read
+  the line; the Python broker of `ASSUME_INITIALIZED` now calls the core's
+  schema step once, and the Python and TypeScript `install_schema` of those
+  modes read the line before they answer `SchemaInstallNotRun` / `notRun`).
+  A database at a newer line, an older line, an advance from an older or a
+  newer line, or (without an install) no line refuses the process at once
+  with `BrokerError::ReleaseLine` (`ReleaseLineRefusal::Newer`,
+  `NotYetAdvanced` or `Superseded`), not retryable; an advance from the
+  build's line that migrates refuses every process as `Superseded`. A
+  requested advance from the build's line refuses a worker while the advance
+  holder lock is held; when no session holds it (the advance was abandoned)
+  the worker withdraws the request (`horsies_withdraw_line_advance`) and
+  starts; producers continue during the drain and withdraw nothing. A worker
+  whose withdraw meets a changed line twice gets
+  `BrokerError::ReleaseLineChanged` (retryable). An install into a database
+  with no line table (no schema, or a schema before migration 1012) still
+  runs as before and settles the build's line. The liveness probe of a
+  running worker reads the stored line (one statement every 5 s, in place of
+  `SELECT 1`): an advance requested from its line stops the worker, which
+  stops claiming, drains, deletes its own liveness row while it holds the
+  lock, releases the lock and exits with code 82 ("superseded, do not
+  restart"); a database that moved past its line while it ran (it missed the
+  request) makes the worker fail closed with exit code 82: every child that
+  holds a task is killed and the process ends with no drain. A worker
+  refused at its start still ends with the boot cause `DATABASE_REFUSED`
+  and exit code 1.
+
 - **Python: repr and equality of a workflow node stay linear in the chain
   length.** `repr` and `==` of a `TaskNode`, a `SubWorkflowNode` and a
   `WorkflowSpec` read the linked nodes of `waits_for`, `args_from` and

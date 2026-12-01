@@ -37,7 +37,8 @@ use crate::broker::health::{
 };
 use crate::broker::history_reads::{read_history_detail, read_task_result, ResultReaderSeen};
 use crate::broker::release_line::{
-    classify_missing_function, classify_producer_failure, ProducerFailure, RELEASE_LINE,
+    check_line_at_first_operation, classify_missing_function, classify_producer_failure,
+    LineCheckMode, LineRole, ProducerFailure, RELEASE_LINE,
 };
 use crate::broker::result_types::{
     BrokerCheckCause, BrokerOperationSource, DatabaseOperationError, DatabaseResult, RawResultRead,
@@ -1305,10 +1306,11 @@ impl PostgresBroker {
         .await
     }
 
-    /// Install the schema: run the embedded migrations that the database
-    /// lacks, and record or check this handle's client family
-    /// ([`crate::broker::migrations`]). A broker built with
-    /// [`SchemaInitializationMode::ObserveOnly`] runs nothing.
+    /// Install the schema: read the stored release line once and stop when
+    /// it refuses this build ([`check_line_at_first_operation`]), then run
+    /// the embedded migrations that the database lacks, and record or check
+    /// this handle's client family ([`crate::broker::migrations`]). A broker
+    /// built with [`SchemaInitializationMode::ObserveOnly`] runs nothing.
     ///
     /// Runs on the session-work core pool (the session pool, or the main
     /// pool when the URLs are equal). Bookkeeps in the horsies-owned
@@ -1316,17 +1318,37 @@ impl PostgresBroker {
     /// application's own migration runner. A close waits for it as for a
     /// write.
     ///
-    /// Errors: [`BrokerError::SchemaRefused`] and
+    /// Errors: [`BrokerError::ReleaseLine`] (nothing was changed; not
+    /// retryable), [`BrokerError::SchemaRefused`] and
     /// [`BrokerError::ClientFamilyMismatch`] (nothing was changed; not
     /// retryable); [`BrokerError::InstallLock`]; [`BrokerError::Statement`];
     /// [`BrokerError::RowDecode`]; [`BrokerError::PoolSettings`] when a
     /// closed handle cannot open its pools again.
     pub async fn migrate(&self) -> Result<(), BrokerError> {
+        self.migrate_as(LineRole::Other).await
+    }
+
+    /// [`PostgresBroker::migrate`] for a process in `role`: a worker also
+    /// withdraws an abandoned advance request of its own line before the
+    /// install, and is refused while the advance holder lives.
+    ///
+    /// Errors: as [`PostgresBroker::migrate`], and
+    /// [`BrokerError::ReleaseLineChanged`] (retryable).
+    async fn migrate_as(&self, role: LineRole) -> Result<(), BrokerError> {
         match self.schema_initialization_mode {
             SchemaInitializationMode::ObserveOnly => return Ok(()),
             SchemaInitializationMode::MigrateAndValidate => {}
         }
         let (open, _write) = self.core.pools_for_write()?;
+        let pool = open.pools().session_work();
+        check_line_at_first_operation(
+            pool,
+            RELEASE_LINE,
+            role,
+            LineCheckMode::Install,
+            pool.caller_work_deadline(),
+        )
+        .await?;
         crate::broker::migrations::install_schema_on(
             open.pools().session_work(),
             self.client_family,
@@ -1524,22 +1546,53 @@ impl PostgresBroker {
     /// runs the install again. The install ends only at this build's whole
     /// chain (a newer or unknown schema is refused), and it records or checks
     /// this handle's family, so writes of this handle need no second family
-    /// read. A handle built with [`SchemaInitializationMode::ObserveOnly`]
-    /// runs nothing.
+    /// read. Before any migration the install reads the stored release line
+    /// once ([`check_line_at_first_operation`]). A handle built with
+    /// [`SchemaInitializationMode::ObserveOnly`] runs no schema statement: its
+    /// first call reads the stored release line once, and a later call is a
+    /// no-op after that read admitted the handle.
     ///
     /// Errors: as [`PostgresBroker::migrate`], and
     /// [`BrokerError::InstallCoverage`] when the pass had no outcome (the
     /// migrations stay committed).
     pub async fn ensure_schema_initialized(&self) -> Result<(), BrokerError> {
-        match self.schema_initialization_mode {
-            SchemaInitializationMode::ObserveOnly => return Ok(()),
-            SchemaInitializationMode::MigrateAndValidate => {}
-        }
+        self.ensure_schema_initialized_as(LineRole::Other).await
+    }
+
+    /// [`PostgresBroker::ensure_schema_initialized`] for a process in `role`.
+    /// The worker start calls it with [`LineRole::Worker`]: the worker also
+    /// withdraws an abandoned advance request of its own line, and is
+    /// refused while the advance holder lives. The first call that succeeds
+    /// decides for every later call of the handle, whatever their role.
+    ///
+    /// Errors: as [`PostgresBroker::ensure_schema_initialized`], and
+    /// [`BrokerError::ReleaseLineChanged`] (retryable).
+    pub(crate) async fn ensure_schema_initialized_as(
+        &self,
+        role: LineRole,
+    ) -> Result<(), BrokerError> {
         self.schema_initialized
             .get_or_try_init(|| async {
-                self.migrate().await?;
-                let _already_admitted = self.client_family_admitted.set(());
-                self.cover_after_install().await
+                match self.schema_initialization_mode {
+                    SchemaInitializationMode::ObserveOnly => {
+                        let (open, _write) = self.core.pools_for_write()?;
+                        let pool = open.main();
+                        check_line_at_first_operation(
+                            pool,
+                            RELEASE_LINE,
+                            role,
+                            LineCheckMode::NoInstall,
+                            pool.caller_work_deadline(),
+                        )
+                        .await
+                        .map_err(BrokerError::from)
+                    }
+                    SchemaInitializationMode::MigrateAndValidate => {
+                        self.migrate_as(role).await?;
+                        let _already_admitted = self.client_family_admitted.set(());
+                        self.cover_after_install().await
+                    }
+                }
             })
             .await?;
         Ok(())

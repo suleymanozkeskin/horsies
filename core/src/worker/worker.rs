@@ -25,7 +25,7 @@ use uuid::Uuid;
 use crate::broker::claims::{ClaimClasses, ClaimPassRequest, ClaimRead, ClaimedRow};
 use crate::broker::health::WORKER_PING_CHANNEL;
 use crate::broker::process_listener::{default_payload_capacity, fixed_channel};
-use crate::broker::release_line::RELEASE_LINE;
+use crate::broker::release_line::{LineRole, ReleaseLine, RELEASE_LINE};
 use crate::broker::stale_recovery::requeue_own_claims_at_stop;
 use crate::broker::PostgresBroker;
 use crate::core::config::app::AppConfig;
@@ -76,8 +76,9 @@ use crate::worker::finalize_batch::{FinalizeBatcher, FlusherBound};
 use crate::worker::heartbeat::spawn_claimer_heartbeat;
 use crate::worker::held_ends::{claim_gate, ClaimGate, HeldEnds, HeldEndsCapacity};
 use crate::worker::liveness::{
-    liveness_connect_plan, start_liveness_lock, HeldWork, LivenessRecord, LivenessRule,
-    LivenessStartError, LockHoldView, RideThrough, StartedLivenessLock,
+    liveness_connect_plan, start_liveness_lock, HeldWork, LivenessEnd, LivenessRecord,
+    LivenessRule, LivenessStartError, LockHoldView, RideThrough, StartedLivenessLock,
+    RELEASE_LINE_SUPERSEDED_EXIT_CODE,
 };
 use crate::worker::metrics_endpoint::WorkerEndpoint;
 use crate::worker::profile_fit::{log_connection_fit_at_boot, log_memory_fit_at_boot};
@@ -1627,7 +1628,12 @@ impl Worker {
     /// and coverage errors of the broker; [`WorkerError::Config`] for every
     /// other startup coverage refusal (not retryable).
     async fn start_database(&self) -> Result<DatabaseStart, WorkerError> {
-        self.broker.ensure_schema_initialized().await?;
+        // The release line is read once before any migration: a worker of a
+        // line that drains or migrates away is refused, and an abandoned
+        // advance request of its own line is withdrawn.
+        self.broker
+            .ensure_schema_initialized_as(LineRole::Worker)
+            .await?;
         // The startup coverage and the reaper's partition maintenance are the
         // worker's maintenance writes. The handle checks its client family
         // once, before the first of them; a database of the other family or
@@ -2325,7 +2331,9 @@ impl Worker {
                 }
                 .stop_after_failed_start()
                 .await;
-                liveness.stop().await;
+                // The start failed: the worker exits with this error, also
+                // when the line watch saw an advance meanwhile.
+                let _ended = liveness.stop().await;
                 return Err(error);
             }
         };
@@ -2410,11 +2418,36 @@ impl Worker {
         // watchdog keeps the exit bound of a fail-closed stop until here.
         let services = services.stop_runner_beats().await;
         // Every task ended: the liveness lock is released, so a peer may
-        // recover a row that the stop left at its next passes.
-        liveness.stop().await;
+        // recover a row that the stop left at its next passes. A worker whose
+        // line an advance supersedes ends its liveness row first.
+        let liveness_end = liveness.stop().await;
         RunningChildren::stop_spawner(spawner).await;
         tracing::info!("Worker stopped");
-        Self::stop_result(services, &stops, fatal_claim_error)
+        let result = Self::stop_result(services, &stops, fatal_claim_error);
+        match (liveness_end, result) {
+            (LivenessEnd::Superseded { to }, Ok(())) => self.exit_superseded(to),
+            (LivenessEnd::Superseded { .. } | LivenessEnd::Released, result) => result,
+        }
+    }
+
+    /// The end of a worker whose release line an advance superseded, after
+    /// a clean stop: every task ended, its liveness row was ended and its
+    /// lock released. The process ends with
+    /// [`RELEASE_LINE_SUPERSEDED_EXIT_CODE`] ("superseded, do not restart")
+    /// through the worker's [`ProcessExit`]: a build of release line `to`
+    /// replaces it. A stop that ended with an error returns that error
+    /// instead.
+    fn exit_superseded(&self, to: ReleaseLine) -> ! {
+        tracing::warn!(
+            worker_id = %self.worker_id,
+            release_line = %RELEASE_LINE,
+            target_line = %to,
+            exit_code = RELEASE_LINE_SUPERSEDED_EXIT_CODE,
+            "the worker of release line {RELEASE_LINE} is superseded by the advance to {to}: it \
+             drained and exits with {RELEASE_LINE_SUPERSEDED_EXIT_CODE}; do not restart it with \
+             this build",
+        );
+        self.process_exit.end(RELEASE_LINE_SUPERSEDED_EXIT_CODE)
     }
 
     /// The result of a stopped worker, the first cause that holds: the
@@ -2754,6 +2787,7 @@ impl Worker {
                 rule,
                 held.clone(),
                 self.process_exit.clone(),
+                self.cancel.clone(),
             )
             .await;
             let error = match started {

@@ -1,0 +1,432 @@
+//! The release line check at the first operation of a handle: one read of
+//! the stored line before any migration, in every schema mode, and the
+//! withdraw of an abandoned advance request by a worker.
+//!
+//! - [`line_verdict`] is the decision, pure: what a process of line `own`
+//!   does for what it read, by its role ([`LineRole`]) and by whether its
+//!   schema mode installs ([`LineCheckMode`]).
+//! - [`check_line_at_first_operation`] reads the line
+//!   (`horsies_release_line_state()`), applies the decision, and runs the
+//!   withdraw of a worker. It never waits for a change of the line: every
+//!   refusal is at once.
+//!
+//! A worker never writes an advance request. Its only write to the line row
+//! is the withdraw of a request whose advance holder lock no session holds
+//! (`horsies_withdraw_line_advance`), which returns the cluster to the line
+//! that is already settled. Producers never withdraw.
+
+use std::cmp::Ordering;
+use std::fmt;
+
+use crate::broker::core_rows::{column, one_row, RowDecodeError};
+use crate::broker::release_line::{names_a_missing_object, LineStage, ReleaseLine};
+use crate::db::{
+    CheckoutClass, CorePool, ParameterType, Row, StatementFailure, TypedStatement, WorkDeadline,
+};
+
+#[cfg(test)]
+mod tests;
+
+/// The most reads of the line in one check. A withdraw that answers
+/// `NOT_REQUESTED` means that the stored line changed after the read (an
+/// other worker withdrew first, or a new advance replaced the request): the
+/// check reads it once more. A second change in that time ends the check
+/// with [`LineCheckError::Changed`], which a later start reads again.
+pub(crate) const LINE_CHECK_READS: u32 = 2;
+
+/// `horsies_release_line_state()`: the stage columns and whether the
+/// advance holder lock is held. No parameter. No row: no line has settled.
+pub(crate) static RELEASE_LINE_READING: TypedStatement = TypedStatement::new(
+    "release_line_reading",
+    "SELECT state, settled_line, target_line, advance_holder FROM horsies_release_line_state()",
+    &[],
+);
+
+/// `horsies_withdraw_line_advance($1)`: the withdraw of an abandoned
+/// request to the line `$1`. One row.
+pub(crate) static WITHDRAW_LINE_ADVANCE: TypedStatement = TypedStatement::new(
+    "withdraw_line_advance",
+    "SELECT horsies_withdraw_line_advance($1) AS answer",
+    &[ParameterType::Int4],
+);
+
+/// Whether a running advance (the operator command) holds the advance
+/// holder lock (`horsies_release_line_advance_key()`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AdvanceHolder {
+    /// A session of the database holds it: the advance runs.
+    Live,
+    /// No session holds it: a request is abandoned.
+    Abandoned,
+}
+
+/// What one read of the stored line found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LineReading {
+    /// The database has no `horsies_release_line_state` (SQLSTATE `42883`
+    /// or `42P01`): no schema, or a schema before the release line.
+    NoLineTable,
+    /// The table holds no row: an install stopped after the migration that
+    /// created it and before its last migration.
+    NotSettled,
+    /// The stored stage (never [`LineStage::NotSettled`]) and the holder
+    /// lock, read in one statement.
+    Stored {
+        stage: LineStage,
+        holder: AdvanceHolder,
+    },
+}
+
+/// What the check found stored, as a refusal names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StoredLine {
+    /// The database has no release line table: no schema, or a schema
+    /// before the release line.
+    NoLineTable,
+    /// The stored stage.
+    Stage(LineStage),
+}
+
+impl fmt::Display for StoredLine {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoLineTable => write!(
+                formatter,
+                "no release line (no schema, or a schema before the release line)"
+            ),
+            Self::Stage(stage) => write!(formatter, "{stage}"),
+        }
+    }
+}
+
+/// Which process checks the line. Only a worker drains, refuses during a
+/// drain of its line, and withdraws an abandoned request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LineRole {
+    Worker,
+    /// A producer, a scheduler outside a worker, a web process, a CLI.
+    Other,
+}
+
+/// Whether the schema mode of the handle installs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LineCheckMode {
+    /// `MigrateAndValidate`: the install that follows the check applies the
+    /// pending migrations of the line, and settles the first line of a
+    /// database that has none.
+    Install,
+    /// `ObserveOnly` and `AssumeInitialized`: no schema statement runs.
+    NoInstall,
+}
+
+/// Why the line refuses a process. Not retryable: one read, no wait; the
+/// same build is refused until the stored line changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ReleaseLineRefusal {
+    /// The database is at a line above this build's line.
+    #[error(
+        "release line {own} is older than the database: the database is at {stored}; run a \
+         build of the database's line"
+    )]
+    Newer { stored: LineStage, own: ReleaseLine },
+    /// The database does not admit this build's line yet: an older line,
+    /// an advance to it that has not settled, or no settled line.
+    #[error(
+        "release line {own} is not yet admitted: the database is at {stored}; advance the \
+         database to this build's line first"
+    )]
+    NotYetAdvanced {
+        stored: StoredLine,
+        own: ReleaseLine,
+    },
+    /// An advance away from this build's line runs: its workers drain, or
+    /// its migrations run.
+    #[error(
+        "release line {own} is superseded: an advance to release line {to} runs; run a build \
+         of release line {to}"
+    )]
+    Superseded { own: ReleaseLine, to: ReleaseLine },
+}
+
+/// The decision of the check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LineVerdict {
+    /// The process continues; an install applies the pending migrations.
+    Current,
+    /// The worker withdraws the abandoned request to `to`, then continues.
+    Withdraw { to: ReleaseLine },
+    /// The process stops at once.
+    Refuse(ReleaseLineRefusal),
+}
+
+/// The decision for a process of line `own` in `role` and `mode` that read
+/// `reading`. Pure.
+///
+/// - No line table: an install continues (the migration that creates the
+///   table runs, and the install settles at `own`); a process that does
+///   not install is refused as not yet advanced.
+/// - No settled line: the same.
+/// - Settled at `own`: continue. Below `own`: not yet advanced. Above:
+///   newer.
+/// - An advance from `own` requested: a worker is superseded while the
+///   holder is live, and withdraws the request when it is abandoned; every
+///   other process continues (writers of `own` are admitted during the
+///   drain).
+/// - An advance from `own` migrating: superseded, every role.
+/// - An advance from a line below `own`: not yet advanced; from a line
+///   above `own`: newer.
+pub(crate) fn line_verdict(
+    reading: LineReading,
+    own: ReleaseLine,
+    role: LineRole,
+    mode: LineCheckMode,
+) -> LineVerdict {
+    let (stage, holder) = match reading {
+        LineReading::NoLineTable => {
+            return not_settled_verdict(StoredLine::NoLineTable, own, mode);
+        }
+        LineReading::NotSettled => {
+            return not_settled_verdict(StoredLine::Stage(LineStage::NotSettled), own, mode);
+        }
+        LineReading::Stored { stage, holder } => (stage, holder),
+    };
+    match stage {
+        LineStage::NotSettled => {
+            not_settled_verdict(StoredLine::Stage(LineStage::NotSettled), own, mode)
+        }
+        LineStage::Settled { line } => match line.cmp(&own) {
+            Ordering::Equal => LineVerdict::Current,
+            Ordering::Less => not_yet_advanced(stage, own),
+            Ordering::Greater => newer(stage, own),
+        },
+        LineStage::AdvanceRequested { from, to } => match from.cmp(&own) {
+            Ordering::Equal => match (role, holder) {
+                (LineRole::Other, _) => LineVerdict::Current,
+                (LineRole::Worker, AdvanceHolder::Live) => {
+                    LineVerdict::Refuse(ReleaseLineRefusal::Superseded { own, to })
+                }
+                (LineRole::Worker, AdvanceHolder::Abandoned) => LineVerdict::Withdraw { to },
+            },
+            Ordering::Less => not_yet_advanced(stage, own),
+            Ordering::Greater => newer(stage, own),
+        },
+        LineStage::Migrating { from, to } => match from.cmp(&own) {
+            Ordering::Equal => LineVerdict::Refuse(ReleaseLineRefusal::Superseded { own, to }),
+            Ordering::Less => not_yet_advanced(stage, own),
+            Ordering::Greater => newer(stage, own),
+        },
+    }
+}
+
+/// The verdict when no line has settled: an install settles `own`, and a
+/// process that does not install is refused. Pure.
+fn not_settled_verdict(stored: StoredLine, own: ReleaseLine, mode: LineCheckMode) -> LineVerdict {
+    match mode {
+        LineCheckMode::Install => LineVerdict::Current,
+        LineCheckMode::NoInstall => {
+            LineVerdict::Refuse(ReleaseLineRefusal::NotYetAdvanced { stored, own })
+        }
+    }
+}
+
+fn not_yet_advanced(stored: LineStage, own: ReleaseLine) -> LineVerdict {
+    LineVerdict::Refuse(ReleaseLineRefusal::NotYetAdvanced {
+        stored: StoredLine::Stage(stored),
+        own,
+    })
+}
+
+fn newer(stored: LineStage, own: ReleaseLine) -> LineVerdict {
+    LineVerdict::Refuse(ReleaseLineRefusal::Newer { stored, own })
+}
+
+/// The answer of `horsies_withdraw_line_advance`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WithdrawAnswer {
+    /// The abandoned request was withdrawn: the settled line stays.
+    Withdrawn,
+    /// A holder took the advance after the read: nothing changed.
+    HolderLive,
+    /// The advance migrations started after the read: nothing changed.
+    MigrationStarted,
+    /// The stored line is not a request to that line any more: nothing
+    /// changed.
+    NotRequested,
+}
+
+impl WithdrawAnswer {
+    /// The answer of its text. Pure.
+    ///
+    /// Errors: an unknown text.
+    pub(crate) fn decode(answer: &str) -> Result<Self, String> {
+        match answer {
+            "WITHDRAWN" => Ok(Self::Withdrawn),
+            "HOLDER_LIVE" => Ok(Self::HolderLive),
+            "MIGRATION_STARTED" => Ok(Self::MigrationStarted),
+            "NOT_REQUESTED" => Ok(Self::NotRequested),
+            other => Err(format!("horsies_withdraw_line_advance answered {other:?}")),
+        }
+    }
+}
+
+/// Why the check did not let the process continue.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum LineCheckError {
+    /// The line refuses the process ([`ReleaseLineRefusal`]).
+    #[error("{0}")]
+    Refused(ReleaseLineRefusal),
+    /// Each of `reads` reads found an abandoned request that the withdraw
+    /// then did not find: the stored line changed between each read and its
+    /// withdraw. Nothing was written. A later check reads the line again.
+    #[error(
+        "the release line changed between each of {reads} reads and the withdraw of an abandoned \
+         advance request"
+    )]
+    Changed { reads: u32 },
+    /// A statement failed.
+    #[error("the release line check: {0}")]
+    Statement(StatementFailure),
+    /// A row does not decode.
+    #[error("the release line check: {0}")]
+    RowDecode(RowDecodeError),
+}
+
+impl From<LineCheckError> for crate::broker::error::BrokerError {
+    fn from(error: LineCheckError) -> Self {
+        match error {
+            LineCheckError::Refused(refusal) => Self::ReleaseLine(refusal),
+            LineCheckError::Changed { reads } => Self::ReleaseLineChanged { reads },
+            LineCheckError::Statement(failure) => Self::Statement(failure),
+            LineCheckError::RowDecode(error) => Self::RowDecode(error),
+        }
+    }
+}
+
+/// The check of a process of line `own` in `role` and `mode` on `pool`,
+/// within `deadline` (one deadline for every statement of the check).
+///
+/// Reads the line, at most [`LINE_CHECK_READS`] times. Writes only the
+/// withdraw of a worker ([`LineVerdict::Withdraw`]). Never waits for a
+/// change of the line.
+///
+/// Errors: [`LineCheckError`]. After an error nothing was written, except a
+/// withdraw that committed before a later statement failed (the request is
+/// then withdrawn, and the next check reads a settled line).
+pub(crate) async fn check_line_at_first_operation(
+    pool: &CorePool,
+    own: ReleaseLine,
+    role: LineRole,
+    mode: LineCheckMode,
+    deadline: WorkDeadline,
+) -> Result<(), LineCheckError> {
+    for _read in 0..LINE_CHECK_READS {
+        let reading = read_line(pool, deadline).await?;
+        let to = match line_verdict(reading, own, role, mode) {
+            LineVerdict::Current => return Ok(()),
+            LineVerdict::Refuse(refusal) => return Err(LineCheckError::Refused(refusal)),
+            LineVerdict::Withdraw { to } => to,
+        };
+        match withdraw(pool, to, deadline).await? {
+            WithdrawAnswer::Withdrawn => {
+                tracing::warn!(
+                    release_line = %own,
+                    withdrawn_target = %to,
+                    "an abandoned advance request of release line {own} to {to} was withdrawn: no \
+                     advance holds it; the database stays at release line {own}",
+                );
+                return Ok(());
+            }
+            WithdrawAnswer::HolderLive | WithdrawAnswer::MigrationStarted => {
+                return Err(LineCheckError::Refused(ReleaseLineRefusal::Superseded {
+                    own,
+                    to,
+                }));
+            }
+            WithdrawAnswer::NotRequested => {}
+        }
+    }
+    Err(LineCheckError::Changed {
+        reads: LINE_CHECK_READS,
+    })
+}
+
+/// One read of the stored line on `pool` before `deadline`. A database with
+/// no `horsies_release_line_state` is [`LineReading::NoLineTable`].
+///
+/// Errors: [`LineCheckError::Statement`] for every other failure,
+/// [`LineCheckError::RowDecode`].
+async fn read_line(pool: &CorePool, deadline: WorkDeadline) -> Result<LineReading, LineCheckError> {
+    let bound = RELEASE_LINE_READING.bind().finish();
+    match pool.query(CheckoutClass::Batch, &bound, deadline).await {
+        Ok(rows) => line_reading_of_rows(&rows).map_err(LineCheckError::RowDecode),
+        Err(failure) if names_a_missing_object(&failure) => Ok(LineReading::NoLineTable),
+        Err(failure) => Err(LineCheckError::Statement(failure)),
+    }
+}
+
+/// The reading of the rows of [`RELEASE_LINE_READING`]: no row is
+/// [`LineReading::NotSettled`]. Pure.
+///
+/// Errors: more than one row, a column that does not decode, a stage that
+/// [`LineStage::decode`] refuses, or an unknown holder text.
+pub(crate) fn line_reading_of_rows(rows: &[Row]) -> Result<LineReading, RowDecodeError> {
+    let statement = &RELEASE_LINE_READING;
+    let row = match rows {
+        [] => return Ok(LineReading::NotSettled),
+        [row] => row,
+        _ => {
+            return Err(RowDecodeError::Shape {
+                statement: statement.name(),
+                reason: format!("{} rows; the function returns at most one", rows.len()),
+            });
+        }
+    };
+    let state: String = column(row, statement, "state")?;
+    let settled: i32 = column(row, statement, "settled_line")?;
+    let target: Option<i32> = column(row, statement, "target_line")?;
+    let holder: String = column(row, statement, "advance_holder")?;
+    let shape = |reason: String| RowDecodeError::Shape {
+        statement: statement.name(),
+        reason,
+    };
+    let stage = LineStage::decode(&state, settled, target).map_err(shape)?;
+    let holder = advance_holder_of(&holder).map_err(shape)?;
+    Ok(LineReading::Stored { stage, holder })
+}
+
+/// The holder of its text. Pure.
+///
+/// Errors: a text other than `LIVE` and `ABANDONED`.
+fn advance_holder_of(text: &str) -> Result<AdvanceHolder, String> {
+    match text {
+        "LIVE" => Ok(AdvanceHolder::Live),
+        "ABANDONED" => Ok(AdvanceHolder::Abandoned),
+        other => Err(format!("unknown advance holder {other:?}")),
+    }
+}
+
+/// The withdraw of the abandoned request to `to` on `pool`, before
+/// `deadline`, in autocommit.
+///
+/// Errors: [`LineCheckError::Statement`], [`LineCheckError::RowDecode`].
+async fn withdraw(
+    pool: &CorePool,
+    to: ReleaseLine,
+    deadline: WorkDeadline,
+) -> Result<WithdrawAnswer, LineCheckError> {
+    let statement = &WITHDRAW_LINE_ADVANCE;
+    let line = to.as_sql();
+    let bound = statement.bind().value(&line).finish();
+    let rows = pool
+        .query(CheckoutClass::Batch, &bound, deadline)
+        .await
+        .map_err(LineCheckError::Statement)?;
+    let row = one_row(rows, statement).map_err(LineCheckError::RowDecode)?;
+    let answer: String = column(&row, statement, "answer").map_err(LineCheckError::RowDecode)?;
+    WithdrawAnswer::decode(&answer).map_err(|reason| {
+        LineCheckError::RowDecode(RowDecodeError::Shape {
+            statement: statement.name(),
+            reason,
+        })
+    })
+}

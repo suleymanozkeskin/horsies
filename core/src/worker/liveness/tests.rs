@@ -519,6 +519,7 @@ async fn liveness_probe_process() {
         probe_rule,
         held,
         ProcessExit::Standard,
+        CancellationToken::new(),
     )
     .await
     .expect("the probe takes its lock");
@@ -1108,6 +1109,7 @@ async fn a_stopped_liveness_lock_is_released() {
         rule(LivenessRecovery::LogOnly),
         no_held_work(),
         ProcessExit::Standard,
+        CancellationToken::new(),
     )
     .await
     .expect("the lock is taken");
@@ -1141,6 +1143,7 @@ async fn a_started_lock_records_the_line_and_the_bounds_of_the_worker() {
         rule(LivenessRecovery::LogOnly),
         no_held_work(),
         ProcessExit::Standard,
+        CancellationToken::new(),
     )
     .await
     .expect("the lock is taken");
@@ -1194,6 +1197,7 @@ async fn a_start_on_a_database_of_another_line_tries_no_lock() {
         rule(LivenessRecovery::LogOnly),
         no_held_work(),
         ProcessExit::Standard,
+        CancellationToken::new(),
     )
     .await
     .err()
@@ -1235,6 +1239,8 @@ fn test_holder(url: &str, worker_id: &str) -> Holder {
         probe_interval: PROBE_INTERVAL,
         shared: SharedConfirmation::new(Instant::now()),
         regained: crate::worker::held_ends::test_held_ends(),
+        line: LineWatcher::new(record.release_line, CancellationToken::new()),
+        stop_deadline: Arc::new(OnceLock::new()),
         cancel: CancellationToken::new(),
     }
 }
@@ -1326,6 +1332,13 @@ async fn a_line_refusal_after_a_loss_keeps_the_hold_lost() {
     );
     assert_eq!(backend, None, "a refused take holds no lock");
     assert_eq!(generation_after, Some(generation));
+    // The refused take, or a probe before the loss, read the request: the
+    // line watch drains the worker.
+    assert!(
+        matches!(holder.line.seen(), LineSeen::Draining { .. }),
+        "{:?}",
+        holder.line.seen()
+    );
 }
 
 /// A session whose lock another session holds takes it again at each probe;
@@ -1365,7 +1378,7 @@ async fn a_line_refusal_while_another_session_holds_the_lock_ends_the_session() 
 
     match end {
         HoldEnd::Lost(cause) => assert_eq!(cause, refusal.to_string()),
-        HoldEnd::Stopped => panic!("the session ended without a stop being asked for"),
+        HoldEnd::Stopped { .. } => panic!("the session ended without a stop being asked for"),
     }
     assert_eq!(dropped, DroppedSessions::Recorded);
     assert_eq!(holder_backend(&pool, &worker_id).await, Some(blocker_pid));
@@ -1602,6 +1615,10 @@ fn immediate_exit_probe() {
         shared: SharedConfirmation::new(Instant::now()),
         rule: rule(LivenessRecovery::FailClosed),
         held: no_held_work(),
+        line: LineWatcher::new(
+            crate::broker::release_line::RELEASE_LINE,
+            CancellationToken::new(),
+        ),
         exit: ProcessExit::Immediate(crate::process_exit::ExitDrain::OutputOnly),
     };
     let _watch = std::thread::spawn(move || {
@@ -1664,4 +1681,154 @@ async fn a_confirmation_after_a_loss_wakes_the_held_ends() {
         .await
         .expect("the regain wakes the held ends")
         .expect("the waiter ends");
+}
+
+// ---------------------------------------------------------------------------
+// The line watch
+// ---------------------------------------------------------------------------
+
+/// The rule of the line watch cases: the probe interval of the tests, a
+/// regain bound that no case reaches, and no fail-closed stop.
+fn line_watch_rule() -> LivenessRule {
+    LivenessRule {
+        regain_bound: Duration::from_secs(60),
+        probe_interval: PROBE_INTERVAL,
+        recovery: LivenessRecovery::LogOnly,
+    }
+}
+
+/// A started lock of `worker_id` on `url` with the line watch rule, whose
+/// line watch asks for the stop through `stop`.
+async fn start_watched(
+    url: &str,
+    worker_id: &str,
+    stop: &CancellationToken,
+) -> StartedLivenessLock {
+    start_liveness_lock(
+        Arc::new(test_plan(url)),
+        worker_id,
+        test_record(),
+        line_watch_rule(),
+        no_held_work(),
+        ProcessExit::Standard,
+        stop.clone(),
+    )
+    .await
+    .expect("the lock is taken")
+}
+
+/// The count of liveness rows of `worker_id`.
+async fn liveness_rows(pool: &TestPool, worker_id: &str) -> i64 {
+    sql::query_scalar("SELECT count(*) FROM horsies_worker_liveness WHERE worker_id = $1")
+        .bind(worker_id)
+        .fetch_one(pool)
+        .await
+        .expect("count the liveness rows")
+}
+
+/// Wait until no session holds the liveness lock of `worker_id`.
+async fn wait_for_release(pool: &TestPool, worker_id: &str) {
+    let until = Instant::now() + WAIT;
+    while holder_backend(pool, worker_id).await.is_some() {
+        assert!(Instant::now() < until, "the lock was not released");
+        tokio::time::sleep(PASS_INTERVAL).await;
+    }
+}
+
+/// The probe of a held lock reads the stored line: an advance requested
+/// from the worker's line asks for the stop of the worker within a probe
+/// interval, and the worker keeps its lock and its row until its stop.
+#[tokio::test]
+async fn a_probe_that_reads_a_request_from_the_worker_line_asks_for_the_stop() {
+    let pool = migrated_pool().await;
+    let url = migrated_database_url().await;
+    let worker_id = Uuid::new_v4().to_string();
+    let stop = CancellationToken::new();
+    let started = start_watched(&url, &worker_id, &stop).await;
+    let holder = wait_for_holder(&pool, &worker_id, None).await;
+    let to = crate::test_support::request_advance_past_this_build(&pool).await;
+
+    tokio::time::timeout(WAIT, stop.cancelled())
+        .await
+        .expect("a probe reads the request and asks for the stop");
+
+    assert_eq!(started.running.line.seen(), LineSeen::Draining { to });
+    assert_eq!(holder_backend(&pool, &worker_id).await, Some(holder));
+    assert_eq!(liveness_rows(&pool, &worker_id).await, 1);
+    let _ended = started.running.stop().await;
+    drop(started.holder);
+}
+
+/// The stop of a worker whose line an advance supersedes ends its
+/// liveness row while it holds the lock, then releases the lock: the drain
+/// wait of the advance needs no owner-gone span for it.
+#[tokio::test]
+async fn the_stop_of_a_superseded_worker_ends_its_row_before_the_lock_is_released() {
+    let pool = migrated_pool().await;
+    let url = migrated_database_url().await;
+    let worker_id = Uuid::new_v4().to_string();
+    let stop = CancellationToken::new();
+    let started = start_watched(&url, &worker_id, &stop).await;
+    let _holder = wait_for_holder(&pool, &worker_id, None).await;
+    let _generation = wait_for_generation(&pool, &worker_id, None).await;
+    let to = crate::test_support::request_advance_past_this_build(&pool).await;
+    tokio::time::timeout(WAIT, stop.cancelled())
+        .await
+        .expect("a probe reads the request and asks for the stop");
+
+    let ended = started.running.stop().await;
+
+    assert_eq!(ended, LivenessEnd::Superseded { to });
+    assert_eq!(liveness_rows(&pool, &worker_id).await, 0);
+    wait_for_release(&pool, &worker_id).await;
+    drop(started.holder);
+}
+
+/// The stop of a worker at its line releases the lock and keeps its row
+/// for the sweep, as before the line watch.
+#[tokio::test]
+async fn the_stop_of_a_worker_at_its_line_keeps_its_row() {
+    let pool = migrated_pool().await;
+    let url = migrated_database_url().await;
+    let worker_id = Uuid::new_v4().to_string();
+    let stop = CancellationToken::new();
+    let started = start_watched(&url, &worker_id, &stop).await;
+    let _holder = wait_for_holder(&pool, &worker_id, None).await;
+    let _generation = wait_for_generation(&pool, &worker_id, None).await;
+    // Several probes read the settled line.
+    tokio::time::sleep(PROBE_INTERVAL * 5).await;
+
+    let ended = started.running.stop().await;
+
+    assert_eq!(ended, LivenessEnd::Released);
+    assert!(!stop.is_cancelled());
+    assert_eq!(liveness_rows(&pool, &worker_id).await, 1);
+    wait_for_release(&pool, &worker_id).await;
+    drop(started.holder);
+}
+
+/// A worker whose probe finds the database past its line (it missed the
+/// request) fails closed: the watchdog ends the process with 82, long
+/// before its regain bound.
+#[tokio::test]
+#[serial(timing)]
+async fn a_probe_that_reads_a_line_past_the_worker_fails_it_closed_with_82() {
+    let pool = migrated_pool().await;
+    let url = migrated_database_url().await;
+    let worker_id = Uuid::new_v4().to_string();
+    let bound = Duration::from_secs(60);
+    let mut probe = Probe::start(&url, &worker_id, bound);
+    let _holder = wait_for_holder(&pool, &worker_id, None).await;
+    let past = crate::broker::release_line::RELEASE_LINE.as_sql() + 1;
+
+    let _moved = sql::query("UPDATE horsies_release_line SET settled_line = $1")
+        .bind(past)
+        .execute(&pool)
+        .await
+        .expect("move the stored line past the worker, as a missed advance");
+    let moved_at = Instant::now();
+    let code = probe.exit_code_within(WAIT).await;
+
+    assert_eq!(code, Some(RELEASE_LINE_SUPERSEDED_EXIT_CODE));
+    assert!(moved_at.elapsed() < bound);
 }

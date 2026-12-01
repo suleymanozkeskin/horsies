@@ -1,9 +1,10 @@
 //! Schema install and schema status.
 //!
-//! - Install applies the embedded migrations once per handle, checks the
-//!   version and runs the coverage pass of the handle's request
-//!   (`PostgresBroker::ensure_schema_initialized`). A handle of the
-//!   `OBSERVE_ONLY` or the `ASSUME_INITIALIZED` mode runs nothing.
+//! - Install reads the stored release line, applies the embedded migrations
+//!   once per handle, checks the version and runs the coverage pass of the
+//!   handle's request (`PostgresBroker::ensure_schema_initialized`). A handle
+//!   of the `OBSERVE_ONLY` or the `ASSUME_INITIALIZED` mode runs no schema
+//!   statement, and reads only the release line.
 //! - Status is the web schema gate's read: the version that the last
 //!   successful migration reached, against the version this core expects. A
 //!   database that cannot be read answers `UNKNOWN`, as the gate does.
@@ -31,7 +32,8 @@ const INSTALL_SUBJECT: &str = "install_schema";
 pub enum InstallOutcome {
     /// The migrations ran, and the database is at `version`.
     Installed { version: BigInt },
-    /// The schema mode of the manifest runs no install.
+    /// The schema mode of the manifest runs no install; the stored release
+    /// line admitted the handle.
     NotRun,
     /// The catalog value with `SCHEMA_INIT_FAILED`.
     Failed { error: RawCatalogError },
@@ -96,25 +98,22 @@ impl From<SchemaStatus> for SchemaStatusRecord {
     }
 }
 
-/// Install the schema through the handle's broker: the migrations, then the
-/// coverage pass. Writes. The broker keeps a success, so a second install on
-/// the same handle runs nothing.
+/// Install the schema through the handle's broker: the read of the stored
+/// release line, the migrations, then the coverage pass. Writes. A handle of
+/// `OBSERVE_ONLY` or `ASSUME_INITIALIZED` reads the release line only. The
+/// broker keeps a success, so a second install on the same handle runs
+/// nothing.
 pub async fn install_operation(connection: BrokerConnection) -> InstallOutcome {
-    match connection.schema_mode() {
-        SchemaMode::ObserveOnly | SchemaMode::AssumeInitialized => {
-            return InstallOutcome::NotRun;
-        }
-        SchemaMode::MigrateAndValidate => {}
-    }
     let installed = match connection.broker().await {
         Ok(broker) => broker.ensure_schema_initialized().await,
         Err(error) => Err(error),
     };
-    match installed {
-        Ok(()) => InstallOutcome::Installed {
+    match (installed, connection.schema_mode()) {
+        (Ok(()), SchemaMode::ObserveOnly | SchemaMode::AssumeInitialized) => InstallOutcome::NotRun,
+        (Ok(()), SchemaMode::MigrateAndValidate) => InstallOutcome::Installed {
             version: bigint_of_i64(expected_schema_version()),
         },
-        Err(error) => InstallOutcome::Failed {
+        (Err(error), _) => InstallOutcome::Failed {
             error: RawCatalogError::of(
                 INSTALL_SUBJECT,
                 &DatabaseOperationError::schema_init_failed(error),
