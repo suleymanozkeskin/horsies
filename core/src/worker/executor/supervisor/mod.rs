@@ -36,6 +36,7 @@ pub use channel::PartialFrame;
 pub use channel::{
     ChildChannel, ChildLost, ClaimLeaseLine, FrameWait, LeaseRenewal, LossCause, MailboxBound,
     SendFailure, WorkerKillMark, CHANNEL_LOST_GRACE, CHILD_KILL_WAIT, CHILD_STOP_TIMEOUT,
+    FRAME_WRITE_BOUND,
 };
 #[cfg(test)]
 pub(crate) use exit::CLAIM_LEASE_ENDED_TEXT;

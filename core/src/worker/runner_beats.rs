@@ -44,7 +44,7 @@
 //!   its row, also when this process is stopped (SIGSTOP) and no watchdog
 //!   thread runs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::panic::AssertUnwindSafe;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -72,6 +72,7 @@ use crate::worker::executor::protocol::{ClaimLease, ClaimLeaseMs, ProcessId, MAX
 use crate::worker::executor::slots::dispatch::AttemptLog;
 use crate::worker::executor::supervisor::{
     ChildId, ClaimLeaseLine, KillOutcome, LeaseRenewal, SpawnerHandle, WorkerKillMark,
+    FRAME_WRITE_BOUND,
 };
 use crate::worker::thread_dispatch::with_starter_dispatch;
 
@@ -99,7 +100,7 @@ const KILL_ANSWER_POLL: Duration = Duration::from_millis(10);
 /// The fail-closed window ends at least this long before the reaper may count
 /// the last beat as stale: two watch intervals. It is below the smallest beat
 /// interval (1 s), so a beat that lands on time never shortens the window.
-const FAIL_CLOSED_KILL_MARGIN: Duration = Duration::from_millis(500);
+pub(crate) const FAIL_CLOSED_KILL_MARGIN: Duration = Duration::from_millis(500);
 
 /// Wait before the first retry after a failed write; it doubles per failure,
 /// at most [`BEAT_RETRY_DOUBLINGS_MAX`] times, up to [`BEAT_RETRY_MAX_DELAY`]
@@ -1311,51 +1312,69 @@ where
 
 /// The renewal of the claim leases: after each confirmed pass, send each
 /// child that holds a dispatch a `claim_lease` frame with the lease of the
-/// window `window` counted from the newest coverage, the children at once
-/// (one task each, at most one per held dispatch). One round at a time:
-/// passes confirmed during a round give one more round. Never ends; the
-/// writer task drops it, which aborts a round in progress. A panic of a
-/// renewal is a panic of this future.
+/// window `window` counted from the newest coverage, the children at once,
+/// one task each. At most one renewal per child is in flight: a child whose
+/// renewal from an earlier pass still waits for its socket gets none for
+/// this pass, and no child waits for the renewal of another. Passes
+/// confirmed while no confirmation is awaited give one more start. Never
+/// ends; the writer task drops it, which aborts the renewals in flight. A
+/// panic of a renewal is a panic of this future.
 async fn renew_claim_leases(
     live: LiveDispatches,
     coverage: SharedCoverage,
     window: Duration,
 ) -> std::convert::Infallible {
+    let mut renewals: tokio::task::JoinSet<ChildId> = tokio::task::JoinSet::new();
+    let mut in_flight: BTreeSet<ChildId> = BTreeSet::new();
     loop {
-        coverage.next_confirmation().await;
-        let mut round = tokio::task::JoinSet::new();
-        for child in live.lease_holders() {
-            let coverage = coverage.clone();
-            let _renewal = round.spawn(
-                async move { renew_child_lease(&child, window, &coverage).await }
-                    .with_current_subscriber(),
-            );
-        }
-        while let Some(joined) = round.join_next().await {
-            match joined {
-                Ok(()) => {}
+        tokio::select! {
+            () = coverage.next_confirmation() => {
+                for child in live.lease_holders() {
+                    if !in_flight.insert(child.id) {
+                        continue;
+                    }
+                    let coverage = coverage.clone();
+                    let _renewal = renewals.spawn(
+                        async move {
+                            renew_child_lease(&child, window, &coverage, FRAME_WRITE_BOUND).await;
+                            child.id
+                        }
+                        .with_current_subscriber(),
+                    );
+                }
+            }
+            Some(joined) = renewals.join_next(), if !renewals.is_empty() => match joined {
+                Ok(child) => {
+                    let _was_in_flight = in_flight.remove(&child);
+                }
                 Err(error) => match error.try_into_panic() {
                     Ok(payload) => std::panic::resume_unwind(payload),
                     // Only the drop of this future aborts a renewal.
                     Err(_aborted) => {}
                 },
-            }
+            },
         }
     }
 }
 
-/// Renew the lease of `child`, computed once the line to the child is held.
-/// A child that took no byte of the frame in time is marked as killed by
-/// the worker and its session is killed: part of the frame may be on its
-/// socket, and it reads no lease.
-async fn renew_child_lease(child: &HeldChild, window: Duration, coverage: &SharedCoverage) {
+/// Renew the lease of `child`, computed once the line to the child is held;
+/// the write is bounded by `write_bound` ([`FRAME_WRITE_BOUND`] in the
+/// worker). A child whose frame was not written in time is marked as
+/// killed by the worker and its session is killed: part of the frame may be
+/// on its socket, and it reads no lease.
+async fn renew_child_lease(
+    child: &HeldChild,
+    window: Duration,
+    coverage: &SharedCoverage,
+    write_bound: Duration,
+) {
     let lease_now = || claim_lease_until(window, coverage.read().covered_at, Instant::now());
-    match child.claim_lease_line.renew(lease_now).await {
+    match child.claim_lease_line.renew(lease_now, write_bound).await {
         LeaseRenewal::Sent | LeaseRenewal::ChildGone => {}
         LeaseRenewal::LineBusy => tracing::warn!(
             pid = child.pid.get(),
-            "the claim lease of a child was not renewed: its slot held the socket of the child; \
-             the next covered pass renews it",
+            "the claim lease of a child was not renewed: its slot held the socket of the child \
+             until the lease ended or for the frame write bound; the next covered pass renews it",
         ),
         LeaseRenewal::WriteFailed(kind) => tracing::debug!(
             pid = child.pid.get(),
@@ -1365,7 +1384,7 @@ async fn renew_child_lease(child: &HeldChild, window: Duration, coverage: &Share
         LeaseRenewal::WriteStalled => {
             tracing::error!(
                 pid = child.pid.get(),
-                "a child took no byte of its claim lease frame in time; killing it",
+                "a child did not take its claim lease frame in time; killing it",
             );
             child.kill_mark.mark();
             match child.spawner.request_kill(child.id) {
@@ -1374,7 +1393,7 @@ async fn renew_child_lease(child: &HeldChild, window: Duration, coverage: &Share
                 Err(refused) => tracing::error!(
                     pid = child.pid.get(),
                     refused = ?refused,
-                    "cannot kill a child that took no byte of its claim lease frame",
+                    "cannot kill a child that did not take its claim lease frame",
                 ),
             }
         }

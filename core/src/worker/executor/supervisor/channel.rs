@@ -786,18 +786,30 @@ impl ChildChannel {
 pub enum LeaseRenewal {
     /// The whole `claim_lease` frame is written.
     Sent,
-    /// The slot of the child held the socket for [`FRAME_WRITE_BOUND`]
-    /// (a frame it could not write): nothing of the renewal was written.
+    /// The slot of the child held the socket past the wait of the renewal
+    /// ([`line_wait_bound`]): nothing of the renewal was written.
     LineBusy,
     /// The channel of the child was disposed of: nothing was written.
     ChildGone,
     /// The write failed: the child closed its socket. The slot sees the
     /// loss of the child.
     WriteFailed(io::ErrorKind),
-    /// The child took none of the frame's bytes for [`FRAME_WRITE_BOUND`]:
-    /// part of the frame may be on the socket, so the caller kills the
-    /// child.
+    /// The frame was not written within the write bound of the renewal
+    /// ([`FRAME_WRITE_BOUND`] in the worker): part of the frame may be on
+    /// the socket, so the caller kills the child.
     WriteStalled,
+}
+
+/// The longest wait of a renewal for the socket of its child: the time
+/// that the lease of the renewal, computed at the start of the wait, has
+/// left, and at most [`FRAME_WRITE_BOUND`]. A renewal that gets the socket
+/// after that lease ended has no value: the child's own lease, which an
+/// earlier coverage set, ended no later, and the child ended itself. Pure.
+fn line_wait_bound(lease: ClaimLease) -> Duration {
+    match lease.remaining() {
+        Some(left) => left.min(FRAME_WRITE_BOUND),
+        None => FRAME_WRITE_BOUND,
+    }
 }
 
 /// The renewal line of the claim lease of one child: a weak hold on the
@@ -809,22 +821,28 @@ pub struct ClaimLeaseLine {
 
 impl ClaimLeaseLine {
     /// Write a `claim_lease` frame to the child: one whole frame, after any
-    /// frame that the slot writes now. `lease_now` gives the lease once the
-    /// socket is held, so a wait for the socket never makes the lease reach
-    /// past the parent's window. The wait for the socket and the write are
-    /// each bounded by [`FRAME_WRITE_BOUND`]. It does not kill the child;
-    /// the caller acts on [`LeaseRenewal::WriteStalled`].
-    pub async fn renew(&self, lease_now: impl FnOnce() -> ClaimLease) -> LeaseRenewal {
+    /// frame that the slot writes now. `lease_now` gives the lease at the
+    /// call: once before the wait for the socket, which it bounds
+    /// ([`line_wait_bound`]), and once the socket is held, for the frame,
+    /// so a wait for the socket never makes the lease reach past the
+    /// parent's window. The write is bounded by `write_bound`. It does not
+    /// kill the child; the caller acts on [`LeaseRenewal::WriteStalled`].
+    pub async fn renew(
+        &self,
+        lease_now: impl Fn() -> ClaimLease,
+        write_bound: Duration,
+    ) -> LeaseRenewal {
         let Some(writer) = self.writer.upgrade() else {
             return LeaseRenewal::ChildGone;
         };
-        let Ok(mut held) = tokio::time::timeout(FRAME_WRITE_BOUND, writer.lock()).await else {
+        let wait = line_wait_bound(lease_now());
+        let Ok(mut held) = tokio::time::timeout(wait, writer.lock()).await else {
             return LeaseRenewal::LineBusy;
         };
         let frame = ParentFrame::ClaimLease(lease_now());
         let encoded = encode_parent_frame(&frame)
             .expect("a claim_lease frame is far below every bound of the header");
-        match tokio::time::timeout(FRAME_WRITE_BOUND, write_frame(&mut held, &encoded)).await {
+        match tokio::time::timeout(write_bound, write_frame(&mut held, &encoded)).await {
             Ok(Ok(())) => LeaseRenewal::Sent,
             Ok(Err(error)) => LeaseRenewal::WriteFailed(error.kind()),
             Err(_) => LeaseRenewal::WriteStalled,

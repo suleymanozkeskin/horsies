@@ -13,7 +13,10 @@ use super::*;
 use crate::worker::executor::protocol::{
     decode_parent_frame, ClaimLease, ClaimLeaseMs, ParentFrame, HEADER_BYTES, MAX_CLAIM_LEASE_MS,
 };
-use crate::worker::executor::supervisor::{test_shared_writer, Spawner};
+use crate::worker::executor::supervisor::channel::KillMark;
+use crate::worker::executor::supervisor::{
+    test_shared_writer, wait_for_exit, ChildExit, ReapedExit, Spawner,
+};
 
 /// The fail-closed window of the tests.
 const WINDOW: Duration = Duration::from_secs(25);
@@ -24,6 +27,21 @@ const NO_FRAME_PAUSE: Duration = Duration::from_millis(300);
 /// The interval of the beats that the launch tests start; no pass runs in
 /// those tests.
 const LONG_INTERVAL: Duration = Duration::from_secs(600);
+/// The confirmed passes of the test of a stalled and a healthy child.
+const PASSES: usize = 3;
+/// The time between two confirmed passes of that test.
+const PASS_GAP: Duration = Duration::from_millis(100);
+/// How long a test holds the line of a child before it lets the renewal
+/// write.
+const LINE_HOLD: Duration = Duration::from_millis(500);
+/// The lease left at the start of the renewal in the test of a line held
+/// past the lease.
+const SHORT_LEASE_LEFT: Duration = Duration::from_millis(300);
+/// The write bound of the renewals that must stall: far below
+/// `FRAME_WRITE_BOUND`, so the test does not wait 30 s.
+const SHORT_WRITE_BOUND: Duration = Duration::from_millis(200);
+/// The longest wait for a renewal call that must end on its own bound.
+const RENEWAL_WAIT: Duration = Duration::from_secs(10);
 
 fn lease_ms(milliseconds: u64) -> ClaimLease {
     ClaimLease::Until {
@@ -102,6 +120,16 @@ async fn held_child_on(
     let (spawned, mut child) = sleeping_child(spawner).await;
     child.claim_lease_line = line;
     (spawned, child)
+}
+
+/// Kill the child `spawned` of `spawner` and wait for its exit; the spawner
+/// runs on.
+async fn kill_child(
+    spawner: &Spawner,
+    mut spawned: crate::worker::executor::supervisor::SpawnedChild,
+) {
+    let _outcome = spawner.handle().kill_session(spawned.id).await;
+    let _exit = wait_for_exit(&mut spawned.exit, FRAME_WAIT).await;
 }
 
 /// Read one parent frame from `stream`, within [`FRAME_WAIT`].
@@ -340,4 +368,238 @@ async fn a_child_with_no_dispatch_gets_no_renewal() {
 
     renewal.abort();
     end_child(spawner, spawned).await;
+}
+
+/// The renewal of a child whose slot holds its line waits alone: the other
+/// child gets its renewal for every confirmed pass. The waiting child has at
+/// most one renewal in flight: once its line is free, it gets one frame,
+/// not one per pass.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_child_whose_line_is_held_does_not_hold_back_the_renewal_of_another() {
+    let spawner = Spawner::start().unwrap();
+    let (stalled_ours, mut stalled_theirs) = tokio::net::UnixStream::pair().unwrap();
+    let stalled_writer = test_shared_writer(stalled_ours);
+    let (healthy_ours, mut healthy_theirs) = tokio::net::UnixStream::pair().unwrap();
+    let healthy_writer = test_shared_writer(healthy_ours);
+    let (stalled_spawned, stalled) =
+        held_child_on(&spawner, ClaimLeaseLine::on(&stalled_writer)).await;
+    let (healthy_spawned, healthy) =
+        held_child_on(&spawner, ClaimLeaseLine::on(&healthy_writer)).await;
+    let live = LiveDispatches::default();
+    let coverage = SharedCoverage::new(Instant::now());
+    live.enforce_claim_leases(WINDOW, coverage.clone());
+    let _stalled_held = live
+        .hold(
+            Uuid::new_v4(),
+            Utc::now(),
+            AttemptLog::FIRST_UNTRACED,
+            stalled,
+        )
+        .unwrap();
+    let _healthy_held = live
+        .hold(
+            Uuid::new_v4(),
+            Utc::now(),
+            AttemptLog::FIRST_UNTRACED,
+            healthy,
+        )
+        .unwrap();
+    // The slot of the stalled child holds its line: a frame it cannot write.
+    let slot_hold = stalled_writer.lock().await;
+    let renewal = tokio::spawn(renew_claim_leases(live.clone(), coverage.clone(), WINDOW));
+
+    for pass in 0..PASSES {
+        coverage.record_confirmed(Instant::now());
+        match read_parent_frame(&mut healthy_theirs).await {
+            ParentFrame::ClaimLease(ClaimLease::Until { .. }) => {}
+            other => panic!("pass {pass}: expected a claim_lease frame, got {other:?}"),
+        }
+        tokio::time::sleep(PASS_GAP).await;
+    }
+    assert!(
+        !any_byte_within_pause(&mut stalled_theirs).await,
+        "the renewal of the stalled child waits for its line",
+    );
+
+    drop(slot_hold);
+    assert!(matches!(
+        read_parent_frame(&mut stalled_theirs).await,
+        ParentFrame::ClaimLease(ClaimLease::Until { .. })
+    ));
+    assert!(
+        !any_byte_within_pause(&mut stalled_theirs).await,
+        "a child has at most one renewal in flight",
+    );
+
+    renewal.abort();
+    kill_child(&spawner, stalled_spawned).await;
+    end_child(spawner, healthy_spawned).await;
+}
+
+// ---------------------------------------------------------------------------
+// The outcomes of one renewal
+// ---------------------------------------------------------------------------
+
+/// The writes that fill the socket of a child that reads nothing: far more
+/// bytes than any socket buffer holds.
+const MAX_FILL_WRITES: usize = 16_384;
+const FILL_CHUNK_BYTES: usize = 4_096;
+
+/// Fill the socket of `writer` until it takes no more bytes: the child on
+/// the other end reads nothing.
+async fn fill_socket(writer: &tokio::sync::Mutex<tokio::net::unix::OwnedWriteHalf>) {
+    let held = writer.lock().await;
+    let chunk = [0_u8; FILL_CHUNK_BYTES];
+    for _ in 0..MAX_FILL_WRITES {
+        match held.try_write(&chunk) {
+            Ok(_written) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return,
+            Err(error) => panic!("the fill write failed: {error}"),
+        }
+    }
+    panic!("the socket took {MAX_FILL_WRITES} writes of {FILL_CHUNK_BYTES} bytes");
+}
+
+/// The lease of a renewal is computed once the line is held: a renewal that
+/// waited for the line gives the window less the wait, never the lease of
+/// the moment before the wait.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_renewal_behind_a_held_line_gives_the_lease_less_the_wait() {
+    let (ours, mut theirs) = tokio::net::UnixStream::pair().unwrap();
+    let writer = test_shared_writer(ours);
+    let line = ClaimLeaseLine::on(&writer);
+    let covered_at = Instant::now();
+    let slot_hold = writer.lock().await;
+    let renewal = tokio::spawn(async move {
+        line.renew(
+            || claim_lease_until(WINDOW, covered_at, Instant::now()),
+            FRAME_WRITE_BOUND,
+        )
+        .await
+    });
+    tokio::time::sleep(LINE_HOLD).await;
+    drop(slot_hold);
+
+    let renewed = tokio::time::timeout(RENEWAL_WAIT, renewal)
+        .await
+        .expect("the renewal ends once the line is free")
+        .expect("the renewal task does not panic");
+    assert_eq!(renewed, LeaseRenewal::Sent);
+    let lease = match read_parent_frame(&mut theirs).await {
+        ParentFrame::ClaimLease(lease) => remaining_ms(lease),
+        other => panic!("expected a claim_lease frame, got {other:?}"),
+    };
+    let longest = u64::try_from((WINDOW - LINE_HOLD).as_millis()).unwrap();
+    assert!(
+        lease <= longest,
+        "the lease {lease} ms reaches past the window less the wait ({longest} ms)",
+    );
+}
+
+/// A renewal waits for the line at most as long as its lease has left: past
+/// that it ends as `LineBusy`, far before `FRAME_WRITE_BOUND`, and writes
+/// nothing, also once the line is free.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_renewal_behind_a_line_held_past_the_lease_is_line_busy_and_writes_nothing() {
+    let (ours, mut theirs) = tokio::net::UnixStream::pair().unwrap();
+    let writer = test_shared_writer(ours);
+    let line = ClaimLeaseLine::on(&writer);
+    let covered_at = Instant::now() - (WINDOW - SHORT_LEASE_LEFT);
+    let slot_hold = writer.lock().await;
+
+    let renewed = tokio::time::timeout(
+        RENEWAL_WAIT,
+        line.renew(
+            || claim_lease_until(WINDOW, covered_at, Instant::now()),
+            FRAME_WRITE_BOUND,
+        ),
+    )
+    .await
+    .expect("the wait for the line ends with the lease, not at FRAME_WRITE_BOUND");
+    assert_eq!(renewed, LeaseRenewal::LineBusy);
+
+    drop(slot_hold);
+    assert!(!any_byte_within_pause(&mut theirs).await);
+}
+
+/// A frame that the child does not take within the write bound: the line
+/// reports `WriteStalled` and kills nothing; the renewal of the runner
+/// beats marks the child as killed by the worker and kills it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_renewal_whose_frame_is_not_written_in_time_kills_the_child() {
+    let spawner = Spawner::start().unwrap();
+    let (ours, _theirs_never_read) = tokio::net::UnixStream::pair().unwrap();
+    let writer = test_shared_writer(ours);
+    fill_socket(&writer).await;
+    let (mut spawned, child) = held_child_on(&spawner, ClaimLeaseLine::on(&writer)).await;
+    let kill_mark = child.kill_mark.clone();
+    let coverage = SharedCoverage::new(Instant::now());
+
+    let stalled = child
+        .claim_lease_line
+        .renew(
+            || claim_lease_until(WINDOW, coverage.read().covered_at, Instant::now()),
+            SHORT_WRITE_BOUND,
+        )
+        .await;
+    assert_eq!(stalled, LeaseRenewal::WriteStalled);
+    assert_eq!(
+        kill_mark.read(),
+        KillMark::NotKilled,
+        "the line kills nothing"
+    );
+
+    renew_child_lease(&child, WINDOW, &coverage, SHORT_WRITE_BOUND).await;
+    assert_eq!(kill_mark.read(), KillMark::KilledByParent);
+    assert!(matches!(
+        wait_for_exit(&mut spawned.exit, FRAME_WAIT).await,
+        ChildExit::Reaped(ReapedExit::KilledBySignal(_))
+    ));
+    end_child(spawner, spawned).await;
+}
+
+/// A child that closed its socket: the write fails, and the renewal kills
+/// nothing (the slot sees the loss of the child).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_renewal_to_a_closed_socket_is_write_failed_and_kills_nothing() {
+    let spawner = Spawner::start().unwrap();
+    let (ours, theirs) = tokio::net::UnixStream::pair().unwrap();
+    drop(theirs);
+    let writer = test_shared_writer(ours);
+    let (spawned, child) = held_child_on(&spawner, ClaimLeaseLine::on(&writer)).await;
+    let coverage = SharedCoverage::new(Instant::now());
+
+    let renewed = child
+        .claim_lease_line
+        .renew(
+            || claim_lease_until(WINDOW, coverage.read().covered_at, Instant::now()),
+            FRAME_WRITE_BOUND,
+        )
+        .await;
+    assert!(
+        matches!(renewed, LeaseRenewal::WriteFailed(_)),
+        "{renewed:?}"
+    );
+    renew_child_lease(&child, WINDOW, &coverage, FRAME_WRITE_BOUND).await;
+    assert_eq!(child.kill_mark.read(), KillMark::NotKilled);
+    end_child(spawner, spawned).await;
+}
+
+/// A channel that was disposed of: the renewal finds the child gone and
+/// writes nothing.
+#[tokio::test]
+async fn a_renewal_after_the_channel_was_disposed_of_finds_the_child_gone() {
+    let (ours, _theirs) = tokio::net::UnixStream::pair().unwrap();
+    let writer = test_shared_writer(ours);
+    let line = ClaimLeaseLine::on(&writer);
+    drop(writer);
+    let covered_at = Instant::now();
+    assert_eq!(
+        line.renew(
+            || claim_lease_until(WINDOW, covered_at, Instant::now()),
+            FRAME_WRITE_BOUND,
+        )
+        .await,
+        LeaseRenewal::ChildGone,
+    );
 }
