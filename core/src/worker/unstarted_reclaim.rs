@@ -2,7 +2,7 @@
 //! attempt returned to the queue, and the wake of its queue when the wait
 //! ends.
 //!
-//! - The wait ([`reclaim_delay`]): [`UNSTARTED_RECLAIM_DELAY`] and a jitter
+//! - The wait ([`reclaim_delay`]): [`RECLAIM_FLOOR`] and a jitter
 //!   of up to [`JITTER_FRACTION`] of it, at most
 //!   [`UNSTARTED_RECLAIM_WINDOW`]. The released row gets
 //!   `next_retry_at = now + wait`; the jitter spreads the rows that one
@@ -25,18 +25,10 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::listener::notify_task_queue;
 use crate::broker::pools::OpenPools;
 use crate::broker::PostgresBroker;
-use crate::worker::retry::JITTER_FRACTION;
-
-/// The shortest wait before the next claim of a released unstarted row.
-/// No attempt is charged for such a release, so the policy's backoff never
-/// applies to it. The value is the floor of a charged retry
-/// ([`crate::worker::retry::MIN_RETRY_DELAY_SECONDS`], 1 s): an uncharged
-/// turn never comes back sooner than a charged one, and a start that keeps
-/// failing with a fault that may clear is claimed at most once per second.
-pub(crate) const UNSTARTED_RECLAIM_DELAY: Duration = Duration::from_secs(1);
+use crate::worker::retry::{JITTER_FRACTION, RECLAIM_FLOOR};
 
 /// The longest wait before the next claim of a released unstarted row:
-/// [`UNSTARTED_RECLAIM_DELAY`] and the largest jitter, a quarter of it
+/// [`RECLAIM_FLOOR`] (the shortest wait) and the largest jitter, a quarter of it
 /// ([`JITTER_FRACTION`]). Also the shortest time between two wakes of one
 /// queue.
 pub(crate) const UNSTARTED_RECLAIM_WINDOW: Duration = Duration::from_millis(1_250);
@@ -49,12 +41,14 @@ pub(crate) const UNSTARTED_RECLAIM_WINDOW: Duration = Duration::from_millis(1_25
 const MAX_CHAINED_WAKES: u32 = 3_600;
 
 /// The wait before the next claim of one released unstarted row:
-/// [`UNSTARTED_RECLAIM_DELAY`] and a jitter of up to [`JITTER_FRACTION`] of
-/// it, from [`UNSTARTED_RECLAIM_DELAY`] to [`UNSTARTED_RECLAIM_WINDOW`].
-/// Reads the random source.
+/// [`RECLAIM_FLOOR`] and a jitter of up to [`JITTER_FRACTION`] of it, from
+/// [`RECLAIM_FLOOR`] to [`UNSTARTED_RECLAIM_WINDOW`]. No attempt is charged
+/// for such a release, so the policy's backoff never applies to it; a start
+/// that keeps failing with a fault that may clear is claimed at most once
+/// per [`RECLAIM_FLOOR`]. Reads the random source.
 pub(crate) fn reclaim_delay() -> Duration {
     let jitter = rand::rng().random_range(0.0..=JITTER_FRACTION);
-    UNSTARTED_RECLAIM_DELAY.mul_f64(1.0 + jitter)
+    RECLAIM_FLOOR.mul_f64(1.0 + jitter)
 }
 
 /// What one release does with the wake of its queue.

@@ -41,8 +41,13 @@ pub const MAX_CANCEL_GRACE_MS: u64 = 10_000;
 pub const MAX_RETRY_ATTEMPTS: u32 = crate::core::task::options::MAX_RETRIES;
 /// The largest retry interval in seconds (Python `RetryPolicy.intervals_seconds`).
 pub const MAX_RETRY_INTERVAL_SECONDS: u32 = 86_400;
-/// The smallest retry delay in seconds; jitter is added above it.
-pub(crate) const MIN_RETRY_DELAY_SECONDS: f64 = 1.0;
+/// The least wait before a row that went back to its queue is claimed
+/// again. It is the floor of a charged retry's delay (jitter is added
+/// above it), the wait after the release of an unstarted attempt
+/// (`crate::worker::unstarted_reclaim`), and the floor of the wait after
+/// the return of an unregistered claim (`crate::broker::claims`): a turn
+/// that charges no attempt never comes back sooner than a charged retry.
+pub(crate) const RECLAIM_FLOOR: Duration = Duration::from_secs(1);
 /// The jitter adds up to this fraction of the base delay.
 pub(crate) const JITTER_FRACTION: f64 = 0.25;
 /// The start of every refusal text of a stored retry policy (Python
@@ -553,7 +558,7 @@ impl RetryRule {
                 f64::from(self.intervals_seconds[index])
             }
         };
-        let floored = base.max(MIN_RETRY_DELAY_SECONDS);
+        let floored = base.max(RECLAIM_FLOOR.as_secs_f64());
         let jittered = match self.jitter {
             true => floored + rand::rng().random_range(0.0..=floored * JITTER_FRACTION),
             false => floored,

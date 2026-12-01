@@ -6,7 +6,7 @@
 //! absent), the workflow node, the reclaim delay, and the refusals.
 
 use super::*;
-use crate::worker::unstarted_reclaim::UNSTARTED_RECLAIM_DELAY;
+use crate::worker::retry::RECLAIM_FLOOR;
 
 /// The release. Parameters: `$1` task id, `$2` claim generation, `$3`
 /// worker id, `$4` reclaim delay in seconds.
@@ -115,7 +115,7 @@ async fn released_at(
         Some(task_id),
         Some(claimed_at),
         Some(worker_id),
-        Some(UNSTARTED_RECLAIM_DELAY.as_secs_f64()),
+        Some(RECLAIM_FLOOR.as_secs_f64()),
     )
     .await
     .unwrap_or_else(|error| panic!("release the unstarted attempt: {}", describe(&error)));
@@ -501,7 +501,7 @@ type NullArgumentCase = (
 async fn a_null_argument_is_refused() {
     let session = covered().await;
     let task_id = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", false)).await;
-    let delay = Some(UNSTARTED_RECLAIM_DELAY.as_secs_f64());
+    let delay = Some(RECLAIM_FLOOR.as_secs_f64());
     let cases: [NullArgumentCase; 4] = [
         ("task id", None, Some(generation()), Some(WORKER), delay),
         ("claim generation", Some(task_id), None, Some(WORKER), delay),

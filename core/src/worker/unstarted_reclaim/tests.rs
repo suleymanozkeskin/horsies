@@ -7,19 +7,14 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use super::*;
-use crate::worker::retry::MIN_RETRY_DELAY_SECONDS;
 
-/// The wait is the floor of a charged retry, and the window is that wait
-/// with the largest jitter of a charged retry.
+/// The window is the reclaim floor with the largest jitter of a charged
+/// retry.
 #[test]
 fn the_wait_and_the_window_follow_the_floor_and_the_jitter_of_a_retry() {
     assert_eq!(
-        UNSTARTED_RECLAIM_DELAY.as_secs_f64(),
-        MIN_RETRY_DELAY_SECONDS
-    );
-    assert_eq!(
         UNSTARTED_RECLAIM_WINDOW,
-        UNSTARTED_RECLAIM_DELAY.mul_f64(1.0 + JITTER_FRACTION)
+        RECLAIM_FLOOR.mul_f64(1.0 + JITTER_FRACTION)
     );
 }
 
@@ -30,7 +25,7 @@ fn each_wait_lies_in_the_window_and_the_waits_spread() {
     let waits: Vec<Duration> = (0..64).map(|_| reclaim_delay()).collect();
     for wait in &waits {
         assert!(
-            (UNSTARTED_RECLAIM_DELAY..=UNSTARTED_RECLAIM_WINDOW).contains(wait),
+            (RECLAIM_FLOOR..=UNSTARTED_RECLAIM_WINDOW).contains(wait),
             "{wait:?}"
         );
     }
@@ -49,9 +44,9 @@ fn the_first_release_of_a_queue_plans_its_wake_and_the_others_join() {
     let wakes = ReclaimWakes::default();
     let now = Instant::now();
 
-    let first = wakes.note("emails", now + UNSTARTED_RECLAIM_DELAY, now);
+    let first = wakes.note("emails", now + RECLAIM_FLOOR, now);
     let second = wakes.note("emails", now + UNSTARTED_RECLAIM_WINDOW, now);
-    let other_queue = wakes.note("reports", now + UNSTARTED_RECLAIM_DELAY, now);
+    let other_queue = wakes.note("reports", now + RECLAIM_FLOOR, now);
 
     assert_eq!(
         first,
@@ -74,13 +69,13 @@ fn the_first_release_of_a_queue_plans_its_wake_and_the_others_join() {
 fn a_wake_that_covers_every_row_ends_the_chain() {
     let wakes = ReclaimWakes::default();
     let now = Instant::now();
-    let WakePlan::First { at } = wakes.note("emails", now + UNSTARTED_RECLAIM_DELAY, now) else {
+    let WakePlan::First { at } = wakes.note("emails", now + RECLAIM_FLOOR, now) else {
         panic!("the first release starts the chain");
     };
 
     assert_eq!(wakes.after_wake("emails", at), AfterWake::Done);
     assert!(matches!(
-        wakes.note("emails", at + UNSTARTED_RECLAIM_DELAY, at),
+        wakes.note("emails", at + RECLAIM_FLOOR, at),
         WakePlan::First { .. }
     ));
 }
@@ -92,7 +87,7 @@ fn a_wake_that_covers_every_row_ends_the_chain() {
 fn a_row_due_after_the_wake_gets_the_next_wake_at_least_one_window_later() {
     let wakes = ReclaimWakes::default();
     let now = Instant::now();
-    let WakePlan::First { at } = wakes.note("emails", now + UNSTARTED_RECLAIM_DELAY, now) else {
+    let WakePlan::First { at } = wakes.note("emails", now + RECLAIM_FLOOR, now) else {
         panic!("the first release starts the chain");
     };
     let late = now + Duration::from_millis(100);

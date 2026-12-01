@@ -54,7 +54,7 @@ use crate::db::{
 };
 use crate::events::{Priority, RunTrace, TraceCarrierText};
 use crate::telemetry::trace_carrier::{StoredTraceId, TRACE_ID_BYTES};
-use crate::worker::retry::MIN_RETRY_DELAY_SECONDS;
+use crate::worker::retry::RECLAIM_FLOOR;
 
 /// The most rows one release statement takes (the bound of
 /// `horsies_release_claims`).
@@ -126,22 +126,8 @@ static RELEASE_UNREGISTERED_CLAIMS: TypedStatement = TypedStatement::new(
     ],
 );
 
-/// The least wait before the next claim of a row that the return of an
-/// unregistered claim sent back (its `next_retry_at`). Without a wait, the
-/// row is at the head of the claim order, and the next pass of a worker that
-/// does not register its name takes it again at once. It is the floor of a
-/// charged retry ([`MIN_RETRY_DELAY_SECONDS`]): a return that charges
-/// nothing never comes back sooner than a charged retry. The wait is not a
-/// bound on the row's latency: the row goes to the first worker that claims
-/// it after the wait, and a worker that cannot run it skips its name for
-/// [`crate::worker::claim_skips::SKIP_SPAN`] after the return.
-pub(crate) const UNREGISTERED_RECLAIM_FLOOR: Duration =
-    Duration::from_millis((MIN_RETRY_DELAY_SECONDS * MILLIS_PER_SECOND) as u64);
-
-/// Milliseconds in one second, for the floor above.
-const MILLIS_PER_SECOND: f64 = 1000.0;
-
-/// The widest random part added to [`UNREGISTERED_RECLAIM_FLOOR`], drawn per
+/// The widest random part added to [`RECLAIM_FLOOR`] in the wait of a row
+/// that the return of an unregistered claim sent back, drawn per
 /// row. The rows of one return come back spread over this span, not at one
 /// instant, so they do not reach the next claims as one block.
 pub(crate) const UNREGISTERED_RECLAIM_JITTER: Duration = Duration::from_secs(1);
@@ -1346,9 +1332,14 @@ fn decode_by_position<T: Copy>(
 // Return of unregistered claims
 // ---------------------------------------------------------------------------
 
-/// The wait of one returned row before its next claim:
-/// [`UNREGISTERED_RECLAIM_FLOOR`] plus `jitter_fraction` of
-/// [`UNREGISTERED_RECLAIM_JITTER`], in seconds. Pure.
+/// The wait of one returned row before its next claim (its
+/// `next_retry_at`): [`RECLAIM_FLOOR`] plus `jitter_fraction` of
+/// [`UNREGISTERED_RECLAIM_JITTER`], in seconds. Without a wait, the row is
+/// at the head of the claim order, and the next pass of a worker that does
+/// not register its name takes it again at once. The wait is not a bound on
+/// the row's latency: the row goes to the first worker that claims it after
+/// the wait, and a worker that cannot run it skips its name for
+/// [`crate::worker::claim_skips::SKIP_SPAN`] after the return. Pure.
 ///
 /// Panics: a fraction outside `0.0..=1.0`, a defect of the caller's draw.
 pub(crate) fn unregistered_reclaim_delay_seconds(jitter_fraction: f64) -> f64 {
@@ -1356,8 +1347,7 @@ pub(crate) fn unregistered_reclaim_delay_seconds(jitter_fraction: f64) -> f64 {
         (0.0..=1.0).contains(&jitter_fraction),
         "the jitter fraction {jitter_fraction} is outside 0..=1"
     );
-    UNREGISTERED_RECLAIM_FLOOR.as_secs_f64()
-        + jitter_fraction * UNREGISTERED_RECLAIM_JITTER.as_secs_f64()
+    RECLAIM_FLOOR.as_secs_f64() + jitter_fraction * UNREGISTERED_RECLAIM_JITTER.as_secs_f64()
 }
 
 /// The return of claims of task names that the worker does not register:
