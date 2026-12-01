@@ -52,7 +52,7 @@ pub use connect::{
 };
 pub use ddl::{PartitionDdl, SqlIdentifier, SqlIdentifierError, MAX_IDENTIFIER_BYTES};
 pub use deadline::WorkDeadline;
-pub(crate) use deadline::{ExplicitReadBound, PartitionDdlBound};
+pub(crate) use deadline::{ExplicitReadBound, PartitionDdlBound, WORST_END_AFTER_DEADLINE};
 pub use environment::{
     lookup_password, parse_password_file, read_password_file, variable_rule, ConnectionEnvironment,
     EnvironmentError, EnvironmentPassword, HomeDirectory, PasswordFileEntry, PasswordFileError,

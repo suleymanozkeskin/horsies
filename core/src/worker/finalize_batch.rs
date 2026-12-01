@@ -51,7 +51,7 @@ use uuid::Uuid;
 
 use crate::core::config::child_sizing::{FINALIZE_BATCH_FLUSHERS, PARENT_POOL_CLAIM_CONNECTIONS};
 use crate::core::lifecycle::{AttemptPlacement, TerminalizationOutcome};
-use crate::db::{PoolSizing, StatementFailure, Transience};
+use crate::db::{PoolSizing, StatementFailure, Transience, WORST_END_AFTER_DEADLINE};
 use crate::failure_cause::{FailureCause, ServerErrorFacts};
 
 pub mod statement;
@@ -65,8 +65,17 @@ mod tests;
 pub const FUSED_BATCH_MAX_ROWS: usize = 64;
 
 /// How long the worker stop lets the flushers write the queued rows before
-/// it cancels them (Python `FINALIZE_BATCH_CLOSE_TIMEOUT_S`).
-pub const FINALIZE_BATCH_CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
+/// it cancels them (Python `FINALIZE_BATCH_CLOSE_TIMEOUT_S`): the longest end
+/// of a statement after its deadline (`E`, 10 s).
+///
+/// The close runs after the outcome write drain. Each row's statement ends
+/// by the end of its row's span plus `E`, and the drain waits for the
+/// longest span plus `E` of the worker, so after a drain in which every
+/// write ended no row is queued and no statement runs. A row is left only
+/// by a write that the drain cancelled (a defect of the drain bound): a
+/// statement of such a row that started before its span ended ends within
+/// `E`.
+pub const FINALIZE_BATCH_CLOSE_TIMEOUT: Duration = WORST_END_AFTER_DEADLINE;
 
 /// [`FINALIZE_BATCH_FLUSHERS`] as a count of tasks.
 const STEADY_FLUSHERS: usize = FINALIZE_BATCH_FLUSHERS as usize;
@@ -870,6 +879,11 @@ impl<W: SuccessBatchWrite> FinalizeBatcher<W> {
                 }),
             }),
         }
+    }
+
+    /// `I`: the end-write deadline of a statement with no span cut.
+    pub(crate) fn statement_bound(&self) -> Duration {
+        self.shared.statement_bound
     }
 
     #[cfg(test)]

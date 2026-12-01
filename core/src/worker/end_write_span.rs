@@ -9,8 +9,10 @@
 //!   at the read.
 //! - An end that is not held (no held results budget, the held ends at the
 //!   seat count, or a payload larger than the free bytes) gets
-//!   [`EndWriteSpan::SingleSend`]: one send at once, whose end-write
-//!   deadline is `min(I, F)`. It is never dropped before that send, and it
+//!   [`EndWriteSpan::SingleSend`]: one send at once, whose span is
+//!   [`SingleSendSpan`], `min(I, F)` from the read. A plain success that
+//!   cannot be sent within it in the queue of the finalize batcher is
+//!   answered as not sent. It is never dropped before that send, and it
 //!   counts for liveness until that send ends ([`UnheldEndSend`]).
 //! - [`send_within_span`] is the one send loop. Each send has the end-write
 //!   deadline `min(I, time left in the span)`. Between two sends it waits
@@ -79,6 +81,38 @@ impl HeldSpan {
     }
 }
 
+/// `min(I, F)`: the span of the one send of an end that is not held, from
+/// its read. Built only by [`SingleSendSpan::of_config`].
+///
+/// The send must start and end within `I`, the end-write deadline of a
+/// statement with no span cut: a plain success that waits in the queue of
+/// the finalize batcher past this span is answered as not sent, never sent
+/// late. So the one send of an end that is not held ends within `I` plus
+/// `E` after its read, and the outcome write drain needs no longer term for
+/// it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SingleSendSpan(Duration);
+
+impl SingleSendSpan {
+    /// The span of the one send of a worker whose end-write statement bound
+    /// is `statement_bound` (`I`) and whose `finalizing_stale_threshold_ms`
+    /// is `finalizing_stale_threshold` (`F`). Pure.
+    ///
+    /// Past `F` the reaper may recover a row with a finalizing marker, so a
+    /// later send races the reaper for nothing.
+    pub(crate) fn of_config(
+        statement_bound: Duration,
+        finalizing_stale_threshold: Duration,
+    ) -> SingleSendSpan {
+        SingleSendSpan(statement_bound.min(finalizing_stale_threshold))
+    }
+
+    /// The length of the span.
+    pub(crate) const fn get(self) -> Duration {
+        self.0
+    }
+}
+
 /// The time a worker keeps an attempt end and sends its write again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EndWriteSpan {
@@ -111,9 +145,9 @@ pub(crate) enum EndHold {
         length: Duration,
         ends_at: Instant,
     },
-    /// The end is not held: one send, whose deadline has
-    /// `single_send_bound` (`F`) as the time left in its span. Counted for
-    /// liveness until the hold drops.
+    /// The end is not held: one send, with `single_send_bound`
+    /// ([`SingleSendSpan`], `min(I, F)`) as the time left in its span.
+    /// Counted for liveness until the hold drops.
     NotHeld {
         cause: NotHeldCause,
         single_send_bound: Duration,
@@ -175,23 +209,23 @@ impl EndHold {
 pub(crate) struct EndHolding {
     ends: HeldEnds,
     held_span: HeldSpan,
-    /// `F`: the time left in the span of the one send of an end that is not
-    /// held. Its deadline is `min(I, F)`.
+    /// `min(I, F)`: the time left in the span of the one send of an end that
+    /// is not held.
     single_send_bound: Duration,
 }
 
 impl EndHolding {
-    /// The holding of a worker with `ends`, `held_span`, and
-    /// `finalizing_stale_threshold` (`F`).
+    /// The holding of a worker with `ends`, `held_span`, and `single_send`
+    /// for the one send of an end that is not held.
     pub(crate) fn new(
         ends: HeldEnds,
         held_span: HeldSpan,
-        finalizing_stale_threshold: Duration,
+        single_send: SingleSendSpan,
     ) -> EndHolding {
         EndHolding {
             ends,
             held_span,
-            single_send_bound: finalizing_stale_threshold,
+            single_send_bound: single_send.get(),
         }
     }
 
