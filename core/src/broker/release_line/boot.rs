@@ -15,13 +15,26 @@
 //!   migration: a line that another installer settled while this install
 //!   waited for the lock refuses it.
 //!
-//! A worker never writes an advance request. Its only write to the line row
-//! is the withdraw of a request whose advance holder lock no session holds
-//! (`horsies_withdraw_line_advance`), which returns the cluster to the line
-//! that is already settled. Producers never withdraw.
+//! A worker never writes an advance request. Its only writes to the line row
+//! are those of `horsies_withdraw_abandoned_line_advance`: the first time a
+//! read finds a request of its line with no holder (the advance holder lock
+//! that no session holds), and the withdraw of that request once
+//! [`ADVANCE_ABANDONMENT_GRACE`] passed from that time with no holder, which
+//! returns the cluster to the line that is already settled. Until then the
+//! worker is refused as superseded, and its supervisor restarts it with
+//! backoff. Producers never withdraw.
+//!
+//! A worker of a newer line whose install finds `MIGRATING` to its own line
+//! with no holder finishes the advance ([`LineAdmission::FinishAdvance`]):
+//! the broker runs the rest of the chain under the advance holder lock and
+//! the install lock, as `horsies upgrade` does
+//! (`upgrade::database::finish_abandoned_advance`).
 
 use std::cmp::Ordering;
 use std::fmt;
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
 
 use crate::broker::core_rows::{column, one_row, query_on, RowDecodeError, StatementLog};
 use crate::broker::release_line::{names_a_missing_object, LineStage, ReleaseLine};
@@ -49,12 +62,36 @@ pub(crate) static RELEASE_LINE_READING: TypedStatement = TypedStatement::new(
 );
 
 /// `horsies_withdraw_line_advance($1)`: the withdraw of an abandoned
-/// request to the line `$1`. One row.
+/// request to the line `$1` at once, by the operator command. One row.
 pub(crate) static WITHDRAW_LINE_ADVANCE: TypedStatement = TypedStatement::new(
     "withdraw_line_advance",
     "SELECT horsies_withdraw_line_advance($1) AS answer",
     &[ParameterType::Int4],
 );
+
+/// `horsies_withdraw_abandoned_line_advance($1, $2)`: the withdraw of a
+/// worker of a request to the line `$1` that has had no holder for the grace
+/// `$2` (milliseconds). One row.
+pub(crate) static WITHDRAW_ABANDONED_LINE_ADVANCE: TypedStatement = TypedStatement::new(
+    "withdraw_abandoned_line_advance",
+    "SELECT answer, holder_free_seen_at, judged_at \
+     FROM horsies_withdraw_abandoned_line_advance($1, $2)",
+    &[ParameterType::Int4, ParameterType::Int8],
+);
+
+/// How long an advance request of a worker's line must have had no holder,
+/// counted from the first read that found it with no holder, before a
+/// worker of that line withdraws it: 10 minutes. Declared: above the
+/// longest pod backoff of a Kubernetes Job (6 minutes), so a retried
+/// `horsies upgrade` takes the holder lock again before an older worker
+/// withdraws its request. A run of the command that holds the request again
+/// starts the count again (`horsies_request_line_advance`). On the database
+/// clock.
+pub(crate) const ADVANCE_ABANDONMENT_GRACE: Duration = Duration::from_secs(600);
+
+/// [`ADVANCE_ABANDONMENT_GRACE`] in milliseconds, the argument of
+/// `horsies_withdraw_abandoned_line_advance`.
+const ADVANCE_ABANDONMENT_GRACE_MS: i64 = ADVANCE_ABANDONMENT_GRACE.as_millis() as i64;
 
 /// Whether a running advance (the operator command) holds the advance
 /// holder lock (`horsies_release_line_advance_key()`).
@@ -188,10 +225,27 @@ pub enum ReleaseLineRefusal {
 pub(crate) enum LineVerdict {
     /// The process continues; an install applies the pending migrations.
     Current,
-    /// The worker withdraws the abandoned request to `to`, then continues.
-    Withdraw { to: ReleaseLine },
+    /// The request to `to` of the worker's line has no holder: the worker
+    /// records the first time it saw none, or withdraws it after the
+    /// abandonment grace ([`ADVANCE_ABANDONMENT_GRACE`]).
+    JudgeAbandoned { to: ReleaseLine },
+    /// The advance from `from` to the worker's own line migrates with no
+    /// holder: the installing worker finishes it.
+    FinishAdvance { from: ReleaseLine },
     /// The process stops at once.
     Refuse(ReleaseLineRefusal),
+}
+
+/// What the check admits a process to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LineAdmission {
+    /// The process continues; an install applies the pending migrations of
+    /// its line.
+    Current,
+    /// The installing worker finishes the advance from `from` to its own
+    /// line, which migrates with no holder, under the advance holder lock
+    /// and the install lock, in place of its plain install.
+    FinishAdvance { from: ReleaseLine },
 }
 
 /// The decision of the stored line for a process of line `own` before its
@@ -204,6 +258,13 @@ enum StageVerdict {
     /// `holder`: the workers of `own` drain.
     OwnLineDraining {
         to: ReleaseLine,
+        holder: AdvanceHolder,
+    },
+    /// The advance from `from` to `own` migrates, and its holder is
+    /// `holder`: no line is admitted; only an installing worker may finish
+    /// it, when no holder lives.
+    MigratingToOwn {
+        from: ReleaseLine,
         holder: AdvanceHolder,
     },
     /// The process stops at once, whatever its role.
@@ -232,11 +293,15 @@ pub(crate) enum ProducerLineVerdict {
 /// - Settled at `own`: continue. Below `own`: not yet advanced. Above:
 ///   newer.
 /// - An advance from `own` requested: a worker is superseded while the
-///   holder is live, and withdraws the request when it is abandoned; every
-///   other process continues ([`producer_line_verdict`]).
+///   holder is live, and judges the request when it is abandoned (it
+///   withdraws it after the abandonment grace); every other process
+///   continues ([`producer_line_verdict`]).
 /// - An advance from `own` migrating: superseded, every role.
-/// - An advance from a line below `own`: not yet advanced; from a line
-///   above `own`: newer.
+/// - An advance from a line below `own` migrating to `own`: an installing
+///   worker finishes it when no holder lives; every other case is not yet
+///   advanced.
+/// - Any other advance from a line below `own`: not yet advanced; from a
+///   line above `own`: newer.
 pub(crate) fn line_verdict(
     reading: LineReading,
     own: ReleaseLine,
@@ -257,9 +322,26 @@ pub(crate) fn line_verdict(
             StageVerdict::OwnLineDraining {
                 to,
                 holder: AdvanceHolder::Abandoned,
-            } => LineVerdict::Withdraw { to },
+            } => LineVerdict::JudgeAbandoned { to },
+            StageVerdict::MigratingToOwn { from, holder } => match (mode, holder) {
+                (LineCheckMode::Install, AdvanceHolder::Abandoned) => {
+                    LineVerdict::FinishAdvance { from }
+                }
+                (LineCheckMode::Install, AdvanceHolder::Live) | (LineCheckMode::NoInstall, _) => {
+                    LineVerdict::Refuse(migrating_to_own_refusal(from, own))
+                }
+            },
             StageVerdict::Refuse(refusal) => LineVerdict::Refuse(refusal),
         },
+    }
+}
+
+/// The refusal of a process of line `own` that may not finish the advance
+/// from `from` to `own`, which migrates: not yet advanced. Pure.
+fn migrating_to_own_refusal(from: ReleaseLine, own: ReleaseLine) -> ReleaseLineRefusal {
+    ReleaseLineRefusal::NotYetAdvanced {
+        stored: StoredLine::Stage(LineStage::Migrating { from, to: own }),
+        own_line: own,
     }
 }
 
@@ -275,6 +357,9 @@ pub(crate) fn producer_line_verdict(
     match stage_verdict(reading, own, mode) {
         StageVerdict::Current | StageVerdict::OwnLineDraining { .. } => {
             ProducerLineVerdict::Current
+        }
+        StageVerdict::MigratingToOwn { from, .. } => {
+            ProducerLineVerdict::Refuse(migrating_to_own_refusal(from, own))
         }
         StageVerdict::Refuse(refusal) => ProducerLineVerdict::Refuse(refusal),
     }
@@ -316,6 +401,7 @@ fn stage_verdict(reading: LineReading, own: ReleaseLine, mode: LineCheckMode) ->
             Ordering::Equal => {
                 StageVerdict::Refuse(ReleaseLineRefusal::Superseded { own_line: own, to })
             }
+            Ordering::Less if to == own => StageVerdict::MigratingToOwn { from, holder },
             Ordering::Less => not_yet_advanced(stage, own),
             Ordering::Greater => newer(stage, own),
         },
@@ -377,6 +463,61 @@ impl WithdrawAnswer {
     }
 }
 
+/// The answer of `horsies_withdraw_abandoned_line_advance`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AbandonedAnswer {
+    /// The request had no holder for the grace: it was withdrawn; the
+    /// settled line stays.
+    Withdrawn,
+    /// A holder took the advance after the read: nothing changed but the
+    /// abandonment record, which is cleared.
+    HolderLive,
+    /// The advance migrations started after the read: nothing changed.
+    MigrationStarted,
+    /// The stored line is not a request to that line any more: nothing
+    /// changed.
+    NotRequested,
+    /// No read had found the request with no holder: this call recorded
+    /// `seen_at` as the first such read.
+    FirstSeenAbandoned { seen_at: DateTime<Utc> },
+    /// The request has had no holder since `seen_at`, and the grace had not
+    /// passed at `judged_at`: nothing changed.
+    WithinGrace {
+        seen_at: DateTime<Utc>,
+        judged_at: DateTime<Utc>,
+    },
+}
+
+impl AbandonedAnswer {
+    /// The answer of the row of the function: its text, and the two times
+    /// that only the answers of an abandoned request carry. Pure.
+    ///
+    /// Errors: an unknown text, or times present or absent against the
+    /// answer.
+    pub(crate) fn decode(
+        answer: &str,
+        seen_at: Option<DateTime<Utc>>,
+        judged_at: Option<DateTime<Utc>>,
+    ) -> Result<Self, String> {
+        match (answer, seen_at, judged_at) {
+            ("WITHDRAWN", None, None) => Ok(Self::Withdrawn),
+            ("HOLDER_LIVE", None, None) => Ok(Self::HolderLive),
+            ("MIGRATION_STARTED", None, None) => Ok(Self::MigrationStarted),
+            ("NOT_REQUESTED", None, None) => Ok(Self::NotRequested),
+            ("FIRST_SEEN_ABANDONED", Some(seen_at), Some(_)) => {
+                Ok(Self::FirstSeenAbandoned { seen_at })
+            }
+            ("WITHIN_GRACE", Some(seen_at), Some(judged_at)) => {
+                Ok(Self::WithinGrace { seen_at, judged_at })
+            }
+            (other, seen_at, judged_at) => Err(format!(
+                "horsies_withdraw_abandoned_line_advance answered {other:?} with first seen \
+                 {seen_at:?} and judged at {judged_at:?}"
+            )),
+        }
+    }
+}
+
 /// Why the check did not let the process continue.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum LineCheckError {
@@ -419,10 +560,12 @@ trait LineCheckPort {
     /// Errors: [`LineCheckError::Statement`], [`LineCheckError::RowDecode`].
     async fn read(&self) -> Result<LineReading, LineCheckError>;
 
-    /// The withdraw of the abandoned request to `to`.
+    /// The judgement of the request to `to` with no holder: the record of
+    /// the first read with no holder, or the withdraw after
+    /// [`ADVANCE_ABANDONMENT_GRACE`].
     ///
     /// Errors: [`LineCheckError::Statement`], [`LineCheckError::RowDecode`].
-    async fn withdraw(&self, to: ReleaseLine) -> Result<WithdrawAnswer, LineCheckError>;
+    async fn withdraw_abandoned(&self, to: ReleaseLine) -> Result<AbandonedAnswer, LineCheckError>;
 }
 
 /// The read and the withdraw on `pool`, each before `deadline` (one deadline
@@ -437,8 +580,8 @@ impl LineCheckPort for PoolLineCheck<'_> {
         read_line(self.pool, self.deadline).await
     }
 
-    async fn withdraw(&self, to: ReleaseLine) -> Result<WithdrawAnswer, LineCheckError> {
-        withdraw(self.pool, to, self.deadline).await
+    async fn withdraw_abandoned(&self, to: ReleaseLine) -> Result<AbandonedAnswer, LineCheckError> {
+        withdraw_abandoned(self.pool, to, self.deadline).await
     }
 }
 
@@ -446,30 +589,36 @@ impl LineCheckPort for PoolLineCheck<'_> {
 /// within `deadline` (one deadline for every statement of the check).
 ///
 /// Reads the line, at most [`LINE_CHECK_READS`] times. Writes only the
-/// withdraw of a worker ([`LineVerdict::Withdraw`]). Never waits for a
-/// change of the line.
+/// judgement of an abandoned request by a worker
+/// ([`LineVerdict::JudgeAbandoned`]). Never waits for a change of the line.
+/// Answers [`LineAdmission::FinishAdvance`] only to an installing worker;
+/// the caller then finishes the advance in place of its install.
 ///
 /// Errors: [`LineCheckError`]. After an error nothing was written, except a
-/// withdraw that committed before a later statement failed (the request is
-/// then withdrawn, and the next check reads a settled line).
+/// judgement that committed before a later statement failed (the request is
+/// then recorded with no holder, or withdrawn, and the next check reads it).
 pub(crate) async fn check_line_at_first_operation(
     pool: &CorePool,
     own: ReleaseLine,
     role: LineRole,
     mode: LineCheckMode,
     deadline: WorkDeadline,
-) -> Result<(), LineCheckError> {
+) -> Result<LineAdmission, LineCheckError> {
     run_line_check(&PoolLineCheck { pool, deadline }, own, role, mode).await
 }
 
 /// The loop of [`check_line_at_first_operation`] over `port`: at most
-/// [`LINE_CHECK_READS`] reads, each followed by the withdraw that its
+/// [`LINE_CHECK_READS`] reads, each followed by the judgement that its
 /// verdict asks for.
 ///
-/// - `Current` after a read: `Ok`.
+/// - `Current` after a read: [`LineAdmission::Current`].
+/// - `FinishAdvance` after a read: [`LineAdmission::FinishAdvance`].
 /// - `Refuse` after a read: that refusal.
-/// - `Withdraw`: `WITHDRAWN` is `Ok`; `HOLDER_LIVE` and `MIGRATION_STARTED`
-///   are [`ReleaseLineRefusal::Superseded`]; `NOT_REQUESTED` reads again.
+/// - `JudgeAbandoned`: `WITHDRAWN` is [`LineAdmission::Current`];
+///   `HOLDER_LIVE`, `MIGRATION_STARTED`, `FIRST_SEEN_ABANDONED` and
+///   `WITHIN_GRACE` are [`ReleaseLineRefusal::Superseded`] (the two last
+///   ones log when the request is withdrawn at the earliest);
+///   `NOT_REQUESTED` reads again.
 /// - [`LINE_CHECK_READS`] reads that each ended in `NOT_REQUESTED`:
 ///   [`LineCheckError::Changed`].
 ///
@@ -479,34 +628,71 @@ async fn run_line_check<P: LineCheckPort>(
     own: ReleaseLine,
     role: LineRole,
     mode: LineCheckMode,
-) -> Result<(), LineCheckError> {
+) -> Result<LineAdmission, LineCheckError> {
     for _read in 0..LINE_CHECK_READS {
         let reading = port.read().await?;
         let to = match line_verdict(reading, own, role, mode) {
-            LineVerdict::Current => return Ok(()),
+            LineVerdict::Current => return Ok(LineAdmission::Current),
+            LineVerdict::FinishAdvance { from } => {
+                return Ok(LineAdmission::FinishAdvance { from });
+            }
             LineVerdict::Refuse(refusal) => return Err(LineCheckError::Refused(refusal)),
-            LineVerdict::Withdraw { to } => to,
+            LineVerdict::JudgeAbandoned { to } => to,
         };
-        match port.withdraw(to).await? {
-            WithdrawAnswer::Withdrawn => {
+        let superseded =
+            LineCheckError::Refused(ReleaseLineRefusal::Superseded { own_line: own, to });
+        match port.withdraw_abandoned(to).await? {
+            AbandonedAnswer::Withdrawn => {
                 tracing::warn!(
                     release_line = %own,
                     withdrawn_target = %to,
-                    "an abandoned advance request of release line {own} to {to} was withdrawn: no \
-                     advance holds it; the database stays at release line {own}",
+                    grace_s = ADVANCE_ABANDONMENT_GRACE.as_secs(),
+                    "an advance request of release line {own} to {to} had no holder for the \
+                     abandonment grace and was withdrawn; the database stays at release line \
+                     {own}",
                 );
-                return Ok(());
+                return Ok(LineAdmission::Current);
             }
-            WithdrawAnswer::HolderLive | WithdrawAnswer::MigrationStarted => {
-                return Err(LineCheckError::Refused(ReleaseLineRefusal::Superseded {
-                    own_line: own,
-                    to,
-                }));
+            AbandonedAnswer::FirstSeenAbandoned { seen_at } => {
+                log_abandoned(own, to, seen_at, seen_at);
+                return Err(superseded);
             }
-            WithdrawAnswer::NotRequested => {}
+            AbandonedAnswer::WithinGrace { seen_at, judged_at } => {
+                log_abandoned(own, to, seen_at, judged_at);
+                return Err(superseded);
+            }
+            AbandonedAnswer::HolderLive | AbandonedAnswer::MigrationStarted => {
+                return Err(superseded);
+            }
+            AbandonedAnswer::NotRequested => {}
         }
     }
     Err(LineCheckError::Changed)
+}
+
+/// Log a request of line `own` to `to` that has had no holder since
+/// `seen_at`, judged at `judged_at` within the grace: the earliest withdraw.
+fn log_abandoned(
+    own: ReleaseLine,
+    to: ReleaseLine,
+    seen_at: DateTime<Utc>,
+    judged_at: DateTime<Utc>,
+) {
+    let grace = chrono::Duration::from_std(ADVANCE_ABANDONMENT_GRACE)
+        .expect("the abandonment grace fits a chrono duration");
+    let withdraw_from = seen_at + grace;
+    let left_s = (withdraw_from - judged_at).num_seconds().max(0);
+    tracing::warn!(
+        release_line = %own,
+        target_line = %to,
+        holder_free_seen_at = %seen_at,
+        withdraw_from = %withdraw_from,
+        left_s,
+        "an advance request of release line {own} to {to} has no holder since {seen_at}; a \
+         worker of release line {own} withdraws it from {withdraw_from} (in {left_s} s) unless \
+         horsies upgrade holds it again; until then the worker is refused as superseded and its \
+         supervisor restarts it with backoff",
+    );
 }
 
 /// The decision for the read that an install runs again under the install
@@ -526,10 +712,10 @@ pub(crate) enum LockedLineVerdict {
 /// The decision for the read that an install of line `own` in `role` runs
 /// again under the install lock, before its first migration
 /// ([`line_verdict`] in [`LineCheckMode::Install`]). The check before the
-/// lock withdrew an abandoned request of the worker's line already, so a
-/// `Withdraw` here means that a request came after that read
-/// ([`LockedLineVerdict::Changed`]). Nothing is written under the lock.
-/// Pure.
+/// lock admitted the plain install, so an abandoned request of the worker's
+/// line or an advance to it that migrates with no holder here came after
+/// that read ([`LockedLineVerdict::Changed`]). Nothing is written under the
+/// lock. Pure.
 pub(crate) fn line_verdict_under_install_lock(
     reading: LineReading,
     own: ReleaseLine,
@@ -538,7 +724,9 @@ pub(crate) fn line_verdict_under_install_lock(
     match line_verdict(reading, own, role, LineCheckMode::Install) {
         LineVerdict::Current => LockedLineVerdict::Continue,
         LineVerdict::Refuse(refusal) => LockedLineVerdict::Refuse(refusal),
-        LineVerdict::Withdraw { .. } => LockedLineVerdict::Changed,
+        LineVerdict::JudgeAbandoned { .. } | LineVerdict::FinishAdvance { .. } => {
+            LockedLineVerdict::Changed
+        }
     }
 }
 
@@ -673,28 +861,38 @@ fn advance_holder_of(text: &str) -> Result<AdvanceHolder, String> {
     }
 }
 
-/// The withdraw of the abandoned request to `to` on `pool`, before
-/// `deadline`, in autocommit.
+/// The judgement of the request to `to` with no holder on `pool`, before
+/// `deadline`, in autocommit, with the grace [`ADVANCE_ABANDONMENT_GRACE`].
 ///
 /// Errors: [`LineCheckError::Statement`], [`LineCheckError::RowDecode`].
-async fn withdraw(
+async fn withdraw_abandoned(
     pool: &CorePool,
     to: ReleaseLine,
     deadline: WorkDeadline,
-) -> Result<WithdrawAnswer, LineCheckError> {
-    let statement = &WITHDRAW_LINE_ADVANCE;
+) -> Result<AbandonedAnswer, LineCheckError> {
+    let statement = &WITHDRAW_ABANDONED_LINE_ADVANCE;
     let line = to.as_sql();
-    let bound = statement.bind().value(&line).finish();
+    let grace_ms = ADVANCE_ABANDONMENT_GRACE_MS;
+    let bound = statement.bind().value(&line).value(&grace_ms).finish();
     let rows = pool
         .query(CheckoutClass::Batch, &bound, deadline)
         .await
         .map_err(LineCheckError::Statement)?;
     let row = one_row(rows, statement).map_err(LineCheckError::RowDecode)?;
-    let answer: String = column(&row, statement, "answer").map_err(LineCheckError::RowDecode)?;
-    WithdrawAnswer::decode(&answer).map_err(|reason| {
-        LineCheckError::RowDecode(RowDecodeError::Shape {
-            statement: statement.name(),
-            reason,
-        })
+    abandoned_answer_of_row(&row).map_err(LineCheckError::RowDecode)
+}
+
+/// The answer of a row of [`WITHDRAW_ABANDONED_LINE_ADVANCE`]. Pure.
+///
+/// Errors: a column that does not decode, or an answer that
+/// [`AbandonedAnswer::decode`] refuses.
+pub(crate) fn abandoned_answer_of_row(row: &Row) -> Result<AbandonedAnswer, RowDecodeError> {
+    let statement = &WITHDRAW_ABANDONED_LINE_ADVANCE;
+    let answer: String = column(row, statement, "answer")?;
+    let seen_at: Option<DateTime<Utc>> = column(row, statement, "holder_free_seen_at")?;
+    let judged_at: Option<DateTime<Utc>> = column(row, statement, "judged_at")?;
+    AbandonedAnswer::decode(&answer, seen_at, judged_at).map_err(|reason| RowDecodeError::Shape {
+        statement: statement.name(),
+        reason,
     })
 }

@@ -17,22 +17,29 @@ use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
-use super::run::{requester_of, run_upgrade, PortFailure, UpgradePort};
+use chrono::{DateTime, Utc};
+
+use super::run::{
+    finish_advance, requester_of, run_upgrade, withdraw_advance, PortFailure, UpgradePort,
+};
 use super::{
-    drain_observation_slack, AdvanceState, BeginAnswer, HolderTake, LinelessRead, LivenessLock,
+    drain_observation_slack, AdvanceState, AdvanceWithdrawn, BeginAnswer, FinishEnd, HolderTake,
+    LinelessRead, LivenessLock, MigrationFailure, MigrationFailureRecord, RecordAnswer,
     RequestAnswer, UpgradeError, UpgradeOutcome, WaitedRead, WaitedRecord, WaitedWorker,
-    WorkerListReach, LINELESS_WORKER_BATCH, RECORDED_BOUND_CEILING, UPGRADE_SESSIONS,
-    WAITED_WORKER_BATCH,
+    WithdrawError, WorkerListReach, LINELESS_WORKER_BATCH, RECORDED_BOUND_CEILING,
+    UPGRADE_SESSIONS, WAITED_WORKER_BATCH,
 };
 use crate::broker::client_family::ClientFamily;
 use crate::broker::core_rows::{column, one_row, query_in, query_on, RowDecodeError, StatementLog};
 use crate::broker::migrations::{
-    exclusive_lock_wait, install_schema_on, is_lock_wait_cause, AdvanceSettle, InstallLineRule,
-    InstallLockPlan, InstallRan, SchemaInstallError, SETTLE_LINE_ADVANCE, SET_LOCAL_LOCK_TIMEOUT,
+    exclusive_lock_wait, install_schema_on, is_lock_wait_cause, migration_of_script, AdvanceSettle,
+    InstallLineRule, InstallLockPlan, InstallRan, SchemaInstallError, ScriptMigration,
+    SETTLE_LINE_ADVANCE, SET_LOCAL_LOCK_TIMEOUT,
 };
 use crate::broker::release_line::boot::{WithdrawAnswer, WITHDRAW_LINE_ADVANCE};
 use crate::broker::release_line::{
-    names_a_missing_object, read_line_on, LineCheckError, LineReading, ReleaseLine, RELEASE_LINE,
+    names_a_missing_object, read_line_on, LineCheckError, LineReading, LineStage, ReleaseLine,
+    ReleaseLineRefusal, StoredLine, RELEASE_LINE,
 };
 use crate::broker::BrokerError;
 use crate::db::{
@@ -109,6 +116,28 @@ static BEGIN_LINE_MIGRATION: TypedStatement = TypedStatement::new(
     &[ParameterType::Int4],
 );
 
+/// `horsies_release_line_records()`: the failure record of the stored line.
+/// No row: no line has settled.
+static READ_MIGRATION_FAILURE: TypedStatement = TypedStatement::new(
+    "read_migration_failure",
+    "SELECT migration_failed_at, migration_failed_version, migration_failed_sqlstate, \
+            migration_failure \
+     FROM horsies_release_line_records()",
+    &[],
+);
+
+/// `horsies_record_line_migration_failure($1, $2, $3, $4)`.
+static RECORD_MIGRATION_FAILURE: TypedStatement = TypedStatement::new(
+    "record_line_migration_failure",
+    "SELECT horsies_record_line_migration_failure($1, $2, $3, $4) AS answer",
+    &[
+        ParameterType::Int4,
+        ParameterType::Int8,
+        ParameterType::Text,
+        ParameterType::Text,
+    ],
+);
+
 /// The longest run identity that the request stores (the column CHECK of
 /// `horsies_release_line.requested_by`).
 const REQUESTER_MAX_CHARS: usize = 512;
@@ -164,6 +193,153 @@ pub(crate) async fn upgrade_on(
         log,
     };
     run_upgrade(&mut port, RELEASE_LINE, slack, cancel).await
+}
+
+/// The port of one run on `pool` with its own holder session, checked out
+/// before the caller work deadline; `first` names the statement that a
+/// failed checkout did not send.
+///
+/// Errors: the checkout failure as [`StatementFailure::NotSent`].
+async fn open_port<'a>(
+    pool: &'a CorePool,
+    family: ClientFamily,
+    log: StatementLog,
+    first: &TypedStatement,
+) -> Result<DatabaseUpgrade<'a>, StatementFailure> {
+    let session = pool
+        .checkout_before(CheckoutClass::Batch, pool.caller_work_deadline())
+        .await
+        .map_err(|cause| StatementFailure::NotSent {
+            statement: first.name(),
+            cause: NotSentCause::Checkout(cause),
+        })?;
+    Ok(DatabaseUpgrade {
+        pool,
+        session,
+        family,
+        run_id: run_identity(),
+        log,
+    })
+}
+
+/// The finish of the advance from `from` to this build's line by a worker
+/// that found it `MIGRATING` with no holder ([`finish_advance`]), on
+/// `pool`, the session-work pool of the worker, with the install of
+/// `family`. The holder session is discarded at the end, so the holder lock
+/// ends with it.
+///
+/// Errors, as the worker start reads them:
+/// - a pool that admits fewer than [`UPGRADE_SESSIONS`] batch checkouts, a
+///   live holder, and a recorded refused migration:
+///   [`BrokerError::ReleaseLine`] with
+///   [`ReleaseLineRefusal::NotYetAdvanced`] (`MIGRATING` from `from`), each
+///   logged with its cause: run `horsies upgrade`, or wait for the run that
+///   holds the advance;
+/// - the errors of the finish ([`finish_error`]).
+///
+/// # Panics
+///
+/// As [`finish_advance`].
+pub(crate) async fn finish_abandoned_advance(
+    pool: &CorePool,
+    family: ClientFamily,
+    log: StatementLog,
+    from: ReleaseLine,
+) -> Result<(), BrokerError> {
+    let own = RELEASE_LINE;
+    let not_yet = || {
+        BrokerError::ReleaseLine(ReleaseLineRefusal::NotYetAdvanced {
+            stored: StoredLine::Stage(LineStage::Migrating { from, to: own }),
+            own_line: own,
+        })
+    };
+    if let Err(too_small) = sessions_admitted(pool.sizing().batch_limit()) {
+        tracing::error!(
+            from_line = %from,
+            target_line = %own,
+            "the advance from release line {from} to {own} migrates with no holder, and this \
+             worker cannot finish it: {too_small}; run horsies upgrade",
+        );
+        return Err(not_yet());
+    }
+    let mut port = open_port(pool, family, log, &TRY_ADVANCE_HOLDER).await?;
+    match finish_advance(&mut port, own).await {
+        Ok(FinishEnd::Settled) => {
+            tracing::warn!(
+                from_line = %from,
+                target_line = %own,
+                "this worker found the advance from release line {from} to {own} migrating with \
+                 no holder and finished it: the database is settled at release line {own}",
+            );
+            Ok(())
+        }
+        Ok(FinishEnd::HolderLive) => {
+            tracing::warn!(
+                from_line = %from,
+                target_line = %own,
+                "the advance from release line {from} to {own} migrates and a running horsies \
+                 upgrade holds it; this worker starts after it settles",
+            );
+            Err(not_yet())
+        }
+        Ok(FinishEnd::FailureRecorded { failed_at, failure }) => {
+            tracing::error!(
+                from_line = %from,
+                target_line = %own,
+                failed_at = %failed_at,
+                version = failure.version(),
+                sqlstate = failure.sqlstate(),
+                "the advance from release line {from} to {own} migrates with no holder, and {failure} \
+                 (recorded at {failed_at}); no worker tries it again; fix the cause, then run \
+                 horsies upgrade with this build",
+            );
+            Err(not_yet())
+        }
+        Err(error) => Err(finish_error(error)),
+    }
+}
+
+/// The broker error of a worker's finish that ended with `error`. Pure.
+///
+/// # Panics
+///
+/// On an error that the finish never gives (a request, a drain, a cancel,
+/// a pool check, another holder or another line): a defect of the finish.
+fn finish_error(error: UpgradeError) -> BrokerError {
+    match error {
+        UpgradeError::InstallFailed { cause } => cause,
+        UpgradeError::LockWaitExhausted { failure, .. } => BrokerError::Statement(failure),
+        UpgradeError::DatabaseUnavailable { cause, .. } => BrokerError::Statement(cause),
+        UpgradeError::RowDecode(error) => BrokerError::RowDecode(error),
+        UpgradeError::LineChanged => BrokerError::ReleaseLineChanged,
+        other @ (UpgradeError::ReleaseLineNewer { .. }
+        | UpgradeError::AdvanceInProgress { .. }
+        | UpgradeError::AdvanceConflict { .. }
+        | UpgradeError::SessionPoolTooSmall { .. }
+        | UpgradeError::PoolSettingsRefused { .. }
+        | UpgradeError::WorkersWithoutReleaseLine { .. }
+        | UpgradeError::OlderLineWorkersLive { .. }
+        | UpgradeError::LineTableLockWaitExhausted { .. }
+        | UpgradeError::Interrupted { .. }) => {
+            unreachable!("the finish of an advance by a worker ended with {other}")
+        }
+    }
+}
+
+/// One run of `horsies upgrade --withdraw` on `pool`, the session-work pool
+/// of a handle ([`withdraw_advance`]): one session, discarded at the end.
+///
+/// Errors: [`WithdrawError`]; a checkout that fails is
+/// [`WithdrawError::DatabaseUnavailable`]; nothing was written.
+pub(crate) async fn withdraw_on(
+    pool: &CorePool,
+    family: ClientFamily,
+    log: StatementLog,
+) -> Result<AdvanceWithdrawn, WithdrawError> {
+    let mut port = open_port(pool, family, log, &WITHDRAW_LINE_ADVANCE)
+        .await
+        .map_err(|cause| WithdrawError::DatabaseUnavailable { cause })?;
+    withdraw_advance(&mut port).await
 }
 
 /// Whether a session-work pool that admits `batch_limit` batch checkouts
@@ -501,7 +677,50 @@ impl UpgradePort for DatabaseUpgrade<'_> {
             self.log,
         )
         .await
-        .map_err(|error| PortFailure::Install(install_error(error)))
+        .map_err(install_failure)
+    }
+
+    async fn read_migration_failure(&mut self) -> Result<MigrationFailureRecord, PortFailure> {
+        let statement = &READ_MIGRATION_FAILURE;
+        let rows = self
+            .rows(&statement.bind().finish())
+            .await
+            .map_err(unavailable)?;
+        match rows.as_slice() {
+            [] => Ok(MigrationFailureRecord::NotRecorded),
+            [row] => migration_failure_of_row(row, statement).map_err(row_decode),
+            _ => Err(shape(
+                statement,
+                format!("{} rows; the function returns at most one", rows.len()),
+            )),
+        }
+    }
+
+    async fn record_migration_failure(
+        &mut self,
+        to: ReleaseLine,
+        failure: &MigrationFailure,
+    ) -> Result<RecordAnswer, PortFailure> {
+        let statement = &RECORD_MIGRATION_FAILURE;
+        let line = to.as_sql();
+        let version = failure.version();
+        let sqlstate = failure.sqlstate().to_owned();
+        let text = failure.failure().to_owned();
+        let rows = self
+            .rows(
+                &statement
+                    .bind()
+                    .value(&line)
+                    .value(&version)
+                    .value(&sqlstate)
+                    .value(&text)
+                    .finish(),
+            )
+            .await
+            .map_err(unavailable)?;
+        let row = one_row(rows, statement).map_err(row_decode)?;
+        let answer: String = column(&row, statement, "answer").map_err(row_decode)?;
+        RecordAnswer::decode(&answer).map_err(|reason| shape(statement, reason))
     }
 
     async fn settle_alone(&mut self, to: ReleaseLine) -> Result<AdvanceSettle, PortFailure> {
@@ -514,6 +733,73 @@ impl UpgradePort for DatabaseUpgrade<'_> {
             // settles. SQLSTATE 55P03 is transient by the class rule.
             TransitionEnd::LockWaitMet(failure) => Err(unavailable(failure)),
         }
+    }
+}
+
+/// The port failure of an install that failed with `error`: a refusal of
+/// the text of a migration of the chain with a permanent SQLSTATE is
+/// [`PortFailure::MigrationRefused`] (the same text meets it again); every
+/// other error is [`PortFailure::Install`]. Pure.
+pub(super) fn install_failure(error: SchemaInstallError) -> PortFailure {
+    let refused = match &error {
+        SchemaInstallError::Statement(
+            failure @ StatementFailure::StatementRefused { statement, cause },
+        ) => match (failure.transience(), migration_of_script(statement)) {
+            (crate::db::Transience::Permanent, ScriptMigration::Migration { version }) => Some(
+                MigrationFailure::of_refusal(version, cause, &failure.to_string()),
+            ),
+            (crate::db::Transience::Transient, _)
+            | (crate::db::Transience::Permanent, ScriptMigration::NotAMigration) => None,
+        },
+        SchemaInstallError::Statement(
+            StatementFailure::NotSent { .. } | StatementFailure::OutcomeUnknown { .. },
+        )
+        | SchemaInstallError::Refused(_)
+        | SchemaInstallError::OtherFamily { .. }
+        | SchemaInstallError::UnknownStoredFamily(_)
+        | SchemaInstallError::Lock(_)
+        | SchemaInstallError::RowDecode(_)
+        | SchemaInstallError::LockWaitExhausted { .. }
+        | SchemaInstallError::ReleaseLine(_)
+        | SchemaInstallError::ReleaseLineChanged
+        | SchemaInstallError::PreLineWorkersLive { .. } => None,
+    };
+    match refused {
+        Some(failure) => PortFailure::MigrationRefused {
+            failure,
+            error: install_error(error),
+        },
+        None => PortFailure::Install(install_error(error)),
+    }
+}
+
+/// The failure record of a row of [`READ_MIGRATION_FAILURE`]. Pure.
+///
+/// Errors: a column that does not decode, or some of the four columns NULL
+/// and some not (the table CHECK records all or none).
+fn migration_failure_of_row(
+    row: &Row,
+    statement: &TypedStatement,
+) -> Result<MigrationFailureRecord, RowDecodeError> {
+    let failed_at: Option<DateTime<Utc>> = column(row, statement, "migration_failed_at")?;
+    let version: Option<i64> = column(row, statement, "migration_failed_version")?;
+    let sqlstate: Option<String> = column(row, statement, "migration_failed_sqlstate")?;
+    let failure: Option<String> = column(row, statement, "migration_failure")?;
+    match (failed_at, version, sqlstate, failure) {
+        (None, None, None, None) => Ok(MigrationFailureRecord::NotRecorded),
+        (Some(failed_at), Some(version), Some(sqlstate), Some(failure)) => {
+            Ok(MigrationFailureRecord::Recorded {
+                failed_at,
+                failure: MigrationFailure::of_stored(version, sqlstate, failure),
+            })
+        }
+        (failed_at, version, sqlstate, failure) => Err(RowDecodeError::Shape {
+            statement: statement.name(),
+            reason: format!(
+                "a partly recorded migration failure: at {failed_at:?}, version {version:?}, \
+                 SQLSTATE {sqlstate:?}, text {failure:?}"
+            ),
+        }),
     }
 }
 

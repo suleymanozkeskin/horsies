@@ -8,9 +8,10 @@ use tokio::time::{sleep, Instant};
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    advance_wait_bound, start_step, AdvanceRequester, AdvanceState, BeginAnswer, DrainLedger,
-    DrainVerdict, HolderTake, LinelessRead, RequestAnswer, StartRefusal, StartStep, UpgradeError,
-    UpgradeOutcome, WaitedRead, MIGRATING_LOCK_WAIT_TRIES, START_DECISIONS,
+    advance_wait_bound, start_step, AdvanceRequester, AdvanceState, AdvanceWithdrawn, BeginAnswer,
+    DrainLedger, DrainVerdict, FinishEnd, HolderTake, LinelessRead, MigrationFailure,
+    MigrationFailureRecord, RecordAnswer, RequestAnswer, StartRefusal, StartStep, UpgradeError,
+    UpgradeOutcome, WaitedRead, WithdrawError, MIGRATING_LOCK_WAIT_TRIES, START_DECISIONS,
 };
 use crate::broker::core_rows::RowDecodeError;
 use crate::broker::migrations::{AdvanceSettle, InstallRan};
@@ -28,6 +29,13 @@ pub(crate) enum PortFailure {
     RowDecode(RowDecodeError),
     /// The install ended with this error, in its own terms.
     Install(UpgradeError),
+    /// The install ended with `error` because the server refused the text
+    /// of an advance migration with a permanent SQLSTATE (`failure`): the
+    /// same text meets the same refusal again.
+    MigrationRefused {
+        failure: MigrationFailure,
+        error: UpgradeError,
+    },
 }
 
 /// The error of the run for `failure`, the failure of a step taken in
@@ -36,7 +44,7 @@ fn failed(failure: PortFailure, state: AdvanceState) -> UpgradeError {
     match failure {
         PortFailure::Statement(cause) => UpgradeError::DatabaseUnavailable { cause, state },
         PortFailure::RowDecode(error) => UpgradeError::RowDecode(error),
-        PortFailure::Install(error) => error,
+        PortFailure::Install(error) | PortFailure::MigrationRefused { error, .. } => error,
     }
 }
 
@@ -83,6 +91,18 @@ pub(crate) trait UpgradePort {
     /// `horsies_settle_line_advance(to)` alone, in its own transaction with
     /// `lock_timeout` set.
     async fn settle_alone(&mut self, to: ReleaseLine) -> Result<AdvanceSettle, PortFailure>;
+
+    /// The record of a refused advance migration that the stored line
+    /// holds (`horsies_release_line_records()`).
+    async fn read_migration_failure(&mut self) -> Result<MigrationFailureRecord, PortFailure>;
+
+    /// `horsies_record_line_migration_failure(to, ...)`: record `failure`
+    /// of the advance to `to`.
+    async fn record_migration_failure(
+        &mut self,
+        to: ReleaseLine,
+        failure: &MigrationFailure,
+    ) -> Result<RecordAnswer, PortFailure>;
 }
 
 /// Whether the run holds the advance holder lock.
@@ -142,6 +162,18 @@ pub(crate) async fn run_upgrade<P: UpgradePort>(
                 return drain_then_migrate(port, from, own, slack, cancel).await;
             }
             StartStep::Drain { from } => {
+                // The request again: this run holds it, so the record of the
+                // first read that found it with no holder is cleared, and the
+                // abandonment grace of the older workers counts again.
+                interrupted_if(cancel, nothing)?;
+                let answer = port
+                    .request_advance(from, own)
+                    .await
+                    .map_err(|f| failed(f, nothing))?;
+                match answer {
+                    RequestAnswer::AlreadyRequested | RequestAnswer::Requested => {}
+                    RequestAnswer::NotSettledAtFrom => return Err(UpgradeError::LineChanged),
+                }
                 return drain_then_migrate(port, from, own, slack, cancel).await;
             }
             StartStep::Migrate { from } => return migrate(port, from, own, cancel).await,
@@ -375,7 +407,9 @@ fn log_waited(read: &WaitedRead) {
 
 /// Step 5: the install of the rest of the chain; the settle alone only when
 /// the install applied no migration (the advance has none, or an earlier run
-/// applied them all).
+/// applied them all). A migration that the server refused with a permanent
+/// SQLSTATE is recorded on the stored line before the run ends
+/// ([`record_refusal`]).
 ///
 /// # Panics
 ///
@@ -389,7 +423,14 @@ async fn migrate<P: UpgradePort>(
 ) -> Result<UpgradeOutcome, UpgradeError> {
     let migrating = AdvanceState::Migrating { from, to: own };
     interrupted_if(cancel, migrating)?;
-    let ran = port.install().await.map_err(|f| failed(f, migrating))?;
+    let ran = match port.install().await {
+        Ok(ran) => ran,
+        Err(PortFailure::MigrationRefused { failure, error }) => {
+            record_refusal(port, own, &failure).await;
+            return Err(error);
+        }
+        Err(other) => return Err(failed(other, migrating)),
+    };
     let settled = UpgradeOutcome::Settled { from, to: own };
     let reading = port.read_line().await.map_err(|f| failed(f, migrating))?;
     match (reading, ran) {
@@ -436,6 +477,167 @@ async fn migrate<P: UpgradePort>(
             | LineReading::Stored { .. },
             _,
         ) => Err(UpgradeError::LineChanged),
+    }
+}
+
+/// Record `failure`, a refused migration of the advance to `own`, on the
+/// stored line, so the workers of `own` stop trying the advance by
+/// themselves. A record that fails or finds no `MIGRATING` to `own` is
+/// logged: the error of the install stays the end of the run.
+async fn record_refusal<P: UpgradePort>(
+    port: &mut P,
+    own: ReleaseLine,
+    failure: &MigrationFailure,
+) {
+    match port.record_migration_failure(own, failure).await {
+        Ok(RecordAnswer::Recorded) => tracing::error!(
+            version = failure.version(),
+            sqlstate = failure.sqlstate(),
+            target_line = %own,
+            "{failure}; the failure is recorded on the release line: workers of release line \
+             {own} do not try the advance again; fix the cause, then run horsies upgrade",
+        ),
+        Ok(answer @ (RecordAnswer::NotMigrating | RecordAnswer::OtherTarget)) => tracing::warn!(
+            version = failure.version(),
+            target_line = %own,
+            answer = ?answer,
+            "{failure}; the stored line no longer migrates to release line {own}, so the failure \
+             is not recorded",
+        ),
+        Err(record) => tracing::warn!(
+            version = failure.version(),
+            target_line = %own,
+            record = ?record,
+            "{failure}; the record of the failure on the release line failed; workers of release \
+             line {own} may try the advance again",
+        ),
+    }
+}
+
+/// The finish of the advance from `from` to `own` by a worker of `own` that
+/// found it `MIGRATING` with no holder: take the advance holder lock (no
+/// wait), read the stored line and its failure record under it, then step 5
+/// ([`migrate`]), which never ends early. The holder lock keeps a running
+/// `horsies upgrade` and other workers out until the port ends.
+///
+/// - Another session holds the holder lock: [`FinishEnd::HolderLive`].
+/// - Settled at `own` under the lock (another process finished it):
+///   [`FinishEnd::Settled`].
+/// - A refused migration recorded: [`FinishEnd::FailureRecorded`]; nothing
+///   is written, so restarting workers run no DDL again.
+/// - Else step 5: [`FinishEnd::Settled`], or its error.
+///
+/// Errors: [`UpgradeError::LineChanged`] when the line under the lock is
+/// neither `MIGRATING` to `own` nor settled at `own`, or the line table is
+/// gone; the errors of step 5 ([`UpgradeError::InstallFailed`],
+/// [`UpgradeError::LockWaitExhausted`], [`UpgradeError::DatabaseUnavailable`],
+/// [`UpgradeError::RowDecode`]).
+///
+/// # Panics
+///
+/// As [`migrate`].
+pub(crate) async fn finish_advance<P: UpgradePort>(
+    port: &mut P,
+    own: ReleaseLine,
+) -> Result<FinishEnd, UpgradeError> {
+    let nothing = AdvanceState::NothingWritten;
+    match port.take_holder().await.map_err(|f| failed(f, nothing))? {
+        HolderTake::Taken => {}
+        HolderTake::HeldElsewhere { .. } => return Ok(FinishEnd::HolderLive),
+        HolderTake::NoLineTable => return Err(UpgradeError::LineChanged),
+    }
+    let from = match port.read_line().await.map_err(|f| failed(f, nothing))? {
+        LineReading::Stored {
+            stage: LineStage::Migrating { from, to },
+            ..
+        } if to == own => from,
+        LineReading::Stored {
+            stage: LineStage::Settled { line },
+            ..
+        } if line == own => return Ok(FinishEnd::Settled),
+        LineReading::NoSchema
+        | LineReading::SchemaBeforeLine
+        | LineReading::NotSettled
+        | LineReading::Stored { .. } => return Err(UpgradeError::LineChanged),
+    };
+    let migrating = AdvanceState::Migrating { from, to: own };
+    match port
+        .read_migration_failure()
+        .await
+        .map_err(|f| failed(f, migrating))?
+    {
+        MigrationFailureRecord::Recorded { failed_at, failure } => {
+            return Ok(FinishEnd::FailureRecorded { failed_at, failure });
+        }
+        MigrationFailureRecord::NotRecorded => {}
+    }
+    let never_cancelled = CancellationToken::new();
+    let _settled: UpgradeOutcome = migrate(port, from, own, &never_cancelled).await?;
+    Ok(FinishEnd::Settled)
+}
+
+/// `horsies upgrade --withdraw` over `port`: one read of the stored line,
+/// then, for a request, `horsies_withdraw_line_advance`, which withdraws it
+/// only while no session holds the advance holder lock. The run takes no
+/// holder lock, so it never withdraws a request that a running advance
+/// holds, and a request with no holder is withdrawn at once (no grace).
+///
+/// Errors: [`WithdrawError`]: no request, a live holder, migrations that
+/// started, a line that changed between the read and the withdraw, a
+/// statement or a row.
+pub(crate) async fn withdraw_advance<P: UpgradePort>(
+    port: &mut P,
+) -> Result<AdvanceWithdrawn, WithdrawError> {
+    let (from, to) = match port.read_line().await.map_err(withdraw_failed)? {
+        LineReading::Stored {
+            stage: LineStage::AdvanceRequested { from, to },
+            ..
+        } => (from, to),
+        LineReading::Stored {
+            stage: LineStage::Migrating { from, to },
+            ..
+        } => return Err(WithdrawError::MigrationStarted { from, to }),
+        reading @ (LineReading::NoSchema
+        | LineReading::SchemaBeforeLine
+        | LineReading::NotSettled
+        | LineReading::Stored { .. }) => {
+            return Err(WithdrawError::NotRequested {
+                stored: reading.stored_line(),
+            });
+        }
+    };
+    match port.withdraw(to).await.map_err(withdraw_failed)? {
+        WithdrawAnswer::Withdrawn => {
+            tracing::warn!(
+                from_line = %from,
+                withdrawn_target = %to,
+                "horsies upgrade --withdraw withdrew the advance request from release line {from} \
+                 to {to}",
+            );
+            Ok(AdvanceWithdrawn { from, to })
+        }
+        WithdrawAnswer::HolderLive => match port.take_holder().await.map_err(withdraw_failed)? {
+            HolderTake::HeldElsewhere { requested_by } => {
+                Err(WithdrawError::AdvanceInProgress { requested_by })
+            }
+            // The holder ended between the withdraw and this try: this
+            // session now holds the lock, and the port's end releases it.
+            HolderTake::Taken | HolderTake::NoLineTable => Err(WithdrawError::LineChanged),
+        },
+        WithdrawAnswer::MigrationStarted => Err(WithdrawError::MigrationStarted { from, to }),
+        WithdrawAnswer::NotRequested => Err(WithdrawError::LineChanged),
+    }
+}
+
+/// The error of `horsies upgrade --withdraw` for a failed step. Pure.
+fn withdraw_failed(failure: PortFailure) -> WithdrawError {
+    match failure {
+        PortFailure::Statement(cause) => WithdrawError::DatabaseUnavailable { cause },
+        PortFailure::RowDecode(error) => WithdrawError::RowDecode(error),
+        // The withdraw runs no install.
+        PortFailure::Install(error) | PortFailure::MigrationRefused { error, .. } => {
+            unreachable!("horsies upgrade --withdraw ran no install, and it failed: {error}")
+        }
     }
 }
 

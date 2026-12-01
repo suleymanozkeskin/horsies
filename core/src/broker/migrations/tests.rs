@@ -4743,19 +4743,16 @@ fn the_rerun_in_the_caller_transaction_is_the_twenty_second_migration() {
     );
 }
 
-/// Migration 1022 is the newest link of the chain: it only validates the
-/// answer shape CHECK of migration 1021, in its own transaction (`Online`:
-/// SHARE UPDATE EXCLUSIVE). The file list of the harnesses ends with this
-/// file.
+/// Migration 1022 is the twenty-third link of the chain: it only validates
+/// the answer shape CHECK of migration 1021, in its own transaction
+/// (`Online`: SHARE UPDATE EXCLUSIVE). Migration 1024 follows it.
 #[test]
-fn the_rerun_in_validate_is_the_newest_migration() {
+fn the_rerun_in_validate_is_the_twenty_third_migration() {
     let chain = embedded_migrations();
-    let (version, name, text) = *LATER_MIGRATION_FILES
-        .last()
-        .expect("the chain has migrations after the baseline");
-    let migration = chain.last().expect("the chain is not empty");
-    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
-    assert_eq!(rerun_in_position(), chain.len() - 2);
+    let (version, name, text) = LATER_MIGRATION_FILES[21];
+    let position = rerun_in_position() + 1;
+    let migration = &chain[position];
+    assert_eq!(position, 22);
     assert_eq!(version, RERUN_IN_VALIDATE_MIGRATION_VERSION);
     assert_eq!(migration.version, 1022);
     assert_eq!(migration.description, "rerun in validate");
@@ -4764,13 +4761,161 @@ fn the_rerun_in_validate_is_the_newest_migration() {
     assert_eq!(migration.readers, ReaderPublication::NotPublished);
     assert_eq!(migration.script.sql(), text);
     assert_eq!(
-        expected_schema_version(),
-        RERUN_IN_VALIDATE_MIGRATION_VERSION
-    );
-    assert_eq!(
         top_level_lines(text),
         ["ALTER TABLE horsies_command_answers VALIDATE CONSTRAINT \
           horsies_command_answers_answer_shape;"]
+    );
+    let files = migration_sql_file_texts();
+    assert_eq!(
+        files[BASELINE_SQL_FILE_TEXTS.len() + 21],
+        (version, name, text)
+    );
+}
+
+/// The position of migration 1024 in the embedded chain.
+fn advance_self_healing_position() -> usize {
+    embedded_migrations()
+        .iter()
+        .position(|migration| migration.version == ADVANCE_SELF_HEALING_MIGRATION_VERSION)
+        .expect("migration 1024 is a link of the chain")
+}
+
+/// Migration 1024 is the twenty-fourth link of the chain: it publishes no
+/// reader, declares no index step, admits no client family, locks no table
+/// beyond a catalog change (`Online`), and its checksum is SHA-384 of its
+/// file. Its text names no schema, holds no transaction control, builds no
+/// index and writes no row at the top level. It alters only
+/// `horsies_release_line` (five nullable columns, and the CHECK
+/// `horsies_release_line_advance_records` added `NOT VALID`), replaces four
+/// functions of the line in place, creates three and drops none. Migration
+/// 1025 follows it.
+#[test]
+fn the_advance_self_healing_is_the_twenty_fourth_migration() {
+    let chain = embedded_migrations();
+    let (version, name, text) = LATER_MIGRATION_FILES[22];
+    let position = advance_self_healing_position();
+    let migration = &chain[position];
+    assert_eq!(position, 23);
+    assert_eq!(version, ADVANCE_SELF_HEALING_MIGRATION_VERSION);
+    assert_eq!(migration.version, 1024);
+    assert_eq!(migration.description, "advance self healing");
+    assert_eq!(migration.locking, MigrationLocking::Online);
+    assert!(migration.admitted_families.is_empty());
+    assert_eq!(migration.readers, ReaderPublication::NotPublished);
+    assert!(migration.exact_indexes.is_empty());
+    assert!(migration.retired_indexes.is_empty());
+    assert_eq!(migration.script.sql(), text);
+    assert_eq!(
+        migration.checksum.as_slice(),
+        Sha384::digest(text.as_bytes()).as_slice()
+    );
+    assert!(
+        !text.contains("public."),
+        "the migration names the public schema"
+    );
+    let top_level = top_level_lines(text);
+    for statement in &top_level {
+        let upper = statement.to_uppercase();
+        assert!(
+            !["BEGIN;", "COMMIT;", "ROLLBACK;", "START TRANSACTION;"].contains(&upper.as_str()),
+            "the migration holds transaction control: {statement}"
+        );
+        for refused in [
+            "CREATE INDEX",
+            "CREATE UNIQUE INDEX",
+            "CREATE TABLE",
+            "DROP ",
+            "INSERT ",
+            "UPDATE ",
+            "DELETE ",
+        ] {
+            assert!(
+                !upper.starts_with(refused),
+                "the migration does more than its columns, its CHECK and its functions: {statement}"
+            );
+        }
+    }
+    let starting = |prefix: &str| {
+        top_level
+            .iter()
+            .filter(|line| line.starts_with(prefix))
+            .copied()
+            .collect::<Vec<&str>>()
+    };
+    assert_eq!(
+        starting("ALTER "),
+        [
+            "ALTER TABLE horsies_release_line",
+            "ALTER TABLE horsies_release_line",
+        ]
+    );
+    assert!(
+        text.contains("\n    ) NOT VALID;\n"),
+        "the CHECK is added NOT VALID"
+    );
+    let names = |prefix: &str| -> Vec<String> {
+        starting(prefix)
+            .iter()
+            .map(|line| {
+                line.trim_start_matches(prefix)
+                    .split('(')
+                    .next()
+                    .expect("a function name before its argument list")
+                    .to_owned()
+            })
+            .collect()
+    };
+    assert_eq!(
+        names("CREATE FUNCTION "),
+        [
+            "horsies_release_line_records",
+            "horsies_withdraw_abandoned_line_advance",
+            "horsies_record_line_migration_failure",
+        ]
+    );
+    assert_eq!(
+        names("CREATE OR REPLACE FUNCTION "),
+        [
+            "horsies_request_line_advance",
+            "horsies_begin_line_migration",
+            "horsies_settle_line_advance",
+            "horsies_withdraw_line_advance",
+        ]
+    );
+    let files = migration_sql_file_texts();
+    assert_eq!(
+        files[BASELINE_SQL_FILE_TEXTS.len() + 22],
+        (version, name, text)
+    );
+}
+
+/// Migration 1025 is the newest link of the chain: it only validates the
+/// CHECK of migration 1024, in its own transaction (`Online`: SHARE UPDATE
+/// EXCLUSIVE). The file list of the harnesses ends with this file.
+#[test]
+fn the_advance_self_healing_validate_is_the_newest_migration() {
+    let chain = embedded_migrations();
+    let (version, name, text) = *LATER_MIGRATION_FILES
+        .last()
+        .expect("the chain has migrations after the baseline");
+    let migration = chain.last().expect("the chain is not empty");
+    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
+    assert_eq!(advance_self_healing_position(), chain.len() - 2);
+    assert_eq!(version, ADVANCE_SELF_HEALING_VALIDATE_MIGRATION_VERSION);
+    assert_eq!(migration.version, 1025);
+    assert_eq!(migration.description, "advance self healing validate");
+    assert_eq!(migration.locking, MigrationLocking::Online);
+    assert!(migration.admitted_families.is_empty());
+    assert_eq!(migration.readers, ReaderPublication::NotPublished);
+    assert_eq!(migration.script.sql(), text);
+    assert_eq!(
+        expected_schema_version(),
+        ADVANCE_SELF_HEALING_VALIDATE_MIGRATION_VERSION
+    );
+    assert_eq!(
+        top_level_lines(text),
+        ["ALTER TABLE horsies_release_line VALIDATE CONSTRAINT \
+          horsies_release_line_advance_records;"]
     );
     let files = migration_sql_file_texts();
     assert_eq!(
@@ -6923,6 +7068,8 @@ fn each_migration_declares_how_it_locks() {
             (1020, online),
             (1021, online),
             (1022, online),
+            (1024, online),
+            (1025, online),
         ]
     );
     assert_eq!(

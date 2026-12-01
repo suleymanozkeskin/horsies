@@ -71,6 +71,8 @@ _MIGRATION_DESCRIPTIONS: Final[dict[int, str]] = {
     1020: 'worker capabilities',
     1021: 'rerun in',
     1022: 'rerun in validate',
+    1024: 'advance self healing',
+    1025: 'advance self healing validate',
 }
 """The description that the bookkeeping row of each migration of the chain
 stores (``MIGRATION_SOURCES``, ``core/src/broker/migrations.rs``)."""

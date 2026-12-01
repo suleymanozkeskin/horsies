@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use super::harness::{describe, BaselineDatabase};
 use crate::broker::migrations::{
+    ADVANCE_SELF_HEALING_MIGRATION_VERSION, ADVANCE_SELF_HEALING_VALIDATE_MIGRATION_VERSION,
     ATTEMPT_CANCELLED_MIGRATION_VERSION, BASELINE_MIGRATION_VERSION,
     CLAIM_GENERATION_BY_STATUS_MIGRATION_VERSION, INSTALLATION_MIGRATION_VERSION,
     KEY_HORIZON_MIGRATION_VERSION, KEY_HORIZON_VALIDATE_MIGRATION_VERSION, LATER_MIGRATION_FILES,
@@ -466,6 +467,29 @@ const LATER_MIGRATION_OBJECTS: [MigrationObjects; LATER_MIGRATION_FILES.len()] =
     // The validation of the answer shape CHECK of migration 1021.
     MigrationObjects {
         version: RERUN_IN_VALIDATE_MIGRATION_VERSION,
+        added_tables: &[],
+        dropped_tables: &[],
+        added_functions: &[],
+        dropped_functions: &[],
+    },
+    // The advance that recovers by itself: the read of the two records, the
+    // withdraw after the abandonment grace and the record of a refused
+    // advance migration. Four functions of the line are replaced in place;
+    // the columns and the CHECK change no table list.
+    MigrationObjects {
+        version: ADVANCE_SELF_HEALING_MIGRATION_VERSION,
+        added_tables: &[],
+        dropped_tables: &[],
+        added_functions: &[
+            "horsies_release_line_records",
+            "horsies_withdraw_abandoned_line_advance",
+            "horsies_record_line_migration_failure",
+        ],
+        dropped_functions: &[],
+    },
+    // The validation of the CHECK of migration 1024.
+    MigrationObjects {
+        version: ADVANCE_SELF_HEALING_VALIDATE_MIGRATION_VERSION,
         added_tables: &[],
         dropped_tables: &[],
         added_functions: &[],

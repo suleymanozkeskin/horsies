@@ -94,6 +94,19 @@
 //!   columns `answer_detail` and `source_task_id`, and its answer shape CHECK
 //!   admits the answers of the kind `TASK_RERUN` (added `NOT VALID`). Version 1022
 //!   (`1022_rerun_in_validate.sql`) validates that CHECK.
+//!   Version 1024 (`1024_advance_self_healing.sql`) gives an advance of the
+//!   release line the means to recover by itself: `horsies_release_line`
+//!   gains `holder_free_seen_at` (the first read of a worker that found the
+//!   request with no holder) and the record of a refused advance migration
+//!   (`migration_failed_at`, `migration_failed_version`,
+//!   `migration_failed_sqlstate`, `migration_failure`), with the CHECK
+//!   `horsies_release_line_advance_records` (added `NOT VALID`); the
+//!   request, the start of the migrations, the settle and the withdraw keep
+//!   them in shape; and `horsies_release_line_records` (their read),
+//!   `horsies_withdraw_abandoned_line_advance` (the withdraw after the
+//!   abandonment grace) and `horsies_record_line_migration_failure` are new.
+//!   Version 1025 (`1025_advance_self_healing_validate.sql`) validates that
+//!   CHECK.
 //!
 //! The released text of a migration never changes: a database that applied
 //! another text of it is refused ([`SchemaRefusal::MigrationEdited`]), so a
@@ -334,13 +347,20 @@ pub(crate) const RERUN_IN_MIGRATION_VERSION: i64 = 1021;
 /// The migration that validates the answer shape CHECK of migration 1021
 /// (`core/migrations/1022_rerun_in_validate.sql`).
 pub(crate) const RERUN_IN_VALIDATE_MIGRATION_VERSION: i64 = 1022;
+/// Version of the migration that adds the abandonment grace of an advance
+/// request and the record of a failed advance migration
+/// (`core/migrations/1024_advance_self_healing.sql`).
+pub(crate) const ADVANCE_SELF_HEALING_MIGRATION_VERSION: i64 = 1024;
+/// The migration that validates the CHECK of migration 1024
+/// (`core/migrations/1025_advance_self_healing_validate.sql`).
+pub(crate) const ADVANCE_SELF_HEALING_VALIDATE_MIGRATION_VERSION: i64 = 1025;
 
 /// The files of `core/migrations/`, one per migration after the baseline,
 /// in apply order: the version of the migration, the file name and the text.
 /// The core includes them by relative path and keeps no copy. A file added to
 /// the folder without a line here fails
 /// `later_migration_list_is_the_whole_folder`.
-pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 22] = [
+pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 24] = [
     (
         LIFECYCLE_RECORD_MIGRATION_VERSION,
         "1001_lifecycle_record.sql",
@@ -450,6 +470,16 @@ pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 22] = [
         RERUN_IN_VALIDATE_MIGRATION_VERSION,
         "1022_rerun_in_validate.sql",
         include_str!("../../migrations/1022_rerun_in_validate.sql"),
+    ),
+    (
+        ADVANCE_SELF_HEALING_MIGRATION_VERSION,
+        "1024_advance_self_healing.sql",
+        include_str!("../../migrations/1024_advance_self_healing.sql"),
+    ),
+    (
+        ADVANCE_SELF_HEALING_VALIDATE_MIGRATION_VERSION,
+        "1025_advance_self_healing_validate.sql",
+        include_str!("../../migrations/1025_advance_self_healing_validate.sql"),
     ),
 ];
 
@@ -658,7 +688,7 @@ struct MigrationSource {
 /// The embedded chain, in apply order: the baseline, then the migrations of
 /// [`LATER_MIGRATION_FILES`]. The Python client installs through the core,
 /// so both clients apply the same chain.
-const MIGRATION_SOURCES: [MigrationSource; 23] = [
+const MIGRATION_SOURCES: [MigrationSource; 25] = [
     // The baseline creates horsies_client_family with the CHECK
     // horsies_client_family_family_known: family IN ('PYTHON', 'RUST')
     // (baseline `0001_tables.sql`). Online: it runs on an empty database
@@ -1047,6 +1077,43 @@ const MIGRATION_SOURCES: [MigrationSource; 23] = [
         exact_indexes: &[],
         retired_indexes: &[],
     },
+    // The migration builds no index, publishes no reader and writes no row.
+    // It adds five nullable columns (no default) to horsies_release_line,
+    // adds the CHECK horsies_release_line_advance_records NOT VALID
+    // (migration 1025 validates it), replaces four functions of the line in
+    // place and adds three.
+    // Online: the ADD COLUMN and the ADD ... NOT VALID hold ACCESS EXCLUSIVE
+    // for a catalog change only; no row is read.
+    MigrationSource {
+        version: LATER_MIGRATION_FILES[22].0,
+        description: "advance self healing",
+        script: SqlScript::new(
+            "migration_1024_advance_self_healing",
+            LATER_MIGRATION_FILES[22].2,
+        ),
+        admitted_families: &[],
+        readers: ReaderPublication::NotPublished,
+        locking: MigrationLocking::Online,
+        exact_indexes: &[],
+        retired_indexes: &[],
+    },
+    // The migration builds no index, publishes no reader and writes no row.
+    // It validates the CHECK horsies_release_line_advance_records of
+    // migration 1024, in its own transaction. Online: VALIDATE CONSTRAINT
+    // reads the one row under SHARE UPDATE EXCLUSIVE, which writers pass.
+    MigrationSource {
+        version: LATER_MIGRATION_FILES[23].0,
+        description: "advance self healing validate",
+        script: SqlScript::new(
+            "migration_1025_advance_self_healing_validate",
+            LATER_MIGRATION_FILES[23].2,
+        ),
+        admitted_families: &[],
+        readers: ReaderPublication::NotPublished,
+        locking: MigrationLocking::Online,
+        exact_indexes: &[],
+        retired_indexes: &[],
+    },
 ];
 
 /// The most rows that one state read returns: `horsies_` table names, and
@@ -1123,6 +1190,32 @@ fn shipped_versions() -> Vec<i64> {
         .iter()
         .map(EmbeddedMigration::version)
         .collect()
+}
+
+/// Which migration of the embedded chain a statement name belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ScriptMigration {
+    /// The name is the script name of migration `version`: the statement
+    /// is the text of that migration.
+    Migration { version: i64 },
+    /// No migration of the chain has this script name (a statement of the
+    /// install around the texts).
+    NotAMigration,
+}
+
+/// The migration whose script is named `statement`: each migration of the
+/// chain has its own script name (`migration_<version>_<description>`).
+/// Pure.
+pub(crate) fn migration_of_script(statement: &str) -> ScriptMigration {
+    match embedded_migrations()
+        .iter()
+        .find(|migration| migration.script.name() == statement)
+    {
+        Some(migration) => ScriptMigration::Migration {
+            version: migration.version,
+        },
+        None => ScriptMigration::NotAMigration,
+    }
 }
 
 /// The versions of the migrations of the embedded chain that declare
