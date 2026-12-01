@@ -17,7 +17,7 @@ import { describe } from "node:test";
 
 import { type JsonValue, type NodeResult, TaskId, type TaskOutcome } from "#horsies";
 import { loadAddon } from "#horsies";
-import { FAST_RECOVERY, RECOVERY_MARGIN_MS, SERIAL_QUEUE } from "../src/instances.ts";
+import { FAST_RECOVERY, SERIAL_QUEUE } from "../src/instances.ts";
 import { serialBlocker, serialChildTask, serialDirectTask, serialParent } from "../src/tasks/recovery-queues.ts";
 import { CHILD_NODE, SUB_OK_VALUE, subFail, subNestedFailMiddle, tenantReport } from "../src/workflows/children.ts";
 import * as parents from "../src/workflows/subworkflows.ts";
@@ -35,6 +35,7 @@ import {
   workflowCode,
   workflowError,
   workflowValue,
+  REAPER_RECOVERY_WAIT_MS,
 } from "../support/workflow-reads.ts";
 import {
   changeWorkflowRows,
@@ -53,19 +54,6 @@ import {
 
 // The addon of these tests is the one that the entry of the lane loads (`entry/`).
 void loadAddon();
-
-/** The longest wait for the reaper of a worker to finalize a workflow again: one recovery pass each second. */
-const RECOVERY_WAIT_MS = 30_000;
-
-/**
- * The longest wait for the reaper to start the child of a READY node that has none, and for the workflow to end:
- * the time to the next reaper pass (`checkIntervalMs`, 1 s) + the bound of the reaper's unit that starts the child
- * (one runner heartbeat interval, `runnerHeartbeatIntervalMs`, 1 s) + the run of the child and the end of the
- * workflow (`WORKFLOW_WAIT_MS`, 30 s) + `RECOVERY_MARGIN_MS` (30 s) = 62 s. The margin holds the passes whose start of
- * the child a slow database cancels at the unit bound; each such pass is tried again one check interval later.
- */
-const READY_CHILD_RECOVERY_WAIT_MS =
-  FAST_RECOVERY.checkIntervalMs + FAST_RECOVERY.runnerHeartbeatIntervalMs + WORKFLOW_WAIT_MS + RECOVERY_MARGIN_MS;
 
 /** The longest wait for a workflow whose child's node retries three times, 1 s, 2 s and 4 s apart. */
 const RETRY_WAIT_MS = 75_000;
@@ -559,7 +547,7 @@ describe("layer 7: sub-workflows", () => {
          UPDATE horsies_workflows SET status = 'RUNNING' WHERE id = ${id} AND status = 'PAUSED' AND EXISTS (SELECT 1 FROM node)`,
         1,
       );
-      await waitForWorkflowStatus(suite.rows, handle.workflowId, "COMPLETED", READY_CHILD_RECOVERY_WAIT_MS);
+      await waitForWorkflowStatus(suite.rows, handle.workflowId, "COMPLETED", REAPER_RECOVERY_WAIT_MS);
 
       const childId = childIdOf(nodeById(await workflowNodes(suite.rows, handle.workflowId), "l7_recovery_ready_child"));
 
@@ -569,71 +557,91 @@ describe("layer 7: sub-workflows", () => {
     LONG_TEST_LIMIT_MS,
   );
 
-  e2eTest("the reaper ends a parent node whose child completed but whose parent did not record it", "recovery", async (suite) => {
-    await suite.worker("isolated-1");
+  e2eTest(
+    "the reaper ends a parent node whose child completed but whose parent did not record it",
+    "recovery",
+    async (suite) => {
+      await suite.worker("isolated-1");
 
-    const handle = await startedHandle("success_surface", suite.app.start(parents.successSurface, {}));
+      const handle = await startedHandle("success_surface", suite.app.start(parents.successSurface, {}));
 
-    await endedNodes(suite.rows, handle.workflowId, "COMPLETED", WORKFLOW_WAIT_MS);
-    await unfinalizeWithNode(suite, handle.workflowId, 0);
-    await waitForWorkflowStatus(suite.rows, handle.workflowId, "COMPLETED", RECOVERY_WAIT_MS);
-    assert.equal(await workflowValue(handle), SUB_OK_VALUE);
-  });
+      await endedNodes(suite.rows, handle.workflowId, "COMPLETED", WORKFLOW_WAIT_MS);
+      await unfinalizeWithNode(suite, handle.workflowId, 0);
+      await waitForWorkflowStatus(suite.rows, handle.workflowId, "COMPLETED", REAPER_RECOVERY_WAIT_MS);
+      assert.equal(await workflowValue(handle), SUB_OK_VALUE);
+    },
+    LONG_TEST_LIMIT_MS,
+  );
 
-  e2eTest("the reaper ends a parent node whose child failed but whose parent did not record it", "recovery", async (suite) => {
-    await suite.worker("isolated-1");
+  e2eTest(
+    "the reaper ends a parent node whose child failed but whose parent did not record it",
+    "recovery",
+    async (suite) => {
+      await suite.worker("isolated-1");
 
-    const handle = await startedHandle("failure_fail_policy", suite.app.start(parents.failureFailPolicy, {}));
-    const [node] = await endedNodes(suite.rows, handle.workflowId, "FAILED", WORKFLOW_WAIT_MS);
+      const handle = await startedHandle("failure_fail_policy", suite.app.start(parents.failureFailPolicy, {}));
+      const [node] = await endedNodes(suite.rows, handle.workflowId, "FAILED", WORKFLOW_WAIT_MS);
 
-    assert.ok(node !== undefined);
-    await unfinalizeWithNode(suite, handle.workflowId, node.taskIndex);
-    await waitForWorkflowStatus(suite.rows, handle.workflowId, "FAILED", RECOVERY_WAIT_MS);
-    subWorkflowFailure(await workflowError(handle), childIdOf(node));
-  });
+      assert.ok(node !== undefined);
+      await unfinalizeWithNode(suite, handle.workflowId, node.taskIndex);
+      await waitForWorkflowStatus(suite.rows, handle.workflowId, "FAILED", REAPER_RECOVERY_WAIT_MS);
+      subWorkflowFailure(await workflowError(handle), childIdOf(node));
+    },
+    LONG_TEST_LIMIT_MS,
+  );
 
-  e2eTest("the reaper finalizes a child whose nodes ended but which did not end, then its parent", "recovery", async (suite) => {
-    await suite.worker("isolated-1");
+  e2eTest(
+    "the reaper finalizes a child whose nodes ended but which did not end, then its parent",
+    "recovery",
+    async (suite) => {
+      await suite.worker("isolated-1");
 
-    const handle = await startedHandle("success_surface", suite.app.start(parents.successSurface, {}));
-    const [node] = await endedNodes(suite.rows, handle.workflowId, "COMPLETED", WORKFLOW_WAIT_MS);
+      const handle = await startedHandle("success_surface", suite.app.start(parents.successSurface, {}));
+      const [node] = await endedNodes(suite.rows, handle.workflowId, "COMPLETED", WORKFLOW_WAIT_MS);
 
-    assert.ok(node !== undefined);
+      assert.ok(node !== undefined);
 
-    const childId = childIdOf(node);
+      const childId = childIdOf(node);
 
-    await changeWorkflowRows(
-      suite.rows,
-      `put child ${childId} back to RUNNING`,
-      `UPDATE horsies_workflows SET status = 'RUNNING', result = NULL, completed_at = NULL WHERE id = ${sqlText(childId)}`,
-      1,
-    );
-    await unfinalizeWithNode(suite, handle.workflowId, node.taskIndex);
-    await waitForWorkflowStatus(suite.rows, handle.workflowId, "COMPLETED", RECOVERY_WAIT_MS);
-    assert.equal(await workflowStatus(suite.rows, childId), "COMPLETED");
-    assert.equal(await workflowValue(handle), SUB_OK_VALUE);
-  });
+      await changeWorkflowRows(
+        suite.rows,
+        `put child ${childId} back to RUNNING`,
+        `UPDATE horsies_workflows SET status = 'RUNNING', result = NULL, completed_at = NULL WHERE id = ${sqlText(childId)}`,
+        1,
+      );
+      await unfinalizeWithNode(suite, handle.workflowId, node.taskIndex);
+      await waitForWorkflowStatus(suite.rows, handle.workflowId, "COMPLETED", REAPER_RECOVERY_WAIT_MS);
+      assert.equal(await workflowStatus(suite.rows, childId), "COMPLETED");
+      assert.equal(await workflowValue(handle), SUB_OK_VALUE);
+    },
+    LONG_TEST_LIMIT_MS,
+  );
 
-  e2eTest("the reaper finalizes again a parent with a failed optional child, and keeps the child's failure", "recovery", async (suite) => {
-    await suite.worker("isolated-2");
+  e2eTest(
+    "the reaper finalizes again a parent with a failed optional child, and keeps the child's failure",
+    "recovery",
+    async (suite) => {
+      await suite.worker("isolated-2");
 
-    const handle = await startedHandle("optional_failed_child", suite.app.start(parents.optionalFailedChild, {}));
-    const nodes = await endedNodes(suite.rows, handle.workflowId, "COMPLETED", WORKFLOW_WAIT_MS);
+      const handle = await startedHandle("optional_failed_child", suite.app.start(parents.optionalFailedChild, {}));
+      const nodes = await endedNodes(suite.rows, handle.workflowId, "COMPLETED", WORKFLOW_WAIT_MS);
 
-    await changeWorkflowRows(
-      suite.rows,
-      `put workflow ${handle.workflowId} back to RUNNING`,
-      `UPDATE horsies_workflows SET status = 'RUNNING', result = NULL, error = NULL, completed_at = NULL, updated_at = NOW()
-       WHERE id = ${sqlText(handle.workflowId)}`,
-      1,
-    );
-    await waitForWorkflowStatus(suite.rows, handle.workflowId, "COMPLETED", RECOVERY_WAIT_MS);
-    assert.equal(await workflowValue(handle), "required_ok");
-    failedChildOf(
-      resultOutcome(await handleCall("the node results", handle.results()), "e2e_sub_outputless_fail_child"),
-      childIdOf(nodeById(nodes, "e2e_sub_outputless_fail_child")),
-    );
-  });
+      await changeWorkflowRows(
+        suite.rows,
+        `put workflow ${handle.workflowId} back to RUNNING`,
+        `UPDATE horsies_workflows SET status = 'RUNNING', result = NULL, error = NULL, completed_at = NULL, updated_at = NOW()
+         WHERE id = ${sqlText(handle.workflowId)}`,
+        1,
+      );
+      await waitForWorkflowStatus(suite.rows, handle.workflowId, "COMPLETED", REAPER_RECOVERY_WAIT_MS);
+      assert.equal(await workflowValue(handle), "required_ok");
+      failedChildOf(
+        resultOutcome(await handleCall("the node results", handle.results()), "e2e_sub_outputless_fail_child"),
+        childIdOf(nodeById(nodes, "e2e_sub_outputless_fail_child")),
+      );
+    },
+    LONG_TEST_LIMIT_MS,
+  );
 
   e2eTest(
     "a child's node retries until it succeeds, and the child completes",
@@ -807,28 +815,33 @@ describe("layer 7: sub-workflows", () => {
     failedChildOf(resultOutcome(results, "e2e_sub_outputless_fail_child"), childIdOf(nodeById(nodes, "e2e_sub_outputless_fail_child")));
   });
 
-  e2eTest("with no output node, the reaper finalizes again a parent with a failed optional child; get keeps the child's failure", "recovery", async (suite) => {
-    await suite.worker("isolated-1");
+  e2eTest(
+    "with no output node, the reaper finalizes again a parent with a failed optional child; get keeps the child's failure",
+    "recovery",
+    async (suite) => {
+      await suite.worker("isolated-1");
 
-    const handle = await startedHandle("outputless_optional_failed_child", suite.app.start(parents.outputlessOptionalFailedChild, {}));
-    const nodes = await endedNodes(suite.rows, handle.workflowId, "COMPLETED", WORKFLOW_WAIT_MS);
+      const handle = await startedHandle("outputless_optional_failed_child", suite.app.start(parents.outputlessOptionalFailedChild, {}));
+      const nodes = await endedNodes(suite.rows, handle.workflowId, "COMPLETED", WORKFLOW_WAIT_MS);
 
-    await changeWorkflowRows(
-      suite.rows,
-      `put workflow ${handle.workflowId} back to RUNNING`,
-      `UPDATE horsies_workflows SET status = 'RUNNING', result = NULL, error = NULL, completed_at = NULL, updated_at = NOW()
-       WHERE id = ${sqlText(handle.workflowId)}`,
-      1,
-    );
-    await waitForWorkflowStatus(suite.rows, handle.workflowId, "COMPLETED", RECOVERY_WAIT_MS);
+      await changeWorkflowRows(
+        suite.rows,
+        `put workflow ${handle.workflowId} back to RUNNING`,
+        `UPDATE horsies_workflows SET status = 'RUNNING', result = NULL, error = NULL, completed_at = NULL, updated_at = NOW()
+         WHERE id = ${sqlText(handle.workflowId)}`,
+        1,
+      );
+      await waitForWorkflowStatus(suite.rows, handle.workflowId, "COMPLETED", REAPER_RECOVERY_WAIT_MS);
 
-    assert.deepEqual(await workflowValue(handle), { kind: "noWorkflowOutput" });
+      assert.deepEqual(await workflowValue(handle), { kind: "noWorkflowOutput" });
 
-    const results = await handleCall("the node results", handle.results());
+      const results = await handleCall("the node results", handle.results());
 
-    assert.deepEqual(resultOutcome(results, "e2e_sub_outputless_ok"), { kind: "succeeded", value: "required_ok" });
-    failedChildOf(resultOutcome(results, "e2e_sub_outputless_fail_child"), childIdOf(nodeById(nodes, "e2e_sub_outputless_fail_child")));
-  });
+      assert.deepEqual(resultOutcome(results, "e2e_sub_outputless_ok"), { kind: "succeeded", value: "required_ok" });
+      failedChildOf(resultOutcome(results, "e2e_sub_outputless_fail_child"), childIdOf(nodeById(nodes, "e2e_sub_outputless_fail_child")));
+    },
+    LONG_TEST_LIMIT_MS,
+  );
 
   e2eTest("with no output node, an optional child whose own child fails keeps that failure in results()", "default", async (suite) => {
     await suite.worker("isolated-2");
