@@ -2127,7 +2127,10 @@ impl Worker {
         // The handler child gets its ready bound; the worker claims after it
         // in every case.
         handler.first_boot(&self.cancel).await;
-        // The start ended: the first generation is in, and no claim ran.
+        // The start ended: the first generation is in, and no claim ran. The
+        // claim gate opens only while the liveness lock is confirmed held,
+        // which a start that found a stale session of this worker holding the
+        // lock does not yet confirm.
         self.serving.store(true, Ordering::Release);
         #[cfg(feature = "metrics-endpoint")]
         self.endpoint

@@ -239,6 +239,27 @@ async fn the_hold_view_reads_a_loss_until_the_next_confirmation_and_wakes_at_the
         .expect("the regain before the wait is kept for the reader");
 }
 
+/// A start whose answer is unconfirmed reads `LivenessNotHeld` from the claim
+/// gate until a confirmation; a confirmed start reads the gate of the held
+/// ends.
+#[tokio::test]
+async fn an_unconfirmed_start_closes_the_claim_gate_until_a_confirmation() {
+    use crate::worker::held_ends::{claim_gate, ClaimGate};
+    let ends = test_held_ends();
+    let started = Instant::now();
+
+    let view = LockHoldView(SharedConfirmation::started(started, TakeVerdict::Confirms));
+    assert_eq!(claim_gate(&view, &ends), ends.claim_gate());
+
+    let unconfirmed = SharedConfirmation::started(started, TakeVerdict::Unconfirmed);
+    let view = LockHoldView(unconfirmed.clone());
+    assert_eq!(claim_gate(&view, &ends), ClaimGate::LivenessNotHeld);
+    assert_eq!(unconfirmed.read().confirmed_at, started);
+    unconfirmed.confirm(Instant::now());
+    view.regained().await;
+    assert_eq!(claim_gate(&view, &ends), ends.claim_gate());
+}
+
 /// The end of a run that the slot read leaves the dispatch registry: the
 /// runner beats, the beat misses and the stop routing never see it, while
 /// the liveness watchdog still counts it until its ticket drops.

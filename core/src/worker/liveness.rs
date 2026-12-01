@@ -310,11 +310,28 @@ struct SharedConfirmation(Arc<ConfirmationState>);
 
 impl SharedConfirmation {
     fn new(confirmed_at: Instant) -> Self {
+        Self::with_hold(confirmed_at, Hold::Confirmed)
+    }
+
+    /// The record at the start of the lock, from what the first answer
+    /// meant: a confirmation, or a loss until the first statement that takes
+    /// the lock. `confirmed_at` is `started` in both cases, so the watchdog
+    /// clock is the same.
+    fn started(started: Instant, verdict: TakeVerdict) -> Self {
+        match verdict {
+            TakeVerdict::Confirms => Self::new(started),
+            TakeVerdict::Unconfirmed => Self::with_hold(
+                started,
+                Hold::Lost {
+                    cause: UNRECORDED_HOLDER_CAUSE.to_owned(),
+                },
+            ),
+        }
+    }
+
+    fn with_hold(confirmed_at: Instant, hold: Hold) -> Self {
         Self(Arc::new(ConfirmationState {
-            confirmation: Mutex::new(Confirmation {
-                confirmed_at,
-                hold: Hold::Confirmed,
-            }),
+            confirmation: Mutex::new(Confirmation { confirmed_at, hold }),
             regained: Notify::new(),
         }))
     }
@@ -526,11 +543,11 @@ pub(crate) async fn start_liveness_lock(
         .map_err(LivenessStartError::ReleaseLine)?;
     // An earlier start of this process may have left a session that holds
     // the lock: until this worker takes the lock itself, a lock held
-    // elsewhere confirms nothing. The start counts as the first
-    // confirmation in both cases: the worker claims no row before the start
-    // returns, so every peer read that returns this worker comes after it.
-    let (dropped, _start_verdict) = DroppedSessions::MayHoldUnrecorded.after_answer(take);
-    let shared = SharedConfirmation::new(started);
+    // elsewhere confirms nothing. The start is the first confirmation only
+    // when the answer confirms the lock; otherwise the hold starts lost, so
+    // the claim gate stays closed until a statement takes the lock.
+    let (dropped, start_verdict) = DroppedSessions::MayHoldUnrecorded.after_answer(take);
+    let shared = SharedConfirmation::started(started, start_verdict);
     let (watch_stop, stop_received) = std::sync::mpsc::channel::<()>();
     let context = WatchContext {
         shared: shared.clone(),
