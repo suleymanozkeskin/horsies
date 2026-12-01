@@ -160,7 +160,8 @@ class BaselineReporter:
         self._liveness_bounds_note = liveness_bounds_note or (
             'Worker liveness regain_bound and owner_gone_span are derived from the profile '
             'database_outage_tolerance and connect_timeout (core/src/worker/liveness/ride_through.rs); '
-            'the reaper still uses compiled OWNER_GONE_SPAN (75s) in core/src/worker/recovery.rs:1241.'
+            'peers judge each owner by its recorded regain_bound + OWNER_GONE_MARGIN '
+            '(core/src/worker/recovery/owner_gone.rs).'
         )
         self._rows: dict[str, RowRecord] = {}
         self._started_at = datetime.now(timezone.utc).isoformat()

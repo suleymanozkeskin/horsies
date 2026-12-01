@@ -1044,12 +1044,16 @@ def test_decide_l07_verdict_all_outcomes() -> None:
 
 
 def test_profile_timing_derives_regain_bound_owner_gone_and_liveness_isolation() -> None:
+    from faults.tier1.app import config as cfg
     from faults.tier1.app.config import (
         DEFAULT_BOUNDS_TIMING,
         FAST_TIMING,
-        REAPER_OWNER_GONE_SPAN_S,
+        OWNER_GONE_MARGIN_MS,
         load_profile_timing,
     )
+
+    assert not hasattr(cfg, 'REAPER_OWNER_GONE_SPAN_S')
+    assert OWNER_GONE_MARGIN_MS == 15_000
 
     assert load_profile_timing('fast') is FAST_TIMING
     assert FAST_TIMING.effective_connect_timeout_s == 1.0
@@ -1060,6 +1064,7 @@ def test_profile_timing_derives_regain_bound_owner_gone_and_liveness_isolation()
     assert FAST_TIMING.liveness_fail_closed_isolated is False
     assert 'regain_bound=25s' in FAST_TIMING.liveness_bounds_note()
     assert 'owner_gone_span=40s' in FAST_TIMING.liveness_bounds_note()
+    assert 'recorded regain_bound + 15s OWNER_GONE_MARGIN' in FAST_TIMING.liveness_bounds_note()
 
     assert load_profile_timing('default-bounds') is DEFAULT_BOUNDS_TIMING
     assert DEFAULT_BOUNDS_TIMING.effective_connect_timeout_s == 10.0
@@ -1070,8 +1075,8 @@ def test_profile_timing_derives_regain_bound_owner_gone_and_liveness_isolation()
     assert DEFAULT_BOUNDS_TIMING.liveness_fail_closed_isolated is True
     assert 'regain_bound=95s' in DEFAULT_BOUNDS_TIMING.liveness_bounds_note()
     assert 'owner_gone_span=110s' in DEFAULT_BOUNDS_TIMING.liveness_bounds_note()
-    assert 'reaper-before-worker overlap' in DEFAULT_BOUNDS_TIMING.liveness_bounds_note()
-    assert REAPER_OWNER_GONE_SPAN_S == 75.0
+    assert 'recorded regain_bound + 15s OWNER_GONE_MARGIN' in DEFAULT_BOUNDS_TIMING.liveness_bounds_note()
+    assert 'reaper-before-worker overlap' not in DEFAULT_BOUNDS_TIMING.liveness_bounds_note()
 
     # Strict W - I > RB boundary (exact integer ms): W - I == RB stays False; W - I > RB is True.
     exact_margin = replace(FAST_TIMING, running_stale_threshold_ms=52_000)
@@ -3562,7 +3567,7 @@ def test_decide_l44_net_cut_verdict(mutator: Any, expected: Verdict) -> None:
         (
             lambda off, on: (
                 replace(off, time_to_recovery_s=305.0, doc_recovery_lower_bound_s=270.0, doc_recovery_upper_bound_s=330.0),
-                replace(on, time_to_recovery_s=310.0, doc_recovery_lower_bound_s=75.0, doc_recovery_upper_bound_s=330.0),
+                replace(on, time_to_recovery_s=310.0, doc_recovery_lower_bound_s=110.0, doc_recovery_upper_bound_s=330.0),
             ),
             True,
             Verdict.RED,
@@ -3571,7 +3576,7 @@ def test_decide_l44_net_cut_verdict(mutator: Any, expected: Verdict) -> None:
         (
             lambda off, on: (
                 replace(off, time_to_recovery_s=335.0, doc_recovery_lower_bound_s=270.0, doc_recovery_upper_bound_s=330.0),
-                replace(on, time_to_recovery_s=112.0, doc_recovery_lower_bound_s=75.0, doc_recovery_upper_bound_s=156.0),
+                replace(on, time_to_recovery_s=140.0, doc_recovery_lower_bound_s=110.0, doc_recovery_upper_bound_s=191.0),
             ),
             True,
             Verdict.AMBER,
@@ -3580,7 +3585,7 @@ def test_decide_l44_net_cut_verdict(mutator: Any, expected: Verdict) -> None:
         (
             lambda off, on: (
                 replace(off, time_to_recovery_s=267.0, doc_recovery_lower_bound_s=270.0, doc_recovery_upper_bound_s=330.0),
-                replace(on, time_to_recovery_s=112.0, doc_recovery_lower_bound_s=75.0, doc_recovery_upper_bound_s=156.0),
+                replace(on, time_to_recovery_s=140.0, doc_recovery_lower_bound_s=110.0, doc_recovery_upper_bound_s=191.0),
             ),
             True,
             Verdict.AMBER,
@@ -3589,7 +3594,7 @@ def test_decide_l44_net_cut_verdict(mutator: Any, expected: Verdict) -> None:
         (
             lambda off, on: (
                 replace(off, time_to_recovery_s=305.0, doc_recovery_lower_bound_s=270.0, doc_recovery_upper_bound_s=330.0),
-                replace(on, time_to_recovery_s=112.0, doc_recovery_lower_bound_s=75.0, doc_recovery_upper_bound_s=156.0),
+                replace(on, time_to_recovery_s=140.0, doc_recovery_lower_bound_s=110.0, doc_recovery_upper_bound_s=191.0),
             ),
             True,
             Verdict.GREEN,
@@ -4651,6 +4656,15 @@ def test_stop_bounds_and_liveness_constants_pinned_to_core() -> None:
     assert f'const STOP_KILL_WAITS: u32 = {cfg.HANDLER_STOP_KILL_WAITS};' in handler_rs
 
     liveness_rs = (core_src / 'worker' / 'liveness.rs').read_text(encoding='utf-8')
+    assert (
+        f'pub const OWNER_GONE_MARGIN: Duration = Duration::from_secs({cfg.OWNER_GONE_MARGIN_MS // 1_000});'
+        in liveness_rs
+    )
+    assert (
+        f'pub const LIVENESS_PROBE_INTERVAL: Duration = Duration::from_secs({cfg.LIVENESS_PROBE_INTERVAL_MS // 1_000});'
+        in liveness_rs
+    )
+    assert 'OWNER_GONE_SPAN' not in liveness_rs
     assert f'pub const LIVENESS_LOCK_LOST_EXIT_CODE: i32 = {cfg.LIVENESS_LOCK_LOST_EXIT_CODE};' in liveness_rs
     assert cfg.LIVENESS_LOCK_LOST_EXIT_CODE == verdicts_mod.LIVENESS_LOCK_LOST_EXIT_CODE
     assert (
@@ -5413,8 +5427,8 @@ def _sample_l23_base() -> tuple[Any, Any, Any]:
         reader_lock_granted=True,
         first_wait_episode_completed_before_release=True,
         install_succeeded=True,
-        migrations_max_version_after=1019,
-        expected_final_version=1019,
+        migrations_max_version_after=1020,
+        expected_final_version=1020,
     )
     zero_ok = L23ZeroToleranceSubcaseObservation(
         rewound_to_version=1013,
@@ -5440,7 +5454,7 @@ def _sample_l23_base() -> tuple[Any, Any, Any]:
         ('green', {}, {}, {}, Verdict.GREEN),
         ('all_none_setup_failed', None, None, None, Verdict.SETUP_FAILED),
         ('retry_none_setup_failed', {}, None, {}, Verdict.SETUP_FAILED),
-        ('ex_rewind_failed', {'rewound_to_version': 1019}, {}, {}, Verdict.INCONCLUSIVE),
+        ('ex_rewind_failed', {'rewound_to_version': 1020}, {}, {}, Verdict.INCONCLUSIVE),
         ('ex_reader_not_granted', {'reader_lock_granted': False}, {}, {}, Verdict.INCONCLUSIVE),
         ('ex_wrong_live_tolerance', {'live_worker_tolerances_ms': (0,)}, {}, {}, Verdict.INCONCLUSIVE),
         ('ex_zero_wait_episodes', {'ddl_wait_episodes_observed': 0}, {}, {}, Verdict.INCONCLUSIVE),
@@ -5588,21 +5602,30 @@ def test_l23_rewind_drop_lists_cover_all_non_idempotent_migrations_from_1014() -
     from faults.tier1.app.config import MIGRATION_ONLINE_LOCK_VERSION
     from faults.tier1.harness.db import (
         RESTORE_VERIFY_INDEXES,
+        REWIND_DROP_COLUMNS,
         REWIND_DROP_FUNCTIONS,
         REWIND_DROP_TABLES,
+        REWIND_RESTORE_PREDECESSOR_FUNCTION_STUBS,
     )
 
     migrations_dir = REPO_ROOT / 'core' / 'migrations'
     assert migrations_dir.is_dir()
 
     listed_tables = {name for _ver, name in REWIND_DROP_TABLES}
+    listed_columns = {(tbl, col) for _ver, tbl, col in REWIND_DROP_COLUMNS}
     listed_funcs = {name for _ver, name in REWIND_DROP_FUNCTIONS}
     listed_indexes = {name for _ver, name in RESTORE_VERIFY_INDEXES}
+    listed_stubs = {
+        (ver, name, ', '.join(p.strip() for p in args.split(',') if p.strip()))
+        for ver, name, args in REWIND_RESTORE_PREDECESSOR_FUNCTION_STUBS
+    }
+    created_funcs_in_window: set[str] = set()
 
     for path in sorted(migrations_dir.glob('*.sql')):
         prefix = path.name.split('_', 1)[0]
         if not prefix.isdigit() or int(prefix) < MIGRATION_ONLINE_LOCK_VERSION:
             continue
+        ver = int(prefix)
         sql_text = path.read_text(encoding='utf-8')
         for match in re.finditer(
             r'^\s*CREATE\s+TABLE\s+(?!IF\s+NOT\s+EXISTS\b)([a-zA-Z_][a-zA-Z0-9_]*)',
@@ -5615,6 +5638,19 @@ def test_l23_rewind_drop_lists_cover_all_non_idempotent_migrations_from_1014() -
                 'add it to REWIND_DROP_TABLES in faults/tier1/harness/db.py'
             )
         for match in re.finditer(
+            r'^\s*DROP\s+FUNCTION\s+(?!IF\s+EXISTS\b)([a-zA-Z_][a-zA-Z0-9_]*)\s*\(([^)]*)\)',
+            sql_text,
+            re.IGNORECASE | re.MULTILINE,
+        ):
+            func_name = match.group(1)
+            norm_args = ', '.join(p.strip() for p in match.group(2).split(',') if p.strip())
+            if func_name not in created_funcs_in_window:
+                assert (ver, func_name, norm_args) in listed_stubs, (
+                    f'{path.name} drops pre-{MIGRATION_ONLINE_LOCK_VERSION} function '
+                    f'{func_name}({norm_args}) without IF EXISTS; add it to '
+                    'REWIND_RESTORE_PREDECESSOR_FUNCTION_STUBS in faults/tier1/harness/db.py'
+                )
+        for match in re.finditer(
             r'^\s*CREATE\s+FUNCTION\s+([a-zA-Z_][a-zA-Z0-9_]*)',
             sql_text,
             re.IGNORECASE | re.MULTILINE,
@@ -5624,6 +5660,7 @@ def test_l23_rewind_drop_lists_cover_all_non_idempotent_migrations_from_1014() -
                 f'{path.name} creates function {func_name!r} without OR REPLACE; '
                 'add it to REWIND_DROP_FUNCTIONS in faults/tier1/harness/db.py'
             )
+            created_funcs_in_window.add(func_name)
         for match in re.finditer(
             r'^\s*CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?!IF\s+NOT\s+EXISTS\b)'
             r'([a-zA-Z_][a-zA-Z0-9_]*)\s+ON\s+([a-zA-Z_][a-zA-Z0-9_]*)',
@@ -5657,12 +5694,20 @@ def test_l23_rewind_drop_lists_cover_all_non_idempotent_migrations_from_1014() -
                 f'{path.name} creates type {match.group(1)!r}; '
                 'add explicit DROP TYPE handling in rewind_migrations_from',
             )
-        for match in re.finditer(
-            r'^\s*ALTER\s+TABLE\s+[a-zA-Z_][a-zA-Z0-9_]*\s+ADD\s+(?:COLUMN\s+)?(?!IF\s+NOT\s+EXISTS\b)(?!CONSTRAINT\b)([a-zA-Z_][a-zA-Z0-9_]*)',
+        for alter_match in re.finditer(
+            r'^\s*ALTER\s+TABLE\s+([a-zA-Z_][a-zA-Z0-9_]*)\b([^;]*);',
             sql_text,
             re.IGNORECASE | re.MULTILINE,
         ):
-            raise AssertionError(
-                f'{path.name} adds column {match.group(1)!r} without IF NOT EXISTS; '
-                'add explicit DROP COLUMN handling in rewind_migrations_from',
-            )
+            alter_table = alter_match.group(1)
+            alter_body = alter_match.group(2)
+            for col_match in re.finditer(
+                r'\bADD\s+(?:COLUMN\s+)?(?!IF\s+NOT\s+EXISTS\b)(?!CONSTRAINT\b)([a-zA-Z_][a-zA-Z0-9_]*)',
+                alter_body,
+                re.IGNORECASE,
+            ):
+                col_name = col_match.group(1)
+                assert (alter_table, col_name) in listed_columns, (
+                    f'{path.name} adds column {alter_table}.{col_name} without IF NOT EXISTS; '
+                    'add it to REWIND_DROP_COLUMNS in faults/tier1/harness/db.py'
+                )

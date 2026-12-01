@@ -23,7 +23,7 @@ Row ``L44-net-cut`` (cell ``no-overlapping-attempts/net-cut``) and row
      ``SERVER_KA_ON_USER_TIMEOUT_MS``). PostgreSQL tears down the dead worker
      session and releases the advisory liveness lock within the derived bound
      ``SERVER_KEEPALIVE_LOCK_RELEASE_BOUND_S``; when ``running_stale_s`` exceeds
-     ``REAPER_OWNER_GONE_SPAN_S + SERVER_KEEPALIVE_LOCK_RELEASE_BOUND_S``
+     ``owner_gone_span_s + SERVER_KEEPALIVE_LOCK_RELEASE_BOUND_S``
      (``default-bounds``), this triggers earlier owner-gone recovery than OFF.
 - ``L44-net-cut`` evaluates strictly no-overlap and fail-closed safety: real
   ``/proc/<pid>/status`` (and container PID-namespace exit) observation of the
@@ -86,7 +86,6 @@ from horsies.core.models.broker import (
 )
 
 from faults.tier1.app import instance
-from faults.tier1.app.config import REAPER_OWNER_GONE_SPAN_S
 from faults.tier1.app.instance import fault_l7_blackhole
 from faults.tier1.harness.db import (
     DEFAULT_OS_TCP_KEEPALIVE_MIN_IDLE_MS,
@@ -380,10 +379,10 @@ def _compute_l44_bounds(
     )
     off_doc_upper_s = env.timing.running_stale_s + env.timing.check_interval_s
     if server_keepalive_enabled and expect_keepalive_on_faster_recovery:
-        doc_recovery_lower_bound_s = REAPER_OWNER_GONE_SPAN_S
+        doc_recovery_lower_bound_s = owner_gone_span_s
         doc_recovery_upper_bound_s = (
             SERVER_KEEPALIVE_LOCK_RELEASE_BOUND_S
-            + REAPER_OWNER_GONE_SPAN_S
+            + owner_gone_span_s
             + 2.0 * env.timing.check_interval_s
         )
     else:
@@ -393,7 +392,7 @@ def _compute_l44_bounds(
     recovery_wait_s = max(
         RECOVERY_WAIT_MIN_S,
         env.timing.running_stale_s
-        + max(owner_gone_span_s, REAPER_OWNER_GONE_SPAN_S)
+        + owner_gone_span_s
         + env.timing.check_interval_s
         + env.timing.crashed_worker_recovery_grace_s
         + RECOVERY_WAIT_SETTLE_MARGIN_S,
@@ -974,7 +973,7 @@ async def test_l44_net_cut(fault_env: FaultEnv) -> None:
     started = time.monotonic()
     expect_keepalive_on_faster_recovery = (
         fault_env.timing.running_stale_s
-        > REAPER_OWNER_GONE_SPAN_S + SERVER_KEEPALIVE_LOCK_RELEASE_BOUND_S
+        > fault_env.timing.owner_gone_span_s + SERVER_KEEPALIVE_LOCK_RELEASE_BOUND_S
     )
     fault_label = (
         'docker network disconnect of direct-connected worker '
@@ -1053,7 +1052,7 @@ async def test_l44_silent_peer(fault_env: FaultEnv) -> None:
     started = time.monotonic()
     expect_keepalive_on_faster_recovery = (
         fault_env.timing.running_stale_s
-        > REAPER_OWNER_GONE_SPAN_S + SERVER_KEEPALIVE_LOCK_RELEASE_BOUND_S
+        > fault_env.timing.owner_gone_span_s + SERVER_KEEPALIVE_LOCK_RELEASE_BOUND_S
     )
     fault_label = (
         'docker network disconnect of direct-connected worker '
@@ -1069,7 +1068,7 @@ async def test_l44_silent_peer(fault_env: FaultEnv) -> None:
         f'Linux host and worker-direct container connected directly to postgres:5432; '
         f'profile={fault_env.timing.name} '
         f'(running_stale={fault_env.timing.running_stale_s:g}s, '
-        f'reaper_owner_gone_span={REAPER_OWNER_GONE_SPAN_S:g}s, '
+        f'owner_gone_span={fault_env.timing.owner_gone_span_s:g}s, '
         f'on_faster_exercised={expect_keepalive_on_faster_recovery}); '
         'website/src/content/docs/workers/heartbeats-recovery.md#recovery-time-after-a-worker-stops'
     )
@@ -1120,7 +1119,7 @@ async def test_l44_silent_peer(fault_env: FaultEnv) -> None:
         metrics={
             'profile': fault_env.timing.name,
             'expect_keepalive_on_faster_recovery': expect_keepalive_on_faster_recovery,
-            'reaper_owner_gone_span_s': REAPER_OWNER_GONE_SPAN_S,
+            'owner_gone_span_s': fault_env.timing.owner_gone_span_s,
             'server_lock_release_bound_s': SERVER_KEEPALIVE_LOCK_RELEASE_BOUND_S,
             'cases': cases,
             'cleanup_errors': cleanup_errors,
