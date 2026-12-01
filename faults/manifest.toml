@@ -2258,11 +2258,11 @@ kind = "ROW"
 cell = "node-advance-once/kill-between-phases"
 guarantee = "node-advance-once"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L38"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L38 (gha host) not built yet"
+note = "SIGKILL worker parent after phase-1 commit before phase-2 (latency hold); reaper recovers after grace"
 
 [[entry]]
 cell = "node-advance-once/reply-reset"
@@ -2329,11 +2329,11 @@ note = "Planned fault row B5 (scale host) not built yet"
 cell = "workflow-terminates/long-outage"
 guarantee = "workflow-terminates"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L39"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L39 (gha host) not built yet"
+note = "db.refuse on worker proxies longer than workflow_recovery_failure_limit reaper check intervals"
 
 [[entry]]
 cell = "workflow-terminates/limit-logic"
@@ -2766,6 +2766,16 @@ id = "L25"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
 note = "Planned fault row L25 (gha host) not built yet"
+
+[[entry]]
+cell = "liveness-after-failover/no-claim-before-regain"
+guarantee = "liveness-after-failover"
+client = "python"
+runner = "harness-row"
+id = "L39B"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "No task claimed before liveness lock regain after db.refuse longer than liveness_regain_bound_s (RED until the claim-gate fix merges)"
 
 # === pooler-support ===
 

@@ -114,6 +114,7 @@ class FaultEnv:
     reporter: BaselineReporter
     shared_dir: Path
     assert_all_green: bool
+    worker_metrics_url: str = 'http://worker:9100'
     fault_injected: bool = False
     fault_injection_label: str = ''
     started_services: set[str] = field(default_factory=set)
@@ -679,6 +680,7 @@ async def fault_env() -> AsyncGenerator[FaultEnv, None]:
     direct_db_url = os.environ['FAULT_DIRECT_DB_URL']
     producer_proxy_db_url = os.environ['FAULT_PRODUCER_PROXY_DB_URL']
     toxiproxy_url = os.environ.get('FAULT_TOXIPROXY_URL', 'http://toxiproxy:8474')
+    worker_metrics_url = os.environ.get('FAULT_WORKER_METRICS_URL', 'http://worker:9100')
     shared_dir = Path(os.environ.get('FAULT_SHARED_DIR', '/fault-shared'))
     report_dir = Path(os.environ.get('FAULT_REPORT_DIR', '/fault-out'))
     assert_all_green = os.environ.get('FAULT_ASSERT_ALL_GREEN', '0') == '1'
@@ -720,6 +722,7 @@ async def fault_env() -> AsyncGenerator[FaultEnv, None]:
         reporter=reporter,
         shared_dir=shared_dir,
         assert_all_green=assert_all_green,
+        worker_metrics_url=worker_metrics_url,
     )
     _ACTIVE_ENV = env
     try:

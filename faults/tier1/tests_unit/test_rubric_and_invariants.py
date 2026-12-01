@@ -65,6 +65,9 @@ from faults.tier1.harness.verdicts import (
     L36Observation,
     L36TaskBurstObservation,
     L36WorkflowBurstObservation,
+    L38Observation,
+    L39BObservation,
+    L39Observation,
     TaskExecutionKind,
     decide_l01_verdict,
     decide_l02_verdict,
@@ -77,6 +80,9 @@ from faults.tier1.harness.verdicts import (
     decide_l16_verdict,
     decide_l17_verdict,
     decide_l36_verdict,
+    decide_l38_verdict,
+    decide_l39_verdict,
+    decide_l39b_verdict,
     execution_mode_matches_marker,
 )
 
@@ -888,6 +894,441 @@ def test_decide_l17_verdict_all_outcomes() -> None:
     assert decide_l17_verdict(
         L17Observation(True, True, False, 3.0, 6.0, 0, 'COMPLETED', (1, 2), 1),
     ).verdict is Verdict.RED
+
+
+def test_decide_l38_verdict_all_outcomes() -> None:
+    base = L38Observation(
+        workflow_count=8,
+        expected_total_tasks=32,
+        observed_total_tasks=32,
+        latency_toxic_proven=True,
+        pre_kill_between_phases_count=3,
+        post_kill_between_phases_count=2,
+        worker_exit_code=137,
+        completed_workflows=8,
+        output_mismatch_count=0,
+        failed_task_count=0,
+        held_step_a_single_attempt=True,
+        held_phase2_completed_after_kill_and_grace=True,
+        held_dependents_enqueued_after_kill=True,
+        reaper_running_after=True,
+    )
+    assert decide_l38_verdict(replace(base, workflow_count=0)).verdict is Verdict.NOT_EXERCISED
+
+    green = decide_l38_verdict(base)
+    assert green.verdict is Verdict.GREEN
+    assert green.fault_proof is not None and 'post_kill_held=2' in green.fault_proof
+
+    # Fault proof checked BEFORE RED: missing proof + bad outcome -> INCONCLUSIVE, never RED.
+    assert decide_l38_verdict(
+        replace(base, latency_toxic_proven=False, completed_workflows=7, failed_task_count=1),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l38_verdict(
+        replace(base, pre_kill_between_phases_count=0, completed_workflows=7),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l38_verdict(
+        replace(base, post_kill_between_phases_count=0, completed_workflows=7),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l38_verdict(
+        replace(base, worker_exit_code=1, completed_workflows=7),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l38_verdict(
+        replace(base, worker_exit_code=None, completed_workflows=7),
+    ).verdict is Verdict.INCONCLUSIVE
+
+    # Proven between-phases kill + any product violation -> RED.
+    assert decide_l38_verdict(replace(base, completed_workflows=7)).verdict is Verdict.RED
+    assert decide_l38_verdict(replace(base, output_mismatch_count=1)).verdict is Verdict.RED
+    assert decide_l38_verdict(replace(base, observed_total_tasks=33)).verdict is Verdict.RED
+    assert decide_l38_verdict(replace(base, failed_task_count=1)).verdict is Verdict.RED
+    assert decide_l38_verdict(replace(base, held_step_a_single_attempt=False)).verdict is Verdict.RED
+    assert decide_l38_verdict(
+        replace(base, held_phase2_completed_after_kill_and_grace=False),
+    ).verdict is Verdict.RED
+    assert decide_l38_verdict(
+        replace(base, held_dependents_enqueued_after_kill=False),
+    ).verdict is Verdict.RED
+    assert decide_l38_verdict(replace(base, reaper_running_after=False)).verdict is Verdict.RED
+
+
+def test_l38_find_between_phases_workflows_requires_non_terminal_step_a(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from faults.tier1.tests import test_l38_workflow_kill_between_phases as l38_mod
+
+    wf_running = uuid4()
+    wf_enqueued = uuid4()
+    wf_completed = uuid4()
+    wf_failed = uuid4()
+    wf_skipped = uuid4()
+    wf_dep_started = uuid4()
+    wf_task_not_done = uuid4()
+
+    tids = {
+        str(wf_running): uuid4(),
+        str(wf_enqueued): uuid4(),
+        str(wf_completed): uuid4(),
+        str(wf_failed): uuid4(),
+        str(wf_skipped): uuid4(),
+        str(wf_dep_started): uuid4(),
+        str(wf_task_not_done): uuid4(),
+    }
+
+    def _wf_detail(step_a_status: str, step_b_status: str = 'PENDING') -> Any:
+        return SimpleNamespace(
+            nodes=[
+                SimpleNamespace(node_id='step_a', node_status=step_a_status),
+                SimpleNamespace(node_id='step_b', node_status=step_b_status),
+                SimpleNamespace(node_id='step_c', node_status='PENDING'),
+            ],
+        )
+
+    wf_map = {
+        wf_running: _wf_detail('RUNNING'),
+        wf_enqueued: _wf_detail('ENQUEUED'),
+        wf_completed: _wf_detail('COMPLETED'),
+        wf_failed: _wf_detail('FAILED'),
+        wf_skipped: _wf_detail('SKIPPED'),
+        wf_dep_started: _wf_detail('RUNNING', step_b_status='ENQUEUED'),
+        wf_task_not_done: _wf_detail('RUNNING'),
+    }
+
+    async def _fake_read_wf(_app: Any, wid: Any) -> Any:
+        return wf_map.get(wid)
+
+    async def _fake_read_task(_app: Any, tid: Any) -> Any:
+        status = 'RUNNING' if tid == tids[str(wf_task_not_done)] else 'COMPLETED'
+        return SimpleNamespace(task_row=SimpleNamespace(status=status))
+
+    monkeypatch.setattr(l38_mod, 'read_workflow_detail', _fake_read_wf)
+    monkeypatch.setattr(l38_mod, 'read_task_detail', _fake_read_task)
+
+    held = asyncio.run(
+        l38_mod._find_between_phases_workflows(
+            [
+                wf_running,
+                wf_enqueued,
+                wf_completed,
+                wf_failed,
+                wf_skipped,
+                wf_dep_started,
+                wf_task_not_done,
+            ],
+            tids,
+        ),
+    )
+    assert held == [str(wf_running), str(wf_enqueued)]
+
+
+def test_decide_l39_verdict_all_outcomes() -> None:
+    base = L39Observation(
+        workflow_count=8,
+        expected_total_tasks=32,
+        observed_total_tasks=32,
+        failure_limit_passes=25,
+        check_interval_s=1.0,
+        proxies_disabled_initial=True,
+        proxies_disabled_before_restore=True,
+        zero_backends_proven=True,
+        running_workflows_at_outage_start=8,
+        running_workflows_at_outage_end=8,
+        elapsed_outage_s=30.0,
+        required_min_outage_s=26.0,
+        worker_running_at_outage_end=True,
+        completed_workflows=8,
+        output_mismatch_count=0,
+        failed_task_count=0,
+        recovery_limit_reached_count=0,
+        worker_running_after=True,
+        worker_restart_exit_codes=(),
+        supervisor_cap_exceeded=False,
+    )
+    assert decide_l39_verdict(replace(base, workflow_count=0)).verdict is Verdict.NOT_EXERCISED
+
+    green = decide_l39_verdict(base)
+    assert green.verdict is Verdict.GREEN
+    assert green.fault_proof is not None and 'limit=25' in green.fault_proof
+
+    # Exact outage boundary (>=) is proven GREEN; strictly below is INCONCLUSIVE.
+    assert decide_l39_verdict(replace(base, elapsed_outage_s=26.0)).verdict is Verdict.GREEN
+    assert decide_l39_verdict(
+        replace(base, elapsed_outage_s=25.99, completed_workflows=0),
+    ).verdict is Verdict.INCONCLUSIVE
+
+    # Fault proof checked BEFORE RED.
+    assert decide_l39_verdict(
+        replace(base, proxies_disabled_initial=False, completed_workflows=0),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l39_verdict(
+        replace(base, proxies_disabled_before_restore=False, completed_workflows=0),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l39_verdict(
+        replace(base, zero_backends_proven=False, completed_workflows=0),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l39_verdict(
+        replace(base, running_workflows_at_outage_start=7, completed_workflows=0),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l39_verdict(
+        replace(base, elapsed_outage_s=24.0, completed_workflows=0),
+    ).verdict is Verdict.INCONCLUSIVE
+
+    # Proven outage + any product violation -> RED.
+    assert decide_l39_verdict(replace(base, worker_running_at_outage_end=False)).verdict is Verdict.RED
+    assert decide_l39_verdict(replace(base, running_workflows_at_outage_end=7)).verdict is Verdict.RED
+    assert decide_l39_verdict(replace(base, completed_workflows=7)).verdict is Verdict.RED
+    assert decide_l39_verdict(replace(base, output_mismatch_count=1)).verdict is Verdict.RED
+    assert decide_l39_verdict(replace(base, observed_total_tasks=31)).verdict is Verdict.RED
+    assert decide_l39_verdict(replace(base, failed_task_count=1)).verdict is Verdict.RED
+    assert decide_l39_verdict(replace(base, recovery_limit_reached_count=1)).verdict is Verdict.RED
+    assert decide_l39_verdict(replace(base, worker_running_after=False)).verdict is Verdict.RED
+
+    # Zero fail-closed restarts required: exit 79 names L39B and fails RED; mixed codes and cap -> RED.
+    exit79 = decide_l39_verdict(replace(base, worker_restart_exit_codes=(79,)))
+    assert exit79.verdict is Verdict.RED
+    assert exit79.fault_proof is not None and 'L39B' in exit79.fault_proof
+
+    mixed = decide_l39_verdict(replace(base, worker_restart_exit_codes=(79, 2)))
+    assert mixed.verdict is Verdict.RED
+    assert mixed.fault_proof is not None and 'L39B' in mixed.fault_proof
+
+    assert decide_l39_verdict(replace(base, worker_restart_exit_codes=(2,))).verdict is Verdict.RED
+
+    capped = decide_l39_verdict(
+        replace(
+            base,
+            worker_restart_exit_codes=(79, 79, 79),
+            supervisor_cap_exceeded=True,
+            worker_running_after=False,
+        ),
+    )
+    assert capped.verdict is Verdict.RED
+    assert capped.fault_proof is not None
+    assert 'supervisor_cap_exceeded=True' in capped.fault_proof
+    assert 'L39B' in capped.fault_proof
+
+
+def test_l39_supervisor_restarts_until_cap_and_returns() -> None:
+    from types import SimpleNamespace
+
+    from faults.tier1.tests.test_l39_workflow_long_outage import _supervise_worker_until_cancelled
+
+    states = [
+        SimpleNamespace(running=True, exit_code=0, finished_at=''),
+        SimpleNamespace(running=False, exit_code=79, finished_at='t1'),
+        SimpleNamespace(running=False, exit_code=79, finished_at='t2'),
+        SimpleNamespace(running=False, exit_code=2, finished_at='t3'),
+    ]
+    recorded: list[tuple[str, int, Any]] = []
+    started_calls: list[str] = []
+
+    class _DockerFake:
+        def __init__(self) -> None:
+            self.idx = 0
+
+        def inspect(self, _svc: str) -> Any:
+            state = states[min(self.idx, len(states) - 1)]
+            self.idx += 1
+            return state
+
+        def start(self, svc: str) -> None:
+            started_calls.append(svc)
+
+    class _EnvFake:
+        docker = _DockerFake()
+
+        def record_worker_exit(self, svc: str, state: Any, *, expectation: Any) -> None:
+            recorded.append((svc, state.exit_code, expectation))
+
+    exits: list[int] = []
+    asyncio.run(
+        _supervise_worker_until_cancelled(
+            _EnvFake(),  # type: ignore[arg-type]
+            restart_exit_codes=exits,
+            max_restarts=2,
+            poll_s=0.0,
+        ),
+    )
+    assert exits == [79, 79, 2]
+    assert started_calls == ['worker', 'worker']
+    assert [code for _, code, _ in recorded] == [79, 79, 2]
+
+
+def test_decide_l39b_verdict_all_outcomes() -> None:
+    base = L39BObservation(
+        task_count=4,
+        regain_bound_s=25.0,
+        notify_poll_interval_s=1.0,
+        proxies_disabled_initial=True,
+        proxies_disabled_before_probe=True,
+        zero_backends_initial=True,
+        zero_backends_before_probe=True,
+        elapsed_outage_s=28.0,
+        required_min_outage_s=26.0,
+        worker_running_at_outage_end=True,
+        worker_pg_enabled_during_probe=True,
+        session_proxy_disabled_during_probe=True,
+        zero_session_backends_during_probe=True,
+        worker_pg_reconnected_during_probe=True,
+        probe_elapsed_s=6.0,
+        required_min_probe_s=3.0,
+        pre_outage_claim_pass_observed=True,
+        claim_loop_live_during_probe=True,
+        readyz_lock_not_held_during_probe=True,
+        probe_claim_passes_delta=0,
+        tasks_claimed_before_regain=0,
+        worker_running_at_probe_end=True,
+        worker_probe_exit_code=None,
+        liveness_regained_after_restore=True,
+        post_restore_readyz_ok=True,
+        post_restore_claim_pass_observed=True,
+        completed_tasks=4,
+        failed_task_count=0,
+        worker_crashed_attempts=0,
+        max_attempts=1,
+        worker_running_after=True,
+    )
+    assert decide_l39b_verdict(replace(base, task_count=0)).verdict is Verdict.NOT_EXERCISED
+
+    green = decide_l39b_verdict(base)
+    assert green.verdict is Verdict.GREEN
+    assert green.fault_proof is not None and 'claimed_before_regain=0' in green.fault_proof
+
+    # Fault proof checked BEFORE RED across every INCONCLUSIVE precondition.
+    assert decide_l39b_verdict(
+        replace(base, proxies_disabled_initial=False, tasks_claimed_before_regain=4),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l39b_verdict(
+        replace(base, proxies_disabled_before_probe=False, tasks_claimed_before_regain=4),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l39b_verdict(
+        replace(base, zero_backends_initial=False, tasks_claimed_before_regain=4),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l39b_verdict(
+        replace(base, zero_backends_before_probe=False, tasks_claimed_before_regain=4),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l39b_verdict(
+        replace(base, elapsed_outage_s=20.0, tasks_claimed_before_regain=4),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l39b_verdict(
+        replace(base, worker_running_at_outage_end=False, tasks_claimed_before_regain=4),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l39b_verdict(
+        replace(base, worker_pg_enabled_during_probe=False, tasks_claimed_before_regain=4),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l39b_verdict(
+        replace(base, session_proxy_disabled_during_probe=False, tasks_claimed_before_regain=4),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l39b_verdict(
+        replace(base, zero_session_backends_during_probe=False, tasks_claimed_before_regain=4),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l39b_verdict(
+        replace(base, worker_pg_reconnected_during_probe=False, tasks_claimed_before_regain=0),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l39b_verdict(
+        replace(base, probe_elapsed_s=2.0, worker_running_at_probe_end=True),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l39b_verdict(
+        replace(base, pre_outage_claim_pass_observed=False),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l39b_verdict(
+        replace(base, claim_loop_live_during_probe=False),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l39b_verdict(
+        replace(base, readyz_lock_not_held_during_probe=False),
+    ).verdict is Verdict.INCONCLUSIVE
+
+    # Expected RED until the claim-gate fix merges: claimed before regain + early exit 79.
+    pre_fix_red = decide_l39b_verdict(
+        replace(
+            base,
+            worker_pg_reconnected_during_probe=False,
+            probe_elapsed_s=0.8,
+            pre_outage_claim_pass_observed=True,
+            claim_loop_live_during_probe=False,
+            readyz_lock_not_held_during_probe=False,
+            probe_claim_passes_delta=1,
+            tasks_claimed_before_regain=4,
+            worker_running_at_probe_end=False,
+            worker_probe_exit_code=79,
+            liveness_regained_after_restore=False,
+            post_restore_readyz_ok=False,
+            post_restore_claim_pass_observed=False,
+            worker_crashed_attempts=4,
+            max_attempts=2,
+            worker_running_after=False,
+        ),
+    )
+    assert pre_fix_red.verdict is Verdict.RED
+    assert pre_fix_red.fault_proof is not None and 'claimed_before_regain=4' in pre_fix_red.fault_proof
+
+    # Early fail-closed exit without any claim after worker-pg reconnected is also a decided RED.
+    early_exit_no_claim = decide_l39b_verdict(
+        replace(
+            base,
+            worker_pg_reconnected_during_probe=True,
+            probe_elapsed_s=0.5,
+            tasks_claimed_before_regain=0,
+            worker_running_at_probe_end=False,
+            worker_probe_exit_code=79,
+            liveness_regained_after_restore=False,
+            post_restore_readyz_ok=False,
+            post_restore_claim_pass_observed=False,
+            worker_running_after=False,
+        ),
+    )
+    assert early_exit_no_claim.verdict is Verdict.RED
+    assert early_exit_no_claim.fault_proof is not None
+    assert 'claimed_before_regain=0' in early_exit_no_claim.fault_proof
+
+    # Other product violations with proven probe -> RED.
+    assert decide_l39b_verdict(replace(base, tasks_claimed_before_regain=1)).verdict is Verdict.RED
+    assert decide_l39b_verdict(replace(base, probe_claim_passes_delta=1)).verdict is Verdict.RED
+    assert decide_l39b_verdict(replace(base, liveness_regained_after_restore=False)).verdict is Verdict.RED
+    assert decide_l39b_verdict(replace(base, post_restore_readyz_ok=False)).verdict is Verdict.RED
+    assert decide_l39b_verdict(
+        replace(base, post_restore_claim_pass_observed=False),
+    ).verdict is Verdict.RED
+    assert decide_l39b_verdict(replace(base, completed_tasks=3, failed_task_count=1)).verdict is Verdict.RED
+    assert decide_l39b_verdict(replace(base, worker_crashed_attempts=1)).verdict is Verdict.RED
+    assert decide_l39b_verdict(replace(base, max_attempts=2)).verdict is Verdict.RED
+    assert decide_l39b_verdict(replace(base, worker_running_after=False)).verdict is Verdict.RED
+
+
+def test_prometheus_metrics_parser_and_recovery_limit_pin() -> None:
+    from horsies import RecoveryConfig
+
+    from faults.tier1.app.config import DEFAULT_BOUNDS_TIMING, FAST_TIMING, build_app_config
+    from faults.tier1.harness.metrics import (
+        parse_claim_passes,
+        parse_prometheus_counter_sum,
+        parse_recovery_pass_failures,
+    )
+
+    sample = (
+        '# HELP horsies_worker_claim_passes_total Passes of the claim loop, by result.\n'
+        '# TYPE horsies_worker_claim_passes_total counter\n'
+        'horsies_worker_claim_passes_total{result="claimed"} 3\n'
+        'horsies_worker_claim_passes_total{result="empty"} 12\n'
+        'horsies_worker_claim_passes_total{result="failed"} 1\n'
+        'horsies_recovery_pass_failures_total{step="workflow_recovery"} 27\n'
+        'horsies_recovery_pass_failures_total{step="owner_gone"} 4\n'
+    )
+    assert parse_claim_passes(sample) == {'claimed': 3, 'empty': 12, 'failed': 1}
+    assert parse_recovery_pass_failures(sample, step='workflow_recovery') == 27
+    assert parse_recovery_pass_failures(sample, step='pending_expiry') == 0
+    assert parse_prometheus_counter_sum(sample, 'horsies_worker_claim_passes_total') == 16.0
+
+    core_default = RecoveryConfig().workflow_recovery_failure_limit
+    assert FAST_TIMING.workflow_recovery_failure_limit == core_default
+    assert DEFAULT_BOUNDS_TIMING.workflow_recovery_failure_limit == core_default
+    assert build_app_config(profile_name='fast').recovery.workflow_recovery_failure_limit == core_default
+    assert (
+        build_app_config(profile_name='default-bounds').recovery.workflow_recovery_failure_limit
+        == core_default
+    )
 
 
 def test_decide_l36_verdict_all_outcomes() -> None:

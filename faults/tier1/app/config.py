@@ -80,6 +80,7 @@ class ProfileTiming:
     held_results_budget_mib: int
     connect_timeout_s: int | None
     drain_timeout_s: int
+    workflow_recovery_failure_limit: int
 
     def outage_tolerance(self) -> OutageToleranceSetting:
         """The declared outage tolerance of this profile."""
@@ -230,6 +231,7 @@ FAST_TIMING: Final = ProfileTiming(
     held_results_budget_mib=32,
     connect_timeout_s=1,
     drain_timeout_s=10,
+    workflow_recovery_failure_limit=25,
 )
 
 DEFAULT_BOUNDS_TIMING: Final = ProfileTiming(
@@ -249,6 +251,7 @@ DEFAULT_BOUNDS_TIMING: Final = ProfileTiming(
     held_results_budget_mib=256,
     connect_timeout_s=None,
     drain_timeout_s=300,
+    workflow_recovery_failure_limit=25,
 )
 
 
@@ -487,6 +490,7 @@ def build_app_config(
             check_interval_ms=timing.check_interval_ms,
             crashed_worker_recovery_grace_ms=timing.crashed_worker_recovery_grace_ms,
             worker_state_snapshot_interval_ms=timing.worker_state_snapshot_interval_ms,
+            workflow_recovery_failure_limit=timing.workflow_recovery_failure_limit,
         ),
         resilience=WorkerResilienceConfig(
             notify_poll_interval_ms=timing.notify_poll_interval_ms,

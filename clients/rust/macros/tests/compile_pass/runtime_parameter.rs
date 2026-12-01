@@ -21,6 +21,9 @@ async fn scaled(runtime: TaskRuntime, count: u32) -> Result<u32, TaskError<Infal
         RunCancelState::Requested {
             cause: CancelCause::Deadline,
         }
+        | RunCancelState::Requested {
+            cause: CancelCause::ClaimLost,
+        }
         | RunCancelState::NotRequested
         | RunCancelState::NotInARun => Ok(count * factor),
     }
