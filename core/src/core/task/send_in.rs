@@ -249,6 +249,13 @@ impl TransactionNotUsableReason {
 /// the horsies database. Nothing was sent.
 #[derive(Debug, thiserror::Error)]
 pub enum SendInHandleError {
+    /// The app's handle could not be opened
+    /// ([`crate::handle::CoreConnection::broker`]): its connection settings
+    /// were refused. The open runs no statement; a server that does not
+    /// answer fails the first statement instead (`SchemaInstall`,
+    /// `ClientFamily`). Retry as [`BrokerError::is_retryable`] says.
+    #[error("the app's handle could not be opened: {0}")]
+    Connect(BrokerError),
     /// The client family check failed: another family, an unknown stored
     /// family, or a failed read ([`BrokerError::is_retryable`]).
     #[error("the client family check failed: {0}")]
@@ -275,10 +282,12 @@ impl SendInHandleError {
     /// Whether the cause may clear, so a repeat can succeed.
     pub fn transience(&self) -> Transience {
         match self {
-            Self::ClientFamily(error) | Self::SchemaInstall(error) => match error.is_retryable() {
-                true => Transience::Transient,
-                false => Transience::Permanent,
-            },
+            Self::Connect(error) | Self::ClientFamily(error) | Self::SchemaInstall(error) => {
+                match error.is_retryable() {
+                    true => Transience::Transient,
+                    false => Transience::Permanent,
+                }
+            }
             Self::InstallationRead(failure) => failure.transience(),
             Self::InstallationNotRecorded | Self::NoInstallationTable => Transience::Permanent,
         }
@@ -859,6 +868,13 @@ fn other_installation(
 /// Why the answer of a command could not be read.
 #[derive(Debug, thiserror::Error)]
 pub enum CommandReadError {
+    /// The app's handle could not be opened
+    /// ([`crate::handle::CoreConnection::broker`]): its connection settings
+    /// were refused. The open runs no statement; a server that does not
+    /// answer fails the read instead (`ReadFailed`)
+    /// ([`CommandReadError::transience`]).
+    #[error("the app's handle could not be opened: {0}")]
+    Connect(BrokerError),
     /// The app's handle was closed, and its pools could not be opened
     /// again: the connection settings were refused. Not retryable.
     #[error("the app's handle could not connect: {0}")]
@@ -879,6 +895,10 @@ impl CommandReadError {
     /// Whether the cause may clear, so a repeat of the read can answer.
     pub fn transience(&self) -> Transience {
         match self {
+            Self::Connect(error) => match error.is_retryable() {
+                true => Transience::Transient,
+                false => Transience::Permanent,
+            },
             Self::ReadFailed(failure) => failure.transience(),
             Self::HandleConnectFailed(_) | Self::AnswerUnreadable { .. } => Transience::Permanent,
         }

@@ -179,6 +179,30 @@ pub mod __private {
             })
     }
 
+    /// The typed function of the task `task_name` on `app`, for the
+    /// generated `name::send_in` and `name::with_options(..).send_in`.
+    ///
+    /// Errors: `ValidationFailed` with the cause `Check` when `app` holds no
+    /// task of this name with these types; nothing ran in the caller's
+    /// transaction. The message is the text of the
+    /// [`crate::TaskFunctionNotFound`] cause.
+    pub fn send_in_function<A, T, E, D>(
+        app: &crate::Horsies,
+        task_name: &str,
+    ) -> Result<crate::TaskFunction<A, T, E>, crate::TaskSendInError<D>>
+    where
+        A: serde::Serialize + serde::de::DeserializeOwned + 'static,
+        T: serde::Serialize + serde::de::DeserializeOwned + 'static,
+        E: crate::CustomErrorCode,
+    {
+        app.functions()
+            .get::<A, T, E>(task_name)
+            .map_err(|not_found| crate::TaskSendInError::ValidationFailed {
+                message: not_found.to_string(),
+                cause: horsies_core::BrokerRefusalCause::Check,
+            })
+    }
+
     /// A workflow node of the task `task_name` with the output `T`, the
     /// input `I` and an empty input `{}`, for the generated `name::node()`.
     /// The workflow builder resolves the rest from its app when the node is

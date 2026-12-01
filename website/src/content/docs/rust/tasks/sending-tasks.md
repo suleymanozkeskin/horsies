@@ -49,12 +49,14 @@ async fn send_receipts(app: &mut Horsies) -> Result<(), Box<dyn std::error::Erro
 
 `task_name()`, `queue()`, `priority()` and `task_options()` read the task's registration.
 
-The generated module of a task has two sends:
+The generated module of a task has two sends, and two sends in a transaction that the caller owns:
 
 | Generated send | Sends |
 |----------------|-------|
 | `send_receipt::send(&app, order_id)` | Now, through `app` |
 | `send_receipt::with_options(options).send(&app, order_id)` | With `TaskSendOptions`, through `app` |
+| `send_receipt::send_in(&app, &mut transaction, order_id)` | Now, in the caller's `AppTransaction`: see [Send in Your Transaction](/horsies/rust/operations/send-in-your-transaction/) |
+| `send_receipt::with_options(options).send_in(&app, &mut transaction, order_id)` | With `TaskSendOptions`, in the caller's `AppTransaction` |
 
 The module holds no state. Each send finds the task's typed function in the app that it names, so two apps in one process share no registration. A send through an app that does not register the task returns `ValidationFailed` with the cause `BrokerRefusalCause::Check`. Nothing is written.
 

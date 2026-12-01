@@ -46,11 +46,13 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use super::options::{send_retention, SendStart, TaskSendOptions};
+use super::send_in::{AppTransaction, Queued, TaskSendApplied};
 use crate::app::SendSuppression;
 use crate::process_state::refuse_in_a_fork;
 use crate::task::body::encode_send_input;
 use crate::telemetry::{CallEnd, TaskSendSpan, TaskSendSubject};
 use crate::{CustomErrorCode, Horsies, HorsiesError, HorsiesErrorCode, TaskHandle};
+use horsies_core::{CallerTransaction, TaskSendInError, TaskSendRefused};
 
 /// Resends of a retryable `ENQUEUE_FAILED` after the first send (Python
 /// `_SEND_RETRY_COUNT`).
@@ -256,6 +258,12 @@ where
         let (task_id, payload) = self.checked_resend_target(error)?;
         self.enqueue_with_resends(task_id, payload, SendKind::Repeat)
             .await
+    }
+
+    /// The handle a send of this task goes through: the child's producer
+    /// handle in a worker child, else the app's. Starts nothing.
+    pub(crate) fn send_handle(&self) -> Arc<CoreConnection> {
+        self.context.send_handle()
     }
 
     /// The task id and payload of a first send with `options`, or the
@@ -569,6 +577,20 @@ where
     pub async fn send(&self, input: A) -> Result<TaskHandle<T, E>, TaskSendError> {
         self.function
             .send_with_options(self.options.clone(), input)
+            .await
+    }
+
+    /// Send the task with these options in `transaction`, a transaction
+    /// that the caller owns ([`TaskFunction::send_in_with_options`]).
+    ///
+    /// Errors: as [`TaskFunction::send_in`].
+    pub async fn send_in<C: CallerTransaction>(
+        &self,
+        transaction: &mut AppTransaction<'_, C>,
+        input: A,
+    ) -> Result<Queued<TaskSendApplied<T, E>, TaskSendRefused>, TaskSendInError<C::Error>> {
+        self.function
+            .send_in_with_options(transaction, self.options.clone(), input)
             .await
     }
 }

@@ -541,6 +541,20 @@ fn each_error_states_the_transaction_after_it_and_its_retry_rule() {
             SendInRetry::Never,
         ),
         (
+            TaskSendInError::HandleConnectFailed(SendInHandleError::Connect(
+                BrokerError::ConnectionFailed("connection refused".to_owned()),
+            )),
+            Unchanged,
+            SendInRetry::WhenCauseClears,
+        ),
+        (
+            TaskSendInError::HandleConnectFailed(SendInHandleError::Connect(
+                BrokerError::InvalidStatus("a refused connect".to_owned()),
+            )),
+            Unchanged,
+            SendInRetry::Never,
+        ),
+        (
             TaskSendInError::HandleConnectFailed(SendInHandleError::NoInstallationTable),
             Unchanged,
             SendInRetry::Never,
@@ -774,4 +788,19 @@ fn a_recorded_answer_outside_the_task_send_answers_is_unreadable() {
         );
         assert_eq!(refused.transience(), Transience::Permanent);
     }
+}
+
+/// A failed connect of the app's handle before the read is transient by the
+/// broker's rule: a refused connection may clear, a refused setting does
+/// not.
+#[test]
+fn a_failed_connect_before_the_read_follows_the_broker_retry_rule() {
+    assert_eq!(
+        CommandReadError::Connect(BrokerError::ConnectionFailed("refused".to_owned())).transience(),
+        Transience::Transient
+    );
+    assert_eq!(
+        CommandReadError::Connect(BrokerError::InvalidStatus("refused".to_owned())).transience(),
+        Transience::Permanent
+    );
 }
