@@ -8,6 +8,14 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+- **Core: the worker claims nothing while its liveness lock is not held.**
+  The claim loop claims nothing, and starts no row held for its queue cap,
+  while the liveness lock is lost or taken again with no confirmation yet.
+  The first confirmation after the loss opens the claim gate again and wakes
+  the claim loop. Before, an idle worker past its regain bound could claim
+  when the database came back, before it took its lock again; its liveness
+  watchdog then failed closed (exit 79) and killed the new tasks.
+
 - **Core: held ends count for liveness and gate the claims.** The worker
   keeps a registry of the attempt ends whose writes wait, bounded by its seat
   count and by its resolved `held_results_budget` (bytes). The liveness

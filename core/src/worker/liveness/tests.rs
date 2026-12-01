@@ -220,7 +220,10 @@ async fn the_hold_view_reads_a_loss_until_the_next_confirmation_and_wakes_at_the
     assert_eq!(view.hold(), LockHold::Held);
     shared.confirm(Instant::now());
     let woken = tokio::time::timeout(NO_WAKE_WAIT, view.regained()).await;
-    assert!(woken.is_err(), "a confirmation of a held lock woke the reader");
+    assert!(
+        woken.is_err(),
+        "a confirmation of a held lock woke the reader"
+    );
 
     shared.lose("the session ended".to_owned());
     assert_eq!(

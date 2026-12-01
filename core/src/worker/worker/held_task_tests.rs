@@ -560,7 +560,12 @@ impl WorkerProcess {
     fn start(url: &str, pid_file: &Path, stderr_file: PathBuf) -> WorkerProcess {
         let stderr = std::fs::File::create(&stderr_file).expect("create the stderr file");
         let child = std::process::Command::new(std::env::current_exe().expect("the test binary"))
-            .args(["--exact", GATE_PROBE_TEST, "--nocapture", "--test-threads=1"])
+            .args([
+                "--exact",
+                GATE_PROBE_TEST,
+                "--nocapture",
+                "--test-threads=1",
+            ])
             .env(GATE_PROBE_URL_ENV, url)
             .env(GATE_PROBE_PID_FILE_ENV, pid_file)
             .stdout(std::process::Stdio::null())
@@ -573,11 +578,16 @@ impl WorkerProcess {
     /// Panics with the exit code and the standard error of the process when
     /// it ended; `when` names the step.
     fn assert_running(&mut self, when: &str) {
-        match self.child.try_wait().expect("read the worker process state") {
+        match self
+            .child
+            .try_wait()
+            .expect("read the worker process state")
+        {
             None => {}
             Some(status) => panic!(
-                "the worker process ended {when}: {status:?} (79 is a fail-closed exit of the \
-                 liveness watchdog); stderr: {}",
+                "the worker process ended {when} with exit code {:?} (79 is a fail-closed exit \
+                 of the liveness watchdog); stderr: {}",
+                status.code(),
                 std::fs::read_to_string(&self.stderr_file).unwrap_or_default(),
             ),
         }
@@ -700,7 +710,10 @@ async fn an_idle_worker_past_its_regain_bound_claims_only_after_it_holds_its_loc
     tokio::time::sleep(AFTER_CLAIM_WAIT).await;
     worker.assert_running("with the task held after the regain");
 
-    assert!(generation > first_generation, "{generation} <= {first_generation}");
+    assert!(
+        generation > first_generation,
+        "{generation} <= {first_generation}"
+    );
     assert_eq!(claimed_by.as_deref(), Some(worker_id.as_str()));
     assert!(
         matches!(status.as_str(), "CLAIMED" | "RUNNING"),
