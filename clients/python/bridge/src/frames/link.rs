@@ -8,9 +8,7 @@ use std::os::fd::{BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
-use horsies_core::{
-    start_host_frame_link, ExitDrain, HostFrameLink, HostLinkEnd, HostLinkItem, ProcessExit,
-};
+use horsies_core::{start_host_frame_link, HostFrameLink, HostLinkEnd, HostLinkItem};
 use pyo3::exceptions::{PyEOFError, PyOSError, PyRuntimeError, PyTimeoutError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::IntoPyObjectExt;
@@ -112,17 +110,16 @@ impl ChildFrameLinkHandle {
 
     /// Start the lease watch on a native thread: it ends the process with
     /// `CLAIM_LEASE_ENDED_EXIT_CODE` once the lease ended while a run is
-    /// held, after it wrote the cause to the standard error. The exit flushes
+    /// held, after it wrote the cause to the standard error (at most 100 ms;
+    /// a line that blocks is left). The exit runs no exit handler and flushes
     /// no Python buffer. Call it once, before the ready frame.
     ///
     /// Raises `OSError` when the OS refuses the thread.
     fn start_lease_watch(&self) -> PyResult<()> {
-        self.link
-            .start_lease_watch(ProcessExit::Immediate(ExitDrain::OutputOnly))
-            .map_err(|error| {
-                PyOSError::new_err(format!(
-                    "cannot start the claim lease watch thread: {error}"
-                ))
-            })
+        self.link.start_lease_watch().map_err(|error| {
+            PyOSError::new_err(format!(
+                "cannot start the claim lease watch thread: {error}"
+            ))
+        })
     }
 }

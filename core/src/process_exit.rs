@@ -13,6 +13,10 @@
 //!   runs, and the process then ends by a signal in place of its code
 //!   (Python's child ends with `os._exit` after a flush of its output for
 //!   the same reason).
+//! - [`exit_after_within`]: an exit that must come within a short time
+//!   whatever the host's streams do (the claim lease of a child): the last
+//!   words of the process, bounded, then `libc::_exit`, with no drain and no
+//!   flush.
 
 use std::fmt;
 use std::io::Write;
@@ -82,16 +86,35 @@ impl ProcessExit {
             Self::Standard => std::process::exit(code),
             Self::Immediate(drain) => {
                 let _drained = drain_within(drain.clone(), EXIT_DRAIN_BOUND);
-                // SAFETY: `_exit` takes an int and ends the process at once;
-                // it runs no exit handler and touches no Rust state. What it
-                // does not do: it flushes no C `stdio` buffer of the host
-                // (the drain flushed only Rust's standard output and
-                // standard error), and every other thread stops where it is,
-                // as with `std::process::exit`.
-                unsafe { libc::_exit(code) }
+                exit_at_once(code)
             }
         }
     }
+}
+
+/// End the process with `code` at once, after `last_words` ran on a thread
+/// of its own or after `bound`, whichever comes first. No exit handler runs
+/// and no output buffer is flushed: `last_words` writes all that must reach
+/// a stream. `last_words` that block (a write to a full pipe that nobody
+/// reads) are left at the bound, so the exit comes at most `bound` after
+/// the call.
+pub(crate) fn exit_after_within(
+    last_words: impl FnOnce() + Send + 'static,
+    bound: Duration,
+    code: i32,
+) -> ! {
+    let _spoken = run_within(last_words, bound);
+    exit_at_once(code)
+}
+
+/// `libc::_exit(code)`. Does not return.
+fn exit_at_once(code: i32) -> ! {
+    // SAFETY: `_exit` takes an int and ends the process at once; it runs no
+    // exit handler and touches no Rust state. What it does not do: it
+    // flushes no C `stdio` buffer of the host and no buffer of Rust's
+    // standard output, and every other thread stops where it is, as with
+    // `std::process::exit`.
+    unsafe { libc::_exit(code) }
 }
 
 impl ExitDrain {
@@ -109,26 +132,31 @@ impl ExitDrain {
     }
 }
 
-/// How a drain before an exit ended.
+/// How the work before an exit (a drain, or the last words) ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DrainEnd {
     Drained,
-    /// The drain was still running at the bound; it is left.
+    /// The work was still running at the bound; it is left.
     BoundReached,
-    /// The drain panicked.
+    /// The work panicked.
     DrainPanicked,
-    /// The OS refused the drain thread; nothing was drained.
+    /// The OS refused the thread; the work did not run.
     NoThread,
 }
 
-/// Run `drain` on a thread of its own and wait for it at most `bound`. The
-/// thread keeps running past the bound; the caller ends the process.
+/// Run `drain` on a thread of its own and wait for it at most `bound`.
 fn drain_within(drain: ExitDrain, bound: Duration) -> DrainEnd {
+    run_within(move || drain.run(), bound)
+}
+
+/// Run `work` on a thread of its own and wait for it at most `bound`. The
+/// thread keeps running past the bound; the caller ends the process.
+fn run_within(work: impl FnOnce() + Send + 'static, bound: Duration) -> DrainEnd {
     let (done, finished) = std::sync::mpsc::sync_channel::<()>(1);
     let started = thread::Builder::new()
         .name(EXIT_DRAIN_THREAD_NAME.to_owned())
         .spawn(move || {
-            drain.run();
+            work();
             // The receiver is gone only after the bound passed.
             let _sent = done.send(());
         });

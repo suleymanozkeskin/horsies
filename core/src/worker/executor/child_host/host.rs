@@ -621,8 +621,9 @@ fn host_loop_watched(kind: TaskChild, event_loop: &EventLoopWatch) -> HostLoopWa
 /// Start the writer thread, the watch thread (the poll watch of a shared
 /// async child; the host loop watch of a shared thread child whose app
 /// gives a host loop), the claim lease watch of `held`, and the control
-/// thread, which records the leases. The writer, the lease watch and the
-/// control thread end the process through `exit`.
+/// thread, which records the leases. The writer and the control thread end
+/// the process through `exit`; the lease watch ends it at once
+/// (`claim_lease::start_lease_watch`).
 fn start_threads(
     socket: &UnixStream,
     reader: FrameReader,
@@ -656,12 +657,7 @@ fn start_threads(
         }
     };
     let clock = ClaimLeaseClock::new();
-    start_lease_watch(
-        clock.clone(),
-        held.clone(),
-        exit.clone(),
-        LeaseEndLog::Tracing,
-    )?;
+    start_lease_watch(clock.clone(), held.clone(), LeaseEndLog::Tracing)?;
     let frames = start_control_thread(
         socket.try_clone()?,
         reader,

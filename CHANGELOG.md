@@ -18,8 +18,11 @@ and there is no migration contract between pre-1.0 versions.
   the rows. A child counts the lease on its monotonic clock from the receipt
   of its frame; when it ends while the child holds a run, the child ends
   itself with the new exit code 83 (`CLAIM_LEASE_ENDED_EXIT_CODE`) and every
-  run it holds. This covers a worker process that cannot act (stopped with
-  SIGSTOP, or stalled), also before its first beat pass. The worker writes
+  run it holds. That exit waits at most 100 ms for its log line, then ends
+  the process at once: it runs no exit handler and flushes no buffered
+  output, so a log stream that blocks (a full pipe) cannot delay it. This
+  covers a worker process that cannot act (stopped with SIGSTOP, or
+  stalled), also before its first beat pass. The worker writes
   the crash end of each run of such a child, as for any lost child; its
   crash reason reads `exit code 83 (the claim lease ended)`, and the claim
   fence decides whether it applies. A child with no run ignores the lease;
@@ -29,10 +32,11 @@ and there is no migration contract between pre-1.0 versions.
   core (`horsies._core.ChildFrameLink`), where the lease of each frame is
   recorded at its receipt, and its lease watch and exit are native too: a
   task body that holds the GIL, for example in a C call, delays none of them.
-  That exit flushes no Python buffer. Protocol version 6: the run frames carry `claim_lease`, and the
-  parent frame `claim_lease` renews it (a version-5 child and a version-6
-  worker refuse each other by the protocol check). Breaking: log and alert
-  rules that read child exit codes see code 83.
+  That exit flushes no Python buffer. Protocol version 6: the run frames
+  carry `claim_lease`, and the parent frame `claim_lease` renews it (a
+  version-5 child and a version-6 worker refuse each other by the protocol
+  check). Breaking: log and alert rules that read child exit codes see code
+  83.
 
 - **Core: a lost start reply goes back to the queue (migration 1016).** When
   a child cannot confirm the start of its attempt (the reply of the start is

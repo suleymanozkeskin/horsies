@@ -16,7 +16,8 @@
 //!   ready frame ([`HostFrameLink::start_lease_watch`]). The watch ends the
 //!   process with `CLAIM_LEASE_ENDED_EXIT_CODE` when the lease ended while
 //!   a run is held, and writes its cause to the standard error: the host's
-//!   log may need the runtime that a body holds.
+//!   log may need the runtime that a body holds. It waits for that line at
+//!   most 100 ms, then ends the process at once, with no exit handler.
 //! - At the end of the socket, a failed read, a frame over the bounds or a
 //!   refused frame, the link hands that end on and reads no more: the host
 //!   decides the exit, as it did when it read the socket itself.
@@ -32,7 +33,6 @@ use std::time::{Duration, Instant};
 
 use super::claim_lease::{start_lease_watch, ClaimLeaseClock, HeldRuns, LeaseEndLog};
 use super::link::{frame_lease, FrameLease, ReadEnd};
-use crate::process_exit::ProcessExit;
 use crate::worker::executor::protocol::{
     decode_parent_frame, ChildKind, FrameOverBound, FrameReader, ParentFrame, ParentFrameRefusal,
     RawFrame, MAX_SEATS_PER_SHARED_ASYNC_CHILD,
@@ -295,17 +295,17 @@ impl HostFrameLink {
         self.clock.read()
     }
 
-    /// Start the lease watch: it ends the process through `exit` with
+    /// Start the lease watch: it ends the process with
     /// `CLAIM_LEASE_ENDED_EXIT_CODE` once the lease ended while a run is
-    /// held, after it wrote the cause to the standard error. Call it once:
-    /// each call starts one more watch.
+    /// held, after it wrote the cause to the standard error (at most 100 ms;
+    /// a line that blocks is left). The exit runs no exit handler and
+    /// flushes no buffer. Call it once: each call starts one more watch.
     ///
     /// Errors: the OS refused the thread.
-    pub fn start_lease_watch(&self, exit: ProcessExit) -> io::Result<()> {
+    pub fn start_lease_watch(&self) -> io::Result<()> {
         start_lease_watch(
             self.clock.clone(),
             self.held.clone(),
-            exit,
             LeaseEndLog::StandardError,
         )
     }
