@@ -127,8 +127,8 @@ class CorePreconditionFailed(CoreFailure):
 @final
 class CoreHandle:
     """The core handle of one producer manifest and the pool profile of its process: PRODUCER,
-    or WORKER (the main core pool keeps 2 connections free from batch checkouts for the
-    per-task writes). Building it starts nothing.
+    WORKER (the main core pool keeps 2 connections free from batch checkouts for the
+    per-task writes), or MONITORING (the web and metrics commands). Building it starts nothing.
     """
     def __init__(self, manifest_json: str, *, pool_profile: Literal['PRODUCER', 'WORKER', 'MONITORING']) -> None: ...
     @property

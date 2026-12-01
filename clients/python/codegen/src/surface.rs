@@ -157,7 +157,7 @@ const TRACE_CARRIER_PARAMETERS: &[StubParameter] = &[
 
 const CORE_HANDLE_PARAMETERS: &[StubParameter] = &[
     positional("manifest_json", "str"),
-    keyword("pool_profile", "Literal['PRODUCER', 'WORKER']"),
+    keyword("pool_profile", "Literal['PRODUCER', 'WORKER', 'MONITORING']"),
 ];
 
 const SET_PANIC_RULE_PARAMETERS: &[StubParameter] =
@@ -2418,7 +2418,7 @@ const RECORD_CLASSES: &[StubClass] = &[
 const HANDLE_CLASSES: &[StubClass] = &[
     StubClass {
     name: "CoreHandle",
-    doc: "The core handle of one producer manifest and the pool profile of its process: PRODUCER,\nor WORKER (the main core pool keeps 2 connections free from batch checkouts for the\nper-task writes). Building it starts nothing.",
+    doc: "The core handle of one producer manifest and the pool profile of its process: PRODUCER,\nWORKER (the main core pool keeps 2 connections free from batch checkouts for the\nper-task writes), or MONITORING (the web and metrics commands). Building it starts nothing.",
     constructor: Constructor::Parameters(CORE_HANDLE_PARAMETERS),
     properties: &[property("manifest_version", "int")],
     methods: &HANDLE_METHODS,
