@@ -190,7 +190,7 @@ jobs:
           chmod +x faults/tier1/dist/rust/horsies-fault-rust
           docker compose -f faults/tier1/compose.yaml build worker worker-rust worker-ts
           docker compose -f faults/tier1/compose.yaml up -d postgres toxiproxy
-          docker compose -f faults/tier1/compose.yaml create worker reaper worker-rust reaper-rust client-rust worker-ts reaper-ts client-ts
+          docker compose -f faults/tier1/compose.yaml create worker reaper worker-direct client-direct worker-rust reaper-rust client-rust worker-ts reaper-ts client-ts
 
       - name: Run harness rubric and invariant unit tests
         run: |
@@ -234,7 +234,7 @@ jobs:
         if: failure()
         run: |
           mkdir -p faults/tier1/out/logs
-          for svc in postgres toxiproxy worker reaper worker-rust reaper-rust worker-ts reaper-ts; do
+          for svc in postgres toxiproxy worker reaper worker-direct worker-rust reaper-rust worker-ts reaper-ts; do
             docker compose -f faults/tier1/compose.yaml logs --tail=200 "${svc}" > "faults/tier1/out/logs/${svc}_final.log" 2>&1 || true
             echo "=== ${svc} logs (tail 100) ==="
             tail -n 100 "faults/tier1/out/logs/${svc}_final.log" || true

@@ -555,6 +555,7 @@ function horsies_release_line_fence(p_line integer) -> text
 function horsies_release_line_fence_admitting(p_line integer) -> void
 function horsies_release_line_fence_answer(p_line integer) -> text
 function horsies_release_line_state() -> TABLE(state text, settled_line integer, settled_at timestamp with time zone, target_line integer, requested_at timestamp with time zone, requested_by text, migrating_at timestamp with time zone, advance_holder text)
+function horsies_release_unstarted_attempt(p_task_id uuid, p_claimed_at timestamp with time zone, p_worker_id text) -> TABLE(outcome text)
 function horsies_render_history_reader(p_reader text) -> text
 function horsies_request_line_advance(p_from_line integer, p_to_line integer, p_requested_by text) -> TABLE(outcome text, state text, settled_line integer, target_line integer)
 function horsies_requeue_stale_claims(p_evidence text, p_stale_after_ms integer, p_owner_worker_id text, p_claimed_before timestamp with time zone, p_batch_size integer) -> TABLE(task_id uuid, task_name text, queue_name text)

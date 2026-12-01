@@ -45,6 +45,7 @@ from faults.tier1.harness.verdicts import (
     L2_DOC_LIMIT_REF,
     L4_FAIL_CLOSED_DOC_REF,
     L5_DOC_LIMIT_REF,
+    L44_DOC_LIMIT_REF,
     L45_DOC_LIMIT_REF,
     L36_MIN_BATCH_COALESCED_ROWS,
     L36_MIN_TASK_OVERLAP_FRACTION,
@@ -157,7 +158,13 @@ def test_validate_row_record_enforces_fault_proof_and_amber_citation() -> None:
 
 
 def test_amber_doc_limit_refs_point_to_real_doc_files_and_valid_lines() -> None:
-    refs = {L2_DOC_LIMIT_REF, L4_FAIL_CLOSED_DOC_REF, L5_DOC_LIMIT_REF, L45_DOC_LIMIT_REF}
+    refs = {
+        L2_DOC_LIMIT_REF,
+        L4_FAIL_CLOSED_DOC_REF,
+        L5_DOC_LIMIT_REF,
+        L44_DOC_LIMIT_REF,
+        L45_DOC_LIMIT_REF,
+    }
     for py_path in [*sorted(TESTS_DIR.glob('test_*.py')), HARNESS_DIR / 'verdicts.py']:
         text = py_path.read_text(encoding='utf-8')
         for match in re.finditer(r"'(website/src/content/docs/[^']+:\d+(?:-\d+)?)'", text):
@@ -2849,3 +2856,534 @@ def test_decide_l45_verdict_cases(
         assert 'margin_s=23.55' in dec.fault_proof
     if case_id == 'cleanup_failed_overrides_green':
         assert dec.fault_proof is not None
+
+
+def _make_l44_base_subcases() -> tuple[Any, Any]:
+    from faults.tier1.harness.docker_ctl import ChildProcState
+    from faults.tier1.harness.verdicts import L44SubcaseObservation
+
+    off_ok = L44SubcaseObservation(
+        case_id='server_keepalive_off',
+        server_keepalive_enabled=False,
+        network_disconnected_proven=True,
+        server_keepalive_config_proven=True,
+        client_tcp_config_proven=True,
+        advisory_lock_held_before_cut=True,
+        liveness_path_reachable=False,
+        worker_exited_during_fault=True,
+        worker_exit_code=79,
+        time_to_worker_exit_s=24.8,
+        worker_exit_upper_bound_s=45.0,
+        child_state_during_fault=ChildProcState.GONE,
+        child_gone_before_reconnect=True,
+        child_gone_db_s=1_024.5,
+        attempt2_start_db_s=1_051.5,
+        stop_before_start_min_margin_s=0.5,
+        attempt1_recovered_as_crashed=True,
+        child_stopped_after_fault_s=24.5,
+        child_kill_upper_bound_s=40.0,
+        reaper_running_after_fault=True,
+        recovered=True,
+        recovered_status='COMPLETED',
+        attempts=(1, 2),
+        fenced_commits=(2,),
+        server_lock_released_before_recovery=False,
+        server_lock_release_s=None,
+        server_lock_release_bound_s=21.0,
+        time_to_recovery_s=50.2,
+        doc_recovery_lower_bound_s=49.0,
+        doc_recovery_upper_bound_s=51.0,
+        recovery_slack_lower_s=5.0,
+        recovery_slack_upper_s=10.0,
+        setup_failed=False,
+    )
+    on_ok = replace(
+        off_ok,
+        case_id='server_keepalive_on',
+        server_keepalive_enabled=True,
+        worker_exit_code=1,
+        child_state_during_fault=ChildProcState.STOPPED_OR_ZOMBIE,
+        server_lock_released_before_recovery=True,
+        server_lock_release_s=10.4,
+        time_to_recovery_s=49.9,
+    )
+    return off_ok, on_ok
+
+
+def _make_l44_socket_base() -> Any:
+    from faults.tier1.harness.verdicts import L44SocketObservation
+
+    return L44SocketObservation(
+        network_disconnected_proven=True,
+        server_keepalive_off_proven=True,
+        client_tcp_config_proven=True,
+        backends_connected_before_cut=True,
+        established_sockets_before_cut=2,
+        active_write_succeeded_after_cut=False,
+        active_write_failed=True,
+        active_write_retryable=True,
+        active_write_is_connection_error=True,
+        write_socket_gone_on_error=True,
+        write_detect_s=30.25,
+        write_min_s=25.0,
+        write_max_s=36.0,
+        idle_socket_dropped=True,
+        idle_detect_since_last_pkt_s=40.53,
+        idle_detect_since_cut_s=39.89,
+        idle_min_s=28.0,
+        idle_max_s=46.0,
+        setup_failed=False,
+    )
+
+
+@pytest.mark.parametrize(
+    ('raw', 'default_unit', 'expected_ms'),
+    [
+        ('0', 'ms', 0.0),
+        ('5', 's', 5_000.0),
+        ('500us', 'ms', 0.5),
+        ('1.5s', 'ms', 1_500.0),
+        ('10000ms', 'ms', 10_000.0),
+        ('2min', 'ms', 120_000.0),
+        ('2h', 'ms', 7_200_000.0),
+        ('1d', 'ms', 86_400_000.0),
+    ],
+    ids=['zero', 'default_s', 'microseconds', 'decimal_s', 'milliseconds', 'minutes', 'hours', 'days'],
+)
+def test_parse_pg_duration_ms_valid(raw: str, default_unit: str, expected_ms: float) -> None:
+    from faults.tier1.harness.db import parse_pg_duration_ms
+
+    assert parse_pg_duration_ms(raw, default_unit=default_unit) == pytest.approx(expected_ms)
+
+
+@pytest.mark.parametrize(
+    ('raw', 'default_unit', 'match'),
+    [
+        ('abc', 'ms', 'Unparseable'),
+        ('-5s', 'ms', 'Unparseable'),
+        ('5', 'wk', 'Unsupported'),
+    ],
+    ids=['alpha', 'negative', 'unsupported_default_unit'],
+)
+def test_parse_pg_duration_ms_invalid(raw: str, default_unit: str, match: str) -> None:
+    from faults.tier1.harness.db import parse_pg_duration_ms
+
+    with pytest.raises(ValueError, match=match):
+        parse_pg_duration_ms(raw, default_unit=default_unit)
+
+
+def test_parse_proc_net_tcp_established_ports() -> None:
+    from faults.tier1.harness.silent_socket_probe import parse_proc_net_tcp_established_ports
+
+    sample_proc_net_tcp = '\n'.join(
+        [
+            '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt uid timeout inode',
+            '   0: 0B00007F:AA03 00000000:0000 0A 00000000:00000000 00:00000000 00:00000000 0 0 100',
+            '   1: 030012AC:90D2 020012AC:1538 01 00000000:00000000 02:00000B97 00000000 0 0 101',
+            '   2: 030012AC:90D3 020012AC:1538 06 00000000:00000000 00:00000000 00:00000000 0 0 102',
+            '   3: 030012AC:90D4 020012AC:01BB 01 00000000:00000000 00:00000000 00:00000000 0 0 103',
+            '   4: 030012AC:A001 020012AC:1538 01 00000000:00000000 02:00000B97 00000000 0 0 104',
+        ],
+    )
+    assert parse_proc_net_tcp_established_ports(sample_proc_net_tcp) == {0x90D2, 0xA001}
+
+
+@pytest.mark.parametrize(
+    ('rc', 'stdout', 'expected'),
+    [
+        (1, 'R', 'PROBE_FAILED'),
+        (0, 'GONE\n', 'GONE'),
+        (0, '   ', 'GONE'),
+        (0, 'Z\n', 'STOPPED_OR_ZOMBIE'),
+        (0, 'T', 'STOPPED_OR_ZOMBIE'),
+        (0, 't', 'STOPPED_OR_ZOMBIE'),
+        (0, 'X', 'STOPPED_OR_ZOMBIE'),
+        (0, 'R\n', 'RUNNING'),
+        (0, 'S', 'RUNNING'),
+        (0, 'D', 'RUNNING'),
+    ],
+    ids=[
+        'exec_failed',
+        'gone_literal',
+        'empty_stdout',
+        'zombie',
+        'stopped_T',
+        'tracing_stop_t',
+        'dead_X',
+        'running_R',
+        'sleeping_S',
+        'disk_sleep_D',
+    ],
+)
+def test_classify_proc_state_sample(rc: int, stdout: str, expected: str) -> None:
+    from faults.tier1.harness.docker_ctl import ChildProcState, classify_proc_state_sample
+
+    assert classify_proc_state_sample(rc, stdout) is ChildProcState[expected]
+
+
+def test_l44_keepalive_client_config_and_proof_helpers() -> None:
+    from faults.tier1.harness.db import (
+        ServerTcpKeepaliveSettings,
+        configure_server_tcp_keepalives,
+    )
+    from faults.tier1.harness.verdicts import _l44_subcase_proof_label
+    from faults.tier1.tests.test_l44_network_disconnect import (
+        SERVER_KA_ON_COUNT,
+        SERVER_KA_ON_IDLE_S,
+        SERVER_KA_ON_INTERVAL_S,
+        SERVER_KA_ON_USER_TIMEOUT_MS,
+        _client_tcp_connect_args_match_defaults,
+        _keepalive_settings_match,
+    )
+
+    ka_off_ok = ServerTcpKeepaliveSettings(idle_ms=7_200_000.0, interval_ms=75_000.0, count=9, user_timeout_ms=0.0)
+    ka_on_ok = ServerTcpKeepaliveSettings(
+        idle_ms=float(SERVER_KA_ON_IDLE_S * 1_000),
+        interval_ms=float(SERVER_KA_ON_INTERVAL_S * 1_000),
+        count=SERVER_KA_ON_COUNT,
+        user_timeout_ms=float(SERVER_KA_ON_USER_TIMEOUT_MS),
+    )
+    assert _keepalive_settings_match(ka_off_ok, enabled=False) is True
+    assert _keepalive_settings_match(replace(ka_off_ok, idle_ms=60_000.0), enabled=False) is False
+    assert _keepalive_settings_match(replace(ka_off_ok, user_timeout_ms=1_000.0), enabled=False) is False
+    assert _keepalive_settings_match(ka_on_ok, enabled=True) is True
+    assert _keepalive_settings_match(replace(ka_on_ok, idle_ms=4_000.0), enabled=True) is False
+    assert _keepalive_settings_match(replace(ka_on_ok, interval_ms=1_000.0), enabled=True) is False
+    assert _keepalive_settings_match(replace(ka_on_ok, count=2), enabled=True) is False
+    assert _keepalive_settings_match(replace(ka_on_ok, user_timeout_ms=5_000.0), enabled=True) is False
+
+    assert _client_tcp_connect_args_match_defaults(
+        {
+            'keepalives': 1,
+            'keepalives_idle': 30,
+            'keepalives_interval': 10,
+            'keepalives_count': 3,
+            'tcp_user_timeout': 30_000,
+        },
+    ) is True
+    assert _client_tcp_connect_args_match_defaults(None) is False
+    assert _client_tcp_connect_args_match_defaults({'keepalives': 0}) is False
+
+    for bad_kwargs in (
+        {'idle_s': -1, 'interval_s': 2, 'count': 3, 'user_timeout_ms': 10_000},
+        {'idle_s': 5, 'interval_s': -1, 'count': 3, 'user_timeout_ms': 10_000},
+        {'idle_s': 5, 'interval_s': 2, 'count': -1, 'user_timeout_ms': 10_000},
+        {'idle_s': 5, 'interval_s': 2, 'count': 3, 'user_timeout_ms': -1},
+    ):
+        with pytest.raises(ValueError, match='non-negative'):
+            configure_server_tcp_keepalives('postgresql://unused', **bad_kwargs)
+
+    off_ok, on_ok = _make_l44_base_subcases()
+    off_label = _l44_subcase_proof_label(off_ok)
+    on_label = _l44_subcase_proof_label(on_ok)
+    assert 'lock_held_past_recovery=True' in off_label
+    assert 'stop_to_a2_start=27.0s' in off_label
+    assert 'lock_released@10.4s' in on_label
+    assert 'child_state=STOPPED_OR_ZOMBIE' in on_label
+
+
+def test_docker_ctl_network_helpers(monkeypatch: pytest.MonkeyPatch) -> None:
+    from faults.tier1.harness.docker_ctl import DockerCtl
+
+    monkeypatch.setattr(DockerCtl, '_discover_api_prefix', lambda self: '/v1.45')
+    ctl = DockerCtl(project='proj-net-test')
+    calls: list[tuple[str, str, Any]] = []
+    attached: dict[str, str] = {'proj-net-test_fault_net': 'net-1'}
+
+    def _fake_request_json(
+        method: str,
+        path: str,
+        *,
+        body: Any = None,
+        allowed_statuses: tuple[int, ...] = (200,),
+        timeout: float | None = None,
+    ) -> Any:
+        calls.append((method, path, body))
+        if method == 'GET' and path.startswith('/networks?'):
+            if 'missing_net' in path:
+                return []
+            return [{'Id': 'net-1', 'Name': 'proj-net-test_fault_net'}]
+        if method == 'GET' and path.startswith('/containers/json?'):
+            return [{'Id': 'cid-worker-direct'}]
+        if method == 'GET' and path == '/containers/cid-worker-direct/json':
+            return {
+                'NetworkSettings': {
+                    'Networks': {
+                        name: {'NetworkID': nid} for name, nid in attached.items()
+                    },
+                },
+            }
+        if method == 'POST' and path == '/networks/net-1/disconnect':
+            attached.pop('proj-net-test_fault_net', None)
+            return {}
+        if method == 'POST' and path == '/networks/net-1/connect':
+            # Simulate stopped-container attachment where Docker stores NetworkID == ''.
+            attached['proj-net-test_fault_net'] = ''
+            return {}
+        raise AssertionError(f'Unexpected request: {method} {path}')
+
+    monkeypatch.setattr(ctl, '_request_json', _fake_request_json)
+
+    assert ctl.find_network('fault_net') == 'net-1'
+    assert ctl.find_network_info('fault_net') == ('net-1', 'proj-net-test_fault_net')
+    with pytest.raises(RuntimeError, match='No Docker network found'):
+        ctl.find_network('missing_net')
+    assert ctl.container_network_ids('worker-direct') == {'net-1'}
+    assert ctl.is_connected_to_network('worker-direct', 'net-1', network_name='proj-net-test_fault_net') is True
+    assert ctl.ensure_connected_to_network('worker-direct', network='fault_net') is False
+
+    assert ctl.disconnect_network('worker-direct', network='fault_net') == 'net-1'
+    assert ctl.is_connected_to_network('worker-direct', 'net-1', network_name='proj-net-test_fault_net') is False
+    assert ctl.ensure_connected_to_network('worker-direct', network='fault_net') is True
+    # Stopped container has empty NetworkID, verified via network_name.
+    assert ctl.is_connected_to_network('worker-direct', 'net-1', network_name='proj-net-test_fault_net') is True
+    assert ctl.ensure_connected_to_network('worker-direct', network='fault_net') is False
+
+    connect_calls = [c for c in calls if c[0] == 'POST' and c[1] == '/networks/net-1/connect']
+    assert len(connect_calls) == 1
+    assert connect_calls[0][2] == {
+        'Container': 'cid-worker-direct',
+        'EndpointConfig': {'Aliases': ['worker-direct']},
+    }
+
+
+@pytest.mark.parametrize(
+    ('mutator', 'expected'),
+    [
+        (lambda off, on: (), Verdict.NOT_EXERCISED),
+        (lambda off, on: (replace(off, setup_failed=True), on), Verdict.SETUP_FAILED),
+        (lambda off, on: (off, replace(on, setup_failed=True)), Verdict.SETUP_FAILED),
+        (lambda off, on: (off,), Verdict.INCONCLUSIVE),
+        (lambda off, on: (on, on), Verdict.INCONCLUSIVE),
+        (lambda off, on: (replace(off, network_disconnected_proven=False, recovered=False), on), Verdict.INCONCLUSIVE),
+        (lambda off, on: (replace(off, server_keepalive_config_proven=False), on), Verdict.INCONCLUSIVE),
+        (lambda off, on: (replace(off, client_tcp_config_proven=False), on), Verdict.INCONCLUSIVE),
+        (lambda off, on: (replace(off, advisory_lock_held_before_cut=False), on), Verdict.INCONCLUSIVE),
+        (lambda off, on: (replace(off, reaper_running_after_fault=False), on), Verdict.INCONCLUSIVE),
+        (lambda off, on: (replace(off, worker_exit_code=137), on), Verdict.INCONCLUSIVE),
+        (lambda off, on: (replace(off, child_state_during_fault=ChildProcState.NOT_SAMPLED), on), Verdict.INCONCLUSIVE),
+        (lambda off, on: (off, replace(on, child_state_during_fault=ChildProcState.PROBE_FAILED)), Verdict.INCONCLUSIVE),
+        (lambda off, on: (replace(off, child_state_during_fault=ChildProcState.RUNNING), on), Verdict.RED),
+        (lambda off, on: (replace(off, child_gone_before_reconnect=False), on), Verdict.RED),
+        (lambda off, on: (replace(off, attempt1_recovered_as_crashed=False), on), Verdict.RED),
+        (lambda off, on: (replace(off, child_stopped_after_fault_s=45.0), on), Verdict.RED),
+        (lambda off, on: (replace(off, child_stopped_after_fault_s=-0.5), on), Verdict.RED),
+        (lambda off, on: (replace(off, attempt2_start_db_s=1_024.7), on), Verdict.RED),
+        (lambda off, on: (replace(off, child_gone_db_s=None), on), Verdict.RED),
+        (lambda off, on: (replace(off, worker_exited_during_fault=False), on), Verdict.RED),
+        (lambda off, on: (off, replace(on, liveness_path_reachable=True, worker_exit_code=1)), Verdict.RED),
+        (lambda off, on: (replace(off, worker_exit_code=0), on), Verdict.RED),
+        (lambda off, on: (replace(off, time_to_worker_exit_s=50.0), on), Verdict.RED),
+        (lambda off, on: (replace(off, recovered=False), on), Verdict.RED),
+        (lambda off, on: (replace(off, recovered_status='FAILED'), on), Verdict.RED),
+        (lambda off, on: (replace(off, attempts=(1,)), on), Verdict.RED),
+        (lambda off, on: (replace(off, fenced_commits=(1, 2)), on), Verdict.RED),
+        (lambda off, on: (off, on), Verdict.GREEN),
+        (
+            lambda off, on: (
+                replace(off, liveness_path_reachable=True, worker_exit_code=79),
+                replace(on, liveness_path_reachable=True, worker_exit_code=79),
+            ),
+            Verdict.GREEN,
+        ),
+    ],
+    ids=[
+        'empty_subcases',
+        'setup_failed_off',
+        'setup_failed_on',
+        'missing_on_subcase',
+        'duplicate_on_subcases',
+        'network_not_disconnected',
+        'server_keepalive_cfg_unproven',
+        'client_tcp_cfg_unproven',
+        'advisory_lock_not_held_before_cut',
+        'reaper_not_running',
+        'harness_kill_137',
+        'child_not_sampled',
+        'child_probe_failed',
+        'child_still_running',
+        'child_not_gone_before_reconnect',
+        'attempt1_not_recovered_as_crashed',
+        'child_stop_over_bound',
+        'child_stop_negative',
+        'stop_gap_below_margin',
+        'stop_gap_missing',
+        'worker_not_exited',
+        'wrong_exit_code_isolated',
+        'wrong_exit_code_non_isolated',
+        'worker_exit_over_bound',
+        'not_recovered',
+        'wrong_status',
+        'wrong_attempts',
+        'wrong_fenced_commits',
+        'green_fast',
+        'green_default_bounds',
+    ],
+)
+def test_decide_l44_net_cut_verdict(mutator: Any, expected: Verdict) -> None:
+    from faults.tier1.harness.verdicts import L44Observation, decide_l44_net_cut_verdict
+
+    off_ok, on_ok = _make_l44_base_subcases()
+    decision = decide_l44_net_cut_verdict(
+        L44Observation(subcases=mutator(off_ok, on_ok), expect_keepalive_on_faster_recovery=False),
+    )
+    assert decision.verdict is expected
+    if expected in (Verdict.GREEN, Verdict.RED):
+        assert decision.fault_proof is not None and 'stop_to_a2_start=' in decision.fault_proof
+
+
+@pytest.mark.parametrize(
+    ('mutator', 'expect_faster', 'expected', 'expect_doc_ref'),
+    [
+        (lambda off, on: (), False, Verdict.NOT_EXERCISED, None),
+        (lambda off, on: (replace(off, setup_failed=True), on), False, Verdict.SETUP_FAILED, None),
+        (lambda off, on: (off,), False, Verdict.INCONCLUSIVE, None),
+        (lambda off, on: (on, on), False, Verdict.INCONCLUSIVE, None),
+        (lambda off, on: (replace(off, network_disconnected_proven=False, recovered=False), on), False, Verdict.INCONCLUSIVE, None),
+        (lambda off, on: (replace(off, server_keepalive_config_proven=False), on), False, Verdict.INCONCLUSIVE, None),
+        (lambda off, on: (replace(off, client_tcp_config_proven=False), on), False, Verdict.INCONCLUSIVE, None),
+        (lambda off, on: (replace(off, advisory_lock_held_before_cut=False), on), False, Verdict.INCONCLUSIVE, None),
+        (lambda off, on: (replace(off, reaper_running_after_fault=False), on), False, Verdict.INCONCLUSIVE, None),
+        (lambda off, on: (replace(off, server_lock_released_before_recovery=True), on), False, Verdict.INCONCLUSIVE, None),
+        (lambda off, on: (off, replace(on, server_lock_released_before_recovery=False, server_lock_release_s=None)), False, Verdict.INCONCLUSIVE, None),
+        (lambda off, on: (off, replace(on, server_lock_release_s=25.0)), False, Verdict.INCONCLUSIVE, None),
+        (lambda off, on: (replace(off, recovered=False), on), False, Verdict.RED, None),
+        (lambda off, on: (replace(off, recovered_status='FAILED'), on), False, Verdict.RED, None),
+        (lambda off, on: (replace(off, attempts=(1,)), on), False, Verdict.RED, None),
+        (lambda off, on: (replace(off, attempt1_recovered_as_crashed=False), on), False, Verdict.RED, None),
+        (lambda off, on: (replace(off, time_to_recovery_s=40.0), on), False, Verdict.RED, None),
+        (lambda off, on: (replace(off, time_to_recovery_s=65.0), on), False, Verdict.RED, None),
+        (lambda off, on: (off, on), False, Verdict.INCONCLUSIVE, None),
+        (
+            lambda off, on: (
+                replace(off, time_to_recovery_s=305.0, doc_recovery_lower_bound_s=270.0, doc_recovery_upper_bound_s=330.0),
+                replace(on, time_to_recovery_s=310.0, doc_recovery_lower_bound_s=75.0, doc_recovery_upper_bound_s=330.0),
+            ),
+            True,
+            Verdict.RED,
+            None,
+        ),
+        (
+            lambda off, on: (
+                replace(off, time_to_recovery_s=335.0, doc_recovery_lower_bound_s=270.0, doc_recovery_upper_bound_s=330.0),
+                replace(on, time_to_recovery_s=112.0, doc_recovery_lower_bound_s=75.0, doc_recovery_upper_bound_s=156.0),
+            ),
+            True,
+            Verdict.AMBER,
+            L44_DOC_LIMIT_REF,
+        ),
+        (
+            lambda off, on: (
+                replace(off, time_to_recovery_s=267.0, doc_recovery_lower_bound_s=270.0, doc_recovery_upper_bound_s=330.0),
+                replace(on, time_to_recovery_s=112.0, doc_recovery_lower_bound_s=75.0, doc_recovery_upper_bound_s=156.0),
+            ),
+            True,
+            Verdict.AMBER,
+            L44_DOC_LIMIT_REF,
+        ),
+        (
+            lambda off, on: (
+                replace(off, time_to_recovery_s=305.0, doc_recovery_lower_bound_s=270.0, doc_recovery_upper_bound_s=330.0),
+                replace(on, time_to_recovery_s=112.0, doc_recovery_lower_bound_s=75.0, doc_recovery_upper_bound_s=156.0),
+            ),
+            True,
+            Verdict.GREEN,
+            None,
+        ),
+    ],
+    ids=[
+        'empty_subcases',
+        'setup_failed',
+        'missing_on_subcase',
+        'duplicate_on_subcases',
+        'network_not_disconnected',
+        'server_keepalive_cfg_unproven',
+        'client_tcp_cfg_unproven',
+        'advisory_lock_not_held_before_cut',
+        'reaper_not_running',
+        'off_lock_released_early',
+        'on_lock_not_released',
+        'on_lock_release_over_bound',
+        'not_recovered_on_fast_is_red',
+        'wrong_status',
+        'wrong_attempts',
+        'attempt1_not_crashed',
+        'recovery_below_slack_floor',
+        'recovery_above_slack_ceiling',
+        'fast_profile_on_faster_unexercised',
+        'default_bounds_on_not_faster_than_off',
+        'default_bounds_in_upper_slack_amber',
+        'default_bounds_in_lower_slack_amber',
+        'default_bounds_exact_doc_window_green',
+    ],
+)
+def test_decide_l44_silent_peer_verdict(
+    mutator: Any,
+    expect_faster: bool,
+    expected: Verdict,
+    expect_doc_ref: str | None,
+) -> None:
+    from faults.tier1.harness.verdicts import L44Observation, decide_l44_silent_peer_verdict
+
+    off_ok, on_ok = _make_l44_base_subcases()
+    decision = decide_l44_silent_peer_verdict(
+        L44Observation(
+            subcases=mutator(off_ok, on_ok),
+            expect_keepalive_on_faster_recovery=expect_faster,
+        ),
+    )
+    assert decision.verdict is expected
+    assert decision.doc_limit_ref == expect_doc_ref
+
+
+@pytest.mark.parametrize(
+    ('overrides', 'expected'),
+    [
+        ({'setup_failed': True}, Verdict.SETUP_FAILED),
+        ({'network_disconnected_proven': False}, Verdict.INCONCLUSIVE),
+        ({'server_keepalive_off_proven': False}, Verdict.INCONCLUSIVE),
+        ({'client_tcp_config_proven': False}, Verdict.INCONCLUSIVE),
+        ({'backends_connected_before_cut': False}, Verdict.INCONCLUSIVE),
+        ({'established_sockets_before_cut': 1}, Verdict.INCONCLUSIVE),
+        ({'active_write_succeeded_after_cut': True, 'active_write_failed': False}, Verdict.INCONCLUSIVE),
+        ({'write_detect_s': 5.0}, Verdict.INCONCLUSIVE),
+        ({'idle_detect_since_last_pkt_s': 1.0}, Verdict.INCONCLUSIVE),
+        ({'active_write_failed': False}, Verdict.RED),
+        ({'active_write_retryable': False}, Verdict.RED),
+        ({'active_write_is_connection_error': False}, Verdict.RED),
+        ({'write_socket_gone_on_error': False}, Verdict.RED),
+        ({'write_detect_s': 45.0}, Verdict.RED),
+        ({'idle_socket_dropped': False, 'idle_detect_since_last_pkt_s': None}, Verdict.RED),
+        ({'idle_detect_since_last_pkt_s': 58.0}, Verdict.RED),
+        ({}, Verdict.GREEN),
+    ],
+    ids=[
+        'setup_failed',
+        'network_not_disconnected',
+        'server_ka_off_unproven',
+        'client_tcp_cfg_unproven',
+        'backends_not_connected',
+        'fewer_than_two_sockets',
+        'active_write_succeeded_after_cut',
+        'write_below_floor',
+        'idle_below_floor',
+        'write_not_failed',
+        'write_not_retryable',
+        'write_not_connection_error',
+        'write_socket_still_established',
+        'write_over_bound',
+        'idle_not_dropped',
+        'idle_over_bound',
+        'green',
+    ],
+)
+def test_decide_l44_socket_verdict(overrides: dict[str, Any], expected: Verdict) -> None:
+    from faults.tier1.harness.verdicts import decide_l44_socket_verdict
+
+    decision = decide_l44_socket_verdict(replace(_make_l44_socket_base(), **overrides))
+    assert decision.verdict is expected
+    if expected is Verdict.GREEN:
+        assert decision.fault_proof is not None
+        assert 'write_detect_s=30.25' in decision.fault_proof
+        assert 'write_conn_err=True' in decision.fault_proof
+        assert 'write_sock_gone=True' in decision.fault_proof
