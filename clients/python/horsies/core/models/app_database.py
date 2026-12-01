@@ -47,17 +47,17 @@ transaction is `TaskSendInAppDatabaseNotDeclared`."""
 def app_databases_error(
     app_databases: Mapping[str, AppDatabase],
 ) -> ConfigurationError | None:
-    """The refusal of `app_databases`, or `None` when the core accepts each
+    '''The refusal of `app_databases`, or `None` when the core accepts each
     name and the count. Pure. The refusal has the code
-    `CONFIG_INVALID_APP_DATABASES`."""
+    `CONFIG_INVALID_APP_DATABASES`.'''
     match check_app_databases(list(app_databases)):
         case AppDatabasesAccepted():
             return None
         case AppDatabasesRefusedRecord(message=message):
             return ConfigurationError(
-                message='AppConfig.app_databases is not valid',
+                message="AppConfig.app_databases is not valid",
                 code=HorsiesErrorCode.CONFIG_INVALID_APP_DATABASES,
-                notes=[message, f'got the names {sorted(app_databases)}'],
+                notes=[message, f"got the names {sorted(app_databases)}"],
                 help_text=(
                     'name each app database with 1 to 63 bytes of [a-z][a-z0-9_]*, '
                     'for example "core", and declare at most 64'
@@ -70,7 +70,7 @@ def app_databases_error(
 def app_databases_manifest(
     app_databases: Mapping[str, AppDatabase],
 ) -> dict[str, AppDatabaseManifest]:
-    """The manifest form of `app_databases`, by name. Pure."""
+    '''The manifest form of `app_databases`, by name. Pure.'''
     return {
         name: _location_manifest(location)
         for name, location in app_databases.items()
@@ -78,7 +78,7 @@ def app_databases_manifest(
 
 
 def _location_manifest(location: AppDatabase) -> AppDatabaseManifest:
-    """The manifest form of one location. Pure."""
+    '''The manifest form of one location. Pure.'''
     match location:
         case SameAsHorsiesDatabase():
             return AppDatabaseManifestSameAsHorsiesDatabase()

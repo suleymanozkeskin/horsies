@@ -65,26 +65,26 @@ class AppTransaction[ConnectionT: BlockingCallerConnection | AsyncCallerConnecti
 
 
 class CommandAnswers[A, R](Protocol):
-    """How the answers of one command kind are built from what the database
-    records."""
+    '''How the answers of one command kind are built from what the database
+    records.'''
 
     def enqueued(self, task_id: UUID) -> A:
-        """The answer of a command that created the task `task_id`."""
+        '''The answer of a command that created the task `task_id`.'''
         ...
 
     def key_replayed(self, task_id: UUID) -> A:
-        """The answer of a command whose idempotency key held the task
-        `task_id` with the same command."""
+        '''The answer of a command whose idempotency key held the task
+        `task_id` with the same command.'''
         ...
 
     def key_conflict(self, holder_task_id: UUID) -> R:
-        """The refusal of a command whose idempotency key held
-        `holder_task_id` with another command."""
+        '''The refusal of a command whose idempotency key held
+        `holder_task_id` with another command.'''
         ...
 
     def class_not_registered(self, class_key: str) -> R:
-        """The refusal of a command whose retention class `class_key` was not
-        registered."""
+        '''The refusal of a command whose retention class `class_key` was not
+        registered.'''
         ...
 
 
@@ -115,23 +115,23 @@ class Queued[A, R]:
 
 @dataclass(frozen=True, slots=True)
 class CommandApplied[A]:
-    """The command was applied: `answer`."""
+    '''The command was applied: `answer`.'''
 
     answer: A
 
 
 @dataclass(frozen=True, slots=True)
 class CommandRefused[R]:
-    """The command was refused: `refusal`. It wrote nothing but its
-    answer."""
+    '''The command was refused: `refusal`. It wrote nothing but its
+    answer.'''
 
     refusal: R
 
 
 @dataclass(frozen=True, slots=True)
 class CommandPending:
-    """The command is committed and not yet applied. A command whose
-    statement ran in the horsies database never has this answer."""
+    '''The command is committed and not yet applied. A command whose
+    statement ran in the horsies database never has this answer.'''
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,15 +149,15 @@ type CommandResult[A, R] = (
 
 @dataclass(frozen=True, slots=True)
 class TaskEnqueued[T, C]:
-    """The send created its task: `handle` reads it."""
+    '''The send created its task: `handle` reads it.'''
 
     handle: TaskHandle[T, C]
 
 
 @dataclass(frozen=True, slots=True)
 class TaskKeyReplayed[T, C]:
-    """The idempotency key held a task with the same command: `handle` reads
-    that task. The send created no task."""
+    '''The idempotency key held a task with the same command: `handle` reads
+    that task. The send created no task.'''
 
     handle: TaskHandle[T, C]
 
@@ -168,17 +168,17 @@ type TaskSendApplied[T, C] = TaskEnqueued[T, C] | TaskKeyReplayed[T, C]
 
 @dataclass(frozen=True, slots=True)
 class TaskKeyConflict:
-    """The idempotency key holds `holder_task_id` with another command. The
-    send created no task and claimed no key."""
+    '''The idempotency key holds `holder_task_id` with another command. The
+    send created no task and claimed no key.'''
 
     holder_task_id: UUID
 
 
 @dataclass(frozen=True, slots=True)
 class TaskRetentionClassNotRegistered:
-    """The database has no retention class `class_key`. The send wrote
+    '''The database has no retention class `class_key`. The send wrote
     nothing; the same command id can be sent in a new transaction once the
-    class is registered."""
+    class is registered.'''
 
     class_key: str
 
@@ -189,8 +189,8 @@ type TaskSendRefused = TaskKeyConflict | TaskRetentionClassNotRegistered
 
 @dataclass(frozen=True, slots=True)
 class TaskSendInAppDatabaseNotDeclared:
-    """`database` is not an entry of `AppConfig.app_databases`; `declared`
-    holds the entries in name order. No statement ran."""
+    '''`database` is not an entry of `AppConfig.app_databases`; `declared`
+    holds the entries in name order. No statement ran.'''
 
     database: str
     declared: tuple[str, ...]
@@ -199,14 +199,14 @@ class TaskSendInAppDatabaseNotDeclared:
     retry: SendInRetry = SendInRetry.NEVER
 
     def failure_cause(self) -> BaseException | NoCause:
-        """The exception of the cause: none, a check found it."""
+        '''The exception of the cause: none, a check found it.'''
         return NoCause()
 
 
 @dataclass(frozen=True, slots=True)
 class TaskSendInTransactionNotUsable:
-    """The connection cannot hold the statement (`reason`). No statement
-    ran."""
+    '''The connection cannot hold the statement (`reason`). No statement
+    ran.'''
 
     database: str
     reason: TransactionNotUsableReason
@@ -215,7 +215,7 @@ class TaskSendInTransactionNotUsable:
     retry: SendInRetry = SendInRetry.NEVER
 
     def failure_cause(self) -> BaseException | NoCause:
-        """The exception of the cause: none, a check found it."""
+        '''The exception of the cause: none, a check found it.'''
         return NoCause()
 
 
@@ -282,14 +282,14 @@ class TaskSendInReleaseLineNotYetAdvanced:
 
 @dataclass(frozen=True, slots=True)
 class InstallationRecorded:
-    """The database holds the installation id `installation_id`."""
+    '''The database holds the installation id `installation_id`.'''
 
     installation_id: UUID
 
 
 @dataclass(frozen=True, slots=True)
 class InstallationNotRecorded:
-    """The database holds no installation row."""
+    '''The database holds no installation row.'''
 
 
 type FoundInstallation = InstallationRecorded | InstallationNotRecorded
@@ -348,23 +348,23 @@ class TaskSendInReleaseLineNotRead:
 
 @dataclass(frozen=True, slots=True)
 class ServerSqlState:
-    """The server refused the statement with the SQLSTATE `code`."""
+    '''The server refused the statement with the SQLSTATE `code`.'''
 
     code: str
 
 
 @dataclass(frozen=True, slots=True)
 class MalformedSqlState:
-    """The driver gave a SQLSTATE that is not five ASCII digits or uppercase
-    letters (`text`)."""
+    '''The driver gave a SQLSTATE that is not five ASCII digits or uppercase
+    letters (`text`).'''
 
     text: str
 
 
 @dataclass(frozen=True, slots=True)
 class NoSqlState:
-    """The driver gave no SQLSTATE: the error did not come from a server
-    reply (a lost connection, an encoding error)."""
+    '''The driver gave no SQLSTATE: the error did not come from a server
+    reply (a lost connection, an encoding error).'''
 
 
 type DriverSqlState = ServerSqlState | MalformedSqlState | NoSqlState
@@ -392,9 +392,9 @@ class TaskSendInStatementFailed:
 
 @dataclass(frozen=True, slots=True)
 class TaskSendInRowRefused:
-    """The row does not fit the statement (`detail`): a defect of the reader
+    '''The row does not fit the statement (`detail`): a defect of the reader
     of the row, or of the statement. The statement may have written: roll
-    the transaction back."""
+    the transaction back.'''
 
     database: str
     detail: str
@@ -429,8 +429,8 @@ refused again (`TaskSendAsyncContext`: use `send_in_async`)."""
 
 @dataclass(frozen=True, slots=True)
 class CommandReadAsyncContext:
-    """The blocking `command_result` ran on a thread that runs an event loop.
-    Nothing was read: use `command_result_async`."""
+    '''The blocking `command_result` ran on a thread that runs an event loop.
+    Nothing was read: use `command_result_async`.'''
 
     message: str
 
@@ -447,8 +447,8 @@ class CommandReadHandleConnectFailed:
 
 @dataclass(frozen=True, slots=True)
 class CommandReadFailed:
-    """The read of the answer failed. `retryable` is true when the cause may
-    clear."""
+    '''The read of the answer failed. `retryable` is true when the cause may
+    clear.'''
 
     message: str
     retryable: bool
@@ -456,8 +456,8 @@ class CommandReadFailed:
 
 @dataclass(frozen=True, slots=True)
 class CommandAnswerUnreadable:
-    """The stored answer of `command_id` does not decode (`detail`): a defect
-    of the stored row or of the reader. Not retryable."""
+    '''The stored answer of `command_id` does not decode (`detail`): a defect
+    of the stored row or of the reader. Not retryable.'''
 
     command_id: UUID
     detail: str
@@ -474,22 +474,22 @@ type CommandReadError = (
 
 @dataclass(frozen=True, slots=True)
 class CommandIdNotAUuid:
-    """The text does not read as a UUID."""
+    '''The text does not read as a UUID.'''
 
     message: str
 
 
 @dataclass(frozen=True, slots=True)
 class CommandIdNotCanonical:
-    """The text reads as a UUID and is not its canonical text: 36 lowercase
-    characters, hyphenated."""
+    '''The text reads as a UUID and is not its canonical text: 36 lowercase
+    characters, hyphenated.'''
 
     message: str
 
 
 @dataclass(frozen=True, slots=True)
 class CommandIdNotVersion7:
-    """The UUID is of version `version`, not 7."""
+    '''The UUID is of version `version`, not 7.'''
 
     version: int
     message: str

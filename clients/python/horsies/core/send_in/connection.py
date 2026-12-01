@@ -44,7 +44,7 @@ from horsies._catalog.send_in import TransactionNotUsableReason
 from horsies._core import PreparedStatement
 from horsies.core.types.result import Err, Ok, Result
 
-POSTGRESQL_DIALECT: Final = 'postgresql'
+POSTGRESQL_DIALECT: Final = "postgresql"
 """The SQLAlchemy dialect name of PostgreSQL."""
 
 
@@ -65,14 +65,14 @@ class _HasPgCode(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class StatementRow:
-    """The one row of the statement, as a tuple in column order."""
+    '''The one row of the statement, as a tuple in column order.'''
 
     values: tuple[object, ...]
 
 
 @dataclass(frozen=True, slots=True)
 class StatementRowCount:
-    """The statement gave `count` rows, not one."""
+    '''The statement gave `count` rows, not one.'''
 
     count: int
 
@@ -105,8 +105,8 @@ class SqlAlchemyReading:
 
 
 def sqlalchemy_reason(reading: SqlAlchemyReading) -> TransactionNotUsableReason | None:
-    """The reason that a SQLAlchemy connection cannot hold the statement, or
-    `None` when it can. Pure: reads `reading` only."""
+    '''The reason that a SQLAlchemy connection cannot hold the statement, or
+    `None` when it can. Pure: reads `reading` only.'''
     if reading.dialect_name != POSTGRESQL_DIALECT:
         return TransactionNotUsableReason.NOT_POSTGRESQL
     match reading.dbapi_connection:
@@ -129,8 +129,8 @@ def sqlalchemy_reason(reading: SqlAlchemyReading) -> TransactionNotUsableReason 
 
 
 def _psycopg_status(driver_connection: object) -> TransactionStatus | None:
-    """The transaction status of a psycopg driver connection, or `None` for
-    another driver. Pure."""
+    '''The transaction status of a psycopg driver connection, or `None` for
+    another driver. Pure.'''
     match driver_connection:
         case psycopg.Connection() | psycopg.AsyncConnection():
             return driver_connection.info.transaction_status
@@ -143,8 +143,8 @@ def psycopg_reason(
     autocommit: bool,
     status: TransactionStatus,
 ) -> TransactionNotUsableReason | None:
-    """The reason that a psycopg connection cannot hold the statement, or
-    `None` when it can. Pure."""
+    '''The reason that a psycopg connection cannot hold the statement, or
+    `None` when it can. Pure.'''
     if closed:
         return TransactionNotUsableReason.NOT_CONNECTED
     match (status, autocommit):
@@ -163,8 +163,8 @@ def psycopg_reason(
 
 
 def _sqlalchemy_transaction_active(connection: Connection | AsyncConnection) -> bool:
-    """Whether the SQLAlchemy transaction of `connection` is active: true
-    with no transaction (the open check refuses that)."""
+    '''Whether the SQLAlchemy transaction of `connection` is active: true
+    with no transaction (the open check refuses that).'''
     match connection.get_transaction():
         case None:
             return True
@@ -204,7 +204,7 @@ def blocking_reason(
 async def async_reason(
     connection: AsyncConnection | psycopg.AsyncConnection[Any],
 ) -> TransactionNotUsableReason | None:
-    """`blocking_reason` of an async connection."""
+    '''`blocking_reason` of an async connection.'''
     match connection:
         case psycopg.AsyncConnection():
             return psycopg_reason(
@@ -244,7 +244,7 @@ def driver_sql_state(error: BaseException) -> str | None:
 
 
 def _one_row(rows: list[tuple[object, ...]]) -> StatementAnswer:
-    """The answer of the rows of one run. Pure."""
+    '''The answer of the rows of one run. Pure.'''
     match rows:
         case [row]:
             return StatementRow(cell_values(row))
@@ -256,9 +256,9 @@ def run_blocking(
     connection: Connection | psycopg.Connection[Any],
     statement: PreparedStatement,
 ) -> StatementAnswer:
-    """Run `statement` once on `connection`, in its transaction. A driver
+    '''Run `statement` once on `connection`, in its transaction. A driver
     error is `StatementDriverFailed`; any other exception is a defect and
-    propagates."""
+    propagates.'''
     try:
         match connection:
             case psycopg.Connection():
@@ -283,7 +283,7 @@ async def run_async(
     connection: AsyncConnection | psycopg.AsyncConnection[Any],
     statement: PreparedStatement,
 ) -> StatementAnswer:
-    """`run_blocking` on an async connection."""
+    '''`run_blocking` on an async connection.'''
     try:
         match connection:
             case psycopg.AsyncConnection():
@@ -305,7 +305,7 @@ async def run_async(
 
 
 def cell_values(row: tuple[object, ...]) -> tuple[object, ...]:
-    """`row` as the core reads it: a `memoryview` as `bytes`. Pure."""
+    '''`row` as the core reads it: a `memoryview` as `bytes`. Pure.'''
     return tuple(
         value.tobytes() if isinstance(value, memoryview) else value
         for value in row
@@ -315,7 +315,7 @@ def cell_values(row: tuple[object, ...]) -> tuple[object, ...]:
 def check_reason(
     reason: TransactionNotUsableReason | None,
 ) -> Result[None, TransactionNotUsableReason]:
-    """`Ok` when no reason refuses the connection. Pure."""
+    '''`Ok` when no reason refuses the connection. Pure.'''
     match reason:
         case None:
             return Ok(None)

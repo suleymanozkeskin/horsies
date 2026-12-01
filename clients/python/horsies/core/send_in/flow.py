@@ -66,7 +66,6 @@ from horsies.core.brokers.postgres import (
     send_in_request,
 )
 from horsies.core.send_in.connection import (
-    StatementAnswer,
     StatementDriverFailed,
     StatementRow,
     StatementRowCount,
@@ -127,8 +126,8 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class TaskSendAnswers[T, C]:
-    """The answers of a task send: `handle_of` builds the handle of a task
-    of the sent task function."""
+    '''The answers of a task send: `handle_of` builds the handle of a task
+    of the sent task function.'''
 
     handle_of: Callable[[UUID], TaskHandle[T, C]]
 
@@ -151,8 +150,8 @@ type TaskSendQueued[T, C] = Queued[TaskSendApplied[T, C], TaskSendRefused]
 
 @dataclass(frozen=True, slots=True)
 class SendInPayload:
-    """One checked send: the task id (the command id, a UUIDv7), the payload
-    of the send, its key, and the trace that the task stores."""
+    '''One checked send: the task id (the command id, a UUIDv7), the payload
+    of the send, its key, and the trace that the task stores.'''
 
     task_id: UUID
     payload: TaskSendPayload
@@ -161,7 +160,7 @@ class SendInPayload:
 
 
 def _retry_of(retryable: bool) -> SendInRetry:
-    """The retry rule of a cause that may clear or not. Pure."""
+    '''The retry rule of a cause that may clear or not. Pure.'''
     match retryable:
         case True:
             return SendInRetry.WHEN_CAUSE_CLEARS
@@ -170,26 +169,26 @@ def _retry_of(retryable: bool) -> SendInRetry:
 
 
 def _not_declared(record: AppDatabaseNotDeclaredRecord) -> TaskSendInAppDatabaseNotDeclared:
-    """The error of an app database name that the app does not declare. Pure."""
+    '''The error of an app database name that the app does not declare. Pure.'''
     return TaskSendInAppDatabaseNotDeclared(
         database=record.database,
         declared=tuple(record.declared),
         message=(
-            f'the app declares no app database {record.database!r}; it declares '
-            f'{list(record.declared)}. Add it to AppConfig.app_databases.'
+            f"the app declares no app database {record.database!r}; it declares "
+            f"{list(record.declared)}. Add it to AppConfig.app_databases."
         ),
     )
 
 
 def _not_usable(database: str, reason: TransactionNotUsableReason) -> TaskSendInTransactionNotUsable:
-    """The error of a connection that cannot hold the statement. Pure."""
+    '''The error of a connection that cannot hold the statement. Pure.'''
     return TaskSendInTransactionNotUsable(
         database=database,
         reason=reason,
         message=(
-            f'the connection of app database {database!r} cannot hold the send: '
-            f'{reason.value}. Pass a connection with an open transaction, '
-            f'outside autocommit.'
+            f"the connection of app database {database!r} cannot hold the send: "
+            f"{reason.value}. Pass a connection with an open transaction, "
+            f"outside autocommit."
         ),
     )
 
@@ -228,8 +227,8 @@ def _payload_request(
 
 
 def _prepared(answer: SendInPrepareAnswer) -> Result[SendInPrepared, TaskSendInError]:
-    """The statement of a prepared send, or the error of its preparation.
-    Pure."""
+    '''The statement of a prepared send, or the error of its preparation.
+    Pure.'''
     match answer:
         case SendInPrepared():
             return Ok(answer)
@@ -246,9 +245,9 @@ def _prepared(answer: SendInPrepareAnswer) -> Result[SendInPrepared, TaskSendInE
 
 
 def _call_refused(refusal: CoreCallRefusal) -> TaskSendInHandleConnectFailed:
-    """The error of a core call that this process could not run. Pure."""
+    '''The error of a core call that this process could not run. Pure.'''
     return TaskSendInHandleConnectFailed(
-        message=f'the core of this process could not run the send: {refusal}',
+        message=f"the core of this process could not run the send: {refusal}",
         retry=_retry_of(core_error_retryable(refusal)),
     )
 
@@ -262,7 +261,7 @@ def _facts(record: SendInFailureRecord) -> tuple[CallerTransactionAfter, SendInR
 def _line_error(
     record: SendInLineAdvanced | SendInLineNotYetAdvanced,
 ) -> TaskSendInError:
-    """The error of a release line answer. Pure."""
+    '''The error of a release line answer. Pure.'''
     after, retry = _facts(record)
     match record:
         case SendInLineAdvanced(missing_function_sql_state=None):
@@ -274,8 +273,8 @@ def _line_error(
                 stored=record.stored,
                 own_line=record.own_line,
                 message=(
-                    f'the database ({record.stored}) does not admit release line '
-                    f'{record.own_line} yet'
+                    f"the database ({record.stored}) does not admit release line "
+                    f"{record.own_line} yet"
                 ),
                 transaction_after=after,
                 retry=retry,
@@ -285,8 +284,8 @@ def _line_error(
         own_line=record.own_line,
         seen=seen,
         message=(
-            f'the database admits {record.stored}; this build of release line '
-            f'{record.own_line} cannot write there'
+            f"the database admits {record.stored}; this build of release line "
+            f"{record.own_line} cannot write there"
         ),
         transaction_after=after,
         retry=retry,
@@ -329,8 +328,8 @@ def statement_error(
                     else InstallationRecorded(installation_id=found)
                 ),
                 message=(
-                    f'the transaction of app database {database!r} runs on another '
-                    f'horsies installation than {expected}'
+                    f"the transaction of app database {database!r} runs on another "
+                    f"horsies installation than {expected}"
                 ),
                 transaction_after=after,
                 retry=retry,
@@ -348,7 +347,7 @@ def statement_error(
                 retry=retry,
             )
         case SendInStatementFailed(database=database, sql_state_kind=kind):
-            assert driver is not None, 'only a driver failure gives SendInStatementFailed'
+            assert driver is not None, "only a driver failure gives SendInStatementFailed"
             return TaskSendInStatementFailed(
                 database=database,
                 sql_state=_driver_sql_state(kind, driver.sql_state),
@@ -367,26 +366,26 @@ def statement_error(
 def _driver_sql_state(
     kind: str, code: str | None,
 ) -> ServerSqlState | MalformedSqlState | NoSqlState:
-    """The SQLSTATE of a driver failure as the core classified it. Pure.
+    '''The SQLSTATE of a driver failure as the core classified it. Pure.
 
-    Raises AssertionError: a kind that does not fit `code` (a defect)."""
+    Raises AssertionError: a kind that does not fit `code` (a defect).'''
     match (kind, code):
-        case ('DATABASE', str() as text):
+        case ("DATABASE", str() as text):
             return ServerSqlState(code=text)
-        case ('DATABASE_CODE_MALFORMED', str() as text):
+        case ("DATABASE_CODE_MALFORMED", str() as text):
             return MalformedSqlState(text=text)
-        case ('NOT_A_DATABASE_ERROR', None):
+        case ("NOT_A_DATABASE_ERROR", None):
             return NoSqlState()
         case _:
-            raise AssertionError(f'the core classified the SQLSTATE {code!r} as {kind}')
+            raise AssertionError(f"the core classified the SQLSTATE {code!r} as {kind}")
 
 
 def _row_count_refused(database: str, count: int) -> TaskSendInRowRefused:
-    """The error of a statement that gave `count` rows, not one: the reader
-    of the rows or the statement is defective. Pure."""
+    '''The error of a statement that gave `count` rows, not one: the reader
+    of the rows or the statement is defective. Pure.'''
     return TaskSendInRowRefused(
         database=database,
-        detail=f'the statement gave {count} rows; it gives one',
+        detail=f"the statement gave {count} rows; it gives one",
         transaction_after=CallerTransactionAfter.MAY_HAVE_WRITTEN,
         retry=SendInRetry.NEVER,
     )
@@ -475,7 +474,7 @@ def _statement_answer[T, C](
     database: DeclaredAppDatabase,
     answers: TaskSendAnswers[T, C],
 ) -> Result[TaskSendQueued[T, C], TaskSendInError]:
-    """The answer of a statement that gave rows. Pure."""
+    '''The answer of a statement that gave rows. Pure.'''
     match answer:
         case StatementRow():
             return _row_answer(prepared, answer, database, answers)
@@ -520,9 +519,9 @@ def _failure_error(
 def _unclassified_sql_state(
     code: str | None,
 ) -> ServerSqlState | MalformedSqlState | NoSqlState:
-    """The SQLSTATE of a driver failure that the core did not classify: a
+    '''The SQLSTATE of a driver failure that the core did not classify: a
     code of five ASCII digits or uppercase letters, another text, or none.
-    Pure."""
+    Pure.'''
     match code:
         case None:
             return NoSqlState()
@@ -538,7 +537,7 @@ def command_result_of[A, R](
     command_id: CommandId[A, R],
     answer: CommandResultAnswer,
 ) -> Result[CommandResult[A, R], CommandReadError]:
-    """The answer of `command_id` from what the core read. Pure."""
+    '''The answer of `command_id` from what the core read. Pure.'''
     answers = command_id.answers
     match answer:
         case CommandEnqueuedRecord(task_id=task_id):
@@ -561,7 +560,7 @@ def command_result_of[A, R](
             return Err(CommandAnswerUnreadable(command_id=command_id.value, detail=detail))
         case _:
             return Err(CommandReadHandleConnectFailed(
-                message=f'the core of this process could not run the read: {answer}',
+                message=f"the core of this process could not run the read: {answer}",
                 retryable=core_error_retryable(answer),
             ))
 
@@ -571,12 +570,12 @@ SQL_STATE_LENGTH: Final = 5
 
 
 __all__ = [
-    'SendInPayload',
-    'TaskSendAnswers',
-    'TaskSendCommandId',
-    'TaskSendQueued',
-    'command_result_of',
-    'send_in_async',
-    'send_in_blocking',
-    'statement_error',
+    "SendInPayload",
+    "TaskSendAnswers",
+    "TaskSendCommandId",
+    "TaskSendQueued",
+    "command_result_of",
+    "send_in_async",
+    "send_in_blocking",
+    "statement_error",
 ]
