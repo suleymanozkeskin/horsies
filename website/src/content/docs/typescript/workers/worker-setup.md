@@ -98,7 +98,7 @@ The rules are on [Concurrency](/horsies/workers/concurrency/#process-recycling).
 | `drainTimeoutMs` | 1 to 86,400,000 (24 hours). At the deadline the worker kills the children that still run a task |
 | `parentCpu: "ownCore"` | The worker process runs on one physical core and the children on the other CPUs. Linux only: the start fails on another platform or with fewer than 2 physical cores |
 
-Set the stop window of the supervisor to at least the worker stop bound. The bound includes the drain timeout, and the worker logs it at start. See [Stop Grace of the Supervisor](/horsies/workers/worker-architecture/#stop-grace-of-the-supervisor).
+Set the stop window of the supervisor to at least the worker stop bound. The bound includes the drain timeout, and the worker logs it at start. See [Stop Grace of the Supervisor](/horsies/workers/worker-architecture/#stop-grace-of-the-supervisor) and [Supervisor](/horsies/workers/worker-architecture/#supervisor).
 
 ### Held Results Budget
 
@@ -285,7 +285,7 @@ Nothing starts before step 4. The command exits with code 1 and writes the cause
 
 A run that an advance of the release line superseded is an orderly end like a stop: the run result is `ok` with `{ kind: "superseded", toLine, reason, exitCode }`, not an error.
 
-The command exits with code 82 ("superseded, do not restart") when an advance of the release line superseded the running worker, after its drain, and when the start failed with `RELEASE_LINE_NEWER` or `RELEASE_LINE_SUPERSEDED`. See [Exit Code 82](/horsies/typescript/cli/#exit-code-82).
+The command exits with code 82 ("superseded") when an advance of the release line superseded the running worker, after its drain, and when the start failed with `RELEASE_LINE_NEWER` or `RELEASE_LINE_SUPERSEDED`. See [Exit Code 82](/horsies/typescript/cli/#exit-code-82).
 
 ## Things to Avoid
 

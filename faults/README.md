@@ -20,7 +20,10 @@ operations** (blackholes use Toxiproxy `timeout=0`, not `iptables`).
 | L3 | Downstream `reset_peer` during 20-task claim burst (`unstarted-is-not-a-crash/lost-claim-reply`) | Python | No |
 | L3-start | Downstream `reset_peer` (`toxicity=0.5`) hitting `horsies_start_attempt` reply after commit (`unstarted-is-not-a-crash/lost-start-reply`); proven via `horsies_finalize_unstarted_released_total{from="running"} >= 1` and `claim_count >= 2` | Python | No |
 | L4 | PostgreSQL container restart mid-flight across 8 diamond workflows | Python | No |
-| L5 | `SIGSTOP` worker parent PID only (`init: true` + Exec API; `ISOLATED` retryable & default policy, `SHARED_ASYNC`, and `SHARED_THREAD` children kept running) past stale threshold, then `SIGCONT` | Python | Yes |
+| L5-after-beats-{isolated-retryable,isolated-default,shared-async,shared-thread} | `SIGSTOP` worker parent PID only (`init: true` + Exec API) after `>= 3` runner beat passes in `horsies_heartbeats` (`ISOLATED` retryable & default policy, `SHARED_ASYNC`, `SHARED_THREAD`): emits 4 independent mode-suffixed rows proving every child self-terminates with exact exit code `83` (`CLAIM_LEASE_ENDED_EXIT_CODE`) inside derived `[lower, upper]` lease bounds strictly before attempt 2 starts on PostgreSQL's clock, zero overlap, exact post-`SIGCONT` exit `79`, and immutable attempt-1 history | Python | Yes (`default-bounds`) |
+| L5-before-first-beat-{isolated-retryable,isolated-default,shared-async,shared-thread} | `SIGSTOP` worker parent PID only before the first runner beat pass (`0` runner heartbeats in `horsies_heartbeats`; 1 s after run frames on `default-bounds`, immediate on `fast`) across `ISOLATED` (retryable & default policy), `SHARED_ASYNC`, and `SHARED_THREAD`: emits 4 independent mode-suffixed rows proving run-frame initial claim leases terminate every child with exit code `83` inside derived `[lower, upper]` bounds strictly before attempt 2 starts with zero overlap | Python | Yes (`default-bounds`) |
+| L6-isolated | Linux cgroup v2 OOM kill (`worker-oom`: `mem_limit=1024m`, `swap=0`, `memory.oom.group=0`, sole-worker gate, `35s` watchdog, total row bound) of a rogue `ISOLATED` child beside 3 healthy siblings (`crash-at-most-once/oom` and `child-containment/oom`) | Python | Yes (`default-bounds`) |
+| L6-shared-async | Linux cgroup v2 OOM kill (`worker-oom`: `mem_limit=1024m`, `swap=0`, `memory.oom.group=0`, sole-worker gate, `35s` watchdog, total row bound) of a rogue `SHARED_ASYNC` child sharing 4 seats (`crash-at-most-once/oom` and `child-containment/oom`) | Python | Yes (`default-bounds`) |
 | L7 | Network blackhole (Toxiproxy `timeout=0` on worker + session proxies) and frozen PostgreSQL server (`docker pause postgres`) | Python | Yes (`default-bounds`) |
 | L9 | Downstream `reset_peer` on producer `send()` (9A keyed+resend, 9B unkeyed+resend, 9C negative control) | Python | No |
 | L10 | Poison task (`os._exit(1)`) with `max_retries=20` | Python | No |
@@ -65,7 +68,7 @@ Every remaining direct SQL query in `faults/tier1/` is listed below with its rea
 | `harness/db.py` | `list_app_backend_pids`, `wait_for_app_connection`, `find_worker_listen_backends`, `wait_listen_backends_gone`, `terminate_backends`, `terminate_app_backends`, `terminate_app_backends_and_wait`, `list_advisory_lock_backend_pids`, `fetch_pg_clock_epoch`, `has_waiting_lock_on_table`, `list_table_lock_waiters`, `list_online_ddl_lock_waiters`, `open_online_ddl_access_share_lock`, `has_granted_table_lock`, `ensure_hog_backends_cleared`, `ConnectionExhaustionHog` | `pg_stat_activity`, `pg_locks`, `pg_settings`, `clock_timestamp()`, `SHOW max_connections`, `SHOW superuser_reserved_connections`, `LOCK TABLE ... IN ACCESS SHARE MODE` | PostgreSQL system catalogs, lock acquisition (zero row reads), and server clock used as external observables for backend readiness, dropped-connection/backend proof (`L36`, `L39`, `L39B`, `L44-socket`), `LISTEN` disconnect proof (`L16`), lock contention and beat cancel-to-reply / finalize span-end / DDL wait-episode proofs (`L1-lock`, `L17`, `L22`, `L23`), server-counted `max_connections` saturation and hog cleanup (`L40`), and server-keepalive advisory lock release and same-clock timestamps (`L44-net-cut`, `L44-silent-peer`) |
 | `harness/db.py` | `fetch_migration_max_version`, `rewind_migrations_from`, `verify_l23_restored_objects_present`, `fetch_live_worker_outage_tolerances_ms` | `horsies_migrations`, `horsies_worker_liveness`, `pg_locks`, `pg_class`, `pg_attribute`, `pg_proc` | Harness setup/cleanup and live-worker tolerance readback for `L23` (`ddl-behind-reader`): rewinds bookkeeping rows from `1014` so the embedded `Online` migration runs through the real schema installer, verifies full chain and object restoration (tables, columns, indexes, functions, and zero stale stubs) in cleanup, and confirms live worker recorded `outage_tolerance_ms` (including `0` for `OutageTolerance.none()`) |
 | `harness/db.py` | `read_server_tcp_keepalives`, `configure_server_tcp_keepalives`, `reset_server_tcp_keepalives` | PostgreSQL server GUCs (`ALTER SYSTEM` / `SHOW tcp_*`) | Server-side TCP keepalive fault configuration and verification in `L44-net-cut` and `L44-silent-peer` (`server_keepalive_off` vs `server_keepalive_on`); `ALTER SYSTEM` modifies `postgresql.auto.conf` of the shared Compose PostgreSQL server and is reset and verified back to defaults in `finally` and between every row |
-| `harness/db.py` | `fetch_runner_heartbeat_timestamps` | `horsies_heartbeats` | Per-task `role = 'runner'` heartbeat `sent_at` timestamps (PostgreSQL `NOW()` clock, 1-hour leaf retention floor) used in `L22` and `L45` to prove zero beats during below-tolerance faults, prompt beat resumption, and beat gap/lateness under container CPU starvation, and recorded as a labelled non-exercised control metric in `L23` (no public monitoring API exposes raw heartbeat series) |
+| `harness/db.py` | `fetch_runner_heartbeat_timestamps` | `horsies_heartbeats` | Per-task `role = 'runner'` heartbeat `sent_at` timestamps (PostgreSQL `NOW()` clock, 1-hour leaf retention floor) used in `L5-{after-beats,before-first-beat}-*`, `L22`, and `L45` to prove `>= 3` vs `0` runner beats before `SIGSTOP`, zero beats during below-tolerance faults, prompt beat resumption, and beat gap/lateness under container CPU starvation, and recorded as a labelled non-exercised control metric in `L23` (no public monitoring API exposes raw heartbeat series) |
 | `harness/db.py` | `fetch_live_finalizing_at_set` | `horsies_tasks.finalizing_at` | Diagnostic metric in `L2` (public `TaskDetail` already drives the pre-commit `RUNNING` trigger check) |
 | `harness/db.py` | `fetch_phase2_pending_count` | `horsies_workflow_phase2_pending` | Trigger observation in `L4` and diagnostic metric only in `L36` and `L38` (`L36` and `L38` verdicts use public `horsies.monitoring` node/task states and timestamps; no public API exposes the internal pending queue) |
 | `harness/invariants.py` | `check_all_invariants` / `check_client_db_invariants` (INV-1) | `horsies_tasks`, `horsies_task_history` | Persisted task outcome uniqueness check (the database's own terminal record is the outcome users rely on) |
@@ -158,6 +161,46 @@ Select with `FAULT_PROFILE`:
     container) failing with `55P03` inside `[0.2s, 10s]` (above the 4-pause retry backoff
     floor and well below the 30s caller bound, proving the `1ms` floor rather than
     `lock_timeout=0`).
+  - **Calibrated `default-bounds` `L5-{after-beats,before-first-beat}-{isolated-retryable,isolated-default,shared-async,shared-thread}` (`GREEN`):**
+    with child claim leases active (`W=150s`, derived upper bound `<= 152.75s` from
+    `W + FAIL_CLOSED_KILL_MARGIN_MS + poll + slack`, `running_stale=300s`), all 8
+    independent mode-suffixed rows are `GREEN` on both `fast` (`137.80s` total) and
+    `default-bounds` (`740.62s` total) with `0` invariant violations, exact `/proc/<pid>/stat`
+    zombie exit code `83` (`CLAIM_LEASE_ENDED_EXIT_CODE`), zero attempt-1 overlap or resume,
+    and immutable attempt-1 history after `SIGCONT`: `L5-after-beats-*` (`414.92s–414.98s`,
+    `3` runner beats per task before `SIGSTOP`, zero attempt-1 beats while stopped) sees all
+    four children self-exit with code `83` at `150.022s–150.157s` inside `[146.645, 152.75]s`,
+    DB-clock `gap_to_att2=159.515s–159.574s`, and exact `post_SIGCONT` exit `79` (`running=False`,
+    `restarts=0`, `dt=0.3s`); `L5-before-first-beat-*` (`323.67s–323.72s`, `1.0s` hold after
+    run frames, `0` runner beats in `horsies_heartbeats`) sees all four children self-exit
+    with code `83` at `148.479s–148.913s` inside `[145.615, 152.75]s`, DB-clock
+    `gap_to_att2=159.439s–159.854s`, and exact `post_SIGCONT` exit `79` (`running=False`,
+    `restarts=0`, `dt=0.26s`).
+  - **Calibrated `default-bounds` `L6-isolated` and `L6-shared-async` (`GREEN`):**
+    two independent rows on the dedicated `worker-oom` container (`mem_limit=1024m`, `swap=0`,
+    `memory.oom.group=0`, baseline RSS `~309–336 MiB`, `35s` OOM watchdog, `20.25s` derived
+    immediate crash bound, `265s` total row bound; pre-flight safety gate verifies Linux cgroup v2,
+    hard memory cap, zero swap, `memory.oom.group=0`, and sole active worker in Docker and
+    `horsies_worker_liveness`, returning `NOT_EXERCISED` if unmet):
+    - `L6-isolated` (`6.62s` on `default-bounds`, `6.91s` on `fast`): kernel cgroup OOM
+      (`oom_kill=+1`, `oom_group_kill=0`) kills the rogue `ISOLATED` child -> `FAILED
+      (WORKER_CRASHED)` in `1.70s` (`fast`: `1.632s`, `<= 20.25s`, `1` attempt, `1`
+      `started_at`, `1` harness start marker, `recorded_by=worker`,
+      `horsies_worker_children_replaced_total{execution="ISOLATED"}=+1`), all `3/3` healthy
+      siblings stay `RUNNING` and complete with exact values on their unchanged original PIDs,
+      and follow-up `fault_echo` succeeds.
+    - `L6-shared-async` (`5.82s` on `default-bounds`, `5.86s` on `fast`): kernel cgroup OOM
+      (`oom_kill=+1`, `oom_group_kill=0`) kills the co-located `SHARED_ASYNC` child -> all `4/4`
+      seats fail `FAILED (WORKER_CRASHED)` in `<= 2.03s` (`fast`: `<= 2.065s`, `<= 20.25s`, `1`
+      attempt, `1` `started_at`, and `1` harness start marker each, `recorded_by=worker`,
+      `SHARED_ASYNC` replacement `+1`), and follow-up `SHARED_ASYNC` task completes on a new
+      child PID (`37 -> 190`; `fast`: `36 -> 177`).
+    - In both rows, the worker parent stays `RUNNING` with unchanged container/parent PID, `0`
+      restarts, `3/3` `/livez` HTTP 200 (`0` non-200, `0` probe failures), and post-test
+      `/livez` + `/readyz` HTTP 200 (on Linux cgroup v2 `containerd` sets Docker
+      `State.OOMKilled=True` when any child OOMs even while the container stays running, so
+      parent survival is verified via `Running=True`, unchanged container PID, and
+      `/proc/<parent_pid>/status`).
   - **Calibrated `default-bounds` `L21` and `L7` (`GREEN`; recorded owner-gone span):**
     the reaper judges each owner by its recorded `regain_bound + OWNER_GONE_MARGIN`
     (`core/src/worker/recovery/owner_gone.rs`), matching `timing.owner_gone_span_s` (`40s` on

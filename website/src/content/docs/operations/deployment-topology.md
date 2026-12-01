@@ -1,9 +1,9 @@
 ---
 title: Deployment Topology
 section: shared
-summary: Where to run the horsies database - a dedicated PostgreSQL instance and why, the transaction boundary with the application, the connections of each URL, and the replication preconditions, the recommended connection settings, and what a failover under asynchronous replication can lose.
-related: [../concepts/guarantees, atomic-enqueue-and-topology, ../configuration/remote-postgres, ../troubleshooting/pgbouncer, ../workers/heartbeats-recovery, ../configuration/retention-config, ../tasks/retry-policy]
-tags: [operations, topology, deployment, postgres, dedicated instance, failover, replication, synchronous_commit, synchronous_standby_names]
+summary: Where to run the horsies database - a dedicated PostgreSQL instance and why, the transaction boundary with the application, the connections of each URL, and the replication preconditions, the recommended connection settings, what a failover under asynchronous replication can lose, the statement deadlines with PgBouncer peering, and how to choose the outage tolerance and the held results budget.
+related: [../concepts/guarantees, upgrading-the-release-line, atomic-enqueue-and-topology, ../configuration/remote-postgres, ../troubleshooting/pgbouncer, ../workers/heartbeats-recovery, ../configuration/retention-config, ../tasks/retry-policy]
+tags: [operations, topology, deployment, postgres, dedicated instance, failover, replication, synchronous_commit, synchronous_standby_names, pgbouncer, peering, client_connection_check_interval, database_outage_tolerance, held_results_budget, memory]
 ---
 
 # Deployment Topology
@@ -155,6 +155,119 @@ When the horsies instance uses asynchronous replication, design for a task body 
 - Put `WORKER_CRASHED` in `retry_for` of a task that must run again, not end `FAILED`, after a lost task end. See [Retry Policy](/horsies/tasks/retry-policy/).
 - Keep the idempotency key of each send with its application write. After a failover, repeat the sends of the period before it with the same keys. A send whose task exists returns that task. A lost send enqueues its task again. This holds only inside the key horizon: see [Guarantees That End with Retention](/horsies/configuration/retention-config/#guarantees-that-end-with-retention).
 - Start each workflow with a deterministic workflow id. After a failover, repeat the starts of the period before it with the same ids.
+
+## Statement Deadlines and the Server
+
+Every statement of the core has a deadline on the client. At the deadline, the client sends a cancel request on a second connection and waits for the reply for at most 5 seconds. The cancel request takes at most 5 seconds. When no reply comes, the client discards the connection, and the outcome of the statement is unknown. So a statement ends at most 10 seconds after its deadline. A connection that a cancel request touched is never used again.
+
+The client deadline bounds a lock wait, a frozen server and a black-holed network. A server timer does not: it cannot run on a frozen server, and its reply is lost behind a cut network. A server timer cannot run on a frozen server, so horsies does not use one. Do not set a `statement_timeout` for the horsies role: the core resets the session value to 0 only for a schema change outside a transaction, so every other statement would meet the role timeout. For a schema change that runs outside a transaction (an index build or drop), the core sets the session `statement_timeout` to 0 and sets it back after, so that a default of your role or database does not cancel the change. Migrations run with their own `lock_timeout`.
+
+### PgBouncer and the Cancel Request
+
+In transaction mode, the cancel request goes to PgBouncer, and PgBouncer forwards it to the server connection that is linked to the client. With one PgBouncer process, this works. With several PgBouncer processes behind one address, the request can reach a process that does not know the client.
+
+| PgBouncer setup | Result of a cancel request |
+| --------------- | -------------------------- |
+| One process | The statement ends at the deadline with SQLSTATE 57014 |
+| Several processes with peering (PgBouncer 1.19 and later) | The processes forward the request to the right peer. The statement ends as with one process |
+| Several processes without peering | The request can be lost. The statement ends at its deadline plus 10 seconds, when the client discards the connection. The outcome is unknown, and the server keeps working on the statement until it ends |
+
+Set up peering when you run several PgBouncer processes behind one address. Give each process a `peer_id` and list all peers:
+
+```ini
+[pgbouncer]
+peer_id = 1
+so_reuseport = 1
+
+[peers]
+1 = host=/tmp/pgbouncer1
+2 = host=/tmp/pgbouncer2
+```
+
+See the PgBouncer documentation for the exact keys of your version. The rules for the pool are on [PgBouncer](/horsies/troubleshooting/pgbouncer/).
+
+### Stop Work for a Client That Left
+
+When the client discards a connection, the server can keep working on its last statement until the statement ends or the server next writes to the dead socket. Set `client_connection_check_interval` (PostgreSQL 14 and later) on the server. The server then checks the client socket during a statement and stops the statement when the client has gone. The default is 0 (off). Horsies does not require the setting.
+
+The setting acts only while a statement runs. A session that is idle between statements, such as the session of `horsies upgrade` that holds the advance lock, needs the TCP settings `tcp_keepalives_idle`, `tcp_keepalives_interval`, `tcp_keepalives_count` or `tcp_user_timeout` on the server. See [An Abandoned Drain](/horsies/operations/upgrading-the-release-line/#an-abandoned-drain).
+
+## Choose the Outage Tolerance
+
+`database_outage_tolerance` is required and has no default. It sets how long a worker rides through a database outage, and how many bytes of finished results it holds in memory meanwhile. The API is on [Database Outage Tolerance](/horsies/configuration/app-config/#database-outage-tolerance) (Python), [AppConfig](/horsies/rust/configuration/app-config/) (Rust) and [Recovery](/horsies/typescript/configuration/app-config/#recovery) (TypeScript). The formulas are on [Formulas of the Outage Tolerance](/horsies/workers/heartbeats-recovery/#formulas-of-the-outage-tolerance).
+
+### Choose the Duration
+
+Follow these steps:
+
+1. Find the longest database outage that you want a worker to ride through. For a managed failover, take the longest failover time that your provider states, and add a margin.
+2. Declare that time as `duration` of `OutageTolerance.tolerate`.
+3. Check the maximum. Start the worker: a duration above the maximum is refused at the start, and the message gives the maximum.
+
+| Condition | Result |
+| --------- | ------ |
+| The outage is shorter than `duration` | Workers keep their tasks. Finished results are held and written when the database returns. No task is recovered |
+| The outage is longer than the regain bound and a worker holds a task | The worker kills its children and exits 79. The reaper recovers its tasks after the owner-gone span |
+| `duration` is larger by 10 s | The reaper recovers the tasks of a dead worker 10 s later. A worker rides through 10 s more |
+| `OutageTolerance.none()` | A worker holds no result. Each finished result gets one send. A dead worker is recovered soonest: the regain bound is the regain overhead only |
+
+With the default recovery config and one host in the session URL:
+
+| `database_outage_tolerance` | Rides through | Regain bound | Dead worker recovered after |
+| --------------------------- | ------------- | ------------ | --------------------------- |
+| `none()` | No outage with a held result | 35 s | 50 s plus the reaper pass |
+| `tolerate(duration=25 s, ...)` | 25 s | 60 s | 75 s plus the reaper pass |
+| `tolerate(duration=60 s, ...)` | 60 s | 95 s | 110 s plus the reaper pass |
+| `tolerate(duration=105 s, ...)` | 105 s, the largest | 140 s | 155 s plus the reaper pass |
+
+A duration of 25 s with one host keeps the recovery time of earlier releases. A second host in the session URL adds 20 s to the regain overhead, and lowers the largest duration to 95 s.
+
+### Choose the Held Results Budget
+
+`held_results_budget` is the most bytes of finished results that one worker holds in memory. It is required with `tolerate`, from 1 byte to 16 GiB. A profile can set its own value with `held_results_budget` in `WorkerProfile`.
+
+Rule:
+
+```text
+held_results_budget  >=  seats of the profile  x  95th percentile of the stored result size
+```
+
+The stored result size is the size of the result envelope that horsies writes, not the size of the Python or Rust value.
+
+| Condition | Result |
+| --------- | ------ |
+| The budget meets the rule | Every running task can end and be held |
+| The budget is smaller | The worker still works. The free part of the budget can fall below one seat's share (budget divided by seats). The worker then claims nothing until held ends are written |
+| A result is larger than the free part of the budget | The result is not held. It gets one send at once, and the counter `horsies.finalize.unheld_ends` adds 1. A failed send leaves the task to stale recovery |
+| `OutageTolerance.none()` | Every result gets one send. A profile that sets a budget is refused with `HELD_RESULTS_BUDGET_WITHOUT_TOLERANCE` |
+
+Watch the gauges `horsies.finalize.held_ends` and `horsies.finalize.held_bytes`, and the counter `horsies.finalize.unheld_ends`. A counter that grows with a healthy database says that results do not fit: raise the budget.
+
+### The Memory of Held Results
+
+The held bytes are bounded by the budget `M`. The worker process uses more than `M`. The growth of its memory during an outage has these terms:
+
+```text
+growth  <=  M
+          + H x (overhead per held end)
+          + F x 8 MiB
+          + the results of ends that are not held, each for one send
+```
+
+| Term | Meaning |
+| ---- | ------- |
+| `M` | `held_results_budget` of the profile. It counts the stored result of each held end once |
+| `H` | The held ends: at most one for each seat of the profile |
+| Overhead per held end | The ticket, the task identity and the channel of the end. `M` does not count it, and no measured value exists. Add a margin |
+| `F` | The flushers that write at once: the batch connections of the worker pool less one for the claim pass. Two flush steadily, the rest only when a full batch waits |
+| 8 MiB | The most bytes of one batched write. A single result above 8 MiB is written alone and holds its own size |
+| Ends that are not held | The result lives for one send, at most one statement bound `I` plus 10 s. The body already made it. `M` does not bound it |
+
+The finalize queue holds at most `max(2 x B, H + B + 1)` rows, where `B` is the claim budget: `max(seats + prefetch_buffer, claimed_per_worker)`. A submit on a full queue is answered at once. A held end sends again within its span.
+
+Example: 16 seats, `M` = 256 MiB, 5 batch connections. `F` = 4, so the flushers hold up to 32 MiB. Plan 288 MiB plus the overhead of 16 ends, in addition to the memory of the tasks themselves.
+
+After a database outage, the held ends are sent again after a jitter of at most 5 seconds each, so the ends of one worker do not arrive together.
 
 ## Things to Avoid
 
