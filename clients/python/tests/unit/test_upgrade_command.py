@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import argparse
 import signal
+import sys
 from collections.abc import Generator
+from typing import Any
 from contextlib import contextmanager
 from dataclasses import dataclass
 from unittest import mock
@@ -21,6 +23,7 @@ import pytest
 from pydantic import SecretStr
 
 from horsies._core import CoreCallTimedOut
+from horsies.core import cli
 from horsies.core.app import Horsies
 from horsies.core.cli import upgrade_command
 from horsies.core.models.broker import PostgresConfig
@@ -237,3 +240,36 @@ class TestUpgradeWithdraw:
         assert code == 1
         assert capsys.readouterr().err == 'not requested text\n'
         upgrade.assert_not_called()
+
+
+def _parsed_upgrade_args(
+    monkeypatch: pytest.MonkeyPatch, argv: list[str]
+) -> dict[str, Any]:
+    """The namespace that `horsies <argv>` hands `upgrade_command`."""
+    captured: dict[str, Any] = {}
+
+    def capture(args: argparse.Namespace) -> None:
+        captured.update(args.__dict__)
+
+    monkeypatch.setattr(cli, 'upgrade_command', capture)
+    monkeypatch.setattr(sys, 'argv', ['horsies', *argv])
+    cli.main()
+    return captured
+
+
+class TestUpgradeArguments:
+    """``horsies upgrade`` takes ``--withdraw``, off by default."""
+
+    def test_withdraw_is_off_by_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        args = _parsed_upgrade_args(monkeypatch, ['upgrade', 'my.mod:app'])
+        assert args['command'] == 'upgrade'
+        assert args['withdraw'] is False
+
+    def test_the_withdraw_flag_sets_withdraw(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        args = _parsed_upgrade_args(
+            monkeypatch, ['upgrade', 'my.mod:app', '--withdraw']
+        )
+        assert args['withdraw'] is True
+        assert args['module_positional'] == 'my.mod:app'

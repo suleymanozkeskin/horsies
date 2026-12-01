@@ -1141,8 +1141,8 @@ timeout_minutes = 45
 [[check]]
 id = "s7-11-no-migration-does-not-settle-alone"
 file = "core/src/broker/release_line/upgrade/run.rs"
-find = '''                AdvanceSettle::Settled => Ok(settled),'''
-replace = '''                AdvanceSettle::Settled => Err(UpgradeError::LineChanged),'''
+find = '''            AdvanceSettle::Settled => Ok(()),'''
+replace = '''            AdvanceSettle::Settled => Err(MigrateError::LineChanged),'''
 command = '''cargo test -p horsies-core --lib -- broker::release_line::upgrade::tests::an_advance_with_no_pending_migration_settles_alone broker::migrations::tests::an_upgrade_with_no_pending_migration_settles_alone'''
 expect = "fail"
 timeout_minutes = 45
@@ -1862,8 +1862,10 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_g5heal_07_" }
 [[check]]
 id = "g5-heal-08-refused-migration-not-recorded"
 file = "core/src/broker/release_line/upgrade/run.rs"
-find = '''            record_refusal(port, own, &failure).await;'''
-replace = '''            let _not_recorded = (own, &failure);'''
+find = '''                } => record_refusal(port, own, refused).await,'''
+replace = '''                } => {
+                    let _not_recorded = (own, refused);
+                }'''
 command = 'cargo test -p horsies-core --lib -- broker::release_line::upgrade::tests::a_refused_advance_migration_is_recorded_and_the_run_ends_with_the_install_error broker::release_line::upgrade::tests::a_worker_whose_finish_meets_a_refused_migration_records_it'
 expect = "fail"
 timeout_minutes = 45
@@ -1871,14 +1873,18 @@ timeout_minutes = 45
 [[check]]
 id = "g5-heal-09-install-refusal-never-a-migration"
 file = "core/src/broker/release_line/upgrade/database.rs"
-find = '''            (crate::db::Transience::Permanent, ScriptMigration::Migration { version }) => Some(
-                MigrationFailure::of_refusal(version, cause, &failure.to_string()),
-            ),'''
-replace = '''            (crate::db::Transience::Permanent, ScriptMigration::Migration { version }) => {
-                let _never = (version, cause);
-                None
-            }'''
-command = 'cargo test -p horsies-core --lib -- broker::release_line::upgrade::tests::an_install_refused_in_a_migration_text_for_good_is_a_refused_migration'
+find = '''        (StatementFailure::StatementRefused { cause, .. }, crate::db::Transience::Permanent) => {
+            MigrationRefusal::Refused(MigrationFailure::of_refusal(
+                version,
+                cause,
+                &failure.to_string(),
+            ))
+        }'''
+replace = '''        (StatementFailure::StatementRefused { cause, .. }, crate::db::Transience::Permanent) => {
+            let _never = (version, cause);
+            MigrationRefusal::NotForGood
+        }'''
+command = 'cargo test -p horsies-core --lib -- broker::release_line::upgrade::tests::an_install_refused_in_a_migration_transaction_for_good_is_a_refused_migration'
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_g5heal_09_" }
@@ -1947,8 +1953,8 @@ timeout_minutes = 45
 [[check]]
 id = "g5-order-06-second-exit-drains-again"
 file = "core/src/process_exit.rs"
-find = '''            ExitTurn::AlreadyEnding => wait_for_first_exit(code),'''
-replace = '''            ExitTurn::AlreadyEnding => {}'''
+find = '''            ExitTurn::AlreadyEnding { first_code } => wait_for_first_exit(first_code),'''
+replace = '''            ExitTurn::AlreadyEnding { first_code: _ } => {}'''
 command = 'cargo test -p horsies-core --lib -- process_exit::tests::two_racing_exits_run_the_host_drain_once'
 expect = "fail"
 timeout_minutes = 45
@@ -1968,5 +1974,90 @@ file = "core/src/core/history/rerun/codes.rs"
 find = '''    ValidationFailed,'''
 replace = '''    IdMintRefused,'''
 command = 'cargo test -p horsies-core --lib -- catalog::tests::rerun_codes_match_their_serde_form'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "g5-heal-10-no-install-after-the-finish"
+file = "core/src/broker/postgres.rs"
+find = '''                finish.await?;
+            }
+        }'''
+replace = '''                finish.await?;
+                return Ok(());
+            }
+        }'''
+command = 'cargo test -p horsies-core --lib -- broker::release_line::boot::tests::a_second_worker_that_finds_the_advance_settled_runs_its_own_install'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_g5heal_10_" }
+
+[[check]]
+id = "g5-heal-11-withdraw-after-grace-ignores-a-live-holder"
+file = "core/migrations/1024_advance_self_healing.sql"
+find = '''    IF v_line.state <> 'ADVANCE_REQUESTED' OR v_line.target_line <> p_expected_to_line THEN
+        RETURN QUERY SELECT 'NOT_REQUESTED'::text, NULL::timestamptz, NULL::timestamptz;
+        RETURN;
+    END IF;
+    IF EXISTS ('''
+replace = '''    IF v_line.state <> 'ADVANCE_REQUESTED' OR v_line.target_line <> p_expected_to_line THEN
+        RETURN QUERY SELECT 'NOT_REQUESTED'::text, NULL::timestamptz, NULL::timestamptz;
+        RETURN;
+    END IF;
+    IF false AND EXISTS ('''
+command = 'cargo test -p horsies-core --lib -- sql_tests::release_line_sql::single_session_cases broker::release_line::boot::tests::a_holder_that_comes_back_clears_the_abandonment_record'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_g5heal_11_" }
+
+[[check]]
+id = "g5-heal-12-finish-beside-a-live-holder"
+file = "core/src/broker/release_line/upgrade/run.rs"
+find = '''        HolderTake::HeldElsewhere { .. } => return Ok(FinishEnd::HolderLive),'''
+replace = '''        HolderTake::HeldElsewhere { .. } => {}'''
+command = 'cargo test -p horsies-core --lib -- broker::release_line::upgrade::tests::a_worker_writes_nothing_while_another_session_holds_the_advance'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "g5-heal-13-migration-failure-without-its-version"
+file = "core/src/broker/migrations.rs"
+find = '''        RunFailure::Install(SchemaInstallError::Statement(failure)) => {
+            RunFailure::Install(SchemaInstallError::InMigration { version, failure })
+        }'''
+replace = '''        RunFailure::Install(SchemaInstallError::Statement(failure)) => {
+            let _no_version = version;
+            RunFailure::Install(SchemaInstallError::Statement(failure))
+        }'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_statement_failure_of_a_migration_transaction_carries_its_version'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "g5-order-07-later-exit-uses-its-own-code"
+file = "core/src/process_exit.rs"
+find = '''            ExitTurn::AlreadyEnding { first_code } => wait_for_first_exit(first_code),'''
+replace = '''            ExitTurn::AlreadyEnding { first_code: _ } => wait_for_first_exit(code),'''
+command = 'cargo test -p horsies-core --lib -- process_exit::tests::a_later_exit_ends_the_process_with_the_code_of_the_first_exit'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "g5-order-08-beats-ignore-the-line"
+file = "core/src/worker/runner_beats.rs"
+find = '''        WatchDecision::Superseded { stored } => {
+            end_superseded(&context.preceding, &context.exit, stored)
+        }'''
+replace = '''        WatchDecision::Superseded { .. } => {}'''
+command = 'cargo test -p horsies-core --lib -- worker::runner_beats::fail_closed_tests::beats_that_fail_closed_after_the_line_moved_past_end_the_process_with_82'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "g5-order-09-exit-79-line-without-the-beat-clock"
+file = "core/src/worker/liveness.rs"
+find = '''            uncovered_s = uncovered.as_secs_f64(),'''
+replace = '''            uncovered_ms = uncovered.as_secs_f64() * 1000.0,'''
+command = 'cargo test -p horsies-core --lib -- worker::liveness::tests::the_exit_79_line_names_both_clocks_or_that_the_beats_have_not_started'
 expect = "fail"
 timeout_minutes = 45

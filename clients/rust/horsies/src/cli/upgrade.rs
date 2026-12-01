@@ -18,14 +18,14 @@
 
 use horsies_core::handle::HandleClose;
 use horsies_core::{
-    upgrade_connect_failed_report, upgrade_report, withdraw_report, AdvanceWithdrawn,
-    UpgradeCancel, UpgradeError, UpgradeOutcome, UpgradeReport, WithdrawError,
+    upgrade_connect_failed_report, upgrade_report, UpgradeCancel, UpgradeError, UpgradeOutcome,
+    UpgradeReport,
 };
 
 use crate::check::live_check_handle;
 use crate::process_state::refuse_in_a_fork;
 use crate::signals::stop_on_signals;
-use crate::{Horsies, ValidationReport};
+use crate::{withdraw_report, AdvanceWithdrawn, Horsies, ValidationReport, WithdrawError};
 
 /// Why the run did not start.
 #[derive(Debug)]

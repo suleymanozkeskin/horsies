@@ -62,6 +62,9 @@ pub use crate::config::*;
 pub use crate::error::*;
 pub use horsies_core::core::task::crash_rule::{AttemptCount, CrashRule};
 pub use horsies_core::handle::CoreConnection;
+// `horsies upgrade --withdraw`: the outcome, the error and the report of a
+// withdraw of an advance request (core `PostgresBroker::withdraw_advance`).
+pub use horsies_core::{withdraw_report, AdvanceWithdrawn, WithdrawError};
 
 pub use crate::check::*;
 pub use crate::child::*;

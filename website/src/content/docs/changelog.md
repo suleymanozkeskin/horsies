@@ -23,16 +23,21 @@ there is no migration contract between pre-1.0 versions.
   read that finds a live holder, clears the record, so only a span with no
   holder counts. Supervisors restart a worker that exits 82 with backoff.
   New `horsies upgrade --withdraw` (Python, Rust; core
-  `PostgresBroker::withdraw_advance`, report `withdraw_report`) withdraws a
-  request that no running `horsies upgrade` holds at once, with the outcome
-  `WITHDRAWN`, or refuses with `NOT_REQUESTED`, `ADVANCE_IN_PROGRESS`,
+  `PostgresBroker::withdraw_advance`, report `withdraw_report`, outcome
+  `AdvanceWithdrawn` and error `WithdrawError`, re-exported by the Rust
+  client) withdraws a request that no running `horsies upgrade` holds at
+  once, with the outcome `WITHDRAWN`, or refuses with `NOT_REQUESTED`, `ADVANCE_IN_PROGRESS`,
   `MIGRATION_STARTED`, `LINE_CHANGED`, `POOL_SETTINGS_REFUSED`,
   `DATABASE_UNAVAILABLE` or `ROW_DECODE` (exit 1). A run of `horsies upgrade`
   never withdraws its own request. A worker of the newer line whose start
   finds `MIGRATING` to its own line with no holder finishes the advance under
   the advance holder lock and the install lock: the rest of the chain, or
-  the settle alone when no migration is pending. An advance migration that
-  the server refuses with a permanent SQLSTATE is recorded on the release
+  the settle alone when no migration is pending; then, as a worker that
+  finds the advance already settled, it runs its own install (the client
+  family check and the pending migrations of the line). `ADVANCE_IN_PROGRESS`
+  names any session that holds the advance: a running `horsies upgrade`, or
+  a worker that finishes it. A statement of an advance migration that the
+  server refuses with a permanent SQLSTATE is recorded on the release
   line (`migration_failed_at`, `migration_failed_version`,
   `migration_failed_sqlstate`, `migration_failure`); while it is recorded,
   no worker tries the advance again (the start is refused as
@@ -55,9 +60,10 @@ there is no migration contract between pre-1.0 versions.
   that decision gives one; during its 120 s grace the liveness watchdog
   still ends the process with 82 or 79. A worker that holds no task never
   exits 79. The log line of an exit 79 names both `unconfirmed_s` and
-  `uncovered_s` (or `runner_beats = "not started"`). The process exits once:
-  a second watchdog that ends it at the same time runs no second host
-  drain, and ends the process itself only past 3 s.
+  `uncovered_s` (or `runner_beats = "not started"`). The process exits once,
+  with the code of the first exit: a second watchdog that ends it at the
+  same time runs no second host drain, and past 3 s ends the process itself
+  with that first code.
 
 - **Breaking: the mint failure of a plain rerun is `ValidationFailed`.** A
   rerun in the app's transaction whose new task id cannot be minted fails
