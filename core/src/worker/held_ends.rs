@@ -327,6 +327,17 @@ impl HeldEnds {
         ledger.held_count > 0 || ledger.handed_over > 0 || ledger.unheld_sends > 0
     }
 
+    /// The ends whose write has not settled now: held, handed over to their
+    /// writer and not read yet, or in their one send. The worker stop reads
+    /// it when its outcome write drain ends with writes still running.
+    pub(crate) fn ends_in_flight(&self) -> usize {
+        let ledger = *self.lock();
+        ledger
+            .held_count
+            .saturating_add(ledger.handed_over)
+            .saturating_add(ledger.unheld_sends)
+    }
+
     /// Count one attempt as held for liveness from now until the returned
     /// hand-over drops. The slot keeps the returned guard while it holds the
     /// run; from the drop of the guard to the drop of the hand-over, the

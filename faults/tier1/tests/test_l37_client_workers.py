@@ -16,7 +16,8 @@ failure in one client/sub-case never colours another cell:
   (``COMPLETED`` on attempt 2 with ``<= 1`` fenced external write) tasks.
 - ``L37-rust-L3-start`` / ``L37-ts-L3-start`` (``unstarted-is-not-a-crash/clients``):
   downstream ``reset_peer`` hitting ``horsies_start_attempt`` replies after
-  commit (expected ``RED`` until ``horsies_release_unstarted_attempt`` merges).
+  commit, proven via ``horsies_finalize_unstarted_released_total{from="running"} >= 1``
+  and public ``claim_count >= 2``.
 - ``L37-rust-L3-claim`` / ``L37-ts-L3-claim``
   (``unstarted-is-not-a-crash/lost-claim-reply-clients``): downstream
   ``reset_peer`` during a 20-task claim burst, proving orphan ``CLAIMED`` rows
@@ -60,6 +61,7 @@ from faults.tier1.harness.invariants import (
     ExitExpectation,
     check_client_db_invariants,
 )
+from faults.tier1.harness.metrics import WorkerMetricsClient, parse_unstarted_released
 from faults.tier1.harness.report import RowRecord
 from faults.tier1.harness.verdicts import (
     L2Observation,
@@ -121,6 +123,9 @@ from faults.tier1.tests.test_l03_claim_reply_reset_peer import (
 )
 from faults.tier1.tests.test_l03_claim_reply_reset_peer import (
     INJECT_MAX_ATTEMPTS as L3_INJECT_MAX_ATTEMPTS,
+)
+from faults.tier1.tests.test_l03_claim_reply_reset_peer import (
+    L3_START_INJECT_MAX_ATTEMPTS,
 )
 from faults.tier1.tests.test_l03_claim_reply_reset_peer import (
     POST_ORPHAN_OBSERVED_SETTLE_S as L3_POST_ORPHAN_OBSERVED_SETTLE_S,
@@ -195,7 +200,6 @@ L3_START_WARMUP_COUNT: Final = WORKER_ISOLATED_COUNT
 L3_START_WARMUP_SLEEP_MS: Final = 250
 L3_START_WARMUP_WAIT_S: Final = 30.0
 L3_START_PROBE_SLEEP_MS: Final = 0
-L3_START_BODY_GRACE_S: Final = 0.3
 L3_START_WAIT_MIN_S: Final = 90.0
 L3_START_REAPER_CYCLES: Final = 4
 
@@ -226,6 +230,7 @@ class ClientSpec:
     ctl_prefix: tuple[str, ...]
     direct_db_url: str
     db_name: str
+    metrics_url: str
 
 
 def _derive_client_db_url(base_url: str, db_name: str, app_name: str) -> str:
@@ -265,6 +270,7 @@ def _build_client_spec(env: FaultEnv, client: L37Client) -> ClientSpec:
                 ctl_prefix=('horsies-fault-rust', 'ctl'),
                 direct_db_url=rust_db_url,
                 db_name='horsies_faults_rust',
+                metrics_url='http://worker-rust:9100',
             )
         case L37Client.TYPESCRIPT:
             ts_db_url = os.environ.get(
@@ -288,6 +294,7 @@ def _build_client_spec(env: FaultEnv, client: L37Client) -> ClientSpec:
                 ctl_prefix=('node', '/workspace/faults/tier1/clients/typescript/main.ts', 'ctl'),
                 direct_db_url=ts_db_url,
                 db_name='horsies_faults_ts',
+                metrics_url='http://worker-ts:9100',
             )
 
 
@@ -1065,8 +1072,8 @@ async def _execute_client_l3_start_row(env: FaultEnv, client: L37Client, *, row_
         'every task runs its body once and completes'
     )
     precondition_label = (
-        f'{spec.display_name} worker container built and created; '
-        'expected RED until horsies_release_unstarted_attempt merges'
+        f'{spec.display_name} worker container built and created with --metrics-listen; '
+        'horsies_release_unstarted_attempt active'
     )
     if not _prepare_client_environment(
         env,
@@ -1084,6 +1091,7 @@ async def _execute_client_l3_start_row(env: FaultEnv, client: L37Client, *, row_
     try:
         env.clear_fault_injected()
         await _start_client_worker_ready(env, spec, expected_task_ids=expected_task_ids)
+        metrics_client = WorkerMetricsClient(spec.metrics_url)
 
         run_id = env.new_run_id(f'l37_{spec.client.value}_l3_start')
         # Warm all isolated child connections through worker-pg before injecting reset_peer.
@@ -1108,9 +1116,20 @@ async def _execute_client_l3_start_row(env: FaultEnv, client: L37Client, *, row_
         )
         await asyncio.sleep(L3_IDLE_POOL_SETTLE_S)
 
+        metrics_scraped = False
+        before_unstarted = {'claimed': 0, 'running': 0}
+        after_unstarted = {'claimed': 0, 'running': 0}
+        try:
+            before_unstarted = parse_unstarted_released(
+                await asyncio.to_thread(metrics_client.get_metrics_text),
+            )
+            after_unstarted = dict(before_unstarted)
+            metrics_scraped = True
+        except Exception:
+            metrics_scraped = False
+
         all_task_ids: list[str] = []
         all_terminal_details: list[dict[str, Any]] = []
-        unstarted_running_observed_ids: set[str] = set()
         reset_toxic_proven = False
         dropped_backend_pids: set[int] = set()
         inject_attempts = 0
@@ -1123,7 +1142,7 @@ async def _execute_client_l3_start_row(env: FaultEnv, client: L37Client, *, row_
             + L3_WAIT_MARGIN_S,
         )
 
-        for attempt_idx in range(L3_INJECT_MAX_ATTEMPTS):
+        for attempt_idx in range(L3_START_INJECT_MAX_ATTEMPTS):
             inject_attempts = attempt_idx + 1
             env.clear_fault_injected()
             batch_ids: list[str] = []
@@ -1177,7 +1196,6 @@ async def _execute_client_l3_start_row(env: FaultEnv, client: L37Client, *, row_
                 all_task_ids.extend(batch_ids)
                 expected_task_ids.extend(batch_ids)
 
-                first_running_seen_at: dict[str, float] = {}
                 burst_deadline = time.monotonic() + L3_BURST_WINDOW_S
                 polled_once = False
                 while not polled_once or time.monotonic() < burst_deadline:
@@ -1189,23 +1207,19 @@ async def _execute_client_l3_start_row(env: FaultEnv, client: L37Client, *, row_
                         ),
                     )
                     dropped_backend_pids.update(pre_pids - cur_pids)
-                    details = await _ctl_json(env, spec, ['task-details', *batch_ids])
-                    now = time.monotonic()
-                    for tid, detail in zip(batch_ids, details, strict=True):
-                        if (
-                            isinstance(detail, dict)
-                            and detail.get('status') == 'RUNNING'
-                            and detail.get('started_at') is not None
-                        ):
-                            first_seen = first_running_seen_at.setdefault(tid, now)
-                            if (now - first_seen) >= L3_START_BODY_GRACE_S and not env.read_jsonl(
-                                run_id,
-                                f'body_{tid}.jsonl',
+                    if metrics_scraped:
+                        try:
+                            cur_unstarted = parse_unstarted_released(
+                                await asyncio.to_thread(metrics_client.get_metrics_text),
+                            )
+                            if (
+                                cur_unstarted['running'] - before_unstarted['running'] >= 1
+                                and dropped_backend_pids
                             ):
-                                unstarted_running_observed_ids.add(tid)
-                    if unstarted_running_observed_ids and dropped_backend_pids:
-                        await asyncio.sleep(L3_POST_ORPHAN_OBSERVED_SETTLE_S)
-                        break
+                                await asyncio.sleep(L3_POST_ORPHAN_OBSERVED_SETTLE_S)
+                                break
+                        except Exception:
+                            pass
                     await asyncio.sleep(L3_BURST_POLL_S)
             finally:
                 env.write_gate(run_id, gate_name)
@@ -1233,6 +1247,15 @@ async def _execute_client_l3_start_row(env: FaultEnv, client: L37Client, *, row_
             )
             all_terminal_details.extend(batch_terminal)
 
+            if metrics_scraped:
+                try:
+                    after_unstarted = parse_unstarted_released(
+                        await asyncio.to_thread(metrics_client.get_metrics_text),
+                    )
+                except Exception:
+                    metrics_scraped = False
+
+            running_delta = after_unstarted['running'] - before_unstarted['running']
             batch_unstarted_crashed = sum(
                 1
                 for d in batch_terminal
@@ -1241,17 +1264,37 @@ async def _execute_client_l3_start_row(env: FaultEnv, client: L37Client, *, row_
                 and _extract_reclaim_stats_json(d)[2]
                 and not env.read_jsonl(run_id, f'body_{d["task_id"]}.jsonl')
             )
-            if dropped_backend_pids and (
-                batch_unstarted_crashed > 0 or unstarted_running_observed_ids
-            ):
+            if dropped_backend_pids and (running_delta >= 1 or batch_unstarted_crashed > 0):
                 break
-            if attempt_idx + 1 < L3_INJECT_MAX_ATTEMPTS:
+            if attempt_idx + 1 < L3_START_INJECT_MAX_ATTEMPTS:
                 await asyncio.sleep(L3_IDLE_POOL_SETTLE_S)
 
         t_done = time.monotonic()
         worker_state = env.docker.inspect(spec.worker_service)
 
+        if metrics_scraped:
+            try:
+                after_unstarted = parse_unstarted_released(
+                    await asyncio.to_thread(metrics_client.get_metrics_text),
+                )
+            except Exception:
+                metrics_scraped = False
+
+        running_delta = (
+            max(0, after_unstarted['running'] - before_unstarted['running'])
+            if metrics_scraped
+            else 0
+        )
+        claimed_delta = (
+            max(0, after_unstarted['claimed'] - before_unstarted['claimed'])
+            if metrics_scraped
+            else 0
+        )
+
         completed = 0
+        single_attempt_completed = 0
+        multi_claim_completed = 0
+        extra_claims_on_completed = 0
         unstarted_crashed_count = 0
         double_body_run_count = 0
         failed_details: list[dict[str, Any]] = []
@@ -1260,10 +1303,15 @@ async def _execute_client_l3_start_row(env: FaultEnv, client: L37Client, *, row_
             body_runs = len(env.read_jsonl(run_id, f'body_{tid}.jsonl'))
             if body_runs > 1:
                 double_body_run_count += 1
+            claim_count, delay_s, recorded_by_recovery = _extract_reclaim_stats_json(d)
             if d.get('status') == 'COMPLETED':
                 completed += 1
+                if len(d.get('attempts') or []) == 1:
+                    single_attempt_completed += 1
+                if claim_count >= 2:
+                    multi_claim_completed += 1
+                    extra_claims_on_completed += claim_count - 1
                 continue
-            claim_count, delay_s, recorded_by_recovery = _extract_reclaim_stats_json(d)
             if (
                 d.get('status') == 'FAILED'
                 and d.get('error_code') == 'WORKER_CRASHED'
@@ -1292,7 +1340,12 @@ async def _execute_client_l3_start_row(env: FaultEnv, client: L37Client, *, row_
                 worker_running=worker_state.running,
                 reset_toxic_proven=reset_toxic_proven,
                 dropped_backend_count=len(dropped_backend_pids),
-                unstarted_running_observed_count=len(unstarted_running_observed_ids),
+                metrics_scraped=metrics_scraped,
+                unstarted_released_from_running_delta=running_delta,
+                unstarted_released_from_claimed_delta=claimed_delta,
+                multi_claim_completed_count=multi_claim_completed,
+                extra_claims_on_completed_tasks=extra_claims_on_completed,
+                single_attempt_completed_count=single_attempt_completed,
                 unstarted_crashed_count=unstarted_crashed_count,
                 double_body_run_count=double_body_run_count,
             ),
@@ -1308,7 +1361,11 @@ async def _execute_client_l3_start_row(env: FaultEnv, client: L37Client, *, row_
             summary=(
                 f'{completed}/{len(all_task_ids)} COMPLETED in {round(t_done - t_clear, 2)}s '
                 f'after toxic clear (dropped_backends={len(dropped_backend_pids)}, '
-                f'unstarted_running_observed={len(unstarted_running_observed_ids)}, '
+                f'unstarted_released_running_delta={running_delta}, '
+                f'unstarted_released_claimed_delta={claimed_delta}, '
+                f'multi_claim_completed={multi_claim_completed}, '
+                f'extra_claims={extra_claims_on_completed}, '
+                f'single_attempt={single_attempt_completed}/{len(all_task_ids)}, '
                 f'unstarted_crashed={unstarted_crashed_count}, '
                 f'double_body_runs={double_body_run_count}, '
                 f'attempts={inject_attempts}, worker_running={worker_state.running})'
@@ -1320,13 +1377,19 @@ async def _execute_client_l3_start_row(env: FaultEnv, client: L37Client, *, row_
             metrics={
                 'task_count': len(all_task_ids),
                 'completed': completed,
+                'single_attempt_completed': single_attempt_completed,
+                'multi_claim_completed': multi_claim_completed,
+                'extra_claims_on_completed': extra_claims_on_completed,
                 'failed': len(failed_details),
                 'failed_details': failed_details,
                 'inject_attempts': inject_attempts,
                 'reset_toxic_proven': reset_toxic_proven,
                 'dropped_backend_count': len(dropped_backend_pids),
-                'unstarted_running_observed_ids': sorted(unstarted_running_observed_ids),
-                'unstarted_running_observed_count': len(unstarted_running_observed_ids),
+                'metrics_scraped': metrics_scraped,
+                'unstarted_released_before': before_unstarted,
+                'unstarted_released_after': after_unstarted,
+                'unstarted_released_running_delta': running_delta,
+                'unstarted_released_claimed_delta': claimed_delta,
                 'unstarted_crashed_count': unstarted_crashed_count,
                 'double_body_run_count': double_body_run_count,
                 'drain_after_clear_s': round(t_done - t_clear, 2),

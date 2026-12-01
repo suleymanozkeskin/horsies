@@ -31,7 +31,7 @@ pub(crate) struct LivenessRecord {
     /// The duration of the app's declared outage tolerance; zero for none.
     pub(crate) outage_tolerance: Duration,
     /// The longest time from the worker's stop until its liveness lock is
-    /// free (`crate::worker::worker::lock_release_bound`).
+    /// free (`crate::worker::stop_bounds::lock_release_bound`).
     pub(crate) lock_release_bound: Duration,
 }
 

@@ -28,6 +28,7 @@ pub mod retry;
 pub mod run_end;
 pub mod runner_beats;
 pub mod scheduler;
+pub(crate) mod stop_bounds;
 mod supervision;
 mod thread_dispatch;
 #[expect(

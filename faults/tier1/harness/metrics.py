@@ -85,6 +85,22 @@ def parse_claim_passes(text: str) -> dict[str, int]:
     }
 
 
+def parse_unstarted_released(text: str) -> dict[str, int]:
+    """Parse ``horsies_finalize_unstarted_released_total`` counts by ``from`` label. Pure."""
+    return {
+        src: int(
+            round(
+                parse_prometheus_counter_sum(
+                    text,
+                    'horsies_finalize_unstarted_released_total',
+                    labels={'from': src},
+                ),
+            ),
+        )
+        for src in ('claimed', 'running')
+    }
+
+
 def parse_recovery_pass_failures(text: str, *, step: str) -> int:
     """Parse ``horsies_recovery_pass_failures_total`` for one recovery ``step``. Pure."""
     return int(
