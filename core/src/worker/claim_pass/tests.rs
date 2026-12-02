@@ -235,7 +235,7 @@ async fn claim_for_dispatch<S: ClaimPassSteps>(
     telemetry: &WorkerTelemetry,
 ) -> Result<ClaimedForDispatch, BrokerError> {
     let stop = CancellationToken::new();
-    match super::claim_for_dispatch(steps, request, registered, telemetry, &stop).await? {
+    match super::claim_for_dispatch(steps, request, registered, telemetry, &stop, &NoProbe).await? {
         ClaimPassEnd::Ran(claimed) => Ok(claimed),
         ClaimPassEnd::CutAtStop { claimed } => {
             panic!("a pass with no stop asked was cut after claiming {claimed} rows")
@@ -765,6 +765,7 @@ async fn a_failed_unregistered_return_still_dispatches_the_registered_rows() {
         &registered(&[("here", ISOLATED)]),
         &WorkerTelemetry::Off,
         &CancellationToken::new(),
+        &NoProbe,
     )
     .await
     .expect("a failed return is not an error of the pass");
@@ -1120,6 +1121,7 @@ async fn a_stop_during_the_claim_skips_the_later_steps_of_the_pass() {
         &registered(&[("node_task", ISOLATED), ("now_def", ISOLATED)]),
         &WorkerTelemetry::Off,
         &steps.stop,
+        &NoProbe,
     )
     .await
     .expect("the scripted pass");
@@ -1151,4 +1153,252 @@ async fn a_pass_with_no_stop_runs_the_workflow_filter_and_the_class_return() {
 
     assert_eq!(steps.filtered().len(), 1);
     assert_eq!(steps.returned().len(), 1);
+}
+
+// ---------------------------------------------------------------------------
+// The /livez turn of the claim loop
+// ---------------------------------------------------------------------------
+
+/// A step turn that no probe reads.
+struct NoProbe;
+
+impl StepTurn for NoProbe {
+    fn step_starts(&self) {}
+}
+
+/// The events of one pass in order: `turn`, or the name of a database step.
+type PassLog = Mutex<Vec<&'static str>>;
+
+fn log_event(log: &PassLog, event: &'static str) {
+    log.lock().expect("log lock").push(event);
+}
+
+/// A step turn that writes `turn` into the log of the pass.
+struct LoggedTurn<'a> {
+    log: &'a PassLog,
+}
+
+impl StepTurn for LoggedTurn<'_> {
+    fn step_starts(&self) {
+        log_event(self.log, "turn");
+    }
+}
+
+/// Scripted steps that write the name of each step into the log of the
+/// pass when it runs.
+struct LoggedSteps<'a> {
+    steps: ScriptedSteps,
+    log: &'a PassLog,
+}
+
+impl ClaimPassSteps for LoggedSteps<'_> {
+    async fn claim(&self, request: &ClaimPassRequest) -> Result<ClaimPass, BrokerError> {
+        log_event(self.log, "claim");
+        self.steps.claim(request).await
+    }
+
+    async fn non_runnable_workflow_tasks(
+        &self,
+        claims: &[(Uuid, DateTime<Utc>)],
+    ) -> Result<Vec<Uuid>, BrokerError> {
+        log_event(self.log, "workflow filter");
+        self.steps.non_runnable_workflow_tasks(claims).await
+    }
+
+    async fn return_as_isolated(
+        &self,
+        claims: &[(Uuid, DateTime<Utc>)],
+    ) -> Result<Vec<(Uuid, ReleaseOutcome)>, BrokerError> {
+        log_event(self.log, "class return");
+        self.steps.return_as_isolated(claims).await
+    }
+
+    async fn return_unregistered(
+        &self,
+        claims: &[(Uuid, DateTime<Utc>)],
+    ) -> Result<Vec<(Uuid, UnregisteredReturn)>, BrokerError> {
+        log_event(self.log, "unregistered return");
+        self.steps.return_unregistered(claims).await
+    }
+}
+
+/// The events of a pass over `rows`, with `node_task` and `now_def`
+/// registered as isolated functions.
+async fn pass_log(rows: Vec<ClaimedRow>) -> Vec<&'static str> {
+    let log = PassLog::default();
+    let steps = LoggedSteps {
+        steps: ScriptedSteps::new(rows, ClaimTake::Full),
+        log: &log,
+    };
+    let end = super::claim_for_dispatch(
+        &steps,
+        &request(one_isolated_child()),
+        &registered(&[("node_task", ISOLATED), ("now_def", ISOLATED)]),
+        &WorkerTelemetry::Off,
+        &CancellationToken::new(),
+        &LoggedTurn { log: &log },
+    )
+    .await
+    .expect("the scripted pass");
+    assert!(matches!(end, ClaimPassEnd::Ran(_)), "{end:?}");
+    drop(steps);
+    log.into_inner().expect("log lock")
+}
+
+/// Each database step of a pass moves the `/livez` turn just before it
+/// runs: the claim, the workflow filter, the return of the rows of another
+/// class and the return of unregistered claims. So no step runs on the
+/// deadline that the loop or an earlier step set.
+#[tokio::test]
+async fn each_database_step_of_a_pass_moves_the_turn_first() {
+    let events = pass_log(vec![
+        workflow_row("t1"),
+        row("t2", "now_def", SHARED_ASYNC),
+        row("t3", "elsewhere", ISOLATED),
+    ])
+    .await;
+
+    assert_eq!(
+        events,
+        vec![
+            "turn",
+            "claim",
+            "turn",
+            "workflow filter",
+            "turn",
+            "class return",
+            "turn",
+            "unregistered return",
+        ]
+    );
+}
+
+/// A pass whose rows need no statement after the claim moves the turn once,
+/// before the claim.
+#[tokio::test]
+async fn a_pass_with_no_statement_after_the_claim_moves_the_turn_once() {
+    let events = pass_log(vec![row("t1", "now_def", ISOLATED)]).await;
+
+    assert_eq!(events, vec!["turn", "claim"]);
+}
+
+/// The `/livez` answer that the claim loop of a worker endpoint gives during
+/// a claim pass.
+#[cfg(feature = "metrics-endpoint")]
+mod livez {
+    use std::num::NonZeroUsize;
+    use std::time::{Duration, Instant};
+
+    use super::*;
+    use crate::core::config::recovery::RecoveryConfig;
+    use crate::telemetry::listen::ListenAddress;
+    use crate::test_support::telemetry::worker_registry;
+    use crate::worker::executor::slots::{ChildLayout, PoolBoard};
+    use crate::worker::liveness::LockHoldView;
+    use crate::worker::metrics_endpoint::{ListenEndpoint, WorkerEndpoint};
+    use crate::worker::probes::{LiveAnswer, ServingFacts, WorkerProbes, LIVEZ_TURN_ALLOWANCE};
+    use crate::worker::stop_bounds::ClaimPassBound;
+
+    /// Steps whose claim reads the `/livez` answer of `probes` at its own
+    /// start plus each time of `reads`, and takes no row.
+    struct ProbedClaim<'a> {
+        probes: &'a WorkerProbes,
+        reads: [Duration; 2],
+        answers: Mutex<Vec<LiveAnswer>>,
+    }
+
+    impl ClaimPassSteps for ProbedClaim<'_> {
+        async fn claim(&self, _request: &ClaimPassRequest) -> Result<ClaimPass, BrokerError> {
+            let started = Instant::now();
+            let answers = self
+                .reads
+                .iter()
+                .map(|after| self.probes.live_at(started + *after))
+                .collect();
+            *self.answers.lock().expect("answers lock") = answers;
+            Ok(ClaimPass {
+                claimed: Vec::new(),
+                take: ClaimTake::Full,
+            })
+        }
+
+        async fn non_runnable_workflow_tasks(
+            &self,
+            _claims: &[(Uuid, DateTime<Utc>)],
+        ) -> Result<Vec<Uuid>, BrokerError> {
+            Ok(Vec::new())
+        }
+
+        async fn return_as_isolated(
+            &self,
+            _claims: &[(Uuid, DateTime<Utc>)],
+        ) -> Result<Vec<(Uuid, ReleaseOutcome)>, BrokerError> {
+            Ok(Vec::new())
+        }
+
+        async fn return_unregistered(
+            &self,
+            _claims: &[(Uuid, DateTime<Utc>)],
+        ) -> Result<Vec<(Uuid, UnregisteredReturn)>, BrokerError> {
+            Ok(Vec::new())
+        }
+    }
+
+    /// A worker at the default runner heartbeat interval: one statement of a
+    /// pass ends by its 30 s deadline plus the 10 s cancel grace, longer than
+    /// the probe allowance alone. A claim that runs to that bound on a slow
+    /// database keeps `/livez` live, because the pass moved the turn before
+    /// it; a claim that has not ended by its bound plus the allowance turns
+    /// `/livez` late, so a stuck loop still fails the probe.
+    #[tokio::test]
+    async fn a_step_that_runs_to_its_bound_keeps_livez_live_and_a_stuck_step_turns_it_late() {
+        let address = ListenAddress::parse("127.0.0.1:9464").expect("a valid address");
+        let listen = Arc::new(ListenEndpoint::new(address, worker_registry()));
+        listen.probes().claiming(ServingFacts {
+            board: Arc::new(PoolBoard::new(ChildLayout {
+                isolated: 1,
+                shared_async: 0,
+                shared_thread: 0,
+            })),
+            lock: LockHoldView::held_for_test(),
+        });
+        let endpoint = WorkerEndpoint::Listen(Arc::clone(&listen));
+        let step_bound = ClaimPassBound::of_worker(
+            NonZeroUsize::MIN,
+            Duration::from_millis(RecoveryConfig::default().runner_heartbeat_interval_ms),
+        );
+        assert!(step_bound.get() > LIVEZ_TURN_ALLOWANCE, "{step_bound:?}");
+        let stuck = step_bound
+            .get()
+            .saturating_add(LIVEZ_TURN_ALLOWANCE)
+            .saturating_add(Duration::from_secs(1));
+        let steps = ProbedClaim {
+            probes: listen.probes(),
+            reads: [step_bound.get(), stuck],
+            answers: Mutex::new(Vec::new()),
+        };
+        // The turn that the claim loop sets before the pass.
+        endpoint.claim_turn_within(Duration::ZERO);
+
+        let end = crate::worker::claim_pass::claim_for_dispatch(
+            &steps,
+            &request(one_isolated_child()),
+            &RegisteredClasses::default(),
+            &WorkerTelemetry::Off,
+            &CancellationToken::new(),
+            &EndpointStepTurn::new(&endpoint, step_bound),
+        )
+        .await
+        .expect("the scripted pass");
+
+        assert!(matches!(end, ClaimPassEnd::Ran(_)), "{end:?}");
+        let answers = steps.answers.lock().expect("answers lock").clone();
+        assert_eq!(answers.len(), 2, "{answers:?}");
+        assert_eq!(answers[0], LiveAnswer::ClaimLoopTurning);
+        assert!(
+            matches!(answers[1], LiveAnswer::ClaimLoopLate { .. }),
+            "{:?}",
+            answers[1]
+        );
+    }
 }

@@ -236,3 +236,81 @@ replace = '    let written = text.len() as libc::ssize_t;'
 command = 'cargo test -p horsies-core --lib -- worker::executor::supervisor::spawner::preload::tests::a_forked_child_holds_the_raised_oom_score_of_the_preload_process --exact'
 expect = "fail"
 timeout_minutes = 45
+
+
+# ---- The /livez turn moves before each database step of a claim pass ----
+
+[[check]]
+id = "livez-turn-before-the-claim"
+file = "core/src/worker/claim_pass.rs"
+find = '''    turn.step_starts();
+    let pass = steps.claim(request).await?;'''
+replace = '    let pass = steps.claim(request).await?;'
+command = 'cargo test -p horsies-core --lib --features web -- worker::claim_pass::tests::'
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "livez-turn-before-the-workflow-filter"
+file = "core/src/worker/claim_pass.rs"
+find = '''            turn.step_starts();
+            let dropped = steps.non_runnable_workflow_tasks(&claims).await?;'''
+replace = '            let dropped = steps.non_runnable_workflow_tasks(&claims).await?;'
+command = 'cargo test -p horsies-core --lib --features web -- worker::claim_pass::tests::each_database_step_of_a_pass_moves_the_turn_first --exact'
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "livez-turn-before-the-class-return"
+file = "core/src/worker/claim_pass.rs"
+find = '''    turn.step_starts();
+    let outcomes = steps.return_as_isolated(&claims).await?;'''
+replace = '    let outcomes = steps.return_as_isolated(&claims).await?;'
+command = 'cargo test -p horsies-core --lib --features web -- worker::claim_pass::tests::each_database_step_of_a_pass_moves_the_turn_first --exact'
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "livez-turn-before-the-unregistered-return"
+file = "core/src/worker/claim_pass.rs"
+find = '''    turn.step_starts();
+    let outcomes: HashMap<Uuid, UnregisteredReturn> = match steps.return_unregistered(&claims).await'''
+replace = '    let outcomes: HashMap<Uuid, UnregisteredReturn> = match steps.return_unregistered(&claims).await'
+command = 'cargo test -p horsies-core --lib --features web -- worker::claim_pass::tests::each_database_step_of_a_pass_moves_the_turn_first --exact'
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "livez-turn-before-the-start-check"
+file = "core/src/worker/queue_cap_hold.rs"
+find = '''    turn.step_starts();
+    let starts = count_queue_starts('''
+replace = '    let starts = count_queue_starts('
+command = 'cargo test -p horsies-core --lib --features web -- broker::lifecycle_tests::soft_cap_start_check::the_start_check_moves_the_turn_only_before_its_statement --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_e1turn_" }
+
+
+[[check]]
+id = "livez-step-turn-allows-the-step-bound"
+file = "core/src/worker/claim_pass.rs"
+find = '        self.endpoint.claim_turn_within(self.step_bound.get());'
+replace = '        self.endpoint.claim_turn_within(std::time::Duration::ZERO);'
+command = 'cargo test -p horsies-core --lib --features web -- worker::claim_pass::tests::livez::a_step_that_runs_to_its_bound_keeps_livez_live_and_a_stuck_step_turns_it_late --exact'
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "livez-step-turn-fails-a-stuck-step"
+file = "core/src/worker/claim_pass.rs"
+find = '        self.endpoint.claim_turn_within(self.step_bound.get());'
+replace = '        self.endpoint.claim_turn_within(self.step_bound.get().saturating_mul(2));'
+command = 'cargo test -p horsies-core --lib --features web -- worker::claim_pass::tests::livez::a_step_that_runs_to_its_bound_keeps_livez_live_and_a_stuck_step_turns_it_late --exact'
+expect = "fail"
+timeout_minutes = 45

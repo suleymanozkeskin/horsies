@@ -38,6 +38,7 @@ use crate::broker::claims::{
     count_queue_starts, ClaimedRow, QueueStartCheck, QueueStarts, TakenPerBudget,
 };
 use crate::broker::{BrokerError, PostgresBroker};
+use crate::worker::claim_pass::StepTurn;
 use crate::worker::executor::slots::{ExecutionClass, FreeCapacity};
 
 #[cfg(test)]
@@ -285,7 +286,8 @@ impl QueueCapHold {
 /// for and that a free child of their budget takes now. `free` reads the
 /// free capacity of each budget; it runs after the count, so the admitted
 /// rows meet the children that are free at their submit. No statement when
-/// no row is held.
+/// no row is held. `turn` moves before the statement, as before each
+/// database step of the claim pass.
 ///
 /// Errors: the [`BrokerError`] of the core pools or of the count. The held
 /// rows stay held, and nothing is admitted.
@@ -294,11 +296,13 @@ pub async fn admit_held_rows(
     worker_id: &str,
     hold: &mut QueueCapHold,
     free: impl FnOnce() -> FreeCapacity,
+    turn: &impl StepTurn,
 ) -> Result<Vec<AdmittedRow>, BrokerError> {
     let Some(check) = hold.check(worker_id) else {
         return Ok(Vec::new());
     };
     let (open, _write) = broker.core_pools_for_write()?;
+    turn.step_starts();
     let starts = count_queue_starts(open.main(), broker.statement_log(), &check).await?;
     Ok(hold.admit(&starts, &free()))
 }

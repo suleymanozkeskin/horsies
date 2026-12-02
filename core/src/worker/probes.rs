@@ -11,11 +11,15 @@
 //!   database start, the listener, the liveness lock) and the stop (the
 //!   drain timeout) has its own bound, and a step that passes it ends the
 //!   run.
-//! - Claim loop: before each pass and before each wait, the loop sets the
-//!   deadline of its next turn: the bound of the wait (the poll interval or
-//!   the backoff delay) plus [`LIVEZ_TURN_ALLOWANCE`]. Live while the clock
-//!   is at or before the deadline; past it, the loop is stuck (a pass that
-//!   does not end, or a process runtime that does not run the loop).
+//! - Claim loop: before each pass, before each database step of a pass and
+//!   before each wait, the loop sets the deadline of its next turn: the
+//!   bound of what runs next plus [`LIVEZ_TURN_ALLOWANCE`]. The bound of a
+//!   database step is the bound of the longest step of a claim pass of the
+//!   worker (its statements, each to its deadline and the cancel grace after
+//!   it); the bound of a wait is the poll interval or the backoff delay. Live
+//!   while the clock is at or before the deadline; past it, the loop is stuck
+//!   (a step that does not end by its bound, or a process runtime that does
+//!   not run the loop).
 //!
 //! `/readyz`: the worker can claim.
 //! - Start and stop: not ready.
@@ -32,8 +36,9 @@ use crate::worker::executor::slots::board::PoolHealth;
 use crate::worker::executor::slots::PoolBoard;
 use crate::worker::liveness::{LockHold, LockHoldView};
 
-/// The time that one pass of the claim loop, or the wake after one of its
-/// waits, may take before `/livez` answers that the loop is stuck.
+/// The time past the bound of what the claim loop runs next (a database step
+/// of a pass, or a wait) that the loop may take before `/livez` answers that
+/// the loop is stuck.
 // Provisional value: the telemetry overhead measurement (the no-op drain
 // with the worker endpoint on, against telemetry off) sets it.
 pub const LIVEZ_TURN_ALLOWANCE: Duration = Duration::from_secs(30);
@@ -196,9 +201,14 @@ impl WorkerProbes {
 
     /// The answer of `/livez` now.
     pub(crate) fn live(&self) -> LiveAnswer {
+        self.live_at(Instant::now())
+    }
+
+    /// The answer of `/livez` at `now`.
+    pub(crate) fn live_at(&self, now: Instant) -> LiveAnswer {
         match self.phase() {
             ProbePhase::Starting => LiveAnswer::Starting,
-            ProbePhase::Claiming(_) => live_of_turn(self.turns.check(Instant::now())),
+            ProbePhase::Claiming(_) => live_of_turn(self.turns.check(now)),
             ProbePhase::Stopping => LiveAnswer::Stopping,
         }
     }
