@@ -3285,11 +3285,11 @@ note = "Planned fault row L41 (gha host) not built yet"
 cell = "pooler-support/cancel"
 guarantee = "pooler-support"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L28"
-requires = ["docker-toxiproxy"]
+requires = ["docker-tier2"]
 kind = "ROW"
-note = "Planned fault row L28 (gha host) not built yet"
+note = "Statement cancel through two PgBouncer transaction-mode processes with deterministic wire-level CancelRequest routing: peered returns retryable 57014 with zero committed rows and next statement uncancelled; unpeered returns retryable OutcomeUnknown within P + E and discards the connection"
 
 # === connection-bounds ===
 

@@ -367,14 +367,16 @@ Artifacts written to `faults/tier1/out/`:
 - `report.md` — Markdown run matrix table
 - `logs/` — per-row `worker` and `reaper` container diagnostic logs
 
-The multi-node failover suite (`L24-no-loss`, `L24-deadline-below-rtt`, `L24-regain`,
-`L24-owner-gone`, `L25-no-loss`, `L25-past-bound`) requires a Linux Docker host with access to the Docker socket and runs on GitHub
-Actions `ubuntu-24.04` via the optional `fault-tier2` job in `.github/workflows/group-verify.yml`
-whenever the `fault_tier2_rows` dispatch input is non-empty (e.g. `fault_tier2_rows="l24 or l25"` or
-`"all"`, with `fault_tier2_profile` in `fast` / `default-bounds`, `fault_tier2_assert_all_green`,
-and optional `only_fault_tier2=true` to run only `resolve`, `python-wheel`, `fault-tier2`, and
-`summary`). Standard `group-verify.yml` runs leave `fault_tier2_rows` empty and skip the job with
-zero overhead. Artifacts are written to `faults/tier2/out/` (`report.json`, `report.md`, `logs/`).
+The multi-node Tier 2 suite (`L24-no-loss`, `L24-deadline-below-rtt`, `L24-regain`,
+`L24-owner-gone`, `L25-no-loss`, `L25-past-bound`, `L28`) requires a Linux Docker host with access to the Docker socket and runs on GitHub
+Actions `ubuntu-24.04` via the unified `fault-plan` / `fault` job in `.github/workflows/group-verify.yml`
+whenever the `fault_rows` dispatch input selects Tier 2 rows (e.g. `fault_rows="tier2"` or
+`"L28"`, with `fault_profile` in `fast` / `default-bounds` / `both`). Artifacts are written to
+`faults/tier2/out/` (`report.json`, `report.md`, `logs/`). `L28` (`pooler-support/cancel`) runs two
+digest-pinned PgBouncer v1.24.1 transaction-mode pairs (`pgbouncer-peer-1/2` with `[peers]`,
+`pgbouncer-nopeer-1/2` without peering) behind `PgBouncerCancelRouter` (routing queries to peer 1
+and `CancelRequest` packets to peer 2), proving SQLSTATE `57014` with zero committed rows and clean
+follow-up under peering vs `OutcomeUnknown` within `P + E` and connection discard without peering.
 
 ## Unified Dispatcher (`faults/run`)
 
