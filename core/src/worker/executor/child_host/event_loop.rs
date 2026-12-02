@@ -29,6 +29,11 @@
 //! is open is a defect of the host ([`LoopSpanDefect`]): a span is
 //! synchronous and closes inside one step of the loop.
 //!
+//! A host can bracket only the work that its own code runs. Work that the
+//! host runtime does before it calls the code, such as the structured clone
+//! that receives a message from another thread of the host, is outside every
+//! span and counts toward the block.
+//!
 //! The watch runs in a shared async child, next to the poll watch of its
 //! Rust futures, and in a shared thread child, for its main thread. An
 //! isolated child has no watch: the parent holds the deadline.
@@ -45,6 +50,7 @@
 //!   (`AlreadyKilled`).
 
 use std::fmt;
+#[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -258,11 +264,14 @@ impl SpanRecord {
     }
 }
 
-/// What a host loop holds under one lock: the holder mark and the spans of
-/// the turn. One lock gives the watch thread a read of both that the loop
-/// thread cannot split.
+/// What a host loop holds under one lock: the last turn, the holder mark and
+/// the spans of the turn. One lock gives the watch thread a read of all
+/// three that the loop thread cannot split.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct LoopRecord {
+    /// Milliseconds from the creation of the loop to the last turn. The
+    /// creation of the loop counts as its first turn.
+    last_turn_ms: u64,
     holder: LoopHolder,
     spans: SpanRecord,
 }
@@ -273,6 +282,15 @@ enum LoopClock {
     /// A clock that a test sets.
     #[cfg(test)]
     Manual(Arc<AtomicU64>),
+    /// A clock that a test sets, and a call that runs at every read of the
+    /// clock, before the value is read. A read of the clock happens under the
+    /// lock of the record, so the call marks a point inside a step of the
+    /// loop.
+    #[cfg(test)]
+    Probed {
+        now_ms: Arc<AtomicU64>,
+        at_read: Arc<dyn Fn() + Send + Sync>,
+    },
 }
 
 impl LoopClock {
@@ -281,6 +299,11 @@ impl LoopClock {
             Self::Wall(epoch) => millis_since(*epoch),
             #[cfg(test)]
             Self::Manual(now_ms) => now_ms.load(Ordering::Acquire),
+            #[cfg(test)]
+            Self::Probed { now_ms, at_read } => {
+                at_read();
+                now_ms.load(Ordering::Acquire)
+            }
         }
     }
 }
@@ -291,10 +314,6 @@ impl LoopClock {
 /// from any thread.
 pub struct HostLoop {
     clock: LoopClock,
-    /// Milliseconds from the creation of the loop to the last turn. The
-    /// creation of the loop counts as its first turn. Written under the lock
-    /// of `record`.
-    last_turn_ms: AtomicU64,
     record: Mutex<LoopRecord>,
 }
 
@@ -313,8 +332,8 @@ impl HostLoop {
     fn with_clock(clock: LoopClock) -> Self {
         Self {
             clock,
-            last_turn_ms: AtomicU64::new(0),
             record: Mutex::new(LoopRecord {
+                last_turn_ms: 0,
                 holder: LoopHolder::NoRun,
                 spans: SpanRecord::default(),
             }),
@@ -334,8 +353,7 @@ impl HostLoop {
     pub fn turned(&self) -> Result<(), LoopSpanDefect> {
         let mut record = self.lock_record();
         record.spans.turned()?;
-        self.last_turn_ms
-            .store(self.clock.now_ms(), Ordering::Release);
+        record.last_turn_ms = self.clock.now_ms();
         Ok(())
     }
 
@@ -393,40 +411,21 @@ impl HostLoop {
     }
 
     /// One read of the loop by the watch: its last turn, the time of the
-    /// read, the excluded time, and the holder mark. The holder and the spans
-    /// belong to the block only when no turn came during the read. The record
-    /// and the time are read under one lock. Pure read.
+    /// read, the excluded time, and the holder mark, all under one lock: a
+    /// turn or a span call comes before the read or after it, never inside
+    /// it. Pure read.
     fn read(&self) -> LoopRead {
-        let last_turn_ms = self.last_turn_ms.load(Ordering::Acquire);
         let record = self.lock_record();
         let now_ms = self.clock.now_ms();
-        let holder = record.holder;
         let (excluded_ms, excluded_span) = record.spans.excluded_at(now_ms);
-        let turned_during_read = self.last_turn_ms.load(Ordering::Acquire) != last_turn_ms;
-        drop(record);
-        let holder = match turned_during_read {
-            false => HolderRead::InBlock(holder),
-            true => HolderRead::TurnedDuringRead,
-        };
         LoopRead {
-            last_turn_ms,
+            last_turn_ms: record.last_turn_ms,
             now_ms,
             excluded_ms,
             excluded_span,
-            holder,
+            holder: record.holder,
         }
     }
-}
-
-/// The holder mark of one read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum HolderRead {
-    /// No turn came during the read: the mark belongs to the block after
-    /// the last turn.
-    InBlock(LoopHolder),
-    /// The loop turned during the read: it is not blocked, and the mark may
-    /// belong to the next turn.
-    TurnedDuringRead,
 }
 
 /// Whether an end-path span is the innermost open span of a read.
@@ -444,7 +443,7 @@ struct LoopRead {
     /// Milliseconds of end-path time since the last turn, up to `now_ms`.
     excluded_ms: u64,
     excluded_span: ExcludedSpan,
-    holder: HolderRead,
+    holder: LoopHolder,
 }
 
 impl LoopRead {
@@ -557,22 +556,17 @@ impl LoopWatchState {
         }
     }
 
-    /// One pass with `read`. While an end-path span is open the pass takes no
-    /// sample and gives no report: the loop runs library work. A turn since
-    /// the last sample starts a new block. Past the limit, the read is the last sample and the report
-    /// names the culprit of the block's samples.
+    /// One pass with `read`. A turn since the last sample starts a new block.
+    /// A pass takes a sample once the block has lasted [`CULPRIT_SAMPLE_AFTER`],
+    /// unless an end-path span is open: then the holder mark is library work
+    /// and the pass takes no sample. The time charged does not grow in an open
+    /// end-path span, so a block that task code already took past the limit
+    /// before the span opened is reported there, with the samples it had. Past
+    /// the limit, the report names the culprit of the block's samples.
     fn pass(&mut self, read: LoopRead) -> HostPass {
         match self.report {
             Report::Sent => return HostPass::NoReport,
             Report::NotSent => {}
-        }
-        let holder = match read.holder {
-            HolderRead::TurnedDuringRead => return HostPass::NoReport,
-            HolderRead::InBlock(holder) => holder,
-        };
-        match read.excluded_span {
-            ExcludedSpan::Open => return HostPass::NoReport,
-            ExcludedSpan::NotOpen => {}
         }
         let turn = read.last_turn_ms.max(self.started_ms);
         let blocked_ms = read.charged_ms(turn);
@@ -585,7 +579,10 @@ impl LoopWatchState {
             self.block_after_ms = turn;
             self.samples = BlockSamples::NoSample;
         }
-        self.samples = with_sample(self.samples, holder);
+        match read.excluded_span {
+            ExcludedSpan::Open => {}
+            ExcludedSpan::NotOpen => self.samples = with_sample(self.samples, read.holder),
+        }
         match stage {
             BlockStage::Turning | BlockStage::Sampling => HostPass::NoReport,
             BlockStage::PastLimit => {
@@ -640,6 +637,7 @@ impl HostWatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicBool;
 
     /// The time between two passes of the child's watch thread.
     const PASS_MS: u64 = 250;
@@ -655,7 +653,7 @@ mod tests {
             now_ms,
             excluded_ms: 0,
             excluded_span: ExcludedSpan::NotOpen,
-            holder: HolderRead::InBlock(holder),
+            holder,
         }
     }
 
@@ -813,23 +811,6 @@ mod tests {
         );
     }
 
-    /// A turn during a read: the loop is not blocked, and the read is no
-    /// sample.
-    #[test]
-    fn a_turn_during_a_read_gives_no_sample_and_no_report() {
-        let mut state = LoopWatchState::new(0);
-        let turned = LoopRead {
-            last_turn_ms: 0,
-            now_ms: 6_000,
-            excluded_ms: 0,
-            excluded_span: ExcludedSpan::NotOpen,
-            holder: HolderRead::TurnedDuringRead,
-        };
-        assert_eq!(state.pass(turned), HostPass::NoReport);
-        assert_eq!(state.samples, BlockSamples::NoSample);
-        assert_eq!(state.report, Report::NotSent);
-    }
-
     /// A loop that the boot held before the watch started is not blocked at
     /// the start: the start of the watch counts as a turn.
     #[test]
@@ -853,14 +834,11 @@ mod tests {
     #[test]
     fn the_holder_mark_names_the_held_run_until_its_release() {
         let host = HostLoop::new();
-        assert_eq!(host.read().holder, HolderRead::InBlock(LoopHolder::NoRun));
+        assert_eq!(host.read().holder, LoopHolder::NoRun);
         host.hold(run(3));
-        assert_eq!(
-            host.read().holder,
-            HolderRead::InBlock(LoopHolder::Run(run(3)))
-        );
+        assert_eq!(host.read().holder, LoopHolder::Run(run(3)));
         host.release();
-        assert_eq!(host.read().holder, HolderRead::InBlock(LoopHolder::NoRun));
+        assert_eq!(host.read().holder, LoopHolder::NoRun);
     }
 
     /// A host loop on a clock that the test sets, and that clock.
@@ -964,34 +942,203 @@ mod tests {
         assert_eq!(host.read().charged_ms(0), 800);
     }
 
-    /// The record is one value under one lock. The writer closes a span of
-    /// 6 s (the clock moves only inside the span) again and again; a reader
-    /// reads at the same time. At every read the charged time is 0. A close
-    /// in two steps (the pop, then the add of the segment) shows a charged
-    /// time of 6 s to a read between the steps.
+    /// The rounds of a split probe, and the longest wait of the loop thread
+    /// for the reader in one step (the reader waits for the lock when the step
+    /// holds it, so a step that holds the lock always uses this wait).
+    const SPLIT_ROUNDS: usize = 4;
+    const SPLIT_WAIT: Duration = Duration::from_millis(200);
+    const SPLIT_LIMIT: Duration = Duration::from_secs(10);
+
+    /// The signals between the loop thread of a split probe and its reader.
+    #[derive(Default)]
+    struct SplitSignals {
+        /// The loop thread is inside the step under probe.
+        round_open: AtomicBool,
+        /// The reader is released for this round.
+        go: AtomicBool,
+        /// The release was sent once in this round.
+        go_sent: AtomicBool,
+        /// The reader finished its read of this round.
+        done: AtomicBool,
+        stop: AtomicBool,
+        /// The reads of the clock that the loop thread made inside a round.
+        probe_reads: AtomicU64,
+    }
+
+    /// A host loop whose clock, read inside every step under the lock,
+    /// releases a reader thread and waits for its read. If the step holds the
+    /// lock, the reader waits for it, and the loop thread gives up after
+    /// [`SPLIT_WAIT`]. If the step let go of the lock (a step in two lock
+    /// sections), the reader reads in the gap and the loop thread sees it
+    /// finish. Either way the read lands in or after the step, never by luck
+    /// of the scheduler: the release is sent from the point under test.
+    struct SplitProbe {
+        host: Arc<HostLoop>,
+        now_ms: Arc<AtomicU64>,
+        signals: Arc<SplitSignals>,
+        charged_ms: Arc<Mutex<Vec<u64>>>,
+        reader: std::thread::JoinHandle<()>,
+    }
+
+    impl SplitProbe {
+        fn start() -> Self {
+            let now_ms = Arc::new(AtomicU64::new(0));
+            let signals = Arc::new(SplitSignals::default());
+            let loop_thread = std::thread::current().id();
+            let at_read = {
+                let signals = Arc::clone(&signals);
+                Arc::new(move || {
+                    let on_loop_thread = std::thread::current().id() == loop_thread;
+                    if !on_loop_thread || !signals.round_open.load(Ordering::Acquire) {
+                        return;
+                    }
+                    signals.probe_reads.fetch_add(1, Ordering::AcqRel);
+                    if !signals.go_sent.swap(true, Ordering::AcqRel) {
+                        signals.go.store(true, Ordering::Release);
+                    }
+                    let give_up = Instant::now() + SPLIT_WAIT;
+                    while !signals.done.load(Ordering::Acquire) && Instant::now() < give_up {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                })
+            };
+            let host = Arc::new(HostLoop::with_clock(LoopClock::Probed {
+                now_ms: Arc::clone(&now_ms),
+                at_read,
+            }));
+            let charged_ms = Arc::new(Mutex::new(Vec::new()));
+            let reader = {
+                let (host, signals, charged_ms) = (
+                    Arc::clone(&host),
+                    Arc::clone(&signals),
+                    Arc::clone(&charged_ms),
+                );
+                std::thread::spawn(move || {
+                    while !signals.stop.load(Ordering::Acquire) {
+                        if !signals.go.swap(false, Ordering::AcqRel) {
+                            std::thread::sleep(Duration::from_millis(1));
+                            continue;
+                        }
+                        let read = host.read();
+                        charged_ms
+                            .lock()
+                            .expect("the result list is not poisoned")
+                            .push(read.charged_ms(read.last_turn_ms));
+                        signals.done.store(true, Ordering::Release);
+                    }
+                })
+            };
+            Self {
+                host,
+                now_ms,
+                signals,
+                charged_ms,
+                reader,
+            }
+        }
+
+        /// Run `step` as one round: the reader is released at the clock read
+        /// of the step, and the round ends when its read is done.
+        fn round(&self, step: impl FnOnce(&HostLoop)) {
+            self.signals.done.store(false, Ordering::Release);
+            self.signals.go_sent.store(false, Ordering::Release);
+            self.signals.round_open.store(true, Ordering::Release);
+            step(&self.host);
+            self.signals.round_open.store(false, Ordering::Release);
+            let give_up = Instant::now() + SPLIT_LIMIT;
+            while !self.signals.done.load(Ordering::Acquire) {
+                assert!(Instant::now() < give_up, "the reader did not read");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        /// Stop the reader. The charged time of each read, and the number of
+        /// clock reads that the loop thread made inside the rounds.
+        fn finish(self) -> (Vec<u64>, u64) {
+            self.signals.stop.store(true, Ordering::Release);
+            self.reader.join().expect("the reader thread ends");
+            let charged = self
+                .charged_ms
+                .lock()
+                .expect("the result list is not poisoned")
+                .clone();
+            (charged, self.signals.probe_reads.load(Ordering::Acquire))
+        }
+    }
+
+    /// A read lands inside the close of an end-path span of 6 s (the clock
+    /// moves only inside the span), at the clock read of the close, in every
+    /// round. The record is one value under one lock: the read is after the
+    /// close and charges 0. A close in two lock sections (the pop, then the
+    /// add of the segment) shows a charge of 6 s to the read in the gap.
     #[test]
     fn a_read_during_the_close_of_a_span_never_sees_half_a_close() {
-        let (host, now_ms) = manual_loop();
-        let host = Arc::new(host);
-        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let reader_host = Arc::clone(&host);
-        let reader_done = Arc::clone(&done);
-        let reader = std::thread::spawn(move || {
-            let mut worst_ms = 0;
-            while !reader_done.load(Ordering::Acquire) {
-                let read = reader_host.read();
-                worst_ms = worst_ms.max(read.charged_ms(read.last_turn_ms));
-            }
-            worst_ms
-        });
-        for _ in 0..20_000 {
-            host.enter_end_path().expect("enter");
-            advance(&now_ms, 6_000);
-            host.leave_end_path().expect("leave");
+        let probe = SplitProbe::start();
+        for _ in 0..SPLIT_ROUNDS {
+            probe.host.enter_end_path().expect("enter");
+            advance(&probe.now_ms, 6_000);
+            probe.round(|host| host.leave_end_path().expect("leave"));
         }
-        done.store(true, Ordering::Release);
-        let worst_ms = reader.join().expect("the reader thread ends");
-        assert_eq!(worst_ms, 0);
+        let (charged_ms, probe_reads) = probe.finish();
+        assert_eq!(charged_ms, vec![0; SPLIT_ROUNDS]);
+        assert!(probe_reads >= SPLIT_ROUNDS as u64, "{probe_reads}");
+    }
+
+    /// A read lands inside a turn, after a span of 6 s, at the clock read of
+    /// the turn, in every round. The last turn and the excluded time change
+    /// together: the read charges 0. A turn that restarts the excluded time
+    /// and stores the turn in two lock sections shows 6 s to the read in the
+    /// gap.
+    #[test]
+    fn a_read_during_a_turn_sees_the_turn_and_its_restart_together() {
+        let probe = SplitProbe::start();
+        for _ in 0..SPLIT_ROUNDS {
+            probe.host.enter_end_path().expect("enter");
+            advance(&probe.now_ms, 6_000);
+            probe.host.leave_end_path().expect("leave");
+            probe.round(|host| host.turned().expect("no span is open"));
+        }
+        let (charged_ms, probe_reads) = probe.finish();
+        assert_eq!(charged_ms, vec![0; SPLIT_ROUNDS]);
+        assert!(probe_reads >= SPLIT_ROUNDS as u64, "{probe_reads}");
+    }
+
+    /// Task code of 4,999 ms, then an end-path span of 1 s: a pass in the
+    /// span gives no report. The time charged is below the limit.
+    #[test]
+    fn a_pass_in_an_open_span_before_the_limit_gives_no_report() {
+        let (host, now_ms) = manual_loop();
+        let mut state = LoopWatchState::new(0);
+        host.hold(run(1));
+        for _ in 0..19 {
+            advance(&now_ms, PASS_MS);
+            assert_eq!(pass_over(&mut state, &host), HostPass::NoReport);
+        }
+        advance(&now_ms, 249);
+        host.enter_end_path().expect("enter");
+        advance(&now_ms, 1_000);
+        assert_eq!(host.read().charged_ms(0), 4_999);
+        assert_eq!(pass_over(&mut state, &host), HostPass::NoReport);
+        assert_eq!(state.report, Report::NotSent);
+    }
+
+    /// Task code of exactly 5,000 ms, then an end-path span of 1 s: a pass in
+    /// the span reports the block, with the culprit of the samples that task
+    /// code gave before the span opened. The pass takes no sample itself.
+    #[test]
+    fn a_pass_in_an_open_span_at_the_limit_reports_the_block() {
+        let (host, now_ms) = manual_loop();
+        let mut state = LoopWatchState::new(0);
+        host.hold(run(1));
+        for _ in 0..19 {
+            advance(&now_ms, PASS_MS);
+            assert_eq!(pass_over(&mut state, &host), HostPass::NoReport);
+        }
+        advance(&now_ms, PASS_MS);
+        host.enter_end_path().expect("enter");
+        advance(&now_ms, 1_000);
+        assert_eq!(host.read().charged_ms(0), 5_000);
+        assert_eq!(pass_over(&mut state, &host), blocked(5_000, 1));
     }
 
     /// A turn while a span is open is a defect of the host, and the loop is
@@ -1003,7 +1150,7 @@ mod tests {
         advance(&now_ms, 100);
         let refused = host.turned().expect_err("a span is open");
         assert_eq!(refused.kind, SpanDefectKind::OpenAtTurn { open: 1 });
-        assert_eq!(host.last_turn_ms.load(Ordering::Acquire), 0);
+        assert_eq!(host.read().last_turn_ms, 0);
     }
 
     /// A callback inside the end path is charged; the end-path time around

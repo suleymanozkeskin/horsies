@@ -34,7 +34,9 @@ and there is no migration contract between pre-1.0 versions.
   the block. A `conversion`, a `checked` rule or a default function of the
   result kind runs inside that work and stays counted, also when it calls
   the codec itself. The same holds for the copy of a result that a
-  `SHARED_THREAD` seat sent to the main thread. A turn of the loop while
+  `SHARED_THREAD` seat sent to the main thread. The receive of that
+  message (the structured clone, which Node runs before any JavaScript)
+  is not marked and still counts. A turn of the loop while
   such a mark is open, and a mark that is not paired, end the child as a
   defect of the package. The loop still does not turn while the encode
   runs, the stored text and the deadline rule are unchanged, and the

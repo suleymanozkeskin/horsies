@@ -19,12 +19,16 @@ import { encodeWithReadBack } from "../../../horsies/src/codec/read-back.ts";
 import { jsonTextCheckedByCore } from "../../../horsies/src/codec/json-text.ts";
 import { measuredUserCode, type UserCodeScope, withUserCodeScope } from "../../../horsies/src/codec/user-code.ts";
 import { encodeValue } from "../../../horsies/src/codec/writer.ts";
+import { type IsolateEvents, startSeatPool } from "../../../horsies/src/seats/pool.ts";
+import { SEAT_PROTOCOL_VERSION } from "../../../horsies/src/seats/protocol.ts";
 import { implementationOf, implementationParts } from "../../../horsies/src/contract/implementation.ts";
 import { defineTask } from "../../../horsies/src/contract/public.ts";
 import { h } from "../../../horsies/src/wire/builders.ts";
 import { checkedKind, conversionKind, INT_KIND } from "../../../horsies/src/wire/kinds.ts";
 import { err, ok } from "../../../horsies/src/wire/result.ts";
 import { kindOf } from "../../../horsies/src/wire/wire-type.ts";
+import { TASK_ID } from "../app/support.ts";
+import { TEST_SEAT_BOUNDS, testPoolSize, UNREAD_MEMORY } from "../seats/support.ts";
 import { FakeChildNative } from "./child-native.ts";
 import { adapterRun, FakeRunNative, RecordingMarks } from "./support.ts";
 
@@ -305,6 +309,36 @@ describe("the end path of a body", () => {
     assert.deepEqual(run.marks.spans, ["endPathEnter", "endPathLeave"]);
   });
 
+  test("the read of the data of an err stays outside the end path; the encode of the data runs inside it", async () => {
+    const marks = new RecordingMarks();
+
+    const returned = {
+      ok: false,
+      error: {
+        code: "NOPE",
+        get data(): unknown {
+          marks.spans.push("dataGetter");
+
+          return {
+            get nested(): number {
+              marks.spans.push("encodeReadsData");
+
+              return 1;
+            },
+          };
+        },
+      },
+    };
+
+    // SAFETY: the body returns an object that reads as `err({ code, data })` without the constructor: the adapter reads the shape.
+    const run = await adapterRun(implementationParts(implementationOf(failing, () => returned as never, [])), "{}", undefined, marks);
+
+    assert.equal(run.outcome.kind, "error");
+    assert.deepEqual(marks.spans.slice(0, 2), ["dataGetter", "endPathEnter"]);
+    assert.equal(marks.spans.at(-1), "endPathLeave");
+    assert.deepEqual(new Set(marks.spans.slice(2, -1)), new Set(["encodeReadsData"]));
+  });
+
   test("a body that throws has no end path", async () => {
     const run = await adapterRun(
       implementationParts(implementationOf(double, () => {
@@ -361,6 +395,60 @@ describe("the end path on the span stack of the core", () => {
 
     settleRun(serveOn(native, model), 5n, "big", { kind: "value", json: `"${"x".repeat(64 * 1024 * 1024)}"` });
     assert.deepEqual(seen, [64 * 1024 * 1024 + 2]);
+    assert.equal(model.charged, 0);
+  });
+
+  test("a result that a seat isolate posts to the pool is settled inside the end path", async () => {
+    const model = new SpanModel();
+    const native = new FakeChildNative();
+    const serve = serveOn(native, model);
+    const sent: IsolateEvents[] = [];
+
+    native.onSettleValue = () => {
+      model.busy(6000);
+    };
+
+    // The settle of the pool is the one of the child's host: `settleRun` on the serve of the child.
+    const started = startSeatPool(testPoolSize(1), {
+      start: (_marker, events) => {
+        sent.push(events);
+
+        return { kind: "started", isolate: { post: () => undefined } };
+      },
+      memory: UNREAD_MEMORY,
+      bounds: () => TEST_SEAT_BOUNDS,
+      clock: () => 0,
+      now: () => Temporal.Instant.from("2026-11-26T10:00:00Z"),
+      timer: () => () => undefined,
+      settle: (runKey, taskName, outcome) => {
+        settleRun(serve, runKey, taskName, outcome);
+      },
+      isolateEnded: () => undefined,
+      serve: () => Promise.reject(new Error("no operation in this test")),
+      endChild: () => undefined,
+      writeLine: () => undefined,
+      spanNotMade: () => undefined,
+      reportDefect: (defect) => {
+        throw defect;
+      },
+    });
+
+    const events = sent[0] ?? assert.fail("the pool started no isolate");
+
+    events.message({ kind: "ready", protocol: SEAT_PROTOCOL_VERSION, seatIndex: 0 });
+    await started.booted;
+    started.pool.run({
+      kind: "runBody",
+      runKey: 9n,
+      taskName: "crunch",
+      inputJson: '{"n":1}',
+      taskId: TASK_ID,
+      attempt: 1,
+      maxRetries: 0,
+      facts: { kind: "notRecorded" },
+    });
+    events.message({ kind: "result", protocol: SEAT_PROTOCOL_VERSION, runKey: 9n, outcome: { kind: "value", json: "1" } });
+    assert.equal(model.depth, 0);
     assert.equal(model.charged, 0);
   });
 

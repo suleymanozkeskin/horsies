@@ -261,8 +261,11 @@ function outcomeOfResult(run: BodyRun, result: ResultRead): StoredBodyOutcome {
   }
 }
 
+/** The `data` that a body gave to `err`, as read from its failure object: not yet encoded. */
+type ErrorDataRead = { readonly kind: "none" } | { readonly kind: "given"; readonly value: unknown };
+
 /** A custom failure as the body gave it to `err`. */
-type CustomFailureRead = { readonly code: string; readonly message: OptionalText; readonly data: BodyErrorData };
+type CustomFailureRead = { readonly code: string; readonly message: OptionalText; readonly data: ErrorDataRead };
 
 /** What a body returned. */
 type ResultRead =
@@ -326,11 +329,26 @@ type BodyErrorData = { readonly part: ErrorDataPart; readonly text: JsonText };
 /** The data of an `err` with no `data`: no part; a test run reads `null`. */
 const NO_ERROR_DATA: BodyErrorData = Object.freeze({ part: Object.freeze({ kind: "noData" }), text: errorDataText(null).text });
 
-/** The data of the failure `cause` that `err` got: none when it has no `data`. */
-function dataOfFailure(cause: object): BodyErrorData {
+/**
+ * The `data` of the failure `cause` that `err` got: none when it has no `data`. The read of the property stays
+ * outside the end path (a getter is task code); the encode of the value is in `customFailureOutcome`.
+ */
+function dataOfFailure(cause: object): ErrorDataRead {
   const data: unknown = Reflect.get(cause, "data");
 
-  return data === undefined ? NO_ERROR_DATA : storedErrorData(data);
+  return data === undefined ? { kind: "none" } : { kind: "given", value: data };
+}
+
+/** The data of a stored error from the `data` that `err` got. Runs the codec, so it belongs in the end path. */
+function storedDataOfRead(data: ErrorDataRead): BodyErrorData {
+  switch (data.kind) {
+    case "none":
+      return NO_ERROR_DATA;
+    case "given":
+      return storedErrorData(data.value);
+    default:
+      return unreachable(data, "storedDataOfRead");
+  }
 }
 
 /** The data of the stored error of the data `cause`: its part and the codec's text. Pure. */
@@ -375,11 +393,11 @@ function errorOutcome(parts: Omit<TaskErrorParts, "data">, data: BodyErrorData):
   return { kind: "error", parts: { ...parts, data: data.part }, data: data.text };
 }
 
-/** The outcome of a custom failure. Pure. */
+/** The outcome of a custom failure: the encode of its data runs here, inside the end path. */
 function customFailureOutcome(failure: CustomFailureRead): StoredBodyOutcome {
   return errorOutcome(
     { code: { kind: "custom", code: failure.code }, message: failure.message, exception: { kind: "noException" } },
-    failure.data,
+    storedDataOfRead(failure.data),
   );
 }
 

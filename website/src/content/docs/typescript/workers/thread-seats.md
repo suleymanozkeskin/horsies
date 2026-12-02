@@ -137,6 +137,7 @@ Each seat isolate runs the app's entry file from its first line, as each child d
 - A throw outside every run, or `process.exit` in a seat, ends that isolate. Its run ends `WORKER_CRASHED`, and a new isolate takes the seat. The retry policy of the task decides the retry.
 - The main thread does not watch the event loop of a seat. A blocked seat names no culprit.
 - The main thread copies the stored text of a result from the seat into the core. That copy does not count toward the block limit of the main thread.
+- The structured clone that receives a result message from a seat runs in Node on the main thread before any JavaScript. It is not marked, so its time counts toward the block limit of the main thread. A result so large that this clone runs for 5 s or more needs `ISOLATED` execution.
 
 ## The Seat Relay
 
