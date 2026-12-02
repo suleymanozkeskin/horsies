@@ -38,7 +38,7 @@ use crate::broker::migrations::{
 };
 use crate::broker::release_line::boot::{WithdrawAnswer, WITHDRAW_LINE_ADVANCE};
 use crate::broker::release_line::{
-    names_a_missing_object, read_line_on, LineCheckError, LineReading, LineStage, ReleaseLine,
+    names_a_missing_object, read_line_on, LineReadError, LineReading, LineStage, ReleaseLine,
     ReleaseLineRefusal, StoredLine, RELEASE_LINE,
 };
 use crate::broker::BrokerError;
@@ -594,13 +594,8 @@ impl UpgradePort for DatabaseUpgrade<'_> {
         read_line_on(&mut self.session, self.log, deadline)
             .await
             .map_err(|error| match error {
-                LineCheckError::Statement(failure) => unavailable(failure),
-                LineCheckError::RowDecode(error) => row_decode(error),
-                // A read neither refuses nor withdraws.
-                LineCheckError::Refused(refusal) => {
-                    unreachable!("a read of the stored line refused: {refusal}")
-                }
-                LineCheckError::Changed => unreachable!("a read of the stored line withdrew"),
+                LineReadError::Statement(failure) => unavailable(failure),
+                LineReadError::RowDecode(error) => row_decode(error),
             })
     }
 
