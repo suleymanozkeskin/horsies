@@ -123,3 +123,81 @@ replace = '''            Some(b'"') => self.key().map(|_key| ()),'''
 command = 'cargo test -p horsies-core --lib --features web -- core::codec::strict_read::tests::a_string_value_is_checked_without_a_copy --exact'
 expect = "fail"
 timeout_minutes = 45
+
+# ---- The end-write wait after the regain ----
+
+[[check]]
+id = "end-send-waits-start-again-after-regain"
+file = "core/src/worker/end_write_span.rs"
+find = '            false => FailedSinceRegain { regain, sends: 1 },'
+replace = '''            false => FailedSinceRegain {
+                regain,
+                sends: self.sends.saturating_add(1),
+            },'''
+command = 'cargo test -p horsies-core --lib -- worker::end_write_span::tests::a_send_that_fails_after_a_regain_waits_the_first_wait worker::end_write_span::tests::an_end_in_a_send_at_the_regain_waits_the_first_wait worker::end_write_span::tests::a_regain_between_the_read_and_the_wait_wakes_the_wait worker::end_write_span::tests::the_waits_after_a_regain_double_until_the_span_ends worker::end_write_span::tests::a_woken_end_takes_its_jitter_once_and_its_waits_double_after'
+expect = "fail"
+timeout_minutes = 45
+
+# The mutation makes the wait listen for a confirmation only from its start, after the read of the
+# regain record and after the report of the failed send: a confirmation in between is missed, and
+# the end waits the wait of the outage once more.
+
+[[check]]
+id = "end-send-wait-listens-before-the-regain-read"
+file = "core/src/worker/end_write_span.rs"
+find = '        tokio::pin!(woken);'
+replace = '''        drop(woken);
+        let woken = wake.lock_regained();
+        tokio::pin!(woken);'''
+command = 'cargo test -p horsies-core --lib -- worker::end_write_span::tests::a_regain_between_the_read_and_the_wait_wakes_the_wait'
+expect = "fail"
+timeout_minutes = 45
+
+# The mutation starts the count again at a confirmation but keeps the record it ran from: every
+# later failed send counts as the first since the confirmation, and the waits stay at 0.5 s
+# instead of doubling.
+
+[[check]]
+id = "end-send-waits-double-after-regain"
+file = "core/src/worker/end_write_span.rs"
+find = '            false => FailedSinceRegain { regain, sends: 1 },'
+replace = '            false => FailedSinceRegain { regain: self.regain, sends: 1 },'
+command = 'cargo test -p horsies-core --lib -- worker::end_write_span::tests::the_waits_after_a_regain_double_until_the_span_ends worker::end_write_span::tests::a_woken_end_takes_its_jitter_once_and_its_waits_double_after'
+expect = "fail"
+timeout_minutes = 45
+
+# The mutation takes every wake of the wait as a new confirmation: the wake of a confirmation whose
+# record the read of the failed send already saw cuts the first wait and gives the reconnect jitter.
+
+[[check]]
+id = "end-send-wait-ignores-wake-of-seen-regain"
+file = "core/src/worker/end_write_span.rs"
+find = '                    match wake.last_lock_regain() == since_regain.regain {'
+replace = '                    match false {'
+command = 'cargo test -p horsies-core --lib -- worker::end_write_span::tests::the_wake_of_a_regain_that_the_read_saw_cuts_no_wait'
+expect = "fail"
+timeout_minutes = 45
+
+# The mutation gives each confirmation the number of the one before: two confirmations at one
+# instant leave equal records, and the second does not start the count again.
+
+[[check]]
+id = "regain-records-differ-at-one-instant"
+file = "core/src/worker/reconnect_flush.rs"
+find = '        RegainNumber(self.0.saturating_add(1))'
+replace = '        self'
+command = 'cargo test -p horsies-core --lib -- worker::end_write_span::tests::two_regains_at_one_instant_each_start_the_waits_again'
+expect = "fail"
+timeout_minutes = 45
+
+# The mutation caps the wait after a failed send at the time left in the span, with no half-time
+# rule: with a backoff at or above the time left, the end sleeps to the span end and sends no more.
+
+[[check]]
+id = "end-send-wait-has-no-tail-rule"
+file = "core/src/worker/end_write_span.rs"
+find = '        true => backoff.min(time_left / 2),'
+replace = '        true => backoff.min(time_left),'
+command = 'cargo test -p horsies-core --lib -- worker::end_write_span::tests::a_database_that_answers_in_the_tail_of_the_span_gets_a_send_inside_the_span'
+expect = "fail"
+timeout_minutes = 45

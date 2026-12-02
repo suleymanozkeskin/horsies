@@ -17,12 +17,21 @@
 //! - [`send_within_span`] is the one send loop. Each send has the end-write
 //!   deadline `min(I, time left in the span)`. Between two sends it waits
 //!   [`END_SEND_FIRST_WAIT`], doubled after each failed send, at most
-//!   [`END_SEND_LONGEST_WAIT`], and wakes early when the liveness lock is
+//!   [`END_SEND_LONGEST_WAIT`], at most half of the time left in the span
+//!   while twice [`END_SEND_FIRST_WAIT`] or more is left
+//!   ([`wait_within_span`]), and wakes early when the liveness lock is
 //!   confirmed again after a loss; a woken end then waits its reconnect
 //!   jitter, a random time in `[0, min(J, left / 2)]`
-//!   ([`reconnect_jitter`]), before its send. The span bounds the count of
-//!   sends; no count constant applies, apart from the sends of a stage that
-//!   hands over to another stage ([`StageSends::AtMost`]).
+//!   ([`reconnect_jitter`]), before its send. Such a confirmation also
+//!   starts the waits again: the wait after the next failed send is
+//!   [`END_SEND_FIRST_WAIT`], for an end that the confirmation woke and for
+//!   an end that was in a send at the confirmation ([`FailedSinceRegain`]).
+//!   The wait listens for a confirmation before it reads the record of the
+//!   last one, so a confirmation that lands just before a wait starts wakes
+//!   that wait ([`WaitBeforeNextSend`]).
+//!   The span bounds the count of sends; no count constant applies, apart
+//!   from the sends of a stage that hands over to another stage
+//!   ([`StageSends::AtMost`]).
 //! - A span that ends is a named outcome ([`StageOutcome::SpanEnded`]) with
 //!   the state of the row after the sends of the end, never a silent drop.
 //!   Once a send of the end may have committed, the state stays
@@ -34,6 +43,7 @@ use std::future::Future;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
+use tokio::sync::futures::Notified;
 use tokio::time::Instant;
 
 use crate::core::config::ByteSize;
@@ -44,7 +54,7 @@ use crate::worker::held_ends::{
     HeldEndTicket, HeldEnds, HeldEndsCapacity, Reservation, UnheldEndSend,
 };
 use crate::worker::liveness::LIVENESS_PROBE_INTERVAL;
-use crate::worker::reconnect_flush::reconnect_jitter;
+use crate::worker::reconnect_flush::{reconnect_jitter, LastRegain};
 
 #[cfg(test)]
 mod tests;
@@ -55,7 +65,8 @@ pub(crate) const END_SEND_FIRST_WAIT: Duration = Duration::from_millis(500);
 /// The longest wait between two sends of one end: one liveness probe
 /// interval. The worker learns that the database answers again at its next
 /// lock confirmation, which wakes the ends at once; a longer wait would only
-/// delay a write after the database is back.
+/// delay a write after the database is back. After that confirmation the
+/// waits start again from [`END_SEND_FIRST_WAIT`].
 pub(crate) const END_SEND_LONGEST_WAIT: Duration = LIVENESS_PROBE_INTERVAL;
 
 /// `min(RB, F)`: the span of a held end. Built only by
@@ -335,15 +346,78 @@ pub(crate) enum StageOutcome<T> {
     StageSendsSpent(FailedSends),
 }
 
-/// The wait after the `sends`-th failed send of a stage (the first is 1):
-/// [`END_SEND_FIRST_WAIT`] doubled per failed send before it, at most
-/// [`END_SEND_LONGEST_WAIT`]. Pure.
+/// The wait after the `sends`-th failed send of a stage since the count of
+/// [`FailedSinceRegain`] started (the first is 1): [`END_SEND_FIRST_WAIT`]
+/// doubled per failed send before it, at most [`END_SEND_LONGEST_WAIT`].
+/// Pure.
 pub(crate) fn wait_after(sends: u32) -> Duration {
     let doublings = sends.saturating_sub(1).min(u32::BITS - 1);
     let factor = 1_u32.checked_shl(doublings).unwrap_or(u32::MAX);
     END_SEND_FIRST_WAIT
         .saturating_mul(factor)
         .min(END_SEND_LONGEST_WAIT)
+}
+
+/// The wait before the next send, given the wait of the backoff
+/// ([`wait_after`]) and the `time_left` in the span. Pure.
+///
+/// With at least twice [`END_SEND_FIRST_WAIT`] left, the wait is at most
+/// half of the time left, so a send follows inside the span whatever the
+/// backoff is. With less left, a timed send has no room: the wait is at
+/// most the time left, and the end waits to the span end unless a
+/// confirmation of the liveness lock wakes it.
+pub(crate) fn wait_within_span(backoff: Duration, time_left: Duration) -> Duration {
+    match time_left >= END_SEND_FIRST_WAIT.saturating_mul(2) {
+        true => backoff.min(time_left / 2),
+        false => backoff.min(time_left),
+    }
+}
+
+/// The failed sends of a stage since the last confirmation of the liveness
+/// lock after a loss: the count that sets the next wait ([`wait_after`]).
+///
+/// The waits grow while the database does not answer. At a confirmation
+/// after a loss the worker learns that the database answers again, so the
+/// count starts again: the wait after the next failed send is
+/// [`END_SEND_FIRST_WAIT`]. This holds for an end that the confirmation
+/// woke in its wait and for an end that was in a send at the confirmation.
+/// A send that fails after the confirmation (for example, a statement
+/// cancelled at its deadline on a loaded database) is sent again soon; no
+/// later wake would cut its wait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FailedSinceRegain {
+    /// The record of the last confirmation that the count runs from.
+    regain: LastRegain,
+    /// The failed sends of the stage since `regain`.
+    sends: u32,
+}
+
+impl FailedSinceRegain {
+    /// No failed send yet, with `regain` the record at the start of the
+    /// stage: a confirmation before the stage starts nothing again. Pure.
+    fn start(regain: LastRegain) -> FailedSinceRegain {
+        FailedSinceRegain { regain, sends: 0 }
+    }
+
+    /// The count after one more failed send, with `regain` the record at
+    /// its failure. The record changes only at a new confirmation, so a
+    /// record other than the one the count runs from is a confirmation
+    /// since the last failed send of the stage (or since its start), in a
+    /// wait or in this send: this send is the first since. Pure.
+    fn after_failed_send(self, regain: LastRegain) -> FailedSinceRegain {
+        match regain == self.regain {
+            true => FailedSinceRegain {
+                regain,
+                sends: self.sends.saturating_add(1),
+            },
+            false => FailedSinceRegain { regain, sends: 1 },
+        }
+    }
+
+    /// The wait before the next send. Pure.
+    fn wait(self) -> Duration {
+        wait_after(self.sends)
+    }
 }
 
 /// The state of the row after a failed send that may clear. Pure.
@@ -381,6 +455,105 @@ async fn wait_reconnect_jitter(hold: &EndHold, sends_done: u32, wake: &HeldEnds)
     }
 }
 
+/// The wait before the next send of a stage, after a failed send that may
+/// clear: its length, the count of failed sends that sets the wait after
+/// the next failed send, and the wake that cuts it.
+///
+/// [`WaitBeforeNextSend::after_failed_send`] listens for a confirmation of
+/// the liveness lock after a loss before it reads the record of the last
+/// one. A confirmation that lands before the read starts the count again
+/// ([`FailedSinceRegain`]); a confirmation that lands after the read wakes
+/// the wait. So no confirmation falls between the read and the wait.
+///
+/// A confirmation records itself before it wakes ([`LockRegains::note`]),
+/// so the read can see a confirmation whose wake comes after the listener:
+/// that wake belongs to a confirmation that the count already started
+/// from, and [`WaitBeforeNextSend::wait_out`] listens again and keeps
+/// waiting.
+///
+/// [`LockRegains::note`]: crate::worker::reconnect_flush::LockRegains::note
+struct WaitBeforeNextSend<'a> {
+    since_regain: FailedSinceRegain,
+    /// [`FailedSinceRegain::wait`] within the time left in the span
+    /// ([`wait_within_span`]).
+    wait: Duration,
+    /// Completes at the first wake of a confirmation after a loss after the
+    /// listener was made, before the read.
+    woken: Notified<'a>,
+    /// The held ends whose confirmations wake the wait.
+    wake: &'a HeldEnds,
+}
+
+impl<'a> WaitBeforeNextSend<'a> {
+    /// The wait after one more failed send of a stage whose count was
+    /// `since_regain`, with `time_left` in the span. Listens on `wake`
+    /// first, then reads its record. Never waits.
+    fn after_failed_send(
+        wake: &'a HeldEnds,
+        since_regain: FailedSinceRegain,
+        time_left: Duration,
+    ) -> WaitBeforeNextSend<'a> {
+        let woken = wake.lock_regained();
+        let since_regain = since_regain.after_failed_send(wake.last_lock_regain());
+        WaitBeforeNextSend {
+            since_regain,
+            wait: wait_within_span(since_regain.wait(), time_left),
+            woken,
+            wake,
+        }
+    }
+
+    /// What `send_again` is told of the `sends`-th failed send of the stage,
+    /// which failed with `error`. Pure.
+    fn report<'e>(&self, sends: u32, error: &'e FinalizeError) -> SendAgain<'e> {
+        SendAgain {
+            sends,
+            error,
+            wait: self.wait,
+        }
+    }
+
+    /// Wait, or less when a new confirmation after a loss wakes the wait; a
+    /// woken end of `hold`, after `sends_done` sends of the end, then waits
+    /// its reconnect jitter ([`wait_reconnect_jitter`]). Returns the count
+    /// for the wait after the next failed send.
+    ///
+    /// A wake is of a new confirmation when the record differs from the
+    /// one the count runs from. A wake of the confirmation that the count
+    /// already started from cuts nothing: the wait listens again, then
+    /// reads the record again, and goes on to the end of its one sleep. So
+    /// the loop ends at the end of the sleep or at a new confirmation, and
+    /// each turn takes one wake.
+    async fn wait_out(self, hold: &EndHold, sends_done: u32) -> FailedSinceRegain {
+        let WaitBeforeNextSend {
+            since_regain,
+            wait,
+            woken,
+            wake,
+        } = self;
+        let sleep = tokio::time::sleep(wait);
+        tokio::pin!(sleep);
+        tokio::pin!(woken);
+        loop {
+            tokio::select! {
+                () = &mut sleep => return since_regain,
+                () = &mut woken => {
+                    woken.set(wake.lock_regained());
+                    match wake.last_lock_regain() == since_regain.regain {
+                        // The wake of the confirmation that the count
+                        // already started from: wait on.
+                        true => {}
+                        false => {
+                            wait_reconnect_jitter(hold, sends_done, wake).await;
+                            return since_regain;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Send one stage of an end write within the span of `hold`: the one send
 /// loop of the end path.
 ///
@@ -388,7 +561,10 @@ async fn wait_reconnect_jitter(hold: &EndHold, sends_done: u32, wake: &HeldEnds)
 /// with its [`EndSend`]; `send_again` is told of each failed send that is
 /// sent again, before its wait. `wake` wakes a wait when the liveness lock
 /// is confirmed again after a loss; the woken send then waits its reconnect
-/// jitter ([`wait_reconnect_jitter`]).
+/// jitter ([`wait_reconnect_jitter`]). The record of the last such
+/// confirmation in `wake` starts the waits again from
+/// [`END_SEND_FIRST_WAIT`] ([`FailedSinceRegain`]); the wait after a failed
+/// send listens before it reads that record ([`WaitBeforeNextSend`]).
 ///
 /// Outcomes: [`StageOutcome::Applied`] at the first send that answers;
 /// [`StageOutcome::Refused`] at the first send whose error no send can clear;
@@ -426,6 +602,7 @@ where
         },
     };
     let mut sends: u32 = 0;
+    let mut since_regain = FailedSinceRegain::start(wake.last_lock_regain());
     loop {
         let error = match send(EndSend {
             number: sends,
@@ -450,22 +627,13 @@ where
             StageSends::WithinSpan => false,
             StageSends::AtMost(most) => sends >= most.get(),
         };
-        let wait = wait_after(sends);
         match (hold.span_left(sends_before + sends), spent) {
             (None, _) => return StageOutcome::SpanEnded(failed(error)),
             (Some(_), true) => return StageOutcome::StageSendsSpent(failed(error)),
             (Some(time_left), false) => {
-                send_again(SendAgain {
-                    sends,
-                    error: &error,
-                    wait: wait.min(time_left),
-                });
-                tokio::select! {
-                    () = tokio::time::sleep(wait.min(time_left)) => {}
-                    () = wake.lock_regained() => {
-                        wait_reconnect_jitter(hold, sends_before + sends, wake).await;
-                    }
-                }
+                let next = WaitBeforeNextSend::after_failed_send(wake, since_regain, time_left);
+                send_again(next.report(sends, &error));
+                since_regain = next.wait_out(hold, sends_before + sends).await;
             }
         }
         span_left = match hold.span_left(sends_before + sends) {
