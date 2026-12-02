@@ -3249,7 +3249,7 @@ requires = ["postgres-createdb"]
 kind = "LINK"
 
 [[entry]]
-cell = "schema-version-gate/refusal"
+cell = "schema-version-gate/same-line-later-migrations"
 guarantee = "schema-version-gate"
 client = "core"
 runner = "cargo"
@@ -3259,7 +3259,7 @@ requires = ["postgres-createdb"]
 kind = "LINK"
 
 [[entry]]
-cell = "schema-version-gate/refusal"
+cell = "schema-version-gate/same-line-later-migrations"
 guarantee = "schema-version-gate"
 client = "core"
 runner = "cargo"
@@ -3269,7 +3269,7 @@ requires = ["postgres-createdb"]
 kind = "LINK"
 
 [[entry]]
-cell = "schema-version-gate/refusal"
+cell = "schema-version-gate/same-line-later-migrations"
 guarantee = "schema-version-gate"
 client = "core"
 runner = "cargo"
@@ -3279,7 +3279,7 @@ requires = ["postgres-createdb"]
 kind = "LINK"
 
 [[entry]]
-cell = "schema-version-gate/refusal"
+cell = "schema-version-gate/same-line-later-migrations"
 guarantee = "schema-version-gate"
 client = "core"
 runner = "cargo"
