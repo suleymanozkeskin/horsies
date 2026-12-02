@@ -14,13 +14,14 @@ there is no migration contract between pre-1.0 versions.
 ## Unreleased
 
 - **Core: the runner heartbeats are written from a thread of their own
-  (Python, Rust, TypeScript).** The heartbeat writer, the renewal of the
-  claim leases of the children and the heartbeat connection run on an OS
-  thread of their own, with a tokio runtime of their own. They ran as tasks
-  on the runtime of the worker (two threads), with the claim loop, the
-  reaper and the connection opens of the worker pool, so a stall of that
-  runtime held the heartbeats too. No work on the runtime of the worker
-  delays a heartbeat now. A CPU limit of the whole container still does:
+  (Python, Rust, TypeScript).** The heartbeat writer and the heartbeat
+  connection run on an OS thread of their own, with a tokio runtime of
+  their own. They ran as tasks on the runtime of the worker (two threads),
+  with the claim loop, the reaper and the connection opens of the worker
+  pool, so a stall of that runtime held the heartbeats too. No work on the
+  runtime of the worker delays a heartbeat now. The renewal of the claim
+  leases of the children stays on the runtime of the worker, which drives
+  the sockets of the children. A CPU limit of the whole container still does:
   the section For CPU-Heavy Tasks of Heartbeats & Recovery gives the margin
   to add to `running_stale_threshold_ms`. The same page states the bound of
   one heartbeat attempt: one

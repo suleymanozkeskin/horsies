@@ -3,17 +3,19 @@
 //! - The writer beats every task the worker holds, once per
 //!   `runner_heartbeat_interval_ms`, in one fenced statement, on its own
 //!   connection outside the shared pool, so a busy pool cannot starve it.
-//! - The writer, the renewal of the claim leases beside it, and the task
-//!   that drives the beat connection run on an OS thread of their own, on a
-//!   current-thread runtime of their own. No work on the runtime of the
-//!   worker (the claim loop, the reaper, the connection opens and the
-//!   statements of the shared pool) can delay a beat. The thread does not
-//!   get more CPU than the other threads of the process: a CPU limit that
-//!   throttles the whole process delays the beats too. What the writer
+//! - The writer and the task that drives the beat connection run on an OS
+//!   thread of their own, on a current-thread runtime of their own. No work
+//!   on the runtime of the worker (the claim loop, the reaper, the
+//!   connection opens and the statements of the shared pool) can delay a
+//!   beat. The thread does not get more CPU than the other threads of the
+//!   process: a CPU limit that throttles the whole process delays the beats
+//!   too. The renewal of the claim leases stays on the runtime of the
+//!   worker, which drives the sockets of the children, so the bound of each
+//!   frame write runs on the runtime that drives its socket. What the writer
 //!   hands to the runtime of the worker is bounded: the misses of the last
-//!   pass (one slot, which the cancel router reads) and its own end (one
-//!   value, which the supervised task reads). A renewal waits for the
-//!   runtime of the worker only when the socket of a child is full.
+//!   pass (one slot, which the cancel router reads), each confirmed pass
+//!   (one stored ring, which the renewal reads with the coverage), and its
+//!   own end (one value, which the supervised task reads).
 //! - A beat lands only on a row that is RUNNING, owned by this worker, at the
 //!   claim generation of the dispatch, and without the finalizing marker.
 //! - With `fail_stale_running` on, a watchdog on its own OS thread fails
@@ -1276,6 +1278,39 @@ pub(crate) async fn sleeping_child(
     (spawned, child)
 }
 
+/// Block every worker thread of the current multi-thread runtime at once
+/// for `block`, as work that does not yield does on the runtime of the
+/// worker. `alongside` runs on a thread of its own from the moment every
+/// worker is blocked; its value is returned once the block ended and it
+/// returned. Call it from outside the runtime's workers (the body of a
+/// multi-thread test): each worker takes one blocking task, and a barrier
+/// holds the blocking tasks and `alongside` until every worker holds one.
+#[cfg(test)]
+pub(crate) async fn block_every_runtime_thread<T: Send + 'static>(
+    block: Duration,
+    alongside: impl FnOnce() -> T + Send + 'static,
+) -> T {
+    let threads = tokio::runtime::Handle::current().metrics().num_workers();
+    let barrier = Arc::new(std::sync::Barrier::new(threads + 1));
+    let blockers: Vec<JoinHandle<()>> = (0..threads)
+        .map(|_| {
+            let barrier = Arc::clone(&barrier);
+            tokio::spawn(async move {
+                let _leader = barrier.wait();
+                std::thread::sleep(block);
+            })
+        })
+        .collect();
+    let beside = std::thread::spawn(move || {
+        let _leader = barrier.wait();
+        alongside()
+    });
+    for blocker in blockers {
+        blocker.await.expect("a blocking task ends");
+    }
+    beside.join().expect("the thread beside the block ends")
+}
+
 /// Kill the child of [`sleeping_child`] if it still runs, then stop the
 /// spawner.
 #[cfg(test)]
@@ -1356,8 +1391,13 @@ impl Drop for AbortWriterOnDrop {
 /// `preceding` for the log of the exit 79.
 ///
 /// The supervised task, per `stale_running`:
-/// - on: the writer itself. A writer that ends with no stop request ends the
-///   task, and the worker's supervision stops the worker (fail-fatal).
+/// - on: the task that awaits the writer ([`writer_thread_end`]), with the
+///   renewal of the claim leases beside it ([`renew_claim_leases`], each
+///   frame write bounded by [`FRAME_WRITE_BOUND`]). The renewal runs on the
+///   current runtime, the runtime of the worker, which drives the sockets of
+///   the children: the bound of each write runs on the runtime that drives
+///   its socket. A writer that ends with no stop request ends the task, and
+///   the worker's supervision stops the worker (fail-fatal).
 /// - off: a task that awaits the writer (Python: the watchdog logs a dead
 ///   beat thread and the worker runs on). A writer that ends with no stop
 ///   request is logged once by the watchdog, which then ends; the task waits
@@ -1391,6 +1431,7 @@ pub fn launch_runner_beats(
         fail_closed_stop,
         preceding,
         exit,
+        FRAME_WRITE_BOUND,
         move |coverage| {
             run_beats(
                 pool,
@@ -1406,7 +1447,9 @@ pub fn launch_runner_beats(
 }
 
 /// [`launch_runner_beats`] with the writer that `writer` builds on the
-/// coverage it shares with the watchdog.
+/// coverage it shares with the watchdog, and with `renewal_write_bound` as
+/// the bound of each frame write of the renewal of the claim leases
+/// ([`FRAME_WRITE_BOUND`] in the worker).
 ///
 /// Errors: the OS refused the runtime or the thread of the writer, or the
 /// thread of the watchdog; nothing runs then (a writer that started is
@@ -1419,6 +1462,7 @@ fn launch_with_writer<W>(
     fail_closed_stop: FailClosedStop,
     preceding: LivenessExitFacts,
     exit: ProcessExit,
+    renewal_write_bound: Duration,
     writer: impl FnOnce(SharedCoverage) -> W,
 ) -> std::io::Result<(RunnerBeatWatch, JoinHandle<()>)>
 where
@@ -1430,37 +1474,36 @@ where
         StaleRunningRecovery::On { threshold } => {
             let window = fail_closed_window(threshold);
             live.enforce_claim_leases(window, coverage.clone());
-            LeaseRenewalTask::Renew(renew_claim_leases(live.clone(), coverage.clone(), window))
+            LeaseRenewalTask::Renew(renew_claim_leases(
+                live.clone(),
+                coverage.clone(),
+                window,
+                renewal_write_bound,
+            ))
         }
         StaleRunningRecovery::Off => LeaseRenewalTask::NoLease,
     };
-    // The writer and the renewal beside it run on their own thread. A
-    // watchdog that does not start drops `writer_thread`, which stops them.
-    let writer_thread = start_writer_thread(with_lease_renewal(writer(coverage.clone()), renewal))?;
     let dead_writer = DeadWriter::default();
     let (stop_watch, stop_received) = std::sync::mpsc::channel::<()>();
     let context = WatchContext {
         stale_running,
         interval,
-        coverage,
+        coverage: coverage.clone(),
         dead_writer: dead_writer.clone(),
         live,
         fail_closed_stop,
         preceding,
         exit,
     };
-    // The watchdog thread and the writer log to the dispatcher of their
-    // starter.
-    let watch = std::thread::Builder::new()
-        .name(WATCH_THREAD_NAME.to_owned())
-        .spawn(with_starter_dispatch(move || {
-            run_watch(
-                &context,
-                || SuspendWatch::of_platform(interval),
-                &stop_received,
-            );
-        }))?;
-    let writer = tokio::spawn(writer_thread_end(writer_thread));
+    // The writer runs on its own thread; the renewal runs on this runtime,
+    // which drives the sockets of the children, in the task that awaits the
+    // end of the writer. A watchdog that does not start drops
+    // `writer_thread`, which stops the writer.
+    let writer_thread = start_writer_thread(writer(coverage))?;
+    let watch = start_watch(context, stop_received)?;
+    let writer = tokio::spawn(
+        with_lease_renewal(writer_thread_end(writer_thread), renewal).with_current_subscriber(),
+    );
     let supervised = match stale_running {
         StaleRunningRecovery::On { .. } => writer,
         StaleRunningRecovery::Off => tokio::spawn(
@@ -1468,6 +1511,22 @@ where
         ),
     };
     Ok((RunnerBeatWatch { stop_watch, watch }, supervised))
+}
+
+/// Start the watchdog thread on `context`, stopped through `stop`. It logs
+/// to the dispatcher of its starter.
+///
+/// Errors: the OS refused the thread; nothing runs then.
+fn start_watch(
+    context: WatchContext,
+    stop: Receiver<()>,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    let interval = context.interval;
+    std::thread::Builder::new()
+        .name(WATCH_THREAD_NAME.to_owned())
+        .spawn(with_starter_dispatch(move || {
+            run_watch(&context, || SuspendWatch::of_platform(interval), &stop);
+        }))
 }
 
 /// The writer on its own thread, as the task that awaits its end holds it.
@@ -1484,8 +1543,7 @@ enum WriterRunEnd {
     /// The writer future completed, or the stop of a dropped
     /// [`WriterThread`] dropped it.
     Completed,
-    /// The writer, or the renewal of the claim leases beside it, panicked
-    /// with this payload.
+    /// The writer panicked with this payload.
     Panicked(Box<dyn Any + Send>),
 }
 
@@ -1572,16 +1630,18 @@ async fn writer_thread_end(thread: WriterThread) {
     }
 }
 
-/// Whether the writer task also renews the claim leases.
+/// Whether the supervised task also renews the claim leases.
 enum LeaseRenewalTask<R> {
-    /// Stale running recovery on: the renewal runs next to the writer.
+    /// Stale running recovery on: the renewal runs next to the wait for the
+    /// end of the writer.
     Renew(R),
     /// Stale running recovery off: no lease is enforced.
     NoLease,
 }
 
-/// Run `writer`, and the renewal of `renewal` next to it on the same task:
-/// the task ends when the writer ends. The renewal never ends by itself, so
+/// Run `writer` (the wait for the end of the writer,
+/// [`writer_thread_end`]), and the renewal of `renewal` next to it on the
+/// same task: the task ends when the writer ends. The renewal never ends by itself, so
 /// a writer that ends with no stop request still ends the task (the
 /// supervision rule of [`launch_runner_beats`]); a panic of the renewal
 /// ends the task as a panic of the writer would.
@@ -1605,13 +1665,18 @@ where
 /// one task each. At most one renewal per child is in flight: a child whose
 /// renewal from an earlier pass still waits for its socket gets none for
 /// this pass, and no child waits for the renewal of another. Passes
-/// confirmed while no confirmation is awaited give one more start. Never
-/// ends; the writer task drops it, which aborts the renewals in flight. A
-/// panic of a renewal is a panic of this future.
+/// confirmed while no confirmation is awaited give one more start. Each
+/// frame write is bounded by `write_bound`. Run it on the runtime that
+/// drives the sockets of the children (the runtime of the worker): the
+/// bound of a write then runs on the runtime that drives its socket, and a
+/// stall of that runtime holds the bound and the socket alike. Never ends;
+/// the supervised task drops it when the writer ends, which aborts the
+/// renewals in flight. A panic of a renewal is a panic of this future.
 async fn renew_claim_leases(
     live: LiveDispatches,
     coverage: SharedCoverage,
     window: Duration,
+    write_bound: Duration,
 ) -> std::convert::Infallible {
     let mut renewals: tokio::task::JoinSet<ChildId> = tokio::task::JoinSet::new();
     let mut in_flight: BTreeSet<ChildId> = BTreeSet::new();
@@ -1625,7 +1690,7 @@ async fn renew_claim_leases(
                     let coverage = coverage.clone();
                     let _renewal = renewals.spawn(
                         async move {
-                            renew_child_lease(&child, window, &coverage, FRAME_WRITE_BOUND).await;
+                            renew_child_lease(&child, window, &coverage, write_bound).await;
                             child.id
                         }
                         .with_current_subscriber(),

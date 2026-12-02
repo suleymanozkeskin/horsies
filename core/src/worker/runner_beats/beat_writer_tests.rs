@@ -7,17 +7,17 @@
 //! reads the newest runner beat, so a beat that lands keeps a running task
 //! out of stale recovery, and a fence that fails leaves the row to it.
 
-use std::sync::{Arc, Barrier};
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{
-    end_child, launch_runner_beats, sleeping_child, test_beat_pool, write_beats, BeatAnswers,
-    BeatSender, FailClosedStop, LiveDispatches, StaleRunningRecovery, INSERT_RUNNER_HEARTBEATS_SQL,
+    block_every_runtime_thread, end_child, launch_runner_beats, sleeping_child, test_beat_pool,
+    write_beats, BeatAnswers, BeatSender, FailClosedStop, LiveDispatches, StaleRunningRecovery,
+    INSERT_RUNNER_HEARTBEATS_SQL,
 };
 use crate::broker::run_claim_states::RunClaim;
 use crate::core::history::maintenance::coverage::ensure_startup_coverage_in_pool;
@@ -632,29 +632,6 @@ async fn beat_gaps(
         .collect()
 }
 
-/// Block every worker thread of the current multi-thread runtime at once
-/// for `block`, as work that does not yield does on the runtime of the
-/// worker, and return when the block ended. Call it from outside the
-/// runtime's workers (the body of a multi-thread test): each worker takes
-/// one blocking task, and a barrier holds the first ones until every worker
-/// holds one.
-async fn block_every_runtime_thread(block: Duration) {
-    let threads = tokio::runtime::Handle::current().metrics().num_workers();
-    let barrier = Arc::new(Barrier::new(threads));
-    let blockers: Vec<JoinHandle<()>> = (0..threads)
-        .map(|_| {
-            let barrier = Arc::clone(&barrier);
-            tokio::spawn(async move {
-                let _leader = barrier.wait();
-                std::thread::sleep(block);
-            })
-        })
-        .collect();
-    for blocker in blockers {
-        blocker.await.expect("a blocking task ends");
-    }
-}
-
 /// The writer runs on a thread and a runtime of its own: while every thread
 /// of the runtime that launched it (the runtime of the worker) is blocked
 /// for [`BLOCKED_INTERVALS`] intervals, its beats still land one interval
@@ -704,7 +681,7 @@ async fn beats_land_one_interval_apart_while_the_launching_runtime_is_blocked() 
     })
     .await;
     let block_start = database_clock(&pool).await;
-    block_every_runtime_thread(LOOP_BEAT_INTERVAL * BLOCKED_INTERVALS).await;
+    block_every_runtime_thread(LOOP_BEAT_INTERVAL * BLOCKED_INTERVALS, || ()).await;
     let block_end = database_clock(&pool).await;
     let gaps = beat_gaps(&pool, task_id, block_start, block_end).await;
 

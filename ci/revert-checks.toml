@@ -2856,3 +2856,18 @@ command = 'cargo test -p horsies-core --lib -- worker::runner_beats::beat_writer
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_beatiso_" }
+
+[[check]]
+id = "lease-renewal-on-socket-runtime"
+file = "core/src/worker/runner_beats.rs"
+find = '''    let writer_thread = start_writer_thread(writer(coverage))?;
+    let watch = start_watch(context, stop_received)?;
+    let writer = tokio::spawn(
+        with_lease_renewal(writer_thread_end(writer_thread), renewal).with_current_subscriber(),
+    );'''
+replace = '''    let writer_thread = start_writer_thread(with_lease_renewal(writer(coverage), renewal))?;
+    let watch = start_watch(context, stop_received)?;
+    let writer = tokio::spawn(writer_thread_end(writer_thread));'''
+command = 'cargo test -p horsies-core --lib -- worker::runner_beats::claim_lease_tests::a_renewal_on_a_full_socket_outlasts_a_stall_of_the_worker_runtime'
+expect = "fail"
+timeout_minutes = 45
