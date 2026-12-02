@@ -838,14 +838,9 @@ async fn detach_returns_busy_without_waiting_for_a_leaf_session_lock() {
     database.drop().await;
 }
 
-/// The session lock of the reader publication key that
-/// `horsies_publish_history_readers` takes as a transaction lock.
-/// Statement timeout for a detach that must hit the timeout against a blocker session.
-const EXPECTED_TIMEOUT_DETACH_MS: u64 = 100;
-
 /// Statement timeout for a detach that must succeed. A concurrent detach waits for
 /// in-flight snapshots and runs two transactions; on a loaded runner that exceeds
-/// `EXPECTED_TIMEOUT_DETACH_MS`. The bound matches the 5 s used by the other
+/// 100 ms. The bound matches the 5 s used by the other
 /// detach tests in this file.
 const SUCCEEDING_DETACH_TIMEOUT_MS: u64 = 5_000;
 
@@ -965,6 +960,8 @@ async fn cut_detach_after_phase_one(pool: &TestPool, leaf: &LeafRef) {
     );
 }
 
+/// The session lock of the reader publication key that
+/// `horsies_publish_history_readers` takes as a transaction lock.
 const PUBLICATION_LOCK_SQL: &str =
     "SELECT pg_advisory_lock(hashtextextended('horsies:reader-publication:v1', 1601))";
 const PUBLICATION_UNLOCK_SQL: &str =
