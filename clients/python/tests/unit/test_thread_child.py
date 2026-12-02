@@ -1096,7 +1096,7 @@ class TestAnOperatorCancel:
 
         assert writer.frames == [CancelFiredFrame(dispatch=1, task_id=_task_id(1))]
         assert cancel.cell.state() == CancelRequested(cause=CancelCause.OPERATOR)
-        assert table.body_ended(1) == ParentStopFirst()
+        assert table.body_ended(1) == ParentStopFirst(cause=CancelCause.OPERATOR)
         cancel.end_body()
         assert table.returned(1, set_running(OK_END)) == NoMarker()
         table.finish(1, RssMb(5.0))
@@ -1107,6 +1107,21 @@ class TestAnOperatorCancel:
             started=StartReported(STARTED_AT),
             rss=RssMb(5.0),
         )
+
+    def test_a_lost_claim_while_the_body_runs_gives_the_span_its_own_cause(
+        self,
+    ) -> None:
+        table, writer, _clock = self._table()
+        frame = _frame(1)
+        cancel = RunCancel()
+        table.add(frame, _thread_work(frame), cancel)
+        _ = cancel.begin_body()
+
+        table.cancel(1, _task_id(1), CancelCause.CLAIM_LOST)
+
+        assert writer.frames == [CancelFiredFrame(dispatch=1, task_id=_task_id(1))]
+        assert cancel.cell.state() == CancelRequested(cause=CancelCause.CLAIM_LOST)
+        assert table.body_ended(1) == ParentStopFirst(cause=CancelCause.CLAIM_LOST)
 
     def test_a_cancel_before_the_body_is_reported_with_the_end(self) -> None:
         table, writer, _clock = self._table()

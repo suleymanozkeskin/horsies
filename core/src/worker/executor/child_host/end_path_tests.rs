@@ -7,7 +7,10 @@
 //! a short limit ([`PollWatch::blocked_reports_after`]) and a body that
 //! holds its thread for longer than that limit.
 
-use std::sync::atomic::Ordering;
+use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
@@ -16,7 +19,7 @@ use uuid::Uuid;
 use super::cancel_tests::{
     async_task, async_work, context_with, dispatch, returns_one, shared_run_frame, LONG_TIMEOUT_MS,
 };
-use super::run_work::{in_end_path, RunCancelSignal, RunScope, END_PATH_ENTRIES};
+use super::run_work::{entry_counts, in_end_path, RunCancelSignal, RunScope, Watched};
 use super::seats::{serve_shared_async, PollWatch, TaskServeEnd};
 use super::start_tests::{remove_task, seed_claimed};
 use crate::core::task::fencing::TaskAttempt;
@@ -31,6 +34,11 @@ use crate::worker::executor::protocol::{
 /// its thread: a hold of three limits.
 const TEST_BLOCK_LIMIT: Duration = Duration::from_millis(100);
 const HOLD: Duration = Duration::from_millis(300);
+/// The end path before the held poll in the re-timing test. The reported
+/// block is about `HOLD` when the end path is not counted and at least
+/// this value when it is, so the assert has a margin of `HOLD` on each side
+/// against a late wake-up.
+const LONG_END_PATH: Duration = Duration::from_millis(900);
 
 fn test_run() -> RunRef {
     RunRef {
@@ -101,7 +109,7 @@ async fn the_poll_is_timed_again_after_the_end_path() {
     let (watch, run, scope) = timed_run();
     let sampler = watch.clone();
     let body = scope.spawn_body("app.tasks.spin_after", async move {
-        in_end_path(|| std::thread::sleep(HOLD));
+        in_end_path(|| std::thread::sleep(LONG_END_PATH));
         std::thread::sleep(HOLD);
         sampler.blocked_reports_after(TEST_BLOCK_LIMIT)
     });
@@ -111,8 +119,8 @@ async fn the_poll_is_timed_again_after_the_end_path() {
         ChildFrame::LoopBlocked(blocked) => {
             assert_eq!(blocked.culprit, LoopCulprit::Run(run));
             assert!(
-                blocked.blocked_ms < 2 * u64::try_from(HOLD.as_millis()).unwrap(),
-                "the time before the end path is not counted: {} ms",
+                blocked.blocked_ms < u64::try_from(LONG_END_PATH.as_millis()).unwrap(),
+                "the time of the end path is not counted: {} ms",
                 blocked.blocked_ms
             );
         }
@@ -157,8 +165,8 @@ fn the_end_path_runs_in_place_outside_a_runtime() {
 }
 
 /// The seat of a shared async run ends the result of its body in the end
-/// path (`result_end` under `block_in_place`): the entry is counted once
-/// for a run, and the result arrives.
+/// path (`result_end` under `block_in_place`): the entry is counted once on
+/// the runtime of the test, and the result arrives.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_seat_of_a_shared_async_run_ends_the_returned_result_in_the_end_path() {
     struct ReturnsOne;
@@ -185,7 +193,6 @@ async fn the_seat_of_a_shared_async_run_ends_the_returned_result_in_the_end_path
         &mut frames,
         2,
     );
-    let entries_before = END_PATH_ENTRIES.load(Ordering::Acquire);
     let script = async {
         parent
             .send(ParentFrame::SharedRun {
@@ -202,7 +209,7 @@ async fn the_seat_of_a_shared_async_run_ends_the_returned_result_in_the_end_path
         ended
     };
     let (end, ended) = tokio::join!(serve, script);
-    let entries_after = END_PATH_ENTRIES.load(Ordering::Acquire);
+    let entries = entry_counts::on(tokio::runtime::Handle::current().id());
 
     assert_eq!(end, TaskServeEnd::Stopped);
     match ended {
@@ -212,9 +219,47 @@ async fn the_seat_of_a_shared_async_run_ends_the_returned_result_in_the_end_path
         }
         other => panic!("expected the end of the run, got {other:?}"),
     }
-    assert!(
-        entries_after > entries_before,
+    assert_eq!(
+        entries, 1,
         "the seat did not end the result in the end path"
     );
     remove_task(&pool, task_id).await;
+}
+
+/// An end path inside an end path does not time the poll again at the end
+/// of the inner one: the poll is still out of sight while the outer end
+/// path runs on, longer than the limit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_nested_end_path_does_not_time_the_poll_while_the_outer_one_runs() {
+    let (watch, _run, scope) = timed_run();
+    let sampler = watch.clone();
+    let body = scope.spawn_body("app.tasks.nested_end_path", async move {
+        in_end_path(|| {
+            in_end_path(|| ());
+            std::thread::sleep(HOLD);
+            sampler.blocked_reports_after(TEST_BLOCK_LIMIT).len()
+        })
+    });
+    let reports_in_outer_end_path = body.await.expect("the body ends");
+    assert_eq!(reports_in_outer_end_path, 0);
+    assert!(watch.blocked_reports_after(TEST_BLOCK_LIMIT).is_empty());
+}
+
+/// A body that panics in its end path leaves no poll marked as in
+/// progress: the poll start reads "no poll in progress" after the unwind.
+#[test]
+fn a_body_that_panics_in_its_end_path_leaves_no_poll_in_progress() {
+    let epoch = std::time::Instant::now();
+    let started = Arc::new(AtomicU64::new(0));
+    let mut watched = Box::pin(Watched::new(
+        async { in_end_path(|| panic!("the end path panics")) },
+        Arc::clone(&started),
+        epoch,
+    ));
+    let mut context = Context::from_waker(Waker::noop());
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _polled: Poll<()> = watched.as_mut().poll(&mut context);
+    }));
+    assert!(unwound.is_err(), "the end path did not panic");
+    assert_eq!(started.load(Ordering::Acquire), 0);
 }

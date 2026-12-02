@@ -69,7 +69,7 @@ use crate::events::{AttemptStart, LostClaimEnd};
 use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::end_write_span::{
     send_within_span, EndHold, EndHolding, EndSend, FailedSends, SendAgain, StageOutcome,
-    StageSends, StageStart,
+    StageSends, StageStart, WaitEnd,
 };
 use crate::worker::execution::{
     end_write_deadline, persist_failed_attempt, persist_refused_start, persist_undecodable_result,
@@ -1696,17 +1696,30 @@ impl<W: crate::worker::finalize_batch::SuccessBatchWrite> OutcomeWriter<W> {
             let error = again.error;
             let retry = again.sends;
             let wait = again.wait.as_secs_f64();
-            tracing::warn!(
-                task_id = %task.task_id,
-                attempt = task.retry.attempt().get(),
-                trace_id = task.trace_id.log_field(),
-                stage = ?writes.stage,
-                retry,
-                error = %error,
-                "Finalize retry scheduled for task {} stage={} ({retry}) in {wait:.1}s: {error}",
-                task.task_id,
-                writes.stage.log_name(),
-            );
+            match again.wait_end {
+                WaitEnd::BeforeSpanEnd => tracing::warn!(
+                    task_id = %task.task_id,
+                    attempt = task.retry.attempt().get(),
+                    trace_id = task.trace_id.log_field(),
+                    stage = ?writes.stage,
+                    retry,
+                    error = %error,
+                    "Finalize retry scheduled for task {} stage={} ({retry}) in {wait:.1}s: {error}",
+                    task.task_id,
+                    writes.stage.log_name(),
+                ),
+                WaitEnd::AtSpanEnd => tracing::warn!(
+                    task_id = %task.task_id,
+                    attempt = task.retry.attempt().get(),
+                    trace_id = task.trace_id.log_field(),
+                    stage = ?writes.stage,
+                    retry,
+                    error = %error,
+                    "Finalize waits {wait:.1}s to the span end of task {} stage={} ({retry}); no timed retry follows, a lock regain can still wake it: {error}",
+                    task.task_id,
+                    writes.stage.log_name(),
+                ),
+            }
         };
         send_within_span(hold, start, sends, self.holding.ends(), send, send_again).await
     }
@@ -1930,17 +1943,30 @@ impl<W: crate::worker::finalize_batch::SuccessBatchWrite> OutcomeWriter<W> {
             let error = again.error;
             let retry = again.sends;
             let wait = again.wait.as_secs_f64();
-            tracing::warn!(
-                task_id = %task.task_id,
-                attempt = task.retry.attempt().get(),
-                trace_id = task.trace_id.log_field(),
-                stage = ?stage,
-                retry,
-                error = %error,
-                "Finalize retry scheduled for task {} stage={} ({retry}) in {wait:.1}s: {error}",
-                task.task_id,
-                stage.log_name(),
-            );
+            match again.wait_end {
+                WaitEnd::BeforeSpanEnd => tracing::warn!(
+                    task_id = %task.task_id,
+                    attempt = task.retry.attempt().get(),
+                    trace_id = task.trace_id.log_field(),
+                    stage = ?stage,
+                    retry,
+                    error = %error,
+                    "Finalize retry scheduled for task {} stage={} ({retry}) in {wait:.1}s: {error}",
+                    task.task_id,
+                    stage.log_name(),
+                ),
+                WaitEnd::AtSpanEnd => tracing::warn!(
+                    task_id = %task.task_id,
+                    attempt = task.retry.attempt().get(),
+                    trace_id = task.trace_id.log_field(),
+                    stage = ?stage,
+                    retry,
+                    error = %error,
+                    "Finalize waits {wait:.1}s to the span end of task {} stage={} ({retry}); no timed retry follows, a lock regain can still wake it: {error}",
+                    task.task_id,
+                    stage.log_name(),
+                ),
+            }
         };
         let outcome = send_within_span(
             &hold,

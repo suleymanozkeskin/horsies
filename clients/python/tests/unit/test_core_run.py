@@ -217,6 +217,7 @@ def test_a_superseded_worker_exits_with_the_core_code_and_logs_its_target(
         (_core.WorkerStopped, {}),
         (_core.WorkerBootFailed, {'cause': 'RELEASE_LINE_NEWER', 'message': 'line'}),
         (_core.WorkerBootFailed, {'cause': 'RELEASE_LINE_NOT_YET_ADVANCED', 'message': 'line'}),
+        (_core.WorkerBootFailed, {'cause': 'RELEASE_LINE_MIGRATION_FAILED', 'message': 'line'}),
         (_core.WorkerFailed, {'cause': 'RELEASE_LINE_NOT_YET_ADVANCED', 'message': 'moved back'}),
     ],
 )

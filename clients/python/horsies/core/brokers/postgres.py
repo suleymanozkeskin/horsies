@@ -138,6 +138,7 @@ from horsies.core.brokers.result_types import (
     DatabaseOperationFailed,
     DatabaseOperationFailedCode,
     DatabasePayloadMismatch,
+    DatabaseReleaseLineMigrationFailed,
     DatabaseReleaseLineNewer,
     DatabaseReleaseLineNotYetAdvanced,
     DatabaseReleaseLineSuperseded,
@@ -261,8 +262,9 @@ def _schema_install_answer(
     - ``SchemaInstallNotRunRecord``: ``Ok(SchemaInstallNotRun())``.
     - ``DatabaseOperationFailed`` with ``SCHEMA_INIT_FAILED``, and the release
       line refusals ``DatabaseReleaseLineNewer``,
-      ``DatabaseReleaseLineNotYetAdvanced`` and
-      ``DatabaseReleaseLineSuperseded``: the core's class as it is.
+      ``DatabaseReleaseLineNotYetAdvanced``,
+      ``DatabaseReleaseLineSuperseded`` and
+      ``DatabaseReleaseLineMigrationFailed``: the core's class as it is.
 
     Another operation code contradicts the install's catalog: ``AssertionError``.
     """
@@ -279,6 +281,7 @@ def _schema_install_answer(
             DatabaseReleaseLineNewer()
             | DatabaseReleaseLineNotYetAdvanced()
             | DatabaseReleaseLineSuperseded()
+            | DatabaseReleaseLineMigrationFailed()
         ):
             return Err(outcome)
         case _ as unreachable:
@@ -1209,6 +1212,7 @@ def _enqueue_result(outcome: CoreSendOutcome) -> Result[UUID, DatabaseEnqueueErr
             | DatabaseReleaseLineNewer()
             | DatabaseReleaseLineSuperseded()
             | DatabaseReleaseLineNotYetAdvanced()
+            | DatabaseReleaseLineMigrationFailed()
         ):
             return Err(outcome)
         case _ as unreachable:
@@ -1273,6 +1277,7 @@ def _send_in_prepare_answer(
             | DatabaseReleaseLineNewer()
             | DatabaseReleaseLineSuperseded()
             | DatabaseReleaseLineNotYetAdvanced()
+            | DatabaseReleaseLineMigrationFailed()
         ):
             raise AssertionError(
                 f'the check of a send in the caller\'s transaction gave {type(answer).__name__}',
@@ -1462,6 +1467,10 @@ class PostgresBroker:
         - ``DatabaseReleaseLineNewer``, ``DatabaseReleaseLineNotYetAdvanced``,
           ``DatabaseReleaseLineSuperseded``: the stored release line refuses
           this build; nothing was written.
+        - ``DatabaseReleaseLineMigrationFailed``: the stored release line
+          records a migration of the advance that failed for good; nothing
+          was written. Fix the cause that it names, then run
+          ``horsies upgrade`` with a build of ``to_line``.
         - ``DatabaseOperationFailed`` with ``SCHEMA_INIT_FAILED``: the step
           failed (``cause`` is the core's exception of the cause, ``retryable``
           its classification), or the core of this process cannot run the

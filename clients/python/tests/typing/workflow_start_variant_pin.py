@@ -18,6 +18,7 @@ from horsies import (
     WorkflowStartCommandConflict,
     WorkflowStartEnqueueFailed,
     WorkflowStartIdConflict,
+    WorkflowStartReleaseLineMigrationFailed,
     WorkflowStartReleaseLineNewer,
     WorkflowStartReleaseLineNotYetAdvanced,
     WorkflowStartReleaseLineSuperseded,
@@ -36,12 +37,14 @@ def sync_retries(
     line_not_yet_advanced: WorkflowStartReleaseLineNotYetAdvanced,
     line_newer: WorkflowStartReleaseLineNewer,
     line_superseded: WorkflowStartReleaseLineSuperseded,
+    line_migration_failed: WorkflowStartReleaseLineMigrationFailed,
 ) -> None:
     _ = spec.resend_start(enqueue_failed)
     _ = spec.resend_start(async_context)
     _ = spec.resend_start(line_not_yet_advanced)
     _ = spec.resend_start(line_newer)  # pyright: ignore[reportArgumentType]
     _ = spec.resend_start(line_superseded)  # pyright: ignore[reportArgumentType]
+    _ = spec.resend_start(line_migration_failed)  # pyright: ignore[reportArgumentType]
     _ = spec.resend_start(broker_not_configured)  # pyright: ignore[reportArgumentType]
     _ = spec.resend_start(validation_failed)  # pyright: ignore[reportArgumentType]
     _ = spec.resend_start(id_conflict)  # pyright: ignore[reportArgumentType]

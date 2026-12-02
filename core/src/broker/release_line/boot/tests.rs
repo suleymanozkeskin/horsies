@@ -480,8 +480,11 @@ struct ScriptedPort {
     reads: std::sync::Mutex<std::collections::VecDeque<LineReading>>,
     locked_reads: std::sync::Mutex<std::collections::VecDeque<LineReading>>,
     judgements: std::sync::Mutex<std::collections::VecDeque<AbandonedAnswer>>,
+    failure_records:
+        std::sync::Mutex<std::collections::VecDeque<Result<MigrationFailureRecord, LineReadError>>>,
     reads_made: std::sync::atomic::AtomicU32,
     locked_reads_made: std::sync::atomic::AtomicU32,
+    record_reads_made: std::sync::atomic::AtomicU32,
 }
 
 impl ScriptedPort {
@@ -498,9 +501,29 @@ impl ScriptedPort {
             reads: std::sync::Mutex::new(reads.into()),
             locked_reads: std::sync::Mutex::new(locked_reads.into()),
             judgements: std::sync::Mutex::new(judgements.into()),
+            failure_records: std::sync::Mutex::new(std::collections::VecDeque::new()),
             reads_made: std::sync::atomic::AtomicU32::new(0),
             locked_reads_made: std::sync::atomic::AtomicU32::new(0),
+            record_reads_made: std::sync::atomic::AtomicU32::new(0),
         }
+    }
+
+    /// The port that reads `reads` and then the failure record `record`.
+    fn with_failure_record(
+        reads: Vec<LineReading>,
+        record: Result<MigrationFailureRecord, LineReadError>,
+    ) -> Self {
+        let port = Self::new(reads, Vec::new());
+        port.failure_records
+            .lock()
+            .expect("the script lock")
+            .push_back(record);
+        port
+    }
+
+    fn record_reads_made(&self) -> u32 {
+        self.record_reads_made
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     fn reads_made(&self) -> u32 {
@@ -538,6 +561,162 @@ impl LineCheckPort for ScriptedPort {
         assert_eq!(to, line(3), "the judgement names the target of the request");
         let next = self.judgements.lock().expect("the script lock").pop_front();
         Ok(next.expect("the check judged past its script"))
+    }
+
+    async fn read_migration_failure(&self) -> Result<MigrationFailureRecord, LineReadError> {
+        let _counted = self
+            .record_reads_made
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let next = self
+            .failure_records
+            .lock()
+            .expect("the script lock")
+            .pop_front();
+        next.expect("the check read the failure record past its script")
+    }
+}
+
+/// A recorded refusal of migration 1031 with SQLSTATE 23505.
+fn recorded_failure(failed_at: DateTime<Utc>) -> MigrationFailureRecord {
+    MigrationFailureRecord::Recorded {
+        failed_at,
+        failure: MigrationFailure::of_stored(
+            1031,
+            SqlStateCode::parse("23505").expect("a SQLSTATE"),
+            "a test refusal".to_owned(),
+        ),
+    }
+}
+
+/// A check that the line refuses as not yet advanced while the advance to
+/// the build line migrates reads the failure record once; a recorded
+/// failure is the refusal `MigrationFailed`, with the lines of the advance,
+/// the build line and the record. It holds for a process that is not a
+/// worker and for a worker while another process holds the advance.
+#[tokio::test]
+async fn a_migrating_line_with_a_recorded_failure_refuses_with_the_failure() {
+    let failed_at = chrono::DateTime::parse_from_rfc3339("2026-12-02T08:30:00Z")
+        .expect("a time")
+        .with_timezone(&Utc);
+    for (role, holder) in [
+        (LineRole::Other, AdvanceHolder::Abandoned),
+        (LineRole::Other, AdvanceHolder::Live),
+        (LineRole::Worker, AdvanceHolder::Live),
+    ] {
+        let port = ScriptedPort::with_failure_record(
+            vec![stored(migrating_to_own(), holder)],
+            Ok(recorded_failure(failed_at)),
+        );
+
+        let checked = run_line_check(&port, line(OWN), role, LineCheckMode::Install).await;
+
+        match checked {
+            Err(LineCheckError::MigrationFailed(failed)) => assert_eq!(
+                *failed,
+                ReleaseLineMigrationFailed {
+                    from: line(1),
+                    to: line(OWN),
+                    own_line: line(OWN),
+                    version: 1031,
+                    sqlstate: SqlStateCode::parse("23505").expect("a SQLSTATE"),
+                    failure: "a test refusal".to_owned(),
+                    failed_at,
+                },
+                "{role:?} {holder:?}"
+            ),
+            other => panic!("expected MigrationFailed for {role:?} {holder:?}, got {other:?}"),
+        }
+        assert_eq!(port.record_reads_made(), 1, "{role:?} {holder:?}");
+    }
+}
+
+/// A migrating line with no recorded failure keeps the refusal as not yet
+/// advanced, after one read of the record.
+#[tokio::test]
+async fn a_migrating_line_with_no_recorded_failure_stays_not_yet_advanced() {
+    let port = ScriptedPort::with_failure_record(
+        vec![stored(migrating_to_own(), AdvanceHolder::Live)],
+        Ok(MigrationFailureRecord::NotRecorded),
+    );
+
+    let checked = run_line_check(&port, line(OWN), LineRole::Other, LineCheckMode::Install).await;
+
+    assert_eq!(
+        refusal_of(checked),
+        ReleaseLineRefusal::NotYetAdvanced {
+            stored: StoredLine::Stage(migrating_to_own()),
+            own_line: line(OWN),
+        }
+    );
+    assert_eq!(port.record_reads_made(), 1);
+}
+
+/// A read of the failure record that fails keeps the refusal as not yet
+/// advanced: the refusal is true either way, and the check does not fail
+/// for the read.
+#[tokio::test]
+async fn a_failed_read_of_the_failure_record_keeps_the_refusal() {
+    let port = ScriptedPort::with_failure_record(
+        vec![stored(migrating_to_own(), AdvanceHolder::Live)],
+        Err(LineReadError::Statement(
+            crate::db::StatementFailure::NotSent {
+                statement: "horsies_release_line_records",
+                cause: crate::db::NotSentCause::ConnectionClosed,
+            },
+        )),
+    );
+
+    let checked = run_line_check(&port, line(OWN), LineRole::Other, LineCheckMode::Install).await;
+
+    assert_eq!(
+        refusal_of(checked),
+        ReleaseLineRefusal::NotYetAdvanced {
+            stored: StoredLine::Stage(migrating_to_own()),
+            own_line: line(OWN),
+        }
+    );
+    assert_eq!(port.record_reads_made(), 1);
+}
+
+/// A refusal whose stored line does not migrate (an older settled line, a
+/// newer line, an advance from the build line that migrates) reads no
+/// failure record.
+#[tokio::test]
+async fn a_refusal_of_a_line_that_does_not_migrate_to_it_reads_no_record() {
+    let cases = [
+        (
+            LineStage::Settled { line: line(1) },
+            ReleaseLineRefusal::NotYetAdvanced {
+                stored: StoredLine::Stage(LineStage::Settled { line: line(1) }),
+                own_line: line(OWN),
+            },
+        ),
+        (
+            LineStage::Settled { line: line(3) },
+            ReleaseLineRefusal::Newer {
+                stored: LineStage::Settled { line: line(3) },
+                own_line: line(OWN),
+            },
+        ),
+        (
+            LineStage::Migrating {
+                from: line(OWN),
+                to: line(3),
+            },
+            ReleaseLineRefusal::Superseded {
+                own_line: line(OWN),
+                to: line(3),
+            },
+        ),
+    ];
+    for (stage, refusal) in cases {
+        let port = ScriptedPort::new(vec![stored(stage, AdvanceHolder::Live)], Vec::new());
+
+        let checked =
+            run_line_check(&port, line(OWN), LineRole::Other, LineCheckMode::Install).await;
+
+        assert_eq!(refusal_of(checked), refusal, "{stage:?}");
+        assert_eq!(port.record_reads_made(), 0, "{stage:?}");
     }
 }
 
@@ -1038,21 +1217,49 @@ async fn a_worker_finishes_an_abandoned_advance_to_its_line_with_the_settle_alon
     );
 }
 
-/// A recorded refused advance migration stops the finish: an installing
-/// worker of the target line is refused as not yet advanced, and the
-/// stored line stays as it was.
-#[tokio::test]
-async fn a_recorded_refused_migration_refuses_the_worker_and_writes_nothing() {
-    let pool = migrated_pool().await;
-    migrating_to_this_build(&pool).await;
+/// Record a refused migration 1024 (SQLSTATE 23505) of the advance to this
+/// build's line that `pool` migrates.
+async fn record_refused_migration(pool: &sql::TestPool) {
     let recorded: String = sql::query_scalar(
         "SELECT horsies_record_line_migration_failure($1, 1024, '23505', 'a test refusal')",
     )
     .bind(RELEASE_LINE.as_sql())
-    .fetch_one(&pool)
+    .fetch_one(pool)
     .await
     .expect("record a refused migration");
     assert_eq!(recorded, "RECORDED");
+}
+
+/// Assert that `refused` is the refusal of the failure that
+/// [`record_refused_migration`] recorded, with the lines of the advance,
+/// and that it is not retryable.
+fn assert_the_recorded_failure(refused: &BrokerError) {
+    let from = line(RELEASE_LINE.as_sql() - 1);
+    assert!(
+        matches!(
+            refused,
+            BrokerError::ReleaseLineMigrationFailed(failed)
+                if failed.from == from
+                    && failed.to == RELEASE_LINE
+                    && failed.own_line == RELEASE_LINE
+                    && failed.version == 1024
+                    && failed.sqlstate.as_str() == "23505"
+                    && failed.failure == "a test refusal"
+        ),
+        "{refused:?}"
+    );
+    assert!(!refused.is_retryable(), "{refused}");
+}
+
+/// A recorded refused advance migration stops the finish: an installing
+/// worker of the target line is refused with the recorded failure (the
+/// migration, its SQLSTATE and its text), and the stored line stays as it
+/// was.
+#[tokio::test]
+async fn a_recorded_refused_migration_refuses_the_worker_and_writes_nothing() {
+    let pool = migrated_pool().await;
+    migrating_to_this_build(&pool).await;
+    record_refused_migration(&pool).await;
     let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
 
     let refused = broker
@@ -1060,16 +1267,7 @@ async fn a_recorded_refused_migration_refuses_the_worker_and_writes_nothing() {
         .await
         .expect_err("the recorded failure refuses the worker");
 
-    assert!(
-        matches!(
-            refused,
-            BrokerError::ReleaseLine(ReleaseLineRefusal::NotYetAdvanced {
-                stored: StoredLine::Stage(LineStage::Migrating { to, .. }),
-                own_line,
-            }) if to == RELEASE_LINE && own_line == RELEASE_LINE
-        ),
-        "{refused:?}"
-    );
+    assert_the_recorded_failure(&refused);
     assert_eq!(
         stored_line(&pool).await,
         (
@@ -1102,6 +1300,25 @@ async fn a_worker_does_not_finish_an_advance_that_a_holder_runs() {
         matches!(refusal, ReleaseLineRefusal::NotYetAdvanced { .. }),
         "{refusal:?}"
     );
+    assert_eq!(stored_line(&pool).await.0, "MIGRATING");
+}
+
+/// A producer that installs while the advance to its line migrates with a
+/// recorded refused migration is refused with the recorded failure, not as
+/// not yet advanced, and writes nothing.
+#[tokio::test]
+async fn a_recorded_refused_migration_refuses_a_producer_with_the_failure() {
+    let pool = migrated_pool().await;
+    migrating_to_this_build(&pool).await;
+    record_refused_migration(&pool).await;
+    let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
+
+    let refused = broker
+        .ensure_schema_initialized()
+        .await
+        .expect_err("the recorded failure refuses the producer");
+
+    assert_the_recorded_failure(&refused);
     assert_eq!(stored_line(&pool).await.0, "MIGRATING");
 }
 

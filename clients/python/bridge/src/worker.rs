@@ -412,7 +412,7 @@ mod tests {
 
     /// Each release line boot cause keeps its wire value and the core's
     /// exit code: 82 for a newer or superseding line, 1 for a line not
-    /// advanced yet.
+    /// advanced yet and for a recorded migration failure.
     #[test]
     fn a_release_line_boot_cause_keeps_its_wire_value_and_exit_code() {
         for (cause, wire, code) in [
@@ -425,6 +425,11 @@ mod tests {
             (
                 WorkerBootCause::ReleaseLineNotYetAdvanced,
                 "RELEASE_LINE_NOT_YET_ADVANCED",
+                1,
+            ),
+            (
+                WorkerBootCause::ReleaseLineMigrationFailed,
+                "RELEASE_LINE_MIGRATION_FAILED",
                 1,
             ),
         ] {

@@ -161,7 +161,10 @@ from horsies.core.worker.run_cancel import (
     CancelToBody,
     EndCancelled,
     EndNotCancelled,
+    NoParentStop,
+    ParentStopCause,
     RunCancel,
+    parent_stop_by,
     parent_stop_cause,
 )
 from horsies.core.worker.child_runner import CHILD_HOOK_FAILURE_EXIT_CODE
@@ -767,12 +770,13 @@ class SeatLoop:
                     seat.stop,
                 )
                 return
-        match seat.cancel.request_stop(parent_stop_cause(frame.cause)):
+        cause = parent_stop_cause(frame.cause)
+        match seat.cancel.request_stop(cause):
             case CancelToBody():
                 seat.task.cancel()
-                self._signalled(dispatch, seat)
+                self._signalled(dispatch, seat, cause)
             case CancelAfterBody():
-                self._signalled(dispatch, seat)
+                self._signalled(dispatch, seat, cause)
             case CancelKept():
                 _cancel_timer(seat)
                 seat.stop = _Cancelled.SIGNALLED
@@ -786,14 +790,19 @@ class SeatLoop:
             case _ as unreachable:
                 assert_never(unreachable)
 
-    def _signalled(self, dispatch: int, seat: _Seat) -> None:
-        """The operator cancel reached the body of run ``dispatch``: report
+    def _signalled(self, dispatch: int, seat: _Seat, cause: ParentStopCause) -> None:
+        """The stop of ``cause`` reached the body of run ``dispatch``: report
         it, end the deadline, and start the cancel grace when the run has
         one."""
         _cancel_timer(seat)
         seat.stop = _Cancelled.SIGNALLED
         self._writer.send(CancelFiredFrame(dispatch=dispatch, task_id=seat.frame.task_id))
-        logger.info('Task %s (run %s) was cancelled by an operator', seat.frame.task_id, dispatch)
+        logger.info(
+            'Task %s (run %s) was cancelled %s',
+            seat.frame.task_id,
+            dispatch,
+            parent_stop_by(cause),
+        )
         match seat.deadline:
             case _DeadlineAt():
                 seat.timer = self._loop.call_later(
@@ -840,11 +849,12 @@ class SeatLoop:
         (``_end_of``). The seat task ends in the same step of the loop as
         its steps, so ``_fire`` cannot come between the two: a deadline
         that fires later finds the task done and keeps what it returned."""
-        match self._seats[dispatch].stop:
+        seat = self._seats[dispatch]
+        match seat.stop:
             case _Stop.CANCELLED | _Stop.SECOND_CANCEL | _Stop.STUCK:
                 return DeadlineFirst()
             case _Cancelled():
-                return ParentStopFirst()
+                return _parent_stop_first(dispatch, seat.cancel)
             case (
                 _Stop.NO_DEADLINE
                 | _Stop.BEFORE_DEADLINE
@@ -1257,6 +1267,20 @@ async def _next_frame(
                 return frame
             case _ as unreachable:
                 assert_never(unreachable)
+
+
+def _parent_stop_first(dispatch: int, cancel: RunCancel) -> ParentStopFirst:
+    """The order of run ``dispatch``, whose stop step says that the parent
+    stopped it: the stop that its cancel records came first. The step is
+    set only after the cancel recorded the stop, so a cancel with none is a
+    defect."""
+    match cancel.parent_stop():
+        case NoParentStop():
+            raise AssertionError(
+                f'run {dispatch} was stopped by the parent, and its cancel records no such stop',
+            )
+        case cause:
+            return ParentStopFirst(cause=cause)
 
 
 def _stuck_after(stop: _RunStop) -> _RunStop:

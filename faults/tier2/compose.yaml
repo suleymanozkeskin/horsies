@@ -181,6 +181,136 @@ services:
     networks:
       - fault_net
 
+  pgbouncer-l49:
+    image: docker.io/edoburu/pgbouncer:v1.24.1-p1@sha256:027f7d14132166813b442ae6be1c6ed7327085e40287979fac5d8b463df13ce3
+    restart: "no"
+    volumes:
+      - ./pgbouncer/pgbouncer-l49.ini:/etc/pgbouncer/pgbouncer.ini:ro
+      - ./pgbouncer/userlist.txt:/etc/pgbouncer/userlist.txt:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 6432 -U horsies -d horsies_faults"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+    networks:
+      - fault_net
+
+  l49-wire-tap:
+    image: horsies-fault-tier1:local
+    restart: "no"
+    command:
+      - python
+      - -m
+      - faults.tier2.harness.wire_tap
+      - --listen
+      - 0.0.0.0:16432
+      - --upstream
+      - pgbouncer-l49:6432
+      - --control
+      - 0.0.0.0:16433
+    networks:
+      - fault_net
+
+  worker-l49-1:
+    image: horsies-fault-tier1:local
+    init: true
+    restart: "no"
+    environment:
+      FAULT_PROFILE: ${FAULT_PROFILE:-fast}
+      FAULT_PGBOUNCER_TRANSACTION_MODE: "1"
+      FAULT_DB_URL: postgresql://horsies:horsies@l49-wire-tap:16432/horsies_faults?sslmode=disable&application_name=fault_l49_w1
+      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@toxiproxy:15434/horsies_faults?application_name=fault_l49_w1_session
+      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_l49_w1_direct
+      FAULT_SHARED_DIR: /fault-shared
+      FAULT_L49_PARENT_MEMORY_SAMPLER: "1"
+    volumes:
+      - fault_shared:/fault-shared
+    command:
+      - horsies
+      - worker
+      - faults.tier2.app.l49_worker_instance:app
+      - --profile
+      - fault-l49
+      - --metrics-listen
+      - 0.0.0.0:9100
+    networks:
+      - fault_net
+
+  worker-l49-2:
+    image: horsies-fault-tier1:local
+    init: true
+    restart: "no"
+    environment:
+      FAULT_PROFILE: ${FAULT_PROFILE:-fast}
+      FAULT_PGBOUNCER_TRANSACTION_MODE: "1"
+      FAULT_DB_URL: postgresql://horsies:horsies@l49-wire-tap:16432/horsies_faults?sslmode=disable&application_name=fault_l49_w2
+      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@toxiproxy:15434/horsies_faults?application_name=fault_l49_w2_session
+      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_l49_w2_direct
+      FAULT_SHARED_DIR: /fault-shared
+      FAULT_L49_PARENT_MEMORY_SAMPLER: "1"
+    volumes:
+      - fault_shared:/fault-shared
+    command:
+      - horsies
+      - worker
+      - faults.tier2.app.l49_worker_instance:app
+      - --profile
+      - fault-l49
+      - --metrics-listen
+      - 0.0.0.0:9100
+    networks:
+      - fault_net
+
+  worker-l49-3:
+    image: horsies-fault-tier1:local
+    init: true
+    restart: "no"
+    environment:
+      FAULT_PROFILE: ${FAULT_PROFILE:-fast}
+      FAULT_PGBOUNCER_TRANSACTION_MODE: "1"
+      FAULT_DB_URL: postgresql://horsies:horsies@l49-wire-tap:16432/horsies_faults?sslmode=disable&application_name=fault_l49_w3
+      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@toxiproxy:15434/horsies_faults?application_name=fault_l49_w3_session
+      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_l49_w3_direct
+      FAULT_SHARED_DIR: /fault-shared
+      FAULT_L49_PARENT_MEMORY_SAMPLER: "1"
+    volumes:
+      - fault_shared:/fault-shared
+    command:
+      - horsies
+      - worker
+      - faults.tier2.app.l49_worker_instance:app
+      - --profile
+      - fault-l49
+      - --metrics-listen
+      - 0.0.0.0:9100
+    networks:
+      - fault_net
+
+  worker-l49-4:
+    image: horsies-fault-tier1:local
+    init: true
+    restart: "no"
+    environment:
+      FAULT_PROFILE: ${FAULT_PROFILE:-fast}
+      FAULT_PGBOUNCER_TRANSACTION_MODE: "1"
+      FAULT_DB_URL: postgresql://horsies:horsies@l49-wire-tap:16432/horsies_faults?sslmode=disable&application_name=fault_l49_w4
+      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@toxiproxy:15434/horsies_faults?application_name=fault_l49_w4_session
+      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_l49_w4_direct
+      FAULT_SHARED_DIR: /fault-shared
+      FAULT_L49_PARENT_MEMORY_SAMPLER: "1"
+    volumes:
+      - fault_shared:/fault-shared
+    command:
+      - horsies
+      - worker
+      - faults.tier2.app.l49_worker_instance:app
+      - --profile
+      - fault-l49
+      - --metrics-listen
+      - 0.0.0.0:9100
+    networks:
+      - fault_net
+
   pg-faketime:
     build:
       context: ./postgres

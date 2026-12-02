@@ -29,7 +29,9 @@ use crate::broker::claims::{
 };
 use crate::broker::health::WORKER_PING_CHANNEL;
 use crate::broker::process_listener::{default_payload_capacity, fixed_channel};
-use crate::broker::release_line::{LineRole, ReleaseLineRefusal, StoredLine, RELEASE_LINE};
+use crate::broker::release_line::{
+    LineCheckError, LineRole, ReleaseLineRefusal, StoredLine, RELEASE_LINE,
+};
 use crate::broker::stale_recovery::{mark_worker_draining, requeue_own_claims_at_stop, DrainMark};
 use crate::broker::{BrokerError, PostgresBroker, SchemaInitializationMode};
 use crate::core::config::app::AppConfig;
@@ -82,9 +84,9 @@ use crate::worker::heartbeat::spawn_claimer_heartbeat;
 use crate::worker::held_ends::{claim_gate, ClaimGate, HeldEnds, HeldEndsCapacity};
 use crate::worker::liveness::{
     liveness_connect_plan, start_liveness_lock, CapabilityTooLarge, HeldWork, LeftWork,
-    LivenessEnd, LivenessExitFacts, LivenessRecord, LivenessRule, LivenessStartError, LockHoldView,
-    RideThrough, StartedLivenessLock, StopOutcome, WorkerCapability,
-    RELEASE_LINE_SUPERSEDED_EXIT_CODE,
+    LivenessEnd, LivenessExitFacts, LivenessLineRefusal, LivenessRecord, LivenessRule,
+    LivenessStartError, LockHoldView, RideThrough, StartedLivenessLock, StopOutcome,
+    WorkerCapability, RELEASE_LINE_SUPERSEDED_EXIT_CODE,
 };
 use crate::worker::metrics_endpoint::WorkerEndpoint;
 use crate::worker::profile_fit::{log_connection_fit_at_boot, log_memory_fit_at_boot};
@@ -329,6 +331,46 @@ async fn bounded_start_check(
     match tokio::time::timeout(bound, check).await {
         Ok(checked) => Ok(checked?),
         Err(_elapsed) => Err(WorkerError::StartTimedOut { bound }),
+    }
+}
+
+/// The worker error of `failed`, a take of the liveness lock that did not
+/// start.
+///
+/// - The line refused the take as not yet advanced, and the stored line
+///   migrates: one read of the failure record of the advance. A recorded
+///   failure is [`WorkerError::Broker`] with
+///   [`BrokerError::ReleaseLineMigrationFailed`]; no record, or a read that
+///   fails (logged), keeps [`WorkerError::LivenessLock`].
+/// - Every other failure is [`WorkerError::LivenessLock`], with no read.
+///
+/// Reads only. Nothing was written.
+async fn liveness_start_error(broker: &PostgresBroker, failed: LivenessStartError) -> WorkerError {
+    match failed {
+        LivenessStartError::ReleaseLine(
+            refusal @ LivenessLineRefusal::NotYetAdvanced { own_line, stored },
+        ) => {
+            let line_refusal = ReleaseLineRefusal::NotYetAdvanced {
+                stored: StoredLine::Stage(stored),
+                own_line,
+            };
+            match broker.refused_with_record(line_refusal).await {
+                LineCheckError::MigrationFailed(failure) => {
+                    WorkerError::Broker(BrokerError::ReleaseLineMigrationFailed(failure))
+                }
+                LineCheckError::Refused(_)
+                | LineCheckError::Changed
+                | LineCheckError::InstallLock { .. }
+                | LineCheckError::Statement(_)
+                | LineCheckError::RowDecode(_) => {
+                    WorkerError::LivenessLock(LivenessStartError::ReleaseLine(refusal))
+                }
+            }
+        }
+        other @ (LivenessStartError::ReleaseLine(LivenessLineRefusal::Superseded { .. })
+        | LivenessStartError::Plan(_)
+        | LivenessStartError::Lock(_)
+        | LivenessStartError::WatchThread(_)) => WorkerError::LivenessLock(other),
     }
 }
 
@@ -3315,7 +3357,7 @@ impl Worker {
             .await;
             let error = match started {
                 Ok(started) => return Ok(Some(started)),
-                Err(failed) => WorkerError::LivenessLock(failed),
+                Err(failed) => liveness_start_error(&self.broker, failed).await,
             };
             if !error.is_retryable() {
                 tracing::error!(error = %error, "non-retryable liveness lock error: {error}");
@@ -7943,3 +7985,6 @@ mod start_tests;
 
 #[cfg(test)]
 mod end_hold_wake_tests;
+
+#[cfg(test)]
+mod liveness_refusal_tests;

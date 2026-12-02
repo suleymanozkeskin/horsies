@@ -452,6 +452,22 @@ impl RunCancelSignal {
         }
     }
 
+    /// The first cause of the signal, once it fires; at once when it fired
+    /// already.
+    pub(super) async fn fired_cause(&self) -> CancelCause {
+        loop {
+            let woken = self.shared.woken.notified();
+            tokio::pin!(woken);
+            // Registered before the read, so a fire between the read and
+            // the wait still wakes it.
+            woken.as_mut().enable();
+            match self.state() {
+                SignalState::Fired { cause } => return cause,
+                SignalState::NotFired => woken.await,
+            }
+        }
+    }
+
     /// Complete when the signal fires; at once when it fired already.
     pub async fn cancelled(&self) {
         loop {
@@ -596,14 +612,14 @@ impl RunPolls {
 }
 
 /// One future of a run, each poll timed in its poll start.
-struct Watched<F> {
+pub(super) struct Watched<F> {
     inner: Pin<Box<F>>,
     poll_started: Arc<AtomicU64>,
     epoch: std::time::Instant,
 }
 
 impl<F> Watched<F> {
-    fn new(inner: F, poll_started: Arc<AtomicU64>, epoch: std::time::Instant) -> Self {
+    pub(super) fn new(inner: F, poll_started: Arc<AtomicU64>, epoch: std::time::Instant) -> Self {
         Self {
             inner: Box::pin(inner),
             poll_started,
@@ -622,10 +638,9 @@ impl<F: Future> Future for Watched<F> {
             started: Arc::clone(&self.poll_started),
             epoch: self.epoch,
         });
-        let polled = self.inner.as_mut().poll(cx);
-        self.poll_started
-            .store(NO_POLL_IN_PROGRESS, Ordering::Release);
-        polled
+        // The poll start is cleared when `_current` drops, also when the
+        // body panics in this poll.
+        self.inner.as_mut().poll(cx)
     }
 }
 
@@ -652,21 +667,24 @@ thread_local! {
 }
 
 /// The timed poll of the calling thread for the length of one [`Watched`]
-/// poll. The earlier value comes back when the poll ends, also when it
-/// panics.
+/// poll. When the poll ends, also when it panics, the poll is marked as not
+/// in progress and the earlier value comes back.
 struct CurrentPollScope {
     earlier: Option<CurrentPoll>,
+    started: Arc<AtomicU64>,
 }
 
 impl CurrentPollScope {
     fn enter(current: CurrentPoll) -> Self {
+        let started = Arc::clone(&current.started);
         let earlier = CURRENT_POLL.with(|slot| slot.replace(Some(current)));
-        Self { earlier }
+        Self { earlier, started }
     }
 }
 
 impl Drop for CurrentPollScope {
     fn drop(&mut self) {
+        self.started.store(NO_POLL_IN_PROGRESS, Ordering::Release);
         let earlier = self.earlier.take();
         let _outcome = CURRENT_POLL.try_with(|slot| {
             let _ended_poll = slot.replace(earlier);
@@ -675,16 +693,19 @@ impl Drop for CurrentPollScope {
 }
 
 /// The poll of the calling thread, out of the poll watch's sight while the
-/// guard lives; the rest of the poll is timed from the drop on. Nothing is
-/// marked when the thread is in no timed poll (an isolated run, a test, a
-/// thread that is not polling a body).
+/// guard lives; the rest of the poll is timed from the drop on. The guard
+/// takes the poll out of the thread-local slot, so a guard that is made
+/// while another guard lives marks nothing, and only the outermost drop
+/// times the poll again. Nothing is marked when the thread is in no timed
+/// poll (an isolated run, a test, a thread that is not polling a body, an
+/// end path inside an end path).
 struct EndPathMark {
     marked: Option<CurrentPoll>,
 }
 
 impl EndPathMark {
     fn enter() -> Self {
-        let marked = CURRENT_POLL.with(|slot| slot.borrow().clone());
+        let marked = CURRENT_POLL.with(|slot| slot.borrow_mut().take());
         match &marked {
             Some(poll) => poll.started.store(NO_POLL_IN_PROGRESS, Ordering::Release),
             None => {}
@@ -696,18 +717,41 @@ impl EndPathMark {
 impl Drop for EndPathMark {
     fn drop(&mut self) {
         match self.marked.take() {
-            Some(poll) => poll
-                .started
-                .store(poll_start_value(poll.epoch), Ordering::Release),
+            Some(poll) => {
+                poll.started
+                    .store(poll_start_value(poll.epoch), Ordering::Release);
+                let _outcome = CURRENT_POLL.try_with(|slot| {
+                    let _taken = slot.replace(Some(poll));
+                });
+            }
             None => {}
         }
     }
 }
 
-/// How many times [`in_end_path`] ran in this process: the tests of the
-/// seats count the entries of the end path that a run made.
+/// The entries of [`in_end_path`] that took the `block_in_place` arm, per
+/// runtime. Each test runtime has its own id, so tests that run in parallel
+/// in one process do not share a count.
 #[cfg(test)]
-pub(super) static END_PATH_ENTRIES: AtomicU64 = AtomicU64::new(0);
+pub(super) mod entry_counts {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex, PoisonError};
+    use tokio::runtime::Id;
+
+    static ENTRIES: LazyLock<Mutex<HashMap<Id, u64>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    pub(super) fn record(runtime: Id) {
+        let mut entries = ENTRIES.lock().unwrap_or_else(PoisonError::into_inner);
+        *entries.entry(runtime).or_insert(0) += 1;
+    }
+
+    /// How many end paths handed over the worker on `runtime`.
+    pub(in crate::worker::executor::child_host) fn on(runtime: Id) -> u64 {
+        let entries = ENTRIES.lock().unwrap_or_else(PoisonError::into_inner);
+        entries.get(&runtime).copied().unwrap_or(0)
+    }
+}
 
 /// Run `work`, the end path of a body that returned: its encode, or the
 /// envelope of its result. The end path is horsies' own work, not task
@@ -730,12 +774,14 @@ pub(super) static END_PATH_ENTRIES: AtomicU64 = AtomicU64::new(0);
 /// bounded. Pure apart from `work`.
 #[doc(hidden)]
 pub fn in_end_path<R>(work: impl FnOnce() -> R) -> R {
-    #[cfg(test)]
-    let _entered = END_PATH_ENTRIES.fetch_add(1, Ordering::AcqRel);
     let _mark = EndPathMark::enter();
     match tokio::runtime::Handle::try_current() {
         Ok(handle) => match handle.runtime_flavor() {
-            tokio::runtime::RuntimeFlavor::MultiThread => tokio::task::block_in_place(work),
+            tokio::runtime::RuntimeFlavor::MultiThread => {
+                #[cfg(test)]
+                entry_counts::record(handle.id());
+                tokio::task::block_in_place(work)
+            }
             // `RuntimeFlavor` is non-exhaustive: every flavor that is not
             // known to allow `block_in_place` runs in place.
             _ => work(),

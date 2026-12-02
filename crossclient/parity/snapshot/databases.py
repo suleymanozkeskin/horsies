@@ -22,6 +22,7 @@ from sqlalchemy.engine import make_url
 
 from horsies._catalog.broker_errors import (
     DatabaseOperationFailed,
+    DatabaseReleaseLineMigrationFailed,
     DatabaseReleaseLineNewer,
     DatabaseReleaseLineNotYetAdvanced,
     DatabaseReleaseLineSuperseded,
@@ -113,7 +114,8 @@ def install_baseline_schema(
     Errors: ``DatabaseSetupFailed`` at the step ``INSTALL`` with the message
     of the core's failure: ``DatabaseOperationFailed``, or a release line
     refusal (``DatabaseReleaseLineNewer``,
-    ``DatabaseReleaseLineNotYetAdvanced``, ``DatabaseReleaseLineSuperseded``).
+    ``DatabaseReleaseLineNotYetAdvanced``, ``DatabaseReleaseLineSuperseded``,
+    ``DatabaseReleaseLineMigrationFailed``).
 
     Raises:
         AssertionError: the install ran nothing, which a handle in the
@@ -145,6 +147,7 @@ def install_baseline_schema(
             | DatabaseReleaseLineNewer(message=message)
             | DatabaseReleaseLineNotYetAdvanced(message=message)
             | DatabaseReleaseLineSuperseded(message=message)
+            | DatabaseReleaseLineMigrationFailed(message=message)
         ):
             return Err(
                 DatabaseSetupFailed(

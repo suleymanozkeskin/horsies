@@ -280,7 +280,7 @@ Nothing starts before step 4. The command exits with code 1 and writes the cause
 | The profile set is refused, or `--profile` names no profile of the app; the report lists the profile names | Yes |
 | The connection settings fail the database config check | Yes |
 | The core of this process refused the call | Yes |
-| The start failed, for example with `CHILD_HOOK_FAILED` or `RELEASE_LINE_NOT_YET_ADVANCED`; the worker claimed nothing | The worker claimed nothing |
+| The start failed, for example with `CHILD_HOOK_FAILED`, `RELEASE_LINE_NOT_YET_ADVANCED` or `RELEASE_LINE_MIGRATION_FAILED`; the worker claimed nothing | The worker claimed nothing |
 | The worker was ready, then failed; its running tasks drained first | No |
 
 A run that an advance of the release line superseded is an orderly end like a stop: the run result is `ok` with `{ kind: "superseded", toLine, reason, exitCode }`, not an error.

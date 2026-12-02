@@ -15,7 +15,10 @@
 //!   [`BrokerError::ReleaseLineAdvanced`] (the database is at a newer line, or
 //!   an advance away from this build's line migrates: [`PastLine`]) and `55H02`
 //!   [`BrokerError::ReleaseLineNotYetAdvanced`], each with the stored line
-//!   that the read found. A read that fails keeps the refusal as it was.
+//!   that the read found. A `55H02` whose stored line migrates reads the
+//!   failure record of the line once more: a recorded failure becomes
+//!   [`BrokerError::ReleaseLineMigrationFailed`]. A read that fails keeps
+//!   the refusal as it was.
 //! - An advance can drop a producer function signature. A write that meets
 //!   a missing function (SQLSTATE `42883` or `42P01`) reads the stored line
 //!   once, before the deadline of the write ([`classify_producer_failure`]):
@@ -44,10 +47,13 @@ mod boot;
 mod tests;
 pub(crate) mod upgrade;
 
+use upgrade::database::read_failure_record;
+use upgrade::MigrationFailureRecord;
+
 pub(crate) use boot::{
     check_line_at_first_operation, line_verdict_under_install_lock, read_line_in, read_line_on,
-    LineAdmission, LineCheckMode, LineReadError, LineReading, LineRole, LockedLineReadError,
-    LockedLineVerdict,
+    refused_with_record_on_pool, LineAdmission, LineCheckError, LineCheckMode, LineReadError,
+    LineReading, LineRole, LockedLineReadError, LockedLineVerdict,
 };
 // The holder of a stored reading, for the tests of the readers of the line:
 // the monitoring app and the schema install.
@@ -55,7 +61,7 @@ pub(crate) use boot::{
 pub(crate) use boot::AdvanceHolder;
 #[cfg(feature = "web")]
 pub(crate) use boot::{producer_line_verdict, read_line_reading, ProducerLineVerdict};
-pub use boot::{ReleaseLineRefusal, StoredLine};
+pub use boot::{ReleaseLineMigrationFailed, ReleaseLineRefusal, StoredLine};
 pub use upgrade::{
     upgrade_connect_failed_report, upgrade_report, withdraw_report, AdvanceRequester, AdvanceState,
     AdvanceWithdrawn, LivenessLock, UpgradeCancel, UpgradeError, UpgradeOutcome, UpgradeReport,
@@ -546,6 +552,12 @@ pub(crate) enum WriteFailure {
         stored: StoredLine,
         cause: StatementFailure,
     },
+    /// The stored line migrates, and records a migration of the advance
+    /// that failed for good: `failed` is that record.
+    LineMigrationFailed {
+        failed: Box<ReleaseLineMigrationFailed>,
+        cause: StatementFailure,
+    },
 }
 
 /// The meaning of `failure`, the failure of a producer write of this build,
@@ -555,7 +567,9 @@ pub(crate) enum WriteFailure {
 ///   once ([`fence_verdict`]): [`WriteFailure::LineAdvanced`] or
 ///   [`WriteFailure::LineNotYetAdvanced`]. A read that fails, or a stage
 ///   that disagrees with the refusal, keeps [`WriteFailure::Statement`];
-///   both are logged.
+///   both are logged. A not-yet-advanced refusal whose stage migrates reads
+///   the failure record once more ([`with_failure_record`]):
+///   [`WriteFailure::LineMigrationFailed`] when the line records one.
 /// - A missing function or table: [`classify_missing_function`].
 /// - Any other failure: [`WriteFailure::Statement`].
 ///
@@ -581,8 +595,8 @@ pub(crate) async fn classify_write_failure(
 
 /// The broker error of a producer write of this build that failed with
 /// `failure` ([`classify_write_failure`] on `pool` before `deadline`):
-/// [`BrokerError::ReleaseLineAdvanced`], [`BrokerError::ReleaseLineNotYetAdvanced`]
-/// or [`BrokerError::Statement`].
+/// [`BrokerError::ReleaseLineAdvanced`], [`BrokerError::ReleaseLineNotYetAdvanced`],
+/// [`BrokerError::ReleaseLineMigrationFailed`] or [`BrokerError::Statement`].
 pub(crate) async fn classify_producer_failure(
     pool: &CorePool,
     failure: StatementFailure,
@@ -601,6 +615,11 @@ pub(crate) async fn classify_producer_failure(
                 own_line: RELEASE_LINE,
                 cause: Box::new(cause),
             }
+        }
+        // The refused statement is logged by the classification; the
+        // record names the cause that the operator fixes.
+        WriteFailure::LineMigrationFailed { failed, .. } => {
+            BrokerError::ReleaseLineMigrationFailed(failed)
         }
     }
 }
@@ -630,10 +649,9 @@ async fn classify_fence_refusal(
             past,
             cause: failure,
         },
-        FenceVerdict::LineNotYetAdvanced => WriteFailure::LineNotYetAdvanced {
-            stored: StoredLine::Stage(stage),
-            cause: failure,
-        },
+        FenceVerdict::LineNotYetAdvanced => {
+            with_failure_record(pool, stage, failure, deadline).await
+        }
         FenceVerdict::StageDisagrees => {
             tracing::warn!(
                 statement = failure.statement(),
@@ -647,10 +665,73 @@ async fn classify_fence_refusal(
     }
 }
 
+/// The meaning of a fence refusal as not yet advanced of a write of this
+/// build that failed with `failure`, whose read found `stage`, on `pool`
+/// before `deadline`:
+///
+/// - `MIGRATING` from `from` to `to`, with `from` below this build's line:
+///   one read of the failure record of the line ([`read_failure_record`]); a
+///   recorded failure is
+///   [`WriteFailure::LineMigrationFailed`] (logged with the refused
+///   statement); no record, or a read that fails (logged), is
+///   [`WriteFailure::LineNotYetAdvanced`].
+/// - Any other stage, `MIGRATING` from this build's line or above included:
+///   [`WriteFailure::LineNotYetAdvanced`], with no read.
+async fn with_failure_record(
+    pool: &CorePool,
+    stage: LineStage,
+    failure: StatementFailure,
+    deadline: WorkDeadline,
+) -> WriteFailure {
+    let not_yet = |cause: StatementFailure| WriteFailure::LineNotYetAdvanced {
+        stored: StoredLine::Stage(stage),
+        cause,
+    };
+    let (from, to) = match stage {
+        LineStage::Migrating { from, to } if from < RELEASE_LINE => (from, to),
+        LineStage::Migrating { .. }
+        | LineStage::NotSettled
+        | LineStage::Settled { .. }
+        | LineStage::AdvanceRequested { .. } => {
+            return not_yet(failure);
+        }
+    };
+    match read_failure_record(pool, deadline).await {
+        Ok(MigrationFailureRecord::NotRecorded) => not_yet(failure),
+        Ok(MigrationFailureRecord::Recorded {
+            failed_at,
+            failure: recorded,
+        }) => {
+            let failed =
+                ReleaseLineMigrationFailed::of_record(from, to, RELEASE_LINE, failed_at, &recorded);
+            tracing::warn!(
+                statement = failure.statement(),
+                from_line = %from,
+                target_line = %to,
+                "the write fence refused a producer write of release line {RELEASE_LINE}: {failed}",
+            );
+            WriteFailure::LineMigrationFailed {
+                failed: Box::new(failed),
+                cause: failure,
+            }
+        }
+        Err(read) => {
+            tracing::warn!(
+                statement = failure.statement(),
+                %read,
+                "the write fence refused a producer write while the advance from release line \
+                 {from} to {to} migrates, and the read of its failure record failed: {read}; the \
+                 refusal stays as not yet advanced",
+            );
+            not_yet(failure)
+        }
+    }
+}
+
 /// A producer write that the release line refused, as the send and start
 /// errors of the clients name it: the stored line that the refusal read and
 /// this build's line.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum RefusedWriteLine {
     /// The database moved past `own_line` (`RELEASE_LINE_NEWER` or
     /// `RELEASE_LINE_SUPERSEDED`, by `past`): never retryable for this
@@ -666,10 +747,14 @@ pub(crate) enum RefusedWriteLine {
         stored: StoredLine,
         own_line: ReleaseLine,
     },
+    /// The stored line migrates and records a migration of the advance that
+    /// failed for good (`RELEASE_LINE_MIGRATION_FAILED`): not retryable
+    /// until an operator runs `horsies upgrade` again.
+    MigrationFailed(Box<ReleaseLineMigrationFailed>),
 }
 
 /// Whether a broker error is a release line refusal of a producer write.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum WriteLineRefusal {
     Refused(RefusedWriteLine),
     /// Another error.
@@ -685,6 +770,8 @@ pub(crate) enum WriteLineRefusal {
 /// - The check at the first operation of the handle
 ///   ([`BrokerError::ReleaseLine`]): a newer database and an advance away
 ///   from this build's line are advanced; not yet advanced stays so.
+/// - A recorded migration failure
+///   ([`BrokerError::ReleaseLineMigrationFailed`]): migration failed.
 /// - Every other error: not a line refusal.
 pub(crate) fn write_line_refusal(error: &BrokerError) -> WriteLineRefusal {
     let refused = match error {
@@ -699,6 +786,9 @@ pub(crate) fn write_line_refusal(error: &BrokerError) -> WriteLineRefusal {
             own_line: *own_line,
         },
         BrokerError::ReleaseLine(refusal) => refused_write_line(refusal),
+        BrokerError::ReleaseLineMigrationFailed(failed) => {
+            RefusedWriteLine::MigrationFailed(failed.clone())
+        }
         BrokerError::InvalidWorkflowNodeStatus
         | BrokerError::IncompleteTaskHistoryCutover
         | BrokerError::Serialization(_)

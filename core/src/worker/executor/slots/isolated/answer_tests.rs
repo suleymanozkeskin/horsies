@@ -160,3 +160,31 @@ fn a_child_that_ends_itself_is_replaced_by_its_exit_code() {
         assert_eq!(own_end_reason(exit), reason, "{exit:?}");
     }
 }
+
+/// A child killed at the end of the grace of the stop of a lost claim is
+/// replaced for the lost claim, and at the end of the grace of an operator
+/// cancel as killed by the worker; a deadline that came first is the
+/// deadline for either stop.
+#[test]
+fn a_kill_at_the_grace_of_a_lost_claim_is_replaced_for_the_lost_claim() {
+    use super::CancelBound;
+    use crate::telemetry::labels::ReplaceReason;
+    let now = tokio::time::Instant::now();
+    let lost = StopCause::ClaimLost(LostEvidence::LiveAtOtherClaim);
+    for (bound, cause, reason) in [
+        (CancelBound::GraceEnd(now), lost, ReplaceReason::ClaimLost),
+        (
+            CancelBound::GraceEnd(now),
+            StopCause::OperatorCancel,
+            ReplaceReason::KilledByParent,
+        ),
+        (CancelBound::Deadline(now), lost, ReplaceReason::AtDeadline),
+        (
+            CancelBound::Deadline(now),
+            StopCause::OperatorCancel,
+            ReplaceReason::AtDeadline,
+        ),
+    ] {
+        assert_eq!(bound.replace_reason(cause), reason, "{bound:?} {cause:?}");
+    }
+}

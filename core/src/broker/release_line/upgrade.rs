@@ -99,10 +99,10 @@ use crate::broker::release_line::{
 use crate::broker::stale_recovery::OwnerRegainBound;
 use crate::broker::PoolSettingsError;
 use crate::core::config::worker_profile::MAX_DRAIN_TIMEOUT;
-use crate::db::RefusalCause;
 use crate::db::StatementFailure;
 use crate::worker::liveness::{LIVENESS_PROBE_INTERVAL, OWNER_GONE_MARGIN};
 use crate::worker::recovery::owner_gone::owner_gone_span;
+use crate::SqlStateCode;
 
 pub(crate) mod database;
 pub(crate) mod run;
@@ -940,18 +940,18 @@ pub(crate) const MIGRATION_FAILURE_TEXT_MAX_CHARS: usize = 1024;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct MigrationFailure {
     version: i64,
-    sqlstate: String,
+    sqlstate: SqlStateCode,
     failure: String,
 }
 
 impl MigrationFailure {
     /// The failure of migration `version` that the server refused with
-    /// `cause`: its SQLSTATE and the text of `failure`, cut to
+    /// `sqlstate`: the text of `failure`, cut to
     /// [`MIGRATION_FAILURE_TEXT_MAX_CHARS`] characters. Pure.
-    pub(crate) fn of_refusal(version: i64, cause: &RefusalCause, failure: &str) -> Self {
+    pub(crate) fn of_refusal(version: i64, sqlstate: SqlStateCode, failure: &str) -> Self {
         Self {
             version,
-            sqlstate: cause.server_error().code().code().to_owned(),
+            sqlstate,
             failure: failure
                 .chars()
                 .take(MIGRATION_FAILURE_TEXT_MAX_CHARS)
@@ -960,7 +960,7 @@ impl MigrationFailure {
     }
 
     /// The failure of the columns of a stored record. Pure.
-    pub(crate) fn of_stored(version: i64, sqlstate: String, failure: String) -> Self {
+    pub(crate) fn of_stored(version: i64, sqlstate: SqlStateCode, failure: String) -> Self {
         Self {
             version,
             sqlstate,
@@ -972,8 +972,8 @@ impl MigrationFailure {
         self.version
     }
 
-    pub(crate) fn sqlstate(&self) -> &str {
-        &self.sqlstate
+    pub(crate) fn sqlstate(&self) -> SqlStateCode {
+        self.sqlstate
     }
 
     pub(crate) fn failure(&self) -> &str {

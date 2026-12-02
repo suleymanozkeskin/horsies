@@ -83,7 +83,8 @@ export type BodyEndRecord =
   | { readonly kind: "returned" }
   | { readonly kind: "failed"; readonly code: string }
   | { readonly kind: "timedOut" }
-  | { readonly kind: "cancelled" };
+  | { readonly kind: "cancelled" }
+  | { readonly kind: "claimLost" };
 
 /** How a settle call ended: `unknownRun` when the run was settled before. */
 export type BodySettle = "settled" | "unknownRun";

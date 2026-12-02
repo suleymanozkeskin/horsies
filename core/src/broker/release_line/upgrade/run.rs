@@ -622,7 +622,7 @@ async fn record_refusal<P: UpgradePort>(
     match port.record_migration_failure(own, failure).await {
         Ok(RecordAnswer::Recorded) => tracing::error!(
             version = failure.version(),
-            sqlstate = failure.sqlstate(),
+            sqlstate = %failure.sqlstate(),
             target_line = %own,
             "{failure}; the failure is recorded on the release line: workers of release line \
              {own} do not try the advance again; fix the cause, then run horsies upgrade",

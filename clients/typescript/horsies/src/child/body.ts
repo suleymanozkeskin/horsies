@@ -200,14 +200,15 @@ function bodyEnd(run: BodyRun, outcome: StoredBodyOutcome): BodyEnd {
   }
 }
 
-/** The end that the core decides for a run whose signal fired with `cause`: a lost claim ends as a cancel, as in the core. Pure. */
+/** The end that the core decides for a run whose signal fired with `cause`, as in the core. Pure. */
 function endOfCancelCause(cause: CancelCause): BodyEnd {
   switch (cause) {
     case "DEADLINE":
       return { kind: "timedOut" };
     case "OPERATOR":
-    case "CLAIM_LOST":
       return { kind: "cancelled" };
+    case "CLAIM_LOST":
+      return { kind: "claimLost" };
     default:
       return unreachable(cause, "endOfCancelCause");
   }

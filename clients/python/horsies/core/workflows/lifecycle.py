@@ -32,6 +32,7 @@ from horsies.core.workflows.start_types import (
     WorkflowStartCommandConflict,
     WorkflowStartEnqueueFailed,
     WorkflowStartIdConflict,
+    WorkflowStartReleaseLineMigrationFailed,
     WorkflowStartReleaseLineNewer,
     WorkflowStartReleaseLineNotYetAdvanced,
     WorkflowStartReleaseLineSuperseded,
@@ -395,7 +396,8 @@ def _start_answer(
     (``WorkflowStartIdConflict``, ``WorkflowStartCommandConflict``,
     ``WorkflowStartEnqueueFailed``, ``WorkflowStartReleaseLineNewer``,
     ``WorkflowStartReleaseLineSuperseded``,
-    ``WorkflowStartReleaseLineNotYetAdvanced``), returned
+    ``WorkflowStartReleaseLineNotYetAdvanced``,
+    ``WorkflowStartReleaseLineMigrationFailed``), returned
     as it is: its ``workflow_id`` is the canonical text of ``workflow_key``,
     and ``wf_id`` as given when the caller gave that text."""
     from horsies._core import (
@@ -415,6 +417,7 @@ def _start_answer(
             | WorkflowStartReleaseLineNewer()
             | WorkflowStartReleaseLineSuperseded()
             | WorkflowStartReleaseLineNotYetAdvanced()
+            | WorkflowStartReleaseLineMigrationFailed()
         ):
             return Err(outcome)
         case _ as unreachable:

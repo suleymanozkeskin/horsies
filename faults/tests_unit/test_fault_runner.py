@@ -111,14 +111,14 @@ def test_real_manifest_loads_with_expected_guarantee_and_cell_counts() -> None:
     assert 'send-in' in manifest.guarantees
     assert 'type-contract' in manifest.guarantees
 
-    # Every cell in the matrix (174 distinct cells across 5.2-5.6 plus L39B, L37 claim-reply and the
-    # same-line later migrations of the schema version gate),
+    # Every cell in the matrix (175 distinct cells across 5.2-5.6 plus L39B, L37 claim-reply,
+    # L49 failover-under-load, and the same-line later migrations of the schema version gate),
     # deriving each cell's kind from every entry in that cell.
     cell_kind_by_cell = cell_kinds_by_cell(manifest.entries)
 
-    assert len(cell_kind_by_cell) == 174
+    assert len(cell_kind_by_cell) == 175
     kind_counts = Counter(cell_kind_by_cell.values())
-    assert kind_counts[CellKind.ROW] == 83
+    assert kind_counts[CellKind.ROW] == 84
     assert kind_counts[CellKind.ROW_CALIBRATION] == 3
     assert kind_counts[CellKind.LINK] == 55
     assert kind_counts[CellKind.SUITE_GAP] == 30

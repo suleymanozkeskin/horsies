@@ -607,6 +607,7 @@ mod tests {
         assert!(text.contains(
             "'TaskSendIdempotencyKeyConflict', 'TaskSendReleaseLineNewer', \
              'TaskSendReleaseLineSuperseded', 'TaskSendReleaseLineNotYetAdvanced', \
+             'TaskSendReleaseLineMigrationFailed', \
              'TaskSendCoreError']\n"
         ));
         assert!(text.contains("import uuid\nfrom dataclasses import dataclass, field\nfrom datetime import datetime\nfrom typing import ClassVar\n"));
