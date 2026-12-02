@@ -59,12 +59,12 @@ from faults.tier1.harness.metrics import WorkerMetricsClient, parse_recovery_tas
 from faults.tier1.harness.public_api import (
     MonitoringReadError,
     MonitoringReadErrorKind,
-    attempt_recorded_by_kind,
     read_task_detail,
     task_attempt_started_epoch,
     wait_task_detail,
 )
 from faults.tier1.harness.report import RowRecord
+from faults.tier1.harness.verdicts import attempt_recorded_by_kind
 from faults.tier2.app.l19_scheduler_instance import (
     L19_SCHEDULE_CATCHUP_NAME,
     L19_SCHEDULE_CATCHUP_TASK,
@@ -785,7 +785,7 @@ async def test_l19_db_clock_forward(tier2_env: Tier2FaultEnv) -> None:
         imm_attempt_count = len(imm_final.attempts)
         imm_recorded_by_recovery = (
             imm_attempt_count == 1
-            and attempt_recorded_by_kind(imm_final.attempts[0]) == 'recovery'
+            and attempt_recorded_by_kind(imm_final.attempts[0].phases) == 'recovery'
         )
 
         grace_final = await wait_task_detail(app, grace_handle.task_id, timeout_s=45.0)
