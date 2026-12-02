@@ -51,6 +51,11 @@ from horsies.core.task_runtime import (
     TaskRuntime,
     run_task_runtime,
 )
+from horsies.core.codec.encode_plan import (
+    EncodePlanCompiled,
+    NoEncodePlan,
+    encode_plan_of,
+)
 from horsies.core.codec.excluded_spans import NO_EXCLUDED_SPANS, ExcludedSpans
 from horsies.core.codec.json_io import (
     loads_json,
@@ -97,6 +102,7 @@ from horsies.core.worker.stored_timeout import (
     TimeoutValueInvalid,
 )
 from horsies.core.worker.child_frames import (
+    MAX_BODY_BYTES,
     PROTOCOL_NUMBERS,
     RunTrace,
     run_trace_of,
@@ -1800,6 +1806,16 @@ def _encode_task_outcome(
             ),
         )
 
+    match out:
+        case Ok(ok_value=ok_value):
+            one_pass = _one_pass_envelope(task_name, ok_type, ok_value, out, spans)
+            if one_pass is not None:
+                return one_pass
+        case Err():
+            pass
+        case _ as unreachable:
+            assert_never(unreachable)
+
     try:
         envelope = _returned_envelope(out, ok_type, spans)
     except (StrictJsonError, ValueValidationError) as exc:
@@ -1815,6 +1831,56 @@ def _encode_task_outcome(
     if is_err(ser):
         return _serialization_error_response(task_name, ser.err_value)
     return EncodedResult(ResultEnvelope(ser.ok_value), result_outcome_of(out))
+
+
+def _result_over_bound_response(task_name: str) -> EncodedResult:
+    """The result of a task whose encoded result passed the bound of a frame
+    body (``MAX_BODY_BYTES``): ``WORKER_SERIALIZATION_ERROR``. The encoder
+    stops at the bound, so the size of the whole result is not known; the
+    error data names the bound that the result is above. Logs it."""
+    message = (
+        f'result of task {task_name} is above the '
+        f'{MAX_BODY_BYTES} byte bound'
+    )
+    logger.error(message)
+    return _encoded_error(TaskError(
+        code=OperationalCode.WORKER_SERIALIZATION_ERROR,
+        message=message,
+        data={'task_name': task_name, 'result_bytes_above': MAX_BODY_BYTES},
+    ))
+
+
+def _one_pass_envelope(
+    task_name: str,
+    ok_type: Any,
+    ok_value: Any,
+    out: Result[Any, TaskError],
+    spans: ExcludedSpans,
+) -> EncodedResult | None:
+    """The result of an ok value that the one-pass encoder of the core
+    writes (``encode_ok_value``), or ``ResultOverBound``'s
+    ``WORKER_SERIALIZATION_ERROR``. None when the type has no plan or the
+    encoder refuses the value: the caller then runs the whole encode
+    (``_returned_envelope``), which gives its own refusal. An exception of a
+    codec of the plan propagates."""
+    compiled = encode_plan_of(ok_type)
+    match compiled:
+        case NoEncodePlan():
+            return None
+        case EncodePlanCompiled(plan=plan):
+            pass
+        case _ as unreachable:
+            assert_never(unreachable)
+    written = core.encode_ok_value(plan, ok_value, spans)
+    match written:
+        case core.EncodedText():
+            return EncodedResult(ResultEnvelope(written), result_outcome_of(out))
+        case core.ResultOverBound():
+            return _result_over_bound_response(task_name)
+        case core.WalkRefused():
+            return None
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 def _returned_envelope(

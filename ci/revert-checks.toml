@@ -427,3 +427,45 @@ replace = '''    _send_child_frame(sock, frame)
     match 'WRITTEN':'''
 command = '''uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . clients/python/tests/unit/test_child_frame_io.py -k "neither_the_gil_nor_a_copy" -q'''
 expect = "fail"
+
+# ---- One-pass encoder of the ok value of a result ----
+
+[[check]]
+id = "encoder-no-depth-bound"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''    match depth < MAX_NESTING {'''
+replace = '''    match true {'''
+command = '''uv run --no-sync maturin develop -q -m clients/python/bridge/Cargo.toml && uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . clients/python/tests/unit/test_one_pass_encoder.py -k "nested_containers or nested_records" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-no-reserved-key-check"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''        if is_reserved_key(key)? {'''
+replace = '''        if false {'''
+command = '''uv run --no-sync maturin develop -q -m clients/python/bridge/Cargo.toml && uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . clients/python/tests/unit/test_one_pass_encoder.py -k "python_codec" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-tagged-union-without-tag-check"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''            Some(tag) => literal_matches(&choice.tags, tag)?,'''
+replace = '''            Some(_) => true,'''
+command = '''uv run --no-sync maturin develop -q -m clients/python/bridge/Cargo.toml && uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . clients/python/tests/unit/test_one_pass_encoder.py -k "python_codec" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-record-without-exact-type"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''            Kind::Record(record) => match value.get_type().as_ptr() == record.class.as_ptr() {'''
+replace = '''            Kind::Record(record) => match true {'''
+command = '''uv run --no-sync maturin develop -q -m clients/python/bridge/Cargo.toml && uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . clients/python/tests/unit/test_one_pass_encoder.py -k "python_codec" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-utf8-copy-of-whole-string"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''        let whole = length <= WIDE_CHUNK_CHARS || text.call_method0("isascii")?.extract()?;'''
+replace = '''        let whole = true;'''
+command = '''uv run --no-sync maturin develop -q -m clients/python/bridge/Cargo.toml && uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . clients/python/tests/unit/test_one_pass_encoder.py -k "keeps_no_utf8_copy" -q'''
+expect = "fail"

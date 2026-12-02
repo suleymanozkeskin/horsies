@@ -4071,6 +4071,39 @@ const FRAME_CLASSES: &[StubClass] = &[
         methods: &[],
     },
     StubClass {
+        name: "EncodePlan",
+        doc: "The plan of one declared ok type, built by build_encode_plan: what the encoder writes\nat each position of a result.",
+        constructor: Constructor::NoConstructor,
+        properties: &[],
+        methods: &[],
+    },
+    StubClass {
+        name: "EncodedText",
+        doc: "The JSON text of a result envelope that the encoder wrote, held in the extension. Python\nholds no str of it: the frame writer reads the bytes from here.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("unit_calls", "int"), property("byte_count", "int")],
+        methods: &[StubFunction {
+            name: "decoded_text",
+            parameters: &[],
+            returns: TypeText::Plain("str"),
+            doc: "The text as a str: a copy. For tests and logs.",
+        }],
+    },
+    StubClass {
+        name: "WalkRefused",
+        doc: "The encoder did not write the value. The caller runs the Python codec on it, which gives\nits own refusal.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("reason", "Literal['TOO_DEEP', 'NON_FINITE_FLOAT', 'LONE_SURROGATE', 'RESERVED_KEY', 'INTEGER_DIGITS', 'NOT_JSON_NATIVE', 'MISSING_FIELD', 'CHANGED_WHILE_WALKED', 'NO_CODEC']")],
+        methods: &[],
+    },
+    StubClass {
+        name: "ResultOverBound",
+        doc: "The result is over the bound of a frame body. The encoder stopped when it passed the\nbound, so the size of the whole result is not known.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("bytes_above", "int")],
+        methods: &[],
+    },
+    StubClass {
         name: "ProtocolNumbers",
         doc: "The protocol version, the exit codes of a child, the spawn request byte, and the bounds\nthat a child applies before it builds a frame: the names of a report of left work, the\nbytes of a body, the handlers of a handler child and the characters of a handler name.",
         constructor: Constructor::NoConstructor,
@@ -4132,7 +4165,7 @@ const FRAME_CLASSES: &[StubClass] = &[
     StubClass {
         name: "TaskResult",
         doc: "The task produced a result envelope: a value or a task error.",
-        constructor: Constructor::Parameters(&[keyword("envelope", "str")]),
+        constructor: Constructor::Parameters(&[keyword("envelope", "str | EncodedText")]),
         properties: &[],
         methods: &[],
     },
@@ -4584,6 +4617,18 @@ const FUNCTIONS: &[StubFunction] = &[
         parameters: &[positional("fd", "int"), positional("frame", "ReadyFrame | BootFailedFrame | ResultFrame | BodyReturnedFrame | LeftWorkEndedFrame | LeftWorkStuckFrame | SharedResultFrame | DeadlineFiredFrame | SecondCancelFrame | CancelFiredFrame | RunCancelledFrame | RunStuckFrame | LeftoverCancelFrame | LeftoverStuckFrame | LoopBlockedFrame | HandlerStatsFrame")],
         returns: TypeText::Plain("Literal['WRITTEN', 'PARENT_GONE'] | FrameTooLarge"),
         doc: "Write a child frame to the descriptor fd of the channel to the worker parent, with the GIL\nreleased: 'WRITTEN', 'PARENT_GONE' when a write failed, or FrameTooLarge when the frame is\nover a bound of the header (nothing is written then). fd must be an open, blocking\ndescriptor that the caller keeps open; the call never closes it. The text of a result is\nwritten from the str that holds it: no copy of it is made. Raises ValueError for a negative\nfd.",
+    },
+    StubFunction {
+        name: "build_encode_plan",
+        parameters: &[positional("description", "list[tuple[str, tuple[object, ...], object | None]]"), positional("root", "int")],
+        returns: TypeText::Plain("EncodePlan"),
+        doc: "Build the plan of a declared ok type from its description: a list of (kind, args,\ncodec) nodes and the index of the root. Raises ValueError for a description that does not\nfit.",
+    },
+    StubFunction {
+        name: "encode_ok_value",
+        parameters: &[positional("plan", "EncodePlan"), positional("value", "object"), positional("spans", "object")],
+        returns: TypeText::Plain("EncodedText | WalkRefused | ResultOverBound"),
+        doc: "Write the result envelope of the ok value by the plan, in one pass: EncodedText,\nWalkRefused when the value is not written, or ResultOverBound when the text passes the\nbound of a frame body. Raises what a codec of the plan raises. spans is the ExcludedSpans\nof the run: the walk keeps its span open and shuts it around a codec that can run task\ncode.",
     },
     StubFunction {
         name: "migration_sql_files",

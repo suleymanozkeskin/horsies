@@ -3711,6 +3711,44 @@ class FrameTooLarge:
 
 
 @final
+class EncodePlan:
+    """The plan of one declared ok type, built by build_encode_plan: what the encoder writes
+    at each position of a result.
+    """
+
+
+@final
+class EncodedText:
+    """The JSON text of a result envelope that the encoder wrote, held in the extension. Python
+    holds no str of it: the frame writer reads the bytes from here.
+    """
+    @property
+    def unit_calls(self) -> int: ...
+    @property
+    def byte_count(self) -> int: ...
+    def decoded_text(self) -> str:
+        """The text as a str: a copy. For tests and logs."""
+
+
+@final
+class WalkRefused:
+    """The encoder did not write the value. The caller runs the Python codec on it, which gives
+    its own refusal.
+    """
+    @property
+    def reason(self) -> Literal['TOO_DEEP', 'NON_FINITE_FLOAT', 'LONE_SURROGATE', 'RESERVED_KEY', 'INTEGER_DIGITS', 'NOT_JSON_NATIVE', 'MISSING_FIELD', 'CHANGED_WHILE_WALKED', 'NO_CODEC']: ...
+
+
+@final
+class ResultOverBound:
+    """The result is over the bound of a frame body. The encoder stopped when it passed the
+    bound, so the size of the whole result is not known.
+    """
+    @property
+    def bytes_above(self) -> int: ...
+
+
+@final
 class ProtocolNumbers:
     """The protocol version, the exit codes of a child, the spawn request byte, and the bounds
     that a child applies before it builds a frame: the names of a report of left work, the
@@ -3793,7 +3831,7 @@ class ChildFrameLink:
 @final
 class TaskResult:
     """The task produced a result envelope: a value or a task error."""
-    def __init__(self, *, envelope: str) -> None: ...
+    def __init__(self, *, envelope: str | EncodedText) -> None: ...
 
 
 @final
@@ -4150,6 +4188,22 @@ def write_child_frame(fd: int, frame: ReadyFrame | BootFailedFrame | ResultFrame
     descriptor that the caller keeps open; the call never closes it. The text of a result is
     written from the str that holds it: no copy of it is made. Raises ValueError for a negative
     fd.
+    """
+
+
+def build_encode_plan(description: list[tuple[str, tuple[object, ...], object | None]], root: int) -> EncodePlan:
+    """Build the plan of a declared ok type from its description: a list of (kind, args,
+    codec) nodes and the index of the root. Raises ValueError for a description that does not
+    fit.
+    """
+
+
+def encode_ok_value(plan: EncodePlan, value: object, spans: object) -> EncodedText | WalkRefused | ResultOverBound:
+    """Write the result envelope of the ok value by the plan, in one pass: EncodedText,
+    WalkRefused when the value is not written, or ResultOverBound when the text passes the
+    bound of a frame body. Raises what a codec of the plan raises. spans is the ExcludedSpans
+    of the run: the walk keeps its span open and shuts it around a codec that can run task
+    code.
     """
 
 

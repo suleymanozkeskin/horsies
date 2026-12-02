@@ -8,6 +8,18 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+- **Python: a task result is encoded in one pass in the core.** The
+  worker walks the returned value by a plan that it builds once from the
+  declared ok type, and writes the JSON text of the result in one step. The
+  text is byte for byte the text of the earlier path, and a value that the
+  earlier path refuses is refused with the same error class and code. A type
+  with no plan, and a value that the walk cannot write, use the earlier
+  path. A result that passes `MAX_BODY_BYTES` stops the walk early and ends
+  with `WORKER_SERIALIZATION_ERROR`; the error data holds
+  `result_bytes_above`, the bound that the result is above. The walk reads
+  each dict and each record whole before it writes, so a task that changes
+  its own result while it is encoded cannot make the walk write a key twice.
+
 - **Python: the end of a shared async task no longer counts toward the
   loop block limit, and the writer thread writes a result frame without
   the GIL.** The watchdog of a shared async child charged the time that
