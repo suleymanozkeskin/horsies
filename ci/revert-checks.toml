@@ -388,8 +388,8 @@ expect = "fail"
 [[check]]
 id = "end-path-hands-over-the-worker"
 file = "core/src/worker/executor/child_host/run_work.rs"
-find = '            tokio::runtime::RuntimeFlavor::MultiThread => tokio::task::block_in_place(work),'
-replace = '            tokio::runtime::RuntimeFlavor::MultiThread => work(),'
+find = '                tokio::task::block_in_place(work)'
+replace = '                work()'
 command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_tests::a_timer_of_another_task_fires_on_time_while_a_body_is_in_its_end_path --exact && cargo test -p horsies --lib -- task::end_path_tests::the_encode_of_an_async_task_fn_runs_off_the_runtime_worker task::end_path_tests::the_encode_of_an_async_task_attribute_runs_off_the_runtime_worker'
 expect = "fail"
 timeout_minutes = 45
@@ -406,10 +406,8 @@ timeout_minutes = 45
 [[check]]
 id = "end-path-poll-is-timed-again-after"
 file = "core/src/worker/executor/child_host/run_work.rs"
-find = '''            Some(poll) => poll
-                .started
-                .store(poll_start_value(poll.epoch), Ordering::Release),'''
-replace = '            Some(_poll) => {}'
+find = '                    .store(poll_start_value(poll.epoch), Ordering::Release);'
+replace = '                    .store(NO_POLL_IN_PROGRESS, Ordering::Release);'
 command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_tests::the_poll_is_timed_again_after_the_end_path --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -432,6 +430,24 @@ command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_endpath_" }
+
+[[check]]
+id = "end-path-nested-keeps-the-poll-out-of-sight"
+file = "core/src/worker/executor/child_host/run_work.rs"
+find = '        let marked = CURRENT_POLL.with(|slot| slot.borrow_mut().take());'
+replace = '        let marked = CURRENT_POLL.with(|slot| slot.borrow().clone());'
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_tests::a_nested_end_path_does_not_time_the_poll_while_the_outer_one_runs --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-poll-is-cleared-on-unwind"
+file = "core/src/worker/executor/child_host/run_work.rs"
+find = '        self.started.store(NO_POLL_IN_PROGRESS, Ordering::Release);'
+replace = '        let _kept = &self.started;'
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_tests::a_body_that_panics_in_its_end_path_leaves_no_poll_in_progress --exact'
+expect = "fail"
+timeout_minutes = 45
 
 [[check]]
 id = "end-path-attribute-async-call"
