@@ -472,10 +472,14 @@ pub enum ReplaceReason {
     /// The core of the child stopped, and the child ended itself (exit
     /// code 80).
     CoreStopped,
+    /// The worker stopped a run on the child whose claim was lost: a thread
+    /// child closed for it (a thread cannot be stopped), or an isolated
+    /// child whose run did not end by the grace of the stop was killed.
+    ClaimLost,
 }
 
 impl ReplaceReason {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::ChildDied,
         Self::ChannelLost,
         Self::ProtocolViolation,
@@ -490,6 +494,7 @@ impl ReplaceReason {
         Self::LeftoverWork,
         Self::AtDeadline,
         Self::CoreStopped,
+        Self::ClaimLost,
     ];
 }
 
@@ -509,6 +514,7 @@ impl LabelValue for ReplaceReason {
         "leftover_work",
         "at_deadline",
         "core_stopped",
+        "claim_lost",
     ])]);
 
     fn position(self) -> u32 {
@@ -527,6 +533,7 @@ impl LabelValue for ReplaceReason {
             Self::LeftoverWork => 11,
             Self::AtDeadline => 12,
             Self::CoreStopped => 13,
+            Self::ClaimLost => 14,
         }
     }
 }

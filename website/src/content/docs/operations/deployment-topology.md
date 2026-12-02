@@ -295,29 +295,45 @@ Watch the gauges `horsies.finalize.held_ends` and `horsies.finalize.held_bytes`,
 
 ### The Memory of Held Results
 
-The held bytes are bounded by the budget `M`. The worker process uses more than `M`. The growth of its memory during an outage has these terms:
+`held_results_budget` (`M`) bounds the bytes of the held results. It does not bound the memory of the worker process. During and after an outage, the memory of the worker process grows by these terms:
 
 ```text
 growth  <=  M
           + H x (overhead per held end)
-          + F x 8 MiB
+          + R x 2 x (size of one result)
+          + F x 2 x max(8 MiB, largest single result)
           + the results of ends that are not held, each for one send
+          + the freed memory that the allocator keeps
 ```
 
 | Term | Meaning |
 | ---- | ------- |
-| `M` | `held_results_budget` of the profile. It counts the stored result of each held end once |
+| `M` | `held_results_budget` of the profile. It counts the stored result of each held end once. The worker holds one copy of each held result |
 | `H` | The held ends: at most one for each seat of the profile |
-| Overhead per held end | The ticket, the task identity and the channel of the end. `M` does not count it, and no measured value exists. Add a margin |
+| Overhead per held end | The ticket, the task identity and the channel of the end. `M` does not count it. Add a margin |
+| `R x 2 x (size of one result)` | The read of a result. While the worker reads the result of an end from its child, two more copies of that result exist: the frame that it read, and the stored envelope that it builds from the frame before it keeps one copy. `R` is the reads at the same time: at most one for each child |
 | `F` | The flushers that write at once: the batch connections of the worker pool less one for the claim pass. Two flush steadily, the rest only when a full batch waits |
-| 8 MiB | The most bytes of one batched write, as the database driver encodes them: the results with the ids and the framing of each row. A result too large to share a write within 8 MiB is written alone and holds its own size |
+| `2 x max(8 MiB, largest single result)` | A statement in flight. The database driver keeps two copies of each statement while it runs: the encoded statement, and its copy in the write buffer of the connection. A batched statement carries at most 8 MiB, as the database driver encodes it: the results with the ids and the framing of each row. A result too large to share a statement within 8 MiB is written alone, so its statement has the size of that result |
 | Ends that are not held | The result lives for one send, at most one statement bound `I` plus 10 s. The body already made it. `M` does not bound it |
+| Freed memory that the allocator keeps | See below. `M` does not bound it |
+
+With results of at most 8 MiB, the statements hold at most `F x 16 MiB`. With larger results, plan for their size: two flushers that write results of 100 MiB hold up to 400 MiB in the driver while the statements run.
+
+**Freed memory that the allocator keeps.** On Linux with glibc, the Python and TypeScript workers use the system allocator (glibc `malloc`). The RSS of the worker can then stay above its live memory after the results are freed:
+
+- By default, glibc serves a block of 128 KiB or more from a memory mapping of its own, and gives the mapping back to the system when the block is freed. When the worker frees such a block, glibc raises this mmap threshold to the size of the block, up to 32 MiB. A block above 32 MiB does not raise it.
+- After that, the blocks of results below the threshold come from the heap of a thread. A freed block in a heap stays in the process while a block above it is in use, and the free memory at the top of a heap goes back to the system only when it is above the trim threshold (two times the mmap threshold).
+- The amount depends on the threads that read and write the results and on the order of the frees. It is not bounded by `M`.
+
+Example: results of 4.19 MB, 8 held ends in each worker (33.5 MB), 2 flushers, 4 workers, outages of 15 s. While a worker held the 8 ends, the RSS of its parent process was 60 MB to 89 MB above its RSS before the outage, and the bytes in use by glibc (`mallinfo2`) were 33.6 MB above. In the flush, the RSS was 90 MB to 125 MB above it, and the bytes in use 59 MB to 76 MB. With results of 33.55 MB (8 held ends, 268 MB): the RSS stayed 1 MB to 2 MB above the held results and the statements in flight.
+
+The environment variable `MALLOC_MMAP_THRESHOLD_=131072` sets a fixed threshold of 128 KiB: glibc then serves every block of 128 KiB or more from its own mapping and gives it back when the block is freed. In the example with results of 4.19 MB, the RSS then followed the bytes in use: 34 MB to 35 MB above the RSS before the outage while a worker held the ends, and 51 MB to 64 MB in the flush. The cost: each large block is mapped and unmapped with system calls, and its pages are zeroed at each use. A Rust worker uses the global allocator of its application.
 
 The finalize queue holds at most `max(2 x B, H + B + 1)` rows, where `B` is the claim budget: `max(seats + prefetch_buffer, claimed_per_worker)`. A submit on a full queue is answered at once. A held end sends again within its span.
 
-A Python shared async child also holds the result of each end while it encodes it: about 3 times the result size at its peak, for each end that encodes. The worker process does not hold this memory.
+A Python shared async or shared thread child also holds the result of each end while it encodes it. For an ASCII result the peak is about 3 times the result size; a result with other characters, or one made of many objects, peaks higher (a text of 10 MB with non-ASCII characters peaks at about 4.5 times). A shared async child encodes one end at a time on its loop. A shared thread child can encode one end for each seat at once. A frame that waits in the writer of the child holds its text until it is written. An isolated child builds the bytes of its frame from the text too, so it holds more again. The worker process does not hold this memory.
 
-Example: 16 seats, `M` = 256 MiB, 5 batch connections. `F` = 4, so the flushers hold up to 32 MiB. Plan 288 MiB plus the overhead of 16 ends, in addition to the memory of the tasks themselves.
+Example: 16 seats, `M` = 256 MiB, 5 batch connections, results of at most 8 MiB, one child. `F` = 4, so the flushers hold up to 4 x 2 x 8 MiB = 64 MiB, and one read holds 16 MiB. Plan 336 MiB plus the overhead of 16 ends and the memory that the allocator keeps, in addition to the memory of the tasks themselves.
 
 The database driver keeps the buffers of a connection at their largest size until the connection closes. A pooled connection on which one statement sent more than 8 MiB of parameters, or read a row of more than 8 MiB, is closed when it goes back to its pool, and its buffers are freed with it. A row read before an error counts. Inside a transaction, the connection is closed after the commit or the rollback. A connection that a failure discarded, or whose statement was dropped before its end, is closed at once too. A batched write of several results encodes at most 8 MiB, so it keeps its connection. After statements and rows of at most 8 MiB, each pooled connection keeps up to 2 x 8 MiB until it closes at `pool_recycle`. The worker parent counts the connections of its pools that it closed for their size in `horsies.db.pool.oversized_evictions`: each one is a new connection at a later checkout.
 

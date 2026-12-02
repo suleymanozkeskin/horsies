@@ -116,6 +116,7 @@ function sendErrorStatus(error: TaskSendError<null, "MAILBOX_FULL">): number {
       return 503;
     case "RELEASE_LINE_NEWER":
     case "RELEASE_LINE_SUPERSEDED":
+    case "RELEASE_LINE_MIGRATION_FAILED":
     case "PAYLOAD_MISMATCH":
     case "SEND_SUPPRESSED":
       return 500;

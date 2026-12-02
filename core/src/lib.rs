@@ -93,9 +93,9 @@ pub use crate::broker::{PoolProfile, PoolSettingsError, RowDecodeError};
 // `BrokerError::ReleaseLine`).
 pub use crate::broker::release_line::{
     upgrade_connect_failed_report, upgrade_report, withdraw_report, AdvanceRequester, AdvanceState,
-    AdvanceWithdrawn, LineStage, LivenessLock, PastLine, ReleaseLine, ReleaseLineRefusal,
-    StoredLine, UpgradeCancel, UpgradeError, UpgradeOutcome, UpgradeReport, WaitedRecord,
-    WaitedWorker, WithdrawError, WorkerListReach, RELEASE_LINE,
+    AdvanceWithdrawn, LineStage, LivenessLock, PastLine, ReleaseLine, ReleaseLineMigrationFailed,
+    ReleaseLineRefusal, StoredLine, UpgradeCancel, UpgradeError, UpgradeOutcome, UpgradeReport,
+    WaitedRecord, WaitedWorker, WithdrawError, WorkerListReach, RELEASE_LINE,
 };
 // The node read of a task by its id: the workflow facts of the span of an
 // attempt that the worker ended, read in the handler child.

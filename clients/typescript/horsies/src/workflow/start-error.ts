@@ -11,6 +11,7 @@ import {
   workflowStartCoreErrorFromNative,
   type WorkflowStartEnqueueFailed,
   type WorkflowStartIdConflict,
+  type WorkflowStartReleaseLineMigrationFailed,
   type WorkflowStartReleaseLineNewer,
   type WorkflowStartReleaseLineNotYetAdvanced,
   type WorkflowStartReleaseLineSuperseded,
@@ -39,7 +40,8 @@ export type StartReleaseLineNotYetAdvanced<R extends BuildReturn> = WorkflowStar
 /**
  * A start error that `resendStart` takes: `ENQUEUE_FAILED` or `RELEASE_LINE_NOT_YET_ADVANCED`. It leaves out
  * `RELEASE_LINE_NEWER` and `RELEASE_LINE_SUPERSEDED`: the database is past the release line of this build, or an
- * advance away from it is migrating, so a repeat never completes.
+ * advance away from it is migrating, so a repeat never completes. `RELEASE_LINE_MIGRATION_FAILED`: a repeat is
+ * refused until an operator runs `upgrade` again.
  */
 export type RetryableStartError<R extends BuildReturn> = StartEnqueueFailed<R> | StartReleaseLineNotYetAdvanced<R>;
 
@@ -51,6 +53,7 @@ export type WorkflowStartError<R extends BuildReturn> =
   | WorkflowStartValidationFailed
   | WorkflowStartIdConflict
   | WorkflowStartCommandConflict
+  | WorkflowStartReleaseLineMigrationFailed
   | WorkflowStartReleaseLineNewer
   | WorkflowStartReleaseLineSuperseded
   | RetryableStartError<R>

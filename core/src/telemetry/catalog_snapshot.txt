@@ -149,7 +149,7 @@ horsies.worker.children.replaced
   recorder: worker
   help: Child processes that ended and were replaced, by execution class and reason.
   label execution (horsies.child.execution): "ISOLATED" "SHARED_ASYNC" "SHARED_THREAD"
-  label reason (horsies.reason): "child_died" "channel_lost" "protocol_violation" "protocol_mismatch" "killed_by_parent" "slot_defect" "spawner_stopped" "task_count" "memory_limit" "second_cancel" "loop_blocked" "leftover_work" "at_deadline" "core_stopped"
+  label reason (horsies.reason): "child_died" "channel_lost" "protocol_violation" "protocol_mismatch" "killed_by_parent" "slot_defect" "spawner_stopped" "task_count" "memory_limit" "second_cancel" "loop_blocked" "leftover_work" "at_deadline" "core_stopped" "claim_lost"
 horsies.worker.child.boot.duration
   prometheus: horsies_worker_child_boot_duration_seconds
   kind: histogram
@@ -251,7 +251,7 @@ horsies.task.sent
   help: Sends of tasks from this producer, by result.
   label task (horsies.task.name): declared task names, fallback "(unregistered)"
   label queue (horsies.queue): declared queue names, fallback "(unknown)"
-  label result (horsies.result): "ok" "SEND_SUPPRESSED" "ASYNC_CONTEXT" "VALIDATION_FAILED" "ENQUEUE_FAILED" "PAYLOAD_MISMATCH" "IDEMPOTENCY_KEY_CONFLICT" "PAYLOAD_TOO_LARGE" "RELEASE_LINE_NEWER" "RELEASE_LINE_SUPERSEDED" "RELEASE_LINE_NOT_YET_ADVANCED"
+  label result (horsies.result): "ok" "SEND_SUPPRESSED" "ASYNC_CONTEXT" "VALIDATION_FAILED" "ENQUEUE_FAILED" "PAYLOAD_MISMATCH" "IDEMPOTENCY_KEY_CONFLICT" "PAYLOAD_TOO_LARGE" "RELEASE_LINE_NEWER" "RELEASE_LINE_SUPERSEDED" "RELEASE_LINE_NOT_YET_ADVANCED" "RELEASE_LINE_MIGRATION_FAILED"
 horsies.task.send.duration
   prometheus: horsies_task_send_duration_seconds
   kind: histogram

@@ -213,6 +213,11 @@ impl TaskInputText {
 /// alive and unchanged for as long as the holder lives. The Python child
 /// holds the text of a result envelope in the `str` that its task built, so
 /// the frame writer copies nothing of it.
+///
+/// Drop locality: a holder that needs a lock (the GIL of Python) to release
+/// its text must be dropped by a thread that holds that lock. A frame that
+/// holds an `Arc` of the holder is therefore dropped on such a thread, and
+/// is not cloned to a thread that does not.
 pub trait HeldEnvelope: Send + Sync {
     /// The text. The same bytes at every call.
     fn as_str(&self) -> &str;

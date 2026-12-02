@@ -34,6 +34,7 @@ from horsies import (
     DatabaseOperationError,
     DatabaseOperationFailed,
     DatabasePayloadMismatch,
+    DatabaseReleaseLineMigrationFailed,
     DatabaseReleaseLineNewer,
     DatabaseReleaseLineNotYetAdvanced,
     DatabaseReleaseLineSuperseded,
@@ -185,6 +186,8 @@ def every_schema_install_variant_is_matched(
             return "run a build of the database's line"
         case DatabaseReleaseLineSuperseded(to_line=to_line):
             return f'run a build of line {to_line}'
+        case DatabaseReleaseLineMigrationFailed(version=version, to_line=to_line):
+            return f'fix migration {version}, then run horsies upgrade with line {to_line}'
         case DatabaseAsyncContext():
             return 'async context'
         case _ as unreachable:
@@ -213,6 +216,8 @@ def every_enqueue_variant_is_matched(
             return 'an advance away from this build is migrating'
         case DatabaseReleaseLineNotYetAdvanced():
             return 'the database does not admit this build yet'
+        case DatabaseReleaseLineMigrationFailed():
+            return 'a migration of the advance failed for good'
         case _ as unreachable:
             assert_never(unreachable)
 

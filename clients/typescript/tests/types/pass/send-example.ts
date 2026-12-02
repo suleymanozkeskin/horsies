@@ -47,6 +47,10 @@ export async function sendAndRead(): Promise<void> {
         // Not retryable for this build: `resend` does not take it. A build of the target line sends.
         console.warn(sent.error.toLine, sent.error.ownLine);
         break;
+      case "RELEASE_LINE_MIGRATION_FAILED":
+        // Not retryable: `resend` does not take it. Fix the cause, then run `upgrade` with a build of `toLine`.
+        console.warn(sent.error.version, sent.error.sqlstate, sent.error.failure, sent.error.toLine);
+        break;
       case "SEAT_RELAY_FULL":
         // Only a send from a SHARED_THREAD body gives it; nothing was sent, so a new send is the retry.
         void (await app.send(validateOrder, { orderId: crypto.randomUUID(), lines: [{ sku: "a", quantity: 1 }] }));

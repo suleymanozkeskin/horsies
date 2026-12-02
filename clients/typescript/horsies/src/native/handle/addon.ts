@@ -16,7 +16,8 @@ export interface DatabasePingRecord {
  * How one schema install ended (the core's `CoreConnection::install_schema`). `installed`: the database is at `version`,
  * the schema version of this build. `notRun`: the schema mode of the manifest runs no install, and the stored release line
  * admits this build. `failed`: the record of the core's `DatabaseOperationError`: `DatabaseReleaseLineNotYetAdvanced`,
- * `DatabaseReleaseLineNewer` or `DatabaseReleaseLineSuperseded` when the stored release line refuses this build, else
+ * `DatabaseReleaseLineNewer` or `DatabaseReleaseLineSuperseded` when the stored release line refuses this build,
+ * `DatabaseReleaseLineMigrationFailed` when it records a failed migration of the advance, else
  * `DatabaseOperationFailed` with `SCHEMA_INIT_FAILED`.
  */
 export type InstallOutcome =

@@ -13,6 +13,7 @@ import type {
   DatabaseCoreError,
   DatabaseListenerDisabled,
   DatabaseOperationFailed,
+  DatabaseReleaseLineMigrationFailed,
   DatabaseReleaseLineNewer,
   DatabaseReleaseLineNotYetAdvanced,
   DatabaseReleaseLineSuperseded,
@@ -93,14 +94,16 @@ export type PingDatabaseError = DatabaseOperationFailed<"DATABASE_PING_FAILED"> 
 /**
  * The error of a schema install. The stored release line refused this build before any schema statement, so nothing
  * was written: `releaseLineNotYetAdvanced` (retryable; run `upgrade` with this build), `releaseLineNewer` and
- * `releaseLineSuperseded` (not retryable; run a build of the database's line, `toLine` for an advance). Every other
- * failure is `schemaInitFailed` (`SCHEMA_INIT_FAILED`), with the retry rule of its cause; migrations that committed
- * before it stay committed.
+ * `releaseLineSuperseded` (not retryable; run a build of the database's line, `toLine` for an advance), and
+ * `releaseLineMigrationFailed` (not retryable: a migration of the advance failed for good; fix the cause that it names,
+ * then run `upgrade` with a build of `toLine`). Every other failure is `schemaInitFailed` (`SCHEMA_INIT_FAILED`), with
+ * the retry rule of its cause; migrations that committed before it stay committed.
  */
 export type InstallSchemaError =
   | DatabaseReleaseLineNotYetAdvanced
   | DatabaseReleaseLineNewer
   | DatabaseReleaseLineSuperseded
+  | DatabaseReleaseLineMigrationFailed
   | DatabaseOperationFailed<"SCHEMA_INIT_FAILED">
   | SeatRelayFull;
 
@@ -227,13 +230,20 @@ type DatabaseErrorWith<Code extends DatabaseCode> = Extract<DatabaseCoreError, {
 /** The one code that a database ping can give. */
 const PING_DATABASE_CODES: readonly "DATABASE_PING_FAILED"[] = ["DATABASE_PING_FAILED"];
 
-/** The codes that a schema install can give: the three release line refusals, and `SCHEMA_INIT_FAILED`. */
+/** The codes that a schema install can give: the four release line refusals, and `SCHEMA_INIT_FAILED`. */
 const INSTALL_SCHEMA_CODES: readonly (
   | "RELEASE_LINE_NOT_YET_ADVANCED"
   | "RELEASE_LINE_NEWER"
   | "RELEASE_LINE_SUPERSEDED"
+  | "RELEASE_LINE_MIGRATION_FAILED"
   | "SCHEMA_INIT_FAILED"
-)[] = ["RELEASE_LINE_NOT_YET_ADVANCED", "RELEASE_LINE_NEWER", "RELEASE_LINE_SUPERSEDED", "SCHEMA_INIT_FAILED"];
+)[] = [
+  "RELEASE_LINE_NOT_YET_ADVANCED",
+  "RELEASE_LINE_NEWER",
+  "RELEASE_LINE_SUPERSEDED",
+  "RELEASE_LINE_MIGRATION_FAILED",
+  "SCHEMA_INIT_FAILED",
+];
 
 /** The codes that a worker ping can give. */
 const PING_WORKERS_CODES: readonly ("INVALID_INPUT" | "LISTENER_DISABLED" | "WORKER_PING_FAILED")[] = [

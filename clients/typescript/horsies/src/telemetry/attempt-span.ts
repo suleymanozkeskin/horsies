@@ -7,11 +7,12 @@
 // - The body runs in `context.with` of a context that the package builds from the root context: a function that the
 //   addon calls has an empty async context, so the package never takes the context of the bridge callback.
 // - A thrown value is recorded on the span. The end sets the status: unset for a returned value (as the Python
-//   client); ERROR with `error.type` for an error code, `TASK_TIMEOUT` (the run's deadline) and `TASK_CANCELLED` (an
-//   operator cancel).
+//   client); ERROR with `error.type` for an error code, `TASK_TIMEOUT` (the run's deadline), `TASK_CANCELLED` (an
+//   operator cancel) and `CLAIM_LOST` (the loss of the claim).
 // - The end is the first of the core's end of the body (`bodyEnded`, which the body observer's `end` gives) and, in a
-//   `SHARED_ASYNC` child, the core's decision at the run's cancel signal: the core ends such a run at its deadline or at
-//   an operator cancel while the body may run on, so a body that never settles still gets its span.
+//   `SHARED_ASYNC` child, the core's decision at the run's cancel signal: the core ends such a run at its deadline, at
+//   an operator cancel or at the loss of its claim while the body may run on, so a body that never settles still gets
+//   its span.
 // - A body that does not start gets no span (the core posts no body for it).
 // - A throw of the user's SDK never changes a run: no span at the open. A throw at any stage (the open, the record of
 //   a thrown value, the end) is a span not made: one WARNING record per process on `horsies.telemetry`
@@ -19,6 +20,7 @@
 // - The seat isolates of a `SHARED_THREAD` child have their own observer (`seat-span.ts`), which opens, runs and ends
 //   the same span with the functions of this module.
 
+import type { StopReason } from "../_catalog/events.ts";
 import { OutcomeCode } from "../_catalog/task_codes.ts";
 import { thrownRecord } from "../child/thrown-error.ts";
 import type { BodyEnd, BodyObservation, BodyObserver } from "../child/body-observer.ts";
@@ -85,6 +87,9 @@ export type SpanTime = { readonly kind: "sdkClock" } | { readonly kind: "at"; re
 
 /** The SDK's clock at the call. */
 export const SDK_CLOCK: SpanTime = Object.freeze({ kind: "sdkClock" });
+
+/** `error.type` of the span of a body whose claim was lost: the stop reason of the events. No attempt outcome is recorded for it. */
+const CLAIM_LOST_ERROR_TYPE: StopReason = "CLAIM_LOST";
 
 /** Where the attempt span takes its parent from. */
 export type SpanPlace = { readonly parent: OtelContext; readonly links: OtelLink[] };
@@ -270,8 +275,9 @@ function endAtSignal(cause: CancelCauseName): BodyEnd {
     case "DEADLINE":
       return { kind: "timedOut" };
     case "OPERATOR":
-    case "CLAIM_LOST":
       return { kind: "cancelled" };
+    case "CLAIM_LOST":
+      return { kind: "claimLost" };
     default:
       return unreachable(cause, "endAtSignal");
   }
@@ -387,6 +393,9 @@ export function endAttemptSpan(api: OtelApi, span: OtelSpan, end: BodyEnd, at: S
       break;
     case "cancelled":
       markError(api, span, OutcomeCode.TASK_CANCELLED);
+      break;
+    case "claimLost":
+      markError(api, span, CLAIM_LOST_ERROR_TYPE);
       break;
     default:
       unreachable(end, "endAttemptSpan");

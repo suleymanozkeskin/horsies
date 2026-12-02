@@ -74,6 +74,22 @@ export interface WorkflowStartReleaseLineNotYetAdvanced {
   readonly ownLine: number;
 }
 
+export interface WorkflowStartReleaseLineMigrationFailed {
+  readonly kind: "releaseLineMigrationFailed";
+  readonly code: "RELEASE_LINE_MIGRATION_FAILED";
+  readonly retryable: false;
+  readonly message: string;
+  readonly workflowName: string;
+  readonly workflowId: string;
+  readonly fromLine: number;
+  readonly toLine: number;
+  readonly ownLine: number;
+  readonly version: bigint;
+  readonly sqlstate: string;
+  readonly failure: string;
+  readonly failedAt: string;
+}
+
 export type WorkflowStartCoreError =
   | WorkflowStartValidationFailed
   | WorkflowStartIdConflict
@@ -81,7 +97,8 @@ export type WorkflowStartCoreError =
   | WorkflowStartEnqueueFailed
   | WorkflowStartReleaseLineNewer
   | WorkflowStartReleaseLineSuperseded
-  | WorkflowStartReleaseLineNotYetAdvanced;
+  | WorkflowStartReleaseLineNotYetAdvanced
+  | WorkflowStartReleaseLineMigrationFailed;
 
 export interface NativeWorkflowStartValidationFailed {
   readonly class: "WorkflowStartValidationFailed";
@@ -156,6 +173,22 @@ export interface NativeWorkflowStartReleaseLineNotYetAdvanced {
   };
 }
 
+export interface NativeWorkflowStartReleaseLineMigrationFailed {
+  readonly class: "WorkflowStartReleaseLineMigrationFailed";
+  readonly slots: {
+    readonly message: string;
+    readonly workflow_name: string;
+    readonly workflow_id: string;
+    readonly from_line: bigint;
+    readonly to_line: bigint;
+    readonly own_line: bigint;
+    readonly version: bigint;
+    readonly sqlstate: string;
+    readonly failure: string;
+    readonly failed_at: string;
+  };
+}
+
 /** The value that the bridge gives: the class name and the instance slots by core name. */
 export type NativeWorkflowStartCoreError =
   | NativeWorkflowStartValidationFailed
@@ -164,7 +197,8 @@ export type NativeWorkflowStartCoreError =
   | NativeWorkflowStartEnqueueFailed
   | NativeWorkflowStartReleaseLineNewer
   | NativeWorkflowStartReleaseLineSuperseded
-  | NativeWorkflowStartReleaseLineNotYetAdvanced;
+  | NativeWorkflowStartReleaseLineNotYetAdvanced
+  | NativeWorkflowStartReleaseLineMigrationFailed;
 
 const MIN_RELEASE_LINE = 1n;
 const MAX_RELEASE_LINE = 65_535n;
@@ -307,6 +341,30 @@ export function workflowStartCoreErrorFromNative(raw: NativeWorkflowStartCoreErr
         workflowId: raw.slots.workflow_id,
         stored: raw.slots.stored,
         ownLine: releaseLineOfNative(raw.slots.own_line, "own_line"),
+      };
+
+      return Object.freeze(
+        Object.defineProperties(value, {
+          message: { enumerable: false },
+        }),
+      );
+    }
+
+    case "WorkflowStartReleaseLineMigrationFailed": {
+      const value: WorkflowStartReleaseLineMigrationFailed = {
+        kind: "releaseLineMigrationFailed",
+        code: "RELEASE_LINE_MIGRATION_FAILED",
+        retryable: false,
+        message: raw.slots.message,
+        workflowName: raw.slots.workflow_name,
+        workflowId: raw.slots.workflow_id,
+        fromLine: releaseLineOfNative(raw.slots.from_line, "from_line"),
+        toLine: releaseLineOfNative(raw.slots.to_line, "to_line"),
+        ownLine: releaseLineOfNative(raw.slots.own_line, "own_line"),
+        version: raw.slots.version,
+        sqlstate: raw.slots.sqlstate,
+        failure: raw.slots.failure,
+        failedAt: raw.slots.failed_at,
       };
 
       return Object.freeze(

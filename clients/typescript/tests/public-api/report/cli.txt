@@ -12,6 +12,11 @@ command scheduler
   usage: <entry> scheduler [--log-level LEVEL]
   --log-level (string)
 
+command upgrade
+  usage: <entry> upgrade [--withdraw] [--log-level LEVEL]
+  --log-level (string)
+  --withdraw (boolean)
+
 command web
   usage: <entry> web [--host HOST] [--port PORT] [--authorization none|trusted-header] [--trusted-header NAME] [--enable-actions] [--trace-link TEMPLATE] [--log-level LEVEL]
   --authorization (string)

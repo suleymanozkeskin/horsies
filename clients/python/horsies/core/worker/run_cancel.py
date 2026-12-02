@@ -70,6 +70,18 @@ def parent_stop_cause(cause: Literal['OPERATOR', 'CLAIM_LOST']) -> ParentStopCau
             assert_never(unreachable)
 
 
+def parent_stop_by(cause: ParentStopCause) -> str:
+    """Who stopped a run, as the words of a log line: ``by an operator`` or
+    ``for a lost claim``. Pure."""
+    match cause:
+        case CancelCause.OPERATOR:
+            return 'by an operator'
+        case CancelCause.CLAIM_LOST:
+            return 'for a lost claim'
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 class BodyPhase(Enum):
     """Where one run is, for the delivery of an operator cancel."""
 
@@ -342,6 +354,37 @@ class RunCancel:
         """Whether the recorded cause is a stop that the parent sent: an
         operator cancel, or a lost claim."""
         return _requested_by_parent(self._cell.state())
+
+    def parent_stop(self) -> ParentStopCause | NoParentStop:
+        """The stop that the parent sent and the run records: an operator
+        cancel, or a lost claim. ``NoParentStop`` when the run records no
+        cancel, or its deadline."""
+        return _parent_stop_of(self._cell.state())
+
+
+@dataclass(frozen=True, slots=True)
+class NoParentStop:
+    """The run records no stop that the parent sent: no cancel, or the
+    deadline of the run."""
+
+
+def _parent_stop_of(state: RunCancelState) -> ParentStopCause | NoParentStop:
+    """The stop that the parent sent and ``state`` records. Pure."""
+    match state:
+        case CancelNotRequested():
+            return NoParentStop()
+        case CancelRequested(cause=cause):
+            match cause:
+                case CancelCause.OPERATOR:
+                    return CancelCause.OPERATOR
+                case CancelCause.CLAIM_LOST:
+                    return CancelCause.CLAIM_LOST
+                case CancelCause.DEADLINE:
+                    return NoParentStop()
+                case _ as unreachable:
+                    assert_never(unreachable)
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 def _requested_by_parent(state: RunCancelState) -> bool:

@@ -22,12 +22,15 @@ export type CallerConnectionState = {
 } | {
     readonly kind: "unrecognized";
     readonly status: string;
+} | {
+    readonly kind: "notATransaction";
 };
 
 // @public
 export type CallerQueryFailure = {
     readonly kind: "driverFailed";
     readonly driverError: Error;
+    readonly sqlState: SqlStateOf;
 } | {
     readonly kind: "noOpenTransaction";
     readonly state: CallerConnectionState;
@@ -78,28 +81,68 @@ export type Ok<T> = {
 };
 
 // @public
-export interface PostgresRawQuery {
+export interface PgClient {
+    getTransactionStatus(): string | null;
     // (undocumented)
-    raw(): PromiseLike<PostgresRawRows>;
+    query(config: PgTextQuery): Promise<PgTextResult>;
 }
 
 // @public
-export type PostgresRawRows = readonly (readonly (Uint8Array | null)[])[];
-
-// @public
-export function postgresTransaction<Parameter>(sql: PostgresTransactionSql<Parameter>): CallerTransaction;
-
-// @public
-export interface PostgresTransactionSql<Parameter> {
-    readonly begin?: never;
+export interface PgField {
     // (undocumented)
-    typed(value: string, oid: number): Parameter;
+    readonly format: string;
     // (undocumented)
-    unsafe(query: string, parameters: (Parameter | null)[]): PostgresRawQuery;
+    readonly name: string;
 }
+
+// @public
+export type PgTextParser = (text: string) => string;
+
+// @public
+export interface PgTextParsers {
+    // (undocumented)
+    getTypeParser(oid: number): PgTextParser;
+}
+
+// @public
+export interface PgTextQuery {
+    // (undocumented)
+    readonly rowMode: "array";
+    // (undocumented)
+    readonly text: string;
+    // (undocumented)
+    readonly types?: PgTextParsers;
+    // (undocumented)
+    readonly values?: SqlText[];
+}
+
+// @public
+export interface PgTextResult {
+    // (undocumented)
+    readonly fields: readonly PgField[];
+    // (undocumented)
+    readonly rows: readonly (readonly SqlText[])[];
+}
+
+// @public
+export function pgTransaction(client: PgClient): CallerTransaction;
 
 // @public
 export type Result<T, E> = Ok<T> | Err<E>;
+
+// @public
+export type SqlStateOf = {
+    readonly kind: "database";
+    readonly code: string;
+} | {
+    readonly kind: "databaseCodeAbsent";
+} | {
+    readonly kind: "databaseCodeMalformed";
+} | {
+    readonly kind: "connectionLost";
+} | {
+    readonly kind: "notADatabaseError";
+};
 
 // @public
 export type SqlText = string | null;

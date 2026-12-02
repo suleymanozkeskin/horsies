@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import socket
 import struct
 import threading
@@ -32,6 +33,7 @@ from horsies.core.worker.child_frames import (
 )
 from horsies.core.worker.child_main import (
     BAD_PARENT_FRAME_EXIT_CODE,
+    CHILD_DEFECT_EXIT_CODE,
     READ_CHUNK_BYTES,
     PARENT_GONE_EXIT_CODE,
     ParentFrameReader,
@@ -332,6 +334,109 @@ def test_write_child_frame_ends_the_child_when_the_parent_is_gone(
         here.close()
 
     assert exited.value.code == PARENT_GONE_EXIT_CODE
+
+
+def _large_result_frame() -> SharedResultFrame:
+    return SharedResultFrame(
+        dispatch=3,
+        task_id=_task_id(3),
+        end=ResultEnvelope('x' * (3 * (1 << 20))),
+        started=StartReported(STARTED_AT),
+        rss=RssMb(1.0),
+    )
+
+
+def test_a_default_socket_timeout_does_not_reach_the_channel_to_the_parent() -> None:
+    """An app preload imports the app before it forks, and the app (or a
+    library) can call ``socket.setdefaulttimeout``. A socket made from a
+    descriptor takes that timeout, and a timeout makes the descriptor
+    non-blocking. The child makes its channel blocking, so a result larger
+    than the socket buffer is written in full."""
+    frame = _large_result_frame()
+    expected = encode_child_frame(frame)
+    here, there = socket.socketpair()
+    received: list[bytes] = []
+    reader = _read_until_eof(there, received)
+    socket.setdefaulttimeout(5.0)
+    try:
+        channel = child_main.open_parent_channel(os.dup(here.fileno()))
+    finally:
+        socket.setdefaulttimeout(None)
+    try:
+        assert channel.gettimeout() is None
+        assert os.get_blocking(channel.fileno())
+        write_child_frame(channel, frame)
+        channel.shutdown(socket.SHUT_WR)
+        reader.join()
+    finally:
+        channel.close()
+        here.close()
+        there.close()
+
+    assert b''.join(received) == expected
+
+
+def test_write_child_frame_ends_the_child_loud_when_the_channel_is_not_blocking(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """No room in a channel that is not blocking is a defect of the child,
+    not a parent that left: the child ends with the defect code, and the log
+    names the channel and the cause."""
+
+    def exit_now(code: int) -> NoReturn:
+        raise _Exited(code)
+
+    monkeypatch.setattr(child_main.os, '_exit', exit_now)
+    here, there = socket.socketpair()
+    here.setblocking(False)
+    try:
+        with caplog.at_level(logging.CRITICAL, logger='horsies.worker'):
+            with pytest.raises(_Exited) as exited:
+                write_child_frame(here, _large_result_frame())
+    finally:
+        here.close()
+        there.close()
+
+    assert exited.value.code == CHILD_DEFECT_EXIT_CODE
+    assert 'not blocking (EAGAIN)' in caplog.text
+
+
+class _FdOnly:
+    """The part of a socket that ``write_child_frame`` reads: its descriptor."""
+
+    def __init__(self, fd: int) -> None:
+        self._fd = fd
+
+    def fileno(self) -> int:
+        return self._fd
+
+
+def test_write_child_frame_ends_the_child_loud_with_the_errno_of_any_other_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A write that fails with an errno that is no closed channel (here
+    ``EBADF``: a descriptor open for reading only) ends the child with the
+    defect code, and the log names the errno."""
+
+    def exit_now(code: int) -> NoReturn:
+        raise _Exited(code)
+
+    monkeypatch.setattr(child_main.os, '_exit', exit_now)
+    read_only = os.open(os.devnull, os.O_RDONLY)
+    try:
+        with caplog.at_level(logging.CRITICAL, logger='horsies.worker'):
+            with pytest.raises(_Exited) as exited:
+                write_child_frame(
+                    cast('socket.socket', _FdOnly(read_only)),
+                    ReadyFrame(pid=1, rss=RssUnreadable()),
+                )
+    finally:
+        os.close(read_only)
+
+    assert exited.value.code == CHILD_DEFECT_EXIT_CODE
+    assert 'errno 9' in caplog.text
 
 
 LARGE_RESULT_BYTES: Final = 64 * (1 << 20)

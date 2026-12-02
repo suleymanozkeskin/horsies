@@ -46,6 +46,7 @@ from horsies.core.codec.kwargs import (
 )
 from horsies.core.task_runtime import (
     AttemptNumber,
+    CancelCause,
     MaxRetries,
     RunCancelCell,
     TaskRuntime,
@@ -127,6 +128,7 @@ from horsies.core.worker.run_return import (
 from horsies.core.worker.run_cancel import (
     EndCancelled,
     EndNotCancelled,
+    NoParentStop,
     RunCancel,
     SkipTheBody,
     StartTheBody,
@@ -2089,12 +2091,16 @@ def _run_isolated_after_running(
 
 def _isolated_order(cancel: RunCancel) -> BodyEndOrder:
     """The order of an isolated run when its steps return: a stop that the
-    parent sent came first, or the steps did (``isolated_body_end``)."""
-    match cancel.parent_requested():
-        case True:
-            return ParentStopFirst()
-        case False:
+    parent sent came first, with its cause, or the steps did
+    (``isolated_body_end``)."""
+    stop = cancel.parent_stop()
+    match stop:
+        case NoParentStop():
             return isolated_body_end()
+        case CancelCause.OPERATOR | CancelCause.CLAIM_LOST:
+            return ParentStopFirst(cause=stop)
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 def _isolated_steps(

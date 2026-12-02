@@ -2,8 +2,9 @@
 
 The core maps a refusal of the write fence (``HR001``, ``55H02``), a
 function that an advance dropped, and the check at the first operation to
-``DatabaseReleaseLineNewer``, ``DatabaseReleaseLineSuperseded`` or
-``DatabaseReleaseLineNotYetAdvanced``;
+``DatabaseReleaseLineNewer``, ``DatabaseReleaseLineSuperseded``,
+``DatabaseReleaseLineNotYetAdvanced`` or, when the stored line records a
+failed migration of the advance, ``DatabaseReleaseLineMigrationFailed``;
 the send maps each to its ``TaskSend`` class with the task id and payload of
 the send.
 """
@@ -16,11 +17,13 @@ from uuid import UUID
 import pytest
 
 from horsies import (
+    DatabaseReleaseLineMigrationFailed,
     DatabaseReleaseLineNewer,
     DatabaseReleaseLineNotYetAdvanced,
     DatabaseReleaseLineSuperseded,
     TaskSendErrorCode,
     TaskSendPayload,
+    TaskSendReleaseLineMigrationFailed,
     TaskSendReleaseLineNewer,
     TaskSendReleaseLineNotYetAdvanced,
     TaskSendReleaseLineSuperseded,
@@ -112,3 +115,34 @@ def test_a_line_not_admitted_yet_is_release_line_not_yet_advanced() -> None:
     )
     assert sent.code is TaskSendErrorCode.RELEASE_LINE_NOT_YET_ADVANCED
     assert sent.retryable is True
+
+
+def test_a_recorded_migration_failure_is_release_line_migration_failed() -> None:
+    payload = _payload()
+    refused = DatabaseReleaseLineMigrationFailed(
+        message='migration 1031 refused',
+        from_line=2,
+        to_line=3,
+        own_line=3,
+        version=1031,
+        sqlstate='23505',
+        failure='duplicate key value',
+        failed_at='2026-12-02 08:30:00 UTC',
+    )
+
+    sent = _map_broker_err(refused, TASK_ID, payload)
+
+    assert sent == TaskSendReleaseLineMigrationFailed(
+        task_id=TASK_ID,
+        payload=payload,
+        message='migration 1031 refused',
+        from_line=2,
+        to_line=3,
+        own_line=3,
+        version=1031,
+        sqlstate='23505',
+        failure='duplicate key value',
+        failed_at='2026-12-02 08:30:00 UTC',
+    )
+    assert sent.code is TaskSendErrorCode.RELEASE_LINE_MIGRATION_FAILED
+    assert sent.retryable is False

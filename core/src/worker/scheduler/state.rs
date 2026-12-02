@@ -14,7 +14,8 @@ use uuid::Uuid;
 use crate::broker::core_rows::{column, StatementLog};
 use crate::broker::postgres::SendCommand;
 use crate::broker::release_line::{
-    classify_write_failure, PastLine, ReleaseLine, StoredLine, WriteFailure, RELEASE_LINE,
+    classify_write_failure, PastLine, ReleaseLine, ReleaseLineMigrationFailed, StoredLine,
+    WriteFailure, RELEASE_LINE,
 };
 use crate::broker::{BrokerError, RowDecodeError};
 use crate::db::{
@@ -320,6 +321,18 @@ pub enum ScheduleFireError {
         own_line: ReleaseLine,
         cause: StatementFailure,
     },
+    /// The release line refused the fire: the stored line migrates and
+    /// records a migration of the advance that failed for good (`failed`).
+    /// Nothing committed. The schedule stays due; a later tick fires it after
+    /// an operator's run of `horsies upgrade` settles the advance.
+    #[error(
+        "the fire of schedule '{schedule_name}' was refused: {failed}; nothing committed: {cause}"
+    )]
+    ReleaseLineMigrationFailed {
+        schedule_name: String,
+        failed: Box<ReleaseLineMigrationFailed>,
+        cause: StatementFailure,
+    },
 }
 
 impl ScheduleFireError {
@@ -342,6 +355,13 @@ impl ScheduleFireError {
                 own_line: RELEASE_LINE,
                 cause,
             },
+            WriteFailure::LineMigrationFailed { failed, cause } => {
+                Self::ReleaseLineMigrationFailed {
+                    schedule_name,
+                    failed,
+                    cause,
+                }
+            }
             WriteFailure::Statement(cause) => match cause.transience() {
                 Transience::Transient => Self::OutcomeUnknown {
                     schedule_name,
@@ -546,8 +566,9 @@ fn is_caller_defect(failure: &StatementFailure) -> bool {
 ///
 /// Errors: a refusal of the write fence (`HR001`, `55H02`) or a missing
 /// function reads the stored line once within the deadline of the fire
-/// ([`classify_write_failure`]): [`ScheduleFireError::ReleaseLineAdvanced`]
-/// or [`ScheduleFireError::ReleaseLineNotYetAdvanced`].
+/// ([`classify_write_failure`]): [`ScheduleFireError::ReleaseLineAdvanced`],
+/// [`ScheduleFireError::ReleaseLineNotYetAdvanced`] or
+/// [`ScheduleFireError::ReleaseLineMigrationFailed`].
 /// [`ScheduleFireError::OutcomeUnknown`] for another failure that may clear
 /// ([`Transience::Transient`]); [`ScheduleFireError::Refused`] for any other
 /// failure.
