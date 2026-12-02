@@ -30,6 +30,13 @@ from faults.tier1.harness.docker_ctl import ContainerState
 from faults.tier1.harness.report import Verdict
 from faults.tier1.harness.verdicts import RecoveryEvidenceKind
 from faults.tier2.harness.faketime import L19_SCHEDULE_INTERVAL_S
+from faults.tier2.harness.held_ends import (
+    HeldEndsDuringOutage,
+    HeldEndsSample,
+    describe_held_end_sample,
+    describe_held_ends_during_outage,
+    held_ends_proven,
+)
 
 # Named margins for L24 outage derivation from profile O (regain_overhead_s), T (outage_tolerance_s),
 # and reaper check_interval_s.
@@ -569,9 +576,7 @@ class L24Observation:
     proxies_disabled_during_outage: bool
     reaper_proxies_repointed_verified: bool
     worker_proxies_repointed_verified: bool
-    metrics_scraped_during_outage: bool
-    held_ends_observed_during_outage: int
-    expected_total_held_ends_during_outage: int
+    held_ends_during_outage: HeldEndsDuringOutage
 
     # Reaper unheld-owner read proof while worker is still disconnected
     reaper_min_probe_window_s: float
@@ -695,10 +700,7 @@ def decide_l24_no_loss_verdict(obs: L24Observation) -> Tier2VerdictDecision:
             Verdict.INCONCLUSIVE,
             Tier2VerdictReason.ASYNC_CONTROL_NOT_PROVEN.value,
         )
-    if (
-        not obs.metrics_scraped_during_outage
-        or obs.held_ends_observed_during_outage < obs.expected_total_held_ends_during_outage
-    ):
+    if not held_ends_proven(obs.held_ends_during_outage):
         return Tier2VerdictDecision(
             Verdict.INCONCLUSIVE,
             Tier2VerdictReason.HELD_ENDS_NOT_PROVEN.value,
@@ -721,7 +723,7 @@ def decide_l24_no_loss_verdict(obs: L24Observation) -> Tier2VerdictDecision:
     proof = (
         f'primary_fenced=True, timeline={obs.pre_primary_timeline}->{obs.post_standby_timeline}, '
         f'outage={obs.actual_outage_s:.2f}s<T({obs.outage_tolerance_s:g}s), '
-        f'held_ends={obs.held_ends_observed_during_outage}/{obs.expected_total_held_ends_during_outage}, '
+        f'held_ends={describe_held_ends_during_outage(obs.held_ends_during_outage)}, '
         f'{_format_sync_burst_proof(obs.sync_burst, obs.async_control)}'
     )
 
@@ -2968,25 +2970,6 @@ def derive_l26_held_ends_due_s(
 
 
 @dataclass(frozen=True, slots=True)
-class L26HeldEndsSample:
-    """One read of ``horsies_finalize_held_ends`` on the ``worker`` and on the ``reaper``
-    container, started ``started_s`` after the pause (runner monotonic clock).
-
-    Both containers run ``horsies worker`` on the row's queue, so either may claim a held run
-    and hold its end. A sample holds both reads; a failed read of either is no sample.
-    """
-
-    started_s: float
-    worker_held_ends: int
-    reaper_held_ends: int
-
-    @property
-    def total(self) -> int:
-        """The held ends of both containers."""
-        return self.worker_held_ends + self.reaper_held_ends
-
-
-@dataclass(frozen=True, slots=True)
 class L26HeldEndsGatesNotWritten:
     """The run ended before the gates of the held runs were written: no end was due."""
 
@@ -3004,7 +2987,7 @@ class L26HeldEndsNotSampledAfterDue:
 class L26HeldEndsBelowExpected:
     """The first sample after the due time that read fewer held ends than expected."""
 
-    sample: L26HeldEndsSample
+    sample: HeldEndsSample
     expected: int
     due_s: float
 
@@ -3013,8 +2996,8 @@ class L26HeldEndsBelowExpected:
 class L26HeldEndsHeldThroughPause:
     """Every sample from the due time to the repoint read at least the expected held ends."""
 
-    first: L26HeldEndsSample
-    last: L26HeldEndsSample
+    first: HeldEndsSample
+    last: HeldEndsSample
     samples_after_due: int
     least_total: int
     due_s: float
@@ -3029,7 +3012,7 @@ L26HeldEndsDuringPause = (
 
 
 def summarize_l26_held_ends_during_pause(
-    samples: Sequence[L26HeldEndsSample],
+    samples: Sequence[HeldEndsSample],
     *,
     failed_scrapes: int,
     due_s: float,
@@ -3062,13 +3045,6 @@ def summarize_l26_held_ends_during_pause(
     )
 
 
-def _describe_l26_held_end_sample(sample: L26HeldEndsSample) -> str:
-    return (
-        f'{sample.total}(worker={sample.worker_held_ends},reaper={sample.reaper_held_ends})'
-        f'@{sample.started_s:g}s'
-    )
-
-
 def describe_l26_held_ends_during_pause(evidence: L26HeldEndsDuringPause) -> str:
     """One-line proof text of a held-ends outcome. Pure."""
     match evidence:
@@ -3081,13 +3057,13 @@ def describe_l26_held_ends_during_pause(evidence: L26HeldEndsDuringPause) -> str
             )
         case L26HeldEndsBelowExpected():
             return (
-                f'below_expected({_describe_l26_held_end_sample(evidence.sample)}'
+                f'below_expected({describe_held_end_sample(evidence.sample)}'
                 f'<{evidence.expected},due={evidence.due_s:g}s)'
             )
         case L26HeldEndsHeldThroughPause():
             return (
-                f'held_through_pause(first={_describe_l26_held_end_sample(evidence.first)},'
-                f'last={_describe_l26_held_end_sample(evidence.last)},'
+                f'held_through_pause(first={describe_held_end_sample(evidence.first)},'
+                f'last={describe_held_end_sample(evidence.last)},'
                 f'samples={evidence.samples_after_due},least={evidence.least_total},'
                 f'due={evidence.due_s:g}s)'
             )

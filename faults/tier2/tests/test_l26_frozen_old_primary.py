@@ -81,7 +81,7 @@ from faults.tier1.app.instance import (
     fault_l36_wf_step_shared_async,
 )
 from faults.tier1.harness.invariants import ExitExpectation
-from faults.tier1.harness.metrics import WorkerMetricsClient, parse_held_ends
+from faults.tier1.harness.metrics import WorkerMetricsClient
 from faults.tier1.harness.public_api import (
     MonitoringReadError,
     MonitoringReadErrorKind,
@@ -92,6 +92,13 @@ from faults.tier1.harness.public_api import (
 )
 from faults.tier1.harness.report import RowRecord
 from faults.tier1.harness.verdicts import attempt_recorded_by_kind
+from faults.tier2.harness.held_ends import (
+    HeldEndsSample,
+    HeldEndsScrapeFailed,
+    describe_scrape_failure,
+    held_end_changes,
+    scrape_held_ends_sample,
+)
 from faults.tier2.harness.replication import (
     REQUIRED_SYNC_STANDBY_NAMES,
     SYNC_STANDBY_APP_NAME,
@@ -109,7 +116,6 @@ from faults.tier2.harness.verdicts import (
     L26FrozenStmtOutcomeKind,
     L26HeldEndsDuringPause,
     L26HeldEndsGatesNotWritten,
-    L26HeldEndsSample,
     classify_l26_send_error,
     decide_l26_frozen_primary_verdict,
     derive_l26_frozen_primary_bounds,
@@ -159,14 +165,6 @@ _OPERATIONAL_ERRORS: Final[tuple[type[BaseException], ...]] = (
     RuntimeError,
     json.JSONDecodeError,
 )
-# RuntimeError: WorkerMetricsClient.get_metrics_text raises it for a non-200 answer.
-_METRICS_SCRAPE_ERRORS: Final[tuple[type[BaseException], ...]] = (
-    OSError,
-    http.client.HTTPException,
-    TimeoutError,
-    ValueError,
-    RuntimeError,
-)
 
 L26_CLOCK_DOCUMENTATION: Final[dict[str, tuple[str, ...]]] = {
     'runner_monotonic': (
@@ -200,60 +198,6 @@ class _FrozenProbeOutcome:
 
 def _l26_probe_echo_fn(*, label: str) -> Result[str, TaskError]:
     return Ok(label)
-
-
-@dataclass(frozen=True, slots=True)
-class HeldEndsScrapeFailed:
-    """A ``/metrics`` read of one container that did not answer 200 or did not parse."""
-
-    endpoint: str
-    cause: str
-
-
-def _read_held_ends(client: WorkerMetricsClient, *, endpoint: str) -> int | HeldEndsScrapeFailed:
-    """``horsies_finalize_held_ends`` of one container, or the failure of its read. I/O."""
-    try:
-        return parse_held_ends(client.get_metrics_text())
-    except _METRICS_SCRAPE_ERRORS as exc:
-        return HeldEndsScrapeFailed(endpoint=endpoint, cause=f'{type(exc).__name__}: {exc}')
-
-
-def scrape_held_ends_sample(
-    worker_client: WorkerMetricsClient,
-    reaper_client: WorkerMetricsClient,
-    *,
-    started_s: float,
-) -> L26HeldEndsSample | HeldEndsScrapeFailed:
-    """Read the held ends of the ``worker`` and the ``reaper`` container. I/O.
-
-    Both containers run ``horsies worker`` on the queue of the held runs, so either may claim
-    one and hold its end. A failed read of either container is returned as the failure, never
-    as a partial sum.
-    """
-    worker = _read_held_ends(worker_client, endpoint='worker')
-    if isinstance(worker, HeldEndsScrapeFailed):
-        return worker
-    reaper = _read_held_ends(reaper_client, endpoint='reaper')
-    if isinstance(reaper, HeldEndsScrapeFailed):
-        return reaper
-    return L26HeldEndsSample(
-        started_s=started_s,
-        worker_held_ends=worker,
-        reaper_held_ends=reaper,
-    )
-
-
-def _held_end_changes(samples: list[L26HeldEndsSample]) -> list[tuple[float, int, int]]:
-    """``(started_s, worker, reaper)`` of the first sample and of each sample whose pair of
-    values differs from the previous sample. Pure."""
-    changes: list[tuple[float, int, int]] = []
-    previous: tuple[int, int] | None = None
-    for sample in samples:
-        pair = (sample.worker_held_ends, sample.reaper_held_ends)
-        if pair != previous:
-            changes.append((sample.started_s, *pair))
-            previous = pair
-    return changes
 
 
 def _build_l26_workflow(
@@ -487,7 +431,7 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
     proxies_repointed_verified = False
     gates_written_s: float | None = None
     held_ends_due_s: float | None = None
-    held_end_samples: list[L26HeldEndsSample] = []
+    held_end_samples: list[HeldEndsSample] = []
     held_end_scrape_failures = 0
     last_held_end_scrape_failure: str | None = None
     actual_worker_outage_s: float | None = None
@@ -822,11 +766,11 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
                         started_s=round(time.monotonic() - t_pause_mono, 3),
                     )
                     match held_read:
-                        case L26HeldEndsSample():
+                        case HeldEndsSample():
                             held_end_samples.append(held_read)
                         case HeldEndsScrapeFailed():
                             held_end_scrape_failures += 1
-                            last_held_end_scrape_failure = f'{held_read.endpoint}: {held_read.cause}'
+                            last_held_end_scrape_failure = describe_scrape_failure(held_read)
                         case _ as unreachable:
                             assert_never(unreachable)
                     rem = repoint_worker_at - time.monotonic()
@@ -1205,7 +1149,7 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
             'held_ends_sample_before_s': bounds.held_ends_sample_before_s,
             'held_ends_during_pause': held_ends_label,
             'held_end_samples': len(held_end_samples),
-            'held_end_changes': _held_end_changes(held_end_samples),
+            'held_end_changes': held_end_changes(held_end_samples),
             'held_end_scrape_failures': held_end_scrape_failures,
             'last_held_end_scrape_failure': last_held_end_scrape_failure,
             'pre_worker_generation': pre_worker_generation,
