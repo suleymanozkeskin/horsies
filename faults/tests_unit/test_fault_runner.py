@@ -119,8 +119,8 @@ def test_real_manifest_loads_with_expected_guarantee_and_cell_counts() -> None:
     kind_counts = Counter(cell_kind_by_cell.values())
     assert kind_counts[CellKind.ROW] == 83
     assert kind_counts[CellKind.ROW_CALIBRATION] == 3
-    assert kind_counts[CellKind.LINK] == 50
-    assert kind_counts[CellKind.SUITE_GAP] == 34
+    assert kind_counts[CellKind.LINK] == 54
+    assert kind_counts[CellKind.SUITE_GAP] == 30
     assert kind_counts[CellKind.UNMAPPED] == 3
 
     # Cells that became fully LINK across all clients stay LINK; cells with any
@@ -128,7 +128,7 @@ def test_real_manifest_loads_with_expected_guarantee_and_cell_counts() -> None:
     assert cell_kind_by_cell['child-containment/isolated'] is CellKind.LINK
     assert cell_kind_by_cell['no-overlapping-attempts/in-worker'] is CellKind.LINK
     assert cell_kind_by_cell['child-containment/parent-death'] is CellKind.SUITE_GAP
-    assert cell_kind_by_cell['rerun-in-caller-tx/commit-rollback'] is CellKind.SUITE_GAP
+    assert cell_kind_by_cell['rerun-in-caller-tx/commit-rollback'] is CellKind.LINK
     assert cell_kind_by_cell['task-end-survives-outage/kill-in-finalize'] is CellKind.ROW
     assert cell_kind_by_cell['workflow-cancel/crash-while-draining'] is CellKind.LINK
 

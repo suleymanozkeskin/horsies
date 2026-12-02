@@ -276,6 +276,7 @@ Result:
 - Effects of the body outside horsies that no [fencing token](/horsies/concepts/fencing-token/) guards go on until the stop ends the body. For an `ISOLATED` task with a declared grace, that is up to `cancel_grace_ms` after the cancel, next to the new attempt. For a `SHARED_THREAD` task, it is up to its `timeout_ms`.
 - Between the loss and the cancel, the body runs on for the time stated above.
 - A run whose result reached the worker before the stop reached the body is written as without a stop. The fence answers that the claim is not held, and nothing is stored.
+- Until the child of the stopped run can no longer run it (the child reported the end and takes its next task, or its exit is seen), its child or seat counts as taken in the claims of the worker, and the worker claims no row of its task. The next attempt runs on another worker, or on this worker after that. See [Budgets per Execution Class](/horsies/workers/concurrency/#budgets-per-execution-class).
 
 The stop needs a worker that runs. For a worker that cannot act, see [The Claim Lease of a Child](#the-claim-lease-of-a-child).
 
@@ -519,7 +520,7 @@ The worker's release line was superseded: an advance of the database to a newer 
 
 Start the worker again with a wait, as after every other exit code. See [Supervisor](/horsies/workers/worker-architecture/#supervisor). A restarted worker of the older line exits 82 again until the rollout replaces its image. The restart takes no lock and does not delay the advance.
 
-An abandoned advance request (the command that requested the advance was killed during its wait) has no holder. The older workers exit 82, and a supervisor that does not restart them keeps them stopped. A worker of the older line that starts and finds such a request withdraws it, and the fleet claims again. A supervisor that restarts after exit code 82 does this by itself. The other way out is to run `horsies upgrade` again. See [Abandoned Drain](/horsies/operations/upgrading-the-release-line/#an-abandoned-drain).
+An abandoned advance request (the command that requested the advance was killed during its wait) has no holder. The older workers exit 82, and a supervisor that does not restart them keeps them stopped. A worker of the older line that starts and finds such a request notes the time of its first read. It exits 82 until 10 minutes (the abandonment grace) have passed from that time with no holder. After the grace it withdraws the request, and the fleet claims again. A supervisor that restarts after exit code 82 with a wait does this by itself. Two faster ways out: run `horsies upgrade --withdraw`, which withdraws the request at once, or run `horsies upgrade` again. See [Abandoned Drain](/horsies/operations/upgrading-the-release-line/#an-abandoned-drain).
 
 ### Worker Exits With a Runner Heartbeat Error
 

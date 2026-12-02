@@ -227,7 +227,7 @@ Use only for **unit testing**. For production, always use `.send()` or `.send_as
 
 ### Send After a Commit
 
-Commit the application transaction, then send, and handle the `Err` result of the send. No send takes the caller's connection; the rule and its failure windows are on [Atomic Enqueue and Topology](/horsies/operations/atomic-enqueue-and-topology/).
+Commit the application transaction, then send, and handle the `Err` result of the send. A plain `send` does not take the caller's connection. To commit the task with the application write, use [`send_in`](/horsies/operations/send-in-your-transaction/). The rule, the topologies and the failure windows are on [Atomic Enqueue and Topology](/horsies/operations/atomic-enqueue-and-topology/).
 
 ```python
 from sqlalchemy import Engine, text

@@ -1908,6 +1908,196 @@ async def fault_l6_shared_async_echo(
     return Ok(label)
 
 
+# ---------------------------------------------------------------------------
+# L18: Peer shorter running_stale_threshold recovers tasks; owner lost-claim stop
+# ---------------------------------------------------------------------------
+
+L18_CANCEL_POLL_INTERVAL_S: Final = 0.02
+L18_TASK_CANCEL_GRACE_MS: Final = 2_000
+L18_CANCEL_DB_CONNECT_TIMEOUT_S: Final = 1
+
+
+def _read_pg_clock_epoch_direct() -> float | None:
+    """Read PostgreSQL ``clock_timestamp()`` over ``DIRECT_DB_URL`` inside a task body."""
+    try:
+        with psycopg.connect(
+            DIRECT_DB_URL,
+            connect_timeout=L18_CANCEL_DB_CONNECT_TIMEOUT_S,
+            autocommit=True,
+        ) as conn:
+            with conn.cursor() as cur:
+                cur.execute('SELECT EXTRACT(EPOCH FROM clock_timestamp())::double precision')
+                row = cur.fetchone()
+                return float(row[0]) if row is not None and row[0] is not None else None
+    except (psycopg.Error, OSError):
+        return None
+
+
+@app.task(
+    name='fault_l18_kill_at_once',
+    execution=Execution.ISOLATED,
+)
+def fault_l18_kill_at_once(
+    runtime: TaskRuntime,
+    *,
+    run_id: str,
+    case_id: str,
+    hold_timeout_s: float = 300.0,
+) -> Result[str, TaskError]:
+    """Default no-retry ISOLATED task without ``cancel_grace_ms`` for L18 ``KillAtOnce``."""
+    attempt = runtime.attempt.value
+    payload: dict[str, object] = {
+        'task_id': str(runtime.task_id),
+        'attempt': attempt,
+        'pid': os.getpid(),
+        'ppid': os.getppid(),
+        'host': socket.gethostname(),
+        'fencing_token': runtime.fencing_token.value,
+        **_runtime_execution_observables(),
+        'ts_wall': time.time(),
+    }
+    _write_marker(run_id, f'{case_id}_attempt_{attempt}_entered.json', payload)
+    cancel_recorded = False
+    deadline = time.monotonic() + hold_timeout_s
+    gate = _run_dir(run_id) / f'{case_id}_go_attempt_{attempt}'
+    while time.monotonic() < deadline:
+        if gate.exists():
+            break
+        if not cancel_recorded:
+            state = runtime.cancel_state()
+            if isinstance(state, CancelRequested):
+                cancel_recorded = True
+                _write_marker(
+                    run_id,
+                    f'{case_id}_attempt_{attempt}_cancel_seen.json',
+                    {
+                        'task_id': str(runtime.task_id),
+                        'attempt': attempt,
+                        'pid': os.getpid(),
+                        'cause': state.cause.value,
+                        'pg_clock_epoch': _read_pg_clock_epoch_direct(),
+                        'ts_wall': time.time(),
+                    },
+                )
+        time.sleep(L18_CANCEL_POLL_INTERVAL_S)
+    _write_marker(
+        run_id,
+        f'{case_id}_attempt_{attempt}_finished.json',
+        {
+            'task_id': str(runtime.task_id),
+            'attempt': attempt,
+            'pid': os.getpid(),
+            'ts_wall': time.time(),
+        },
+    )
+    return Ok(f'l18_immediate_returned:{case_id}:{attempt}')
+
+
+@app.task(
+    name='fault_l18_kill_after_grace',
+    execution=Execution.ISOLATED,
+    cancel_grace_ms=L18_TASK_CANCEL_GRACE_MS,
+    retry_policy=RetryPolicy.fixed(
+        [1],
+        retry_for=[OperationalCode.WORKER_CRASHED],
+        jitter=False,
+    ),
+)
+def fault_l18_kill_after_grace(
+    runtime: TaskRuntime,
+    *,
+    run_id: str,
+    case_id: str,
+    hold_timeout_s: float = 300.0,
+) -> Result[AttemptOutcomePayload, TaskError]:
+    """Retryable ISOLATED task with ``cancel_grace_ms=2000`` that ignores cancel on attempt 1."""
+    tid = str(runtime.task_id)
+    attempt = runtime.attempt.value
+    token = runtime.fencing_token.value
+    _acquire_external_fence(tid, attempt, token)
+    _write_marker(
+        run_id,
+        f'{case_id}_attempt_{attempt}_entered.json',
+        {
+            'task_id': tid,
+            'attempt': attempt,
+            'pid': os.getpid(),
+            'ppid': os.getppid(),
+            'host': socket.gethostname(),
+            'fencing_token': token,
+            **_runtime_execution_observables(),
+            'ts_wall': time.time(),
+        },
+    )
+    if attempt == 1:
+        cancel_recorded = False
+        deadline = time.monotonic() + hold_timeout_s
+        gate = _run_dir(run_id) / f'{case_id}_go_attempt_1'
+        while time.monotonic() < deadline:
+            if gate.exists():
+                break
+            if not cancel_recorded:
+                state = runtime.cancel_state()
+                if isinstance(state, CancelRequested):
+                    cancel_recorded = True
+                    cancel_wall_before_db = time.time()
+                    cancel_pg_epoch = _read_pg_clock_epoch_direct()
+                    _write_marker(
+                        run_id,
+                        f'{case_id}_attempt_1_cancel_seen.json',
+                        {
+                            'task_id': tid,
+                            'attempt': attempt,
+                            'pid': os.getpid(),
+                            'cause': state.cause.value,
+                            'pg_clock_epoch': cancel_pg_epoch,
+                            'ts_wall_before_db': cancel_wall_before_db,
+                            'ts_wall': time.time(),
+                        },
+                    )
+            time.sleep(L18_CANCEL_POLL_INTERVAL_S)
+        _write_marker(
+            run_id,
+            f'{case_id}_attempt_1_finished.json',
+            {'task_id': tid, 'attempt': attempt, 'pid': os.getpid(), 'ts_wall': time.time()},
+        )
+        _record_unfenced_write(tid, attempt, case_id, 'attempt1_survived_lost_claim')
+        committed = _commit_external_fenced(tid, attempt, token, case_id)
+        return Ok(
+            AttemptOutcomePayload(
+                task_id=tid,
+                attempt=attempt,
+                fencing_token=token,
+                fenced_committed=committed,
+                case_id=case_id,
+            ),
+        )
+
+    _wait_for_gate(run_id, f'{case_id}_go_attempt_{attempt}', hold_timeout_s)
+    _record_unfenced_write(tid, attempt, case_id, 'attempt2_on_peer')
+    committed = _commit_external_fenced(tid, attempt, token, case_id)
+    _write_marker(
+        run_id,
+        f'{case_id}_attempt_{attempt}_finished.json',
+        {
+            'task_id': tid,
+            'attempt': attempt,
+            'pid': os.getpid(),
+            'fenced_committed': committed,
+            'ts_wall': time.time(),
+        },
+    )
+    return Ok(
+        AttemptOutcomePayload(
+            task_id=tid,
+            attempt=attempt,
+            fencing_token=token,
+            fenced_committed=committed,
+            case_id=case_id,
+        ),
+    )
+
+
 @app.task(name='fault_l47_send_in_echo')
 def fault_l47_send_in_echo(*, label: str) -> Result[str, TaskError]:
     """Echo task enqueued inside a caller transaction for L47."""

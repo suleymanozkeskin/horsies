@@ -579,7 +579,7 @@ const CLAIM_PASS_SQL: &str = r#"
     SELECT id FROM horsies_claim(
         'someone-else', jsonb_build_array(CAST($1 AS text)), '{}'::jsonb, '{}'::jsonb, FALSE,
         '{"ISOLATED": 1}'::jsonb, '{"ISOLATED": "ISOLATED"}'::jsonb, 0, 1, 1, NULL, 60000,
-        '[]'::jsonb, ARRAY[]::text[]
+        '[]'::jsonb, ARRAY[]::text[], '{}'::jsonb, ARRAY[]::uuid[]
     )
     WHERE row_kind = 'CLAIMED'
 "#;
