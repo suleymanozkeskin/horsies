@@ -3387,6 +3387,63 @@ requires = ["postgres-createdb"]
 kind = "LINK"
 
 [[entry]]
+cell = "schema-version-gate/same-line-later-migrations"
+guarantee = "schema-version-gate"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact broker::migrations::tests::a_failed_later_migration_of_the_line_refuses_the_build_unchanged"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "schema-version-gate/same-line-later-migrations"
+guarantee = "schema-version-gate"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact web::tests::the_schema_probe_mismatches_beside_a_failed_later_migration_of_the_build_s_line"
+cargo_target = "lib"
+cargo_features = ["web"]
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "schema-version-gate/same-line-later-migrations"
+guarantee = "schema-version-gate"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_baseline_install.py::test_a_later_migration_of_the_settled_line_admits_the_install"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "schema-version-gate/same-line-later-migrations"
+guarantee = "schema-version-gate"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_web_api.py::TestSchemaLaterMigrationOfTheLine::test_meta_reports_a_match_with_the_later_version"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "schema-version-gate/same-line-later-migrations"
+guarantee = "schema-version-gate"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_web_api.py::TestSchemaLaterMigrationOfTheLine::test_actions_are_permitted"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "schema-version-gate/same-line-later-migrations"
+guarantee = "schema-version-gate"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_web_api.py::TestSchemaMismatch::test_meta_reports_the_mismatch"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
 cell = "schema-version-gate/mixed-builds"
 guarantee = "schema-version-gate"
 client = "python"

@@ -157,27 +157,15 @@ timeout_minutes = 45
 
 [[check]]
 id = "commit-waits-command-read"
-file = "core/migrations/1027_commit_waits_for_replication.sql"
+file = "core/migrations/1030_command_read_waits_for_a_found_commit.sql"
 find = '''
-    PERFORM horsies_commit_waits_for_replication();
-    SELECT a.* INTO v_answer
-    FROM horsies_command_answers a
-    WHERE a.command_id = p_command_id
-      AND (a.expires_at IS NULL OR a.expires_at > statement_timestamp());
-    IF FOUND THEN
-        RETURN QUERY SELECT 'ANSWER'::text, v_answer.command_kind::text, v_answer.answer::text,
-            v_answer.subject_task_id;
+       OR EXISTS (SELECT 1 FROM horsies_task_provenance_staged(p_command_id)) THEN
+        PERFORM horsies_commit_waits_for_replication();
 '''
 replace = '''
-    SELECT a.* INTO v_answer
-    FROM horsies_command_answers a
-    WHERE a.command_id = p_command_id
-      AND (a.expires_at IS NULL OR a.expires_at > statement_timestamp());
-    IF FOUND THEN
-        RETURN QUERY SELECT 'ANSWER'::text, v_answer.command_kind::text, v_answer.answer::text,
-            v_answer.subject_task_id;
+       OR EXISTS (SELECT 1 FROM horsies_task_provenance_staged(p_command_id)) THEN
 '''
-command = "cargo test -p horsies-core --lib -- sql_tests::terminalization_functions::commit_waits_for_replication::a_command_read_commits_with_a_wait"
+command = "cargo test -p horsies-core --lib -- sql_tests::terminalization_functions::commit_waits_for_replication::a_command_read_commits_with_a_wait sql_tests::terminalization_functions::commit_waits_for_replication::a_command_read_of_a_history_task_commits_with_a_wait"
 expect = "fail"
 timeout_minutes = 45
 
@@ -589,3 +577,171 @@ replace = 'const REFUSED_FIRES_BEFORE_SKIP: u32 = 1;'
 command = 'cargo test -p horsies-core --lib -- worker::scheduler::service::tests::fire_tests::the_refusal_count_survives_a_scheduler_restart --exact'
 expect = "fail"
 timeout_minutes = 45
+
+# A command read waits for synchronous replication only when it found a commit (migration 1030;
+# agent/review-fixes-2834-2830). Each mutation moves one call of horsies_commit_waits_for_replication: back
+# before the first read (NOT_RECORDED takes a transaction id again), or out of one answer that found a commit.
+
+[[check]]
+id = "command-read-not-recorded-takes-no-xid"
+file = "core/migrations/1030_command_read_waits_for_a_found_commit.sql"
+find = '''
+        RAISE EXCEPTION 'horsies_command_result: the command id is required'
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+'''
+replace = '''
+        RAISE EXCEPTION 'horsies_command_result: the command id is required'
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    PERFORM horsies_commit_waits_for_replication();
+'''
+command = "cargo test -p horsies-core --lib -- sql_tests::terminalization_functions::commit_waits_for_replication::a_command_read_not_recorded_takes_no_transaction_id"
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "rerun-command-read-not-recorded-takes-no-xid"
+file = "core/migrations/1030_command_read_waits_for_a_found_commit.sql"
+find = '''
+        RAISE EXCEPTION 'horsies_rerun_command_result: the command id is required'
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+'''
+replace = '''
+        RAISE EXCEPTION 'horsies_rerun_command_result: the command id is required'
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    PERFORM horsies_commit_waits_for_replication();
+'''
+command = "cargo test -p horsies-core --lib -- sql_tests::terminalization_functions::commit_waits_for_replication::a_rerun_command_read_not_recorded_takes_no_transaction_id"
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "command-read-answer-waits"
+file = "core/migrations/1030_command_read_waits_for_a_found_commit.sql"
+find = '''
+        PERFORM horsies_commit_waits_for_replication();
+        RETURN QUERY SELECT 'ANSWER'::text, v_answer.command_kind::text, v_answer.answer::text,
+            v_answer.subject_task_id;
+'''
+replace = '''
+        RETURN QUERY SELECT 'ANSWER'::text, v_answer.command_kind::text, v_answer.answer::text,
+            v_answer.subject_task_id;
+'''
+command = "cargo test -p horsies-core --lib -- sql_tests::terminalization_functions::commit_waits_for_replication::a_command_read_of_an_answer_row_commits_with_a_wait"
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "rerun-command-read-answer-waits"
+file = "core/migrations/1030_command_read_waits_for_a_found_commit.sql"
+find = '''
+        PERFORM horsies_commit_waits_for_replication();
+        RETURN QUERY SELECT 'ANSWER'::text, v_answer.command_kind::text, v_answer.answer::text,
+            v_answer.subject_task_id, v_answer.answer_detail, v_answer.source_task_id, NULL::uuid, NULL::uuid;
+'''
+replace = '''
+        RETURN QUERY SELECT 'ANSWER'::text, v_answer.command_kind::text, v_answer.answer::text,
+            v_answer.subject_task_id, v_answer.answer_detail, v_answer.source_task_id, NULL::uuid, NULL::uuid;
+'''
+command = "cargo test -p horsies-core --lib -- sql_tests::terminalization_functions::commit_waits_for_replication::a_rerun_command_read_of_an_answer_row_commits_with_a_wait"
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "rerun-command-read-live-task-waits"
+file = "core/migrations/1030_command_read_waits_for_a_found_commit.sql"
+find = '''
+        PERFORM horsies_commit_waits_for_replication();
+        RETURN QUERY SELECT 'TASK'::text, NULL::text, NULL::text, NULL::uuid, NULL::text, NULL::uuid, v_rerun_of,
+'''
+replace = '''
+        RETURN QUERY SELECT 'TASK'::text, NULL::text, NULL::text, NULL::uuid, NULL::text, NULL::uuid, v_rerun_of,
+'''
+command = "cargo test -p horsies-core --lib -- sql_tests::terminalization_functions::commit_waits_for_replication::a_rerun_command_read_commits_with_a_wait"
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "rerun-command-read-history-task-waits"
+file = "core/migrations/1030_command_read_waits_for_a_found_commit.sql"
+find = '''
+    IF FOUND AND v_detail.location = 'HISTORY' THEN
+        PERFORM horsies_commit_waits_for_replication();
+'''
+replace = '''
+    IF FOUND AND v_detail.location = 'HISTORY' THEN
+'''
+command = "cargo test -p horsies-core --lib -- sql_tests::terminalization_functions::commit_waits_for_replication::a_rerun_command_read_of_a_history_task_commits_with_a_wait"
+expect = "fail"
+timeout_minutes = 45
+
+# An older build of a line is refused beside a later migration of its line that is recorded as failed
+# (agent/review-fixes-2834-2830).
+
+[[check]]
+id = "failed-later-migration-classified"
+file = "core/src/broker/migrations.rs"
+find = '            Some(version) => ChainBesideLaterRows::LaterMigrationFailed { version },'
+replace = '            Some(_version) => ChainBesideLaterRows::ChainWithNoFailedLater,'
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_failed_later_migration_is_not_admitted_beside_the_chain broker::migrations::tests::a_failed_later_migration_of_the_line_refuses_the_build_unchanged'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_failedlater_" }
+
+
+[[check]]
+id = "failed-later-migration-read"
+file = "core/src/broker/migrations.rs"
+find = '     WHERE m.version <= $1 OR NOT m.success'
+replace = '     WHERE m.version <= $1'
+command = 'cargo test -p horsies-core --lib --features web -- broker::migrations::tests::a_failed_later_migration_of_the_line_refuses_the_build_unchanged web::tests::the_schema_probe_mismatches_beside_a_failed_later_migration_of_the_build_s_line'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_failedlater_" }
+
+
+[[check]]
+id = "failed-later-migration-install-refuses"
+file = "core/src/broker/migrations.rs"
+find = '''
+        ChainBesideLaterRows::LaterMigrationFailed { version } => {
+            return Ok(DatabaseState::Unsupported(
+                SchemaRefusal::MigrationIncomplete { version },
+            ));
+        }
+'''
+replace = '''
+        ChainBesideLaterRows::LaterMigrationFailed { .. } => {}
+'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_failed_later_migration_of_the_line_refuses_the_build_unchanged'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_failedlater_" }
+
+
+[[check]]
+id = "failed-later-migration-web-mismatch"
+file = "core/src/web/schema.rs"
+find = '''
+            ChainBesideLaterRows::NotTheChain
+            | ChainBesideLaterRows::LaterMigrationFailed { .. } => Ok(mismatch),
+'''
+replace = '''
+            ChainBesideLaterRows::NotTheChain => Ok(mismatch),
+            ChainBesideLaterRows::LaterMigrationFailed { .. } => Ok(ProbeReading {
+                status: status(SchemaState::Match),
+                line: web_line_verdict(reading, RELEASE_LINE),
+            }),
+'''
+command = 'cargo test -p horsies-core --lib --features web -- web::tests::the_schema_probe_mismatches_beside_a_failed_later_migration_of_the_build_s_line'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_failedlater_" }
