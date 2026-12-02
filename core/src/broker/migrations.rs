@@ -207,6 +207,7 @@ use crate::db::{
     RefusalCause, RollbackOutcome, Row, SqlScript, StatementFailure, Transaction, TypedStatement,
     WorkDeadline,
 };
+use crate::fault_harness_build::{AppendedMigration, FAULT_HARNESS_BUILD};
 pub(crate) mod proof;
 use proof::{InstallLockHeld, SchemaChange};
 
@@ -510,6 +511,13 @@ pub fn migration_sql_file_texts() -> Vec<(i64, &'static str, &'static str)> {
         .iter()
         .map(|(name, text)| (BASELINE_MIGRATION_VERSION, *name, *text))
         .chain(LATER_MIGRATION_FILES.iter().copied())
+        .chain(FAULT_HARNESS_MIGRATION.as_ref().map(|migration| {
+            (
+                migration.version,
+                migration.script.name(),
+                migration.script.sql(),
+            )
+        }))
         .collect()
 }
 
@@ -1146,13 +1154,64 @@ const MIGRATION_SOURCES: [MigrationSource; 26] = [
     },
 ];
 
+/// The text of the `Exclusive` migration of a fault harness build variant
+/// ([`crate::fault_harness_build`]): a CHECK that always holds, added to
+/// `horsies_tasks` without `NOT VALID`, so it reads every row under ACCESS
+/// EXCLUSIVE. Never in a published build.
+const FAULT_HARNESS_EXCLUSIVE_SQL: &str = "ALTER TABLE horsies_tasks \
+     ADD CONSTRAINT horsies_fault_harness_exclusive CHECK (id IS NOT NULL);\n";
+
+/// The text of the `Online` migration of a fault harness build variant: the
+/// same CHECK added `NOT VALID`, a catalog change under ACCESS EXCLUSIVE that
+/// reads no row. Never in a published build.
+const FAULT_HARNESS_ONLINE_SQL: &str = "ALTER TABLE horsies_tasks \
+     ADD CONSTRAINT horsies_fault_harness_online CHECK (id IS NOT NULL) NOT VALID;\n";
+
+/// The version of the migration that a fault harness build variant appends:
+/// one above the newest migration of the chain.
+const FAULT_HARNESS_MIGRATION_VERSION: i64 =
+    LATER_MIGRATION_FILES[LATER_MIGRATION_FILES.len() - 1].0 + 1;
+
+/// The migration that a fault harness build variant appends to the chain
+/// ([`crate::fault_harness_build`]); `None` in every published build. It
+/// builds no index, publishes no reader, writes no row and admits no client
+/// family.
+const FAULT_HARNESS_MIGRATION: Option<MigrationSource> =
+    match FAULT_HARNESS_BUILD.appended_migration() {
+        AppendedMigration::None => None,
+        AppendedMigration::Exclusive => Some(MigrationSource {
+            version: FAULT_HARNESS_MIGRATION_VERSION,
+            description: "fault harness exclusive",
+            script: SqlScript::new(
+                "migration_fault_harness_exclusive",
+                FAULT_HARNESS_EXCLUSIVE_SQL,
+            ),
+            admitted_families: &[],
+            readers: ReaderPublication::NotPublished,
+            locking: MigrationLocking::Exclusive,
+            exact_indexes: &[],
+            retired_indexes: &[],
+        }),
+        AppendedMigration::Online => Some(MigrationSource {
+            version: FAULT_HARNESS_MIGRATION_VERSION,
+            description: "fault harness online",
+            script: SqlScript::new("migration_fault_harness_online", FAULT_HARNESS_ONLINE_SQL),
+            admitted_families: &[],
+            readers: ReaderPublication::NotPublished,
+            locking: MigrationLocking::Online,
+            exact_indexes: &[],
+            retired_indexes: &[],
+        }),
+    };
+
 /// The most rows that one state read returns: `horsies_` table names, and
 /// bookkeeping rows (Python `CATALOG_NAME_LIMIT`).
 const CATALOG_ROW_LIMIT: i64 = 64;
 
 // A full read of CATALOG_ROW_LIMIT bookkeeping rows holds more rows than the
-// chain, so a truncated read is never taken for a start of the chain.
-const _: () = assert!((MIGRATION_SOURCES.len() as i64) < CATALOG_ROW_LIMIT);
+// chain (with the one migration a fault harness build variant may append),
+// so a truncated read is never taken for a start of the chain.
+const _: () = assert!(((MIGRATION_SOURCES.len() + 1) as i64) < CATALOG_ROW_LIMIT);
 
 /// One migration of the embedded chain with its checksum: SHA-384 of the
 /// UTF-8 bytes of its text, the form the bookkeeping row stores.
@@ -1191,12 +1250,15 @@ impl EmbeddedMigration {
     }
 }
 
-/// The embedded chain with its checksums, in apply order.
+/// The embedded chain with its checksums, in apply order: the migrations of
+/// [`MIGRATION_SOURCES`], then the one of a fault harness build variant when
+/// the build carries one ([`FAULT_HARNESS_MIGRATION`]).
 pub(crate) fn embedded_migrations() -> &'static [EmbeddedMigration] {
     static MIGRATIONS: OnceLock<Vec<EmbeddedMigration>> = OnceLock::new();
     MIGRATIONS.get_or_init(|| {
         MIGRATION_SOURCES
             .iter()
+            .chain(FAULT_HARNESS_MIGRATION.as_ref())
             .map(EmbeddedMigration::from_source)
             .collect()
     })

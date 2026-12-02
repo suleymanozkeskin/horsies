@@ -61,11 +61,27 @@ jobs:
           MATURIN_PEP517_ARGS: --profile dev
         run: uv build clients/python --wheel --python 3.13 --out-dir dist
 
-      - name: Upload the dev wheel
+      # The release-line rows (L14, L29-L35) run a second build of another release line
+      # beside the build under test. HORSIES_FAULT_HARNESS_BUILD selects the variant at compile
+      # time (core/src/fault_harness_build.rs); a build without debug assertions refuses it, so
+      # these dev-profile wheels are the only builds that carry one. --strip keeps the image small.
+      - name: Build the release-line variant dev wheels
+        env:
+          MATURIN_PEP517_ARGS: --profile dev --strip
+        run: |
+          set -euo pipefail
+          for variant in next-line next-line-exclusive-migration same-line-online-migration; do
+            HORSIES_FAULT_HARNESS_BUILD="${variant}" \
+              uv build clients/python --wheel --python 3.13 --out-dir "dist/release-line/${variant}"
+          done
+
+      - name: Upload the dev wheels
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: horsies-fault-dev-wheel
-          path: dist/horsies-*.whl
+          path: |
+            dist/horsies-*.whl
+            dist/release-line/*/horsies-*.whl
           if-no-files-found: error
           retention-days: 7
 

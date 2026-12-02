@@ -19,6 +19,9 @@ pub mod error_catalog;
 // The public lifecycle events of the core worker and their wire codec.
 pub mod events;
 pub mod failure_cause;
+// The compile-time build variants of the fault harness; unset in every
+// published build.
+pub(crate) mod fault_harness_build;
 pub mod handle;
 pub mod log_targets;
 pub mod manifest;

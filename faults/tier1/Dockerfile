@@ -14,6 +14,7 @@ ENV UV_PYTHON_INSTALL_DIR=/opt/python \
     PYTHONUNBUFFERED=1
 
 COPY tier1/dist /tmp/wheelhouse
+COPY tier1/horsies-0.8.2-requirements.txt /tmp/horsies-0.8.2-requirements.txt
 
 RUN uv venv --python 3.13 /opt/venv \
     && uv pip install --python /opt/venv/bin/python \
@@ -22,8 +23,25 @@ RUN uv venv --python 3.13 /opt/venv \
         "uvicorn==0.55.0" \
         "psycopg[binary]>=3.3.7" \
         "pytest>=8.3.4" \
-        "pytest-asyncio>=0.25.0" \
-    && rm -rf /tmp/wheelhouse
+        "pytest-asyncio>=0.25.0"
+
+# The release-line rows (L14, L29-L35) run other builds beside the build under test, one venv
+# each under /opt/release-line/<build>: the fault harness build variants
+# (dist/release-line/<variant>/, core/src/fault_harness_build.rs), and horsies 0.8.2, the last
+# release before the release line (pinned with hashes). A variant without a wheel gets no venv;
+# the rows that need it report NOT_EXERCISED.
+RUN set -eu; \
+    for dir in /tmp/wheelhouse/release-line/*/; do \
+        [ -d "$dir" ] || continue; \
+        name="$(basename "$dir")"; \
+        uv venv --python 3.13 "/opt/release-line/$name"; \
+        uv pip install --python "/opt/release-line/$name/bin/python" \
+            "$dir"horsies-*.whl "psycopg[binary]>=3.3.7"; \
+    done; \
+    uv venv --python 3.13 /opt/release-line/v0-8-2; \
+    uv pip install --python /opt/release-line/v0-8-2/bin/python --require-hashes \
+        -r /tmp/horsies-0.8.2-requirements.txt; \
+    rm -rf /tmp/wheelhouse /tmp/horsies-0.8.2-requirements.txt
 
 WORKDIR /workspace
 COPY . /workspace/faults
