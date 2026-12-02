@@ -202,6 +202,18 @@ command = 'cargo test -p horsies-core --lib -- worker::end_write_span::tests::a_
 expect = "fail"
 timeout_minutes = 45
 
+# The mutation reports a wait equal to the time left as a wait that ends before the span end:
+# the report of the last wait no longer says that no timed send follows.
+
+[[check]]
+id = "end-send-wait-end-is-at-the-span-end"
+file = "core/src/worker/end_write_span.rs"
+find = '    match wait >= time_left {'
+replace = '    match wait > time_left {'
+command = 'cargo test -p horsies-core --lib -- worker::end_write_span::tests::a_wait_ends_at_the_span_end_only_when_it_is_the_time_left'
+expect = "fail"
+timeout_minutes = 45
+
 # ---- Child processes keep no copy of a result ----
 
 [[check]]
