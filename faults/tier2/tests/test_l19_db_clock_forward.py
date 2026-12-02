@@ -21,8 +21,9 @@ isolated post-jump observation blocks (one operational failure never drops the o
 3. ``L19-schedule-slot`` (``schedule-slot-once/clock``):
    Runs ``scheduler-l19`` with both ``l19_clock_latest`` (``catch_up_missed=False``) and
    ``l19_clock_catchup`` (``catch_up_missed=True``) 5-second interval schedules across the forward
-   DB clock jump. Proves both fire ``>= 2`` slots before and after the jump (a stopped scheduler
-   returns run counts and ``last_run_at`` as data -> ``RED``), zero duplicate slot timestamps or
+   DB clock jump. Proves both fire ``>= 2`` slots before and after the jump (the post-jump wait
+   counts rows with ``sent_at`` at or after the post-jump floor, the measure the decider checks; a
+   stopped scheduler returns its counts and ``last_run_at`` as data -> ``RED``), zero duplicate slot timestamps or
    task IDs exist across ``horsies_tasks`` + ``horsies_task_history``, every task ID matches
    ``horsies_schedule_slot_task_id(name, sent_at)``, ``l19_clock_latest`` emits 0 rows strictly
    inside the jumped gap ``(gap_start_epoch, gap_end_epoch)``, and scheduled tasks drain within
@@ -40,7 +41,7 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import Any, Final, assert_never
 from uuid import UUID
 
 import psycopg
@@ -82,10 +83,16 @@ from faults.tier2.harness.faketime import (
     L19_SCHEDULE_INTERVAL_S,
     REINIT_FAKETIME_MARKER,
     ChildGoneTracker,
+    PostJumpSlotCounts,
+    PostJumpSlotsReached,
+    PostJumpSlotsTimedOut,
+    PostJumpSlotsUnread,
+    PostJumpSlotWaitResult,
     RecoveryTotalsScraped,
     RecoveryTotalsScrapeFailed,
     ScheduleSlotAudit,
     analyze_schedule_slots,
+    count_post_jump_slots,
     fetch_pg_clock_epoch,
     fetch_pg_postmaster_start_time,
     fetch_schedule_slot_rows,
@@ -333,6 +340,50 @@ async def _wait_fresh_runner_beat(
     raise TimeoutError(
         f'Task {task_id} did not record runner beat > {after_count} within {timeout_s}s',
     )
+
+
+async def wait_post_jump_slots(
+    db_url: str,
+    *,
+    post_jump_floor_epoch: float,
+    timeout_s: float,
+) -> PostJumpSlotWaitResult:
+    """Poll both schedules' slot rows until each holds ``L19_SCHEDULE_MIN_POST_JUMP_SLOTS`` rows
+    at or after ``post_jump_floor_epoch``, or ``timeout_s`` passes.
+
+    Returns a stopped scheduler as ``PostJumpSlotsTimedOut`` with its counts, never raises on it.
+    """
+    deadline = time.monotonic() + timeout_s
+    last_counts: PostJumpSlotCounts | None = None
+    last_error = f'no slot-row read finished within {timeout_s}s'
+    while True:
+        try:
+            latest_rows = await asyncio.to_thread(
+                fetch_schedule_slot_rows,
+                db_url,
+                schedule_name=L19_SCHEDULE_LATEST_NAME,
+                task_name=L19_SCHEDULE_LATEST_TASK,
+            )
+            catchup_rows = await asyncio.to_thread(
+                fetch_schedule_slot_rows,
+                db_url,
+                schedule_name=L19_SCHEDULE_CATCHUP_NAME,
+                task_name=L19_SCHEDULE_CATCHUP_TASK,
+            )
+            last_counts = count_post_jump_slots(
+                latest_rows,
+                catchup_rows,
+                post_jump_floor_epoch=post_jump_floor_epoch,
+            )
+            if last_counts.reached(L19_SCHEDULE_MIN_POST_JUMP_SLOTS):
+                return PostJumpSlotsReached(counts=last_counts)
+        except _OPERATIONAL_ERRORS as exc:
+            last_error = f'{type(exc).__name__}: {exc}'
+        if time.monotonic() >= deadline:
+            if last_counts is None:
+                return PostJumpSlotsUnread(error=last_error)
+            return PostJumpSlotsTimedOut(counts=last_counts)
+        await asyncio.sleep(SCHED_POLL_S)
 
 
 async def _wait_all_scheduled_tasks_completed(
@@ -1100,38 +1151,26 @@ async def test_l19_db_clock_forward(tier2_env: Tier2FaultEnv) -> None:
                     else None
                 )
 
-                post_sched = await _wait_schedules_runs(
-                    min_latest_runs=pre_latest_runs + L19_SCHEDULE_MIN_POST_JUMP_SLOTS,
-                    min_catchup_runs=pre_catchup_runs + L19_SCHEDULE_MIN_POST_JUMP_SLOTS,
-                    min_last_run_epoch=post_jump_floor,
+                # The cells run only after the jump recorded pg_post_jump_epoch.
+                assert post_jump_floor is not None, 'schedule-slot cell ran without a post-jump clock read'
+                # Wait on the decider's own measure (rows at or after the floor), not on run
+                # counts: a pre-jump fire after the setup read also increments run_count.
+                post_slots = await wait_post_jump_slots(
+                    faketime_db_url,
+                    post_jump_floor_epoch=post_jump_floor,
                     timeout_s=POST_SCHED_TIMEOUT_S,
                 )
-                if not post_sched.read_succeeded:
-                    schedule_slot_error = 'schedule-slot: list_schedules never succeeded after jump'
-                else:
-                    post_jump_wait_timed_out = post_sched.timed_out
-                    post_latest_runs = (
-                        post_sched.latest_run_count
-                        if post_sched.latest_run_count is not None
-                        else pre_latest_runs
-                    )
-                    post_catchup_runs = (
-                        post_sched.catchup_run_count
-                        if post_sched.catchup_run_count is not None
-                        else pre_catchup_runs
-                    )
-                    latest_last_run_epoch = post_sched.latest_last_run_epoch
-                    catchup_last_run_epoch = post_sched.catchup_last_run_epoch
-                    latest_last_run_advanced_past_jump = (
-                        latest_last_run_epoch is not None
-                        and post_jump_floor is not None
-                        and latest_last_run_epoch >= post_jump_floor
-                    )
-                    catchup_last_run_advanced_past_jump = (
-                        catchup_last_run_epoch is not None
-                        and post_jump_floor is not None
-                        and catchup_last_run_epoch >= post_jump_floor
-                    )
+                match post_slots:
+                    case PostJumpSlotsReached():
+                        post_jump_wait_timed_out = False
+                    case PostJumpSlotsTimedOut():
+                        post_jump_wait_timed_out = True
+                    case PostJumpSlotsUnread(error=read_error):
+                        schedule_slot_error = (
+                            f'schedule-slot: slot rows never read after the jump: {read_error}'
+                        )
+                    case _:
+                        assert_never(post_slots)
 
                 sched_end_state = await asyncio.to_thread(tier2_env.docker.inspect, 'scheduler-l19')
                 scheduler_alive_zero_restarts = (
@@ -1149,19 +1188,13 @@ async def test_l19_db_clock_forward(tier2_env: Tier2FaultEnv) -> None:
                         post_latest_runs = int(final_latest.run_count)
                         if final_latest.last_run_at is not None:
                             latest_last_run_epoch = float(final_latest.last_run_at.timestamp())
-                            latest_last_run_advanced_past_jump = (
-                                post_jump_floor is not None
-                                and latest_last_run_epoch >= post_jump_floor
-                            )
+                            latest_last_run_advanced_past_jump = latest_last_run_epoch >= post_jump_floor
                     if L19_SCHEDULE_CATCHUP_NAME in final_scheds:
                         final_catchup = final_scheds[L19_SCHEDULE_CATCHUP_NAME]
                         post_catchup_runs = int(final_catchup.run_count)
                         if final_catchup.last_run_at is not None:
                             catchup_last_run_epoch = float(final_catchup.last_run_at.timestamp())
-                            catchup_last_run_advanced_past_jump = (
-                                post_jump_floor is not None
-                                and catchup_last_run_epoch >= post_jump_floor
-                            )
+                            catchup_last_run_advanced_past_jump = catchup_last_run_epoch >= post_jump_floor
 
                     pre_drain_latest = await asyncio.to_thread(
                         fetch_schedule_slot_rows,

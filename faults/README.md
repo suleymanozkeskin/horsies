@@ -376,7 +376,9 @@ whenever `fault_rows` selects Tier 2 rows (e.g. `fault_rows="tier2"` or
 `"L19-claim-loss,L19-db-forward,L19-schedule-slot"`, with `fault_profile` in `fast` /
 `default-bounds` / `both`). Artifacts are written to `faults/tier2/out/` (`report.json`,
 `report.md`, `logs/`). `L19` steps the wall clock of `pg-faketime` (`libfaketime` with
-`FAKETIME_DONT_FAKE_MONOTONIC=1`, `FAKETIME_NO_CACHE=1`) forward past `running_stale_threshold_ms`
+`FAKETIME_DONT_FAKE_MONOTONIC=1`, `FAKETIME_NO_CACHE=1`, `FAKETIME_DISABLE_SHM=1`; with shared
+memory on, the root stage of `docker-entrypoint.sh` creates a semaphore that the `postgres` stage
+cannot open, and PostgreSQL never starts) forward past `running_stale_threshold_ms`
 under 4-seat `ISOLATED` load and two recurring 5-second schedules, verifying lost-claim child stop
 bounds, worker/reaper survival without false fail-closed, and schedule slot uniqueness.
 

@@ -2,15 +2,23 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
+import os
 import re
+import shutil
 import stat
+import subprocess
 import sys
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Final
 from uuid import UUID
 
+import psycopg
+import pytest
 from horsies import IntervalSchedule
 from horsies.monitoring import (
     AttemptPhasesNotCapturedInfo,
@@ -32,10 +40,16 @@ from faults.tier2.app.l19_scheduler_instance import (
 from faults.tier2.harness.faketime import (
     L19_SCHEDULE_INTERVAL_S,
     ChildGoneTracker,
+    PostJumpSlotCounts,
+    PostJumpSlotsReached,
+    PostJumpSlotsTimedOut,
+    PostJumpSlotsUnread,
+    PostJumpSlotWaitResult,
     RecoveryTotalsScraped,
     RecoveryTotalsScrapeFailed,
     ScheduleSlotRow,
     analyze_schedule_slots,
+    count_post_jump_slots,
     format_faketime_offset_seconds,
     scrape_recovery_totals,
     task_attempt_finished_epoch,
@@ -43,6 +57,7 @@ from faults.tier2.harness.faketime import (
 )
 from faults.tier2.harness.verdicts import (
     L19_KILL_BEFORE_RECOVERY_TOLERANCE_S,
+    L19_SCHEDULE_MIN_POST_JUMP_SLOTS,
     L19ClaimLossObservation,
     L19ClockJumpProof,
     L19DbForwardObservation,
@@ -58,6 +73,8 @@ from faults.tier2.harness.verdicts import (
 REPO_ROOT = Path(__file__).resolve().parents[3]
 FAST_TIMING = load_profile_timing('fast')
 DEFAULT_TIMING = load_profile_timing('default-bounds')
+FAKETIME_ENTRYPOINT: Final = REPO_ROOT / 'faults' / 'tier2' / 'postgres' / 'faketime-entrypoint.sh'
+FAKETIME_ENTRYPOINT_RUN_TIMEOUT_S: Final = 10.0
 
 
 def _clean_jump(*, profile: str = 'fast') -> L19ClockJumpProof:
@@ -530,6 +547,105 @@ def test_faketime_helpers_and_slot_audit(tmp_path: Path) -> None:
     assert audit.missed_gap_slots == 1
 
 
+def _slot_rows(prefix: str, slots: list[datetime]) -> tuple[ScheduleSlotRow, ...]:
+    return tuple(ScheduleSlotRow(f'{prefix}-{i}', ts, 'COMPLETED', True) for i, ts in enumerate(slots))
+
+
+def _first_tick_after_jump_rows() -> tuple[tuple[ScheduleSlotRow, ...], tuple[ScheduleSlotRow, ...], float]:
+    """Slot rows one scheduler tick after a +90 s jump: three pre-jump fires (two at the setup
+    read, one after it), then the latest-only fire and the catch-up burst."""
+    jump_s = 90
+    pg_before_jump = datetime(2026, 12, 2, 13, 7, 51, 500_000, tzinfo=timezone.utc)
+    interval = timedelta(seconds=L19_SCHEDULE_INTERVAL_S)
+    last_pre = pg_before_jump - timedelta(seconds=0.5)
+    pre = [last_pre - 2 * interval, last_pre - interval, last_pre]
+    catch_up = [last_pre + k * interval for k in range(1, jump_s // L19_SCHEDULE_INTERVAL_S + 1)]
+    post_jump_floor = pg_before_jump.timestamp() + jump_s - L19_SCHEDULE_INTERVAL_S
+    return _slot_rows('latest', [*pre, catch_up[-1]]), _slot_rows('catchup', [*pre, *catch_up]), post_jump_floor
+
+
+def test_post_jump_slot_count_ignores_pre_jump_fires_after_the_setup_read() -> None:
+    latest_rows, catchup_rows, floor = _first_tick_after_jump_rows()
+    assert len(latest_rows) == 4
+
+    counts = count_post_jump_slots(latest_rows, catchup_rows, post_jump_floor_epoch=floor)
+
+    assert counts == PostJumpSlotCounts(latest=1, catchup=1)
+    assert not counts.reached(L19_SCHEDULE_MIN_POST_JUMP_SLOTS)
+
+
+def test_post_jump_slot_count_is_reached_after_the_second_post_jump_tick() -> None:
+    latest_rows, catchup_rows, floor = _first_tick_after_jump_rows()
+    next_slot = latest_rows[-1].sent_at + timedelta(seconds=L19_SCHEDULE_INTERVAL_S)
+    at_floor = datetime.fromtimestamp(floor, tz=timezone.utc)
+
+    counts = count_post_jump_slots(
+        (*latest_rows, *_slot_rows('latest-next', [next_slot])),
+        (*catchup_rows, *_slot_rows('catchup-next', [next_slot])),
+        post_jump_floor_epoch=floor,
+    )
+
+    assert counts == PostJumpSlotCounts(latest=2, catchup=2)
+    assert counts.reached(L19_SCHEDULE_MIN_POST_JUMP_SLOTS)
+    assert count_post_jump_slots(_slot_rows('edge', [at_floor]), (), post_jump_floor_epoch=floor).latest == 1
+    assert not PostJumpSlotCounts(latest=2, catchup=1).reached(L19_SCHEDULE_MIN_POST_JUMP_SLOTS)
+
+
+def _run_post_jump_slot_wait(
+    monkeypatch: pytest.MonkeyPatch,
+    read_slot_rows: Callable[..., tuple[ScheduleSlotRow, ...]],
+    *,
+    post_jump_floor_epoch: float,
+) -> PostJumpSlotWaitResult:
+    import faults.tier2.tests.test_l19_db_clock_forward as l19_test_mod
+
+    monkeypatch.setattr(l19_test_mod, 'fetch_schedule_slot_rows', read_slot_rows)
+    return asyncio.run(
+        l19_test_mod.wait_post_jump_slots(
+            'postgresql://unused',
+            post_jump_floor_epoch=post_jump_floor_epoch,
+            timeout_s=0.0,
+        ),
+    )
+
+
+def test_post_jump_slot_wait_returns_reached_on_two_post_jump_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    latest_rows, catchup_rows, floor = _first_tick_after_jump_rows()
+    next_slot = latest_rows[-1].sent_at + timedelta(seconds=L19_SCHEDULE_INTERVAL_S)
+    rows_by_schedule = {
+        L19_SCHEDULE_LATEST_NAME: (*latest_rows, *_slot_rows('latest-next', [next_slot])),
+        L19_SCHEDULE_CATCHUP_NAME: (*catchup_rows, *_slot_rows('catchup-next', [next_slot])),
+    }
+
+    def read(_db_url: str, *, schedule_name: str, task_name: str) -> tuple[ScheduleSlotRow, ...]:
+        return rows_by_schedule[schedule_name]
+
+    result = _run_post_jump_slot_wait(monkeypatch, read, post_jump_floor_epoch=floor)
+
+    assert result == PostJumpSlotsReached(counts=PostJumpSlotCounts(latest=2, catchup=2))
+
+
+def test_post_jump_slot_wait_returns_timed_out_with_counts(monkeypatch: pytest.MonkeyPatch) -> None:
+    latest_rows, catchup_rows, floor = _first_tick_after_jump_rows()
+    rows_by_schedule = {L19_SCHEDULE_LATEST_NAME: latest_rows, L19_SCHEDULE_CATCHUP_NAME: catchup_rows}
+
+    def read(_db_url: str, *, schedule_name: str, task_name: str) -> tuple[ScheduleSlotRow, ...]:
+        return rows_by_schedule[schedule_name]
+
+    result = _run_post_jump_slot_wait(monkeypatch, read, post_jump_floor_epoch=floor)
+
+    assert result == PostJumpSlotsTimedOut(counts=PostJumpSlotCounts(latest=1, catchup=1))
+
+
+def test_post_jump_slot_wait_returns_unread_with_the_read_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    def read(_db_url: str, *, schedule_name: str, task_name: str) -> tuple[ScheduleSlotRow, ...]:
+        raise psycopg.OperationalError('connection refused')
+
+    result = _run_post_jump_slot_wait(monkeypatch, read, post_jump_floor_epoch=0.0)
+
+    assert result == PostJumpSlotsUnread(error='OperationalError: connection refused')
+
+
 def test_l19_dockerfile_compose_manifest_plan_and_readme_contracts() -> None:
     df_text = (REPO_ROOT / 'faults' / 'tier2' / 'postgres' / 'Dockerfile.faketime').read_text(encoding='utf-8')
     assert 'docker.io/library/postgres:16@sha256:' in df_text
@@ -596,6 +712,56 @@ def test_l19_dockerfile_compose_manifest_plan_and_readme_contracts() -> None:
     for row_id in expected_cells:
         assert row_id in readme_text
     assert 'tier2/harness/faketime.py' in readme_text
+
+
+def test_faketime_entrypoint_execs_postgres_with_libfaketime_shared_memory_off(tmp_path: Path) -> None:
+    """The entrypoint execs docker-entrypoint.sh with libfaketime preloaded and its shared memory off.
+
+    docker-entrypoint.sh runs as root and re-execs itself as postgres through gosu. With shared
+    memory on, the root stage creates a 0600 semaphore that the postgres stage cannot open, and
+    the postgres stage blocks before initdb.
+    """
+    bash_path = shutil.which('bash')
+    assert bash_path is not None, 'bash is required to run faketime-entrypoint.sh'
+    stub_dir = tmp_path / 'bin'
+    stub_dir.mkdir()
+    stub = stub_dir / 'docker-entrypoint.sh'
+    stub.write_text(
+        '#!/bin/sh\nenv > "$STUB_ENV_OUT"\nprintf \'%s\\n\' "$@" > "$STUB_ARGS_OUT"\n',
+        encoding='utf-8',
+    )
+    stub.chmod(0o755)
+    shared_dir = tmp_path / 'fault-shared'
+    env_out = tmp_path / 'exec-env.txt'
+    args_out = tmp_path / 'exec-args.txt'
+
+    run = subprocess.run(
+        [bash_path, str(FAKETIME_ENTRYPOINT), 'postgres', '-c', 'max_connections=200'],
+        env={
+            'PATH': f'{stub_dir}{os.pathsep}/usr/bin{os.pathsep}/bin',
+            'FAULT_SHARED_DIR': str(shared_dir),
+            'PGDATA': str(tmp_path / 'pgdata'),
+            'STUB_ENV_OUT': str(env_out),
+            'STUB_ARGS_OUT': str(args_out),
+        },
+        capture_output=True,
+        text=True,
+        timeout=FAKETIME_ENTRYPOINT_RUN_TIMEOUT_S,
+        check=False,
+    )
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    exec_env = dict(
+        line.split('=', 1) for line in env_out.read_text(encoding='utf-8').splitlines() if '=' in line
+    )
+    rc_file = shared_dir / 'l19_faketime.rc'
+    assert exec_env.get('FAKETIME_DISABLE_SHM') == '1'
+    assert exec_env.get('LD_PRELOAD') == '/usr/local/lib/libfaketime.so.1'
+    assert exec_env.get('FAKETIME_DONT_FAKE_MONOTONIC') == '1'
+    assert exec_env.get('FAKETIME_NO_CACHE') == '1'
+    assert exec_env.get('FAKETIME_TIMESTAMP_FILE') == str(rc_file)
+    assert rc_file.read_text(encoding='utf-8') == '+0s\n'
+    assert args_out.read_text(encoding='utf-8').splitlines() == ['postgres', '-c', 'max_connections=200']
 
 
 def test_l19_scheduler_app_and_test_module_validate_against_real_horsies() -> None:

@@ -357,3 +357,19 @@ command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_read
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rbackoff_" }
+
+[[check]]
+id = "l19-faketime-shared-memory-off"
+file = "faults/tier2/postgres/faketime-entrypoint.sh"
+find = 'export FAKETIME_DISABLE_SHM=1'
+replace = ''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier2/tests_unit/test_l19_db_clock_forward_verdicts.py::test_faketime_entrypoint_execs_postgres_with_libfaketime_shared_memory_off -q'
+expect = "fail"
+
+[[check]]
+id = "l19-post-jump-wait-counts-slot-rows"
+file = "faults/tier2/tests/test_l19_db_clock_forward.py"
+find = '            if last_counts.reached(L19_SCHEDULE_MIN_POST_JUMP_SLOTS):'
+replace = '            if last_counts.latest + last_counts.catchup > 0:'
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier2/tests_unit/test_l19_db_clock_forward_verdicts.py::test_post_jump_slot_wait_returns_timed_out_with_counts -q'
+expect = "fail"

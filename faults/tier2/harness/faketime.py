@@ -302,6 +302,65 @@ def analyze_schedule_slots(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class PostJumpSlotCounts:
+    """Rows of each L19 schedule whose ``sent_at`` is at or after the post-jump floor."""
+
+    latest: int
+    catchup: int
+
+    def reached(self, min_slots: int) -> bool:
+        """Return whether both schedules hold at least ``min_slots`` post-jump rows. Pure."""
+        return self.latest >= min_slots and self.catchup >= min_slots
+
+
+def count_post_jump_slots(
+    latest_rows: Sequence[ScheduleSlotRow],
+    catchup_rows: Sequence[ScheduleSlotRow],
+    *,
+    post_jump_floor_epoch: float,
+) -> PostJumpSlotCounts:
+    """Count the rows of each schedule with ``sent_at >= post_jump_floor_epoch``. Pure.
+
+    This is the measure that ``decide_l19_schedule_slot_verdict`` checks. A run counter is not:
+    a pre-jump fire after the setup read also increments it.
+    """
+    return PostJumpSlotCounts(
+        latest=analyze_schedule_slots(
+            latest_rows,
+            post_jump_floor_epoch=post_jump_floor_epoch,
+        ).post_jump_slots,
+        catchup=analyze_schedule_slots(
+            catchup_rows,
+            post_jump_floor_epoch=post_jump_floor_epoch,
+        ).post_jump_slots,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class PostJumpSlotsReached:
+    """Both schedules held the required post-jump rows before the wait bound."""
+
+    counts: PostJumpSlotCounts
+
+
+@dataclass(frozen=True, slots=True)
+class PostJumpSlotsTimedOut:
+    """The wait bound passed; ``counts`` is the last successful read."""
+
+    counts: PostJumpSlotCounts
+
+
+@dataclass(frozen=True, slots=True)
+class PostJumpSlotsUnread:
+    """No slot-row read succeeded before the wait bound; ``error`` is the last read error."""
+
+    error: str
+
+
+type PostJumpSlotWaitResult = PostJumpSlotsReached | PostJumpSlotsTimedOut | PostJumpSlotsUnread
+
+
 def fetch_schedule_slot_rows(
     db_url: str,
     *,
