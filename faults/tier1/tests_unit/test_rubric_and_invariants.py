@@ -5917,7 +5917,7 @@ def test_l22_l23_manifest_entries_registered() -> None:
     assert by_id['L22']['client'] == 'python'
     assert by_id['L22']['runner'] == 'harness-row'
     assert by_id['L22']['kind'] == 'ROW'
-    assert by_id['L22']['requires'] == ['docker-toxiproxy']
+    assert by_id['L22']['requires'] == ['docker-toxiproxy', 'profile=default-bounds']
 
     assert by_id['L23']['cell'] == 'worker-fails-closed/ddl-behind-reader'
     assert by_id['L23']['guarantee'] == 'worker-fails-closed'
