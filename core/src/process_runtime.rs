@@ -2,9 +2,11 @@
 //! the process and checks the process id at each use.
 //!
 //! The pools and the listener open and drive their connections on this
-//! runtime. A tokio-postgres connection lives only while the task that
-//! drives it lives, so a connection opened on the runtime of a caller would
-//! end with that runtime. On the process runtime, the connections of an app
+//! runtime; the one exception is the pool of the runner heartbeats, whose
+//! connection runs on the runtime of its writer's own thread. A
+//! tokio-postgres connection lives only while the task that drives it
+//! lives, so a connection opened on the runtime of a caller would end with
+//! that runtime. On the process runtime, the connections of an app
 //! serve every runtime and every thread of the process: a second
 //! `#[tokio::main]`, a test runtime, a blocking call.
 //!

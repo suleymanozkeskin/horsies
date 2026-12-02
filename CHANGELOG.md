@@ -36,6 +36,21 @@ and there is no migration contract between pre-1.0 versions.
   `LocalTaken::none()` for a caller that runs no task), a breaking change
   for code that builds the request. The claim pass of the Python binding
   sends `LocalTaken::none()`.
+- **Core: the runner heartbeats are written from a thread of their own
+  (Python, Rust, TypeScript).** The heartbeat writer and the heartbeat
+  connection run on an OS thread of their own, with a tokio runtime of
+  their own. They ran as tasks on the runtime of the worker (two threads),
+  with the claim loop, the reaper and the connection opens of the worker
+  pool, so a stall of that runtime held the heartbeats too. No work on the
+  runtime of the worker delays a heartbeat now. The renewal of the claim
+  leases of the children stays on the runtime of the worker, which drives
+  the sockets of the children. A CPU limit of the whole container still does:
+  the section For CPU-Heavy Tasks of Heartbeats & Recovery gives the margin
+  to add to `running_stale_threshold_ms`. The same page states the bound of
+  one heartbeat attempt: one
+  `runner_heartbeat_interval_ms` for its connect and its statement, then a
+  cancel request (within 5 s) and 5 s for the reply. No config or API
+  change.
 
 - **One schema install call (Python, Rust, TypeScript). Breaking: the Rust
   database ping no longer installs the schema,

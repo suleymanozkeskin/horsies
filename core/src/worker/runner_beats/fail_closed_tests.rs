@@ -777,6 +777,7 @@ fn launch_defective(live: &LiveDispatches, stale_running: StaleRunningRecovery) 
             crate::worker::liveness::HeldWork::of_dispatches_for_test(live.clone()),
         ),
         ProcessExit::Standard,
+        FRAME_WRITE_BOUND,
         |_coverage| defective_writer(),
     )
     .expect("the watchdog thread starts");
@@ -1345,6 +1346,7 @@ async fn an_idle_worker_past_both_bounds_takes_the_beat_path_and_never_exits_79(
             HeldWork::of_dispatches_for_test(live.clone()),
         ),
         ProcessExit::Standard,
+        FRAME_WRITE_BOUND,
         // A writer that never covers a pass: the watchdog sees the beats
         // overdue, as after a pause of the process.
         |_coverage| std::future::pending::<()>(),

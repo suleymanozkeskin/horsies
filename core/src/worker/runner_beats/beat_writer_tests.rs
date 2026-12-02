@@ -7,6 +7,7 @@
 //! reads the newest runner beat, so a beat that lands keeps a running task
 //! out of stale recovery, and a fence that fails leaves the row to it.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -14,11 +15,13 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{
-    end_child, launch_runner_beats, sleeping_child, test_beat_pool, write_beats, BeatAnswers,
-    BeatSender, FailClosedStop, LiveDispatches, StaleRunningRecovery, INSERT_RUNNER_HEARTBEATS_SQL,
+    block_every_runtime_thread, end_child, launch_runner_beats, sleeping_child, test_beat_pool,
+    write_beats, BeatAnswers, BeatSender, FailClosedStop, LiveDispatches, StaleRunningRecovery,
+    INSERT_RUNNER_HEARTBEATS_SQL,
 };
 use crate::broker::run_claim_states::RunClaim;
 use crate::core::history::maintenance::coverage::ensure_startup_coverage_in_pool;
+use crate::db::{CheckoutClass, CorePool, TypedStatement};
 use crate::process_exit::ProcessExit;
 use crate::test_support::sql::{self, TestPool};
 use crate::worker::executor::slots::dispatch::AttemptLog;
@@ -57,6 +60,20 @@ const BEAT_POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// The stale threshold of the reaper call in the loop test: well above one
 /// beat interval, far below the age of the row.
 const LOOP_STALE_THRESHOLD_SECONDS: f64 = 10.0;
+
+/// How many beat intervals the blocked-runtime test holds every thread of
+/// the runtime that launched the writer: at least three, so a writer that
+/// runs on that runtime shows a gap of the whole block.
+const BLOCKED_INTERVALS: u32 = 4;
+
+/// In the blocked-runtime test, a gap between two beats may pass one
+/// interval by the interval divided by this: up to 1.5 intervals, far below
+/// the block that a writer on the blocked runtime shows.
+const BEAT_GAP_TOLERANCE_DIVISOR: u32 = 2;
+
+/// The backend pid of the connection that runs a statement.
+static BACKEND_PID: TypedStatement =
+    TypedStatement::new("beat_backend_pid", "SELECT pg_backend_pid() AS pid", &[]);
 
 /// The status a seeded row has.
 #[derive(Debug, Clone, Copy)]
@@ -572,4 +589,157 @@ async fn the_beat_loop_keeps_a_held_row_out_of_stale_recovery() {
     assert_eq!(silent_status, "FAILED");
     assert_eq!(beats(&pool, silent).await, Vec::new());
     cleanup(&pool, &[held, silent]).await;
+}
+
+/// The database clock now, to the microsecond.
+async fn database_clock(pool: &TestPool) -> DateTime<Utc> {
+    sql::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(pool)
+        .await
+        .expect("database clock")
+}
+
+/// The gaps, in order, between `from`, each runner beat of `task_id` sent
+/// after `from` and before `to`, and `to`.
+async fn beat_gaps(
+    pool: &TestPool,
+    task_id: Uuid,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+) -> Vec<Duration> {
+    let sent: Vec<DateTime<Utc>> = sql::query_scalar(
+        "SELECT sent_at FROM horsies_heartbeats
+         WHERE task_id = $1 AND role = 'runner' AND sent_at > $2 AND sent_at < $3
+         ORDER BY sent_at",
+    )
+    .bind(task_id)
+    .bind(from)
+    .bind(to)
+    .fetch_all(pool)
+    .await
+    .expect("read the beats of the block");
+    let marks: Vec<DateTime<Utc>> = std::iter::once(from)
+        .chain(sent)
+        .chain(std::iter::once(to))
+        .collect();
+    marks
+        .windows(2)
+        .map(|pair| {
+            (pair[1] - pair[0])
+                .to_std()
+                .expect("the marks are in time order")
+        })
+        .collect()
+}
+
+/// The writer runs on a thread and a runtime of its own: while every thread
+/// of the runtime that launched it (the runtime of the worker) is blocked
+/// for [`BLOCKED_INTERVALS`] intervals, its beats still land one interval
+/// apart. A writer on the launching runtime lands no beat during the block.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn beats_land_one_interval_apart_while_the_launching_runtime_is_blocked() {
+    let pool = migrated_pool_with_heartbeat_leaves().await;
+    let claimed_at = claim_time_minutes_ago(&pool, 31).await;
+    let task_id = Uuid::new_v4();
+    seed_task(
+        &pool,
+        task_id,
+        &RowSeed {
+            status: SeedStatus::Running,
+            owner: WORKER_ID,
+            claimed_at,
+            marker: SeedMarker::NoMarker,
+        },
+    )
+    .await;
+    let spawner = Spawner::start().expect("the spawner starts");
+    let (spawned, child) = sleeping_child(&spawner).await;
+    let live = LiveDispatches::default();
+    let dispatch = live
+        .hold(task_id, claimed_at, AttemptLog::FIRST_UNTRACED, child)
+        .expect("an open registry holds the dispatch");
+    let cancel = CancellationToken::new();
+    let (watch, writer) = launch_runner_beats(
+        test_beat_pool(pool.url()),
+        sender(),
+        LOOP_BEAT_INTERVAL,
+        StaleRunningRecovery::Off,
+        live.clone(),
+        cancel.clone(),
+        FailClosedStop::new(CancellationToken::new()),
+        crate::worker::liveness::LivenessExitFacts::without_exits_for_test(
+            crate::worker::liveness::HeldWork::of_dispatches_for_test(live.clone()),
+        ),
+        ProcessExit::Standard,
+    )
+    .expect("start the beat loop");
+
+    let first_beat = tokio::time::timeout(FIRST_BEAT_BOUND, async {
+        while beats(&pool, task_id).await.is_empty() {
+            tokio::time::sleep(BEAT_POLL_INTERVAL).await;
+        }
+    })
+    .await;
+    let block_start = database_clock(&pool).await;
+    block_every_runtime_thread(LOOP_BEAT_INTERVAL * BLOCKED_INTERVALS, || ()).await;
+    let block_end = database_clock(&pool).await;
+    let gaps = beat_gaps(&pool, task_id, block_start, block_end).await;
+
+    cancel.cancel();
+    writer.await.expect("the beat loop ends");
+    watch.stop();
+    drop(dispatch);
+    end_child(spawner, spawned).await;
+
+    first_beat.expect("the beat loop beats a held row within the bound");
+    let longest_allowed = LOOP_BEAT_INTERVAL + LOOP_BEAT_INTERVAL / BEAT_GAP_TOLERANCE_DIVISOR;
+    assert!(
+        gaps.iter().all(|gap| *gap <= longest_allowed),
+        "a gap passed {longest_allowed:?} while the launching runtime was blocked: {gaps:?}",
+    );
+    cleanup(&pool, &[task_id]).await;
+}
+
+/// The backend pid of the connection of `pool` that runs one statement now.
+async fn backend_pid(pool: &CorePool) -> i32 {
+    let rows = pool
+        .query(
+            CheckoutClass::Reserved,
+            &BACKEND_PID.bind().finish(),
+            crate::test_support::test_deadline(),
+        )
+        .await
+        .expect("read the backend pid");
+    let [row] = rows.as_slice() else {
+        panic!("expected one row, got {}", rows.len());
+    };
+    row.try_get("pid").expect("the pid column")
+}
+
+/// The beat connection opens and runs on the runtime of the checkout that
+/// opens it (the writer's own runtime), not on the process runtime: it ends
+/// with that runtime, so a checkout on another runtime opens a new
+/// connection, with another backend. A connection on the process runtime
+/// would serve both checkouts.
+#[tokio::test]
+async fn the_beat_connection_ends_with_the_runtime_that_opened_it() {
+    let pool = migrated_pool_with_heartbeat_leaves().await;
+    let beat_pool = test_beat_pool(pool.url());
+    let on_own_runtime = Arc::clone(&beat_pool);
+    let first = std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime of the first checkout")
+            .block_on(backend_pid(&on_own_runtime))
+    })
+    .join()
+    .expect("the thread of the first checkout ends");
+
+    let second = backend_pid(&beat_pool).await;
+
+    assert_ne!(
+        first, second,
+        "the connection outlived the runtime that opened it"
+    );
 }
