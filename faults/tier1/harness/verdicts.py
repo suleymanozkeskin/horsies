@@ -4225,6 +4225,73 @@ class HttpProbeResult:
 
 
 @dataclass(frozen=True, slots=True)
+class OomKillCounterRead:
+    """``memory.events`` ``oom_kill`` growth since the fault, read while the container ran."""
+
+    delta: int
+
+
+@dataclass(frozen=True, slots=True)
+class OomKillCounterNotReadAfterStop:
+    """The container stopped before a read could show growth; the cgroup is gone."""
+
+
+OomKillCounter = OomKillCounterRead | OomKillCounterNotReadAfterStop
+
+
+def oom_kill_counter_text(counter: OomKillCounter) -> str:
+    """Render ``counter`` for summaries and proofs. Pure."""
+    match counter:
+        case OomKillCounterRead(delta=delta):
+            return f'+{delta}'
+        case OomKillCounterNotReadAfterStop():
+            return 'not_read_after_stop'
+        case _:
+            assert_never(counter)
+
+
+def oom_kill_counter_read_at_least_one(counter: OomKillCounter) -> bool:
+    """True only when a read showed ``oom_kill`` growth of one or more. Pure."""
+    match counter:
+        case OomKillCounterRead(delta=delta):
+            return delta >= 1
+        case OomKillCounterNotReadAfterStop():
+            return False
+        case _:
+            assert_never(counter)
+
+
+def l06_worker_killed_by_oom(
+    *,
+    oom_kill: OomKillCounter,
+    worker_docker_oom_killed: bool,
+    worker_exit_code: int | None,
+) -> bool:
+    """True when the stopped worker container shows exit 137 and a kernel OOM kill. Pure.
+
+    The kill is shown by a counter read of one or more, or by Docker
+    ``State.OOMKilled``. Exit 137 with a stopped container means the parent died.
+    """
+    if worker_exit_code != L6_OOM_SIGKILL_EXIT_CODE:
+        return False
+    return oom_kill_counter_read_at_least_one(oom_kill) or worker_docker_oom_killed
+
+
+def l06_unproven_oom_gate(
+    *,
+    oom_kill: OomKillCounter,
+    worker_docker_oom_killed: bool,
+    worker_exit_code: int | None,
+) -> str:
+    """Name the OOM gate that was not met when the worker container stopped. Pure."""
+    return (
+        'oom_kill_not_proven: container stopped, '
+        f'exit_code={worker_exit_code}, oom_kill={oom_kill_counter_text(oom_kill)}, '
+        f'docker_oom_killed={worker_docker_oom_killed}'
+    )
+
+
+@dataclass(frozen=True, slots=True)
 class L6IsolatedSubcaseObservation:
     """External observables for ``L6-isolated``: rogue ISOLATED child OOM with healthy siblings."""
 
@@ -4242,7 +4309,8 @@ class L6IsolatedSubcaseObservation:
     worker_exit_code: int | None
     worker_restart_count: int
     watchdog_triggered: bool
-    oom_kill_delta: int
+    oom_kill: OomKillCounter
+    worker_docker_oom_killed: bool
     oom_group_kill_delta: int
     metrics_scrape_ok_count: int
     metrics_scrape_failed_count: int
@@ -4287,7 +4355,8 @@ class L6SharedAsyncSubcaseObservation:
     worker_exit_code: int | None
     worker_restart_count: int
     watchdog_triggered: bool
-    oom_kill_delta: int
+    oom_kill: OomKillCounter
+    worker_docker_oom_killed: bool
     oom_group_kill_delta: int
     metrics_scrape_ok_count: int
     metrics_scrape_failed_count: int
@@ -4353,8 +4422,8 @@ def evaluate_l06_isolated_subcase(
     """Evaluate ``L6-isolated`` OOM containment observation. Pure.
 
     All harness-proof and source-proof ``INCONCLUSIVE`` checks precede ``RED``:
-    a container exit without kernel ``oom_kill >= 1`` and exit code 137 is
-    ``INCONCLUSIVE``; a watchdog stop with kernel ``oom_kill >= 1`` read before
+    a container exit with code 137 but neither a counter read of ``oom_kill >= 1``
+    nor Docker ``OOMKilled`` is ``INCONCLUSIVE``; a watchdog stop with kernel ``oom_kill >= 1`` read before
     the kill is ``RED`` (crash not detected within bound).
     """
     expected_total = 1 + obs.expected_siblings
@@ -4370,7 +4439,7 @@ def evaluate_l06_isolated_subcase(
 
     sib_alive = sum(1 for st in obs.sibling_proc_states_after if st is ChildProcState.RUNNING)
     proof = (
-        f'isolated(oom_kill=+{obs.oom_kill_delta},oom_group_kill=+{obs.oom_group_kill_delta},'
+        f'isolated(oom_kill={oom_kill_counter_text(obs.oom_kill)},docker_oom_killed={obs.worker_docker_oom_killed},oom_group_kill=+{obs.oom_group_kill_delta},'
         f'exit_code={obs.worker_exit_code},'
         f'parent_proc={obs.worker_parent_proc_state_after.value},'
         f'cid_pid_same={obs.worker_container_pid_unchanged},watchdog={obs.watchdog_triggered},'
@@ -4393,17 +4462,21 @@ def evaluate_l06_isolated_subcase(
     )
 
     if not obs.worker_running_throughout:
-        if obs.worker_exit_code == L6_OOM_SIGKILL_EXIT_CODE and obs.oom_kill_delta >= 1:
+        if l06_worker_killed_by_oom(
+            oom_kill=obs.oom_kill,
+            worker_docker_oom_killed=obs.worker_docker_oom_killed,
+            worker_exit_code=obs.worker_exit_code,
+        ):
             return Verdict.RED, proof
         return Verdict.INCONCLUSIVE, None
 
     if obs.watchdog_triggered:
-        if obs.oom_kill_delta >= 1:
+        if oom_kill_counter_read_at_least_one(obs.oom_kill):
             return Verdict.RED, proof
         return Verdict.INCONCLUSIVE, None
 
     if (
-        obs.oom_kill_delta < 1
+        not oom_kill_counter_read_at_least_one(obs.oom_kill)
         or obs.metrics_scrape_ok_count < 1
         or (obs.children_replaced_delta < 1 and not obs.metrics_final_scrape_ok)
         or (
@@ -4466,8 +4539,8 @@ def evaluate_l06_shared_async_subcase(
     """Evaluate ``L6-shared-async`` OOM containment observation. Pure.
 
     All harness-proof and source-proof ``INCONCLUSIVE`` checks precede ``RED``:
-    a container exit without kernel ``oom_kill >= 1`` and exit code 137 is
-    ``INCONCLUSIVE``; a watchdog stop with kernel ``oom_kill >= 1`` read before
+    a container exit with code 137 but neither a counter read of ``oom_kill >= 1``
+    nor Docker ``OOMKilled`` is ``INCONCLUSIVE``; a watchdog stop with kernel ``oom_kill >= 1`` read before
     the kill is ``RED`` (crash not detected within bound).
     """
     if (
@@ -4482,7 +4555,7 @@ def evaluate_l06_shared_async_subcase(
         return Verdict.INCONCLUSIVE, None
 
     proof = (
-        f'shared_async(oom_kill=+{obs.oom_kill_delta},oom_group_kill=+{obs.oom_group_kill_delta},'
+        f'shared_async(oom_kill={oom_kill_counter_text(obs.oom_kill)},docker_oom_killed={obs.worker_docker_oom_killed},oom_group_kill=+{obs.oom_group_kill_delta},'
         f'exit_code={obs.worker_exit_code},'
         f'parent_proc={obs.worker_parent_proc_state_after.value},'
         f'cid_pid_same={obs.worker_container_pid_unchanged},watchdog={obs.watchdog_triggered},'
@@ -4501,17 +4574,21 @@ def evaluate_l06_shared_async_subcase(
     )
 
     if not obs.worker_running_throughout:
-        if obs.worker_exit_code == L6_OOM_SIGKILL_EXIT_CODE and obs.oom_kill_delta >= 1:
+        if l06_worker_killed_by_oom(
+            oom_kill=obs.oom_kill,
+            worker_docker_oom_killed=obs.worker_docker_oom_killed,
+            worker_exit_code=obs.worker_exit_code,
+        ):
             return Verdict.RED, proof
         return Verdict.INCONCLUSIVE, None
 
     if obs.watchdog_triggered:
-        if obs.oom_kill_delta >= 1:
+        if oom_kill_counter_read_at_least_one(obs.oom_kill):
             return Verdict.RED, proof
         return Verdict.INCONCLUSIVE, None
 
     if (
-        obs.oom_kill_delta < 1
+        not oom_kill_counter_read_at_least_one(obs.oom_kill)
         or obs.metrics_scrape_ok_count < 1
         or (obs.children_replaced_delta < 1 and not obs.metrics_final_scrape_ok)
         or (
@@ -4558,6 +4635,25 @@ def evaluate_l06_shared_async_subcase(
     return (Verdict.RED if proven_failure else Verdict.GREEN), proof
 
 
+def _l06_inconclusive_gate_reason(
+    case: L6IsolatedSubcaseObservation | L6SharedAsyncSubcaseObservation,
+) -> str | None:
+    """Name the unmet OOM gate when the container stopped with exit 137 and no kill is shown. Pure."""
+    if case.worker_running_throughout or case.worker_exit_code != L6_OOM_SIGKILL_EXIT_CODE:
+        return None
+    if l06_worker_killed_by_oom(
+        oom_kill=case.oom_kill,
+        worker_docker_oom_killed=case.worker_docker_oom_killed,
+        worker_exit_code=case.worker_exit_code,
+    ):
+        return None
+    return l06_unproven_oom_gate(
+        oom_kill=case.oom_kill,
+        worker_docker_oom_killed=case.worker_docker_oom_killed,
+        worker_exit_code=case.worker_exit_code,
+    )
+
+
 def decide_l06_isolated_verdict(obs: L6IsolatedRowObservation) -> VerdictDecision:
     """Decide independent row verdict for ``L6-isolated``. Pure."""
     if obs.setup_error is not None:
@@ -4574,6 +4670,7 @@ def decide_l06_isolated_verdict(obs: L6IsolatedRowObservation) -> VerdictDecisio
         return VerdictDecision(
             verdict=verdict,
             fault_proof=(header + detail) if detail is not None else None,
+            reason=_l06_inconclusive_gate_reason(obs.case) if verdict is Verdict.INCONCLUSIVE else None,
         )
     if obs.post_fault_error is not None:
         return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
@@ -4596,6 +4693,7 @@ def decide_l06_shared_async_verdict(obs: L6SharedAsyncRowObservation) -> Verdict
         return VerdictDecision(
             verdict=verdict,
             fault_proof=(header + detail) if detail is not None else None,
+            reason=_l06_inconclusive_gate_reason(obs.case) if verdict is Verdict.INCONCLUSIVE else None,
         )
     if obs.post_fault_error is not None:
         return VerdictDecision(verdict=Verdict.INCONCLUSIVE)

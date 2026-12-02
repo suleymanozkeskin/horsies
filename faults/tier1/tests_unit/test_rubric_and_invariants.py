@@ -48,6 +48,8 @@ from faults.tier1.harness.report import (
 from faults.tier1.harness.verdicts import (
     Attempt1EndRecord,
     Attempt1RecordFields,
+    OomKillCounterNotReadAfterStop,
+    OomKillCounterRead,
     attempt1_record_fields,
     classify_attempt1_end_record,
     L2_DOC_LIMIT_REF,
@@ -6369,7 +6371,8 @@ def _sample_l6_base() -> tuple[Any, Any]:
         worker_exit_code=None,
         worker_restart_count=0,
         watchdog_triggered=False,
-        oom_kill_delta=1,
+        oom_kill=OomKillCounterRead(delta=1),
+        worker_docker_oom_killed=False,
         oom_group_kill_delta=0,
         metrics_scrape_ok_count=2,
         metrics_scrape_failed_count=0,
@@ -6414,7 +6417,8 @@ def _sample_l6_base() -> tuple[Any, Any]:
         worker_exit_code=None,
         worker_restart_count=0,
         watchdog_triggered=False,
-        oom_kill_delta=1,
+        oom_kill=OomKillCounterRead(delta=1),
+        worker_docker_oom_killed=False,
         oom_group_kill_delta=0,
         metrics_scrape_ok_count=2,
         metrics_scrape_failed_count=0,
@@ -6452,13 +6456,17 @@ def _sample_l6_base() -> tuple[Any, Any]:
         ('wrong_distinct_pids', True, True, {'distinct_pids_count': 3}, {}, Verdict.INCONCLUSIVE),
         ('parent_pid_not_shared', True, True, {'parent_pid_shared': False}, {}, Verdict.INCONCLUSIVE),
         ('started_before_fault_false', True, True, {'started_before_fault_proven': False}, {}, Verdict.INCONCLUSIVE),
-        ('no_oom_kill', True, True, {'oom_kill_delta': 0}, {}, Verdict.INCONCLUSIVE),
+        ('no_oom_kill', True, True, {'oom_kill': OomKillCounterRead(delta=0)}, {}, Verdict.INCONCLUSIVE),
         ('oom_group_kill', True, True, {'oom_group_kill_delta': 1}, {}, Verdict.INCONCLUSIVE),
-        ('container_exit_137_without_oom_inconclusive', True, True, {'worker_running_throughout': False, 'worker_exit_code': 137, 'oom_kill_delta': 0}, {}, Verdict.INCONCLUSIVE),
-        ('container_exit_1_with_oom_inconclusive', True, True, {'worker_running_throughout': False, 'worker_exit_code': 1, 'oom_kill_delta': 1}, {}, Verdict.INCONCLUSIVE),
-        ('container_exit_137_with_oom_red', True, True, {'worker_running_throughout': False, 'worker_exit_code': 137, 'oom_kill_delta': 1}, {}, Verdict.RED),
-        ('watchdog_without_oom_inconclusive', True, True, {'watchdog_triggered': True, 'oom_kill_delta': 0}, {}, Verdict.INCONCLUSIVE),
-        ('watchdog_with_oom_red', True, True, {'watchdog_triggered': True, 'oom_kill_delta': 1}, {}, Verdict.RED),
+        ('container_exit_137_without_oom_inconclusive', True, True, {'worker_running_throughout': False, 'worker_exit_code': 137, 'oom_kill': OomKillCounterRead(delta=0)}, {}, Verdict.INCONCLUSIVE),
+        ('container_exit_1_with_oom_inconclusive', True, True, {'worker_running_throughout': False, 'worker_exit_code': 1, 'oom_kill': OomKillCounterRead(delta=1)}, {}, Verdict.INCONCLUSIVE),
+        ('container_exit_137_with_oom_red', True, True, {'worker_running_throughout': False, 'worker_exit_code': 137, 'oom_kill': OomKillCounterRead(delta=1)}, {}, Verdict.RED),
+        ('exit_137_not_read_docker_oom_red', True, True, {'worker_running_throughout': False, 'worker_exit_code': 137, 'oom_kill': OomKillCounterNotReadAfterStop(), 'worker_docker_oom_killed': True}, {}, Verdict.RED),
+        ('exit_137_not_read_no_docker_oom_inconclusive', True, True, {'worker_running_throughout': False, 'worker_exit_code': 137, 'oom_kill': OomKillCounterNotReadAfterStop(), 'worker_docker_oom_killed': False}, {}, Verdict.INCONCLUSIVE),
+        ('exit_1_not_read_docker_oom_inconclusive', True, True, {'worker_running_throughout': False, 'worker_exit_code': 1, 'oom_kill': OomKillCounterNotReadAfterStop(), 'worker_docker_oom_killed': True}, {}, Verdict.INCONCLUSIVE),
+        ('running_not_read_inconclusive', True, True, {'oom_kill': OomKillCounterNotReadAfterStop()}, {}, Verdict.INCONCLUSIVE),
+        ('watchdog_without_oom_inconclusive', True, True, {'watchdog_triggered': True, 'oom_kill': OomKillCounterRead(delta=0)}, {}, Verdict.INCONCLUSIVE),
+        ('watchdog_with_oom_red', True, True, {'watchdog_triggered': True, 'oom_kill': OomKillCounterRead(delta=1)}, {}, Verdict.RED),
         ('zero_metrics_scrapes', True, True, {'metrics_scrape_ok_count': 0}, {}, Verdict.INCONCLUSIVE),
         ('final_scrape_failed_with_zero_replaced_inconclusive', True, True, {'children_replaced_delta': 0, 'metrics_final_scrape_ok': False}, {}, Verdict.INCONCLUSIVE),
         ('final_scrape_failed_with_replaced_ge_1_green', True, True, {'children_replaced_delta': 1, 'metrics_final_scrape_ok': False}, {}, Verdict.GREEN),
@@ -6544,13 +6552,17 @@ def test_decide_l06_isolated_verdict_all_paths(
         ('not_colocated', True, True, {'shared_distinct_pids_count': 2}, {}, Verdict.INCONCLUSIVE),
         ('parent_pid_not_shared', True, True, {'parent_pid_shared': False}, {}, Verdict.INCONCLUSIVE),
         ('started_before_fault_false', True, True, {'started_before_fault_proven': False}, {}, Verdict.INCONCLUSIVE),
-        ('no_oom_kill', True, True, {'oom_kill_delta': 0}, {}, Verdict.INCONCLUSIVE),
+        ('no_oom_kill', True, True, {'oom_kill': OomKillCounterRead(delta=0)}, {}, Verdict.INCONCLUSIVE),
         ('oom_group_kill', True, True, {'oom_group_kill_delta': 1}, {}, Verdict.INCONCLUSIVE),
-        ('container_exit_137_without_oom_inconclusive', True, True, {'worker_running_throughout': False, 'worker_exit_code': 137, 'oom_kill_delta': 0}, {}, Verdict.INCONCLUSIVE),
-        ('container_exit_1_with_oom_inconclusive', True, True, {'worker_running_throughout': False, 'worker_exit_code': 1, 'oom_kill_delta': 1}, {}, Verdict.INCONCLUSIVE),
-        ('container_exit_137_with_oom_red', True, True, {'worker_running_throughout': False, 'worker_exit_code': 137, 'oom_kill_delta': 1}, {}, Verdict.RED),
-        ('watchdog_without_oom_inconclusive', True, True, {'watchdog_triggered': True, 'oom_kill_delta': 0}, {}, Verdict.INCONCLUSIVE),
-        ('watchdog_with_oom_red', True, True, {'watchdog_triggered': True, 'oom_kill_delta': 1}, {}, Verdict.RED),
+        ('container_exit_137_without_oom_inconclusive', True, True, {'worker_running_throughout': False, 'worker_exit_code': 137, 'oom_kill': OomKillCounterRead(delta=0)}, {}, Verdict.INCONCLUSIVE),
+        ('container_exit_1_with_oom_inconclusive', True, True, {'worker_running_throughout': False, 'worker_exit_code': 1, 'oom_kill': OomKillCounterRead(delta=1)}, {}, Verdict.INCONCLUSIVE),
+        ('container_exit_137_with_oom_red', True, True, {'worker_running_throughout': False, 'worker_exit_code': 137, 'oom_kill': OomKillCounterRead(delta=1)}, {}, Verdict.RED),
+        ('exit_137_not_read_docker_oom_red', True, True, {'worker_running_throughout': False, 'worker_exit_code': 137, 'oom_kill': OomKillCounterNotReadAfterStop(), 'worker_docker_oom_killed': True}, {}, Verdict.RED),
+        ('exit_137_not_read_no_docker_oom_inconclusive', True, True, {'worker_running_throughout': False, 'worker_exit_code': 137, 'oom_kill': OomKillCounterNotReadAfterStop(), 'worker_docker_oom_killed': False}, {}, Verdict.INCONCLUSIVE),
+        ('exit_1_not_read_docker_oom_inconclusive', True, True, {'worker_running_throughout': False, 'worker_exit_code': 1, 'oom_kill': OomKillCounterNotReadAfterStop(), 'worker_docker_oom_killed': True}, {}, Verdict.INCONCLUSIVE),
+        ('running_not_read_inconclusive', True, True, {'oom_kill': OomKillCounterNotReadAfterStop()}, {}, Verdict.INCONCLUSIVE),
+        ('watchdog_without_oom_inconclusive', True, True, {'watchdog_triggered': True, 'oom_kill': OomKillCounterRead(delta=0)}, {}, Verdict.INCONCLUSIVE),
+        ('watchdog_with_oom_red', True, True, {'watchdog_triggered': True, 'oom_kill': OomKillCounterRead(delta=1)}, {}, Verdict.RED),
         ('zero_metrics_scrapes', True, True, {'metrics_scrape_ok_count': 0}, {}, Verdict.INCONCLUSIVE),
         ('final_scrape_failed_zero_replaced_inconclusive', True, True, {'children_replaced_delta': 0, 'metrics_final_scrape_ok': False}, {}, Verdict.INCONCLUSIVE),
         ('too_few_livez_ok', True, True, {'worker_livez_ok_count': 1, 'worker_livez_probe_failed_count': 3}, {}, Verdict.INCONCLUSIVE),
@@ -9223,3 +9235,43 @@ def test_count_iso_workflows_overlapped_fourth_send() -> None:
     bound_s = l36_workflow_reset_bound_s(DEFAULT_BOUNDS_TIMING)
     assert count_iso_workflows_overlapped([wf], start_wall=inject, end_wall=inject + bound_s) == 1  # type: ignore[arg-type]
     assert count_iso_workflows_overlapped([wf], start_wall=inject, end_wall=inject + 3.5) == 0  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize('kind', ['isolated', 'shared_async'])
+def test_l06_stopped_container_without_kill_proof_names_the_oom_gate(kind: str) -> None:
+    from faults.tier1.harness.verdicts import (
+        L6IsolatedRowObservation,
+        L6SharedAsyncRowObservation,
+        decide_l06_isolated_verdict,
+        decide_l06_shared_async_verdict,
+    )
+
+    iso, sa = _sample_l6_base()
+    stopped = {
+        'worker_running_throughout': False,
+        'worker_exit_code': 137,
+        'oom_kill': OomKillCounterNotReadAfterStop(),
+        'worker_docker_oom_killed': False,
+    }
+    if kind == 'isolated':
+        dec = decide_l06_isolated_verdict(L6IsolatedRowObservation(
+            cgroup_safety_proven=True, sole_worker_proven=True, memory_max_bytes=1 << 30,
+            swap_max_bytes=0, oom_group=0, case=replace(iso, **stopped),
+        ))
+    else:
+        dec = decide_l06_shared_async_verdict(L6SharedAsyncRowObservation(
+            cgroup_safety_proven=True, sole_worker_proven=True, memory_max_bytes=1 << 30,
+            swap_max_bytes=0, oom_group=0, case=replace(sa, **stopped),
+        ))
+    assert dec.verdict is Verdict.INCONCLUSIVE
+    assert dec.reason is not None
+    assert 'oom_kill=not_read_after_stop' in dec.reason
+    assert 'docker_oom_killed=False' in dec.reason
+
+
+def test_l06_counter_type_after_container_stop() -> None:
+    from faults.tier1.tests.test_l06_child_oom import _oom_kill_counter
+
+    assert _oom_kill_counter(0, container_stopped=True) == OomKillCounterNotReadAfterStop()
+    assert _oom_kill_counter(2, container_stopped=True) == OomKillCounterRead(delta=2)
+    assert _oom_kill_counter(0, container_stopped=False) == OomKillCounterRead(delta=0)

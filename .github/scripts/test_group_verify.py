@@ -1274,3 +1274,24 @@ def test_the_summary_requires_the_release_line_wheels_job_only_for_its_rows() ->
     )
     assert 'release-line-wheels' not in group_verify.required_jobs(_scope_with(plain), [])
     assert 'release-line-wheels' in group_verify.required_jobs(_scope_with(plain, release_line), [])
+
+
+def test_the_fault_job_keeps_the_runner_kernel_log_before_the_artifact_upload() -> None:
+    steps = _workflow_jobs()['fault']['steps']
+    names = [step.get('name', '') for step in steps]
+    start = steps[0]
+    assert start['name'] == 'Record the job start'
+    assert 'FAULT_JOB_START' in start['run']
+    assert "date -u" in start['run']
+    keep = next(step for step in steps if step.get('name') == 'Keep the runner kernel log of the job')
+    assert keep['if'] == '${{ always() }}'
+    assert keep['continue-on-error'] is True
+    assert keep['timeout-minutes'] == 2
+    assert 'journalctl --dmesg --since "${FAULT_JOB_START}" --no-pager' in keep['run']
+    assert 'dmesg -T' in keep['run']
+    assert 'out/kernel.log' in keep['run']
+    assert names.index('Run the fault rows') < names.index(keep['name'])
+    assert names.index(keep['name']) < names.index('Upload the fault report and logs')
+    assert names.index(keep['name']) < names.index('Tear down the Compose stack')
+    upload = next(step for step in steps if step.get('name') == 'Upload the fault report and logs')
+    assert upload['with']['path'] == 'faults/${{ matrix.tier }}/out/**'
