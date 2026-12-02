@@ -357,3 +357,38 @@ command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_read
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rbackoff_" }
+
+
+# ---- horsies upgrade: the step that writes MIGRATING tries again after a lock wait ----
+
+[[check]]
+id = "migrating-deadline-after-lock-wait"
+file = "core/src/broker/release_line/upgrade/database.rs"
+find = '            WorkDeadline::caller_work_after_lock_wait(lock_wait.duration(), caller_work_bound);'
+replace = '            WorkDeadline::caller_work(caller_work_bound);'
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_migrating_step_that_meets_its_lock_wait_keeps_the_holder_session_and_settles_later broker::migrations::tests::a_migrating_step_that_meets_its_lock_wait_on_every_try_ends_with_the_tries_exhausted'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_mlockw_" }
+
+[[check]]
+id = "migrating-lock-wait-lost-session-fails"
+file = "core/src/broker/release_line/upgrade/database.rs"
+find = '            Err(unavailable(rollback))'
+replace = '            Ok(TransitionEnd::LockWaitMet { failure, lock_wait })'
+command = 'cargo test -p horsies-core --lib -- broker::release_line::upgrade::tests::a_transition_lock_wait_whose_rollback_failed_is_the_failure_of_the_rollback --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_mlockw_" }
+
+[[check]]
+id = "migrating-lock-wait-outside-advance-wait"
+file = "core/src/broker/release_line/upgrade/run.rs"
+find = '            DrainNext::AfterLockWait => {}'
+replace = '''            DrainNext::AfterLockWait => {
+                within_advance_wait(read, started, worker_bound.saturating_add(slack), from, own)?;
+            }'''
+command = 'cargo test -p horsies-core --lib -- broker::release_line::upgrade::tests::the_tries_of_migrating_that_meet_the_lock_wait_end_the_run broker::migrations::tests::a_migrating_step_that_meets_its_lock_wait_on_every_try_ends_with_the_tries_exhausted'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_mlockw_" }

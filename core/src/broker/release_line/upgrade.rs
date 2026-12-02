@@ -39,11 +39,14 @@
 //!    largest [`worker_wait_bound`] seen, plus [`drain_observation_slack`]):
 //!    [`UpgradeError::OlderLineWorkersLive`].
 //! 4. `horsies_begin_line_migration` writes `MIGRATING`, in one READ
-//!    COMMITTED transaction with `lock_timeout` = the caller work bound. A
-//!    worker that took its lock after the last read (`WORKERS_LIVE`)
-//!    returns to the drain; a lock wait met returns to the drain at most
+//!    COMMITTED transaction with `lock_timeout` = the caller work bound and
+//!    a deadline of that lock wait plus the caller work bound. A worker that
+//!    took its lock after the last read (`WORKERS_LIVE`) returns to the
+//!    drain; a lock wait met (an open transaction holds the line table)
+//!    rolls back on the holder session and returns to the drain at most
 //!    [`MIGRATING_LOCK_WAIT_TRIES`] times
-//!    ([`UpgradeError::LineTableLockWaitExhausted`]).
+//!    ([`UpgradeError::LineTableLockWaitExhausted`]). The advance wait does
+//!    not end the run after a lock wait met: the drain had ended.
 //! 5. The install under the install lock (`InstallLineRule::Upgrade`): the
 //!    pending migrations, the last one with `horsies_settle_line_advance`.
 //!    The settle runs alone only when the install applied no migration;
