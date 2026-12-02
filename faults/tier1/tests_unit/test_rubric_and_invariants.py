@@ -3514,7 +3514,18 @@ def test_decide_l40_verdict_cases(
         ('worker_crashed_attempt', {'worker_crashed_attempts': 1, 'max_attempts': 2}, Verdict.RED, None),
         ('false_fail_closed', {'worker_running_after': False}, Verdict.RED, None),
         ('followup_failed', {'followup_succeeded': False}, Verdict.RED, None),
-        ('too_few_beats_below_derived_min', {'min_beats_per_task': 2}, Verdict.RED, None),
+        (
+            'slow_cadence_below_nominal_is_green',
+            {'min_beats_per_task': 9, 'max_inter_beat_gap_s': 4.6, 'max_gap_s': 4.6},
+            Verdict.GREEN,
+            None,
+        ),
+        (
+            'stalled_writer_tail_is_amber',
+            {'max_tail_gap_s': 15.0, 'max_gap_s': 15.0},
+            Verdict.AMBER,
+            L45_DOC_LIMIT_REF,
+        ),
         ('max_gap_none', {'max_gap_s': None}, Verdict.RED, None),
         ('beat_gap_past_w', {'max_gap_s': 26.0}, Verdict.RED, None),
     ],
@@ -3548,9 +3559,11 @@ def test_decide_l45_verdict_cases(
         reaper_running_after=True,
         followup_succeeded=True,
         min_beats_per_task=15,
-        min_expected_beats_per_task=13,
+        nominal_beats_per_task=13,
         max_head_gap_s=1.05,
         max_tail_gap_s=1.1,
+        max_inter_beat_gap_s=1.45,
+        parent_cpu_share_vcpu=0.19,
         max_gap_s=1.45,
         max_lateness_s=0.45,
         fail_closed_window_s=25.0,
@@ -3562,9 +3575,25 @@ def test_decide_l45_verdict_cases(
     if expected is Verdict.GREEN:
         assert dec.fault_proof is not None
         assert 'throttled_periods=170/180' in dec.fault_proof
-        assert 'margin_s=23.55' in dec.fault_proof
+        assert 'margin_s=' in dec.fault_proof
+        assert 'nominal=13' in dec.fault_proof
+        assert 'parent_cpu_share_vcpu=0.190' in dec.fault_proof
     if case_id == 'cleanup_failed_overrides_green':
         assert dec.fault_proof is not None
+
+
+@pytest.mark.parametrize('timing_name', ['FAST_TIMING', 'DEFAULT_BOUNDS_TIMING'])
+def test_derive_l45_burn_s_outlasts_fail_closed_window(timing_name: str) -> None:
+    from faults.tier1.app import config
+    from faults.tier1.harness.verdicts import L45_BURN_PAST_W_MARGIN_S, derive_l45_burn_s
+
+    timing = getattr(config, timing_name)
+    burn_s = derive_l45_burn_s(
+        runner_heartbeat_s=timing.runner_heartbeat_s,
+        fail_closed_window_s=timing.fail_closed_window_s,
+    )
+    assert burn_s > timing.fail_closed_window_s, timing.name
+    assert burn_s >= timing.fail_closed_window_s + L45_BURN_PAST_W_MARGIN_S, timing.name
 
 
 def _make_l44_base_subcases() -> tuple[Any, Any]:

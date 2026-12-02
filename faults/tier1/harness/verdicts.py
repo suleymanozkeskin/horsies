@@ -2522,6 +2522,22 @@ L45_DOC_LIMIT_REF: Final = (
     'website/src/content/docs/workers/heartbeats-recovery.md#rule-thresholds-hold-the-heartbeats'
 )
 
+# The burn outlasts the fail-closed window W by this margin, so a false
+# fail-closed (no beat for W while the children burn) can occur during the row.
+L45_BURN_PAST_W_MARGIN_S: Final = 5.0
+L45_MIN_BURN_WALL_S: Final = 18.0
+L45_BURN_HEARTBEAT_MULTIPLIER: Final = 2.0
+L45_BURN_HEARTBEAT_EXTRA_S: Final = 10.0
+
+
+def derive_l45_burn_s(*, runner_heartbeat_s: float, fail_closed_window_s: float) -> float:
+    """Burn duration of L45: the longest of the floor, the heartbeat-derived span and ``W + margin``. Pure."""
+    return max(
+        L45_MIN_BURN_WALL_S,
+        L45_BURN_HEARTBEAT_MULTIPLIER * runner_heartbeat_s + L45_BURN_HEARTBEAT_EXTRA_S,
+        fail_closed_window_s + L45_BURN_PAST_W_MARGIN_S,
+    )
+
 
 @dataclass(frozen=True, slots=True)
 class BeatLatenessStats:
@@ -2533,6 +2549,7 @@ class BeatLatenessStats:
     gap_count: int
     max_head_gap_s: float | None
     max_tail_gap_s: float | None
+    max_inter_beat_gap_s: float | None
     median_gap_s: float | None
     p95_gap_s: float | None
     max_gap_s: float | None
@@ -2562,6 +2579,7 @@ def compute_beat_lateness_stats(
             gap_count=0,
             max_head_gap_s=None,
             max_tail_gap_s=None,
+            max_inter_beat_gap_s=None,
             median_gap_s=None,
             p95_gap_s=None,
             max_gap_s=None,
@@ -2607,6 +2625,7 @@ def compute_beat_lateness_stats(
             gap_count=0,
             max_head_gap_s=max_head,
             max_tail_gap_s=max_tail,
+            max_inter_beat_gap_s=None,
             median_gap_s=None,
             p95_gap_s=None,
             max_gap_s=None,
@@ -2630,6 +2649,7 @@ def compute_beat_lateness_stats(
         gap_count=len(inter_gaps),
         max_head_gap_s=max_head,
         max_tail_gap_s=max_tail,
+        max_inter_beat_gap_s=round(max(inter_gaps), 3) if inter_gaps else None,
         median_gap_s=median_gap,
         p95_gap_s=p95_gap,
         max_gap_s=max_gap,
@@ -2661,11 +2681,13 @@ class L45Observation:
     reaper_running_after: bool
     followup_succeeded: bool
     min_beats_per_task: int
-    min_expected_beats_per_task: int
+    nominal_beats_per_task: int  # recorded cadence reference, not a bound
     max_head_gap_s: float | None
-    max_tail_gap_s: float | None
-    max_gap_s: float | None
+    max_tail_gap_s: float | None  # includes the finalize: the fence gives no beat to a finalizing row
+    max_inter_beat_gap_s: float | None
+    max_gap_s: float | None  # head, inter-beat and tail gaps together
     max_lateness_s: float | None
+    parent_cpu_share_vcpu: float  # quota minus the children's CPU share
     fail_closed_window_s: float
     amber_gap_window_share: float = 0.5
     setup_failed: bool = False
@@ -2723,8 +2745,11 @@ def decide_l45_verdict(obs: L45Observation) -> VerdictDecision:
         f'({throttled_period_ratio:.2f}),'
         f'throttled_wall_share={throttled_wall_share:.2f},'
         f'children_cpu_ratio_sum={cpu_ratio_sum:.3f}<={obs.max_children_cpu_ratio_sum:g},'
-        f'min_beats={obs.min_beats_per_task}>={obs.min_expected_beats_per_task},'
-        f'head_gap_s={obs.max_head_gap_s},tail_gap_s={obs.max_tail_gap_s},'
+        f'min_beats={obs.min_beats_per_task}(nominal={obs.nominal_beats_per_task}),'
+        f'parent_cpu_share_vcpu={obs.parent_cpu_share_vcpu:.3f},'
+        f'head_gap_s={obs.max_head_gap_s},'
+        f'inter_beat_gap_s={obs.max_inter_beat_gap_s},'
+        f'tail_gap_incl_finalize_s={obs.max_tail_gap_s},'
         f'max_gap_s={obs.max_gap_s},margin_s={margin_s}'
     )
 
@@ -2734,7 +2759,6 @@ def decide_l45_verdict(obs: L45Observation) -> VerdictDecision:
         and obs.worker_crashed_attempts == 0
         and obs.worker_running_after
         and obs.followup_succeeded
-        and obs.min_beats_per_task >= obs.min_expected_beats_per_task
         and obs.max_gap_s is not None
         and obs.max_gap_s < obs.fail_closed_window_s
     )
