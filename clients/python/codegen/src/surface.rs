@@ -458,6 +458,12 @@ const INSTALL_OUTCOME: &str =
 const SEND_OUTCOME: &str = "Enqueued | DatabaseCoreEnqueueError";
 const SEND_IN_PREPARE_OUTCOME: &str =
     "SendInPrepared | DatabaseCoreEnqueueError | SendInHandleFailed";
+/// The outcome of `CoreHandle.recheck_send_in`.
+const SEND_IN_RECHECK_OUTCOME: &str = "SendInPrepared | SendInRefusalStands | SendInHandleFailed";
+const SEND_IN_RECHECK_PARAMETERS: &[StubParameter] = &[
+    positional("prepared", "SendInPrepared"),
+    positional("found", "uuid.UUID | None"),
+];
 const SEND_IN_ANSWER: &str = "SendInQueued | SendInKeyConflict | SendInClassNotRegistered | SendInLineAdvanced | SendInLineNotYetAdvanced | SendInOtherInstallation | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused";
 const SEND_IN_FAILURE_OUTCOME: &str = "SendInKeyConflict | SendInClassNotRegistered | SendInLineAdvanced | SendInLineNotYetAdvanced | SendInOtherInstallation | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused";
 const SEND_IN_FAILURE_PARAMETERS: &[StubParameter] = &[
@@ -785,6 +791,18 @@ const CORE_HANDLE_METHODS: &[StubFunction] = &[
         name: "prepare_send_in_async",
         parameters: ENQUEUE_PARAMETERS,
         returns: TypeText::FutureOf(SEND_IN_PREPARE_OUTCOME),
+        doc: "The awaitable form of the method above.",
+    },
+    StubFunction {
+        name: "recheck_send_in",
+        parameters: SEND_IN_RECHECK_PARAMETERS,
+        returns: TypeText::Plain(SEND_IN_RECHECK_OUTCOME),
+        doc: "After the statement of prepared found another installation id (found; None: the database\nholds no installation row), read the handle's own id again: SendInPrepared, the same send\non the id that the handle keeps from now on (run it once more in the caller's\ntransaction); SendInRefusalStands; or SendInHandleFailed. Reads only; nothing is written\nin the caller's transaction.",
+    },
+    StubFunction {
+        name: "recheck_send_in_async",
+        parameters: SEND_IN_RECHECK_PARAMETERS,
+        returns: TypeText::FutureOf(SEND_IN_RECHECK_OUTCOME),
         doc: "The awaitable form of the method above.",
     },
     StubFunction {
@@ -3689,9 +3707,16 @@ const HISTORY_CLASSES: &[StubClass] = &[
     },
     StubClass {
         name: "SendInHandleFailed",
-        doc: "The app's handle could not give what the send needs: the schema install, the client\nfamily check or the installation id. Nothing was sent; the caller's transaction is\nunchanged. retry is the core's rule.",
+        doc: "The app's handle could not give what the send needs: the schema install, the client\nfamily check or the installation id (also its second read after a statement found another\nid). Nothing was written in the caller's transaction. retry is the core's rule.",
         constructor: Constructor::NoConstructor,
         properties: &[property("message", "str"), RETRY_PROPERTY],
+        methods: &[],
+    },
+    StubClass {
+        name: "SendInRefusalStands",
+        doc: "The handle's own database does not hold the installation id that the statement found:\nthe refusal of the statement (SendInOtherInstallation) stands, and the handle keeps its\nid.",
+        constructor: Constructor::NoConstructor,
+        properties: &[],
         methods: &[],
     },
     StubClass {

@@ -18,6 +18,7 @@ use crate::core::history::rerun::operations::{
     rerun_first_statement, rerun_task_in_transaction, RegisteredTaskCodes, RerunCommand,
     RerunEnqueuePolicy, RerunError, RerunOutcome,
 };
+use crate::core::task::send_in::FoundInstallation;
 use crate::core::{EnqueueRetention, PostgresConfig, ResultSlot, TaskInfo};
 
 use crate::broker::core_rows::{
@@ -53,8 +54,8 @@ use crate::broker::client_family::{
     admit_family, recorded_family_from, ClientFamily, FamilyCheckError, FamilyCheckFailure,
 };
 use crate::broker::installation::{
-    read_installation_on, reset_installation_on, InstallationId, InstallationQueryFailure,
-    InstallationReset, RecordedInstallation,
+    read_installation_on, recheck_answer, reset_installation_on, InstallationId,
+    InstallationQueryFailure, InstallationRecheck, InstallationReset, RecordedInstallation,
 };
 use crate::broker::partition_maintenance::default_install_coverage;
 use crate::broker::process_listener::{
@@ -1585,11 +1586,12 @@ impl PostgresBroker {
 
     /// The installation of the database. The first read that finds the row
     /// is kept for the life of the handle, so a handle reads the id once; a
-    /// reset through this handle keeps the new id. A handle does not see a
-    /// reset from another process: it keeps the id it read until the
-    /// process restarts. `NotRecorded` and `NoInstallationTable` are not
-    /// kept, so the next call reads again. Reads only; runs on the main core
-    /// pool with its caller deadline; installs no schema.
+    /// reset through this handle keeps the new id. A reset from another
+    /// process changes the kept id only through
+    /// [`Self::recheck_installation`], after a statement in a caller's
+    /// transaction found the new id. `NotRecorded` and `NoInstallationTable`
+    /// are not kept, so the next call reads again. Reads only; runs on the
+    /// main core pool with its caller deadline; installs no schema.
     ///
     /// Errors: [`InstallationQueryFailure`] (nothing kept).
     pub async fn installation(&self) -> Result<RecordedInstallation, InstallationQueryFailure> {
@@ -1612,6 +1614,51 @@ impl PostgresBroker {
             RecordedInstallation::NotRecorded | RecordedInstallation::NoInstallationTable => {}
         }
         Ok(recorded)
+    }
+
+    /// Read the stored installation id once more, past the id that this
+    /// handle keeps, after a statement in a caller's transaction found
+    /// `found` where it expected the kept id. Reads only; runs on the main
+    /// core pool with its caller deadline; installs no schema.
+    ///
+    /// - `found` names an id, and the handle's own database holds it now:
+    ///   [`InstallationRecheck::Reset`]. The id was reset after this handle
+    ///   read it (`horsies installation reset`); the handle keeps the new id
+    ///   from now on, so each later command of the process carries it.
+    /// - Any other state of the handle's own database (another id, no row,
+    ///   no table): [`InstallationRecheck::Differs`]; the kept id does not
+    ///   change.
+    /// - `found` names no row: [`InstallationRecheck::Differs`] with no
+    ///   read. A reset never removes the row.
+    ///
+    /// The answer compares two reads of databases, so a caller's
+    /// transaction on another database is still refused. Concurrent calls
+    /// each keep the id that they read; a later command whose statement
+    /// finds a newer id reads again.
+    ///
+    /// Errors: [`InstallationQueryFailure`]; the kept id does not change.
+    pub async fn recheck_installation(
+        &self,
+        found: FoundInstallation,
+    ) -> Result<InstallationRecheck, InstallationQueryFailure> {
+        let found = match found {
+            FoundInstallation::Recorded(id) => id,
+            FoundInstallation::NotRecorded => return Ok(InstallationRecheck::Differs),
+        };
+        let open = self
+            .core
+            .pools()
+            .map_err(InstallationQueryFailure::PoolsNotReopened)?;
+        self.log_statement(&crate::broker::installation::READ_INSTALLATION);
+        let stored = read_installation_on(open.main()).await?;
+        let recheck = recheck_answer(found, stored);
+        match recheck {
+            InstallationRecheck::Reset { current } => {
+                *self.lock_kept_installation() = KeptInstallation::Read(current);
+            }
+            InstallationRecheck::Differs => {}
+        }
+        Ok(recheck)
     }
 
     /// Give the database a new installation id when `current` is the stored

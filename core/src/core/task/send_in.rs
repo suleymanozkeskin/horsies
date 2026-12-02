@@ -12,6 +12,13 @@
 //!   installation of the caller's handle before it writes. Every answer is
 //!   a row, so a refusal leaves the caller's transaction usable
 //!   ([`send_in_answer`]).
+//! - A statement that finds another installation id
+//!   ([`SendInRefusal::OtherInstallation`]) wrote nothing. The client then
+//!   asks the app's handle to read its own id again
+//!   ([`crate::PostgresBroker::recheck_installation`]): when the handle's
+//!   database holds the found id (an installation reset after the handle
+//!   read its id), the client runs the statement once more, on that id, in
+//!   the same caller's transaction. A second refusal is final.
 //! - A driver error of the statement is classified by its SQLSTATE
 //!   ([`classify_send_in_failure`]): a missing function or table is
 //!   [`TaskSendInError::HorsiesSchemaMissing`], or
@@ -265,7 +272,10 @@ pub enum SendInHandleError {
     /// family, or a failed read ([`BrokerError::is_retryable`]).
     #[error("the client family check failed: {0}")]
     ClientFamily(BrokerError),
-    /// The read of the installation id failed.
+    /// The read of the installation id failed: the first read of the
+    /// handle, or the second read after the statement found another id
+    /// ([`crate::PostgresBroker::recheck_installation`]; that statement
+    /// wrote nothing).
     #[error("the installation id read failed: {0}")]
     InstallationRead(InstallationQueryFailure),
     /// The horsies database holds no installation row.
@@ -430,7 +440,9 @@ pub enum TaskSendInError<E, I = CommandId> {
         reason: TransactionNotUsableReason,
     },
     /// The app's own handle could not give the client family check and the
-    /// installation id.
+    /// installation id. After a statement that found another installation
+    /// id, the second read of the handle's id failed: that statement wrote
+    /// nothing, and the transaction is usable.
     #[error("the app's handle could not connect: {0}")]
     HandleConnectFailed(SendInHandleError),
     /// The database admits a newer release line than this build's (`own_line`).
@@ -451,7 +463,11 @@ pub enum TaskSendInError<E, I = CommandId> {
         own_line: ReleaseLine,
     },
     /// The statement ran on a horsies database of another installation than
-    /// the app's handle.
+    /// the app's handle: after the statement, the handle read its own id
+    /// again, and its database does not hold `found`. A statement that found
+    /// the id of an installation reset that came after the handle read its
+    /// id ran once more on the new id and ends here only when that second
+    /// statement also found another id (a second reset).
     #[error(
         "the transaction of app database {database} runs on {found}, not on installation \
          {expected} of the app's handle"

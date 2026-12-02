@@ -17,6 +17,11 @@
 //! - `sendInFailure`: the error of a driver failure of the statement, by its
 //!   SQLSTATE (`PostgresBroker::send_in_failure`: a missing function or table
 //!   reads the stored release line on the app's handle).
+//! - `sendInRecheck`: after the statement found another installation id, the
+//!   handle's second read of its own database's id
+//!   (`PostgresBroker::recheck_installation`). On a reset it gives the same
+//!   send built on the id that the handle keeps now; the package runs it once
+//!   more in the caller's transaction.
 //! - `commandResult`: the answer of a task send by its command id
 //!   (`PostgresBroker::task_send_command_result`). Reads only.
 //! - `checkAppDatabases`: the core's rule of the app database names of an
@@ -45,9 +50,9 @@ use horsies_core::handle::CoreConnection as LazyHandle;
 use horsies_core::{
     AppDatabases, CallerTransactionAfter, CommandId, CommandReadError, CommandReadErrorCode,
     CommandReadHandleError, CommandResult, FailureCause, FoundInstallation, InstallationId,
-    LineAdvanceSeen, LineReadFailure, LineStage, ReleaseLine, SendInHandleError, SendInRetry,
-    SendInStatement, SqlStateCode, SqlStateOf, TaskSendApplied, TaskSendInError,
-    TaskSendInErrorCode, TaskSendRefused,
+    InstallationRecheck, LineAdvanceSeen, LineReadFailure, LineStage, ReleaseLine,
+    SendInHandleError, SendInRetry, SendInStatement, SqlStateCode, SqlStateOf, TaskSendApplied,
+    TaskSendInError, TaskSendInErrorCode, TaskSendRefused,
 };
 use napi::bindgen_prelude::Object;
 use napi::Env;
@@ -262,15 +267,26 @@ pub enum LineAdvanceSeenRecord {
 }
 
 /// The installation that the statement found.
-#[napi(
-    discriminant = "kind",
-    discriminant_case = "camelCase",
-    object_from_js = false
-)]
+#[napi(discriminant = "kind", discriminant_case = "camelCase")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FoundInstallationRecord {
     Recorded { installation_id: String },
     NotRecorded,
+}
+
+impl FoundInstallationRecord {
+    /// The core's value. An id text outside the canonical form is a defect
+    /// of the package, which took the text from an error of this module.
+    /// Pure.
+    pub(crate) fn found(&self) -> Result<FoundInstallation, BoundaryRefusal> {
+        match self {
+            Self::Recorded { installation_id } => {
+                uuid_of_text("found.installationId", installation_id)
+                    .map(|id| FoundInstallation::Recorded(InstallationId::from_uuid(id)))
+            }
+            Self::NotRecorded => Ok(FoundInstallation::NotRecorded),
+        }
+    }
 }
 
 /// The SQLSTATE of a driver error (the core's `SqlStateOf`).
@@ -481,6 +497,31 @@ pub enum SendInAnswerRecord {
     Failed {
         error: SendInErrorRecord,
     },
+}
+
+/// What the app's handle answers after the statement found another
+/// installation id.
+#[napi(
+    discriminant = "kind",
+    discriminant_case = "camelCase",
+    object_from_js = false
+)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SendInRecheckRecord {
+    /// The handle's database holds the found id (an installation reset after
+    /// the handle read its id): run `statement`, the same send on
+    /// `installation_id`, once more in the caller's transaction, then give its
+    /// row to `sendInAnswer` with `installationId`.
+    SendAgain {
+        statement: CallerStatementRecord,
+        installation_id: String,
+    },
+    /// The handle's database does not hold the found id: the refusal of the
+    /// first statement stands.
+    RefusalStands,
+    /// The second read of the handle's id failed (`HANDLE_CONNECT_FAILED`);
+    /// the first statement wrote nothing.
+    Failed { error: SendInErrorRecord },
 }
 
 /// The answer of a command, as the database records it.
@@ -748,6 +789,100 @@ fn answer_of(
             ),
         },
     })
+}
+
+/// The recheck of the installation id of the app's handle, after the
+/// statement of `request` found the installation `found` (the `found` of
+/// its `TRANSACTION_ON_OTHER_DATABASE` error), on `database` (an app
+/// database that the package resolved). In a task child through the child
+/// host's producer handle, else through `handle`. One read of the handle's
+/// own database. When the handle's database holds `found`, the handle keeps
+/// it from now on, and the answer holds the statement of the same send on
+/// it. Never touches the caller's transaction. A value that breaks a
+/// boundary rule resolves with `CLIENT_DEFECT`.
+#[napi(ts_return_type = "Promise<NativeEnvelope<SendInRecheckRecord>>")]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "napi-rs passes the arguments of a JavaScript call by value"
+)]
+pub fn send_in_recheck<'env>(
+    env: &'env Env,
+    handle: &CoreHandle,
+    request: EnqueueRequest,
+    trace: TraceArgument,
+    found: FoundInstallationRecord,
+    database: String,
+) -> napi::Result<Object<'env>> {
+    let producer = ProducerHandle::of_process(handle);
+    let checked = guarded_start(SEND_IN_SUBJECT, || {
+        recheck_arguments(request, trace, &found, &database).map_err(NativeThrown::from)
+    });
+    match checked {
+        Err(thrown) => thrown_now::<SendInRecheckRecord>(env, thrown),
+        Ok((command, found)) => {
+            spawn_operation(env, SEND_IN_SUBJECT, CallKind::Read, move |_core| {
+                recheck_operation(producer, command, found)
+            })
+        }
+    }
+}
+
+/// The checked command and the found installation of a recheck. The app
+/// database name is checked and dropped: the recheck reads the handle's own
+/// database. Pure.
+fn recheck_arguments(
+    request: EnqueueRequest,
+    trace: TraceArgument,
+    found: &FoundInstallationRecord,
+    database: &str,
+) -> Result<(EnqueueCommand, FoundInstallation), BoundaryRefusal> {
+    let _database = app_database_name(database)?;
+    Ok((send_in_command(request, trace)?, found.found()?))
+}
+
+/// The recheck on the core runtime. Panics when the handle has no connected
+/// broker (the prepare of the same send connected it, and a handle keeps its
+/// connected broker for its life) or when the command that the prepare
+/// accepted no longer passes the core's checks.
+async fn recheck_operation(
+    producer: ProducerHandle,
+    command: EnqueueCommand,
+    found: FoundInstallation,
+) -> SendInRecheckRecord {
+    let handle = producer.lazy_handle();
+    let broker = match handle.broker().await {
+        Ok(broker) => broker,
+        Err(error) => panic!(
+            "the prepare of the send connected this handle, and a handle keeps its connected broker: {error}"
+        ),
+    };
+    match broker.recheck_installation(found).await {
+        Ok(InstallationRecheck::Reset { current }) => send_again_record(handle, &command, current),
+        Ok(InstallationRecheck::Differs) => SendInRecheckRecord::RefusalStands,
+        Err(failure) => SendInRecheckRecord::Failed {
+            error: error_record(TaskSendInError::<KeptByCaller>::HandleConnectFailed(
+                SendInHandleError::InstallationRead(failure),
+            )),
+        },
+    }
+}
+
+/// The statement of `command` on `installation`, as the handle's manifest
+/// builds it. Pure. Panics as [`recheck_operation`].
+fn send_again_record(
+    handle: &LazyHandle,
+    command: &EnqueueCommand,
+    installation: InstallationId,
+) -> SendInRecheckRecord {
+    let send = checked_send(handle.manifest().send.retain_rerun_input_default, command)
+        .unwrap_or_else(|error| {
+            panic!("the request is the one that prepareSendIn accepted: {error}")
+        });
+    let statement = send_in_statement(&send, installation);
+    SendInRecheckRecord::SendAgain {
+        statement: statement_record(statement.statement()),
+        installation_id: text_of_uuid(installation.as_uuid()),
+    }
 }
 
 /// The app database name `text`, which the package resolved against the

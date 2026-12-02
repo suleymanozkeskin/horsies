@@ -593,10 +593,12 @@ The installation id of the database. One row. Migration 1013 writes it; no later
 | `installation_id` | `uuid` | The id of the database |
 | `recorded_at` | `timestamptz` | When the id was written: by the migration, or by the last reset |
 
-A handle reads the id once and keeps it; `check --live` prints it. `horsies_reset_installation(p_current)` writes a
-new id only when the stored id is `p_current` (`RESET`); it answers `CURRENT_DIFFERS` with the stored id, or
-`NOT_RECORDED` for a table with no row, and writes nothing. The command `installation reset` calls it. The row
-replicates, so a promoted standby keeps the id; a database restored from a dump keeps it too, until it is reset.
+A handle reads the id once and keeps it; `check --live` prints it. When a send in a caller's transaction finds
+another id, the handle reads its id again and keeps the new one if its own database stores it.
+`horsies_reset_installation(p_current)` writes a new id only when the stored id is `p_current` (`RESET`); it
+answers `CURRENT_DIFFERS` with the stored id, or `NOT_RECORDED` for a table with no row, and writes nothing. The
+command `installation reset` calls it. The row replicates, so a promoted standby keeps the id; a database restored
+from a dump keeps it too, until it is reset.
 
 ## horsies_command_answers
 
