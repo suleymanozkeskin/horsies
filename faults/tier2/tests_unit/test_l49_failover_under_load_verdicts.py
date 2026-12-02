@@ -3,136 +3,542 @@
 from __future__ import annotations
 
 import asyncio
+import configparser
 import importlib.util
 import re
 import struct
 import sys
+import time
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
+
+import pytest
 
 from faults.runner.manifest import Ok, Requirement, RunnerKind, load_manifest
 from faults.runner.resolve import _extract_fault_row_markers
+from faults.tier1.app import config as cfg
 from faults.tier1.app.config import load_profile_timing
+from faults.tier1.harness.docker_ctl import ContainerState
 from faults.tier1.harness.report import Verdict
-from faults.tier2.harness.verdicts import (
-    L49_BYTES_VARIANT_ENDS_PER_WORKER,
+from faults.tier2.app.l49_profile import (
+    L49_CHILD_POOL_CONNECTIONS,
+    L49_FLUSHER_BOUND,
+    L49_PARENT_POOL_CONNECTIONS,
+    L49_PGBOUNCER_MAX_CLIENTS,
     L49_SEATS_PER_WORKER,
     L49_WORKER_COUNT,
+)
+from faults.tier2.harness.l49_observe import (
+    SpanEventsPoller,
+    SpanEventsRead,
+    SpanEventsReadFailed,
+    WorkerSampleTracker,
+    final_sample,
+    parse_span_ended_events,
+    read_span_ended_events,
+    worker_lifecycle,
+)
+from faults.tier2.harness.verdicts import (
+    L49_BYTES_VARIANT_ENDS_PER_WORKER,
     L49AboveBudgetObservation,
+    L49Drain,
+    L49FailoverFacts,
+    L49FinalSample,
+    L49FinalSampleMissing,
+    L49OutageNotSampled,
+    L49OutageSamples,
+    L49OversizedEnd,
     L49PastSpanObservation,
     L49ShortFailoverObservation,
-    L49WorkerSummary,
+    L49Variant,
+    L49WorkerEnd,
+    L49WorkerObservation,
+    OversizedSendProof,
+    RssSlope,
+    RssSlopeNotComputable,
     Tier2VerdictReason,
+    WireTapSummary,
+    WorkerLifecycle,
     decide_l49_above_budget_verdict,
     decide_l49_past_span_verdict,
     decide_l49_short_failover_verdict,
     derive_l49_bounds,
+    l49_held_landing_s,
+    l49_worker_memory_limit_bytes,
+    prove_oversized_send,
 )
 from faults.tier2.harness.wire_tap import (
-    FUSED_BATCH_MAX_BYTES,
-    FUSED_BATCH_MAX_ROWS,
+    RELAY_SHUTDOWN_TIMEOUT_S,
+    TAP_STOP_TIMEOUT_S,
+    BindDecoded,
+    BindNotDecoded,
+    BindNotDecodedCause,
     FusedWriteEvent,
+    L49WorkerMetricsSnapshot,
+    PgBouncerPoolAbsent,
+    PgBouncerPoolStats,
     PgWireTapServer,
-    audit_fused_write_events,
+    StatementEnd,
+    TapStopped,
+    WireTapReadError,
+    _event_to_wire,
+    audit_fused_batches,
     compute_ols_slope,
+    count_sends_above,
     parse_l49_worker_metrics,
     parse_pg_array_dim,
-    parse_pgbouncer_show_pools_maxwait,
+    parse_pgbouncer_show_pools,
+    parse_startup_application_name,
+    parse_wire_tap_events,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
+CORE_SRC = REPO_ROOT / 'core' / 'src'
 FAST_TIMING = load_profile_timing('fast')
 DEFAULT_TIMING = load_profile_timing('default-bounds')
+MIB = 1024 * 1024
+L49_SERVICES = tuple(f'worker-l49-{i}' for i in range(1, L49_WORKER_COUNT + 1))
 
 
-def _clean_workers(
-    *,
-    profile: str = 'fast',
-    variant: str = 'bytes-fill',
-) -> tuple[L49WorkerSummary, ...]:
-    bounds = derive_l49_bounds(FAST_TIMING if profile == 'fast' else DEFAULT_TIMING)
-    ends = L49_BYTES_VARIANT_ENDS_PER_WORKER if variant == 'bytes-fill' else L49_SEATS_PER_WORKER
-    peak_bytes = (
-        ends * bounds.bytes_variant_payload_bytes
-        if variant == 'bytes-fill'
-        else ends * bounds.count_variant_payload_bytes
-    )
-    return tuple(
-        L49WorkerSummary(
-            service=f'worker-l49-{i}',
-            peak_held_ends=ends,
-            peak_held_bytes=peak_bytes,
-            final_held_ends=0,
-            final_held_bytes=0,
-            unheld_ends_delta=0,
-            span_ended_delta=0,
-            queue_full_delta=0,
-            parent_rss_growth_bytes=peak_bytes + 4 * 1024 * 1024,
-            child_rss_slope_bytes_per_end=64_000.0,
-            stayed_running_zero_restarts=True,
-            gate_closed_no_claim_verified=True,
-        )
-        for i in range(1, L49_WORKER_COUNT + 1)
-    )
+# --------------------------------------------------------------------------- #
+# Pins against core/src and the row's configuration facts
+# --------------------------------------------------------------------------- #
 
 
-def _clean_short_obs(
-    *,
-    profile: str = 'fast',
-    variant: str = 'bytes-fill',
-) -> L49ShortFailoverObservation:
-    bounds = derive_l49_bounds(FAST_TIMING if profile == 'fast' else DEFAULT_TIMING)
-    ends = L49_BYTES_VARIANT_ENDS_PER_WORKER if variant == 'bytes-fill' else L49_SEATS_PER_WORKER
-    total = L49_WORKER_COUNT * ends
-    return L49ShortFailoverObservation(
-        variant=variant,
-        bounds=bounds,
+def test_finalize_and_pool_mirrors_pinned_to_core() -> None:
+    batch_rs = (CORE_SRC / 'worker' / 'finalize_batch.rs').read_text(encoding='utf-8')
+    assert f'pub const FUSED_BATCH_MAX_ROWS: usize = {cfg.FUSED_BATCH_MAX_ROWS};' in batch_rs
+    assert (
+        f'pub(crate) const FUSED_BATCH_MAX_BYTES: ByteSize = '
+        f'ByteSize::from_mebibytes({cfg.FUSED_BATCH_MAX_BYTES // MIB});'
+    ) in batch_rs
+    # A surge flusher starts only when FUSED_BATCH_MAX_ROWS rows wait.
+    assert 'self.running.surge < bounds.surge && self.queue.len() >= FUSED_BATCH_MAX_ROWS,' in batch_rs
+    assert '.checked_sub(PARENT_POOL_CLAIM_CONNECTIONS)' in batch_rs
+    assert 'const STEADY_FLUSHERS: usize = FINALIZE_BATCH_FLUSHERS as usize;' in batch_rs
+
+    batch_tests_rs = (CORE_SRC / 'worker' / 'finalize_batch' / 'tests.rs').read_text(encoding='utf-8')
+    assert 'async fn no_surge_flusher_starts_in_the_reconnect_ramp()' in batch_tests_rs
+
+    flush_rs = (CORE_SRC / 'worker' / 'reconnect_flush.rs').read_text(encoding='utf-8')
+    assert (
+        f'pub(crate) const RECONNECT_JITTER: Duration = '
+        f'Duration::from_secs({cfg.RECONNECT_JITTER_MS // 1_000});'
+    ) in flush_rs
+    assert 'pub(crate) const RECONNECT_RAMP: Duration = RECONNECT_JITTER;' in flush_rs
+
+    sizing_rs = (CORE_SRC / 'core' / 'config' / 'child_sizing.rs').read_text(encoding='utf-8')
+    assert f'pub const FINALIZE_BATCH_FLUSHERS: u32 = {cfg.FINALIZE_BATCH_FLUSHERS};' in sizing_rs
+    assert f'pub const PARENT_POOL_CLAIM_CONNECTIONS: u32 = {cfg.PARENT_POOL_CLAIM_CONNECTIONS};' in sizing_rs
+    assert (
+        f'pub const SHARED_ASYNC_SEATS_PER_POOL_CONNECTION: u32 = {cfg.SHARED_ASYNC_SEATS_PER_POOL_CONNECTION};'
+    ) in sizing_rs
+    assert f'pub const POOL_CONNECTIONS_FLOOR: u32 = {cfg.POOL_CONNECTIONS_FLOOR};' in sizing_rs
+    assert (
+        f'pub const SHARED_ASYNC_POOL_CONNECTIONS_CAP: u32 = {cfg.SHARED_ASYNC_POOL_CONNECTIONS_CAP};'
+    ) in sizing_rs
+
+    pool_rs = (CORE_SRC / 'db' / 'pool.rs').read_text(encoding='utf-8')
+    assert (
+        f'pub const WORKER_RESERVED_CONNECTIONS: NonZeroU32 = '
+        f'match NonZeroU32::new({cfg.WORKER_RESERVED_CONNECTIONS}) {{'
+    ) in pool_rs
+    assert 'Reserve::KeepFree(kept) => self.size.get() - kept.get(),' in pool_rs
+
+    beats_rs = (CORE_SRC / 'worker' / 'runner_beats.rs').read_text(encoding='utf-8')
+    assert (
+        f'sizing: PoolSizing::new({cfg.RUNNER_HEARTBEAT_POOL_CONNECTIONS}, Reserve::NoReserve)'
+    ) in beats_rs
+
+    span_rs = (CORE_SRC / 'worker' / 'end_write_span.rs').read_text(encoding='utf-8')
+    assert 'SingleSendSpan(statement_bound.min(finalizing_stale_threshold))' in span_rs
+
+
+def test_l49_profile_derives_pools_flushers_and_the_pgbouncer_pool() -> None:
+    assert cfg.shared_async_pool_connections(L49_SEATS_PER_WORKER) == L49_CHILD_POOL_CONNECTIONS == 2
+    assert cfg.finalize_flusher_bound(L49_PARENT_POOL_CONNECTIONS) == L49_FLUSHER_BOUND == 5
+    with pytest.raises(ValueError):
+        cfg.finalize_flusher_bound(cfg.WORKER_RESERVED_CONNECTIONS + cfg.PARENT_POOL_CLAIM_CONNECTIONS)
+    with pytest.raises(ValueError):
+        cfg.shared_async_pool_connections(0)
+    assert L49_PGBOUNCER_MAX_CLIENTS == 44
+
+    # maxwait < I holds by configuration: PgBouncer has a server connection for every client.
+    ini = configparser.ConfigParser()
+    ini.read(REPO_ROOT / 'faults' / 'tier2' / 'pgbouncer' / 'pgbouncer-l49.ini', encoding='utf-8')
+    assert ini.getint('pgbouncer', 'default_pool_size') == L49_PGBOUNCER_MAX_CLIENTS
+    assert ini.getint('pgbouncer', 'reserve_pool_size') == 0
+    assert ini.getint('pgbouncer', 'max_client_conn') >= L49_PGBOUNCER_MAX_CLIENTS
+    assert ini.get('pgbouncer', 'pool_mode') == 'transaction'
+
+    # RECONNECT_RAMP is not exercised: one worker queues at most its held ends plus its tasks in
+    # flight (2 x seats), below the surge threshold.
+    assert 2 * L49_SEATS_PER_WORKER < cfg.FUSED_BATCH_MAX_ROWS
+
+
+def test_derive_l49_bounds_both_profiles() -> None:
+    fast = derive_l49_bounds(FAST_TIMING)
+    assert fast.held_budget_bytes == 32 * MIB
+    assert fast.share_bytes == 2 * MIB
+    assert fast.bytes_variant_gate_close_ends == 8
+    assert fast.held_budget_bytes - 8 * fast.bytes_variant_payload_bytes < fast.share_bytes
+    assert fast.above_budget_payload_bytes == 40 * MIB
+    assert fast.parent_rss_growth_bound_bytes == (32 + 4 + 40) * MIB
+    assert fast.statement_bound_s == 1.0
+    assert fast.single_send_end_bound_s == 11.0
+    assert fast.short_outage_s == 15.0
+    assert fast.short_outage_s < fast.held_span_s < fast.past_span_outage_s
+
+    default = derive_l49_bounds(DEFAULT_TIMING)
+    assert default.held_budget_bytes == 256 * MIB
+    assert default.share_bytes == 16 * MIB
+    assert default.above_budget_payload_bytes == 300 * MIB
+    assert default.parent_rss_growth_bound_bytes == (256 + 4 + 40) * MIB
+    assert default.statement_bound_s == 30.0
+    assert default.single_send_end_bound_s == 40.0
+    assert default.short_outage_s == 80.0
+    assert default.short_outage_s < default.held_span_s < default.past_span_outage_s
+
+
+def test_held_landing_keeps_the_short_outage_inside_the_span() -> None:
+    assert l49_held_landing_s(outage_s=15.0, held_span_s=25.0) == 24.5
+    assert l49_held_landing_s(outage_s=80.0, held_span_s=95.0) == 92.0
+    # The row definition's 20 s on fast leaves no time: confirmation at 25 s, the end of the span.
+    assert l49_held_landing_s(outage_s=20.0, held_span_s=25.0) > 25.0
+
+
+def test_worker_memory_limit_derivation() -> None:
+    fast = derive_l49_bounds(FAST_TIMING)
+    default = derive_l49_bounds(DEFAULT_TIMING)
+    assert l49_worker_memory_limit_bytes(
+        fast,
+        payload_bytes=fast.bytes_variant_payload_bytes,
+        results_per_worker=8,
+    ) == 512 * MIB + fast.parent_rss_growth_bound_bytes + 5 * 8 * fast.bytes_variant_payload_bytes
+    assert l49_worker_memory_limit_bytes(
+        default,
+        payload_bytes=default.above_budget_payload_bytes,
+        results_per_worker=1,
+    ) == (512 + 300 + 1500) * MIB
+
+
+# --------------------------------------------------------------------------- #
+# L49-bytes-fill / L49-count-fill decider
+# --------------------------------------------------------------------------- #
+
+
+def _failover() -> L49FailoverFacts:
+    return L49FailoverFacts(
         pre_sync_primary_ready=True,
         primary_killed_fenced=True,
         primary_remained_fenced=True,
         standby_promoted_new_timeline=True,
         proxies_repointed_verified=True,
+    )
+
+
+def _clean_tap() -> WireTapSummary:
+    return WireTapSummary(statements=16, decoded_statements=16, violating_batches=0, events_dropped=0, unexpected_errors=0)
+
+
+def _final(**overrides: Any) -> L49FinalSample:
+    base = L49FinalSample(held_ends=0, held_bytes=0, unheld_ends_delta=0, span_ended_delta=0, queue_full_delta=0)
+    return replace(base, **overrides)
+
+
+def _clean_workers(*, profile: str = 'fast', variant: L49Variant = L49Variant.BYTES_FILL) -> tuple[L49WorkerObservation, ...]:
+    bounds = derive_l49_bounds(FAST_TIMING if profile == 'fast' else DEFAULT_TIMING)
+    match variant:
+        case L49Variant.BYTES_FILL:
+            ends, peak_bytes = 8, 8 * bounds.bytes_variant_payload_bytes
+        case L49Variant.COUNT_FILL:
+            ends, peak_bytes = 16, 16 * bounds.count_variant_payload_bytes
+    return tuple(
+        L49WorkerObservation(
+            service=svc,
+            lifecycle=WorkerLifecycle.STAYED_UP,
+            outage=L49OutageSamples(
+                count=40,
+                peak_held_ends=ends,
+                peak_held_bytes=peak_bytes,
+                parent_rss_growth_bytes=peak_bytes + 4 * MIB,
+                child_rss_slope=RssSlope(bytes_per_end=64_000.0),
+                drain=L49Drain.DRAINED_WITHIN_SPAN,
+            ),
+            final=_final(),
+        )
+        for svc in L49_SERVICES
+    )
+
+
+def _clean_short_obs(*, profile: str = 'fast', variant: L49Variant = L49Variant.BYTES_FILL) -> L49ShortFailoverObservation:
+    bounds = derive_l49_bounds(FAST_TIMING if profile == 'fast' else DEFAULT_TIMING)
+    ends = 8 if variant is L49Variant.BYTES_FILL else 16
+    total = L49_WORKER_COUNT * ends
+    return L49ShortFailoverObservation(
+        variant=variant,
+        bounds=bounds,
+        failover=_failover(),
         all_64_seats_occupied_pre_fault=True,
         actual_outage_s=bounds.short_outage_s + 0.1,
-        wire_tap_statements_observed=16,
-        wire_tap_violating_batches=0,
-        wire_tap_ramp_violating_workers=(),
-        pgbouncer_pool_stats_sampled=True,
-        pgbouncer_peak_maxwait_s=0.12,
+        wire_tap=_clean_tap(),
         workers=_clean_workers(profile=profile, variant=variant),
         expected_held_tasks=total,
         held_tasks_completed_exact_once=total,
         held_tasks_worker_recorded=total,
-        held_drained_within_span=True,
         all_remaining_tasks_completed=True,
         setup_failed=False,
         post_fault_error=None,
     )
 
 
+def _with_worker0(obs: L49ShortFailoverObservation, **overrides: Any) -> L49ShortFailoverObservation:
+    return replace(obs, workers=(replace(obs.workers[0], **overrides), *obs.workers[1:]))
+
+
+def _with_outage0(obs: L49ShortFailoverObservation, **overrides: Any) -> L49ShortFailoverObservation:
+    outage = obs.workers[0].outage
+    assert isinstance(outage, L49OutageSamples)
+    return _with_worker0(obs, outage=replace(outage, **overrides))
+
+
+def test_short_failover_green_for_both_profiles_and_variants() -> None:
+    for profile in ('fast', 'default-bounds'):
+        for variant in L49Variant:
+            res = decide_l49_short_failover_verdict(_clean_short_obs(profile=profile, variant=variant))
+            assert res.verdict is Verdict.GREEN, (profile, variant)
+            assert res.reason == Tier2VerdictReason.ALL_CHECKS_PASSED.value
+            assert res.fault_proof
+
+
+def test_short_failover_setup_failed_wins() -> None:
+    res = decide_l49_short_failover_verdict(replace(_clean_short_obs(), setup_failed=True, post_fault_error='x'))
+    assert res.verdict is Verdict.SETUP_FAILED
+
+
+@pytest.mark.parametrize(
+    ('mutate', 'reason'),
+    [
+        (lambda o: replace(o, post_fault_error='err'), Tier2VerdictReason.POST_FAULT_HARNESS_ERROR),
+        (lambda o: replace(o, failover=replace(o.failover, pre_sync_primary_ready=False)), Tier2VerdictReason.SYNC_PRECONDITION_NOT_MET),
+        (lambda o: replace(o, all_64_seats_occupied_pre_fault=False), Tier2VerdictReason.WORKER_LOAD_NOT_PROVEN),
+        (lambda o: replace(o, workers=o.workers[:3]), Tier2VerdictReason.WORKER_LOAD_NOT_PROVEN),
+        (lambda o: replace(o, failover=replace(o.failover, primary_killed_fenced=False)), Tier2VerdictReason.PRIMARY_FENCE_BROKEN),
+        (lambda o: replace(o, failover=replace(o.failover, primary_remained_fenced=False)), Tier2VerdictReason.PRIMARY_FENCE_BROKEN),
+        (lambda o: replace(o, failover=replace(o.failover, standby_promoted_new_timeline=False)), Tier2VerdictReason.STANDBY_PROMOTION_NOT_PROVEN),
+        (lambda o: replace(o, failover=replace(o.failover, proxies_repointed_verified=False)), Tier2VerdictReason.PROXY_TRANSITION_NOT_PROVEN),
+        (lambda o: replace(o, actual_outage_s=None), Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS),
+        (lambda o: replace(o, actual_outage_s=2.0), Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS),
+        (lambda o: replace(o, actual_outage_s=o.bounds.held_span_s), Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS),
+        (lambda o: _with_worker0(o, outage=L49OutageNotSampled(scrape_failures=70)), Tier2VerdictReason.WORKER_OUTAGE_SAMPLE_MISSING),
+        (lambda o: _with_worker0(o, final=L49FinalSampleMissing(scrape_failures=3)), Tier2VerdictReason.WORKER_FINAL_SAMPLE_MISSING),
+        (lambda o: _with_outage0(o, drain=L49Drain.NOT_SAMPLED_AT_SPAN_END), Tier2VerdictReason.WORKER_DRAIN_SAMPLE_MISSING),
+        (lambda o: replace(o, wire_tap=replace(o.wire_tap, decoded_statements=0)), Tier2VerdictReason.WIRE_TAP_NOT_PROVEN),
+        (lambda o: replace(o, wire_tap=replace(o.wire_tap, events_dropped=1)), Tier2VerdictReason.WIRE_TAP_NOT_PROVEN),
+        (lambda o: replace(o, wire_tap=replace(o.wire_tap, unexpected_errors=1)), Tier2VerdictReason.WIRE_TAP_NOT_PROVEN),
+        (lambda o: _with_outage0(o, child_rss_slope=RssSlopeNotComputable(samples=1)), Tier2VerdictReason.RSS_SAMPLE_NOT_PROVEN),
+    ],
+)
+def test_short_failover_inconclusive_before_red(mutate: Any, reason: Tier2VerdictReason) -> None:
+    # Each gate also carries a product violation: INCONCLUSIVE is checked first.
+    obs = mutate(replace(_clean_short_obs(), wire_tap=replace(_clean_tap(), violating_batches=2)))
+    res = decide_l49_short_failover_verdict(obs)
+    assert res.verdict is Verdict.INCONCLUSIVE
+    assert res.reason == reason.value
+    assert res.fault_proof is None
+
+
+@pytest.mark.parametrize('lifecycle', [WorkerLifecycle.OOM_KILLED, WorkerLifecycle.EXITED_OR_RESTARTED])
+def test_short_failover_worker_not_up_is_red_before_sample_gaps(lifecycle: WorkerLifecycle) -> None:
+    obs = _with_worker0(
+        _clean_short_obs(),
+        lifecycle=lifecycle,
+        outage=L49OutageNotSampled(scrape_failures=9),
+        final=L49FinalSampleMissing(scrape_failures=3),
+    )
+    res = decide_l49_short_failover_verdict(obs)
+    assert res.verdict is Verdict.RED
+    assert res.reason == Tier2VerdictReason.PRODUCT_DEFECT.value
+    assert res.fault_proof is not None and f'worker-l49-1={lifecycle.value}' in res.fault_proof
+
+
+@pytest.mark.parametrize(
+    'mutate',
+    [
+        lambda o: replace(o, wire_tap=replace(o.wire_tap, violating_batches=1)),
+        lambda o: replace(o, held_tasks_completed_exact_once=31),
+        lambda o: replace(o, held_tasks_worker_recorded=31),
+        lambda o: replace(o, all_remaining_tasks_completed=False),
+        lambda o: _with_outage0(o, peak_held_ends=17),
+        lambda o: _with_outage0(o, peak_held_ends=7),
+        lambda o: _with_outage0(o, peak_held_bytes=33 * MIB),
+        lambda o: _with_outage0(o, peak_held_bytes=29 * MIB),
+        lambda o: _with_outage0(o, parent_rss_growth_bytes=90 * MIB),
+        lambda o: _with_outage0(o, child_rss_slope=RssSlope(bytes_per_end=2_000_000.0)),
+        lambda o: _with_outage0(o, drain=L49Drain.HELD_AT_SPAN_END),
+        lambda o: _with_worker0(o, final=_final(held_ends=1)),
+        lambda o: _with_worker0(o, final=_final(held_bytes=1)),
+        lambda o: _with_worker0(o, final=_final(queue_full_delta=1)),
+    ],
+)
+def test_short_failover_bytes_fill_red_paths(mutate: Any) -> None:
+    res = decide_l49_short_failover_verdict(mutate(_clean_short_obs()))
+    assert res.verdict is Verdict.RED
+    assert res.reason == Tier2VerdictReason.PRODUCT_DEFECT.value
+    assert res.fault_proof
+
+
+def test_short_failover_count_fill_needs_sixteen_held_ends() -> None:
+    obs = _with_outage0(_clean_short_obs(variant=L49Variant.COUNT_FILL), peak_held_ends=15)
+    assert decide_l49_short_failover_verdict(obs).verdict is Verdict.RED
+
+
+# --------------------------------------------------------------------------- #
+# L49-above-budget decider
+# --------------------------------------------------------------------------- #
+
+
+def _oversized(**overrides: Any) -> tuple[L49OversizedEnd, ...]:
+    return tuple(
+        replace(
+            L49OversizedEnd(
+                service=svc,
+                send_proof=OversizedSendProof.SPAN_ENDED_BEFORE_REPOINT,
+                sends_on_wire=1,
+                span_ended_event=True,
+                recovered_worker_crashed=True,
+                single_attempt=True,
+            ),
+            **(overrides if svc == L49_SERVICES[0] else {}),
+        )
+        for svc in L49_SERVICES
+    )
+
+
+def _worker_ends(**final_overrides: Any) -> tuple[L49WorkerEnd, ...]:
+    return tuple(
+        L49WorkerEnd(
+            service=svc,
+            lifecycle=WorkerLifecycle.STAYED_UP,
+            final=_final(**{'unheld_ends_delta': 1, **(final_overrides if svc == L49_SERVICES[0] else {})}),
+        )
+        for svc in L49_SERVICES
+    )
+
+
 def _clean_above_obs(*, profile: str = 'fast') -> L49AboveBudgetObservation:
-    bounds = derive_l49_bounds(FAST_TIMING if profile == 'fast' else DEFAULT_TIMING)
     return L49AboveBudgetObservation(
-        bounds=bounds,
-        pre_sync_primary_ready=True,
-        primary_killed_fenced=True,
-        primary_remained_fenced=True,
-        standby_promoted_new_timeline=True,
-        proxies_repointed_verified=True,
+        bounds=derive_l49_bounds(FAST_TIMING if profile == 'fast' else DEFAULT_TIMING),
+        failover=_failover(),
         all_64_seats_occupied_pre_fault=True,
-        expected_oversized_tasks=L49_WORKER_COUNT,
-        total_unheld_ends_delta=L49_WORKER_COUNT,
-        total_queue_full_delta=0,
-        oversized_span_ended_events=L49_WORKER_COUNT,
-        oversized_worker_crashed_by_recovery=L49_WORKER_COUNT,
-        oversized_single_attempt_count=L49_WORKER_COUNT,
-        wire_tap_violating_batches=0,
-        workers_all_alive_zero_restarts=True,
-        workers_final_held_zero=True,
+        oversized_ends=_oversized(),
+        workers=_worker_ends(),
+        span_events_read=True,
+        wire_tap=_clean_tap(),
         reaper_alive_zero_restarts=True,
         setup_failed=False,
         post_fault_error=None,
     )
+
+
+def test_above_budget_green_and_setup_failed() -> None:
+    for profile in ('fast', 'default-bounds'):
+        res = decide_l49_above_budget_verdict(_clean_above_obs(profile=profile))
+        assert res.verdict is Verdict.GREEN
+        assert res.fault_proof
+    proofs = _oversized(send_proof=OversizedSendProof.UNHELD_COUNTED_BEFORE_SEND_BOUND)
+    assert decide_l49_above_budget_verdict(replace(_clean_above_obs(), oversized_ends=proofs)).verdict is Verdict.GREEN
+    assert decide_l49_above_budget_verdict(replace(_clean_above_obs(), setup_failed=True)).verdict is Verdict.SETUP_FAILED
+
+
+def test_above_budget_send_after_the_repoint_is_inconclusive_not_red() -> None:
+    # An oversized end sent after the repoint succeeded: no span-ended event, COMPLETED, not recovered.
+    late = _oversized(
+        send_proof=OversizedSendProof.NOT_PROVEN,
+        span_ended_event=False,
+        recovered_worker_crashed=False,
+    )
+    res = decide_l49_above_budget_verdict(replace(_clean_above_obs(), oversized_ends=late))
+    assert res.verdict is Verdict.INCONCLUSIVE
+    assert res.reason == Tier2VerdictReason.OVERSIZED_SEND_NOT_PROVEN_IN_OUTAGE.value
+
+
+@pytest.mark.parametrize(
+    ('mutate', 'reason'),
+    [
+        (lambda o: replace(o, post_fault_error='err'), Tier2VerdictReason.POST_FAULT_HARNESS_ERROR),
+        (lambda o: replace(o, failover=replace(o.failover, pre_sync_primary_ready=False)), Tier2VerdictReason.SYNC_PRECONDITION_NOT_MET),
+        (lambda o: replace(o, all_64_seats_occupied_pre_fault=False), Tier2VerdictReason.WORKER_LOAD_NOT_PROVEN),
+        (lambda o: replace(o, oversized_ends=o.oversized_ends[:3]), Tier2VerdictReason.WORKER_LOAD_NOT_PROVEN),
+        (lambda o: replace(o, workers=o.workers[:3]), Tier2VerdictReason.WORKER_LOAD_NOT_PROVEN),
+        (lambda o: replace(o, failover=replace(o.failover, primary_remained_fenced=False)), Tier2VerdictReason.PRIMARY_FENCE_BROKEN),
+        (lambda o: replace(o, failover=replace(o.failover, standby_promoted_new_timeline=False)), Tier2VerdictReason.STANDBY_PROMOTION_NOT_PROVEN),
+        (lambda o: replace(o, failover=replace(o.failover, proxies_repointed_verified=False)), Tier2VerdictReason.PROXY_TRANSITION_NOT_PROVEN),
+        (lambda o: replace(o, workers=(replace(o.workers[0], final=L49FinalSampleMissing(scrape_failures=3)), *o.workers[1:])), Tier2VerdictReason.WORKER_FINAL_SAMPLE_MISSING),
+        (lambda o: replace(o, span_events_read=False), Tier2VerdictReason.SPAN_EVENTS_NOT_READ),
+        (lambda o: replace(o, wire_tap=replace(o.wire_tap, events_dropped=3)), Tier2VerdictReason.WIRE_TAP_NOT_PROVEN),
+    ],
+)
+def test_above_budget_inconclusive_paths(mutate: Any, reason: Tier2VerdictReason) -> None:
+    obs = mutate(replace(_clean_above_obs(), wire_tap=replace(_clean_tap(), violating_batches=1)))
+    res = decide_l49_above_budget_verdict(obs)
+    assert res.verdict is Verdict.INCONCLUSIVE
+    assert res.reason == reason.value
+
+
+@pytest.mark.parametrize(
+    'mutate',
+    [
+        lambda o: replace(o, workers=(replace(o.workers[0], lifecycle=WorkerLifecycle.OOM_KILLED, final=L49FinalSampleMissing(scrape_failures=3)), *o.workers[1:])),
+        lambda o: replace(o, workers=_worker_ends(unheld_ends_delta=0)),
+        lambda o: replace(o, workers=_worker_ends(queue_full_delta=1)),
+        lambda o: replace(o, workers=_worker_ends(held_ends=1)),
+        lambda o: replace(o, oversized_ends=_oversized(span_ended_event=False)),
+        lambda o: replace(o, oversized_ends=_oversized(recovered_worker_crashed=False)),
+        lambda o: replace(o, oversized_ends=_oversized(single_attempt=False)),
+        lambda o: replace(o, oversized_ends=_oversized(sends_on_wire=2)),
+        lambda o: replace(o, wire_tap=replace(o.wire_tap, violating_batches=1)),
+        lambda o: replace(o, reaper_alive_zero_restarts=False),
+    ],
+)
+def test_above_budget_red_paths(mutate: Any) -> None:
+    res = decide_l49_above_budget_verdict(mutate(_clean_above_obs()))
+    assert res.verdict is Verdict.RED
+    assert res.fault_proof
+
+
+def test_prove_oversized_send_paths() -> None:
+    bound = derive_l49_bounds(FAST_TIMING).single_send_end_bound_s
+    assert prove_oversized_send(
+        span_ended_before_repoint=True,
+        unheld_counted_at_mono=None,
+        repoint_mono=1.0,
+        single_send_end_bound_s=bound,
+    ) is OversizedSendProof.SPAN_ENDED_BEFORE_REPOINT
+    assert prove_oversized_send(
+        span_ended_before_repoint=False,
+        unheld_counted_at_mono=100.0,
+        repoint_mono=100.0 + bound,
+        single_send_end_bound_s=bound,
+    ) is OversizedSendProof.UNHELD_COUNTED_BEFORE_SEND_BOUND
+    assert prove_oversized_send(
+        span_ended_before_repoint=False,
+        unheld_counted_at_mono=100.0,
+        repoint_mono=100.0 + bound - 0.01,
+        single_send_end_bound_s=bound,
+    ) is OversizedSendProof.NOT_PROVEN
+    assert prove_oversized_send(
+        span_ended_before_repoint=False,
+        unheld_counted_at_mono=None,
+        repoint_mono=1_000.0,
+        single_send_end_bound_s=bound,
+    ) is OversizedSendProof.NOT_PROVEN
+
+
+# --------------------------------------------------------------------------- #
+# L49-past-span decider
+# --------------------------------------------------------------------------- #
 
 
 def _clean_past_span_obs(*, profile: str = 'fast') -> L49PastSpanObservation:
@@ -140,200 +546,260 @@ def _clean_past_span_obs(*, profile: str = 'fast') -> L49PastSpanObservation:
     total = L49_WORKER_COUNT * L49_BYTES_VARIANT_ENDS_PER_WORKER
     return L49PastSpanObservation(
         bounds=bounds,
-        pre_sync_primary_ready=True,
-        primary_killed_fenced=True,
-        primary_remained_fenced=True,
-        standby_promoted_new_timeline=True,
-        proxies_repointed_verified=True,
+        failover=_failover(),
         actual_pgbouncer_outage_s=bounds.past_span_outage_s + 0.2,
         expected_cut_tasks=total,
         peak_held_ends_total=total,
-        total_span_ended_metric_delta=total,
         span_ended_events_count=total,
+        span_events_read=True,
         recovered_worker_crashed_by_recovery=total,
         single_attempt_count=total,
-        total_queue_full_delta=0,
-        workers_all_alive_zero_restarts=True,
-        workers_final_held_zero=True,
+        workers=tuple(
+            L49WorkerEnd(service=svc, lifecycle=WorkerLifecycle.STAYED_UP, final=_final(span_ended_delta=8))
+            for svc in L49_SERVICES
+        ),
         reaper_alive_zero_restarts=True,
         setup_failed=False,
         post_fault_error=None,
     )
 
 
-def test_derive_l49_bounds_both_profiles() -> None:
-    fast = derive_l49_bounds(FAST_TIMING)
-    assert fast.held_budget_bytes == 32 * 1024 * 1024
-    assert fast.share_bytes == 2 * 1024 * 1024
-    assert fast.bytes_variant_gate_close_ends == 8
-    assert fast.held_budget_bytes - 8 * fast.bytes_variant_payload_bytes < fast.share_bytes
-    assert fast.above_budget_payload_bytes == 40 * 1024 * 1024
-    assert fast.parent_rss_growth_bound_bytes == (32 + 4 + 40) * 1024 * 1024
-    assert fast.pgbouncer_maxwait_upper_s == 1.0
-    assert fast.short_outage_s < fast.held_span_s < fast.past_span_outage_s
-
-    default = derive_l49_bounds(DEFAULT_TIMING)
-    assert default.held_budget_bytes == 256 * 1024 * 1024
-    assert default.share_bytes == 16 * 1024 * 1024
-    assert default.above_budget_payload_bytes == 300 * 1024 * 1024
-    assert default.parent_rss_growth_bound_bytes == (256 + 4 + 40) * 1024 * 1024
-    assert default.pgbouncer_maxwait_upper_s == 30.0
-    assert default.short_outage_s == 80.0
-    assert default.short_outage_s < default.held_span_s < default.past_span_outage_s
-
-
-def test_decide_l49_short_failover_all_paths() -> None:
+def test_past_span_green_and_setup_failed() -> None:
     for profile in ('fast', 'default-bounds'):
-        for variant in ('bytes-fill', 'count-fill'):
-            res = decide_l49_short_failover_verdict(_clean_short_obs(profile=profile, variant=variant))
-            assert res.verdict is Verdict.GREEN and res.fault_proof
-
-    assert decide_l49_short_failover_verdict(
-        replace(_clean_short_obs(), setup_failed=True, wire_tap_violating_batches=5),
-    ).verdict is Verdict.SETUP_FAILED
-
-    # INCONCLUSIVE strictly before RED.
-    for overrides, expected_reason in (
-        ({'post_fault_error': 'err'}, Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value),
-        ({'pre_sync_primary_ready': False}, Tier2VerdictReason.SYNC_PRECONDITION_NOT_MET.value),
-        ({'all_64_seats_occupied_pre_fault': False}, Tier2VerdictReason.WORKER_LOAD_NOT_PROVEN.value),
-        ({'workers': _clean_workers()[:3]}, Tier2VerdictReason.WORKER_LOAD_NOT_PROVEN.value),
-        ({'primary_killed_fenced': False}, Tier2VerdictReason.PRIMARY_FENCE_BROKEN.value),
-        ({'primary_remained_fenced': False}, Tier2VerdictReason.PRIMARY_FENCE_BROKEN.value),
-        ({'standby_promoted_new_timeline': False}, Tier2VerdictReason.STANDBY_PROMOTION_NOT_PROVEN.value),
-        ({'proxies_repointed_verified': False}, Tier2VerdictReason.PROXY_TRANSITION_NOT_PROVEN.value),
-        ({'actual_outage_s': 2.0}, Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS.value),
-        ({'actual_outage_s': 30.0}, Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS.value),
-        ({'wire_tap_statements_observed': 0}, Tier2VerdictReason.WIRE_TAP_NOT_PROVEN.value),
-        ({'pgbouncer_pool_stats_sampled': False}, Tier2VerdictReason.PGBOUNCER_POOL_STATS_NOT_PROVEN.value),
-        (
-            {'workers': (replace(_clean_workers()[0], child_rss_slope_bytes_per_end=None), *_clean_workers()[1:])},
-            Tier2VerdictReason.RSS_SAMPLE_NOT_PROVEN.value,
-        ),
-    ):
-        res = decide_l49_short_failover_verdict(
-            replace(_clean_short_obs(), wire_tap_violating_batches=2, **overrides),
-        )
-        assert res.verdict is Verdict.INCONCLUSIVE, overrides
-        assert res.reason == expected_reason
-        assert res.fault_proof is None
-
-    # RED paths.
-    w0 = _clean_workers()[0]
-    rest = _clean_workers()[1:]
-    for overrides in (
-        {'wire_tap_violating_batches': 1},
-        {'wire_tap_ramp_violating_workers': ('worker-1',)},
-        {'pgbouncer_peak_maxwait_s': 1.2},
-        {'held_tasks_completed_exact_once': 31},
-        {'held_tasks_worker_recorded': 31},
-        {'held_drained_within_span': False},
-        {'all_remaining_tasks_completed': False},
-        {'workers': (replace(w0, peak_held_ends=17), *rest)},
-        {'workers': (replace(w0, peak_held_ends=7), *rest)},
-        {'workers': (replace(w0, peak_held_bytes=33 * 1024 * 1024), *rest)},
-        {'workers': (replace(w0, final_held_ends=1), *rest)},
-        {'workers': (replace(w0, queue_full_delta=1), *rest)},
-        {'workers': (replace(w0, parent_rss_growth_bytes=90 * 1024 * 1024), *rest)},
-        {'workers': (replace(w0, child_rss_slope_bytes_per_end=2_000_000.0), *rest)},
-        {'workers': (replace(w0, gate_closed_no_claim_verified=False), *rest)},
-        {'workers': (replace(w0, stayed_running_zero_restarts=False), *rest)},
-    ):
-        res = decide_l49_short_failover_verdict(replace(_clean_short_obs(), **overrides))
-        assert res.verdict is Verdict.RED, overrides
-        assert res.fault_proof
-
-
-def test_decide_l49_above_budget_and_past_span_all_paths() -> None:
-    for profile in ('fast', 'default-bounds'):
-        assert decide_l49_above_budget_verdict(_clean_above_obs(profile=profile)).verdict is Verdict.GREEN
         assert decide_l49_past_span_verdict(_clean_past_span_obs(profile=profile)).verdict is Verdict.GREEN
-
-    assert decide_l49_above_budget_verdict(
-        replace(_clean_above_obs(), setup_failed=True, total_unheld_ends_delta=0),
-    ).verdict is Verdict.SETUP_FAILED
-    assert decide_l49_above_budget_verdict(
-        replace(_clean_above_obs(), primary_remained_fenced=False, total_unheld_ends_delta=0),
-    ).verdict is Verdict.INCONCLUSIVE
-    for overrides in (
-        {'total_unheld_ends_delta': 3},
-        {'oversized_span_ended_events': 3},
-        {'oversized_worker_crashed_by_recovery': 3},
-        {'oversized_single_attempt_count': 3},
-        {'total_queue_full_delta': 1},
-        {'wire_tap_violating_batches': 1},
-        {'workers_all_alive_zero_restarts': False},
-        {'workers_final_held_zero': False},
-        {'reaper_alive_zero_restarts': False},
-    ):
-        res = decide_l49_above_budget_verdict(replace(_clean_above_obs(), **overrides))
-        assert res.verdict is Verdict.RED, overrides
-
-    assert decide_l49_past_span_verdict(
-        replace(_clean_past_span_obs(), setup_failed=True, total_span_ended_metric_delta=0),
-    ).verdict is Verdict.SETUP_FAILED
-    for overrides in (
-        {'actual_pgbouncer_outage_s': 20.0},
-        {'actual_pgbouncer_outage_s': 200.0},
-        {'peak_held_ends_total': 10},
-        {'standby_promoted_new_timeline': False},
-    ):
-        res = decide_l49_past_span_verdict(
-            replace(_clean_past_span_obs(), total_span_ended_metric_delta=0, **overrides),
-        )
-        assert res.verdict is Verdict.INCONCLUSIVE, overrides
-    for overrides in (
-        {'total_span_ended_metric_delta': 31},
-        {'span_ended_events_count': 31},
-        {'recovered_worker_crashed_by_recovery': 31},
-        {'single_attempt_count': 31},
-        {'total_queue_full_delta': 1},
-        {'workers_all_alive_zero_restarts': False},
-        {'workers_final_held_zero': False},
-        {'reaper_alive_zero_restarts': False},
-    ):
-        res = decide_l49_past_span_verdict(replace(_clean_past_span_obs(), **overrides))
-        assert res.verdict is Verdict.RED, overrides
+    assert decide_l49_past_span_verdict(replace(_clean_past_span_obs(), setup_failed=True)).verdict is Verdict.SETUP_FAILED
 
 
-def test_wire_tap_audit_slope_pools_and_metrics_parsers() -> None:
-    # 1. Batch caps: 64 rows <= 8 MiB ok; 1 row of 32 MiB ok; 2 rows > 8 MiB bad; 65 rows bad.
-    regain = 100.0
+@pytest.mark.parametrize(
+    ('mutate', 'reason'),
+    [
+        (lambda o: replace(o, post_fault_error='err'), Tier2VerdictReason.POST_FAULT_HARNESS_ERROR),
+        (lambda o: replace(o, workers=o.workers[:3]), Tier2VerdictReason.WORKER_LOAD_NOT_PROVEN),
+        (lambda o: replace(o, failover=replace(o.failover, pre_sync_primary_ready=False)), Tier2VerdictReason.SYNC_PRECONDITION_NOT_MET),
+        (lambda o: replace(o, failover=replace(o.failover, primary_killed_fenced=False)), Tier2VerdictReason.PRIMARY_FENCE_BROKEN),
+        (lambda o: replace(o, failover=replace(o.failover, standby_promoted_new_timeline=False)), Tier2VerdictReason.STANDBY_PROMOTION_NOT_PROVEN),
+        (lambda o: replace(o, failover=replace(o.failover, proxies_repointed_verified=False)), Tier2VerdictReason.PROXY_TRANSITION_NOT_PROVEN),
+        (lambda o: replace(o, actual_pgbouncer_outage_s=None), Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS),
+        (lambda o: replace(o, actual_pgbouncer_outage_s=o.bounds.held_span_s), Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS),
+        (lambda o: replace(o, actual_pgbouncer_outage_s=200.0), Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS),
+        (lambda o: replace(o, peak_held_ends_total=10), Tier2VerdictReason.HELD_ENDS_NOT_PROVEN),
+        (lambda o: replace(o, workers=(replace(o.workers[0], final=L49FinalSampleMissing(scrape_failures=3)), *o.workers[1:])), Tier2VerdictReason.WORKER_FINAL_SAMPLE_MISSING),
+        (lambda o: replace(o, span_events_read=False), Tier2VerdictReason.SPAN_EVENTS_NOT_READ),
+    ],
+)
+def test_past_span_inconclusive_paths(mutate: Any, reason: Tier2VerdictReason) -> None:
+    res = decide_l49_past_span_verdict(mutate(replace(_clean_past_span_obs(), recovered_worker_crashed_by_recovery=0)))
+    assert res.verdict is Verdict.INCONCLUSIVE
+    assert res.reason == reason.value
+
+
+@pytest.mark.parametrize(
+    'mutate',
+    [
+        lambda o: replace(o, workers=(replace(o.workers[0], lifecycle=WorkerLifecycle.EXITED_OR_RESTARTED), *o.workers[1:])),
+        lambda o: replace(o, workers=(replace(o.workers[0], final=_final(span_ended_delta=7)), *o.workers[1:])),
+        lambda o: replace(o, workers=(replace(o.workers[0], final=_final(span_ended_delta=8, held_ends=1)), *o.workers[1:])),
+        lambda o: replace(o, workers=(replace(o.workers[0], final=_final(span_ended_delta=8, queue_full_delta=1)), *o.workers[1:])),
+        lambda o: replace(o, span_ended_events_count=31),
+        lambda o: replace(o, recovered_worker_crashed_by_recovery=31),
+        lambda o: replace(o, single_attempt_count=31),
+        lambda o: replace(o, reaper_alive_zero_restarts=False),
+    ],
+)
+def test_past_span_red_paths(mutate: Any) -> None:
+    res = decide_l49_past_span_verdict(mutate(_clean_past_span_obs()))
+    assert res.verdict is Verdict.RED
+    assert res.fault_proof
+
+
+# --------------------------------------------------------------------------- #
+# Observation helpers
+# --------------------------------------------------------------------------- #
+
+
+def test_parse_span_ended_events_paths() -> None:
+    ids = frozenset({'a', 'b'})
+    full = '{"task_id": "a"}\n{"task_id": "z"}\n\n'
+    assert parse_span_ended_events(full, ids) == SpanEventsRead(task_ids=frozenset({'a'}), partial_tail=False)
+    assert parse_span_ended_events('', ids) == SpanEventsRead(task_ids=frozenset(), partial_tail=False)
+    partial = '{"task_id": "a"}\n{"task_id": "b'
+    assert parse_span_ended_events(partial, ids) == SpanEventsRead(task_ids=frozenset({'a'}), partial_tail=True)
+    assert isinstance(parse_span_ended_events('{"task_id": \n{"task_id": "a"}\n', ids), SpanEventsReadFailed)
+    assert isinstance(parse_span_ended_events('[1, 2]\n', ids), SpanEventsReadFailed)
+    assert isinstance(parse_span_ended_events('{"task_id": 7}\n', ids), SpanEventsReadFailed)
+
+
+def test_span_events_file_reads_and_poller(tmp_path: Path) -> None:
+    path = tmp_path / 'events.jsonl'
+    ids = frozenset({'a'})
+    assert isinstance(read_span_ended_events(path, ids), SpanEventsReadFailed)
+
+    path.write_text('{"task_id": "a"}\n{"task_id": "b', encoding='utf-8')
+    poller = SpanEventsPoller(path=path, task_ids=ids)
+    first = poller.poll()
+    assert first == SpanEventsRead(task_ids=ids, partial_tail=True)
+    assert isinstance(poller.poll(), SpanEventsReadFailed)
+    assert isinstance(poller.final(), SpanEventsReadFailed)
+
+    path.write_text('{"task_id": "a"}\n{"task_id": "b"}\n', encoding='utf-8')
+    complete = SpanEventsPoller(path=path, task_ids=ids)
+    assert complete.poll() == SpanEventsRead(task_ids=ids, partial_tail=False)
+    assert complete.final() == SpanEventsRead(task_ids=ids, partial_tail=False)
+
+
+def _state(*, running: bool, started_at: str = 't0', restart_count: int = 0) -> ContainerState:
+    return ContainerState(
+        container_id='c',
+        name='n',
+        hostname='h',
+        status='running' if running else 'exited',
+        running=running,
+        paused=False,
+        exit_code=0 if running else 137,
+        pid=1,
+        started_at=started_at,
+        finished_at='',
+        restart_count=restart_count,
+    )
+
+
+def test_worker_lifecycle_paths() -> None:
+    start = _state(running=True)
+    assert worker_lifecycle(start, _state(running=True), oom_killed=False) is WorkerLifecycle.STAYED_UP
+    assert worker_lifecycle(start, _state(running=False), oom_killed=True) is WorkerLifecycle.OOM_KILLED
+    assert worker_lifecycle(start, _state(running=False), oom_killed=False) is WorkerLifecycle.EXITED_OR_RESTARTED
+    assert worker_lifecycle(start, _state(running=True, started_at='t1'), oom_killed=False) is (
+        WorkerLifecycle.EXITED_OR_RESTARTED
+    )
+
+
+def _snap(*, held_ends: int, held_bytes: int, parent: int = 100, children: int = 50, unheld: int = 0) -> L49WorkerMetricsSnapshot:
+    return L49WorkerMetricsSnapshot(
+        held_ends=held_ends,
+        held_bytes=held_bytes,
+        unheld_ends_total=unheld,
+        span_ended_total=0,
+        queue_full_total=0,
+        parent_rss_bytes=parent,
+        children_rss_bytes=children,
+        seats_in_use=0,
+        claim_passes_claimed=0,
+    )
+
+
+def test_worker_sample_tracker_paths() -> None:
+    base = _snap(held_ends=0, held_bytes=0)
+    nothing = WorkerSampleTracker(service='w', baseline=base)
+    nothing.record_outage(None)
+    assert nothing.outage() == L49OutageNotSampled(scrape_failures=1)
+
+    tracker = WorkerSampleTracker(service='w', baseline=base)
+    tracker.record_outage(_snap(held_ends=2, held_bytes=20, parent=150, children=52))
+    tracker.record_outage(_snap(held_ends=4, held_bytes=40, parent=180, children=54))
+    tracker.record_flush(_snap(held_ends=1, held_bytes=10))
+    outage = tracker.outage()
+    assert isinstance(outage, L49OutageSamples)
+    assert (outage.peak_held_ends, outage.peak_held_bytes, outage.parent_rss_growth_bytes) == (4, 40, 80)
+    assert outage.drain is L49Drain.HELD_AT_SPAN_END
+    tracker.record_flush(None)
+    assert tracker.drain() is L49Drain.NOT_SAMPLED_AT_SPAN_END
+    tracker.record_flush(_snap(held_ends=0, held_bytes=0))
+    assert tracker.drain() is L49Drain.DRAINED_WITHIN_SPAN
+    assert isinstance(tracker.child_rss_slope(), RssSlope)
+
+    flat = WorkerSampleTracker(service='w', baseline=base)
+    flat.record_outage(_snap(held_ends=3, held_bytes=30))
+    flat.record_outage(_snap(held_ends=3, held_bytes=30))
+    assert flat.child_rss_slope() == RssSlopeNotComputable(samples=2)
+
+    assert final_sample(base, None, scrape_failures=3) == L49FinalSampleMissing(scrape_failures=3)
+    assert final_sample(base, _snap(held_ends=0, held_bytes=0, unheld=2), scrape_failures=0) == L49FinalSample(
+        held_ends=0,
+        held_bytes=0,
+        unheld_ends_delta=2,
+        span_ended_delta=0,
+        queue_full_delta=0,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Wire tap: pure parsers
+# --------------------------------------------------------------------------- #
+
+
+def _event(*, app: str = 'fault_l49_w1', bind: int = 100, content: Any = None, end: StatementEnd = StatementEnd.READY_FOR_QUERY) -> FusedWriteEvent:
+    return FusedWriteEvent(
+        conn_id=1,
+        application_name=app,
+        bind_body_bytes=bind,
+        content=content if content is not None else BindDecoded(rows=1, envelope_bytes=10, worker_id='w'),
+        end=end,
+        start_mono=1.0,
+        end_mono=2.0,
+    )
+
+
+def test_audit_fused_batches_caps() -> None:
+    ok = (
+        _event(content=BindDecoded(rows=cfg.FUSED_BATCH_MAX_ROWS, envelope_bytes=4 * MIB, worker_id='w')),
+        _event(content=BindDecoded(rows=1, envelope_bytes=32 * MIB, worker_id='w')),
+        _event(content=BindNotDecoded(cause=BindNotDecodedCause.CONNECTION_ENDED), end=StatementEnd.CONNECTION_CLOSED),
+    )
+    audit = audit_fused_batches(ok)
+    assert (audit.total_statements, audit.decoded_statements, audit.violating_batch_count) == (3, 2, 0)
+    assert (audit.max_rows, audit.max_single_row_bytes, audit.max_multi_row_bytes) == (64, 32 * MIB, 4 * MIB)
+    bad = (
+        _event(content=BindDecoded(rows=2, envelope_bytes=cfg.FUSED_BATCH_MAX_BYTES + 1, worker_id='w')),
+        _event(content=BindDecoded(rows=cfg.FUSED_BATCH_MAX_ROWS + 1, envelope_bytes=100, worker_id='w')),
+        _event(content=BindDecoded(rows=0, envelope_bytes=0, worker_id='w')),
+    )
+    assert audit_fused_batches(bad).violating_batch_count == 3
+
+
+def test_count_sends_above_counts_bind_headers_per_application() -> None:
     events = (
-        FusedWriteEvent(1, 'w1', 64, 4 * 1024 * 1024, 100.5, 101.0),
-        FusedWriteEvent(2, 'w1', 1, 32 * 1024 * 1024, 100.6, 101.2),  # 1-row > 8 MiB allowed
-        FusedWriteEvent(3, 'w1', 4, 1_000_000, 99.5, 101.0),  # in-flight across regain -> excluded
+        _event(app='fault_l49_w1', bind=41 * MIB, content=BindNotDecoded(cause=BindNotDecodedCause.CONNECTION_ENDED)),
+        _event(app='fault_l49_w1', bind=8 * MIB),
+        _event(app='fault_l49_w2', bind=41 * MIB),
+        _event(app='fault_l49_w2', bind=41 * MIB),
     )
-    audit = audit_fused_write_events(events, regain_mono=regain)
-    assert audit.violating_batch_count == 0
-    assert audit.max_ramp_concurrent_per_worker == {'w1': 2}
-    assert audit.ramp_violating_workers == ()
+    assert count_sends_above(events, bind_body_bytes_floor=32 * MIB) == {'fault_l49_w1': 1, 'fault_l49_w2': 2}
 
-    # 3 concurrent flushers starting inside RECONNECT_RAMP violates steady limit (2).
-    bad_ramp = (
-        *events,
-        FusedWriteEvent(4, 'w1', 2, 100_000, 100.7, 101.1),
+
+def test_wire_events_payload_round_trip_and_refusal() -> None:
+    events = (
+        _event(),
+        _event(content=BindNotDecoded(cause=BindNotDecodedCause.PARAMETER_SHAPE), end=StatementEnd.CONNECTION_CLOSED),
     )
-    audit_bad_ramp = audit_fused_write_events(bad_ramp, regain_mono=regain)
-    assert audit_bad_ramp.max_ramp_concurrent_per_worker['w1'] == 3
-    assert audit_bad_ramp.ramp_violating_workers == ('w1',)
+    payload = {
+        'events': [_event_to_wire(ev) for ev in events],
+        'events_dropped': 0,
+        'unexpected_errors': 1,
+        'unexpected_error_samples': ['conn 1: struct.error: x'],
+    }
+    parsed = parse_wire_tap_events(payload)
+    assert parsed.events == events
+    assert parsed.unexpected_errors == 1
+    with pytest.raises(WireTapReadError):
+        parse_wire_tap_events({'events': [{'conn_id': 1}], 'events_dropped': 0})
+    with pytest.raises(WireTapReadError):
+        parse_wire_tap_events({**payload, 'events': [{**_event_to_wire(events[0]), 'content': {'kind': 'other'}}]})
 
-    bad_batch = (
-        FusedWriteEvent(1, 'w1', 2, FUSED_BATCH_MAX_BYTES + 1, 100.5, 101.0),
-        FusedWriteEvent(2, 'w1', FUSED_BATCH_MAX_ROWS + 1, 100_000, 100.6, 101.0),
-    )
-    assert audit_fused_write_events(bad_batch, regain_mono=regain).violating_batch_count == 2
 
-    # 2. OLS slope.
-    assert compute_ols_slope([0.0, 2.0, 4.0, 6.0, 8.0], [100.0, 110.0, 120.0, 130.0, 140.0]) == 5.0
-    assert compute_ols_slope([1.0, 1.0], [50.0, 60.0]) is None
+def test_show_pools_parser_paths() -> None:
+    cols = ['database', 'user', 'cl_active', 'cl_waiting', 'maxwait', 'maxwait_us']
+    rows = [
+        ('pgbouncer', 'pgbouncer', 1, 0, 0, 0),
+        ('horsies_faults', 'horsies', 3, 2, 0, 250_000),
+        ('horsies_faults', 'other', 1, 1, 1, 0),
+    ]
+    assert parse_pgbouncer_show_pools(cols, rows) == PgBouncerPoolStats(cl_waiting=3, maxwait_s=1.0)
+    assert parse_pgbouncer_show_pools(cols, rows[:1]) == PgBouncerPoolAbsent()
+    with pytest.raises(ValueError):
+        parse_pgbouncer_show_pools(['database', 'maxwait'], rows)
 
-    # 3. SHOW POOLS maxwait parser.
-    cols = ['database', 'user', 'maxwait', 'maxwait_us']
-    rows = [('pgbouncer', 'pgbouncer', 0, 0), ('horsies_faults', 'horsies', 0, 250_000)]
-    assert parse_pgbouncer_show_pools_maxwait(cols, rows) == 0.25
 
-    # 4. Prometheus metrics parser.
+def test_metrics_array_slope_and_startup_parsers() -> None:
     prom = '\n'.join(
         [
             'horsies_finalize_held_ends 8',
@@ -348,126 +814,226 @@ def test_wire_tap_audit_slope_pools_and_metrics_parsers() -> None:
         ],
     )
     snap = parse_l49_worker_metrics(prom)
-    assert snap.held_ends == 8
-    assert snap.held_bytes == 33_521_664
-    assert snap.unheld_ends_total == 1
-    assert snap.span_ended_total == 2
-    assert snap.queue_full_total == 0
-    assert snap.parent_rss_bytes == 90_000_000
-    assert snap.children_rss_bytes == 45_000_000
-    assert snap.seats_in_use == 8
-    assert snap.claim_passes_claimed == 12
+    assert (snap.held_ends, snap.held_bytes, snap.unheld_ends_total, snap.span_ended_total) == (8, 33_521_664, 1, 2)
+    assert (snap.parent_rss_bytes, snap.children_rss_bytes, snap.seats_in_use, snap.claim_passes_claimed) == (
+        90_000_000,
+        45_000_000,
+        8,
+        12,
+    )
+    assert parse_pg_array_dim(struct.pack('!iiiii', 1, 0, 2950, 7, 1)) == 7
+    assert compute_ols_slope([0.0, 2.0, 4.0, 6.0, 8.0], [100.0, 110.0, 120.0, 130.0, 140.0]) == 5.0
+    assert compute_ols_slope([1.0, 1.0], [50.0, 60.0]) is None
+    assert parse_startup_application_name(b'user\x00horsies\x00application_name\x00fault_l49_w3\x00\x00') == 'fault_l49_w3'
+    assert parse_startup_application_name(b'user\x00horsies\x00\x00') == ''
 
-    # 5. Binary PG array dim parser.
-    arr = struct.pack('!iiiii', 1, 0, 2950, 7, 1)
-    assert parse_pg_array_dim(arr) == 7
+
+# --------------------------------------------------------------------------- #
+# Wire tap: the proxy (runs an asyncio server on 127.0.0.1)
+# --------------------------------------------------------------------------- #
+
+FUSED_PARSE_BODY = b'\x00SELECT * FROM horsies_complete_tasks_fused($1,$2,$3,$4,TRUE,$5,$6)\x00' + struct.pack('!H', 0)
 
 
-def test_pg_wire_tap_server_streams_fused_bind_exact_bytes() -> None:
-    async def _exercise() -> None:
-        async def _fake_pg(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-            # Read startup packet
+def _startup(app: str) -> bytes:
+    params = b'user\x00horsies\x00application_name\x00' + app.encode() + b'\x00\x00'
+    return struct.pack('!II', 8 + len(params), 196_608) + params
+
+
+def _fused_bind_body() -> bytes:
+    p0 = struct.pack('!iiiii', 1, 0, 2950, 2, 1) + (b'\x00' * 40)
+    p1 = b'x' * 8
+    p2 = struct.pack('!iiiii', 1, 0, 25, 2, 1) + struct.pack('!i', 3) + b'abc' + struct.pack('!i', 5) + b'defgh'
+    p3 = b'worker-x'
+    return (
+        b'\x00\x00'
+        + struct.pack('!HH', 0, 4)
+        + struct.pack('!i', len(p0)) + p0
+        + struct.pack('!i', len(p1)) + p1
+        + struct.pack('!i', len(p2)) + p2
+        + struct.pack('!i', len(p3)) + p3
+        + struct.pack('!H', 0)
+    )
+
+
+def _message(kind: bytes, body: bytes) -> bytes:
+    return kind + struct.pack('!I', 4 + len(body)) + body
+
+
+class _FakePostgres:
+    """Reads the startup packet, answers each Sync with ReadyForQuery, and records its EOF."""
+
+    def __init__(self, *, answer_syncs: bool) -> None:
+        self.answer_syncs = answer_syncs
+        self.saw_eof = asyncio.Event()
+        self.writers: list[asyncio.StreamWriter] = []
+
+    async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        self.writers.append(writer)
+        try:
             hdr = await reader.readexactly(8)
             slen = struct.unpack('!I', hdr[:4])[0]
             if slen > 8:
                 await reader.readexactly(slen - 8)
-            # Read Parse, Bind, Sync until EOF and emit ReadyForQuery on Sync
-            try:
-                while True:
-                    mh = await reader.readexactly(5)
-                    mtype = mh[0:1]
-                    mlen = struct.unpack('!I', mh[1:5])[0]
-                    if mlen > 4:
-                        await reader.readexactly(mlen - 4)
-                    if mtype == b'S':
-                        writer.write(b'Z' + struct.pack('!I', 5) + b'I')
-                        await writer.drain()
-            except asyncio.IncompleteReadError:
-                pass
-            finally:
-                writer.close()
-                await writer.wait_closed()
+            while True:
+                mh = await reader.readexactly(5)
+                mlen = struct.unpack('!I', mh[1:5])[0]
+                if mlen > 4:
+                    await reader.readexactly(mlen - 4)
+                if mh[0:1] == b'S' and self.answer_syncs:
+                    writer.write(b'Z' + struct.pack('!I', 5) + b'I')
+                    await writer.drain()
+        except (asyncio.IncompleteReadError, ConnectionError):
+            self.saw_eof.set()
+        finally:
+            writer.close()
 
-        upstream = await asyncio.start_server(_fake_pg, '127.0.0.1', 0)
-        up_port = int(upstream.sockets[0].getsockname()[1])
-        tap = PgWireTapServer(
-            listen_host='127.0.0.1',
-            listen_port=0,
-            upstream_host='127.0.0.1',
-            upstream_port=up_port,
-            control_host='127.0.0.1',
-            control_port=0,
-        )
-        await tap.start()
+
+async def _tap_with(fake: _FakePostgres) -> tuple[PgWireTapServer, asyncio.Server]:
+    upstream = await asyncio.start_server(fake.handle, '127.0.0.1', 0)
+    tap = PgWireTapServer(
+        listen_host='127.0.0.1',
+        listen_port=0,
+        upstream_host='127.0.0.1',
+        upstream_port=int(upstream.sockets[0].getsockname()[1]),
+        control_host='127.0.0.1',
+        control_port=0,
+    )
+    await tap.start()
+    return tap, upstream
+
+
+async def _stop_bounded(tap: PgWireTapServer, upstream: asyncio.Server) -> None:
+    started = time.monotonic()
+    assert await tap.stop() == TapStopped()
+    assert time.monotonic() - started < TAP_STOP_TIMEOUT_S
+    upstream.close()
+    await asyncio.wait_for(upstream.wait_closed(), timeout=TAP_STOP_TIMEOUT_S)
+
+
+def test_pg_wire_tap_streams_fused_bind_and_closes_upstream_when_client_closes() -> None:
+    async def _exercise() -> None:
+        fake = _FakePostgres(answer_syncs=True)
+        tap, upstream = await _tap_with(fake)
         try:
             r, w = await asyncio.open_connection('127.0.0.1', tap.bound_listen_port)
-            # StartupMessage
-            startup = struct.pack('!II', 8, 196_608)
-            w.write(startup)
-            # Parse
-            p_body = b'\x00SELECT * FROM horsies_complete_tasks_fused($1,$2,$3,$4,TRUE,$5,$6)\x00' + struct.pack('!H', 0)
-            w.write(b'P' + struct.pack('!I', 4 + len(p_body)) + p_body)
-            # Bind with 2 rows: $1 UuidArray(dim=2), $2 dummy, $3 TextArray(["abc", "defgh"]), $4 "worker-x"
-            p0 = struct.pack('!iiiii', 1, 0, 2950, 2, 1) + (b'\x00' * 40)
-            p1 = b'x' * 8
-            p2 = (
-                struct.pack('!iiiii', 1, 0, 25, 2, 1)
-                + struct.pack('!i', 3) + b'abc'
-                + struct.pack('!i', 5) + b'defgh'
-            )
-            p3 = b'worker-x'
-            b_body = (
-                b'\x00\x00'
-                + struct.pack('!HH', 0, 4)
-                + struct.pack('!i', len(p0)) + p0
-                + struct.pack('!i', len(p1)) + p1
-                + struct.pack('!i', len(p2)) + p2
-                + struct.pack('!i', len(p3)) + p3
-                + struct.pack('!H', 0)
-            )
-            w.write(b'B' + struct.pack('!I', 4 + len(b_body)) + b_body)
-            # Sync
-            w.write(b'S' + struct.pack('!I', 4))
+            w.write(_startup('fault_l49_w1'))
+            w.write(_message(b'P', FUSED_PARSE_BODY))
+            bind_body = _fused_bind_body()
+            w.write(_message(b'B', bind_body))
+            w.write(_message(b'S', b''))
             await w.drain()
-            rfq = await r.readexactly(6)
-            assert rfq == b'Z\x00\x00\x00\x05I'
+            assert await r.readexactly(6) == b'Z\x00\x00\x00\x05I'
             w.close()
             await w.wait_closed()
-            await asyncio.sleep(0.05)
+            # The tap closes the upstream side when the client closes.
+            await asyncio.wait_for(fake.saw_eof.wait(), timeout=RELAY_SHUTDOWN_TIMEOUT_S)
 
             assert len(tap.events) == 1
             ev = tap.events[0]
-            assert ev.worker_id == 'worker-x'
-            assert ev.rows == 2
-            assert ev.envelope_bytes == 8
+            assert ev.application_name == 'fault_l49_w1'
+            assert ev.bind_body_bytes == len(bind_body)
+            assert ev.content == BindDecoded(rows=2, envelope_bytes=8, worker_id='worker-x')
+            assert ev.end is StatementEnd.READY_FOR_QUERY
         finally:
-            await tap.stop()
-            upstream.close()
-            await upstream.wait_closed()
+            await _stop_bounded(tap, upstream)
 
     asyncio.run(_exercise())
+
+
+def test_pg_wire_tap_closes_client_when_upstream_closes() -> None:
+    async def _exercise() -> None:
+        fake = _FakePostgres(answer_syncs=False)
+        tap, upstream = await _tap_with(fake)
+        try:
+            r, w = await asyncio.open_connection('127.0.0.1', tap.bound_listen_port)
+            w.write(_startup('fault_l49_w2'))
+            w.write(_message(b'P', FUSED_PARSE_BODY))
+            w.write(_message(b'B', _fused_bind_body()))
+            w.write(_message(b'S', b''))
+            await w.drain()
+            for _ in range(50):
+                if fake.writers:
+                    break
+                await asyncio.sleep(0.01)
+            await asyncio.sleep(0.05)
+            fake.writers[0].close()
+            # The client sees EOF once the tap reads the upstream end.
+            assert await asyncio.wait_for(r.read(), timeout=RELAY_SHUTDOWN_TIMEOUT_S) == b''
+            w.close()
+            await w.wait_closed()
+            await asyncio.sleep(0.05)
+            assert len(tap.events) == 1
+            assert tap.events[0].end is StatementEnd.CONNECTION_CLOSED
+            assert isinstance(tap.events[0].content, BindDecoded)
+        finally:
+            await _stop_bounded(tap, upstream)
+
+    asyncio.run(_exercise())
+
+
+def test_pg_wire_tap_records_a_bind_cut_mid_message() -> None:
+    async def _exercise() -> None:
+        fake = _FakePostgres(answer_syncs=True)
+        tap, upstream = await _tap_with(fake)
+        try:
+            _r, w = await asyncio.open_connection('127.0.0.1', tap.bound_listen_port)
+            w.write(_startup('fault_l49_w3'))
+            w.write(_message(b'P', FUSED_PARSE_BODY))
+            declared_body = 41 * MIB
+            w.write(b'B' + struct.pack('!I', 4 + declared_body) + b'\x00\x00' + struct.pack('!HH', 0, 4))
+            await w.drain()
+            w.close()
+            await w.wait_closed()
+            await asyncio.wait_for(fake.saw_eof.wait(), timeout=RELAY_SHUTDOWN_TIMEOUT_S)
+            await asyncio.sleep(0.05)
+            assert len(tap.events) == 1
+            ev = tap.events[0]
+            assert ev.application_name == 'fault_l49_w3'
+            assert ev.bind_body_bytes == declared_body
+            assert ev.content == BindNotDecoded(cause=BindNotDecodedCause.CONNECTION_ENDED)
+            assert ev.end is StatementEnd.CONNECTION_CLOSED
+            assert count_sends_above(tuple(tap.events), bind_body_bytes_floor=32 * MIB) == {'fault_l49_w3': 1}
+        finally:
+            await _stop_bounded(tap, upstream)
+
+    asyncio.run(_exercise())
+
+
+def test_pg_wire_tap_stop_ends_open_connections_within_its_bound() -> None:
+    async def _exercise() -> None:
+        fake = _FakePostgres(answer_syncs=True)
+        tap, upstream = await _tap_with(fake)
+        r, w = await asyncio.open_connection('127.0.0.1', tap.bound_listen_port)
+        w.write(_startup('fault_l49_w4'))
+        await w.drain()
+        for _ in range(50):
+            if fake.writers:
+                break
+            await asyncio.sleep(0.01)
+        await _stop_bounded(tap, upstream)
+        assert fake.saw_eof.is_set()
+        assert await asyncio.wait_for(r.read(), timeout=RELAY_SHUTDOWN_TIMEOUT_S) == b''
+        w.close()
+
+    asyncio.run(_exercise())
+
+
+# --------------------------------------------------------------------------- #
+# Compose, manifest, plan and README contracts
+# --------------------------------------------------------------------------- #
 
 
 def test_l49_compose_manifest_plan_and_readme_contracts() -> None:
     compose_text = (REPO_ROOT / 'faults' / 'tier2' / 'compose.yaml').read_text(encoding='utf-8')
     assert not re.search(r'^\s*ports\s*:', compose_text, re.MULTILINE)
-    for svc in (
-        'pgbouncer-l49:',
-        'l49-wire-tap:',
-        'worker-l49-1:',
-        'worker-l49-2:',
-        'worker-l49-3:',
-        'worker-l49-4:',
-    ):
+    for svc in ('pgbouncer-l49:', 'l49-wire-tap:', *(f'{s}:' for s in L49_SERVICES)):
         assert svc in compose_text
     assert 'docker.io/edoburu/pgbouncer:v1.24.1-p1@sha256:' in compose_text
+    for i in range(1, L49_WORKER_COUNT + 1):
+        assert f'@l49-wire-tap:16432/horsies_faults?sslmode=disable&application_name=fault_l49_w{i}\n' in compose_text
 
-    expected_ids = {
-        'L49-bytes-fill',
-        'L49-count-fill',
-        'L49-above-budget',
-        'L49-past-span',
-    }
+    expected_ids = {'L49-bytes-fill', 'L49-count-fill', 'L49-above-budget', 'L49-past-span'}
     loaded = load_manifest(REPO_ROOT / 'faults' / 'manifest.toml')
     assert isinstance(loaded, Ok), loaded
     entries = {e.id: e for e in loaded.value.entries if e.id in expected_ids}
@@ -476,6 +1042,9 @@ def test_l49_compose_manifest_plan_and_readme_contracts() -> None:
         assert e.cell == 'task-end-survives-outage/failover-under-load'
         assert e.runner is RunnerKind.HARNESS_ROW
         assert e.requires == (Requirement.DOCKER_TIER2,)
+    for row_id in ('L49-bytes-fill', 'L49-count-fill'):
+        assert 'RECONNECT_RAMP not exercised' in entries[row_id].note
+        assert 'no claim while the gate is closed not exercised' in entries[row_id].note
 
     markers = _extract_fault_row_markers(REPO_ROOT)
     for row_id in expected_ids:
@@ -507,3 +1076,5 @@ def test_l49_compose_manifest_plan_and_readme_contracts() -> None:
     readme_text = (REPO_ROOT / 'faults' / 'README.md').read_text(encoding='utf-8')
     for row_id in expected_ids:
         assert row_id in readme_text
+    assert 'no_surge_flusher_starts_in_the_reconnect_ramp' in readme_text
+    assert '`tier2/harness/wire_tap.py` | `fetch_pgbouncer_pool_stats`' in readme_text

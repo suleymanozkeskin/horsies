@@ -357,3 +357,49 @@ command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_read
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rbackoff_" }
+
+
+# ---- L49: the wire tap closes both sides; INCONCLUSIVE before RED for the fault and the scrapes ----
+
+[[check]]
+id = "l49-wire-tap-closes-both-sides"
+file = "faults/tier2/harness/wire_tap.py"
+find = '''        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for w in writers:
+            w.close()
+'''
+replace = '''        await asyncio.wait(tasks, return_when=asyncio.ALL_COMPLETED)
+    finally:
+        pass
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "pg_wire_tap_streams_fused_bind or pg_wire_tap_closes_client or pg_wire_tap_records_a_bind"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-oversized-send-after-repoint-inconclusive"
+file = "faults/tier2/harness/verdicts.py"
+find = '''    if any(end.send_proof is OversizedSendProof.NOT_PROVEN for end in obs.oversized_ends):
+        return _inconclusive(Tier2VerdictReason.OVERSIZED_SEND_NOT_PROVEN_IN_OUTAGE)
+'''
+replace = ''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "send_after_the_repoint_is_inconclusive_not_red"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-missing-outage-sample-inconclusive"
+file = "faults/tier2/harness/verdicts.py"
+find = '''    if any(isinstance(w.outage, L49OutageNotSampled) for w in obs.workers):
+        return _inconclusive(Tier2VerdictReason.WORKER_OUTAGE_SAMPLE_MISSING)
+'''
+replace = ''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "inconclusive_before_red"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }

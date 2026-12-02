@@ -728,8 +728,21 @@ def _split_harness_entries_by_tier(
 
 TIER2_BUILD_TIMEOUT_S: Final = 600
 TIER2_UP_TIMEOUT_S: Final = 180
+TIER2_CONFIG_TIMEOUT_S: Final = 60
 TIER2_CREATE_TIMEOUT_S: Final = 120
 TIER2_DOWN_TIMEOUT_S: Final = 120
+# Started by `up` before the rows (the two database nodes and toxiproxy), or run by `run` (runner).
+TIER2_SERVICES_NOT_CREATED: Final[frozenset[str]] = frozenset({'pg-primary', 'toxiproxy', 'pg-standby', 'runner'})
+
+
+def tier2_services_to_create(config_services_output: str) -> tuple[str, ...]:
+    """The services of ``docker compose config --services`` that the rows start themselves. Pure.
+
+    Mirrors the Tier 2 branch of the workflow's compose setup: every service except the ones
+    that ``up`` starts and the runner.
+    """
+    services = (line.strip() for line in config_services_output.splitlines())
+    return tuple(svc for svc in services if svc and svc not in TIER2_SERVICES_NOT_CREATED)
 
 
 def _run_tier2_harness_rows_batch(
@@ -793,9 +806,25 @@ def _run_tier2_harness_rows_batch(
             if up.returncode != 0:
                 setup_error = f'tier2 compose up failed: {_tail(up.stdout + up.stderr)}'
 
+        create_services: tuple[str, ...] = ()
         if setup_error is None:
+            listed = subprocess.run(
+                [*base_cmd, 'config', '--services'],
+                cwd=str(repo_root),
+                env=compose_env,
+                capture_output=True,
+                text=True,
+                timeout=TIER2_CONFIG_TIMEOUT_S,
+                check=False,
+            )
+            if listed.returncode != 0:
+                setup_error = f'tier2 compose config --services failed: {_tail(listed.stdout + listed.stderr)}'
+            else:
+                create_services = tier2_services_to_create(listed.stdout)
+
+        if setup_error is None and create_services:
             create = subprocess.run(
-                [*base_cmd, 'create', 'worker', 'reaper'],
+                [*base_cmd, 'create', *create_services],
                 cwd=str(repo_root),
                 env=compose_env,
                 capture_output=True,

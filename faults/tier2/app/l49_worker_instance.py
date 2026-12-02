@@ -1,9 +1,9 @@
 """Worker application for Tier 2 Fault Row L49 (4 workers x 16 busy seats through PgBouncer).
 
 Configures a single 16-seat ``SHARED_ASYNC`` worker profile (``fault-l49``) with an explicit
-``ParentPool(max_size=PoolSize(connections=8))`` (``FlusherBound = 5``: 2 steady + 3 surge) and
-transaction-mode PgBouncer split URLs, plus gated payload tasks and public ``AttemptRecorded``
-telemetry capture.
+parent pool of ``L49_PARENT_POOL_CONNECTIONS`` connections (flusher bound ``L49_FLUSHER_BOUND``:
+the steady flushers and the surge flushers) and transaction-mode PgBouncer split URLs, plus gated
+payload tasks and public ``AttemptRecorded`` telemetry capture.
 """
 
 from __future__ import annotations
@@ -37,17 +37,19 @@ from horsies.telemetry import (
 )
 
 from faults.tier1.app.config import build_app_config, load_profile_timing
+from faults.tier2.app.l49_profile import (
+    L49_DEFAULT_HOLD_TIMEOUT_S,
+    L49_ECHO_TASK_TIMEOUT_MS,
+    L49_PARENT_POOL_CONNECTIONS,
+    L49_PAYLOAD_TASK_TIMEOUT_MS,
+    L49_SEATS_PER_WORKER,
+)
 
 SHARED_DIR: Final = Path(os.environ.get('FAULT_SHARED_DIR', '/fault-shared'))
 EVENTS_DIR_NAME: Final = '_events'
 L49_SPAN_ENDED_EVENTS_FILE: Final = 'l49_end_write_span_ended.jsonl'
 L49_COMPLETED_EVENTS_FILE: Final = 'l49_attempt_completed.jsonl'
 
-L49_SEATS_PER_WORKER: Final = 16
-L49_PARENT_POOL_SIZE: Final = 8
-L49_FLUSHER_BOUND: Final = L49_PARENT_POOL_SIZE - 1 - 2  # pool - claim(1) - reserve(2) = 5
-L49_TASK_TIMEOUT_MS: Final = 600_000
-L49_ECHO_TIMEOUT_MS: Final = 60_000
 L49_GATE_POLL_S: Final = 0.05
 
 
@@ -91,7 +93,7 @@ def build_l49_worker_app(
     )
     l49_profile = WorkerProfile(
         shared_async=SharedAsyncChildren(count=1, seats=L49_SEATS_PER_WORKER),
-        pool=ParentPool(max_size=PoolSize(connections=L49_PARENT_POOL_SIZE)),
+        pool=ParentPool(max_size=PoolSize(connections=L49_PARENT_POOL_CONNECTIONS)),
         drain_timeout=timedelta(seconds=timing.drain_timeout_s),
         preload=ChildPreload.LIBRARY,
     )
@@ -142,7 +144,7 @@ def _record_l49_attempt_events(event: AttemptRecorded) -> None:
 @app.task(
     name='fault_l49_echo',
     execution=Execution.SHARED_ASYNC,
-    timeout_ms=L49_ECHO_TIMEOUT_MS,
+    timeout_ms=L49_ECHO_TASK_TIMEOUT_MS,
 )
 async def fault_l49_echo(*, label: str) -> Result[str, TaskError]:
     """Lightweight ``SHARED_ASYNC`` healthcheck / claim-gate probe task."""
@@ -152,7 +154,7 @@ async def fault_l49_echo(*, label: str) -> Result[str, TaskError]:
 @app.task(
     name='fault_l49_payload',
     execution=Execution.SHARED_ASYNC,
-    timeout_ms=L49_TASK_TIMEOUT_MS,
+    timeout_ms=L49_PAYLOAD_TASK_TIMEOUT_MS,
 )
 async def fault_l49_payload(
     runtime: TaskRuntime,
@@ -161,7 +163,7 @@ async def fault_l49_payload(
     case_id: str,
     gate_name: str,
     payload_bytes: int,
-    hold_timeout_s: float = 300.0,
+    hold_timeout_s: float = L49_DEFAULT_HOLD_TIMEOUT_S,
 ) -> Result[str, TaskError]:
     """Gated ``SHARED_ASYNC`` task returning a deterministic payload of ``payload_bytes`` chars."""
     _write_marker(

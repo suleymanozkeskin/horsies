@@ -696,6 +696,17 @@ class DockerCtl:
             oom_killed=bool(state.get('OOMKilled', False)),
         )
 
+    def update_memory_limit(self, service: str, *, memory_bytes: int) -> ContainerMemoryLimits:
+        """Set ``HostConfig.Memory`` and ``MemorySwap`` (no swap) of ``service``; return the limits read back."""
+        cid = self.find_service(service)
+        self._request_json(
+            'POST',
+            f'/containers/{cid}/update',
+            body={'Memory': int(memory_bytes), 'MemorySwap': int(memory_bytes)},
+            allowed_statuses=(200,),
+        )
+        return self.inspect_memory_limits(service)
+
     def read_cgroup_memory(self, service: str) -> CgroupMemoryRead:
         """Read cgroup v2 memory limits and kernel OOM counters inside a running container.
 

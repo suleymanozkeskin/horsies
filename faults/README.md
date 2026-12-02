@@ -145,6 +145,7 @@ Every remaining direct SQL query in `faults/tier1/` and `faults/tier2/` is liste
 | `harness/invariants.py` | `check_all_invariants` / `check_client_db_invariants` (INV-3) | `fault_fenced_committed`, `fault_fenced_state` | External fenced-store double-write check |
 | `harness/invariants.py` | `check_all_invariants` (INV-4) | `horsies_workflows`, `horsies_workflow_tasks`, `horsies_workflow_phase2_pending`, `horsies_workflow_recovery_failures` | Persisted workflow terminalization and pending/failure cleanup check |
 | `tier2/harness/replication.py` | `fetch_sync_replication_snapshot`, `wait_sync_standby_ready`, `wait_async_standby_ready`, `set_primary_synchronous_standby_names`, `fetch_node_role_and_timeline`, `promote_standby`, `fetch_worker_liveness_rows`, `fetch_schema_plpgsql_function_calls`, `fetch_app_backend_pids`, `has_non_heartbeat_sync_rep_waiters`, `has_sync_rep_waiter_matching` | `pg_stat_replication`, `pg_current_wal_flush_lsn()`, `pg_walfile_name(pg_current_wal_lsn())`, `pg_control_checkpoint()`, `pg_is_in_recovery()`, `pg_promote(true, 30)`, `pg_locks`, `horsies_worker_liveness`, `pg_stat_user_functions`, `pg_stat_activity` | Multi-node synchronous vs asynchronous replication readiness, standby promotion, WAL-file timeline advancement proof, advisory liveness lock generation verification, schema-qualified `public.horsies_unheld_worker_owners` read count, `SyncRep` commit wait/completion proof (`L24-deadline-below-rtt`, `L24-*`, `L25-*`), and leftover backend cleanup (`L24-*`, `L25-*`) |
+| `tier2/harness/wire_tap.py` | `fetch_pgbouncer_pool_stats` | PgBouncer admin console `SHOW POOLS` (database `pgbouncer`, not PostgreSQL) | `L49-*` diagnostics: waiting clients and the longest wait of the `horsies_faults` pool at the repoint and their peak in the flush window; the readiness check of `pgbouncer-l49` at setup. No verdict reads it: `maxwait < I` holds by configuration |
 | `harness/release_line.py` | `create_row_database`, `drop_row_database`, `row_database_exists` | `pg_database` (`CREATE DATABASE` / `DROP DATABASE ... WITH (FORCE)`) | Release-line rows: the database of one row run, created empty and dropped (and checked gone) in cleanup |
 | `harness/release_line.py` | `read_line` | `horsies_release_line` | Release-line rows: the stored line, its stage and its PostgreSQL-clock times (`requested_at`, `migrating_at`, `settled_at`, `holder_free_seen_at`); the row is cleared at the settle, so polls record each stage as they see it |
 | `harness/release_line.py` | `read_migration_versions`, `read_migration_installed_on`, `read_migration_presence`, `read_table_constraint_names`, `read_table_column_names` | `horsies_migrations`, `pg_constraint`, `pg_attribute` | Release-line rows: the chain a build installed (build identity probe, `L14` `L29` `L30` `L32` migrations), the start of `L29`'s `Online` migration (`installed_on`) and the first read that finds it (an upper bound of its commit), the variant's constraint or column |
@@ -375,10 +376,16 @@ and runs on GitHub Actions `ubuntu-24.04` via the unified `fault-plan` / `fault`
 `fault_rows="tier2"` or `"L49-bytes-fill,L49-count-fill,L49-above-budget,L49-past-span"`, with
 `fault_profile` in `fast` / `default-bounds` / `both`). Artifacts are written to `faults/tier2/out/`
 (`report.json`, `report.md`, `logs/`). `L49` runs 4 worker containers × 16 busy `SHARED_ASYNC` seats
-through `pgbouncer-l49` and `l49-wire-tap` (wire-level batch cap & `RECONNECT_RAMP` concurrency
-observer), verifying byte-fill gate closure at 8 held ends, count-fill at 16 held ends, parent/child
-RSS bounds, PgBouncer `SHOW POOLS` `maxwait < I`, above-budget single-send `unheld_ends`, and
-past-span `EndWriteSpanEnded` recovery.
+through `pgbouncer-l49` and `l49-wire-tap` (a wire-level observer of the batch caps and of the
+oversized sends per worker), verifying byte-fill gate closure at 8 held ends, count-fill at 16 held
+ends, parent/child RSS bounds, above-budget single sends proven inside the outage, and a span cut
+of the main pool with `EndWriteSpanEnded` recovery. Not exercised by `L49`: `RECONNECT_RAMP` (16
+seats cannot reach the surge threshold of 64 waiting rows; the core test
+`worker::finalize_batch::tests::no_surge_flusher_starts_in_the_reconnect_ramp` pins it) and "no
+claim while the gate is closed" (no claim can succeed in the outage, and the gate opens with the
+first batch after the repoint). PgBouncer `maxwait < I` holds by configuration: `default_pool_size`
+44 equals the workers' most client connections (4 × (parent pool 8 + runner heartbeat pool 1 +
+child pool 2)); `SHOW POOLS` is recorded as diagnostics.
 
 ## Unified Dispatcher (`faults/run`)
 

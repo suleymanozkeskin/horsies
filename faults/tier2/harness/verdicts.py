@@ -2,19 +2,24 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
 from typing import Final
 
 from faults.tier1.app.config import (
+    FUSED_BATCH_MAX_BYTES,
     LIVENESS_LOCK_LOST_EXIT_CODE,
     LIVENESS_PROBE_INTERVAL_MS,
     LIVENESS_WATCH_INTERVAL_MS,
+    RECONNECT_JITTER_MS,
+    WORST_END_AFTER_DEADLINE_MS,
     ProfileTiming,
 )
 from faults.tier1.harness.docker_ctl import ContainerState
 from faults.tier1.harness.report import Verdict
 from faults.tier1.harness.verdicts import RecoveryEvidenceKind
+from faults.tier2.app.l49_profile import L49_FLUSHER_BOUND, L49_SEATS_PER_WORKER, L49_WORKER_COUNT
 
 # Named margins for L24 outage derivation from profile O (regain_overhead_s), T (outage_tolerance_s),
 # and reaper check_interval_s.
@@ -86,9 +91,13 @@ class Tier2VerdictReason(str, Enum):
     EXIT_OR_TERMINAL_CLOCK_NOT_PROVEN = 'exit_or_terminal_clock_not_proven'
     PROFILE_CANNOT_SEPARATE_TOLERANCE_FROM_OVERHEAD = 'profile_cannot_separate_tolerance_from_overhead'
     WIRE_TAP_NOT_PROVEN = 'wire_tap_not_proven'
-    PGBOUNCER_POOL_STATS_NOT_PROVEN = 'pgbouncer_pool_stats_not_proven'
     WORKER_LOAD_NOT_PROVEN = 'worker_load_not_proven'
     RSS_SAMPLE_NOT_PROVEN = 'rss_sample_not_proven'
+    WORKER_OUTAGE_SAMPLE_MISSING = 'worker_outage_sample_missing'
+    WORKER_FINAL_SAMPLE_MISSING = 'worker_final_sample_missing'
+    WORKER_DRAIN_SAMPLE_MISSING = 'worker_drain_sample_missing'
+    SPAN_EVENTS_NOT_READ = 'span_events_not_read'
+    OVERSIZED_SEND_NOT_PROVEN_IN_OUTAGE = 'oversized_send_not_proven_in_outage'
     PRODUCT_DEFECT = 'product_defect'
     ALL_CHECKS_PASSED = 'all_checks_passed'
 
@@ -1293,33 +1302,44 @@ def decide_l24_deadline_below_rtt_verdict(
 # L49: failover under load through PgBouncer (4 workers x 16 busy seats)
 # --------------------------------------------------------------------------- #
 
-L49_WORKER_COUNT: Final = 4
-L49_SEATS_PER_WORKER: Final = 16
-L49_PARENT_POOL_SIZE: Final = 8
-L49_FLUSHER_BOUND: Final = L49_PARENT_POOL_SIZE - 1 - 2  # pool - claim(1) - reserve(2) = 5
-L49_STEADY_FLUSHERS: Final = 2
-L49_RECONNECT_RAMP_S: Final = 5.0
-L49_FUSED_BATCH_MAX_ROWS: Final = 64
-L49_FUSED_BATCH_MAX_BYTES: Final = 8 * 1024 * 1024  # 8 MiB
-L49_PER_END_OVERHEAD_BYTES: Final = 256 * 1024  # 256 KiB declared overhead per end
-L49_CHILD_RSS_SLOPE_BOUND_BYTES: Final = 1 * 1024 * 1024  # 1 MiB declared max slope per held end
+# Declared by the row definition: the overhead of one held end and the child RSS slope bound.
+L49_PER_END_OVERHEAD_BYTES: Final = 256 * 1024
+L49_CHILD_RSS_SLOPE_BOUND_BYTES: Final = 1 * 1024 * 1024
 L49_BYTES_VARIANT_ENDS_PER_WORKER: Final = 8
-L49_ENVELOPE_HEADROOM_BYTES: Final = 4_096  # leaves 8 x (M/8 - 4 KiB) <= M with free < share
-L49_COUNT_VARIANT_PAYLOAD_BYTES: Final = 64 * 1024  # 64 KiB
-L49_ABOVE_BUDGET_FAST_BYTES: Final = 40 * 1024 * 1024  # 40 MiB (> 32 MiB M)
-L49_ABOVE_BUDGET_DEFAULT_BYTES: Final = 300 * 1024 * 1024  # 300 MiB (> 256 MiB M)
-L49_FAST_SHORT_OUTAGE_S: Final = 15.0  # < RB (25s) - probe_interval (5s) - 5s headroom across 4 workers
-L49_DEFAULT_SHORT_OUTAGE_S: Final = 80.0  # < RB (95s) - probe_interval (5s) - 10s headroom
+# Leaves 8 x (M/8 - 4 KiB) <= M with the free budget below one share.
+L49_ENVELOPE_HEADROOM_BYTES: Final = 4_096
+L49_COUNT_VARIANT_PAYLOAD_BYTES: Final = 64 * 1024
+L49_ABOVE_BUDGET_FAST_BYTES: Final = 40 * 1024 * 1024
+L49_ABOVE_BUDGET_DEFAULT_BYTES: Final = 300 * 1024 * 1024
+# The short outage: the last held end's first send after the repoint (one liveness probe interval
+# for the lock confirmation, then the reconnect jitter min(J, left / 2)) plus
+# L49_HELD_LANDING_MARGIN_S must stay inside the held span. fast: 15 + 5 + min(5, 2.5) + 2 = 24.5
+# <= 25; default-bounds: 80 + 5 + min(5, 5) + 2 = 92 <= 95. A fast outage of 20 s leaves no time.
+L49_FAST_SHORT_OUTAGE_S: Final = 15.0
+L49_DEFAULT_SHORT_OUTAGE_S: Final = 80.0
+L49_HELD_LANDING_MARGIN_S: Final = 2.0
 L49_PAST_SPAN_EXTRA_S: Final = 7.0
 L49_PAST_SPAN_UPPER_SLACK_S: Final = 25.0
 L49_SESSION_RESTORE_FAST_S: Final = 6.0
 L49_SESSION_RESTORE_DEFAULT_S: Final = 20.0
 L49_OUTAGE_LOWER_SLACK_S: Final = 0.5
+# Memory limit of one worker container: an allowance for the idle parent and child, the declared
+# parent growth bound, and L49_RESULT_COPIES copies of each result the child builds at once (the
+# result value, its encoded envelope, the frame, the parent's envelope, the statement parameter).
+L49_WORKER_BASELINE_MEMORY_BYTES: Final = 512 * 1024 * 1024
+L49_RESULT_COPIES: Final = 5
+
+
+class L49Variant(str, Enum):
+    """The two short-outage variants of L49."""
+
+    BYTES_FILL = 'bytes-fill'
+    COUNT_FILL = 'count-fill'
 
 
 @dataclass(frozen=True, slots=True)
 class L49Bounds:
-    """Profile-derived budgets, payloads, RSS bounds, and outage windows for L49."""
+    """Profile-derived budgets, payloads, RSS bounds, send bounds and outage windows for L49."""
 
     held_budget_bytes: int
     share_bytes: int
@@ -1331,44 +1351,57 @@ class L49Bounds:
     above_budget_payload_bytes: int
     parent_rss_growth_bound_bytes: int
     child_rss_slope_bound_bytes: int
-    pgbouncer_maxwait_upper_s: float
+    statement_bound_s: float
+    single_send_end_bound_s: float
     held_span_s: float
     short_outage_s: float
     past_span_outage_s: float
     past_span_session_restore_s: float
 
 
+def l49_held_landing_s(*, outage_s: float, held_span_s: float) -> float:
+    """Latest first send after the repoint of a held end read at the outage start, plus the margin. Pure.
+
+    One liveness probe interval until the lock confirmation, then the reconnect jitter
+    ``min(J, left / 2)`` with ``left`` the span left at the confirmation.
+    """
+    confirmed_s = outage_s + LIVENESS_PROBE_INTERVAL_MS / 1_000.0
+    jitter_s = min(RECONNECT_JITTER_MS / 1_000.0, max(0.0, held_span_s - confirmed_s) / 2.0)
+    return confirmed_s + jitter_s + L49_HELD_LANDING_MARGIN_S
+
+
 def derive_l49_bounds(timing: ProfileTiming) -> L49Bounds:
-    """Derive all L49 payload sizes, RSS caps, and outage windows strictly from profile constants. Pure."""
+    """Derive the L49 payload sizes, RSS caps, send bounds and outage windows from profile constants. Pure.
+
+    Raises ``ValueError`` when the named constants cannot hold the row's preconditions: a
+    programmer defect of this module, not a verdict.
+    """
     budget_bytes = timing.held_results_budget_mib * 1024 * 1024
     share_bytes = budget_bytes // L49_SEATS_PER_WORKER
     bytes_payload = (budget_bytes // L49_BYTES_VARIANT_ENDS_PER_WORKER) - L49_ENVELOPE_HEADROOM_BYTES
-    # Check 8 ends fit inside M and close the claim gate (M - 8 * payload < share).
+    # 8 ends fit inside M and close the claim gate (M - 8 * payload < share).
     free_after_8 = budget_bytes - (L49_BYTES_VARIANT_ENDS_PER_WORKER * bytes_payload)
     if free_after_8 < 0 or free_after_8 >= share_bytes:
         raise ValueError(
             f'L49 bytes payload={bytes_payload} leaves free_after_8={free_after_8} not in [0, {share_bytes})',
         )
-    above_payload = (
-        L49_ABOVE_BUDGET_FAST_BYTES if timing.name == 'fast' else L49_ABOVE_BUDGET_DEFAULT_BYTES
-    )
+    above_payload = L49_ABOVE_BUDGET_FAST_BYTES if timing.name == 'fast' else L49_ABOVE_BUDGET_DEFAULT_BYTES
     if above_payload <= budget_bytes:
-        raise ValueError(
-            f'L49 above_payload={above_payload} must exceed budget_bytes={budget_bytes}',
-        )
+        raise ValueError(f'L49 above_payload={above_payload} must exceed budget_bytes={budget_bytes}')
     parent_rss_bound = (
         budget_bytes
         + L49_SEATS_PER_WORKER * L49_PER_END_OVERHEAD_BYTES
-        + L49_FLUSHER_BOUND * L49_FUSED_BATCH_MAX_BYTES
+        + L49_FLUSHER_BOUND * FUSED_BATCH_MAX_BYTES
     )
     held_span_s = timing.held_span_s
     short_outage_s = L49_FAST_SHORT_OUTAGE_S if timing.name == 'fast' else L49_DEFAULT_SHORT_OUTAGE_S
-    if short_outage_s >= held_span_s:
-        raise ValueError(f'short_outage_s={short_outage_s} must stay below held_span_s={held_span_s}')
-    past_span_outage_s = round(held_span_s + L49_PAST_SPAN_EXTRA_S, 2)
-    session_restore_s = (
-        L49_SESSION_RESTORE_FAST_S if timing.name == 'fast' else L49_SESSION_RESTORE_DEFAULT_S
-    )
+    landing_s = l49_held_landing_s(outage_s=short_outage_s, held_span_s=held_span_s)
+    if landing_s > held_span_s:
+        raise ValueError(
+            f'short_outage_s={short_outage_s} lands held ends at {landing_s}s, past held_span_s={held_span_s}',
+        )
+    statement_bound_s = timing.runner_heartbeat_s
+    single_send_span_s = min(statement_bound_s, timing.finalizing_stale_s)
     return L49Bounds(
         held_budget_bytes=budget_bytes,
         share_bytes=share_bytes,
@@ -1380,189 +1413,345 @@ def derive_l49_bounds(timing: ProfileTiming) -> L49Bounds:
         above_budget_payload_bytes=above_payload,
         parent_rss_growth_bound_bytes=parent_rss_bound,
         child_rss_slope_bound_bytes=L49_CHILD_RSS_SLOPE_BOUND_BYTES,
-        pgbouncer_maxwait_upper_s=timing.runner_heartbeat_s,
+        statement_bound_s=statement_bound_s,
+        single_send_end_bound_s=single_send_span_s + WORST_END_AFTER_DEADLINE_MS / 1_000.0,
         held_span_s=held_span_s,
         short_outage_s=short_outage_s,
-        past_span_outage_s=past_span_outage_s,
-        past_span_session_restore_s=session_restore_s,
+        past_span_outage_s=round(held_span_s + L49_PAST_SPAN_EXTRA_S, 2),
+        past_span_session_restore_s=(
+            L49_SESSION_RESTORE_FAST_S if timing.name == 'fast' else L49_SESSION_RESTORE_DEFAULT_S
+        ),
     )
 
 
-@dataclass(frozen=True, slots=True)
-class L49WorkerSummary:
-    """Per-worker public observables collected across one L49 variant."""
+def l49_worker_memory_limit_bytes(bounds: L49Bounds, *, payload_bytes: int, results_per_worker: int) -> int:
+    """Memory limit of one L49 worker container for a variant whose child builds the given results. Pure."""
+    return (
+        L49_WORKER_BASELINE_MEMORY_BYTES
+        + bounds.parent_rss_growth_bound_bytes
+        + L49_RESULT_COPIES * payload_bytes * results_per_worker
+    )
 
-    service: str
+
+class WorkerLifecycle(str, Enum):
+    """What one worker container did during a sub-case, from ``docker inspect``."""
+
+    STAYED_UP = 'stayed_up'
+    OOM_KILLED = 'oom_killed'
+    EXITED_OR_RESTARTED = 'exited_or_restarted'
+
+
+@dataclass(frozen=True, slots=True)
+class RssSlope:
+    """Least-squares slope of child RSS over the held count, in bytes per held end."""
+
+    bytes_per_end: float
+
+
+@dataclass(frozen=True, slots=True)
+class RssSlopeNotComputable:
+    """Fewer than two samples, or every sample at one held count."""
+
+    samples: int
+
+
+ChildRssSlope = RssSlope | RssSlopeNotComputable
+
+
+class L49Drain(str, Enum):
+    """Whether one worker's held count was seen at 0 after the repoint, within the span."""
+
+    DRAINED_WITHIN_SPAN = 'drained_within_span'
+    HELD_AT_SPAN_END = 'held_at_span_end'
+    NOT_SAMPLED_AT_SPAN_END = 'not_sampled_at_span_end'
+
+
+@dataclass(frozen=True, slots=True)
+class L49OutageSamples:
+    """The successful scrapes of one worker from the fault start to the end of the flush window."""
+
+    count: int
     peak_held_ends: int
     peak_held_bytes: int
-    final_held_ends: int
-    final_held_bytes: int
+    parent_rss_growth_bytes: int
+    child_rss_slope: ChildRssSlope
+    drain: L49Drain
+
+
+@dataclass(frozen=True, slots=True)
+class L49OutageNotSampled:
+    """No scrape of the worker succeeded in the outage."""
+
+    scrape_failures: int
+
+
+@dataclass(frozen=True, slots=True)
+class L49FinalSample:
+    """The last scrape of one worker after the sub-case, as deltas from its baseline."""
+
+    held_ends: int
+    held_bytes: int
     unheld_ends_delta: int
     span_ended_delta: int
     queue_full_delta: int
-    parent_rss_growth_bytes: int
-    child_rss_slope_bytes_per_end: float | None
-    stayed_running_zero_restarts: bool
-    gate_closed_no_claim_verified: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class L49FinalSampleMissing:
+    """The final scrape of the worker failed."""
+
+    scrape_failures: int
+
+
+@dataclass(frozen=True, slots=True)
+class L49WorkerObservation:
+    """One worker of a short-outage variant."""
+
+    service: str
+    lifecycle: WorkerLifecycle
+    outage: L49OutageSamples | L49OutageNotSampled
+    final: L49FinalSample | L49FinalSampleMissing
+
+
+@dataclass(frozen=True, slots=True)
+class L49WorkerEnd:
+    """One worker of the above-budget or past-span sub-case: its lifecycle and final scrape."""
+
+    service: str
+    lifecycle: WorkerLifecycle
+    final: L49FinalSample | L49FinalSampleMissing
+
+
+@dataclass(frozen=True, slots=True)
+class WireTapSummary:
+    """What the wire tap saw in one sub-case."""
+
+    statements: int
+    decoded_statements: int
+    violating_batches: int
+    events_dropped: int
+    unexpected_errors: int
+
+
+def _wire_tap_complete(tap: WireTapSummary) -> bool:
+    return tap.events_dropped == 0 and tap.unexpected_errors == 0
+
+
+def _inconclusive(reason: Tier2VerdictReason) -> Tier2VerdictDecision:
+    return Tier2VerdictDecision(Verdict.INCONCLUSIVE, reason.value)
+
+
+def _workers_not_up(services_and_lifecycles: Sequence[tuple[str, WorkerLifecycle]]) -> list[str]:
+    return [
+        f'{service}={lifecycle.value}'
+        for service, lifecycle in services_and_lifecycles
+        if lifecycle is not WorkerLifecycle.STAYED_UP
+    ]
+
+
+def _any_final_missing(finals: Sequence[L49FinalSample | L49FinalSampleMissing]) -> bool:
+    return any(isinstance(final, L49FinalSampleMissing) for final in finals)
+
+
+@dataclass(frozen=True, slots=True)
+class L49FailoverFacts:
+    """The failover facts every L49 sub-case proves before it judges the product."""
+
+    pre_sync_primary_ready: bool
+    primary_killed_fenced: bool
+    primary_remained_fenced: bool
+    standby_promoted_new_timeline: bool
+    proxies_repointed_verified: bool
+
+
+def _failover_gate(facts: L49FailoverFacts) -> Tier2VerdictDecision | None:
+    """INCONCLUSIVE when the failover did not hold as planned; ``None`` when it held. Pure."""
+    if not facts.pre_sync_primary_ready:
+        return _inconclusive(Tier2VerdictReason.SYNC_PRECONDITION_NOT_MET)
+    if not facts.primary_killed_fenced or not facts.primary_remained_fenced:
+        return _inconclusive(Tier2VerdictReason.PRIMARY_FENCE_BROKEN)
+    if not facts.standby_promoted_new_timeline:
+        return _inconclusive(Tier2VerdictReason.STANDBY_PROMOTION_NOT_PROVEN)
+    if not facts.proxies_repointed_verified:
+        return _inconclusive(Tier2VerdictReason.PROXY_TRANSITION_NOT_PROVEN)
+    return None
 
 
 @dataclass(frozen=True, slots=True)
 class L49ShortFailoverObservation:
     """Observables for ``L49-bytes-fill`` (variant a) and ``L49-count-fill`` (variant b)."""
 
-    variant: str  # 'bytes-fill' or 'count-fill'
+    variant: L49Variant
     bounds: L49Bounds
-    pre_sync_primary_ready: bool
-    primary_killed_fenced: bool
-    primary_remained_fenced: bool
-    standby_promoted_new_timeline: bool
-    proxies_repointed_verified: bool
+    failover: L49FailoverFacts
     all_64_seats_occupied_pre_fault: bool
     actual_outage_s: float | None
-
-    # Wire-tap & PgBouncer SHOW POOLS observations
-    wire_tap_statements_observed: int
-    wire_tap_violating_batches: int
-    wire_tap_ramp_violating_workers: tuple[str, ...]
-    pgbouncer_pool_stats_sampled: bool
-    pgbouncer_peak_maxwait_s: float | None
-
-    # Per-worker observations (4 workers)
-    workers: tuple[L49WorkerSummary, ...]
-
-    # Result durability & flush timing
+    wire_tap: WireTapSummary
+    workers: tuple[L49WorkerObservation, ...]
     expected_held_tasks: int
     held_tasks_completed_exact_once: int
     held_tasks_worker_recorded: int
-    held_drained_within_span: bool
     all_remaining_tasks_completed: bool
-
     setup_failed: bool
     post_fault_error: str | None
 
 
+def _short_evidence_gate(obs: L49ShortFailoverObservation) -> Tier2VerdictDecision | None:
+    """INCONCLUSIVE when a scrape, the wire tap or the RSS samples cannot carry the claims. Pure."""
+    if any(isinstance(w.outage, L49OutageNotSampled) for w in obs.workers):
+        return _inconclusive(Tier2VerdictReason.WORKER_OUTAGE_SAMPLE_MISSING)
+    if _any_final_missing([w.final for w in obs.workers]):
+        return _inconclusive(Tier2VerdictReason.WORKER_FINAL_SAMPLE_MISSING)
+    if any(
+        isinstance(w.outage, L49OutageSamples) and w.outage.drain is L49Drain.NOT_SAMPLED_AT_SPAN_END
+        for w in obs.workers
+    ):
+        return _inconclusive(Tier2VerdictReason.WORKER_DRAIN_SAMPLE_MISSING)
+    if obs.wire_tap.decoded_statements < 1 or not _wire_tap_complete(obs.wire_tap):
+        return _inconclusive(Tier2VerdictReason.WIRE_TAP_NOT_PROVEN)
+    if any(
+        isinstance(w.outage, L49OutageSamples) and isinstance(w.outage.child_rss_slope, RssSlopeNotComputable)
+        for w in obs.workers
+    ):
+        return _inconclusive(Tier2VerdictReason.RSS_SAMPLE_NOT_PROVEN)
+    return None
+
+
+def _short_worker_holds(obs: L49ShortFailoverObservation, worker: L49WorkerObservation) -> bool:
+    """Whether one sampled worker meets every per-worker claim of the variant. Pure."""
+    outage = worker.outage
+    final = worker.final
+    slope = outage.child_rss_slope if isinstance(outage, L49OutageSamples) else None
+    assert isinstance(outage, L49OutageSamples), f'{worker.service}: the evidence gate passed an outage gap'
+    assert isinstance(final, L49FinalSample), f'{worker.service}: the evidence gate passed a final gap'
+    assert isinstance(slope, RssSlope), f'{worker.service}: the evidence gate passed an RSS gap'
+    slope_ok = slope.bytes_per_end <= obs.bounds.child_rss_slope_bound_bytes
+    match obs.variant:
+        case L49Variant.BYTES_FILL:
+            # The gate closes at 8 held ends: the free budget falls below one share.
+            fill_ok = (
+                outage.peak_held_ends >= obs.bounds.bytes_variant_gate_close_ends
+                and obs.bounds.held_budget_bytes - outage.peak_held_bytes < obs.bounds.share_bytes
+            )
+        case L49Variant.COUNT_FILL:
+            fill_ok = outage.peak_held_ends >= obs.bounds.seats_per_worker
+    return (
+        fill_ok
+        and slope_ok
+        and outage.peak_held_ends <= obs.bounds.seats_per_worker
+        and outage.peak_held_bytes <= obs.bounds.held_budget_bytes
+        and outage.parent_rss_growth_bytes <= obs.bounds.parent_rss_growth_bound_bytes
+        and outage.drain is L49Drain.DRAINED_WITHIN_SPAN
+        and final.held_ends == 0
+        and final.held_bytes == 0
+        and final.queue_full_delta == 0
+    )
+
+
+def _short_proof(obs: L49ShortFailoverObservation) -> str:
+    sampled = [w.outage for w in obs.workers if isinstance(w.outage, L49OutageSamples)]
+    return (
+        f'variant={obs.variant.value}, outage={obs.actual_outage_s}s<span({obs.bounds.held_span_s:g}s), '
+        f'workers={len(obs.workers)}x{obs.bounds.seats_per_worker}, '
+        f'peak_held={max((s.peak_held_ends for s in sampled), default=0)}, '
+        f'peak_bytes={max((s.peak_held_bytes for s in sampled), default=0)}/{obs.bounds.held_budget_bytes}, '
+        f'parent_rss_growth={max((s.parent_rss_growth_bytes for s in sampled), default=0)}'
+        f'/{obs.bounds.parent_rss_growth_bound_bytes}, '
+        f'drains={[s.drain.value for s in sampled]}, '
+        f'wire_stmts={obs.wire_tap.statements}(decoded={obs.wire_tap.decoded_statements},'
+        f'bad_batches={obs.wire_tap.violating_batches}), '
+        f'held_ok={obs.held_tasks_completed_exact_once}/{obs.expected_held_tasks}, '
+        f'worker_recorded={obs.held_tasks_worker_recorded}/{obs.expected_held_tasks}'
+    )
+
+
 def decide_l49_short_failover_verdict(obs: L49ShortFailoverObservation) -> Tier2VerdictDecision:
-    """Decide ``L49-bytes-fill`` or ``L49-count-fill`` verdict. Pure."""
+    """Decide ``L49-bytes-fill`` or ``L49-count-fill``. Pure.
+
+    Order: setup, harness error, the failover facts, the outage window (INCONCLUSIVE); a worker
+    that did not stay up (RED, proven from ``docker inspect``); scrape, wire-tap and RSS gaps
+    (INCONCLUSIVE); then the claims.
+    """
     if obs.setup_failed:
         return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
     if obs.post_fault_error is not None:
-        return Tier2VerdictDecision(
-            Verdict.INCONCLUSIVE,
-            Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value,
-        )
-    if not obs.pre_sync_primary_ready:
-        return Tier2VerdictDecision(
-            Verdict.INCONCLUSIVE,
-            Tier2VerdictReason.SYNC_PRECONDITION_NOT_MET.value,
-        )
+        return _inconclusive(Tier2VerdictReason.POST_FAULT_HARNESS_ERROR)
+    if not obs.failover.pre_sync_primary_ready:
+        return _inconclusive(Tier2VerdictReason.SYNC_PRECONDITION_NOT_MET)
     if not obs.all_64_seats_occupied_pre_fault or len(obs.workers) != L49_WORKER_COUNT:
-        return Tier2VerdictDecision(
-            Verdict.INCONCLUSIVE,
-            Tier2VerdictReason.WORKER_LOAD_NOT_PROVEN.value,
-        )
-    if not obs.primary_killed_fenced or not obs.primary_remained_fenced:
-        return Tier2VerdictDecision(
-            Verdict.INCONCLUSIVE,
-            Tier2VerdictReason.PRIMARY_FENCE_BROKEN.value,
-        )
-    if not obs.standby_promoted_new_timeline:
-        return Tier2VerdictDecision(
-            Verdict.INCONCLUSIVE,
-            Tier2VerdictReason.STANDBY_PROMOTION_NOT_PROVEN.value,
-        )
-    if not obs.proxies_repointed_verified:
-        return Tier2VerdictDecision(
-            Verdict.INCONCLUSIVE,
-            Tier2VerdictReason.PROXY_TRANSITION_NOT_PROVEN.value,
-        )
+        return _inconclusive(Tier2VerdictReason.WORKER_LOAD_NOT_PROVEN)
+    failover_gate = _failover_gate(obs.failover)
+    if failover_gate is not None:
+        return failover_gate
     if (
         obs.actual_outage_s is None
         or obs.actual_outage_s < obs.bounds.short_outage_s - L49_OUTAGE_LOWER_SLACK_S
         or obs.actual_outage_s >= obs.bounds.held_span_s
     ):
+        return _inconclusive(Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS)
+    not_up = _workers_not_up([(w.service, w.lifecycle) for w in obs.workers])
+    if not_up:
         return Tier2VerdictDecision(
-            Verdict.INCONCLUSIVE,
-            Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS.value,
+            Verdict.RED,
+            Tier2VerdictReason.PRODUCT_DEFECT.value,
+            fault_proof=f'workers not up: {not_up}; {_short_proof(obs)}',
         )
-    if obs.wire_tap_statements_observed < 1:
-        return Tier2VerdictDecision(
-            Verdict.INCONCLUSIVE,
-            Tier2VerdictReason.WIRE_TAP_NOT_PROVEN.value,
-        )
-    if not obs.pgbouncer_pool_stats_sampled or obs.pgbouncer_peak_maxwait_s is None:
-        return Tier2VerdictDecision(
-            Verdict.INCONCLUSIVE,
-            Tier2VerdictReason.PGBOUNCER_POOL_STATS_NOT_PROVEN.value,
-        )
-    if any(w.child_rss_slope_bytes_per_end is None for w in obs.workers):
-        return Tier2VerdictDecision(
-            Verdict.INCONCLUSIVE,
-            Tier2VerdictReason.RSS_SAMPLE_NOT_PROVEN.value,
-        )
+    evidence_gate = _short_evidence_gate(obs)
+    if evidence_gate is not None:
+        return evidence_gate
 
-    max_peak_ends = max(w.peak_held_ends for w in obs.workers)
-    max_peak_bytes = max(w.peak_held_bytes for w in obs.workers)
-    max_parent_rss = max(w.parent_rss_growth_bytes for w in obs.workers)
-    proof = (
-        f'variant={obs.variant}, outage={obs.actual_outage_s:.2f}s<span({obs.bounds.held_span_s:g}s), '
-        f'workers=4x16, peak_held={max_peak_ends}, peak_bytes={max_peak_bytes}/{obs.bounds.held_budget_bytes}, '
-        f'parent_rss_growth={max_parent_rss}/{obs.bounds.parent_rss_growth_bound_bytes}, '
-        f'wire_stmts={obs.wire_tap_statements_observed}(bad_batches={obs.wire_tap_violating_batches},'
-        f'ramp_bad={len(obs.wire_tap_ramp_violating_workers)}), '
-        f'pgb_maxwait={obs.pgbouncer_peak_maxwait_s}s<{obs.bounds.pgbouncer_maxwait_upper_s:g}s, '
-        f'held_ok={obs.held_tasks_completed_exact_once}/{obs.expected_held_tasks}'
-    )
-
-    workers_ok = True
-    for w in obs.workers:
-        expected_peak_ends = (
-            obs.bounds.bytes_variant_gate_close_ends
-            if obs.variant == 'bytes-fill'
-            else obs.bounds.seats_per_worker
-        )
-        slope_ok = (
-            w.child_rss_slope_bytes_per_end is not None
-            and w.child_rss_slope_bytes_per_end <= obs.bounds.child_rss_slope_bound_bytes
-        )
-        gate_ok = w.gate_closed_no_claim_verified if obs.variant == 'bytes-fill' else True
-        if not (
-            w.stayed_running_zero_restarts
-            and 1 <= w.peak_held_ends <= obs.bounds.seats_per_worker
-            and w.peak_held_ends >= expected_peak_ends
-            and w.peak_held_bytes <= obs.bounds.held_budget_bytes
-            and w.final_held_ends == 0
-            and w.final_held_bytes == 0
-            and w.queue_full_delta == 0
-            and w.parent_rss_growth_bytes <= obs.bounds.parent_rss_growth_bound_bytes
-            and slope_ok
-            and gate_ok
-        ):
-            workers_ok = False
-            break
-
-    wire_and_pool_ok = (
-        obs.wire_tap_violating_batches == 0
-        and len(obs.wire_tap_ramp_violating_workers) == 0
-        and obs.pgbouncer_peak_maxwait_s < obs.bounds.pgbouncer_maxwait_upper_s
-    )
+    proof = _short_proof(obs)
+    workers_ok = all(_short_worker_holds(obs, w) for w in obs.workers)
     durability_ok = (
         obs.held_tasks_completed_exact_once == obs.expected_held_tasks
         and obs.held_tasks_worker_recorded == obs.expected_held_tasks
-        and obs.held_drained_within_span
         and obs.all_remaining_tasks_completed
     )
+    if workers_ok and obs.wire_tap.violating_batches == 0 and durability_ok:
+        return Tier2VerdictDecision(Verdict.GREEN, Tier2VerdictReason.ALL_CHECKS_PASSED.value, fault_proof=proof)
+    return Tier2VerdictDecision(Verdict.RED, Tier2VerdictReason.PRODUCT_DEFECT.value, fault_proof=proof)
 
-    if workers_ok and wire_and_pool_ok and durability_ok:
-        return Tier2VerdictDecision(
-            Verdict.GREEN,
-            Tier2VerdictReason.ALL_CHECKS_PASSED.value,
-            fault_proof=proof,
-        )
-    return Tier2VerdictDecision(
-        Verdict.RED,
-        Tier2VerdictReason.PRODUCT_DEFECT.value,
-        fault_proof=proof,
-    )
+
+class OversizedSendProof(str, Enum):
+    """How the row proves that one oversized end's single send ended inside the outage."""
+
+    SPAN_ENDED_BEFORE_REPOINT = 'span_ended_before_repoint'
+    UNHELD_COUNTED_BEFORE_SEND_BOUND = 'unheld_counted_before_send_bound'
+    NOT_PROVEN = 'not_proven'
+
+
+def prove_oversized_send(
+    *,
+    span_ended_before_repoint: bool,
+    unheld_counted_at_mono: float | None,
+    repoint_mono: float,
+    single_send_end_bound_s: float,
+) -> OversizedSendProof:
+    """Classify the proof that one oversized end's send ended (failed) before the repoint. Pure.
+
+    ``unheld_counted_at_mono`` is when a scrape that returned saw the worker's
+    ``horsies_finalize_unheld_ends_total`` above its baseline (``None``: never seen before the
+    repoint). The end was read before that scrape returned, and its one send ends within
+    ``min(I, F) + E`` of the read; so a repoint at least that long after the scrape comes after
+    the send ended, inside the outage.
+    """
+    if span_ended_before_repoint:
+        return OversizedSendProof.SPAN_ENDED_BEFORE_REPOINT
+    if unheld_counted_at_mono is not None and repoint_mono - unheld_counted_at_mono >= single_send_end_bound_s:
+        return OversizedSendProof.UNHELD_COUNTED_BEFORE_SEND_BOUND
+    return OversizedSendProof.NOT_PROVEN
+
+
+@dataclass(frozen=True, slots=True)
+class L49OversizedEnd:
+    """One oversized end (one per worker) of ``L49-above-budget``."""
+
+    service: str
+    send_proof: OversizedSendProof
+    sends_on_wire: int
+    span_ended_event: bool
+    recovered_worker_crashed: bool
+    single_attempt: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -1570,189 +1759,150 @@ class L49AboveBudgetObservation:
     """Observables for ``L49-above-budget`` (variant c: payload > M, single send, EndWriteSpanEnded)."""
 
     bounds: L49Bounds
-    pre_sync_primary_ready: bool
-    primary_killed_fenced: bool
-    primary_remained_fenced: bool
-    standby_promoted_new_timeline: bool
-    proxies_repointed_verified: bool
+    failover: L49FailoverFacts
     all_64_seats_occupied_pre_fault: bool
-    expected_oversized_tasks: int
-    total_unheld_ends_delta: int
-    total_queue_full_delta: int
-    oversized_span_ended_events: int
-    oversized_worker_crashed_by_recovery: int
-    oversized_single_attempt_count: int
-    wire_tap_violating_batches: int
-    workers_all_alive_zero_restarts: bool
-    workers_final_held_zero: bool
+    oversized_ends: tuple[L49OversizedEnd, ...]
+    workers: tuple[L49WorkerEnd, ...]
+    span_events_read: bool
+    wire_tap: WireTapSummary
     reaper_alive_zero_restarts: bool
     setup_failed: bool
     post_fault_error: str | None
 
 
 def decide_l49_above_budget_verdict(obs: L49AboveBudgetObservation) -> Tier2VerdictDecision:
-    """Decide ``L49-above-budget`` verdict. Pure."""
+    """Decide ``L49-above-budget``. Pure.
+
+    INCONCLUSIVE when any oversized end's single send is not proven to have ended inside the
+    outage: an end sent after the repoint is outside the fault and may succeed.
+    """
     if obs.setup_failed:
         return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
     if obs.post_fault_error is not None:
-        return Tier2VerdictDecision(
-            Verdict.INCONCLUSIVE,
-            Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value,
-        )
-    if not obs.pre_sync_primary_ready:
-        return Tier2VerdictDecision(
-            Verdict.INCONCLUSIVE,
-            Tier2VerdictReason.SYNC_PRECONDITION_NOT_MET.value,
-        )
-    if not obs.all_64_seats_occupied_pre_fault or obs.expected_oversized_tasks < 1:
-        return Tier2VerdictDecision(
-            Verdict.INCONCLUSIVE,
-            Tier2VerdictReason.WORKER_LOAD_NOT_PROVEN.value,
-        )
-    if not obs.primary_killed_fenced or not obs.primary_remained_fenced:
-        return Tier2VerdictDecision(
-            Verdict.INCONCLUSIVE,
-            Tier2VerdictReason.PRIMARY_FENCE_BROKEN.value,
-        )
-    if not obs.standby_promoted_new_timeline:
-        return Tier2VerdictDecision(
-            Verdict.INCONCLUSIVE,
-            Tier2VerdictReason.STANDBY_PROMOTION_NOT_PROVEN.value,
-        )
-    if not obs.proxies_repointed_verified:
-        return Tier2VerdictDecision(
-            Verdict.INCONCLUSIVE,
-            Tier2VerdictReason.PROXY_TRANSITION_NOT_PROVEN.value,
-        )
+        return _inconclusive(Tier2VerdictReason.POST_FAULT_HARNESS_ERROR)
+    if not obs.failover.pre_sync_primary_ready:
+        return _inconclusive(Tier2VerdictReason.SYNC_PRECONDITION_NOT_MET)
+    if (
+        not obs.all_64_seats_occupied_pre_fault
+        or len(obs.oversized_ends) != L49_WORKER_COUNT
+        or len(obs.workers) != L49_WORKER_COUNT
+    ):
+        return _inconclusive(Tier2VerdictReason.WORKER_LOAD_NOT_PROVEN)
+    failover_gate = _failover_gate(obs.failover)
+    if failover_gate is not None:
+        return failover_gate
+    if any(end.send_proof is OversizedSendProof.NOT_PROVEN for end in obs.oversized_ends):
+        return _inconclusive(Tier2VerdictReason.OVERSIZED_SEND_NOT_PROVEN_IN_OUTAGE)
 
+    finals = [w.final for w in obs.workers]
+    sampled = [f for f in finals if isinstance(f, L49FinalSample)]
     proof = (
         f'payload={obs.bounds.above_budget_payload_bytes}>M({obs.bounds.held_budget_bytes}), '
-        f'unheld_delta={obs.total_unheld_ends_delta}/{obs.expected_oversized_tasks}, '
-        f'span_ended_events={obs.oversized_span_ended_events}, '
-        f'recovered_crashed={obs.oversized_worker_crashed_by_recovery}/{obs.expected_oversized_tasks}, '
-        f'queue_full={obs.total_queue_full_delta}, bad_batches={obs.wire_tap_violating_batches}'
+        f'send_proofs={[e.send_proof.value for e in obs.oversized_ends]}, '
+        f'unheld_delta={sum(f.unheld_ends_delta for f in sampled)}/{len(obs.oversized_ends)}, '
+        f'sends_on_wire={[e.sends_on_wire for e in obs.oversized_ends]}, '
+        f'span_ended_events={sum(1 for e in obs.oversized_ends if e.span_ended_event)}, '
+        f'recovered_crashed={sum(1 for e in obs.oversized_ends if e.recovered_worker_crashed)}, '
+        f'queue_full={sum(f.queue_full_delta for f in sampled)}, bad_batches={obs.wire_tap.violating_batches}'
     )
+    not_up = _workers_not_up([(w.service, w.lifecycle) for w in obs.workers])
+    if not_up:
+        return Tier2VerdictDecision(
+            Verdict.RED,
+            Tier2VerdictReason.PRODUCT_DEFECT.value,
+            fault_proof=f'workers not up: {not_up}; {proof}',
+        )
+    if _any_final_missing(finals):
+        return _inconclusive(Tier2VerdictReason.WORKER_FINAL_SAMPLE_MISSING)
+    if not obs.span_events_read:
+        return _inconclusive(Tier2VerdictReason.SPAN_EVENTS_NOT_READ)
+    if not _wire_tap_complete(obs.wire_tap):
+        return _inconclusive(Tier2VerdictReason.WIRE_TAP_NOT_PROVEN)
 
     product_ok = (
-        obs.total_unheld_ends_delta == obs.expected_oversized_tasks
-        and obs.oversized_span_ended_events == obs.expected_oversized_tasks
-        and obs.oversized_worker_crashed_by_recovery == obs.expected_oversized_tasks
-        and obs.oversized_single_attempt_count == obs.expected_oversized_tasks
-        and obs.total_queue_full_delta == 0
-        and obs.wire_tap_violating_batches == 0
-        and obs.workers_all_alive_zero_restarts
-        and obs.workers_final_held_zero
+        sum(f.unheld_ends_delta for f in sampled) == len(obs.oversized_ends)
+        and all(
+            e.span_ended_event and e.recovered_worker_crashed and e.single_attempt and e.sends_on_wire <= 1
+            for e in obs.oversized_ends
+        )
+        and all(f.queue_full_delta == 0 and f.held_ends == 0 and f.held_bytes == 0 for f in sampled)
+        and obs.wire_tap.violating_batches == 0
         and obs.reaper_alive_zero_restarts
     )
     if product_ok:
-        return Tier2VerdictDecision(
-            Verdict.GREEN,
-            Tier2VerdictReason.ALL_CHECKS_PASSED.value,
-            fault_proof=proof,
-        )
-    return Tier2VerdictDecision(
-        Verdict.RED,
-        Tier2VerdictReason.PRODUCT_DEFECT.value,
-        fault_proof=proof,
-    )
+        return Tier2VerdictDecision(Verdict.GREEN, Tier2VerdictReason.ALL_CHECKS_PASSED.value, fault_proof=proof)
+    return Tier2VerdictDecision(Verdict.RED, Tier2VerdictReason.PRODUCT_DEFECT.value, fault_proof=proof)
 
 
 @dataclass(frozen=True, slots=True)
 class L49PastSpanObservation:
-    """Observables for ``L49-past-span`` (repeat of variant a with PgBouncer cut longer than span)."""
+    """Observables for ``L49-past-span``: a span cut of the main pool with the liveness lock held."""
 
     bounds: L49Bounds
-    pre_sync_primary_ready: bool
-    primary_killed_fenced: bool
-    primary_remained_fenced: bool
-    standby_promoted_new_timeline: bool
-    proxies_repointed_verified: bool
+    failover: L49FailoverFacts
     actual_pgbouncer_outage_s: float | None
     expected_cut_tasks: int
     peak_held_ends_total: int
-    total_span_ended_metric_delta: int
     span_ended_events_count: int
+    span_events_read: bool
     recovered_worker_crashed_by_recovery: int
     single_attempt_count: int
-    total_queue_full_delta: int
-    workers_all_alive_zero_restarts: bool
-    workers_final_held_zero: bool
+    workers: tuple[L49WorkerEnd, ...]
     reaper_alive_zero_restarts: bool
     setup_failed: bool
     post_fault_error: str | None
 
 
 def decide_l49_past_span_verdict(obs: L49PastSpanObservation) -> Tier2VerdictDecision:
-    """Decide ``L49-past-span`` verdict. Pure."""
+    """Decide ``L49-past-span``. Pure."""
     if obs.setup_failed:
         return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
     if obs.post_fault_error is not None:
-        return Tier2VerdictDecision(
-            Verdict.INCONCLUSIVE,
-            Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value,
-        )
-    if not obs.pre_sync_primary_ready:
-        return Tier2VerdictDecision(
-            Verdict.INCONCLUSIVE,
-            Tier2VerdictReason.SYNC_PRECONDITION_NOT_MET.value,
-        )
-    if not obs.primary_killed_fenced or not obs.primary_remained_fenced:
-        return Tier2VerdictDecision(
-            Verdict.INCONCLUSIVE,
-            Tier2VerdictReason.PRIMARY_FENCE_BROKEN.value,
-        )
-    if not obs.standby_promoted_new_timeline:
-        return Tier2VerdictDecision(
-            Verdict.INCONCLUSIVE,
-            Tier2VerdictReason.STANDBY_PROMOTION_NOT_PROVEN.value,
-        )
-    if not obs.proxies_repointed_verified:
-        return Tier2VerdictDecision(
-            Verdict.INCONCLUSIVE,
-            Tier2VerdictReason.PROXY_TRANSITION_NOT_PROVEN.value,
-        )
+        return _inconclusive(Tier2VerdictReason.POST_FAULT_HARNESS_ERROR)
+    if len(obs.workers) != L49_WORKER_COUNT:
+        return _inconclusive(Tier2VerdictReason.WORKER_LOAD_NOT_PROVEN)
+    failover_gate = _failover_gate(obs.failover)
+    if failover_gate is not None:
+        return failover_gate
     if (
         obs.actual_pgbouncer_outage_s is None
         or obs.actual_pgbouncer_outage_s <= obs.bounds.held_span_s
         or obs.actual_pgbouncer_outage_s > obs.bounds.past_span_outage_s + L49_PAST_SPAN_UPPER_SLACK_S
     ):
-        return Tier2VerdictDecision(
-            Verdict.INCONCLUSIVE,
-            Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS.value,
-        )
+        return _inconclusive(Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS)
     if obs.peak_held_ends_total < obs.expected_cut_tasks:
-        return Tier2VerdictDecision(
-            Verdict.INCONCLUSIVE,
-            Tier2VerdictReason.HELD_ENDS_NOT_PROVEN.value,
-        )
+        return _inconclusive(Tier2VerdictReason.HELD_ENDS_NOT_PROVEN)
 
+    finals = [w.final for w in obs.workers]
+    sampled = [f for f in finals if isinstance(f, L49FinalSample)]
     proof = (
         f'pgb_outage={obs.actual_pgbouncer_outage_s:.2f}s>span({obs.bounds.held_span_s:g}s), '
         f'peak_held={obs.peak_held_ends_total}/{obs.expected_cut_tasks}, '
-        f'span_ended_metric={obs.total_span_ended_metric_delta}, '
+        f'span_ended_metric={sum(f.span_ended_delta for f in sampled)}, '
         f'span_ended_events={obs.span_ended_events_count}, '
         f'recovered_crashed={obs.recovered_worker_crashed_by_recovery}/{obs.expected_cut_tasks}, '
-        f'queue_full={obs.total_queue_full_delta}'
+        f'queue_full={sum(f.queue_full_delta for f in sampled)}'
     )
+    not_up = _workers_not_up([(w.service, w.lifecycle) for w in obs.workers])
+    if not_up:
+        return Tier2VerdictDecision(
+            Verdict.RED,
+            Tier2VerdictReason.PRODUCT_DEFECT.value,
+            fault_proof=f'workers not up: {not_up}; {proof}',
+        )
+    if _any_final_missing(finals):
+        return _inconclusive(Tier2VerdictReason.WORKER_FINAL_SAMPLE_MISSING)
+    if not obs.span_events_read:
+        return _inconclusive(Tier2VerdictReason.SPAN_EVENTS_NOT_READ)
 
     product_ok = (
-        obs.total_span_ended_metric_delta == obs.expected_cut_tasks
+        sum(f.span_ended_delta for f in sampled) == obs.expected_cut_tasks
         and obs.span_ended_events_count == obs.expected_cut_tasks
         and obs.recovered_worker_crashed_by_recovery == obs.expected_cut_tasks
         and obs.single_attempt_count == obs.expected_cut_tasks
-        and obs.total_queue_full_delta == 0
-        and obs.workers_all_alive_zero_restarts
-        and obs.workers_final_held_zero
+        and all(f.queue_full_delta == 0 and f.held_ends == 0 and f.held_bytes == 0 for f in sampled)
         and obs.reaper_alive_zero_restarts
     )
     if product_ok:
-        return Tier2VerdictDecision(
-            Verdict.GREEN,
-            Tier2VerdictReason.ALL_CHECKS_PASSED.value,
-            fault_proof=proof,
-        )
-    return Tier2VerdictDecision(
-        Verdict.RED,
-        Tier2VerdictReason.PRODUCT_DEFECT.value,
-        fault_proof=proof,
-    )
+        return Tier2VerdictDecision(Verdict.GREEN, Tier2VerdictReason.ALL_CHECKS_PASSED.value, fault_proof=proof)
+    return Tier2VerdictDecision(Verdict.RED, Tier2VerdictReason.PRODUCT_DEFECT.value, fault_proof=proof)
