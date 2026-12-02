@@ -1380,7 +1380,7 @@ async fn a_build_of_the_settled_line_starts_beside_a_later_migration_of_its_line
         installs.push((
             rule,
             database
-                .install_with(ClientFamily::Rust, test_lock(), rule)
+                .install_with(ClientFamily::Rust, test_lock(), rule, StatementLog::Off)
                 .await,
         ));
     }
@@ -1440,6 +1440,7 @@ async fn a_producer_of_a_draining_line_starts_beside_a_later_migration_until_it_
             ClientFamily::Rust,
             test_lock(),
             InstallLineRule::FirstOperation(LineRole::Other),
+            StatementLog::Off,
         )
         .await;
     let mut draining_producers = Vec::new();
@@ -1463,6 +1464,7 @@ async fn a_producer_of_a_draining_line_starts_beside_a_later_migration_until_it_
             ClientFamily::Rust,
             test_lock(),
             InstallLineRule::FirstOperation(LineRole::Other),
+            StatementLog::Off,
         )
         .await;
     let mut migrating_producers = Vec::new();
@@ -1549,7 +1551,7 @@ async fn a_later_migration_under_another_settled_line_is_refused_unchanged() {
         installs.push((
             rule,
             database
-                .install_with(ClientFamily::Rust, test_lock(), rule)
+                .install_with(ClientFamily::Rust, test_lock(), rule, StatementLog::Off)
                 .await,
         ));
     }
