@@ -40,13 +40,13 @@ from faults.tier1.harness.invariants import ExitExpectation
 from faults.tier1.harness.metrics import WorkerMetricsClient, parse_held_ends
 from faults.tier1.harness.public_api import (
     MonitoringReadError,
-    attempt_recorded_by_kind,
     read_task_detail,
     read_workflow_detail,
     wait_task_handle_detail,
     wait_workflow_handle_detail,
 )
 from faults.tier1.harness.report import RowRecord
+from faults.tier1.harness.verdicts import attempt_recorded_by_kind
 from faults.tier2.harness.replication import (
     REQUIRED_SYNC_STANDBY_NAMES,
     SYNC_STANDBY_APP_NAME,
