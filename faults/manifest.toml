@@ -725,11 +725,21 @@ note = "Direct worker docker network disconnect with server keepalive off/on; pr
 cell = "no-overlapping-attempts/peer-threshold"
 guarantee = "no-overlapping-attempts"
 client = "python"
-runner = "missing"
-id = "L18"
+runner = "harness-row"
+id = "L18-immediate"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L18 (gha host) not built yet"
+note = "Linux Docker Compose direct-DB LOCK TABLE horsies_heartbeats IN EXCLUSIVE MODE held in (peer_stale, owner_W) with mismatched running_stale_threshold_ms (peer 40s/120s vs owner 120s/300s): proves peer recovers no-grace ISOLATED task (running_failed >= 1), owner stays alive without failing closed (0 restarts, /livez head+tail and /livez+/readyz 200 after, follow-up OK), kills old child at once after unlock (ClaimLost/InHistory, <= derived D + slack), and attempt-1 history is unchanged"
+
+[[entry]]
+cell = "no-overlapping-attempts/peer-threshold"
+guarantee = "no-overlapping-attempts"
+client = "python"
+runner = "harness-row"
+id = "L18-grace"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Linux Docker Compose direct-DB LOCK TABLE horsies_heartbeats IN EXCLUSIVE MODE held in (peer_stale, owner_W) with mismatched running_stale_threshold_ms (peer 40s/120s vs owner 120s/300s): proves peer recovers 2s-grace retryable ISOLATED task (running_retried >= 1), continuous public claim/attempt sampling catches any owner over-claim of attempt 2 as RED on both fast and default-bounds, owner delivers CancelCause.CLAIM_LOST and kills ignoring child inside derived grace bounds with bounded overlap (first_gone - attempt2_started_at <= derived overlap bound), and attempt 1 wrote nothing"
 
 [[entry]]
 cell = "no-overlapping-attempts/db-clock-forward"

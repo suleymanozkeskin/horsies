@@ -585,6 +585,8 @@ def _run_harness_rows_batch(
             'worker',
             'reaper',
             'worker-direct',
+            'worker-l18-owner',
+            'worker-l18-peer',
             'client-direct',
             'web-python',
             'metrics-python',

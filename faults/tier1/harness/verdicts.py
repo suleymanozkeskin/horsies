@@ -4695,6 +4695,524 @@ def decide_l01_lock_verdict(obs: L1LockObservation) -> VerdictDecision:
 
 
 # --------------------------------------------------------------------------- #
+# L18: Peer shorter running_stale_threshold recovers tasks; owner lost-claim stop
+# --------------------------------------------------------------------------- #
+
+L18_CLOCK_EPSILON_S: Final = 0.001
+
+
+class L18VerdictReason(str, Enum):
+    """Closed reason vocabulary for L18-immediate and L18-grace verdicts."""
+
+    SETUP_FAILED = 'setup_failed'
+    POST_FAULT_HARNESS_ERROR = 'post_fault_harness_error'
+    TOPOLOGY_OR_MODE_NOT_PROVEN = 'topology_or_mode_not_proven'
+    LOCK_PRECONDITION_NOT_MET = 'lock_precondition_not_met'
+    LOCK_HELD_PAST_OWNER_DEADLINE = 'lock_held_past_owner_deadline'
+    OWNER_FAILED_CLOSED = 'owner_failed_closed'
+    PEER_FAILED_CLOSED = 'peer_failed_closed'
+    PEER_PASS_NOT_PROVEN = 'peer_pass_not_proven'
+    OWNER_PROBE_FAILED = 'owner_probe_failed'
+    OWNER_LIVEZ_INSUFFICIENT = 'owner_livez_insufficient'
+    CHILD_PROBE_FAILED = 'child_probe_failed'
+    ATTEMPT_2_UNCLAIMED_AT_UNLOCK = 'attempt_2_unclaimed_at_unlock'
+    ATTEMPT_2_TIMING_UNPROVEN = 'attempt_2_timing_unproven'
+    OLD_CHILD_NOT_ALIVE_AT_ATTEMPT_2_START = 'old_child_not_alive_at_attempt_2_start'
+    CANCEL_OR_KILL_CLOCK_UNPROVEN = 'cancel_or_kill_clock_unproven'
+    OWNER_OVERCLAIMED_ATTEMPT_2 = 'owner_overclaimed_attempt_2'
+    OVERLAP_EXCEEDED_BOUND = 'overlap_exceeded_bound'
+    PRODUCT_DEFECT = 'product_defect'
+    ALL_CHECKS_PASSED = 'all_checks_passed'
+
+
+@dataclass(frozen=True, slots=True)
+class Attempt2NotClaimed:
+    """No sample during the lock window showed attempt 2 claimed by any worker."""
+
+
+@dataclass(frozen=True, slots=True)
+class Attempt2ClaimedByOwner:
+    """At least one sample during the lock window showed the owner over-claiming attempt 2."""
+
+    at_db_epoch: float
+    worker_id: str | None
+    worker_hostname: str | None
+    status: str
+
+
+@dataclass(frozen=True, slots=True)
+class Attempt2ClaimedByPeer:
+    """First sample during the lock window showing attempt 2 claimed/running on the peer."""
+
+    at_db_epoch: float
+    worker_id: str | None
+    worker_hostname: str | None
+    status: str
+
+
+Attempt2Claim = Attempt2NotClaimed | Attempt2ClaimedByOwner | Attempt2ClaimedByPeer
+
+
+def reduce_attempt2_claim(
+    current: Attempt2Claim,
+    sample: Attempt2Claim,
+) -> Attempt2Claim:
+    """Fold one attempt-2 claim observation into the lock-window summary. Pure.
+
+    ``Attempt2ClaimedByOwner`` is sticky: once the owner is observed claiming attempt 2,
+    a later peer reclaim after ``claim_lease_ms`` expires never erases the over-claim.
+    ``Attempt2ClaimedByPeer`` preserves the earliest peer claim timestamp.
+    """
+    if isinstance(current, Attempt2ClaimedByOwner):
+        return current
+    if isinstance(sample, Attempt2ClaimedByOwner):
+        return sample
+    if isinstance(current, Attempt2ClaimedByPeer):
+        return current
+    return sample
+
+
+@dataclass(frozen=True, slots=True)
+class L18ImmediateObservation:
+    """External observables for ``L18-immediate`` (``KillAtOnce`` on ``ClaimLost(InHistory)``)."""
+
+    owner_hostname: str
+    peer_hostname: str
+    owner_and_peer_distinct_hosts: bool
+    both_tasks_isolated_proven: bool
+    owner_beats_blocked_on_lock: bool
+    lock_held_s: float | None
+    peer_stale_threshold_s: float
+    owner_fail_closed_deadline_from_lock_s: float
+    unlock_db_epoch: float | None
+
+    peer_running_throughout: bool
+    peer_running_after: bool
+    peer_restart_count: int
+    peer_recovery_metrics_ok: bool
+    peer_recovery_tasks_delta: int
+
+    owner_running_throughout: bool
+    owner_running_after: bool
+    owner_restart_count: int
+    owner_container_pid_unchanged: bool
+    owner_exit_code: int | None
+    owner_livez_ok_count: int
+    owner_livez_non_200_count: int
+    owner_livez_probe_failed_count: int
+    min_owner_livez_samples: int
+    owner_livez_head_ok: bool
+    owner_livez_tail_ok: bool
+    owner_livez_after: HttpProbeOutcome
+    owner_readyz_after: HttpProbeOutcome
+    owner_followup_echo_ok: bool
+
+    immediate_recovered_during_lock: bool
+    immediate_child_state_after: ChildProcState
+    immediate_attempt1_finished: bool
+    immediate_kill_after_unlock_s: float | None
+    immediate_kill_upper_bound_s: float
+    immediate_status: str
+    immediate_error_code: str | None
+    immediate_attempts: tuple[int, ...]
+    immediate_history_unchanged_after_unlock: bool | None
+    setup_failed: bool
+    post_fault_error: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class L18GraceObservation:
+    """External observables for ``L18-grace`` (``KillAfterGrace`` on ``ClaimLost(LiveAtOtherClaim)``)."""
+
+    owner_hostname: str
+    peer_hostname: str
+    owner_and_peer_distinct_hosts: bool
+    both_tasks_isolated_proven: bool
+    owner_beats_blocked_on_lock: bool
+    lock_held_s: float | None
+    peer_stale_threshold_s: float
+    owner_fail_closed_deadline_from_lock_s: float
+    unlock_db_epoch: float | None
+
+    peer_running_throughout: bool
+    peer_running_after: bool
+    peer_restart_count: int
+    peer_recovery_metrics_ok: bool
+    peer_recovery_tasks_delta: int
+
+    owner_running_throughout: bool
+    owner_running_after: bool
+    owner_restart_count: int
+    owner_container_pid_unchanged: bool
+    owner_exit_code: int | None
+    owner_livez_ok_count: int
+    owner_livez_non_200_count: int
+    owner_livez_probe_failed_count: int
+    min_owner_livez_samples: int
+    owner_livez_head_ok: bool
+    owner_livez_tail_ok: bool
+    owner_livez_after: HttpProbeOutcome
+    owner_readyz_after: HttpProbeOutcome
+    owner_followup_echo_ok: bool
+
+    grace_recovered_during_lock: bool
+    attempt1_stale_db_epoch: float | None
+    attempt2_claim: Attempt2Claim
+    attempt1_worker_hostname: str | None
+    attempt2_worker_hostname: str | None
+    attempt2_started_db_epoch: float | None
+    grace_old_child_alive_at_attempt2_start: bool
+    grace_child_state_after: ChildProcState
+    grace_first_gone_db_epoch: float | None
+    grace_overlap_upper_bound_s: float
+    grace_attempt1_finished: bool
+    grace_cancel_seen: bool
+    grace_cancel_cause: str | None
+    grace_cancel_db_epoch: float | None
+    grace_kill_after_unlock_s: float | None
+    grace_kill_after_unlock_upper_bound_s: float
+    grace_kill_after_cancel_s: float | None
+    grace_kill_after_cancel_lower_bound_s: float
+    grace_kill_after_cancel_upper_bound_s: float
+    grace_final_status: str
+    grace_attempts: tuple[int, ...]
+    grace_committed_attempts: tuple[int, ...]
+    grace_refused_attempts: tuple[int, ...]
+    grace_unfenced_attempts: tuple[int, ...]
+    setup_failed: bool
+    post_fault_error: str | None
+
+
+def _l18_shared_owner_and_peer_gate(
+    obs: L18ImmediateObservation | L18GraceObservation,
+) -> VerdictDecision | None:
+    """Shared L18 gate checking lock bounds, owner fail-closed RED BEFORE probes, peer pass, and livez. Pure."""
+    if obs.setup_failed:
+        return VerdictDecision(
+            verdict=Verdict.SETUP_FAILED,
+            reason=L18VerdictReason.SETUP_FAILED.value,
+        )
+    if obs.post_fault_error is not None:
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=L18VerdictReason.POST_FAULT_HARNESS_ERROR.value,
+        )
+    if not (obs.owner_and_peer_distinct_hosts and obs.both_tasks_isolated_proven):
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=L18VerdictReason.TOPOLOGY_OR_MODE_NOT_PROVEN.value,
+        )
+    if (
+        not obs.owner_beats_blocked_on_lock
+        or obs.lock_held_s is None
+        or obs.lock_held_s <= obs.peer_stale_threshold_s
+    ):
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=L18VerdictReason.LOCK_PRECONDITION_NOT_MET.value,
+        )
+    if obs.lock_held_s >= obs.owner_fail_closed_deadline_from_lock_s:
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=L18VerdictReason.LOCK_HELD_PAST_OWNER_DEADLINE.value,
+        )
+
+    # Check owner survival BEFORE /livez, /readyz, and child-proc probe gates so a real
+    # owner fail-closed exit (e.g. exit 77 -> failed probes) produces RED, never INCONCLUSIVE.
+    owner_died = (
+        not obs.owner_running_throughout
+        or not obs.owner_running_after
+        or obs.owner_restart_count > 0
+        or not obs.owner_container_pid_unchanged
+        or obs.owner_exit_code is not None
+    )
+    if owner_died:
+        proof = (
+            f'peer_threshold_lock(held={obs.lock_held_s}s'
+            f'in({obs.peer_stale_threshold_s:g},{obs.owner_fail_closed_deadline_from_lock_s:g}),'
+            f'owner_beats_blocked=True):'
+            f'owner_failed_closed(running={obs.owner_running_throughout}/{obs.owner_running_after},'
+            f'exit_code={obs.owner_exit_code},restarts={obs.owner_restart_count},'
+            f'pid_same={obs.owner_container_pid_unchanged})'
+        )
+        return VerdictDecision(
+            verdict=Verdict.RED,
+            fault_proof=proof,
+            reason=L18VerdictReason.OWNER_FAILED_CLOSED.value,
+        )
+
+    if (
+        not obs.peer_running_throughout
+        or not obs.peer_running_after
+        or obs.peer_restart_count > 0
+    ):
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=L18VerdictReason.PEER_FAILED_CLOSED.value,
+        )
+    if not obs.peer_recovery_metrics_ok or obs.peer_recovery_tasks_delta < 1:
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=L18VerdictReason.PEER_PASS_NOT_PROVEN.value,
+        )
+
+    if (
+        obs.owner_livez_probe_failed_count > 0
+        or obs.owner_livez_after in (HttpProbeOutcome.NOT_SAMPLED, HttpProbeOutcome.PROBE_FAILED)
+        or obs.owner_readyz_after in (HttpProbeOutcome.NOT_SAMPLED, HttpProbeOutcome.PROBE_FAILED)
+    ):
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=L18VerdictReason.OWNER_PROBE_FAILED.value,
+        )
+    if (
+        obs.owner_livez_ok_count + obs.owner_livez_non_200_count < obs.min_owner_livez_samples
+        or not obs.owner_livez_head_ok
+        or not obs.owner_livez_tail_ok
+    ):
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=L18VerdictReason.OWNER_LIVEZ_INSUFFICIENT.value,
+        )
+    return None
+
+
+def decide_l18_immediate_verdict(obs: L18ImmediateObservation) -> VerdictDecision:
+    """Decide ``L18-immediate`` (``KillAtOnce`` / ``ClaimLost(InHistory)``) verdict. Pure."""
+    gated = _l18_shared_owner_and_peer_gate(obs)
+    if gated is not None:
+        return gated
+    if not obs.immediate_recovered_during_lock or obs.unlock_db_epoch is None:
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=L18VerdictReason.LOCK_PRECONDITION_NOT_MET.value,
+        )
+    if obs.immediate_child_state_after in (ChildProcState.NOT_SAMPLED, ChildProcState.PROBE_FAILED):
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=L18VerdictReason.CHILD_PROBE_FAILED.value,
+        )
+    if obs.immediate_history_unchanged_after_unlock is None:
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=L18VerdictReason.CANCEL_OR_KILL_CLOCK_UNPROVEN.value,
+        )
+    if obs.immediate_child_state_after is ChildProcState.GONE and obs.immediate_kill_after_unlock_s is None:
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=L18VerdictReason.CANCEL_OR_KILL_CLOCK_UNPROVEN.value,
+        )
+
+    proof = (
+        f'peer_threshold_lock(held={obs.lock_held_s}s'
+        f'in({obs.peer_stale_threshold_s:g},{obs.owner_fail_closed_deadline_from_lock_s:g}),'
+        f'peer_rec_delta={obs.peer_recovery_tasks_delta}):'
+        f'owner(alive=True,restarts=0,livez_ok={obs.owner_livez_ok_count},'
+        f'head={obs.owner_livez_head_ok},tail={obs.owner_livez_tail_ok},'
+        f'after={obs.owner_livez_after.value}/{obs.owner_readyz_after.value},'
+        f'followup={obs.owner_followup_echo_ok}),'
+        f'immediate(proc={obs.immediate_child_state_after.value},'
+        f'kill_after_unlock={obs.immediate_kill_after_unlock_s}s<={obs.immediate_kill_upper_bound_s:g}s,'
+        f'status={obs.immediate_status}/{obs.immediate_error_code},'
+        f'att={list(obs.immediate_attempts)},'
+        f'att1_unchanged={obs.immediate_history_unchanged_after_unlock})'
+    )
+
+    owner_ok = (
+        obs.owner_livez_non_200_count == 0
+        and obs.owner_livez_after is HttpProbeOutcome.OK
+        and obs.owner_readyz_after is HttpProbeOutcome.OK
+        and obs.owner_followup_echo_ok
+    )
+    immediate_ok = (
+        obs.immediate_child_state_after is ChildProcState.GONE
+        and not obs.immediate_attempt1_finished
+        and obs.immediate_kill_after_unlock_s is not None
+        and 0.0 <= obs.immediate_kill_after_unlock_s <= obs.immediate_kill_upper_bound_s
+        and obs.immediate_status == 'FAILED'
+        and obs.immediate_error_code == 'WORKER_CRASHED'
+        and obs.immediate_attempts == (1,)
+        and obs.immediate_history_unchanged_after_unlock is True
+    )
+    if owner_ok and immediate_ok:
+        return VerdictDecision(
+            verdict=Verdict.GREEN,
+            fault_proof=proof,
+            reason=L18VerdictReason.ALL_CHECKS_PASSED.value,
+        )
+    return VerdictDecision(
+        verdict=Verdict.RED,
+        fault_proof=proof,
+        reason=L18VerdictReason.PRODUCT_DEFECT.value,
+    )
+
+
+def decide_l18_grace_verdict(obs: L18GraceObservation) -> VerdictDecision:
+    """Decide ``L18-grace`` (``KillAfterGrace`` / ``ClaimLost(LiveAtOtherClaim)``) verdict. Pure."""
+    gated = _l18_shared_owner_and_peer_gate(obs)
+    if gated is not None:
+        return gated
+    if not obs.grace_recovered_during_lock or obs.unlock_db_epoch is None:
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=L18VerdictReason.LOCK_PRECONDITION_NOT_MET.value,
+        )
+
+    match obs.attempt2_claim:
+        case Attempt2ClaimedByOwner(
+            at_db_epoch=claimed_at,
+            worker_id=wid,
+            worker_hostname=whost,
+            status=status,
+        ):
+            proof = (
+                f'peer_threshold_lock(held={obs.lock_held_s}s'
+                f'in({obs.peer_stale_threshold_s:g},{obs.owner_fail_closed_deadline_from_lock_s:g}),'
+                f'peer_rec_delta={obs.peer_recovery_tasks_delta}):'
+                f'owner_overclaimed_attempt_2(at={claimed_at:.3f},'
+                f'worker_id={wid},worker_hostname={whost},status={status})'
+            )
+            return VerdictDecision(
+                verdict=Verdict.RED,
+                fault_proof=proof,
+                reason=L18VerdictReason.OWNER_OVERCLAIMED_ATTEMPT_2.value,
+            )
+        case Attempt2NotClaimed():
+            return VerdictDecision(
+                verdict=Verdict.INCONCLUSIVE,
+                reason=L18VerdictReason.ATTEMPT_2_UNCLAIMED_AT_UNLOCK.value,
+            )
+        case Attempt2ClaimedByPeer(at_db_epoch=peer_claimed_at):
+            if (
+                obs.attempt1_stale_db_epoch is None
+                or peer_claimed_at < obs.attempt1_stale_db_epoch - L18_CLOCK_EPSILON_S
+                or peer_claimed_at > obs.unlock_db_epoch + L18_CLOCK_EPSILON_S
+            ):
+                return VerdictDecision(
+                    verdict=Verdict.INCONCLUSIVE,
+                    reason=L18VerdictReason.ATTEMPT_2_TIMING_UNPROVEN.value,
+                )
+        case _ as unreachable:
+            assert_never(unreachable)
+
+    if obs.grace_child_state_after in (ChildProcState.NOT_SAMPLED, ChildProcState.PROBE_FAILED):
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=L18VerdictReason.CHILD_PROBE_FAILED.value,
+        )
+    if not obs.grace_old_child_alive_at_attempt2_start:
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=L18VerdictReason.OLD_CHILD_NOT_ALIVE_AT_ATTEMPT_2_START.value,
+        )
+    if obs.attempt2_started_db_epoch is None:
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=L18VerdictReason.CANCEL_OR_KILL_CLOCK_UNPROVEN.value,
+        )
+    if obs.grace_child_state_after is ChildProcState.GONE and (
+        obs.grace_first_gone_db_epoch is None or obs.grace_kill_after_unlock_s is None
+    ):
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=L18VerdictReason.CANCEL_OR_KILL_CLOCK_UNPROVEN.value,
+        )
+    if (
+        obs.grace_cancel_seen
+        and obs.grace_child_state_after is ChildProcState.GONE
+        and (obs.grace_cancel_db_epoch is None or obs.grace_kill_after_cancel_s is None)
+    ):
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=L18VerdictReason.CANCEL_OR_KILL_CLOCK_UNPROVEN.value,
+        )
+
+    overlap_s: float | None = (
+        round(obs.grace_first_gone_db_epoch - obs.attempt2_started_db_epoch, 3)
+        if obs.grace_first_gone_db_epoch is not None
+        else None
+    )
+    distinct_host_from_attempts = (
+        obs.attempt1_worker_hostname is not None
+        and obs.attempt2_worker_hostname is not None
+        and obs.attempt1_worker_hostname == obs.owner_hostname
+        and obs.attempt2_worker_hostname == obs.peer_hostname
+        and obs.attempt1_worker_hostname != obs.attempt2_worker_hostname
+    )
+    attempt1_wrote_nothing = (
+        1 not in obs.grace_committed_attempts
+        and 1 not in obs.grace_refused_attempts
+        and 1 not in obs.grace_unfenced_attempts
+    )
+
+    proof = (
+        f'peer_threshold_lock(held={obs.lock_held_s}s'
+        f'in({obs.peer_stale_threshold_s:g},{obs.owner_fail_closed_deadline_from_lock_s:g}),'
+        f'peer_rec_delta={obs.peer_recovery_tasks_delta}):'
+        f'owner(alive=True,restarts=0,livez_ok={obs.owner_livez_ok_count},'
+        f'head={obs.owner_livez_head_ok},tail={obs.owner_livez_tail_ok},'
+        f'after={obs.owner_livez_after.value}/{obs.owner_readyz_after.value},'
+        f'followup={obs.owner_followup_echo_ok}),'
+        f'grace(att1_host={obs.attempt1_worker_hostname},att2_host={obs.attempt2_worker_hostname},'
+        f'proc={obs.grace_child_state_after.value},'
+        f'overlap={overlap_s}s<={obs.grace_overlap_upper_bound_s:g}s,'
+        f'cancel={obs.grace_cancel_seen}/{obs.grace_cancel_cause},'
+        f'kill_after_cancel={obs.grace_kill_after_cancel_s}s'
+        f'in[{obs.grace_kill_after_cancel_lower_bound_s:g},{obs.grace_kill_after_cancel_upper_bound_s:g}],'
+        f'kill_after_unlock={obs.grace_kill_after_unlock_s}s<={obs.grace_kill_after_unlock_upper_bound_s:g}s,'
+        f'status={obs.grace_final_status},att={list(obs.grace_attempts)},'
+        f'att1_wrote_nothing={attempt1_wrote_nothing})'
+    )
+
+    if overlap_s is not None and (
+        overlap_s < -L18_CLOCK_EPSILON_S or overlap_s > obs.grace_overlap_upper_bound_s
+    ):
+        return VerdictDecision(
+            verdict=Verdict.RED,
+            fault_proof=proof,
+            reason=L18VerdictReason.OVERLAP_EXCEEDED_BOUND.value,
+        )
+
+    owner_ok = (
+        obs.owner_livez_non_200_count == 0
+        and obs.owner_livez_after is HttpProbeOutcome.OK
+        and obs.owner_readyz_after is HttpProbeOutcome.OK
+        and obs.owner_followup_echo_ok
+    )
+    grace_ok = (
+        obs.grace_child_state_after is ChildProcState.GONE
+        and not obs.grace_attempt1_finished
+        and overlap_s is not None
+        and -L18_CLOCK_EPSILON_S <= overlap_s <= obs.grace_overlap_upper_bound_s
+        and obs.grace_cancel_seen
+        and obs.grace_cancel_cause == 'CLAIM_LOST'
+        and obs.grace_kill_after_cancel_s is not None
+        and obs.grace_kill_after_cancel_lower_bound_s
+        <= obs.grace_kill_after_cancel_s
+        <= obs.grace_kill_after_cancel_upper_bound_s
+        and obs.grace_kill_after_unlock_s is not None
+        and 0.0 <= obs.grace_kill_after_unlock_s <= obs.grace_kill_after_unlock_upper_bound_s
+        and distinct_host_from_attempts
+        and obs.grace_final_status == 'COMPLETED'
+        and obs.grace_attempts == (1, 2)
+        and attempt1_wrote_nothing
+        and obs.grace_committed_attempts == (2,)
+        and obs.grace_unfenced_attempts == (2,)
+    )
+    if owner_ok and grace_ok:
+        return VerdictDecision(
+            verdict=Verdict.GREEN,
+            fault_proof=proof,
+            reason=L18VerdictReason.ALL_CHECKS_PASSED.value,
+        )
+    return VerdictDecision(
+        verdict=Verdict.RED,
+        fault_proof=proof,
+        reason=L18VerdictReason.PRODUCT_DEFECT.value,
+    )
+
+
+# --------------------------------------------------------------------------- #
 # L47 / L48: Transactional send_in and rerun_task_in per-(client, driver, cell) decisions
 # --------------------------------------------------------------------------- #
 

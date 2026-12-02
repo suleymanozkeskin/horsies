@@ -148,6 +148,57 @@ services:
     networks:
       - fault_net
 
+  worker-l18-owner:
+    image: horsies-fault-tier1:local
+    init: true
+    restart: "no"
+    environment:
+      FAULT_PROFILE: ${FAULT_PROFILE:-fast}
+      FAULT_L18_ROLE: owner
+      FAULT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_l18_owner
+      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_l18_owner_session
+      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_ext_l18_owner
+      FAULT_SHARED_DIR: /fault-shared
+    volumes:
+      - fault_shared:/fault-shared
+    # Uses fault-reaper (REAPER_ISOLATED_COUNT=2) so both isolated seats are
+    # occupied by the two attempt-1 tasks during the lock, ensuring worker-l18-peer
+    # claims attempt 2 on a distinct host.
+    command:
+      - horsies
+      - worker
+      - faults.tier1.app.instance:app
+      - --profile
+      - fault-reaper
+      - --metrics-listen
+      - 0.0.0.0:9100
+    networks:
+      - fault_net
+
+  worker-l18-peer:
+    image: horsies-fault-tier1:local
+    init: true
+    restart: "no"
+    environment:
+      FAULT_PROFILE: ${FAULT_PROFILE:-fast}
+      FAULT_L18_ROLE: peer
+      FAULT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_l18_peer
+      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_l18_peer_session
+      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_ext_l18_peer
+      FAULT_SHARED_DIR: /fault-shared
+    volumes:
+      - fault_shared:/fault-shared
+    command:
+      - horsies
+      - worker
+      - faults.tier1.app.instance:app
+      - --profile
+      - fault-reaper
+      - --metrics-listen
+      - 0.0.0.0:9100
+    networks:
+      - fault_net
+
   client-direct:
     image: horsies-fault-tier1:local
     init: true
