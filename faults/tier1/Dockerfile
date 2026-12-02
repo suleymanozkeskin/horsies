@@ -24,7 +24,8 @@ RUN uv venv --python 3.13 /opt/venv \
         "uvicorn==0.55.0" \
         "psycopg[binary]==3.3.9" \
         "pytest==9.2.0" \
-        "pytest-asyncio==1.5.0"
+        "pytest-asyncio==1.5.0" \
+        "tzdata==2026.6"
 
 # The release-line rows (L14, L29-L35) run other builds beside the build under test, one venv
 # each under /opt/release-line/<build>: the fault harness build variants

@@ -55,8 +55,14 @@ from horsies import (
     TaskSendValidationFailed,
     TransactionNotUsableReason,
 )
-from horsies._core import DeclaredAppDatabase, PreparedStatement, SendInStatementFailed
+from horsies._core import (
+    DeclaredAppDatabase,
+    PreparedStatement,
+    SendInPrepared,
+    SendInStatementFailed,
+)
 from horsies.core.app import Horsies
+from horsies.core.brokers.postgres import PostgresBroker, SendInRecheckAnswer
 from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.outage_tolerance import OutageTolerance
@@ -742,6 +748,99 @@ def test_another_installation_is_refused_and_the_transaction_stays_usable(
                     assert found == other
                 case result:
                     raise AssertionError(f"another installation gave {result!r}")
+            raise RolledBack
+
+
+RESET_INSTALLATION_SQL: Final = (
+    "SELECT installation_id FROM horsies_reset_installation("
+    "(SELECT installation_id FROM horsies_installation))"
+)
+"""The reset of the stored installation id of the suite database; one row,
+the new id."""
+
+
+def _reset_installation() -> UUID:
+    '''Reset the installation id of the suite database on a connection of its
+    own (committed at once): the new id.'''
+    with psycopg.connect(DB_URL) as connection:
+        row = connection.execute(RESET_INSTALLATION_SQL).fetchone()
+    assert row is not None
+    return cast(UUID, row[0])
+
+
+def _stored_installation() -> UUID:
+    '''The installation id that the suite database stores.'''
+    with psycopg.connect(DB_URL) as connection:
+        row = connection.execute("SELECT installation_id FROM horsies_installation").fetchone()
+    assert row is not None
+    return cast(UUID, row[0])
+
+
+@DRIVERS
+def test_a_reset_between_two_sends_in_one_transaction_queues_the_second_send(
+    app: Horsies, driver: Driver,
+) -> None:
+    receipt = _receipt(app)
+    with blocking_transaction(driver) as connection:
+        first = _queued(receipt.send_in(AppTransaction(connection, database=DATABASE), order_id=41))
+        _ = _reset_installation()
+        second = _queued(receipt.send_in(AppTransaction(connection, database=DATABASE), order_id=42))
+    assert _task_count(first.command_id.value) == 1
+    assert _task_count(second.command_id.value) == 1
+
+
+@ASYNC_DRIVERS
+@pytest.mark.asyncio
+async def test_an_async_send_after_a_reset_queues_in_the_same_transaction(
+    app: Horsies, driver: AsyncDriver,
+) -> None:
+    receipt = _receipt(app)
+    async with async_transaction(driver) as connection:
+        first = _queued(
+            await receipt.send_in_async(AppTransaction(connection, database=DATABASE), order_id=43)
+        )
+        _ = _reset_installation()
+        second = _queued(
+            await receipt.send_in_async(AppTransaction(connection, database=DATABASE), order_id=44)
+        )
+    assert _task_count(first.command_id.value) == 1
+    assert _task_count(second.command_id.value) == 1
+
+
+@DRIVERS
+def test_a_second_reset_in_the_same_send_is_a_transaction_on_another_database(
+    app: Horsies, driver: Driver, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    receipt = _receipt(app)
+    with pytest.raises(RolledBack):
+        with blocking_transaction(driver) as connection:
+            _ = _queued(receipt.send_in(AppTransaction(connection, database=DATABASE), order_id=45))
+            raise RolledBack
+    first_reset = _reset_installation()
+    recheck = PostgresBroker.recheck_send_in
+
+    def recheck_then_reset(
+        broker: PostgresBroker, prepared: SendInPrepared, found: UUID | None,
+    ) -> SendInRecheckAnswer:
+        answer = recheck(broker, prepared, found)
+        _ = _reset_installation()
+        return answer
+
+    monkeypatch.setattr(PostgresBroker, "recheck_send_in", recheck_then_reset)
+    with pytest.raises(RolledBack):
+        with blocking_transaction(driver) as connection:
+            match receipt.send_in(AppTransaction(connection, database=DATABASE), order_id=46):
+                case Err(TaskSendInTransactionOnOtherDatabase(
+                    expected=expected,
+                    found=InstallationRecorded(installation_id=found),
+                    transaction_after=CallerTransactionAfter.USABLE_NOTHING_WRITTEN,
+                    retry=SendInRetry.NEVER,
+                )):
+                    assert expected == first_reset
+                    assert found == _stored_installation()
+                    assert found != first_reset
+                case result:
+                    raise AssertionError(f"a second reset in the send gave {result!r}")
             raise RolledBack
 
 

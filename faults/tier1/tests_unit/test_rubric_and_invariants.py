@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -2817,9 +2818,22 @@ def test_black_box_static_guard_forbids_log_strings_and_custom_decoders() -> Non
         text = path.read_text(encoding='utf-8')
         for token in forbidden_everywhere:
             if token == 'horsies_schedule_state' and path.name == 'db.py':
-                # Allowed only inside TRUNCATE list of db.py
+                # Allowed only inside the TRUNCATE list and the rewind column drops
+                # (DDL of the migrations that the L22/L23 rewind replays); never a row query.
                 non_truncate = text.split('def fetch_live_finalizing_at_set', 1)[-1]
-                assert token not in non_truncate, f'{path.name} must not query {token!r}'
+                rewind_start = non_truncate.find('REWIND_DROP_COLUMNS')
+                rewind_end = non_truncate.find('\n)\n', rewind_start)
+                outside_rewind = (
+                    non_truncate[:rewind_start] + non_truncate[rewind_end:]
+                    if rewind_start != -1 and rewind_end != -1
+                    else non_truncate
+                )
+                assert token not in outside_rewind, f'{path.name} must not query {token!r}'
+                assert not re.search(
+                    r'\b(?:FROM|JOIN|UPDATE|INTO)\s+horsies_schedule_state\b',
+                    text,
+                    re.IGNORECASE,
+                ), f'{path.name} must never query rows of {token!r}'
                 continue
             if token == 'horsies_key_reservations' and path.name == 'db.py':
                 # Allowed only in TRUNCATE and ONLINE_DDL_LOCK_TARGET_TABLE (LOCK TABLE ...
@@ -7810,6 +7824,9 @@ def test_l18_constants_roles_and_bounds_match_core() -> None:
         CANCEL_REQUEST_BOUND_MS,
         DEFAULT_BOUNDS_TIMING,
         FAST_TIMING,
+        FINALIZING_MARKER_BOUND_MS,
+        FINALIZING_MARKER_END_MS,
+        FINALIZING_MARKER_END_S,
         L18_CANCEL_GRACE_MS,
         RUN_CLAIM_STATES_CHECKOUT_WAIT_MS,
         RUN_CLAIM_STATES_STATEMENT_BOUND_MS,
@@ -7854,6 +7871,16 @@ def test_l18_constants_roles_and_bounds_match_core() -> None:
     assert req_match is not None and int(req_match.group(1)) * 1_000 == CANCEL_REQUEST_BOUND_MS
     assert grace_match is not None and int(grace_match.group(1)) * 1_000 == CANCEL_GRACE_MS
     assert WORST_END_AFTER_DEADLINE_MS == CANCEL_REQUEST_BOUND_MS + CANCEL_GRACE_MS
+    child_writes_rs = (
+        REPO_ROOT / 'core' / 'src' / 'broker' / 'child_writes.rs'
+    ).read_text(encoding='utf-8')
+    marker_match = re.search(
+        r'pub const FINALIZING_MARKER_BOUND:\s*Duration\s*=\s*Duration::from_secs\((\d+)\)',
+        child_writes_rs,
+    )
+    assert marker_match is not None and int(marker_match.group(1)) * 1_000 == FINALIZING_MARKER_BOUND_MS
+    assert FINALIZING_MARKER_END_MS == FINALIZING_MARKER_BOUND_MS + WORST_END_AFTER_DEADLINE_MS
+    assert FINALIZING_MARKER_END_S == FINALIZING_MARKER_END_MS / 1_000.0
     assert L18_CANCEL_GRACE_MS == 2_000
 
     # Every (profile, role) pair must pass Horsies static check(live=False) with zero refusals.
@@ -8481,6 +8508,9 @@ def test_l18_manifest_and_compose_registered() -> None:
     assert not any(line.lstrip().startswith('ports:') for line in compose_text.splitlines())
 
 
+_SEND_IN_DRIVERS = ('psycopg', 'sqlalchemy', 'sqlx', 'tokio-postgres', 'pg', 'postgres-js')
+
+
 def _clean_l47_obs(driver: str = 'psycopg') -> Any:
     from faults.tier1.harness.verdicts import L47Observation
 
@@ -8489,6 +8519,7 @@ def _clean_l47_obs(driver: str = 'psycopg') -> Any:
         send_in_queued=True,
         open_tx_command_not_recorded=True,
         open_tx_order_count=0,
+        open_backend_proven=True,
         upstream_reset_toxic_active=True,
         commit_connection_error=True,
         backend_gone_after_drop=True,
@@ -8505,6 +8536,7 @@ def _clean_l47_obs(driver: str = 'psycopg') -> Any:
         retry_task_completed=True,
         retry_task_result_exact=True,
         retry_task_attempts=1,
+        replay_operational_error=None,
         replay_returned_same_id=True,
         setup_failed=False,
         post_fault_error=None,
@@ -8517,6 +8549,7 @@ def _clean_l48_send_in_obs(driver: str = 'psycopg') -> Any:
     return L48SendInObservation(
         driver=driver,
         send_in_queued=True,
+        open_backend_proven=True,
         downstream_reset_toxic_active=True,
         commit_connection_error=True,
         backend_gone_after_rst=True,
@@ -8532,6 +8565,7 @@ def _clean_l48_send_in_obs(driver: str = 'psycopg') -> Any:
         task_result_exact=True,
         task_attempts=1,
         control_send_in_queued=True,
+        control_open_backend_proven=True,
         control_upstream_reset_toxic_active=True,
         control_commit_connection_error=True,
         control_backend_gone=True,
@@ -8541,6 +8575,7 @@ def _clean_l48_send_in_obs(driver: str = 'psycopg') -> Any:
         control_task_count=0,
         setup_failed=False,
         post_fault_error=None,
+        control_error=None,
     )
 
 
@@ -8551,6 +8586,7 @@ def _clean_l48_rerun_in_obs(driver: str = 'psycopg') -> Any:
         driver=driver,
         source_failed_with_seed_error=True,
         rerun_in_queued=True,
+        open_backend_proven=True,
         downstream_reset_toxic_active=True,
         commit_connection_error=True,
         backend_gone_after_rst=True,
@@ -8567,6 +8603,7 @@ def _clean_l48_rerun_in_obs(driver: str = 'psycopg') -> Any:
         rerun_task_attempts=1,
         control_source_failed_with_seed_error=True,
         control_rerun_in_queued=True,
+        control_open_backend_proven=True,
         control_upstream_reset_toxic_active=True,
         control_commit_connection_error=True,
         control_backend_gone=True,
@@ -8576,6 +8613,7 @@ def _clean_l48_rerun_in_obs(driver: str = 'psycopg') -> Any:
         control_unexpected_task_count=0,
         setup_failed=False,
         post_fault_error=None,
+        control_error=None,
     )
 
 
@@ -8598,12 +8636,14 @@ def test_l47_l48_observation_dataclasses_have_zero_defaults() -> None:
 def test_decide_l47_verdict_green_and_setup_failed() -> None:
     from faults.tier1.harness.verdicts import SendInVerdictReason, decide_l47_verdict
 
-    for driver in ('psycopg', 'sqlalchemy'):
+    for driver in _SEND_IN_DRIVERS:
         clean = _clean_l47_obs(driver)
         dec = decide_l47_verdict(clean)
         assert dec.verdict is Verdict.GREEN
         assert dec.reason == SendInVerdictReason.ALL_CHECKS_PASSED.value
-        assert dec.fault_proof and f'{driver}(upstream_rst=True,commit_conn_err=True,backend_gone=True,' in dec.fault_proof
+        assert dec.fault_proof is not None
+        assert dec.fault_proof.startswith(f'{driver}(open_backend=proven,upstream_rst=True,commit_conn_err=True,')
+        assert 'sanity(done=True,exact=True,att=1)' in dec.fault_proof
 
         sf = decide_l47_verdict(replace(clean, setup_failed=True))
         assert sf.verdict is Verdict.SETUP_FAILED
@@ -8619,11 +8659,16 @@ def test_decide_l47_verdict_green_and_setup_failed() -> None:
         ('open_tx_recorded', {'open_tx_command_not_recorded': False}, 'precondition_not_met'),
         ('open_tx_orders_nonzero', {'open_tx_order_count': 1}, 'precondition_not_met'),
         ('open_tx_orders_none', {'open_tx_order_count': None}, 'precondition_not_met'),
+        ('open_backend_not_proven', {'open_backend_proven': False}, 'open_backend_not_proven'),
         ('upstream_rst_inactive', {'upstream_reset_toxic_active': False}, 'fault_not_proven'),
         ('commit_not_conn_error', {'commit_connection_error': False}, 'fault_not_proven'),
+        # A committed order row after a COMMIT that failed on a lost connection: the COMMIT reached
+        # the server, so the reset did not cut before it.
+        ('post_drop_order_committed', {'post_drop_order_count': 1}, 'fault_not_proven'),
+        ('post_drop_order_not_sampled', {'post_drop_order_count': None}, 'fault_not_proven'),
         ('backend_not_gone', {'backend_gone_after_drop': False}, 'backend_not_gone'),
         ('command_id_unparsed', {'command_id_parsed': False}, 'command_id_not_parsed'),
-        ('retry_operational_error', {'retry_operational_error': 'OperationalError: reset'}, 'retry_operational_error'),
+        ('retry_operational_error', {'retry_operational_error': 'commit/connection: reset'}, 'retry_operational_error'),
     ],
 )
 def test_decide_l47_inconclusive_strictly_precedes_red(
@@ -8633,7 +8678,7 @@ def test_decide_l47_inconclusive_strictly_precedes_red(
 ) -> None:
     from faults.tier1.harness.verdicts import decide_l47_verdict
 
-    obs = replace(_clean_l47_obs(), post_drop_task_count=1, **overrides)
+    obs = replace(_clean_l47_obs(), post_drop_task_count=1, replay_returned_same_id=False, **overrides)
     out = decide_l47_verdict(obs)
     assert out.verdict is Verdict.INCONCLUSIVE, case_name
     assert out.reason == expected_reason, case_name
@@ -8643,8 +8688,6 @@ def test_decide_l47_inconclusive_strictly_precedes_red(
 @pytest.mark.parametrize(
     ('case_name', 'overrides'),
     [
-        ('post_drop_order_count_nonzero', {'post_drop_order_count': 1}),
-        ('post_drop_order_count_none', {'post_drop_order_count': None}),
         ('post_drop_command_recorded', {'post_drop_command_not_recorded': False}),
         ('post_drop_task_count_nonzero', {'post_drop_task_count': 1}),
         ('post_drop_task_count_none', {'post_drop_task_count': None}),
@@ -8670,16 +8713,36 @@ def test_decide_l47_red_paths(case_name: str, overrides: dict[str, Any]) -> None
     assert out.fault_proof
 
 
+def test_decide_l47_replay_operational_error_is_inconclusive_for_the_replay_only() -> None:
+    from faults.tier1.harness.verdicts import SendInVerdictReason, decide_l47_verdict
+
+    replay_lost = replace(
+        _clean_l47_obs(),
+        replay_operational_error='commit/connection: reset',
+        replay_returned_same_id=False,
+    )
+    out = decide_l47_verdict(replay_lost)
+    assert out.verdict is Verdict.INCONCLUSIVE
+    assert out.reason == SendInVerdictReason.REPLAY_OPERATIONAL_ERROR.value
+
+    # A product fact of the main steps stays RED beside an operational error of the replay.
+    main_red = replace(replay_lost, retry_task_count=2)
+    red = decide_l47_verdict(main_red)
+    assert red.verdict is Verdict.RED
+    assert red.reason == SendInVerdictReason.PRODUCT_DEFECT.value
+
+
 def test_decide_l48_send_in_green_and_setup_failed() -> None:
     from faults.tier1.harness.verdicts import SendInVerdictReason, decide_l48_send_in_verdict
 
-    for driver in ('psycopg', 'sqlalchemy'):
+    for driver in _SEND_IN_DRIVERS:
         clean = _clean_l48_send_in_obs(driver)
         dec = decide_l48_send_in_verdict(clean)
         assert dec.verdict is Verdict.GREEN
         assert dec.reason == SendInVerdictReason.ALL_CHECKS_PASSED.value
-        assert dec.fault_proof and f'{driver}(downstream_rst=True,' in dec.fault_proof
-        assert 'uncommitted_ctrl(' in dec.fault_proof
+        assert dec.fault_proof is not None
+        assert dec.fault_proof.startswith(f'{driver}(open_backend=proven,downstream_rst=True,')
+        assert 'uncommitted_ctrl(orders=0,not_rec=True,tasks=0)' in dec.fault_proof
 
         sf = decide_l48_send_in_verdict(replace(clean, setup_failed=True))
         assert sf.verdict is Verdict.SETUP_FAILED
@@ -8691,21 +8754,17 @@ def test_decide_l48_send_in_green_and_setup_failed() -> None:
     [
         ('post_fault_error', {'post_fault_error': 'err'}, 'post_fault_harness_error'),
         ('send_in_not_queued', {'send_in_queued': False}, 'precondition_not_met'),
+        ('open_backend_not_proven', {'open_backend_proven': False}, 'open_backend_not_proven'),
         ('downstream_rst_inactive', {'downstream_reset_toxic_active': False}, 'fault_not_proven'),
         ('commit_not_conn_error', {'commit_connection_error': False}, 'fault_not_proven'),
         ('backend_not_gone', {'backend_gone_after_rst': False}, 'backend_not_gone'),
         ('command_id_unparsed', {'command_id_parsed': False}, 'command_id_not_parsed'),
         ('pre_retry_order_zero', {'pre_retry_order_count': 0}, 'pre_retry_commit_not_proven'),
         ('pre_retry_order_none', {'pre_retry_order_count': None}, 'pre_retry_commit_not_proven'),
-        ('retry_operational_error', {'retry_operational_error': 'TimeoutError: db'}, 'retry_operational_error'),
-        ('ctrl_not_queued', {'control_send_in_queued': False}, 'control_precondition_failed'),
-        ('ctrl_rst_inactive', {'control_upstream_reset_toxic_active': False}, 'control_precondition_failed'),
-        ('ctrl_not_conn_err', {'control_commit_connection_error': False}, 'control_precondition_failed'),
-        ('ctrl_backend_not_gone', {'control_backend_gone': False}, 'control_precondition_failed'),
-        ('ctrl_cmd_unparsed', {'control_command_id_parsed': False}, 'control_precondition_failed'),
+        ('retry_operational_error', {'retry_operational_error': 'commit/connection: eof'}, 'retry_operational_error'),
     ],
 )
-def test_decide_l48_send_in_inconclusive_strictly_precedes_red(
+def test_decide_l48_send_in_main_gates_precede_main_red(
     case_name: str,
     overrides: dict[str, Any],
     expected_reason: str,
@@ -8720,6 +8779,52 @@ def test_decide_l48_send_in_inconclusive_strictly_precedes_red(
 
 
 @pytest.mark.parametrize(
+    ('case_name', 'overrides', 'expected_reason'),
+    [
+        ('ctrl_error', {'control_error': 'RuntimeError: ctl'}, 'control_harness_error'),
+        ('ctrl_not_queued', {'control_send_in_queued': False}, 'control_precondition_failed'),
+        ('ctrl_open_backend', {'control_open_backend_proven': False}, 'control_precondition_failed'),
+        ('ctrl_rst_inactive', {'control_upstream_reset_toxic_active': False}, 'control_precondition_failed'),
+        ('ctrl_not_conn_err', {'control_commit_connection_error': False}, 'control_precondition_failed'),
+        ('ctrl_backend_not_gone', {'control_backend_gone': False}, 'control_precondition_failed'),
+        ('ctrl_cmd_unparsed', {'control_command_id_parsed': False}, 'control_precondition_failed'),
+        # The control's order row committed: its COMMIT reached the server, its fault did not hold.
+        ('ctrl_order_committed', {'control_order_count': 1}, 'control_precondition_failed'),
+        ('ctrl_order_not_sampled', {'control_order_count': None}, 'control_precondition_failed'),
+    ],
+)
+def test_decide_l48_send_in_control_gates_precede_control_red(
+    case_name: str,
+    overrides: dict[str, Any],
+    expected_reason: str,
+) -> None:
+    from faults.tier1.harness.verdicts import decide_l48_send_in_verdict
+
+    obs = replace(_clean_l48_send_in_obs(), control_task_count=1, **overrides)
+    out = decide_l48_send_in_verdict(obs)
+    assert out.verdict is Verdict.INCONCLUSIVE, case_name
+    assert out.reason == expected_reason, case_name
+    assert out.fault_proof is None
+
+
+@pytest.mark.parametrize(
+    'control_overrides',
+    [
+        {'control_error': 'RuntimeError: ctl'},
+        {'control_send_in_queued': False},
+        {'control_order_count': 1},
+    ],
+)
+def test_decide_l48_send_in_control_failure_never_hides_a_main_red(control_overrides: dict[str, Any]) -> None:
+    from faults.tier1.harness.verdicts import SendInVerdictReason, decide_l48_send_in_verdict
+
+    out = decide_l48_send_in_verdict(replace(_clean_l48_send_in_obs(), final_task_count=2, **control_overrides))
+    assert out.verdict is Verdict.RED
+    assert out.reason == SendInVerdictReason.PRODUCT_DEFECT.value
+    assert out.fault_proof is not None and 'uncommitted_ctrl' not in out.fault_proof
+
+
+@pytest.mark.parametrize(
     ('case_name', 'overrides'),
     [
         ('post_rst_not_enqueued', {'post_rst_command_enqueued': False}),
@@ -8731,8 +8836,6 @@ def test_decide_l48_send_in_inconclusive_strictly_precedes_red(
         ('task_not_completed', {'task_completed': False}),
         ('task_result_mismatch', {'task_result_exact': False}),
         ('task_attempts_two', {'task_attempts': 2}),
-        ('ctrl_order_count_one', {'control_order_count': 1}),
-        ('ctrl_order_count_none', {'control_order_count': None}),
         ('ctrl_command_recorded', {'control_command_not_recorded': False}),
         ('ctrl_task_count_one', {'control_task_count': 1}),
         ('ctrl_task_count_none', {'control_task_count': None}),
@@ -8750,12 +8853,12 @@ def test_decide_l48_send_in_red_paths(case_name: str, overrides: dict[str, Any])
 def test_decide_l48_rerun_in_green_and_setup_failed() -> None:
     from faults.tier1.harness.verdicts import SendInVerdictReason, decide_l48_rerun_in_verdict
 
-    for driver in ('psycopg', 'sqlalchemy'):
+    for driver in _SEND_IN_DRIVERS:
         clean = _clean_l48_rerun_in_obs(driver)
         dec = decide_l48_rerun_in_verdict(clean)
         assert dec.verdict is Verdict.GREEN
         assert dec.reason == SendInVerdictReason.ALL_CHECKS_PASSED.value
-        assert dec.fault_proof and 'unexpected_tasks=0' in dec.fault_proof
+        assert dec.fault_proof is not None and 'unexpected_tasks=0' in dec.fault_proof
 
         sf = decide_l48_rerun_in_verdict(replace(clean, setup_failed=True))
         assert sf.verdict is Verdict.SETUP_FAILED
@@ -8768,22 +8871,17 @@ def test_decide_l48_rerun_in_green_and_setup_failed() -> None:
         ('post_fault_error', {'post_fault_error': 'err'}, 'post_fault_harness_error'),
         ('source_not_failed', {'source_failed_with_seed_error': False}, 'precondition_not_met'),
         ('rerun_not_queued', {'rerun_in_queued': False}, 'precondition_not_met'),
+        ('open_backend_not_proven', {'open_backend_proven': False}, 'open_backend_not_proven'),
         ('downstream_rst_inactive', {'downstream_reset_toxic_active': False}, 'fault_not_proven'),
         ('commit_not_conn_error', {'commit_connection_error': False}, 'fault_not_proven'),
         ('backend_not_gone', {'backend_gone_after_rst': False}, 'backend_not_gone'),
         ('command_id_unparsed', {'command_id_parsed': False}, 'command_id_not_parsed'),
         ('pre_retry_order_zero', {'pre_retry_order_count': 0}, 'pre_retry_commit_not_proven'),
         ('pre_retry_order_none', {'pre_retry_order_count': None}, 'pre_retry_commit_not_proven'),
-        ('retry_operational_error', {'retry_operational_error': 'OperationalError: eof'}, 'retry_operational_error'),
-        ('ctrl_source_not_failed', {'control_source_failed_with_seed_error': False}, 'control_precondition_failed'),
-        ('ctrl_rerun_not_queued', {'control_rerun_in_queued': False}, 'control_precondition_failed'),
-        ('ctrl_rst_inactive', {'control_upstream_reset_toxic_active': False}, 'control_precondition_failed'),
-        ('ctrl_not_conn_err', {'control_commit_connection_error': False}, 'control_precondition_failed'),
-        ('ctrl_backend_not_gone', {'control_backend_gone': False}, 'control_precondition_failed'),
-        ('ctrl_cmd_unparsed', {'control_command_id_parsed': False}, 'control_precondition_failed'),
+        ('retry_operational_error', {'retry_operational_error': 'send_in/connection: eof'}, 'retry_operational_error'),
     ],
 )
-def test_decide_l48_rerun_in_inconclusive_strictly_precedes_red(
+def test_decide_l48_rerun_in_main_gates_precede_main_red(
     case_name: str,
     overrides: dict[str, Any],
     expected_reason: str,
@@ -8803,6 +8901,45 @@ def test_decide_l48_rerun_in_inconclusive_strictly_precedes_red(
 
 
 @pytest.mark.parametrize(
+    ('case_name', 'overrides', 'expected_reason'),
+    [
+        ('ctrl_error', {'control_error': 'TimeoutError: marker'}, 'control_harness_error'),
+        ('ctrl_source_not_failed', {'control_source_failed_with_seed_error': False}, 'control_precondition_failed'),
+        ('ctrl_rerun_not_queued', {'control_rerun_in_queued': False}, 'control_precondition_failed'),
+        ('ctrl_open_backend', {'control_open_backend_proven': False}, 'control_precondition_failed'),
+        ('ctrl_rst_inactive', {'control_upstream_reset_toxic_active': False}, 'control_precondition_failed'),
+        ('ctrl_not_conn_err', {'control_commit_connection_error': False}, 'control_precondition_failed'),
+        ('ctrl_backend_not_gone', {'control_backend_gone': False}, 'control_precondition_failed'),
+        ('ctrl_cmd_unparsed', {'control_command_id_parsed': False}, 'control_precondition_failed'),
+        ('ctrl_order_committed', {'control_order_count': 1}, 'control_precondition_failed'),
+        ('ctrl_order_not_sampled', {'control_order_count': None}, 'control_precondition_failed'),
+    ],
+)
+def test_decide_l48_rerun_in_control_gates_precede_control_red(
+    case_name: str,
+    overrides: dict[str, Any],
+    expected_reason: str,
+) -> None:
+    from faults.tier1.harness.verdicts import decide_l48_rerun_in_verdict
+
+    obs = replace(_clean_l48_rerun_in_obs(), control_unexpected_task_count=1, **overrides)
+    out = decide_l48_rerun_in_verdict(obs)
+    assert out.verdict is Verdict.INCONCLUSIVE, case_name
+    assert out.reason == expected_reason, case_name
+    assert out.fault_proof is None
+
+
+def test_decide_l48_rerun_in_control_failure_never_hides_a_main_red() -> None:
+    from faults.tier1.harness.verdicts import SendInVerdictReason, decide_l48_rerun_in_verdict
+
+    out = decide_l48_rerun_in_verdict(
+        replace(_clean_l48_rerun_in_obs(), final_task_count_delta=3, control_error='RuntimeError: ctl'),
+    )
+    assert out.verdict is Verdict.RED
+    assert out.reason == SendInVerdictReason.PRODUCT_DEFECT.value
+
+
+@pytest.mark.parametrize(
     ('case_name', 'overrides'),
     [
         ('post_rst_not_enqueued', {'post_rst_rerun_enqueued': False}),
@@ -8814,8 +8951,6 @@ def test_decide_l48_rerun_in_inconclusive_strictly_precedes_red(
         ('rerun_not_completed', {'rerun_task_completed': False}),
         ('rerun_result_mismatch', {'rerun_task_result_exact': False}),
         ('rerun_attempts_two', {'rerun_task_attempts': 2}),
-        ('ctrl_order_count_one', {'control_order_count': 1}),
-        ('ctrl_order_count_none', {'control_order_count': None}),
         ('ctrl_command_recorded', {'control_command_not_recorded': False}),
         ('ctrl_unexpected_task_one', {'control_unexpected_task_count': 1}),
         ('ctrl_unexpected_task_none', {'control_unexpected_task_count': None}),
@@ -8833,10 +8968,6 @@ def test_decide_l48_rerun_in_red_paths(case_name: str, overrides: dict[str, Any]
 def test_l47_l48_manifest_markers_and_helpers() -> None:
     from types import SimpleNamespace
 
-    import psycopg
-    from sqlalchemy.exc import IntegrityError as SAIntegrityError
-    from sqlalchemy.exc import OperationalError as SAOperationalError
-
     from faults.runner.manifest import load_manifest
     from faults.runner.model import ClientKind, Requirement, RunnerKind
     from faults.runner.model import Ok as RunnerOk
@@ -8846,7 +8977,6 @@ def test_l47_l48_manifest_markers_and_helpers() -> None:
         _restore_producer_proxy_checked,
         _to_sqlalchemy_psycopg_url,
         _with_application_name,
-        is_pg_connection_commit_error,
     )
 
     loaded = load_manifest(REPO_ROOT / 'faults' / 'manifest.toml')
@@ -8866,7 +8996,7 @@ def test_l47_l48_manifest_markers_and_helpers() -> None:
         'L48-rerun-in-python-psycopg',
         'L48-rerun-in-python-sqlalchemy',
     }
-    expected_rust_missing = {
+    expected_rust_ids = {
         'L47-rust-sqlx',
         'L47-rust-tokio-postgres',
         'L48-send-in-rust-sqlx',
@@ -8874,7 +9004,7 @@ def test_l47_l48_manifest_markers_and_helpers() -> None:
         'L48-rerun-in-rust-sqlx',
         'L48-rerun-in-rust-tokio-postgres',
     }
-    expected_ts_missing = {
+    expected_ts_ids = {
         'L47-ts-pg',
         'L47-ts-postgres-js',
         'L48-send-in-ts-pg',
@@ -8882,25 +9012,20 @@ def test_l47_l48_manifest_markers_and_helpers() -> None:
         'L48-rerun-in-ts-pg',
         'L48-rerun-in-ts-postgres-js',
     }
-    assert set(by_id.keys()) == expected_python_ids | expected_rust_missing | expected_ts_missing
+    assert set(by_id.keys()) == expected_python_ids | expected_rust_ids | expected_ts_ids
 
     markers = _extract_fault_row_markers(REPO_ROOT)
-    for row_id in expected_python_ids:
-        entry = by_id[row_id]
-        assert entry.runner is RunnerKind.HARNESS_ROW, row_id
-        assert entry.client is ClientKind.PYTHON, row_id
-        assert entry.requires == (Requirement.DOCKER_TOXIPROXY,), row_id
-        assert row_id in markers, f'missing @pytest.mark.fault_row({row_id!r})'
-
-    for row_id in expected_rust_missing:
-        entry = by_id[row_id]
-        assert entry.runner is RunnerKind.MISSING, row_id
-        assert entry.client is ClientKind.RUST, row_id
-
-    for row_id in expected_ts_missing:
-        entry = by_id[row_id]
-        assert entry.runner is RunnerKind.MISSING, row_id
-        assert entry.client is ClientKind.TYPESCRIPT, row_id
+    for client_kind, row_ids in (
+        (ClientKind.PYTHON, expected_python_ids),
+        (ClientKind.RUST, expected_rust_ids),
+        (ClientKind.TYPESCRIPT, expected_ts_ids),
+    ):
+        for row_id in row_ids:
+            entry = by_id[row_id]
+            assert entry.runner is RunnerKind.HARNESS_ROW, row_id
+            assert entry.client is client_kind, row_id
+            assert entry.requires == (Requirement.DOCKER_TOXIPROXY,), row_id
+            assert row_id in markers, f'missing @pytest.mark.fault_row({row_id!r})'
 
     # URL helpers
     assert _with_application_name(
@@ -8915,32 +9040,6 @@ def test_l47_l48_manifest_markers_and_helpers() -> None:
     )
     with pytest.raises(ValueError, match='Unsupported PostgreSQL URL scheme'):
         _to_sqlalchemy_psycopg_url('mysql://u:p@h:3306/db')
-
-    # Commit connection error classifier (accepts PG/transport errors, rejects SQL errors)
-    class _SqlStateErr(Exception):
-        sqlstate = '08006'
-
-    assert is_pg_connection_commit_error(psycopg.OperationalError('server closed the connection')) is True
-    assert is_pg_connection_commit_error(psycopg.InterfaceError('connection is closed')) is True
-    assert is_pg_connection_commit_error(_SqlStateErr('connection failure')) is True
-    assert is_pg_connection_commit_error(BrokenPipeError('rst')) is True
-    assert is_pg_connection_commit_error(TimeoutError('commit timeout')) is True
-    assert (
-        is_pg_connection_commit_error(
-            SAOperationalError('COMMIT', {}, psycopg.OperationalError('eof')),
-        )
-        is True
-    )
-    assert is_pg_connection_commit_error(psycopg.IntegrityError('duplicate key')) is False
-    assert is_pg_connection_commit_error(psycopg.ProgrammingError('syntax error')) is False
-    assert is_pg_connection_commit_error(psycopg.DataError('invalid input')) is False
-    assert (
-        is_pg_connection_commit_error(
-            SAIntegrityError('COMMIT', {}, psycopg.IntegrityError('unique violation')),
-        )
-        is False
-    )
-    assert is_pg_connection_commit_error(ValueError('not a connection error')) is False
 
     # Reset-peer installer read-back verification (upstream & downstream)
     added: list[dict[str, Any]] = []
@@ -9346,3 +9445,382 @@ def test_l06_counter_type_after_container_stop() -> None:
     assert _oom_kill_counter(0, container_stopped=True) == OomKillCounterNotReadAfterStop()
     assert _oom_kill_counter(2, container_stopped=True) == OomKillCounterRead(delta=2)
     assert _oom_kill_counter(0, container_stopped=False) == OomKillCounterRead(delta=0)
+
+
+# --------------------------------------------------------------------------- #
+# Verdict reasons that the fault judge reads (metrics.verdict_reason)
+# --------------------------------------------------------------------------- #
+
+
+def _l1_refuse_failed(outage_s: float) -> L1SubcaseObservation:
+    return _l1_case(
+        f'refuse_{outage_s:g}s',
+        L1FaultMode.REFUSE,
+        TaskExecutionKind.ISOLATED,
+        1,
+        outage_s,
+        completed_count=0,
+        status='FAILED',
+        error_code='WORKER_CRASHED',
+    )
+
+
+def _l1_blackhole_failed_closed(*, worker_exit_code: int) -> L1SubcaseObservation:
+    return replace(
+        _l1_case(
+            'blackhole_30s',
+            L1FaultMode.BLACKHOLE,
+            TaskExecutionKind.ISOLATED,
+            1,
+            30.0,
+            completed_count=0,
+            status='FAILED',
+            error_code='WORKER_CRASHED',
+        ),
+        blackhole_backends_present_before_restore=False,
+        worker_running_after=False,
+        worker_exit_code=worker_exit_code,
+    )
+
+
+@pytest.mark.parametrize(
+    ('observation', 'verdict', 'reason'),
+    [
+        (L1Observation(True, 150.0, ()), Verdict.NOT_EXERCISED, 'no_subcases'),
+        (
+            L1Observation(True, 150.0, (replace(_l1_refuse_failed(5.0), setup_failed=True),)),
+            Verdict.SETUP_FAILED,
+            'setup_failed',
+        ),
+        (
+            L1Observation(True, 150.0, (replace(_l1_refuse_failed(5.0), outage_proven_initial=False),)),
+            Verdict.INCONCLUSIVE,
+            'outage_not_proven',
+        ),
+        (
+            L1Observation(True, 150.0, (replace(_l1_refuse_failed(5.0), refuse_backends_dropped_to_zero=False),)),
+            Verdict.INCONCLUSIVE,
+            'outage_not_proven',
+        ),
+        (
+            L1Observation(True, 150.0, (replace(_l1_refuse_failed(5.0), mode_proven=False),)),
+            Verdict.INCONCLUSIVE,
+            'mode_not_proven',
+        ),
+        (
+            L1Observation(True, 150.0, (replace(_l1_refuse_failed(5.0), started_before_fault_proven=False),)),
+            Verdict.INCONCLUSIVE,
+            'task_window_not_proven',
+        ),
+        (
+            L1Observation(True, 150.0, (replace(_l1_refuse_failed(5.0), metrics_scraped=False),)),
+            Verdict.INCONCLUSIVE,
+            'held_end_not_observed',
+        ),
+        (
+            L1Observation(
+                True, 150.0, (replace(_l1_refuse_failed(5.0), effective_outage_after_last_return_s=None),),
+            ),
+            Verdict.INCONCLUSIVE,
+            'outage_length_out_of_bounds',
+        ),
+        (
+            L1Observation(False, 25.0, (_l1_refuse_failed(30.0),), outage_tolerance_s=8.0),
+            Verdict.INCONCLUSIVE,
+            'outage_exceeds_profile_tolerance',
+        ),
+        (
+            L1Observation(True, 150.0, (replace(_l1_refuse_failed(5.0), completed_during_outage=True),)),
+            Verdict.INCONCLUSIVE,
+            'task_window_not_proven',
+        ),
+        (
+            L1Observation(
+                True,
+                150.0,
+                (replace(_l1_refuse_failed(5.0), worker_running_after=False, worker_exit_code=137),),
+            ),
+            Verdict.INCONCLUSIVE,
+            'worker_killed_externally',
+        ),
+        (
+            L1Observation(False, 4.0, (_l1_refuse_failed(5.0),)),
+            Verdict.INCONCLUSIVE,
+            'outage_reaches_profile_fail_closed_window',
+        ),
+        (L1Observation(True, 150.0, (_l1_refuse_failed(5.0),)), Verdict.RED, 'product_defect'),
+        # A fast blackhole past the tolerance: the worker exits 79 and closes its own backends.
+        (
+            L1Observation(False, 25.0, (_l1_blackhole_failed_closed(worker_exit_code=79),), outage_tolerance_s=8.0),
+            Verdict.INCONCLUSIVE,
+            'outage_exceeds_profile_tolerance',
+        ),
+        (
+            L1Observation(
+                False,
+                25.0,
+                (replace(_l1_blackhole_failed_closed(worker_exit_code=79), worker_running_after=True),),
+                outage_tolerance_s=8.0,
+            ),
+            Verdict.INCONCLUSIVE,
+            'outage_not_proven',
+        ),
+        (
+            L1Observation(False, 25.0, (_l1_blackhole_failed_closed(worker_exit_code=137),), outage_tolerance_s=8.0),
+            Verdict.INCONCLUSIVE,
+            'outage_not_proven',
+        ),
+        (
+            L1Observation(True, 150.0, (_l1_blackhole_failed_closed(worker_exit_code=79),), outage_tolerance_s=60.0),
+            Verdict.INCONCLUSIVE,
+            'outage_not_proven',
+        ),
+        (
+            L1Observation(
+                True,
+                150.0,
+                (_l1_case('refuse_5s', L1FaultMode.REFUSE, TaskExecutionKind.ISOLATED, 1, 5.0),),
+                outage_tolerance_s=60.0,
+            ),
+            Verdict.GREEN,
+            'all_subcases_passed',
+        ),
+        # An operational reason of one sub-case comes before the profile limit of another.
+        (
+            L1Observation(
+                False,
+                25.0,
+                (_l1_refuse_failed(30.0), replace(_l1_refuse_failed(5.0), mode_proven=False)),
+                outage_tolerance_s=8.0,
+            ),
+            Verdict.INCONCLUSIVE,
+            'mode_not_proven',
+        ),
+    ],
+)
+def test_l01_verdict_reasons(observation: L1Observation, verdict: Verdict, reason: str) -> None:
+    decision = decide_l01_verdict(observation)
+    assert (decision.verdict, decision.reason) == (verdict, reason)
+
+
+def test_l01_refuse_long_outage_is_scaled_per_profile_and_proves_on_fast() -> None:
+    from faults.tier1.app.config import DEFAULT_BOUNDS_TIMING, FAST_TIMING
+    from faults.tier1.tests.test_l01_db_outage_at_finalize import (
+        OLD_RETRY_SPAN_S,
+        OUTAGE_TOLERANCE_MARGIN_S,
+        REFUSE_PAST_OLD_SPAN_OUTAGE_S,
+        l1_refuse_subcases,
+        refuse_long_outage_s,
+    )
+
+    assert refuse_long_outage_s(DEFAULT_BOUNDS_TIMING) == 30.0
+    assert refuse_long_outage_s(FAST_TIMING) == 6.0
+    assert [s.case_id for s in l1_refuse_subcases(DEFAULT_BOUNDS_TIMING)] == [
+        'refuse_2s', 'refuse_5s', 'refuse_30s',
+    ]
+    assert [s.case_id for s in l1_refuse_subcases(FAST_TIMING)] == ['refuse_2s', 'refuse_5s', 'refuse_6s']
+    for timing in (FAST_TIMING, DEFAULT_BOUNDS_TIMING):
+        long_s = refuse_long_outage_s(timing)
+        assert long_s > max(OLD_RETRY_SPAN_S, REFUSE_PAST_OLD_SPAN_OUTAGE_S)
+        assert long_s + OUTAGE_TOLERANCE_MARGIN_S < timing.outage_tolerance_s
+        assert long_s < timing.fail_closed_window_s
+    # The fast long sub-case with its observed poll overshoot is inside the fast tolerance: GREEN.
+    fast_long = replace(
+        _l1_case('refuse_6s', L1FaultMode.REFUSE, TaskExecutionKind.ISOLATED, 1, 6.0),
+        effective_outage_after_last_return_s=6.1,
+    )
+    decision = decide_l01_verdict(
+        L1Observation(
+            False,
+            FAST_TIMING.fail_closed_window_s,
+            (fast_long,),
+            outage_tolerance_s=FAST_TIMING.outage_tolerance_s,
+        ),
+    )
+    assert (decision.verdict, decision.reason) == (Verdict.GREEN, 'all_subcases_passed')
+
+
+@pytest.mark.parametrize(
+    ('lock_patch', 'pause_patch', 'lock_error', 'verdict', 'reason'),
+    [
+        ({}, {}, None, Verdict.GREEN, 'all_subcases_passed'),
+        (None, {}, 'boom', Verdict.INCONCLUSIVE, 'post_fault_harness_error'),
+        (None, {}, None, Verdict.SETUP_FAILED, 'setup_failed'),
+        ({'lock_granted_proven': False}, {}, None, Verdict.INCONCLUSIVE, 'fault_not_proven'),
+        ({'actual_lock_s': 59.5}, {}, None, Verdict.INCONCLUSIVE, 'fault_window_out_of_bounds'),
+        (
+            {'worker_running_throughout': False, 'worker_exit_code': 137},
+            {},
+            None,
+            Verdict.INCONCLUSIVE,
+            'worker_killed_externally',
+        ),
+        ({'reaper_restart_count': 1}, {}, None, Verdict.INCONCLUSIVE, 'reaper_not_running'),
+        ({'task_status': 'FAILED'}, {}, None, Verdict.RED, 'product_defect'),
+        (
+            {'no_tolerance_regain_bound_s': 50.0},
+            {},
+            None,
+            Verdict.INCONCLUSIVE,
+            'profile_cannot_separate_tolerance_from_overhead',
+        ),
+        # An operational reason of one sub-case comes before the profile limit of the other.
+        (
+            {'no_tolerance_regain_bound_s': 50.0},
+            {'paused_initial': False},
+            None,
+            Verdict.INCONCLUSIVE,
+            'fault_not_proven',
+        ),
+    ],
+)
+def test_l22_verdict_reasons(
+    lock_patch: dict[str, Any] | None,
+    pause_patch: dict[str, Any],
+    lock_error: str | None,
+    verdict: Verdict,
+    reason: str,
+) -> None:
+    from faults.tier1.harness.verdicts import L22Observation, decide_l22_verdict
+
+    lock_ok, pause_ok = _sample_l22_base()
+    decision = decide_l22_verdict(
+        L22Observation(
+            lock_case=None if lock_patch is None else replace(lock_ok, **lock_patch),
+            pause_case=replace(pause_ok, **pause_patch),
+            lock_post_fault_error=lock_error,
+        ),
+    )
+    assert (decision.verdict, decision.reason) == (verdict, reason)
+
+
+_L44Mutator = Callable[[Any, Any], tuple[Any, ...]]
+_L44_REASON_CASES: list[tuple[_L44Mutator, bool, Verdict, str]] = [
+        (lambda off, on: (), True, Verdict.NOT_EXERCISED, 'no_subcases'),
+        (lambda off, on: (replace(off, setup_failed=True), on), True, Verdict.SETUP_FAILED, 'setup_failed'),
+        (lambda off, on: (off,), True, Verdict.INCONCLUSIVE, 'subcases_not_paired'),
+        (
+            lambda off, on: (replace(off, network_disconnected_proven=False), on),
+            True,
+            Verdict.INCONCLUSIVE,
+            'fault_not_proven',
+        ),
+        (
+            lambda off, on: (replace(off, server_lock_released_before_recovery=True), on),
+            True,
+            Verdict.INCONCLUSIVE,
+            'lock_released_without_keepalive',
+        ),
+        (
+            lambda off, on: (off, replace(on, server_lock_released_before_recovery=False)),
+            True,
+            Verdict.INCONCLUSIVE,
+            'lock_not_released_with_keepalive',
+        ),
+        (lambda off, on: (replace(off, recovered=False), on), True, Verdict.RED, 'product_defect'),
+        (lambda off, on: (off, on), False, Verdict.INCONCLUSIVE, 'profile_cannot_compare_keepalive_recovery'),
+        (
+            lambda off, on: (
+                replace(off, time_to_recovery_s=305.0, doc_recovery_lower_bound_s=270.0, doc_recovery_upper_bound_s=330.0),
+                replace(on, time_to_recovery_s=140.0, doc_recovery_lower_bound_s=110.0, doc_recovery_upper_bound_s=139.0),
+            ),
+            True,
+            Verdict.AMBER,
+            'recovery_in_documented_slack',
+        ),
+        (
+            lambda off, on: (
+                replace(off, time_to_recovery_s=305.0, doc_recovery_lower_bound_s=270.0, doc_recovery_upper_bound_s=330.0),
+                replace(on, time_to_recovery_s=140.0, doc_recovery_lower_bound_s=110.0, doc_recovery_upper_bound_s=191.0),
+            ),
+            True,
+            Verdict.GREEN,
+            'all_subcases_passed',
+        ),
+]
+
+
+@pytest.mark.parametrize(('mutator', 'expect_faster', 'verdict', 'reason'), _L44_REASON_CASES)
+def test_l44_silent_peer_verdict_reasons(
+    mutator: _L44Mutator, expect_faster: bool, verdict: Verdict, reason: str,
+) -> None:
+    from faults.tier1.harness.verdicts import L44Observation, decide_l44_silent_peer_verdict
+
+    off_ok, on_ok = _make_l44_base_subcases()
+    decision = decide_l44_silent_peer_verdict(
+        L44Observation(subcases=mutator(off_ok, on_ok), expect_keepalive_on_faster_recovery=expect_faster),
+    )
+    assert (decision.verdict, decision.reason) == (verdict, reason)
+
+
+def _manifest_entries() -> list[dict[str, Any]]:
+    import tomllib
+
+    document = tomllib.loads((REPO_ROOT / 'faults' / 'manifest.toml').read_text(encoding='utf-8'))
+    return [e for e in document['entry'] if e['runner'] == 'harness-row']
+
+
+def test_manifest_fast_inconclusive_reasons_are_profile_limits_of_the_tier1_verdicts() -> None:
+    from faults.tier1.harness.release_line_verdicts import L33Exit79Reason
+    from faults.tier1.harness.verdicts import (
+        L1_PROFILE_LIMIT_REASONS,
+        L1VerdictReason,
+        L22VerdictReason,
+        L44SilentPeerVerdictReason,
+    )
+
+    assert L1VerdictReason.OUTAGE_EXCEEDS_PROFILE_TOLERANCE in L1_PROFILE_LIMIT_REASONS
+    expected = {
+        'L1-blackhole': {L1VerdictReason.OUTAGE_EXCEEDS_PROFILE_TOLERANCE.value},
+        'L1-pause': {L1VerdictReason.OUTAGE_EXCEEDS_PROFILE_TOLERANCE.value},
+        'L7': {L7VerdictReason.PROFILE_DOES_NOT_ISOLATE_EXIT_79.value},
+        'L22': {L22VerdictReason.PROFILE_CANNOT_SEPARATE_TOLERANCE_FROM_OVERHEAD.value},
+        'L33-exit-79': {L33Exit79Reason.DRAIN_TIMEOUT_ENDS_DRAIN_BEFORE_REGAIN_BOUND.value},
+        'L44-silent-peer': {L44SilentPeerVerdictReason.PROFILE_CANNOT_COMPARE_KEEPALIVE_RECOVERY.value},
+    }
+    declared: dict[str, set[str]] = {}
+    for entry in _manifest_entries():
+        # Tier 2 rows (docker-tier2) declare their reasons against their own verdicts and are
+        # checked in faults/tier2/tests_unit.
+        if 'fast_inconclusive_reasons' in entry and 'docker-tier2' not in entry.get('requires', []):
+            declared.setdefault(entry['id'], set()).update(entry['fast_inconclusive_reasons'])
+    assert declared == expected
+
+
+def test_manifest_amber_rows_cite_the_l2_limit_and_no_other_row_allows_amber() -> None:
+    amber = {
+        e['id']: e['doc_limit_ref'] for e in _manifest_entries() if e.get('amber_allowed') is True
+    }
+    assert amber == {'L2': L2_DOC_LIMIT_REF, 'L37-rust-L2': L2_DOC_LIMIT_REF, 'L37-ts-L2': L2_DOC_LIMIT_REF}
+    anchors = markdown_heading_anchors(
+        (REPO_ROOT / L2_DOC_LIMIT_REF.split('#', 1)[0]).read_text(encoding='utf-8'),
+    )
+    assert anchors.get(L2_DOC_LIMIT_REF.split('#', 1)[1]) is True
+
+
+def test_l1_refuse_and_l17_prove_on_every_profile() -> None:
+    for entry in _manifest_entries():
+        if entry['id'] in ('L1-refuse', 'L17'):
+            assert 'profile=default-bounds' not in entry['requires'], entry['id']
+
+
+def test_finalizing_marker_bound_pinned_to_core() -> None:
+    """Pin FINALIZING_MARKER_BOUND_MS / FINALIZING_MARKER_END_MS against core/src/broker/child_writes.rs."""
+    from faults.tier1.app.config import (
+        FINALIZING_MARKER_BOUND_MS,
+        FINALIZING_MARKER_END_MS,
+        FINALIZING_MARKER_END_S,
+        WORST_END_AFTER_DEADLINE_MS,
+    )
+
+    child_writes_rs = (
+        Path(__file__).resolve().parents[3] / 'core' / 'src' / 'broker' / 'child_writes.rs'
+    ).read_text(encoding='utf-8')
+    marker_match = re.search(
+        r'pub const FINALIZING_MARKER_BOUND:\s*Duration\s*=\s*Duration::from_secs\((\d+)\)',
+        child_writes_rs,
+    )
+    assert marker_match is not None, 'FINALIZING_MARKER_BOUND not found in core/src/broker/child_writes.rs'
+    assert int(marker_match.group(1)) * 1_000 == FINALIZING_MARKER_BOUND_MS
+    assert FINALIZING_MARKER_END_MS == FINALIZING_MARKER_BOUND_MS + WORST_END_AFTER_DEADLINE_MS
+    assert FINALIZING_MARKER_END_S == FINALIZING_MARKER_END_MS / 1_000.0

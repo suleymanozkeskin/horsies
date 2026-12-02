@@ -9,6 +9,13 @@
 //! the row back (`decode_send_in`) or the driver's SQLSTATE of a failed
 //! statement (`CoreHandle.send_in_failure`). Nothing here commits.
 //!
+//! A statement that found another installation id (`SendInOtherInstallation`)
+//! wrote nothing. The caller then asks the handle to read its own id again
+//! (`CoreHandle.recheck_send_in`, `PostgresBroker::recheck_installation`):
+//! when the handle's database holds the found id, the answer is the same send
+//! on that id (`SendInPrepared`), which the caller runs once more in the same
+//! transaction.
+//!
 //! Every failure record carries the core's text of the error (`message`),
 //! the state of the caller's transaction after it (`transaction_after`, a
 //! `CallerTransactionAfter` text) and its retry rule (`retry`, a
@@ -23,9 +30,9 @@ use horsies_core::catalog::CodeEnum;
 use horsies_core::{
     classify_send_in_failure, AppDatabaseLocation, AppDatabases, BrokerError,
     CallerTransactionAfter, CommandId, CommandIdInvalid, CommandReadError, CommandReadHandleError,
-    CommandResult, DeclaredAppDatabase, FoundInstallation, LineAdvanceSeen, SendInFailure,
-    SendInHandleError, SendInRefusal, SendInRetry, SendInStatement, SendKind, SqlStateCode,
-    SqlStateOf, TaskSendApplied, TaskSendInError, TaskSendRefused,
+    CommandResult, DeclaredAppDatabase, FoundInstallation, InstallationId, InstallationRecheck,
+    LineAdvanceSeen, SendInFailure, SendInHandleError, SendInRefusal, SendInRetry, SendInStatement,
+    SendKind, SqlStateCode, SqlStateOf, TaskSendApplied, TaskSendInError, TaskSendRefused,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -109,9 +116,12 @@ impl<'py> IntoPyObject<'py> for AppDatabaseAnswer {
 
 /// The statement of one checked send, for the caller's connection, with
 /// the command id that it carries (the id of the task that it creates).
+/// It keeps the checked command, so the recheck after an installation
+/// reset builds the same send on the new id.
 #[pyclass(module = "horsies._core", frozen)]
 pub struct SendInPrepared {
     prepared: SendInStatement,
+    command: std::sync::Arc<EnqueueCommand>,
 }
 
 #[pymethods]
@@ -131,10 +141,17 @@ impl SendInPrepared {
     }
 }
 
+impl SendInPrepared {
+    /// The checked command of the send.
+    pub fn command(&self) -> std::sync::Arc<EnqueueCommand> {
+        std::sync::Arc::clone(&self.command)
+    }
+}
+
 /// The app's handle could not give what the send needs: the schema install,
-/// the client family check or the installation id. Nothing was sent; the
-/// caller's transaction is unchanged. `retry` is the core's rule
-/// (`WHEN_CAUSE_CLEARS` or `NEVER`).
+/// the client family check or the installation id (also its second read
+/// after a statement found another id). Nothing was written in the caller's
+/// transaction. `retry` is the core's rule (`WHEN_CAUSE_CLEARS` or `NEVER`).
 #[pyclass(module = "horsies._core", frozen, get_all)]
 #[derive(Clone, Debug)]
 pub struct SendInHandleFailed {
@@ -239,7 +256,91 @@ pub async fn prepare_send_in_operation(
     let prepared = send
         .send_in_statement(installation)
         .unwrap_or_else(|invalid| panic!("the command id {command_id} is refused: {invalid}"));
-    SendInPrepareOutcome::Prepared(SendInPrepared { prepared })
+    SendInPrepareOutcome::Prepared(SendInPrepared { prepared, command })
+}
+
+/// The handle's own database does not hold the installation id that the
+/// statement found: the refusal of the statement (`SendInOtherInstallation`)
+/// stands, and the handle keeps its id.
+#[pyclass(module = "horsies._core", frozen)]
+#[derive(Clone, Debug)]
+pub struct SendInRefusalStands;
+
+/// What `CoreHandle.recheck_send_in` gives.
+pub enum SendInRecheckOutcome {
+    /// The handle's database holds the found id (an installation reset
+    /// after the handle read its id), and the handle keeps it now: the same
+    /// send on that id, to run once more in the caller's transaction.
+    SendAgain(SendInPrepared),
+    RefusalStands(SendInRefusalStands),
+    /// The handle could not be opened, or its second read of the id
+    /// failed. The first statement wrote nothing.
+    HandleFailed(SendInHandleFailed),
+}
+
+impl<'py> IntoPyObject<'py> for SendInRecheckOutcome {
+    type Target = PyAny;
+    type Output = Bound<'py, PyAny>;
+    type Error = PyErr;
+
+    fn into_pyobject(self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        match self {
+            Self::SendAgain(record) => record.into_bound_py_any(py),
+            Self::RefusalStands(record) => record.into_bound_py_any(py),
+            Self::HandleFailed(record) => record.into_bound_py_any(py),
+        }
+    }
+}
+
+/// The installation that a statement found, from the record's `found`
+/// (`None`: the database holds no installation row). Pure.
+pub fn found_installation(found: Option<Uuid>) -> FoundInstallation {
+    match found {
+        Some(id) => FoundInstallation::Recorded(InstallationId::from_uuid(id)),
+        None => FoundInstallation::NotRecorded,
+    }
+}
+
+/// After the statement of the send `command` found the installation
+/// `found`, read the handle's own id again
+/// (`PostgresBroker::recheck_installation`). Reads only; writes nothing in
+/// the caller's transaction.
+///
+/// Panics: when the check of `command` refuses it, or the statement refuses
+/// its command id: the prepare of the same send passed both, so a refusal is
+/// a defect of this bridge.
+pub async fn recheck_send_in_operation(
+    connection: BrokerConnection,
+    command: std::sync::Arc<EnqueueCommand>,
+    found: FoundInstallation,
+) -> SendInRecheckOutcome {
+    let broker = match connection.broker().await {
+        Ok(broker) => broker,
+        Err(error) => {
+            return SendInRecheckOutcome::HandleFailed(handle_failed(SendInHandleError::Connect(
+                error,
+            )))
+        }
+    };
+    let current = match broker.recheck_installation(found).await {
+        Ok(InstallationRecheck::Reset { current }) => current,
+        Ok(InstallationRecheck::Differs) => {
+            return SendInRecheckOutcome::RefusalStands(SendInRefusalStands)
+        }
+        Err(failure) => {
+            return SendInRecheckOutcome::HandleFailed(handle_failed(
+                SendInHandleError::InstallationRead(failure),
+            ))
+        }
+    };
+    let send =
+        checked_send(&command, connection.retain_rerun_input_default()).unwrap_or_else(|error| {
+            panic!("the prepare checked this send, and now it is refused: {error}")
+        });
+    let prepared = send.send_in_statement(current).unwrap_or_else(|invalid| {
+        panic!("the prepare built this command id, and now it is refused: {invalid}")
+    });
+    SendInRecheckOutcome::SendAgain(SendInPrepared { prepared, command })
 }
 
 /// The send is queued: its command id. The caller's commit makes it final.

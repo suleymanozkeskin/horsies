@@ -9,10 +9,15 @@ A send, in order:
 3. the core's check of the send and the installation id on the app's handle
    (`TaskSendValidationFailed`, `TaskSendInHandleConnectFailed`);
 4. one statement on the caller's connection: its row is `Queued` or the
-   statement's refusal; a driver error is classified by its SQLSTATE.
+   statement's refusal; a driver error is classified by its SQLSTATE;
+5. after a statement that found another installation id (it wrote
+   nothing), the recheck of the handle's own id
+   (`CoreHandle.recheck_send_in`): when the handle's database holds the
+   found id (an installation reset after the handle read its id), the same
+   send runs once more on that id, and its answer is final.
 
 Nothing here commits, rolls back, or changes a setting of the caller's
-transaction. No step resends.
+transaction. No step resends except step 5, once.
 """
 
 from __future__ import annotations
@@ -51,6 +56,7 @@ from horsies._core import (
     SendInOtherInstallation,
     SendInPrepared,
     SendInQueued,
+    SendInRefusalStands,
     SendInRowRefused,
     SendInSchemaMissing,
     RuntimeStartFailed,
@@ -68,6 +74,7 @@ from horsies.core.brokers.postgres import (
     PostgresBroker,
     SendInFailureRecord,
     SendInPrepareAnswer,
+    SendInRecheckAnswer,
     send_in_request,
 )
 from horsies.core.send_in.connection import (
@@ -81,6 +88,7 @@ from horsies.core.send_in.connection import (
 )
 from horsies.core.send_in.types import (
     AppTransaction,
+    FoundInstallation,
     AsyncCallerConnection,
     BlockingCallerConnection,
     CommandAnswerUnreadable,
@@ -509,15 +517,17 @@ def send_in_blocking[T, C](
             return refused
         case Ok(ok_value=prepared):
             pass
-    answer = run_blocking(transaction.connection, prepared.statement)
-    match answer:
-        case StatementDriverFailed(sql_state=sql_state, connection_lost=connection_lost):
-            failure = broker.send_in_failure(
-                database, sql_state, connection_lost=connection_lost,
-            )
-            return Err(_failure_error(failure, answer, database, answers))
+    first = _statement_blocking(broker, transaction.connection, prepared, database, answers)
+    match first:
+        case Err(err_value=TaskSendInTransactionOnOtherDatabase(found=found) as other_database):
+            pass
         case _:
-            return _statement_answer(prepared, answer, database, answers)
+            return first
+    match _rechecked(broker.recheck_send_in(prepared, _found_id(found)), other_database):
+        case SendInPrepared() as again:
+            return _statement_blocking(broker, transaction.connection, again, database, answers)
+        case final:
+            return Err(final)
 
 
 async def send_in_async[T, C](
@@ -542,7 +552,52 @@ async def send_in_async[T, C](
             return refused
         case Ok(ok_value=prepared):
             pass
-    answer = await run_async(transaction.connection, prepared.statement)
+    first = await _statement_async(broker, transaction.connection, prepared, database, answers)
+    match first:
+        case Err(err_value=TaskSendInTransactionOnOtherDatabase(found=found) as other_database):
+            pass
+        case _:
+            return first
+    match _rechecked(
+        await broker.recheck_send_in_async(prepared, _found_id(found)), other_database,
+    ):
+        case SendInPrepared() as again:
+            return await _statement_async(
+                broker, transaction.connection, again, database, answers,
+            )
+        case final:
+            return Err(final)
+
+
+def _statement_blocking[T, C](
+    broker: PostgresBroker,
+    connection: BlockingCallerConnection,
+    prepared: SendInPrepared,
+    database: DeclaredAppDatabase,
+    answers: TaskSendAnswers[T, C],
+) -> Result[TaskSendQueued[T, C], TaskSendInStatementError[T, C]]:
+    """Run the statement of `prepared` on `connection` and give its answer:
+    the row's, or the core's classification of the driver's failure."""
+    answer = run_blocking(connection, prepared.statement)
+    match answer:
+        case StatementDriverFailed(sql_state=sql_state, connection_lost=connection_lost):
+            failure = broker.send_in_failure(
+                database, sql_state, connection_lost=connection_lost,
+            )
+            return Err(_failure_error(failure, answer, database, answers))
+        case _:
+            return _statement_answer(prepared, answer, database, answers)
+
+
+async def _statement_async[T, C](
+    broker: PostgresBroker,
+    connection: AsyncCallerConnection,
+    prepared: SendInPrepared,
+    database: DeclaredAppDatabase,
+    answers: TaskSendAnswers[T, C],
+) -> Result[TaskSendQueued[T, C], TaskSendInStatementError[T, C]]:
+    '''`_statement_blocking` on the event loop.'''
+    answer = await run_async(connection, prepared.statement)
     match answer:
         case StatementDriverFailed(sql_state=sql_state, connection_lost=connection_lost):
             failure = await broker.send_in_failure_async(
@@ -551,6 +606,35 @@ async def send_in_async[T, C](
             return Err(_failure_error(failure, answer, database, answers))
         case _:
             return _statement_answer(prepared, answer, database, answers)
+
+
+def _found_id(found: FoundInstallation) -> UUID | None:
+    """The installation id that a statement found, as the core's recheck
+    takes it: `None` when the database holds no installation row. Pure."""
+    match found:
+        case InstallationRecorded(installation_id=installation_id):
+            return installation_id
+        case InstallationNotRecorded():
+            return None
+
+
+def _rechecked(
+    answer: SendInRecheckAnswer,
+    refused: TaskSendInTransactionOnOtherDatabase,
+) -> SendInPrepared | TaskSendInTransactionOnOtherDatabase | TaskSendInHandleConnectFailed:
+    """After `refused`, the recheck `answer` of the handle's installation id:
+    the same send on the id that the handle keeps now (run it once more), the
+    refusal standing, or the failure of the handle. A failed recheck follows
+    a statement that wrote nothing. Pure."""
+    match answer:
+        case SendInPrepared():
+            return answer
+        case SendInRefusalStands():
+            return refused
+        case SendInHandleFailed(message=message, retry=retry):
+            return TaskSendInHandleConnectFailed(message=message, retry=SendInRetry(retry))
+        case _:
+            return _call_refused(answer)
 
 
 def _statement_answer[T, C](

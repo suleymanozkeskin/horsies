@@ -102,7 +102,7 @@ pub struct RecoveryConfig {
     /// Reaper passes in which the recovery of a workflow may fail with a persistent error before the
     /// workflow fails with `WORKFLOW_RECOVERY_LIMIT_REACHED` (3-1000). A retryable database or connection
     /// error does not count, so a database outage cannot fail a workflow. The count is stored, so a worker
-    /// restart keeps it, and it has no reset.
+    /// restart keeps it. A pass that recovers the workflow with no persistent raise resets it.
     #[serde(default = "default_workflow_recovery_failure_limit")]
     pub workflow_recovery_failure_limit: u32,
 

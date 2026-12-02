@@ -1514,9 +1514,12 @@ jobs:
   # selected tests with pytest in the Compose stack of their tier, then judges
   # report.json (group_verify.py fault-judge): the rows of the selected tests
   # must all be there, from this profile and commit; RED, SETUP_FAILED,
-  # NOT_EXERCISED and INCONCLUSIVE fail, except INCONCLUSIVE on `fast` for a
-  # row whose manifest entry requires profile=default-bounds. The judge is the
-  # gate; pytest fails only on a shared-invariant failure or a harness defect.
+  # NOT_EXERCISED, AMBER and INCONCLUSIVE fail, except AMBER on a row whose
+  # manifest entry allows it and that cites its doc_limit_ref, and INCONCLUSIVE
+  # on `fast` for a row whose manifest entry requires profile=default-bounds
+  # and declares the recorded verdict reason in fast_inconclusive_reasons. The
+  # judge is the gate; pytest fails only on a shared-invariant failure or a
+  # harness defect.
   # timeout-minutes 60: the GHA host bound of the fault matrix. L1 on
   # default-bounds with three sub-cases that wait out a worker crash: 1585 s
   # of rows plus about 2 min of image build.
@@ -1606,6 +1609,7 @@ jobs:
           FAULT_PROFILE: ${{ matrix.profile }}
           NEEDS_RUST: ${{ matrix.needs_rust && 'true' || 'false' }}
           NEEDS_TS: ${{ matrix.needs_ts && 'true' || 'false' }}
+          NEEDS_FAKETIME: ${{ matrix.needs_faketime && 'true' || 'false' }}
         run: |
           set -euo pipefail
           compose_file="faults/${FAULT_TIER}/compose.yaml"
@@ -1613,9 +1617,27 @@ jobs:
           chmod -R 0777 "faults/${FAULT_TIER}/out"
 
           if [ "${FAULT_TIER}" = "tier2" ]; then
-            docker compose -f "${compose_file}" build worker
+            mapfile -t tier2_services < <(docker compose -f "${compose_file}" config --services)
+            tier2_build_services=(worker)
+            create_services=()
+            for service in "${tier2_services[@]}"; do
+              case "${service}" in
+                pg-primary|toxiproxy|pg-standby|runner) continue ;;
+                pg-faketime)
+                  if [ "${NEEDS_FAKETIME}" = "true" ]; then
+                    tier2_build_services+=(pg-faketime)
+                    create_services+=(pg-faketime)
+                  fi
+                  continue
+                  ;;
+              esac
+              create_services+=("${service}")
+            done
+            docker compose -f "${compose_file}" build "${tier2_build_services[@]}"
             docker compose -f "${compose_file}" up -d pg-primary toxiproxy pg-standby
-            docker compose -f "${compose_file}" create worker reaper
+            if [ "${#create_services[@]}" -gt 0 ]; then
+              docker compose -f "${compose_file}" create "${create_services[@]}"
+            fi
           else
             build_services=(worker)
             if [ "${NEEDS_RUST}" = "true" ]; then
@@ -1682,13 +1704,15 @@ jobs:
           FAULT_KEY: ${{ matrix.key }}
           FAULT_PROFILE: ${{ matrix.profile }}
           FAULT_ROWS: ${{ matrix.rows }}
-          FAULT_DEFAULT_BOUNDS_ROWS: ${{ matrix.default_bounds_rows }}
+          FAULT_FAST_INCONCLUSIVE_REASONS: ${{ matrix.fast_inconclusive_reasons }}
+          FAULT_AMBER_LIMITS: ${{ matrix.amber_limits }}
           TESTED_SHA: ${{ needs.resolve.outputs.sha }}
         run: >-
           python workflow-scripts/.github/scripts/group_verify.py fault-judge
           --report "$FAULT_REPORT" --key "$FAULT_KEY" --profile "$FAULT_PROFILE"
           --sha "$TESTED_SHA" --rows "$FAULT_ROWS"
-          --default-bounds-rows "$FAULT_DEFAULT_BOUNDS_ROWS"
+          --fast-inconclusive-reasons "$FAULT_FAST_INCONCLUSIVE_REASONS"
+          --amber-limits "$FAULT_AMBER_LIMITS"
 
       - name: Add report.md to the job summary
         if: always()

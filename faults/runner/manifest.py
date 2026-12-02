@@ -7,7 +7,7 @@ import tomllib
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final, assert_never
+from typing import Any, Final, assert_never, cast
 
 from faults.runner.model import (
     CellKind,
@@ -28,6 +28,15 @@ from faults.runner.model import (
 
 SUPPORTED_MANIFEST_VERSION: Final = 1
 _HARNESS_ROW_ID_RE: Final = re.compile(r'L\d+(?:[A-Z]|(?:-[a-zA-Z0-9]+)+)?')
+# The judge policy keys of a harness row (read by .github/scripts/group_verify.py
+# fault-plan): the verdict reasons of an INCONCLUSIVE on fast that a
+# default-bounds row declares, and the documented limit of a row whose AMBER passes.
+FAST_INCONCLUSIVE_REASONS_KEY: Final = 'fast_inconclusive_reasons'
+AMBER_ALLOWED_KEY: Final = 'amber_allowed'
+DOC_LIMIT_REF_KEY: Final = 'doc_limit_ref'
+MAX_FAST_INCONCLUSIVE_REASONS: Final = 16
+_VERDICT_REASON_RE: Final = re.compile(r'[a-z][a-z0-9_]{0,63}')
+_DOC_LIMIT_REF_RE: Final = re.compile(r'[^\s:#]+#[a-z0-9][a-z0-9_-]*')
 ALLOWED_ENTRY_KEYS: Final[frozenset[str]] = frozenset(
     {
         'cell',
@@ -40,6 +49,9 @@ ALLOWED_ENTRY_KEYS: Final[frozenset[str]] = frozenset(
         'cargo_features',
         'cargo_target',
         'note',
+        FAST_INCONCLUSIVE_REASONS_KEY,
+        AMBER_ALLOWED_KEY,
+        DOC_LIMIT_REF_KEY,
     },
 )
 
@@ -125,6 +137,67 @@ def _validate_id_format(
         case _ as unreachable:
             assert_never(unreachable)
     return None
+
+
+def _validate_fast_inconclusive_reasons(
+    raw: Any,
+    *,
+    runner: RunnerKind,
+    requires: Sequence[Requirement],
+    context: str,
+) -> Outcome[None, str]:
+    """A harness row that requires ``profile=default-bounds`` lists 1 to
+    ``MAX_FAST_INCONCLUSIVE_REASONS`` distinct verdict reason codes; no other entry lists any. Pure."""
+    declares = runner is RunnerKind.HARNESS_ROW and Requirement.PROFILE_DEFAULT_BOUNDS in requires
+    if raw is None:
+        if declares:
+            return Err(
+                f'{context}: a harness row that requires profile=default-bounds must list '
+                f'{FAST_INCONCLUSIVE_REASONS_KEY}',
+            )
+        return Ok(None)
+    if not declares:
+        return Err(
+            f'{context}: {FAST_INCONCLUSIVE_REASONS_KEY} allowed only for runner="harness-row" '
+            'with requires profile=default-bounds',
+        )
+    reasons: list[Any] = cast(list[Any], raw) if isinstance(raw, list) else []
+    texts = [r for r in reasons if isinstance(r, str) and _VERDICT_REASON_RE.fullmatch(r)]
+    if (
+        not isinstance(raw, list)
+        or not 1 <= len(reasons) <= MAX_FAST_INCONCLUSIVE_REASONS
+        or len(texts) != len(reasons)
+        or len(set(texts)) != len(texts)
+    ):
+        return Err(
+            f'{context}: {FAST_INCONCLUSIVE_REASONS_KEY} must list 1 to '
+            f'{MAX_FAST_INCONCLUSIVE_REASONS} distinct verdict reason codes, got {raw!r}',
+        )
+    return Ok(None)
+
+
+def _validate_amber_policy(
+    allowed: Any,
+    doc_limit_ref: Any,
+    *,
+    runner: RunnerKind,
+    context: str,
+) -> Outcome[None, str]:
+    """``amber_allowed = true`` with a ``path#anchor`` ``doc_limit_ref``, on a harness row only. Pure."""
+    if allowed is None and doc_limit_ref is None:
+        return Ok(None)
+    if runner is not RunnerKind.HARNESS_ROW:
+        return Err(f'{context}: {AMBER_ALLOWED_KEY}/{DOC_LIMIT_REF_KEY} allowed only for runner="harness-row"')
+    if not isinstance(allowed, bool):
+        return Err(f'{context}: {AMBER_ALLOWED_KEY} must be a boolean')
+    if allowed and not (isinstance(doc_limit_ref, str) and _DOC_LIMIT_REF_RE.fullmatch(doc_limit_ref)):
+        return Err(
+            f'{context}: {AMBER_ALLOWED_KEY} = true needs {DOC_LIMIT_REF_KEY} as "path#heading-anchor", '
+            f'got {doc_limit_ref!r}',
+        )
+    if not allowed and doc_limit_ref is not None:
+        return Err(f'{context}: {DOC_LIMIT_REF_KEY} needs {AMBER_ALLOWED_KEY} = true')
+    return Ok(None)
 
 
 def load_manifest(path: Path) -> Outcome[Manifest, ManifestError]:
@@ -263,6 +336,27 @@ def load_manifest(path: Path) -> Outcome[Manifest, ManifestError]:
             if isinstance(req_res, Err):
                 return Err(ManifestSchemaError(path=path, message=req_res.error))
             reqs.append(req_res.value)
+
+        match _validate_fast_inconclusive_reasons(
+            item.get(FAST_INCONCLUSIVE_REASONS_KEY),
+            runner=runner_res.value,
+            requires=reqs,
+            context=f'{context} ({cell})',
+        ):
+            case Err(error=reason_error):
+                return Err(ManifestSchemaError(path=path, message=reason_error))
+            case Ok():
+                pass
+        match _validate_amber_policy(
+            item.get(AMBER_ALLOWED_KEY),
+            item.get(DOC_LIMIT_REF_KEY),
+            runner=runner_res.value,
+            context=f'{context} ({cell})',
+        ):
+            case Err(error=amber_error):
+                return Err(ManifestSchemaError(path=path, message=amber_error))
+            case Ok():
+                pass
 
         raw_features = item.get('cargo_features', [])
         if not isinstance(raw_features, list) or not all(isinstance(f, str) and f.strip() for f in raw_features):

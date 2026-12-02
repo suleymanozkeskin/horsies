@@ -216,7 +216,7 @@ Each class has `code` (a `CommandReadErrorCode`), `message`, `retry` (a `SendInR
 | `TaskSendPayloadTooLarge` | The input is over `payload.reject_bytes` | No statement ran | No |
 | `TaskSendInAppDatabaseNotDeclared(database, declared)` | `AppConfig.app_databases` has no entry `database` | `UNCHANGED` | `NEVER` |
 | `TaskSendInTransactionNotUsable(database, reason)` | The connection cannot hold the statement (`reason`, below) | `UNCHANGED` | `NEVER` |
-| `TaskSendInHandleConnectFailed(message, retry)` | The app's handle could not connect, install the schema, check the client family or read the installation id | `UNCHANGED` | `WHEN_CAUSE_CLEARS` or `NEVER` |
+| `TaskSendInHandleConnectFailed(message, retry)` | The app's handle could not connect, install the schema, check the client family or read the installation id (also its second read after a statement found another id; that statement wrote nothing) | `UNCHANGED` | `WHEN_CAUSE_CLEARS` or `NEVER` |
 | `TaskSendInReleaseLineAdvanced(stored, own_line, seen)` | The database admits a newer release line than this build's | `USABLE_NOTHING_WRITTEN`; `ABORTED` when `seen` is `MissingFunction` | `NEVER` for this build |
 | `TaskSendInReleaseLineNotYetAdvanced(stored, own_line)` | The database does not admit this build's line yet | `USABLE_NOTHING_WRITTEN` | `AFTER_LINE_SETTLES` |
 | `TaskSendInTransactionOnOtherDatabase(database, expected, found)` | Your transaction runs on a horsies database of another installation | `USABLE_NOTHING_WRITTEN` | `NEVER` |
@@ -279,7 +279,7 @@ Before the statement, the app's handle installs the schema once (by its schema m
 
 **Database role.** The statement runs as the role of your connection. That role needs the same privileges on the horsies functions and tables as the role of the app's own database URL.
 
-**Installation id.** The app's handle reads the installation id once, and keeps it until the process restarts. After `horsies installation reset` (for a database restored from a dump of another one), restart every producer: until then its sends are `TaskSendInTransactionOnOtherDatabase`.
+**Installation id.** The app's handle reads the installation id once, and keeps it. After `horsies installation reset` (for a database restored from a dump of another one), the statement of the next send finds the new id and writes nothing. The handle then reads its own id again. When its database stores the id that the statement found, the handle keeps that id, and the send runs its statement once more in your transaction, on the new id. You do not restart the producers. The send ends with `TaskSendInTransactionOnOtherDatabase` only when the handle's database stores another id (your transaction is on another database), or when a second reset comes between the two statements. When the second read fails, the send ends with `TaskSendInHandleConnectFailed` (nothing written; `retry` tells whether the cause can clear).
 
 **Answer rows.** A key replay and a key conflict each write one row of `horsies_command_answers`; a send that enqueued has the task row as its answer. An answer row expires after the retention period of the send's class, and the reaper deletes it. The table holds about (key replays + key conflicts per second) × the class period rows. It never expires for the `forever` class: there each replay and each conflict adds one row for good.
 

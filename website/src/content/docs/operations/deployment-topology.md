@@ -84,11 +84,18 @@ Horsies does not set `synchronous_commit`. The value of the server, the database
 
 With synchronous replication, each commit waits for one round trip to the standby. Each claim pass, attempt start and task end is a commit, so each of them takes this round trip. Put the standby near the primary. While no synchronous standby is connected, each commit waits.
 
+Commits that send a notification have a ceiling of one commit per round trip for the whole PostgreSQL server, not for each connection or each worker:
+
+- These are the commits of a send, of a task end that wakes workers, of a workflow advance and of a cancel. A commit that ends several tasks at once counts once.
+- PostgreSQL takes one lock for each transaction that calls `pg_notify`, and holds it until the commit is complete. The lock tag names no database, so all databases of the server share it. With a synchronous standby, the commit is complete only after the standby confirms it. Two notifying commits therefore never wait for the standby at the same time.
+- With a round trip of `R` seconds, the server completes at most `1 / R` notifying commits each second. For example, 5 ms gives about 200 commits each second, and 30 ms gives about 33. More workers or more connections do not raise this number.
+- Commits that send no notification, such as an attempt start, do not wait for this lock.
+
 ### Statement Deadlines Longer Than the Standby Round Trip
 
 Horsies cancels each statement at its deadline. A cancel request that reaches a commit while the commit waits for the standby ends the wait. The transaction is then committed on the primary only, and the server sends the warning `canceling wait for synchronous replication`. A failover before the standby has the transaction loses it. Horsies reads a reply after this warning as an unknown outcome, never as a confirmed commit, and sends the write again.
 
-A write that is sent again and finds its earlier commit (the task end is stored, the send is recorded, the command is answered) writes one WAL record and no row, so its commit waits for the standby too. WAL is one sequence: when that wait completes, the earlier commit is on the standby. The answer of the repeat confirms the earlier commit. The schema install does the same: an install that finds the schema ready answers only after one such commit.
+A write that is sent again and finds its earlier commit (the task end is stored, the send is recorded, the command is answered) writes one WAL record and no row, so its commit waits for the standby too. WAL is one sequence: when that wait completes, the earlier commit is on the standby. The answer of the repeat confirms the earlier commit. The schema install does the same: an install that finds the schema ready answers only after one such commit. A command read that finds no answer and no task (`Not recorded`) reports no commit: it writes nothing and does not wait.
 
 The SQL function `horsies_commit_waits_for_replication()` writes that record with `pg_logical_emit_message(true, 'horsies', '')`, a transactional logical decoding message:
 

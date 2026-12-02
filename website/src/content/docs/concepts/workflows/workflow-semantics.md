@@ -106,6 +106,7 @@ A recovery repair that raises rolls back, and the next reaper pass runs it again
 - Live nodes finish, and the workflow goes `FAILED` when the last one ends. If no node is live, it goes `FAILED` at once.
 - `on_error=OnError.PAUSE` does not apply, because a limit must end the workflow.
 - A connection, lock or timeout error does not count, so a database outage cannot fail a workflow.
+- A pass that recovers the workflow with no persistent raise resets the count.
 
 See [Workflow recovery limit](/horsies/configuration/recovery-config/#workflow-recovery-limit) for the rules of the count.
 

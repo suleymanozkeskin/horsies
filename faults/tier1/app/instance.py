@@ -1944,15 +1944,18 @@ def fault_l18_kill_at_once(
     case_id: str,
     hold_timeout_s: float = 300.0,
 ) -> Result[str, TaskError]:
-    """Default no-retry ISOLATED task without ``cancel_grace_ms`` for L18 ``KillAtOnce``."""
+    """Default no-retry ISOLATED task without ``cancel_grace_ms`` for L18/L19 ``KillAtOnce``."""
+    tid = str(runtime.task_id)
     attempt = runtime.attempt.value
+    token = runtime.fencing_token.value
+    _acquire_external_fence(tid, attempt, token)
     payload: dict[str, object] = {
-        'task_id': str(runtime.task_id),
+        'task_id': tid,
         'attempt': attempt,
         'pid': os.getpid(),
         'ppid': os.getppid(),
         'host': socket.gethostname(),
-        'fencing_token': runtime.fencing_token.value,
+        'fencing_token': token,
         **_runtime_execution_observables(),
         'ts_wall': time.time(),
     }
@@ -1971,7 +1974,7 @@ def fault_l18_kill_at_once(
                     run_id,
                     f'{case_id}_attempt_{attempt}_cancel_seen.json',
                     {
-                        'task_id': str(runtime.task_id),
+                        'task_id': tid,
                         'attempt': attempt,
                         'pid': os.getpid(),
                         'cause': state.cause.value,
@@ -1984,12 +1987,14 @@ def fault_l18_kill_at_once(
         run_id,
         f'{case_id}_attempt_{attempt}_finished.json',
         {
-            'task_id': str(runtime.task_id),
+            'task_id': tid,
             'attempt': attempt,
             'pid': os.getpid(),
             'ts_wall': time.time(),
         },
     )
+    _record_unfenced_write(tid, attempt, case_id, 'attempt1_survived_lost_claim')
+    _commit_external_fenced(tid, attempt, token, case_id)
     return Ok(f'l18_immediate_returned:{case_id}:{attempt}')
 
 

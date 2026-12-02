@@ -142,6 +142,26 @@ static FIRE_SCHEDULE: TypedStatement = TypedStatement::new(
     ],
 );
 
+/// The record of one refused fire: the row that is still due at the slot
+/// `$2` counts the refusal. The count of the same slot goes up by one; a row
+/// whose last refused slot is another slot starts again at 1. `next_run_at`
+/// is never written. No row answers when the row is not due at `$2`.
+const RECORD_REFUSED_FIRE_SQL: &str = "\
+UPDATE horsies_schedule_state
+SET refused_fires = CASE WHEN refused_slot_at = $2 THEN refused_fires + 1 ELSE 1 END,
+    refused_slot_at = $2,
+    updated_at = statement_timestamp()
+WHERE schedule_name = $1 AND next_run_at = $2
+RETURNING refused_fires";
+
+/// [`RECORD_REFUSED_FIRE_SQL`] with its parameter types: the schedule name
+/// and the slot.
+static RECORD_REFUSED_FIRE: TypedStatement = TypedStatement::new(
+    "schedule_record_refused_fire",
+    RECORD_REFUSED_FIRE_SQL,
+    &[ParameterType::Text, ParameterType::Timestamptz],
+);
+
 /// The SQLSTATEs of an argument that breaks a precondition of the fire
 /// function (`invalid_parameter_value`, `null_value_not_allowed`): a defect
 /// of the caller, not a refusal of the fire.
@@ -675,6 +695,70 @@ fn fired_slot(fire: &ScheduleFire<'_>, row: &Row) -> Result<FiredSlot, RowDecode
     })
 }
 
+/// What the record of a refused fire found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RefusedFireRecord {
+    /// The row is still due at the refused slot; `refused_fires` fires of
+    /// that slot are refused, this one included (1 or more).
+    Counted { refused_fires: u32 },
+    /// No row is due at the refused slot: another scheduler moved it, or the
+    /// row was deleted. Nothing was written.
+    SlotMoved,
+}
+
+/// Count one refused fire of `slot` on the row of `schedule_name`, in one
+/// statement in autocommit.
+///
+/// Inputs: the schedule name and the slot, the `next_run_at` that the
+/// refused fire expected.
+///
+/// Outcomes: [`RefusedFireRecord::Counted`] when the row is still due at
+/// `slot` (the count of that slot goes up by one; a count of another slot
+/// starts again at 1); [`RefusedFireRecord::SlotMoved`] when no row has
+/// `next_run_at = slot`.
+///
+/// Effects: writes `refused_slot_at`, `refused_fires` and `updated_at` of
+/// one row. Never moves `next_run_at`.
+///
+/// Errors: [`BrokerError::Statement`] (nothing written, or the outcome is
+/// unknown: a repeat of the record may count the refusal twice, which moves
+/// the row past the slot one refusal early); [`BrokerError::RowDecode`] for
+/// a column that does not decode.
+///
+/// Panics: when more than one row answers (the primary key makes that
+/// impossible), or the count is NULL or below 1: the statement's contract is
+/// broken.
+pub(crate) async fn record_refused_fire(
+    pool: &CorePool,
+    log: StatementLog,
+    schedule_name: &str,
+    slot: DateTime<Utc>,
+) -> Result<RefusedFireRecord, BrokerError> {
+    let statement = &RECORD_REFUSED_FIRE;
+    let bound = statement.bind().value(&schedule_name).value(&slot).finish();
+    let rows = query(pool, log, &bound).await?;
+    match rows.as_slice() {
+        [] => Ok(RefusedFireRecord::SlotMoved),
+        [row] => {
+            let refused_fires: Option<i32> = column(row, statement, "refused_fires")?;
+            match refused_fires.map(u32::try_from) {
+                Some(Ok(refused_fires)) if refused_fires >= 1 => {
+                    Ok(RefusedFireRecord::Counted { refused_fires })
+                }
+                other => panic!(
+                    "the record of a refused fire of schedule '{schedule_name}' answered a count \
+                     outside its contract: {other:?}"
+                ),
+            }
+        }
+        several => panic!(
+            "the record of a refused fire of schedule '{schedule_name}' answered {} rows; the \
+             primary key allows one",
+            several.len()
+        ),
+    }
+}
+
 /// Test rows of `horsies_schedule_state`, written and read with the test
 /// client on the test database (seeds and checks of the tests, not scheduler statements).
 #[cfg(test)]
@@ -691,6 +775,8 @@ pub(crate) mod test_rows {
         pub last_task_id: Option<Uuid>,
         pub run_count: i32,
         pub config_hash: Vec<u8>,
+        pub refused_slot_at: Option<DateTime<Utc>>,
+        pub refused_fires: Option<i32>,
     }
 
     impl sql::FromTestRow for StateRow {
@@ -701,6 +787,8 @@ pub(crate) mod test_rows {
                 last_task_id: sql::named(row, "last_task_id")?,
                 run_count: sql::named(row, "run_count")?,
                 config_hash: sql::named(row, "config_hash")?,
+                refused_slot_at: sql::named(row, "refused_slot_at")?,
+                refused_fires: sql::named(row, "refused_fires")?,
             })
         }
     }
@@ -708,7 +796,8 @@ pub(crate) mod test_rows {
     /// The row of `schedule_name`, if any.
     pub(crate) async fn state_row(pool: &TestPool, schedule_name: &str) -> Option<StateRow> {
         sql::query_as(
-            "SELECT next_run_at, last_run_at, last_task_id, run_count, config_hash
+            "SELECT next_run_at, last_run_at, last_task_id, run_count, config_hash,
+                    refused_slot_at, refused_fires
              FROM horsies_schedule_state WHERE schedule_name = $1",
         )
         .bind(schedule_name)
@@ -746,6 +835,27 @@ pub(crate) mod test_rows {
         .execute(pool)
         .await
         .expect("seed the schedule state row");
+    }
+
+    /// Set the refusal columns of the row of `schedule_name`: `refused_fires`
+    /// fires of `slot` are refused.
+    pub(crate) async fn seed_refusals(
+        pool: &TestPool,
+        schedule_name: &str,
+        slot: DateTime<Utc>,
+        refused_fires: i32,
+    ) {
+        let _updated = sql::query(
+            "UPDATE horsies_schedule_state
+             SET refused_slot_at = $2, refused_fires = $3
+             WHERE schedule_name = $1",
+        )
+        .bind(schedule_name)
+        .bind(slot)
+        .bind(refused_fires)
+        .execute(pool)
+        .await
+        .expect("seed the refusal columns of the schedule state row");
     }
 
     /// Record one run on the row of `schedule_name`.
