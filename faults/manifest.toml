@@ -2392,6 +2392,17 @@ cell = "rerun-in-caller-tx/commit-rollback"
 guarantee = "rerun-in-caller-tx"
 client = "rust"
 runner = "cargo"
+id = "horsies --exact a_sqlx_rerun_rolls_back_with_the_caller"
+cargo_target = "rerun_in_caller_transaction"
+cargo_features = ["sqlx", "tokio-postgres"]
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "rerun-in-caller-tx/commit-rollback"
+guarantee = "rerun-in-caller-tx"
+client = "rust"
+runner = "cargo"
 id = "horsies --exact a_tokio_postgres_rerun_commits_or_rolls_back_with_the_caller"
 cargo_target = "rerun_in_caller_transaction"
 cargo_features = ["sqlx", "tokio-postgres"]
