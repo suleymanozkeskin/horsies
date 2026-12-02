@@ -66,9 +66,11 @@ from faults.tier1.harness.verdicts import (
     L7FaultMechanism,
     L7Observation,
     L7SubcaseObservation,
+    L7VerdictReason,
     L9Observation,
     L10Observation,
     L16Observation,
+    L16VerdictReason,
     L17Observation,
     L36Observation,
     L36TaskBurstObservation,
@@ -974,7 +976,32 @@ def test_decide_l05_verdict_all_outcomes() -> None:
 
 
 def test_decide_l07_verdict_all_outcomes() -> None:
-    assert decide_l07_verdict(L7Observation(())).verdict is Verdict.NOT_EXERCISED
+    from faults.tier1.tests.test_l07_network_blackhole import _merge_child_state
+
+    empty = decide_l07_verdict(L7Observation(()))
+    assert empty.verdict is Verdict.NOT_EXERCISED
+    assert empty.reason == L7VerdictReason.NO_SUBCASES.value
+
+    # child_state_during_fault has no passing default (omitting it raises TypeError).
+    with pytest.raises(TypeError, match='child_state_during_fault'):
+        L7SubcaseObservation(  # type: ignore[call-arg]
+            case_id='blackhole',
+            mechanism=L7FaultMechanism.BLACKHOLE,
+            fault_proven=True,
+            liveness_path_reachable=True,
+            worker_exited_during_fault=True,
+            worker_exit_code=79,
+            time_to_worker_exit_s=94.0,
+            liveness_exit_upper_bound_s=125.0,
+            child_process_gone_during_fault=True,
+            attempt1_finished_normally=False,
+            child_stopped_after_fault_s=93.5,
+            child_kill_upper_bound_s=110.0,
+            reaper_running_after_fault=True,
+            recovered_status='COMPLETED',
+            attempts=(1, 2),
+            zero_overlap=True,
+        )
 
     bh_default = L7SubcaseObservation(
         case_id='blackhole',
@@ -993,21 +1020,39 @@ def test_decide_l07_verdict_all_outcomes() -> None:
         recovered_status='COMPLETED',
         attempts=(1, 2),
         zero_overlap=True,
+        child_state_during_fault=ChildProcState.GONE,
     )
     pause_default = replace(bh_default, case_id='frozen_server', mechanism=L7FaultMechanism.PAUSE)
 
     green = decide_l07_verdict(L7Observation((bh_default, pause_default)))
     assert green.verdict is Verdict.GREEN
+    assert green.reason == L7VerdictReason.ALL_SUBCASES_PASSED.value
     assert green.fault_proof is not None
     assert 'blackhole_toxic_verified=True' in green.fault_proof
     assert 'postgres_paused=True' in green.fault_proof
 
-    # Missing fault proof in either subcase -> INCONCLUSIVE.
-    assert decide_l07_verdict(
+    # Missing fault proof in either subcase -> INCONCLUSIVE (FAULT_NOT_PROVEN).
+    not_proven = decide_l07_verdict(
         L7Observation((bh_default, replace(pause_default, fault_proven=False))),
-    ).verdict is Verdict.INCONCLUSIVE
+    )
+    assert not_proven.verdict is Verdict.INCONCLUSIVE
+    assert not_proven.reason == L7VerdictReason.FAULT_NOT_PROVEN.value
 
-    # Fast profile (W - I = 24s <= RB = 25s) cannot isolate exit-79 -> INCONCLUSIVE when healthy.
+    # NOT_SAMPLED -> INCONCLUSIVE (CHILD_NOT_SAMPLED) strictly before RED.
+    not_sampled = decide_l07_verdict(
+        L7Observation((
+            bh_default,
+            replace(
+                pause_default,
+                child_state_during_fault=ChildProcState.NOT_SAMPLED,
+                reaper_running_after_fault=False,
+            ),
+        )),
+    )
+    assert not_sampled.verdict is Verdict.INCONCLUSIVE
+    assert not_sampled.reason == L7VerdictReason.CHILD_NOT_SAMPLED.value
+
+    # Fast profile (W - I = 24s <= RB = 25s) cannot isolate exit-79 -> INCONCLUSIVE with explicit reason.
     bh_fast = replace(
         bh_default,
         liveness_path_reachable=False,
@@ -1025,7 +1070,60 @@ def test_decide_l07_verdict_all_outcomes() -> None:
         worker_exit_code=79,
         time_to_worker_exit_s=23.0,
     )
-    assert decide_l07_verdict(L7Observation((bh_fast, pause_fast))).verdict is Verdict.INCONCLUSIVE
+    fast_res = decide_l07_verdict(L7Observation((bh_fast, pause_fast)))
+    assert fast_res.verdict is Verdict.INCONCLUSIVE
+    assert fast_res.reason == L7VerdictReason.PROFILE_DOES_NOT_ISOLATE_EXIT_79.value
+
+    # Fast profile with PROBE_FAILED -> INCONCLUSIVE with CHILD_PROBE_FAILED (distinct from profile reason).
+    fast_probe_failed = decide_l07_verdict(
+        L7Observation((
+            replace(bh_fast, child_state_during_fault=ChildProcState.PROBE_FAILED),
+            pause_fast,
+        )),
+    )
+    assert fast_probe_failed.verdict is Verdict.INCONCLUSIVE
+    assert fast_probe_failed.reason == L7VerdictReason.CHILD_PROBE_FAILED.value
+
+    # Unexpected exit code (137 SIGKILL, 143 SIGTERM, 0) -> INCONCLUSIVE strictly before RED.
+    for unexpected_code in (137, 143, 0):
+        unexp_default = decide_l07_verdict(
+            L7Observation((
+                bh_default,
+                replace(
+                    pause_default,
+                    worker_exit_code=unexpected_code,
+                    reaper_running_after_fault=False,
+                ),
+            )),
+        )
+        assert unexp_default.verdict is Verdict.INCONCLUSIVE
+        assert unexp_default.reason == L7VerdictReason.UNEXPECTED_WORKER_EXIT_CODE.value
+        unexp_fast = decide_l07_verdict(
+            L7Observation((replace(bh_fast, worker_exit_code=unexpected_code), pause_fast)),
+        )
+        assert unexp_fast.verdict is Verdict.INCONCLUSIVE
+        assert unexp_fast.reason == L7VerdictReason.UNEXPECTED_WORKER_EXIT_CODE.value
+
+    # Stopped child (T/t -> STOPPED_OR_ZOMBIE) is NOT killed -> RED (PRODUCT_DEFECT).
+    stopped_child = decide_l07_verdict(
+        L7Observation((
+            bh_default,
+            replace(pause_default, child_state_during_fault=ChildProcState.STOPPED_OR_ZOMBIE),
+        )),
+    )
+    assert stopped_child.verdict is Verdict.RED
+    assert stopped_child.reason == L7VerdictReason.PRODUCT_DEFECT.value
+
+    # Default-bounds exit 1 (fail-closed but wrong path) or never exited (None) -> RED.
+    assert decide_l07_verdict(
+        L7Observation((replace(bh_default, worker_exit_code=1), pause_default)),
+    ).verdict is Verdict.RED
+    assert decide_l07_verdict(
+        L7Observation((
+            replace(bh_default, worker_exited_during_fault=False, worker_exit_code=None),
+            pause_default,
+        )),
+    ).verdict is Verdict.RED
 
     # Idle reaper died during postgres pause -> RED.
     assert decide_l07_verdict(
@@ -1044,7 +1142,7 @@ def test_decide_l07_verdict_all_outcomes() -> None:
     ).verdict is Verdict.RED
 
     # Probe failure on a still-running container -> INCONCLUSIVE strictly before RED.
-    assert decide_l07_verdict(
+    probe_fail_res = decide_l07_verdict(
         L7Observation((
             bh_default,
             replace(
@@ -1053,22 +1151,44 @@ def test_decide_l07_verdict_all_outcomes() -> None:
                 reaper_running_after_fault=False,
             ),
         )),
-    ).verdict is Verdict.INCONCLUSIVE
+    )
+    assert probe_fail_res.verdict is Verdict.INCONCLUSIVE
+    assert probe_fail_res.reason == L7VerdictReason.CHILD_PROBE_FAILED.value
+
+    # _merge_child_state keeps earliest GONE so later samples never overwrite it.
+    assert _merge_child_state(ChildProcState.NOT_SAMPLED, ChildProcState.GONE) is ChildProcState.GONE
+    assert _merge_child_state(ChildProcState.GONE, ChildProcState.PROBE_FAILED) is ChildProcState.GONE
+    assert _merge_child_state(ChildProcState.GONE, ChildProcState.RUNNING) is ChildProcState.GONE
+    assert _merge_child_state(ChildProcState.RUNNING, ChildProcState.PROBE_FAILED) is ChildProcState.PROBE_FAILED
+
+    # Manifest notes for all 3 L7 entries include explicit W/I/RB values and state fast can never be GREEN.
+    manifest_text = (REPO_ROOT / 'faults' / 'manifest.toml').read_text(encoding='utf-8')
+    assert manifest_text.count('fast can never be GREEN') == 3
+    assert manifest_text.count('W-I=24s <= RB=25s') == 3
 
 
 def test_l07_sample_worker_and_child_state_handles_409_exit_race() -> None:
-    from faults.tier1.harness.docker_ctl import ContainerState
+    from faults.tier1.harness.docker_ctl import ContainerState, DockerCtl, ProcStatSample
     from faults.tier1.tests.test_l07_network_blackhole import _sample_worker_and_child_state
 
     class _FakeDocker:
-        def __init__(self, states: list[ContainerState], sample: ChildProcState) -> None:
+        def __init__(
+            self,
+            states: list[ContainerState | Exception],
+            sample: ProcStatSample,
+        ) -> None:
             self._states = list(states)
             self._sample = sample
+            self.proc_stat_calls = 0
 
         def inspect(self, service: str) -> ContainerState:
-            return self._states.pop(0)
+            item = self._states.pop(0)
+            if isinstance(item, Exception):
+                raise item
+            return item
 
-        def sample_proc_state(self, service: str, pid: int) -> ChildProcState:
+        def sample_proc_stat(self, service: str, pid: int) -> ProcStatSample:
+            self.proc_stat_calls += 1
             return self._sample
 
     running = ContainerState(
@@ -1080,13 +1200,71 @@ def test_l07_sample_worker_and_child_state_handles_409_exit_race() -> None:
         running=False, paused=False, exit_code=79, pid=0, started_at='', finished_at='',
     )
 
+    # First inspect already stopped -> returns GONE immediately without calling sample_proc_stat.
+    d_already_stopped = _FakeDocker([exited79], ProcStatSample(state=ChildProcState.RUNNING, raw_code='S'))
+    st0, exited0, child_st0 = _sample_worker_and_child_state(d_already_stopped, 42)  # type: ignore[arg-type]
+    assert st0 is exited79 and exited0 is True and child_st0 is ChildProcState.GONE
+    assert d_already_stopped.proc_stat_calls == 0
+
     # Worker exited fail-closed between inspect() and exec() (Docker HTTP 409 -> PROBE_FAILED).
-    st, exited, child_st = _sample_worker_and_child_state(_FakeDocker([running, exited79], ChildProcState.PROBE_FAILED), 42)  # type: ignore[arg-type]
+    st, exited, child_st = _sample_worker_and_child_state(
+        _FakeDocker([running, exited79], ProcStatSample(state=ChildProcState.PROBE_FAILED)),  # type: ignore[arg-type]
+        42,
+    )
     assert st is exited79 and exited is True and child_st is ChildProcState.GONE
 
     # Genuine probe failure while container stays running -> stays PROBE_FAILED (INCONCLUSIVE).
-    st2, exited2, child_st2 = _sample_worker_and_child_state(_FakeDocker([running, running], ChildProcState.PROBE_FAILED), 42)  # type: ignore[arg-type]
+    st2, exited2, child_st2 = _sample_worker_and_child_state(
+        _FakeDocker([running, running], ProcStatSample(state=ChildProcState.PROBE_FAILED)),  # type: ignore[arg-type]
+        42,
+    )
     assert st2 is running and exited2 is False and child_st2 is ChildProcState.PROBE_FAILED
+
+    # Docker error during initial inspect or recheck inspect -> PROBE_FAILED (no unhandled crash).
+    st_err1, exited_err1, child_err1 = _sample_worker_and_child_state(
+        _FakeDocker([OSError('socket reset')], ProcStatSample(state=ChildProcState.RUNNING)),  # type: ignore[arg-type]
+        42,
+    )
+    assert st_err1 is None and exited_err1 is False and child_err1 is ChildProcState.PROBE_FAILED
+    st_err2, exited_err2, child_err2 = _sample_worker_and_child_state(
+        _FakeDocker(
+            [running, RuntimeError('Docker API GET returned 500: daemon busy')],
+            ProcStatSample(state=ChildProcState.PROBE_FAILED),
+        ),  # type: ignore[arg-type]
+        42,
+    )
+    assert st_err2 is None and exited_err2 is False and child_err2 is ChildProcState.PROBE_FAILED
+
+    # Stopped child (T) stays STOPPED_OR_ZOMBIE (never GONE).
+    st_t, exited_t, child_t = _sample_worker_and_child_state(
+        _FakeDocker([running], ProcStatSample(state=ChildProcState.STOPPED_OR_ZOMBIE, raw_code='T')),  # type: ignore[arg-type]
+        42,
+    )
+    assert st_t is running and exited_t is False and child_t is ChildProcState.STOPPED_OR_ZOMBIE
+
+    # Real DockerCtl.sample_proc_stat + sample_proc_state map Docker HTTP 409 RuntimeError to PROBE_FAILED,
+    # and propagate programmer defects (AssertionError) instead of swallowing them.
+    ctl = object.__new__(DockerCtl)
+    inspect_seq = [running, exited79]
+
+    def _raise_409(service: str, cmd: list[str], *, timeout: float = 30.0) -> tuple[int, str, str]:
+        raise RuntimeError('Docker API POST /containers/c1/exec returned 409: container is not running')
+
+    ctl.exec_run_split = _raise_409  # type: ignore[method-assign]
+    ctl.inspect = lambda _service: inspect_seq.pop(0)  # type: ignore[method-assign]
+    assert ctl.sample_proc_stat('worker', 42).state is ChildProcState.PROBE_FAILED
+    assert ctl.sample_proc_state('worker', 42) is ChildProcState.PROBE_FAILED
+    st_real, exited_real, child_real = _sample_worker_and_child_state(ctl, 42)
+    assert st_real is exited79 and exited_real is True and child_real is ChildProcState.GONE
+
+    def _raise_assertion(service: str, cmd: list[str], *, timeout: float = 30.0) -> tuple[int, str, str]:
+        raise AssertionError('programmer defect must not be caught')
+
+    ctl.exec_run_split = _raise_assertion  # type: ignore[method-assign]
+    with pytest.raises(AssertionError, match='programmer defect'):
+        ctl.sample_proc_stat('worker', 42)
+    with pytest.raises(AssertionError, match='programmer defect'):
+        ctl.sample_proc_state('worker', 42)
 
 
 def test_profile_timing_derives_regain_bound_owner_gone_and_liveness_isolation() -> None:
@@ -1244,7 +1422,38 @@ def test_decide_l10_verdict_all_outcomes() -> None:
     assert decide_l10_verdict(L10Observation(21, 21, 'FAILED', 'WORKER_CRASHED', dense, False, True)).verdict is Verdict.RED
 
 
-def test_decide_l16_verdict_all_outcomes() -> None:
+def test_decide_l16_verdict_all_outcomes(monkeypatch: pytest.MonkeyPatch) -> None:
+    import psycopg
+
+    from faults.tier1.harness import db as db_mod
+    from faults.tier1.harness.db import (
+        fetch_plpgsql_function_calls,
+        parse_plpgsql_function_calls_result,
+    )
+    from faults.tier1.tests.test_l16_listener_killed_cancel import _read_claim_state_calls_safe
+
+    # L16Observation has no passing defaults (omitting required fields raises TypeError).
+    with pytest.raises(TypeError, match='track_functions_enabled_b'):
+        L16Observation(  # type: ignore[call-arg]
+            found_listen_backend_a=True,
+            terminated_a_ok=True,
+            killed_pids_gone_a=True,
+            listen_backends_before_cancel_a=0,
+            status_a='CANCELLED',
+            error_code_a='TASK_CANCELLED',
+            cancel_cause_a='OPERATOR',
+            latency_a_s=0.4,
+            pre_listen_count_b=1,
+            listener_dropped_b=True,
+            proxy_disabled_at_delivery_b=True,
+            session_backends_at_delivery_b=0,
+            status_b='CANCELLED',
+            error_code_b='TASK_CANCELLED',
+            cancel_cause_b='OPERATOR',
+            latency_b_s=0.8,
+            allowed_latency_s=3.5,
+        )
+
     base = L16Observation(
         found_listen_backend_a=True,
         terminated_a_ok=True,
@@ -1264,26 +1473,155 @@ def test_decide_l16_verdict_all_outcomes() -> None:
         latency_b_s=0.8,
         allowed_latency_s=3.5,
         track_functions_enabled_b=True,
+        quiet_before_cancel_b=True,
         claim_state_reads_delta_b=1,
+        control_pre_listen_count_b=1,
+        control_listener_dropped_b=True,
+        control_proxy_disabled_b=True,
+        control_session_backends_b=0,
+        control_track_functions_enabled_b=True,
+        control_task_still_running_b=True,
+        control_claim_state_reads_delta_b=0,
+        stats_probe_error_b=None,
     )
     green = decide_l16_verdict(base)
     assert green.verdict is Verdict.GREEN
-    assert green.fault_proof is not None and '16b_claim_state_reads_delta=1' in green.fault_proof
-    assert decide_l16_verdict(replace(base, found_listen_backend_a=False)).verdict is Verdict.NOT_EXERCISED
-    # 16A listener already reconnected before cancel_task -> INCONCLUSIVE
-    assert decide_l16_verdict(replace(base, listen_backends_before_cancel_a=1)).verdict is Verdict.INCONCLUSIVE
-    # Missing track_functions -> INCONCLUSIVE strictly before RED (even with delta=0 or late cancel).
-    assert decide_l16_verdict(
+    assert green.reason == L16VerdictReason.ALL_SUBCASES_PASSED.value
+    assert green.fault_proof is not None
+    assert '16b_control_delta=0' in green.fault_proof
+    assert '16b_quiet_before_cancel=True' in green.fault_proof
+    assert '16b_claim_state_reads_delta=1' in green.fault_proof
+
+    no_listen = decide_l16_verdict(replace(base, found_listen_backend_a=False))
+    assert no_listen.verdict is Verdict.NOT_EXERCISED
+    assert no_listen.reason == L16VerdictReason.NO_LISTEN_BACKEND.value
+
+    # Stats probe DB error -> INCONCLUSIVE strictly before RED.
+    probe_err = decide_l16_verdict(
+        replace(base, stats_probe_error_b='OperationalError: connection closed', latency_b_s=9.0),
+    )
+    assert probe_err.verdict is Verdict.INCONCLUSIVE
+    assert probe_err.reason == L16VerdictReason.STATS_PROBE_ERROR.value
+
+    # 16A listener already reconnected before cancel_task -> INCONCLUSIVE (FAULT_NOT_PROVEN).
+    reconn_a = decide_l16_verdict(replace(base, listen_backends_before_cancel_a=1))
+    assert reconn_a.verdict is Verdict.INCONCLUSIVE
+    assert reconn_a.reason == L16VerdictReason.FAULT_NOT_PROVEN.value
+
+    # Missing track_functions (initial or mid-poll track_after=False) -> INCONCLUSIVE strictly before RED.
+    track_off_b = decide_l16_verdict(
         replace(base, track_functions_enabled_b=False, claim_state_reads_delta_b=0, latency_b_s=9.0),
-    ).verdict is Verdict.INCONCLUSIVE
-    # Tracking enabled + isolated session down + zero claim-state reads -> RED with proof.
+    )
+    assert track_off_b.verdict is Verdict.INCONCLUSIVE
+    assert track_off_b.reason == L16VerdictReason.TRACK_FUNCTIONS_DISABLED.value
+    track_off_ctrl = decide_l16_verdict(
+        replace(base, control_track_functions_enabled_b=False, latency_b_s=9.0),
+    )
+    assert track_off_ctrl.verdict is Verdict.INCONCLUSIVE
+    assert track_off_ctrl.reason == L16VerdictReason.TRACK_FUNCTIONS_DISABLED.value
+
+    # 16B no-cancel control failed preconditions or non-quiet counter -> INCONCLUSIVE strictly before RED.
+    ctrl_pre_fail = decide_l16_verdict(
+        replace(base, control_task_still_running_b=False, claim_state_reads_delta_b=0),
+    )
+    assert ctrl_pre_fail.verdict is Verdict.INCONCLUSIVE
+    assert ctrl_pre_fail.reason == L16VerdictReason.CONTROL_PRECONDITION_FAILED.value
+    ctrl_noisy = decide_l16_verdict(
+        replace(base, control_claim_state_reads_delta_b=1, claim_state_reads_delta_b=0),
+    )
+    assert ctrl_noisy.verdict is Verdict.INCONCLUSIVE
+    assert ctrl_noisy.reason == L16VerdictReason.CONTROL_COUNTER_NOT_QUIET.value
+
+    # Non-quiet baseline before cancel_task -> INCONCLUSIVE strictly before RED.
+    not_quiet = decide_l16_verdict(
+        replace(base, quiet_before_cancel_b=False, claim_state_reads_delta_b=0, latency_b_s=9.0),
+    )
+    assert not_quiet.verdict is Verdict.INCONCLUSIVE
+    assert not_quiet.reason == L16VerdictReason.COUNTER_NOT_QUIET_BEFORE_CANCEL.value
+
+    # Tracking enabled + quiet control + quiet baseline + isolated session down + zero reads -> RED with proof.
     no_read = decide_l16_verdict(replace(base, claim_state_reads_delta_b=0))
     assert no_read.verdict is Verdict.RED
+    assert no_read.reason == L16VerdictReason.PRODUCT_DEFECT.value
     assert no_read.fault_proof is not None and '16b_claim_state_reads_delta=0' in no_read.fault_proof
-    assert decide_l16_verdict(replace(base, latency_b_s=9.0)).verdict is Verdict.RED
+    late = decide_l16_verdict(replace(base, latency_b_s=9.0))
+    assert late.verdict is Verdict.RED
+    assert late.reason == L16VerdictReason.PRODUCT_DEFECT.value
+
+    # Pure parser for SHOW track_functions + pg_stat_user_functions rows.
+    assert parse_plpgsql_function_calls_result(('pl',), (3,)) == (True, 3)
+    assert parse_plpgsql_function_calls_result(('all',), (None,)) == (True, 0)
+    assert parse_plpgsql_function_calls_result(('pl',), None) == (True, 0)
+    assert parse_plpgsql_function_calls_result(('none',), (5,)) == (False, 5)
+    assert parse_plpgsql_function_calls_result(None, None) == (False, 0)
+
+    # Schema-qualified SQL query check for fetch_plpgsql_function_calls.
+    executed: list[tuple[str, tuple[object, ...] | None]] = []
+
+    class _FakeCursor:
+        def __init__(self) -> None:
+            self._rows: list[tuple[object, ...] | None] = [('pl',), (7,)]
+
+        def __enter__(self) -> _FakeCursor:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def execute(self, sql: str, params: tuple[object, ...] | None = None) -> None:
+            executed.append((sql, params))
+
+        def fetchone(self) -> tuple[object, ...] | None:
+            return self._rows.pop(0)
+
+    class _FakeConn:
+        def __enter__(self) -> _FakeConn:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def cursor(self) -> _FakeCursor:
+            return _FakeCursor()
+
+    monkeypatch.setattr(db_mod.psycopg, 'connect', lambda *_a, **_kw: _FakeConn())
+    assert fetch_plpgsql_function_calls(
+        'postgresql://fake',
+        funcname='horsies_run_claim_states',
+        schemaname='public',
+    ) == (True, 7)
+    assert any(
+        'WHERE schemaname = %s AND funcname = %s' in sql and params == ('public', 'horsies_run_claim_states')
+        for sql, params in executed
+    )
+
+    # _read_claim_state_calls_safe converts psycopg.Error into an error string, never catching AssertionError.
+    def _raise_pg(*_a: object, **_kw: object) -> tuple[bool, int]:
+        raise psycopg.OperationalError('db closed')
+
+    monkeypatch.setattr(
+        'faults.tier1.tests.test_l16_listener_killed_cancel.fetch_plpgsql_function_calls',
+        _raise_pg,
+    )
+    en, calls, err = _read_claim_state_calls_safe('postgresql://fake')
+    assert en is False and calls == 0 and err is not None and 'OperationalError' in err
+
+    def _raise_bug(*_a: object, **_kw: object) -> tuple[bool, int]:
+        raise AssertionError('bug must crash loud')
+
+    monkeypatch.setattr(
+        'faults.tier1.tests.test_l16_listener_killed_cancel.fetch_plpgsql_function_calls',
+        _raise_bug,
+    )
+    with pytest.raises(AssertionError, match='bug must crash loud'):
+        _read_claim_state_calls_safe('postgresql://fake')
 
     compose_text = (TIER1_DIR / 'compose.yaml').read_text(encoding='utf-8')
     assert 'track_functions=pl' in compose_text
+    manifest_text = (REPO_ROOT / 'faults' / 'manifest.toml').read_text(encoding='utf-8')
+    assert 'public.horsies_run_claim_states' in manifest_text
+    readme_text = (REPO_ROOT / 'faults' / 'README.md').read_text(encoding='utf-8')
+    assert 'cluster-wide on the Tier 1 Compose PostgreSQL service' in readme_text
 
 
 def test_decide_l17_verdict_all_outcomes() -> None:

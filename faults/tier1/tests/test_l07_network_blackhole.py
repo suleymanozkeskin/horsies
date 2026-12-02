@@ -31,7 +31,12 @@ from horsies import is_ok
 from faults.tier1.app import instance
 from faults.tier1.app.instance import fault_l7_blackhole
 from faults.tier1.harness.db import fetch_external_write_summary, wait_postgres
-from faults.tier1.harness.docker_ctl import ChildProcState, ContainerState, DockerCtl
+from faults.tier1.harness.docker_ctl import (
+    DOCKER_PROBE_ERRORS,
+    ChildProcState,
+    ContainerState,
+    DockerCtl,
+)
 from faults.tier1.harness.invariants import ExitExpectation
 from faults.tier1.harness.public_api import wait_task_handle_detail
 from faults.tier1.harness.report import RowRecord
@@ -60,24 +65,38 @@ class _PreFaultTickTimeout(RuntimeError):
     """Raised when pre-fault attempt-1 tick markers do not appear within the timeout."""
 
 
+def _merge_child_state(earliest: ChildProcState, sample: ChildProcState) -> ChildProcState:
+    """Keep the earliest observed ``GONE`` so a later failed probe never overwrites it. Pure."""
+    if earliest is ChildProcState.GONE:
+        return ChildProcState.GONE
+    return sample
+
+
 def _sample_worker_and_child_state(
     docker: DockerCtl,
     child_pid: int,
-) -> tuple[ContainerState, bool, ChildProcState]:
-    """Sample worker container + child PID state without racing container exit.
+) -> tuple[ContainerState | None, bool, ChildProcState]:
+    """Sample worker container + child PID state via ``/proc/<pid>/stat`` without racing container exit.
 
-    If ``sample_proc_state`` returns ``PROBE_FAILED`` (for example, Docker Engine
-    HTTP 409 when the worker exits fail-closed between ``inspect`` and ``exec``),
-    re-inspect the worker container: a stopped container proves both worker exit
-    and child death (``ChildProcState.GONE``), whereas a probe failure against a
-    still-running container stays ``ChildProcState.PROBE_FAILED`` (``INCONCLUSIVE``).
+    Uses ``sample_proc_stat`` so stopped (``T``/``t`` -> ``STOPPED_OR_ZOMBIE``) is never
+    treated as killed (``GONE``). If sampling returns ``PROBE_FAILED`` (for example, Docker
+    Engine HTTP 409 when the worker exits fail-closed between ``inspect`` and ``exec``),
+    re-inspects the worker container: a stopped container proves both worker exit and child
+    death (``ChildProcState.GONE``), whereas a probe or recheck error stays
+    ``ChildProcState.PROBE_FAILED`` (``INCONCLUSIVE``).
     """
-    state = docker.inspect('worker')
+    try:
+        state = docker.inspect('worker')
+    except DOCKER_PROBE_ERRORS:
+        return None, False, ChildProcState.PROBE_FAILED
     if not state.running:
         return state, True, ChildProcState.GONE
-    child_state = docker.sample_proc_state('worker', child_pid)
+    child_state = docker.sample_proc_stat('worker', child_pid).state
     if child_state is ChildProcState.PROBE_FAILED:
-        rechecked = docker.inspect('worker')
+        try:
+            rechecked = docker.inspect('worker')
+        except DOCKER_PROBE_ERRORS:
+            return None, False, ChildProcState.PROBE_FAILED
         if not rechecked.running:
             return rechecked, True, ChildProcState.GONE
         return rechecked, False, ChildProcState.PROBE_FAILED
@@ -170,7 +189,7 @@ async def _run_l7_subcase(
     time_to_worker_exit_s: float | None = None
     child_state_during_fault: ChildProcState = ChildProcState.NOT_SAMPLED
     worker_exited_during_fault = False
-    state_during_fault = env.docker.inspect('worker')
+    state_during_fault: ContainerState | None = env.docker.inspect('worker')
     paused_before_unpause: bool | None = None
     detail = None
     t_recovered = t_fault
@@ -193,9 +212,15 @@ async def _run_l7_subcase(
                 )
                 t_recovered = time.monotonic()
 
-                state_during_fault, worker_exited_during_fault, child_state_during_fault = (
-                    _sample_worker_and_child_state(env.docker, child_pid)
+                # Single sample in blackhole branch (after worker exit/recovery); merged to keep earliest GONE.
+                sampled_state, sampled_exited, sampled_child = _sample_worker_and_child_state(
+                    env.docker,
+                    child_pid,
                 )
+                if sampled_state is not None:
+                    state_during_fault = sampled_state
+                worker_exited_during_fault = worker_exited_during_fault or sampled_exited
+                child_state_during_fault = _merge_child_state(child_state_during_fault, sampled_child)
             case L7FaultMechanism.PAUSE:
                 # Never query PostgreSQL while the postgres container is paused.
                 if liveness_path_reachable:
@@ -205,25 +230,42 @@ async def _run_l7_subcase(
                     )
                     if exited is not None:
                         time_to_worker_exit_s = round(time.monotonic() - t_fault, 2)
-                    state_during_fault, worker_exited_during_fault, child_state_during_fault = (
-                        _sample_worker_and_child_state(env.docker, child_pid)
+                    sampled_state, sampled_exited, sampled_child = _sample_worker_and_child_state(
+                        env.docker,
+                        child_pid,
+                    )
+                    if sampled_state is not None:
+                        state_during_fault = sampled_state
+                    worker_exited_during_fault = worker_exited_during_fault or sampled_exited
+                    child_state_during_fault = _merge_child_state(
+                        child_state_during_fault,
+                        sampled_child,
                     )
                 else:
                     poll_deadline = t_fault + child_kill_upper_bound_s
                     while time.monotonic() < poll_deadline:
-                        state_during_fault, worker_exited_during_fault, child_state_during_fault = (
+                        sampled_state, sampled_exited, sampled_child = (
                             _sample_worker_and_child_state(env.docker, child_pid)
+                        )
+                        if sampled_state is not None:
+                            state_during_fault = sampled_state
+                        worker_exited_during_fault = worker_exited_during_fault or sampled_exited
+                        child_state_during_fault = _merge_child_state(
+                            child_state_during_fault,
+                            sampled_child,
                         )
                         if worker_exited_during_fault:
                             time_to_worker_exit_s = round(time.monotonic() - t_fault, 2)
                             break
-                        if child_state_during_fault in (
-                            ChildProcState.GONE,
-                            ChildProcState.STOPPED_OR_ZOMBIE,
-                        ):
+                        if child_state_during_fault is ChildProcState.GONE:
                             await asyncio.sleep(PAUSE_POST_KILL_SETTLE_S)
-                            state_during_fault = env.docker.inspect('worker')
-                            worker_exited_during_fault = not state_during_fault.running
+                            try:
+                                settled_state = env.docker.inspect('worker')
+                            except DOCKER_PROBE_ERRORS:
+                                settled_state = None
+                            if settled_state is not None:
+                                state_during_fault = settled_state
+                                worker_exited_during_fault = not settled_state.running
                             if worker_exited_during_fault:
                                 time_to_worker_exit_s = round(time.monotonic() - t_fault, 2)
                             break
@@ -248,7 +290,7 @@ async def _run_l7_subcase(
 
     post_clear_exit = (
         state_during_fault
-        if worker_exited_during_fault
+        if (worker_exited_during_fault and state_during_fault is not None)
         else env.docker.wait_exit('worker', timeout_s=POST_CLEAR_EXIT_TIMEOUT_S)
     )
     t_exit_after_clear = time.monotonic()
@@ -281,8 +323,7 @@ async def _run_l7_subcase(
     attempt_gap_s = round(first_tick_2 - last_tick_1, 3) if (ticks_1 and ticks_2) else None
     zero_overlap = attempt_gap_s is not None and attempt_gap_s > 0.0
     child_process_gone_during_fault = (
-        worker_exited_during_fault
-        or child_state_during_fault in (ChildProcState.GONE, ChildProcState.STOPPED_OR_ZOMBIE)
+        worker_exited_during_fault or child_state_during_fault is ChildProcState.GONE
     )
 
     ext = fetch_external_write_summary(env.direct_db_url, task_id)
@@ -420,6 +461,7 @@ async def test_l07_network_blackhole(fault_env: FaultEnv) -> None:
         for c in cases
     ]
 
+    reason_suffix = f' [reason={decision.reason}]' if decision.reason else ''
     record = RowRecord(
         row='L7',
         fault=fault_label,
@@ -428,13 +470,14 @@ async def test_l07_network_blackhole(fault_env: FaultEnv) -> None:
         precondition=precondition_label,
         verdict=decision.verdict,
         calibrated=True,
-        summary='; '.join(summary_parts),
+        summary=f'{"; ".join(summary_parts)}{reason_suffix}',
         duration_s=round(time.monotonic() - started, 2),
         invariants_ok=True,
         fault_proof=decision.fault_proof,
         doc_limit_ref=decision.doc_limit_ref,
         metrics={
             'profile': fault_env.timing.name,
+            'verdict_reason': decision.reason,
             'liveness_path_reachable': liveness_path_reachable,
             'liveness_regain_bound_s': regain_bound_s,
             'owner_gone_span_s': owner_gone_span_s,

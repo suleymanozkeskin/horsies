@@ -98,6 +98,34 @@ class VerdictDecision:
     fault_proof: str | None = None
     doc_limit_ref: str | None = None
     all_doc_limit_refs: tuple[str, ...] = ()
+    reason: str | None = None
+
+
+class L7VerdictReason(str, Enum):
+    """Closed reason explaining every L7 verdict decision."""
+
+    NO_SUBCASES = 'no_subcases'
+    FAULT_NOT_PROVEN = 'fault_not_proven'
+    CHILD_PROBE_FAILED = 'child_probe_failed'
+    CHILD_NOT_SAMPLED = 'child_not_sampled'
+    UNEXPECTED_WORKER_EXIT_CODE = 'unexpected_worker_exit_code'
+    PROFILE_DOES_NOT_ISOLATE_EXIT_79 = 'profile_does_not_isolate_exit_79'
+    PRODUCT_DEFECT = 'product_defect'
+    ALL_SUBCASES_PASSED = 'all_subcases_passed'
+
+
+class L16VerdictReason(str, Enum):
+    """Closed reason explaining every L16 verdict decision."""
+
+    NO_LISTEN_BACKEND = 'no_listen_backend'
+    STATS_PROBE_ERROR = 'stats_probe_error'
+    FAULT_NOT_PROVEN = 'fault_not_proven'
+    TRACK_FUNCTIONS_DISABLED = 'track_functions_disabled'
+    CONTROL_PRECONDITION_FAILED = 'control_precondition_failed'
+    CONTROL_COUNTER_NOT_QUIET = 'control_counter_not_quiet'
+    COUNTER_NOT_QUIET_BEFORE_CANCEL = 'counter_not_quiet_before_cancel'
+    PRODUCT_DEFECT = 'product_defect'
+    ALL_SUBCASES_PASSED = 'all_subcases_passed'
 
 
 # --------------------------------------------------------------------------- #
@@ -925,7 +953,7 @@ class L7SubcaseObservation:
     recovered_status: str
     attempts: tuple[int, ...]
     zero_overlap: bool
-    child_state_during_fault: ChildProcState = ChildProcState.GONE
+    child_state_during_fault: ChildProcState
 
 
 @dataclass(frozen=True, slots=True)
@@ -950,24 +978,48 @@ def _l7_subcase_proof_label(sub: L7SubcaseObservation) -> str:
 def decide_l07_verdict(obs: L7Observation) -> VerdictDecision:
     """Decide L7 verdict across blackhole and frozen-server (docker pause) subcases. Pure."""
     if not obs.subcases:
-        return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
+        return VerdictDecision(
+            verdict=Verdict.NOT_EXERCISED,
+            reason=L7VerdictReason.NO_SUBCASES.value,
+        )
 
     if any(not sub.fault_proven for sub in obs.subcases):
-        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=L7VerdictReason.FAULT_NOT_PROVEN.value,
+        )
 
+    if any(sub.child_state_during_fault is ChildProcState.PROBE_FAILED for sub in obs.subcases):
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=L7VerdictReason.CHILD_PROBE_FAILED.value,
+        )
+
+    if any(sub.child_state_during_fault is ChildProcState.NOT_SAMPLED for sub in obs.subcases):
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=L7VerdictReason.CHILD_NOT_SAMPLED.value,
+        )
+
+    # An exit code outside FAIL_CLOSED_EXIT_CODES (e.g. 137 SIGKILL or 143 SIGTERM from Docker/harness)
+    # indicates external termination rather than a product fail-closed exit -> INCONCLUSIVE before RED.
     if any(
-        sub.child_state_during_fault in (ChildProcState.PROBE_FAILED, ChildProcState.NOT_SAMPLED)
+        sub.worker_exit_code is not None and sub.worker_exit_code not in FAIL_CLOSED_EXIT_CODES
         for sub in obs.subcases
     ):
-        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=L7VerdictReason.UNEXPECTED_WORKER_EXIT_CODE.value,
+        )
 
     proof = ';'.join(_l7_subcase_proof_label(sub) for sub in obs.subcases)
     saw_inconclusive = False
 
     for sub in obs.subcases:
+        # Only ChildProcState.GONE proves the child was killed; STOPPED_OR_ZOMBIE (T/t) is not killed.
         child_killed_in_bounds = (
             sub.child_process_gone_during_fault
-            and sub.child_state_during_fault in (ChildProcState.GONE, ChildProcState.STOPPED_OR_ZOMBIE)
+            and sub.child_state_during_fault is ChildProcState.GONE
             and not sub.attempt1_finished_normally
             and sub.child_stopped_after_fault_s is not None
             and 0.0 <= sub.child_stopped_after_fault_s <= sub.child_kill_upper_bound_s
@@ -980,12 +1032,16 @@ def decide_l07_verdict(obs: L7Observation) -> VerdictDecision:
         if sub.liveness_path_reachable:
             exit_in_bounds = (
                 sub.worker_exited_during_fault
-                and sub.worker_exit_code == 79
+                and sub.worker_exit_code == LIVENESS_LOCK_LOST_EXIT_CODE
                 and sub.time_to_worker_exit_s is not None
                 and sub.time_to_worker_exit_s <= sub.liveness_exit_upper_bound_s
             )
             if not (exit_in_bounds and child_killed_in_bounds and recovered_ok and sub.zero_overlap):
-                return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+                return VerdictDecision(
+                    verdict=Verdict.RED,
+                    fault_proof=proof,
+                    reason=L7VerdictReason.PRODUCT_DEFECT.value,
+                )
         else:
             # Profile does not isolate liveness exit-79 from the runner-heartbeat watchdog (W - I <= RB).
             fast_ok = (
@@ -995,12 +1051,23 @@ def decide_l07_verdict(obs: L7Observation) -> VerdictDecision:
                 and sub.worker_exit_code in FAIL_CLOSED_EXIT_CODES
             )
             if not fast_ok:
-                return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+                return VerdictDecision(
+                    verdict=Verdict.RED,
+                    fault_proof=proof,
+                    reason=L7VerdictReason.PRODUCT_DEFECT.value,
+                )
             saw_inconclusive = True
 
     if saw_inconclusive:
-        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
-    return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof)
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=L7VerdictReason.PROFILE_DOES_NOT_ISOLATE_EXIT_79.value,
+        )
+    return VerdictDecision(
+        verdict=Verdict.GREEN,
+        fault_proof=proof,
+        reason=L7VerdictReason.ALL_SUBCASES_PASSED.value,
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -1099,14 +1166,32 @@ class L16Observation:
     cancel_cause_b: str | None
     latency_b_s: float
     allowed_latency_s: float
-    track_functions_enabled_b: bool = True
-    claim_state_reads_delta_b: int = 1
+    track_functions_enabled_b: bool
+    quiet_before_cancel_b: bool
+    claim_state_reads_delta_b: int
+    control_pre_listen_count_b: int
+    control_listener_dropped_b: bool
+    control_proxy_disabled_b: bool
+    control_session_backends_b: int
+    control_track_functions_enabled_b: bool
+    control_task_still_running_b: bool
+    control_claim_state_reads_delta_b: int
+    stats_probe_error_b: str | None
 
 
 def decide_l16_verdict(obs: L16Observation) -> VerdictDecision:
-    """Decide L16 verdict: missing LISTEN precondition -> NOT_EXERCISED. Pure."""
+    """Decide L16 verdict: missing LISTEN precondition -> NOT_EXERCISED; INCONCLUSIVE strictly before RED. Pure."""
     if not obs.found_listen_backend_a:
-        return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
+        return VerdictDecision(
+            verdict=Verdict.NOT_EXERCISED,
+            reason=L16VerdictReason.NO_LISTEN_BACKEND.value,
+        )
+
+    if obs.stats_probe_error_b is not None:
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=L16VerdictReason.STATS_PROBE_ERROR.value,
+        )
 
     fault_proven_a = (
         obs.terminated_a_ok
@@ -1118,13 +1203,48 @@ def decide_l16_verdict(obs: L16Observation) -> VerdictDecision:
         and obs.listener_dropped_b
         and obs.proxy_disabled_at_delivery_b
         and obs.session_backends_at_delivery_b == 0
-        and obs.track_functions_enabled_b
     )
     if not (fault_proven_a and beat_miss_isolated_b):
-        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=L16VerdictReason.FAULT_NOT_PROVEN.value,
+        )
+
+    if not (obs.track_functions_enabled_b and obs.control_track_functions_enabled_b):
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=L16VerdictReason.TRACK_FUNCTIONS_DISABLED.value,
+        )
+
+    control_precondition_ok = (
+        obs.control_pre_listen_count_b > 0
+        and obs.control_listener_dropped_b
+        and obs.control_proxy_disabled_b
+        and obs.control_session_backends_b == 0
+        and obs.control_task_still_running_b
+    )
+    if not control_precondition_ok:
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=L16VerdictReason.CONTROL_PRECONDITION_FAILED.value,
+        )
+
+    if obs.control_claim_state_reads_delta_b != 0:
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=L16VerdictReason.CONTROL_COUNTER_NOT_QUIET.value,
+        )
+
+    if not obs.quiet_before_cancel_b:
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=L16VerdictReason.COUNTER_NOT_QUIET_BEFORE_CANCEL.value,
+        )
 
     proof = (
         '16a_listen_zero_before_cancel=True,'
+        '16b_control_delta=0,'
+        '16b_quiet_before_cancel=True,'
         '16b_proxy_disabled=True,'
         '16b_session_backends=0,'
         f'16b_claim_state_reads_delta={obs.claim_state_reads_delta_b}'
@@ -1142,9 +1262,16 @@ def decide_l16_verdict(obs: L16Observation) -> VerdictDecision:
         and obs.latency_b_s <= obs.allowed_latency_s
         and obs.claim_state_reads_delta_b >= 1
     )
+    if ok_a and ok_b:
+        return VerdictDecision(
+            verdict=Verdict.GREEN,
+            fault_proof=proof,
+            reason=L16VerdictReason.ALL_SUBCASES_PASSED.value,
+        )
     return VerdictDecision(
-        verdict=Verdict.GREEN if (ok_a and ok_b) else Verdict.RED,
+        verdict=Verdict.RED,
         fault_proof=proof,
+        reason=L16VerdictReason.PRODUCT_DEFECT.value,
     )
 
 
