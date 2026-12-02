@@ -237,3 +237,49 @@ fn a_first_report_loss_is_logged_with_its_cause() {
     assert!(logged[0].message.contains(&cause), "{logged:?}");
     assert_eq!(capture.events().len(), 1, "{:?}", capture.events());
 }
+
+#[test]
+fn a_worker_value_at_the_limit_keeps_the_children_preferred() {
+    let adj = WORKER_OOM_SCORE_ADJ_WEAKENS_CHILDREN_ABOVE;
+    assert_eq!(
+        judge_worker_score(Ok(adj)),
+        WorkerScoreVerdict::ChildrenPreferred { adj },
+    );
+    assert_eq!(
+        judge_worker_score(Ok(0)),
+        WorkerScoreVerdict::ChildrenPreferred { adj: 0 },
+    );
+    assert_eq!(
+        judge_worker_score(Ok(-997)),
+        WorkerScoreVerdict::ChildrenPreferred { adj: -997 },
+    );
+}
+
+#[test]
+fn a_worker_value_above_the_limit_weakens_the_children() {
+    let adj = WORKER_OOM_SCORE_ADJ_WEAKENS_CHILDREN_ABOVE + 1;
+    assert_eq!(
+        judge_worker_score(Ok(adj)),
+        WorkerScoreVerdict::ChildrenWeakened { adj },
+    );
+    assert_eq!(
+        judge_worker_score(Ok(992)),
+        WorkerScoreVerdict::ChildrenWeakened { adj: 992 },
+    );
+}
+
+#[test]
+fn a_worker_value_that_cannot_be_read_is_not_read() {
+    assert_eq!(
+        judge_worker_score(Err("read: denied".to_owned())),
+        WorkerScoreVerdict::NotRead {
+            cause: "read: denied".to_owned()
+        },
+    );
+}
+
+#[test]
+fn a_missing_score_file_is_a_read_error_naming_the_path() {
+    let error = read_worker_score("/nonexistent/oom_score_adj").expect_err("no such file");
+    assert!(error.contains("/nonexistent/oom_score_adj"), "{error}");
+}

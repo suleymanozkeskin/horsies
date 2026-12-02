@@ -236,3 +236,23 @@ replace = '    let written = text.len() as libc::ssize_t;'
 command = 'cargo test -p horsies-core --lib -- worker::executor::supervisor::spawner::preload::tests::a_forked_child_holds_the_raised_oom_score_of_the_preload_process --exact'
 expect = "fail"
 timeout_minutes = 45
+
+# The worker warns at start when its own oom_score_adj is above the limit that keeps its children preferred.
+
+[[check]]
+id = "worker-oom-score-limit-is-inclusive"
+file = "core/src/worker/executor/supervisor/spawner/oom_score.rs"
+find = '        Ok(adj) if adj > WORKER_OOM_SCORE_ADJ_WEAKENS_CHILDREN_ABOVE => {'
+replace = '        Ok(adj) if adj >= WORKER_OOM_SCORE_ADJ_WEAKENS_CHILDREN_ABOVE => {'
+command = 'cargo test -p horsies-core --lib -- worker::executor::supervisor::spawner::oom_score::tests::a_worker_value_at_the_limit_keeps_the_children_preferred --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "worker-oom-score-above-limit-is-not-warned"
+file = "core/src/worker/executor/supervisor/spawner/oom_score.rs"
+find = '        Ok(adj) if adj > WORKER_OOM_SCORE_ADJ_WEAKENS_CHILDREN_ABOVE => {'
+replace = '        Ok(adj) if adj > CHILD_OOM_SCORE_ADJ => {'
+command = 'cargo test -p horsies-core --lib -- worker::executor::supervisor::spawner::oom_score::tests::a_worker_value_above_the_limit_weakens_the_children --exact'
+expect = "fail"
+timeout_minutes = 45
