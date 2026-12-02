@@ -835,6 +835,8 @@ class ThreadSeats:
                     return
                 case _SeatJob(frame=frame, work=work, cancel=cancel):
                     self._run(frame, work, cancel)
+                    # The seat waits for the next job without the last one.
+                    del frame, work, cancel
                 case _ as unreachable:
                     assert_never(unreachable)
 

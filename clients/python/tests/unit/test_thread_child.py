@@ -80,6 +80,8 @@ from tests.fixtures.core_frames import (
     async_work,
     isolated_cancel_frame,
     refusal,
+    references_of_a_frame_nobody_else_holds,
+    references_to,
     run_frame,
     shared_cancel_frame,
     shared_run_frame,
@@ -97,6 +99,9 @@ DEADLINE_S = MIN_TASK_TIMEOUT_MS / 1000
 ``timeout_ms`` of a run frame. The core codec refuses a smaller one, as the
 stored ``task_options`` reader does."""
 
+
+RUN_FRAMES = 4
+"""The run frames of the test of the idle seat."""
 
 class _Exited(Exception):
     """Raised by the patched exit, as the real one ends the process."""
@@ -1243,3 +1248,31 @@ def _kept(table: ThreadRunTable) -> bool:
                 return False
             case _:
                 return isinstance(run.state, thread_child._StoppedByParent)
+
+
+def _frame_references(frames: list[core.SharedRunFrame]) -> list[int]:
+    return [references_to(frames, index) for index in range(len(frames))]
+
+
+class TestARunFrameIsFreedOnceTaken:
+    """A seat thread keeps no run frame while it waits for the next job."""
+
+    def test_an_idle_seat_holds_none_of_the_frames_it_ran(
+        self,
+        seats_of: Callable[
+            ..., tuple[ThreadSeats, ThreadRunTable, _RecordingWriter, _Program]
+        ],
+    ) -> None:
+        """``RUN_FRAMES`` frames run to their ends on one seat. Once the seat
+        waits for the next job, each frame has only the reference of the list
+        of the test (``references_of_a_frame_nobody_else_holds``)."""
+        seats, table, writer, _program = seats_of(1, {'small': lambda: 'small'})
+        frames = [_frame(dispatch, 'small') for dispatch in range(1, RUN_FRAMES + 1)]
+
+        for index in range(RUN_FRAMES):
+            _ = _give(table, seats, frames[index])
+            _until(lambda: len(writer.results()) == index + 1)
+        free = [references_of_a_frame_nobody_else_holds()] * RUN_FRAMES
+        _until(lambda: _frame_references(frames) == free)
+
+        assert _frame_references(frames) == free

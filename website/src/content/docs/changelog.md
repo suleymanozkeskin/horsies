@@ -13,11 +13,15 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
-- **Python: a shared async child frees each result once its frame is
-  written.** The writer thread of the child kept the last result frame that
-  it wrote until the frame of the next result, so an idle child held its last
-  result in memory, at its full size. The thread now drops each frame after
-  its write.
+- **Python: an idle task child frees the last result it wrote and the last
+  run frame it took, in the isolated, the shared async and the shared thread
+  mode.** The writer thread of a shared child (async or thread) kept the last
+  result frame that it wrote until the frame of the next result, and the
+  loop of an isolated child kept the return of its last run until the next
+  run, so an idle child held its last result in memory, at its full size.
+  The serve loop of each mode also kept the last run frame that it took
+  until the next one. Each now drops the result after its write and the run
+  frame after its run.
 
 - **Core: a first operation that meets an install in progress waits for
   it.** A first install holds the install lock from migration 1000, which

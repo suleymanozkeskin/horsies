@@ -88,6 +88,8 @@ from tests.fixtures.core_frames import (
     init_frame,
     isolated_cancel_frame,
     refusal,
+    references_of_a_frame_nobody_else_holds,
+    references_to,
     run_frame,
     shared_async_kind,
     shared_cancel_frame,
@@ -2226,6 +2228,9 @@ class TestBoundedResultFrame:
         assert bounded_result_frame('x', frame) == frame
 
 
+RUN_FRAMES: Final = 4
+"""The run frames of the test of the idle loop."""
+
 RESULT_CHARS: Final = 4 * 1024 * 1024
 """The characters of each large result of the memory test: one copy that
 the child keeps is 16 times ``HELD_BOUND_BYTES``."""
@@ -2458,18 +2463,22 @@ class TestAWrittenResultIsFreed:
         collecting = gc.isenabled()
         if not tracing:
             tracemalloc.start()
-        assert writer.start().is_ok()
-        reader.start()
         try:
-            asyncio.run(scenario())
+            assert writer.start().is_ok()
+            reader.start()
+            try:
+                asyncio.run(scenario())
+            finally:
+                try:
+                    writer.close(RUN_TIMEOUT_S)
+                    child_end.shutdown(socket.SHUT_WR)
+                    reader.join(RUN_TIMEOUT_S)
+                finally:
+                    parent_end.close()
+                    child_end.close()
         finally:
             if collecting:
                 gc.enable()
-            writer.close(RUN_TIMEOUT_S)
-            child_end.shutdown(socket.SHUT_WR)
-            reader.join(RUN_TIMEOUT_S)
-            parent_end.close()
-            child_end.close()
             if not tracing:
                 tracemalloc.stop()
 
@@ -2477,3 +2486,37 @@ class TestAWrittenResultIsFreed:
         assert reader.broken == []
         assert exits == []
         assert seats.started == list(range(1, RESULTS_AT_SECOND_READING + 2))
+
+
+class TestARunFrameIsFreedOnceTaken:
+    """The loop of a shared async child keeps no run frame while it waits."""
+
+    def test_the_idle_loop_holds_none_of_the_frames_it_ran(self) -> None:
+        """``RUN_FRAMES`` frames run to their ends. Once the loop waits for
+        the next frame, each frame has only the reference of the list of the
+        test (``references_of_a_frame_nobody_else_holds``)."""
+        seat_loop, writer, _started = _seat_loop(1, {'small': _small_result})
+        inbox = ParentFrameInbox()
+        frames = [_frame(dispatch, 'small') for dispatch in range(1, RUN_FRAMES + 1)]
+        free = [references_of_a_frame_nobody_else_holds()] * RUN_FRAMES
+
+        async def scenario() -> list[int]:
+            serving = asyncio.ensure_future(seat_loop.serve(inbox))
+            for index in range(RUN_FRAMES):
+                inbox.put(frames[index])
+                await _until(lambda: len(_results(writer)) == index + 1)
+            await _until(lambda: _frame_references(frames) == free)
+            counts = _frame_references(frames)
+            inbox.put(stop_frame())
+            await asyncio.wait_for(serving, RUN_TIMEOUT_S)
+            return counts
+
+        assert asyncio.run(scenario()) == free
+
+
+def _frame_references(frames: list[core.SharedRunFrame]) -> list[int]:
+    return [references_to(frames, index) for index in range(len(frames))]
+
+
+async def _small_result() -> str:
+    return 'small'

@@ -667,6 +667,8 @@ class SeatLoop:
                     )
                 case _ as unreachable:
                     assert_never(unreachable)
+            # The loop waits for the next frame without the last one.
+            del frame
 
     def _start(self, frame: core.SharedRunFrame, started: StartedSeats) -> None:
         """Start the run of ``frame`` on a free seat, in a context with its

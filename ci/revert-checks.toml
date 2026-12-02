@@ -373,3 +373,56 @@ replace = '''                case _:
                     self._write(item)'''
 command = "cd clients/python && uv run pytest tests/unit/test_shared_child.py::TestAWrittenResultIsFreed::test_results_written_one_after_another_leave_no_copy -q"
 expect = "fail"
+
+
+# The loop of a shared async child drops its reference to a run frame once the frame is run. The
+# mutation keeps the last frame while the loop waits for the next one.
+
+[[check]]
+id = "shared-child-loop-keeps-no-run-frame"
+file = "clients/python/horsies/core/worker/shared_child.py"
+find = '''            # The loop waits for the next frame without the last one.
+            del frame'''
+replace = '''            self.kept_frame = frame'''
+command = "cd clients/python && uv run pytest tests/unit/test_shared_child.py::TestARunFrameIsFreedOnceTaken -q"
+expect = "fail"
+
+# A seat thread of a shared thread child drops its reference to a job once the job is run. The
+# mutation keeps the last job's frame while the seat waits for the next job.
+
+[[check]]
+id = "thread-seat-keeps-no-run-frame"
+file = "clients/python/horsies/core/worker/thread_child.py"
+find = '''                    # The seat waits for the next job without the last one.
+                    del frame, work, cancel'''
+replace = '''                    self.kept_frame = frame'''
+command = "cd clients/python && uv run pytest tests/unit/test_thread_child.py::TestARunFrameIsFreedOnceTaken -q"
+expect = "fail"
+
+# An isolated child drops the return of a run once its report is written. The mutation keeps the
+# return of the last run while the child waits for the next frame.
+
+[[check]]
+id = "isolated-child-keeps-no-reported-result"
+file = "clients/python/horsies/core/worker/child_main.py"
+find = '''            runs.end()
+            held.end_run()
+            return reported'''
+replace = '''            runs.end()
+            held.end_run()
+            _serve_next_frame.kept_return = returned  # type: ignore[attr-defined]
+            return reported'''
+command = "cd clients/python && uv run pytest tests/unit/test_isolated_child_run.py::TestAnIdleIsolatedChild::test_the_result_of_a_reported_run_is_freed -q"
+expect = "fail"
+
+# An isolated child drops the run frame once its report is written. The mutation keeps the frame
+# of the last run while the child waits for the next frame.
+
+[[check]]
+id = "isolated-child-keeps-no-run-frame"
+file = "clients/python/horsies/core/worker/child_main.py"
+find = '''            cancel = runs.begin(frame.task_id)'''
+replace = '''            cancel = runs.begin(frame.task_id)
+            _serve_next_frame.kept_frame = frame  # type: ignore[attr-defined]'''
+command = "cd clients/python && uv run pytest tests/unit/test_isolated_child_run.py::TestAnIdleIsolatedChild::test_the_frame_of_a_reported_run_is_freed -q"
+expect = "fail"
