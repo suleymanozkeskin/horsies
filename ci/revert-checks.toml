@@ -314,3 +314,72 @@ replace = '        self.endpoint.claim_turn_within(self.step_bound.get().saturat
 command = 'cargo test -p horsies-core --lib --features web -- worker::claim_pass::tests::livez::a_step_that_runs_to_its_bound_keeps_livez_live_and_a_stuck_step_turns_it_late --exact'
 expect = "fail"
 timeout_minutes = 45
+
+
+# ---- A workflow's recovery count resets after a pass that recovers it ----
+
+[[check]]
+id = "recovery-count-reset-runs-at-the-pass-end"
+file = "core/src/workflow_engine/recovery.rs"
+find = '            reset_counts_of_recovered(broker, counting, &mut report).await;'
+replace = '            let _not_reset = reset_counts_of_recovered;'
+command = 'cargo test -p horsies-core --lib --features web -- workflow_engine::port_tests::recovery_limit_pass::a_repair_before_the_limit_saves_the_workflow --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_e1count_" }
+
+
+[[check]]
+id = "recovery-persistent-raise-blocks-the-reset"
+file = "core/src/workflow_engine/recovery_limit.rs"
+find = '''            counting.note_raised_persistent(workflow_id);
+'''
+replace = ''
+command = 'cargo test -p horsies-core --lib --features web -- workflow_engine::port_tests::recovery_limit_pass::a_recovered_node_beside_a_raising_node_keeps_the_count --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_e1count_" }
+
+
+[[check]]
+id = "recovery-finished-note-keeps-a-raise"
+file = "core/src/workflow_engine/recovery_limit.rs"
+find = '''        let _noted = self
+            .workflows()
+            .entry(workflow_id)
+            .or_insert(WorkflowInPass::Recovered);'''
+replace = '''        let _noted = self
+            .workflows()
+            .insert(workflow_id, WorkflowInPass::Recovered);'''
+command = 'cargo test -p horsies-core --lib --features web -- workflow_engine::recovery_limit::tests::only_a_workflow_with_a_finished_candidate_and_no_persistent_raise_is_recovered --exact'
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "recovery-transient-raise-keeps-the-count"
+file = "core/src/workflow_engine/recovery_limit.rs"
+find = '''        FailureClass::Transient => FailureRecord::NotCounted,
+        FailureClass::Persistent => {
+            counting.note_raised_persistent(workflow_id);'''
+replace = '''        FailureClass::Transient => {
+            counting.note_finished(workflow_id);
+            FailureRecord::NotCounted
+        }
+        FailureClass::Persistent => {
+            counting.note_raised_persistent(workflow_id);'''
+command = 'cargo test -p horsies-core --lib --features web -- workflow_engine::port_tests::recovery_limit_pass::a_pass_with_only_a_transient_raise_keeps_the_count --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_e1count_" }
+
+
+[[check]]
+id = "recovery-reset-takes-only-recovered-workflows"
+file = "core/src/workflow_engine/recovery_limit.rs"
+find = '     WHERE workflow_id = ANY($1::uuid[])'
+replace = '     WHERE workflow_id = ANY($1::uuid[]) OR TRUE'
+command = 'cargo test -p horsies-core --lib --features web -- workflow_engine::port_tests::recovery_limit_pass::a_pass_that_does_not_select_a_workflow_keeps_its_count --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_e1count_" }

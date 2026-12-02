@@ -13,6 +13,19 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
+- **A workflow's recovery count resets after a pass that recovers it
+  (Python, Rust, TypeScript).** A workflow fails with
+  `WORKFLOW_RECOVERY_LIMIT_REACHED` after `workflow_recovery_failure_limit`
+  reaper passes (default 25) in which its recovery raised a persistent
+  error. The count had no reset: a workflow that raised in some passes, was
+  repaired, and raised again much later reached the limit with fewer raises
+  in a row. Now a reaper pass in which a repair of the workflow finished and
+  no repair of it raised a persistent error deletes its count, so only
+  raises in passes with no recovery between them reach the limit. A pass
+  that does not select the workflow, or whose repairs of it raised only
+  transient errors, keeps the count. A workflow that raises on every pass
+  still reaches the limit, also when another of its nodes recovers in the
+  same pass.
 - **A slow claim statement no longer fails the worker liveness probe
   (Python, Rust, TypeScript).** `GET /livez` answered 503 when one claim
   pass took longer than 30 seconds. One statement of a pass on a slow

@@ -8,11 +8,18 @@
 //! A failure is persistent unless it is a retryable database or connection error. Those clear by themselves and
 //! do not count, so an outage cannot fail a workflow. A panic of a candidate is persistent. The count is stored,
 //! because a count in memory resets at each restart and splits across the workers that take turns at the reaper.
+//!
+//! The count resets at the end of a pass in which a candidate of the workflow finished and no candidate of it
+//! raised a persistent error ([`reset_recovered_counts`]). So only persistent raises in passes with no recovery of
+//! the workflow between them reach the limit. A pass that does not select the workflow, or whose candidates of it
+//! failed only with transient errors, leaves its count.
 
 use std::any::Any;
+use std::collections::HashMap;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 
 use uuid::Uuid;
@@ -50,6 +57,16 @@ static RECORD_RAISE: TypedStatement = TypedStatement::new(
         ParameterType::Text,
         ParameterType::Int4,
     ],
+);
+
+/// Deletes the count rows of the workflows `$1`: the reset of the counts of the workflows that a pass recovered.
+/// Returns each deleted row.
+static RESET_RECOVERED_COUNTS: TypedStatement = TypedStatement::new(
+    "recovery_reset_recovered_counts",
+    "DELETE FROM horsies_workflow_recovery_failures
+     WHERE workflow_id = ANY($1::uuid[])
+     RETURNING workflow_id, failed_passes",
+    &[ParameterType::UuidArray],
 );
 
 /// RUNNING workflows at or over the limit. A live node keeps a workflow here, and so does a limit write that
@@ -132,34 +149,99 @@ impl RecoveryCase {
 }
 
 /// Whether failures of a pass count toward the bound.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RecoveryFailurePolicy {
-    /// Count persistent failures. The reaper's global pass uses this.
-    Count(CountFailures),
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum RecoveryFailurePolicy<'a> {
+    /// Count persistent failures, and note what each candidate did for the reset of the counts at the end of the
+    /// pass. The reaper's global pass uses this.
+    Count(&'a CountFailures),
     /// Log failures and count nothing. The tree pass of a resume uses this: the reaper counts the same
     /// candidate.
     LogOnly,
 }
 
-/// The counting facts of one reaper pass.
+/// The counting facts of one reaper pass, and what its candidates did for each workflow.
 ///
 /// Every candidate of a pass gets the same `pass_id`, so a workflow counts at most once per pass: a fan-out with
-/// many failing nodes does not reach the limit in one pass.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// many failing nodes does not reach the limit in one pass. The notes of the candidates decide which counts reset at
+/// the end of the pass ([`reset_recovered_counts`]); they hold one entry per workflow with a candidate in the pass,
+/// so the row caps of the case queries bound them.
+#[derive(Debug)]
 pub(crate) struct CountFailures {
     pub(crate) pass_id: Uuid,
     /// `RecoveryConfig::workflow_recovery_failure_limit`, validated to 3-1000 by the config.
     pub(crate) limit: u32,
+    workflows: Mutex<HashMap<Uuid, WorkflowInPass>>,
+}
+
+/// What the candidates of one counting pass did for one workflow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WorkflowInPass {
+    /// One or more candidates finished, and none raised a persistent error.
+    Recovered,
+    /// One or more candidates raised a persistent error.
+    RaisedPersistent,
 }
 
 impl CountFailures {
-    /// The counting facts of a new reaper pass, with a fresh pass id.
+    /// The counting facts of a new reaper pass, with a fresh pass id and no candidate noted.
     pub(crate) fn new_pass(limit: u32) -> Self {
         Self {
             pass_id: Uuid::new_v4(),
             limit,
+            workflows: Mutex::new(HashMap::new()),
         }
     }
+
+    /// A candidate of `workflow_id` finished. A persistent raise noted before stays.
+    fn note_finished(&self, workflow_id: Uuid) {
+        let _noted = self
+            .workflows()
+            .entry(workflow_id)
+            .or_insert(WorkflowInPass::Recovered);
+    }
+
+    /// A candidate of `workflow_id` raised a persistent error. A finished candidate noted before does not count.
+    fn note_raised_persistent(&self, workflow_id: Uuid) {
+        let _previous = self
+            .workflows()
+            .insert(workflow_id, WorkflowInPass::RaisedPersistent);
+    }
+
+    /// The workflows that a candidate of the pass recovered with no persistent raise of any candidate of them in
+    /// the pass, in no set order.
+    pub(crate) fn recovered_workflows(&self) -> Vec<Uuid> {
+        self.workflows()
+            .iter()
+            .filter_map(|(workflow_id, noted)| match noted {
+                WorkflowInPass::Recovered => Some(*workflow_id),
+                WorkflowInPass::RaisedPersistent => None,
+            })
+            .collect()
+    }
+
+    fn workflows(&self) -> MutexGuard<'_, HashMap<Uuid, WorkflowInPass>> {
+        // A poisoned lock means a panic while a note was written; each note is one map write, so the map is whole.
+        self.workflows
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// One count that the reset at the end of a pass deleted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ResetCount {
+    pub(crate) workflow_id: Uuid,
+    /// The count before the reset.
+    pub(crate) failed_passes: i32,
+}
+
+/// What the reset of the counts at the end of a counting pass did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CountReset {
+    /// No candidate of the pass recovered a workflow with no persistent raise: no statement ran.
+    NothingRecovered,
+    /// The statement ran and deleted the counts in `reset`; empty when no recovered workflow had a count.
+    Ran { reset: Vec<ResetCount> },
 }
 
 /// Why a recovery candidate did not finish.
@@ -293,13 +375,14 @@ pub(crate) struct LimitPayloads {
 /// - Inputs: the broker, the failure policy of the pass, the workflow and case of the candidate, and the
 ///   candidate future.
 /// - Outcomes: `Finished` with the candidate's value; `Failed` with what the bound did.
-/// - Side effects: on a failure, one log record with the subject and the cause, and under
+/// - Side effects: under [`RecoveryFailurePolicy::Count`], a note of the candidate's workflow in the pass (finished,
+///   or raised a persistent error). On a failure, one log record with the subject and the cause, and under
 ///   [`RecoveryFailurePolicy::Count`] one statement that counts the failure and, at the limit, writes it.
 /// - A panic is caught only here, at the boundary of one candidate. The candidate's open transaction rolls
 ///   back when it is dropped during the unwind.
 pub(crate) async fn run_recovery_candidate<T, F>(
     broker: &PostgresBroker,
-    policy: RecoveryFailurePolicy,
+    policy: RecoveryFailurePolicy<'_>,
     workflow_id: Uuid,
     case: RecoveryCase,
     candidate: F,
@@ -308,7 +391,13 @@ where
     F: Future<Output = Result<T, WorkflowError>>,
 {
     let failure = match run_catching_panic(candidate).await {
-        Ok(value) => return CandidateOutcome::Finished(value),
+        Ok(value) => {
+            match policy {
+                RecoveryFailurePolicy::Count(counting) => counting.note_finished(workflow_id),
+                RecoveryFailurePolicy::LogOnly => {}
+            }
+            return CandidateOutcome::Finished(value);
+        }
         Err(failure) => failure,
     };
     tracing::error!(
@@ -349,12 +438,14 @@ where
     }
 }
 
-/// Decides whether a failure counts, and counts it.
+/// Decides whether a failure counts, and counts it. Under [`RecoveryFailurePolicy::Count`], a persistent failure
+/// is noted on the workflow in the pass before the count, so the pass does not reset its count, also when the
+/// count write fails.
 ///
 /// A transient failure and a [`RecoveryFailurePolicy::LogOnly`] pass write nothing.
 pub(crate) async fn record_candidate_failure(
     broker: &PostgresBroker,
-    policy: RecoveryFailurePolicy,
+    policy: RecoveryFailurePolicy<'_>,
     workflow_id: Uuid,
     case: RecoveryCase,
     failure: &CandidateFailure,
@@ -366,6 +457,7 @@ pub(crate) async fn record_candidate_failure(
     match failure.class() {
         FailureClass::Transient => FailureRecord::NotCounted,
         FailureClass::Persistent => {
+            counting.note_raised_persistent(workflow_id);
             match record_raise(broker, counting, workflow_id, case, failure).await {
                 Ok(recorded) => failure_record(workflow_id, case, failure, recorded),
                 Err(error) => {
@@ -390,7 +482,7 @@ pub(crate) async fn record_candidate_failure(
 /// above the integer range (the config bounds it to 3-1000).
 async fn record_raise(
     broker: &PostgresBroker,
-    counting: CountFailures,
+    counting: &CountFailures,
     workflow_id: Uuid,
     case: RecoveryCase,
     failure: &CandidateFailure,
@@ -516,6 +608,40 @@ fn failure_record(
             FailureRecord::LimitReached
         }
     }
+}
+
+/// Resets the count of each workflow that a candidate of the pass `counting` recovered with no persistent raise of
+/// any candidate of it in the pass: one statement in autocommit on the reserve that deletes their count rows. A
+/// pass with no such workflow runs no statement.
+///
+/// Errors: [`WorkflowError::Broker`] when the statement failed (nothing deleted, or `OutcomeUnknown`);
+/// [`WorkflowError::StepContract`] for a row that does not decode. The counts that the statement did not delete
+/// stay; a later pass that recovers such a workflow resets its count.
+pub(crate) async fn reset_recovered_counts(
+    broker: &PostgresBroker,
+    counting: &CountFailures,
+) -> Result<CountReset, WorkflowError> {
+    let recovered = counting.recovered_workflows();
+    if recovered.is_empty() {
+        return Ok(CountReset::NothingRecovered);
+    }
+    let rows = run_alone(
+        broker,
+        CheckoutClass::Reserved,
+        &RESET_RECOVERED_COUNTS.bind().value(&recovered).finish(),
+    )
+    .await?;
+    let reset = rows
+        .iter()
+        .map(|row| -> Result<ResetCount, RowDecodeError> {
+            Ok(ResetCount {
+                workflow_id: column(row, &RESET_RECOVERED_COUNTS, "workflow_id")?,
+                failed_passes: column(row, &RESET_RECOVERED_COUNTS, "failed_passes")?,
+            })
+        })
+        .collect::<Result<Vec<ResetCount>, RowDecodeError>>()
+        .map_err(StepContractError::from)?;
+    Ok(CountReset::Ran { reset })
 }
 
 /// Counts the RUNNING workflows at or over the limit, once per pass, on the reserve.
@@ -722,8 +848,8 @@ mod tests {
         panic!("candidate defect at {index}")
     }
 
-    fn counting(limit: u32) -> RecoveryFailurePolicy {
-        RecoveryFailurePolicy::Count(CountFailures::new_pass(limit))
+    fn counting(limit: u32) -> CountFailures {
+        CountFailures::new_pass(limit)
     }
 
     #[test]
@@ -955,7 +1081,7 @@ mod tests {
         assert_eq!(
             record_candidate_failure(
                 &broker_of(&pool),
-                counting(3),
+                RecoveryFailurePolicy::Count(&counting(3)),
                 workflow_id,
                 case,
                 &CandidateFailure::Error(WorkflowError::Broker(
@@ -990,7 +1116,7 @@ mod tests {
         ] {
             let _counted = record_candidate_failure(
                 &broker_of(&pool),
-                pass,
+                RecoveryFailurePolicy::Count(&pass),
                 workflow_id,
                 case,
                 &validation("x"),
@@ -1001,7 +1127,7 @@ mod tests {
 
         let record = record_candidate_failure(
             &broker_of(&pool),
-            counting(5),
+            RecoveryFailurePolicy::Count(&counting(5)),
             workflow_id,
             RecoveryCase::ReadyNotEnqueued { task_index: 1 },
             &validation("x"),
@@ -1041,7 +1167,7 @@ mod tests {
         let records = [
             record_candidate_failure(
                 &broker_of(&pool),
-                counting(3),
+                RecoveryFailurePolicy::Count(&counting(3)),
                 workflow_id,
                 case,
                 &validation("x"),
@@ -1049,7 +1175,7 @@ mod tests {
             .await,
             record_candidate_failure(
                 &broker_of(&pool),
-                counting(3),
+                RecoveryFailurePolicy::Count(&counting(3)),
                 workflow_id,
                 case,
                 &validation("x"),
@@ -1057,7 +1183,7 @@ mod tests {
             .await,
             record_candidate_failure(
                 &broker_of(&pool),
-                counting(3),
+                RecoveryFailurePolicy::Count(&counting(3)),
                 workflow_id,
                 case,
                 &validation("x"),
@@ -1106,7 +1232,7 @@ mod tests {
         for _ in 0..2 {
             let _counted = record_candidate_failure(
                 &broker_of(&pool),
-                counting(3),
+                RecoveryFailurePolicy::Count(&counting(3)),
                 workflow_id,
                 case,
                 &validation("x"),
@@ -1115,7 +1241,7 @@ mod tests {
         }
         let record = record_candidate_failure(
             &broker_of(&pool),
-            counting(3),
+            RecoveryFailurePolicy::Count(&counting(3)),
             workflow_id,
             case,
             &validation("x"),
@@ -1150,7 +1276,7 @@ mod tests {
             records.push(
                 record_candidate_failure(
                     &broker_of(&pool),
-                    counting(3),
+                    RecoveryFailurePolicy::Count(&counting(3)),
                     workflow_id,
                     case,
                     &validation("x"),
@@ -1176,7 +1302,7 @@ mod tests {
 
         let outcome = run_recovery_candidate(
             &broker_of(&pool),
-            counting(3),
+            RecoveryFailurePolicy::Count(&counting(3)),
             workflow_id,
             RecoveryCase::PendingTerminalDeps { task_index: 0 },
             async { panic_with_literal().map(|()| true) },
@@ -1225,5 +1351,145 @@ mod tests {
                 .unwrap(),
             before + 1
         );
+    }
+
+    /// A broker whose database refuses every connection (no server listens on port 1): each statement fails
+    /// with a retryable connection error.
+    fn unreachable_broker() -> PostgresBroker {
+        PostgresBroker::from_test_url(
+            "postgresql://horsies@127.0.0.1:1/horsies",
+            crate::ClientFamily::Rust,
+        )
+    }
+
+    /// A retryable failure: the checkout of the candidate timed out.
+    fn transient_failure() -> CandidateFailure {
+        CandidateFailure::Error(WorkflowError::Broker(
+            crate::broker::BrokerError::Statement(crate::db::StatementFailure::NotSent {
+                statement: "recovery_candidate",
+                cause: crate::db::NotSentCause::Checkout(crate::db::CheckoutFailure::TimedOut {
+                    role: crate::db::PoolRole::Main,
+                    waited: std::time::Duration::from_secs(30),
+                }),
+            }),
+        ))
+    }
+
+    async fn finish_candidate(policy: RecoveryFailurePolicy<'_>, workflow_id: Uuid) {
+        let outcome = run_recovery_candidate(
+            &unreachable_broker(),
+            policy,
+            workflow_id,
+            RecoveryCase::TerminalWorkflowRunning,
+            async { Ok::<_, WorkflowError>(()) },
+        )
+        .await;
+        assert!(matches!(outcome, CandidateOutcome::Finished(())));
+    }
+
+    /// The notes of a counting pass: a workflow whose candidate finished is recovered. A persistent raise of
+    /// another candidate of it, before or after, keeps it out, also when the count write of the raise failed. A
+    /// transient raise notes nothing, and a log-only pass notes nothing.
+    #[tokio::test]
+    async fn only_a_workflow_with_a_finished_candidate_and_no_persistent_raise_is_recovered() {
+        let pass = counting(3);
+        let finished = Uuid::new_v4();
+        let raised_after = Uuid::new_v4();
+        let raised_before = Uuid::new_v4();
+        let transient_only = Uuid::new_v4();
+        let logged_only = Uuid::new_v4();
+        let case = RecoveryCase::TerminalWorkflowRunning;
+
+        finish_candidate(RecoveryFailurePolicy::Count(&pass), finished).await;
+        finish_candidate(RecoveryFailurePolicy::Count(&pass), raised_after).await;
+        for workflow_id in [raised_after, raised_before] {
+            // The count write reaches no server: the raise is not counted, and it is still noted.
+            let record = record_candidate_failure(
+                &unreachable_broker(),
+                RecoveryFailurePolicy::Count(&pass),
+                workflow_id,
+                case,
+                &validation("persistent"),
+            )
+            .await;
+            assert_eq!(record, FailureRecord::NotCounted);
+        }
+        finish_candidate(RecoveryFailurePolicy::Count(&pass), raised_before).await;
+        let record = record_candidate_failure(
+            &unreachable_broker(),
+            RecoveryFailurePolicy::Count(&pass),
+            transient_only,
+            case,
+            &transient_failure(),
+        )
+        .await;
+        assert_eq!(record, FailureRecord::NotCounted);
+        finish_candidate(RecoveryFailurePolicy::LogOnly, logged_only).await;
+
+        assert_eq!(pass.recovered_workflows(), vec![finished]);
+    }
+
+    /// A pass that recovered no workflow runs no reset statement: the broker reaches no server, and the reset
+    /// still answers.
+    #[tokio::test]
+    async fn a_pass_that_recovered_no_workflow_runs_no_reset() {
+        let reset = reset_recovered_counts(&unreachable_broker(), &counting(3)).await;
+        assert_eq!(reset.ok(), Some(CountReset::NothingRecovered));
+    }
+
+    /// A reset statement that fails is a broker error of the reset.
+    #[tokio::test]
+    async fn a_failed_reset_is_a_broker_error() {
+        let pass = counting(3);
+        finish_candidate(RecoveryFailurePolicy::Count(&pass), Uuid::new_v4()).await;
+
+        let reset = reset_recovered_counts(&unreachable_broker(), &pass).await;
+
+        assert!(matches!(reset, Err(WorkflowError::Broker(_))), "{reset:?}");
+    }
+
+    /// The reset deletes the count of each recovered workflow and answers it with the count it held; a count of
+    /// a workflow that the pass did not recover stays, and a recovered workflow with no count is no answer.
+    #[tokio::test]
+    async fn the_reset_deletes_the_counts_of_the_recovered_workflows_only() {
+        let pool = crate::test_support::migrated_pool().await;
+        let recovered = Uuid::new_v4();
+        let not_recovered = Uuid::new_v4();
+        let recovered_with_no_count = Uuid::new_v4();
+        for workflow_id in [recovered, not_recovered, recovered_with_no_count] {
+            seed_workflow(&pool, workflow_id, "RUNNING", None).await;
+        }
+        for workflow_id in [recovered, not_recovered] {
+            sql::query(
+                "INSERT INTO horsies_workflow_recovery_failures (
+                     workflow_id, failed_passes, last_pass_id, first_failed_at,
+                     last_failed_at, last_case, last_task_index, last_error_type
+                 ) VALUES ($1, 2, $2, NOW(), NOW(), 'terminal_workflow_running', NULL, 'Validation')",
+            )
+            .bind(workflow_id)
+            .bind(Uuid::new_v4())
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let pass = counting(3);
+        finish_candidate(RecoveryFailurePolicy::Count(&pass), recovered).await;
+        finish_candidate(RecoveryFailurePolicy::Count(&pass), recovered_with_no_count).await;
+
+        let reset = reset_recovered_counts(&broker_of(&pool), &pass)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            reset,
+            CountReset::Ran {
+                reset: vec![ResetCount {
+                    workflow_id: recovered,
+                    failed_passes: 2,
+                }],
+            }
+        );
+        assert_eq!(failed_passes(&pool, recovered).await, None);
+        assert_eq!(failed_passes(&pool, not_recovered).await, Some(2));
     }
 }

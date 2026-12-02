@@ -360,7 +360,8 @@ moves to `horsies_workflow_phase2_quarantine` after a bounded attempt count. Bot
 with `ON DELETE CASCADE`.
 
 `horsies_workflow_recovery_failures` holds the count of the workflow recovery limit: one row for each workflow
-whose recovery raised a persistent error, deleted with its workflow (`ON DELETE CASCADE`). See
+whose recovery raised a persistent error, deleted with its workflow (`ON DELETE CASCADE`), and deleted at the end
+of a reaper pass that recovered the workflow with no persistent raise. See
 [Workflow recovery limit](../../configuration/recovery-config#workflow-recovery-limit).
 
 | Column | Type | Description |

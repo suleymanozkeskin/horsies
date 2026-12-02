@@ -356,7 +356,9 @@ async fn a_new_process_continues_the_count() {
     db.drop().await;
 }
 
-/// `test_a_repair_before_the_limit_saves_the_workflow`
+/// `test_a_repair_before_the_limit_saves_the_workflow`: the pass after the
+/// repair recovers the workflow with no raise, so its count resets, and a
+/// later raise counts from one.
 #[tokio::test]
 async fn a_repair_before_the_limit_saves_the_workflow() {
     let db = IsolatedDatabase::create().await;
@@ -374,8 +376,115 @@ async fn a_repair_before_the_limit_saves_the_workflow() {
     assert_eq!(report.total(), 1, "{report:?}");
     assert_eq!(node_status(&db.pool, workflow_id, 0).await, "ENQUEUED");
     assert_eq!(workflow_status(&db.pool, workflow_id).await, "RUNNING");
-    // No reset: the row stays as evidence.
+    assert_eq!(failed_passes(&db.pool, workflow_id).await, None);
+
+    seed_node(
+        &db.pool,
+        &NodeSeed::task(workflow_id, 1, "READY").options(BAD_GOOD_UNTIL),
+    )
+    .await;
+    let _report = pass(&db.pool, &child_specs).await;
+    assert_eq!(failed_passes(&db.pool, workflow_id).await, Some(1));
+    db.drop().await;
+}
+
+/// A node that a pass recovers does not reset the count of its workflow
+/// while another node of it raises in the same pass: a workflow that raises
+/// on every pass reaches the limit in `LIMIT` passes.
+#[tokio::test]
+async fn a_recovered_node_beside_a_raising_node_keeps_the_count() {
+    let db = IsolatedDatabase::create().await;
+    let child_specs = TestChildSpecs::empty();
+    let workflow_id = seed_poison_ready(&db.pool, WorkflowSeed::running()).await;
+    seed_node(&db.pool, &NodeSeed::task(workflow_id, 1, "READY")).await;
+
+    let first = pass(&db.pool, &child_specs).await;
+
+    assert_eq!(first.case1_ready_enqueued, 1, "{first:?}");
+    assert_eq!(first.metrics.case1.failures_counted, 1, "{first:?}");
+    assert_eq!(node_status(&db.pool, workflow_id, 1).await, "ENQUEUED");
+    assert_eq!(failed_passes(&db.pool, workflow_id).await, Some(1));
+
+    let reports = passes(&db.pool, &child_specs, LIMIT - 1).await;
+
+    let last = reports.last().expect("two reports");
+    assert_eq!(last.metrics.case1.limit_reached, 1, "{last:?}");
+    assert_eq!(node_status(&db.pool, workflow_id, 0).await, "FAILED");
+    assert_eq!(
+        workflow_error_code(&db.pool, workflow_id).await.as_deref(),
+        Some("WORKFLOW_RECOVERY_LIMIT_REACHED")
+    );
+    db.drop().await;
+}
+
+/// A pass whose only raise for a workflow is transient neither counts nor
+/// resets its count; the next pass that recovers it resets it.
+#[tokio::test]
+async fn a_pass_with_only_a_transient_raise_keeps_the_count() {
+    let db = IsolatedDatabase::create().await;
+    let child_specs = TestChildSpecs::empty();
+    let workflow_id = seed_poison_ready(&db.pool, WorkflowSeed::running()).await;
+    let _reports = passes(&db.pool, &child_specs, LIMIT - 1).await;
+    sql::query("UPDATE horsies_workflow_tasks SET task_options = NULL WHERE workflow_id = $1")
+        .bind(workflow_id)
+        .execute(&db.pool)
+        .await
+        .expect("repair the node");
+    refuse_updates(
+        &db.pool,
+        "horsies_workflow_tasks",
+        "workflow_id",
+        workflow_id,
+        "55P03",
+    )
+    .await;
+
+    let report = pass(&db.pool, &child_specs).await;
+
+    assert_eq!(report.metrics.case1.errors, 1, "{report:?}");
+    assert_eq!(report.metrics.case1.failures_counted, 0, "{report:?}");
+    assert_eq!(node_status(&db.pool, workflow_id, 0).await, "READY");
     assert_eq!(failed_passes(&db.pool, workflow_id).await, Some(2));
+
+    stop_refusing_updates(&db.pool, "horsies_workflow_tasks").await;
+    let _report = pass(&db.pool, &child_specs).await;
+    assert_eq!(node_status(&db.pool, workflow_id, 0).await, "ENQUEUED");
+    assert_eq!(failed_passes(&db.pool, workflow_id).await, None);
+    db.drop().await;
+}
+
+/// The reset takes only the workflows that the pass recovered: the count of a
+/// workflow that the pass did not select stays.
+#[tokio::test]
+async fn a_pass_that_does_not_select_a_workflow_keeps_its_count() {
+    let db = IsolatedDatabase::create().await;
+    let idle = seed_workflow(&db.pool, &WorkflowSeed::running()).await;
+    let idle_task = Uuid::new_v4();
+    seed_node_task(&db.pool, idle_task, LiveStatus::Running).await;
+    seed_node(
+        &db.pool,
+        &NodeSeed::task(idle, 0, "RUNNING").task_id(idle_task),
+    )
+    .await;
+    sql::query(
+        "INSERT INTO horsies_workflow_recovery_failures (
+             workflow_id, failed_passes, last_pass_id, first_failed_at,
+             last_failed_at, last_case, last_task_index, last_error_type
+         ) VALUES ($1, 2, $2, NOW(), NOW(), 'ready_not_enqueued', 0, 'Validation')",
+    )
+    .bind(idle)
+    .bind(Uuid::new_v4())
+    .execute(&db.pool)
+    .await
+    .expect("seed a count of 2");
+    let recovered = seed_workflow(&db.pool, &WorkflowSeed::running()).await;
+    seed_node(&db.pool, &NodeSeed::task(recovered, 0, "READY")).await;
+
+    let report = pass(&db.pool, &TestChildSpecs::empty()).await;
+
+    assert_eq!(report.case1_ready_enqueued, 1, "{report:?}");
+    assert_eq!(failed_passes(&db.pool, idle).await, Some(2));
+    assert_eq!(failed_passes(&db.pool, recovered).await, None);
     db.drop().await;
 }
 
@@ -988,7 +1097,7 @@ async fn the_limit_write_refuses_a_workflow_that_is_not_running() {
         .expect("seed a count of 2");
         let record = record_candidate_failure(
             &crate::broker::PostgresBroker::from_test_url(db.pool.url(), crate::ClientFamily::Rust),
-            RecoveryFailurePolicy::Count(CountFailures::new_pass(3)),
+            RecoveryFailurePolicy::Count(&CountFailures::new_pass(3)),
             workflow_id,
             RecoveryCase::ReadyNotEnqueued { task_index: 0 },
             &CandidateFailure::Error(WorkflowError::Validation("refused".to_owned())),
