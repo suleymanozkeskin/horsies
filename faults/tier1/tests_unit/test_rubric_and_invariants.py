@@ -2817,9 +2817,22 @@ def test_black_box_static_guard_forbids_log_strings_and_custom_decoders() -> Non
         text = path.read_text(encoding='utf-8')
         for token in forbidden_everywhere:
             if token == 'horsies_schedule_state' and path.name == 'db.py':
-                # Allowed only inside TRUNCATE list of db.py
+                # Allowed only inside the TRUNCATE list and the rewind column drops
+                # (DDL of the migrations that the L22/L23 rewind replays); never a row query.
                 non_truncate = text.split('def fetch_live_finalizing_at_set', 1)[-1]
-                assert token not in non_truncate, f'{path.name} must not query {token!r}'
+                rewind_start = non_truncate.find('REWIND_DROP_COLUMNS')
+                rewind_end = non_truncate.find('\n)\n', rewind_start)
+                outside_rewind = (
+                    non_truncate[:rewind_start] + non_truncate[rewind_end:]
+                    if rewind_start != -1 and rewind_end != -1
+                    else non_truncate
+                )
+                assert token not in outside_rewind, f'{path.name} must not query {token!r}'
+                assert not re.search(
+                    r'\b(?:FROM|JOIN|UPDATE|INTO)\s+horsies_schedule_state\b',
+                    text,
+                    re.IGNORECASE,
+                ), f'{path.name} must never query rows of {token!r}'
                 continue
             if token == 'horsies_key_reservations' and path.name == 'db.py':
                 # Allowed only in TRUNCATE and ONLINE_DDL_LOCK_TARGET_TABLE (LOCK TABLE ...

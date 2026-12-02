@@ -364,7 +364,7 @@ replace = '            Some(_version) => ChainBesideLaterRows::ChainWithNoFailed
 command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_failed_later_migration_is_not_admitted_beside_the_chain broker::migrations::tests::a_failed_later_migration_of_the_line_refuses_the_build_unchanged'
 expect = "fail"
 timeout_minutes = 45
-env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_failedlater_" }
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_failedlat_" }
 
 
 [[check]]
@@ -375,7 +375,7 @@ replace = '     WHERE m.version <= $1'
 command = 'cargo test -p horsies-core --lib --features web -- broker::migrations::tests::a_failed_later_migration_of_the_line_refuses_the_build_unchanged web::tests::the_schema_probe_mismatches_beside_a_failed_later_migration_of_the_build_s_line'
 expect = "fail"
 timeout_minutes = 45
-env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_failedlater_" }
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_failedlat_" }
 
 
 [[check]]
@@ -394,7 +394,7 @@ replace = '''
 command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_failed_later_migration_of_the_line_refuses_the_build_unchanged'
 expect = "fail"
 timeout_minutes = 45
-env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_failedlater_" }
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_failedlat_" }
 
 
 [[check]]
@@ -414,7 +414,7 @@ replace = '''
 command = 'cargo test -p horsies-core --lib --features web -- web::tests::the_schema_probe_mismatches_beside_a_failed_later_migration_of_the_build_s_line'
 expect = "fail"
 timeout_minutes = 45
-env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_failedlater_" }
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_failedlat_" }
 
 # The worker warns at start when its own oom_score_adj is above the limit that keeps its children preferred.
 
