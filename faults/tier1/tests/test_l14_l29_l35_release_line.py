@@ -998,7 +998,7 @@ async def _older_build_finish(run: RowRun, sub: _OlderBuildRun, *, older_line: i
 
 
 @pytest.mark.fault_row('L29')
-@pytest.mark.fault_row(L29_OLDER_BUILD_ROW)
+@pytest.mark.fault_row('L29-older-build-starts-after-migration')
 @pytest.mark.asyncio(loop_scope='session')
 async def test_l29_release_that_keeps_the_line(fault_env: FaultEnv) -> None:
     started = time.monotonic()
