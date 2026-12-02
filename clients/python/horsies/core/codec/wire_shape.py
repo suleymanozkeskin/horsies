@@ -229,10 +229,12 @@ def _serializer_setting_refusal(
     plain dataclass carries the one of its parent.
     """
     kind = node.get('type')
-    if kind not in _TEMPORAL_KINDS:
+    # A `model-fields` node maps field names to nodes, so a field named `type`
+    # makes `kind` a dict. Only a string can be a node kind.
+    if not isinstance(kind, str) or kind not in _TEMPORAL_KINDS:
         return None
     setting = config.get('ser_json_temporal')
-    if setting not in _NUMBER_TEMPORAL_SETTINGS:
+    if not isinstance(setting, str) or setting not in _NUMBER_TEMPORAL_SETTINGS:
         return None
     return ShapeRefusal(
         rule=ShapeRule.UNREADABLE_SERIALIZER_SETTING,

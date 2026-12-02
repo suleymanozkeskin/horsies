@@ -411,16 +411,16 @@ expect = "fail"
 [[check]]
 id = "codec-dataclass-value-compared-at-read-back"
 file = "clients/python/horsies/core/codec/typed.py"
-find = '''        held != read or isinstance(held, bool) != isinstance(read, bool)'''
-replace = '''        isinstance(held, bool) != isinstance(read, bool)'''
+find = '''    if compared_field is not None and _leaves_differ(held, read):'''
+replace = '''    if compared_field is not None and isinstance(held, bool) != isinstance(read, bool):'''
 command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestDataclassValuesCompared -q'''
 expect = "fail"
 
 [[check]]
 id = "codec-dataclass-bool-int-compared-at-read-back"
 file = "clients/python/horsies/core/codec/typed.py"
-find = '''        held != read or isinstance(held, bool) != isinstance(read, bool)'''
-replace = '''        held != read'''
+find = '''    if compared_field is not None and _leaves_differ(held, read):'''
+replace = '''    if compared_field is not None and held != read:'''
 command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestDataclassValuesCompared::test_a_bool_that_becomes_an_int_is_found -q'''
 expect = "fail"
 
@@ -451,8 +451,8 @@ expect = "fail"
 [[check]]
 id = "codec-dataclass-record-class-compared-at-read-back"
 file = "clients/python/horsies/core/codec/typed.py"
-find = '''        and not issubclass(type(held), type(read))'''
-replace = '''        and False'''
+find = '''    if not issubclass(type(held), type(read)):'''
+replace = '''    if False:'''
 command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestDataclassValuesCompared::test_a_model_of_another_class_with_the_same_fields_is_found -q'''
 expect = "fail"
 
@@ -513,7 +513,7 @@ expect = "fail"
 [[check]]
 id = "codec-serializer-setting-that-writes-a-number-refused"
 file = "clients/python/horsies/core/codec/wire_shape.py"
-find = '''    if setting not in _NUMBER_TEMPORAL_SETTINGS:'''
+find = '''    if not isinstance(setting, str) or setting not in _NUMBER_TEMPORAL_SETTINGS:'''
 replace = '''    if True:'''
 command = '''cd clients/python && uv run pytest tests/unit/test_signature_check.py::TestWireShapesNoValueCanCross -k serializer_setting -q'''
 expect = "fail"
@@ -1032,3 +1032,59 @@ command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/
 expect = "fail"
 timeout_minutes = 45
 env = { PYTHONPATH = "." }
+
+[[check]]
+id = "codec-record-class-compared-at-the-top-record"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''    if not issubclass(type(held), type(read)):'''
+replace = '''    if compared_field is not None and not issubclass(type(held), type(read)):'''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestTopRecordClassCompared -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-serializer-node-kind-is-a-string"
+file = "clients/python/horsies/core/codec/wire_shape.py"
+find = '''    if not isinstance(kind, str) or kind not in _TEMPORAL_KINDS:'''
+replace = '''    if kind not in _TEMPORAL_KINDS:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_wire_shape.py::TestValidShapes::test_no_refusal tests/unit/test_signature_check.py::TestRecursiveFieldWalk::test_taskerror_walk_skipped tests/unit/test_signature_check.py::TestWireShapesNoValueCanCross::test_serializer_setting_found_in_a_model_with_a_field_named_type -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-computed-return-type-from-the-annotation"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''    if info.return_type is not PydanticUndefined:'''
+replace = '''    if True:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_signature_check.py::TestWireShapesNoValueCanCross -k deferred tests/unit/test_strict_codec.py::TestDeferredBuildFenced -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-computed-return-type-of-a-cached-property"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''            function = wrapped.func'''
+replace = '''            function = wrapped.fget'''
+command = '''cd clients/python && uv run pytest tests/unit/test_signature_check.py::TestWireShapesNoValueCanCross -k deferred_dataclass_cached tests/unit/test_strict_codec.py::TestDeferredBuildFenced -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-fence-skips-a-computed-field-of-a-plain-type"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''        if _can_hold_json_value(field_type):'''
+replace = '''        if True:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestComputedFieldRunsOnce tests/unit/test_strict_codec.py::TestDeferredBuildFenced::test_a_deferred_model_property_of_a_plain_type_runs_once -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-fence-reads-a-computed-field-that-can-hold-json"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''        if _can_hold_json_value(field_type):'''
+replace = '''        if False:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestFenceReadsComputedFields tests/unit/test_strict_codec.py::TestDeferredBuildFenced -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-nan-decimal-compared-by-kind"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''    if held_nan or read_nan:'''
+replace = '''    if False:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestNanDecimalsCompared -q'''
+expect = "fail"

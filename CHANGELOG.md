@@ -24,6 +24,10 @@ and there is no migration contract between pre-1.0 versions.
     not set. This covers a `__post_init__` or a `model_post_init` that changes
     a field. A validator that gives the same value when it runs again, such as
     lowercasing or stripping, still passes.
+    A value of a model that the declared type reads as another model class is
+    refused, also at the top of the value. A `Decimal` NaN compares equal to
+    the same NaN, and a signalling NaN gives a result and not an arithmetic
+    error.
   - A model or dataclass config with `ser_json_temporal='seconds'` or
     `ser_json_temporal='milliseconds'` is refused at registration when the
     type holds a `datetime`, `date` or `time` that the setting reaches, and the
@@ -36,6 +40,10 @@ and there is no migration contract between pre-1.0 versions.
     refused, where before the result depended on whether the bytes were
     UTF-8. A computed field typed `JsonValue` goes through the `JsonValue`
     check at a send or a return.
+    A model or pydantic dataclass with `defer_build=True`, and a computed
+    field on a `functools.cached_property`, are checked the same way. A
+    property whose type cannot hold a `JsonValue` runs once at a send or a
+    return, not twice.
   - The `JsonValue` check at a send or a return reads every dataclass field
     that the wire carries. A field with a leading `_` was skipped, so `bytes`,
     `Decimal` and `tuple` passed in it. They are refused now, as in any other
