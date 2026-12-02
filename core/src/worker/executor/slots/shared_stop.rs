@@ -7,8 +7,14 @@
 //!
 //! - a blocked loop: the child reported that its loop has not turned for
 //!   the block limit, so no run of it can move;
-//! - no named cause: the backstop of a frozen child, the drain deadline of a
-//!   stopping worker, a closed runner heartbeat registry.
+//! - the backstop of a run: the first or the stuck backstop of this run came
+//!   due, and the child had reported neither the due step of the stop of the
+//!   run nor its end. The verdict of the run whose end path the child had
+//!   reported ([`super::seat_runs::RunStopReport::EndPathReported`]) is `TASK_TIMEOUT`, isolated:
+//!   its end path reported no new work for the window after its first
+//!   backstop. Every other run takes the rules below;
+//! - no named cause: the drain deadline of a stopping worker, a closed runner
+//!   heartbeat registry.
 //!
 //! The verdict of each run at such a kill, whose exit the worker saw
 //! ([`verdict_at_kill`]):
@@ -46,11 +52,15 @@ pub enum LoopHolder {
 }
 
 /// The named cause of a kill that the worker sent to a shared child. It
-/// changes at most once, from `NoNamedKill`.
+/// changes from `NoNamedKill` to one cause, and a blocked loop that the child
+/// reports after a backstop kill replaces `OwnBackstop`: the report names the
+/// holder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChildKill {
     /// No kill with a named cause was sent to the child.
     NoNamedKill,
+    /// The backstop of `run` killed the child.
+    OwnBackstop { run: RunRef },
     /// The loop of the child did not turn for `blocked_ms`; `location` is
     /// the source line it ran.
     BlockedLoop {
@@ -151,7 +161,8 @@ pub fn verdict_at_kill(
                 holder: LoopHolder::Unknown,
                 ..
             }
-            | ChildKill::NoNamedKill,
+            | ChildKill::NoNamedKill
+            | ChildKill::OwnBackstop { .. },
         ) => KillVerdict::CrashPath,
     }
 }

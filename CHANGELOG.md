@@ -87,6 +87,24 @@ and there is no migration contract between pre-1.0 versions.
     and `B | A` have separate adapters. No registered task reached this
     path.
 
+- **Core: the worker protocol version is 9; a child reports the progress of
+  the end path of a run, and the worker holds a due backstop for the frames
+  that the child is writing.** The new child frame `end_progress` names the
+  run and a count of the work of its end path (`work`, at most
+  `16 x (MAX_BODY_BYTES + 1)`). A run that has reported it is in the stop
+  report `EndPathReported`: its deadline no longer applies, and its first
+  backstop is due no earlier than the end-path window after each report (an
+  async run: the cancel grace and 10 s; a thread run: 10 s). A count that is
+  not larger than the last one is a protocol violation. The inbox keeps one
+  `end_progress` frame for each run and merges a new one into it, so the
+  mailbox bound is 5 frames for each seat and 2 for the child. A run in its
+  end path whose own backstop kills the child ends `TASK_TIMEOUT` and is
+  retried isolated; the cancel of an operator or of a lost claim moves the
+  first backstop to the same window. A backstop that comes due while a frame
+  of the child is in reception waits for that frame and one second after it
+  (the wait ends when no byte arrives for 10 s). A worker and a child of
+  different protocol versions refuse each other. The child side that sends
+  `end_progress` is not part of this change.
 - **Breaking: `RELEASE_LINE_ADVANCED` is removed; every call gives
   `RELEASE_LINE_NEWER` or `RELEASE_LINE_SUPERSEDED` (Python, Rust,
   TypeScript).** A send, a workflow start, a send in the caller's

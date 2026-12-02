@@ -8,14 +8,18 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use super::bounds::MAX_EVENT_HANDLERS;
-use super::header::{pack, EncodedFrame, FrameBody, FrameEncodeError, NO_BODY};
+use super::header::{
+    pack, EncodedFrame, FrameBody, FrameEncodeError, MAX_BODY_BYTES, NO_BODY,
+};
 use super::metadata::{
     check_protocol, no_body, parse_metadata, text_body, time_text, Fields, MalformedFrame,
     ProtocolCheck, ProtocolMismatch,
 };
+use super::timing::END_WORK_PER_BYTE;
 use super::values::{
-    BlockedWhere, BootDetail, BootErrorName, DispatchNumber, FailureDetail, HandlerName,
-    LeftoverName, LoopHoldsTasks, ProcessId, ResultEnvelopeText, RssReading, StuckWork,
+    BlockedWhere, BootDetail, BootErrorName, BoundedCount, DispatchNumber, FailureDetail,
+    HandlerName, LeftoverName, LoopHoldsTasks, ProcessId, ResultEnvelopeText, RssReading,
+    StuckWork,
 };
 use super::PROTOCOL_VERSION;
 use crate::events::AttemptStart;
@@ -358,6 +362,27 @@ pub struct RunStuckFrame {
     pub work: StuckWork,
 }
 
+/// The largest `work` of an `end_progress` frame:
+/// [`END_WORK_PER_BYTE`] times one byte more than the largest body. A frame
+/// above it is malformed.
+pub const END_WORK_BOUND: u64 = END_WORK_PER_BYTE * (MAX_BODY_BYTES + 1);
+
+/// The end-path work of a run since its body returned: the bytes and the
+/// values that the passes of its end path handled, from 0 to
+/// [`END_WORK_BOUND`].
+pub type EndWork = BoundedCount<0, END_WORK_BOUND>;
+
+/// The body of a run returned before its deadline, and its end path still
+/// works: `work` is the count of that end path so far. The child sends it
+/// only after its latch accepted the return, at most once per
+/// `END_PROGRESS_INTERVAL`, and only with a larger `work` than the frame
+/// before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EndProgressFrame {
+    pub run: RunRef,
+    pub work: EndWork,
+}
+
 /// The body of a run returned before its deadline, and work with its mark
 /// was still alive one cancel grace later; the child cancels it in rounds.
 /// The body ran, so the attempt started at `started_at`.
@@ -503,6 +528,8 @@ pub enum ChildFrame {
     RunStuck(RunStuckFrame),
     LeftoverCancel(LeftoverCancelFrame),
     LeftoverStuck(LeftoverStuckFrame),
+    /// The end path of a run that returned before its deadline still works.
+    EndProgress(EndProgressFrame),
     LoopBlocked(LoopBlockedFrame),
     HandlerStats(HandlerStatsFrame),
 }
@@ -613,6 +640,11 @@ enum ChildWire<'a> {
         names: &'a [LeftoverName],
         returned: EndWire<'a>,
         started_at: String,
+    },
+    EndProgress {
+        dispatch: u64,
+        task_id: Uuid,
+        work: u64,
     },
     LoopBlocked {
         culprit: CulpritWire,
@@ -961,6 +993,14 @@ pub fn encode_child_frame(frame: &ChildFrame) -> Result<EncodedFrame<'_>, FrameE
                 body,
             )
         }
+        ChildFrame::EndProgress(progress) => pack(
+            &ChildWire::EndProgress {
+                dispatch: progress.run.dispatch.get(),
+                task_id: progress.run.task_id,
+                work: progress.work.get(),
+            },
+            NO_BODY,
+        ),
         ChildFrame::LoopBlocked(blocked) => pack(
             &ChildWire::LoopBlocked {
                 culprit: culprit_wire(blocked.culprit),
@@ -1011,6 +1051,7 @@ pub fn decode_child_frame(meta: &[u8], body: Vec<u8>) -> Result<ChildFrame, Chil
         "run_stuck" => ChildFrame::RunStuck(decode_run_stuck(&fields, &body)?),
         "leftover_cancel" => ChildFrame::LeftoverCancel(decode_leftover_cancel(&fields, body)?),
         "leftover_stuck" => ChildFrame::LeftoverStuck(decode_leftover_stuck(&fields, body)?),
+        "end_progress" => ChildFrame::EndProgress(decode_end_progress(&fields, &body)?),
         "loop_blocked" => ChildFrame::LoopBlocked(decode_loop_blocked(&fields, &body)?),
         "handler_stats" => ChildFrame::HandlerStats(decode_handler_stats(&fields, &body)?),
         other => return Err(fields.unknown_kind(other).into()),
@@ -1420,6 +1461,19 @@ fn decode_leftover_stuck(
         work: decode_stuck_work(fields)?,
         returned: decode_body_end(&fields.object("returned")?, body)?,
         started_at: fields.time("started_at")?,
+    })
+}
+
+fn decode_end_progress(
+    fields: &Fields<'_>,
+    body: &[u8],
+) -> Result<EndProgressFrame, MalformedFrame> {
+    fields.only(&["kind", "dispatch", "task_id", "work"])?;
+    no_body("end_progress", body)?;
+    let work = EndWork::new(fields.whole("work")?).ok_or_else(|| fields.out_of_bounds("work"))?;
+    Ok(EndProgressFrame {
+        run: decode_run_ref(fields)?,
+        work,
     })
 }
 
