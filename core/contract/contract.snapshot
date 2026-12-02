@@ -591,6 +591,8 @@ function horsies_release_line_advance_key() -> bigint
 function horsies_release_line_fence(p_line integer) -> text
 function horsies_release_line_fence_admitting(p_line integer) -> void
 function horsies_release_line_fence_answer(p_line integer) -> text
+function horsies_release_line_fence_migrating(p_from_line integer, p_to_line integer) -> void
+function horsies_release_line_fence_stage() -> TABLE(state text, settled_line integer, target_line integer)
 function horsies_release_line_records() -> TABLE(holder_free_seen_at timestamp with time zone, migration_failed_at timestamp with time zone, migration_failed_version bigint, migration_failed_sqlstate text, migration_failure text)
 function horsies_release_line_stage() -> TABLE(state text, settled_line integer, target_line integer)
 function horsies_release_line_state() -> TABLE(state text, settled_line integer, settled_at timestamp with time zone, target_line integer, requested_at timestamp with time zone, requested_by text, migrating_at timestamp with time zone, advance_holder text)

@@ -10,6 +10,9 @@
 //    refusal of the source), or the error that ends the rerun.
 // 5. The second statement in the caller's transaction.
 // 6. The core's answer of its row, or of a driver failure of either statement.
+// 7. When an error is `RELEASE_LINE_NOT_YET_ADVANCED`, the app's handle reads the failure record of the advance once
+//    (`rerunInLineRecord`). A recorded migration of the advance that failed for good gives
+//    `RELEASE_LINE_MIGRATION_FAILED`; else the first error stands.
 //
 // Nothing commits here. The call returns `Queued` when the rerun is recorded and not refused. A refusal that the
 // statements know returns at the call as `refused`, with the command id; the caller's transaction stays usable, and
@@ -21,7 +24,7 @@
 
 import type { CallerQueryFailure, CallerTransaction } from "../caller/caller.ts";
 import type { CallerRowArg, CallerStatementRecord, RegisteredTaskCodesArg } from "../native/facades/rerun.ts";
-import type { RerunInValues } from "../native/sends/rerun-in.ts";
+import type { RerunInErrorRecord, RerunInValues } from "../native/sends/rerun-in.ts";
 import type { RawCatalogError, TraceArgument } from "../native/values/records.ts";
 import type { TaskSendValidationFailed } from "../_catalog/task_send_errors.ts";
 import { sendErrorOfRaw } from "../send/errors.ts";
@@ -216,7 +219,7 @@ async function runRead(
     case "write":
       return runWrite(rerun, transaction, { values, readRow }, decision.statement);
     case "failed":
-      return err(rerunInErrorOf(decision.error, undefined));
+      return err(await errorWithLineRecord(rerun, decision.error, undefined));
     default:
       return unreachable(decision, "rerun-in decision");
   }
@@ -241,9 +244,35 @@ async function runWrite(
     case "queued":
       return ok(answer.commandId);
     case "failed":
-      return err(rerunInErrorOf(answer.error, undefined));
+      return err(await errorWithLineRecord(rerun, answer.error, undefined));
     default:
       return unreachable(answer, "rerun-in answer");
+  }
+}
+
+/**
+ * The rerun error of `record`. A `releaseLineNotYetAdvanced` record reads the failure record of the advance once: a
+ * recorded failed migration gives `RELEASE_LINE_MIGRATION_FAILED`, else the error of `record` stands. Every other
+ * record gives its error with no read. Effects: at most one read on the app's handle.
+ */
+async function errorWithLineRecord(
+  rerun: RerunInOperations,
+  record: RerunInErrorRecord,
+  driverError: Error | undefined,
+): Promise<RerunInError> {
+  if (record.error.kind !== "releaseLineNotYetAdvanced") {
+    return rerunInErrorOf(record, driverError);
+  }
+
+  const line = await rerun.lineRecord(record.error.stored);
+
+  switch (line.kind) {
+    case "refusalStands":
+      return rerunInErrorOf(record, driverError);
+    case "failed":
+      return rerunInErrorOf(line.error, driverError);
+    default:
+      return unreachable(line, "rerun-in line record");
   }
 }
 
@@ -253,7 +282,7 @@ async function failureOf(rerun: RerunInOperations, database: string, failure: Ca
     case "driverFailed": {
       const failed = await rerun.failure(database, failure.sqlState);
 
-      return rerunInErrorOf(failed.error, failure.driverError);
+      return errorWithLineRecord(rerun, failed.error, failure.driverError);
     }
 
     case "noOpenTransaction":

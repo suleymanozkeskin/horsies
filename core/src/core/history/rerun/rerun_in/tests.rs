@@ -385,6 +385,49 @@ fn the_fence_and_the_installation_answers_of_the_read_stop_the_rerun() {
     );
 }
 
+/// `RELEASE_LINE_NEWER` whose stage is not at a line above this build's
+/// line contradicts its outcome: the read row and the write row are
+/// refused, never a newer line with facts that name this build's own line.
+#[test]
+fn a_newer_line_answer_whose_stage_is_not_above_this_build_is_row_refused() {
+    let own = RELEASE_LINE.as_sql();
+    for (state, target) in [
+        ("SETTLED", StatementValue::Null(CallerType::Int4)),
+        ("MIGRATING", StatementValue::Int4(own + 1)),
+    ] {
+        let read_row = answer_read([
+            StatementValue::Text("RELEASE_LINE_NEWER".to_owned()),
+            StatementValue::Null(CallerType::Uuid),
+            StatementValue::Text(state.to_owned()),
+            StatementValue::Int4(own),
+            target.clone(),
+        ]);
+        assert!(
+            matches!(decide(&read_row), Err(RerunInStop::RowRefused { .. })),
+            "{state}: {:?}",
+            decide(&read_row)
+        );
+        let write_row = CallerRow::new(vec![
+            StatementValue::Text("RELEASE_LINE_NEWER".to_owned()),
+            StatementValue::Null(CallerType::Uuid),
+            StatementValue::Null(CallerType::Text),
+            StatementValue::Null(CallerType::Uuid),
+            StatementValue::Text(state.to_owned()),
+            StatementValue::Int4(own),
+            target,
+        ]);
+        let write = enqueue_write();
+        assert!(
+            matches!(
+                write.answer(&write_row),
+                Err(RerunInStop::RowRefused { .. })
+            ),
+            "{state}: {:?}",
+            write.answer(&write_row)
+        );
+    }
+}
+
 #[test]
 fn a_read_row_outside_the_contract_is_refused() {
     let own = answer_read([

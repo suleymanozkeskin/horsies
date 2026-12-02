@@ -927,7 +927,8 @@ async fn fire_due_schedule(
             Ok(())
         }
         Err(
-            error @ (ScheduleFireError::ReleaseLineAdvanced { .. }
+            error @ (ScheduleFireError::ReleaseLineNewer { .. }
+            | ScheduleFireError::ReleaseLineSuperseded { .. }
             | ScheduleFireError::ReleaseLineNotYetAdvanced { .. }
             | ScheduleFireError::ReleaseLineMigrationFailed { .. }),
         ) => {

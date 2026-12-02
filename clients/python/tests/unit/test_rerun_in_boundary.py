@@ -61,6 +61,7 @@ from horsies import (
     RerunInputCorrupt,
     RerunInputUnavailable,
     RerunInRefused,
+    RerunInReleaseLineMigrationFailed,
     RerunInReleaseLineNewer,
     RerunInReleaseLineNotRead,
     RerunInReleaseLineNotYetAdvanced,
@@ -91,6 +92,7 @@ from horsies.core.models.app import AppConfig
 from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.models.tasks import RetryPolicy, TaskError
 from horsies.core.send_in import flow, rerun_flow
+from horsies.core.send_in.connection import StatementDriverFailed
 from horsies.core.send_in.flow import TaskSendAnswers
 from horsies.core.send_in.rerun_flow import (
     RERUN_ANSWERS,
@@ -352,6 +354,7 @@ RERUN_IN_ERROR_CLASSES: Final[tuple[type, ...]] = (
     RerunInReleaseLineNewer,
     RerunInReleaseLineSuperseded,
     RerunInReleaseLineNotYetAdvanced,
+    RerunInReleaseLineMigrationFailed,
     RerunInTransactionOnOtherDatabase,
     RerunInRefused,
     RerunInClientFamilyMismatch,
@@ -468,6 +471,20 @@ class FakeLineSuperseded:
 class FakeLineNotYetAdvanced:
     stored: str
     own_line: int
+    message: str
+    transaction_after: str
+    retry: str
+
+
+@dataclasses.dataclass(frozen=True)
+class FakeLineMigrationFailed:
+    from_line: int
+    to_line: int
+    own_line: int
+    version: int
+    sqlstate: str
+    failure: str
+    failed_at: str
     message: str
     transaction_after: str
     retry: str
@@ -654,6 +671,8 @@ RERUN_FLOW_RECORDS: Final[dict[str, type]] = {
     "SendInLineNewer": FakeLineNewer,
     "SendInLineSuperseded": FakeLineSuperseded,
     "SendInLineNotYetAdvanced": FakeLineNotYetAdvanced,
+    "SendInLineMigrationFailed": FakeLineMigrationFailed,
+    "RerunInLineMigrationFailed": FakeLineMigrationFailed,
     "SendInOtherInstallation": FakeOtherInstallation,
     "SendInSchemaMissing": FakeSchemaMissing,
     "SendInLineNotRead": FakeLineNotRead,
@@ -900,6 +919,103 @@ def _broker(task_send: object, rerun: object) -> tuple[_FakeBroker, PostgresBrok
 
 def _no_handle(task_id: UUID) -> Any:
     raise AssertionError(f"no handle is built here ({task_id})")
+
+
+LINE_FAILED_AT: Final = "2026-12-02 08:30:00 UTC"
+LINE_FAILURE_REFUSED: Final = FakeLineNotYetAdvanced(
+    "migrating 2 -> 3", 3, "not yet", "USABLE_NOTHING_WRITTEN", "AFTER_LINE_SETTLES",
+)
+LINE_FAILURE_RECORDED: Final = FakeLineMigrationFailed(
+    2, 3, 3, 1024, "23505", "a test refusal", LINE_FAILED_AT,
+    "the advance failed", "USABLE_NOTHING_WRITTEN", "NEVER",
+)
+
+
+def _line_broker(line_answer: object) -> Any:
+    '''A broker whose statement classification gives the refusal as not yet
+    advanced, and whose read of the failure record gives `line_answer`.'''
+
+    async def failure_async(*_args: object, **_kwargs: object) -> object:
+        return LINE_FAILURE_REFUSED
+
+    async def line_record_async(_record: object) -> object:
+        return line_answer
+
+    return SimpleNamespace(
+        rerun_in_failure=lambda *_args, **_kwargs: LINE_FAILURE_REFUSED,
+        rerun_in_failure_async=failure_async,
+        rerun_in_line_record=lambda _record: line_answer,
+        rerun_in_line_record_async=line_record_async,
+    )
+
+
+def _driver_failed() -> StatementDriverFailed:
+    return StatementDriverFailed(error=RuntimeError("refused"), sql_state="P0001", connection_lost=False)
+
+
+def _line_database() -> Any:
+    return SimpleNamespace(name=DATABASE)
+
+
+def _assert_migration_failed(error: object) -> None:
+    assert isinstance(error, RerunInReleaseLineMigrationFailed)
+    assert (error.from_line, error.to_line, error.own_line) == (2, 3, 3)
+    assert error.version == 1024
+    assert error.sqlstate == "23505"
+    assert error.failure == "a test refusal"
+    assert error.failed_at == LINE_FAILED_AT
+    assert error.message == "the advance failed"
+    assert error.transaction_after is CallerTransactionAfter.USABLE_NOTHING_WRITTEN
+    assert error.retry is SendInRetry.NEVER
+
+
+@pytest.mark.usefixtures("fake_records")
+class TestLineRecord:
+    def test_a_recorded_failed_migration_gives_its_class_blocking(self) -> None:
+        error = rerun_flow._driver_error_blocking(
+            _line_broker(LINE_FAILURE_RECORDED), _line_database(), _driver_failed(),
+        )
+        _assert_migration_failed(error)
+
+    def test_a_recorded_failed_migration_gives_its_class_async(self) -> None:
+        error = asyncio.run(
+            rerun_flow._driver_error_async(
+                _line_broker(LINE_FAILURE_RECORDED), _line_database(), _driver_failed(),
+            )
+        )
+        _assert_migration_failed(error)
+
+    def test_a_refusal_that_stands_keeps_the_not_yet_advanced_class(self) -> None:
+        error = rerun_flow._driver_error_blocking(
+            _line_broker(LINE_FAILURE_REFUSED), _line_database(), _driver_failed(),
+        )
+        assert isinstance(error, RerunInReleaseLineNotYetAdvanced)
+        assert error.retry is SendInRetry.AFTER_LINE_SETTLES
+        error_async = asyncio.run(
+            rerun_flow._driver_error_async(
+                _line_broker(LINE_FAILURE_REFUSED), _line_database(), _driver_failed(),
+            )
+        )
+        assert isinstance(error_async, RerunInReleaseLineNotYetAdvanced)
+
+    def test_a_refused_call_of_the_record_read_is_a_handle_failure(self) -> None:
+        refusal = TooManyPendingCalls("CoreHandle.rerun_in_line_record", 65_536)
+        error = rerun_flow._driver_error_blocking(
+            _line_broker(refusal), _line_database(), _driver_failed(),
+        )
+        assert isinstance(error, RerunInHandleConnectFailed)
+
+    def test_the_refusal_of_a_decided_row_reads_the_record_too(self) -> None:
+        kept = rerun_flow._error_or_line_record(cast(Any, LINE_FAILURE_REFUSED))
+        assert kept is LINE_FAILURE_REFUSED
+        error = rerun_flow._settled_blocking(
+            _line_broker(LINE_FAILURE_RECORDED), cast(Any, kept),
+        )
+        _assert_migration_failed(error)
+        error_async = asyncio.run(
+            rerun_flow._settled_async(_line_broker(LINE_FAILURE_RECORDED), cast(Any, kept))
+        )
+        _assert_migration_failed(error_async)
 
 
 @pytest.mark.usefixtures("fake_records")

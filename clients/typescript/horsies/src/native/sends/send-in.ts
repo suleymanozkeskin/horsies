@@ -9,6 +9,8 @@
 //   the stored release line on the app's handle.
 // - `sendInRecheck`: after the statement found another installation id, the handle's second read of its own database's
 //   id. On a reset it gives the statement of the same send on the id that the handle keeps now.
+// - `sendInLineRecord`: after the statement was refused as `RELEASE_LINE_NOT_YET_ADVANCED`, the read of the failure
+//   record of the advance. Reads only.
 // - `commandResult`: the answer of a task send by its command id. Reads only.
 // - `checkAppDatabases`: the core's rule of the app database names of an app config. Pure: starts nothing.
 
@@ -91,6 +93,17 @@ export type SendInErrorDetail =
       readonly seen: LineAdvanceSeenRecord;
     }
   | { readonly kind: "releaseLineNotYetAdvanced"; readonly stored: ReleaseLineStageRecord; readonly ownLine: number }
+  /** The stored line records a migration of the advance that failed for good. `failedAt` is the core's text of a UTC instant. */
+  | {
+      readonly kind: "releaseLineMigrationFailed";
+      readonly fromLine: number;
+      readonly toLine: number;
+      readonly ownLine: number;
+      readonly version: bigint;
+      readonly sqlstate: string;
+      readonly failure: string;
+      readonly failedAt: string;
+    }
   | {
       readonly kind: "transactionOnOtherDatabase";
       readonly database: string;
@@ -134,6 +147,13 @@ export type SendInRecheckRecord =
   /** The handle's database does not hold the found id: the refusal of the first statement stands. */
   | { readonly kind: "refusalStands" }
   /** The second read of the handle's id failed (`HANDLE_CONNECT_FAILED`); the first statement wrote nothing. */
+  | { readonly kind: "failed"; readonly error: SendInErrorRecord };
+
+/** What the failure record of the advance adds to a refusal as `RELEASE_LINE_NOT_YET_ADVANCED`. */
+export type SendInLineRecord =
+  /** No failed migration is recorded, or the read failed: the refusal as `RELEASE_LINE_NOT_YET_ADVANCED` stands. */
+  | { readonly kind: "refusalStands" }
+  /** The stored line records a migration of the advance that failed for good (`RELEASE_LINE_MIGRATION_FAILED`). */
   | { readonly kind: "failed"; readonly error: SendInErrorRecord };
 
 /** The answer of a command, as the database records it. */
@@ -191,6 +211,7 @@ export interface SendInAddon {
     found: FoundInstallationRecord,
     database: string,
   ): Promise<NativeEnvelope<SendInRecheckRecord>>;
+  sendInLineRecord(handle: NativeCoreHandle, stored: ReleaseLineStageRecord): Promise<NativeEnvelope<SendInLineRecord>>;
   commandResult(handle: NativeCoreHandle, commandId: string): Promise<NativeEnvelope<CommandRead>>;
   checkAppDatabases(names: string[]): NativeEnvelope<AppDatabasesCheck>;
 }
@@ -247,6 +268,14 @@ export async function sendInRecheck(
   database: string,
 ): Promise<SendInRecheckRecord> {
   return nativeValueAsync("sendInRecheck", () => sendInAddon().sendInRecheck(handle.native, request, trace, found, database));
+}
+
+/**
+ * The failure record of the advance, after the statement was refused as `RELEASE_LINE_NOT_YET_ADVANCED` at the stage
+ * `stored`. Reads the app's handle once, only when `stored` migrates from a line below this build's line. Reads only.
+ */
+export async function sendInLineRecord(handle: CoreHandle, stored: ReleaseLineStageRecord): Promise<SendInLineRecord> {
+  return nativeValueAsync("sendInLineRecord", () => sendInAddon().sendInLineRecord(handle.native, stored));
 }
 
 /** The answer of the task send `commandId`. Reads only. */

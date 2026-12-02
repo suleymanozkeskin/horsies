@@ -919,11 +919,11 @@ async fn refused_start(broker: &PostgresBroker, spec: &WorkflowSpec) -> Workflow
 
 /// A start in either form, of a handle that the line admitted before the
 /// advance began, that meets the start function that the advance dropped is
-/// `ReleaseLineAdvanced`: one read of the line, within the deadline of the
+/// `ReleaseLineSuperseded`: one read of the line, within the deadline of the
 /// start. (A handle whose first operation comes after the advance began is
 /// refused by its line check before any statement.)
 #[tokio::test]
-async fn a_start_that_meets_a_dropped_function_after_the_advance_is_release_line_advanced() {
+async fn a_start_that_meets_a_dropped_function_after_the_advance_is_release_line_superseded() {
     let pool = crate::test_support::migrated_pool().await;
     let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
     broker
@@ -943,7 +943,7 @@ async fn a_start_that_meets_a_dropped_function_after_the_advance_is_release_line
         assert!(
             matches!(
                 &refused,
-                WorkflowError::Broker(crate::broker::BrokerError::ReleaseLineAdvanced { own_line, .. })
+                WorkflowError::Broker(crate::broker::BrokerError::ReleaseLineSuperseded { own_line, .. })
                     if *own_line == RELEASE_LINE
             ),
             "{form}: {refused:?}"
@@ -957,9 +957,7 @@ async fn a_start_that_meets_a_dropped_function_after_the_advance_is_release_line
 /// the refusal names the target line of the advance. Not retryable; nothing
 /// was written.
 #[tokio::test]
-async fn a_start_while_the_advance_migrates_is_release_line_advanced_with_the_target_line() {
-    use crate::broker::release_line::PastLine;
-
+async fn a_start_while_the_advance_migrates_is_release_line_superseded_with_the_target_line() {
     let pool = crate::test_support::migrated_pool().await;
     let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
     broker
@@ -967,21 +965,19 @@ async fn a_start_while_the_advance_migrates_is_release_line_advanced_with_the_ta
         .await
         .expect("the line admits the handle before the advance");
     crate::test_support::begin_advance_past_this_build(&pool).await;
-    let superseded = PastLine::Superseded {
-        to_line: crate::broker::release_line::ReleaseLine::from_stored(RELEASE_LINE.as_sql() + 1)
-            .expect("the next line"),
-    };
+    let target = crate::broker::release_line::ReleaseLine::from_stored(RELEASE_LINE.as_sql() + 1)
+        .expect("the next line");
 
     for (form, spec) in start_forms() {
         let refused = refused_start(&broker, &spec).await;
         assert!(
             matches!(
                 &refused,
-                WorkflowError::Broker(crate::broker::BrokerError::ReleaseLineAdvanced {
-                    past,
+                WorkflowError::Broker(crate::broker::BrokerError::ReleaseLineSuperseded {
                     own_line,
+                    to_line,
                     ..
-                }) if *past == superseded && *own_line == RELEASE_LINE
+                }) if *to_line == target && *own_line == RELEASE_LINE
             ),
             "{form}: {refused:?}"
         );

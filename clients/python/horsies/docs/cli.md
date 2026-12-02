@@ -316,6 +316,8 @@ A start of a newer build before the advance settles (`RELEASE_LINE_NOT_YET_ADVAN
 
 A start that meets a recorded failure of an advance migration (`RELEASE_LINE_MIGRATION_FAILED`) exits 1 too: fix the cause that the error names, then run `horsies upgrade` with a build of `to_line`. The same start is refused until the settle of that upgrade.
 
+A running worker can meet the same record after its start. Its line watch reads the line as not yet advanced while the advance to its line migrates, and the line records a failed migration of that advance (`RELEASE_LINE_MIGRATION_FAILED`, `WorkerFailed`). The worker exits 1. The fix is the same: fix the cause, then run `horsies upgrade` with a build of `to_line`.
+
 When the `horsies upgrade` run dies during the drain, the advance request stays and no session holds the advance. The older workers have exited with 82. Two ways out:
 
 - Run `horsies upgrade` with the newer build again. It continues the drain.

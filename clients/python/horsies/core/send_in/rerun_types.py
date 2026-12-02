@@ -318,6 +318,32 @@ class RerunInReleaseLineNotYetAdvanced:
 
 
 @dataclass(frozen=True, slots=True)
+class RerunInReleaseLineMigrationFailed:
+    """The advance to this build's release line (`to_line`, from `from_line`)
+    stopped because a migration of it failed for good. The statement wrote
+    nothing. The server refused schema migration `version` with the SQLSTATE
+    `sqlstate` and the text `failure`; `failed_at` is the time of the record,
+    in UTC, as text. The same rerun is refused again until an operator fixes
+    the cause and runs `horsies upgrade` with a build of `to_line`."""
+
+    code: ClassVar[RerunInErrorCode] = RerunInErrorCode.RELEASE_LINE_MIGRATION_FAILED
+    from_line: int
+    to_line: int
+    own_line: int
+    version: int
+    sqlstate: str
+    failure: str
+    failed_at: str
+    message: str = field(repr=False)
+    transaction_after: CallerTransactionAfter
+    retry: SendInRetry
+
+    def failure_cause(self) -> BaseException | NoCause:
+        '''The exception of the cause: none, the statement found it.'''
+        return NoCause()
+
+
+@dataclass(frozen=True, slots=True)
 class RerunInTransactionOnOtherDatabase:
     """The statement ran on a horsies database of another installation
     (`found`) than the app's handle (`expected`). It wrote nothing."""
@@ -542,6 +568,7 @@ type RerunInStatementError = (
     RerunInReleaseLineNewer
     | RerunInReleaseLineSuperseded
     | RerunInReleaseLineNotYetAdvanced
+    | RerunInReleaseLineMigrationFailed
     | RerunInTransactionOnOtherDatabase
     | RerunInRefused
     | RerunInClientFamilyMismatch
@@ -585,6 +612,7 @@ __all__ = [
     "RerunInReleaseLineSuperseded",
     "RerunInReleaseLineNotRead",
     "RerunInReleaseLineNotYetAdvanced",
+    "RerunInReleaseLineMigrationFailed",
     "RerunInRefused",
     "RerunInRetryCodeNotDeclared",
     "RerunInRowRefused",

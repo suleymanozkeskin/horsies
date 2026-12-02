@@ -230,11 +230,13 @@ fn each_line_answer_carries_the_stored_line() {
             None,
             None,
             Some("SETTLED"),
-            Some(3),
+            Some(RELEASE_LINE.as_sql() + 1),
             None
         )),
         Err(SendInRefusal::ReleaseLineNewer {
-            stored: LineStage::Settled { line: line(3) }
+            stored: LineStage::Settled {
+                line: line_after_build()
+            }
         })
     );
     assert_eq!(
@@ -282,6 +284,27 @@ fn each_line_answer_carries_the_stored_line() {
             stored: LineStage::NotSettled
         })
     );
+}
+
+/// `RELEASE_LINE_NEWER` whose stage is not at a line above this build's
+/// line (settled at this build's line, or an advance that migrates away from
+/// it) contradicts its outcome: the row is refused, never a newer line with
+/// facts that name this build's own line.
+#[test]
+fn a_newer_line_answer_whose_stage_is_not_above_this_build_is_row_refused() {
+    let own = RELEASE_LINE.as_sql();
+    for (state, target) in [("SETTLED", None), ("MIGRATING", Some(own + 1))] {
+        let refused = answer(&row(
+            "RELEASE_LINE_NEWER",
+            None,
+            None,
+            None,
+            Some(state),
+            Some(own),
+            target,
+        ));
+        assert!(row_refused(&refused), "{state}: {refused:?}");
+    }
 }
 
 #[test]

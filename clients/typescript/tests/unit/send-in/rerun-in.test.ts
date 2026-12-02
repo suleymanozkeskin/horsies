@@ -277,6 +277,56 @@ describe("the errors of the decision on the first row", () => {
     });
   }
 
+  test("RELEASE_LINE_NOT_YET_ADVANCED reads the failure record once, with the stored stage; no record: the refusal stands", async () => {
+    const stored = { kind: "migrating", from: 1, to: 2 } as const;
+    const error = rerunErrorRecord({ kind: "releaseLineNotYetAdvanced", stored, ownLine: 2 }, "USABLE_NOTHING_WRITTEN", "AFTER_LINE_SETTLES");
+    const { context, calls } = harness({ decide: { kind: "failed", error }, lineRecord: { kind: "refusalStands" } });
+    const outcome = await rerunOn(context, sequencedTransaction().transaction);
+
+    assert.ok(!outcome.ok && outcome.error.kind === "releaseLineNotYetAdvanced", JSON.stringify(outcome));
+    assert.deepEqual(calls.rerun.lineRecords, [stored]);
+  });
+
+  test("RELEASE_LINE_NOT_YET_ADVANCED with a recorded failed migration is RELEASE_LINE_MIGRATION_FAILED, nothing written, never retried", async () => {
+    const stored = { kind: "migrating", from: 1, to: 2 } as const;
+    const notYet = rerunErrorRecord({ kind: "releaseLineNotYetAdvanced", stored, ownLine: 2 }, "USABLE_NOTHING_WRITTEN", "AFTER_LINE_SETTLES");
+    const failed = rerunErrorRecord(
+      {
+        kind: "releaseLineMigrationFailed",
+        fromLine: 1,
+        toLine: 2,
+        ownLine: 2,
+        version: 1031n,
+        sqlstate: "23505",
+        failure: "duplicate key value",
+        failedAt: "2026-12-02 08:30:00 UTC",
+      },
+      "USABLE_NOTHING_WRITTEN",
+      "NEVER",
+    );
+
+    const { context, calls } = harness({ decide: { kind: "failed", error: notYet }, lineRecord: { kind: "failed", error: failed } });
+    const outcome = await rerunOn(context, sequencedTransaction().transaction);
+
+    assert.ok(!outcome.ok);
+    assert.deepEqual(outcome.error, {
+      kind: "releaseLineMigrationFailed",
+      code: "RELEASE_LINE_MIGRATION_FAILED",
+      message: failed.message,
+      transactionAfter: "USABLE_NOTHING_WRITTEN",
+      retry: "NEVER",
+      fromLine: 1,
+      toLine: 2,
+      ownLine: 2,
+      version: 1031n,
+      sqlstate: "23505",
+      failure: "duplicate key value",
+      failedAt: "2026-12-02 08:30:00 UTC",
+    });
+
+    assert.deepEqual(calls.rerun.lineRecords, [stored]);
+  });
+
   test("the read of another installation keeps its facts", async () => {
     const decide: RerunInDecision = { kind: "failed", error: DECISION_FAILURES[3] ?? assert.fail("the case list") };
     const { context } = harness({ decide });

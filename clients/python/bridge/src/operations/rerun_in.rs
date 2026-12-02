@@ -28,9 +28,10 @@ use horsies_core::catalog::CodeEnum;
 use horsies_core::{
     classify_send_in_failure, rerun_in_read, BrokerError, CallerTransactionAfter, ClientFamily,
     CommandId, CommandReadError, CommandReadHandleError, CommandResult, DeclaredAppDatabase,
-    FoundInstallation, RecordedFamily, RerunApplied, RerunCommand, RerunEnqueuePolicy,
-    RerunInError, RerunInRead, RerunInStop, RerunInWrite, RerunRefused, SendInFailure,
-    SendInHandleError, SendInRetry, SqlStateCode, SqlStateOf,
+    FoundInstallation, NotYetAdvancedRecord, RecordedFamily, ReleaseLineMigrationFailed,
+    RerunApplied, RerunCommand, RerunEnqueuePolicy, RerunInError, RerunInRead, RerunInStop,
+    RerunInWrite, RerunRefused, SendInFailure, SendInHandleError, SendInRetry, SqlStateCode,
+    SqlStateOf, RELEASE_LINE,
 };
 use pyo3::prelude::*;
 use pyo3::types::PyTuple;
@@ -407,6 +408,87 @@ pub struct RerunInTaskNotRegisteredRecord {
     pub retry: &'static str,
 }
 
+/// The advance to this build's release line (`to_line`, from `from_line`)
+/// stopped: the stored line records a migration of it that failed for
+/// good. The server refused schema migration `version` with the SQLSTATE
+/// `sqlstate` and the text `failure`; `failed_at` is the time of the record,
+/// in UTC, as text. Nothing written.
+#[pyclass(module = "horsies._core", frozen, get_all)]
+#[derive(Clone, Debug)]
+pub struct RerunInLineMigrationFailed {
+    pub from_line: u16,
+    pub to_line: u16,
+    pub own_line: u16,
+    pub version: i64,
+    pub sqlstate: String,
+    pub failure: String,
+    pub failed_at: String,
+    pub message: String,
+    pub transaction_after: &'static str,
+    pub retry: &'static str,
+}
+
+/// What `CoreHandle.rerun_in_line_record` gives.
+pub enum RerunInLineRecordOutcome {
+    /// No failed migration of the advance is on record, or the read of the
+    /// record failed: the refusal as not yet advanced stands.
+    RefusalStands(SendInLineNotYetAdvanced),
+    /// The stored line records a migration of the advance that failed for
+    /// good.
+    MigrationFailed(RerunInLineMigrationFailed),
+}
+
+impl<'py> IntoPyObject<'py> for RerunInLineRecordOutcome {
+    type Target = PyAny;
+    type Output = Bound<'py, PyAny>;
+    type Error = PyErr;
+
+    fn into_pyobject(self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        match self {
+            Self::RefusalStands(record) => record.into_bound_py_any(py),
+            Self::MigrationFailed(record) => record.into_bound_py_any(py),
+        }
+    }
+}
+
+/// After the statement of a rerun answered `record`, the refusal as not yet
+/// advanced, read the failure record of the advance on the app's handle
+/// (`PostgresBroker::not_yet_advanced_record`). Reads only; writes nothing in
+/// the caller's transaction. A failed read gives the refusal back.
+pub async fn rerun_in_line_record_operation(
+    connection: BrokerConnection,
+    record: SendInLineNotYetAdvanced,
+) -> RerunInLineRecordOutcome {
+    let broker = match connection.broker().await {
+        Ok(broker) => broker,
+        Err(error) => {
+            tracing::warn!(
+                error = %error,
+                "the failure record of the advance was not read: the broker could not connect; \
+                 the refusal as not yet advanced stands"
+            );
+            return RerunInLineRecordOutcome::RefusalStands(record);
+        }
+    };
+    match broker
+        .not_yet_advanced_record(record.stage, RELEASE_LINE)
+        .await
+    {
+        NotYetAdvancedRecord::RefusalStands => RerunInLineRecordOutcome::RefusalStands(record),
+        NotYetAdvancedRecord::MigrationFailed(failed) => {
+            match rerun_error_record(RerunInError::ReleaseLineMigrationFailed { failed }) {
+                RerunInErrorRecord::LineMigrationFailed(failed_record) => {
+                    RerunInLineRecordOutcome::MigrationFailed(failed_record)
+                }
+                other => panic!(
+                    "the error record of a failed migration is another record: {:?}",
+                    std::mem::discriminant(&other)
+                ),
+            }
+        }
+    }
+}
+
 /// A failure of the rerun in the caller's transaction that the core names
 /// after a statement or a row.
 pub enum RerunInErrorRecord {
@@ -414,6 +496,7 @@ pub enum RerunInErrorRecord {
     LineNewer(SendInLineNewer),
     LineSuperseded(SendInLineSuperseded),
     LineNotYetAdvanced(SendInLineNotYetAdvanced),
+    LineMigrationFailed(RerunInLineMigrationFailed),
     OtherInstallation(SendInOtherInstallation),
     ClientFamilyMismatch(RerunInClientFamilyMismatchRecord),
     UnknownStoredFamily(RerunInUnknownStoredFamilyRecord),
@@ -437,6 +520,7 @@ impl<'py> IntoPyObject<'py> for RerunInErrorRecord {
             Self::LineNewer(record) => record.into_bound_py_any(py),
             Self::LineSuperseded(record) => record.into_bound_py_any(py),
             Self::LineNotYetAdvanced(record) => record.into_bound_py_any(py),
+            Self::LineMigrationFailed(record) => record.into_bound_py_any(py),
             Self::OtherInstallation(record) => record.into_bound_py_any(py),
             Self::ClientFamilyMismatch(record) => record.into_bound_py_any(py),
             Self::UnknownStoredFamily(record) => record.into_bound_py_any(py),
@@ -507,7 +591,31 @@ pub fn rerun_error_record(error: BridgeRerunError) -> RerunInErrorRecord {
             message,
             transaction_after,
             retry,
+            stage: stored,
         }),
+        RerunInError::ReleaseLineMigrationFailed { failed } => {
+            let ReleaseLineMigrationFailed {
+                from,
+                to,
+                own_line: own,
+                version,
+                sqlstate,
+                failure,
+                failed_at,
+            } = *failed;
+            RerunInErrorRecord::LineMigrationFailed(RerunInLineMigrationFailed {
+                from_line: from.get(),
+                to_line: to.get(),
+                own_line: own.get(),
+                version,
+                sqlstate: sqlstate.as_str().to_owned(),
+                failure,
+                failed_at: failed_at.to_string(),
+                message,
+                transaction_after,
+                retry,
+            })
+        }
         RerunInError::TransactionOnOtherDatabase {
             database,
             expected,

@@ -464,8 +464,14 @@ const SEND_IN_RECHECK_PARAMETERS: &[StubParameter] = &[
     positional("prepared", "SendInPrepared"),
     positional("found", "uuid.UUID | None"),
 ];
-const SEND_IN_ANSWER: &str = "SendInQueued | SendInKeyConflict | SendInClassNotRegistered | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInOtherInstallation | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused";
-const SEND_IN_FAILURE_OUTCOME: &str = "SendInKeyConflict | SendInClassNotRegistered | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInOtherInstallation | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused";
+/// The outcome of `CoreHandle.send_in_line_record`.
+const SEND_IN_LINE_RECORD_OUTCOME: &str = "SendInLineNotYetAdvanced | SendInLineMigrationFailed";
+/// The outcome of `CoreHandle.rerun_in_line_record`.
+const RERUN_IN_LINE_RECORD_OUTCOME: &str = "SendInLineNotYetAdvanced | RerunInLineMigrationFailed";
+const LINE_RECORD_PARAMETERS: &[StubParameter] =
+    &[positional("record", "SendInLineNotYetAdvanced")];
+const SEND_IN_ANSWER: &str = "SendInQueued | SendInKeyConflict | SendInClassNotRegistered | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInLineMigrationFailed | SendInOtherInstallation | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused";
+const SEND_IN_FAILURE_OUTCOME: &str = "SendInKeyConflict | SendInClassNotRegistered | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInLineMigrationFailed | SendInOtherInstallation | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused";
 const SEND_IN_FAILURE_PARAMETERS: &[StubParameter] = &[
     positional("database", "DeclaredAppDatabase"),
     positional("sql_state", "str | None"),
@@ -474,9 +480,9 @@ const SEND_IN_FAILURE_PARAMETERS: &[StubParameter] = &[
 const COMMAND_RESULT_OUTCOME: &str = "CommandEnqueuedRecord | CommandKeyReplayedRecord | CommandKeyConflictRecord | CommandClassNotRegisteredRecord | CommandPendingRecord | CommandNotRecordedRecord | CommandReadHandleFailedRecord | CommandReadFailedRecord | CommandAnswerUnreadableRecord";
 const RERUN_IN_PREPARE_OUTCOME: &str =
     "RerunInReadPrepared | RerunInValidationFailedRecord | SendInHandleFailed";
-const RERUN_IN_DECISION: &str = "RerunInWritePrepared | RerunInRefusedRecord | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused";
-const RERUN_IN_ANSWER: &str = "SendInQueued | RerunInRefusedRecord | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused";
-const RERUN_IN_FAILURE_OUTCOME: &str = "RerunInRefusedRecord | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused";
+const RERUN_IN_DECISION: &str = "RerunInWritePrepared | RerunInRefusedRecord | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | RerunInLineMigrationFailed | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused";
+const RERUN_IN_ANSWER: &str = "SendInQueued | RerunInRefusedRecord | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | RerunInLineMigrationFailed | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused";
+const RERUN_IN_FAILURE_OUTCOME: &str = "RerunInRefusedRecord | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | RerunInLineMigrationFailed | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused";
 const RERUN_COMMAND_RESULT_OUTCOME: &str = "RerunCommandEnqueuedRecord | RerunCommandKeyReplayedRecord | RerunSourceLiveRecord | RerunSourceAbsentRecord | RerunSourceCorruptRecord | RerunNotEligibleRecord | RerunInputUnavailableRecord | RerunInputCorruptRecord | RerunKeyConflictRecord | RerunClassNotRegisteredRecord | CommandPendingRecord | CommandNotRecordedRecord | CommandReadHandleFailedRecord | CommandReadFailedRecord | CommandAnswerUnreadableRecord";
 const RERUN_IN_PREPARE_PARAMETERS: &[StubParameter] = &[
     positional("command", "RerunCommandRecord"),
@@ -804,6 +810,30 @@ const CORE_HANDLE_METHODS: &[StubFunction] = &[
         name: "recheck_send_in_async",
         parameters: SEND_IN_RECHECK_PARAMETERS,
         returns: TypeText::FutureOf(SEND_IN_RECHECK_OUTCOME),
+        doc: "The awaitable form of the method above.",
+    },
+    StubFunction {
+        name: "send_in_line_record",
+        parameters: LINE_RECORD_PARAMETERS,
+        returns: TypeText::Plain(SEND_IN_LINE_RECORD_OUTCOME),
+        doc: "After the statement answered record, the refusal as not yet advanced, read the failure\nrecord of the advance on the app's handle: SendInLineMigrationFailed when the stored line records a\nmigration of it that failed for good, else record again. Reads only; nothing is written\nin the caller's transaction.",
+    },
+    StubFunction {
+        name: "send_in_line_record_async",
+        parameters: LINE_RECORD_PARAMETERS,
+        returns: TypeText::FutureOf(SEND_IN_LINE_RECORD_OUTCOME),
+        doc: "The awaitable form of the method above.",
+    },
+    StubFunction {
+        name: "rerun_in_line_record",
+        parameters: LINE_RECORD_PARAMETERS,
+        returns: TypeText::Plain(RERUN_IN_LINE_RECORD_OUTCOME),
+        doc: "After the statement answered record, the refusal as not yet advanced, read the failure\nrecord of the advance on the app's handle: RerunInLineMigrationFailed when the stored line records a\nmigration of it that failed for good, else record again. Reads only; nothing is written\nin the caller's transaction.",
+    },
+    StubFunction {
+        name: "rerun_in_line_record_async",
+        parameters: LINE_RECORD_PARAMETERS,
+        returns: TypeText::FutureOf(RERUN_IN_LINE_RECORD_OUTCOME),
         doc: "The awaitable form of the method above.",
     },
     StubFunction {
@@ -3763,6 +3793,20 @@ const HISTORY_CLASSES: &[StubClass] = &[
         methods: &[],
     },
     StubClass {
+        name: "SendInLineMigrationFailed",
+        doc: "The advance to this build's release line (to_line, from from_line) stopped: the stored\nline records a migration of it that failed for good. The server refused schema migration\nversion with the SQLSTATE sqlstate and the text failure; failed_at is the time of the\nrecord, in UTC, as text. Nothing written.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("from_line", "int"), property("to_line", "int"), property("own_line", "int"), property("version", "int"), property("sqlstate", "str"), property("failure", "str"), property("failed_at", "str"), MESSAGE_PROPERTY, TRANSACTION_AFTER_PROPERTY, RETRY_PROPERTY],
+        methods: &[],
+    },
+    StubClass {
+        name: "RerunInLineMigrationFailed",
+        doc: "The advance to this build's release line (to_line, from from_line) stopped: the stored\nline records a migration of it that failed for good. The server refused schema migration\nversion with the SQLSTATE sqlstate and the text failure; failed_at is the time of the\nrecord, in UTC, as text. Nothing written.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("from_line", "int"), property("to_line", "int"), property("own_line", "int"), property("version", "int"), property("sqlstate", "str"), property("failure", "str"), property("failed_at", "str"), MESSAGE_PROPERTY, TRANSACTION_AFTER_PROPERTY, RETRY_PROPERTY],
+        methods: &[],
+    },
+    StubClass {
         name: "SendInOtherInstallation",
         doc: "The statement ran on a horsies database of another installation than the app's handle\n(expected); found is the id that the database holds, or None when it holds no row.",
         constructor: Constructor::NoConstructor,
@@ -4341,7 +4385,8 @@ const WORKER_BOOT_CAUSE: &str = "Literal['SCHEMA_REFUSED', 'CLIENT_FAMILY_REFUSE
      'LISTENER_REFUSED', 'RELEASE_LINE_NEWER', 'RELEASE_LINE_SUPERSEDED', \
      'RELEASE_LINE_NOT_YET_ADVANCED', 'RELEASE_LINE_MIGRATION_FAILED']";
 const WORKER_FAIL_CAUSE: &str = "Literal['SERVICE_LOOP_DIED', 'RUNNER_HEARTBEAT_LOST', \
-     'POOL_FAILED', 'BASELINE_OVER_LIMIT', 'CLAIM_FAILED', 'RELEASE_LINE_NOT_YET_ADVANCED']";
+     'POOL_FAILED', 'BASELINE_OVER_LIMIT', 'CLAIM_FAILED', 'RELEASE_LINE_NOT_YET_ADVANCED', \
+     'RELEASE_LINE_MIGRATION_FAILED']";
 const SUPERSEDED_REASON: &str = "Literal['ADVANCE_REQUESTED', 'ADVANCED_WHILE_RUNNING']";
 const WORKER_RUN_OUTCOME: &str =
     "WorkerStopped | WorkerBootFailed | WorkerFailed | WorkerSuperseded";

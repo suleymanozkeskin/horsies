@@ -14,7 +14,13 @@ A send, in order:
    nothing), the recheck of the handle's own id
    (`CoreHandle.recheck_send_in`): when the handle's database holds the
    found id (an installation reset after the handle read its id), the same
-   send runs once more on that id, and its answer is final.
+   send runs once more on that id, and its answer is final;
+6. after a statement that the line refused as not yet advanced (it wrote
+   nothing), the read of the failure record of the advance
+   (`CoreHandle.send_in_line_record`): a migration of the advance that failed
+   for good gives `TaskSendInReleaseLineMigrationFailed`; any other answer
+   keeps `TaskSendInReleaseLineNotYetAdvanced`. This read comes before the
+   error returns.
 
 Nothing here commits, rolls back, or changes a setting of the caller's
 transaction. No step resends except step 5, once.
@@ -50,6 +56,7 @@ from horsies._core import (
     SendInClassNotRegistered,
     SendInHandleFailed,
     SendInKeyConflict,
+    SendInLineMigrationFailed,
     SendInLineNewer,
     SendInLineNotRead,
     SendInLineNotYetAdvanced,
@@ -74,6 +81,7 @@ from horsies.core.brokers.postgres import (
     CommandResultAnswer,
     PostgresBroker,
     SendInFailureRecord,
+    SendInLineRecordAnswer,
     SendInPrepareAnswer,
     SendInRecheckAnswer,
     send_in_request,
@@ -122,6 +130,7 @@ from horsies.core.send_in.types import (
     TaskSendInHandleConnectFailed,
     TaskSendInHorsiesSchemaMissing,
     TaskSendInRefused,
+    TaskSendInReleaseLineMigrationFailed,
     TaskSendInReleaseLineNewer,
     TaskSendInReleaseLineSuperseded,
     TaskSendInReleaseLineNotRead,
@@ -323,11 +332,17 @@ def _facts(record: SendInFailureRecord) -> tuple[CallerTransactionAfter, SendInR
 
 
 def _line_error(
-    record: SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced,
+    record: (
+        SendInLineNewer
+        | SendInLineSuperseded
+        | SendInLineNotYetAdvanced
+        | SendInLineMigrationFailed
+    ),
 ) -> (
     TaskSendInReleaseLineNewer
     | TaskSendInReleaseLineSuperseded
     | TaskSendInReleaseLineNotYetAdvanced
+    | TaskSendInReleaseLineMigrationFailed
 ):
     '''The error of a release line answer. Pure.'''
     after, retry = _facts(record)
@@ -336,6 +351,19 @@ def _line_error(
             return TaskSendInReleaseLineNotYetAdvanced(
                 stored=record.stored,
                 own_line=record.own_line,
+                message=record.message,
+                transaction_after=after,
+                retry=retry,
+            )
+        case SendInLineMigrationFailed():
+            return TaskSendInReleaseLineMigrationFailed(
+                from_line=record.from_line,
+                to_line=record.to_line,
+                own_line=record.own_line,
+                version=record.version,
+                sqlstate=record.sqlstate,
+                failure=record.failure,
+                failed_at=record.failed_at,
                 message=record.message,
                 transaction_after=after,
                 retry=retry,
@@ -402,7 +430,12 @@ def statement_error[T, C](
                 transaction_after=after,
                 retry=retry,
             )
-        case SendInLineNewer() | SendInLineSuperseded() | SendInLineNotYetAdvanced():
+        case (
+            SendInLineNewer()
+            | SendInLineSuperseded()
+            | SendInLineNotYetAdvanced()
+            | SendInLineMigrationFailed()
+        ):
             return _line_error(record)
         case SendInOtherInstallation(database=database, expected=expected, found=found):
             return TaskSendInTransactionOnOtherDatabase(
@@ -495,16 +528,15 @@ def _row_count_refused(database: str, count: int) -> TaskSendInRowRefused:
 
 
 def _row_answer[T, C](
-    prepared: SendInPrepared,
-    row: StatementRow,
-    database: DeclaredAppDatabase,
+    decoded: SendInQueued | SendInFailureRecord | TaskSendInRowRefused,
     answers: TaskSendAnswers[T, C],
 ) -> Result[TaskSendQueued[T, C], TaskSendInStatementError[T, C]]:
-    """The answer of the statement's row. Pure. A row whose values do not
-    fit the columns raises `CoreDefect`."""
-    match decode_send_in(prepared, row.values, database):
+    """The answer of the statement's decoded row. Pure."""
+    match decoded:
         case SendInQueued(command_id=command_id):
             return Ok(Queued(CommandId(command_id, answers)))
+        case TaskSendInRowRefused():
+            return Err(decoded)
         case refused:
             return Err(statement_error(refused, None, answers))
 
@@ -590,18 +622,36 @@ def _statement_blocking[T, C](
     prepared: SendInPrepared,
     database: DeclaredAppDatabase,
     answers: TaskSendAnswers[T, C],
-) -> Result[TaskSendQueued[T, C], TaskSendInStatementError[T, C]]:
+) -> Result[
+    TaskSendQueued[T, C],
+    TaskSendInStatementError[T, C] | TaskSendInHandleConnectFailed,
+]:
     """Run the statement of `prepared` on `connection` and give its answer:
-    the row's, or the core's classification of the driver's failure."""
+    the row's, or the core's classification of the driver's failure. A line
+    refused as not yet advanced reads the failure record of the advance
+    first."""
     answer = run_blocking(connection, prepared.statement)
     match answer:
         case StatementDriverFailed(sql_state=sql_state, connection_lost=connection_lost):
             failure = broker.send_in_failure(
                 database, sql_state, connection_lost=connection_lost,
             )
-            return Err(_failure_error(failure, answer, database, answers))
+            match failure:
+                case SendInLineNotYetAdvanced():
+                    return Err(
+                        _line_recorded(broker.send_in_line_record(failure), answers),
+                    )
+                case _:
+                    return Err(_failure_error(failure, answer, database, answers))
         case _:
-            return _statement_answer(prepared, answer, database, answers)
+            decoded = _decoded(prepared, answer, database)
+            match decoded:
+                case SendInLineNotYetAdvanced():
+                    return Err(
+                        _line_recorded(broker.send_in_line_record(decoded), answers),
+                    )
+                case _:
+                    return _row_answer(decoded, answers)
 
 
 async def _statement_async[T, C](
@@ -610,7 +660,10 @@ async def _statement_async[T, C](
     prepared: SendInPrepared,
     database: DeclaredAppDatabase,
     answers: TaskSendAnswers[T, C],
-) -> Result[TaskSendQueued[T, C], TaskSendInStatementError[T, C]]:
+) -> Result[
+    TaskSendQueued[T, C],
+    TaskSendInStatementError[T, C] | TaskSendInHandleConnectFailed,
+]:
     '''`_statement_blocking` on the event loop.'''
     answer = await run_async(connection, prepared.statement)
     match answer:
@@ -618,9 +671,41 @@ async def _statement_async[T, C](
             failure = await broker.send_in_failure_async(
                 database, sql_state, connection_lost=connection_lost,
             )
-            return Err(_failure_error(failure, answer, database, answers))
+            match failure:
+                case SendInLineNotYetAdvanced():
+                    return Err(
+                        _line_recorded(
+                            await broker.send_in_line_record_async(failure), answers,
+                        ),
+                    )
+                case _:
+                    return Err(_failure_error(failure, answer, database, answers))
         case _:
-            return _statement_answer(prepared, answer, database, answers)
+            decoded = _decoded(prepared, answer, database)
+            match decoded:
+                case SendInLineNotYetAdvanced():
+                    return Err(
+                        _line_recorded(
+                            await broker.send_in_line_record_async(decoded), answers,
+                        ),
+                    )
+                case _:
+                    return _row_answer(decoded, answers)
+
+
+def _line_recorded[T, C](
+    answer: SendInLineRecordAnswer,
+    answers: TaskSendAnswers[T, C],
+) -> TaskSendInStatementError[T, C] | TaskSendInHandleConnectFailed:
+    '''The error after the read of the failure record of an advance: the
+    refusal as not yet advanced standing, the failed migration, or the
+    refusal of the core call. A refused call follows a statement that wrote
+    nothing. Pure.'''
+    match answer:
+        case SendInLineNotYetAdvanced() | SendInLineMigrationFailed():
+            return statement_error(answer, None, answers)
+        case _:
+            return _call_refused(answer)
 
 
 def _found_id(found: FoundInstallation) -> UUID | None:
@@ -652,18 +737,18 @@ def _rechecked(
             return _call_refused(answer)
 
 
-def _statement_answer[T, C](
+def _decoded(
     prepared: SendInPrepared,
     answer: StatementRow | StatementRowCount,
     database: DeclaredAppDatabase,
-    answers: TaskSendAnswers[T, C],
-) -> Result[TaskSendQueued[T, C], TaskSendInStatementError[T, C]]:
-    '''The answer of a statement that gave rows. Pure.'''
+) -> SendInQueued | SendInFailureRecord | TaskSendInRowRefused:
+    '''The decode of a statement that gave rows. Pure. A row whose values do
+    not fit the columns raises `CoreDefect`.'''
     match answer:
         case StatementRow():
-            return _row_answer(prepared, answer, database, answers)
+            return decode_send_in(prepared, answer.values, database)
         case StatementRowCount(count=count):
-            return Err(_row_count_refused(database.name, count))
+            return _row_count_refused(database.name, count)
         case _ as unreachable:
             assert_never(unreachable)
 
@@ -685,6 +770,7 @@ def _failure_error[T, C](
             | SendInLineNewer()
             | SendInLineSuperseded()
             | SendInLineNotYetAdvanced()
+            | SendInLineMigrationFailed()
             | SendInOtherInstallation()
             | SendInSchemaMissing()
             | SendInLineNotRead()

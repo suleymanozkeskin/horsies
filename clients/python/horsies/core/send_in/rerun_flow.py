@@ -13,7 +13,13 @@ A rerun, in order:
    or the error that ends the rerun;
 6. the second statement on the caller's connection: the new task, or the
    recorded refusal of the source. Its row is `Queued` or the refusal. A
-   driver error of either statement is classified by its SQLSTATE.
+   driver error of either statement is classified by its SQLSTATE;
+7. after a statement that the line refused as not yet advanced (it wrote
+   nothing), the read of the failure record of the advance
+   (`CoreHandle.rerun_in_line_record`): a migration of the advance that
+   failed for good gives `RerunInReleaseLineMigrationFailed`; any other
+   answer keeps `RerunInReleaseLineNotYetAdvanced`. This read comes before
+   the error returns.
 
 Nothing here commits, rolls back, or changes a setting of the caller's
 transaction. No step reruns.
@@ -50,6 +56,7 @@ from horsies._core import (
     RerunCommandRecord,
     RerunInClientFamilyMismatchRecord,
     RerunInIdempotencyKeyRefusedRecord,
+    RerunInLineMigrationFailed,
     RerunInReadPrepared,
     RerunInRefusedRecord,
     RerunInRetryCodeNotDeclaredRecord,
@@ -84,6 +91,7 @@ from horsies.core.brokers.postgres import (
     RerunCommandResultAnswer,
     PostgresBroker,
     RerunInFailureRecord,
+    RerunInLineRecordAnswer,
     RerunInPrepareAnswer,
     RerunRefusalRecord,
 )
@@ -120,6 +128,7 @@ from horsies.core.send_in.rerun_types import (
     RerunInHandleConnectFailed,
     RerunInHorsiesSchemaMissing,
     RerunInIdempotencyKeyRefused,
+    RerunInReleaseLineMigrationFailed,
     RerunInReleaseLineNewer,
     RerunInReleaseLineSuperseded,
     RerunInReleaseLineNotRead,
@@ -418,6 +427,19 @@ def statement_error(
                 transaction_after=after,
                 retry=retry,
             )
+        case RerunInLineMigrationFailed():
+            return RerunInReleaseLineMigrationFailed(
+                from_line=record.from_line,
+                to_line=record.to_line,
+                own_line=record.own_line,
+                version=record.version,
+                sqlstate=record.sqlstate,
+                failure=record.failure,
+                failed_at=record.failed_at,
+                message=record.message,
+                transaction_after=after,
+                retry=retry,
+            )
         case SendInOtherInstallation(
             database=database, expected=expected, found=found, message=message,
         ):
@@ -531,6 +553,7 @@ def _failure_error(
             | SendInLineNewer()
             | SendInLineSuperseded()
             | SendInLineNotYetAdvanced()
+            | RerunInLineMigrationFailed()
             | SendInOtherInstallation()
             | RerunInClientFamilyMismatchRecord()
             | RerunInUnknownStoredFamilyRecord()
@@ -559,10 +582,11 @@ def _decided(
     answer: StatementRow | StatementRowCount,
     database: DeclaredAppDatabase,
     request: RerunInRequest,
-) -> Result[RerunInWritePrepared, RerunInStatementError]:
+) -> Result[RerunInWritePrepared, RerunInStatementError | SendInLineNotYetAdvanced]:
     '''The second statement that the core decides from the row of the first,
-    or the error that ends the rerun. A row whose values do not fit the
-    columns raises `CoreDefect`.'''
+    or the error that ends the rerun. The refusal as not yet advanced is
+    given as the core's record, for the read of the failure record of the
+    advance. A row whose values do not fit the columns raises `CoreDefect`.'''
     match answer:
         case StatementRowCount(count=count):
             return Err(_row_count_refused(database.name, count))
@@ -580,16 +604,17 @@ def _decided(
         case RerunInWritePrepared():
             return Ok(decision)
         case record:
-            return Err(statement_error(record, None))
+            return Err(_error_or_line_record(record))
 
 
 def _queued(
     write: RerunInWritePrepared,
     answer: StatementRow | StatementRowCount,
     database: DeclaredAppDatabase,
-) -> Result[RerunQueued, RerunInStatementError]:
-    '''The result of the second statement's row. A row whose values do not fit
-    the columns raises `CoreDefect`.'''
+) -> Result[RerunQueued, RerunInStatementError | SendInLineNotYetAdvanced]:
+    '''The result of the second statement's row. The refusal as not yet
+    advanced is given as the core's record, as in `_decided`. A row whose
+    values do not fit the columns raises `CoreDefect`.'''
     match answer:
         case StatementRowCount(count=count):
             return Err(_row_count_refused(database.name, count))
@@ -601,7 +626,93 @@ def _queued(
         case SendInQueued(command_id=command_id):
             return Ok(Queued(CommandId(command_id, RERUN_ANSWERS)))
         case record:
-            return Err(statement_error(record, None))
+            return Err(_error_or_line_record(record))
+
+
+def _error_or_line_record(
+    record: RerunInFailureRecord,
+) -> RerunInStatementError | SendInLineNotYetAdvanced:
+    '''The error of `record`, or `record` itself when it is the refusal as not
+    yet advanced: its stage is needed to read the failure record of the
+    advance. Pure.'''
+    match record:
+        case SendInLineNotYetAdvanced():
+            return record
+        case _:
+            return statement_error(record, None)
+
+
+def _line_recorded(
+    answer: RerunInLineRecordAnswer,
+) -> RerunInStatementError | RerunInHandleConnectFailed:
+    '''The error after the read of the failure record of an advance: the
+    refusal as not yet advanced standing, the failed migration, or the
+    refusal of the core call. A refused call follows a statement that wrote
+    nothing. Pure.'''
+    match answer:
+        case SendInLineNotYetAdvanced() | RerunInLineMigrationFailed():
+            return statement_error(answer, None)
+        case _:
+            return _call_refused(answer)
+
+
+def _settled_blocking(
+    broker: PostgresBroker,
+    error: RerunInStatementError | SendInLineNotYetAdvanced,
+) -> RerunInStatementError | RerunInHandleConnectFailed:
+    '''`error`, or after the refusal as not yet advanced the error of the
+    read of the failure record of the advance.'''
+    match error:
+        case SendInLineNotYetAdvanced():
+            return _line_recorded(broker.rerun_in_line_record(error))
+        case _:
+            return error
+
+
+async def _settled_async(
+    broker: PostgresBroker,
+    error: RerunInStatementError | SendInLineNotYetAdvanced,
+) -> RerunInStatementError | RerunInHandleConnectFailed:
+    '''`_settled_blocking` on the event loop.'''
+    match error:
+        case SendInLineNotYetAdvanced():
+            return _line_recorded(await broker.rerun_in_line_record_async(error))
+        case _:
+            return error
+
+
+def _driver_error_blocking(
+    broker: PostgresBroker,
+    database: DeclaredAppDatabase,
+    answer: StatementDriverFailed,
+) -> RerunInStatementError | RerunInHandleConnectFailed:
+    '''The error of a statement that the driver failed: the core's
+    classification, then the read of the failure record of the advance when
+    the line refused as not yet advanced.'''
+    failure = broker.rerun_in_failure(
+        database, answer.sql_state, connection_lost=answer.connection_lost,
+    )
+    match failure:
+        case SendInLineNotYetAdvanced():
+            return _line_recorded(broker.rerun_in_line_record(failure))
+        case _:
+            return _failure_error(failure, answer, database)
+
+
+async def _driver_error_async(
+    broker: PostgresBroker,
+    database: DeclaredAppDatabase,
+    answer: StatementDriverFailed,
+) -> RerunInStatementError | RerunInHandleConnectFailed:
+    '''`_driver_error_blocking` on the event loop.'''
+    failure = await broker.rerun_in_failure_async(
+        database, answer.sql_state, connection_lost=answer.connection_lost,
+    )
+    match failure:
+        case SendInLineNotYetAdvanced():
+            return _line_recorded(await broker.rerun_in_line_record_async(failure))
+        case _:
+            return _failure_error(failure, answer, database)
 
 
 def rerun_in_blocking(
@@ -630,29 +741,27 @@ def rerun_in_blocking(
             pass
     read_answer = run_blocking(transaction.connection, read.statement)
     match read_answer:
-        case StatementDriverFailed(sql_state=sql_state, connection_lost=connection_lost):
-            failure = broker.rerun_in_failure(
-                database, sql_state, connection_lost=connection_lost,
-            )
-            return Err(_failure_error(failure, read_answer, database))
+        case StatementDriverFailed():
+            return Err(_driver_error_blocking(broker, database, read_answer))
         case StatementRow() | StatementRowCount():
             pass
         case _ as unreachable:
             assert_never(unreachable)
     match _decided(read, read_answer, database, request):
-        case Err() as stopped:
-            return stopped
+        case Err(err_value=error):
+            return Err(_settled_blocking(broker, error))
         case Ok(ok_value=write):
             pass
     write_answer = run_blocking(transaction.connection, write.statement)
     match write_answer:
-        case StatementDriverFailed(sql_state=sql_state, connection_lost=connection_lost):
-            failure = broker.rerun_in_failure(
-                database, sql_state, connection_lost=connection_lost,
-            )
-            return Err(_failure_error(failure, write_answer, database))
+        case StatementDriverFailed():
+            return Err(_driver_error_blocking(broker, database, write_answer))
         case StatementRow() | StatementRowCount():
-            return _queued(write, write_answer, database)
+            match _queued(write, write_answer, database):
+                case Ok(ok_value=queued):
+                    return Ok(queued)
+                case Err(err_value=error):
+                    return Err(_settled_blocking(broker, error))
         case _ as unreachable:
             assert_never(unreachable)
 
@@ -682,29 +791,27 @@ async def rerun_in_async(
             pass
     read_answer = await run_async(transaction.connection, read.statement)
     match read_answer:
-        case StatementDriverFailed(sql_state=sql_state, connection_lost=connection_lost):
-            failure = await broker.rerun_in_failure_async(
-                database, sql_state, connection_lost=connection_lost,
-            )
-            return Err(_failure_error(failure, read_answer, database))
+        case StatementDriverFailed():
+            return Err(await _driver_error_async(broker, database, read_answer))
         case StatementRow() | StatementRowCount():
             pass
         case _ as unreachable:
             assert_never(unreachable)
     match _decided(read, read_answer, database, request):
-        case Err() as stopped:
-            return stopped
+        case Err(err_value=error):
+            return Err(await _settled_async(broker, error))
         case Ok(ok_value=write):
             pass
     write_answer = await run_async(transaction.connection, write.statement)
     match write_answer:
-        case StatementDriverFailed(sql_state=sql_state, connection_lost=connection_lost):
-            failure = await broker.rerun_in_failure_async(
-                database, sql_state, connection_lost=connection_lost,
-            )
-            return Err(_failure_error(failure, write_answer, database))
+        case StatementDriverFailed():
+            return Err(await _driver_error_async(broker, database, write_answer))
         case StatementRow() | StatementRowCount():
-            return _queued(write, write_answer, database)
+            match _queued(write, write_answer, database):
+                case Ok(ok_value=queued):
+                    return Ok(queued)
+                case Err(err_value=error):
+                    return Err(await _settled_async(broker, error))
         case _ as unreachable:
             assert_never(unreachable)
 

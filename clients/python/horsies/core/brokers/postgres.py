@@ -92,10 +92,12 @@ from horsies._core import (
     RerunPolicyRecord,
     RerunSourceAbsentRecord,
     RerunSourceCorruptRecord,
+    RerunInLineMigrationFailed,
     RerunSourceLiveRecord,
     SendInClassNotRegistered,
     SendInHandleFailed,
     SendInKeyConflict,
+    SendInLineMigrationFailed,
     SendInLineNewer,
     SendInLineNotRead,
     SendInLineNotYetAdvanced,
@@ -925,6 +927,7 @@ type SendInFailureRecord = (
     | SendInLineNewer
     | SendInLineSuperseded
     | SendInLineNotYetAdvanced
+    | SendInLineMigrationFailed
     | SendInOtherInstallation
     | SendInSchemaMissing
     | SendInLineNotRead
@@ -932,6 +935,17 @@ type SendInFailureRecord = (
     | SendInRowRefused
 )
 """The core's record of a send error after its statement."""
+type SendInLineRecordAnswer = (
+    SendInLineNotYetAdvanced | SendInLineMigrationFailed | CoreCallRefusal
+)
+"""What the read of the failure record of an advance gives after a statement
+that the line refused as not yet advanced: the refusal standing, the record
+of a migration that failed for good, or the refusal of the core call."""
+type RerunInLineRecordAnswer = (
+    SendInLineNotYetAdvanced | RerunInLineMigrationFailed | CoreCallRefusal
+)
+"""The answer of `rerun_in_line_record`, as `SendInLineRecordAnswer` for a
+rerun."""
 type CommandResultAnswer = (
     CommandEnqueuedRecord
     | CommandKeyReplayedRecord
@@ -955,6 +969,7 @@ type RerunInFailureRecord = (
     | SendInLineNewer
     | SendInLineSuperseded
     | SendInLineNotYetAdvanced
+    | RerunInLineMigrationFailed
     | SendInOtherInstallation
     | RerunInClientFamilyMismatchRecord
     | RerunInUnknownStoredFamilyRecord
@@ -1644,6 +1659,54 @@ class PostgresBroker:
         '''The awaitable form of `recheck_send_in`.'''
         try:
             return await self._core_handle.recheck_send_in_async(prepared, found)
+        except CoreError as exc:
+            return call_refusal_or_raise(exc)
+
+    def send_in_line_record(
+        self, record: SendInLineNotYetAdvanced,
+    ) -> SendInLineRecordAnswer:
+        """After the statement answered `record`, the refusal as not yet
+        advanced, read the failure record of the advance
+        (`CoreHandle.send_in_line_record`), on the calling thread: `SendInLineMigrationFailed`
+        when the stored line records a migration of it that failed for good,
+        else `record` again. Reads only. The caller checks first that no event
+        loop runs on this thread. Raises `ForkedAfterCoreStart` and
+        `CoreStopped`."""
+        try:
+            return self._core_handle.send_in_line_record(record)
+        except CoreError as exc:
+            return call_refusal_or_raise(exc)
+
+    async def send_in_line_record_async(
+        self, record: SendInLineNotYetAdvanced,
+    ) -> SendInLineRecordAnswer:
+        '''The awaitable form of `send_in_line_record`.'''
+        try:
+            return await self._core_handle.send_in_line_record_async(record)
+        except CoreError as exc:
+            return call_refusal_or_raise(exc)
+
+    def rerun_in_line_record(
+        self, record: SendInLineNotYetAdvanced,
+    ) -> RerunInLineRecordAnswer:
+        """After the statement answered `record`, the refusal as not yet
+        advanced, read the failure record of the advance
+        (`CoreHandle.rerun_in_line_record`), on the calling thread: `RerunInLineMigrationFailed`
+        when the stored line records a migration of it that failed for good,
+        else `record` again. Reads only. The caller checks first that no event
+        loop runs on this thread. Raises `ForkedAfterCoreStart` and
+        `CoreStopped`."""
+        try:
+            return self._core_handle.rerun_in_line_record(record)
+        except CoreError as exc:
+            return call_refusal_or_raise(exc)
+
+    async def rerun_in_line_record_async(
+        self, record: SendInLineNotYetAdvanced,
+    ) -> RerunInLineRecordAnswer:
+        '''The awaitable form of `rerun_in_line_record`.'''
+        try:
+            return await self._core_handle.rerun_in_line_record_async(record)
         except CoreError as exc:
             return call_refusal_or_raise(exc)
 

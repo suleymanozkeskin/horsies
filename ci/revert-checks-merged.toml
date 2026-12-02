@@ -421,13 +421,19 @@ timeout_minutes = 45
 [[check]]
 id = "s8-12-schedule-fire-advanced-is-refused"
 file = "core/src/worker/scheduler/state.rs"
-find = '''            WriteFailure::LineAdvanced { past, cause } => Self::ReleaseLineAdvanced {
+find = '''            WriteFailure::LineAdvanced {
+                past: PastLine::Newer { stored },
+                cause,
+            } => Self::ReleaseLineNewer {
                 schedule_name,
-                past,
+                stored,
                 own_line: RELEASE_LINE,
                 cause,
             },'''
-replace = '''            WriteFailure::LineAdvanced { cause, .. } => Self::Refused {
+replace = '''            WriteFailure::LineAdvanced {
+                past: PastLine::Newer { .. },
+                cause,
+            } => Self::Refused {
                 schedule_name,
                 cause,
             },'''

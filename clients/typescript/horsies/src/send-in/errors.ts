@@ -120,6 +120,21 @@ export interface TaskSendInReleaseLineNotYetAdvanced extends SendInErrorFields<"
   readonly ownLine: number;
 }
 
+/**
+ * The advance to this build's line (`ownLine`), from `fromLine` to `toLine`, stopped: the stored line records a
+ * migration of the advance (`version`) that failed for good, with the SQLSTATE `sqlstate`, the text `failure` and the
+ * instant `failedAt`. No worker tries the advance again. The statement wrote nothing.
+ */
+export interface TaskSendInReleaseLineMigrationFailed extends SendInErrorFields<"releaseLineMigrationFailed", typeof TaskSendInErrorCode.RELEASE_LINE_MIGRATION_FAILED> {
+  readonly fromLine: number;
+  readonly toLine: number;
+  readonly ownLine: number;
+  readonly version: bigint;
+  readonly sqlstate: string;
+  readonly failure: string;
+  readonly failedAt: string;
+}
+
 /** The statement ran on a horsies database of another installation than the app's handle. It wrote nothing. */
 export interface TaskSendInTransactionOnOtherDatabase extends SendInErrorFields<"transactionOnOtherDatabase", typeof TaskSendInErrorCode.TRANSACTION_ON_OTHER_DATABASE> {
   readonly database: string;
@@ -199,6 +214,7 @@ export type TaskSendInError =
   | TaskSendInReleaseLineNewer
   | TaskSendInReleaseLineSuperseded
   | TaskSendInReleaseLineNotYetAdvanced
+  | TaskSendInReleaseLineMigrationFailed
   | TaskSendInTransactionOnOtherDatabase
   | TaskSendInRefused
   | TaskSendInHorsiesSchemaMissing
@@ -361,6 +377,18 @@ function detailError(
       };
     case "releaseLineNotYetAdvanced":
       return { kind: detail.kind, ...coded(fields, TaskSendInErrorCode.RELEASE_LINE_NOT_YET_ADVANCED), stored: lineStage(detail.stored), ownLine: detail.ownLine };
+    case "releaseLineMigrationFailed":
+      return {
+        kind: detail.kind,
+        ...coded(fields, TaskSendInErrorCode.RELEASE_LINE_MIGRATION_FAILED),
+        fromLine: detail.fromLine,
+        toLine: detail.toLine,
+        ownLine: detail.ownLine,
+        version: detail.version,
+        sqlstate: detail.sqlstate,
+        failure: detail.failure,
+        failedAt: detail.failedAt,
+      };
     case "transactionOnOtherDatabase":
       return {
         kind: detail.kind,

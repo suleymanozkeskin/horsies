@@ -154,7 +154,8 @@ pub(crate) async fn begin_requested_advance(
 
 /// The database of `pool` as an advance from the line before this build's
 /// line to this line that migrates: the stored stage is `MIGRATING`, and the
-/// fence admits no line (this build's line answers `55H02`), as
+/// fence admits no line (this build's line answers `55H02`) and names that
+/// stage (`horsies_release_line_fence_migrating`), as
 /// `horsies_begin_line_migration` leaves it.
 pub(crate) async fn migrating_to_this_build_behind_the_fence(pool: &sql::TestPool) {
     let from = crate::broker::release_line::RELEASE_LINE.as_sql() - 1;
@@ -163,13 +164,7 @@ pub(crate) async fn migrating_to_this_build_behind_the_fence(pool: &sql::TestPoo
         "UPDATE horsies_release_line \
          SET state = 'MIGRATING', settled_line = {from}, target_line = {own}, \
              requested_at = now(), requested_by = 'release line test', migrating_at = now();
-         CREATE OR REPLACE FUNCTION horsies_release_line_fence_answer(p_line integer) RETURNS text
-         LANGUAGE plpgsql VOLATILE AS $$
-         BEGIN
-             IF p_line <= {from} THEN RETURN 'LINE_ADVANCED';
-             ELSE RETURN 'LINE_NOT_YET_ADVANCED';
-             END IF;
-         END $$;",
+         SELECT horsies_release_line_fence_migrating({from}, {own});",
         own = crate::broker::release_line::RELEASE_LINE.as_sql(),
     ))
     .execute(pool)

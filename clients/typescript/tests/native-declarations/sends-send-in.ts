@@ -15,6 +15,7 @@ import type {
   SendInAnswerRecord,
   SendInErrorDetail,
   SendInErrorRecord,
+  SendInLineRecord,
   SendInPreparation,
   SendInRecheckRecord,
   SendInRetryName,
@@ -30,6 +31,7 @@ export const prepareSendInMatches: SameFunction<typeof Generated.prepareSendIn, 
 export const sendInAnswerMatches: SameFunction<typeof Generated.sendInAnswer, SendInAddon["sendInAnswer"]> = true;
 export const sendInFailureMatches: SameFunction<typeof Generated.sendInFailure, SendInAddon["sendInFailure"]> = true;
 export const sendInRecheckMatches: SameFunction<typeof Generated.sendInRecheck, SendInAddon["sendInRecheck"]> = true;
+export const sendInLineRecordMatches: SameFunction<typeof Generated.sendInLineRecord, SendInAddon["sendInLineRecord"]> = true;
 export const commandResultMatches: SameFunction<typeof Generated.commandResult, SendInAddon["commandResult"]> = true;
 
 export const checkAppDatabasesMatches: SameFunction<typeof Generated.checkAppDatabases, SendInAddon["checkAppDatabases"]> =
@@ -52,6 +54,7 @@ export const errorMatches: Mutual<Generated.SendInErrorRecord, SendInErrorRecord
 export const preparationMatches: Mutual<Generated.SendInPreparation, SendInPreparation> = true;
 export const answerMatches: Mutual<Generated.SendInAnswerRecord, SendInAnswerRecord> = true;
 export const recheckMatches: Mutual<Generated.SendInRecheckRecord, SendInRecheckRecord> = true;
+export const lineRecordMatches: Mutual<Generated.SendInLineRecord, SendInLineRecord> = true;
 export const resultMatches: Mutual<Generated.CommandResultRecord, CommandResultRecord> = true;
 export const readErrorMatches: Mutual<Generated.CommandReadErrorDetail, CommandReadErrorDetail> = true;
 export const readMatches: Mutual<Generated.CommandRead, CommandRead> = true;

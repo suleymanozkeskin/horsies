@@ -79,10 +79,13 @@ CREATE INDEX horsies_command_answers_expiry_idx
 --
 -- Guarantee, in this order:
 -- 1. The write fence (horsies_release_line_fence(p_release_line)) runs before any other check, read or lock.
---    LINE_ADVANCED returns RELEASE_LINE_SUPERSEDED while the advance away from p_release_line migrates
---    (state MIGRATING, settled line = p_release_line) and RELEASE_LINE_NEWER otherwise (the database is at a line
---    above p_release_line); LINE_NOT_YET_ADVANCED returns RELEASE_LINE_NOT_YET_ADVANCED. Each carries the stored line
---    (stored_state, stored_settled_line, stored_target_line; all NULL when no line has settled). Nothing is written.
+--    A refusal takes its outcome and its line from the stage that the fence answer was built from
+--    (horsies_release_line_fence_stage), never from the row of the caller's snapshot. LINE_ADVANCED returns
+--    RELEASE_LINE_SUPERSEDED while the advance away from p_release_line migrates (stage MIGRATING, settled line =
+--    p_release_line) and RELEASE_LINE_NEWER otherwise (the database is at a line above p_release_line);
+--    LINE_NOT_YET_ADVANCED returns RELEASE_LINE_NOT_YET_ADVANCED. Each carries that stage (stored_state,
+--    stored_settled_line, stored_target_line; SETTLED or MIGRATING; all NULL when no line has settled). Nothing is
+--    written.
 -- 2. The installation: the stored id of horsies_installation must be p_installation_id. Another id, or no row,
 --    returns OTHER_INSTALLATION with the stored id in found_installation_id (NULL when the table holds no row).
 --    Nothing is written.
@@ -131,9 +134,9 @@ CREATE INDEX horsies_command_answers_expiry_idx
 -- Snapshot: steps 2 to 5 read in the snapshot of the caller's statement. Under READ COMMITTED it is taken at the start
 --   of the statement. Under REPEATABLE READ or SERIALIZABLE it is the snapshot of the caller's transaction: an
 --   installation row, a retention class or a task committed after it is not seen. A class registered after that
---   snapshot answers REFUSED_RETENTION_CLASS_NOT_REGISTERED; a new transaction sees it. The stored line of a line
---   answer is read in the same snapshot, so it can be older than the transition that the fence answered from; the
---   outcome is always the fence's, which reads the admitted line from its own function body.
+--   snapshot answers REFUSED_RETENTION_CLASS_NOT_REGISTERED; a new transaction sees it. A line answer reads no row:
+--   its outcome and its stage come from the bodies of the fence functions as the current catalog holds them, so they
+--   name the last transition also when the caller's snapshot is older than it.
 CREATE FUNCTION horsies_send_in(
     p_release_line integer,
     p_installation_id uuid,
@@ -175,7 +178,9 @@ CREATE FUNCTION horsies_send_in(
 #variable_conflict use_column
 DECLARE
     v_fence text;
-    v_line horsies_release_line;
+    v_stage_state text;
+    v_stage_settled integer;
+    v_stage_target integer;
     v_stored_installation uuid;
     v_class_kind text;
     v_class_days integer;
@@ -186,16 +191,17 @@ BEGIN
     -- 1. The write fence, before any other check.
     v_fence := horsies_release_line_fence(p_release_line);
     IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
-        SELECT r.* INTO v_line FROM horsies_release_line r WHERE r.only_row;
+        SELECT f.state, f.settled_line, f.target_line INTO v_stage_state, v_stage_settled, v_stage_target
+        FROM horsies_release_line_fence_stage() f;
         RETURN QUERY SELECT
             CASE
-                WHEN v_fence = 'LINE_ADVANCED' AND v_line.state = 'MIGRATING'
-                     AND v_line.settled_line = p_release_line THEN 'RELEASE_LINE_SUPERSEDED'
+                WHEN v_fence = 'LINE_ADVANCED' AND v_stage_state = 'MIGRATING'
+                     AND v_stage_settled = p_release_line THEN 'RELEASE_LINE_SUPERSEDED'
                 WHEN v_fence = 'LINE_ADVANCED' THEN 'RELEASE_LINE_NEWER'
                 ELSE 'RELEASE_LINE_NOT_YET_ADVANCED'
             END::text,
             NULL::uuid, NULL::text, NULL::uuid,
-            v_line.state::text, v_line.settled_line, v_line.target_line;
+            v_stage_state, v_stage_settled, v_stage_target;
         RETURN;
     END IF;
     IF num_nulls(p_installation_id, p_command_id, p_retention_class_key) <> 0 THEN

@@ -39,9 +39,10 @@ use crate::broker::health::{
 use crate::broker::history_reads::{read_history_detail, read_task_result, ResultReaderSeen};
 use crate::broker::release_line::{
     check_line_at_first_operation, classify_missing_function, classify_producer_failure,
-    refused_with_record_on_pool, AdvanceWithdrawn, LineAdmission, LineCheckError, LineCheckMode,
-    LineRole, LineStage, ProducerFailure, ReleaseLineRefusal, StoredLine, UpgradeCancel,
-    UpgradeError, UpgradeOutcome, WithdrawError, RELEASE_LINE,
+    migrating_advance_of, refused_with_record_on_pool, AdvanceWithdrawn, LineAdmission,
+    LineCheckError, LineCheckMode, LineRole, LineStage, PastLine, ProducerFailure,
+    ReleaseLineRefusal, StoredLine, UpgradeCancel, UpgradeError, UpgradeOutcome, WithdrawError,
+    RELEASE_LINE,
 };
 use crate::broker::result_types::{
     BrokerCheckCause, BrokerOperationSource, DatabaseOperationError, DatabaseResult, RawResultRead,
@@ -1450,22 +1451,28 @@ impl PostgresBroker {
     }
 
     /// The error of `refusal`, which a process met outside the check at the
-    /// first operation (the take of the liveness lock): a refusal as not yet
-    /// advanced whose stored line migrates reads the failure record once on
-    /// the session-work pool ([`refused_with_record_on_pool`]); a recorded
-    /// failure is [`LineCheckError::MigrationFailed`]. No record, a read that
-    /// fails and pools that cannot open (logged) keep the refusal. Reads only.
+    /// first operation (the take of the liveness lock, the line watch of a
+    /// running worker, a statement in the caller's transaction): a refusal
+    /// as not yet advanced whose stored line migrates from a line below the
+    /// refused line reads the failure record once on the session-work pool
+    /// ([`refused_with_record_on_pool`]); a recorded failure is
+    /// [`LineCheckError::MigrationFailed`]. No record, a read that fails and
+    /// pools that cannot open (logged) keep the refusal. Every other refusal
+    /// opens no pool, reads nothing and logs nothing. Reads only.
     pub(crate) async fn refused_with_record(&self, refusal: ReleaseLineRefusal) -> LineCheckError {
-        match self.core.pools() {
-            Ok(open) => refused_with_record_on_pool(open.pools().session_work(), refusal).await,
-            Err(cause) => {
-                tracing::warn!(
-                    %cause,
-                    "the pools did not open for the read of a failure record: {cause}; the \
-                     refusal stays as it is",
-                );
-                LineCheckError::Refused(refusal)
-            }
+        match migrating_advance_of(&refusal) {
+            None => LineCheckError::Refused(refusal),
+            Some(_advance) => match self.core.pools() {
+                Ok(open) => refused_with_record_on_pool(open.pools().session_work(), refusal).await,
+                Err(cause) => {
+                    tracing::warn!(
+                        %cause,
+                        "the pools did not open for the read of a failure record: {cause}; the \
+                         refusal stays as it is",
+                    );
+                    LineCheckError::Refused(refusal)
+                }
+            },
         }
     }
 
@@ -1998,9 +2005,9 @@ impl PostgresBroker {
     /// against them before the write.
     ///
     /// Errors: as the rerun in its transaction,
-    /// [`RerunError::ReleaseLineAdvanced`] when a statement met a missing
-    /// function or table and the stored release line moved past this build's
-    /// line (one read of the line, before the deadline of the rerun), and
+    /// [`RerunError::ReleaseLineNewer`] or [`RerunError::ReleaseLineSuperseded`]
+    /// when a statement met a missing function or table and the stored
+    /// release line moved past this build's line (one read of the line, before the deadline of the rerun), and
     /// [`RerunError::PoolSettings`] when a closed handle cannot open its
     /// pools again. After an error nothing committed, except after
     /// `OutcomeUnknown` at `COMMIT`.
@@ -2050,13 +2057,22 @@ impl PostgresBroker {
                 return Err(
                     match classify_missing_function(open.main(), failure, deadline).await {
                         ProducerFailure::Statement(failure) => RerunError::Statement(failure),
-                        ProducerFailure::LineAdvanced { past, cause } => {
-                            RerunError::ReleaseLineAdvanced {
-                                past,
-                                own_line: RELEASE_LINE,
-                                cause,
-                            }
-                        }
+                        ProducerFailure::LineAdvanced {
+                            past: PastLine::Newer { stored },
+                            cause,
+                        } => RerunError::ReleaseLineNewer {
+                            stored,
+                            own_line: RELEASE_LINE,
+                            cause,
+                        },
+                        ProducerFailure::LineAdvanced {
+                            past: PastLine::Superseded { to_line },
+                            cause,
+                        } => RerunError::ReleaseLineSuperseded {
+                            own_line: RELEASE_LINE,
+                            to_line,
+                            cause,
+                        },
                     },
                 );
             }
@@ -2154,8 +2170,10 @@ impl PostgresBroker {
     /// Errors: those of [`PostgresBroker::enqueue`] after its check:
     /// `IdempotencyKeyConflict`, `PayloadMismatch`,
     /// `EnqueueConflictUnverifiable`, the client family check's errors,
-    /// `PoolSettings`, `ReleaseLineAdvanced` (the database admits a newer
-    /// release line, or an advance dropped the function this build calls),
+    /// `PoolSettings`, `ReleaseLineNewer` (the database admits a newer
+    /// release line) or `ReleaseLineSuperseded` (an advance away from this
+    /// build's line migrates; the fence, or a function that the advance
+    /// dropped),
     /// `ReleaseLineNotYetAdvanced` (it admits an older one, or the advance
     /// migrations run), `Statement` (`HR001` or `55H02` when the line read
     /// after the refusal failed), `RowDecode`.

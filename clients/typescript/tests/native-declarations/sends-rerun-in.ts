@@ -14,6 +14,7 @@ import type {
   RerunInErrorDetail,
   RerunInErrorRecord,
   RerunInFacts,
+  RerunInLineRecord,
   RerunInPreparation,
   RerunRefusedRecord,
 } from "../../horsies/src/native/sends/rerun-in.ts";
@@ -23,6 +24,8 @@ export const prepareRerunInMatches: SameFunction<typeof Generated.prepareRerunIn
 export const decideRerunInMatches: SameFunction<typeof Generated.decideRerunIn, RerunInAddon["decideRerunIn"]> = true;
 export const rerunInAnswerMatches: SameFunction<typeof Generated.rerunInAnswer, RerunInAddon["rerunInAnswer"]> = true;
 export const rerunInFailureMatches: SameFunction<typeof Generated.rerunInFailure, RerunInAddon["rerunInFailure"]> = true;
+export const rerunInLineRecordMatches: SameFunction<typeof Generated.rerunInLineRecord, RerunInAddon["rerunInLineRecord"]> =
+  true;
 
 export const rerunCommandResultMatches: SameFunction<typeof Generated.rerunCommandResult, RerunInAddon["rerunCommandResult"]> =
   true;
@@ -37,5 +40,6 @@ export const errorMatches: Mutual<Generated.RerunInErrorRecord, RerunInErrorReco
 export const preparationMatches: Mutual<Generated.RerunInPreparation, RerunInPreparation> = true;
 export const decisionMatches: Mutual<Generated.RerunInDecision, RerunInDecision> = true;
 export const answerMatches: Mutual<Generated.RerunInAnswerRecord, RerunInAnswerRecord> = true;
+export const lineRecordMatches: Mutual<Generated.RerunInLineRecord, RerunInLineRecord> = true;
 export const resultMatches: Mutual<Generated.RerunCommandResultRecord, RerunCommandResultRecord> = true;
 export const readMatches: Mutual<Generated.RerunCommandRead, RerunCommandRead> = true;

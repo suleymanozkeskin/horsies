@@ -12,8 +12,9 @@
 //!   the class rule).
 //! - A write that the fence refused reads the stored line once, before the
 //!   deadline of the write ([`classify_producer_failure`]): `HR001` becomes
-//!   [`BrokerError::ReleaseLineAdvanced`] (the database is at a newer line, or
-//!   an advance away from this build's line migrates: [`PastLine`]) and `55H02`
+//!   [`BrokerError::ReleaseLineNewer`] (the database is at a newer line) or
+//!   [`BrokerError::ReleaseLineSuperseded`] (an advance away from this build's
+//!   line migrates), by [`PastLine`], and `55H02`
 //!   [`BrokerError::ReleaseLineNotYetAdvanced`], each with the stored line
 //!   that the read found. A `55H02` whose stored line migrates reads the
 //!   failure record of the line once more: a recorded failure becomes
@@ -23,7 +24,8 @@
 //!   a missing function (SQLSTATE `42883` or `42P01`) reads the stored line
 //!   once, before the deadline of the write ([`classify_producer_failure`]):
 //!   when the database moved past this build's line, the failure is
-//!   [`BrokerError::ReleaseLineAdvanced`] (`RerunError::ReleaseLineAdvanced`
+//!   [`BrokerError::ReleaseLineNewer`] or [`BrokerError::ReleaseLineSuperseded`]
+//!   (`RerunError::ReleaseLineNewer` or `RerunError::ReleaseLineSuperseded`
 //!   for a rerun); else it stays as it was.
 //! - Every handle reads the stored line at its first operation and before
 //!   any migration, in every schema mode
@@ -51,9 +53,9 @@ use upgrade::database::read_failure_record;
 use upgrade::MigrationFailureRecord;
 
 pub(crate) use boot::{
-    check_line_at_first_operation, line_verdict_under_install_lock, read_line_in, read_line_on,
-    refused_with_record_on_pool, LineAdmission, LineCheckError, LineCheckMode, LineReadError,
-    LineReading, LineRole, LockedLineReadError, LockedLineVerdict,
+    check_line_at_first_operation, line_verdict_under_install_lock, migrating_advance_of,
+    read_line_in, read_line_on, refused_with_record_on_pool, LineAdmission, LineCheckError,
+    LineCheckMode, LineReadError, LineReading, LineRole, LockedLineReadError, LockedLineVerdict,
 };
 // The holder of a stored reading, for the tests of the readers of the line:
 // the monitoring app and the schema install.
@@ -74,6 +76,13 @@ pub(crate) use upgrade::{upgrade_settle_under_install_lock, InstallLineVerdict};
 pub struct ReleaseLine(NonZeroU16);
 
 impl ReleaseLine {
+    /// The line `line`. Every `NonZeroU16` is a line, so this never fails;
+    /// a client bridge checks its own number into a `NonZeroU16` at its
+    /// boundary. Pure.
+    pub const fn new(line: NonZeroU16) -> Self {
+        Self(line)
+    }
+
     /// The value of the line.
     pub const fn get(self) -> u16 {
         self.0.get()
@@ -595,7 +604,8 @@ pub(crate) async fn classify_write_failure(
 
 /// The broker error of a producer write of this build that failed with
 /// `failure` ([`classify_write_failure`] on `pool` before `deadline`):
-/// [`BrokerError::ReleaseLineAdvanced`], [`BrokerError::ReleaseLineNotYetAdvanced`],
+/// [`BrokerError::ReleaseLineNewer`], [`BrokerError::ReleaseLineSuperseded`],
+/// [`BrokerError::ReleaseLineNotYetAdvanced`],
 /// [`BrokerError::ReleaseLineMigrationFailed`] or [`BrokerError::Statement`].
 pub(crate) async fn classify_producer_failure(
     pool: &CorePool,
@@ -604,11 +614,9 @@ pub(crate) async fn classify_producer_failure(
 ) -> BrokerError {
     match classify_write_failure(pool, failure, deadline).await {
         WriteFailure::Statement(failure) => BrokerError::Statement(failure),
-        WriteFailure::LineAdvanced { past, cause } => BrokerError::ReleaseLineAdvanced {
-            past,
-            own_line: RELEASE_LINE,
-            cause: Box::new(cause),
-        },
+        WriteFailure::LineAdvanced { past, cause } => {
+            moved_past_error(past, RELEASE_LINE, Box::new(cause))
+        }
         WriteFailure::LineNotYetAdvanced { stored, cause } => {
             BrokerError::ReleaseLineNotYetAdvanced {
                 stored,
@@ -621,6 +629,29 @@ pub(crate) async fn classify_producer_failure(
         WriteFailure::LineMigrationFailed { failed, .. } => {
             BrokerError::ReleaseLineMigrationFailed(failed)
         }
+    }
+}
+
+/// The broker error of a producer write of the line `own_line` that the
+/// database moved past (`past`), refused with `cause`:
+/// [`BrokerError::ReleaseLineNewer`] for [`PastLine::Newer`],
+/// [`BrokerError::ReleaseLineSuperseded`] for [`PastLine::Superseded`]. Pure.
+pub(crate) fn moved_past_error(
+    past: PastLine,
+    own_line: ReleaseLine,
+    cause: Box<StatementFailure>,
+) -> BrokerError {
+    match past {
+        PastLine::Newer { stored } => BrokerError::ReleaseLineNewer {
+            stored,
+            own_line,
+            cause,
+        },
+        PastLine::Superseded { to_line } => BrokerError::ReleaseLineSuperseded {
+            own_line,
+            to_line,
+            cause,
+        },
     }
 }
 
@@ -765,7 +796,8 @@ pub(crate) enum WriteLineRefusal {
 /// Pure.
 ///
 /// - The fence and the missing function after the line read:
-///   [`BrokerError::ReleaseLineAdvanced`] is advanced,
+///   [`BrokerError::ReleaseLineNewer`] and
+///   [`BrokerError::ReleaseLineSuperseded`] are advanced,
 ///   [`BrokerError::ReleaseLineNotYetAdvanced`] is not yet advanced.
 /// - The check at the first operation of the handle
 ///   ([`BrokerError::ReleaseLine`]): a newer database and an advance away
@@ -775,8 +807,16 @@ pub(crate) enum WriteLineRefusal {
 /// - Every other error: not a line refusal.
 pub(crate) fn write_line_refusal(error: &BrokerError) -> WriteLineRefusal {
     let refused = match error {
-        BrokerError::ReleaseLineAdvanced { past, own_line, .. } => RefusedWriteLine::Advanced {
-            past: *past,
+        BrokerError::ReleaseLineNewer {
+            stored, own_line, ..
+        } => RefusedWriteLine::Advanced {
+            past: PastLine::Newer { stored: *stored },
+            own_line: *own_line,
+        },
+        BrokerError::ReleaseLineSuperseded {
+            own_line, to_line, ..
+        } => RefusedWriteLine::Advanced {
+            past: PastLine::Superseded { to_line: *to_line },
             own_line: *own_line,
         },
         BrokerError::ReleaseLineNotYetAdvanced {

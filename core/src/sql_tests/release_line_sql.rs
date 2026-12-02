@@ -5,7 +5,9 @@
 //! answer of that transition; a transition waits until every transaction
 //! that called the fence ended; a take that read the settled line before a
 //! request committed stops the start of the migrations; the start refuses a
-//! transaction that is not READ COMMITTED.
+//! transaction that is not READ COMMITTED; a function of the caller's
+//! transaction whose snapshot is older than a transition answers the line
+//! stage of the fence, not the row of its snapshot.
 
 use tokio_postgres::error::SqlState;
 
@@ -77,6 +79,142 @@ fn held_below_next_line_sql() -> String {
 
 /// The state of the stored line.
 const STATE_SQL: &str = "SELECT state FROM horsies_release_line_state()";
+
+/// Settles the advance to the next line; answers its outcome.
+fn settle_sql() -> String {
+    format!("SELECT horsies_settle_line_advance({})", own_line() + 1)
+}
+
+/// The stored row as the snapshot of the reading transaction holds it:
+/// `state:settled_line`.
+const ROW_SQL: &str =
+    "SELECT r.state || ':' || r.settled_line FROM horsies_release_line r WHERE r.only_row";
+
+/// A function of the caller's transaction that calls the write fence first:
+/// its name and the count of its arguments after the release line.
+struct CallerTransactionFunction {
+    name: &'static str,
+    arguments_after_the_line: usize,
+}
+
+/// The line answer of `function` called with this build's line and every
+/// other argument NULL (the fence answers before any other check):
+/// `outcome:state:settled_line:target_line`, each `-` when NULL.
+fn line_answer_sql(function: &CallerTransactionFunction) -> String {
+    let nulls = vec!["NULL"; function.arguments_after_the_line].join(", ");
+    format!(
+        "SELECT concat_ws(':', a.outcome, COALESCE(a.stored_state, '-'), \
+         COALESCE(a.stored_settled_line::text, '-'), COALESCE(a.stored_target_line::text, '-')) \
+         FROM {}({}, {nulls}) a",
+        function.name,
+        own_line()
+    )
+}
+
+/// One REPEATABLE READ transaction on `caller` whose snapshot is older than
+/// the transition `transition` that `operator` commits; it calls `function`
+/// and answers its line answer and the row of its snapshot. The transaction
+/// is rolled back.
+async fn line_answer_after(
+    caller: &Session,
+    operator: &Session,
+    function: &CallerTransactionFunction,
+    transition: &str,
+    transition_outcome: &str,
+) -> (String, String) {
+    caller
+        .run_script(
+            "an old snapshot",
+            "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1;",
+        )
+        .await;
+    assert_eq!(text_of(operator, transition).await, transition_outcome);
+    let answer = text_of(caller, &line_answer_sql(function)).await;
+    let row = text_of(caller, ROW_SQL).await;
+    caller.run_script("ROLLBACK", "ROLLBACK").await;
+    (answer, row)
+}
+
+/// A REPEATABLE READ transaction whose snapshot is older than a transition
+/// calls `function`: its outcome and its stage come from the fence, not from
+/// the row of its snapshot.
+///
+/// - The snapshot holds SETTLED at this build's line, and the advance away
+///   from it started its migrations: RELEASE_LINE_SUPERSEDED with the
+///   migrating stage (the row of the snapshot would give
+///   RELEASE_LINE_NEWER with this build's own line).
+/// - The snapshot holds MIGRATING from this build's line, and the advance
+///   settled: RELEASE_LINE_NEWER with the settled next line.
+async fn a_snapshot_older_than_a_transition_answers_the_stage_of_the_fence(
+    function: CallerTransactionFunction,
+) {
+    let database = BaselineDatabase::create(&[]).await;
+    let (caller, operator) = (database.session().await, database.session().await);
+    operator
+        .run_script("a bounded lock wait", TRANSITION_LOCK_WAIT_SQL)
+        .await;
+    assert_eq!(text_of(&operator, &request_sql()).await, "REQUESTED");
+    let own = own_line();
+    let next = own + 1;
+
+    let (answer, row) =
+        line_answer_after(&caller, &operator, &function, &begin_sql(), "MIGRATING").await;
+    assert_eq!(row, format!("ADVANCE_REQUESTED:{own}"), "{}", function.name);
+    assert_eq!(
+        answer,
+        format!("RELEASE_LINE_SUPERSEDED:MIGRATING:{own}:{next}"),
+        "{}",
+        function.name
+    );
+
+    let (answer, row) =
+        line_answer_after(&caller, &operator, &function, &settle_sql(), "SETTLED").await;
+    assert_eq!(row, format!("MIGRATING:{own}"), "{}", function.name);
+    assert_eq!(
+        answer,
+        format!("RELEASE_LINE_NEWER:SETTLED:{next}:-"),
+        "{}",
+        function.name
+    );
+}
+
+#[tokio::test]
+async fn a_send_in_whose_snapshot_is_older_than_a_transition_answers_the_stage_of_the_fence() {
+    a_snapshot_older_than_a_transition_answers_the_stage_of_the_fence(CallerTransactionFunction {
+        name: "horsies_send_in",
+        arguments_after_the_line: 25,
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_rerun_in_read_whose_snapshot_is_older_than_a_transition_answers_the_stage_of_the_fence()
+{
+    a_snapshot_older_than_a_transition_answers_the_stage_of_the_fence(CallerTransactionFunction {
+        name: "horsies_rerun_in_read",
+        arguments_after_the_line: 3,
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_rerun_in_whose_snapshot_is_older_than_a_transition_answers_the_stage_of_the_fence() {
+    a_snapshot_older_than_a_transition_answers_the_stage_of_the_fence(CallerTransactionFunction {
+        name: "horsies_rerun_in",
+        arguments_after_the_line: 24,
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_rerun_in_refusal_whose_snapshot_is_older_than_a_transition_answers_the_stage_of_the_fence(
+) {
+    a_snapshot_older_than_a_transition_answers_the_stage_of_the_fence(CallerTransactionFunction {
+        name: "horsies_rerun_in_refusal",
+        arguments_after_the_line: 6,
+    })
+    .await;
+}
 
 /// A failed case raises with its label, which fails this test with the case
 /// in the error. The case file records its own first line.

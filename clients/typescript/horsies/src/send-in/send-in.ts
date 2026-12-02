@@ -12,6 +12,9 @@
 //    (`sendInRecheck`). When the handle's database holds the id that the statement found (an installation reset after
 //    the handle read its id), the handle keeps that id and the call runs the same statement once more, on it, in the
 //    same transaction; the answer of that second statement is final.
+// 6. when an error is `RELEASE_LINE_NOT_YET_ADVANCED`, the app's handle reads the failure record of the advance once
+//    (`sendInLineRecord`). A recorded migration of the advance that failed for good gives
+//    `RELEASE_LINE_MIGRATION_FAILED`; else the first error stands.
 //
 // The call returns `Queued` when the command is recorded and not refused. A refusal that the statement knows (a key
 // conflict, a retention class that is not registered) returns at the call as `refused`, with the core's id of the
@@ -232,7 +235,7 @@ async function answerOfRow(
     case "failed":
       return answer.error.error.kind === "transactionOnOtherDatabase"
         ? recheckedSend(send, transaction, prepared, answer.error, answer.error.error.found)
-        : err(sendInErrorOf(answer.error, undefined, prepared.readForm));
+        : err(await errorWithLineRecord(send, answer.error, undefined, prepared.readForm));
     default:
       return unreachable(answer, "send-in answer");
   }
@@ -299,7 +302,7 @@ async function runSecondStatement(
     case "queued":
       return ok(answer.commandId);
     case "failed":
-      return err(sendInErrorOf(answer.error, undefined, prepared.readForm));
+      return err(await errorWithLineRecord(send, answer.error, undefined, prepared.readForm));
     default:
       return unreachable(answer, "send-in second answer");
   }
@@ -342,7 +345,34 @@ async function driverFailure(
 ): Promise<TaskSendInError> {
   const failed = await send.failure(database, sqlStateRecord(sqlState));
 
-  return sendInErrorOf(failed.error, driverError, readForm);
+  return errorWithLineRecord(send, failed.error, driverError, readForm);
+}
+
+/**
+ * The send error of `record`. A `releaseLineNotYetAdvanced` record reads the failure record of the advance once: a
+ * recorded failed migration gives `RELEASE_LINE_MIGRATION_FAILED`, else the error of `record` stands. Every other
+ * record gives its error with no read. Effects: at most one read on the app's handle.
+ */
+async function errorWithLineRecord(
+  send: SendInOperations,
+  record: SendInErrorRecord,
+  driverError: Error | undefined,
+  readForm: ReadForm,
+): Promise<TaskSendInError> {
+  if (record.error.kind !== "releaseLineNotYetAdvanced") {
+    return sendInErrorOf(record, driverError, readForm);
+  }
+
+  const line = await send.lineRecord(record.error.stored);
+
+  switch (line.kind) {
+    case "refusalStands":
+      return sendInErrorOf(record, driverError, readForm);
+    case "failed":
+      return sendInErrorOf(line.error, driverError, readForm);
+    default:
+      return unreachable(line, "send-in line record");
+  }
 }
 
 /** The record of a SQLSTATE. Pure. */

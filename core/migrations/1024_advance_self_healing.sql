@@ -144,8 +144,9 @@ $$;
 -- - ADVANCE_REQUESTED to p_to_line, and no session of this database holds the liveness lock of a worker whose
 --   recorded line is below p_to_line or not recorded: writes MIGRATING (migrating_at = statement_timestamp(),
 --   holder_free_seen_at NULL) and replaces the body of horsies_release_line_fence_answer so that it admits no line: a
---   line up to the settled line answers LINE_ADVANCED, a higher line LINE_NOT_YET_ADVANCED. Answers MIGRATING. State
---   and body commit together.
+--   line up to the settled line answers LINE_ADVANCED, a higher line LINE_NOT_YET_ADVANCED
+--   (horsies_release_line_fence_migrating, which also makes horsies_release_line_fence_stage answer MIGRATING from the
+--   settled line to p_to_line). Answers MIGRATING. State and bodies commit together.
 -- - ADVANCE_REQUESTED to p_to_line, and such a worker holds its lock: answers WORKERS_LIVE; changes nothing. The
 --   check runs after the ACCESS EXCLUSIVE lock below is granted, on a snapshot taken after it: a take
 --   (horsies_take_worker_liveness) holds ACCESS SHARE on horsies_release_line until its transaction ends, so every
@@ -215,21 +216,7 @@ BEGIN
         migrating_at = statement_timestamp(),
         holder_free_seen_at = NULL
     WHERE r.only_row;
-    EXECUTE format(
-        $body$CREATE OR REPLACE FUNCTION horsies_release_line_fence_answer(p_line integer) RETURNS text
-    LANGUAGE plpgsql VOLATILE
-    AS $answer$
-BEGIN
-    IF p_line <= %s THEN
-        RETURN 'LINE_ADVANCED';
-    ELSE
-        RETURN 'LINE_NOT_YET_ADVANCED';
-    END IF;
-END
-$answer$
-$body$,
-        v_line.settled_line
-    );
+    PERFORM horsies_release_line_fence_migrating(v_line.settled_line, p_to_line);
     RETURN 'MIGRATING';
 END
 $$;
@@ -239,7 +226,8 @@ $$;
 -- Guarantee:
 -- - MIGRATING to p_to_line: writes SETTLED at p_to_line (settled_at = statement_timestamp(); target_line,
 --   requested_at, requested_by, migrating_at and the failure record NULL) and replaces the body of
---   horsies_release_line_fence_answer so that it admits p_to_line (horsies_release_line_fence_admitting). Answers
+--   horsies_release_line_fence_answer so that it admits p_to_line, and the body of horsies_release_line_fence_stage so
+--   that it answers SETTLED at p_to_line (horsies_release_line_fence_admitting). Answers
 --   SETTLED. The caller runs it in the transaction of the last advance migration, so the settled line, the fence and
 --   the schema of the line commit together.
 -- - MIGRATING to another line: answers OTHER_TARGET; changes nothing.

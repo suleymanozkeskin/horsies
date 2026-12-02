@@ -11,6 +11,8 @@
 // - `rerunInAnswer`: the answer of the row of the second statement. Does no I/O.
 // - `rerunInFailure`: the error of a driver failure of either statement by its SQLSTATE; a missing function or table
 //   reads the stored release line on the app's handle.
+// - `rerunInLineRecord`: after a statement was refused as `RELEASE_LINE_NOT_YET_ADVANCED`, the read of the failure
+//   record of the advance. Reads only.
 // - `rerunCommandResult`: the answer of a rerun command by its command id. Reads only.
 //
 // `decideRerunIn` and `rerunInAnswer` take the same values as the prepare and its facts each time, and build the
@@ -93,6 +95,17 @@ export type RerunInErrorDetail =
       readonly seen: LineAdvanceSeenRecord;
     }
   | { readonly kind: "releaseLineNotYetAdvanced"; readonly stored: ReleaseLineStageRecord; readonly ownLine: number }
+  /** The stored line records a migration of the advance that failed for good. `failedAt` is the core's text of a UTC instant. */
+  | {
+      readonly kind: "releaseLineMigrationFailed";
+      readonly fromLine: number;
+      readonly toLine: number;
+      readonly ownLine: number;
+      readonly version: bigint;
+      readonly sqlstate: string;
+      readonly failure: string;
+      readonly failedAt: string;
+    }
   | {
       readonly kind: "transactionOnOtherDatabase";
       readonly database: string;
@@ -135,6 +148,13 @@ export type RerunInDecision =
 /** The answer of the row of the second statement. */
 export type RerunInAnswerRecord =
   | { readonly kind: "queued"; readonly commandId: string }
+  | { readonly kind: "failed"; readonly error: RerunInErrorRecord };
+
+/** What the failure record of the advance adds to a refusal as `RELEASE_LINE_NOT_YET_ADVANCED`. */
+export type RerunInLineRecord =
+  /** No failed migration is recorded, or the read failed: the refusal as `RELEASE_LINE_NOT_YET_ADVANCED` stands. */
+  | { readonly kind: "refusalStands" }
+  /** The stored line records a migration of the advance that failed for good (`RELEASE_LINE_MIGRATION_FAILED`). */
   | { readonly kind: "failed"; readonly error: RerunInErrorRecord };
 
 /** The answer of a rerun command, as the database records it. */
@@ -184,6 +204,7 @@ export interface RerunInAddon {
     writeRow: CallerRowArg,
   ): NativeEnvelope<RerunInAnswerRecord>;
   rerunInFailure(handle: NativeCoreHandle, database: string, sqlState: SqlStateRecord): Promise<NativeEnvelope<RerunInErrorRecord>>;
+  rerunInLineRecord(handle: NativeCoreHandle, stored: ReleaseLineStageRecord): Promise<NativeEnvelope<RerunInLineRecord>>;
   rerunCommandResult(handle: NativeCoreHandle, commandId: string): Promise<NativeEnvelope<RerunCommandRead>>;
 }
 
@@ -243,6 +264,14 @@ export function rerunInAnswer(values: RerunInValues, readRow: CallerRowArg, writ
 /** The error of a driver failure of a statement of a rerun. A missing function or table reads the stored line. */
 export async function rerunInFailure(handle: CoreHandle, database: string, sqlState: SqlStateRecord): Promise<RerunInErrorRecord> {
   return nativeValueAsync("rerunInFailure", () => rerunInAddon().rerunInFailure(handle.native, database, sqlState));
+}
+
+/**
+ * The failure record of the advance, after a statement of the rerun was refused as `RELEASE_LINE_NOT_YET_ADVANCED` at
+ * the stage `stored`. Reads the app's handle once, only when `stored` migrates from a line below this build's line.
+ */
+export async function rerunInLineRecord(handle: CoreHandle, stored: ReleaseLineStageRecord): Promise<RerunInLineRecord> {
+  return nativeValueAsync("rerunInLineRecord", () => rerunInAddon().rerunInLineRecord(handle.native, stored));
 }
 
 /** The answer of the rerun command `commandId`. Reads only. */

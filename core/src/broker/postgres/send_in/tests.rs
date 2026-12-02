@@ -612,3 +612,145 @@ fn a_command_row_outside_the_contract_is_refused() {
     let refused = recorded_command(&[]).expect_err("no row");
     assert!(refused.to_string().contains("command_result"), "{refused}");
 }
+
+/// The send of a statement that the line refused as not yet advanced while
+/// the advance to this build's line migrates, as its row gives it: the
+/// statement runs in a transaction of the core's own driver, which then
+/// commits (the refusal wrote nothing).
+async fn send_refused_while_the_advance_migrates(
+    fixture: &Fixture,
+) -> TaskSendInError<&'static str> {
+    crate::test_support::migrating_to_this_build_behind_the_fence(&fixture.pool).await;
+    let send = checked("{}", SendKey::Unkeyed, EnqueueRetention::Forever)
+        .send_in_statement(fixture.installation)
+        .unwrap();
+    let mut connection = fixture.core.checkout(CheckoutClass::Batch).await.unwrap();
+    let mut transaction = connection
+        .begin(IsolationLevel::ServerDefault, test_deadline())
+        .await
+        .unwrap();
+    let refusal = send_in(&mut transaction, &send)
+        .await
+        .unwrap()
+        .expect_err("the fence refuses the send");
+    transaction.commit(test_deadline()).await.unwrap();
+    assert_eq!(
+        written(&fixture.pool, send.command_id().as_uuid()).await,
+        (0, 0, 0)
+    );
+    refusal.into_error(core_database(), send.command_id())
+}
+
+/// A send refused as not yet advanced while the advance to this build's
+/// line migrates, and the line records a failed migration of the advance:
+/// one read of the record on the handle makes it
+/// `ReleaseLineMigrationFailed` with the record. Not retryable; the
+/// statement wrote nothing and the transaction stays usable.
+#[tokio::test]
+async fn a_send_refused_as_not_yet_advanced_names_a_recorded_failure_of_the_advance() {
+    let fixture = fixture().await;
+    let refused = send_refused_while_the_advance_migrates(&fixture).await;
+    assert!(
+        matches!(refused, TaskSendInError::ReleaseLineNotYetAdvanced { .. }),
+        "{refused}"
+    );
+    crate::test_support::record_the_refused_migration(&fixture.pool).await;
+
+    let error = fixture.broker.send_in_error_with_line_record(refused).await;
+
+    match &error {
+        TaskSendInError::ReleaseLineMigrationFailed { failed } => {
+            assert_eq!(failed.to, RELEASE_LINE);
+            assert_eq!(failed.own_line, RELEASE_LINE);
+            assert_eq!(failed.version, 1024);
+            assert_eq!(failed.failure, "a test refusal");
+        }
+        other => panic!("expected ReleaseLineMigrationFailed, got {other}"),
+    }
+    assert_eq!(
+        error.code(),
+        crate::TaskSendInErrorCode::ReleaseLineMigrationFailed
+    );
+    assert_eq!(
+        error.transaction_after(),
+        CallerTransactionAfter::UsableNothingWritten
+    );
+    assert_eq!(error.retry(), crate::SendInRetry::Never);
+}
+
+/// With no recorded failure the send stays refused as not yet advanced,
+/// retried after the line settles.
+#[tokio::test]
+async fn a_send_refused_as_not_yet_advanced_with_no_record_stays_not_yet_advanced() {
+    let fixture = fixture().await;
+    let refused = send_refused_while_the_advance_migrates(&fixture).await;
+
+    let error = fixture.broker.send_in_error_with_line_record(refused).await;
+
+    assert!(
+        matches!(error, TaskSendInError::ReleaseLineNotYetAdvanced { .. }),
+        "{error}"
+    );
+    assert_eq!(error.retry(), crate::SendInRetry::AfterLineSettles);
+}
+
+/// A rerun refused as not yet advanced while the advance to this build's
+/// line migrates, and the line records a failed migration of the advance:
+/// `ReleaseLineMigrationFailed` with the record. Not retryable.
+#[tokio::test]
+async fn a_rerun_refused_as_not_yet_advanced_names_a_recorded_failure_of_the_advance() {
+    let fixture = fixture().await;
+    crate::test_support::migrating_to_this_build_behind_the_fence(&fixture.pool).await;
+    crate::test_support::record_the_refused_migration(&fixture.pool).await;
+    let from = crate::ReleaseLine::from_stored(RELEASE_LINE.as_sql() - 1).unwrap();
+    let refused: RerunInError<&'static str> = RerunInError::ReleaseLineNotYetAdvanced {
+        stored: LineStage::Migrating {
+            from,
+            to: RELEASE_LINE,
+        },
+        own_line: RELEASE_LINE,
+    };
+
+    let error = fixture
+        .broker
+        .rerun_in_error_with_line_record(refused)
+        .await;
+
+    match &error {
+        RerunInError::ReleaseLineMigrationFailed { failed } => {
+            assert_eq!(failed.from, from);
+            assert_eq!(failed.to, RELEASE_LINE);
+            assert_eq!(failed.version, 1024);
+        }
+        other => panic!("expected ReleaseLineMigrationFailed, got {other}"),
+    }
+    assert_eq!(
+        error.code(),
+        crate::RerunInErrorCode::ReleaseLineMigrationFailed
+    );
+    assert_eq!(
+        error.transaction_after(),
+        CallerTransactionAfter::UsableNothingWritten
+    );
+    assert_eq!(error.retry(), crate::SendInRetry::Never);
+}
+
+/// A refusal as not yet advanced whose stage is not an advance to this
+/// build's line from below it reads no record, even when the line records
+/// a failure: the refusal stands.
+#[tokio::test]
+async fn a_refusal_whose_stage_is_not_an_advance_to_this_line_reads_no_record() {
+    let fixture = fixture().await;
+    crate::test_support::migrating_to_this_build_behind_the_fence(&fixture.pool).await;
+    crate::test_support::record_the_refused_migration(&fixture.pool).await;
+    let settled_below = LineStage::Settled {
+        line: crate::ReleaseLine::from_stored(RELEASE_LINE.as_sql() - 1).unwrap(),
+    };
+
+    let record = fixture
+        .broker
+        .not_yet_advanced_record(settled_below, RELEASE_LINE)
+        .await;
+
+    assert_eq!(record, NotYetAdvancedRecord::RefusalStands);
+}

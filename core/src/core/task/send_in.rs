@@ -43,7 +43,10 @@ use uuid::{Uuid, Version};
 
 use crate::broker::installation::{InstallationId, InstallationQueryFailure};
 use crate::broker::pools::PoolSettingsError;
-use crate::broker::release_line::{LineStage, PastLine, ReleaseLine, RELEASE_LINE};
+use crate::broker::release_line::{
+    missing_function_verdict, LineStage, MissingFunctionVerdict, PastLine, ReleaseLine,
+    ReleaseLineMigrationFailed, RELEASE_LINE,
+};
 use crate::broker::{BrokerError, BrokerRefusalCause};
 use crate::core::config::app_databases::{AppDatabaseName, AppDatabaseNotDeclared};
 use crate::core::history::identity::uuid7::{mint_task_id, Uuid7Error};
@@ -391,6 +394,9 @@ pub enum TaskSendInErrorCode {
     ReleaseLineSuperseded,
     /// The database does not admit this build's release line yet.
     ReleaseLineNotYetAdvanced,
+    /// The advance to this build's release line stopped: the stored line
+    /// records a migration of the advance that failed for good.
+    ReleaseLineMigrationFailed,
     /// The statement ran on a horsies database of another installation.
     TransactionOnOtherDatabase,
     /// The statement refused the command: a key conflict, or a retention
@@ -476,6 +482,19 @@ pub enum TaskSendInError<E, I = CommandId> {
         stored: LineStage,
         own_line: ReleaseLine,
     },
+    /// The advance to this build's release line migrates, and the stored
+    /// line records a migration of the advance that failed for good
+    /// (`failed`: the lines of the advance, the migration, its SQLSTATE and
+    /// text, and the time of the record). The statement wrote nothing. The
+    /// same send is refused again until an operator fixes the cause and runs
+    /// `horsies upgrade` with a build of the target line. A statement that
+    /// the line refused as not yet advanced ends here after one read of the
+    /// failure record on the app's handle
+    /// ([`crate::PostgresBroker::send_in_error_with_line_record`]).
+    #[error("{failed}")]
+    ReleaseLineMigrationFailed {
+        failed: Box<ReleaseLineMigrationFailed>,
+    },
     /// The statement ran on a horsies database of another installation than
     /// the app's handle: after the statement, the handle read its own id
     /// again, and its database does not hold `found`. A statement that found
@@ -558,6 +577,9 @@ impl<E, I> TaskSendInError<E, I> {
             Self::ReleaseLineNotYetAdvanced { .. } => {
                 TaskSendInErrorCode::ReleaseLineNotYetAdvanced
             }
+            Self::ReleaseLineMigrationFailed { .. } => {
+                TaskSendInErrorCode::ReleaseLineMigrationFailed
+            }
             Self::TransactionOnOtherDatabase { .. } => {
                 TaskSendInErrorCode::TransactionOnOtherDatabase
             }
@@ -588,6 +610,7 @@ impl<E, I> TaskSendInError<E, I> {
                 ..
             }
             | Self::ReleaseLineNotYetAdvanced { .. }
+            | Self::ReleaseLineMigrationFailed { .. }
             | Self::TransactionOnOtherDatabase { .. } => {
                 CallerTransactionAfter::UsableNothingWritten
             }
@@ -639,6 +662,7 @@ impl<E, I> TaskSendInError<E, I> {
             | Self::TransactionNotUsable { .. }
             | Self::ReleaseLineNewer { .. }
             | Self::ReleaseLineSuperseded { .. }
+            | Self::ReleaseLineMigrationFailed { .. }
             | Self::TransactionOnOtherDatabase { .. }
             | Self::Refused {
                 refusal: TaskSendRefused::KeyConflict { .. },
@@ -705,6 +729,9 @@ impl<E, I> TaskSendInError<E, I> {
                 stored,
                 own_line: own,
             },
+            Self::ReleaseLineMigrationFailed { failed } => {
+                TaskSendInError::ReleaseLineMigrationFailed { failed }
+            }
             Self::TransactionOnOtherDatabase {
                 database,
                 expected,
@@ -754,11 +781,19 @@ impl<E, I> TaskSendInError<E, I> {
 /// caller's transaction in every case.
 #[derive(Debug)]
 pub enum CallerStatementFailure<E> {
-    /// A missing function or table, and the stored line moved past this
-    /// build's line (`own_line`).
-    ReleaseLineAdvanced {
-        past: PastLine,
+    /// A missing function or table, and the database is at a line above
+    /// this build's line (`own_line`): `stored` is the stage that the read
+    /// found.
+    ReleaseLineNewer {
+        stored: LineStage,
         own_line: ReleaseLine,
+        seen: LineAdvanceSeen,
+    },
+    /// A missing function or table, and an advance away from this build's
+    /// line (`own_line`) migrates: `to_line` is its target.
+    ReleaseLineSuperseded {
+        own_line: ReleaseLine,
+        to_line: ReleaseLine,
         seen: LineAdvanceSeen,
     },
     /// A missing function or table, and the stored line did not move past
@@ -784,8 +819,8 @@ pub enum CallerStatementFailure<E> {
 impl<E> From<CallerStatementFailure<E>> for TaskSendInError<E> {
     fn from(failure: CallerStatementFailure<E>) -> Self {
         match failure {
-            CallerStatementFailure::ReleaseLineAdvanced {
-                past: PastLine::Newer { stored },
+            CallerStatementFailure::ReleaseLineNewer {
+                stored,
                 own_line: own,
                 seen,
             } => Self::ReleaseLineNewer {
@@ -793,9 +828,9 @@ impl<E> From<CallerStatementFailure<E>> for TaskSendInError<E> {
                 own_line: own,
                 seen,
             },
-            CallerStatementFailure::ReleaseLineAdvanced {
-                past: PastLine::Superseded { to_line },
+            CallerStatementFailure::ReleaseLineSuperseded {
                 own_line: own,
+                to_line,
                 seen,
             } => Self::ReleaseLineSuperseded {
                 own_line: own,
@@ -829,6 +864,23 @@ impl<E> From<CallerStatementFailure<E>> for TaskSendInError<E> {
             },
         }
     }
+}
+
+/// What the stored line records for a statement in the caller's
+/// transaction that the line refused as not yet advanced
+/// ([`crate::PostgresBroker::not_yet_advanced_record`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotYetAdvancedRecord {
+    /// The refusal as not yet advanced stands: the stored line does not
+    /// migrate from a line below this build's line, the line records no
+    /// failed migration of the advance, or the read of the record failed
+    /// (logged). The refusal is true in each case; its retry rule holds.
+    RefusalStands,
+    /// The advance migrates, and the line records a migration of it that
+    /// failed for good: the refusal is
+    /// [`TaskSendInError::ReleaseLineMigrationFailed`] (a send) or
+    /// [`crate::RerunInError::ReleaseLineMigrationFailed`] (a rerun).
+    MigrationFailed(Box<ReleaseLineMigrationFailed>),
 }
 
 /// Why the stored release line could not be read after the statement met a
@@ -1195,9 +1247,10 @@ pub fn send_in_answer(
         (
             "RELEASE_LINE_NEWER",
             (StatementValue::Null(_), StatementValue::Null(_), StatementValue::Null(_), _),
-        ) => Err(SendInRefusal::ReleaseLineNewer {
-            stored: row.stored_line().map_err(refused)?,
-        }),
+        ) => match newer_line(row.stored_line().map_err(refused)?) {
+            Ok(stored) => Err(SendInRefusal::ReleaseLineNewer { stored }),
+            Err(detail) => Err(refused(detail)),
+        },
         (
             "RELEASE_LINE_SUPERSEDED",
             (StatementValue::Null(_), StatementValue::Null(_), StatementValue::Null(_), _),
@@ -1222,6 +1275,26 @@ pub fn send_in_answer(
         (other, _) => Err(refused(format!(
             "outcome {other:?} with columns the function does not set for it"
         ))),
+    }
+}
+
+/// The stored line of the answer `RELEASE_LINE_NEWER`: `stored` when it is
+/// at a line above this build's line, else the detail of a row that
+/// contradicts its outcome. The function reads the stage from the fence, so
+/// the outcome and the stage agree also in a caller transaction whose
+/// snapshot is older than the last transition. Pure.
+pub(crate) fn newer_line(stored: LineStage) -> Result<LineStage, String> {
+    match missing_function_verdict(stored, RELEASE_LINE) {
+        MissingFunctionVerdict::LineAdvanced {
+            past: PastLine::Newer { stored },
+        } => Ok(stored),
+        MissingFunctionVerdict::LineAdvanced {
+            past: PastLine::Superseded { .. },
+        }
+        | MissingFunctionVerdict::NotAdvanced => Err(format!(
+            "RELEASE_LINE_NEWER with the stored line {stored}, not a line above release line \
+             {RELEASE_LINE}"
+        )),
     }
 }
 

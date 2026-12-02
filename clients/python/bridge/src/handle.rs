@@ -57,14 +57,15 @@ use crate::operations::release::{release_claims_operation, ReleaseClaimsRequest}
 use crate::operations::rerun::{RerunCommandArgument, RerunPolicyArgument};
 use crate::operations::rerun_in::{
     prepare_rerun_in_operation, rerun_command_result_operation, rerun_in_failure_operation,
+    rerun_in_line_record_operation,
 };
 use crate::operations::result::{raw_result_record_operation, result_wait_bound};
 use crate::operations::schema::{install_operation, schema_status_operation};
 use crate::operations::send_in::{
     app_database_record, command_id_of, first_send_command_id, found_installation,
     prepare_send_in_operation, recheck_send_in_operation, send_in_failure_operation,
-    task_send_command_result_operation, AppDatabaseAnswer, DeclaredAppDatabaseRecord,
-    DriverConnection, SendInPrepared,
+    send_in_line_record_operation, task_send_command_result_operation, AppDatabaseAnswer,
+    DeclaredAppDatabaseRecord, DriverConnection, SendInLineNotYetAdvanced, SendInPrepared,
 };
 use crate::operations::stale_claims::requeue_stale_claimed_operation;
 use crate::operations::stale_running::mark_stale_running_operation;
@@ -651,6 +652,82 @@ impl CoreHandle {
                 prepared.get().command(),
                 found_installation(found),
             ),
+        )
+    }
+
+    /// After the statement of a send answered `record`, the refusal as not
+    /// yet advanced, read the failure record of the advance on the app's
+    /// handle: `SendInLineMigrationFailed` when the stored line records a
+    /// migration of it that failed for good, else `record` again. Reads
+    /// only; nothing is written in the caller's transaction.
+    #[pyo3(signature = (record))]
+    fn send_in_line_record(
+        &self,
+        py: Python<'_>,
+        record: &Bound<'_, SendInLineNotYetAdvanced>,
+    ) -> PyResult<Py<PyAny>> {
+        let core = checked_core(py)?;
+        call_blocking(
+            py,
+            core,
+            "CoreHandle.send_in_line_record",
+            CallKind::Read,
+            send_in_line_record_operation(self.connection(), record.get().clone()),
+        )
+    }
+
+    /// The awaitable form of `send_in_line_record`.
+    #[pyo3(signature = (record))]
+    fn send_in_line_record_async<'py>(
+        &self,
+        py: Python<'py>,
+        record: &Bound<'_, SendInLineNotYetAdvanced>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let core = checked_core(py)?;
+        call_async(
+            py,
+            core,
+            "CoreHandle.send_in_line_record_async",
+            CallKind::Read,
+            send_in_line_record_operation(self.connection(), record.get().clone()),
+        )
+    }
+
+    /// After the statement of a rerun answered `record`, the refusal as not
+    /// yet advanced, read the failure record of the advance on the app's
+    /// handle: `RerunInLineMigrationFailed` when the stored line records a
+    /// migration of it that failed for good, else `record` again. Reads
+    /// only; nothing is written in the caller's transaction.
+    #[pyo3(signature = (record))]
+    fn rerun_in_line_record(
+        &self,
+        py: Python<'_>,
+        record: &Bound<'_, SendInLineNotYetAdvanced>,
+    ) -> PyResult<Py<PyAny>> {
+        let core = checked_core(py)?;
+        call_blocking(
+            py,
+            core,
+            "CoreHandle.rerun_in_line_record",
+            CallKind::Read,
+            rerun_in_line_record_operation(self.connection(), record.get().clone()),
+        )
+    }
+
+    /// The awaitable form of `rerun_in_line_record`.
+    #[pyo3(signature = (record))]
+    fn rerun_in_line_record_async<'py>(
+        &self,
+        py: Python<'py>,
+        record: &Bound<'_, SendInLineNotYetAdvanced>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let core = checked_core(py)?;
+        call_async(
+            py,
+            core,
+            "CoreHandle.rerun_in_line_record_async",
+            CallKind::Read,
+            rerun_in_line_record_operation(self.connection(), record.get().clone()),
         )
     }
 

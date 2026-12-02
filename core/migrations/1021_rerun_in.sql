@@ -115,10 +115,12 @@ ALTER TABLE horsies_command_answers ADD CONSTRAINT horsies_command_answers_answe
 --
 -- Guarantee, in this order:
 -- 1. The write fence (horsies_release_line_fence(p_release_line)) runs before any other check, read or lock.
---    LINE_ADVANCED returns RELEASE_LINE_SUPERSEDED while the advance away from p_release_line migrates
---    (state MIGRATING, settled line = p_release_line) and RELEASE_LINE_NEWER otherwise (the database is at a line
---    above p_release_line); LINE_NOT_YET_ADVANCED returns RELEASE_LINE_NOT_YET_ADVANCED. Each carries the stored line
---    (stored_state, stored_settled_line, stored_target_line; all NULL when no line has settled).
+--    A refusal takes its outcome and its line from the stage that the fence answer was built from
+--    (horsies_release_line_fence_stage), never from the row of the caller's snapshot. LINE_ADVANCED returns
+--    RELEASE_LINE_SUPERSEDED while the advance away from p_release_line migrates (stage MIGRATING, settled line =
+--    p_release_line) and RELEASE_LINE_NEWER otherwise (the database is at a line above p_release_line);
+--    LINE_NOT_YET_ADVANCED returns RELEASE_LINE_NOT_YET_ADVANCED. Each carries that stage (stored_state,
+--    stored_settled_line, stored_target_line; SETTLED or MIGRATING; all NULL when no line has settled).
 -- 2. The installation: the stored id of horsies_installation must be p_installation_id. Another id, or no row,
 --    returns OTHER_INSTALLATION with the stored id in found_installation_id (NULL when the table holds no row).
 -- 3. SOURCE_READ with the row of horsies_rerun_source_read(p_source_task_id, p_retention_class_key), less its
@@ -133,7 +135,9 @@ ALTER TABLE horsies_command_answers ADD CONSTRAINT horsies_command_answers_answe
 --   waits for that end, at most the lock_timeout of the advance. Then the locks of horsies_rerun_source_read: ACCESS
 --   SHARE on the history leaf of the source until the caller's transaction ends.
 -- Snapshot: steps 2 and 3 read in the snapshot of the caller's statement (READ COMMITTED: the start of the statement;
---   REPEATABLE READ or SERIALIZABLE: the snapshot of the caller's transaction).
+--   REPEATABLE READ or SERIALIZABLE: the snapshot of the caller's transaction). A line answer reads no row: its
+--   outcome and its stage come from the bodies of the fence functions as the current catalog holds them, so they name
+--   the last transition also when the caller's snapshot is older than it.
 -- Precondition: the history readers are published; a missing reader raises 42883 undefined_function.
 CREATE FUNCTION horsies_rerun_in_read(
     p_release_line integer,
@@ -171,21 +175,24 @@ CREATE FUNCTION horsies_rerun_in_read(
 #variable_conflict use_column
 DECLARE
     v_fence text;
-    v_line horsies_release_line;
+    v_stage_state text;
+    v_stage_settled integer;
+    v_stage_target integer;
     v_stored_installation uuid;
 BEGIN
     -- 1. The write fence, before any other check.
     v_fence := horsies_release_line_fence(p_release_line);
     IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
-        SELECT r.* INTO v_line FROM horsies_release_line r WHERE r.only_row;
+        SELECT f.state, f.settled_line, f.target_line INTO v_stage_state, v_stage_settled, v_stage_target
+        FROM horsies_release_line_fence_stage() f;
         RETURN QUERY SELECT
             CASE
-                WHEN v_fence = 'LINE_ADVANCED' AND v_line.state = 'MIGRATING'
-                     AND v_line.settled_line = p_release_line THEN 'RELEASE_LINE_SUPERSEDED'
+                WHEN v_fence = 'LINE_ADVANCED' AND v_stage_state = 'MIGRATING'
+                     AND v_stage_settled = p_release_line THEN 'RELEASE_LINE_SUPERSEDED'
                 WHEN v_fence = 'LINE_ADVANCED' THEN 'RELEASE_LINE_NEWER'
                 ELSE 'RELEASE_LINE_NOT_YET_ADVANCED'
             END::text,
-            NULL::uuid, v_line.state::text, v_line.settled_line, v_line.target_line,
+            NULL::uuid, v_stage_state, v_stage_settled, v_stage_target,
             NULL::boolean, NULL::text, NULL::text, NULL::text, NULL::uuid, NULL::text, NULL::text, NULL::integer,
             NULL::integer, NULL::text, NULL::boolean, NULL::uuid, NULL::smallint, NULL::bytea, NULL::bytea, NULL::text,
             NULL::smallint, NULL::bytea, NULL::bytea;
@@ -225,7 +232,7 @@ $$;
 --
 -- Guarantee, in this order:
 -- 1. The write fence, as horsies_rerun_in_read: RELEASE_LINE_NEWER, RELEASE_LINE_SUPERSEDED or RELEASE_LINE_NOT_YET_ADVANCED with the
---    stored line. Nothing is written.
+--    stage of the fence. Nothing is written.
 -- 2. The installation, as horsies_rerun_in_read: OTHER_INSTALLATION with found_installation_id. Nothing is written.
 -- 3. The command id is new: a row of horsies_tasks, a history row (through the published reader
 --    horsies_task_provenance_staged) or a row of horsies_command_answers (expired or not) whose id is p_command_id
@@ -302,7 +309,9 @@ CREATE FUNCTION horsies_rerun_in(
 #variable_conflict use_column
 DECLARE
     v_fence text;
-    v_line horsies_release_line;
+    v_stage_state text;
+    v_stage_settled integer;
+    v_stage_target integer;
     v_stored_installation uuid;
     v_class_kind text;
     v_class_days integer;
@@ -313,16 +322,17 @@ BEGIN
     -- 1. The write fence, before any other check.
     v_fence := horsies_release_line_fence(p_release_line);
     IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
-        SELECT r.* INTO v_line FROM horsies_release_line r WHERE r.only_row;
+        SELECT f.state, f.settled_line, f.target_line INTO v_stage_state, v_stage_settled, v_stage_target
+        FROM horsies_release_line_fence_stage() f;
         RETURN QUERY SELECT
             CASE
-                WHEN v_fence = 'LINE_ADVANCED' AND v_line.state = 'MIGRATING'
-                     AND v_line.settled_line = p_release_line THEN 'RELEASE_LINE_SUPERSEDED'
+                WHEN v_fence = 'LINE_ADVANCED' AND v_stage_state = 'MIGRATING'
+                     AND v_stage_settled = p_release_line THEN 'RELEASE_LINE_SUPERSEDED'
                 WHEN v_fence = 'LINE_ADVANCED' THEN 'RELEASE_LINE_NEWER'
                 ELSE 'RELEASE_LINE_NOT_YET_ADVANCED'
             END::text,
             NULL::uuid, NULL::text, NULL::uuid,
-            v_line.state::text, v_line.settled_line, v_line.target_line;
+            v_stage_state, v_stage_settled, v_stage_target;
         RETURN;
     END IF;
     IF num_nulls(p_installation_id, p_command_id, p_retention_class_key) <> 0 THEN
@@ -417,7 +427,7 @@ $$;
 --
 -- Guarantee, in this order:
 -- 1. The write fence, as horsies_rerun_in_read: RELEASE_LINE_NEWER, RELEASE_LINE_SUPERSEDED or RELEASE_LINE_NOT_YET_ADVANCED with the
---    stored line. Nothing is written.
+--    stage of the fence. Nothing is written.
 -- 2. The installation, as horsies_rerun_in_read: OTHER_INSTALLATION with found_installation_id. Nothing is written.
 -- 3. The command id is new, as horsies_rerun_in step 3 (23505 before any write).
 -- 4. The retention class p_retention_class_key of the rerun: a class that the database does not hold returns
@@ -460,7 +470,9 @@ CREATE FUNCTION horsies_rerun_in_refusal(
 #variable_conflict use_column
 DECLARE
     v_fence text;
-    v_line horsies_release_line;
+    v_stage_state text;
+    v_stage_settled integer;
+    v_stage_target integer;
     v_stored_installation uuid;
     v_class_kind text;
     v_class_days integer;
@@ -469,16 +481,17 @@ BEGIN
     -- 1. The write fence, before any other check.
     v_fence := horsies_release_line_fence(p_release_line);
     IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
-        SELECT r.* INTO v_line FROM horsies_release_line r WHERE r.only_row;
+        SELECT f.state, f.settled_line, f.target_line INTO v_stage_state, v_stage_settled, v_stage_target
+        FROM horsies_release_line_fence_stage() f;
         RETURN QUERY SELECT
             CASE
-                WHEN v_fence = 'LINE_ADVANCED' AND v_line.state = 'MIGRATING'
-                     AND v_line.settled_line = p_release_line THEN 'RELEASE_LINE_SUPERSEDED'
+                WHEN v_fence = 'LINE_ADVANCED' AND v_stage_state = 'MIGRATING'
+                     AND v_stage_settled = p_release_line THEN 'RELEASE_LINE_SUPERSEDED'
                 WHEN v_fence = 'LINE_ADVANCED' THEN 'RELEASE_LINE_NEWER'
                 ELSE 'RELEASE_LINE_NOT_YET_ADVANCED'
             END::text,
             NULL::uuid, NULL::text, NULL::uuid,
-            v_line.state::text, v_line.settled_line, v_line.target_line;
+            v_stage_state, v_stage_settled, v_stage_target;
         RETURN;
     END IF;
     IF num_nulls(p_installation_id, p_command_id, p_retention_class_key, p_source_task_id, p_answer) <> 0 THEN

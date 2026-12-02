@@ -246,10 +246,12 @@ While the record stays, these processes of a line above `from_line` are refused 
 - A schema install, and the first operation of a producer.
 - A worker start. It exits 1, as for `RELEASE_LINE_NOT_YET_ADVANCED`. Your supervisor can start it again, and each start is refused the same way.
 - A send, a workflow start and a scheduler fire that the write fence refuses (SQLSTATE `55H02`). A scheduler fire that meets the record stays due and logs the refusal. No slot is skipped.
+- A send or a rerun in your own transaction that the write fence refuses as not yet advanced. The call reads the record once on the app's handle, never in your transaction. The statement wrote nothing, and your transaction stays usable.
+- A running worker whose line watch reads the line as not yet advanced (for example after a restore of a backup that was taken while the advance migrated). The worker stops claiming, drains, and fails with the cause `RELEASE_LINE_MIGRATION_FAILED`. It exits 1.
 
 A worker that finishes an abandoned advance to its own line reads the record too.
 
-`resend` and `resend_start` refuse the error: the same call fails again. A send or a rerun in your own transaction still gives `RELEASE_LINE_NOT_YET_ADVANCED`. If the read of the record fails, the refusal stays `RELEASE_LINE_NOT_YET_ADVANCED`.
+`resend` and `resend_start` refuse the error: the same call fails again. If the read of the record fails, the refusal stays `RELEASE_LINE_NOT_YET_ADVANCED`.
 
 Do these steps:
 

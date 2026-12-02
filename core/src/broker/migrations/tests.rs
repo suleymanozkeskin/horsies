@@ -4106,10 +4106,12 @@ fn release_line_position() -> usize {
 /// The functions that migration 1012 creates: the functions of the release
 /// line, and the nine functions whose signature it changes after it dropped
 /// their earlier form.
-const RELEASE_LINE_CREATED_FUNCTIONS: [&str; 23] = [
+const RELEASE_LINE_CREATED_FUNCTIONS: [&str; 25] = [
     "horsies_release_line_advance_key",
     "horsies_release_line_fence_answer",
+    "horsies_release_line_fence_stage",
     "horsies_release_line_fence_admitting",
+    "horsies_release_line_fence_migrating",
     "horsies_release_line_fence",
     "horsies_release_line_admit_write",
     "horsies_release_line_state",

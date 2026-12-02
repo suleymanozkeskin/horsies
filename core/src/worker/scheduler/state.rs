@@ -14,8 +14,8 @@ use uuid::Uuid;
 use crate::broker::core_rows::{column, StatementLog};
 use crate::broker::postgres::SendCommand;
 use crate::broker::release_line::{
-    classify_write_failure, PastLine, ReleaseLine, ReleaseLineMigrationFailed, StoredLine,
-    WriteFailure, RELEASE_LINE,
+    classify_write_failure, LineStage, PastLine, ReleaseLine, ReleaseLineMigrationFailed,
+    StoredLine, WriteFailure, RELEASE_LINE,
 };
 use crate::broker::{BrokerError, RowDecodeError};
 use crate::db::{
@@ -293,19 +293,33 @@ pub enum ScheduleFireError {
         schedule_name: String,
         cause: StatementFailure,
     },
-    /// The release line refused the fire: the database moved past this
-    /// build's line (`past` says how: a newer line, or an advance away from
-    /// this build's line that migrates). Nothing committed. The schedule stays due: a
-    /// scheduler of the newer line fires it, and the line watch stops this
-    /// worker.
+    /// The release line refused the fire: the database is at a line above
+    /// this build's (`stored`, the stage that the read after the refusal
+    /// found). Nothing committed. The schedule stays due: a scheduler of the
+    /// newer line fires it, and the line watch stops this worker.
     #[error(
         "the fire of schedule '{schedule_name}' was refused: the database moved past release \
-         line {own_line}: {past}; nothing committed: {cause}"
+         line {own_line}: it is at {stored}; nothing committed: {cause}"
     )]
-    ReleaseLineAdvanced {
+    ReleaseLineNewer {
         schedule_name: String,
-        past: PastLine,
+        stored: LineStage,
         own_line: ReleaseLine,
+        cause: StatementFailure,
+    },
+    /// The release line refused the fire: an advance away from this build's
+    /// line migrates (`to_line`, its target). Nothing committed. The
+    /// schedule stays due: a scheduler of `to_line` fires it, and the line
+    /// watch stops this worker.
+    #[error(
+        "the fire of schedule '{schedule_name}' was refused: the database moved past release \
+         line {own_line}: an advance to release line {to_line} migrates; nothing committed: \
+         {cause}"
+    )]
+    ReleaseLineSuperseded {
+        schedule_name: String,
+        own_line: ReleaseLine,
+        to_line: ReleaseLine,
         cause: StatementFailure,
     },
     /// The release line refused the fire: the database does not admit this
@@ -343,10 +357,22 @@ impl ScheduleFireError {
     fn of_write_failure(schedule_name: &str, failure: WriteFailure) -> Self {
         let schedule_name = schedule_name.to_owned();
         match failure {
-            WriteFailure::LineAdvanced { past, cause } => Self::ReleaseLineAdvanced {
+            WriteFailure::LineAdvanced {
+                past: PastLine::Newer { stored },
+                cause,
+            } => Self::ReleaseLineNewer {
                 schedule_name,
-                past,
+                stored,
                 own_line: RELEASE_LINE,
+                cause,
+            },
+            WriteFailure::LineAdvanced {
+                past: PastLine::Superseded { to_line },
+                cause,
+            } => Self::ReleaseLineSuperseded {
+                schedule_name,
+                own_line: RELEASE_LINE,
+                to_line,
                 cause,
             },
             WriteFailure::LineNotYetAdvanced { stored, cause } => Self::ReleaseLineNotYetAdvanced {
@@ -566,7 +592,8 @@ fn is_caller_defect(failure: &StatementFailure) -> bool {
 ///
 /// Errors: a refusal of the write fence (`HR001`, `55H02`) or a missing
 /// function reads the stored line once within the deadline of the fire
-/// ([`classify_write_failure`]): [`ScheduleFireError::ReleaseLineAdvanced`],
+/// ([`classify_write_failure`]): [`ScheduleFireError::ReleaseLineNewer`],
+/// [`ScheduleFireError::ReleaseLineSuperseded`],
 /// [`ScheduleFireError::ReleaseLineNotYetAdvanced`] or
 /// [`ScheduleFireError::ReleaseLineMigrationFailed`].
 /// [`ScheduleFireError::OutcomeUnknown`] for another failure that may clear

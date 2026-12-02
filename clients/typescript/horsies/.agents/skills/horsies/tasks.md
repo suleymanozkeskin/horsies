@@ -859,6 +859,12 @@ export async function placeOrder(app: Horsies, client: PoolClient, orderId: numb
   `NO_OPEN_TRANSACTION`, and nothing runs.
 - A database with no horsies schema is `horsiesSchemaMissing`; another
   horsies database is `transactionOnOtherDatabase`.
+- `releaseLineNotYetAdvanced` has `retry` `AFTER_LINE_SETTLES`. When the
+  stored line records an advance migration that failed for good, the error
+  is `releaseLineMigrationFailed` (`RELEASE_LINE_MIGRATION_FAILED`) with
+  `fromLine`, `toLine`, `ownLine`, `version` (`bigint`), `sqlstate`,
+  `failure` and `failedAt`. Nothing was written, and `retry` is `NEVER`:
+  fix the cause, then run `horsies upgrade` with a build of `toLine`.
 
 ## Reads
 
