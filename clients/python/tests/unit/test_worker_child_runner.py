@@ -1345,7 +1345,7 @@ class TestRunTaskEntryErrorPaths:
         assert parsed['err']['error_code'] == {
             '__builtin_task_code__': 'WORKER_SERIALIZATION_ERROR',
         }
-        assert 'Circular reference detected (id repeated)' in parsed['err']['message']
+        assert 'nested deeper than 200 levels' in parsed['err']['message']
 
     def test_error_data_that_is_too_deep_keeps_the_code(
         self,
@@ -1383,10 +1383,7 @@ class TestRunTaskEntryErrorPaths:
         assert parsed['err']['error_code'] == {
             '__builtin_task_code__': 'WORKER_SERIALIZATION_ERROR',
         }
-        assert (
-            'Maximum serialization depth exceeded'
-            in parsed['err']['message']
-        )
+        assert 'nested deeper than 200 levels' in parsed['err']['message']
 
     def test_bytes_that_are_not_utf8_in_error_data_keep_the_code(
         self,

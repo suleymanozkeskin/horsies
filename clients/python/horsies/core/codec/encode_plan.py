@@ -19,10 +19,19 @@ a record that has any key, hook or wrapper outside the lists below is a unit.
 The lists are allow lists on purpose: a key that pydantic adds later makes a
 unit until a test adds it.
 
-A value that a direct node does not accept is not refused by the encoder.
-``encode_ok_value`` answers ``WalkRefused``, and the caller runs the whole
-encode of ``typed.encode_returned_result`` on the value. So a refusal always
-has the class, the code and the text of that path.
+A value that a direct node does not accept goes to the codec of the node
+(pydantic). A value that no codec can take is answered with ``WalkRefused``,
+and a codec that raises with ``UnitRaised``; each names the first position
+that fails (``walk_refusal_text``). The caller refuses the result with the
+code ``WORKER_SERIALIZATION_ERROR`` and that text. The encoder runs no other
+path on the value, so task code of a serializer or a property runs once. A
+type with no plan, and an error outcome, keep the path of
+``typed.encode_returned_result``.
+
+The plans are cached once per declared type in ``_plan_cache`` (see
+``encode_plan_of``). The compile runs in Python and is not on the hot path of
+a result: it reads the core schema once, and the Rust plan is built once from
+its description (``core.build_encode_plan``).
 """
 
 from __future__ import annotations
@@ -38,7 +47,7 @@ from pydantic_core import SchemaSerializer, SchemaValidator
 
 import horsies._core as core
 from horsies.core.codec.excluded_spans import NO_EXCLUDED_SPANS, ExcludedSpans
-from horsies.core.codec.json_value import JsonValue
+from horsies.core.codec.json_value import MAX_TYPED_JSON_DEPTH, JsonValue
 from horsies.core.codec.typed import (
     _RESERVED_DISCRIMINATOR,
     _RESERVED_KEY_PREFIXES,
@@ -63,6 +72,7 @@ __all__ = [
     'NodeCodec',
     'compile_encode_plan',
     'encode_plan_of',
+    'walk_refusal_text',
 ]
 
 
@@ -239,6 +249,9 @@ class NodeCodec:
 
     __slots__ = ('_adapter', '_holds_record', '_measured', '_schema', '_validates')
 
+    _FIELD_LABEL: Final = 'the value'
+    """The name that the lost-field check gives a position below a record."""
+
     def __init__(
         self,
         schema: SchemaNode,
@@ -276,8 +289,20 @@ class NodeCodec:
                 _ = _scan_wire_json(_dump(adapter, held, 'python', ()), ())
             _scan_reserved_keys(dumped)
         decoded = _validate_wire(adapter, dumped, (), within)
-        if self._holds_record:
-            lost = _lost_field(held, decoded, 0)
+        # Below a record, the earlier path compares every leaf of the value
+        # with its read-back (``_lost_field`` with a compared field): a list
+        # that reads back as a tuple, a changed length or key set, a
+        # ``bool`` that reads back as an ``int``. The same comparison runs on
+        # this position, so a value that the walk does not write itself is
+        # refused as it is refused below its record.
+        below_record = not self._validates
+        if self._holds_record or below_record:
+            lost = _lost_field(
+                held,
+                decoded,
+                0,
+                compared_field=self._FIELD_LABEL if below_record else None,
+            )
             if lost is not None:
                 raise ValueValidationError(lost)
         return dumped
@@ -856,6 +881,37 @@ def _definitions_of(schema: SchemaNode) -> tuple[SchemaNode, dict[str, SchemaNod
         cast(SchemaNode, schema['schema']),
         {cast(str, definition['ref']): definition for definition in definitions},
     )
+
+
+def walk_refusal_text(refused: core.WalkRefused) -> str:
+    """The text of a refusal of the encoder: the first position that fails,
+    and why. It holds no value of the result. The code of the refusal is
+    ``WORKER_SERIALIZATION_ERROR``."""
+    match refused.reason:
+        case 'TOO_DEEP':
+            detail = f'value is nested deeper than {MAX_TYPED_JSON_DEPTH} levels'
+        case 'NON_FINITE_FLOAT':
+            detail = 'non-RFC-8259 float: NaN or infinity'
+        case 'LONE_SURROGATE':
+            detail = 'JSON string holds a lone surrogate'
+        case 'RESERVED_KEY':
+            detail = (
+                'dict key is in the reserved namespace of the engine '
+                "('__h_', '__horsies_', '__builtin_task_code__')"
+            )
+        case 'INTEGER_DIGITS':
+            detail = 'integer has more digits than the interpreter writes'
+        case 'NOT_JSON_NATIVE':
+            detail = 'non-JSON-native value at a JsonValue position'
+        case 'MISSING_FIELD':
+            detail = 'a declared field of the record is missing'
+        case 'CHANGED_WHILE_WALKED':
+            detail = 'a list changed its length while the result was encoded'
+        case 'NO_CODEC':
+            detail = 'the value does not have the type of its position'
+        case _ as unreachable:
+            assert_never(unreachable)
+    return f'result value at {refused.position}: {detail}'
 
 
 def compile_encode_plan(

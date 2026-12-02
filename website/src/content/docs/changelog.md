@@ -17,9 +17,13 @@ there is no migration contract between pre-1.0 versions.
   worker walks the returned value by a plan that it builds once from the
   declared ok type, and writes the JSON text of the result in one step. The
   text is byte for byte the text of the earlier path, and a value that the
-  earlier path refuses is refused with the same error class and code. A type
-  with no plan, and a value that the walk cannot write, use the earlier
-  path. A result that passes `MAX_BODY_BYTES` stops the walk early and ends
+  earlier path refuses is refused with the same error class and code. The
+  text of the refusal names the first position that fails, for example
+  `$[2].c`. A type with no plan uses the earlier path. A refusal of the walk
+  is the answer: the walk does not run the earlier path again, so the task
+  code of a value runs once. The output stays in blocks of at most 1 MiB,
+  and the frame writer writes the blocks in order with `writev`, with no
+  join. A result that passes `MAX_BODY_BYTES` stops the walk early and ends
   with `WORKER_SERIALIZATION_ERROR`; the error data holds
   `result_bytes_above`, the bound that the result is above. The walk reads
   each dict and each record whole before it writes, so a task that changes

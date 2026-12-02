@@ -5868,7 +5868,7 @@ mod tests {
         let value = match run_in_process(broker, task_fn, &claimed, OrphanSelfHeal::Off).await {
             crate::worker::executor::protocol::RunEnd::Result(envelope) => {
                 let envelope: serde_json::Value =
-                    serde_json::from_str(envelope.as_str()).expect("the envelope is JSON");
+                    serde_json::from_str(&envelope.to_text()).expect("the envelope is JSON");
                 serde_json::to_vec(&envelope["ok"]).expect("the value encodes")
             }
             other => panic!("expected the result of the run, got {other:?}"),

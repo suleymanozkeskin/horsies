@@ -217,21 +217,36 @@ unsafe impl Send for HeldPythonText {}
 unsafe impl Sync for HeldPythonText {}
 
 impl HeldEnvelope for HeldPythonText {
-    fn as_str(&self) -> &str {
+    /// One block: the UTF-8 bytes of the `str`.
+    fn block_count(&self) -> usize {
+        1
+    }
+
+    fn block(&self, index: usize) -> Option<&[u8]> {
         // SAFETY: see the impls of `Send` and `Sync` above.
-        unsafe { &*self.text }
+        (index == 0).then(|| unsafe { &*self.text }.as_bytes())
     }
 }
 
-/// The text of a result envelope, held in the `EncodedText` that the
-/// encoder wrote: the frame copies no byte of it.
+/// The text of a result envelope, held in the blocks of the `EncodedText`
+/// that the encoder wrote: the frame copies no byte of it, and the writer
+/// writes the blocks in order.
+///
+/// Drop locality: as `HeldPythonText`. The last reference to a
+/// `HeldEncodedText` is dropped with the GIL held, because `owner` is a
+/// `Py` whose release needs it: the record of the frame owns the only `Arc`,
+/// and the writer borrows the frame for the call and never clones the `Arc`.
 struct HeldEncodedText {
     owner: Py<EncodedText>,
 }
 
 impl HeldEnvelope for HeldEncodedText {
-    fn as_str(&self) -> &str {
-        self.owner.get().as_str()
+    fn block_count(&self) -> usize {
+        self.owner.get().block_total()
+    }
+
+    fn block(&self, index: usize) -> Option<&[u8]> {
+        self.owner.get().block(index)
     }
 }
 

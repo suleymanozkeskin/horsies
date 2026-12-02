@@ -8,7 +8,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use super::bounds::MAX_EVENT_HANDLERS;
-use super::header::{pack, EncodedFrame, FrameEncodeError, NO_BODY};
+use super::header::{pack, EncodedFrame, FrameBody, FrameEncodeError, NO_BODY};
 use super::metadata::{
     check_protocol, no_body, parse_metadata, text_body, time_text, Fields, MalformedFrame,
     ProtocolCheck, ProtocolMismatch,
@@ -712,46 +712,49 @@ fn boot_cause_wire(cause: ReportedBootCause) -> BootCauseWire {
     }
 }
 
+/// The body of a frame that carries none.
+const NO_FRAME_BODY: FrameBody<'static> = FrameBody::Bytes(NO_BODY);
+
 /// The metadata of a run end, and the body it carries.
-fn run_end_wire(end: &RunEnd) -> (EndWire<'_>, &[u8]) {
+fn run_end_wire(end: &RunEnd) -> (EndWire<'_>, FrameBody<'_>) {
     match end {
-        RunEnd::Result(envelope) => (EndWire::Result, envelope.as_str().as_bytes()),
+        RunEnd::Result(envelope) => (EndWire::Result, FrameBody::Envelope(envelope)),
         RunEnd::StoppedBeforeRunning(reason) => (
             EndWire::StoppedBeforeRunning {
                 reason: reason.as_str(),
             },
-            NO_BODY,
+            NO_FRAME_BODY,
         ),
         RunEnd::WorkerFailure(detail) => (
             EndWire::WorkerFailure {
                 detail: detail.as_str(),
             },
-            NO_BODY,
+            NO_FRAME_BODY,
         ),
     }
 }
 
-fn body_end_wire(end: &BodyEnd) -> (EndWire<'_>, &[u8]) {
+fn body_end_wire(end: &BodyEnd) -> (EndWire<'_>, FrameBody<'_>) {
     match end {
-        BodyEnd::Result(envelope) => (EndWire::Result, envelope.as_str().as_bytes()),
+        BodyEnd::Result(envelope) => (EndWire::Result, FrameBody::Envelope(envelope)),
         BodyEnd::WorkerFailure(detail) => (
             EndWire::WorkerFailure {
                 detail: detail.as_str(),
             },
-            NO_BODY,
+            NO_FRAME_BODY,
         ),
     }
 }
 
-fn seat_end_wire(end: &SeatEnd) -> (EndWire<'_>, &[u8]) {
+fn seat_end_wire(end: &SeatEnd) -> (EndWire<'_>, FrameBody<'_>) {
     match end {
         SeatEnd::Finished(run_end) => run_end_wire(run_end),
-        SeatEnd::TimedOut => (EndWire::TimedOut, NO_BODY),
+        SeatEnd::TimedOut => (EndWire::TimedOut, NO_FRAME_BODY),
         SeatEnd::Cancelled(body) => (
             EndWire::Cancelled {
                 body: body.as_str(),
             },
-            NO_BODY,
+            NO_FRAME_BODY,
         ),
     }
 }

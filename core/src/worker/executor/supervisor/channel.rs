@@ -316,12 +316,15 @@ enum Observed {
 /// in one write with its header, a larger one in a write of its own, so it
 /// is not copied.
 async fn write_frame(writer: &mut OwnedWriteHalf, encoded: &EncodedFrame<'_>) -> io::Result<()> {
-    match encoded.body().len() <= JOINED_WRITE_BODY_BYTES {
+    match encoded.body_len() <= JOINED_WRITE_BODY_BYTES {
         true => writer.write_all(&encoded.to_bytes()).await,
-        false => match writer.write_all(encoded.head()).await {
-            Ok(()) => writer.write_all(encoded.body()).await,
-            Err(error) => Err(error),
-        },
+        false => {
+            writer.write_all(encoded.head()).await?;
+            for slice in encoded.body_slices() {
+                writer.write_all(slice).await?;
+            }
+            Ok(())
+        }
     }
 }
 

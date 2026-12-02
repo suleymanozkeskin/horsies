@@ -10,6 +10,10 @@
 //! The walk runs in one step, on the calling thread, with the GIL held. It
 //! reads a `dict` and the fields of a record whole before it writes the
 //! first of them, so a key is never written twice.
+//!
+//! A stop that names a value (a refusal, a codec that raised) collects the
+//! path to the value while it unwinds, so the walk keeps no path on the way
+//! down: the position costs nothing for a value that is written.
 
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::ffi;
@@ -41,14 +45,73 @@ const RESERVED_KEY: &str = "__builtin_task_code__";
 const ENVELOPE_HEAD: &[u8] = br#"{"__h_task_result__":true,"ok":"#;
 const ENVELOPE_TAIL: &[u8] = br#","err":null}"#;
 
+/// One step from a container to a value inside it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Segment {
+    /// A field of a record.
+    Field(String),
+    /// A position of a list or a tuple.
+    Index(usize),
+    /// A key of a dict: its first `KEY_LABEL_CHARS` characters.
+    Key(String),
+}
+
+/// The characters of a dict key that a position keeps.
+const KEY_LABEL_CHARS: usize = 40;
+
+/// The path from the result to a value, innermost step first: a stop adds
+/// one step at each level that it leaves.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Position(Vec<Segment>);
+
+impl Position {
+    /// The path as text: `$` for the result itself, then `.field`,
+    /// `[index]` and `['key']` from the outside in.
+    pub(super) fn text(&self) -> String {
+        let mut text = String::from("$");
+        for segment in self.0.iter().rev() {
+            match segment {
+                Segment::Field(name) => {
+                    text.push('.');
+                    text.push_str(name);
+                }
+                Segment::Index(index) => text.push_str(&format!("[{index}]")),
+                Segment::Key(key) => text.push_str(&format!("['{key}']")),
+            }
+        }
+        text
+    }
+}
+
 /// What ended a walk before it finished.
 pub(super) enum Stop {
-    /// A Python exception: of a codec (a refusal of the codec, or a defect)
-    /// or of a call of the walk. It goes to the caller as it is.
+    /// A Python exception of a call of the walk, not of a codec. It goes to
+    /// the caller as it is.
     Python(PyErr),
-    Refused(WalkRefusal),
+    /// The walk cannot write the value at `position`.
+    Refused {
+        reason: WalkRefusal,
+        position: Position,
+    },
+    /// The codec of the plan for the value at `position` raised `error`.
+    Unit { error: PyErr, position: Position },
     /// The output passed its bound.
     OverBound,
+}
+
+impl Stop {
+    /// This stop, seen from the container that holds the value: one step
+    /// added to its position. A stop with no position is unchanged. The
+    /// step is built only for a stop that has a position.
+    fn within(mut self, step: impl FnOnce() -> Segment) -> Self {
+        match &mut self {
+            Self::Refused { position, .. } | Self::Unit { position, .. } => {
+                position.0.push(step());
+            }
+            Self::Python(_) | Self::OverBound => {}
+        }
+        self
+    }
 }
 
 impl From<PyErr> for Stop {
@@ -66,7 +129,7 @@ impl From<OverBound> for Stop {
 impl From<FloatStop> for Stop {
     fn from(stop: FloatStop) -> Self {
         match stop {
-            FloatStop::NotFinite(_) => Self::Refused(WalkRefusal::NonFiniteFloat),
+            FloatStop::NotFinite(_) => refused(WalkRefusal::NonFiniteFloat),
             FloatStop::OverBound(_) => Self::OverBound,
         }
     }
@@ -102,7 +165,10 @@ impl<'py> Bracket<'py> {
 
 /// What a finished walk gives: the text and the count of the codec calls.
 pub(super) struct Written {
-    pub(super) bytes: Vec<u8>,
+    /// The blocks of the text, in order, none empty.
+    pub(super) blocks: Vec<Vec<u8>>,
+    /// The length of the text: the sum of the blocks.
+    pub(super) byte_count: usize,
     pub(super) unit_calls: u64,
 }
 
@@ -115,7 +181,10 @@ pub(super) struct Walker<'a, 'py> {
 }
 
 fn refused(reason: WalkRefusal) -> Stop {
-    Stop::Refused(reason)
+    Stop::Refused {
+        reason,
+        position: Position::default(),
+    }
 }
 
 /// The depth inside a container that sits at `depth`.
@@ -161,16 +230,52 @@ fn slot_value<'py>(
         .map_err(|_| refused(WalkRefusal::MissingField))
 }
 
-/// The entries of a dict whose keys are all exact `str`, read in one step
-/// with no Python code (`PyDict_Next`); None when a key is another type.
-fn str_keyed_entries<'py>(
+/// Which types a dict key may have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum KeyRule {
+    /// Exactly `str`: a typed dict. A key of a subclass goes to the codec.
+    ExactText,
+    /// `str` or a subclass: a `JsonValue` position, where the fence checks
+    /// `isinstance`.
+    AnyText,
+}
+
+/// The entries of a dict whose keys all have the type that `rule` allows,
+/// read in one step with no Python code (`PyDict_Next`), into one vector of
+/// the size of the dict; None when a key has another type.
+pub(super) fn str_keyed_entries<'py>(
     dict: &Bound<'py, PyDict>,
+    rule: KeyRule,
 ) -> Option<Vec<(Bound<'py, PyString>, Bound<'py, PyAny>)>> {
     let mut entries = Vec::with_capacity(dict.len());
     for (key, item) in dict.iter() {
-        entries.push((key.cast_into_exact::<PyString>().ok()?, item));
+        let text = match rule {
+            KeyRule::ExactText => key.cast_into_exact::<PyString>().ok()?,
+            KeyRule::AnyText => key.cast_into::<PyString>().ok()?,
+        };
+        entries.push((text, item));
     }
     Some(entries)
+}
+
+/// The first characters of a dict key, for a position. Only the head is
+/// converted, so a long key is not copied whole.
+fn key_label(key: &Bound<'_, PyString>) -> String {
+    let length = key.len().unwrap_or(0).min(KEY_LABEL_CHARS);
+    let Ok(count) = ssize(length) else {
+        return String::new();
+    };
+    // SAFETY: `key` is a live `str`; the range is inside it. The call
+    // returns a new reference, or null with an exception set.
+    let raw = unsafe { ffi::PyUnicode_Substring(key.as_ptr(), 0, count) };
+    // SAFETY: `raw` is a new reference or null, as above.
+    match unsafe { Bound::from_owned_ptr_or_err(key.py(), raw) } {
+        Ok(head) => match head.cast_into::<PyString>() {
+            Ok(head) => head.to_string_lossy().into_owned(),
+            Err(_) => String::new(),
+        },
+        Err(_) => String::new(),
+    }
 }
 
 /// Whether a key is in the reserved namespace of the engine. Only the first
@@ -256,8 +361,10 @@ impl<'a, 'py> Walker<'a, 'py> {
         let closed = self.bracket.end();
         walked?;
         closed?;
+        let byte_count = self.out.len();
         Ok(Written {
-            bytes: self.out.into_bytes(),
+            blocks: self.out.into_blocks(),
+            byte_count,
             unit_calls: self.unit_calls,
         })
     }
@@ -314,7 +421,7 @@ impl<'a, 'py> Walker<'a, 'py> {
                 Err(_) => self.fallback(index, value, depth),
             },
             Kind::Dict(item) => match value.cast_exact::<PyDict>() {
-                Ok(dict) => match str_keyed_entries(dict) {
+                Ok(dict) => match str_keyed_entries(dict, KeyRule::ExactText) {
                     Some(entries) => self.write_dict(*item, &entries, depth),
                     None => self.fallback(index, value, depth),
                 },
@@ -356,7 +463,15 @@ impl<'a, 'py> Walker<'a, 'py> {
         if measured {
             self.bracket.begin()?;
         }
-        let dumped = dumped?;
+        let dumped = match dumped {
+            Ok(dumped) => dumped,
+            Err(error) => {
+                return Err(Stop::Unit {
+                    error,
+                    position: Position::default(),
+                })
+            }
+        };
         self.unit_calls += 1;
         self.write_json_value(&dumped, depth)
     }
@@ -368,13 +483,15 @@ impl<'a, 'py> Walker<'a, 'py> {
         if let Ok(number) = value.extract::<u64>() {
             return Ok(push_u64(&mut self.out, number)?);
         }
-        // A larger integer is written by `int.__str__`, which refuses a
-        // number of more digits than the interpreter writes, as
-        // `json.dumps` does.
-        let text = value
-            .str()
+        // A larger integer is written by `int.__repr__`, as `json.dumps`
+        // writes it: the base value of a subclass, and a refusal of a number
+        // of more digits than the interpreter writes.
+        let text = self
+            .py
+            .get_type::<PyInt>()
+            .call_method1("__repr__", (value,))
             .map_err(|_| refused(WalkRefusal::IntegerDigits))?;
-        let digits = text.to_str()?;
+        let digits = text.cast::<PyString>().map_err(PyErr::from)?.to_str()?;
         Ok(self.out.push(digits.as_bytes())?)
     }
 
@@ -420,7 +537,13 @@ impl<'a, 'py> Walker<'a, 'py> {
         Ok(())
     }
 
+    /// Write a dict key and its colon. A stop is placed at the key.
     fn write_key(&mut self, key: &Bound<'py, PyString>) -> Walked {
+        let written = self.write_key_text(key);
+        written.map_err(|stop| stop.within(|| Segment::Key(key_label(key))))
+    }
+
+    fn write_key_text(&mut self, key: &Bound<'py, PyString>) -> Walked {
         if is_reserved_key(key)? {
             return Err(refused(WalkRefusal::ReservedKey));
         }
@@ -486,7 +609,8 @@ impl<'a, 'py> Walker<'a, 'py> {
                 self.out.push_byte(b',')?;
             }
             let element = list.get_item(position)?;
-            self.walk(item, &element, depth)?;
+            self.walk(item, &element, depth)
+                .map_err(|stop| stop.within(|| Segment::Index(position)))?;
         }
         Ok(self.out.push_byte(b']')?)
     }
@@ -512,7 +636,8 @@ impl<'a, 'py> Walker<'a, 'py> {
                     "a tuple is longer than its plan",
                 )));
             };
-            self.walk(node, &tuple.get_item(position)?, depth)?;
+            self.walk(node, &tuple.get_item(position)?, depth)
+                .map_err(|stop| stop.within(|| Segment::Index(position)))?;
         }
         Ok(self.out.push_byte(b']')?)
     }
@@ -530,7 +655,8 @@ impl<'a, 'py> Walker<'a, 'py> {
                 self.out.push_byte(b',')?;
             }
             self.write_key(key)?;
-            self.walk(item, element, depth)?;
+            self.walk(item, element, depth)
+                .map_err(|stop| stop.within(|| Segment::Key(key_label(key))))?;
         }
         Ok(self.out.push_byte(b'}')?)
     }
@@ -549,13 +675,18 @@ impl<'a, 'py> Walker<'a, 'py> {
                 for field in &record.fields {
                     match dict.get_item(field.key.bind(self.py))? {
                         Some(held) => fields.push(held),
-                        None => return Err(refused(WalkRefusal::MissingField)),
+                        None => {
+                            return Err(refused(WalkRefusal::MissingField)
+                                .within(|| Segment::Field(field.name.clone())))
+                        }
                     }
                 }
             }
             FieldAccess::Slots => {
                 for field in &record.fields {
-                    fields.push(slot_value(value, field.key.bind(self.py))?);
+                    let held = slot_value(value, field.key.bind(self.py))
+                        .map_err(|stop| stop.within(|| Segment::Field(field.name.clone())))?;
+                    fields.push(held);
                 }
             }
         }
@@ -577,7 +708,8 @@ impl<'a, 'py> Walker<'a, 'py> {
             self.out.push_byte(b'"')?;
             push_escaped(&mut self.out, &field.name)?;
             self.out.push(b"\":")?;
-            self.walk(field.node, held, depth)?;
+            self.walk(field.node, held, depth)
+                .map_err(|stop| stop.within(|| Segment::Field(field.name.clone())))?;
         }
         Ok(self.out.push_byte(b'}')?)
     }
@@ -616,9 +748,12 @@ impl<'a, 'py> Walker<'a, 'py> {
         }
     }
 
-    /// A value shaped like JSON, of exact types: what a position of
-    /// `JsonValue` holds, and what a codec returns. Any other value is
-    /// refused.
+    /// A value shaped like JSON: what a position of `JsonValue` holds, and
+    /// what a codec returns. The check is the fence of `JsonValue`
+    /// (`isinstance`): an `int`, `float` or `str` subclass (an `IntEnum`
+    /// member) is written as its base value, as `json.dumps` writes it, and
+    /// a list or dict subclass as a list or dict. Any other value is
+    /// refused: `bytes`, `Decimal`, a tuple, a set.
     fn write_json_value(&mut self, value: &Bound<'py, PyAny>, depth: usize) -> Walked {
         if value.is_none() {
             return Ok(self.out.push(b"null")?);
@@ -626,20 +761,20 @@ impl<'a, 'py> Walker<'a, 'py> {
         if let Ok(flag) = value.cast_exact::<PyBool>() {
             return Ok(push_bool(&mut self.out, flag.is_true())?);
         }
-        if value.is_exact_instance_of::<PyInt>() {
+        if value.is_instance_of::<PyInt>() {
             return self.write_integer(value);
         }
-        if let Ok(number) = value.cast_exact::<PyFloat>() {
+        if let Ok(number) = value.cast::<PyFloat>() {
             return Ok(push_float(&mut self.out, number.value())?);
         }
-        if let Ok(text) = value.cast_exact::<PyString>() {
+        if let Ok(text) = value.cast::<PyString>() {
             return self.write_text(text);
         }
-        if let Ok(list) = value.cast_exact::<PyList>() {
+        if let Ok(list) = value.cast::<PyList>() {
             return self.write_json_list(list, depth);
         }
-        if let Ok(dict) = value.cast_exact::<PyDict>() {
-            let Some(entries) = str_keyed_entries(dict) else {
+        if let Ok(dict) = value.cast::<PyDict>() {
+            let Some(entries) = str_keyed_entries(dict, KeyRule::AnyText) else {
                 return Err(refused(WalkRefusal::NotJsonNative));
             };
             return self.write_json_dict(&entries, depth);
@@ -658,7 +793,8 @@ impl<'a, 'py> Walker<'a, 'py> {
             if position > 0 {
                 self.out.push_byte(b',')?;
             }
-            self.write_json_value(&list.get_item(position)?, depth)?;
+            self.write_json_value(&list.get_item(position)?, depth)
+                .map_err(|stop| stop.within(|| Segment::Index(position)))?;
         }
         Ok(self.out.push_byte(b']')?)
     }
@@ -675,7 +811,8 @@ impl<'a, 'py> Walker<'a, 'py> {
                 self.out.push_byte(b',')?;
             }
             self.write_key(key)?;
-            self.write_json_value(element, depth)?;
+            self.write_json_value(element, depth)
+                .map_err(|stop| stop.within(|| Segment::Key(key_label(key))))?;
         }
         Ok(self.out.push_byte(b'}')?)
     }

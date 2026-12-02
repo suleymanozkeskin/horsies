@@ -4079,21 +4079,28 @@ const FRAME_CLASSES: &[StubClass] = &[
     },
     StubClass {
         name: "EncodedText",
-        doc: "The JSON text of a result envelope that the encoder wrote, held in the extension. Python\nholds no str of it: the frame writer reads the bytes from here.",
+        doc: "The JSON text of a result envelope that the encoder wrote, held in the extension as\nblocks. Python holds no str of it: the frame writer writes the blocks in order, and nothing\njoins them.",
         constructor: Constructor::NoConstructor,
-        properties: &[property("unit_calls", "int"), property("byte_count", "int")],
+        properties: &[property("unit_calls", "int"), property("byte_count", "int"), property("block_count", "int")],
         methods: &[StubFunction {
             name: "decoded_text",
             parameters: &[],
             returns: TypeText::Plain("str"),
-            doc: "The text as a str: a copy. For tests and logs.",
+            doc: "The text as a str: a copy of every block. For tests and logs.",
         }],
     },
     StubClass {
         name: "WalkRefused",
-        doc: "The encoder did not write the value. The caller runs the Python codec on it, which gives\nits own refusal.",
+        doc: "The encoder did not write the value. The caller refuses the result with the position\nand the reason; the encoder ran no other path on the value.",
         constructor: Constructor::NoConstructor,
-        properties: &[property("reason", "Literal['TOO_DEEP', 'NON_FINITE_FLOAT', 'LONE_SURROGATE', 'RESERVED_KEY', 'INTEGER_DIGITS', 'NOT_JSON_NATIVE', 'MISSING_FIELD', 'CHANGED_WHILE_WALKED', 'NO_CODEC']")],
+        properties: &[property("reason", "Literal['TOO_DEEP', 'NON_FINITE_FLOAT', 'LONE_SURROGATE', 'RESERVED_KEY', 'INTEGER_DIGITS', 'NOT_JSON_NATIVE', 'MISSING_FIELD', 'CHANGED_WHILE_WALKED', 'NO_CODEC']"), property("position", "str")],
+        methods: &[],
+    },
+    StubClass {
+        name: "UnitRaised",
+        doc: "A codec of the plan raised while it ran one position (pydantic, with the checks of the\nPython codec). error is the exception as it was raised; position is the path to the value,\nas in WalkRefused.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("error", "BaseException"), property("position", "str")],
         methods: &[],
     },
     StubClass {
@@ -4623,7 +4630,7 @@ const FUNCTIONS: &[StubFunction] = &[
         name: "write_child_frame",
         parameters: &[positional("fd", "int"), positional("frame", "ReadyFrame | BootFailedFrame | ResultFrame | BodyReturnedFrame | LeftWorkEndedFrame | LeftWorkStuckFrame | SharedResultFrame | DeadlineFiredFrame | SecondCancelFrame | CancelFiredFrame | RunCancelledFrame | RunStuckFrame | LeftoverCancelFrame | LeftoverStuckFrame | LoopBlockedFrame | HandlerStatsFrame")],
         returns: TypeText::Plain("Literal['WRITTEN', 'PARENT_GONE', 'CHANNEL_NOT_BLOCKING'] | FrameWriteFailed | FrameTooLarge"),
-        doc: "Write a child frame to the descriptor fd of the channel to the worker parent, with the GIL\nreleased: 'WRITTEN'; 'PARENT_GONE' when the worker closed its end (broken pipe, reset\nconnection, zero write); 'CHANNEL_NOT_BLOCKING' when the write found no room, so fd is\nnot blocking (a defect of the caller); FrameWriteFailed with the errno of any other failed\nwrite; or FrameTooLarge when the frame is over a bound of the header (nothing is written\nthen). A failed write may have written part of the frame. fd must be an open, blocking\ndescriptor that the caller keeps open; the call never closes it. The text of a result is\nwritten from the str that holds it: an ASCII text is not copied, any other text has one\nUTF-8 copy that the str keeps. Raises ValueError for a negative fd.",
+        doc: "Write a child frame to the descriptor fd of the channel to the worker parent, with the GIL\nreleased: 'WRITTEN'; 'PARENT_GONE' when the worker closed its end (broken pipe, reset\nconnection, zero write); 'CHANNEL_NOT_BLOCKING' when the write found no room, so fd is\nnot blocking (a defect of the caller); FrameWriteFailed with the errno of any other failed\nwrite; or FrameTooLarge when the frame is over a bound of the header (nothing is written\nthen). A failed write may have written part of the frame. fd must be an open, blocking\ndescriptor that the caller keeps open; the call never closes it. The text of a result is\nwritten from the memory that holds it, with no copy: the blocks of an EncodedText, or the\nstr of the task (an ASCII str is read in place, any other str has one UTF-8 copy that the\nstr keeps). Raises ValueError for a negative fd.",
     },
     StubFunction {
         name: "build_encode_plan",
@@ -4634,8 +4641,8 @@ const FUNCTIONS: &[StubFunction] = &[
     StubFunction {
         name: "encode_ok_value",
         parameters: &[positional("plan", "EncodePlan"), positional("value", "object"), positional("spans", "object")],
-        returns: TypeText::Plain("EncodedText | WalkRefused | ResultOverBound"),
-        doc: "Write the result envelope of the ok value by the plan, in one pass: EncodedText,\nWalkRefused when the value is not written, or ResultOverBound when the text passes the\nbound of a frame body. Raises what a codec of the plan raises. spans is the ExcludedSpans\nof the run: the walk keeps its span open and shuts it around a codec that can run task\ncode.",
+        returns: TypeText::Plain("EncodedText | WalkRefused | UnitRaised | ResultOverBound"),
+        doc: "Write the result envelope of the ok value by the plan, in one pass: EncodedText,\nWalkRefused when the value is not written, UnitRaised when a codec of the plan raised, or\nResultOverBound when the text passes the bound of a frame body. Raises what a call of the\nwalk itself raises, not what a codec raises. spans is the ExcludedSpans of the run: the walk\nkeeps its span open and shuts it around a codec that can run task code.",
     },
     StubFunction {
         name: "migration_sql_files",

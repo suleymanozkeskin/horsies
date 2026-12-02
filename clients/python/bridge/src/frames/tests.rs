@@ -237,7 +237,7 @@ fn an_init_frame_of_version_three_is_a_named_mismatch() {
 assert isinstance(refused, core.ParentProtocolMismatch), refused
 assert refused.received == 3
 assert refused.expected == core.protocol_numbers().protocol_version
-assert refused.expected == 7
+assert refused.expected == 8
 ",
             &[("meta", meta), ("body", body)],
         )
@@ -558,7 +558,7 @@ assert isinstance(encoded, bytes), encoded
         ChildFrame::Result(result) => {
             assert_eq!(result.task_id.to_string(), TASK_ID);
             assert!(
-                matches!(&result.end, RunEnd::Result(envelope) if envelope.as_str() == r#"{"ok":true}"#)
+                matches!(&result.end, RunEnd::Result(envelope) if envelope.to_text() == r#"{"ok":true}"#)
             );
             assert!(matches!(result.rss, RssReading::Mb(rss) if rss.get() == 31.5));
             assert_eq!(result.task_loop, NoLeftWork::NoTaskLoop);
@@ -1165,11 +1165,11 @@ const WRITE_TEST_HELPERS: &str = "import socket, threading
 task_id = uuid.UUID('0190f2d8-7c1e-7a3b-9f00-000000000001')
 started_at = datetime.datetime(2026, 11, 17, 10, 0, 1, tzinfo=datetime.UTC)
 
-def result_frame(chars):
+def result_frame(chars, char='x'):
     return core.SharedResultFrame(
         dispatch=3,
         task_id=task_id,
-        end=core.TaskResult(envelope='x' * chars),
+        end=core.TaskResult(envelope=char * chars),
         started_at=started_at,
         rss_mb=12.0,
         child='SERVES_ON',

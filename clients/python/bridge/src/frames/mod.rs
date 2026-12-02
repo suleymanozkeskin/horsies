@@ -30,7 +30,7 @@ mod preload;
 pub use parent::InitFrameRecord;
 
 use std::fs::File;
-use std::io::{self, ErrorKind, IoSlice, Write};
+use std::io::{self, ErrorKind};
 use std::mem::ManuallyDrop;
 use std::os::fd::{FromRawFd, RawFd};
 use std::sync::{Mutex, PoisonError};
@@ -147,12 +147,20 @@ fn refuse_by_fork_rule() -> PyResult<()> {
 /// The bytes of an encoded frame: its head, then its body, in one `bytes`.
 fn frame_bytes(py: Python<'_>, encoded: &EncodedFrame<'_>) -> PyResult<Py<PyAny>> {
     let head = encoded.head();
-    let body = encoded.body();
-    let bytes = PyBytes::new_with(py, head.len() + body.len(), |buffer: &mut [u8]| {
-        buffer[..head.len()].copy_from_slice(head);
-        buffer[head.len()..].copy_from_slice(body);
-        Ok(())
-    })?;
+    let bytes = PyBytes::new_with(
+        py,
+        head.len() + encoded.body_len(),
+        |buffer: &mut [u8]| {
+            let (head_part, mut body_part) = buffer.split_at_mut(head.len());
+            head_part.copy_from_slice(head);
+            for slice in encoded.body_slices() {
+                let (now, later) = body_part.split_at_mut(slice.len());
+                now.copy_from_slice(slice);
+                body_part = later;
+            }
+            Ok(())
+        },
+    )?;
     Ok(bytes.into_any().unbind())
 }
 
@@ -240,29 +248,11 @@ fn classify_write_error(error: &io::Error) -> FrameWrite {
         ErrorKind::WouldBlock => FrameWrite::ChannelNotBlocking,
         _ => match error.raw_os_error() {
             Some(errno) => FrameWrite::Failed { errno },
-            // Every error of `write_parts` is an error of the operating
+            // Every error of `write_to` is an error of the operating
             // system, except the zero write that is matched above.
             None => unreachable!("a write failed without an errno: {error}"),
         },
     }
-}
-
-/// Write `head` and then `body` to `sink` in as few writes as the sink
-/// takes, so a small frame goes out in one write. Bounded by the byte count
-/// of the two parts: each pass writes at least one byte or ends.
-fn write_parts(mut sink: impl Write, head: &[u8], body: &[u8]) -> io::Result<()> {
-    let mut parts = [IoSlice::new(head), IoSlice::new(body)];
-    let mut remaining: &mut [IoSlice<'_>] = &mut parts;
-    IoSlice::advance_slices(&mut remaining, 0);
-    while !remaining.is_empty() {
-        match sink.write_vectored(remaining) {
-            Ok(0) => return Err(ErrorKind::WriteZero.into()),
-            Ok(written) => IoSlice::advance_slices(&mut remaining, written),
-            Err(error) if error.kind() == ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(())
 }
 
 /// Encode `frame` and write it to the open blocking descriptor `fd`. The
@@ -284,7 +274,7 @@ fn write_frame(fd: RawFd, frame: &ChildFrame) -> FrameWrite {
     // restores the default action of `SIGPIPE` makes the same write kill the
     // child with the signal; the parent sees a child that ended on a signal.
     let channel = ManuallyDrop::new(unsafe { File::from_raw_fd(fd) });
-    match write_parts(&*channel, encoded.head(), encoded.body()) {
+    match encoded.write_to(&*channel) {
         Ok(()) => FrameWrite::Written,
         Err(error) => classify_write_error(&error),
     }
@@ -299,9 +289,10 @@ fn write_frame(fd: RawFd, frame: &ChildFrame) -> FrameWrite {
 /// its result is over a bound of the header (nothing is written then). A
 /// failed write may have written part of the frame. `fd` must be an open,
 /// blocking descriptor that the caller keeps open for the call; the call
-/// writes to it and never closes it. The text of a result is written from the `str` that
-/// holds it: an ASCII text is not copied, in Python or in Rust; any other text
-/// has one UTF-8 copy, made by the `str` and kept with it.
+/// writes to it and never closes it. The text of a result is written from the memory that
+/// holds it, with no copy in Python or in Rust: the blocks of an `EncodedText`, or the
+/// `str` of the task (an ASCII `str` is read in place; any other `str` has one UTF-8 copy,
+/// made by the `str` and kept with it).
 ///
 /// Raises `ValueError` for a negative `fd`. Not atomic across threads: one
 /// thread writes to a channel at a time (the frame writer).

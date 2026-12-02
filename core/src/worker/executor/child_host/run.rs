@@ -571,7 +571,7 @@ pub(super) fn result_end(result: TaskResult<Vec<u8>>) -> RunEnd {
         TaskResult::Err(error) => error_envelope(error),
     };
     let envelope_bytes = match &end {
-        RunEnd::Result(envelope) => Some(envelope.as_str().len()),
+        RunEnd::Result(envelope) => Some(envelope.byte_len()),
         RunEnd::StoppedBeforeRunning(_) | RunEnd::WorkerFailure(_) => None,
     };
     match envelope_bytes {

@@ -10,14 +10,19 @@
 //!
 //! The text is byte for byte the text of `json.dumps` of the dump that the
 //! Python codec builds (`text`). A value that the walk cannot write is
-//! answered with `WalkRefused`, and the caller runs the Python codec on it.
-//! The output has a bound (`MAX_BODY_BYTES`): a result over it stops the
-//! walk early with `ResultOverBound`.
+//! answered with `WalkRefused` (the walk names the first position that fails),
+//! and a codec that raises is answered with `UnitRaised`; the walk runs no
+//! other path on the value. The output has a bound (`MAX_BODY_BYTES`): a
+//! result over it stops the walk early with `ResultOverBound`. The output is a
+//! list of blocks that the frame writer writes in order: nothing joins them.
 
 mod blocks;
 mod plan;
 mod text;
 mod walk;
+
+#[cfg(test)]
+mod tests;
 
 use horsies_core::frame_protocol::MAX_BODY_BYTES;
 use pyo3::exceptions::PyRuntimeError;
@@ -39,11 +44,15 @@ pub struct EncodePlan {
     plan: Plan,
 }
 
-/// The JSON text of a result envelope that the encoder wrote. Python holds
-/// no `str` of it: the frame writer reads the bytes from here.
+/// The JSON text of a result envelope that the encoder wrote, as the blocks
+/// that it was written into. Python holds no `str` of it: the frame writer
+/// writes the blocks in order, and no join of them exists.
 #[pyclass(module = "horsies._core", frozen)]
 pub struct EncodedText {
-    text: String,
+    blocks: Vec<Vec<u8>>,
+    /// The length of the text in UTF-8 bytes: the sum of the blocks.
+    #[pyo3(get)]
+    byte_count: usize,
     /// How many positions went to a codec. A value that the plan writes
     /// itself has no call.
     #[pyo3(get)]
@@ -52,26 +61,37 @@ pub struct EncodedText {
 
 #[pymethods]
 impl EncodedText {
-    /// The length of the text in UTF-8 bytes.
+    /// The number of blocks that hold the text. A block ends at
+    /// `BLOCK_BYTES`, and may end inside a character.
     #[getter]
-    fn byte_count(&self) -> usize {
-        self.text.len()
+    fn block_count(&self) -> usize {
+        self.blocks.len()
     }
 
-    /// The text as a `str`: a copy. For tests and logs.
-    fn decoded_text(&self) -> String {
-        self.text.clone()
+    /// The text as a `str`: a copy of every block. For tests and logs.
+    /// Raises `RuntimeError` when the blocks are not UTF-8, which the
+    /// encoder never writes.
+    fn decoded_text(&self) -> PyResult<String> {
+        String::from_utf8(self.blocks.concat())
+            .map_err(|_| PyRuntimeError::new_err("the encoder wrote text that is not valid UTF-8"))
     }
 }
 
 impl EncodedText {
-    /// The text, for the frame of the run that holds it.
-    pub(crate) fn as_str(&self) -> &str {
-        &self.text
+    /// Block `index`, counted from 0; `None` from `block_count` on. The
+    /// frame of the run that holds the text writes the blocks in order.
+    pub(crate) fn block(&self, index: usize) -> Option<&[u8]> {
+        self.blocks.get(index).map(Vec::as_slice)
+    }
+
+    /// The number of blocks.
+    pub(crate) fn block_total(&self) -> usize {
+        self.blocks.len()
     }
 }
 
-/// The encoder did not write the value. The caller runs the Python codec.
+/// The encoder did not write the value. The caller refuses the result with
+/// the position and the reason; the encoder ran no other path on the value.
 #[pyclass(module = "horsies._core", frozen)]
 pub struct WalkRefused {
     /// Why: `'TOO_DEEP'`, `'NON_FINITE_FLOAT'`, `'LONE_SURROGATE'`,
@@ -79,6 +99,23 @@ pub struct WalkRefused {
     /// `'MISSING_FIELD'`, `'CHANGED_WHILE_WALKED'`, or `'NO_CODEC'`.
     #[pyo3(get)]
     reason: String,
+    /// Where: the path from the result to the first value that fails, as
+    /// `$.rows[3].price` or `$['key']`; `$` is the result itself.
+    #[pyo3(get)]
+    position: String,
+}
+
+/// A codec of the plan raised while it ran one position (pydantic, with the
+/// checks of the Python codec). The exception is given as it was raised,
+/// with the position, so the caller names the first unit that fails.
+#[pyclass(module = "horsies._core", frozen)]
+pub struct UnitRaised {
+    /// The exception that the codec raised.
+    #[pyo3(get)]
+    error: Py<PyAny>,
+    /// Where: as `WalkRefused.position`.
+    #[pyo3(get)]
+    position: String,
 }
 
 /// The result is over the bound of a frame body. The encoder stopped when it
@@ -105,9 +142,10 @@ fn build_encode_plan(
 }
 
 /// Write the envelope of the ok `value` by `plan`: `EncodedText`,
-/// `WalkRefused` or `ResultOverBound`. Raises what a codec of the plan
-/// raises. `spans` is the `ExcludedSpans` of the run: the walk keeps its
-/// span open, and shuts it around a codec that can run task code.
+/// `WalkRefused`, `UnitRaised` (a codec of the plan raised) or
+/// `ResultOverBound`. Raises what a call of the walk itself raises (not
+/// what a codec raises). `spans` is the `ExcludedSpans` of the run: the walk
+/// keeps its span open, and shuts it around a codec that can run task code.
 #[pyfunction]
 fn encode_ok_value(
     py: Python<'_>,
@@ -117,19 +155,21 @@ fn encode_ok_value(
 ) -> PyResult<Py<PyAny>> {
     let walker = Walker::new(py, &plan.get().plan, spans.clone(), output_bound());
     match walker.encode(value) {
-        Ok(written) => {
-            let text = String::from_utf8(written.bytes).map_err(|_| {
-                PyRuntimeError::new_err("the encoder wrote text that is not valid UTF-8")
-            })?;
-            EncodedText {
-                text,
-                unit_calls: written.unit_calls,
-            }
-            .into_py_any(py)
+        Ok(written) => EncodedText {
+            blocks: written.blocks,
+            byte_count: written.byte_count,
+            unit_calls: written.unit_calls,
         }
+        .into_py_any(py),
         Err(Stop::Python(error)) => Err(error),
-        Err(Stop::Refused(reason)) => WalkRefused {
+        Err(Stop::Refused { reason, position }) => WalkRefused {
             reason: reason.name().to_owned(),
+            position: position.text(),
+        }
+        .into_py_any(py),
+        Err(Stop::Unit { error, position }) => UnitRaised {
+            error: error.into_value(py).into_any(),
+            position: position.text(),
         }
         .into_py_any(py),
         Err(Stop::OverBound) => ResultOverBound {
@@ -143,6 +183,7 @@ pub fn add_encode(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<EncodePlan>()?;
     module.add_class::<EncodedText>()?;
     module.add_class::<WalkRefused>()?;
+    module.add_class::<UnitRaised>()?;
     module.add_class::<ResultOverBound>()?;
     module.add_function(wrap_pyfunction!(build_encode_plan, module)?)?;
     module.add_function(wrap_pyfunction!(encode_ok_value, module)?)?;

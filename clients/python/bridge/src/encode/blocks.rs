@@ -2,8 +2,8 @@
 //! each, with a bound on the total.
 //!
 //! A block never grows past its bound and a full block never moves, so the
-//! output has no copy by doubling: the bytes written stay where they were
-//! written until `into_text` joins them once, at their exact total size.
+//! output has no copy by doubling and no join: the bytes written stay where
+//! they were written, and the frame writer writes the blocks in order.
 
 /// The bytes of one full block. A block is allocated at the size that it
 /// needs, up to this bound.
@@ -75,8 +75,18 @@ impl OutputBlocks {
         }
     }
 
-    /// The bytes as one buffer of their exact size. Each block is dropped as
-    /// soon as it is copied.
+    /// The blocks, in order, with no empty block. Their bytes in order are the
+    /// bytes written.
+    pub(super) fn into_blocks(self) -> Vec<Vec<u8>> {
+        let mut blocks = self.full;
+        if !self.current.is_empty() {
+            blocks.push(self.current);
+        }
+        blocks
+    }
+
+    /// The bytes as one buffer of their exact size: a copy, for tests.
+    #[cfg(test)]
     pub(super) fn into_bytes(self) -> Vec<u8> {
         let mut joined = Vec::with_capacity(self.written);
         for block in self.full {
@@ -116,6 +126,20 @@ mod tests {
         assert_eq!(blocks.len(), 6);
         blocks.push(b"7890").expect("at the bound");
         assert_eq!(blocks.into_bytes(), b"1234567890");
+    }
+
+    #[test]
+    fn the_blocks_hold_the_bytes_in_order_with_none_empty() {
+        let mut blocks = OutputBlocks::new(usize::MAX);
+        let chunk: Vec<u8> = (0..=255u8).cycle().take(BLOCK_BYTES + 7).collect();
+        blocks.push(&chunk).expect("under the bound");
+
+        let held = blocks.into_blocks();
+
+        assert_eq!(held.len(), 2);
+        assert!(held.iter().all(|block| !block.is_empty()));
+        assert_eq!(held.concat(), chunk);
+        assert!(OutputBlocks::new(1).into_blocks().is_empty());
     }
 
     #[test]
