@@ -30,6 +30,7 @@ import { type ProviderMember, servedMembers } from "../child/app-members.ts";
 import { type AttemptNumber, attemptFromCore } from "../child/attempt.ts";
 import { type MaxRetries, maxRetriesFromCore } from "../child/retry-budget.ts";
 import { runBody, type StoredBodyOutcome } from "../child/body.ts";
+import { WHOLE_END_PATH } from "../child/end-path.ts";
 import { installProcessEvents, type ProcessEventHooks } from "../child/process-events.ts";
 import type { LoopHolder, LoopMarks } from "../child/run-table.ts";
 import { currentRun } from "../child/run-store.ts";
@@ -226,6 +227,7 @@ class SeatRuns implements SeatRunHandler {
       mark: { taskId, taskName: message.taskName, attempt },
       marks: NO_LOOP_MARKS,
       observation: bodyObservationOf(observation),
+      endPath: WHOLE_END_PATH,
     }).then(
       (outcome) => {
         this.#ended(message.runKey, observation, outcome);

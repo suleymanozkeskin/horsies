@@ -55,6 +55,31 @@ and there is no migration contract between pre-1.0 versions.
   runs, the stored text and the deadline rule are unchanged, and the
   deadline still covers the encode.
 
+- **TypeScript: a shared async child writes a returned result in slices and
+  turns the event loop between them.** The encode, the read-back and the copy
+  of a result ran in one synchronous step that the loop could not interrupt.
+  Now the child asks the core whether the body returned first (`bodyReturned`).
+  If a deadline, an operator cancel or a lost claim came first, the child does
+  not walk the result. Otherwise it writes the result in slices of at most
+  10,000 values (a value that needs a read-back counts as 50), or 1 MiB of
+  text for a long string, and the loop turns once after each slice. Each slice
+  is one end-path mark, closed before the loop turns, and one `endPathWork`
+  call that adds the slice's work to the run's count and returns an operator
+  cancel or a lost claim: the walk stops at the next slice. A deadline after
+  the return keeps the result. The read-back runs per unit instead of over the
+  whole result, and it is skipped for the kinds that the writer already
+  writes in their stored form (null, boolean, string, int, and a nullable,
+  array, record or object of them). A `conversion`, a `checked` rule and an
+  object with a default stay read back. An optional member that the value
+  leaves out adds no work. A result whose text passes the frame bound ends the
+  task with `WORKER_SERIALIZATION_ERROR`, with the data `task_name` and
+  `result_bytes_above`, and a list that changes length during the walk ends it
+  the same way. The text of the result and the stored forms are unchanged.
+  The child keeps the text of the result in pieces of at most 1 MiB and joins
+  them for the settle call. Sending the pieces to the core waits for the
+  core's byte-slice block type. New public names: `bodyReturned`,
+  `endPathWork`, `BodyReturnedRecord`, `EndPathStepRecord`.
+
 - **Core: the worker protocol version is 9; a child reports the progress of
   the end path of a run, and the worker holds a due backstop for the frames
   that the child is writing.** The new child frame `end_progress` names the

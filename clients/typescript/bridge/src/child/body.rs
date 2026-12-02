@@ -25,6 +25,9 @@
 //! - A body future that the core drops (the rounds of a shared async child)
 //!   leaves the run in the table: the body runs on in JavaScript, and its
 //!   settle call ends its work.
+//! - `bodyReturned` is the latch of an async run's end path, and
+//!   `endPathWork` adds the work of one slice of it to the run's count and
+//!   reads the run's stop. Both answer a blocking run with `notAnAsyncRun`.
 //! - `registerSpawn` adds a piece of host-held work to an async run
 //!   (`runtime.spawn`) and `endSpawn` ends it. A round's stop request of a
 //!   piece is posted as `stopWork`. The run's work place (its handle) stays
@@ -47,11 +50,11 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use horsies_core::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, RawTaskResult};
-use horsies_core::frame_protocol::MAX_SEATS_PER_SHARED_ASYNC_CHILD;
+use horsies_core::frame_protocol::{MAX_BODY_BYTES, MAX_SEATS_PER_SHARED_ASYNC_CHILD};
 use horsies_core::{
-    current_run, run_cancel_signal, run_cancel_state, run_task_attempt, CancelCause, HostWork,
-    HostWorkRefused, RunCancelSignal, RunCancelState, RunHandle, TaskAttempt, TaskResult,
-    WorkStopCause, HOST_LOOP_TURN_TICK, MAX_RUN_WORK,
+    current_run, run_cancel_signal, run_cancel_state, run_task_attempt, CancelCause, EndPathEntry,
+    EndPathStep, HostWork, HostWorkRefused, RunCancelSignal, RunCancelState, RunHandle,
+    TaskAttempt, TaskResult, WorkStopCause, HOST_LOOP_TURN_TICK, MAX_RUN_WORK,
 };
 use napi::bindgen_prelude::{BigInt, Function};
 use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
@@ -827,6 +830,140 @@ pub fn run_cancel_state_of(run_key: BigInt) -> Envelope<RunCancelStateRecord> {
                     .get(&run_key)
                     .map_or(RunCancelStateRecord::RunEnded, |entry| entry.cancel.state()),
             ),
+            Err(refusal) => Envelope::Thrown(refusal.into()),
+        }
+    })
+}
+
+/// What a call about the end path of a run found when it looked the run up.
+enum EndPathRun {
+    /// An async run: its handle gives the latch and the work count.
+    Async(RunHandle),
+    /// A blocking run. Its end path is not this call's: a body in a seat
+    /// isolate or on a blocking thread latches through its gate.
+    Blocking,
+    /// No run waits under the key.
+    Unknown,
+}
+
+/// The run `run_key` as the end-path calls see it.
+fn end_path_run(run_key: u64) -> EndPathRun {
+    if let Some(entry) = lock(&PLACES).get(&run_key) {
+        return EndPathRun::Async(entry.handle.clone());
+    }
+    match lock(&RUNS).get(&run_key) {
+        Some(RunEntry {
+            form: RunForm::Blocking { .. },
+            ..
+        }) => EndPathRun::Blocking,
+        Some(RunEntry {
+            form: RunForm::Async { .. },
+            ..
+        })
+        | None => EndPathRun::Unknown,
+    }
+}
+
+/// The most bytes of text that the result of a run may have, as a `u32`: the
+/// bound of a frame body. A bound that does not fit is a defect of the
+/// protocol numbers.
+fn result_bytes_bound() -> u32 {
+    u32::try_from(MAX_BODY_BYTES).unwrap_or_else(|_| {
+        panic!("the frame body bound {MAX_BODY_BYTES} does not fit the end-path answer")
+    })
+}
+
+/// How the latch of the end path of a run answered.
+#[napi(
+    discriminant = "kind",
+    discriminant_case = "camelCase",
+    object_from_js = false
+)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BodyReturnedRecord {
+    /// The body returned first. The deadline no longer applies; an operator
+    /// cancel or a lost claim still stops the end path. The result text
+    /// may have `result_bytes_bound` bytes at most.
+    Latched { result_bytes_bound: u32 },
+    /// A stop came first, with `cause`. Its frame is queued; the end path
+    /// does not run and what the body returned is dropped.
+    AlreadyStopped { cause: CancelCauseName },
+    /// The run is a blocking run: its end path does not go through this
+    /// call.
+    NotAnAsyncRun,
+    /// No run waits under the key: it was settled before.
+    UnknownRun,
+}
+
+/// The body of the async run `runKey` returned: the latch of its end path,
+/// one atomic step. Effects: the run's state moves from running to end path;
+/// a second call answers `latched` again.
+#[napi(ts_return_type = "NativeEnvelope<BodyReturnedRecord>")]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "napi-rs passes the arguments of a JavaScript call by value"
+)]
+pub fn body_returned(run_key: BigInt) -> Envelope<BodyReturnedRecord> {
+    sync_call("body_returned", || {
+        match u64_of_bigint("runKey", &run_key) {
+            Ok(run_key) => Envelope::Value(match end_path_run(run_key) {
+                EndPathRun::Async(handle) => match handle.enter_end_path() {
+                    EndPathEntry::Latched => BodyReturnedRecord::Latched {
+                        result_bytes_bound: result_bytes_bound(),
+                    },
+                    EndPathEntry::AlreadyStopped { cause } => BodyReturnedRecord::AlreadyStopped {
+                        cause: CancelCauseName::of(cause),
+                    },
+                },
+                EndPathRun::Blocking => BodyReturnedRecord::NotAnAsyncRun,
+                EndPathRun::Unknown => BodyReturnedRecord::UnknownRun,
+            }),
+            Err(refusal) => Envelope::Thrown(refusal.into()),
+        }
+    })
+}
+
+/// What one slice of end-path work found.
+#[napi(
+    discriminant = "kind",
+    discriminant_case = "camelCase",
+    object_from_js = false
+)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndPathStepRecord {
+    /// No stop: the end path goes on.
+    Continue,
+    /// An operator cancel or a lost claim ended the end path, with `cause`.
+    /// The caller writes no more and drops what it built.
+    Stopped { cause: CancelCauseName },
+    /// The run is a blocking run: its end path does not go through this
+    /// call.
+    NotAnAsyncRun,
+    /// No run waits under the key: it was settled before.
+    UnknownRun,
+}
+
+/// One slice of end-path work of the async run `runKey` is done: add `work`
+/// to the run's count, then read its stop. Effects: the run's work count
+/// (saturating at the bound of the protocol).
+#[napi(ts_return_type = "NativeEnvelope<EndPathStepRecord>")]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "napi-rs passes the arguments of a JavaScript call by value"
+)]
+pub fn end_path_work(run_key: BigInt, work: u32) -> Envelope<EndPathStepRecord> {
+    sync_call("end_path_work", || {
+        match u64_of_bigint("runKey", &run_key) {
+            Ok(run_key) => Envelope::Value(match end_path_run(run_key) {
+                EndPathRun::Async(handle) => match handle.end_path_step(u64::from(work)) {
+                    EndPathStep::Continue => EndPathStepRecord::Continue,
+                    EndPathStep::Stopped { cause } => EndPathStepRecord::Stopped {
+                        cause: CancelCauseName::of(cause),
+                    },
+                },
+                EndPathRun::Blocking => EndPathStepRecord::NotAnAsyncRun,
+                EndPathRun::Unknown => EndPathStepRecord::UnknownRun,
+            }),
             Err(refusal) => Envelope::Thrown(refusal.into()),
         }
     })

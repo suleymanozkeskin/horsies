@@ -15,6 +15,7 @@ import { decodeJsonNode } from "../codec/json-value.ts";
 import { readTree } from "../codec/number-text.ts";
 import { refusalText, ROOT_PATH } from "../codec/refusal.ts";
 import { runBody, type StoredBodyOutcome } from "../child/body.ts";
+import { WHOLE_END_PATH } from "../child/end-path.ts";
 import { NO_BODY_OBSERVER } from "../child/body-observer.ts";
 import type { LoopHolder, LoopMarks } from "../child/run-table.ts";
 import type { ThreadTaskRuntime } from "../child/runtime.ts";
@@ -69,6 +70,7 @@ export async function runImplementation(
     mark: { taskId: runtime.taskId, taskName, attempt: runtime.fencingToken.value },
     marks: NO_LOOP_MARKS,
     observation: NO_BODY_OBSERVER.enter({ kind: "notRecorded" }),
+    endPath: WHOLE_END_PATH,
   });
 
   return outcomeOf(compiled.value, outcome);

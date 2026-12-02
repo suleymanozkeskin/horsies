@@ -12,6 +12,7 @@
 // for repeated keys (the last one wins) or lone surrogate escapes: the core refuses them first.
 
 import { MAX_JSON_DEPTH } from "../_catalog/codec_bounds.ts";
+import { END_SLICE_BYTES } from "./end-path-bounds.ts";
 import type { JsonText } from "./json-text.ts";
 
 /** A float text whose value is an integer: `h.float()` takes `value`, `h.int()` refuses it. */
@@ -78,6 +79,49 @@ export function readTree(text: JsonText): TreeValue {
   }
 
   return value;
+}
+
+/** An open container of the sliced reader: an array with its items, or an object with the key that waits for a value. */
+type OpenContainer =
+  | { readonly kind: "array"; readonly items: TreeValue[] }
+  | { readonly kind: "object"; readonly object: Record<string, TreeValue>; key: string };
+
+/** What the sliced reader does next: read a value, or give a finished value to the container that holds it. */
+type ReadStep = { readonly kind: "readValue" } | { readonly kind: "finished"; readonly value: TreeValue };
+
+/**
+ * The tree of `text`, read in slices: the same tree as `readTree`, with an explicit stack in place of recursion. It
+ * yields after it read `END_SLICE_BYTES` characters; `addWork` gets the characters read since the last yield, before
+ * each yield and at the end. Precondition and failure as `readTree`. Pure but for `addWork`.
+ */
+export function* readTreeInSlices(text: JsonText, addWork: (characters: number) => void): Generator<void, TreeValue> {
+  const reader = new TreeReader(text);
+  const stack: OpenContainer[] = [];
+  let step: ReadStep = { kind: "readValue" };
+  let sliceStart = 0;
+
+  for (;;) {
+    step = step.kind === "readValue" ? reader.readValueStart(stack) : reader.attach(stack, step.value);
+
+    if (step.kind === "finished" && stack.length === 0) {
+      reader.skipSpace();
+
+      if (reader.at !== text.length) {
+        reader.fail("data after the value");
+      }
+
+      addWork(reader.at - sliceStart);
+
+      return step.value;
+    }
+
+    if (reader.at - sliceStart >= END_SLICE_BYTES) {
+      addWork(reader.at - sliceStart);
+      sliceStart = reader.at;
+
+      yield;
+    }
+  }
 }
 
 /** Whether a tree value is an array. Pure. */
@@ -159,6 +203,109 @@ class TreeReader {
       this.at += 1;
       code = this.text.charCodeAt(this.at);
     }
+  }
+
+  /**
+   * The sliced reader's first step on a value: a scalar is a finished value; a container opens (an empty one is a
+   * finished value) and the next step reads its first value.
+   */
+  readValueStart(stack: OpenContainer[]): ReadStep {
+    this.skipSpace();
+
+    switch (this.text.charCodeAt(this.at)) {
+      case OPEN_BRACE:
+        return this.openObject(stack);
+      case OPEN_BRACKET:
+        return this.openArray(stack);
+      case QUOTE:
+        return { kind: "finished", value: this.string() };
+      case LOWER_T:
+        return { kind: "finished", value: this.word("true", true) };
+      case LOWER_F:
+        return { kind: "finished", value: this.word("false", false) };
+      case LOWER_N:
+        return { kind: "finished", value: this.word("null", null) };
+      default:
+        return { kind: "finished", value: this.number() };
+    }
+  }
+
+  private openArray(stack: OpenContainer[]): ReadStep {
+    this.enter(stack.length);
+    this.at += 1;
+    this.skipSpace();
+
+    if (this.text.charCodeAt(this.at) === CLOSE_BRACKET) {
+      this.at += 1;
+
+      return { kind: "finished", value: [] };
+    }
+
+    stack.push({ kind: "array", items: [] });
+
+    return { kind: "readValue" };
+  }
+
+  private openObject(stack: OpenContainer[]): ReadStep {
+    this.enter(stack.length);
+    this.at += 1;
+    this.skipSpace();
+
+    if (this.text.charCodeAt(this.at) === CLOSE_BRACE) {
+      this.at += 1;
+
+      return { kind: "finished", value: newTreeObject() };
+    }
+
+    stack.push({ kind: "object", object: newTreeObject(), key: this.key() });
+
+    return { kind: "readValue" };
+  }
+
+  /**
+   * Give `value` to the container on top of the stack, then read the separator: a comma opens the next value of the
+   * container; its closing character finishes the container, which is the next value to give.
+   */
+  attach(stack: OpenContainer[], value: TreeValue): ReadStep {
+    const top = stack.at(-1);
+
+    if (top === undefined) {
+      return { kind: "finished", value };
+    }
+
+    switch (top.kind) {
+      case "array":
+        top.items.push(value);
+        break;
+      case "object":
+        top.object[top.key] = value;
+        break;
+      default:
+        return this.fail("an open container outside its type");
+    }
+
+    this.skipSpace();
+    const code = this.text.charCodeAt(this.at);
+
+    this.at += 1;
+
+    if (code === COMMA) {
+      if (top.kind === "object") {
+        top.key = this.key();
+      }
+
+      return { kind: "readValue" };
+    }
+
+    if (code === (top.kind === "array" ? CLOSE_BRACKET : CLOSE_BRACE)) {
+      stack.pop();
+
+      return { kind: "finished", value: top.kind === "array" ? top.items : top.object };
+    }
+
+    return this.fail(
+      top.kind === "array" ? "an array without a comma or a closing bracket" : "an object without a comma or a closing brace",
+    );
   }
 
   value(depth: number): TreeValue {

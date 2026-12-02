@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 
 import { runBody, type StoredBodyOutcome } from "../../../horsies/src/child/body.ts";
+import { type EndPathHost, WHOLE_END_PATH } from "../../../horsies/src/child/end-path.ts";
 import type { BodyEnd, BodyObservation } from "../../../horsies/src/child/body-observer.ts";
 import { attemptFromCore } from "../../../horsies/src/child/attempt.ts";
 import { maxRetriesFromCore } from "../../../horsies/src/child/retry-budget.ts";
@@ -147,6 +148,7 @@ export async function adapterRun(
   inputJson: string,
   cancel?: CancelCauseName,
   marks: RecordingMarks = new RecordingMarks(),
+  endPath: EndPathHost = WHOLE_END_PATH,
 ): Promise<{
   readonly outcome: StoredBodyOutcome;
   readonly observation: RecordingObservation;
@@ -172,6 +174,7 @@ export async function adapterRun(
     mark: { taskId: RUN_TASK_ID, taskName: compiled.value.record.name, attempt: 2 },
     marks,
     observation,
+    endPath,
   });
 
   return { outcome, observation, marks };
