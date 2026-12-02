@@ -1295,3 +1295,34 @@ def test_the_fault_job_keeps_the_runner_kernel_log_before_the_artifact_upload() 
     assert names.index(keep['name']) < names.index('Tear down the Compose stack')
     upload = next(step for step in steps if step.get('name') == 'Upload the fault report and logs')
     assert upload['with']['path'] == 'faults/${{ matrix.tier }}/out/**'
+
+
+def test_fault_plan_needs_faketime_only_when_l19_is_selected(tmp_path: Path) -> None:
+    repo = _make_fault_repo(tmp_path)
+    l19_file = repo / 'faults' / 'tier2' / 'tests' / 'test_l19_db_clock_forward.py'
+    l19_file.write_text(
+        'import pytest\n'
+        "@pytest.mark.fault_row('L19-claim-loss')\n"
+        "@pytest.mark.fault_row('L19-db-forward')\n"
+        "@pytest.mark.fault_row('L19-schedule-slot')\n"
+        'async def test_l19_db_clock_forward(): pass\n',
+        encoding='utf-8',
+    )
+    all_plan = _plan(repo, 'all')
+    assert all_plan.needs_faketime_image
+    by_id = {entry.id: entry for entry in all_plan.entries}
+    assert by_id['tier2-l19-db-clock-forward'].needs_faketime
+    assert by_id['tier2-l19-db-clock-forward'].to_matrix_dict()['needs_faketime'] is True
+    assert not by_id['tier1-l01-outage'].needs_faketime
+    assert by_id['tier1-l01-outage'].to_matrix_dict()['needs_faketime'] is False
+    assert _plan(repo, 'L19-claim-loss').needs_faketime_image
+    assert not _plan(repo, 'l1').needs_faketime_image
+
+    jobs = _workflow_jobs()
+    build_step = next(
+        s for s in jobs['fault']['steps'] if s.get('name') == 'Build the images and start the Compose stack'
+    )
+    assert build_step['env']['NEEDS_FAKETIME'] == "${{ matrix.needs_faketime && 'true' || 'false' }}"
+    assert 'mapfile -t tier2_services' in build_step['run']
+    assert 'grep -qx' not in build_step['run']
+    assert 'NEEDS_FAKETIME' in build_step['run']

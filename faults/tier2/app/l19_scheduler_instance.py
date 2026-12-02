@@ -21,12 +21,12 @@ from horsies import (
 )
 
 from faults.tier1.app.config import build_app_config
+from faults.tier2.harness.faketime import L19_SCHEDULE_INTERVAL_S
 
 L19_SCHEDULE_LATEST_NAME: Final = 'l19_clock_latest'
 L19_SCHEDULE_CATCHUP_NAME: Final = 'l19_clock_catchup'
 L19_SCHEDULE_LATEST_TASK: Final = 'fault_l9_echo_9a'
 L19_SCHEDULE_CATCHUP_TASK: Final = 'fault_l9_echo_9b'
-L19_SCHEDULE_INTERVAL_S: Final = 5
 L19_SCHEDULE_CHECK_INTERVAL_S: Final = 1
 L19_SCHEDULE_MAX_CATCHUP_RUNS: Final = 20
 

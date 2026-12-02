@@ -1,19 +1,34 @@
-"""Helpers for ``libfaketime`` PostgreSQL clock stepping and schedule-slot auditing (L19)."""
+"""Helpers for ``libfaketime`` PostgreSQL clock stepping, metrics scraping, and slot auditing (L19)."""
 
 from __future__ import annotations
 
+import http.client
 import os
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 import psycopg
 
+from faults.tier1.harness.docker_ctl import ChildProcState
+from faults.tier1.harness.metrics import WorkerMetricsClient, parse_recovery_tasks
+
 FAKETIME_RC_FILENAME: Final = 'l19_faketime.rc'
 REINIT_FAKETIME_MARKER: Final = '.tier2_reinit_faketime'
+L19_SCHEDULE_INTERVAL_S: Final = 5
+
+_FAILED_OR_ABORTED_STATUSES: Final[frozenset[str]] = frozenset(
+    {'FAILED', 'CANCELLED', 'EXPIRED'},
+)
+_METRICS_SCRAPE_ERRORS: Final[tuple[type[BaseException], ...]] = (
+    OSError,
+    http.client.HTTPException,
+    TimeoutError,
+    ValueError,
+)
 
 
 def format_faketime_offset_seconds(offset_s: int) -> str:
@@ -81,6 +96,128 @@ def wait_pg_clock_jump(
         time.sleep(poll_s)
 
 
+def task_attempt_finished_epoch(detail: Any, *, attempt: int = 1) -> float | None:
+    """Return PostgreSQL UTC epoch when ``attempt`` finished from public ``TaskDetail``. Pure."""
+    for att in detail.attempts:
+        if att.attempt == attempt and att.finished_at is not None:
+            return float(att.finished_at.timestamp())
+    if attempt == 1:
+        row = detail.task_row
+        terminal_dt = row.failed_at or row.completed_at
+        if terminal_dt is not None:
+            return float(terminal_dt.timestamp())
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class RecoveryTotalsScraped:
+    """Successful scrape of ``horsies_recovery_tasks_total`` across all required services."""
+
+    running_failed: int
+    running_retried: int
+
+
+@dataclass(frozen=True, slots=True)
+class RecoveryTotalsScrapeFailed:
+    """One or more required metrics scrapes failed; never substituted with zero."""
+
+    error: str
+
+
+type RecoveryTotalsResult = RecoveryTotalsScraped | RecoveryTotalsScrapeFailed
+
+
+def scrape_recovery_totals(
+    worker_metrics: WorkerMetricsClient,
+    reaper_metrics: WorkerMetricsClient,
+    *,
+    include_reaper: bool,
+) -> RecoveryTotalsResult:
+    """Scrape ``running_failed`` and ``running_retried`` counters as a closed result."""
+    failed = 0
+    retried = 0
+    clients: tuple[tuple[str, WorkerMetricsClient], ...] = (
+        (('worker', worker_metrics), ('reaper', reaper_metrics))
+        if include_reaper
+        else (('worker', worker_metrics),)
+    )
+    for label, client in clients:
+        try:
+            text = client.get_metrics_text()
+            failed += parse_recovery_tasks(text, action='running_failed')
+            retried += parse_recovery_tasks(text, action='running_retried')
+        except _METRICS_SCRAPE_ERRORS as exc:
+            return RecoveryTotalsScrapeFailed(error=f'{label}: {type(exc).__name__}: {exc}')
+    return RecoveryTotalsScraped(running_failed=failed, running_retried=retried)
+
+
+@dataclass
+class ChildGoneTracker:
+    """Tracks conclusive ``/proc/<pid>/stat`` samples for one child PID on ``pg-faketime``'s clock.
+
+    Separates:
+    - ``first_gone_pg_before``: PostgreSQL clock read immediately before the ``GONE`` sample
+      (conservative for lower bounds).
+    - ``first_gone_pg_after``: PostgreSQL clock read immediately after the ``GONE`` sample
+      (conservative for upper bounds).
+    - ``last_conclusive_state`` / ``last_running_pg_epoch``: proves whether the child was
+      conclusively ``RUNNING`` after the kill bound (``RED``) vs probe errors leaving no
+      conclusive sample after the bound (``INCONCLUSIVE``).
+    """
+
+    pid: int
+    first_gone_pg_before: float | None = None
+    first_gone_pg_after: float | None = None
+    last_conclusive_state: ChildProcState | None = None
+    last_conclusive_pg_epoch: float | None = None
+    last_running_pg_epoch: float | None = None
+    saw_running: bool = False
+    probe_failures: int = 0
+
+    def record_sample(
+        self,
+        state: ChildProcState,
+        *,
+        pg_before: float | None,
+        pg_after: float | None = None,
+    ) -> None:
+        if state is ChildProcState.RUNNING:
+            self.saw_running = True
+            self.last_conclusive_state = ChildProcState.RUNNING
+            if pg_before is not None:
+                self.last_conclusive_pg_epoch = pg_before
+                if self.last_running_pg_epoch is None or pg_before > self.last_running_pg_epoch:
+                    self.last_running_pg_epoch = pg_before
+        elif state is ChildProcState.STOPPED_OR_ZOMBIE:
+            self.last_conclusive_state = ChildProcState.STOPPED_OR_ZOMBIE
+            if pg_before is not None:
+                self.last_conclusive_pg_epoch = pg_before
+        elif state is ChildProcState.GONE:
+            self.last_conclusive_state = ChildProcState.GONE
+            if self.first_gone_pg_after is None:
+                self.first_gone_pg_before = pg_before
+                self.first_gone_pg_after = pg_after if pg_after is not None else pg_before
+            if self.first_gone_pg_after is not None:
+                self.last_conclusive_pg_epoch = self.first_gone_pg_after
+        else:
+            self.probe_failures += 1
+
+    @property
+    def is_gone(self) -> bool:
+        return self.first_gone_pg_after is not None
+
+    def running_after_bound(
+        self,
+        *,
+        recovery_pg_epoch: float | None,
+        kill_upper_s: float,
+    ) -> bool:
+        """Return True iff the child was conclusively seen RUNNING after ``recovery + kill_upper_s``. Pure."""
+        if self.is_gone or recovery_pg_epoch is None or self.last_running_pg_epoch is None:
+            return False
+        return (self.last_running_pg_epoch - recovery_pg_epoch) > kill_upper_s
+
+
 @dataclass(frozen=True, slots=True)
 class ScheduleSlotRow:
     """One scheduled task row observed across ``horsies_tasks`` and ``horsies_task_history``."""
@@ -93,7 +230,7 @@ class ScheduleSlotRow:
 
 @dataclass(frozen=True, slots=True)
 class ScheduleSlotAudit:
-    """Pure slot-uniqueness and completion audit for one schedule."""
+    """Pure slot-uniqueness, gap-backlog, and completion audit for one schedule."""
 
     total_rows: int
     unique_task_ids: int
@@ -101,18 +238,29 @@ class ScheduleSlotAudit:
     duplicate_task_ids: int
     duplicate_slot_timestamps: int
     mismatched_slot_ids: int
+    failed_or_aborted_rows: int
+    pending_or_active_rows: int
     non_completed_rows: int
     earliest_slot_epoch: float | None
     latest_slot_epoch: float | None
     post_jump_slots: int
+    missed_gap_slots: int
 
 
 def analyze_schedule_slots(
     rows: Sequence[ScheduleSlotRow],
     *,
     post_jump_floor_epoch: float | None = None,
+    gap_start_epoch: float | None = None,
+    gap_end_epoch: float | None = None,
 ) -> ScheduleSlotAudit:
-    """Compute slot uniqueness, deterministic ID match, and completion counts. Pure."""
+    """Compute slot uniqueness, deterministic ID match, gap-backlog count, and status counts. Pure.
+
+    ``missed_gap_slots`` counts rows whose ``sent_at`` lies strictly inside
+    ``(gap_start_epoch, gap_end_epoch)`` (between the last pre-jump slot and the first
+    post-jump slot): a latest-only schedule (``catch_up_missed=False``) must have 0 rows in
+    that jumped gap regardless of how long the test runs after the jump.
+    """
     task_ids = [r.task_id for r in rows]
     slot_epochs = [r.sent_at.timestamp() for r in rows]
     slot_iso = [r.sent_at.isoformat() for r in rows]
@@ -120,10 +268,21 @@ def analyze_schedule_slots(
     unique_ids = len(set(task_ids))
     unique_slots = len(set(slot_iso))
     mismatched = sum(1 for r in rows if not r.matches_deterministic_slot_id)
-    non_completed = sum(1 for r in rows if r.status != 'COMPLETED')
+    failed_or_aborted = sum(1 for r in rows if r.status in _FAILED_OR_ABORTED_STATUSES)
+    pending_or_active = sum(
+        1
+        for r in rows
+        if r.status != 'COMPLETED' and r.status not in _FAILED_OR_ABORTED_STATUSES
+    )
+    non_completed = failed_or_aborted + pending_or_active
     post_jump = (
         sum(1 for ts in slot_epochs if ts >= post_jump_floor_epoch)
         if post_jump_floor_epoch is not None
+        else 0
+    )
+    missed_gap = (
+        sum(1 for ts in slot_epochs if gap_start_epoch < ts < gap_end_epoch)
+        if gap_start_epoch is not None and gap_end_epoch is not None and gap_end_epoch > gap_start_epoch
         else 0
     )
     return ScheduleSlotAudit(
@@ -133,10 +292,13 @@ def analyze_schedule_slots(
         duplicate_task_ids=len(rows) - unique_ids,
         duplicate_slot_timestamps=len(rows) - unique_slots,
         mismatched_slot_ids=mismatched,
+        failed_or_aborted_rows=failed_or_aborted,
+        pending_or_active_rows=pending_or_active,
         non_completed_rows=non_completed,
         earliest_slot_epoch=min(slot_epochs) if slot_epochs else None,
         latest_slot_epoch=max(slot_epochs) if slot_epochs else None,
         post_jump_slots=post_jump,
+        missed_gap_slots=missed_gap,
     )
 
 

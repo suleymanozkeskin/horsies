@@ -676,6 +676,8 @@ class FaultTestFunction:
 
 # The file whose rows need the fault-harness variant dev wheels and horsies 0.8.2.
 RELEASE_LINE_FAULT_FILE = 'faults/tier1/tests/test_l14_l29_l35_release_line.py'
+# The Tier 2 file whose rows need the libfaketime PostgreSQL image (pg-faketime).
+FAKETIME_FAULT_FILE = 'faults/tier2/tests/test_l19_db_clock_forward.py'
 
 
 @dataclass(frozen=True)
@@ -702,6 +704,11 @@ class FaultMatrixEntry:
         return any(target.split('::', 1)[0] == RELEASE_LINE_FAULT_FILE for target in self.targets)
 
     @property
+    def needs_faketime(self) -> bool:
+        """True when a target is in the L19 DB clock-jump file, which builds pg-faketime."""
+        return any(target.split('::', 1)[0] == FAKETIME_FAULT_FILE for target in self.targets)
+
+    @property
     def key(self) -> str:
         """The name part of the job's artifact, group-verify-fault-<key>."""
         return f'{self.profile.value}-{self.id}'
@@ -718,6 +725,7 @@ class FaultMatrixEntry:
             'needs_rust': self.needs_rust,
             'needs_ts': self.needs_ts,
             'needs_release_line': self.needs_release_line,
+            'needs_faketime': self.needs_faketime,
         }
 
 
@@ -740,6 +748,10 @@ class FaultPlan:
     @property
     def needs_release_line_wheels(self) -> bool:
         return any(entry.needs_release_line for entry in self.entries)
+
+    @property
+    def needs_faketime_image(self) -> bool:
+        return any(entry.needs_faketime for entry in self.entries)
 
 
 @dataclass(frozen=True)
