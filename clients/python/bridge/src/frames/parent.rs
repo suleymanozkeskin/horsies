@@ -12,9 +12,9 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Utc};
 use horsies_core::events::RunTrace;
 use horsies_core::frame_protocol::{
-    CancelRunCause, CancelTarget, ChildKind, ChildLogLevel, ChildPool, ChildProgram, ClaimLease,
-    EventsFrame, InitFrame, IsolatedWork, MalformedFrame, ParentFrame, ParentFrameRefusal,
-    ProtocolMismatch, ReceivedProtocol, RunFrame, SharedRunFrame, SharedWork, StoredOptionsRefusal,
+    CancelRunCause, CancelTarget, ChildKind, ChildLogLevel, ChildPool, ChildProgram, EventsFrame,
+    InitFrame, IsolatedWork, MalformedFrame, ParentFrame, ParentFrameRefusal, ProtocolMismatch,
+    ReceivedProtocol, RunFrame, RunLease, SharedRunFrame, SharedWork, StoredOptionsRefusal,
     PROTOCOL_VERSION,
 };
 use horsies_core::OrphanSelfHeal;
@@ -143,17 +143,17 @@ pub struct RunFrameRecord {
     trace: Py<PyAny>,
     /// The JSON text of the task input.
     input: Py<PyString>,
-    /// The first claim lease of the run: `ClaimLeaseUntil`, or
+    /// The first run lease of the run: `RunLeaseUntil`, or
     /// `'NOT_ENFORCED'`.
-    claim_lease: Py<PyAny>,
+    run_lease: Py<PyAny>,
 }
 
-/// A claim lease that ends `remaining_ms` after the child received its
+/// A run lease that ends `remaining_ms` after the child received its
 /// frame (0 to 3,600,000). The child counts it on its monotonic clock; when
 /// it ends while the child holds a run, the child ends its process with
-/// `CLAIM_LEASE_ENDED_EXIT_CODE`. A child with no run ignores it.
+/// `RUN_LEASE_ENDED_EXIT_CODE`. A child with no run ignores it.
 #[pyclass(module = "horsies._core", frozen, get_all)]
-pub struct ClaimLeaseUntil {
+pub struct RunLeaseUntil {
     remaining_ms: u64,
 }
 
@@ -193,8 +193,8 @@ pub struct SharedRunFrameRecord {
     /// `StoredTraceCarrier`, or `'NO_CARRIER'`.
     trace: Py<PyAny>,
     input: Py<PyString>,
-    /// As `RunFrame.claim_lease`.
-    claim_lease: Py<PyAny>,
+    /// As `RunFrame.run_lease`.
+    run_lease: Py<PyAny>,
 }
 
 /// The run of an isolated child that a `CancelRunFrame` names, by its task.
@@ -226,12 +226,12 @@ pub struct CancelRunFrameRecord {
     cause: &'static str,
 }
 
-/// The renewed claim lease of every run that the child holds: `lease` is
-/// `ClaimLeaseUntil`, or `'NOT_ENFORCED'`. The parent sends it to each child
+/// The renewed run lease of every run that the child holds: `lease` is
+/// `RunLeaseUntil`, or `'NOT_ENFORCED'`. The parent sends it to each child
 /// that holds a run after each covered beat pass. The control thread of a
 /// task child records it and hands it to no serve loop.
-#[pyclass(module = "horsies._core", name = "ClaimLeaseFrame", frozen, get_all)]
-pub struct ClaimLeaseFrameRecord {
+#[pyclass(module = "horsies._core", name = "RunLeaseFrame", frozen, get_all)]
+pub struct RunLeaseFrameRecord {
     lease: Py<PyAny>,
 }
 
@@ -276,11 +276,11 @@ pub struct ParentProtocolMismatch {
 pub fn parent_frame_object(py: Python<'_>, frame: ParentFrame) -> PyResult<Py<PyAny>> {
     match frame {
         ParentFrame::Init(init) => init_object(py, init),
-        ParentFrame::Run { run, claim_lease } => run_object(py, run, claim_lease),
-        ParentFrame::SharedRun { run, claim_lease } => shared_run_object(py, run, claim_lease),
+        ParentFrame::Run { run, run_lease } => run_object(py, run, run_lease),
+        ParentFrame::SharedRun { run, run_lease } => shared_run_object(py, run, run_lease),
         ParentFrame::CancelRun { target, cause } => cancel_run_object(py, target, cause),
-        ParentFrame::ClaimLease(lease) => ClaimLeaseFrameRecord {
-            lease: claim_lease_object(py, lease)?,
+        ParentFrame::RunLease(lease) => RunLeaseFrameRecord {
+            lease: run_lease_object(py, lease)?,
         }
         .into_py_any(py),
         ParentFrame::Events(events) => events_object(py, &events),
@@ -468,15 +468,15 @@ fn cancel_run_object(
     .into_py_any(py)
 }
 
-/// The Python value of a claim lease: `ClaimLeaseUntil`, or
+/// The Python value of a run lease: `RunLeaseUntil`, or
 /// `'NOT_ENFORCED'`.
-fn claim_lease_object(py: Python<'_>, lease: ClaimLease) -> PyResult<Py<PyAny>> {
+fn run_lease_object(py: Python<'_>, lease: RunLease) -> PyResult<Py<PyAny>> {
     match lease {
-        ClaimLease::Until { remaining_ms } => ClaimLeaseUntil {
+        RunLease::Until { remaining_ms } => RunLeaseUntil {
             remaining_ms: remaining_ms.get(),
         }
         .into_py_any(py),
-        ClaimLease::NotEnforced => "NOT_ENFORCED".into_py_any(py),
+        RunLease::NotEnforced => "NOT_ENFORCED".into_py_any(py),
     }
 }
 
@@ -496,7 +496,7 @@ fn self_heal_flag(self_heal: OrphanSelfHeal) -> bool {
     }
 }
 
-fn run_object(py: Python<'_>, run: RunFrame, claim_lease: ClaimLease) -> PyResult<Py<PyAny>> {
+fn run_object(py: Python<'_>, run: RunFrame, run_lease: RunLease) -> PyResult<Py<PyAny>> {
     let input = PyString::new(py, run.input.as_str()).unbind();
     RunFrameRecord {
         task_id: run.task_id,
@@ -510,7 +510,7 @@ fn run_object(py: Python<'_>, run: RunFrame, claim_lease: ClaimLease) -> PyResul
         work: isolated_work_object(py, run.work)?,
         trace: trace_object(py, run.trace)?,
         input,
-        claim_lease: claim_lease_object(py, claim_lease)?,
+        run_lease: run_lease_object(py, run_lease)?,
     }
     .into_py_any(py)
 }
@@ -518,7 +518,7 @@ fn run_object(py: Python<'_>, run: RunFrame, claim_lease: ClaimLease) -> PyResul
 fn shared_run_object(
     py: Python<'_>,
     run: SharedRunFrame,
-    claim_lease: ClaimLease,
+    run_lease: RunLease,
 ) -> PyResult<Py<PyAny>> {
     let input = PyString::new(py, run.input.as_str()).unbind();
     SharedRunFrameRecord {
@@ -534,7 +534,7 @@ fn shared_run_object(
         work: shared_work_object(py, run.work)?,
         trace: trace_object(py, run.trace)?,
         input,
-        claim_lease: claim_lease_object(py, claim_lease)?,
+        run_lease: run_lease_object(py, run_lease)?,
     }
     .into_py_any(py)
 }
@@ -556,8 +556,8 @@ pub fn add_parent_frame_classes(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<IsolatedCancelTarget>()?;
     module.add_class::<SharedCancelTarget>()?;
     module.add_class::<CancelRunFrameRecord>()?;
-    module.add_class::<ClaimLeaseUntil>()?;
-    module.add_class::<ClaimLeaseFrameRecord>()?;
+    module.add_class::<RunLeaseUntil>()?;
+    module.add_class::<RunLeaseFrameRecord>()?;
     module.add_class::<StoredTraceCarrier>()?;
     module.add_class::<EventsFrameRecord>()?;
     module.add_class::<StopFrameRecord>()?;

@@ -184,7 +184,7 @@ impl WorkflowStarter {
     ///
     /// Errors: `VALIDATION_FAILED` for an error that is not
     /// `ENQUEUE_FAILED`, `ASYNC_CONTEXT` or `RELEASE_LINE_NOT_YET_ADVANCED`
-    /// (`WORKFLOW_ID_CONFLICT`, `RELEASE_LINE_ADVANCED` and
+    /// (`WORKFLOW_ID_CONFLICT`, `RELEASE_LINE_NEWER`, `RELEASE_LINE_SUPERSEDED` and
     /// `WORKFLOW_COMMAND_CONFLICT` included), an error of another workflow
     /// name, and an error without a workflow id; else the errors of
     /// [`Self::start`]. The retry builds the spec again, so a spec that

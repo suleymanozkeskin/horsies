@@ -85,7 +85,7 @@ class ProcStatSample:
     (``T``/``t`` -> ``STOPPED_OR_ZOMBIE``) from terminated/zombie
     (``Z``/``X``/``x`` or absent ``/proc/<pid>/stat`` -> ``GONE``) and decodes
     Linux field 52 (``waitpid(2)`` exit status) when present on a zombie/dead
-    entry so claim-lease exits can be attributed to exit code 83.
+    entry so run-lease exits can be attributed to exit code 83.
     """
 
     state: ChildProcState

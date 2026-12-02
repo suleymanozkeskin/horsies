@@ -79,7 +79,7 @@ from horsies.core.telemetry.attempt_span import (
 )
 from horsies.core.types.result import Err, Ok, Result
 from horsies.core.worker.child_inbox import ParentFrameInbox
-from horsies.core.worker.claim_lease import RunCount
+from horsies.core.worker.run_lease import RunCount
 from horsies.core.worker.child_main import (
     BAD_PARENT_FRAME_EXIT_CODE,
     _read_rss,
@@ -439,7 +439,7 @@ class ThreadRunTable:
     Each frame of a run is queued on ``writer`` while the lock is held, so
     the frames of a run leave in the order of its events. ``clock`` gives
     seconds that never go back. Holds at most ``seats`` runs. Each run
-    counts in ``runs`` for the claim lease from ``add`` until ``finish``.
+    counts in ``runs`` for the run lease from ``add`` until ``finish``.
     """
 
     def __init__(
@@ -989,7 +989,7 @@ def serve_thread(
     frame the threads end, each bounded by ``THREAD_STOP_WAIT_S``, the writer
     drains, bounded by ``WRITER_CLOSE_TIMEOUT_S``, and ``exit_after_stop``
     ends the process. ``init`` is not read again. The runs in flight of the
-    run table count in ``runs`` for the claim lease.
+    run table count in ``runs`` for the run lease.
     """
     _ = init
     writer = FrameWriter(

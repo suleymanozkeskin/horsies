@@ -950,7 +950,7 @@ fn run_frame_bytes(claimed: &ClaimedTask) -> Vec<u8> {
             input: TaskInputText::new("{}".to_owned()),
             trace: crate::events::RunTrace::NoCarrier,
         },
-        claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+        run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
     })
     .unwrap()
     .to_bytes()

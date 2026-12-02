@@ -430,9 +430,9 @@ export function rawKeyConflict(taskName: string): RawCatalogError {
 }
 
 /** The class of a send that the release line refused. */
-export type ReleaseLineSendClass = "TaskSendReleaseLineAdvanced" | "TaskSendReleaseLineNotYetAdvanced";
+export type ReleaseLineSendClass = "TaskSendReleaseLineNewer" | "TaskSendReleaseLineSuperseded" | "TaskSendReleaseLineNotYetAdvanced";
 
-/** A raw send error of `className`: the stored line `Settled(3)`, the line of this build 2. */
+/** A raw send error of `className`: the stored line `Settled(3)` (not for `Superseded`), the line of this build 2, and `to_line` 3 (`Superseded` only). */
 export function rawReleaseLineRefused(taskName: string, className: ReleaseLineSendClass): RawCatalogError {
   return {
     class: className,
@@ -440,8 +440,7 @@ export function rawReleaseLineRefused(taskName: string, className: ReleaseLineSe
       { name: "task_id", value: { kind: "uuid", text: TASK_ID } },
       { name: "payload", value: { kind: "sendPayload", fields: payloadFields(taskName) } },
       { name: "message", value: { kind: "text", text: "the release line refused the write" } },
-      { name: "stored", value: { kind: "text", text: "Settled(3)" } },
-      { name: "own_line", value: { kind: "integer", value: 2n } },
+      ...releaseLineSlots(className),
     ],
   };
 }
@@ -467,4 +466,21 @@ export function rawValidationFailed(message: string): RawCatalogError {
       { name: "cause", value: { kind: "exception", exception: { kind: "clientClass", class: "valueError", text: message } } },
     ],
   };
+}
+
+/** The release line slots of a class: `Superseded` has `own_line` and `to_line`; the others have `stored` and `own_line`. */
+function releaseLineSlots(className: ReleaseLineSendClass): RawCatalogError["slots"] {
+  switch (className) {
+    case "TaskSendReleaseLineSuperseded":
+      return [
+        { name: "own_line", value: { kind: "integer", value: 2n } },
+        { name: "to_line", value: { kind: "integer", value: 3n } },
+      ];
+    case "TaskSendReleaseLineNewer":
+    case "TaskSendReleaseLineNotYetAdvanced":
+      return [
+        { name: "stored", value: { kind: "text", text: "Settled(3)" } },
+        { name: "own_line", value: { kind: "integer", value: 2n } },
+      ];
+  }
 }

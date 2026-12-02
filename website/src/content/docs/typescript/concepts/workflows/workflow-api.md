@@ -504,7 +504,8 @@ The workflow id comes from the task's input, so the workflow starts once: after 
 | `idConflict` | `WORKFLOW_ID_CONFLICT` | `false` | `existingWorkflowName` | The id belongs to another workflow name. Nothing was written |
 | `commandConflict` | `WORKFLOW_COMMAND_CONFLICT` | `false` | - | The id holds a workflow of the same name that another start command started, or a sub-workflow. Nothing was written |
 | `enqueueFailed` | `ENQUEUE_FAILED` | The classification of the cause | `cause` | The connect, the schema install or the start failed. When the commit reply was lost, the workflow may exist |
-| `releaseLineAdvanced` | `RELEASE_LINE_ADVANCED` | `false` | `stored`, `ownLine` (`number`, 1 to 65535) | The database admits a newer release line than the line of this build (`ownLine`); `stored` is the stored line as text. Nothing was written. A build of the database's line starts it |
+| `releaseLineNewer` | `RELEASE_LINE_NEWER` | `false` | `stored`, `ownLine` (`number`, 1 to 65535) | The database is at a release line above the line of this build (`ownLine`); `stored` is the stored line as text. Nothing was written. A build of the database's line starts it |
+| `releaseLineSuperseded` | `RELEASE_LINE_SUPERSEDED` | `false` | `ownLine`, `toLine` (`number`, 1 to 65535) | An advance away from the line of this build (`ownLine`) is migrating; `toLine` is the target line. Nothing was written. Run a build of the target line |
 | `releaseLineNotYetAdvanced` | `RELEASE_LINE_NOT_YET_ADVANCED` | `true` | `stored`, `ownLine` (`number`, 1 to 65535) | The database does not admit the release line of this build yet. Nothing was written. `resendStart` succeeds after the advance settles |
 | `seatRelayFull` | `SEAT_RELAY_FULL` | `true` | `cause` | A `SHARED_THREAD` body only: the seat relay holds its bound of waiting calls. Nothing was written |
 
@@ -535,7 +536,8 @@ export async function startWithRetry(): Promise<void> {
     case "validationFailed":
     case "idConflict":
     case "commandConflict":
-    case "releaseLineAdvanced":
+    case "releaseLineNewer":
+    case "releaseLineSuperseded":
     case "seatRelayFull":
       console.error(started.error.message);
       break;

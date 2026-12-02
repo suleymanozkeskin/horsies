@@ -243,7 +243,7 @@ fn boot_end_of_loss(lost: &ChildLost) -> BootEnd {
                 | ChildExitCode::BootFailed
                 | ChildExitCode::CoreStopped
                 | ChildExitCode::MemoryLimit
-                | ChildExitCode::ClaimLeaseEnded,
+                | ChildExitCode::RunLeaseEnded,
             )
             | None,
         ) => BootFailure::new(

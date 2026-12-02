@@ -52,7 +52,8 @@ pub use horsies_core::RetentionDays;
 /// (`resend_target`): `AsyncContext`, `EnqueueFailed` and
 /// `ReleaseLineNotYetAdvanced` (after the advance settles). It refuses
 /// `IdempotencyKeyConflict`: a repeat of the same send does not complete it;
-/// and `ReleaseLineAdvanced`: the database moved past this build's line.
+/// `ReleaseLineNewer` and `ReleaseLineSuperseded`: the database moved past
+/// this build's line.
 pub use horsies_core::{
     BrokerRefusalCause, EnqueueFailureCause, TaskSendError, TaskSendErrorCode, TaskSendPayload,
 };

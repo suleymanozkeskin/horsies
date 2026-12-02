@@ -48,10 +48,10 @@ pub const MAX_EVENT_HANDLERS: usize = 32;
 /// character or more.
 pub const MAX_HANDLER_NAME_CHARS: usize = 255;
 
-/// The longest claim lease that a frame carries, in milliseconds: the
+/// The longest run lease that a frame carries, in milliseconds: the
 /// fail-closed window of the largest `running_stale_threshold_ms`. The
 /// parent never sends a lease longer than its own fail-closed window.
-pub const MAX_CLAIM_LEASE_MS: u64 = RUNNING_STALE_THRESHOLD_MAX_MS / FAIL_CLOSED_WINDOW_DIVISOR;
+pub const MAX_RUN_LEASE_MS: u64 = RUNNING_STALE_THRESHOLD_MAX_MS / FAIL_CLOSED_WINDOW_DIVISOR;
 
 /// The most seats of one shared async child.
 pub const MAX_SEATS_PER_SHARED_ASYNC_CHILD: u64 = 1000;
@@ -67,9 +67,9 @@ pub type TaskTimeoutMs = BoundedCount<MIN_TASK_TIMEOUT_MS, MAX_TASK_TIMEOUT_MS>;
 /// The time an async task gets to stop after its first cancel, in
 /// milliseconds.
 pub type CancelGraceMs = BoundedCount<MIN_CANCEL_GRACE_MS, MAX_CANCEL_GRACE_MS>;
-/// The time that a claim lease leaves, in milliseconds after the child
+/// The time that a run lease leaves, in milliseconds after the child
 /// received its frame. 0 is valid: the lease ended at the send.
-pub type ClaimLeaseMs = BoundedCount<0, MAX_CLAIM_LEASE_MS>;
+pub type RunLeaseMs = BoundedCount<0, MAX_RUN_LEASE_MS>;
 /// The seats of a shared async child.
 pub type AsyncSeats = BoundedCount<1, MAX_SEATS_PER_SHARED_ASYNC_CHILD>;
 /// The seats of a shared thread child.

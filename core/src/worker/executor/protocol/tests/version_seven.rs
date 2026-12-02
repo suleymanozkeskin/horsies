@@ -4,11 +4,6 @@
 
 use super::*;
 
-#[test]
-fn this_build_speaks_version_seven() {
-    assert_eq!(PROTOCOL_VERSION, 7);
-}
-
 /// A version-6 child: its ready frame is named as a mismatch.
 #[test]
 fn a_version_six_ready_frame_is_a_protocol_mismatch() {

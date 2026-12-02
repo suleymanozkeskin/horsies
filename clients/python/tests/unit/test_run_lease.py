@@ -1,8 +1,8 @@
-"""The claim lease of a Python task child on the core's frame link
+"""The run lease of a Python task child on the core's frame link
 (``core.ChildFrameLink``): the frames the link hands on, the runs it
 counts, the control thread on the link, and, in a child process whose main
 thread holds the GIL in a C call, the receipt of the lease and the exit with
-the claim-lease code."""
+the run-lease code."""
 
 # pyright: reportPrivateUsage=false
 
@@ -23,7 +23,7 @@ from horsies import _core as core
 from horsies.core.worker import child_main
 from horsies.core.worker.child_inbox import ParentFrameInbox
 from horsies.core.worker.child_main import NativeParentFrames
-from horsies.core.worker.claim_lease import CLAIM_LEASE_ENDED_EXIT_CODE
+from horsies.core.worker.run_lease import RUN_LEASE_ENDED_EXIT_CODE
 from tests.fixtures.core_frames import (
     framed,
     handler_kind,
@@ -78,8 +78,8 @@ def _task_init() -> bytes:
     return framed(init_meta())
 
 
-def _claim_lease_frame(remaining_ms: int) -> bytes:
-    return framed({'kind': 'claim_lease', 'lease': lease_until(remaining_ms)})
+def _run_lease_frame(remaining_ms: int) -> bytes:
+    return framed({'kind': 'run_lease', 'lease': lease_until(remaining_ms)})
 
 
 @pytest.fixture
@@ -95,14 +95,14 @@ def link_pair() -> Iterator[tuple[NativeParentFrames, socket.socket]]:
 
 class TestTheExitCode:
     def test_the_protocol_names_the_exit_code(self) -> None:
-        assert CLAIM_LEASE_ENDED_EXIT_CODE == 83
-        assert CLAIM_LEASE_ENDED_EXIT_CODE == core.protocol_numbers().claim_lease_ended_exit_code
+        assert RUN_LEASE_ENDED_EXIT_CODE == 83
+        assert RUN_LEASE_ENDED_EXIT_CODE == core.protocol_numbers().run_lease_ended_exit_code
 
     def test_a_run_frame_carries_its_lease(self) -> None:
-        frame = run_frame(task_id=TASK_ID, claim_lease=lease_until(25_000))
-        assert isinstance(frame.claim_lease, core.ClaimLeaseUntil)
-        assert frame.claim_lease.remaining_ms == 25_000
-        assert run_frame(task_id=TASK_ID).claim_lease == 'NOT_ENFORCED'
+        frame = run_frame(task_id=TASK_ID, run_lease=lease_until(25_000))
+        assert isinstance(frame.run_lease, core.RunLeaseUntil)
+        assert frame.run_lease.remaining_ms == 25_000
+        assert run_frame(task_id=TASK_ID).run_lease == 'NOT_ENFORCED'
 
 
 class TestTheLink:
@@ -116,8 +116,8 @@ class TestTheLink:
         parent.sendall(_task_init())
         assert isinstance(frames.next_frame_within(LINK_WAIT_S), core.InitFrame)
         parent.sendall(
-            _claim_lease_frame(60_000)
-            + framed(run_meta(task_id=TASK_ID, claim_lease=lease_until(60_000)), b'{}')
+            _run_lease_frame(60_000)
+            + framed(run_meta(task_id=TASK_ID, run_lease=lease_until(60_000)), b'{}')
             + framed({'kind': 'stop'}),
         )
         match frames.next_frame_within(LINK_WAIT_S):
@@ -132,9 +132,9 @@ class TestTheLink:
         link_pair: tuple[NativeParentFrames, socket.socket],
     ) -> None:
         frames, parent = link_pair
-        parent.sendall(framed(init_meta(child_kind=handler_kind())) + _claim_lease_frame(5))
+        parent.sendall(framed(init_meta(child_kind=handler_kind())) + _run_lease_frame(5))
         assert isinstance(frames.next_frame_within(LINK_WAIT_S), core.InitFrame)
-        assert isinstance(frames.next_frame_within(LINK_WAIT_S), core.ClaimLeaseFrame)
+        assert isinstance(frames.next_frame_within(LINK_WAIT_S), core.RunLeaseFrame)
 
     def test_a_bounded_read_with_no_frame_raises_timeout_error(
         self,
@@ -194,15 +194,15 @@ class TestTheControlThread:
         monkeypatch: pytest.MonkeyPatch,
         link_pair: tuple[NativeParentFrames, socket.socket],
     ) -> None:
-        """The run frame reaches the inbox; the claim lease frame before it
+        """The run frame reaches the inbox; the run lease frame before it
         does not. The end of the channel ends the child as parent-gone."""
         monkeypatch.setattr(child_main.os, '_exit', _raise_exit)
         frames, parent = link_pair
         parent.sendall(_task_init())
         assert isinstance(frames.next_frame_within(LINK_WAIT_S), core.InitFrame)
         parent.sendall(
-            _claim_lease_frame(60_000)
-            + framed(run_meta(task_id=TASK_ID, claim_lease=lease_until(60_000)), b'{}'),
+            _run_lease_frame(60_000)
+            + framed(run_meta(task_id=TASK_ID, run_lease=lease_until(60_000)), b'{}'),
         )
         parent.close()
         inbox = ParentFrameInbox()
@@ -220,7 +220,7 @@ def test_a_child_whose_main_thread_holds_the_gil_ends_at_its_lease(tmp_path: Pat
     """The main thread of the child holds the GIL in one C call for
     ``GIL_HOLD_S``. The lease frame is sent while it holds it: the link
     thread records it at its receipt, and the watch ends the child with the
-    claim-lease code at the end of the lease, long before the call
+    run-lease code at the end of the lease, long before the call
     returns. Neither needs the GIL."""
     script = tmp_path / 'gil_child.py'
     script.write_text(GIL_CHILD.format(ready=READY_LINE, hold=GIL_HOLD_S), encoding='utf-8')
@@ -240,7 +240,7 @@ def test_a_child_whose_main_thread_holds_the_gil_ends_at_its_lease(tmp_path: Pat
         assert child.stdout.readline().strip() == READY_LINE
         time.sleep(GIL_HELD_PAUSE_S)
         sent_s = time.monotonic()
-        parent_end.sendall(_claim_lease_frame(LEASE_MS))
+        parent_end.sendall(_run_lease_frame(LEASE_MS))
         code = child.wait(timeout=GIL_HOLD_S + LINK_WAIT_S)
         after_send_s = time.monotonic() - sent_s
     finally:
@@ -250,5 +250,5 @@ def test_a_child_whose_main_thread_holds_the_gil_ends_at_its_lease(tmp_path: Pat
         parent_end.close()
 
     lease_s = LEASE_MS / 1000
-    assert code == CLAIM_LEASE_ENDED_EXIT_CODE, (code, after_send_s)
+    assert code == RUN_LEASE_ENDED_EXIT_CODE, (code, after_send_s)
     assert lease_s <= after_send_s <= lease_s + EXIT_SLACK_S, after_send_s

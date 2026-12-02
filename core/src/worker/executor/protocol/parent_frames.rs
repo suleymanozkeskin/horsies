@@ -1,5 +1,5 @@
 //! Frames from the worker parent to a child: `init`, `run`, `shared_run`,
-//! `cancel_run`, `claim_lease`, `events` and `stop`.
+//! `cancel_run`, `run_lease`, `events` and `stop`.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -11,8 +11,8 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use super::bounds::{
-    AsyncSeats, CancelGraceMs, ClaimLeaseMs, ExecutorThreads, PoolMaxSize, PoolMinSize,
-    TaskSendPool, TaskTimeoutMs, ThreadSeats,
+    AsyncSeats, CancelGraceMs, ExecutorThreads, PoolMaxSize, PoolMinSize, RunLeaseMs, TaskSendPool,
+    TaskTimeoutMs, ThreadSeats,
 };
 use super::child_frames::RunRef;
 use super::event_batch::{decode_event_batch, EventBatch};
@@ -404,24 +404,24 @@ impl CancelRunCause {
 
 /// How long a child may run the runs it holds without a newer confirmation
 /// of their claims by the parent. The parent sends it with each run frame
-/// and renews it after each covered beat pass (`claim_lease`). The child
+/// and renews it after each covered beat pass (`run_lease`). The child
 /// counts it on its monotonic clock from the receipt of the frame. When it
 /// ends while the child holds a run, the child ends its process with
-/// [`super::CLAIM_LEASE_ENDED_EXIT_CODE`]; a child with no run ignores it.
+/// [`super::RUN_LEASE_ENDED_EXIT_CODE`]; a child with no run ignores it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ClaimLease {
+pub enum RunLease {
     /// The lease ends `remaining_ms` after the receipt of the frame: the
     /// parent's fail-closed window less the time since the coverage start
     /// of its newest covered beat pass.
-    Until { remaining_ms: ClaimLeaseMs },
+    Until { remaining_ms: RunLeaseMs },
     /// No lease: no reaper of this worker fails RUNNING rows
     /// (`fail_stale_running` off), so nothing needs the guard.
     NotEnforced,
 }
 
-impl ClaimLease {
+impl RunLease {
     /// The time the lease leaves after the receipt of its frame, or `None`
-    /// for [`ClaimLease::NotEnforced`]. Pure.
+    /// for [`RunLease::NotEnforced`]. Pure.
     pub fn remaining(self) -> Option<Duration> {
         match self {
             Self::Until { remaining_ms } => Some(Duration::from_millis(remaining_ms.get())),
@@ -434,17 +434,17 @@ impl ClaimLease {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParentFrame {
     Init(InitFrame),
-    /// Run one task in an isolated child, with the first claim lease of the
+    /// Run one task in an isolated child, with the first run lease of the
     /// run, computed when the frame is sent.
     Run {
         run: RunFrame,
-        claim_lease: ClaimLease,
+        run_lease: RunLease,
     },
-    /// Run one task on a free seat of a shared child, with the claim lease
+    /// Run one task on a free seat of a shared child, with the run lease
     /// computed when the frame is sent.
     SharedRun {
         run: SharedRunFrame,
-        claim_lease: ClaimLease,
+        run_lease: RunLease,
     },
     /// Stop the run `target` for `cause`: an operator cancelled its task, or
     /// its claim is lost. The child gives the cancel, with its cause, to the
@@ -455,9 +455,9 @@ pub enum ParentFrame {
         target: CancelTarget,
         cause: CancelRunCause,
     },
-    /// The renewed claim lease of every run that the child holds. Sent to
+    /// The renewed run lease of every run that the child holds. Sent to
     /// each child that holds a run after each covered beat pass. No body.
-    ClaimLease(ClaimLease),
+    RunLease(RunLease),
     Events(EventsFrame),
     /// Exit normally. Sent only to a child with no task.
     Stop,
@@ -509,7 +509,7 @@ enum ParentWire<'a> {
         orphan_self_heal: bool,
         work: IsolatedWorkWire<'a>,
         trace: TraceWire<'a>,
-        claim_lease: ClaimLeaseWire,
+        run_lease: RunLeaseWire,
     },
     SharedRun {
         dispatch: u64,
@@ -523,14 +523,14 @@ enum ParentWire<'a> {
         orphan_self_heal: bool,
         work: SharedWorkWire<'a>,
         trace: TraceWire<'a>,
-        claim_lease: ClaimLeaseWire,
+        run_lease: RunLeaseWire,
     },
     CancelRun {
         target: CancelTargetWire,
         cause: &'static str,
     },
-    ClaimLease {
-        lease: ClaimLeaseWire,
+    RunLease {
+        lease: RunLeaseWire,
     },
     Events,
     Stop,
@@ -538,7 +538,7 @@ enum ParentWire<'a> {
 
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-enum ClaimLeaseWire {
+enum RunLeaseWire {
     Until { remaining_ms: u64 },
     NotEnforced,
 }
@@ -796,12 +796,12 @@ fn isolated_work_wire(work: &IsolatedWork) -> IsolatedWorkWire<'_> {
     }
 }
 
-fn claim_lease_wire(lease: ClaimLease) -> ClaimLeaseWire {
+fn run_lease_wire(lease: RunLease) -> RunLeaseWire {
     match lease {
-        ClaimLease::Until { remaining_ms } => ClaimLeaseWire::Until {
+        RunLease::Until { remaining_ms } => RunLeaseWire::Until {
             remaining_ms: remaining_ms.get(),
         },
-        ClaimLease::NotEnforced => ClaimLeaseWire::NotEnforced,
+        RunLease::NotEnforced => RunLeaseWire::NotEnforced,
     }
 }
 
@@ -849,7 +849,7 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
             },
             NO_BODY,
         ),
-        ParentFrame::Run { run, claim_lease } => pack(
+        ParentFrame::Run { run, run_lease } => pack(
             &ParentWire::Run {
                 task_id: run.task_id,
                 task_name: &run.task_name,
@@ -863,11 +863,11 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
                 orphan_self_heal: self_heal_flag(run.orphan_self_heal),
                 work: isolated_work_wire(&run.work),
                 trace: trace_wire(&run.trace),
-                claim_lease: claim_lease_wire(*claim_lease),
+                run_lease: run_lease_wire(*run_lease),
             },
             run.input.as_str().as_bytes(),
         ),
-        ParentFrame::SharedRun { run, claim_lease } => pack(
+        ParentFrame::SharedRun { run, run_lease } => pack(
             &ParentWire::SharedRun {
                 dispatch: run.dispatch.get(),
                 task_id: run.task_id,
@@ -880,7 +880,7 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
                 orphan_self_heal: self_heal_flag(run.orphan_self_heal),
                 work: shared_work_wire(&run.work),
                 trace: trace_wire(&run.trace),
-                claim_lease: claim_lease_wire(*claim_lease),
+                run_lease: run_lease_wire(*run_lease),
             },
             run.input.as_str().as_bytes(),
         ),
@@ -891,9 +891,9 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
             },
             NO_BODY,
         ),
-        ParentFrame::ClaimLease(lease) => pack(
-            &ParentWire::ClaimLease {
-                lease: claim_lease_wire(*lease),
+        ParentFrame::RunLease(lease) => pack(
+            &ParentWire::RunLease {
+                lease: run_lease_wire(*lease),
             },
             NO_BODY,
         ),
@@ -922,11 +922,11 @@ pub fn decode_parent_frame(meta: &[u8], body: Vec<u8>) -> Result<ParentFrame, Pa
         }
         "run" => Ok(ParentFrame::Run {
             run: decode_run(&fields, body)?,
-            claim_lease: decode_claim_lease(&fields.object("claim_lease")?)?,
+            run_lease: decode_run_lease(&fields.object("run_lease")?)?,
         }),
         "shared_run" => Ok(ParentFrame::SharedRun {
             run: decode_shared_run(&fields, body)?,
-            claim_lease: decode_claim_lease(&fields.object("claim_lease")?)?,
+            run_lease: decode_run_lease(&fields.object("run_lease")?)?,
         }),
         "cancel_run" => {
             fields.only(&["kind", "target", "cause"])?;
@@ -936,10 +936,10 @@ pub fn decode_parent_frame(meta: &[u8], body: Vec<u8>) -> Result<ParentFrame, Pa
                 cause: decode_cancel_run_cause(&fields)?,
             })
         }
-        "claim_lease" => {
+        "run_lease" => {
             fields.only(&["kind", "lease"])?;
-            no_body("claim_lease", &body)?;
-            Ok(ParentFrame::ClaimLease(decode_claim_lease(
+            no_body("run_lease", &body)?;
+            Ok(ParentFrame::RunLease(decode_run_lease(
                 &fields.object("lease")?,
             )?))
         }
@@ -979,18 +979,18 @@ fn decode_cancel_target(target: &Fields<'_>) -> Result<CancelTarget, MalformedFr
     }
 }
 
-/// A claim lease: `until` with `remaining_ms`, or `not_enforced`.
-fn decode_claim_lease(lease: &Fields<'_>) -> Result<ClaimLease, MalformedFrame> {
+/// A run lease: `until` with `remaining_ms`, or `not_enforced`.
+fn decode_run_lease(lease: &Fields<'_>) -> Result<RunLease, MalformedFrame> {
     match lease.kind()? {
         "until" => {
             lease.only(&["kind", "remaining_ms"])?;
-            Ok(ClaimLease::Until {
+            Ok(RunLease::Until {
                 remaining_ms: lease.bounded_count("remaining_ms")?,
             })
         }
         "not_enforced" => {
             lease.only(&["kind"])?;
-            Ok(ClaimLease::NotEnforced)
+            Ok(RunLease::NotEnforced)
         }
         other => Err(lease.unknown_kind(other)),
     }
@@ -1296,7 +1296,7 @@ fn decode_run(fields: &Fields<'_>, body: Vec<u8>) -> Result<RunFrame, MalformedF
         "orphan_self_heal",
         "work",
         "trace",
-        "claim_lease",
+        "run_lease",
     ])?;
     Ok(RunFrame {
         task_id: fields.task_id("task_id")?,
@@ -1327,7 +1327,7 @@ fn decode_shared_run(fields: &Fields<'_>, body: Vec<u8>) -> Result<SharedRunFram
         "orphan_self_heal",
         "work",
         "trace",
-        "claim_lease",
+        "run_lease",
     ])?;
     Ok(SharedRunFrame {
         dispatch: fields.dispatch("dispatch")?,

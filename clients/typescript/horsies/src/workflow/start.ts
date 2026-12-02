@@ -245,7 +245,8 @@ function startErrorWithRetry<R extends BuildReturn>(error: WorkflowStartCoreErro
     case "validationFailed":
     case "idConflict":
     case "commandConflict":
-    case "releaseLineAdvanced":
+    case "releaseLineNewer":
+    case "releaseLineSuperseded":
       return error;
     default:
       return unreachable(error, "startErrorWithRetry");

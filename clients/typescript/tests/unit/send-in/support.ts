@@ -87,7 +87,8 @@ export const QUEUED: SendInAnswerRecord = { kind: "queued", commandId: TASK_ID }
 export const CODE_OF_DETAIL: { readonly [K in SendInErrorRecord["error"]["kind"]]: SendInErrorRecord["code"] } = {
   appDatabaseNotDeclared: "APP_DATABASE_NOT_DECLARED",
   handleConnectFailed: "HANDLE_CONNECT_FAILED",
-  releaseLineAdvanced: "RELEASE_LINE_ADVANCED",
+  releaseLineNewer: "RELEASE_LINE_NEWER",
+  releaseLineSuperseded: "RELEASE_LINE_SUPERSEDED",
   releaseLineNotYetAdvanced: "RELEASE_LINE_NOT_YET_ADVANCED",
   transactionOnOtherDatabase: "TRANSACTION_ON_OTHER_DATABASE",
   refused: "REFUSED",
@@ -343,7 +344,8 @@ export const RERUN_QUEUED: RerunInAnswerRecord = { kind: "queued", commandId: TA
 export const RERUN_CODE_OF_DETAIL: { readonly [K in RerunInErrorRecord["error"]["kind"]]: RerunInErrorRecord["code"] } = {
   appDatabaseNotDeclared: "APP_DATABASE_NOT_DECLARED",
   handleConnectFailed: "HANDLE_CONNECT_FAILED",
-  releaseLineAdvanced: "RELEASE_LINE_ADVANCED",
+  releaseLineNewer: "RELEASE_LINE_NEWER",
+  releaseLineSuperseded: "RELEASE_LINE_SUPERSEDED",
   releaseLineNotYetAdvanced: "RELEASE_LINE_NOT_YET_ADVANCED",
   transactionOnOtherDatabase: "TRANSACTION_ON_OTHER_DATABASE",
   refused: "REFUSED",

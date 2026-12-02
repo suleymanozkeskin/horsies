@@ -41,15 +41,26 @@ export interface WorkflowStartEnqueueFailed {
   readonly cause: CoreCause;
 }
 
-export interface WorkflowStartReleaseLineAdvanced {
-  readonly kind: "releaseLineAdvanced";
-  readonly code: "RELEASE_LINE_ADVANCED";
+export interface WorkflowStartReleaseLineNewer {
+  readonly kind: "releaseLineNewer";
+  readonly code: "RELEASE_LINE_NEWER";
   readonly retryable: false;
   readonly message: string;
   readonly workflowName: string;
   readonly workflowId: string;
   readonly stored: string;
   readonly ownLine: number;
+}
+
+export interface WorkflowStartReleaseLineSuperseded {
+  readonly kind: "releaseLineSuperseded";
+  readonly code: "RELEASE_LINE_SUPERSEDED";
+  readonly retryable: false;
+  readonly message: string;
+  readonly workflowName: string;
+  readonly workflowId: string;
+  readonly ownLine: number;
+  readonly toLine: number;
 }
 
 export interface WorkflowStartReleaseLineNotYetAdvanced {
@@ -68,7 +79,8 @@ export type WorkflowStartCoreError =
   | WorkflowStartIdConflict
   | WorkflowStartCommandConflict
   | WorkflowStartEnqueueFailed
-  | WorkflowStartReleaseLineAdvanced
+  | WorkflowStartReleaseLineNewer
+  | WorkflowStartReleaseLineSuperseded
   | WorkflowStartReleaseLineNotYetAdvanced;
 
 export interface NativeWorkflowStartValidationFailed {
@@ -111,14 +123,25 @@ export interface NativeWorkflowStartEnqueueFailed {
   };
 }
 
-export interface NativeWorkflowStartReleaseLineAdvanced {
-  readonly class: "WorkflowStartReleaseLineAdvanced";
+export interface NativeWorkflowStartReleaseLineNewer {
+  readonly class: "WorkflowStartReleaseLineNewer";
   readonly slots: {
     readonly message: string;
     readonly workflow_name: string;
     readonly workflow_id: string;
     readonly stored: string;
     readonly own_line: bigint;
+  };
+}
+
+export interface NativeWorkflowStartReleaseLineSuperseded {
+  readonly class: "WorkflowStartReleaseLineSuperseded";
+  readonly slots: {
+    readonly message: string;
+    readonly workflow_name: string;
+    readonly workflow_id: string;
+    readonly own_line: bigint;
+    readonly to_line: bigint;
   };
 }
 
@@ -139,7 +162,8 @@ export type NativeWorkflowStartCoreError =
   | NativeWorkflowStartIdConflict
   | NativeWorkflowStartCommandConflict
   | NativeWorkflowStartEnqueueFailed
-  | NativeWorkflowStartReleaseLineAdvanced
+  | NativeWorkflowStartReleaseLineNewer
+  | NativeWorkflowStartReleaseLineSuperseded
   | NativeWorkflowStartReleaseLineNotYetAdvanced;
 
 const MIN_RELEASE_LINE = 1n;
@@ -235,16 +259,35 @@ export function workflowStartCoreErrorFromNative(raw: NativeWorkflowStartCoreErr
       );
     }
 
-    case "WorkflowStartReleaseLineAdvanced": {
-      const value: WorkflowStartReleaseLineAdvanced = {
-        kind: "releaseLineAdvanced",
-        code: "RELEASE_LINE_ADVANCED",
+    case "WorkflowStartReleaseLineNewer": {
+      const value: WorkflowStartReleaseLineNewer = {
+        kind: "releaseLineNewer",
+        code: "RELEASE_LINE_NEWER",
         retryable: false,
         message: raw.slots.message,
         workflowName: raw.slots.workflow_name,
         workflowId: raw.slots.workflow_id,
         stored: raw.slots.stored,
         ownLine: releaseLineOfNative(raw.slots.own_line, "own_line"),
+      };
+
+      return Object.freeze(
+        Object.defineProperties(value, {
+          message: { enumerable: false },
+        }),
+      );
+    }
+
+    case "WorkflowStartReleaseLineSuperseded": {
+      const value: WorkflowStartReleaseLineSuperseded = {
+        kind: "releaseLineSuperseded",
+        code: "RELEASE_LINE_SUPERSEDED",
+        retryable: false,
+        message: raw.slots.message,
+        workflowName: raw.slots.workflow_name,
+        workflowId: raw.slots.workflow_id,
+        ownLine: releaseLineOfNative(raw.slots.own_line, "own_line"),
+        toLine: releaseLineOfNative(raw.slots.to_line, "to_line"),
       };
 
       return Object.freeze(

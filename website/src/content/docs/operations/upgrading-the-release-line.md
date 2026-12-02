@@ -66,7 +66,7 @@ The command starts, stops and kills no process. The older workers stop by themse
 | Worker of the older line, running | Stops claiming, drains, exits 82 | Exits 82 at once, with no drain, if it still runs | Starts again only as the old build: exits 82 (`RELEASE_LINE_NEWER`) |
 | Worker of the older line, starting | Exits 82 (`RELEASE_LINE_SUPERSEDED`) while the command holds the advance | Exits 82 | Exits 82 |
 | Worker of the newer line, starting | Exits 1 (`RELEASE_LINE_NOT_YET_ADVANCED`) | Exits 1 | Starts |
-| Producer of the older line | Sends succeed | Sends fail with `RELEASE_LINE_ADVANCED`. Nothing is written. Not retryable for this build | Sends fail with `RELEASE_LINE_ADVANCED` until you redeploy |
+| Producer of the older line | Sends succeed | Sends fail with `RELEASE_LINE_SUPERSEDED`. Nothing is written. Not retryable for this build | Sends fail with `RELEASE_LINE_NEWER` until you redeploy |
 | Producer of the newer line | Sends fail with `RELEASE_LINE_NOT_YET_ADVANCED`. Retryable | Same | Sends succeed |
 | Web UI | Works | Answers 503 with code `RELEASE_LINE_INCOMPATIBLE` for actions, within the 60 seconds of its cached verdict | Works with the newer build |
 | Scheduler | Follows its worker | Follows its worker | Follows its worker |
@@ -153,7 +153,7 @@ Do these steps in this order:
 Order of events for your producers:
 
 - Step 2 starts the drain. Older producers send as before.
-- When the run writes `MIGRATING`, sends of older producers fail with `RELEASE_LINE_ADVANCED`. Nothing is written. Hold back or buffer sends that must not fail, or accept the failure in this period. The period is as long as the migrations plus your producer rollout.
+- When the run writes `MIGRATING`, sends of older producers fail with `RELEASE_LINE_SUPERSEDED`. Nothing is written. Hold back or buffer sends that must not fail, or accept the failure in this period. The period is as long as the migrations plus your producer rollout.
 - A send of a new producer before the settle fails with `RELEASE_LINE_NOT_YET_ADVANCED`. `resend_on_transient_error` makes at most 3 resends, after 200, 400 and 800 ms (about 1.4 s). A settle takes much longer, so the send still fails. Start the new producers only after the command exits 0.
 
 If you roll out the new workers before step 2 ends, they exit 1 with `RELEASE_LINE_NOT_YET_ADVANCED`. Your supervisor starts them again with a wait, and they start after the settle. This costs only restarts.

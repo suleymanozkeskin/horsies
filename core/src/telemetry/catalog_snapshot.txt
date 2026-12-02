@@ -245,7 +245,7 @@ horsies.task.sent
   help: Sends of tasks from this producer, by result.
   label task (horsies.task.name): declared task names, fallback "(unregistered)"
   label queue (horsies.queue): declared queue names, fallback "(unknown)"
-  label result (horsies.result): "ok" "SEND_SUPPRESSED" "ASYNC_CONTEXT" "VALIDATION_FAILED" "ENQUEUE_FAILED" "PAYLOAD_MISMATCH" "IDEMPOTENCY_KEY_CONFLICT" "PAYLOAD_TOO_LARGE" "RELEASE_LINE_ADVANCED" "RELEASE_LINE_NOT_YET_ADVANCED"
+  label result (horsies.result): "ok" "SEND_SUPPRESSED" "ASYNC_CONTEXT" "VALIDATION_FAILED" "ENQUEUE_FAILED" "PAYLOAD_MISMATCH" "IDEMPOTENCY_KEY_CONFLICT" "PAYLOAD_TOO_LARGE" "RELEASE_LINE_NEWER" "RELEASE_LINE_SUPERSEDED" "RELEASE_LINE_NOT_YET_ADVANCED"
 horsies.task.send.duration
   prometheus: horsies_task_send_duration_seconds
   kind: histogram

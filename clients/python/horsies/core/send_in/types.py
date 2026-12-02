@@ -261,13 +261,32 @@ type LineAdvanceSeen = FenceAnswered | MissingFunction
 
 
 @dataclass(frozen=True, slots=True)
-class TaskSendInReleaseLineAdvanced:
+class TaskSendInReleaseLineNewer:
     """The database admits a newer release line (`stored`, the stored line
     as text) than this build's (`own_line`). This build cannot write there."""
 
-    code: ClassVar[TaskSendInErrorCode] = TaskSendInErrorCode.RELEASE_LINE_ADVANCED
+    code: ClassVar[TaskSendInErrorCode] = TaskSendInErrorCode.RELEASE_LINE_NEWER
     stored: str
     own_line: int
+    seen: LineAdvanceSeen
+    message: str = field(repr=False)
+    transaction_after: CallerTransactionAfter
+    retry: SendInRetry
+
+    def failure_cause(self) -> BaseException | NoCause:
+        '''The exception of the cause: none, the statement or a read found
+        it.'''
+        return NoCause()
+
+
+@dataclass(frozen=True, slots=True)
+class TaskSendInReleaseLineSuperseded:
+    """An advance away from this build's release line (`own_line`) to
+    `to_line` is migrating. This build cannot write until it is replaced."""
+
+    code: ClassVar[TaskSendInErrorCode] = TaskSendInErrorCode.RELEASE_LINE_SUPERSEDED
+    own_line: int
+    to_line: int
     seen: LineAdvanceSeen
     message: str = field(repr=False)
     transaction_after: CallerTransactionAfter
@@ -487,7 +506,8 @@ the caller's transaction is unchanged."""
 
 
 type TaskSendInStatementError[T, C] = (
-    TaskSendInReleaseLineAdvanced
+    TaskSendInReleaseLineNewer
+    | TaskSendInReleaseLineSuperseded
     | TaskSendInReleaseLineNotYetAdvanced
     | TaskSendInTransactionOnOtherDatabase
     | TaskSendInRefused[T, C]

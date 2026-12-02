@@ -111,7 +111,7 @@ fn the_run_frames_carry_the_stored_trace_carrier() {
                 trace: carrier_trace(),
                 input: TaskInputText::new("{}".to_owned()),
             },
-            claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+            run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
         },
         &framed(
             concat!(
@@ -121,7 +121,7 @@ fn the_run_frames_carry_the_stored_trace_carrier() {
                 r#""claimed_at":"2026-11-16T09:30:00Z","orphan_self_heal":false,"#,
                 r#""work":{"kind":"run"},"#,
                 r#""trace":{"kind":"carrier","text":"#,
-                r#""{\"traceparent\":\"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01\"}"},"claim_lease":{"kind":"not_enforced"}}"#,
+                r#""{\"traceparent\":\"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01\"}"},"run_lease":{"kind":"not_enforced"}}"#,
             ),
             b"{}",
         ),
@@ -144,7 +144,7 @@ fn the_run_frames_carry_the_stored_trace_carrier() {
                 trace: carrier_trace(),
                 input: TaskInputText::new("{}".to_owned()),
             },
-            claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+            run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
         },
         &framed(
             concat!(
@@ -155,7 +155,7 @@ fn the_run_frames_carry_the_stored_trace_carrier() {
                 r#""claimed_at":"2026-11-16T09:30:00Z","orphan_self_heal":true,"#,
                 r#""work":{"kind":"thread_task","timeout_ms":5000},"#,
                 r#""trace":{"kind":"carrier","text":"#,
-                r#""{\"traceparent\":\"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01\"}"},"claim_lease":{"kind":"not_enforced"}}"#,
+                r#""{\"traceparent\":\"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01\"}"},"run_lease":{"kind":"not_enforced"}}"#,
             ),
             b"{}",
         ),
@@ -176,7 +176,7 @@ fn run_meta_without_trace() -> Value {
         "claimed_at": "2026-11-16T09:30:00Z",
         "orphan_self_heal": false,
         "work": {"kind": "run"},
-        "claim_lease": {"kind": "not_enforced"},
+        "run_lease": {"kind": "not_enforced"},
     })
 }
 
@@ -311,7 +311,7 @@ fn the_run_frames_carry_the_queue_and_the_attempt() {
                 trace: RunTrace::NoCarrier,
                 input: TaskInputText::new("{}".to_owned()),
             },
-            claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+            run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
         },
         &framed(
             concat!(
@@ -319,7 +319,7 @@ fn the_run_frames_carry_the_queue_and_the_attempt() {
                 r#""task_name":"app.tasks.add","queue_name":"emails","attempt":3,"max_retries":0,"#,
                 r#""worker_id":"worker-1","#,
                 r#""claimed_at":"2026-11-16T09:30:00Z","orphan_self_heal":false,"#,
-                r#""work":{"kind":"run"},"trace":{"kind":"no_carrier"},"claim_lease":{"kind":"not_enforced"}}"#,
+                r#""work":{"kind":"run"},"trace":{"kind":"no_carrier"},"run_lease":{"kind":"not_enforced"}}"#,
             ),
             b"{}",
         ),
@@ -342,7 +342,7 @@ fn the_run_frames_carry_the_queue_and_the_attempt() {
                 trace: RunTrace::NoCarrier,
                 input: TaskInputText::new("{}".to_owned()),
             },
-            claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+            run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
         },
         &framed(
             concat!(
@@ -352,7 +352,7 @@ fn the_run_frames_carry_the_queue_and_the_attempt() {
                 r#""worker_id":"worker-1","#,
                 r#""claimed_at":"2026-11-16T09:30:00Z","orphan_self_heal":false,"#,
                 r#""work":{"kind":"thread_task","timeout_ms":5000},"#,
-                r#""trace":{"kind":"no_carrier"},"claim_lease":{"kind":"not_enforced"}}"#,
+                r#""trace":{"kind":"no_carrier"},"run_lease":{"kind":"not_enforced"}}"#,
             ),
             b"{}",
         ),
@@ -378,7 +378,7 @@ fn the_largest_attempt_and_queue_name_round_trip_in_both_run_frames() {
             trace: RunTrace::NoCarrier,
             input: TaskInputText::new("{}".to_owned()),
         },
-        claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+        run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
     };
     let shared = ParentFrame::SharedRun {
         run: SharedRunFrame {
@@ -397,7 +397,7 @@ fn the_largest_attempt_and_queue_name_round_trip_in_both_run_frames() {
             trace: RunTrace::NoCarrier,
             input: TaskInputText::new("{}".to_owned()),
         },
-        claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+        run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
     };
     for frame in [run, shared] {
         let bytes = encode_parent_frame(&frame).unwrap().to_bytes();
@@ -429,7 +429,7 @@ fn shared_run_meta() -> Value {
         "orphan_self_heal": false,
         "work": {"kind": "thread_task", "timeout_ms": 5000},
         "trace": {"kind": "no_carrier"},
-        "claim_lease": {"kind": "not_enforced"},
+        "run_lease": {"kind": "not_enforced"},
     })
 }
 
@@ -746,7 +746,7 @@ fn the_init_frame_of_a_handler_child() {
         &ParentFrame::Init(handler_init()),
         &framed(
             concat!(
-                r#"{"kind":"init","protocol":7,"program":{"kind":"host"},"log_level":"info","#,
+                r#"{"kind":"init","protocol":8,"program":{"kind":"host"},"log_level":"info","#,
                 r#""database_url":"postgresql://u@h/db","#,
                 r#""connection":{"tcp_keepalives":{"kind":"on","idle_seconds":30,"#,
                 r#""interval_seconds":10,"probes":3},"tcp_user_timeout":{"kind":"after","#,

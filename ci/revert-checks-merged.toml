@@ -421,9 +421,9 @@ timeout_minutes = 45
 [[check]]
 id = "s8-12-schedule-fire-advanced-is-refused"
 file = "core/src/worker/scheduler/state.rs"
-find = '''            WriteFailure::LineAdvanced { stored, cause } => Self::ReleaseLineAdvanced {
+find = '''            WriteFailure::LineAdvanced { past, cause } => Self::ReleaseLineAdvanced {
                 schedule_name,
-                stored,
+                past,
                 own_line: RELEASE_LINE,
                 cause,
             },'''
@@ -453,7 +453,7 @@ find = '''            ("Str", ValueForm::Display) => quote!(::horsies_core::erro
 replace = '''            ("Str", ValueForm::Display) => quote!(::horsies_core::error_catalog::SlotData::Text(
                 ::std::string::String::new()
             )),'''
-command = "cargo test -p horsies-core --lib --features web -- the_release_line_classes_show_the_stored_stage_and_own_line"
+command = "cargo test -p horsies-core --lib --features web -- the_release_line_classes_show_their_line_facts"
 expect = "fail"
 timeout_minutes = 45
 
@@ -702,7 +702,8 @@ timeout_minutes = 20
 id = "t9-prepared-refusal-arms-deleted"
 file = "clients/typescript/horsies/src/send-in/send-in.ts"
 find = '''    case "idempotencyKeyConflict":
-    case "releaseLineAdvanced":
+    case "releaseLineNewer":
+    case "releaseLineSuperseded":
     case "releaseLineNotYetAdvanced":
 '''
 replace = '''    case "idempotencyKeyConflict":
@@ -1299,7 +1300,7 @@ timeout_minutes = 45
 [[check]]
 id = "s8-08-fence-verdict-hr001-not-yet-advanced"
 file = "core/src/broker/release_line.rs"
-find = "MissingFunctionVerdict::LineAdvanced { .. } => FenceVerdict::LineAdvanced,"
+find = "MissingFunctionVerdict::LineAdvanced { past } => FenceVerdict::LineAdvanced { past },"
 replace = "MissingFunctionVerdict::LineAdvanced { .. } => FenceVerdict::LineNotYetAdvanced,"
 command = "cargo test -p horsies-core --lib --features web -- each_fence_refusal_names_the_stage_read_after_it"
 expect = "fail"
@@ -1692,7 +1693,7 @@ expect = "fail"
 timeout_minutes = 20
 
 # A deletion of the entry does not compile: the array type `[PublishedConstant; 14]` holds the count. The mutation
-# keeps the count and drops the entry: a second copy of the CLAIM_LEASE_ENDED entry takes its place.
+# keeps the count and drops the entry: a second copy of the RUN_LEASE_ENDED entry takes its place.
 [[check]]
 id = "t9-exit-code-catalog-entry-dropped"
 file = "clients/typescript/codegen/src/constants.rs"
@@ -1702,8 +1703,8 @@ find = '''    PublishedConstant::Integer {
     },
 '''
 replace = '''    PublishedConstant::Integer {
-        name: "CLAIM_LEASE_ENDED_EXIT_CODE",
-        value: CLAIM_LEASE_ENDED_EXIT_CODE as i128,
+        name: "RUN_LEASE_ENDED_EXIT_CODE",
+        value: RUN_LEASE_ENDED_EXIT_CODE as i128,
     },
 '''
 command = "cargo test -p horsies-typescript-codegen -- constants::tests::the_exit_codes_are_every_code_of_the_core_and_distinct constants::tests::the_exit_codes_hold_the_core_values"
@@ -3172,7 +3173,7 @@ find = '''    let writer_thread = start_writer_thread(writer(coverage))?;
 replace = '''    let writer_thread = start_writer_thread(with_lease_renewal(writer(coverage), renewal))?;
     let watch = start_watch(context, stop_received)?;
     let writer = tokio::spawn(writer_thread_end(writer_thread));'''
-command = 'cargo test -p horsies-core --lib -- worker::runner_beats::claim_lease_tests::a_renewal_on_a_full_socket_outlasts_a_stall_of_the_worker_runtime'
+command = 'cargo test -p horsies-core --lib -- worker::runner_beats::run_lease_tests::a_renewal_on_a_full_socket_outlasts_a_stall_of_the_worker_runtime'
 expect = "fail"
 timeout_minutes = 45
 

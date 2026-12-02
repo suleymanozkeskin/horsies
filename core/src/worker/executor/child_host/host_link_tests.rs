@@ -2,19 +2,19 @@
 //! intake of each frame before and after the init frame, the record of the
 //! lease at the receipt, the items that end the link, and the count of the
 //! runs held. The exit of the watch is checked in a probe process
-//! (`claim_lease_tests`, case `host-link`).
+//! (`run_lease_tests`, case `host-link`).
 
 use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
-use super::claim_lease::LeaseState;
 use super::host_link::{
     start_host_frame_link, HostFrameLink, HostLinkEnd, HostLinkItem, NoItemWithin, NoRunHeld,
     HANDLER_LINK_FRAME_BOUND, HOST_LINK_FRAME_BOUND,
 };
+use super::run_lease::LeaseState;
 use crate::worker::executor::protocol::{
-    encode_parent_frame, ClaimLease, ClaimLeaseMs, ParentFrame, ParentFrameRefusal,
+    encode_parent_frame, ParentFrame, ParentFrameRefusal, RunLease, RunLeaseMs,
     MAX_EVENTS_PER_FRAME, MAX_EVENT_WIRE_BYTES, MAX_SEATS_PER_SHARED_ASYNC_CHILD, PROTOCOL_VERSION,
 };
 
@@ -49,9 +49,9 @@ fn framed(meta: &[u8]) -> Vec<u8> {
     bytes
 }
 
-fn lease_ms(milliseconds: u64) -> ClaimLease {
-    ClaimLease::Until {
-        remaining_ms: ClaimLeaseMs::new(milliseconds).unwrap(),
+fn lease_ms(milliseconds: u64) -> RunLease {
+    RunLease::Until {
+        remaining_ms: RunLeaseMs::new(milliseconds).unwrap(),
     }
 }
 
@@ -83,7 +83,7 @@ fn next_frame(link: &HostFrameLink) -> ParentFrame {
 }
 
 /// A task child: the link records the lease of a run frame at its receipt
-/// and hands the run on; it records a `claim_lease` frame and does not hand
+/// and hands the run on; it records a `run_lease` frame and does not hand
 /// it on, so the next frame the host gets is the one after it.
 #[test]
 fn a_task_child_gets_its_runs_and_the_link_keeps_its_renewals() {
@@ -93,7 +93,7 @@ fn a_task_child_gets_its_runs_and_the_link_keeps_its_renewals() {
     assert_eq!(link.lease_state(), LeaseState::NoneReceived);
 
     let before = Instant::now();
-    write_frame(&parent, &ParentFrame::ClaimLease(lease_ms(60_000)));
+    write_frame(&parent, &ParentFrame::RunLease(lease_ms(60_000)));
     write_frame(&parent, &ParentFrame::Stop);
     assert_eq!(next_frame(&link), ParentFrame::Stop);
     match link.lease_state() {
@@ -103,7 +103,7 @@ fn a_task_child_gets_its_runs_and_the_link_keeps_its_renewals() {
         }
         other => panic!("the renewal was not recorded: {other:?}"),
     }
-    write_frame(&parent, &ParentFrame::ClaimLease(ClaimLease::NotEnforced));
+    write_frame(&parent, &ParentFrame::RunLease(RunLease::NotEnforced));
     write_frame(&parent, &ParentFrame::Stop);
     assert_eq!(next_frame(&link), ParentFrame::Stop);
     assert_eq!(link.lease_state(), LeaseState::NotEnforced);
@@ -116,8 +116,8 @@ fn the_handler_child_gets_a_lease_frame() {
     let (link, parent) = link_pair();
     write_bytes(&parent, &init_bytes(HANDLER_KIND));
     assert!(matches!(next_frame(&link), ParentFrame::Init(_)));
-    write_frame(&parent, &ParentFrame::ClaimLease(lease_ms(5)));
-    assert_eq!(next_frame(&link), ParentFrame::ClaimLease(lease_ms(5)));
+    write_frame(&parent, &ParentFrame::RunLease(lease_ms(5)));
+    assert_eq!(next_frame(&link), ParentFrame::RunLease(lease_ms(5)));
     assert_eq!(link.lease_state(), LeaseState::NoneReceived);
 }
 
@@ -125,8 +125,8 @@ fn the_handler_child_gets_a_lease_frame() {
 #[test]
 fn before_the_init_frame_every_frame_is_handed_on() {
     let (link, parent) = link_pair();
-    write_frame(&parent, &ParentFrame::ClaimLease(lease_ms(5)));
-    assert_eq!(next_frame(&link), ParentFrame::ClaimLease(lease_ms(5)));
+    write_frame(&parent, &ParentFrame::RunLease(lease_ms(5)));
+    assert_eq!(next_frame(&link), ParentFrame::RunLease(lease_ms(5)));
     assert_eq!(link.lease_state(), LeaseState::NoneReceived);
 }
 

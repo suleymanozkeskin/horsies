@@ -297,7 +297,7 @@ A worker child ends with one of these codes. The worker reads the code to name h
 | 75 | The child start failed, after a report that names the cause |
 | 78 | The worker speaks another protocol version |
 | 81 | A shared thread child reached `recycle.above` while it held runs. See [Thread Seats](/horsies/typescript/workers/thread-seats/#the-memory-bound-of-the-child) |
-| 83 | The claim lease of the child ended while it held a run: the worker confirmed none of the claims of its runs within its fail-closed window (for example, the worker process was stopped). The child ended itself with every run it held |
+| 83 | The run lease of the child ended while it held a run: the worker confirmed none of the claims of its runs within its fail-closed window (for example, the worker process was stopped). The child ended itself with every run it held |
 | 173 | A provider or a child start hook threw, rejected or ran past its bound |
 
 ### Exit Code 82

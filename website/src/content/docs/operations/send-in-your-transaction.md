@@ -217,7 +217,8 @@ Each class has `code` (a `CommandReadErrorCode`), `message`, `retry` (a `SendInR
 | `TaskSendInAppDatabaseNotDeclared(database, declared)` | `AppConfig.app_databases` has no entry `database` | `UNCHANGED` | `NEVER` |
 | `TaskSendInTransactionNotUsable(database, reason)` | The connection cannot hold the statement (`reason`, below) | `UNCHANGED` | `NEVER` |
 | `TaskSendInHandleConnectFailed(message, retry)` | The app's handle could not connect, install the schema, check the client family or read the installation id (also its second read after a statement found another id; that statement wrote nothing) | `UNCHANGED` | `WHEN_CAUSE_CLEARS` or `NEVER` |
-| `TaskSendInReleaseLineAdvanced(stored, own_line, seen)` | The database admits a newer release line than this build's | `USABLE_NOTHING_WRITTEN`; `ABORTED` when `seen` is `MissingFunction` | `NEVER` for this build |
+| `TaskSendInReleaseLineNewer(stored, own_line, seen)` | The database is at a release line above this build's | `USABLE_NOTHING_WRITTEN`; `ABORTED` when `seen` is `MissingFunction` | `NEVER` for this build |
+| `TaskSendInReleaseLineSuperseded(own_line, to_line, seen)` | An advance away from this build's line is migrating | `USABLE_NOTHING_WRITTEN`; `ABORTED` when `seen` is `MissingFunction` | `NEVER` for this build |
 | `TaskSendInReleaseLineNotYetAdvanced(stored, own_line)` | The database does not admit this build's line yet | `USABLE_NOTHING_WRITTEN` | `AFTER_LINE_SETTLES` |
 | `TaskSendInTransactionOnOtherDatabase(database, expected, found)` | Your transaction runs on a horsies database of another installation | `USABLE_NOTHING_WRITTEN` | `NEVER` |
 | `TaskSendInRefused(command_id, TaskKeyConflict(holder_task_id))` | The idempotency key holds another command's task | `USABLE_ANSWER_WRITTEN`: a commit records the refusal under `command_id` | `NEVER` |
@@ -255,7 +256,7 @@ A server that ends the session with an error code gives that code: after `pg_ter
 
 In order, and nothing is written before the first two checks pass:
 
-1. The release-line fence. While the advance migrations away from this build's line run, the send is `TaskSendInReleaseLineAdvanced`.
+1. The release-line fence. While the advance migrations away from this build's line run, the send is `TaskSendInReleaseLineSuperseded`.
 2. The installation id of the database against the id that the app's handle read.
 3. The command id is new.
 4. The retention class of the send is registered.

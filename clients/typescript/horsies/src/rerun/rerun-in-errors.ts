@@ -68,10 +68,18 @@ export interface RerunInHandleConnectFailed
 }
 
 /** The database admits a newer release line than this build's (`ownLine`). */
-export interface RerunInReleaseLineAdvanced
-  extends RerunInErrorFields<"releaseLineAdvanced", typeof RerunInErrorCode.RELEASE_LINE_ADVANCED> {
+export interface RerunInReleaseLineNewer
+  extends RerunInErrorFields<"releaseLineNewer", typeof RerunInErrorCode.RELEASE_LINE_NEWER> {
   readonly stored: LineStage;
   readonly ownLine: number;
+  readonly seen: LineAdvanceSeen;
+}
+
+/** An advance away from this build's line (`ownLine`) to `toLine` is migrating. The statements wrote nothing. */
+export interface RerunInReleaseLineSuperseded
+  extends RerunInErrorFields<"releaseLineSuperseded", typeof RerunInErrorCode.RELEASE_LINE_SUPERSEDED> {
+  readonly ownLine: number;
+  readonly toLine: number;
   readonly seen: LineAdvanceSeen;
 }
 
@@ -194,7 +202,8 @@ export type RerunInError =
   | RerunInAppDatabaseNotDeclared
   | RerunInTransactionNotUsable
   | RerunInHandleConnectFailed
-  | RerunInReleaseLineAdvanced
+  | RerunInReleaseLineNewer
+  | RerunInReleaseLineSuperseded
   | RerunInReleaseLineNotYetAdvanced
   | RerunInTransactionOnOtherDatabase
   | RerunInRefused
@@ -292,7 +301,8 @@ export function rerunInErrorOf(record: RerunInErrorRecord, driverError: Error | 
     case "retryCodeNotDeclared":
     case "taskNotRegistered":
       return Object.freeze(callError(detail, fields));
-    case "releaseLineAdvanced":
+    case "releaseLineNewer":
+    case "releaseLineSuperseded":
     case "releaseLineNotYetAdvanced":
     case "transactionOnOtherDatabase":
     case "horsiesSchemaMissing":
@@ -366,12 +376,20 @@ function callError(detail: CallDetail, fields: RecordFields): RerunInError {
 /** The public error of a statement detail, with the caller's driver error of a driver failure. Pure. */
 function statementError(detail: StatementDetail, fields: RecordFields, driverError: Error | undefined): RerunInError {
   switch (detail.kind) {
-    case "releaseLineAdvanced":
+    case "releaseLineNewer":
       return {
         kind: detail.kind,
-        ...coded(fields, RerunInErrorCode.RELEASE_LINE_ADVANCED),
+        ...coded(fields, RerunInErrorCode.RELEASE_LINE_NEWER),
         stored: lineStage(detail.stored),
         ownLine: detail.ownLine,
+        seen: lineAdvanceSeen(detail.seen),
+      };
+    case "releaseLineSuperseded":
+      return {
+        kind: detail.kind,
+        ...coded(fields, RerunInErrorCode.RELEASE_LINE_SUPERSEDED),
+        ownLine: detail.ownLine,
+        toLine: detail.toLine,
         seen: lineAdvanceSeen(detail.seen),
       };
     case "releaseLineNotYetAdvanced":

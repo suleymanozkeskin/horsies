@@ -22,7 +22,8 @@
 //! - A driver error of the statement is classified by its SQLSTATE
 //!   ([`classify_send_in_failure`]): a missing function or table is
 //!   [`TaskSendInError::HorsiesSchemaMissing`], or
-//!   [`TaskSendInError::ReleaseLineAdvanced`] when the database moved past
+//!   [`TaskSendInError::ReleaseLineNewer`] or
+//!   [`TaskSendInError::ReleaseLineSuperseded`] when the database moved past
 //!   this build's line, or [`TaskSendInError::ReleaseLineNotRead`] when the
 //!   read of the stored line failed.
 //! - The answer of a command is read later, after the caller's commit
@@ -42,7 +43,7 @@ use uuid::{Uuid, Version};
 
 use crate::broker::installation::{InstallationId, InstallationQueryFailure};
 use crate::broker::pools::PoolSettingsError;
-use crate::broker::release_line::{LineStage, ReleaseLine, RELEASE_LINE};
+use crate::broker::release_line::{LineStage, PastLine, ReleaseLine, RELEASE_LINE};
 use crate::broker::{BrokerError, BrokerRefusalCause};
 use crate::core::config::app_databases::{AppDatabaseName, AppDatabaseNotDeclared};
 use crate::core::history::identity::uuid7::{mint_task_id, Uuid7Error};
@@ -385,7 +386,9 @@ pub enum TaskSendInErrorCode {
     /// The app's own handle could not give what the send needs.
     HandleConnectFailed,
     /// The database admits a newer release line than this build's.
-    ReleaseLineAdvanced,
+    ReleaseLineNewer,
+    /// An advance away from this build's release line runs.
+    ReleaseLineSuperseded,
     /// The database does not admit this build's release line yet.
     ReleaseLineNotYetAdvanced,
     /// The statement ran on a horsies database of another installation.
@@ -450,9 +453,20 @@ pub enum TaskSendInError<E, I = CommandId> {
     #[error(
         "the database admits {stored}; this build of release line {own_line} cannot write there"
     )]
-    ReleaseLineAdvanced {
+    ReleaseLineNewer {
         stored: LineStage,
         own_line: ReleaseLine,
+        seen: LineAdvanceSeen,
+    },
+    /// An advance away from this build's release line (`own_line`) runs:
+    /// `to_line` is the line of the advance.
+    #[error(
+        "an advance from release line {own_line} to {to_line} migrates; this build cannot write \
+         there"
+    )]
+    ReleaseLineSuperseded {
+        own_line: ReleaseLine,
+        to_line: ReleaseLine,
         seen: LineAdvanceSeen,
     },
     /// The database does not admit this build's line yet: the line of this
@@ -539,7 +553,8 @@ impl<E, I> TaskSendInError<E, I> {
             Self::AppDatabaseNotDeclared(_) => TaskSendInErrorCode::AppDatabaseNotDeclared,
             Self::TransactionNotUsable { .. } => TaskSendInErrorCode::TransactionNotUsable,
             Self::HandleConnectFailed(_) => TaskSendInErrorCode::HandleConnectFailed,
-            Self::ReleaseLineAdvanced { .. } => TaskSendInErrorCode::ReleaseLineAdvanced,
+            Self::ReleaseLineNewer { .. } => TaskSendInErrorCode::ReleaseLineNewer,
+            Self::ReleaseLineSuperseded { .. } => TaskSendInErrorCode::ReleaseLineSuperseded,
             Self::ReleaseLineNotYetAdvanced { .. } => {
                 TaskSendInErrorCode::ReleaseLineNotYetAdvanced
             }
@@ -564,7 +579,11 @@ impl<E, I> TaskSendInError<E, I> {
             | Self::AppDatabaseNotDeclared(_)
             | Self::TransactionNotUsable { .. }
             | Self::HandleConnectFailed(_) => CallerTransactionAfter::Unchanged,
-            Self::ReleaseLineAdvanced {
+            Self::ReleaseLineNewer {
+                seen: LineAdvanceSeen::FenceAnswered,
+                ..
+            }
+            | Self::ReleaseLineSuperseded {
                 seen: LineAdvanceSeen::FenceAnswered,
                 ..
             }
@@ -580,7 +599,11 @@ impl<E, I> TaskSendInError<E, I> {
                 refusal: TaskSendRefused::RetentionClassNotRegistered { .. },
                 ..
             } => CallerTransactionAfter::UsableNothingWritten,
-            Self::ReleaseLineAdvanced {
+            Self::ReleaseLineNewer {
+                seen: LineAdvanceSeen::MissingFunction { .. },
+                ..
+            }
+            | Self::ReleaseLineSuperseded {
                 seen: LineAdvanceSeen::MissingFunction { .. },
                 ..
             }
@@ -614,7 +637,8 @@ impl<E, I> TaskSendInError<E, I> {
             | Self::PayloadTooLarge { .. }
             | Self::AppDatabaseNotDeclared(_)
             | Self::TransactionNotUsable { .. }
-            | Self::ReleaseLineAdvanced { .. }
+            | Self::ReleaseLineNewer { .. }
+            | Self::ReleaseLineSuperseded { .. }
             | Self::TransactionOnOtherDatabase { .. }
             | Self::Refused {
                 refusal: TaskSendRefused::KeyConflict { .. },
@@ -656,13 +680,22 @@ impl<E, I> TaskSendInError<E, I> {
                 TaskSendInError::TransactionNotUsable { database, reason }
             }
             Self::HandleConnectFailed(cause) => TaskSendInError::HandleConnectFailed(cause),
-            Self::ReleaseLineAdvanced {
+            Self::ReleaseLineNewer {
                 stored,
                 own_line: own,
                 seen,
-            } => TaskSendInError::ReleaseLineAdvanced {
+            } => TaskSendInError::ReleaseLineNewer {
                 stored,
                 own_line: own,
+                seen,
+            },
+            Self::ReleaseLineSuperseded {
+                own_line: own,
+                to_line,
+                seen,
+            } => TaskSendInError::ReleaseLineSuperseded {
+                own_line: own,
+                to_line,
                 seen,
             },
             Self::ReleaseLineNotYetAdvanced {
@@ -724,7 +757,7 @@ pub enum CallerStatementFailure<E> {
     /// A missing function or table, and the stored line moved past this
     /// build's line (`own_line`).
     ReleaseLineAdvanced {
-        stored: LineStage,
+        past: PastLine,
         own_line: ReleaseLine,
         seen: LineAdvanceSeen,
     },
@@ -752,12 +785,21 @@ impl<E> From<CallerStatementFailure<E>> for TaskSendInError<E> {
     fn from(failure: CallerStatementFailure<E>) -> Self {
         match failure {
             CallerStatementFailure::ReleaseLineAdvanced {
+                past: PastLine::Newer { stored },
+                own_line: own,
+                seen,
+            } => Self::ReleaseLineNewer {
                 stored,
                 own_line: own,
                 seen,
-            } => Self::ReleaseLineAdvanced {
-                stored,
+            },
+            CallerStatementFailure::ReleaseLineAdvanced {
+                past: PastLine::Superseded { to_line },
                 own_line: own,
+                seen,
+            } => Self::ReleaseLineSuperseded {
+                own_line: own,
+                to_line,
                 seen,
             },
             CallerStatementFailure::HorsiesSchemaMissing {
@@ -985,8 +1027,11 @@ pub enum SendInRefusal {
     /// `REFUSED_RETENTION_CLASS_NOT_REGISTERED` (the statement wrote
     /// nothing).
     Refused(TaskSendRefused),
-    /// `RELEASE_LINE_ADVANCED`, with the stored line of the row.
-    ReleaseLineAdvanced { stored: LineStage },
+    /// `RELEASE_LINE_NEWER`, with the stored line of the row.
+    ReleaseLineNewer { stored: LineStage },
+    /// `RELEASE_LINE_SUPERSEDED`: the stored line of the row migrates from
+    /// this build's line to `to_line`.
+    ReleaseLineSuperseded { to_line: ReleaseLine },
     /// `RELEASE_LINE_NOT_YET_ADVANCED`, with the stored line of the row.
     ReleaseLineNotYetAdvanced { stored: LineStage },
     /// `OTHER_INSTALLATION`: the database holds `found`, not `expected`.
@@ -1013,9 +1058,14 @@ impl SendInRefusal {
                 command_id,
                 refusal,
             },
-            Self::ReleaseLineAdvanced { stored } => TaskSendInError::ReleaseLineAdvanced {
+            Self::ReleaseLineNewer { stored } => TaskSendInError::ReleaseLineNewer {
                 stored,
                 own_line: RELEASE_LINE,
+                seen: LineAdvanceSeen::FenceAnswered,
+            },
+            Self::ReleaseLineSuperseded { to_line } => TaskSendInError::ReleaseLineSuperseded {
+                own_line: RELEASE_LINE,
+                to_line,
                 seen: LineAdvanceSeen::FenceAnswered,
             },
             Self::ReleaseLineNotYetAdvanced { stored } => {
@@ -1143,11 +1193,23 @@ pub fn send_in_answer(
             },
         )),
         (
-            "RELEASE_LINE_ADVANCED",
+            "RELEASE_LINE_NEWER",
             (StatementValue::Null(_), StatementValue::Null(_), StatementValue::Null(_), _),
-        ) => Err(SendInRefusal::ReleaseLineAdvanced {
+        ) => Err(SendInRefusal::ReleaseLineNewer {
             stored: row.stored_line().map_err(refused)?,
         }),
+        (
+            "RELEASE_LINE_SUPERSEDED",
+            (StatementValue::Null(_), StatementValue::Null(_), StatementValue::Null(_), _),
+        ) => match row.stored_line().map_err(refused)? {
+            LineStage::Migrating { from, to } if from == RELEASE_LINE => {
+                Err(SendInRefusal::ReleaseLineSuperseded { to_line: to })
+            }
+            other => Err(refused(format!(
+                "RELEASE_LINE_SUPERSEDED with the stored line {other}, not a migration from \
+                 release line {RELEASE_LINE}"
+            ))),
+        },
         (
             "RELEASE_LINE_NOT_YET_ADVANCED",
             (StatementValue::Null(_), StatementValue::Null(_), StatementValue::Null(_), _),

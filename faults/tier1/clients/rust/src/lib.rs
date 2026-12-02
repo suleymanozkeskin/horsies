@@ -1412,7 +1412,8 @@ fn send_in_error_kind<D, I>(error: &TaskSendInError<D, I>) -> (TxErrorKind, Opti
         | TaskSendInError::PayloadTooLarge { .. }
         | TaskSendInError::AppDatabaseNotDeclared(_)
         | TaskSendInError::TransactionNotUsable { .. }
-        | TaskSendInError::ReleaseLineAdvanced { .. }
+        | TaskSendInError::ReleaseLineNewer { .. }
+        | TaskSendInError::ReleaseLineSuperseded { .. }
         | TaskSendInError::ReleaseLineNotYetAdvanced { .. }
         | TaskSendInError::TransactionOnOtherDatabase { .. }
         | TaskSendInError::Refused { .. }
@@ -1432,7 +1433,8 @@ fn rerun_in_error_kind<D, I>(error: &RerunInError<D, I>) -> (TxErrorKind, Option
         | RerunInError::AppDatabaseNotDeclared(_)
         | RerunInError::TransactionNotUsable { .. }
         | RerunInError::ValidationFailed { .. }
-        | RerunInError::ReleaseLineAdvanced { .. }
+        | RerunInError::ReleaseLineNewer { .. }
+        | RerunInError::ReleaseLineSuperseded { .. }
         | RerunInError::ReleaseLineNotYetAdvanced { .. }
         | RerunInError::TransactionOnOtherDatabase { .. }
         | RerunInError::Refused { .. }

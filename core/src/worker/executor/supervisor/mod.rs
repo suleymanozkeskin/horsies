@@ -34,12 +34,12 @@ pub(crate) use channel::test_shared_writer;
 #[cfg(test)]
 pub use channel::PartialFrame;
 pub use channel::{
-    ChildChannel, ChildLost, ClaimLeaseLine, FrameWait, LeaseRenewal, LossCause, MailboxBound,
+    ChildChannel, ChildLost, FrameWait, LeaseRenewal, LossCause, MailboxBound, RunLeaseLine,
     SendFailure, WorkerKillMark, CHANNEL_LOST_GRACE, CHILD_KILL_WAIT, CHILD_STOP_TIMEOUT,
     FRAME_WRITE_BOUND,
 };
 #[cfg(test)]
-pub(crate) use exit::CLAIM_LEASE_ENDED_TEXT;
+pub(crate) use exit::RUN_LEASE_ENDED_TEXT;
 pub use exit::{log_core_stopped_child, ChildExit, EndWithoutTask, ExitState};
 #[cfg(test)]
 pub use exit::{ExitMeaning, ReapedExit};

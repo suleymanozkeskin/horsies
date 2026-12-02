@@ -241,7 +241,8 @@ const STAGE = { kind: "settled", line: 3 } as const;
 
 /** The errors of the decision on the row of the first statement: the second statement does not run. */
 const DECISION_FAILURES: readonly RerunInErrorRecord[] = [
-  rerunErrorRecord({ kind: "releaseLineAdvanced", stored: STAGE, ownLine: 2, seen: { kind: "fenceAnswered" } }, "USABLE_NOTHING_WRITTEN", "NEVER"),
+  rerunErrorRecord({ kind: "releaseLineNewer", stored: STAGE, ownLine: 2, seen: { kind: "fenceAnswered" } }, "USABLE_NOTHING_WRITTEN", "NEVER"),
+  rerunErrorRecord({ kind: "releaseLineSuperseded", ownLine: 2, toLine: 3, seen: { kind: "fenceAnswered" } }, "USABLE_NOTHING_WRITTEN", "NEVER"),
   rerunErrorRecord({ kind: "releaseLineNotYetAdvanced", stored: STAGE, ownLine: 4 }, "USABLE_NOTHING_WRITTEN", "AFTER_LINE_SETTLES"),
   rerunErrorRecord(
     { kind: "transactionOnOtherDatabase", database: "core", expectedInstallationId: TASK_ID, found: { kind: "notRecorded" } },
@@ -277,7 +278,7 @@ describe("the errors of the decision on the first row", () => {
   }
 
   test("the read of another installation keeps its facts", async () => {
-    const decide: RerunInDecision = { kind: "failed", error: DECISION_FAILURES[2] ?? assert.fail("the case list") };
+    const decide: RerunInDecision = { kind: "failed", error: DECISION_FAILURES[3] ?? assert.fail("the case list") };
     const { context } = harness({ decide });
     const outcome = await rerunOn(context, sequencedTransaction().transaction);
 

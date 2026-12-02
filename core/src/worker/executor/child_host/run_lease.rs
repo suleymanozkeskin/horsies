@@ -1,15 +1,15 @@
-//! The claim lease of a task child.
+//! The run lease of a task child.
 //!
 //! - The control thread records each lease when it reads its frame: the
 //!   lease of a run frame before it hands the run to the serve loop, and a
-//!   `claim_lease` frame, which it does not hand on. The lease ends at the
+//!   `run_lease` frame, which it does not hand on. The lease ends at the
 //!   receipt plus its `remaining_ms`, on the monotonic clock.
 //! - The serve loop counts the runs that the child holds ([`HeldRuns`]):
 //!   from the moment it takes a run frame until the end of the run is
 //!   queued (a shared seat), or until the run returned (an isolated run).
 //! - The watch thread reads both every [`LEASE_WATCH_TICK`]. When the lease
 //!   ended while the child holds a run, it ends the process with
-//!   [`CLAIM_LEASE_ENDED_EXIT_CODE`]: every run of the child ends with it.
+//!   [`RUN_LEASE_ENDED_EXIT_CODE`]: every run of the child ends with it.
 //!   A child with no run, a lease that is not enforced, and a child that has
 //!   received no lease yet never exit here.
 //! - The exit never waits on a stream: the cause is written per
@@ -30,7 +30,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::process_exit::exit_after_within;
-use crate::worker::executor::protocol::{ClaimLease, CLAIM_LEASE_ENDED_EXIT_CODE};
+use crate::worker::executor::protocol::{RunLease, RUN_LEASE_ENDED_EXIT_CODE};
 
 /// How often the watch thread reads the lease.
 ///
@@ -51,7 +51,7 @@ const LEASE_WATCH_THREAD_NAME: &str = "horsies-child-lease";
 /// The lease that the child last received.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum LeaseState {
-    /// No run frame and no `claim_lease` frame came yet.
+    /// No run frame and no `run_lease` frame came yet.
     NoneReceived,
     /// The parent enforces no lease (`fail_stale_running` off).
     NotEnforced,
@@ -100,16 +100,16 @@ pub(super) fn lease_verdict(state: LeaseState, runs: usize, now: Instant) -> Lea
 /// The lease of a task child, shared by the control thread that records it
 /// and the watch thread that reads it.
 #[derive(Clone)]
-pub(super) struct ClaimLeaseClock(Arc<Mutex<LeaseState>>);
+pub(super) struct RunLeaseClock(Arc<Mutex<LeaseState>>);
 
-impl ClaimLeaseClock {
+impl RunLeaseClock {
     pub(super) fn new() -> Self {
         Self(Arc::new(Mutex::new(LeaseState::NoneReceived)))
     }
 
     /// Record `lease`, received at `received_at`. A later lease replaces an
     /// earlier one, also a shorter one: the parent sends its newest window.
-    pub(super) fn receive(&self, lease: ClaimLease, received_at: Instant) {
+    pub(super) fn receive(&self, lease: RunLease, received_at: Instant) {
         let state = match lease.remaining() {
             Some(remaining) => LeaseState::EndsAt(received_at + remaining),
             None => LeaseState::NotEnforced,
@@ -166,13 +166,13 @@ pub(super) enum LeaseEndLog {
 }
 
 /// Start the watch thread of `clock` and `held`: it ends the process with
-/// [`CLAIM_LEASE_ENDED_EXIT_CODE`] when the lease ended while a run is held
+/// [`RUN_LEASE_ENDED_EXIT_CODE`] when the lease ended while a run is held
 /// ([`end_at_lease_end`]), after it wrote the cause per `log`. The thread
 /// runs until the process ends.
 ///
 /// Errors: the OS refused the thread.
 pub(super) fn start_lease_watch(
-    clock: ClaimLeaseClock,
+    clock: RunLeaseClock,
     held: HeldRuns,
     log: LeaseEndLog,
 ) -> std::io::Result<()> {
@@ -184,7 +184,7 @@ pub(super) fn start_lease_watch(
 
 /// The body of the watch thread: read the lease every tick; end the process
 /// once it ended while a run is held. Returns only through that exit.
-fn watch_lease(clock: &ClaimLeaseClock, held: &HeldRuns, log: LeaseEndLog) {
+fn watch_lease(clock: &RunLeaseClock, held: &HeldRuns, log: LeaseEndLog) {
     loop {
         thread::sleep(LEASE_WATCH_TICK);
         match lease_verdict(clock.read(), held.count(), Instant::now()) {
@@ -201,7 +201,7 @@ fn watch_lease(clock: &ClaimLeaseClock, held: &HeldRuns, log: LeaseEndLog) {
 /// runs: write the cause per `log` on a thread of its own (a `tracing`
 /// event with the log dispatcher of the calling thread), wait for it at
 /// most [`LEASE_END_LOG_BOUND`], then `libc::_exit` with
-/// [`CLAIM_LEASE_ENDED_EXIT_CODE`]. Does not return.
+/// [`RUN_LEASE_ENDED_EXIT_CODE`]. Does not return.
 fn end_at_lease_end(log: LeaseEndLog, runs: usize, overdue: Duration) -> ! {
     let overdue_ms = u64::try_from(overdue.as_millis()).unwrap_or(u64::MAX);
     match log {
@@ -214,7 +214,7 @@ fn end_at_lease_end(log: LeaseEndLog, runs: usize, overdue: Duration) -> ! {
                     });
                 },
                 LEASE_END_LOG_BOUND,
-                CLAIM_LEASE_ENDED_EXIT_CODE,
+                RUN_LEASE_ENDED_EXIT_CODE,
             )
         }
         LeaseEndLog::StandardError => {
@@ -226,7 +226,7 @@ fn end_at_lease_end(log: LeaseEndLog, runs: usize, overdue: Duration) -> ! {
                     let _written = std::io::stderr().write_all(line.as_bytes());
                 },
                 LEASE_END_LOG_BOUND,
-                CLAIM_LEASE_ENDED_EXIT_CODE,
+                RUN_LEASE_ENDED_EXIT_CODE,
             )
         }
     }
@@ -238,10 +238,10 @@ fn log_lease_end(runs: usize, overdue_ms: u64) {
     tracing::error!(
         runs,
         overdue_ms,
-        exit_code = CLAIM_LEASE_ENDED_EXIT_CODE,
-        "the claim lease of the child ended while it holds {runs} run(s): the worker confirmed \
+        exit_code = RUN_LEASE_ENDED_EXIT_CODE,
+        "the run lease of the child ended while it holds {runs} run(s): the worker confirmed \
          none of their claims within its fail-closed window, so the reaper may soon recover \
-         their rows; the child ends itself with exit code {CLAIM_LEASE_ENDED_EXIT_CODE}",
+         their rows; the child ends itself with exit code {RUN_LEASE_ENDED_EXIT_CODE}",
     );
 }
 
@@ -251,9 +251,9 @@ fn log_lease_end(runs: usize, overdue_ms: u64) {
 /// write to a pipe writes it whole or not at all. Pure.
 pub(super) fn lease_end_line(pid: u32, runs: usize, overdue_ms: u64) -> String {
     format!(
-        "horsies child {pid}: the claim lease ended {overdue_ms} ms ago while the child holds \
+        "horsies child {pid}: the run lease ended {overdue_ms} ms ago while the child holds \
          {runs} run(s): the worker confirmed none of their claims within its fail-closed \
          window, so the reaper may soon recover their rows; the child ends itself with exit \
-         code {CLAIM_LEASE_ENDED_EXIT_CODE}\n",
+         code {RUN_LEASE_ENDED_EXIT_CODE}\n",
     )
 }

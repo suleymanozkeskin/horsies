@@ -96,9 +96,10 @@ from horsies._core import (
     SendInClassNotRegistered,
     SendInHandleFailed,
     SendInKeyConflict,
-    SendInLineAdvanced,
+    SendInLineNewer,
     SendInLineNotRead,
     SendInLineNotYetAdvanced,
+    SendInLineSuperseded,
     SendInOtherInstallation,
     SendInPrepared,
     SendInRefusalStands,
@@ -137,7 +138,6 @@ from horsies.core.brokers.result_types import (
     DatabaseOperationFailed,
     DatabaseOperationFailedCode,
     DatabasePayloadMismatch,
-    DatabaseReleaseLineAdvanced,
     DatabaseReleaseLineNewer,
     DatabaseReleaseLineNotYetAdvanced,
     DatabaseReleaseLineSuperseded,
@@ -919,7 +919,8 @@ call."""
 type SendInFailureRecord = (
     SendInKeyConflict
     | SendInClassNotRegistered
-    | SendInLineAdvanced
+    | SendInLineNewer
+    | SendInLineSuperseded
     | SendInLineNotYetAdvanced
     | SendInOtherInstallation
     | SendInSchemaMissing
@@ -948,7 +949,8 @@ first statement, the refusal to mint the command id, the failure of the
 app's handle, or the refusal of the core call."""
 type RerunInFailureRecord = (
     RerunInRefusedRecord
-    | SendInLineAdvanced
+    | SendInLineNewer
+    | SendInLineSuperseded
     | SendInLineNotYetAdvanced
     | SendInOtherInstallation
     | RerunInClientFamilyMismatchRecord
@@ -1204,7 +1206,8 @@ def _enqueue_result(outcome: CoreSendOutcome) -> Result[UUID, DatabaseEnqueueErr
             | DatabaseEnqueueFailed()
             | DatabasePayloadMismatch()
             | DatabaseIdempotencyKeyConflict()
-            | DatabaseReleaseLineAdvanced()
+            | DatabaseReleaseLineNewer()
+            | DatabaseReleaseLineSuperseded()
             | DatabaseReleaseLineNotYetAdvanced()
         ):
             return Err(outcome)
@@ -1267,7 +1270,8 @@ def _send_in_prepare_answer(
         case (
             DatabasePayloadMismatch()
             | DatabaseIdempotencyKeyConflict()
-            | DatabaseReleaseLineAdvanced()
+            | DatabaseReleaseLineNewer()
+            | DatabaseReleaseLineSuperseded()
             | DatabaseReleaseLineNotYetAdvanced()
         ):
             raise AssertionError(

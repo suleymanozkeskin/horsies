@@ -1,5 +1,5 @@
 """A count of the runs that a task child holds, for tests of the serve
-loops that run without the core's frame link (``claim_lease.RunCount``)."""
+loops that run without the core's frame link (``run_lease.RunCount``)."""
 
 from __future__ import annotations
 

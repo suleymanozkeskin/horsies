@@ -34,7 +34,6 @@ from horsies import (
     DatabaseOperationError,
     DatabaseOperationFailed,
     DatabasePayloadMismatch,
-    DatabaseReleaseLineAdvanced,
     DatabaseReleaseLineNewer,
     DatabaseReleaseLineNotYetAdvanced,
     DatabaseReleaseLineSuperseded,
@@ -208,8 +207,10 @@ def every_enqueue_variant_is_matched(
             return 'input refused'
         case DatabaseAsyncContext():
             return 'async context'
-        case DatabaseReleaseLineAdvanced():
-            return 'the database moved past this build'
+        case DatabaseReleaseLineNewer():
+            return 'the database is on a newer line than this build'
+        case DatabaseReleaseLineSuperseded():
+            return 'an advance away from this build is migrating'
         case DatabaseReleaseLineNotYetAdvanced():
             return 'the database does not admit this build yet'
         case _ as unreachable:

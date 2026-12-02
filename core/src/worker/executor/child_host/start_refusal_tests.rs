@@ -20,8 +20,8 @@ use super::cancel_tests::{
     async_task, async_work, blocking_task, context_with, dispatch, returns_one, shared_run_frame,
     thread_work, ChildFrames, LONG_TIMEOUT_MS,
 };
-use super::claim_lease_tests::run_child_host_to_its_end;
 use super::run::CHILD_DEFECT_EXIT_CODE;
+use super::run_lease_tests::run_child_host_to_its_end;
 use super::seats::{
     refused_start_frame, serve_shared_async, serve_shared_thread, PollWatch, TaskServeEnd,
 };
@@ -31,7 +31,7 @@ use crate::events::AttemptStart;
 use crate::test_support::migrated_pool;
 use crate::test_support::sql::{self, TestPool};
 use crate::worker::executor::protocol::{
-    ChildAfterFrame, ChildFrame, ClaimLease, NoLeftWork, ParentFrame, ResultFrame, RunEnd, RunRef,
+    ChildAfterFrame, ChildFrame, NoLeftWork, ParentFrame, ResultFrame, RunEnd, RunLease, RunRef,
     SeatEnd, SharedWork, StopReason,
 };
 
@@ -209,7 +209,7 @@ async fn refused_next_to_a_running_seat(kind: SharedKind) {
         parent
             .send(ParentFrame::SharedRun {
                 run: shared_run_frame(running, running_generation, work(LONG_TIMEOUT_MS)),
-                claim_lease: ClaimLease::NotEnforced,
+                run_lease: RunLease::NotEnforced,
             })
             .await
             .expect("the serve loop reads");
@@ -217,7 +217,7 @@ async fn refused_next_to_a_running_seat(kind: SharedKind) {
         parent
             .send(ParentFrame::SharedRun {
                 run: shared_run_frame(refused, refused_generation, work(LONG_TIMEOUT_MS)),
-                claim_lease: ClaimLease::NotEnforced,
+                run_lease: RunLease::NotEnforced,
             })
             .await
             .expect("the serve loop reads");

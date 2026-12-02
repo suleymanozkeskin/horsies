@@ -101,9 +101,16 @@ export interface TaskSendInHandleConnectFailed extends SendInErrorFields<"handle
 }
 
 /** The database admits a newer release line than this build's (`ownLine`). */
-export interface TaskSendInReleaseLineAdvanced extends SendInErrorFields<"releaseLineAdvanced", typeof TaskSendInErrorCode.RELEASE_LINE_ADVANCED> {
+export interface TaskSendInReleaseLineNewer extends SendInErrorFields<"releaseLineNewer", typeof TaskSendInErrorCode.RELEASE_LINE_NEWER> {
   readonly stored: LineStage;
   readonly ownLine: number;
+  readonly seen: LineAdvanceSeen;
+}
+
+/** An advance away from this build's line (`ownLine`) to `toLine` is migrating. The statement wrote nothing. */
+export interface TaskSendInReleaseLineSuperseded extends SendInErrorFields<"releaseLineSuperseded", typeof TaskSendInErrorCode.RELEASE_LINE_SUPERSEDED> {
+  readonly ownLine: number;
+  readonly toLine: number;
   readonly seen: LineAdvanceSeen;
 }
 
@@ -189,7 +196,8 @@ export type TaskSendInError =
   | TaskSendInAppDatabaseNotDeclared
   | TaskSendInTransactionNotUsable
   | TaskSendInHandleConnectFailed
-  | TaskSendInReleaseLineAdvanced
+  | TaskSendInReleaseLineNewer
+  | TaskSendInReleaseLineSuperseded
   | TaskSendInReleaseLineNotYetAdvanced
   | TaskSendInTransactionOnOtherDatabase
   | TaskSendInRefused
@@ -335,12 +343,20 @@ function detailError(
       };
     case "handleConnectFailed":
       return { kind: detail.kind, ...coded(fields, TaskSendInErrorCode.HANDLE_CONNECT_FAILED), cause: coreFailureOf(detail.cause) };
-    case "releaseLineAdvanced":
+    case "releaseLineNewer":
       return {
         kind: detail.kind,
-        ...coded(fields, TaskSendInErrorCode.RELEASE_LINE_ADVANCED),
+        ...coded(fields, TaskSendInErrorCode.RELEASE_LINE_NEWER),
         stored: lineStage(detail.stored),
         ownLine: detail.ownLine,
+        seen: lineAdvanceSeen(detail.seen),
+      };
+    case "releaseLineSuperseded":
+      return {
+        kind: detail.kind,
+        ...coded(fields, TaskSendInErrorCode.RELEASE_LINE_SUPERSEDED),
+        ownLine: detail.ownLine,
+        toLine: detail.toLine,
         seen: lineAdvanceSeen(detail.seen),
       };
     case "releaseLineNotYetAdvanced":

@@ -50,9 +50,10 @@ from horsies._core import (
     SendInClassNotRegistered,
     SendInHandleFailed,
     SendInKeyConflict,
-    SendInLineAdvanced,
+    SendInLineNewer,
     SendInLineNotRead,
     SendInLineNotYetAdvanced,
+    SendInLineSuperseded,
     SendInOtherInstallation,
     SendInPrepared,
     SendInQueued,
@@ -121,7 +122,8 @@ from horsies.core.send_in.types import (
     TaskSendInHandleConnectFailed,
     TaskSendInHorsiesSchemaMissing,
     TaskSendInRefused,
-    TaskSendInReleaseLineAdvanced,
+    TaskSendInReleaseLineNewer,
+    TaskSendInReleaseLineSuperseded,
     TaskSendInReleaseLineNotRead,
     TaskSendInReleaseLineNotYetAdvanced,
     TaskSendInRowRefused,
@@ -321,8 +323,12 @@ def _facts(record: SendInFailureRecord) -> tuple[CallerTransactionAfter, SendInR
 
 
 def _line_error(
-    record: SendInLineAdvanced | SendInLineNotYetAdvanced,
-) -> TaskSendInReleaseLineAdvanced | TaskSendInReleaseLineNotYetAdvanced:
+    record: SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced,
+) -> (
+    TaskSendInReleaseLineNewer
+    | TaskSendInReleaseLineSuperseded
+    | TaskSendInReleaseLineNotYetAdvanced
+):
     '''The error of a release line answer. Pure.'''
     after, retry = _facts(record)
     match record:
@@ -334,10 +340,19 @@ def _line_error(
                 transaction_after=after,
                 retry=retry,
             )
-        case SendInLineAdvanced():
-            return TaskSendInReleaseLineAdvanced(
+        case SendInLineNewer():
+            return TaskSendInReleaseLineNewer(
                 stored=record.stored,
                 own_line=record.own_line,
+                seen=line_seen(record.missing_function_sql_state),
+                message=record.message,
+                transaction_after=after,
+                retry=retry,
+            )
+        case SendInLineSuperseded():
+            return TaskSendInReleaseLineSuperseded(
+                own_line=record.own_line,
+                to_line=record.to_line,
                 seen=line_seen(record.missing_function_sql_state),
                 message=record.message,
                 transaction_after=after,
@@ -387,7 +402,7 @@ def statement_error[T, C](
                 transaction_after=after,
                 retry=retry,
             )
-        case SendInLineAdvanced() | SendInLineNotYetAdvanced():
+        case SendInLineNewer() | SendInLineSuperseded() | SendInLineNotYetAdvanced():
             return _line_error(record)
         case SendInOtherInstallation(database=database, expected=expected, found=found):
             return TaskSendInTransactionOnOtherDatabase(
@@ -667,7 +682,8 @@ def _failure_error[T, C](
         case (
             SendInKeyConflict()
             | SendInClassNotRegistered()
-            | SendInLineAdvanced()
+            | SendInLineNewer()
+            | SendInLineSuperseded()
             | SendInLineNotYetAdvanced()
             | SendInOtherInstallation()
             | SendInSchemaMissing()
