@@ -101,6 +101,7 @@ from horsies._core import (
     SendInLineNotYetAdvanced,
     SendInOtherInstallation,
     SendInPrepared,
+    SendInRefusalStands,
     SendInRowRefused,
     SendInSchemaMissing,
     SendInStatementFailed,
@@ -910,6 +911,11 @@ type SendInPrepareAnswer = (
 """What the preparation of a send in the caller's transaction gives: the
 statement, the refusal of the check (nothing written), the failure of the
 app's handle, or the refusal of the core call."""
+type SendInRecheckAnswer = SendInPrepared | SendInRefusalStands | SendInHandleFailed | CoreCallRefusal
+"""What the recheck of the handle's installation id gives after a statement
+found another id: the same send on the id that the handle keeps now, the
+refusal standing, the failure of the app's handle, or the refusal of the core
+call."""
 type SendInFailureRecord = (
     SendInKeyConflict
     | SendInClassNotRegistered
@@ -1603,6 +1609,30 @@ class PostgresBroker:
         except CoreError as exc:
             return call_refusal_or_raise(exc)
         return _send_in_prepare_answer(answer)
+
+    def recheck_send_in(
+        self, prepared: SendInPrepared, found: UUID | None,
+    ) -> SendInRecheckAnswer:
+        """After the statement of `prepared` found the installation id `found`
+        (`None`: no installation row), read the handle's own id again
+        (`CoreHandle.recheck_send_in`), on the calling thread: the same send
+        on the id that the handle keeps from now on, `SendInRefusalStands`, or
+        `SendInHandleFailed`. Reads only. The caller checks first that no
+        event loop runs on this thread. Raises `ForkedAfterCoreStart` and
+        `CoreStopped`."""
+        try:
+            return self._core_handle.recheck_send_in(prepared, found)
+        except CoreError as exc:
+            return call_refusal_or_raise(exc)
+
+    async def recheck_send_in_async(
+        self, prepared: SendInPrepared, found: UUID | None,
+    ) -> SendInRecheckAnswer:
+        '''The awaitable form of `recheck_send_in`.'''
+        try:
+            return await self._core_handle.recheck_send_in_async(prepared, found)
+        except CoreError as exc:
+            return call_refusal_or_raise(exc)
 
     def send_in_failure(
         self,

@@ -434,6 +434,77 @@ class SendInAnswer(str, Enum):
     OTHER = 'OTHER'
 
 
+class OpenHoldEnd(str, Enum):
+    """How the row ended the hold of the open drain transaction
+    (``DRAIN_OPEN_ACROSS_MIGRATING``) before its commit."""
+
+    # Not held: another sub-case, or a drain send that was not queued (its
+    # transaction holds no fence lock for MIGRATING to wait for).
+    NOT_HELD = 'not-held'
+    # A session of the command waited for a lock on horsies_release_line.
+    WAITER_SEEN = 'waiter-seen'
+    # The command exited first.
+    COMMAND_ENDED = 'command-ended'
+    # The advance deadline of the row passed first.
+    DEADLINE = 'deadline'
+
+
+@dataclass(frozen=True, slots=True)
+class KeepHolding:
+    """One poll of the hold found no end: the transaction stays open."""
+
+
+def open_hold_step(*, waiters: int, command_running: bool, now: float, deadline: float) -> OpenHoldEnd | KeepHolding:
+    """One poll of the hold of a queued drain transaction: ``waiters`` sessions
+    of the command wait for a lock on ``horsies_release_line``. A waiter ends
+    the hold before the other ends, because the transaction must commit
+    before the command's lock wait does. Pure."""
+    if waiters >= 1:
+        return OpenHoldEnd.WAITER_SEEN
+    if not command_running:
+        return OpenHoldEnd.COMMAND_ENDED
+    if now >= deadline:
+        return OpenHoldEnd.DEADLINE
+    return KeepHolding()
+
+
+@dataclass(frozen=True, slots=True)
+class CommandExited:
+    """``horsies upgrade`` exited: its exit code and the outcome name of its
+    report line (``None``: it printed no report line)."""
+
+    returncode: int
+    outcome: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class CommandRunning:
+    """``horsies upgrade`` had not exited when the row decided."""
+
+
+@dataclass(frozen=True, slots=True)
+class CommandNotStarted:
+    """``horsies upgrade`` was not started: a step before it failed."""
+
+
+type CommandEnd = CommandExited | CommandRunning | CommandNotStarted
+
+
+def describe_command_end(end: CommandEnd) -> str:
+    """The command's end in a verdict reason. Pure."""
+    match end:
+        case CommandExited(returncode=code, outcome=None):
+            return f'exited {code} with no report line'
+        case CommandExited(returncode=code, outcome=outcome):
+            return f'exited {code} with {outcome}'
+        case CommandRunning():
+            return 'still running'
+        case CommandNotStarted():
+            return 'not started'
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 @dataclass(frozen=True, slots=True)
 class L35SharedObservation:
     """The shared steps of the L35 sub-cases: the advance and the verifier."""
@@ -445,6 +516,7 @@ class L35SharedObservation:
     migrating_at: float | None
     migrating_observed_at: float | None
     upgrade_settled: bool
+    command_end: CommandEnd
     unexpected_listed_task_ids: tuple[str, ...]
 
 
@@ -452,9 +524,8 @@ class L35SharedObservation:
 class L35SubcaseObservation:
     """One sub-case: ``error`` is an operational error of its own steps;
     ``commit_started_at`` (runner clock) the start of its commit;
-    ``migrating_waited_behind`` whether the command's session was seen waiting
-    for a lock on ``horsies_release_line`` while this transaction was open
-    (``DRAIN_OPEN_ACROSS_MIGRATING`` only)."""
+    ``hold_end`` how the hold of the open transaction ended
+    (``DRAIN_OPEN_ACROSS_MIGRATING`` only; ``NOT_HELD`` for the others)."""
 
     kind: L35Kind
     error: str | None
@@ -467,7 +538,7 @@ class L35SubcaseObservation:
     fence_answered: bool
     committed_after: bool
     commit_started_at: float | None
-    migrating_waited_behind: bool
+    hold_end: OpenHoldEnd
     task_completed_once: bool
 
 
@@ -499,8 +570,12 @@ def _l35_open_across(shared: L35SharedObservation, sub: L35SubcaseObservation, p
     assert shared.migrating_observed_at is not None
     if shared.migrating_observed_at + CLOCK_TOLERANCE_S < sub.commit_started_at:
         return _decision(Verdict.RED, proof, 'MIGRATING committed while the drain transaction was open')
-    if not sub.migrating_waited_behind:
-        return _decision(Verdict.INCONCLUSIVE, None, 'the MIGRATING write was not seen waiting for the open transaction')
+    if sub.hold_end is not OpenHoldEnd.WAITER_SEEN:
+        return _decision(
+            Verdict.INCONCLUSIVE,
+            None,
+            f'the MIGRATING write was not seen waiting for the open transaction (hold ended: {sub.hold_end.value})',
+        )
     if not sub.task_completed_once:
         return _decision(Verdict.RED, proof, 'drain send_in task did not complete once')
     return _decision(Verdict.GREEN, proof, 'MIGRATING waited for the open drain transaction; its task completed once')
@@ -508,14 +583,15 @@ def _l35_open_across(shared: L35SharedObservation, sub: L35SubcaseObservation, p
 
 def decide_l35_subcase(shared: L35SharedObservation, sub: L35SubcaseObservation) -> VerdictDecision:
     """One L35 sub-case. INCONCLUSIVE when a shared or an own step failed,
-    the send did not fall in its window (inside the drain, or after
-    ``MIGRATING`` was read as committed, with a snapshot taken before
-    ``MIGRATING`` for repeatable read), the advance did not settle, or (open
-    across ``MIGRATING``) the wait of ``MIGRATING`` was not seen; RED when a
-    drain send was not applied and completed once, ``MIGRATING`` committed
-    while a drain transaction was open, or a send after ``MIGRATING`` was not
-    refused as advanced by the fence with the caller transaction still able
-    to commit and no task left. Pure."""
+    the request or ``MIGRATING`` was not read (the reason names the
+    command's end), the send did not run or did not fall in its window
+    (inside the drain, or after ``MIGRATING`` was read as committed, with a
+    snapshot taken before ``MIGRATING`` for repeatable read), the advance did
+    not settle, or (open across ``MIGRATING``) the wait of ``MIGRATING`` was
+    not seen; RED when a drain send was not applied and completed once,
+    ``MIGRATING`` committed while a drain transaction was open, or a send
+    after ``MIGRATING`` was not refused as advanced by the fence with the
+    caller transaction still able to commit and no task left. Pure."""
     if shared.setup_error is not None:
         return _decision(Verdict.SETUP_FAILED, None, f'setup: {shared.setup_error}')
     if shared.post_fault_error is not None:
@@ -524,15 +600,13 @@ def decide_l35_subcase(shared: L35SharedObservation, sub: L35SubcaseObservation)
         return _decision(Verdict.INCONCLUSIVE, None, f'install lock hold: {shared.install_hold_violation}')
     if sub.error is not None:
         return _decision(Verdict.INCONCLUSIVE, None, f'harness ({sub.kind.value}): {sub.error}')
-    if (
-        not sub.ran
-        or shared.requested_at is None
-        or shared.migrating_at is None
-        or shared.migrating_observed_at is None
-        or sub.send_started_at is None
-        or sub.send_ended_at is None
-    ):
-        return _decision(Verdict.INCONCLUSIVE, None, 'stage or send not observed')
+    command = describe_command_end(shared.command_end)
+    if shared.requested_at is None:
+        return _decision(Verdict.INCONCLUSIVE, None, f'the advance request was not read; the command {command}')
+    if shared.migrating_at is None or shared.migrating_observed_at is None:
+        return _decision(Verdict.INCONCLUSIVE, None, f'MIGRATING was not read; the command {command}')
+    if not sub.ran or sub.send_started_at is None or sub.send_ended_at is None:
+        return _decision(Verdict.INCONCLUSIVE, None, f'the send of {sub.kind.value} did not run')
     if not shared.upgrade_settled:
         return _decision(Verdict.INCONCLUSIVE, None, 'the advance did not settle; nothing verified after it')
     proof = (
@@ -541,7 +615,7 @@ def decide_l35_subcase(shared: L35SharedObservation, sub: L35SubcaseObservation)
         f'(observed {shared.migrating_observed_at:.3f}), snapshot_at={sub.snapshot_at}, '
         f'answer={None if sub.answer is None else sub.answer.value}/{sub.answer_code}, '
         f'fence={sub.fence_answered}, commit={sub.committed_after}@{sub.commit_started_at}, '
-        f'migrating_waited_behind={sub.migrating_waited_behind}; old-format rows not exercised'
+        f'hold_end={sub.hold_end.value}; old-format rows not exercised'
     )
     match sub.kind:
         case L35Kind.DRAIN_READ_COMMITTED:
@@ -743,24 +817,63 @@ class L33Observation:
     held_task: TaskEnd | None
 
 
-def _l33_gate(obs: L33Observation) -> VerdictDecision | None:
-    """The verdicts that no claim of L33 decides: setup, harness, the hold,
+class L33Gate(str, Enum):
+    """A fact that no claim of L33 decides, which closes the gate before the claims."""
+
+    SETUP_FAILED = 'setup_failed'
+    HARNESS_ERROR = 'harness_error'
+    INSTALL_LOCK_HOLD_VIOLATED = 'install_lock_hold_violated'
+    SESSION_NOT_KILLED_IN_DRAIN = 'session_not_killed_in_drain'
+    REGAIN_BOUND_NOT_READ = 'regain_bound_not_read'
+
+
+@dataclass(frozen=True, slots=True)
+class L33GateClosed:
+    """The gate closed on ``gate``: its verdict and the sentence that names the cause."""
+
+    gate: L33Gate
+    verdict: Verdict
+    sentence: str
+
+
+@dataclass(frozen=True, slots=True)
+class L33GateOpen:
+    """The session was killed in the drain with the lock held, and the recorded regain bound was read."""
+
+
+class L33Exit79Reason(str, Enum):
+    """The reason of an ``L33-exit-79`` verdict after an open gate (``metrics.verdict_reason``).
+    A closed gate gives its ``L33Gate`` value."""
+
+    NO_EXIT_79 = 'no_exit_79'
+    EXIT_79_OUTSIDE_REGAIN_BOUND = 'exit_79_outside_regain_bound'
+    EXIT_79_WITHIN_REGAIN_BOUND = 'exit_79_within_regain_bound'
+    NOT_SUPERSEDED_AT_DRAIN_TIMEOUT = 'not_superseded_at_drain_timeout'
+    DRAIN_TIMEOUT_ENDS_DRAIN_BEFORE_REGAIN_BOUND = 'drain_timeout_ends_drain_before_regain_bound'
+
+
+def _l33_gate(obs: L33Observation) -> L33GateClosed | L33GateOpen:
+    """The facts that no claim of L33 decides: setup, harness, the hold,
     the kill in the drain with the lock held, the recorded regain bound."""
     if obs.setup_error is not None:
-        return _decision(Verdict.SETUP_FAILED, None, f'setup: {obs.setup_error}')
+        return L33GateClosed(L33Gate.SETUP_FAILED, Verdict.SETUP_FAILED, f'setup: {obs.setup_error}')
     if obs.post_fault_error is not None:
-        return _decision(Verdict.INCONCLUSIVE, None, f'harness: {obs.post_fault_error}')
+        return L33GateClosed(L33Gate.HARNESS_ERROR, Verdict.INCONCLUSIVE, f'harness: {obs.post_fault_error}')
     if obs.install_hold_violation is not None:
-        return _decision(Verdict.INCONCLUSIVE, None, f'install lock hold: {obs.install_hold_violation}')
-    if not obs.killed_during_drain or obs.kill_at is None or obs.draining_at_kill is not True:
-        return _decision(
+        return L33GateClosed(
+            L33Gate.INSTALL_LOCK_HOLD_VIOLATED,
             Verdict.INCONCLUSIVE,
-            None,
+            f'install lock hold: {obs.install_hold_violation}',
+        )
+    if not obs.killed_during_drain or obs.kill_at is None or obs.draining_at_kill is not True:
+        return L33GateClosed(
+            L33Gate.SESSION_NOT_KILLED_IN_DRAIN,
+            Verdict.INCONCLUSIVE,
             'session not killed in the drain (liveness row draining) with the lock held',
         )
     if obs.recorded_regain_bound_ms is None:
-        return _decision(Verdict.INCONCLUSIVE, None, 'recorded regain bound not read')
-    return None
+        return L33GateClosed(L33Gate.REGAIN_BOUND_NOT_READ, Verdict.INCONCLUSIVE, 'recorded regain bound not read')
+    return L33GateOpen()
 
 
 def _l33_proof(obs: L33Observation, span_s: float) -> str:
@@ -781,9 +894,11 @@ def decide_l33_owner_gone_wait_verdict(obs: L33Observation) -> VerdictDecision:
     the advance wait or came earlier than the owner-gone span after the kill
     or later than the span plus the observation slack, or the held task did
     not end ``WORKER_CRASHED`` once. Pure."""
-    gate = _l33_gate(obs)
-    if gate is not None:
-        return gate
+    match _l33_gate(obs):
+        case L33GateClosed(verdict=verdict, sentence=sentence):
+            return _decision(verdict, None, sentence)
+        case L33GateOpen():
+            pass
     assert obs.kill_at is not None and obs.recorded_regain_bound_ms is not None
     span_s = obs.recorded_regain_bound_ms / 1_000.0 + obs.owner_gone_margin_s
     proof = _l33_proof(obs, span_s)
@@ -807,29 +922,32 @@ def decide_l33_exit_79_verdict(obs: L33Observation) -> VerdictDecision:
     """L33-exit-79 (``default-bounds``). RED when the worker did not exit 79
     within its regain bound after the kill. On a profile whose drain timeout
     ends the drain before the regain bound, INCONCLUSIVE when it ends 82 (exit
-    79 cannot happen there), RED otherwise. Pure."""
-    gate = _l33_gate(obs)
-    if gate is not None:
-        return gate
+    79 cannot happen there), RED otherwise. The reason is a code
+    (``L33Gate`` or ``L33Exit79Reason`` value) that the fault judge reads. Pure."""
+    match _l33_gate(obs):
+        case L33GateClosed(gate=gate, verdict=verdict):
+            return _decision(verdict, None, gate.value)
+        case L33GateOpen():
+            pass
     assert obs.kill_at is not None and obs.recorded_regain_bound_ms is not None
     proof = _l33_proof(obs, obs.recorded_regain_bound_ms / 1_000.0 + obs.owner_gone_margin_s)
     match obs.expected_exit:
         case DrainLossExit.LIVENESS_LOST:
             if obs.older_exit_code != LIVENESS_LOCK_LOST_EXIT_CODE or obs.older_exited_at is None:
-                return _decision(Verdict.RED, proof, 'older worker did not exit 79')
+                return _decision(Verdict.RED, proof, L33Exit79Reason.NO_EXIT_79.value)
             since_kill = obs.older_exited_at - obs.kill_at
             lower = obs.regain_bound_s - obs.probe_interval_s - obs.exit_margin_s
             upper = obs.regain_bound_s + obs.exit_margin_s
             if not lower <= since_kill <= upper:
-                return _decision(Verdict.RED, proof, 'exit 79 outside the regain bound')
-            return _decision(Verdict.GREEN, proof, 'exit 79 within RB after the session loss in the drain')
+                return _decision(Verdict.RED, proof, L33Exit79Reason.EXIT_79_OUTSIDE_REGAIN_BOUND.value)
+            return _decision(Verdict.GREEN, proof, L33Exit79Reason.EXIT_79_WITHIN_REGAIN_BOUND.value)
         case DrainLossExit.DRAIN_ENDS_FIRST:
             if obs.older_exit_code != SUPERSEDED_EXIT_CODE:
-                return _decision(Verdict.RED, proof, 'older worker did not end superseded at its drain timeout')
+                return _decision(Verdict.RED, proof, L33Exit79Reason.NOT_SUPERSEDED_AT_DRAIN_TIMEOUT.value)
             return _decision(
                 Verdict.INCONCLUSIVE,
                 proof,
-                'drain timeout ends the drain before the regain bound; exit 79 not reachable on this profile',
+                L33Exit79Reason.DRAIN_TIMEOUT_ENDS_DRAIN_BEFORE_REGAIN_BOUND.value,
             )
         case _ as unreachable:
             assert_never(unreachable)

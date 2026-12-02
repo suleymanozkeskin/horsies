@@ -46,26 +46,36 @@ fn placed() -> AttemptPlacement {
     }
 }
 
-/// What the statement of `rows` encodes, by the count of the batcher.
-fn encoded(rows: &[PlainSuccess]) -> u64 {
+/// A worker id as a worker draws it: the hyphenated text of a UUID.
+fn uuid_worker_id() -> String {
+    Uuid::new_v4().to_string()
+}
+
+/// What the statement of `rows` for `worker_id` encodes, by the count of the
+/// batcher.
+fn encoded(rows: &[PlainSuccess], worker_id: &str) -> u64 {
     let rows_bytes = rows
         .iter()
         .map(|row| encoded_row_bytes(row).size_bytes())
         .sum::<u64>();
-    encoded_statement_bytes(ByteSize::from_bytes(rows_bytes)).size_bytes()
+    encoded_statement_bytes(ByteSize::from_bytes(rows_bytes), worker_id_bytes(worker_id))
+        .size_bytes()
 }
 
-/// Writes `rows` in one statement on `core` for a worker whose id is the
-/// text of a UUID, as the id of a worker, and checks that every row is
-/// answered `TaskAbsent`.
-async fn write(core: &CorePool, rows: Vec<PlainSuccess>) {
+/// The text length of `worker_id`, as the write of a worker reports it.
+fn worker_id_bytes(worker_id: &str) -> ByteSize {
+    ByteSize::from_bytes(u64::try_from(worker_id.len()).expect("fits u64"))
+}
+
+/// Writes `rows` in one statement on `core` for the worker `worker_id` and
+/// checks that every row is answered `TaskAbsent`.
+async fn write(core: &CorePool, rows: Vec<PlainSuccess>, worker_id: &str) {
     let count = rows.len();
     let batch = SuccessBatch::new(rows).expect("a test batch inside its row bound");
-    let worker_id = Uuid::new_v4().to_string();
     let outcomes = complete_plain_successes(
         core,
         StatementLog::Off,
-        &worker_id,
+        worker_id,
         &batch,
         core.end_write_deadline(),
     )
@@ -83,11 +93,15 @@ async fn write(core: &CorePool, rows: Vec<PlainSuccess>) {
 
 /// The rows of `placements` whose statement encodes exactly the cap plus
 /// `extra` bytes: each row gets an equal share of what the cap leaves beside
-/// the framing of the statement, less the framing of its own row; the first
+/// the framing of the statement and the worker id, less the framing of its own row; the first
 /// row takes the remainder and `extra`.
-fn rows_at_the_cap(placements: &[AttemptPlacement], extra: u64) -> Vec<PlainSuccess> {
+fn rows_at_the_cap(
+    placements: &[AttemptPlacement],
+    extra: u64,
+    worker_id: &str,
+) -> Vec<PlainSuccess> {
     let count = u64::try_from(placements.len()).expect("fits u64");
-    let left = FUSED_BATCH_MAX_BYTES.size_bytes() - encoded(&[]);
+    let left = FUSED_BATCH_MAX_BYTES.size_bytes() - encoded(&[], worker_id);
     let each = left / count;
     placements
         .iter()
@@ -109,7 +123,8 @@ fn rows_at_the_cap(placements: &[AttemptPlacement], extra: u64) -> Vec<PlainSucc
 /// A batch whose statement encodes exactly the cap, by the count of the
 /// batcher, keeps its connection; the same batch with one byte more closes
 /// it. So the payload meter of the connection counts the bytes that the
-/// batcher counts, for both placements.
+/// batcher counts, for both placements and for worker ids of 36 (a UUID), 1
+/// and 200 bytes.
 #[tokio::test]
 async fn a_batch_that_encodes_the_cap_keeps_its_connection_and_one_byte_more_closes_it() {
     let pool = crate::test_support::migrated_pool().await;
@@ -121,15 +136,36 @@ async fn a_batch_that_encodes_the_cap_keeps_its_connection_and_one_byte_more_clo
         AttemptPlacement::NotObserved,
     ];
 
-    let at_cap = rows_at_the_cap(&placements, 0);
-    assert_eq!(encoded(&at_cap), FUSED_BATCH_MAX_BYTES.size_bytes());
-    write(&core, at_cap).await;
-    assert_eq!(core.oversized_evictions(), 0, "a batch of exactly the cap");
+    for worker_id in [uuid_worker_id(), "w".to_owned(), "w".repeat(200)] {
+        let evictions = core.oversized_evictions();
+        let at_cap = rows_at_the_cap(&placements, 0, &worker_id);
+        assert_eq!(
+            encoded(&at_cap, &worker_id),
+            FUSED_BATCH_MAX_BYTES.size_bytes(),
+            "worker id of {} bytes",
+            worker_id.len(),
+        );
+        write(&core, at_cap, &worker_id).await;
+        assert_eq!(
+            core.oversized_evictions(),
+            evictions,
+            "a batch of exactly the cap, worker id of {} bytes",
+            worker_id.len(),
+        );
 
-    let above = rows_at_the_cap(&placements, 1);
-    assert_eq!(encoded(&above), FUSED_BATCH_MAX_BYTES.size_bytes() + 1);
-    write(&core, above).await;
-    assert_eq!(core.oversized_evictions(), 1, "one byte above the cap");
+        let above = rows_at_the_cap(&placements, 1, &worker_id);
+        assert_eq!(
+            encoded(&above, &worker_id),
+            FUSED_BATCH_MAX_BYTES.size_bytes() + 1
+        );
+        write(&core, above, &worker_id).await;
+        assert_eq!(
+            core.oversized_evictions(),
+            evictions + 1,
+            "one byte above the cap, worker id of {} bytes",
+            worker_id.len(),
+        );
+    }
     core.close();
 }
 
@@ -142,11 +178,12 @@ async fn a_batch_that_encodes_the_cap_keeps_its_connection_and_one_byte_more_clo
 async fn the_batches_of_128_kib_and_1_mib_results_keep_their_connection() {
     let pool = crate::test_support::migrated_pool().await;
     let core = core_pool_for_test_url(pool.url());
+    let worker_id = uuid_worker_id();
     for (envelope, batched, all) in [(KIB_128, 63, 64), (MIB, 7, 8)] {
         let rows: Vec<PlainSuccess> = (0..batched).map(|_| row_of(envelope, placed())).collect();
-        assert!(encoded(&rows) <= FUSED_BATCH_MAX_BYTES.size_bytes());
-        write(&core, rows).await;
-        write(&core, vec![row_of(envelope, placed())]).await;
+        assert!(encoded(&rows, &worker_id) <= FUSED_BATCH_MAX_BYTES.size_bytes());
+        write(&core, rows, &worker_id).await;
+        write(&core, vec![row_of(envelope, placed())], &worker_id).await;
         assert_eq!(
             core.oversized_evictions(),
             0,
@@ -154,7 +191,7 @@ async fn the_batches_of_128_kib_and_1_mib_results_keep_their_connection() {
         );
 
         let together: Vec<PlainSuccess> = (0..all).map(|_| row_of(envelope, placed())).collect();
-        assert!(encoded(&together) > FUSED_BATCH_MAX_BYTES.size_bytes());
+        assert!(encoded(&together, &worker_id) > FUSED_BATCH_MAX_BYTES.size_bytes());
     }
     core.close();
 }
@@ -167,7 +204,7 @@ async fn a_result_above_the_cap_written_alone_closes_its_connection() {
     let pool = crate::test_support::migrated_pool().await;
     let core = core_pool_for_test_url(pool.url());
     let envelope = usize::try_from(FUSED_BATCH_MAX_BYTES.size_bytes()).expect("fits usize") + 1;
-    write(&core, vec![row_of(envelope, placed())]).await;
+    write(&core, vec![row_of(envelope, placed())], &uuid_worker_id()).await;
     assert_eq!(core.oversized_evictions(), 1);
     core.close();
 }

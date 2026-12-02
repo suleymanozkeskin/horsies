@@ -68,15 +68,10 @@ const UUID_BYTES: u64 = 16;
 /// format.
 const EIGHT_BYTE_VALUE: u64 = 8;
 
-/// The worker id of a worker: the hyphenated text of the UUID that `Worker`
-/// draws for it. A longer worker id encodes that many more bytes in each
-/// statement than [`encoded_statement_bytes`] counts.
-const WORKER_ID_BYTES: u64 = uuid::fmt::Hyphenated::LENGTH as u64;
-
 /// The bytes that the driver encodes for the parameters of one statement of
-/// [`COMPLETE_PLAIN_SUCCESSES`] beside its rows: the header of each array
-/// and the worker id.
-const STATEMENT_FRAMING_BYTES: u64 = ARRAYS * ARRAY_HEADER_BYTES + WORKER_ID_BYTES;
+/// [`COMPLETE_PLAIN_SUCCESSES`] beside its rows and its worker id: the
+/// header of each array.
+const STATEMENT_FRAMING_BYTES: u64 = ARRAYS * ARRAY_HEADER_BYTES;
 
 /// The bytes that the driver encodes for each row beside its result text,
 /// its placement kind and its slot wait: the length of each of its five
@@ -103,10 +98,15 @@ pub(crate) fn encoded_row_bytes(row: &super::PlainSuccess) -> ByteSize {
 
 /// The bytes that the driver encodes for the parameters of one statement of
 /// [`COMPLETE_PLAIN_SUCCESSES`] whose rows encode `rows` bytes in all
-/// ([`encoded_row_bytes`]), for a worker id of [`WORKER_ID_BYTES`]. The
-/// payload meter of the pooled connection counts the same bytes. Pure.
-pub(crate) fn encoded_statement_bytes(rows: ByteSize) -> ByteSize {
-    ByteSize::from_bytes(STATEMENT_FRAMING_BYTES.saturating_add(rows.size_bytes()))
+/// ([`encoded_row_bytes`]), for a worker id that encodes `worker_id` bytes
+/// (its text length). The payload meter of the pooled connection counts the
+/// same bytes. Pure.
+pub(crate) fn encoded_statement_bytes(rows: ByteSize, worker_id: ByteSize) -> ByteSize {
+    ByteSize::from_bytes(
+        STATEMENT_FRAMING_BYTES
+            .saturating_add(worker_id.size_bytes())
+            .saturating_add(rows.size_bytes()),
+    )
 }
 
 /// The columns of each returned row, in the order of the function's result.
@@ -281,6 +281,11 @@ impl WorkerPoolSuccessWrite {
 }
 
 impl SuccessBatchWrite for WorkerPoolSuccessWrite {
+    /// The text length of the worker id that the statement sends.
+    fn worker_id_bytes(&self) -> ByteSize {
+        ByteSize::from_bytes(u64::try_from(self.worker_id.len()).unwrap_or(u64::MAX))
+    }
+
     /// The deadline is the end-write deadline of the worker pool with the
     /// time left to `span_end` (none left: the statement is not sent).
     ///

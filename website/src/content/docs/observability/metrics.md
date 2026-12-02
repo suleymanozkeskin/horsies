@@ -73,7 +73,14 @@ The worker serves the endpoint on an OS thread of its own, so a scrape never run
 | The claim loop, past the deadline of its next turn | 503: the worker process is stuck |
 | The stop (the drain) | 200: the drain timeout bounds it |
 
-Before each pass and before each wait, the claim loop sets the deadline of its next turn: the bound of the wait (the poll interval or the backoff delay) plus 30 seconds.
+Before each pass, before each database step of a pass, and before each wait, the claim loop sets the deadline of its next turn: the bound of what runs next plus 30 seconds.
+
+| What runs next | Bound |
+|----------------|-------|
+| A database step of a claim pass: the claim, the workflow filter, the return of rows of another class, the return of unregistered claims, the start check of a capped queue | The longest step of a pass: one runner heartbeat interval (`runner_heartbeat_interval_ms`, default 30 seconds) plus 10 seconds of cancel grace, for each statement of the step. A step of a pass of up to 1,000 rows is one statement |
+| A wait | The poll interval, or the backoff delay after a claim error |
+
+So a statement that runs to its deadline on a slow database keeps `/livez` at 200: at the defaults, a step has 40 + 30 seconds. A step that has not ended by its bound plus 30 seconds turns `/livez` to 503.
 
 ### Readiness: `/readyz`
 

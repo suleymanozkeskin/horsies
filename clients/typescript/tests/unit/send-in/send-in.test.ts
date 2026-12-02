@@ -14,12 +14,17 @@ import type { TraceArgument } from "../../../horsies/src/native/values/records.t
 import { readFormOf } from "../../../horsies/src/read/handle.ts";
 import { NO_APP_DATABASES } from "../../../horsies/src/send-in/app-databases.ts";
 import { fakeCoreHandle, fakeProducer, rawValidationFailed, TASK_ID } from "../app/support.ts";
+import type { CallerStatementRecord } from "../../../horsies/src/native/facades/rerun.ts";
+import type { SendInRecheckRecord } from "../../../horsies/src/native/sends/send-in.ts";
 import {
+  type CoreScript,
   errorRecord,
   fakeSendInCore,
   fakeTransaction,
   HOLDER_TASK_ID,
   INSTALLATION_ID,
+  OTHER_INSTALLATION_ANSWER,
+  QUEUED,
   receipt,
   RELAY_FULL,
   type HarnessParts,
@@ -203,7 +208,7 @@ describe("a send whose statement the core answers", () => {
       "NEVER",
     );
 
-    const error = errorOf((await sendIn({ script: { answer: { kind: "record", record: { kind: "failed", error: record } } } })).sent);
+    const error = errorOf((await sendIn({ script: { recheck: { kind: "refusalStands" }, answer: { kind: "record", record: { kind: "failed", error: record } } } })).sent);
 
     assert.equal(error.kind, "transactionOnOtherDatabase");
     assert.deepEqual(error.kind === "transactionOnOtherDatabase" ? error.found : {}, {
@@ -220,6 +225,107 @@ describe("a send whose statement the core answers", () => {
     assert.equal(error.kind === "rowRefused" ? error.transactionAfter : "", "MAY_HAVE_WRITTEN");
   });
 
+});
+
+/** The id that the handle read again after an installation reset. */
+const RESET_INSTALLATION_ID = "0190a5b2-7c3d-7e4f-8a9b-0c1d2e3f4a62";
+
+/** The statement of the same send on the id after a reset. */
+const AGAIN_STATEMENT: CallerStatementRecord = { ...STATEMENT, name: "send_in_again" };
+
+describe("a send whose statement found another installation id", () => {
+  const sendAgain: SendInRecheckRecord = { kind: "sendAgain", statement: AGAIN_STATEMENT, installationId: RESET_INSTALLATION_ID };
+
+  async function sendWithStatements(script: CoreScript): Promise<{
+    readonly sent: Sent;
+    readonly statements: string[];
+    readonly calls: ReturnType<typeof sendInHarness>["calls"];
+  }> {
+    const { context, calls } = sendInHarness({ script });
+    const { transaction, ran } = fakeTransaction();
+    const outcome = await sendTaskIn<null, never>(context, { transaction, database: "core" }, receipt, { orderId: 42 }, {});
+
+    const sent: Sent = outcome.ok ? { ok: true, commandId: outcome.value.commandId.text } : { ok: false, error: outcome.error };
+
+    return { sent, statements: ran.map((statement) => statement.name), calls };
+  }
+
+  test("a reset: the same send runs once more in the same transaction on the new id, and is Queued", async () => {
+    const { sent, statements, calls } = await sendWithStatements({
+      answer: OTHER_INSTALLATION_ANSWER,
+      secondAnswer: { kind: "record", record: QUEUED },
+      recheck: sendAgain,
+    });
+
+    assert.ok(sent.ok);
+    assert.deepEqual(statements, ["send_in", "send_in_again"]);
+    assert.equal(calls.rechecks.length, 1);
+    assert.deepEqual(calls.rechecks[0]?.found, { kind: "recorded", installationId: HOLDER_TASK_ID });
+    assert.equal(calls.answers.length, 2);
+    assert.equal(calls.answers[0]?.installationId, INSTALLATION_ID);
+    assert.equal(calls.answers[1]?.installationId, RESET_INSTALLATION_ID);
+  });
+
+  test("a second reset in the same call is TRANSACTION_ON_OTHER_DATABASE, and the recheck ran once", async () => {
+    const { sent, statements, calls } = await sendWithStatements({
+      answer: OTHER_INSTALLATION_ANSWER,
+      secondAnswer: OTHER_INSTALLATION_ANSWER,
+      recheck: sendAgain,
+    });
+
+    assert.equal(errorOf(sent).kind, "transactionOnOtherDatabase");
+    assert.deepEqual(statements, ["send_in", "send_in_again"]);
+    assert.equal(calls.rechecks.length, 1);
+  });
+
+  test("a handle whose database does not hold the found id: the first error stands, and one statement ran", async () => {
+    const { sent, statements, calls } = await sendWithStatements({
+      answer: OTHER_INSTALLATION_ANSWER,
+      recheck: { kind: "refusalStands" },
+    });
+
+    const error = errorOf(sent);
+
+    assert.equal(error.kind, "transactionOnOtherDatabase");
+    assert.equal(error.kind === "transactionOnOtherDatabase" ? error.transactionAfter : "", "USABLE_NOTHING_WRITTEN");
+    assert.deepEqual(statements, ["send_in"]);
+    assert.equal(calls.rechecks.length, 1);
+  });
+
+  test("a recheck that cannot read the id is HANDLE_CONNECT_FAILED, and one statement ran", async () => {
+    const failed = errorRecord(
+      {
+        kind: "handleConnectFailed",
+        cause: { kind: "connection", subject: "send_in", message: "connection refused", retryable: true },
+      },
+      "UNCHANGED",
+      "WHEN_CAUSE_CLEARS",
+    );
+
+    const { sent, statements } = await sendWithStatements({
+      answer: OTHER_INSTALLATION_ANSWER,
+      recheck: { kind: "failed", error: failed },
+    });
+
+    const error = errorOf(sent);
+
+    assert.equal(error.kind, "handleConnectFailed");
+    assert.equal(error.kind === "handleConnectFailed" ? error.retry : "", "WHEN_CAUSE_CLEARS");
+    assert.deepEqual(statements, ["send_in"]);
+  });
+
+  test("another first error asks for no recheck", async () => {
+    const conflict = errorRecord(
+      { kind: "refused", commandId: TASK_ID, refusal: { kind: "taskKeyConflict", holderTaskId: HOLDER_TASK_ID } },
+      "USABLE_ANSWER_WRITTEN",
+      "NEVER",
+    );
+
+    const { sent, calls } = await sendWithStatements({ answer: { kind: "record", record: { kind: "failed", error: conflict } } });
+
+    assert.equal(errorOf(sent).kind, "refused");
+    assert.equal(calls.rechecks.length, 0);
+  });
 });
 
 describe("a statement that the caller's driver fails", () => {

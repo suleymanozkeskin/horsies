@@ -222,5 +222,6 @@ async def test_the_commands_print_and_reset_the_id_end_to_end(
     assert current != stored
     assert reset.stdout == (
         f'installation id reset: {stored} -> {current}\n'
-        '  a process that read the installation id keeps it until it restarts\n'
+        "  a process that read the installation id keeps it until a send in a caller's "
+        'transaction finds the new id\n'
     )

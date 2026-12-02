@@ -65,6 +65,9 @@ const FAR_SPAN: Duration = Duration::from_secs(3_600);
 /// of its span left is written alone.
 const STATEMENT_BOUND: Duration = Duration::from_secs(30);
 
+/// The text length of a worker id that is a hyphenated UUID.
+const TEST_WORKER_ID_BYTES: ByteSize = ByteSize::from_bytes(36);
+
 /// A span end that no test reaches.
 fn far_span_end() -> SpanEnd {
     tokio::time::Instant::now() + FAR_SPAN
@@ -230,6 +233,10 @@ struct ScriptedWrite {
 }
 
 impl SuccessBatchWrite for ScriptedWrite {
+    fn worker_id_bytes(&self) -> ByteSize {
+        TEST_WORKER_ID_BYTES
+    }
+
     async fn write(
         &self,
         batch: &SuccessBatch,
@@ -1025,6 +1032,10 @@ struct PerWriteGatedWrite {
 }
 
 impl SuccessBatchWrite for PerWriteGatedWrite {
+    fn worker_id_bytes(&self) -> ByteSize {
+        TEST_WORKER_ID_BYTES
+    }
+
     async fn write(
         &self,
         batch: &SuccessBatch,
@@ -1292,6 +1303,10 @@ struct DeadlineWrite {
 }
 
 impl SuccessBatchWrite for DeadlineWrite {
+    fn worker_id_bytes(&self) -> ByteSize {
+        TEST_WORKER_ID_BYTES
+    }
+
     async fn write(
         &self,
         batch: &SuccessBatch,
@@ -1432,7 +1447,8 @@ fn cap_bytes() -> usize {
 fn envelopes_at_the_cap(rows: usize) -> Vec<usize> {
     let count = u64::try_from(rows).expect("fits u64");
     let left = FUSED_BATCH_MAX_BYTES.size_bytes()
-        - statement::encoded_statement_bytes(ByteSize::from_bytes(0)).size_bytes();
+        - statement::encoded_statement_bytes(ByteSize::from_bytes(0), TEST_WORKER_ID_BYTES)
+            .size_bytes();
     let framing = statement::encoded_row_bytes(&row_of_bytes("framing", 0)).size_bytes();
     let each = left / count;
     std::iter::once(each + left % count)
@@ -1482,7 +1498,12 @@ async fn the_take_stops_at_the_max_rows() {
     let names = numbered("t", FUSED_BATCH_MAX_ROWS + 6);
     let mut queue = queue_of(names.iter().map(|name| row(name)).collect());
 
-    let taken = take_rows(&mut queue, tokio::time::Instant::now(), STATEMENT_BOUND);
+    let taken = take_rows(
+        &mut queue,
+        tokio::time::Instant::now(),
+        STATEMENT_BOUND,
+        TEST_WORKER_ID_BYTES,
+    );
 
     let all: Vec<Uuid> = names.iter().map(|name| task(name)).collect();
     assert_eq!(task_ids_of(&taken), all[..FUSED_BATCH_MAX_ROWS].to_vec());
@@ -1512,14 +1533,24 @@ async fn the_take_stops_at_the_byte_cap() {
 
     let lengths: Vec<usize> = at_cap.iter().copied().chain([MIB]).collect();
     let mut queue = queue_of(rows_of(&lengths));
-    let taken = take_rows(&mut queue, tokio::time::Instant::now(), STATEMENT_BOUND);
+    let taken = take_rows(
+        &mut queue,
+        tokio::time::Instant::now(),
+        STATEMENT_BOUND,
+        TEST_WORKER_ID_BYTES,
+    );
     assert_eq!(task_ids_of(&taken), all[..rows_at_cap].to_vec());
     assert_eq!(queued_task_ids(&queue), all[rows_at_cap..].to_vec());
 
     let mut above = at_cap;
     above[0] += 1;
     let mut queue = queue_of(rows_of(&above));
-    let taken = take_rows(&mut queue, tokio::time::Instant::now(), STATEMENT_BOUND);
+    let taken = take_rows(
+        &mut queue,
+        tokio::time::Instant::now(),
+        STATEMENT_BOUND,
+        TEST_WORKER_ID_BYTES,
+    );
     assert_eq!(task_ids_of(&taken), all[..rows_at_cap - 1].to_vec());
     assert_eq!(
         queued_task_ids(&queue),
@@ -1548,14 +1579,21 @@ async fn the_take_writes_full_batches_within_the_cap() {
         );
         let mut taken_sizes = Vec::new();
         while !queue.is_empty() {
-            let taken = take_rows(&mut queue, tokio::time::Instant::now(), STATEMENT_BOUND);
+            let taken = take_rows(
+                &mut queue,
+                tokio::time::Instant::now(),
+                STATEMENT_BOUND,
+                TEST_WORKER_ID_BYTES,
+            );
             let encoded_rows = taken
                 .iter()
                 .map(|queued| statement::encoded_row_bytes(&queued.row).size_bytes())
                 .sum::<u64>();
             assert!(
-                statement::encoded_statement_bytes(ByteSize::from_bytes(encoded_rows))
-                    <= FUSED_BATCH_MAX_BYTES,
+                statement::encoded_statement_bytes(
+                    ByteSize::from_bytes(encoded_rows),
+                    TEST_WORKER_ID_BYTES
+                ) <= FUSED_BATCH_MAX_BYTES,
                 "{} rows of {envelope} bytes",
                 taken.len(),
             );
@@ -1580,7 +1618,7 @@ async fn a_row_above_what_the_cap_leaves_ends_the_batch_and_stays_in_line() {
         queued(3, row("after")),
     ]);
 
-    let taken = take_rows(&mut queue, now, STATEMENT_BOUND);
+    let taken = take_rows(&mut queue, now, STATEMENT_BOUND, TEST_WORKER_ID_BYTES);
 
     assert_eq!(task_ids_of(&taken), tasks(&["first"]));
     assert_eq!(queued_task_ids(&queue), tasks(&["short", "large", "after"]));
@@ -1595,7 +1633,12 @@ async fn a_first_row_above_the_byte_cap_is_taken_alone() {
         row("small-2"),
     ]);
 
-    let taken = take_rows(&mut queue, tokio::time::Instant::now(), STATEMENT_BOUND);
+    let taken = take_rows(
+        &mut queue,
+        tokio::time::Instant::now(),
+        STATEMENT_BOUND,
+        TEST_WORKER_ID_BYTES,
+    );
 
     assert_eq!(task_ids_of(&taken), tasks(&["large"]));
     assert_eq!(
@@ -1617,17 +1660,26 @@ async fn a_fused_batch_holds_its_rows_within_the_cap_or_one_row() {
             .collect(),
     );
     let within: Vec<QueuedRow> = within.into_iter().collect();
-    assert_eq!(FusedBatch::shape_of(&within), Ok(()));
+    assert_eq!(FusedBatch::shape_of(&within, TEST_WORKER_ID_BYTES), Ok(()));
     let one_large = vec![queued(0, row_of_bytes("large", cap_bytes() + 1))];
-    assert_eq!(FusedBatch::shape_of(&one_large), Ok(()));
+    assert_eq!(
+        FusedBatch::shape_of(&one_large, TEST_WORKER_ID_BYTES),
+        Ok(())
+    );
     let at_cap = envelopes_at_the_cap(2);
     let two_at_cap = vec![
         queued(0, row_of_bytes("a", at_cap[0])),
         queued(1, row_of_bytes("b", at_cap[1])),
     ];
-    assert_eq!(FusedBatch::shape_of(&two_at_cap), Ok(()));
+    assert_eq!(
+        FusedBatch::shape_of(&two_at_cap, TEST_WORKER_ID_BYTES),
+        Ok(())
+    );
 
-    assert_eq!(FusedBatch::shape_of(&[]), Err(FusedBatchDefect::NoRow));
+    assert_eq!(
+        FusedBatch::shape_of(&[], TEST_WORKER_ID_BYTES),
+        Err(FusedBatchDefect::NoRow)
+    );
     let too_many: Vec<QueuedRow> = queue_of(
         numbered("t", FUSED_BATCH_MAX_ROWS + 1)
             .iter()
@@ -1637,7 +1689,7 @@ async fn a_fused_batch_holds_its_rows_within_the_cap_or_one_row() {
     .into_iter()
     .collect();
     assert_eq!(
-        FusedBatch::shape_of(&too_many),
+        FusedBatch::shape_of(&too_many, TEST_WORKER_ID_BYTES),
         Err(FusedBatchDefect::RowsAboveMax {
             rows: FUSED_BATCH_MAX_ROWS + 1
         })
@@ -1647,13 +1699,15 @@ async fn a_fused_batch_holds_its_rows_within_the_cap_or_one_row() {
         queued(1, row_of_bytes("b", at_cap[1])),
     ];
     assert_eq!(
-        FusedBatch::shape_of(&above_cap),
+        FusedBatch::shape_of(&above_cap, TEST_WORKER_ID_BYTES),
         Err(FusedBatchDefect::BytesAboveCap {
             rows: 2,
             bytes: FUSED_BATCH_MAX_BYTES.size_bytes() + 1,
         })
     );
-    let defect = std::panic::catch_unwind(AssertUnwindSafe(|| FusedBatch::of_taken(above_cap)));
+    let defect = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        FusedBatch::of_taken(above_cap, TEST_WORKER_ID_BYTES)
+    }));
     let payload = match defect {
         Ok(_batch) => panic!("a batch above the cap was built"),
         Err(payload) => payload,

@@ -52,7 +52,7 @@ use crate::worker::children::{
 };
 use crate::worker::claim_pass::{
     claim_for_dispatch, BrokerClaimSteps, ClaimBatchLimit, ClaimPassCounts, ClaimPassEnd,
-    NameAnswer, RegisteredClasses,
+    EndpointStepTurn, NameAnswer, RegisteredClasses,
 };
 use crate::worker::claim_skips::{LearnedSkips, SKIP_SPAN};
 use crate::worker::config::WorkerConfig;
@@ -98,7 +98,9 @@ use crate::worker::runner_beats::{
     launch_runner_beats, runner_beat_pool, BeatSender, FailClosedState, FailClosedStop,
     LiveDispatches, RunnerBeatWatch, StaleRunningRecovery,
 };
-use crate::worker::stop_bounds::{EndWriteBounds, OwnClaimsRelease, StopBounds, StopClaims};
+use crate::worker::stop_bounds::{
+    ClaimPassBound, EndWriteBounds, OwnClaimsRelease, StopBounds, StopClaims,
+};
 use crate::worker::worker_state::ClaimColumns;
 use crate::workflow_engine::child_spec::ChildSpecSource;
 
@@ -2363,6 +2365,9 @@ impl Worker {
     /// registered rows and runs the start check; the turn is
     /// [`ClaimTurn::ReturnFailed`].
     ///
+    /// `turn` moves the `/livez` turn of the loop before each database step
+    /// of the pass, the start check included.
+    ///
     /// Errors: the error of the claim, the filter, the class return or the
     /// start check. The rows the claim committed before a later step failed
     /// go back when their lease expires; the rows submitted before the start
@@ -2375,6 +2380,7 @@ impl Worker {
         writes: &mut JoinSet<()>,
         hold: &mut QueueCapHold,
         skips: &mut LearnedSkips,
+        turn: &EndpointStepTurn<'_>,
     ) -> Result<ClaimTurn, WorkerError> {
         let service = children.service();
         let request = self.claim_request(
@@ -2388,12 +2394,13 @@ impl Worker {
             &self.registered,
             &self.telemetry,
             &self.cancel,
+            turn,
         )
         .await?;
         match end {
             ClaimPassEnd::Ran(claimed) => {
                 learn_skips(skips, &claimed.learned);
-                self.dispatch_claimed(children, writer, writes, hold, claimed.rows)
+                self.dispatch_claimed(children, writer, writes, hold, claimed.rows, turn)
                     .await?;
                 Ok(ClaimTurn::Passed(claimed.counts))
             }
@@ -2401,7 +2408,7 @@ impl Worker {
                 dispatch: claimed,
                 error,
             } => {
-                self.dispatch_claimed(children, writer, writes, hold, claimed.rows)
+                self.dispatch_claimed(children, writer, writes, hold, claimed.rows, turn)
                     .await?;
                 Ok(ClaimTurn::ReturnFailed {
                     counts: claimed.counts,
@@ -2415,7 +2422,8 @@ impl Worker {
     /// Dispatch the rows of a pass, in claim order: a row of a queue that
     /// `hold` checks waits there with the budget of its route, any other row
     /// goes to the pool of its kind. Then, unless the stop was asked, the
-    /// start check admits the held rows that fit now.
+    /// start check admits the held rows that fit now; `turn` moves before
+    /// its statement.
     ///
     /// Errors: the error of the start check; the rows submitted before it
     /// run, and the held rows stay held.
@@ -2426,6 +2434,7 @@ impl Worker {
         writes: &mut JoinSet<()>,
         hold: &mut QueueCapHold,
         rows: Vec<ClaimedRow>,
+        turn: &EndpointStepTurn<'_>,
     ) -> Result<(), WorkerError> {
         let plan = children.service().plan();
         for row in rows {
@@ -2439,9 +2448,13 @@ impl Worker {
         if self.cancel.is_cancelled() {
             return Ok(());
         }
-        let admitted = admit_held_rows(&self.broker, &self.worker_id, hold, || {
-            children.free_capacity()
-        })
+        let admitted = admit_held_rows(
+            &self.broker,
+            &self.worker_id,
+            hold,
+            || children.free_capacity(),
+            turn,
+        )
         .await?;
         for admitted in admitted {
             self.dispatch(
@@ -2501,6 +2514,10 @@ impl Worker {
     /// for its queue cap. The end of an outcome write wakes the loop, so the
     /// gate is read again when a held end leaves; a confirmation of the lock
     /// after a loss wakes it too.
+    ///
+    /// The `/livez` turn: before each turn and each wait, within the wait;
+    /// before each database step of a pass, within `step_bound`, the bound
+    /// of the longest step of a pass of this worker.
     async fn claim_loop(
         &self,
         children: &WorkerChildren,
@@ -2509,9 +2526,11 @@ impl Worker {
         hold: &mut QueueCapHold,
         claim_wakes: &ClaimWakes,
         gate_inputs: ClaimGateInputs<'_>,
+        step_bound: ClaimPassBound,
     ) -> Option<WorkerError> {
         let ClaimGateInputs { lock, held_ends } = gate_inputs;
         let steps = BrokerClaimSteps::new(Arc::clone(&self.broker), self.worker_id.clone());
+        let turn = EndpointStepTurn::new(&self.endpoint, step_bound);
         let mut skips = LearnedSkips::new();
         let mut claim_backoff = RetryBackoff::from_config(&self.app_config.resilience);
         let mut short_passes: u32 = 0;
@@ -2529,7 +2548,9 @@ impl Worker {
             match gate {
                 ClaimGate::Open => {
                     let pass = self
-                        .claim_and_dispatch(&steps, children, writer, writes, hold, &mut skips)
+                        .claim_and_dispatch(
+                            &steps, children, writer, writes, hold, &mut skips, &turn,
+                        )
                         .await;
                     self.telemetry.claim_pass(match &pass {
                         Ok(ClaimTurn::ReturnFailed { .. }) | Err(_) => ClaimPassResult::Failed,
@@ -2858,6 +2879,7 @@ impl Worker {
                     lock: &lock,
                     held_ends: &held_ends,
                 },
+                claims.claim_pass,
             )
             .await;
         self.endpoint.stopping();
@@ -5203,8 +5225,7 @@ mod tests {
             .expect("the claim loop holds one skip list");
         let turn = claim_loop.find("loop {").expect("the loop of the turns");
         assert!(list < turn);
-        assert!(claim_loop
-            .contains(".claim_and_dispatch(&steps, children, writer, writes, hold, &mut skips)"));
+        assert!(claim_loop.contains("&steps, children, writer, writes, hold, &mut skips, &turn,"));
     }
 
     /// Each claim pass sends what is taken on the worker at its start: the

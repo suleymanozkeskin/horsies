@@ -94,7 +94,8 @@ After pytest, each `fault` job judges its `report.json`
 again from its artifact. A job passes only when all of these are true:
 
 1. `report.json` exists and parses: each row has a known verdict, AMBER cites
-   a doc limit, GREEN, AMBER and RED name a fault proof.
+   a doc limit, GREEN, AMBER and RED name a fault proof, and
+   `metrics.verdict_reason` is a string or null.
 2. Its `profile` is the profile of the job and its `git_sha` is the tested
    commit.
 3. It holds every row of the `fault_row` markers of the selected functions,
@@ -104,16 +105,23 @@ again from its artifact. A job passes only when all of these are true:
 | Verdict | Result |
 |---|---|
 | `GREEN` | pass |
-| `AMBER` | pass (the cited docs state the limit) |
-| `INCONCLUSIVE` on `fast`, and the row's manifest entries require `profile=default-bounds` | pass |
+| `AMBER`, the row's manifest entries state `amber_allowed = true`, and the row cites their `doc_limit_ref` | pass |
+| `AMBER` in any other case | fail (`AMBER_NOT_ALLOWED`, `AMBER_LIMIT_MISMATCH`) |
+| `INCONCLUSIVE` on `fast`, the row's manifest entries require `profile=default-bounds`, and its `metrics.verdict_reason` is one of their `fast_inconclusive_reasons` | pass |
+| `INCONCLUSIVE` on `fast` on such a row with another verdict reason or none | fail (`INCONCLUSIVE_UNDECLARED_REASON`) |
 | `INCONCLUSIVE` in any other case | fail |
 | `RED`, `SETUP_FAILED`, `NOT_EXERCISED` | fail |
 | a passing verdict with `invariants_ok` false | fail |
 
 The rows that require `profile=default-bounds` are those that `fast` cannot
-prove. `faults/manifest.toml` states the reason above each `requires` line.
-Entries of one row id must agree on the requirement and the client, or
-`fault-plan` fails.
+prove. Each such harness row lists in `fast_inconclusive_reasons` the
+verdict reasons of its verdict code that name the profile limit;
+`faults/manifest.toml` states the limit above each `requires` line. An
+operational INCONCLUSIVE on `fast` (a fault that was not proven, a harness
+error, an external kill) has another reason and fails. A row whose AMBER
+passes states `amber_allowed = true` and the `doc_limit_ref` that its
+verdict code cites. Entries of one row id must agree on the requirement, the
+reasons, the AMBER limit and the client, or `fault-plan` fails.
 
 ### Exit run
 
@@ -172,7 +180,7 @@ most 16 at the same time:
 | `command` | string | a bash command, run from the repository root with `-euo pipefail` |
 | `expect` | string | `"fail"` (the only accepted value) |
 | `timeout_minutes` | integer | optional; 1 to 60, default 40; applies to each of the two runs |
-| `env` | table | optional; at most 16 string variables for the command |
+| `env` | table | optional; at most 16 string variables for the command; `HORSIES_TEST_DATABASE_PREFIX` must match `[a-z][a-z0-9_]{0,22}_` (at most 24 bytes) |
 
 Example entry:
 

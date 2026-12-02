@@ -262,7 +262,7 @@ horsies installation reset <module> --current <id> [OPTIONS]
 | `--current ID` | required | The installation id that the database stores now. `horsies check --live` prints it. A database that stores another id is not changed |
 | `--log-level LEVEL` | WARNING | DEBUG, INFO, WARNING, ERROR, CRITICAL |
 
-The command connects with a handle of its own, runs no schema step, checks no client family, and writes only the installation row. A repeat with the same `--current` changes nothing, because the database then stores the new id. A running process keeps the id that it read until it restarts.
+The command connects with a handle of its own, runs no schema step, checks no client family, and writes only the installation row. A repeat with the same `--current` changes nothing, because the database then stores the new id. A running process keeps the id that it read until a send in a caller's transaction finds the new id: the handle then reads its id again, keeps the new id, and sends once more in the same transaction. No restart is needed.
 
 **Example:**
 
@@ -271,7 +271,7 @@ horsies check myapp.instance:app --live
 #   installation id: 0193c3f2-7a3b-4c1d-8e9f-0a1b2c3d4e5f
 horsies installation reset myapp.instance:app --current 0193c3f2-7a3b-4c1d-8e9f-0a1b2c3d4e5f
 # installation id reset: 0193c3f2-7a3b-4c1d-8e9f-0a1b2c3d4e5f -> 5b1e...
-#   a process that read the installation id keeps it until it restarts
+#   a process that read the installation id keeps it until a send in a caller's transaction finds the new id
 ```
 
 | Outcome | Stream | Exit code |

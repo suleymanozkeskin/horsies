@@ -9,7 +9,12 @@
 //!   A statement in a caller's transaction compares it with the stored id,
 //!   so the statement proves that it runs on the database of the handle.
 //! - Two databases restored from one dump share the id. The operator resets
-//!   the id of the copy; a process keeps the id it read until it restarts.
+//!   the id of the copy. A process keeps the id it read until a statement in
+//!   a caller's transaction finds another id: the handle then reads the id
+//!   again
+//!   ([`PostgresBroker::recheck_installation`](crate::broker::PostgresBroker::recheck_installation)),
+//!   and keeps the new id when its own database holds the id that the
+//!   statement found.
 
 use std::fmt;
 
@@ -112,6 +117,40 @@ pub enum InstallationQueryFailure {
     /// contract. Not retryable: the same row meets the same refusal.
     #[error("the installation row does not decode: {0}")]
     RowUndecodable(RowDecodeError),
+}
+
+/// The answer of a second read of the stored id, after a statement in a
+/// caller's transaction found another id than the one that the handle keeps
+/// ([`PostgresBroker::recheck_installation`](crate::broker::PostgresBroker::recheck_installation)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallationRecheck {
+    /// The handle's own database holds the id that the statement found: the
+    /// id was reset after the handle read it. The handle keeps `current`
+    /// from now on. The same command can run once more, on `current`, in
+    /// the same caller's transaction.
+    Reset { current: InstallationId },
+    /// The handle's own database does not hold the id that the statement
+    /// found (it holds another id, no row, or no table), or the statement
+    /// found no row: the caller's transaction runs on another database. The
+    /// refusal of the statement stands, and the handle keeps its id.
+    Differs,
+}
+
+/// The recheck answer of `stored`, the state of the handle's own database,
+/// for the id `found` that a statement in a caller's transaction found.
+/// Pure.
+pub(crate) fn recheck_answer(
+    found: InstallationId,
+    stored: RecordedInstallation,
+) -> InstallationRecheck {
+    match stored {
+        RecordedInstallation::Recorded(current) if current == found => {
+            InstallationRecheck::Reset { current }
+        }
+        RecordedInstallation::Recorded(_)
+        | RecordedInstallation::NotRecorded
+        | RecordedInstallation::NoInstallationTable => InstallationRecheck::Differs,
+    }
 }
 
 /// What a failed reset leaves in the database.
