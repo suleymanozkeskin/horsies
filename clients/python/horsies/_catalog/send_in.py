@@ -95,8 +95,14 @@ class SendInRetry(StrEnum):
     WHOLE_TRANSACTION = 'WHOLE_TRANSACTION'
     """A serialization failure or a deadlock (SQLSTATE class `40`), a lost
     connection (class `08`), a server shutdown (`57P01`, `57P02`,
-    `57P03`), or a driver that reports its connection gone with no
-    SQLSTATE: roll back and run the whole transaction again.
+    `57P03`), an answer of the server for its own state (`25006`, a
+    server that takes no writes during a failover; `25P03`; `58030`), or
+    a driver that reports its connection gone with no SQLSTATE: roll
+    back and run the whole transaction again. After `25006`, close that
+    connection first (do not return it to the pool): a pool keeps it, and
+    the retry must reach the horsies primary. A transaction that the
+    caller opened `READ ONLY`, or one on a replica, meets `25006` at
+    every retry.
     """
 
     DRIVER_RULE = 'DRIVER_RULE'

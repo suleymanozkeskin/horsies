@@ -94,6 +94,24 @@
 //!   columns `answer_detail` and `source_task_id`, and its answer shape CHECK
 //!   admits the answers of the kind `TASK_RERUN` (added `NOT VALID`). Version 1022
 //!   (`1022_rerun_in_validate.sql`) validates that CHECK.
+//!   Version 1023 (`1023_history_leaf_detached.sql`) replaces
+//!   `horsies_require_history_leaf` in place with its arguments and result: a
+//!   move to history whose leaf is detached, or whose detach is pending, is
+//!   refused with `55H01` (transient) before its insert, in place of the
+//!   `23514` (permanent) of partition routing.
+//!   Version 1024 (`1024_advance_self_healing.sql`) gives an advance of the
+//!   release line the means to recover by itself: `horsies_release_line`
+//!   gains `holder_free_seen_at` (the first read of a worker that found the
+//!   request with no holder) and the record of a refused advance migration
+//!   (`migration_failed_at`, `migration_failed_version`,
+//!   `migration_failed_sqlstate`, `migration_failure`), with the CHECK
+//!   `horsies_release_line_advance_records` (added `NOT VALID`); the
+//!   request, the start of the migrations, the settle and the withdraw keep
+//!   them in shape; and `horsies_release_line_records` (their read),
+//!   `horsies_withdraw_abandoned_line_advance` (the withdraw after the
+//!   abandonment grace) and `horsies_record_line_migration_failure` are new.
+//!   Version 1025 (`1025_advance_self_healing_validate.sql`) validates that
+//!   CHECK.
 //!
 //! The released text of a migration never changes: a database that applied
 //! another text of it is refused ([`SchemaRefusal::MigrationEdited`]), so a
@@ -334,13 +352,24 @@ pub(crate) const RERUN_IN_MIGRATION_VERSION: i64 = 1021;
 /// The migration that validates the answer shape CHECK of migration 1021
 /// (`core/migrations/1022_rerun_in_validate.sql`).
 pub(crate) const RERUN_IN_VALIDATE_MIGRATION_VERSION: i64 = 1022;
+/// Version of the migration whose leaf check refuses a move into a
+/// detached leaf with `55H01`
+/// (`core/migrations/1023_history_leaf_detached.sql`).
+pub(crate) const HISTORY_LEAF_DETACHED_MIGRATION_VERSION: i64 = 1023;
+/// Version of the migration that adds the abandonment grace of an advance
+/// request and the record of a failed advance migration
+/// (`core/migrations/1024_advance_self_healing.sql`).
+pub(crate) const ADVANCE_SELF_HEALING_MIGRATION_VERSION: i64 = 1024;
+/// The migration that validates the CHECK of migration 1024
+/// (`core/migrations/1025_advance_self_healing_validate.sql`).
+pub(crate) const ADVANCE_SELF_HEALING_VALIDATE_MIGRATION_VERSION: i64 = 1025;
 
 /// The files of `core/migrations/`, one per migration after the baseline,
 /// in apply order: the version of the migration, the file name and the text.
 /// The core includes them by relative path and keeps no copy. A file added to
 /// the folder without a line here fails
 /// `later_migration_list_is_the_whole_folder`.
-pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 22] = [
+pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 25] = [
     (
         LIFECYCLE_RECORD_MIGRATION_VERSION,
         "1001_lifecycle_record.sql",
@@ -450,6 +479,21 @@ pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 22] = [
         RERUN_IN_VALIDATE_MIGRATION_VERSION,
         "1022_rerun_in_validate.sql",
         include_str!("../../migrations/1022_rerun_in_validate.sql"),
+    ),
+    (
+        HISTORY_LEAF_DETACHED_MIGRATION_VERSION,
+        "1023_history_leaf_detached.sql",
+        include_str!("../../migrations/1023_history_leaf_detached.sql"),
+    ),
+    (
+        ADVANCE_SELF_HEALING_MIGRATION_VERSION,
+        "1024_advance_self_healing.sql",
+        include_str!("../../migrations/1024_advance_self_healing.sql"),
+    ),
+    (
+        ADVANCE_SELF_HEALING_VALIDATE_MIGRATION_VERSION,
+        "1025_advance_self_healing_validate.sql",
+        include_str!("../../migrations/1025_advance_self_healing_validate.sql"),
     ),
 ];
 
@@ -658,7 +702,7 @@ struct MigrationSource {
 /// The embedded chain, in apply order: the baseline, then the migrations of
 /// [`LATER_MIGRATION_FILES`]. The Python client installs through the core,
 /// so both clients apply the same chain.
-const MIGRATION_SOURCES: [MigrationSource; 23] = [
+const MIGRATION_SOURCES: [MigrationSource; 26] = [
     // The baseline creates horsies_client_family with the CHECK
     // horsies_client_family_family_known: family IN ('PYTHON', 'RUST')
     // (baseline `0001_tables.sql`). Online: it runs on an empty database
@@ -1047,6 +1091,59 @@ const MIGRATION_SOURCES: [MigrationSource; 23] = [
         exact_indexes: &[],
         retired_indexes: &[],
     },
+    // The migration builds no index, publishes no reader and writes no row.
+    // It replaces horsies_require_history_leaf in place with its arguments
+    // and result. Online: no table lock.
+    MigrationSource {
+        version: LATER_MIGRATION_FILES[22].0,
+        description: "history leaf detached",
+        script: SqlScript::new(
+            "migration_1023_history_leaf_detached",
+            LATER_MIGRATION_FILES[22].2,
+        ),
+        admitted_families: &[],
+        readers: ReaderPublication::NotPublished,
+        locking: MigrationLocking::Online,
+        exact_indexes: &[],
+        retired_indexes: &[],
+    },
+    // The migration builds no index, publishes no reader and writes no row.
+    // It adds five nullable columns (no default) to horsies_release_line,
+    // adds the CHECK horsies_release_line_advance_records NOT VALID
+    // (migration 1025 validates it), replaces four functions of the line in
+    // place and adds three.
+    // Online: the ADD COLUMN and the ADD ... NOT VALID hold ACCESS EXCLUSIVE
+    // for a catalog change only; no row is read.
+    MigrationSource {
+        version: LATER_MIGRATION_FILES[23].0,
+        description: "advance self healing",
+        script: SqlScript::new(
+            "migration_1024_advance_self_healing",
+            LATER_MIGRATION_FILES[23].2,
+        ),
+        admitted_families: &[],
+        readers: ReaderPublication::NotPublished,
+        locking: MigrationLocking::Online,
+        exact_indexes: &[],
+        retired_indexes: &[],
+    },
+    // The migration builds no index, publishes no reader and writes no row.
+    // It validates the CHECK horsies_release_line_advance_records of
+    // migration 1024, in its own transaction. Online: VALIDATE CONSTRAINT
+    // reads the one row under SHARE UPDATE EXCLUSIVE, which writers pass.
+    MigrationSource {
+        version: LATER_MIGRATION_FILES[24].0,
+        description: "advance self healing validate",
+        script: SqlScript::new(
+            "migration_1025_advance_self_healing_validate",
+            LATER_MIGRATION_FILES[24].2,
+        ),
+        admitted_families: &[],
+        readers: ReaderPublication::NotPublished,
+        locking: MigrationLocking::Online,
+        exact_indexes: &[],
+        retired_indexes: &[],
+    },
 ];
 
 /// The most rows that one state read returns: `horsies_` table names, and
@@ -1337,7 +1434,7 @@ const LOCKED_ACTION_BOUND: usize = 2;
 /// The session advisory lock key of every installer, Python's and the
 /// core's: the first 8 bytes of SHA-256 of [`INSTALL_LOCK_NAME`], read as a
 /// big-endian signed integer.
-fn install_lock_key() -> i64 {
+pub(crate) fn install_lock_key() -> i64 {
     let digest = Sha256::digest(INSTALL_LOCK_NAME.as_bytes());
     let mut first = [0_u8; 8];
     first.copy_from_slice(&digest[..8]);
@@ -1778,6 +1875,20 @@ pub enum SchemaInstallError {
     /// A row of the state read does not have its shape. Not retryable.
     #[error("schema install: {0}")]
     RowDecode(#[from] RowDecodeError),
+    /// A statement of the transaction of migration `version` failed: its
+    /// text, a statement that the install runs in the same transaction (the
+    /// reader publication, the bookkeeping row, the family row, the line
+    /// row) or its `COMMIT`. The migration rolled back, except after
+    /// `OutcomeUnknown` at `COMMIT`; the migrations before it stay
+    /// committed. Retryable when `failure` is. A lock wait met in the
+    /// transaction is [`SchemaInstallError::LockWaitExhausted`] after the last
+    /// run, and a failure of the index steps outside the transaction is
+    /// [`SchemaInstallError::Statement`].
+    #[error("schema migration {version}: {failure}")]
+    InMigration {
+        version: i64,
+        failure: StatementFailure,
+    },
     /// The transaction of migration `version` met its lock wait (SQLSTATE
     /// 55P03) on each of the [`INSTALL_MAX_ATTEMPTS`] runs of the install;
     /// `lock_wait` is the wait of the last run and `failure` its refusal,
@@ -1836,9 +1947,17 @@ impl SchemaInstallError {
             SchemaInstallError::Statement(StatementFailure::StatementRefused { cause, .. }) => {
                 is_deadlock_refusal(cause)
             }
+            SchemaInstallError::InMigration {
+                failure: StatementFailure::StatementRefused { cause, .. },
+                ..
+            } => is_deadlock_refusal(cause),
             SchemaInstallError::Statement(
                 StatementFailure::NotSent { .. } | StatementFailure::OutcomeUnknown { .. },
             )
+            | SchemaInstallError::InMigration {
+                failure: StatementFailure::NotSent { .. } | StatementFailure::OutcomeUnknown { .. },
+                ..
+            }
             | SchemaInstallError::Refused(_)
             | SchemaInstallError::OtherFamily { .. }
             | SchemaInstallError::UnknownStoredFamily(_)
@@ -1902,6 +2021,17 @@ impl From<SchemaInstallError> for BrokerError {
             }
             SchemaInstallError::Lock(failure) => BrokerError::InstallLock(failure),
             SchemaInstallError::Statement(failure) => BrokerError::Statement(failure),
+            // The clients see the statement failure, whose name is the
+            // migration's script name or the step that failed; the version
+            // is logged here.
+            SchemaInstallError::InMigration { version, failure } => {
+                tracing::error!(
+                    version,
+                    statement = failure.statement(),
+                    "a statement of a schema migration failed: {failure}",
+                );
+                BrokerError::Statement(failure)
+            }
             SchemaInstallError::RowDecode(error) => BrokerError::RowDecode(error),
             // The clients see the retryable statement failure of the last
             // run (class 55 is transient). Its statement name is the
@@ -2791,12 +2921,15 @@ async fn claim_in(
 /// - `Lock(WaitBoundReached)`: another installer held the lock for the
 ///   whole wait; this call changed nothing; retryable.
 /// - `Lock(OwnershipLost)`: the install completed and the release found no
-///   lock; not retryable.
-/// - `Statement`: a statement failed, a deadlock on the last run included.
-///   Migrations committed before the failure stay. On a database with no
-///   family row, a failure before the migration that admits this client's
-///   family commits leaves none; the next install, of any client family,
-///   applies the rest of the chain and writes its own row.
+///   lock; retryable: the next install reads the committed state again.
+/// - `Statement`: a statement outside a migration transaction failed (the
+///   state read, the lock, the index steps).
+/// - `InMigration`: a statement of the transaction of migration `version`
+///   failed, a deadlock on the last run included. Migrations committed
+///   before the failure stay. On a database with no family row, a failure
+///   before the migration that admits this client's family commits leaves
+///   none; the next install, of any client family, applies the rest of the
+///   chain and writes its own row.
 /// - `RowDecode`: a row of the state read has another shape; not retryable.
 /// - `LockWaitExhausted`: a migration transaction met its lock wait on
 ///   every run; the migrations before it stay committed; retryable.
@@ -3441,9 +3574,13 @@ async fn apply_migration(
     log: StatementLog,
 ) -> Result<(), RunFailure> {
     let deadline = lock.step_deadline();
-    let mut transaction = connection
+    let mut transaction = match connection
         .begin(IsolationLevel::ReadCommitted, deadline)
-        .await?;
+        .await
+    {
+        Ok(transaction) => transaction,
+        Err(failure) => return Err(in_migration(failure.into(), migration.version)),
+    };
     let ran = match set_lock_wait(
         &mut transaction,
         lock,
@@ -3459,10 +3596,13 @@ async fn apply_migration(
             .map_err(|error| lock_wait_met(error, migration, lock_wait)),
         Err(error) => Err(RunFailure::Install(error)),
     };
-    match ran {
+    let ended = match ran {
         // The bookkeeping after the migration text and the COMMIT share one
         // deadline.
-        Ok(bookkeeping) => Ok(transaction.commit(bookkeeping).await?),
+        Ok(bookkeeping) => transaction
+            .commit(bookkeeping)
+            .await
+            .map_err(RunFailure::from),
         Err(failure) => {
             // The failure is the answer. A failed ROLLBACK discards the
             // connection, and the server rolls the transaction back when the
@@ -3471,6 +3611,20 @@ async fn apply_migration(
             let _rolled_back: RollbackOutcome = transaction.rollback(lock.step_deadline()).await;
             Err(failure)
         }
+    };
+    ended.map_err(|failure| in_migration(failure, migration.version))
+}
+
+/// The failure of the transaction of migration `version`: a statement
+/// failure carries the version ([`SchemaInstallError::InMigration`]); a met
+/// lock wait (which carries it already) and every other failure stay as
+/// they are. Pure.
+fn in_migration(failure: RunFailure, version: i64) -> RunFailure {
+    match failure {
+        RunFailure::Install(SchemaInstallError::Statement(failure)) => {
+            RunFailure::Install(SchemaInstallError::InMigration { version, failure })
+        }
+        other @ (RunFailure::LockWaitMet { .. } | RunFailure::Install(_)) => other,
     }
 }
 

@@ -111,9 +111,75 @@ pub enum StartupCoverageOutcome {
     /// the leaves and releases the gate, so the start runs the gated pass
     /// again after a backoff.
     GateBusy(CoverageEnsureFailed),
-    /// No heartbeat leaf covers the present instant, for any other cause:
-    /// the start is refused.
+    /// The heartbeat leaf `leaf_name` answered `BUSY` on each of its tries
+    /// (`LEAF_BUSY_ATTEMPTS`; another session held the leaf lock or a lock of
+    /// its DDL), and no heartbeat leaf covers the present instant.
+    /// The condition can clear: the other session ends its transaction, so
+    /// the start runs the gated pass again after a backoff.
+    HeartbeatLeafBusy { leaf_name: String },
+    /// No heartbeat leaf covers the present instant, for a cause that no
+    /// retry clears: the leaf function refused a heartbeat leaf (a conflict
+    /// between the catalog and the relations), the registration is not
+    /// conformant, or the final probe still finds damage that the pass
+    /// tried. The start is refused.
     Refused(CoverageOutcome),
+}
+
+/// Why the heartbeat leaves of one repair round stopped at one leaf.
+#[derive(Debug)]
+pub(crate) enum HeartbeatLeafStop {
+    /// The leaf answered `BUSY` on each of its [`LEAF_BUSY_ATTEMPTS`] tries:
+    /// another session held the leaf lock or a lock of its DDL. Can clear.
+    Busy { leaf_name: String },
+    /// The checkout, a statement, the commit or the row of the leaf
+    /// transaction failed. The error's own rule says whether it can clear.
+    Failed(HistoryError),
+    /// The leaf function refused the leaf: the catalog and the relations do
+    /// not agree (a catalog conflict, an absent class, an interval that does
+    /// not match). No retry clears it.
+    Refused(LeafCreation),
+}
+
+impl HeartbeatLeafStop {
+    /// The text of the stop among the failures of a round: the debug form
+    /// of the leaf answer, or the error text. Pure.
+    fn detail(&self) -> String {
+        match self {
+            Self::Busy { leaf_name } => format!("Busy {{ leaf_name: {leaf_name:?} }}"),
+            Self::Failed(error) => error.to_string(),
+            Self::Refused(answer) => format!("{answer:?}"),
+        }
+    }
+}
+
+/// How the heartbeat leaves of a coverage pass ended.
+#[derive(Debug, Default)]
+pub(crate) enum HeartbeatRepair {
+    /// No heartbeat leaf stopped the pass: the pass tried none, or each one
+    /// that it tried was created, verified or repaired.
+    #[default]
+    NoStop,
+    /// A heartbeat leaf of the last repair round stopped the heartbeat
+    /// leaves of that round.
+    Stopped(HeartbeatLeafStop),
+}
+
+/// One coverage pass: its outcome, and how its heartbeat leaves ended. The
+/// startup verdict ([`startup_verdict`]) reads both.
+#[derive(Debug)]
+pub(crate) struct CoveragePass {
+    pub(crate) outcome: CoverageOutcome,
+    pub(crate) heartbeats: HeartbeatRepair,
+}
+
+impl CoveragePass {
+    /// A pass that repaired no heartbeat leaf, with `outcome`.
+    fn without_heartbeat_stop(outcome: CoverageOutcome) -> Self {
+        Self {
+            outcome,
+            heartbeats: HeartbeatRepair::NoStop,
+        }
+    }
 }
 
 /// The default period and every declared period, each once, in day order.
@@ -368,9 +434,42 @@ pub(crate) async fn run_coverage_pass(
     request: &CoverageRequest,
     serialization: CoverageSerialization,
 ) -> Result<CoverageOutcome, HistoryError> {
+    Ok(coverage_pass(pool, log, request, serialization)
+        .await?
+        .outcome)
+}
+
+/// The startup coverage pass of a worker: the gated pass of `request` on
+/// `pool`, then [`startup_verdict`].
+///
+/// Errors: as [`run_coverage_pass`], and the error of the transaction of a
+/// heartbeat leaf that stopped the pass when no heartbeat leaf covers the
+/// present instant ([`startup_verdict`]). The leaf transactions that
+/// committed before the error stay committed; the gate is released.
+pub(crate) async fn run_startup_coverage_pass(
+    pool: &CorePool,
+    log: StatementLog,
+    request: &CoverageRequest,
+) -> Result<StartupCoverageOutcome, HistoryError> {
+    let pass = coverage_pass(pool, log, request, CoverageSerialization::Gated).await?;
+    startup_verdict(pass)
+}
+
+/// The steps of [`run_coverage_pass`], with how the heartbeat leaves of the
+/// pass ended.
+///
+/// Errors: as [`run_coverage_pass`].
+async fn coverage_pass(
+    pool: &CorePool,
+    log: StatementLog,
+    request: &CoverageRequest,
+    serialization: CoverageSerialization,
+) -> Result<CoveragePass, HistoryError> {
     let probe = probe_in_pool(pool, log, request).await?;
     if probe.is_healthy() {
-        return Ok(ensured_from_probe(probe));
+        return Ok(CoveragePass::without_heartbeat_stop(ensured_from_probe(
+            probe,
+        )));
     }
     match takes_coverage_gate(serialization, pool.sizing().size()) {
         false => repair_partition_coverage(pool, log, request, probe).await,
@@ -385,7 +484,7 @@ async fn repair_under_coverage_gate(
     pool: &CorePool,
     log: StatementLog,
     request: &CoverageRequest,
-) -> Result<CoverageOutcome, HistoryError> {
+) -> Result<CoveragePass, HistoryError> {
     // One unit takes the gate: the checkout, BEGIN, the try-lock, and the
     // rollback when the gate is busy.
     let deadline = pool.worker_parent_work_deadline();
@@ -402,20 +501,26 @@ async fn repair_under_coverage_gate(
         drop(gate_connection);
         let busy_probe = probe_in_pool(pool, log, request).await?;
         if busy_probe.is_healthy() {
-            return Ok(ensured_from_probe(busy_probe));
+            return Ok(CoveragePass::without_heartbeat_stop(ensured_from_probe(
+                busy_probe,
+            )));
         }
-        return Ok(CoverageOutcome::Failed(CoverageEnsureFailed {
-            stage: CoverageFailureStage::CoverageGateBusy,
-            class_key: busy_probe.first_damaged_class_key(),
-            refusal: "another worker owns the partition coverage gate".to_owned(),
-            heartbeat_covered_now: busy_probe.heartbeat_covered_now,
-            absent_leaves: busy_probe.absent_leaves,
-        }));
+        return Ok(CoveragePass::without_heartbeat_stop(
+            CoverageOutcome::Failed(CoverageEnsureFailed {
+                stage: CoverageFailureStage::CoverageGateBusy,
+                class_key: busy_probe.first_damaged_class_key(),
+                refusal: "another worker owns the partition coverage gate".to_owned(),
+                heartbeat_covered_now: busy_probe.heartbeat_covered_now,
+                absent_leaves: busy_probe.absent_leaves,
+            }),
+        ));
     }
     // Under the gate the probe runs again: another pass may have repaired the
     // set before the gate was granted.
     let outcome = match probe_in_pool(pool, log, request).await {
-        Ok(locked_probe) if locked_probe.is_healthy() => Ok(ensured_from_probe(locked_probe)),
+        Ok(locked_probe) if locked_probe.is_healthy() => Ok(CoveragePass::without_heartbeat_stop(
+            ensured_from_probe(locked_probe),
+        )),
         Ok(locked_probe) => repair_partition_coverage(pool, log, request, locked_probe).await,
         Err(error) => Err(error),
     };
@@ -441,13 +546,25 @@ async fn end_gate(gate: Transaction<'_>, deadline: WorkDeadline) {
 /// final probe of the first.
 const LEAF_REPAIR_ROUNDS: u32 = 2;
 
-/// The leaves that one round of repair created, and the contained failures
-/// of the round (`<class key>: <cause>`, one per class that stopped).
+/// The leaves that one round of repair created, the contained failures of
+/// the round (`<class key>: <cause>`, one per class that stopped), and how
+/// its heartbeat leaves ended.
 #[derive(Debug, Default)]
 struct LeafRepair {
     created_history: u64,
     created_heartbeats: u64,
     failures: Vec<String>,
+    heartbeats: HeartbeatRepair,
+}
+
+impl LeafRepair {
+    /// Records that the heartbeat leaves of the round stopped at `stop`,
+    /// with its text among the failures of the round.
+    fn stop_heartbeats(&mut self, stop: HeartbeatLeafStop) {
+        self.failures
+            .push(format!("{HEARTBEAT_CLASS_KEY}: {}", stop.detail()));
+        self.heartbeats = HeartbeatRepair::Stopped(stop);
+    }
 }
 
 /// The step after one round of leaf repair.
@@ -491,10 +608,14 @@ async fn repair_partition_coverage(
     log: StatementLog,
     request: &CoverageRequest,
     probe: CoverageProbe,
-) -> Result<CoverageOutcome, HistoryError> {
+) -> Result<CoveragePass, HistoryError> {
     let mut repaired = match repair_registration(pool, log, request, probe).await? {
         RegistrationStep::Healthy(probe) => probe,
-        RegistrationStep::Refused(failed) => return Ok(CoverageOutcome::Failed(failed)),
+        RegistrationStep::Refused(failed) => {
+            return Ok(CoveragePass::without_heartbeat_stop(
+                CoverageOutcome::Failed(failed),
+            ))
+        }
     };
     let mut created_history = 0_u64;
     let mut created_heartbeats = 0_u64;
@@ -508,25 +629,29 @@ async fn repair_partition_coverage(
         republished |= published;
         match after_repair_round(&repaired, &repair, &final_probe, round) {
             AfterRepairRound::Ensured => {
-                return Ok(CoverageOutcome::Ensured(CoverageEnsured {
-                    created_history_leaves: created_history,
-                    created_heartbeat_leaves: created_heartbeats,
-                    republished,
-                    heartbeat_covered_now: final_probe.heartbeat_covered_now,
-                    history_covered_through: final_probe.history_covered_through,
-                    heartbeats_covered_through: final_probe.heartbeats_covered_through,
-                    absent_leaves: final_probe.absent_leaves,
-                }));
+                return Ok(CoveragePass {
+                    outcome: CoverageOutcome::Ensured(CoverageEnsured {
+                        created_history_leaves: created_history,
+                        created_heartbeat_leaves: created_heartbeats,
+                        republished,
+                        heartbeat_covered_now: final_probe.heartbeat_covered_now,
+                        history_covered_through: final_probe.history_covered_through,
+                        heartbeats_covered_through: final_probe.heartbeats_covered_through,
+                        absent_leaves: final_probe.absent_leaves,
+                    }),
+                    heartbeats: repair.heartbeats,
+                });
             }
             AfterRepairRound::RepairAgain => {
                 repaired = final_probe;
                 round += 1;
             }
             AfterRepairRound::Failed => {
-                return Ok(CoverageOutcome::Failed(failed_repair(
-                    final_probe,
-                    &repair.failures,
-                )));
+                let failed = failed_repair(final_probe, &repair.failures);
+                return Ok(CoveragePass {
+                    outcome: CoverageOutcome::Failed(failed),
+                    heartbeats: repair.heartbeats,
+                });
             }
         }
     }
@@ -581,8 +706,8 @@ async fn repair_registration(
 /// One round of leaf repair: one transaction per damaged leaf of `probe`
 /// ([`maintain_leaf`]), the history leaves first. An error or a refusal of
 /// a history leaf stops its class; one of a heartbeat leaf stops the
-/// heartbeat leaves. Each is recorded in [`LeafRepair::failures`], so the
-/// round itself does not fail.
+/// heartbeat leaves, and [`LeafRepair::heartbeats`] keeps why. Each is
+/// recorded in [`LeafRepair::failures`], so the round itself does not fail.
 async fn repair_damaged_leaves(
     pool: &CorePool,
     log: StatementLog,
@@ -614,22 +739,26 @@ async fn repair_damaged_leaves(
         }
     }
     for leaf in &probe.damaged_heartbeats {
-        match maintain_leaf(pool, log, DamagedLeaf::Heartbeat(leaf)).await {
-            Ok(LeafCreation::Created { .. }) => repair.created_heartbeats += 1,
-            Ok(LeafCreation::AlreadyConformant { .. } | LeafCreation::IndexRepaired { .. }) => {}
-            Ok(refusal) => {
-                repair
-                    .failures
-                    .push(format!("{HEARTBEAT_CLASS_KEY}: {refusal:?}"));
-                break;
+        let stop = match maintain_leaf(pool, log, DamagedLeaf::Heartbeat(leaf)).await {
+            Ok(LeafCreation::Created { .. }) => {
+                repair.created_heartbeats += 1;
+                continue;
             }
-            Err(error) => {
-                repair
-                    .failures
-                    .push(format!("{HEARTBEAT_CLASS_KEY}: {error}"));
-                break;
+            Ok(LeafCreation::AlreadyConformant { .. } | LeafCreation::IndexRepaired { .. }) => {
+                continue;
             }
-        }
+            Ok(LeafCreation::Busy { leaf_name }) => HeartbeatLeafStop::Busy { leaf_name },
+            Ok(
+                refused @ (LeafCreation::RetentionClassAbsent { .. }
+                | LeafCreation::ForeverClassLeaf { .. }
+                | LeafCreation::CoveredByOpenEndedLeaf { .. }
+                | LeafCreation::ClassIntervalMismatch { .. }
+                | LeafCreation::CatalogConflict { .. }),
+            ) => HeartbeatLeafStop::Refused(refused),
+            Err(error) => HeartbeatLeafStop::Failed(error),
+        };
+        repair.stop_heartbeats(stop);
+        break;
     }
     repair
 }
@@ -677,29 +806,60 @@ async fn final_coverage_probe(
     Ok((probe, true))
 }
 
-/// Whether a startup may go on after `outcome`: only when a heartbeat leaf
+/// Whether a startup may go on after `pass`: only when a heartbeat leaf
 /// covers the present instant (Python `ensure_startup_coverage_in_database`).
-/// With no such leaf, a pass that found the coverage gate busy
-/// ([`CoverageFailureStage::CoverageGateBusy`]) is `GateBusy`, and every
-/// other outcome is `Refused`. Pure.
-pub fn startup_verdict(outcome: CoverageOutcome) -> StartupCoverageOutcome {
-    match (outcome.heartbeat_covered_now(), outcome) {
-        (true, outcome) => StartupCoverageOutcome::Ready(outcome),
+/// With no such leaf, the verdict follows why the heartbeat leaves of the
+/// pass stopped:
+/// - a heartbeat leaf that answered `BUSY` on each try is
+///   `HeartbeatLeafBusy` (it can clear);
+/// - a heartbeat leaf whose transaction failed is the error of that
+///   transaction, so its own rule decides the retry;
+/// - else a pass that found the coverage gate busy
+///   ([`CoverageFailureStage::CoverageGateBusy`]) is `GateBusy`, and every
+///   other outcome (a refused heartbeat leaf among them) is `Refused`.
+///
+/// Pure. Errors: the [`HistoryError`] of the heartbeat leaf transaction that
+/// stopped the pass, only when no heartbeat leaf covers the present instant.
+pub(crate) fn startup_verdict(pass: CoveragePass) -> Result<StartupCoverageOutcome, HistoryError> {
+    let CoveragePass {
+        outcome,
+        heartbeats,
+    } = pass;
+    match (outcome.heartbeat_covered_now(), heartbeats) {
+        (true, _) => Ok(StartupCoverageOutcome::Ready(outcome)),
+        (false, HeartbeatRepair::Stopped(HeartbeatLeafStop::Busy { leaf_name })) => {
+            Ok(StartupCoverageOutcome::HeartbeatLeafBusy { leaf_name })
+        }
+        (false, HeartbeatRepair::Stopped(HeartbeatLeafStop::Failed(error))) => Err(error),
         (
             false,
-            CoverageOutcome::Failed(
-                failed @ CoverageEnsureFailed {
-                    stage: CoverageFailureStage::CoverageGateBusy,
-                    ..
-                },
-            ),
+            HeartbeatRepair::NoStop | HeartbeatRepair::Stopped(HeartbeatLeafStop::Refused(_)),
+        ) => Ok(gate_busy_or_refused(outcome)),
+    }
+}
+
+/// The verdict of a pass with no present heartbeat leaf whose heartbeat
+/// leaves did not stop for a cause that can clear: `GateBusy` for a pass
+/// that found the coverage gate busy, else `Refused`. Pure.
+fn gate_busy_or_refused(outcome: CoverageOutcome) -> StartupCoverageOutcome {
+    match outcome {
+        CoverageOutcome::Failed(
+            failed @ CoverageEnsureFailed {
+                stage: CoverageFailureStage::CoverageGateBusy,
+                ..
+            },
         ) => StartupCoverageOutcome::GateBusy(failed),
-        (false, outcome) => StartupCoverageOutcome::Refused(outcome),
+        outcome @ (CoverageOutcome::Ensured(_) | CoverageOutcome::Failed(_)) => {
+            StartupCoverageOutcome::Refused(outcome)
+        }
     }
 }
 
 /// Ensure startup coverage through a direct or session-capable core pool:
-/// the gated pass, then [`startup_verdict`].
+/// [`run_startup_coverage_pass`] of the request of the three arguments.
+///
+/// Errors: as [`run_startup_coverage_pass`], and
+/// [`HistoryError::Contract`] for a refused horizon.
 pub(crate) async fn ensure_startup_coverage_in_pool(
     pool: &CorePool,
     log: StatementLog,
@@ -707,15 +867,12 @@ pub(crate) async fn ensure_startup_coverage_in_pool(
     heartbeat_horizon_hours: u32,
     declared_periods: &[RetentionDays],
 ) -> Result<StartupCoverageOutcome, HistoryError> {
-    let outcome = ensure_partition_coverage_in_pool(
-        pool,
-        log,
+    let request = CoverageRequest::new(
         history_horizon_days,
         heartbeat_horizon_hours,
         declared_periods,
-    )
-    .await?;
-    Ok(startup_verdict(outcome))
+    )?;
+    run_startup_coverage_pass(pool, log, &request).await
 }
 
 #[cfg(test)]
@@ -823,12 +980,12 @@ mod gate_rule_tests {
             })
         };
         assert!(matches!(
-            startup_verdict(failed(true)),
-            StartupCoverageOutcome::Ready(CoverageOutcome::Failed(_))
+            startup_verdict(CoveragePass::without_heartbeat_stop(failed(true))),
+            Ok(StartupCoverageOutcome::Ready(CoverageOutcome::Failed(_)))
         ));
         assert!(matches!(
-            startup_verdict(failed(false)),
-            StartupCoverageOutcome::Refused(CoverageOutcome::Failed(_))
+            startup_verdict(CoveragePass::without_heartbeat_stop(failed(false))),
+            Ok(StartupCoverageOutcome::Refused(CoverageOutcome::Failed(_)))
         ));
     }
 
@@ -846,17 +1003,20 @@ mod gate_rule_tests {
                 absent_leaves: Vec::new(),
             })
         };
+        let verdict = |stage, covered| {
+            startup_verdict(CoveragePass::without_heartbeat_stop(failed(stage, covered)))
+        };
         assert!(matches!(
-            startup_verdict(failed(CoverageFailureStage::CoverageGateBusy, false)),
-            StartupCoverageOutcome::GateBusy(CoverageEnsureFailed {
+            verdict(CoverageFailureStage::CoverageGateBusy, false),
+            Ok(StartupCoverageOutcome::GateBusy(CoverageEnsureFailed {
                 stage: CoverageFailureStage::CoverageGateBusy,
                 heartbeat_covered_now: false,
                 ..
-            })
+            }))
         ));
         assert!(matches!(
-            startup_verdict(failed(CoverageFailureStage::CoverageGateBusy, true)),
-            StartupCoverageOutcome::Ready(CoverageOutcome::Failed(_))
+            verdict(CoverageFailureStage::CoverageGateBusy, true),
+            Ok(StartupCoverageOutcome::Ready(CoverageOutcome::Failed(_)))
         ));
         for stage in [
             CoverageFailureStage::VerifyRegistration,
@@ -864,12 +1024,97 @@ mod gate_rule_tests {
         ] {
             assert!(
                 matches!(
-                    startup_verdict(failed(stage, false)),
-                    StartupCoverageOutcome::Refused(CoverageOutcome::Failed(_))
+                    verdict(stage, false),
+                    Ok(StartupCoverageOutcome::Refused(CoverageOutcome::Failed(_)))
                 ),
                 "{stage:?}"
             );
         }
+    }
+
+    /// A pass whose heartbeat leaves stopped at `stop`, with a present
+    /// heartbeat leaf when `covered`.
+    fn stopped_pass(stop: HeartbeatLeafStop, covered: bool) -> CoveragePass {
+        CoveragePass {
+            outcome: CoverageOutcome::Failed(CoverageEnsureFailed {
+                stage: CoverageFailureStage::EnsureLeafCoverage,
+                class_key: Some(HEARTBEAT_CLASS_KEY.to_owned()),
+                refusal: format!("{HEARTBEAT_CLASS_KEY}: {}", stop.detail()),
+                heartbeat_covered_now: covered,
+                absent_leaves: Vec::new(),
+            }),
+            heartbeats: HeartbeatRepair::Stopped(stop),
+        }
+    }
+
+    /// A heartbeat leaf that answered `BUSY` on each try, with no present
+    /// heartbeat leaf, is `HeartbeatLeafBusy` with its leaf: the start
+    /// retries it. With a present heartbeat leaf the start goes on.
+    #[test]
+    fn a_busy_heartbeat_leaf_with_no_present_heartbeat_leaf_is_the_heartbeat_leaf_busy_verdict() {
+        let busy = || HeartbeatLeafStop::Busy {
+            leaf_name: "horsies_heartbeats_2026_11_21_04".to_owned(),
+        };
+        assert!(matches!(
+            startup_verdict(stopped_pass(busy(), false)),
+            Ok(StartupCoverageOutcome::HeartbeatLeafBusy { leaf_name })
+                if leaf_name == "horsies_heartbeats_2026_11_21_04"
+        ));
+        assert!(matches!(
+            startup_verdict(stopped_pass(busy(), true)),
+            Ok(StartupCoverageOutcome::Ready(CoverageOutcome::Failed(_)))
+        ));
+    }
+
+    /// A heartbeat leaf whose transaction failed, with no present heartbeat
+    /// leaf, gives the error of that transaction: a lost connection stays
+    /// retryable, so the start retries it. With a present heartbeat leaf the
+    /// start goes on.
+    #[test]
+    fn a_failed_heartbeat_leaf_transaction_with_no_present_heartbeat_leaf_is_its_error() {
+        let lost = || {
+            HeartbeatLeafStop::Failed(HistoryError::Statement(StatementFailure::NotSent {
+                statement: CREATE_HEARTBEAT_LEAF.name(),
+                cause: NotSentCause::ConnectionClosed,
+            }))
+        };
+        match startup_verdict(stopped_pass(lost(), false)) {
+            Err(error) => assert!(error.is_retryable(), "{error}"),
+            Ok(verdict) => panic!("expected the leaf transaction error, got {verdict:?}"),
+        }
+        assert!(matches!(
+            startup_verdict(stopped_pass(lost(), true)),
+            Ok(StartupCoverageOutcome::Ready(CoverageOutcome::Failed(_)))
+        ));
+    }
+
+    /// A heartbeat leaf that the leaf function refused (a catalog conflict),
+    /// with no present heartbeat leaf, stays `Refused`: no retry clears it.
+    #[test]
+    fn a_refused_heartbeat_leaf_with_no_present_heartbeat_leaf_is_refused() {
+        let conflict = HeartbeatLeafStop::Refused(LeafCreation::CatalogConflict {
+            leaf_name: "horsies_heartbeats_2026_11_21_04".to_owned(),
+            kind: crate::core::history::outcomes::CatalogConflictKind::PhysicalNonconformant,
+            detail: "the range of the relation differs from the catalog".to_owned(),
+        });
+        assert!(matches!(
+            startup_verdict(stopped_pass(conflict, false)),
+            Ok(StartupCoverageOutcome::Refused(CoverageOutcome::Failed(_)))
+        ));
+    }
+
+    /// The text of a busy heartbeat leaf among the failures of a round is
+    /// the debug form of the leaf answer, as before the stop had a type.
+    #[test]
+    fn a_busy_heartbeat_leaf_keeps_the_text_of_its_leaf_answer() {
+        let leaf_name = "horsies_heartbeats_2026_11_21_04".to_owned();
+        assert_eq!(
+            HeartbeatLeafStop::Busy {
+                leaf_name: leaf_name.clone()
+            }
+            .detail(),
+            format!("{:?}", LeafCreation::Busy { leaf_name }),
+        );
     }
 }
 
@@ -1076,7 +1321,8 @@ mod repair_round_database_tests {
 
         let outcome = repair_partition_coverage(&core, StatementLog::Off, &request, repaired)
             .await
-            .expect("repair");
+            .expect("repair")
+            .outcome;
         core.close();
 
         match outcome {

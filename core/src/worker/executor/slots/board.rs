@@ -574,23 +574,32 @@ impl PoolBoard {
 
     /// What every other slot looks like at a failed boot of `index`. The
     /// first generation is in when every slot booted once or is down, and
-    /// at least one slot booted; it stays in once it is.
+    /// at least one slot booted; it stays in once it is. A slot serves when
+    /// it holds a ready child (idle, busy, open or closing).
     pub fn pool_at_failure(&self, index: usize) -> PoolAtFailure {
         let slots = self.lock();
+        let class = slots.slots[index].class;
         let others = || {
             slots
                 .slots
                 .iter()
                 .enumerate()
                 .filter(move |(other, _)| *other != index)
-                .map(|(_, slot)| &slot.phase)
+                .map(|(_, slot)| slot)
+        };
+        let serves = |slot: &BoardSlot| {
+            matches!(
+                slot.phase,
+                SlotPhase::Serving { .. } | SlotPhase::Closing { .. }
+            )
         };
         PoolAtFailure {
             first_generation_in: slots.first_generation == FirstGeneration::In,
-            another_child_serves: others().any(|phase| {
-                matches!(phase, SlotPhase::Serving { .. } | SlotPhase::Closing { .. })
-            }),
-            every_other_slot_down: others().all(|phase| matches!(phase, SlotPhase::Down(_))),
+            another_child_serves: others().any(serves),
+            another_child_of_its_class_serves: others()
+                .filter(|slot| slot.class == class)
+                .any(serves),
+            every_other_slot_down: others().all(|slot| matches!(slot.phase, SlotPhase::Down(_))),
         }
     }
 

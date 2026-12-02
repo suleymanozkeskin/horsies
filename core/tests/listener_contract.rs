@@ -13,7 +13,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use horsies_core::db::{
-    parse_connection_url, ChannelName, CheckoutClass, ConnectPlan, ConnectionAge,
+    parse_connection_url, ChannelName, CheckoutClass, ConnectPlan, ConnectPurpose, ConnectionAge,
     ConnectionEnvironment, CorePool, DatabasePassword, EnvironmentPassword, HomeDirectory,
     IdlePing, Listener, ListenerClose, ParameterType, PayloadEvent, PayloadSubscription, PoolPlan,
     PoolRole, PoolSizing, QueueCapacity, Reserve, StatementProtocol, TypedStatement, WorkDeadline,
@@ -90,8 +90,13 @@ fn load_plan(url: &str) -> Arc<ConnectPlan> {
     let environment = test_environment();
     let settings = parse_connection_url(url, &environment).expect("test URL parses");
     Arc::new(
-        ConnectPlan::load(&settings, &environment, &DEFAULT_SOCKET_SETTINGS)
-            .expect("test plan loads"),
+        ConnectPlan::load(
+            &settings,
+            &environment,
+            &DEFAULT_SOCKET_SETTINGS,
+            ConnectPurpose::Writes,
+        )
+        .expect("test plan loads"),
     )
 }
 

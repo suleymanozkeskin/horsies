@@ -63,6 +63,8 @@ REEXPORTS: Final[tuple[tuple[type[enum.Enum], type[enum.Enum], tuple[str, ...]],
             'WAIT_INSIDE_TASK',
             'RELEASE_LINE_ADVANCED',
             'RELEASE_LINE_NOT_YET_ADVANCED',
+            'RELEASE_LINE_NEWER',
+            'RELEASE_LINE_SUPERSEDED',
         ),
     ),
     (

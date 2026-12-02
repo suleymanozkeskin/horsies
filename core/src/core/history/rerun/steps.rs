@@ -203,7 +203,7 @@ pub enum RerunPreparation {
     TaskNotRegistered { task_name: String },
     /// The task id source refused to mint (the millisecond clock is outside
     /// the 48-bit range; Python raises `ValueError`). Nothing is written.
-    IdMintRefused(Uuid7Error),
+    MintRefused(Uuid7Error),
 }
 
 /// The outcome of a rerun write.
@@ -328,7 +328,7 @@ pub fn prepare_rerun_write(
                 Ok(new_task_id) => {
                     RerunPreparation::Write(eligible.enqueue_write(new_task_id, command, sent_at))
                 }
-                Err(refused) => RerunPreparation::IdMintRefused(refused),
+                Err(refused) => RerunPreparation::MintRefused(refused),
             },
             SourceDecision::Refused(refusal) => RerunPreparation::Refused(refusal),
             SourceDecision::ClassNotRegistered { class_key } => {

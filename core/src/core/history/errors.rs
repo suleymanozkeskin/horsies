@@ -5,8 +5,10 @@ use crate::broker::is_retryable_statement_failure;
 use crate::db::StatementFailure;
 
 /// The SQLSTATE of a terminal write whose row no history leaf can take: the
-/// class partition or the leaf of the row's UTC day does not exist
-/// (`horsies_require_history_leaf`, `core/baseline/0006_history_functions.sql`).
+/// class partition or the leaf of the row's UTC day does not exist, or the
+/// leaf is detached or being detached (`horsies_require_history_leaf`,
+/// `core/baseline/0006_history_functions.sql`, replaced by
+/// `core/migrations/1023_history_leaf_detached.sql`).
 /// The message names the class and the missing range; DETAIL names the
 /// missing relation. Nothing of the write committed. The code is in class 55,
 /// object not in prerequisite state, so the write is retryable: the next

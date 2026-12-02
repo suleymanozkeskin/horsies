@@ -195,8 +195,8 @@ fn scenario_5_check_passes() {
 }
 
 /// Python: `TestDefaultModeAcceptsNoQueue`; the app of a passing check
-/// reaches the database: its first operation installs the schema on a
-/// fresh database of the test server.
+/// reaches the database: its ping answers on a fresh database of the test
+/// server.
 #[tokio::test]
 async fn scenario_5_worker_startup_reaches_broker() {
     let database = horsies_test_support::database::TestDatabase::create().await;

@@ -56,7 +56,7 @@ export class CoreHandle {
     return nativeValueAsync("pingDatabase", () => this.native.pingDatabase());
   }
 
-  /** Install the schema, as the schema mode of the manifest says. */
+  /** Run the schema step of the handle, as the schema mode of the manifest says. Once per handle: a success is kept. */
   async installSchema(): Promise<InstallOutcome> {
     return nativeValueAsync("installSchema", () => this.native.installSchema());
   }

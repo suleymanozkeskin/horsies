@@ -670,13 +670,19 @@ async fn stored_line(pool: &sql::TestPool) -> (String, i32, Option<i32>) {
         .expect("read the stored line")
 }
 
-/// A worker that starts during an abandoned advance request of its own line
-/// (the operator command died during the drain) withdraws the request and
-/// starts: the cluster stays on the settled line.
+/// A worker that starts during an advance request of its own line with no
+/// holder (the operator command died during the drain) is refused at once
+/// as superseded and records the first read with no holder; once the
+/// abandonment grace passed from that read, a start withdraws the request
+/// and starts: the cluster stays on the settled line.
 #[tokio::test]
-async fn a_worker_start_withdraws_an_abandoned_request_of_its_line() {
+async fn a_worker_start_withdraws_an_abandoned_request_of_its_line_after_the_grace() {
+    use crate::broker::release_line::{ReleaseLineRefusal, RELEASE_LINE};
+    use crate::broker::BrokerError;
+    use crate::worker::WorkerError;
+
     let pool = crate::test_support::migrated_pool().await;
-    let _to = crate::test_support::request_advance_past_this_build(&pool).await;
+    let to = crate::test_support::request_advance_past_this_build(&pool).await;
     let worker = worker_on(
         Arc::new(PostgresBroker::from_test_url(
             pool.url(),
@@ -685,19 +691,36 @@ async fn a_worker_start_withdraws_an_abandoned_request_of_its_line() {
         resilience(60_000, 0),
     );
 
-    let outcome = worker
+    match worker.start_database_with_resilience().await {
+        Err(WorkerError::Broker(BrokerError::ReleaseLine(ReleaseLineRefusal::Superseded {
+            own_line,
+            to: target,
+        }))) if own_line == RELEASE_LINE && target == to => {}
+        other => panic!("a start within the grace is superseded: {other:?}"),
+    }
+    let _aged = sql::query(
+        "UPDATE horsies_release_line SET holder_free_seen_at = now() - interval '11 minutes'",
+    )
+    .execute(&pool)
+    .await
+    .expect("age the record of the first read with no holder past the grace");
+    let restarted = worker_on(
+        Arc::new(PostgresBroker::from_test_url(
+            pool.url(),
+            crate::ClientFamily::Rust,
+        )),
+        resilience(60_000, 0),
+    );
+
+    let outcome = restarted
         .start_database_with_resilience()
         .await
-        .expect("the worker withdraws the request and starts");
+        .expect("the restarted worker withdraws the request and starts");
 
     assert_eq!(outcome, StartOutcome::Started);
     assert_eq!(
         stored_line(&pool).await,
-        (
-            "SETTLED".to_owned(),
-            crate::broker::release_line::RELEASE_LINE.as_sql(),
-            None
-        )
+        ("SETTLED".to_owned(), RELEASE_LINE.as_sql(), None)
     );
 }
 

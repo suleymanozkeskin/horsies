@@ -62,7 +62,7 @@ async def test_worker_processes_task_and_workflow_through_pgbouncer_split_urls()
             instance_pgbouncer, pgbouncer_tasks, pgbouncer_workflows = (
                 _reload_pgbouncer_modules()
             )
-            schema_r = await instance_pgbouncer.broker.ensure_schema_initialized()
+            schema_r = await instance_pgbouncer.app.install_schema_async()
             assert schema_r.is_ok()
 
             try:

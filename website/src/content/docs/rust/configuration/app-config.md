@@ -26,12 +26,52 @@ fn build_app() -> Result<Horsies, ValidationReport> {
 
 | Constructor | Schema mode | The handle |
 |-------------|-------------|------------|
-| `Horsies::new(config)` | `SchemaMode::MigrateAndValidate` | Installs the schema at the first operation, or checks it |
+| `Horsies::new(config)` | `SchemaMode::MigrateAndValidate` | Installs the schema at `install_schema()` or at the first operation, or checks it |
 | `Horsies::with_schema_mode(config, SchemaMode::ObserveOnly)` | `ObserveOnly` | Runs no schema DDL. For monitoring tools |
 | `Horsies::with_schema_mode(config, SchemaMode::AssumeInitialized)` | `AssumeInitialized` | Runs no schema DDL and uses no listener |
 | `Horsies::with_core_connection(config, connection)` | the mode of `connection` | Uses an `Arc<CoreConnection>` that another app or the caller shares. The connection settings are those of `connection` |
 
 See [Database Config](/horsies/configuration/broker-config/#schema-initialization) for the install.
+
+### Install at Startup
+
+`app.install_schema().await` (blocking form: `app.blocking().install_schema()`) runs the schema step of the app's handle now, the step that the first send runs otherwise. Call it once when the process starts, before the first send: a refusal then shows at start, and the first send in your transaction does not install the schema while your transaction is open.
+
+```rust
+use horsies::{DatabaseOperationError, Horsies, SchemaInstall};
+
+async fn install_at_startup(app: &Horsies) -> Result<SchemaInstall, String> {
+    app.install_schema().await.map_err(|error| {
+        let advice = match &error {
+            DatabaseOperationError::ReleaseLineNotYetAdvanced { .. } => {
+                "run `upgrade` with this build"
+            }
+            DatabaseOperationError::ReleaseLineNewer { .. }
+            | DatabaseOperationError::ReleaseLineSuperseded { .. } => {
+                "run a build of the database's release line"
+            }
+            _ => "read the code and the cause",
+        };
+        format!("{advice}: {error}")
+    })
+}
+```
+
+| Answer | When | After it |
+|--------|------|----------|
+| `Ok(SchemaInstall::Installed { version })` | `MigrateAndValidate`: the stored release line admits this build; the pending migrations of this build are applied, the client family is recorded or checked, and the coverage pass ran. An empty database gets the whole chain and this build's release line | The database is at `version`, the schema version of this build |
+| `Ok(SchemaInstall::NotRun)` | `ObserveOnly`, `AssumeInitialized`: the stored release line admits this build. No schema statement ran | Nothing was written |
+| `Err(ReleaseLineNotYetAdvanced { stored, own_line, .. })` | The database does not admit this build's line yet: an older line, an advance to it that has not settled, or a schema from before the release line. In `ObserveOnly` and `AssumeInitialized`, also a database with no horsies schema. Retryable | Nothing was written. Run `upgrade` with this build |
+| `Err(ReleaseLineNewer { stored, own_line, .. })` | The database is at a newer release line. Not retryable | Nothing was written. Run a build of the database's line |
+| `Err(ReleaseLineSuperseded { own_line, to_line, .. })` | An advance away from this build's line runs. Not retryable | Nothing was written. Run a build of `to_line` |
+| `Err(OperationFailed { .. })` with `SCHEMA_INIT_FAILED` | Every other failure: the database cannot be reached, the fleet schema lock did not come within its wait, the schema or the client family is refused. The retry rule is the cause's | Migrations that committed before the failure stay committed |
+| `Err(AsyncContext { .. })` | The blocking form on a thread that runs a tokio runtime | Nothing ran |
+
+- The call never advances the release line. Only `upgrade` does.
+- A success is kept for the app's handle: a later call runs nothing and gives the same answer. A failure is not kept: the next call, or the next send, runs the step again.
+- In a worker child the call runs on the child's producer handle, as a send does.
+- `app.ping_database()` is a probe: it connects the app's handle and runs one `SELECT 1`, with no schema statement.
+- A send and a workflow start give one variant, `ReleaseLineAdvanced` (`RELEASE_LINE_ADVANCED`), for the two states that this call gives as `ReleaseLineNewer` and `ReleaseLineSuperseded`. `ReleaseLineNotYetAdvanced` is the same on every call. The table is on [Error Types](/horsies/tasks/error-types/).
 
 ## AppConfig
 

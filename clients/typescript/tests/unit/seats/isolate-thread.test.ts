@@ -2,7 +2,8 @@
 // top) boots and is ready; it loads no `.node` file (a spy on `process.dlopen`); a sync body that holds the isolate
 // reads the cancel cell that this thread writes; a send goes through the relay as operations of this thread, and a
 // result wait is refused in the isolate; an unawaited rejected Promise is logged and the run keeps its value; a package
-// defect in a body goes to this thread as a `defect`; the database ping and the cancel of a body go through the relay;
+// defect in a body goes to this thread as a `defect`; the database ping, the schema install and the cancel of a body go
+// through the relay;
 // the isolate answers the flush of the child's stop. This thread plays the main thread of the child.
 
 import assert from "node:assert/strict";
@@ -19,6 +20,7 @@ import {
   type SeatToMain,
   seatWorkerData,
 } from "../../../horsies/src/seats/protocol.ts";
+import type { DatabaseHandleCall } from "../../../horsies/src/monitoring/seat-calls.ts";
 import { ENQUEUED, PREPARED, TASK_ID } from "../app/support.ts";
 import { bodyEndedMessage, cancelMessage, runMessage, TEST_RELAY_BOUNDS } from "./support.ts";
 
@@ -40,7 +42,7 @@ function answerOf(request: SeatRequest): SeatAnswer {
         : { kind: "reply", reply: { area: "sends", reply: { kind: "enqueue", outcome: ENQUEUED } } };
     case "facades":
       return request.operation.part === "database"
-        ? { kind: "reply", reply: { area: "facades", reply: { envelope: { kind: "value", value: { kind: "done", record: { latencyMs: 3 } } } } } }
+        ? databaseAnswer(request.operation.call)
         : {
             kind: "reply",
             reply: {
@@ -68,6 +70,18 @@ function answerOf(request: SeatRequest): SeatAnswer {
       return assert.fail("the fixture entry sends no send-in operation");
     default:
       return assert.fail("an operation of an unknown area");
+  }
+}
+
+/** The answer of this thread to a call of its core handle: a ping of 3 ms, or a schema mode that runs no install. */
+function databaseAnswer(call: DatabaseHandleCall): SeatAnswer {
+  switch (call.method) {
+    case "pingDatabase":
+      return { kind: "reply", reply: { area: "facades", reply: { envelope: { kind: "value", value: { kind: "done", record: { latencyMs: 3 } } } } } };
+    case "installSchema":
+      return { kind: "reply", reply: { area: "facades", reply: { envelope: { kind: "value", value: { kind: "notRun" } } } } };
+    default:
+      return assert.fail("a call of the core handle of an unknown method");
   }
 }
 
@@ -218,11 +232,15 @@ describe("a seat isolate in a worker thread", () => {
     assert.equal(result.outcome.kind === "error" ? result.outcome.parts.code.code : "", "UNHANDLED_EXCEPTION");
   });
 
-  test("the database ping and the cancel of a body go through the relay and keep their Results", async () => {
+  test("the database ping, the schema install and the cancel of a body go through the relay and keep their Results", async () => {
     const result = await isolate.result(7n, "facades_probe");
 
-    assert.deepEqual(isolate.operations.splice(0), ["facades database pingDatabase", "facades cancel cancelTask"]);
-    assert.deepEqual(result.outcome, { kind: "value", json: JSON.stringify("ping 3; cancel TASK_NOT_FOUND") });
+    assert.deepEqual(isolate.operations.splice(0), [
+      "facades database pingDatabase",
+      "facades database installSchema",
+      "facades cancel cancelTask",
+    ]);
+    assert.deepEqual(result.outcome, { kind: "value", json: JSON.stringify("ping 3; install notRun; cancel TASK_NOT_FOUND") });
   });
 
   test("the flush of the child's stop: the isolate answers flushed", async () => {

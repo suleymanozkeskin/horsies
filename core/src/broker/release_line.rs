@@ -23,8 +23,10 @@
 //!   for a rerun); else it stays as it was.
 //! - Every handle reads the stored line once, at its first operation and
 //!   before any migration, in every schema mode
-//!   ([`check_line_at_first_operation`]); a worker that meets an abandoned
-//!   advance request of its own line withdraws it.
+//!   ([`check_line_at_first_operation`]); a worker that meets an advance
+//!   request of its own line with no holder withdraws it once the
+//!   abandonment grace passed, and a worker whose line an advance migrates
+//!   to with no holder finishes it.
 
 use std::fmt;
 use std::num::NonZeroU16;
@@ -39,8 +41,8 @@ mod tests;
 pub(crate) mod upgrade;
 
 pub(crate) use boot::{
-    check_line_at_first_operation, line_verdict_under_install_lock, read_line_on, LineCheckError,
-    LineCheckMode, LineReading, LineRole, LockedLineVerdict,
+    check_line_at_first_operation, line_verdict_under_install_lock, read_line_on, LineAdmission,
+    LineCheckError, LineCheckMode, LineReading, LineRole, LockedLineVerdict,
 };
 // The release line verdict of the monitoring app.
 #[cfg(all(feature = "web", test))]
@@ -49,9 +51,9 @@ pub(crate) use boot::AdvanceHolder;
 pub(crate) use boot::{producer_line_verdict, read_line_reading, ProducerLineVerdict};
 pub use boot::{ReleaseLineRefusal, StoredLine};
 pub use upgrade::{
-    upgrade_connect_failed_report, upgrade_report, AdvanceRequester, AdvanceState, LivenessLock,
-    UpgradeCancel, UpgradeError, UpgradeOutcome, UpgradeReport, WaitedRecord, WaitedWorker,
-    WorkerListReach,
+    upgrade_connect_failed_report, upgrade_report, withdraw_report, AdvanceRequester, AdvanceState,
+    AdvanceWithdrawn, LivenessLock, UpgradeCancel, UpgradeError, UpgradeOutcome, UpgradeReport,
+    WaitedRecord, WaitedWorker, WithdrawError, WorkerListReach,
 };
 pub(crate) use upgrade::{upgrade_settle_under_install_lock, InstallLineVerdict};
 
@@ -251,8 +253,10 @@ pub(crate) static RELEASE_LINE_STAGE: TypedStatement = TypedStatement::new(
 );
 
 /// `horsies_release_line_stage()`: the stage columns, with no read of the
-/// advance holder lock (no `pg_locks` scan). The statement of the periodic
-/// liveness probe of every worker. No parameter.
+/// advance holder lock (no `pg_locks` scan). The read of a producer write
+/// after a refusal ([`read_line_stage`]); the periodic liveness probe of
+/// every worker reads the same function in a statement of its own, with
+/// the state of the server. No parameter.
 pub(crate) static RELEASE_LINE_PROBE: TypedStatement = TypedStatement::new(
     "release_line_probe",
     "SELECT state, settled_line, target_line FROM horsies_release_line_stage()",

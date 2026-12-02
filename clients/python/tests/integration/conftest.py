@@ -48,6 +48,7 @@ from tests.fixtures.child_core import (
 from horsies.core.workflows.engine import start_workflow_async
 from horsies.core.types.result import Err, Ok, Result, is_err
 from tests.sqlalchemy_url import sqlalchemy_url
+from tests.schema_install_support import app_on
 
 
 # A fresh database for this session (tests/session_database.py): the install
@@ -87,8 +88,9 @@ async def broker() -> AsyncGenerator[PostgresBroker, None]:
     workers and terminalizations have partitions to land in.
     """
     config = PostgresConfig(database_url=DB_URL)
-    brk = PostgresBroker(config)
-    initialized = await brk.ensure_schema_initialized()
+    installing_app = app_on(config)
+    brk = installing_app.get_broker()
+    initialized = await installing_app.install_schema_async()
     assert initialized.is_ok(), initialized
     from tests.integration.history_seeding import ensure_history_seedable
 

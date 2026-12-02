@@ -18,6 +18,8 @@ import {
   type UpgradeNative,
   upgradeOnOwnHandle,
   UPGRADE_SCHEMA_MODE,
+  withdrawOnOwnHandle,
+  type WithdrawNative,
 } from "../../../horsies/src/cli/upgrade-command.ts";
 import type { CommandOutput } from "../../../horsies/src/cli/usage.ts";
 import type { WorkerLogLevel } from "../../../horsies/src/_catalog/worker_manifest.ts";
@@ -40,17 +42,25 @@ function fakeDeps(end: () => Promise<UpgradeCommandEnd>): UpgradeCommandDeps & {
   readonly output: ReturnType<typeof recordingOutput>;
   readonly levels: WorkerLogLevel[];
   readonly runs: number[];
+  readonly withdraws: number[];
 } {
   const levels: WorkerLogLevel[] = [];
   const runs: number[] = [];
+  const withdraws: number[] = [];
 
   return {
     output: recordingOutput(),
     levels,
     runs,
+    withdraws,
     setLogLevel: (level) => levels.push(level),
     upgrade: async () => {
       runs.push(1);
+
+      return end();
+    },
+    withdraw: async () => {
+      withdraws.push(1);
 
       return end();
     },
@@ -84,22 +94,41 @@ const REFUSED_OUTCOMES = [
   "CONNECT_FAILED",
 ] as const;
 
+/** The outcome names of a refused withdraw (`WithdrawError`), the connect failure of the handle included. */
+const WITHDRAW_REFUSED_OUTCOMES = [
+  "NOT_REQUESTED",
+  "ADVANCE_IN_PROGRESS",
+  "MIGRATION_STARTED",
+  "LINE_CHANGED",
+  "POOL_SETTINGS_REFUSED",
+  "DATABASE_UNAVAILABLE",
+  "ROW_DECODE",
+  "CONNECT_FAILED",
+] as const;
+
 describe("the flags of upgrade", () => {
-  test("no flag: INFO; --log-level in any case and in both forms", () => {
-    assert.deepEqual(parseUpgradeFlags([]), ok({ logLevel: "INFO" }));
-    assert.deepEqual(parseUpgradeFlags(["--log-level", "debug"]), ok({ logLevel: "DEBUG" }));
-    assert.deepEqual(parseUpgradeFlags(["--log-level=Warning"]), ok({ logLevel: "WARNING" }));
+  test("no flag: advance at INFO; --log-level in any case and in both forms", () => {
+    assert.deepEqual(parseUpgradeFlags([]), ok({ action: "advance", logLevel: "INFO" }));
+    assert.deepEqual(parseUpgradeFlags(["--log-level", "debug"]), ok({ action: "advance", logLevel: "DEBUG" }));
+    assert.deepEqual(parseUpgradeFlags(["--log-level=Warning"]), ok({ action: "advance", logLevel: "WARNING" }));
   });
 
-  for (const args of [["--line", "3"], ["app.ts"], ["--log-level", "loud"], ["--log-level"]]) {
+  test("--withdraw is the withdraw action, with or without a level, in any order", () => {
+    assert.deepEqual(parseUpgradeFlags(["--withdraw"]), ok({ action: "withdraw", logLevel: "INFO" }));
+    assert.deepEqual(parseUpgradeFlags(["--withdraw", "--log-level", "error"]), ok({ action: "withdraw", logLevel: "ERROR" }));
+    assert.deepEqual(parseUpgradeFlags(["--log-level=error", "--withdraw"]), ok({ action: "withdraw", logLevel: "ERROR" }));
+  });
+
+  for (const args of [["--line", "3"], ["app.ts"], ["--log-level", "loud"], ["--log-level"], ["--withdraw=yes"], ["--withdraw", "app.ts"]]) {
     test(`${JSON.stringify(args)} is a usage error: exit 2, the usage line, and no run`, async () => {
       const deps = fakeDeps(async () => ({ kind: "done", outcome: "SETTLED", text: reportText("SETTLED") }));
 
       assert.equal(await runUpgradeCommand(args, deps), 2);
-      assert.equal(deps.output.errors[0], "usage: <entry> upgrade [--log-level LEVEL]");
+      assert.equal(deps.output.errors[0], "usage: <entry> upgrade [--withdraw] [--log-level LEVEL]");
       assert.match(deps.output.errors[1] ?? "", /^horsies upgrade: error: /u);
       assert.deepEqual(deps.output.out, []);
       assert.deepEqual(deps.runs, []);
+      assert.deepEqual(deps.withdraws, []);
       assert.deepEqual(deps.levels, []);
     });
   }
@@ -127,6 +156,40 @@ describe("the exit of upgrade", () => {
       assert.deepEqual(deps.levels, ["INFO"]);
     });
   }
+
+  test("--withdraw WITHDRAWN: the withdraw runs, not the advance; the report on stdout, exit 0", async () => {
+    const text = "horsies upgrade --withdraw: WITHDRAWN: the text of the core";
+    const deps = fakeDeps(async () => ({ kind: "done", outcome: "WITHDRAWN", text }));
+
+    assert.equal(await runUpgradeCommand(["--withdraw", "--log-level", "error"], deps), 0);
+    assert.deepEqual(deps.output.out, [text]);
+    assert.deepEqual(deps.output.errors, []);
+    assert.deepEqual(deps.levels, ["ERROR"]);
+    assert.deepEqual(deps.withdraws, [1]);
+    assert.deepEqual(deps.runs, []);
+  });
+
+  for (const outcome of WITHDRAW_REFUSED_OUTCOMES) {
+    test(`--withdraw ${outcome}: the core's report on stderr, exit 1`, async () => {
+      const text = `horsies upgrade --withdraw: ${outcome}: the text of the core`;
+      const deps = fakeDeps(async () => ({ kind: "refused", outcome, text }));
+
+      assert.equal(await runUpgradeCommand(["--withdraw"], deps), 1);
+      assert.deepEqual(deps.output.errors, [text]);
+      assert.deepEqual(deps.output.out, []);
+      assert.deepEqual(deps.withdraws, [1]);
+      assert.deepEqual(deps.runs, []);
+    });
+  }
+
+  test("--withdraw on a core of this process that refused the call: CORE_CALL_REFUSED on stderr, exit 1", async () => {
+    const refused = new CoreStopped({ subject: "thread horsies-log-forwarder", cause: "planned panic", stateAfter: "outcomeUnknown" });
+    const deps = fakeDeps(async () => ({ kind: "coreRefused", error: refused }));
+
+    assert.equal(await runUpgradeCommand(["--withdraw"], deps), 1);
+    assert.deepEqual(deps.output.errors, [`horsies upgrade: ${CORE_CALL_REFUSED}: CoreStopped: ${refused.message}`]);
+    assert.deepEqual(deps.output.out, []);
+  });
 
   test("a core of this process that refused the run: CORE_CALL_REFUSED with the error on stderr, exit 1", async () => {
     const refused = new CoreStopped({ subject: "thread horsies-log-forwarder", cause: "planned panic", stateAfter: "outcomeUnknown" });
@@ -343,6 +406,95 @@ describe("the run of upgrade on its own handle", () => {
     const native = fakeUpgradeNative({ config: "refused" });
 
     await assert.rejects(upgradeOnOwnHandle(contextOf(testApp()).config, native, () => undefined), ClientDefect);
+    assert.deepEqual(native.calls, ["checkAppConfig OBSERVE_ONLY"]);
+  });
+});
+
+/** A fake addon of the withdraw over the handle `own-handle`; the calls are recorded. */
+function fakeWithdrawNative(answers: {
+  readonly config: AppConfigCheck["kind"];
+  readonly withdraw?: () => Promise<UpgradeEnded>;
+  readonly close?: () => Promise<undefined>;
+}): WithdrawNative<string> & { readonly calls: string[] } {
+  const calls: string[] = [];
+  const done: UpgradeEnded = { kind: "done", outcome: "WITHDRAWN", text: "horsies upgrade --withdraw: WITHDRAWN: the text of the core" };
+
+  return {
+    calls,
+    checkAppConfig: (_json: string, schemaMode: SchemaMode): AppConfigCheck => {
+      calls.push(`checkAppConfig ${schemaMode}`);
+
+      return answers.config === "accepted"
+        ? {
+            kind: "accepted",
+            rules: fakeSendRules(),
+            manifestJson: "observe-manifest",
+            installCoverage: { historyHorizonDays: 7, heartbeatHorizonHours: 24, declaredPeriodDays: [] },
+          }
+        : { kind: "refused", refusals: [] };
+    },
+    buildHandle: (manifestJson) => {
+      calls.push(`buildHandle ${manifestJson}`);
+
+      return "own-handle";
+    },
+    withdraw: async (handle) => {
+      calls.push(`withdraw ${handle}`);
+
+      return answers.withdraw === undefined ? done : answers.withdraw();
+    },
+    close: async (handle) => {
+      calls.push(`close ${handle}`);
+
+      return answers.close === undefined ? undefined : answers.close();
+    },
+    warn: (message) => {
+      calls.push(`warn ${message}`);
+    },
+  };
+}
+
+describe("the withdraw of upgrade on its own handle", () => {
+  test("OBSERVE_ONLY whatever the app's mode; the handle closes after the call; the report stands", async () => {
+    for (const schemaMode of ["MIGRATE_AND_VALIDATE", "OBSERVE_ONLY", "ASSUME_INITIALIZED"] as const) {
+      const native = fakeWithdrawNative({ config: "accepted" });
+      const ended = await withdrawOnOwnHandle(contextOf(testApp({ schemaMode })).config, native);
+
+      assert.equal(ended.kind, "done");
+      assert.deepEqual(native.calls, ["checkAppConfig OBSERVE_ONLY", "buildHandle observe-manifest", "withdraw own-handle", "close own-handle"]);
+    }
+  });
+
+  test("a withdraw that rejects still closes the handle, and the rejection passes on", async () => {
+    const refusedByCore = new RuntimeStartFailed({ cause: "no threads" });
+
+    const native = fakeWithdrawNative({
+      config: "accepted",
+      withdraw: async () => {
+        throw refusedByCore;
+      },
+    });
+
+    await assert.rejects(withdrawOnOwnHandle(contextOf(testApp()).config, native), refusedByCore);
+    assert.equal(native.calls.at(-1), "close own-handle");
+  });
+
+  test("a close that the core cannot run is a warning, and the report stands", async () => {
+    const native = fakeWithdrawNative({
+      config: "accepted",
+      close: async () => {
+        throw new TooManyPendingCalls({ subject: "close", bound: 4096 });
+      },
+    });
+
+    assert.equal((await withdrawOnOwnHandle(contextOf(testApp()).config, native)).kind, "done");
+    assert.match(native.calls.at(-1) ?? "", /^warn the core handle of the upgrade did not close: TooManyPendingCalls: /u);
+  });
+
+  test("a config that the core refuses again is a defect, and nothing is built or called", async () => {
+    const native = fakeWithdrawNative({ config: "refused" });
+
+    await assert.rejects(withdrawOnOwnHandle(contextOf(testApp()).config, native), ClientDefect);
     assert.deepEqual(native.calls, ["checkAppConfig OBSERVE_ONLY"]);
   });
 });

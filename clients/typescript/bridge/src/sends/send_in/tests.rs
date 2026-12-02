@@ -132,6 +132,7 @@ fn a_statement_failure_has_the_core_retry_rule_of_its_sqlstate() {
         ("40001", SendInRetryName::WholeTransaction),
         ("08006", SendInRetryName::WholeTransaction),
         ("57P01", SendInRetryName::WholeTransaction),
+        ("25006", SendInRetryName::WholeTransaction),
         ("57014", SendInRetryName::DriverRule),
         ("23505", SendInRetryName::DriverRule),
     ] {

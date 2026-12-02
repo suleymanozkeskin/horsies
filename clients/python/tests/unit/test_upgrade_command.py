@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import argparse
 import signal
+import sys
 from collections.abc import Generator
+from typing import Any
 from contextlib import contextmanager
 from dataclasses import dataclass
 from unittest import mock
@@ -21,6 +23,7 @@ import pytest
 from pydantic import SecretStr
 
 from horsies._core import CoreCallTimedOut
+from horsies.core import cli
 from horsies.core.app import Horsies
 from horsies.core.cli import upgrade_command
 from horsies.core.models.broker import PostgresConfig
@@ -108,7 +111,10 @@ class TestUpgradeCommand:
     ) -> tuple[int | str | None, mock.MagicMock]:
         app = _mock_app()
         args = argparse.Namespace(
-            module='my.mod:app', module_positional=None, log_level='INFO'
+            module='my.mod:app',
+            module_positional=None,
+            log_level='INFO',
+            withdraw=False,
         )
         upgrade_patch = (
             mock.patch('horsies.core.cli.upgrade_database', side_effect=ended)
@@ -166,7 +172,10 @@ class TestUpgradeCommand:
 
     def test_an_app_that_is_not_found_exits_1_and_runs_nothing(self) -> None:
         args = argparse.Namespace(
-            module='my.mod:app', module_positional=None, log_level='INFO'
+            module='my.mod:app',
+            module_positional=None,
+            log_level='INFO',
+            withdraw=False,
         )
         with (
             mock.patch('horsies.core.cli.setup_logging'),
@@ -180,3 +189,87 @@ class TestUpgradeCommand:
             upgrade_command(args)
         assert exit_info.value.code == 1
         upgrade.assert_not_called()
+
+
+class TestUpgradeWithdraw:
+    """``horsies upgrade --withdraw``: the command runs the withdraw of the
+    core (``horsies.core.upgrade.withdraw_advance``) in place of the run of
+    the advance, and exits with the report of its end."""
+
+    def _run(
+        self, ended: UpgradeExit
+    ) -> tuple[int | str | None, mock.MagicMock, mock.MagicMock]:
+        app = _mock_app()
+        args = argparse.Namespace(
+            module='my.mod:app', module_positional=None, log_level='INFO', withdraw=True
+        )
+        with (
+            mock.patch('horsies.core.cli.setup_logging'),
+            mock.patch(
+                'horsies.core.cli.discover_app',
+                return_value=(app, 'app', 'my.mod', None),
+            ),
+            mock.patch('horsies.core.cli.signal.signal'),
+            mock.patch(
+                'horsies.core.cli.withdraw_advance', return_value=None
+            ) as withdraw,
+            mock.patch('horsies.core.cli.upgrade_database') as upgrade,
+            mock.patch('horsies.core.cli.upgrade_exit', return_value=ended),
+            pytest.raises(SystemExit) as exit_info,
+        ):
+            upgrade_command(args)
+        withdraw.assert_called_once_with(app.config.database)
+        return exit_info.value.code, withdraw, upgrade
+
+    def test_a_withdrawn_request_prints_on_stdout_exits_0_and_runs_no_advance(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        code, _withdraw, upgrade = self._run(
+            UpgradeExit('withdrawn text', to_stderr=False, status=0)
+        )
+        assert code == 0
+        assert capsys.readouterr().out == 'withdrawn text\n'
+        upgrade.assert_not_called()
+
+    def test_a_refused_withdraw_prints_on_stderr_and_exits_1(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        code, _withdraw, upgrade = self._run(
+            UpgradeExit('not requested text', to_stderr=True, status=1)
+        )
+        assert code == 1
+        assert capsys.readouterr().err == 'not requested text\n'
+        upgrade.assert_not_called()
+
+
+def _parsed_upgrade_args(
+    monkeypatch: pytest.MonkeyPatch, argv: list[str]
+) -> dict[str, Any]:
+    """The namespace that `horsies <argv>` hands `upgrade_command`."""
+    captured: dict[str, Any] = {}
+
+    def capture(args: argparse.Namespace) -> None:
+        captured.update(args.__dict__)
+
+    monkeypatch.setattr(cli, 'upgrade_command', capture)
+    monkeypatch.setattr(sys, 'argv', ['horsies', *argv])
+    cli.main()
+    return captured
+
+
+class TestUpgradeArguments:
+    """``horsies upgrade`` takes ``--withdraw``, off by default."""
+
+    def test_withdraw_is_off_by_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        args = _parsed_upgrade_args(monkeypatch, ['upgrade', 'my.mod:app'])
+        assert args['command'] == 'upgrade'
+        assert args['withdraw'] is False
+
+    def test_the_withdraw_flag_sets_withdraw(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        args = _parsed_upgrade_args(
+            monkeypatch, ['upgrade', 'my.mod:app', '--withdraw']
+        )
+        assert args['withdraw'] is True
+        assert args['module_positional'] == 'my.mod:app'

@@ -4,6 +4,8 @@
 //   command trigger while the run waits.
 // - `runUpgrade` is a service run on the core's process runtime: it starts the core of the process, connects the
 //   handle's broker and runs the core operation of `horsies upgrade` until it ends.
+// - `withdrawUpgrade` is a service run of the same kind for `horsies upgrade --withdraw`: one read of the stored line
+//   and, for an advance request that no run holds, its withdraw. It has no cancel.
 
 import { requireAddon } from "../call/addon.ts";
 import type { NativeEnvelope } from "../call/envelope.ts";
@@ -20,8 +22,8 @@ export interface NativeUpgradeCancel {
 
 /**
  * How a run ended, as the core reports it for every client:
- * - `done`: the database is at this build's release line (`SETTLED`, `FIRST_LINE_SETTLED`, `ALREADY_SETTLED`); the
- *   text is for stdout;
+ * - `done`: the database is at this build's release line (`SETTLED`, `FIRST_LINE_SETTLED`, `ALREADY_SETTLED`), or the
+ *   withdraw took back an advance request (`WITHDRAWN`); the text is for stdout;
  * - `refused`: the run did not settle this build's line; the text names what stays, and is for stderr.
  */
 export type UpgradeEnded =
@@ -32,6 +34,7 @@ export type UpgradeEnded =
 export interface UpgradeAddon {
   newUpgradeCancel(): NativeEnvelope<NativeUpgradeCancel>;
   runUpgrade(handle: NativeCoreHandle, cancel: NativeUpgradeCancel): Promise<NativeEnvelope<UpgradeEnded>>;
+  withdrawUpgrade(handle: NativeCoreHandle): Promise<NativeEnvelope<UpgradeEnded>>;
 }
 
 /** The `upgrade` functions of the addon. Throws as `requireAddon` does. */

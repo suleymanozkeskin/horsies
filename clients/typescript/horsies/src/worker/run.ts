@@ -301,7 +301,7 @@ export function workerRunErrorText(error: WorkerRunError): string {
 
 /** The line that the `worker` command writes to stderr for a superseded run end. Pure. */
 export function workerSupersededText(ended: Extract<WorkerEnded, { readonly kind: "superseded" }>): string {
-  return `worker superseded (${ended.reason}): an advance to release line ${String(ended.toLine)} superseded this build; do not restart this build`;
+  return `worker superseded (${ended.reason}): an advance to release line ${String(ended.toLine)} superseded this build; restart it with backoff: a build of release line ${String(ended.toLine)} replaces it, and this build starts again only when the advance request is withdrawn`;
 }
 
 /** The worker functions of the addon that the worker run calls. A test gives fakes. */

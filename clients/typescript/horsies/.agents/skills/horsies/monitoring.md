@@ -89,7 +89,8 @@ export async function checkHealth(app: Horsies): Promise<boolean> {
   nothing ran.
 - Each health read connects the app's handle and installs the schema once
   per handle, as a send does; then it reads only. The database ping reads
-  only.
+  only. To install the schema at startup, call `app.installSchema()`
+  (configs.md).
 - `BoundedTaskList<T>` is `{ kind: "complete", rows }` or
   `{ kind: "truncated", rows, bound }`, at most `TASK_LIST_BOUND` (10,000) rows.
 - `WorkerStateSnapshot.profile` is `{ kind: "named", name }` (the worker
@@ -596,7 +597,7 @@ camelCase, `code` and `message`; `RerunErrorCode` names the codes):
 | `INVALID_COMMAND`, `INVALID_POLICY` | A field breaks its rule. Nothing ran |
 | `CLASS_NOT_REGISTERED` | The retention class of the new task has no class row (`classKey`). Nothing is written |
 | `IDEMPOTENCY_KEY_REFUSED` | The idempotency key is empty or more than 255 UTF-8 bytes |
-| `ID_MINT_REFUSED` | The task id source refused to mint the new id |
+| `VALIDATION_FAILED` | The task id source refused to mint the new id |
 | `CLIENT_FAMILY_MISMATCH`, `UNKNOWN_STORED_FAMILY` | Another client family installed the database, or its family row is not a family |
 | `RETRY_CODE_NOT_DECLARED` | The stored retry list of the source names a custom code that the contract of `taskName` does not declare in `errorCodes` (`retryCode`). Nothing is written |
 | `TASK_NOT_REGISTERED` | The stored retry list names a custom code, and the app does not list the contract of `taskName`. Nothing is written |

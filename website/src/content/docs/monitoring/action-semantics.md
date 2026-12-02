@@ -385,8 +385,8 @@ clients. The read routes answer by the same rule.
 | Cause | Status |
 |---|---|
 | A connect that the network refused or that did not answer; a connection that closed; a pool checkout that timed out; a statement whose reply was lost (its outcome is unknown) | 503 |
-| SQLSTATE class 08 (connection exception), 40 (serialization failure, deadlock), 53 (insufficient resources), 55 (object not in prerequisite state, for example 55P03 lock not available) or 57 (operator intervention, for example 57014 statement timeout) | 503 |
-| Every other SQLSTATE class, also a class that this list does not name: for example 22 (data exception), 23 (integrity violation, for example 23514 a CHECK constraint), 28 (a password that the server refuses), 42 (syntax error or undefined object, for example a database with no horsies schema) and XX (internal error) | 500 |
+| SQLSTATE class 08 (connection exception), 40 (serialization failure, deadlock), 53 (insufficient resources), 55 (object not in prerequisite state, for example 55P03 lock not available) or 57 (operator intervention, for example 57014 statement timeout); the answers of a server for its own state: 25006 (a server that takes no writes, as a standby or a demoted primary during a failover), 25P03 (a session ended for an idle transaction) and 58030 (a storage I/O error) | 503 |
+| Every other SQLSTATE, also of a class that this list does not name: for example 22 (data exception), 23 (integrity violation, for example 23514 a CHECK constraint), 28 (a password that the server refuses), 42 (syntax error or undefined object, for example a database with no horsies schema) and XX (internal error) | 500 |
 | A connection setting that the core refuses; a server certificate that the client refuses; a broker with no listener (`/api/workers/ping`) | 500 |
 
 A failed request is not proof that nothing happened. A network error in

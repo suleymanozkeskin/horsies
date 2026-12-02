@@ -17,7 +17,9 @@ use std::sync::Arc;
 
 use horsies_core::handle::CoreConnection;
 use horsies_core::scheduler_manifest::SchedulerManifest;
-use horsies_core::{RegisteredTask, SchedulerService, SchedulerStartError, SchedulerStarted};
+use horsies_core::{
+    RegisteredTask, SchedulerService, SchedulerStartEnd, SchedulerStartError, SchedulerStarted,
+};
 
 pub use horsies_core::SchedulerStop;
 
@@ -54,13 +56,16 @@ pub enum SchedulerRunError {
     #[error("the scheduler manifest is refused: {cause}")]
     ManifestRefused { cause: String },
     /// The start refused `schedule` before any state write: a zone that the
-    /// core does not know, a send that the command rules refuse, or a
-    /// pattern with no slot after the database time.
+    /// core does not know or a send that the command rules refuse (before
+    /// the connect), or a pattern with no slot after the database time.
     #[error("{reason}")]
     StartRefused { schedule: String, reason: String },
-    /// The connect, the schema install or the client family check failed.
-    /// No schedule state was written. `retryable` tells whether a later
-    /// start may pass.
+    /// The connect, the schema install, the client family check or the
+    /// schedule state start failed with an error that does not clear, or
+    /// with an error that can clear after the retry budget of the config's
+    /// `resilience` section. A state write whose outcome is unknown may have
+    /// committed; the next start reads the rows again. `retryable` tells
+    /// whether a later start may pass.
     #[error("the scheduler start failed: {message}")]
     StartFailed { message: String, retryable: bool },
     /// The OS refused the threads of the core's process runtime, which
@@ -88,20 +93,26 @@ impl std::fmt::Debug for PreparedScheduler {
 
 impl PreparedScheduler {
     /// The stop request of this scheduler. A request before or during the
-    /// connect and the schema install ends the run with nothing written, and
-    /// drops the connect. A request after the connect ends the run after its
-    /// start; a fire in flight runs to its end.
+    /// connect and the schema install, or during a wait before the next
+    /// start attempt, ends the run with nothing written, and drops the
+    /// connect. A request after the connect ends the run after its start; a
+    /// fire in flight runs to its end.
     pub fn stop_handle(&self) -> SchedulerStop {
         self.stop.clone()
     }
 
-    /// Connect and install the schema once per handle, start the schedule
-    /// state, then fire one tick at once and one per
+    /// Start the scheduler with the core's start rule
+    /// ([`SchedulerService::start_with_retries`]): the start checks of the
+    /// schedules, then the connect and the schema install once per handle,
+    /// the client family check and the schedule state start. An attempt
+    /// that fails with a database error that can clear is tried again after
+    /// the backoff of the config's `resilience` section (no limit by
+    /// default). Then fire one tick at once and one per
     /// `check_interval_seconds` until a stop request. A failed tick is
     /// logged and the next one runs; a schedule section with no schedule
-    /// waits for the stop request. A stop request before or during the
-    /// connect and the install returns `Ok(SchedulerStopped)` and writes no
-    /// schedule state.
+    /// connects to nothing and waits for the stop request. A stop request
+    /// before or during the connect and the install, or during a wait,
+    /// returns `Ok(SchedulerStopped)`; the stop writes no schedule state.
     ///
     /// Errors: `StartRefused`, `StartFailed`.
     ///
@@ -111,22 +122,13 @@ impl PreparedScheduler {
     /// process runtime started. Nothing started.
     pub async fn run(self) -> Result<SchedulerStopped, SchedulerRunError> {
         refuse_in_a_fork(format_args!("PreparedScheduler::run"));
-        let connected = tokio::select! {
-            biased;
-            () = self.stop.requested() => return Ok(SchedulerStopped),
-            connected = self.handle.initialized_broker() => connected,
-        };
-        let broker = connected.map_err(|error| SchedulerRunError::StartFailed {
-            message: error.to_string(),
-            retryable: error.is_retryable(),
-        })?;
-        let started = SchedulerService::from_manifest(broker, self.manifest, &self.stop)
-            .start()
+        let ended = SchedulerService::start_with_retries(&self.handle, self.manifest, &self.stop)
             .await
             .map_err(|error| start_error(&error))?;
-        match started {
-            SchedulerStarted::Active(active) => active.run().await,
-            SchedulerStarted::Idle => self.stop.requested().await,
+        match ended {
+            SchedulerStartEnd::Started(SchedulerStarted::Active(active)) => active.run().await,
+            SchedulerStartEnd::Started(SchedulerStarted::Idle) => self.stop.requested().await,
+            SchedulerStartEnd::StopRequested => {}
         }
         Ok(SchedulerStopped)
     }
@@ -300,9 +302,11 @@ fn start_error(error: &SchedulerStartError) -> SchedulerRunError {
             schedule: schedule.clone(),
             reason: error.to_string(),
         },
-        SchedulerStartError::ClientFamily(cause) => SchedulerRunError::StartFailed {
+        SchedulerStartError::Connect(_)
+        | SchedulerStartError::ClientFamily(_)
+        | SchedulerStartError::ScheduleSync(_) => SchedulerRunError::StartFailed {
             message: error.to_string(),
-            retryable: cause.is_retryable(),
+            retryable: error.is_retryable(),
         },
     }
 }
@@ -613,6 +617,36 @@ mod tests {
             disabled.scheduler(),
             Err(SchedulerRunError::Disabled)
         ));
+    }
+
+    /// A connect, a family check or a state start that failed is a start
+    /// failure with the text and the retry rule of its error.
+    #[test]
+    fn a_failed_start_step_is_a_start_failure_with_its_retry_rule() {
+        let steps: [fn(horsies_core::BrokerError) -> SchedulerStartError; 3] = [
+            SchedulerStartError::Connect,
+            SchedulerStartError::ClientFamily,
+            SchedulerStartError::ScheduleSync,
+        ];
+        for step in steps {
+            for (cause, retryable) in [
+                (
+                    horsies_core::BrokerError::ConnectionFailed("no route".to_owned()),
+                    true,
+                ),
+                (
+                    horsies_core::BrokerError::ClaimContract("a broken answer".to_owned()),
+                    false,
+                ),
+            ] {
+                let error = step(cause);
+                assert!(matches!(
+                    start_error(&error),
+                    SchedulerRunError::StartFailed { ref message, retryable: flag }
+                        if *message == error.to_string() && flag == retryable
+                ));
+            }
+        }
     }
 
     #[test]

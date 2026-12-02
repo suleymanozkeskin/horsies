@@ -8,6 +8,7 @@ use uuid::Uuid;
 use crate::broker::client_family::ClientFamily;
 use crate::broker::core_rows::{RowDecodeError, StatementLog};
 use crate::broker::pools::PoolSettingsError;
+use crate::broker::BrokerRefusalCause;
 use crate::core::config::EnqueueRetention;
 use crate::core::history::enqueue::EnqueuePreparationError;
 use crate::core::history::identity::fingerprint::FingerprintError;
@@ -308,8 +309,16 @@ pub enum RerunError {
     Fingerprint(#[from] FingerprintError),
     #[error("rerun idempotency key failed: {0}")]
     Idempotency(#[from] IdempotencyKeyError),
-    #[error("rerun identity mint failed: {0}")]
-    Identity(#[from] Uuid7Error),
+    /// A check before the write refused the rerun: the id of the new task
+    /// could not be minted (the clock of the id source is outside the
+    /// UUIDv7 range). Nothing was written. A send gives the same variant for
+    /// the same failure ([`RerunError::of_mint_refused`]). Not retryable
+    /// while the clock stays outside that range.
+    #[error("the rerun was refused before its write: {message}")]
+    ValidationFailed {
+        message: String,
+        cause: BrokerRefusalCause,
+    },
     #[error("rerun JSON serialization failed: {0}")]
     Serialization(#[from] serde_json::Error),
     /// The database records another client family, or none. Nothing was
@@ -335,6 +344,18 @@ pub enum RerunError {
     /// [`FamilyCheckFailure::transience`]: crate::broker::client_family::FamilyCheckFailure::transience
     #[error("rerun refused: {0}")]
     FamilyCheckFailed(crate::broker::client_family::FamilyCheckFailure),
+}
+
+impl RerunError {
+    /// The error of a new task id that could not be minted, as a send names
+    /// it ([`crate::TaskSendError::ValidationFailed`] with the rule's text,
+    /// the text of [`super::RerunInError::of_mint_refused`]). Pure.
+    pub fn of_mint_refused(refused: &Uuid7Error) -> Self {
+        Self::ValidationFailed {
+            message: format!("task identity mint failed: {refused}"),
+            cause: BrokerRefusalCause::Check,
+        }
+    }
 }
 
 /// `horsies_rerun_source_read` (`0006_history_functions.sql`): the class
@@ -426,7 +447,7 @@ pub(super) static RERUN_ENQUEUE: TypedStatement = TypedStatement::new(
 /// [`RerunError::ClientFamilyMismatch`], [`RerunError::UnknownStoredFamily`],
 /// [`RerunError::Idempotency`] (the idempotency key),
 /// [`RerunError::RetryCodeNotDeclared`], [`RerunError::TaskNotRegistered`]
-/// and [`RerunError::Identity`] before any write;
+/// and [`RerunError::ValidationFailed`] before any write;
 /// [`RerunError::Statement`] (a missing history reader is refused with
 /// `42883`); [`RerunError::RowDecode`] and [`RerunError::CallerRow`]. After
 /// an error the caller's transaction may hold the claim; the caller does not
@@ -477,7 +498,9 @@ pub(crate) async fn rerun_task_in_transaction(
         RerunPreparation::TaskNotRegistered { task_name } => {
             return Err(RerunError::TaskNotRegistered { task_name });
         }
-        RerunPreparation::IdMintRefused(refused) => return Err(RerunError::Identity(refused)),
+        RerunPreparation::MintRefused(refused) => {
+            return Err(RerunError::of_mint_refused(&refused));
+        }
     };
     log.log(write.statement().typed_statement());
     let row = transaction

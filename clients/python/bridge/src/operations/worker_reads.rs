@@ -47,7 +47,8 @@ pub struct ResourceShortageRecord {
 #[derive(Debug)]
 pub struct DownSlotRecord {
     pub slot: u32,
-    /// `ResourceShortageRecord`, or `'THREAD_START_REFUSED'`.
+    /// `ResourceShortageRecord`, `'THREAD_START_REFUSED'`,
+    /// `'CHILD_POOL_SETUP_FAILED'` or `'NOT_READY_IN_TIME'`.
     pub cause: Py<PyAny>,
     pub detail: String,
     pub down_since: DateTime<Utc>,
@@ -306,6 +307,8 @@ fn down_slot_record<'py>(py: Python<'py>, slot: &DownSlot) -> PyResult<Bound<'py
         }
         .into_py_any(py)?,
         ClearableBootCause::ThreadStartRefused => "THREAD_START_REFUSED".into_py_any(py)?,
+        ClearableBootCause::ChildPoolSetupFailed => "CHILD_POOL_SETUP_FAILED".into_py_any(py)?,
+        ClearableBootCause::NotReadyInTime => "NOT_READY_IN_TIME".into_py_any(py)?,
     };
     DownSlotRecord {
         slot: slot.slot,

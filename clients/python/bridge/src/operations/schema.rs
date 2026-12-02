@@ -1,17 +1,18 @@
 //! Schema install and schema status.
 //!
-//! - Install reads the stored release line, applies the embedded migrations
-//!   once per handle, checks the version and runs the startup coverage pass
-//!   of the handle's request (`PostgresBroker::ensure_schema_initialized`); a
-//!   handle built with `OBSERVE_ONLY` or `ASSUME_INITIALIZED` runs no schema
-//!   statement, and reads only the release line.
+//! - Install runs the schema step of the handle now
+//!   (`CoreConnection::install_schema`): the release line read, the
+//!   migrations once per handle, the version check and the startup coverage
+//!   pass of the handle's request; a handle built with `OBSERVE_ONLY` or
+//!   `ASSUME_INITIALIZED` runs no schema statement, and reads only the
+//!   release line.
 //! - Status is the web schema gate's read: the version that the last
 //!   successful migration reached, against the version this core expects. A
 //!   database that cannot be read answers `UNKNOWN`, as the gate does.
 
-use horsies_core::manifest::SchemaMode;
+use horsies_core::expected_schema_version;
+use horsies_core::handle::SchemaInstall;
 use horsies_core::web::{SchemaProbe, SchemaState, SchemaStatus};
-use horsies_core::{expected_schema_version, BrokerError, DatabaseOperationError};
 use pyo3::prelude::*;
 use pyo3::IntoPyObjectExt;
 
@@ -24,7 +25,7 @@ const INSTALL_SUBJECT: &str = "install_schema";
 /// The migrations ran, and the database is at `version`.
 #[pyclass(module = "horsies._core", frozen, get_all)]
 #[derive(Clone, Debug)]
-pub struct SchemaInstalled {
+pub struct SchemaInstalledRecord {
     pub version: i64,
 }
 
@@ -32,7 +33,7 @@ pub struct SchemaInstalled {
 /// schema mode, so the install ran nothing.
 #[pyclass(module = "horsies._core", frozen)]
 #[derive(Clone, Debug)]
-pub struct SchemaInstallNotRun {}
+pub struct SchemaInstallNotRunRecord {}
 
 /// The schema state of the database.
 #[pyclass(module = "horsies._core", frozen, get_all)]
@@ -65,8 +66,8 @@ impl From<SchemaStatus> for SchemaStatusRecord {
 
 /// The outcome of one install.
 pub enum InstallOutcome {
-    Installed(SchemaInstalled),
-    NotRun(SchemaInstallNotRun),
+    Installed(SchemaInstalledRecord),
+    NotRun(SchemaInstallNotRunRecord),
     Failed(BrokerFailure),
 }
 
@@ -84,40 +85,31 @@ impl<'py> IntoPyObject<'py> for InstallOutcome {
     }
 }
 
-/// Install the schema through the handle's broker: the read of the stored
-/// release line, the migrations, then the startup coverage pass. Writes. A
-/// handle of `OBSERVE_ONLY` or `ASSUME_INITIALIZED` reads the release line
-/// only. The broker keeps a success, so a second install on the same handle
-/// runs nothing.
+/// Run the schema step of the handle now (`CoreConnection::install_schema`).
+/// Writes in `MIGRATE_AND_VALIDATE`; a handle of `OBSERVE_ONLY` or
+/// `ASSUME_INITIALIZED` reads the release line only. The broker keeps a
+/// success, so a second install on the same handle runs nothing.
 pub async fn install_operation(connection: BrokerConnection) -> InstallOutcome {
-    let installed = match connection.broker().await {
-        Ok(broker) => broker.ensure_schema_initialized().await,
-        Err(error) => Err(error),
-    };
-    install_outcome(installed, connection.schema_mode())
+    install_outcome(connection.lazy_handle().install_schema().await)
 }
 
-/// The outcome of an install that ended with `installed`, for a handle of
-/// `mode`. Pure.
+/// The Python record of the answer `answered` of the core's install. Pure.
 ///
-/// - A failure (a refusal of the stored release line, a database that
-///   cannot be reached, a refused schema): `SCHEMA_INIT_FAILED`, in every
-///   mode.
-/// - A success of `OBSERVE_ONLY` or `ASSUME_INITIALIZED`: not run (the line
-///   admitted the handle; no schema statement ran).
-/// - A success of `MIGRATE_AND_VALIDATE`: installed at this core's version.
-fn install_outcome(installed: Result<(), BrokerError>, mode: SchemaMode) -> InstallOutcome {
-    match (installed, mode) {
-        (Err(error), _) => InstallOutcome::Failed(BrokerFailure::of_operation_error(
-            INSTALL_SUBJECT,
-            DatabaseOperationError::schema_init_failed(error),
-        )),
-        (Ok(()), SchemaMode::ObserveOnly | SchemaMode::AssumeInitialized) => {
-            InstallOutcome::NotRun(SchemaInstallNotRun {})
+/// - Installed: `SchemaInstalledRecord` with the version.
+/// - Not run: `SchemaInstallNotRunRecord`.
+/// - A failure: the generated class of the core's error
+///   (`SCHEMA_INIT_FAILED`, or a release line refusal of its own class).
+fn install_outcome(
+    answered: Result<SchemaInstall, horsies_core::DatabaseOperationError>,
+) -> InstallOutcome {
+    match answered {
+        Ok(SchemaInstall::Installed { version }) => {
+            InstallOutcome::Installed(SchemaInstalledRecord { version })
         }
-        (Ok(()), SchemaMode::MigrateAndValidate) => InstallOutcome::Installed(SchemaInstalled {
-            version: expected_schema_version(),
-        }),
+        Ok(SchemaInstall::NotRun) => InstallOutcome::NotRun(SchemaInstallNotRunRecord {}),
+        Err(error) => {
+            InstallOutcome::Failed(BrokerFailure::of_operation_error(INSTALL_SUBJECT, error))
+        }
     }
 }
 
@@ -140,64 +132,35 @@ pub async fn schema_status_operation(connection: BrokerConnection) -> SchemaStat
 
 #[cfg(test)]
 mod tests {
-    use horsies_core::DatabaseErrorCode;
+    use horsies_core::{BrokerError, DatabaseErrorCode, DatabaseOperationError};
 
     use super::*;
 
-    /// The failure of an install as its code and its retry flag.
-    fn failed(outcome: InstallOutcome) -> (DatabaseErrorCode, bool) {
-        match outcome {
+    /// Each answer of the core's install is its record; a failure keeps the
+    /// core's class, with the subject of the install.
+    #[test]
+    fn each_answer_of_the_core_install_is_its_record() {
+        match install_outcome(Ok(SchemaInstall::Installed { version: 1021 })) {
+            InstallOutcome::Installed(installed) => assert_eq!(installed.version, 1021),
+            InstallOutcome::NotRun(_) | InstallOutcome::Failed(_) => {
+                panic!("an install is installed")
+            }
+        }
+        assert!(matches!(
+            install_outcome(Ok(SchemaInstall::NotRun)),
+            InstallOutcome::NotRun(_)
+        ));
+        let failed = DatabaseOperationError::schema_init_failed(BrokerError::ConnectionFailed(
+            "connection refused".to_owned(),
+        ));
+        match install_outcome(Err(failed)) {
             InstallOutcome::Failed(failure) => {
                 assert_eq!(failure.subject, INSTALL_SUBJECT);
-                (failure.error.code(), failure.error.retryable())
+                assert_eq!(failure.error.code(), DatabaseErrorCode::SchemaInitFailed);
+                assert!(failure.error.retryable());
             }
-            InstallOutcome::Installed(_) => panic!("expected a failure, got an install"),
-            InstallOutcome::NotRun(_) => panic!("expected a failure, got not run"),
-        }
-    }
-
-    /// A handle that installs nothing reads the release line: a failure of
-    /// that read (here a line that changed during the check; a release line
-    /// refusal has no constructor outside the core) or a database that
-    /// cannot be reached fails the install with `SCHEMA_INIT_FAILED`, with
-    /// the retry flag of the cause, where it answered not run before.
-    #[test]
-    fn an_observing_install_that_the_line_read_failed_is_schema_init_failed() {
-        for mode in [SchemaMode::ObserveOnly, SchemaMode::AssumeInitialized] {
-            assert_eq!(
-                failed(install_outcome(Err(BrokerError::ReleaseLineChanged), mode,)),
-                (DatabaseErrorCode::SchemaInitFailed, true),
-                "{mode:?}"
-            );
-            assert_eq!(
-                failed(install_outcome(
-                    Err(BrokerError::ConnectionFailed(
-                        "connection refused".to_owned()
-                    )),
-                    mode,
-                )),
-                (DatabaseErrorCode::SchemaInitFailed, true),
-                "{mode:?}"
-            );
-        }
-    }
-
-    /// A handle that installs nothing and that the line admitted answers
-    /// not run; an installing handle answers installed.
-    #[test]
-    fn an_admitted_install_answers_by_its_mode() {
-        for mode in [SchemaMode::ObserveOnly, SchemaMode::AssumeInitialized] {
-            assert!(
-                matches!(install_outcome(Ok(()), mode), InstallOutcome::NotRun(_)),
-                "{mode:?}"
-            );
-        }
-        match install_outcome(Ok(()), SchemaMode::MigrateAndValidate) {
-            InstallOutcome::Installed(installed) => {
-                assert_eq!(installed.version, expected_schema_version());
-            }
-            InstallOutcome::NotRun(_) | InstallOutcome::Failed(_) => {
-                panic!("an installing handle that succeeded is installed")
+            InstallOutcome::Installed(_) | InstallOutcome::NotRun(_) => {
+                panic!("a failure is a failure")
             }
         }
     }

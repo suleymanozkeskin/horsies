@@ -9,7 +9,6 @@ test. The caller commits or rolls back; the send never does.
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from datetime import timedelta
@@ -64,7 +63,7 @@ from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.models.tasks import TaskError
 from horsies.core.send_in.connection import StatementDriverFailed, driver_sql_state, run_blocking
 from horsies.core.send_in.flow import TaskSendAnswers, statement_error
-from horsies.core.types.result import Err, Ok, Result
+from horsies.core.types.result import Err, Ok, Result, is_ok
 from tests.integration.conftest import DB_URL
 from tests.sqlalchemy_url import sqlalchemy_url
 
@@ -796,7 +795,8 @@ def test_a_serialization_failure_retries_the_whole_transaction(app: Horsies) -> 
     key = f"receipt-{uuid4()}"
     # The startup install of the documented rule: the app's handle registers
     # the retention class before the caller's snapshot.
-    assert asyncio.run(app.get_broker().ensure_schema_initialized()) == Ok(None)
+    installed = app.install_schema()
+    assert is_ok(installed), installed
     with psycopg.connect(DB_URL) as caller:
         caller.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
         with pytest.raises(RolledBack):

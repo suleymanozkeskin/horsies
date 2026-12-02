@@ -689,20 +689,33 @@ pub struct RecordFieldValue<'a> {
 /// The unions of the failures of one operation that the core produces, in
 /// render order. The public union of a client adds its client-only
 /// classes.
-pub const ERROR_UNIONS: &[ErrorUnion] = &[ErrorUnion {
-    module: <DatabaseOperationError as ErrorEnum>::ERROR_CATALOG.module,
-    name: "DatabaseCoreEnqueueError",
-    doc: "Every failure of an enqueue that the core gives.",
-    members: &[
-        "DatabaseEnqueueFailed",
-        "DatabasePayloadMismatch",
-        "DatabaseIdempotencyKeyConflict",
-        "DatabaseInvalidTaskOptions",
-        "DatabaseInvalidInput",
-        "DatabaseReleaseLineAdvanced",
-        "DatabaseReleaseLineNotYetAdvanced",
-    ],
-}];
+pub const ERROR_UNIONS: &[ErrorUnion] = &[
+    ErrorUnion {
+        module: <DatabaseOperationError as ErrorEnum>::ERROR_CATALOG.module,
+        name: "DatabaseCoreEnqueueError",
+        doc: "Every failure of an enqueue that the core gives.",
+        members: &[
+            "DatabaseEnqueueFailed",
+            "DatabasePayloadMismatch",
+            "DatabaseIdempotencyKeyConflict",
+            "DatabaseInvalidTaskOptions",
+            "DatabaseInvalidInput",
+            "DatabaseReleaseLineAdvanced",
+            "DatabaseReleaseLineNotYetAdvanced",
+        ],
+    },
+    ErrorUnion {
+        module: <DatabaseOperationError as ErrorEnum>::ERROR_CATALOG.module,
+        name: "DatabaseCoreSchemaInstallError",
+        doc: "Every failure of a schema install that the core gives.",
+        members: &[
+            "DatabaseOperationFailed",
+            "DatabaseReleaseLineNewer",
+            "DatabaseReleaseLineNotYetAdvanced",
+            "DatabaseReleaseLineSuperseded",
+        ],
+    },
+];
 
 /// The subsets that the `code` field of a class holds.
 pub fn code_subsets() -> Vec<CodeSubset> {
@@ -1760,6 +1773,19 @@ mod tests {
                 stored: crate::broker::release_line::StoredLine::NoSchema,
                 own_line: crate::RELEASE_LINE,
             },
+            DatabaseOperationError::ReleaseLineNewer {
+                message: "the database is at a newer line".to_owned(),
+                stored: newer_stored_line(),
+                own_line: crate::RELEASE_LINE,
+            },
+            DatabaseOperationError::ReleaseLineSuperseded {
+                message: "an advance away from this line runs".to_owned(),
+                own_line: crate::RELEASE_LINE,
+                to_line: crate::broker::release_line::ReleaseLine::from_stored(
+                    crate::RELEASE_LINE.as_sql() + 1,
+                )
+                .expect("the next line is a release line"),
+            },
         ]
     }
 
@@ -2417,6 +2443,6 @@ mod tests {
                 checked += 1;
             }
         }
-        assert_eq!(checked, 29);
+        assert_eq!(checked, 31);
     }
 }

@@ -10,7 +10,7 @@ from typing import ClassVar, Literal
 from horsies._catalog.broker import DatabaseErrorCode
 from horsies._catalog.error_detail import NoCause
 
-__all__ = ['DatabaseOperationFailedCode', 'DatabaseOperationFailed', 'DatabaseEnqueueFailed', 'DatabasePayloadMismatch', 'DatabaseIdempotencyKeyConflict', 'DatabaseInvalidJsonPayload', 'DatabaseInvalidTaskOptions', 'DatabaseInvalidInput', 'DatabaseAsyncContext', 'DatabaseListenerDisabled', 'DatabaseWaitInsideTask', 'DatabaseReleaseLineAdvanced', 'DatabaseReleaseLineNotYetAdvanced', 'DatabaseCoreError', 'DatabaseCoreEnqueueError']
+__all__ = ['DatabaseOperationFailedCode', 'DatabaseOperationFailed', 'DatabaseEnqueueFailed', 'DatabasePayloadMismatch', 'DatabaseIdempotencyKeyConflict', 'DatabaseInvalidJsonPayload', 'DatabaseInvalidTaskOptions', 'DatabaseInvalidInput', 'DatabaseAsyncContext', 'DatabaseListenerDisabled', 'DatabaseWaitInsideTask', 'DatabaseReleaseLineAdvanced', 'DatabaseReleaseLineNotYetAdvanced', 'DatabaseReleaseLineNewer', 'DatabaseReleaseLineSuperseded', 'DatabaseCoreError', 'DatabaseCoreEnqueueError', 'DatabaseCoreSchemaInstallError']
 
 
 type DatabaseOperationFailedCode = Literal[
@@ -301,6 +301,54 @@ class DatabaseReleaseLineNotYetAdvanced:
         return NoCause()
 
 
+@dataclass(slots=True, frozen=True)
+class DatabaseReleaseLineNewer:
+    """The database is at a newer release line than this build's. The schema install ran nothing.
+
+    ``stored`` is the stored release line as text, as the read found it;
+    ``own_line`` is the release line of this build. The same call is
+    refused again until a build of the database's line replaces this one.
+    """
+
+    code: ClassVar[DatabaseErrorCode] = DatabaseErrorCode.RELEASE_LINE_NEWER
+    retryable: ClassVar[bool] = False
+    message: str = field(repr=False)
+    stored: str
+    own_line: int
+
+    def failure_cause(self) -> BaseException | NoCause:
+        """The exception of the cause, or ``NoCause()`` when no exception caused it.
+
+        Use it before ``raise ... from``, an ``exc_info=`` or an error tracker
+        call. It does not change the error.
+        """
+        return NoCause()
+
+
+@dataclass(slots=True, frozen=True)
+class DatabaseReleaseLineSuperseded:
+    """An advance away from this build's release line runs. The schema install ran nothing.
+
+    ``own_line`` is the release line of this build; ``to_line`` is the
+    line of the advance. The same call is refused again: when the advance
+    settles, the database is at ``to_line``. Run a build of ``to_line``.
+    """
+
+    code: ClassVar[DatabaseErrorCode] = DatabaseErrorCode.RELEASE_LINE_SUPERSEDED
+    retryable: ClassVar[bool] = False
+    message: str = field(repr=False)
+    own_line: int
+    to_line: int
+
+    def failure_cause(self) -> BaseException | NoCause:
+        """The exception of the cause, or ``NoCause()`` when no exception caused it.
+
+        Use it before ``raise ... from``, an ``exc_info=`` or an error tracker
+        call. It does not change the error.
+        """
+        return NoCause()
+
+
 type DatabaseCoreError = (
     DatabaseOperationFailed
     | DatabaseEnqueueFailed
@@ -314,6 +362,8 @@ type DatabaseCoreError = (
     | DatabaseWaitInsideTask
     | DatabaseReleaseLineAdvanced
     | DatabaseReleaseLineNotYetAdvanced
+    | DatabaseReleaseLineNewer
+    | DatabaseReleaseLineSuperseded
 )
 """Every failure of a broker operation that the core gives: one class per state."""
 
@@ -328,3 +378,12 @@ type DatabaseCoreEnqueueError = (
     | DatabaseReleaseLineNotYetAdvanced
 )
 """Every failure of an enqueue that the core gives."""
+
+
+type DatabaseCoreSchemaInstallError = (
+    DatabaseOperationFailed
+    | DatabaseReleaseLineNewer
+    | DatabaseReleaseLineNotYetAdvanced
+    | DatabaseReleaseLineSuperseded
+)
+"""Every failure of a schema install that the core gives."""

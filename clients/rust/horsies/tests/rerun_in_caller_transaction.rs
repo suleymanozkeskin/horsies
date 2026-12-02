@@ -1136,7 +1136,7 @@ async fn two_read_committed_transactions_with_one_rerun_key_make_one_task() {
     let (app, core) = app_on(database.url());
     let keyed = RerunCommand::new(source, None, Some("one-key".to_owned()));
     let policy = policy();
-    let _ping = app.ping_database().await.unwrap();
+    let _installed = app.install_schema().await.unwrap();
 
     for first_commits in [true, false] {
         let mut first = begin_at(&pool, Isolation::ReadCommitted).await;
@@ -1203,7 +1203,7 @@ async fn two_serializable_transactions_with_one_rerun_key_retry_the_second() {
     let (app, core) = app_on(database.url());
     let keyed = RerunCommand::new(source, None, Some("one-key".to_owned()));
     let policy = policy();
-    let _ping = app.ping_database().await.unwrap();
+    let _installed = app.install_schema().await.unwrap();
 
     let mut first = begin_at(&pool, Isolation::Serializable).await;
     let first_id = rerun_sqlx(&app, &mut first, &core, &keyed, &policy)

@@ -40,8 +40,8 @@ from horsies._core import (
     StartAfterDelay as CoreStartAfterDelay,
     StartAt as CoreStartAt,
     StartNow as CoreStartNow,
-    SchemaInstalled,
-    SchemaInstallNotRun,
+    SchemaInstalledRecord,
+    SchemaInstallNotRunRecord,
     RawResultAbsent,
     RawResultRecordRecord,
     TaskAttemptRecord,
@@ -114,7 +114,15 @@ from horsies.core.brokers.worker_state_records import (
     execution_class_report_of,
     worker_state_snapshot,
 )
-from horsies._catalog.broker_errors import DatabaseCoreEnqueueError
+from horsies._catalog.broker_errors import (
+    DatabaseCoreEnqueueError,
+    DatabaseCoreSchemaInstallError,
+)
+from horsies.core.models.schema_install import (
+    SchemaInstall,
+    SchemaInstallNotRun,
+    SchemaInstalled,
+)
 from horsies.core.brokers.result_types import (
     DatabaseAsyncContext,
     DatabaseEnqueueError,
@@ -129,8 +137,11 @@ from horsies.core.brokers.result_types import (
     DatabaseOperationFailedCode,
     DatabasePayloadMismatch,
     DatabaseReleaseLineAdvanced,
+    DatabaseReleaseLineNewer,
     DatabaseReleaseLineNotYetAdvanced,
+    DatabaseReleaseLineSuperseded,
     DatabaseResult,
+    DatabaseSchemaInstallError,
     DatabaseSyncCallError,
     DatabaseWaitInsideTask,
     StoredResult,
@@ -229,14 +240,48 @@ def _operation_failed(
     )
 
 
-def _schema_init_failed(exc: CoreFailure | CoreCallRefusal) -> Err[DatabaseOperationFailed]:
-    """``SCHEMA_INIT_FAILED`` with the cause of an install that failed, or
-    that the core of this process could not run. Pure."""
+def _schema_install_call_failed(exc: CoreCallRefusal) -> Err[DatabaseOperationFailed]:
+    """``SCHEMA_INIT_FAILED`` of an install that the core of this process
+    could not run, with the refusal as the cause, retryable by
+    ``core_exception_retryable``. Nothing ran. Pure."""
     return _operation_failed(
         DatabaseErrorCode.SCHEMA_INIT_FAILED,
         f'Schema initialization failed: {exc}',
         exc,
     )
+
+
+def _schema_install_answer(
+    outcome: SchemaInstalledRecord | SchemaInstallNotRunRecord | DatabaseCoreSchemaInstallError,
+) -> Result[SchemaInstall, DatabaseSchemaInstallError]:
+    """The answer of the core's schema install. Pure.
+
+    - ``SchemaInstalledRecord``: ``Ok(SchemaInstalled)`` with its version.
+    - ``SchemaInstallNotRunRecord``: ``Ok(SchemaInstallNotRun())``.
+    - ``DatabaseOperationFailed`` with ``SCHEMA_INIT_FAILED``, and the release
+      line refusals ``DatabaseReleaseLineNewer``,
+      ``DatabaseReleaseLineNotYetAdvanced`` and
+      ``DatabaseReleaseLineSuperseded``: the core's class as it is.
+
+    Another operation code contradicts the install's catalog: ``AssertionError``.
+    """
+    match outcome:
+        case SchemaInstalledRecord(version=version):
+            return Ok(SchemaInstalled(version=version))
+        case SchemaInstallNotRunRecord():
+            return Ok(SchemaInstallNotRun())
+        case DatabaseOperationFailed(code=DatabaseErrorCode.SCHEMA_INIT_FAILED):
+            return Err(outcome)
+        case DatabaseOperationFailed(code=code):
+            raise AssertionError(f'the core schema install answered the code {code}')
+        case (
+            DatabaseReleaseLineNewer()
+            | DatabaseReleaseLineNotYetAdvanced()
+            | DatabaseReleaseLineSuperseded()
+        ):
+            return Err(outcome)
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 def _parse_enqueue_json(
@@ -679,10 +724,14 @@ SIGNED_64_BIT_MAX: Final = 2**63 - 1
 """The range of an integer argument of a core operation. A value outside it
 raises ``OverflowError`` at the call, so a facade refuses it first."""
 
-type CorePoolProfile = Literal['PRODUCER', 'WORKER']
-"""The pool profile of a broker's core handle. ``PRODUCER``: no reserve.
-``WORKER``: the worker process; batch checkouts leave connections of the main
-core pool free for the per-task writes."""
+type CorePoolProfile = Literal['PRODUCER', 'WORKER', 'MONITORING']
+"""The pool profile of a broker's core handle. ``PRODUCER``: no reserve; every
+library broker, whatever its schema mode. ``WORKER``: the worker process;
+batch checkouts leave connections of the main core pool free for the per-task
+writes. ``MONITORING``: the pools of ``PRODUCER`` for the ``web`` and
+``metrics`` commands only; a database URL with no ``target_session_attrs``
+connects to the first host that answers, a read replica included, where every
+other profile connects only to a server that takes writes."""
 
 
 def _task_info_core_error(
@@ -1272,10 +1321,6 @@ class PostgresBroker:
         self.logger: logging.Logger = get_logger('broker')
         self._app: Horsies | None = None  # Set by Horsies.get_broker()
 
-        # Every schema mode calls the core's schema step once: OBSERVE_ONLY
-        # and ASSUME_INITIALIZED run no schema statement there, but read the
-        # stored release line.
-        self._initialized = False
         # True once this broker saw the staged result function. Only a
         # positive answer is kept: until a worker publishes the readers,
         # each result probe checks again.
@@ -1385,69 +1430,54 @@ class PostgresBroker:
                     raise RuntimeError(message)
                 body_error.add_note(message)
 
-    async def _ensure_initialized(self) -> None:
-        """Install the schema once per broker through ``CoreHandle.install_schema_async``.
+    async def _install_schema_async(self) -> Result[SchemaInstall, DatabaseSchemaInstallError]:
+        """Run the schema step of the broker's handle now, through
+        ``CoreHandle.install_schema_async``, for ``Horsies.install_schema_async``.
 
-        The core installs the baseline into an empty database, or completes
-        or checks an installed one, under the fleet schema lock: the
-        migration with this client's family row, then the published history
-        readers. The install ends with the startup coverage pass that the
-        worker start runs, so the history leaves of the current UTC day and
-        of the lookahead exist before any terminal write, with or without a
-        worker. Before any migration the core reads the stored release line
-        once and refuses a build that the line does not admit. A handle of
-        ``SchemaMode.OBSERVE_ONLY`` or ``ASSUME_INITIALIZED`` runs no schema
-        statement; it reads only the release line. After a success the
-        broker does not call the core again.
+        The step is the one that the first send of the handle runs otherwise.
+        ``MIGRATE_AND_VALIDATE`` reads the stored release line, applies the
+        pending migrations of this build under the fleet schema lock, settles
+        this build's line on a database with no line, records or checks the
+        client family, and runs the startup coverage pass: ``Ok(SchemaInstalled)``.
+        ``OBSERVE_ONLY`` and ``ASSUME_INITIALIZED`` read the release line only:
+        ``Ok(SchemaInstallNotRun())``. The core keeps a success for the handle,
+        so a later call runs nothing and answers the same; a failure is not
+        kept. A cancel of the caller does not stop the step.
 
-        Raises:
-            CoreFailure: the core answered ``DatabaseOperationFailed`` with
-                ``SCHEMA_INIT_FAILED``; the exception is the core's exception
-                of the cause, with the
-                core's classification as ``retryable`` where the cause may
-                clear. The broker keeps nothing, so the next call installs
-                again.
-            CoreError: the core of this process cannot run the call.
-        """
-        if self._initialized:
-            return
-        match await self._core_handle.install_schema_async():
-            case SchemaInstalled() | SchemaInstallNotRun():
-                self._initialized = True
-            case DatabaseOperationFailed(
-                code=DatabaseErrorCode.SCHEMA_INIT_FAILED, cause=exception,
-            ):
-                raise exception
-            case DatabaseOperationFailed(code=code):
-                raise AssertionError(f'the core schema install answered the code {code}')
-            case _ as unreachable:
-                assert_never(unreachable)
+        Failures (``_schema_install_answer``):
+        - ``DatabaseReleaseLineNewer``, ``DatabaseReleaseLineNotYetAdvanced``,
+          ``DatabaseReleaseLineSuperseded``: the stored release line refuses
+          this build; nothing was written.
+        - ``DatabaseOperationFailed`` with ``SCHEMA_INIT_FAILED``: the step
+          failed (``cause`` is the core's exception of the cause, ``retryable``
+          its classification), or the core of this process cannot run the
+          call (``cause`` is the ``CoreCallRefusal``). Migrations that
+          committed before the failure stay committed.
 
-    async def ensure_schema_initialized(
-        self,
-    ) -> Result[None, DatabaseOperationFailed]:
-        """Install the schema, or check it, once per broker. Writes.
-
-        Safe to call many times and from many processes: the core guards the
-        install with the fleet schema advisory lock, and waits for another
-        installer's lock for at most the core's bound.
-
-        Returns ``Ok(None)`` on success. On failure ``DatabaseOperationFailed``
-        with ``SCHEMA_INIT_FAILED`` and its cause: the core reported the
-        install failed (``cause`` is the core's ``CoreFailure``), for
-        example a database of the other client family or one this build
-        cannot install into (not retryable), or the core of this process
-        cannot run the call (``cause`` is the ``CoreCallRefusal``). A
-        cancel of the caller does not stop the install. Raises ``ForkedAfterCoreStart`` and ``CoreStopped``
+        Raises ``ForkedAfterCoreStart`` and ``CoreStopped``
         (``call_refusal_or_raise``).
         """
         try:
-            await self._ensure_initialized()
-        except CoreFailure as exc:
-            return _schema_init_failed(exc)
+            outcome = await self._core_handle.install_schema_async()
         except CoreError as exc:
-            return _schema_init_failed(call_refusal_or_raise(exc))
-        return Ok(None)
+            return _schema_install_call_failed(call_refusal_or_raise(exc))
+        return _schema_install_answer(outcome)
+
+    def _install_schema_blocking(self) -> Result[SchemaInstall, DatabaseSchemaInstallError]:
+        """The blocking form of ``_install_schema_async``, for
+        ``Horsies.install_schema``: ``CoreHandle.install_schema`` on the calling
+        thread, with the GIL released. The same outcomes, plus
+        ``SCHEMA_INIT_FAILED`` with the ``CoreCallTimedOut`` (retryable) for a
+        call that does not end within the core's bound of a blocking call.
+
+        The caller returns ``ASYNC_CONTEXT`` first on a thread that runs an
+        event loop.
+        """
+        try:
+            outcome = self._core_handle.install_schema()
+        except CoreError as exc:
+            return _schema_install_call_failed(call_refusal_or_raise(exc))
+        return _schema_install_answer(outcome)
 
     # ----------------- Async API -----------------
 
@@ -2814,3 +2844,13 @@ class PostgresBroker:
         except CoreError as exc:
             return _close_answer(call_refusal_or_raise(exc))
         return _close_answer(None)
+
+
+class MonitoringCommandBroker(PostgresBroker):
+    """The broker of the ``web`` and ``metrics`` commands
+    (``Horsies._use_monitoring_connections``): a ``PostgresBroker`` whose core
+    handle has the pools of the ``MONITORING`` profile. A database URL with
+    no ``target_session_attrs`` connects to the first host that answers, a
+    read replica included; its listener reconnects only on a standby."""
+
+    _CORE_POOL_PROFILE: ClassVar[CorePoolProfile] = 'MONITORING'
