@@ -6,13 +6,14 @@ import asyncio
 import importlib.util
 import sys
 from dataclasses import dataclass, replace
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 import pytest
 
-from horsies import Err, Ok, ReadWaitTimeout, Succeeded, TaskSendEnqueueFailed
+from horsies import Err, Ok, ReadWaitTimeout, Succeeded, TaskSendEnqueueFailed, TaskSendPayload
 
 from faults.runner.manifest import load_manifest
 from faults.runner.model import Ok as ManifestOk
@@ -743,7 +744,7 @@ def test_wait_task_read_bounded_returns_timeout_as_data() -> None:
         to_out = asyncio.run(
             wait_task_read_bounded(
                 None,  # type: ignore[arg-type]
-                _FakeHandle(Err(ReadWaitTimeout())),  # type: ignore[arg-type]
+                _FakeHandle(Err(ReadWaitTimeout(message='timed out'))),  # type: ignore[arg-type]
                 timeout_s=0.01,
                 min_slice_ms=5,
                 slice_max_ms=10,
@@ -757,16 +758,35 @@ def test_wait_task_read_bounded_returns_timeout_as_data() -> None:
 def test_classify_producer_send_result_variants() -> None:
     assert classify_producer_send_result(Ok('handle')).kind is ProducerSendOutcomeKind.SUCCEEDED
 
-    class _FakeEnqueueErr(TaskSendEnqueueFailed):  # type: ignore[misc]
-        def __init__(self, *, retryable: bool, cause: object) -> None:
-            self.retryable = retryable
-            self.cause = cause
-
-    retryable_cls = classify_producer_send_result(Err(_FakeEnqueueErr(retryable=True, cause=TimeoutError('sync'))))
+    payload = TaskSendPayload(
+        task_name='l27_probe',
+        queue='default',
+        priority=100,
+        input_json='{}',
+        sent_at=datetime.now(timezone.utc),
+        good_until=None,
+        enqueue_delay_seconds=3600,
+        task_options=None,
+    )
+    retryable_err = TaskSendEnqueueFailed(
+        task_id=uuid4(),
+        payload=payload,
+        message='sync wait timed out',
+        retryable=True,
+        cause=TimeoutError('sync'),
+    )
+    retryable_cls = classify_producer_send_result(Err(retryable_err))
     assert retryable_cls.kind is ProducerSendOutcomeKind.RETRYABLE_ENQUEUE_FAILED
     assert retryable_cls.cause_class == 'TimeoutError'
 
-    non_retry_cls = classify_producer_send_result(Err(_FakeEnqueueErr(retryable=False, cause=ValueError('bad'))))
+    non_retry_err = TaskSendEnqueueFailed(
+        task_id=uuid4(),
+        payload=payload,
+        message='invalid enqueue',
+        retryable=False,
+        cause=ValueError('bad'),
+    )
+    non_retry_cls = classify_producer_send_result(Err(non_retry_err))
     assert non_retry_cls.kind is ProducerSendOutcomeKind.NON_RETRYABLE_ENQUEUE_FAILED
     assert non_retry_cls.cause_class == 'ValueError'
 
