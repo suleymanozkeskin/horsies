@@ -14,10 +14,10 @@
 -- and a recorded failure stops every automatic try until a settle clears it.
 --
 -- Changes:
--- - horsies_release_line: the nullable columns holder_free_seen_at, migration_failed_at, migration_failed_version,
---   migration_failed_sqlstate and migration_failure, and the CHECK horsies_release_line_advance_records (added NOT
---   VALID; migration 1025 validates it): holder_free_seen_at only in ADVANCE_REQUESTED; the four failure columns all
---   set or all NULL, and set only in MIGRATING.
+-- - horsies_release_line: the nullable column holder_free_seen_at, and the CHECK horsies_release_line_advance_records
+--   (added NOT VALID; migration 1025 validates it): holder_free_seen_at only in ADVANCE_REQUESTED. The four failure
+--   columns (migration_failed_*) and their CHECK horsies_release_line_failure_record are part of the table since
+--   migration 1012.
 -- - horsies_release_line_records: new. The read of the two records; horsies_release_line_state keeps its
 --   columns.
 -- - horsies_request_line_advance: ADVANCE_REQUESTED from p_from_line to p_to_line also clears holder_free_seen_at (a
@@ -30,31 +30,19 @@
 -- Rules of the file, as migration 1000: objects in the current schema, no transaction control. The comment above each
 -- function is its contract.
 --
--- Locks: the five ADD COLUMN (nullable, no default) and ADD CONSTRAINT ... NOT VALID take ACCESS EXCLUSIVE on
+-- Locks: the ADD COLUMN (nullable, no default) and the ADD CONSTRAINT ... NOT VALID take ACCESS EXCLUSIVE on
 -- horsies_release_line until the migration commits; none of them reads a row, so the lock is held for catalog work
 -- only. Fence calls and liveness takes wait behind it for that time. The function replacements lock only their own
 -- catalog rows. The migration writes no row.
 
 ALTER TABLE horsies_release_line
-    ADD COLUMN holder_free_seen_at timestamp with time zone,
-    ADD COLUMN migration_failed_at timestamp with time zone,
-    ADD COLUMN migration_failed_version bigint,
-    ADD COLUMN migration_failed_sqlstate text,
-    ADD COLUMN migration_failure text;
+    ADD COLUMN holder_free_seen_at timestamp with time zone;
 
 -- holder_free_seen_at: the first time a read of a worker found the advance request with no holder; NULL while no
 -- such read happened since the request, or since a run of the command held it again. Set only in ADVANCE_REQUESTED.
--- migration_failed_*: the last advance migration that the server refused with a permanent error, in MIGRATING: when,
--- its version, its SQLSTATE (five characters) and the error text (1 to 1024 characters). All four or none.
 ALTER TABLE horsies_release_line
     ADD CONSTRAINT horsies_release_line_advance_records CHECK (
-        (holder_free_seen_at IS NULL OR state = 'ADVANCE_REQUESTED')
-        AND num_nulls(migration_failed_at, migration_failed_version, migration_failed_sqlstate, migration_failure)
-            IN (0, 4)
-        AND (migration_failed_at IS NULL OR state = 'MIGRATING')
-        AND (migration_failed_version IS NULL OR migration_failed_version >= 1000)
-        AND (migration_failed_sqlstate IS NULL OR migration_failed_sqlstate ~ '^[0-9A-Z]{5}$')
-        AND (migration_failure IS NULL OR char_length(migration_failure) BETWEEN 1 AND 1024)
+        holder_free_seen_at IS NULL OR state = 'ADVANCE_REQUESTED'
     ) NOT VALID;
 
 -- horsies_release_line_records: the abandonment record and the failure record of the stored release line.

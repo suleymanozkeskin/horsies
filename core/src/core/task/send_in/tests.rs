@@ -192,8 +192,9 @@ fn the_send_in_statement_casts_each_parameter_to_its_declared_type() {
     let text = positional_sql(&SEND_IN).expect("the statement declares its parameters");
     assert!(text.starts_with(
         "SELECT outcome, holder_task_id, class_key, found_installation_id, stored_state, \
-         stored_settled_line, stored_target_line FROM horsies_send_in($1::int4, $2::uuid, \
-         $3::uuid,"
+         stored_settled_line, stored_target_line, migration_failed_at, \
+         migration_failed_version, migration_failed_sqlstate, migration_failure \
+         FROM horsies_send_in($1::int4, $2::uuid, $3::uuid,"
     ));
     assert!(text.contains("$17::bigint::integer"), "{text}");
     assert!(

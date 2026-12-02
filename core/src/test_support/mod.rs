@@ -155,37 +155,69 @@ pub(crate) async fn begin_requested_advance(
         .expect("commit the start of the advance migrations");
 }
 
+/// The statements that leave the stored stage `MIGRATING` from the line
+/// before this build's line to this line, and the fence naming that stage.
+fn migrating_to_this_build_statements() -> String {
+    let from = crate::broker::release_line::RELEASE_LINE.as_sql() - 1;
+    assert!(from >= 1, "this build's line is 1; no older line exists");
+    format!(
+        "UPDATE horsies_release_line \
+         SET state = 'MIGRATING', settled_line = {from}, target_line = {own}, \
+             requested_at = now(), requested_by = 'release line test', migrating_at = now();
+         SELECT horsies_release_line_fence_migrating({from}, {own});",
+        own = crate::broker::release_line::RELEASE_LINE.as_sql(),
+    )
+}
+
+/// The statement that records a refused migration of the advance to this
+/// build's line: version 1024, SQLSTATE `23505`, the text `a test refusal`.
+const RECORD_THE_REFUSED_MIGRATION_SQL: &str =
+    "SELECT horsies_record_line_migration_failure($1, 1024, '23505', 'a test refusal')";
+
 /// The database of `pool` as an advance from the line before this build's
 /// line to this line that migrates: the stored stage is `MIGRATING`, and the
 /// fence admits no line (this build's line answers `55H02`) and names that
 /// stage (`horsies_release_line_fence_migrating`), as
 /// `horsies_begin_line_migration` leaves it.
 pub(crate) async fn migrating_to_this_build_behind_the_fence(pool: &sql::TestPool) {
-    let from = crate::broker::release_line::RELEASE_LINE.as_sql() - 1;
-    assert!(from >= 1, "this build's line is 1; no older line exists");
-    sql::raw_sql(&format!(
-        "UPDATE horsies_release_line \
-         SET state = 'MIGRATING', settled_line = {from}, target_line = {own}, \
-             requested_at = now(), requested_by = 'release line test', migrating_at = now();
-         SELECT horsies_release_line_fence_migrating({from}, {own});",
-        own = crate::broker::release_line::RELEASE_LINE.as_sql(),
-    ))
-    .execute(pool)
-    .await
-    .expect("move the stored line to MIGRATING to this build's line");
+    sql::raw_sql(&migrating_to_this_build_statements())
+        .execute(pool)
+        .await
+        .expect("move the stored line to MIGRATING to this build's line");
 }
 
 /// Records a refused migration of the advance to this build's line on
 /// `pool`: version 1024, SQLSTATE `23505`, the text `a test refusal`.
 pub(crate) async fn record_the_refused_migration(pool: &sql::TestPool) {
-    let recorded: String = sql::query_scalar(
-        "SELECT horsies_record_line_migration_failure($1, 1024, '23505', 'a test refusal')",
-    )
-    .bind(crate::broker::release_line::RELEASE_LINE.as_sql())
-    .fetch_one(pool)
-    .await
-    .expect("record a refused migration");
+    let recorded: String = sql::query_scalar(RECORD_THE_REFUSED_MIGRATION_SQL)
+        .bind(crate::broker::release_line::RELEASE_LINE.as_sql())
+        .fetch_one(pool)
+        .await
+        .expect("record a refused migration");
     assert_eq!(recorded, "RECORDED");
+}
+
+/// [`migrating_to_this_build_behind_the_fence`] and
+/// [`record_the_refused_migration`] in one transaction: no reader sees the
+/// advance migrating with no record.
+pub(crate) async fn migrating_to_this_build_with_the_refused_migration_recorded(
+    pool: &sql::TestPool,
+) {
+    let mut transaction = pool.begin().await.expect("begin the transition");
+    sql::raw_sql(&migrating_to_this_build_statements())
+        .execute(&mut transaction)
+        .await
+        .expect("move the stored line to MIGRATING to this build's line");
+    let recorded: String = sql::query_scalar(RECORD_THE_REFUSED_MIGRATION_SQL)
+        .bind(crate::broker::release_line::RELEASE_LINE.as_sql())
+        .fetch_one(&mut transaction)
+        .await
+        .expect("record a refused migration");
+    assert_eq!(recorded, "RECORDED");
+    transaction
+        .commit()
+        .await
+        .expect("commit the migrating line with its record");
 }
 
 /// The sessions of the pool that [`migrated_pool`] returns.

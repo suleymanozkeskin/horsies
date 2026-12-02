@@ -11,9 +11,11 @@
 --
 -- Changes:
 -- - horsies_release_line: new table, at most one row: the settled line, and the advance in progress (requested or
---   migrating). This migration writes no row: the install writes the first row, SETTLED at the line of its own
---   build, in the transaction of the last migration that it applies (horsies_settle_first_line). Until then the fence
---   admits no line.
+--   migrating). The table also holds the record of a refused advance migration (migration_failed_at,
+--   migration_failed_version, migration_failed_sqlstate, migration_failure; all NULL until a failure is recorded).
+--   This migration writes no row: the install writes the first row, SETTLED at the line of its own build, in the
+--   transaction of the last migration that it applies (horsies_settle_first_line). Until then the fence admits no
+--   line.
 -- - horsies_release_line_advance_key, horsies_release_line_fence_answer, horsies_release_line_fence_stage,
 --   horsies_release_line_fence, horsies_release_line_fence_admitting, horsies_release_line_fence_migrating,
 --   horsies_release_line_admit_write, horsies_release_line_state,
@@ -53,6 +55,9 @@
 --   migrating_at are set.
 -- requested_by is the run identity of the advance request (host, process id, start time): at most 512 characters
 -- (declared: a host name of at most 253 characters, a process id and a timestamp fit with room).
+-- migration_failed_*: the last advance migration that the server refused with a permanent error, in MIGRATING: when,
+-- its version, its SQLSTATE (five characters) and the error text (1 to 1024 characters). All four or none (the CHECK
+-- horsies_release_line_failure_record).
 CREATE TABLE horsies_release_line (
     only_row boolean NOT NULL,
     state text NOT NULL,
@@ -62,6 +67,10 @@ CREATE TABLE horsies_release_line (
     requested_at timestamp with time zone,
     requested_by text,
     migrating_at timestamp with time zone,
+    migration_failed_at timestamp with time zone,
+    migration_failed_version bigint,
+    migration_failed_sqlstate text,
+    migration_failure text,
     CONSTRAINT horsies_release_line_pkey PRIMARY KEY (only_row),
     CONSTRAINT horsies_release_line_only_row CHECK (only_row),
     CONSTRAINT horsies_release_line_state_known CHECK (state IN ('SETTLED', 'ADVANCE_REQUESTED', 'MIGRATING')),
@@ -71,6 +80,13 @@ CREATE TABLE horsies_release_line (
     ),
     CONSTRAINT horsies_release_line_requested_by_length CHECK (
         requested_by IS NULL OR char_length(requested_by) BETWEEN 1 AND 512
+    ),
+    CONSTRAINT horsies_release_line_failure_record CHECK (
+        num_nulls(migration_failed_at, migration_failed_version, migration_failed_sqlstate, migration_failure) IN (0, 4)
+        AND (migration_failed_at IS NULL OR state = 'MIGRATING')
+        AND (migration_failed_version IS NULL OR migration_failed_version >= 1000)
+        AND (migration_failed_sqlstate IS NULL OR migration_failed_sqlstate ~ '^[0-9A-Z]{5}$')
+        AND (migration_failure IS NULL OR char_length(migration_failure) BETWEEN 1 AND 1024)
     ),
     CONSTRAINT horsies_release_line_shape CHECK (
         CASE state

@@ -418,8 +418,7 @@ async fn a_recorded_failed_advance_to_the_worker_s_line_ends_its_run_with_migrat
     .await
     .expect("the worker takes its liveness lock");
 
-    crate::test_support::migrating_to_this_build_behind_the_fence(&pool).await;
-    crate::test_support::record_the_refused_migration(&pool).await;
+    crate::test_support::migrating_to_this_build_with_the_refused_migration_recorded(&pool).await;
     let ended = tokio::time::timeout(STOP_BOUND, run)
         .await
         .expect("the worker stops within the bound")

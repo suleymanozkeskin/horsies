@@ -219,8 +219,8 @@ fn the_read_carries_the_line_the_installation_the_source_and_the_class() {
             StatementValue::Text(CLASS.to_owned()),
         ]
     );
-    assert_eq!(read.statement().columns().len(), 24);
-    assert_eq!(&read.statement().columns()[5..], &RERUN_READ_COLUMNS[..]);
+    assert_eq!(read.statement().columns().len(), 28);
+    assert_eq!(&read.statement().columns()[9..], &RERUN_READ_COLUMNS[..]);
     assert_eq!(read.command_id(), command_id());
 }
 

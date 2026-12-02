@@ -327,7 +327,11 @@ CREATE FUNCTION horsies_rerun_in(
     found_installation_id uuid,
     stored_state text,
     stored_settled_line integer,
-    stored_target_line integer
+    stored_target_line integer,
+    migration_failed_at timestamp with time zone,
+    migration_failed_version bigint,
+    migration_failed_sqlstate text,
+    migration_failure text
 )
     LANGUAGE plpgsql VOLATILE
     AS $$
@@ -507,7 +511,11 @@ CREATE FUNCTION horsies_rerun_in_refusal(
     found_installation_id uuid,
     stored_state text,
     stored_settled_line integer,
-    stored_target_line integer
+    stored_target_line integer,
+    migration_failed_at timestamp with time zone,
+    migration_failed_version bigint,
+    migration_failed_sqlstate text,
+    migration_failure text
 )
     LANGUAGE plpgsql VOLATILE
     AS $$

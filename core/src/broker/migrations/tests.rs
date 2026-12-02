@@ -6186,7 +6186,7 @@ fn advance_self_healing_position() -> usize {
 /// beyond a catalog change (`Online`), and its checksum is SHA-384 of its
 /// file. Its text names no schema, holds no transaction control, builds no
 /// index and writes no row at the top level. It alters only
-/// `horsies_release_line` (five nullable columns, and the CHECK
+/// `horsies_release_line` (one nullable column, and the CHECK
 /// `horsies_release_line_advance_records` added `NOT VALID`), replaces four
 /// functions of the line in place, creates three and drops none. Migration
 /// 1025 follows it.

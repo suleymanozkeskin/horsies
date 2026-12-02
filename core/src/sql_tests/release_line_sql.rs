@@ -234,11 +234,23 @@ fn failure_answer_sql(function: &CallerTransactionFunction, line: i32) -> String
     )
 }
 
+/// Records a refused migration of the advance to `to_line`.
+fn record_failure_to_sql(to_line: i32) -> String {
+    format!(
+        "SELECT horsies_record_line_migration_failure({to_line}, 1024, '23505', 'a test refusal')"
+    )
+}
+
 /// Records a refused migration of the advance to the next line.
 fn record_failure_sql() -> String {
+    record_failure_to_sql(own_line() + 1)
+}
+
+/// Requests the advance from `from_line` to `to_line`; answers its outcome.
+fn request_between_sql(from_line: i32, to_line: i32) -> String {
     format!(
-        "SELECT horsies_record_line_migration_failure({}, 1024, '23505', 'a test refusal')",
-        own_line() + 1
+        "SELECT outcome FROM horsies_request_line_advance({from_line}, {to_line}, \
+         'release line sql test')"
     )
 }
 
@@ -344,6 +356,105 @@ async fn a_rerun_in_refusal_refused_as_not_yet_advanced_carries_the_failure_reco
             arguments_after_the_line: 6,
         },
     )
+    .await;
+}
+
+/// A REPEATABLE READ transaction whose snapshot holds the failure of the
+/// advance from this build's line to the next line (MIGRATING, recorded)
+/// calls `function` after that advance settled and the advance from the
+/// next line to the one after it began its migrations: the refusal stands
+/// as not yet advanced with no failure columns. The failure of the older
+/// advance is not the failure of the advance that migrates.
+async fn a_refusal_names_no_failure_of_an_older_advance_in_its_snapshot(
+    function: CallerTransactionFunction,
+) {
+    let database = BaselineDatabase::create(&[]).await;
+    let (caller, operator) = (database.session().await, database.session().await);
+    operator
+        .run_script("a bounded lock wait", TRANSITION_LOCK_WAIT_SQL)
+        .await;
+    let (own, next, after_next) = (own_line(), own_line() + 1, own_line() + 2);
+    assert_eq!(text_of(&operator, &request_sql()).await, "REQUESTED");
+    assert_eq!(text_of(&operator, &begin_sql()).await, "MIGRATING");
+    assert_eq!(text_of(&operator, &record_failure_sql()).await, "RECORDED");
+    let name = function.name;
+
+    caller
+        .run_script(
+            "an old snapshot",
+            "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1;",
+        )
+        .await;
+    assert_eq!(text_of(&operator, &settle_sql()).await, "SETTLED");
+    assert_eq!(
+        text_of(&operator, &request_between_sql(next, after_next)).await,
+        "REQUESTED"
+    );
+    assert_eq!(
+        text_of(
+            &operator,
+            &format!("SELECT horsies_begin_line_migration({after_next})")
+        )
+        .await,
+        "MIGRATING"
+    );
+
+    assert_eq!(
+        text_of(&caller, ROW_SQL).await,
+        format!("MIGRATING:{own}"),
+        "{name}: the snapshot holds the older advance"
+    );
+    assert_eq!(
+        text_of(&caller, &failure_answer_sql(&function, after_next)).await,
+        "RELEASE_LINE_NOT_YET_ADVANCED:-",
+        "{name}: the failure of the older advance"
+    );
+    caller.run_script("ROLLBACK", "ROLLBACK").await;
+
+    assert_eq!(
+        text_of(&operator, &record_failure_to_sql(after_next)).await,
+        "RECORDED"
+    );
+    assert_eq!(
+        text_of(&caller, &failure_answer_sql(&function, after_next)).await,
+        "RELEASE_LINE_NOT_YET_ADVANCED:1024:23505:a test refusal",
+        "{name}: a new statement after the record of the advance that migrates"
+    );
+}
+
+#[tokio::test]
+async fn a_send_in_refused_with_an_older_snapshot_names_no_failure_of_an_older_advance() {
+    a_refusal_names_no_failure_of_an_older_advance_in_its_snapshot(CallerTransactionFunction {
+        name: "horsies_send_in",
+        arguments_after_the_line: 25,
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_rerun_in_read_refused_with_an_older_snapshot_names_no_failure_of_an_older_advance() {
+    a_refusal_names_no_failure_of_an_older_advance_in_its_snapshot(CallerTransactionFunction {
+        name: "horsies_rerun_in_read",
+        arguments_after_the_line: 3,
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_rerun_in_refused_with_an_older_snapshot_names_no_failure_of_an_older_advance() {
+    a_refusal_names_no_failure_of_an_older_advance_in_its_snapshot(CallerTransactionFunction {
+        name: "horsies_rerun_in",
+        arguments_after_the_line: 24,
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_rerun_in_refusal_refused_with_an_older_snapshot_names_no_failure_of_an_older_advance() {
+    a_refusal_names_no_failure_of_an_older_advance_in_its_snapshot(CallerTransactionFunction {
+        name: "horsies_rerun_in_refusal",
+        arguments_after_the_line: 6,
+    })
     .await;
 }
 

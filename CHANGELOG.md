@@ -744,9 +744,11 @@ and there is no migration contract between pre-1.0 versions.
   `migration_failed_sqlstate`, `migration_failure`); while it is recorded,
   no worker tries the advance again (the start is refused as
   `RELEASE_LINE_MIGRATION_FAILED`, exit 1), `horsies upgrade` still tries it,
-  and its settle clears the record. Migration 1024 adds the five columns,
-  the CHECK `horsies_release_line_advance_records` (`NOT VALID`) and the
-  functions `horsies_release_line_records`,
+  and its settle clears the record. Migration 1012 creates the four failure columns with
+  the table `horsies_release_line`, with the CHECK
+  `horsies_release_line_failure_record`. Migration 1024 adds the column
+  `holder_free_seen_at`, the CHECK `horsies_release_line_advance_records`
+  (`NOT VALID`) and the functions `horsies_release_line_records`,
   `horsies_withdraw_abandoned_line_advance` and
   `horsies_record_line_migration_failure`, and replaces
   `horsies_request_line_advance`, `horsies_begin_line_migration`,
