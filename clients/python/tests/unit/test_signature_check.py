@@ -20,6 +20,7 @@ import dataclasses
 import datetime
 import decimal
 import enum
+import functools
 import pathlib
 import uuid
 from typing import (
@@ -1050,6 +1051,55 @@ class _ComputedBytes(BaseModel):
         return b'abc'
 
 
+class _DeferredComputedInt(BaseModel):
+    model_config = ConfigDict(defer_build=True)
+
+    name: str
+
+    @computed_field
+    @property
+    def size(self) -> int:
+        return len(self.name)
+
+
+class _DeferredComputedBytes(BaseModel):
+    model_config = ConfigDict(defer_build=True)
+
+    name: str
+
+    @computed_field
+    @property
+    def raw(self) -> bytes:
+        return b'abc'
+
+
+@pydantic.dataclasses.dataclass(config=ConfigDict(defer_build=True))
+class _DeferredCachedBytes:
+    name: str
+
+    @computed_field
+    @functools.cached_property
+    def raw(self) -> bytes:
+        return b'abc'
+
+
+@pydantic.dataclasses.dataclass(config=ConfigDict(defer_build=True))
+class _DeferredCachedInt:
+    name: str
+
+    @computed_field
+    @functools.cached_property
+    def size(self) -> int:
+        return len(self.name)
+
+
+class _TypeNamedFieldWithSeconds(BaseModel):
+    model_config = ConfigDict(ser_json_temporal='seconds')
+
+    type: str
+    at: datetime.datetime
+
+
 class _ComputedInt(BaseModel):
     name: str
 
@@ -1168,6 +1218,35 @@ class TestWireShapesNoValueCanCross:
     def test_pydantic_dataclass_computed_field_returning_json_value_accepted(self) -> None:
         def f() -> Result[_PydanticComputedJsonValue, TaskError]: ...
         _check(f)
+
+    def test_deferred_model_computed_field_returning_bytes_rejected(self) -> None:
+        def f() -> Result[_DeferredComputedBytes, TaskError]: ...
+        with pytest.raises(
+            SignatureValidationError,
+            match="BaseModel computed field '_DeferredComputedBytes.raw'",
+        ):
+            _check(f)
+
+    def test_deferred_model_computed_field_returning_int_accepted(self) -> None:
+        def f() -> Result[_DeferredComputedInt, TaskError]: ...
+        _check(f)
+
+    def test_deferred_dataclass_cached_property_returning_bytes_rejected(self) -> None:
+        def f() -> Result[_DeferredCachedBytes, TaskError]: ...
+        with pytest.raises(
+            SignatureValidationError,
+            match="dataclass computed field '_DeferredCachedBytes.raw'",
+        ):
+            _check(f)
+
+    def test_deferred_dataclass_cached_property_returning_int_accepted(self) -> None:
+        def f() -> Result[_DeferredCachedInt, TaskError]: ...
+        _check(f)
+
+    def test_serializer_setting_found_in_a_model_with_a_field_named_type(self) -> None:
+        def f() -> Result[_TypeNamedFieldWithSeconds, TaskError]: ...
+        with pytest.raises(SignatureValidationError, match='ser_json_temporal'):
+            _check(f)
 
     def test_computed_field_returning_int_accepted(self) -> None:
         def f() -> Result[_ComputedInt, TaskError]: ...

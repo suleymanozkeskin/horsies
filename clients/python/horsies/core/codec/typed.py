@@ -14,12 +14,14 @@ that lands in phases 3-6.
 from __future__ import annotations
 
 import dataclasses
+import functools
 import math
 import re
 import types
 from collections import deque
 from collections.abc import Iterable
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import (
     Any,
     Final,
@@ -33,6 +35,7 @@ from typing import (
 )
 
 from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic.fields import ComputedFieldInfo
 from pydantic_core import (
     ErrorDetails,
     PydanticSerializationError,
@@ -665,10 +668,11 @@ def _lost_field(
     finds a field that did not come from the wire and whose value changed: that is
     an excluded field, or a serializer that drops a field.
 
-    Below a dataclass field, `compared_field` names that field, and the written
-    value and the read value must be equal at every leaf, container length and
-    dict key. This finds a field that the constructor does not take (`init=False`) and a
-    `__post_init__` that changes a field.
+    Below a field of a record (a model or a dataclass), `compared_field` names that
+    field, and the written value and the read value must be equal at every leaf,
+    container length and dict key. This finds a field that the constructor does
+    not take (`init=False`), a `__post_init__` or a validator that changes a
+    field, and a field that the serializer changes.
 
     `read` was built from a JSON value, so the walk ends. The bound states that.
 
@@ -705,11 +709,28 @@ def _lost_field(
                 if lost is not None:
                     return lost
         return None
-    if compared_field is not None and (
-        held != read or isinstance(held, bool) != isinstance(read, bool)
-    ):
+    if compared_field is not None and _leaves_differ(held, read):
         return f'{compared_field} differs at the read-back'
     return None
+
+
+def _leaves_differ(held: object, read: object) -> bool:
+    """True when two leaves are not the same value.
+
+    A `bool` and an `int` differ. `Decimal` NaN values compare by kind: a quiet
+    NaN equals a quiet NaN, a signalling NaN equals a signalling NaN, and no NaN
+    equals a number. `!=` is true for two quiet NaN values and raises for a
+    signalling NaN, so a NaN is not compared with `!=`.
+    """
+    if isinstance(held, bool) != isinstance(read, bool):
+        return True
+    held_nan = isinstance(held, Decimal) and held.is_nan()
+    read_nan = isinstance(read, Decimal) and read.is_nan()
+    if held_nan or read_nan:
+        if not (held_nan and read_nan):
+            return True
+        return cast(Decimal, held).is_snan() != cast(Decimal, read).is_snan()
+    return bool(held != read)
 
 
 def _lost_record_field(
@@ -721,17 +742,21 @@ def _lost_record_field(
 ) -> str | None:
     """`_lost_field` for two records: a model or a dataclass.
 
-    `compared_field` is the name of the dataclass field that holds these records,
-    or None when no dataclass is above. A model below a dataclass keeps it, with
-    the model's field name added, so the comparison reaches every leaf.
+    `compared_field` is the name of the field that holds these records, or None
+    for the top record of the value. A record below a field keeps that name, with
+    its own field name added, so the comparison reaches every leaf. The read-back
+    holds the declared class, so a written class that is not a subclass of it
+    was changed.
 
     Returns:
         The class and the field that lost data, or None.
     """
-    if (
-        compared_field is not None
-        and not issubclass(type(held), type(read))
-    ):
+    if not issubclass(type(held), type(read)):
+        if compared_field is None:
+            return (
+                f'{type(held).__name__} changed its class to '
+                f'{type(read).__name__} at the read-back'
+            )
         return f'{compared_field} changed its class at the read-back'
     extra = _field_names(held) - _field_names(read)
     if extra:
@@ -741,7 +766,7 @@ def _lost_record_field(
         )
     if isinstance(read, BaseModel):
         for name in set(type(read).model_fields) - read.model_fields_set:
-            if getattr(held, name, None) != getattr(read, name):
+            if _leaves_differ(getattr(held, name, None), getattr(read, name)):
                 return f'{type(read).__name__}.{name} is not written, so a reader loses it'
     class_name = type(read).__name__
     for name in _field_names(read):
@@ -1872,14 +1897,40 @@ def dataclass_wire_fields(
     return dataclasses.fields(dataclass_type)
 
 
+def _computed_return_type(info: ComputedFieldInfo) -> object:
+    """The return type of one `computed_field`.
+
+    Pydantic holds `PydanticUndefined` as the return type until the schema is
+    built (`defer_build=True`, an unresolved forward reference). The annotation
+    of the wrapped callable gives it then. The callable is `fget` of a
+    `property`, `func` of a `functools.cached_property`, or the wrapped object.
+
+    Raises:
+        NameError: the return annotation names a type that does not exist.
+        TypeError: the return annotation is not a type form.
+    """
+    if info.return_type is not PydanticUndefined:
+        return info.return_type
+    wrapped = info.wrapped_property
+    match wrapped:
+        case property():
+            function: object = wrapped.fget
+        case functools.cached_property():
+            function = wrapped.func
+        case _:
+            function = wrapped
+    if function is None or not callable(function):
+        return Any
+    hints = get_type_hints(function, include_extras=True)
+    return hints.get('return', Any)
+
+
 def computed_field_types(record_type: type[Any]) -> dict[str, object]:
     """The return type of each `computed_field` of a model or a pydantic dataclass.
 
     A computed field is written on the wire and never read back, so its type
-    decides what the dump can hold. A stdlib dataclass has none.
-
-    A pydantic dataclass whose schema is not built yet holds `PydanticUndefined`
-    as the return type. The annotation of the property gives it then.
+    decides what the dump can hold. A stdlib dataclass has none. A record whose
+    schema is not built yet gives the same types as a built one.
 
     Raises:
         NameError: the return annotation names a type that does not exist.
@@ -1887,22 +1938,50 @@ def computed_field_types(record_type: type[Any]) -> dict[str, object]:
     """
     if issubclass(record_type, BaseModel):
         return {
-            name: info.return_type
+            name: _computed_return_type(info)
             for name, info in record_type.model_computed_fields.items()
         }
     decorators = getattr(record_type, '__pydantic_decorators__', None)
     if decorators is None:
         return {}
-    types_by_name: dict[str, object] = {}
-    for name, decorator in decorators.computed_fields.items():
-        return_type: object = decorator.info.return_type
-        if return_type is PydanticUndefined:
-            hints = get_type_hints(
-                decorator.info.wrapped_property.fget, include_extras=True,
-            )
-            return_type = hints.get('return', Any)
-        types_by_name[name] = return_type
-    return types_by_name
+    return {
+        name: _computed_return_type(decorator.info)
+        for name, decorator in decorators.computed_fields.items()
+    }
+
+
+MAX_FENCE_TYPE_DEPTH: Final = 32
+"""Bound of the walk in `_can_hold_json_value` over a type annotation."""
+
+
+def _can_hold_json_value(annotation: object, depth: int = 0) -> bool:
+    """True when a value of this type can hold a `JsonValue` position.
+
+    The fence reads a value only when this is true, so a property of a plain type
+    (`int`, `str`, `bytes`) runs once, in the dump. A record, a bare `Any` or a
+    walk deeper than `MAX_FENCE_TYPE_DEPTH` counts as able to hold one: reading
+    the value is the safe side.
+    """
+    if annotation is JsonValue:
+        return True
+    if depth >= MAX_FENCE_TYPE_DEPTH:
+        return True
+    if annotation is Any:
+        return True
+    if isinstance(annotation, type) and not get_args(annotation):
+        return issubclass(annotation, BaseModel) or dataclasses.is_dataclass(annotation)
+    if get_origin(annotation) is Literal:
+        return False
+    args = get_args(annotation)
+    if not args:
+        return True
+    if hasattr(annotation, '__metadata__'):
+        return _can_hold_json_value(args[0], depth + 1)
+    return any(
+        _can_hold_json_value(arg, depth + 1)
+        for arg in args
+        if arg is not Ellipsis and arg is not type(None)
+    )
 
 
 def _fence_computed_fields(
@@ -1910,9 +1989,10 @@ def _fence_computed_fields(
     record_type: type,
     visited: frozenset[type],
 ) -> None:
-    """Run the fence on each computed field of `value`.
+    """Run the fence on each computed field of `value` that can hold a `JsonValue`.
 
-    The dump reads the property too, so a property runs once more here.
+    The dump reads the property too, so such a property runs once more here. A
+    property of a type that cannot hold one runs only in the dump.
     """
     try:
         field_types = computed_field_types(record_type)
@@ -1921,7 +2001,8 @@ def _fence_computed_fields(
         # the type, and the dump surfaces a concrete error for a bad annotation.
         return
     for name, field_type in field_types.items():
-        _apply_json_value_fence(getattr(value, name), field_type, visited)
+        if _can_hold_json_value(field_type):
+            _apply_json_value_fence(getattr(value, name), field_type, visited)
 
 
 def _dataclass_hints(dc: type) -> dict[str, object]:

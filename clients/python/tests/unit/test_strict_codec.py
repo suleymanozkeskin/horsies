@@ -13,6 +13,7 @@ import dataclasses
 import datetime
 import decimal
 import enum
+import functools
 import json
 import uuid
 from typing import Annotated, Any, Literal, Optional, cast
@@ -63,6 +64,7 @@ from horsies.core.codec.typed import (
     encode_value,
     reportable_error,
 )
+from horsies.core.codec.typed import _leaves_differ
 from horsies.core.codec.validation_errors import ValueValidationError
 from horsies.core.errors import HorsiesErrorCode
 from horsies.core.models.payload import PayloadPolicy
@@ -1389,3 +1391,194 @@ def test_json_text_of_a_refused_error_is_valid() -> None:
     )
 
     assert json.loads(json.dumps(wire))['err']['error_code'] == 'X'
+
+
+class DecimalWithNan(BaseModel):
+    amount: decimal.Decimal = Field(allow_inf_nan=True)
+
+
+class AnyCount(BaseModel):
+    count: int
+
+
+class OtherCount(BaseModel):
+    count: int
+
+
+COMPUTED_CALLS: list[str] = []
+
+
+class CountsItsCalls(BaseModel):
+    name: str
+
+    @computed_field
+    @property
+    def size(self) -> int:
+        COMPUTED_CALLS.append('size')
+        return len(self.name)
+
+    @computed_field
+    @property
+    def label(self) -> str:
+        COMPUTED_CALLS.append('label')
+        return self.name
+
+
+class HoldsCountingModel(BaseModel):
+    inner: CountsItsCalls
+
+
+class DeferredJson(BaseModel):
+    model_config = ConfigDict(defer_build=True)
+
+    name: str
+    payload: object = None
+
+    @computed_field
+    @property
+    def extra(self) -> JsonValue:
+        return cast('JsonValue', self.payload)
+
+
+class DeferredCounting(BaseModel):
+    model_config = ConfigDict(defer_build=True)
+
+    name: str
+
+    @computed_field
+    @property
+    def size(self) -> int:
+        COMPUTED_CALLS.append('deferred-size')
+        return len(self.name)
+
+
+@pydantic.dataclasses.dataclass(config=ConfigDict(defer_build=True))
+class DeferredCachedJson:
+    name: str
+    payload: object = None
+
+    @computed_field
+    @functools.cached_property
+    def extra(self) -> JsonValue:
+        return cast('JsonValue', self.payload)
+
+
+@pytest.mark.unit
+class TestNanDecimalsCompared:
+    @pytest.mark.parametrize('text', ['NaN', 'Infinity'])
+    def test_a_quiet_nan_and_an_infinity_pass_when_the_read_equals_the_write(
+        self, text: str,
+    ) -> None:
+        result = encode_and_read_back(
+            DecimalWithNan(amount=decimal.Decimal(text)), DecimalWithNan,
+        )
+
+        assert is_ok(result)
+
+    def test_a_signalling_nan_passes_without_an_arithmetic_error(self) -> None:
+        result = encode_and_read_back(
+            DecimalWithNan(amount=decimal.Decimal('sNaN')), DecimalWithNan,
+        )
+
+        assert is_ok(result)
+
+    def test_a_number_that_reads_back_as_another_number_is_still_found(self) -> None:
+        assert _leaves_differ(decimal.Decimal('1'), decimal.Decimal('2'))
+        assert _leaves_differ(decimal.Decimal('NaN'), decimal.Decimal('sNaN'))
+        assert _leaves_differ(decimal.Decimal('sNaN'), decimal.Decimal('1'))
+
+
+@pytest.mark.unit
+class TestTopRecordClassCompared:
+    def test_a_model_that_the_union_reads_as_its_first_member_is_found(self) -> None:
+        result = encode_and_read_back(OtherCount(count=1), AnyCount | OtherCount)
+
+        assert is_err(result)
+        assert isinstance(result.err_value, FieldsLost)
+        assert 'OtherCount changed its class to AnyCount' in result.err_value.detail
+
+    def test_the_same_below_a_list_is_found(self) -> None:
+        result = encode_and_read_back(
+            [OtherCount(count=1)], list[AnyCount | OtherCount],
+        )
+
+        assert is_err(result)
+        assert isinstance(result.err_value, FieldsLost)
+
+    def test_a_subclass_of_the_declared_class_is_accepted(self) -> None:
+        result = encode_and_read_back(SameSub(n=1), Note)
+
+        assert is_ok(result)
+
+
+@pytest.mark.unit
+class TestComputedFieldRunsOnce:
+    def test_a_property_of_a_plain_type_runs_once_in_the_encode(self) -> None:
+        COMPUTED_CALLS.clear()
+
+        result = encode_and_read_back(CountsItsCalls(name='ab'), CountsItsCalls)
+
+        assert is_ok(result)
+        assert COMPUTED_CALLS.count('size') == 1
+        assert COMPUTED_CALLS.count('label') == 1
+
+    def test_a_property_of_a_model_below_a_field_runs_once_in_the_encode(self) -> None:
+        COMPUTED_CALLS.clear()
+
+        result = encode_and_read_back(
+            HoldsCountingModel(inner=CountsItsCalls(name='ab')), HoldsCountingModel,
+        )
+
+        assert is_ok(result)
+        assert COMPUTED_CALLS.count('size') == 1
+
+
+@pytest.mark.unit
+class TestDeferredBuildFenced:
+    @pytest.mark.parametrize('data', [b'xy', decimal.Decimal('1.1'), (1, 2)])
+    def test_a_deferred_model_with_a_non_native_computed_json_value_is_fenced(
+        self, data: object,
+    ) -> None:
+        value = DeferredJson.model_construct(name='a', payload=data)
+
+        result = encode_and_read_back(value, DeferredJson)
+
+        assert is_err(result)
+        assert isinstance(result.err_value, EncodeRefused)
+        assert isinstance(result.err_value.cause, StrictJsonError)
+
+    def test_a_deferred_model_with_a_native_computed_json_value_is_accepted(self) -> None:
+        result = encode_and_read_back(
+            DeferredJson(name='a', payload={'k': [1]}), DeferredJson,
+        )
+
+        assert is_ok(result)
+
+    def test_a_deferred_model_property_of_a_plain_type_runs_once(self) -> None:
+        COMPUTED_CALLS.clear()
+
+        result = encode_and_read_back(DeferredCounting(name='ab'), DeferredCounting)
+
+        assert is_ok(result)
+        assert COMPUTED_CALLS.count('deferred-size') == 1
+
+    @pytest.mark.parametrize('data', [b'xy', (1, 2)])
+    def test_a_cached_property_of_a_deferred_dataclass_is_fenced(
+        self, data: object,
+    ) -> None:
+        result = encode_and_read_back(
+            DeferredCachedJson(name='a', payload=data), DeferredCachedJson,
+        )
+
+        assert is_err(result)
+        assert isinstance(result.err_value, EncodeRefused)
+        assert isinstance(result.err_value.cause, StrictJsonError)
+
+    def test_a_cached_property_of_a_deferred_dataclass_with_a_native_value_is_accepted(
+        self,
+    ) -> None:
+        result = encode_and_read_back(
+            DeferredCachedJson(name='a', payload=[1]), DeferredCachedJson,
+        )
+
+        assert is_ok(result)
