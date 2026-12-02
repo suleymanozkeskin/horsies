@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The revert checks, fault-suite planner, and result summary of .github/workflows/group-verify.yml.
+"""The revert checks, the fault planner and judge, and the result summary of
+.github/workflows/group-verify.yml.
 
     group_verify.py plan --file <checks.toml>
         Reads and checks the revert-check file. Writes `ids` (a JSON list) and
@@ -7,16 +8,26 @@
     group_verify.py run --file <checks.toml> --id <id> --out <dir>
         Runs one revert check (below). Writes <dir>/result.json, baseline.log
         and mutated.log. Exit 0 only for the outcome CAUGHT.
-    group_verify.py fault-plan --rows <selector> [--repository <dir>]
-        Resolves a fault selector (`all`, `tier1`, `tier2`, or comma/`or`-separated
-        row IDs / test names) across faults/tier1/tests and faults/tier2/tests.
-        Writes `matrix`, `ids`, `count`, `has_tier1`, `has_tier2`,
-        `needs_rust_worker`, and `needs_ts_addon` to $GITHUB_OUTPUT.
+    group_verify.py fault-plan --rows <selector> --profile <fast|default-bounds|both> [--repository <dir>]
+        Resolves a fault selector (`all`, `tier1`, `tier2`, or tokens separated
+        by `,` or ` or `: row ids, row id prefixes, row numbers such as `l5`,
+        test function names, test file names or paths) across
+        faults/tier1/tests and faults/tier2/tests, into one matrix job per
+        selected file and profile. Writes `matrix`, `count`,
+        `needs_rust_worker` and `needs_ts_addon` to $GITHUB_OUTPUT. Exit 1 when
+        the selector holds no token or a token selects no test.
+    group_verify.py fault-judge --report <report.json> --key <key> --profile <profile>
+            --sha <sha> --rows <rows> --default-bounds-rows <rows>
+        Judges the report.json of one fault job (the fault judge, below).
+        Exit 0 only when the job passes.
     group_verify.py summary --artifacts <dir> --out <file>
-        Reads NEEDS_JSON (the `needs` context), PLANNED_IDS, and optional
-        PLANNED_FAULT_IDS, the step tables, revert results, and fault reports
-        under <dir>. Writes a Markdown table of every job, revert check, and
-        fault row to <file>.
+        Reads NEEDS_JSON (the `needs` context), PLANNED_IDS, ONLY_FAULTS,
+        FAULT_ROWS and PLANNED_FAULT_MATRIX, the step tables, the revert
+        results and the fault reports under <dir>. Writes a Markdown table of
+        every job, revert check and fault row to <file>. Exit 1 when the run
+        fails a gate: a failed or cancelled job, a skipped job that the run
+        requires, a revert check that is not CAUGHT, a fault job that the
+        judge fails.
 
 One revert check: the mutation (`find` -> `replace`, literal) must match its
 file exactly once. The command runs on the unchanged tree and must pass (the
@@ -34,6 +45,7 @@ import argparse
 import ast
 import enum
 import json
+import math
 import os
 import re
 import signal
@@ -45,7 +57,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
-from typing import IO, Any, Generic, TypeVar
+from typing import IO, Any, Generic, TypeVar, cast
 
 import tomllib
 
@@ -69,15 +81,23 @@ CARGO_COMPILE_FAILURE_MARKER = 'error: could not compile `'
 EXPECT_FAIL = 'fail'
 # The job of the workflow that plans the revert checks.
 PLAN_JOB = 'revert-plan'
-FAULT_PLAN_JOB = 'fault-plan'
-FAULT_TIER_DIRS: tuple[tuple[str, str], ...] = (
-    ('tier1', 'faults/tier1/tests'),
-    ('tier2', 'faults/tier2/tests'),
-)
-FAULT_ROW_NUM_PATTERN = re.compile(r'^l0*(\d+)([a-z])?$', re.IGNORECASE)
+# The fault planner and judge. GitHub runs at most 256 jobs from one matrix.
+MAX_FAULT_JOBS = 256
+MAX_FAULT_SELECTOR_TOKENS = 256
+MAX_FAULT_SOURCE_BYTES = 8 * 1024 * 1024
+MAX_FAULT_MANIFEST_BYTES = 8 * 1024 * 1024
+MAX_FAULT_REPORT_BYTES = 16 * 1024 * 1024
+MAX_FAULT_REPORT_ROWS = 1024
+# A selector token of the form l<number><letter>, for example `l1`, `L05`, `l39b`.
+FAULT_ROW_NUM_PATTERN = re.compile(r'l0*(\d+)([a-z])?', re.IGNORECASE)
+# The number part of a row id: `L1-refuse` -> 1, `L39B` -> 39 and `b`.
+FAULT_ROW_PREFIX_PATTERN = re.compile(r'l0*(\d+)([a-z])?(?:-|$)', re.IGNORECASE)
 FAULT_SLUG_CLEAN_PATTERN = re.compile(r'[^a-z0-9-]+')
 FAULT_SELECTOR_SPLIT_PATTERN = re.compile(r'(?:,|\s+\bor\b\s+)', re.IGNORECASE)
-MAX_FAULT_JOBS = 256
+# faults/manifest.toml: the runner of a fault row, and the requirement of a
+# row that can prove its claim only on the default-bounds profile.
+HARNESS_ROW_RUNNER = 'harness-row'
+DEFAULT_BOUNDS_REQUIREMENT = 'profile=default-bounds'
 ENTRY_KEYS = frozenset(
     {'id', 'file', 'find', 'replace', 'command', 'expect', 'timeout_minutes', 'env'}
 )
@@ -580,15 +600,73 @@ def _group_end() -> None:
 # ---------------------------------------------------------------- the fault planner
 
 
+class FaultTier(enum.Enum):
+    """A fault harness folder under faults/."""
+
+    TIER1 = 'tier1'
+    TIER2 = 'tier2'
+
+
+FAULT_TIER_DIRS: tuple[tuple[FaultTier, str], ...] = (
+    (FaultTier.TIER1, 'faults/tier1/tests'),
+    (FaultTier.TIER2, 'faults/tier2/tests'),
+)
+
+
+class FaultProfile(enum.Enum):
+    """The timing profile of one fault job (FAULT_PROFILE of the harness)."""
+
+    FAST = 'fast'
+    DEFAULT_BOUNDS = 'default-bounds'
+
+
+class FaultProfileChoice(enum.Enum):
+    """The `fault_profile` input. BOTH runs every selected file once per profile."""
+
+    FAST = 'fast'
+    DEFAULT_BOUNDS = 'default-bounds'
+    BOTH = 'both'
+
+
+class RowWorker(enum.Enum):
+    """The worker image a fault row starts, from the `client` of its manifest entry."""
+
+    PYTHON = 'python'
+    RUST = 'rust'
+    TYPESCRIPT = 'typescript'
+
+
+class ProvableOn(enum.Enum):
+    """The profiles on which a row can prove its claim. DEFAULT_BOUNDS_ONLY is
+    the manifest requirement `profile=default-bounds`."""
+
+    ANY_PROFILE = 'any-profile'
+    DEFAULT_BOUNDS_ONLY = 'default-bounds-only'
+
+
+@dataclass(frozen=True)
+class FaultRowPolicy:
+    """The facts of one row id that its harness-row manifest entries state."""
+
+    worker: RowWorker
+    provable_on: ProvableOn
+
+
+# The policy of a fault_row marker that has no harness-row manifest entry (the
+# rows whose cells moved to the suites): the Python worker, any profile.
+UNLISTED_ROW_POLICY = FaultRowPolicy(RowWorker.PYTHON, ProvableOn.ANY_PROFILE)
+
+
 @dataclass(frozen=True)
 class FaultTestFunction:
-    """One pytest test function discovered under faults/tier{1,2}/tests/."""
+    """One pytest test function under faults/<tier>/tests/, with the row ids of
+    its fault_row markers."""
 
-    tier: str
+    tier: FaultTier
     rel_path: str
     file_stem: str
     func_name: str
-    markers: tuple[str, ...]
+    rows: tuple[str, ...]
 
     @property
     def node_id(self) -> str:
@@ -597,19 +675,35 @@ class FaultTestFunction:
 
 @dataclass(frozen=True)
 class FaultMatrixEntry:
-    """One parallel fault matrix job planned for .github/workflows/group-verify.yml."""
+    """One job of the `fault` matrix: the selected tests of one file, on one profile.
+
+    `rows` are the fault_row markers of the selected tests: the rows that the
+    job's report.json must hold. `default_bounds_rows` is the subset whose
+    manifest entries require `profile=default-bounds`."""
 
     id: str
-    tier: str
+    profile: FaultProfile
+    tier: FaultTier
     targets: tuple[str, ...]
+    rows: tuple[str, ...]
+    default_bounds_rows: tuple[str, ...]
     needs_rust: bool
     needs_ts: bool
 
-    def to_matrix_dict(self) -> dict[str, Any]:
+    @property
+    def key(self) -> str:
+        """The name part of the job's artifact, group-verify-fault-<key>."""
+        return f'{self.profile.value}-{self.id}'
+
+    def to_matrix_dict(self) -> dict[str, str | bool]:
         return {
+            'key': self.key,
             'id': self.id,
-            'tier': self.tier,
+            'profile': self.profile.value,
+            'tier': self.tier.value,
             'targets': ' '.join(self.targets),
+            'rows': ' '.join(self.rows),
+            'default_bounds_rows': ' '.join(self.default_bounds_rows),
             'needs_rust': self.needs_rust,
             'needs_ts': self.needs_ts,
         }
@@ -617,21 +711,11 @@ class FaultMatrixEntry:
 
 @dataclass(frozen=True)
 class FaultPlan:
-    """Complete resolved fault-suite matrix plan."""
+    """The resolved fault matrix. `unlisted_rows` are selected rows with no
+    harness-row manifest entry; they get UNLISTED_ROW_POLICY."""
 
     entries: tuple[FaultMatrixEntry, ...]
-
-    @property
-    def ids(self) -> list[str]:
-        return [entry.id for entry in self.entries]
-
-    @property
-    def has_tier1(self) -> bool:
-        return any(entry.tier == 'tier1' for entry in self.entries)
-
-    @property
-    def has_tier2(self) -> bool:
-        return any(entry.tier == 'tier2' for entry in self.entries)
+    unlisted_rows: tuple[str, ...]
 
     @property
     def needs_rust_worker(self) -> bool:
@@ -643,261 +727,811 @@ class FaultPlan:
 
 
 @dataclass(frozen=True)
-class FaultRowRecord:
-    """One fault row read from a group-verify-fault-*/report.json artifact."""
-
-    job_id: str
-    row: str
-    profile: str
-    verdict: str
-    calibrated: bool
-    duration_s: float
-    invariants_ok: bool
-    summary: str
+class SelectEveryRow:
+    """The token `all`."""
 
 
-def _extract_fault_row_markers_from_decorators(
-    decorators: Sequence[ast.expr],
-) -> tuple[str, ...]:
-    """Extract string arguments from ``@pytest.mark.fault_row(...)`` decorators."""
-    markers: list[str] = []
-    for dec in decorators:
-        if not isinstance(dec, ast.Call):
-            continue
-        func = dec.func
-        if isinstance(func, ast.Attribute) and func.attr == 'fault_row':
-            for arg in dec.args:
-                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
-                    markers.append(arg.value)
-    return tuple(markers)
+@dataclass(frozen=True)
+class SelectTier:
+    """The token `tier1` or `tier2`."""
+
+    tier: FaultTier
 
 
-def discover_fault_tests(repository: Path) -> list[FaultTestFunction]:
-    """Discover every pytest function across faults/tier1/tests and faults/tier2/tests."""
+@dataclass(frozen=True)
+class SelectRowNumber:
+    """A token such as `l1`, `L05` or `l39b`: every row of that number."""
+
+    number: int
+    suffix: str
+
+
+@dataclass(frozen=True)
+class SelectName:
+    """Any other token, lower case: a row id or row id prefix, a test function
+    name, a test file name or path, or a pytest node id."""
+
+    name: str
+
+
+type FaultToken = SelectEveryRow | SelectTier | SelectRowNumber | SelectName
+
+
+def parse_fault_selector(selector: str) -> Result[tuple[tuple[str, FaultToken], ...], str]:
+    """Splits the `fault_rows` input at `,` and ` or ` and parses each token.
+    A selector with no token is refused: it would plan zero jobs."""
+    texts = [
+        text.strip()
+        for text in FAULT_SELECTOR_SPLIT_PATTERN.split(selector)
+        if text.strip()
+    ]
+    if not texts:
+        return Err(f'the fault selector {selector!r} holds no row token')
+    if len(texts) > MAX_FAULT_SELECTOR_TOKENS:
+        return Err(
+            f'the fault selector holds {len(texts)} tokens; the bound is {MAX_FAULT_SELECTOR_TOKENS}'
+        )
+    return Ok(tuple((text, parse_fault_token(text)) for text in texts))
+
+
+def parse_fault_token(text: str) -> FaultToken:
+    """Parses one non-empty selector token. Pure."""
+    lowered = text.lower()
+    match lowered:
+        case 'all':
+            return SelectEveryRow()
+        case 'tier1':
+            return SelectTier(FaultTier.TIER1)
+        case 'tier2':
+            return SelectTier(FaultTier.TIER2)
+        case _:
+            pass
+    number_match = FAULT_ROW_NUM_PATTERN.fullmatch(lowered)
+    if number_match is not None:
+        return SelectRowNumber(int(number_match.group(1)), number_match.group(2) or '')
+    return SelectName(lowered.removesuffix('.py'))
+
+
+def token_selects(token: FaultToken, test: FaultTestFunction) -> bool:
+    """Whether `token` selects `test`. Pure."""
+    match token:
+        case SelectEveryRow():
+            return True
+        case SelectTier(tier=tier):
+            return test.tier is tier
+        case SelectRowNumber(number=number, suffix=suffix):
+            return any(
+                _row_has_number(row, number, suffix) for row in test.rows
+            ) or _function_has_number(test.func_name, number, suffix)
+        case SelectName(name=name):
+            return name in _names_of(test) or any(
+                row.lower().startswith(f'{name}-') for row in test.rows
+            )
+
+
+def _row_has_number(row: str, number: int, suffix: str) -> bool:
+    """Whether the row id starts with L<number><suffix> followed by `-` or its end."""
+    row_match = FAULT_ROW_PREFIX_PATTERN.match(row)
+    if row_match is None:
+        return False
+    return (
+        int(row_match.group(1)) == number
+        and (row_match.group(2) or '').lower() == suffix
+    )
+
+
+def _function_has_number(func_name: str, number: int, suffix: str) -> bool:
+    """Whether the function name starts with test_l<number><suffix> followed by `_` or its end."""
+    pattern = rf'test_l0*{number}{re.escape(suffix)}(?:_|$)'
+    return re.match(pattern, func_name, re.IGNORECASE) is not None
+
+
+def _names_of(test: FaultTestFunction) -> frozenset[str]:
+    """The exact names that a SelectName token may give for `test`, lower case."""
+    function = test.func_name.lower()
+    stem = test.file_stem.lower()
+    path = test.rel_path.lower()
+    return frozenset(
+        {
+            *(row.lower() for row in test.rows),
+            function,
+            function.removeprefix('test_'),
+            stem,
+            stem.removeprefix('test_'),
+            path,
+            path.removesuffix('.py'),
+            test.node_id.lower(),
+        }
+    )
+
+
+def _fault_row_markers(decorators: Sequence[ast.expr]) -> tuple[str, ...]:
+    """The string arguments of every `@pytest.mark.fault_row(...)` decorator."""
+    rows: list[str] = []
+    for decorator in decorators:
+        match decorator:
+            case ast.Call(func=ast.Attribute(attr='fault_row'), args=arguments):
+                rows.extend(
+                    argument.value
+                    for argument in arguments
+                    if isinstance(argument, ast.Constant)
+                    and isinstance(argument.value, str)
+                )
+            case _:
+                pass
+    return tuple(rows)
+
+
+def discover_fault_tests(repository: Path) -> Result[list[FaultTestFunction], str]:
+    """Every top-level test function of faults/tier1/tests and faults/tier2/tests,
+    read through the AST (no module is imported). A tier folder that does not
+    exist adds nothing."""
     found: list[FaultTestFunction] = []
     for tier, rel_dir in FAULT_TIER_DIRS:
         tests_dir = repository / rel_dir
         if not tests_dir.is_dir():
             continue
         for test_file in sorted(tests_dir.glob('test_*.py')):
-            tree = ast.parse(
-                test_file.read_text(encoding='utf-8'), filename=str(test_file)
-            )
+            match _parse_python_file(test_file):
+                case Err(error=cause):
+                    return Err(cause)
+                case Ok(value=tree):
+                    pass
             rel_path = test_file.relative_to(repository).as_posix()
             for node in tree.body:
-                if isinstance(
-                    node, (ast.FunctionDef, ast.AsyncFunctionDef)
-                ) and node.name.startswith('test_'):
-                    found.append(
-                        FaultTestFunction(
-                            tier=tier,
-                            rel_path=rel_path,
-                            file_stem=test_file.stem,
-                            func_name=node.name,
-                            markers=_extract_fault_row_markers_from_decorators(
-                                node.decorator_list
-                            ),
+                match node:
+                    case ast.FunctionDef() | ast.AsyncFunctionDef() if node.name.startswith(
+                        'test_'
+                    ):
+                        found.append(
+                            FaultTestFunction(
+                                tier=tier,
+                                rel_path=rel_path,
+                                file_stem=test_file.stem,
+                                func_name=node.name,
+                                rows=_fault_row_markers(node.decorator_list),
+                            )
                         )
-                    )
-    return found
+                    case _:
+                        pass
+    return Ok(found)
 
 
-def load_manifest_client_map(repository: Path) -> dict[str, str]:
-    """Read ``faults/manifest.toml`` and map lowercase row ID -> client name."""
-    manifest_path = repository / 'faults' / 'manifest.toml'
-    if not manifest_path.is_file():
-        return {}
-    doc = tomllib.loads(manifest_path.read_text(encoding='utf-8'))
-    raw_entries = doc.get('entry', [])
+def _parse_python_file(path: Path) -> Result[ast.Module, str]:
+    try:
+        size = path.stat().st_size
+        if size > MAX_FAULT_SOURCE_BYTES:
+            return Err(f'{path}: {size} bytes; the bound is {MAX_FAULT_SOURCE_BYTES}')
+        return Ok(ast.parse(path.read_text(encoding='utf-8'), filename=str(path)))
+    except (OSError, UnicodeDecodeError, SyntaxError) as error:
+        return Err(f'{path}: cannot be parsed as Python: {error}')
+
+
+def load_fault_row_policies(repository: Path) -> Result[dict[str, FaultRowPolicy], str]:
+    """Reads faults/manifest.toml and returns the policy of every harness-row id."""
+    path = repository / 'faults' / 'manifest.toml'
+    if not path.is_file():
+        return Err(f'{path}: the fault manifest does not exist')
+    try:
+        size = path.stat().st_size
+        if size > MAX_FAULT_MANIFEST_BYTES:
+            return Err(f'{path}: {size} bytes; the bound is {MAX_FAULT_MANIFEST_BYTES}')
+        document = tomllib.loads(path.read_text(encoding='utf-8'))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+        return Err(f'{path}: not valid UTF-8 TOML: {error}')
+    return parse_fault_row_policies(document, str(path))
+
+
+def parse_fault_row_policies(
+    document: Mapping[str, Any], subject: str
+) -> Result[dict[str, FaultRowPolicy], str]:
+    """The policy of every id of a `runner = "harness-row"` entry. Entries of
+    one id that state different policies are refused. Pure."""
+    raw_entries: Any = document.get('entry')
     if not isinstance(raw_entries, list):
-        return {}
-    clients: dict[str, str] = {}
-    for entry in raw_entries:
-        if not isinstance(entry, dict):
+        return Err(f'{subject}: `entry` must be an array of tables ([[entry]])')
+    entries = cast(list[Any], raw_entries)
+    policies: dict[str, FaultRowPolicy] = {}
+    for position, raw_entry in enumerate(entries, start=1):
+        if not isinstance(raw_entry, dict):
+            return Err(f'{subject} entry {position}: an entry must be a table')
+        entry = cast(dict[str, Any], raw_entry)
+        if entry.get('runner') != HARNESS_ROW_RUNNER:
             continue
-        row_id = entry.get('id')
+        row = entry.get('id')
         client = entry.get('client')
-        if isinstance(row_id, str) and isinstance(client, str):
-            clients[row_id.lower()] = client.lower()
-    return clients
+        raw_requires: Any = entry.get('requires', [])
+        if not isinstance(row, str) or not isinstance(client, str):
+            return Err(f'{subject} entry {position}: `id` and `client` must be strings')
+        if not isinstance(raw_requires, list):
+            return Err(f'{subject} entry {position} ({row}): `requires` must be a list of strings')
+        requires = cast(list[Any], raw_requires)
+        if not all(isinstance(item, str) for item in requires):
+            return Err(f'{subject} entry {position} ({row}): `requires` must be a list of strings')
+        policy = FaultRowPolicy(
+            _row_worker(client),
+            ProvableOn.DEFAULT_BOUNDS_ONLY
+            if DEFAULT_BOUNDS_REQUIREMENT in requires
+            else ProvableOn.ANY_PROFILE,
+        )
+        earlier = policies.get(row)
+        if earlier is not None and earlier != policy:
+            return Err(
+                f'{subject} entry {position} ({row}): states {policy}, an earlier entry of the same id states {earlier}'
+            )
+        policies[row] = policy
+    return Ok(policies)
 
 
-def _marker_matches_row_num(marker: str, num: str, suffix: str) -> bool:
-    """Return True if ``marker`` begins with ``L<num><suffix>`` at a boundary."""
-    m = re.match(r'^l0*(\d+)([a-z])?(?:-|$)', marker, re.IGNORECASE)
-    if m is None:
-        return False
-    m_num = str(int(m.group(1)))
-    m_suffix = (m.group(2) or '').lower()
-    return m_num == num and m_suffix == suffix
+def _row_worker(client: str) -> RowWorker:
+    match client:
+        case 'rust':
+            return RowWorker.RUST
+        case 'typescript':
+            return RowWorker.TYPESCRIPT
+        case _:
+            return RowWorker.PYTHON
 
 
-def _func_matches_row_num(func_name: str, num: str, suffix: str) -> bool:
-    """Return True if ``func_name`` starts with ``test_l0*<num><suffix>(_|end)``."""
-    pattern = rf'^test_l0*{re.escape(num)}{re.escape(suffix)}(?:_|$)'
-    return re.match(pattern, func_name, re.IGNORECASE) is not None
+def _profiles(choice: FaultProfileChoice) -> tuple[FaultProfile, ...]:
+    """The profiles of a choice. BOTH lists default-bounds first: its jobs are
+    the longer ones, so they start first."""
+    match choice:
+        case FaultProfileChoice.FAST:
+            return (FaultProfile.FAST,)
+        case FaultProfileChoice.DEFAULT_BOUNDS:
+            return (FaultProfile.DEFAULT_BOUNDS,)
+        case FaultProfileChoice.BOTH:
+            return (FaultProfile.DEFAULT_BOUNDS, FaultProfile.FAST)
 
 
-def _token_matches_test(token: str, test: FaultTestFunction) -> bool:
-    low = token.strip().lower()
-    if low.endswith('.py'):
-        low = low[:-3]
-    if low == 'all':
-        return True
-    if low in ('tier1', 'tier2'):
-        return test.tier == low
-    num_match = FAULT_ROW_NUM_PATTERN.fullmatch(low)
-    if num_match is not None:
-        num = str(int(num_match.group(1)))
-        suffix = (num_match.group(2) or '').lower()
-        if any(_marker_matches_row_num(m, num, suffix) for m in test.markers):
-            return True
-        if _func_matches_row_num(test.func_name, num, suffix):
-            return True
-        return False
-    for marker in test.markers:
-        m_low = marker.lower()
-        if m_low == low or m_low.startswith(f'{low}-'):
-            return True
-    under = low.replace('-', '_')
-    if under in test.func_name.lower() or under in test.file_stem.lower():
-        return True
-    if low in test.rel_path.lower():
-        return True
-    return False
-
-
-def _slug_for_fault_file(tier: str, file_stem: str) -> str:
+def _slug_for_fault_file(tier: FaultTier, file_stem: str) -> str:
     body = file_stem.removeprefix('test_').replace('_', '-').lower()
-    slug = FAULT_SLUG_CLEAN_PATTERN.sub('-', f'{tier}-{body}').strip('-')
+    slug = FAULT_SLUG_CLEAN_PATTERN.sub('-', f'{tier.value}-{body}').strip('-')
     return slug[:63]
-
-
-def _client_requirements(
-    tests: Sequence[FaultTestFunction],
-    client_by_row: Mapping[str, str],
-) -> tuple[bool, bool]:
-    needs_rust = False
-    needs_ts = False
-    for test in tests:
-        for marker in test.markers:
-            low = marker.lower()
-            client = client_by_row.get(low)
-            if client == 'rust' or '-rust-' in low or low.endswith('-rust'):
-                needs_rust = True
-            if (
-                client == 'typescript'
-                or '-ts-' in low
-                or low.endswith('-ts')
-                or '-typescript-' in low
-            ):
-                needs_ts = True
-    return needs_rust, needs_ts
 
 
 def plan_fault_rows(
     repository: Path,
     rows_selector: str,
+    profile_choice: FaultProfileChoice,
 ) -> Result[FaultPlan, str]:
-    """Resolve ``rows_selector`` into parallel per-file ``FaultMatrixEntry`` items."""
-    raw = rows_selector.strip()
-    if not raw:
-        return Ok(FaultPlan(entries=()))
-    tokens = [
-        tok.strip()
-        for tok in FAULT_SELECTOR_SPLIT_PATTERN.split(raw)
-        if tok.strip()
-    ]
-    if not tokens:
-        return Ok(FaultPlan(entries=()))
-    all_tests = discover_fault_tests(repository)
+    """Resolves `rows_selector` into one matrix entry per selected test file and
+    profile. Every token must select at least one test."""
+    match parse_fault_selector(rows_selector):
+        case Err(error=cause):
+            return Err(cause)
+        case Ok(value=tokens):
+            pass
+    match discover_fault_tests(repository):
+        case Err(error=cause):
+            return Err(cause)
+        case Ok(value=all_tests):
+            pass
     if not all_tests:
-        return Err('no fault test files discovered under faults/tier1/tests or faults/tier2/tests')
-    client_by_row = load_manifest_client_map(repository)
-
-    matched_node_ids: set[str] = set()
-    for token in tokens:
-        token_hits = [test for test in all_tests if _token_matches_test(token, test)]
-        if not token_hits:
-            return Err(f'fault selector {token!r} matched no fault test')
-        for hit in token_hits:
-            matched_node_ids.add(hit.node_id)
-
-    by_file: dict[tuple[str, str], list[FaultTestFunction]] = {}
-    all_by_file: dict[tuple[str, str], list[FaultTestFunction]] = {}
+        return Err('no fault test function under faults/tier1/tests or faults/tier2/tests')
+    match load_fault_row_policies(repository):
+        case Err(error=cause):
+            return Err(cause)
+        case Ok(value=policies):
+            pass
+    selected: set[str] = set()
+    for text, token in tokens:
+        hits = [test for test in all_tests if token_selects(token, test)]
+        if not hits:
+            return Err(f'fault selector token {text!r} matched no fault test')
+        selected.update(test.node_id for test in hits)
+    by_file: dict[tuple[FaultTier, str], list[FaultTestFunction]] = {}
     for test in all_tests:
-        key = (test.tier, test.rel_path)
-        all_by_file.setdefault(key, []).append(test)
-        if test.node_id in matched_node_ids:
-            by_file.setdefault(key, []).append(test)
-
+        by_file.setdefault((test.tier, test.rel_path), []).append(test)
+    files: list[tuple[FaultTier, str, list[FaultTestFunction], list[FaultTestFunction]]] = []
+    for (tier, rel_path), tests in by_file.items():
+        chosen = [test for test in tests if test.node_id in selected]
+        if chosen:
+            files.append((tier, rel_path, tests, chosen))
+    chosen_tests = [test for _, _, _, chosen in files for test in chosen]
+    unmarked = [test.node_id for test in chosen_tests if not test.rows]
+    if unmarked:
+        return Err(f'selected tests with no fault_row marker, so no row can judge them: {unmarked}')
+    all_rows = [row for test in chosen_tests for row in test.rows]
+    repeated = sorted({row for row in all_rows if all_rows.count(row) > 1})
+    if repeated:
+        return Err(f'rows marked on more than one selected test: {repeated}')
     entries: list[FaultMatrixEntry] = []
-    seen_ids: set[str] = set()
-    for (tier, rel_path), matched_tests in by_file.items():
-        all_in_file = all_by_file[(tier, rel_path)]
-        file_stem = matched_tests[0].file_stem
-        entry_id = _slug_for_fault_file(tier, file_stem)
-        if entry_id in seen_ids:
-            return Err(f'duplicate fault matrix id {entry_id!r}')
-        seen_ids.add(entry_id)
-        if len(matched_tests) == len(all_in_file):
-            targets: tuple[str, ...] = (rel_path,)
-        else:
-            targets = tuple(t.node_id for t in matched_tests)
-        needs_rust, needs_ts = _client_requirements(matched_tests, client_by_row)
-        entries.append(
-            FaultMatrixEntry(
-                id=entry_id,
-                tier=tier,
-                targets=targets,
-                needs_rust=needs_rust,
-                needs_ts=needs_ts,
-            )
-        )
-    if len(entries) > MAX_FAULT_JOBS:
-        return Err(f'{len(entries)} fault jobs planned; the bound is {MAX_FAULT_JOBS}')
-    return Ok(FaultPlan(entries=tuple(entries)))
-
-
-def read_fault_reports(
-    artifacts: Path,
-    planned_fault_ids: Sequence[str],
-) -> tuple[list[FaultRowRecord], list[str]]:
-    """Read every ``group-verify-fault-*/report.json`` artifact and list missing job IDs."""
-    rows: list[FaultRowRecord] = []
-    seen_jobs: set[str] = set()
-    for report_file in sorted(artifacts.glob('group-verify-fault-*/report.json')):
-        job_dir = report_file.parent.name
-        job_id = job_dir.removeprefix('group-verify-fault-')
-        seen_jobs.add(job_id)
-        try:
-            payload: Any = json.loads(report_file.read_text(encoding='utf-8'))
-        except (OSError, json.JSONDecodeError):
-            continue
-        if not isinstance(payload, dict):
-            continue
-        profile = str(payload.get('profile', ''))
-        raw_rows = payload.get('rows', [])
-        if not isinstance(raw_rows, list):
-            continue
-        for item in raw_rows:
-            if not isinstance(item, dict):
-                continue
-            rows.append(
-                FaultRowRecord(
-                    job_id=job_id,
-                    row=str(item.get('row', '')),
+    unlisted: list[str] = []
+    for profile in _profiles(profile_choice):
+        for tier, rel_path, tests, chosen in files:
+            rows = tuple(row for test in chosen for row in test.rows)
+            row_policies = [policies.get(row, UNLISTED_ROW_POLICY) for row in rows]
+            unlisted.extend(row for row in rows if row not in policies)
+            entries.append(
+                FaultMatrixEntry(
+                    id=_slug_for_fault_file(tier, chosen[0].file_stem),
                     profile=profile,
-                    verdict=str(item.get('verdict', 'UNKNOWN')),
-                    calibrated=bool(item.get('calibrated', False)),
-                    duration_s=float(item.get('duration_s', 0.0)),
-                    invariants_ok=bool(item.get('invariants_ok', False)),
-                    summary=str(item.get('summary', '')),
+                    tier=tier,
+                    targets=(rel_path,)
+                    if len(chosen) == len(tests)
+                    else tuple(test.node_id for test in chosen),
+                    rows=rows,
+                    default_bounds_rows=tuple(
+                        row
+                        for row, policy in zip(rows, row_policies, strict=True)
+                        if policy.provable_on is ProvableOn.DEFAULT_BOUNDS_ONLY
+                    ),
+                    needs_rust=any(p.worker is RowWorker.RUST for p in row_policies),
+                    needs_ts=any(p.worker is RowWorker.TYPESCRIPT for p in row_policies),
                 )
             )
-    rows.sort(key=lambda r: (r.job_id, r.row))
-    missing = [job_id for job_id in planned_fault_ids if job_id not in seen_jobs]
-    return rows, missing
+    keys = [entry.key for entry in entries]
+    if len(set(keys)) != len(keys):
+        return Err(f'two test files give the same fault job key: {sorted(keys)}')
+    if len(entries) > MAX_FAULT_JOBS:
+        return Err(f'{len(entries)} fault jobs planned; the bound is {MAX_FAULT_JOBS}')
+    return Ok(FaultPlan(tuple(entries), tuple(sorted(set(unlisted)))))
+
+
+def parse_fault_matrix(text: str) -> Result[tuple[FaultMatrixEntry, ...], str]:
+    """Reads the `matrix` output of fault-plan back into its entries. Pure."""
+    try:
+        payload: Any = json.loads(text)
+    except json.JSONDecodeError as error:
+        return Err(f'the fault matrix is not JSON: {error}')
+    include: Any = cast(dict[str, Any], payload).get('include') if isinstance(payload, dict) else None
+    if not isinstance(include, list):
+        return Err('the fault matrix has no `include` list')
+    items = cast(list[Any], include)
+    if len(items) > MAX_FAULT_JOBS:
+        return Err(f'the fault matrix has {len(items)} entries; the bound is {MAX_FAULT_JOBS}')
+    entries: list[FaultMatrixEntry] = []
+    for position, item in enumerate(items, start=1):
+        match _parse_matrix_entry(item):
+            case Err(error=cause):
+                return Err(f'fault matrix entry {position}: {cause}')
+            case Ok(value=entry):
+                entries.append(entry)
+    return Ok(tuple(entries))
+
+
+def _parse_matrix_entry(item: Any) -> Result[FaultMatrixEntry, str]:
+    if not isinstance(item, dict):
+        return Err('not an object')
+    fields = cast(dict[str, Any], item)
+    texts = {
+        name: fields.get(name)
+        for name in ('key', 'id', 'profile', 'tier', 'targets', 'rows', 'default_bounds_rows')
+    }
+    flags = {name: fields.get(name) for name in ('needs_rust', 'needs_ts')}
+    if not all(isinstance(value, str) for value in texts.values()) or not all(
+        isinstance(value, bool) for value in flags.values()
+    ):
+        return Err('a field is missing or has the wrong type')
+    try:
+        profile = FaultProfile(texts['profile'])
+        tier = FaultTier(texts['tier'])
+    except ValueError as error:
+        return Err(str(error))
+    rows = tuple(str(texts['rows']).split())
+    default_bounds_rows = tuple(str(texts['default_bounds_rows']).split())
+    if not rows or not set(default_bounds_rows) <= set(rows):
+        return Err('`rows` is empty, or `default_bounds_rows` names a row outside `rows`')
+    entry = FaultMatrixEntry(
+        id=str(texts['id']),
+        profile=profile,
+        tier=tier,
+        targets=tuple(str(texts['targets']).split()),
+        rows=rows,
+        default_bounds_rows=default_bounds_rows,
+        needs_rust=bool(flags['needs_rust']),
+        needs_ts=bool(flags['needs_ts']),
+    )
+    if entry.key != texts['key']:
+        return Err(f'`key` {texts["key"]!r} is not `<profile>-<id>`')
+    return Ok(entry)
+
+
+# ---------------------------------------------------------------- the fault judge
+#
+# One fault job passes only when its report.json is from the requested profile
+# and commit, holds every expected row (the fault_row markers of the selected
+# tests) and no other row, and every row passes:
+#   GREEN, AMBER (a limit the cited docs state)        pass
+#   INCONCLUSIVE on fast, row requires default-bounds  pass
+#   RED, SETUP_FAILED, NOT_EXERCISED, INCONCLUSIVE     fail
+#   any passing verdict with invariants_ok false       fail
+
+
+class Verdict(enum.Enum):
+    """The verdict of one fault row (faults/tier1/harness/report.py)."""
+
+    GREEN = 'GREEN'
+    AMBER = 'AMBER'
+    RED = 'RED'
+    INCONCLUSIVE = 'INCONCLUSIVE'
+    SETUP_FAILED = 'SETUP_FAILED'
+    NOT_EXERCISED = 'NOT_EXERCISED'
+
+
+VERDICT_NAMES = frozenset(verdict.value for verdict in Verdict)
+# The verdicts that need a fault proof (validate_row_record of the harness).
+PROOF_VERDICTS = frozenset({Verdict.GREEN, Verdict.AMBER, Verdict.RED})
+
+
+@dataclass(frozen=True)
+class FaultReportRow:
+    """One row of report.json."""
+
+    row: str
+    verdict: Verdict
+    calibrated: bool
+    duration: timedelta
+    invariants_ok: bool
+    summary: str
+
+
+@dataclass(frozen=True)
+class FaultReport:
+    """report.json of one fault job. `profile` and `git_sha` are the recorded text."""
+
+    profile: str
+    git_sha: str
+    rows: tuple[FaultReportRow, ...]
+
+
+@dataclass(frozen=True)
+class ReportFileMissing:
+    path: str
+
+
+@dataclass(frozen=True)
+class ReportInvalid:
+    path: str
+    cause: str
+
+
+@dataclass(frozen=True)
+class ReportProfileMismatch:
+    requested: FaultProfile
+    recorded: str
+
+
+@dataclass(frozen=True)
+class ReportCommitMismatch:
+    requested: str
+    recorded: str
+
+
+type ReportError = (
+    ReportFileMissing | ReportInvalid | ReportProfileMismatch | ReportCommitMismatch
+)
+
+
+class RowOutcome(enum.Enum):
+    """The judgement of one recorded row."""
+
+    GREEN = 'GREEN'
+    AMBER = 'AMBER'
+    INCONCLUSIVE_NEEDS_DEFAULT_BOUNDS = 'INCONCLUSIVE_NEEDS_DEFAULT_BOUNDS'
+    RED = 'RED'
+    SETUP_FAILED = 'SETUP_FAILED'
+    NOT_EXERCISED = 'NOT_EXERCISED'
+    INCONCLUSIVE = 'INCONCLUSIVE'
+    INVARIANTS_FAILED = 'INVARIANTS_FAILED'
+    UNEXPECTED_ROW = 'UNEXPECTED_ROW'
+
+
+def row_outcome_passes(outcome: RowOutcome) -> bool:
+    match outcome:
+        case (
+            RowOutcome.GREEN
+            | RowOutcome.AMBER
+            | RowOutcome.INCONCLUSIVE_NEEDS_DEFAULT_BOUNDS
+        ):
+            return True
+        case (
+            RowOutcome.RED
+            | RowOutcome.SETUP_FAILED
+            | RowOutcome.NOT_EXERCISED
+            | RowOutcome.INCONCLUSIVE
+            | RowOutcome.INVARIANTS_FAILED
+            | RowOutcome.UNEXPECTED_ROW
+        ):
+            return False
+
+
+@dataclass(frozen=True)
+class JudgedRow:
+    record: FaultReportRow
+    outcome: RowOutcome
+
+
+@dataclass(frozen=True)
+class MissingRow:
+    """An expected row that report.json does not hold (NO_RESULT)."""
+
+    row: str
+
+
+type RowJudgement = JudgedRow | MissingRow
+
+
+@dataclass(frozen=True)
+class FaultJobExpectation:
+    """What one fault job must report: from its matrix entry and the run."""
+
+    key: str
+    profile: FaultProfile
+    sha: str
+    rows: tuple[str, ...]
+    default_bounds_rows: frozenset[str]
+
+    @classmethod
+    def of_entry(cls, entry: FaultMatrixEntry, sha: str) -> FaultJobExpectation:
+        return cls(
+            entry.key, entry.profile, sha, entry.rows, frozenset(entry.default_bounds_rows)
+        )
+
+
+@dataclass(frozen=True)
+class ReportRejected:
+    expectation: FaultJobExpectation
+    error: ReportError
+
+
+@dataclass(frozen=True)
+class ReportJudged:
+    expectation: FaultJobExpectation
+    rows: tuple[RowJudgement, ...]
+
+
+type FaultJobJudgement = ReportRejected | ReportJudged
+
+
+def judge_row(
+    record: FaultReportRow, profile: FaultProfile, provable_on: ProvableOn
+) -> RowOutcome:
+    """The outcome of one recorded expected row. Pure."""
+    outcome = _verdict_outcome(record.verdict, profile, provable_on)
+    if row_outcome_passes(outcome) and not record.invariants_ok:
+        return RowOutcome.INVARIANTS_FAILED
+    return outcome
+
+
+def _verdict_outcome(
+    verdict: Verdict, profile: FaultProfile, provable_on: ProvableOn
+) -> RowOutcome:
+    match verdict:
+        case Verdict.GREEN:
+            return RowOutcome.GREEN
+        case Verdict.AMBER:
+            return RowOutcome.AMBER
+        case Verdict.RED:
+            return RowOutcome.RED
+        case Verdict.SETUP_FAILED:
+            return RowOutcome.SETUP_FAILED
+        case Verdict.NOT_EXERCISED:
+            return RowOutcome.NOT_EXERCISED
+        case Verdict.INCONCLUSIVE:
+            if (
+                profile is FaultProfile.FAST
+                and provable_on is ProvableOn.DEFAULT_BOUNDS_ONLY
+            ):
+                return RowOutcome.INCONCLUSIVE_NEEDS_DEFAULT_BOUNDS
+            return RowOutcome.INCONCLUSIVE
+
+
+def judge_fault_job(
+    expectation: FaultJobExpectation, report: Result[FaultReport, ReportError]
+) -> FaultJobJudgement:
+    """Judges one fault job's report against what the job must report. Pure."""
+    match report:
+        case Err(error=error):
+            return ReportRejected(expectation, error)
+        case Ok(value=parsed):
+            pass
+    if parsed.profile != expectation.profile.value:
+        return ReportRejected(
+            expectation, ReportProfileMismatch(expectation.profile, parsed.profile)
+        )
+    if parsed.git_sha != expectation.sha:
+        return ReportRejected(
+            expectation, ReportCommitMismatch(expectation.sha, parsed.git_sha)
+        )
+    recorded = {record.row: record for record in parsed.rows}
+    judged: list[RowJudgement] = []
+    for row in expectation.rows:
+        record = recorded.get(row)
+        if record is None:
+            judged.append(MissingRow(row))
+            continue
+        provable_on = (
+            ProvableOn.DEFAULT_BOUNDS_ONLY
+            if row in expectation.default_bounds_rows
+            else ProvableOn.ANY_PROFILE
+        )
+        judged.append(JudgedRow(record, judge_row(record, expectation.profile, provable_on)))
+    expected = set(expectation.rows)
+    judged.extend(
+        JudgedRow(record, RowOutcome.UNEXPECTED_ROW)
+        for record in parsed.rows
+        if record.row not in expected
+    )
+    return ReportJudged(expectation, tuple(judged))
+
+
+def fault_job_failures(judgement: FaultJobJudgement) -> list[str]:
+    """One cause per failing row, or the cause of a rejected report. Empty: the job passes."""
+    match judgement:
+        case ReportRejected(error=error):
+            return [describe_report_error(error)]
+        case ReportJudged(rows=rows):
+            failures: list[str] = []
+            for row in rows:
+                match row:
+                    case MissingRow(row=row_id):
+                        failures.append(f'{row_id}: NO_RESULT (not in report.json)')
+                    case JudgedRow(record=record, outcome=outcome):
+                        if not row_outcome_passes(outcome):
+                            failures.append(f'{record.row}: {outcome.value}')
+            return failures
+
+
+def describe_report_error(error: ReportError) -> str:
+    match error:
+        case ReportFileMissing(path=path):
+            return f'NO_RESULT: {path} does not exist (the job was cancelled, timed out, or failed before pytest wrote it)'
+        case ReportInvalid(path=path, cause=cause):
+            return f'REPORT_INVALID: {path}: {cause}'
+        case ReportProfileMismatch(requested=requested, recorded=recorded):
+            return f'PROFILE_MISMATCH: the run requested {requested.value}, report.json records {recorded!r}'
+        case ReportCommitMismatch(requested=requested, recorded=recorded):
+            return f'COMMIT_MISMATCH: the run tests {requested}, report.json records {recorded!r}'
+
+
+def read_fault_report(path: Path) -> Result[FaultReport, ReportError]:
+    """Reads and parses one report.json. A missing file is ReportFileMissing."""
+    subject = str(path)
+    if not path.is_file():
+        return Err(ReportFileMissing(subject))
+    try:
+        size = path.stat().st_size
+        if size > MAX_FAULT_REPORT_BYTES:
+            return Err(
+                ReportInvalid(subject, f'{size} bytes; the bound is {MAX_FAULT_REPORT_BYTES}')
+            )
+        text = path.read_bytes().decode('utf-8')
+    except (OSError, UnicodeDecodeError) as error:
+        return Err(ReportInvalid(subject, f'cannot be read as UTF-8: {error}'))
+    return parse_fault_report(text, subject)
+
+
+def parse_fault_report(text: str, subject: str) -> Result[FaultReport, ReportError]:
+    """Parses the text of report.json. Every field the judge reads is checked. Pure."""
+    try:
+        payload: Any = json.loads(text)
+    except json.JSONDecodeError as error:
+        return Err(ReportInvalid(subject, f'not JSON: {error}'))
+    if not isinstance(payload, dict):
+        return Err(ReportInvalid(subject, 'the top level is not an object'))
+    document = cast(dict[str, Any], payload)
+    profile = document.get('profile')
+    git_sha = document.get('git_sha')
+    raw_rows: Any = document.get('rows')
+    if not isinstance(profile, str) or not isinstance(git_sha, str):
+        return Err(ReportInvalid(subject, '`profile` and `git_sha` must be strings'))
+    if not isinstance(raw_rows, list):
+        return Err(ReportInvalid(subject, '`rows` must be a list'))
+    items = cast(list[Any], raw_rows)
+    if len(items) > MAX_FAULT_REPORT_ROWS:
+        return Err(
+            ReportInvalid(subject, f'{len(items)} rows; the bound is {MAX_FAULT_REPORT_ROWS}')
+        )
+    rows: list[FaultReportRow] = []
+    seen: set[str] = set()
+    for position, item in enumerate(items, start=1):
+        match _parse_report_row(item):
+            case Err(error=cause):
+                return Err(ReportInvalid(subject, f'row {position}: {cause}'))
+            case Ok(value=row):
+                pass
+        if row.row in seen:
+            return Err(ReportInvalid(subject, f'row {position}: the row {row.row!r} occurs twice'))
+        seen.add(row.row)
+        rows.append(row)
+    return Ok(FaultReport(profile, git_sha, tuple(rows)))
+
+
+def _parse_report_row(item: Any) -> Result[FaultReportRow, str]:
+    """One entry of `rows`. The proof rules of validate_row_record are checked
+    again: GREEN, AMBER and RED name a fault proof; AMBER cites a doc limit."""
+    if not isinstance(item, dict):
+        return Err('not an object')
+    fields = cast(dict[str, Any], item)
+    row = fields.get('row')
+    verdict_text = fields.get('verdict')
+    duration = fields.get('duration_s')
+    if not isinstance(row, str) or row == '':
+        return Err('`row` must be a non-empty string')
+    if not isinstance(verdict_text, str) or verdict_text not in VERDICT_NAMES:
+        return Err(f'{row}: `verdict` {verdict_text!r} is not one of {sorted(VERDICT_NAMES)}')
+    verdict = Verdict(verdict_text)
+    for name in ('calibrated', 'invariants_ok'):
+        if not isinstance(fields.get(name), bool):
+            return Err(f'{row}: `{name}` must be a boolean')
+    if not isinstance(fields.get('summary'), str):
+        return Err(f'{row}: `summary` must be a string')
+    if (
+        isinstance(duration, bool)
+        or not isinstance(duration, (int, float))
+        or not math.isfinite(duration)
+        or duration < 0
+    ):
+        return Err(f'{row}: `duration_s` must be a finite number, zero or more')
+    proof = fields.get('fault_proof')
+    doc_limit = fields.get('doc_limit_ref')
+    if verdict in PROOF_VERDICTS and not (isinstance(proof, str) and proof.strip()):
+        return Err(f'{row}: {verdict.value} needs a non-empty `fault_proof`')
+    if verdict is Verdict.AMBER and not (isinstance(doc_limit, str) and doc_limit.strip()):
+        return Err(f'{row}: AMBER needs a non-empty `doc_limit_ref`')
+    return Ok(
+        FaultReportRow(
+            row=row,
+            verdict=verdict,
+            calibrated=bool(fields['calibrated']),
+            duration=timedelta(seconds=float(duration)),
+            invariants_ok=bool(fields['invariants_ok']),
+            summary=str(fields['summary']),
+        )
+    )
+
+
+def render_fault_judgements(judgements: Sequence[FaultJobJudgement]) -> list[str]:
+    """Markdown tables of the fault jobs, one per profile, in plan order."""
+    lines: list[str] = []
+    for profile in FaultProfile:
+        of_profile = [j for j in judgements if j.expectation.profile is profile]
+        if not of_profile:
+            continue
+        lines += [
+            '',
+            f'## Fault rows: `{profile.value}` ({len(of_profile)} jobs)',
+            '',
+            '| Job | Row | Verdict | Judge | Calibrated | Duration | Invariants | Summary |',
+            '|---|---|---|---|---|---|---|---|',
+        ]
+        for judgement in of_profile:
+            lines += _fault_job_lines(judgement)
+    return lines
+
+
+def _fault_job_lines(judgement: FaultJobJudgement) -> list[str]:
+    key = judgement.expectation.key
+    match judgement:
+        case ReportRejected(error=error):
+            cause = _table_text(describe_report_error(error))
+            return [f'| `{key}` | - | - | **fail** | - | - | - | {cause} |']
+        case ReportJudged(rows=rows):
+            lines: list[str] = []
+            for row in rows:
+                match row:
+                    case MissingRow(row=row_id):
+                        lines.append(
+                            f'| `{key}` | `{row_id}` | NO_RESULT | **fail** | - | - | - | not in report.json |'
+                        )
+                    case JudgedRow(record=record, outcome=outcome):
+                        verdict = 'pass' if row_outcome_passes(outcome) else '**fail**'
+                        lines.append(
+                            f'| `{key}` | `{record.row}` | **{record.verdict.value}** '
+                            f'| {verdict} ({outcome.value}) '
+                            f'| {"yes" if record.calibrated else "no"} '
+                            f'| {record.duration.total_seconds():.1f}s '
+                            f'| {"ok" if record.invariants_ok else "FAIL"} '
+                            f'| {_table_text(record.summary)} |'
+                        )
+            return lines
+
+
+def _table_text(text: str) -> str:
+    return text.replace('|', '/').replace('\n', ' ')
 
 
 # ---------------------------------------------------------------- the summary
@@ -912,11 +1546,79 @@ class JobResult(enum.Enum):
     SKIPPED = 'skipped'
 
 
+class StepStatus(enum.Enum):
+    """The second column of steps.tsv (group-verify-step.sh). UNREADABLE: a
+    line that the summary cannot read."""
+
+    PASS = 'pass'
+    FAIL = 'fail'
+    SKIPPED = 'skipped'
+    UNREADABLE = 'unreadable'
+
+
 @dataclass(frozen=True)
 class StepRecord:
     step_id: str
-    passed: bool
-    exit_status: str
+    status: StepStatus
+    detail: str
+
+
+class SuiteScope(enum.Enum):
+    """Whether the run holds the suites and revert checks (`only_faults`)."""
+
+    ALL_SUITES = 'all-suites'
+    FAULTS_ONLY = 'faults-only'
+
+
+@dataclass(frozen=True)
+class NoFaultRows:
+    """`fault_rows` is empty: no fault job runs."""
+
+
+@dataclass(frozen=True)
+class FaultRowsPlanned:
+    entries: tuple[FaultMatrixEntry, ...]
+
+
+@dataclass(frozen=True)
+class FaultRowsNotPlanned:
+    """`fault_rows` is set, and no usable matrix exists (fault-plan failed)."""
+
+    cause: str
+
+
+type FaultScope = NoFaultRows | FaultRowsPlanned | FaultRowsNotPlanned
+
+
+@dataclass(frozen=True)
+class RunScope:
+    suites: SuiteScope
+    faults: FaultScope
+
+
+@dataclass(frozen=True)
+class GateFailure:
+    """One reason that the run fails. `subject` names the job, check or fault job."""
+
+    subject: str
+    cause: str
+
+
+# The jobs that every run needs, and the jobs of the suites (not only_faults).
+ALWAYS_REQUIRED_JOBS = ('resolve', 'python-wheel', 'fault-unit')
+SUITE_JOBS = (
+    'static-checks',
+    'rust-core',
+    'rust-client',
+    'rust-e2e',
+    'python',
+    'typescript-unit',
+    'typescript-addon',
+    'typescript-native',
+    'crossclient',
+    'docs-website',
+    'revert-plan',
+)
 
 
 def read_job_results(needs_json: str) -> Result[dict[str, JobResult], str]:
@@ -940,6 +1642,98 @@ def read_job_results(needs_json: str) -> Result[dict[str, JobResult], str]:
     return Ok(results)
 
 
+def read_run_scope(
+    only_faults: str, fault_rows: str, fault_matrix: str
+) -> Result[RunScope, str]:
+    """The scope of the run from its inputs and the fault-plan matrix. Pure.
+    An empty `fault_rows` skips fault-plan, as the workflow's `if` does."""
+    match only_faults:
+        case 'true':
+            suites = SuiteScope.FAULTS_ONLY
+        case 'false':
+            suites = SuiteScope.ALL_SUITES
+        case other:
+            return Err(f'ONLY_FAULTS is {other!r}, not true or false')
+    if fault_rows == '':
+        return Ok(RunScope(suites, NoFaultRows()))
+    if fault_matrix == '':
+        return Ok(
+            RunScope(suites, FaultRowsNotPlanned('fault-plan wrote no matrix for the selector'))
+        )
+    match parse_fault_matrix(fault_matrix):
+        case Err(error=cause):
+            return Ok(RunScope(suites, FaultRowsNotPlanned(cause)))
+        case Ok(value=entries):
+            return Ok(RunScope(suites, FaultRowsPlanned(entries)))
+
+
+def required_jobs(scope: RunScope, planned_revert_ids: Sequence[str]) -> tuple[str, ...]:
+    """The jobs that must end `success` in a run of this scope. Pure."""
+    match scope.suites:
+        case SuiteScope.ALL_SUITES:
+            suites = SUITE_JOBS + (('revert',) if planned_revert_ids else ())
+        case SuiteScope.FAULTS_ONLY:
+            suites = ()
+    match scope.faults:
+        case NoFaultRows():
+            faults: tuple[str, ...] = ()
+        case FaultRowsNotPlanned():
+            faults = ('fault-plan',)
+        case FaultRowsPlanned(entries=entries):
+            faults = (
+                ('fault-plan', 'fault')
+                + (('rust-fault-worker',) if any(e.needs_rust for e in entries) else ())
+                + (('typescript-addon',) if any(e.needs_ts for e in entries) else ())
+            )
+    return tuple(dict.fromkeys(ALWAYS_REQUIRED_JOBS + suites + faults))
+
+
+def gate_failures(
+    jobs: Mapping[str, JobResult],
+    required: Sequence[str],
+    scope: RunScope,
+    checks: Mapping[str, CheckResult | None],
+    fault_judgements: Sequence[FaultJobJudgement],
+) -> list[GateFailure]:
+    """Every reason that the run fails. Empty: the run passes. Pure."""
+    failures: list[GateFailure] = []
+    for job, result in jobs.items():
+        match result:
+            case JobResult.FAILURE | JobResult.CANCELLED:
+                failures.append(GateFailure(job, f'the job ended {result.value}'))
+            case JobResult.SUCCESS | JobResult.SKIPPED:
+                pass
+    for job in required:
+        match jobs.get(job):
+            case None:
+                failures.append(
+                    GateFailure(job, 'this run requires the job, and it is not in the needs of summary')
+                )
+            case JobResult.SKIPPED:
+                failures.append(GateFailure(job, 'this run requires the job, and it was skipped'))
+            case JobResult.SUCCESS | JobResult.FAILURE | JobResult.CANCELLED:
+                pass
+    for identifier, check in checks.items():
+        match check:
+            case None:
+                failures.append(GateFailure(f'revert {identifier}', 'NO_RESULT'))
+            case CheckResult(outcome=Outcome.CAUGHT):
+                pass
+            case CheckResult(outcome=outcome):
+                failures.append(GateFailure(f'revert {identifier}', outcome.value))
+    match scope.faults:
+        case FaultRowsNotPlanned(cause=cause):
+            failures.append(GateFailure('fault-plan', cause))
+        case NoFaultRows() | FaultRowsPlanned():
+            pass
+    for judgement in fault_judgements:
+        failures.extend(
+            GateFailure(f'fault {judgement.expectation.key}', cause)
+            for cause in fault_job_failures(judgement)
+        )
+    return failures
+
+
 def read_step_records(artifacts: Path) -> dict[str, list[StepRecord]]:
     """The steps.tsv of each job, by job id (the folder name)."""
     records: dict[str, list[StepRecord]] = {}
@@ -947,10 +1741,16 @@ def read_step_records(artifacts: Path) -> dict[str, list[StepRecord]]:
         job = table.parent.name
         for line in table.read_text(encoding='utf-8').splitlines():
             fields = line.split('\t')
-            if len(fields) >= 3:
+            if len(fields) < 3:
                 records.setdefault(job, []).append(
-                    StepRecord(fields[0], fields[1] == 'pass', fields[2])
+                    StepRecord(fields[0], StepStatus.UNREADABLE, line)
                 )
+                continue
+            try:
+                status = StepStatus(fields[1])
+            except ValueError:
+                status = StepStatus.UNREADABLE
+            records.setdefault(job, []).append(StepRecord(fields[0], status, fields[2]))
     return records
 
 
@@ -973,6 +1773,40 @@ def read_check_results(
     return found
 
 
+def judge_fault_artifacts(
+    artifacts: Path, scope: RunScope, sha: str
+) -> list[FaultJobJudgement]:
+    """Judges the report.json of every planned fault job, in plan order."""
+    match scope.faults:
+        case NoFaultRows() | FaultRowsNotPlanned():
+            return []
+        case FaultRowsPlanned(entries=entries):
+            return [
+                judge_fault_job(
+                    FaultJobExpectation.of_entry(entry, sha),
+                    read_fault_report(
+                        artifacts / f'group-verify-fault-{entry.key}' / 'report.json'
+                    ),
+                )
+                for entry in entries
+            ]
+
+
+def _step_cell(steps: Sequence[StepRecord]) -> str:
+    cells: list[str] = []
+    for step in steps:
+        match step.status:
+            case StepStatus.PASS:
+                pass
+            case StepStatus.FAIL:
+                cells.append(f'`{step.step_id}` (exit {step.detail})')
+            case StepStatus.SKIPPED:
+                cells.append(f'`{step.step_id}` (skipped: {_table_text(step.detail)})')
+            case StepStatus.UNREADABLE:
+                cells.append(f'`{step.step_id}` (unreadable line: {_table_text(step.detail)})')
+    return ', '.join(cells) or '-'
+
+
 def render_summary(
     jobs: Mapping[str, JobResult],
     steps: Mapping[str, list[StepRecord]],
@@ -980,24 +1814,19 @@ def render_summary(
     ref: str,
     sha: str,
     *,
-    fault_rows: Sequence[FaultRowRecord] = (),
-    missing_fault_jobs: Sequence[str] = (),
+    fault_judgements: Sequence[FaultJobJudgement] = (),
+    failures: Sequence[GateFailure] = (),
 ) -> str:
     """The Markdown summary of the run. `checks` holds the planned checks; it
     is empty when the plan lists none and when the plan job did not succeed."""
     lines = [
         f'# Group verify: `{ref}` at `{sha}`',
         '',
-        '| Job | Result | Failed steps |',
+        '| Job | Result | Steps not passed |',
         '|---|---|---|',
     ]
     for job, result in jobs.items():
-        failed = [
-            f'`{step.step_id}` (exit {step.exit_status})'
-            for step in steps.get(job, [])
-            if not step.passed
-        ]
-        lines.append(f'| {job} | {result.value} | {", ".join(failed) or "-"} |')
+        lines.append(f'| {job} | {result.value} | {_step_cell(steps.get(job, []))} |')
     lines += ['', f'## Revert checks ({len(checks)})', '']
     if not checks:
         match jobs.get(PLAN_JOB):
@@ -1030,34 +1859,13 @@ def render_summary(
             '',
             f'Failing revert ids: {", ".join(f"`{i}`" for i in failing) if failing else "none"}',
         ]
-    if fault_rows or missing_fault_jobs:
-        lines += [
-            '',
-            f'## Fault rows ({len(fault_rows)})',
-            '',
-            '| Job | Row | Profile | Verdict | Calibrated | Duration | Invariants | Summary |',
-            '|---|---|---|---|---|---|---|---|',
-        ]
-        non_green: list[str] = []
-        for rec in fault_rows:
-            if rec.verdict != 'GREEN':
-                non_green.append(f'{rec.row} ({rec.verdict})')
-            cal = 'yes' if rec.calibrated else 'no'
-            inv = 'ok' if rec.invariants_ok else 'FAIL'
-            safe_summary = rec.summary.replace('|', '/').replace('\n', ' ')
-            lines.append(
-                f'| `{rec.job_id}` | `{rec.row}` | `{rec.profile}` | **{rec.verdict}** '
-                f'| {cal} | {rec.duration_s:.1f}s | {inv} | {safe_summary} |'
-            )
-        for job_id in missing_fault_jobs:
-            non_green.append(f'{job_id} (NO_RESULT)')
-            lines.append(
-                f'| `{job_id}` | `-` | `-` | **NO_RESULT** | no | - | FAIL | the job wrote no report.json (cancelled or timed out) |'
-            )
-        lines += [
-            '',
-            f'Non-GREEN fault rows: {", ".join(f"`{x}`" for x in non_green) if non_green else "none"}',
-        ]
+    lines += render_fault_judgements(fault_judgements)
+    lines += ['', '## Gate', '']
+    if failures:
+        lines += [f'The run fails ({len(failures)}):', '']
+        lines += [f'- `{f.subject}`: {_table_text(f.cause)}' for f in failures]
+    else:
+        lines.append('The run passes.')
     return '\n'.join(lines) + '\n'
 
 
@@ -1118,30 +1926,65 @@ def command_run(
     return 0
 
 
-def command_fault_plan(repository: Path, rows_selector: str) -> int:
-    match plan_fault_rows(repository, rows_selector):
+def command_fault_plan(
+    repository: Path, rows_selector: str, profile_choice: FaultProfileChoice
+) -> int:
+    match plan_fault_rows(repository, rows_selector, profile_choice):
         case Err(error=cause):
             print(f'::error::fault-plan: {cause}', flush=True)
             return 1
         case Ok(value=plan):
-            matrix_payload = {'include': [e.to_matrix_dict() for e in plan.entries]}
-            _write_github_output(
-                {
-                    'matrix': json.dumps(matrix_payload),
-                    'ids': json.dumps(plan.ids),
-                    'count': str(len(plan.entries)),
-                    'has_tier1': 'true' if plan.has_tier1 else 'false',
-                    'has_tier2': 'true' if plan.has_tier2 else 'false',
-                    'needs_rust_worker': 'true' if plan.needs_rust_worker else 'false',
-                    'needs_ts_addon': 'true' if plan.needs_ts_addon else 'false',
-                }
-            )
-            print(
-                f'{len(plan.entries)} fault jobs planned '
-                f'(tier1={plan.has_tier1}, tier2={plan.has_tier2}, '
-                f'rust={plan.needs_rust_worker}, ts={plan.needs_ts_addon}): {plan.ids}'
-            )
-            return 0
+            pass
+    _write_github_output(
+        {
+            'matrix': json.dumps({'include': [e.to_matrix_dict() for e in plan.entries]}),
+            'count': str(len(plan.entries)),
+            'needs_rust_worker': 'true' if plan.needs_rust_worker else 'false',
+            'needs_ts_addon': 'true' if plan.needs_ts_addon else 'false',
+        }
+    )
+    if plan.unlisted_rows:
+        print(
+            f'::notice::fault-plan: rows with no harness-row manifest entry run on the '
+            f'Python worker, and INCONCLUSIVE fails them on every profile: {list(plan.unlisted_rows)}',
+            flush=True,
+        )
+    print(
+        f'{len(plan.entries)} fault jobs planned (rust={plan.needs_rust_worker}, '
+        f'ts={plan.needs_ts_addon}):'
+    )
+    for entry in plan.entries:
+        print(f'  {entry.key}: {" ".join(entry.rows)}')
+    return 0
+
+
+def command_fault_judge(
+    report: Path,
+    key: str,
+    profile: FaultProfile,
+    sha: str,
+    rows_text: str,
+    default_bounds_rows_text: str,
+) -> int:
+    rows = tuple(rows_text.split())
+    default_bounds_rows = frozenset(default_bounds_rows_text.split())
+    if not rows or not default_bounds_rows <= set(rows):
+        print(
+            f'::error::fault-judge {key}: --rows is empty, or --default-bounds-rows names a row outside --rows',
+            flush=True,
+        )
+        return 1
+    judgement = judge_fault_job(
+        FaultJobExpectation(key, profile, sha, rows, default_bounds_rows),
+        read_fault_report(report),
+    )
+    text = '\n'.join(render_fault_judgements([judgement])) + '\n'
+    print(text, flush=True)
+    _append_step_summary(text)
+    failures = fault_job_failures(judgement)
+    for cause in failures:
+        print(f'::error::fault {key}: {cause}', flush=True)
+    return 1 if failures else 0
 
 
 def command_summary(artifacts: Path, out_file: Path) -> int:
@@ -1151,33 +1994,49 @@ def command_summary(artifacts: Path, out_file: Path) -> int:
             return 1
         case Ok(value=jobs):
             pass
+    match read_run_scope(
+        os.environ.get('ONLY_FAULTS', ''),
+        os.environ.get('FAULT_ROWS', ''),
+        os.environ.get('PLANNED_FAULT_MATRIX', ''),
+    ):
+        case Err(error=cause):
+            print(f'::error::summary: {cause}', flush=True)
+            return 1
+        case Ok(value=scope):
+            pass
     planned: Any = json.loads(os.environ.get('PLANNED_IDS') or '[]')
     planned_ids = (
         [str(identifier) for identifier in planned] if isinstance(planned, list) else []
     )
-    planned_fault_raw: Any = json.loads(os.environ.get('PLANNED_FAULT_IDS') or '[]')
-    planned_fault_ids = (
-        [str(identifier) for identifier in planned_fault_raw]
-        if isinstance(planned_fault_raw, list)
-        else []
+    sha = os.environ.get('TESTED_SHA', '')
+    checks = read_check_results(artifacts, planned_ids)
+    judgements = judge_fault_artifacts(artifacts, scope, sha)
+    failures = gate_failures(
+        jobs, required_jobs(scope, planned_ids), scope, checks, judgements
     )
-    fault_rows, missing_fault_jobs = read_fault_reports(artifacts, planned_fault_ids)
     text = render_summary(
         jobs,
         read_step_records(artifacts),
-        read_check_results(artifacts, planned_ids),
+        checks,
         os.environ.get('TESTED_REF', ''),
-        os.environ.get('TESTED_SHA', ''),
-        fault_rows=fault_rows,
-        missing_fault_jobs=missing_fault_jobs,
+        sha,
+        fault_judgements=judgements,
+        failures=failures,
     )
     out_file.write_text(text, encoding='utf-8')
-    step_summary = os.environ.get('GITHUB_STEP_SUMMARY')
-    if step_summary:
-        with open(step_summary, 'a', encoding='utf-8') as summary_file:
-            summary_file.write(text)
+    _append_step_summary(text)
     print(text)
-    return 0
+    for failure in failures:
+        print(f'::error::{failure.subject}: {failure.cause}', flush=True)
+    return 1 if failures else 0
+
+
+def _append_step_summary(text: str) -> None:
+    step_summary = os.environ.get('GITHUB_STEP_SUMMARY')
+    if not step_summary:
+        return
+    with open(step_summary, 'a', encoding='utf-8') as summary_file:
+        summary_file.write(text)
 
 
 def _write_github_output(values: Mapping[str, str]) -> None:
@@ -1203,7 +2062,22 @@ def main(arguments: Sequence[str]) -> int:
     run.add_argument('--repository', type=Path, default=Path.cwd())
     fault_plan = commands.add_parser('fault-plan')
     fault_plan.add_argument('--rows', required=True)
+    fault_plan.add_argument(
+        '--profile',
+        required=True,
+        type=FaultProfileChoice,
+        choices=list(FaultProfileChoice),
+    )
     fault_plan.add_argument('--repository', type=Path, default=Path.cwd())
+    fault_judge = commands.add_parser('fault-judge')
+    fault_judge.add_argument('--report', type=Path, required=True)
+    fault_judge.add_argument('--key', required=True)
+    fault_judge.add_argument(
+        '--profile', required=True, type=FaultProfile, choices=list(FaultProfile)
+    )
+    fault_judge.add_argument('--sha', required=True)
+    fault_judge.add_argument('--rows', required=True)
+    fault_judge.add_argument('--default-bounds-rows', required=True)
     summary = commands.add_parser('summary')
     summary.add_argument('--artifacts', type=Path, required=True)
     summary.add_argument('--out', type=Path, required=True)
@@ -1216,7 +2090,18 @@ def main(arguments: Sequence[str]) -> int:
                 parsed.repository.resolve(), parsed.file, parsed.id, parsed.out
             )
         case 'fault-plan':
-            return command_fault_plan(parsed.repository.resolve(), parsed.rows)
+            return command_fault_plan(
+                parsed.repository.resolve(), parsed.rows, parsed.profile
+            )
+        case 'fault-judge':
+            return command_fault_judge(
+                parsed.report,
+                parsed.key,
+                parsed.profile,
+                parsed.sha,
+                parsed.rows,
+                parsed.default_bounds_rows,
+            )
         case 'summary':
             return command_summary(parsed.artifacts, parsed.out)
         case other:

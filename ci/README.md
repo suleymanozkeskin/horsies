@@ -42,38 +42,116 @@ gh run download <run-id> --name group-verify-summary
 | `crossclient` | the harness unit tests, the dual-run snapshot tests, and the parity runs of Python, Rust and TypeScript; PostgreSQL 16 |
 | `docs-website` | the contrast gate, the link-check tests and `bun run build` (includes `metric-reference.mjs --check`) |
 | `revert-plan`, `revert` | the revert checks (below) |
-| `fault-unit` | fault-harness and runner unit tests (`faults/tests_unit/`, `faults/tier1/tests_unit/`, optional `faults/tier2/tests_unit/`, `.github/scripts/test_group_verify.py`) and `faults/run --resolve-only` against the built dev wheel (runs on every group run) |
-| `fault-plan`, `rust-fault-worker`, `fault` | optional parallel fault-injection matrix across Tier 1 and Tier 2 (`fault_rows`, skipped with zero overhead when empty) |
-| `summary` | one table of every job, its failed steps, every revert check, and every fault row |
+| `fault-unit` | on every run, against the dev wheel: the fault-harness and runner unit tests (`faults/tests_unit/`, `faults/tier1/tests_unit/`, `faults/tier2/tests_unit/` when `faults/tier2` exists, `.github/scripts/test_group_verify.py`), `pytest --collect-only` of `faults/tier1/tests` and `faults/tier2/tests` (imports every row module), and `faults/run --resolve-only` |
+| `fault-plan`, `rust-fault-worker`, `fault` | the fault rows that `fault_rows` selects (below); skipped when `fault_rows` is empty |
+| `summary` | one table of every job, its steps that did not pass, every revert check and every fault row; fails the run on a gate (below) |
 
 A check step that fails does not stop the other check steps of its job.
 Each job uploads its step logs as the artifact `group-verify-<job>`.
 
-## Fault suite dispatch
+## Fault rows
 
-Pass `fault_rows` to run Tier 1 and/or Tier 2 fault rows in parallel (`max-parallel: 16`)
-against the resolved commit on `ubuntu-24.04`:
+Set `fault_rows` to run fault rows of `faults/tier1` and `faults/tier2`
+against the tested commit:
 
 ```sh
 gh workflow run group-verify.yml --ref program/durable-execution \
-  -f ref=program/durable-execution \
+  -f ref=integration/group-N \
   -f fault_rows=all \
   -f fault_profile=default-bounds \
-  -f fault_assert_all_green=true \
   -f only_faults=true
 ```
 
-- `fault_rows`: empty by default (skips `fault-plan`, `rust-fault-worker`, and live Docker `fault` jobs with zero overhead; `fault-unit` still runs on every group run). Accepts `all`, `tier1`, `tier2`, or comma/`or`-separated row IDs / prefixes / test names (for example `l01,l05`, `l24 or l25`, `L1-lock,L18-immediate`). `fault-plan` resolves each token against `faults/tier1/tests/` and `faults/tier2/tests/`, emits one parallel matrix job per matched test file, and builds `rust-fault-worker` / `typescript-addon` only when selected rows require Rust or TypeScript containers.
-- `fault_profile`: `fast` (default) or `default-bounds`.
-- `fault_assert_all_green`: fail a fault job if any recorded row verdict is not `GREEN`.
-- `only_faults`: skip all standard suites and revert checks (requires a non-empty `fault_rows`).
-- Every fault job uploads `group-verify-fault-<id>` (`report.json`, `report.md`, `logs/`), and `summary` renders one combined fault-row table alongside the job and revert tables.
+| Input | Values | Effect |
+|---|---|---|
+| `fault_rows` | empty (default), `all`, `tier1`, `tier2`, or tokens joined by `,` or ` or ` | Selects the test functions to run. Empty runs no fault row. |
+| `fault_profile` | `fast` (default), `default-bounds`, `both` | The timing profile of the rows. `both` runs each selected file once per profile. |
+| `only_faults` | `false` (default), `true` | Skips the suites and the revert checks. Needs a non-empty `fault_rows`. |
+
+A token of `fault_rows` selects:
+
+- `l5`, `L05`, `l39b`: every row of that number (`l1` selects `L1-lock`, not `L10`).
+- `L1-lock`: that row. `L37-rust`: every row whose id starts with `L37-rust-`.
+- `test_l10_poison_task`, `l10_poison_task`, `test_l10_poison_task.py`, a file
+  path, or a pytest node id: that function or file.
+
+A token that selects no test fails `fault-plan`. A value with no token (for
+example `,`) fails `fault-plan`. `fault_rows` takes tokens, not a pytest `-k`
+expression: `and`, `not` and parentheses are not read.
+
+`fault-plan` makes one `fault` job for each selected file and profile, at
+most 16 at the same time. A job runs the selected functions of its file with
+pytest in the Compose stack of the tier, and uploads
+`group-verify-fault-<profile>-<file>` (`report.json`, `report.md`, `logs/`).
+`rust-fault-worker` and `typescript-addon` run only when a selected row needs
+the Rust or the TypeScript worker (the `client` of its manifest entry). Each
+job has 60 minutes.
+
+### The fault judge
+
+After pytest, each `fault` job judges its `report.json`
+(`group_verify.py fault-judge`). The `summary` job judges every planned job
+again from its artifact. A job passes only when all of these are true:
+
+1. `report.json` exists and parses: each row has a known verdict, AMBER cites
+   a doc limit, GREEN, AMBER and RED name a fault proof.
+2. Its `profile` is the profile of the job and its `git_sha` is the tested
+   commit.
+3. It holds every row of the `fault_row` markers of the selected functions,
+   and no other row. A missing row is NO_RESULT.
+4. Each row passes:
+
+| Verdict | Result |
+|---|---|
+| `GREEN` | pass |
+| `AMBER` | pass (the cited docs state the limit) |
+| `INCONCLUSIVE` on `fast`, and the row's manifest entries require `profile=default-bounds` | pass |
+| `INCONCLUSIVE` in any other case | fail |
+| `RED`, `SETUP_FAILED`, `NOT_EXERCISED` | fail |
+| a passing verdict with `invariants_ok` false | fail |
+
+The rows that require `profile=default-bounds` are those that `fast` cannot
+prove. `faults/manifest.toml` states the reason above each `requires` line.
+Entries of one row id must agree on the requirement and the client, or
+`fault-plan` fails.
+
+### Exit run
+
+Run every row on both profiles from one dispatch, with no other run of the
+workflow at the same time:
+
+```sh
+gh workflow run group-verify.yml --ref program/durable-execution \
+  -f ref=<exit commit> \
+  -f fault_rows=all \
+  -f fault_profile=both \
+  -f only_faults=true
+```
+
+The summary shows one fault table per profile. The run fails when the judge
+fails a job of either profile. The account runs at most 20 jobs at the same
+time. A full run with fault rows asks for about 13 suite jobs, 16 revert jobs,
+16 fault jobs and `fault-unit`. Jobs above the limit wait in the queue; they
+do not fail. A second run at the same time makes all of them wait longer.
+
+## The summary gate
+
+The `summary` job fails when the run has one of these:
+
+- a job that ended `failure` or `cancelled`;
+- a skipped job that the run requires: `resolve`, `python-wheel` and
+  `fault-unit` always; every suite job and `revert-plan` unless
+  `only_faults`, and `revert` when the plan lists a check; `fault-plan` and
+  `fault` when `fault_rows` is set, with `rust-fault-worker` and
+  `typescript-addon` when a selected row needs them;
+- a revert check that is not CAUGHT;
+- a fault job that the judge fails.
 
 ## Revert checks: `ci/revert-checks.toml`
 
 The integration branch holds the file. Each `[[check]]` entry is one mutation
 and one command. The `revert` job runs one matrix job for each entry, with at
-most 8 at the same time:
+most 16 at the same time:
 
 1. The `find` text must occur in `file` exactly once. Zero or two or more
    matches make the entry fail.
@@ -134,5 +212,6 @@ Outcomes in the summary:
 The file belongs to one group. When the group merges into the program
 branch, the next group replaces the file with its own entries.
 
-The runner is `.github/scripts/group_verify.py`. Its tests:
-`uvx pytest .github/scripts/test_group_verify.py`.
+The runner is `.github/scripts/group_verify.py`. Its tests, which also check
+the job graph of the workflow:
+`uvx --with pyyaml pytest .github/scripts/test_group_verify.py`.
