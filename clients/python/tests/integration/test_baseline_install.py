@@ -500,8 +500,11 @@ async def test_unknown_horsies_tables_are_refused(database_url: str) -> None:
     [
         ("UPDATE horsies_migrations SET checksum = sha256('other'::bytea)", 'applied from another text'),
         ('UPDATE horsies_migrations SET success = FALSE', 'recorded as failed'),
-        # A version above every migration that this build ships.
+        # A version above every migration that this build ships, with no
+        # settled release line: only a line settled at this build's line
+        # admits later migrations.
         (
+            'WITH no_line AS (DELETE FROM horsies_release_line) '
             "INSERT INTO horsies_migrations VALUES (9999, 'later', now(), TRUE, sha256('x'::bytea), 1)",
             'newer than this build supports',
         ),
@@ -533,6 +536,31 @@ async def test_installed_database_with_another_state_is_refused(
             case Ok():
                 pytest.fail(f'install accepted the database after: {change}')
         assert await _fetch_one(connection, _OBJECT_COUNT_SQL) == before
+    finally:
+        await connection.close()
+
+
+@pytest.mark.parametrize(
+    'schema_mode',
+    [SchemaMode.MIGRATE_AND_VALIDATE, SchemaMode.OBSERVE_ONLY, SchemaMode.ASSUME_INITIALIZED],
+)
+@pytest.mark.asyncio(loop_scope='function')
+async def test_a_later_migration_of_the_settled_line_admits_the_install(
+    database_url: str,
+    schema_mode: SchemaMode,
+) -> None:
+    """A version above the chain, as a later build of this build's release
+    line records it, with the line settled at this build's line: the install
+    of every schema mode is admitted, and no bookkeeping row changes."""
+    await _installed(database_url)
+    connection = await _connect(database_url)
+    try:
+        await connection.execute(
+            "INSERT INTO horsies_migrations VALUES (9999, 'later', now(), TRUE, sha256('x'::bytea), 1)"
+        )
+        before = await _fetch_one(connection, _BOOKKEEPING_TIMES_SQL)
+        assert await _initialize(database_url, schema_mode=schema_mode) == Ok(None)
+        assert await _fetch_one(connection, _BOOKKEEPING_TIMES_SQL) == before
     finally:
         await connection.close()
 

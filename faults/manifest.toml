@@ -3280,6 +3280,47 @@ requires = ["postgres-createdb"]
 kind = "LINK"
 
 [[entry]]
+cell = "schema-version-gate/same-line-later-migrations"
+guarantee = "schema-version-gate"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact broker::migrations::tests::a_later_migration_under_another_settled_line_is_refused_unchanged"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "schema-version-gate/same-line-later-migrations"
+guarantee = "schema-version-gate"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact broker::migrations::tests::a_build_of_the_settled_line_starts_beside_a_later_migration_of_its_line"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "schema-version-gate/same-line-later-migrations"
+guarantee = "schema-version-gate"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact broker::migrations::tests::a_producer_of_a_draining_line_starts_beside_a_later_migration_until_it_migrates"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "schema-version-gate/same-line-later-migrations"
+guarantee = "schema-version-gate"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact web::tests::the_schema_probe_matches_beside_a_later_migration_of_the_build_s_line"
+cargo_target = "lib"
+cargo_features = ["web"]
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
 cell = "schema-version-gate/mixed-builds"
 guarantee = "schema-version-gate"
 client = "python"

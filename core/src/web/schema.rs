@@ -8,9 +8,13 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, RwLock};
 
 use crate::broker::core_rows::{column, one_row};
+use crate::broker::migrations::{
+    later_migrations_admission, rows_hold_the_embedded_chain, LaterMigrationsAdmission,
+    CATALOG_ROW_LIMIT, READ_BOOKKEEPING_UP_TO,
+};
 use crate::broker::release_line::RELEASE_LINE;
 use crate::broker::{expected_schema_version, BrokerError, PostgresBroker, MIGRATIONS_TABLE};
-use crate::db::{ParameterType, TypedStatement};
+use crate::db::{ParameterType, TypedStatement, WorkDeadline};
 use crate::web::line::{web_line_verdict, WebLineVerdict};
 
 /// Whether the migration ledger (`$1`) and the 0.x Python bookkeeping table
@@ -49,7 +53,15 @@ pub const SCHEMA_UNKNOWN: &str = "SCHEMA_UNKNOWN";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum SchemaState {
+    /// The database holds the schema of this build: the stored version is
+    /// the version this build expects, or the database holds this build's
+    /// chain followed by later migrations of this build's release line (the
+    /// stored line is this build's line and does not migrate). The status
+    /// reports the stored version.
     Match,
+    /// The stored version differs from the version this build expects, and
+    /// the database is not this build's chain with later migrations of its
+    /// line.
     Mismatch,
     Absent,
     /// A horsies 0.x schema: `horsies_schema_version` without
@@ -168,10 +180,19 @@ struct BrokerSchemaReader {
 #[async_trait]
 impl SchemaReader for BrokerSchemaReader {
     /// The schema and, for a matching schema, the release line, under one
-    /// caller deadline. A failed line read leaves the line unread (logged).
+    /// caller deadline. A failed line read leaves the line unread (logged),
+    /// except for a version above the expected one, whose verdict needs the
+    /// line ([`BrokerSchemaReader::read_above_expected`]).
     async fn read(&self, expected_version: i64) -> Result<ProbeReading, BrokerError> {
         let deadline = self.broker.main_caller_deadline()?;
-        let status = self.read_status(expected_version, deadline).await?;
+        let status = match self.read_stored(expected_version, deadline).await? {
+            StoredSchema::Classified(status) => status,
+            StoredSchema::AboveExpected { stored } => {
+                return self
+                    .read_above_expected(stored, expected_version, deadline)
+                    .await;
+            }
+        };
         let line = match status.state {
             SchemaState::Match => match self.broker.read_release_line_within(deadline).await {
                 Ok(reading) => web_line_verdict(reading, RELEASE_LINE),
@@ -190,12 +211,12 @@ impl SchemaReader for BrokerSchemaReader {
 }
 
 impl BrokerSchemaReader {
-    /// The schema verdict, before `deadline`.
-    async fn read_status(
+    /// The stored schema, before `deadline`.
+    async fn read_stored(
         &self,
         expected_version: i64,
-        deadline: crate::db::WorkDeadline,
-    ) -> Result<SchemaStatus, BrokerError> {
+        deadline: WorkDeadline,
+    ) -> Result<StoredSchema, BrokerError> {
         let rows = self
             .broker
             .query_main_within(
@@ -207,10 +228,10 @@ impl BrokerSchemaReader {
         let migrations_table: bool = column(&row, &SCHEMA_TABLES, "migrations_table")?;
         let schema_version_table: bool = column(&row, &SCHEMA_TABLES, "schema_version_table")?;
         if !migrations_table {
-            return Ok(classify_without_migrations(
+            return Ok(StoredSchema::Classified(classify_without_migrations(
                 schema_version_table,
                 expected_version,
-            ));
+            )));
         }
 
         let statement: &TypedStatement = &STORED_VERSION;
@@ -222,6 +243,70 @@ impl BrokerSchemaReader {
         let stored: i64 = column(&row, statement, "version")?;
         Ok(classify_stored_version(stored, expected_version))
     }
+
+    /// The reading of a database whose stored version, `stored`, is above
+    /// `expected_version`, before `deadline`: the decision of the schema
+    /// install ([`crate::broker::migrations`]). One read of the stored
+    /// release line; when it is this build's line and does not migrate, one
+    /// read of the bookkeeping rows at or below `expected_version`. When
+    /// they are exactly this build's chain, the later versions are
+    /// migrations of a later build of this build's line: [`SchemaState::Match`],
+    /// with the line verdict of the same read. Every other case is
+    /// [`SchemaState::Mismatch`], with the line unread.
+    ///
+    /// Errors: the broker errors of a failed read. A failed line read is an
+    /// error here, not an unread line: the schema verdict needs it.
+    async fn read_above_expected(
+        &self,
+        stored: i64,
+        expected_version: i64,
+        deadline: WorkDeadline,
+    ) -> Result<ProbeReading, BrokerError> {
+        let status = |state: SchemaState| SchemaStatus {
+            state,
+            version: Some(stored),
+            expected_version,
+        };
+        let mismatch = ProbeReading {
+            status: status(SchemaState::Mismatch),
+            line: WebLineVerdict::Unread,
+        };
+        let reading = self.broker.read_release_line_within(deadline).await?;
+        match later_migrations_admission(reading, RELEASE_LINE) {
+            LaterMigrationsAdmission::OwnLine => {}
+            LaterMigrationsAdmission::NotAdmitted => return Ok(mismatch),
+        }
+        let limit = CATALOG_ROW_LIMIT;
+        let rows = self
+            .broker
+            .query_main_within(
+                &READ_BOOKKEEPING_UP_TO
+                    .bind()
+                    .value(&expected_version)
+                    .value(&limit)
+                    .finish(),
+                deadline,
+            )
+            .await?;
+        match rows_hold_the_embedded_chain(&rows)? {
+            true => Ok(ProbeReading {
+                status: status(SchemaState::Match),
+                line: web_line_verdict(reading, RELEASE_LINE),
+            }),
+            false => Ok(mismatch),
+        }
+    }
+}
+
+/// What the stored version alone says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StoredSchema {
+    /// The verdict needs no other fact.
+    Classified(SchemaStatus),
+    /// The stored version is above the expected one: the stored release
+    /// line and the rows of this build's versions decide it
+    /// ([`BrokerSchemaReader::read_above_expected`]).
+    AboveExpected { stored: i64 },
 }
 
 /// The verdict for a database without `horsies_migrations` (Python
@@ -243,26 +328,28 @@ fn classify_without_migrations(schema_version_table: bool, expected_version: i64
 /// The verdict for the highest successful version in `horsies_migrations`
 /// (Python `classify_stored_version`): 0 is no schema; a version below the
 /// baseline's is horsies-rust 0.x bookkeeping, because the first version of
-/// this schema line is the baseline; otherwise the version matches or
-/// differs from the one this build expects.
-fn classify_stored_version(stored: i64, expected_version: i64) -> SchemaStatus {
+/// this schema line is the baseline; the expected version matches; a
+/// version below it differs; a version above it is decided by the stored
+/// release line ([`StoredSchema::AboveExpected`]).
+fn classify_stored_version(stored: i64, expected_version: i64) -> StoredSchema {
     let state = match stored {
         0 => {
-            return SchemaStatus {
+            return StoredSchema::Classified(SchemaStatus {
                 state: SchemaState::Absent,
                 version: None,
                 expected_version,
-            }
+            })
         }
         _ if stored < crate::broker::migrations::BASELINE_MIGRATION_VERSION => SchemaState::ZeroX,
         _ if stored == expected_version => SchemaState::Match,
+        _ if stored > expected_version => return StoredSchema::AboveExpected { stored },
         _ => SchemaState::Mismatch,
     };
-    SchemaStatus {
+    StoredSchema::Classified(SchemaStatus {
         state,
         version: Some(stored),
         expected_version,
-    }
+    })
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -383,26 +470,38 @@ mod classify_tests {
         assert_eq!(classify_without_migrations(true, EXPECTED).version, None);
     }
 
-    /// A version below the baseline is horsies-rust 0.x bookkeeping.
+    /// The status of `stored` against `expected` when the stored version
+    /// alone decides it.
+    fn classified(stored: i64, expected: i64) -> SchemaStatus {
+        match classify_stored_version(stored, expected) {
+            StoredSchema::Classified(status) => status,
+            StoredSchema::AboveExpected { .. } => {
+                panic!("version {stored} against {expected} is above the expected one")
+            }
+        }
+    }
+
+    /// A version below the baseline is horsies-rust 0.x bookkeeping; a
+    /// version below the expected one differs; a version above it is
+    /// decided by the stored release line.
     #[test]
     fn the_stored_version_decides_the_state() {
-        assert_eq!(
-            classify_stored_version(0, EXPECTED).state,
-            SchemaState::Absent
-        );
-        assert_eq!(classify_stored_version(0, EXPECTED).version, None);
+        assert_eq!(classified(0, EXPECTED).state, SchemaState::Absent);
+        assert_eq!(classified(0, EXPECTED).version, None);
         for rust_zero_x in [1, 65, EXPECTED - 1] {
-            let status = classify_stored_version(rust_zero_x, EXPECTED);
+            let status = classified(rust_zero_x, EXPECTED);
             assert_eq!(status.state, SchemaState::ZeroX, "{rust_zero_x}");
             assert_eq!(status.version, Some(rust_zero_x));
         }
+        assert_eq!(classified(EXPECTED, EXPECTED).state, SchemaState::Match);
+        let older = classified(EXPECTED, EXPECTED + 1);
+        assert_eq!(older.state, SchemaState::Mismatch);
+        assert_eq!(older.version, Some(EXPECTED));
         assert_eq!(
-            classify_stored_version(EXPECTED, EXPECTED).state,
-            SchemaState::Match
-        );
-        assert_eq!(
-            classify_stored_version(EXPECTED + 1, EXPECTED).state,
-            SchemaState::Mismatch
+            classify_stored_version(EXPECTED + 1, EXPECTED),
+            StoredSchema::AboveExpected {
+                stored: EXPECTED + 1
+            }
         );
     }
 

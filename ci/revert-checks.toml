@@ -270,3 +270,45 @@ command = "cargo test -p horsies-core --lib -- sql_tests::baseline_lifecycle_fun
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_cb_8_" }
+
+# ---- An older build of a settled line starts beside later migrations of its line ----
+
+[[check]]
+id = "same-line-later-migrations-refused-again"
+file = "core/src/broker/migrations.rs"
+find = '        return Classification::AboveChain { stored, family };'
+replace = '        return Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer { stored, own }));'
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_build_of_the_settled_line_starts_beside_a_later_migration_of_its_line broker::migrations::tests::a_version_above_the_chain_is_read_against_the_stored_line'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_sameline_" }
+
+[[check]]
+id = "same-line-later-migrations-any-line"
+file = "core/src/broker/migrations.rs"
+find = '        } if line == own => LaterMigrationsAdmission::OwnLine,'
+replace = '        } if line != own => LaterMigrationsAdmission::OwnLine,'
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_later_migration_under_another_settled_line_is_refused_unchanged broker::migrations::tests::only_the_build_s_own_line_that_does_not_migrate_admits_later_migrations'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_sameline_" }
+
+[[check]]
+id = "same-line-later-migrations-not-in-drain"
+file = "core/src/broker/migrations.rs"
+find = '        } if from == own => LaterMigrationsAdmission::OwnLine,'
+replace = '        } if from != own => LaterMigrationsAdmission::OwnLine,'
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_producer_of_a_draining_line_starts_beside_a_later_migration_until_it_migrates broker::migrations::tests::only_the_build_s_own_line_that_does_not_migrate_admits_later_migrations'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_sameline_" }
+
+[[check]]
+id = "same-line-later-migrations-web-mismatch"
+file = "core/src/web/schema.rs"
+find = '                status: status(SchemaState::Match),'
+replace = '                status: status(SchemaState::Mismatch),'
+command = 'cargo test -p horsies-core --lib --features web -- web::tests::the_schema_probe_matches_beside_a_later_migration_of_the_build_s_line'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_sameline_" }

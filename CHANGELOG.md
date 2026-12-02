@@ -8,6 +8,27 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+- **An older build of a release line starts beside the newer migrations of
+  its line (Python, Rust, TypeScript).** A release that keeps the release
+  line may add `Online` migrations. A process of an older build of the same
+  line that started after them was refused by its schema install ("database
+  schema version N is newer than this build supports (M)"); a worker exited
+  with `SCHEMA_REFUSED` and code 1. In a rolling deploy, a pod of the old
+  build that restarted before the rollout replaced it did not start. The web
+  UI of the old build answered `MISMATCH` and refused its actions
+  (`SCHEMA_INCOMPATIBLE`). Now a database whose stored release line is the
+  line of the build and does not migrate (settled at it, or an advance from
+  it requested), and whose migrations up to the newest version of the build
+  are its own chain, admits the build in every schema mode. The install does
+  not apply, change or check the newer migrations, and `horsies upgrade` of
+  the old build on a settled line ends `ALREADY_SETTLED`. The web UI answers
+  `MATCH`, with the newer stored version in `schema_version`, and serves its
+  actions. During a drain the release line check still decides first: a
+  producer of the old build starts, a worker exits 82. With no settled line,
+  the newer migrations are refused as before; a database at another line,
+  or with an advance that migrates, is refused at once by the release line
+  check.
+
 - **Core: a claim counts the children and seats that are taken on the
   worker, and never takes a task that a child of the worker runs or may
   still run (migration 1026).** A claim budget was taken by the count of the
