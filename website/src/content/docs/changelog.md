@@ -198,6 +198,19 @@ there is no migration contract between pre-1.0 versions.
   systemd set `OOMPolicy=continue`; on Kubernetes nodes with cgroup v2 set
   `singleProcessOOMKill: true` in the kubelet configuration, else one kill
   ends every process of the container.
+- **Core (Linux): the worker warns at start when its own `oom_score_adj`
+  weakens the preference for its children.** The worker reads
+  `/proc/self/oom_score_adj` once, and logs one warning that starts with
+  `The worker has oom_score_adj` when the value is above 500: a child at 1000
+  then outranks the worker by under half of the memory limit. A Kubernetes
+  `Burstable` pod gets a value that nears 1000 (992 for a request of 512 MiB
+  on a node with 64 GiB), a `BestEffort` pod gets 1000, and a `Guaranteed`
+  pod gets -997. Set `requests.memory` equal to `limits.memory` for the
+  worker pod. The worker logs a warning that starts with `The worker could
+  not read its own oom_score_adj` when it cannot read the file. The docs
+  state the `Guaranteed` QoS precondition, and that the beat writer thread
+  protects the database heartbeat only: the claim-lease renewals of the
+  children run on the worker runtime.
 
 - **Core: a claim counts the children and seats that are taken on the
   worker, and never takes a task that a child of the worker runs or may
