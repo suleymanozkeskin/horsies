@@ -27,7 +27,7 @@ const LEASE_MS: i64 = 60_000;
 const CLAIM_SQL: &str = "SELECT c.row_kind, c.id, c.execution, c.short_by
      FROM horsies_claim(
          $1, $2::jsonb, $3::jsonb, $4::jsonb, $5, $6::jsonb, $7::jsonb,
-         $8, $9, $10, NULL, $11, '[]'::jsonb, ARRAY[]::text[]
+         $8, $9, $10, NULL, $11, '[]'::jsonb, ARRAY[]::text[], '{}'::jsonb, ARRAY[]::uuid[]
      ) AS c";
 
 /// The lease of a seeded CLAIMED row.
