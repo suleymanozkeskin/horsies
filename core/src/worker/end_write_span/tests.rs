@@ -13,6 +13,7 @@ use crate::telemetry::catalog::MetricId;
 use crate::telemetry::registry::SampleValue;
 use crate::test_support::telemetry::{series_of, WatchedTelemetry};
 use crate::worker::execution::FinalizeStage;
+use crate::worker::reconnect_flush::{reconnect_jitter_bound, LockRegains};
 
 const SECOND: Duration = Duration::from_secs(1);
 /// The span of a held end in these tests.
@@ -513,16 +514,25 @@ async fn a_stage_with_a_send_bound_hands_over_after_its_sends() {
 /// Held ends of `count` ends and 1,000 bytes whose every reconnect jitter
 /// takes `fraction` of its window.
 fn ends_with_jitter(count: usize, fraction: f64) -> HeldEnds {
+    let (ends, _regains) = ends_and_regains_with_jitter(count, fraction);
+    ends
+}
+
+/// [`ends_with_jitter`], and the record of lock confirmations that the held
+/// ends share, for the tests that place the two steps of a confirmation.
+fn ends_and_regains_with_jitter(count: usize, fraction: f64) -> (HeldEnds, LockRegains) {
     let budget =
         HeldResultsBudget::new(ByteSize::from_bytes(1_000)).expect("a budget in its bound");
-    HeldEnds::new(
+    let regains = LockRegains::with_fixed_jitter(
+        crate::worker::reconnect_flush::JitterFraction::of(fraction),
+    );
+    let ends = HeldEnds::new(
         capacity(count),
         ResolvedHeldResults::Budget(budget),
-        crate::worker::reconnect_flush::LockRegains::with_fixed_jitter(
-            crate::worker::reconnect_flush::JitterFraction::of(fraction),
-        ),
+        regains.clone(),
         WorkerTelemetry::Off,
-    )
+    );
+    (ends, regains)
 }
 
 /// The times of the sends of one held end whose first send fails and whose
@@ -859,6 +869,151 @@ async fn without_a_regain_the_waits_of_an_outage_keep_growing() {
     regained_before_the_read.note_lock_regained();
     tokio::time::advance(SECOND).await;
     assert_the_waits_of_an_outage_grow(&regained_before_the_read).await;
+}
+
+/// After a confirmation of the liveness lock after a loss, the waits
+/// between the failed sends double again from the first wait, and the span
+/// still caps them. Span 21 s; the sends of the outage fail at once until
+/// 15 s; the lock is confirmed at 15.5 s and wakes the end (jitter 0); its
+/// send takes 1 s and fails at 16.5 s; every later send fails at once. The
+/// waits after the confirmation are 0.5 s, 1 s, 2 s, then 1 s (4 s, capped
+/// by the span left at 20 s); the span ends at 21 s after 10 sends.
+#[tokio::test(start_paused = true)]
+async fn the_waits_after_a_regain_double_until_the_span_ends() {
+    let ends = ends_with_jitter(2, 0.0);
+    let hold = held_for_regain_span(&ends);
+    let regain = regain_lock_at(&ends, Duration::from_millis(15_500));
+    let started = Instant::now();
+    let mut waits = Vec::new();
+    let (outcome, starts) = run_timed_stage_told(
+        &hold,
+        &ends,
+        |number| match number {
+            6 => (SECOND, Err(error(WriteFailure::RowUnchanged))),
+            _ => fails_at_once(),
+        },
+        |again: SendAgain<'_>| waits.push(again.wait),
+    )
+    .await;
+    regain.await.expect("the regain ends");
+
+    let mut expected = outage_starts();
+    expected.extend([15_500, 17_000, 18_000, 20_000].map(Duration::from_millis));
+    assert_eq!(starts, expected);
+    let after_the_regain = waits.get(6..).expect("ten failed sends were told");
+    assert_eq!(
+        after_the_regain,
+        [500, 1_000, 2_000, 1_000].map(Duration::from_millis),
+    );
+    assert!(
+        matches!(
+            outcome,
+            StageOutcome::SpanEnded(FailedSends {
+                left: SpanEndState::RowUnchanged,
+                sends: 10,
+                ..
+            })
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(started.elapsed(), REGAIN_SPAN);
+}
+
+/// An end that a confirmation of the liveness lock after a loss woke in its
+/// wait takes its reconnect jitter once; the waits after its later failed
+/// sends double again from the first wait, with no second jitter. Span
+/// 21 s, jitter fraction 1; the sends of the outage fail at once; the lock
+/// is confirmed at 8 s, in the wait after the send at 7.5 s; the jitter is
+/// min(5 s, 13 s / 2) = 5 s, so the next send starts at 13 s. It and the
+/// two sends after it fail at once; those start at 13.5 s, 14.5 s and
+/// 16.5 s (the waits 0.5 s, 1 s, 2 s), and the send at 16.5 s applies.
+#[tokio::test(start_paused = true)]
+async fn a_woken_end_takes_its_jitter_once_and_its_waits_double_after() {
+    let ends = ends_with_jitter(2, 1.0);
+    let hold = held_for_regain_span(&ends);
+    let regain_at = Duration::from_secs(8);
+    let regain = regain_lock_at(&ends, regain_at);
+    let (outcome, starts) = run_timed_stage(&hold, &ends, |number| match number {
+        0..=7 => fails_at_once(),
+        _ => (Duration::ZERO, Ok(number)),
+    })
+    .await;
+    regain.await.expect("the regain ends");
+
+    let jitter = reconnect_jitter_bound(REGAIN_SPAN - regain_at);
+    assert_eq!(jitter, Duration::from_secs(5));
+    let woken_send = regain_at + jitter;
+    let mut expected: Vec<Duration> = outage_starts().into_iter().take(5).collect();
+    expected.extend([0, 500, 1_500, 3_500].map(|after| woken_send + Duration::from_millis(after)));
+    assert_eq!(starts, expected);
+    assert!(matches!(outcome, StageOutcome::Applied(8)), "{outcome:?}");
+}
+
+/// A confirmation of the liveness lock after a loss records itself before
+/// it wakes. When its record lands before the listener and the read of a
+/// failed send, and its wake after both, the read starts the count again
+/// and the wake belongs to that same confirmation: it cuts no wait and
+/// gives no jitter. The lock is confirmed in the send at 12.5 s (the
+/// record), which fails at once; the read sees the record (wait 0.5 s);
+/// the wake comes from the report of that send, after the read. The sends
+/// after it start at 13 s, 14 s and 16 s: the waits 0.5 s, 1 s, 2 s. With
+/// jitter fraction 1, a wake taken as a new confirmation would send at
+/// 16.75 s (the jitter of 4.25 s, half the 8.5 s left).
+#[tokio::test(start_paused = true)]
+async fn the_wake_of_a_regain_that_the_read_saw_cuts_no_wait() {
+    const RECORDED_IN_SEND: u32 = 5;
+    let (ends, regains) = ends_and_regains_with_jitter(2, 1.0);
+    let hold = held_for_regain_span(&ends);
+    let script = |number: u32| match number {
+        RECORDED_IN_SEND => {
+            regains.note_record_step();
+            fails_at_once()
+        }
+        0..=7 => fails_at_once(),
+        _ => (Duration::ZERO, Ok(number)),
+    };
+    let wake_after_the_read = |again: SendAgain<'_>| {
+        if again.sends == RECORDED_IN_SEND + 1 {
+            assert_eq!(again.wait, END_SEND_FIRST_WAIT, "the read saw the regain");
+            regains.note_wake_step();
+        }
+    };
+    let (outcome, starts) = run_timed_stage_told(&hold, &ends, script, wake_after_the_read).await;
+
+    let mut expected = outage_starts();
+    expected.extend([13_000, 14_000, 16_000].map(Duration::from_millis));
+    assert_eq!(starts, expected);
+    assert!(matches!(outcome, StageOutcome::Applied(8)), "{outcome:?}");
+}
+
+/// Two confirmations of the liveness lock after a loss at one instant are
+/// two confirmations: each starts the count of failed sends again. The
+/// paused clock gives both the same instant.
+#[tokio::test(start_paused = true)]
+async fn two_regains_at_one_instant_each_start_the_waits_again() {
+    let regains = LockRegains::new();
+    let before = regains.last();
+    regains.note();
+    let first = regains.last();
+    regains.note();
+    let second = regains.last();
+    match (first, second) {
+        (LastRegain::Regained { at: first_at, .. }, LastRegain::Regained { at: second_at, .. }) => {
+            assert_eq!(first_at, second_at, "one instant for both");
+        }
+        records => panic!("two confirmations left the records {records:?}"),
+    }
+
+    let mut since_regain = FailedSinceRegain::start(before);
+    let mut waits = Vec::new();
+    for regain in [before, before, first, first, second] {
+        since_regain = since_regain.after_failed_send(regain);
+        waits.push(since_regain.wait());
+    }
+    assert_eq!(
+        waits,
+        [500, 1_000, 500, 1_000, 500].map(Duration::from_millis),
+    );
 }
 
 /// One envelope per end across its sends: every send of the stage gets the

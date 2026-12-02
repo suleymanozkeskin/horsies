@@ -447,12 +447,23 @@ async fn wait_reconnect_jitter(hold: &EndHold, sends_done: u32, wake: &HeldEnds)
 /// one. A confirmation that lands before the read starts the count again
 /// ([`FailedSinceRegain`]); a confirmation that lands after the read wakes
 /// the wait. So no confirmation falls between the read and the wait.
+///
+/// A confirmation records itself before it wakes ([`LockRegains::note`]),
+/// so the read can see a confirmation whose wake comes after the listener:
+/// that wake belongs to a confirmation that the count already started
+/// from, and [`WaitBeforeNextSend::wait_out`] listens again and keeps
+/// waiting.
+///
+/// [`LockRegains::note`]: crate::worker::reconnect_flush::LockRegains::note
 struct WaitBeforeNextSend<'a> {
     since_regain: FailedSinceRegain,
     /// [`FailedSinceRegain::wait`], at most the time left in the span.
     wait: Duration,
-    /// Completes at the first confirmation after a loss after the read.
+    /// Completes at the first wake of a confirmation after a loss after the
+    /// listener was made, before the read.
     woken: Notified<'a>,
+    /// The held ends whose confirmations wake the wait.
+    wake: &'a HeldEnds,
 }
 
 impl<'a> WaitBeforeNextSend<'a> {
@@ -470,6 +481,7 @@ impl<'a> WaitBeforeNextSend<'a> {
             since_regain,
             wait: since_regain.wait().min(time_left),
             woken,
+            wake,
         }
     }
 
@@ -483,21 +495,44 @@ impl<'a> WaitBeforeNextSend<'a> {
         }
     }
 
-    /// Wait, or less when a confirmation after a loss wakes the wait; a
+    /// Wait, or less when a new confirmation after a loss wakes the wait; a
     /// woken end of `hold`, after `sends_done` sends of the end, then waits
     /// its reconnect jitter ([`wait_reconnect_jitter`]). Returns the count
     /// for the wait after the next failed send.
-    async fn wait_out(self, hold: &EndHold, sends_done: u32, wake: &HeldEnds) -> FailedSinceRegain {
+    ///
+    /// A wake is of a new confirmation when the record differs from the
+    /// one the count runs from. A wake of the confirmation that the count
+    /// already started from cuts nothing: the wait listens again, then
+    /// reads the record again, and goes on to the end of its one sleep. So
+    /// the loop ends at the end of the sleep or at a new confirmation, and
+    /// each turn takes one wake.
+    async fn wait_out(self, hold: &EndHold, sends_done: u32) -> FailedSinceRegain {
         let WaitBeforeNextSend {
             since_regain,
             wait,
             woken,
+            wake,
         } = self;
-        tokio::select! {
-            () = tokio::time::sleep(wait) => {}
-            () = woken => wait_reconnect_jitter(hold, sends_done, wake).await,
+        let sleep = tokio::time::sleep(wait);
+        tokio::pin!(sleep);
+        tokio::pin!(woken);
+        loop {
+            tokio::select! {
+                () = &mut sleep => return since_regain,
+                () = &mut woken => {
+                    woken.set(wake.lock_regained());
+                    match wake.last_lock_regain() == since_regain.regain {
+                        // The wake of the confirmation that the count
+                        // already started from: wait on.
+                        true => {}
+                        false => {
+                            wait_reconnect_jitter(hold, sends_done, wake).await;
+                            return since_regain;
+                        }
+                    }
+                }
+            }
         }
-        since_regain
     }
 }
 
@@ -580,7 +615,7 @@ where
             (Some(time_left), false) => {
                 let next = WaitBeforeNextSend::after_failed_send(wake, since_regain, time_left);
                 send_again(next.report(sends, &error));
-                since_regain = next.wait_out(hold, sends_before + sends, wake).await;
+                since_regain = next.wait_out(hold, sends_before + sends).await;
             }
         }
         span_left = match hold.span_left(sends_before + sends) {

@@ -20,6 +20,7 @@
 //!   again after a confirmation.
 
 use std::fmt;
+use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -103,15 +104,49 @@ pub(crate) enum SurgeFlushers {
     HeldInRamp,
 }
 
+/// The number of a confirmation of the liveness lock after a loss, counted
+/// from the start of the worker: the first is 1, and each confirmation
+/// takes the next number. Built only by [`LastRegain::next_at`].
+///
+/// A confirmation comes at most once per liveness probe interval, so the
+/// count does not reach `u64::MAX` in the life of a process; at that value
+/// it stays there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RegainNumber(NonZeroU64);
+
+impl RegainNumber {
+    /// The number of the first confirmation.
+    const FIRST: RegainNumber = RegainNumber(NonZeroU64::MIN);
+
+    /// The number of the confirmation after this one. Pure.
+    fn next(self) -> RegainNumber {
+        RegainNumber(self.0.saturating_add(1))
+    }
+}
+
 /// The last confirmation of the liveness lock after a loss. The record
-/// changes only at a new confirmation ([`LockRegains::note`]), to a later
-/// instant.
+/// changes only at a new confirmation ([`LockRegains::note`]), to the next
+/// number. Two records are equal only for one confirmation: two
+/// confirmations differ in their number even at one instant of a coarse
+/// clock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LastRegain {
     /// The lock was not lost and confirmed again since the worker started.
     NotRegained,
-    /// The lock was confirmed again after a loss at this instant.
-    RegainedAt(Instant),
+    /// The lock was confirmed again after a loss: the `number`-th time, at
+    /// the instant `at`.
+    Regained { number: RegainNumber, at: Instant },
+}
+
+impl LastRegain {
+    /// The record of the confirmation after this record, at `at`. Pure.
+    fn next_at(self, at: Instant) -> LastRegain {
+        let number = match self {
+            LastRegain::NotRegained => RegainNumber::FIRST,
+            LastRegain::Regained { number, .. } => number.next(),
+        };
+        LastRegain::Regained { number, at }
+    }
 }
 
 struct Shared {
@@ -170,16 +205,43 @@ impl LockRegains {
     /// The last confirmation after a loss, as recorded now.
     pub(crate) fn last(&self) -> LastRegain {
         // A poisoned lock means a panic while the value was held; the value
-        // is still a valid instant, so it is used as it is.
+        // is still a valid record, so it is used as it is.
         *self.0.last.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The liveness lock was confirmed again after a loss now: record the
-    /// instant, then wake every waiter of [`LockRegains::regained`].
+    /// confirmation, then wake every waiter of [`LockRegains::regained`]. A
+    /// reader between the two steps sees the new record before the wake.
     pub(crate) fn note(&self) {
-        *self.0.last.lock().unwrap_or_else(PoisonError::into_inner) =
-            LastRegain::RegainedAt(Instant::now());
+        self.record();
+        self.wake();
+    }
+
+    /// The first step of [`LockRegains::note`]: the record takes the next
+    /// confirmation, at this instant.
+    fn record(&self) {
+        let mut last = self.0.last.lock().unwrap_or_else(PoisonError::into_inner);
+        *last = last.next_at(Instant::now());
+    }
+
+    /// The second step of [`LockRegains::note`]: wake every waiter of
+    /// [`LockRegains::regained`].
+    fn wake(&self) {
         self.0.woken.notify_waiters();
+    }
+
+    /// [`LockRegains::note`] up to its record: wakes no waiter. For the
+    /// tests that place a read between the two steps.
+    #[cfg(test)]
+    pub(crate) fn note_record_step(&self) {
+        self.record();
+    }
+
+    /// [`LockRegains::note`] from its wake: records nothing. For the tests
+    /// that place a read between the two steps.
+    #[cfg(test)]
+    pub(crate) fn note_wake_step(&self) {
+        self.wake();
     }
 
     /// A future that completes at the next [`LockRegains::note`] after this
@@ -194,7 +256,7 @@ impl LockRegains {
     pub(crate) fn surge_flushers_at(&self, now: Instant) -> SurgeFlushers {
         match self.last() {
             LastRegain::NotRegained => SurgeFlushers::Allowed,
-            LastRegain::RegainedAt(at) => {
+            LastRegain::Regained { at, .. } => {
                 match now.saturating_duration_since(at) < RECONNECT_RAMP {
                     true => SurgeFlushers::HeldInRamp,
                     false => SurgeFlushers::Allowed,
