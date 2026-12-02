@@ -8211,6 +8211,14 @@ def test_l18_helpers_metrics_parser_and_trackers(monkeypatch: pytest.MonkeyPatch
     assert parse_recovery_tasks(prom_text, action='running_failed') == 2
     assert parse_recovery_tasks(prom_text, action='running_retried') == 1
 
+    # _scrape_peer_recovery_tasks calls WorkerMetricsClient.get_metrics_text().
+    from faults.tier1.harness.metrics import WorkerMetricsClient
+
+    metrics_cli = WorkerMetricsClient('http://worker-l18-peer:9100')
+    monkeypatch.setattr(metrics_cli, 'get_metrics_text', lambda: prom_text)
+    ok_scrape, counts = l18_mod._scrape_peer_recovery_tasks(metrics_cli)
+    assert ok_scrape is True and counts == {'running_failed': 2, 'running_retried': 1}
+
     # _probe_http_endpoint maps 200 -> OK, HTTPError -> NOT_OK_STATUS, URLError -> PROBE_FAILED.
     class _FakeResp:
         def __init__(self, status: int) -> None:

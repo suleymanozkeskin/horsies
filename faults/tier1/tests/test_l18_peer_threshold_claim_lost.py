@@ -383,7 +383,7 @@ def classify_attempt2_claim_sample(
 def _scrape_peer_recovery_tasks(peer_metrics: WorkerMetricsClient) -> tuple[bool, dict[str, int]]:
     """Scrape public ``horsies_recovery_tasks_total`` from ``worker-l18-peer`` ``/metrics``."""
     try:
-        text = peer_metrics.scrape_metrics()
+        text = peer_metrics.get_metrics_text()
         return True, {
             'running_failed': parse_recovery_tasks(text, action='running_failed'),
             'running_retried': parse_recovery_tasks(text, action='running_retried'),
