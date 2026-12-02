@@ -1246,17 +1246,33 @@ command = '''cd clients/typescript && bun install --frozen-lockfile && bun test 
 expect = "fail"
 
 [[check]]
-id = "rlf-python-send-in-reads-the-record"
+id = "rlf-python-send-in-failure-reads-the-record"
 file = "clients/python/horsies/core/send_in/flow.py"
-find = '''                        _line_recorded(broker.send_in_line_record(decoded), answers),'''
-replace = '''                        statement_error(decoded, None, answers),'''
+find = '''                        _line_recorded(broker.send_in_line_record(failure), answers),'''
+replace = '''                        _failure_error(failure, answer, database, answers),'''
 command = '''cd clients/python && uv run pytest tests/unit/test_send_in_boundary.py::TestLineRecord::test_a_recorded_failed_migration_gives_its_class -q'''
 expect = "fail"
 
 [[check]]
-id = "rlf-python-rerun-in-reads-the-record"
+id = "rlf-python-send-in-row-reads-the-record"
+file = "clients/python/horsies/core/send_in/flow.py"
+find = '''                        _line_recorded(broker.send_in_line_record(decoded), answers),'''
+replace = '''                        statement_error(decoded, None, answers),'''
+command = '''cd clients/python && uv run pytest tests/unit/test_send_in_boundary.py::TestLineRecord::test_the_row_of_a_refused_statement_reads_the_record_too -q'''
+expect = "fail"
+
+[[check]]
+id = "rlf-python-rerun-in-row-reads-the-record"
 file = "clients/python/horsies/core/send_in/rerun_flow.py"
 find = '''            return _line_recorded(broker.rerun_in_line_record(error))'''
 replace = '''            return statement_error(error, None)'''
+command = '''cd clients/python && uv run pytest tests/unit/test_rerun_in_boundary.py::TestLineRecord::test_the_refusal_of_a_decided_row_reads_the_record_too -q'''
+expect = "fail"
+
+[[check]]
+id = "rlf-python-rerun-in-failure-reads-the-record"
+file = "clients/python/horsies/core/send_in/rerun_flow.py"
+find = '''            return _line_recorded(broker.rerun_in_line_record(failure))'''
+replace = '''            return _failure_error(failure, answer, database)'''
 command = '''cd clients/python && uv run pytest tests/unit/test_rerun_in_boundary.py::TestLineRecord::test_a_recorded_failed_migration_gives_its_class_blocking -q'''
 expect = "fail"
