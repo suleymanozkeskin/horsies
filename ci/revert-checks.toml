@@ -360,8 +360,8 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rbackoff_" }
 
 
 # The writer thread of a shared async child drops its reference to a frame once the frame is
-# written (agent/shared-child-keeps-no-result-copy). The mutation keeps the last frame that the
-# thread wrote while it waits for the next one: the child then holds one result after its write.
+# written. The mutation keeps the last frame that the thread wrote while it waits for the next
+# one: the child then holds one result after its write.
 
 [[check]]
 id = "shared-child-writer-keeps-no-written-result"
