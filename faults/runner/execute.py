@@ -65,6 +65,7 @@ class HostCapabilities:
     has_parity_rust_bin: bool
     has_bun: bool
     has_cargo: bool
+    has_docker_tier2: bool = False
 
 
 def _docker_stack_available(repo_root: Path, env: Mapping[str, str]) -> bool:
@@ -84,6 +85,14 @@ def _docker_stack_available(repo_root: Path, env: Mapping[str, str]) -> bool:
         timeout=10,
     )
     return probe.returncode == 0
+
+
+def _docker_tier2_stack_available(repo_root: Path, env: Mapping[str, str]) -> bool:
+    if env.get('HORSIES_FAULTS_DOCKER_TIER2_AVAILABLE') == '1':
+        return True
+    if not (repo_root / 'faults' / 'tier2' / 'compose.yaml').is_file():
+        return False
+    return _docker_stack_available(repo_root, env)
 
 
 def detect_host_capabilities(
@@ -106,6 +115,7 @@ def detect_host_capabilities(
         has_postgres_createdb=safety.test_database_url is not None,
         has_pgbouncer=safety.pgbouncer_transaction_url is not None,
         has_docker_toxiproxy=_docker_stack_available(repo_root, env),
+        has_docker_tier2=_docker_tier2_stack_available(repo_root, env),
         profile=profile,
         has_virt=env.get('HORSIES_FAULTS_VIRT', '').strip() == '1',
         has_scale=env.get('HORSIES_FAULTS_SCALE', '').strip() == '1',
@@ -135,6 +145,9 @@ def missing_requirements_for(
                     missing.append(req.value)
             case Requirement.DOCKER_TOXIPROXY:
                 if not caps.has_docker_toxiproxy:
+                    missing.append(req.value)
+            case Requirement.DOCKER_TIER2:
+                if not caps.has_docker_tier2:
                     missing.append(req.value)
             case Requirement.PROFILE_DEFAULT_BOUNDS:
                 if caps.profile != 'default-bounds':
@@ -585,6 +598,8 @@ def _run_harness_rows_batch(
             'worker',
             'reaper',
             'worker-direct',
+            'worker-l18-owner',
+            'worker-l18-peer',
             'client-direct',
             'web-python',
             'metrics-python',
@@ -697,6 +712,184 @@ def _run_harness_rows_batch(
     return outcomes
 
 
+def _split_harness_entries_by_tier(
+    entries: Sequence[ManifestEntry],
+) -> tuple[list[ManifestEntry], list[ManifestEntry]]:
+    """Split runnable ``HARNESS_ROW`` entries into ``(tier1_entries, tier2_entries)``. Pure."""
+    tier1: list[ManifestEntry] = []
+    tier2: list[ManifestEntry] = []
+    for entry in entries:
+        if Requirement.DOCKER_TIER2 in entry.requires:
+            tier2.append(entry)
+        else:
+            tier1.append(entry)
+    return tier1, tier2
+
+
+TIER2_BUILD_TIMEOUT_S: Final = 600
+TIER2_UP_TIMEOUT_S: Final = 180
+TIER2_CREATE_TIMEOUT_S: Final = 120
+TIER2_DOWN_TIMEOUT_S: Final = 120
+
+
+def _run_tier2_harness_rows_batch(
+    repo_root: Path,
+    entries: Sequence[ManifestEntry],
+    *,
+    env: dict[str, str],
+    profile: str,
+    run_id: str,
+) -> dict[str, tuple[Verdict, float, str, str | None]]:
+    """Run all selected Tier 2 harness rows in one isolated multi-node Compose lifecycle."""
+    row_markers = _extract_fault_row_markers(repo_root)
+    unique_rows = sorted({e.id for e in entries})
+    test_nodes, missing_rows = _harness_row_pytest_targets(row_markers, unique_rows)
+
+    outcomes: dict[str, tuple[Verdict, float, str, str | None]] = {
+        row_id: (Verdict.SETUP_FAILED, 0.0, f'row {row_id!r} has no @pytest.mark.fault_row test', None)
+        for row_id in missing_rows
+    }
+    if not test_nodes:
+        return outcomes
+
+    compose_file = repo_root / 'faults' / 'tier2' / 'compose.yaml'
+    host_out_dir = repo_root / 'faults' / 'tier2' / 'out' / run_id
+    host_out_dir.mkdir(parents=True, exist_ok=True)
+
+    compose_env = dict(env)
+    compose_env['FAULT_COMPOSE_PROJECT'] = f'horsies-faults-t2-{run_id}'
+    compose_env['FAULT_PROFILE'] = profile
+
+    base_cmd = ['docker', 'compose', '-f', str(compose_file)]
+    started = time.monotonic()
+    setup_error: str | None = None
+    runner_error: str | None = None
+    teardown_error: str | None = None
+    try:
+        dist_dir = repo_root / 'faults' / 'tier1' / 'dist'
+        if dist_dir.is_dir() and any(dist_dir.glob('horsies-*.whl')):
+            build = subprocess.run(
+                [*base_cmd, 'build', 'worker'],
+                cwd=str(repo_root),
+                env=compose_env,
+                capture_output=True,
+                text=True,
+                timeout=TIER2_BUILD_TIMEOUT_S,
+                check=False,
+            )
+            if build.returncode != 0:
+                setup_error = f'tier2 compose build failed: {_tail(build.stdout + build.stderr)}'
+
+        if setup_error is None:
+            up = subprocess.run(
+                [*base_cmd, 'up', '-d', 'pg-primary', 'toxiproxy', 'pg-standby'],
+                cwd=str(repo_root),
+                env=compose_env,
+                capture_output=True,
+                text=True,
+                timeout=TIER2_UP_TIMEOUT_S,
+                check=False,
+            )
+            if up.returncode != 0:
+                setup_error = f'tier2 compose up failed: {_tail(up.stdout + up.stderr)}'
+
+        if setup_error is None:
+            create = subprocess.run(
+                [*base_cmd, 'create', 'worker', 'reaper'],
+                cwd=str(repo_root),
+                env=compose_env,
+                capture_output=True,
+                text=True,
+                timeout=TIER2_CREATE_TIMEOUT_S,
+                check=False,
+            )
+            if create.returncode != 0:
+                setup_error = f'tier2 compose create failed: {_tail(create.stdout + create.stderr)}'
+
+        if setup_error is None:
+            run_cmd = [
+                *base_cmd,
+                'run',
+                '--rm',
+                '-e',
+                f'FAULT_REPORT_DIR=/fault-out/{run_id}',
+                '-e',
+                f'FAULT_PROFILE={profile}',
+                'runner',
+                'python',
+                '-m',
+                'pytest',
+                '-c',
+                '/workspace/faults/tier2/pytest.ini',
+                '-v',
+                '--tb=short',
+                *test_nodes,
+            ]
+            run_proc = subprocess.run(
+                run_cmd,
+                cwd=str(repo_root),
+                env=compose_env,
+                capture_output=True,
+                text=True,
+                timeout=HARNESS_EXEC_TIMEOUT_S,
+                check=False,
+            )
+            report_json = host_out_dir / 'report.json'
+            if report_json.is_file():
+                data = json.loads(report_json.read_text(encoding='utf-8'))
+                if isinstance(data, dict):
+                    outcomes.update(parse_harness_report_rows(data))
+                if run_proc.returncode != 0:
+                    runner_error = (
+                        f'tier2 harness runner exited {run_proc.returncode}: '
+                        f'{_tail(run_proc.stdout + run_proc.stderr)}'
+                    )
+            elif run_proc.returncode != 0:
+                setup_error = (
+                    f'tier2 harness runner exited {run_proc.returncode} with no report.json: '
+                    f'{_tail(run_proc.stdout + run_proc.stderr)}'
+                )
+    except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
+        setup_error = f'tier2 harness execution error: {exc}'
+    finally:
+        try:
+            down = subprocess.run(
+                [*base_cmd, 'down', '-v', '--remove-orphans'],
+                cwd=str(repo_root),
+                env=compose_env,
+                capture_output=True,
+                text=True,
+                timeout=TIER2_DOWN_TIMEOUT_S,
+                check=False,
+            )
+            if down.returncode != 0:
+                teardown_error = (
+                    f'tier2 compose down exited {down.returncode}: '
+                    f'{_tail(down.stdout + down.stderr)}'
+                )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            teardown_error = f'tier2 compose down error: {exc}'
+
+    elapsed = round(time.monotonic() - started, 3)
+    for row_id in unique_rows:
+        if row_id not in outcomes:
+            reason = setup_error or runner_error or 'row produced no record in tier2 harness report.json'
+            outcomes[row_id] = (Verdict.SETUP_FAILED, elapsed, reason, None)
+        else:
+            verdict, dur, summary, doc_ref = outcomes[row_id]
+            extra_notes = [msg for msg in (runner_error, teardown_error) if msg]
+            if extra_notes:
+                combined = f'{summary} | {"; ".join(extra_notes)}'
+                # Do not silently pass a GREEN row when pytest/teardown exited non-zero.
+                next_verdict = (
+                    Verdict.INCONCLUSIVE
+                    if (verdict is Verdict.GREEN and runner_error is not None)
+                    else verdict
+                )
+                outcomes[row_id] = (next_verdict, dur, combined, doc_ref)
+    return outcomes
+
+
 def _entry_subprocess_env(
     repo_root: Path,
     base_env: Mapping[str, str],
@@ -750,13 +943,27 @@ def execute_entries(
 
     harness_outcomes: dict[str, tuple[Verdict, float, str, str | None]] = {}
     if runnable_harness:
-        harness_outcomes = _run_harness_rows_batch(
-            repo_root,
-            runnable_harness,
-            env=default_env,
-            profile=profile,
-            run_id=run_id,
-        )
+        tier1_harness, tier2_harness = _split_harness_entries_by_tier(runnable_harness)
+        if tier1_harness:
+            harness_outcomes.update(
+                _run_harness_rows_batch(
+                    repo_root,
+                    tier1_harness,
+                    env=default_env,
+                    profile=profile,
+                    run_id=run_id,
+                ),
+            )
+        if tier2_harness:
+            harness_outcomes.update(
+                _run_tier2_harness_rows_batch(
+                    repo_root,
+                    tier2_harness,
+                    env=default_env,
+                    profile=profile,
+                    run_id=run_id,
+                ),
+            )
 
     results: list[EntryResult] = []
 

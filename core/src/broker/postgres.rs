@@ -1677,10 +1677,15 @@ impl PostgresBroker {
     /// The first successful call installs or checks the schema and runs the
     /// pass; later calls are a no-op. A failure is not kept, so a later call
     /// runs the install again. The install ends only at this build's whole
-    /// chain (a newer or unknown schema is refused), and it records or checks
-    /// this handle's family, so writes of this handle need no second family
-    /// read. Before any migration the install reads the stored release line
-    /// ([`check_line_at_first_operation`]). A handle built with
+    /// chain (an unknown schema is refused, and so is a newer one unless the
+    /// stored release line is this build's line and does not migrate, and
+    /// the newer migrations follow this build's chain: those belong to a
+    /// later build of the same line, and the install leaves them as they
+    /// are), and it
+    /// records or checks this handle's family, so writes of this handle need
+    /// no second family read. Before any migration the install reads the
+    /// stored release line ([`check_line_at_first_operation`]). A
+    /// handle built with
     /// [`SchemaInitializationMode::ObserveOnly`] runs no schema statement: its
     /// first call reads the stored release line, and a later call is a no-op
     /// after that read admitted the handle. A read that finds no settled line

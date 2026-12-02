@@ -61,6 +61,17 @@ impl FreeCapacity {
     }
 }
 
+/// What is taken in one pool now, read under one lock, for the claim: the
+/// children or seats that a task takes (a run, a task that waits for a
+/// child or a seat, and a child that may still run the code of an ended run
+/// because its exit is not seen yet), and the ids of the tasks that a child
+/// of the pool runs or may still run.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct PoolTaken {
+    pub(crate) taken: u32,
+    pub(crate) live_task_ids: Vec<uuid::Uuid>,
+}
+
 /// The capacity of the `ISOLATED` budget.
 pub fn isolated_capacity(slots: &[SlotService]) -> u32 {
     let in_service = slots

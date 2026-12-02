@@ -97,9 +97,12 @@ from faults.tier1.harness.public_api import (
 from faults.tier1.harness.report import RowRecord
 from faults.tier1.harness.verdicts import (
     L40_HARNESS_KILL_EXIT_CODE,
+    Attempt1EndRecord,
     L40BelowWObservation,
     L40Observation,
     L40PastWObservation,
+    attempt1_record_fields,
+    classify_attempt1_end_record,
     decide_l40_verdict,
 )
 from faults.tier1.tests.conftest import FaultEnv
@@ -644,13 +647,8 @@ async def _run_past_w(
     attempts_list = list(detail.attempts) if detail is not None else []
     attempt1 = next((a for a in attempts_list if a.attempt == 1), None)
     attempt2 = next((a for a in attempts_list if a.attempt == 2), None)
-    attempt1_recovered_as_crashed = (
-        attempt1 is not None
-        and attempt1.outcome == 'FAILED'
-        and attempt1.error_code == 'WORKER_CRASHED'
-        and getattr(attempt1.phases, 'kind', None) == 'captured'
-        and getattr(getattr(attempt1.phases, 'recorded_by', None), 'kind', None) == 'recovery'
-    )
+    attempt1_fields = attempt1_record_fields(attempt1)
+    attempt1_end_record = classify_attempt1_end_record(attempt1_fields)
     attempt2_start_db_s = (
         attempt2.started_at.timestamp()
         if attempt2 is not None and attempt2.started_at is not None
@@ -717,7 +715,12 @@ async def _run_past_w(
         'diagnostic_attempt2_first_tick_wall_s': diagnostic_first_tick_2,
         'stop_to_attempt2_start_s': stop_to_a2_start_s,
         'stop_before_start_min_margin_s': STOP_BEFORE_START_MIN_MARGIN_S,
-        'attempt1_recovered_as_crashed': attempt1_recovered_as_crashed,
+        'attempt1_end_record': attempt1_end_record.value,
+        'attempt1_outcome': attempt1_fields.outcome if attempt1_fields is not None else None,
+        'attempt1_error_code': attempt1_fields.error_code if attempt1_fields is not None else None,
+        'attempt1_recorded_by': (
+            attempt1_fields.recorded_by_kind if attempt1_fields is not None else None
+        ),
         'child_stopped_after_fault_s': child_stopped_after_fault_s,
         'child_kill_upper_bound_s': child_kill_upper_bound_s,
         'worker_exited_during_fault': worker_exited_during_fault,
@@ -754,7 +757,7 @@ async def _run_past_w(
         release_db_s=release_db_s,
         attempt2_start_db_s=attempt2_start_db_s,
         stop_before_start_min_margin_s=STOP_BEFORE_START_MIN_MARGIN_S,
-        attempt1_recovered_as_crashed=attempt1_recovered_as_crashed,
+        attempt1_end_record=attempt1_end_record,
         child_stopped_after_fault_s=child_stopped_after_fault_s,
         child_kill_upper_bound_s=child_kill_upper_bound_s,
         worker_exited_during_fault=worker_exited_during_fault,
@@ -843,7 +846,7 @@ async def test_l40_connection_exhaustion(fault_env: FaultEnv) -> None:
             release_db_s=None,
             attempt2_start_db_s=None,
             stop_before_start_min_margin_s=STOP_BEFORE_START_MIN_MARGIN_S,
-            attempt1_recovered_as_crashed=False,
+            attempt1_end_record=Attempt1EndRecord.MISSING,
             child_stopped_after_fault_s=None,
             child_kill_upper_bound_s=0.0,
             worker_exited_during_fault=False,

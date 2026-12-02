@@ -194,7 +194,7 @@ pub(super) async fn run_shared_slot(pool: Arc<SharedPoolShared>, local: usize) {
                 )
             }
         };
-        pool.publish_load(local, Accepting::NotOpen, 0);
+        pool.publish_load(local, Accepting::NotOpen, Vec::new());
         if let Some(defect) = defect {
             match count_defect(&pool.board, index, &mut defects, defect) {
                 AfterDefect::BootAgain => {}
@@ -214,7 +214,7 @@ pub(super) async fn run_shared_slot(pool: Arc<SharedPoolShared>, local: usize) {
 /// Boot a child for the slot and serve it. `child` names the booted child
 /// once the boot gave one.
 async fn boot_and_serve(
-    pool: &SharedPoolShared,
+    pool: &Arc<SharedPoolShared>,
     local: usize,
     defects: &mut SlotDefects,
     child: &mut GenerationChild,
@@ -243,7 +243,7 @@ async fn boot_and_serve(
 /// A panic while the child serves is a defect: the child is killed, and
 /// every run of it ends as at a loss.
 async fn serve_generation(
-    pool: &SharedPoolShared,
+    pool: &Arc<SharedPoolShared>,
     local: usize,
     channel: ChildChannel,
     defects: &mut SlotDefects,
@@ -276,7 +276,12 @@ async fn serve_generation(
         }
     };
     pool.board.set(pool.first + local, SlotPhase::Retiring);
-    pool.publish_load(local, Accepting::NotOpen, 0);
+    // The runs of the child stay taken and live until its exit is seen: a
+    // kill that was not delivered, or a loss whose exit is not seen, leaves
+    // a child that may still run them.
+    let task_ids = generation.runs.task_ids();
+    pool.publish_load(local, Accepting::NotOpen, task_ids.clone());
+    let exit = generation.channel.exit_watch();
     let defect = generation.defect.take();
     let leave = match flow {
         Flow::Retire(reason) => {
@@ -307,6 +312,7 @@ async fn serve_generation(
         }
         Flow::Continue => unreachable!("the serve loop ends only with an end of the generation"),
     };
+    pool.release_after_exit(local, task_ids, exit);
     match defect {
         Some(defect) => GenerationEnd::Defect(defect),
         None => GenerationEnd::Ended(leave),
@@ -410,7 +416,7 @@ fn publish(pool: &SharedPoolShared, local: usize, generation: &Generation) {
         },
     };
     pool.board.set(pool.first + local, phase);
-    pool.publish_load(local, accepting, runs);
+    pool.publish_load(local, accepting, generation.runs.task_ids());
 }
 
 /// The first time in a generation that the child is open with a free seat,

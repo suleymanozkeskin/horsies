@@ -22,12 +22,15 @@
 //! - A child gets on its fds 1 and 2 only the standard output and the
 //!   standard error that the worker had when the process loaded the core,
 //!   or `/dev/null` ([`standard_outputs`]).
+//! - On Linux each child raises its own OOM score before `exec`, so the
+//!   kernel kills any child before the worker ([`oom_score`]).
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
+#[cfg(not(target_os = "linux"))]
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -43,8 +46,13 @@ use super::socket::child_socket_pair;
 use crate::worker::executor::protocol::{ProcessId, ShortageErrno};
 use standard_outputs::ChildOutputs;
 
+#[cfg(target_os = "linux")]
+mod oom_score;
 mod preload;
 mod standard_outputs;
+
+#[cfg(target_os = "linux")]
+use oom_score::OomScoreRaises;
 
 pub use preload::{PreloadMode, PreloadPlan, PreloadStart, PreloadUnsupported};
 
@@ -564,6 +572,8 @@ struct SpawnerLoop {
     preload: preload::Preload,
     /// What each child gets on its fd 1 and fd 2.
     outputs: ChildOutputs,
+    /// The OOM score raise of each child, and the log of its first failure.
+    oom_scores: OomScoreRaises,
 }
 
 impl SpawnerLoop {
@@ -578,6 +588,7 @@ impl SpawnerLoop {
             shutting_down: false,
             preload: preload::Preload::default(),
             outputs,
+            oom_scores: OomScoreRaises::default(),
         }
     }
 
@@ -691,7 +702,13 @@ impl SpawnerLoop {
             (false, true) => return Err(SpawnError::TooManyChildren),
             (false, false) => {}
         }
-        let (pid, socket) = exec_child(command, self.worker_pid, &[], &self.outputs)?;
+        let (pid, socket) = exec_child(
+            command,
+            self.worker_pid,
+            &[],
+            &self.outputs,
+            &mut self.oom_scores,
+        )?;
         let (id, exit, watch_error) = self.register(pid);
         if let Some(error) = &watch_error {
             tracing::warn!(
@@ -893,12 +910,14 @@ fn above_standard_streams(end: UnixStream) -> io::Result<UnixStream> {
 /// of the socket, `/dev/null` as its standard input, and `outputs` as its
 /// standard output and standard error. The arguments are the command's, the
 /// descriptor number of the child end, the worker pid, then `trailing`. Our
-/// copy of the child end closes when this returns.
+/// copy of the child end closes when this returns. `oom_scores` starts the
+/// process: on Linux the child raises its OOM score before `exec`.
 fn exec_child(
     command: &ChildCommand,
     worker_pid: u32,
     trailing: &[&str],
     outputs: &ChildOutputs,
+    oom_scores: &mut OomScoreRaises,
 ) -> Result<(ProcessId, UnixStream), SpawnError> {
     let pair = child_socket_pair().map_err(|error| spawn_error(&error))?;
     let child_end = above_standard_streams(pair.child).map_err(|error| spawn_error(&error))?;
@@ -923,12 +942,9 @@ fn exec_child(
         .stdin(Stdio::null())
         .stdout(stdout)
         .stderr(stderr);
-    // SAFETY: the hook runs in the forked child before `exec` and calls only
-    // async-signal-safe functions (setsid, fcntl, prctl, getppid, _exit).
-    unsafe {
-        process.pre_exec(move || prepare_child(child_fd, parent_pid));
-    }
-    let started = process.spawn().map_err(|error| spawn_error(&error))?;
+    let started = oom_scores
+        .start(&mut process, child_fd, parent_pid)
+        .map_err(|error| spawn_error(&error))?;
     let pid = ProcessId::new(started.id()).ok_or_else(|| SpawnError::SpawnFailed {
         detail: format!("the OS returned pid {} for a child", started.id()),
     })?;
@@ -981,6 +997,30 @@ fn set_parent_death_signal(parent_pid: libc::pid_t) -> io::Result<()> {
 #[cfg(not(target_os = "linux"))]
 fn set_parent_death_signal(_parent_pid: libc::pid_t) -> io::Result<()> {
     Ok(())
+}
+
+/// Other platforms have no OOM score: a child starts with no raise, and
+/// nothing is read or logged.
+#[cfg(not(target_os = "linux"))]
+#[derive(Debug, Default)]
+struct OomScoreRaises;
+
+#[cfg(not(target_os = "linux"))]
+impl OomScoreRaises {
+    /// Start `process` with [`prepare_child`] as its hook before `exec`.
+    fn start(
+        &mut self,
+        process: &mut Command,
+        child_fd: RawFd,
+        parent_pid: libc::pid_t,
+    ) -> io::Result<std::process::Child> {
+        // SAFETY: the hook runs in the forked child before `exec` and calls
+        // only async-signal-safe functions (setsid, fcntl, getppid, _exit).
+        unsafe {
+            process.pre_exec(move || prepare_child(child_fd, parent_pid));
+        }
+        process.spawn()
+    }
 }
 
 /// Wait up to `bound` for the spawner to publish the end of a child.

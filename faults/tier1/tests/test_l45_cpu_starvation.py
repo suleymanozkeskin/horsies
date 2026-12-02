@@ -14,11 +14,14 @@ Covers cell ``beats-independent-of-task-code/cpu-starve``:
   against ``(CPU_QUOTA_US / CPU_PERIOD_US) + CPU_QUOTA_RATIO_SLACK`` (where each
   child's ``cpu_time_s`` comes from ``time.process_time()``, counting strictly
   per-process CPU time).
+- Burns for longer than the fail-closed window ``W`` (``derive_l45_burn_s``), so
+  a false fail-closed would show.
 - Verifies zero false fail-closed exits, zero ``WORKER_CRASHED`` retries,
   100% single-attempt completion, follow-up task health, and records runner
-  heartbeat coverage (derived minimum beat count, head gap from attempt start
-  to first beat, inter-beat gaps, tail gap from last beat to attempt finish,
-  and margin ``W - max_gap_s``, returning ``AMBER`` with
+  heartbeat coverage (nominal beat count as a reference, not a bound; head gap
+  from attempt start to first beat; inter-beat gaps; tail gap from last beat
+  to attempt finish, which includes the finalize; the parent's CPU share;
+  and margin ``W - max_gap_s``). ``RED`` at ``max_gap_s >= W``; returns ``AMBER`` with
   ``website/src/content/docs/workers/heartbeats-recovery.md#rule-thresholds-hold-the-heartbeats`` if
   ``max_gap_s >= AMBER_GAP_WINDOW_SHARE * W``).
 
@@ -53,9 +56,11 @@ from faults.tier1.harness.invariants import ExitExpectation
 from faults.tier1.harness.public_api import read_task_detail, wait_tasks_detail
 from faults.tier1.harness.report import RowRecord
 from faults.tier1.harness.verdicts import (
+    L45_BURN_PAST_W_MARGIN_S,
     L45Observation,
     compute_beat_lateness_stats,
     decide_l45_verdict,
+    derive_l45_burn_s,
 )
 from faults.tier1.tests.conftest import FaultEnv
 
@@ -72,11 +77,6 @@ MIN_THROTTLED_PERIOD_RATIO: Final = 0.5
 MIN_THROTTLED_WALL_SHARE: Final = 0.5
 
 CONCURRENT_CPU_TASKS: Final = 4
-MIN_BURN_WALL_S: Final = 18.0
-BURN_HEARTBEAT_MULTIPLIER: Final = 2.0
-BURN_HEARTBEAT_EXTRA_S: Final = 10.0
-MIN_BEATS_SLACK: Final = 5
-MIN_BEATS_FLOOR: Final = 2
 AMBER_GAP_WINDOW_SHARE: Final = 0.5
 COMPLETION_MARGIN_S: Final = 60.0
 FOLLOWUP_TIMEOUT_S: Final = 30.0
@@ -102,14 +102,11 @@ async def test_l45_cpu_starvation(fault_env: FaultEnv) -> None:
     started = time.monotonic()
     run_id = fault_env.new_run_id('l45')
 
-    burn_s = max(
-        MIN_BURN_WALL_S,
-        BURN_HEARTBEAT_MULTIPLIER * fault_env.timing.runner_heartbeat_s + BURN_HEARTBEAT_EXTRA_S,
+    burn_s = derive_l45_burn_s(
+        runner_heartbeat_s=fault_env.timing.runner_heartbeat_s,
+        fail_closed_window_s=fault_env.timing.fail_closed_window_s,
     )
-    min_expected_beats = max(
-        MIN_BEATS_FLOOR,
-        math.floor(burn_s / fault_env.timing.runner_heartbeat_s) - MIN_BEATS_SLACK,
-    )
+    nominal_beats = math.floor(burn_s / fault_env.timing.runner_heartbeat_s)
     case_ids = [f'cpu_{i}' for i in range(CONCURRENT_CPU_TASKS)]
     tracked_ids: list[str] = []
     task_ids: list[UUID] = []
@@ -360,6 +357,7 @@ async def test_l45_cpu_starvation(fault_env: FaultEnv) -> None:
         else 0.0
     )
     cpu_ratio_sum = round(sum(children_cpu_ratios), 4)
+    parent_cpu_share_vcpu = round(CPU_QUOTA_RATIO - cpu_ratio_sum, 4)
     beat_margin_s = (
         round(fault_env.timing.fail_closed_window_s - beat_stats.max_gap_s, 3)
         if beat_stats.max_gap_s is not None
@@ -388,9 +386,11 @@ async def test_l45_cpu_starvation(fault_env: FaultEnv) -> None:
         reaper_running_after=reaper_running_after,
         followup_succeeded=followup_succeeded,
         min_beats_per_task=beat_stats.min_beats_per_task,
-        min_expected_beats_per_task=min_expected_beats,
+        nominal_beats_per_task=nominal_beats,
         max_head_gap_s=beat_stats.max_head_gap_s,
         max_tail_gap_s=beat_stats.max_tail_gap_s,
+        max_inter_beat_gap_s=beat_stats.max_inter_beat_gap_s,
+        parent_cpu_share_vcpu=parent_cpu_share_vcpu,
         max_gap_s=beat_stats.max_gap_s,
         max_lateness_s=beat_stats.max_lateness_s,
         fail_closed_window_s=fault_env.timing.fail_closed_window_s,
@@ -414,8 +414,10 @@ async def test_l45_cpu_starvation(fault_env: FaultEnv) -> None:
             f'{completed_tasks}/{CONCURRENT_CPU_TASKS} COMPLETED (max_attempts={max_attempts}, '
             f'worker_crashed={worker_crashed_attempts}, worker_alive={worker_running_after}, '
             f'start_timed_out={start_markers_timed_out}, completion_timed_out={completion_timed_out}); '
-            f'beats={beat_stats.total_beats} (min={beat_stats.min_beats_per_task}>={min_expected_beats}/task, '
-            f'head_gap={beat_stats.max_head_gap_s}s, tail_gap={beat_stats.max_tail_gap_s}s, '
+            f'beats={beat_stats.total_beats} (min={beat_stats.min_beats_per_task}/task, nominal={nominal_beats}), '
+            f'parent_cpu_share={parent_cpu_share_vcpu}vCPU, '
+            f'head_gap={beat_stats.max_head_gap_s}s, inter_beat_gap={beat_stats.max_inter_beat_gap_s}s, '
+            f'tail_gap_incl_finalize={beat_stats.max_tail_gap_s}s, '
             f'max_gap={beat_stats.max_gap_s}s, margin={beat_margin_s}s to W={fault_env.timing.fail_closed_window_s:g}s)'
             f'{cleanup_note}'
         )
@@ -454,7 +456,9 @@ async def test_l45_cpu_starvation(fault_env: FaultEnv) -> None:
         'followup_succeeded': followup_succeeded,
         'runner_heartbeat_interval_s': fault_env.timing.runner_heartbeat_s,
         'fail_closed_window_s': fault_env.timing.fail_closed_window_s,
-        'min_expected_beats_per_task': min_expected_beats,
+        'nominal_beats_per_task': nominal_beats,
+        'parent_cpu_share_vcpu': parent_cpu_share_vcpu,
+        'burn_past_w_margin_s': L45_BURN_PAST_W_MARGIN_S,
         'amber_gap_window_share': AMBER_GAP_WINDOW_SHARE,
         'beat_margin_s': beat_margin_s,
         'beat_stats': {
@@ -462,7 +466,8 @@ async def test_l45_cpu_starvation(fault_env: FaultEnv) -> None:
             'min_beats_per_task': beat_stats.min_beats_per_task,
             'gap_count': beat_stats.gap_count,
             'max_head_gap_s': beat_stats.max_head_gap_s,
-            'max_tail_gap_s': beat_stats.max_tail_gap_s,
+            'max_tail_gap_incl_finalize_s': beat_stats.max_tail_gap_s,
+            'max_inter_beat_gap_s': beat_stats.max_inter_beat_gap_s,
             'median_gap_s': beat_stats.median_gap_s,
             'p95_gap_s': beat_stats.p95_gap_s,
             'max_gap_s': beat_stats.max_gap_s,

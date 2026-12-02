@@ -147,7 +147,10 @@ guarantee = "task-end-survives-outage"
 client = "python"
 runner = "harness-row"
 id = "L1-refuse"
-requires = ["docker-toxiproxy"]
+# Requires default-bounds: the 30 s sub-case outlasts the fast outage tolerance
+# (8 s) and fail-closed window (25 s), so on fast the worker fails closed
+# and the row can only be INCONCLUSIVE.
+requires = ["docker-toxiproxy", "profile=default-bounds"]
 kind = "ROW"
 note = "Active DB refusal at ISOLATED finalize (2s control below old 3.5s span; 5s and 30s prove survival inside 60s tolerance); calibrated under default-bounds"
 
@@ -167,7 +170,10 @@ guarantee = "task-end-survives-outage"
 client = "python"
 runner = "harness-row"
 id = "L1-blackhole"
-requires = ["docker-toxiproxy"]
+# Requires default-bounds: the 30 s sub-case outlasts the fast outage tolerance
+# (8 s) and fail-closed window (25 s), so on fast the worker fails closed
+# and the row can only be INCONCLUSIVE.
+requires = ["docker-toxiproxy", "profile=default-bounds"]
 kind = "ROW"
 note = "Silent network blackhole (30s = 20s child finalizing marker bound + 10s parent held-end window) at ISOLATED finalize; calibrated under default-bounds"
 
@@ -177,7 +183,10 @@ guarantee = "task-end-survives-outage"
 client = "python"
 runner = "harness-row"
 id = "L1-pause"
-requires = ["docker-toxiproxy"]
+# Requires default-bounds: the 30 s sub-case outlasts the fast outage tolerance
+# (8 s) and fail-closed window (25 s), so on fast the worker fails closed
+# and the row can only be INCONCLUSIVE.
+requires = ["docker-toxiproxy", "profile=default-bounds"]
 kind = "ROW"
 note = "Frozen PostgreSQL server via docker pause (30s = 20s child finalizing marker bound + 10s parent held-end window; worker connects through Toxiproxy in this stack) at ISOLATED finalize; proves finalize survival only (statement-deadline check is separate); calibrated under default-bounds"
 
@@ -437,11 +446,11 @@ note = "Planned fault row L46 (gha host) not built yet"
 cell = "crash-at-most-once/check-text"
 guarantee = "crash-at-most-once"
 client = "python"
-runner = "missing"
-id = "py-unit:"
+runner = "pytest"
+id = "clients/python/tests/unit/test_crash_rule.py::TestAppCrashRules::test_the_rules_follow_each_task_retry_policy_in_name_order"
 requires = []
-kind = "SUITE-GAP"
-note = "Missing suite proof planned in py-unit:"
+kind = "LINK"
+
 
 [[entry]]
 cell = "crash-at-most-once/check-text"
@@ -698,6 +707,9 @@ guarantee = "no-overlapping-attempts"
 client = "python"
 runner = "harness-row"
 id = "L7"
+# Requires default-bounds: on fast W - I = 24 s <= RB = 25 s, so the exit 79
+# of the regain bound cannot be told from the fail-closed exit and the row
+# can only be INCONCLUSIVE.
 requires = ["docker-toxiproxy", "profile=default-bounds"]
 kind = "ROW"
 note = "Shared L7 row verdict (single row covers both blackhole and frozen_server sub-cases; any failing sub-case colors all L7 cells): blackhole past regain bound on default-bounds (W=fail_closed_window=150s, I=runner_heartbeat=30s, RB=regain_bound=95s; observed exit 79 within derived RB, child killed in bounds, zero overlap; fast can never be GREEN and reports INCONCLUSIVE when passing because W=25s, I=1s, RB=25s give W-I=24s <= RB=25s)"
@@ -708,6 +720,9 @@ guarantee = "no-overlapping-attempts"
 client = "python"
 runner = "harness-row"
 id = "L17"
+# Requires default-bounds: the cell claims the lock past the default-bounds
+# fail-closed window (W = 150 s); the fast lock is the suite cell
+# worker-fails-closed/lock-fast.
 requires = ["docker-toxiproxy", "profile=default-bounds"]
 kind = "ROW (CALIBRATION)"
 
@@ -725,11 +740,21 @@ note = "Direct worker docker network disconnect with server keepalive off/on; pr
 cell = "no-overlapping-attempts/peer-threshold"
 guarantee = "no-overlapping-attempts"
 client = "python"
-runner = "missing"
-id = "L18"
+runner = "harness-row"
+id = "L18-immediate"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L18 (gha host) not built yet"
+note = "Linux Docker Compose direct-DB LOCK TABLE horsies_heartbeats IN EXCLUSIVE MODE held in (peer_stale, owner_W) with mismatched running_stale_threshold_ms (peer 40s/120s vs owner 120s/300s): proves peer recovers no-grace ISOLATED task (running_failed >= 1), owner stays alive without failing closed (0 restarts, /livez head+tail and /livez+/readyz 200 after, follow-up OK), kills old child at once after unlock (ClaimLost/InHistory, <= derived D + slack), and attempt-1 history is unchanged"
+
+[[entry]]
+cell = "no-overlapping-attempts/peer-threshold"
+guarantee = "no-overlapping-attempts"
+client = "python"
+runner = "harness-row"
+id = "L18-grace"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Linux Docker Compose direct-DB LOCK TABLE horsies_heartbeats IN EXCLUSIVE MODE held in (peer_stale, owner_W) with mismatched running_stale_threshold_ms (peer 40s/120s vs owner 120s/300s): proves peer recovers 2s-grace retryable ISOLATED task (running_retried >= 1), continuous public claim/attempt sampling catches any owner over-claim of attempt 2 as RED on both fast and default-bounds, owner delivers CancelCause.CLAIM_LOST and kills ignoring child inside derived grace bounds with bounded overlap (first_gone - attempt2_started_at <= derived overlap bound), and attempt 1 wrote nothing"
 
 [[entry]]
 cell = "no-overlapping-attempts/db-clock-forward"
@@ -951,6 +976,10 @@ guarantee = "crash-detected"
 client = "python"
 runner = "harness-row"
 id = "L44-silent-peer"
+# Requires default-bounds: the claim compares recovery with server
+# keepalives on and off; on fast the owner-gone span (40 s) ends recovery
+# first, so the comparison is not exercised and the row can only be
+# INCONCLUSIVE.
 requires = ["docker-toxiproxy", "profile=default-bounds"]
 kind = "ROW"
 note = "Direct worker docker network disconnect; server keepalive off (4.5-5.5 min stale fallback) vs on (earlier lock release and recovery)"
@@ -983,6 +1012,9 @@ guarantee = "worker-fails-closed"
 client = "python"
 runner = "harness-row"
 id = "L7"
+# Requires default-bounds: on fast W - I = 24 s <= RB = 25 s, so the exit 79
+# of the regain bound cannot be told from the fail-closed exit and the row
+# can only be INCONCLUSIVE.
 requires = ["docker-toxiproxy", "profile=default-bounds"]
 kind = "ROW (CALIBRATION)"
 note = "Shared L7 row verdict (single row covers both blackhole and frozen_server sub-cases; any failing sub-case colors all L7 cells): blackhole past regain bound on default-bounds (W=fail_closed_window=150s, I=runner_heartbeat=30s, RB=regain_bound=95s; observed exit 79 within derived RB=95s, child killed in bounds, zero overlap; fast can never be GREEN and reports INCONCLUSIVE when passing because W=25s, I=1s, RB=25s give W-I=24s <= RB=25s)"
@@ -993,6 +1025,9 @@ guarantee = "worker-fails-closed"
 client = "python"
 runner = "harness-row"
 id = "L17"
+# Requires default-bounds: the cell claims the lock past the default-bounds
+# fail-closed window (W = 150 s); the fast lock is the suite cell
+# worker-fails-closed/lock-fast.
 requires = ["docker-toxiproxy", "profile=default-bounds"]
 kind = "ROW (CALIBRATION)"
 
@@ -1012,6 +1047,9 @@ guarantee = "worker-fails-closed"
 client = "python"
 runner = "harness-row"
 id = "L7"
+# Requires default-bounds: on fast W - I = 24 s <= RB = 25 s, so the exit 79
+# of the regain bound cannot be told from the fail-closed exit and the row
+# can only be INCONCLUSIVE.
 requires = ["docker-toxiproxy", "profile=default-bounds"]
 kind = "ROW"
 note = "Shared L7 row verdict (single row covers both blackhole and frozen_server sub-cases; any failing sub-case colors all L7 cells): docker pause postgres past regain bound on default-bounds (W=fail_closed_window=150s, I=runner_heartbeat=30s, RB=regain_bound=95s; observed exit 79 within derived RB=95s, before W=150s; states the observed exit without claiming exit-code precedence if both RB and W breach; fast can never be GREEN and reports INCONCLUSIVE when passing because W=25s, I=1s, RB=25s give W-I=24s <= RB=25s); proves child killed in bounds, idle reaper survives, and recovery completes with zero overlap"
@@ -1052,7 +1090,10 @@ guarantee = "worker-fails-closed"
 client = "python"
 runner = "harness-row"
 id = "L22"
-requires = ["docker-toxiproxy"]
+# Requires default-bounds: the claim needs O < fault < T; on fast
+# T = 8 s <= O = 17 s, so no fault length fits and the row can only be
+# INCONCLUSIVE.
+requires = ["docker-toxiproxy", "profile=default-bounds"]
 kind = "ROW"
 note = "ACCESS EXCLUSIVE lock on horsies_tasks and docker pause postgres with O < fault < T (< RB) (calibrated at default-bounds 45s vs O=35s, T=60s, RB=95s; fast T=8s <= O=17s reports INCONCLUSIVE when passing and RED on real defects): no fail-closed stop, beats cancel within [I-0.25s, I+E] and resume after fault"
 
@@ -1142,21 +1183,35 @@ kind = "LINK"
 cell = "owner-gone-rule/failover"
 guarantee = "owner-gone-rule"
 client = "python"
-runner = "missing"
-id = "L24"
-requires = ["docker-toxiproxy"]
+runner = "harness-row"
+id = "L24-owner-gone"
+# Requires default-bounds: the claim needs O < outage < T; on fast T = 8 s <= O = 17 s, so no outage length fits and the row can only be INCONCLUSIVE.
+requires = ["docker-tier2", "profile=default-bounds"]
 kind = "ROW"
-note = "Planned fault row L24 (gha host) not built yet"
+note = "Linux Docker host (Docker socket); sync PG16 failover below tolerance with reaper repointed first: proves public.horsies_unheld_worker_owners call delta >= 1 while worker is cut, zero OWNER_GONE recovery, and worker regain with newer generation on default-bounds (O=35s < outage < T=60s; fast reports INCONCLUSIVE when healthy because T=8s <= O=17s)"
 
 [[entry]]
 cell = "owner-gone-rule/drain-session-loss"
 guarantee = "owner-gone-rule"
 client = "python"
-runner = "missing"
-id = "L33"
+runner = "harness-row"
+id = "L33-owner-gone-wait"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L33 (gha host) not built yet"
+note = "pg_terminate_backend of an older worker lock session in its drain (its liveness row draining) for horsies upgrade of the next line (fault harness build variant next-line-exclusive-migration): the worker cannot take its lock again, MIGRATING comes no earlier than its owner-gone span after the kill and no later than the span plus the observation slack, the advance settles, and the held task ends WORKER_CRASHED once"
+
+[[entry]]
+cell = "owner-gone-rule/drain-session-loss"
+guarantee = "owner-gone-rule"
+client = "python"
+runner = "harness-row"
+id = "L33-exit-79"
+# Requires default-bounds: on fast the drain timeout (10 s) ends the drain
+# before the regain bound (25 s), so the worker ends 82 at its drain timeout,
+# exit 79 cannot happen, and the row can only be INCONCLUSIVE.
+requires = ["docker-toxiproxy", "profile=default-bounds"]
+kind = "ROW"
+note = "The run of L33-owner-gone-wait: the worker whose lock session was terminated in its drain exits 79 within its regain bound after the kill"
 
 # === child-containment ===
 
@@ -2239,21 +2294,118 @@ note = "Planned TypeScript postgres.js lost-commit-reply sendIn fault row (not b
 cell = "send-in/advance"
 guarantee = "send-in"
 client = "python"
-runner = "missing"
-id = "L35"
+runner = "harness-row"
+id = "L35-drain-read-committed"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L35 (gha host) not built yet"
+note = "send_in of an older-line producer in a read committed transaction during the drain of horsies upgrade (next-line-exclusive-migration): queued, committed, and completed once by a worker of the new line; no row of the old format after the settle: not exercised (the advance migration converts no rows)"
+
+[[entry]]
+cell = "send-in/advance"
+guarantee = "send-in"
+client = "python"
+runner = "harness-row"
+id = "L35-drain-open-across-migrating"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "send_in of an older-line producer in a read committed transaction during the drain, the transaction kept open until the command waits for a lock on horsies_release_line (horsies_begin_line_migration takes ACCESS EXCLUSIVE, every fence call holds ACCESS SHARE): the MIGRATING statement waits for the commit, MIGRATING is first read after it, and the task completes once on the new line; no row of the old format after the settle: not exercised (the advance migration converts no rows)"
+
+[[entry]]
+cell = "send-in/advance"
+guarantee = "send-in"
+client = "python"
+runner = "harness-row"
+id = "L35-migrating-read-committed"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "send_in of an older-line producer in read committed after MIGRATING is read: refused as RELEASE_LINE_ADVANCED by the write fence, nothing written, the caller transaction commits; no row of the old format after the settle: not exercised (the advance migration converts no rows)"
+
+[[entry]]
+cell = "send-in/advance"
+guarantee = "send-in"
+client = "python"
+runner = "harness-row"
+id = "L35-migrating-repeatable-read"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "send_in of an older-line producer in a repeatable read transaction whose snapshot was taken in the drain, called after MIGRATING is read: refused as RELEASE_LINE_ADVANCED by the write fence, nothing written, the caller transaction commits; no row of the old format after the settle: not exercised (the advance migration converts no rows)"
 
 [[entry]]
 cell = "send-in/logic"
 guarantee = "send-in"
 client = "python"
-runner = "missing"
-id = "py-int:"
-requires = []
-kind = "SUITE-GAP"
-note = "Missing suite proof planned in py-int:"
+runner = "pytest"
+id = "clients/python/tests/integration/test_send_in_caller_transaction.py::test_a_committed_send_is_its_task"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "send-in/logic"
+guarantee = "send-in"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_send_in_caller_transaction.py::test_a_rolled_back_send_leaves_nothing"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "send-in/logic"
+guarantee = "send-in"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_send_in_caller_transaction.py::test_a_key_conflict_is_refused_at_the_call_and_the_transaction_commits"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "send-in/logic"
+guarantee = "send-in"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_send_in_caller_transaction.py::test_a_serialization_failure_retries_the_whole_transaction"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "send-in/logic"
+guarantee = "send-in"
+client = "rust"
+runner = "cargo"
+id = "horsies --exact a_rolled_back_send_leaves_nothing"
+cargo_target = "send_in_caller_transaction"
+cargo_features = ["sqlx", "tokio-postgres"]
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "send-in/logic"
+guarantee = "send-in"
+client = "rust"
+runner = "cargo"
+id = "horsies --exact a_repeatable_read_send_after_another_commit_of_its_key_retries_the_whole_transaction"
+cargo_target = "send_in_caller_transaction"
+cargo_features = ["sqlx", "tokio-postgres"]
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "send-in/logic"
+guarantee = "send-in"
+client = "typescript"
+runner = "ts-unit"
+id = "clients/typescript/tests/runtime/native/send-in-drivers.test.ts::pg: a rolled back send leaves no record, and its answer is commandNotRecorded"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
+
+[[entry]]
+cell = "send-in/logic"
+guarantee = "send-in"
+client = "typescript"
+runner = "ts-unit"
+id = "clients/typescript/tests/runtime/native/send-in-drivers.test.ts::pg: a committed send is Queued, and its answer is commandApplied taskEnqueued"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
+
 
 # === rerun-in-caller-tx ===
 
@@ -2272,7 +2424,18 @@ cell = "rerun-in-caller-tx/commit-rollback"
 guarantee = "rerun-in-caller-tx"
 client = "rust"
 runner = "cargo"
-id = "horsies --exact a_sqlx_rerun_commits_or_rolls_back_with_the_caller"
+id = "horsies --exact a_sqlx_rerun_commits_and_its_id_reads_its_answer"
+cargo_target = "rerun_in_caller_transaction"
+cargo_features = ["sqlx", "tokio-postgres"]
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "rerun-in-caller-tx/commit-rollback"
+guarantee = "rerun-in-caller-tx"
+client = "rust"
+runner = "cargo"
+id = "horsies --exact a_sqlx_rerun_rolls_back_with_the_caller"
 cargo_target = "rerun_in_caller_transaction"
 cargo_features = ["sqlx", "tokio-postgres"]
 requires = ["postgres-createdb"]
@@ -2293,18 +2456,27 @@ kind = "LINK"
 cell = "rerun-in-caller-tx/commit-rollback"
 guarantee = "rerun-in-caller-tx"
 client = "python"
-runner = "missing"
-id = "clients/python/tests/integration/test_task_history_rerun.py"
-requires = []
-kind = "SUITE-GAP"
-note = "Add commit-and-rollback caller transaction test in Python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_rerun_in_caller_transaction.py::test_a_committed_rerun_is_its_task_with_its_lineage"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "rerun-in-caller-tx/commit-rollback"
+guarantee = "rerun-in-caller-tx"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_rerun_in_caller_transaction.py::test_a_rolled_back_rerun_leaves_nothing"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
 
 [[entry]]
 cell = "rerun-in-caller-tx/typescript-db"
 guarantee = "rerun-in-caller-tx"
 client = "typescript"
 runner = "ts-unit"
-id = "clients/typescript/tests/runtime/native/rerun-drivers.test.ts::pg: a rolled-back caller transaction leaves no row of the new task"
+id = "clients/typescript/tests/runtime/native/rerun-drivers.test.ts::pg: a rolled back rerun leaves no row, and its answer is commandNotRecorded"
 requires = ["postgres-createdb", "native-addon"]
 kind = "LINK"
 
@@ -2313,7 +2485,7 @@ cell = "rerun-in-caller-tx/typescript-db"
 guarantee = "rerun-in-caller-tx"
 client = "typescript"
 runner = "ts-unit"
-id = "clients/typescript/tests/runtime/native/rerun-drivers.test.ts::pg: a committed caller transaction leaves one row of the new task"
+id = "clients/typescript/tests/runtime/native/rerun-drivers.test.ts::pg: a committed rerun is Queued, its task is written, and its answer is commandApplied enqueued with the lineage"
 requires = ["postgres-createdb", "native-addon"]
 kind = "LINK"
 
@@ -2322,7 +2494,7 @@ cell = "rerun-in-caller-tx/typescript-db"
 guarantee = "rerun-in-caller-tx"
 client = "typescript"
 runner = "ts-unit"
-id = "clients/typescript/tests/runtime/native/rerun-drivers.test.ts::postgres.js: a rolled-back caller transaction leaves no row of the new task"
+id = "clients/typescript/tests/runtime/native/rerun-drivers.test.ts::postgres.js: a rolled back rerun leaves no row, and its answer is commandNotRecorded"
 requires = ["postgres-createdb", "native-addon"]
 kind = "LINK"
 
@@ -2331,7 +2503,7 @@ cell = "rerun-in-caller-tx/typescript-db"
 guarantee = "rerun-in-caller-tx"
 client = "typescript"
 runner = "ts-unit"
-id = "clients/typescript/tests/runtime/native/rerun-drivers.test.ts::postgres.js: a committed caller transaction leaves one row of the new task"
+id = "clients/typescript/tests/runtime/native/rerun-drivers.test.ts::postgres.js: a committed rerun is Queued, its task is written, and its answer is commandApplied enqueued with the lineage"
 requires = ["postgres-createdb", "native-addon"]
 kind = "LINK"
 
@@ -2956,21 +3128,21 @@ note = "Add multi-tick drain test proving catch-up drains >100 missed slots acro
 cell = "sync-replication-no-loss/short-failover"
 guarantee = "sync-replication-no-loss"
 client = "python"
-runner = "missing"
-id = "L24"
-requires = ["docker-toxiproxy"]
+runner = "harness-row"
+id = "L24-no-loss"
+requires = ["docker-tier2"]
 kind = "ROW"
-note = "Planned fault row L24 (gha host) not built yet"
+note = "Linux Docker host (Docker socket); sync PG16 failover with pg-repl latency toxic D=2.5s + paired async control (synchronous_standby_names='' loses 4/4): proves plain send, keyed send, task end, and workflow advance each committed inside [t_kill-D, t_kill] survive, plus held ends and diamond phase-2 stored once on promoted standby"
 
 [[entry]]
 cell = "sync-replication-no-loss/long-failover"
 guarantee = "sync-replication-no-loss"
 client = "python"
-runner = "missing"
-id = "L25"
-requires = ["docker-toxiproxy"]
+runner = "harness-row"
+id = "L25-no-loss"
+requires = ["docker-tier2"]
 kind = "ROW"
-note = "Planned fault row L25 (gha host) not built yet"
+note = "Linux Docker host (Docker socket); sync PG16 failover past exit_upper_bound_s with pg-repl latency toxic D=2.5s + paired async control (synchronous_standby_names='' loses 4/4): proves plain send, keyed send, task end, and workflow advance each committed inside [t_kill-D, t_kill], plus pre-failover workflow, survive with zero lost commits"
 
 [[entry]]
 cell = "sync-replication-no-loss/frozen-old-primary"
@@ -3020,21 +3192,22 @@ note = "Planned fault row L46 (gha host) not built yet"
 cell = "liveness-after-failover/regain"
 guarantee = "liveness-after-failover"
 client = "python"
-runner = "missing"
-id = "L24"
-requires = ["docker-toxiproxy"]
+runner = "harness-row"
+id = "L24-regain"
+# Requires default-bounds: the claim needs O < outage < T; on fast T = 8 s <= O = 17 s, so no outage length fits and the row can only be INCONCLUSIVE.
+requires = ["docker-tier2", "profile=default-bounds"]
 kind = "ROW"
-note = "Planned fault row L24 (gha host) not built yet"
+note = "Linux Docker host (Docker socket); sync PG16 failover below tolerance: proves worker and reaper survive with 0 restarts and regain liveness locks with strictly newer generations within derived RB on default-bounds (O=35s < outage < T=60s; fast reports INCONCLUSIVE when healthy because T=8s <= O=17s)"
 
 [[entry]]
 cell = "liveness-after-failover/past-bound"
 guarantee = "liveness-after-failover"
 client = "python"
-runner = "missing"
-id = "L25"
-requires = ["docker-toxiproxy"]
+runner = "harness-row"
+id = "L25-past-bound"
+requires = ["docker-tier2"]
 kind = "ROW"
-note = "Planned fault row L25 (gha host) not built yet"
+note = "Linux Docker host (Docker socket); sync PG16 failover past exit_upper_bound_s: proves worker holding only ended bodies exits 79 in derived [exit_lower, exit_upper] and repointed peer reaper recovers via OWNER_GONE strictly after worker exit 79 and after pg_promoted_epoch + owner_gone_span"
 
 [[entry]]
 cell = "liveness-after-failover/no-claim-before-regain"
@@ -3163,24 +3336,125 @@ requires = ["postgres-createdb"]
 kind = "LINK"
 
 [[entry]]
+cell = "schema-version-gate/same-line-later-migrations"
+guarantee = "schema-version-gate"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact broker::migrations::tests::a_later_migration_under_another_settled_line_is_refused_unchanged"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "schema-version-gate/same-line-later-migrations"
+guarantee = "schema-version-gate"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact broker::migrations::tests::a_build_of_the_settled_line_starts_beside_a_later_migration_of_its_line"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "schema-version-gate/same-line-later-migrations"
+guarantee = "schema-version-gate"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact broker::migrations::tests::a_producer_of_a_draining_line_starts_beside_a_later_migration_until_it_migrates"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "schema-version-gate/same-line-later-migrations"
+guarantee = "schema-version-gate"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact web::tests::the_schema_probe_matches_beside_a_later_migration_of_the_build_s_line"
+cargo_target = "lib"
+cargo_features = ["web"]
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
 cell = "schema-version-gate/mixed-builds"
 guarantee = "schema-version-gate"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L14"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L14 (gha host) not built yet"
+note = "Workers and producers of line M under load; horsies upgrade of line M + 1 with an Exclusive migration (fault harness build variant next-line-exclusive-migration): every older claim within P_probe plus 1 s of the request (attempt claimed_at and claiming worker); older workers drain and exit 82 with their rows deleted; older sends apply in the drain and are refused RELEASE_LINE_ADVANCED from MIGRATING on, writing nothing; MIGRATING after a sample with every older lock free and a sample with no older worker backend, no older lock after it; SETTLED; a worker of M + 1 completes every task once. No 42883 in a worker log: not exercised (the advance changes no function signature)"
 
 [[entry]]
 cell = "schema-version-gate/release-line"
 guarantee = "schema-version-gate"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L29"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L29 (gha host) not built yet"
+note = "Workers of the build under test under load; a build of the same line with one Online migration (same-line-online-migration: a nullable column on horsies_tasks, no contract change) starts and applies it beside them: no worker stops, no start refused, no fail-closed stop, each older worker starts a task after the migration commit (claiming worker), every task completes once"
+
+[[entry]]
+cell = "schema-version-gate/release-line"
+guarantee = "schema-version-gate"
+client = "python"
+runner = "harness-row"
+id = "L29-older-build-starts-after-migration"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "The run of L29, after the same-line build recorded its Online migration: a fresh worker, a fresh producer and horsies upgrade of the build under test start; the worker takes its lock, the install is admitted, horsies upgrade ends ALREADY_SETTLED, six sends complete once on the fresh worker, and the chain and the line stay unchanged (a release that keeps the line never refuses a process of its line)"
+
+[[entry]]
+cell = "schema-version-gate/release-line"
+guarantee = "schema-version-gate"
+client = "python"
+runner = "harness-row"
+id = "L30"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Contract change with no SQL migration (next-line, chain equal to the build under test; no install lock hold, since no migration is pending): the handshake of L14, and older-line sends after MIGRATING refused RELEASE_LINE_ADVANCED, writing nothing"
+
+[[entry]]
+cell = "schema-version-gate/release-line"
+guarantee = "schema-version-gate"
+client = "python"
+runner = "harness-row"
+id = "L31"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Workers of horsies 0.8.2 live: horsies upgrade returns WORKERS_WITHOUT_RELEASE_LINE naming them in its report line and migrates nothing; a worker of the build under test is refused with exit 1 and RELEASE_LINE_NOT_YET_ADVANCED within the start-to-lock time of a worker of the same build plus one connect and one statement; the 0.8.2 fleet keeps working. Shared invariants run: 1 (direct rows of the 0.8.2 probe tasks) and 5 only"
+
+[[entry]]
+cell = "schema-version-gate/release-line"
+guarantee = "schema-version-gate"
+client = "python"
+runner = "harness-row"
+id = "L32-killed-during-wait"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "kill -9 of horsies upgrade in its drain wait: restarts of older workers are refused with 82 inside the abandonment grace (600 s, no holder), the first restart after it withdraws the request and claims; no migration ran"
+
+[[entry]]
+cell = "schema-version-gate/release-line"
+guarantee = "schema-version-gate"
+client = "python"
+runner = "harness-row"
+id = "L32-killed-after-migrating"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "kill -9 of horsies upgrade after MIGRATING (install lock held, the only waiter the command): an older worker is refused with 82 and a rerun of the command runs the chain (one Exclusive migration) and returns SETTLED. A partly applied chain: not exercised (no advance migration commits before the kill)"
+
+[[entry]]
+cell = "schema-version-gate/release-line"
+guarantee = "schema-version-gate"
+client = "python"
+runner = "harness-row"
+id = "L34"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "A worker of line M + 1 (next-line) on a database settled at M: refused with exit 1 and RELEASE_LINE_NOT_YET_ADVANCED within the start-to-lock time of a worker of the same build plus one connect and one statement; no request written; the older worker keeps working"
 
 # === partition-coverage ===
 

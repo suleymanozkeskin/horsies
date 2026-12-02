@@ -1,0 +1,3131 @@
+# Revert checks of merged groups (4, 5 and 6). Each entry was CAUGHT in the group-verify run of its group.
+# No job reads this file. Format: ci/README.md.
+
+[[check]]
+id = "a8-byte-cap-end-batch"
+file = "core/src/worker/finalize_batch.rs"
+find = '(false, SpanLeft::Full, false, ByteFit::AboveCap) => NextRow::EndBatch,'
+replace = '(false, SpanLeft::Full, false, ByteFit::AboveCap) => NextRow::Take,'
+command = 'cargo test -p horsies-core --lib -- worker::finalize_batch::tests::the_take_stops_at_the_byte_cap worker::finalize_batch::tests::a_row_above_what_the_cap_leaves_ends_the_batch_and_stays_in_line worker::finalize_batch::tests::a_first_row_above_the_byte_cap_is_taken_alone worker::finalize_batch::tests::the_batcher_writes_batches_within_the_byte_cap'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a8-surge-admit-ramp"
+file = "core/src/worker/finalize_batch.rs"
+find = '''(false, true, SurgeFlushers::Allowed) => Some(FlusherRole::Surge),
+            (false, false, _) | (false, true, SurgeFlushers::HeldInRamp) => None,'''
+replace = '''(false, true, _) => Some(FlusherRole::Surge),
+            (false, false, _) => None,'''
+command = 'cargo test -p horsies-core --lib -- worker::finalize_batch::tests::no_surge_flusher_starts_in_the_reconnect_ramp'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a8-queue-full-arm-panics"
+file = "core/src/worker/finalize_batch.rs"
+find = '''Err(SubmitRefusal::QueueFull { answer }) => {
+                // The receiver is held below, so the answer is read.
+                let _sent = answer.send(Err(RowNotWritten::QueueFull {
+                    bound: self.shared.max_queued_rows,
+                }));
+                PendingRow { task_id, receiver }
+            }'''
+replace = '''Err(SubmitRefusal::QueueFull { answer: _ }) => {
+                panic!("queue full")
+            }'''
+command = 'cargo test -p horsies-core --lib -- worker::finalize_batch::tests::a_submit_on_a_full_queue_is_answered_queue_full_and_not_sent'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a8-batcher-queue-bound-unused"
+file = "core/src/worker/worker.rs"
+find = '            finalize_queue_bound(&self.profile.profile, self.app_config.prefetch_buffer),'
+replace = '            pending_task_limit(&self.profile.profile, self.app_config.prefetch_buffer),'
+command = 'cargo test -p horsies-core --lib -- worker::worker::tests::the_finalize_batcher_takes_the_queue_bound_and_shares_its_lock_regains'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a8-regain-not-recorded"
+file = "core/src/worker/reconnect_flush.rs"
+find = '''        *self.0.last.lock().unwrap_or_else(PoisonError::into_inner) =
+            LastRegain::RegainedAt(Instant::now());
+'''
+replace = ''
+command = 'cargo test -p horsies-core --lib -- worker::reconnect_flush::tests::surge_flushers_are_held_back_for_the_ramp_after_a_regain worker::reconnect_flush::tests::a_regain_noted_by_the_held_ends_starts_the_ramp_of_the_shared_record worker::finalize_batch::tests::no_surge_flusher_starts_in_the_reconnect_ramp worker::finalize_batch::tests::a_running_surge_flusher_takes_no_batch_in_the_reconnect_ramp'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a8-lock-wake-arm-deleted"
+file = "core/src/worker/end_write_span.rs"
+find = '''                    () = wake.lock_regained() => {
+                        wait_reconnect_jitter(hold, sends_before + sends, wake).await;
+                    }
+'''
+replace = ''
+command = 'cargo test -p horsies-core --lib -- worker::end_write_span::tests::a_lock_confirmation_after_a_loss_wakes_the_wait_between_sends worker::end_write_span::tests::a_woken_end_waits_its_whole_jitter_at_the_fraction_one'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a8-writer-queue-full-not-counted"
+file = "core/src/worker/executor/slots/outcome.rs"
+find = '''            telemetry.finalize_queue_full();
+'''
+replace = ''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::outcome::plain_success_end_tests::a_row_refused_at_the_queue_bound_is_counted_then_unchanged'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "b5-gap-floor-strict"
+file = "core/src/worker/runner_beats/suspend.rs"
+find = 'match gap >= SUSPEND_GAP_FLOOR {'
+replace = 'match gap > SUSPEND_GAP_FLOOR {'
+command = 'cargo test -p horsies-core --lib -- worker::runner_beats::suspend::tests::a_gap_of_one_watch_interval_is_a_suspend'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "b5-gap-not-added"
+file = "core/src/worker/runner_beats/suspend.rs"
+find = 'suspended: counted.saturating_add(gap),'
+replace = 'suspended: gap,'
+command = 'cargo test -p horsies-core --lib -- worker::runner_beats::suspend::tests::suspends_add_up_while_no_pass_started_after_them'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "b5-answer-deadline-no-floor"
+file = "core/src/worker/runner_beats/suspend.rs"
+find = 'suspend.seen_at + window_left.max(bounds.answer)'
+replace = 'suspend.seen_at + window_left'
+command = 'cargo test -p horsies-core --lib -- worker::runner_beats::suspend::tests::a_suspend_past_the_window_wants_an_answer_within_the_answer_bound'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "b5-end-check-strict"
+file = "core/src/worker/runner_beats/suspend.rs"
+find = 'if covered.newest_pass_start >= suspend.seen_at =>'
+replace = 'if covered.newest_pass_start > suspend.seen_at =>'
+command = 'cargo test -p horsies-core --lib -- worker::runner_beats::suspend::tests::a_pass_answered_and_confirmed_after_the_suspend_ends_the_check'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "b5-read-deadline-uses-answer-bound"
+file = "core/src/worker/runner_beats/suspend.rs"
+find = 'fail_at: answered_at + bounds.read,'
+replace = 'fail_at: answered_at + bounds.answer,'
+command = 'cargo test -p horsies-core --lib -- worker::runner_beats::suspend::tests::an_answer_moves_the_check_to_the_confirmation_stage'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "b5-confirmation-never-overdue"
+file = "core/src/worker/runner_beats/suspend.rs"
+find = '} if monotonic > fail_at => ResumeState::Overdue(ResumeOverdue::NotConfirmed {'
+replace = '} if false => ResumeState::Overdue(ResumeOverdue::NotConfirmed {'
+command = 'cargo test -p horsies-core --lib -- worker::runner_beats::suspend::tests::an_answer_moves_the_check_to_the_confirmation_stage'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "b5-claim-reads-one"
+file = "core/src/worker/runner_beats/suspend.rs"
+find = 'const RESUME_CLAIM_READS: u32 = 2;'
+replace = 'const RESUME_CLAIM_READS: u32 = 1;'
+command = 'cargo test -p horsies-core --lib -- worker::runner_beats::suspend::tests::the_read_bound_is_two_claim_state_reads_with_their_cancel_path'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "b5-rung-pass-not-awaited"
+file = "core/src/worker/runner_beats.rs"
+find = '''            () = coverage.pass_now_rung() => {}
+'''
+replace = ''
+command = 'cargo test -p horsies-core --lib -- worker::runner_beats::suspend::tests::a_rung_pass_runs_at_once worker::runner_beats::suspend::tests::a_pass_that_ran_records_its_answer_before_its_confirmation'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "b5-empty-pass-answer-not-recorded"
+file = "core/src/worker/runner_beats.rs"
+find = '''        coverage.record_answered(PassAnswer {
+            started_at,
+            answered_at: started_at,
+        });
+'''
+replace = ''
+command = 'cargo test -p horsies-core --lib -- worker::runner_beats::suspend::tests::a_rung_pass_runs_at_once'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "b5-failed-read-no-second-ring"
+file = "core/src/worker/runner_beats/suspend.rs"
+find = '''confirm_by,
+            } => {
+                coverage.ring_pass_now();
+'''
+replace = '''confirm_by,
+            } => {
+'''
+command = 'cargo test -p horsies-core --lib -- worker::runner_beats::suspend::tests::the_watch_rings_the_writer_again_after_a_failed_read'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "b5-failed-read-guard-false"
+file = "core/src/worker/runner_beats/suspend.rs"
+find = '} if covered.newest_unread_pass_start >= suspend.seen_at => ('
+replace = '} if false => ('
+command = 'cargo test -p horsies-core --lib -- worker::runner_beats::suspend::tests::a_failed_read_rings_the_writer_again_and_a_second_read_confirms worker::runner_beats::suspend::tests::the_watch_rings_the_writer_again_after_a_failed_read'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "s7-1-schema-before-line-as-not-settled"
+file = "core/src/broker/release_line/boot.rs"
+find = '''        LineReading::SchemaBeforeLine => {
+            return StageVerdict::Refuse(ReleaseLineRefusal::NotYetAdvanced {
+                stored: StoredLine::SchemaBeforeLine,
+                own_line: own,
+            });
+        }'''
+replace = '''        LineReading::SchemaBeforeLine => {
+            return not_settled_verdict(StoredLine::SchemaBeforeLine, own, mode);
+        }'''
+command = '''cargo test -p horsies-core --lib -- broker::release_line::boot::tests::a_schema_before_the_release_line_refuses_every_process_and_an_empty_database_an_observer broker::release_line::boot::tests::a_schema_before_the_release_line_refuses_an_install_on_a_database broker::migrations::tests::an_install_at_the_first_operation_into_a_schema_before_the_release_line_is_refused'''
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_s7_1_" }
+
+[[check]]
+id = "s7-3-last-migration-does-not-advance"
+file = "core/src/broker/migrations.rs"
+find = '''            true => LineSettle::Advance(to),'''
+replace = '''            true => LineSettle::NotWritten,'''
+command = '''cargo test -p horsies-core --lib -- broker::migrations::tests::only_the_last_migration_of_a_chain_settles_an_advance broker::migrations::tests::the_upgrade_install_settles_the_advance_in_the_last_migration broker::migrations::tests::an_upgrade_from_the_line_before_settles_in_the_last_migration'''
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_s7_3_" }
+
+[[check]]
+id = "s7-5-free-worker-span-ignored"
+file = "core/src/broker/release_line/upgrade.rs"
+find = '''                    if started < first + span {
+                        drained = false;
+                    }
+'''
+replace = ''''''
+command = '''cargo test -p horsies-core --lib -- broker::release_line::upgrade::tests::a_worker_that_lost_its_session_is_waited_its_owner_gone_span broker::release_line::upgrade::tests::a_held_read_restarts_the_owner_gone_span_of_a_worker'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "s7-5c-full-ledger-leaves-worker-unwaited"
+file = "core/src/broker/release_line/upgrade.rs"
+find = '''            false => {
+                let until = ended + span;
+                self.overflow = match self.overflow {
+                    LedgerOverflow::NoneLeftOut => LedgerOverflow::LeftOutUntil(until),
+                    LedgerOverflow::LeftOutUntil(earlier) => {
+                        LedgerOverflow::LeftOutUntil(earlier.max(until))
+                    }
+                };
+            }'''
+replace = '''            false => {}'''
+command = '''cargo test -p horsies-core --lib -- broker::release_line::upgrade::tests::a_free_worker_left_out_of_a_full_ledger_is_waited_its_span'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "s7-7b-no-observation-slack"
+file = "core/src/broker/release_line/upgrade/run.rs"
+find = '''> worker_bound.saturating_add(slack) {'''
+replace = '''> worker_bound {'''
+command = '''cargo test -p horsies-core --lib -- broker::release_line::upgrade::tests::the_drain_ends_past_the_advance_wait_with_the_workers_that_stay_live'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "s7-9-drain-wait-ignores-cancel"
+file = "core/src/broker/release_line/upgrade/run.rs"
+find = '''            () = cancel.cancelled() => {
+                return Err(UpgradeError::Interrupted { at: draining });
+            }'''
+replace = '''            () = cancel.cancelled() => {
+                return Err(UpgradeError::LineChanged);
+            }'''
+command = '''cargo test -p horsies-core --lib -- broker::release_line::upgrade::tests::a_run_cancelled_in_the_drain_keeps_the_request_and_a_rerun_settles broker::migrations::tests::an_upgrade_cancelled_in_the_drain_keeps_the_request_and_a_rerun_settles'''
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_s7_9_" }
+
+[[check]]
+id = "s7-11b-applied-migrations-settle-alone"
+file = "core/src/broker/release_line/upgrade/run.rs"
+find = '''        ) if to == own => panic!(
+            "install defect: the install applied migrations of the advance to release line {own} \
+             and the line is still MIGRATING: the transaction of the last migration did not \
+             settle the advance"
+        ),'''
+replace = '''        ) if to == own => match port.settle_alone(own).await.map_err(MigrateError::Step)? {
+            AdvanceSettle::Settled => Ok(()),
+            AdvanceSettle::NotMigrating | AdvanceSettle::OtherTarget => {
+                Err(MigrateError::LineChanged)
+            }
+        },'''
+command = '''cargo test -p horsies-core --lib -- broker::release_line::upgrade::tests::an_install_that_applied_migrations_and_left_migrating_is_a_defect'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "s7-12b-no-pre-line-worker-read-under-lock"
+file = "core/src/broker/migrations.rs"
+find = '''            check_no_pre_line_workers(connection, verdict, reading, log, deadline).await?;
+'''
+replace = ''''''
+command = '''cargo test -p horsies-core --lib -- broker::migrations::tests::the_upgrade_install_into_a_schema_before_the_line_refuses_a_live_older_worker broker::migrations::tests::an_online_migration_before_migration_1012_never_runs_beside_a_live_worker'''
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_s7_12b_" }
+
+[[check]]
+id = "s7-14-withdraw-keeps-holder"
+file = "core/src/broker/release_line/upgrade/run.rs"
+find = '''    port.release_holder()
+        .await
+        .map_err(|f| failed(f, nothing))?;
+'''
+replace = ''''''
+command = '''cargo test -p horsies-core --lib -- broker::release_line::upgrade::tests::an_abandoned_request_to_another_line_is_withdrawn_and_this_line_requested broker::migrations::tests::an_upgrade_withdraws_an_abandoned_request_to_another_line_and_settles'''
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_s7_14_" }
+
+[[check]]
+id = "s7-15b-late-line-takes-no-holder"
+file = "core/src/broker/release_line/upgrade/run.rs"
+find = '''        (Holder::NotTaken, LineReading::Stored { .. }) => {
+            let nothing = AdvanceState::NothingWritten;
+            match port.take_holder().await.map_err(|f| failed(f, nothing))? {
+                HolderTake::Taken => Ok(Holder::Held),
+                HolderTake::HeldElsewhere { requested_by } => {
+                    Err(UpgradeError::AdvanceInProgress { requested_by })
+                }
+                HolderTake::NoLineTable => Err(UpgradeError::LineChanged),
+            }
+        }'''
+replace = '''        (Holder::NotTaken, LineReading::Stored { .. }) => Ok(holder),'''
+command = '''cargo test -p horsies-core --lib -- broker::release_line::upgrade::tests::a_run_that_found_no_line_table_takes_the_holder_before_it_writes'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "s7-18-draining-text-drops-second-way-out"
+file = "core/src/broker/release_line/upgrade.rs"
+find = '''                "the advance request from release line {from} to {to} stays; run horsies upgrade \
+                 again to continue the drain, or horsies upgrade --withdraw to withdraw it now; \
+                 workers of release line {from} that restart with backoff withdraw it themselves \
+                 once no horsies upgrade has held it for {} s; producers of release line {from} \
+                 keep writing meanwhile",
+'''
+replace = '''                "the advance request from release line {from} to {to} stays; run horsies upgrade \
+                 again to continue the drain{}",
+'''
+command = '''cargo test -p horsies-core --lib -- broker::release_line::upgrade::tests::the_drain_ends_past_the_advance_wait_with_the_workers_that_stay_live broker::release_line::upgrade::tests::a_statement_that_fails_in_the_drain_names_the_request_that_stays broker::release_line::upgrade::tests::the_report_names_the_outcome_and_splits_success_from_refusal'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "s8-01-liveness-end-advanced-while-running"
+file = "core/src/worker/liveness.rs"
+find = '''        LineSeen::AtOwnLine => LivenessEnd::Released,
+        LineSeen::Draining { to } => LivenessEnd::Superseded { to },'''
+replace = '''        LineSeen::AtOwnLine | LineSeen::AdvancedWhileRunning { .. } => LivenessEnd::Released,
+        LineSeen::Draining { to } => LivenessEnd::Superseded { to },'''
+command = "cargo test -p horsies-core --lib --features web -- the_end_of_a_stopped_lock_follows_what_its_line_watch_saw"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "s8-03-serve-end-advanced-with-stop-error"
+file = "core/src/worker/worker.rs"
+find = '''        (LivenessEnd::AdvancedWhileRunning { to_line, .. }, Ok(()) | Err(_)) => {
+            Ok(WorkerRunCompleted::Superseded {
+                to_line,
+                reason: SupersededReason::AdvancedWhileRunning,
+            })
+        }
+        (
+            LivenessEnd::Released
+            | LivenessEnd::Superseded { .. }
+            | LivenessEnd::LineNotAdmitted { .. },
+            Err(error),
+        ) => Err(error),'''
+replace = '''        (LivenessEnd::AdvancedWhileRunning { to_line, .. }, Ok(())) => {
+            Ok(WorkerRunCompleted::Superseded {
+                to_line,
+                reason: SupersededReason::AdvancedWhileRunning,
+            })
+        }
+        (
+            LivenessEnd::Released
+            | LivenessEnd::Superseded { .. }
+            | LivenessEnd::LineNotAdmitted { .. }
+            | LivenessEnd::AdvancedWhileRunning { .. },
+            Err(error),
+        ) => Err(error),'''
+command = "cargo test -p horsies-core --lib --features web -- the_serve_end_of_a_superseded_worker"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "s8-05-boot-cause-superseded-exit-fails"
+file = "core/src/worker/run_end.rs"
+find = "            Self::ReleaseLineNewer | Self::ReleaseLineSuperseded => WorkerExit::Superseded,"
+replace = '''            Self::ReleaseLineNewer => WorkerExit::Superseded,
+            Self::ReleaseLineSuperseded => WorkerExit::Failed,'''
+command = "cargo test -p horsies-core --lib --features web -- the_exit_of_each_run_end"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "s8-07-fence-refusal-to-missing-function-path"
+file = "core/src/broker/release_line.rs"
+find = '''        FenceFailure::Refused(refused) => {
+            classify_fence_refusal(pool, refused, failure, deadline).await
+        }
+        FenceFailure::NotFence => match classify_missing_function'''
+replace = '''        FenceFailure::Refused(_) | FenceFailure::NotFence => match classify_missing_function'''
+command = "cargo test -p horsies-core --lib --features web -- broker::release_line::tests::"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "s8-09-fence-line-read-own-deadline"
+file = "core/src/broker/release_line.rs"
+find = "    let stage = match read_line_stage(pool, deadline).await {"
+replace = "    let stage = match read_line_stage(pool, WorkDeadline::caller_work(std::time::Duration::from_secs(5))).await {"
+command = "cargo test -p horsies-core --lib --features web -- an_hr001_whose_line_read_fails_keeps_the_server_refusal a_55h02_whose_line_read_fails_keeps_the_server_refusal"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "s8-12-schedule-fire-advanced-is-refused"
+file = "core/src/worker/scheduler/state.rs"
+find = '''            WriteFailure::LineAdvanced { stored, cause } => Self::ReleaseLineAdvanced {
+                schedule_name,
+                stored,
+                own_line: RELEASE_LINE,
+                cause,
+            },'''
+replace = '''            WriteFailure::LineAdvanced { cause, .. } => Self::Refused {
+                schedule_name,
+                cause,
+            },'''
+command = "cargo test -p horsies-core --lib --features web -- a_release_line_refusal_of_a_fire_is_its_own_variant"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "s8-14a-web-probe-failed-read-kept-for-ttl"
+file = "core/src/web/schema.rs"
+find = "                    false => self.failure_hold,"
+replace = "                    false => self.ttl,"
+command = "cargo test -p horsies-core --lib --features web -- a_failed_probe_read_is_kept_for_the_failure_hold"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "s8-15-derive-display-slot-empty-text"
+file = "core/derive/src/error_catalog.rs"
+find = '''            ("Str", ValueForm::Display) => quote!(::horsies_core::error_catalog::SlotData::Text(
+                ::std::string::ToString::to_string(#name)
+            )),'''
+replace = '''            ("Str", ValueForm::Display) => quote!(::horsies_core::error_catalog::SlotData::Text(
+                ::std::string::String::new()
+            )),'''
+command = "cargo test -p horsies-core --lib --features web -- the_release_line_classes_show_the_stored_stage_and_own_line"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "s8-17-python-bridge-superseded-exit-zero"
+file = "clients/python/bridge/src/worker.rs"
+find = '''            reason: reason.as_str().to_owned(),
+            exit_code,'''
+replace = '''            reason: reason.as_str().to_owned(),
+            exit_code: 0,'''
+command = "cargo test -p horsies-python --lib -- a_superseded_end_is_worker_superseded_with_its_target_and_exit_82"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "x9-01-rerun-in-read-source-before-installation"
+file = "core/migrations/1021_rerun_in.sql"
+find = '''        RAISE EXCEPTION 'horsies_rerun_in_read: the installation id, the source and the class key are required'
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+'''
+replace = '''        RAISE EXCEPTION 'horsies_rerun_in_read: the installation id, the source and the class key are required'
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+
+    RETURN QUERY SELECT 'SOURCE_READ'::text, NULL::uuid, NULL::text, NULL::integer, NULL::integer,
+        s.class_registered, s.client_family, s.location, s.absence_reason, s.task_id, s.task_name, s.queue_name,
+        s.priority, s.max_retries, s.status, s.is_workflow_task, s.rerun_root_task_id, s.attempt_archive_version,
+        s.attempt_snapshot, s.attempt_snapshot_digest, s.rerun_input_disposition, s.rerun_input_version,
+        s.rerun_input_digest, s.rerun_input_inline
+    FROM horsies_rerun_source_read(p_source_task_id, p_retention_class_key) AS s;
+    RETURN;
+'''
+command = "cargo test -p horsies-core --lib --features web -- rerun_in_single_session_cases"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "x9-03-rerun-in-key-replay-recorded-as-task-send"
+file = "core/migrations/1021_rerun_in.sql"
+find = "p_command_id, 'TASK_RERUN', 'KEY_REPLAYED', v_send_task_id, NULL, p_rerun_of_task_id,"
+replace = "p_command_id, 'TASK_SEND', 'KEY_REPLAYED', v_send_task_id, NULL, p_rerun_of_task_id,"
+command = "cargo test -p horsies-core --lib --features web -- rerun_in_single_session_cases"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "x9-06-rerun-in-refusal-recorded-answers-ok"
+file = "core/src/core/history/rerun/rerun_in.rs"
+find = "            ) => Err(RerunInStop::Refused(refusal.clone())),"
+replace = '''            ) => {
+                let _refusal = refusal;
+                Ok(RerunApplied::KeyReplayed {
+                    existing_task_id: self.command_id.as_uuid(),
+                })
+            }'''
+command = "cargo test -p horsies-core --lib --features web -- each_answer_of_the_refusal_maps_onto_its_result"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "x9-09-caller-failure-skips-line-read"
+file = "core/src/broker/postgres/send_in.rs"
+find = '''            SendInFailure::MissingSchemaObject { sql_state } => sql_state,
+        };
+        let open = match self.core.pools() {
+            Ok(open) => open,
+            Err(refused) => {
+                return CallerStatementFailure::ReleaseLineNotRead {'''
+replace = '''            SendInFailure::MissingSchemaObject { sql_state } => sql_state,
+        };
+        if true {
+            return CallerStatementFailure::StatementFailed {
+                database,
+                sql_state,
+                driver_error,
+            };
+        }
+        let open = match self.core.pools() {
+            Ok(open) => open,
+            Err(refused) => {
+                return CallerStatementFailure::ReleaseLineNotRead {'''
+command = "cargo test -p horsies --features tokio-postgres,sqlx --test rerun_in_caller_transaction -- a_transaction_on_a_database_without_the_schema_is_schema_missing"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "x9-11-rerun-in-no-declared-database-check"
+file = "clients/rust/horsies/src/rerun/mod.rs"
+find = "    declared_on(&handle, &database).map_err(RerunInError::AppDatabaseNotDeclared)?;\n"
+replace = ""
+command = "cargo test -p horsies --features tokio-postgres,sqlx --lib -- a_database_that_the_rerunning_app_does_not_declare_is_refused_first"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "x9-15-refusal-detail-not-cut"
+file = "core/src/core/history/rerun/rerun_in.rs"
+find = "        if escaped.len() <= REFUSAL_DETAIL_MAX_BYTES {"
+replace = "        if true {"
+command = "cargo test -p horsies-core --lib --features web -- a_refusal_detail_escapes_control_characters_and_stays_within_its_bound"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "x9-17b-answer-check-open-disposition"
+file = "core/migrations/1021_rerun_in.sql"
+find = "                            AND answer_detail IN ('OVER_BOUND', 'DECLINED_BY_POLICY', 'NEVER_ELIGIBLE')"
+replace = "                            AND answer_detail IS NOT NULL"
+command = "cargo test -p horsies-core --lib --features web -- rerun_in_single_session_cases"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "x9-20-key-replay-writes-no-answer"
+file = "core/migrations/1021_rerun_in.sql"
+find = '''        WHEN 'KEY_REPLAY' THEN
+            INSERT INTO horsies_command_answers (
+                command_id, command_kind, answer, subject_task_id, answer_detail, source_task_id, recorded_at,
+                expires_at
+            ) VALUES (
+                p_command_id, 'TASK_RERUN', 'KEY_REPLAYED', v_send_task_id, NULL, p_rerun_of_task_id,
+                statement_timestamp(), v_expires_at
+            );
+'''
+replace = "        WHEN 'KEY_REPLAY' THEN\n"
+command = "cargo test -p horsies --features tokio-postgres,sqlx --test rerun_in_caller_transaction -- two_read_committed_transactions_with_one_rerun_key_make_one_task two_serializable_transactions_with_one_rerun_key_retry_the_second"
+expect = "fail"
+timeout_minutes = 45
+
+# Python layer of #2792
+
+[[check]]
+id = "x9-py-02-task-send-answers-read-rerun-record"
+file = "clients/python/horsies/core/send_in/flow.py"
+find = "return self.result_of(command_id, broker.task_send_command_result(command_id))"
+replace = "return self.result_of(command_id, broker.rerun_command_result(command_id))"
+command = "cd clients/python && uv run pytest tests/unit/test_rerun_in_boundary.py::TestCommandResult::test_a_task_send_id_reads_the_task_send_record -q"
+expect = "fail"
+timeout_minutes = 50
+
+[[check]]
+id = "x9-py-05-refusal-of-raw-disposition"
+file = "clients/python/horsies/core/send_in/rerun_flow.py"
+find = "                source_task_id=source, disposition=InputDisposition(disposition),"
+replace = "                source_task_id=source, disposition=disposition,  # type: ignore"
+command = "cd clients/python && uv run pytest tests/unit/test_rerun_in_boundary.py::TestRefusalMapping::test_input_that_is_not_stored_has_its_disposition -q"
+expect = "fail"
+timeout_minutes = 50
+
+[[check]]
+id = "x9-py-08-rerun-task-in-transaction-not-positional-only"
+file = "clients/python/horsies/core/app.py"
+find = '''        transaction: AppTransaction[BlockingCallerConnection],
+        /,
+        command: RerunCommand,'''
+replace = '''        transaction: AppTransaction[BlockingCallerConnection],
+        command: RerunCommand,'''
+command = "cd clients/python && uv run pytest tests/unit/test_rerun_in_boundary.py::test_the_transaction_is_positional_only -q"
+expect = "fail"
+timeout_minutes = 50
+
+[[check]]
+id = "t8-refused-exit-1"
+file = "clients/typescript/horsies/src/cli/upgrade-command.ts"
+find = '''      deps.output.writeError(end.text);
+
+      return EXIT_FAILED;'''
+replace = '''      deps.output.writeError(end.text);
+
+      return EXIT_PASSED;'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/cli/upgrade-command.test.ts -t "the core's report on stderr, exit 1"'''
+expect = "fail"
+timeout_minutes = 20
+
+[[check]]
+id = "t8-done-on-stderr"
+file = "clients/typescript/horsies/src/cli/upgrade-command.ts"
+find = "deps.output.writeOut(end.text);"
+replace = "deps.output.writeError(end.text);"
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/cli/upgrade-command.test.ts -t "the core's report on stdout, exit 0"'''
+expect = "fail"
+timeout_minutes = 20
+
+[[check]]
+id = "t8-signal-cancels-other-cancel"
+file = "clients/typescript/horsies/src/cli/upgrade-command.ts"
+find = "onSignals(() => native.cancel(cancel));"
+replace = "onSignals(() => native.cancel(native.newCancel()));"
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/cli/upgrade-command.test.ts -t "SIGTERM during the run cancels the run's own cancel once"'''
+expect = "fail"
+timeout_minutes = 20
+
+[[check]]
+id = "t8-later-signal-cancels-again"
+file = "clients/typescript/horsies/src/cli/signals.ts"
+find = '''          writeLine(lines.later(signal, state.signal));
+'''
+replace = '''          writeLine(lines.later(signal, state.signal));
+          request();
+'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/cli/signals.test.ts -t "a later signal is written"'''
+expect = "fail"
+timeout_minutes = 20
+
+[[check]]
+id = "t8-done-report-is-refused-record"
+file = "clients/typescript/bridge/src/upgrade/mod.rs"
+find = "        UpgradeReport::Done { outcome, text } => UpgradeEnded::Done {"
+replace = "        UpgradeReport::Done { outcome, text } => UpgradeEnded::Refused {"
+command = "cargo test -p horsies-typescript --lib -- upgrade::tests::a_done_report_is_the_done_record"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "t9-worker-exit-code-zero"
+file = "clients/typescript/horsies/src/cli/worker-command.ts"
+find = "    return ended.value.exitCode;"
+replace = "    return 0;"
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/cli/commands.test.ts -t "that it carries"'''
+expect = "fail"
+timeout_minutes = 20
+
+[[check]]
+id = "t9-resend-drops-not-yet-advanced"
+file = "clients/typescript/horsies/src/send/send.ts"
+find = '''    case "ENQUEUE_FAILED":
+    case "RELEASE_LINE_NOT_YET_ADVANCED":
+      return true;'''
+replace = '''    case "ENQUEUE_FAILED":
+      return true;'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/send/send.test.ts -t "of RELEASE_LINE_NOT_YET_ADVANCED: one REPEAT enqueue"'''
+expect = "fail"
+timeout_minutes = 20
+
+[[check]]
+id = "t9-superseded-is-stopped"
+file = "clients/typescript/horsies/src/worker/run.ts"
+find = '      return ok({ kind: "superseded", toLine: ended.toLine, reason: ended.reason, exitCode: ended.exitCode });'
+replace = '      return ok({ kind: "stopped", exitCode: ended.exitCode });'
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/worker/run.test.ts -t "superseded run of each reason|outcomeOf: each run end"'''
+expect = "fail"
+timeout_minutes = 20
+
+[[check]]
+id = "t9-prepared-refusal-arms-deleted"
+file = "clients/typescript/horsies/src/send-in/send-in.ts"
+find = '''    case "idempotencyKeyConflict":
+    case "releaseLineAdvanced":
+    case "releaseLineNotYetAdvanced":
+'''
+replace = '''    case "idempotencyKeyConflict":
+'''
+command = "cd clients/typescript && bun install --frozen-lockfile && bun check"
+expect = "fail"
+timeout_minutes = 20
+
+[[check]]
+id = "t7-second-refusal-is-queued"
+file = "clients/typescript/horsies/src/rerun/rerun-in.ts"
+find = '''    case "failed":
+      return err(rerunInErrorOf(answer.error, undefined));
+    default:
+      return unreachable(answer, "rerun-in answer");'''
+replace = '''    case "failed":
+      return ok(read.values.facts.commandId);
+    default:
+      return unreachable(answer, "rerun-in answer");'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/send-in/rerun-in.test.ts -t "a refusal of the second statement returns at the call"'''
+expect = "fail"
+timeout_minutes = 20
+
+[[check]]
+id = "t7-started-rerun-never-ends"
+file = "clients/typescript/horsies/src/rerun/rerun-in.ts"
+find = '''      try {
+        return await rerunPrepared(started.rerun, transaction, call);
+      } finally {
+        started.rerun.end();
+      }
+'''
+replace = '''      return await rerunPrepared(started.rerun, transaction, call);
+'''
+command = "cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/send-in/rerun-in.test.ts tests/unit/send-in/rerun-seat.test.ts"
+expect = "fail"
+timeout_minutes = 20
+
+[[check]]
+id = "t7-key-replay-is-enqueued"
+file = "clients/typescript/horsies/src/rerun/rerun-in-errors.ts"
+find = '      return Object.freeze({ kind: "keyReplay", existingTaskId: id(record.existingTaskId) });'
+replace = '''      return Object.freeze({
+        kind: "enqueued",
+        newTaskId: id(record.existingTaskId),
+        sourceTaskId: id(record.existingTaskId),
+        rerunRootTaskId: id(record.existingTaskId),
+      });'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/send-in/rerun-in.test.ts -t "commandApplied keyReplayed is the key replay"'''
+expect = "fail"
+timeout_minutes = 20
+
+[[check]]
+id = "t7-decide-lane-waits-for-io"
+file = "clients/typescript/horsies/src/seats/lanes.ts"
+find = '''    case "rerunCommandResult":
+      return "waitsForIo";
+    case "answer":
+    case "failure":
+    case "rerunDecide":
+'''
+replace = '''    case "rerunCommandResult":
+    case "rerunDecide":
+      return "waitsForIo";
+    case "answer":
+    case "failure":
+'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/send-in/rerun-seat.test.ts -t "the decision, the answer and the failure follow the admission|go past a relay that filled during the first statement"'''
+expect = "fail"
+timeout_minutes = 20
+
+[[check]]
+id = "t7-second-statement-skipped"
+file = "clients/typescript/horsies/src/rerun/rerun-in.ts"
+find = '''  const row = await queryOne(transaction, statement);
+
+  if (!row.ok) {
+    return err(await failureOf(rerun, read.values.database, row.error));
+  }
+
+  const answer = await rerun.answer({ ...read, writeRow: callerRowArg(row.value) });'''
+replace = '''  const answer = await rerun.answer({ ...read, writeRow: read.readRow });'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/send-in/rerun-in.test.ts -t "Queued names the command"'''
+expect = "fail"
+timeout_minutes = 20
+
+[[check]]
+id = "t7-empty-registered-codes"
+file = "clients/typescript/horsies/src/rerun/rerun-in.ts"
+find = "    codes: context.registeredCodes(),"
+replace = "    codes: { tasks: [] },"
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/send-in/rerun-in.test.ts -t "the decision and the answer get the same values"'''
+expect = "fail"
+timeout_minutes = 20
+
+[[check]]
+id = "a8-fused-batch-byte-shape"
+file = "core/src/worker/finalize_batch.rs"
+find = 'count if bytes > FUSED_BATCH_MAX_BYTES.size_bytes() => {'
+replace = 'count if false => {'
+command = 'cargo test -p horsies-core --lib -- worker::finalize_batch::tests::a_fused_batch_holds_its_rows_within_the_cap_or_one_row'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a8-surge-take-ramp"
+file = "core/src/worker/finalize_batch.rs"
+find = '''(FlusherRole::Surge, false, _) | (FlusherRole::Surge, _, SurgeFlushers::HeldInRamp) => {
+                Vec::new()
+            }
+            (FlusherRole::Steady, _, _) | (FlusherRole::Surge, true, SurgeFlushers::Allowed) => {'''
+replace = '''(FlusherRole::Surge, false, _) => {
+                Vec::new()
+            }
+            (FlusherRole::Steady, _, _) | (FlusherRole::Surge, true, _) => {'''
+command = 'cargo test -p horsies-core --lib -- worker::finalize_batch::tests::a_running_surge_flusher_takes_no_batch_in_the_reconnect_ramp'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a8-short-span-slack-zero"
+file = "core/src/worker/finalize_batch.rs"
+find = 'pub(crate) const SHORT_SPAN_SLACK: Duration = Duration::from_millis(250);'
+replace = 'pub(crate) const SHORT_SPAN_SLACK: Duration = Duration::ZERO;'
+command = 'cargo test -p horsies-core --lib -- worker::finalize_batch::tests::rows_with_a_span_of_the_statement_bound_from_their_submit_batch_together worker::finalize_batch::tests::a_row_within_the_slack_of_the_statement_bound_is_full'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a8-queue-bound-above-held"
+file = "core/src/worker/children.rs"
+find = 'pending_task_limit(profile, prefetch_buffer).max(above_held_and_in_flight)'
+replace = 'pending_task_limit(profile, prefetch_buffer)'
+command = 'cargo test -p horsies-core --lib -- worker::children::tests::the_finalize_queue_bound_is_above_the_held_ends_and_the_tasks_in_flight worker::children::tests::the_finalize_queue_bound_is_one_above_the_held_ends_and_the_tasks_in_flight_at_b_equal_h'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a8-held-ends-own-lock-regains"
+file = "core/src/worker/worker.rs"
+find = '            batcher.lock_regains(),'
+replace = '            crate::worker::reconnect_flush::LockRegains::new(),'
+command = 'cargo test -p horsies-core --lib -- worker::worker::tests::the_finalize_batcher_takes_the_queue_bound_and_shares_its_lock_regains'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a8-jitter-wait-deleted"
+file = "core/src/worker/end_write_span.rs"
+find = '''                        wait_reconnect_jitter(hold, sends_before + sends, wake).await;
+'''
+replace = ''
+command = 'cargo test -p horsies-core --lib -- worker::end_write_span::tests::a_woken_end_waits_its_whole_jitter_at_the_fraction_one worker::end_write_span::tests::ends_woken_by_one_lock_confirmation_spread_their_sends_over_the_jitter'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a8-jitter-bound-without-half-span"
+file = "core/src/worker/reconnect_flush.rs"
+find = 'RECONNECT_JITTER.min(span_left / 2)'
+replace = 'RECONNECT_JITTER'
+command = 'cargo test -p horsies-core --lib -- worker::reconnect_flush::tests::the_jitter_bound_is_the_smaller_of_the_jitter_and_half_the_span_left worker::reconnect_flush::tests::the_jitter_spans_from_zero_to_its_bound worker::end_write_span::tests::a_woken_end_waits_its_whole_jitter_at_the_fraction_one'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "a8-queue-full-not-counted"
+file = "core/src/telemetry/worker/end_points.rs"
+find = '''                let _recorded = on.metrics.finalize_queue_full.add((), 1);
+'''
+replace = ''
+command = 'cargo test -p horsies-core --lib -- telemetry::worker::tests::each_row_refused_at_the_finalize_queue_bound_counts_once'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "b5-count-reset-always"
+file = "core/src/worker/runner_beats/suspend.rs"
+find = 'match newest_pass_start > self.last_seen_at {'
+replace = 'match true {'
+command = 'cargo test -p horsies-core --lib -- worker::runner_beats::suspend::tests::suspends_add_up_while_no_pass_started_after_them worker::runner_beats::suspend::tests::a_pass_started_before_a_suspend_and_confirmed_after_it_keeps_the_suspend_in_the_count'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "b5-count-reset-never"
+file = "core/src/worker/runner_beats/suspend.rs"
+find = 'match newest_pass_start > self.last_seen_at {'
+replace = 'match false {'
+command = 'cargo test -p horsies-core --lib -- worker::runner_beats::suspend::tests::a_pass_started_after_the_last_suspend_restarts_the_count'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "b5-note-confirmed-time"
+file = "core/src/worker/runner_beats/suspend.rs"
+find = '.note(covered.newest_pass_start, seen, clocks.monotonic);'
+replace = '.note(covered.covered_at, seen, clocks.monotonic);'
+command = 'cargo test -p horsies-core --lib -- worker::runner_beats::suspend::tests::a_pass_started_before_a_suspend_and_confirmed_after_it_keeps_the_suspend_in_the_count'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "b5-answer-deadline-no-window"
+file = "core/src/worker/runner_beats/suspend.rs"
+find = 'suspend.seen_at + window_left.max(bounds.answer)'
+replace = 'suspend.seen_at + bounds.answer'
+command = 'cargo test -p horsies-core --lib -- worker::runner_beats::suspend::tests::a_suspend_within_the_window_wants_an_answer_by_the_end_of_the_boot_clock_window'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "b5-end-check-by-confirm-time"
+file = "core/src/worker/runner_beats/suspend.rs"
+find = 'if covered.newest_pass_start >= suspend.seen_at =>'
+replace = 'if covered.covered_at >= suspend.seen_at =>'
+command = 'cargo test -p horsies-core --lib -- worker::runner_beats::suspend::tests::a_pass_started_before_the_suspend_does_not_end_the_check'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "b5-end-check-never"
+file = "core/src/worker/runner_beats/suspend.rs"
+find = 'if covered.newest_pass_start >= suspend.seen_at =>'
+replace = 'if false =>'
+command = 'cargo test -p horsies-core --lib -- worker::runner_beats::suspend::tests::a_pass_answered_and_confirmed_after_the_suspend_ends_the_check worker::runner_beats::suspend::tests::a_pass_confirmed_after_the_ring_keeps_the_worker_watching'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "b5-answer-stage-never"
+file = "core/src/worker/runner_beats/suspend.rs"
+find = 'if covered.newest_answer.started_at >= suspend.seen_at =>'
+replace = 'if false =>'
+command = 'cargo test -p horsies-core --lib -- worker::runner_beats::suspend::tests::an_answer_moves_the_check_to_the_confirmation_stage'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "b5-answer-stage-by-answer-time"
+file = "core/src/worker/runner_beats/suspend.rs"
+find = 'if covered.newest_answer.started_at >= suspend.seen_at =>'
+replace = 'if covered.newest_answer.answered_at >= suspend.seen_at =>'
+command = 'cargo test -p horsies-core --lib -- worker::runner_beats::suspend::tests::an_answer_from_a_pass_started_before_the_suspend_does_not_move_the_stage'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "b5-answer-stage-never-overdue"
+file = "core/src/worker/runner_beats/suspend.rs"
+find = 'ResumeCheck::AwaitingAnswer { suspend, fail_at } if monotonic > fail_at => {'
+replace = 'ResumeCheck::AwaitingAnswer { suspend, fail_at } if false => {'
+command = 'cargo test -p horsies-core --lib -- worker::runner_beats::suspend::tests::no_answer_by_the_deadline_fails_closed worker::runner_beats::suspend::tests::the_watch_rings_a_pass_and_fails_closed_when_no_pass_answers worker::runner_beats::suspend::tests::a_resume_check_that_runs_out_fails_the_worker_closed_with_the_suspend_as_cause'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "b5-answer-deadline-inclusive"
+file = "core/src/worker/runner_beats/suspend.rs"
+find = 'ResumeCheck::AwaitingAnswer { suspend, fail_at } if monotonic > fail_at => {'
+replace = 'ResumeCheck::AwaitingAnswer { suspend, fail_at } if monotonic >= fail_at => {'
+command = 'cargo test -p horsies-core --lib -- worker::runner_beats::suspend::tests::no_answer_by_the_deadline_fails_closed'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "b5-beat-attempts-one"
+file = "core/src/worker/runner_beats/suspend.rs"
+find = 'const RESUME_BEAT_ATTEMPTS: u32 = 2;'
+replace = 'const RESUME_BEAT_ATTEMPTS: u32 = 1;'
+command = 'cargo test -p horsies-core --lib -- worker::runner_beats::suspend::tests::the_answer_bound_is_two_beat_attempts_and_the_first_retry_wait'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "b5-no-retry-delay-in-answer-bound"
+file = "core/src/worker/runner_beats/suspend.rs"
+find = '''.saturating_mul(RESUME_BEAT_ATTEMPTS)
+                .saturating_add(BEAT_RETRY_FIRST_DELAY),'''
+replace = '.saturating_mul(RESUME_BEAT_ATTEMPTS),'
+command = 'cargo test -p horsies-core --lib -- worker::runner_beats::suspend::tests::the_answer_bound_is_two_beat_attempts_and_the_first_retry_wait'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "b5-no-ring-at-suspend"
+file = "core/src/worker/runner_beats/suspend.rs"
+find = '''SuspendStep::PassNow { suspend, answer_by } => {
+                coverage.ring_pass_now();
+'''
+replace = '''SuspendStep::PassNow { suspend, answer_by } => {
+'''
+command = 'cargo test -p horsies-core --lib -- worker::runner_beats::suspend::tests::the_watch_rings_a_pass_and_fails_closed_when_no_pass_answers'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "b5-boot-clock-is-monotonic"
+file = "core/src/worker/runner_beats/suspend.rs"
+find = 'const BOOT_CLOCK: libc::clockid_t = libc::CLOCK_BOOTTIME;'
+replace = 'const BOOT_CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;'
+command = 'cargo test -p horsies-core --lib -- worker::runner_beats::suspend::tests::the_boot_clock_is_clock_boottime'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "b5-pass-start-not-recorded"
+file = "core/src/worker/runner_beats.rs"
+find = '''            coverage.newest_pass_start = coverage.newest_pass_start.max(times.started_at);
+'''
+replace = ''
+command = 'cargo test -p horsies-core --lib -- worker::runner_beats::suspend::tests::a_rung_pass_runs_at_once worker::runner_beats::suspend::tests::a_pass_confirmed_after_the_ring_keeps_the_worker_watching'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "b5-older-answer-replaces"
+file = "core/src/worker/runner_beats.rs"
+find = 'if answer.started_at >= coverage.newest_answer.started_at {'
+replace = 'if true {'
+command = 'cargo test -p horsies-core --lib -- worker::runner_beats::suspend::tests::an_older_answer_does_not_replace_a_newer_one'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "b5-beat-answer-not-recorded"
+file = "core/src/worker/runner_beats.rs"
+find = '''            coverage.record_answered(PassAnswer {
+                started_at,
+                answered_at: landed_at,
+            });
+'''
+replace = ''
+command = 'cargo test -p horsies-core --lib -- worker::runner_beats::suspend::tests::a_pass_that_ran_records_its_answer_before_its_confirmation'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "b5-resume-overdue-ignored"
+file = "core/src/worker/runner_beats.rs"
+find = 'return WatchEnd::FailClosed(FailClosedCause::ResumeUnchecked(overdue));'
+replace = 'let _overdue = overdue;'
+command = 'cargo test -p horsies-core --lib -- worker::runner_beats::suspend::tests::the_watch_rings_a_pass_and_fails_closed_when_no_pass_answers worker::runner_beats::suspend::tests::a_resume_check_that_runs_out_fails_the_worker_closed_with_the_suspend_as_cause'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "b5-fail-closed-ignored"
+file = "core/src/worker/runner_beats.rs"
+find = 'WatchEnd::FailClosed(cause) => fail_closed(context, &cause, stop),'
+replace = 'WatchEnd::FailClosed(_cause) => {}'
+command = 'cargo test -p horsies-core --lib -- worker::runner_beats::suspend::tests::a_resume_check_that_runs_out_fails_the_worker_closed_with_the_suspend_as_cause'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "s7-2-ledger-reads-no-schema"
+file = "core/src/broker/release_line/boot.rs"
+find = '''        true => LineReading::SchemaBeforeLine,'''
+replace = '''        true => LineReading::NoSchema,'''
+command = '''cargo test -p horsies-core --lib -- broker::release_line::boot::tests::a_schema_before_the_release_line_refuses_an_install_on_a_database broker::migrations::tests::an_install_at_the_first_operation_into_a_schema_before_the_release_line_is_refused'''
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_s7_2_" }
+
+[[check]]
+id = "s7-3b-chain-settle-always-first-line"
+file = "core/src/broker/migrations.rs"
+find = '''                line: line_settle_at(chain, position, settle),'''
+replace = '''                line: line_settle_at(chain, position, ChainSettle::FirstLine(RELEASE_LINE)),'''
+command = '''cargo test -p horsies-core --lib -- broker::migrations::tests::the_upgrade_install_settles_the_advance_in_the_last_migration'''
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_s7_3b_" }
+
+[[check]]
+id = "s7-4-migrating-own-line-is-changed"
+file = "core/src/broker/release_line/upgrade.rs"
+find = '''            InstallLineVerdict::Continue(ChainSettle::Advance(own))'''
+replace = '''            InstallLineVerdict::Changed'''
+command = '''cargo test -p horsies-core --lib -- broker::release_line::upgrade::tests::the_upgrade_install_runs_on_no_line_its_own_line_and_its_own_migration_only broker::migrations::tests::an_upgrade_from_the_line_before_settles_in_the_last_migration broker::migrations::tests::the_upgrade_install_settles_the_advance_in_the_last_migration'''
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_s7_4_" }
+
+[[check]]
+id = "s7-5b-gone-row-forgotten"
+file = "core/src/broker/release_line/upgrade.rs"
+find = '''            free_now.contains(worker_id.as_str()) || started < seen.first + seen.span
+'''
+replace = '''            free_now.contains(worker_id.as_str())
+'''
+command = '''cargo test -p horsies-core --lib -- broker::release_line::upgrade::tests::a_free_worker_whose_row_is_gone_is_waited_its_span'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "s7-6-lineless-worker-waited-not-refused"
+file = "core/src/broker/release_line/upgrade.rs"
+find = '''                (LivenessLock::Held, WaitedRecord::NotRecorded) => {
+                    lineless.push(worker.worker_id.clone());
+                }'''
+replace = '''                (LivenessLock::Held, WaitedRecord::NotRecorded) => {
+                    drained = false;
+                }'''
+command = '''cargo test -p horsies-core --lib -- broker::release_line::upgrade::tests::a_live_worker_of_a_build_before_the_release_line_in_the_drain_is_refused'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "s7-7-no-advance-wait-bound"
+file = "core/src/broker/release_line/upgrade/run.rs"
+find = '''        worker_bound = advance_wait_bound(worker_bound, &read.workers);
+'''
+replace = ''''''
+command = '''cargo test -p horsies-core --lib -- broker::release_line::upgrade::tests::the_drain_ends_past_the_advance_wait_with_the_workers_that_stay_live broker::release_line::upgrade::tests::a_worker_that_lost_its_session_is_waited_its_owner_gone_span'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "s7-8-request-ignores-cancel"
+file = "core/src/broker/release_line/upgrade/run.rs"
+find = '''            StartStep::Request { from } => {
+                interrupted_if(cancel, nothing)?;
+'''
+replace = '''            StartStep::Request { from } => {
+'''
+command = '''cargo test -p horsies-core --lib -- broker::release_line::upgrade::tests::a_run_cancelled_before_the_request_writes_nothing_and_a_rerun_settles'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "s7-10-migrate-ignores-cancel"
+file = "core/src/broker/release_line/upgrade/run.rs"
+find = '''    interrupted_if(cancel, migrating)?;
+'''
+replace = ''''''
+command = '''cargo test -p horsies-core --lib -- broker::release_line::upgrade::tests::a_run_cancelled_after_migrating_keeps_migrating_and_a_rerun_settles'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "s7-11-no-migration-does-not-settle-alone"
+file = "core/src/broker/release_line/upgrade/run.rs"
+find = '''            AdvanceSettle::Settled => Ok(()),'''
+replace = '''            AdvanceSettle::Settled => Err(MigrateError::LineChanged),'''
+command = '''cargo test -p horsies-core --lib -- broker::release_line::upgrade::tests::an_advance_with_no_pending_migration_settles_alone broker::migrations::tests::an_upgrade_with_no_pending_migration_settles_alone'''
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_s7_11_" }
+
+[[check]]
+id = "s7-12-first-line-ignores-live-workers"
+file = "core/src/broker/release_line/upgrade/run.rs"
+find = '''    if !live.workers.is_empty() {
+        return Err(UpgradeError::WorkersWithoutReleaseLine {
+            workers: live.workers,
+            reach: live.reach,
+            state: nothing,
+        });
+    }
+'''
+replace = ''''''
+command = '''cargo test -p horsies-core --lib -- broker::release_line::upgrade::tests::a_database_with_no_line_and_a_live_worker_is_refused_and_nothing_is_installed'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "s7-13-begin-workers-live-ends-run"
+file = "core/src/broker/release_line/upgrade/run.rs"
+find = '''                    BeginAnswer::WorkersLive => {}'''
+replace = '''                    BeginAnswer::WorkersLive => return Err(UpgradeError::LineChanged),'''
+command = '''cargo test -p horsies-core --lib -- broker::release_line::upgrade::tests::a_begin_that_finds_a_live_worker_or_meets_its_lock_wait_returns_to_the_drain'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "s7-13b-lock-wait-tries-never-end-run"
+file = "core/src/broker/release_line/upgrade/run.rs"
+find = '''if lock_waits_met >= MIGRATING_LOCK_WAIT_TRIES {'''
+replace = '''if false {'''
+command = '''cargo test -p horsies-core --lib -- broker::release_line::upgrade::tests::the_tries_of_migrating_that_meet_the_lock_wait_end_the_run'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "s7-15-held-holder-reads-as-taken"
+file = "core/src/broker/release_line/upgrade/database.rs"
+find = '''            false => {
+                let statement = &READ_ADVANCE_REQUESTER;
+                let rows = self
+                    .rows(&statement.bind().finish())
+                    .await
+                    .map_err(unavailable)?;
+                let requested_by: Option<String> = match rows.first() {
+                    Some(row) => column(row, statement, "requested_by").map_err(row_decode)?,
+                    None => None,
+                };
+                Ok(HolderTake::HeldElsewhere {
+                    requested_by: requester_of(requested_by),
+                })
+            }'''
+replace = '''            false => Ok(HolderTake::Taken),'''
+command = '''cargo test -p horsies-core --lib -- broker::migrations::tests::an_upgrade_while_another_session_holds_the_advance_writes_nothing'''
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_s7_15_" }
+
+[[check]]
+id = "s7-16-no-session-pool-check"
+file = "core/src/broker/release_line/upgrade/database.rs"
+find = '''    sessions_admitted(pool.sizing().batch_limit())?;
+'''
+replace = ''''''
+command = '''cargo test -p horsies-core --lib -- broker::migrations::tests::an_upgrade_with_a_session_pool_of_one_connection_is_refused_and_writes_nothing'''
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_s7_16_" }
+
+[[check]]
+id = "s7-17-recorded-bound-no-ceiling"
+file = "core/src/broker/release_line/upgrade/database.rs"
+find = '''Ok(bound) if !bound.is_zero() && bound <= RECORDED_BOUND_CEILING => Ok(bound),'''
+replace = '''Ok(bound) if !bound.is_zero() => Ok(bound),'''
+command = '''cargo test -p horsies-core --lib -- broker::release_line::upgrade::tests::a_recorded_bound_above_the_ceiling_is_refused'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "s7-19-upgrade-sigterm-not-routed"
+file = "clients/python/horsies/core/cli.py"
+find = '''    _ = signal.signal(signal.SIGTERM, signal.default_int_handler)
+    ended: UpgradeExit'''
+replace = '''    ended: UpgradeExit'''
+command = '''cd clients/python && uv run pytest tests/unit/test_upgrade_command.py::TestUpgradeCommand -q'''
+expect = "fail"
+timeout_minutes = 50
+
+[[check]]
+id = "s7-20-second-signal-not-caught"
+file = "clients/python/horsies/core/cli.py"
+find = '''    except KeyboardInterrupt:
+        ended = left_exit()'''
+replace = '''    except SystemError:
+        ended = left_exit()'''
+command = '''cd clients/python && uv run pytest tests/unit/test_upgrade_command.py::TestUpgradeCommand::test_a_second_signal_leaves_the_run_and_exits_1 -q'''
+expect = "fail"
+timeout_minutes = 50
+
+# PR #2789 (release line surfaces)
+
+[[check]]
+id = "s8-02-serve-end-superseded-is-stopped"
+file = "core/src/worker/worker.rs"
+find = '''        (LivenessEnd::Superseded { to }, Ok(())) => Ok(WorkerRunCompleted::Superseded {
+            to_line: to,
+            reason: SupersededReason::AdvanceRequested,
+        }),'''
+replace = '''        (LivenessEnd::Superseded { to: _ }, Ok(())) => Ok(WorkerRunCompleted::Stopped),'''
+command = "cargo test -p horsies-core --lib --features web -- the_serve_end_of_a_superseded_worker"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "s8-04-worker-ends-process-with-82"
+file = "core/src/worker/worker.rs"
+find = '''    /// The steps of [`Worker::run`], from the memory fit to the stop.
+    async fn run_steps('''
+replace = '''    fn exit_superseded(&self) -> ! {
+        self.process_exit.end(RELEASE_LINE_SUPERSEDED_EXIT_CODE)
+    }
+
+    /// The steps of [`Worker::run`], from the memory fit to the stop.
+    async fn run_steps('''
+command = "cargo test -p horsies-core --lib --features web -- no_production_code_of_the_worker_ends_the_process_with_82"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "s8-06-run-end-no-moved-back-fail-cause"
+file = "core/src/worker/run_end.rs"
+find = '''        (
+            WorkerError::Broker(BrokerError::ReleaseLine(ReleaseLineRefusal::NotYetAdvanced {
+                ..
+            })),
+            RunPhase::Serving,
+        ) => Some(WorkerFailCause::ReleaseLineNotYetAdvanced),
+'''
+replace = ""
+command = "cargo test -p horsies-core --lib --features web -- a_line_that_moved_back_while_serving_is_its_own_fail_cause"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "s8-08-fence-verdict-hr001-not-yet-advanced"
+file = "core/src/broker/release_line.rs"
+find = "MissingFunctionVerdict::LineAdvanced { .. } => FenceVerdict::LineAdvanced,"
+replace = "MissingFunctionVerdict::LineAdvanced { .. } => FenceVerdict::LineNotYetAdvanced,"
+command = "cargo test -p horsies-core --lib --features web -- each_fence_refusal_names_the_stage_read_after_it"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "s8-10-not-yet-advanced-refusal-not-retryable"
+file = "core/src/broker/error.rs"
+find = "                crate::broker::release_line::ReleaseLineRefusal::NotYetAdvanced { .. } => true,"
+replace = "                crate::broker::release_line::ReleaseLineRefusal::NotYetAdvanced { .. } => false,"
+command = "cargo test -p horsies-core --lib --features web -- a_write_of_a_line_not_admitted_yet_is_release_line_not_yet_advanced a_worker_whose_line_moved_back_ends_with_the_refusal_of_that_line"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "s8-11-worker-start-retries-release-line"
+file = "core/src/worker/worker.rs"
+find = '''                // The release line refuses at once, also a line that the
+                // database does not admit yet (retryable for a producer): an
+                // orchestrator restarts the worker after the settle.
+                Err(error @ WorkerError::Broker(BrokerError::ReleaseLine(_))) => return Err(error),
+'''
+replace = ""
+command = "cargo test -p horsies-core --lib --features web -- a_worker_start_on_a_database_of_an_older_line_is_refused_at_once"
+expect = "fail"
+timeout_minutes = 20
+
+[[check]]
+id = "s8-13-web-action-guard-no-line-match"
+file = "core/src/web/app.rs"
+find = '''    match reading.line {
+        WebLineVerdict::Admitted | WebLineVerdict::Unread => {}
+        WebLineVerdict::Incompatible(refusal) => {
+            tracing::warn!(
+                "monitoring action refused path={} http=503 result={RELEASE_LINE_INCOMPATIBLE}: \
+                 {refusal}",
+                request_path(&request),
+            );
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(CodeBody {
+                    code: RELEASE_LINE_INCOMPATIBLE,
+                    detail: refusal.to_string(),
+                }),
+            )
+                .into_response();
+        }
+    }
+'''
+replace = ""
+command = "cargo test -p horsies-core --lib --features web -- a_release_line_that_does_not_admit_this_build_refuses_actions_with_503"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "s8-14b-web-probe-failed-read-kept-zero"
+file = "core/src/web/schema.rs"
+find = "                (kept, self.failure_hold)"
+replace = "                (kept, Duration::ZERO)"
+command = "cargo test -p horsies-core --lib --features web -- a_failed_probe_read_is_kept_for_the_failure_hold"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "s8-16-rust-cli-error-exit-is-one"
+file = "clients/rust/horsies/src/cli/mod.rs"
+find = "        Err(error) => error.exit().code(),"
+replace = "        Err(_) => 1,"
+command = "cargo test -p horsies --lib -- cli::tests::a_superseded_worker_exits_82"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "s8-18-python-exit-code-of-superseded-is-one"
+file = "clients/python/horsies/core/worker/core_run.py"
+find = "    return end.exit_code\n"
+replace = "    return 1\n"
+command = "cd clients/python && uv run pytest tests/unit/test_core_run.py::test_a_superseded_worker_exits_with_the_core_code_and_logs_its_target -q"
+expect = "fail"
+timeout_minutes = 50
+
+[[check]]
+id = "s8-19-python-not-yet-advanced-send-error"
+file = "clients/python/horsies/core/task_decorator.py"
+find = '''            return TaskSendReleaseLineNotYetAdvanced(
+                task_id=task_id,
+                payload=payload,
+                message=message,
+                stored=stored,
+                own_line=own_line,
+            )'''
+replace = '''            return TaskSendPayloadMismatch(
+                task_id=task_id,
+                payload=payload,
+                message=message,
+            )'''
+command = "cd clients/python && uv run pytest tests/unit/test_release_line_send_errors.py::test_a_line_not_admitted_yet_is_release_line_not_yet_advanced -q"
+expect = "fail"
+timeout_minutes = 50
+
+# PR #2792 (rerun in the caller's transaction)
+
+[[check]]
+id = "x9-02-rerun-in-refusal-writes-no-answer"
+file = "core/migrations/1021_rerun_in.sql"
+find = '''    -- 5. The answer.
+    INSERT INTO horsies_command_answers (
+        command_id, command_kind, answer, subject_task_id, answer_detail, source_task_id, recorded_at, expires_at
+    ) VALUES (
+        p_command_id, 'TASK_RERUN', p_answer, NULL, p_answer_detail, p_source_task_id, statement_timestamp(),
+        v_expires_at
+    );
+'''
+replace = "    -- 5. The answer.\n"
+command = "cargo test -p horsies-core --lib --features web -- rerun_in_single_session_cases"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "x9-04-rerun-result-no-history-branch"
+file = "core/migrations/1021_rerun_in.sql"
+find = '''    SELECT d.location, d.task_row INTO v_detail FROM horsies_task_detail_staged(p_command_id) AS d;
+    IF FOUND AND v_detail.location = 'HISTORY' THEN
+        RETURN QUERY SELECT 'TASK'::text, NULL::text, NULL::text, NULL::uuid, NULL::text, NULL::uuid,
+            (v_detail.task_row).rerun_of_task_id, (v_detail.task_row).rerun_root_task_id;
+        RETURN;
+    END IF;
+'''
+replace = ""
+command = "cargo test -p horsies --features tokio-postgres,sqlx --test rerun_in_caller_transaction -- the_answer_of_a_rerun_is_read_from_history_after_its_task_ended"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "x9-05-rerun-in-source-refusal-not-recorded"
+file = "core/src/core/history/rerun/rerun_in.rs"
+find = '''            SourceDecision::Refused(refusal) => Ok(self.refusal_write(RerunRefused::of_source(
+                refusal,
+                self.command.source_task_id(),
+            ))),'''
+replace = '''            SourceDecision::Refused(refusal) => Err(RerunInStop::Refused(RerunRefused::of_source(
+                refusal,
+                self.command.source_task_id(),
+            ))),'''
+command = "cargo test -p horsies-core --lib --features web -- each_refusal_of_the_source_is_recorded_with_its_detail"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "x9-07-rerun-refused-class-not-registered-after"
+file = "core/src/core/history/rerun/rerun_in.rs"
+find = '''            Self::RetentionClassNotRegistered { .. } => {
+                CallerTransactionAfter::UsableNothingWritten
+            }
+            Self::SourceLive { .. }'''
+replace = '''            Self::RetentionClassNotRegistered { .. } => {
+                CallerTransactionAfter::UsableAnswerWritten
+            }
+            Self::SourceLive { .. }'''
+command = "cargo test -p horsies-core --lib --features web -- each_error_states_its_transaction_after_its_retry_and_its_code"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "x9-08-rerun-answer-source-live-as-key-conflict"
+file = "core/src/core/history/rerun/rerun_in.rs"
+find = '''        ("SOURCE_LIVE", None, None) => refused(RerunRefused::SourceLive {
+            source_task_id: source,
+        }),'''
+replace = '''        ("SOURCE_LIVE", None, None) => refused(RerunRefused::KeyConflict {
+            source_task_id: source,
+            owner_task_id: source,
+        }),'''
+command = "cargo test -p horsies-core --lib --features web -- each_recorded_answer_reads_as_its_rerun_answer"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "x9-10-rerun-id-reads-task-send-reader"
+file = "clients/rust/horsies/src/rerun/mod.rs"
+find = '''        let recorded = broker.read_rerun_command(command_id).await?;
+        rerun_command_result(command_id, recorded)'''
+replace = '''        let _task_send_record = broker.read_command(command_id).await?;
+        Ok(CommandResult::NotRecorded)'''
+command = "cargo test -p horsies --features tokio-postgres,sqlx --test rerun_in_caller_transaction -- a_sqlx_rerun_commits_and_its_id_reads_its_answer a_key_replay_is_queued_and_a_key_conflict_is_refused"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "x9-12-rerun-in-no-registered-task-codes"
+file = "clients/rust/horsies/src/rerun/mod.rs"
+find = "            &app.registered_task_codes(),\n            ClientFamily::Rust,"
+replace = "            &RegisteredTaskCodes::NONE,\n            ClientFamily::Rust,"
+command = "cargo test -p horsies --features tokio-postgres,sqlx --test rerun_in_caller_transaction -- a_stored_custom_retry_code_is_checked_against_the_app"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "x9-14-refusal-detail-keeps-control-characters"
+file = "core/src/core/history/rerun/rerun_in.rs"
+find = '''                true => escaped.push_str(&format!("\\u{{{:04x}}}", u32::from(character))),'''
+replace = "                true => escaped.push(character),"
+command = "cargo test -p horsies-core --lib --features web -- a_refusal_detail_escapes_control_characters_and_stays_within_its_bound"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "x9-16-unknown-disposition-is-input-unavailable"
+file = "core/src/core/history/rerun/rerun_in.rs"
+find = '''                    None => Self::SourceCorrupt {
+                        source_task_id,
+                        detail: RefusalDetail::of(&format!(
+                            "the stored input disposition {disposition:?} is not OVER_BOUND, \
+                             DECLINED_BY_POLICY or NEVER_ELIGIBLE"
+                        )),
+                    },'''
+replace = '''                    None => Self::InputUnavailable {
+                        source_task_id,
+                        disposition: InputDisposition::DeclinedByPolicy,
+                    },'''
+command = "cargo test -p horsies-core --lib --features web -- a_stored_disposition_outside_the_closed_set_is_a_corrupt_source"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "x9-17a-answer-check-no-detail-bound"
+file = "core/migrations/1021_rerun_in.sql"
+find = "    (answer_detail IS NULL OR octet_length(answer_detail) <= 1024)\n"
+replace = "    (true)\n"
+command = "cargo test -p horsies-core --lib --features web -- rerun_in_single_session_cases"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "x9-18-key-conflict-answer-without-source"
+file = "core/migrations/1021_rerun_in.sql"
+find = "p_command_id, 'TASK_RERUN', 'KEY_CONFLICT', v_send_task_id, NULL, p_rerun_of_task_id,"
+replace = "p_command_id, 'TASK_RERUN', 'KEY_CONFLICT', v_send_task_id, NULL, NULL,"
+command = "cargo test -p horsies-core --lib --features web -- rerun_in_single_session_cases"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "x9-19-key-conflict-nil-source"
+file = "core/src/core/history/rerun/rerun_in.rs"
+find = '''            ) => Err(RerunInStop::Refused(RerunRefused::KeyConflict {
+                source_task_id: self.source_task_id,
+                owner_task_id: *owner,
+            })),'''
+replace = '''            ) => Err(RerunInStop::Refused(RerunRefused::KeyConflict {
+                source_task_id: Uuid::nil(),
+                owner_task_id: *owner,
+            })),'''
+command = "cargo test -p horsies-core --lib --features web -- each_answer_of_the_new_task_maps_onto_its_result"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "x9-py-01-rerun-answers-read-task-send-record"
+file = "clients/python/horsies/core/send_in/rerun_flow.py"
+find = "return self.result_of(command_id, broker.rerun_command_result(command_id))"
+replace = "return self.result_of(command_id, broker.task_send_command_result(command_id))"
+command = "cd clients/python && uv run pytest tests/unit/test_rerun_in_boundary.py::TestCommandResult::test_a_rerun_id_reads_the_rerun_record -q"
+expect = "fail"
+timeout_minutes = 50
+
+[[check]]
+id = "x9-py-03-app-command-result-fixed-answers"
+file = "clients/python/horsies/core/app.py"
+find = "        return command_id.answers.read_blocking(self.get_broker(), command_id.value)"
+replace = '''        from horsies.core.send_in.flow import TaskSendAnswers
+
+        return TaskSendAnswers(handle_of=lambda _task_id: None).read_blocking(  # type: ignore
+            self.get_broker(), command_id.value,
+        )  # type: ignore'''
+command = "cd clients/python && uv run pytest tests/unit/test_rerun_in_boundary.py::TestCommandResult::test_the_app_reads_through_the_answers_of_the_id -q"
+expect = "fail"
+timeout_minutes = 50
+
+[[check]]
+id = "x9-py-04-refusal-of-drops-source-task-id"
+file = "clients/python/horsies/core/send_in/rerun_flow.py"
+find = "            return RerunSourceLive(source_task_id=source)"
+replace = "            return RerunSourceLive()  # type: ignore"
+command = "cd clients/python && uv run pytest tests/unit/test_rerun_in_boundary.py::TestRefusalMapping::test_a_live_source -q"
+expect = "fail"
+timeout_minutes = 50
+
+[[check]]
+id = "x9-py-06-refusal-of-swaps-key-conflict-ids"
+file = "clients/python/horsies/core/send_in/rerun_flow.py"
+find = "            return RerunKeyConflict(source_task_id=source, owner_task_id=owner_task_id)"
+replace = "            return RerunKeyConflict(source_task_id=owner_task_id, owner_task_id=source)"
+command = "cd clients/python && uv run pytest tests/unit/test_rerun_in_boundary.py::TestRefusalMapping::test_a_key_conflict -q"
+expect = "fail"
+timeout_minutes = 50
+
+[[check]]
+id = "x9-py-07-prepared-validation-failed-wrong-class"
+file = "clients/python/horsies/core/send_in/rerun_flow.py"
+find = "            return Err(RerunInValidationFailed(message=message, cause=NoCause()))"
+replace = "            return Err(RerunInHandleConnectFailed(message=message, retry=SendInRetry.NEVER))"
+command = "cd clients/python && uv run pytest tests/unit/test_rerun_in_boundary.py::TestPreparedRerun -q"
+expect = "fail"
+timeout_minutes = 50
+
+[[check]]
+id = "x9-py-09-rerun-task-in-no-event-loop-check"
+file = "clients/python/horsies/core/app.py"
+find = '''        if in_running_event_loop():
+            return Err(RerunInAsyncContext(
+                message=async_context_message(
+                    'Horsies.rerun_task_in()', 'app.rerun_task_in_async(...)',
+                ),
+            ))
+'''
+replace = ""
+command = "cd clients/python && uv run pytest tests/unit/test_rerun_in_boundary.py::TestChecksBeforeAnyStatement::test_the_blocking_form_refuses_a_thread_that_runs_an_event_loop -q"
+expect = "fail"
+timeout_minutes = 50
+
+[[check]]
+id = "x9-py-10-rerun-blocking-no-connection-check"
+file = "clients/python/horsies/core/send_in/rerun_flow.py"
+find = '''    match blocking_reason(transaction.connection):
+        case None:
+            pass
+        case TransactionNotUsableReason() as reason:
+            return Err(_not_usable(transaction.database, reason))
+'''
+replace = ""
+command = "cd clients/python && uv run pytest tests/unit/test_rerun_in_boundary.py::TestChecksBeforeAnyStatement::test_the_blocking_rerun_refuses_a_connection_that_cannot_hold_it -q"
+expect = "fail"
+timeout_minutes = 50
+
+# ---- #2790: TypeScript upgrade command ----
+
+[[check]]
+id = "t8-no-signals-installed"
+file = "clients/typescript/horsies/src/cli/upgrade-command.ts"
+find = "      onSignals(() => native.cancel(cancel));\n"
+replace = ""
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/cli/upgrade-command.test.ts -t "OBSERVE_ONLY whatever the app's mode"'''
+expect = "fail"
+timeout_minutes = 20
+
+[[check]]
+id = "t8-schema-mode-migrate"
+file = "clients/typescript/horsies/src/cli/upgrade-command.ts"
+find = 'export const UPGRADE_SCHEMA_MODE: SchemaMode = "OBSERVE_ONLY";'
+replace = 'export const UPGRADE_SCHEMA_MODE: SchemaMode = "MIGRATE_AND_VALIDATE";'
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/cli/upgrade-command.test.ts -t "OBSERVE_ONLY whatever the app's mode"'''
+expect = "fail"
+timeout_minutes = 20
+
+[[check]]
+id = "t8-run-cancel-fresh-token"
+file = "clients/typescript/bridge/src/upgrade/mod.rs"
+find = "        self.cancel.clone()"
+replace = "        horsies_core::UpgradeCancel::new()"
+command = "cargo test -p horsies-typescript --lib -- upgrade::tests::"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "t8-bin-upgrade-not-refused-by-name"
+file = "clients/typescript/horsies/src/tools/run.ts"
+find = '''  upgrade: "upgrade",
+'''
+replace = ""
+command = "cd clients/typescript && bun install --frozen-lockfile && bun check"
+expect = "fail"
+timeout_minutes = 20
+
+# ---- #2794: release-line surfaces ----
+
+[[check]]
+id = "t9-start-error-not-yet-advanced-no-retry"
+file = "clients/typescript/horsies/src/workflow/start.ts"
+find = '''    case "enqueueFailed":
+    case "releaseLineNotYetAdvanced":
+      return withRetry<R, typeof error>(error, retry);
+    case "validationFailed":'''
+replace = '''    case "enqueueFailed":
+      return withRetry<R, typeof error>(error, retry);
+    case "releaseLineNotYetAdvanced":
+    case "validationFailed":'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/workflow/start.test.ts -t "RELEASE_LINE_NOT_YET_ADVANCED: the retry sends"'''
+expect = "fail"
+timeout_minutes = 20
+
+# A deletion of the entry does not compile: the array type `[PublishedConstant; 14]` holds the count. The mutation
+# keeps the count and drops the entry: a second copy of the CLAIM_LEASE_ENDED entry takes its place.
+[[check]]
+id = "t9-exit-code-catalog-entry-dropped"
+file = "clients/typescript/codegen/src/constants.rs"
+find = '''    PublishedConstant::Integer {
+        name: "RELEASE_LINE_SUPERSEDED_EXIT_CODE",
+        value: RELEASE_LINE_SUPERSEDED_EXIT_CODE as i128,
+    },
+'''
+replace = '''    PublishedConstant::Integer {
+        name: "CLAIM_LEASE_ENDED_EXIT_CODE",
+        value: CLAIM_LEASE_ENDED_EXIT_CODE as i128,
+    },
+'''
+command = "cargo test -p horsies-typescript-codegen -- constants::tests::the_exit_codes_are_every_code_of_the_core_and_distinct constants::tests::the_exit_codes_hold_the_core_values"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "t9-release-line-bound-widened"
+file = "clients/typescript/horsies/src/_catalog/task_send_errors.ts"
+find = "line > MAX_RELEASE_LINE)"
+replace = "line > 65_536n * 2n)"
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/send/send.test.ts -t "a release line outside 1 to 65535"'''
+expect = "fail"
+timeout_minutes = 20
+
+# ---- #2797: rerun in the caller's transaction ----
+
+[[check]]
+id = "t7-rerun-id-read-as-task-send"
+file = "clients/typescript/horsies/src/send-in/send-in.ts"
+find = '''    case "rerun":
+      return rerunResult<A, R>(core, commandId.text);'''
+replace = '''    case "rerun":
+      return taskSendResult<A, R>(core, access, undefined as never, commandId.text);'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/send-in/rerun-in.test.ts -t "a rerun id reads the rerun answer, never the answer of a task send"'''
+expect = "fail"
+timeout_minutes = 20
+
+[[check]]
+id = "t7-rerun-id-has-task-send-kind"
+file = "clients/typescript/horsies/src/send-in/command-id.ts"
+find = '''export function rerunCommandId(text: string): CommandId<RerunApplied, RerunRefused> {
+  return commandIdOf(text, RERUN_KIND);'''
+replace = '''export function rerunCommandId(text: string): CommandId<RerunApplied, RerunRefused> {
+  return commandIdOf(text, Object.freeze({ kind: "taskSend", readForm: undefined as never }));'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/send-in/rerun-in.test.ts -t "a rerun in the caller's transaction Queued names the command"'''
+expect = "fail"
+timeout_minutes = 20
+
+[[check]]
+id = "t7-recorded-refusal-is-queued"
+file = "clients/typescript/bridge/src/sends/rerun_in.rs"
+find = "        Err(stop) => failed(stop.into_error(step.database.clone(), write.command_id())),"
+replace = '''        Err(_stop) => RerunInAnswerRecord::Queued {
+            command_id: write.command_id().to_string(),
+        },'''
+command = "cargo test -p horsies-typescript --lib -- sends::rerun_in::tests::the_recorded_refusal_returns_at_the_call_with_the_command_id"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "t7-facts-command-id-reminted"
+file = "clients/typescript/bridge/src/sends/rerun_in.rs"
+find = "    let command_id = command_id_of(&arguments.facts.command_id)?;"
+replace = '    let command_id = CommandId::mint().expect("mint");'
+command = "cargo test -p horsies-typescript --lib -- sends::rerun_in::tests::the_facts_build_the_read_with_the_installation_the_source_and_the_command_id"
+expect = "fail"
+timeout_minutes = 45
+
+# ---- One schema install call: the release line refusals as their own classes, the answer by schema mode, the ping as a probe ----
+
+[[check]]
+id = "install-schema-line-refusal-is-schema-init-failed"
+file = "core/src/broker/result_types.rs"
+find = "            BrokerError::ReleaseLine(refusal) => Self::release_line_install_refused(refusal),"
+replace = "            BrokerError::ReleaseLine(refusal) => Self::schema_init_failed(BrokerError::ReleaseLine(refusal)),"
+command = "cargo test -p horsies-core --lib -- broker::result_types::tests::a_release_line_refusal_of_a_schema_install_is_its_own_class handle::tests::an_install_that_the_release_line_refuses_is_the_class_of_the_refusal handle::tests::an_observing_install_on_an_empty_database_is_not_yet_advanced"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "install-schema-superseded-names-own-line"
+file = "core/src/broker/result_types.rs"
+find = "                to_line: to,"
+replace = "                to_line: own_line,"
+command = "cargo test -p horsies-core --lib -- broker::result_types::tests::a_release_line_refusal_of_a_schema_install_is_its_own_class handle::tests::an_install_that_the_release_line_refuses_is_the_class_of_the_refusal"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "install-schema-observing-mode-answers-installed"
+file = "core/src/handle.rs"
+find = '''        (Ok(()), SchemaMode::ObserveOnly | SchemaMode::AssumeInitialized) => {
+            Ok(SchemaInstall::NotRun)
+        }'''
+replace = '''        (Ok(()), SchemaMode::ObserveOnly | SchemaMode::AssumeInitialized) => {
+            Ok(SchemaInstall::Installed {
+                version: expected_schema_version(),
+            })
+        }'''
+command = "cargo test -p horsies-core --lib -- handle::tests::the_answer_of_a_schema_step_follows_its_mode_and_its_error handle::tests::an_observing_install_on_an_installed_database_is_not_run"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "install-schema-rust-ping-installs"
+file = "clients/rust/horsies/src/reads/health.rs"
+find = '''        self.reads_handle()
+            .broker()
+            .await'''
+replace = '''        self.reads_handle()
+            .initialized_broker()
+            .await'''
+command = "cargo test -p horsies --features tokio-postgres --test install_schema -- the_database_ping_runs_no_schema_statement"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "install-schema-bridge-not-run-is-installed"
+file = "clients/python/bridge/src/operations/schema.rs"
+find = "        Ok(SchemaInstall::NotRun) => InstallOutcome::NotRun(SchemaInstallNotRunRecord {}),"
+replace = "        Ok(SchemaInstall::NotRun) => InstallOutcome::Installed(SchemaInstalledRecord { version: 0 }),"
+command = "cargo test -p horsies-python --lib -- operations::schema::tests::each_answer_of_the_core_install_is_its_record"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "install-schema-python-installed-is-not-run"
+file = "clients/python/horsies/core/brokers/postgres.py"
+find = "            return Ok(SchemaInstalled(version=version))"
+replace = "            return Ok(SchemaInstallNotRun())"
+command = "cd clients/python && uv run pytest tests/unit/test_broker_postgres.py::TestInstallSchema::test_an_installed_record_is_installed_at_its_version -q"
+expect = "fail"
+timeout_minutes = 40
+
+[[check]]
+id = "install-schema-python-line-refusal-dropped"
+file = "clients/python/horsies/core/brokers/postgres.py"
+find = '''        case (
+            DatabaseReleaseLineNewer()
+            | DatabaseReleaseLineNotYetAdvanced()
+            | DatabaseReleaseLineSuperseded()
+        ):
+            return Err(outcome)
+'''
+replace = ""
+command = "cd clients/python && uv run pytest tests/unit/test_broker_postgres.py::TestInstallSchema -q"
+expect = "fail"
+timeout_minutes = 40
+
+[[check]]
+id = "install-schema-python-sync-form-on-a-loop"
+file = "clients/python/horsies/core/app.py"
+find = '''        if in_running_event_loop():
+            from horsies.core.brokers.result_types import DatabaseAsyncContext
+'''
+replace = '''        if False:
+            from horsies.core.brokers.result_types import DatabaseAsyncContext
+'''
+command = '''cd clients/python && uv run pytest "tests/unit/test_sync_facade_async_context.py::test_app_facade_returns_async_context[install_schema]" -q'''
+expect = "fail"
+timeout_minutes = 40
+
+[[check]]
+id = "install-schema-scheduler-skips-the-app-call"
+file = "core/src/worker/scheduler/service/start.rs"
+find = "                connected = connection.initialized_broker() => match connected {"
+replace = "                connected = connection.broker() => match connected {"
+command = "cargo test -p horsies-core --lib -- worker::scheduler::service::start::tests::a_start_on_a_reachable_database_writes_the_state_rows_and_ticks worker::scheduler::service::start::tests::a_start_on_a_line_not_yet_admitted_waits_and_starts_once_the_line_settles"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "install-schema-first-failure-kept"
+file = "core/src/handle.rs"
+find = '''    pub async fn install_schema(&self) -> Result<SchemaInstall, DatabaseOperationError> {
+        let installed = match self.broker().await {
+            Ok(broker) => broker.ensure_schema_initialized().await,
+            Err(error) => Err(error),
+        };
+'''
+replace = '''    pub async fn install_schema(&self) -> Result<SchemaInstall, DatabaseOperationError> {
+        static FIRST_FAILED: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
+        if FIRST_FAILED.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(DatabaseOperationError::schema_install_failed(
+                BrokerError::ReleaseLineChanged,
+            ));
+        }
+        let installed = match self.broker().await {
+            Ok(broker) => broker.ensure_schema_initialized().await,
+            Err(error) => Err(error),
+        };
+        if installed.is_err() {
+            FIRST_FAILED.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+'''
+command = "cargo test -p horsies-core --lib -- handle::tests::a_failed_install_is_not_kept_and_the_next_call_runs_the_step_again"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "install-schema-pre-line-schema-installs"
+file = "core/src/broker/release_line/boot.rs"
+find = '''        LineReading::SchemaBeforeLine => {
+            return StageVerdict::Refuse(ReleaseLineRefusal::NotYetAdvanced {
+                stored: StoredLine::SchemaBeforeLine,
+                own_line: own,
+            });
+        }'''
+replace = '''        LineReading::SchemaBeforeLine => {
+            return not_settled_verdict(StoredLine::SchemaBeforeLine, own, mode);
+        }'''
+command = "cargo test -p horsies-core --lib -- handle::tests::an_install_on_a_schema_before_the_release_line_is_not_yet_advanced"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "install-schema-failure-has-the-ping-code"
+file = "core/src/handle.rs"
+find = "        (Err(error), _) => Err(DatabaseOperationError::schema_install_failed(error)),"
+replace = "        (Err(error), _) => Err(DatabaseOperationError::database_ping_failed(error)),"
+command = "cargo test -p horsies --features tokio-postgres --test install_schema -- an_install_that_cannot_reach_the_database_is_schema_init_failed"
+expect = "fail"
+timeout_minutes = 45
+
+# ---- One schema install call, TypeScript: the bridge answer, the error union of the call, the seat relay, the release line slots ----
+
+[[check]]
+id = "install-schema-ts-bridge-not-run-is-installed"
+file = "clients/typescript/bridge/src/handle/schema.rs"
+find = "        Ok(SchemaInstall::NotRun) => InstallOutcome::NotRun,"
+replace = "        Ok(SchemaInstall::NotRun) => InstallOutcome::Installed { version: bigint_of_i64(0) },"
+command = "cargo test -p horsies-typescript --lib -- handle::schema::tests::a_not_run_answer_is_not_run"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "install-schema-ts-bridge-version-is-the-build-s"
+file = "clients/typescript/bridge/src/handle/schema.rs"
+find = '''        Ok(SchemaInstall::Installed { version }) => InstallOutcome::Installed {
+            version: bigint_of_i64(version),
+        },'''
+replace = '''        Ok(SchemaInstall::Installed { version: _ }) => InstallOutcome::Installed {
+            version: bigint_of_i64(expected_schema_version()),
+        },'''
+command = "cargo test -p horsies-typescript --lib -- handle::schema::tests::an_installed_answer_keeps_its_version"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "install-schema-ts-line-refusal-is-a-defect"
+file = "clients/typescript/horsies/src/monitoring/errors.ts"
+find = ')[] = ["RELEASE_LINE_NOT_YET_ADVANCED", "RELEASE_LINE_NEWER", "RELEASE_LINE_SUPERSEDED", "SCHEMA_INIT_FAILED"];'
+replace = ')[] = ["SCHEMA_INIT_FAILED"];'
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/monitoring/schema-install.test.ts -t "releaseLine"'''
+expect = "fail"
+timeout_minutes = 40
+
+[[check]]
+id = "install-schema-ts-not-run-is-installed"
+file = "clients/typescript/horsies/src/monitoring/health.ts"
+find = '''    case "notRun":
+      return ok(SCHEMA_INSTALL_NOT_RUN);'''
+replace = '''    case "notRun":
+      return ok({ kind: "installed", version: 0n });'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/monitoring/schema-install.test.ts -t "answers notRun"'''
+expect = "fail"
+timeout_minutes = 40
+
+[[check]]
+id = "install-schema-ts-seat-relay-runs-the-ping"
+file = "clients/typescript/horsies/src/seats/operations.ts"
+find = '''    case "installSchema":
+      return handle.installSchema();'''
+replace = '''    case "installSchema":
+      return handle.pingDatabase();'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/seats/facades.test.ts -t "the schema install"'''
+expect = "fail"
+timeout_minutes = 40
+
+[[check]]
+id = "install-schema-ts-seat-install-not-relayed"
+file = "clients/typescript/horsies/src/monitoring/app-area.ts"
+find = "        install: () => relayed.install,"
+replace = "        install: () => async () => relayed.handle.installSchema(),"
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/seats/facades.test.ts -t "the schema install"'''
+expect = "fail"
+timeout_minutes = 40
+
+[[check]]
+id = "install-schema-ts-codegen-to-line-is-bigint"
+file = "clients/typescript/codegen/src/error_catalogs.rs"
+find = 'const RELEASE_LINE_SLOTS: &[&str] = &["own_line", "to_line"];'
+replace = 'const RELEASE_LINE_SLOTS: &[&str] = &["own_line"];'
+command = "cargo test -p horsies-typescript-codegen -- error_catalogs::tests::the_model_s_release_line_slots_are_numbers_with_checked_bounds"
+expect = "fail"
+timeout_minutes = 45
+
+# ---- recovery: a database failover heals itself ----
+
+[[check]]
+id = "recovery-a-server-state-permanent"
+file = "core/src/db/failure.rs"
+find = "(SqlStateSubject::ServerState(_), _) => Transience::Transient,"
+replace = "(SqlStateSubject::ServerState(_), _) => Transience::Permanent,"
+command = "cargo test -p horsies-core --lib -- db::failure::tests::the_server_state_codes_are_transient_and_their_classes_stay_permanent broker::error::tests::every_server_state_sqlstate_is_retryable broker::start_failure::tests::a_server_state_refusal_and_a_refusal_that_may_clear_are_unconfirmed"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-a-login-in-server-state-table"
+file = "core/src/db/failure.rs"
+find = '("58030", ServerState::StorageFailed),'
+replace = '("28P01", ServerState::StorageFailed),'
+command = "cargo test -p horsies-core --lib -- db::failure::tests::a_refused_login_stays_permanent"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-a-read-only-connection-kept"
+file = "core/src/db/pool.rs"
+find = "SessionAfterRefusal::OnServerThatTakesNoWrites => self.discard(),"
+replace = "SessionAfterRefusal::OnServerThatTakesNoWrites => {}"
+command = "cargo test -p horsies-core --test db_statement_layer -- a_read_only_refusal_discards_the_connection"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-a-no-read-write-default"
+file = "core/src/db/connect.rs"
+find = "target_session_attrs(settings.target_session(), purpose)"
+replace = "target_session_attrs(settings.target_session(), ConnectPurpose::MonitoringReads)"
+command = "cargo test -p horsies-core --test db_statement_layer -- a_url_without_a_target_refuses_a_server_that_takes_no_writes"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-a-liveness-read-only-confirmed"
+file = "core/src/worker/liveness.rs"
+find = '})) => ProbeStep::Lost(format!("the session takes no writes: {reason}")),'
+replace = '})) => ProbeStep::Confirmed(Err(RowDecodeError::NoRow { statement: "liveness_probe" })),'
+command = "cargo test -p horsies-core --lib -- worker::liveness::tests::a_probe_of_a_session_whose_server_takes_no_writes_is_a_loss"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-a-listener-read-only-stays-up"
+file = "core/src/db/listener.rs"
+find = "            Ok(ProbeVerdict::Keep) => {"
+replace = "            Ok(ProbeVerdict::Keep | ProbeVerdict::ConnectAgain(_)) => {"
+command = "cargo test -p horsies-core --test db_statement_layer -- the_listener_connects_again_when_its_server_takes_no_writes"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-a-send-in-server-state-driver-rule"
+file = "core/src/core/task/send_in.rs"
+find = '''                sqlstate_subject(state.as_str()),
+                SqlStateSubject::ServerState(_)'''
+replace = '''                sqlstate_subject(state.as_str()),
+                SqlStateSubject::Request'''
+command = "cargo test -p horsies-core --lib -- core::task::send_in::tests::a_server_state_answer_retries_the_whole_transaction core::history::rerun::rerun_in::tests::a_statement_that_meets_a_server_that_takes_no_writes_retries_the_whole_transaction"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-a-detached-leaf-passes-the-check"
+file = "core/migrations/1023_history_leaf_detached.sql"
+find = "IF NOT FOUND OR v_attached_parent <> v_partition_oid THEN"
+replace = "IF FALSE THEN"
+command = "cargo test -p horsies-core --lib -- sql_tests::history_leaf_detached_sql::"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-a-pending-detach-passes-the-check"
+file = "core/migrations/1023_history_leaf_detached.sql"
+find = "ELSIF v_detach_pending THEN"
+replace = "ELSIF FALSE THEN"
+command = "cargo test -p horsies-core --lib -- core::history::partitions::tests::the_leaf_check_refuses_a_leaf_whose_detach_is_pending_with_55h01"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-a-monitoring-reads-ask-for-read-write"
+file = "core/src/db/connect.rs"
+find = "target_session_attrs(settings.target_session(), purpose)"
+replace = "target_session_attrs(settings.target_session(), ConnectPurpose::Writes)"
+command = "cargo test -p horsies-core --test db_statement_layer -- a_monitoring_plan_without_a_target_reads_from_a_server_that_takes_no_writes"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-a-read-only-target-for-writes-kept"
+file = "core/src/db/connect.rs"
+find = "            Err(ReadOnlyTargetForWrites)"
+replace = "            Ok(TargetSessionAttrs::ReadOnly)"
+command = "cargo test -p horsies-core --lib -- db::connect::tests::a_plan_that_writes_refuses_a_read_only_target"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-a-monitoring-profile-writes"
+file = "core/src/broker/pools.rs"
+find = "            Self::Monitoring => ConnectPurpose::MonitoringReads,"
+replace = "            Self::Monitoring => ConnectPurpose::Writes,"
+command = "cargo test -p horsies-core --lib -- broker::pools::tests::a_monitoring_handle_has_producer_pools_whose_plans_are_monitoring_reads"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-a-monitoring-listener-read-only-loss"
+file = "core/src/db/listener.rs"
+find = '''        (_, ServerWrites::Accepted)
+        | (
+            ConnectPurpose::MonitoringReads,
+            ServerWrites::Refused(ReadOnlyServer::ReadOnlyTransactions),
+        ) => ProbeVerdict::Keep,
+        (ConnectPurpose::Writes, ServerWrites::Refused(reason))
+        | (
+            ConnectPurpose::MonitoringReads,
+            ServerWrites::Refused(reason @ ReadOnlyServer::InRecovery),
+        ) => ProbeVerdict::ConnectAgain(reason),'''
+replace = '''        (_, ServerWrites::Accepted) => ProbeVerdict::Keep,
+        (_, ServerWrites::Refused(reason)) => ProbeVerdict::ConnectAgain(reason),'''
+command = "cargo test -p horsies-core --test db_statement_layer -- a_monitoring_listener_keeps_its_connection_on_a_read_only_session"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-a-rust-monitoring-command-producer-pools"
+file = "clients/rust/horsies/src/app.rs"
+find = "        Self::with_schema_mode_and_profile(config, mode, PoolProfile::Monitoring)"
+replace = "        Self::with_schema_mode_and_profile(config, mode, PoolProfile::Producer)"
+command = "cargo test -p horsies --lib -- app::tests::only_the_app_of_a_monitoring_command_has_monitoring_pools"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-a-ts-web-command-app-connections"
+file = "clients/typescript/bridge/src/facades/web_handler.rs"
+find = "        HandlerConnections::MonitoringReads => connection.for_monitoring_command(),"
+replace = "        HandlerConnections::MonitoringReads => connection,"
+command = "cargo test -p horsies-typescript --lib -- facades::web_handler::tests::the_web_command_reads_through_monitoring_connections"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-a-ts-metrics-app-profile"
+file = "clients/typescript/bridge/src/facades/fleet_metrics.rs"
+find = "            PoolProfile::Monitoring,"
+replace = "            lazy.pool_profile(),"
+command = "cargo test -p horsies-typescript --lib -- facades::fleet_metrics::tests::a_server_reads_through_its_own_handle_with_no_schema_step"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-a-python-monitoring-command-library-broker"
+file = "clients/python/horsies/core/app.py"
+find = "                                broker_class = MonitoringCommandBroker"
+replace = "                                broker_class = PostgresBroker"
+command = "cd clients/python && uv run pytest tests/unit/test_monitoring_connections.py::TestMonitoringConnections::test_a_monitoring_command_app_builds_a_monitoring_broker -q"
+expect = "fail"
+timeout_minutes = 20
+
+[[check]]
+id = "recovery-a-liveness-unreadable-answer-lost"
+file = "core/src/worker/liveness.rs"
+find = "        Ok(Err(unreadable)) => ProbeStep::AnswerUnreadable(unreadable),"
+replace = "        Ok(Err(unreadable)) => ProbeStep::Lost(unreadable.to_string()),"
+command = "cargo test -p horsies-core --lib -- worker::liveness::tests::a_probe_answer_that_does_not_decode_keeps_the_lock_confirmed"
+expect = "fail"
+timeout_minutes = 45
+
+# Revert checks of the start resilience of workers and schedulers.
+
+[[check]]
+id = "recovery-b-schema-install-cut-at-check-bound"
+file = "core/src/worker/worker.rs"
+find = '            SchemaInitializationMode::MigrateAndValidate => Ok(schema.await?),'
+replace = '            SchemaInitializationMode::MigrateAndValidate => bounded_start_check(check_bound, schema).await,'
+command = 'cargo test -p horsies-core --lib -- worker::worker::tests::the_schema_install_of_a_start_is_not_cut_at_the_start_check_bound'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-b-start-check-not-bounded"
+file = "core/src/worker/worker.rs"
+find = '''    match tokio::time::timeout(bound, check).await {
+        Ok(checked) => Ok(checked?),
+        Err(_elapsed) => Err(WorkerError::StartTimedOut { bound }),
+    }'''
+replace = '''    let _not_bounded = bound;
+    Ok(check.await?)'''
+command = 'cargo test -p horsies-core --lib -- worker::worker::tests::a_start_check_over_its_bound_is_cut'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-b-start-attempt-ignores-stop"
+file = "core/src/worker/worker.rs"
+find = '''                () = self.cancel.cancelled() => return Ok(StartOutcome::StopRequested),
+                attempt = self.start_database(START_CHECK_TIMEOUT) => attempt,'''
+replace = '''                attempt = self.start_database(START_CHECK_TIMEOUT) => attempt,'''
+command = 'cargo test -p horsies-core --lib -- worker::worker::tests::a_stop_during_a_start_attempt_ends_the_start'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-b-heartbeat-leaf-busy-verdict-refused"
+file = "core/src/core/history/maintenance/coverage.rs"
+find = '''        (false, HeartbeatRepair::Stopped(HeartbeatLeafStop::Busy { leaf_name })) => {
+            Ok(StartupCoverageOutcome::HeartbeatLeafBusy { leaf_name })
+        }'''
+replace = '''        (false, HeartbeatRepair::Stopped(HeartbeatLeafStop::Busy { .. })) => {
+            Ok(gate_busy_or_refused(outcome))
+        }'''
+command = 'cargo test -p horsies-core --lib -- core::history::maintenance::coverage::gate_rule_tests::a_busy_heartbeat_leaf_with_no_present_heartbeat_leaf_is_the_heartbeat_leaf_busy_verdict core::history::partitions::tests::coverage_ports::startup_waits_while_the_current_heartbeat_leaf_is_busy'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-b-heartbeat-leaf-error-verdict-refused"
+file = "core/src/core/history/maintenance/coverage.rs"
+find = '        (false, HeartbeatRepair::Stopped(HeartbeatLeafStop::Failed(error))) => Err(error),'
+replace = '        (false, HeartbeatRepair::Stopped(HeartbeatLeafStop::Failed(_))) => Ok(gate_busy_or_refused(outcome)),'
+command = 'cargo test -p horsies-core --lib -- core::history::maintenance::coverage::gate_rule_tests::a_failed_heartbeat_leaf_transaction_with_no_present_heartbeat_leaf_is_its_error'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-b-worker-heartbeat-leaf-busy-is-config"
+file = "core/src/worker/worker.rs"
+find = '''            StartupCoverageOutcome::HeartbeatLeafBusy { leaf_name } => {
+                Ok(DatabaseStart::HeartbeatLeafBusy { leaf_name })
+            }'''
+replace = '''            StartupCoverageOutcome::HeartbeatLeafBusy { leaf_name } => {
+                Err(WorkerError::Config(leaf_name))
+            }'''
+command = 'cargo test -p horsies-core --lib -- worker::worker::tests::a_start_whose_heartbeat_leaf_stays_busy_past_the_budget_ends_retryable worker::worker::tests::a_start_that_finds_the_heartbeat_leaf_busy_starts_once_the_lock_is_released'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-b-lost-install-lock-not-retryable"
+file = "core/src/broker/error.rs"
+find = '            Self::OwnershipLost => true,'
+replace = '            Self::OwnershipLost => false,'
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_lost_lock_and_a_busy_lock_are_retryable broker::migrations::tests::each_install_error_keeps_its_meaning_as_a_broker_error core::task::send_types::tests::a_lost_install_lock_is_a_retryable_enqueue_failure'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-b-pool-setup-miss-slot-down"
+file = "core/src/worker/executor/supervisor/boot.rs"
+find = '                (true, true) => CauseKind::CanClear,'
+replace = '                (true, true) => CauseKind::Repeats,'
+command = 'cargo test -p horsies-core --lib -- worker::executor::supervisor::tests::a_pool_setup_or_ready_miss_puts_only_the_slot_down_while_another_child_serves worker::executor::slots::boot_tests::a_pool_setup_failure_while_another_slot_serves_takes_only_its_slot_down'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-b-down-cause-stored-kind"
+file = "core/src/worker/worker_state.rs"
+find = '            serde_json::json!({ "kind": "child_pool_setup_failed" })'
+replace = '            serde_json::json!({ "kind": "app_load_failed" })'
+command = 'cargo test -p horsies-core --lib -- worker::worker_state::tests::each_cause_that_can_clear_round_trips_through_the_column'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-b-down-cause-decoded"
+file = "core/src/broker/slot_health.rs"
+find = '        Some("not_ready_in_time") => Ok(ClearableBootCause::NotReadyInTime),'
+replace = ''
+command = 'cargo test -p horsies-core --lib -- broker::slot_health::tests::a_pool_setup_or_ready_miss_reads_back_as_a_down_cause'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-b-slot-down-event-cause"
+file = "core/src/telemetry/worker/slot_points.rs"
+find = '        BootFailureCause::ChildPoolSetupFailed => Some(SlotDownCause::ChildPoolSetupFailed),'
+replace = '        BootFailureCause::ChildPoolSetupFailed => None,'
+command = 'cargo test -p horsies-core --lib -- telemetry::worker::slot_points::tests::each_cause_that_puts_a_slot_down_gives_its_event_cause'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-b-python-down-cause-record"
+file = "clients/python/horsies/core/brokers/worker_state_records.py"
+find = "            return NotReadyInTime()"
+replace = "            return ThreadStartRefused()"
+command = "cd clients/python && uv run pytest tests/unit/test_broker_worker_reads_in_core.py::TestWorkerStates::test_a_pool_setup_or_ready_miss_record_becomes_its_down_cause -q"
+expect = "fail"
+timeout_minutes = 20
+
+[[check]]
+id = "recovery-b-scheduler-start-retry-ends-at-once"
+file = "core/src/worker/scheduler/service/start.rs"
+find = "            AfterFailedAttempt::RetryAfter(Duration::from_secs_f64(backoff.next_delay_seconds()))"
+replace = "            AfterFailedAttempt::EndTheStart"
+command = "cargo test -p horsies-core --lib -- worker::scheduler::service::start::tests::a_failed_connect_is_retried_and_a_stop_during_the_wait_ends_the_start worker::scheduler::service::start::tests::an_error_that_can_clear_is_retried_while_the_budget_lasts"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-b-scheduler-start-read-error-swallowed"
+file = "core/src/worker/scheduler/service.rs"
+find = '''    let read = state::read_start_states(pool, log)
+        .await
+        .map_err(SchedulerStartError::ScheduleSync)?;'''
+replace = '''    let Ok(read) = state::read_start_states(pool, log).await else {
+        return Ok(());
+    };'''
+command = "cargo test -p horsies-core --lib -- worker::scheduler::service::tests::run_loop_tests::a_failed_start_read_is_an_error_of_the_start_that_can_clear"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-b-scheduler-start-write-error-swallowed"
+file = "core/src/worker/scheduler/service.rs"
+find = '''    let written = state::store_start_states(pool, log, &writes)
+        .await
+        .map_err(SchedulerStartError::ScheduleSync)?;
+    log_start_writes(&writes, &written, &stored);'''
+replace = '''    if let Ok(written) = state::store_start_states(pool, log, &writes).await {
+        log_start_writes(&writes, &written, &stored);
+    }'''
+command = "cargo test -p horsies-core --lib -- worker::scheduler::service::tests::run_loop_tests::a_failed_start_write_is_an_error_of_the_start"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-b-rust-scheduler-resilience-limit"
+file = "clients/rust/horsies/src/config/scheduler_manifest.rs"
+find = '''        0 => json!({"kind": "NO_LIMIT"}),'''
+replace = '''        0 => json!({"kind": "ATTEMPTS", "attempts": 1}),'''
+command = "cargo test -p horsies --lib -- config::scheduler_manifest::tests::the_resilience_section_of_the_config_is_the_backoff_of_the_start"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-b-rust-scheduler-start-failed-flag"
+file = "clients/rust/horsies/src/scheduler.rs"
+find = "            retryable: error.is_retryable(),"
+replace = "            retryable: false,"
+command = "cargo test -p horsies --lib -- scheduler::tests::a_failed_start_step_is_a_start_failure_with_its_retry_rule"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-b-python-bridge-stop-during-start"
+file = "clients/python/bridge/src/scheduler.rs"
+find = "        Ok(SchedulerStartEnd::StopRequested) => StartOutcome::Stopped(SchedulerStopped {}),"
+replace = "        Ok(SchedulerStartEnd::StopRequested) => StartOutcome::Started(SchedulerStarted {}),"
+command = "cargo test -p horsies-python --lib -- scheduler::tests::a_stop_before_the_start_ends_the_start_and_leaves_it_not_started"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-b-ts-bridge-start-failed-flag"
+file = "clients/typescript/bridge/src/scheduler/run.rs"
+find = "            retryable: error.is_retryable(),"
+replace = "            retryable: false,"
+command = "cargo test -p horsies-typescript --lib -- scheduler::run::tests::a_failed_connect_install_or_state_start_is_a_start_failure_with_its_cause"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-b-python-scheduler-resilience-limit"
+file = "clients/python/horsies/core/scheduler/manifest.py"
+find = "            return RetryAttemptLimitNoLimit()"
+replace = "            return RetryAttemptLimitAttempts(attempts=1)"
+command = "cd clients/python && uv run pytest tests/unit/test_scheduler_facade.py::TestToSchedulerManifest::test_the_resilience_section_of_the_app_config_is_the_backoff_of_the_start -q"
+expect = "fail"
+timeout_minutes = 20
+
+[[check]]
+id = "recovery-b-python-cli-signal-stops-scheduler"
+file = "clients/python/horsies/core/cli.py"
+find = "                scheduler.request_stop()"
+replace = "                pass"
+command = "cd clients/python && uv run pytest tests/unit/test_cli.py::TestRunSchedulerCoroutine::test_a_stop_signal_during_the_run_asks_the_scheduler_to_stop -q"
+expect = "fail"
+timeout_minutes = 20
+
+[[check]]
+id = "recovery-b-scheduler-not-yet-advanced-ends-the-start"
+file = "core/src/worker/scheduler/service/start.rs"
+find = "    match (error.is_retryable(), backoff.can_retry()) {"
+replace = "    match (error.is_retryable() && !matches!(error, SchedulerStartError::Connect(crate::broker::BrokerError::ReleaseLine(_))), backoff.can_retry()) {"
+command = "cargo test -p horsies-core --lib -- worker::scheduler::service::start::tests::a_line_not_yet_admitted_is_retried_and_a_newer_or_superseded_line_ends_the_start worker::scheduler::service::start::tests::a_start_on_a_line_not_yet_admitted_waits_and_starts_once_the_line_settles"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-b-pool-setup-miss-alone-counts"
+file = "core/src/worker/executor/supervisor/boot.rs"
+find = '                (true, false) => CauseKind::Repeats,'
+replace = '                (true, false) => CauseKind::CanClear,'
+command = 'cargo test -p horsies-core --lib -- worker::executor::supervisor::tests::a_pool_setup_or_ready_miss_counts_to_the_bound_when_no_other_child_serves worker::executor::supervisor::tests::a_pool_setup_or_ready_miss_counts_when_only_a_child_of_another_class_serves'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-b-pool-setup-miss-first-start-counts"
+file = "core/src/worker/executor/supervisor/boot.rs"
+find = '                (false, _) => CauseKind::Repeats,'
+replace = '                (false, _) => CauseKind::CanClear,'
+command = 'cargo test -p horsies-core --lib -- worker::executor::supervisor::tests::a_pool_setup_or_ready_miss_counts_at_the_first_start worker::executor::supervisor::tests::a_pool_setup_or_ready_miss_counts_to_the_bound_when_no_other_child_serves'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-b-pool-at-failure-any-class"
+file = "core/src/worker/executor/slots/board.rs"
+find = '                .filter(|slot| slot.class == class)'
+replace = '                .filter(|slot| slot.class != class)'
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_pool_tests::the_restart_rules_see_the_class_of_the_serving_child'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-b-dropped-schema-change-not-cancelled"
+file = "core/src/db/pool.rs"
+find = '''        let mut cancel = CancelOnDrop {
+            arm: CancelArm::Armed {
+                statement: name,
+                target: self.cancel_target(),
+            },
+        };'''
+replace = '''        let mut cancel = CancelOnDrop {
+            arm: CancelArm::Disarmed,
+        };'''
+command = 'cargo test -p horsies-core --lib -- db::pool::tests::a_run_with_no_deadline_dropped_before_its_reply_is_cancelled'
+expect = "fail"
+timeout_minutes = 45
+
+# Revert checks of the self-healing advance request, the fixed fail-closed
+# exit order and the ValidationFailed mint failure of the plain rerun.
+
+[[check]]
+id = "g5-heal-01-grace-not-awaited"
+file = "core/migrations/1024_advance_self_healing.sql"
+find = '''    IF v_now < v_line.holder_free_seen_at + p_grace_ms * interval '1 millisecond' THEN'''
+replace = '''    IF false THEN'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::release_line_sql::single_session_cases broker::release_line::boot::tests::a_worker_withdraws_a_request_with_no_holder_only_after_the_abandonment_grace'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_g5heal_01_" }
+
+[[check]]
+id = "g5-heal-02-live-holder-keeps-record"
+file = "core/migrations/1024_advance_self_healing.sql"
+find = '''        IF v_line.holder_free_seen_at IS NOT NULL THEN
+            UPDATE horsies_release_line r SET holder_free_seen_at = NULL WHERE r.only_row;
+        END IF;
+        RETURN QUERY SELECT 'HOLDER_LIVE'::text, NULL::timestamptz, NULL::timestamptz;'''
+replace = '''        RETURN QUERY SELECT 'HOLDER_LIVE'::text, NULL::timestamptz, NULL::timestamptz;'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::release_line_sql::single_session_cases broker::release_line::boot::tests::a_holder_that_comes_back_clears_the_abandonment_record'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_g5heal_02_" }
+
+[[check]]
+id = "g5-heal-03-request-again-keeps-record"
+file = "core/migrations/1024_advance_self_healing.sql"
+find = '''        IF v_line.holder_free_seen_at IS NOT NULL THEN
+            UPDATE horsies_release_line r SET holder_free_seen_at = NULL WHERE r.only_row;
+        END IF;
+        RETURN QUERY SELECT 'ALREADY_REQUESTED'::text, v_line.state, v_line.settled_line, v_line.target_line;'''
+replace = '''        RETURN QUERY SELECT 'ALREADY_REQUESTED'::text, v_line.state, v_line.settled_line, v_line.target_line;'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::release_line_sql::single_session_cases broker::release_line::boot::tests::a_holder_that_comes_back_clears_the_abandonment_record'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_g5heal_03_" }
+
+[[check]]
+id = "g5-heal-04-first-read-admits-at-once"
+file = "core/src/broker/release_line/boot.rs"
+find = '''            AbandonedAnswer::FirstSeenAbandoned { seen_at } => {
+                log_abandoned(own, to, seen_at, seen_at);
+                return Err(superseded);
+            }'''
+replace = '''            AbandonedAnswer::FirstSeenAbandoned { seen_at } => {
+                log_abandoned(own, to, seen_at, seen_at);
+                return Ok(LineAdmission::Current);
+            }'''
+command = 'cargo test -p horsies-core --lib -- broker::release_line::boot::tests::a_request_held_or_within_the_grace_supersedes_the_worker broker::release_line::boot::tests::a_worker_withdraws_a_request_with_no_holder_only_after_the_abandonment_grace'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_g5heal_04_" }
+
+[[check]]
+id = "g5-heal-05-drain-does-not-hold-request-again"
+file = "core/src/broker/release_line/upgrade/run.rs"
+find = '''                interrupted_if(cancel, nothing)?;
+                let answer = port
+                    .request_advance(from, own)
+                    .await
+                    .map_err(|f| failed(f, nothing))?;
+                match answer {
+                    RequestAnswer::AlreadyRequested | RequestAnswer::Requested => {}
+                    RequestAnswer::NotSettledAtFrom => return Err(UpgradeError::LineChanged),
+                }
+                return drain_then_migrate(port, from, own, slack, cancel).await;'''
+replace = '''                return drain_then_migrate(port, from, own, slack, cancel).await;'''
+command = 'cargo test -p horsies-core --lib -- broker::release_line::upgrade::tests::an_abandoned_request_of_this_line_is_held_again_and_the_drain_continues'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "g5-heal-06-worker-never-finishes"
+file = "core/src/broker/release_line/boot.rs"
+find = '''                (LineCheckMode::Install, AdvanceHolder::Abandoned) => {
+                    LineVerdict::FinishAdvance { from }
+                }'''
+replace = '''                (LineCheckMode::Install, AdvanceHolder::Abandoned) => {
+                    LineVerdict::Refuse(migrating_to_own_refusal(from, own))
+                }'''
+command = 'cargo test -p horsies-core --lib -- broker::release_line::boot::tests::only_an_installing_worker_finishes_an_advance_to_its_line_that_has_no_holder broker::release_line::boot::tests::a_worker_finishes_an_abandoned_advance_to_its_line_with_the_settle_alone'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_g5heal_06_" }
+
+[[check]]
+id = "g5-heal-07-recorded-failure-ignored"
+file = "core/src/broker/release_line/upgrade/run.rs"
+find = '''        MigrationFailureRecord::Recorded { failed_at, failure } => {
+            return Ok(FinishEnd::FailureRecorded { failed_at, failure });
+        }
+        MigrationFailureRecord::NotRecorded => {}'''
+replace = '''        MigrationFailureRecord::Recorded { .. } | MigrationFailureRecord::NotRecorded => {}'''
+command = 'cargo test -p horsies-core --lib -- broker::release_line::upgrade::tests::a_recorded_refused_migration_stops_the_finish_before_any_install broker::release_line::boot::tests::a_recorded_refused_migration_refuses_the_worker_and_writes_nothing'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_g5heal_07_" }
+
+[[check]]
+id = "g5-heal-08-refused-migration-not-recorded"
+file = "core/src/broker/release_line/upgrade/run.rs"
+find = '''                } => record_refusal(port, own, refused).await,'''
+replace = '''                } => {
+                    let _not_recorded = (own, refused);
+                }'''
+command = 'cargo test -p horsies-core --lib -- broker::release_line::upgrade::tests::a_refused_advance_migration_is_recorded_and_the_run_ends_with_the_install_error broker::release_line::upgrade::tests::a_worker_whose_finish_meets_a_refused_migration_records_it'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "g5-heal-09-install-refusal-never-a-migration"
+file = "core/src/broker/release_line/upgrade/database.rs"
+find = '''        (StatementFailure::StatementRefused { cause, .. }, crate::db::Transience::Permanent) => {
+            MigrationRefusal::Refused(MigrationFailure::of_refusal(
+                version,
+                cause,
+                &failure.to_string(),
+            ))
+        }'''
+replace = '''        (StatementFailure::StatementRefused { cause, .. }, crate::db::Transience::Permanent) => {
+            let _never = (version, cause);
+            MigrationRefusal::NotForGood
+        }'''
+command = 'cargo test -p horsies-core --lib -- broker::release_line::upgrade::tests::an_install_refused_in_a_migration_transaction_for_good_is_a_refused_migration'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_g5heal_09_" }
+
+[[check]]
+id = "g5-order-01-beats-ignore-the-liveness-exits"
+file = "core/src/worker/runner_beats.rs"
+find = '''    match context.preceding.decide(Instant::now()) {
+        WatchDecision::Superseded { stored } => {
+            end_superseded(&context.preceding, &context.exit, stored)
+        }
+        WatchDecision::LockLost {
+            unconfirmed,
+            cause: hold,
+        } => end_lock_lost(&context.preceding, &context.exit, unconfirmed, &hold),
+        WatchDecision::PastBoundRunOn { .. } | WatchDecision::WithinBound => {}
+    }'''
+replace = '''    let _ignored = (&context.preceding, end_superseded, end_lock_lost);'''
+command = 'cargo test -p horsies-core --lib -- worker::runner_beats::fail_closed_tests::beats_that_fail_closed_with_the_liveness_lock_lost_end_the_process_with_79'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "g5-order-02-decide-after-the-close"
+file = "core/src/worker/runner_beats.rs"
+find = '''    match context.preceding.decide(Instant::now()) {'''
+replace = '''    kill_held_children(&context.live);
+    match context.preceding.decide(Instant::now()) {'''
+command = 'cargo test -p horsies-core --lib -- worker::runner_beats::fail_closed_tests::beats_that_fail_closed_with_the_liveness_lock_lost_end_the_process_with_79'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "g5-order-03-line-not-first"
+file = "core/src/worker/liveness.rs"
+find = '''            LineSeen::AdvancedWhileRunning { stored } => {
+                return WatchDecision::Superseded { stored };
+            }'''
+replace = '''            LineSeen::AdvancedWhileRunning { stored } => {
+                let _later = stored;
+            }'''
+command = 'cargo test -p horsies-core --lib -- worker::liveness::tests::the_decision_puts_the_line_before_the_lock_and_needs_a_held_task_for_79'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "g5-order-04-idle-worker-exits-79"
+file = "core/src/worker/liveness.rs"
+find = '''        match watch_verdict(unconfirmed, self.rule, self.held.tasks_at_risk()) {'''
+replace = '''        match watch_verdict(unconfirmed, self.rule, TasksAtRisk::Held) {'''
+command = 'cargo test -p horsies-core --lib -- worker::liveness::tests::the_decision_puts_the_line_before_the_lock_and_needs_a_held_task_for_79'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "g5-order-05-liveness-watch-skips-82"
+file = "core/src/worker/liveness.rs"
+find = '''            WatchDecision::Superseded { stored } => {
+                end_superseded(&context.facts, &context.exit, stored)
+            }'''
+replace = '''            WatchDecision::Superseded { .. } => {}'''
+command = 'cargo test -p horsies-core --lib -- worker::runner_beats::fail_closed_tests::the_beat_grace_does_not_hold_back_the_exit_82'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "g5-order-06-second-exit-drains-again"
+file = "core/src/process_exit.rs"
+find = '''            ExitTurn::AlreadyEnding { first_code } => wait_for_first_exit(first_code),'''
+replace = '''            ExitTurn::AlreadyEnding { first_code: _ } => {}'''
+command = 'cargo test -p horsies-core --lib -- process_exit::tests::two_racing_exits_run_the_host_drain_once'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "g5-rerun-01-mint-failure-text"
+file = "core/src/core/history/rerun/operations.rs"
+find = '''            message: format!("task identity mint failed: {refused}"),'''
+replace = '''            message: format!("rerun identity mint failed: {refused}"),'''
+command = 'cargo test -p horsies-core --lib -- core::history::rerun::tests::a_mint_failure_of_the_plain_rerun_is_validation_failed'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "g5-rerun-02-code-member-name"
+file = "core/src/core/history/rerun/codes.rs"
+find = '''    ValidationFailed,'''
+replace = '''    IdMintRefused,'''
+command = 'cargo test -p horsies-core --lib -- catalog::tests::rerun_codes_match_their_serde_form'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "g5-heal-10-no-install-after-the-finish"
+file = "core/src/broker/postgres.rs"
+find = '''                finish.await?;
+            }
+        }'''
+replace = '''                finish.await?;
+                return Ok(());
+            }
+        }'''
+command = 'cargo test -p horsies-core --lib -- broker::release_line::boot::tests::a_second_worker_that_finds_the_advance_settled_runs_its_own_install'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_g5heal_10_" }
+
+[[check]]
+id = "g5-heal-11-withdraw-after-grace-ignores-a-live-holder"
+file = "core/migrations/1024_advance_self_healing.sql"
+find = '''    IF v_line.state <> 'ADVANCE_REQUESTED' OR v_line.target_line <> p_expected_to_line THEN
+        RETURN QUERY SELECT 'NOT_REQUESTED'::text, NULL::timestamptz, NULL::timestamptz;
+        RETURN;
+    END IF;
+    IF EXISTS ('''
+replace = '''    IF v_line.state <> 'ADVANCE_REQUESTED' OR v_line.target_line <> p_expected_to_line THEN
+        RETURN QUERY SELECT 'NOT_REQUESTED'::text, NULL::timestamptz, NULL::timestamptz;
+        RETURN;
+    END IF;
+    IF false AND EXISTS ('''
+command = 'cargo test -p horsies-core --lib -- sql_tests::release_line_sql::single_session_cases broker::release_line::boot::tests::a_holder_that_comes_back_clears_the_abandonment_record'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_g5heal_11_" }
+
+[[check]]
+id = "g5-heal-12-finish-beside-a-live-holder"
+file = "core/src/broker/release_line/upgrade/run.rs"
+find = '''        HolderTake::HeldElsewhere { .. } => return Ok(FinishEnd::HolderLive),'''
+replace = '''        HolderTake::HeldElsewhere { .. } => {}'''
+command = 'cargo test -p horsies-core --lib -- broker::release_line::upgrade::tests::a_worker_writes_nothing_while_another_session_holds_the_advance'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "g5-heal-13-migration-failure-without-its-version"
+file = "core/src/broker/migrations.rs"
+find = '''        RunFailure::Install(SchemaInstallError::Statement(failure)) => {
+            RunFailure::Install(SchemaInstallError::InMigration { version, failure })
+        }'''
+replace = '''        RunFailure::Install(SchemaInstallError::Statement(failure)) => {
+            let _no_version = version;
+            RunFailure::Install(SchemaInstallError::Statement(failure))
+        }'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_statement_failure_of_a_migration_transaction_carries_its_version'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "g5-heal-14-live-holder-read-not-judged"
+file = "core/src/broker/release_line/boot.rs"
+find = '''            } => LineVerdict::JudgeHeld { to },'''
+replace = '''            } => LineVerdict::Refuse(ReleaseLineRefusal::Superseded { own_line: own, to }),'''
+command = 'cargo test -p horsies-core --lib -- broker::release_line::boot::tests::a_holder_that_comes_back_clears_the_abandonment_record broker::release_line::boot::tests::a_read_with_a_live_holder_is_judged_and_the_judgement_decides'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_g5heal_14_" }
+
+[[check]]
+id = "g5-order-07-later-exit-uses-its-own-code"
+file = "core/src/process_exit.rs"
+find = '''            ExitTurn::AlreadyEnding { first_code } => wait_for_first_exit(first_code),'''
+replace = '''            ExitTurn::AlreadyEnding { first_code: _ } => wait_for_first_exit(code),'''
+command = 'cargo test -p horsies-core --lib -- process_exit::tests::a_later_exit_ends_the_process_with_the_code_of_the_first_exit'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "g5-order-08-beats-ignore-the-line"
+file = "core/src/worker/runner_beats.rs"
+find = '''        WatchDecision::Superseded { stored } => {
+            end_superseded(&context.preceding, &context.exit, stored)
+        }'''
+replace = '''        WatchDecision::Superseded { .. } => {}'''
+command = 'cargo test -p horsies-core --lib -- worker::runner_beats::fail_closed_tests::beats_that_fail_closed_after_the_line_moved_past_end_the_process_with_82'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "g5-order-09-exit-79-line-without-the-beat-clock"
+file = "core/src/worker/liveness.rs"
+find = '''            uncovered_s = uncovered.as_secs_f64(),'''
+replace = '''            uncovered_ms = uncovered.as_secs_f64() * 1000.0,'''
+command = 'cargo test -p horsies-core --lib -- worker::liveness::tests::the_exit_79_line_names_both_clocks_or_that_the_beats_have_not_started'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "g5-ts-withdraw-runs-the-advance"
+file = "clients/typescript/horsies/src/cli/upgrade-command.ts"
+find = '''    case "withdraw":
+      return deps.withdraw();'''
+replace = '''    case "withdraw":
+      return deps.upgrade();'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/cli/upgrade-command.test.ts -t "--withdraw WITHDRAWN: the withdraw runs, not the advance"'''
+expect = "fail"
+timeout_minutes = 20
+
+[[check]]
+id = "g5-ts-withdraw-flag-ignored"
+file = "clients/typescript/horsies/src/cli/upgrade-command.ts"
+find = '''ok({ action: switchFlag(flags.value, "withdraw") ? "withdraw" : "advance", logLevel: logLevel.value })'''
+replace = '''ok({ action: "advance", logLevel: logLevel.value })'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/cli/upgrade-command.test.ts -t "--withdraw is the withdraw action"'''
+expect = "fail"
+timeout_minutes = 20
+
+[[check]]
+id = "g5-ts-withdraw-leaves-the-handle-open"
+file = "clients/typescript/horsies/src/cli/upgrade-command.ts"
+find = '''        return await native.withdraw(handle);
+      } finally {
+        await closeOwnHandle(handle, native);
+      }'''
+replace = '''        return await native.withdraw(handle);
+      } finally {
+        void handle;
+      }'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/cli/upgrade-command.test.ts -t "a withdraw that rejects still closes the handle"'''
+expect = "fail"
+timeout_minutes = 20
+
+[[check]]
+id = "g5-ts-withdraw-refused-is-done-record"
+file = "clients/typescript/bridge/src/upgrade/mod.rs"
+find = "        UpgradeReport::Refused { outcome, text } => UpgradeEnded::Refused {"
+replace = "        UpgradeReport::Refused { outcome, text } => UpgradeEnded::Done {"
+command = "cargo test -p horsies-typescript --lib -- upgrade::tests::a_refused_withdraw_keeps_the_name_and_the_text_of_the_core_report"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "g5-ts-rerun-validation-failed-kind"
+file = "clients/typescript/horsies/src/rerun/convert.ts"
+find = '''return { kind: "validationFailed", code: refusal.code, retryable: false, message: refusal.message };'''
+replace = '''return { kind: "idempotencyKeyRefused", code: refusal.code, retryable: false, message: refusal.message };'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/rerun/app-rerun.test.ts -t "each refusal of the rerun steps is not retryable and keeps its fields"'''
+expect = "fail"
+timeout_minutes = 20
+
+[[check]]
+id = "one-start-python-retried-after-crash"
+file = "core/src/worker/executor/slots/outcome.rs"
+find = '''        RetryAdmission::RetriesSpent | RetryAdmission::NoPolicy | RetryAdmission::CodeNotListed => {
+            RetryRequest::NoRetry
+        }'''
+replace = '''        RetryAdmission::RetriesSpent => RetryRequest::RetryAfter {
+            expected_retry_count: task.retry.retry_count,
+            delay_seconds: 1.0,
+            placement,
+        },
+        RetryAdmission::NoPolicy | RetryAdmission::CodeNotListed => RetryRequest::NoRetry,'''
+command = "cd clients/python && uv run pytest tests/e2e/test_child_isolation.py -k a_crash_in_the_middle_of_a_body_gives_one_attempt_and_one_start -q"
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_ostart_py_" }
+
+[[check]]
+id = "one-start-rust-retried-after-crash"
+file = "core/src/worker/executor/slots/outcome.rs"
+find = '''        RetryAdmission::RetriesSpent | RetryAdmission::NoPolicy | RetryAdmission::CodeNotListed => {
+            RetryRequest::NoRetry
+        }'''
+replace = '''        RetryAdmission::RetriesSpent => RetryRequest::RetryAfter {
+            expected_retry_count: task.retry.retry_count,
+            delay_seconds: 1.0,
+            placement,
+        },
+        RetryAdmission::NoPolicy | RetryAdmission::CodeNotListed => RetryRequest::NoRetry,'''
+command = "cargo test -p horsies-test-worker --test child_model -- a_crash_in_the_middle_of_a_body_gives_one_attempt_and_one_start"
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_ostart_rs_" }
+
+# Group 6 (merged as #2831).
+
+# Revert checks of integration/group-6 (every check of the group). Format: ci/README.md.
+
+# The claim counts the children and seats that are taken on the worker and never takes a task that a child of the
+# worker runs or may still run (agent/claim-budget-local-capacity).
+
+[[check]]
+id = "claim-budget-isolated-busy-task"
+file = "core/src/worker/executor/slots/pool.rs"
+find = "        let _first = queue.busy.insert(ticket, run.frame.task_id);"
+replace = "        let _first = ticket;"
+command = "cargo test -p horsies-core --lib -- worker::executor::slots::local_taken_tests::an_isolated_slot_stays_taken_until_its_slot_ended_the_run_and_its_stop"
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "claim-budget-isolated-busy-ends-with-the-run"
+file = "core/src/worker/executor/slots/isolated.rs"
+find = '''                    AfterTask::ServeOn => {
+                        // The child reported the end of the task and serves
+                        // on: no code of the task runs on it any more.
+                        drop(busy);
+                    }'''
+replace = '''                    AfterTask::ServeOn => {
+                        std::mem::forget(busy);
+                    }'''
+command = "cargo test -p horsies-core --lib -- worker::executor::slots::local_taken_tests::a_run_that_ended_on_a_child_that_serves_on_frees_its_slot"
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "claim-budget-kill-keeps-the-task-live"
+file = "core/src/worker/executor/slots/pool.rs"
+find = "            live_task_ids: queue.busy.values().copied().collect(),"
+replace = "            live_task_ids: Vec::new(),"
+command = "cargo test -p horsies-core --lib -- worker::executor::slots::local_taken_tests::a_killed_run_stays_live_until_its_childs_exit_is_seen"
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "claim-budget-retire-keeps-the-task-live"
+file = "core/src/worker/executor/slots/isolated.rs"
+find = '''                break (
+                    ChildLeaves::Retired(ReplaceReason::LeftoverWork),
+                    LeavingTask::Task(busy),
+                );'''
+replace = '''                drop(busy);
+                break (
+                    ChildLeaves::Retired(ReplaceReason::LeftoverWork),
+                    LeavingTask::NoTask,
+                );'''
+command = "cargo test -p horsies-core --lib -- worker::executor::slots::local_taken_tests::a_stopped_run_that_left_work_stays_live_until_the_retired_child_exits"
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "claim-budget-unseen-exit-keeps-the-task-live"
+file = "core/src/worker/executor/slots/pool.rs"
+find = "                tokio::spawn(hold_until_exit(self, exit, stop));"
+replace = "                drop((self, exit, stop));"
+command = "cargo test -p horsies-core --lib -- worker::executor::slots::local_taken_tests::a_run_whose_childs_exit_is_not_seen_stays_live_until_it_is_seen"
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "claim-budget-lost-child-released-after-disposal"
+file = "core/src/worker/executor/slots/isolated.rs"
+find = '''                defects.note(finished);
+                shared.board.set(index, SlotPhase::Retiring);
+                let exit = channel.exit_watch();
+                let _ = channel.dispose_lost().await;
+                busy.release_after_exit(exit);'''
+replace = '''                defects.note(finished);
+                shared.board.set(index, SlotPhase::Retiring);
+                drop(busy);
+                let _ = channel.dispose_lost().await;'''
+command = "cargo test -p horsies-core --lib -- worker::executor::slots::local_taken_tests::a_run_whose_childs_exit_is_not_seen_stays_live_until_it_is_seen"
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "claim-budget-shared-waiting-tasks"
+file = "core/src/worker/executor/slots/shared.rs"
+find = "            .fold(self.queue.len(), usize::saturating_add);"
+replace = "            .fold(0, usize::saturating_add);"
+command = "cargo test -p horsies-core --lib -- worker::executor::slots::local_taken_tests::each_run_on_a_seat_and_each_task_that_waits_takes_a_seat"
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "claim-budget-closing-child-runs-taken"
+file = "core/src/worker/executor/slots/shared.rs"
+find = '''        let taken = self
+            .loads
+            .iter()
+            .map(|load| load.runs)'''
+replace = '''        let taken = self
+            .loads
+            .iter()
+            .filter(|load| load.accepting == Accepting::Open)
+            .map(|load| load.runs)'''
+command = "cargo test -p horsies-core --lib -- worker::executor::slots::local_taken_tests::the_run_of_a_closing_shared_child_stays_taken"
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "claim-budget-shared-runs-live-until-exit"
+file = "core/src/worker/executor/slots/shared_slot.rs"
+find = "    pool.release_after_exit(local, task_ids, exit);"
+replace = "    pool.release_after_exit(local, Vec::new(), exit);"
+command = "cargo test -p horsies-core --lib -- worker::executor::slots::local_taken_tests::the_runs_of_a_killed_shared_child_stay_live_until_its_exit_is_seen"
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "claim-budget-stopped-run-is-live"
+file = "core/src/worker/runner_beats.rs"
+find = ".filter(|dispatch| seen.insert(dispatch.task_id))"
+replace = ".filter(|dispatch| dispatch.stop == StopMark::NotRequested && seen.insert(dispatch.task_id))"
+command = "cargo test -p horsies-core --lib -- worker::runner_beats::tests::the_live_tasks_name_each_held_task_once_with_its_stop"
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "claim-budget-children-isolated-taken"
+file = "core/src/worker/children.rs"
+find = "            isolated: isolated.taken,"
+replace = "            isolated: 0,"
+command = "cargo test -p horsies-core --lib -- worker::executor::slots::worker_children_tests::the_local_taken_counts_the_children_and_seats_that_tasks_take"
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "claim-budget-children-held-rows"
+file = "core/src/worker/children.rs"
+find = "        .and(held_rows);"
+replace = ";"
+command = "cargo test -p horsies-core --lib -- worker::executor::slots::worker_children_tests::the_local_taken_counts_the_children_and_seats_that_tasks_take"
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "claim-budget-held-rows-per-budget"
+file = "core/src/worker/queue_cap_hold.rs"
+find = "            .map(|held| TakenPerBudget::one_of(held.budget))"
+replace = "            .map(|_held| TakenPerBudget::one_of(ExecutionClass::Isolated))"
+command = "cargo test -p horsies-core --lib -- worker::queue_cap_hold::tests::holds::each_held_row_takes_a_slot_or_seat_of_its_budget"
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "claim-budget-pass-sends-local-taken"
+file = "core/src/worker/worker.rs"
+find = '''            children.local_taken(hold.held_per_budget()),
+'''
+replace = '''            LocalTaken::none(),
+'''
+command = "cargo test -p horsies-core --lib -- worker::worker::tests::each_claim_pass_sends_what_is_taken_at_its_start"
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "claim-budget-local-taken-encoded"
+file = "core/src/broker/claims.rs"
+find = ".map(|class| (class.as_str().to_owned(), self.taken.of(*class).into()))"
+replace = ".map(|class| (class.as_str().to_owned(), 0_u32.into()))"
+command = "cargo test -p horsies-core --lib -- broker::claims::tests::the_local_use_encodes_one_count_per_budget_of_the_pass broker::lifecycle_tests::local_taken_claims::after_a_recovery_the_slots_of_runs_that_go_on_stay_taken"
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_cb_1_" }
+
+
+[[check]]
+id = "claim-budget-live-tasks-sent"
+file = "core/src/broker/claims.rs"
+find = "        .value(&request.local_taken.live_task_ids)"
+replace = "        .value({ static NO_LIVE_TASK_IDS: Vec<Uuid> = Vec::new(); &NO_LIVE_TASK_IDS })"
+command = "cargo test -p horsies-core --lib -- broker::lifecycle_tests::local_taken_claims::a_next_attempt_waits_until_the_earlier_attempt_left_the_worker"
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_cb_2_" }
+
+
+[[check]]
+id = "claim-budget-sql-budget-taken"
+file = "core/migrations/1026_claim_local_taken.sql"
+find = '''                       - GREATEST(COALESCE((v_budget_counts ->> b.budget_class)::int, 0),
+                                  COALESCE(((p_local_taken -> b.budget_class)::numeric)::int, 0)))'''
+replace = '''                       - COALESCE((v_budget_counts ->> b.budget_class)::int, 0))'''
+command = "cargo test -p horsies-core --lib -- sql_tests::baseline_lifecycle_functions::single_session_cases"
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_cb_3_" }
+
+
+[[check]]
+id = "claim-budget-sql-worker-taken"
+file = "core/migrations/1026_claim_local_taken.sql"
+find = "GREATEST(v_my_in_flight, v_local_taken)"
+replace = "v_my_in_flight"
+command = "cargo test -p horsies-core --lib -- sql_tests::baseline_lifecycle_functions::single_session_cases"
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_cb_4_" }
+
+
+[[check]]
+id = "claim-budget-sql-plan-skips-live"
+file = "core/migrations/1026_claim_local_taken.sql"
+find = '''                   AND t.id NOT IN (SELECT s.id FROM unnest(p_live_task_ids) AS s(id))
+                 ORDER BY t.priority ASC, t.enqueued_at ASC, t.id ASC
+                 LIMIT s.head)
+                UNION ALL'''
+replace = '''                 ORDER BY t.priority ASC, t.enqueued_at ASC, t.id ASC
+                 LIMIT s.head)
+                UNION ALL'''
+command = "cargo test -p horsies-core --lib -- sql_tests::baseline_lifecycle_functions::single_session_cases broker::lifecycle_tests::local_taken_claims::a_next_attempt_waits_until_the_earlier_attempt_left_the_worker"
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_cb_5_" }
+
+
+[[check]]
+id = "claim-budget-sql-plan-expired-skips-live"
+file = "core/migrations/1026_claim_local_taken.sql"
+find = '''                   AND t.id NOT IN (SELECT s.id FROM unnest(p_live_task_ids) AS s(id))
+                 ORDER BY t.priority ASC, t.enqueued_at ASC, t.id ASC
+                 LIMIT s.head)
+            ) m'''
+replace = '''                 ORDER BY t.priority ASC, t.enqueued_at ASC, t.id ASC
+                 LIMIT s.head)
+            ) m'''
+command = "cargo test -p horsies-core --lib -- sql_tests::baseline_lifecycle_functions::single_session_cases"
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_cb_6_" }
+
+
+[[check]]
+id = "claim-budget-sql-take-skips-live"
+file = "core/migrations/1026_claim_local_taken.sql"
+find = '''              AND t.id NOT IN (SELECT s.id FROM unnest(p_live_task_ids) AS s(id))
+            ORDER BY t.priority ASC, t.enqueued_at ASC, t.id ASC
+            FOR UPDATE SKIP LOCKED
+            LIMIT p.take
+        ) l
+        WHERE p.arm = 'PENDING'
+'''
+replace = '''            ORDER BY t.priority ASC, t.enqueued_at ASC, t.id ASC
+            FOR UPDATE SKIP LOCKED
+            LIMIT p.take
+        ) l
+        WHERE p.arm = 'PENDING'
+'''
+command = "cargo test -p horsies-core --lib -- sql_tests::baseline_lifecycle_functions::single_session_cases broker::lifecycle_tests::local_taken_claims::a_next_attempt_waits_until_the_earlier_attempt_left_the_worker"
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_cb_7_" }
+
+
+[[check]]
+id = "claim-budget-sql-take-expired-skips-live"
+file = "core/migrations/1026_claim_local_taken.sql"
+find = '''              AND t.id NOT IN (SELECT s.id FROM unnest(p_live_task_ids) AS s(id))
+            ORDER BY t.priority ASC, t.enqueued_at ASC, t.id ASC
+            FOR UPDATE SKIP LOCKED
+            LIMIT p.take
+        ) l
+        WHERE p.arm = 'EXPIRED'
+'''
+replace = '''            ORDER BY t.priority ASC, t.enqueued_at ASC, t.id ASC
+            FOR UPDATE SKIP LOCKED
+            LIMIT p.take
+        ) l
+        WHERE p.arm = 'EXPIRED'
+'''
+command = "cargo test -p horsies-core --lib -- sql_tests::baseline_lifecycle_functions::single_session_cases"
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_cb_8_" }

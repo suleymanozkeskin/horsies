@@ -355,6 +355,32 @@ async fn a_sqlx_rerun_commits_and_its_id_reads_its_answer() {
     database.drop().await;
 }
 
+/// sqlx: a rerun that the caller rolls back leaves no task of the new id,
+/// and its id reads `NotRecorded`.
+#[tokio::test]
+async fn a_sqlx_rerun_rolls_back_with_the_caller() {
+    let database = TestDatabase::create().await;
+    let pool = pool_of(database.url()).await;
+    let source = seed_source(&pool).await;
+    let (app, core) = app_on(database.url());
+    let command = RerunCommand::new(source, None, None);
+
+    let mut transaction = pool.begin().await.unwrap();
+    let queued = rerun_sqlx(&app, &mut transaction, &core, &command, &policy())
+        .await
+        .unwrap();
+    transaction.rollback().await.unwrap();
+    let rolled_back_id = queued.command_id();
+    assert!(!task_exists(&pool, rolled_back_id.as_uuid()).await);
+    assert_eq!(answer_rows(&pool, rolled_back_id.as_uuid()).await, 0);
+    assert_eq!(
+        result_of(&app, &rolled_back_id).await,
+        CommandResult::NotRecorded
+    );
+    pool.close().await;
+    database.drop().await;
+}
+
 /// A rerun of a live task is refused at the call with `SourceLive` and the
 /// typed command id; the transaction is usable and holds only the answer.
 /// After the commit the id reads `Refused(SourceLive)`; a rolled-back

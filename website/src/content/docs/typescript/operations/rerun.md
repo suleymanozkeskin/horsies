@@ -292,6 +292,8 @@ interface CallerTransaction {
 - The row is `{ cells }`: one cell per column, in column order, each the text that the server sends in text format, or `null`.
 - `CallerQueryFailure` is `driverFailed` (with `driverError` and `sqlState`), `noOpenTransaction` (with `state`), `resultNotText` (with `column` and `format`), or `rowRefused` (with `detail`). A throw of `queryOne` counts as `driverFailed`.
 
+**Install at startup.** The statement reads the retention classes in its snapshot. Install the schema on the app's handle at startup, before the first transaction that reruns: `await app.installSchema()` (see [Install at Startup](/horsies/typescript/configuration/app-config/#install-at-startup)). Under `REPEATABLE READ` and `SERIALIZABLE`, a class that the first install registers after your snapshot is not seen, and the rerun is `refused` with `retentionClassNotRegistered`.
+
 ## RerunCommand
 
 | Member | Type | Meaning |

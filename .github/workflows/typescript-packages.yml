@@ -82,6 +82,17 @@ jobs:
       ADDON_FILE: horsies.${{ matrix.platform }}.node
       RUST_TARGET: ${{ matrix.rust_target }}
     steps:
+      # A fault harness build variant (core/src/fault_harness_build.rs) is never released: the
+      # job fails when the variable that names one is set.
+      - name: Refuse a fault harness build variant
+        shell: bash
+        run: |
+          if [ -n "${HORSIES_FAULT_HARNESS_BUILD+set}" ]; then
+            echo "::error::HORSIES_FAULT_HARNESS_BUILD is set; a fault harness build variant (core/src/fault_harness_build.rs) is never released"
+            exit 1
+          fi
+          echo "OK: HORSIES_FAULT_HARNESS_BUILD is not set"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

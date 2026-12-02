@@ -56,6 +56,8 @@ DOCUMENTED_WORKER_EXIT_CODES: Final[frozenset[int]] = (
     CLEAN_STOP_EXIT_CODES | FAIL_CLOSED_EXIT_CODES
 )
 SIGKILL_EXIT_CODE: Final = 137
+RELEASE_LINE_SUPERSEDED_EXIT_CODE: Final = 82
+BOOT_REFUSED_EXIT_CODE: Final = 1
 
 INV2_READ_MAX_ATTEMPTS: Final = 4
 INV2_READ_RETRY_DELAY_S: Final = 0.5
@@ -72,6 +74,12 @@ class ExitExpectation(str, Enum):
     FAIL_CLOSED = 'FAIL_CLOSED'
     CLEAN_OR_FAIL_CLOSED = 'CLEAN_OR_FAIL_CLOSED'
     INJECTED_SIGKILL = 'INJECTED_SIGKILL'
+    # A worker that an advance of the release line superseded (drained, or refused at its start
+    # because its line is draining or migrating): exit 82.
+    SUPERSEDED = 'SUPERSEDED'
+    # A worker refused at its start with an exit of 1 (a newer line that the database does not
+    # admit yet, or a database before the release line).
+    BOOT_REFUSED = 'BOOT_REFUSED'
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,6 +143,18 @@ def check_worker_exits(
                     violations.append(
                         f'INV-5 injected SIGKILL for {obs.service!r} produced '
                         f'exit_code={obs.exit_code} (expected {SIGKILL_EXIT_CODE})',
+                    )
+            case ExitExpectation.SUPERSEDED:
+                if obs.exit_code != RELEASE_LINE_SUPERSEDED_EXIT_CODE:
+                    violations.append(
+                        f'INV-5 superseded worker {obs.service!r} produced '
+                        f'exit_code={obs.exit_code} (expected {RELEASE_LINE_SUPERSEDED_EXIT_CODE})',
+                    )
+            case ExitExpectation.BOOT_REFUSED:
+                if obs.exit_code != BOOT_REFUSED_EXIT_CODE:
+                    violations.append(
+                        f'INV-5 refused start of {obs.service!r} produced '
+                        f'exit_code={obs.exit_code} (expected {BOOT_REFUSED_EXIT_CODE})',
                     )
             case _ as unreachable:
                 assert_never(unreachable)

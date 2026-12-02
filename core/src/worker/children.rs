@@ -11,6 +11,8 @@
 //!   the claim; [`WorkerChildren::down_slots`] for the worker snapshot.
 //! - [`WorkerChildren::free_capacity`]: the children or seats of each budget
 //!   that take a task at once, for the soft-cap start check.
+//! - [`WorkerChildren::local_taken`]: the children or seats of each budget
+//!   that are taken, and the live tasks, for the claim.
 //! - [`WorkerChildren::stop`]: every pool stops with the drain timeout.
 //!
 //! The pools never run user code in the worker process: every task runs in a
@@ -24,6 +26,7 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
+use crate::broker::claims::{LocalTaken, TakenPerBudget};
 use crate::broker::OrphanSelfHeal;
 use crate::core::config::recovery::RecoveryConfig;
 use crate::core::config::worker_profile::{
@@ -44,8 +47,8 @@ use crate::worker::executor::protocol::{
 use crate::worker::executor::slots::{
     dispatch_route, AttemptEnd, BaselineLimits, ChildLayout, ChildRss, Claimed, DispatchRoute,
     DownState, ExecutionClass, ExitNotSeen, FreeCapacity, IsolatedPool, IsolatedPoolConfig,
-    MemoryLimit, NotRunCause, PlacementWatch, PoolBoard, PoolService, PoolStopReport, SharedPool,
-    SharedPoolConfig, SharedSlotService, SlotPhase, Submitted, TaskLimit,
+    MemoryLimit, NotRunCause, PlacementWatch, PoolBoard, PoolService, PoolStopReport, PoolTaken,
+    SharedPool, SharedPoolConfig, SharedSlotService, SlotPhase, Submitted, TaskLimit,
 };
 use crate::worker::executor::supervisor::{
     ChildCommand, PreloadMode, PreloadPlan, SpawnerHandle, CHILD_KILL_WAIT,
@@ -546,10 +549,12 @@ pub struct ChildrenStopped {
     pub report: PoolStopReport,
 }
 
-/// The pools of a worker on one board.
+/// The pools of a worker on one board, and the registry of the dispatches
+/// that their children hold.
 pub struct WorkerChildren {
     board: Arc<PoolBoard>,
     view: ChildrenView,
+    live: LiveDispatches,
     isolated: Option<IsolatedPool>,
     shared_async: Option<SharedPool>,
     shared_thread: Option<SharedPool>,
@@ -580,6 +585,7 @@ impl WorkerChildren {
         Self {
             view: ChildrenView::new(Arc::clone(&board), SeatsPerChild::of_profile(profile)),
             board,
+            live: live.clone(),
             isolated,
             shared_async,
             shared_thread,
@@ -622,6 +628,56 @@ impl WorkerChildren {
                 .as_ref()
                 .map_or(0, SharedPool::free_seats),
         }
+    }
+
+    /// What is taken on this worker now, for one claim pass, with
+    /// `held_rows`, the rows that wait for the start check of their queue
+    /// cap ([`crate::worker::queue_cap_hold::QueueCapHold`]):
+    /// - the children or seats of each budget that a task takes: a busy
+    ///   isolated child, a run on a seat of a shared child (closing or
+    ///   killed), a task that waits for a child or a seat, a held row, and a
+    ///   child whose exit is not seen yet with the task it left with;
+    /// - the live tasks: the tasks that a held dispatch runs (its stop
+    ///   included) and the tasks that a child of a pool runs or may still
+    ///   run.
+    ///
+    /// Each pool and the registry are read under their own lock. The claim
+    /// counts a budget as taken by the greater of these and its rows in
+    /// flight, so a run whose row stale recovery or another claim moved
+    /// keeps its child or seat taken until the child can no longer run it;
+    /// and it takes no row of a live task.
+    pub(crate) fn local_taken(&self, held_rows: TakenPerBudget) -> LocalTaken {
+        let isolated = self
+            .isolated
+            .as_ref()
+            .map_or_else(PoolTaken::default, IsolatedPool::taken);
+        let shared_async = self
+            .shared_async
+            .as_ref()
+            .map_or_else(PoolTaken::default, SharedPool::taken);
+        let shared_thread = self
+            .shared_thread
+            .as_ref()
+            .map_or_else(PoolTaken::default, SharedPool::taken);
+        let taken = TakenPerBudget {
+            isolated: isolated.taken,
+            shared_async: shared_async.taken,
+            shared_thread: shared_thread.taken,
+        }
+        .and(held_rows);
+        let live = self
+            .live
+            .live_task_ids()
+            .into_iter()
+            .chain(isolated.live_task_ids)
+            .chain(shared_async.live_task_ids)
+            .chain(shared_thread.live_task_ids);
+        LocalTaken::of_children(taken, live).unwrap_or_else(|too_many| {
+            panic!(
+                "the live tasks of a worker are its runs and the children whose exit is not \
+                 seen; {too_many}"
+            )
+        })
     }
 
     /// Route one claimed row (Python `_dispatch_one`) and submit it to the
@@ -687,6 +743,7 @@ impl WorkerChildren {
         let WorkerChildren {
             board,
             view: _,
+            live: _,
             isolated,
             shared_async,
             shared_thread,

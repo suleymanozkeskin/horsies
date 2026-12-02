@@ -538,6 +538,12 @@ REWIND_DROP_FUNCTIONS: Final[tuple[tuple[int, str], ...]] = (
     (1024, 'horsies_release_line_records'),
     (1024, 'horsies_withdraw_abandoned_line_advance'),
     (1024, 'horsies_record_line_migration_failure'),
+    # 1026 drops the 1020 forms of the three claim functions without IF EXISTS and creates them
+    # again; a rewind from 1014 re-creates the 1020 forms through migration 1020, so no stub is needed.
+    (1026, 'horsies_claim_plan'),
+    (1026, 'horsies_claim_candidates'),
+    (1026, 'horsies_claim'),
+    (1027, 'horsies_commit_waits_for_replication'),
 )
 # Pre-1014 function overloads dropped without IF EXISTS by migrations >= 1014.
 # Re-created as minimal no-op stubs during full object rewind (only while no workers are running)

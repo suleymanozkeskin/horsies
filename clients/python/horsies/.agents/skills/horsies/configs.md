@@ -212,12 +212,17 @@ children (more isolation than the row asks, never less); otherwise not claimed
 (one log line at start names those classes; the worker still starts). Isolated
 children never take a class that has children of its own. Priority holds within
 one class: each (queue, class) is its own stream; a budget of several classes
-reads their merge in `(priority, enqueued_at, id)` order. Usage per budget is
-this worker's RUNNING + live CLAIMED rows of its classes. Worker capacity (for
-HRS-218 and `claimed_per_worker`) = sum over budgets + `prefetch_buffer`; with
-isolated children only, the sum is `count`, and every class goes to the
-`ISOLATED` budget. `ClaimLimits` apply to the worker as a whole; soft cap mode
-lets each budget prefetch up to `prefetch_buffer`, within the worker total.
+reads their merge in `(priority, enqueued_at, id)` order. The taken count of a
+budget is the greater of this worker's RUNNING + live CLAIMED rows of its
+classes and the children or seats of the budget that are taken on the worker
+(a run whose row recovery moved keeps its child or seat until its child can no
+longer run it). A pass takes no row of a task that a child of the worker runs
+or may still run, until the child's exit is seen.
+Worker capacity (for HRS-218 and `claimed_per_worker`) = sum over budgets +
+`prefetch_buffer`; with isolated children only, the sum is `count`, and every
+class goes to the `ISOLATED` budget. `ClaimLimits` apply to the worker as a
+whole; soft cap mode lets each budget prefetch up to `prefetch_buffer`, within
+the worker total.
 In soft cap mode a claimed row of a capped queue starts only while the queue's
 RUNNING rows plus the rows that the worker started and that are not RUNNING yet
 are under `max_concurrency`, and a child that runs rows of its class has a free
@@ -581,6 +586,10 @@ Failures stay with one task:
 - A timeout kills that child and the subprocesses in its session. A subprocess
   that calls `setsid` leaves the session and is not killed.
 - A crash or an out-of-memory kill recovers that task only. Other tasks continue.
+  On Linux each child sets its own `oom_score_adj` to 1000, so the kernel kills a
+  child before the worker. The supervisor must keep the other processes alive
+  after one kill: systemd `OOMPolicy=continue`; Kubernetes on cgroup v2 kubelet
+  `singleProcessOOMKill: true`. Without it, one kill stops the whole unit or pod.
 - The worker's death stops each child at once. A subprocess that a task started
   keeps running, because the child cannot act after a SIGKILL.
 - SIGTERM to every process (Heroku, systemd `KillMode=control-group`) does not
@@ -866,7 +875,7 @@ Runs on `check_interval_ms` cadence:
 2. RUNNING tasks without heartbeat for `running_stale_threshold_ms` → retry on `WORKER_CRASHED` policy or mark FAILED (if enabled). Recent `finalizing_at` suppresses this recovery.
 3. Retention pruning every `retention_sweep_interval_seconds` seconds (default 5 min): deletes old worker_state rows (`worker_state_retention_hours`) and terminal workflow rows with their workflow task rows (`terminal_record_retention_hours`). Heartbeat rows and terminal task records are not deleted here; partition maintenance drops their expired partitions every `partition_maintenance_interval_seconds` seconds (default 15 min). Deletes run in `retention_delete_batch_size`-row batches (default 500, one transaction each) under a 60s per-pass budget; a larger backlog drains across consecutive passes.
 
-**Runner heartbeats:** the worker process writes them for each RUNNING task whose child process runs and holds it, fenced on the worker and the claim generation; the child writes none. Only the beats sent since the task's `started_at` count, so a beat of an earlier attempt never counts for a retried task; a task with no such beat counts from `started_at`. A task that holds the GIL does not delay them, so CPU-bound tasks need no extra margin. Beats end at the kill of the child, its exit, its finalizing mark, or the read of its result. The stale threshold is based on missing runner heartbeats, not total task duration.
+**Runner heartbeats:** the worker process writes them for each RUNNING task whose child process runs and holds it, fenced on the worker and the claim generation; the child writes none. Only the beats sent since the task's `started_at` count, so a beat of an earlier attempt never counts for a retried task; a task with no such beat counts from `started_at`. A task that holds the GIL does not delay them, and they are written from a thread that runs no other work of the worker, so CPU-bound tasks need no extra margin while the worker process gets the CPU it asks for. Under a CPU limit of the container that the tasks fill, a beat lands later: with a limit of `L` CPUs, `N` busy children, a quota period `p` (100 ms by default) and `c` seconds of CPU per beat pass, it takes about `c × (N + 1) / L + p`; keep `running_stale_threshold_ms` at least `2 × (runner_heartbeat_interval_ms + that time)`. Beats end at the kill of the child, its exit, its finalizing mark, or the read of its result. The stale threshold is based on missing runner heartbeats, not total task duration.
 
 **Fail-closed exit:** with `fail_stale_running=True` (default), if the heartbeat thread dies, or no heartbeat lands for half of `running_stale_threshold_ms`, the worker kills every child that holds a task, stops, and exits with code 1 (code 77 if it has not stopped within 120 s). So the reaper does not fail a task that still runs. The half counts from when the last heartbeat landed. Under a slow database, raise `running_stale_threshold_ms`. With `fail_stale_running=False`, or no recovery config, no reaper fails a RUNNING row: the worker logs failed writes (at most once per 60 s) and keeps running.
 

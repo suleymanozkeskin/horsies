@@ -35,6 +35,7 @@ from horsies.monitoring import (
     TaskDetail,
     TaskDetailNotFound,
     TaskPage,
+    TaskSummary,
     WindowRefused,
     WorkflowRunDetail,
     get_task_detail,
@@ -104,18 +105,20 @@ async def read_task_detail(app: Horsies, task_id: UUID) -> TaskDetail | None:
             return detail
         case Ok(ok_value=TaskDetailNotFound()):
             return None
-        case Err(err_value=MonitoringQueryDatabaseOperationFailed() as err):
-            raise MonitoringReadError(
-                MonitoringReadErrorKind.DATABASE_OPERATION_FAILED,
-                f'get_task_detail({task_id}) database failure: {err.message}',
-            )
-        case Err(err_value=MonitoringQueryHistoryContractViolation() as err):
-            raise MonitoringReadError(
-                MonitoringReadErrorKind.HISTORY_CONTRACT_VIOLATION,
-                f'get_task_detail({task_id}) history contract violation: {err.message}',
-            )
-        case _ as unreachable:
-            assert_never(unreachable)
+        case Err(err_value=query_error):
+            match query_error:
+                case MonitoringQueryDatabaseOperationFailed() as err:
+                    raise MonitoringReadError(
+                        MonitoringReadErrorKind.DATABASE_OPERATION_FAILED,
+                        f'get_task_detail({task_id}) database failure: {err.message}',
+                    )
+                case MonitoringQueryHistoryContractViolation() as err:
+                    raise MonitoringReadError(
+                        MonitoringReadErrorKind.HISTORY_CONTRACT_VIOLATION,
+                        f'get_task_detail({task_id}) history contract violation: {err.message}',
+                    )
+                case unreachable:
+                    assert_never(unreachable)
 
 
 async def require_task_detail(app: Horsies, task_id: UUID) -> TaskDetail:
@@ -220,16 +223,18 @@ async def read_workflow_detail(app: Horsies, workflow_id: UUID) -> WorkflowRunDe
     match result:
         case Ok(ok_value=detail):
             return detail
-        case Err(err_value=MonitoringQueryDatabaseOperationFailed() as err):
-            raise RuntimeError(
-                f'get_workflow_run({workflow_id}) database failure: {err.message}',
-            )
-        case Err(err_value=MonitoringQueryHistoryContractViolation() as err):
-            raise RuntimeError(
-                f'get_workflow_run({workflow_id}) history contract violation: {err.message}',
-            )
-        case _ as unreachable:
-            assert_never(unreachable)
+        case Err(err_value=query_error):
+            match query_error:
+                case MonitoringQueryDatabaseOperationFailed() as err:
+                    raise RuntimeError(
+                        f'get_workflow_run({workflow_id}) database failure: {err.message}',
+                    )
+                case MonitoringQueryHistoryContractViolation() as err:
+                    raise RuntimeError(
+                        f'get_workflow_run({workflow_id}) history contract violation: {err.message}',
+                    )
+                case unreachable:
+                    assert_never(unreachable)
 
 
 async def wait_workflow_handle_detail(
@@ -310,13 +315,23 @@ async def list_task_ids_by_name(
     task_name: str,
 ) -> list[str]:
     """Return every live or archived task id for ``task_name`` via public ``list_tasks``."""
+    summaries = await list_task_summaries_by_name(app, task_name=task_name)
+    return sorted({str(row.task_id) for row in summaries})
+
+
+async def list_task_summaries_by_name(
+    app: Horsies,
+    *,
+    task_name: str,
+) -> list[TaskSummary]:
+    """Return every live or archived task row for ``task_name`` via public ``list_tasks``."""
     match resolve_monitoring_window(since=None, until=None):
         case MonitoringWindow() as window:
             pass
         case WindowRefused(reason=reason):
             raise RuntimeError(f'Default monitoring window refused: {reason}')
 
-    collected: list[str] = []
+    collected: list[TaskSummary] = []
     offset = 0
     while True:
         match TaskPage.parse(offset, TASK_LIST_PAGE_LIMIT):
@@ -342,20 +357,78 @@ async def list_task_ids_by_name(
         )
         match result:
             case Ok(ok_value=task_page):
-                for row in task_page.rows:
-                    collected.append(str(row.task_id))
+                collected.extend(task_page.rows)
                 offset += len(task_page.rows)
                 if not task_page.rows or offset >= task_page.total:
                     break
-            case Err(err_value=MonitoringQueryDatabaseOperationFailed() as err):
-                raise RuntimeError(f'list_tasks({task_name!r}) database failure: {err.message}')
-            case Err(err_value=MonitoringQueryHistoryContractViolation() as err):
-                raise RuntimeError(
-                    f'list_tasks({task_name!r}) history contract violation: {err.message}',
-                )
-            case _ as unreachable:
-                assert_never(unreachable)
-    return sorted(set(collected))
+            case Err(err_value=query_error):
+                match query_error:
+                    case MonitoringQueryDatabaseOperationFailed() as err:
+                        raise MonitoringReadError(
+                            MonitoringReadErrorKind.DATABASE_OPERATION_FAILED,
+                            f'list_tasks({task_name!r}) database failure: {err.message}',
+                        )
+                    case MonitoringQueryHistoryContractViolation() as err:
+                        raise MonitoringReadError(
+                            MonitoringReadErrorKind.HISTORY_CONTRACT_VIOLATION,
+                            f'list_tasks({task_name!r}) history contract violation: {err.message}',
+                        )
+                    case unreachable:
+                        assert_never(unreachable)
+    return collected
+
+
+async def read_task_summary(
+    app: Horsies,
+    *,
+    task_id: UUID,
+    task_name: str,
+) -> TaskSummary | None:
+    """Read one task's public ``TaskSummary`` (including ``worker_id`` in ``CLAIMED`` state) via ``list_tasks``."""
+    match resolve_monitoring_window(since=None, until=None):
+        case MonitoringWindow() as window:
+            pass
+        case WindowRefused(reason=reason):
+            raise RuntimeError(f'Default monitoring window refused: {reason}')
+    match TaskPage.parse(0, TASK_LIST_PAGE_LIMIT):
+        case Ok(ok_value=page):
+            pass
+        case Err(err_value=refused):
+            raise RuntimeError(f'TaskPage(0, {TASK_LIST_PAGE_LIMIT}) refused: {refused.reason}')
+    result = await list_tasks(
+        app,
+        window=window,
+        statuses=[],
+        task_names=[task_name],
+        queues=[],
+        workers=[],
+        error_codes=[],
+        error_categories=[],
+        retried_only=False,
+        sort_field='enqueued_at',
+        sort_direction=SortDirection.ASCENDING,
+        page=page,
+    )
+    match result:
+        case Ok(ok_value=task_page):
+            for row in task_page.rows:
+                if row.task_id == task_id:
+                    return row
+            return None
+        case Err(err_value=query_error):
+            match query_error:
+                case MonitoringQueryDatabaseOperationFailed() as err:
+                    raise MonitoringReadError(
+                        MonitoringReadErrorKind.DATABASE_OPERATION_FAILED,
+                        f'list_tasks({task_name!r}) database failure: {err.message}',
+                    )
+                case MonitoringQueryHistoryContractViolation() as err:
+                    raise MonitoringReadError(
+                        MonitoringReadErrorKind.HISTORY_CONTRACT_VIOLATION,
+                        f'list_tasks({task_name!r}) history contract violation: {err.message}',
+                    )
+                case unreachable:
+                    assert_never(unreachable)
 
 
 async def count_live_tasks(app: Horsies) -> int:
@@ -387,18 +460,20 @@ async def count_live_tasks(app: Horsies) -> int:
     match result:
         case Ok(ok_value=task_page):
             return int(task_page.total)
-        case Err(err_value=MonitoringQueryDatabaseOperationFailed() as err):
-            raise MonitoringReadError(
-                MonitoringReadErrorKind.DATABASE_OPERATION_FAILED,
-                f'list_tasks(live) database failure: {err.message}',
-            )
-        case Err(err_value=MonitoringQueryHistoryContractViolation() as err):
-            raise MonitoringReadError(
-                MonitoringReadErrorKind.HISTORY_CONTRACT_VIOLATION,
-                f'list_tasks(live) history contract violation: {err.message}',
-            )
-        case _ as unreachable:
-            assert_never(unreachable)
+        case Err(err_value=query_error):
+            match query_error:
+                case MonitoringQueryDatabaseOperationFailed() as err:
+                    raise MonitoringReadError(
+                        MonitoringReadErrorKind.DATABASE_OPERATION_FAILED,
+                        f'list_tasks(live) database failure: {err.message}',
+                    )
+                case MonitoringQueryHistoryContractViolation() as err:
+                    raise MonitoringReadError(
+                        MonitoringReadErrorKind.HISTORY_CONTRACT_VIOLATION,
+                        f'list_tasks(live) history contract violation: {err.message}',
+                    )
+                case unreachable:
+                    assert_never(unreachable)
 
 
 async def read_schedule_states(app: Horsies) -> list[ScheduleStateInfo]:
@@ -407,9 +482,11 @@ async def read_schedule_states(app: Horsies) -> list[ScheduleStateInfo]:
     match result:
         case Ok(ok_value=states):
             return list(states)
-        case Err(err_value=MonitoringQueryDatabaseOperationFailed() as err):
-            raise RuntimeError(f'list_schedules() database failure: {err.message}')
-        case Err(err_value=MonitoringQueryHistoryContractViolation() as err):
-            raise RuntimeError(f'list_schedules() history contract violation: {err.message}')
-        case _ as unreachable:
-            assert_never(unreachable)
+        case Err(err_value=query_error):
+            match query_error:
+                case MonitoringQueryDatabaseOperationFailed() as err:
+                    raise RuntimeError(f'list_schedules() database failure: {err.message}')
+                case MonitoringQueryHistoryContractViolation() as err:
+                    raise RuntimeError(f'list_schedules() history contract violation: {err.message}')
+                case unreachable:
+                    assert_never(unreachable)

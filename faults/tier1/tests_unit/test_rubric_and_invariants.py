@@ -46,6 +46,12 @@ from faults.tier1.harness.report import (
     validate_row_record,
 )
 from faults.tier1.harness.verdicts import (
+    Attempt1EndRecord,
+    Attempt1RecordFields,
+    OomKillCounterNotReadAfterStop,
+    OomKillCounterRead,
+    attempt1_record_fields,
+    classify_attempt1_end_record,
     L2_DOC_LIMIT_REF,
     L4_FAIL_CLOSED_DOC_REF,
     L5_DOC_LIMIT_REF,
@@ -1983,7 +1989,7 @@ def test_decide_l39b_verdict_all_outcomes() -> None:
         replace(base, readyz_lock_not_held_during_probe=False),
     ).verdict is Verdict.INCONCLUSIVE
 
-    # Expected RED until the claim-gate fix merges: claimed before regain + early exit 79.
+    # A task claimed before regain plus an early exit 79 is a decided RED.
     pre_fix_red = decide_l39b_verdict(
         replace(
             base,
@@ -3397,7 +3403,7 @@ def _sample_l40_base() -> tuple[Any, Any]:
         release_db_s=1024.5,
         attempt2_start_db_s=1052.0,
         stop_before_start_min_margin_s=0.5,
-        attempt1_recovered_as_crashed=True,
+        attempt1_end_record=Attempt1EndRecord.CRASH_BY_RECOVERY,
         child_stopped_after_fault_s=23.0,
         child_kill_upper_bound_s=40.0,
         worker_exited_during_fault=True,
@@ -3454,7 +3460,12 @@ def _sample_l40_base() -> tuple[Any, Any]:
         ('past_post_release_failed', {}, {'post_release_send_succeeded': False}, False, Verdict.RED),
         ('past_child_still_running', {}, {'child_state_during_fault': ChildProcState.RUNNING}, False, Verdict.RED),
         ('past_child_stop_over_bound', {}, {'child_stopped_after_fault_s': 45.0}, False, Verdict.RED),
-        ('past_attempt1_not_crashed', {}, {'attempt1_recovered_as_crashed': False}, False, Verdict.RED),
+        ('past_attempt1_crash_by_recovery', {}, {'attempt1_end_record': Attempt1EndRecord.CRASH_BY_RECOVERY}, False, Verdict.GREEN),
+        ('past_attempt1_crash_by_worker_fast_retry', {}, {'attempt1_end_record': Attempt1EndRecord.CRASH_BY_WORKER, 'attempt2_start_db_s': 1023.0 + 2.98}, False, Verdict.GREEN),
+        ('past_attempt1_crash_by_worker_overlap', {}, {'attempt1_end_record': Attempt1EndRecord.CRASH_BY_WORKER, 'attempt2_start_db_s': 1023.0 + 0.2}, False, Verdict.RED),
+        ('past_attempt1_other_error_code', {}, {'attempt1_end_record': Attempt1EndRecord.OTHER}, False, Verdict.RED),
+        ('past_attempt1_by_cancel', {}, {'attempt1_end_record': Attempt1EndRecord.OTHER}, False, Verdict.RED),
+        ('past_attempt1_missing', {}, {'attempt1_end_record': Attempt1EndRecord.MISSING}, False, Verdict.RED),
         ('past_child_gone_after_release', {}, {'child_gone_db_s': 1025.0, 'release_db_s': 1024.5}, False, Verdict.RED),
         ('past_overlap_margin_violated', {}, {'attempt2_start_db_s': 1023.2}, False, Verdict.RED),
         ('past_child_gone_missing', {}, {'child_gone_db_s': None}, False, Verdict.RED),
@@ -3514,7 +3525,18 @@ def test_decide_l40_verdict_cases(
         ('worker_crashed_attempt', {'worker_crashed_attempts': 1, 'max_attempts': 2}, Verdict.RED, None),
         ('false_fail_closed', {'worker_running_after': False}, Verdict.RED, None),
         ('followup_failed', {'followup_succeeded': False}, Verdict.RED, None),
-        ('too_few_beats_below_derived_min', {'min_beats_per_task': 2}, Verdict.RED, None),
+        (
+            'slow_cadence_below_nominal_is_green',
+            {'min_beats_per_task': 9, 'max_inter_beat_gap_s': 4.6, 'max_gap_s': 4.6},
+            Verdict.GREEN,
+            None,
+        ),
+        (
+            'stalled_writer_tail_is_amber',
+            {'max_tail_gap_s': 15.0, 'max_gap_s': 15.0},
+            Verdict.AMBER,
+            L45_DOC_LIMIT_REF,
+        ),
         ('max_gap_none', {'max_gap_s': None}, Verdict.RED, None),
         ('beat_gap_past_w', {'max_gap_s': 26.0}, Verdict.RED, None),
     ],
@@ -3548,9 +3570,11 @@ def test_decide_l45_verdict_cases(
         reaper_running_after=True,
         followup_succeeded=True,
         min_beats_per_task=15,
-        min_expected_beats_per_task=13,
+        nominal_beats_per_task=13,
         max_head_gap_s=1.05,
         max_tail_gap_s=1.1,
+        max_inter_beat_gap_s=1.45,
+        parent_cpu_share_vcpu=0.19,
         max_gap_s=1.45,
         max_lateness_s=0.45,
         fail_closed_window_s=25.0,
@@ -3562,9 +3586,25 @@ def test_decide_l45_verdict_cases(
     if expected is Verdict.GREEN:
         assert dec.fault_proof is not None
         assert 'throttled_periods=170/180' in dec.fault_proof
-        assert 'margin_s=23.55' in dec.fault_proof
+        assert 'margin_s=' in dec.fault_proof
+        assert 'nominal=13' in dec.fault_proof
+        assert 'parent_cpu_share_vcpu=0.190' in dec.fault_proof
     if case_id == 'cleanup_failed_overrides_green':
         assert dec.fault_proof is not None
+
+
+@pytest.mark.parametrize('timing_name', ['FAST_TIMING', 'DEFAULT_BOUNDS_TIMING'])
+def test_derive_l45_burn_s_outlasts_fail_closed_window(timing_name: str) -> None:
+    from faults.tier1.app import config
+    from faults.tier1.harness.verdicts import L45_BURN_PAST_W_MARGIN_S, derive_l45_burn_s
+
+    timing = getattr(config, timing_name)
+    burn_s = derive_l45_burn_s(
+        runner_heartbeat_s=timing.runner_heartbeat_s,
+        fail_closed_window_s=timing.fail_closed_window_s,
+    )
+    assert burn_s > timing.fail_closed_window_s, timing.name
+    assert burn_s >= timing.fail_closed_window_s + L45_BURN_PAST_W_MARGIN_S, timing.name
 
 
 def _make_l44_base_subcases() -> tuple[Any, Any]:
@@ -3588,7 +3628,7 @@ def _make_l44_base_subcases() -> tuple[Any, Any]:
         child_gone_db_s=1_024.5,
         attempt2_start_db_s=1_051.5,
         stop_before_start_min_margin_s=0.5,
-        attempt1_recovered_as_crashed=True,
+        attempt1_end_record=Attempt1EndRecord.CRASH_BY_RECOVERY,
         child_stopped_after_fault_s=24.5,
         child_kill_upper_bound_s=40.0,
         reaper_running_after_fault=True,
@@ -3874,7 +3914,8 @@ def test_docker_ctl_network_helpers(monkeypatch: pytest.MonkeyPatch) -> None:
         (lambda off, on: (off, replace(on, child_state_during_fault=ChildProcState.PROBE_FAILED)), Verdict.INCONCLUSIVE),
         (lambda off, on: (replace(off, child_state_during_fault=ChildProcState.RUNNING), on), Verdict.RED),
         (lambda off, on: (replace(off, child_gone_before_reconnect=False), on), Verdict.RED),
-        (lambda off, on: (replace(off, attempt1_recovered_as_crashed=False), on), Verdict.RED),
+        (lambda off, on: (replace(off, attempt1_end_record=Attempt1EndRecord.OTHER), on), Verdict.RED),
+        (lambda off, on: (replace(off, attempt1_end_record=Attempt1EndRecord.CRASH_BY_WORKER), on), Verdict.RED),
         (lambda off, on: (replace(off, child_stopped_after_fault_s=45.0), on), Verdict.RED),
         (lambda off, on: (replace(off, child_stopped_after_fault_s=-0.5), on), Verdict.RED),
         (lambda off, on: (replace(off, attempt2_start_db_s=1_024.7), on), Verdict.RED),
@@ -3912,7 +3953,8 @@ def test_docker_ctl_network_helpers(monkeypatch: pytest.MonkeyPatch) -> None:
         'child_probe_failed',
         'child_still_running',
         'child_not_gone_before_reconnect',
-        'attempt1_not_recovered_as_crashed',
+        'attempt1_other_record',
+        'attempt1_crash_by_worker_is_red_for_l44',
         'child_stop_over_bound',
         'child_stop_negative',
         'stop_gap_below_margin',
@@ -3959,7 +4001,7 @@ def test_decide_l44_net_cut_verdict(mutator: Any, expected: Verdict) -> None:
         (lambda off, on: (replace(off, recovered=False), on), False, Verdict.RED, None),
         (lambda off, on: (replace(off, recovered_status='FAILED'), on), False, Verdict.RED, None),
         (lambda off, on: (replace(off, attempts=(1,)), on), False, Verdict.RED, None),
-        (lambda off, on: (replace(off, attempt1_recovered_as_crashed=False), on), False, Verdict.RED, None),
+        (lambda off, on: (replace(off, attempt1_end_record=Attempt1EndRecord.OTHER), on), False, Verdict.RED, None),
         (lambda off, on: (replace(off, time_to_recovery_s=40.0), on), False, Verdict.RED, None),
         (lambda off, on: (replace(off, time_to_recovery_s=65.0), on), False, Verdict.RED, None),
         (lambda off, on: (off, on), False, Verdict.INCONCLUSIVE, None),
@@ -5917,7 +5959,7 @@ def test_l22_l23_manifest_entries_registered() -> None:
     assert by_id['L22']['client'] == 'python'
     assert by_id['L22']['runner'] == 'harness-row'
     assert by_id['L22']['kind'] == 'ROW'
-    assert by_id['L22']['requires'] == ['docker-toxiproxy']
+    assert by_id['L22']['requires'] == ['docker-toxiproxy', 'profile=default-bounds']
 
     assert by_id['L23']['cell'] == 'worker-fails-closed/ddl-behind-reader'
     assert by_id['L23']['guarantee'] == 'worker-fails-closed'
@@ -6329,7 +6371,8 @@ def _sample_l6_base() -> tuple[Any, Any]:
         worker_exit_code=None,
         worker_restart_count=0,
         watchdog_triggered=False,
-        oom_kill_delta=1,
+        oom_kill=OomKillCounterRead(delta=1),
+        worker_docker_oom_killed=False,
         oom_group_kill_delta=0,
         metrics_scrape_ok_count=2,
         metrics_scrape_failed_count=0,
@@ -6374,7 +6417,8 @@ def _sample_l6_base() -> tuple[Any, Any]:
         worker_exit_code=None,
         worker_restart_count=0,
         watchdog_triggered=False,
-        oom_kill_delta=1,
+        oom_kill=OomKillCounterRead(delta=1),
+        worker_docker_oom_killed=False,
         oom_group_kill_delta=0,
         metrics_scrape_ok_count=2,
         metrics_scrape_failed_count=0,
@@ -6412,13 +6456,17 @@ def _sample_l6_base() -> tuple[Any, Any]:
         ('wrong_distinct_pids', True, True, {'distinct_pids_count': 3}, {}, Verdict.INCONCLUSIVE),
         ('parent_pid_not_shared', True, True, {'parent_pid_shared': False}, {}, Verdict.INCONCLUSIVE),
         ('started_before_fault_false', True, True, {'started_before_fault_proven': False}, {}, Verdict.INCONCLUSIVE),
-        ('no_oom_kill', True, True, {'oom_kill_delta': 0}, {}, Verdict.INCONCLUSIVE),
+        ('no_oom_kill', True, True, {'oom_kill': OomKillCounterRead(delta=0)}, {}, Verdict.INCONCLUSIVE),
         ('oom_group_kill', True, True, {'oom_group_kill_delta': 1}, {}, Verdict.INCONCLUSIVE),
-        ('container_exit_137_without_oom_inconclusive', True, True, {'worker_running_throughout': False, 'worker_exit_code': 137, 'oom_kill_delta': 0}, {}, Verdict.INCONCLUSIVE),
-        ('container_exit_1_with_oom_inconclusive', True, True, {'worker_running_throughout': False, 'worker_exit_code': 1, 'oom_kill_delta': 1}, {}, Verdict.INCONCLUSIVE),
-        ('container_exit_137_with_oom_red', True, True, {'worker_running_throughout': False, 'worker_exit_code': 137, 'oom_kill_delta': 1}, {}, Verdict.RED),
-        ('watchdog_without_oom_inconclusive', True, True, {'watchdog_triggered': True, 'oom_kill_delta': 0}, {}, Verdict.INCONCLUSIVE),
-        ('watchdog_with_oom_red', True, True, {'watchdog_triggered': True, 'oom_kill_delta': 1}, {}, Verdict.RED),
+        ('container_exit_137_without_oom_inconclusive', True, True, {'worker_running_throughout': False, 'worker_exit_code': 137, 'oom_kill': OomKillCounterRead(delta=0)}, {}, Verdict.INCONCLUSIVE),
+        ('container_exit_1_with_oom_inconclusive', True, True, {'worker_running_throughout': False, 'worker_exit_code': 1, 'oom_kill': OomKillCounterRead(delta=1)}, {}, Verdict.INCONCLUSIVE),
+        ('container_exit_137_with_oom_red', True, True, {'worker_running_throughout': False, 'worker_exit_code': 137, 'oom_kill': OomKillCounterRead(delta=1)}, {}, Verdict.RED),
+        ('exit_137_not_read_docker_oom_red', True, True, {'worker_running_throughout': False, 'worker_exit_code': 137, 'oom_kill': OomKillCounterNotReadAfterStop(), 'worker_docker_oom_killed': True}, {}, Verdict.RED),
+        ('exit_137_not_read_no_docker_oom_inconclusive', True, True, {'worker_running_throughout': False, 'worker_exit_code': 137, 'oom_kill': OomKillCounterNotReadAfterStop(), 'worker_docker_oom_killed': False}, {}, Verdict.INCONCLUSIVE),
+        ('exit_1_not_read_docker_oom_inconclusive', True, True, {'worker_running_throughout': False, 'worker_exit_code': 1, 'oom_kill': OomKillCounterNotReadAfterStop(), 'worker_docker_oom_killed': True}, {}, Verdict.INCONCLUSIVE),
+        ('running_not_read_inconclusive', True, True, {'oom_kill': OomKillCounterNotReadAfterStop()}, {}, Verdict.INCONCLUSIVE),
+        ('watchdog_without_oom_inconclusive', True, True, {'watchdog_triggered': True, 'oom_kill': OomKillCounterRead(delta=0)}, {}, Verdict.INCONCLUSIVE),
+        ('watchdog_with_oom_red', True, True, {'watchdog_triggered': True, 'oom_kill': OomKillCounterRead(delta=1)}, {}, Verdict.RED),
         ('zero_metrics_scrapes', True, True, {'metrics_scrape_ok_count': 0}, {}, Verdict.INCONCLUSIVE),
         ('final_scrape_failed_with_zero_replaced_inconclusive', True, True, {'children_replaced_delta': 0, 'metrics_final_scrape_ok': False}, {}, Verdict.INCONCLUSIVE),
         ('final_scrape_failed_with_replaced_ge_1_green', True, True, {'children_replaced_delta': 1, 'metrics_final_scrape_ok': False}, {}, Verdict.GREEN),
@@ -6504,13 +6552,17 @@ def test_decide_l06_isolated_verdict_all_paths(
         ('not_colocated', True, True, {'shared_distinct_pids_count': 2}, {}, Verdict.INCONCLUSIVE),
         ('parent_pid_not_shared', True, True, {'parent_pid_shared': False}, {}, Verdict.INCONCLUSIVE),
         ('started_before_fault_false', True, True, {'started_before_fault_proven': False}, {}, Verdict.INCONCLUSIVE),
-        ('no_oom_kill', True, True, {'oom_kill_delta': 0}, {}, Verdict.INCONCLUSIVE),
+        ('no_oom_kill', True, True, {'oom_kill': OomKillCounterRead(delta=0)}, {}, Verdict.INCONCLUSIVE),
         ('oom_group_kill', True, True, {'oom_group_kill_delta': 1}, {}, Verdict.INCONCLUSIVE),
-        ('container_exit_137_without_oom_inconclusive', True, True, {'worker_running_throughout': False, 'worker_exit_code': 137, 'oom_kill_delta': 0}, {}, Verdict.INCONCLUSIVE),
-        ('container_exit_1_with_oom_inconclusive', True, True, {'worker_running_throughout': False, 'worker_exit_code': 1, 'oom_kill_delta': 1}, {}, Verdict.INCONCLUSIVE),
-        ('container_exit_137_with_oom_red', True, True, {'worker_running_throughout': False, 'worker_exit_code': 137, 'oom_kill_delta': 1}, {}, Verdict.RED),
-        ('watchdog_without_oom_inconclusive', True, True, {'watchdog_triggered': True, 'oom_kill_delta': 0}, {}, Verdict.INCONCLUSIVE),
-        ('watchdog_with_oom_red', True, True, {'watchdog_triggered': True, 'oom_kill_delta': 1}, {}, Verdict.RED),
+        ('container_exit_137_without_oom_inconclusive', True, True, {'worker_running_throughout': False, 'worker_exit_code': 137, 'oom_kill': OomKillCounterRead(delta=0)}, {}, Verdict.INCONCLUSIVE),
+        ('container_exit_1_with_oom_inconclusive', True, True, {'worker_running_throughout': False, 'worker_exit_code': 1, 'oom_kill': OomKillCounterRead(delta=1)}, {}, Verdict.INCONCLUSIVE),
+        ('container_exit_137_with_oom_red', True, True, {'worker_running_throughout': False, 'worker_exit_code': 137, 'oom_kill': OomKillCounterRead(delta=1)}, {}, Verdict.RED),
+        ('exit_137_not_read_docker_oom_red', True, True, {'worker_running_throughout': False, 'worker_exit_code': 137, 'oom_kill': OomKillCounterNotReadAfterStop(), 'worker_docker_oom_killed': True}, {}, Verdict.RED),
+        ('exit_137_not_read_no_docker_oom_inconclusive', True, True, {'worker_running_throughout': False, 'worker_exit_code': 137, 'oom_kill': OomKillCounterNotReadAfterStop(), 'worker_docker_oom_killed': False}, {}, Verdict.INCONCLUSIVE),
+        ('exit_1_not_read_docker_oom_inconclusive', True, True, {'worker_running_throughout': False, 'worker_exit_code': 1, 'oom_kill': OomKillCounterNotReadAfterStop(), 'worker_docker_oom_killed': True}, {}, Verdict.INCONCLUSIVE),
+        ('running_not_read_inconclusive', True, True, {'oom_kill': OomKillCounterNotReadAfterStop()}, {}, Verdict.INCONCLUSIVE),
+        ('watchdog_without_oom_inconclusive', True, True, {'watchdog_triggered': True, 'oom_kill': OomKillCounterRead(delta=0)}, {}, Verdict.INCONCLUSIVE),
+        ('watchdog_with_oom_red', True, True, {'watchdog_triggered': True, 'oom_kill': OomKillCounterRead(delta=1)}, {}, Verdict.RED),
         ('zero_metrics_scrapes', True, True, {'metrics_scrape_ok_count': 0}, {}, Verdict.INCONCLUSIVE),
         ('final_scrape_failed_zero_replaced_inconclusive', True, True, {'children_replaced_delta': 0, 'metrics_final_scrape_ok': False}, {}, Verdict.INCONCLUSIVE),
         ('too_few_livez_ok', True, True, {'worker_livez_ok_count': 1, 'worker_livez_probe_failed_count': 3}, {}, Verdict.INCONCLUSIVE),
@@ -7677,6 +7729,687 @@ def test_l1_lock_extract_error_code_str_reads_task_error_code() -> None:
     assert _extract_error_code_str(err_str) == 'CUSTOM_CODE'
 
 
+def test_l18_constants_roles_and_bounds_match_core() -> None:
+    import re
+
+    from horsies import Horsies
+
+    from faults.tier1.app.config import (
+        CANCEL_GRACE_MS,
+        CANCEL_REQUEST_BOUND_MS,
+        DEFAULT_BOUNDS_TIMING,
+        FAST_TIMING,
+        L18_CANCEL_GRACE_MS,
+        RUN_CLAIM_STATES_CHECKOUT_WAIT_MS,
+        RUN_CLAIM_STATES_STATEMENT_BOUND_MS,
+        WORST_END_AFTER_DEADLINE_MS,
+        build_app_config,
+        resolve_l18_role_config,
+    )
+    from faults.tier1.tests.test_l18_peer_threshold_claim_lost import (
+        derive_l18_detection_bound_s,
+        derive_l18_grace_kill_after_cancel_bounds_s,
+        derive_l18_grace_kill_after_unlock_upper_bound_s,
+        derive_l18_immediate_kill_upper_bound_s,
+        derive_l18_livez_plan,
+        derive_l18_lock_hold_window,
+        derive_l18_overlap_upper_bound_s,
+        derive_l18_row_total_timeout_s,
+    )
+
+    claim_states_rs = (
+        REPO_ROOT / 'core' / 'src' / 'broker' / 'run_claim_states.rs'
+    ).read_text(encoding='utf-8')
+    co_match = re.search(
+        r'const RUN_CLAIM_STATES_CHECKOUT_WAIT:\s*Duration\s*=\s*Duration::from_secs\((\d+)\)',
+        claim_states_rs,
+    )
+    stmt_match = re.search(
+        r'const RUN_CLAIM_STATES_STATEMENT_BOUND:\s*Duration\s*=\s*Duration::from_secs\((\d+)\)',
+        claim_states_rs,
+    )
+    assert co_match is not None and int(co_match.group(1)) * 1_000 == RUN_CLAIM_STATES_CHECKOUT_WAIT_MS
+    assert stmt_match is not None and int(stmt_match.group(1)) * 1_000 == RUN_CLAIM_STATES_STATEMENT_BOUND_MS
+
+    statement_rs = (REPO_ROOT / 'core' / 'src' / 'db' / 'statement.rs').read_text(encoding='utf-8')
+    req_match = re.search(
+        r'pub const CANCEL_REQUEST_BOUND:\s*Duration\s*=\s*Duration::from_secs\((\d+)\)',
+        statement_rs,
+    )
+    grace_match = re.search(
+        r'pub const CANCEL_GRACE:\s*Duration\s*=\s*Duration::from_secs\((\d+)\)',
+        statement_rs,
+    )
+    assert req_match is not None and int(req_match.group(1)) * 1_000 == CANCEL_REQUEST_BOUND_MS
+    assert grace_match is not None and int(grace_match.group(1)) * 1_000 == CANCEL_GRACE_MS
+    assert WORST_END_AFTER_DEADLINE_MS == CANCEL_REQUEST_BOUND_MS + CANCEL_GRACE_MS
+    assert L18_CANCEL_GRACE_MS == 2_000
+
+    # Every (profile, role) pair must pass Horsies static check(live=False) with zero refusals.
+    for timing in (FAST_TIMING, DEFAULT_BOUNDS_TIMING):
+        window = derive_l18_lock_hold_window(timing)
+        assert window.peer_stale_s < window.target_hold_s < window.max_hold_s < window.owner_deadline_from_lock_s
+        assert window.owner_deadline_from_lock_s == window.owner_w_s
+        lagged = derive_l18_lock_hold_window(timing, beat_to_lock_lag_s=2.5)
+        assert lagged.owner_deadline_from_lock_s == round(window.owner_w_s - 2.5, 3)
+        assert lagged.max_hold_s < window.max_hold_s
+
+        livez_plan = derive_l18_livez_plan(window.target_hold_s)
+        assert livez_plan.interval_s >= 5.0
+        assert livez_plan.min_samples >= 3
+
+        det = derive_l18_detection_bound_s(timing)
+        overlap_up = derive_l18_overlap_upper_bound_s(timing)
+        imm_up = derive_l18_immediate_kill_upper_bound_s(timing)
+        grace_up = derive_l18_grace_kill_after_unlock_upper_bound_s(timing)
+        assert 0.0 < det < overlap_up < imm_up < grace_up < derive_l18_row_total_timeout_s(timing)
+        assert overlap_up == round(det + 2.0, 3)
+
+        for role in ('owner', 'peer'):
+            cfg = resolve_l18_role_config(timing, role)
+            assert cfg.role == role
+            app_cfg = build_app_config(
+                db_url='postgresql://u:p@postgres:5432/horsies_faults',
+                session_db_url='postgresql://u:p@postgres:5432/horsies_faults',
+                profile_name=timing.name,
+                l18_role=role,
+            )
+            report = Horsies(app_cfg).check(live=False)
+            assert not report.refusals, f'L18 {timing.name}/{role} refused: {report.refusals}'
+
+    lo, hi = derive_l18_grace_kill_after_cancel_bounds_s()
+    assert (lo, hi) == (1.75, 3.0)
+    with pytest.raises(ValueError, match='FAULT_L18_ROLE'):
+        resolve_l18_role_config(FAST_TIMING, 'unknown')
+
+
+def test_l18_observations_have_zero_defaults() -> None:
+    from dataclasses import MISSING, fields
+
+    from faults.tier1.harness.verdicts import L18GraceObservation, L18ImmediateObservation
+
+    for cls in (L18ImmediateObservation, L18GraceObservation):
+        for f in fields(cls):
+            assert f.default is MISSING, f'{cls.__name__}.{f.name} must not have a default'
+            assert f.default_factory is MISSING, f'{cls.__name__}.{f.name} must not have a default_factory'
+
+
+def _clean_l18_immediate_obs() -> Any:
+    from faults.tier1.harness.verdicts import HttpProbeOutcome, L18ImmediateObservation
+
+    return L18ImmediateObservation(
+        owner_hostname='owner-host',
+        peer_hostname='peer-host',
+        owner_and_peer_distinct_hosts=True,
+        both_tasks_isolated_proven=True,
+        owner_beats_blocked_on_lock=True,
+        lock_held_s=45.2,
+        peer_stale_threshold_s=40.0,
+        owner_fail_closed_deadline_from_lock_s=59.5,
+        unlock_db_epoch=1045.2,
+        peer_running_throughout=True,
+        peer_running_after=True,
+        peer_restart_count=0,
+        peer_recovery_metrics_ok=True,
+        peer_recovery_tasks_delta=1,
+        owner_running_throughout=True,
+        owner_running_after=True,
+        owner_restart_count=0,
+        owner_container_pid_unchanged=True,
+        owner_exit_code=None,
+        owner_livez_ok_count=6,
+        owner_livez_non_200_count=0,
+        owner_livez_probe_failed_count=0,
+        min_owner_livez_samples=6,
+        owner_livez_head_ok=True,
+        owner_livez_tail_ok=True,
+        owner_livez_after=HttpProbeOutcome.OK,
+        owner_readyz_after=HttpProbeOutcome.OK,
+        owner_followup_echo_ok=True,
+        immediate_recovered_during_lock=True,
+        immediate_child_state_after=ChildProcState.GONE,
+        immediate_attempt1_finished=False,
+        immediate_kill_after_unlock_s=1.1,
+        immediate_kill_upper_bound_s=22.1,
+        immediate_status='FAILED',
+        immediate_error_code='WORKER_CRASHED',
+        immediate_attempts=(1,),
+        immediate_history_unchanged_after_unlock=True,
+        setup_failed=False,
+        post_fault_error=None,
+    )
+
+
+def _clean_l18_grace_obs() -> Any:
+    from faults.tier1.harness.verdicts import (
+        Attempt2ClaimedByPeer,
+        HttpProbeOutcome,
+        L18GraceObservation,
+    )
+
+    return L18GraceObservation(
+        owner_hostname='owner-host',
+        peer_hostname='peer-host',
+        owner_and_peer_distinct_hosts=True,
+        both_tasks_isolated_proven=True,
+        owner_beats_blocked_on_lock=True,
+        lock_held_s=45.2,
+        peer_stale_threshold_s=40.0,
+        owner_fail_closed_deadline_from_lock_s=59.5,
+        unlock_db_epoch=1045.2,
+        peer_running_throughout=True,
+        peer_running_after=True,
+        peer_restart_count=0,
+        peer_recovery_metrics_ok=True,
+        peer_recovery_tasks_delta=1,
+        owner_running_throughout=True,
+        owner_running_after=True,
+        owner_restart_count=0,
+        owner_container_pid_unchanged=True,
+        owner_exit_code=None,
+        owner_livez_ok_count=6,
+        owner_livez_non_200_count=0,
+        owner_livez_probe_failed_count=0,
+        min_owner_livez_samples=6,
+        owner_livez_head_ok=True,
+        owner_livez_tail_ok=True,
+        owner_livez_after=HttpProbeOutcome.OK,
+        owner_readyz_after=HttpProbeOutcome.OK,
+        owner_followup_echo_ok=True,
+        grace_recovered_during_lock=True,
+        attempt1_stale_db_epoch=1040.5,
+        attempt2_claim=Attempt2ClaimedByPeer(
+            at_db_epoch=1041.0,
+            worker_id='peer-id',
+            worker_hostname='peer-host',
+            status='RUNNING',
+        ),
+        attempt1_worker_hostname='owner-host',
+        attempt2_worker_hostname='peer-host',
+        attempt2_started_db_epoch=1041.2,
+        grace_old_child_alive_at_attempt2_start=True,
+        grace_child_state_after=ChildProcState.GONE,
+        grace_first_gone_db_epoch=1048.4,
+        grace_overlap_upper_bound_s=21.0,
+        grace_attempt1_finished=False,
+        grace_cancel_seen=True,
+        grace_cancel_cause='CLAIM_LOST',
+        grace_cancel_db_epoch=1046.3,
+        grace_kill_after_unlock_s=3.2,
+        grace_kill_after_unlock_upper_bound_s=24.1,
+        grace_kill_after_cancel_s=2.1,
+        grace_kill_after_cancel_lower_bound_s=1.75,
+        grace_kill_after_cancel_upper_bound_s=3.0,
+        grace_final_status='COMPLETED',
+        grace_attempts=(1, 2),
+        grace_committed_attempts=(2,),
+        grace_refused_attempts=(),
+        grace_unfenced_attempts=(2,),
+        setup_failed=False,
+        post_fault_error=None,
+    )
+
+
+@pytest.mark.parametrize(
+    ('overrides', 'expected_verdict', 'expected_reason'),
+    [
+        ({}, Verdict.GREEN, 'all_checks_passed'),
+        ({'setup_failed': True}, Verdict.SETUP_FAILED, 'setup_failed'),
+        ({'post_fault_error': 'TimeoutError: lock lost'}, Verdict.INCONCLUSIVE, 'post_fault_harness_error'),
+        ({'owner_and_peer_distinct_hosts': False}, Verdict.INCONCLUSIVE, 'topology_or_mode_not_proven'),
+        ({'both_tasks_isolated_proven': False}, Verdict.INCONCLUSIVE, 'topology_or_mode_not_proven'),
+        ({'owner_beats_blocked_on_lock': False}, Verdict.INCONCLUSIVE, 'lock_precondition_not_met'),
+        ({'lock_held_s': 39.9}, Verdict.INCONCLUSIVE, 'lock_precondition_not_met'),
+        ({'lock_held_s': 60.0}, Verdict.INCONCLUSIVE, 'lock_held_past_owner_deadline'),
+        # Owner fail-closed MUST produce RED even when /livez, /readyz, and child probes fail.
+        (
+            {
+                'owner_running_after': False,
+                'owner_exit_code': 77,
+                'owner_livez_probe_failed_count': 3,
+                'owner_livez_after': 'PROBE_FAILED',
+                'owner_readyz_after': 'PROBE_FAILED',
+                'immediate_child_state_after': ChildProcState.PROBE_FAILED,
+            },
+            Verdict.RED,
+            'owner_failed_closed',
+        ),
+        ({'owner_running_throughout': False}, Verdict.RED, 'owner_failed_closed'),
+        ({'owner_restart_count': 1}, Verdict.RED, 'owner_failed_closed'),
+        ({'owner_container_pid_unchanged': False}, Verdict.RED, 'owner_failed_closed'),
+        ({'peer_running_throughout': False}, Verdict.INCONCLUSIVE, 'peer_failed_closed'),
+        ({'peer_running_after': False}, Verdict.INCONCLUSIVE, 'peer_failed_closed'),
+        ({'peer_restart_count': 1}, Verdict.INCONCLUSIVE, 'peer_failed_closed'),
+        ({'peer_recovery_metrics_ok': False}, Verdict.INCONCLUSIVE, 'peer_pass_not_proven'),
+        ({'peer_recovery_tasks_delta': 0}, Verdict.INCONCLUSIVE, 'peer_pass_not_proven'),
+        ({'owner_livez_probe_failed_count': 1}, Verdict.INCONCLUSIVE, 'owner_probe_failed'),
+        ({'owner_livez_after': 'PROBE_FAILED'}, Verdict.INCONCLUSIVE, 'owner_probe_failed'),
+        ({'owner_readyz_after': 'NOT_SAMPLED'}, Verdict.INCONCLUSIVE, 'owner_probe_failed'),
+        ({'owner_livez_ok_count': 2}, Verdict.INCONCLUSIVE, 'owner_livez_insufficient'),
+        ({'owner_livez_head_ok': False}, Verdict.INCONCLUSIVE, 'owner_livez_insufficient'),
+        ({'owner_livez_tail_ok': False}, Verdict.INCONCLUSIVE, 'owner_livez_insufficient'),
+        ({'immediate_recovered_during_lock': False}, Verdict.INCONCLUSIVE, 'lock_precondition_not_met'),
+        ({'unlock_db_epoch': None}, Verdict.INCONCLUSIVE, 'lock_precondition_not_met'),
+        ({'immediate_child_state_after': ChildProcState.PROBE_FAILED}, Verdict.INCONCLUSIVE, 'child_probe_failed'),
+        ({'immediate_child_state_after': ChildProcState.NOT_SAMPLED}, Verdict.INCONCLUSIVE, 'child_probe_failed'),
+        ({'immediate_history_unchanged_after_unlock': None}, Verdict.INCONCLUSIVE, 'cancel_or_kill_clock_unproven'),
+        ({'immediate_kill_after_unlock_s': None}, Verdict.INCONCLUSIVE, 'cancel_or_kill_clock_unproven'),
+        ({'owner_livez_non_200_count': 1}, Verdict.RED, 'product_defect'),
+        ({'owner_livez_after': 'NOT_OK_STATUS'}, Verdict.RED, 'product_defect'),
+        ({'owner_readyz_after': 'NOT_OK_STATUS'}, Verdict.RED, 'product_defect'),
+        ({'owner_followup_echo_ok': False}, Verdict.RED, 'product_defect'),
+        ({'immediate_child_state_after': ChildProcState.RUNNING, 'immediate_kill_after_unlock_s': None}, Verdict.RED, 'product_defect'),
+        ({'immediate_child_state_after': ChildProcState.STOPPED_OR_ZOMBIE, 'immediate_kill_after_unlock_s': None}, Verdict.RED, 'product_defect'),
+        ({'immediate_attempt1_finished': True}, Verdict.RED, 'product_defect'),
+        ({'immediate_kill_after_unlock_s': 25.0}, Verdict.RED, 'product_defect'),
+        ({'immediate_status': 'COMPLETED'}, Verdict.RED, 'product_defect'),
+        ({'immediate_attempts': (1, 2)}, Verdict.RED, 'product_defect'),
+        ({'immediate_history_unchanged_after_unlock': False}, Verdict.RED, 'product_defect'),
+    ],
+)
+def test_decide_l18_immediate_verdict_paths(
+    overrides: dict[str, Any],
+    expected_verdict: Verdict,
+    expected_reason: str,
+) -> None:
+    from faults.tier1.harness.verdicts import HttpProbeOutcome, decide_l18_immediate_verdict
+
+    resolved = dict(overrides)
+    for k in ('owner_livez_after', 'owner_readyz_after'):
+        if isinstance(resolved.get(k), str):
+            resolved[k] = HttpProbeOutcome[resolved[k]]
+    obs = replace(_clean_l18_immediate_obs(), **resolved)
+    res = decide_l18_immediate_verdict(obs)
+    assert res.verdict is expected_verdict
+    assert res.reason == expected_reason
+    if expected_verdict in (Verdict.GREEN, Verdict.RED):
+        assert res.fault_proof is not None and 'peer_threshold_lock' in res.fault_proof
+    else:
+        assert res.fault_proof is None
+
+
+@pytest.mark.parametrize(
+    ('overrides', 'expected_verdict', 'expected_reason'),
+    [
+        ({}, Verdict.GREEN, 'all_checks_passed'),
+        ({'setup_failed': True}, Verdict.SETUP_FAILED, 'setup_failed'),
+        ({'post_fault_error': 'OSError: broken'}, Verdict.INCONCLUSIVE, 'post_fault_harness_error'),
+        ({'lock_held_s': 60.0}, Verdict.INCONCLUSIVE, 'lock_held_past_owner_deadline'),
+        # Owner fail-closed MUST produce RED even when probes fail and attempt 2 is unclaimed.
+        (
+            {
+                'owner_running_after': False,
+                'owner_exit_code': 77,
+                'owner_livez_probe_failed_count': 2,
+                'owner_livez_after': 'PROBE_FAILED',
+                'owner_readyz_after': 'PROBE_FAILED',
+                'grace_child_state_after': ChildProcState.PROBE_FAILED,
+                'attempt2_claim': 'NOT_CLAIMED',
+            },
+            Verdict.RED,
+            'owner_failed_closed',
+        ),
+        ({'peer_running_after': False}, Verdict.INCONCLUSIVE, 'peer_failed_closed'),
+        ({'peer_recovery_tasks_delta': 0}, Verdict.INCONCLUSIVE, 'peer_pass_not_proven'),
+        ({'grace_recovered_during_lock': False}, Verdict.INCONCLUSIVE, 'lock_precondition_not_met'),
+        # Owner over-claim -> RED even if later reclaimed by peer (tested via reduce below too).
+        ({'attempt2_claim': 'OWNER'}, Verdict.RED, 'owner_overclaimed_attempt_2'),
+        # Slow peer / unclaimed attempt 2 at unlock -> INCONCLUSIVE (not RED).
+        ({'attempt2_claim': 'NOT_CLAIMED'}, Verdict.INCONCLUSIVE, 'attempt_2_unclaimed_at_unlock'),
+        ({'attempt1_stale_db_epoch': None}, Verdict.INCONCLUSIVE, 'attempt_2_timing_unproven'),
+        ({'attempt2_claim': 'PEER_BEFORE_STALE'}, Verdict.INCONCLUSIVE, 'attempt_2_timing_unproven'),
+        ({'attempt2_claim': 'PEER_AFTER_UNLOCK'}, Verdict.INCONCLUSIVE, 'attempt_2_timing_unproven'),
+        ({'grace_child_state_after': ChildProcState.PROBE_FAILED}, Verdict.INCONCLUSIVE, 'child_probe_failed'),
+        ({'grace_old_child_alive_at_attempt2_start': False}, Verdict.INCONCLUSIVE, 'old_child_not_alive_at_attempt_2_start'),
+        ({'attempt2_started_db_epoch': None}, Verdict.INCONCLUSIVE, 'cancel_or_kill_clock_unproven'),
+        ({'grace_first_gone_db_epoch': None}, Verdict.INCONCLUSIVE, 'cancel_or_kill_clock_unproven'),
+        ({'grace_cancel_db_epoch': None}, Verdict.INCONCLUSIVE, 'cancel_or_kill_clock_unproven'),
+        # Overlap ceiling D + cancel_grace exceeded -> RED (overlap_exceeded_bound).
+        ({'grace_first_gone_db_epoch': 1063.0}, Verdict.RED, 'overlap_exceeded_bound'),
+        ({'grace_first_gone_db_epoch': 1040.0}, Verdict.RED, 'overlap_exceeded_bound'),
+        # STOPPED_OR_ZOMBIE is never treated as GONE -> RED.
+        (
+            {'grace_child_state_after': ChildProcState.STOPPED_OR_ZOMBIE, 'grace_first_gone_db_epoch': None, 'grace_kill_after_unlock_s': None},
+            Verdict.RED,
+            'product_defect',
+        ),
+        (
+            {'grace_child_state_after': ChildProcState.RUNNING, 'grace_first_gone_db_epoch': None, 'grace_kill_after_unlock_s': None},
+            Verdict.RED,
+            'product_defect',
+        ),
+        ({'grace_attempt1_finished': True}, Verdict.RED, 'product_defect'),
+        ({'grace_cancel_seen': False, 'grace_cancel_cause': None, 'grace_cancel_db_epoch': None, 'grace_kill_after_cancel_s': None}, Verdict.RED, 'product_defect'),
+        ({'grace_cancel_cause': 'OPERATOR'}, Verdict.RED, 'product_defect'),
+        ({'grace_kill_after_cancel_s': 1.5}, Verdict.RED, 'product_defect'),
+        ({'grace_kill_after_cancel_s': 3.5}, Verdict.RED, 'product_defect'),
+        ({'grace_kill_after_unlock_s': 25.0}, Verdict.RED, 'product_defect'),
+        ({'attempt2_worker_hostname': 'owner-host'}, Verdict.RED, 'product_defect'),
+        ({'attempt2_worker_hostname': None}, Verdict.RED, 'product_defect'),
+        ({'grace_committed_attempts': (1, 2)}, Verdict.RED, 'product_defect'),
+        ({'grace_refused_attempts': (1,)}, Verdict.RED, 'product_defect'),
+        ({'grace_unfenced_attempts': (1, 2)}, Verdict.RED, 'product_defect'),
+        ({'grace_final_status': 'FAILED'}, Verdict.RED, 'product_defect'),
+        ({'grace_attempts': (1,)}, Verdict.RED, 'product_defect'),
+    ],
+)
+def test_decide_l18_grace_verdict_paths(
+    overrides: dict[str, Any],
+    expected_verdict: Verdict,
+    expected_reason: str,
+) -> None:
+    from faults.tier1.harness.verdicts import (
+        Attempt2ClaimedByOwner,
+        Attempt2ClaimedByPeer,
+        Attempt2NotClaimed,
+        HttpProbeOutcome,
+        decide_l18_grace_verdict,
+    )
+
+    resolved = dict(overrides)
+    for k in ('owner_livez_after', 'owner_readyz_after'):
+        if isinstance(resolved.get(k), str):
+            resolved[k] = HttpProbeOutcome[resolved[k]]
+    claim_tag = resolved.get('attempt2_claim')
+    if claim_tag == 'OWNER':
+        resolved['attempt2_claim'] = Attempt2ClaimedByOwner(
+            at_db_epoch=1041.0,
+            worker_id='owner-id',
+            worker_hostname=None,
+            status='CLAIMED',
+        )
+    elif claim_tag == 'NOT_CLAIMED':
+        resolved['attempt2_claim'] = Attempt2NotClaimed()
+    elif claim_tag == 'PEER_BEFORE_STALE':
+        resolved['attempt2_claim'] = Attempt2ClaimedByPeer(
+            at_db_epoch=1039.0,
+            worker_id='peer-id',
+            worker_hostname='peer-host',
+            status='RUNNING',
+        )
+    elif claim_tag == 'PEER_AFTER_UNLOCK':
+        resolved['attempt2_claim'] = Attempt2ClaimedByPeer(
+            at_db_epoch=1046.0,
+            worker_id='peer-id',
+            worker_hostname='peer-host',
+            status='RUNNING',
+        )
+
+    obs = replace(_clean_l18_grace_obs(), **resolved)
+    res = decide_l18_grace_verdict(obs)
+    assert res.verdict is expected_verdict
+    assert res.reason == expected_reason
+    if expected_verdict in (Verdict.GREEN, Verdict.RED):
+        assert res.fault_proof is not None and 'peer_threshold_lock' in res.fault_proof
+    else:
+        assert res.fault_proof is None
+
+
+def test_l18_attempt2_claim_reducer_and_classifier() -> None:
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    from faults.tier1.harness.verdicts import (
+        Attempt2ClaimedByOwner,
+        Attempt2ClaimedByPeer,
+        Attempt2NotClaimed,
+        decide_l18_grace_verdict,
+        reduce_attempt2_claim,
+    )
+    from faults.tier1.tests.test_l18_peer_threshold_claim_lost import classify_attempt2_claim_sample
+
+    # Sticky owner over-claim: fast lease expiry + peer reclaim MUST remain RED.
+    s_none = Attempt2NotClaimed()
+    s_owner = Attempt2ClaimedByOwner(
+        at_db_epoch=1041.0, worker_id='owner-id', worker_hostname=None, status='CLAIMED',
+    )
+    s_peer = Attempt2ClaimedByPeer(
+        at_db_epoch=1045.0, worker_id='peer-id', worker_hostname='peer-host', status='RUNNING',
+    )
+    reduced = reduce_attempt2_claim(reduce_attempt2_claim(s_none, s_owner), s_peer)
+    assert reduced == s_owner
+    overclaim_res = decide_l18_grace_verdict(replace(_clean_l18_grace_obs(), attempt2_claim=reduced))
+    assert overclaim_res.verdict is Verdict.RED
+    assert overclaim_res.reason == 'owner_overclaimed_attempt_2'
+
+    # Earliest peer claim epoch is preserved.
+    s_peer_later = Attempt2ClaimedByPeer(
+        at_db_epoch=1049.0, worker_id='peer-id', worker_hostname='peer-host', status='RUNNING',
+    )
+    assert reduce_attempt2_claim(reduce_attempt2_claim(s_none, s_peer), s_peer_later) == s_peer
+
+    # Classifier catches CLAIMED owner via TaskSummary.worker_id even when worker_hostname is None.
+    det_claimed = SimpleNamespace(
+        task_row=SimpleNamespace(status='CLAIMED', retry_count=1, worker_hostname=None),
+        attempts=[SimpleNamespace(attempt=1, worker_hostname='owner-host', started_at=None)],
+    )
+    sum_owner = SimpleNamespace(status='CLAIMED', worker_id='owner-id', worker_hostname=None)
+    c_owner = classify_attempt2_claim_sample(
+        det_claimed,
+        sum_owner,
+        owner_worker_id='owner-id',
+        owner_hostname='owner-host',
+        peer_worker_id='peer-id',
+        peer_hostname='peer-host',
+        sample_db_epoch=1041.5,
+    )
+    assert isinstance(c_owner, Attempt2ClaimedByOwner)
+    assert c_owner.at_db_epoch == 1041.5
+    assert c_owner.worker_id == 'owner-id'
+
+    # Classifier recognizes peer RUNNING from attempt 2 started_at & hostname.
+    att2_ts = datetime.fromtimestamp(1042.25, tz=timezone.utc)
+    det_peer = SimpleNamespace(
+        task_row=SimpleNamespace(status='RUNNING', retry_count=1, worker_hostname='peer-host'),
+        attempts=[
+            SimpleNamespace(attempt=1, worker_hostname='owner-host', started_at=None),
+            SimpleNamespace(attempt=2, worker_hostname='peer-host', started_at=att2_ts),
+        ],
+    )
+    sum_peer = SimpleNamespace(status='RUNNING', worker_id='peer-id', worker_hostname='peer-host')
+    c_peer = classify_attempt2_claim_sample(
+        det_peer,
+        sum_peer,
+        owner_worker_id='owner-id',
+        owner_hostname='owner-host',
+        peer_worker_id='peer-id',
+        peer_hostname='peer-host',
+        sample_db_epoch=1043.0,
+    )
+    assert isinstance(c_peer, Attempt2ClaimedByPeer)
+    assert c_peer.at_db_epoch == 1042.25
+
+    # Pending task with retry_count=1 is unclaimed.
+    det_pending = SimpleNamespace(
+        task_row=SimpleNamespace(status='PENDING', retry_count=1, worker_hostname=None),
+        attempts=[],
+    )
+    sum_pending = SimpleNamespace(status='PENDING', worker_id=None, worker_hostname=None)
+    assert isinstance(
+        classify_attempt2_claim_sample(
+            det_pending,
+            sum_pending,
+            owner_worker_id='owner-id',
+            owner_hostname='owner-host',
+            peer_worker_id='peer-id',
+            peer_hostname='peer-host',
+            sample_db_epoch=1041.0,
+        ),
+        Attempt2NotClaimed,
+    )
+
+
+def test_l18_helpers_metrics_parser_and_trackers(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import asyncio
+    import urllib.error
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    from faults.tier1.app.config import FAST_TIMING
+    from faults.tier1.harness.docker_ctl import ProcStatSample
+    from faults.tier1.harness.metrics import parse_recovery_tasks
+    from faults.tier1.harness.report import BaselineReporter
+    from faults.tier1.harness.verdicts import HttpProbeOutcome, HttpProbeResult
+    from faults.tier1.tests import test_l18_peer_threshold_claim_lost as l18_mod
+
+    # parse_recovery_tasks parses Prometheus labels cleanly.
+    prom_text = (
+        '# HELP horsies_recovery_tasks_total Total recovered tasks\n'
+        '# TYPE horsies_recovery_tasks_total counter\n'
+        'horsies_recovery_tasks_total{action="running_failed"} 2\n'
+        'horsies_recovery_tasks_total{action="running_retried",role="peer"} 1\n'
+        'horsies_other_metric{action="running_failed"} 99\n'
+    )
+    assert parse_recovery_tasks(prom_text, action='running_failed') == 2
+    assert parse_recovery_tasks(prom_text, action='running_retried') == 1
+
+    # _scrape_peer_recovery_tasks calls WorkerMetricsClient.get_metrics_text().
+    from faults.tier1.harness.metrics import WorkerMetricsClient
+
+    metrics_cli = WorkerMetricsClient('http://worker-l18-peer:9100')
+    monkeypatch.setattr(metrics_cli, 'get_metrics_text', lambda: prom_text)
+    ok_scrape, counts = l18_mod._scrape_peer_recovery_tasks(metrics_cli)
+    assert ok_scrape is True and counts == {'running_failed': 2, 'running_retried': 1}
+
+    # _probe_http_endpoint maps 200 -> OK, HTTPError -> NOT_OK_STATUS, URLError -> PROBE_FAILED.
+    class _FakeResp:
+        def __init__(self, status: int) -> None:
+            self.status = status
+
+        def __enter__(self) -> _FakeResp:
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            return None
+
+    monkeypatch.setattr(l18_mod.urllib.request, 'urlopen', lambda url, timeout=2.0: _FakeResp(200))
+    assert l18_mod._probe_http_endpoint('http://x/livez').outcome is HttpProbeOutcome.OK
+
+    def _raise_http(url: str, timeout: float = 2.0) -> Any:
+        raise urllib.error.HTTPError(url, 503, 'Service Unavailable', hdrs=None, fp=None)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(l18_mod.urllib.request, 'urlopen', _raise_http)
+    r_503 = l18_mod._probe_http_endpoint('http://x/livez')
+    assert r_503.outcome is HttpProbeOutcome.NOT_OK_STATUS and r_503.status_code == 503
+
+    def _raise_url(url: str, timeout: float = 2.0) -> Any:
+        raise urllib.error.URLError('refused')
+
+    monkeypatch.setattr(l18_mod.urllib.request, 'urlopen', _raise_url)
+    assert l18_mod._probe_http_endpoint('http://x/livez').outcome is HttpProbeOutcome.PROBE_FAILED
+
+    # _attempt1_snapshot / _attempt_worker_hostname / _attempt1_finished_epoch.
+    t_fin = datetime.fromtimestamp(1040.5, tz=timezone.utc)
+    det = SimpleNamespace(
+        attempts=[
+            SimpleNamespace(
+                attempt=1, outcome='FAILED', will_retry=False, error_code='WORKER_CRASHED',
+                error_message='stale', failed_reason='BEAT_AGE', worker_hostname='owner-h',
+                started_at=None, finished_at=t_fin, phases=[],
+            ),
+        ],
+        task_row=SimpleNamespace(
+            status='FAILED', error_code='WORKER_CRASHED', failed_reason='BEAT_AGE',
+            retry_count=0, completed_at=None, failed_at=t_fin,
+        ),
+    )
+    assert l18_mod._attempt1_snapshot(det) is not None
+    assert l18_mod._attempt_worker_hostname(det, attempt=1) == 'owner-h'
+    assert l18_mod._attempt_worker_hostname(det, attempt=2) is None
+    assert l18_mod._attempt1_finished_epoch(det) == 1040.5
+
+    # _L18LivezCounter tracks head, tail, non-200, and owner_running_throughout.
+    probe_seq = iter([
+        HttpProbeResult(outcome=HttpProbeOutcome.OK, status_code=200),
+        HttpProbeResult(outcome=HttpProbeOutcome.NOT_OK_STATUS, status_code=503),
+        HttpProbeResult(outcome=HttpProbeOutcome.PROBE_FAILED),
+    ])
+    running_seq = iter([True, True, False])
+    fake_env = SimpleNamespace(
+        docker=SimpleNamespace(
+            inspect=lambda svc: SimpleNamespace(running=next(running_seq)),
+            sample_proc_stat=None,
+        ),
+        direct_db_url='postgresql://unused',
+        timing=FAST_TIMING,
+        reporter=BaselineReporter(out_dir=tmp_path / 'out', profile='fast'),
+        capture_logs=lambda row: None,
+    )
+    monkeypatch.setattr(l18_mod, '_probe_http_endpoint', lambda url: next(probe_seq))
+    counter = l18_mod._L18LivezCounter()
+    asyncio.run(counter.sample(fake_env, mark_head=True))
+    asyncio.run(counter.sample(fake_env))
+    asyncio.run(counter.sample(fake_env, mark_tail=True))
+    assert counter.ok_count == 1
+    assert counter.non_200_count == 1
+    assert counter.probe_failed_count == 1
+    assert counter.head_ok is True
+    assert counter.tail_ok is False
+    assert counter.owner_running_throughout is False
+
+    # _L18ChildTracker never maps STOPPED_OR_ZOMBIE to GONE and preserves earliest GONE.
+    proc_seq = iter([
+        ProcStatSample(state=ChildProcState.RUNNING, raw_code='S', exit_code=None),
+        ProcStatSample(state=ChildProcState.STOPPED_OR_ZOMBIE, raw_code='T', exit_code=None),
+        ProcStatSample(state=ChildProcState.GONE, raw_code=None, exit_code=None),
+        ProcStatSample(state=ChildProcState.PROBE_FAILED, raw_code=None, exit_code=None),
+    ])
+    fake_env.docker.sample_proc_stat = lambda svc, pid: next(proc_seq)
+    monkeypatch.setattr(l18_mod, 'fetch_pg_clock_epoch', lambda url: 2001.25)
+    tracker = l18_mod._L18ChildTracker(pid=42)
+    assert asyncio.run(tracker.sample(fake_env)) is ChildProcState.RUNNING
+    assert tracker.first_gone_db_epoch is None
+    assert asyncio.run(tracker.sample(fake_env)) is ChildProcState.STOPPED_OR_ZOMBIE
+    assert tracker.first_gone_db_epoch is None
+    assert asyncio.run(tracker.sample(fake_env)) is ChildProcState.GONE
+    assert tracker.first_gone_db_epoch == 2001.25
+    # Once GONE, later calls stay GONE without overwriting earliest timestamp.
+    assert asyncio.run(tracker.sample(fake_env)) is ChildProcState.GONE
+    assert tracker.first_gone_db_epoch == 2001.25
+
+    # _record_l18_setup_failed and _record_l18_post_fault_inconclusive emit both rows.
+    l18_mod._record_l18_setup_failed(fake_env, reason='boom', started=0.0, cleanup_errors=['c1'])
+    setup_rows = fake_env.reporter.ordered_rows()
+    assert [(r.row, r.verdict) for r in setup_rows] == [
+        ('L18-grace', Verdict.SETUP_FAILED),
+        ('L18-immediate', Verdict.SETUP_FAILED),
+    ]
+    assert 'c1' in setup_rows[0].summary
+    l18_mod._record_l18_post_fault_inconclusive(fake_env, reason='post', started=0.0, cleanup_errors=[])
+    post_rows = fake_env.reporter.ordered_rows()
+    assert [(r.row, r.verdict) for r in post_rows] == [
+        ('L18-grace', Verdict.INCONCLUSIVE),
+        ('L18-immediate', Verdict.INCONCLUSIVE),
+    ]
+
+
+def test_l18_manifest_and_compose_registered() -> None:
+    import tomllib
+
+    from faults.runner.resolve import _extract_fault_row_markers
+
+    manifest_path = Path(__file__).resolve().parents[2] / 'manifest.toml'
+    entries = tomllib.loads(manifest_path.read_text(encoding='utf-8')).get('entry', [])
+    by_cell_id = {(str(e['cell']), str(e['id'])): e for e in entries}
+    assert ('no-overlapping-attempts/peer-threshold', 'L18') not in by_cell_id
+    for row_id in ('L18-immediate', 'L18-grace'):
+        entry = by_cell_id[('no-overlapping-attempts/peer-threshold', row_id)]
+        assert entry['runner'] == 'harness-row'
+        assert entry['client'] == 'python'
+        assert entry['kind'] == 'ROW'
+        assert entry['requires'] == ['docker-toxiproxy']
+    markers = _extract_fault_row_markers(REPO_ROOT)
+    assert 'L18-immediate' in markers
+    assert 'L18-grace' in markers
+
+    compose_text = (TIER1_DIR / 'compose.yaml').read_text(encoding='utf-8')
+    assert 'worker-l18-owner:' in compose_text
+    assert 'worker-l18-peer:' in compose_text
+    assert 'FAULT_L18_ROLE: owner' in compose_text
+    assert 'FAULT_L18_ROLE: peer' in compose_text
+    assert not any(line.lstrip().startswith('ports:') for line in compose_text.splitlines())
+
+
 def _clean_l47_obs(driver: str = 'psycopg') -> Any:
     from faults.tier1.harness.verdicts import L47Observation
 
@@ -8171,3 +8904,374 @@ def test_l47_l48_manifest_markers_and_helpers() -> None:
     ok_errs: list[str] = []
     _restore_producer_proxy_checked(clean_env, ok_errs, label='l47')  # type: ignore[arg-type]
     assert ok_errs == []
+
+
+_CRASH_FIELDS = Attempt1RecordFields(
+    outcome='FAILED',
+    error_code='WORKER_CRASHED',
+    phases_kind='captured',
+    recorded_by_kind='recovery',
+)
+
+
+@pytest.mark.parametrize(
+    ('case_id', 'fields', 'expected'),
+    [
+        ('by_recovery', _CRASH_FIELDS, Attempt1EndRecord.CRASH_BY_RECOVERY),
+        ('by_worker', replace(_CRASH_FIELDS, recorded_by_kind='worker'), Attempt1EndRecord.CRASH_BY_WORKER),
+        ('other_error_code', replace(_CRASH_FIELDS, error_code='TASK_TIMEOUT'), Attempt1EndRecord.OTHER),
+        ('other_outcome', replace(_CRASH_FIELDS, outcome='CANCELLED'), Attempt1EndRecord.OTHER),
+        ('other_phases_kind', replace(_CRASH_FIELDS, phases_kind='absent'), Attempt1EndRecord.OTHER),
+        ('other_writer_cancel', replace(_CRASH_FIELDS, recorded_by_kind='cancel'), Attempt1EndRecord.OTHER),
+        ('no_writer', replace(_CRASH_FIELDS, recorded_by_kind=None), Attempt1EndRecord.OTHER),
+        ('missing_row', None, Attempt1EndRecord.MISSING),
+    ],
+    ids=lambda val: val if isinstance(val, str) else '',
+)
+def test_classify_attempt1_end_record(
+    case_id: str,
+    fields: Attempt1RecordFields | None,
+    expected: Attempt1EndRecord,
+) -> None:
+    assert classify_attempt1_end_record(fields) is expected
+
+
+def test_attempt1_record_fields_reads_the_public_attributes() -> None:
+    class _Writer:
+        kind = 'worker'
+
+    class _Phases:
+        kind = 'captured'
+        recorded_by = _Writer()
+
+    class _Attempt:
+        outcome = 'FAILED'
+        error_code = 'WORKER_CRASHED'
+        phases = _Phases()
+
+    fields = attempt1_record_fields(_Attempt())
+    assert fields == Attempt1RecordFields('FAILED', 'WORKER_CRASHED', 'captured', 'worker')
+    assert attempt1_record_fields(None) is None
+
+
+def test_l44_accepts_only_the_recovery_record() -> None:
+    from faults.tier1.harness.verdicts import L44_ACCEPTED_ATTEMPT1_RECORDS
+
+    assert L44_ACCEPTED_ATTEMPT1_RECORDS == frozenset({Attempt1EndRecord.CRASH_BY_RECOVERY})
+
+
+class _FakeProbeClient:
+    """Scripted /livez and /readyz answers. The last readyz answer repeats."""
+
+    def __init__(self, readyz_answers: list[Any], livez_status: int = 200) -> None:
+        self._readyz_answers = readyz_answers
+        self._livez_status = livez_status
+        self.readyz_calls = 0
+
+    def get_livez(self) -> Any:
+        from faults.tier1.harness.metrics import WorkerProbeResponse
+
+        return WorkerProbeResponse(status=self._livez_status, body='ok\n')
+
+    def get_readyz(self) -> Any:
+        index = min(self.readyz_calls, len(self._readyz_answers) - 1)
+        self.readyz_calls += 1
+        return self._readyz_answers[index]
+
+
+class _FakeClock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+def _readyz(status: int, body: str) -> Any:
+    from faults.tier1.harness.metrics import WorkerProbeResponse
+
+    return WorkerProbeResponse(status=status, body=body)
+
+
+_L6_STARTS = _readyz(503, 'not ready: the worker starts\n')
+
+
+def _run_l6_poll(
+    client: _FakeProbeClient,
+    *,
+    timeout_s: float = 2.0,
+    post_oom: bool = False,
+) -> tuple[Any, _FakeClock]:
+    from faults.tier1.tests.test_l06_child_oom import (
+        L6_POST_OOM_WAIT_BODIES,
+        L6_STARTUP_WAIT_BODIES,
+        _poll_livez_and_readyz,
+    )
+
+    clock = _FakeClock()
+    result = _poll_livez_and_readyz(
+        client,  # type: ignore[arg-type]
+        timeout_s=timeout_s,
+        wait_bodies=L6_POST_OOM_WAIT_BODIES if post_oom else L6_STARTUP_WAIT_BODIES,
+        poll_s=0.5,
+        sleep=clock.sleep,
+        monotonic=clock.monotonic,
+    )
+    return result, clock
+
+
+def test_l6_poll_ready_after_two_starting_answers() -> None:
+    from faults.tier1.tests.test_l06_child_oom import ReadyPollOutcome
+
+    client = _FakeProbeClient([_L6_STARTS, _L6_STARTS, _readyz(200, 'ready\n')])
+    result, _ = _run_l6_poll(client)
+    assert result.outcome is ReadyPollOutcome.READY
+    assert client.readyz_calls == 3
+
+
+def test_l6_poll_starting_until_bound_is_a_bound_outcome() -> None:
+    from faults.tier1.tests.test_l06_child_oom import ReadyPollOutcome
+
+    client = _FakeProbeClient([_L6_STARTS])
+    result, clock = _run_l6_poll(client, timeout_s=2.0)
+    assert result.outcome is ReadyPollOutcome.WAITING_AT_BOUND
+    assert result.body == 'not ready: the worker starts\n'
+    assert clock.now >= 2.0
+
+
+def test_l6_poll_other_503_body_fails_at_once() -> None:
+    from faults.tier1.tests.test_l06_child_oom import ReadyPollOutcome
+
+    client = _FakeProbeClient([_readyz(503, 'not ready: no child serves\n')])
+    result, clock = _run_l6_poll(client)
+    assert result.outcome is ReadyPollOutcome.NOT_READY
+    assert result.body == 'not ready: no child serves\n'
+    assert client.readyz_calls == 1
+    assert clock.now == 0.0
+
+
+_L6_NO_CHILD = _readyz(503, 'not ready: no child serves\n')
+
+
+def test_l6_post_oom_poll_waits_through_no_child_serves_then_ready() -> None:
+    from faults.tier1.tests.test_l06_child_oom import ReadyPollOutcome
+
+    client = _FakeProbeClient([_L6_NO_CHILD, _L6_NO_CHILD, _readyz(200, 'ready\n')])
+    result, _ = _run_l6_poll(client, post_oom=True)
+    assert result.outcome is ReadyPollOutcome.READY
+    assert client.readyz_calls == 3
+
+
+def test_l6_post_oom_poll_no_child_serves_until_the_bound() -> None:
+    from faults.tier1.tests.test_l06_child_oom import ReadyPollOutcome
+
+    result, clock = _run_l6_poll(_FakeProbeClient([_L6_NO_CHILD]), post_oom=True)
+    assert result.outcome is ReadyPollOutcome.WAITING_AT_BOUND
+    assert result.body == 'not ready: no child serves\n'
+    assert clock.now >= 2.0
+
+
+def test_l6_post_oom_poll_other_503_body_fails_at_once() -> None:
+    from faults.tier1.tests.test_l06_child_oom import ReadyPollOutcome
+
+    client = _FakeProbeClient([_readyz(503, 'not ready: the pools of the worker failed\n')])
+    result, _ = _run_l6_poll(client, post_oom=True)
+    assert result.outcome is ReadyPollOutcome.NOT_READY
+    assert client.readyz_calls == 1
+
+
+def test_l6_startup_poll_does_not_wait_through_no_child_serves() -> None:
+    from faults.tier1.tests.test_l06_child_oom import ReadyPollOutcome
+
+    result, _ = _run_l6_poll(_FakeProbeClient([_L6_NO_CHILD]))
+    assert result.outcome is ReadyPollOutcome.NOT_READY
+
+
+def test_l6_poll_livez_not_ok_fails_at_once() -> None:
+    from faults.tier1.tests.test_l06_child_oom import ReadyPollOutcome
+
+    client = _FakeProbeClient([_L6_STARTS], livez_status=503)
+    result, _ = _run_l6_poll(client)
+    assert result.outcome is ReadyPollOutcome.LIVEZ_NOT_OK
+    assert client.readyz_calls == 0
+
+
+def test_l6_poll_transport_error_is_probe_failed() -> None:
+    from faults.tier1.tests.test_l06_child_oom import ReadyPollOutcome
+
+    class _Broken(_FakeProbeClient):
+        def get_readyz(self) -> Any:
+            raise OSError('refused')
+
+    result, _ = _run_l6_poll(_Broken([_L6_STARTS]))
+    assert result.outcome is ReadyPollOutcome.PROBE_FAILED
+    assert 'refused' in (result.error or '')
+
+
+@pytest.mark.parametrize(
+    ('outcome_name', 'expected'),
+    [
+        ('READY', 'OK'),
+        ('WAITING_AT_BOUND', 'NOT_OK_STATUS'),
+        ('NOT_READY', 'NOT_OK_STATUS'),
+        ('LIVEZ_NOT_OK', 'NOT_OK_STATUS'),
+        ('PROBE_FAILED', 'PROBE_FAILED'),
+    ],
+)
+def test_l6_ready_poll_maps_to_probe_outcome(outcome_name: str, expected: str) -> None:
+    from faults.tier1.tests.test_l06_child_oom import (
+        ReadyPollOutcome,
+        ReadyPollResult,
+        _ready_poll_as_probe_result,
+    )
+
+    result = _ready_poll_as_probe_result(ReadyPollResult(ReadyPollOutcome[outcome_name]))
+    assert result.outcome.value == expected
+def test_l39b_main_pool_wait_covers_claimer_heartbeat() -> None:
+    from faults.tier1.app.config import DEFAULT_BOUNDS_TIMING, FAST_TIMING
+    from faults.tier1.harness.verdicts import L39B_RECONNECT_MARGIN_S, l39b_main_pool_wait_s
+
+    for timing in (FAST_TIMING, DEFAULT_BOUNDS_TIMING):
+        heartbeat_s = timing.claimer_heartbeat_interval_ms / 1000.0
+        wait_s = l39b_main_pool_wait_s(timing)
+        assert wait_s > heartbeat_s
+        assert wait_s == heartbeat_s + timing.effective_connect_timeout_s + L39B_RECONNECT_MARGIN_S
+    # The former 15 s literal was shorter than the default-bounds claimer heartbeat.
+    assert l39b_main_pool_wait_s(DEFAULT_BOUNDS_TIMING) > 30.0
+
+
+def test_l39b_probe_start_names_the_gate() -> None:
+    from faults.tier1.harness.verdicts import L39BProbeStart, l39b_probe_start_summary
+
+    started = l39b_probe_start_summary(
+        L39BProbeStart.STARTED,
+        main_pool_wait_s=45.0,
+        worker_exit_code=None,
+    )
+    assert started == 'probe_start=STARTED'
+    not_seen = l39b_probe_start_summary(
+        L39BProbeStart.MAIN_POOL_NOT_SEEN,
+        main_pool_wait_s=45.0,
+        worker_exit_code=None,
+    )
+    assert 'MAIN_POOL_NOT_SEEN' in not_seen and '45s' in not_seen and 'livez' not in not_seen
+    exited = l39b_probe_start_summary(
+        L39BProbeStart.WORKER_EXITED,
+        main_pool_wait_s=45.0,
+        worker_exit_code=79,
+    )
+    assert 'WORKER_EXITED' in exited and 'exit=79' in exited
+
+
+def test_end_send_wait_pinned_to_core() -> None:
+    import re
+    from pathlib import Path
+
+    from faults.tier1.app import config as cfg
+
+    repo_root = Path(__file__).resolve().parents[3]
+    rs = (repo_root / 'core' / 'src' / 'worker' / 'end_write_span.rs').read_text(encoding='utf-8')
+    assert (
+        f'pub(crate) const END_SEND_FIRST_WAIT: Duration = '
+        f'Duration::from_millis({cfg.END_SEND_FIRST_WAIT_MS});'
+    ) in rs
+    assert 'pub(crate) const END_SEND_LONGEST_WAIT: Duration = LIVENESS_PROBE_INTERVAL;' in rs
+    liveness_rs = (repo_root / 'core' / 'src' / 'worker' / 'liveness.rs').read_text(encoding='utf-8')
+    probe = re.search(
+        r'pub const LIVENESS_PROBE_INTERVAL: Duration = Duration::from_secs\((\d+)\);',
+        liveness_rs,
+    )
+    assert probe is not None
+    assert int(probe.group(1)) * 1_000 == cfg.END_SEND_LONGEST_WAIT_MS
+    assert tuple(cfg.end_send_wait_s(n) for n in range(1, 7)) == (0.5, 1.0, 2.0, 4.0, 5.0, 5.0)
+
+    exec_rs = (repo_root / 'core' / 'src' / 'worker' / 'execution.rs').read_text(encoding='utf-8')
+    assert f'const PHASE_RETRY_BASE_DELAY_S: f64 = {cfg.PHASE2_RETRY_BASE_DELAY_S};' in exec_rs
+    assert f'const PHASE_RETRY_MAX_DELAY_S: f64 = {cfg.PHASE2_RETRY_MAX_DELAY_S};' in exec_rs
+    assert tuple(cfg.phase2_retry_delay_s(n) for n in range(1, 4)) == (0.5, 1.0, 2.0)
+
+
+def test_l36_reset_bound_holds_a_fourth_send() -> None:
+    from faults.tier1.app.config import DEFAULT_BOUNDS_TIMING, FAST_TIMING, end_send_wait_s
+    from faults.tier1.harness.l36_helpers import (
+        WorkflowResetBoundError,
+        l36_workflow_reset_bound_s,
+    )
+
+    three_sends_s = sum(end_send_wait_s(n) for n in (1, 2, 3))
+    assert three_sends_s == 3.5
+    for timing in (FAST_TIMING, DEFAULT_BOUNDS_TIMING):
+        bound_s = l36_workflow_reset_bound_s(timing)
+        assert bound_s > three_sends_s
+        assert bound_s < min(timing.held_span_s, timing.fail_closed_window_s)
+
+    too_short = replace(FAST_TIMING, running_stale_threshold_ms=20_000)
+    with pytest.raises(WorkflowResetBoundError, match='fast'):
+        l36_workflow_reset_bound_s(too_short)
+
+
+def test_count_iso_workflows_overlapped_fourth_send() -> None:
+    from types import SimpleNamespace
+
+    from faults.tier1.app.config import DEFAULT_BOUNDS_TIMING
+    from faults.tier1.harness.l36_helpers import (
+        count_iso_workflows_overlapped,
+        l36_workflow_reset_bound_s,
+    )
+
+    inject = 1_000.0
+    wf = SimpleNamespace(
+        nodes=[
+            SimpleNamespace(
+                node_id='step_b',
+                node_index=1,
+                completed_at=datetime.fromtimestamp(inject + 3.6, tz=timezone.utc),
+            ),
+        ],
+    )
+    bound_s = l36_workflow_reset_bound_s(DEFAULT_BOUNDS_TIMING)
+    assert count_iso_workflows_overlapped([wf], start_wall=inject, end_wall=inject + bound_s) == 1  # type: ignore[arg-type]
+    assert count_iso_workflows_overlapped([wf], start_wall=inject, end_wall=inject + 3.5) == 0  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize('kind', ['isolated', 'shared_async'])
+def test_l06_stopped_container_without_kill_proof_names_the_oom_gate(kind: str) -> None:
+    from faults.tier1.harness.verdicts import (
+        L6IsolatedRowObservation,
+        L6SharedAsyncRowObservation,
+        decide_l06_isolated_verdict,
+        decide_l06_shared_async_verdict,
+    )
+
+    iso, sa = _sample_l6_base()
+    stopped = {
+        'worker_running_throughout': False,
+        'worker_exit_code': 137,
+        'oom_kill': OomKillCounterNotReadAfterStop(),
+        'worker_docker_oom_killed': False,
+    }
+    if kind == 'isolated':
+        dec = decide_l06_isolated_verdict(L6IsolatedRowObservation(
+            cgroup_safety_proven=True, sole_worker_proven=True, memory_max_bytes=1 << 30,
+            swap_max_bytes=0, oom_group=0, case=replace(iso, **stopped),
+        ))
+    else:
+        dec = decide_l06_shared_async_verdict(L6SharedAsyncRowObservation(
+            cgroup_safety_proven=True, sole_worker_proven=True, memory_max_bytes=1 << 30,
+            swap_max_bytes=0, oom_group=0, case=replace(sa, **stopped),
+        ))
+    assert dec.verdict is Verdict.INCONCLUSIVE
+    assert dec.reason is not None
+    assert 'oom_kill=not_read_after_stop' in dec.reason
+    assert 'docker_oom_killed=False' in dec.reason
+
+
+def test_l06_counter_type_after_container_stop() -> None:
+    from faults.tier1.tests.test_l06_child_oom import _oom_kill_counter
+
+    assert _oom_kill_counter(0, container_stopped=True) == OomKillCounterNotReadAfterStop()
+    assert _oom_kill_counter(2, container_stopped=True) == OomKillCounterRead(delta=2)
+    assert _oom_kill_counter(0, container_stopped=False) == OomKillCounterRead(delta=0)

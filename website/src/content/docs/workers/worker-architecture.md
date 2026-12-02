@@ -69,6 +69,29 @@ Each isolated child holds one task, so a failure stays with that task. A shared 
 | A task holds the GIL in C code | Its runner heartbeats continue: the worker process writes them, so the reaper does not fail the task |
 | The worker cannot write runner heartbeats for half of `running_stale_threshold_ms`, or its heartbeat thread dies | With `fail_stale_running` on, the worker kills every child that holds a task, stops, and exits non-zero. With it off, the worker logs it and runs on. See [When the Worker Cannot Write Heartbeats](/horsies/workers/heartbeats-recovery/#when-the-worker-cannot-write-heartbeats) |
 
+### Out-of-Memory Kills
+
+On Linux, the kernel picks the process that an out-of-memory kill ends by its memory use plus its `oom_score_adj`. Each process that the worker starts sets its own `oom_score_adj` to 1000, the maximum, before its program runs:
+
+- Each task child of each mode (`ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD`), in Python, Rust and TypeScript.
+- The [preload parent](#preload-parent). Each child that it forks gets the same value.
+- The child that runs the [event handlers](/horsies/workers/event-handlers/).
+
+The worker process keeps its own value, normally 0. So the kernel kills any child before the worker, whatever their sizes. Among the children, the one that uses the most memory goes first. The worker sees the exit, ends the tasks of that child on the crash path, and starts a new child. A subprocess that a task starts gets the value of its child.
+
+One out-of-memory event can still kill two processes. The first victim can leave the process list of its cgroup shortly before its memory is free. An allocation at the limit in that time starts a second kill, which cannot see the first victim. The second victim is another child, never the worker. Its tasks also take the crash path: they end `FAILED` with `WORKER_CRASHED`, or run again when `WORKER_CRASHED` is in `retry_for`.
+
+A child that cannot set its value runs on with the value of the worker, and the kernel does not prefer it over the worker. Causes: no writable `/proc`, or a process that is not dumpable. The worker logs the first such child once, as a warning that starts with `Child pid=`.
+
+Other platforms have no `oom_score_adj`, and nothing changes there.
+
+Memory limits:
+
+- Give the worker a memory limit of its own: a container limit, `MemoryMax=` of a systemd unit, or a Kubernetes container limit. An out-of-memory kill then ends a process of this worker only. Without such a limit, the children are also the first victims of an out-of-memory kill of the whole host, before every other process on it.
+- Size the limit as [Sizing](/horsies/workers/concurrency/#sizing) shows. Set the memory limit of each mode below it ([Memory Recycling](/horsies/workers/concurrency/#memory-recycling)), so the worker replaces a child that grows before the kernel kills it.
+- Make the supervisor keep the other processes alive after one kill. systemd: set `OOMPolicy=continue` (see [systemd](#systemd)). Kubernetes on cgroup v2: the kubelet sets `memory.oom.group` on each container unless its configuration has `singleProcessOOMKill: true`, so one kill ends every process of the container. Docker does not set `memory.oom.group`, and a kill ends only its victim.
+- Do not give the worker an `oom_score_adj` of 1000 (for example `docker run --oom-score-adj 1000`). The children cannot then rank above it.
+
 ## Execution Flow
 
 ### 1. Startup
@@ -475,6 +498,7 @@ Restart=always
 RestartSec=5s
 KillMode=mixed
 TimeoutStopSec=720
+OOMPolicy=continue
 
 [Install]
 WantedBy=multi-user.target
@@ -487,6 +511,7 @@ WantedBy=multi-user.target
 | `StartLimitIntervalSec=0` in `[Unit]` | Turns off the start limit. The default limit is 5 starts in 10 seconds. Past it, systemd puts the unit in the `failed` state and does not start it again. A worker that exits 82 at its start while an upgrade runs reaches the limit |
 | `TimeoutStopSec` | At least the worker stop bound. The default, 90 seconds, is shorter, and systemd then kills a worker that still drains |
 | `KillMode=mixed` | The signal goes to the worker only. See above |
+| `OOMPolicy=continue` | An out-of-memory kill of a child leaves the worker running, and the worker replaces the child. The default policy, `DefaultOOMPolicy=` of the system manager, is normally `stop`: one kill then stops every process of the unit. See [Out-of-Memory Kills](#out-of-memory-kills) |
 
 `StartLimitIntervalSec` belongs in `[Unit]`. In `[Service]` systemd ignores it.
 
@@ -507,6 +532,7 @@ docker run --restart unless-stopped --stop-timeout 720 myorg/myapp \
 
 - Run the workers in a Deployment (or StatefulSet). The pod restart policy of these is `Always`, so the kubelet starts a container again after every exit. It waits longer after each fast failure, up to 5 minutes (`CrashLoopBackOff`). A worker that exits 82 during an upgrade waits in this back-off and starts when the upgrade ends.
 - Set `terminationGracePeriodSeconds` to at least the worker stop bound. See [Observability Deployment](/horsies/observability/deployment/#workers).
+- On cgroup v2 nodes, set `singleProcessOOMKill: true` in the kubelet configuration. Without it, an out-of-memory kill of one child ends every process of the container, the worker too. See [Out-of-Memory Kills](#out-of-memory-kills).
 - Do not run a worker as a Job with `restartPolicy: Never`. A Job stops after `backoffLimit` failed pods. Use a Job only for `horsies upgrade`: see [Upgrading the Release Line](/horsies/operations/upgrading-the-release-line/#run-the-upgrade-as-a-kubernetes-job).
 
 ### The Stop Bound at Start

@@ -177,8 +177,8 @@ Instead of migrating, the app reads the highest successful version in
 <!-- members: SchemaState -->
 | State | Condition | Reads | Actions | UI |
 |---|---|---|---|---|
-| `MATCH` | Stored version equals the version this build expects | Served | Permitted, subject to the authorization policy | Normal |
-| `MISMATCH` | Stored version differs, older or newer | Served | Force-disabled server-side | Persistent read-only banner naming both versions |
+| `MATCH` | Stored version equals the version this build expects. Or the stored version is newer, the stored release line is the line of this build and does not migrate (settled at it, or an advance from it requested), and the migrations up to the expected version are the chain of this build: the newer migrations belong to a later build of the same line | Served | Permitted, subject to the authorization policy | Normal |
+| `MISMATCH` | Stored version differs, older or newer, and it is not the case of `MATCH` above | Served | Force-disabled server-side | Persistent read-only banner naming both versions |
 | `ABSENT` | A **successful** probe found neither `horsies_migrations` nor `horsies_schema_version`, or no successful row in `horsies_migrations` | — | Disabled | Full-screen state: the database has no horsies schema |
 | `ZERO_X` | A **successful** probe observed a horsies 0.x schema: `horsies_schema_version` without `horsies_migrations` (Python 0.x), or a highest version below 1000 (horsies-rust 0.x) | — | Disabled | Full-screen state: the database holds a 0.x schema that this build does not read or upgrade |
 | `UNKNOWN` | The probe has **never** succeeded — connection failure with no prior verdict | — | Disabled | Full-screen state: the database cannot be reached to determine its schema |

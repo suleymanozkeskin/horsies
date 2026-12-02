@@ -8,6 +8,7 @@ use super::scripted::{
     shared_result, shell, task, ANSWER_WAIT, SPAWNER_STOP_WAIT, STATE_WAIT, WORKER_ID,
 };
 use super::*;
+use crate::broker::claims::TakenPerBudget;
 use crate::core::config::worker_profile::WorkerProfile;
 use crate::worker::children::{ChildLaunch, PoolFacts, WorkerChildren};
 use crate::worker::executor::placement::CpuPlacement;
@@ -160,6 +161,100 @@ async fn a_row_of_an_unserved_class_never_reaches_a_child() {
         crate::worker::children::attempt_end(submitted).await,
         AttemptEnd::NotDispatched(NotRunCause::NoChildOfItsKind)
     );
+    let _ = children.stop(STATE_WAIT).await;
+    let _ = spawner.stop(SPAWNER_STOP_WAIT);
+}
+
+/// What is taken on a worker, for its claim: an isolated child that runs a
+/// task takes its slot, a run on a seat of a shared child takes the seat,
+/// and both tasks are live; each row held for its queue cap takes a slot
+/// or a seat of its budget too. The rows of these runs are in no database:
+/// the counts come from the children alone, as after stale recovery moved
+/// the rows of runs that still go on.
+#[tokio::test]
+async fn the_local_taken_counts_the_children_and_seats_that_tasks_take() {
+    let spawner = Spawner::start().unwrap();
+    let profile = profile(serde_json::json!({
+        "isolated": {"kind": "isolated_children", "count": 1},
+        "shared_async": {"kind": "shared_async_children", "count": 1, "seats": 2}
+    }));
+    let isolated = task(1, ExecutionClass::Isolated);
+    let shared_async = ClaimedTask {
+        options: read_stored_options(Some(r#"{"timeout_ms": 60000, "cancel_grace_ms": 500}"#)),
+        ..task(2, ExecutionClass::SharedAsync)
+    };
+    let script = format!(
+        "{}{}",
+        boot_any_kind(),
+        act_on_runs(
+            &[
+                (&isolated, "exec sleep 60".to_owned()),
+                (&shared_async, ":".to_owned()),
+            ],
+            1,
+        ),
+    );
+    let live = LiveDispatches::default();
+    let children = WorkerChildren::start(
+        &profile,
+        &launch(shell(&script)),
+        &facts(),
+        &spawner.handle(),
+        &live,
+    );
+    let no_held_rows = TakenPerBudget::default();
+    assert_eq!(
+        children.local_taken(no_held_rows),
+        crate::broker::claims::LocalTaken::none(),
+        "a worker with no run and no held row takes nothing"
+    );
+
+    let _ends: Vec<Submitted> = [&isolated, &shared_async]
+        .into_iter()
+        .map(|task| {
+            children.submit(Claimed {
+                task: task.clone(),
+                input: TaskInputText::new("{}".to_owned()),
+            })
+        })
+        .collect();
+    super::scripted::until(
+        "both children hold their run",
+        STATE_WAIT,
+        &[super::scripted::Shown::Board(children.board())],
+        || live.held_task_ids().len() == 2,
+    )
+    .await;
+
+    let taken = children.local_taken(no_held_rows);
+    assert_eq!(
+        taken.taken(),
+        TakenPerBudget {
+            isolated: 1,
+            shared_async: 1,
+            shared_thread: 0,
+        }
+    );
+    let mut live_ids = taken.live_task_ids().to_vec();
+    live_ids.sort();
+    let mut expected = vec![isolated.task_id, shared_async.task_id];
+    expected.sort();
+    assert_eq!(live_ids, expected);
+    let held_rows = TakenPerBudget {
+        isolated: 2,
+        shared_async: 1,
+        shared_thread: 0,
+    };
+    assert_eq!(
+        children.local_taken(held_rows).taken(),
+        TakenPerBudget {
+            isolated: 3,
+            shared_async: 2,
+            shared_thread: 0,
+        },
+        "each row held for its queue cap takes a slot or a seat of its budget"
+    );
+
     let _ = children.stop(STATE_WAIT).await;
     let _ = spawner.stop(SPAWNER_STOP_WAIT);
 }

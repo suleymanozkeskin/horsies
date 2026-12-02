@@ -19,6 +19,9 @@ pub mod error_catalog;
 // The public lifecycle events of the core worker and their wire codec.
 pub mod events;
 pub mod failure_cause;
+// The compile-time build variants of the fault harness; unset in every
+// published build.
+pub(crate) mod fault_harness_build;
 pub mod handle;
 pub mod log_targets;
 pub mod manifest;
@@ -133,10 +136,11 @@ pub use crate::broker::child_writes::{
     PRE_START_CONFIRM_ATTEMPTS, START_ATTEMPT_BOUND, START_ATTEMPT_END,
 };
 pub use crate::broker::claims::{
-    ClaimClasses, ClaimPass, ClaimPassRequest, ClaimRead, ClaimTake, ClaimedRow, QueueStartCheck,
-    QueueStarts, ReleaseBatch, ReleaseBatchError, ReleaseClaims, ReleaseOutcome, ReleasePlacement,
-    RunWorkflow, SkippedTaskNames, StartAttempt, StartMiss, StartOutcome, StartWindow,
-    UnheldBudget, WindowedStart, WorkflowNodeIndex, MAX_RELEASED_CLAIMS, MAX_WORKFLOW_NODE_INDEX,
+    ClaimClasses, ClaimPass, ClaimPassRequest, ClaimRead, ClaimTake, ClaimedRow, LocalTaken,
+    QueueStartCheck, QueueStarts, ReleaseBatch, ReleaseBatchError, ReleaseClaims, ReleaseOutcome,
+    ReleasePlacement, RunWorkflow, SkippedTaskNames, StartAttempt, StartMiss, StartOutcome,
+    StartWindow, UnheldBudget, WindowedStart, WorkflowNodeIndex, MAX_RELEASED_CLAIMS,
+    MAX_WORKFLOW_NODE_INDEX,
 };
 pub use crate::broker::expiry_and_orphans::{
     OrphanAuditPage, PendingExpiryFailed, PendingExpiryPass, TaskRowEnd, ORPHAN_AUDIT_PAGE_ROWS,

@@ -61,11 +61,30 @@ jobs:
           MATURIN_PEP517_ARGS: --profile dev
         run: uv build clients/python --wheel --python 3.13 --out-dir dist
 
-      - name: Upload the dev wheel
+      # The release-line rows (L14, L29-L35) run a second build of another release line
+      # beside the build under test. A variant needs both compile-time inputs of
+      # core/src/fault_harness_build.rs: --cfg horsies_fault_harness and HORSIES_FAULT_HARNESS_BUILD
+      # (the variable alone fails to compile, and so does a build without debug assertions), so
+      # these dev-profile wheels are the only builds that carry one. The flag changes RUSTFLAGS,
+      # so the first variant builds every dependency again. --strip keeps the image small.
+      - name: Build the release-line variant dev wheels
+        env:
+          MATURIN_PEP517_ARGS: --profile dev --strip
+          RUSTFLAGS: --cfg horsies_fault_harness
+        run: |
+          set -euo pipefail
+          for variant in next-line next-line-exclusive-migration same-line-online-migration; do
+            HORSIES_FAULT_HARNESS_BUILD="${variant}" \
+              uv build clients/python --wheel --python 3.13 --out-dir "dist/release-line/${variant}"
+          done
+
+      - name: Upload the dev wheels
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: horsies-fault-dev-wheel
-          path: dist/horsies-*.whl
+          path: |
+            dist/horsies-*.whl
+            dist/release-line/*/horsies-*.whl
           if-no-files-found: error
           retention-days: 7
 
@@ -190,7 +209,7 @@ jobs:
           chmod +x faults/tier1/dist/rust/horsies-fault-rust
           docker compose -f faults/tier1/compose.yaml build worker worker-rust worker-ts
           docker compose -f faults/tier1/compose.yaml up -d postgres toxiproxy
-          docker compose -f faults/tier1/compose.yaml create worker reaper worker-direct worker-oom client-direct worker-rust reaper-rust client-rust worker-ts reaper-ts client-ts web-python metrics-python web-rust metrics-rust web-ts metrics-ts
+          docker compose -f faults/tier1/compose.yaml create worker reaper worker-direct worker-oom worker-l18-owner worker-l18-peer client-direct worker-rust reaper-rust client-rust worker-ts reaper-ts client-ts web-python metrics-python web-rust metrics-rust web-ts metrics-ts
 
       - name: Run harness rubric and invariant unit tests
         run: |
@@ -234,7 +253,7 @@ jobs:
         if: failure()
         run: |
           mkdir -p faults/tier1/out/logs
-          for svc in postgres toxiproxy worker reaper worker-direct worker-oom worker-rust reaper-rust worker-ts reaper-ts web-python metrics-python web-rust metrics-rust web-ts metrics-ts; do
+          for svc in postgres toxiproxy worker reaper worker-direct worker-oom worker-l18-owner worker-l18-peer worker-rust reaper-rust worker-ts reaper-ts web-python metrics-python web-rust metrics-rust web-ts metrics-ts; do
             docker compose -f faults/tier1/compose.yaml logs --tail=200 "${svc}" > "faults/tier1/out/logs/${svc}_final.log" 2>&1 || true
             echo "=== ${svc} logs (tail 100) ==="
             tail -n 100 "faults/tier1/out/logs/${svc}_final.log" || true

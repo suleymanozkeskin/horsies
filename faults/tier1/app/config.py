@@ -56,6 +56,13 @@ DEFAULT_CONNECT_TIMEOUT_MS: Final = 10_000
 SESSION_LOCK_RECONNECT_LIMIT_MS: Final = 5_000
 SESSION_LOCK_STATEMENT_BOUND_MS: Final = 5_000
 OWNER_GONE_MARGIN_MS: Final = 15_000
+# End-send schedule mirroring core/src/worker/end_write_span.rs (`wait_after`) and the
+# phase-2 retry delay mirroring core/src/worker/execution.rs (`phase_retry_delay`).
+# Pinned against core/src in faults/tier1/tests_unit/test_rubric_and_invariants.py.
+END_SEND_FIRST_WAIT_MS: Final = 500
+END_SEND_LONGEST_WAIT_MS: Final = LIVENESS_PROBE_INTERVAL_MS
+PHASE2_RETRY_BASE_DELAY_S: Final = 0.5
+PHASE2_RETRY_MAX_DELAY_S: Final = 15.0
 # Worker stop bounds mirroring core/src/worker/stop_bounds.rs and its referenced modules.
 # Pinned against core/src in faults/tier1/tests_unit/test_rubric_and_invariants.py.
 CANCEL_REQUEST_BOUND_MS: Final = 5_000
@@ -126,6 +133,40 @@ MIGRATION_EXHAUSTED_MAX_BACKOFF_S: Final = (
     _MIGRATION_BACKOFF_PAUSES * MIGRATION_RETRY_BASE_BACKOFF_MS
     + _MIGRATION_BACKOFF_SCALE_SUM * MIGRATION_RETRY_JITTER_MAX_MS
 ) / 1_000.0
+# Lost-claim read bounds mirroring core/src/broker/run_claim_states.rs.
+# Pinned against core/src in faults/tier1/tests_unit/test_rubric_and_invariants.py.
+RUN_CLAIM_STATES_CHECKOUT_WAIT_MS: Final = 2_000
+RUN_CLAIM_STATES_STATEMENT_BOUND_MS: Final = 5_000
+# L18 two-worker peer-threshold settings (peer has shorter running_stale_threshold_ms than owner).
+L18_OWNER_RUNNING_STALE_FAST_MS: Final = 120_000
+L18_OWNER_RUNNING_STALE_DEFAULT_MS: Final = 300_000
+L18_PEER_RUNNING_STALE_FAST_MS: Final = 40_000
+L18_PEER_RUNNING_STALE_DEFAULT_MS: Final = 120_000
+L18_PEER_OUTAGE_TOLERANCE_FAST_MS: Final = 3_000
+L18_PEER_OUTAGE_TOLERANCE_DEFAULT_MS: Final = 15_000
+L18_CANCEL_GRACE_MS: Final = 2_000
+
+
+def end_send_wait_s(failed_sends: int) -> float:
+    """Wait in seconds after the ``failed_sends``-th failed send of one end (first is 1). Pure.
+
+    Mirrors ``wait_after`` in ``core/src/worker/end_write_span.rs``: the first wait doubled per
+    earlier failed send, at most one liveness probe interval.
+    """
+    if failed_sends < 1:
+        raise ValueError(f'failed_sends must be >= 1, got {failed_sends}')
+    doubled_ms = END_SEND_FIRST_WAIT_MS * (2 ** (failed_sends - 1))
+    return min(doubled_ms, END_SEND_LONGEST_WAIT_MS) / 1000.0
+
+
+def phase2_retry_delay_s(attempt: int) -> float:
+    """Delay in seconds before phase-2 retry ``attempt`` (first is 1). Pure.
+
+    Mirrors ``phase_retry_delay`` in ``core/src/worker/execution.rs``.
+    """
+    if attempt < 1:
+        raise ValueError(f'attempt must be >= 1, got {attempt}')
+    return min(PHASE2_RETRY_BASE_DELAY_S * (2 ** (attempt - 1)), PHASE2_RETRY_MAX_DELAY_S)
 
 
 @dataclass(frozen=True, slots=True)
@@ -578,9 +619,58 @@ def _resolve_pool_timeout_override(timing: ProfileTiming) -> int | None:
     return None
 
 
+@dataclass(frozen=True, slots=True)
+class L18RoleConfig:
+    """Resolved owner/peer recovery and outage settings for L18."""
+
+    role: Literal['owner', 'peer']
+    running_stale_threshold_ms: int
+    outage_tolerance_ms: int
+
+    @property
+    def running_stale_s(self) -> float:
+        return self.running_stale_threshold_ms / 1_000.0
+
+    @property
+    def fail_closed_window_s(self) -> float:
+        return (self.running_stale_threshold_ms / 2.0) / 1_000.0
+
+
+def resolve_l18_role_config(timing: ProfileTiming, role: str) -> L18RoleConfig:
+    """Resolve ``L18RoleConfig`` for ``role`` (``'owner'`` or ``'peer'``) under ``timing``. Pure."""
+    normalized = role.strip().lower()
+    if normalized == 'owner':
+        return L18RoleConfig(
+            role='owner',
+            running_stale_threshold_ms=(
+                L18_OWNER_RUNNING_STALE_DEFAULT_MS
+                if timing.name == 'default-bounds'
+                else L18_OWNER_RUNNING_STALE_FAST_MS
+            ),
+            outage_tolerance_ms=timing.outage_tolerance_ms,
+        )
+    if normalized == 'peer':
+        return L18RoleConfig(
+            role='peer',
+            running_stale_threshold_ms=(
+                L18_PEER_RUNNING_STALE_DEFAULT_MS
+                if timing.name == 'default-bounds'
+                else L18_PEER_RUNNING_STALE_FAST_MS
+            ),
+            outage_tolerance_ms=(
+                L18_PEER_OUTAGE_TOLERANCE_DEFAULT_MS
+                if timing.name == 'default-bounds'
+                else L18_PEER_OUTAGE_TOLERANCE_FAST_MS
+            ),
+        )
+    raise ValueError(f'Unknown FAULT_L18_ROLE={role!r}; expected "owner" or "peer"')
+
+
 def _resolve_outage_tolerance(
     timing: ProfileTiming,
     override: OutageToleranceSetting | None,
+    *,
+    l18_role: L18RoleConfig | None = None,
 ) -> OutageToleranceSetting:
     if override is not None:
         return override
@@ -589,6 +679,11 @@ def _resolve_outage_tolerance(
         return OutageTolerance.none()
     if raw:
         raise ValueError(f'Unknown FAULT_OUTAGE_TOLERANCE={raw!r}; expected "" or "none"')
+    if l18_role is not None:
+        return OutageTolerance.tolerate(
+            duration=timedelta(milliseconds=l18_role.outage_tolerance_ms),
+            held_results_budget=ByteSize.mebibytes(timing.held_results_budget_mib),
+        )
     return timing.outage_tolerance()
 
 
@@ -602,12 +697,24 @@ def build_app_config(
     max_overflow: int = 5,
     pool_timeout_seconds: int | None = None,
     outage_tolerance: OutageToleranceSetting | None = None,
+    l18_role: str | None = None,
     app_databases: dict[str, AppDatabase] | None = None,
     retain_rerun_input_default: bool = False,
 ) -> AppConfig:
     """Build an ``AppConfig`` for the Tier 1 harness without altering product code."""
     timing = load_profile_timing(profile_name)
-    resolved_tolerance = _resolve_outage_tolerance(timing, outage_tolerance)
+    raw_role = (
+        l18_role if l18_role is not None else os.environ.get('FAULT_L18_ROLE', '')
+    ).strip()
+    resolved_l18 = resolve_l18_role_config(timing, raw_role) if raw_role else None
+    resolved_tolerance = _resolve_outage_tolerance(
+        timing, outage_tolerance, l18_role=resolved_l18,
+    )
+    resolved_running_stale_ms = (
+        resolved_l18.running_stale_threshold_ms
+        if resolved_l18 is not None
+        else timing.running_stale_threshold_ms
+    )
     resolved_db_url = with_connect_timeout(
         db_url or os.environ.get('FAULT_DB_URL', DEFAULT_DB_URL),
         timing.connect_timeout_s,
@@ -655,6 +762,16 @@ def build_app_config(
     resolved_app_databases = dict(app_databases) if app_databases is not None else {}
 
     if timing.name == 'default-bounds':
+        if resolved_running_stale_ms != timing.running_stale_threshold_ms:
+            return AppConfig(
+                database_outage_tolerance=resolved_tolerance,
+                idempotency_key_horizon=timedelta(days=1),
+                database=database,
+                recovery=RecoveryConfig(
+                    running_stale_threshold_ms=resolved_running_stale_ms,
+                ),
+                worker_profiles=fault_worker_profiles(timing),
+            )
         return AppConfig(
             database_outage_tolerance=resolved_tolerance,
             idempotency_key_horizon=timedelta(days=1),
@@ -673,7 +790,7 @@ def build_app_config(
         recovery=RecoveryConfig(
             runner_heartbeat_interval_ms=timing.runner_heartbeat_interval_ms,
             claimer_heartbeat_interval_ms=timing.claimer_heartbeat_interval_ms,
-            running_stale_threshold_ms=timing.running_stale_threshold_ms,
+            running_stale_threshold_ms=resolved_running_stale_ms,
             finalizing_stale_threshold_ms=timing.finalizing_stale_threshold_ms,
             claimed_stale_threshold_ms=timing.claimed_stale_threshold_ms,
             check_interval_ms=timing.check_interval_ms,

@@ -24,7 +24,8 @@ use uuid::Uuid;
 
 use crate::broker::attempt_writes::ClaimHolder;
 use crate::broker::claims::{
-    ClaimClasses, ClaimPassRequest, ClaimRead, ClaimedRow, SkippedTaskNames, MAX_SKIPPED_TASK_NAMES,
+    ClaimClasses, ClaimPassRequest, ClaimRead, ClaimedRow, LocalTaken, SkippedTaskNames,
+    MAX_SKIPPED_TASK_NAMES,
 };
 use crate::broker::health::WORKER_PING_CHANNEL;
 use crate::broker::process_listener::{default_payload_capacity, fixed_channel};
@@ -2287,12 +2288,14 @@ impl Worker {
     }
 
     /// The arguments of one claim pass with `classes`, the budgets and
-    /// routes of the slots now (Python `_claim_params`), and the task names
-    /// that this worker skips now (`skipped_task_names`).
+    /// routes of the slots now (Python `_claim_params`), the task names
+    /// that this worker skips now (`skipped_task_names`), and what is taken
+    /// on this worker now (`local_taken`).
     fn claim_request(
         &self,
         classes: ClaimClasses,
         skipped_task_names: SkippedTaskNames,
+        local_taken: LocalTaken,
     ) -> ClaimPassRequest {
         let ordered = self.ordered_queues();
         let queue_priority: std::collections::HashMap<String, i32> = ordered
@@ -2331,13 +2334,17 @@ impl Worker {
             cluster_wide_cap: self.app_config.cluster_wide_cap.claim_parameter(),
             claim_lease_ms: claim_lease(&self.app_config),
             skipped_task_names,
+            local_taken,
         }
     }
 
     /// One claim pass (Python `_claim_and_dispatch_all`): the claim with the
-    /// budgets and routes of the slots now and the task names of `skips`,
-    /// the workflow filter, the row class check, the return of unregistered
-    /// claims, then each row to the pool of its kind. The answers of the
+    /// budgets and routes of the slots now, the task names of `skips` and
+    /// what is taken on the worker now (a child or seat that a task or a
+    /// row of `hold` takes counts as taken whatever the database counts, and
+    /// no row of a live task is taken), the workflow filter, the row class
+    /// check, the return of unregistered claims, then each row to the pool
+    /// of its kind. The answers of the
     /// return go into `skips`. A row of a queue that `hold` checks waits in
     /// `hold` with the budget of its route; then the start check admits the
     /// held rows that their queue's count leaves room for and that a free
@@ -2373,6 +2380,7 @@ impl Worker {
         let request = self.claim_request(
             service.claim_classes(),
             skips.current(tokio::time::Instant::now()),
+            children.local_taken(hold.held_per_budget()),
         );
         let end = claim_for_dispatch(
             steps,
@@ -3020,10 +3028,12 @@ impl Worker {
             self.cancel.clone(),
         );
         // Runner heartbeats: one fenced statement per interval for every
-        // task a child holds, on its own connection, and a fail-closed
-        // watchdog thread (exit 77). They run until the pools drained, so
-        // they have their own token, cancelled after the outcome writes. A
-        // watchdog that fails closed first reads the exits of the liveness
+        // task a child holds, on its own connection, written from a thread
+        // and a runtime of their own (no work on this runtime delays them),
+        // and a fail-closed watchdog thread (exit 77). They run until the
+        // pools drained, so they have their own token, cancelled after the
+        // outcome writes. A watchdog that fails closed first reads the exits
+        // of the liveness
         // lock (82, then 79: the fixed order), then kills the children that
         // hold tasks and stops the worker through its token.
         let beats_cancel = CancellationToken::new();
@@ -5195,6 +5205,34 @@ mod tests {
         assert!(list < turn);
         assert!(claim_loop
             .contains(".claim_and_dispatch(&steps, children, writer, writes, hold, &mut skips)"));
+    }
+
+    /// Each claim pass sends what is taken on the worker at its start: the
+    /// request reads `local_taken` of the children, with the rows held for
+    /// their queue cap, before the claim statement, and `claim_request` puts
+    /// it in the request.
+    #[test]
+    fn each_claim_pass_sends_what_is_taken_at_its_start() {
+        let source = include_str!("worker.rs");
+        let section = |start: &str, end: &str| {
+            let from = &source[source
+                .find(start)
+                .unwrap_or_else(|| panic!("{start} in worker.rs"))..];
+            &from[..from
+                .find(end)
+                .unwrap_or_else(|| panic!("{end} after {start}"))]
+        };
+        let pass = section("async fn claim_and_dispatch(", "async fn dispatch_claimed(");
+        let at = |text: &str| {
+            pass.find(text)
+                .unwrap_or_else(|| panic!("{text} in claim_and_dispatch"))
+        };
+        let taken = at("children.local_taken(hold.held_per_budget()),");
+        let claim = at("claim_for_dispatch(");
+        assert!(taken < claim);
+        let request = section("fn claim_request(", "async fn claim_and_dispatch(");
+        assert!(request.contains("local_taken: LocalTaken,"), "{request}");
+        assert!(request.contains("            local_taken,\n"), "{request}");
     }
 
     /// The handler child starts once the first generation of the task
