@@ -481,7 +481,7 @@ replace = '$crate::__private::async_end_path($function(decoded))'
 command = 'cargo test -p horsies --lib -- task::end_path_tests::the_encode_of_a_blocking_task_fn_does_not_hand_over_the_worker --exact'
 expect = "fail"
 timeout_minutes = 45
-=======
+
 [[check]]
 id = "migration-failed-check-reads-the-failure-record"
 file = "core/src/broker/release_line/boot.rs"
@@ -964,4 +964,3 @@ command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/
 expect = "fail"
 timeout_minutes = 45
 env = { PYTHONPATH = "." }
->>>>>>> origin/integration/group-9
