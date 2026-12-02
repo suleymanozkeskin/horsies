@@ -147,10 +147,11 @@ async function inPostgres<T>(url: string, end: TransactionEnd, body: (transactio
 }
 
 /** The adapters under test, each with its transaction runner. */
-const DRIVERS: readonly { readonly name: string; readonly run: typeof inPg }[] = [
-  { name: "pg", run: inPg },
-  { name: "postgres.js", run: inPostgres },
-];
+const PG_DRIVER = { name: "pg", run: inPg } as const;
+const POSTGRES_JS_DRIVER = { name: "postgres.js", run: inPostgres } as const;
+const DRIVERS: readonly { readonly name: string; readonly run: typeof inPg }[] = [PG_DRIVER, POSTGRES_JS_DRIVER];
+
+type Driver = (typeof DRIVERS)[number];
 
 /** An unkeyed command for an unsent UUIDv7, with no deadline. */
 function unsentCommand(): RerunCommand {
@@ -217,32 +218,37 @@ describe("app.rerunTaskIn with a database", () => {
     await closeApp(app);
   });
 
+  const committedRerun = (driver: Driver) => async (): Promise<void> => {
+    const source = await sendCancelled(app, 20);
+
+    const commandId = queued(await driver.run(testDatabaseUrl(), "commit", async (transaction) =>
+      app.rerunTaskIn({ transaction, database: "core" }, keyedCommand(source), KEEP_POLICY),
+    ));
+
+    assert.equal(await rowsOfTask(commandId.text), 1);
+    assert.deepEqual(await app.commandResult(commandId), {
+      ok: true,
+      value: { kind: "commandApplied", answer: { kind: "enqueued", newTaskId: commandId.text, sourceTaskId: source, rerunRootTaskId: source } },
+    });
+  };
+
+  const rolledBackRerun = (driver: Driver) => async (): Promise<void> => {
+    const source = await sendCancelled(app, 21);
+
+    const commandId = queued(await driver.run(testDatabaseUrl(), "rollback", async (transaction) =>
+      app.rerunTaskIn({ transaction, database: "core" }, keyedCommand(source), KEEP_POLICY),
+    ));
+
+    assert.equal(await rowsOfTask(commandId.text), 0);
+    assert.deepEqual(await app.commandResult(commandId), { ok: true, value: { kind: "commandNotRecorded" } });
+  };
+
+  test("pg: a committed rerun is Queued, its task is written, and its answer is commandApplied enqueued with the lineage", committedRerun(PG_DRIVER));
+  test("postgres.js: a committed rerun is Queued, its task is written, and its answer is commandApplied enqueued with the lineage", committedRerun(POSTGRES_JS_DRIVER));
+  test("pg: a rolled back rerun leaves no row, and its answer is commandNotRecorded", rolledBackRerun(PG_DRIVER));
+  test("postgres.js: a rolled back rerun leaves no row, and its answer is commandNotRecorded", rolledBackRerun(POSTGRES_JS_DRIVER));
+
   for (const driver of DRIVERS) {
-    test(`${driver.name}: a committed rerun is Queued, its task is written, and its answer is commandApplied enqueued with the lineage`, async () => {
-      const source = await sendCancelled(app, 20);
-
-      const commandId = queued(await driver.run(testDatabaseUrl(), "commit", async (transaction) =>
-        app.rerunTaskIn({ transaction, database: "core" }, keyedCommand(source), KEEP_POLICY),
-      ));
-
-      assert.equal(await rowsOfTask(commandId.text), 1);
-      assert.deepEqual(await app.commandResult(commandId), {
-        ok: true,
-        value: { kind: "commandApplied", answer: { kind: "enqueued", newTaskId: commandId.text, sourceTaskId: source, rerunRootTaskId: source } },
-      });
-    });
-
-    test(`${driver.name}: a rolled back rerun leaves no row, and its answer is commandNotRecorded`, async () => {
-      const source = await sendCancelled(app, 21);
-
-      const commandId = queued(await driver.run(testDatabaseUrl(), "rollback", async (transaction) =>
-        app.rerunTaskIn({ transaction, database: "core" }, keyedCommand(source), KEEP_POLICY),
-      ));
-
-      assert.equal(await rowsOfTask(commandId.text), 0);
-      assert.deepEqual(await app.commandResult(commandId), { ok: true, value: { kind: "commandNotRecorded" } });
-    });
-
     test(`${driver.name}: the same keyed command in a second transaction is Queued, and its answer is the key replay of the first task`, async () => {
       const command = keyedCommand(await sendCancelled(app, 22));
 
