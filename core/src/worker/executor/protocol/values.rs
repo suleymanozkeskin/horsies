@@ -313,7 +313,11 @@ impl ResultEnvelopeText {
                 for block in self.blocks() {
                     joined.extend_from_slice(block);
                 }
-                Cow::Owned(String::from_utf8_lossy(&joined).into_owned())
+                Cow::Owned(
+                    String::from_utf8(joined).unwrap_or_else(|error| {
+                        String::from_utf8_lossy(error.as_bytes()).into_owned()
+                    }),
+                )
             }
         }
     }
@@ -345,7 +349,12 @@ impl std::fmt::Debug for ResultEnvelopeText {
 
 impl PartialEq for ResultEnvelopeText {
     fn eq(&self, other: &Self) -> bool {
-        self.to_text() == other.to_text()
+        self.byte_len() == other.byte_len()
+            && self
+                .blocks()
+                .flatten()
+                .zip(other.blocks().flatten())
+                .all(|(left, right)| left == right)
     }
 }
 

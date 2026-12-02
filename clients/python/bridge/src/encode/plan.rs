@@ -93,8 +93,9 @@ pub(super) enum Kind {
 pub(super) struct Node {
     pub(super) kind: Kind,
     /// Pydantic for this position, for a value that `kind` does not write.
-    /// None: the encoder refuses such a value and the caller runs the whole
-    /// encode of the Python codec.
+    /// Every kind has one except `JsonValue`, which accepts or refuses each
+    /// value itself (`Plan::from_description` refuses a description that
+    /// leaves any other kind without one).
     pub(super) codec: Option<Py<PyAny>>,
 }
 
@@ -251,6 +252,9 @@ impl Plan {
             let args = spec.get_item(1)?.cast_into::<PyTuple>()?;
             let codec = spec.get_item(2)?;
             let kind = kind_of(py, &name, &args, count)?;
+            if codec.is_none() && !matches!(kind, Kind::JsonValue) {
+                return Err(malformed("a node that is not a JsonValue has no codec"));
+            }
             nodes.push(Node {
                 kind,
                 codec: (!codec.is_none()).then(|| codec.unbind()),
