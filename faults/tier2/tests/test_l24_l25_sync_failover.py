@@ -3800,6 +3800,8 @@ async def test_l24_deadline_below_rtt_no_acknowledged_loss(tier2_env: Tier2Fault
                     upstream=STANDBY_UPSTREAM,
                     enabled=True,
                 )
+                if not prod_repointed:
+                    raise RuntimeError('L24-deadline-below-rtt producer-pg repoint read-back failed')
                 pre_repoint_detail = await _read_task_detail_retry(end_handle.task_id)
                 pre_repoint_completed = (
                     pre_repoint_detail is not None
