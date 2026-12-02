@@ -1324,7 +1324,13 @@ def test_tier2_compose_workflow_manifest_and_readme_contracts() -> None:
                     'L25-no-loss',
                     'L25-past-bound',
                 }
-                assert set(entry.default_bounds_rows) == {'L24-owner-gone', 'L24-regain'}
+                profile_limit = gv_mod.DefaultBoundsOnly(
+                    frozenset({Tier2VerdictReason.PROFILE_CANNOT_SEPARATE_TOLERANCE_FROM_OVERHEAD.value}),
+                )
+                assert entry.row_judges == {
+                    'L24-regain': gv_mod.RowJudgePolicy(profile_limit, gv_mod.AmberRefused()),
+                    'L24-owner-gone': gv_mod.RowJudgePolicy(profile_limit, gv_mod.AmberRefused()),
+                }
         finally:
             sys.modules.pop(mod_name, None)
 
