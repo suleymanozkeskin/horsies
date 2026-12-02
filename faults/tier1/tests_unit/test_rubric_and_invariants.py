@@ -8196,7 +8196,7 @@ def test_l18_helpers_metrics_parser_and_trackers(monkeypatch: pytest.MonkeyPatch
     from faults.tier1.app.config import FAST_TIMING
     from faults.tier1.harness.docker_ctl import ProcStatSample
     from faults.tier1.harness.metrics import parse_recovery_tasks
-    from faults.tier1.harness.report import ReportWriter
+    from faults.tier1.harness.report import BaselineReporter
     from faults.tier1.harness.verdicts import HttpProbeOutcome, HttpProbeResult
     from faults.tier1.tests import test_l18_peer_threshold_claim_lost as l18_mod
 
@@ -8272,7 +8272,7 @@ def test_l18_helpers_metrics_parser_and_trackers(monkeypatch: pytest.MonkeyPatch
         ),
         direct_db_url='postgresql://unused',
         timing=FAST_TIMING,
-        reporter=ReportWriter(tmp_path / 'out', profile='fast'),
+        reporter=BaselineReporter(out_dir=tmp_path / 'out', profile='fast'),
         capture_logs=lambda row: None,
     )
     monkeypatch.setattr(l18_mod, '_probe_http_endpoint', lambda url: next(probe_seq))
@@ -8309,15 +8309,18 @@ def test_l18_helpers_metrics_parser_and_trackers(monkeypatch: pytest.MonkeyPatch
 
     # _record_l18_setup_failed and _record_l18_post_fault_inconclusive emit both rows.
     l18_mod._record_l18_setup_failed(fake_env, reason='boom', started=0.0, cleanup_errors=['c1'])
-    l18_mod._record_l18_post_fault_inconclusive(fake_env, reason='post', started=0.0, cleanup_errors=[])
-    rows = fake_env.reporter.rows
-    assert [(r.row, r.verdict) for r in rows] == [
-        ('L18-immediate', Verdict.SETUP_FAILED),
+    setup_rows = fake_env.reporter.ordered_rows()
+    assert [(r.row, r.verdict) for r in setup_rows] == [
         ('L18-grace', Verdict.SETUP_FAILED),
-        ('L18-immediate', Verdict.INCONCLUSIVE),
-        ('L18-grace', Verdict.INCONCLUSIVE),
+        ('L18-immediate', Verdict.SETUP_FAILED),
     ]
-    assert 'c1' in rows[0].summary
+    assert 'c1' in setup_rows[0].summary
+    l18_mod._record_l18_post_fault_inconclusive(fake_env, reason='post', started=0.0, cleanup_errors=[])
+    post_rows = fake_env.reporter.ordered_rows()
+    assert [(r.row, r.verdict) for r in post_rows] == [
+        ('L18-grace', Verdict.INCONCLUSIVE),
+        ('L18-immediate', Verdict.INCONCLUSIVE),
+    ]
 
 
 def test_l18_manifest_and_compose_registered() -> None:
