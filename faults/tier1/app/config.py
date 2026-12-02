@@ -68,6 +68,11 @@ PHASE2_RETRY_MAX_DELAY_S: Final = 15.0
 CANCEL_REQUEST_BOUND_MS: Final = 5_000
 CANCEL_GRACE_MS: Final = 5_000
 WORST_END_AFTER_DEADLINE_MS: Final = CANCEL_REQUEST_BOUND_MS + CANCEL_GRACE_MS
+# Child finalizing marker bounds mirroring core/src/broker/child_writes.rs.
+# Pinned against core/src in faults/tier1/tests_unit/test_rubric_and_invariants.py.
+FINALIZING_MARKER_BOUND_MS: Final = 10_000
+FINALIZING_MARKER_END_MS: Final = FINALIZING_MARKER_BOUND_MS + WORST_END_AFTER_DEADLINE_MS
+FINALIZING_MARKER_END_S: Final = FINALIZING_MARKER_END_MS / 1_000.0
 CHILD_KILL_WAIT_MS: Final = 30_000
 CHILD_STOP_TIMEOUT_MS: Final = 10_000
 # Child crash detection bounds mirroring core/src/worker/executor/supervisor/{exit_watch,channel}.rs.
@@ -692,6 +697,7 @@ def build_app_config(
     db_url: str | None = None,
     session_db_url: str | None = None,
     profile_name: str | None = None,
+    pgbouncer_transaction_mode: bool = False,
     pool_pre_ping: bool = True,
     pool_size: int = 5,
     max_overflow: int = 5,
@@ -743,6 +749,7 @@ def build_app_config(
         database = PostgresConfig(
             database_url=SecretStr(resolved_db_url),
             session_database=session_db,
+            pgbouncer_transaction_mode=pgbouncer_transaction_mode,
             pool_pre_ping=pool_pre_ping,
             pool_size=pool_size,
             max_overflow=max_overflow,
@@ -753,6 +760,7 @@ def build_app_config(
         database = PostgresConfig(
             database_url=SecretStr(resolved_db_url),
             session_database=session_db,
+            pgbouncer_transaction_mode=pgbouncer_transaction_mode,
             pool_pre_ping=pool_pre_ping,
             pool_size=pool_size,
             max_overflow=max_overflow,

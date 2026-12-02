@@ -3,12 +3,17 @@ use uuid::Uuid;
 use super::*;
 use crate::broker::enqueue_history_tests::migrated_pool;
 use crate::broker::PostgresBroker;
+use crate::core::task::send_in::FoundInstallation;
 use crate::test_support::sql::{self, TestPool};
 use crate::test_support::TestDatabase;
 use crate::ClientFamily;
 
 const OPERATOR_ID: InstallationId = InstallationId::from_uuid(Uuid::from_u128(0x0001));
 const STORED_ID: Uuid = Uuid::from_u128(0x0002);
+
+/// A database URL whose port accepts no connection (port 1 on the loopback
+/// address): a statement on it fails before it is sent.
+const UNREACHABLE_URL: &str = "postgresql://postgres@127.0.0.1:1/postgres";
 
 // ---------------------------------------------------------------------------
 // Pure
@@ -60,6 +65,28 @@ fn each_reset_row_of_the_contract_decodes() {
         reset_answer("NOT_RECORDED", None, OPERATOR_ID),
         Ok(InstallationReset::NotRecorded)
     );
+}
+
+/// The handle keeps the found id only when its own database holds it; every
+/// other stored state leaves the refusal of the statement standing.
+#[test]
+fn a_recheck_resets_only_when_the_own_database_holds_the_found_id() {
+    let found = InstallationId::from_uuid(STORED_ID);
+    assert_eq!(
+        recheck_answer(found, RecordedInstallation::Recorded(found)),
+        InstallationRecheck::Reset { current: found }
+    );
+    for stored in [
+        RecordedInstallation::Recorded(OPERATOR_ID),
+        RecordedInstallation::NotRecorded,
+        RecordedInstallation::NoInstallationTable,
+    ] {
+        assert_eq!(
+            recheck_answer(found, stored),
+            InstallationRecheck::Differs,
+            "{stored:?}"
+        );
+    }
 }
 
 #[test]
@@ -155,6 +182,79 @@ async fn the_handle_reads_the_stored_id_once_and_keeps_it() {
             .await
             .expect("a new handle reads again"),
         RecordedInstallation::Recorded(InstallationId::from_uuid(stored_id(&pool).await))
+    );
+}
+
+/// After a reset outside the handle, a recheck of the id that a statement
+/// found reads the stored id again: the handle's own database holds it, so
+/// the handle keeps it from then on.
+#[tokio::test]
+async fn a_recheck_after_a_reset_keeps_the_found_id() {
+    let pool = migrated_pool().await;
+    let read = InstallationId::from_uuid(stored_id(&pool).await);
+    let broker = PostgresBroker::from_test_url(pool.url(), ClientFamily::Rust);
+    assert_eq!(
+        broker.installation().await.expect("read"),
+        RecordedInstallation::Recorded(read)
+    );
+    sql::raw_sql("UPDATE horsies_installation SET installation_id = gen_random_uuid()")
+        .execute(&pool)
+        .await
+        .expect("reset the id outside the handle");
+    let reset = InstallationId::from_uuid(stored_id(&pool).await);
+
+    assert_eq!(
+        broker
+            .recheck_installation(FoundInstallation::Recorded(reset))
+            .await
+            .expect("recheck"),
+        InstallationRecheck::Reset { current: reset }
+    );
+    assert_eq!(
+        broker.installation().await.expect("the kept id"),
+        RecordedInstallation::Recorded(reset)
+    );
+}
+
+/// A recheck of an id that the handle's own database does not hold answers
+/// `Differs`, and the handle keeps the id that it read.
+#[tokio::test]
+async fn a_recheck_of_an_id_that_the_own_database_does_not_hold_keeps_the_id() {
+    let pool = migrated_pool().await;
+    let read = InstallationId::from_uuid(stored_id(&pool).await);
+    let broker = PostgresBroker::from_test_url(pool.url(), ClientFamily::Rust);
+    assert_eq!(
+        broker.installation().await.expect("read"),
+        RecordedInstallation::Recorded(read)
+    );
+    let elsewhere = InstallationId::from_uuid(Uuid::new_v4());
+
+    assert_eq!(
+        broker
+            .recheck_installation(FoundInstallation::Recorded(elsewhere))
+            .await
+            .expect("recheck"),
+        InstallationRecheck::Differs
+    );
+    assert_eq!(
+        broker.installation().await.expect("the kept id"),
+        RecordedInstallation::Recorded(read)
+    );
+}
+
+/// A statement that found no installation row is not rechecked: a reset never
+/// removes the row. The broker's address accepts no connection, so a read
+/// would fail.
+#[tokio::test]
+async fn a_recheck_of_no_found_row_answers_differs_with_no_read() {
+    let broker = PostgresBroker::from_test_url(UNREACHABLE_URL, ClientFamily::Rust);
+
+    assert_eq!(
+        broker
+            .recheck_installation(FoundInstallation::NotRecorded)
+            .await
+            .expect("no read runs"),
+        InstallationRecheck::Differs
     );
 }
 

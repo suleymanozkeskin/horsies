@@ -1098,12 +1098,12 @@ async def test_l22_below_tolerance(fault_env: FaultEnv) -> None:
     )
     subcase_verdicts = {
         'lock_below_tolerance': (
-            evaluate_l22_lock_subcase(lock_obs)[0].value
+            evaluate_l22_lock_subcase(lock_obs).verdict.value
             if lock_obs is not None
             else ('INCONCLUSIVE' if lock_post_fault_error is not None else 'SETUP_FAILED')
         ),
         'pause_below_tolerance': (
-            evaluate_l22_pause_subcase(pause_obs)[0].value
+            evaluate_l22_pause_subcase(pause_obs).verdict.value
             if pause_obs is not None
             else ('INCONCLUSIVE' if pause_post_fault_error is not None else 'SETUP_FAILED')
         ),
@@ -1152,6 +1152,7 @@ async def test_l22_below_tolerance(fault_env: FaultEnv) -> None:
         doc_limit_ref=decision.doc_limit_ref,
         metrics={
             'profile': timing.name,
+            'verdict_reason': decision.reason,
             'outage_tolerance_s': timing.outage_tolerance_s,
             'runner_heartbeat_s': timing.runner_heartbeat_s,
             'fail_closed_window_s': timing.fail_closed_window_s,

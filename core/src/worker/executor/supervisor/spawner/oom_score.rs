@@ -34,6 +34,16 @@ use super::prepare_child;
 /// the most memory still goes first.
 pub(super) const CHILD_OOM_SCORE_ADJ: i16 = 1000;
 
+/// The highest `oom_score_adj` of the worker that still lets the kernel
+/// prefer a child. A child at [`CHILD_OOM_SCORE_ADJ`] outranks the worker
+/// by `(1000 - worker value) / 1000` of the memory that the kernel counts.
+/// At 500, the worker must use more than half of that memory to outrank an
+/// empty child. Above it, the margin is under half: a worker that holds
+/// results or a large heap can be the first victim. Kubernetes gives a
+/// `Burstable` pod a value that nears 1000, and a `BestEffort` pod 1000.
+/// `Guaranteed` pods get -997, and a plain container or unit gets 0.
+pub(super) const WORKER_OOM_SCORE_ADJ_WEAKENS_CHILDREN_ABOVE: i16 = 500;
+
 /// The file of a process's own OOM score adjustment.
 const OOM_SCORE_ADJ_PATH: &CStr = c"/proc/self/oom_score_adj";
 
@@ -370,6 +380,63 @@ fn decode(bytes: &[u8]) -> Result<ChildOomScore, ReportLoss> {
             errno(tail).map(|errno| ChildOomScore::WriteFailed { errno })
         }
         _ => Err(not_a_record),
+    }
+}
+
+/// What the worker's own `oom_score_adj` means for the kernel's preference
+/// of children.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum WorkerScoreVerdict {
+    /// The value is at or below the limit: the kernel prefers the children.
+    ChildrenPreferred { adj: i16 },
+    /// The value is above the limit: the preference of the children is
+    /// weak or absent.
+    ChildrenWeakened { adj: i16 },
+    /// The value could not be read: whether the children are preferred is
+    /// not known.
+    NotRead { cause: String },
+}
+
+/// The verdict for the value that `read` holds. Pure.
+pub(super) fn judge_worker_score(read: Result<i16, String>) -> WorkerScoreVerdict {
+    match read {
+        Ok(adj) if adj > WORKER_OOM_SCORE_ADJ_WEAKENS_CHILDREN_ABOVE => {
+            WorkerScoreVerdict::ChildrenWeakened { adj }
+        }
+        Ok(adj) => WorkerScoreVerdict::ChildrenPreferred { adj },
+        Err(cause) => WorkerScoreVerdict::NotRead { cause },
+    }
+}
+
+/// The `oom_score_adj` of this process, read from `path`.
+fn read_worker_score(path: &str) -> Result<i16, String> {
+    let text = std::fs::read_to_string(path).map_err(|error| format!("read {path}: {error}"))?;
+    text.trim()
+        .parse::<i16>()
+        .map_err(|error| format!("parse {path}: {error}"))
+}
+
+/// Log one WARN line when the worker's own `oom_score_adj` weakens the
+/// preference for its children, or cannot be read. Logs nothing otherwise.
+/// Reads one file; changes nothing.
+pub(super) fn warn_when_worker_score_weakens_children() {
+    let path = OOM_SCORE_ADJ_PATH.to_string_lossy();
+    match judge_worker_score(read_worker_score(&path)) {
+        WorkerScoreVerdict::ChildrenPreferred { .. } => {}
+        WorkerScoreVerdict::ChildrenWeakened { adj } => tracing::warn!(
+            adj,
+            "The worker has oom_score_adj {adj}, above \
+             {WORKER_OOM_SCORE_ADJ_WEAKENS_CHILDREN_ABOVE}. Its children run with \
+             {CHILD_OOM_SCORE_ADJ}, so the kernel prefers a child over the worker only while \
+             the worker uses less than {margin_permille} per mille of the memory limit more \
+             than that child. Out-of-memory containment of the children is weak or off. In \
+             Kubernetes, set requests.memory equal to limits.memory (Guaranteed QoS)",
+            margin_permille = i32::from(CHILD_OOM_SCORE_ADJ) - i32::from(adj),
+        ),
+        WorkerScoreVerdict::NotRead { cause } => tracing::warn!(
+            "The worker could not read its own oom_score_adj ({cause}). Whether the kernel \
+             prefers its children in an out-of-memory kill is not known"
+        ),
     }
 }
 

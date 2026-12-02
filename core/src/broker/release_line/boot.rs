@@ -11,8 +11,10 @@
 //!   (`horsies_release_line_state()`), applies the decision, and runs the
 //!   judgement of a worker. A reading with no settled line that refuses the
 //!   process is not final ([`reading_before_lock`]): a first install that
-//!   holds the install lock creates the migration bookkeeping table with its
-//!   first migration and settles the line only with its last. The check then
+//!   holds the install lock commits the migration bookkeeping table and the
+//!   release line table with its first transaction (migrations 1000 through
+//!   1012) and settles the line only with its last migration; an upgrade
+//!   from a schema before the release line holds it too. The check then
 //!   reads the line again under the install lock in share mode, in one
 //!   transaction ([`read_line_under_install_lock`]), which waits while an
 //!   install holds the lock, and that reading decides. The wait is at most
@@ -26,6 +28,13 @@
 //!   that an install runs again under the install lock, before its first
 //!   migration: a line that another installer settled while this install
 //!   waited for the lock refuses it.
+//! - A schema with no release line table whose newest migration no release
+//!   before the release line applies (1010 or 1011,
+//!   [`LineReading::FirstUpgradeStopped`]) is a first `horsies upgrade` that
+//!   stopped. A process that installs continues: its install completes the
+//!   chain under the install lock and settles its line, as the upgrade
+//!   would (`crate::broker::migrations`). Every other process is refused as
+//!   on a schema before the release line.
 //!
 //! A worker never writes an advance request. Its only writes to the line row
 //! are those of `horsies_withdraw_abandoned_line_advance`: the first time a
@@ -52,7 +61,10 @@ use chrono::{DateTime, Utc};
 
 use crate::broker::core_rows::{column, one_row, query_in, query_on, RowDecodeError, StatementLog};
 use crate::broker::error::InstallLockFailure;
-use crate::broker::migrations::{read_line_under_install_lock, InstallLockPlan};
+use crate::broker::migrations::{
+    embedded_migrations, read_line_under_install_lock, schema_end_before_the_line, InstallLockPlan,
+    SchemaEndBeforeTheLine,
+};
 use crate::broker::release_line::{names_a_missing_object, LineStage, ReleaseLine};
 use crate::db::{
     CheckoutClass, CorePool, ParameterType, PooledConnection, Row, StatementFailure, Transaction,
@@ -132,8 +144,20 @@ pub(crate) enum LineReading {
     NoSchema,
     /// The database has no `horsies_release_line_state` and has the
     /// migration bookkeeping table: a horsies schema of a chain before the
-    /// release line. Only `horsies upgrade` installs into it.
+    /// release line. Only `horsies upgrade` installs into it. A first install
+    /// of a build with the release line does not leave it: its first
+    /// transaction runs migrations 1000 through 1012
+    /// (`crate::broker::migrations::chain_transactions`).
     SchemaBeforeLine,
+    /// The database has no `horsies_release_line_state`, and the newest
+    /// migration of its bookkeeping table recorded as succeeded, `newest`,
+    /// is one that no release before the release line applies (1010 or
+    /// 1011: `crate::broker::migrations::schema_end_before_the_line`). Only
+    /// a first `horsies upgrade` from a release before the release line
+    /// that stopped after `newest` committed leaves it. An install continues
+    /// the chain under the install lock and settles its line; every other
+    /// process is refused as for [`LineReading::SchemaBeforeLine`].
+    FirstUpgradeStopped { newest: i64 },
     /// The table holds no row: an install stopped after the migration that
     /// created it and before its last migration.
     NotSettled,
@@ -176,7 +200,9 @@ impl LineReading {
     pub(crate) fn stored_line(self) -> StoredLine {
         match self {
             Self::NoSchema => StoredLine::NoSchema,
-            Self::SchemaBeforeLine => StoredLine::SchemaBeforeLine,
+            Self::SchemaBeforeLine | Self::FirstUpgradeStopped { .. } => {
+                StoredLine::SchemaBeforeLine
+            }
             Self::NotSettled => StoredLine::Stage(LineStage::NotSettled),
             Self::Stored { stage, .. } => StoredLine::Stage(stage),
         }
@@ -313,6 +339,11 @@ pub(crate) enum ProducerLineVerdict {
 ///   refused as not yet advanced.
 /// - A schema before the release line: every process is refused as not
 ///   yet advanced; only `horsies upgrade` installs into it.
+/// - A first `horsies upgrade` that stopped before the release line table
+///   ([`LineReading::FirstUpgradeStopped`]): an install continues (it
+///   completes the chain under the install lock and settles at `own`); a
+///   process that does not install is refused as for a schema before the
+///   release line.
 /// - No settled line (the table and no row): an install continues; a
 ///   process that does not install is refused as not yet advanced.
 /// - Settled at `own`: continue. Below `own`: not yet advanced. Above:
@@ -404,6 +435,9 @@ fn stage_verdict(reading: LineReading, own: ReleaseLine, mode: LineCheckMode) ->
                 own_line: own,
             });
         }
+        LineReading::FirstUpgradeStopped { .. } => {
+            return not_settled_verdict(StoredLine::SchemaBeforeLine, own, mode);
+        }
         LineReading::NotSettled => {
             return not_settled_verdict(StoredLine::Stage(LineStage::NotSettled), own, mode);
         }
@@ -465,12 +499,14 @@ fn newer(stored: LineStage, own: ReleaseLine) -> StageVerdict {
 enum ReadingBeforeLock {
     /// The verdict of the reading ([`line_verdict`]) decides.
     Decides,
-    /// No line has settled, and the verdict refuses the process. A first
-    /// install can hold the install lock in its chain: the chain creates the
-    /// migration bookkeeping table with its first migration, the release line
-    /// table with migration 1012, and settles the line only in the
-    /// transaction of its last migration. The check reads the line again under
-    /// the install lock in share mode, and that reading decides.
+    /// No line has settled, and the verdict refuses the process. An install
+    /// can hold the install lock in its chain: a first install commits the
+    /// migration bookkeeping table and the release line table with its first
+    /// transaction (migrations 1000 through 1012), and settles the line only
+    /// in the transaction of its last migration; an upgrade from a schema
+    /// before the release line runs its migrations under the lock. The check
+    /// reads the line again under the install lock in share mode, and that
+    /// reading decides.
     ReadAgainUnderLock,
 }
 
@@ -482,9 +518,11 @@ enum ReadingBeforeLock {
 ///   with a live holder or with none, goes to the worker's judgement
 ///   ([`LineVerdict::JudgeHeld`], [`LineVerdict::JudgeAbandoned`]).
 /// - A reading with no settled line ([`LineReading::NoSchema`],
-///   [`LineReading::SchemaBeforeLine`], [`LineReading::NotSettled`]) decides
-///   when its verdict admits the process: an install continues, and its own
-///   read under the install lock decides before its first migration.
+///   [`LineReading::SchemaBeforeLine`],
+///   [`LineReading::FirstUpgradeStopped`], [`LineReading::NotSettled`])
+///   decides when its verdict admits the process: an install continues, and
+///   its own read under the install lock decides before its first
+///   migration.
 /// - The same reading does not decide when its verdict refuses the process
 ///   (a schema before the release line; no settled line for a process that
 ///   does not install): an install that holds the lock may settle the line
@@ -498,15 +536,16 @@ fn reading_before_lock(
     let verdict = line_verdict(reading, own, role, mode);
     match reading {
         LineReading::Stored { .. } => ReadingBeforeLock::Decides,
-        LineReading::NoSchema | LineReading::SchemaBeforeLine | LineReading::NotSettled => {
-            match verdict {
-                LineVerdict::Refuse(_) => ReadingBeforeLock::ReadAgainUnderLock,
-                LineVerdict::Current
-                | LineVerdict::JudgeAbandoned { .. }
-                | LineVerdict::JudgeHeld { .. }
-                | LineVerdict::FinishAdvance { .. } => ReadingBeforeLock::Decides,
-            }
-        }
+        LineReading::NoSchema
+        | LineReading::SchemaBeforeLine
+        | LineReading::FirstUpgradeStopped { .. }
+        | LineReading::NotSettled => match verdict {
+            LineVerdict::Refuse(_) => ReadingBeforeLock::ReadAgainUnderLock,
+            LineVerdict::Current
+            | LineVerdict::JudgeAbandoned { .. }
+            | LineVerdict::JudgeHeld { .. }
+            | LineVerdict::FinishAdvance { .. } => ReadingBeforeLock::Decides,
+        },
     }
 }
 
@@ -950,24 +989,37 @@ pub(crate) fn line_verdict_under_install_lock(
 }
 
 /// One read of the stored line on `pool` before `deadline`. A database with
-/// no `horsies_release_line_state` is [`LineReading::NoSchema`] or
-/// [`LineReading::SchemaBeforeLine`], by a second read of the catalog
-/// ([`MIGRATION_LEDGER_PRESENCE`]) within the same deadline.
+/// no `horsies_release_line_state` is read by a second read of the catalog
+/// ([`MIGRATION_LEDGER_PRESENCE`]) and, when it has the migration
+/// bookkeeping table, a third read of its newest migration
+/// ([`NEWEST_SUCCEEDED_MIGRATION`]), within the same deadline:
+/// [`LineReading::NoSchema`], [`LineReading::SchemaBeforeLine`] or
+/// [`LineReading::FirstUpgradeStopped`].
 ///
 /// Errors: [`LineReadError`].
 async fn read_line(pool: &CorePool, deadline: WorkDeadline) -> Result<LineReading, LineReadError> {
     let bound = RELEASE_LINE_READING.bind().finish();
-    match pool.query(CheckoutClass::Batch, &bound, deadline).await {
-        Ok(rows) => line_reading_of_rows(&rows).map_err(LineReadError::RowDecode),
+    let ledger = match pool.query(CheckoutClass::Batch, &bound, deadline).await {
+        Ok(rows) => return line_reading_of_rows(&rows).map_err(LineReadError::RowDecode),
         Err(failure) if names_a_missing_object(&failure) => {
-            let ledger = MIGRATION_LEDGER_PRESENCE.bind().finish();
+            MIGRATION_LEDGER_PRESENCE.bind().finish()
+        }
+        Err(failure) => return Err(LineReadError::Statement(failure)),
+    };
+    let rows = pool
+        .query(CheckoutClass::Batch, &ledger, deadline)
+        .await
+        .map_err(LineReadError::Statement)?;
+    match ledger_presence_of_rows(&rows).map_err(LineReadError::RowDecode)? {
+        WithoutLineTable::NoSchema => Ok(LineReading::NoSchema),
+        WithoutLineTable::ReadNewestMigration => {
+            let newest = NEWEST_SUCCEEDED_MIGRATION.bind().finish();
             let rows = pool
-                .query(CheckoutClass::Batch, &ledger, deadline)
+                .query(CheckoutClass::Batch, &newest, deadline)
                 .await
                 .map_err(LineReadError::Statement)?;
-            reading_without_line_table(&rows).map_err(LineReadError::RowDecode)
+            reading_before_line_of_rows(&rows).map_err(LineReadError::RowDecode)
         }
-        Err(failure) => Err(LineReadError::Statement(failure)),
     }
 }
 
@@ -996,16 +1048,25 @@ pub(crate) async fn read_line_on(
     deadline: WorkDeadline,
 ) -> Result<LineReading, LineReadError> {
     let bound = RELEASE_LINE_READING.bind().finish();
-    match query_on(connection, log, &bound, deadline).await {
-        Ok(rows) => line_reading_of_rows(&rows).map_err(LineReadError::RowDecode),
+    let ledger = match query_on(connection, log, &bound, deadline).await {
+        Ok(rows) => return line_reading_of_rows(&rows).map_err(LineReadError::RowDecode),
         Err(failure) if names_a_missing_object(&failure) => {
-            let ledger = MIGRATION_LEDGER_PRESENCE.bind().finish();
-            let rows = query_on(connection, log, &ledger, deadline)
+            MIGRATION_LEDGER_PRESENCE.bind().finish()
+        }
+        Err(failure) => return Err(LineReadError::Statement(failure)),
+    };
+    let rows = query_on(connection, log, &ledger, deadline)
+        .await
+        .map_err(LineReadError::Statement)?;
+    match ledger_presence_of_rows(&rows).map_err(LineReadError::RowDecode)? {
+        WithoutLineTable::NoSchema => Ok(LineReading::NoSchema),
+        WithoutLineTable::ReadNewestMigration => {
+            let newest = NEWEST_SUCCEEDED_MIGRATION.bind().finish();
+            let rows = query_on(connection, log, &newest, deadline)
                 .await
                 .map_err(LineReadError::Statement)?;
-            reading_without_line_table(&rows).map_err(LineReadError::RowDecode)
+            reading_before_line_of_rows(&rows).map_err(LineReadError::RowDecode)
         }
-        Err(failure) => Err(LineReadError::Statement(failure)),
     }
 }
 
@@ -1024,9 +1085,10 @@ static RELEASE_LINE_PRESENCE: TypedStatement = TypedStatement::new(
 /// presence of `horsies_release_line_state()` and of the bookkeeping table
 /// ([`RELEASE_LINE_PRESENCE`]), then, when the function exists, the stage
 /// ([`RELEASE_LINE_READING`]). With no function the reading is
-/// [`LineReading::NoSchema`] or [`LineReading::SchemaBeforeLine`], by the
-/// bookkeeping table, as in [`read_line`]. In READ COMMITTED each statement
-/// takes a new snapshot. Reads only.
+/// [`LineReading::NoSchema`] with no bookkeeping table, and otherwise the
+/// reading of its newest migration ([`NEWEST_SUCCEEDED_MIGRATION`]), as in
+/// [`read_line`]. In READ COMMITTED each statement takes a new snapshot.
+/// Reads only.
 ///
 /// Errors: [`LineReadError`]; the transaction is then aborted or its
 /// connection discarded.
@@ -1043,15 +1105,22 @@ pub(crate) async fn read_line_in(
     let line_state: bool =
         column(&row, presence, "line_state").map_err(LineReadError::RowDecode)?;
     let ledger: bool = column(&row, presence, "ledger").map_err(LineReadError::RowDecode)?;
-    match line_state {
-        true => {
+    match (line_state, without_line_table(ledger)) {
+        (true, _) => {
             let bound = RELEASE_LINE_READING.bind().finish();
             let rows = query_in(transaction, log, &bound, deadline)
                 .await
                 .map_err(LineReadError::Statement)?;
             line_reading_of_rows(&rows).map_err(LineReadError::RowDecode)
         }
-        false => Ok(reading_of_ledger(ledger)),
+        (false, WithoutLineTable::NoSchema) => Ok(LineReading::NoSchema),
+        (false, WithoutLineTable::ReadNewestMigration) => {
+            let bound = NEWEST_SUCCEEDED_MIGRATION.bind().finish();
+            let rows = query_in(transaction, log, &bound, deadline)
+                .await
+                .map_err(LineReadError::Statement)?;
+            reading_before_line_of_rows(&rows).map_err(LineReadError::RowDecode)
+        }
     }
 }
 
@@ -1063,11 +1132,34 @@ pub(crate) static MIGRATION_LEDGER_PRESENCE: TypedStatement = TypedStatement::ne
     &[],
 );
 
-/// The reading of a database with no `horsies_release_line_state`, from
-/// the row of [`MIGRATION_LEDGER_PRESENCE`] ([`reading_of_ledger`]). Pure.
+/// The newest version of the migration bookkeeping table recorded as
+/// succeeded; NULL when no row succeeded. No parameter; one row. Runs only
+/// after a read found the table.
+pub(crate) static NEWEST_SUCCEEDED_MIGRATION: TypedStatement = TypedStatement::new(
+    "newest_succeeded_migration",
+    "SELECT max(version) AS newest FROM horsies_migrations WHERE success",
+    &[],
+);
+
+/// What a read of a database with no `horsies_release_line_state` reads
+/// next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WithoutLineTable {
+    /// No migration bookkeeping table: nothing more; the reading is
+    /// [`LineReading::NoSchema`].
+    NoSchema,
+    /// The migration bookkeeping table: its newest migration recorded as
+    /// succeeded ([`NEWEST_SUCCEEDED_MIGRATION`]) decides the reading
+    /// ([`reading_before_line`]).
+    ReadNewestMigration,
+}
+
+/// The [`WithoutLineTable`] of a database with no
+/// `horsies_release_line_state`, from the row of
+/// [`MIGRATION_LEDGER_PRESENCE`] ([`without_line_table`]). Pure.
 ///
 /// Errors: no row, or a column that does not decode.
-pub(crate) fn reading_without_line_table(rows: &[Row]) -> Result<LineReading, RowDecodeError> {
+pub(crate) fn ledger_presence_of_rows(rows: &[Row]) -> Result<WithoutLineTable, RowDecodeError> {
     let statement = &MIGRATION_LEDGER_PRESENCE;
     let [row] = rows else {
         return Err(RowDecodeError::Shape {
@@ -1076,18 +1168,53 @@ pub(crate) fn reading_without_line_table(rows: &[Row]) -> Result<LineReading, Ro
         });
     };
     let ledger: bool = column(row, statement, "ledger")?;
-    Ok(reading_of_ledger(ledger))
+    Ok(without_line_table(ledger))
 }
 
-/// The reading of a database with no `horsies_release_line_state`, by
-/// whether it has the migration bookkeeping table: the table is
-/// [`LineReading::SchemaBeforeLine`], no table is [`LineReading::NoSchema`].
-/// Pure.
-fn reading_of_ledger(ledger: bool) -> LineReading {
+/// The [`WithoutLineTable`] of a database with no
+/// `horsies_release_line_state`, by whether it has the migration
+/// bookkeeping table. Pure.
+fn without_line_table(ledger: bool) -> WithoutLineTable {
     match ledger {
-        true => LineReading::SchemaBeforeLine,
-        false => LineReading::NoSchema,
+        true => WithoutLineTable::ReadNewestMigration,
+        false => WithoutLineTable::NoSchema,
     }
+}
+
+/// The reading of a database with the migration bookkeeping table and no
+/// `horsies_release_line_state`, whose newest migration recorded as
+/// succeeded is `newest` (`None`: no row succeeded). Pure.
+///
+/// - A migration that no release before the release line applies, before
+///   migration 1012 ([`schema_end_before_the_line`] of this build's chain):
+///   [`LineReading::FirstUpgradeStopped`].
+/// - Any other migration, or no succeeded row:
+///   [`LineReading::SchemaBeforeLine`]. The install classifies the
+///   bookkeeping itself, under the install lock, before any migration.
+pub(crate) fn reading_before_line(newest: Option<i64>) -> LineReading {
+    let Some(newest) = newest else {
+        return LineReading::SchemaBeforeLine;
+    };
+    match schema_end_before_the_line(embedded_migrations(), newest) {
+        SchemaEndBeforeTheLine::FirstUpgradeStopped => LineReading::FirstUpgradeStopped { newest },
+        SchemaEndBeforeTheLine::AReleaseApplies => LineReading::SchemaBeforeLine,
+    }
+}
+
+/// The reading of the row of [`NEWEST_SUCCEEDED_MIGRATION`]
+/// ([`reading_before_line`]). Pure.
+///
+/// Errors: not one row, or a column that does not decode.
+pub(crate) fn reading_before_line_of_rows(rows: &[Row]) -> Result<LineReading, RowDecodeError> {
+    let statement = &NEWEST_SUCCEEDED_MIGRATION;
+    let [row] = rows else {
+        return Err(RowDecodeError::Shape {
+            statement: statement.name(),
+            reason: format!("{} rows; the statement returns one", rows.len()),
+        });
+    };
+    let newest: Option<i64> = column(row, statement, "newest")?;
+    Ok(reading_before_line(newest))
 }
 
 /// The reading of the rows of [`RELEASE_LINE_READING`]: no row is

@@ -1,14 +1,15 @@
 ---
 title: Database Schema
 section: shared
-summary: PostgreSQL tables for live tasks, the task-history archive, workflows, heartbeats, worker states, and schedules (migration chain 1000 to 1027).
+summary: PostgreSQL tables for live tasks, the task-history archive, workflows, heartbeats, worker states, and schedules (migration chain 1000 to 1029).
 related: [../../configuration/broker-config]
 tags: [internals, database, schema, PostgreSQL, task-history]
 ---
 
 ## Schema Creation
 
-The schema is a chain of migrations. Each migration runs in its own transaction, with its bookkeeping row:
+The schema is a chain of migrations. Each migration runs in its own transaction, with its bookkeeping row. A first
+install into an empty database runs migrations 1000 through 1012 in one transaction (step 2 below):
 
 | Version | Files | Holds |
 | ------- | ----- | ----- |
@@ -40,6 +41,8 @@ The schema is a chain of migrations. Each migration runs in its own transaction,
 | 1025 | `core/migrations/1025_advance_self_healing_validate.sql` | Validates the CHECK `horsies_release_line_advance_records` of 1024, in its own transaction |
 | 1026 | `core/migrations/1026_claim_local_taken.sql` | What is taken on the claiming worker, in the claim: `horsies_claim` takes `p_local_taken`, the slots or seats of each budget that are taken on the worker, and counts a budget as taken by the greater of it and the worker's rows in flight; `horsies_claim`, `horsies_claim_plan` and `horsies_claim_candidates` take `p_live_task_ids`, the tasks that a child of the worker runs or may still run, whose rows the pass neither plans nor takes |
 | 1027 | `core/migrations/1027_commit_waits_for_replication.sql` | Each answer that reports an earlier commit and writes no row commits with a wait for synchronous replication: `horsies_commit_waits_for_replication` (new) writes one WAL record, a transactional logical decoding message with the prefix `horsies`, which takes the transaction id. PostgreSQL waits for the synchronous standbys at a commit only when the transaction wrote WAL, and WAL is one sequence, so that wait covers the earlier commit. It is called by `horsies_terminalization_miss` and `horsies_cancel_task` (a task with no live row), `horsies_workflow_node_apply` (no phase-2 record), `horsies_enqueue_task` (a repeated send found in history), `horsies_insert_task_rows` (an id that a live row holds), `horsies_command_result` and `horsies_rerun_command_result` (every answer; both are `VOLATILE` now), `horsies_settle_first_line` (`LINE_RECORDED` before the lock), `horsies_workflow_pause` and `horsies_workflow_resume` (the refusal that reports the status) |
+| 1028 | `core/migrations/1028_schedule_refused_fires.sql` | `horsies_schedule_state` gets the nullable columns `refused_slot_at` (the `next_run_at` of the slot whose fires the database refused last) and `refused_fires` (how many fires of that slot were refused). The scheduler moves a row past a slot at the third refused fire |
+| 1029 | `core/migrations/1029_command_read_waits_for_a_found_commit.sql` | `horsies_command_result` and `horsies_rerun_command_result` call `horsies_commit_waits_for_replication` only in the answers that found a commit (`ANSWER`, `TASK`), after the read that found it. `NOT_RECORDED` reports no commit: it takes no transaction id and writes no WAL. Both stay `VOLATILE`. Replaced in place, same arguments and results |
 
 The files of migration 1000:
 
@@ -59,21 +62,31 @@ enqueue, result wait, task info read, workflow start or scheduler start):
 
 1. It reads the state of the current schema, with no lock.
 2. A database with no `horsies_` table: it takes the schema advisory lock on a direct connection to the
-   session URL, reads the state again, and runs migration 1000 with its bookkeeping row in
-   `horsies_migrations` and the row `PYTHON` in `horsies_client_family`, in one transaction. The same
-   transaction publishes the history readers (`horsies_task_lookup_staged`, `horsies_task_provenance_staged`,
-   `horsies_task_detail_staged`, `horsies_task_result_staged`, `horsies_task_history_duplicate_staged`) from the
-   leaf catalog. Then it runs each later migration in its own transaction, with its bookkeeping row. The family
-   row is written in the transaction of the first migration whose `CHECK` `horsies_client_family_family_known`
-   admits the value: migration 1000 for `PYTHON` and `RUST`, migration 1006 for `TYPESCRIPT`. A `TYPESCRIPT`
-   install writes its row in the transaction of migration 1006, after the text of the migration.
+   session URL, reads the state again, and runs migrations 1000 through 1012 in one transaction, each with its
+   bookkeeping row in `horsies_migrations`. After migration 1000, the same transaction writes the row `PYTHON`
+   in `horsies_client_family` and publishes the history readers (`horsies_task_lookup_staged`,
+   `horsies_task_provenance_staged`, `horsies_task_detail_staged`, `horsies_task_result_staged`,
+   `horsies_task_history_duplicate_staged`) from the leaf catalog. Then it runs each later migration in its own
+   transaction, with its bookkeeping row. The family row is written after the text of the first migration whose
+   `CHECK` `horsies_client_family_family_known` admits the value: migration 1000 for `PYTHON` and `RUST`,
+   migration 1006 for `TYPESCRIPT`. A first install that stops before its first transaction commits (the process
+   dies, its connection is cut, or a statement fails) leaves the database empty. A first install that stops after
+   it leaves the release line table with no row (see [horsies_release_line](#horsies_release_line)). In both cases
+   the next process whose schema mode installs completes the install by itself. A first install never leaves
+   the bookkeeping table without the release line table: that state is a schema of a build before the release
+   line, or of a first `horsies upgrade` from such a build that stopped, and only `horsies upgrade` installs into
+   it. One case is not: when the newest migration recorded as succeeded is 1010 or 1011, which no release before
+   the release line applies, the next process whose schema mode installs completes the chain under the lock and
+   settles its line, unless a worker of a build before the release line holds its liveness lock (see
+   [A First Upgrade That Stops](/horsies/operations/upgrading-the-release-line/#a-first-upgrade-that-stops)).
 3. A database that holds the whole chain with this build's checksums, the `PYTHON` family row and every
    history reader: nothing to do, no lock. A database that holds the start of the chain gets the rest of the
-   chain under the lock, each migration in its own transaction. A `PYTHON` or `RUST` install that stops after
-   migration 1000 commits leaves the database to the family that started it: the install of another family is
-   refused. A `TYPESCRIPT` install that stops before migration 1006 commits leaves no family row. No handle writes
-   into a database with no family row; the next install, of any client family, applies the rest of the chain and
-   records its own family. A database that holds the whole chain with no family row or a missing reader (removed
+   chain under the lock, each migration in its own transaction. An install that stopped after its first
+   transaction leaves the database to the family that started it: the install of another family is refused. A
+   database of a build before the release line whose install stopped before the migration that admits a family
+   (a `TYPESCRIPT` install of 0.8.2 that stopped before migration 1006) has no family row. No handle writes into
+   a database with no family row; the next `horsies upgrade`, of any client family, applies the rest of the chain
+   and records its own family. A database that holds the whole chain with no family row or a missing reader (removed
    out of band, or an install that stopped before the publication): it takes the lock, publishes the readers and
    writes the family row.
 4. A database whose bookkeeping records versions above this build's chain: it reads the stored release line.
@@ -81,8 +94,10 @@ enqueue, result wait, task info read, workflow start or scheduler start):
    and the rows up to this build's newest version are the whole chain with this build's checksums, the newer
    versions are migrations of a later build of the same line. A migration that keeps the line is `Online` and
    keeps the contract of the line, so an older build of the line starts beside it, as in step 3. The install does
-   not apply, change or check the newer migrations. Under any other stored line (no line, another line, an
-   advance from another line, or an advance that migrates), the database is refused as a newer version (step 5).
+   not apply or change the newer migrations, and does not compare their checksums. A newer migration recorded as
+   failed is refused as a migration recorded as failed (step 5), as the build that ships it refuses it. Under any
+   other stored line (no line, another line, an advance from another line, or an advance that migrates), the
+   database is refused as a newer version (step 5).
 5. Any other database is refused with `SCHEMA_INIT_FAILED`, and nothing is changed. The refusal names what the
    database holds: a horsies 0.x schema, `horsies_` tables with no bookkeeping, a newer version, a migration
    recorded as failed, a migration applied from another text (checksum), migration versions this build does not
@@ -360,7 +375,8 @@ moves to `horsies_workflow_phase2_quarantine` after a bounded attempt count. Bot
 with `ON DELETE CASCADE`.
 
 `horsies_workflow_recovery_failures` holds the count of the workflow recovery limit: one row for each workflow
-whose recovery raised a persistent error, deleted with its workflow (`ON DELETE CASCADE`). See
+whose recovery raised a persistent error, deleted with its workflow (`ON DELETE CASCADE`), and deleted at the end
+of a reaper pass that recovered the workflow with no persistent raise. See
 [Workflow recovery limit](../../configuration/recovery-config#workflow-recovery-limit).
 
 | Column | Type | Description |
@@ -550,7 +566,11 @@ that a live or graced worker names, not once per worker.
 The release line of the database: the number of the cluster contract that it admits. One row. Migration 1012 writes
 no row: the install writes it, settled at the line of the installing build, in the transaction of the last migration
 that it applies. A database whose install stopped between migration 1012 and the end of the chain holds no row, and
-the fence admits no line, until the next install ends the chain.
+the fence admits no line, until the next install ends the chain. The next process whose schema mode installs does
+that at its first operation. A first install commits migration 1012 in one transaction with migrations 1000 to
+1011, so it never stops with the bookkeeping table and no release line table. A first `horsies upgrade` from a
+build before the release line runs each migration in its own transaction: a stop after migration 1010 or 1011
+leaves no table, and the next process whose schema mode installs completes the chain and writes the row.
 
 | Column | Type | Description |
 | ------ | ---- | ----------- |
@@ -593,10 +613,12 @@ The installation id of the database. One row. Migration 1013 writes it; no later
 | `installation_id` | `uuid` | The id of the database |
 | `recorded_at` | `timestamptz` | When the id was written: by the migration, or by the last reset |
 
-A handle reads the id once and keeps it; `check --live` prints it. `horsies_reset_installation(p_current)` writes a
-new id only when the stored id is `p_current` (`RESET`); it answers `CURRENT_DIFFERS` with the stored id, or
-`NOT_RECORDED` for a table with no row, and writes nothing. The command `installation reset` calls it. The row
-replicates, so a promoted standby keeps the id; a database restored from a dump keeps it too, until it is reset.
+A handle reads the id once and keeps it; `check --live` prints it. When a send in a caller's transaction finds
+another id, the handle reads its id again and keeps the new one if its own database stores it.
+`horsies_reset_installation(p_current)` writes a new id only when the stored id is `p_current` (`RESET`); it
+answers `CURRENT_DIFFERS` with the stored id, or `NOT_RECORDED` for a table with no row, and writes nothing. The
+command `installation reset` calls it. The row replicates, so a promoted standby keeps the id; a database restored
+from a dump keeps it too, until it is reset.
 
 ## horsies_command_answers
 
@@ -637,6 +659,8 @@ Scheduler execution tracking.
 | `run_count` | `integer` | Total executions |
 | `config_hash` | `bytea` | Configuration hash, 32 bytes |
 | `updated_at` | `timestamptz` | Last state update |
+| `refused_slot_at` | `timestamptz` | `next_run_at` of the slot whose fires the database refused last; `NULL` until the first refused fire |
+| `refused_fires` | `integer` | How many fires of that slot were refused (1 or more); `NULL` until the first refused fire. At the third refused fire the scheduler moves the row past the slot |
 
 ## Notifications
 

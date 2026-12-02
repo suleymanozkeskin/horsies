@@ -10,7 +10,9 @@ and the command ``horsies installation reset``.
 - The reset runs on a core handle of its own with the schema mode
   ``OBSERVE_ONLY``: no schema step, no client family check. It writes only
   the installation row.
-- A running process keeps the id it read until it restarts.
+- A running process keeps the id it read until a send in a caller's
+  transaction finds the new id (the handle then reads its id again), or
+  until it restarts.
 
 The Rust client prints the same texts (``horsies::cli``).
 """
@@ -165,7 +167,8 @@ def reset_report(current: uuid.UUID, outcome: ResetOutcome) -> ResetDone | Reset
         case InstallationReset(previous=previous, current=new):
             return ResetDone(
                 f'installation id reset: {previous} -> {new}\n'
-                '  a process that read the installation id keeps it until it restarts'
+                "  a process that read the installation id keeps it until a send in a caller's "
+                'transaction finds the new id'
             )
         case InstallationCurrentDiffers(stored=stored):
             return ResetRefused(

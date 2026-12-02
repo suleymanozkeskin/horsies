@@ -61,9 +61,10 @@ use crate::operations::rerun_in::{
 use crate::operations::result::{raw_result_record_operation, result_wait_bound};
 use crate::operations::schema::{install_operation, schema_status_operation};
 use crate::operations::send_in::{
-    app_database_record, command_id_of, first_send_command_id, prepare_send_in_operation,
-    send_in_failure_operation, task_send_command_result_operation, AppDatabaseAnswer,
-    DeclaredAppDatabaseRecord, DriverConnection,
+    app_database_record, command_id_of, first_send_command_id, found_installation,
+    prepare_send_in_operation, recheck_send_in_operation, send_in_failure_operation,
+    task_send_command_result_operation, AppDatabaseAnswer, DeclaredAppDatabaseRecord,
+    DriverConnection, SendInPrepared,
 };
 use crate::operations::stale_claims::requeue_stale_claimed_operation;
 use crate::operations::stale_running::mark_stale_running_operation;
@@ -601,6 +602,55 @@ impl CoreHandle {
             "CoreHandle.prepare_send_in_async",
             CallKind::Write,
             prepare_send_in_operation(self.connection(), command, command_id),
+        )
+    }
+
+    /// After the statement of `prepared` found another installation id
+    /// (`found`; `None`: the database holds no installation row), read the
+    /// handle's own id again: `SendInPrepared`, the same send on the id that
+    /// the handle keeps from now on (run it once more in the caller's
+    /// transaction); `SendInRefusalStands`; or `SendInHandleFailed`. Reads
+    /// only; nothing is written in the caller's transaction.
+    #[pyo3(signature = (prepared, found))]
+    fn recheck_send_in(
+        &self,
+        py: Python<'_>,
+        prepared: &Bound<'_, SendInPrepared>,
+        found: Option<Uuid>,
+    ) -> PyResult<Py<PyAny>> {
+        let core = checked_core(py)?;
+        call_blocking(
+            py,
+            core,
+            "CoreHandle.recheck_send_in",
+            CallKind::Read,
+            recheck_send_in_operation(
+                self.connection(),
+                prepared.get().command(),
+                found_installation(found),
+            ),
+        )
+    }
+
+    /// The awaitable form of `recheck_send_in`.
+    #[pyo3(signature = (prepared, found))]
+    fn recheck_send_in_async<'py>(
+        &self,
+        py: Python<'py>,
+        prepared: &Bound<'_, SendInPrepared>,
+        found: Option<Uuid>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let core = checked_core(py)?;
+        call_async(
+            py,
+            core,
+            "CoreHandle.recheck_send_in_async",
+            CallKind::Read,
+            recheck_send_in_operation(
+                self.connection(),
+                prepared.get().command(),
+                found_installation(found),
+            ),
         )
     }
 

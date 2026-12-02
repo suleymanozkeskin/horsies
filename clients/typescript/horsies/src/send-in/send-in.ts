@@ -7,12 +7,17 @@
 //    text, retention, payload bound, priority);
 // 2. the core's checks of the send and the installation id of the app's handle, and the statement (`prepareSendIn`);
 // 3. one statement in the caller's transaction, run by the caller's driver; nothing commits here;
-// 4. the core's answer of the row (`sendInAnswer`), or of the driver's failure (`sendInFailure`).
+// 4. the core's answer of the row (`sendInAnswer`), or of the driver's failure (`sendInFailure`);
+// 5. when the answer is `TRANSACTION_ON_OTHER_DATABASE`, the app's handle reads the id of its own database again
+//    (`sendInRecheck`). When the handle's database holds the id that the statement found (an installation reset after
+//    the handle read its id), the handle keeps that id and the call runs the same statement once more, on it, in the
+//    same transaction; the answer of that second statement is final.
 //
 // The call returns `Queued` when the command is recorded and not refused. A refusal that the statement knows (a key
 // conflict, a retention class that is not registered) returns at the call as `refused`, with the core's id of the
 // refused command; the caller's transaction stays usable. The new task stores the carrier of the caller's active trace
-// context; the call opens no span. The call never resends: a retry is the caller's retry of the whole transaction.
+// context; the call opens no span. The call runs its statement a second time only after the handle's recheck found an
+// installation reset; it never resends otherwise: a retry is the caller's retry of the whole transaction.
 //
 // In a seat isolate the send starts on a place of the relay (`SendInCore.start`) and ends it in every outcome, so the
 // operations after the statement never meet a full relay: `seatRelayFull` comes only before the statement ran.
@@ -24,7 +29,7 @@ import { driverFailed, thrownSqlState } from "../caller/caller.ts";
 import { contractRecord } from "../contract/definition.ts";
 import type { CallerStatementRecord } from "../native/facades/rerun.ts";
 import type { EnqueueRequest } from "../native/sends/addon.ts";
-import type { CommandResultRecord, SqlStateRecord } from "../native/sends/send-in.ts";
+import type { CommandResultRecord, FoundInstallationRecord, SendInErrorRecord, SqlStateRecord } from "../native/sends/send-in.ts";
 import type { RerunCommandResultRecord } from "../native/sends/rerun-in.ts";
 import { rerunApplied, rerunRefused } from "../rerun/rerun-in-errors.ts";
 import type { TraceArgument } from "../native/values/records.ts";
@@ -40,7 +45,7 @@ import { err, ok, type Result } from "../wire/result.ts";
 import { unreachable } from "../wire/unreachable.ts";
 import { type AppDatabases, lookupAppDatabase } from "./app-databases.ts";
 import { type CommandIdInvalid, commandKindOf, parseTaskSendCommandId, taskSendCommandId } from "./command-id.ts";
-import type { SendInCore, SendInOperations } from "./core.ts";
+import type { SendInCore, SendInOperations, SendInRow } from "./core.ts";
 import {
   appDatabaseNotDeclared,
   type CommandReadError,
@@ -196,7 +201,7 @@ async function runStatement(
   const row = await queryOne(transaction.transaction, statement);
 
   return row.ok
-    ? answerOfRow(send, transaction.database, prepared, row.value)
+    ? answerOfRow(send, transaction, prepared, row.value)
     : failureOf(send, transaction.database, row.error, prepared.readForm);
 }
 
@@ -212,20 +217,83 @@ export async function queryOne(
   }
 }
 
-/** The core's answer of the row. */
+/** The core's answer of the row of the first statement. The answer `TRANSACTION_ON_OTHER_DATABASE` asks for a recheck. */
 async function answerOfRow(
   send: SendInOperations,
-  database: string,
+  transaction: AppTransaction,
   prepared: PreparedStatement,
   row: CallerRow,
 ): Promise<Result<string, TaskSendInError>> {
-  const answer = await send.answer({
+  const answer = await send.answer(sendInRow(transaction.database, prepared, row));
+
+  switch (answer.kind) {
+    case "queued":
+      return ok(answer.commandId);
+    case "failed":
+      return answer.error.error.kind === "transactionOnOtherDatabase"
+        ? recheckedSend(send, transaction, prepared, answer.error, answer.error.error.found)
+        : err(sendInErrorOf(answer.error, undefined, prepared.readForm));
+    default:
+      return unreachable(answer, "send-in answer");
+  }
+}
+
+/** The facts that the core builds the answer of `row` from. Pure. */
+function sendInRow(database: string, prepared: PreparedStatement, row: CallerRow): SendInRow {
+  return {
     request: prepared.request,
     trace: prepared.trace,
     installationId: prepared.installationId,
     database,
     row: callerRowArg(row),
+  };
+}
+
+/**
+ * The send after the first statement found the installation `found` (the error `refusal`). The handle reads its own
+ * database again: on a reset the same send runs once more; otherwise `refusal` stands. Effects: at most one more
+ * statement in the caller's transaction.
+ */
+async function recheckedSend(
+  send: SendInOperations,
+  transaction: AppTransaction,
+  prepared: PreparedStatement,
+  refusal: SendInErrorRecord,
+  found: FoundInstallationRecord,
+): Promise<Result<string, TaskSendInError>> {
+  const rechecked = await send.recheck({
+    request: prepared.request,
+    trace: prepared.trace,
+    found,
+    database: transaction.database,
   });
+
+  switch (rechecked.kind) {
+    case "sendAgain":
+      return runSecondStatement(send, transaction, { ...prepared, installationId: rechecked.installationId }, rechecked.statement);
+    case "refusalStands":
+      return err(sendInErrorOf(refusal, undefined, prepared.readForm));
+    case "failed":
+      return err(sendInErrorOf(rechecked.error, undefined, prepared.readForm));
+    default:
+      return unreachable(rechecked, "send-in recheck");
+  }
+}
+
+/** The same send on the installation that the handle keeps now. Its answer is final: no second recheck. */
+async function runSecondStatement(
+  send: SendInOperations,
+  transaction: AppTransaction,
+  prepared: PreparedStatement,
+  statement: CallerStatementRecord,
+): Promise<Result<string, TaskSendInError>> {
+  const row = await queryOne(transaction.transaction, statement);
+
+  if (!row.ok) {
+    return failureOf(send, transaction.database, row.error, prepared.readForm);
+  }
+
+  const answer = await send.answer(sendInRow(transaction.database, prepared, row.value));
 
   switch (answer.kind) {
     case "queued":
@@ -233,7 +301,7 @@ async function answerOfRow(
     case "failed":
       return err(sendInErrorOf(answer.error, undefined, prepared.readForm));
     default:
-      return unreachable(answer, "send-in answer");
+      return unreachable(answer, "send-in second answer");
   }
 }
 
