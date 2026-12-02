@@ -655,3 +655,112 @@ command = 'cargo test -p horsies-core --lib -- broker::release_line::upgrade::te
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_mlockw_" }
+
+
+# ---- Fault rows L47/L48: one typed caller-transaction outcome for the Python, Rust and TypeScript drivers ----
+
+[[check]]
+id = "send-in-row-lost-connection-is-operational"
+file = "faults/tier1/harness/caller_tx.py"
+find = '''        case TxErrorKind.CONNECTION | TxErrorKind.DRIVER:
+            return True
+        case TxErrorKind.SQL | TxErrorKind.REFUSED:
+            return False'''
+replace = '''        case TxErrorKind.DRIVER:
+            return True
+        case TxErrorKind.CONNECTION | TxErrorKind.SQL | TxErrorKind.REFUSED:
+            return False'''
+command = 'PYTHONPATH=. uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier1/tests_unit/test_caller_tx.py -q -k "operational"'
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "send-in-row-open-backend-through-proxy"
+file = "faults/tier1/harness/caller_tx.py"
+find = '''    if row.client_addr is None or row.client_addr not in proxy_addresses:
+        return OpenBackendProof.NOT_THROUGH_PROXY
+'''
+replace = ''
+command = 'PYTHONPATH=. uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier1/tests_unit/test_caller_tx.py -q -k "decide_open_backend"'
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "send-in-row-control-error-apart"
+file = "faults/tier1/tests/test_l47_l48_send_in_caller_tx.py"
+find = '                run.control_error = _error_text(exc)'
+replace = '                run.post_fault_error = _error_text(exc)'
+command = 'PYTHONPATH=. uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier1/tests_unit/test_caller_tx.py -q -k "control_error_never_hides"'
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "send-in-l47-committed-order-is-fault-not-proven"
+file = "faults/tier1/harness/verdicts.py"
+find = '''        or obs.post_drop_order_count != 0
+'''
+replace = ''
+command = 'PYTHONPATH=. uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier1/tests_unit/test_rubric_and_invariants.py -q -k "test_decide_l47_inconclusive_strictly_precedes_red and post_drop_order"'
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "send-in-l47-replay-lost-connection"
+file = "faults/tier1/harness/verdicts.py"
+find = '''    if obs.replay_operational_error is not None:
+        return _send_in_inconclusive(SendInVerdictReason.REPLAY_OPERATIONAL_ERROR)
+'''
+replace = ''
+command = 'PYTHONPATH=. uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier1/tests_unit/test_rubric_and_invariants.py -q -k "replay_operational_error_is_inconclusive"'
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "send-in-l48-control-committed-order"
+file = "faults/tier1/harness/verdicts.py"
+find = '    if not held or control_order_count != 0:'
+replace = '    if not held:'
+command = 'PYTHONPATH=. uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier1/tests_unit/test_rubric_and_invariants.py -q -k "control_gates_precede_control_red and ctrl_order"'
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "send-in-l48-control-after-main-red"
+file = "faults/tier1/harness/verdicts.py"
+find = '''    main_gate = _l48_main_gate(
+        post_fault_error=obs.post_fault_error,
+        queued=obs.send_in_queued,'''
+replace = '''    if obs.control_error is not None:
+        return _send_in_inconclusive(SendInVerdictReason.CONTROL_HARNESS_ERROR)
+    main_gate = _l48_main_gate(
+        post_fault_error=obs.post_fault_error,
+        queued=obs.send_in_queued,'''
+command = 'PYTHONPATH=. uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier1/tests_unit/test_rubric_and_invariants.py -q -k "test_decide_l48_send_in_control_failure_never_hides_a_main_red"'
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "fault-ts-pg-lost-connection-signal"
+file = "faults/tier1/clients/typescript/caller-tx.ts"
+find = '        error.message.startsWith(PG_CONNECTION_TERMINATED)'
+replace = '        error.message.includes("socket")'
+command = 'node --test faults/tier1/clients/typescript/caller-tx.test.ts'
+expect = "fail"
+timeout_minutes = 10
+
+
+[[check]]
+id = "fault-rust-lost-connection-kind"
+file = "faults/tier1/clients/rust/src/lib.rs"
+find = '        SqlStateOf::ConnectionLost => (TxErrorKind::Connection, None),'
+replace = '        SqlStateOf::ConnectionLost => (TxErrorKind::Driver, None),'
+command = 'cargo test --manifest-path faults/tier1/clients/rust/Cargo.toml --locked --lib -- caller_tx_tests::'
+expect = "fail"
+timeout_minutes = 50

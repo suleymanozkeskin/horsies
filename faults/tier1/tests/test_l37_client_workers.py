@@ -38,6 +38,7 @@ import json
 import os
 import time
 import urllib.parse
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -326,7 +327,8 @@ def _truncate_client_db_if_initialized(db_url: str) -> None:
                         fault_fenced_state,
                         fault_fenced_committed,
                         fault_fenced_refusals,
-                        fault_unfenced_writes
+                        fault_unfenced_writes,
+                        fault_send_in_orders
                     CASCADE
                     """,
                 )
@@ -393,13 +395,22 @@ async def _ctl_json(
     args: list[str],
     *,
     timeout_s: float = CTL_DEFAULT_TIMEOUT_S,
+    exec_env: Mapping[str, str] | None = None,
 ) -> Any:
+    """Run one client ``ctl`` command and return its JSON reply: the whole stdout, or its last
+    non-empty line when the whole stdout is not one JSON value.
+
+    Raises ``RuntimeError`` for an exit code other than 0 or an empty stdout, and
+    ``json.JSONDecodeError`` for a last line that is not JSON. ``exec_env`` adds environment
+    variables to the ``docker exec`` of the command.
+    """
     cmd = [*spec.ctl_prefix, *args]
     rc, stdout, stderr = await asyncio.to_thread(
         env.docker.exec_run_split,
         spec.client_service,
         cmd,
         timeout=timeout_s,
+        env=exec_env,
     )
     if rc != 0:
         raise RuntimeError(

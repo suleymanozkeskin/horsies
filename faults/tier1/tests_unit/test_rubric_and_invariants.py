@@ -8495,6 +8495,9 @@ def test_l18_manifest_and_compose_registered() -> None:
     assert not any(line.lstrip().startswith('ports:') for line in compose_text.splitlines())
 
 
+_SEND_IN_DRIVERS = ('psycopg', 'sqlalchemy', 'sqlx', 'tokio-postgres', 'pg', 'postgres-js')
+
+
 def _clean_l47_obs(driver: str = 'psycopg') -> Any:
     from faults.tier1.harness.verdicts import L47Observation
 
@@ -8503,6 +8506,7 @@ def _clean_l47_obs(driver: str = 'psycopg') -> Any:
         send_in_queued=True,
         open_tx_command_not_recorded=True,
         open_tx_order_count=0,
+        open_backend_proven=True,
         upstream_reset_toxic_active=True,
         commit_connection_error=True,
         backend_gone_after_drop=True,
@@ -8519,6 +8523,7 @@ def _clean_l47_obs(driver: str = 'psycopg') -> Any:
         retry_task_completed=True,
         retry_task_result_exact=True,
         retry_task_attempts=1,
+        replay_operational_error=None,
         replay_returned_same_id=True,
         setup_failed=False,
         post_fault_error=None,
@@ -8531,6 +8536,7 @@ def _clean_l48_send_in_obs(driver: str = 'psycopg') -> Any:
     return L48SendInObservation(
         driver=driver,
         send_in_queued=True,
+        open_backend_proven=True,
         downstream_reset_toxic_active=True,
         commit_connection_error=True,
         backend_gone_after_rst=True,
@@ -8546,6 +8552,7 @@ def _clean_l48_send_in_obs(driver: str = 'psycopg') -> Any:
         task_result_exact=True,
         task_attempts=1,
         control_send_in_queued=True,
+        control_open_backend_proven=True,
         control_upstream_reset_toxic_active=True,
         control_commit_connection_error=True,
         control_backend_gone=True,
@@ -8555,6 +8562,7 @@ def _clean_l48_send_in_obs(driver: str = 'psycopg') -> Any:
         control_task_count=0,
         setup_failed=False,
         post_fault_error=None,
+        control_error=None,
     )
 
 
@@ -8565,6 +8573,7 @@ def _clean_l48_rerun_in_obs(driver: str = 'psycopg') -> Any:
         driver=driver,
         source_failed_with_seed_error=True,
         rerun_in_queued=True,
+        open_backend_proven=True,
         downstream_reset_toxic_active=True,
         commit_connection_error=True,
         backend_gone_after_rst=True,
@@ -8581,6 +8590,7 @@ def _clean_l48_rerun_in_obs(driver: str = 'psycopg') -> Any:
         rerun_task_attempts=1,
         control_source_failed_with_seed_error=True,
         control_rerun_in_queued=True,
+        control_open_backend_proven=True,
         control_upstream_reset_toxic_active=True,
         control_commit_connection_error=True,
         control_backend_gone=True,
@@ -8590,6 +8600,7 @@ def _clean_l48_rerun_in_obs(driver: str = 'psycopg') -> Any:
         control_unexpected_task_count=0,
         setup_failed=False,
         post_fault_error=None,
+        control_error=None,
     )
 
 
@@ -8612,12 +8623,14 @@ def test_l47_l48_observation_dataclasses_have_zero_defaults() -> None:
 def test_decide_l47_verdict_green_and_setup_failed() -> None:
     from faults.tier1.harness.verdicts import SendInVerdictReason, decide_l47_verdict
 
-    for driver in ('psycopg', 'sqlalchemy'):
+    for driver in _SEND_IN_DRIVERS:
         clean = _clean_l47_obs(driver)
         dec = decide_l47_verdict(clean)
         assert dec.verdict is Verdict.GREEN
         assert dec.reason == SendInVerdictReason.ALL_CHECKS_PASSED.value
-        assert dec.fault_proof and f'{driver}(upstream_rst=True,commit_conn_err=True,backend_gone=True,' in dec.fault_proof
+        assert dec.fault_proof is not None
+        assert dec.fault_proof.startswith(f'{driver}(open_backend=proven,upstream_rst=True,commit_conn_err=True,')
+        assert 'sanity(done=True,exact=True,att=1)' in dec.fault_proof
 
         sf = decide_l47_verdict(replace(clean, setup_failed=True))
         assert sf.verdict is Verdict.SETUP_FAILED
@@ -8633,11 +8646,16 @@ def test_decide_l47_verdict_green_and_setup_failed() -> None:
         ('open_tx_recorded', {'open_tx_command_not_recorded': False}, 'precondition_not_met'),
         ('open_tx_orders_nonzero', {'open_tx_order_count': 1}, 'precondition_not_met'),
         ('open_tx_orders_none', {'open_tx_order_count': None}, 'precondition_not_met'),
+        ('open_backend_not_proven', {'open_backend_proven': False}, 'open_backend_not_proven'),
         ('upstream_rst_inactive', {'upstream_reset_toxic_active': False}, 'fault_not_proven'),
         ('commit_not_conn_error', {'commit_connection_error': False}, 'fault_not_proven'),
+        # A committed order row after a COMMIT that failed on a lost connection: the COMMIT reached
+        # the server, so the reset did not cut before it.
+        ('post_drop_order_committed', {'post_drop_order_count': 1}, 'fault_not_proven'),
+        ('post_drop_order_not_sampled', {'post_drop_order_count': None}, 'fault_not_proven'),
         ('backend_not_gone', {'backend_gone_after_drop': False}, 'backend_not_gone'),
         ('command_id_unparsed', {'command_id_parsed': False}, 'command_id_not_parsed'),
-        ('retry_operational_error', {'retry_operational_error': 'OperationalError: reset'}, 'retry_operational_error'),
+        ('retry_operational_error', {'retry_operational_error': 'commit/connection: reset'}, 'retry_operational_error'),
     ],
 )
 def test_decide_l47_inconclusive_strictly_precedes_red(
@@ -8647,7 +8665,7 @@ def test_decide_l47_inconclusive_strictly_precedes_red(
 ) -> None:
     from faults.tier1.harness.verdicts import decide_l47_verdict
 
-    obs = replace(_clean_l47_obs(), post_drop_task_count=1, **overrides)
+    obs = replace(_clean_l47_obs(), post_drop_task_count=1, replay_returned_same_id=False, **overrides)
     out = decide_l47_verdict(obs)
     assert out.verdict is Verdict.INCONCLUSIVE, case_name
     assert out.reason == expected_reason, case_name
@@ -8657,8 +8675,6 @@ def test_decide_l47_inconclusive_strictly_precedes_red(
 @pytest.mark.parametrize(
     ('case_name', 'overrides'),
     [
-        ('post_drop_order_count_nonzero', {'post_drop_order_count': 1}),
-        ('post_drop_order_count_none', {'post_drop_order_count': None}),
         ('post_drop_command_recorded', {'post_drop_command_not_recorded': False}),
         ('post_drop_task_count_nonzero', {'post_drop_task_count': 1}),
         ('post_drop_task_count_none', {'post_drop_task_count': None}),
@@ -8684,16 +8700,36 @@ def test_decide_l47_red_paths(case_name: str, overrides: dict[str, Any]) -> None
     assert out.fault_proof
 
 
+def test_decide_l47_replay_operational_error_is_inconclusive_for_the_replay_only() -> None:
+    from faults.tier1.harness.verdicts import SendInVerdictReason, decide_l47_verdict
+
+    replay_lost = replace(
+        _clean_l47_obs(),
+        replay_operational_error='commit/connection: reset',
+        replay_returned_same_id=False,
+    )
+    out = decide_l47_verdict(replay_lost)
+    assert out.verdict is Verdict.INCONCLUSIVE
+    assert out.reason == SendInVerdictReason.REPLAY_OPERATIONAL_ERROR.value
+
+    # A product fact of the main steps stays RED beside an operational error of the replay.
+    main_red = replace(replay_lost, retry_task_count=2)
+    red = decide_l47_verdict(main_red)
+    assert red.verdict is Verdict.RED
+    assert red.reason == SendInVerdictReason.PRODUCT_DEFECT.value
+
+
 def test_decide_l48_send_in_green_and_setup_failed() -> None:
     from faults.tier1.harness.verdicts import SendInVerdictReason, decide_l48_send_in_verdict
 
-    for driver in ('psycopg', 'sqlalchemy'):
+    for driver in _SEND_IN_DRIVERS:
         clean = _clean_l48_send_in_obs(driver)
         dec = decide_l48_send_in_verdict(clean)
         assert dec.verdict is Verdict.GREEN
         assert dec.reason == SendInVerdictReason.ALL_CHECKS_PASSED.value
-        assert dec.fault_proof and f'{driver}(downstream_rst=True,' in dec.fault_proof
-        assert 'uncommitted_ctrl(' in dec.fault_proof
+        assert dec.fault_proof is not None
+        assert dec.fault_proof.startswith(f'{driver}(open_backend=proven,downstream_rst=True,')
+        assert 'uncommitted_ctrl(orders=0,not_rec=True,tasks=0)' in dec.fault_proof
 
         sf = decide_l48_send_in_verdict(replace(clean, setup_failed=True))
         assert sf.verdict is Verdict.SETUP_FAILED
@@ -8705,21 +8741,17 @@ def test_decide_l48_send_in_green_and_setup_failed() -> None:
     [
         ('post_fault_error', {'post_fault_error': 'err'}, 'post_fault_harness_error'),
         ('send_in_not_queued', {'send_in_queued': False}, 'precondition_not_met'),
+        ('open_backend_not_proven', {'open_backend_proven': False}, 'open_backend_not_proven'),
         ('downstream_rst_inactive', {'downstream_reset_toxic_active': False}, 'fault_not_proven'),
         ('commit_not_conn_error', {'commit_connection_error': False}, 'fault_not_proven'),
         ('backend_not_gone', {'backend_gone_after_rst': False}, 'backend_not_gone'),
         ('command_id_unparsed', {'command_id_parsed': False}, 'command_id_not_parsed'),
         ('pre_retry_order_zero', {'pre_retry_order_count': 0}, 'pre_retry_commit_not_proven'),
         ('pre_retry_order_none', {'pre_retry_order_count': None}, 'pre_retry_commit_not_proven'),
-        ('retry_operational_error', {'retry_operational_error': 'TimeoutError: db'}, 'retry_operational_error'),
-        ('ctrl_not_queued', {'control_send_in_queued': False}, 'control_precondition_failed'),
-        ('ctrl_rst_inactive', {'control_upstream_reset_toxic_active': False}, 'control_precondition_failed'),
-        ('ctrl_not_conn_err', {'control_commit_connection_error': False}, 'control_precondition_failed'),
-        ('ctrl_backend_not_gone', {'control_backend_gone': False}, 'control_precondition_failed'),
-        ('ctrl_cmd_unparsed', {'control_command_id_parsed': False}, 'control_precondition_failed'),
+        ('retry_operational_error', {'retry_operational_error': 'commit/connection: eof'}, 'retry_operational_error'),
     ],
 )
-def test_decide_l48_send_in_inconclusive_strictly_precedes_red(
+def test_decide_l48_send_in_main_gates_precede_main_red(
     case_name: str,
     overrides: dict[str, Any],
     expected_reason: str,
@@ -8734,6 +8766,52 @@ def test_decide_l48_send_in_inconclusive_strictly_precedes_red(
 
 
 @pytest.mark.parametrize(
+    ('case_name', 'overrides', 'expected_reason'),
+    [
+        ('ctrl_error', {'control_error': 'RuntimeError: ctl'}, 'control_harness_error'),
+        ('ctrl_not_queued', {'control_send_in_queued': False}, 'control_precondition_failed'),
+        ('ctrl_open_backend', {'control_open_backend_proven': False}, 'control_precondition_failed'),
+        ('ctrl_rst_inactive', {'control_upstream_reset_toxic_active': False}, 'control_precondition_failed'),
+        ('ctrl_not_conn_err', {'control_commit_connection_error': False}, 'control_precondition_failed'),
+        ('ctrl_backend_not_gone', {'control_backend_gone': False}, 'control_precondition_failed'),
+        ('ctrl_cmd_unparsed', {'control_command_id_parsed': False}, 'control_precondition_failed'),
+        # The control's order row committed: its COMMIT reached the server, its fault did not hold.
+        ('ctrl_order_committed', {'control_order_count': 1}, 'control_precondition_failed'),
+        ('ctrl_order_not_sampled', {'control_order_count': None}, 'control_precondition_failed'),
+    ],
+)
+def test_decide_l48_send_in_control_gates_precede_control_red(
+    case_name: str,
+    overrides: dict[str, Any],
+    expected_reason: str,
+) -> None:
+    from faults.tier1.harness.verdicts import decide_l48_send_in_verdict
+
+    obs = replace(_clean_l48_send_in_obs(), control_task_count=1, **overrides)
+    out = decide_l48_send_in_verdict(obs)
+    assert out.verdict is Verdict.INCONCLUSIVE, case_name
+    assert out.reason == expected_reason, case_name
+    assert out.fault_proof is None
+
+
+@pytest.mark.parametrize(
+    'control_overrides',
+    [
+        {'control_error': 'RuntimeError: ctl'},
+        {'control_send_in_queued': False},
+        {'control_order_count': 1},
+    ],
+)
+def test_decide_l48_send_in_control_failure_never_hides_a_main_red(control_overrides: dict[str, Any]) -> None:
+    from faults.tier1.harness.verdicts import SendInVerdictReason, decide_l48_send_in_verdict
+
+    out = decide_l48_send_in_verdict(replace(_clean_l48_send_in_obs(), final_task_count=2, **control_overrides))
+    assert out.verdict is Verdict.RED
+    assert out.reason == SendInVerdictReason.PRODUCT_DEFECT.value
+    assert out.fault_proof is not None and 'uncommitted_ctrl' not in out.fault_proof
+
+
+@pytest.mark.parametrize(
     ('case_name', 'overrides'),
     [
         ('post_rst_not_enqueued', {'post_rst_command_enqueued': False}),
@@ -8745,8 +8823,6 @@ def test_decide_l48_send_in_inconclusive_strictly_precedes_red(
         ('task_not_completed', {'task_completed': False}),
         ('task_result_mismatch', {'task_result_exact': False}),
         ('task_attempts_two', {'task_attempts': 2}),
-        ('ctrl_order_count_one', {'control_order_count': 1}),
-        ('ctrl_order_count_none', {'control_order_count': None}),
         ('ctrl_command_recorded', {'control_command_not_recorded': False}),
         ('ctrl_task_count_one', {'control_task_count': 1}),
         ('ctrl_task_count_none', {'control_task_count': None}),
@@ -8764,12 +8840,12 @@ def test_decide_l48_send_in_red_paths(case_name: str, overrides: dict[str, Any])
 def test_decide_l48_rerun_in_green_and_setup_failed() -> None:
     from faults.tier1.harness.verdicts import SendInVerdictReason, decide_l48_rerun_in_verdict
 
-    for driver in ('psycopg', 'sqlalchemy'):
+    for driver in _SEND_IN_DRIVERS:
         clean = _clean_l48_rerun_in_obs(driver)
         dec = decide_l48_rerun_in_verdict(clean)
         assert dec.verdict is Verdict.GREEN
         assert dec.reason == SendInVerdictReason.ALL_CHECKS_PASSED.value
-        assert dec.fault_proof and 'unexpected_tasks=0' in dec.fault_proof
+        assert dec.fault_proof is not None and 'unexpected_tasks=0' in dec.fault_proof
 
         sf = decide_l48_rerun_in_verdict(replace(clean, setup_failed=True))
         assert sf.verdict is Verdict.SETUP_FAILED
@@ -8782,22 +8858,17 @@ def test_decide_l48_rerun_in_green_and_setup_failed() -> None:
         ('post_fault_error', {'post_fault_error': 'err'}, 'post_fault_harness_error'),
         ('source_not_failed', {'source_failed_with_seed_error': False}, 'precondition_not_met'),
         ('rerun_not_queued', {'rerun_in_queued': False}, 'precondition_not_met'),
+        ('open_backend_not_proven', {'open_backend_proven': False}, 'open_backend_not_proven'),
         ('downstream_rst_inactive', {'downstream_reset_toxic_active': False}, 'fault_not_proven'),
         ('commit_not_conn_error', {'commit_connection_error': False}, 'fault_not_proven'),
         ('backend_not_gone', {'backend_gone_after_rst': False}, 'backend_not_gone'),
         ('command_id_unparsed', {'command_id_parsed': False}, 'command_id_not_parsed'),
         ('pre_retry_order_zero', {'pre_retry_order_count': 0}, 'pre_retry_commit_not_proven'),
         ('pre_retry_order_none', {'pre_retry_order_count': None}, 'pre_retry_commit_not_proven'),
-        ('retry_operational_error', {'retry_operational_error': 'OperationalError: eof'}, 'retry_operational_error'),
-        ('ctrl_source_not_failed', {'control_source_failed_with_seed_error': False}, 'control_precondition_failed'),
-        ('ctrl_rerun_not_queued', {'control_rerun_in_queued': False}, 'control_precondition_failed'),
-        ('ctrl_rst_inactive', {'control_upstream_reset_toxic_active': False}, 'control_precondition_failed'),
-        ('ctrl_not_conn_err', {'control_commit_connection_error': False}, 'control_precondition_failed'),
-        ('ctrl_backend_not_gone', {'control_backend_gone': False}, 'control_precondition_failed'),
-        ('ctrl_cmd_unparsed', {'control_command_id_parsed': False}, 'control_precondition_failed'),
+        ('retry_operational_error', {'retry_operational_error': 'send_in/connection: eof'}, 'retry_operational_error'),
     ],
 )
-def test_decide_l48_rerun_in_inconclusive_strictly_precedes_red(
+def test_decide_l48_rerun_in_main_gates_precede_main_red(
     case_name: str,
     overrides: dict[str, Any],
     expected_reason: str,
@@ -8817,6 +8888,45 @@ def test_decide_l48_rerun_in_inconclusive_strictly_precedes_red(
 
 
 @pytest.mark.parametrize(
+    ('case_name', 'overrides', 'expected_reason'),
+    [
+        ('ctrl_error', {'control_error': 'TimeoutError: marker'}, 'control_harness_error'),
+        ('ctrl_source_not_failed', {'control_source_failed_with_seed_error': False}, 'control_precondition_failed'),
+        ('ctrl_rerun_not_queued', {'control_rerun_in_queued': False}, 'control_precondition_failed'),
+        ('ctrl_open_backend', {'control_open_backend_proven': False}, 'control_precondition_failed'),
+        ('ctrl_rst_inactive', {'control_upstream_reset_toxic_active': False}, 'control_precondition_failed'),
+        ('ctrl_not_conn_err', {'control_commit_connection_error': False}, 'control_precondition_failed'),
+        ('ctrl_backend_not_gone', {'control_backend_gone': False}, 'control_precondition_failed'),
+        ('ctrl_cmd_unparsed', {'control_command_id_parsed': False}, 'control_precondition_failed'),
+        ('ctrl_order_committed', {'control_order_count': 1}, 'control_precondition_failed'),
+        ('ctrl_order_not_sampled', {'control_order_count': None}, 'control_precondition_failed'),
+    ],
+)
+def test_decide_l48_rerun_in_control_gates_precede_control_red(
+    case_name: str,
+    overrides: dict[str, Any],
+    expected_reason: str,
+) -> None:
+    from faults.tier1.harness.verdicts import decide_l48_rerun_in_verdict
+
+    obs = replace(_clean_l48_rerun_in_obs(), control_unexpected_task_count=1, **overrides)
+    out = decide_l48_rerun_in_verdict(obs)
+    assert out.verdict is Verdict.INCONCLUSIVE, case_name
+    assert out.reason == expected_reason, case_name
+    assert out.fault_proof is None
+
+
+def test_decide_l48_rerun_in_control_failure_never_hides_a_main_red() -> None:
+    from faults.tier1.harness.verdicts import SendInVerdictReason, decide_l48_rerun_in_verdict
+
+    out = decide_l48_rerun_in_verdict(
+        replace(_clean_l48_rerun_in_obs(), final_task_count_delta=3, control_error='RuntimeError: ctl'),
+    )
+    assert out.verdict is Verdict.RED
+    assert out.reason == SendInVerdictReason.PRODUCT_DEFECT.value
+
+
+@pytest.mark.parametrize(
     ('case_name', 'overrides'),
     [
         ('post_rst_not_enqueued', {'post_rst_rerun_enqueued': False}),
@@ -8828,8 +8938,6 @@ def test_decide_l48_rerun_in_inconclusive_strictly_precedes_red(
         ('rerun_not_completed', {'rerun_task_completed': False}),
         ('rerun_result_mismatch', {'rerun_task_result_exact': False}),
         ('rerun_attempts_two', {'rerun_task_attempts': 2}),
-        ('ctrl_order_count_one', {'control_order_count': 1}),
-        ('ctrl_order_count_none', {'control_order_count': None}),
         ('ctrl_command_recorded', {'control_command_not_recorded': False}),
         ('ctrl_unexpected_task_one', {'control_unexpected_task_count': 1}),
         ('ctrl_unexpected_task_none', {'control_unexpected_task_count': None}),
@@ -8847,10 +8955,6 @@ def test_decide_l48_rerun_in_red_paths(case_name: str, overrides: dict[str, Any]
 def test_l47_l48_manifest_markers_and_helpers() -> None:
     from types import SimpleNamespace
 
-    import psycopg
-    from sqlalchemy.exc import IntegrityError as SAIntegrityError
-    from sqlalchemy.exc import OperationalError as SAOperationalError
-
     from faults.runner.manifest import load_manifest
     from faults.runner.model import ClientKind, Requirement, RunnerKind
     from faults.runner.model import Ok as RunnerOk
@@ -8860,7 +8964,6 @@ def test_l47_l48_manifest_markers_and_helpers() -> None:
         _restore_producer_proxy_checked,
         _to_sqlalchemy_psycopg_url,
         _with_application_name,
-        is_pg_connection_commit_error,
     )
 
     loaded = load_manifest(REPO_ROOT / 'faults' / 'manifest.toml')
@@ -8880,7 +8983,7 @@ def test_l47_l48_manifest_markers_and_helpers() -> None:
         'L48-rerun-in-python-psycopg',
         'L48-rerun-in-python-sqlalchemy',
     }
-    expected_rust_missing = {
+    expected_rust_ids = {
         'L47-rust-sqlx',
         'L47-rust-tokio-postgres',
         'L48-send-in-rust-sqlx',
@@ -8888,7 +8991,7 @@ def test_l47_l48_manifest_markers_and_helpers() -> None:
         'L48-rerun-in-rust-sqlx',
         'L48-rerun-in-rust-tokio-postgres',
     }
-    expected_ts_missing = {
+    expected_ts_ids = {
         'L47-ts-pg',
         'L47-ts-postgres-js',
         'L48-send-in-ts-pg',
@@ -8896,25 +8999,20 @@ def test_l47_l48_manifest_markers_and_helpers() -> None:
         'L48-rerun-in-ts-pg',
         'L48-rerun-in-ts-postgres-js',
     }
-    assert set(by_id.keys()) == expected_python_ids | expected_rust_missing | expected_ts_missing
+    assert set(by_id.keys()) == expected_python_ids | expected_rust_ids | expected_ts_ids
 
     markers = _extract_fault_row_markers(REPO_ROOT)
-    for row_id in expected_python_ids:
-        entry = by_id[row_id]
-        assert entry.runner is RunnerKind.HARNESS_ROW, row_id
-        assert entry.client is ClientKind.PYTHON, row_id
-        assert entry.requires == (Requirement.DOCKER_TOXIPROXY,), row_id
-        assert row_id in markers, f'missing @pytest.mark.fault_row({row_id!r})'
-
-    for row_id in expected_rust_missing:
-        entry = by_id[row_id]
-        assert entry.runner is RunnerKind.MISSING, row_id
-        assert entry.client is ClientKind.RUST, row_id
-
-    for row_id in expected_ts_missing:
-        entry = by_id[row_id]
-        assert entry.runner is RunnerKind.MISSING, row_id
-        assert entry.client is ClientKind.TYPESCRIPT, row_id
+    for client_kind, row_ids in (
+        (ClientKind.PYTHON, expected_python_ids),
+        (ClientKind.RUST, expected_rust_ids),
+        (ClientKind.TYPESCRIPT, expected_ts_ids),
+    ):
+        for row_id in row_ids:
+            entry = by_id[row_id]
+            assert entry.runner is RunnerKind.HARNESS_ROW, row_id
+            assert entry.client is client_kind, row_id
+            assert entry.requires == (Requirement.DOCKER_TOXIPROXY,), row_id
+            assert row_id in markers, f'missing @pytest.mark.fault_row({row_id!r})'
 
     # URL helpers
     assert _with_application_name(
@@ -8929,32 +9027,6 @@ def test_l47_l48_manifest_markers_and_helpers() -> None:
     )
     with pytest.raises(ValueError, match='Unsupported PostgreSQL URL scheme'):
         _to_sqlalchemy_psycopg_url('mysql://u:p@h:3306/db')
-
-    # Commit connection error classifier (accepts PG/transport errors, rejects SQL errors)
-    class _SqlStateErr(Exception):
-        sqlstate = '08006'
-
-    assert is_pg_connection_commit_error(psycopg.OperationalError('server closed the connection')) is True
-    assert is_pg_connection_commit_error(psycopg.InterfaceError('connection is closed')) is True
-    assert is_pg_connection_commit_error(_SqlStateErr('connection failure')) is True
-    assert is_pg_connection_commit_error(BrokenPipeError('rst')) is True
-    assert is_pg_connection_commit_error(TimeoutError('commit timeout')) is True
-    assert (
-        is_pg_connection_commit_error(
-            SAOperationalError('COMMIT', {}, psycopg.OperationalError('eof')),
-        )
-        is True
-    )
-    assert is_pg_connection_commit_error(psycopg.IntegrityError('duplicate key')) is False
-    assert is_pg_connection_commit_error(psycopg.ProgrammingError('syntax error')) is False
-    assert is_pg_connection_commit_error(psycopg.DataError('invalid input')) is False
-    assert (
-        is_pg_connection_commit_error(
-            SAIntegrityError('COMMIT', {}, psycopg.IntegrityError('unique violation')),
-        )
-        is False
-    )
-    assert is_pg_connection_commit_error(ValueError('not a connection error')) is False
 
     # Reset-peer installer read-back verification (upstream & downstream)
     added: list[dict[str, Any]] = []
