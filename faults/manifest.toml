@@ -2118,22 +2118,22 @@ kind = "LINK"
 [[entry]]
 cell = "send-in/conn-lost-before-commit"
 guarantee = "send-in"
-client = "core"
-runner = "missing"
+client = "python"
+runner = "harness-row"
 id = "L47"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L47 (gha host) not built yet"
+note = "Producer connection dropped after send_in_async before COMMIT across psycopg and SQLAlchemy; verifies atomic rollback (0 orders, CommandNotRecorded, 0 tasks) and idempotent retry"
 
 [[entry]]
 cell = "send-in/lost-commit-reply"
 guarantee = "send-in"
-client = "core"
-runner = "missing"
-id = "L48"
+client = "python"
+runner = "harness-row"
+id = "L48-send-in"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L48 (gha host) not built yet"
+note = "Downstream reset_peer on COMMIT after send_in_async across psycopg and SQLAlchemy plus uncommitted control; verifies command_result_async recovery, idempotent replay, and CommandNotRecorded distinction"
 
 [[entry]]
 cell = "send-in/advance"
@@ -2238,12 +2238,12 @@ kind = "LINK"
 [[entry]]
 cell = "rerun-in-caller-tx/lost-commit-reply"
 guarantee = "rerun-in-caller-tx"
-client = "core"
-runner = "missing"
-id = "L48"
+client = "python"
+runner = "harness-row"
+id = "L48-rerun-in"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L48 (gha host) not built yet"
+note = "Downstream reset_peer on COMMIT after rerun_task_in_async across psycopg and SQLAlchemy plus uncommitted control; verifies parse_rerun_command_id + command_result_async recovery, idempotent replay, rerun execution, and CommandNotRecorded distinction"
 
 # === workflow-start-once ===
 

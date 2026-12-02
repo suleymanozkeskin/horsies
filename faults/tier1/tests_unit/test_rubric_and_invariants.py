@@ -7277,3 +7277,257 @@ def test_l1_lock_extract_error_code_str_reads_task_error_code() -> None:
     assert _extract_error_code_str(err_enum) == 'WORKER_CRASHED'
     err_str = TaskError(code='CUSTOM_CODE', message='custom')
     assert _extract_error_code_str(err_str) == 'CUSTOM_CODE'
+
+
+def test_decide_l47_verdict_paths_and_inconclusive_precedence() -> None:
+    from faults.tier1.harness.verdicts import (
+        L47DriverObservation,
+        L47Observation,
+        decide_l47_verdict,
+    )
+
+    clean_driver = L47DriverObservation(
+        driver='psycopg',
+        send_in_queued=True,
+        open_tx_command_not_recorded=True,
+        open_tx_order_count=0,
+        proxy_disabled_proven=True,
+        commit_raised=True,
+        backend_gone_after_drop=True,
+        command_id_parsed=True,
+        post_drop_order_count=0,
+        post_drop_command_not_recorded=True,
+        post_drop_task_count=0,
+        retry_send_in_queued=True,
+        retry_committed=True,
+        retry_order_count=1,
+        retry_command_enqueued=True,
+        retry_task_count=1,
+        retry_task_completed=True,
+        retry_task_result_exact=True,
+        retry_task_attempts=1,
+        replay_returned_same_id=True,
+    )
+    sa_driver = replace(clean_driver, driver='sqlalchemy')
+    clean = L47Observation(drivers=(clean_driver, sa_driver))
+
+    dec = decide_l47_verdict(clean)
+    assert dec.verdict is Verdict.GREEN
+    assert dec.fault_proof and 'psycopg(' in dec.fault_proof and 'sqlalchemy(' in dec.fault_proof
+
+    assert decide_l47_verdict(replace(clean, setup_failed=True)).verdict is Verdict.SETUP_FAILED
+    assert decide_l47_verdict(replace(clean, post_fault_error='boom')).verdict is Verdict.INCONCLUSIVE
+    assert decide_l47_verdict(L47Observation(drivers=())).verdict is Verdict.INCONCLUSIVE
+
+    # INCONCLUSIVE preconditions strictly precede RED product failures.
+    for bad_pre in (
+        replace(clean_driver, send_in_queued=False, post_drop_task_count=1),
+        replace(clean_driver, open_tx_command_not_recorded=False, post_drop_task_count=1),
+        replace(clean_driver, open_tx_order_count=1, post_drop_task_count=1),
+        replace(clean_driver, proxy_disabled_proven=False, post_drop_task_count=1),
+        replace(clean_driver, commit_raised=False, post_drop_task_count=1),
+        replace(clean_driver, backend_gone_after_drop=False, post_drop_task_count=1),
+        replace(clean_driver, command_id_parsed=False, post_drop_task_count=1),
+    ):
+        out = decide_l47_verdict(L47Observation(drivers=(bad_pre, sa_driver)))
+        assert out.verdict is Verdict.INCONCLUSIVE, bad_pre
+        assert out.fault_proof is None
+
+    # RED product defects once fault proof holds.
+    for bad_prod in (
+        replace(clean_driver, post_drop_order_count=1),
+        replace(clean_driver, post_drop_command_not_recorded=False),
+        replace(clean_driver, post_drop_task_count=1),
+        replace(clean_driver, retry_send_in_queued=False),
+        replace(clean_driver, retry_committed=False),
+        replace(clean_driver, retry_order_count=0),
+        replace(clean_driver, retry_command_enqueued=False),
+        replace(clean_driver, retry_task_count=2),
+        replace(clean_driver, retry_task_completed=False),
+        replace(clean_driver, retry_task_result_exact=False),
+        replace(clean_driver, retry_task_attempts=2),
+        replace(clean_driver, replay_returned_same_id=False),
+    ):
+        out = decide_l47_verdict(L47Observation(drivers=(bad_prod, sa_driver)))
+        assert out.verdict is Verdict.RED, bad_prod
+        assert out.fault_proof
+
+
+def test_decide_l48_send_in_verdict_paths_and_inconclusive_precedence() -> None:
+    from faults.tier1.harness.verdicts import (
+        L48SendInDriverObservation,
+        L48SendInObservation,
+        decide_l48_send_in_verdict,
+    )
+
+    d_pg = L48SendInDriverObservation(
+        driver='psycopg',
+        send_in_queued=True,
+        downstream_reset_toxic_active=True,
+        commit_raised=True,
+        command_id_parsed=True,
+        pre_retry_order_count=1,
+        post_rst_command_enqueued=True,
+        retry_send_in_queued=True,
+        retry_committed=True,
+        retry_command_replayed_same_id=True,
+        final_order_count=1,
+        final_task_count=1,
+        task_completed=True,
+        task_result_exact=True,
+        task_attempts=1,
+    )
+    d_sa = replace(d_pg, driver='sqlalchemy')
+    clean = L48SendInObservation(
+        drivers=(d_pg, d_sa),
+        control_send_in_queued=True,
+        control_proxy_disabled_proven=True,
+        control_commit_raised=True,
+        control_backend_gone=True,
+        control_command_id_parsed=True,
+        control_order_count=0,
+        control_command_not_recorded=True,
+        control_task_count=0,
+    )
+
+    dec = decide_l48_send_in_verdict(clean)
+    assert dec.verdict is Verdict.GREEN
+    assert dec.fault_proof and 'uncommitted_ctrl(' in dec.fault_proof
+
+    assert decide_l48_send_in_verdict(replace(clean, setup_failed=True)).verdict is Verdict.SETUP_FAILED
+    assert decide_l48_send_in_verdict(replace(clean, post_fault_error='err')).verdict is Verdict.INCONCLUSIVE
+
+    # INCONCLUSIVE checks strictly precede RED (including pre_retry_order_count != 1).
+    for obs in (
+        replace(clean, drivers=(replace(d_pg, downstream_reset_toxic_active=False, final_task_count=2), d_sa)),
+        replace(clean, drivers=(replace(d_pg, commit_raised=False, final_task_count=2), d_sa)),
+        replace(clean, drivers=(replace(d_pg, pre_retry_order_count=0, final_task_count=2), d_sa)),
+        replace(clean, control_proxy_disabled_proven=False, control_task_count=1),
+        replace(clean, control_backend_gone=False, control_task_count=1),
+    ):
+        out = decide_l48_send_in_verdict(obs)
+        assert out.verdict is Verdict.INCONCLUSIVE, obs
+        assert out.fault_proof is None
+
+    # RED product defects once fault proof holds.
+    for obs in (
+        replace(clean, drivers=(replace(d_pg, post_rst_command_enqueued=False), d_sa)),
+        replace(clean, drivers=(replace(d_pg, retry_command_replayed_same_id=False), d_sa)),
+        replace(clean, drivers=(replace(d_pg, final_task_count=2), d_sa)),
+        replace(clean, drivers=(replace(d_pg, task_completed=False), d_sa)),
+        replace(clean, control_order_count=1),
+        replace(clean, control_command_not_recorded=False),
+        replace(clean, control_task_count=1),
+    ):
+        out = decide_l48_send_in_verdict(obs)
+        assert out.verdict is Verdict.RED, obs
+        assert out.fault_proof
+
+
+def test_decide_l48_rerun_in_verdict_paths_and_inconclusive_precedence() -> None:
+    from faults.tier1.harness.verdicts import (
+        L48RerunInDriverObservation,
+        L48RerunInObservation,
+        decide_l48_rerun_in_verdict,
+    )
+
+    d_pg = L48RerunInDriverObservation(
+        driver='psycopg',
+        source_failed_with_retained_input=True,
+        rerun_in_queued=True,
+        downstream_reset_toxic_active=True,
+        commit_raised=True,
+        command_id_parsed=True,
+        pre_retry_order_count=1,
+        post_rst_rerun_enqueued=True,
+        retry_rerun_in_queued=True,
+        retry_committed=True,
+        retry_command_replayed_same_id=True,
+        final_order_count=1,
+        final_task_count_delta=2,
+        rerun_task_completed=True,
+        rerun_task_result_exact=True,
+        rerun_task_attempts=1,
+    )
+    d_sa = replace(d_pg, driver='sqlalchemy')
+    clean = L48RerunInObservation(
+        drivers=(d_pg, d_sa),
+        control_source_failed=True,
+        control_rerun_in_queued=True,
+        control_proxy_disabled_proven=True,
+        control_commit_raised=True,
+        control_backend_gone=True,
+        control_command_id_parsed=True,
+        control_order_count=0,
+        control_command_not_recorded=True,
+        control_rerun_task_created=False,
+    )
+
+    dec = decide_l48_rerun_in_verdict(clean)
+    assert dec.verdict is Verdict.GREEN
+    assert dec.fault_proof and 'rerun_created=False' in dec.fault_proof
+
+    assert decide_l48_rerun_in_verdict(replace(clean, setup_failed=True)).verdict is Verdict.SETUP_FAILED
+    assert decide_l48_rerun_in_verdict(replace(clean, post_fault_error='err')).verdict is Verdict.INCONCLUSIVE
+
+    for obs in (
+        replace(clean, drivers=(replace(d_pg, source_failed_with_retained_input=False, final_task_count_delta=3), d_sa)),
+        replace(clean, drivers=(replace(d_pg, pre_retry_order_count=0, final_task_count_delta=3), d_sa)),
+        replace(clean, drivers=(replace(d_pg, downstream_reset_toxic_active=False, final_task_count_delta=3), d_sa)),
+        replace(clean, control_source_failed=False, control_rerun_task_created=True),
+        replace(clean, control_backend_gone=False, control_rerun_task_created=True),
+    ):
+        out = decide_l48_rerun_in_verdict(obs)
+        assert out.verdict is Verdict.INCONCLUSIVE, obs
+        assert out.fault_proof is None
+
+    for obs in (
+        replace(clean, drivers=(replace(d_pg, post_rst_rerun_enqueued=False), d_sa)),
+        replace(clean, drivers=(replace(d_pg, retry_command_replayed_same_id=False), d_sa)),
+        replace(clean, drivers=(replace(d_pg, final_task_count_delta=3), d_sa)),
+        replace(clean, drivers=(replace(d_pg, rerun_task_completed=False), d_sa)),
+        replace(clean, drivers=(replace(d_pg, rerun_task_result_exact=False), d_sa)),
+        replace(clean, control_order_count=1),
+        replace(clean, control_command_not_recorded=False),
+        replace(clean, control_rerun_task_created=True),
+    ):
+        out = decide_l48_rerun_in_verdict(obs)
+        assert out.verdict is Verdict.RED, obs
+        assert out.fault_proof
+
+
+def test_l47_l48_manifest_entries_and_fault_row_markers() -> None:
+    from faults.runner.manifest import load_manifest
+    from faults.runner.model import Ok as RunnerOk
+    from faults.runner.model import Requirement, RunnerKind
+    from faults.runner.resolve import _extract_fault_row_markers
+
+    loaded = load_manifest(REPO_ROOT / 'faults' / 'manifest.toml')
+    assert isinstance(loaded, RunnerOk), loaded
+    by_id = {e.id: e for e in loaded.value.entries if e.id in ('L47', 'L48-send-in', 'L48-rerun-in')}
+    assert set(by_id.keys()) == {'L47', 'L48-send-in', 'L48-rerun-in'}
+    for row_id, entry in by_id.items():
+        assert entry.runner is RunnerKind.HARNESS_ROW, row_id
+        assert entry.requires == (Requirement.DOCKER_TOXIPROXY,), row_id
+
+    markers = _extract_fault_row_markers(REPO_ROOT)
+    for row_id in ('L47', 'L48-send-in', 'L48-rerun-in'):
+        assert row_id in markers, f'missing @pytest.mark.fault_row({row_id!r})'
+
+    from faults.tier1.tests.test_l47_l48_send_in_caller_tx import (
+        _to_sqlalchemy_psycopg_url,
+        _with_application_name,
+    )
+
+    assert _with_application_name(
+        'postgresql://u:p@toxiproxy:15433/db?application_name=old&connect_timeout=5',
+        'fault_l47_test',
+    ) == 'postgresql://u:p@toxiproxy:15433/db?connect_timeout=5&application_name=fault_l47_test'
+    assert _to_sqlalchemy_psycopg_url('postgresql://u:p@h:5432/db') == 'postgresql+psycopg://u:p@h:5432/db'
+    assert _to_sqlalchemy_psycopg_url('postgres://u:p@h:5432/db') == 'postgresql+psycopg://u:p@h:5432/db'
+    assert (
+        _to_sqlalchemy_psycopg_url('postgresql+psycopg://u:p@h:5432/db')
+        == 'postgresql+psycopg://u:p@h:5432/db'
+    )
+    with pytest.raises(ValueError, match='Unsupported PostgreSQL URL scheme'):
+        _to_sqlalchemy_psycopg_url('mysql://u:p@h:3306/db')
