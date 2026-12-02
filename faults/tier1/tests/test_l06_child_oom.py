@@ -22,11 +22,14 @@ Two independent ``@pytest.mark.fault_row`` tests each emit their own ``RowRecord
 from __future__ import annotations
 
 import asyncio
+import functools
 import http.client
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Final
+from enum import Enum
+from typing import Any, Final, assert_never
 
 import psycopg
 import pytest
@@ -69,7 +72,11 @@ from faults.tier1.harness.docker_ctl import (
     ContainerMemoryLimits,
 )
 from faults.tier1.harness.invariants import ExitExpectation
-from faults.tier1.harness.metrics import WorkerMetricsClient, parse_children_replaced
+from faults.tier1.harness.metrics import (
+    WorkerMetricsClient,
+    WorkerProbeResponse,
+    parse_children_replaced,
+)
 from faults.tier1.harness.public_api import (
     MIN_WAIT_SLICE_MS,
     TERMINAL_TASK_STATUSES,
@@ -82,6 +89,10 @@ from faults.tier1.harness.public_api import (
 from faults.tier1.harness.report import RowRecord
 from faults.tier1.harness.verdicts import (
     HttpProbeOutcome,
+    OomKillCounter,
+    OomKillCounterNotReadAfterStop,
+    OomKillCounterRead,
+    oom_kill_counter_text,
     HttpProbeResult,
     L6IsolatedRowObservation,
     L6IsolatedSubcaseObservation,
@@ -131,6 +142,16 @@ L6_MIN_LIVEZ_SAMPLES_FLOOR: Final = 2
 L6_METRICS_TIMEOUT_S: Final = 1.5
 L6_METRICS_READY_TIMEOUT_S: Final = 10.0
 L6_METRICS_READY_POLL_S: Final = 0.2
+L6_READYZ_POLL_S: Final = 0.2
+L6_STARTUP_READYZ_TIMEOUT_S: Final = 30.0
+L6_POST_OOM_READYZ_TIMEOUT_S: Final = 15.0
+L6_READYZ_STARTING_BODY: Final = 'not ready: the worker starts'
+L6_READYZ_NO_CHILD_BODY: Final = 'not ready: no child serves'
+L6_STARTUP_WAIT_BODIES: Final[frozenset[str]] = frozenset({L6_READYZ_STARTING_BODY})
+L6_POST_OOM_WAIT_BODIES: Final[frozenset[str]] = frozenset(
+    {L6_READYZ_STARTING_BODY, L6_READYZ_NO_CHILD_BODY},
+)
+L6_HTTP_UNAVAILABLE: Final = 503
 L6_CHILD_REPLACE_WAIT_S: Final = 10.0
 L6_CHILD_REPLACE_POLL_S: Final = 0.2
 L6_SIBLING_COMPLETE_TIMEOUT_S: Final = 30.0
@@ -188,7 +209,7 @@ class _OomPollResult:
     worker_exit_code: int | None
     docker_state_oom_killed: bool
     watchdog_triggered: bool
-    oom_kill_delta: int
+    oom_kill: OomKillCounter
     oom_group_kill_delta: int
     livez_ok_count: int
     livez_non_200_count: int
@@ -326,16 +347,85 @@ def _probe_livez(metrics_client: WorkerMetricsClient) -> HttpProbeResult:
     return HttpProbeResult(outcome=HttpProbeOutcome.NOT_OK_STATUS, status_code=status)
 
 
-def _probe_livez_and_readyz(metrics_client: WorkerMetricsClient) -> HttpProbeResult:
-    try:
-        livez_status = metrics_client.get_livez().status
-        readyz_status = metrics_client.get_readyz().status
-    except _L6_PROBE_ERRORS:
-        return HttpProbeResult(outcome=HttpProbeOutcome.PROBE_FAILED)
-    if livez_status == L6_HTTP_OK and readyz_status == L6_HTTP_OK:
-        return HttpProbeResult(outcome=HttpProbeOutcome.OK, status_code=L6_HTTP_OK)
-    bad = livez_status if livez_status != L6_HTTP_OK else readyz_status
-    return HttpProbeResult(outcome=HttpProbeOutcome.NOT_OK_STATUS, status_code=bad)
+class ReadyPollOutcome(str, Enum):
+    """Closed result of polling /livez and /readyz until the worker is ready."""
+
+    READY = 'READY'
+    WAITING_AT_BOUND = 'WAITING_AT_BOUND'
+    NOT_READY = 'NOT_READY'
+    LIVEZ_NOT_OK = 'LIVEZ_NOT_OK'
+    PROBE_FAILED = 'PROBE_FAILED'
+
+
+@dataclass(frozen=True, slots=True)
+class ReadyPollResult:
+    outcome: ReadyPollOutcome
+    status_code: int | None = None
+    body: str | None = None
+    error: str | None = None
+
+
+def _is_waiting_answer(response: WorkerProbeResponse, wait_bodies: frozenset[str]) -> bool:
+    return response.status == L6_HTTP_UNAVAILABLE and response.body.strip() in wait_bodies
+
+
+def _poll_livez_and_readyz(
+    metrics_client: WorkerMetricsClient,
+    *,
+    timeout_s: float,
+    wait_bodies: frozenset[str],
+    poll_s: float = L6_READYZ_POLL_S,
+    sleep: Callable[[float], None] = time.sleep,
+    monotonic: Callable[[], float] = time.monotonic,
+) -> ReadyPollResult:
+    """Probe until both answer 200. Keep polling only while /readyz answers 503 with a body of `wait_bodies`."""
+    deadline = monotonic() + timeout_s
+    while True:
+        try:
+            livez = metrics_client.get_livez()
+            if livez.status != L6_HTTP_OK:
+                return ReadyPollResult(
+                    ReadyPollOutcome.LIVEZ_NOT_OK, status_code=livez.status, body=livez.body,
+                )
+            readyz = metrics_client.get_readyz()
+        except _L6_PROBE_ERRORS as exc:
+            return ReadyPollResult(ReadyPollOutcome.PROBE_FAILED, error=repr(exc))
+        if readyz.status == L6_HTTP_OK:
+            return ReadyPollResult(ReadyPollOutcome.READY, status_code=readyz.status)
+        if not _is_waiting_answer(readyz, wait_bodies):
+            return ReadyPollResult(
+                ReadyPollOutcome.NOT_READY, status_code=readyz.status, body=readyz.body,
+            )
+        if monotonic() >= deadline:
+            return ReadyPollResult(
+                ReadyPollOutcome.WAITING_AT_BOUND, status_code=readyz.status, body=readyz.body,
+            )
+        sleep(poll_s)
+
+
+def _describe_ready_poll(result: ReadyPollResult, *, timeout_s: float) -> str:
+    return (
+        f'{result.outcome.value} (status={result.status_code}, '
+        f'body={result.body!r}, error={result.error}, bound={timeout_s}s)'
+    )
+
+
+def _ready_poll_as_probe_result(result: ReadyPollResult) -> HttpProbeResult:
+    match result.outcome:
+        case ReadyPollOutcome.READY:
+            return HttpProbeResult(outcome=HttpProbeOutcome.OK, status_code=result.status_code)
+        case ReadyPollOutcome.PROBE_FAILED:
+            return HttpProbeResult(outcome=HttpProbeOutcome.PROBE_FAILED)
+        case (
+            ReadyPollOutcome.WAITING_AT_BOUND
+            | ReadyPollOutcome.NOT_READY
+            | ReadyPollOutcome.LIVEZ_NOT_OK
+        ):
+            return HttpProbeResult(
+                outcome=HttpProbeOutcome.NOT_OK_STATUS, status_code=result.status_code,
+            )
+        case _:
+            assert_never(result.outcome)
 
 
 async def _wait_metrics_text_ready(
@@ -433,11 +523,18 @@ async def _start_worker_oom_ready(
         timeout_s=DEFAULT_SERVICE_CONNECT_TIMEOUT_S,
     )
     await _wait_metrics_text_ready(metrics_client)
-    probe = await asyncio.to_thread(_probe_livez_and_readyz, metrics_client)
-    if probe.outcome is not HttpProbeOutcome.OK:
+    poll = await asyncio.to_thread(
+        functools.partial(
+            _poll_livez_and_readyz,
+            metrics_client,
+            timeout_s=L6_STARTUP_READYZ_TIMEOUT_S,
+            wait_bodies=L6_STARTUP_WAIT_BODIES,
+        ),
+    )
+    if poll.outcome is not ReadyPollOutcome.READY:
         raise _PreFaultSetupError(
-            f'{L6_SERVICE} /livez or /readyz unhealthy at startup '
-            f'({probe.outcome.value}, status={probe.status_code})',
+            f'{L6_SERVICE} /livez or /readyz unhealthy at startup: '
+            f'{_describe_ready_poll(poll, timeout_s=L6_STARTUP_READYZ_TIMEOUT_S)}',
         )
 
 
@@ -630,6 +727,13 @@ async def _refresh_terminal_handles(
             terminal_times_s[tid] = round(time.monotonic() - t_go, 3)
 
 
+def _oom_kill_counter(peak_delta: int, *, container_stopped: bool) -> OomKillCounter:
+    """Type the sampled ``oom_kill`` growth. A stopped container with no growth read is ``NotReadAfterStop``. Pure."""
+    if container_stopped and peak_delta < 1:
+        return OomKillCounterNotReadAfterStop()
+    return OomKillCounterRead(delta=peak_delta)
+
+
 async def _poll_oom_until_terminal_or_stop(
     fault_env: FaultEnv,
     *,
@@ -696,7 +800,7 @@ async def _poll_oom_until_terminal_or_stop(
         worker_exit_code=exit_code,
         docker_state_oom_killed=docker_oom,
         watchdog_triggered=watchdog_fired,
-        oom_kill_delta=peak_kill,
+        oom_kill=_oom_kill_counter(peak_kill, container_stopped=not running_ok),
         oom_group_kill_delta=peak_group,
         livez_ok_count=counts[0],
         livez_non_200_count=counts[1],
@@ -733,8 +837,15 @@ async def _collect_post_oom_worker_health(
     if running_after:
         if worker_parent_pid >= MIN_NON_INIT_PID:
             parent_proc = fault_env.docker.sample_proc_state(L6_SERVICE, worker_parent_pid)
-        probe = await asyncio.to_thread(_probe_livez_and_readyz, metrics_client)
-        health_after = probe.outcome
+        poll = await asyncio.to_thread(
+            functools.partial(
+                _poll_livez_and_readyz,
+                metrics_client,
+                timeout_s=L6_POST_OOM_READYZ_TIMEOUT_S,
+                wait_bodies=L6_POST_OOM_WAIT_BODIES,
+            ),
+        )
+        health_after = _ready_poll_as_probe_result(poll).outcome
     return _PostOomWorkerHealth(
         worker_running_after=running_after,
         worker_container_pid_unchanged=pid_unchanged,
@@ -929,7 +1040,9 @@ def _format_isolated_metrics(
         'docker_state_oom_killed_diagnostic': docker_oom,
         'rogue_pid': rogue_pid,
         'sibling_pids': sib_pids,
-        'oom_kill_delta': obs.oom_kill_delta,
+        'oom_kill': oom_kill_counter_text(obs.oom_kill),
+        'oom_kill_counter_state': type(obs.oom_kill).__name__,
+        'worker_docker_oom_killed': obs.worker_docker_oom_killed,
         'oom_group_kill_delta': obs.oom_group_kill_delta,
         'watchdog_triggered': obs.watchdog_triggered,
         'worker_running_throughout': obs.worker_running_throughout,
@@ -1031,7 +1144,7 @@ async def _execute_isolated_subcase(
         worker_running_after=health.worker_running_after, worker_parent_proc_state_after=health.worker_parent_proc_state_after,
         worker_container_pid_unchanged=health.worker_container_pid_unchanged, worker_exit_code=health.worker_exit_code,
         worker_restart_count=health.worker_restart_delta, watchdog_triggered=poll.watchdog_triggered,
-        oom_kill_delta=poll.oom_kill_delta, oom_group_kill_delta=poll.oom_group_kill_delta,
+        oom_kill=poll.oom_kill, worker_docker_oom_killed=health.docker_state_oom_killed, oom_group_kill_delta=poll.oom_group_kill_delta,
         metrics_scrape_ok_count=s_ok, metrics_scrape_failed_count=s_fail, metrics_final_scrape_ok=final_scrape_ok,
         children_replaced_delta=rep_delta, worker_livez_ok_count=poll.livez_ok_count,
         worker_livez_non_200_count=poll.livez_non_200_count, worker_livez_probe_failed_count=poll.livez_probe_failed_count,
@@ -1145,7 +1258,9 @@ def _format_shared_async_metrics(
         'docker_state_oom_killed_diagnostic': docker_oom,
         'old_shared_pid': old_shared_pid,
         'followup_pid': followup_pid,
-        'oom_kill_delta': obs.oom_kill_delta,
+        'oom_kill': oom_kill_counter_text(obs.oom_kill),
+        'oom_kill_counter_state': type(obs.oom_kill).__name__,
+        'worker_docker_oom_killed': obs.worker_docker_oom_killed,
         'oom_group_kill_delta': obs.oom_group_kill_delta,
         'watchdog_triggered': obs.watchdog_triggered,
         'worker_running_throughout': obs.worker_running_throughout,
@@ -1239,7 +1354,7 @@ async def _execute_shared_async_subcase(
         worker_running_after=health.worker_running_after, worker_parent_proc_state_after=health.worker_parent_proc_state_after,
         worker_container_pid_unchanged=health.worker_container_pid_unchanged, worker_exit_code=health.worker_exit_code,
         worker_restart_count=health.worker_restart_delta, watchdog_triggered=poll.watchdog_triggered,
-        oom_kill_delta=poll.oom_kill_delta, oom_group_kill_delta=poll.oom_group_kill_delta,
+        oom_kill=poll.oom_kill, worker_docker_oom_killed=health.docker_state_oom_killed, oom_group_kill_delta=poll.oom_group_kill_delta,
         metrics_scrape_ok_count=s_ok, metrics_scrape_failed_count=s_fail, metrics_final_scrape_ok=final_scrape_ok,
         children_replaced_delta=rep_delta, worker_livez_ok_count=poll.livez_ok_count,
         worker_livez_non_200_count=poll.livez_non_200_count, worker_livez_probe_failed_count=poll.livez_probe_failed_count,
@@ -1385,7 +1500,7 @@ async def test_l06_isolated_child_oom(fault_env: FaultEnv) -> None:
         ),
     )
     summary = (
-        f'oom_kill=+{obs.oom_kill_delta}, exit_code={obs.worker_exit_code}, '
+        f'oom_kill={oom_kill_counter_text(obs.oom_kill)}, docker_oom_killed={obs.worker_docker_oom_killed}, exit_code={obs.worker_exit_code}, '
         f'rogue={obs.rogue_status}/{obs.rogue_error_code}@{obs.rogue_time_to_terminal_s}s(<= {bound_s}s, '
         f'att={obs.rogue_attempts_count}, started_at1={obs.rogue_single_started_at_proven}, '
         f'by={obs.rogue_recorded_by}, harness_starts={obs.rogue_start_markers_count}), '
@@ -1394,6 +1509,8 @@ async def test_l06_isolated_child_oom(fault_env: FaultEnv) -> None:
         f'(parent={obs.worker_parent_proc_state_after.value}), followup={obs.followup_isolated_succeeded}'
         if obs is not None else (f'setup_error={setup_err}' if setup_err is not None else f'post_fault_error={post_err}')
     )
+    if decision.reason is not None:
+        summary += f' [reason={decision.reason}]'
     if cleanup_errs:
         summary += f'; cleanup_errors={cleanup_errs}'
     record = RowRecord(
@@ -1402,7 +1519,7 @@ async def test_l06_isolated_child_oom(fault_env: FaultEnv) -> None:
         calibrated=timing.name == 'default-bounds', summary=summary,
         duration_s=round(time.monotonic() - started, 2), invariants_ok=True,
         fault_proof=decision.fault_proof, doc_limit_ref=decision.doc_limit_ref,
-        metrics={'profile': timing.name, 'preflight': preflight.diagnostics if preflight is not None else {}, **c_metrics, 'cleanup_errors': cleanup_errs},
+        metrics={'profile': timing.name, 'preflight': preflight.diagnostics if preflight is not None else {}, **c_metrics, 'verdict_reason': decision.reason, 'cleanup_errors': cleanup_errs},
     )
     await fault_env.verify_and_record(
         record, expected_task_ids=exp_ids,
@@ -1450,7 +1567,7 @@ async def test_l06_shared_async_child_oom(fault_env: FaultEnv) -> None:
         ),
     )
     summary = (
-        f'oom_kill=+{obs.oom_kill_delta}, exit_code={obs.worker_exit_code}, '
+        f'oom_kill={oom_kill_counter_text(obs.oom_kill)}, docker_oom_killed={obs.worker_docker_oom_killed}, exit_code={obs.worker_exit_code}, '
         f'crashed={obs.failed_worker_crashed_count}/{obs.expected_tasks}@{obs.max_time_to_terminal_s}s(<= {bound_s}s, '
         f'att1={obs.single_attempt_tasks_count}, started_at1={obs.single_started_at_tasks_count}, '
         f'by_worker={obs.worker_recorded_tasks_count}, harness_starts1={obs.single_start_marker_tasks_count}), '
@@ -1459,6 +1576,8 @@ async def test_l06_shared_async_child_oom(fault_env: FaultEnv) -> None:
         f'followup={obs.followup_shared_async_succeeded}(new_pid={obs.followup_shared_async_new_pid})'
         if obs is not None else (f'setup_error={setup_err}' if setup_err is not None else f'post_fault_error={post_err}')
     )
+    if decision.reason is not None:
+        summary += f' [reason={decision.reason}]'
     if cleanup_errs:
         summary += f'; cleanup_errors={cleanup_errs}'
     record = RowRecord(
@@ -1467,7 +1586,7 @@ async def test_l06_shared_async_child_oom(fault_env: FaultEnv) -> None:
         calibrated=timing.name == 'default-bounds', summary=summary,
         duration_s=round(time.monotonic() - started, 2), invariants_ok=True,
         fault_proof=decision.fault_proof, doc_limit_ref=decision.doc_limit_ref,
-        metrics={'profile': timing.name, 'preflight': preflight.diagnostics if preflight is not None else {}, **c_metrics, 'cleanup_errors': cleanup_errs},
+        metrics={'profile': timing.name, 'preflight': preflight.diagnostics if preflight is not None else {}, **c_metrics, 'verdict_reason': decision.reason, 'cleanup_errors': cleanup_errs},
     )
     await fault_env.verify_and_record(
         record, expected_task_ids=exp_ids,

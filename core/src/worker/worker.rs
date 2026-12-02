@@ -3028,10 +3028,12 @@ impl Worker {
             self.cancel.clone(),
         );
         // Runner heartbeats: one fenced statement per interval for every
-        // task a child holds, on its own connection, and a fail-closed
-        // watchdog thread (exit 77). They run until the pools drained, so
-        // they have their own token, cancelled after the outcome writes. A
-        // watchdog that fails closed first reads the exits of the liveness
+        // task a child holds, on its own connection, written from a thread
+        // and a runtime of their own (no work on this runtime delays them),
+        // and a fail-closed watchdog thread (exit 77). They run until the
+        // pools drained, so they have their own token, cancelled after the
+        // outcome writes. A watchdog that fails closed first reads the exits
+        // of the liveness
         // lock (82, then 79: the fixed order), then kills the children that
         // hold tasks and stops the worker through its token.
         let beats_cancel = CancellationToken::new();

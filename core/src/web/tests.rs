@@ -1073,6 +1073,86 @@ async fn every_action_route_inherits_the_schema_gate() {
     }
 }
 
+/// One reading of a new schema probe of `broker`: the schema status and the
+/// line verdict.
+async fn probe_reading_of(broker: &Arc<PostgresBroker>) -> (SchemaStatus, WebLineVerdict) {
+    let reading = SchemaProbe::new(Arc::clone(broker)).reading().await;
+    (reading.status, reading.line)
+}
+
+/// A later build of this build's release line recorded one more `Online`
+/// migration (a CHECK added `NOT VALID`, and its bookkeeping row at the
+/// expected version plus one). The schema probe decides it as the schema
+/// install does: `MATCH` with the stored version and an admitted line while
+/// the line is this build's and settled, or an advance from it is requested;
+/// `MISMATCH` with the line unread while the line is another line or the
+/// advance migrates.
+#[tokio::test]
+async fn the_schema_probe_matches_beside_a_later_migration_of_the_build_s_line() {
+    use crate::broker::release_line::RELEASE_LINE;
+
+    let pool = migrated_pool().await;
+    let expected = crate::expected_schema_version();
+    let own_line = RELEASE_LINE.as_sql();
+    sql::query(
+        "ALTER TABLE horsies_tasks ADD CONSTRAINT later_same_line_probe \
+         CHECK (id IS NOT NULL) NOT VALID",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sql::query(
+        "INSERT INTO horsies_migrations \
+             (version, description, installed_on, success, checksum, execution_time) \
+         VALUES ($1, 'a later build of this line', now(), TRUE, '\\x00'::bytea, 0)",
+    )
+    .bind(expected + 1)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let settle_at = |line: i32| {
+        sql::query("UPDATE horsies_release_line SET settled_line = $1")
+            .bind(line)
+            .execute(&pool)
+    };
+    let broker = Arc::new(PostgresBroker::from_test_url(
+        pool.url(),
+        crate::ClientFamily::Rust,
+    ));
+
+    let settled = probe_reading_of(&broker).await;
+    let _other = settle_at(own_line + 1).await.unwrap();
+    let other_line = probe_reading_of(&broker).await;
+    let _own = settle_at(own_line).await.unwrap();
+    let next = crate::test_support::request_advance_past_this_build(&pool).await;
+    let draining = probe_reading_of(&broker).await;
+    crate::test_support::begin_requested_advance(&pool, next).await;
+    let migrating = probe_reading_of(&broker).await;
+    broker.close().await;
+
+    let status = |state: SchemaState| SchemaStatus {
+        state,
+        version: Some(expected + 1),
+        expected_version: expected,
+    };
+    assert_eq!(
+        settled,
+        (status(SchemaState::Match), WebLineVerdict::Admitted)
+    );
+    assert_eq!(
+        other_line,
+        (status(SchemaState::Mismatch), WebLineVerdict::Unread)
+    );
+    assert_eq!(
+        draining,
+        (status(SchemaState::Match), WebLineVerdict::Admitted)
+    );
+    assert_eq!(
+        migrating,
+        (status(SchemaState::Mismatch), WebLineVerdict::Unread)
+    );
+}
+
 #[tokio::test]
 async fn schema_probe_caches_successes_and_with_no_failure_hold_reads_again_after_a_failure() {
     let expected = crate::expected_schema_version();
@@ -2205,8 +2285,9 @@ async fn sse_route_emits_idle_heartbeat_comments() {
 }
 
 /// An observe-only broker on an empty database runs no DDL and no fleet
-/// gate: its first operation reads the release line once, and the line
-/// refuses it (no settled line admits it), with nothing written.
+/// gate: its first operation reads the release line, again under the
+/// install lock in share mode (no install holds it), and the line refuses
+/// it (no settled line admits it), with nothing written.
 #[tokio::test]
 async fn observe_only_construction_runs_no_ddl_or_fleet_gate() {
     let database = crate::test_support::TestDatabase::create_empty().await;

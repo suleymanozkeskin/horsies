@@ -119,6 +119,12 @@
 //!   that a child of the worker runs or may still run (`p_live_task_ids`),
 //!   whose rows `horsies_claim_plan` and `horsies_claim_candidates` neither
 //!   plan nor take.
+//!   Version 1027 (`1027_commit_waits_for_replication.sql`) makes each answer
+//!   that reports an earlier commit and writes no row commit with a wait for
+//!   synchronous replication: `horsies_commit_waits_for_replication` (new)
+//!   writes one WAL record, and the miss classifier, the admin cancel, the
+//!   node apply, the send, the task row insert, the two command reads, the
+//!   first line settle, the pause and the resume call it in those answers.
 //!
 //! The released text of a migration never changes: a database that applied
 //! another text of it is refused ([`SchemaRefusal::MigrationEdited`]), so a
@@ -129,11 +135,21 @@
 //! 1. Read the state of the current schema on a session-work connection, with
 //!    no lock: one statement on an empty database, two otherwise, and a third
 //!    on a database that holds this build's chain (whether its history
-//!    readers exist).
+//!    readers exist). A bookkeeping whose newest version is above the chain
+//!    also gets a read of the stored release line, and, on this build's own
+//!    line, a read of the rows at or below this build's newest version
+//!    ([`state_above_chain`]).
 //! 2. Decide. A database that holds this build's chain and this client's
-//!    family gets no lock and no write. A database that this build does not
-//!    know is refused with a [`SchemaRefusal`], and a database of another
-//!    client family is refused; neither is changed.
+//!    family gets no lock and no write. So does a database that holds this
+//!    build's chain followed by later migrations while the stored release
+//!    line is this build's line and does not migrate (`SETTLED` at it, or
+//!    an advance requested from it): they are migrations of a later build
+//!    of the same line ([`LaterMigrations::OfOwnLine`]), which keep its
+//!    contract, and the install never applies, changes or checks them. A
+//!    database that this build does not know is refused with a
+//!    [`SchemaRefusal`] (later migrations under any other stored line with
+//!    [`SchemaRefusal::SchemaNewer`]), and a database of another client
+//!    family is refused; neither is changed.
 //! 3. Otherwise take the install lock on a session-work connection. On it,
 //!    read the stored release line again before any migration, with the
 //!    decision of the first operation ([`line_verdict_under_install_lock`]):
@@ -162,6 +178,16 @@
 //!      published in one READ COMMITTED transaction, then this client's
 //!      family row (Python `CompleteInstall`).
 //! 4. Release the lock and check the release.
+//!
+//! The release line check of a first operation
+//! (`crate::broker::release_line::check_line_at_first_operation`) takes the
+//! same lock in share mode, for one transaction
+//! ([`read_line_under_install_lock`]), when its read before the lock found no
+//! settled line and refused the process: the reader waits until no install
+//! holds the lock, and excludes every install while it reads. Its tries
+//! back off with jitter from 25 ms to 250 ms; a process that installs waits
+//! at most [`INSTALL_LOCK_WAIT`], a process that does not install at most
+//! the request bound of its handle.
 //!
 //! A deadlock (SQLSTATE 40P01) runs the whole install again, at most
 //! [`INSTALL_MAX_ATTEMPTS`] runs in all.
@@ -204,16 +230,17 @@ use crate::broker::core_rows::{
 use crate::broker::error::{BrokerError, InstallLockFailure};
 use crate::broker::release_line::upgrade::database::{read_lineless_workers_on, ReadFailure};
 use crate::broker::release_line::{
-    line_stage_of_rows, line_verdict_under_install_lock, read_line_on,
-    upgrade_settle_under_install_lock, InstallLineVerdict, LineCheckError, LineReading, LineRole,
-    LineStage, LockedLineVerdict, ReleaseLine, ReleaseLineRefusal, StoredLine, WorkerListReach,
-    RELEASE_LINE, RELEASE_LINE_STAGE,
+    line_stage_of_rows, line_verdict_under_install_lock, read_line_in, read_line_on,
+    upgrade_settle_under_install_lock, InstallLineVerdict, LineReadError, LineReading, LineRole,
+    LineStage, LockedLineReadError, LockedLineVerdict, ReleaseLine, ReleaseLineRefusal, StoredLine,
+    WorkerListReach, RELEASE_LINE, RELEASE_LINE_STAGE,
 };
 use crate::db::{
     CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, PooledConnection,
     RefusalCause, RollbackOutcome, Row, SqlScript, StatementFailure, Transaction, TypedStatement,
     WorkDeadline,
 };
+use crate::fault_harness_build::{AppendedMigration, FAULT_HARNESS_BUILD};
 pub(crate) mod proof;
 use proof::{InstallLockHeld, SchemaChange};
 
@@ -374,13 +401,17 @@ pub(crate) const ADVANCE_SELF_HEALING_VALIDATE_MIGRATION_VERSION: i64 = 1025;
 /// taken on the claiming worker and its live tasks
 /// (`core/migrations/1026_claim_local_taken.sql`).
 pub(crate) const CLAIM_LOCAL_TAKEN_MIGRATION_VERSION: i64 = 1026;
+/// Version of the migration that makes each answer that reports an earlier
+/// commit wait for synchronous replication at its own commit
+/// (`core/migrations/1027_commit_waits_for_replication.sql`).
+pub(crate) const COMMIT_WAITS_FOR_REPLICATION_MIGRATION_VERSION: i64 = 1027;
 
 /// The files of `core/migrations/`, one per migration after the baseline,
 /// in apply order: the version of the migration, the file name and the text.
 /// The core includes them by relative path and keeps no copy. A file added to
 /// the folder without a line here fails
 /// `later_migration_list_is_the_whole_folder`.
-pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 26] = [
+pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 27] = [
     (
         LIFECYCLE_RECORD_MIGRATION_VERSION,
         "1001_lifecycle_record.sql",
@@ -511,6 +542,11 @@ pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 26] = [
         "1026_claim_local_taken.sql",
         include_str!("../../migrations/1026_claim_local_taken.sql"),
     ),
+    (
+        COMMIT_WAITS_FOR_REPLICATION_MIGRATION_VERSION,
+        "1027_commit_waits_for_replication.sql",
+        include_str!("../../migrations/1027_commit_waits_for_replication.sql"),
+    ),
 ];
 
 /// Every SQL file of the embedded chain, in run order, with the version of
@@ -526,6 +562,13 @@ pub fn migration_sql_file_texts() -> Vec<(i64, &'static str, &'static str)> {
         .iter()
         .map(|(name, text)| (BASELINE_MIGRATION_VERSION, *name, *text))
         .chain(LATER_MIGRATION_FILES.iter().copied())
+        .chain(FAULT_HARNESS_MIGRATION.as_ref().map(|migration| {
+            (
+                migration.version,
+                migration.script.name(),
+                migration.script.sql(),
+            )
+        }))
         .collect()
 }
 
@@ -718,7 +761,7 @@ struct MigrationSource {
 /// The embedded chain, in apply order: the baseline, then the migrations of
 /// [`LATER_MIGRATION_FILES`]. The Python client installs through the core,
 /// so both clients apply the same chain.
-const MIGRATION_SOURCES: [MigrationSource; 27] = [
+const MIGRATION_SOURCES: [MigrationSource; 28] = [
     // The baseline creates horsies_client_family with the CHECK
     // horsies_client_family_family_known: family IN ('PYTHON', 'RUST')
     // (baseline `0001_tables.sql`). Online: it runs on an empty database
@@ -1177,15 +1220,87 @@ const MIGRATION_SOURCES: [MigrationSource; 27] = [
         exact_indexes: &[],
         retired_indexes: &[],
     },
+    // The migration changes no table, builds no index, publishes no reader
+    // and writes no row. It creates horsies_commit_waits_for_replication and
+    // replaces ten functions in place (CREATE OR REPLACE, same arguments and
+    // result). Online: a function replacement locks only catalog rows.
+    MigrationSource {
+        version: LATER_MIGRATION_FILES[26].0,
+        description: "commit waits for replication",
+        script: SqlScript::new(
+            "migration_1027_commit_waits_for_replication",
+            LATER_MIGRATION_FILES[26].2,
+        ),
+        admitted_families: &[],
+        readers: ReaderPublication::NotPublished,
+        locking: MigrationLocking::Online,
+        exact_indexes: &[],
+        retired_indexes: &[],
+    },
 ];
+
+/// The text of the `Exclusive` migration of a fault harness build variant
+/// ([`crate::fault_harness_build`]): a CHECK that always holds, added to
+/// `horsies_tasks` without `NOT VALID`, so it reads every row under ACCESS
+/// EXCLUSIVE. Never in a published build.
+const FAULT_HARNESS_EXCLUSIVE_SQL: &str = "ALTER TABLE horsies_tasks \
+     ADD CONSTRAINT horsies_fault_harness_exclusive CHECK (id IS NOT NULL);\n";
+
+/// The text of the `Online` migration of a fault harness build variant of
+/// the same line: a nullable column with no default added to
+/// `horsies_tasks`, a catalog change under ACCESS EXCLUSIVE that reads no
+/// row and changes the row type of the table. The contract check classes an
+/// added nullable column as no contract change, so a release with it keeps
+/// the line (`tools/contract-check`, the test of this column). Never in a
+/// published build.
+const FAULT_HARNESS_ONLINE_SQL: &str =
+    "ALTER TABLE horsies_tasks ADD COLUMN horsies_fault_harness_note text;\n";
+
+/// The version of the migration that a fault harness build variant appends:
+/// one above the newest migration of the chain.
+const FAULT_HARNESS_MIGRATION_VERSION: i64 =
+    LATER_MIGRATION_FILES[LATER_MIGRATION_FILES.len() - 1].0 + 1;
+
+/// The migration that a fault harness build variant appends to the chain
+/// ([`crate::fault_harness_build`]); `None` in every published build. It
+/// builds no index, publishes no reader, writes no row and admits no client
+/// family.
+const FAULT_HARNESS_MIGRATION: Option<MigrationSource> =
+    match FAULT_HARNESS_BUILD.appended_migration() {
+        AppendedMigration::None => None,
+        AppendedMigration::Exclusive => Some(MigrationSource {
+            version: FAULT_HARNESS_MIGRATION_VERSION,
+            description: "fault harness exclusive",
+            script: SqlScript::new(
+                "migration_fault_harness_exclusive",
+                FAULT_HARNESS_EXCLUSIVE_SQL,
+            ),
+            admitted_families: &[],
+            readers: ReaderPublication::NotPublished,
+            locking: MigrationLocking::Exclusive,
+            exact_indexes: &[],
+            retired_indexes: &[],
+        }),
+        AppendedMigration::Online => Some(MigrationSource {
+            version: FAULT_HARNESS_MIGRATION_VERSION,
+            description: "fault harness online",
+            script: SqlScript::new("migration_fault_harness_online", FAULT_HARNESS_ONLINE_SQL),
+            admitted_families: &[],
+            readers: ReaderPublication::NotPublished,
+            locking: MigrationLocking::Online,
+            exact_indexes: &[],
+            retired_indexes: &[],
+        }),
+    };
 
 /// The most rows that one state read returns: `horsies_` table names, and
 /// bookkeeping rows (Python `CATALOG_NAME_LIMIT`).
-const CATALOG_ROW_LIMIT: i64 = 64;
+pub(crate) const CATALOG_ROW_LIMIT: i64 = 64;
 
 // A full read of CATALOG_ROW_LIMIT bookkeeping rows holds more rows than the
-// chain, so a truncated read is never taken for a start of the chain.
-const _: () = assert!((MIGRATION_SOURCES.len() as i64) < CATALOG_ROW_LIMIT);
+// chain (with the one migration a fault harness build variant may append),
+// so a truncated read is never taken for a start of the chain.
+const _: () = assert!(((MIGRATION_SOURCES.len() + 1) as i64) < CATALOG_ROW_LIMIT);
 
 /// One migration of the embedded chain with its checksum: SHA-384 of the
 /// UTF-8 bytes of its text, the form the bookkeeping row stores.
@@ -1224,12 +1339,15 @@ impl EmbeddedMigration {
     }
 }
 
-/// The embedded chain with its checksums, in apply order.
+/// The embedded chain with its checksums, in apply order: the migrations of
+/// [`MIGRATION_SOURCES`], then the one of a fault harness build variant when
+/// the build carries one ([`FAULT_HARNESS_MIGRATION`]).
 pub(crate) fn embedded_migrations() -> &'static [EmbeddedMigration] {
     static MIGRATIONS: OnceLock<Vec<EmbeddedMigration>> = OnceLock::new();
     MIGRATIONS.get_or_init(|| {
         MIGRATION_SOURCES
             .iter()
+            .chain(FAULT_HARNESS_MIGRATION.as_ref())
             .map(EmbeddedMigration::from_source)
             .collect()
     })
@@ -1448,12 +1566,26 @@ fn exclusive_admission(stage: LineStage, own: ReleaseLine) -> ExclusiveAdmission
 const INSTALL_LOCK_NAME: &str = "horsies:schema:v1";
 
 /// The longest an installer waits for another installer's lock, then
-/// refuses with a retryable [`InstallLockFailure::WaitBoundReached`].
+/// refuses with a retryable [`InstallLockFailure::WaitBoundReached`]. The
+/// release line check of a first operation of a process that installs waits
+/// for an install as long ([`read_line_under_install_lock`]); the check of a
+/// process that does not install waits at most the request bound of its
+/// handle (`crate::broker::release_line::check_line_at_first_operation`).
 pub const INSTALL_LOCK_WAIT: Duration = Duration::from_secs(300);
 
-/// The pause between two tries of the install lock. Each try is a
-/// `pg_try_advisory_lock`, so a waiting installer holds no snapshot.
+/// The pause between two tries of the install lock by an installer. Each
+/// try is a `pg_try_advisory_lock`, so a waiting installer holds no
+/// snapshot.
 const INSTALL_LOCK_POLL: Duration = Duration::from_millis(25);
+
+/// The shortest pause between two tries of the install lock in share mode
+/// ([`read_line_under_install_lock`]): the first pause, and the floor of
+/// every later one ([`SharedTryPauses`]).
+const SHARED_TRY_SHORTEST_PAUSE: Duration = Duration::from_millis(25);
+
+/// The longest pause between two tries of the install lock in share mode:
+/// the ceiling of the pauses doubles up to it ([`SharedTryPauses`]).
+const SHARED_TRY_LONGEST_PAUSE: Duration = Duration::from_millis(250);
 
 /// The most runs of the whole install: the first run, and one more after
 /// each deadlock (Python `_SCHEMA_INIT_MAX_ATTEMPTS`).
@@ -1490,9 +1622,29 @@ impl InstallLockPlan {
             wait: INSTALL_LOCK_WAIT,
         }
     }
+
+    /// The same lock, waited for at most `wait`.
+    pub(crate) fn waited_for(self, wait: Duration) -> InstallLockPlan {
+        InstallLockPlan {
+            key: self.key,
+            wait,
+        }
+    }
 }
 
 // ---- Statements ----
+
+/// The confirmation of a ready install: `horsies_commit_waits_for_replication`
+/// (migration 1027) writes one WAL record and no row, so the commit of this
+/// statement waits for synchronous replication. WAL is one sequence: a reply
+/// with no replication-wait warning means that every earlier commit of the
+/// schema is on the synchronous standbys, also the commits of another
+/// process and the family row that `ON CONFLICT DO NOTHING` found.
+static CONFIRM_READY_INSTALL: TypedStatement = TypedStatement::new(
+    "confirm_ready_install",
+    "SELECT horsies_commit_waits_for_replication()",
+    &[],
+);
 
 /// The catalog facts of the current schema (Python `_CATALOG_SQL`): which
 /// bookkeeping tables exist, and the names of the `horsies_` tables, at most
@@ -1537,6 +1689,21 @@ static READ_BOOKKEEPING: TypedStatement = TypedStatement::new(
      ORDER BY m.version DESC
      LIMIT $1",
     &[ParameterType::Int8],
+);
+
+/// The bookkeeping rows at or below version `$1` (the newest version of
+/// this build's chain), oldest first, at most `$2`
+/// ([`CATALOG_ROW_LIMIT`]). Read only when the bookkeeping records a
+/// version above the chain ([`Classification::AboveChain`], and the schema
+/// probe of the monitoring app): the rows above it are not read.
+pub(crate) static READ_BOOKKEEPING_UP_TO: TypedStatement = TypedStatement::new(
+    "read_bookkeeping_up_to",
+    "SELECT m.version, m.success, m.checksum
+     FROM horsies_migrations m
+     WHERE m.version <= $1
+     ORDER BY m.version
+     LIMIT $2",
+    &[ParameterType::Int8, ParameterType::Int8],
 );
 
 /// The bookkeeping row of one migration, written in the migration's
@@ -1610,6 +1777,17 @@ static TRY_INSTALL_LOCK: TypedStatement = TypedStatement::new(
 static RELEASE_INSTALL_LOCK: TypedStatement = TypedStatement::new(
     "release_install_lock",
     "SELECT pg_advisory_unlock($1) AS released",
+    &[ParameterType::Int8],
+);
+
+/// One try of the install lock in share mode, held to the end of the
+/// transaction; it never waits. Every installer holds the lock in exclusive
+/// mode, as a session lock, so a transaction that holds it in share mode
+/// runs while no install runs; other readers may hold it too. The end of the
+/// transaction frees it, whatever the end: no unlock statement.
+static TRY_INSTALL_LOCK_SHARED_IN_TRANSACTION: TypedStatement = TypedStatement::new(
+    "try_install_lock_shared_in_transaction",
+    "SELECT pg_try_advisory_xact_lock_shared($1) AS acquired",
     &[ParameterType::Int8],
 );
 
@@ -1733,6 +1911,44 @@ enum Classification {
     /// recorded as succeeded with this build's checksum. The presence of the
     /// history readers is read next ([`READ_READERS_PUBLISHED`]).
     ChainCurrent { family: RecordedFamily },
+    /// The newest bookkeeping row, `stored`, is above the newest version of
+    /// this build's chain. The stored release line is read next, and on this
+    /// build's own line the rows at or below this build's newest version
+    /// ([`READ_BOOKKEEPING_UP_TO`]): they decide between
+    /// [`DatabaseState::Current`] with [`LaterMigrations::OfOwnLine`] and
+    /// [`SchemaRefusal::SchemaNewer`] ([`state_above_chain`]).
+    AboveChain { stored: i64, family: RecordedFamily },
+}
+
+/// Whether the bookkeeping records migrations after this build's chain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LaterMigrations {
+    /// The newest bookkeeping row is the newest migration of this build's
+    /// chain.
+    NotRecorded,
+    /// The bookkeeping records versions above this build's chain, up to
+    /// `newest`, and the stored release line is this build's line and does
+    /// not migrate ([`LaterMigrationsAdmission::OwnLine`]): they are
+    /// migrations of a later build of the same line. A
+    /// migration that keeps the line is `Online`, and the contract check
+    /// proves that two builds of one line share the contract, so this build
+    /// runs beside them. The install does not apply, change or check them.
+    OfOwnLine { newest: i64 },
+}
+
+/// Whether the stored release line admits the migrations that a database
+/// records after this build's chain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LaterMigrationsAdmission {
+    /// The stored line is this build's line and does not migrate: `SETTLED`
+    /// at it, or an advance requested from it (its writers are admitted
+    /// during the drain). A later migration belongs to a later build of
+    /// this line.
+    OwnLine,
+    /// Any other reading: no line table, no settled line, another line, an
+    /// advance requested from another line, or an advance migrating. The
+    /// later migrations may belong to another line.
+    NotAdmitted,
 }
 
 /// What a database holds, as the install sees it.
@@ -1748,10 +1964,12 @@ pub(crate) enum DatabaseState {
         family: RecordedFamily,
     },
     /// The bookkeeping holds this build's whole chain, each recorded as
-    /// succeeded with this build's checksum.
+    /// succeeded with this build's checksum, and after it the migrations of
+    /// `later`.
     Current {
         family: RecordedFamily,
         readers: ReaderPresence,
+        later: LaterMigrations,
     },
     /// A database this build does not install into.
     Unsupported(SchemaRefusal),
@@ -1778,7 +1996,16 @@ pub enum SchemaRefusal {
         joined(.tables)
     )]
     UnknownHorsiesObjects { tables: Vec<String> },
-    /// The bookkeeping holds a version above the newest of this build.
+    /// The bookkeeping holds a version above the newest of this build, and
+    /// the database is not this build's chain with later migrations of its
+    /// own release line: the stored release line is not this build's line,
+    /// or it migrates (no line table, no settled line, another line, an
+    /// advance from another line, or an advance migrating), or the rows at
+    /// or below this build's newest version are not its chain, each
+    /// recorded as succeeded with this build's checksum. A database at this
+    /// build's line (`SETTLED` at it, or an advance requested from it) whose
+    /// rows are its chain followed by later versions admits this build: the
+    /// later versions are migrations of a later build of the same line.
     #[error("database schema version {stored} is newer than this build supports ({own})")]
     SchemaNewer { stored: i64, own: i64 },
     /// The bookkeeping is not a start of this build's chain: it has no
@@ -2028,6 +2255,15 @@ fn is_deadlock_code(code: &SqlState) -> bool {
     *code == SqlState::T_R_DEADLOCK_DETECTED
 }
 
+impl From<LineReadError> for SchemaInstallError {
+    fn from(error: LineReadError) -> Self {
+        match error {
+            LineReadError::Statement(failure) => SchemaInstallError::Statement(failure),
+            LineReadError::RowDecode(error) => SchemaInstallError::RowDecode(error),
+        }
+    }
+}
+
 impl From<InstallRefusal> for SchemaInstallError {
     fn from(refusal: InstallRefusal) -> Self {
         match refusal {
@@ -2127,17 +2363,15 @@ fn classify(facts: SchemaFacts, chain: &[EmbeddedMigration]) -> Classification {
     }
 }
 
-/// Classifies the bookkeeping rows: a version above the chain, then rows
-/// that do not start the chain, then a failed or changed row.
+/// Classifies the bookkeeping rows: a version above the chain (the stored
+/// release line decides it next), then rows that do not start the chain,
+/// then a failed or changed row.
 fn classify_bookkeeping(bookkeeping: Bookkeeping, chain: &[EmbeddedMigration]) -> Classification {
     let Bookkeeping { applied, family } = bookkeeping;
     let own = newest_version(chain);
     let versions: Vec<i64> = applied.iter().map(|row| row.version).collect();
     if let Some(&stored) = versions.last().filter(|stored| **stored > own) {
-        return Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
-            stored,
-            own,
-        }));
+        return Classification::AboveChain { stored, family };
     }
     if !starts_the_chain(&versions, chain) {
         return Classification::Settled(DatabaseState::Unsupported(
@@ -2192,6 +2426,71 @@ fn first_broken_row(
     })
 }
 
+/// Whether `applied` (ascending) is exactly `chain`: the same versions in
+/// the same order, each recorded as succeeded with the checksum of its
+/// migration. Pure.
+fn holds_exactly_the_chain(applied: &[AppliedMigration], chain: &[EmbeddedMigration]) -> bool {
+    let versions: Vec<i64> = applied.iter().map(|row| row.version).collect();
+    versions.len() == chain.len()
+        && starts_the_chain(&versions, chain)
+        && first_broken_row(applied, chain).is_none()
+}
+
+/// Whether `rows` of [`READ_BOOKKEEPING_UP_TO`] are exactly the embedded
+/// chain, each recorded as succeeded with this build's checksum: the test
+/// of the schema probe of the monitoring app, the same as the install's
+/// ([`state_above_chain`]). Pure.
+///
+/// Errors: a row that does not decode.
+#[cfg(feature = "web")]
+pub(crate) fn rows_hold_the_embedded_chain(rows: &[Row]) -> Result<bool, RowDecodeError> {
+    let applied = applied_migrations_up_to(rows)?;
+    Ok(holds_exactly_the_chain(&applied, embedded_migrations()))
+}
+
+/// The rows of [`READ_BOOKKEEPING_UP_TO`] as applied migrations, in the
+/// order of the read. Pure.
+///
+/// Errors: a row that does not decode.
+fn applied_migrations_up_to(rows: &[Row]) -> Result<Vec<AppliedMigration>, RowDecodeError> {
+    rows.iter()
+        .map(|row| applied_migration(row, &READ_BOOKKEEPING_UP_TO))
+        .collect()
+}
+
+/// Whether the stored line of `reading` admits the migrations that a
+/// database records after the chain of a build of line `own`: only the line
+/// `own` that does not migrate, `SETTLED` at `own` or an advance requested
+/// from `own`, whatever the advance holder. A worker of `own` meets the
+/// drain in its release line check first, which refuses it or withdraws an
+/// abandoned request. Pure.
+pub(crate) fn later_migrations_admission(
+    reading: LineReading,
+    own: ReleaseLine,
+) -> LaterMigrationsAdmission {
+    match reading {
+        LineReading::Stored {
+            stage: LineStage::Settled { line },
+            ..
+        } if line == own => LaterMigrationsAdmission::OwnLine,
+        LineReading::Stored {
+            stage: LineStage::AdvanceRequested { from, .. },
+            ..
+        } if from == own => LaterMigrationsAdmission::OwnLine,
+        LineReading::Stored {
+            stage:
+                LineStage::Settled { .. }
+                | LineStage::NotSettled
+                | LineStage::AdvanceRequested { .. }
+                | LineStage::Migrating { .. },
+            ..
+        }
+        | LineReading::NoSchema
+        | LineReading::SchemaBeforeLine
+        | LineReading::NotSettled => LaterMigrationsAdmission::NotAdmitted,
+    }
+}
+
 /// What the install does for `state`, for a client of family `own`
 /// (Python `decide_install`).
 fn decide(state: &DatabaseState, own: ClientFamily) -> InstallAction {
@@ -2203,7 +2502,13 @@ fn decide(state: &DatabaseState, own: ClientFamily) -> InstallAction {
                 InstallAction::ApplyFrom(*applied)
             }
         },
-        DatabaseState::Current { family, readers } => match (family, readers) {
+        // Later migrations of this build's own line change nothing: the
+        // install neither applies nor checks them.
+        DatabaseState::Current {
+            family,
+            readers,
+            later: LaterMigrations::NotRecorded | LaterMigrations::OfOwnLine { .. },
+        } => match (family, readers) {
             (RecordedFamily::Recorded(stored), _) if *stored != own => other_family(*stored, own),
             (RecordedFamily::Recorded(_), ReaderPresence::Published) => InstallAction::Ready,
             (RecordedFamily::Recorded(_), ReaderPresence::Missing)
@@ -2950,7 +3255,11 @@ async fn claim_in(
 /// (`PostgresBroker::ensure_client_family_for_write` does).
 ///
 /// Errors ([`SchemaInstallError`]):
-/// - `Refused`, `OtherFamily`: nothing was changed; not retryable.
+/// - `Refused`, `OtherFamily`: nothing was changed; not retryable. A
+///   database at this build's release line (`SETTLED` at it, or an advance
+///   requested from it) that holds this build's chain followed by later
+///   migrations is not refused: the later migrations belong to a later
+///   build of the same line ([`LaterMigrations::OfOwnLine`]).
 /// - `Lock(WaitBoundReached)`: another installer held the lock for the
 ///   whole wait; this call changed nothing; retryable.
 /// - `Lock(OwnershipLost)`: the install completed and the release found no
@@ -3160,7 +3469,7 @@ async fn install_once(
 ) -> Result<(), RunFailure> {
     let state = read_state_unlocked(pool, chain, log).await?;
     match decide(&state, own) {
-        InstallAction::Ready => return Ok(()),
+        InstallAction::Ready => return Ok(confirm_ready_unlocked(pool, log).await?),
         InstallAction::Refuse(refusal) => return Err(SchemaInstallError::from(refusal).into()),
         InstallAction::ApplyFrom(_) | InstallAction::CompleteInstall => {}
     }
@@ -3199,6 +3508,42 @@ async fn read_state_unlocked(
     let deadline = pool.caller_work_deadline();
     let mut connection = checkout(pool, &READ_SCHEMA_CATALOG, deadline).await?;
     read_state(&mut connection, chain, log, deadline).await
+}
+
+/// Confirms a ready install ([`confirm_ready`]) on a connection that is
+/// returned to the pool after the statement.
+async fn confirm_ready_unlocked(
+    pool: &CorePool,
+    log: StatementLog,
+) -> Result<(), SchemaInstallError> {
+    let deadline = pool.caller_work_deadline();
+    let mut connection = checkout(pool, &CONFIRM_READY_INSTALL, deadline).await?;
+    confirm_ready(&mut connection, log, deadline).await
+}
+
+/// Confirms a ready install with [`CONFIRM_READY_INSTALL`] in autocommit on
+/// `connection`, within `deadline`. An install answers ready only after this
+/// commit: a ready answer read from commits that are on the primary only (a
+/// cancel request ended their wait for replication) is not durable until a
+/// commit of its own waits for the standbys.
+///
+/// Errors: [`SchemaInstallError::Statement`] with the failure of the
+/// statement. A reply after the server cancelled the wait for synchronous
+/// replication is `OutcomeUnknown`: the install is not confirmed, and the
+/// caller sends it again.
+async fn confirm_ready(
+    connection: &mut PooledConnection,
+    log: StatementLog,
+    deadline: WorkDeadline,
+) -> Result<(), SchemaInstallError> {
+    let _rows = query_on(
+        connection,
+        log,
+        &CONFIRM_READY_INSTALL.bind().finish(),
+        deadline,
+    )
+    .await?;
+    Ok(())
 }
 
 /// Checks out a session-work connection whose first statement is `first`,
@@ -3241,7 +3586,9 @@ async fn install_under_lock(
     let mut state = read_state(connection, chain, log, lock.step_deadline()).await?;
     for _action in 0..LOCKED_ACTION_BOUND {
         match decide(&state, own) {
-            InstallAction::Ready => return Ok(()),
+            InstallAction::Ready => {
+                return Ok(confirm_ready(connection, log, lock.step_deadline()).await?);
+            }
             InstallAction::Refuse(refusal) => return Err(SchemaInstallError::from(refusal).into()),
             InstallAction::ApplyFrom(first) => {
                 apply_chain(connection, lock, chain, first, own, settle, log).await?;
@@ -3256,7 +3603,7 @@ async fn install_under_lock(
         state = read_state(connection, chain, log, lock.step_deadline()).await?;
     }
     match decide(&state, own) {
-        InstallAction::Ready => Ok(()),
+        InstallAction::Ready => Ok(confirm_ready(connection, log, lock.step_deadline()).await?),
         InstallAction::Refuse(refusal) => Err(SchemaInstallError::from(refusal).into()),
         action @ (InstallAction::ApplyFrom(_) | InstallAction::CompleteInstall) => panic!(
             "the schema install still decides {action:?} for {state:?} after \
@@ -3290,12 +3637,7 @@ async fn check_line_under_lock(
 ) -> Result<ChainSettle, SchemaInstallError> {
     let reading = read_line_on(connection, log, deadline)
         .await
-        .map_err(|error| match error {
-            LineCheckError::Statement(failure) => SchemaInstallError::Statement(failure),
-            LineCheckError::RowDecode(error) => SchemaInstallError::RowDecode(error),
-            LineCheckError::Refused(refusal) => SchemaInstallError::ReleaseLine(refusal),
-            LineCheckError::Changed => SchemaInstallError::ReleaseLineChanged,
-        })?;
+        .map_err(SchemaInstallError::from)?;
     let verdict = match rule {
         InstallLineRule::FirstOperation(role) => {
             match line_verdict_under_install_lock(reading, RELEASE_LINE, role) {
@@ -3361,8 +3703,9 @@ async fn check_no_pre_line_workers(
 
 /// Reads and classifies the horsies objects of the current schema (Python
 /// `read_database_state`). One statement on an empty database, two
-/// otherwise, three on a database that holds this build's chain. Changes
-/// nothing.
+/// otherwise, three on a database that holds this build's chain, and up to
+/// five on a database whose bookkeeping records a version above the chain
+/// ([`state_above_chain`]). Changes nothing.
 async fn read_state(
     connection: &mut PooledConnection,
     chain: &[EmbeddedMigration],
@@ -3395,8 +3738,94 @@ async fn read_state(
         Classification::ChainCurrent { family } => Ok(DatabaseState::Current {
             family,
             readers: read_reader_presence(connection, log, deadline).await?,
+            later: LaterMigrations::NotRecorded,
         }),
+        Classification::AboveChain { stored, family } => {
+            state_above_chain(connection, chain, log, deadline, stored, family).await
+        }
     }
+}
+
+/// The state of a database whose newest bookkeeping row, `stored`, is above
+/// the newest version of `chain`. On `connection`, before `deadline`:
+/// 1. one read of the stored release line ([`read_line_on`]);
+/// 2. when it is this build's line ([`RELEASE_LINE`]) and does not migrate
+///    ([`later_migrations_admission`]), one read of the bookkeeping rows at
+///    or below the newest version of `chain` ([`READ_BOOKKEEPING_UP_TO`]);
+/// 3. when they are exactly `chain`, each recorded as succeeded with this
+///    build's checksum, one read of the history readers.
+///
+/// Then the database is [`DatabaseState::Current`] with
+/// [`LaterMigrations::OfOwnLine`]: migrations of a later build of this
+/// build's line, which the install leaves as they are. Every other case is
+/// [`SchemaRefusal::SchemaNewer`], as for a database of another line. The
+/// rows above the chain are not read, so their count is not bounded by
+/// [`CATALOG_ROW_LIMIT`]. Changes nothing.
+///
+/// Errors: `Statement` (every failure of the line read other than a
+/// missing function or table, and every failure of the other reads);
+/// `RowDecode`.
+async fn state_above_chain(
+    connection: &mut PooledConnection,
+    chain: &[EmbeddedMigration],
+    log: StatementLog,
+    deadline: WorkDeadline,
+    stored: i64,
+    family: RecordedFamily,
+) -> Result<DatabaseState, SchemaInstallError> {
+    let own = newest_version(chain);
+    let newer = DatabaseState::Unsupported(SchemaRefusal::SchemaNewer { stored, own });
+    let reading = read_line_on(connection, log, deadline)
+        .await
+        .map_err(SchemaInstallError::from)?;
+    match later_migrations_admission(reading, RELEASE_LINE) {
+        LaterMigrationsAdmission::OwnLine => {}
+        LaterMigrationsAdmission::NotAdmitted => return Ok(newer),
+    }
+    let own_rows = read_bookkeeping_up_to(connection, log, own, deadline).await?;
+    match holds_exactly_the_chain(&own_rows, chain) {
+        true => {}
+        false => return Ok(newer),
+    }
+    tracing::info!(
+        release_line = %RELEASE_LINE,
+        own_version = own,
+        stored_version = stored,
+        "the database holds this build's migration chain (up to version {own}) and later \
+         migrations up to version {stored}, at release line {RELEASE_LINE}: they belong to a \
+         later build of this release line, and this build runs beside them without applying or \
+         checking them",
+    );
+    Ok(DatabaseState::Current {
+        family,
+        readers: read_reader_presence(connection, log, deadline).await?,
+        later: LaterMigrations::OfOwnLine { newest: stored },
+    })
+}
+
+/// Reads the bookkeeping rows at or below version `up_to`, in ascending
+/// version order, at most [`CATALOG_ROW_LIMIT`] of them
+/// ([`READ_BOOKKEEPING_UP_TO`]). A chain is shorter than the limit, so a
+/// read of the limit is never taken for a chain. Changes nothing.
+async fn read_bookkeeping_up_to(
+    connection: &mut PooledConnection,
+    log: StatementLog,
+    up_to: i64,
+    deadline: WorkDeadline,
+) -> Result<Vec<AppliedMigration>, SchemaInstallError> {
+    let limit = CATALOG_ROW_LIMIT;
+    let rows = query_on(
+        connection,
+        log,
+        &READ_BOOKKEEPING_UP_TO
+            .bind()
+            .value(&up_to)
+            .value(&limit)
+            .finish(),
+        deadline,
+    )
+    .await?;
+    Ok(applied_migrations_up_to(&rows)?)
 }
 
 /// Reads whether every history reader exists ([`READ_READERS_PUBLISHED`]).
@@ -4192,6 +4621,210 @@ async fn release_lock(
         "released",
     )
     .map_err(SchemaInstallError::from)
+}
+
+/// What one try of [`read_line_under_install_lock`] found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SharedTry {
+    /// The try took the lock and read the line under it.
+    Read(LineReading),
+    /// An install held the lock: nothing was read.
+    InstallHeld,
+}
+
+/// The share of its jitter span that one pause between two tries of the
+/// install lock in share mode takes ([`SharedTryPauses::next`]), in
+/// thousandths: from 0 (the pause is the floor of its span) to
+/// [`JitterShare::WHOLE`] (the pause is its ceiling). Made only by a
+/// [`PauseJitter`] source, never above [`JitterShare::WHOLE`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct JitterShare(u16);
+
+impl JitterShare {
+    /// The whole span, in thousandths.
+    const WHOLE: u16 = 1000;
+
+    /// This share of `span`.
+    fn of(self, span: Duration) -> Duration {
+        span.saturating_mul(u32::from(self.0)) / u32::from(Self::WHOLE)
+    }
+}
+
+/// Where the jitter share of each pause between two tries of the install
+/// lock in share mode comes from: [`RandomPauseJitter`], or a fixed source
+/// in a test.
+trait PauseJitter {
+    /// The share of the next pause.
+    fn next_share(&mut self) -> JitterShare;
+}
+
+/// A share drawn at random for each pause, uniform from 0 to
+/// [`JitterShare::WHOLE`]: the tries of processes that start together
+/// spread apart.
+struct RandomPauseJitter;
+
+impl PauseJitter for RandomPauseJitter {
+    fn next_share(&mut self) -> JitterShare {
+        JitterShare(rand::rng().random_range(0..=JitterShare::WHOLE))
+    }
+}
+
+/// The pauses between the tries of the install lock in share mode
+/// ([`read_line_under_install_lock`]). The ceiling of the first pause is
+/// [`SHARED_TRY_SHORTEST_PAUSE`]; it doubles after each pause, up to
+/// [`SHARED_TRY_LONGEST_PAUSE`]. The floor of a pause is half its ceiling,
+/// and never under [`SHARED_TRY_SHORTEST_PAUSE`]; the pause is its floor plus
+/// its jitter share of the span from the floor to the ceiling. So every
+/// pause is within [`SHARED_TRY_SHORTEST_PAUSE`] and
+/// [`SHARED_TRY_LONGEST_PAUSE`] (25 ms, 25 to 50 ms, 50 to 100 ms, 100 to
+/// 200 ms, then 125 to 250 ms), and while the ceiling doubles, a pause is
+/// never shorter than the one before it, whatever the shares: the floor of a
+/// doubled ceiling is the ceiling before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SharedTryPauses {
+    /// The ceiling of the next pause.
+    ceiling: Duration,
+}
+
+impl SharedTryPauses {
+    /// The pauses of a read that has not paused yet.
+    fn new() -> SharedTryPauses {
+        SharedTryPauses {
+            ceiling: SHARED_TRY_SHORTEST_PAUSE,
+        }
+    }
+
+    /// The next pause, at `share` of its span; the ceiling of the pause
+    /// after it doubles, up to [`SHARED_TRY_LONGEST_PAUSE`]. No I/O.
+    fn next(&mut self, share: JitterShare) -> Duration {
+        let floor = (self.ceiling / 2).max(SHARED_TRY_SHORTEST_PAUSE);
+        let pause = floor + share.of(self.ceiling.saturating_sub(floor));
+        self.ceiling = self.ceiling.saturating_mul(2).min(SHARED_TRY_LONGEST_PAUSE);
+        pause
+    }
+}
+
+/// Reads the stored release line once under the install lock in share mode,
+/// on one connection of `pool`: one READ COMMITTED transaction per try
+/// ([`shared_try`]), with a pause of [`SharedTryPauses`] at a random jitter
+/// share ([`RandomPauseJitter`]) between two tries, for at most `lock.wait`
+/// from its start. Writes nothing.
+///
+/// Every installer holds the lock in exclusive mode from before its first
+/// migration to after its last, so the reading is never the state in the
+/// middle of a chain: the chain of every install has ended or stopped, or
+/// has not started. The wait lasts while an install holds the lock. The
+/// lock lives in the transaction of the try only: one transaction keeps one
+/// server connection, also behind a pooler in transaction mode, and its end
+/// frees the lock, whatever the end.
+///
+/// The wait counts from before the checkout. No pause runs past the end of
+/// the wait: the last pause is cut to the time left, and the try after it
+/// is the last. Each try is one unit of caller work: the first shares its
+/// deadline with the checkout, and each later try takes a new one at its
+/// start (the wait between tries is bounded by `lock.wait`, not by a unit).
+///
+/// Errors:
+/// - [`LockedLineReadError::InstallLock`]: installers held the lock for the
+///   whole wait; retryable (the install ends).
+/// - [`LockedLineReadError::Read`]: the checkout, a statement or a row of a
+///   try failed, or a try ran on a connection that an earlier try
+///   discarded.
+pub(crate) async fn read_line_under_install_lock(
+    pool: &CorePool,
+    lock: InstallLockPlan,
+    log: StatementLog,
+) -> Result<LineReading, LockedLineReadError> {
+    read_line_under_install_lock_with(pool, lock, log, &mut RandomPauseJitter).await
+}
+
+/// [`read_line_under_install_lock`] with the jitter shares of `jitter`.
+///
+/// Errors: as [`read_line_under_install_lock`].
+async fn read_line_under_install_lock_with<J: PauseJitter>(
+    pool: &CorePool,
+    lock: InstallLockPlan,
+    log: StatementLog,
+    jitter: &mut J,
+) -> Result<LineReading, LockedLineReadError> {
+    let started = Instant::now();
+    let mut deadline = pool.caller_work_deadline();
+    let mut connection = pool
+        .checkout_before(CheckoutClass::Batch, deadline)
+        .await
+        .map_err(|cause| {
+            LockedLineReadError::Read(LineReadError::Statement(StatementFailure::NotSent {
+                statement: TRY_INSTALL_LOCK_SHARED_IN_TRANSACTION.name(),
+                cause: NotSentCause::Checkout(cause),
+            }))
+        })?;
+    let mut pauses = SharedTryPauses::new();
+    loop {
+        let tried = shared_try(&mut connection, lock, log, deadline)
+            .await
+            .map_err(LockedLineReadError::Read)?;
+        let waited = started.elapsed();
+        match (tried, waited >= lock.wait) {
+            (SharedTry::Read(reading), _) => return Ok(reading),
+            (SharedTry::InstallHeld, true) => {
+                return Err(LockedLineReadError::InstallLock { waited: lock.wait })
+            }
+            (SharedTry::InstallHeld, false) => {
+                let pause = pauses.next(jitter.next_share());
+                sleep(pause.min(lock.wait.saturating_sub(waited))).await;
+                deadline = pool.caller_work_deadline();
+            }
+        }
+    }
+}
+
+/// One try of [`read_line_under_install_lock`] on `connection`, before
+/// `deadline`: `BEGIN ISOLATION LEVEL READ COMMITTED`, the try of the lock in
+/// share mode ([`TRY_INSTALL_LOCK_SHARED_IN_TRANSACTION`]), the read of the
+/// line in the same transaction when the try took the lock ([`read_line_in`]),
+/// and `ROLLBACK`, which frees the lock. Writes nothing.
+///
+/// A `ROLLBACK` that fails discards the connection; the server then ends
+/// the transaction and its lock when the socket closes. A reading taken
+/// before it stays valid and is returned; after a try that found an install,
+/// the next try meets the discarded connection.
+///
+/// Errors: [`LineReadError`] of `BEGIN`, of the try, or of the read; the
+/// transaction is then dropped, which discards the connection.
+async fn shared_try(
+    connection: &mut PooledConnection,
+    lock: InstallLockPlan,
+    log: StatementLog,
+    deadline: WorkDeadline,
+) -> Result<SharedTry, LineReadError> {
+    let statement = &TRY_INSTALL_LOCK_SHARED_IN_TRANSACTION;
+    let mut transaction = connection
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .map_err(LineReadError::Statement)?;
+    let rows = query_in(
+        &mut transaction,
+        log,
+        &statement.bind().value(&lock.key).finish(),
+        deadline,
+    )
+    .await
+    .map_err(LineReadError::Statement)?;
+    let row = one_row(rows, statement).map_err(LineReadError::RowDecode)?;
+    let acquired: bool = column(&row, statement, "acquired").map_err(LineReadError::RowDecode)?;
+    let tried = match acquired {
+        true => SharedTry::Read(read_line_in(&mut transaction, log, deadline).await?),
+        false => SharedTry::InstallHeld,
+    };
+    match transaction.rollback(deadline).await {
+        RollbackOutcome::RolledBack => {}
+        RollbackOutcome::ConnectionDiscarded(reason) => tracing::warn!(
+            reason = ?reason,
+            "the read transaction under the schema install lock did not roll back; the \
+             connection is discarded, and the server ends the transaction and its lock",
+        ),
+    }
+    Ok(tried)
 }
 
 #[cfg(test)]

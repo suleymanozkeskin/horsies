@@ -10,7 +10,8 @@
 //!
 //! Rules (Python 0.7.0):
 //! - The preload process starts with `exec` in its own session, with the
-//!   parent-death signal, as a child does. The spawner appends the
+//!   parent-death signal and the raised OOM score, as a child does. Each
+//!   child that it forks inherits that OOM score. The spawner appends the
 //!   descriptor of its socket, the worker pid and the mode (`library` or
 //!   `app`), then sends the init frame.
 //! - One fork request runs at a time. While it runs, spawn requests stay in
@@ -333,6 +334,7 @@ impl SpawnerLoop {
             self.worker_pid,
             &[plan.mode.argument()],
             &self.outputs,
+            &mut self.oom_scores,
         )
         .map_err(|error| format!("the preload process did not start: {error}"))?;
         let (child, _exit, _watch_error) = self.register(pid);

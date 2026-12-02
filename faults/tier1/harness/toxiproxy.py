@@ -106,6 +106,29 @@ class ToxiproxyClient:
             allowed_statuses=(200,),
         )
 
+    def repoint_proxy(
+        self,
+        name: str,
+        *,
+        listen: str,
+        upstream: str,
+        enabled: bool = True,
+    ) -> dict[str, Any]:
+        """Recreate ``name`` bound to ``listen`` pointing at ``upstream`` and return read-back."""
+        self._request('DELETE', f'/proxies/{name}', allowed_statuses=(204, 404))
+        self._request(
+            'POST',
+            '/proxies',
+            body={
+                'name': name,
+                'listen': listen,
+                'upstream': upstream,
+                'enabled': enabled,
+            },
+            allowed_statuses=(201, 200),
+        )
+        return self.get_proxy(name)
+
     def clear_toxics(self, proxy: str) -> None:
         toxics = self._request('GET', f'/proxies/{proxy}/toxics', allowed_statuses=(200,))
         if not isinstance(toxics, list):

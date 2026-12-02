@@ -62,8 +62,11 @@ impl HandleListener {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SchemaInstall {
     /// The schema mode installs (`MigrateAndValidate`): the migrations of
-    /// this build are applied and the coverage pass ran, so the database is
-    /// at `version`, this build's schema version.
+    /// this build are applied and the coverage pass ran, so the database
+    /// holds this build's chain up to `version`, this build's schema
+    /// version. On a database at this build's release line (`SETTLED` at it,
+    /// or an advance requested from it) it may also hold later migrations of
+    /// a later build of that line, which the install leaves as they are.
     Installed { version: i64 },
     /// The schema mode runs no install (`ObserveOnly`, `AssumeInitialized`):
     /// no schema statement ran, and the stored release line admits this
@@ -200,8 +203,12 @@ impl CoreConnection {
     ///   checks the client family, and runs the coverage pass of the
     ///   handle's request. Writes. Answers [`SchemaInstall::Installed`].
     /// - `ObserveOnly`, `AssumeInitialized`: reads the stored release line
-    ///   once and runs no schema statement. Answers
-    ///   [`SchemaInstall::NotRun`].
+    ///   and runs no schema statement. Answers [`SchemaInstall::NotRun`].
+    ///
+    /// In every mode, a reading with no settled line that refuses this build
+    /// is read again under the install lock in share mode, after any install
+    /// that holds the lock: at most `INSTALL_LOCK_WAIT` (300 s) for
+    /// `MigrateAndValidate`, at most `pool_timeout_seconds` otherwise.
     ///
     /// It never advances the release line: only `horsies upgrade` does. The
     /// broker keeps a success, so a later call on the handle runs nothing

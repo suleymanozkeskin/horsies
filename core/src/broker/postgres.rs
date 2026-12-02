@@ -1330,11 +1330,14 @@ impl PostgresBroker {
         .await
     }
 
-    /// Install the schema: read the stored release line once and stop when
-    /// it refuses this build ([`check_line_at_first_operation`]), then run
-    /// the embedded migrations that the database lacks, and record or check
-    /// this handle's client family ([`crate::broker::migrations`]). A broker
-    /// built with [`SchemaInitializationMode::ObserveOnly`] runs nothing.
+    /// Install the schema: read the stored release line and stop when it
+    /// refuses this build ([`check_line_at_first_operation`]; a schema
+    /// before the release line is read again under the install lock in share
+    /// mode, in one transaction, after any install that holds the lock), then
+    /// run the embedded migrations that the database lacks, and record or
+    /// check this handle's client family ([`crate::broker::migrations`]). A
+    /// broker built with [`SchemaInitializationMode::ObserveOnly`] runs
+    /// nothing.
     ///
     /// Runs on the session-work core pool (the session pool, or the main
     /// pool when the URLs are equal). Bookkeeps in the horsies-owned
@@ -1373,7 +1376,8 @@ impl PostgresBroker {
             RELEASE_LINE,
             role,
             LineCheckMode::Install,
-            pool.caller_work_deadline(),
+            crate::broker::migrations::InstallLockPlan::fleet(),
+            self.statement_log,
         )
         .await?;
         self.install_after_admission(role, admission).await
@@ -1673,17 +1677,30 @@ impl PostgresBroker {
     /// The first successful call installs or checks the schema and runs the
     /// pass; later calls are a no-op. A failure is not kept, so a later call
     /// runs the install again. The install ends only at this build's whole
-    /// chain (a newer or unknown schema is refused), and it records or checks
-    /// this handle's family, so writes of this handle need no second family
-    /// read. Before any migration the install reads the stored release line
-    /// once ([`check_line_at_first_operation`]). A handle built with
+    /// chain (an unknown schema is refused, and so is a newer one unless the
+    /// stored release line is this build's line and does not migrate, and
+    /// the newer migrations follow this build's chain: those belong to a
+    /// later build of the same line, and the install leaves them as they
+    /// are), and it
+    /// records or checks this handle's family, so writes of this handle need
+    /// no second family read. Before any migration the install reads the
+    /// stored release line ([`check_line_at_first_operation`]). A
+    /// handle built with
     /// [`SchemaInitializationMode::ObserveOnly`] runs no schema statement: its
-    /// first call reads the stored release line once, and a later call is a
-    /// no-op after that read admitted the handle.
+    /// first call reads the stored release line, and a later call is a no-op
+    /// after that read admitted the handle. A read that finds no settled line
+    /// is read again under the install lock in share mode, in one
+    /// transaction, after any install that holds the lock: a handle whose
+    /// read meets a first install that holds the lock is admitted when that
+    /// install settles the line, and a handle that reads before any install
+    /// holds the lock is refused. That handle waits for an install at most
+    /// its `pool_timeout_seconds`; an installing handle waits at most
+    /// [`crate::broker::migrations::INSTALL_LOCK_WAIT`], as its install does.
     ///
     /// Errors: as [`PostgresBroker::migrate`], and
     /// [`BrokerError::InstallCoverage`] when the pass had no outcome (the
-    /// migrations stay committed).
+    /// migrations stay committed). [`BrokerError::InstallLock`] when an
+    /// install held the lock for the whole wait (retryable).
     pub async fn ensure_schema_initialized(&self) -> Result<(), BrokerError> {
         self.ensure_schema_initialized_as(LineRole::Other).await
     }
@@ -1711,7 +1728,8 @@ impl PostgresBroker {
                             RELEASE_LINE,
                             role,
                             LineCheckMode::NoInstall,
-                            pool.caller_work_deadline(),
+                            crate::broker::migrations::InstallLockPlan::fleet(),
+                            self.statement_log,
                         )
                         .await
                         .map_err(BrokerError::from)?

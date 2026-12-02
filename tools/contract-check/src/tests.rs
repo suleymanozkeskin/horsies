@@ -277,6 +277,43 @@ fn a_change_that_older_builds_do_not_read_is_no_contract_change() {
     assert_eq!(contract_changes(&base, &computed), Vec::new());
 }
 
+/// The `Online` migration of the fault harness build variant of the same
+/// line (`FAULT_HARNESS_ONLINE_SQL` in `core/src/broker/migrations.rs`)
+/// adds one nullable column with no default to `horsies_tasks`: no contract
+/// change against the committed snapshot, so a release with it keeps the
+/// line. A CHECK added to the table, the form the variant had before, is a
+/// contract change.
+#[test]
+fn the_online_migration_of_the_same_line_fault_harness_variant_changes_no_contract() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let migrations = std::fs::read_to_string(root.join("core/src/broker/migrations.rs"))
+        .expect("core/src/broker/migrations.rs");
+    assert!(
+        migrations.contains(
+            "\"ALTER TABLE horsies_tasks ADD COLUMN horsies_fault_harness_note text;\\n\""
+        ),
+        "FAULT_HARNESS_ONLINE_SQL is not the column of this test"
+    );
+    let text = std::fs::read_to_string(root.join("core/contract/contract.snapshot"))
+        .expect("core/contract/contract.snapshot");
+    let base = Snapshot::parse(&text).expect("a canonical snapshot");
+    assert!(base.table_names().contains("horsies_tasks"));
+    let with_item = |line: &str| {
+        let mut items = base.items().to_vec();
+        items.push(ContractItem::parse(line).expect("a contract item line"));
+        Snapshot::new(items).expect("a valid snapshot")
+    };
+    let column = with_item("column horsies_tasks.horsies_fault_harness_note text NULL NO DEFAULT");
+    assert_eq!(contract_changes(&base, &column), Vec::new());
+    let check = with_item(
+        "constraint horsies_tasks.horsies_fault_harness_online CHECK ((id IS NOT NULL)) NOT VALID",
+    );
+    assert!(matches!(
+        contract_changes(&base, &check).as_slice(),
+        [ContractChange::ConstraintAddedToExistingTable(_)]
+    ));
+}
+
 #[test]
 fn rule_2_a_contract_change_needs_the_next_line() {
     let computed = base_with(&["protocol notify x payload task_id"]);

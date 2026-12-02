@@ -22,9 +22,12 @@ from horsies.monitoring import TaskDetail, WorkflowRunDetail
 
 from faults.tier1.app import instance
 from faults.tier1.app.config import (
+    ProfileTiming,
     WORKER_ISOLATED_COUNT,
     WORKER_SHARED_ASYNC_SEATS,
     WORKER_SHARED_THREAD_SEATS,
+    end_send_wait_s,
+    phase2_retry_delay_s,
 )
 from faults.tier1.app.instance import (
     app,
@@ -73,7 +76,12 @@ POST_CLEAR_BACKEND_SETTLE_S: Final = 0.1
 TASK_WAIT_MIN_S: Final = 60.0
 TASK_WAIT_MARGIN_S: Final = 45.0
 WORKFLOW_RESET_TOXICITY: Final = 0.75
-WORKFLOW_RESET_WINDOW_S: Final = 3.5
+# Reset window of each workflow wave: the end sends of one step under reset, plus the phase-2
+# retries that follow, plus a margin. A step sends its end again after each failed send
+# (core/src/worker/end_write_span.rs), then runs phase 2 (core/src/worker/execution.rs).
+L36_END_RESENDS_UNDER_RESET: Final = 5
+L36_PHASE2_RETRIES_UNDER_RESET: Final = 2
+L36_WINDOW_MARGIN_S: Final = 1.0
 WORKFLOW_RESET_POLL_S: Final = 0.05
 WORKFLOW_WAIT_MIN_S: Final = 90.0
 WORKFLOW_WAIT_MARGIN_S: Final = 45.0
@@ -86,6 +94,33 @@ WORKFLOW_ISO_TOXIC_NAME: Final = 'l36_wf_iso_rst'
 
 class PreFaultMarkerTimeout(RuntimeError):
     """Raised when pre-fault ready markers do not appear within the timeout."""
+
+
+class WorkflowResetBoundError(RuntimeError):
+    """Raised before any fault when the derived reset window does not fit the profile."""
+
+
+def l36_workflow_reset_bound_s(timing: ProfileTiming) -> float:
+    """Reset window of one workflow wave in seconds for ``timing``. Pure.
+
+    ``sum(end_send_wait_s(1..L36_END_RESENDS_UNDER_RESET))
+    + sum(phase2_retry_delay_s(1..L36_PHASE2_RETRIES_UNDER_RESET)) + L36_WINDOW_MARGIN_S``.
+    Raises ``WorkflowResetBoundError`` (naming both numbers) when the window is not below
+    ``min(held_span_s, fail_closed_window_s)``: a held span would end or the worker would stop
+    closed under the toxic, so the row would not test the reset.
+    """
+    bound_s = (
+        sum(end_send_wait_s(n) for n in range(1, L36_END_RESENDS_UNDER_RESET + 1))
+        + sum(phase2_retry_delay_s(n) for n in range(1, L36_PHASE2_RETRIES_UNDER_RESET + 1))
+        + L36_WINDOW_MARGIN_S
+    )
+    ceiling_s = min(timing.held_span_s, timing.fail_closed_window_s)
+    if bound_s >= ceiling_s:
+        raise WorkflowResetBoundError(
+            f'L36 reset window {bound_s:g}s is not below min(held_span, fail_closed_window)='
+            f'{ceiling_s:g}s on profile {timing.name!r}',
+        )
+    return bound_s
 
 
 @dataclass(frozen=True, slots=True)
@@ -1033,6 +1068,7 @@ async def _warmup_workflow_statements(
 async def run_workflow_phase2_burst(
     env: FaultEnv,
 ) -> tuple[dict[str, Any], L36WorkflowBurstObservation, list[str], list[str]]:
+    reset_window_s = l36_workflow_reset_bound_s(env.timing)
     env.clear_fault_injected()
     run_id = env.new_run_id('l36_wf_phase2')
     # Keep reaper stopped so all phase-1 and phase-2 writes traverse worker -> worker-pg.
@@ -1137,7 +1173,7 @@ async def run_workflow_phase2_burst(
             )
             env.write_gate(run_id, 'wf_promote_go')
 
-            window_deadline = time.monotonic() + WORKFLOW_RESET_WINDOW_S
+            window_deadline = time.monotonic() + reset_window_s
             while time.monotonic() < window_deadline:
                 current_pids = list_app_backend_pids(
                     env.direct_db_url,
@@ -1283,7 +1319,7 @@ async def run_workflow_phase2_burst(
             )
             env.write_gate(run_id, 'wf_iso_b_go')
 
-            window_deadline = time.monotonic() + WORKFLOW_RESET_WINDOW_S
+            window_deadline = time.monotonic() + reset_window_s
             while time.monotonic() < window_deadline:
                 current_pids = list_app_backend_pids(
                     env.direct_db_url,

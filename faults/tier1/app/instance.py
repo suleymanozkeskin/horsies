@@ -31,7 +31,11 @@ from horsies import (
     TaskOutcome,
     TaskRuntime,
 )
-from horsies.telemetry import AttemptRecorded, AttemptRecordEndWriteSpanEnded
+from horsies.telemetry import (
+    AttemptRecordCompleted,
+    AttemptRecorded,
+    AttemptRecordEndWriteSpanEnded,
+)
 
 from faults.tier1.app.config import build_app_config
 
@@ -49,11 +53,12 @@ app = Horsies(config)
 
 EVENTS_DIR_NAME: Final = '_events'
 END_WRITE_SPAN_ENDED_EVENTS_FILE: Final = 'end_write_span_ended.jsonl'
+ATTEMPT_COMPLETED_EVENTS_FILE: Final = 'attempt_completed.jsonl'
 
 
 @app.on_event(AttemptRecorded)
 def _record_end_write_span_ended(event: AttemptRecorded) -> None:
-    """Persist public ``AttemptRecordEndWriteSpanEnded`` events for ``L1-lock`` verification."""
+    """Persist public ``AttemptRecorded`` span-ended and completed events for fault verification."""
     match event.record:
         case AttemptRecordEndWriteSpanEnded(last_send=last_send):
             _append_jsonl(
@@ -65,6 +70,21 @@ def _record_end_write_span_ended(event: AttemptRecorded) -> None:
                     'queue': event.queue,
                     'attempt': event.attempt,
                     'last_send': last_send,
+                    'at': event.at.isoformat(),
+                    'record_duration_s': event.record_duration.total_seconds(),
+                    'worker_host': socket.gethostname(),
+                    'ts_wall': time.time(),
+                },
+            )
+        case AttemptRecordCompleted():
+            _append_jsonl(
+                EVENTS_DIR_NAME,
+                ATTEMPT_COMPLETED_EVENTS_FILE,
+                {
+                    'task_id': str(event.task_id),
+                    'task_name': event.task_name,
+                    'queue': event.queue,
+                    'attempt': event.attempt,
                     'at': event.at.isoformat(),
                     'record_duration_s': event.record_duration.total_seconds(),
                     'worker_host': socket.gethostname(),

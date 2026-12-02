@@ -1327,36 +1327,98 @@ LATER_SCHEMA_VERSION = schema_module.EXPECTED_SCHEMA_VERSION + 1
 """A schema version that a later build records."""
 
 
+async def _record_later_version(session: AsyncSession) -> None:
+    """Record a successful migration past the version this build expects, as
+    a later build would."""
+    await session.execute(
+        text(
+            'INSERT INTO horsies_migrations (version, description, installed_on, '
+            'success, checksum, execution_time) VALUES '
+            "(:version, 'a later build', now(), TRUE, '\\x00'::bytea, 1)"
+        ),
+        {'version': LATER_SCHEMA_VERSION},
+    )
+
+
+async def _remove_later_version(session: AsyncSession) -> None:
+    """Remove the record of ``_record_later_version``."""
+    await session.execute(
+        text('DELETE FROM horsies_migrations WHERE version = :version'),
+        {'version': LATER_SCHEMA_VERSION},
+    )
+
+
 @pytest.mark.usefixtures('clean_tables')
-class TestSchemaMismatch:
-    """A version step disables writes without disabling the dashboard."""
+class TestSchemaLaterMigrationOfTheLine:
+    """A later version of this build's release line keeps the UI usable: the
+    stored line is this build's, and the migrations up to the expected
+    version are this build's chain."""
 
     @pytest_asyncio.fixture(autouse=True)
-    async def a_later_version_is_recorded(
+    async def a_later_version_of_this_line_is_recorded(
         self,
         session: AsyncSession,
         broker: PostgresBroker,  # noqa: ARG002 - installs the schema first
     ) -> AsyncGenerator[None, None]:
-        """Record a successful migration past the version this build expects,
-        as a newer build would; removed after the test.
+        """Record a later version, as a later build of this build's release
+        line would; the stored line stays this build's. Removed after the
+        test."""
+        await _record_later_version(session)
+        await session.commit()
+        yield
+        await _remove_later_version(session)
+        await session.commit()
+
+    async def test_meta_reports_a_match_with_the_later_version(self, api: AsyncClient) -> None:
+        body = (await api.get('/api/meta')).json()
+
+        assert body['schema_version'] == LATER_SCHEMA_VERSION
+        assert body['expected_schema_version'] == schema_module.EXPECTED_SCHEMA_VERSION
+        assert body['schema_state'] == 'MATCH'
+        assert body['schema_compatible'] is True
+        assert body['actions'] == 'ENABLED'
+        assert body['actions_disabled_reason'] is None
+
+    async def test_actions_are_permitted(
+        self, api: AsyncClient, session: AsyncSession
+    ) -> None:
+        task = make_task(status=TaskStatus.PENDING)
+        await persist(session, task)
+
+        response = await api.post(f'/api/tasks/{task.id}/cancel', headers=ACT)
+
+        assert response.status_code == 200
+
+
+@pytest.mark.usefixtures('clean_tables')
+class TestSchemaMismatch:
+    """A later version under another release line disables writes without
+    disabling the dashboard."""
+
+    @pytest_asyncio.fixture(autouse=True)
+    async def a_later_version_of_another_line_is_recorded(
+        self,
+        session: AsyncSession,
+        broker: PostgresBroker,  # noqa: ARG002 - installs the schema first
+    ) -> AsyncGenerator[None, None]:
+        """Record a later version, and settle the stored release line at the
+        line after this build's, as a later build of another line would;
+        both are undone after the test.
 
         The install runs before the record (``broker``): the install refuses
-        a database that records a version later than its build.
+        a database that records a version later than its build at another
+        line.
         """
+        await _record_later_version(session)
         await session.execute(
-            text(
-                'INSERT INTO horsies_migrations (version, description, installed_on, '
-                'success, checksum, execution_time) VALUES '
-                "(:version, 'a later build', now(), TRUE, '\\x00'::bytea, 1)"
-            ),
-            {'version': LATER_SCHEMA_VERSION},
+            text('UPDATE horsies_release_line SET settled_line = settled_line + 1')
         )
         await session.commit()
         yield
         await session.execute(
-            text('DELETE FROM horsies_migrations WHERE version = :version'),
-            {'version': LATER_SCHEMA_VERSION},
+            text('UPDATE horsies_release_line SET settled_line = settled_line - 1')
         )
+        await _remove_later_version(session)
         await session.commit()
 
     async def test_meta_reports_the_mismatch(self, api: AsyncClient) -> None:
