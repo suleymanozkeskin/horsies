@@ -1,5 +1,6 @@
 //! Each answer that reports an earlier commit commits with a wait for
-//! synchronous replication (migration 1027).
+//! synchronous replication (migration 1027; the command reads from
+//! migration 1029).
 //!
 //! - PostgreSQL waits for the synchronous standbys at a commit only when the
 //!   transaction took a transaction id and wrote WAL before its commit
@@ -14,6 +15,10 @@
 //!   one test pins that for a lost claim.
 //! - The helper writes its WAL record for a role with the privileges of an
 //!   application role only: no superuser, no `REPLICATION`.
+//! - A command read that answers `NOT_RECORDED` reports no commit: it takes
+//!   no transaction id, so its commit writes no commit record and does not
+//!   wait (a hint bit that the read sets may write a full page image, which
+//!   needs no transaction id).
 
 use super::*;
 use crate::broker::release_line::RELEASE_LINE;
@@ -84,6 +89,15 @@ const COMMAND_RESULT_SQL: &str = "SELECT source FROM horsies_command_result(CAST
 const RERUN_COMMAND_RESULT_SQL: &str =
     "SELECT source FROM horsies_rerun_command_result(CAST($1 AS uuid))";
 
+/// The answer row of a key replay for the command `$1`, whose subject is the
+/// task `$2`, with no expiry: the row that a keyed send in the caller's
+/// transaction records when it finds the key's task.
+const KEY_REPLAY_ANSWER_SQL: &str = "
+    INSERT INTO horsies_command_answers
+        (command_id, command_kind, answer, subject_task_id, recorded_at, expires_at, answer_detail, source_task_id)
+    VALUES ($1, 'TASK_SEND', 'KEY_REPLAYED', $2, now(), NULL, NULL, NULL)
+";
+
 /// The first release line row at the line `$1`.
 const SETTLE_FIRST_LINE_SQL: &str = "SELECT horsies_settle_first_line(CAST($1 AS integer))";
 
@@ -120,6 +134,22 @@ fn assert_answer_commit_waits(writes: &CallWrites, name: &str, expected: &str) {
         writes.transaction_id_taken,
         writes.wal_records,
     );
+}
+
+/// Asserts that the call answered `expected` in the text column of its one
+/// row and took no transaction id: its commit writes no commit record and
+/// does not wait for synchronous replication.
+fn assert_answer_takes_no_transaction_id(writes: &CallWrites, name: &str, expected: &str) {
+    assert_eq!(writes.rows.len(), 1, "{name}: one answer row");
+    let answer: String = writes.rows[0].get(0);
+    assert_eq!(answer, expected, "{name}: the answer");
+    assert!(
+        !writes.transaction_id_taken,
+        "{name}: the answer took a transaction id and wrote {} WAL records; an answer that reports no commit \
+         takes none",
+        writes.wal_records,
+    );
+    assert!(!writes.commit_waits(), "{name}: the commit waits");
 }
 
 /// Runs `statement` in autocommit and returns the text column of its one
@@ -484,6 +514,140 @@ async fn a_rerun_command_read_commits_with_a_wait() {
     .await;
 
     assert_answer_commit_waits(&read, "the rerun command read", "TASK");
+}
+
+/// A key replay answer row, committed for a command id that holds no task.
+async fn key_replay_answer(session: &Session) -> Uuid {
+    let command_id = Uuid::new_v4();
+    let subject_task_id = seed(session, &pending_plain_task()).await;
+    let recorded = run(
+        session,
+        "record the key replay answer",
+        KEY_REPLAY_ANSWER_SQL,
+        &[&command_id, &subject_task_id],
+    )
+    .await;
+    assert_eq!(recorded, 1);
+    command_id
+}
+
+/// A task whose end is committed: its row is in history.
+async fn history_task(session: &Session) -> Uuid {
+    let task_id = seed(session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+    succeeded(session, task_id).await;
+    task_id
+}
+
+/// The read of a command whose answer row is committed answers ANSWER with
+/// a commit that waits.
+#[tokio::test]
+async fn a_command_read_of_an_answer_row_commits_with_a_wait() {
+    let session = covered().await;
+    let command_id = key_replay_answer(&session).await;
+
+    let read = call_writes(
+        &session,
+        "horsies_command_result",
+        COMMAND_RESULT_SQL,
+        &[&command_id],
+    )
+    .await;
+
+    assert_answer_commit_waits(&read, "the command read of an answer row", "ANSWER");
+}
+
+/// The read of a command whose task ended (its row is in history) answers
+/// TASK with a commit that waits.
+#[tokio::test]
+async fn a_command_read_of_a_history_task_commits_with_a_wait() {
+    let session = covered().await;
+    let task_id = history_task(&session).await;
+
+    let read = call_writes(
+        &session,
+        "horsies_command_result",
+        COMMAND_RESULT_SQL,
+        &[&task_id],
+    )
+    .await;
+
+    assert_answer_commit_waits(&read, "the command read of a history task", "TASK");
+}
+
+/// The read of a command that no source holds answers NOT_RECORDED and
+/// takes no transaction id: it reports no commit, so nothing waits.
+#[tokio::test]
+async fn a_command_read_not_recorded_takes_no_transaction_id() {
+    let session = covered().await;
+    let command_id = Uuid::new_v4();
+
+    let read = call_writes(
+        &session,
+        "horsies_command_result",
+        COMMAND_RESULT_SQL,
+        &[&command_id],
+    )
+    .await;
+
+    assert_answer_takes_no_transaction_id(&read, "the command read of no source", "NOT_RECORDED");
+}
+
+/// The read of a rerun command whose answer row is committed answers ANSWER
+/// with a commit that waits.
+#[tokio::test]
+async fn a_rerun_command_read_of_an_answer_row_commits_with_a_wait() {
+    let session = covered().await;
+    let command_id = key_replay_answer(&session).await;
+
+    let read = call_writes(
+        &session,
+        "horsies_rerun_command_result",
+        RERUN_COMMAND_RESULT_SQL,
+        &[&command_id],
+    )
+    .await;
+
+    assert_answer_commit_waits(&read, "the rerun command read of an answer row", "ANSWER");
+}
+
+/// The read of a rerun command whose task ended (its row is in history)
+/// answers TASK with a commit that waits.
+#[tokio::test]
+async fn a_rerun_command_read_of_a_history_task_commits_with_a_wait() {
+    let session = covered().await;
+    let task_id = history_task(&session).await;
+
+    let read = call_writes(
+        &session,
+        "horsies_rerun_command_result",
+        RERUN_COMMAND_RESULT_SQL,
+        &[&task_id],
+    )
+    .await;
+
+    assert_answer_commit_waits(&read, "the rerun command read of a history task", "TASK");
+}
+
+/// The read of a rerun command that no source holds answers NOT_RECORDED
+/// and takes no transaction id: it reports no commit, so nothing waits.
+#[tokio::test]
+async fn a_rerun_command_read_not_recorded_takes_no_transaction_id() {
+    let session = covered().await;
+    let command_id = Uuid::new_v4();
+
+    let read = call_writes(
+        &session,
+        "horsies_rerun_command_result",
+        RERUN_COMMAND_RESULT_SQL,
+        &[&command_id],
+    )
+    .await;
+
+    assert_answer_takes_no_transaction_id(
+        &read,
+        "the rerun command read of no source",
+        "NOT_RECORDED",
+    );
 }
 
 /// The first release line settled again on a database that records it

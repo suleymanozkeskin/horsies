@@ -299,8 +299,8 @@ pub use crate::broker::client_family::{
     ClientFamily, FamilyCheckFailure, RecordedFamily, UnknownStoredFamily,
 };
 pub use crate::broker::installation::{
-    InstallationId, InstallationQueryFailure, InstallationReset, RecordedInstallation,
-    ResetAfterFailure,
+    InstallationId, InstallationQueryFailure, InstallationRecheck, InstallationReset,
+    RecordedInstallation, ResetAfterFailure,
 };
 pub use crate::broker::migrations::SchemaRefusal;
 // The send of a task in a transaction that the caller owns, and the answers

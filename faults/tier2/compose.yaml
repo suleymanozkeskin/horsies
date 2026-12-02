@@ -307,6 +307,62 @@ services:
     networks:
       - fault_net
 
+  pg-faketime:
+    build:
+      context: ./postgres
+      dockerfile: Dockerfile.faketime
+    image: horsies-fault-tier2-faketime:local
+    restart: "no"
+    entrypoint:
+      - bash
+      - /etc/tier2-postgres/faketime-entrypoint.sh
+    environment:
+      POSTGRES_USER: horsies
+      POSTGRES_PASSWORD: horsies
+      POSTGRES_DB: horsies_faults
+      FAULT_SHARED_DIR: /fault-shared
+      FAKETIME_TIMESTAMP_FILE: /fault-shared/l19_faketime.rc
+    command:
+      - postgres
+      - -c
+      - max_connections=200
+      - -c
+      - fsync=on
+      - -c
+      - synchronous_commit=on
+      - -c
+      - log_min_messages=warning
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U horsies -d horsies_faults"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+    volumes:
+      - pg_faketime_data:/var/lib/postgresql/data
+      - fault_shared:/fault-shared
+      - ./postgres/faketime-entrypoint.sh:/etc/tier2-postgres/faketime-entrypoint.sh:ro
+    networks:
+      - fault_net
+
+  scheduler-l19:
+    image: horsies-fault-tier1:local
+    init: true
+    restart: "no"
+    environment:
+      FAULT_PROFILE: ${FAULT_PROFILE:-fast}
+      FAULT_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_l19_scheduler
+      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_l19_scheduler_session
+      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_l19_scheduler_direct
+      FAULT_SHARED_DIR: /fault-shared
+    volumes:
+      - fault_shared:/fault-shared
+    command:
+      - horsies
+      - scheduler
+      - faults.tier2.app.l19_scheduler_instance:app
+    networks:
+      - fault_net
+
   worker:
     build:
       context: ..
@@ -368,6 +424,7 @@ services:
       FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_runner_direct
       FAULT_PRIMARY_DIRECT_DB_URL: postgresql://horsies:horsies@pg-primary:5432/horsies_faults?application_name=fault_primary_admin
       FAULT_STANDBY_DIRECT_DB_URL: postgresql://horsies:horsies@pg-standby:5432/horsies_faults?application_name=fault_standby_admin
+      FAULT_FAKETIME_DIRECT_DB_URL: postgresql://horsies:horsies@pg-faketime:5432/horsies_faults?application_name=fault_faketime_admin
       FAULT_PRODUCER_PROXY_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_producer_proxy
       FAULT_TOXIPROXY_URL: http://toxiproxy:8474
       FAULT_WORKER_METRICS_URL: http://worker:9100
@@ -407,6 +464,7 @@ volumes:
   fault_shared:
   pg_primary_data:
   pg_standby_data:
+  pg_faketime_data:
 
 networks:
   fault_net:

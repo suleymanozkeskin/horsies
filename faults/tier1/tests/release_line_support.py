@@ -712,6 +712,15 @@ class InstallHold:
 
     def check(self, tries: Sequence[str], read_after: LineRead) -> None:
         """Record ``tries`` (read before ``read_after``) and the first violation."""
+        self._check(tries, migrating_read=stored_state(read_after)[0] == 'MIGRATING')
+
+    def check_before_migrating(self, tries: Sequence[str]) -> None:
+        """Record ``tries`` read while a transaction of the row holds the
+        fence lock that the ``MIGRATING`` write waits for: the stage cannot be
+        ``MIGRATING``, so every try is a violation."""
+        self._check(tries, migrating_read=False)
+
+    def _check(self, tries: Sequence[str], *, migrating_read: bool) -> None:
         commands = command_session_names(self.command_label)
         for name in tries:
             self.tries_seen.add(name)
@@ -719,7 +728,7 @@ class InstallHold:
                 continue
             if name not in commands:
                 self.violation = f'{name!r} tried the install lock that the harness held'
-            elif stored_state(read_after)[0] != 'MIGRATING':
+            elif not migrating_read:
                 self.violation = 'the command tried the install lock before MIGRATING was read'
 
     def metrics(self) -> dict[str, Any]:

@@ -29,6 +29,12 @@
 //! the pass is dispatched. Its claimed rows stay CLAIMED by this worker; the
 //! stop returns them to their queue before the liveness lock is free.
 //!
+//! Before each database step, the pass moves the `/livez` turn of the claim
+//! loop ([`StepTurn`]): the step is due within the bound of the longest step
+//! of a pass plus the probe allowance. So a step that runs to its bound on a
+//! slow database keeps the worker live, and a step that runs past it turns
+//! `/livez` late.
+//!
 //! [`ClaimPassCounts`] says whether work can remain that no wake would
 //! announce, so the loop runs the next pass at once (the repass rule).
 
@@ -52,6 +58,8 @@ use crate::core::task::Execution;
 use crate::telemetry::labels::ReleaseReason;
 use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::executor::slots::dispatch::attempt_of;
+use crate::worker::metrics_endpoint::WorkerEndpoint;
+use crate::worker::stop_bounds::ClaimPassBound;
 
 #[cfg(test)]
 mod tests;
@@ -233,6 +241,40 @@ pub enum ClaimPassEnd {
     CutAtStop { claimed: usize },
 }
 
+/// The `/livez` turn of the claim loop during a claim pass: the worker's
+/// endpoint ([`EndpointStepTurn`]), or a recording in a test.
+pub trait StepTurn: Sync {
+    /// A database step of the pass starts now: the claim loop turns again
+    /// within the bound of one step plus the probe allowance.
+    fn step_starts(&self);
+}
+
+/// The step turn of a worker: each database step of a pass is due within
+/// the bound of the longest step of a claim pass of the worker
+/// ([`ClaimPassBound`]: its statements, each to its deadline and the cancel
+/// grace after it) plus the probe allowance
+/// ([`crate::worker::probes::LIVEZ_TURN_ALLOWANCE`]). With no endpoint, one
+/// branch and no write.
+pub(crate) struct EndpointStepTurn<'a> {
+    endpoint: &'a WorkerEndpoint,
+    step_bound: ClaimPassBound,
+}
+
+impl<'a> EndpointStepTurn<'a> {
+    pub(crate) fn new(endpoint: &'a WorkerEndpoint, step_bound: ClaimPassBound) -> Self {
+        Self {
+            endpoint,
+            step_bound,
+        }
+    }
+}
+
+impl StepTurn for EndpointStepTurn<'_> {
+    fn step_starts(&self) {
+        self.endpoint.claim_turn_within(self.step_bound.get());
+    }
+}
+
 /// The database steps of a claim pass: the worker's broker, or a scripted
 /// set in a test.
 pub trait ClaimPassSteps: Send + Sync {
@@ -280,19 +322,24 @@ pub trait ClaimPassSteps: Send + Sync {
 /// [`ClaimPassEnd::CutAtStop`] and runs no later step. So a stop waits for
 /// at most the step in flight.
 ///
+/// `turn` moves before each step that runs a statement
+/// ([`StepTurn::step_starts`]).
+///
 /// Errors: the [`BrokerError`] of the claim, the workflow filter or the
 /// class return. The claim committed before a later step fails: rows not
 /// yet returned or dispatched return to the queue when their lease expires.
 /// A failed return of unregistered claims is not an error of the pass: it
 /// ends with [`ClaimPassEnd::ReturnFailed`], which still dispatches the
 /// registered rows.
-pub async fn claim_for_dispatch<S: ClaimPassSteps>(
+pub async fn claim_for_dispatch<S: ClaimPassSteps, T: StepTurn>(
     steps: &S,
     request: &ClaimPassRequest,
     registered: &RegisteredClasses,
     telemetry: &WorkerTelemetry,
     stop: &CancellationToken,
+    turn: &T,
 ) -> Result<ClaimPassEnd, BrokerError> {
+    turn.step_starts();
     let pass = steps.claim(request).await?;
     telemetry.claimed(&pass.claimed);
     let claimed = pass.claimed.len();
@@ -300,15 +347,16 @@ pub async fn claim_for_dispatch<S: ClaimPassSteps>(
     if stop.is_cancelled() {
         return Ok(cut);
     }
-    let runnable = drop_non_runnable(steps, pass.claimed, telemetry).await?;
+    let runnable = drop_non_runnable(steps, pass.claimed, telemetry, turn).await?;
     if stop.is_cancelled() {
         return Ok(cut);
     }
-    let classed = return_rows_of_another_class(steps, runnable, registered, telemetry).await?;
+    let classed =
+        return_rows_of_another_class(steps, runnable, registered, telemetry, turn).await?;
     if stop.is_cancelled() {
         return Ok(cut);
     }
-    let step = return_unregistered_rows(steps, classed, registered, telemetry).await;
+    let step = return_unregistered_rows(steps, classed, registered, telemetry, turn).await;
     if stop.is_cancelled() {
         return Ok(cut);
     }
@@ -361,12 +409,13 @@ enum UnregisteredStep {
 /// dispatched; a row that no worker can run stays, in its place, for the
 /// dispatch that fails it. A pass with no such row runs no statement. A
 /// failed statement keeps the registered rows for dispatch and logs the
-/// unregistered claims that stay.
-async fn return_unregistered_rows<S: ClaimPassSteps>(
+/// unregistered claims that stay. `turn` moves before the statement.
+async fn return_unregistered_rows<S: ClaimPassSteps, T: StepTurn>(
     steps: &S,
     rows: Vec<ClaimedRow>,
     registered: &RegisteredClasses,
     telemetry: &WorkerTelemetry,
+    turn: &T,
 ) -> UnregisteredStep {
     let claims: Vec<(Uuid, DateTime<Utc>)> = rows
         .iter()
@@ -380,6 +429,7 @@ async fn return_unregistered_rows<S: ClaimPassSteps>(
             learned: Vec::new(),
         };
     }
+    turn.step_starts();
     let outcomes: HashMap<Uuid, UnregisteredReturn> = match steps.return_unregistered(&claims).await
     {
         Ok(outcomes) => outcomes.into_iter().collect(),
@@ -455,17 +505,19 @@ async fn return_unregistered_rows<S: ClaimPassSteps>(
 
 /// Drop the rows of paused or cancelled workflows; `telemetry` gets one
 /// `ClaimReleased` per dropped row. Only workflow tasks can belong to one,
-/// so a pass with none runs no statement.
-async fn drop_non_runnable<S: ClaimPassSteps>(
+/// so a pass with none runs no statement. `turn` moves before the statement.
+async fn drop_non_runnable<S: ClaimPassSteps, T: StepTurn>(
     steps: &S,
     rows: Vec<ClaimedRow>,
     telemetry: &WorkerTelemetry,
+    turn: &T,
 ) -> Result<Vec<ClaimedRow>, BrokerError> {
     match rows.iter().any(|row| row.is_workflow_task) {
         false => Ok(rows),
         true => {
             let claims: Vec<(Uuid, DateTime<Utc>)> =
                 rows.iter().map(|row| (row.id, row.claimed_at)).collect();
+            turn.step_starts();
             let dropped = steps.non_runnable_workflow_tasks(&claims).await?;
             let (released, runnable): (Vec<ClaimedRow>, Vec<ClaimedRow>) =
                 rows.into_iter().partition(|row| dropped.contains(&row.id));
@@ -486,12 +538,13 @@ async fn drop_non_runnable<S: ClaimPassSteps>(
 /// release as `ISOLATED`. Rows that fit, and rows of a task this worker did
 /// not register, come back in their order. Logs one warning per returned
 /// row; `telemetry` gets one `ClaimReleased` per row that the release
-/// returned.
-async fn return_rows_of_another_class<S: ClaimPassSteps>(
+/// returned. `turn` moves before the release statement.
+async fn return_rows_of_another_class<S: ClaimPassSteps, T: StepTurn>(
     steps: &S,
     rows: Vec<ClaimedRow>,
     registered: &RegisteredClasses,
     telemetry: &WorkerTelemetry,
+    turn: &T,
 ) -> Result<Vec<ClaimedRow>, BrokerError> {
     let mut fitting = Vec::with_capacity(rows.len());
     let mut mismatched: Vec<(ClaimedRow, Execution)> = Vec::new();
@@ -510,6 +563,7 @@ async fn return_rows_of_another_class<S: ClaimPassSteps>(
         .iter()
         .map(|(row, _)| (row.id, row.claimed_at))
         .collect();
+    turn.step_starts();
     let outcomes = steps.return_as_isolated(&claims).await?;
     for ((row, registered_class), (_, outcome)) in mismatched.iter().zip(&outcomes) {
         let done = match outcome {

@@ -8,7 +8,8 @@
 //   (`opsWaiting`).
 // - A send or a rerun in the caller's transaction is admitted work: before its prepare goes, it takes a place of its own
 //   bound of the same value (`opsWaiting`), and it keeps that place until the command ends. The answer of a row, the
-//   decision on the row of a rerun's first statement, and the classification of a driver failure come after a
+//   recheck of the installation id after a row, the decision on the row of a rerun's first statement, and the
+//   classification of a driver failure come after a
 //   statement ran in the caller's transaction: they go at once, past every bound, on the place of their command. So a
 //   full relay never answers after a statement.
 // - A bound that is hit is an expected failure, and a full relay is one state: the operation is not sent, and no
@@ -55,6 +56,7 @@ function sendInLane(kind: Extract<SeatRequest, { readonly area: "sendIn" }>["ope
     case "rerunCommandResult":
       return "waitsForIo";
     case "answer":
+    case "recheck":
     case "failure":
     case "rerunDecide":
     case "rerunAnswer":

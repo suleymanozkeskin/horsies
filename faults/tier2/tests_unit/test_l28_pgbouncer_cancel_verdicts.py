@@ -338,9 +338,13 @@ def test_pgbouncer_cancel_router_splits_startup_ssl_and_cancel_requests() -> Non
     async def _exercise() -> None:
         peer1_seen: list[bytes] = []
         peer2_seen: list[bytes] = []
+        startup = struct.pack('!II', 12, 196_608) + b'abcd'
+        cancel_pkt = struct.pack('!IIII', PG_CANCEL_REQUEST_LENGTH, PG_CANCEL_REQUEST_CODE, 42, 99)
+        io_timeout_s = 5.0
+        reply_len = 3 + 8  # b'P1:' / b'P2:' + first 8 bytes
 
         async def _peer1(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-            data = await reader.read(64)
+            data = await asyncio.wait_for(reader.readexactly(len(startup)), timeout=io_timeout_s)
             peer1_seen.append(data)
             writer.write(b'P1:' + data[:8])
             await writer.drain()
@@ -348,7 +352,10 @@ def test_pgbouncer_cancel_router_splits_startup_ssl_and_cancel_requests() -> Non
             await writer.wait_closed()
 
         async def _peer2(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-            data = await reader.read(64)
+            data = await asyncio.wait_for(
+                reader.readexactly(PG_CANCEL_REQUEST_LENGTH),
+                timeout=io_timeout_s,
+            )
             peer2_seen.append(data)
             writer.write(b'P2:' + data[:8])
             await writer.drain()
@@ -363,40 +370,38 @@ def test_pgbouncer_cancel_router_splits_startup_ssl_and_cancel_requests() -> Non
         try:
             r_port = await router.start()
 
-            startup = struct.pack('!II', 12, 196_608) + b'abcd'
             r, w = await asyncio.open_connection('127.0.0.1', r_port)
             w.write(startup)
             await w.drain()
-            resp1 = await r.read(64)
+            resp1 = await asyncio.wait_for(r.readexactly(reply_len), timeout=io_timeout_s)
             w.close()
             await w.wait_closed()
-            assert resp1.startswith(b'P1:')
+            assert resp1 == b'P1:' + startup[:8]
 
             ssl_req = struct.pack('!II', PG_SSL_REQUEST_LENGTH, PG_SSL_REQUEST_CODE)
             r, w = await asyncio.open_connection('127.0.0.1', r_port)
             w.write(ssl_req)
             await w.drain()
-            ssl_reply = await r.readexactly(1)
+            ssl_reply = await asyncio.wait_for(r.readexactly(1), timeout=io_timeout_s)
             assert ssl_reply == b'N'
             w.write(startup)
             await w.drain()
-            resp2 = await r.read(64)
+            resp2 = await asyncio.wait_for(r.readexactly(reply_len), timeout=io_timeout_s)
             w.close()
             await w.wait_closed()
-            assert resp2.startswith(b'P1:')
+            assert resp2 == b'P1:' + startup[:8]
 
-            cancel_pkt = struct.pack('!IIII', PG_CANCEL_REQUEST_LENGTH, PG_CANCEL_REQUEST_CODE, 42, 99)
             r, w = await asyncio.open_connection('127.0.0.1', r_port)
             w.write(cancel_pkt)
             await w.drain()
-            resp3 = await r.read(64)
+            resp3 = await asyncio.wait_for(r.readexactly(reply_len), timeout=io_timeout_s)
             w.close()
             await w.wait_closed()
-            assert resp3.startswith(b'P2:')
+            assert resp3 == b'P2:' + cancel_pkt[:8]
 
             assert router.query_connections_opened == 2
             assert router.cancel_packets_routed_to_peer2 == 1
-            assert len(peer1_seen) == 2
+            assert peer1_seen == [startup, startup]
             assert peer2_seen == [cancel_pkt]
         finally:
             await router.stop()
@@ -451,7 +456,7 @@ def test_l28_compose_manifest_plan_runner_and_readme_contracts() -> None:
             assert plan_entry.tier is gv_mod.FaultTier.TIER2
             assert plan_entry.targets == ('faults/tier2/tests/test_l28_pgbouncer_cancel.py',)
             assert set(plan_entry.rows) == {'L28-peered', 'L28-unpeered'}
-            assert plan_entry.default_bounds_rows == ()
+            assert dict(plan_entry.row_judges) == {}
     finally:
         sys.modules.pop(mod_name, None)
 

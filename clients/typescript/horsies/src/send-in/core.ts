@@ -7,8 +7,8 @@
 //   admitted sends the start is `seatRelayFull`, and nothing was sent. The admitted command holds its place until it
 //   ends (`end`).
 // - In a seat isolate the prepare can answer `seatRelayFull`: the relay held its bound and sent nothing; no statement
-//   ran. Every operation after the first statement (the answer of a row, the decision on the row of a rerun's first
-//   statement, the failure classification) goes on the place of the admitted command and never answers
+//   ran. Every operation after the first statement (the answer of a row, the installation recheck, the decision on the
+//   row of a rerun's first statement, the failure classification) goes on the place of the admitted command and never answers
 //   `seatRelayFull`.
 // - A core operation in a worker thread with no core throws `AddonOutsideMainThread`.
 // - The area adds its entry to `SeatOperationMap` here (declaration merging); the seats package serves each operation
@@ -22,6 +22,7 @@ import type { CoreHandle } from "../native/handle/core-handle.ts";
 import type { EnqueueRequest } from "../native/sends/addon.ts";
 import {
   type CommandRead,
+  type FoundInstallationRecord,
   commandResult,
   prepareSendIn,
   type SendInAnswerRecord,
@@ -29,6 +30,8 @@ import {
   type SendInErrorRecord,
   sendInFailure,
   type SendInPreparation,
+  type SendInRecheckRecord,
+  sendInRecheck,
   type SqlStateRecord,
 } from "../native/sends/send-in.ts";
 import {
@@ -58,6 +61,14 @@ export interface SendInRow {
   readonly row: CallerRowArg;
 }
 
+/** The recheck of the installation id after the statement of `request` found `found`. */
+export interface SendInRecheckArgs {
+  readonly request: EnqueueRequest;
+  readonly trace: TraceArgument;
+  readonly found: FoundInstallationRecord;
+  readonly database: string;
+}
+
 /** The core's error of a driver failure of the statement. */
 export type SendInFailureRead = { readonly kind: "failed"; readonly error: SendInErrorRecord };
 
@@ -68,6 +79,7 @@ export type SendInFailureRead = { readonly kind: "failed"; readonly error: SendI
 export interface SendInOperations {
   prepare(request: EnqueueRequest, trace: TraceArgument, database: string): Promise<SendInPreparation | SeatRelayFullOutcome>;
   answer(row: SendInRow): Promise<SendInAnswerRecord>;
+  recheck(row: SendInRecheckArgs): Promise<SendInRecheckRecord>;
   failure(database: string, sqlState: SqlStateRecord): Promise<SendInFailureRead>;
   end(): void;
 }
@@ -125,6 +137,7 @@ export interface SendInCore {
 export interface SendInAddonCalls {
   prepare(request: EnqueueRequest, trace: TraceArgument, database: string): Promise<SendInPreparation>;
   answer(row: SendInRow): Promise<SendInAnswerRecord>;
+  recheck(row: SendInRecheckArgs): Promise<SendInRecheckRecord>;
   failure(database: string, sqlState: SqlStateRecord): Promise<SendInFailureRead>;
   commandResult(commandId: string): Promise<CommandRead>;
   rerunPrepare(request: RerunInRequest): Promise<RerunInPreparation>;
@@ -138,6 +151,7 @@ export interface SendInAddonCalls {
 export type SendInSeatOperation =
   | { readonly kind: "prepare"; readonly request: EnqueueRequest; readonly trace: TraceArgument; readonly database: string }
   | { readonly kind: "answer"; readonly row: SendInRow }
+  | { readonly kind: "recheck"; readonly row: SendInRecheckArgs }
   | { readonly kind: "failure"; readonly database: string; readonly sqlState: SqlStateRecord }
   | { readonly kind: "commandResult"; readonly commandId: string }
   | { readonly kind: "rerunPrepare"; readonly request: RerunInRequest }
@@ -150,6 +164,7 @@ export type SendInSeatOperation =
 export type SendInSeatReply =
   | { readonly kind: "prepare"; readonly prepared: SendInPreparation }
   | { readonly kind: "answer"; readonly answer: SendInAnswerRecord }
+  | { readonly kind: "recheck"; readonly rechecked: SendInRecheckRecord }
   | { readonly kind: "failure"; readonly failed: SendInFailureRead }
   | { readonly kind: "commandResult"; readonly read: CommandRead }
   | { readonly kind: "rerunPrepare"; readonly prepared: RerunInPreparation }
@@ -190,6 +205,7 @@ export function addonSendInCalls(handle: CoreHandle): SendInAddonCalls {
       prepareSendIn(handle, request, trace, database),
     answer: async (row: SendInRow) =>
       sendInAnswer(handle, row.request, row.trace, row.installationId, row.database, row.row),
+    recheck: async (row: SendInRecheckArgs) => sendInRecheck(handle, row.request, row.trace, row.found, row.database),
     failure: async (database: string, sqlState: SqlStateRecord): Promise<SendInFailureRead> => ({
       kind: "failed",
       error: await sendInFailure(handle, database, sqlState),
@@ -211,6 +227,7 @@ export function mainThreadSendInCore(calls: SendInAddonCalls): SendInCore {
   const send: SendInOperations = Object.freeze({
     prepare: calls.prepare,
     answer: calls.answer,
+    recheck: calls.recheck,
     failure: calls.failure,
     end: () => undefined,
   });
@@ -317,6 +334,11 @@ function admittedSend(relay: SeatRelay, admission: RelayAdmission): SendInOperat
 
       return reply.kind === "answer" ? reply.answer : otherReply(reply, "answer");
     },
+    recheck: async (row: SendInRecheckArgs) => {
+      const reply = await admission.followUp("sendIn", { kind: "recheck", row });
+
+      return reply.kind === "recheck" ? reply.rechecked : otherReply(reply, "recheck");
+    },
     failure: async (database: string, sqlState: SqlStateRecord) => {
       const reply = await admission.followUp("sendIn", { kind: "failure", database, sqlState });
 
@@ -359,6 +381,8 @@ export async function serveSendInSeatOperation(calls: SendInAddonCalls, operatio
       return { kind: "prepare", prepared: await calls.prepare(operation.request, operation.trace, operation.database) };
     case "answer":
       return { kind: "answer", answer: await calls.answer(operation.row) };
+    case "recheck":
+      return { kind: "recheck", rechecked: await calls.recheck(operation.row) };
     case "failure":
       return { kind: "failure", failed: await calls.failure(operation.database, operation.sqlState) };
     case "commandResult":

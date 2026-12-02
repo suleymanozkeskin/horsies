@@ -32,6 +32,7 @@ Written by the worker process for the RUNNING tasks that its children hold:
 
 - Indicates that the task's child process runs it
 - One thread of the worker writes one statement per `runner_heartbeat_interval_ms` for all of these tasks, on a database connection of its own. The thread runs no other work of the worker: the claim loop, the reaper, the result writes and the other database work of the worker cannot delay a heartbeat. It does not run on the worker's event loop. It gets no more CPU than the other threads of the process, so a CPU limit that throttles the process delays it too (see [For CPU-Heavy Tasks](#for-cpu-heavy-tasks))
+- The thread protects the database heartbeat only. With `fail_stale_running=True`, the renewal of the [claim lease of each child](#the-claim-lease-of-a-child) runs on the worker runtime, because that runtime drives the sockets of the children. A stall of the worker runtime delays the renewals. A child whose lease ends while it holds a task exits with code 83, also while the heartbeats land in the database
 - The child writes no beat. A task gets its first beat at the first pass of the thread after its start; the passes are one `runner_heartbeat_interval_ms` apart
 - Task code cannot stop it: C code that holds the GIL in a child does not reach the worker process
 
@@ -407,7 +408,7 @@ The Python example is in [Threshold Rules](/horsies/configuration/app-config/#th
 
 ### For CPU-Heavy Tasks
 
-A task that holds the GIL does not delay its runner heartbeats, because the worker process writes them, from a thread that runs no other work of the worker. A CPU-bound task needs no extra margin in the thresholds when the worker process gets the CPU it asks for.
+A task that holds the GIL does not delay its runner heartbeats, because the worker process writes them, from a thread that runs no other work of the worker. A CPU-bound task needs no extra margin in the thresholds when the worker process gets the CPU it asks for. The thread does not protect the claim-lease renewals of the children: they run on the worker runtime, and a stall of that runtime delays them (see [Runner Heartbeat](#runner-heartbeat)).
 
 The thread does not protect the heartbeats from a CPU limit of the whole container, such as a cgroup CPU quota. The children share that limit with the worker process. When the tasks use all of it, the kernel stops every thread of the container until the next quota period, the heartbeat thread too, and each thread that runs gets about an equal part of the limit. With a limit of `L` CPUs, `N` children that each keep one CPU busy, a quota period `p` (100 ms by default), and `c` seconds of CPU for one heartbeat pass, a heartbeat takes about this long to land:
 

@@ -17,6 +17,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use uuid::Uuid;
 
@@ -27,6 +28,7 @@ use crate::broker::pools::core_pool_for_test_url;
 use crate::broker::PostgresBroker;
 use crate::core::task::Execution;
 use crate::test_support::sql::{self, TestPool};
+use crate::worker::claim_pass::StepTurn;
 use crate::worker::executor::slots::FreeCapacity;
 use crate::worker::queue_cap_hold::{admit_held_rows, QueueCapHold, StartCheckCaps, StartedClaim};
 
@@ -155,6 +157,16 @@ fn claim_request(names: &Names, budget: u32, prefetch_buffer: u32, cap: u32) -> 
     }
 }
 
+/// A step turn that counts its moves.
+#[derive(Default)]
+struct CountedTurns(AtomicU32);
+
+impl StepTurn for CountedTurns {
+    fn step_starts(&self) {
+        let _before = self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 /// The claim loop of the test worker, with the submits recorded (Python
 /// `_soft_cap_worker`, `_RecordedDispatch`).
 struct SoftCapWorker {
@@ -169,6 +181,8 @@ struct SoftCapWorker {
     in_flight: HashSet<Uuid>,
     /// The guard of each admitted claim whose write has not ended.
     writes: HashMap<Uuid, StartedClaim>,
+    /// The moves of the `/livez` turn by the start checks of the passes.
+    start_check_turns: u32,
 }
 
 impl SoftCapWorker {
@@ -191,6 +205,7 @@ impl SoftCapWorker {
             started: Vec::new(),
             in_flight: HashSet::new(),
             writes: HashMap::new(),
+            start_check_turns: 0,
         }
     }
 
@@ -229,9 +244,17 @@ impl SoftCapWorker {
         }
         let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
         let free = self.free_capacity();
-        let admitted = admit_held_rows(&broker, &self.names.worker_id, &mut self.hold, || free)
-            .await
-            .expect("start check");
+        let turns = CountedTurns::default();
+        let admitted = admit_held_rows(
+            &broker,
+            &self.names.worker_id,
+            &mut self.hold,
+            || free,
+            &turns,
+        )
+        .await
+        .expect("start check");
+        self.start_check_turns += turns.0.load(Ordering::Relaxed);
         for admitted in admitted {
             self.submit(admitted.row.id);
             let _earlier = self.writes.insert(admitted.row.id, admitted.started);
@@ -284,6 +307,23 @@ async fn rows_of_a_capped_queue_past_the_cap_are_claimed_and_not_started() {
     let mut all = seeded.clone();
     all.push(running_elsewhere);
     cleanup_tasks(&pool, &all).await;
+}
+
+/// The start check moves the `/livez` turn of the claim loop before its
+/// statement; a pass that holds no row runs no statement and moves none.
+#[tokio::test]
+async fn the_start_check_moves_the_turn_only_before_its_statement() {
+    let pool = pool().await;
+    let mut worker = SoftCapWorker::new(Names::fresh(), 1);
+    worker.passes(&pool, 1).await;
+    assert_eq!(worker.start_check_turns, 0);
+
+    let seeded = vec![seed_pending(&pool, &worker.names.capped, 50).await];
+    worker.passes(&pool, 1).await;
+
+    assert_eq!(worker.started, seeded);
+    assert_eq!(worker.start_check_turns, 1);
+    cleanup_tasks(&pool, &seeded).await;
 }
 
 /// Python `test_a_started_row_counts_before_its_child_sets_it_running`:

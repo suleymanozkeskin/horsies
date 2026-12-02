@@ -383,7 +383,8 @@ class TestResetReport:
             report = reset_report(STORED, _Reset(previous=STORED, current=OTHER))  # pyright: ignore[reportArgumentType]
         assert report == ResetDone(
             f'installation id reset: {STORED} -> {OTHER}\n'
-            '  a process that read the installation id keeps it until it restarts'
+            "  a process that read the installation id keeps it until a send in a caller's "
+            'transaction finds the new id'
         )
 
     def test_each_answer_that_writes_nothing_is_refused_and_says_so(self) -> None:

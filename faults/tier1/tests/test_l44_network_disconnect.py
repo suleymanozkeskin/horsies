@@ -1116,6 +1116,7 @@ async def test_l44_silent_peer(fault_env: FaultEnv) -> None:
         doc_limit_ref=decision.doc_limit_ref,
         metrics={
             'profile': fault_env.timing.name,
+            'verdict_reason': decision.reason,
             'expect_keepalive_on_faster_recovery': expect_keepalive_on_faster_recovery,
             'owner_gone_span_s': fault_env.timing.owner_gone_span_s,
             'server_lock_release_bound_s': SERVER_KEEPALIVE_LOCK_RELEASE_BOUND_S,

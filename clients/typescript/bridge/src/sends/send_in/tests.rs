@@ -187,6 +187,28 @@ fn a_sqlstate_record_reads_back_as_the_core_value_and_a_bad_code_is_a_defect() {
 }
 
 #[test]
+fn a_found_installation_record_reads_back_as_the_core_value_and_a_bad_text_is_a_defect() {
+    let text = "01890a5d-ac96-774b-bcce-b302099a8057";
+    let recorded = FoundInstallationRecord::Recorded {
+        installation_id: text.to_owned(),
+    };
+    assert_eq!(
+        recorded.found(),
+        Ok(FoundInstallation::Recorded(InstallationId::from_uuid(
+            Uuid::parse_str(text).expect("a UUID")
+        )))
+    );
+    assert_eq!(
+        FoundInstallationRecord::NotRecorded.found(),
+        Ok(FoundInstallation::NotRecorded)
+    );
+    let upper_case = FoundInstallationRecord::Recorded {
+        installation_id: text.to_uppercase(),
+    };
+    assert!(upper_case.found().is_err());
+}
+
+#[test]
 fn each_command_answer_has_its_record() {
     assert_eq!(
         command_result_record(CommandResult::Applied(TaskSendApplied::KeyReplayed {

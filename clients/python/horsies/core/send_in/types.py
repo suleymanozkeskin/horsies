@@ -225,8 +225,10 @@ class TaskSendInTransactionNotUsable:
 class TaskSendInHandleConnectFailed:
     """The app's handle could not give what the send needs (the schema
     install, the client family check, the installation id), or the core of
-    this process could not run the call. No statement ran. `retry` is
-    `WHEN_CAUSE_CLEARS` when the cause may clear, else `NEVER`."""
+    this process could not run the call. No statement ran, or the one
+    statement that ran found another installation id and wrote nothing (the
+    second read of the handle's id failed). `retry` is `WHEN_CAUSE_CLEARS`
+    when the cause may clear, else `NEVER`."""
 
     code: ClassVar[TaskSendInErrorCode] = TaskSendInErrorCode.HANDLE_CONNECT_FAILED
     message: str
@@ -314,7 +316,10 @@ type FoundInstallation = InstallationRecorded | InstallationNotRecorded
 @dataclass(frozen=True, slots=True)
 class TaskSendInTransactionOnOtherDatabase:
     """The statement ran on a horsies database of another installation
-    (`found`) than the app's handle (`expected`). It wrote nothing."""
+    (`found`) than the app's handle (`expected`). It wrote nothing. The
+    handle read its own id again and its database does not hold `found`; a
+    send whose statement found the id of an installation reset runs once
+    more on that id and ends here only after a second reset."""
 
     code: ClassVar[TaskSendInErrorCode] = TaskSendInErrorCode.TRANSACTION_ON_OTHER_DATABASE
     database: str

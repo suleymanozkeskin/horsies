@@ -30,8 +30,9 @@ use crate::workflow_engine::child_spec::ChildSpecSource;
 
 use crate::workflow_engine::error::WorkflowError;
 use crate::workflow_engine::recovery_limit::{
-    count_over_failure_limit, run_catching_panic, run_recovery_candidate, CandidateOutcome,
-    CountFailures, FailureRecord, RecoveryCase, RecoveryFailurePolicy,
+    count_over_failure_limit, reset_recovered_counts, run_catching_panic, run_recovery_candidate,
+    CandidateOutcome, CountFailures, CountReset, FailureRecord, RecoveryCase,
+    RecoveryFailurePolicy,
 };
 use crate::workflow_engine::steps::{
     advance_parents, checkout, run_alone, run_in_transaction, step_row_select,
@@ -72,8 +73,9 @@ pub struct RecoveryReport {
     /// RUNNING workflows whose stored recovery failure count is at or over the limit. Counted once per
     /// global pass; 0 in a pass that does not count failures.
     pub over_failure_limit: i64,
-    /// The failures of the pass that no case counted (the count of workflows over the limit). Every
-    /// other failure is in the errors of its case or cases; `errors` counts each failure once.
+    /// The failures of the pass that no case counted (the reset of the counts of the recovered workflows, the
+    /// count of workflows over the limit). Every other failure is in the errors of its case or cases; `errors`
+    /// counts each failure once.
     #[serde(skip)]
     pub pass_errors: u32,
 }
@@ -696,7 +698,8 @@ fn record_discovery_error(metrics: &mut RecoveryCaseMetrics, started: Instant) {
 }
 
 /// The reaper's global pass with [`GLOBAL_SCAN_ROW_CAP`]: one pass id, so a workflow counts at most once per
-/// pass toward `failure_limit` (`RecoveryConfig::workflow_recovery_failure_limit`, 3 to 1000).
+/// pass toward `failure_limit` (`RecoveryConfig::workflow_recovery_failure_limit`, 3 to 1000). At its end, the
+/// count of each workflow that the pass recovered with no persistent raise resets.
 ///
 /// The children of the sub-workflow nodes that a case starts come from the client's `source`.
 ///
@@ -724,13 +727,14 @@ pub(crate) async fn recover_stuck_workflows_observed_with(
     build: &dyn ChildSpecSource,
     failure_limit: u32,
 ) -> Result<RecoveryReport, RecoveryPassFailure> {
+    let counting = CountFailures::new_pass(failure_limit);
     Box::pin(recover_stuck_workflows_in_scope(
         broker,
         build,
         RecoveryScope::Global {
             max_rows: GLOBAL_SCAN_ROW_CAP,
         },
-        RecoveryFailurePolicy::Count(CountFailures::new_pass(failure_limit)),
+        RecoveryFailurePolicy::Count(&counting),
     ))
     .await
 }
@@ -772,7 +776,7 @@ async fn recover_stuck_workflows_in_scope(
     broker: &PostgresBroker,
     build: &dyn ChildSpecSource,
     scope: RecoveryScope<'_>,
-    failure_policy: RecoveryFailurePolicy,
+    failure_policy: RecoveryFailurePolicy<'_>,
 ) -> Result<RecoveryReport, RecoveryPassFailure> {
     let mut report = RecoveryReport::default();
     let pass = PassContext {
@@ -822,6 +826,8 @@ async fn recover_stuck_workflows_in_scope(
     }
     match failure_policy {
         RecoveryFailurePolicy::Count(counting) => {
+            // The reset runs before the count, so a workflow that this pass recovered is not over the limit.
+            reset_counts_of_recovered(broker, counting, &mut report).await;
             match count_over_failure_limit(broker, counting.limit).await {
                 Ok(count) => report.over_failure_limit = count,
                 Err(error) => {
@@ -862,13 +868,45 @@ async fn recover_stuck_workflows_in_scope(
     Ok(report)
 }
 
+/// The reset of the counts at the end of a counting pass ([`reset_recovered_counts`]), with one log record per
+/// reset count. A failed reset is logged with its cause and is one error of the pass (`errors`, `pass_errors`);
+/// the pass goes on, and its counts stay.
+async fn reset_counts_of_recovered(
+    broker: &PostgresBroker,
+    counting: &CountFailures,
+    report: &mut RecoveryReport,
+) {
+    match reset_recovered_counts(broker, counting).await {
+        Ok(CountReset::NothingRecovered) => {}
+        Ok(CountReset::Ran { reset }) => {
+            for count in reset {
+                tracing::info!(
+                    workflow_id = %count.workflow_id,
+                    failed_passes = count.failed_passes,
+                    "workflow recovery count reset: the pass recovered the workflow with no persistent \
+                     raise",
+                );
+            }
+        }
+        Err(error) => {
+            tracing::error!(
+                %error,
+                "Workflow recovery count reset failed: {error}; the counts of the workflows that this \
+                 pass recovered stay",
+            );
+            report.errors += 1;
+            report.pass_errors += 1;
+        }
+    }
+}
+
 /// The facts every case of one pass reads.
 #[derive(Clone, Copy)]
 struct PassContext<'a> {
     broker: &'a PostgresBroker,
     build: &'a dyn ChildSpecSource,
     scope: RecoveryScope<'a>,
-    failure_policy: RecoveryFailurePolicy,
+    failure_policy: RecoveryFailurePolicy<'a>,
 }
 
 impl PassContext<'_> {
@@ -2100,7 +2138,7 @@ async fn audit_end_states(
     child_specs: &crate::test_support::child_specs::TestChildSpecs,
     max_rows: i64,
     report: &mut RecoveryReport,
-    failure_policy: RecoveryFailurePolicy,
+    failure_policy: RecoveryFailurePolicy<'_>,
 ) -> Result<(), WorkflowError> {
     let pass = PassContext {
         broker,

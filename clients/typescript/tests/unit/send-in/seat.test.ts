@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
 import type { CallerTransaction } from "../../../horsies/src/caller/caller.ts";
-import { sendInCoreOf, serveSendInSeatOperation } from "../../../horsies/src/send-in/core.ts";
+import { type SendInAddonCalls, type SendInRecheckArgs, sendInCoreOf, serveSendInSeatOperation } from "../../../horsies/src/send-in/core.ts";
 import { sendTaskIn } from "../../../horsies/src/send-in/send-in.ts";
 import { operationLane } from "../../../horsies/src/seats/lanes.ts";
 import type { SeatToMain } from "../../../horsies/src/seats/protocol.ts";
@@ -20,6 +20,7 @@ import { TEST_RELAY_BOUNDS } from "../seats/support.ts";
 import {
   fakeAddonCalls,
   fakeTransaction,
+  OTHER_INSTALLATION_ANSWER,
   PREPARED_SEND_IN,
   QUEUED,
   receipt,
@@ -27,7 +28,16 @@ import {
   ROW,
   SEND_IN_ROW,
   sendInHarness,
+  TRACE,
 } from "./support.ts";
+
+/** The recheck after a statement that found another installation id. */
+const SEND_IN_RECHECK: SendInRecheckArgs = {
+  request: REQUEST,
+  trace: TRACE,
+  found: { kind: "notRecorded" },
+  database: "core",
+};
 
 const { opsInFlight: IN_FLIGHT, opsWaiting: WAITING } = TEST_RELAY_BOUNDS;
 
@@ -45,9 +55,8 @@ const PREPARE_SEND = {
  * A relay of a seat isolate whose main thread serves each send-in operation on fake addon calls, one microtask after
  * its post, and never answers an operation of another area. `posts` holds the kind of each posted send-in operation.
  */
-function servingRelay(): { readonly relay: IsolateRelay; readonly posts: string[] } {
+function servingRelay(served: SendInAddonCalls = fakeAddonCalls()): { readonly relay: IsolateRelay; readonly posts: string[] } {
   const posts: string[] = [];
-  const served = fakeAddonCalls();
 
   const relay: IsolateRelay = new IsolateRelay((message: SeatToMain) => {
     if (message.kind !== "op") {
@@ -131,6 +140,18 @@ describe("a send in the caller's transaction from a seat isolate", () => {
     assert.ok(!outcome.ok && outcome.error.kind === "statementFailed", JSON.stringify(outcome));
     assert.equal(outcome.error.transactionAfter, "ABORTED");
     assert.equal(posts.at(-1), "sendIn failure");
+    assert.equal(relay.admitted(), 0);
+  });
+
+  test("the recheck after a row goes past a relay that filled during the statement: the refusal stands", async () => {
+    const answered = OTHER_INSTALLATION_ANSWER.kind === "record" ? OTHER_INSTALLATION_ANSWER.record : QUEUED;
+    const { relay, posts } = servingRelay({ ...fakeAddonCalls(), answer: async () => answered });
+    const { context } = sendInHarness();
+    const transaction = fillingTransaction(relay, { ok: true, value: ROW });
+    const outcome = await sendTaskIn({ ...context, core: sendInCoreOf({ kind: "seatRelay", relay }) }, { transaction, database: "core" }, receipt, { orderId: 1 }, {});
+
+    assert.ok(!outcome.ok && outcome.error.kind === "transactionOnOtherDatabase", JSON.stringify(outcome));
+    assert.deepEqual(posts.slice(-2), ["sendIn answer", "sendIn recheck"]);
     assert.equal(relay.admitted(), 0);
   });
 
@@ -219,8 +240,10 @@ describe("the lanes and the main thread", () => {
   test("the answer of the row and the failure follow the admission; the prepare and the read wait for I/O", () => {
     const request = { kind: "prepare", request: REQUEST, trace: { kind: "noCarrier" }, database: "core" } as const;
     const answer = { kind: "answer", row: SEND_IN_ROW } as const;
+    const recheck = { kind: "recheck", row: SEND_IN_RECHECK } as const;
 
     assert.equal(operationLane({ area: "sendIn", operation: answer }), "followsAdmission");
+    assert.equal(operationLane({ area: "sendIn", operation: recheck }), "followsAdmission");
     assert.equal(operationLane({ area: "sendIn", operation: { kind: "failure", database: "core", sqlState: { kind: "notADatabaseError" } } }), "followsAdmission");
     assert.equal(operationLane({ area: "sendIn", operation: request }), "waitsForIo");
     assert.equal(operationLane({ area: "sendIn", operation: { kind: "commandResult", commandId: TASK_ID } }), "waitsForIo");
@@ -234,6 +257,10 @@ describe("the lanes and the main thread", () => {
       prepared: PREPARED_SEND_IN,
     });
     assert.deepEqual(await serveSendInSeatOperation(calls, { kind: "answer", row: SEND_IN_ROW }), { kind: "answer", answer: QUEUED });
+    assert.deepEqual(await serveSendInSeatOperation(calls, { kind: "recheck", row: SEND_IN_RECHECK }), {
+      kind: "recheck",
+      rechecked: { kind: "refusalStands" },
+    });
     assert.deepEqual(await serveSendInSeatOperation(calls, { kind: "commandResult", commandId: TASK_ID }), {
       kind: "commandResult",
       read: { kind: "read", result: { kind: "commandNotRecorded" } },

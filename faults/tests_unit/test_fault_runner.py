@@ -298,6 +298,52 @@ def test_manifest_schema_rejects_invalid_shapes(tmp_path: Path) -> None:
         assert isinstance(res_bad.error, ManifestSchemaError)
 
 
+_JUDGE_ROW_HEAD = (
+    'version = 1\nguarantees = ["g1"]\n\n'
+    '[[entry]]\ncell = "g1/a"\nguarantee = "g1"\nclient = "python"\n'
+)
+_DOC_LIMIT = 'website/src/content/docs/workers/heartbeats-recovery.md#limits'
+
+
+@pytest.mark.parametrize(
+    ('body', 'error_part'),
+    [
+        ('runner = "harness-row"\nid = "L7"\nrequires = ["profile=default-bounds"]\n', 'must list fast_inconclusive_reasons'),
+        ('runner = "harness-row"\nid = "L7"\nrequires = []\nfast_inconclusive_reasons = ["x"]\n', 'allowed only for runner="harness-row" with requires'),
+        ('runner = "missing"\nid = "L7"\nrequires = ["profile=default-bounds"]\nfast_inconclusive_reasons = ["x"]\n', 'allowed only for runner="harness-row" with requires'),
+        ('runner = "harness-row"\nid = "L7"\nrequires = ["profile=default-bounds"]\nfast_inconclusive_reasons = []\n', 'distinct verdict reason codes'),
+        ('runner = "harness-row"\nid = "L7"\nrequires = ["profile=default-bounds"]\nfast_inconclusive_reasons = ["X Y"]\n', 'distinct verdict reason codes'),
+        ('runner = "harness-row"\nid = "L7"\nrequires = ["profile=default-bounds"]\nfast_inconclusive_reasons = ["x", "x"]\n', 'distinct verdict reason codes'),
+        ('runner = "harness-row"\nid = "L2"\nrequires = []\namber_allowed = true\n', 'needs doc_limit_ref'),
+        (f'runner = "harness-row"\nid = "L2"\nrequires = []\ndoc_limit_ref = "{_DOC_LIMIT}"\n', 'must be a boolean'),
+        (f'runner = "harness-row"\nid = "L2"\nrequires = []\namber_allowed = false\ndoc_limit_ref = "{_DOC_LIMIT}"\n', 'needs amber_allowed = true'),
+        (f'runner = "pytest"\nid = "a.py::t"\nrequires = []\namber_allowed = true\ndoc_limit_ref = "{_DOC_LIMIT}"\n', 'allowed only for runner="harness-row"'),
+    ],
+)
+def test_manifest_schema_rejects_a_malformed_judge_policy(tmp_path: Path, body: str, error_part: str) -> None:
+    path = tmp_path / 'judge.toml'
+    path.write_text(_JUDGE_ROW_HEAD + body + 'kind = "ROW"\n', encoding='utf-8')
+    res = load_manifest(path)
+    assert isinstance(res, Err)
+    assert isinstance(res.error, ManifestSchemaError)
+    assert error_part in res.error.message, res.error.message
+
+
+@pytest.mark.parametrize(
+    'body',
+    [
+        'runner = "harness-row"\nid = "L7"\nrequires = ["profile=default-bounds"]\nfast_inconclusive_reasons = ["a_b", "c"]\n',
+        f'runner = "harness-row"\nid = "L2"\nrequires = []\namber_allowed = true\ndoc_limit_ref = "{_DOC_LIMIT}"\n',
+        'runner = "harness-row"\nid = "L2"\nrequires = []\namber_allowed = false\n',
+        'runner = "missing"\nid = "B1"\nrequires = ["profile=default-bounds"]\n',
+    ],
+)
+def test_manifest_schema_accepts_a_judge_policy(tmp_path: Path, body: str) -> None:
+    path = tmp_path / 'judge.toml'
+    path.write_text(_JUDGE_ROW_HEAD + body + 'kind = "ROW"\n', encoding='utf-8')
+    assert isinstance(load_manifest(path), Ok)
+
+
 def test_safety_requires_explicit_opt_in_and_strict_db_variables() -> None:
     db_entry = _sample_entry(requires=(Requirement.POSTGRES_CREATEDB,))
     pgb_entry = _sample_entry(

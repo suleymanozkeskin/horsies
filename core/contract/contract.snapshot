@@ -112,6 +112,8 @@ column horsies_schedule_state.config_hash bytea NOT NULL NO DEFAULT
 column horsies_schedule_state.last_run_at timestamp with time zone NULL NO DEFAULT
 column horsies_schedule_state.last_task_id uuid NULL NO DEFAULT
 column horsies_schedule_state.next_run_at timestamp with time zone NOT NULL NO DEFAULT
+column horsies_schedule_state.refused_fires integer NULL NO DEFAULT
+column horsies_schedule_state.refused_slot_at timestamp with time zone NULL NO DEFAULT
 column horsies_schedule_state.run_count integer NOT NULL NO DEFAULT
 column horsies_schedule_state.schedule_name character varying(255) NOT NULL NO DEFAULT
 column horsies_schedule_state.updated_at timestamp with time zone NOT NULL NO DEFAULT

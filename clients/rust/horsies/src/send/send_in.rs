@@ -11,7 +11,9 @@
 //!   app's handle before it writes. A refusal that the statement knows
 //!   returns at the call; each error states the caller's transaction after
 //!   it ([`TaskSendInError::transaction_after`]) and its retry rule
-//!   ([`TaskSendInError::retry`]).
+//!   ([`TaskSendInError::retry`]). After an installation reset, the send
+//!   runs its statement once more on the new id (see
+//!   [`TaskFunction::send_in_with_options`]).
 //! - The answer of a command is read after the caller's commit. Before the
 //!   commit, and after a rollback, it is [`CommandResult::NotRecorded`].
 //! - In this build an app database is the horsies database itself
@@ -34,8 +36,9 @@ use horsies_core::handle::CoreConnection;
 use horsies_core::CommandReadHandleError;
 use horsies_core::{
     CallerTransaction, CheckedSend, CommandIdInvalid, CommandReadError, CommandResult,
-    PostgresBroker, SendInHandleError, SendInStatement, TaskSendError, TaskSendInError,
-    TaskSendPayload, TaskSendRefused,
+    FoundInstallation, InstallationId, InstallationRecheck, PostgresBroker, SendInHandleError,
+    SendInRefusal, SendInStatement, TaskSendError, TaskSendInError, TaskSendPayload,
+    TaskSendRefused,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -425,7 +428,12 @@ where
     /// the handle that sends (in a worker child, the child's producer
     /// handle), the connect of that handle and its schema install by its
     /// schema mode (on the handle's own connections, never in
-    /// `transaction`), then one statement on `transaction`.
+    /// `transaction`), then one statement on `transaction`. A statement that
+    /// finds another installation id wrote nothing: the handle reads its own
+    /// id again, and when its database holds the found id (an installation
+    /// reset after the handle read its id), the same send runs once more on
+    /// that id in `transaction`. The answer of that second statement is
+    /// final.
     ///
     /// Errors: [`TaskSendInError`]. Each error states the transaction after
     /// it ([`TaskSendInError::transaction_after`]) and its retry rule
@@ -466,6 +474,8 @@ where
     /// The send of the checked `payload` as the task `task_id` in
     /// `transaction`, after the checks of [`Self::prepare`] (the order of
     /// [`Self::send_in_with_options`]): the command id of the queued send.
+    /// A statement that finds another installation id runs once more after
+    /// the handle's recheck ([`send_after_other_installation`]).
     ///
     /// Errors: [`TaskSendInError`] with the core's command id.
     async fn send_prepared<C: CallerTransaction>(
@@ -485,14 +495,23 @@ where
             .send_in_installation()
             .await
             .map_err(TaskSendInError::HandleConnectFailed)?;
-        let statement = checked
-            .send_in_statement(installation)
-            .unwrap_or_else(|refused| {
-                panic!(
-                    "the task id of a checked send is a UUIDv7, and this one is refused: {refused}"
-                )
-            });
-        run_statement(&broker, &mut *transaction.caller, database, &statement).await
+        let statement = statement_on(&checked, installation);
+        let caller = &mut *transaction.caller;
+        match run_statement(&broker, caller, database.clone(), &statement).await? {
+            RowAnswer::Queued(command_id) => Ok(command_id),
+            RowAnswer::Refused(SendInRefusal::OtherInstallation { expected, found }) => {
+                let sent = SentOnOtherInstallation {
+                    database,
+                    statement: &statement,
+                    expected,
+                    found,
+                };
+                send_after_other_installation(&broker, &checked, caller, sent).await
+            }
+            RowAnswer::Refused(refusal) => {
+                Err(refusal.into_error(database, statement.command_id()))
+            }
+        }
     }
 
     /// The command id of a send of this task, from its text form
@@ -588,23 +607,100 @@ fn checked_send<'a, D>(
     Ok(checked.with_trace(rerun_trace()))
 }
 
+/// The statement of the checked send `checked` on the installation
+/// `installation`. Touches no database.
+///
+/// # Panics
+///
+/// When the core refuses the task id of a checked send: the check mints a
+/// UUIDv7, so a refusal is a defect.
+fn statement_on(checked: &CheckedSend<'_>, installation: InstallationId) -> SendInStatement {
+    checked
+        .send_in_statement(installation)
+        .unwrap_or_else(|refused| {
+            panic!("the task id of a checked send is a UUIDv7, and this one is refused: {refused}")
+        })
+}
+
+/// The answer of the one row of a send statement.
+enum RowAnswer {
+    /// The send is queued: its command id.
+    Queued(horsies_core::CommandId),
+    /// The statement refused the send; it wrote at most its answer.
+    Refused(SendInRefusal),
+}
+
+/// A statement that found another installation id than `expected`, the id
+/// that it carried: `found`. It wrote nothing.
+struct SentOnOtherInstallation<'s> {
+    database: AppDatabaseName,
+    statement: &'s SendInStatement,
+    expected: InstallationId,
+    found: FoundInstallation,
+}
+
+/// The send after `sent` found another installation id: the app's handle
+/// reads its own id again ([`PostgresBroker::recheck_installation`]).
+///
+/// - The handle's database holds the found id (the id was reset after the
+///   handle read it): the same send runs once more on that id, in the same
+///   caller's transaction, and its answer is final.
+/// - The handle's database does not hold it: the refusal of `sent` stands
+///   ([`TaskSendInError::TransactionOnOtherDatabase`]).
+///
+/// Errors: [`TaskSendInError`]; a failed read is
+/// [`TaskSendInError::HandleConnectFailed`] with
+/// [`SendInHandleError::InstallationRead`] (`sent` wrote nothing).
+async fn send_after_other_installation<C: CallerTransaction>(
+    broker: &PostgresBroker,
+    checked: &CheckedSend<'_>,
+    caller: &mut C,
+    sent: SentOnOtherInstallation<'_>,
+) -> Result<horsies_core::CommandId, TaskSendInError<C::Error>> {
+    let SentOnOtherInstallation {
+        database,
+        statement,
+        expected,
+        found,
+    } = sent;
+    match broker.recheck_installation(found).await {
+        Ok(InstallationRecheck::Reset { current }) => {
+            let again = statement_on(checked, current);
+            match run_statement(broker, caller, database.clone(), &again).await? {
+                RowAnswer::Queued(command_id) => Ok(command_id),
+                RowAnswer::Refused(refusal) => {
+                    Err(refusal.into_error(database, again.command_id()))
+                }
+            }
+        }
+        Ok(InstallationRecheck::Differs) => {
+            Err(SendInRefusal::OtherInstallation { expected, found }
+                .into_error(database, statement.command_id()))
+        }
+        Err(failure) => Err(TaskSendInError::HandleConnectFailed(
+            SendInHandleError::InstallationRead(failure),
+        )),
+    }
+}
+
 /// Run `statement` on `caller`, the caller's transaction on `database`, and
 /// read its one row. A driver error is classified on the app's handle
 /// `broker` ([`PostgresBroker::send_in_failure`]: a missing function or
 /// table reads the stored line there, never in the caller's transaction).
 ///
-/// Errors: the refusal of the row ([`horsies_core::SendInRefusal::into_error`]),
-/// or the classified driver error.
+/// Errors: the classified driver error. A refusal of the row is
+/// [`RowAnswer::Refused`].
 async fn run_statement<C: CallerTransaction>(
     broker: &PostgresBroker,
     caller: &mut C,
     database: AppDatabaseName,
     statement: &SendInStatement,
-) -> Result<horsies_core::CommandId, TaskSendInError<C::Error>> {
+) -> Result<RowAnswer, TaskSendInError<C::Error>> {
     match caller.query_one(statement.statement()).await {
-        Ok(row) => statement
-            .answer(&row)
-            .map_err(|refusal| refusal.into_error(database, statement.command_id())),
+        Ok(row) => Ok(match statement.answer(&row) {
+            Ok(command_id) => RowAnswer::Queued(command_id),
+            Err(refusal) => RowAnswer::Refused(refusal),
+        }),
         Err(driver_error) => {
             let sql_state = C::sql_state(&driver_error);
             Err(broker

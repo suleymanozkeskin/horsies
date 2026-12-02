@@ -25,13 +25,14 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::postgres::SendCommand;
 use crate::broker::{BrokerError, PostgresBroker};
 use crate::core::config::SchedulePattern;
-use crate::db::CorePool;
+use crate::db::{CorePool, StatementFailure};
 use crate::scheduler_manifest::{ScheduleActivation, ScheduleSendManifest, SchedulerManifest};
 
 use super::calculator::next_run_at;
 use super::config_digest::config_digest;
 use super::state::{
-    self, DueSchedule, FiredSlot, ScheduleFire, ScheduleFireAnswer, ScheduleFireError, SlotOutcome,
+    self, DueSchedule, FiredSlot, RefusedFireRecord, ScheduleFire, ScheduleFireAnswer,
+    ScheduleFireError, SlotOutcome,
 };
 
 mod start;
@@ -837,8 +838,9 @@ fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
 /// `slots` strictly increase from the stored `next_run_at` and are at or
 /// before the database time of the due read; empty when the latest-slot
 /// scan reached its bound (the fire then only moves the row). `next_run_at`
-/// is after the last slot. `skip_to` is where a refused fire moves the row:
-/// past the first slot (catch-up), or to `next_run_at` (latest slot).
+/// is after the last slot. `skip_to` is where the row moves at the
+/// [`REFUSED_FIRES_BEFORE_SKIP`]th refused fire of the first slot: past the
+/// first slot (catch-up), or to `next_run_at` (latest slot).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct FirePlan {
     slots: Vec<DateTime<Utc>>,
@@ -875,9 +877,11 @@ enum ScheduleCheckError {
 /// - State moved (another scheduler fired first): nothing to do.
 /// - Outcome unknown (a failure that may clear): logged; the next tick's due
 ///   read shows whether the row moved.
-/// - Refused (nothing committed): logged; a second fire with no slots moves
-///   the row to `skip_to` and records no run, so a refusal that repeats does
-///   not stop the schedule.
+/// - Refused (nothing committed): the refusal is counted in the state row
+///   ([`handle_refused_fire`]). The slot stays due until it was refused
+///   [`REFUSED_FIRES_BEFORE_SKIP`] times; then a second fire with no slots
+///   moves the row to `skip_to` and records no run, so a refusal that
+///   repeats does not stop the schedule.
 ///
 /// Errors: [`ScheduleCheckError`].
 ///
@@ -937,18 +941,96 @@ async fn fire_due_schedule(
             Ok(())
         }
         Err(ScheduleFireError::Refused { cause, .. }) => {
-            tracing::error!(
-                schedule = %schedule.name,
-                skip_to = %plan.skip_to,
-                error = %cause,
-                "Schedule '{}' fire refused (permanent), moving to {} with no run recorded: \
-                 {cause}",
-                schedule.name,
-                plan.skip_to,
-            );
-            move_past_refused(pool, log, schedule, command, due, &plan).await;
+            handle_refused_fire(pool, log, schedule, command, due, &plan, &cause).await;
             Ok(())
         }
+    }
+}
+
+/// The refused fires of one slot, counted over every scheduler and restart in
+/// `horsies_schedule_state`, before the scheduler moves the row past the
+/// slot. A refusal whose cause clears within that many ticks keeps its slot;
+/// at the default tick of 1 s that is about 2 s after the first refusal.
+/// Server-state answers during a failover are transient: they are never
+/// counted and keep the schedule due.
+const REFUSED_FIRES_BEFORE_SKIP: u32 = 3;
+
+/// What the count of refused fires of a slot decides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RefusedFireVerdict {
+    /// The slot has fewer than [`REFUSED_FIRES_BEFORE_SKIP`] refused fires:
+    /// the schedule stays due and fires the slot again at the next tick.
+    StaysDue { refused_fires: u32 },
+    /// The slot has [`REFUSED_FIRES_BEFORE_SKIP`] refused fires or more: the
+    /// row moves past the slot.
+    MovePast { refused_fires: u32 },
+}
+
+/// The verdict for `refused_fires` refused fires of one slot. Pure.
+fn refused_fire_verdict(refused_fires: u32) -> RefusedFireVerdict {
+    match refused_fires >= REFUSED_FIRES_BEFORE_SKIP {
+        true => RefusedFireVerdict::MovePast { refused_fires },
+        false => RefusedFireVerdict::StaysDue { refused_fires },
+    }
+}
+
+/// Count a permanent refusal of the fire of the slot `due.next_run_at`, and
+/// move the row past the slot at the [`REFUSED_FIRES_BEFORE_SKIP`]th one
+/// ([`move_past_refused`]).
+///
+/// Effects: writes the refusal columns of the schedule's row
+/// ([`state::record_refused_fire`]); at the last refusal also moves the row
+/// ([`move_past_refused`]). When the record fails, nothing is written or
+/// moved: the schedule stays due and the next tick fires the slot again.
+/// Every outcome is logged; no error is returned.
+async fn handle_refused_fire(
+    pool: &CorePool,
+    log: StatementLog,
+    schedule: &EnabledSchedule,
+    command: &SendCommand,
+    due: &DueSchedule,
+    plan: &FirePlan,
+    cause: &StatementFailure,
+) {
+    match state::record_refused_fire(pool, log, &schedule.name, due.next_run_at).await {
+        Ok(RefusedFireRecord::Counted { refused_fires }) => {
+            match refused_fire_verdict(refused_fires) {
+                RefusedFireVerdict::StaysDue { refused_fires } => tracing::warn!(
+                    schedule = %schedule.name,
+                    slot = %due.next_run_at,
+                    refused_fires,
+                    error = %cause,
+                    "Schedule '{}' fire refused (permanent), refusal {refused_fires} of \
+                     {REFUSED_FIRES_BEFORE_SKIP}; the schedule stays due: {cause}",
+                    schedule.name,
+                ),
+                RefusedFireVerdict::MovePast { refused_fires } => {
+                    tracing::error!(
+                        schedule = %schedule.name,
+                        skip_to = %plan.skip_to,
+                        refused_fires,
+                        error = %cause,
+                        "Schedule '{}' fire refused (permanent), refusal {refused_fires} of \
+                         {REFUSED_FIRES_BEFORE_SKIP}; moving to {} with no run recorded: {cause}",
+                        schedule.name,
+                        plan.skip_to,
+                    );
+                    move_past_refused(pool, log, schedule, command, due, plan).await;
+                }
+            }
+        }
+        Ok(RefusedFireRecord::SlotMoved) => tracing::debug!(
+            schedule = %schedule.name,
+            "the schedule was moved by another scheduler; the refusal is not counted",
+        ),
+        Err(error) => tracing::error!(
+            schedule = %schedule.name,
+            error = %cause,
+            record_error = %error,
+            "Schedule '{}' fire refused (permanent), and the refusal could not be recorded; the \
+             schedule stays due, the next tick fires it again: {cause}; record error: {error}",
+            schedule.name,
+        ),
     }
 }
 

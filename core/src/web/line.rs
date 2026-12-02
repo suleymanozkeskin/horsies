@@ -124,6 +124,13 @@ mod tests {
                     own_line: own,
                 },
             ),
+            (
+                LineReading::FirstUpgradeStopped { newest: 1010 },
+                ReleaseLineRefusal::NotYetAdvanced {
+                    stored: StoredLine::SchemaBeforeLine,
+                    own_line: own,
+                },
+            ),
         ];
         for (reading, refusal) in refused {
             assert_eq!(

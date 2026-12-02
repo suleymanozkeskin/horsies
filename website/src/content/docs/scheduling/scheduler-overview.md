@@ -104,9 +104,13 @@ writes nothing.
 
 - A connection failure during the fire: the slots stay due unless the statement committed; the next tick's due
   read shows which one happened, and a repeat of a committed slot writes no second task.
-- The database refuses the fire (for example a CHECK violation of the task row): nothing is written, and a second
-  statement moves the row past the refused slot and records no run, so a refusal that repeats does not stop the
-  schedule.
+- The database refuses the fire (for example a CHECK violation of the task row): nothing is written. The scheduler
+  counts the refusal in the state row of the schedule (`refused_fires` of the slot `refused_slot_at`). Every
+  scheduler shares this count, and it stays after a restart. The slot stays due and fires again at the next tick.
+  At the third refused fire of the same slot, a second statement moves the row past the slot and records no run.
+  A refusal that repeats does not stop the schedule.
+- A refusal of the release line, and a failure whose cause may clear (a lost connection, a server that takes no
+  writes during a failover), are not counted. The schedule stays due.
 - The state row is gone (deleted after the due read): the scheduler creates it again, with its first run after
   the database time of the tick.
 
