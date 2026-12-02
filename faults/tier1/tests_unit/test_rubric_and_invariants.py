@@ -9367,6 +9367,24 @@ def _l1_refuse_failed(outage_s: float) -> L1SubcaseObservation:
     )
 
 
+def _l1_blackhole_failed_closed(*, worker_exit_code: int) -> L1SubcaseObservation:
+    return replace(
+        _l1_case(
+            'blackhole_30s',
+            L1FaultMode.BLACKHOLE,
+            TaskExecutionKind.ISOLATED,
+            1,
+            30.0,
+            completed_count=0,
+            status='FAILED',
+            error_code='WORKER_CRASHED',
+        ),
+        blackhole_backends_present_before_restore=False,
+        worker_running_after=False,
+        worker_exit_code=worker_exit_code,
+    )
+
+
 @pytest.mark.parametrize(
     ('observation', 'verdict', 'reason'),
     [
@@ -9433,6 +9451,32 @@ def _l1_refuse_failed(outage_s: float) -> L1SubcaseObservation:
             'outage_reaches_profile_fail_closed_window',
         ),
         (L1Observation(True, 150.0, (_l1_refuse_failed(5.0),)), Verdict.RED, 'product_defect'),
+        # A fast blackhole past the tolerance: the worker exits 79 and closes its own backends.
+        (
+            L1Observation(False, 25.0, (_l1_blackhole_failed_closed(worker_exit_code=79),), outage_tolerance_s=8.0),
+            Verdict.INCONCLUSIVE,
+            'outage_exceeds_profile_tolerance',
+        ),
+        (
+            L1Observation(
+                False,
+                25.0,
+                (replace(_l1_blackhole_failed_closed(worker_exit_code=79), worker_running_after=True),),
+                outage_tolerance_s=8.0,
+            ),
+            Verdict.INCONCLUSIVE,
+            'outage_not_proven',
+        ),
+        (
+            L1Observation(False, 25.0, (_l1_blackhole_failed_closed(worker_exit_code=137),), outage_tolerance_s=8.0),
+            Verdict.INCONCLUSIVE,
+            'outage_not_proven',
+        ),
+        (
+            L1Observation(True, 150.0, (_l1_blackhole_failed_closed(worker_exit_code=79),), outage_tolerance_s=60.0),
+            Verdict.INCONCLUSIVE,
+            'outage_not_proven',
+        ),
         (
             L1Observation(
                 True,

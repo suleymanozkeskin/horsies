@@ -331,12 +331,33 @@ def _l1_subcase_proof_label(case: L1SubcaseObservation) -> str:
     )
 
 
+def _l01_worker_failed_closed_past_tolerance(
+    case: L1SubcaseObservation,
+    *,
+    outage_tolerance_s: float | None,
+) -> bool:
+    """The sub-case outage is longer than the profile's declared tolerance (with the
+    verdict margin), and the worker ended with a fail-closed exit. A worker that
+    exits closes its own backends, so their absence before restore is explained. Pure."""
+    return (
+        outage_tolerance_s is not None
+        and (case.outage_s + case.declared_tolerance_margin_s) > outage_tolerance_s
+        and not case.worker_running_after
+        and case.worker_exit_code in FAIL_CLOSED_EXIT_CODES
+    )
+
+
 def _l01_fault_window(
     case: L1SubcaseObservation,
     *,
     outage_tolerance_s: float | None,
 ) -> L1FaultWindowProven | L1VerdictReason:
-    """The first unproven observable of the sub-case window, in the order the row checks them. Pure."""
+    """The first unproven observable of the sub-case window, in the order the row checks them. Pure.
+
+    A blackhole keeps the worker backends open; when the sub-case outlasts the profile's
+    declared tolerance and the worker failed closed, the backends are gone because the
+    worker exited, and the sub-case goes on to OUTAGE_EXCEEDS_PROFILE_TOLERANCE.
+    """
     outage_proven = (
         case.outage_proven_initial
         and case.outage_proven_after_returning
@@ -350,9 +371,9 @@ def _l01_fault_window(
                 and case.refuse_backends_zero_before_restore
             )
         case L1FaultMode.BLACKHOLE:
-            mechanism_proven = (
-                case.pre_outage_backends_connected
-                and case.blackhole_backends_present_before_restore
+            mechanism_proven = case.pre_outage_backends_connected and (
+                case.blackhole_backends_present_before_restore
+                or _l01_worker_failed_closed_past_tolerance(case, outage_tolerance_s=outage_tolerance_s)
             )
         case L1FaultMode.PAUSE:
             mechanism_proven = (
