@@ -27,6 +27,7 @@ operations** (blackholes use Toxiproxy `timeout=0`, not `iptables`).
 | L7 | Network blackhole (Toxiproxy `timeout=0` on worker + session proxies) and frozen PostgreSQL server (`docker pause postgres`) | Python | Yes (`default-bounds`) |
 | L9 | Downstream `reset_peer` on producer `send()` (9A keyed+resend, 9B unkeyed+resend, 9C negative control) | Python | No |
 | L10 | Poison task (`os._exit(1)`) with `max_retries=20` | Python | No |
+| L14 | Workers and producers of release line `M` under load; `horsies upgrade` of line `M + 1` with an `Exclusive` migration (build variant `next-line-exclusive-migration`) (`schema-version-gate/mixed-builds`): older workers stop claiming within `P_probe + I + 2 s`, drain and exit `82` with their liveness rows deleted; older sends apply in the drain and are refused `RELEASE_LINE_ADVANCED` from `MIGRATING` on with no task left; `MIGRATING` after the last older lock was seen held; `SETTLED`; a worker of `M + 1` completes every task once | Python | No |
 | L15-{python,rust,ts}-{cold,refuse,pause} | Observe-only mounted monitoring web UI (`/monitoring`) and standalone `horsies metrics` fleet collector under cold-boot `db.refuse`, warm `db.refuse` (`web-pg` disabled + 0 backends), and warm `db.pause` (`docker pause postgres` + unresponsive `SELECT 1` probe) — proves HTTP 503 within lower/upper bounds, `schema_state != ABSENT` (`UNKNOWN` when cold, retained `MATCH` when warm), zero DDL via PostgreSQL `ddl_command_start` event trigger, per-query fleet error counter growth, and zero-restart recovery | Python, Rust, TypeScript | No |
 | L16 | `pg_terminate_backend` on verified `LISTEN` backend + 16B no-cancel control (proving `public.horsies_run_claim_states` stays quiet across listener drop) + isolated beat-miss cancel fallback (session proxy disabled, quiet baseline over one PostgreSQL stats flush interval, schema-qualified `pg_stat_user_functions` `public.horsies_run_claim_states` call-delta `>= 1`; note: `-c track_functions=pl` is enabled cluster-wide on the Tier 1 Compose PostgreSQL service for all rows) | Python | No |
 | L17 | `LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE MODE` held past fail-closed window | Python | Yes |
@@ -34,6 +35,14 @@ operations** (blackholes use Toxiproxy `timeout=0`, not `iptables`).
 | L21 | `db.refuse` longer than derived `regain_bound` with only `ISOLATED` held ends (`task-end-survives-outage/past-regain-bound`) — strictly requires exit `79` within `RB` and peer `OWNER_GONE` recovery (`TaskError.data['liveness_lock_free_since']`) strictly after exit `79`, never before | Python | Yes (`default-bounds`) |
 | L22 | `LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE MODE` and `docker pause postgres` shorter than declared tolerance (`O < fault < T < RB`; calibrated at `default-bounds` 45s vs `O=35s`, `T=60s`, `RB=95s`; `fast` runs 6s and reports `INCONCLUSIVE` when passing because `T=8s <= O=17s`) (`worker-fails-closed/below-tolerance`) — proves no fail-closed stop, blocked runner beats cancel within `[I - 0.25s, I + E]` with `cancel_to_reply = max(0, (gone_epoch - query_start_epoch) - I)` (includes 50ms poll lag), zero beats during fault, and resumption after lock/pause ends | Python | Yes (`default-bounds`) |
 | L23 | Open reader holding `AccessShareLock` on `horsies_key_reservations` while embedded `Online` migration `1014` waits for `AccessExclusiveLock` (`worker-fails-closed/ddl-behind-reader`) — proves `55P03` lock-timeout give-up, exact 5 wait episodes with per-episode PG-clock bounds, queued keyed-send unblock, automatic retry on reader end, `LockWaitExhausted` (`55P03`, `retryable=True`) after 5 runs, and `T=0` (`OutageTolerance.none()` inside Compose `runner` container) `1ms` floor (`[0.2s, 10s]`, never `lock_timeout=0`); runner beats (`horsies_heartbeats`/`horsies_tasks`) and worker fail-closed are not exercised (`Exclusive` migrations touching `horsies_tasks` not covered) | Python | Yes (`default-bounds`) |
+| L29 | Workers of the build under test under load; a build of the same line with one `Online` migration (`same-line-online-migration`) starts and applies it beside them (`schema-version-gate/release-line`): no worker stops, no start refused, no fail-closed stop, every task completes once; a fresh worker of the build under test started after the migration is recorded as a diagnostic | Python | No |
+| L30 | As `L14` with a build of `M + 1` whose chain equals `M`'s (`next-line`): a contract change with no SQL migration | Python | No |
+| L31 | Workers of horsies `0.8.2` (hash-pinned venv) live: `horsies upgrade` of the build under test returns `WORKERS_WITHOUT_RELEASE_LINE` naming them and migrates nothing; a worker of the build under test is refused at once with exit `1`; the `0.8.2` fleet keeps working | Python | No |
+| L32-killed-during-wait | `kill -9` of `horsies upgrade` in its drain wait (`next-line`): older workers restarted with backoff are refused with `82` inside the abandonment grace (`600 s` with no holder, from the recorded `holder_free_seen_at`), and the first restart after it withdraws the request and claims; no migration ran | Python | No |
+| L32-killed-after-migrating | `kill -9` of `horsies upgrade` after `MIGRATING` (`next-line-exclusive-migration`): an older worker is refused with `82`; a rerun continues the chain and returns `SETTLED` | Python | No |
+| L33 | `pg_terminate_backend` of an older worker's lock session in its drain (`owner-gone-rule/drain-session-loss`): no lock taken again; exit `79` within the regain bound; `MIGRATING` no earlier than the recorded owner-gone span after the kill and no later than the span plus `2 P_probe + P`; the held task ends `WORKER_CRASHED` once. `fast` reports `INCONCLUSIVE` when otherwise passing: its drain timeout ends the drain before the regain bound | Python | `default-bounds` |
+| L34 | A worker of `M + 1` (`next-line`) on a database settled at `M`: refused at once with exit `1` within the process allowance plus one connect and one statement; no request written; the older worker keeps working | Python | No |
+| L35-{drain-read-committed,migrating-read-committed,migrating-repeatable-read} | `send_in` of older-line producers across `horsies upgrade` (`next-line-exclusive-migration`) (`send-in/advance`): applied in the drain; after `MIGRATING` refused as advanced by the write fence (`FenceAnswered`), nothing written and the caller transaction commits, also in repeatable read with a snapshot taken in the drain | Python | No |
 | L36 | Downstream `reset_peer` on worker finalize bursts (`ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD`, 64-row batch) and multi-mode diamond workflow phase-2 replies | Python | No |
 | L37-rust-L2 / L37-ts-L2 | Rust and TypeScript worker images: `SIGKILL` during finalize commit (`task-end-survives-outage/kill-in-finalize`) | Rust, TypeScript | No |
 | L37-rust-L3-start / L37-ts-L3-start | Rust and TypeScript worker images: downstream `reset_peer` hitting `horsies_start_attempt` reply after commit (`unstarted-is-not-a-crash/clients`); proven via `horsies_finalize_unstarted_released_total{from="running"} >= 1` and `claim_count >= 2` | Rust, TypeScript | No |
@@ -50,6 +59,35 @@ operations** (blackholes use Toxiproxy `timeout=0`, not `iptables`).
 | L47-python-{psycopg,sqlalchemy} | Upstream `reset_peer` on `COMMIT` after `send_in_async` before the server receives `COMMIT`, one row per async driver (`psycopg.AsyncConnection` and SQLAlchemy `AsyncConnection`; `send-in/conn-lost-before-commit`; Rust and TypeScript entries tracked as `runner = "missing"` in `faults/manifest.toml` until built) — isolates the connection error to `COMMIT`, proves atomic rollback (`0` `fault_send_in_orders` rows, `CommandNotRecorded`, `0` tasks), and verifies idempotent retry + replay | Python (psycopg, SQLAlchemy) | No |
 | L48-send-in-python-{psycopg,sqlalchemy} | Downstream `reset_peer` on `COMMIT` after `send_in_async` plus paired per-driver upstream-reset uncommitted control (`send-in/lost-commit-reply`; Rust and TypeScript entries tracked as `runner = "missing"` in `faults/manifest.toml` until built) — isolates the connection error to `COMMIT`, verifies backend exit before retry, proves `parse_command_id` + `command_result_async` recovers `CommandApplied(TaskEnqueued)` (toxic firing on the `COMMIT` reply is inferred indirectly from active toxic read-back + `COMMIT` connection error + committed pre-retry order row), proves keyed retry replays `TaskKeyReplayed` with one task per key, and confirms uncommitted control returns `CommandNotRecorded` | Python (psycopg, SQLAlchemy) | No |
 | L48-rerun-in-python-{psycopg,sqlalchemy} | Downstream `reset_peer` on `COMMIT` after `rerun_task_in_async` on a seeded failed source task (`retain_rerun_input_default=True`) plus paired per-driver upstream-reset uncommitted control (`rerun-in-caller-tx/lost-commit-reply`; Rust and TypeScript entries tracked as `runner = "missing"` in `faults/manifest.toml` until built) — isolates the connection error to `COMMIT`, verifies backend exit before retry, proves `parse_rerun_command_id` + `command_result_async` recovers `CommandApplied(RerunEnqueued)`, proves keyed retry replays `RerunKeyReplayed` (2 tasks total: source + rerun) and rerun executes to `COMPLETED`, and confirms uncommitted control returns `CommandNotRecorded` | Python (psycopg, SQLAlchemy) | No |
+
+## Release-Line Rows and Build Variants
+
+The release-line rows (`L14`, `L29`-`L35`) need builds of two release lines in one run. The
+environment variable `HORSIES_FAULT_HARNESS_BUILD`, read at compile time by
+`core/src/fault_harness_build.rs`, selects a build variant:
+
+| Variant | Release line | Migration chain |
+| --- | --- | --- |
+| unset (every published build) | the committed `core/contract/release_line` | the embedded chain |
+| `next-line` | committed + 1 | unchanged |
+| `next-line-exclusive-migration` | committed + 1 | one `Exclusive` migration appended (a CHECK on `horsies_tasks` read under ACCESS EXCLUSIVE) |
+| `same-line-online-migration` | committed | one `Online` migration appended (the same CHECK, `NOT VALID`) |
+
+A build without debug assertions that carries a variant fails to compile, so no release-profile
+artifact (every PyPI wheel, npm addon and binary) can carry one. The suite builds the variant
+dev wheels into `dist/release-line/<variant>/`; the image installs each in
+`/opt/release-line/<variant>`, and horsies `0.8.2` in `/opt/release-line/v0-8-2` from
+`tier1/horsies-0.8.2-requirements.txt` (hashes pinned). A missing venv makes its rows
+`NOT_EXERCISED`; a session probe installs each build on an empty database and checks its line
+and chain before a row uses it (`SETUP_FAILED` on a mismatch).
+
+Each release-line row runs on a database of its own (`fault_rl_<row>_<run>`, dropped at the end),
+with workers, `horsies upgrade` and a verifier as child processes of the runner container, each
+with the venv of its build. After an advance the verifier runs with the build of the new line,
+because the database refuses the older line. To read the `MIGRATING` stage on the PostgreSQL
+clock, a row holds the install lock (the session advisory lock of every installer,
+`horsies:schema:v1`) from before the request until it reads `MIGRATING`; step 5 of
+`horsies upgrade` waits for it within `INSTALL_LOCK_WAIT` (300 s).
 
 ## Black-Box Rules
 
@@ -77,6 +115,12 @@ Every remaining direct SQL query in `faults/tier1/` is listed below with its rea
 | `harness/invariants.py` | `check_all_invariants` / `check_client_db_invariants` (INV-1) | `horsies_tasks`, `horsies_task_history` | Persisted task outcome uniqueness check (the database's own terminal record is the outcome users rely on) |
 | `harness/invariants.py` | `check_all_invariants` / `check_client_db_invariants` (INV-3) | `fault_fenced_committed`, `fault_fenced_state` | External fenced-store double-write check |
 | `harness/invariants.py` | `check_all_invariants` (INV-4) | `horsies_workflows`, `horsies_workflow_tasks`, `horsies_workflow_phase2_pending`, `horsies_workflow_recovery_failures` | Persisted workflow terminalization and pending/failure cleanup check |
+
+| `harness/release_line.py` | `create_row_database`, `drop_row_database`, `row_database_exists` | `pg_database` (`CREATE DATABASE` / `DROP DATABASE ... WITH (FORCE)`) | Release-line rows: the database of one row run, created empty and dropped (and checked gone) in cleanup |
+| `harness/release_line.py` | `read_line` | `horsies_release_line` | Release-line rows: the stored line, its stage and its PostgreSQL-clock times (`requested_at`, `migrating_at`, `settled_at`, `holder_free_seen_at`); the row is cleared at the settle, so polls record each stage as they see it |
+| `harness/release_line.py` | `read_migration_versions`, `read_migration_installed_on`, `read_table_constraint_names` | `horsies_migrations`, `pg_constraint` | Release-line rows: the chain a build installed (build identity probe, `L14` `L29` `L30` `L32` migrations) and the time `L29`'s `Online` migration applied |
+| `harness/release_line.py` | `read_liveness`, `read_liveness_at`, `advisory_lock_holder_pids`, `backend_pids`, `terminate_backend`, `table_lock_waiters`, `pg_clock_epoch` | `horsies_worker_liveness` (through `to_jsonb`, so a `0.8.2` schema reads), `pg_locks`, `pg_stat_activity`, `clock_timestamp()` | Release-line rows: which worker holds its liveness lock and its recorded line and regain bound, the last time an older lock was seen held, the lock session to terminate (`L33`), the sessions of a killed command (`L32`) |
+| `harness/release_line.py` | `read_task_row_counts` | `horsies_tasks`, `horsies_task_history` | `L31` shared invariant 1 for the `0.8.2` probe tasks: this build does not read a database before the release line through its monitoring API |
 
 Note: INV-2 (attempt bounds/density), INV-6 (keyed send replay and `ScheduleStateInfo`), `L3` reclaim counts, `L4` workflow task lists, and `L9` subcase task counts all run strictly through public `Horsies` and `horsies.monitoring` APIs.
 
