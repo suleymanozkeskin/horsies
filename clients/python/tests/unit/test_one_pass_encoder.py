@@ -914,6 +914,8 @@ def test_a_tagged_union_with_a_callable_discriminator_is_a_unit() -> None:
         (list[Row | dict[str, int]], [{'a': 1}]),
         (list[Literal['a'] | str], ['a', 'b']),
         (list[list[int] | tuple[int, ...]], [[1], (2,)]),
+        (list[int | datetime.datetime], [1, datetime.datetime(2020, 1, 2, tzinfo=datetime.timezone.utc)]),
+        (list[int | decimal.Decimal], [1, decimal.Decimal('1.5')]),
     ],
 )
 def test_a_union_shape_that_registration_refuses_is_a_unit(

@@ -18,6 +18,7 @@ K. Async task calls in _run_task_entry
 from __future__ import annotations
 
 import asyncio
+import decimal
 import json
 import logging
 import os
@@ -1567,8 +1568,8 @@ class TestRunTaskEntryErrorPaths:
         mock_app = patches['horsies.core.worker.child_runner.get_current_app'].return_value
         mock_task = MagicMock()
         mock_task.task_body_kind = TaskBodyKind.DEF
-        mock_task.task_ok_type = str
-        mock_task.return_value = Ok('data')
+        mock_task.task_ok_type = decimal.Decimal
+        mock_task.return_value = Ok(decimal.Decimal('1.5'))
         mock_app.tasks.__getitem__ = MagicMock(return_value=mock_task)
 
         with _apply_patches(patches), patch(

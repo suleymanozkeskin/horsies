@@ -1236,12 +1236,12 @@ expect = "fail"
 [[check]]
 id = "encoder-unknown-union-shape-asserts"
 file = "clients/python/horsies/core/codec/encode_plan.py"
-find = '''        choices = schema.get('choices')
-        if not isinstance(choices, list) or not choices:
-            return self._unit(schema, under_record)'''
-replace = '''        choices = schema.get('choices')
-        if not isinstance(choices, list) or not choices:
-            raise AssertionError('union shape')'''
+find = '''                or member_type in names
+            ):
+                return self._unit(schema, under_record)'''
+replace = '''                or member_type in names
+            ):
+                raise AssertionError('union shape')'''
 command = '''uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . clients/python/tests/unit/test_one_pass_encoder.py -k "union_shape_that_registration_refuses" -q'''
 expect = "fail"
 

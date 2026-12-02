@@ -12,8 +12,8 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Final, assert_never
 
-from horsies import _core as core
 from horsies.core.worker.run_return import (
+    EncodedText,
     CoreStoppedBeforeStart,
     NotInWorkflow,
     ResultEnvelope,
@@ -42,12 +42,12 @@ type WireResult = tuple[bool, str, str | None]
 envelope, and the reason of a stop."""
 
 
-def text_of_envelope(text: str | core.EncodedText) -> str:
+def text_of_envelope(text: str | EncodedText) -> str:
     """The text of an envelope that the core holds in blocks, or as it is."""
     match text:
         case str():
             return text
-        case core.EncodedText():
+        case EncodedText():
             return text.decoded_text()
         case _ as unreachable:
             assert_never(unreachable)
