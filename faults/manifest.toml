@@ -2276,7 +2276,7 @@ runner = "harness-row"
 id = "L35-drain-open-across-migrating"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "send_in of an older-line producer in a read committed transaction during the drain, the transaction kept open until the command waits for a lock on horsies_release_line (horsies_begin_line_migration takes ACCESS EXCLUSIVE, every fence call holds ACCESS SHARE): MIGRATING is written after the commit, and the task completes once on the new line; no row of the old format after the settle: not exercised (the advance migration converts no rows)"
+note = "send_in of an older-line producer in a read committed transaction during the drain, the transaction kept open until the command waits for a lock on horsies_release_line (horsies_begin_line_migration takes ACCESS EXCLUSIVE, every fence call holds ACCESS SHARE): the MIGRATING statement waits for the commit, MIGRATING is first read after it, and the task completes once on the new line; no row of the old format after the settle: not exercised (the advance migration converts no rows)"
 
 [[entry]]
 cell = "send-in/advance"

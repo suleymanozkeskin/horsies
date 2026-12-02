@@ -688,7 +688,10 @@ def _sub(kind: L35Kind, **changes: object) -> L35SubcaseObservation:
         (L35Kind.DRAIN_OPEN_ACROSS_MIGRATING, {}, {'send_ended_at': 20.5}, Verdict.INCONCLUSIVE),
         (L35Kind.DRAIN_OPEN_ACROSS_MIGRATING, {}, {'answer': SendInAnswer.OTHER}, Verdict.RED),
         (L35Kind.DRAIN_OPEN_ACROSS_MIGRATING, {}, {'committed_after': False}, Verdict.RED),
-        (L35Kind.DRAIN_OPEN_ACROSS_MIGRATING, {}, {'commit_started_at': 20.5}, Verdict.RED),
+        # migrating_at (20.0) is the start of the statement that waited for the commit: a commit
+        # after it is the expected order; a commit after the first read of MIGRATING (21.0) is not.
+        (L35Kind.DRAIN_OPEN_ACROSS_MIGRATING, {}, {'commit_started_at': 20.5}, Verdict.GREEN),
+        (L35Kind.DRAIN_OPEN_ACROSS_MIGRATING, {}, {'commit_started_at': 21.5}, Verdict.RED),
         (L35Kind.DRAIN_OPEN_ACROSS_MIGRATING, {}, {'migrating_waited_behind': False}, Verdict.INCONCLUSIVE),
         (L35Kind.DRAIN_OPEN_ACROSS_MIGRATING, {}, {'task_completed_once': False}, Verdict.RED),
         (L35Kind.MIGRATING_READ_COMMITTED, {}, {'send_started_at': 20.5}, Verdict.INCONCLUSIVE),

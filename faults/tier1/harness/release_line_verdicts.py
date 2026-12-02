@@ -222,11 +222,14 @@ def decide_l34_verdict(obs: L34Observation) -> VerdictDecision:
 @dataclass(frozen=True, slots=True)
 class HandshakeObservation:
     """One advance under load. Times on the PostgreSQL clock unless named:
-    ``migrating_at`` is the stored write of ``MIGRATING`` when a read found
-    it; ``drain_end_at`` a lower bound of that write (``migrating_at``, else
-    the last read that still found the request); ``post_drain_observed_at``
-    an upper bound of its commit (the first read of ``MIGRATING`` or of the
-    new settled line). ``last_older_lock_held_at`` is the clock before the
+    ``migrating_at`` is the stored ``migrating_at`` when a read found
+    ``MIGRATING``: the start of the statement that wrote it
+    (``statement_timestamp()`` in ``horsies_begin_line_migration``), after the
+    command's last drain read found every older lock free, and a lower bound
+    of the write; ``drain_end_at`` a lower bound of the write
+    (``migrating_at``, else the last read that still found the request);
+    ``post_drain_observed_at`` an upper bound of its commit (the first read of
+    ``MIGRATING`` or of the new settled line). ``last_older_lock_held_at`` is the clock before the
     last read that saw an older lock held; ``first_all_free_at`` the clock
     after the first read, after the request, that saw every older lock free
     (a deleted row is free; an older worker cannot take its lock again after
@@ -316,10 +319,11 @@ def decide_handshake_verdict(obs: HandshakeObservation) -> VerdictDecision:
       task waited through the drain.
     - RED in the windows: a drain send refused, a send after ``MIGRATING`` not
       refused as advanced, a refused send that left a task, an older lock seen
-      held at or after an upper bound of the ``MIGRATING`` write or after a
-      sample with every older lock free, an older worker that claimed past
-      ``P_probe`` plus the allowance after the request, a task not completed
-      once.
+      held at or after the start of the ``MIGRATING`` statement (or, when no
+      read found ``MIGRATING``, the first read of the new line), or after a
+      sample with every older lock free (an older worker cannot take its lock
+      again after the request), an older worker that claimed past ``P_probe``
+      plus the allowance after the request, a task not completed once.
     - INCONCLUSIVE: no sample with every older lock free, or with no backend
       of an older worker, before a lower bound of ``MIGRATING``; a task with
       no claim time or claimer. Pure."""
@@ -482,7 +486,9 @@ def _l35_open_across(shared: L35SharedObservation, sub: L35SubcaseObservation, p
     write. ``horsies_begin_line_migration`` takes ACCESS EXCLUSIVE on
     ``horsies_release_line``, which every fence call holds in ACCESS SHARE,
     so ``MIGRATING`` waits for the commit and the row is in ``horsies_tasks``
-    before ``MIGRATING`` and before every advance migration."""
+    before ``MIGRATING`` and before every advance migration. ``migrating_at``
+    is the start of the waiting statement, so it may precede the commit; the
+    first read of ``MIGRATING`` is an upper bound of its commit."""
     assert shared.migrating_at is not None
     if not _l35_inside_drain(shared, sub):
         return _decision(Verdict.INCONCLUSIVE, None, 'send not inside the drain')
@@ -490,8 +496,9 @@ def _l35_open_across(shared: L35SharedObservation, sub: L35SubcaseObservation, p
         return _decision(Verdict.RED, proof, 'drain send_in not queued')
     if not sub.committed_after or sub.commit_started_at is None:
         return _decision(Verdict.RED, proof, 'the drain transaction did not commit')
-    if shared.migrating_at + CLOCK_TOLERANCE_S < sub.commit_started_at:
-        return _decision(Verdict.RED, proof, 'MIGRATING written while the drain transaction was open')
+    assert shared.migrating_observed_at is not None
+    if shared.migrating_observed_at + CLOCK_TOLERANCE_S < sub.commit_started_at:
+        return _decision(Verdict.RED, proof, 'MIGRATING committed while the drain transaction was open')
     if not sub.migrating_waited_behind:
         return _decision(Verdict.INCONCLUSIVE, None, 'the MIGRATING write was not seen waiting for the open transaction')
     if not sub.task_completed_once:
@@ -505,7 +512,7 @@ def decide_l35_subcase(shared: L35SharedObservation, sub: L35SubcaseObservation)
     ``MIGRATING`` was read as committed, with a snapshot taken before
     ``MIGRATING`` for repeatable read), the advance did not settle, or (open
     across ``MIGRATING``) the wait of ``MIGRATING`` was not seen; RED when a
-    drain send was not applied and completed once, ``MIGRATING`` was written
+    drain send was not applied and completed once, ``MIGRATING`` committed
     while a drain transaction was open, or a send after ``MIGRATING`` was not
     refused as advanced by the fence with the caller transaction still able
     to commit and no task left. Pure."""
