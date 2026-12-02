@@ -53,6 +53,9 @@ from horsies.core.task_runtime import (
     run_task_runtime,
 )
 from horsies.core.codec.encode_plan import (
+    END_SLICE_BYTES,
+    END_SLICE_UNIT_WEIGHT,
+    END_SLICE_VALUES,
     EncodePlanCompiled,
     NoEncodePlan,
     encode_plan_of,
@@ -1893,9 +1896,22 @@ def _one_pass_envelope(
         case _ as unreachable:
             assert_never(unreachable)
     written = core.encode_ok_value(plan, ok_value, spans)
+    return encoded_of_walk(task_name, written, result_outcome_of(out))
+
+
+def encoded_of_walk(
+    task_name: str,
+    written: core.EncodedText | core.WalkRefused | core.UnitRaised | core.ResultOverBound,
+    outcome: ResultOutcome,
+) -> EncodedResult:
+    """The result of a finished walk of the one-pass encoder: the envelope
+    that it wrote (``outcome`` is what that envelope holds), or a
+    ``WORKER_SERIALIZATION_ERROR`` for a value that the encoder refuses or
+    that passes the bound of a frame body. An exception of a codec that is
+    not a refusal of the codec is raised as it was."""
     match written:
         case core.EncodedText():
-            return EncodedResult(ResultEnvelope(written), result_outcome_of(out))
+            return EncodedResult(ResultEnvelope(written), outcome)
         case core.ResultOverBound():
             return _result_over_bound_response(task_name)
         case core.WalkRefused():
@@ -1910,6 +1926,110 @@ def _one_pass_envelope(
                     raise error
         case _ as unreachable:
             assert_never(unreachable)
+
+
+@dataclass(frozen=True, slots=True)
+class OnePassWalk:
+    """The walk of the ok value of one run, in slices, by the plan of its
+    declared type (``open_one_pass_walk``). ``outcome`` is what the envelope
+    of the walk holds."""
+
+    run: core.EncodeRun
+    task_name: str
+    outcome: ResultOutcome
+
+
+@dataclass(frozen=True, slots=True)
+class NoOnePassWalk:
+    """The outcome has no walk in slices: an error outcome, or a declared type
+    with no encode plan. ``encoded_body_end`` encodes it in one step."""
+
+
+@dataclass(frozen=True, slots=True)
+class WalkYielded:
+    """One slice of the walk ended with more to write. ``work`` is the work
+    of the walk so far."""
+
+    work: int
+
+
+@dataclass(frozen=True, slots=True)
+class WalkEnded:
+    """The walk ended: ``result`` is its envelope, or the
+    ``WORKER_SERIALIZATION_ERROR`` that it came to."""
+
+    result: EncodedResult
+
+
+type WalkSlice = WalkYielded | WalkEnded
+
+
+def open_one_pass_walk(
+    task_name: str,
+    task: Any,
+    out: Result[Any, TaskError],
+    spans: ExcludedSpans,
+) -> OnePassWalk | NoOnePassWalk:
+    """The walk in slices of an ok outcome whose declared type has an encode
+    plan; ``NoOnePassWalk`` for any other outcome. Writes nothing and runs no
+    task code: the first slice does that (``advance_one_pass_walk``)."""
+    ok_type = getattr(task, 'task_ok_type', None)
+    match out, ok_type:
+        case Ok(ok_value=ok_value), type_or_annotation if type_or_annotation is not None:
+            pass
+        case _:
+            return NoOnePassWalk()
+    compiled = encode_plan_of(ok_type)
+    match compiled:
+        case NoEncodePlan():
+            return NoOnePassWalk()
+        case EncodePlanCompiled(plan=plan):
+            return OnePassWalk(
+                run=core.EncodeRun(plan, ok_value, spans),
+                task_name=task_name,
+                outcome=result_outcome_of(out),
+            )
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def advance_one_pass_walk(walk: OnePassWalk) -> WalkSlice:
+    """Run one slice of ``walk``: it spends ``END_SLICE_VALUES`` credits or
+    ``END_SLICE_BYTES`` bytes at most (a position that goes to pydantic costs
+    ``END_SLICE_UNIT_WEIGHT`` more), and the span of horsies is open inside
+    it. An exception of the walk or of a codec that is not a refusal is
+    raised as it was; the walk is over then."""
+    stepped = walk.run.step(END_SLICE_VALUES, END_SLICE_BYTES, END_SLICE_UNIT_WEIGHT)
+    match stepped:
+        case core.EncodeYielded(work=work):
+            return WalkYielded(work)
+        case (
+            core.EncodedText()
+            | core.WalkRefused()
+            | core.UnitRaised()
+            | core.ResultOverBound()
+        ) as written:
+            return WalkEnded(encoded_of_walk(walk.task_name, written, walk.outcome))
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def stopped_end_path_result(cause: CancelCause) -> EncodedResult:
+    """What a run returns in place of a result that its stop dropped: the
+    deadline, an operator cancel or a lost claim came before the encode of the
+    result ended. The end of the run is the end of that stop, so nothing reads
+    this envelope. Pure."""
+    match cause:
+        case CancelCause.DEADLINE:
+            code = OutcomeCode.TASK_TIMEOUT
+        case CancelCause.OPERATOR | CancelCause.CLAIM_LOST:
+            code = OutcomeCode.TASK_CANCELLED
+        case _ as unreachable:
+            assert_never(unreachable)
+    return _encoded_error(TaskError(
+        code=code,
+        message='the result was dropped: a stop came before its encode ended',
+    ))
 
 
 def _encode_refused_response(task_name: str, detail: str) -> EncodedResult:

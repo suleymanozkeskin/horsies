@@ -11,8 +11,8 @@ use horsies_core::frame_protocol::{
     decode_preload_frame, BodyEnd, CancelledBody, CancelledLoop, ChildAfterFrame, ChildFrame,
     ChildFrameRefusal, LeftWorkEnd, LoopCulprit, NoLeftWork, PreloadFrame, ReportedBootCause,
     RssReading, RunEnd, SeatEnd, ShortageErrno, StopReason, BOOT_FAILED_EXIT_CODE,
-    CORE_STOPPED_EXIT_CODE, HEADER_BYTES, MAX_BODY_BYTES, MAX_BOOT_ERROR_NAME_CHARS,
-    MAX_EVENT_HANDLERS, MAX_HANDLER_NAME_CHARS, MAX_LEFTOVER_TASK_NAMES,
+    CORE_STOPPED_EXIT_CODE, END_PROGRESS_INTERVAL, END_WORK_BOUND, HEADER_BYTES, MAX_BODY_BYTES,
+    MAX_BOOT_ERROR_NAME_CHARS, MAX_EVENT_HANDLERS, MAX_HANDLER_NAME_CHARS, MAX_LEFTOVER_TASK_NAMES,
     PROTOCOL_MISMATCH_EXIT_CODE, PROTOCOL_VERSION, SPAWN_REQUEST_BYTE,
 };
 use pyo3::prelude::*;
@@ -716,6 +716,58 @@ ready = core.encode_child_frame(core.ReadyFrame(pid=4321, rss_mb=25.0))
 }
 
 #[test]
+fn the_end_progress_frame_reaches_the_parent_with_its_count() {
+    Python::initialize();
+    let globals = Python::attach(|py| {
+        run_python(
+            py,
+            c"task_id = uuid.UUID('0190f2d8-7c1e-7a3b-9f00-000000000001')
+progress = core.encode_child_frame(core.EndProgressFrame(dispatch=5, task_id=task_id, work=123456))
+too_much = core.protocol_numbers().end_work_bound + 1
+",
+            &[],
+        )
+        .map(Bound::unbind)
+    })
+    .expect("the frame encodes");
+    let bytes = Python::attach(|py| bytes_named(globals.bind(py), "progress"));
+    match decoded_child(&bytes).expect("the parent decodes the frame") {
+        ChildFrame::EndProgress(progress) => {
+            assert_eq!(progress.run.dispatch.get(), 5);
+            assert_eq!(progress.work.get(), 123_456);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn an_end_progress_count_over_its_bound_is_a_value_error_of_the_child() {
+    Python::initialize();
+    Python::attach(|py| {
+        run_python(
+            py,
+            c"task_id = uuid.UUID('0190f2d8-7c1e-7a3b-9f00-000000000001')
+bound = core.protocol_numbers().end_work_bound
+core.EndProgressFrame(dispatch=1, task_id=task_id, work=bound)
+for build in (
+    lambda: core.EndProgressFrame(dispatch=1, task_id=task_id, work=bound + 1),
+    lambda: core.EndProgressFrame(dispatch=0, task_id=task_id, work=1),
+):
+    try:
+        build()
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('a value outside its bound was accepted')
+",
+            &[],
+        )
+        .map(|_| ())
+    })
+    .expect("the checks pass");
+}
+
+#[test]
 fn a_value_outside_its_bound_is_a_value_error_of_the_child() {
     Python::initialize();
     Python::attach(|py| {
@@ -905,6 +957,14 @@ fn the_protocol_numbers_are_the_core_constants() {
         assert_eq!(
             read("max_body_bytes")?,
             i64::try_from(MAX_BODY_BYTES).expect("the body bound fits an i64")
+        );
+        assert_eq!(
+            read("end_progress_interval_ms")?,
+            i64::try_from(END_PROGRESS_INTERVAL.as_millis()).expect("a small interval")
+        );
+        assert_eq!(
+            read("end_work_bound")?,
+            i64::try_from(END_WORK_BOUND).expect("the work bound fits an i64")
         );
         Ok::<(), PyErr>(())
     })

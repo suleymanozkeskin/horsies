@@ -124,6 +124,7 @@ from horsies.core.worker.run_return import (
 )
 from horsies.core.worker.run_cancel import (
     CancelAfterBody,
+    CancelInEndPath,
     CancelAfterEnd,
     CancelEarlierCause,
     CancelKept,
@@ -1028,6 +1029,10 @@ def _cancel_isolated_run(runs: IsolatedRuns, frame: core.CancelRunFrame) -> None
             logger.info('Task %s was cancelled while its body runs', task_id)
         case CancelAfterBody():
             logger.info('Task %s was cancelled after its body ended', task_id)
+        case CancelInEndPath():
+            raise AssertionError(
+                f'isolated task {task_id} is in an end path, which only a shared child has',
+            )
         case CancelEarlierCause() | CancelAfterEnd() | NotThisRun():
             logger.debug('The cancel of task %s found no run to cancel', task_id)
         case _ as unreachable:

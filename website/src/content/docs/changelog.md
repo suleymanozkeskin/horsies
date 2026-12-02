@@ -13,6 +13,29 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
+- **Python: a shared child encodes the result of a run in slices, after its
+  body returned.** A shared async child encoded a returned result in one
+  step on its event loop, and a shared thread child on its seat thread, so a
+  large result delayed the deadline and the report of every other run in the
+  child. The walk of the result now runs in slices of at most 10,000 value
+  credits and 1 MiB of text. A value that goes to pydantic costs 50 credits.
+  The loop turns between two slices (the seat thread gives the GIL to the
+  other threads), so a neighbour deadline is late by one slice, one call of a
+  validator or serializer of the result type, or the read of the entries of
+  one dict or record. A list that changes its length during the walk ends
+  the run with `WORKER_SERIALIZATION_ERROR`. The deadline of a run covers its
+  task up to its return: when the body returns before any stop, a latch
+  answers `Latched`, the deadline no longer applies, and the encode keeps the
+  result. An operator cancel or a lost claim still stops the encode at its
+  next slice. When a stop came first, the latch answers `AlreadyStopped`, and
+  the result is not encoded. A shared thread child reports `cancel_fired`
+  after the encode stopped. While the encode works, the child sends
+  `end_progress` at most once per second, and only with a larger count of
+  work. The writer thread keeps one progress entry for each run and writes
+  the control frames (`deadline_fired`, `cancel_fired`, `second_cancel`,
+  `run_stuck`) and the progress entries before the next result frame, so a
+  frame of a large result delays a control frame by one frame at most.
+
 - **Python: a task result is encoded in one pass in the core.** The
   worker walks the returned value by a plan that it builds once from the
   declared ok type, and writes the JSON text of the result in one step. The
@@ -40,9 +63,8 @@ there is no migration contract between pre-1.0 versions.
   child writes a result frame from the text that the frame holds, with the
   GIL released and with no copy of an ASCII result text in Python or in the core. The
   loop watchdog keeps the run mark of a sampled task, not the task, so a
-  result is freed once its frame is written (#2868). The encode still runs
-  on the loop and can delay a deadline in the child; for large results, use
-  `ISOLATED`.
+  result is freed once its frame is written (#2868). The encode runs in
+  slices (the entry above).
 
 - **Breaking: the Python codec refuses six more values and types at the
   boundary (Python).** Each refusal replaces a result that was wrong, or

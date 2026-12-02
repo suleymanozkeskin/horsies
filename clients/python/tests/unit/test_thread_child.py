@@ -32,6 +32,7 @@ from horsies.core.worker.child_frames import (
     CancelFiredFrame,
     ChildFrame,
     DeadlineFiredFrame,
+    EndProgressFrame,
     RssMb,
     RssReading,
     SeatCancelled,
@@ -44,6 +45,7 @@ from horsies.core.worker.child_frames import (
     WorkFrame,
 )
 from horsies.core.worker.child_inbox import ParentFrameInbox
+from horsies.core.worker.end_path import EndPath, NoEndPath
 from horsies.core.worker.run_cancel import RunCancel, SkipTheBody
 from horsies.core.worker.child_main import BAD_PARENT_FRAME_EXIT_CODE
 from horsies.core.worker.run_return import (
@@ -135,6 +137,12 @@ class _RecordingWriter:
         _ = task_name
         with self._lock:
             self.frames.append(frame)
+
+    def set_progress(self, frame: EndProgressFrame) -> None:
+        _ = frame
+
+    def clear_progress(self, dispatch: int) -> None:
+        _ = dispatch
 
     def results(self) -> list[SharedResultFrame]:
         with self._lock:
@@ -693,8 +701,9 @@ class _Program:
         start_check: Callable[[], StartCheck],
         body_end: Callable[[], BodyEndOrder],
         cancel: RunCancel,
+        end_path: EndPath | NoEndPath,
     ) -> ThreadSeatReturn:
-        _ = work, cancel
+        _ = work, cancel, end_path
         if frame.task_name in self.checks_start:
             match start_check():
                 case DeadlineBeforeStart() as passed:

@@ -42,6 +42,7 @@ from horsies.core.types.result import Ok, Result
 from horsies.core.worker import child_main, child_runner, thread_runner
 from horsies.core.worker.child_frames import (
     ChildFrame,
+    EndProgressFrame,
     RssMb,
     SeatTimedOut,
     SharedResultFrame,
@@ -404,6 +405,12 @@ class _RecordingWriter:
     def send_result(self, task_name: str, frame: SharedResultFrame) -> None:
         _ = task_name
         self.send(frame)
+
+    def set_progress(self, frame: EndProgressFrame) -> None:
+        _ = frame
+
+    def clear_progress(self, dispatch: int) -> None:
+        _ = dispatch
 
     def results(self) -> list[SharedResultFrame]:
         with self._lock:

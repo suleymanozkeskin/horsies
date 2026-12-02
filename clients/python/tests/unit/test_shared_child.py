@@ -50,6 +50,7 @@ from horsies.core.worker.child_frames import (
     ChildFrame,
     MAX_LEFTOVER_TASK_NAMES,
     DeadlineFiredFrame,
+    EndProgressFrame,
     LeftoverCancelFrame,
     LeftoverStuckFrame,
     ReadyFrame,
@@ -65,6 +66,7 @@ from horsies.core.worker.child_frames import (
 )
 from horsies import CancelCause, CancelNotRequested, CancelRequested, RunCancelState
 from horsies.core.worker.child_runner import CHILD_HOOK_FAILURE_EXIT_CODE
+from horsies.core.worker.end_path import EndPath, NoEndPath
 from horsies.core.worker.run_cancel import RunCancel, SkipTheBody, StartTheBody
 from horsies.core.worker.run_return import (
     CancelledBody,
@@ -156,6 +158,12 @@ class _RecordingWriter:
     def send_result(self, task_name: str, frame: FrameWithResult) -> None:
         self.frames.append(frame)
 
+    def set_progress(self, frame: EndProgressFrame) -> None:
+        _ = frame
+
+    def clear_progress(self, dispatch: int) -> None:
+        _ = dispatch
+
 
 class _ScriptedSeats:
     """Each run awaits the behavior registered for its task name, and sets
@@ -184,6 +192,7 @@ class _ScriptedSeats:
         body_end: Callable[[], BodyEndOrder],
         cancel: RunCancel,
         spans: ExcludedSpans,
+        end_path: EndPath | NoEndPath,
     ) -> SeatReturn:
         """A task named in ``starts`` awaits that start write first. The
         body begins with ``cancel`` as the real runner does, and a cancel

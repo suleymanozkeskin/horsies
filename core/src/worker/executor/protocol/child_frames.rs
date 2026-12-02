@@ -8,9 +8,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use super::bounds::MAX_EVENT_HANDLERS;
-use super::header::{
-    pack, EncodedFrame, FrameBody, FrameEncodeError, MAX_BODY_BYTES, NO_BODY,
-};
+use super::header::{pack, EncodedFrame, FrameBody, FrameEncodeError, MAX_BODY_BYTES, NO_BODY};
 use super::metadata::{
     check_protocol, no_body, parse_metadata, text_body, time_text, Fields, MalformedFrame,
     ProtocolCheck, ProtocolMismatch,

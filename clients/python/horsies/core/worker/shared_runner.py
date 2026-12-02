@@ -45,11 +45,16 @@ from horsies.core.worker.child_runner import (
     run_runtime,
     _stored_timeout_refusal_response,
     _task_exception_response,
-    encoded_body_end,
     set_running_or_end_child,
     shared_attempt_subject,
 )
 from horsies.core.worker.current import get_current_app
+from horsies.core.worker.end_path import (
+    EndPath,
+    NoEndPath,
+    encoded_body_end_in_slices,
+    end_path_of,
+)
 from horsies.core.worker.shared_child import (
     SeatReturn,
     StartedSeats,
@@ -84,14 +89,16 @@ class PostgresSeats:
         body_end: Callable[[], BodyEndOrder],
         cancel: RunCancel,
         spans: ExcludedSpans,
+        end_path: EndPath | NoEndPath,
     ) -> SeatReturn:
         """Run the task of ``frame``. The same steps and outcomes as
         ``child_runner.run_isolated_task`` but the marker, through the core
         handle of the child. ``body_end`` orders the deadline and the end
         of the steps for the attempt span; ``cancel`` is the cancel of the
         run; ``spans`` brackets the work of horsies on its result that the
-        loop watchdog does not charge to the task."""
-        return await run_seat_task(frame, body_end, cancel, spans)
+        loop watchdog does not charge to the task; ``end_path`` is the end
+        path of the run (``end_path.EndPath``)."""
+        return await run_seat_task(frame, body_end, cancel, spans, end_path)
 
     async def mark_finalizing(self, frame: core.SharedRunFrame) -> MarkerEnd:
         """Write the finalizing marker of the run of ``frame``
@@ -227,6 +234,7 @@ async def run_seat_task(
     body_end: Callable[[], BodyEndOrder],
     cancel: RunCancel,
     spans: ExcludedSpans = NO_EXCLUDED_SPANS,
+    end_path: EndPath | NoEndPath = NoEndPath(),
 ) -> SeatReturn:
     """Run one task on a seat, up to its result.
 
@@ -246,7 +254,9 @@ async def run_seat_task(
     before the body skips it: ``RunCancelled`` with ``NOT_STARTED``.
 
     ``spans`` brackets the work of horsies on the result of the task (its
-    encode) that no task code runs in, for the loop watchdog.
+    encode) that no task code runs in, for the loop watchdog. ``end_path``
+    gives the latch at the return of the body, the stop check and the
+    progress of the encode; ``NoEndPath`` reads the cancel of the run only.
     """
     logger.info(f'Starting task execution: {frame.task_name} ({frame.task_id})')
     ownership_result = await confirm_until_not_resumed(
@@ -273,7 +283,9 @@ async def run_seat_task(
             pass
         case _ as unreachable:
             assert_never(unreachable)
-    ran = await _run_after_running(frame, started.workflow, body_end, cancel, spans)
+    ran = await _run_after_running(
+        frame, started.workflow, body_end, cancel, spans, end_path_of(cancel, end_path),
+    )
     cancel.end_body()
     return set_running_or_end_child(str(frame.task_id), started, ran)
 
@@ -284,6 +296,7 @@ async def _run_after_running(
     body_end: Callable[[], BodyEndOrder],
     cancel: RunCancel,
     spans: ExcludedSpans,
+    end_path: EndPath,
 ) -> ResultEnvelope | BodyInterrupted:
     """The steps of a run after its RUNNING update (``_seat_steps``), inside
     the span and the log context of its attempt, whose start gave the
@@ -294,7 +307,7 @@ async def _run_after_running(
     the span with the timeout, the end that the seat loop reports."""
     return await run_in_attempt_span_async(
         shared_attempt_subject(frame, Execution.SHARED_ASYNC, workflow),
-        lambda: _seat_steps(frame, cancel, spans),
+        lambda: _seat_steps(frame, cancel, spans, end_path),
         body_end,
     )
 
@@ -303,6 +316,7 @@ async def _seat_steps(
     frame: core.SharedRunFrame,
     cancel: RunCancel,
     spans: ExcludedSpans = NO_EXCLUDED_SPANS,
+    end_path: EndPath | NoEndPath = NoEndPath(),
 ) -> EncodedResult | BodyInterrupted:
     """The steps of a run after its RUNNING update, as in
     ``_run_task_entry``.
@@ -314,7 +328,13 @@ async def _seat_steps(
     the timeout. Any other exception becomes ``TASK_EXCEPTION``. A body
     that a refusal of the core ended gives ``BodyInterrupted``
     (``encoded_body_end``).
+
+    The result is encoded in slices, with one turn of the event loop between
+    two slices, inside the span of the attempt: the latch of ``end_path``
+    answers in the step that the body returned in
+    (``end_path.encoded_body_end_in_slices``).
     """
+    resolved = end_path_of(cancel, end_path)
     try:
         match frame.work:
             case core.StoredOptionsRefused() as refused:
@@ -348,7 +368,14 @@ async def _seat_steps(
             task._map_exception,
         )
         logger.info(f'Task execution completed: {frame.task_name} ({frame.task_id})')
-        return encoded_body_end(frame.task_name, task, out, spans)
+        return await encoded_body_end_in_slices(
+            frame.task_name,
+            task,
+            out,
+            spans,
+            resolved,
+            asyncio.get_running_loop().time,
+        )
     except BaseException as e:
         return _task_exception_response(frame.task_name, e)
 
