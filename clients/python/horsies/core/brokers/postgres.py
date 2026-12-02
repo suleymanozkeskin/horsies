@@ -1440,9 +1440,12 @@ class PostgresBroker:
         this build's line on a database with no line, records or checks the
         client family, and runs the startup coverage pass: ``Ok(SchemaInstalled)``.
         ``OBSERVE_ONLY`` and ``ASSUME_INITIALIZED`` read the release line only:
-        ``Ok(SchemaInstallNotRun())``. The core keeps a success for the handle,
-        so a later call runs nothing and answers the same; a failure is not
-        kept. A cancel of the caller does not stop the step.
+        ``Ok(SchemaInstallNotRun())``. In every mode, a reading with no settled
+        line that refuses the build is read once more under the install lock
+        in share mode, which waits only while an install holds the lock. The
+        core keeps a success for the handle, so a later call runs nothing and
+        answers the same; a failure is not kept. A cancel of the caller does
+        not stop the step.
 
         Failures (``_schema_install_answer``):
         - ``DatabaseReleaseLineNewer``, ``DatabaseReleaseLineNotYetAdvanced``,

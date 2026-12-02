@@ -21,12 +21,14 @@
 //!   when the database moved past this build's line, the failure is
 //!   [`BrokerError::ReleaseLineAdvanced`] (`RerunError::ReleaseLineAdvanced`
 //!   for a rerun); else it stays as it was.
-//! - Every handle reads the stored line once, at its first operation and
-//!   before any migration, in every schema mode
-//!   ([`check_line_at_first_operation`]); a worker that meets an advance
-//!   request of its own line with no holder withdraws it once the
-//!   abandonment grace passed, and a worker whose line an advance migrates
-//!   to with no holder finishes it.
+//! - Every handle reads the stored line at its first operation and before
+//!   any migration, in every schema mode
+//!   ([`check_line_at_first_operation`]); a reading with no settled line that
+//!   refuses the handle is read again under the install lock in share mode,
+//!   in one transaction, after any install that holds the lock; a worker that
+//!   meets an advance request of its own line with no holder withdraws it
+//!   once the abandonment grace passed, and a worker whose line an advance
+//!   migrates to with no holder finishes it.
 
 use std::fmt;
 use std::num::NonZeroU16;
@@ -41,8 +43,9 @@ mod tests;
 pub(crate) mod upgrade;
 
 pub(crate) use boot::{
-    check_line_at_first_operation, line_verdict_under_install_lock, read_line_on, LineAdmission,
-    LineCheckError, LineCheckMode, LineReading, LineRole, LockedLineVerdict,
+    check_line_at_first_operation, line_verdict_under_install_lock, read_line_in, read_line_on,
+    LineAdmission, LineCheckMode, LineReadError, LineReading, LineRole, LockedLineReadError,
+    LockedLineVerdict,
 };
 // The release line verdict of the monitoring app.
 #[cfg(all(feature = "web", test))]

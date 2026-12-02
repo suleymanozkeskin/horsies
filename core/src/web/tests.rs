@@ -2205,8 +2205,9 @@ async fn sse_route_emits_idle_heartbeat_comments() {
 }
 
 /// An observe-only broker on an empty database runs no DDL and no fleet
-/// gate: its first operation reads the release line once, and the line
-/// refuses it (no settled line admits it), with nothing written.
+/// gate: its first operation reads the release line, again under the
+/// install lock in share mode (no install holds it), and the line refuses
+/// it (no settled line admits it), with nothing written.
 #[tokio::test]
 async fn observe_only_construction_runs_no_ddl_or_fleet_gate() {
     let database = crate::test_support::TestDatabase::create_empty().await;

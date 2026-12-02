@@ -163,6 +163,13 @@
 //!      family row (Python `CompleteInstall`).
 //! 4. Release the lock and check the release.
 //!
+//! The release line check of a first operation
+//! (`crate::broker::release_line::check_line_at_first_operation`) takes the
+//! same lock in share mode, for one transaction
+//! ([`read_line_under_install_lock`]), when its read before the lock found no
+//! settled line and refused the process: the reader waits until no install
+//! holds the lock, and excludes every install while it reads.
+//!
 //! A deadlock (SQLSTATE 40P01) runs the whole install again, at most
 //! [`INSTALL_MAX_ATTEMPTS`] runs in all.
 //!
@@ -204,10 +211,10 @@ use crate::broker::core_rows::{
 use crate::broker::error::{BrokerError, InstallLockFailure};
 use crate::broker::release_line::upgrade::database::{read_lineless_workers_on, ReadFailure};
 use crate::broker::release_line::{
-    line_stage_of_rows, line_verdict_under_install_lock, read_line_on,
-    upgrade_settle_under_install_lock, InstallLineVerdict, LineCheckError, LineReading, LineRole,
-    LineStage, LockedLineVerdict, ReleaseLine, ReleaseLineRefusal, StoredLine, WorkerListReach,
-    RELEASE_LINE, RELEASE_LINE_STAGE,
+    line_stage_of_rows, line_verdict_under_install_lock, read_line_in, read_line_on,
+    upgrade_settle_under_install_lock, InstallLineVerdict, LineReadError, LineReading, LineRole,
+    LineStage, LockedLineReadError, LockedLineVerdict, ReleaseLine, ReleaseLineRefusal, StoredLine,
+    WorkerListReach, RELEASE_LINE, RELEASE_LINE_STAGE,
 };
 use crate::db::{
     CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, PooledConnection,
@@ -1448,11 +1455,15 @@ fn exclusive_admission(stage: LineStage, own: ReleaseLine) -> ExclusiveAdmission
 const INSTALL_LOCK_NAME: &str = "horsies:schema:v1";
 
 /// The longest an installer waits for another installer's lock, then
-/// refuses with a retryable [`InstallLockFailure::WaitBoundReached`].
+/// refuses with a retryable [`InstallLockFailure::WaitBoundReached`]. The
+/// release line check of a first operation waits for an install as long
+/// ([`read_line_under_install_lock`]).
 pub const INSTALL_LOCK_WAIT: Duration = Duration::from_secs(300);
 
 /// The pause between two tries of the install lock. Each try is a
-/// `pg_try_advisory_lock`, so a waiting installer holds no snapshot.
+/// `pg_try_advisory_lock` (`pg_try_advisory_xact_lock_shared` in a
+/// transaction of its own for a reader of the release line), so a waiting
+/// session holds no snapshot.
 const INSTALL_LOCK_POLL: Duration = Duration::from_millis(25);
 
 /// The most runs of the whole install: the first run, and one more after
@@ -1610,6 +1621,17 @@ static TRY_INSTALL_LOCK: TypedStatement = TypedStatement::new(
 static RELEASE_INSTALL_LOCK: TypedStatement = TypedStatement::new(
     "release_install_lock",
     "SELECT pg_advisory_unlock($1) AS released",
+    &[ParameterType::Int8],
+);
+
+/// One try of the install lock in share mode, held to the end of the
+/// transaction; it never waits. Every installer holds the lock in exclusive
+/// mode, as a session lock, so a transaction that holds it in share mode
+/// runs while no install runs; other readers may hold it too. The end of the
+/// transaction frees it, whatever the end: no unlock statement.
+static TRY_INSTALL_LOCK_SHARED_IN_TRANSACTION: TypedStatement = TypedStatement::new(
+    "try_install_lock_shared_in_transaction",
+    "SELECT pg_try_advisory_xact_lock_shared($1) AS acquired",
     &[ParameterType::Int8],
 );
 
@@ -2026,6 +2048,15 @@ fn is_deadlock_refusal(cause: &RefusalCause) -> bool {
 
 fn is_deadlock_code(code: &SqlState) -> bool {
     *code == SqlState::T_R_DEADLOCK_DETECTED
+}
+
+impl From<LineReadError> for SchemaInstallError {
+    fn from(error: LineReadError) -> Self {
+        match error {
+            LineReadError::Statement(failure) => SchemaInstallError::Statement(failure),
+            LineReadError::RowDecode(error) => SchemaInstallError::RowDecode(error),
+        }
+    }
 }
 
 impl From<InstallRefusal> for SchemaInstallError {
@@ -3290,12 +3321,7 @@ async fn check_line_under_lock(
 ) -> Result<ChainSettle, SchemaInstallError> {
     let reading = read_line_on(connection, log, deadline)
         .await
-        .map_err(|error| match error {
-            LineCheckError::Statement(failure) => SchemaInstallError::Statement(failure),
-            LineCheckError::RowDecode(error) => SchemaInstallError::RowDecode(error),
-            LineCheckError::Refused(refusal) => SchemaInstallError::ReleaseLine(refusal),
-            LineCheckError::Changed => SchemaInstallError::ReleaseLineChanged,
-        })?;
+        .map_err(SchemaInstallError::from)?;
     let verdict = match rule {
         InstallLineRule::FirstOperation(role) => {
             match line_verdict_under_install_lock(reading, RELEASE_LINE, role) {
@@ -4192,6 +4218,120 @@ async fn release_lock(
         "released",
     )
     .map_err(SchemaInstallError::from)
+}
+
+/// What one try of [`read_line_under_install_lock`] found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SharedTry {
+    /// The try took the lock and read the line under it.
+    Read(LineReading),
+    /// An install held the lock: nothing was read.
+    InstallHeld,
+}
+
+/// Reads the stored release line once under the install lock in share mode,
+/// on one connection of `pool`: one READ COMMITTED transaction per try
+/// ([`shared_try`]), one try every [`INSTALL_LOCK_POLL`], for at most
+/// `lock.wait`. Writes nothing.
+///
+/// Every installer holds the lock in exclusive mode from before its first
+/// migration to after its last, so the reading is never the state in the
+/// middle of a chain: the chain of every install has ended or stopped, or
+/// has not started. The wait lasts while an install holds the lock. The
+/// lock lives in the transaction of the try only: one transaction keeps one
+/// server connection, also behind a pooler in transaction mode, and its end
+/// frees the lock, whatever the end.
+///
+/// Each try is one unit of caller work: the first shares its deadline with
+/// the checkout, and each later try takes a new one at its start (the wait
+/// between tries is bounded by `lock.wait`, not by a unit).
+///
+/// Errors:
+/// - [`LockedLineReadError::InstallLock`]: installers held the lock for the
+///   whole wait; retryable (the install ends).
+/// - [`LockedLineReadError::Read`]: the checkout, a statement or a row of a
+///   try failed, or a try ran on a connection that an earlier try
+///   discarded.
+pub(crate) async fn read_line_under_install_lock(
+    pool: &CorePool,
+    lock: InstallLockPlan,
+    log: StatementLog,
+) -> Result<LineReading, LockedLineReadError> {
+    let mut deadline = pool.caller_work_deadline();
+    let mut connection = pool
+        .checkout_before(CheckoutClass::Batch, deadline)
+        .await
+        .map_err(|cause| {
+            LockedLineReadError::Read(LineReadError::Statement(StatementFailure::NotSent {
+                statement: TRY_INSTALL_LOCK_SHARED_IN_TRANSACTION.name(),
+                cause: NotSentCause::Checkout(cause),
+            }))
+        })?;
+    let started = Instant::now();
+    loop {
+        let tried = shared_try(&mut connection, lock, log, deadline)
+            .await
+            .map_err(LockedLineReadError::Read)?;
+        match (tried, started.elapsed() >= lock.wait) {
+            (SharedTry::Read(reading), _) => return Ok(reading),
+            (SharedTry::InstallHeld, true) => {
+                return Err(LockedLineReadError::InstallLock { waited: lock.wait })
+            }
+            (SharedTry::InstallHeld, false) => {
+                sleep(INSTALL_LOCK_POLL).await;
+                deadline = pool.caller_work_deadline();
+            }
+        }
+    }
+}
+
+/// One try of [`read_line_under_install_lock`] on `connection`, before
+/// `deadline`: `BEGIN ISOLATION LEVEL READ COMMITTED`, the try of the lock in
+/// share mode ([`TRY_INSTALL_LOCK_SHARED_IN_TRANSACTION`]), the read of the
+/// line in the same transaction when the try took the lock ([`read_line_in`]),
+/// and `ROLLBACK`, which frees the lock. Writes nothing.
+///
+/// A `ROLLBACK` that fails discards the connection; the server then ends
+/// the transaction and its lock when the socket closes. A reading taken
+/// before it stays valid and is returned; after a try that found an install,
+/// the next try meets the discarded connection.
+///
+/// Errors: [`LineReadError`] of `BEGIN`, of the try, or of the read; the
+/// transaction is then dropped, which discards the connection.
+async fn shared_try(
+    connection: &mut PooledConnection,
+    lock: InstallLockPlan,
+    log: StatementLog,
+    deadline: WorkDeadline,
+) -> Result<SharedTry, LineReadError> {
+    let statement = &TRY_INSTALL_LOCK_SHARED_IN_TRANSACTION;
+    let mut transaction = connection
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .map_err(LineReadError::Statement)?;
+    let rows = query_in(
+        &mut transaction,
+        log,
+        &statement.bind().value(&lock.key).finish(),
+        deadline,
+    )
+    .await
+    .map_err(LineReadError::Statement)?;
+    let row = one_row(rows, statement).map_err(LineReadError::RowDecode)?;
+    let acquired: bool = column(&row, statement, "acquired").map_err(LineReadError::RowDecode)?;
+    let tried = match acquired {
+        true => SharedTry::Read(read_line_in(&mut transaction, log, deadline).await?),
+        false => SharedTry::InstallHeld,
+    };
+    match transaction.rollback(deadline).await {
+        RollbackOutcome::RolledBack => {}
+        RollbackOutcome::ConnectionDiscarded(reason) => tracing::warn!(
+            reason = ?reason,
+            "the read transaction under the schema install lock did not roll back; the \
+             connection is discarded, and the server ends the transaction and its lock",
+        ),
+    }
+    Ok(tried)
 }
 
 #[cfg(test)]

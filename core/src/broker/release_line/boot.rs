@@ -1,15 +1,24 @@
-//! The release line check at the first operation of a handle: one read of
-//! the stored line before any migration, in every schema mode, and the
-//! withdraw of an abandoned advance request by a worker.
+//! The release line check at the first operation of a handle: a read of the
+//! stored line before any migration, in every schema mode (a reading with no
+//! settled line that refuses the process is read once more under the install
+//! lock in share mode), and the judgement of a worker of an advance request
+//! of its own line.
 //!
 //! - [`line_verdict`] is the decision, pure: what a process of line `own`
 //!   does for what it read, by its role ([`LineRole`]) and by whether its
 //!   schema mode installs ([`LineCheckMode`]).
 //! - [`check_line_at_first_operation`] reads the line
 //!   (`horsies_release_line_state()`), applies the decision, and runs the
-//!   withdraw of a worker. It never waits for a change of the line: every
-//!   refusal is at once. The loop runs over a [`LineCheckPort`], the read and
-//!   the withdraw.
+//!   judgement of a worker. A reading with no settled line that refuses the
+//!   process is not final ([`reading_before_lock`]): a first install that
+//!   holds the install lock creates the migration bookkeeping table with its
+//!   first migration and settles the line only with its last. The check then
+//!   reads the line again under the install lock in share mode, in one
+//!   transaction ([`read_line_under_install_lock`]), which waits while an
+//!   install holds the lock, and that reading decides. The check never waits
+//!   for a change of a stored line: the refusal of a stored stage is at once.
+//!   The loop runs over a [`LineCheckPort`]: the read, the read under the
+//!   install lock, and the judgement.
 //! - [`line_verdict_under_install_lock`] is the same decision for the read
 //!   that an install runs again under the install lock, before its first
 //!   migration: a line that another installer settled while this install
@@ -38,21 +47,25 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 
-use crate::broker::core_rows::{column, one_row, query_on, RowDecodeError, StatementLog};
+use crate::broker::core_rows::{column, one_row, query_in, query_on, RowDecodeError, StatementLog};
+use crate::broker::error::InstallLockFailure;
+use crate::broker::migrations::{read_line_under_install_lock, InstallLockPlan};
 use crate::broker::release_line::{names_a_missing_object, LineStage, ReleaseLine};
 use crate::db::{
-    CheckoutClass, CorePool, ParameterType, PooledConnection, Row, StatementFailure,
+    CheckoutClass, CorePool, ParameterType, PooledConnection, Row, StatementFailure, Transaction,
     TypedStatement, WorkDeadline,
 };
 
 #[cfg(test)]
 mod tests;
 
-/// The most reads of the line in one check. A withdraw that answers
-/// `NOT_REQUESTED` means that the stored line changed after the read (an
-/// other worker withdrew first, or a new advance replaced the request): the
-/// check reads it once more. A second change in that time ends the check
-/// with [`LineCheckError::Changed`], which a later start reads again.
+/// The most reads of the line before the install lock in one check; each
+/// can be followed by one read under the install lock
+/// ([`reading_before_lock`]). A withdraw that answers `NOT_REQUESTED` means
+/// that the stored line changed after the read (an other worker withdrew
+/// first, or a new advance replaced the request): the check reads it once
+/// more. A second change in that time ends the check with
+/// [`LineCheckError::Changed`], which a later start reads again.
 pub(crate) const LINE_CHECK_READS: u32 = 2;
 
 /// `horsies_release_line_state()`: the stage columns and whether the
@@ -187,7 +200,9 @@ pub(crate) enum LineCheckMode {
     NoInstall,
 }
 
-/// Why the line refuses a process. Not retryable: one read, no wait; the
+/// Why the line refuses a process. Not retryable: the refusal of a stored
+/// stage is at once, and a reading with no settled line refuses only after
+/// its read under the install lock, when no install holds the lock; the
 /// same build is refused until the stored line changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ReleaseLineRefusal {
@@ -442,6 +457,56 @@ fn newer(stored: LineStage, own: ReleaseLine) -> StageVerdict {
     })
 }
 
+/// Whether a reading of the line before the install lock decides the check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReadingBeforeLock {
+    /// The verdict of the reading ([`line_verdict`]) decides.
+    Decides,
+    /// No line has settled, and the verdict refuses the process. A first
+    /// install can hold the install lock in its chain: the chain creates the
+    /// migration bookkeeping table with its first migration, the release line
+    /// table with migration 1012, and settles the line only in the
+    /// transaction of its last migration. The check reads the line again under
+    /// the install lock in share mode, and that reading decides.
+    ReadAgainUnderLock,
+}
+
+/// Whether `reading`, read before the install lock, decides the check of a
+/// process of line `own` in `role` and `mode`. Pure.
+///
+/// - A stored stage decides, as before: it changes only by an advance or a
+///   withdraw, its refusal is at once, and a request of a worker's line,
+///   with a live holder or with none, goes to the worker's judgement
+///   ([`LineVerdict::JudgeHeld`], [`LineVerdict::JudgeAbandoned`]).
+/// - A reading with no settled line ([`LineReading::NoSchema`],
+///   [`LineReading::SchemaBeforeLine`], [`LineReading::NotSettled`]) decides
+///   when its verdict admits the process: an install continues, and its own
+///   read under the install lock decides before its first migration.
+/// - The same reading does not decide when its verdict refuses the process
+///   (a schema before the release line; no settled line for a process that
+///   does not install): an install that holds the lock may settle the line
+///   at its end.
+fn reading_before_lock(
+    reading: LineReading,
+    own: ReleaseLine,
+    role: LineRole,
+    mode: LineCheckMode,
+) -> ReadingBeforeLock {
+    let verdict = line_verdict(reading, own, role, mode);
+    match reading {
+        LineReading::Stored { .. } => ReadingBeforeLock::Decides,
+        LineReading::NoSchema | LineReading::SchemaBeforeLine | LineReading::NotSettled => {
+            match verdict {
+                LineVerdict::Refuse(_) => ReadingBeforeLock::ReadAgainUnderLock,
+                LineVerdict::Current
+                | LineVerdict::JudgeAbandoned { .. }
+                | LineVerdict::JudgeHeld { .. }
+                | LineVerdict::FinishAdvance { .. } => ReadingBeforeLock::Decides,
+            }
+        }
+    }
+}
+
 /// The answer of `horsies_withdraw_line_advance`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WithdrawAnswer {
@@ -541,6 +606,15 @@ pub(crate) enum LineCheckError {
          {LINE_CHECK_READS} reads); nothing was written; a later check reads the line again"
     )]
     Changed,
+    /// The read under the install lock did not run: installers held the
+    /// lock for the whole wait `waited`. Nothing was written. Retryable: the
+    /// install ends.
+    #[error(
+        "the release line check: schema install lock: installers held the lock for the whole \
+         wait of {} s",
+        waited.as_secs()
+    )]
+    InstallLock { waited: std::time::Duration },
     /// A statement failed.
     #[error("the release line check: {0}")]
     Statement(StatementFailure),
@@ -554,19 +628,84 @@ impl From<LineCheckError> for crate::broker::error::BrokerError {
         match error {
             LineCheckError::Refused(refusal) => Self::ReleaseLine(refusal),
             LineCheckError::Changed => Self::ReleaseLineChanged,
+            LineCheckError::InstallLock { waited } => {
+                Self::InstallLock(InstallLockFailure::WaitBoundReached { waited })
+            }
             LineCheckError::Statement(failure) => Self::Statement(failure),
             LineCheckError::RowDecode(error) => Self::RowDecode(error),
         }
     }
 }
 
-/// The read and the withdraw of one check: the database of a handle
+/// Why one read of the stored line failed. Nothing was written.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum LineReadError {
+    /// A statement of the read failed.
+    #[error("the release line read: {0}")]
+    Statement(StatementFailure),
+    /// A row of the read does not decode.
+    #[error("the release line read: {0}")]
+    RowDecode(RowDecodeError),
+}
+
+impl From<LineReadError> for LineCheckError {
+    fn from(error: LineReadError) -> Self {
+        match error {
+            LineReadError::Statement(failure) => LineCheckError::Statement(failure),
+            LineReadError::RowDecode(error) => LineCheckError::RowDecode(error),
+        }
+    }
+}
+
+impl From<LineReadError> for crate::broker::error::BrokerError {
+    fn from(error: LineReadError) -> Self {
+        match error {
+            LineReadError::Statement(failure) => Self::Statement(failure),
+            LineReadError::RowDecode(error) => Self::RowDecode(error),
+        }
+    }
+}
+
+/// Why the read of the stored line under the install lock in share mode
+/// failed. Nothing was written.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum LockedLineReadError {
+    /// Installers held the install lock for the whole wait `waited`.
+    /// Retryable: the install ends.
+    #[error(
+        "the release line read: schema install lock: installers held the lock for the whole \
+         wait of {} s",
+        waited.as_secs()
+    )]
+    InstallLock { waited: std::time::Duration },
+    /// The checkout, a statement of a try or of the read, or a row failed.
+    #[error("{0}")]
+    Read(LineReadError),
+}
+
+impl From<LockedLineReadError> for LineCheckError {
+    fn from(error: LockedLineReadError) -> Self {
+        match error {
+            LockedLineReadError::InstallLock { waited } => LineCheckError::InstallLock { waited },
+            LockedLineReadError::Read(error) => LineCheckError::from(error),
+        }
+    }
+}
+
+/// The reads and the judgement of one check: the database of a handle
 /// ([`PoolLineCheck`]), or a script in a test.
 trait LineCheckPort {
     /// One read of the stored line.
     ///
-    /// Errors: [`LineCheckError::Statement`], [`LineCheckError::RowDecode`].
-    async fn read(&self) -> Result<LineReading, LineCheckError>;
+    /// Errors: [`LineReadError`].
+    async fn read(&self) -> Result<LineReading, LineReadError>;
+
+    /// One read of the stored line under the install lock in share mode: it
+    /// waits while an install holds the lock, so the reading is not the
+    /// state in the middle of a chain.
+    ///
+    /// Errors: [`LockedLineReadError`].
+    async fn read_under_install_lock(&self) -> Result<LineReading, LockedLineReadError>;
 
     /// The judgement of the request to `to` with no holder: the record of
     /// the first read with no holder, or the withdraw after
@@ -576,30 +715,44 @@ trait LineCheckPort {
     async fn withdraw_abandoned(&self, to: ReleaseLine) -> Result<AbandonedAnswer, LineCheckError>;
 }
 
-/// The read and the withdraw on `pool`, each before `deadline` (one deadline
-/// for every statement of the check).
+/// The reads and the judgement on `pool`, and the install lock `lock` of the
+/// read under it. Each read and each judgement is one unit of caller work
+/// with a deadline of its own, taken at its start: a wait under the install
+/// lock can outlast any deadline taken before it, so no statement after it
+/// runs on an older deadline.
 struct PoolLineCheck<'a> {
     pool: &'a CorePool,
-    deadline: WorkDeadline,
+    lock: InstallLockPlan,
+    log: StatementLog,
 }
 
 impl LineCheckPort for PoolLineCheck<'_> {
-    async fn read(&self) -> Result<LineReading, LineCheckError> {
-        read_line(self.pool, self.deadline).await
+    async fn read(&self) -> Result<LineReading, LineReadError> {
+        read_line(self.pool, self.pool.caller_work_deadline()).await
+    }
+
+    async fn read_under_install_lock(&self) -> Result<LineReading, LockedLineReadError> {
+        read_line_under_install_lock(self.pool, self.lock, self.log).await
     }
 
     async fn withdraw_abandoned(&self, to: ReleaseLine) -> Result<AbandonedAnswer, LineCheckError> {
-        withdraw_abandoned(self.pool, to, self.deadline).await
+        withdraw_abandoned(self.pool, to, self.pool.caller_work_deadline()).await
     }
 }
 
 /// The check of a process of line `own` in `role` and `mode` on `pool`,
-/// within `deadline` (one deadline for every statement of the check).
+/// with the install lock `lock` for the read under it, and the statement
+/// log `log` of that read.
 ///
-/// Reads the line, at most [`LINE_CHECK_READS`] times. Writes only the
+/// Reads the line, at most [`LINE_CHECK_READS`] times before the install
+/// lock, each followed by one read under the install lock when the reading
+/// does not decide ([`reading_before_lock`]). Each read and the judgement
+/// take a new deadline at their start ([`PoolLineCheck`]). Writes only the
 /// judgement of a request of a worker's line by that worker
 /// ([`LineVerdict::JudgeAbandoned`], [`LineVerdict::JudgeHeld`]). Never
-/// waits for a change of the line.
+/// waits for a change of a stored line; waits for the install lock only
+/// after a reading with no settled line that refuses the process, at most
+/// the wait bound of `lock`.
 /// Answers [`LineAdmission::FinishAdvance`] only to an installing worker;
 /// the caller then finishes the advance in place of its install.
 ///
@@ -611,14 +764,35 @@ pub(crate) async fn check_line_at_first_operation(
     own: ReleaseLine,
     role: LineRole,
     mode: LineCheckMode,
-    deadline: WorkDeadline,
+    lock: InstallLockPlan,
+    log: StatementLog,
 ) -> Result<LineAdmission, LineCheckError> {
-    run_line_check(&PoolLineCheck { pool, deadline }, own, role, mode).await
+    let port = PoolLineCheck { pool, lock, log };
+    run_line_check(&port, own, role, mode).await
+}
+
+/// The reading that decides one pass of the check over `port`: the read
+/// before the install lock, and, when that reading does not decide
+/// ([`reading_before_lock`]), the read under the install lock in its place.
+///
+/// Errors: the first error of `port`.
+async fn deciding_reading<P: LineCheckPort>(
+    port: &P,
+    own: ReleaseLine,
+    role: LineRole,
+    mode: LineCheckMode,
+) -> Result<LineReading, LineCheckError> {
+    let reading = port.read().await?;
+    match reading_before_lock(reading, own, role, mode) {
+        ReadingBeforeLock::Decides => Ok(reading),
+        ReadingBeforeLock::ReadAgainUnderLock => Ok(port.read_under_install_lock().await?),
+    }
 }
 
 /// The loop of [`check_line_at_first_operation`] over `port`: at most
-/// [`LINE_CHECK_READS`] reads, each followed by the judgement that its
-/// verdict asks for.
+/// [`LINE_CHECK_READS`] passes, each a reading that decides
+/// ([`deciding_reading`]) followed by the judgement that its verdict asks
+/// for.
 ///
 /// - `Current` after a read: [`LineAdmission::Current`].
 /// - `FinishAdvance` after a read: [`LineAdmission::FinishAdvance`].
@@ -641,7 +815,7 @@ async fn run_line_check<P: LineCheckPort>(
     mode: LineCheckMode,
 ) -> Result<LineAdmission, LineCheckError> {
     for _read in 0..LINE_CHECK_READS {
-        let reading = port.read().await?;
+        let reading = deciding_reading(port, own, role, mode).await?;
         let to = match line_verdict(reading, own, role, mode) {
             LineVerdict::Current => return Ok(LineAdmission::Current),
             LineVerdict::FinishAdvance { from } => {
@@ -750,21 +924,20 @@ pub(crate) fn line_verdict_under_install_lock(
 /// [`LineReading::SchemaBeforeLine`], by a second read of the catalog
 /// ([`MIGRATION_LEDGER_PRESENCE`]) within the same deadline.
 ///
-/// Errors: [`LineCheckError::Statement`] for every other failure,
-/// [`LineCheckError::RowDecode`].
-async fn read_line(pool: &CorePool, deadline: WorkDeadline) -> Result<LineReading, LineCheckError> {
+/// Errors: [`LineReadError`].
+async fn read_line(pool: &CorePool, deadline: WorkDeadline) -> Result<LineReading, LineReadError> {
     let bound = RELEASE_LINE_READING.bind().finish();
     match pool.query(CheckoutClass::Batch, &bound, deadline).await {
-        Ok(rows) => line_reading_of_rows(&rows).map_err(LineCheckError::RowDecode),
+        Ok(rows) => line_reading_of_rows(&rows).map_err(LineReadError::RowDecode),
         Err(failure) if names_a_missing_object(&failure) => {
             let ledger = MIGRATION_LEDGER_PRESENCE.bind().finish();
             let rows = pool
                 .query(CheckoutClass::Batch, &ledger, deadline)
                 .await
-                .map_err(LineCheckError::Statement)?;
-            reading_without_line_table(&rows).map_err(LineCheckError::RowDecode)
+                .map_err(LineReadError::Statement)?;
+            reading_without_line_table(&rows).map_err(LineReadError::RowDecode)
         }
-        Err(failure) => Err(LineCheckError::Statement(failure)),
+        Err(failure) => Err(LineReadError::Statement(failure)),
     }
 }
 
@@ -786,23 +959,69 @@ pub(crate) async fn read_line_reading(
 /// of [`read_line`] on a connection that the caller holds (the install
 /// lock session, the advance holder session).
 ///
-/// Errors: [`LineCheckError::Statement`], [`LineCheckError::RowDecode`].
+/// Errors: [`LineReadError`].
 pub(crate) async fn read_line_on(
     connection: &mut PooledConnection,
     log: StatementLog,
     deadline: WorkDeadline,
-) -> Result<LineReading, LineCheckError> {
+) -> Result<LineReading, LineReadError> {
     let bound = RELEASE_LINE_READING.bind().finish();
     match query_on(connection, log, &bound, deadline).await {
-        Ok(rows) => line_reading_of_rows(&rows).map_err(LineCheckError::RowDecode),
+        Ok(rows) => line_reading_of_rows(&rows).map_err(LineReadError::RowDecode),
         Err(failure) if names_a_missing_object(&failure) => {
             let ledger = MIGRATION_LEDGER_PRESENCE.bind().finish();
             let rows = query_on(connection, log, &ledger, deadline)
                 .await
-                .map_err(LineCheckError::Statement)?;
-            reading_without_line_table(&rows).map_err(LineCheckError::RowDecode)
+                .map_err(LineReadError::Statement)?;
+            reading_without_line_table(&rows).map_err(LineReadError::RowDecode)
         }
-        Err(failure) => Err(LineCheckError::Statement(failure)),
+        Err(failure) => Err(LineReadError::Statement(failure)),
+    }
+}
+
+/// Whether `horsies_release_line_state()` and the migration bookkeeping
+/// table (`horsies_migrations`) exist in the current schema. No parameter;
+/// one row. A read in a transaction runs it first: a call of a missing
+/// function aborts the transaction.
+static RELEASE_LINE_PRESENCE: TypedStatement = TypedStatement::new(
+    "release_line_presence",
+    "SELECT to_regprocedure('horsies_release_line_state()') IS NOT NULL AS line_state,
+            to_regclass('horsies_migrations') IS NOT NULL AS ledger",
+    &[],
+);
+
+/// One read of the stored line in `transaction` before `deadline`: the
+/// presence of `horsies_release_line_state()` and of the bookkeeping table
+/// ([`RELEASE_LINE_PRESENCE`]), then, when the function exists, the stage
+/// ([`RELEASE_LINE_READING`]). With no function the reading is
+/// [`LineReading::NoSchema`] or [`LineReading::SchemaBeforeLine`], by the
+/// bookkeeping table, as in [`read_line`]. In READ COMMITTED each statement
+/// takes a new snapshot. Reads only.
+///
+/// Errors: [`LineReadError`]; the transaction is then aborted or its
+/// connection discarded.
+pub(crate) async fn read_line_in(
+    transaction: &mut Transaction<'_>,
+    log: StatementLog,
+    deadline: WorkDeadline,
+) -> Result<LineReading, LineReadError> {
+    let presence = &RELEASE_LINE_PRESENCE;
+    let rows = query_in(transaction, log, &presence.bind().finish(), deadline)
+        .await
+        .map_err(LineReadError::Statement)?;
+    let row = one_row(rows, presence).map_err(LineReadError::RowDecode)?;
+    let line_state: bool =
+        column(&row, presence, "line_state").map_err(LineReadError::RowDecode)?;
+    let ledger: bool = column(&row, presence, "ledger").map_err(LineReadError::RowDecode)?;
+    match line_state {
+        true => {
+            let bound = RELEASE_LINE_READING.bind().finish();
+            let rows = query_in(transaction, log, &bound, deadline)
+                .await
+                .map_err(LineReadError::Statement)?;
+            line_reading_of_rows(&rows).map_err(LineReadError::RowDecode)
+        }
+        false => Ok(reading_of_ledger(ledger)),
     }
 }
 
@@ -815,9 +1034,7 @@ pub(crate) static MIGRATION_LEDGER_PRESENCE: TypedStatement = TypedStatement::ne
 );
 
 /// The reading of a database with no `horsies_release_line_state`, from
-/// the row of [`MIGRATION_LEDGER_PRESENCE`]: the bookkeeping table is
-/// [`LineReading::SchemaBeforeLine`], no table is [`LineReading::NoSchema`].
-/// Pure.
+/// the row of [`MIGRATION_LEDGER_PRESENCE`] ([`reading_of_ledger`]). Pure.
 ///
 /// Errors: no row, or a column that does not decode.
 pub(crate) fn reading_without_line_table(rows: &[Row]) -> Result<LineReading, RowDecodeError> {
@@ -829,10 +1046,18 @@ pub(crate) fn reading_without_line_table(rows: &[Row]) -> Result<LineReading, Ro
         });
     };
     let ledger: bool = column(row, statement, "ledger")?;
-    Ok(match ledger {
+    Ok(reading_of_ledger(ledger))
+}
+
+/// The reading of a database with no `horsies_release_line_state`, by
+/// whether it has the migration bookkeeping table: the table is
+/// [`LineReading::SchemaBeforeLine`], no table is [`LineReading::NoSchema`].
+/// Pure.
+fn reading_of_ledger(ledger: bool) -> LineReading {
+    match ledger {
         true => LineReading::SchemaBeforeLine,
         false => LineReading::NoSchema,
-    })
+    }
 }
 
 /// The reading of the rows of [`RELEASE_LINE_READING`]: no row is

@@ -41,6 +41,32 @@ there is no migration contract between pre-1.0 versions.
   `LocalTaken::none()` for a caller that runs no task), a breaking change
   for code that builds the request. The claim pass of the Python binding
   sends `LocalTaken::none()`.
+- **Core: a first operation that meets an install in progress waits for
+  it.** A first install holds the install lock from migration 1000, which
+  creates `horsies_migrations`, to the transaction of its last migration,
+  which settles the release line. The release line check at the first
+  operation reads the line before the install lock. A reading there that
+  finds no settled line and refuses the process (the bookkeeping table and
+  no release line table; or, for an `ObserveOnly` or `AssumeInitialized`
+  handle, no settled line) no longer decides: the check reads the line again
+  in one transaction that holds the install lock in share mode
+  (`pg_try_advisory_xact_lock_shared`, one try every 25 ms), and that reading
+  decides. The check waits only while an install holds the lock, at most
+  `INSTALL_LOCK_WAIT` (300 s, the wait of an installer); then it fails with
+  `BrokerError::InstallLock` (`WaitBoundReached`, retryable). The lock lives
+  in that transaction only, so the read works through a pooler in
+  transaction mode and leaves no lock behind.
+  - Admitted: an installing process in every order (before, one that read
+    the catalog while another process ran its chain was refused with
+    `RELEASE_LINE_NOT_YET_ADVANCED`); a process that does not install and
+    reads while an install holds the lock (admitted when that install
+    settles the line).
+  - Still refused: a process that does not install and reads before any
+    install holds the lock (an empty database or no settled line); and,
+    when no install holds the lock, a schema before the release line (every
+    process; `horsies upgrade` installs into it) and a line table with no
+    row (a process that does not install).
+  - A stored stage still refuses at once.
 
 - **One schema install call (Python, Rust, TypeScript). Breaking: the Rust
   database ping no longer installs the schema,

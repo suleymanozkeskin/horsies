@@ -314,8 +314,10 @@ pub enum BrokerError {
     },
 
     /// The stored release line refused this process at the first operation
-    /// of its handle, before any migration: one read, no wait. Nothing was
-    /// written. A refusal of a line that the database does not admit yet is
+    /// of its handle, before any migration. A stored stage refuses at once;
+    /// a reading with no settled line refuses after one more read under the
+    /// install lock in share mode, which waits only while an install holds
+    /// the lock. Nothing was written. A refusal of a line that the database does not admit yet is
     /// retryable, as the same refusal of the write fence: a later operation
     /// reads the line again and succeeds after the advance settles. A newer
     /// database and an advance away from this build's line are not
