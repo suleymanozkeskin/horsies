@@ -2832,3 +2832,27 @@ command = "cargo test -p horsies-test-worker --test child_model -- a_crash_in_th
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_ostart_rs_" }
+
+[[check]]
+id = "beat-writer-on-own-thread"
+file = "core/src/worker/runner_beats.rs"
+find = '    let _detached = std::thread::Builder::new()'
+replace = '''    let run = tokio::spawn(run);
+    let run = async move {
+        let _ended = run.await;
+    };
+    let _detached = std::thread::Builder::new()'''
+command = 'cargo test -p horsies-core --lib -- worker::runner_beats::beat_writer_tests::beats_land_one_interval_apart_while_the_launching_runtime_is_blocked'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_beatiso_" }
+
+[[check]]
+id = "beat-connection-on-writer-runtime"
+file = "core/src/worker/runner_beats.rs"
+find = '    Ok(CorePool::on_checkout_runtime(plan, Arc::new(connect)))'
+replace = '    Ok(CorePool::new(plan, Arc::new(connect)))'
+command = 'cargo test -p horsies-core --lib -- worker::runner_beats::beat_writer_tests::the_beat_connection_ends_with_the_runtime_that_opened_it'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_beatiso_" }

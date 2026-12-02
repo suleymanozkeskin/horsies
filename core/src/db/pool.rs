@@ -29,6 +29,9 @@
 //!   warning is `OutcomeUnknown`
 //!   ([`UnknownOutcomeCause::ReplicationWaitCancelled`]), never a confirmed
 //!   commit.
+//! - A pool opens and drives its connections on the runtime of the process,
+//!   or on the runtime of its checkouts ([`ConnectionHome`]): the runner
+//!   heartbeat pool, whose writer has a thread and a runtime of its own.
 
 use std::fmt;
 use std::num::NonZeroU32;
@@ -434,12 +437,31 @@ fn hand_out(idle_ping: IdlePing, state: ConnectionState, now: Instant) -> HandOu
     }
 }
 
+/// The runtime on which a pool opens its connections and runs the task that
+/// drives each of them. A tokio-postgres connection lives only while that
+/// task lives, and its socket belongs to that runtime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ConnectionHome {
+    /// The runtime of the process ([`crate::process_runtime`]): a connection
+    /// serves every runtime and thread of the process, and outlives the
+    /// runtime of the caller that opened it.
+    ProcessRuntime,
+    /// The runtime of the checkout that opens the connection: no work on
+    /// another runtime can delay its I/O, and the connection ends with that
+    /// runtime. Only for a pool that one runtime alone checks out from (the
+    /// runner heartbeat writer, on its own thread). Such a pool keeps no
+    /// connection open ([`KeptOpen::NoConnections`]): no runtime of its
+    /// checkouts runs when it is built.
+    CheckoutRuntime,
+}
+
 /// Creates and recycles connections for one pool.
 pub(crate) struct CoreManager {
     plan: Arc<ConnectPlan>,
     idle_ping: IdlePing,
     max_age: ConnectionAge,
     protocol: StatementProtocol,
+    home: ConnectionHome,
 }
 
 impl Manager for CoreManager {
@@ -448,8 +470,14 @@ impl Manager for CoreManager {
 
     async fn create(&self) -> Result<CoreConnection, ConnectError> {
         let notices = ConnectionNotices::new();
-        let (client, driver) =
-            open_on_process_runtime(Arc::clone(&self.plan), notices.clone()).await?;
+        let (client, driver) = match self.home {
+            ConnectionHome::ProcessRuntime => {
+                open_on_process_runtime(Arc::clone(&self.plan), notices.clone()).await?
+            }
+            ConnectionHome::CheckoutRuntime => {
+                open_on_checkout_runtime(&self.plan, notices.clone()).await?
+            }
+        };
         let abort = driver.abort_handle();
         // Dropping the wrapper on a failed setup aborts the driver task.
         let client = ClientWrapper::new(client, driver);
@@ -590,8 +618,46 @@ async fn open_missing(
     Ok(())
 }
 
+/// Start the task that keeps the connections of `plan` open in `pool`
+/// (`keep_open`), when the plan keeps any. It runs on the process runtime,
+/// as the connections it keeps. When that runtime cannot be used, no
+/// connection can open either: each checkout names the refusal, and this
+/// logs it.
+///
+/// # Panics
+///
+/// For a pool on the runtime of its checkouts that keeps connections open:
+/// a defect of its builder ([`CorePool::on_checkout_runtime`]).
+fn start_keeper(pool: &Pool<CoreManager>, plan: &PoolPlan, home: ConnectionHome) {
+    let kept = match (plan.sizing.kept_open(), home) {
+        (KeptOpen::NoConnections, _) => return,
+        (KeptOpen::Connections(kept), ConnectionHome::ProcessRuntime) => kept,
+        (KeptOpen::Connections(kept), ConnectionHome::CheckoutRuntime) => panic!(
+            "the {} pool would keep {kept} connections open on the runtime of its checkouts, \
+             which does not run when the pool is built",
+            plan.role,
+        ),
+    };
+    match spawn_on_process_runtime(keep_open(
+        pool.weak(),
+        kept,
+        checkout_timeouts(plan.checkout_wait),
+        plan.role,
+    )) {
+        Ok(_keeper) => {}
+        Err(refusal) => {
+            tracing::warn!(
+                target: LOG_TARGET,
+                role = ?plan.role,
+                %refusal,
+                "the pool keeps no connection open: the process runtime cannot be used",
+            );
+        }
+    }
+}
+
 /// Open a connection of `plan` and start its driver, both on the runtime of
-/// the process ([`crate::process_runtime`]): the socket belongs to the
+/// the process ([`ConnectionHome::ProcessRuntime`]): the socket belongs to the
 /// runtime that opened it, and the connection lives while its driver runs,
 /// so the connection serves every runtime of the process and outlives the
 /// runtime of the caller. The driver writes the notices of the connection
@@ -623,6 +689,22 @@ async fn open_on_process_runtime(
             Err(join) => unreachable!("the process runtime cancelled a connect: {join}"),
         },
     }
+}
+
+/// Open a connection of `plan` and start its driver, both on the runtime of
+/// the calling task ([`ConnectionHome::CheckoutRuntime`]): the connection
+/// ends with that runtime. The driver writes the notices of the connection
+/// into `notices`. A caller that drops this future before it ends drops the
+/// connection it was opening. The open is boxed: its future is deep, and
+/// inline it would be part of the layout of every checkout future.
+///
+/// Errors: the [`ConnectError`] of the attempt; nothing was connected.
+async fn open_on_checkout_runtime(
+    plan: &ConnectPlan,
+    notices: ConnectionNotices,
+) -> Result<(tokio_postgres::Client, JoinHandle<()>), ConnectError> {
+    let (client, connection) = Box::pin(open_connection(plan)).await?;
+    Ok((client, tokio::spawn(drive_connection(connection, notices))))
 }
 
 /// Drives one pooled connection until it closes.
@@ -684,16 +766,36 @@ pub struct CorePool {
 }
 
 impl CorePool {
-    /// Builds a pool. Does no I/O: connections open at checkout. A plan that
-    /// keeps connections open ([`KeptOpen::Connections`]) also starts the
-    /// task that opens them (`keep_open`), on the current tokio runtime: it
-    /// must be built inside one.
+    /// Builds a pool whose connections open and run on the process runtime
+    /// ([`crate::process_runtime`]). Does no I/O: connections open at
+    /// checkout. A plan that keeps connections open
+    /// ([`KeptOpen::Connections`]) also starts the task that opens them
+    /// (`keep_open`), on the process runtime.
     pub fn new(plan: PoolPlan, connect: Arc<ConnectPlan>) -> CorePool {
+        CorePool::with_home(plan, connect, ConnectionHome::ProcessRuntime)
+    }
+
+    /// Builds a pool whose connections open and run on the runtime of the
+    /// checkout that opens them ([`ConnectionHome::CheckoutRuntime`]): a
+    /// pool that one runtime alone checks out from. Does no I/O.
+    ///
+    /// # Panics
+    ///
+    /// When `plan` keeps connections open ([`KeptOpen::Connections`]): a
+    /// defect of the caller, since no runtime of the checkouts runs when the
+    /// pool is built.
+    pub(crate) fn on_checkout_runtime(plan: PoolPlan, connect: Arc<ConnectPlan>) -> CorePool {
+        CorePool::with_home(plan, connect, ConnectionHome::CheckoutRuntime)
+    }
+
+    /// [`CorePool::new`] with the connections on `home`.
+    fn with_home(plan: PoolPlan, connect: Arc<ConnectPlan>, home: ConnectionHome) -> CorePool {
         let manager = CoreManager {
             plan: Arc::clone(&connect),
             idle_ping: plan.idle_ping,
             max_age: plan.max_age,
             protocol: plan.protocol,
+            home,
         };
         let config = PoolConfig {
             max_size: usize::try_from(plan.sizing.size()).unwrap_or(usize::MAX),
@@ -718,30 +820,7 @@ impl CorePool {
                 )),
             },
         };
-        match plan.sizing.kept_open() {
-            KeptOpen::NoConnections => {}
-            KeptOpen::Connections(kept) => {
-                // On the process runtime, as the connections it keeps. When
-                // that runtime cannot be used, no connection can open either:
-                // each checkout names the refusal.
-                match spawn_on_process_runtime(keep_open(
-                    pool.weak(),
-                    kept,
-                    checkout_timeouts(plan.checkout_wait),
-                    plan.role,
-                )) {
-                    Ok(_keeper) => {}
-                    Err(refusal) => {
-                        tracing::warn!(
-                            target: LOG_TARGET,
-                            role = ?plan.role,
-                            %refusal,
-                            "the pool keeps no connection open: the process runtime cannot be used",
-                        );
-                    }
-                }
-            }
-        }
+        start_keeper(&pool, &plan, home);
         CorePool {
             pool,
             deadlines: PoolDeadlines {
