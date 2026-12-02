@@ -8,7 +8,7 @@
 //! holds its thread for longer than that limit.
 
 use std::future::Future;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
@@ -19,11 +19,13 @@ use uuid::Uuid;
 use super::cancel_tests::{
     async_task, async_work, context_with, dispatch, returns_one, shared_run_frame, LONG_TIMEOUT_MS,
 };
+use super::run::result_end;
 use super::run_work::{entry_counts, in_end_path, RunCancelSignal, RunScope, Watched};
 use super::seats::{serve_shared_async, PollWatch, TaskServeEnd};
 use super::start_tests::{remove_task, seed_claimed};
 use crate::core::task::fencing::TaskAttempt;
 use crate::core::task::fn_trait::{AsyncTaskFn, RawTaskResult};
+use crate::core::task::result::TaskResult;
 use crate::events::{AttemptNumber, MaxRetries};
 use crate::test_support::migrated_pool;
 use crate::worker::executor::protocol::{
@@ -148,6 +150,48 @@ async fn a_timer_of_another_task_fires_on_time_while_a_body_is_in_its_end_path()
     assert!(
         fired_at < LATEST_FIRE,
         "the timer of {TIMER:?} fired after {fired_at:?}"
+    );
+}
+
+/// On a runtime with one worker thread, the 200 ms timer of another run
+/// fires while the end of a 64 MiB result runs: `result_end` under
+/// `in_end_path` leaves the worker. The end repeats until the timer fired, up
+/// to a bound; a worker that the end holds lets the end repeat to its bound
+/// with the timer unfired.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn the_timer_of_another_run_fires_during_the_end_of_a_64_mib_result() {
+    const OTHER_RUN_DEADLINE: Duration = Duration::from_millis(200);
+    const RESULT_TEXT_BYTES: usize = 64 << 20;
+    const MOST_ENDS: u32 = 50;
+    let fired = Arc::new(AtomicBool::new(false));
+    let deadline = {
+        let fired = Arc::clone(&fired);
+        tokio::spawn(async move {
+            tokio::time::sleep(OTHER_RUN_DEADLINE).await;
+            fired.store(true, Ordering::Release);
+        })
+    };
+    let mut result_json = Vec::with_capacity(RESULT_TEXT_BYTES + 2);
+    result_json.push(b'"');
+    result_json.resize(RESULT_TEXT_BYTES + 1, b'a');
+    result_json.push(b'"');
+    let end_fired = Arc::clone(&fired);
+    let end = tokio::spawn(async move {
+        in_end_path(|| {
+            let mut ends = 0_u32;
+            while ends < MOST_ENDS && !end_fired.load(Ordering::Acquire) {
+                let end = result_end(TaskResult::Ok(result_json.clone()));
+                assert!(matches!(end, RunEnd::Result(_)), "{end:?}");
+                ends += 1;
+            }
+            end_fired.load(Ordering::Acquire)
+        })
+    });
+    let fired_during_the_end = end.await.expect("the end path ends");
+    deadline.await.expect("the timer task ends");
+    assert!(
+        fired_during_the_end,
+        "the timer of {OTHER_RUN_DEADLINE:?} did not fire while the end ran {MOST_ENDS} times"
     );
 }
 
