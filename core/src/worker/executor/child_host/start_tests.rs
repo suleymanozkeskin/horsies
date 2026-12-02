@@ -68,7 +68,7 @@ fn context_on(broker: PostgresBroker) -> (HostContext, UnixStream) {
         }),
         pid: PID,
         writer,
-        held_runs: super::claim_lease::HeldRuns::default(),
+        held_runs: super::run_lease::HeldRuns::default(),
     };
     (context, theirs)
 }
@@ -691,9 +691,9 @@ async fn a_stop_before_start_refused_with_a_cause_that_may_clear_is_unconfirmed(
 /// Python `TestMissedStart::test_a_claim_that_is_not_held_or_expired_is_lost_with_no_write`,
 /// the `LEASE_EXPIRED` case (`NOT_HELD`:
 /// `a_start_of_another_claim_generation_is_a_lost_claim`): a start after the
-/// claim lease ended writes nothing and stops with `CLAIM_LOST`.
+/// run lease ended writes nothing and stops with `CLAIM_LOST`.
 #[tokio::test]
-async fn a_start_after_the_claim_lease_ended_is_a_lost_claim_with_no_write() {
+async fn a_start_after_the_run_lease_ended_is_a_lost_claim_with_no_write() {
     let pool = migrated_pool().await;
     let (task_id, generation) = seed_claimed(&pool, false).await;
     sql::query(
@@ -703,7 +703,7 @@ async fn a_start_after_the_claim_lease_ended_is_a_lost_claim_with_no_write() {
     .bind(task_id)
     .execute(&pool)
     .await
-    .expect("end the claim lease");
+    .expect("end the run lease");
     let (context, _peer) = context(&pool);
     let before = live_row(&pool, task_id).await;
 

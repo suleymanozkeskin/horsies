@@ -464,8 +464,8 @@ const SEND_IN_RECHECK_PARAMETERS: &[StubParameter] = &[
     positional("prepared", "SendInPrepared"),
     positional("found", "uuid.UUID | None"),
 ];
-const SEND_IN_ANSWER: &str = "SendInQueued | SendInKeyConflict | SendInClassNotRegistered | SendInLineAdvanced | SendInLineNotYetAdvanced | SendInOtherInstallation | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused";
-const SEND_IN_FAILURE_OUTCOME: &str = "SendInKeyConflict | SendInClassNotRegistered | SendInLineAdvanced | SendInLineNotYetAdvanced | SendInOtherInstallation | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused";
+const SEND_IN_ANSWER: &str = "SendInQueued | SendInKeyConflict | SendInClassNotRegistered | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInOtherInstallation | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused";
+const SEND_IN_FAILURE_OUTCOME: &str = "SendInKeyConflict | SendInClassNotRegistered | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInOtherInstallation | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused";
 const SEND_IN_FAILURE_PARAMETERS: &[StubParameter] = &[
     positional("database", "DeclaredAppDatabase"),
     positional("sql_state", "str | None"),
@@ -474,9 +474,9 @@ const SEND_IN_FAILURE_PARAMETERS: &[StubParameter] = &[
 const COMMAND_RESULT_OUTCOME: &str = "CommandEnqueuedRecord | CommandKeyReplayedRecord | CommandKeyConflictRecord | CommandClassNotRegisteredRecord | CommandPendingRecord | CommandNotRecordedRecord | CommandReadHandleFailedRecord | CommandReadFailedRecord | CommandAnswerUnreadableRecord";
 const RERUN_IN_PREPARE_OUTCOME: &str =
     "RerunInReadPrepared | RerunInValidationFailedRecord | SendInHandleFailed";
-const RERUN_IN_DECISION: &str = "RerunInWritePrepared | RerunInRefusedRecord | SendInLineAdvanced | SendInLineNotYetAdvanced | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused";
-const RERUN_IN_ANSWER: &str = "SendInQueued | RerunInRefusedRecord | SendInLineAdvanced | SendInLineNotYetAdvanced | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused";
-const RERUN_IN_FAILURE_OUTCOME: &str = "RerunInRefusedRecord | SendInLineAdvanced | SendInLineNotYetAdvanced | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused";
+const RERUN_IN_DECISION: &str = "RerunInWritePrepared | RerunInRefusedRecord | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused";
+const RERUN_IN_ANSWER: &str = "SendInQueued | RerunInRefusedRecord | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused";
+const RERUN_IN_FAILURE_OUTCOME: &str = "RerunInRefusedRecord | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused";
 const RERUN_COMMAND_RESULT_OUTCOME: &str = "RerunCommandEnqueuedRecord | RerunCommandKeyReplayedRecord | RerunSourceLiveRecord | RerunSourceAbsentRecord | RerunSourceCorruptRecord | RerunNotEligibleRecord | RerunInputUnavailableRecord | RerunInputCorruptRecord | RerunKeyConflictRecord | RerunClassNotRegisteredRecord | CommandPendingRecord | CommandNotRecordedRecord | CommandReadHandleFailedRecord | CommandReadFailedRecord | CommandAnswerUnreadableRecord";
 const RERUN_IN_PREPARE_PARAMETERS: &[StubParameter] = &[
     positional("command", "RerunCommandRecord"),
@@ -523,7 +523,8 @@ const TASK_ROW_END_OUTCOME: &str = "TaskRowEnded | AttemptAlreadyApplied | Attem
 const START_WORKFLOW_OUTCOME: &str =
     "WorkflowStarted | WorkflowExists | WorkflowStartIdConflict | \
      WorkflowStartCommandConflict | WorkflowStartEnqueueFailed | \
-     WorkflowStartReleaseLineAdvanced | WorkflowStartReleaseLineNotYetAdvanced";
+     WorkflowStartReleaseLineNewer | WorkflowStartReleaseLineSuperseded | \
+     WorkflowStartReleaseLineNotYetAdvanced | WorkflowStartReleaseLineMigrationFailed";
 const START_WORKFLOW_PARAMETERS: &[StubParameter] =
     &[positional("request", "WorkflowStartRequest")];
 const REGISTER_CHILD_SPEC_SOURCE_PARAMETERS: &[StubParameter] = &[positional(
@@ -3741,10 +3742,17 @@ const HISTORY_CLASSES: &[StubClass] = &[
         methods: &[],
     },
     StubClass {
-        name: "SendInLineAdvanced",
+        name: "SendInLineNewer",
         doc: "The database admits a newer release line than this build's (own_line); stored is the\nstored line as text. missing_function_sql_state is None when the write fence of the\nstatement answered, else the SQLSTATE of the missing function or table.",
         constructor: Constructor::NoConstructor,
         properties: &[property("stored", "str"), property("own_line", "int"), property("missing_function_sql_state", "str | None"), MESSAGE_PROPERTY, TRANSACTION_AFTER_PROPERTY, RETRY_PROPERTY],
+        methods: &[],
+    },
+    StubClass {
+        name: "SendInLineSuperseded",
+        doc: "An advance away from this build's release line (own_line) runs; to_line is the line of\nthe advance. missing_function_sql_state is None when the write fence of the statement\nanswered, else the SQLSTATE of the missing function or table.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("own_line", "int"), property("to_line", "int"), property("missing_function_sql_state", "str | None"), MESSAGE_PROPERTY, TRANSACTION_AFTER_PROPERTY, RETRY_PROPERTY],
         methods: &[],
     },
     StubClass {
@@ -3961,7 +3969,7 @@ const FRAME_CLASSES: &[StubClass] = &[
         name: "RunFrame",
         doc: "Run one task in an isolated child. The parent holds the deadline.",
         constructor: Constructor::NoConstructor,
-        properties: &[property("task_id", "uuid.UUID"), property("task_name", "str"), property("queue_name", "str"), property("attempt", "int"), property("max_retries", "int"), property("worker_id", "str"), property("claimed_at", "datetime.datetime"), property("orphan_self_heal", "bool"), property("work", "Literal['RUN'] | StoredOptionsRefused"), property("trace", "StoredTraceCarrier | Literal['NO_CARRIER']"), property("input", "str"), property("claim_lease", "ClaimLeaseUntil | Literal['NOT_ENFORCED']")],
+        properties: &[property("task_id", "uuid.UUID"), property("task_name", "str"), property("queue_name", "str"), property("attempt", "int"), property("max_retries", "int"), property("worker_id", "str"), property("claimed_at", "datetime.datetime"), property("orphan_self_heal", "bool"), property("work", "Literal['RUN'] | StoredOptionsRefused"), property("trace", "StoredTraceCarrier | Literal['NO_CARRIER']"), property("input", "str"), property("run_lease", "RunLeaseUntil | Literal['NOT_ENFORCED']")],
         methods: &[],
     },
     StubClass {
@@ -3982,7 +3990,7 @@ const FRAME_CLASSES: &[StubClass] = &[
         name: "SharedRunFrame",
         doc: "Run one task on a free seat of a shared child.",
         constructor: Constructor::NoConstructor,
-        properties: &[property("dispatch", "int"), property("task_id", "uuid.UUID"), property("task_name", "str"), property("queue_name", "str"), property("attempt", "int"), property("max_retries", "int"), property("worker_id", "str"), property("claimed_at", "datetime.datetime"), property("orphan_self_heal", "bool"), property("work", "AsyncTaskWork | ThreadTaskWork | StoredOptionsRefused"), property("trace", "StoredTraceCarrier | Literal['NO_CARRIER']"), property("input", "str"), property("claim_lease", "ClaimLeaseUntil | Literal['NOT_ENFORCED']")],
+        properties: &[property("dispatch", "int"), property("task_id", "uuid.UUID"), property("task_name", "str"), property("queue_name", "str"), property("attempt", "int"), property("max_retries", "int"), property("worker_id", "str"), property("claimed_at", "datetime.datetime"), property("orphan_self_heal", "bool"), property("work", "AsyncTaskWork | ThreadTaskWork | StoredOptionsRefused"), property("trace", "StoredTraceCarrier | Literal['NO_CARRIER']"), property("input", "str"), property("run_lease", "RunLeaseUntil | Literal['NOT_ENFORCED']")],
         methods: &[],
     },
     StubClass {
@@ -4007,17 +4015,17 @@ const FRAME_CLASSES: &[StubClass] = &[
         methods: &[],
     },
     StubClass {
-        name: "ClaimLeaseUntil",
-        doc: "A claim lease that ends remaining_ms after the child received its frame. When it\nends while the child holds a run, the child ends its process with\nCLAIM_LEASE_ENDED_EXIT_CODE; a child with no run ignores it.",
+        name: "RunLeaseUntil",
+        doc: "A run lease that ends remaining_ms after the child received its frame. When it\nends while the child holds a run, the child ends its process with\nRUN_LEASE_ENDED_EXIT_CODE; a child with no run ignores it.",
         constructor: Constructor::NoConstructor,
         properties: &[property("remaining_ms", "int")],
         methods: &[],
     },
     StubClass {
-        name: "ClaimLeaseFrame",
-        doc: "The renewed claim lease of every run that the child holds. The control thread of a\ntask child records it and hands it to no serve loop.",
+        name: "RunLeaseFrame",
+        doc: "The renewed run lease of every run that the child holds. The control thread of a\ntask child records it and hands it to no serve loop.",
         constructor: Constructor::NoConstructor,
-        properties: &[property("lease", "ClaimLeaseUntil | Literal['NOT_ENFORCED']")],
+        properties: &[property("lease", "RunLeaseUntil | Literal['NOT_ENFORCED']")],
         methods: &[],
     },
     StubClass {
@@ -4066,7 +4074,7 @@ const FRAME_CLASSES: &[StubClass] = &[
         name: "ProtocolNumbers",
         doc: "The protocol version, the exit codes of a child, the spawn request byte, and the bounds\nthat a child applies before it builds a frame: the names of a report of left work, the\nbytes of a body, the handlers of a handler child and the characters of a handler name.",
         constructor: Constructor::NoConstructor,
-        properties: &[property("protocol_version", "int"), property("parent_gone_exit_code", "int"), property("bad_parent_frame_exit_code", "int"), property("bad_arguments_exit_code", "int"), property("stopped_with_executor_threads_exit_code", "int"), property("boot_failed_exit_code", "int"), property("reparent_failed_exit_code", "int"), property("protocol_mismatch_exit_code", "int"), property("core_stopped_exit_code", "int"), property("claim_lease_ended_exit_code", "int"), property("child_hook_failed_exit_code", "int"), property("spawn_request_byte", "int"), property("max_leftover_task_names", "int"), property("max_body_bytes", "int"), property("max_event_handlers", "int"), property("max_handler_name_chars", "int")],
+        properties: &[property("protocol_version", "int"), property("parent_gone_exit_code", "int"), property("bad_parent_frame_exit_code", "int"), property("bad_arguments_exit_code", "int"), property("stopped_with_executor_threads_exit_code", "int"), property("boot_failed_exit_code", "int"), property("reparent_failed_exit_code", "int"), property("protocol_mismatch_exit_code", "int"), property("core_stopped_exit_code", "int"), property("run_lease_ended_exit_code", "int"), property("child_hook_failed_exit_code", "int"), property("spawn_request_byte", "int"), property("max_leftover_task_names", "int"), property("max_body_bytes", "int"), property("max_event_handlers", "int"), property("max_handler_name_chars", "int")],
         methods: &[],
     },
     StubClass {
@@ -4078,28 +4086,28 @@ const FRAME_CLASSES: &[StubClass] = &[
             StubFunction {
                 name: "feed",
                 parameters: &[positional("data", "bytes")],
-                returns: TypeText::Plain("list[InitFrame | RunFrame | SharedRunFrame | CancelRunFrame | ClaimLeaseFrame | EventsFrame | StopFrame] | FrameOverBound | FrameRefused | ParentProtocolMismatch"),
+                returns: TypeText::Plain("list[InitFrame | RunFrame | SharedRunFrame | CancelRunFrame | RunLeaseFrame | EventsFrame | StopFrame] | FrameOverBound | FrameRefused | ParentProtocolMismatch"),
                 doc: "Take the bytes that arrived and give the whole parent frames they complete, in\norder. A refusal means the channel cannot be read on.",
             },
         ],
     },
     StubClass {
         name: "ChildFrameLink",
-        doc: "The reader of the channel from the worker parent, on a native thread of the core,\nwith the claim lease of the child: the lease of each frame is recorded at its receipt,\nthe runs held are counted, and the lease watch runs, none of it under the GIL. The\nconstructor raises ValueError for a negative fd, and OSError when fd cannot be copied\nor the OS refuses the thread.",
+        doc: "The reader of the channel from the worker parent, on a native thread of the core,\nwith the run lease of the child: the lease of each frame is recorded at its receipt,\nthe runs held are counted, and the lease watch runs, none of it under the GIL. The\nconstructor raises ValueError for a negative fd, and OSError when fd cannot be copied\nor the OS refuses the thread.",
         constructor: Constructor::Parameters(&[positional("fd", "int")]),
         properties: &[],
         methods: &[
             StubFunction {
                 name: "next_frame",
                 parameters: &[positional("timeout_s", "float | None")],
-                returns: TypeText::Plain("InitFrame | RunFrame | SharedRunFrame | CancelRunFrame | ClaimLeaseFrame | EventsFrame | StopFrame | FrameOverBound | FrameRefused | ParentProtocolMismatch"),
-                doc: "The next parent frame, in the order of the channel, or the refusal of the next\nframe; waits with the GIL released, at most timeout_s seconds unless it is None. A\ntask child gets no ClaimLeaseFrame after its init frame. Raises EOFError at the end of\nthe channel, TimeoutError when no frame came in time, OSError when a read failed.",
+                returns: TypeText::Plain("InitFrame | RunFrame | SharedRunFrame | CancelRunFrame | RunLeaseFrame | EventsFrame | StopFrame | FrameOverBound | FrameRefused | ParentProtocolMismatch"),
+                doc: "The next parent frame, in the order of the channel, or the refusal of the next\nframe; waits with the GIL released, at most timeout_s seconds unless it is None. A\ntask child gets no RunLeaseFrame after its init frame. Raises EOFError at the end of\nthe channel, TimeoutError when no frame came in time, OSError when a read failed.",
             },
             StubFunction {
                 name: "begin_run",
                 parameters: &[],
                 returns: TypeText::Plain("None"),
-                doc: "A serve loop took a run: it counts for the claim lease until end_run.",
+                doc: "A serve loop took a run: it counts for the run lease until end_run.",
             },
             StubFunction {
                 name: "end_run",
@@ -4117,7 +4125,7 @@ const FRAME_CLASSES: &[StubClass] = &[
                 name: "start_lease_watch",
                 parameters: &[],
                 returns: TypeText::Plain("None"),
-                doc: "Start the lease watch on a native thread: it ends the process with\nCLAIM_LEASE_ENDED_EXIT_CODE once the lease ended while a run is held. Raises OSError\nwhen the OS refuses the thread.",
+                doc: "Start the lease watch on a native thread: it ends the process with\nRUN_LEASE_ENDED_EXIT_CODE once the lease ended while a run is held. Raises OSError\nwhen the OS refuses the thread.",
             },
         ],
     },
@@ -4331,7 +4339,7 @@ const WORKER_BOOT_CAUSE: &str = "Literal['SCHEMA_REFUSED', 'CLIENT_FAMILY_REFUSE
      'DATABASE_REFUSED', 'BOOT_ATTEMPTS_EXHAUSTED', 'CHILD_HOOK_FAILED', 'PRELOAD_REFUSED', \
      'BASELINE_OVER_LIMIT', 'PLACEMENT_REFUSED', 'SPAWNER_START_FAILED', 'CONFIG_REFUSED', \
      'LISTENER_REFUSED', 'RELEASE_LINE_NEWER', 'RELEASE_LINE_SUPERSEDED', \
-     'RELEASE_LINE_NOT_YET_ADVANCED']";
+     'RELEASE_LINE_NOT_YET_ADVANCED', 'RELEASE_LINE_MIGRATION_FAILED']";
 const WORKER_FAIL_CAUSE: &str = "Literal['SERVICE_LOOP_DIED', 'RUNNER_HEARTBEAT_LOST', \
      'POOL_FAILED', 'BASELINE_OVER_LIMIT', 'CLAIM_FAILED', 'RELEASE_LINE_NOT_YET_ADVANCED']";
 const SUPERSEDED_REASON: &str = "Literal['ADVANCE_REQUESTED', 'ADVANCED_WHILE_RUNNING']";
@@ -4556,7 +4564,7 @@ const FUNCTIONS: &[StubFunction] = &[
     StubFunction {
         name: "decode_parent_frame",
         parameters: &[positional("meta", "bytes"), positional("body", "bytes")],
-        returns: TypeText::Plain("InitFrame | RunFrame | SharedRunFrame | CancelRunFrame | ClaimLeaseFrame | EventsFrame | StopFrame | FrameRefused | ParentProtocolMismatch"),
+        returns: TypeText::Plain("InitFrame | RunFrame | SharedRunFrame | CancelRunFrame | RunLeaseFrame | EventsFrame | StopFrame | FrameRefused | ParentProtocolMismatch"),
         doc: "Decode one parent frame from its metadata and its body. Pure.",
     },
     StubFunction {
@@ -4723,8 +4731,10 @@ const IMPORTS: &[StubImport] = &[
             "WorkflowStartCommandConflict",
             "WorkflowStartEnqueueFailed",
             "WorkflowStartIdConflict",
-            "WorkflowStartReleaseLineAdvanced",
+            "WorkflowStartReleaseLineMigrationFailed",
+            "WorkflowStartReleaseLineNewer",
             "WorkflowStartReleaseLineNotYetAdvanced",
+            "WorkflowStartReleaseLineSuperseded",
         ],
     },
 ];

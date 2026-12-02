@@ -9,7 +9,7 @@ from typing import ClassVar
 from horsies._catalog.error_detail import NoCause
 from horsies._catalog.workflow_start import WorkflowStartErrorCode
 
-__all__ = ['WorkflowStartValidationFailed', 'WorkflowStartIdConflict', 'WorkflowStartCommandConflict', 'WorkflowStartEnqueueFailed', 'WorkflowStartAsyncContext', 'WorkflowStartReleaseLineAdvanced', 'WorkflowStartReleaseLineNotYetAdvanced', 'WorkflowStartCoreError']
+__all__ = ['WorkflowStartValidationFailed', 'WorkflowStartIdConflict', 'WorkflowStartCommandConflict', 'WorkflowStartEnqueueFailed', 'WorkflowStartAsyncContext', 'WorkflowStartReleaseLineNewer', 'WorkflowStartReleaseLineSuperseded', 'WorkflowStartReleaseLineNotYetAdvanced', 'WorkflowStartReleaseLineMigrationFailed', 'WorkflowStartCoreError']
 
 
 @dataclass(slots=True, frozen=True)
@@ -142,7 +142,7 @@ class WorkflowStartAsyncContext:
 
 
 @dataclass(slots=True, frozen=True)
-class WorkflowStartReleaseLineAdvanced:
+class WorkflowStartReleaseLineNewer:
     """The database admits a newer release line than this build's. Nothing was written.
 
     ``stored`` is the stored release line as text, as the read after the
@@ -151,13 +151,40 @@ class WorkflowStartReleaseLineAdvanced:
     replaces this one. The resend methods refuse this error.
     """
 
-    code: ClassVar[WorkflowStartErrorCode] = WorkflowStartErrorCode.RELEASE_LINE_ADVANCED
+    code: ClassVar[WorkflowStartErrorCode] = WorkflowStartErrorCode.RELEASE_LINE_NEWER
     retryable: ClassVar[bool] = False
     message: str = field(repr=False)
     workflow_name: str
     workflow_id: str
     stored: str
     own_line: int
+
+    def failure_cause(self) -> BaseException | NoCause:
+        """The exception of the cause, or ``NoCause()`` when no exception caused it.
+
+        Use it before ``raise ... from``, an ``exc_info=`` or an error tracker
+        call. It does not change the error.
+        """
+        return NoCause()
+
+
+@dataclass(slots=True, frozen=True)
+class WorkflowStartReleaseLineSuperseded:
+    """An advance away from this build's release line runs. Nothing was written.
+
+    ``own_line`` is the release line of this build; ``to_line`` is the
+    line of the advance. The same start is refused again: when the
+    advance settles, the database is at ``to_line``. Run a build of
+    ``to_line``. The resend methods refuse this error.
+    """
+
+    code: ClassVar[WorkflowStartErrorCode] = WorkflowStartErrorCode.RELEASE_LINE_SUPERSEDED
+    retryable: ClassVar[bool] = False
+    message: str = field(repr=False)
+    workflow_name: str
+    workflow_id: str
+    own_line: int
+    to_line: int
 
     def failure_cause(self) -> BaseException | NoCause:
         """The exception of the cause, or ``NoCause()`` when no exception caused it.
@@ -196,13 +223,50 @@ class WorkflowStartReleaseLineNotYetAdvanced:
         return NoCause()
 
 
+@dataclass(slots=True, frozen=True)
+class WorkflowStartReleaseLineMigrationFailed:
+    """A migration of the advance that the stored release line runs failed for good. Nothing was written.
+
+    ``from_line`` and ``to_line`` are the lines of the advance;
+    ``own_line`` is the release line of this build. The server refused
+    schema migration ``version`` with SQLSTATE ``sqlstate`` and the text
+    ``failure``; ``failed_at`` is the time of the record, in UTC, as text.
+    The same start is refused again until an operator fixes the cause and
+    runs ``horsies upgrade`` with a build of ``to_line``. The resend
+    methods refuse this error.
+    """
+
+    code: ClassVar[WorkflowStartErrorCode] = WorkflowStartErrorCode.RELEASE_LINE_MIGRATION_FAILED
+    retryable: ClassVar[bool] = False
+    message: str = field(repr=False)
+    workflow_name: str
+    workflow_id: str
+    from_line: int
+    to_line: int
+    own_line: int
+    version: int
+    sqlstate: str
+    failure: str
+    failed_at: str
+
+    def failure_cause(self) -> BaseException | NoCause:
+        """The exception of the cause, or ``NoCause()`` when no exception caused it.
+
+        Use it before ``raise ... from``, an ``exc_info=`` or an error tracker
+        call. It does not change the error.
+        """
+        return NoCause()
+
+
 type WorkflowStartCoreError = (
     WorkflowStartValidationFailed
     | WorkflowStartIdConflict
     | WorkflowStartCommandConflict
     | WorkflowStartEnqueueFailed
     | WorkflowStartAsyncContext
-    | WorkflowStartReleaseLineAdvanced
+    | WorkflowStartReleaseLineNewer
+    | WorkflowStartReleaseLineSuperseded
     | WorkflowStartReleaseLineNotYetAdvanced
+    | WorkflowStartReleaseLineMigrationFailed
 )
 """Every failure of a workflow start that the core gives: one class per state."""

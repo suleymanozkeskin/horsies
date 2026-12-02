@@ -74,7 +74,7 @@ from horsies._catalog.broker_errors import (
     DatabaseOperationFailed as DatabaseOperationFailed,
     DatabaseOperationFailedCode as DatabaseOperationFailedCode,
     DatabasePayloadMismatch as DatabasePayloadMismatch,
-    DatabaseReleaseLineAdvanced as DatabaseReleaseLineAdvanced,
+    DatabaseReleaseLineMigrationFailed as DatabaseReleaseLineMigrationFailed,
     DatabaseReleaseLineNewer as DatabaseReleaseLineNewer,
     DatabaseReleaseLineNotYetAdvanced as DatabaseReleaseLineNotYetAdvanced,
     DatabaseReleaseLineSuperseded as DatabaseReleaseLineSuperseded,
@@ -151,7 +151,7 @@ type DatabaseSchemaInstallError = DatabaseCoreSchemaInstallError
 """Every failure of ``Horsies.install_schema_async``: ``DatabaseOperationFailed``
 with ``SCHEMA_INIT_FAILED``, or the refusal of the stored release line
 (``DatabaseReleaseLineNewer``, ``DatabaseReleaseLineNotYetAdvanced``,
-``DatabaseReleaseLineSuperseded``)."""
+``DatabaseReleaseLineSuperseded``, ``DatabaseReleaseLineMigrationFailed``)."""
 
 
 @dataclass(slots=True, frozen=True)

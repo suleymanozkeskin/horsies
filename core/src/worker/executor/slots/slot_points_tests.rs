@@ -8,21 +8,23 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::scripted::{
-    act_on_runs, answer_of, answer_runs, async_work, boot, fail_boot, idle_child, isolated_config,
-    isolated_init, layout, loop_blocked, read_frame, reported, result_frame, run_ref, send,
-    serving, shared_async_init, shared_config, shell, short_of_descriptors, start_shared,
-    submit_isolated, submit_shared, task, ticket, tickets, until, Shown, TestDir,
+    act_on_runs, answer_of, answer_runs, async_work, boot, cancel_fired, claimed_at, fail_boot,
+    idle_child, isolated_config, isolated_init, layout, loop_blocked, read_frame, reported,
+    result_frame, run_ref, send, serving, shared_async_init, shared_cancelled, shared_config,
+    shared_thread_init, shell, short_of_descriptors, start_shared, start_shared_with_live,
+    submit_isolated, submit_shared, task, thread_work, ticket, tickets, until, Shown, TestDir,
     SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::*;
+use crate::broker::run_claim_states::LostEvidence;
 use crate::core::boot_failure::ShortageErrno;
-use crate::events::{AnyEvent, ReplaceReason, SlotDownCause};
+use crate::events::{AnyEvent, LostClaimEnd, ReplaceReason, SlotDownCause};
 use crate::telemetry::catalog::MetricId;
 use crate::telemetry::registry::SampleValue;
 use crate::test_support::telemetry::WatchedTelemetry;
-use crate::worker::executor::protocol::{LoopCulprit, CORE_STOPPED_EXIT_CODE};
+use crate::worker::executor::protocol::{CancelledBody, LoopCulprit, CORE_STOPPED_EXIT_CODE};
 use crate::worker::executor::supervisor::Spawner;
-use crate::worker::runner_beats::LiveDispatches;
+use crate::worker::runner_beats::{LiveDispatches, StopCause, StopRouting};
 
 /// An isolated pool of one slot on a board that tells `watched`.
 fn watched_pool(
@@ -367,5 +369,126 @@ async fn with_telemetry_off_a_replacement_tells_nothing() {
     assert!(watched.events().is_empty());
     assert!(watched.series(MetricId::ChildrenReplaced).is_empty());
     let _report = pool.stop(Duration::from_secs(5)).await;
+    let _stopped = spawner.stop(SPAWNER_STOP_WAIT);
+}
+
+/// The cause of the stops of the lost-claim tests below.
+const LOST: StopCause = StopCause::ClaimLost(LostEvidence::LiveAtOtherClaim);
+
+/// Wait until `live` holds a dispatch of `task`, then route the stop of
+/// its lost claim, as the cancel router does.
+async fn route_lost_claim(live: &LiveDispatches, task: &ClaimedTask) {
+    until("the run of the task is held", STATE_WAIT, &[], || {
+        live.held_task_ids().contains(&task.task_id)
+    })
+    .await;
+    assert!(matches!(
+        live.request_stop(task.task_id, claimed_at(), LOST),
+        StopRouting::Routed { .. }
+    ));
+}
+
+/// The child step of a run that reads the stop of its lost claim, then
+/// does `after_stop`; any other frame ends the child with exit code 3.
+fn on_lost_claim(after_stop: &str) -> String {
+    format!(
+        "{}case $meta in *cancel_run*claim_lost*) {after_stop};; *) exit 3;; esac; ",
+        read_frame()
+    )
+}
+
+/// An isolated run with no grace whose body ignores the stop of its lost
+/// claim: its child is killed at once, and replaced once for the lost
+/// claim (`claim_lost`), in the event and in the metric.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_isolated_child_killed_for_a_lost_claim_is_replaced_once_as_claim_lost() {
+    let mut watched = WatchedTelemetry::new();
+    let dir = TestDir::new();
+    let first = task(1, ExecutionClass::Isolated);
+    let init = isolated_init();
+    let script = format!(
+        "{}case $n in 1) {}{};; *) {};; esac",
+        ticket(&dir),
+        boot(&init),
+        act_on_runs(&[(&first, on_lost_claim("sleep 60"))], 1),
+        idle_child(&init),
+    );
+    let spawner = Spawner::start().unwrap();
+    let live = LiveDispatches::default();
+    let board = Arc::new(PoolBoard::new(layout(1, 0, 0)).with_telemetry(watched.telemetry.clone()));
+    let pool = IsolatedPool::start(
+        isolated_config(shell(&script)),
+        Arc::clone(&board),
+        spawner.handle(),
+        live.clone(),
+    );
+
+    let receiver = submit_isolated(&pool, &first, IsolatedDeadline::NoDeadline);
+    route_lost_claim(&live, &first).await;
+    let answer = answer_of(receiver).await;
+    let events = events_until(&mut watched, 3).await;
+
+    assert_eq!(answer, AttemptEnd::ClaimLost(LostClaimEnd::ChildKilled));
+    assert_eq!(
+        replaced_once(&events, ExecutionClass::Isolated),
+        ReplaceReason::ClaimLost
+    );
+    assert_eq!(
+        replacements(&watched),
+        vec![(series_key("ISOLATED", "claim_lost"), 1)]
+    );
+    stop_without_replacement(pool, spawner, &mut watched).await;
+}
+
+/// A thread child whose run gets the stop of its lost claim closes (a
+/// thread cannot be stopped); once the run ended, the child retires and is
+/// replaced once for the lost claim (`claim_lost`), not as at a deadline.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_child_closed_for_a_lost_claim_is_replaced_once_as_claim_lost() {
+    let mut watched = WatchedTelemetry::new();
+    let dir = TestDir::new();
+    let first = task(1, ExecutionClass::SharedThread);
+    let run = run_ref(&first, 1);
+    let init = shared_thread_init(1);
+    let stopped = on_lost_claim(&send(&[
+        cancel_fired(run),
+        shared_cancelled(run, CancelledBody::Ran),
+    ]));
+    let script = format!(
+        "{}case $n in 1) {}{};; *) {};; esac",
+        ticket(&dir),
+        boot(&init),
+        act_on_runs(&[(&first, stopped)], 1),
+        idle_child(&init),
+    );
+    let spawner = Spawner::start().unwrap();
+    let live = LiveDispatches::default();
+    let board = Arc::new(PoolBoard::new(layout(0, 0, 1)).with_telemetry(watched.telemetry.clone()));
+    let pool = start_shared_with_live(
+        &spawner,
+        &board,
+        shared_config(shell(&script), init),
+        live.clone(),
+    );
+
+    let receiver = submit_shared(&pool, &first, thread_work(60_000));
+    route_lost_claim(&live, &first).await;
+    let answer = answer_of(receiver).await;
+    let events = events_until(&mut watched, 3).await;
+
+    assert!(matches!(answer, AttemptEnd::ClaimLost(_)), "{answer:?}");
+    assert_eq!(
+        replaced_once(&events, ExecutionClass::SharedThread),
+        ReplaceReason::ClaimLost
+    );
+    assert_eq!(
+        replacements(&watched),
+        vec![(series_key("SHARED_THREAD", "claim_lost"), 1)]
+    );
+    let _report = pool.stop(Duration::from_secs(5)).await;
+    assert!(!watched
+        .events()
+        .iter()
+        .any(|event| matches!(event, AnyEvent::ChildReplaced(_))));
     let _stopped = spawner.stop(SPAWNER_STOP_WAIT);
 }

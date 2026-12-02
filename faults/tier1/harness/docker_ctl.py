@@ -85,7 +85,7 @@ class ProcStatSample:
     (``T``/``t`` -> ``STOPPED_OR_ZOMBIE``) from terminated/zombie
     (``Z``/``X``/``x`` or absent ``/proc/<pid>/stat`` -> ``GONE``) and decodes
     Linux field 52 (``waitpid(2)`` exit status) when present on a zombie/dead
-    entry so claim-lease exits can be attributed to exit code 83.
+    entry so run-lease exits can be attributed to exit code 83.
     """
 
     state: ChildProcState
@@ -511,13 +511,19 @@ class DockerCtl:
         *,
         tail: int | str = 300,
         since: int | None = None,
+        timestamps: bool = False,
     ) -> str:
         """Fetch container logs for failure-artifact capture only (never for verdicts)."""
-        """Fetch stdout+stderr logs for ``service``, demultiplexing Docker frames."""
+        """Fetch stdout+stderr logs for ``service``, demultiplexing Docker frames.
+
+        ``timestamps`` prefixes each line with its RFC 3339 time, as ``docker logs -t``.
+        """
         cid = self.find_service(service)
         params: dict[str, str] = {'stdout': '1', 'stderr': '1', 'tail': str(tail)}
         if since is not None:
             params['since'] = str(since)
+        if timestamps:
+            params['timestamps'] = '1'
         qs = urllib.parse.urlencode(params)
         status, raw = self._raw_request(
             'GET',
@@ -711,6 +717,17 @@ class DockerCtl:
             memory_swap_bytes=int(host_cfg.get('MemorySwap', 0) or 0),
             oom_killed=bool(state.get('OOMKilled', False)),
         )
+
+    def update_memory_limit(self, service: str, *, memory_bytes: int) -> ContainerMemoryLimits:
+        """Set ``HostConfig.Memory`` and ``MemorySwap`` (no swap) of ``service``; return the limits read back."""
+        cid = self.find_service(service)
+        self._request_json(
+            'POST',
+            f'/containers/{cid}/update',
+            body={'Memory': int(memory_bytes), 'MemorySwap': int(memory_bytes)},
+            allowed_statuses=(200,),
+        )
+        return self.inspect_memory_limits(service)
 
     def read_cgroup_memory(self, service: str) -> CgroupMemoryRead:
         """Read cgroup v2 memory limits and kernel OOM counters inside a running container.

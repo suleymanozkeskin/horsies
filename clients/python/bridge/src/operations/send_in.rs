@@ -382,9 +382,23 @@ pub struct SendInClassNotRegistered {
 /// (the transaction aborted).
 #[pyclass(module = "horsies._core", frozen, get_all)]
 #[derive(Clone, Debug)]
-pub struct SendInLineAdvanced {
+pub struct SendInLineNewer {
     pub stored: String,
     pub own_line: u16,
+    pub missing_function_sql_state: Option<String>,
+    pub message: String,
+    pub transaction_after: &'static str,
+    pub retry: &'static str,
+}
+
+/// An advance away from this build's release line (`own_line`) runs;
+/// `to_line` is the line of the advance. `missing_function_sql_state` is as
+/// in [`SendInLineNewer`].
+#[pyclass(module = "horsies._core", frozen, get_all)]
+#[derive(Clone, Debug)]
+pub struct SendInLineSuperseded {
+    pub own_line: u16,
+    pub to_line: u16,
     pub missing_function_sql_state: Option<String>,
     pub message: String,
     pub transaction_after: &'static str,
@@ -470,11 +484,22 @@ pub struct SendInRowRefused {
     pub retry: &'static str,
 }
 
+/// The SQLSTATE of the missing function or table after which the stored
+/// line was read, or `None` when the write fence of the statement answered.
+/// Pure.
+pub fn missing_function_sql_state(seen: LineAdvanceSeen) -> Option<String> {
+    match seen {
+        LineAdvanceSeen::FenceAnswered => None,
+        LineAdvanceSeen::MissingFunction { sql_state } => Some(sql_state.as_str().to_owned()),
+    }
+}
+
 /// A failure of the send in the caller's transaction that the core names.
 pub enum SendInErrorRecord {
     KeyConflict(SendInKeyConflict),
     ClassNotRegistered(SendInClassNotRegistered),
-    LineAdvanced(SendInLineAdvanced),
+    LineNewer(SendInLineNewer),
+    LineSuperseded(SendInLineSuperseded),
     LineNotYetAdvanced(SendInLineNotYetAdvanced),
     OtherInstallation(SendInOtherInstallation),
     SchemaMissing(SendInSchemaMissing),
@@ -492,7 +517,8 @@ impl<'py> IntoPyObject<'py> for SendInErrorRecord {
         match self {
             Self::KeyConflict(record) => record.into_bound_py_any(py),
             Self::ClassNotRegistered(record) => record.into_bound_py_any(py),
-            Self::LineAdvanced(record) => record.into_bound_py_any(py),
+            Self::LineNewer(record) => record.into_bound_py_any(py),
+            Self::LineSuperseded(record) => record.into_bound_py_any(py),
             Self::LineNotYetAdvanced(record) => record.into_bound_py_any(py),
             Self::OtherInstallation(record) => record.into_bound_py_any(py),
             Self::SchemaMissing(record) => record.into_bound_py_any(py),
@@ -566,19 +592,26 @@ pub fn error_record(error: BridgeSendInError) -> SendInErrorRecord {
             transaction_after,
             retry,
         }),
-        TaskSendInError::ReleaseLineAdvanced {
+        TaskSendInError::ReleaseLineNewer {
             stored,
             own_line: own,
             seen,
-        } => SendInErrorRecord::LineAdvanced(SendInLineAdvanced {
+        } => SendInErrorRecord::LineNewer(SendInLineNewer {
             stored: stored.to_string(),
             own_line: own.get(),
-            missing_function_sql_state: match seen {
-                LineAdvanceSeen::FenceAnswered => None,
-                LineAdvanceSeen::MissingFunction { sql_state } => {
-                    Some(sql_state.as_str().to_owned())
-                }
-            },
+            missing_function_sql_state: missing_function_sql_state(seen),
+            message,
+            transaction_after,
+            retry,
+        }),
+        TaskSendInError::ReleaseLineSuperseded {
+            own_line: own,
+            to_line,
+            seen,
+        } => SendInErrorRecord::LineSuperseded(SendInLineSuperseded {
+            own_line: own.get(),
+            to_line: to_line.get(),
+            missing_function_sql_state: missing_function_sql_state(seen),
             message,
             transaction_after,
             retry,

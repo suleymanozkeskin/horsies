@@ -223,6 +223,7 @@ pub enum MetricId {
     SlotsDown,
     ClaimPasses,
     MemoryRss,
+    PoolOversizedEvictions,
     EventsDropped,
     SeriesDropped,
     HandlerErrors,
@@ -249,7 +250,7 @@ pub enum MetricId {
 
 impl MetricId {
     /// Every metric, in declaration order.
-    pub const ALL: [Self; 48] = [
+    pub const ALL: [Self; 49] = [
         Self::TaskAttempts,
         Self::TaskAttemptsEndNotKnown,
         Self::TaskRunDuration,
@@ -276,6 +277,7 @@ impl MetricId {
         Self::SlotsDown,
         Self::ClaimPasses,
         Self::MemoryRss,
+        Self::PoolOversizedEvictions,
         Self::EventsDropped,
         Self::SeriesDropped,
         Self::HandlerErrors,
@@ -329,6 +331,7 @@ impl MetricId {
             Self::SlotsDown => &SLOTS_DOWN,
             Self::ClaimPasses => &CLAIM_PASSES,
             Self::MemoryRss => &MEMORY_RSS,
+            Self::PoolOversizedEvictions => &POOL_OVERSIZED_EVICTIONS,
             Self::EventsDropped => &EVENTS_DROPPED,
             Self::SeriesDropped => &SERIES_DROPPED,
             Self::HandlerErrors => &HANDLER_ERRORS,
@@ -658,6 +661,15 @@ static MEMORY_RSS: MetricSpec = MetricSpec {
         name: LabelName::Process,
         values: <MemoryProcess as LabelValue>::VALUES,
     }],
+};
+
+static POOL_OVERSIZED_EVICTIONS: MetricSpec = MetricSpec {
+    name: "horsies.db.pool.oversized_evictions",
+    kind: MetricKind::Counter,
+    unit: MetricUnit::Count,
+    recorder: Recorder::Worker,
+    help: "Pooled database connections of the worker parent that were closed when they were given back, because a statement on them sent more than 8 MiB of parameters or read a row of more than 8 MiB.",
+    labels: &[],
 };
 
 static EVENTS_DROPPED: MetricSpec = MetricSpec {

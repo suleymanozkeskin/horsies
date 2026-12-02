@@ -138,8 +138,11 @@ class TaskSendInErrorCode(StrEnum):
     HANDLE_CONNECT_FAILED = 'HANDLE_CONNECT_FAILED'
     """The app's own handle could not give what the send needs."""
 
-    RELEASE_LINE_ADVANCED = 'RELEASE_LINE_ADVANCED'
+    RELEASE_LINE_NEWER = 'RELEASE_LINE_NEWER'
     """The database admits a newer release line than this build's."""
+
+    RELEASE_LINE_SUPERSEDED = 'RELEASE_LINE_SUPERSEDED'
+    """An advance away from this build's release line runs."""
 
     RELEASE_LINE_NOT_YET_ADVANCED = 'RELEASE_LINE_NOT_YET_ADVANCED'
     """The database does not admit this build's release line yet."""
@@ -216,8 +219,11 @@ class RerunInErrorCode(StrEnum):
     HANDLE_CONNECT_FAILED = 'HANDLE_CONNECT_FAILED'
     """The app's own handle could not give what the rerun needs."""
 
-    RELEASE_LINE_ADVANCED = 'RELEASE_LINE_ADVANCED'
+    RELEASE_LINE_NEWER = 'RELEASE_LINE_NEWER'
     """The database admits a newer release line than this build's."""
+
+    RELEASE_LINE_SUPERSEDED = 'RELEASE_LINE_SUPERSEDED'
+    """An advance away from this build's release line runs."""
 
     RELEASE_LINE_NOT_YET_ADVANCED = 'RELEASE_LINE_NOT_YET_ADVANCED'
     """The database does not admit this build's release line yet."""

@@ -1100,6 +1100,24 @@ fn each_row_refused_at_the_finalize_queue_bound_counts_once() {
     );
 }
 
+/// The pool evictions that each snapshot reads add to
+/// `horsies.db.pool.oversized_evictions`; a snapshot with none keeps the
+/// count; telemetry off counts nothing.
+#[test]
+fn each_pool_eviction_that_a_snapshot_reads_counts_once() {
+    let watched = declaring_telemetry();
+
+    watched.telemetry.pool_evictions_read(1);
+    watched.telemetry.pool_evictions_read(0);
+    watched.telemetry.pool_evictions_read(2);
+    WorkerTelemetry::Off.pool_evictions_read(5);
+
+    assert_eq!(
+        watched.series(MetricId::PoolOversizedEvictions),
+        vec![(Vec::<String>::new(), SampleValue::Counter(3))]
+    );
+}
+
 #[test]
 fn each_recovered_row_gives_one_task_recovered_with_its_action_and_one_count() {
     use crate::broker::stale_recovery::RecoveredTask;

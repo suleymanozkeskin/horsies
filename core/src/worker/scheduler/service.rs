@@ -928,7 +928,8 @@ async fn fire_due_schedule(
         }
         Err(
             error @ (ScheduleFireError::ReleaseLineAdvanced { .. }
-            | ScheduleFireError::ReleaseLineNotYetAdvanced { .. }),
+            | ScheduleFireError::ReleaseLineNotYetAdvanced { .. }
+            | ScheduleFireError::ReleaseLineMigrationFailed { .. }),
         ) => {
             // Nothing committed, and the schedule stays due: a refusal of the
             // release line is never a reason to skip its slots.

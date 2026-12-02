@@ -27,7 +27,10 @@ operation. Every process of a deployment builds the same app in `main`.
   (`DatabaseOperationError`): `ReleaseLineNotYetAdvanced` (retryable; run
   `upgrade` with this build), `ReleaseLineNewer` and
   `ReleaseLineSuperseded { to_line, .. }` (not retryable; run a build of the
-  database's line), `OperationFailed` with `SCHEMA_INIT_FAILED` (every
+  database's line), `ReleaseLineMigrationFailed { from_line, to_line, own_line,
+  version, sqlstate, failure, failed_at, .. }` (not retryable; fix the cause
+  that `version`, `sqlstate` and `failure` name, then run `upgrade` with a
+  build of `to_line`), `OperationFailed` with `SCHEMA_INIT_FAILED` (every
   other failure). It never advances the release line. `ping_database` runs
   no schema statement.
 - The constructors do no I/O. A config that does not validate is refused

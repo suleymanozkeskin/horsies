@@ -1,6 +1,6 @@
-//! The claim lease in the slots: the run frame of each slot kind carries
+//! The run lease in the slots: the run frame of each slot kind carries
 //! the lease of its registry, computed at the send, and a child that ends
-//! with the claim-lease exit code while it holds a run gives the crash end
+//! with the run-lease exit code while it holds a run gives the crash end
 //! that names the lease.
 
 use std::sync::Arc;
@@ -15,11 +15,11 @@ use super::scripted::{
 use super::*;
 use crate::telemetry::labels::ReplaceReason;
 use crate::worker::executor::protocol::{
-    ChildFrame, ProcessId, CLAIM_LEASE_ENDED_EXIT_CODE, MEMORY_LIMIT_EXIT_CODE,
+    ChildFrame, ProcessId, MEMORY_LIMIT_EXIT_CODE, RUN_LEASE_ENDED_EXIT_CODE,
 };
 use crate::worker::executor::supervisor::{
     ChildExit, ChildLost, EndWithoutTask, LossCause, PartialFrame, ReapedExit, Spawner,
-    CLAIM_LEASE_ENDED_TEXT,
+    RUN_LEASE_ENDED_TEXT,
 };
 use crate::worker::runner_beats::LiveDispatches;
 
@@ -33,7 +33,7 @@ const WRONG_LEASE_EXIT_CODE: i32 = 3;
 /// carries a lease of `kind`, else exit with [`WRONG_LEASE_EXIT_CODE`].
 fn answer_if_lease(kind: &str, frames: &[ChildFrame]) -> String {
     format!(
-        r#"case $meta in *'"claim_lease":{{"kind":"{kind}"'*) {};; *) exit {WRONG_LEASE_EXIT_CODE};; esac"#,
+        r#"case $meta in *'"run_lease":{{"kind":"{kind}"'*) {};; *) exit {WRONG_LEASE_EXIT_CODE};; esac"#,
         send(frames),
     )
 }
@@ -59,7 +59,7 @@ async fn the_isolated_run_frame_carries_the_lease_of_its_registry() {
         );
         let live = LiveDispatches::default();
         if enforced {
-            live.enforce_claim_leases_from_now(WINDOW);
+            live.enforce_run_leases_from_now(WINDOW);
         }
         let spawner = Spawner::start().unwrap();
         let (pool, _board) =
@@ -84,7 +84,7 @@ async fn the_shared_run_frame_carries_the_lease_of_its_registry() {
         ),
     );
     let live = LiveDispatches::default();
-    live.enforce_claim_leases_from_now(WINDOW);
+    live.enforce_run_leases_from_now(WINDOW);
     let spawner = Spawner::start().unwrap();
     let board = Arc::new(PoolBoard::new(super::scripted::layout(0, 1, 0)));
     let pool = start_shared_with_live(
@@ -99,18 +99,18 @@ async fn the_shared_run_frame_carries_the_lease_of_its_registry() {
     let _report = spawner.stop(SPAWNER_STOP_WAIT);
 }
 
-/// A child that ends with the claim-lease exit code while it holds the run
+/// A child that ends with the run-lease exit code while it holds the run
 /// takes the crash path, and the crash reason names the lease.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_child_whose_lease_ended_gives_the_crash_end_that_names_the_lease() {
     let job = task(1, ExecutionClass::Isolated);
     let script = format!(
-        "{}{}exit {CLAIM_LEASE_ENDED_EXIT_CODE}",
+        "{}{}exit {RUN_LEASE_ENDED_EXIT_CODE}",
         boot(&isolated_init()),
         read_frame(),
     );
     let live = LiveDispatches::default();
-    live.enforce_claim_leases_from_now(WINDOW);
+    live.enforce_run_leases_from_now(WINDOW);
     let spawner = Spawner::start().unwrap();
     let (pool, _board) =
         start_isolated_with_live(&spawner, 1, isolated_config(shell(&script)), live);
@@ -118,7 +118,7 @@ async fn a_child_whose_lease_ended_gives_the_crash_end_that_names_the_lease() {
     match answer_of(answer).await {
         AttemptEnd::Crashed { reason } => assert!(
             reason.as_str().contains(&format!(
-                "child died: exit code {CLAIM_LEASE_ENDED_EXIT_CODE} ({CLAIM_LEASE_ENDED_TEXT})"
+                "child died: exit code {RUN_LEASE_ENDED_EXIT_CODE} ({RUN_LEASE_ENDED_TEXT})"
             )),
             "{reason}",
         ),
@@ -132,8 +132,8 @@ async fn a_child_whose_lease_ended_gives_the_crash_end_that_names_the_lease() {
 #[test]
 fn the_exit_text_names_the_lease() {
     assert_eq!(
-        ReapedExit::ExitedWith(CLAIM_LEASE_ENDED_EXIT_CODE).to_string(),
-        format!("exit code {CLAIM_LEASE_ENDED_EXIT_CODE} ({CLAIM_LEASE_ENDED_TEXT})"),
+        ReapedExit::ExitedWith(RUN_LEASE_ENDED_EXIT_CODE).to_string(),
+        format!("exit code {RUN_LEASE_ENDED_EXIT_CODE} ({RUN_LEASE_ENDED_TEXT})"),
     );
     assert_eq!(
         ReapedExit::ExitedWith(MEMORY_LIMIT_EXIT_CODE).to_string(),
@@ -145,7 +145,7 @@ fn the_exit_text_names_the_lease() {
 /// replace reasons have no lease value (a new label is a public name).
 #[test]
 fn a_child_lost_with_the_lease_code_is_replaced_as_a_child_that_died() {
-    let exit = ChildExit::Reaped(ReapedExit::ExitedWith(CLAIM_LEASE_ENDED_EXIT_CODE));
+    let exit = ChildExit::Reaped(ReapedExit::ExitedWith(RUN_LEASE_ENDED_EXIT_CODE));
     assert_eq!(EndWithoutTask::of(exit), EndWithoutTask::Other);
     let lost = ChildLost {
         cause: LossCause::ChildDied,

@@ -123,6 +123,8 @@ The `horsies.*` attributes are the names of horsies. The `messaging.*` attribute
 | Attempt | The body returned a task error | ERROR, `error.type` = the error code. Python records the live exception that the task error keeps |
 | Attempt | A panic of the body (Rust) | ERROR, `error.type` = `UNHANDLED_EXCEPTION` |
 | Attempt | The deadline of a shared run fired in its child before the end of the body: the end that the child reports | ERROR, `error.type` = `TASK_TIMEOUT`. What the body returned is not on the span |
+| Attempt | An operator cancelled the task before the end of the body | ERROR, `error.type` = `TASK_CANCELLED`, the code of the attempt row. What the body returned is not on the span |
+| Attempt | The claim of the run was lost before the end of the body (stale recovery or another worker took the task), and the worker stopped the run | ERROR, `error.type` = `CLAIM_LOST`. The worker writes no outcome for this attempt. What the body returned is not on the span |
 | Attempt | An exception left the steps of the run, or a refusal of the core ended the body (Python) | ERROR, `error.type` = the class name of the exception, which is recorded |
 
 In the Python client, a failure of your OpenTelemetry SDK never changes the outcome of a send or of an attempt: an SDK that raises when a span opens leaves the call with no span, and one that raises later is logged once per process.

@@ -190,7 +190,8 @@ The command id prints as its canonical UUID text (`queued.command_id().to_string
 | `PayloadTooLarge { size_bytes, limit_bytes }` | The input is over `payload.reject_bytes` | `Unchanged` | `Never` |
 | `AppDatabaseNotDeclared(AppDatabaseNotDeclared)` | The app that sends does not declare the database (a `DeclaredAppDatabase` of another app) | `Unchanged` | `Never` |
 | `HandleConnectFailed(SendInHandleError)` | The app's handle could not connect, install the schema, check the client family or read the installation id (also its second read after a statement found another id; that statement wrote nothing) | `Unchanged` | `WhenCauseClears` or `Never`, by the cause |
-| `ReleaseLineAdvanced { stored, own_line, seen }` | The database admits a newer release line than this build's | `UsableNothingWritten`; `Aborted` when `seen` is `MissingFunction` | `Never` for this build |
+| `ReleaseLineNewer { stored, own_line, seen }` | The database is at a release line above this build's | `UsableNothingWritten`; `Aborted` when `seen` is `MissingFunction` | `Never` for this build |
+| `ReleaseLineSuperseded { own_line, to_line, seen }` | An advance away from this build's line is migrating | `UsableNothingWritten`; `Aborted` when `seen` is `MissingFunction` | `Never` for this build |
 | `ReleaseLineNotYetAdvanced { stored, own_line }` | The database does not admit this build's line yet | `UsableNothingWritten` | `AfterLineSettles` |
 | `TransactionOnOtherDatabase { database, expected, found }` | Your transaction runs on a horsies database of another installation | `UsableNothingWritten` | `Never` |
 | `Refused { command_id, refusal: TaskSendRefused::KeyConflict { holder_task_id } }` | The idempotency key holds another command's task | `UsableAnswerWritten`: a commit records the refusal | `Never` |
@@ -212,7 +213,7 @@ Retry means: run your whole transaction again. The send never sends again inside
 
 In order, and nothing is written before the first two checks pass:
 
-1. The release-line fence. While the advance migrations away from this build's line run, the send is `ReleaseLineAdvanced`.
+1. The release-line fence. While the advance migrations away from this build's line run, the send is `ReleaseLineSuperseded`.
 2. The installation id of the database against the id that the app's handle read.
 3. The command id is new.
 4. The retention class of the send is registered.

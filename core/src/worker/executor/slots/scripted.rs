@@ -181,7 +181,7 @@ pub(super) fn run_frame(task: &ClaimedTask) -> ParentFrame {
             input: input(),
             trace: crate::events::RunTrace::NoCarrier,
         },
-        claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+        run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
     }
 }
 
@@ -507,7 +507,7 @@ pub(crate) fn idle_child_recording_pid(pid_file: &Path) -> ChildCommand {
     ))
 }
 
-/// The most `claim_lease` frames that [`child_holding_its_first_run`] takes
+/// The most `run_lease` frames that [`child_holding_its_first_run`] takes
 /// while it holds its run. The worker sends one per covered beat pass, and
 /// its beat passes are at least 1 s apart (the floor of
 /// `runner_heartbeat_interval_ms`), so this bound holds a run for at least
@@ -515,7 +515,7 @@ pub(crate) fn idle_child_recording_pid(pid_file: &Path) -> ChildCommand {
 const HELD_RUN_LEASE_FRAMES: usize = 600;
 
 /// The file in which [`child_holding_its_first_run`] with the pid file
-/// `pid_file` writes one line per `claim_lease` frame that it takes: the
+/// `pid_file` writes one line per `run_lease` frame that it takes: the
 /// pid file with the extension `leases`, in the same folder. Pure.
 pub(crate) fn held_run_lease_log(pid_file: &Path) -> PathBuf {
     pid_file.with_extension("leases")
@@ -526,8 +526,8 @@ pub(crate) fn held_run_lease_log(pid_file: &Path) -> PathBuf {
 /// file appears only once the child has the run frame, through a rename,
 /// so a reader never sees a part of it.
 ///
-/// While it holds the run, the child takes the `claim_lease` frames that
-/// renew the claim lease of the run: one line in
+/// While it holds the run, the child takes the `run_lease` frames that
+/// renew the run lease of the run: one line in
 /// [`held_run_lease_log`] per frame, and it holds on. It exits 0 at a stop
 /// frame; 3 at any other frame, after [`HELD_RUN_LEASE_FRAMES`] lease
 /// frames, or when it is killed.
@@ -537,7 +537,7 @@ pub(crate) fn child_holding_its_first_run(pid_file: &Path) -> ChildCommand {
     shell(&format!(
         "{boot}{run}echo $$ > '{partial}'; mv '{partial}' '{pid}'; \
          for n in {{1..{HELD_RUN_LEASE_FRAMES}}}; do {next}case $meta in \
-         *'\"kind\":\"claim_lease\"'*) echo \"$n\" >> '{lease_log}';; *) exit 3;; esac; \
+         *'\"kind\":\"run_lease\"'*) echo \"$n\" >> '{lease_log}';; *) exit 3;; esac; \
          done; exit 3",
         boot = boot_any_kind(),
         run = read_frame(),

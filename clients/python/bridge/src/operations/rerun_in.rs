@@ -28,9 +28,9 @@ use horsies_core::catalog::CodeEnum;
 use horsies_core::{
     classify_send_in_failure, rerun_in_read, BrokerError, CallerTransactionAfter, ClientFamily,
     CommandId, CommandReadError, CommandReadHandleError, CommandResult, DeclaredAppDatabase,
-    FoundInstallation, LineAdvanceSeen, RecordedFamily, RerunApplied, RerunCommand,
-    RerunEnqueuePolicy, RerunInError, RerunInRead, RerunInStop, RerunInWrite, RerunRefused,
-    SendInFailure, SendInHandleError, SendInRetry, SqlStateCode, SqlStateOf,
+    FoundInstallation, RecordedFamily, RerunApplied, RerunCommand, RerunEnqueuePolicy,
+    RerunInError, RerunInRead, RerunInStop, RerunInWrite, RerunRefused, SendInFailure,
+    SendInHandleError, SendInRetry, SqlStateCode, SqlStateOf,
 };
 use pyo3::prelude::*;
 use pyo3::types::PyTuple;
@@ -40,11 +40,12 @@ use uuid::Uuid;
 use super::arguments::utc_instant;
 use super::rerun::{caller_row, pure_call_allowed, registered_task_codes, PreparedStatementRecord};
 use super::send_in::{
-    driver_sql_state, sql_state_kind, CallerDriverError, CommandAnswerUnreadableRecord,
-    CommandNotRecordedRecord, CommandPendingRecord, CommandReadFailedRecord,
-    CommandReadHandleFailedRecord, DeclaredAppDatabaseRecord, DriverConnection, SendInHandleFailed,
-    SendInLineAdvanced, SendInLineNotRead, SendInLineNotYetAdvanced, SendInOtherInstallation,
-    SendInQueued, SendInRowRefused, SendInSchemaMissing, SendInStatementFailed,
+    driver_sql_state, missing_function_sql_state, sql_state_kind, CallerDriverError,
+    CommandAnswerUnreadableRecord, CommandNotRecordedRecord, CommandPendingRecord,
+    CommandReadFailedRecord, CommandReadHandleFailedRecord, DeclaredAppDatabaseRecord,
+    DriverConnection, SendInHandleFailed, SendInLineNewer, SendInLineNotRead,
+    SendInLineNotYetAdvanced, SendInLineSuperseded, SendInOtherInstallation, SendInQueued,
+    SendInRowRefused, SendInSchemaMissing, SendInStatementFailed,
 };
 use crate::handle::BrokerConnection;
 
@@ -410,7 +411,8 @@ pub struct RerunInTaskNotRegisteredRecord {
 /// after a statement or a row.
 pub enum RerunInErrorRecord {
     Refused(RerunInRefusedRecord),
-    LineAdvanced(SendInLineAdvanced),
+    LineNewer(SendInLineNewer),
+    LineSuperseded(SendInLineSuperseded),
     LineNotYetAdvanced(SendInLineNotYetAdvanced),
     OtherInstallation(SendInOtherInstallation),
     ClientFamilyMismatch(RerunInClientFamilyMismatchRecord),
@@ -432,7 +434,8 @@ impl<'py> IntoPyObject<'py> for RerunInErrorRecord {
     fn into_pyobject(self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         match self {
             Self::Refused(record) => record.into_bound_py_any(py),
-            Self::LineAdvanced(record) => record.into_bound_py_any(py),
+            Self::LineNewer(record) => record.into_bound_py_any(py),
+            Self::LineSuperseded(record) => record.into_bound_py_any(py),
             Self::LineNotYetAdvanced(record) => record.into_bound_py_any(py),
             Self::OtherInstallation(record) => record.into_bound_py_any(py),
             Self::ClientFamilyMismatch(record) => record.into_bound_py_any(py),
@@ -471,19 +474,26 @@ pub fn rerun_error_record(error: BridgeRerunError) -> RerunInErrorRecord {
             transaction_after,
             retry,
         }),
-        RerunInError::ReleaseLineAdvanced {
+        RerunInError::ReleaseLineNewer {
             stored,
             own_line: own,
             seen,
-        } => RerunInErrorRecord::LineAdvanced(SendInLineAdvanced {
+        } => RerunInErrorRecord::LineNewer(SendInLineNewer {
             stored: stored.to_string(),
             own_line: own.get(),
-            missing_function_sql_state: match seen {
-                LineAdvanceSeen::FenceAnswered => None,
-                LineAdvanceSeen::MissingFunction { sql_state } => {
-                    Some(sql_state.as_str().to_owned())
-                }
-            },
+            missing_function_sql_state: missing_function_sql_state(seen),
+            message,
+            transaction_after,
+            retry,
+        }),
+        RerunInError::ReleaseLineSuperseded {
+            own_line: own,
+            to_line,
+            seen,
+        } => RerunInErrorRecord::LineSuperseded(SendInLineSuperseded {
+            own_line: own.get(),
+            to_line: to_line.get(),
+            missing_function_sql_state: missing_function_sql_state(seen),
             message,
             transaction_after,
             retry,

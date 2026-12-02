@@ -265,7 +265,7 @@ A rerun whose statements ran in the horsies database is never `commandPending`. 
 | `transactionNotUsable` | `reason`: `NO_OPEN_TRANSACTION`, `FAILED_TRANSACTION`, `NOT_CONNECTED`, `RESULT_NOT_TEXT` | `UNCHANGED`; `MAY_HAVE_WRITTEN` for `RESULT_NOT_TEXT` | `NEVER` |
 | `handleConnectFailed` | The app's handle could not be opened, install the schema, check the client family or read the installation id | `UNCHANGED` | `WHEN_CAUSE_CLEARS` or `NEVER`, by the cause |
 | `validationFailed` | The command id could not be minted (`VALIDATION_FAILED` of the task send catalog, as for `app.sendIn`) | No statement ran | `retryable: false` |
-| `releaseLineAdvanced`, `releaseLineNotYetAdvanced`, `transactionOnOtherDatabase` | As for `app.sendIn` | `USABLE_NOTHING_WRITTEN` (`ABORTED` for a missing function) | As for `app.sendIn` |
+| `releaseLineNewer`, `releaseLineSuperseded`, `releaseLineNotYetAdvanced`, `transactionOnOtherDatabase` | As for `app.sendIn` | `USABLE_NOTHING_WRITTEN` (`ABORTED` for a missing function) | As for `app.sendIn` |
 | `refused` | A refusal that the statements know; `commandId` names the command and `refusal` is a `RerunRefused` | `USABLE_ANSWER_WRITTEN`; `USABLE_NOTHING_WRITTEN` for `retentionClassNotRegistered` | `NEVER`; `WHEN_CAUSE_CLEARS` for `sourceLive`; `IN_NEW_TRANSACTION` for `retentionClassNotRegistered` |
 | `clientFamilyMismatch`, `unknownStoredFamily` | Another client family installed the database, or the family row is corrupt | `USABLE_NOTHING_WRITTEN` | `NEVER` |
 | `idempotencyKeyRefused` | The key is empty or longer than 255 UTF-8 bytes | `USABLE_NOTHING_WRITTEN` | `NEVER` |

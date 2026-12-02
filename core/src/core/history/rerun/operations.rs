@@ -252,15 +252,16 @@ pub enum RerunError {
     /// A statement of the rerun met a missing function or table (SQLSTATE
     /// `42883` or `42P01`), and the stored release line moved past this
     /// build's line (`own_line`): an advance dropped a function that this build
-    /// calls. `stored` is the line that the database settled, or migrates
-    /// to. Nothing committed. Not retryable: this build cannot write into the
-    /// database until a build of the line replaces it.
+    /// calls. `past` says whether the database settled a newer line or
+    /// migrates an advance away from this build's line. Nothing committed.
+    /// Not retryable: this build cannot write into the database until a
+    /// build of the line replaces it.
     #[error(
-        "the database advanced to release line {stored}; this build of release line {own_line} cannot \
+        "the database moved past release line {own_line}: {past}; this build cannot \
          rerun here ({cause})"
     )]
     ReleaseLineAdvanced {
-        stored: crate::broker::release_line::ReleaseLine,
+        past: crate::broker::release_line::PastLine,
         own_line: crate::broker::release_line::ReleaseLine,
         cause: StatementFailure,
     },

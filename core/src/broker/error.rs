@@ -285,13 +285,14 @@ pub enum BrokerError {
     /// the stored line that the read after the refusal found; `own_line` is
     /// this build's line. Nothing was written. Not retryable: this build
     /// cannot write into the database until it is replaced by a build of the
-    /// line.
+    /// line. `past` says whether the database is at a newer line or an
+    /// advance away from this build's line migrates.
     #[error(
-        "the database moved past release line {own_line}: it is at {stored}; this build cannot \
+        "the database moved past release line {own_line}: {past}; this build cannot \
          write here ({cause})"
     )]
     ReleaseLineAdvanced {
-        stored: crate::broker::release_line::StoredLine,
+        past: crate::broker::release_line::PastLine,
         own_line: crate::broker::release_line::ReleaseLine,
         /// The refused statement; boxed, so the line values beside it do not
         /// grow every value of this enum.
@@ -327,6 +328,19 @@ pub enum BrokerError {
     /// retryable. A worker start refuses each at once, retryable or not.
     #[error("{0}")]
     ReleaseLine(crate::broker::release_line::ReleaseLineRefusal),
+
+    /// The stored release line migrates, and records a migration of the
+    /// advance that the server refused for good
+    /// ([`crate::broker::release_line::ReleaseLineMigrationFailed`]): the
+    /// check at the first operation, a worker's finish of the advance, or a
+    /// producer write that the fence refused read the record. No line is
+    /// admitted for writes; nothing was written. Not retryable: no worker
+    /// tries the advance again while the record stands; it ends when an
+    /// operator fixes the cause and runs `horsies upgrade` with a build of
+    /// the target line, whose settle clears the record. Boxed: the record
+    /// holds its texts.
+    #[error("{0}")]
+    ReleaseLineMigrationFailed(Box<crate::broker::release_line::ReleaseLineMigrationFailed>),
 
     /// The stored release line changed while the release line check of the
     /// first operation ran: each of its reads (at most two) found an
@@ -407,7 +421,8 @@ impl BrokerError {
             | Self::ClaimContract(_)
             | Self::PoolSettings(_)
             | Self::RowDecode(_)
-            | Self::ReleaseLineAdvanced { .. } => false,
+            | Self::ReleaseLineAdvanced { .. }
+            | Self::ReleaseLineMigrationFailed(_) => false,
         }
     }
 }

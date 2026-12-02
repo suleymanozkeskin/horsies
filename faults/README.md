@@ -27,14 +27,14 @@ on all database and worker services.
 | L3 | Downstream `reset_peer` during 20-task claim burst (`unstarted-is-not-a-crash/lost-claim-reply`) | Python | No |
 | L3-start | Downstream `reset_peer` (`toxicity=0.5`) hitting `horsies_start_attempt` reply after commit (`unstarted-is-not-a-crash/lost-start-reply`); proven via `horsies_finalize_unstarted_released_total{from="running"} >= 1` and `claim_count >= 2` | Python | No |
 | L4 | PostgreSQL container restart mid-flight across 8 diamond workflows | Python | No |
-| L5-after-beats-{isolated-retryable,isolated-default,shared-async,shared-thread} | `SIGSTOP` worker parent PID only (`init: true` + Exec API) after `>= 3` runner beat passes in `horsies_heartbeats` (`ISOLATED` retryable & default policy, `SHARED_ASYNC`, `SHARED_THREAD`): emits 4 independent mode-suffixed rows proving every child self-terminates with exact exit code `83` (`CLAIM_LEASE_ENDED_EXIT_CODE`) inside derived `[lower, upper]` lease bounds strictly before attempt 2 starts on PostgreSQL's clock, zero overlap, exact post-`SIGCONT` exit `79`, and immutable attempt-1 history | Python | Yes (`default-bounds`) |
-| L5-before-first-beat-{isolated-retryable,isolated-default,shared-async,shared-thread} | `SIGSTOP` worker parent PID only before the first runner beat pass (`0` runner heartbeats in `horsies_heartbeats`; 1 s after run frames on `default-bounds`, immediate on `fast`) across `ISOLATED` (retryable & default policy), `SHARED_ASYNC`, and `SHARED_THREAD`: emits 4 independent mode-suffixed rows proving run-frame initial claim leases terminate every child with exit code `83` inside derived `[lower, upper]` bounds strictly before attempt 2 starts with zero overlap | Python | Yes (`default-bounds`) |
+| L5-after-beats-{isolated-retryable,isolated-default,shared-async,shared-thread} | `SIGSTOP` worker parent PID only (`init: true` + Exec API) after `>= 3` runner beat passes in `horsies_heartbeats` (`ISOLATED` retryable & default policy, `SHARED_ASYNC`, `SHARED_THREAD`): emits 4 independent mode-suffixed rows proving every child self-terminates with exact exit code `83` (`RUN_LEASE_ENDED_EXIT_CODE`) inside derived `[lower, upper]` lease bounds strictly before attempt 2 starts on PostgreSQL's clock, zero overlap, exact post-`SIGCONT` exit `79`, and immutable attempt-1 history | Python | Yes (`default-bounds`) |
+| L5-before-first-beat-{isolated-retryable,isolated-default,shared-async,shared-thread} | `SIGSTOP` worker parent PID only before the first runner beat pass (`0` runner heartbeats in `horsies_heartbeats`; 1 s after run frames on `default-bounds`, immediate on `fast`) across `ISOLATED` (retryable & default policy), `SHARED_ASYNC`, and `SHARED_THREAD`: emits 4 independent mode-suffixed rows proving run-frame initial run leases terminate every child with exit code `83` inside derived `[lower, upper]` bounds strictly before attempt 2 starts with zero overlap | Python | Yes (`default-bounds`) |
 | L6-isolated | Linux cgroup v2 OOM kill (`worker-oom`: `mem_limit=1024m`, `swap=0`, `memory.oom.group=0`, sole-worker gate, `35s` watchdog, total row bound) of a rogue `ISOLATED` child beside 3 healthy siblings (`crash-at-most-once/oom` and `child-containment/oom`) | Python | Yes (`default-bounds`) |
 | L6-shared-async | Linux cgroup v2 OOM kill (`worker-oom`: `mem_limit=1024m`, `swap=0`, `memory.oom.group=0`, sole-worker gate, `35s` watchdog, total row bound) of a rogue `SHARED_ASYNC` child sharing 4 seats (`crash-at-most-once/oom` and `child-containment/oom`) | Python | Yes (`default-bounds`) |
 | L7 | Network blackhole (Toxiproxy `timeout=0` on worker + session proxies) and frozen PostgreSQL server (`docker pause postgres`) | Python | Yes (`default-bounds`) |
 | L9 | Downstream `reset_peer` on producer `send()` (9A keyed+resend, 9B unkeyed+resend, 9C negative control) | Python | No |
 | L10 | Poison task (`os._exit(1)`) with `max_retries=20` | Python | No |
-| L14 | Workers and producers of release line `M` under load; `horsies upgrade` of line `M + 1` with an `Exclusive` migration (build variant `next-line-exclusive-migration`) (`schema-version-gate/mixed-builds`): every claim of an older worker (attempt `claimed_at`, claiming `worker_id`) within `P_probe + 1 s` of the request; older workers drain and exit `82` with their liveness rows deleted; older sends apply in the drain and are refused `RELEASE_LINE_ADVANCED` from `MIGRATING` on with no task left; `MIGRATING` after a sample with every older lock free and a sample with no older worker backend, and no older lock seen at or after it; `SETTLED`; a worker of `M + 1` completes every task once. No `42883` in a worker log: not exercised (the advance changes no function signature) | Python | No |
+| L14 | Workers and producers of release line `M` under load; `horsies upgrade` of line `M + 1` with an `Exclusive` migration (build variant `next-line-exclusive-migration`) (`schema-version-gate/mixed-builds`): every claim of an older worker (attempt `claimed_at`, claiming `worker_id`) within `P_probe + 1 s` of the request; older workers drain and exit `82` with their liveness rows deleted; older sends apply in the drain and are refused `RELEASE_LINE_SUPERSEDED` from `MIGRATING` on with no task left; `MIGRATING` after a sample with every older lock free and a sample with no older worker backend, and no older lock seen at or after it; `SETTLED`; a worker of `M + 1` completes every task once. No `42883` in a worker log: not exercised (the advance changes no function signature) | Python | No |
 | L15-{python,rust,ts}-{cold,refuse,pause} | Observe-only mounted monitoring web UI (`/monitoring`) and standalone `horsies metrics` fleet collector under cold-boot `db.refuse`, warm `db.refuse` (`web-pg` disabled + 0 backends), and warm `db.pause` (`docker pause postgres` + unresponsive `SELECT 1` probe) — proves HTTP 503 within lower/upper bounds, `schema_state != ABSENT` (`UNKNOWN` when cold, retained `MATCH` when warm), zero DDL via PostgreSQL `ddl_command_start` event trigger, per-query fleet error counter growth, and zero-restart recovery | Python, Rust, TypeScript | No |
 | L16 | `pg_terminate_backend` on verified `LISTEN` backend + 16B no-cancel control (proving `public.horsies_run_claim_states` stays quiet across listener drop) + isolated beat-miss cancel fallback (session proxy disabled, quiet baseline over one PostgreSQL stats flush interval, schema-qualified `pg_stat_user_functions` `public.horsies_run_claim_states` call-delta `>= 1`; note: `-c track_functions=pl` is enabled cluster-wide on the Tier 1 Compose PostgreSQL service for all rows) | Python | No |
 | L17 | `LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE MODE` held past fail-closed window | Python | Yes |
@@ -121,10 +121,10 @@ line is after `MIGRATING`.
 ## Black-Box Rules
 
 - Fault rows drive public APIs (`TaskHandle`, `WorkflowHandle`, `Horsies`, `horsies.monitoring`) and real processes.
-- Fault-trigger proof and per-row verdict counting use public APIs and external observables only (`horsies.monitoring`, `TaskHandle` / `WorkflowHandle`, worker `--metrics-listen` `/livez` / `/readyz` / `/metrics`, `pg_stat_activity`, `pg_locks`, Toxiproxy proxy state, container exit codes, `/proc/<pid>/status`, and external marker/fenced tables).
+- Fault-trigger proof and per-row verdict counting use public APIs and external observables only (`horsies.monitoring`, `TaskHandle` / `WorkflowHandle`, worker `--metrics-listen` `/livez` / `/readyz` / `/metrics`, `pg_stat_activity`, `pg_locks`, Toxiproxy proxy state, container exit codes, `/proc/<pid>/status`, the glibc `mallinfo2()` counters that the fault app samples in its own worker parent (`L49`), and external marker/fenced tables).
 - No verdict reads internal log strings. Container logs (`DockerCtl.diagnostic_logs`) are captured strictly as diagnostic artifacts under `out/logs/` and startup error messages.
 - No custom white-box decoders of internal binary/JSON columns: attempt history and task/workflow state are read via `horsies.monitoring`.
-- **Single-host clock assumption:** Wall-clock comparisons between worker task markers (`ts_wall`) / PostgreSQL timestamps (`attempt.started_at`, `completed_at`, `failed_at`) and runner timestamps (`L1-refuse`, `L1-blackhole`, `L1-pause`, `L1-modes`, `L7`, `L16`, `L17`, `L38`) assume all containers share one Docker host kernel clock (`CLOCK_REALTIME`).
+- **Single-host clock assumption:** Wall-clock comparisons between worker task markers (`ts_wall`) / PostgreSQL timestamps (`attempt.started_at`, `completed_at`, `failed_at`) and runner timestamps (`L1-refuse`, `L1-blackhole`, `L1-pause`, `L1-modes`, `L7`, `L16`, `L17`, `L38`), and the parent memory samples (`ts_wall`) against the window marks of the `L49` harness, assume all containers share one Docker host kernel clock (`CLOCK_REALTIME`).
 - **L39 reaper-interval observability bound:** With `pool_size >= 2`, the reaper's advisory gate (`run_under_gate`) skips intervals as `GatedPass::Unavailable` when PostgreSQL refuses connections and does not increment `horsies_recovery_pass_failures_total`. L39 therefore proves elapsed reaper check intervals via wall-clock outage duration, zero worker DB backends, and live worker `/livez`, rather than a per-pass failure counter. In both `fast` (`30s > 25s`) and `default-bounds` (`900s > 95s`), L39's outage also exceeds `liveness_regain_bound_s`, and L39 requires zero fail-closed restarts after restore.
 
 ## Permitted Direct Database Reads
@@ -145,6 +145,7 @@ Every remaining direct SQL query in `faults/tier1/` and `faults/tier2/` is liste
 | `harness/invariants.py` | `check_all_invariants` / `check_client_db_invariants` (INV-3) | `fault_fenced_committed`, `fault_fenced_state` | External fenced-store double-write check |
 | `harness/invariants.py` | `check_all_invariants` (INV-4) | `horsies_workflows`, `horsies_workflow_tasks`, `horsies_workflow_phase2_pending`, `horsies_workflow_recovery_failures` | Persisted workflow terminalization and pending/failure cleanup check |
 | `tier2/harness/replication.py` | `fetch_sync_replication_snapshot`, `wait_sync_standby_ready`, `wait_sync_standby_absent`, `wait_async_standby_ready`, `set_primary_synchronous_standby_names`, `fetch_node_role_and_timeline`, `promote_standby`, `fetch_worker_liveness_rows`, `fetch_schema_plpgsql_function_calls`, `fetch_app_backend_pids`, `has_non_heartbeat_sync_rep_waiters`, `has_sync_rep_waiter_matching`, `fetch_sync_rep_waiter_sample`, `fetch_sync_rep_waiter_sample_on_cursor` | `pg_stat_replication`, `pg_current_wal_flush_lsn()`, `pg_walfile_name(pg_current_wal_lsn())`, `pg_control_checkpoint()`, `pg_is_in_recovery()`, `pg_promote(true, 30)`, `pg_locks`, `horsies_worker_liveness`, `pg_stat_user_functions`, `pg_stat_activity`, `now()` | Multi-node synchronous vs asynchronous replication readiness, strict standby absence/return verification (`L27-*`), server-clock `SyncRep` waiter cancellation and cancel-to-reply timing (`L27-*`), standby promotion, WAL-file timeline advancement proof, advisory liveness lock generation verification, schema-qualified `public.horsies_unheld_worker_owners` read count, `SyncRep` commit wait/completion proof (`L24-deadline-below-rtt`, `L24-*`, `L25-*`, `L26`, `L27-*`), and leftover backend cleanup (`L24-*`, `L25-*`, `L26`, `L27-*`, `L28-*`) |
+| `tier2/harness/wire_tap.py` | `fetch_pgbouncer_pool_stats` | PgBouncer admin console `SHOW POOLS` (database `pgbouncer`, not PostgreSQL) | `L49-*` diagnostics: waiting clients and the longest wait of the `horsies_faults` pool at the repoint and their peak in the flush window; the readiness check of `pgbouncer-l49` at setup. No verdict reads it: `maxwait < I` holds by configuration |
 | `tier2/harness/pgbouncer.py` | `fetch_pgbouncer_admin_snapshot`, `wait_pgbouncer_ready` | PgBouncer admin console (`SHOW CONFIG`, `SHOW PEERS`) | Source-level verification of `pool_mode=transaction`, `peer_id`, and `[peers]` membership across peered and unpeered PgBouncer instances (`L28-peered`, `L28-unpeered`) |
 | `tier2/tests/test_l28_pgbouncer_cancel.py` | `_acquire_tasks_exclusive_lock`, `_count_tasks_lock_waiters`, `_count_task_rows_by_id` | `LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE MODE`, `pg_locks` / `pg_stat_activity`, `SELECT count(*) FROM horsies_tasks WHERE id = %s` | Fault injection holding an exclusive lock on `horsies_tasks`, server-level proof that the blocked send enters and clears/persists in `pg_locks`, and zero-row-committed confirmation after lock release (`L28-peered`, `L28-unpeered`) |
 | `harness/release_line.py` | `create_row_database`, `drop_row_database`, `row_database_exists` | `pg_database` (`CREATE DATABASE` / `DROP DATABASE ... WITH (FORCE)`) | Release-line rows: the database of one row run, created empty and dropped (and checked gone) in cleanup |
@@ -241,11 +242,11 @@ Select with `FAULT_PROFILE`:
     floor and well below the 30s caller bound, proving the `1ms` floor rather than
     `lock_timeout=0`).
   - **Calibrated `default-bounds` `L5-{after-beats,before-first-beat}-{isolated-retryable,isolated-default,shared-async,shared-thread}` (`GREEN`):**
-    with child claim leases active (`W=150s`, derived upper bound `<= 152.75s` from
+    with child run leases active (`W=150s`, derived upper bound `<= 152.75s` from
     `W + FAIL_CLOSED_KILL_MARGIN_MS + poll + slack`, `running_stale=300s`), all 8
     independent mode-suffixed rows are `GREEN` on both `fast` (`137.80s` total) and
     `default-bounds` (`740.62s` total) with `0` invariant violations, exact `/proc/<pid>/stat`
-    zombie exit code `83` (`CLAIM_LEASE_ENDED_EXIT_CODE`), zero attempt-1 overlap or resume,
+    zombie exit code `83` (`RUN_LEASE_ENDED_EXIT_CODE`), zero attempt-1 overlap or resume,
     and immutable attempt-1 history after `SIGCONT`: `L5-after-beats-*` (`414.92s–414.98s`,
     `3` runner beats per task before `SIGSTOP`, zero attempt-1 beats while stopped) sees all
     four children self-exit with code `83` at `150.022s–150.157s` inside `[146.645, 152.75]s`,
@@ -373,17 +374,81 @@ Artifacts written to `faults/tier1/out/`:
 The multi-node Tier 2 suite (`L24-no-loss`, `L24-deadline-below-rtt`, `L24-regain`,
 `L24-owner-gone`, `L25-no-loss`, `L25-past-bound`, `L26`, `L19-claim-loss`, `L19-db-forward`,
 `L19-schedule-slot`, `L27-task-end`, `L27-standby-lost`,
-`L28-peered`, `L28-unpeered`) requires a Linux Docker host with access to the Docker socket and
+`L28-peered`, `L28-unpeered`, `L49-bytes-fill`, `L49-count-fill`, `L49-above-budget`,
+`L49-past-span`) requires a Linux Docker host with access to the Docker socket and
 runs on GitHub Actions via the unified `fault-plan` / `fault` matrix job in
 `.github/workflows/group-verify.yml` whenever `fault_rows` selects `tier2`, `all`, or matching row
-ids (with `fault_profile` in `fast`, `default-bounds`, or `both`). Artifacts are written to
+ids (e.g. `"L49-bytes-fill,L49-count-fill,L49-above-budget,L49-past-span"`; with `fault_profile` in `fast`, `default-bounds`, or `both`). Artifacts are written to
 `faults/tier2/out/` (`report.json`, `report.md`, `logs/`). `L28-peered` and `L28-unpeered`
 (`pooler-support/cancel`) run two digest-pinned PgBouncer v1.24.1 transaction-mode pairs
 (`pgbouncer-peer-1/2` with `[peers]`, `pgbouncer-nopeer-1/2` without peering) behind
 `PgBouncerCancelRouter` (routing queries to peer 1 and `CancelRequest` packets to peer 2), proving
 warm-connection reuse, SQLSTATE `57014` (`CoreServerError`) with zero committed rows and connection
 discard under peering vs `OutcomeUnknown` (`CoreConnectionError`) within `P + E` and connection
-discard without peering.
+discard without peering. `L49` runs 4 worker containers × 16 busy `SHARED_ASYNC` seats
+through `pgbouncer-l49` and `l49-wire-tap` (a wire-level observer of the batch caps and of the
+oversized sends per worker), verifying byte-fill gate closure at 8 held ends, count-fill at 16 held
+ends, the memory bounds of each worker parent, no end given up at its span end in the short outages, above-budget
+single sends proven inside the outage, and a span cut of the main pool past the span that judges
+each cut end by its own span. The span of a held end starts when the end reaches the worker (its
+`AttemptEnded` event, which the fault app writes to `_events/l49_attempt_ended.jsonl`) and lasts
+`held_span_s`. An end whose span ended before the repoint of `worker-pg` must emit
+`EndWriteSpanEnded` and be recovered `WORKER_CRASHED`; an end whose span ends at least the return
+allowance A after the repoint returned must be stored once by the worker; an end between them may
+be either, or a `COMMIT_UNKNOWN` give-up whose last send committed. A
+(`l49_past_span_return_allowance_s`) is the time until PgBouncer serves clients again,
+`max(server_connect_timeout, server_login_retry) + END_SEND_LONGEST_WAIT + server_connect_timeout`
+(a client request that finds no server fails at once, and starts a login at most every
+`server_login_retry`), plus the span left that gives the next send the full I under the wait
+`min(backoff, left / 2)`, `min(I + END_SEND_LONGEST_WAIT, 2 x I)`: 13 s on `fast`, 46 s on
+`default-bounds`. Each worker's 8 cut ends are released in two waves (`derive_l49_past_span_layout`,
+times after the cut start): 4 at the cut and 4 at `R + A + D`, with the read budget
+`R = (min(held_span_s, B) - A - D) / 2`, the beat read bound
+`B = fail_closed_window - I - min(BEAT_RETRY_MAX_DELAY, I) - server_connect_timeout` (a beat pass
+that started before the last task finished can still write, and the write waits at most
+`server_connect_timeout` for PgBouncer) and the repoint bound `D = L49_REPOINT_BOUND_S` (1 s; the
+run is INCONCLUSIVE when the repoint of `worker-pg` takes longer); the cut lasts `held_span_s + R`.
+On `fast`: R 3 s, wave two at 17 s, cut 28 s, B 20 s; on `default-bounds`: R 24 s, wave two at
+71 s, cut 119 s, B 112 s. A cut end with no `AttemptEnded` event is INCONCLUSIVE
+`span_starts_not_read`, and one not read by B is INCONCLUSIVE `post_fault_harness_error` (its
+worker may fail closed). A cut with no span ended in it is INCONCLUSIVE `no_span_ended_in_cut`;
+a cut with no span open after the return is INCONCLUSIVE `no_span_open_after_return`. Not exercised by `L49`: `RECONNECT_RAMP` (16
+seats cannot reach the surge threshold of 64 waiting rows; the core test
+`worker::finalize_batch::tests::no_surge_flusher_starts_in_the_reconnect_ramp` pins it) and "no
+claim while the gate is closed" (no claim can succeed in the outage, and the gate opens with the
+first batch after the repoint). PgBouncer `maxwait < I` holds by configuration: `default_pool_size`
+44 equals the workers' most client connections (4 × (parent pool 8 + runner heartbeat pool 1 +
+child pool 2)); `SHOW POOLS` is recorded as diagnostics. A sampler thread of the fault app in each
+worker parent (`tier2/app/l49_parent_memory.py`; never in a horsies child) writes `VmRSS` of
+`/proc/self/status` and the glibc bytes in use (`uordblks + hblkhd` of `mallinfo2()`) every 0.1 s
+to `_events/l49_parent_memory_<hostname>.jsonl`; the harness keeps the lines of the PID that every
+started task reports as its parent. The short-outage cases claim the growth of the worker parent
+over its baseline (every seat busy, no end held) at three points: when holding (the last sample
+before the repoint) `<= M + 16 x 256 KiB + R x 2 x S`, at the peak of the flush window `<=` that
+`+ F x 2 x max(8 MiB, S) + P x 2 x 8 MiB` (the pool term only while each result fits a batch of
+8 MiB), and, for results above 8 MiB (bytes-fill on `default-bounds`), after the drain `< one
+result`; `S` = one result envelope, `R` = 1 child link, `F` = 2 flushers, `P` = 8 parent pool
+connections (`derive_l49_parent_memory_bounds`). `default-bounds` claims `VmRSS`; `fast` claims
+the bytes in use (with 4 MiB results glibc keeps freed blocks resident, so there `VmRSS` is
+diagnostics). On `fast` a parent without `mallinfo2`, or whose bytes in use grew by less than 0.9 x
+its peak held bytes when holding (a counter that does not see the held results), is INCONCLUSIVE
+`heap_in_use_not_proven`; no L49 entry lists a `fast_inconclusive_reasons`, so the group judge
+fails the job. The floor and the memory claims apply on `fast` only to a worker whose peak held
+bytes reach `L49_HEAP_IN_USE_FLOOR_MIN_HELD_BYTES` (1,802,800 B): the largest growth of the bytes
+in use beyond the held bytes, 180,280 B over 28 worker samples, divided by the floor margin 0.1.
+A count-fill worker holds at most 16 x 64 KiB, so count-fill on `fast` makes no memory claim and
+both series are diagnostics; the proof prints the claimed workers (`claimed=0/4`). The child RSS slope over the held count is diagnostics only: the child
+reads its RSS when it builds the frame of an end, while that result is still alive. A `fault_proof`
+that is RED names each failed claim with its worker (`worker-l49-3:span_ended`) or as
+`row:<claim>`, and in `L49-past-span` each failed cut end as `<task id>:<worker>:<place>:<outcome>`;
+the wire audit counts the fused statements that the tap did not decode per cause
+(`connection_ended`, `parameter_shape`). `report.json` records each held end that was not stored
+once or that its worker gave up at the span end (`lost_held_ends`: task id, worker, final row
+status, error code, attempts, `recorded_by`, and the `last_send` of its span-ended event), every
+cut end of `L49-past-span` (`cut_ends`: its span start and end, place, span-ended event, row and
+outcome) with the wall times of the cut (`cut_window`), and the
+`logs` folder keeps the timestamped logs of the 4 workers, PgBouncer and the wire tap of each
+sub-case (`l49-<case>_<service>_full.log`).
 `L19` steps the wall clock of `pg-faketime` (`libfaketime` with
 `FAKETIME_DONT_FAKE_MONOTONIC=1`, `FAKETIME_NO_CACHE=1`, `FAKETIME_DISABLE_SHM=1`; with shared
 memory on, the root stage of `docker-entrypoint.sh` creates a semaphore that the `postgres` stage

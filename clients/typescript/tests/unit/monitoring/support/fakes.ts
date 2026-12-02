@@ -197,11 +197,13 @@ export function integerSlot(name: string, value: bigint): RawSlot {
 export type InstallLineRefusalClass =
   | "DatabaseReleaseLineNotYetAdvanced"
   | "DatabaseReleaseLineNewer"
-  | "DatabaseReleaseLineSuperseded";
+  | "DatabaseReleaseLineSuperseded"
+  | "DatabaseReleaseLineMigrationFailed";
 
 /**
  * The raw record of a schema install that the stored release line refused; the line of this build is 2. Not yet
  * advanced: the stored line `Settled(1)`. Newer: the stored line `Settled(3)`. Superseded: an advance to line 3.
+ * Migration failed: the advance from line 1 to line 2 records a refused migration 1031 (SQLSTATE 23505).
  */
 export function brokerReleaseLineRefused(className: InstallLineRefusalClass): RawCatalogError {
   const message = textSlot("message", "Schema install refused: the release line refused this build");
@@ -214,6 +216,20 @@ export function brokerReleaseLineRefused(className: InstallLineRefusalClass): Ra
       return { class: className, slots: [message, textSlot("stored", "Settled(3)"), ownLine] };
     case "DatabaseReleaseLineSuperseded":
       return { class: className, slots: [message, ownLine, integerSlot("to_line", 3n)] };
+    case "DatabaseReleaseLineMigrationFailed":
+      return {
+        class: className,
+        slots: [
+          message,
+          integerSlot("from_line", 1n),
+          integerSlot("to_line", 2n),
+          ownLine,
+          integerSlot("version", 1_031n),
+          textSlot("sqlstate", "23505"),
+          textSlot("failure", "duplicate key value"),
+          textSlot("failed_at", "2026-12-02 08:30:00 UTC"),
+        ],
+      };
     default:
       return unreachable(className, "brokerReleaseLineRefused");
   }

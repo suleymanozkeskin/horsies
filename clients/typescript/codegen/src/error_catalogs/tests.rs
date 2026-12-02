@@ -877,7 +877,7 @@ fn the_model_s_modules_convert_every_rendered_class_and_name_no_other() {
             }
         }
     }
-    assert_eq!(rendered_classes, 39);
+    assert_eq!(rendered_classes, 43);
 }
 
 #[test]
@@ -965,18 +965,22 @@ fn the_model_s_broker_module_has_the_subset_and_its_unions() {
         "\nexport type DatabaseCoreEnqueueError =\n  | DatabaseEnqueueFailed\n  \
          | DatabasePayloadMismatch\n  | DatabaseIdempotencyKeyConflict\n  \
          | DatabaseInvalidTaskOptions\n  | DatabaseInvalidInput\n  \
-         | DatabaseReleaseLineAdvanced\n  | DatabaseReleaseLineNotYetAdvanced;\n"
+         | DatabaseReleaseLineNewer\n  | DatabaseReleaseLineSuperseded\n  \
+         | DatabaseReleaseLineNotYetAdvanced\n  \
+         | DatabaseReleaseLineMigrationFailed;\n"
     ));
     assert!(text.contains(
         "\nexport type DatabaseCoreSchemaInstallError =\n  | DatabaseOperationFailed\n  \
          | DatabaseReleaseLineNewer\n  | DatabaseReleaseLineNotYetAdvanced\n  \
-         | DatabaseReleaseLineSuperseded;\n"
+         | DatabaseReleaseLineSuperseded\n  | DatabaseReleaseLineMigrationFailed;\n"
     ));
 }
 
 /// Each release line slot of the model (the build's line `own_line`, the
-/// advance's line `to_line`) is a `number` in the public value, narrowed
-/// with its bounds checked; the native form keeps the `bigint`.
+/// advance's lines `from_line` and `to_line`) is a `number` in the public
+/// value, narrowed with its bounds checked; the native form keeps the
+/// `bigint`. Another `Int` slot (the migration `version`) stays a
+/// `bigint`.
 #[test]
 fn the_model_s_release_line_slots_are_numbers_with_checked_bounds() {
     let text = model_module("broker_errors");
@@ -990,4 +994,14 @@ fn the_model_s_release_line_slots_are_numbers_with_checked_bounds() {
     assert!(text.contains("\n    readonly to_line: bigint;\n"));
     assert!(text.contains("ownLine: releaseLineOfNative(raw.slots.own_line, \"own_line\"),"));
     assert!(text.contains("toLine: releaseLineOfNative(raw.slots.to_line, \"to_line\"),"));
+    let migration_failed = text
+        .split("\nexport interface DatabaseReleaseLineMigrationFailed {\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n}\n").next())
+        .expect("the module has the migration failed class");
+    assert!(migration_failed.contains("\n  readonly fromLine: number;"));
+    assert!(migration_failed.contains("\n  readonly toLine: number;"));
+    assert!(migration_failed.contains("\n  readonly ownLine: number;"));
+    assert!(migration_failed.contains("\n  readonly version: bigint;"));
+    assert!(text.contains("fromLine: releaseLineOfNative(raw.slots.from_line, \"from_line\"),"));
 }

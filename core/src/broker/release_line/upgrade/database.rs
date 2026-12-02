@@ -42,14 +42,16 @@ use crate::broker::migrations::{
 };
 use crate::broker::release_line::boot::{WithdrawAnswer, WITHDRAW_LINE_ADVANCE};
 use crate::broker::release_line::{
-    names_a_missing_object, read_line_on, LineReadError, LineReading, LineStage, ReleaseLine,
-    ReleaseLineRefusal, StoredLine, RELEASE_LINE,
+    names_a_missing_object, read_line_on, refused_with_record_on_pool, LineReadError, LineReading,
+    LineStage, ReleaseLine, ReleaseLineMigrationFailed, ReleaseLineRefusal, StoredLine,
+    RELEASE_LINE,
 };
 use crate::broker::BrokerError;
 use crate::db::{
     CheckoutClass, CorePool, DiscardReason, IsolationLevel, NotSentCause, ParameterType,
     PooledConnection, RollbackOutcome, Row, StatementFailure, TypedStatement, WorkDeadline,
 };
+use crate::SqlStateCode;
 
 /// `pg_try_advisory_lock` of the advance holder key; it never waits.
 static TRY_ADVANCE_HOLDER: TypedStatement = TypedStatement::new(
@@ -236,12 +238,15 @@ async fn open_port<'a>(
 /// migrations of the line.
 ///
 /// Errors, as the worker start reads them:
-/// - a pool that admits fewer than [`UPGRADE_SESSIONS`] batch checkouts, a
-///   live holder, and a recorded refused migration:
-///   [`BrokerError::ReleaseLine`] with
-///   [`ReleaseLineRefusal::NotYetAdvanced`] (`MIGRATING` from `from`), each
-///   logged with its cause: run `horsies upgrade`, or wait for the session
-///   that holds the advance;
+/// - a pool that admits fewer than [`UPGRADE_SESSIONS`] batch checkouts: one
+///   read of the failure record, then [`BrokerError::ReleaseLine`] with
+///   [`ReleaseLineRefusal::NotYetAdvanced`] (`MIGRATING` from `from`) when
+///   no failure is recorded or the read fails, logged with its cause: run
+///   `horsies upgrade`, or wait for the session that holds the advance;
+/// - a live holder: the same refusal, with no read;
+/// - a recorded refused migration:
+///   [`BrokerError::ReleaseLineMigrationFailed`], logged: fix the cause, then
+///   run `horsies upgrade` with a build of this line;
 /// - the errors of the finish ([`finish_error`]).
 ///
 /// # Panics
@@ -254,12 +259,11 @@ pub(crate) async fn finish_abandoned_advance(
     from: ReleaseLine,
 ) -> Result<(), BrokerError> {
     let own = RELEASE_LINE;
-    let not_yet = || {
-        BrokerError::ReleaseLine(ReleaseLineRefusal::NotYetAdvanced {
-            stored: StoredLine::Stage(LineStage::Migrating { from, to: own }),
-            own_line: own,
-        })
+    let refusal = ReleaseLineRefusal::NotYetAdvanced {
+        stored: StoredLine::Stage(LineStage::Migrating { from, to: own }),
+        own_line: own,
     };
+    let not_yet = || BrokerError::ReleaseLine(refusal);
     if let Err(too_small) = sessions_admitted(pool.sizing().batch_limit()) {
         tracing::error!(
             from_line = %from,
@@ -267,7 +271,9 @@ pub(crate) async fn finish_abandoned_advance(
             "the advance from release line {from} to {own} migrates with no holder, and this \
              worker cannot finish it: {too_small}; run horsies upgrade",
         );
-        return Err(not_yet());
+        // A recorded failure of the advance names the cause: no worker
+        // finishes it, whatever its pool admits.
+        return Err(refused_with_record_on_pool(pool, refusal).await.into());
     }
     tracing::warn!(
         from_line = %from,
@@ -312,12 +318,14 @@ pub(crate) async fn finish_abandoned_advance(
                 target_line = %own,
                 failed_at = %failed_at,
                 version = failure.version(),
-                sqlstate = failure.sqlstate(),
+                sqlstate = %failure.sqlstate(),
                 "the advance from release line {from} to {own} migrates with no holder, and {failure} \
                  (recorded at {failed_at}); no worker tries it again; fix the cause, then run \
                  horsies upgrade with this build",
             );
-            Err(not_yet())
+            Err(BrokerError::ReleaseLineMigrationFailed(Box::new(
+                ReleaseLineMigrationFailed::of_record(from, own, own, failed_at, &failure),
+            )))
         }
         Err(error) => Err(finish_error(error)),
     }
@@ -786,7 +794,7 @@ impl UpgradePort for DatabaseUpgrade<'_> {
         let statement = &RECORD_MIGRATION_FAILURE;
         let line = to.as_sql();
         let version = failure.version();
-        let sqlstate = failure.sqlstate().to_owned();
+        let sqlstate = failure.sqlstate().as_str().to_owned();
         let text = failure.failure().to_owned();
         let rows = self
             .rows(
@@ -870,15 +878,21 @@ enum MigrationRefusal {
     NotForGood,
 }
 
-/// The refusal of migration `version` that `failure` is. Pure.
+/// The refusal of migration `version` that `failure` is. A permanent
+/// refusal whose SQLSTATE is not five ASCII digits or uppercase letters is
+/// not for good: the record function refuses such a SQLSTATE, so it is not
+/// recorded. Pure.
 fn migration_refusal(version: i64, failure: &StatementFailure) -> MigrationRefusal {
     match (failure, failure.transience()) {
         (StatementFailure::StatementRefused { cause, .. }, crate::db::Transience::Permanent) => {
-            MigrationRefusal::Refused(MigrationFailure::of_refusal(
-                version,
-                cause,
-                &failure.to_string(),
-            ))
+            match SqlStateCode::parse(cause.server_error().code().code()) {
+                Ok(sqlstate) => MigrationRefusal::Refused(MigrationFailure::of_refusal(
+                    version,
+                    sqlstate,
+                    &failure.to_string(),
+                )),
+                Err(_) => MigrationRefusal::NotForGood,
+            }
         }
         (StatementFailure::StatementRefused { .. }, crate::db::Transience::Transient)
         | (StatementFailure::NotSent { .. } | StatementFailure::OutcomeUnknown { .. }, _) => {
@@ -887,10 +901,56 @@ fn migration_refusal(version: i64, failure: &StatementFailure) -> MigrationRefus
     }
 }
 
+/// One read of the failure record of the stored line on `pool` before
+/// `deadline` ([`READ_MIGRATION_FAILURE`]): the read of the check at the
+/// first operation, and of a producer write that the fence refused while
+/// the line migrates. A database with no `horsies_release_line_records()`
+/// (before migration 1024: SQLSTATE `42883` or `42P01`) records no failure.
+/// Reads only.
+///
+/// Errors: [`LineReadError`].
+pub(crate) async fn read_failure_record(
+    pool: &CorePool,
+    deadline: WorkDeadline,
+) -> Result<MigrationFailureRecord, LineReadError> {
+    let statement = &READ_MIGRATION_FAILURE;
+    let bound = statement.bind().finish();
+    let rows = match pool.query(CheckoutClass::Batch, &bound, deadline).await {
+        Ok(rows) => rows,
+        Err(failure) if names_a_missing_object(&failure) => {
+            return Ok(MigrationFailureRecord::NotRecorded);
+        }
+        Err(failure) => return Err(LineReadError::Statement(failure)),
+    };
+    failure_record_of_rows(&rows, statement).map_err(LineReadError::RowDecode)
+}
+
+/// The failure record of the rows of `statement`
+/// ([`READ_MIGRATION_FAILURE`]): no row (no line has settled) records no
+/// failure. Pure.
+///
+/// Errors: more than one row, or a row that [`migration_failure_of_row`]
+/// refuses.
+fn failure_record_of_rows(
+    rows: &[Row],
+    statement: &TypedStatement,
+) -> Result<MigrationFailureRecord, RowDecodeError> {
+    match rows {
+        [] => Ok(MigrationFailureRecord::NotRecorded),
+        [row] => migration_failure_of_row(row, statement),
+        _ => Err(RowDecodeError::Shape {
+            statement: statement.name(),
+            reason: format!("{} rows; the function returns at most one", rows.len()),
+        }),
+    }
+}
+
 /// The failure record of a row of [`READ_MIGRATION_FAILURE`]. Pure.
 ///
-/// Errors: a column that does not decode, or some of the four columns NULL
-/// and some not (the table CHECK records all or none).
+/// Errors: a column that does not decode; some of the four columns NULL
+/// and some not (the table CHECK records all or none); a SQLSTATE that is
+/// not five ASCII digits or uppercase letters (the column CHECK refuses
+/// it).
 fn migration_failure_of_row(
     row: &Row,
     statement: &TypedStatement,
@@ -902,6 +962,13 @@ fn migration_failure_of_row(
     match (failed_at, version, sqlstate, failure) {
         (None, None, None, None) => Ok(MigrationFailureRecord::NotRecorded),
         (Some(failed_at), Some(version), Some(sqlstate), Some(failure)) => {
+            let sqlstate =
+                SqlStateCode::parse(&sqlstate).map_err(|refused| RowDecodeError::Shape {
+                    statement: statement.name(),
+                    reason: format!(
+                        "migration_failed_sqlstate {sqlstate:?} is not a SQLSTATE: {refused}"
+                    ),
+                })?;
             Ok(MigrationFailureRecord::Recorded {
                 failed_at,
                 failure: MigrationFailure::of_stored(version, sqlstate, failure),

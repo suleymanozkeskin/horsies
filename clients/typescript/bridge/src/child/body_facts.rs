@@ -207,6 +207,9 @@ pub enum BodyEndRecord {
     TimedOut,
     /// An operator cancelled the task before the end of the body.
     Cancelled,
+    /// The claim of the run was lost before the end of the body, and the
+    /// worker stopped the run.
+    ClaimLost,
 }
 
 impl BodyEndRecord {
@@ -219,6 +222,7 @@ impl BodyEndRecord {
             },
             BodyOutcome::TimedOut => Self::TimedOut,
             BodyOutcome::Cancelled => Self::Cancelled,
+            BodyOutcome::ClaimLost => Self::ClaimLost,
         }
     }
 }
@@ -519,6 +523,7 @@ mod tests {
             ),
             (BodyOutcome::TimedOut, BodyEndRecord::TimedOut),
             (BodyOutcome::Cancelled, BodyEndRecord::Cancelled),
+            (BodyOutcome::ClaimLost, BodyEndRecord::ClaimLost),
         ] {
             assert_eq!(BodyEndRecord::of(&end), record);
         }

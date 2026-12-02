@@ -22,13 +22,13 @@ use super::add_frames;
 
 const TASK_ID: &str = "0190f2d8-7c1e-7a3b-9f00-000000000001";
 
-const RUN_META: &str = r#"{"kind":"run","task_id":"0190f2d8-7c1e-7a3b-9f00-000000000001","task_name":"app.add","queue_name":"default","attempt":1,"max_retries":3,"worker_id":"w-1","claimed_at":"2026-11-17T10:00:00.123456Z","orphan_self_heal":true,"work":{"kind":"run"},"trace":{"kind":"no_carrier"},"claim_lease":{"kind":"until","remaining_ms":25000}}"#;
+const RUN_META: &str = r#"{"kind":"run","task_id":"0190f2d8-7c1e-7a3b-9f00-000000000001","task_name":"app.add","queue_name":"default","attempt":1,"max_retries":3,"worker_id":"w-1","claimed_at":"2026-11-17T10:00:00.123456Z","orphan_self_heal":true,"work":{"kind":"run"},"trace":{"kind":"no_carrier"},"run_lease":{"kind":"until","remaining_ms":25000}}"#;
 
-const TRACED_RUN_META: &str = r#"{"kind":"run","task_id":"0190f2d8-7c1e-7a3b-9f00-000000000001","task_name":"app.add","queue_name":"default","attempt":1,"max_retries":3,"worker_id":"w-1","claimed_at":"2026-11-17T10:00:00Z","orphan_self_heal":false,"work":{"kind":"run"},"trace":{"kind":"carrier","text":"{\"traceparent\":\"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01\"}"},"claim_lease":{"kind":"not_enforced"}}"#;
+const TRACED_RUN_META: &str = r#"{"kind":"run","task_id":"0190f2d8-7c1e-7a3b-9f00-000000000001","task_name":"app.add","queue_name":"default","attempt":1,"max_retries":3,"worker_id":"w-1","claimed_at":"2026-11-17T10:00:00Z","orphan_self_heal":false,"work":{"kind":"run"},"trace":{"kind":"carrier","text":"{\"traceparent\":\"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01\"}"},"run_lease":{"kind":"not_enforced"}}"#;
 
-const REFUSED_RUN_META: &str = r#"{"kind":"run","task_id":"0190f2d8-7c1e-7a3b-9f00-000000000001","task_name":"app.add","queue_name":"default","attempt":1,"max_retries":3,"worker_id":"w-1","claimed_at":"2026-11-17T10:00:00Z","orphan_self_heal":false,"work":{"kind":"refusal","refusal":{"kind":"value_invalid","reason":"timeout_ms is -1"}},"trace":{"kind":"no_carrier"},"claim_lease":{"kind":"not_enforced"}}"#;
+const REFUSED_RUN_META: &str = r#"{"kind":"run","task_id":"0190f2d8-7c1e-7a3b-9f00-000000000001","task_name":"app.add","queue_name":"default","attempt":1,"max_retries":3,"worker_id":"w-1","claimed_at":"2026-11-17T10:00:00Z","orphan_self_heal":false,"work":{"kind":"refusal","refusal":{"kind":"value_invalid","reason":"timeout_ms is -1"}},"trace":{"kind":"no_carrier"},"run_lease":{"kind":"not_enforced"}}"#;
 
-const SHARED_RUN_META: &str = r#"{"kind":"shared_run","dispatch":7,"task_id":"0190f2d8-7c1e-7a3b-9f00-000000000001","task_name":"app.fetch","queue_name":"emails","attempt":2,"max_retries":3,"worker_id":"w-1","claimed_at":"2026-11-17T10:00:00Z","orphan_self_heal":false,"work":{"kind":"task","timeout_ms":5000,"cancel_grace_ms":250},"trace":{"kind":"no_carrier"},"claim_lease":{"kind":"not_enforced"}}"#;
+const SHARED_RUN_META: &str = r#"{"kind":"shared_run","dispatch":7,"task_id":"0190f2d8-7c1e-7a3b-9f00-000000000001","task_name":"app.fetch","queue_name":"emails","attempt":2,"max_retries":3,"worker_id":"w-1","claimed_at":"2026-11-17T10:00:00Z","orphan_self_heal":false,"work":{"kind":"task","timeout_ms":5000,"cancel_grace_ms":250},"trace":{"kind":"no_carrier"},"run_lease":{"kind":"not_enforced"}}"#;
 
 /// The fields of the init frame of a shared async child, after `kind` and
 /// `protocol`.
@@ -139,8 +139,8 @@ assert frame.orphan_self_heal is True
 assert frame.work == 'RUN'
 assert frame.trace == 'NO_CARRIER'
 assert frame.input == '{\"x\":1}'
-assert isinstance(frame.claim_lease, core.ClaimLeaseUntil), frame.claim_lease
-assert frame.claim_lease.remaining_ms == 25000
+assert isinstance(frame.run_lease, core.RunLeaseUntil), frame.run_lease
+assert frame.run_lease.remaining_ms == 25000
 ",
             &[("meta", meta), ("body", body)],
         )
@@ -237,7 +237,6 @@ fn an_init_frame_of_version_three_is_a_named_mismatch() {
 assert isinstance(refused, core.ParentProtocolMismatch), refused
 assert refused.received == 3
 assert refused.expected == core.protocol_numbers().protocol_version
-assert refused.expected == 7
 ",
             &[("meta", meta), ("body", body)],
         )
@@ -285,17 +284,17 @@ assert [type(frame).__name__ for frame in frames] == ['CancelRunFrame', 'CancelR
     .expect("the checks pass");
 }
 
-/// A claim lease frame gives its lease; a run frame whose lease is not
+/// A run lease frame gives its lease; a run frame whose lease is not
 /// enforced gives `'NOT_ENFORCED'`.
 #[test]
-fn a_claim_lease_frame_gives_its_lease() {
+fn a_run_lease_frame_gives_its_lease() {
     Python::initialize();
     let until = framed(
-        r#"{"kind":"claim_lease","lease":{"kind":"until","remaining_ms":149250}}"#,
+        r#"{"kind":"run_lease","lease":{"kind":"until","remaining_ms":149250}}"#,
         b"",
     );
     let not_enforced = framed(
-        r#"{"kind":"claim_lease","lease":{"kind":"not_enforced"}}"#,
+        r#"{"kind":"run_lease","lease":{"kind":"not_enforced"}}"#,
         b"",
     );
     let shared = framed(SHARED_RUN_META, b"{}");
@@ -306,15 +305,15 @@ fn a_claim_lease_frame_gives_its_lease() {
         run_python(
             py,
             c"frame = core.decode_parent_frame(until_meta, until_body)
-assert isinstance(frame, core.ClaimLeaseFrame), frame
-assert isinstance(frame.lease, core.ClaimLeaseUntil), frame.lease
+assert isinstance(frame, core.RunLeaseFrame), frame
+assert isinstance(frame.lease, core.RunLeaseUntil), frame.lease
 assert frame.lease.remaining_ms == 149250
 frame = core.decode_parent_frame(not_enforced_meta, not_enforced_body)
-assert isinstance(frame, core.ClaimLeaseFrame), frame
+assert isinstance(frame, core.RunLeaseFrame), frame
 assert frame.lease == 'NOT_ENFORCED'
 shared = core.decode_parent_frame(shared_meta, shared_body)
-assert shared.claim_lease == 'NOT_ENFORCED'
-assert core.protocol_numbers().claim_lease_ended_exit_code == 83
+assert shared.run_lease == 'NOT_ENFORCED'
+assert core.protocol_numbers().run_lease_ended_exit_code == 83
 ",
             &[
                 ("until_meta", until_meta),
@@ -1049,4 +1048,107 @@ fn the_protocol_numbers_give_the_bounds_of_a_handler_child() {
         Ok::<(), PyErr>(())
     })
     .expect("the checks pass");
+}
+
+/// The characters of the result envelope of each frame of the memory test:
+/// one copy that the encoder keeps is 64 times `ENCODER_HELD_BOUND_BYTES`.
+#[cfg(not(target_env = "musl"))]
+const PAYLOAD_CHARS: usize = 4 * 1024 * 1024;
+
+/// The encodes of the memory test after its first, small encode.
+#[cfg(not(target_env = "musl"))]
+const PAYLOAD_ENCODES: usize = 8;
+
+/// The most heap bytes that the thread of the memory test may hold after
+/// its encodes, above the reading before them. An encode allocates the head
+/// of its frame (the header and the metadata) and frees it before it
+/// returns; one kept payload is `PAYLOAD_CHARS` bytes.
+#[cfg(not(target_env = "musl"))]
+const ENCODER_HELD_BOUND_BYTES: isize = 64 * 1024;
+
+/// The frame class and the encode call of the child, as the writer thread of
+/// a shared async child calls them: `result_frame` builds a result frame
+/// with an envelope of `chars` characters; `encode_and_drop` encodes one,
+/// checks that the encoder holds no reference to the bytes it returned, and
+/// drops both.
+#[cfg(not(target_env = "musl"))]
+const MEMORY_TEST_HELPERS: &CStr = c"import sys
+task_id = uuid.UUID('0190f2d8-7c1e-7a3b-9f00-000000000001')
+started_at = datetime.datetime(2026, 11, 17, 10, 0, 1, tzinfo=datetime.UTC)
+
+def result_frame(chars):
+    return core.SharedResultFrame(
+        dispatch=3,
+        task_id=task_id,
+        end=core.TaskResult(envelope='x' * chars),
+        started_at=started_at,
+        rss_mb=12.0,
+        child='SERVES_ON',
+    )
+
+def encode_and_drop(chars):
+    encoded = core.encode_child_frame(result_frame(chars))
+    assert isinstance(encoded, bytes), encoded
+    copy = memoryview(encoded).tobytes()
+    assert sys.getrefcount(encoded) == sys.getrefcount(copy), (
+        'the encoder holds a reference to the bytes that it returned'
+    )
+    return len(encoded)
+";
+
+/// The encode of a child frame keeps nothing of its payload once it
+/// returns. The heap count of the test thread (`test_allocator`) sees the
+/// Rust copy of the envelope that a frame class holds, and comes back within
+/// `ENCODER_HELD_BOUND_BYTES` after `PAYLOAD_ENCODES` encodes of a frame
+/// with a `PAYLOAD_CHARS` character envelope, each dropped after its encode.
+/// A buffer, a frame or a payload that the encode path kept after its
+/// return would stay in that count; bytes that it kept for Python would
+/// fail the reference count check of `encode_and_drop`.
+#[cfg(not(target_env = "musl"))]
+#[test]
+fn the_child_frame_encoder_keeps_no_payload_once_it_returns() {
+    use crate::test_allocator::held_bytes_of_this_thread;
+
+    let payload_bytes = isize::try_from(PAYLOAD_CHARS).expect("the payload size fits an isize");
+    Python::initialize();
+    Python::attach(|py| {
+        let globals = run_python(py, MEMORY_TEST_HELPERS, &[])?;
+        let result_frame = globals
+            .get_item("result_frame")?
+            .expect("the helpers define result_frame");
+        let encode_and_drop = globals
+            .get_item("encode_and_drop")?
+            .expect("the helpers define encode_and_drop");
+        // The one-time allocations of the path (the classes, the converters)
+        // come before the readings.
+        let _small: usize = encode_and_drop.call1((1_usize,))?.extract()?;
+
+        let before_frame = held_bytes_of_this_thread();
+        let frame = result_frame.call1((PAYLOAD_CHARS,))?;
+        let held_by_frame = held_bytes_of_this_thread() - before_frame;
+        assert!(
+            held_by_frame >= payload_bytes - ENCODER_HELD_BOUND_BYTES,
+            "a frame class holds its envelope on the Rust heap, but the count of \
+             the thread rose by {held_by_frame} bytes for a {PAYLOAD_CHARS} byte envelope"
+        );
+        drop(frame);
+
+        let before_encodes = held_bytes_of_this_thread();
+        for _ in 0..PAYLOAD_ENCODES {
+            let encoded_bytes: usize = encode_and_drop.call1((PAYLOAD_CHARS,))?.extract()?;
+            assert!(
+                encoded_bytes > PAYLOAD_CHARS,
+                "an encoded frame of a {PAYLOAD_CHARS} byte envelope has {encoded_bytes} bytes"
+            );
+        }
+        let held = held_bytes_of_this_thread() - before_encodes;
+        assert!(
+            held <= ENCODER_HELD_BOUND_BYTES,
+            "the thread holds {held} heap bytes after {PAYLOAD_ENCODES} encodes of a \
+             frame with a {PAYLOAD_CHARS} byte envelope; the bound is \
+             {ENCODER_HELD_BOUND_BYTES} bytes"
+        );
+        Ok::<(), PyErr>(())
+    })
+    .expect("the frames build and encode");
 }

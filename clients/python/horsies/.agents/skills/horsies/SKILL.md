@@ -373,8 +373,8 @@ Use `is_ok(result)` / `is_err(result)` type guards, or `match Ok / Err`. Read a 
 
 ### Error Code Enums
 
-- `TaskSendErrorCode`: `SEND_SUPPRESSED`, `ASYNC_CONTEXT`, `VALIDATION_FAILED`, `ENQUEUE_FAILED`, `PAYLOAD_MISMATCH`, `IDEMPOTENCY_KEY_CONFLICT`, `PAYLOAD_TOO_LARGE`, `RELEASE_LINE_ADVANCED`, `RELEASE_LINE_NOT_YET_ADVANCED`
-- `WorkflowStartErrorCode`: `DATABASE_NOT_CONFIGURED`, `VALIDATION_FAILED`, `WORKFLOW_ID_CONFLICT`, `WORKFLOW_COMMAND_CONFLICT`, `ENQUEUE_FAILED`, `ASYNC_CONTEXT`, `RELEASE_LINE_ADVANCED`, `RELEASE_LINE_NOT_YET_ADVANCED`
+- `TaskSendErrorCode`: `SEND_SUPPRESSED`, `ASYNC_CONTEXT`, `VALIDATION_FAILED`, `ENQUEUE_FAILED`, `PAYLOAD_MISMATCH`, `IDEMPOTENCY_KEY_CONFLICT`, `PAYLOAD_TOO_LARGE`, `RELEASE_LINE_NEWER`, `RELEASE_LINE_SUPERSEDED`, `RELEASE_LINE_NOT_YET_ADVANCED`, `RELEASE_LINE_MIGRATION_FAILED`
+- `WorkflowStartErrorCode`: `DATABASE_NOT_CONFIGURED`, `VALIDATION_FAILED`, `WORKFLOW_ID_CONFLICT`, `WORKFLOW_COMMAND_CONFLICT`, `ENQUEUE_FAILED`, `ASYNC_CONTEXT`, `RELEASE_LINE_NEWER`, `RELEASE_LINE_SUPERSEDED`, `RELEASE_LINE_NOT_YET_ADVANCED`, `RELEASE_LINE_MIGRATION_FAILED`
 - `WorkflowHandleErrorCode`: `WORKFLOW_NOT_FOUND`, `DATABASE_OPERATION_FAILED`, `STORED_DATA_INVALID`, `RESUME_RECOVERY_FAILED`, `ASYNC_CONTEXT`, `INVALID_WORKFLOW_ID`
 - `ReadError` (a union, one class per read failure; each has `code` and `message`): `ReadWaitTimeout`, `ReadTaskNotFound`, `ReadWorkflowNotFound`, `ReadNodeNotFound`, `ReadResultNotAvailable`, `ReadResultNotReady`, `ReadWaitInsideTask`, `ReadAsyncContext`, `ReadInvalidInput`, `ReadResultDeserializationError`, `ReadUnknownCustomCode` (a stored custom code that the declared `Enum` does not name; adds `custom_code`), `ReadDatabaseError` (adds `retryable` and `cause`), `ReadNoTypeAvailable`, `ReadWorkflowContextMissingId`
 

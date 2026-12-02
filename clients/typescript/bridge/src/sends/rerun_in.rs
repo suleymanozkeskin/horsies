@@ -103,7 +103,8 @@ pub enum RerunInErrorCodeName {
     AppDatabaseNotDeclared,
     TransactionNotUsable,
     HandleConnectFailed,
-    ReleaseLineAdvanced,
+    ReleaseLineNewer,
+    ReleaseLineSuperseded,
     ReleaseLineNotYetAdvanced,
     TransactionOnOtherDatabase,
     Refused,
@@ -126,7 +127,8 @@ impl From<RerunInErrorCode> for RerunInErrorCodeName {
             RerunInErrorCode::AppDatabaseNotDeclared => Self::AppDatabaseNotDeclared,
             RerunInErrorCode::TransactionNotUsable => Self::TransactionNotUsable,
             RerunInErrorCode::HandleConnectFailed => Self::HandleConnectFailed,
-            RerunInErrorCode::ReleaseLineAdvanced => Self::ReleaseLineAdvanced,
+            RerunInErrorCode::ReleaseLineNewer => Self::ReleaseLineNewer,
+            RerunInErrorCode::ReleaseLineSuperseded => Self::ReleaseLineSuperseded,
             RerunInErrorCode::ReleaseLineNotYetAdvanced => Self::ReleaseLineNotYetAdvanced,
             RerunInErrorCode::TransactionOnOtherDatabase => Self::TransactionOnOtherDatabase,
             RerunInErrorCode::Refused => Self::Refused,
@@ -315,9 +317,14 @@ pub enum RerunInErrorDetail {
     HandleConnectFailed {
         cause: CauseRecord,
     },
-    ReleaseLineAdvanced {
+    ReleaseLineNewer {
         stored: ReleaseLineStageRecord,
         own_line: u32,
+        seen: LineAdvanceSeenRecord,
+    },
+    ReleaseLineSuperseded {
+        own_line: u32,
+        to_line: u32,
         seen: LineAdvanceSeenRecord,
     },
     ReleaseLineNotYetAdvanced {
@@ -933,10 +940,17 @@ fn error_detail(error: BridgeRerunError) -> RerunInErrorDetail {
         RerunInError::HandleConnectFailed(cause) => RerunInErrorDetail::HandleConnectFailed {
             cause: CauseRecord::of(RERUN_IN_SUBJECT, &cause),
         },
-        RerunInError::ReleaseLineAdvanced { stored, own_line: own, seen } => {
-            RerunInErrorDetail::ReleaseLineAdvanced {
+        RerunInError::ReleaseLineNewer { stored, own_line: own, seen } => {
+            RerunInErrorDetail::ReleaseLineNewer {
                 stored: stored.into(),
                 own_line: line_number(own),
+                seen: line_advance_seen(seen),
+            }
+        }
+        RerunInError::ReleaseLineSuperseded { own_line: own, to_line, seen } => {
+            RerunInErrorDetail::ReleaseLineSuperseded {
+                own_line: line_number(own),
+                to_line: line_number(to_line),
                 seen: line_advance_seen(seen),
             }
         }

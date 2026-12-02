@@ -110,7 +110,7 @@ async fn a_frame_reaches_the_child_whole_with_a_small_or_a_large_body() {
                 input: TaskInputText::new(format!("\"{}\"", "a".repeat(body_bytes))),
                 trace: crate::events::RunTrace::NoCarrier,
             },
-            claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+            run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
         };
         let bytes = encode_parent_frame(&frame).unwrap().to_bytes();
         let path = test_file("frame");

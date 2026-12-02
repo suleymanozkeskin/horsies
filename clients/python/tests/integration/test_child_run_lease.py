@@ -1,11 +1,11 @@
-"""A Python task child ends itself at the end of its claim lease.
+"""A Python task child ends itself at the end of its run lease.
 
 The child program (``horsies.core.worker.child_main``) runs as a real
 process under this test, which acts as its worker parent: it gives the child
 its init frame, waits for the ready frame, and sends one run frame whose
-claim lease is short. No renewal follows. The serve loop of the child kind
+run lease is short. No renewal follows. The serve loop of the child kind
 takes the run and counts it for the lease, so the child ends itself with
-``CLAIM_LEASE_ENDED_EXIT_CODE`` at the end of the lease, within a few watch
+``RUN_LEASE_ENDED_EXIT_CODE`` at the end of the lease, within a few watch
 ticks, while the body still runs. One isolated body holds the GIL in a C
 call for the whole run: the lease is kept on native threads, so the child
 still ends at its lease.
@@ -32,7 +32,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from horsies.core.worker.claim_lease import CLAIM_LEASE_ENDED_EXIT_CODE
+from horsies.core.worker.run_lease import RUN_LEASE_ENDED_EXIT_CODE
 from tests.fixtures.core_frames import (
     CLAIMED_AT,
     WORKER_ID,
@@ -53,7 +53,7 @@ from tests.integration.conftest import DB_URL, compute_test_command_fingerprint
 pytestmark = [pytest.mark.integration]
 
 LEASE_MS: Final = 1_000
-"""The claim lease of the run frame."""
+"""The run lease of the run frame."""
 EXIT_SLACK_S: Final = 0.5
 """The longest time from the end of the lease to the exit of the child that
 the test accepts: the stated budget of the exit, the 500 ms kill margin of
@@ -148,7 +148,7 @@ class LeaseCase:
 
 def _isolated_run(task_id: uuid.UUID, task_name: str) -> bytes:
     return framed(
-        run_meta(task_id=task_id, task_name=task_name, claim_lease=lease_until(LEASE_MS)),
+        run_meta(task_id=task_id, task_name=task_name, run_lease=lease_until(LEASE_MS)),
         b'{}',
     )
 
@@ -160,7 +160,7 @@ def _shared_async_run(task_id: uuid.UUID, task_name: str) -> bytes:
             task_id=task_id,
             task_name=task_name,
             work=async_work(TASK_TIMEOUT_MS, CANCEL_GRACE_MS),
-            claim_lease=lease_until(LEASE_MS),
+            run_lease=lease_until(LEASE_MS),
         ),
         b'{}',
     )
@@ -173,7 +173,7 @@ def _shared_thread_run(task_id: uuid.UUID, task_name: str) -> bytes:
             task_id=task_id,
             task_name=task_name,
             work=thread_work(TASK_TIMEOUT_MS),
-            claim_lease=lease_until(LEASE_MS),
+            run_lease=lease_until(LEASE_MS),
         ),
         b'{}',
     )
@@ -363,7 +363,7 @@ async def test_a_child_whose_run_ended_lives_past_its_lease(
     """The serve loop ends the count of the run with the run: a child that
     holds no run ignores its lease."""
     case = QUICK_CASES[kind]
-    app = tmp_path / 'claim_lease_app.py'
+    app = tmp_path / 'run_lease_app.py'
     app.write_text(TASK_APP, encoding='utf-8')
     task_id = await _seed_claimed_task(session, case)
 
@@ -382,12 +382,12 @@ async def test_a_run_that_the_serve_loop_took_ends_the_child_at_its_lease(
     kind: str,
 ) -> None:
     case = CASES[kind]
-    app = tmp_path / 'claim_lease_app.py'
+    app = tmp_path / 'run_lease_app.py'
     app.write_text(TASK_APP, encoding='utf-8')
     task_id = await _seed_claimed_task(session, case)
 
     code, after_send_s = _exit_after_lease_sent(case, f'{app}:app', task_id)
 
     lease_s = LEASE_MS / 1000
-    assert code == CLAIM_LEASE_ENDED_EXIT_CODE, (code, after_send_s)
+    assert code == RUN_LEASE_ENDED_EXIT_CODE, (code, after_send_s)
     assert lease_s <= after_send_s <= lease_s + EXIT_SLACK_S, after_send_s

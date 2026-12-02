@@ -105,7 +105,7 @@ MAX_SETTLED_CLAIMS: Final = 1_000
 MAX_RELEASED_CLAIMS: Final = 1_000
 RECOVERY_BATCH_LIMIT: Final = 10_000
 LIVENESS_LOCK_LOST_EXIT_CODE: Final = 79
-CLAIM_LEASE_ENDED_EXIT_CODE: Final = 83
+RUN_LEASE_ENDED_EXIT_CODE: Final = 83
 ACCEPTED_PG_SCHEMES: Final[frozenset[str]] = frozenset({'postgresql', 'postgres'})
 WEB_POOL_TIMEOUT_FAST_S: Final = 5
 WEB_POOL_TIMEOUT_DEFAULT_S: Final = 30
@@ -118,10 +118,10 @@ RUNNER_BEAT_LANDING_ALLOWANCE_MS: Final = 2_000
 BEAT_RETRY_FIRST_DELAY_MS: Final = 250
 BEAT_RETRY_MAX_DELAY_MS: Final = 5_000
 FAIL_CLOSED_KILL_MARGIN_MS: Final = 500
-# Child claim-lease watch bounds mirroring core/src/worker/executor/child_host/claim_lease.rs.
+# Child run-lease watch bounds mirroring core/src/worker/executor/child_host/run_lease.rs.
 # Pinned against core/src in faults/tier1/tests_unit/test_rubric_and_invariants.py.
-CLAIM_LEASE_WATCH_TICK_MS: Final = 100
-CLAIM_LEASE_END_LOG_BOUND_MS: Final = 100
+RUN_LEASE_WATCH_TICK_MS: Final = 100
+RUN_LEASE_END_LOG_BOUND_MS: Final = 100
 MIGRATION_INSTALL_MAX_ATTEMPTS: Final = 5
 MIGRATION_LOCK_WAIT_FLOOR_MS: Final = 1
 MIGRATION_ONLINE_LOCK_VERSION: Final = 1014
@@ -150,6 +150,20 @@ L18_PEER_RUNNING_STALE_DEFAULT_MS: Final = 120_000
 L18_PEER_OUTAGE_TOLERANCE_FAST_MS: Final = 3_000
 L18_PEER_OUTAGE_TOLERANCE_DEFAULT_MS: Final = 15_000
 L18_CANCEL_GRACE_MS: Final = 2_000
+# Finalize batcher and worker pool sizing bounds mirroring core/src/worker/finalize_batch.rs,
+# core/src/worker/reconnect_flush.rs, core/src/core/config/child_sizing.rs, core/src/db/pool.rs
+# and core/src/worker/runner_beats.rs (the runner heartbeat pool on the main URL).
+# Pinned against core/src in faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py.
+FUSED_BATCH_MAX_ROWS: Final = 64
+FUSED_BATCH_MAX_BYTES: Final = 8 * 1024 * 1024
+RECONNECT_JITTER_MS: Final = 5_000
+FINALIZE_BATCH_FLUSHERS: Final = 2
+PARENT_POOL_CLAIM_CONNECTIONS: Final = 1
+WORKER_RESERVED_CONNECTIONS: Final = 2
+SHARED_ASYNC_SEATS_PER_POOL_CONNECTION: Final = 10
+POOL_CONNECTIONS_FLOOR: Final = 2
+SHARED_ASYNC_POOL_CONNECTIONS_CAP: Final = 40
+RUNNER_HEARTBEAT_POOL_CONNECTIONS: Final = 1
 
 
 def end_send_wait_s(failed_sends: int) -> float:
@@ -172,6 +186,34 @@ def phase2_retry_delay_s(attempt: int) -> float:
     if attempt < 1:
         raise ValueError(f'attempt must be >= 1, got {attempt}')
     return min(PHASE2_RETRY_BASE_DELAY_S * (2 ** (attempt - 1)), PHASE2_RETRY_MAX_DELAY_S)
+
+
+def shared_async_pool_connections(seats: int) -> int:
+    """Pool size that a shared async child with ``seats`` seats derives. Pure.
+
+    Mirrors ``SHARED_ASYNC_POOL_RULE`` in ``core/src/core/config/child_sizing.rs``: the seats
+    divided by ``SHARED_ASYNC_SEATS_PER_POOL_CONNECTION`` rounded up, at least
+    ``POOL_CONNECTIONS_FLOOR`` and at most ``SHARED_ASYNC_POOL_CONNECTIONS_CAP``.
+    """
+    if seats < 1:
+        raise ValueError(f'seats must be >= 1, got {seats}')
+    per_seats = -(-seats // SHARED_ASYNC_SEATS_PER_POOL_CONNECTION)
+    return min(max(per_seats, POOL_CONNECTIONS_FLOOR), SHARED_ASYNC_POOL_CONNECTIONS_CAP)
+
+
+def finalize_flusher_bound(parent_pool_connections: int) -> int:
+    """Flusher bound of a worker whose parent pool has ``parent_pool_connections`` connections. Pure.
+
+    Mirrors ``FlusherBound::of_worker_pool`` in ``core/src/worker/finalize_batch.rs``: the batch
+    limit of the worker pool (the pool less ``WORKER_RESERVED_CONNECTIONS``, ``core/src/db/pool.rs``)
+    less ``PARENT_POOL_CLAIM_CONNECTIONS``.
+    """
+    bound = parent_pool_connections - WORKER_RESERVED_CONNECTIONS - PARENT_POOL_CLAIM_CONNECTIONS
+    if bound < 1:
+        raise ValueError(
+            f'parent pool of {parent_pool_connections} connections leaves no flusher connection',
+        )
+    return bound
 
 
 @dataclass(frozen=True, slots=True)

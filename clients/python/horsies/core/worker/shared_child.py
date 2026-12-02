@@ -108,7 +108,7 @@ from horsies.core.telemetry.attempt_span import (
 )
 from horsies.core.types.result import Err, Ok, Result
 from horsies.core.worker.child_inbox import NoFrameYet, ParentFrameInbox
-from horsies.core.worker.claim_lease import RunCount
+from horsies.core.worker.run_lease import RunCount
 from horsies.core.worker.child_main import (
     BAD_PARENT_FRAME_EXIT_CODE,
     bounded_end,
@@ -161,7 +161,10 @@ from horsies.core.worker.run_cancel import (
     CancelToBody,
     EndCancelled,
     EndNotCancelled,
+    NoParentStop,
+    ParentStopCause,
     RunCancel,
+    parent_stop_by,
     parent_stop_cause,
 )
 from horsies.core.worker.child_runner import CHILD_HOOK_FAILURE_EXIT_CODE
@@ -353,7 +356,8 @@ class FrameWriter:
     Once a result frame of a run that met the stopped core of the child is
     written, the thread ends the process (``end_shared_child_after_frame``): the
     worker has the release of a refused start, or the result of a body that
-    finished, first.
+    finished, first. The thread keeps no reference to a frame that it wrote:
+    a written result is freed before the thread waits for the next frame.
     """
 
     def __init__(self, write: Callable[[ChildFrame], None], capacity: int) -> None:
@@ -402,16 +406,24 @@ class FrameWriter:
         self._thread.join(timeout_s)
 
     def _run(self) -> None:
+        """Write each queued frame until the stop marker. ``item`` is the only
+        local that refers to a frame, and it is deleted after the write."""
         while True:
             item = self._queue.get()
             match item:
                 case _WriterStop():
                     return
-                case _ResultToWrite(task_name=task_name, frame=frame):
-                    self._write(bounded_result_frame(task_name, frame))
-                    _end_after_written(frame)
+                case _ResultToWrite():
+                    self._write_result(item)
                 case _:
                     self._write(item)
+            del item
+
+    def _write_result(self, item: _ResultToWrite) -> None:
+        """Bound, encode and write one frame with a result, then end the
+        child when its run met the stopped core (``_end_after_written``)."""
+        self._write(bounded_result_frame(item.task_name, item.frame))
+        _end_after_written(item.frame)
 
 
 def _end_after_written(frame: FrameWithResult) -> None:
@@ -569,7 +581,7 @@ class SeatLoop:
     Build it on the running task loop. ``seats`` is the most runs at once.
     ``executor_threads`` is the size of the default executor of the loop.
     ``read_rss`` reads the RSS of the child for each result frame. Each run
-    counts in ``runs`` for the claim lease from the take of its frame until
+    counts in ``runs`` for the run lease from the take of its frame until
     its seat is freed, before its end is queued.
     ``install_marks`` sets the task factory and the default executor that
     mark the work of each run: call it once, before the start hooks, and
@@ -658,6 +670,8 @@ class SeatLoop:
                     )
                 case _ as unreachable:
                     assert_never(unreachable)
+            # The loop waits for the next frame without the last one.
+            del frame
 
     def _start(self, frame: core.SharedRunFrame, started: StartedSeats) -> None:
         """Start the run of ``frame`` on a free seat, in a context with its
@@ -756,12 +770,13 @@ class SeatLoop:
                     seat.stop,
                 )
                 return
-        match seat.cancel.request_stop(parent_stop_cause(frame.cause)):
+        cause = parent_stop_cause(frame.cause)
+        match seat.cancel.request_stop(cause):
             case CancelToBody():
                 seat.task.cancel()
-                self._signalled(dispatch, seat)
+                self._signalled(dispatch, seat, cause)
             case CancelAfterBody():
-                self._signalled(dispatch, seat)
+                self._signalled(dispatch, seat, cause)
             case CancelKept():
                 _cancel_timer(seat)
                 seat.stop = _Cancelled.SIGNALLED
@@ -775,14 +790,19 @@ class SeatLoop:
             case _ as unreachable:
                 assert_never(unreachable)
 
-    def _signalled(self, dispatch: int, seat: _Seat) -> None:
-        """The operator cancel reached the body of run ``dispatch``: report
+    def _signalled(self, dispatch: int, seat: _Seat, cause: ParentStopCause) -> None:
+        """The stop of ``cause`` reached the body of run ``dispatch``: report
         it, end the deadline, and start the cancel grace when the run has
         one."""
         _cancel_timer(seat)
         seat.stop = _Cancelled.SIGNALLED
         self._writer.send(CancelFiredFrame(dispatch=dispatch, task_id=seat.frame.task_id))
-        logger.info('Task %s (run %s) was cancelled by an operator', seat.frame.task_id, dispatch)
+        logger.info(
+            'Task %s (run %s) was cancelled %s',
+            seat.frame.task_id,
+            dispatch,
+            parent_stop_by(cause),
+        )
         match seat.deadline:
             case _DeadlineAt():
                 seat.timer = self._loop.call_later(
@@ -829,11 +849,12 @@ class SeatLoop:
         (``_end_of``). The seat task ends in the same step of the loop as
         its steps, so ``_fire`` cannot come between the two: a deadline
         that fires later finds the task done and keeps what it returned."""
-        match self._seats[dispatch].stop:
+        seat = self._seats[dispatch]
+        match seat.stop:
             case _Stop.CANCELLED | _Stop.SECOND_CANCEL | _Stop.STUCK:
                 return DeadlineFirst()
             case _Cancelled():
-                return ParentStopFirst()
+                return _parent_stop_first(dispatch, seat.cancel)
             case (
                 _Stop.NO_DEADLINE
                 | _Stop.BEFORE_DEADLINE
@@ -1248,6 +1269,20 @@ async def _next_frame(
                 assert_never(unreachable)
 
 
+def _parent_stop_first(dispatch: int, cancel: RunCancel) -> ParentStopFirst:
+    """The order of run ``dispatch``, whose stop step says that the parent
+    stopped it: the stop that its cancel records came first. The step is
+    set only after the cancel recorded the stop, so a cancel with none is a
+    defect."""
+    match cancel.parent_stop():
+        case NoParentStop():
+            raise AssertionError(
+                f'run {dispatch} was stopped by the parent, and its cancel records no such stop',
+            )
+        case cause:
+            return ParentStopFirst(cause=cause)
+
+
 def _stuck_after(stop: _RunStop) -> _RunStop:
     """The stuck step that follows the second cancel of a run: on the
     deadline path, or on the path of an operator cancel. Pure."""
@@ -1565,7 +1600,7 @@ def serve_shared(
     (bounded as for an isolated child), the writer drains, bounded by
     ``WRITER_CLOSE_TIMEOUT_S``, and ``exit_after_stop`` ends the process.
     The sync boot read ``init`` (``child_main.boot_app``); it is not read
-    again. The runs that hold a seat count in ``runs`` for the claim lease.
+    again. The runs that hold a seat count in ``runs`` for the run lease.
     """
     _ = init
     writer = FrameWriter(

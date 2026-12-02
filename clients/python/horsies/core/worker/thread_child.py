@@ -79,7 +79,7 @@ from horsies.core.telemetry.attempt_span import (
 )
 from horsies.core.types.result import Err, Ok, Result
 from horsies.core.worker.child_inbox import ParentFrameInbox
-from horsies.core.worker.claim_lease import RunCount
+from horsies.core.worker.run_lease import RunCount
 from horsies.core.worker.child_main import (
     BAD_PARENT_FRAME_EXIT_CODE,
     _read_rss,
@@ -124,6 +124,7 @@ from horsies.core.worker.run_cancel import (
     EndNotCancelled,
     ParentStopCause,
     RunCancel,
+    parent_stop_by,
     parent_stop_cause,
 )
 from horsies.core.worker.shared_child import (
@@ -240,10 +241,12 @@ class _BodyEnded:
 
 @dataclass(frozen=True, slots=True)
 class _StoppedByParent:
-    """A stop that the parent sent (an operator cancel, or a lost claim)
-    reached the run before its deadline and before its body returned: the
-    run has no deadline left, and its end is ``SeatCancelled`` (or the end
-    of a start that ended the run first)."""
+    """A stop that the parent sent for ``cause`` (an operator cancel, or a
+    lost claim) reached the run before its deadline and before its body
+    returned: the run has no deadline left, and its end is ``SeatCancelled``
+    (or the end of a start that ended the run first)."""
+
+    cause: ParentStopCause
 
 
 @dataclass(frozen=True, slots=True)
@@ -439,7 +442,7 @@ class ThreadRunTable:
     Each frame of a run is queued on ``writer`` while the lock is held, so
     the frames of a run leave in the order of its events. ``clock`` gives
     seconds that never go back. Holds at most ``seats`` runs. Each run
-    counts in ``runs`` for the claim lease from ``add`` until ``finish``.
+    counts in ``runs`` for the run lease from ``add`` until ``finish``.
     """
 
     def __init__(
@@ -517,16 +520,17 @@ class ThreadRunTable:
                     assert_never(unreachable)
             match run.cancel.request_stop(cause):
                 case CancelToBody() | CancelAfterBody():
-                    run.state = _StoppedByParent()
+                    run.state = _StoppedByParent(cause=cause)
                     self._writer.send(CancelFiredFrame(dispatch=dispatch, task_id=task_id))
                     logger.info(
-                        'Task %s (run %s) was cancelled by an operator; its thread runs on '
+                        'Task %s (run %s) was cancelled %s; its thread runs on '
                         'until it returns',
                         task_id,
                         dispatch,
+                        parent_stop_by(cause),
                     )
                 case CancelKept():
-                    run.state = _StoppedByParent()
+                    run.state = _StoppedByParent(cause=cause)
                     logger.info(
                         'Task %s (run %s) was cancelled before its body started',
                         task_id,
@@ -587,8 +591,8 @@ class ThreadRunTable:
                 case _Deadline.PENDING:
                     run.state = _BodyEnded()
                     return BodyFirst()
-                case _StoppedByParent():
-                    return ParentStopFirst()
+                case _StoppedByParent(cause=cause):
+                    return ParentStopFirst(cause=cause)
                 case _BodyEnded() | _Returned():
                     raise AssertionError(f'run {dispatch} ended its body twice')
                 case _ as unreachable:
@@ -835,6 +839,8 @@ class ThreadSeats:
                     return
                 case _SeatJob(frame=frame, work=work, cancel=cancel):
                     self._run(frame, work, cancel)
+                    # The seat waits for the next job without the last one.
+                    del frame, work, cancel
                 case _ as unreachable:
                     assert_never(unreachable)
 
@@ -930,6 +936,8 @@ def serve_runs(
                 cancel = RunCancel()
                 table.add(frame, work, cancel)
                 seats.give(frame, work, cancel)
+                # The loop waits for the next frame without the last run.
+                del frame, work, cancel
             case core.CancelRunFrame(target=target, cause=cause):
                 match target:
                     case core.SharedCancelTarget(dispatch=dispatch, task_id=task_id):
@@ -989,7 +997,7 @@ def serve_thread(
     frame the threads end, each bounded by ``THREAD_STOP_WAIT_S``, the writer
     drains, bounded by ``WRITER_CLOSE_TIMEOUT_S``, and ``exit_after_stop``
     ends the process. ``init`` is not read again. The runs in flight of the
-    run table count in ``runs`` for the claim lease.
+    run table count in ``runs`` for the run lease.
     """
     _ = init
     writer = FrameWriter(

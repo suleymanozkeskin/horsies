@@ -328,11 +328,8 @@ fn leave_at_close(reason: CloseReason) -> ChildLeave {
         CloseReason::SecondCancel => ChildLeave::For(ReplaceReason::SecondCancel),
         CloseReason::LoopBlocked => ChildLeave::For(ReplaceReason::LoopBlocked),
         CloseReason::LeftoverWork => ChildLeave::For(ReplaceReason::LeftoverWork),
-        // A thread child closed at a lost claim ends as at a deadline: the
-        // replace reasons name no lost claim of their own.
-        CloseReason::ClaimLost { .. } | CloseReason::AtDeadline { .. } => {
-            ChildLeave::For(ReplaceReason::AtDeadline)
-        }
+        CloseReason::ClaimLost { .. } => ChildLeave::For(ReplaceReason::ClaimLost),
+        CloseReason::AtDeadline { .. } => ChildLeave::For(ReplaceReason::AtDeadline),
     }
 }
 
@@ -565,7 +562,7 @@ async fn send_run(pool: &SharedPoolShared, generation: &mut Generation, queued: 
         spawner: pool.spawner.clone(),
         kill_mark: channel.kill_mark(),
         cancel_bell: generation.cancel_bell.clone(),
-        claim_lease_line: channel.claim_lease_line(),
+        run_lease_line: channel.run_lease_line(),
     };
     let held = match pool.live.hold(frame.task_id, frame.claimed_at, log, child) {
         Ok(held) => held,
@@ -587,7 +584,7 @@ async fn send_run(pool: &SharedPoolShared, generation: &mut Generation, queued: 
     answer.child_took_it(channel.pid());
     // The lease is computed right before the send (no wait between), so the
     // child's lease ends no later than the window of the beat watchdog.
-    let claim_lease = held.claim_lease();
+    let run_lease = held.run_lease();
     let work = RunWork::of(&frame.work);
     let sent_at = Instant::now();
     generation.runs.add(SeatRun {
@@ -604,7 +601,7 @@ async fn send_run(pool: &SharedPoolShared, generation: &mut Generation, queued: 
     });
     let parent_frame = ParentFrame::SharedRun {
         run: frame,
-        claim_lease,
+        run_lease,
     };
     let sent = generation.channel.send(&parent_frame).await;
     // The input is not kept once the frame is written.
@@ -1278,6 +1275,10 @@ mod replace_reason_tests {
             (
                 CloseReason::AtDeadline { culprit: run() },
                 ChildLeave::For(ReplaceReason::AtDeadline),
+            ),
+            (
+                CloseReason::ClaimLost { run: run() },
+                ChildLeave::For(ReplaceReason::ClaimLost),
             ),
         ];
         for (reason, leave) in cases {

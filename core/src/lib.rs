@@ -93,9 +93,9 @@ pub use crate::broker::{PoolProfile, PoolSettingsError, RowDecodeError};
 // `BrokerError::ReleaseLine`).
 pub use crate::broker::release_line::{
     upgrade_connect_failed_report, upgrade_report, withdraw_report, AdvanceRequester, AdvanceState,
-    AdvanceWithdrawn, LineStage, LivenessLock, ReleaseLine, ReleaseLineRefusal, StoredLine,
-    UpgradeCancel, UpgradeError, UpgradeOutcome, UpgradeReport, WaitedRecord, WaitedWorker,
-    WithdrawError, WorkerListReach, RELEASE_LINE,
+    AdvanceWithdrawn, LineStage, LivenessLock, PastLine, ReleaseLine, ReleaseLineMigrationFailed,
+    ReleaseLineRefusal, StoredLine, UpgradeCancel, UpgradeError, UpgradeOutcome, UpgradeReport,
+    WaitedRecord, WaitedWorker, WithdrawError, WorkerListReach, RELEASE_LINE,
 };
 // The node read of a task by its id: the workflow facts of the span of an
 // attempt that the worker ended, read in the handler child.
@@ -179,7 +179,7 @@ pub use crate::worker::finalize_batch::{
 // the same binary (`HandlerChildApp`), which also makes the span of each
 // attempt that the worker ended through the client's `EndedSpanMaker`. A
 // host that reads the parent's frames itself (the Python child) reads them
-// through `start_host_frame_link`, which keeps the claim lease native.
+// through `start_host_frame_link`, which keeps the run lease native.
 pub use crate::worker::executor::child_host::{
     child_command, child_handle_setup, child_mode, child_producer, current_run, process_role,
     run_cancel_signal, run_cancel_state, run_child_host, run_fencing_token, run_task_attempt,

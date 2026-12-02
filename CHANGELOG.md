@@ -8,6 +8,146 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+- **Breaking: `RELEASE_LINE_ADVANCED` is removed; every call gives
+  `RELEASE_LINE_NEWER` or `RELEASE_LINE_SUPERSEDED` (Python, Rust,
+  TypeScript).** A send, a workflow start, a send in the caller's
+  transaction and a rerun in it gave one code, `RELEASE_LINE_ADVANCED`, for
+  two states; the schema install call already gave two. Now every call
+  gives the same two codes, and neither is retryable for this build:
+  `RELEASE_LINE_NEWER` (the database is at a release line above the line of
+  this build; the error carries `stored`, the stored line, and `own_line`)
+  and `RELEASE_LINE_SUPERSEDED` (an advance away from the line of this
+  build is migrating; the error carries `own_line` and `to_line`, the
+  target line, and has no `stored`; run a build of the target line).
+  `RELEASE_LINE_NOT_YET_ADVANCED` is unchanged. The resend methods refuse
+  both new codes. Python classes: `TaskSendReleaseLineNewer` and
+  `TaskSendReleaseLineSuperseded`, `TaskSendInReleaseLineNewer` and
+  `TaskSendInReleaseLineSuperseded`, `RerunInReleaseLineNewer` and
+  `RerunInReleaseLineSuperseded`, `WorkflowStartReleaseLineNewer` and
+  `WorkflowStartReleaseLineSuperseded`, `DatabaseReleaseLineNewer` and
+  `DatabaseReleaseLineSuperseded`; the `...ReleaseLineAdvanced` classes
+  are removed. Rust variants `ReleaseLineNewer` and `ReleaseLineSuperseded`
+  on `TaskSendError`, `TaskSendInError`, `RerunInError`,
+  `WorkflowStartError` and `DatabaseOperationError`. TypeScript error kinds
+  `releaseLineNewer` and `releaseLineSuperseded`. Breaking: an exhaustive
+  `match` or `switch` on these types needs the new arms.
+
+- **Breaking: the lease of a child that holds a run is the run lease
+  (Python, Rust, TypeScript).** The names change: `ClaimLease` is
+  `RunLease`; the exit code constant `CLAIM_LEASE_ENDED_EXIT_CODE` is
+  `RUN_LEASE_ENDED_EXIT_CODE` (the value stays 83); the field and the
+  parent frame tag `claim_lease` of the child frames are `run_lease`; the
+  worker protocol version is 8; the crash reason of exit code 83 reads
+  `exit code 83 (the run lease ended)` (core constant
+  `RUN_LEASE_ENDED_TEXT`). A worker and a child of different protocol
+  versions refuse each other. The setting `claim_lease_ms` is unchanged:
+  it sets the claim lease of a claimed row that has not started, a
+  different lease from the run lease of a child.
+- **Core: a pooled connection that carried more than 8 MiB is closed when
+  it goes back to its pool.** The database driver keeps the buffers of a
+  connection at their largest size until the connection closes: after a
+  statement of `S` bytes, the connection kept about `2 x S` until
+  `pool_recycle` (1800 s by default), also when the statement committed and
+  no result was held. Now a connection on which one statement sent more than
+  8 MiB of parameters (the bytes that the driver encodes for the values), or
+  read a row of more than 8 MiB, leaves its pool when its checkout ends: the
+  pool takes it out, ends its client and its driver task at once, and a later
+  checkout opens a new connection. A row read before an error counts. Inside
+  a transaction, every later statement and the commit or rollback run as
+  before; the connection leaves when its checkout ends. A payload of exactly
+  8 MiB, and a result of many rows of at most 8 MiB each, keep the
+  connection; such a connection keeps up to 2 x 8 MiB until it closes. A
+  connection that a failure discards, or whose statement was dropped before
+  its end, now also leaves its pool at once with its buffers; before, it
+  waited in the pool until a checkout replaced it. The finalize batcher caps
+  a batched plain-success write by the bytes that its statement encodes (the
+  results with the ids and the framing of each row), not by the sum of the
+  results, so a batch of several rows never encodes more than 8 MiB and
+  keeps its connection: 63 results of 128 KiB, or 7 of 1 MiB, share one
+  statement, where 64 and 8 did before. New worker counter
+  `horsies.db.pool.oversized_evictions`, read at each worker snapshot: the
+  connections that the worker parent's pools closed for their size. A
+  connection that a failure discards is not counted. The pools of producers,
+  of task children and of the runner heartbeat close such connections the
+  same way, and no metric counts them.
+- **Core: the read of a reported result holds at most two copies of the
+  result at one time.** The worker writes the stored envelope of a success
+  value into a buffer of its exact length, drops the envelope that the child
+  reported, and then makes the shared copy that the end keeps. The strict
+  JSON check no longer copies the string values of a text; it keeps only the
+  text of the object keys. Before, the check copied each string value into a
+  buffer that grew while it was read, the envelope buffer grew to about two
+  times the result while the value was written, and the shared copy was made
+  while the reported envelope was still in memory: the read of a result of
+  `S` bytes held up to `4 x S`, now `2 x S`. The stored bytes do not change.
+
+- **Core: a held end sends again inside the last seconds of its span.** A held end is sent again within its end-write span. Before, the wait after a failed send was the backoff (up to 5 s) capped at the time left in the span: with a backoff at or above the time left, the end slept to the span end and gave up with no further send, even when the database returned during that sleep. Now, with at least 1 s left after a failed send, the wait is at most half of the time left, so a send follows inside the span. With less than 1 s left the end still waits to the span end, and a confirmation of the liveness lock after a loss still wakes it. A database that never answers gets at most 5 sends in the last 10 s, each with a statement deadline inside the span. Waits while 10 s or more of the span is left are unchanged.
+
+- **Core: the waits between the sends of a held end start again after the
+  liveness lock is confirmed after a loss.** A held end is sent again within
+  its end-write span. The wait between two sends starts at 0.5 s and doubles
+  up to 5 s. Before, the count of failed sends of the outage carried over
+  past the confirmation of the liveness lock after the loss: a send that
+  failed after the database answered again (for example, a batch statement
+  cancelled at its deadline, `runner_heartbeat_interval_ms`, on a database
+  host short of CPU) waited 5 s, and no later confirmation cut that wait.
+  With a span of 21 s, an outage of 15 s, the confirmation at 15.5 s and the
+  first send after it cancelled at 16.5 s, the wait passed the span end: the
+  end ended `EndWriteSpanEnded`, and recovery recorded the attempt
+  `WORKER_CRASHED`. Now each confirmation of the liveness lock after a loss
+  starts the waits again: the wait after the next failed send of each held
+  end is 0.5 s, and it doubles from there. This holds for an end that the
+  confirmation woke in its wait and for an end that was in a send at the
+  confirmation. An end listens for the confirmation from before it reads
+  the record of the last one, so a confirmation that lands just before a
+  wait starts wakes that wait. In the example, the next send starts at
+  17 s. With no confirmation during the sends of an end, the waits are
+  unchanged. The deadline of each send is unchanged.
+- **Release line: a recorded failed migration of an advance is its own
+  refusal, `RELEASE_LINE_MIGRATION_FAILED` (core, Python, Rust, TypeScript).
+  Breaking: a match over these errors has one more class.** While the stored
+  line is `MIGRATING` and records an advance migration that the server
+  refused with a permanent SQLSTATE, a process was refused as
+  `RELEASE_LINE_NOT_YET_ADVANCED` (retryable; a worker start exits 1). That
+  code tells the operator to run `horsies upgrade`, which meets the same
+  failure again. Now the refusal names the record: the lines of the advance
+  (`from_line`, `to_line`), the line of the build (`own_line`), the
+  migration (`version`), its SQLSTATE (`sqlstate`; a `SqlStateCode` in
+  Rust), its text (`failure`) and the time of the record (`failed_at`, UTC,
+  as text). It is not retryable, and the resend methods refuse it. Fix the
+  cause that it names, then run `horsies upgrade` with a build of `to_line`:
+  its settle clears the record. These paths read the record: the check at
+  the first operation (the schema install, a producer, a worker start), the
+  install under the install lock, the finish of an abandoned advance by a
+  worker, the take of the liveness lock at a worker start, and the write
+  fence (`55H02`) of a send, a workflow start and a schedule fire. A read
+  of the record that fails keeps `RELEASE_LINE_NOT_YET_ADVANCED`. A worker start ends with the
+  boot cause `RELEASE_LINE_MIGRATION_FAILED`, exit 1. A schedule fire stays
+  due and logs the refusal. The `result` label of the send metric has the
+  new value `RELEASE_LINE_MIGRATION_FAILED`. New classes:
+  `DatabaseReleaseLineMigrationFailed`, `TaskSendReleaseLineMigrationFailed`
+  and `WorkflowStartReleaseLineMigrationFailed` (Python and TypeScript; the
+  TypeScript `kind` is `releaseLineMigrationFailed`), the Rust variants
+  `ReleaseLineMigrationFailed` of `DatabaseOperationError`, `TaskSendError`
+  and `WorkflowStartError` with their codes, and
+  `WorkerBootCause::ReleaseLineMigrationFailed`; in the core,
+  `BrokerError::ReleaseLineMigrationFailed` and the struct
+  `ReleaseLineMigrationFailed`. A send or a rerun in the caller's
+  transaction and the line watch of a running worker do not change: they
+  stay `RELEASE_LINE_NOT_YET_ADVANCED`.
+- **Observability: a run stopped for a lost claim has its own replace
+  reason and span end (core, Python, Rust, TypeScript).** When a worker
+  loses the claim of a running attempt, it stops the run. The replace of
+  the child was counted as `killed_by_parent` (an isolated child killed at
+  the end of the grace) or `at_deadline` (a thread child closed for the
+  stop), and the attempt span ended as an operator cancel
+  (`TASK_CANCELLED`). Now the replace reason is `claim_lost`, a new value
+  of the `reason` label of the child replace metric, and the attempt span
+  ends with ERROR and `error.type` = `CLAIM_LOST`. A run that reaches its
+  deadline still records `at_deadline` and `TASK_TIMEOUT`. An operator
+  cancel still records `killed_by_parent` and `TASK_CANCELLED`. The event
+  contract version is 15: the `ReplaceReason` choice of the events has the
+  new value `CLAIM_LOST`.
 - **A first `horsies upgrade` from 0.8.x that stops after migration 1010 or
   1011 is completed by the next installing process (Python, Rust,
   TypeScript).** The first upgrade from a build before the release line
@@ -68,6 +208,16 @@ and there is no migration contract between pre-1.0 versions.
   lock wait still discards the holder session; the run then ends
   `DATABASE_UNAVAILABLE` at that step, with the failure of the
   `ROLLBACK`. The settle that runs alone takes the same deadline.
+
+- **Python: an idle task child frees the last result it wrote and the last
+  run frame it took, in the isolated, the shared async and the shared thread
+  mode.** The writer thread of a shared child (async or thread) kept the last
+  result frame that it wrote until the frame of the next result, and the
+  loop of an isolated child kept the return of its last run until the next
+  run, so an idle child held its last result in memory, at its full size.
+  The serve loop of each mode, and the control thread that reads the parent
+  frames, also kept the last run frame that they took until the next one.
+  Each now drops the result after its write and the run frame after its run.
 
 - **Core: a first operation that meets an install in progress waits for
   it.** A first install holds the install lock from migration 1000, which
@@ -183,6 +333,26 @@ and there is no migration contract between pre-1.0 versions.
   highest successful version is above the expected one, and answers
   `MISMATCH`. `OBSERVE_ONLY` and `ASSUME_INITIALIZED` read no bookkeeping
   row and do not change.
+- **Core: the rows of a batch cancelled at its end-write deadline are sent
+  alone afterwards.** The worker writes the plain successes of several tasks
+  in one statement, up to 64 rows and 8 MiB of results. Each send of a task
+  end has a deadline: `runner_heartbeat_interval_ms`, cut to the time left in
+  the end-write span. When the worker cancels a statement of more than one
+  row at that deadline (the server answers `57014` to the cancel request of
+  the worker), it writes each row alone at once, as before. Now each later
+  send of each of these rows within its end-write span is also a statement of
+  that row alone. Before, a later send put the rows in one statement again,
+  and on a database that needed more than the deadline to write that
+  statement, every send of the end started with a statement that was
+  cancelled. A refusal, a `57014` that the worker did not ask for (for
+  example a role-level `statement_timeout`), a statement that was not sent,
+  an unknown outcome, and a cancelled statement of one row keep the batching
+  of their rows. Rows of other ends batch as before. The deadline is
+  unchanged. The docs state the precondition of the end path:
+  `runner_heartbeat_interval_ms` must be long enough for the database to
+  write one task result at peak load; with a shorter interval, each send of a
+  large result can be cancelled until the end-write span ends.
+
 - **An older build of a release line starts beside the newer migrations of
   its line (Python, Rust, TypeScript).** A release that keeps the release
   line may add `Online` migrations. A process of an older build of the same
@@ -362,9 +532,7 @@ and there is no migration contract between pre-1.0 versions.
   `DatabaseOperationError` (`ReleaseLineNewer`, `ReleaseLineSuperseded`);
   in TypeScript, `DatabaseErrorCode` (`RELEASE_LINE_NEWER`,
   `RELEASE_LINE_SUPERSEDED`).
-  A send and a workflow start keep `RELEASE_LINE_ADVANCED` for both states
-  that the install call names `RELEASE_LINE_NEWER` and
-  `RELEASE_LINE_SUPERSEDED`.
+  A send and a workflow start give the same two codes.
 
 - **Breaking: a database failover heals itself (Python, Rust,
   TypeScript).** Breaking in each client: a URL with no
@@ -538,7 +706,7 @@ and there is no migration contract between pre-1.0 versions.
   line (`migration_failed_at`, `migration_failed_version`,
   `migration_failed_sqlstate`, `migration_failure`); while it is recorded,
   no worker tries the advance again (the start is refused as
-  `RELEASE_LINE_NOT_YET_ADVANCED`, exit 1), `horsies upgrade` still tries it,
+  `RELEASE_LINE_MIGRATION_FAILED`, exit 1), `horsies upgrade` still tries it,
   and its settle clears the record. Migration 1024 adds the five columns,
   the CHECK `horsies_release_line_advance_records` (`NOT VALID`) and the
   functions `horsies_release_line_records`,
@@ -637,20 +805,27 @@ and there is no migration contract between pre-1.0 versions.
   `exit_code` on each run end record), and each CLI exits with it;
   `RELEASE_LINE_SUPERSEDED_EXIT_CODE` (82) is in the exit-code catalog. A
   send or a workflow start that the release line refuses is
-  `RELEASE_LINE_ADVANCED` (the database moved past this build; never
-  retryable; the resend methods refuse it) or
-  `RELEASE_LINE_NOT_YET_ADVANCED` (retryable; `resend` and `resend_start`
-  accept it), each with `stored` (the stored line that the refusal read:
-  `StoredLine` in Rust, its text in Python) and `own_line`:
-  `TaskSendError::ReleaseLineAdvanced` / `ReleaseLineNotYetAdvanced`,
-  `WorkflowStartError::ReleaseLineAdvanced` / `ReleaseLineNotYetAdvanced`,
-  Python `TaskSendReleaseLineAdvanced`, `TaskSendReleaseLineNotYetAdvanced`,
-  `WorkflowStartReleaseLineAdvanced`,
-  `WorkflowStartReleaseLineNotYetAdvanced`, `DatabaseReleaseLineAdvanced`
-  and `DatabaseReleaseLineNotYetAdvanced`. A producer write or a schedule
+  `RELEASE_LINE_NEWER` (the database moved past this build; never
+  retryable; the resend methods refuse it), `RELEASE_LINE_SUPERSEDED` (an
+  advance away from this build is migrating; never retryable; refused by
+  the resend methods) or `RELEASE_LINE_NOT_YET_ADVANCED` (retryable;
+  `resend` and `resend_start` accept it). `NEWER` and `NOT_YET_ADVANCED`
+  carry `stored` (the stored line that the refusal read: `StoredLine` in
+  Rust, its text in Python) and `own_line`; `SUPERSEDED` carries `own_line`
+  and `to_line`:
+  `TaskSendError::ReleaseLineNewer` / `ReleaseLineSuperseded` /
+  `ReleaseLineNotYetAdvanced`,
+  `WorkflowStartError::ReleaseLineNewer` / `ReleaseLineSuperseded` /
+  `ReleaseLineNotYetAdvanced`,
+  Python `TaskSendReleaseLineNewer`, `TaskSendReleaseLineSuperseded`,
+  `TaskSendReleaseLineNotYetAdvanced`, `WorkflowStartReleaseLineNewer`,
+  `WorkflowStartReleaseLineSuperseded`,
+  `WorkflowStartReleaseLineNotYetAdvanced`, `DatabaseReleaseLineNewer`,
+  `DatabaseReleaseLineSuperseded` and `DatabaseReleaseLineNotYetAdvanced`. A producer write or a schedule
   fire that the write fence refuses (`HR001`, `55H02`) reads the stored
   stage once within the deadline of the write (`horsies_release_line_stage()`,
-  no `pg_locks` read) and is `BrokerError::ReleaseLineAdvanced` or the new
+  no `pg_locks` read) and is `BrokerError::ReleaseLineNewer`,
+  `BrokerError::ReleaseLineSuperseded` or the new
   `BrokerError::ReleaseLineNotYetAdvanced`; a failed read keeps the
   statement refusal. A refused schedule fire keeps the schedule due; it no
   longer moves the schedule past its slot. A line that the database does
@@ -663,8 +838,9 @@ and there is no migration contract between pre-1.0 versions.
   `WorkerRunEnd`, `WorkerBootCause`, `WorkerFailCause`, `TaskSendError`,
   `TaskSendErrorCode`, `WorkflowStartError`, `WorkflowStartErrorCode`,
   `DatabaseOperationError`, `DatabaseErrorCode`, `ScheduleFireError` and
-  `BrokerError`; `BrokerError::ReleaseLineAdvanced`
-  carries `stored: StoredLine` and `own_line`; `Worker::run` returns
+  `BrokerError`; `BrokerError::ReleaseLineNewer`
+  carries `stored: StoredLine` and `own_line`, and
+  `BrokerError::ReleaseLineSuperseded` carries `own_line` and `to_line`; `Worker::run` returns
   `WorkerRunCompleted`; Rust `Horsies::run_worker` returns
   `Result<WorkerEnded, WorkerRunError>` (`WorkerEnded::Stopped` or
   `WorkerEnded::Superseded`), and `WorkerStopped` is removed; the documented exit contract of `horsies worker`
@@ -752,10 +928,11 @@ and there is no migration contract between pre-1.0 versions.
   start causes `RELEASE_LINE_NEWER` and `RELEASE_LINE_SUPERSEDED`, 1 for
   each other end. `RELEASE_LINE_SUPERSEDED_EXIT_CODE` (82) is in the
   generated exit-code catalog. `TaskSendError` gains
-  `TaskSendReleaseLineAdvanced` and `TaskSendReleaseLineNotYetAdvanced`,
-  and `WorkflowStartError` gains `WorkflowStartReleaseLineAdvanced` and
+  `TaskSendReleaseLineNewer`, `TaskSendReleaseLineSuperseded` and
+  `TaskSendReleaseLineNotYetAdvanced`, and `WorkflowStartError` gains
+  `WorkflowStartReleaseLineNewer`, `WorkflowStartReleaseLineSuperseded` and
   `WorkflowStartReleaseLineNotYetAdvanced`, each with `stored` (the stored
-  line as text) and `ownLine` (a `number`, 1 to 65535; a core value outside
+  line as text; none on `Superseded`, which carries `toLine`) and `ownLine` (a `number`, 1 to 65535; a core value outside
   that range is a defect of the bridge and throws). `app.resend` takes
   `RELEASE_LINE_NOT_YET_ADVANCED` (`RetryableSendError`), and
   `app.resendStart` takes it as `RetryableStartError<R>`; the automatic
@@ -765,7 +942,7 @@ and there is no migration contract between pre-1.0 versions.
   `RetryableSendError`, `WorkflowStartError` and `DatabaseErrorCode`; the
   parameter of `app.resendStart` is `RetryableStartError<R>`; the
   documented exit codes of `<entry> worker` were 0, 1 and 2; the field `own`
-  of the `app.sendIn` errors `releaseLineAdvanced` and
+  of the `app.sendIn` errors `releaseLineNewer`, `releaseLineSuperseded` and
   `releaseLineNotYetAdvanced` is now `ownLine`.
 
 - **Rerun in the caller's transaction is a command (Python, Rust).** A rerun
@@ -1162,8 +1339,9 @@ and there is no migration contract between pre-1.0 versions.
   with the command id as the task id. Every answer is a returned row, never
   an SQL error, so a refusal leaves the caller's transaction usable:
   `ENQUEUED`, `KEY_REPLAYED`, `REFUSED_KEY_CONFLICT`,
-  `REFUSED_RETENTION_CLASS_NOT_REGISTERED`, `RELEASE_LINE_ADVANCED`,
-  `RELEASE_LINE_NOT_YET_ADVANCED` (both with the stored line), and
+  `REFUSED_RETENTION_CLASS_NOT_REGISTERED`, `RELEASE_LINE_NEWER`,
+  `RELEASE_LINE_SUPERSEDED`, `RELEASE_LINE_NOT_YET_ADVANCED` (`NEWER` and
+  `NOT_YET_ADVANCED` with the stored line), and
   `OTHER_INSTALLATION` (with the stored id). A key replay and a key conflict
   write one row of the new table `horsies_command_answers`; a send that
   enqueued has its task row as its answer; a class that is not registered
@@ -1188,7 +1366,7 @@ and there is no migration contract between pre-1.0 versions.
   (`CheckedSend::send_in_statement`), maps its row
   (`SendInStatement::answer`), classifies a driver error by its SQLSTATE
   (`42883`/`42P01` read the stored line on the app's handle:
-  `ReleaseLineAdvanced`, `HorsiesSchemaMissing`, or `ReleaseLineNotRead`
+  `ReleaseLineNewer`, `ReleaseLineSuperseded`, `HorsiesSchemaMissing`, or `ReleaseLineNotRead`
   when that read fails; class `40` and `08` retry the whole transaction),
   installs the schema on the app's handle by its schema mode before the
   first send (`PostgresBroker::send_in_installation`, as a plain send does),
@@ -1385,8 +1563,8 @@ and there is no migration contract between pre-1.0 versions.
   the watchdog reads the monotonic clock only and sees no suspend; after a
   resume, the next regular beat pass finds the lost runs.
 
-- **Worker: the claim lease of a child.** With `fail_stale_running` on, each
-  child that holds a run has a claim lease: the run frame carries the first
+- **Worker: the run lease of a child.** With `fail_stale_running` on, each
+  child that holds a run has a run lease: the run frame carries the first
   one, computed when the frame is sent, and after each covered runner beat
   pass the worker sends each child that holds a run a renewal. The lease is
   the fail-closed window (half of `running_stale_threshold_ms`) less the time
@@ -1394,14 +1572,14 @@ and there is no migration contract between pre-1.0 versions.
   worker's beat watchdog would fail closed, before the reaper may recover
   the rows. A child counts the lease on its monotonic clock from the receipt
   of its frame; when it ends while the child holds a run, the child ends
-  itself with the new exit code 83 (`CLAIM_LEASE_ENDED_EXIT_CODE`) and every
+  itself with the new exit code 83 (`RUN_LEASE_ENDED_EXIT_CODE`) and every
   run it holds. That exit waits at most 100 ms for its log line, then ends
   the process at once: it runs no exit handler and flushes no buffered
   output, so a log stream that blocks (a full pipe) cannot delay it. This
   covers a worker process that cannot act (stopped with SIGSTOP, or
   stalled), also before its first beat pass. The worker writes
   the crash end of each run of such a child, as for any lost child; its
-  crash reason reads `exit code 83 (the claim lease ended)`, and the claim
+  crash reason reads `exit code 83 (the run lease ended)`, and the claim
   fence decides whether it applies. A child with no run ignores the lease;
   with `fail_stale_running` off no lease is enforced. Across a host suspend
   the child's monotonic clock stops with it, so a suspend alone never ends a
@@ -1410,7 +1588,7 @@ and there is no migration contract between pre-1.0 versions.
   recorded at its receipt, and its lease watch and exit are native too: a
   task body that holds the GIL, for example in a C call, delays none of them.
   That exit flushes no Python buffer. Protocol version 6: the run frames
-  carry `claim_lease`, and the parent frame `claim_lease` renews it (a
+  carry `run_lease`, and the parent frame `run_lease` renews it (a
   version-5 child and a version-6 worker refuse each other by the protocol
   check). Breaking: log and alert rules that read child exit codes see code
   83.
@@ -1666,8 +1844,8 @@ and there is no migration contract between pre-1.0 versions.
   returns each owner's recorded regain bound. A send, workflow start, cancel,
   workflow pause, resume or cancel that meets a function that an advance
   dropped (SQLSTATE `42883` or `42P01`) is the error
-  `BrokerError::ReleaseLineAdvanced` when the stored line moved past the
-  build's line (`RerunError::ReleaseLineAdvanced` for a rerun in the handle's
+  `BrokerError::ReleaseLineNewer` when the stored line moved past the
+  build's line (`RerunError::ReleaseLineNewer` for a rerun in the handle's
   own transaction). The earlier signatures are dropped: stop every worker,
   scheduler and producer of an earlier build before the first start of this
   build.

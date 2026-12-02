@@ -66,7 +66,7 @@ The command starts, stops and kills no process. The older workers stop by themse
 | Worker of the older line, running | Stops claiming, drains, exits 82 | Exits 82 at once, with no drain, if it still runs | Starts again only as the old build: exits 82 (`RELEASE_LINE_NEWER`) |
 | Worker of the older line, starting | Exits 82 (`RELEASE_LINE_SUPERSEDED`) while the command holds the advance | Exits 82 | Exits 82 |
 | Worker of the newer line, starting | Exits 1 (`RELEASE_LINE_NOT_YET_ADVANCED`) | Exits 1 | Starts |
-| Producer of the older line | Sends succeed | Sends fail with `RELEASE_LINE_ADVANCED`. Nothing is written. Not retryable for this build | Sends fail with `RELEASE_LINE_ADVANCED` until you redeploy |
+| Producer of the older line | Sends succeed | Sends fail with `RELEASE_LINE_SUPERSEDED`. Nothing is written. Not retryable for this build | Sends fail with `RELEASE_LINE_NEWER` until you redeploy |
 | Producer of the newer line | Sends fail with `RELEASE_LINE_NOT_YET_ADVANCED`. Retryable | Same | Sends succeed |
 | Web UI | Works | Answers 503 with code `RELEASE_LINE_INCOMPATIBLE` for actions, within the 60 seconds of its cached verdict | Works with the newer build |
 | Scheduler | Follows its worker | Follows its worker | Follows its worker |
@@ -74,6 +74,8 @@ The command starts, stops and kills no process. The older workers stop by themse
 Older producers keep sending during the whole drain, because the drain ends before `MIGRATING` starts. Their sends are refused only in the short time from `MIGRATING` to your redeploy of the producers. A migration can convert stored rows, so a row that an older producer writes after it would stay in the old format. The refusal prevents that.
 
 Processing pauses from the start of the drain until the first worker of the newer line starts.
+
+When `horsies upgrade` records a migration that the server refused with a permanent SQLSTATE, the line stays `MIGRATING` and a record of the failure stays. While the record stays, a process of the newer line gets `RELEASE_LINE_MIGRATION_FAILED` where the table says `RELEASE_LINE_NOT_YET_ADVANCED`. A process of the older line gets the same codes as in the table. See [A Failed Advance Migration](#a-failed-advance-migration).
 
 ## Run the Command
 
@@ -153,10 +155,10 @@ Do these steps in this order:
 Order of events for your producers:
 
 - Step 2 starts the drain. Older producers send as before.
-- When the run writes `MIGRATING`, sends of older producers fail with `RELEASE_LINE_ADVANCED`. Nothing is written. Hold back or buffer sends that must not fail, or accept the failure in this period. The period is as long as the migrations plus your producer rollout.
-- A send of a new producer before the settle fails with `RELEASE_LINE_NOT_YET_ADVANCED`. `resend_on_transient_error` makes at most 3 resends, after 200, 400 and 800 ms (about 1.4 s). A settle takes much longer, so the send still fails. Start the new producers only after the command exits 0.
+- When the run writes `MIGRATING`, sends of older producers fail with `RELEASE_LINE_SUPERSEDED`. Nothing is written. Hold back or buffer sends that must not fail, or accept the failure in this period. The period is as long as the migrations plus your producer rollout.
+- A send of a new producer before the settle fails with `RELEASE_LINE_NOT_YET_ADVANCED`. When a failed migration is recorded, it fails with `RELEASE_LINE_MIGRATION_FAILED`, and a resend does not help: see [A Failed Advance Migration](#a-failed-advance-migration). `resend_on_transient_error` makes at most 3 resends, after 200, 400 and 800 ms (about 1.4 s). A settle takes much longer, so the send still fails. Start the new producers only after the command exits 0.
 
-If you roll out the new workers before step 2 ends, they exit 1 with `RELEASE_LINE_NOT_YET_ADVANCED`. Your supervisor starts them again with a wait, and they start after the settle. This costs only restarts.
+If you roll out the new workers before step 2 ends, they exit 1 with `RELEASE_LINE_NOT_YET_ADVANCED`, or with `RELEASE_LINE_MIGRATION_FAILED` when a failed migration is recorded. Your supervisor starts them again with a wait, and they start after the settle. This costs only restarts.
 
 ### Run the Upgrade as a Kubernetes Job
 
@@ -234,6 +236,26 @@ An advance that died after `MIGRATING` has only the first way out. No worker of 
 When the host of the command dies with no close of its connection (a lost node), the server keeps its session, and so the advance lock, until the server ends the session. In that time a rerun ends `ADVANCE_IN_PROGRESS`, and the older workers exit 82. The session of the command is idle between its short reads, so only a TCP setting ends it: set `tcp_keepalives_idle`, `tcp_keepalives_interval`, `tcp_keepalives_count` or `tcp_user_timeout` on the server to bound this time. `client_connection_check_interval` does not help here: the server checks the client socket only while a statement runs.
 
 If the cause of the death repeats (for example a migration that fails), a rerun fails at the same point. Fix the cause. A failed migration leaves `MIGRATING` as it is: a failed migration transaction rolls back, and the migrations before it stay.
+
+## A Failed Advance Migration
+
+A migration of an advance can fail with a permanent SQLSTATE. `horsies upgrade` then records the failure. The record names the advance (`from_line` and `to_line`), the migration `version`, the five-character `sqlstate`, the `failure` text of the server, and the time (`failed_at`, UTC, as text).
+
+While the record stays, these processes of a line above `from_line` are refused with `RELEASE_LINE_MIGRATION_FAILED`, and the error is not retryable:
+
+- A schema install, and the first operation of a producer.
+- A worker start. It exits 1, as for `RELEASE_LINE_NOT_YET_ADVANCED`. Your supervisor can start it again, and each start is refused the same way.
+- A send, a workflow start and a scheduler fire that the write fence refuses (SQLSTATE `55H02`). A scheduler fire that meets the record stays due and logs the refusal. No slot is skipped.
+
+A worker that finishes an abandoned advance to its own line reads the record too.
+
+`resend` and `resend_start` refuse the error: the same call fails again. A send or a rerun in your own transaction still gives `RELEASE_LINE_NOT_YET_ADVANCED`. If the read of the record fails, the refusal stays `RELEASE_LINE_NOT_YET_ADVANCED`.
+
+Do these steps:
+
+1. Fix the cause that the error names: the migration `version`, its `sqlstate` and its `failure` text.
+2. Run `horsies upgrade` with a build of `to_line`.
+3. Wait for the settle of that upgrade. The settle clears the record, and the processes start again.
 
 ## The First Upgrade
 

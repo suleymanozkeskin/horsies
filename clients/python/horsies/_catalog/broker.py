@@ -83,22 +83,23 @@ class DatabaseErrorCode(StrEnum):
     there can hold the slot that the awaited task needs, so nothing ran.
     """
 
-    RELEASE_LINE_ADVANCED = 'RELEASE_LINE_ADVANCED'
-    """The database admits a newer release line than this build's; nothing
-    was written. Not retryable for this build.
-    """
-
     RELEASE_LINE_NOT_YET_ADVANCED = 'RELEASE_LINE_NOT_YET_ADVANCED'
     """The database does not admit this build's release line yet; nothing
     was written. Retryable after the advance settles.
     """
 
     RELEASE_LINE_NEWER = 'RELEASE_LINE_NEWER'
-    """The database is at a newer release line than this build's; the
-    schema install ran nothing. Not retryable for this build.
+    """The database is at a newer release line than this build's; the call
+    ran nothing (a schema install, a write). Not retryable for this build.
     """
 
     RELEASE_LINE_SUPERSEDED = 'RELEASE_LINE_SUPERSEDED'
-    """An advance away from this build's release line runs; the schema
-    install ran nothing. Not retryable for this build.
+    """An advance away from this build's release line runs; the call ran
+    nothing (a schema install, a write). Not retryable for this build.
+    """
+
+    RELEASE_LINE_MIGRATION_FAILED = 'RELEASE_LINE_MIGRATION_FAILED'
+    """The stored release line migrates, and records a migration of the
+    advance that failed for good; nothing was written. Not retryable
+    until an operator runs `horsies upgrade` again.
     """

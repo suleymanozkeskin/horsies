@@ -97,9 +97,9 @@ const RAW_PARAMETER: &str = "raw";
 const UNKNOWN_CLASS_FUNCTION: &str = "unknownClass";
 
 /// The names of the `Int` slots that hold a release line: the line of this
-/// build, and the line of an advance. The public value gives each as a
+/// build, and the two lines of an advance. The public value gives each as a
 /// `number`; the converter checks its bounds.
-const RELEASE_LINE_SLOTS: &[&str] = &["own_line", "to_line"];
+const RELEASE_LINE_SLOTS: &[&str] = &["own_line", "from_line", "to_line"];
 
 /// The lowest and the highest release line: the bounds of the core's
 /// `ReleaseLine` (a `NonZeroU16`).

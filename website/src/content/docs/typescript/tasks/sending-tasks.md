@@ -154,16 +154,20 @@ Bounds:
 | `payloadMismatch` | `PAYLOAD_MISMATCH` | `TaskSendPayloadMismatch` | `taskId`, `payload`, `message` | Refused by the typecheck |
 | `payloadTooLarge` | `PAYLOAD_TOO_LARGE` | `TaskSendPayloadTooLarge` | `message`, `sizeBytes`, `limitBytes` (both `bigint`) | Refused by the typecheck |
 | `idempotencyKeyConflict` | `IDEMPOTENCY_KEY_CONFLICT` | `TaskSendIdempotencyKeyConflict` | `taskId`, `payload`, `message`, `ownerTaskId`, `retryable: false` | Refused by the typecheck |
-| `releaseLineAdvanced` | `RELEASE_LINE_ADVANCED` | `TaskSendReleaseLineAdvanced` | `taskId`, `payload`, `message`, `stored`, `ownLine` (`number`, 1 to 65535), `retryable: false` | Refused by the typecheck |
+| `releaseLineNewer` | `RELEASE_LINE_NEWER` | `TaskSendReleaseLineNewer` | `taskId`, `payload`, `message`, `stored`, `ownLine` (`number`, 1 to 65535), `retryable: false` | Refused by the typecheck |
+| `releaseLineSuperseded` | `RELEASE_LINE_SUPERSEDED` | `TaskSendReleaseLineSuperseded` | `taskId`, `payload`, `message`, `ownLine`, `toLine` (both `number`, 1 to 65535), `retryable: false` | Refused by the typecheck |
 | `releaseLineNotYetAdvanced` | `RELEASE_LINE_NOT_YET_ADVANCED` | `RetryableSendError<O, E>` | `taskId`, `payload`, `message`, `stored`, `ownLine` (`number`, 1 to 65535), `retryable: true` | Accepted |
+| `releaseLineMigrationFailed` | `RELEASE_LINE_MIGRATION_FAILED` | `TaskSendReleaseLineMigrationFailed` | `taskId`, `payload`, `message`, `fromLine`, `toLine`, `ownLine` (`number`, 1 to 65535), `version` (`bigint`), `sqlstate`, `failure`, `failedAt`, `retryable: false` | Refused by the typecheck |
 | `seatRelayFull` | `SEAT_RELAY_FULL` | `SeatRelayFull` | `message`, `retryable: true`, `cause` | Refused by the typecheck |
 
 <!-- members: TaskSendErrorCode subset -->
 - `ENQUEUE_FAILED`: the row may or may not exist. `retryable` is the classification of the cause: `true` when the condition may clear. `cause` is the cause that the send met, or `{ kind: "noCause" }`.
 - `PAYLOAD_MISMATCH`: the task id exists with another command or idempotency key. Nothing was written.
 - `IDEMPOTENCY_KEY_CONFLICT`: another task (`ownerTaskId`) holds the key with another command. Nothing was written. `retryable` is always `false`: a resend under this task id meets the same reservation.
-- `RELEASE_LINE_ADVANCED`: the database admits a newer release line than the line of this build (`ownLine`). `stored` is the stored release line as text. Nothing was written. A build of the database's line sends; this build never does.
+- `RELEASE_LINE_NEWER`: the database is at a release line above the line of this build (`ownLine`). `stored` is the stored release line as text. Nothing was written. A build of the database's line sends; this build never does.
+- `RELEASE_LINE_SUPERSEDED`: an advance away from the line of this build (`ownLine`) is migrating. `toLine` is the target line. Nothing was written. Run a build of the target line; this build never sends.
 - `RELEASE_LINE_NOT_YET_ADVANCED`: the database does not admit the release line of this build yet: it is at an older line, or the migrations of the advance run. Nothing was written. `resend` succeeds after the advance settles.
+- `RELEASE_LINE_MIGRATION_FAILED`: `horsies upgrade` recorded an advance migration that the server refused with a permanent SQLSTATE. Nothing was written. `fromLine` and `toLine` are the lines of the advance. `failedAt` is the time of the record (UTC, as text). `resend` refuses it. Fix the cause that `version`, `sqlstate` and `failure` name, then run `horsies upgrade` with a build of `toLine`. The settle of that upgrade clears the record.
 
 `SEAT_RELAY_FULL` comes only from a `SHARED_THREAD` body: the seat relay holds its bound of waiting calls. Nothing was sent. Send again.
 
@@ -205,8 +209,14 @@ export async function charge(app: Horsies, orderId: string): Promise<TaskHandle<
       console.warn(`the key is held by ${sent.error.ownerTaskId}`);
       return undefined;
     case "releaseLineNotYetAdvanced":
-    case "releaseLineAdvanced":
+    case "releaseLineNewer":
       console.warn(`release line ${sent.error.stored} in the database; this build: ${sent.error.ownLine}`);
+      return undefined;
+    case "releaseLineSuperseded":
+      console.warn(`advance to line ${sent.error.toLine}; this build: ${sent.error.ownLine}`);
+      return undefined;
+    case "releaseLineMigrationFailed":
+      console.warn(`migration ${String(sent.error.version)} failed with ${sent.error.sqlstate}: ${sent.error.failure}`);
       return undefined;
     case "validationFailed":
     case "payloadTooLarge":

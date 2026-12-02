@@ -17,8 +17,10 @@ from horsies import (
     TaskSendIdempotencyKeyConflict,
     TaskSendPayloadMismatch,
     TaskSendPayloadTooLarge,
-    TaskSendReleaseLineAdvanced,
+    TaskSendReleaseLineMigrationFailed,
+    TaskSendReleaseLineNewer,
     TaskSendReleaseLineNotYetAdvanced,
+    TaskSendReleaseLineSuperseded,
     TaskSendSuppressed,
     TaskSendValidationFailed,
 )
@@ -35,12 +37,16 @@ def sync_resends(
     payload_too_large: TaskSendPayloadTooLarge,
     key_conflict: TaskSendIdempotencyKeyConflict,
     line_not_yet_advanced: TaskSendReleaseLineNotYetAdvanced,
-    line_advanced: TaskSendReleaseLineAdvanced,
+    line_newer: TaskSendReleaseLineNewer,
+    line_superseded: TaskSendReleaseLineSuperseded,
+    line_migration_failed: TaskSendReleaseLineMigrationFailed,
 ) -> None:
     _ = task.resend(enqueue_failed)
     _ = task.resend(async_context)
     _ = task.resend(line_not_yet_advanced)
-    _ = task.resend(line_advanced)  # pyright: ignore[reportArgumentType]
+    _ = task.resend(line_newer)  # pyright: ignore[reportArgumentType]
+    _ = task.resend(line_superseded)  # pyright: ignore[reportArgumentType]
+    _ = task.resend(line_migration_failed)  # pyright: ignore[reportArgumentType]
     _ = task.resend(key_conflict)  # pyright: ignore[reportArgumentType]
     _ = task.resend(suppressed)  # pyright: ignore[reportArgumentType]
     _ = task.resend(validation_failed)  # pyright: ignore[reportArgumentType]

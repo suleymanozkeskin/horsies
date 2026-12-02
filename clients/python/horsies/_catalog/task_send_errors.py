@@ -12,7 +12,7 @@ from horsies._catalog.error_detail import NoCause
 from horsies._catalog.retention_class import DEFAULT_RETENTION_CLASS_KEY, RetentionClassKey
 from horsies._catalog.task_send import TaskSendErrorCode
 
-__all__ = ['TaskSendPayload', 'TaskSendSuppressed', 'TaskSendAsyncContext', 'TaskSendValidationFailed', 'TaskSendEnqueueFailed', 'TaskSendPayloadMismatch', 'TaskSendPayloadTooLarge', 'TaskSendIdempotencyKeyConflict', 'TaskSendReleaseLineAdvanced', 'TaskSendReleaseLineNotYetAdvanced', 'TaskSendCoreError']
+__all__ = ['TaskSendPayload', 'TaskSendSuppressed', 'TaskSendAsyncContext', 'TaskSendValidationFailed', 'TaskSendEnqueueFailed', 'TaskSendPayloadMismatch', 'TaskSendPayloadTooLarge', 'TaskSendIdempotencyKeyConflict', 'TaskSendReleaseLineNewer', 'TaskSendReleaseLineSuperseded', 'TaskSendReleaseLineNotYetAdvanced', 'TaskSendReleaseLineMigrationFailed', 'TaskSendCoreError']
 
 
 @dataclass(slots=True, frozen=True)
@@ -213,7 +213,7 @@ class TaskSendIdempotencyKeyConflict:
 
 
 @dataclass(slots=True, frozen=True)
-class TaskSendReleaseLineAdvanced:
+class TaskSendReleaseLineNewer:
     """The database admits a newer release line than this build's. Nothing was written.
 
     ``stored`` is the stored release line as text, as the read after the
@@ -222,13 +222,40 @@ class TaskSendReleaseLineAdvanced:
     replaces this one. The resend methods refuse this error.
     """
 
-    code: ClassVar[TaskSendErrorCode] = TaskSendErrorCode.RELEASE_LINE_ADVANCED
+    code: ClassVar[TaskSendErrorCode] = TaskSendErrorCode.RELEASE_LINE_NEWER
     retryable: ClassVar[bool] = False
     task_id: uuid.UUID
     payload: TaskSendPayload = field(repr=False)
     message: str = field(repr=False)
     stored: str
     own_line: int
+
+    def failure_cause(self) -> BaseException | NoCause:
+        """The exception of the cause, or ``NoCause()`` when no exception caused it.
+
+        Use it before ``raise ... from``, an ``exc_info=`` or an error tracker
+        call. It does not change the error.
+        """
+        return NoCause()
+
+
+@dataclass(slots=True, frozen=True)
+class TaskSendReleaseLineSuperseded:
+    """An advance away from this build's release line runs. Nothing was written.
+
+    ``own_line`` is the release line of this build; ``to_line`` is the
+    line of the advance. The same send is refused again: when the advance
+    settles, the database is at ``to_line``. Run a build of ``to_line``.
+    The resend methods refuse this error.
+    """
+
+    code: ClassVar[TaskSendErrorCode] = TaskSendErrorCode.RELEASE_LINE_SUPERSEDED
+    retryable: ClassVar[bool] = False
+    task_id: uuid.UUID
+    payload: TaskSendPayload = field(repr=False)
+    message: str = field(repr=False)
+    own_line: int
+    to_line: int
 
     def failure_cause(self) -> BaseException | NoCause:
         """The exception of the cause, or ``NoCause()`` when no exception caused it.
@@ -267,6 +294,41 @@ class TaskSendReleaseLineNotYetAdvanced:
         return NoCause()
 
 
+@dataclass(slots=True, frozen=True)
+class TaskSendReleaseLineMigrationFailed:
+    """A migration of the advance that the stored release line runs failed for good. Nothing was written.
+
+    ``from_line`` and ``to_line`` are the lines of the advance;
+    ``own_line`` is the release line of this build. The server refused
+    schema migration ``version`` with SQLSTATE ``sqlstate`` and the text
+    ``failure``; ``failed_at`` is the time of the record, in UTC, as text.
+    The same send is refused again until an operator fixes the cause and
+    runs ``horsies upgrade`` with a build of ``to_line``. The resend
+    methods refuse this error.
+    """
+
+    code: ClassVar[TaskSendErrorCode] = TaskSendErrorCode.RELEASE_LINE_MIGRATION_FAILED
+    retryable: ClassVar[bool] = False
+    task_id: uuid.UUID
+    payload: TaskSendPayload = field(repr=False)
+    message: str = field(repr=False)
+    from_line: int
+    to_line: int
+    own_line: int
+    version: int
+    sqlstate: str
+    failure: str
+    failed_at: str
+
+    def failure_cause(self) -> BaseException | NoCause:
+        """The exception of the cause, or ``NoCause()`` when no exception caused it.
+
+        Use it before ``raise ... from``, an ``exc_info=`` or an error tracker
+        call. It does not change the error.
+        """
+        return NoCause()
+
+
 type TaskSendCoreError = (
     TaskSendSuppressed
     | TaskSendAsyncContext
@@ -275,7 +337,9 @@ type TaskSendCoreError = (
     | TaskSendPayloadMismatch
     | TaskSendPayloadTooLarge
     | TaskSendIdempotencyKeyConflict
-    | TaskSendReleaseLineAdvanced
+    | TaskSendReleaseLineNewer
+    | TaskSendReleaseLineSuperseded
     | TaskSendReleaseLineNotYetAdvanced
+    | TaskSendReleaseLineMigrationFailed
 )
 """Every failure of a send that the core records."""

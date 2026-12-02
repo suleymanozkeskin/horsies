@@ -230,7 +230,8 @@ Each error has `code` (a `CommandReadErrorCode`), `message` (the core's text) an
 | `appDatabaseNotDeclared` | The app, or the handle that sends, does not declare `database`; `declared` lists the names | `UNCHANGED` | `NEVER` |
 | `transactionNotUsable` | `reason`: `NO_OPEN_TRANSACTION` (run `BEGIN` first), `FAILED_TRANSACTION` (roll back), `NOT_CONNECTED`; `RESULT_NOT_TEXT` (a `pg` client with `binary: true`) | `UNCHANGED`; for `RESULT_NOT_TEXT` the statement ran: `MAY_HAVE_WRITTEN` | `NEVER` |
 | `handleConnectFailed` | The app's handle could not be opened, install the schema, check the client family or read the installation id (also its second read after a statement found another id; that statement wrote nothing) | `UNCHANGED` | `WHEN_CAUSE_CLEARS` or `NEVER`, by the cause |
-| `releaseLineAdvanced` | The database admits a newer release line (`stored`) than this build's (`ownLine`) | `USABLE_NOTHING_WRITTEN`; `ABORTED` when `seen.kind` is `missingFunction` | `NEVER` for this build |
+| `releaseLineNewer` | The database is at a release line (`stored`) above this build's (`ownLine`) | `USABLE_NOTHING_WRITTEN`; `ABORTED` when `seen.kind` is `missingFunction` | `NEVER` for this build |
+| `releaseLineSuperseded` | An advance away from this build's line (`ownLine`) is migrating; `toLine` is the target line | `USABLE_NOTHING_WRITTEN`; `ABORTED` when `seen.kind` is `missingFunction` | `NEVER` for this build |
 | `releaseLineNotYetAdvanced` | The database does not admit this build's line yet | `USABLE_NOTHING_WRITTEN` | `AFTER_LINE_SETTLES` |
 | `transactionOnOtherDatabase` | Your transaction runs on a horsies database of another installation (`found`) | `USABLE_NOTHING_WRITTEN` | `NEVER` |
 | `refused`, `refusal.kind: "taskKeyConflict"` | The idempotency key holds another command's task. `commandId` names the refused command: after a commit, `app.commandResult(commandId)` reads the refusal | `USABLE_ANSWER_WRITTEN`: a commit records the refusal | `NEVER` |
@@ -250,7 +251,7 @@ A throw from `app.sendIn` (a `CoreError` such as `CORE_STOPPED`, or a defect of 
 
 In order, and nothing is written before the first two checks pass:
 
-1. The release-line fence. While the advance migrations away from this build's line run, the send is `releaseLineAdvanced`.
+1. The release-line fence. While the advance migrations away from this build's line run, the send is `releaseLineSuperseded`.
 2. The installation id of the database against the id that the app's handle read.
 3. The command id is new.
 4. The retention class of the send is registered.

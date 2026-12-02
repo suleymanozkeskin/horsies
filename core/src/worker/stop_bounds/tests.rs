@@ -25,8 +25,8 @@ use crate::worker::end_write_span::{
 use crate::worker::execution::{FinalizeError, FinalizeStage, WriteFailure};
 use crate::worker::finalize_batch::stop::{drain_then_close, DrainEnd, OutcomeWritesStopped};
 use crate::worker::finalize_batch::{
-    BatchOutcomes, BatchWriteError, CloseReport, FinalizeBatcher, FlusherBound, PlainSuccess,
-    RowNotWritten, SpanEnd, SuccessBatch, SuccessBatchWrite,
+    BatchFailure, BatchOutcomes, BatchWriteError, CloseReport, FinalizeBatcher, FlusherBound,
+    PlainSuccess, RowBatching, RowNotWritten, SpanEnd, SuccessBatch, SuccessBatchWrite,
 };
 use crate::worker::held_ends::{HeldEnds, HeldEndsCapacity};
 use crate::worker::liveness::RideThrough;
@@ -443,26 +443,30 @@ fn applied(task_id: Uuid) -> TerminalizationOutcome {
 struct OutageBatchWrite(Outage);
 
 impl SuccessBatchWrite for OutageBatchWrite {
+    fn worker_id_bytes(&self) -> ByteSize {
+        ByteSize::from_bytes(36)
+    }
+
     async fn write(
         &self,
         batch: &SuccessBatch,
         span_end: SpanEnd,
-    ) -> Result<BatchOutcomes, BatchWriteError> {
+    ) -> Result<BatchOutcomes, BatchFailure> {
         if self.0.is_down() {
             self.0
                 .black_hole(span_end.saturating_duration_since(Instant::now()))
                 .await;
-            return Err(BatchWriteError::CommitUnknown {
+            return Err(BatchFailure::Failed(BatchWriteError::CommitUnknown {
                 detail: "the database is down".to_owned(),
                 cause: crate::failure_cause::FailureCause::Connection,
-            });
+            }));
         }
         let outcomes = batch
             .rows()
             .iter()
             .map(|row| applied(row.task_id))
             .collect();
-        BatchOutcomes::for_batch(batch, outcomes)
+        BatchOutcomes::for_batch(batch, outcomes).map_err(BatchFailure::Failed)
     }
 }
 
@@ -507,9 +511,12 @@ async fn plain_success_send(
         result_json: r#"{"__h_task_result__":true,"ok":3,"err":null}"#.into(),
         placement: AttemptPlacement::NotObserved,
     };
-    match batcher.complete(row, Instant::now() + send.span_left).await {
+    match batcher
+        .complete(row, Instant::now() + send.span_left, RowBatching::Batchable)
+        .await
+    {
         Ok(_) => Ok(()),
-        Err(RowNotWritten::WriteFailed(_)) => {
+        Err(RowNotWritten::WriteFailed { .. }) => {
             Err(failed_send(task_id, WriteFailure::CommitUnknown))
         }
         Err(RowNotWritten::SpanEndedInQueue | RowNotWritten::QueueFull { .. }) => {

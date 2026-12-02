@@ -80,6 +80,8 @@ from tests.fixtures.core_frames import (
     async_work,
     isolated_cancel_frame,
     refusal,
+    references_of_a_frame_nobody_else_holds,
+    references_to,
     run_frame,
     shared_cancel_frame,
     shared_run_frame,
@@ -97,6 +99,9 @@ DEADLINE_S = MIN_TASK_TIMEOUT_MS / 1000
 ``timeout_ms`` of a run frame. The core codec refuses a smaller one, as the
 stored ``task_options`` reader does."""
 
+
+RUN_FRAMES = 4
+"""The run frames of the test of the idle seat."""
 
 class _Exited(Exception):
     """Raised by the patched exit, as the real one ends the process."""
@@ -243,7 +248,7 @@ class TestRunTable:
         ]
         assert table.count() == 0
 
-    def test_a_run_counts_for_the_claim_lease_from_add_until_finish(self) -> None:
+    def test_a_run_counts_for_the_run_lease_from_add_until_finish(self) -> None:
         """The run counts from ``add`` until ``finish`` queued its end: an
         idle child holds no run, so the lease does not apply to it."""
         runs = CountedRuns()
@@ -1091,7 +1096,7 @@ class TestAnOperatorCancel:
 
         assert writer.frames == [CancelFiredFrame(dispatch=1, task_id=_task_id(1))]
         assert cancel.cell.state() == CancelRequested(cause=CancelCause.OPERATOR)
-        assert table.body_ended(1) == ParentStopFirst()
+        assert table.body_ended(1) == ParentStopFirst(cause=CancelCause.OPERATOR)
         cancel.end_body()
         assert table.returned(1, set_running(OK_END)) == NoMarker()
         table.finish(1, RssMb(5.0))
@@ -1102,6 +1107,21 @@ class TestAnOperatorCancel:
             started=StartReported(STARTED_AT),
             rss=RssMb(5.0),
         )
+
+    def test_a_lost_claim_while_the_body_runs_gives_the_span_its_own_cause(
+        self,
+    ) -> None:
+        table, writer, _clock = self._table()
+        frame = _frame(1)
+        cancel = RunCancel()
+        table.add(frame, _thread_work(frame), cancel)
+        _ = cancel.begin_body()
+
+        table.cancel(1, _task_id(1), CancelCause.CLAIM_LOST)
+
+        assert writer.frames == [CancelFiredFrame(dispatch=1, task_id=_task_id(1))]
+        assert cancel.cell.state() == CancelRequested(cause=CancelCause.CLAIM_LOST)
+        assert table.body_ended(1) == ParentStopFirst(cause=CancelCause.CLAIM_LOST)
 
     def test_a_cancel_before_the_body_is_reported_with_the_end(self) -> None:
         table, writer, _clock = self._table()
@@ -1243,3 +1263,69 @@ def _kept(table: ThreadRunTable) -> bool:
                 return False
             case _:
                 return isinstance(run.state, thread_child._StoppedByParent)
+
+
+def _frame_references(frames: list[core.SharedRunFrame]) -> list[int]:
+    return [references_to(frames, index) for index in range(len(frames))]
+
+
+class _ForgetfulTaker:
+    """The ``RunTaker`` of the test of ``serve_runs``: it counts the runs and
+    keeps none of their arguments."""
+
+    def __init__(self) -> None:
+        self.given = 0
+
+    def give(self, frame: core.SharedRunFrame, work: ThreadSeatWork, cancel: RunCancel) -> None:
+        self.given += 1
+
+
+class TestARunFrameIsFreedOnceTaken:
+    """A seat thread keeps no run frame while it waits for the next job."""
+
+    def test_an_idle_seat_holds_none_of_the_frames_it_ran(
+        self,
+        seats_of: Callable[
+            ..., tuple[ThreadSeats, ThreadRunTable, _RecordingWriter, _Program]
+        ],
+    ) -> None:
+        """``RUN_FRAMES`` frames run to their ends on one seat. Once the seat
+        waits for the next job, each frame has only the reference of the list
+        of the test (``references_of_a_frame_nobody_else_holds``)."""
+        seats, table, writer, _program = seats_of(1, {'small': lambda: 'small'})
+        frames = [_frame(dispatch, 'small') for dispatch in range(1, RUN_FRAMES + 1)]
+
+        for index in range(RUN_FRAMES):
+            _ = _give(table, seats, frames[index])
+            _until(lambda: len(writer.results()) == index + 1)
+        free = [references_of_a_frame_nobody_else_holds()] * RUN_FRAMES
+        _until(lambda: _frame_references(frames) == free)
+
+        assert _frame_references(frames) == free
+
+    def test_the_serve_loop_holds_none_of_the_frames_it_took(self) -> None:
+        """``serve_runs`` takes ``RUN_FRAMES`` frames, hands each to a taker
+        that keeps nothing, and the runs end. While the loop waits for the
+        next frame, each frame has only the reference of the list of the
+        test (``references_of_a_frame_nobody_else_holds``)."""
+        taker = _ForgetfulTaker()
+        table = ThreadRunTable(RUN_FRAMES, _RecordingWriter(), _Clock(), runs=CountedRuns())
+        inbox = ParentFrameInbox()
+        frames = [_frame(dispatch) for dispatch in range(1, RUN_FRAMES + 1)]
+        served = threading.Thread(target=serve_runs, args=(inbox, table, taker))
+        served.start()
+        try:
+            for index in range(RUN_FRAMES):
+                inbox.put(frames[index])
+            _until(lambda: taker.given == RUN_FRAMES)
+            for dispatch in range(1, RUN_FRAMES + 1):
+                _ = table.returned(dispatch, set_running(OK_END))
+                table.finish(dispatch, RssMb(1.0))
+            free = [references_of_a_frame_nobody_else_holds()] * RUN_FRAMES
+            _until(lambda: _frame_references(frames) == free)
+            counts = _frame_references(frames)
+        finally:
+            inbox.put(stop_frame())
+            served.join(WAIT_S)
+
+        assert counts == free

@@ -10,7 +10,7 @@ crash policies:
 3. ``shared_async`` (``SHARED_ASYNC``, ``retry_for=[WORKER_CRASHED]``)
 4. ``shared_thread`` (``SHARED_THREAD``, ``retry_for=[WORKER_CRASHED]``)
 
-Two ``@pytest.mark.asyncio`` tests execute the two claim-lease phases and emit
+Two ``@pytest.mark.asyncio`` tests execute the two run-lease phases and emit
 one independent ``RowRecord`` verdict per ``(phase, mode)`` (8 manifest IDs):
 - ``after-beats``: waits for derived ``min_passes`` runner beats in
   ``horsies_heartbeats`` (with head/tail and upper-count checks), then
@@ -21,7 +21,7 @@ one independent ``RowRecord`` verdict per ``(phase, mode)`` (8 manifest IDs):
   history.
 - ``before-first-beat``: ``SIGSTOP``s the parent before the first runner beat
   pass (``0`` runner heartbeats in ``horsies_heartbeats``); proves run-frame
-  initial claim leases satisfy the same bounds and invariants.
+  initial run leases satisfy the same bounds and invariants.
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ from horsies.monitoring import TaskDetail
 
 from faults.tier1.app import instance
 from faults.tier1.app.config import (
-    CLAIM_LEASE_ENDED_EXIT_CODE,
+    RUN_LEASE_ENDED_EXIT_CODE,
     FAIL_CLOSED_KILL_MARGIN_MS,
     LIVENESS_LOCK_LOST_EXIT_CODE,
     RUNNER_BEAT_LANDING_ALLOWANCE_MS,
@@ -91,7 +91,7 @@ EXIT_WAIT_MIN_S: Final = 10.0
 EXIT_WAIT_MARGIN_S: Final = 5.0
 POST_SIGCONT_SETTLE_S: Final = 1.0
 
-# Claim-lease phase and bound constants.
+# Run-lease phase and bound constants.
 MS_PER_SECOND: Final = 1_000.0
 MIN_NON_INIT_PID: Final = 2
 L5_AFTER_BEATS_WAIT_MARGIN_S: Final = 20.0
@@ -178,7 +178,7 @@ def derive_l5_before_first_beat_max_hold_s(timing: ProfileTiming) -> float:
 
 
 def derive_l5_lease_exit_upper_bound_s(timing: ProfileTiming) -> float:
-    """Derive upper bound for child claim-lease exit after parent ``SIGSTOP``. Pure.
+    """Derive upper bound for child run-lease exit after parent ``SIGSTOP``. Pure.
 
     Combines ``timing.fail_closed_window_s`` (``W``), core
     ``FAIL_CLOSED_KILL_MARGIN_MS`` (500 ms budget covering 100 ms lease tick,
@@ -197,7 +197,7 @@ def derive_l5_lease_exit_lower_bound_s(
     *,
     lease_age_at_sigstop_s: float,
 ) -> float:
-    """Derive lower bound for child claim-lease exit after parent ``SIGSTOP``. Pure.
+    """Derive lower bound for child run-lease exit after parent ``SIGSTOP``. Pure.
 
     Subtracts the elapsed lease age at ``SIGSTOP`` (tail from last beat in
     ``AFTER_BEATS``, or initial hold from attempt-1 ``started_at`` in
@@ -215,7 +215,7 @@ def derive_l5_lease_exit_lower_bound_s(
 
 
 def derive_l5_row_total_timeout_s(timing: ProfileTiming, lease_phase: L5LeasePhase) -> float:
-    """Derive overall async timeout for one L5 claim-lease phase run. Pure."""
+    """Derive overall async timeout for one L5 run-lease phase run. Pure."""
     beat_bounds = derive_l5_after_beats_bounds(timing)
     setup_budget_s = (
         timing.runner_heartbeat_s * (beat_bounds.min_passes + 1) + L5_AFTER_BEATS_WAIT_MARGIN_S
@@ -1030,7 +1030,7 @@ def _build_l5_subcase_row_record(
         'past running_stale_threshold, then SIGCONT'
     )
     invariant_label = (
-        f'Child exits with code {CLAIM_LEASE_ENDED_EXIT_CODE} inside '
+        f'Child exits with code {RUN_LEASE_ENDED_EXIT_CODE} inside '
         f'[{sub_metrics["lease_exit_lower_bound_s"]}s, {lease_upper_bound_s}s] '
         f'strictly before attempt 2 started_at (margin {L5_STOP_BEFORE_ATTEMPT2_MARGIN_S}s, DB clock); '
         f'post-SIGCONT parent exits strictly {LIVENESS_LOCK_LOST_EXIT_CODE} (0 restarts) '
@@ -1056,7 +1056,7 @@ def _build_l5_subcase_row_record(
         fault=fault_label,
         invariant=invariant_label,
         clients='Python',
-        precondition=f'fail_stale_running=True; child claim lease active; profile={timing.name}',
+        precondition=f'fail_stale_running=True; child run lease active; profile={timing.name}',
         verdict=decision.verdict,
         calibrated=timing.name == 'default-bounds',
         summary=summary,
@@ -1105,12 +1105,12 @@ def _record_phase_operational_failure(
     for spec in L5_SUBCASES:
         row_id = l5_row_id_for(lease_phase, spec)
         fault_label = f'SIGSTOP worker parent ({lease_phase.value}, {spec.case_id})'
-        precondition = f'fail_stale_running=True; child claim lease active; profile={timing.name}'
+        precondition = f'fail_stale_running=True; child run lease active; profile={timing.name}'
         if verdict is Verdict.SETUP_FAILED:
             fault_env.record_setup_failed(
                 row=row_id,
                 fault=fault_label,
-                invariant='L5 claim-lease setup completed before fault injection',
+                invariant='L5 run-lease setup completed before fault injection',
                 clients='Python',
                 precondition=precondition,
                 reason=full_reason,
@@ -1123,7 +1123,7 @@ def _record_phase_operational_failure(
                 RowRecord(
                     row=row_id,
                     fault=fault_label,
-                    invariant='L5 claim-lease observation completed cleanly',
+                    invariant='L5 run-lease observation completed cleanly',
                     clients='Python',
                     precondition=precondition,
                     verdict=Verdict.INCONCLUSIVE,
@@ -1268,7 +1268,7 @@ async def _run_l5_lease_phase(
 @pytest.mark.fault_row('L5-after-beats-shared-thread')
 @pytest.mark.asyncio(loop_scope='session')
 async def test_l05_sigstop_after_beats(fault_env: FaultEnv) -> None:
-    """``L5-after-beats-*``: ``SIGSTOP`` parent after derived runner beat passes (renewed claim lease)."""
+    """``L5-after-beats-*``: ``SIGSTOP`` parent after derived runner beat passes (renewed run lease)."""
     await _run_l5_lease_phase(fault_env, lease_phase=L5LeasePhase.AFTER_BEATS)
 
 

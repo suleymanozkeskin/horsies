@@ -1,16 +1,19 @@
 /// Typed error types for workflow start operations.
 ///
 /// Mirrors Python's `clients/python/horsies/core/workflows/start_types.py`.
+use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::release_line::{
-    write_line_refusal, RefusedWriteLine, ReleaseLine, StoredLine, WriteLineRefusal,
+    write_line_refusal, PastLine, RefusedWriteLine, ReleaseLine, ReleaseLineMigrationFailed,
+    StoredLine, WriteLineRefusal,
 };
 use crate::broker::workflow_start::{ClientStartError, IdHolder};
 use crate::broker::BrokerError;
 use crate::error_catalog::ErrorEnum;
 use crate::workflow_engine::error::WorkflowError;
 use crate::FailureCause;
+use crate::SqlStateCode;
 
 /// Categorized workflow start failure codes.
 ///
@@ -34,10 +37,17 @@ pub enum WorkflowStartErrorCode {
     AsyncContext,
     /// The database admits a newer release line than this build's; nothing was written.
     /// Not retryable for this build: a build of the database's line starts it.
-    ReleaseLineAdvanced,
+    ReleaseLineNewer,
+    /// An advance away from this build's release line runs; nothing was written.
+    /// Not retryable for this build: a build of the line of the advance starts it.
+    ReleaseLineSuperseded,
     /// The database does not admit this build's release line yet; nothing was written.
     /// Retryable: `resend_start` succeeds after the advance settles.
     ReleaseLineNotYetAdvanced,
+    /// The stored release line migrates, and records a migration of the advance that failed for
+    /// good; nothing was written. Not retryable until an operator fixes the cause and runs
+    /// `horsies upgrade` again. `resend_start` refuses it.
+    ReleaseLineMigrationFailed,
 }
 
 impl std::fmt::Display for WorkflowStartErrorCode {
@@ -49,8 +59,10 @@ impl std::fmt::Display for WorkflowStartErrorCode {
             Self::WorkflowCommandConflict => write!(f, "WORKFLOW_COMMAND_CONFLICT"),
             Self::EnqueueFailed => write!(f, "ENQUEUE_FAILED"),
             Self::AsyncContext => write!(f, "ASYNC_CONTEXT"),
-            Self::ReleaseLineAdvanced => write!(f, "RELEASE_LINE_ADVANCED"),
+            Self::ReleaseLineNewer => write!(f, "RELEASE_LINE_NEWER"),
+            Self::ReleaseLineSuperseded => write!(f, "RELEASE_LINE_SUPERSEDED"),
             Self::ReleaseLineNotYetAdvanced => write!(f, "RELEASE_LINE_NOT_YET_ADVANCED"),
+            Self::ReleaseLineMigrationFailed => write!(f, "RELEASE_LINE_MIGRATION_FAILED"),
         }
     }
 }
@@ -193,11 +205,11 @@ pub enum WorkflowStartError {
     /// same start is refused again until a build of the database's line
     /// replaces this one. The resend methods refuse this error.
     #[error_class(
-        class = "WorkflowStartReleaseLineAdvanced",
-        code = "ReleaseLineAdvanced",
+        class = "WorkflowStartReleaseLineNewer",
+        code = "ReleaseLineNewer",
         never_retryable
     )]
-    ReleaseLineAdvanced {
+    ReleaseLineNewer {
         #[error_slot(slot_type = "Str", hidden)]
         message: String,
         #[error_slot(slot_type = "Str")]
@@ -208,6 +220,29 @@ pub enum WorkflowStartError {
         stored: StoredLine,
         #[error_slot(slot_type = "Int")]
         own_line: ReleaseLine,
+    },
+    /// An advance away from this build's release line runs. Nothing was written.
+    ///
+    /// ``own_line`` is the release line of this build; ``to_line`` is the
+    /// line of the advance. The same start is refused again: when the
+    /// advance settles, the database is at ``to_line``. Run a build of
+    /// ``to_line``. The resend methods refuse this error.
+    #[error_class(
+        class = "WorkflowStartReleaseLineSuperseded",
+        code = "ReleaseLineSuperseded",
+        never_retryable
+    )]
+    ReleaseLineSuperseded {
+        #[error_slot(slot_type = "Str", hidden)]
+        message: String,
+        #[error_slot(slot_type = "Str")]
+        workflow_name: String,
+        #[error_slot(slot_type = "UuidText")]
+        workflow_id: Uuid,
+        #[error_slot(slot_type = "Int")]
+        own_line: ReleaseLine,
+        #[error_slot(slot_type = "Int")]
+        to_line: ReleaseLine,
     },
     /// The database does not admit this build's release line yet. Nothing was written.
     ///
@@ -232,6 +267,42 @@ pub enum WorkflowStartError {
         stored: StoredLine,
         #[error_slot(slot_type = "Int")]
         own_line: ReleaseLine,
+    },
+    /// A migration of the advance that the stored release line runs failed for good. Nothing was written.
+    ///
+    /// ``from_line`` and ``to_line`` are the lines of the advance;
+    /// ``own_line`` is the release line of this build. The server refused
+    /// schema migration ``version`` with SQLSTATE ``sqlstate`` and the text
+    /// ``failure``; ``failed_at`` is the time of the record, in UTC, as text.
+    /// The same start is refused again until an operator fixes the cause and
+    /// runs ``horsies upgrade`` with a build of ``to_line``. The resend
+    /// methods refuse this error.
+    #[error_class(
+        class = "WorkflowStartReleaseLineMigrationFailed",
+        code = "ReleaseLineMigrationFailed",
+        never_retryable
+    )]
+    ReleaseLineMigrationFailed {
+        #[error_slot(slot_type = "Str", hidden)]
+        message: String,
+        #[error_slot(slot_type = "Str")]
+        workflow_name: String,
+        #[error_slot(slot_type = "UuidText")]
+        workflow_id: Uuid,
+        #[error_slot(slot_type = "Int")]
+        from_line: ReleaseLine,
+        #[error_slot(slot_type = "Int")]
+        to_line: ReleaseLine,
+        #[error_slot(slot_type = "Int")]
+        own_line: ReleaseLine,
+        #[error_slot(slot_type = "Int")]
+        version: i64,
+        #[error_slot(slot_type = "Str", display)]
+        sqlstate: SqlStateCode,
+        #[error_slot(slot_type = "Str")]
+        failure: String,
+        #[error_slot(slot_type = "Str", display)]
+        failed_at: DateTime<Utc>,
     },
 }
 
@@ -322,8 +393,8 @@ impl WorkflowStartError {
     /// (the broker error of a failed install) the cause. Nothing committed,
     /// or the commit outcome is unknown. A broker error that is a release
     /// line refusal of the write ([`write_line_refusal`]) is
-    /// `ReleaseLineAdvanced` or `ReleaseLineNotYetAdvanced` instead: nothing
-    /// committed. Pure.
+    /// `ReleaseLineNewer`, `ReleaseLineSuperseded`, `ReleaseLineNotYetAdvanced`
+    /// or `ReleaseLineMigrationFailed` instead: nothing committed. Pure.
     pub fn start_failed(workflow_name: &str, workflow_id: Uuid, error: ClientStartError) -> Self {
         let refusal = match &error {
             ClientStartError::SchemaInstall(broker)
@@ -342,8 +413,9 @@ impl WorkflowStartError {
 
     /// The start `workflow_id` of `workflow_name` whose handle failed with
     /// `error` before any statement of the start (the connect, or the check
-    /// at the first operation): `ReleaseLineAdvanced` or
-    /// `ReleaseLineNotYetAdvanced` for a release line refusal, else
+    /// at the first operation): `ReleaseLineNewer`, `ReleaseLineSuperseded`,
+    /// `ReleaseLineNotYetAdvanced` or `ReleaseLineMigrationFailed` for a
+    /// release line refusal, else
     /// `EnqueueFailed` with the error's text, its retry rule and the error as
     /// the cause. Nothing was sent. Pure.
     pub fn handle_failed(workflow_name: &str, workflow_id: Uuid, error: BrokerError) -> Self {
@@ -370,12 +442,25 @@ impl WorkflowStartError {
     ) -> Self {
         let workflow_name = workflow_name.to_owned();
         match refused {
-            RefusedWriteLine::Advanced { stored, own_line } => Self::ReleaseLineAdvanced {
+            RefusedWriteLine::Advanced {
+                past: PastLine::Newer { stored },
+                own_line,
+            } => Self::ReleaseLineNewer {
                 message,
                 workflow_name,
                 workflow_id,
-                stored,
+                stored: StoredLine::Stage(stored),
                 own_line,
+            },
+            RefusedWriteLine::Advanced {
+                past: PastLine::Superseded { to_line },
+                own_line,
+            } => Self::ReleaseLineSuperseded {
+                message,
+                workflow_name,
+                workflow_id,
+                own_line,
+                to_line,
             },
             RefusedWriteLine::NotYetAdvanced { stored, own_line } => {
                 Self::ReleaseLineNotYetAdvanced {
@@ -384,6 +469,29 @@ impl WorkflowStartError {
                     workflow_id,
                     stored,
                     own_line,
+                }
+            }
+            RefusedWriteLine::MigrationFailed(failed) => {
+                let ReleaseLineMigrationFailed {
+                    from,
+                    to,
+                    own_line,
+                    version,
+                    sqlstate,
+                    failure,
+                    failed_at,
+                } = *failed;
+                Self::ReleaseLineMigrationFailed {
+                    message,
+                    workflow_name,
+                    workflow_id,
+                    from_line: from,
+                    to_line: to,
+                    own_line,
+                    version,
+                    sqlstate,
+                    failure,
+                    failed_at,
                 }
             }
         }
@@ -414,8 +522,10 @@ impl WorkflowStartError {
             | Self::CommandConflict { message, .. }
             | Self::EnqueueFailed { message, .. }
             | Self::AsyncContext { message, .. }
-            | Self::ReleaseLineAdvanced { message, .. }
-            | Self::ReleaseLineNotYetAdvanced { message, .. } => message,
+            | Self::ReleaseLineNewer { message, .. }
+            | Self::ReleaseLineSuperseded { message, .. }
+            | Self::ReleaseLineNotYetAdvanced { message, .. }
+            | Self::ReleaseLineMigrationFailed { message, .. } => message,
         }
     }
 
@@ -429,7 +539,9 @@ impl WorkflowStartError {
             | Self::IdConflict { .. }
             | Self::CommandConflict { .. }
             | Self::AsyncContext { .. }
-            | Self::ReleaseLineAdvanced { .. } => false,
+            | Self::ReleaseLineNewer { .. }
+            | Self::ReleaseLineSuperseded { .. }
+            | Self::ReleaseLineMigrationFailed { .. } => false,
         }
     }
 
@@ -441,8 +553,10 @@ impl WorkflowStartError {
             | Self::CommandConflict { workflow_name, .. }
             | Self::EnqueueFailed { workflow_name, .. }
             | Self::AsyncContext { workflow_name, .. }
-            | Self::ReleaseLineAdvanced { workflow_name, .. }
-            | Self::ReleaseLineNotYetAdvanced { workflow_name, .. } => workflow_name,
+            | Self::ReleaseLineNewer { workflow_name, .. }
+            | Self::ReleaseLineSuperseded { workflow_name, .. }
+            | Self::ReleaseLineNotYetAdvanced { workflow_name, .. }
+            | Self::ReleaseLineMigrationFailed { workflow_name, .. } => workflow_name,
         }
     }
 
@@ -454,8 +568,10 @@ impl WorkflowStartError {
             | Self::CommandConflict { workflow_id, .. }
             | Self::EnqueueFailed { workflow_id, .. }
             | Self::AsyncContext { workflow_id, .. }
-            | Self::ReleaseLineAdvanced { workflow_id, .. }
-            | Self::ReleaseLineNotYetAdvanced { workflow_id, .. } => *workflow_id,
+            | Self::ReleaseLineNewer { workflow_id, .. }
+            | Self::ReleaseLineSuperseded { workflow_id, .. }
+            | Self::ReleaseLineNotYetAdvanced { workflow_id, .. }
+            | Self::ReleaseLineMigrationFailed { workflow_id, .. } => *workflow_id,
         }
     }
 
@@ -469,8 +585,10 @@ impl WorkflowStartError {
             Self::IdConflict { .. }
             | Self::CommandConflict { .. }
             | Self::AsyncContext { .. }
-            | Self::ReleaseLineAdvanced { .. }
-            | Self::ReleaseLineNotYetAdvanced { .. } => FailureCause::PreconditionFailed,
+            | Self::ReleaseLineNewer { .. }
+            | Self::ReleaseLineSuperseded { .. }
+            | Self::ReleaseLineNotYetAdvanced { .. }
+            | Self::ReleaseLineMigrationFailed { .. } => FailureCause::PreconditionFailed,
         }
     }
 }
@@ -532,7 +650,9 @@ pub fn validate_start_retry(
         WorkflowStartError::ValidationFailed { .. }
         | WorkflowStartError::IdConflict { .. }
         | WorkflowStartError::CommandConflict { .. }
-        | WorkflowStartError::ReleaseLineAdvanced { .. } => {
+        | WorkflowStartError::ReleaseLineNewer { .. }
+        | WorkflowStartError::ReleaseLineSuperseded { .. }
+        | WorkflowStartError::ReleaseLineMigrationFailed { .. } => {
             return Err(WorkflowStartError::ValidationFailed {
                 message: format!(
                     "resend_start only accepts ENQUEUE_FAILED, ASYNC_CONTEXT and \
@@ -806,8 +926,10 @@ mod tests {
                 "WorkflowStartCommandConflict",
                 "WorkflowStartEnqueueFailed",
                 "WorkflowStartAsyncContext",
-                "WorkflowStartReleaseLineAdvanced",
+                "WorkflowStartReleaseLineNewer",
+                "WorkflowStartReleaseLineSuperseded",
                 "WorkflowStartReleaseLineNotYetAdvanced",
+                "WorkflowStartReleaseLineMigrationFailed",
             ]
         );
         let field = |name: &'static str, repr: SlotRepr| ErrorSlot::Field {
@@ -896,11 +1018,16 @@ mod tests {
             slot_type: SlotType::Int,
             repr: SlotRepr::Shown,
         };
+        let to_line = ErrorSlot::Field {
+            name: "to_line",
+            slot_type: SlotType::Int,
+            repr: SlotRepr::Shown,
+        };
         assert_eq!(
             catalog.classes[5].slots,
             [
                 ErrorSlot::CodeMember {
-                    member: "RELEASE_LINE_ADVANCED"
+                    member: "RELEASE_LINE_NEWER"
                 },
                 ErrorSlot::NeverRetryable,
                 field("message", SlotRepr::Hidden),
@@ -912,6 +1039,20 @@ mod tests {
         );
         assert_eq!(
             catalog.classes[6].slots,
+            [
+                ErrorSlot::CodeMember {
+                    member: "RELEASE_LINE_SUPERSEDED"
+                },
+                ErrorSlot::NeverRetryable,
+                field("message", SlotRepr::Hidden),
+                field("workflow_name", SlotRepr::Shown),
+                workflow_id,
+                own_line,
+                to_line,
+            ]
+        );
+        assert_eq!(
+            catalog.classes[7].slots,
             [
                 ErrorSlot::CodeMember {
                     member: "RELEASE_LINE_NOT_YET_ADVANCED"
@@ -1096,14 +1237,16 @@ mod tests {
     }
 
     /// A start whose write or install the database moved past is
-    /// `ReleaseLineAdvanced`: never retryable, refused by `resend_start`,
-    /// with the stored line as text and this build's line. It comes from the
+    /// `ReleaseLineNewer` (a line above this build's: the stored line as
+    /// text and this build's line) or `ReleaseLineSuperseded` (an advance
+    /// away from this build's line: this build's line and the target):
+    /// never retryable, refused by `resend_start`. It comes from the
     /// statement of the start, from the install, and from the handle.
     #[test]
-    fn a_start_that_the_database_moved_past_is_release_line_advanced() {
+    fn a_start_that_the_database_moved_past_is_newer_or_superseded() {
         use crate::broker::release_line::{LineStage, ReleaseLineRefusal};
         let id = Uuid::from_u128(11);
-        let advanced = || {
+        let newer = || {
             BrokerError::ReleaseLine(ReleaseLineRefusal::Newer {
                 stored: LineStage::Settled { line: line(4) },
                 own_line: line(3),
@@ -1113,17 +1256,17 @@ mod tests {
             WorkflowStartError::start_failed(
                 "wf",
                 id,
-                ClientStartError::Start(WorkflowError::Broker(advanced())),
+                ClientStartError::Start(WorkflowError::Broker(newer())),
             ),
-            WorkflowStartError::start_failed("wf", id, ClientStartError::SchemaInstall(advanced())),
-            WorkflowStartError::handle_failed("wf", id, advanced()),
+            WorkflowStartError::start_failed("wf", id, ClientStartError::SchemaInstall(newer())),
+            WorkflowStartError::handle_failed("wf", id, newer()),
         ] {
-            assert_eq!(error.code(), WorkflowStartErrorCode::ReleaseLineAdvanced);
+            assert_eq!(error.code(), WorkflowStartErrorCode::ReleaseLineNewer);
             assert!(!error.retryable());
             assert_eq!(error.workflow_id(), id);
             assert_eq!(error.failure_cause(), FailureCause::PreconditionFailed);
             match &error {
-                WorkflowStartError::ReleaseLineAdvanced {
+                WorkflowStartError::ReleaseLineNewer {
                     stored, own_line, ..
                 } => {
                     assert_eq!(
@@ -1132,7 +1275,42 @@ mod tests {
                     );
                     assert_eq!(*own_line, line(3));
                 }
-                other => panic!("expected ReleaseLineAdvanced, got {other:?}"),
+                other => panic!("expected ReleaseLineNewer, got {other:?}"),
+            }
+            let refused = validate_start_retry(&error, "wf").expect_err("not resendable");
+            assert_eq!(refused.code(), WorkflowStartErrorCode::ValidationFailed);
+        }
+        let superseded = || {
+            BrokerError::ReleaseLine(ReleaseLineRefusal::Superseded {
+                own_line: line(3),
+                to: line(4),
+            })
+        };
+        for error in [
+            WorkflowStartError::start_failed(
+                "wf",
+                id,
+                ClientStartError::Start(WorkflowError::Broker(superseded())),
+            ),
+            WorkflowStartError::start_failed(
+                "wf",
+                id,
+                ClientStartError::SchemaInstall(superseded()),
+            ),
+            WorkflowStartError::handle_failed("wf", id, superseded()),
+        ] {
+            assert_eq!(error.code(), WorkflowStartErrorCode::ReleaseLineSuperseded);
+            assert!(!error.retryable());
+            assert_eq!(error.workflow_id(), id);
+            assert_eq!(error.failure_cause(), FailureCause::PreconditionFailed);
+            match &error {
+                WorkflowStartError::ReleaseLineSuperseded {
+                    own_line, to_line, ..
+                } => {
+                    assert_eq!(*own_line, line(3));
+                    assert_eq!(*to_line, line(4));
+                }
+                other => panic!("expected ReleaseLineSuperseded, got {other:?}"),
             }
             let refused = validate_start_retry(&error, "wf").expect_err("not resendable");
             assert_eq!(refused.code(), WorkflowStartErrorCode::ValidationFailed);
@@ -1183,6 +1361,74 @@ mod tests {
         assert_eq!(
             WorkflowStartErrorCode::ReleaseLineNotYetAdvanced.to_string(),
             "RELEASE_LINE_NOT_YET_ADVANCED"
+        );
+    }
+
+    /// A start that met a recorded migration failure of the advance is
+    /// `ReleaseLineMigrationFailed`: never retryable, refused by
+    /// `resend_start`, with the lines of the advance and the record. It comes
+    /// from the statement of the start, from the install, and from the
+    /// handle.
+    #[test]
+    fn a_start_that_met_a_recorded_migration_failure_is_release_line_migration_failed() {
+        let id = Uuid::from_u128(14);
+        let failed_at = chrono::DateTime::parse_from_rfc3339("2026-12-02T08:30:00Z")
+            .expect("a time")
+            .with_timezone(&Utc);
+        let failed = || {
+            BrokerError::ReleaseLineMigrationFailed(Box::new(ReleaseLineMigrationFailed {
+                from: line(2),
+                to: line(3),
+                own_line: line(3),
+                version: 1031,
+                sqlstate: SqlStateCode::parse("23505").expect("a SQLSTATE"),
+                failure: "duplicate key value".to_owned(),
+                failed_at,
+            }))
+        };
+        for error in [
+            WorkflowStartError::start_failed(
+                "wf",
+                id,
+                ClientStartError::Start(WorkflowError::Broker(failed())),
+            ),
+            WorkflowStartError::start_failed("wf", id, ClientStartError::SchemaInstall(failed())),
+            WorkflowStartError::handle_failed("wf", id, failed()),
+        ] {
+            assert_eq!(
+                error.code(),
+                WorkflowStartErrorCode::ReleaseLineMigrationFailed
+            );
+            assert!(!error.retryable());
+            assert_eq!(error.workflow_id(), id);
+            assert_eq!(error.failure_cause(), FailureCause::PreconditionFailed);
+            assert!(
+                matches!(
+                    &error,
+                    WorkflowStartError::ReleaseLineMigrationFailed {
+                        from_line,
+                        to_line,
+                        own_line,
+                        version: 1031,
+                        sqlstate,
+                        failure,
+                        failed_at: at,
+                        ..
+                    } if *from_line == line(2)
+                        && *to_line == line(3)
+                        && *own_line == line(3)
+                        && sqlstate.as_str() == "23505"
+                        && failure == "duplicate key value"
+                        && *at == failed_at
+                ),
+                "{error:?}"
+            );
+            let refused = validate_start_retry(&error, "wf").expect_err("not resendable");
+            assert_eq!(refused.code(), WorkflowStartErrorCode::ValidationFailed);
+        }
+        assert_eq!(
+            WorkflowStartErrorCode::ReleaseLineMigrationFailed.to_string(),
+            "RELEASE_LINE_MIGRATION_FAILED"
         );
     }
 

@@ -13,7 +13,6 @@ use std::time::Duration;
 
 use super::args::{ChildArgs, CHILD_MODE_ARGUMENT};
 use super::body_scope::BodyScope;
-use super::claim_lease::{start_lease_watch, ClaimLeaseClock, HeldRuns, LeaseEndLog};
 use super::event_loop::{EventLoopWatch, HostLoopWatched};
 use super::handler_host::boot_and_serve_handlers;
 use super::handlers::HandlerChildApp;
@@ -26,6 +25,7 @@ use super::producer::{publish_child_producer, task_send_manifest, task_send_pool
 use super::role::mark_process_runs_task_bodies;
 use super::rss::read_rss;
 use super::run::HostContext;
+use super::run_lease::{start_lease_watch, HeldRuns, LeaseEndLog, RunLeaseClock};
 use super::seats::{
     serve_isolated, serve_shared_async, serve_shared_thread, PollWatch, TaskServeEnd,
 };
@@ -333,7 +333,7 @@ fn read_init(socket: &UnixStream, reader: &mut FrameReader) -> Result<InitFrame,
             ParentFrame::Run { .. }
             | ParentFrame::SharedRun { .. }
             | ParentFrame::CancelRun { .. }
-            | ParentFrame::ClaimLease(_)
+            | ParentFrame::RunLease(_)
             | ParentFrame::Events(_)
             | ParentFrame::Stop,
         ) => {
@@ -620,10 +620,10 @@ fn host_loop_watched(kind: TaskChild, event_loop: &EventLoopWatch) -> HostLoopWa
 
 /// Start the writer thread, the watch thread (the poll watch of a shared
 /// async child; the host loop watch of a shared thread child whose app
-/// gives a host loop), the claim lease watch of `held`, and the control
+/// gives a host loop), the run lease watch of `held`, and the control
 /// thread, which records the leases. The writer and the control thread end
 /// the process through `exit`; the lease watch ends it at once
-/// (`claim_lease::start_lease_watch`).
+/// (`run_lease::start_lease_watch`).
 fn start_threads(
     socket: &UnixStream,
     reader: FrameReader,
@@ -656,7 +656,7 @@ fn start_threads(
             Serving::SharedThread { seats }
         }
     };
-    let clock = ClaimLeaseClock::new();
+    let clock = RunLeaseClock::new();
     start_lease_watch(clock.clone(), held.clone(), LeaseEndLog::Tracing)?;
     let frames = start_control_thread(
         socket.try_clone()?,

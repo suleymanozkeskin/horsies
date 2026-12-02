@@ -3,15 +3,15 @@ codec at version 6 (``horsies._core``).
 
 The parent frames come from the core as its classes: ``core.InitFrame``,
 ``core.RunFrame``, ``core.SharedRunFrame``, ``core.CancelRunFrame``,
-``core.ClaimLeaseFrame``, ``core.EventsFrame`` and ``core.StopFrame``
+``core.RunLeaseFrame``, ``core.EventsFrame`` and ``core.StopFrame``
 (``core.FrameReader``,
 ``core.decode_parent_frame``). The init frame keeps the database URL and the
 connection settings in the core; the child builds its core handle from it
 (``CoreChildHandle.from_init``). A task child takes no ``core.EventsFrame``:
 only a handler child does. A ``core.CancelRunFrame`` names a run that an
 operator cancelled (``run_cancel``); a handler child ignores it. A
-``core.ClaimLeaseFrame`` renews the claim lease of the runs of a task child
-(``claim_lease``); a handler child refuses it. The trace
+``core.RunLeaseFrame`` renews the run lease of the runs of a task child
+(``run_lease``); a handler child refuses it. The trace
 carrier of a run frame reads with ``run_trace_of``.
 
 The frames that a child sends are the frozen values of this module. Child
@@ -100,7 +100,7 @@ type ParentFrame = (
     | core.RunFrame
     | core.SharedRunFrame
     | core.CancelRunFrame
-    | core.ClaimLeaseFrame
+    | core.RunLeaseFrame
     | core.EventsFrame
     | core.StopFrame
 )

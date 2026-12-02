@@ -68,7 +68,7 @@ runner = "harness-row"
 id = "L5-after-beats-isolated-retryable"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "SIGSTOP worker parent after derived runner beat passes on ISOLATED retryable (worker connects through Toxiproxy in this stack; no toxic set): proves child exits with code 83 inside [lower, upper] claim-lease bounds before attempt 2 started_at, post-SIGCONT parent exits 79 (0 restarts), and attempt-1 history row is unchanged"
+note = "SIGSTOP worker parent after derived runner beat passes on ISOLATED retryable (worker connects through Toxiproxy in this stack; no toxic set): proves child exits with code 83 inside [lower, upper] run-lease bounds before attempt 2 started_at, post-SIGCONT parent exits 79 (0 restarts), and attempt-1 history row is unchanged"
 
 [[entry]]
 cell = "task-end-once/stale-attempt"
@@ -78,7 +78,7 @@ runner = "harness-row"
 id = "L5-before-first-beat-isolated-retryable"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "SIGSTOP worker parent before first runner beat pass (0 runner heartbeats in DB) on ISOLATED retryable (worker connects through Toxiproxy in this stack; no toxic set): proves initial run-frame claim lease exits child with code 83 inside [lower, upper] bounds before attempt 2 started_at, post-SIGCONT parent exits 79 (0 restarts), and attempt-1 history row is unchanged"
+note = "SIGSTOP worker parent before first runner beat pass (0 runner heartbeats in DB) on ISOLATED retryable (worker connects through Toxiproxy in this stack; no toxic set): proves initial run-frame run lease exits child with code 83 inside [lower, upper] bounds before attempt 2 started_at, post-SIGCONT parent exits 79 (0 restarts), and attempt-1 history row is unchanged"
 
 [[entry]]
 cell = "task-end-once/fence-logic"
@@ -238,6 +238,46 @@ id = "L27-task-end"
 requires = ["docker-tier2"]
 kind = "ROW"
 note = "Linux Docker host (Docker socket); stop synchronous PG16 standby while 2 ISOLATED tasks finalize: proves end-write SyncRep waiters cancel on server clock within [deadline - tol, deadline + E] (recording cancel-to-reply and cancelled-commit count per run), local primary commits emit zero AttemptRecordCompleted while standby is absent, retries_delta >= 2 * expected_tasks across initial + replay, held_ends >= 2 at observe-window end, spans stay within min(RB, F) and W - I, and tasks store once with exact results after pg-standby returns with 0 worker restarts"
+
+[[entry]]
+cell = "task-end-survives-outage/failover-under-load"
+guarantee = "task-end-survives-outage"
+client = "python"
+runner = "harness-row"
+id = "L49-bytes-fill"
+requires = ["docker-tier2"]
+kind = "ROW"
+note = "Sync failover under load through PgBouncer (4 workers x 16 busy seats, 4 MiB fast / 32 MiB default): bytes fill first, the claim gate closes at 8 held ends, the worker parent memory within its holding, flush and post-drain bounds (VmRSS on default-bounds, glibc bytes in use from mallinfo2 on fast, which is INCONCLUSIVE and fails the job when the counter is missing or does not see the held results), fused batches <= 64 rows / 8 MiB, queue_full == 0, held count back to 0, no end given up at its span end, every result stored once by the worker; the child RSS slope is diagnostics only. RECONNECT_RAMP not exercised: 16 seats cannot reach the surge threshold of 64 waiting rows (core test worker::finalize_batch::tests::no_surge_flusher_starts_in_the_reconnect_ramp). no claim while the gate is closed not exercised: no claim can succeed in the outage, and the gate opens with the first batch after the repoint. PgBouncer maxwait < I holds by configuration: default_pool_size 44 equals the workers' most client connections"
+
+[[entry]]
+cell = "task-end-survives-outage/failover-under-load"
+guarantee = "task-end-survives-outage"
+client = "python"
+runner = "harness-row"
+id = "L49-count-fill"
+requires = ["docker-tier2"]
+kind = "ROW"
+note = "Sync failover under load through PgBouncer (4 workers x 16 busy seats, 64 KiB): the count fills first at 16 held ends per worker; the worker parent memory within its holding and flush bounds on default-bounds (VmRSS); on fast no memory claim: 16 x 64 KiB held is below the 1,802,800 B from which the floor of the glibc bytes in use applies, so VmRSS and the bytes in use are diagnostics; fused batch caps, queue_full == 0, held count back to 0, no end given up at its span end, and every result stored once by the worker; the child RSS slope is diagnostics only. RECONNECT_RAMP not exercised: 16 seats cannot reach the surge threshold of 64 waiting rows (core test worker::finalize_batch::tests::no_surge_flusher_starts_in_the_reconnect_ramp). no claim while the gate is closed not exercised (the byte gate is the bytes-fill case). PgBouncer maxwait < I holds by configuration: default_pool_size 44 equals the workers' most client connections"
+
+[[entry]]
+cell = "task-end-survives-outage/failover-under-load"
+guarantee = "task-end-survives-outage"
+client = "python"
+runner = "harness-row"
+id = "L49-above-budget"
+requires = ["docker-tier2"]
+kind = "ROW"
+note = "Sync failover under load through PgBouncer (4 workers x 16 busy seats, 40 MiB fast / 300 MiB default > M): each oversized end's one send is proven to end inside the outage (else INCONCLUSIVE); unheld_ends_total matches, each oversized end is sent at most once on the wire, emits AttemptRecordEndWriteSpanEnded, and is recovered WORKER_CRASHED by recovery"
+
+[[entry]]
+cell = "task-end-survives-outage/failover-under-load"
+guarantee = "task-end-survives-outage"
+client = "python"
+runner = "harness-row"
+id = "L49-past-span"
+requires = ["docker-tier2"]
+kind = "ROW"
+note = "Span cut of the main pool with the liveness lock held: after a sync failover, seats 9-16 finish before the cut, the liveness session returns after 6 s fast / 20 s default, and only worker-pg (PgBouncer) stays cut past held_span_s (30 s fast / 119.5 s default). Each worker's 8 cut ends are released in two waves: 4 at the cut, 4 at 18 s fast / 70.5 s default. Each cut end is judged by its own span (start: its AttemptEnded event): an end whose span ended before the repoint emits AttemptRecordEndWriteSpanEnded and recovery writes WORKER_CRASHED; an end whose span is still open 13 s fast / 46 s default after the return of the main pool is stored once by the worker; an end between them is one or the other (or a COMMIT_UNKNOWN give-up whose last send committed), never neither. horsies_finalize_span_ended_total per worker matches its ends with a span-ended event, held_ends returns to 0, workers stay up with 0 restarts. A missing AttemptEnded event is INCONCLUSIVE span_starts_not_read; a cut end not read by the beat read bound (23 s fast / 115 s default) is INCONCLUSIVE post_fault_harness_error; no span ended in the cut is INCONCLUSIVE no_span_ended_in_cut; no span open after the return is INCONCLUSIVE no_span_open_after_return. Not the full failover past the span (on fast the span equals RB, so that ends in exit 79)"
 
 [[entry]]
 cell = "task-end-survives-outage/kill-in-finalize"
@@ -400,7 +440,7 @@ runner = "harness-row"
 id = "L5-after-beats-isolated-default"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "SIGSTOP worker parent after derived runner beat passes on ISOLATED default no-retry policy (worker connects through Toxiproxy in this stack; no toxic set): proves child exits with code 83 inside [lower, upper] renewed claim-lease bounds, task ends FAILED (WORKER_CRASHED) with 1 attempt only, post-SIGCONT parent exits 79 (0 restarts), and attempt-1 history row is unchanged"
+note = "SIGSTOP worker parent after derived runner beat passes on ISOLATED default no-retry policy (worker connects through Toxiproxy in this stack; no toxic set): proves child exits with code 83 inside [lower, upper] renewed run-lease bounds, task ends FAILED (WORKER_CRASHED) with 1 attempt only, post-SIGCONT parent exits 79 (0 restarts), and attempt-1 history row is unchanged"
 
 [[entry]]
 cell = "crash-at-most-once/stalled-parent"
@@ -410,7 +450,7 @@ runner = "harness-row"
 id = "L5-before-first-beat-isolated-default"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "SIGSTOP worker parent before first runner beat pass (0 runner heartbeats in DB) on ISOLATED default no-retry policy (worker connects through Toxiproxy in this stack; no toxic set): proves initial run-frame claim lease exits child with code 83 inside [lower, upper] bounds, task ends FAILED (WORKER_CRASHED) with 1 attempt only, post-SIGCONT parent exits 79 (0 restarts), and attempt-1 history row is unchanged"
+note = "SIGSTOP worker parent before first runner beat pass (0 runner heartbeats in DB) on ISOLATED default no-retry policy (worker connects through Toxiproxy in this stack; no toxic set): proves initial run-frame run lease exits child with code 83 inside [lower, upper] bounds, task ends FAILED (WORKER_CRASHED) with 1 attempt only, post-SIGCONT parent exits 79 (0 restarts), and attempt-1 history row is unchanged"
 
 [[entry]]
 cell = "crash-at-most-once/at-drain"
@@ -657,7 +697,7 @@ runner = "harness-row"
 id = "L5-after-beats-isolated-retryable"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "SIGSTOP worker parent after derived runner beat passes on ISOLATED retryable (worker connects through Toxiproxy in this stack; no toxic set): proves child exits with code 83 inside [lower, upper] renewed claim-lease bounds strictly before attempt 2 started_at on PostgreSQL clock with named margin (zero overlap, single unfenced write [2], single fenced commit [2])"
+note = "SIGSTOP worker parent after derived runner beat passes on ISOLATED retryable (worker connects through Toxiproxy in this stack; no toxic set): proves child exits with code 83 inside [lower, upper] renewed run-lease bounds strictly before attempt 2 started_at on PostgreSQL clock with named margin (zero overlap, single unfenced write [2], single fenced commit [2])"
 
 [[entry]]
 cell = "no-overlapping-attempts/stalled-parent"
@@ -667,7 +707,7 @@ runner = "harness-row"
 id = "L5-before-first-beat-isolated-retryable"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "SIGSTOP worker parent before first runner beat pass (0 runner heartbeats in DB) on ISOLATED retryable (worker connects through Toxiproxy in this stack; no toxic set): proves initial run-frame claim lease exits child with code 83 inside [lower, upper] bounds strictly before attempt 2 started_at on PostgreSQL clock with named margin (zero overlap, single unfenced write [2], single fenced commit [2])"
+note = "SIGSTOP worker parent before first runner beat pass (0 runner heartbeats in DB) on ISOLATED retryable (worker connects through Toxiproxy in this stack; no toxic set): proves initial run-frame run lease exits child with code 83 inside [lower, upper] bounds strictly before attempt 2 started_at on PostgreSQL clock with named margin (zero overlap, single unfenced write [2], single fenced commit [2])"
 
 [[entry]]
 cell = "no-overlapping-attempts/stalled-parent-modes"
@@ -677,7 +717,7 @@ runner = "harness-row"
 id = "L5-after-beats-shared-async"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "SIGSTOP worker parent after derived runner beat passes on SHARED_ASYNC (worker connects through Toxiproxy in this stack; no toxic set): proves child exits with code 83 inside [lower, upper] renewed claim-lease bounds strictly before attempt 2 started_at on PostgreSQL clock with named margin (zero overlap)"
+note = "SIGSTOP worker parent after derived runner beat passes on SHARED_ASYNC (worker connects through Toxiproxy in this stack; no toxic set): proves child exits with code 83 inside [lower, upper] renewed run-lease bounds strictly before attempt 2 started_at on PostgreSQL clock with named margin (zero overlap)"
 
 [[entry]]
 cell = "no-overlapping-attempts/stalled-parent-modes"
@@ -687,7 +727,7 @@ runner = "harness-row"
 id = "L5-after-beats-shared-thread"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "SIGSTOP worker parent after derived runner beat passes on SHARED_THREAD (worker connects through Toxiproxy in this stack; no toxic set): proves child exits with code 83 inside [lower, upper] renewed claim-lease bounds strictly before attempt 2 started_at on PostgreSQL clock with named margin (zero overlap)"
+note = "SIGSTOP worker parent after derived runner beat passes on SHARED_THREAD (worker connects through Toxiproxy in this stack; no toxic set): proves child exits with code 83 inside [lower, upper] renewed run-lease bounds strictly before attempt 2 started_at on PostgreSQL clock with named margin (zero overlap)"
 
 [[entry]]
 cell = "no-overlapping-attempts/stalled-parent-modes"
@@ -697,7 +737,7 @@ runner = "harness-row"
 id = "L5-before-first-beat-shared-async"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "SIGSTOP worker parent before first runner beat pass (0 runner heartbeats in DB) on SHARED_ASYNC (worker connects through Toxiproxy in this stack; no toxic set): proves ParentFrame::SharedRun initial claim lease exits child with code 83 inside [lower, upper] bounds strictly before attempt 2 started_at on PostgreSQL clock with named margin (zero overlap)"
+note = "SIGSTOP worker parent before first runner beat pass (0 runner heartbeats in DB) on SHARED_ASYNC (worker connects through Toxiproxy in this stack; no toxic set): proves ParentFrame::SharedRun initial run lease exits child with code 83 inside [lower, upper] bounds strictly before attempt 2 started_at on PostgreSQL clock with named margin (zero overlap)"
 
 [[entry]]
 cell = "no-overlapping-attempts/stalled-parent-modes"
@@ -707,7 +747,7 @@ runner = "harness-row"
 id = "L5-before-first-beat-shared-thread"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "SIGSTOP worker parent before first runner beat pass (0 runner heartbeats in DB) on SHARED_THREAD (worker connects through Toxiproxy in this stack; no toxic set): proves ParentFrame::SharedRun initial claim lease exits child with code 83 inside [lower, upper] bounds strictly before attempt 2 started_at on PostgreSQL clock with named margin (zero overlap)"
+note = "SIGSTOP worker parent before first runner beat pass (0 runner heartbeats in DB) on SHARED_THREAD (worker connects through Toxiproxy in this stack; no toxic set): proves ParentFrame::SharedRun initial run lease exits child with code 83 inside [lower, upper] bounds strictly before attempt 2 started_at on PostgreSQL clock with named margin (zero overlap)"
 
 [[entry]]
 cell = "no-overlapping-attempts/blackhole"
@@ -933,7 +973,7 @@ runner = "harness-row"
 id = "L5-after-beats-isolated-retryable"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "SIGSTOP worker parent after derived runner beat passes on ISOLATED retryable (worker connects through Toxiproxy in this stack; no toxic set): proves monotonically greater fencing token on attempt 2, single fenced commit [2], and zero attempt 1 overlap after child claim-lease exit (code 83)"
+note = "SIGSTOP worker parent after derived runner beat passes on ISOLATED retryable (worker connects through Toxiproxy in this stack; no toxic set): proves monotonically greater fencing token on attempt 2, single fenced commit [2], and zero attempt 1 overlap after child run-lease exit (code 83)"
 
 [[entry]]
 cell = "fencing-token/stalled-overlap"
@@ -943,7 +983,7 @@ runner = "harness-row"
 id = "L5-before-first-beat-isolated-retryable"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "SIGSTOP worker parent before first runner beat pass (0 runner heartbeats in DB) on ISOLATED retryable (worker connects through Toxiproxy in this stack; no toxic set): proves monotonically greater fencing token on attempt 2, single fenced commit [2], and zero attempt 1 overlap after initial run-frame claim-lease exit (code 83)"
+note = "SIGSTOP worker parent before first runner beat pass (0 runner heartbeats in DB) on ISOLATED retryable (worker connects through Toxiproxy in this stack; no toxic set): proves monotonically greater fencing token on attempt 2, single fenced commit [2], and zero attempt 1 overlap after initial run-frame run-lease exit (code 83)"
 
 # === crash-detected ===
 
@@ -2329,7 +2369,7 @@ runner = "harness-row"
 id = "L35-migrating-read-committed"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "send_in of an older-line producer in read committed after MIGRATING is read: refused as RELEASE_LINE_ADVANCED by the write fence, nothing written, the caller transaction commits; no row of the old format after the settle: not exercised (the advance migration converts no rows)"
+note = "send_in of an older-line producer in read committed after MIGRATING is read: refused as RELEASE_LINE_SUPERSEDED by the write fence, nothing written, the caller transaction commits; no row of the old format after the settle: not exercised (the advance migration converts no rows)"
 
 [[entry]]
 cell = "send-in/advance"
@@ -2339,7 +2379,7 @@ runner = "harness-row"
 id = "L35-migrating-repeatable-read"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "send_in of an older-line producer in a repeatable read transaction whose snapshot was taken in the drain, called after MIGRATING is read: refused as RELEASE_LINE_ADVANCED by the write fence, nothing written, the caller transaction commits; no row of the old format after the settle: not exercised (the advance migration converts no rows)"
+note = "send_in of an older-line producer in a repeatable read transaction whose snapshot was taken in the drain, called after MIGRATING is read: refused as RELEASE_LINE_SUPERSEDED by the write fence, nothing written, the caller transaction commits; no row of the old format after the settle: not exercised (the advance migration converts no rows)"
 
 [[entry]]
 cell = "send-in/logic"
@@ -3480,7 +3520,7 @@ runner = "harness-row"
 id = "L14"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Workers and producers of line M under load; horsies upgrade of line M + 1 with an Exclusive migration (fault harness build variant next-line-exclusive-migration): every older claim within P_probe plus 1 s of the request (attempt claimed_at and claiming worker); older workers drain and exit 82 with their rows deleted; older sends apply in the drain and are refused RELEASE_LINE_ADVANCED from MIGRATING on, writing nothing; MIGRATING after a sample with every older lock free and a sample with no older worker backend, no older lock after it; SETTLED; a worker of M + 1 completes every task once. No 42883 in a worker log: not exercised (the advance changes no function signature)"
+note = "Workers and producers of line M under load; horsies upgrade of line M + 1 with an Exclusive migration (fault harness build variant next-line-exclusive-migration): every older claim within P_probe plus 1 s of the request (attempt claimed_at and claiming worker); older workers drain and exit 82 with their rows deleted; older sends apply in the drain and are refused RELEASE_LINE_SUPERSEDED from MIGRATING on, writing nothing; MIGRATING after a sample with every older lock free and a sample with no older worker backend, no older lock after it; SETTLED; a worker of M + 1 completes every task once. No 42883 in a worker log: not exercised (the advance changes no function signature)"
 
 [[entry]]
 cell = "schema-version-gate/release-line"
@@ -3510,7 +3550,7 @@ runner = "harness-row"
 id = "L30"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Contract change with no SQL migration (next-line, chain equal to the build under test; no install lock hold, since no migration is pending): the handshake of L14, and older-line sends after MIGRATING refused RELEASE_LINE_ADVANCED, writing nothing"
+note = "Contract change with no SQL migration (next-line, chain equal to the build under test; no install lock hold, since no migration is pending): the handshake of L14, and older-line sends after MIGRATING refused RELEASE_LINE_SUPERSEDED, writing nothing"
 
 [[entry]]
 cell = "schema-version-gate/release-line"

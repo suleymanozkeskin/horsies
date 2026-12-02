@@ -165,16 +165,23 @@ fn log_parent_not_set(run: &BodyRun<'_>, error: &SetParentError, logged: &Atomic
     }
 }
 
+/// `error.type` of the attempt span of a body whose claim was lost: the
+/// stop reason `CLAIM_LOST` of the events. No attempt outcome is recorded
+/// for it: the task belongs to the claim that took it.
+const CLAIM_LOST_ERROR_TYPE: &str = "CLAIM_LOST";
+
 /// Set the status of the attempt span by how its body ended: unset for a
 /// returned value; ERROR with `error.type` for an error, a panic
-/// (`UNHANDLED_EXCEPTION`), a run past its deadline (`TASK_TIMEOUT`) and a
-/// run that an operator cancelled (`TASK_CANCELLED`).
+/// (`UNHANDLED_EXCEPTION`), a run past its deadline (`TASK_TIMEOUT`), a run
+/// that an operator cancelled (`TASK_CANCELLED`) and a run whose claim was
+/// lost (`CLAIM_LOST`).
 pub(super) fn close_attempt_span(span: &tracing::Span, end: &BodyOutcome<'_>) {
     match end {
         BodyOutcome::Returned => {}
         BodyOutcome::Failed { error_code } => mark_error(span, error_code.to_string()),
         BodyOutcome::TimedOut => mark_error(span, OutcomeCode::TaskTimeout.to_string()),
         BodyOutcome::Cancelled => mark_error(span, OutcomeCode::TaskCancelled.to_string()),
+        BodyOutcome::ClaimLost => mark_error(span, CLAIM_LOST_ERROR_TYPE.to_owned()),
     }
 }
 

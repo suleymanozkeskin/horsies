@@ -478,7 +478,7 @@ impl CoreHandle {
     /// `ASSUME_INITIALIZED` handle), or the generated broker error class of
     /// the failure: `SCHEMA_INIT_FAILED`, or the release line refusal
     /// (`RELEASE_LINE_NEWER`, `RELEASE_LINE_NOT_YET_ADVANCED`,
-    /// `RELEASE_LINE_SUPERSEDED`). Writes.
+    /// `RELEASE_LINE_SUPERSEDED`, `RELEASE_LINE_MIGRATION_FAILED`). Writes.
     fn install_schema(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let core = checked_core(py)?;
         call_blocking(

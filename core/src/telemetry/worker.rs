@@ -228,6 +228,7 @@ struct PointMetrics {
     seats_in_use: Gauge<(Execution,)>,
     slots_down: Gauge<(Execution,)>,
     memory_rss: Gauge<(MemoryProcess,)>,
+    pool_oversized_evictions: Counter<()>,
 }
 
 impl PointMetrics {
@@ -263,6 +264,7 @@ impl PointMetrics {
             seats_in_use: registry.gauge(MetricId::SeatsInUse)?,
             slots_down: registry.gauge(MetricId::SlotsDown)?,
             memory_rss: registry.gauge(MetricId::MemoryRss)?,
+            pool_oversized_evictions: registry.counter(MetricId::PoolOversizedEvictions)?,
         })
     }
 }

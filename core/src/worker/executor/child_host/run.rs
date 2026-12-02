@@ -12,12 +12,12 @@ use tracing::instrument::Instrumented;
 use tracing::Instrument;
 use uuid::Uuid;
 
-use super::claim_lease::HeldRuns;
 use super::host::ChildApp;
 use super::host_core::CORE_STOPPED_FLUSH_BOUND;
 use super::link::{Flushed, FrameWriter};
 use super::panic::{catch_body_panic, panic_error, CatchPanic};
 use super::role::as_blocking_body;
+use super::run_lease::HeldRuns;
 use super::run_work::{in_blocking_run, RunCancelSignal};
 use crate::broker::child_writes::PRE_START_CONFIRM_ATTEMPTS;
 use crate::broker::claims::{
@@ -49,7 +49,7 @@ pub(super) struct HostContext {
     pub(super) app: Arc<ChildApp>,
     pub(super) pid: i32,
     pub(super) writer: FrameWriter,
-    /// The runs that the child holds now, which the claim lease watch reads.
+    /// The runs that the child holds now, which the run lease watch reads.
     pub(super) held_runs: HeldRuns,
 }
 

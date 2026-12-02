@@ -70,9 +70,17 @@ export async function startAndRead(workflowId: WorkflowId): Promise<void> {
         // Nothing was written; `resendStart` takes it after the advance of the line settles.
         void (await app.resendStart(started.error));
         break;
-      case "RELEASE_LINE_ADVANCED":
+      case "RELEASE_LINE_NEWER":
         // Not retryable for this build: `resendStart` does not take it.
         console.warn(started.error.stored, started.error.ownLine);
+        break;
+      case "RELEASE_LINE_SUPERSEDED":
+        // Not retryable for this build: `resendStart` does not take it.
+        console.warn(started.error.toLine, started.error.ownLine);
+        break;
+      case "RELEASE_LINE_MIGRATION_FAILED":
+        // Not retryable: `resendStart` does not take it. Fix the cause, then run `upgrade` with a build of `toLine`.
+        console.warn(started.error.version, started.error.sqlstate, started.error.failure, started.error.toLine);
         break;
       default:
         assertNever(started.error);

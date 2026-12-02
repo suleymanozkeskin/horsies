@@ -1,5 +1,5 @@
 // expect: TS2345 at 22
-// resendStart does not take RELEASE_LINE_ADVANCED: the database moved past the release line of this build.
+// resendStart does not take RELEASE_LINE_NEWER: the database is past the release line of this build.
 
 import { defineTask, defineWorkflow, h, type Horsies } from "../../../horsies/src/index.ts";
 
@@ -18,7 +18,7 @@ const flow = defineWorkflow({ name: "flow", definitionKey: "tests.flow.v1", outp
 export async function retry(): Promise<void> {
   const started = await app.start(flow, { n: 1 });
 
-  if (!started.ok && started.error.code === "RELEASE_LINE_ADVANCED") {
+  if (!started.ok && started.error.code === "RELEASE_LINE_NEWER") {
     void (await app.resendStart(started.error));
   }
 }

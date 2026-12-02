@@ -13,12 +13,22 @@
 //!   Parse, Bind, Describe, Execute and Sync in one write with the unnamed
 //!   statement (`query_typed`, `execute_typed`). No named statement is ever
 //!   prepared in that mode.
+//! - Each run of a bound statement counts the bytes that the driver encodes
+//!   for its parameter values ([`ParameterBytes`]), and a run that reads rows
+//!   counts its largest row as each row arrives ([`LargestRow`]), for the
+//!   payload limit of a pooled connection (`super::payload`).
 
+use std::error::Error;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use bytes::BytesMut;
 use deadpool_postgres::ClientWrapper;
-use tokio_postgres::types::{ToSql, Type};
-use tokio_postgres::Row;
+use futures_core::Stream;
+use tokio_postgres::types::{Format, IsNull, ToSql, Type};
+use tokio_postgres::{Row, RowStream};
+
+use crate::core::ByteSize;
 
 /// The time the core waits for the reply of a cancelled statement after its
 /// cancel request. When it passes, the connection is discarded and the
@@ -234,15 +244,15 @@ impl<'a> BoundStatement<'a> {
         self.statement
     }
 
-    fn values(&self) -> &[&'a (dyn ToSql + Sync)] {
-        &self.values
-    }
-
-    fn typed_values(&self) -> Vec<(&'a (dyn ToSql + Sync), Type)> {
+    /// The values, in order, each adding the bytes of its encoding to
+    /// `meter` when the driver encodes it.
+    fn metered_values<'m>(&'m self, meter: &'m ParameterBytes) -> Vec<MeteredValue<'m>> {
         self.values
             .iter()
-            .zip(self.statement.parameter_types)
-            .map(|(value, parameter_type)| (*value, parameter_type.postgres_type()))
+            .map(|value| MeteredValue {
+                value: *value,
+                meter,
+            })
             .collect()
     }
 
@@ -253,6 +263,111 @@ impl<'a> BoundStatement<'a> {
             .map(|parameter_type| parameter_type.postgres_type())
             .collect()
     }
+}
+
+/// The bytes that the driver encoded for the parameter values of one run.
+/// A run whose encoding failed part way counts the values that it encoded:
+/// they passed through the driver's buffer.
+#[derive(Debug, Default)]
+pub(crate) struct ParameterBytes(AtomicU64);
+
+impl ParameterBytes {
+    /// The bytes counted so far.
+    pub(crate) fn encoded(&self) -> ByteSize {
+        ByteSize::from_bytes(self.0.load(Ordering::Relaxed))
+    }
+
+    fn add(&self, written: usize) {
+        let written = u64::try_from(written).unwrap_or(u64::MAX);
+        let _before = self
+            .0
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |counted| {
+                Some(counted.saturating_add(written))
+            });
+    }
+}
+
+/// One parameter value of a run, whose encoding adds its bytes to `meter`.
+/// The driver encodes each value once, with `to_sql_checked`, when it
+/// writes the Bind message of the run; the 4-byte length of a value is not
+/// counted.
+#[derive(Debug)]
+struct MeteredValue<'v> {
+    value: &'v (dyn ToSql + Sync),
+    meter: &'v ParameterBytes,
+}
+
+impl ToSql for MeteredValue<'_> {
+    fn to_sql(
+        &self,
+        ty: &Type,
+        out: &mut BytesMut,
+    ) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
+        self.to_sql_checked(ty, out)
+    }
+
+    /// Every type: the `to_sql_checked` of the value checks its own type.
+    fn accepts(_ty: &Type) -> bool {
+        true
+    }
+
+    fn to_sql_checked(
+        &self,
+        ty: &Type,
+        out: &mut BytesMut,
+    ) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
+        let before = out.len();
+        let encoded = self.value.to_sql_checked(ty, out);
+        self.meter.add(out.len().saturating_sub(before));
+        encoded
+    }
+
+    fn encode_format(&self, ty: &Type) -> Format {
+        self.value.encode_format(ty)
+    }
+}
+
+/// A metered value as the driver takes a parameter.
+fn as_parameter<'v>(value: &'v MeteredValue<'_>) -> &'v (dyn ToSql + Sync) {
+    value
+}
+
+/// The bytes of the largest row that one run read, each column with its
+/// 4-byte length (`Row::raw_size_bytes`). Each row counts when the driver
+/// hands it over, so a run that ended with an error after some rows keeps
+/// them: they passed through the driver's read buffer.
+#[derive(Debug, Default)]
+pub(crate) struct LargestRow(AtomicU64);
+
+impl LargestRow {
+    /// The bytes of the largest row read so far: zero when no row was read.
+    pub(crate) fn bytes(&self) -> ByteSize {
+        ByteSize::from_bytes(self.0.load(Ordering::Relaxed))
+    }
+
+    fn record(&self, row: &Row) {
+        let size = u64::try_from(row.raw_size_bytes()).unwrap_or(u64::MAX);
+        let _before = self.0.fetch_max(size, Ordering::Relaxed);
+    }
+}
+
+/// Reads every row of `rows`, oldest first, and adds each to `read` when
+/// the driver hands it over. The deadline of the run bounds the read in
+/// time; the server decides the count of rows, as for `Client::query`.
+///
+/// Errors: the driver error that ended the stream; the rows before it are
+/// in `read`, not in the result.
+async fn read_rows(rows: RowStream, read: &LargestRow) -> Result<Vec<Row>, tokio_postgres::Error> {
+    let mut rows = std::pin::pin!(rows);
+    let mut collected = Vec::new();
+    while let Some(row) = std::future::poll_fn(|context| rows.as_mut().poll_next(context))
+        .await
+        .transpose()?
+    {
+        read.record(&row);
+        collected.push(row);
+    }
+    Ok(collected)
 }
 
 /// A SQL text of one or more statements with no parameters, such as a
@@ -327,50 +442,73 @@ fn at(stage: Stage) -> impl Fn(tokio_postgres::Error) -> AttemptError {
     move |error| AttemptError { stage, error }
 }
 
-/// Runs a statement and reads every row.
+/// Runs a statement and reads every row. The bytes that the driver encodes
+/// for the parameter values add to `sent`, and each row that the driver
+/// hands over adds to `read` ([`read_rows`]).
 pub(crate) async fn query_rows(
     client: &ClientWrapper,
     protocol: StatementProtocol,
     statement: &BoundStatement<'_>,
+    sent: &ParameterBytes,
+    read: &LargestRow,
 ) -> Result<Vec<Row>, AttemptError> {
     let sql = statement.statement().sql();
-    match protocol {
+    let metered = statement.metered_values(sent);
+    let rows = match protocol {
         StatementProtocol::UnnamedOnly => client
-            .query_typed(sql, &statement.typed_values())
+            .query_typed_raw(
+                sql,
+                metered
+                    .iter()
+                    .map(as_parameter)
+                    .zip(statement.postgres_types()),
+            )
             .await
-            .map_err(at(Stage::Run)),
+            .map_err(at(Stage::Run))?,
         StatementProtocol::PreparedPerConnection => {
             let prepared = client
                 .prepare_typed_cached(sql, &statement.postgres_types())
                 .await
                 .map_err(at(Stage::Prepare))?;
             client
-                .query(&prepared, statement.values())
+                .query_raw(&prepared, metered.iter().map(as_parameter))
                 .await
-                .map_err(at(Stage::Run))
+                .map_err(at(Stage::Run))?
         }
-    }
+    };
+    read_rows(rows, read).await.map_err(at(Stage::Run))
 }
 
-/// Runs a statement and reads the count of affected rows.
+/// Runs a statement and reads the count of affected rows. The bytes that the
+/// driver encodes for the parameter values add to `sent`.
 pub(crate) async fn execute_count(
     client: &ClientWrapper,
     protocol: StatementProtocol,
     statement: &BoundStatement<'_>,
+    sent: &ParameterBytes,
 ) -> Result<u64, AttemptError> {
     let sql = statement.statement().sql();
+    let metered = statement.metered_values(sent);
     match protocol {
-        StatementProtocol::UnnamedOnly => client
-            .execute_typed(sql, &statement.typed_values())
-            .await
-            .map_err(at(Stage::Run)),
+        StatementProtocol::UnnamedOnly => {
+            let typed: Vec<(&(dyn ToSql + Sync), Type)> = metered
+                .iter()
+                .map(as_parameter)
+                .zip(statement.postgres_types())
+                .collect();
+            client
+                .execute_typed(sql, &typed)
+                .await
+                .map_err(at(Stage::Run))
+        }
         StatementProtocol::PreparedPerConnection => {
             let prepared = client
                 .prepare_typed_cached(sql, &statement.postgres_types())
                 .await
                 .map_err(at(Stage::Prepare))?;
+            let values: Vec<&(dyn ToSql + Sync)> = metered.iter().map(as_parameter).collect();
             client
-                .execute(&prepared, statement.values())
+                .execute(&prepared, &values)
                 .await
                 .map_err(at(Stage::Run))
         }
@@ -416,11 +554,64 @@ mod tests {
         let name = "queue".to_owned();
         let count: i64 = 3;
         let bound = TWO_PARAMETERS.bind().value(&name).value(&count).finish();
-        let types: Vec<Type> = bound.typed_values().into_iter().map(|(_, t)| t).collect();
-        assert_eq!(types, vec![Type::TEXT, Type::INT8]);
         assert_eq!(bound.postgres_types(), vec![Type::TEXT, Type::INT8]);
-        assert_eq!(bound.values().len(), 2);
+        let meter = ParameterBytes::default();
+        assert_eq!(bound.metered_values(&meter).len(), 2);
         assert_eq!(bound.statement().name(), "two_parameters");
+    }
+
+    /// Each metered value adds the bytes of its encoding, as the driver
+    /// writes it into the Bind message: the text bytes, 8 for an int8, none
+    /// for a NULL.
+    #[test]
+    fn the_meter_counts_the_encoded_bytes_of_each_value() {
+        const THREE_PARAMETERS: TypedStatement = TypedStatement::new(
+            "three_parameters",
+            "SELECT $1::text, $2::int8, $3::text",
+            &[
+                ParameterType::Text,
+                ParameterType::Int8,
+                ParameterType::Text,
+            ],
+        );
+        let text = "x".repeat(1_000);
+        let count: i64 = 3;
+        let null: Option<&str> = None;
+        let bound = THREE_PARAMETERS
+            .bind()
+            .value(&text)
+            .value(&count)
+            .value(&null)
+            .finish();
+        let meter = ParameterBytes::default();
+        let mut out = BytesMut::new();
+        for (value, ty) in bound
+            .metered_values(&meter)
+            .iter()
+            .zip(bound.postgres_types())
+        {
+            let _is_null = value
+                .to_sql_checked(&ty, &mut out)
+                .expect("each value encodes as its declared type");
+        }
+        assert_eq!(meter.encoded().size_bytes(), 1_008);
+        assert_eq!(out.len(), 1_008);
+    }
+
+    /// A value whose type the declared type refuses writes nothing and
+    /// counts nothing.
+    #[test]
+    fn a_value_refused_by_its_type_counts_nothing() {
+        let meter = ParameterBytes::default();
+        let wrong: i32 = 7;
+        let metered = MeteredValue {
+            value: &wrong,
+            meter: &meter,
+        };
+        let mut out = BytesMut::new();
+        let refused = metered.to_sql_checked(&Type::TEXT, &mut out);
+        assert!(refused.is_err(), "an int4 does not encode as text");
+        assert_eq!(meter.encoded().size_bytes(), 0);
     }
 
     #[test]

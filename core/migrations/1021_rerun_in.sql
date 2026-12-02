@@ -115,9 +115,10 @@ ALTER TABLE horsies_command_answers ADD CONSTRAINT horsies_command_answers_answe
 --
 -- Guarantee, in this order:
 -- 1. The write fence (horsies_release_line_fence(p_release_line)) runs before any other check, read or lock.
---    LINE_ADVANCED returns RELEASE_LINE_ADVANCED and LINE_NOT_YET_ADVANCED returns RELEASE_LINE_NOT_YET_ADVANCED,
---    each with the stored line (stored_state, stored_settled_line, stored_target_line; all NULL when no line has
---    settled).
+--    LINE_ADVANCED returns RELEASE_LINE_SUPERSEDED while the advance away from p_release_line migrates
+--    (state MIGRATING, settled line = p_release_line) and RELEASE_LINE_NEWER otherwise (the database is at a line
+--    above p_release_line); LINE_NOT_YET_ADVANCED returns RELEASE_LINE_NOT_YET_ADVANCED. Each carries the stored line
+--    (stored_state, stored_settled_line, stored_target_line; all NULL when no line has settled).
 -- 2. The installation: the stored id of horsies_installation must be p_installation_id. Another id, or no row,
 --    returns OTHER_INSTALLATION with the stored id in found_installation_id (NULL when the table holds no row).
 -- 3. SOURCE_READ with the row of horsies_rerun_source_read(p_source_task_id, p_retention_class_key), less its
@@ -178,8 +179,10 @@ BEGIN
     IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
         SELECT r.* INTO v_line FROM horsies_release_line r WHERE r.only_row;
         RETURN QUERY SELECT
-            CASE v_fence
-                WHEN 'LINE_ADVANCED' THEN 'RELEASE_LINE_ADVANCED'
+            CASE
+                WHEN v_fence = 'LINE_ADVANCED' AND v_line.state = 'MIGRATING'
+                     AND v_line.settled_line = p_release_line THEN 'RELEASE_LINE_SUPERSEDED'
+                WHEN v_fence = 'LINE_ADVANCED' THEN 'RELEASE_LINE_NEWER'
                 ELSE 'RELEASE_LINE_NOT_YET_ADVANCED'
             END::text,
             NULL::uuid, v_line.state::text, v_line.settled_line, v_line.target_line,
@@ -221,7 +224,7 @@ $$;
 -- horsies_rerun_in: the new task of a rerun, in the transaction of the caller, as the command p_command_id.
 --
 -- Guarantee, in this order:
--- 1. The write fence, as horsies_rerun_in_read: RELEASE_LINE_ADVANCED or RELEASE_LINE_NOT_YET_ADVANCED with the
+-- 1. The write fence, as horsies_rerun_in_read: RELEASE_LINE_NEWER, RELEASE_LINE_SUPERSEDED or RELEASE_LINE_NOT_YET_ADVANCED with the
 --    stored line. Nothing is written.
 -- 2. The installation, as horsies_rerun_in_read: OTHER_INSTALLATION with found_installation_id. Nothing is written.
 -- 3. The command id is new: a row of horsies_tasks, a history row (through the published reader
@@ -254,9 +257,9 @@ $$;
 --   transaction ends; a keyed rerun that replays the key or is refused by it holds the found reservation FOR KEY
 --   SHARE. horsies_rerun_in sets no timeout: the caller's own lock_timeout and statement_timeout apply.
 -- Returns one row: outcome (ENQUEUED, KEY_REPLAYED, REFUSED_KEY_CONFLICT, REFUSED_RETENTION_CLASS_NOT_REGISTERED,
---   RELEASE_LINE_ADVANCED, RELEASE_LINE_NOT_YET_ADVANCED, OTHER_INSTALLATION), subject_task_id (KEY_REPLAYED,
+--   RELEASE_LINE_NEWER, RELEASE_LINE_SUPERSEDED, RELEASE_LINE_NOT_YET_ADVANCED, OTHER_INSTALLATION), subject_task_id (KEY_REPLAYED,
 --   REFUSED_KEY_CONFLICT), class_key (REFUSED_RETENTION_CLASS_NOT_REGISTERED), found_installation_id
---   (OTHER_INSTALLATION), stored_state, stored_settled_line, stored_target_line (the two line answers). Every column
+--   (OTHER_INSTALLATION), stored_state, stored_settled_line, stored_target_line (the three line answers). Every column
 --   that its outcome does not name is NULL.
 -- Snapshot: steps 2 to 5 read in the snapshot of the caller's statement, as horsies_send_in.
 CREATE FUNCTION horsies_rerun_in(
@@ -312,8 +315,10 @@ BEGIN
     IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
         SELECT r.* INTO v_line FROM horsies_release_line r WHERE r.only_row;
         RETURN QUERY SELECT
-            CASE v_fence
-                WHEN 'LINE_ADVANCED' THEN 'RELEASE_LINE_ADVANCED'
+            CASE
+                WHEN v_fence = 'LINE_ADVANCED' AND v_line.state = 'MIGRATING'
+                     AND v_line.settled_line = p_release_line THEN 'RELEASE_LINE_SUPERSEDED'
+                WHEN v_fence = 'LINE_ADVANCED' THEN 'RELEASE_LINE_NEWER'
                 ELSE 'RELEASE_LINE_NOT_YET_ADVANCED'
             END::text,
             NULL::uuid, NULL::text, NULL::uuid,
@@ -411,7 +416,7 @@ $$;
 -- horsies_rerun_in_read in the same transaction.
 --
 -- Guarantee, in this order:
--- 1. The write fence, as horsies_rerun_in_read: RELEASE_LINE_ADVANCED or RELEASE_LINE_NOT_YET_ADVANCED with the
+-- 1. The write fence, as horsies_rerun_in_read: RELEASE_LINE_NEWER, RELEASE_LINE_SUPERSEDED or RELEASE_LINE_NOT_YET_ADVANCED with the
 --    stored line. Nothing is written.
 -- 2. The installation, as horsies_rerun_in_read: OTHER_INSTALLATION with found_installation_id. Nothing is written.
 -- 3. The command id is new, as horsies_rerun_in step 3 (23505 before any write).
@@ -428,10 +433,10 @@ $$;
 -- of SOURCE_LIVE, SOURCE_ABSENT, SOURCE_CORRUPT, NOT_ELIGIBLE, INPUT_UNAVAILABLE, INPUT_CORRUPT, else 22023. A detail
 -- that does not fit the answer (the CHECK horsies_command_answers_answer_shape) raises 23514 at the insert.
 -- Locks: ACCESS SHARE on horsies_release_line until the caller's transaction ends (the fence); the inserted row.
--- Returns one row: outcome (REFUSAL_RECORDED, REFUSED_RETENTION_CLASS_NOT_REGISTERED, RELEASE_LINE_ADVANCED,
---   RELEASE_LINE_NOT_YET_ADVANCED, OTHER_INSTALLATION), subject_task_id (NULL for every outcome), class_key
+-- Returns one row: outcome (REFUSAL_RECORDED, REFUSED_RETENTION_CLASS_NOT_REGISTERED, RELEASE_LINE_NEWER,
+--   RELEASE_LINE_SUPERSEDED, RELEASE_LINE_NOT_YET_ADVANCED, OTHER_INSTALLATION), subject_task_id (NULL for every outcome), class_key
 --   (REFUSED_RETENTION_CLASS_NOT_REGISTERED), found_installation_id (OTHER_INSTALLATION), stored_state,
---   stored_settled_line, stored_target_line (the two line answers). Every column that its outcome does not name is
+--   stored_settled_line, stored_target_line (the three line answers). Every column that its outcome does not name is
 --   NULL. The columns are those of horsies_rerun_in.
 CREATE FUNCTION horsies_rerun_in_refusal(
     p_release_line integer,
@@ -466,8 +471,10 @@ BEGIN
     IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
         SELECT r.* INTO v_line FROM horsies_release_line r WHERE r.only_row;
         RETURN QUERY SELECT
-            CASE v_fence
-                WHEN 'LINE_ADVANCED' THEN 'RELEASE_LINE_ADVANCED'
+            CASE
+                WHEN v_fence = 'LINE_ADVANCED' AND v_line.state = 'MIGRATING'
+                     AND v_line.settled_line = p_release_line THEN 'RELEASE_LINE_SUPERSEDED'
+                WHEN v_fence = 'LINE_ADVANCED' THEN 'RELEASE_LINE_NEWER'
                 ELSE 'RELEASE_LINE_NOT_YET_ADVANCED'
             END::text,
             NULL::uuid, NULL::text, NULL::uuid,

@@ -49,6 +49,11 @@ from faults.tier1.app.config import (
 )
 from faults.tier1.harness.metrics import WorkerMetricsClient
 from faults.tier1.harness.report import Verdict
+from faults.tier2.harness.held_ends import (
+    HeldEndsSample,
+    HeldEndsScrapeFailed,
+    scrape_held_ends_sample,
+)
 from faults.tier2.harness.verdicts import (
     L26_CANCEL_GRACE_S,
     L26_CANCELLED_WRITE_END_S,
@@ -65,7 +70,6 @@ from faults.tier2.harness.verdicts import (
     L26HeldEndsGatesNotWritten,
     L26HeldEndsHeldThroughPause,
     L26HeldEndsNotSampledAfterDue,
-    L26HeldEndsSample,
     Tier2VerdictReason,
     classify_l26_send_error,
     decide_l26_frozen_primary_verdict,
@@ -75,9 +79,7 @@ from faults.tier2.harness.verdicts import (
     summarize_l26_held_ends_during_pause,
 )
 from faults.tier2.tests.test_l26_frozen_old_primary import (
-    HeldEndsScrapeFailed,
     InflightWorkflowOutcomeSummary,
-    scrape_held_ends_sample,
     summarize_inflight_workflow_outcome,
 )
 
@@ -86,8 +88,8 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 GATES_WRITTEN_S = 0.3
 
 
-def _sample(started_s: float, *, worker: int, reaper: int) -> L26HeldEndsSample:
-    return L26HeldEndsSample(started_s=started_s, worker_held_ends=worker, reaper_held_ends=reaper)
+def _sample(started_s: float, *, worker: int, reaper: int) -> HeldEndsSample:
+    return HeldEndsSample(started_s=started_s, worker_held_ends=worker, reaper_held_ends=reaper)
 
 
 def _clean_held_ends(profile: str) -> L26HeldEndsDuringPause:
@@ -318,33 +320,36 @@ class _FakeMetricsClient(WorkerMetricsClient):
                 raise self._answer
 
 
-def _held_ends_text(count: int) -> str:
+def _held_ends_text(count: int, *, worker_id: str) -> str:
     return (
         '# HELP horsies_finalize_held_ends The ends that the worker holds.\n'
         '# TYPE horsies_finalize_held_ends gauge\n'
         f'horsies_finalize_held_ends {count}\n'
+        '# HELP horsies_worker_info Always 1.\n'
+        '# TYPE horsies_worker_info gauge\n'
+        f'horsies_worker_info{{version="0.8.2",profile="fault-worker",worker_id="{worker_id}"}} 1\n'
     )
 
 
 def test_scrape_held_ends_sample_reads_worker_and_reaper() -> None:
     out = scrape_held_ends_sample(
-        _FakeMetricsClient(_held_ends_text(0)),
-        _FakeMetricsClient(_held_ends_text(3)),
+        _FakeMetricsClient(_held_ends_text(0, worker_id='worker-1')),
+        _FakeMetricsClient(_held_ends_text(3, worker_id='reaper-1')),
         started_s=30.0,
     )
-    assert out == L26HeldEndsSample(started_s=30.0, worker_held_ends=0, reaper_held_ends=3)
+    assert out == HeldEndsSample(started_s=30.0, worker_held_ends=0, reaper_held_ends=3)
 
 
 def test_scrape_held_ends_sample_failed_read_is_no_partial_sum() -> None:
     reaper_down = scrape_held_ends_sample(
-        _FakeMetricsClient(_held_ends_text(3)),
+        _FakeMetricsClient(_held_ends_text(3, worker_id='worker-1')),
         _FakeMetricsClient(OSError('connection refused')),
         started_s=30.0,
     )
     assert reaper_down == HeldEndsScrapeFailed(endpoint='reaper', cause='OSError: connection refused')
     worker_non_200 = scrape_held_ends_sample(
         _FakeMetricsClient(RuntimeError('GET http://worker:9100/metrics returned HTTP 503')),
-        _FakeMetricsClient(_held_ends_text(3)),
+        _FakeMetricsClient(_held_ends_text(3, worker_id='reaper-1')),
         started_s=30.0,
     )
     assert isinstance(worker_non_200, HeldEndsScrapeFailed)
@@ -462,7 +467,7 @@ def test_decide_l26_green_fast_inconclusive_and_setup_failed() -> None:
             'held_ends_below_expected',
             {
                 'held_ends_during_pause': L26HeldEndsBelowExpected(
-                    sample=L26HeldEndsSample(started_s=30.0, worker_held_ends=0, reaper_held_ends=2),
+                    sample=HeldEndsSample(started_s=30.0, worker_held_ends=0, reaper_held_ends=2),
                     expected=L26_TOTAL_HELD_ENDS,
                     due_s=22.3,
                 ),

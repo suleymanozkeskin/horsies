@@ -314,7 +314,8 @@ mod tests {
                 "APP_DATABASE_NOT_DECLARED",
                 "TRANSACTION_NOT_USABLE",
                 "HANDLE_CONNECT_FAILED",
-                "RELEASE_LINE_ADVANCED",
+                "RELEASE_LINE_NEWER",
+                "RELEASE_LINE_SUPERSEDED",
                 "RELEASE_LINE_NOT_YET_ADVANCED",
                 "TRANSACTION_ON_OTHER_DATABASE",
                 "REFUSED",
@@ -360,7 +361,8 @@ mod tests {
                 "APP_DATABASE_NOT_DECLARED",
                 "TRANSACTION_NOT_USABLE",
                 "HANDLE_CONNECT_FAILED",
-                "RELEASE_LINE_ADVANCED",
+                "RELEASE_LINE_NEWER",
+                "RELEASE_LINE_SUPERSEDED",
                 "RELEASE_LINE_NOT_YET_ADVANCED",
                 "TRANSACTION_ON_OTHER_DATABASE",
                 "REFUSED",
@@ -444,10 +446,10 @@ mod tests {
             "INVALID_INPUT",
             "LISTENER_DISABLED",
             "WAIT_INSIDE_TASK",
-            "RELEASE_LINE_ADVANCED",
             "RELEASE_LINE_NOT_YET_ADVANCED",
             "RELEASE_LINE_NEWER",
             "RELEASE_LINE_SUPERSEDED",
+            "RELEASE_LINE_MIGRATION_FAILED",
         ]);
         // clients/python/horsies/core/models/task_send_types.py
         assert_python_members::<TaskSendErrorCode>(&[
@@ -458,8 +460,10 @@ mod tests {
             "PAYLOAD_MISMATCH",
             "IDEMPOTENCY_KEY_CONFLICT",
             "PAYLOAD_TOO_LARGE",
-            "RELEASE_LINE_ADVANCED",
+            "RELEASE_LINE_NEWER",
+            "RELEASE_LINE_SUPERSEDED",
             "RELEASE_LINE_NOT_YET_ADVANCED",
+            "RELEASE_LINE_MIGRATION_FAILED",
         ]);
         // clients/python/horsies/core/workflows/start_types.py
         assert_python_members::<WorkflowStartErrorCode>(&[
@@ -469,8 +473,10 @@ mod tests {
             "WORKFLOW_COMMAND_CONFLICT",
             "ENQUEUE_FAILED",
             "ASYNC_CONTEXT",
-            "RELEASE_LINE_ADVANCED",
+            "RELEASE_LINE_NEWER",
+            "RELEASE_LINE_SUPERSEDED",
             "RELEASE_LINE_NOT_YET_ADVANCED",
+            "RELEASE_LINE_MIGRATION_FAILED",
         ]);
         // clients/python/horsies/monitoring/errors.py
         assert_python_members::<MonitoringQueryErrorCode>(&[

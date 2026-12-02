@@ -94,6 +94,12 @@ pub enum WorkerBootCause {
     /// `horsies upgrade` with this build. Exit 1: the same build starts after
     /// the advance settles.
     ReleaseLineNotYetAdvanced,
+    /// The stored release line migrates and records a migration of the
+    /// advance that failed for good: no worker tries the advance again. Fix
+    /// the cause that the message names, then run `horsies upgrade` with a
+    /// build of the target line. Exit 1: a restart is refused the same way
+    /// until that run settles the advance.
+    ReleaseLineMigrationFailed,
 }
 
 /// What a supervisor does after a run end: the exit code of `horsies
@@ -144,6 +150,7 @@ impl WorkerBootCause {
             Self::ReleaseLineNewer => "RELEASE_LINE_NEWER",
             Self::ReleaseLineSuperseded => "RELEASE_LINE_SUPERSEDED",
             Self::ReleaseLineNotYetAdvanced => "RELEASE_LINE_NOT_YET_ADVANCED",
+            Self::ReleaseLineMigrationFailed => "RELEASE_LINE_MIGRATION_FAILED",
         }
     }
 
@@ -167,7 +174,8 @@ impl WorkerBootCause {
             | Self::SpawnerStartFailed
             | Self::ConfigRefused
             | Self::ListenerRefused
-            | Self::ReleaseLineNotYetAdvanced => WorkerExit::Failed,
+            | Self::ReleaseLineNotYetAdvanced
+            | Self::ReleaseLineMigrationFailed => WorkerExit::Failed,
         }
     }
 }
@@ -323,6 +331,9 @@ fn boot_cause(error: &WorkerError) -> WorkerBootCause {
     match error {
         WorkerError::Broker(BrokerError::SchemaRefused(_)) => WorkerBootCause::SchemaRefused,
         WorkerError::Broker(BrokerError::ReleaseLine(refusal)) => line_check_cause(refusal),
+        WorkerError::Broker(BrokerError::ReleaseLineMigrationFailed(_)) => {
+            WorkerBootCause::ReleaseLineMigrationFailed
+        }
         WorkerError::Broker(
             BrokerError::ClientFamilyMismatch { .. } | BrokerError::UnknownStoredFamily(_),
         ) => WorkerBootCause::ClientFamilyRefused,
@@ -583,6 +594,49 @@ mod tests {
         }
     }
 
+    /// A start that met a recorded migration failure of the advance is the
+    /// boot cause `RELEASE_LINE_MIGRATION_FAILED`, not a database refusal:
+    /// exit 1, not retryable, and the message names the migration, its
+    /// SQLSTATE and its text.
+    #[test]
+    fn a_recorded_migration_failure_at_the_start_is_its_own_boot_cause() {
+        use crate::broker::release_line::{ReleaseLineMigrationFailed, RELEASE_LINE};
+
+        let from = ReleaseLine::from_stored(RELEASE_LINE.as_sql() - 1)
+            .expect("the line before this build's line is a line");
+        let error = WorkerError::Broker(BrokerError::ReleaseLineMigrationFailed(Box::new(
+            ReleaseLineMigrationFailed {
+                from,
+                to: RELEASE_LINE,
+                own_line: RELEASE_LINE,
+                version: 1031,
+                sqlstate: crate::SqlStateCode::parse("23505").expect("a SQLSTATE"),
+                failure: "duplicate key value".to_owned(),
+                failed_at: chrono::DateTime::UNIX_EPOCH,
+            },
+        )));
+        assert!(!error.is_retryable(), "{error}");
+        let message = error.to_string();
+        assert!(
+            message.contains("schema migration 1031")
+                && message.contains("SQLSTATE 23505: duplicate key value"),
+            "{message}"
+        );
+        let end = run_end_of(Err(error), RunPhase::Starting);
+        assert_eq!(
+            end,
+            WorkerRunEnd::BootFailed {
+                cause: WorkerBootCause::ReleaseLineMigrationFailed,
+                message,
+            }
+        );
+        assert_eq!(end.exit().code(), 1);
+        assert_eq!(
+            WorkerBootCause::ReleaseLineMigrationFailed.as_str(),
+            "RELEASE_LINE_MIGRATION_FAILED"
+        );
+    }
+
     /// A run that completed as superseded ends `Superseded` with its line
     /// and reason, in either phase.
     #[test]
@@ -613,7 +667,8 @@ mod tests {
 
     /// The exit contract: 0 for a stop; 82 for a superseded run and for the
     /// boot causes of a line that moved past the build; 1 for every other
-    /// end, `RELEASE_LINE_NOT_YET_ADVANCED` included.
+    /// end, `RELEASE_LINE_NOT_YET_ADVANCED` and
+    /// `RELEASE_LINE_MIGRATION_FAILED` included.
     #[test]
     fn the_exit_of_each_run_end() {
         use crate::broker::release_line::RELEASE_LINE;
@@ -651,7 +706,7 @@ mod tests {
         }
     }
 
-    const ALL_BOOT_CAUSES: [WorkerBootCause; 18] = [
+    const ALL_BOOT_CAUSES: [WorkerBootCause; 19] = [
         WorkerBootCause::SchemaRefused,
         WorkerBootCause::ClientFamilyRefused,
         WorkerBootCause::StatementPooledUrl,
@@ -670,6 +725,7 @@ mod tests {
         WorkerBootCause::ReleaseLineNewer,
         WorkerBootCause::ReleaseLineSuperseded,
         WorkerBootCause::ReleaseLineNotYetAdvanced,
+        WorkerBootCause::ReleaseLineMigrationFailed,
     ];
 
     #[test]

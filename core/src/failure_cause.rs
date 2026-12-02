@@ -276,6 +276,7 @@ impl BrokerError {
             | Self::ReleaseLine(_)
             | Self::ReleaseLineChanged
             | Self::ReleaseLineNotYetAdvanced { .. }
+            | Self::ReleaseLineMigrationFailed(_)
             | Self::ProcessRuntime(_) => FailureCause::PreconditionFailed,
         }
     }

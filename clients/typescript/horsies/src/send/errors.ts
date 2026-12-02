@@ -11,8 +11,10 @@ import {
   type TaskSendIdempotencyKeyConflict,
   type TaskSendPayloadMismatch,
   type TaskSendPayloadTooLarge,
-  type TaskSendReleaseLineAdvanced,
+  type TaskSendReleaseLineMigrationFailed,
+  type TaskSendReleaseLineNewer,
   type TaskSendReleaseLineNotYetAdvanced,
+  type TaskSendReleaseLineSuperseded,
   type TaskSendSuppressed,
   type TaskSendValidationFailed,
 } from "../_catalog/task_send_errors.ts";
@@ -32,8 +34,9 @@ export type WithSentTypes<V, O, E extends string> = V & { readonly [sentTypes]?:
 /**
  * A send error that `resend` takes: the row may or may not exist (`ENQUEUE_FAILED`), or the database does not admit
  * the release line of this build yet (`RELEASE_LINE_NOT_YET_ADVANCED`; nothing was written, and the resend succeeds
- * after the advance settles). It leaves out `IDEMPOTENCY_KEY_CONFLICT` and `RELEASE_LINE_ADVANCED`
- * (`retryable: false`): a repeat of the same send does not complete either.
+ * after the advance settles). It leaves out `IDEMPOTENCY_KEY_CONFLICT`, `RELEASE_LINE_NEWER`,
+ * `RELEASE_LINE_SUPERSEDED` and `RELEASE_LINE_MIGRATION_FAILED` (`retryable: false`): a repeat of the same send does
+ * not complete either.
  */
 export type RetryableSendError<O, E extends string> = WithSentTypes<
   TaskSendEnqueueFailed | TaskSendReleaseLineNotYetAdvanced,
@@ -49,8 +52,10 @@ export type SendFailure =
   | TaskSendPayloadMismatch
   | TaskSendPayloadTooLarge
   | TaskSendIdempotencyKeyConflict
-  | TaskSendReleaseLineAdvanced
+  | TaskSendReleaseLineNewer
+  | TaskSendReleaseLineSuperseded
   | TaskSendReleaseLineNotYetAdvanced
+  | TaskSendReleaseLineMigrationFailed
   | SeatRelayFull;
 
 /** The error of a send, told apart by `kind`. */
@@ -60,7 +65,9 @@ export type TaskSendError<O, E extends string> =
   | TaskSendPayloadMismatch
   | TaskSendPayloadTooLarge
   | TaskSendIdempotencyKeyConflict
-  | TaskSendReleaseLineAdvanced
+  | TaskSendReleaseLineMigrationFailed
+  | TaskSendReleaseLineNewer
+  | TaskSendReleaseLineSuperseded
   | SeatRelayFull
   | RetryableSendError<O, E>;
 

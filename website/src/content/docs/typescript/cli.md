@@ -80,7 +80,7 @@ node main.ts worker --profile default --metrics-listen 0.0.0.0:9464
 - A `--metrics-listen` value that the core refuses is an argument error: exit code 2. An address that does not bind does not stop the worker. See [When the Address Does Not Bind](/horsies/observability/metrics/#when-the-address-does-not-bind).
 - The check of the app runs before the worker starts. A refused check writes its report on stderr and exits with code 1. The other causes of exit code 1 are on [Worker Setup](/horsies/typescript/workers/worker-setup/#run-a-worker).
 - `SIGTERM` or `SIGINT` stops the worker. It drains within the drain timeout of the profile and exits with code 0. A later signal writes one line and changes nothing. See [Graceful Shutdown](/horsies/workers/worker-architecture/#graceful-shutdown).
-- A worker that an advance of the release line superseded drains and exits with code 82. A start that the release line refuses exits with code 82 (`RELEASE_LINE_NEWER`, `RELEASE_LINE_SUPERSEDED`) or 1 (`RELEASE_LINE_NOT_YET_ADVANCED`). A running worker whose line the database no longer admits (the line moved back) fails with `RELEASE_LINE_NOT_YET_ADVANCED` and exits with code 1. See [Exit Code 82](#exit-code-82).
+- A worker that an advance of the release line superseded drains and exits with code 82. A start that the release line refuses exits with code 82 (`RELEASE_LINE_NEWER`, `RELEASE_LINE_SUPERSEDED`) or 1 (`RELEASE_LINE_NOT_YET_ADVANCED`, `RELEASE_LINE_MIGRATION_FAILED`). A running worker whose line the database no longer admits (the line moved back) fails with `RELEASE_LINE_NOT_YET_ADVANCED` and exits with code 1. See [Exit Code 82](#exit-code-82).
 
 ### `check`
 
@@ -283,7 +283,7 @@ The exit codes of `cli.run` in a process that runs a command. For `worker`, the 
 | 2 | Arguments that do not parse, no command, or an unknown command |
 | 77 | `worker`: the worker could not write runner heartbeats, and it had not stopped 120 seconds after it started to stop. See [When the Worker Cannot Write Heartbeats](/horsies/workers/heartbeats-recovery/#when-the-worker-cannot-write-heartbeats) |
 | 79 | `worker`: the worker held a task, and its liveness lock was not held for its regain bound. See [Worker Liveness Lock](/horsies/workers/heartbeats-recovery/#worker-liveness-lock) |
-| 82 | `worker`: superseded. An advance of the release line superseded the worker: it stopped claiming, drained and stopped; or its start met a database whose release line moved past this build (start cause `RELEASE_LINE_NEWER` or `RELEASE_LINE_SUPERSEDED`). The supervisor starts the worker again with a wait. A start of a newer build before the advance settles (`RELEASE_LINE_NOT_YET_ADVANCED`) exits 1. See [Exit Code 82](#exit-code-82) |
+| 82 | `worker`: superseded. An advance of the release line superseded the worker: it stopped claiming, drained and stopped; or its start met a database whose release line moved past this build (start cause `RELEASE_LINE_NEWER` or `RELEASE_LINE_SUPERSEDED`). The supervisor starts the worker again with a wait. A start of a newer build before the advance settles (`RELEASE_LINE_NOT_YET_ADVANCED`) exits 1, and so does a start that meets a recorded failure of an advance migration (`RELEASE_LINE_MIGRATION_FAILED`). See [Exit Code 82](#exit-code-82) |
 
 A worker child ends with one of these codes. The worker reads the code to name how the child ended.
 
@@ -297,7 +297,7 @@ A worker child ends with one of these codes. The worker reads the code to name h
 | 75 | The child start failed, after a report that names the cause |
 | 78 | The worker speaks another protocol version |
 | 81 | A shared thread child reached `recycle.above` while it held runs. See [Thread Seats](/horsies/typescript/workers/thread-seats/#the-memory-bound-of-the-child) |
-| 83 | The claim lease of the child ended while it held a run: the worker confirmed none of the claims of its runs within its fail-closed window (for example, the worker process was stopped). The child ended itself with every run it held |
+| 83 | The run lease of the child ended while it held a run: the worker confirmed none of the claims of its runs within its fail-closed window (for example, the worker process was stopped). The child ended itself with every run it held |
 | 173 | A provider or a child start hook threw, rejected or ran past its bound |
 
 ### Exit Code 82
@@ -313,6 +313,8 @@ Start the worker again with a wait, as after every other exit code. See [Supervi
 - After the advance settles, a restarted worker of the older build exits 82 (`RELEASE_LINE_NEWER`) until the rollout replaces its image. A worker of the newer build starts.
 
 A start of a newer build before the advance settles (`RELEASE_LINE_NOT_YET_ADVANCED`) exits 1: run `horsies upgrade` with that build, and the same build starts after the settle.
+
+A start that meets a recorded failure of an advance migration (`RELEASE_LINE_MIGRATION_FAILED`) exits 1 too: fix the cause that the error names, then run `horsies upgrade` with a build of `to_line`. The same start is refused until the settle of that upgrade.
 
 When the `horsies upgrade` run dies during the drain, the advance request stays and no session holds the advance. The older workers have exited with 82. Three ways out:
 

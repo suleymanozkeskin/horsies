@@ -35,8 +35,10 @@ from horsies.core.models.task_send_types import (
     TaskSendPayload,
     TaskSendPayloadMismatch,
     TaskSendPayloadTooLarge,
-    TaskSendReleaseLineAdvanced,
+    TaskSendReleaseLineMigrationFailed,
+    TaskSendReleaseLineNewer,
     TaskSendReleaseLineNotYetAdvanced,
+    TaskSendReleaseLineSuperseded,
     TaskSendResendable,
     TaskSendSuppressed,
     TaskSendValidationFailed,
@@ -89,12 +91,19 @@ def _every_variant() -> list[TaskSendError]:
             message=message,
             owner_task_id=OWNER_TASK_ID,
         ),
-        TaskSendReleaseLineAdvanced(
+        TaskSendReleaseLineNewer(
             task_id=TASK_ID,
             payload=payload,
             message=message,
             stored='release line 3',
             own_line=2,
+        ),
+        TaskSendReleaseLineSuperseded(
+            task_id=TASK_ID,
+            payload=payload,
+            message=message,
+            own_line=2,
+            to_line=3,
         ),
         TaskSendReleaseLineNotYetAdvanced(
             task_id=TASK_ID,
@@ -102,6 +111,18 @@ def _every_variant() -> list[TaskSendError]:
             message=message,
             stored='release line 2, settled',
             own_line=3,
+        ),
+        TaskSendReleaseLineMigrationFailed(
+            task_id=TASK_ID,
+            payload=payload,
+            message=message,
+            from_line=2,
+            to_line=3,
+            own_line=3,
+            version=1031,
+            sqlstate='23505',
+            failure='duplicate key value',
+            failed_at='2026-12-02 08:30:00 UTC',
         ),
     ]
 
@@ -270,8 +291,8 @@ class TestEnqueueFailedCause:
 class TestResendRefusesOtherVariants:
     """A caller without a type checker can pass a refused variant."""
 
-    def test_the_fixture_has_six_refused_variants(self) -> None:
-        assert len(_refused_variants()) == 6
+    def test_the_fixture_has_eight_refused_variants(self) -> None:
+        assert len(_refused_variants()) == 8
 
     @pytest.mark.parametrize(
         'error', _refused_variants(), ids=lambda error: type(error).__name__,

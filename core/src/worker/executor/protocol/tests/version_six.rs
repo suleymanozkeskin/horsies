@@ -1,5 +1,5 @@
-//! The content that version 6 adds: the claim lease of the child. The run
-//! frames carry `claim_lease`; the `claim_lease` frame renews it. Pinned
+//! The content that version 6 adds: the run lease of the child. The run
+//! frames carry `run_lease`; the `run_lease` frame renews it. Pinned
 //! bytes, the bounds of `remaining_ms`, the refusals, and the named
 //! mismatch of a version-5 peer.
 
@@ -11,14 +11,14 @@ fn malformed_parent_value(meta: &Value, body: &[u8]) -> MalformedFrame {
     malformed_parent(&framed(&meta.to_string(), body))
 }
 
-fn lease_ms(milliseconds: u64) -> ClaimLease {
-    ClaimLease::Until {
-        remaining_ms: ClaimLeaseMs::new(milliseconds).unwrap(),
+fn lease_ms(milliseconds: u64) -> RunLease {
+    RunLease::Until {
+        remaining_ms: RunLeaseMs::new(milliseconds).unwrap(),
     }
 }
 
-/// A run frame of `T5` with the lease `claim_lease`.
-fn run_with(claim_lease: ClaimLease) -> ParentFrame {
+/// A run frame of `T5` with the lease `run_lease`.
+fn run_with(run_lease: RunLease) -> ParentFrame {
     ParentFrame::Run {
         run: RunFrame {
             task_id: task_id(T5),
@@ -33,12 +33,12 @@ fn run_with(claim_lease: ClaimLease) -> ParentFrame {
             trace: crate::events::RunTrace::NoCarrier,
             input: TaskInputText::new("{}".to_owned()),
         },
-        claim_lease,
+        run_lease,
     }
 }
 
-/// A shared run frame of `T5` with the lease `claim_lease`.
-fn shared_run_with(claim_lease: ClaimLease) -> ParentFrame {
+/// A shared run frame of `T5` with the lease `run_lease`.
+fn shared_run_with(run_lease: RunLease) -> ParentFrame {
     ParentFrame::SharedRun {
         run: SharedRunFrame {
             dispatch: DispatchNumber::new(4).unwrap(),
@@ -56,7 +56,7 @@ fn shared_run_with(claim_lease: ClaimLease) -> ParentFrame {
             trace: crate::events::RunTrace::NoCarrier,
             input: TaskInputText::new("{}".to_owned()),
         },
-        claim_lease,
+        run_lease,
     }
 }
 
@@ -119,7 +119,7 @@ fn a_version_five_ready_frame_is_a_protocol_mismatch() {
 /// The run frames carry the lease after the trace: `until` with the time it
 /// leaves, or `not_enforced`.
 #[test]
-fn the_run_frames_carry_their_claim_lease() {
+fn the_run_frames_carry_their_run_lease() {
     assert_parent_bytes(
         &run_with(lease_ms(25_000)),
         &framed(
@@ -129,13 +129,13 @@ fn the_run_frames_carry_their_claim_lease() {
                 r#""worker_id":"worker-1","#,
                 r#""claimed_at":"2026-11-16T09:30:00Z","orphan_self_heal":false,"#,
                 r#""work":{"kind":"run"},"trace":{"kind":"no_carrier"},"#,
-                r#""claim_lease":{"kind":"until","remaining_ms":25000}}"#,
+                r#""run_lease":{"kind":"until","remaining_ms":25000}}"#,
             ),
             b"{}",
         ),
     );
     assert_parent_bytes(
-        &shared_run_with(ClaimLease::NotEnforced),
+        &shared_run_with(RunLease::NotEnforced),
         &framed(
             concat!(
                 r#"{"kind":"shared_run","dispatch":4,"#,
@@ -144,7 +144,7 @@ fn the_run_frames_carry_their_claim_lease() {
                 r#""worker_id":"worker-1","#,
                 r#""claimed_at":"2026-11-16T09:30:00Z","orphan_self_heal":false,"#,
                 r#""work":{"kind":"thread_task","timeout_ms":5000},"#,
-                r#""trace":{"kind":"no_carrier"},"claim_lease":{"kind":"not_enforced"}}"#,
+                r#""trace":{"kind":"no_carrier"},"run_lease":{"kind":"not_enforced"}}"#,
             ),
             b"{}",
         ),
@@ -153,18 +153,18 @@ fn the_run_frames_carry_their_claim_lease() {
 
 /// The renewal frame carries the lease and no body.
 #[test]
-fn the_claim_lease_frame_has_its_bytes() {
+fn the_run_lease_frame_has_its_bytes() {
     assert_parent_bytes(
-        &ParentFrame::ClaimLease(lease_ms(149_250)),
+        &ParentFrame::RunLease(lease_ms(149_250)),
         &framed(
-            r#"{"kind":"claim_lease","lease":{"kind":"until","remaining_ms":149250}}"#,
+            r#"{"kind":"run_lease","lease":{"kind":"until","remaining_ms":149250}}"#,
             b"",
         ),
     );
     assert_parent_bytes(
-        &ParentFrame::ClaimLease(ClaimLease::NotEnforced),
+        &ParentFrame::RunLease(RunLease::NotEnforced),
         &framed(
-            r#"{"kind":"claim_lease","lease":{"kind":"not_enforced"}}"#,
+            r#"{"kind":"run_lease","lease":{"kind":"not_enforced"}}"#,
             b"",
         ),
     );
@@ -176,13 +176,13 @@ fn the_claim_lease_frame_has_its_bytes() {
 fn the_bounds_of_the_lease_round_trip_in_each_frame() {
     for lease in [
         lease_ms(0),
-        lease_ms(MAX_CLAIM_LEASE_MS),
-        ClaimLease::NotEnforced,
+        lease_ms(MAX_RUN_LEASE_MS),
+        RunLease::NotEnforced,
     ] {
         for frame in [
             run_with(lease),
             shared_run_with(lease),
-            ParentFrame::ClaimLease(lease),
+            ParentFrame::RunLease(lease),
         ] {
             let bytes = encode_parent_frame(&frame).unwrap().to_bytes();
             assert_eq!(decode_parent_bytes(&bytes).unwrap(), frame);
@@ -195,11 +195,11 @@ fn the_bounds_of_the_lease_round_trip_in_each_frame() {
 #[test]
 fn the_largest_lease_is_the_window_of_the_largest_threshold() {
     assert_eq!(
-        MAX_CLAIM_LEASE_MS,
+        MAX_RUN_LEASE_MS,
         crate::core::config::recovery::RUNNING_STALE_THRESHOLD_MAX_MS
             / crate::core::config::recovery::FAIL_CLOSED_WINDOW_DIVISOR,
     );
-    assert_eq!(MAX_CLAIM_LEASE_MS, 3_600_000);
+    assert_eq!(MAX_RUN_LEASE_MS, 3_600_000);
 }
 
 #[test]
@@ -208,17 +208,17 @@ fn a_lease_gives_the_time_it_leaves() {
         lease_ms(1_500).remaining(),
         Some(std::time::Duration::from_millis(1_500))
     );
-    assert_eq!(ClaimLease::NotEnforced.remaining(), None);
+    assert_eq!(RunLease::NotEnforced.remaining(), None);
 }
 
 /// A run frame of either kind with no lease is refused with the field.
 #[test]
-fn a_run_frame_without_its_claim_lease_is_refused() {
+fn a_run_frame_without_its_run_lease_is_refused() {
     for meta in [run_meta_without_lease(), shared_run_meta_without_lease()] {
         assert_eq!(
             malformed_parent_value(&meta, b"{}"),
             MalformedFrame::MissingField {
-                field: "claim_lease".to_owned(),
+                field: "run_lease".to_owned(),
             },
             "{}",
             meta["kind"],
@@ -227,10 +227,10 @@ fn a_run_frame_without_its_claim_lease_is_refused() {
 }
 
 /// Each malformed lease is refused with its field, in both run frames (key
-/// `claim_lease`) and in the renewal frame (key `lease`).
+/// `run_lease`) and in the renewal frame (key `lease`).
 #[test]
-fn each_malformed_claim_lease_is_refused_with_its_field() {
-    let over = MAX_CLAIM_LEASE_MS + 1;
+fn each_malformed_run_lease_is_refused_with_its_field() {
+    let over = MAX_RUN_LEASE_MS + 1;
     let cases = |key: &str| -> Vec<(Value, MalformedFrame)> {
         vec![
             (
@@ -274,8 +274,8 @@ fn each_malformed_claim_lease_is_refused_with_its_field() {
         ]
     };
     for meta in [run_meta_without_lease(), shared_run_meta_without_lease()] {
-        for (lease, expected) in cases("claim_lease") {
-            let changed = with_lease(&meta, "claim_lease", lease.clone());
+        for (lease, expected) in cases("run_lease") {
+            let changed = with_lease(&meta, "run_lease", lease.clone());
             assert_eq!(
                 malformed_parent_value(&changed, b"{}"),
                 expected,
@@ -285,7 +285,7 @@ fn each_malformed_claim_lease_is_refused_with_its_field() {
         }
     }
     for (lease, expected) in cases("lease") {
-        let meta = json!({"kind": "claim_lease", "lease": lease});
+        let meta = json!({"kind": "run_lease", "lease": lease});
         assert_eq!(malformed_parent_value(&meta, b""), expected, "{lease}");
     }
 }
@@ -293,24 +293,24 @@ fn each_malformed_claim_lease_is_refused_with_its_field() {
 /// A renewal frame with a body, with no lease, or with another field is
 /// refused.
 #[test]
-fn a_claim_lease_frame_with_a_body_or_another_field_is_refused() {
+fn a_run_lease_frame_with_a_body_or_another_field_is_refused() {
     let lease = json!({"kind": "until", "remaining_ms": 1000});
     assert_eq!(
-        malformed_parent_value(&json!({"kind": "claim_lease", "lease": lease}), b"{}"),
+        malformed_parent_value(&json!({"kind": "run_lease", "lease": lease}), b"{}"),
         MalformedFrame::UnexpectedBody {
-            kind: "claim_lease",
+            kind: "run_lease",
             body_bytes: 2,
         },
     );
     assert_eq!(
-        malformed_parent_value(&json!({"kind": "claim_lease"}), b""),
+        malformed_parent_value(&json!({"kind": "run_lease"}), b""),
         MalformedFrame::MissingField {
             field: "lease".to_owned(),
         },
     );
     assert_eq!(
         malformed_parent_value(
-            &json!({"kind": "claim_lease", "lease": lease, "task_id": T1}),
+            &json!({"kind": "run_lease", "lease": lease, "task_id": T1}),
             b"",
         ),
         MalformedFrame::UnknownField {

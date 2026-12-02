@@ -28,9 +28,9 @@ use tokio::time::Instant;
 use super::exit::{ChildExit, ExitState};
 use super::spawner::{wait_for_exit, ChildId, KillOutcome, SpawnedChild, SpawnerHandle};
 use crate::worker::executor::protocol::{
-    decode_child_frame, encode_parent_frame, ChildFrame, ChildFrameRefusal, ClaimLease,
-    EncodedFrame, FrameEncodeError, FrameOverBound, FrameReader, MalformedFrame, ParentFrame,
-    ProcessId, ReceivedProtocol,
+    decode_child_frame, encode_parent_frame, ChildFrame, ChildFrameRefusal, EncodedFrame,
+    FrameEncodeError, FrameOverBound, FrameReader, MalformedFrame, ParentFrame, ProcessId,
+    ReceivedProtocol, RunLease,
 };
 
 /// After an EOF, the wait for the child's exit before it is killed.
@@ -53,7 +53,7 @@ pub const JOINED_WRITE_BODY_BYTES: usize = 1 << 16;
 pub const FRAME_WRITE_BOUND: Duration = Duration::from_secs(30);
 
 /// The write half of the socket of one child. The slot that owns the child
-/// and the renewal of its claim lease ([`ClaimLeaseLine`]) both write
+/// and the renewal of its run lease ([`RunLeaseLine`]) both write
 /// frames to it; each holds the lock for one whole frame, so frames never
 /// interleave.
 type SharedWriter = Arc<tokio::sync::Mutex<OwnedWriteHalf>>;
@@ -478,11 +478,11 @@ impl ChildChannel {
         self.kill_mark.clone()
     }
 
-    /// The line on which the runner beats renew the claim lease of this
+    /// The line on which the runner beats renew the run lease of this
     /// child while it holds a run. It does not keep the socket open: once
     /// the channel is disposed of, a renewal finds the child gone.
-    pub fn claim_lease_line(&self) -> ClaimLeaseLine {
-        ClaimLeaseLine {
+    pub fn run_lease_line(&self) -> RunLeaseLine {
+        RunLeaseLine {
             writer: Arc::downgrade(&self.writer),
         }
     }
@@ -781,10 +781,10 @@ impl ChildChannel {
     }
 }
 
-/// How one renewal of a claim lease on a [`ClaimLeaseLine`] ended.
+/// How one renewal of a run lease on a [`RunLeaseLine`] ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LeaseRenewal {
-    /// The whole `claim_lease` frame is written.
+    /// The whole `run_lease` frame is written.
     Sent,
     /// The slot of the child held the socket past the wait of the renewal
     /// ([`line_wait_bound`]): nothing of the renewal was written.
@@ -805,22 +805,22 @@ pub enum LeaseRenewal {
 /// left, and at most [`FRAME_WRITE_BOUND`]. A renewal that gets the socket
 /// after that lease ended has no value: the child's own lease, which an
 /// earlier coverage set, ended no later, and the child ended itself. Pure.
-fn line_wait_bound(lease: ClaimLease) -> Duration {
+fn line_wait_bound(lease: RunLease) -> Duration {
     match lease.remaining() {
         Some(left) => left.min(FRAME_WRITE_BOUND),
         None => FRAME_WRITE_BOUND,
     }
 }
 
-/// The renewal line of the claim lease of one child: a weak hold on the
+/// The renewal line of the run lease of one child: a weak hold on the
 /// write half of its socket.
 #[derive(Clone)]
-pub struct ClaimLeaseLine {
+pub struct RunLeaseLine {
     writer: Weak<tokio::sync::Mutex<OwnedWriteHalf>>,
 }
 
-impl ClaimLeaseLine {
-    /// Write a `claim_lease` frame to the child: one whole frame, after any
+impl RunLeaseLine {
+    /// Write a `run_lease` frame to the child: one whole frame, after any
     /// frame that the slot writes now. `lease_now` gives the lease at the
     /// call: once before the wait for the socket, which it bounds
     /// ([`line_wait_bound`]), and once the socket is held, for the frame,
@@ -829,7 +829,7 @@ impl ClaimLeaseLine {
     /// kill the child; the caller acts on [`LeaseRenewal::WriteStalled`].
     pub async fn renew(
         &self,
-        lease_now: impl Fn() -> ClaimLease,
+        lease_now: impl Fn() -> RunLease,
         write_bound: Duration,
     ) -> LeaseRenewal {
         let Some(writer) = self.writer.upgrade() else {
@@ -839,9 +839,9 @@ impl ClaimLeaseLine {
         let Ok(mut held) = tokio::time::timeout(wait, writer.lock()).await else {
             return LeaseRenewal::LineBusy;
         };
-        let frame = ParentFrame::ClaimLease(lease_now());
+        let frame = ParentFrame::RunLease(lease_now());
         let encoded = encode_parent_frame(&frame)
-            .expect("a claim_lease frame is far below every bound of the header");
+            .expect("a run_lease frame is far below every bound of the header");
         match tokio::time::timeout(write_bound, write_frame(&mut held, &encoded)).await {
             Ok(Ok(())) => LeaseRenewal::Sent,
             Ok(Err(error)) => LeaseRenewal::WriteFailed(error.kind()),
@@ -868,7 +868,7 @@ impl ClaimLeaseLine {
     }
 }
 
-/// A shared write half of `stream`, for tests of [`ClaimLeaseLine`].
+/// A shared write half of `stream`, for tests of [`RunLeaseLine`].
 #[cfg(test)]
 pub(crate) fn test_shared_writer(stream: tokio::net::UnixStream) -> SharedWriter {
     let (_read_half, writer) = stream.into_split();
