@@ -43,6 +43,33 @@ and there is no migration contract between pre-1.0 versions.
   versions refuse each other. The setting `claim_lease_ms` is unchanged:
   it sets the claim lease of a claimed row that has not started, a
   different lease from the run lease of a child.
+- **Core: a pooled connection that carried more than 8 MiB is closed when
+  it goes back to its pool.** The database driver keeps the buffers of a
+  connection at their largest size until the connection closes: after a
+  statement of `S` bytes, the connection kept about `2 x S` until
+  `pool_recycle` (1800 s by default), also when the statement committed and
+  no result was held. Now a connection on which one statement sent more than
+  8 MiB of parameters (the bytes that the driver encodes for the values), or
+  read a row of more than 8 MiB, leaves its pool when its checkout ends: the
+  pool takes it out, ends its client and its driver task at once, and a later
+  checkout opens a new connection. A row read before an error counts. Inside
+  a transaction, every later statement and the commit or rollback run as
+  before; the connection leaves when its checkout ends. A payload of exactly
+  8 MiB, and a result of many rows of at most 8 MiB each, keep the
+  connection; such a connection keeps up to 2 x 8 MiB until it closes. A
+  connection that a failure discards, or whose statement was dropped before
+  its end, now also leaves its pool at once with its buffers; before, it
+  waited in the pool until a checkout replaced it. The finalize batcher caps
+  a batched plain-success write by the bytes that its statement encodes (the
+  results with the ids and the framing of each row), not by the sum of the
+  results, so a batch of several rows never encodes more than 8 MiB and
+  keeps its connection: 63 results of 128 KiB, or 7 of 1 MiB, share one
+  statement, where 64 and 8 did before. New worker counter
+  `horsies.db.pool.oversized_evictions`, read at each worker snapshot: the
+  connections that the worker parent's pools closed for their size. A
+  connection that a failure discards is not counted. The pools of producers,
+  of task children and of the runner heartbeat close such connections the
+  same way, and no metric counts them.
 
 - **A first `horsies upgrade` from 0.8.x that stops after migration 1010 or
   1011 is completed by the next installing process (Python, Rust,

@@ -443,6 +443,10 @@ fn applied(task_id: Uuid) -> TerminalizationOutcome {
 struct OutageBatchWrite(Outage);
 
 impl SuccessBatchWrite for OutageBatchWrite {
+    fn worker_id_bytes(&self) -> ByteSize {
+        ByteSize::from_bytes(36)
+    }
+
     async fn write(
         &self,
         batch: &SuccessBatch,

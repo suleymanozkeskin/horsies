@@ -310,12 +310,14 @@ growth  <=  M
 | `H` | The held ends: at most one for each seat of the profile |
 | Overhead per held end | The ticket, the task identity and the channel of the end. `M` does not count it, and no measured value exists. Add a margin |
 | `F` | The flushers that write at once: the batch connections of the worker pool less one for the claim pass. Two flush steadily, the rest only when a full batch waits |
-| 8 MiB | The most bytes of one batched write. A single result above 8 MiB is written alone and holds its own size |
+| 8 MiB | The most bytes of one batched write, as the database driver encodes them: the results with the ids and the framing of each row. A result too large to share a write within 8 MiB is written alone and holds its own size |
 | Ends that are not held | The result lives for one send, at most one statement bound `I` plus 10 s. The body already made it. `M` does not bound it |
 
 The finalize queue holds at most `max(2 x B, H + B + 1)` rows, where `B` is the claim budget: `max(seats + prefetch_buffer, claimed_per_worker)`. A submit on a full queue is answered at once. A held end sends again within its span.
 
 Example: 16 seats, `M` = 256 MiB, 5 batch connections. `F` = 4, so the flushers hold up to 32 MiB. Plan 288 MiB plus the overhead of 16 ends, in addition to the memory of the tasks themselves.
+
+The database driver keeps the buffers of a connection at their largest size until the connection closes. A pooled connection on which one statement sent more than 8 MiB of parameters, or read a row of more than 8 MiB, is closed when it goes back to its pool, and its buffers are freed with it. A row read before an error counts. Inside a transaction, the connection is closed after the commit or the rollback. A connection that a failure discarded, or whose statement was dropped before its end, is closed at once too. A batched write of several results encodes at most 8 MiB, so it keeps its connection. After statements and rows of at most 8 MiB, each pooled connection keeps up to 2 x 8 MiB until it closes at `pool_recycle`. The worker parent counts the connections of its pools that it closed for their size in `horsies.db.pool.oversized_evictions`: each one is a new connection at a later checkout.
 
 After a database outage, the held ends are sent again after a jitter of at most 5 seconds each, so the ends of one worker do not arrive together.
 

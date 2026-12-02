@@ -15,7 +15,10 @@
 //!   the pool is built and opens new ones when the count falls below it.
 //! - Every pool refuses PgBouncer statement pooling at its first checkout
 //!   (`pooling_check`), the session pool included.
-//! - A connection that a failure discarded runs nothing more; a dropped open
+//! - A connection that a failure discarded runs nothing more, and leaves its
+//!   pool when its guard drops: the guard takes it out of the pool and ends
+//!   its client and its driver task at once. A run whose future was dropped
+//!   before its reply discards its connection too. A dropped open
 //!   transaction discards its connection (the server rolls the transaction
 //!   back when the socket closes). A refusal with `read_only_sql_transaction`
 //!   (25006) discards its connection too: its server takes no writes, and
@@ -32,6 +35,11 @@
 //! - A pool opens and drives its connections on the runtime of the process,
 //!   or on the runtime of its checkouts ([`ConnectionHome`]): the runner
 //!   heartbeat pool, whose writer has a thread and a runtime of its own.
+//! - A connection on which a statement sent, or a result read, a payload
+//!   above the payload limit (`super::payload`) leaves its pool when its
+//!   guard drops: the guard takes it out of the pool and ends its client and
+//!   its driver task at once, so the driver's buffers are freed with them.
+//!   Inside a transaction the connection stays usable until its guard drops.
 
 use std::fmt;
 use std::num::NonZeroU32;
@@ -60,10 +68,11 @@ use super::failure::{
     StatementFailure, UnknownOutcomeCause,
 };
 use super::notice::{ConnectionNotices, NoticeSlot};
+use super::payload::{OversizedEvictions, OversizedPayload, Payload, PayloadFit, PAYLOAD_LIMIT};
 use super::pooling_check::{run_pooling_check, PoolingCheckPassed};
 use super::statement::{
-    execute_count, query_rows, run_command, AttemptError, BoundStatement, SqlScript, Stage,
-    StatementProtocol, CANCEL_GRACE, CANCEL_REQUEST_BOUND,
+    execute_count, query_rows, run_command, AttemptError, BoundStatement, LargestRow,
+    ParameterBytes, SqlScript, Stage, StatementProtocol, CANCEL_GRACE, CANCEL_REQUEST_BOUND,
 };
 use super::transaction::TransactionCommand;
 use crate::broker::migrations::proof::{InstallLockHeld, SchemaChange};
@@ -386,15 +395,15 @@ pub enum CheckoutClass {
     Reserved,
 }
 
-/// The lifecycle stage of a pooled connection, as the pool sees it.
+/// The lifecycle stage of a pooled connection, as the pool sees it. A
+/// discarded connection never goes back to its pool (`close_out_of_pool`),
+/// so the pool holds only these two.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ConnectionState {
     /// Created and not yet returned.
     New,
     /// Returned to the pool in a known state at this time.
     ReturnedAt(Instant),
-    /// Must not be handed out again; its driver task was aborted.
-    Discarded,
 }
 
 /// A pooled connection: the driver client with its statement cache, the
@@ -414,15 +423,12 @@ enum HandOut {
     AsIs,
     /// Ping it first; a failed ping replaces it.
     AfterPing,
-    /// Replace it: it was discarded after its last use.
-    Replace,
 }
 
 /// The step of a pooled connection in `state` under `idle_ping`, at `now`.
 /// Pure.
 fn hand_out(idle_ping: IdlePing, state: ConnectionState, now: Instant) -> HandOut {
     match (idle_ping, state) {
-        (_, ConnectionState::Discarded) => HandOut::Replace,
         (IdlePing::Off, ConnectionState::New | ConnectionState::ReturnedAt(_))
         | (IdlePing::AfterIdle(_), ConnectionState::New) => HandOut::AsIs,
         (IdlePing::AfterIdle(limit), ConnectionState::ReturnedAt(returned_at))
@@ -506,9 +512,6 @@ impl Manager for CoreManager {
             }
         }
         match hand_out(self.idle_ping, connection.state, Instant::now()) {
-            HandOut::Replace => Err(RecycleError::message(
-                "the connection was discarded after its last use",
-            )),
             HandOut::AsIs => Ok(()),
             HandOut::AfterPing => match connection.client.batch_execute(PING_SQL).await {
                 Ok(()) => Ok(()),
@@ -763,6 +766,9 @@ pub struct CorePool {
     /// Set once the statement-pooling check passed on this pool; a failure
     /// is not kept.
     pooling_check_passed: OnceCell<PoolingCheckPassed>,
+    /// Where the guards of this pool count the connections that left the
+    /// pool for a payload above the limit.
+    evictions: Arc<OversizedEvictions>,
 }
 
 impl CorePool {
@@ -831,6 +837,7 @@ impl CorePool {
             connect,
             gate,
             pooling_check_passed: OnceCell::new(),
+            evictions: Arc::new(OversizedEvictions::default()),
         }
     }
 
@@ -843,6 +850,21 @@ impl CorePool {
     pub(crate) fn with_loop_work(mut self, loop_work: LoopWork) -> CorePool {
         self.deadlines.loop_work = loop_work;
         self
+    }
+
+    /// The pool, counting its evictions for a payload above the limit in
+    /// `evictions`, which other pools may share. Builds nothing: no guard of
+    /// the pool exists yet.
+    pub(crate) fn counting_evictions_in(mut self, evictions: Arc<OversizedEvictions>) -> CorePool {
+        self.evictions = evictions;
+        self
+    }
+
+    /// The connections that left this pool for a payload above the limit,
+    /// with those of the pools that share its tally.
+    #[cfg(test)]
+    pub(crate) fn oversized_evictions(&self) -> u64 {
+        self.evictions.total()
     }
 
     /// The deadline of a unit of work for a caller that starts now, before
@@ -983,8 +1005,10 @@ impl CorePool {
             .await
             .map_err(|error| self.checkout_failure(error, started))?;
         let mut connection = PooledConnection {
-            object,
+            object: Some(object),
             disposition: Disposition::Discard,
+            fit: PayloadFit::WithinLimit,
+            evictions: Arc::clone(&self.evictions),
             protocol: self.plan.protocol,
             connect: Arc::clone(&self.connect),
             plan: self.plan,
@@ -1157,10 +1181,18 @@ pub(crate) enum Disposition {
 }
 
 /// A checked-out connection. Dropping it returns the connection to its pool,
-/// or discards it after a failure that left its state unknown.
+/// or takes it out of its pool and closes it: after a failure that left its
+/// state unknown, after a run that was dropped before its end, or after a
+/// payload above the limit.
 pub struct PooledConnection {
-    object: Object<CoreManager>,
+    /// The pooled connection: present from the checkout until the drop of
+    /// the guard gives it back or takes it out of the pool.
+    object: Option<Object<CoreManager>>,
     disposition: Disposition,
+    /// Whether the payloads of this checkout keep the connection in its
+    /// pool.
+    fit: PayloadFit,
+    evictions: Arc<OversizedEvictions>,
     protocol: StatementProtocol,
     connect: Arc<ConnectPlan>,
     plan: PoolPlan,
@@ -1170,7 +1202,12 @@ pub struct PooledConnection {
 }
 
 impl PooledConnection {
-    /// Runs one statement and reads every row, within `deadline`.
+    /// Runs one statement and reads every row, within `deadline`. The
+    /// parameter bytes that it sent and the largest row that it read count
+    /// toward the payload limit of the connection, whatever its outcome: a
+    /// row read before an error counts. A caller that drops the run before
+    /// it ends leaves the connection discarded, so it leaves its pool at the
+    /// drop of the guard whatever it carried.
     pub async fn query(
         &mut self,
         statement: &BoundStatement<'_>,
@@ -1180,16 +1217,28 @@ impl PooledConnection {
         self.ensure_usable(name)?;
         let bounding = self.bounding(name, deadline)?;
         self.start_run();
+        let sent = ParameterBytes::default();
+        let read = LargestRow::default();
         let outcome = run_bounded(
-            query_rows(&self.object.client, self.protocol, statement),
+            query_rows(
+                &self.pooled().client,
+                self.protocol,
+                statement,
+                &sent,
+                &read,
+            ),
             bounding,
         )
         .await;
+        self.carried(name, Payload::SentParameters(sent.encoded()));
+        self.carried(name, Payload::ReadRow(read.bytes()));
         self.settle(name, outcome)
     }
 
     /// Runs one statement and reads the count of affected rows, within
-    /// `deadline`.
+    /// `deadline`. The parameter bytes that it sent count toward the payload
+    /// limit of the connection, whatever its outcome. A caller that drops
+    /// the run before it ends leaves the connection discarded.
     pub async fn execute(
         &mut self,
         statement: &BoundStatement<'_>,
@@ -1199,11 +1248,13 @@ impl PooledConnection {
         self.ensure_usable(name)?;
         let bounding = self.bounding(name, deadline)?;
         self.start_run();
+        let sent = ParameterBytes::default();
         let outcome = run_bounded(
-            execute_count(&self.object.client, self.protocol, statement),
+            execute_count(&self.pooled().client, self.protocol, statement, &sent),
             bounding,
         )
         .await;
+        self.carried(name, Payload::SentParameters(sent.encoded()));
         self.settle(name, outcome)
     }
 
@@ -1211,7 +1262,28 @@ impl PooledConnection {
     /// probes. Statements go through [`PooledConnection::query`] and
     /// [`PooledConnection::execute`].
     pub(crate) fn client(&self) -> &tokio_postgres::Client {
-        &self.object.client
+        &self.pooled().client
+    }
+
+    /// The pooled connection of the guard.
+    ///
+    /// # Panics
+    ///
+    /// When the guard holds no connection: only its drop takes it, and no
+    /// method runs after the drop.
+    fn pooled(&self) -> &CoreConnection {
+        match &self.object {
+            Some(object) => object,
+            None => panic!("a checkout guard ran a method after its drop took its connection"),
+        }
+    }
+
+    /// The fit of the checkout after a run of `statement` that carried
+    /// `payload`. A run past the limit marks the connection to leave its
+    /// pool when the guard drops; the run's own outcome stands, and the
+    /// connection keeps running statements until then.
+    fn carried(&mut self, statement: &'static str, payload: Payload) {
+        self.fit = self.fit.after(statement, payload);
     }
 
     /// Marks the connection to be discarded when the guard drops.
@@ -1224,12 +1296,12 @@ impl PooledConnection {
     /// read after the reply belongs to this run.
     fn start_run(&mut self) {
         self.disposition = Disposition::Discard;
-        self.object.notices.clear();
+        self.pooled().notices.clear();
     }
 
     /// Refuses to send on a discarded or closed connection.
     fn ensure_usable(&mut self, statement: &'static str) -> Result<(), StatementFailure> {
-        match (self.disposition, self.object.client.is_closed()) {
+        match (self.disposition, self.pooled().client.is_closed()) {
             (Disposition::Discard, _) => Err(StatementFailure::NotSent {
                 statement,
                 cause: NotSentCause::ConnectionDiscarded,
@@ -1258,7 +1330,8 @@ impl PooledConnection {
         self.ensure_usable(name)?;
         let bounding = self.bounding(name, deadline)?;
         self.start_run();
-        let outcome = run_bounded(run_command(&self.object.client, command.sql()), bounding).await;
+        let outcome =
+            run_bounded(run_command(&self.pooled().client, command.sql()), bounding).await;
         self.settle(name, outcome)
     }
 
@@ -1274,7 +1347,7 @@ impl PooledConnection {
         self.ensure_usable(name)?;
         let bounding = self.bounding(name, deadline)?;
         self.start_run();
-        let outcome = run_bounded(run_command(&self.object.client, script.sql()), bounding).await;
+        let outcome = run_bounded(run_command(&self.pooled().client, script.sql()), bounding).await;
         self.settle(name, outcome)
     }
 
@@ -1343,7 +1416,8 @@ impl PooledConnection {
                 target: self.cancel_target(),
             },
         };
-        let outcome = run_bounded(run_command(&self.object.client, sql), Bounding::Unbounded).await;
+        let outcome =
+            run_bounded(run_command(&self.pooled().client, sql), Bounding::Unbounded).await;
         cancel.disarm();
         self.settle(name, outcome)
     }
@@ -1353,7 +1427,7 @@ impl PooledConnection {
     /// of the URL or [`CANCEL_REQUEST_BOUND`], whichever is shorter.
     fn cancel_target(&self) -> CancelTarget {
         CancelTarget {
-            token: self.object.client.cancel_token(),
+            token: self.pooled().client.cancel_token(),
             tls: self.connect.tls().clone(),
             bound: self.connect.attempt_bound().min(CANCEL_REQUEST_BOUND),
         }
@@ -1378,7 +1452,7 @@ impl PooledConnection {
         let bounding = self.bounding(name, deadline)?;
         self.start_run();
         let sql = ddl.sql();
-        let outcome = run_bounded(run_command(&self.object.client, &sql), bounding).await;
+        let outcome = run_bounded(run_command(&self.pooled().client, &sql), bounding).await;
         self.settle(name, outcome)
     }
 
@@ -1419,7 +1493,7 @@ impl PooledConnection {
     ) -> Result<T, StatementFailure> {
         match outcome {
             BoundedOutcome::Completed(Ok(value)) => {
-                let answer = success_reply(statement, value, self.object.notices.read());
+                let answer = success_reply(statement, value, self.pooled().notices.read());
                 self.disposition = match answer {
                     Ok(_) => Disposition::Reusable,
                     Err(_) => Disposition::Discard,
@@ -1437,7 +1511,7 @@ impl PooledConnection {
                 result: Ok(value), ..
             } => {
                 self.discard();
-                success_reply(statement, value, self.object.notices.read())
+                success_reply(statement, value, self.pooled().notices.read())
             }
             BoundedOutcome::CompletedAfterCancel {
                 result: Err(attempt),
@@ -1512,7 +1586,7 @@ impl PooledConnection {
             }
             (Stage::Run, _, _) => {
                 self.discard();
-                let cause = match self.object.client.is_closed() {
+                let cause = match self.pooled().client.is_closed() {
                     true => UnknownOutcomeCause::ConnectionLost(attempt.error),
                     false => UnknownOutcomeCause::DriverFailed(attempt.error),
                 };
@@ -1551,18 +1625,57 @@ fn session_after_refusal(code: &SqlState) -> SessionAfterRefusal {
     }
 }
 
+/// Back to the pool or taken out of it, by the disposition of the last run
+/// and the fit of the checkout:
+///
+/// | Disposition | Fit | Drop |
+/// |---|---|---|
+/// | `Reusable` | `WithinLimit` | back to the pool, with the check-in time |
+/// | `Reusable` | `EvictOnReturn` | out of the pool now ([`close_out_of_pool`]); counted |
+/// | `Discard` | either | out of the pool now; not counted (the failure, or the drop of a run before its end, discarded it) |
 impl Drop for PooledConnection {
     fn drop(&mut self) {
-        match self.disposition {
-            Disposition::Reusable => {
-                self.object.state = ConnectionState::ReturnedAt(Instant::now());
+        let Some(mut object) = self.object.take() else {
+            return;
+        };
+        match (self.disposition, self.fit) {
+            (Disposition::Reusable, PayloadFit::WithinLimit) => {
+                object.state = ConnectionState::ReturnedAt(Instant::now());
             }
-            Disposition::Discard => {
-                self.object.driver.abort();
-                self.object.state = ConnectionState::Discarded;
+            (Disposition::Reusable, PayloadFit::EvictOnReturn(oversized)) => {
+                close_out_of_pool(object);
+                self.evictions.count_one();
+                log_eviction(self.plan.role, oversized);
+            }
+            (Disposition::Discard, PayloadFit::WithinLimit | PayloadFit::EvictOnReturn(_)) => {
+                close_out_of_pool(object);
             }
         }
     }
+}
+
+/// Takes `object` out of its pool and ends its driver task and its client
+/// now, with the buffers of both. The pool counts one connection less, so
+/// a later checkout opens a new one; nothing goes back to the idle queue.
+fn close_out_of_pool(object: Object<CoreManager>) {
+    let connection = Object::take(object);
+    connection.driver.abort();
+    drop(connection);
+}
+
+/// The log line of a connection that left its pool for its payload.
+fn log_eviction(role: PoolRole, oversized: OversizedPayload) {
+    let OversizedPayload { statement, payload } = oversized;
+    let limit = PAYLOAD_LIMIT.size_bytes();
+    tracing::debug!(
+        target: LOG_TARGET,
+        role = %role,
+        statement,
+        bytes = oversized.size_bytes(),
+        limit,
+        "a {role} pool connection closed on return: statement {statement} carried {payload}, \
+         above the limit of {limit} bytes",
+    );
 }
 
 /// What a success reply of `statement` means, by the notice slot read after
@@ -1733,6 +1846,9 @@ where
         }
     }
 }
+
+#[cfg(test)]
+mod eviction_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1931,10 +2047,6 @@ mod tests {
             ),
             HandOut::AfterPing
         );
-        assert_eq!(
-            hand_out(IdlePing::EveryCheckout, ConnectionState::Discarded, at_once),
-            HandOut::Replace
-        );
     }
 
     #[test]
@@ -1962,10 +2074,6 @@ mod tests {
             hand_out(ping, ConnectionState::New, returned_at),
             HandOut::AsIs
         );
-        assert_eq!(
-            hand_out(ping, ConnectionState::Discarded, returned_at),
-            HandOut::Replace
-        );
     }
 
     #[test]
@@ -1983,10 +2091,6 @@ mod tests {
         assert_eq!(
             hand_out(IdlePing::Off, ConnectionState::New, later),
             HandOut::AsIs
-        );
-        assert_eq!(
-            hand_out(IdlePing::Off, ConnectionState::Discarded, later),
-            HandOut::Replace
         );
     }
 
