@@ -368,3 +368,70 @@ find = '''            held: int | ExpositionRefused = 0'''
 replace = '''            held: int | ExpositionRefused = ExpositionRefused(cause='no sample')'''
 command = '''uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier2/tests_unit/test_held_ends.py -k "declared_gauge_without_sample_reads_zero" -q'''
 expect = "fail"
+
+# ---- Python codec boundary: the refusals of six defects ----
+# Each mutation turns one refusal off. The listed tests must fail.
+
+[[check]]
+id = "codec-parse-error-text-not-always-depth"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''        case str() if parse_error.startswith(_PARSE_DEPTH_ERROR_PREFIX):'''
+replace = '''        case str() if True:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestParseErrorText::test_a_number_out_of_range_names_the_parse_error -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-dataclass-init-false-refused"
+file = "clients/python/horsies/core/codec/signature_check.py"
+find = '''        if not field.init:'''
+replace = '''        if False:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_signature_check.py::TestWireShapesNoValueCanCross -k init_false -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-dataclass-value-compared-at-read-back"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''    if compared_field is not None and held != read:'''
+replace = '''    if False:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestDataclassValuesCompared -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-dataclass-list-length-compared-at-read-back"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''        if compared_field is not None and len(held_items) != len(read_items):'''
+replace = '''        if False:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestDataclassValuesCompared::test_a_post_init_that_changes_a_list_length_is_found -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-fence-reads-the-wire-fields"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''            if field_name not in wire_names:'''
+replace = '''            if field_name.startswith('_'):'''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestFenceReadsTheWireFields -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-serializer-setting-that-writes-a-number-refused"
+file = "clients/python/horsies/core/codec/signature_check.py"
+find = '''        if isinstance(value, str) and value in refused_values:'''
+replace = '''        if False:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_signature_check.py::TestWireShapesNoValueCanCross -k serializer_setting_that_writes -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-computed-field-types-walked"
+file = "clients/python/horsies/core/codec/signature_check.py"
+find = '''    for field_name, computed_info in model_cls.model_computed_fields.items():'''
+replace = '''    for field_name, computed_info in {}.items():'''
+command = '''cd clients/python && uv run pytest tests/unit/test_signature_check.py::TestWireShapesNoValueCanCross::test_computed_field_returning_bytes_rejected -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-adapter-key-keeps-member-order"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''    cache_key = (expected_type, key)'''
+replace = '''    cache_key = expected_type'''
+command = '''cd clients/python && uv run pytest tests/unit/test_typed_codec.py::TestAdapterCache -q'''
+expect = "fail"

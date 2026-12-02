@@ -36,7 +36,14 @@ from typing import (
 )
 
 import pytest
-from pydantic import BaseModel, Field, TypeAdapter, ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    TypeAdapter,
+    ValidationError,
+    computed_field,
+)
 
 from horsies.core.codec.json_value import JsonValue
 from horsies.core.codec.signature_check import (
@@ -930,3 +937,116 @@ class TestMissingAnnotations:
         _check(f)  # pyright: ignore[reportUnknownArgumentType]
 
 
+
+
+# ---------------------------------------------------------------------------
+# Wire shapes that no value can cross
+# ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass
+class _WithInitFalse:
+    name: str
+    count: int = dataclasses.field(default=0, init=False)
+
+
+@dataclasses.dataclass
+class _WithPlainDefault:
+    name: str
+    count: int = dataclasses.field(default=0)
+
+
+class _TemporalSeconds(BaseModel):
+    model_config = ConfigDict(ser_json_temporal='seconds')
+    ts: datetime.datetime
+
+
+class _TemporalMilliseconds(BaseModel):
+    model_config = ConfigDict(ser_json_temporal='milliseconds')
+    ts: datetime.datetime
+
+
+class _TimedeltaFloat(BaseModel):
+    model_config = ConfigDict(ser_json_timedelta='float')
+    span: datetime.timedelta
+
+
+class _TemporalIso(BaseModel):
+    model_config = ConfigDict(
+        ser_json_temporal='iso8601', ser_json_timedelta='iso8601',
+    )
+    ts: datetime.datetime
+    span: datetime.timedelta
+
+
+@dataclasses.dataclass
+class _DataclassTemporalSeconds:
+    __pydantic_config__ = ConfigDict(ser_json_temporal='seconds')
+    ts: datetime.datetime
+
+
+class _ComputedBytes(BaseModel):
+    name: str
+
+    @computed_field
+    @property
+    def raw(self) -> bytes:
+        return b'abc'
+
+
+class _ComputedInt(BaseModel):
+    name: str
+
+    @computed_field
+    @property
+    def size(self) -> int:
+        return len(self.name)
+
+
+class TestWireShapesNoValueCanCross:
+    def test_dataclass_init_false_field_rejected_as_argument(self) -> None:
+        def f(*, m: _WithInitFalse) -> Result[int, TaskError]: ...
+        with pytest.raises(SignatureValidationError, match=r'_WithInitFalse\.count'):
+            _check(f)
+
+    def test_dataclass_init_false_field_rejected_as_return(self) -> None:
+        def f() -> Result[_WithInitFalse, TaskError]: ...
+        with pytest.raises(SignatureValidationError, match='init=False'):
+            _check(f)
+
+    def test_dataclass_with_a_plain_default_accepted(self) -> None:
+        def f(*, m: _WithPlainDefault) -> Result[_WithPlainDefault, TaskError]: ...
+        _check(f)
+
+    @pytest.mark.parametrize(
+        ('model', 'setting'),
+        [
+            (_TemporalSeconds, 'ser_json_temporal'),
+            (_TemporalMilliseconds, 'ser_json_temporal'),
+            (_TimedeltaFloat, 'ser_json_timedelta'),
+            (_DataclassTemporalSeconds, 'ser_json_temporal'),
+        ],
+    )
+    def test_serializer_setting_that_writes_a_number_rejected(
+        self, model: type, setting: str,
+    ) -> None:
+        def f() -> None: ...
+        f.__annotations__ = {'return': Result[model, TaskError]}
+        with pytest.raises(SignatureValidationError, match=setting):
+            _check(f)
+
+    def test_serializer_settings_at_their_default_accepted(self) -> None:
+        def f() -> Result[_TemporalIso, TaskError]: ...
+        _check(f)
+
+    def test_computed_field_returning_bytes_rejected(self) -> None:
+        def f() -> Result[_ComputedBytes, TaskError]: ...
+        with pytest.raises(
+            SignatureValidationError,
+            match="BaseModel computed field '_ComputedBytes.raw'",
+        ):
+            _check(f)
+
+    def test_computed_field_returning_int_accepted(self) -> None:
+        def f() -> Result[_ComputedInt, TaskError]: ...
+        _check(f)

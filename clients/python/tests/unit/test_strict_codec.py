@@ -486,6 +486,125 @@ class TestLostFields:
         walk.assert_called_once()
 
 
+@dataclasses.dataclass
+class CountedByHand:
+    name: str
+    count: int = dataclasses.field(default=0, init=False)
+
+
+@dataclasses.dataclass
+class Doubled:
+    size: int
+
+    def __post_init__(self) -> None:
+        self.size = self.size * 2
+
+
+@dataclasses.dataclass
+class Padded:
+    items: list[int]
+
+    def __post_init__(self) -> None:
+        self.items = [*self.items, 0]
+
+
+@dataclasses.dataclass
+class Kept:
+    size: int
+    label: str = 'x'
+
+    def __post_init__(self) -> None:
+        self.label = self.label.strip()
+
+
+@dataclasses.dataclass
+class OpenPayload:
+    name: str
+    _data: JsonValue = None
+
+
+@pytest.mark.unit
+class TestDataclassValuesCompared:
+    def test_a_field_that_the_constructor_does_not_take_is_found(self) -> None:
+        value = CountedByHand(name='a')
+        value.count = 7
+
+        result = encode_and_read_back(value, CountedByHand)
+
+        assert is_err(result)
+        assert isinstance(result.err_value, FieldsLost)
+        assert 'CountedByHand.count' in result.err_value.detail
+
+    def test_a_post_init_that_changes_a_field_is_found(self) -> None:
+        result = encode_and_read_back(Doubled(size=3), Doubled)
+
+        assert is_err(result)
+        assert isinstance(result.err_value, FieldsLost)
+        assert 'Doubled.size' in result.err_value.detail
+
+    def test_a_post_init_that_changes_a_list_length_is_found(self) -> None:
+        result = encode_and_read_back(Padded(items=[1]), Padded)
+
+        assert is_err(result)
+        assert isinstance(result.err_value, FieldsLost)
+        assert 'Padded.items' in result.err_value.detail
+
+    def test_a_post_init_that_keeps_every_field_is_accepted(self) -> None:
+        result = encode_and_read_back(Kept(size=3, label=' x '), Kept)
+
+        assert is_ok(result)
+        assert result.ok_value.decoded == Kept(size=3, label='x')
+
+    def test_the_detail_holds_no_value(self) -> None:
+        result = encode_and_read_back(Doubled(size=31337), Doubled)
+
+        assert is_err(result)
+        assert isinstance(result.err_value, FieldsLost)
+        assert '62674' not in result.err_value.detail
+
+
+@pytest.mark.unit
+class TestFenceReadsTheWireFields:
+    @pytest.mark.parametrize('data', [b'xy', decimal.Decimal('1.1'), (1, 2)])
+    def test_a_json_value_field_with_a_leading_underscore_is_fenced(
+        self, data: object,
+    ) -> None:
+        result = encode_and_read_back(OpenPayload(name='a', _data=data), OpenPayload)  # type: ignore[arg-type]
+
+        assert is_err(result)
+        assert isinstance(result.err_value, EncodeRefused)
+        assert isinstance(result.err_value.cause, StrictJsonError)
+
+    def test_native_json_in_that_field_is_accepted(self) -> None:
+        result = encode_and_read_back(
+            OpenPayload(name='a', _data={'k': [1, 'v']}), OpenPayload,
+        )
+
+        assert is_ok(result)
+
+
+@pytest.mark.unit
+class TestParseErrorText:
+    def test_a_number_out_of_range_names_the_parse_error(self) -> None:
+        result = encode_and_read_back(10**4300, int)
+
+        assert is_err(result)
+        assert isinstance(result.err_value, ReadBackRefused)
+        text = str(result.err_value.cause)
+        assert 'nested deeper' not in text
+        assert 'number out of range' in text
+
+    def test_the_depth_limit_keeps_the_depth_text(self) -> None:
+        deepest: Any = 0
+        for _ in range(MAX_TYPED_JSON_DEPTH + 1):
+            deepest = [deepest]
+
+        with pytest.raises(ValueValidationError) as caught:
+            decode_value(deepest, Any)
+
+        assert f'nested deeper than {MAX_TYPED_JSON_DEPTH} levels' in str(caught.value)
+
+
 def _mock_app() -> MagicMock:
     app = MagicMock()
     app.config.queue_mode.name = 'DEFAULT'
