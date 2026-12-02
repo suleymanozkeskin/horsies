@@ -54,6 +54,7 @@ import {
   type TemporalReadRefused,
 } from "./temporal-text.ts";
 import { tupleItem, tupleLength } from "./tuple-items.ts";
+import { measuredUserCode } from "./user-code.ts";
 import { isLiteralType, unionRefusal } from "./union.ts";
 import { isBigint, isBoolean, isNumber, isString, isUuidText, setOwn } from "./values.ts";
 
@@ -256,7 +257,7 @@ function decodeConverted(
     return stored;
   }
 
-  const value = kind.decode(stored.value);
+  const value = measuredUserCode(() => kind.decode(stored.value));
 
   return value.ok
     ? value
@@ -273,7 +274,7 @@ function decodeChecked(kind: CheckedKind, node: TreeValue, path: string, depth: 
 
   switch (form) {
     case "worker": {
-      const checked = kind.check(value.value);
+      const checked = measuredUserCode(() => kind.check(value.value));
 
       return checked.ok
         ? value
@@ -581,7 +582,7 @@ function filledDefault(fallback: DefaultText, kind: Kind, path: string, level: n
     case "stored":
       return decodeNode(kind, readTree(fallback.text), path, level, "worker");
     case "computed": {
-      const text = fallback.compute();
+      const text = measuredUserCode(() => fallback.compute());
       const detail = text.ok ? "" : `the default function gave a value that does not encode: ${refusalText(text.error)}`;
 
       return text.ok ? decodeNode(kind, readTree(text.value), path, level, "worker") : refuse("DefaultRefused", path, detail);

@@ -1438,8 +1438,9 @@ impl PollWatch {
     }
 
     /// The `loop_blocked` frame of a host loop that has not turned for
-    /// `blocked_ms`. The culprit is the run of the held task while that run
-    /// is in flight on a seat; else no run is named.
+    /// `blocked_ms`, not counting the end-path time that the host
+    /// bracketed. The culprit is the run of the held task while that run is
+    /// in flight on a seat; else no run is named.
     pub(super) fn host_loop_frame(&self, blocked_ms: u64, culprit: HostCulprit) -> ChildFrame {
         let culprit = match culprit {
             HostCulprit::Unknown => LoopCulprit::Unknown,

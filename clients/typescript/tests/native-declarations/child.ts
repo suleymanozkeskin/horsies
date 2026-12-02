@@ -40,6 +40,10 @@ export const cancelStateMatches: SameFunction<typeof Generated.runCancelStateOf,
 export const registerSpawnMatches: SameFunction<typeof Generated.registerSpawn, ChildAddon["registerSpawn"]> = true;
 export const endSpawnMatches: SameFunction<typeof Generated.endSpawn, ChildAddon["endSpawn"]> = true;
 export const loopTurnedMatches: SameFunction<typeof Generated.loopTurned, ChildAddon["loopTurned"]> = true;
+export const endPathEnterMatches: SameFunction<typeof Generated.endPathEnter, ChildAddon["endPathEnter"]> = true;
+export const endPathLeaveMatches: SameFunction<typeof Generated.endPathLeave, ChildAddon["endPathLeave"]> = true;
+export const userCodeEnterMatches: SameFunction<typeof Generated.userCodeEnter, ChildAddon["userCodeEnter"]> = true;
+export const userCodeLeaveMatches: SameFunction<typeof Generated.userCodeLeave, ChildAddon["userCodeLeave"]> = true;
 export const loopHoldMatches: SameFunction<typeof Generated.loopHold, ChildAddon["loopHold"]> = true;
 export const loopReleaseMatches: SameFunction<typeof Generated.loopRelease, ChildAddon["loopRelease"]> = true;
 export const endAtMemoryLimitMatches: SameFunction<typeof Generated.endAtMemoryLimit, ChildAddon["endAtMemoryLimit"]> = true;

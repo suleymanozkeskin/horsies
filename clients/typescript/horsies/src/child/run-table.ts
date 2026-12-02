@@ -52,6 +52,12 @@ export interface LoopMarks {
   hold(taskId: string): LoopHolder;
   /** Put back `holder`, which a `hold` gave. */
   restore(holder: LoopHolder): void;
+  /**
+   * Run `work`, the synchronous end path of a returned result (encode, read-back, the copy of the text), so that its
+   * time is not charged to the block. A user callback that `work` runs through `measuredUserCode` is still charged.
+   * The bracket closes when `work` ends, also when it throws; `work` must not yield to the loop.
+   */
+  endPath<T>(work: () => T): T;
 }
 
 /** The facts of one run, from the core's `runBody` post. */

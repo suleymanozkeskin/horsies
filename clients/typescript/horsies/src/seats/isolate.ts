@@ -169,6 +169,7 @@ const NO_RUN: LoopHolder = Object.freeze({ kind: "noRun" });
 const NO_LOOP_MARKS: LoopMarks = Object.freeze({
   hold: (): LoopHolder => NO_RUN,
   restore: (): void => undefined,
+  endPath: <T>(work: () => T): T => work(),
 });
 
 /** The runs of one seat: at most one at a time. */

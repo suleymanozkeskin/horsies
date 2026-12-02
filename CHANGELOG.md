@@ -86,6 +86,25 @@ and there is no migration contract between pre-1.0 versions.
   on the loop and can delay a deadline in the child; for large results, use
   `ISOLATED`.
 
+- **TypeScript: the encode of a returned result no longer counts toward
+  the block limit of a shared async child.** After a body returned, the
+  child encoded the value, read it back, and copied its text into the core
+  on the JavaScript thread. For a large result the loop did not turn for
+  that time, and the loop watch could report it as `TASK_BLOCKED_LOOP`
+  (`NEIGHBOUR_BLOCKED_LOOP` for the other runs of the child) and the worker
+  killed the child. Now the child marks the encode, the read-back and the
+  copy of the text as end-path work, and the watch leaves its time out of
+  the block. A `conversion`, a `checked` rule or a default function of the
+  result kind runs inside that work and stays counted, also when it calls
+  the codec itself. The same holds for the copy of a result that a
+  `SHARED_THREAD` seat sent to the main thread. The receive of that
+  message (the structured clone, which Node runs before any JavaScript)
+  is not marked and still counts. A turn of the loop while
+  such a mark is open, and a mark that is not paired, end the child as a
+  defect of the package. The loop still does not turn while the encode
+  runs, the stored text and the deadline rule are unchanged, and the
+  deadline still covers the encode.
+
 - **Breaking: `RELEASE_LINE_ADVANCED` is removed; every call gives
   `RELEASE_LINE_NEWER` or `RELEASE_LINE_SUPERSEDED` (Python, Rust,
   TypeScript).** A send, a workflow start, a send in the caller's

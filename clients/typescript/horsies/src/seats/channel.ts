@@ -8,6 +8,9 @@
 // - A defect of the package in the isolate follows the defect rule of a worker process: the channel sends it to the
 //   main thread of the child (`defect`), which aborts the child; then the isolate throws. A `run` before the serve, a
 //   message outside the protocol, and any throw while the channel handles a message are such defects.
+// - A result that the channel posts is received on the main thread by the structured clone of Node, before any
+//   JavaScript of the main thread runs. No bracket of the loop watch can wrap that clone: its time counts toward the
+//   block limit of the main thread. Only the copy of the text into the core, which follows, is bracketed.
 // - Another worker thread has no channel and no core.
 
 import { isMainThread, parentPort, workerData } from "node:worker_threads";

@@ -149,6 +149,7 @@ Rules of `SHARED_ASYNC`:
 
 - The runs of a shared async child share one event loop. A body stops at its deadline only where it passes `runtime.signal` to the call that it awaits. A body whose libraries take no signal runs on past its deadline. Declare such a task `ISOLATED`: at the deadline the worker kills its child. See [Cancellation](/horsies/typescript/tasks/cancellation/).
 - Keep CPU work out of `SHARED_ASYNC`: it blocks the loop of every run of the child. A block of the loop ends the child; see [A Blocked Event Loop](/horsies/workers/shared-async-tasks/#a-blocked-event-loop).
+- The encode of the value that a body returns, its read-back and the copy of its text into the core run after the body returned. They are not task code: their time does not count toward the block limit, at any result size. They still hold the loop while they run, and the deadline still covers them. A `conversion`, a `checked` rule or a default function of the result kind is task code: its time counts toward the block limit, also while it runs inside the encode.
 - On Node, the child names the run that blocks the loop, also after its first `await`. On Bun, a block after the body's first `await` names no run: each run of the child before its deadline takes the crash path.
 
 ### Custom Queues

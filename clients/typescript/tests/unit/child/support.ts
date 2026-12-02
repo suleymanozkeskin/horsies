@@ -9,6 +9,7 @@ import { maxRetriesFromCore } from "../../../horsies/src/child/retry-budget.ts";
 import { type LoopHolder, type LoopMarks, type RunNative, RunTable } from "../../../horsies/src/child/run-table.ts";
 import { type RunControls, taskRuntimeOf, type TaskRuntime } from "../../../horsies/src/child/runtime.ts";
 import { StateValues } from "../../../horsies/src/child/state.ts";
+import { withUserCodeScope } from "../../../horsies/src/codec/user-code.ts";
 import { jsonTextCheckedByCore } from "../../../horsies/src/codec/json-text.ts";
 import { compileContract } from "../../../horsies/src/contract/compile.ts";
 import { type TaskId, taskIdFromCore } from "../../../horsies/src/contract/ids.ts";
@@ -51,7 +52,32 @@ export class FakeRunNative implements RunNative {
 /** Loop marks that record each mark, and keep the holder in force as the child's marks do. */
 export class RecordingMarks implements LoopMarks {
   readonly marks: string[] = [];
+  /** The end-path brackets and the user-code brackets inside them, in order; apart from the holder marks. */
+  readonly spans: string[] = [];
   #current: LoopHolder = { kind: "noRun" };
+
+  endPath<T>(work: () => T): T {
+    this.spans.push("endPathEnter");
+
+    try {
+      return withUserCodeScope(
+        {
+          measured: <U>(call: () => U): U => {
+            this.spans.push("userCodeEnter");
+
+            try {
+              return call();
+            } finally {
+              this.spans.push("userCodeLeave");
+            }
+          },
+        },
+        work,
+      );
+    } finally {
+      this.spans.push("endPathLeave");
+    }
+  }
 
   hold(taskId: string): LoopHolder {
     const before = this.#current;
@@ -120,6 +146,7 @@ export async function adapterRun(
   implementation: ImplementationParts,
   inputJson: string,
   cancel?: CancelCauseName,
+  marks: RecordingMarks = new RecordingMarks(),
 ): Promise<{
   readonly outcome: StoredBodyOutcome;
   readonly observation: RecordingObservation;
@@ -131,7 +158,6 @@ export async function adapterRun(
     assert.fail(`the test contract does not compile: ${compiled.error.map((refused) => refused.detail).join("; ")}`);
   }
 
-  const marks = new RecordingMarks();
   const observation = new RecordingObservation();
   const { table, controls, runKey } = tableRun(new FakeRunNative(), marks);
 

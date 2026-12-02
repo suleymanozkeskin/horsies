@@ -15,6 +15,7 @@ import type { JsonText } from "./json-text.ts";
 import { decodeValue } from "./reader.ts";
 import { encodeRefused, type EncodeRefused, entryPath, itemPath, memberPath, refusalText } from "./refusal.ts";
 import { tupleItem } from "./tuple-items.ts";
+import { measuredUserCode } from "./user-code.ts";
 import { isArray, isPlainObject, isString, setOwn } from "./values.ts";
 
 type Viewed = Result<unknown, EncodeRefused>;
@@ -182,7 +183,7 @@ function filledDefault(kind: Kind, fallback: DefaultText, path: string): Viewed 
     case "stored":
       return readDefault(kind, fallback.text, path);
     case "computed": {
-      const text = fallback.compute();
+      const text = measuredUserCode(() => fallback.compute());
       const detail = text.ok ? "" : `the default function gave a value that does not encode: ${refusalText(text.error)}`;
 
       return text.ok ? readDefault(kind, text.value, path) : err(encodeRefused("DefaultRefused", path, detail));

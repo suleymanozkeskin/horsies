@@ -29,6 +29,7 @@ import { unreachable } from "../wire/unreachable.ts";
 const NO_LOOP_MARKS: LoopMarks = Object.freeze({
   hold: (): LoopHolder => NO_HOLDER,
   restore: (): void => undefined,
+  endPath: <T>(work: () => T): T => work(),
 });
 
 const NO_HOLDER: LoopHolder = Object.freeze({ kind: "noRun" });

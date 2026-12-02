@@ -667,6 +667,153 @@ command = 'cargo test -p horsies --lib -- task::end_path_tests::the_encode_of_a_
 expect = "fail"
 timeout_minutes = 45
 
+# ---- Host loop: the end path of a returned result leaves the block measure (TypeScript child) ----
+# Each mutation below removes one rule of the record of spans in `HostLoop` or of its brackets in the
+# TypeScript package. Rust tests use a clock that the test sets; the TypeScript tests use a model of the
+# same span stack on a clock that the test moves.
+
+[[check]]
+id = "host-loop-end-path-time-is-charged"
+file = "core/src/worker/executor/child_host/event_loop.rs"
+find = '''        self.now_ms
+            .saturating_sub(turn_ms)
+            .saturating_sub(self.excluded_ms)'''
+replace = '''        self.now_ms.saturating_sub(turn_ms)'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::event_loop::tests::an_end_path_span_longer_than_the_limit_gives_no_report worker::executor::child_host::event_loop::tests::task_code_and_end_path_time_in_one_turn_are_charged_apart worker::executor::child_host::event_loop::tests::eight_ends_in_one_turn_give_no_report'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "host-loop-open-span-takes-samples"
+file = "core/src/worker/executor/child_host/event_loop.rs"
+find = '''            ExcludedSpan::Open => {}
+            ExcludedSpan::NotOpen => self.samples = with_sample(self.samples, read.holder),'''
+replace = '''            ExcludedSpan::Open | ExcludedSpan::NotOpen => {
+                self.samples = with_sample(self.samples, read.holder)
+            }'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::event_loop::tests::a_pass_during_an_open_end_path_span_takes_no_sample --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "host-loop-callback-time-is-excluded"
+file = "core/src/worker/executor/child_host/event_loop.rs"
+find = '                SpanMode::Measured => {}'
+replace = '''                SpanMode::Measured => {
+                    self.excluded_ms = self
+                        .excluded_ms
+                        .saturating_add(now_ms.saturating_sub(innermost.segment_start_ms));
+                }'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::event_loop::tests::a_user_callback_inside_the_end_path_is_charged worker::executor::child_host::event_loop::tests::a_callback_that_calls_the_codec_stays_charged worker::executor::child_host::event_loop::tests::a_user_callback_outside_an_end_path_is_charged'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "host-loop-outer-span-keeps-its-start"
+file = "core/src/worker/executor/child_host/event_loop.rs"
+find = '''        if let Some(below) = self.open.last_mut() {
+            below.segment_start_ms = now_ms;
+        }'''
+replace = '''        let _ = self.open.last_mut();'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::event_loop::tests::a_user_callback_inside_the_end_path_is_charged worker::executor::child_host::event_loop::tests::a_callback_that_calls_the_codec_stays_charged'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "host-loop-span-closes-in-two-steps"
+file = "core/src/worker/executor/child_host/event_loop.rs"
+find = '''        let now_ms = self.clock.now_ms();
+        record.spans.leave(mode, now_ms)
+    }'''
+replace = '''        let now_ms = self.clock.now_ms();
+        let segment = record.spans.open.last().copied();
+        record.spans.open.pop();
+        drop(record);
+        let _ = self.clock.now_ms();
+        let mut record = self.lock_record();
+        if let Some(OpenSpan {
+            mode: SpanMode::Excluded,
+            segment_start_ms,
+        }) = segment
+        {
+            record.spans.excluded_ms += now_ms.saturating_sub(segment_start_ms);
+        }
+        Ok(())
+    }'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::event_loop::tests::a_read_during_the_close_of_a_span_never_sees_half_a_close --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "host-loop-turn-stores-in-two-steps"
+file = "core/src/worker/executor/child_host/event_loop.rs"
+find = '        record.last_turn_ms = self.clock.now_ms();'
+replace = '''        drop(record);
+        let now_ms = self.clock.now_ms();
+        self.lock_record().last_turn_ms = now_ms;'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::event_loop::tests::a_read_during_a_turn_sees_the_turn_and_its_restart_together --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "host-loop-open-span-hides-a-block-past-the-limit"
+file = "core/src/worker/executor/child_host/event_loop.rs"
+find = '        let turn = read.last_turn_ms.max(self.started_ms);'
+replace = '''        if read.excluded_span == ExcludedSpan::Open {
+            return HostPass::NoReport;
+        }
+        let turn = read.last_turn_ms.max(self.started_ms);'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::event_loop::tests::a_pass_in_an_open_span_at_the_limit_reports_the_block --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-user-code-bracket-dropped"
+file = "clients/typescript/horsies/src/codec/user-code.ts"
+find = '      return slot.scope.measured(call);'
+replace = '      return call();'
+command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && node --test tests/unit/child/end-path-brackets.test.ts'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-end-path-not-entered"
+file = "clients/typescript/horsies/src/child/loop-marks.ts"
+find = '''        () => {
+          native.endPathEnter();
+        },'''
+replace = '''        () => undefined,'''
+command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && node --test tests/unit/child/end-path-brackets.test.ts'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-body-end-path-not-bracketed"
+file = "clients/typescript/horsies/src/child/body.ts"
+find = '  return run.marks.endPath(() => outcomeOfResult(run, result));'
+replace = '  return outcomeOfResult(run, result);'
+command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && node --test tests/unit/child/end-path-brackets.test.ts'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-err-data-encoded-outside-end-path"
+file = "clients/typescript/horsies/src/child/body.ts"
+find = '  return data === undefined ? { kind: "none" } : { kind: "given", value: data };'
+replace = '  return data === undefined ? { kind: "none" } : { kind: "given", value: JSON.parse(errorDataText(data).text) };'
+command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && node --test tests/unit/child/end-path-brackets.test.ts'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-settle-copy-not-bracketed"
+file = "clients/typescript/horsies/src/child/serve.ts"
+find = '        settledOnce(serve.marks.endPath(() => serve.native.settleBodyValue(runKey, outcome.json)));'
+replace = '        settledOnce(serve.native.settleBodyValue(runKey, outcome.json));'
+command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && node --test tests/unit/child/end-path-brackets.test.ts'
+expect = "fail"
+timeout_minutes = 45
+
 [[check]]
 id = "loop-measure-excluded-time-is-not-charged"
 file = "clients/python/horsies/core/worker/loop_watchdog.py"
@@ -971,6 +1118,8 @@ env = { PYTHONPATH = "." }
 
 [[check]]
 id = "l49-parent-memory-is-the-last-reading-before-the-repoint"
+
+id = "l49-parent-memory-holding-is-the-last-reading-before-repoint"
 file = "faults/tier2/harness/l49_observe.py"
 find = '''_point(holding[-1], baseline_bytes) if holding else ParentMemoryPointNotSampled()'''
 replace = '''_point(max(holding, key=_by_value), baseline_bytes) if holding else ParentMemoryPointNotSampled()'''
