@@ -1542,6 +1542,10 @@ jobs:
       max-parallel: 16
       matrix: ${{ fromJSON(needs.fault-plan.outputs.matrix) }}
     steps:
+      # The start of the window of the kernel log kept after the rows ran.
+      - name: Record the job start
+        run: echo "FAULT_JOB_START=$(date -u '+%Y-%m-%d %H:%M:%S UTC')" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.resolve.outputs.sha }}
@@ -1654,6 +1658,22 @@ jobs:
             command+=("/workspace/${target}")
           done
           docker compose -f "${compose_file}" run --rm runner "${command[@]}"
+
+      # A memory-cgroup OOM kill leaves its victims only in the kernel log of
+      # the runner. The step is bounded and never fails the job.
+      - name: Keep the runner kernel log of the job
+        if: ${{ always() }}
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          FAULT_TIER: ${{ matrix.tier }}
+        run: |
+          mkdir -p "faults/${FAULT_TIER}/out"
+          kernel_log="faults/${FAULT_TIER}/out/kernel.log"
+          timeout 60 sudo journalctl --dmesg --since "${FAULT_JOB_START}" --no-pager > "${kernel_log}" 2>&1 \
+            || timeout 60 sudo dmesg -T > "${kernel_log}" 2>&1 \
+            || echo "kernel log unavailable" > "${kernel_log}"
+          echo "kernel log lines: $(wc -l < "${kernel_log}"); Killed process lines: $(grep -c 'Killed process' "${kernel_log}" || true)"
 
       - name: Judge the fault rows
         if: ${{ always() }}

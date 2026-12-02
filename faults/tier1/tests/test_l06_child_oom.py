@@ -89,6 +89,10 @@ from faults.tier1.harness.public_api import (
 from faults.tier1.harness.report import RowRecord
 from faults.tier1.harness.verdicts import (
     HttpProbeOutcome,
+    OomKillCounter,
+    OomKillCounterNotReadAfterStop,
+    OomKillCounterRead,
+    oom_kill_counter_text,
     HttpProbeResult,
     L6IsolatedRowObservation,
     L6IsolatedSubcaseObservation,
@@ -205,7 +209,7 @@ class _OomPollResult:
     worker_exit_code: int | None
     docker_state_oom_killed: bool
     watchdog_triggered: bool
-    oom_kill_delta: int
+    oom_kill: OomKillCounter
     oom_group_kill_delta: int
     livez_ok_count: int
     livez_non_200_count: int
@@ -723,6 +727,13 @@ async def _refresh_terminal_handles(
             terminal_times_s[tid] = round(time.monotonic() - t_go, 3)
 
 
+def _oom_kill_counter(peak_delta: int, *, container_stopped: bool) -> OomKillCounter:
+    """Type the sampled ``oom_kill`` growth. A stopped container with no growth read is ``NotReadAfterStop``. Pure."""
+    if container_stopped and peak_delta < 1:
+        return OomKillCounterNotReadAfterStop()
+    return OomKillCounterRead(delta=peak_delta)
+
+
 async def _poll_oom_until_terminal_or_stop(
     fault_env: FaultEnv,
     *,
@@ -789,7 +800,7 @@ async def _poll_oom_until_terminal_or_stop(
         worker_exit_code=exit_code,
         docker_state_oom_killed=docker_oom,
         watchdog_triggered=watchdog_fired,
-        oom_kill_delta=peak_kill,
+        oom_kill=_oom_kill_counter(peak_kill, container_stopped=not running_ok),
         oom_group_kill_delta=peak_group,
         livez_ok_count=counts[0],
         livez_non_200_count=counts[1],
@@ -1029,7 +1040,9 @@ def _format_isolated_metrics(
         'docker_state_oom_killed_diagnostic': docker_oom,
         'rogue_pid': rogue_pid,
         'sibling_pids': sib_pids,
-        'oom_kill_delta': obs.oom_kill_delta,
+        'oom_kill': oom_kill_counter_text(obs.oom_kill),
+        'oom_kill_counter_state': type(obs.oom_kill).__name__,
+        'worker_docker_oom_killed': obs.worker_docker_oom_killed,
         'oom_group_kill_delta': obs.oom_group_kill_delta,
         'watchdog_triggered': obs.watchdog_triggered,
         'worker_running_throughout': obs.worker_running_throughout,
@@ -1131,7 +1144,7 @@ async def _execute_isolated_subcase(
         worker_running_after=health.worker_running_after, worker_parent_proc_state_after=health.worker_parent_proc_state_after,
         worker_container_pid_unchanged=health.worker_container_pid_unchanged, worker_exit_code=health.worker_exit_code,
         worker_restart_count=health.worker_restart_delta, watchdog_triggered=poll.watchdog_triggered,
-        oom_kill_delta=poll.oom_kill_delta, oom_group_kill_delta=poll.oom_group_kill_delta,
+        oom_kill=poll.oom_kill, worker_docker_oom_killed=health.docker_state_oom_killed, oom_group_kill_delta=poll.oom_group_kill_delta,
         metrics_scrape_ok_count=s_ok, metrics_scrape_failed_count=s_fail, metrics_final_scrape_ok=final_scrape_ok,
         children_replaced_delta=rep_delta, worker_livez_ok_count=poll.livez_ok_count,
         worker_livez_non_200_count=poll.livez_non_200_count, worker_livez_probe_failed_count=poll.livez_probe_failed_count,
@@ -1245,7 +1258,9 @@ def _format_shared_async_metrics(
         'docker_state_oom_killed_diagnostic': docker_oom,
         'old_shared_pid': old_shared_pid,
         'followup_pid': followup_pid,
-        'oom_kill_delta': obs.oom_kill_delta,
+        'oom_kill': oom_kill_counter_text(obs.oom_kill),
+        'oom_kill_counter_state': type(obs.oom_kill).__name__,
+        'worker_docker_oom_killed': obs.worker_docker_oom_killed,
         'oom_group_kill_delta': obs.oom_group_kill_delta,
         'watchdog_triggered': obs.watchdog_triggered,
         'worker_running_throughout': obs.worker_running_throughout,
@@ -1339,7 +1354,7 @@ async def _execute_shared_async_subcase(
         worker_running_after=health.worker_running_after, worker_parent_proc_state_after=health.worker_parent_proc_state_after,
         worker_container_pid_unchanged=health.worker_container_pid_unchanged, worker_exit_code=health.worker_exit_code,
         worker_restart_count=health.worker_restart_delta, watchdog_triggered=poll.watchdog_triggered,
-        oom_kill_delta=poll.oom_kill_delta, oom_group_kill_delta=poll.oom_group_kill_delta,
+        oom_kill=poll.oom_kill, worker_docker_oom_killed=health.docker_state_oom_killed, oom_group_kill_delta=poll.oom_group_kill_delta,
         metrics_scrape_ok_count=s_ok, metrics_scrape_failed_count=s_fail, metrics_final_scrape_ok=final_scrape_ok,
         children_replaced_delta=rep_delta, worker_livez_ok_count=poll.livez_ok_count,
         worker_livez_non_200_count=poll.livez_non_200_count, worker_livez_probe_failed_count=poll.livez_probe_failed_count,
@@ -1485,7 +1500,7 @@ async def test_l06_isolated_child_oom(fault_env: FaultEnv) -> None:
         ),
     )
     summary = (
-        f'oom_kill=+{obs.oom_kill_delta}, exit_code={obs.worker_exit_code}, '
+        f'oom_kill={oom_kill_counter_text(obs.oom_kill)}, docker_oom_killed={obs.worker_docker_oom_killed}, exit_code={obs.worker_exit_code}, '
         f'rogue={obs.rogue_status}/{obs.rogue_error_code}@{obs.rogue_time_to_terminal_s}s(<= {bound_s}s, '
         f'att={obs.rogue_attempts_count}, started_at1={obs.rogue_single_started_at_proven}, '
         f'by={obs.rogue_recorded_by}, harness_starts={obs.rogue_start_markers_count}), '
@@ -1494,6 +1509,8 @@ async def test_l06_isolated_child_oom(fault_env: FaultEnv) -> None:
         f'(parent={obs.worker_parent_proc_state_after.value}), followup={obs.followup_isolated_succeeded}'
         if obs is not None else (f'setup_error={setup_err}' if setup_err is not None else f'post_fault_error={post_err}')
     )
+    if decision.reason is not None:
+        summary += f' [reason={decision.reason}]'
     if cleanup_errs:
         summary += f'; cleanup_errors={cleanup_errs}'
     record = RowRecord(
@@ -1502,7 +1519,7 @@ async def test_l06_isolated_child_oom(fault_env: FaultEnv) -> None:
         calibrated=timing.name == 'default-bounds', summary=summary,
         duration_s=round(time.monotonic() - started, 2), invariants_ok=True,
         fault_proof=decision.fault_proof, doc_limit_ref=decision.doc_limit_ref,
-        metrics={'profile': timing.name, 'preflight': preflight.diagnostics if preflight is not None else {}, **c_metrics, 'cleanup_errors': cleanup_errs},
+        metrics={'profile': timing.name, 'preflight': preflight.diagnostics if preflight is not None else {}, **c_metrics, 'verdict_reason': decision.reason, 'cleanup_errors': cleanup_errs},
     )
     await fault_env.verify_and_record(
         record, expected_task_ids=exp_ids,
@@ -1550,7 +1567,7 @@ async def test_l06_shared_async_child_oom(fault_env: FaultEnv) -> None:
         ),
     )
     summary = (
-        f'oom_kill=+{obs.oom_kill_delta}, exit_code={obs.worker_exit_code}, '
+        f'oom_kill={oom_kill_counter_text(obs.oom_kill)}, docker_oom_killed={obs.worker_docker_oom_killed}, exit_code={obs.worker_exit_code}, '
         f'crashed={obs.failed_worker_crashed_count}/{obs.expected_tasks}@{obs.max_time_to_terminal_s}s(<= {bound_s}s, '
         f'att1={obs.single_attempt_tasks_count}, started_at1={obs.single_started_at_tasks_count}, '
         f'by_worker={obs.worker_recorded_tasks_count}, harness_starts1={obs.single_start_marker_tasks_count}), '
@@ -1559,6 +1576,8 @@ async def test_l06_shared_async_child_oom(fault_env: FaultEnv) -> None:
         f'followup={obs.followup_shared_async_succeeded}(new_pid={obs.followup_shared_async_new_pid})'
         if obs is not None else (f'setup_error={setup_err}' if setup_err is not None else f'post_fault_error={post_err}')
     )
+    if decision.reason is not None:
+        summary += f' [reason={decision.reason}]'
     if cleanup_errs:
         summary += f'; cleanup_errors={cleanup_errs}'
     record = RowRecord(
@@ -1567,7 +1586,7 @@ async def test_l06_shared_async_child_oom(fault_env: FaultEnv) -> None:
         calibrated=timing.name == 'default-bounds', summary=summary,
         duration_s=round(time.monotonic() - started, 2), invariants_ok=True,
         fault_proof=decision.fault_proof, doc_limit_ref=decision.doc_limit_ref,
-        metrics={'profile': timing.name, 'preflight': preflight.diagnostics if preflight is not None else {}, **c_metrics, 'cleanup_errors': cleanup_errs},
+        metrics={'profile': timing.name, 'preflight': preflight.diagnostics if preflight is not None else {}, **c_metrics, 'verdict_reason': decision.reason, 'cleanup_errors': cleanup_errs},
     )
     await fault_env.verify_and_record(
         record, expected_task_ids=exp_ids,
