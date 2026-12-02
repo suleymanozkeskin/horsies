@@ -166,10 +166,11 @@ async function inPostgres<T>(url: string, end: TransactionEnd, body: (transactio
 }
 
 /** The adapters under test, each with its transaction runner. */
-const DRIVERS: readonly { readonly name: string; readonly run: typeof inPg }[] = [
-  { name: "pg", run: inPg },
-  { name: "postgres.js", run: inPostgres },
-];
+const PG_DRIVER = { name: "pg", run: inPg } as const;
+const POSTGRES_JS_DRIVER = { name: "postgres.js", run: inPostgres } as const;
+const DRIVERS: readonly { readonly name: string; readonly run: typeof inPg }[] = [PG_DRIVER, POSTGRES_JS_DRIVER];
+
+type Driver = (typeof DRIVERS)[number];
 
 /** The count of the task rows of the probe task in the test database, as text. */
 async function probeRows(): Promise<string | null | undefined> {
@@ -207,27 +208,32 @@ describe("app.sendIn with a database", () => {
     await closeApp(app);
   });
 
+  const committedSend = (driver: Driver) => async (): Promise<void> => {
+    const commandId = queued(await driver.run(testDatabaseUrl(), "commit", async (transaction) =>
+      app.sendIn({ transaction, database: "core" }, receipt, { orderId: 1 }),
+    ));
+
+    const answer = await app.commandResult(commandId);
+
+    assert.ok(answer.ok && answer.value.kind === "commandApplied", JSON.stringify(answer));
+    assert.equal(answer.value.answer.kind, "taskEnqueued");
+    assert.equal(answer.value.answer.handle.taskId, commandId.text);
+  };
+
+  const rolledBackSend = (driver: Driver) => async (): Promise<void> => {
+    const commandId = queued(await driver.run(testDatabaseUrl(), "rollback", async (transaction) =>
+      app.sendIn({ transaction, database: "core" }, receipt, { orderId: 2 }),
+    ));
+
+    assert.deepEqual(await app.commandResult(commandId), { ok: true, value: { kind: "commandNotRecorded" } });
+  };
+
+  test("pg: a committed send is Queued, and its answer is commandApplied taskEnqueued", committedSend(PG_DRIVER));
+  test("postgres.js: a committed send is Queued, and its answer is commandApplied taskEnqueued", committedSend(POSTGRES_JS_DRIVER));
+  test("pg: a rolled back send leaves no record, and its answer is commandNotRecorded", rolledBackSend(PG_DRIVER));
+  test("postgres.js: a rolled back send leaves no record, and its answer is commandNotRecorded", rolledBackSend(POSTGRES_JS_DRIVER));
+
   for (const driver of DRIVERS) {
-    test(`${driver.name}: a committed send is Queued, and its answer is commandApplied taskEnqueued`, async () => {
-      const commandId = queued(await driver.run(testDatabaseUrl(), "commit", async (transaction) =>
-        app.sendIn({ transaction, database: "core" }, receipt, { orderId: 1 }),
-      ));
-
-      const answer = await app.commandResult(commandId);
-
-      assert.ok(answer.ok && answer.value.kind === "commandApplied", JSON.stringify(answer));
-      assert.equal(answer.value.answer.kind, "taskEnqueued");
-      assert.equal(answer.value.answer.handle.taskId, commandId.text);
-    });
-
-    test(`${driver.name}: a rolled back send leaves no record, and its answer is commandNotRecorded`, async () => {
-      const commandId = queued(await driver.run(testDatabaseUrl(), "rollback", async (transaction) =>
-        app.sendIn({ transaction, database: "core" }, receipt, { orderId: 2 }),
-      ));
-
-      assert.deepEqual(await app.commandResult(commandId), { ok: true, value: { kind: "commandNotRecorded" } });
-    });
-
     test(`${driver.name}: the answer read before the caller's commit is commandNotRecorded`, async () => {
       const before = await driver.run(testDatabaseUrl(), "commit", async (transaction) => {
         const commandId = queued(await app.sendIn({ transaction, database: "core" }, receipt, { orderId: 3 }));

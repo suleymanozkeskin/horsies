@@ -543,6 +543,7 @@ REWIND_DROP_FUNCTIONS: Final[tuple[tuple[int, str], ...]] = (
     (1026, 'horsies_claim_plan'),
     (1026, 'horsies_claim_candidates'),
     (1026, 'horsies_claim'),
+    (1027, 'horsies_commit_waits_for_replication'),
 )
 # Pre-1014 function overloads dropped without IF EXISTS by migrations >= 1014.
 # Re-created as minimal no-op stubs during full object rewind (only while no workers are running)

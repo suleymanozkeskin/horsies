@@ -18,8 +18,10 @@ export interface DatabasePing {
 
 /**
  * `MIGRATE_AND_VALIDATE`: the stored release line admits this build, the pending migrations of this build are applied,
- * the client family is recorded or checked, and the coverage pass ran. The database is at `version`, the schema version
- * of this build.
+ * the client family is recorded or checked, and the coverage pass ran. The database holds this build's chain up to
+ * `version`, the schema version of this build. On a database at this build's release line (settled at it, or an advance
+ * requested from it) it may also hold later migrations of a later build of that line, which the install leaves as
+ * they are.
  */
 export interface SchemaInstalled {
   readonly kind: "installed";

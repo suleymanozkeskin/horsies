@@ -15,7 +15,7 @@ use crate::worker::executor::protocol::{
 };
 use crate::worker::executor::supervisor::channel::KillMark;
 use crate::worker::executor::supervisor::{
-    test_shared_writer, wait_for_exit, ChildExit, ReapedExit, Spawner,
+    test_shared_writer, wait_for_exit, ChildExit, ExitState, ReapedExit, Spawner,
 };
 
 /// The fail-closed window of the tests.
@@ -42,6 +42,16 @@ const SHORT_LEASE_LEFT: Duration = Duration::from_millis(300);
 const SHORT_WRITE_BOUND: Duration = Duration::from_millis(200);
 /// The longest wait for a renewal call that must end on its own bound.
 const RENEWAL_WAIT: Duration = Duration::from_secs(10);
+/// The frame write bound of the renewal in the stall test: far above the
+/// time from the hold of the line to the start of the stall.
+const STALL_WRITE_BOUND: Duration = Duration::from_millis(500);
+/// The stall of the runtime of the worker in the stall test, in write
+/// bounds: the bound passes well within the stall.
+const STALL_IN_WRITE_BOUNDS: u32 = 4;
+/// How long the stall test blocks every thread of the runtime of the worker.
+const WORKER_STALL: Duration = STALL_WRITE_BOUND.saturating_mul(STALL_IN_WRITE_BOUNDS);
+/// How often the stall test looks whether a renewal holds the line.
+const LINE_POLL: Duration = Duration::from_millis(5);
 
 fn lease_ms(milliseconds: u64) -> ClaimLease {
     ClaimLease::Until {
@@ -230,6 +240,7 @@ async fn the_launch_enforces_the_lease_only_with_stale_running_recovery_on() {
                 crate::worker::liveness::HeldWork::of_dispatches_for_test(live.clone()),
             ),
             ProcessExit::Standard,
+            FRAME_WRITE_BOUND,
             |_coverage| async {},
         )
         .expect("the watchdog thread starts");
@@ -287,7 +298,12 @@ async fn a_confirmed_pass_renews_the_lease_of_each_holding_child_once() {
             child,
         )
         .unwrap();
-    let renewal = tokio::spawn(renew_claim_leases(live.clone(), coverage.clone(), WINDOW));
+    let renewal = tokio::spawn(renew_claim_leases(
+        live.clone(),
+        coverage.clone(),
+        WINDOW,
+        FRAME_WRITE_BOUND,
+    ));
 
     assert!(
         !any_byte_within_pause(&mut theirs).await,
@@ -333,7 +349,12 @@ async fn a_stopped_dispatch_keeps_its_child_lease_renewed() {
         live.request_stop(task_id, claimed_at, StopCause::OperatorCancel),
         StopRouting::Routed { .. }
     ));
-    let renewal = tokio::spawn(renew_claim_leases(live.clone(), coverage.clone(), WINDOW));
+    let renewal = tokio::spawn(renew_claim_leases(
+        live.clone(),
+        coverage.clone(),
+        WINDOW,
+        FRAME_WRITE_BOUND,
+    ));
 
     coverage.record_confirmed(PassTimes::from_start(Instant::now()));
     assert!(matches!(
@@ -364,7 +385,12 @@ async fn a_child_with_no_dispatch_gets_no_renewal() {
         )
         .unwrap();
     drop(held);
-    let renewal = tokio::spawn(renew_claim_leases(live.clone(), coverage.clone(), WINDOW));
+    let renewal = tokio::spawn(renew_claim_leases(
+        live.clone(),
+        coverage.clone(),
+        WINDOW,
+        FRAME_WRITE_BOUND,
+    ));
 
     coverage.record_confirmed(PassTimes::from_start(Instant::now()));
     assert!(!any_byte_within_pause(&mut theirs).await);
@@ -409,7 +435,12 @@ async fn a_child_whose_line_is_held_does_not_hold_back_the_renewal_of_another() 
         .unwrap();
     // The slot of the stalled child holds its line: a frame it cannot write.
     let slot_hold = stalled_writer.lock().await;
-    let renewal = tokio::spawn(renew_claim_leases(live.clone(), coverage.clone(), WINDOW));
+    let renewal = tokio::spawn(renew_claim_leases(
+        live.clone(),
+        coverage.clone(),
+        WINDOW,
+        FRAME_WRITE_BOUND,
+    ));
 
     for pass in 0..PASSES {
         coverage.record_confirmed(PassTimes::from_start(Instant::now()));
@@ -559,6 +590,131 @@ async fn a_renewal_whose_frame_is_not_written_in_time_kills_the_child() {
         ChildExit::Reaped(ReapedExit::KilledBySignal(_))
     ));
     end_child(spawner, spawned).await;
+}
+
+/// Write to the non-blocking `stream` until it takes no more bytes, as the
+/// socket of a child that reads nothing; returns the bytes written.
+fn fill_std_socket(stream: &mut std::os::unix::net::UnixStream) -> usize {
+    let chunk = [0_u8; FILL_CHUNK_BYTES];
+    let mut written = 0;
+    for _ in 0..MAX_FILL_WRITES {
+        match std::io::Write::write(stream, &chunk) {
+            Ok(count) => written += count,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return written,
+            Err(error) => panic!("the fill write failed: {error}"),
+        }
+    }
+    panic!("the socket took {MAX_FILL_WRITES} writes of {FILL_CHUNK_BYTES} bytes");
+}
+
+/// The child drains its socket: read and drop `count` bytes from the
+/// blocking `stream`, each read within [`FRAME_WAIT`], and give the stream
+/// back.
+fn drain_std_socket(
+    mut stream: std::os::unix::net::UnixStream,
+    count: usize,
+) -> std::os::unix::net::UnixStream {
+    stream
+        .set_read_timeout(Some(FRAME_WAIT))
+        .expect("a read timeout on the child end");
+    let mut filler = vec![0_u8; count];
+    std::io::Read::read_exact(&mut stream, &mut filler).expect("the filler drains");
+    stream
+}
+
+/// Wait until a renewal holds the line of `writer`: its frame write runs.
+async fn line_taken(writer: &tokio::sync::Mutex<tokio::net::unix::OwnedWriteHalf>) {
+    tokio::time::timeout(FRAME_WAIT, async {
+        while writer.try_lock().is_ok() {
+            tokio::time::sleep(LINE_POLL).await;
+        }
+    })
+    .await
+    .expect("a renewal takes the line in time");
+}
+
+/// The writer of the stall test: it confirms one pass once `rung` is rung,
+/// then waits for its stop.
+async fn confirm_one_pass_when_rung(
+    coverage: SharedCoverage,
+    rung: tokio::sync::oneshot::Receiver<()>,
+) {
+    match rung.await {
+        Ok(()) => coverage.record_confirmed(PassTimes::from_start(Instant::now())),
+        Err(_ring_dropped) => {}
+    }
+    std::future::pending::<()>().await;
+}
+
+/// The renewal of the launched beats writes on the runtime that drives the
+/// socket of the child (the runtime of the worker), and its write bound
+/// runs on that runtime too. A stall of that runtime longer than the bound,
+/// while a renewal frame waits on a full socket that the child drains
+/// during the stall, kills no child, and the frame lands after the stall. A
+/// bound on another runtime would pass during the stall, while the
+/// readiness of the socket waits for the stalled runtime.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_renewal_on_a_full_socket_outlasts_a_stall_of_the_worker_runtime() {
+    let spawner = Spawner::start().unwrap();
+    let (mut ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+    ours.set_nonblocking(true).unwrap();
+    let filled = fill_std_socket(&mut ours);
+    let writer = test_shared_writer(tokio::net::UnixStream::from_std(ours).unwrap());
+    let (spawned, child) = held_child_on(&spawner, ClaimLeaseLine::on(&writer)).await;
+    let kill_mark = child.kill_mark.clone();
+    let live = LiveDispatches::default();
+    let _held = live
+        .hold(
+            Uuid::new_v4(),
+            Utc::now(),
+            AttemptLog::FIRST_UNTRACED,
+            child,
+        )
+        .unwrap();
+    let (ring, rung) = tokio::sync::oneshot::channel::<()>();
+    let (watch, supervised) = launch_with_writer(
+        LONG_INTERVAL,
+        StaleRunningRecovery::On {
+            threshold: WINDOW * FAIL_CLOSED_WINDOW_DIVISOR as u32,
+        },
+        live.clone(),
+        CancellationToken::new(),
+        FailClosedStop::new(CancellationToken::new()),
+        crate::worker::liveness::LivenessExitFacts::without_exits_for_test(
+            crate::worker::liveness::HeldWork::of_dispatches_for_test(live.clone()),
+        ),
+        ProcessExit::Standard,
+        STALL_WRITE_BOUND,
+        move |coverage| confirm_one_pass_when_rung(coverage, rung),
+    )
+    .expect("the writer and watchdog threads start");
+
+    ring.send(()).expect("the writer waits for the ring");
+    line_taken(&writer).await;
+    let drained =
+        block_every_runtime_thread(WORKER_STALL, move || drain_std_socket(theirs, filled)).await;
+    assert_eq!(
+        kill_mark.read(),
+        KillMark::NotKilled,
+        "the renewal killed a child that drained its socket during the stall",
+    );
+    drained.set_nonblocking(true).unwrap();
+    let mut theirs = tokio::net::UnixStream::from_std(drained).unwrap();
+    let frame = read_parent_frame(&mut theirs).await;
+    let exit_after_stall = *spawned.exit.borrow();
+
+    supervised.abort();
+    let _aborted = supervised.await;
+    tokio::task::spawn_blocking(move || watch.stop())
+        .await
+        .expect("the watchdog stops");
+    end_child(spawner, spawned).await;
+
+    assert_eq!(exit_after_stall, ExitState::Running);
+    assert!(
+        matches!(frame, ParentFrame::ClaimLease(ClaimLease::Until { .. })),
+        "{frame:?}"
+    );
 }
 
 /// A child that closed its socket: the write fails, and the renewal kills

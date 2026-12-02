@@ -56,6 +56,13 @@ DEFAULT_CONNECT_TIMEOUT_MS: Final = 10_000
 SESSION_LOCK_RECONNECT_LIMIT_MS: Final = 5_000
 SESSION_LOCK_STATEMENT_BOUND_MS: Final = 5_000
 OWNER_GONE_MARGIN_MS: Final = 15_000
+# End-send schedule mirroring core/src/worker/end_write_span.rs (`wait_after`) and the
+# phase-2 retry delay mirroring core/src/worker/execution.rs (`phase_retry_delay`).
+# Pinned against core/src in faults/tier1/tests_unit/test_rubric_and_invariants.py.
+END_SEND_FIRST_WAIT_MS: Final = 500
+END_SEND_LONGEST_WAIT_MS: Final = LIVENESS_PROBE_INTERVAL_MS
+PHASE2_RETRY_BASE_DELAY_S: Final = 0.5
+PHASE2_RETRY_MAX_DELAY_S: Final = 15.0
 # Worker stop bounds mirroring core/src/worker/stop_bounds.rs and its referenced modules.
 # Pinned against core/src in faults/tier1/tests_unit/test_rubric_and_invariants.py.
 CANCEL_REQUEST_BOUND_MS: Final = 5_000
@@ -138,6 +145,28 @@ L18_PEER_RUNNING_STALE_DEFAULT_MS: Final = 120_000
 L18_PEER_OUTAGE_TOLERANCE_FAST_MS: Final = 3_000
 L18_PEER_OUTAGE_TOLERANCE_DEFAULT_MS: Final = 15_000
 L18_CANCEL_GRACE_MS: Final = 2_000
+
+
+def end_send_wait_s(failed_sends: int) -> float:
+    """Wait in seconds after the ``failed_sends``-th failed send of one end (first is 1). Pure.
+
+    Mirrors ``wait_after`` in ``core/src/worker/end_write_span.rs``: the first wait doubled per
+    earlier failed send, at most one liveness probe interval.
+    """
+    if failed_sends < 1:
+        raise ValueError(f'failed_sends must be >= 1, got {failed_sends}')
+    doubled_ms = END_SEND_FIRST_WAIT_MS * (2 ** (failed_sends - 1))
+    return min(doubled_ms, END_SEND_LONGEST_WAIT_MS) / 1000.0
+
+
+def phase2_retry_delay_s(attempt: int) -> float:
+    """Delay in seconds before phase-2 retry ``attempt`` (first is 1). Pure.
+
+    Mirrors ``phase_retry_delay`` in ``core/src/worker/execution.rs``.
+    """
+    if attempt < 1:
+        raise ValueError(f'attempt must be >= 1, got {attempt}')
+    return min(PHASE2_RETRY_BASE_DELAY_S * (2 ** (attempt - 1)), PHASE2_RETRY_MAX_DELAY_S)
 
 
 @dataclass(frozen=True, slots=True)

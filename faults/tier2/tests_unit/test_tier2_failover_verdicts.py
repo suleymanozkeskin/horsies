@@ -1281,14 +1281,52 @@ def test_tier2_compose_workflow_manifest_and_readme_contracts() -> None:
     wf_path = REPO_ROOT / '.github' / 'workflows' / 'group-verify.yml'
     if wf_path.is_file():
         wf_text = wf_path.read_text(encoding='utf-8')
-        assert 'fault_tier2_rows:' in wf_text
-        assert 'fault_tier2_profile:' in wf_text
-        assert 'fault_tier2_assert_all_green:' in wf_text
-        assert 'only_fault_tier2:' in wf_text
-        assert 'only_fault_tier2=true requires a non-empty fault_tier2_rows input' in wf_text
-        assert 'runs-on: ubuntu-24.04' in wf_text
-        assert 'timeout-minutes: 60' in wf_text
-        assert 'docker compose -f faults/tier2/compose.yaml down -v --remove-orphans' in wf_text
+        assert 'fault_tier2_rows:' not in wf_text
+        assert 'only_fault_tier2:' not in wf_text
+        assert 'fault-plan:' in wf_text
+        assert 'fault-collect-tier2' in wf_text
+        assert 'if [ "${FAULT_TIER}" = "tier2" ]; then' in wf_text
+        assert 'docker compose -f "${compose_file}" up -d pg-primary toxiproxy pg-standby' in wf_text
+        assert 'group_verify.py fault-judge' in wf_text
+
+    script_path = REPO_ROOT / '.github' / 'scripts' / 'group_verify.py'
+    if script_path.is_file():
+        import importlib.util
+        import sys
+
+        mod_name = '_group_verify_contract'
+        spec = importlib.util.spec_from_file_location(mod_name, script_path)
+        assert spec is not None and spec.loader is not None
+        gv_mod = importlib.util.module_from_spec(spec)
+        sys.modules[mod_name] = gv_mod
+        try:
+            spec.loader.exec_module(gv_mod)
+            planned = gv_mod.plan_fault_rows(
+                REPO_ROOT,
+                'tier2',
+                gv_mod.FaultProfileChoice.BOTH,
+            )
+            assert isinstance(planned, gv_mod.Ok), planned
+            entries = planned.value.entries
+            assert len(entries) == 2
+            assert {e.profile for e in entries} == {
+                gv_mod.FaultProfile.FAST,
+                gv_mod.FaultProfile.DEFAULT_BOUNDS,
+            }
+            for entry in entries:
+                assert entry.tier is gv_mod.FaultTier.TIER2
+                assert entry.targets == ('faults/tier2/tests/test_l24_l25_sync_failover.py',)
+                assert set(entry.rows) == {
+                    'L24-no-loss',
+                    'L24-deadline-below-rtt',
+                    'L24-regain',
+                    'L24-owner-gone',
+                    'L25-no-loss',
+                    'L25-past-bound',
+                }
+                assert set(entry.default_bounds_rows) == {'L24-owner-gone', 'L24-regain'}
+        finally:
+            sys.modules.pop(mod_name, None)
 
     expected_ids = {
         'L24-no-loss',

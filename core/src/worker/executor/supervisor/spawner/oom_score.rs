@@ -1,0 +1,401 @@
+//! The OOM score of the worker's children (Linux).
+//!
+//! Every child that the spawner starts with `exec` writes
+//! [`CHILD_OOM_SCORE_ADJ`] to its own `/proc/self/oom_score_adj` in the
+//! forked process, before `exec`, so before its program runs any code. The
+//! task children of every client, the preload process and the handler child
+//! start this way. A child forked from the preload process inherits the
+//! value of the preload process. The worker keeps its own value: a process
+//! may raise its own value without a privilege, but a value below its floor
+//! needs `CAP_SYS_RESOURCE`, and the worker does not try to lower its own.
+//!
+//! - A failed raise does not stop the child. The child runs with the value
+//!   that it inherited from the worker ([`ChildOomScore`]).
+//! - The forked child writes how its raise ended to a pipe, as one record
+//!   of at most [`RECORD_CAPACITY`] bytes. The spawner reads the record after
+//!   the spawn, and [`OomScoreRaises`] logs the first child of the worker
+//!   whose raise failed or was not reported, once.
+
+use std::ffi::CStr;
+use std::fmt;
+use std::io;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::process::CommandExt;
+use std::process::{Child, Command};
+
+use super::prepare_child;
+
+/// The `oom_score_adj` that every child of the worker gives itself. To pick
+/// the process that an out-of-memory kill ends, the kernel adds
+/// `oom_score_adj / 1000` of the memory that it can use (the memory limit of
+/// the cgroup, or the memory of the host) to the memory of each process.
+/// 1000, the maximum, puts every child above every process at 0, such as
+/// the worker, whatever their sizes. Among the children, the one that uses
+/// the most memory still goes first.
+pub(super) const CHILD_OOM_SCORE_ADJ: i16 = 1000;
+
+/// The file of a process's own OOM score adjustment.
+const OOM_SCORE_ADJ_PATH: &CStr = c"/proc/self/oom_score_adj";
+
+/// The first byte of a record: how the raise ended.
+const RECORD_RAISED: u8 = b'R';
+const RECORD_OPEN_FAILED: u8 = b'O';
+const RECORD_WRITE_FAILED: u8 = b'W';
+const RECORD_WRITE_INCOMPLETE: u8 = b'I';
+/// The bytes of an errno in a record, in the byte order of the host.
+const ERRNO_BYTES: usize = std::mem::size_of::<i32>();
+/// The longest record: the tag, then the errno of the call that failed.
+const RECORD_CAPACITY: usize = 1 + ERRNO_BYTES;
+/// One byte more than a record, so a read shows a longer write.
+const READ_CAPACITY: usize = RECORD_CAPACITY + 1;
+/// A read of the pipe that a signal interrupts is tried this often.
+const READ_ATTEMPTS: u32 = 3;
+
+/// How a child's raise of its own OOM score ended, in the forked child.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ChildOomScore {
+    /// The child set its `oom_score_adj` to [`CHILD_OOM_SCORE_ADJ`].
+    Raised,
+    /// `open` of `/proc/self/oom_score_adj` failed with this errno (for
+    /// example: no `/proc`, a read-only `/proc`, a process that is not
+    /// dumpable). The child keeps the value of the worker.
+    OpenFailed { errno: i32 },
+    /// `write` failed with this errno. The child keeps the value of the
+    /// worker.
+    WriteFailed { errno: i32 },
+    /// `write` took only part of the value. The kernel takes all of it or
+    /// none, so the value that the child holds is not known.
+    WriteIncomplete,
+}
+
+impl fmt::Display for ChildOomScore {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let path = OOM_SCORE_ADJ_PATH.to_string_lossy();
+        match self {
+            Self::Raised => write!(formatter, "the child wrote {CHILD_OOM_SCORE_ADJ} to {path}"),
+            Self::OpenFailed { errno } => write!(
+                formatter,
+                "the open of {path} failed: {}",
+                io::Error::from_raw_os_error(*errno),
+            ),
+            Self::WriteFailed { errno } => write!(
+                formatter,
+                "the write to {path} failed: {}",
+                io::Error::from_raw_os_error(*errno),
+            ),
+            Self::WriteIncomplete => {
+                write!(formatter, "the write to {path} took only part of the value")
+            }
+        }
+    }
+}
+
+/// Why the spawner has no record of a child's raise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReportLoss {
+    /// The pipe held no record: the forked child wrote none.
+    Empty,
+    /// The pipe held `length` bytes that form no record.
+    NotARecord { length: usize },
+    /// The read of the pipe failed with this errno.
+    ReadFailed { errno: i32 },
+}
+
+impl fmt::Display for ReportLoss {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => formatter.write_str("the report pipe held no record"),
+            Self::NotARecord { length } => {
+                write!(
+                    formatter,
+                    "the report pipe held {length} bytes that form no record"
+                )
+            }
+            Self::ReadFailed { errno } => write!(
+                formatter,
+                "the read of the report pipe failed: {}",
+                io::Error::from_raw_os_error(*errno),
+            ),
+        }
+    }
+}
+
+/// Whether the spawner logged a child whose raise failed or was not
+/// reported. Only the first such child of a worker is logged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FailureLog {
+    NoneLogged,
+    FirstLogged,
+}
+
+/// The raises of the OOM scores of one spawner's children: one per worker.
+#[derive(Debug)]
+pub(super) struct OomScoreRaises {
+    failures: FailureLog,
+}
+
+impl Default for OomScoreRaises {
+    fn default() -> Self {
+        Self {
+            failures: FailureLog::NoneLogged,
+        }
+    }
+}
+
+impl OomScoreRaises {
+    /// Start `process`. In the forked child, before `exec`: raise its OOM
+    /// score, then [`prepare_child`]. After the spawn: read how the raise
+    /// ended, and log it when it is the first failure of this spawner.
+    ///
+    /// Errors: the report pipe could not open, or the spawn failed. A
+    /// failed raise is no error: the child runs.
+    pub(super) fn start(
+        &mut self,
+        process: &mut Command,
+        child_fd: RawFd,
+        parent_pid: libc::pid_t,
+    ) -> io::Result<Child> {
+        let report = ReportPipe::open()?;
+        let raise = RaiseInChild {
+            report: report.write.as_raw_fd(),
+            text: CHILD_OOM_SCORE_ADJ.to_string().into_bytes(),
+        };
+        // SAFETY: the hook runs in the forked child before `exec` and calls
+        // only async-signal-safe functions (open, write, close, setsid,
+        // fcntl, prctl, getppid, _exit). It reads `raise` and allocates
+        // nothing.
+        unsafe {
+            process.pre_exec(move || {
+                raise.run();
+                prepare_child(child_fd, parent_pid)
+            });
+        }
+        let started = process.spawn()?;
+        self.note(started.id(), report.read());
+        Ok(started)
+    }
+
+    /// Log the first child whose raise failed or was not reported.
+    fn note(&mut self, pid: u32, raise: Result<ChildOomScore, ReportLoss>) {
+        match (raise, self.failures) {
+            (Ok(ChildOomScore::Raised), _) | (_, FailureLog::FirstLogged) => {}
+            (Ok(not_raised), FailureLog::NoneLogged) => {
+                tracing::warn!(
+                    pid,
+                    "Child pid={pid} did not raise its oom_score_adj to {CHILD_OOM_SCORE_ADJ}: \
+                     {not_raised}. It runs with the value of the worker, so in an \
+                     out-of-memory kill the kernel does not prefer it over the worker. Only \
+                     the first such child of this worker is logged"
+                );
+                self.failures = FailureLog::FirstLogged;
+            }
+            (Err(loss), FailureLog::NoneLogged) => {
+                tracing::warn!(
+                    pid,
+                    "Child pid={pid} gave no report of its oom_score_adj raise: {loss}. Whether \
+                     it runs with {CHILD_OOM_SCORE_ADJ} is not known. Only the first such child \
+                     of this worker is logged"
+                );
+                self.failures = FailureLog::FirstLogged;
+            }
+        }
+    }
+}
+
+/// The pipe on which one forked child reports its raise. Both ends are
+/// close-on-exec and non-blocking: the child's copies close at its `exec`,
+/// and the read after the spawn never waits.
+struct ReportPipe {
+    read: OwnedFd,
+    write: OwnedFd,
+}
+
+impl ReportPipe {
+    fn open() -> io::Result<Self> {
+        let mut fds: [libc::c_int; 2] = [-1, -1];
+        // SAFETY: `fds` has room for the two descriptors pipe2 writes.
+        match unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } {
+            -1 => Err(io::Error::last_os_error()),
+            // SAFETY: pipe2 returned two new descriptors that nothing else
+            // owns.
+            _ => Ok(unsafe {
+                Self {
+                    read: OwnedFd::from_raw_fd(fds[0]),
+                    write: OwnedFd::from_raw_fd(fds[1]),
+                }
+            }),
+        }
+    }
+
+    /// The record of the child, after the spawn returned: the child has
+    /// run its hook, so its record is in the pipe or it wrote none.
+    fn read(self) -> Result<ChildOomScore, ReportLoss> {
+        drop(self.write);
+        let mut buffer = [0_u8; READ_CAPACITY];
+        for _ in 0..READ_ATTEMPTS {
+            // SAFETY: a read into a live local buffer of its own length.
+            let returned = unsafe {
+                libc::read(
+                    self.read.as_raw_fd(),
+                    buffer.as_mut_ptr().cast::<libc::c_void>(),
+                    buffer.len(),
+                )
+            };
+            match usize::try_from(returned) {
+                Ok(count) => return decode(&buffer[..count]),
+                Err(_) => match last_errno() {
+                    libc::EINTR => continue,
+                    libc::EAGAIN => return Err(ReportLoss::Empty),
+                    errno => return Err(ReportLoss::ReadFailed { errno }),
+                },
+            }
+        }
+        Err(ReportLoss::ReadFailed { errno: libc::EINTR })
+    }
+}
+
+/// What the forked child needs for its raise: the write end of the report
+/// pipe and the text of [`CHILD_OOM_SCORE_ADJ`], made before the fork.
+struct RaiseInChild {
+    report: RawFd,
+    text: Vec<u8>,
+}
+
+impl RaiseInChild {
+    /// Raise the OOM score of this process and write how it ended to the
+    /// report pipe. Async-signal-safe. A failed write of the record leaves
+    /// the pipe empty, which the spawner reads as [`ReportLoss::Empty`].
+    fn run(&self) {
+        let record = encode(raise_own_score(OOM_SCORE_ADJ_PATH, &self.text));
+        let bytes = record.bytes();
+        // SAFETY: a write of a live local buffer to the open report pipe.
+        let _written = unsafe {
+            libc::write(
+                self.report,
+                bytes.as_ptr().cast::<libc::c_void>(),
+                bytes.len(),
+            )
+        };
+    }
+}
+
+/// Write `text` to `path`, the `oom_score_adj` file of this process.
+/// Async-signal-safe: open, write and close.
+fn raise_own_score(path: &CStr, text: &[u8]) -> ChildOomScore {
+    // SAFETY: open of a NUL-terminated path with integer flags.
+    let file = match unsafe { libc::open(path.as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC) } {
+        -1 => {
+            return ChildOomScore::OpenFailed {
+                errno: last_errno(),
+            }
+        }
+        file => file,
+    };
+    // SAFETY: a write of the live slice `text` to the descriptor opened
+    // above.
+    let written = unsafe { libc::write(file, text.as_ptr().cast::<libc::c_void>(), text.len()) };
+    let write_errno = last_errno();
+    // SAFETY: close of the descriptor opened above. Its result changes
+    // nothing: the kernel took the value at the write.
+    let _closed = unsafe { libc::close(file) };
+    match usize::try_from(written) {
+        Ok(count) if count == text.len() => ChildOomScore::Raised,
+        Ok(_) => ChildOomScore::WriteIncomplete,
+        Err(_) => ChildOomScore::WriteFailed { errno: write_errno },
+    }
+}
+
+/// The errno of the last failed call of this thread.
+fn last_errno() -> i32 {
+    // SAFETY: __errno_location returns the address of this thread's errno.
+    unsafe { *libc::__errno_location() }
+}
+
+/// One record in a buffer of [`RECORD_CAPACITY`] bytes.
+struct Record {
+    buffer: [u8; RECORD_CAPACITY],
+    length: usize,
+}
+
+impl Record {
+    fn tag(tag: u8) -> Self {
+        let mut buffer = [0_u8; RECORD_CAPACITY];
+        buffer[0] = tag;
+        Self { buffer, length: 1 }
+    }
+
+    fn tag_and_errno(tag: u8, errno: i32) -> Self {
+        let mut buffer = [0_u8; RECORD_CAPACITY];
+        buffer[0] = tag;
+        buffer[1..].copy_from_slice(&errno.to_ne_bytes());
+        Self {
+            buffer,
+            length: RECORD_CAPACITY,
+        }
+    }
+
+    fn bytes(&self) -> &[u8] {
+        &self.buffer[..self.length]
+    }
+}
+
+/// The record of `score`. Pure; allocates nothing.
+fn encode(score: ChildOomScore) -> Record {
+    match score {
+        ChildOomScore::Raised => Record::tag(RECORD_RAISED),
+        ChildOomScore::OpenFailed { errno } => Record::tag_and_errno(RECORD_OPEN_FAILED, errno),
+        ChildOomScore::WriteFailed { errno } => Record::tag_and_errno(RECORD_WRITE_FAILED, errno),
+        ChildOomScore::WriteIncomplete => Record::tag(RECORD_WRITE_INCOMPLETE),
+    }
+}
+
+/// The score that the bytes of one read hold. Pure.
+fn decode(bytes: &[u8]) -> Result<ChildOomScore, ReportLoss> {
+    let not_a_record = ReportLoss::NotARecord {
+        length: bytes.len(),
+    };
+    let errno = |tail: &[u8]| {
+        <[u8; ERRNO_BYTES]>::try_from(tail)
+            .map(i32::from_ne_bytes)
+            .map_err(|_| not_a_record)
+    };
+    match bytes {
+        [] => Err(ReportLoss::Empty),
+        [RECORD_RAISED] => Ok(ChildOomScore::Raised),
+        [RECORD_WRITE_INCOMPLETE] => Ok(ChildOomScore::WriteIncomplete),
+        [RECORD_OPEN_FAILED, tail @ ..] => {
+            errno(tail).map(|errno| ChildOomScore::OpenFailed { errno })
+        }
+        [RECORD_WRITE_FAILED, tail @ ..] => {
+            errno(tail).map(|errno| ChildOomScore::WriteFailed { errno })
+        }
+        _ => Err(not_a_record),
+    }
+}
+
+/// The process whose OOM score a test reads.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy)]
+pub(super) enum ScoreHolder {
+    /// The test process: the worker of the test's spawner.
+    ThisProcess,
+    Child(crate::worker::executor::protocol::ProcessId),
+}
+
+/// The `oom_score_adj` that the kernel holds for `holder` now, from
+/// `/proc`. Panics when the file cannot be read or parsed.
+#[cfg(test)]
+pub(super) fn held_oom_score_adj(holder: ScoreHolder) -> i16 {
+    let path = match holder {
+        ScoreHolder::ThisProcess => OOM_SCORE_ADJ_PATH.to_string_lossy().into_owned(),
+        ScoreHolder::Child(pid) => format!("/proc/{}/oom_score_adj", pid.get()),
+    };
+    std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("read {path}: {error}"))
+        .trim()
+        .parse()
+        .unwrap_or_else(|error| panic!("parse {path}: {error}"))
+}
+
+#[cfg(test)]
+mod tests;
