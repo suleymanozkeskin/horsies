@@ -393,12 +393,23 @@ single sends proven inside the outage, and a span cut of the main pool past the 
 each cut end by its own span. The span of a held end starts when the end reaches the worker (its
 `AttemptEnded` event, which the fault app writes to `_events/l49_attempt_ended.jsonl`) and lasts
 `held_span_s`. An end whose span ended before the repoint of `worker-pg` must emit
-`EndWriteSpanEnded` and be recovered `WORKER_CRASHED`; an end whose span ends at least
-`server_connect_timeout + server_login_retry + 2 x I + END_SEND_LONGEST_WAIT` after the repoint
-returned (`l49_past_span_return_allowance_s`: 11 s on `fast`, 69 s on `default-bounds`) must be
-stored once by the worker; an end between them may be either, or a `COMMIT_UNKNOWN` give-up whose
-last send committed. A cut end with no `AttemptEnded` event is INCONCLUSIVE
-`span_starts_not_read`, and a cut with no span ended in it is INCONCLUSIVE `no_span_ended_in_cut`. Not exercised by `L49`: `RECONNECT_RAMP` (16
+`EndWriteSpanEnded` and be recovered `WORKER_CRASHED`; an end whose span ends at least the return
+allowance A after the repoint returned must be stored once by the worker; an end between them may
+be either, or a `COMMIT_UNKNOWN` give-up whose last send committed. A
+(`l49_past_span_return_allowance_s`) is the time until PgBouncer serves clients again,
+`max(server_connect_timeout, server_login_retry) + END_SEND_LONGEST_WAIT + server_connect_timeout`
+(a client request that finds no server fails at once, and starts a login at most every
+`server_login_retry`), plus the span left that gives the next send the full I under the wait
+`min(backoff, left / 2)`, `min(I + END_SEND_LONGEST_WAIT, 2 x I)`: 13 s on `fast`, 46 s on
+`default-bounds`. Each worker's 8 cut ends are released in two waves (`derive_l49_past_span_layout`,
+times after the cut start): 4 at the cut and 4 at `R + A`, with the read budget
+`R = (min(held_span_s, B) - A) / 2` and the beat read bound
+`B = fail_closed_window - I - min(BEAT_RETRY_MAX_DELAY, I)`; the cut lasts `held_span_s + R`. On
+`fast`: R 5 s, wave two at 18 s, cut 30 s, B 23 s; on `default-bounds`: R 24.5 s, wave two at
+70.5 s, cut 119.5 s, B 115 s. A cut end with no `AttemptEnded` event is INCONCLUSIVE
+`span_starts_not_read`, and one not read by B is INCONCLUSIVE `post_fault_harness_error` (its
+worker may fail closed). A cut with no span ended in it is INCONCLUSIVE `no_span_ended_in_cut`;
+a cut with no span open after the return is INCONCLUSIVE `no_span_open_after_return`. Not exercised by `L49`: `RECONNECT_RAMP` (16
 seats cannot reach the surge threshold of 64 waiting rows; the core test
 `worker::finalize_batch::tests::no_surge_flusher_starts_in_the_reconnect_ramp` pins it) and "no
 claim while the gate is closed" (no claim can succeed in the outage, and the gate opens with the

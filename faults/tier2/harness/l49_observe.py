@@ -243,6 +243,27 @@ def read_attempt_ended_events(path: Path, task_ids: frozenset[str]) -> AttemptEn
     return parse_attempt_ended_events(text, task_ids)
 
 
+@dataclass(frozen=True, slots=True)
+class CutEndsAllRead:
+    """Every cut end has an ``AttemptEnded`` event: its worker read the end."""
+
+
+@dataclass(frozen=True, slots=True)
+class CutEndsNotYetRead:
+    """The cut ends with no ``AttemptEnded`` event yet, in the order given."""
+
+    task_ids: tuple[str, ...]
+
+
+def cut_ends_read_state(read: AttemptEndedRead, task_ids: Sequence[str]) -> CutEndsAllRead | CutEndsNotYetRead:
+    """Whether every id in ``task_ids`` has an ``AttemptEnded`` event in the complete lines of ``read``. Pure."""
+    seen = {event.task_id for event in read.events}
+    not_read = tuple(task_id for task_id in task_ids if task_id not in seen)
+    if not_read:
+        return CutEndsNotYetRead(task_ids=not_read)
+    return CutEndsAllRead()
+
+
 def worker_lifecycle(
     started: ContainerState,
     ended: ContainerState,

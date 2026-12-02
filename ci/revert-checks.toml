@@ -1147,6 +1147,71 @@ env = { PYTHONPATH = "." }
 
 
 [[check]]
+id = "l49-past-span-no-span-open-after-the-return-is-inconclusive"
+file = "faults/tier2/harness/verdicts.py"
+find = '''    if not any(place is L49CutEndPlace.OPEN_AFTER_RETURN for _, place, _ in judged):
+'''
+replace = '''    if False:
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "no_span_open_after_the_return_is_inconclusive or past_span_inconclusive_paths"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-past-span-releases-the-cut-ends-in-two-waves"
+file = "faults/tier2/harness/verdicts.py"
+find = '''L49_PAST_SPAN_WAVE_ONE_ENDS_PER_WORKER: Final = L49_BYTES_VARIANT_ENDS_PER_WORKER // 2
+'''
+replace = '''L49_PAST_SPAN_WAVE_ONE_ENDS_PER_WORKER: Final = L49_BYTES_VARIANT_ENDS_PER_WORKER
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "waves_split_each_worker_in_half"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-past-span-allowance-uses-the-half-of-the-span-left"
+file = "faults/tier2/harness/verdicts.py"
+find = '''    return min(statement_bound_s + longest_wait_s, 2 * statement_bound_s)
+'''
+replace = '''    return statement_bound_s + longest_wait_s
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "past_span_return_allowance_derivation"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-past-span-reads-by-the-beat-bound"
+file = "faults/tier2/harness/verdicts.py"
+find = '''    return timing.fail_closed_window_s - interval_s - retry_s
+'''
+replace = '''    return timing.fail_closed_window_s
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "past_span_layout_derivation_both_profiles"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-past-span-names-the-cut-ends-not-read"
+file = "faults/tier2/harness/l49_observe.py"
+find = '''    not_read = tuple(task_id for task_id in task_ids if task_id not in seen)
+'''
+replace = '''    not_read = ()
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "cut_ends_read_state_names_the_ends_not_read"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
 id = "l49-fast-floor-only-from-the-minimum-held-bytes"
 file = "faults/tier2/harness/verdicts.py"
 find = '''            if peak_held_bytes >= L49_HEAP_IN_USE_FLOOR_MIN_HELD_BYTES:

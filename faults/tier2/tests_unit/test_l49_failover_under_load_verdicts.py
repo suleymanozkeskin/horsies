@@ -58,6 +58,8 @@ from faults.tier2.harness.l49_observe import (
     AttemptEndedEvent,
     AttemptEndedRead,
     AttemptEndedReadFailed,
+    CutEndsAllRead,
+    CutEndsNotYetRead,
     HeapInUseReadings,
     HeldEndRead,
     L49WindowMarks,
@@ -83,6 +85,7 @@ from faults.tier2.harness.l49_observe import (
     cut_end_entries,
     cut_end_row,
     cut_ends,
+    cut_ends_read_state,
     final_sample,
     lost_held_end_entry,
     lost_held_ends,
@@ -96,12 +99,14 @@ from faults.tier2.harness.l49_observe import (
     worker_lifecycle,
     worker_parent_pid,
 )
+from faults.tier2.harness import verdicts as verdicts_module
 from faults.tier2.harness.verdicts import (
     L49_BYTES_VARIANT_ENDS_PER_WORKER,
     L49_ENVELOPE_HEADROOM_BYTES,
     L49_HEAP_IN_USE_FLOOR_MIN_HELD_BYTES,
     L49_HEAP_IN_USE_FLOOR_RATIO,
     L49_HEAP_IN_USE_NOISE_BYTES,
+    L49_PAST_SPAN_WAVE_ONE_ENDS_PER_WORKER,
     L49_STATEMENTS_IN_FLIGHT,
     HeapInUseNotCounted,
     L49AboveBudgetObservation,
@@ -147,6 +152,8 @@ from faults.tier2.harness.verdicts import (
     decide_l49_past_span_verdict,
     decide_l49_short_failover_verdict,
     derive_l49_bounds,
+    derive_l49_past_span_layout,
+    l49_beat_read_bound_s,
     l49_cut_end_outcome,
     l49_cut_end_outcome_allowed,
     l49_cut_end_place,
@@ -154,6 +161,9 @@ from faults.tier2.harness.verdicts import (
     l49_parent_memory_bounds,
     l49_parent_memory_role,
     l49_past_span_return_allowance_s,
+    l49_past_span_waves,
+    l49_pgbouncer_ready_after_return_s,
+    l49_send_span_after_ready_s,
     l49_worker_memory_limit_bytes,
     prove_oversized_send,
 )
@@ -281,7 +291,7 @@ def test_derive_l49_bounds_both_profiles() -> None:
     assert fast.statement_bound_s == 1.0
     assert fast.single_send_end_bound_s == 11.0
     assert fast.short_outage_s == 15.0
-    assert fast.short_outage_s < fast.held_span_s < fast.past_span_outage_s
+    assert fast.short_outage_s < fast.held_span_s < fast.past_span.outage_s
 
     default = derive_l49_bounds(DEFAULT_TIMING)
     assert default.held_budget_bytes == 256 * MIB
@@ -290,7 +300,7 @@ def test_derive_l49_bounds_both_profiles() -> None:
     assert default.statement_bound_s == 30.0
     assert default.single_send_end_bound_s == 40.0
     assert default.short_outage_s == 80.0
-    assert default.short_outage_s < default.held_span_s < default.past_span_outage_s
+    assert default.short_outage_s < default.held_span_s < default.past_span.outage_s
 
 
 COUNT_RESULT_BYTES = 64 * 1024 + 4_096
@@ -998,7 +1008,7 @@ def _window_with_outage(outage_s: float) -> L49CutWindow:
 
 
 def _window(bounds: L49Bounds) -> L49CutWindow:
-    return _window_with_outage(bounds.past_span_outage_s + REPOINT_DURATION_S)
+    return _window_with_outage(bounds.past_span.outage_s + REPOINT_DURATION_S)
 
 
 def _end(
@@ -1039,7 +1049,7 @@ def _open_after_return(index: int, bounds: L49Bounds) -> L49CutEnd:
     return _end(
         index,
         bounds,
-        span_end_wall=_window(bounds).repoint_end_wall + bounds.past_span_return_allowance_s + 1.0,
+        span_end_wall=_window(bounds).repoint_end_wall + bounds.past_span.return_allowance_s + 1.0,
         event=L49SpanEndedEvent.NOT_EMITTED,
         row=L49CutEndRow.STORED_ONCE_BY_WORKER,
     )
@@ -1062,6 +1072,7 @@ def _with_ends(obs: L49PastSpanObservation, ends: list[L49CutEnd]) -> L49PastSpa
 
 
 def _clean_past_span_obs(*, profile: str = 'fast') -> L49PastSpanObservation:
+    """The two-wave layout: per worker, 4 spans ended in the cut and given up, 4 open after the return and stored."""
     bounds = _past_bounds(profile)
     total = L49_WORKER_COUNT * ENDS_PER_WORKER
     obs = L49PastSpanObservation(
@@ -1076,16 +1087,22 @@ def _clean_past_span_obs(*, profile: str = 'fast') -> L49PastSpanObservation:
         setup_failed=False,
         post_fault_error=None,
     )
-    return _with_ends(obs, [_in_cut(i, bounds) for i in range(total)])
+    ends = [
+        _in_cut(i, bounds) if i % ENDS_PER_WORKER < L49_PAST_SPAN_WAVE_ONE_ENDS_PER_WORKER else _open_after_return(i, bounds)
+        for i in range(total)
+    ]
+    return _with_ends(obs, ends)
 
 
 def _band_layout(profile: str) -> L49PastSpanObservation:
-    """20 spans ended in the cut and given up; 12 end just after the return: 6 given up, 6 stored."""
+    """16 spans ended in the cut and given up; 12 end just after the return: 6 given up, 6 stored; 4
+    open after the return and stored."""
     obs = _clean_past_span_obs(profile=profile)
     bounds = obs.bounds
     ends = [
-        *(_in_cut(i, bounds) for i in range(20)),
-        *(_at_return(i, bounds, stored=i % 2 == 0) for i in range(20, 32)),
+        *(_in_cut(i, bounds) for i in range(16)),
+        *(_at_return(i, bounds, stored=i % 2 == 0) for i in range(16, 28)),
+        *(_open_after_return(i, bounds) for i in range(28, 32)),
     ]
     return _with_ends(obs, ends)
 
@@ -1098,12 +1115,95 @@ def _set_end(obs: L49PastSpanObservation, index: int, end: L49CutEnd) -> L49Past
 
 
 def test_past_span_return_allowance_derivation() -> None:
-    # PgBouncer ready (server_connect_timeout 3 + server_login_retry 1), a send in flight (I), the
-    # longest wait (5), one send (I).
-    assert l49_past_span_return_allowance_s(1.0) == 3 + 1 + 1 + 5 + 1
-    assert derive_l49_bounds(FAST_TIMING).past_span_return_allowance_s == 11.0
-    assert derive_l49_bounds(DEFAULT_TIMING).past_span_return_allowance_s == 69.0
+    # PgBouncer ready: max(server_connect_timeout 3, server_login_retry 1) + the longest wait 5 + one
+    # login 3. Then the span left for one send with the full I: min(I + 5, 2 x I).
+    assert l49_pgbouncer_ready_after_return_s() == 3 + 5 + 3
+    assert l49_send_span_after_ready_s(1.0) == 2.0
+    assert l49_send_span_after_ready_s(30.0) == 35.0
+    assert l49_past_span_return_allowance_s(1.0) == 13.0
+    assert derive_l49_bounds(FAST_TIMING).past_span.return_allowance_s == 13.0
+    assert derive_l49_bounds(DEFAULT_TIMING).past_span.return_allowance_s == 46.0
     assert cfg.END_SEND_LONGEST_WAIT_MS == 5_000
+    assert cfg.END_SEND_FIRST_WAIT_MS == 500
+
+
+def test_past_span_layout_derivation_both_profiles() -> None:
+    fast = derive_l49_past_span_layout(FAST_TIMING)
+    # The beat read bound: fail_closed_window 25 - I 1 - min(5, I) 1.
+    assert (FAST_TIMING.fail_closed_window_s, FAST_TIMING.runner_heartbeat_s, FAST_TIMING.held_span_s) == (25.0, 1.0, 25.0)
+    assert l49_beat_read_bound_s(FAST_TIMING) == 23.0
+    assert fast.beat_read_bound_s == 23.0
+    assert fast.wave_two_read_by_s == 23.0
+    assert fast.read_budget_s == 5.0
+    assert fast.wave_two_release_s == 18.0
+    assert fast.outage_s == 30.0
+    assert fast.session_restore_s == 6.0
+
+    default = derive_l49_past_span_layout(DEFAULT_TIMING)
+    # fail_closed_window 150 - I 30 - min(5, I) 5; the held span 95 binds the wave-two reads.
+    assert (DEFAULT_TIMING.fail_closed_window_s, DEFAULT_TIMING.runner_heartbeat_s, DEFAULT_TIMING.held_span_s) == (
+        150.0,
+        30.0,
+        95.0,
+    )
+    assert default.beat_read_bound_s == 115.0
+    assert default.wave_two_read_by_s == 95.0
+    assert default.read_budget_s == 24.5
+    assert default.wave_two_release_s == 70.5
+    assert default.outage_s == 119.5
+    assert default.session_restore_s == 20.0
+
+
+def test_past_span_layout_places_each_wave() -> None:
+    # A wave-one end read at the end of the read budget ends in the cut; a wave-two end read at its
+    # release plus the repoint duration is open after the return; wave two is read by the beat bound
+    # and by the held span, so every cut end is held at one time.
+    for profile in ('fast', 'default-bounds'):
+        bounds = _past_bounds(profile)
+        layout = bounds.past_span
+        window = _window(bounds)
+        assert window.repoint_start_wall == CUT_START_WALL + layout.outage_s
+        assert layout.outage_s == bounds.held_span_s + layout.read_budget_s
+        assert layout.wave_two_release_s == layout.read_budget_s + layout.return_allowance_s
+        wave_one_read = CUT_START_WALL + layout.read_budget_s - 0.001
+        wave_one = _end(0, bounds, span_end_wall=wave_one_read + bounds.held_span_s)
+        assert l49_cut_end_place(wave_one, window, bounds) is L49CutEndPlace.ENDED_IN_CUT, profile
+        wave_two_read = CUT_START_WALL + layout.wave_two_release_s + REPOINT_DURATION_S + 0.001
+        wave_two = _end(4, bounds, span_end_wall=wave_two_read + bounds.held_span_s)
+        assert l49_cut_end_place(wave_two, window, bounds) is L49CutEndPlace.OPEN_AFTER_RETURN, profile
+        assert layout.wave_two_release_s + layout.read_budget_s == layout.wave_two_read_by_s
+        assert layout.wave_two_read_by_s <= min(layout.beat_read_bound_s, bounds.held_span_s)
+        assert layout.session_restore_s < layout.wave_two_release_s
+
+
+def test_past_span_layout_rejects_infeasible_constants(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(ValueError, match='shorter than END_SEND_FIRST_WAIT'):
+        derive_l49_past_span_layout(replace(FAST_TIMING, runner_heartbeat_interval_ms=400))
+    # fail_closed_window 15: the beat read bound 13 equals A.
+    with pytest.raises(ValueError, match='leaves no read budget'):
+        derive_l49_past_span_layout(replace(FAST_TIMING, running_stale_threshold_ms=30_000))
+    monkeypatch.setattr(verdicts_module, 'L49_SESSION_RESTORE_FAST_S', 18.0)
+    with pytest.raises(ValueError, match='is not before the wave-two release'):
+        derive_l49_past_span_layout(FAST_TIMING)
+
+
+def test_past_span_waves_split_each_worker_in_half() -> None:
+    assert L49_PAST_SPAN_WAVE_ONE_ENDS_PER_WORKER == 4
+    assert l49_past_span_waves(list(range(8))) == ((0, 1, 2, 3), (4, 5, 6, 7))
+
+
+def test_past_span_beat_and_send_wait_mirrors_pinned_to_core() -> None:
+    beats_rs = (CORE_SRC / 'worker' / 'runner_beats.rs').read_text(encoding='utf-8')
+    assert (
+        f'pub(crate) const BEAT_RETRY_MAX_DELAY: Duration = Duration::from_secs({cfg.BEAT_RETRY_MAX_DELAY_MS // 1_000});'
+    ) in beats_rs
+    assert '        .min(BEAT_RETRY_MAX_DELAY)\n        .min(interval)\n' in beats_rs
+    span_rs = (CORE_SRC / 'worker' / 'end_write_span.rs').read_text(encoding='utf-8')
+    assert (
+        f'pub(crate) const END_SEND_FIRST_WAIT: Duration = Duration::from_millis({cfg.END_SEND_FIRST_WAIT_MS});'
+    ) in span_rs
+    assert 'pub(crate) const END_SEND_LONGEST_WAIT: Duration = LIVENESS_PROBE_INTERVAL;' in span_rs
+    assert cfg.END_SEND_LONGEST_WAIT_MS == cfg.LIVENESS_PROBE_INTERVAL_MS
 
 
 def test_pgbouncer_login_mirrors_match_the_l49_config() -> None:
@@ -1117,7 +1217,7 @@ def test_cut_end_place_boundaries() -> None:
     for profile in ('fast', 'default-bounds'):
         bounds = _past_bounds(profile)
         window = _window(bounds)
-        landing = window.repoint_end_wall + bounds.past_span_return_allowance_s
+        landing = window.repoint_end_wall + bounds.past_span.return_allowance_s
         cases = [
             (window.repoint_start_wall, L49CutEndPlace.ENDED_IN_CUT),
             (window.repoint_start_wall + 0.001, L49CutEndPlace.ENDS_AT_RETURN),
@@ -1171,29 +1271,30 @@ def test_past_span_green_and_setup_failed() -> None:
         res = decide_l49_past_span_verdict(_clean_past_span_obs(profile=profile))
         assert res.verdict is Verdict.GREEN, profile
         assert res.fault_proof is not None
-        assert 'ended_in_cut=32(given_up_and_recovered=32), ends_at_return=0(), open_after_return=0()' in res.fault_proof
+        assert (
+            'ended_in_cut=16(given_up_and_recovered=16), ends_at_return=0(), open_after_return=16(stored_once=16)'
+        ) in res.fault_proof
         assert res.fault_proof.endswith('failed=[]')
     assert decide_l49_past_span_verdict(replace(_clean_past_span_obs(), setup_failed=True)).verdict is Verdict.SETUP_FAILED
 
 
 def test_past_span_judges_each_end_by_its_own_span() -> None:
-    # 20 spans ended in the cut; 12 end 4.2 s after the return: given up or stored, both hold.
+    # 16 spans ended in the cut; 12 end 4.2 s after the return: given up or stored, both hold.
     for profile in ('fast', 'default-bounds'):
         res = decide_l49_past_span_verdict(_band_layout(profile))
         assert res.verdict is Verdict.GREEN, profile
         assert res.fault_proof is not None
         assert (
-            'ended_in_cut=20(given_up_and_recovered=20), '
-            'ends_at_return=12(given_up_and_recovered=6,stored_once=6), open_after_return=0()'
+            'ended_in_cut=16(given_up_and_recovered=16), '
+            'ends_at_return=12(given_up_and_recovered=6,stored_once=6), open_after_return=4(stored_once=4)'
         ) in res.fault_proof
 
 
 def test_past_span_end_open_after_the_return_is_stored_once() -> None:
     obs = _clean_past_span_obs(profile='default-bounds')
-    stored = _set_end(obs, 31, _open_after_return(31, obs.bounds))
-    res = decide_l49_past_span_verdict(stored)
+    res = decide_l49_past_span_verdict(obs)
     assert res.verdict is Verdict.GREEN
-    assert res.fault_proof is not None and 'open_after_return=1(stored_once=1)' in res.fault_proof
+    assert res.fault_proof is not None and 'open_after_return=16(stored_once=16)' in res.fault_proof
     open_end = _open_after_return(31, obs.bounds)
     given_up = _set_end(
         obs,
@@ -1204,6 +1305,40 @@ def test_past_span_end_open_after_the_return_is_stored_once() -> None:
     assert res.verdict is Verdict.RED
     assert res.fault_proof is not None
     assert res.fault_proof.endswith('failed=[task-31:worker-l49-4:open_after_return:given_up_and_recovered]')
+
+
+def _wave_two_in_band(obs: L49PastSpanObservation) -> L49PastSpanObservation:
+    """Every wave-two end of the two-wave layout ends just before the return allowance and is given up."""
+    bounds = obs.bounds
+    landing = _window(bounds).repoint_end_wall + bounds.past_span.return_allowance_s
+    ends = [
+        _in_cut(i, bounds) if i % ENDS_PER_WORKER < L49_PAST_SPAN_WAVE_ONE_ENDS_PER_WORKER else _end(i, bounds, span_end_wall=landing - 0.001)
+        for i in range(L49_WORKER_COUNT * ENDS_PER_WORKER)
+    ]
+    return _with_ends(obs, ends)
+
+
+def test_past_span_no_span_open_after_the_return_is_inconclusive() -> None:
+    for profile in ('fast', 'default-bounds'):
+        obs = _wave_two_in_band(_clean_past_span_obs(profile=profile))
+        res = decide_l49_past_span_verdict(obs)
+        assert res.verdict is Verdict.INCONCLUSIVE, profile
+        assert res.reason == Tier2VerdictReason.NO_SPAN_OPEN_AFTER_RETURN.value
+        assert res.fault_proof is not None
+        assert 'ends_at_return=16(given_up_and_recovered=16), open_after_return=0()' in res.fault_proof
+        # One wave-two span that ends exactly at the return plus the allowance is open after the return.
+        landing = _window(obs.bounds).repoint_end_wall + obs.bounds.past_span.return_allowance_s
+        assert isinstance(obs.cut_ends, L49CutEnds)
+        at_landing = replace(
+            obs.cut_ends.ends[31],
+            span_start_wall=landing - obs.bounds.held_span_s,
+            span_event=L49SpanEndedEvent.NOT_EMITTED,
+            row=L49CutEndRow.STORED_ONCE_BY_WORKER,
+        )
+        assert l49_cut_end_place(at_landing, _window(obs.bounds), obs.bounds) is L49CutEndPlace.OPEN_AFTER_RETURN
+        res = decide_l49_past_span_verdict(_set_end(obs, 31, at_landing))
+        assert res.verdict is Verdict.GREEN, profile
+        assert res.fault_proof is not None and 'open_after_return=1(stored_once=1)' in res.fault_proof
 
 
 def test_past_span_commit_landed_after_the_give_up_holds_only_at_the_return() -> None:
@@ -1287,9 +1422,14 @@ _PAST_SPAN_INCONCLUSIVE_PATHS_CASES: list[tuple[PastMutation, Tier2VerdictReason
     (lambda o: replace(o, workers=(replace(o.workers[0], final=L49FinalSampleMissing(scrape_failures=3)), *o.workers[1:])), Tier2VerdictReason.WORKER_FINAL_SAMPLE_MISSING),
     (lambda o: replace(o, cut_ends=L49SpanEventsNotRead(cause='x')), Tier2VerdictReason.SPAN_EVENTS_NOT_READ),
     (lambda o: replace(o, cut_ends=L49SpanStartsNotRead(cause='x')), Tier2VerdictReason.SPAN_STARTS_NOT_READ),
+    # No span in the cut and none open after the return: the cut gate comes first.
     (
         lambda o: _with_ends(o, [_at_return(i, o.bounds, stored=False) for i in range(32)]),
         Tier2VerdictReason.NO_SPAN_ENDED_IN_CUT,
+    ),
+    (
+        lambda o: _with_ends(o, [_in_cut(i, o.bounds) for i in range(32)]),
+        Tier2VerdictReason.NO_SPAN_OPEN_AFTER_RETURN,
     ),
 ]
 
@@ -1473,6 +1613,18 @@ def test_attempt_ended_file_read(tmp_path: Path) -> None:
     assert read_attempt_ended_events(path, ids) == AttemptEndedRead(
         events=(AttemptEndedEvent(task_id='a', at_wall=1_000.5),),
         partial_tail=False,
+    )
+
+
+def test_cut_ends_read_state_names_the_ends_not_read() -> None:
+    read = AttemptEndedRead(
+        events=(AttemptEndedEvent(task_id='c', at_wall=2.0), AttemptEndedEvent(task_id='a', at_wall=1.0)),
+        partial_tail=True,
+    )
+    assert cut_ends_read_state(read, ('a', 'c')) == CutEndsAllRead()
+    assert cut_ends_read_state(read, ('d', 'a', 'b', 'c')) == CutEndsNotYetRead(task_ids=('d', 'b'))
+    assert cut_ends_read_state(AttemptEndedRead(events=(), partial_tail=False), ('a',)) == CutEndsNotYetRead(
+        task_ids=('a',),
     )
 
 

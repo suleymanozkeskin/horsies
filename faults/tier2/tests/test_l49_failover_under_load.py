@@ -20,11 +20,15 @@ Covers four independent sub-case rows under ``task-end-survives-outage/failover-
    ``AttemptRecordEndWriteSpanEnded``, and is recovered ``WORKER_CRASHED`` by recovery.
 4. ``L49-past-span``: a span cut of the main pool with the liveness lock held. Seats 9-16 finish
    before the cut; the liveness session, the reaper and the producer return after
-   ``past_span_session_restore_s`` (6 s fast / 20 s default); only ``worker-pg`` (PgBouncer)
-   stays cut past ``held_span_s``. The 32 cut ends emit ``AttemptRecordEndWriteSpanEnded``,
-   ``horsies_finalize_span_ended_total`` matches, held count returns to 0, workers stay up, and
-   recovery writes ``WORKER_CRASHED``. This is not the full failover past the span: on fast the
-   span equals ``RB``, so a full outage past the span ends in exit 79.
+   ``session_restore_s`` (6 s fast / 20 s default); only ``worker-pg`` (PgBouncer) stays cut past
+   ``held_span_s``. Each worker's 8 cut ends are released in two waves
+   (``derive_l49_past_span_layout``): 4 at the cut, so their spans end in the cut, and 4 at
+   ``wave_two_release_s`` (18 s fast / 70.5 s default), so their spans are open the return
+   allowance after the return (30 s fast / 119.5 s default). Each cut end is judged by its own
+   span: given up and recovered ``WORKER_CRASHED``, stored once, or either in the band between.
+   ``horsies_finalize_span_ended_total`` matches, held count returns to 0, workers stay up. A cut
+   end not read by the beat read bound is INCONCLUSIVE. This is not the full failover past the
+   span: on fast the span equals ``RB``, so a full outage past the span ends in exit 79.
 
 Not exercised by these rows:
 - No claim while the gate is closed: in the outage no claim can succeed with or without the gate,
@@ -49,6 +53,7 @@ import http.client
 import json
 import time
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Final, cast
@@ -85,6 +90,10 @@ from faults.tier2.app.l49_worker_instance import (
     build_l49_worker_app,
 )
 from faults.tier2.harness.l49_observe import (
+    AttemptEndedRead,
+    AttemptEndedReadFailed,
+    CutEndsAllRead,
+    CutEndsNotYetRead,
     HeldEndRead,
     L49WindowMarks,
     ParentMemoryLog,
@@ -100,6 +109,7 @@ from faults.tier2.harness.l49_observe import (
     claimed_parent_memory,
     cut_end_entries,
     cut_ends,
+    cut_ends_read_state,
     final_sample,
     lost_held_end_entry,
     lost_held_ends,
@@ -127,6 +137,7 @@ from faults.tier2.harness.verdicts import (
     L49CutWindow,
     L49FailoverFacts,
     L49OversizedEnd,
+    L49PastSpanLayout,
     L49PastSpanObservation,
     L49ShortFailoverObservation,
     L49SpanEventsNotRead,
@@ -143,6 +154,7 @@ from faults.tier2.harness.verdicts import (
     derive_l49_bounds,
     is_primary_fence_intact,
     l49_parent_memory_bounds,
+    l49_past_span_waves,
     l49_variant_shape,
     l49_worker_memory_limit_bytes,
     prove_oversized_send,
@@ -216,7 +228,6 @@ HOLD_TIMEOUT_MIN_S: Final = 240.0
 HOLD_TIMEOUT_EXTRA_S: Final = 90.0
 SMALL_BUSY_PAYLOAD_BYTES: Final = 1_024
 L49_CLAIM_PROBE_COUNT: Final = 16
-PAST_SPAN_WAIT_EXTRA_S: Final = 20.0
 
 _OPERATIONAL_ERRORS: Final[tuple[type[BaseException], ...]] = (
     MonitoringReadError,
@@ -437,6 +448,76 @@ def _span_ended_ids(poller: SpanEventsPoller) -> frozenset[str]:
             return task_ids
         case SpanEventsReadFailed(cause=cause):
             raise _L49ObservationError(f'span-ended events: {cause}')
+
+
+def _past_span_layout_diag(layout: L49PastSpanLayout) -> dict[str, float]:
+    """The ``report.json`` entry of the derived timeline of ``L49-past-span``, in seconds after the cut start."""
+    return {
+        'return_allowance_s': layout.return_allowance_s,
+        'beat_read_bound_s': layout.beat_read_bound_s,
+        'wave_two_read_by_s': layout.wave_two_read_by_s,
+        'read_budget_s': layout.read_budget_s,
+        'wave_two_release_s': layout.wave_two_release_s,
+        'outage_s': layout.outage_s,
+        'session_restore_s': layout.session_restore_s,
+    }
+
+
+@dataclass(frozen=True, slots=True)
+class _HeldPeak:
+    """The largest sum of held ends over the workers in one scrape round, and the failed scrapes."""
+
+    total: int
+    scrape_failures: int
+
+
+async def _sample_held_peak(stop: asyncio.Event) -> _HeldPeak:
+    """Scrape every worker, the workers at once, every ``SAMPLE_POLL_S`` until ``stop`` is set."""
+    peak = 0
+    failures = 0
+    while not stop.is_set():
+        snaps = await _sample_workers()
+        failures += sum(1 for _, snap in snaps if snap is None)
+        peak = max(peak, sum(snap.held_ends for _, snap in snaps if snap is not None))
+        await asyncio.sleep(SAMPLE_POLL_S)
+    return _HeldPeak(total=peak, scrape_failures=failures)
+
+
+async def _sleep_until(target_mono: float) -> None:
+    await asyncio.sleep(max(0.0, target_mono - time.monotonic()))
+
+
+async def _wait_cut_ends_read(
+    tier2_env: Tier2FaultEnv,
+    task_ids: tuple[str, ...],
+    *,
+    deadline_mono: float,
+    bound_s: float,
+) -> None:
+    """Wait until every cut end has an ``AttemptEnded`` event: its worker read the end.
+
+    Raises ``_L49ObservationError`` (INCONCLUSIVE) when the event file does not read, or when an
+    end is not read by ``deadline_mono``. A read after the beat read bound can let the beat
+    watchdog stop its worker: the timeline of the row did not hold, which is not a product defect.
+    """
+    path = _attempt_ended_path(tier2_env)
+    tracked = frozenset(task_ids)
+    while True:
+        match read_attempt_ended_events(path, tracked):
+            case AttemptEndedReadFailed(cause=cause):
+                raise _L49ObservationError(f'AttemptEnded events: {cause}')
+            case AttemptEndedRead() as read:
+                state = cut_ends_read_state(read, task_ids)
+        match state:
+            case CutEndsAllRead():
+                return
+            case CutEndsNotYetRead(task_ids=not_read) if time.monotonic() >= deadline_mono:
+                raise _L49ObservationError(
+                    f'{len(not_read)} cut ends not read {bound_s:g}s after the cut start (beat read bound): '
+                    f'{list(not_read)}',
+                )
+            case CutEndsNotYetRead():
+                await asyncio.sleep(SAMPLE_POLL_S)
 
 
 def _lost_held_ends_diag(tier2_env: Tier2FaultEnv, reads: list[HeldEndRead]) -> dict[str, Any]:
@@ -720,13 +801,26 @@ def _wire_tap_diag(tap_events: WireTapEvents) -> dict[str, Any]:
     }
 
 
+async def _cut_proxies(tier2_env: Tier2FaultEnv) -> None:
+    """Cut every proxy: the workers, the reaper, the producer and the replication link."""
+    for proxy in (*WORKER_PROXIES, *REAPER_AND_PROD_PROXIES, REPL_PROXY):
+        await asyncio.to_thread(tier2_env.toxiproxy.set_enabled, proxy, False)
+
+
 async def _cut_and_promote(
     tier2_env: Tier2FaultEnv,
     pre_timeline: int,
 ) -> tuple[bool, ContainerState, bool]:
     """Cut every proxy, SIGKILL and fence the primary, promote the standby."""
-    for proxy in (*WORKER_PROXIES, *REAPER_AND_PROD_PROXIES, REPL_PROXY):
-        await asyncio.to_thread(tier2_env.toxiproxy.set_enabled, proxy, False)
+    await _cut_proxies(tier2_env)
+    return await _kill_and_promote(tier2_env, pre_timeline)
+
+
+async def _kill_and_promote(
+    tier2_env: Tier2FaultEnv,
+    pre_timeline: int,
+) -> tuple[bool, ContainerState, bool]:
+    """SIGKILL and fence the primary, promote the standby; the proxies are already cut."""
     primary_killed_fenced, primary_kill_state = await _kill_and_fence_primary(tier2_env)
     promoted, post_timeline = await asyncio.to_thread(
         promote_standby,
@@ -1424,8 +1518,9 @@ async def test_l49_past_span(tier2_env: Tier2FaultEnv) -> None:
     started_epoch = int(time.time())
     timing = tier2_env.timing
     bounds = derive_l49_bounds(timing)
+    layout = bounds.past_span
     run_id = tier2_env.new_run_id('l49_past_span')
-    hold_timeout_s = max(HOLD_TIMEOUT_MIN_S, bounds.past_span_outage_s + HOLD_TIMEOUT_EXTRA_S)
+    hold_timeout_s = max(HOLD_TIMEOUT_MIN_S, layout.outage_s + HOLD_TIMEOUT_EXTRA_S)
     expected_cut_total = L49_WORKER_COUNT * L49_BYTES_VARIANT_ENDS_PER_WORKER
     memory_limit_bytes = l49_worker_memory_limit_bytes(
         bounds,
@@ -1447,6 +1542,8 @@ async def test_l49_past_span(tier2_env: Tier2FaultEnv) -> None:
     standby_promoted_new_timeline = False
     proxies_repointed_verified = False
     cut: L49CutWindow | L49CutNotRepointed = L49CutNotRepointed()
+    wave_two_ids: list[str] = []
+    wave_two_release_wall: float | None = None
     peak_held_total = 0
     cut_ends_read: L49CutEndsRead = L49SpanEventsNotRead(cause='the sub-case ended before the final reads')
     cut_ends_diag: dict[str, Any] = {'read': 'not_reached'}
@@ -1488,17 +1585,26 @@ async def test_l49_past_span(tier2_env: Tier2FaultEnv) -> None:
             if not all_64:
                 raise _PreFaultSetupError('Could not occupy all 64 worker seats pre-fault')
 
-            # Complete seats 9..16 BEFORE the cut so only the 8 held ends per worker remain
-            # (no running dispatch during the main-pool cut, so no beat fail-closed).
+            # Complete seats 9..16 BEFORE the cut so only the 8 held ends per worker remain. Each
+            # worker's 8 cut ends are released in two waves (l49_past_span_waves); the gate names
+            # are fixed at enqueue, before the worker of a task is known, so a wave is the gate
+            # files of its tasks, written at one time.
             cut_targets: list[tuple[UUID, str, str]] = []
+            wave_one: list[tuple[UUID, str, str]] = []
+            wave_two: list[tuple[UUID, str, str]] = []
             cut_service: dict[UUID, str] = {}
             pre_done_targets: list[tuple[UUID, str, str]] = []
             for svc in L49_WORKER_SERVICES:
-                cut_targets.extend(by_svc[svc][:L49_BYTES_VARIANT_ENDS_PER_WORKER])
-                cut_service.update((tid, svc) for tid, _, _ in by_svc[svc][:L49_BYTES_VARIANT_ENDS_PER_WORKER])
+                worker_cut = by_svc[svc][:L49_BYTES_VARIANT_ENDS_PER_WORKER]
+                worker_wave_one, worker_wave_two = l49_past_span_waves(worker_cut)
+                cut_targets.extend(worker_cut)
+                wave_one.extend(worker_wave_one)
+                wave_two.extend(worker_wave_two)
+                cut_service.update((tid, svc) for tid, _, _ in worker_cut)
                 pre_done_targets.extend(by_svc[svc][L49_BYTES_VARIANT_ENDS_PER_WORKER:])
                 for _, _, g in by_svc[svc][L49_BYTES_VARIANT_ENDS_PER_WORKER:]:
                     _write_gate_payload(tier2_env, run_id, g, str(SMALL_BUSY_PAYLOAD_BYTES))
+            wave_two_ids = [str(tid) for tid, _, _ in wave_two]
             for tid, _, _ in pre_done_targets:
                 await wait_task_detail(prod_app, tid, timeout_s=TASK_COMPLETE_TIMEOUT_S)
         except _OPERATIONAL_ERRORS as exc:
@@ -1509,49 +1615,49 @@ async def test_l49_past_span(tier2_env: Tier2FaultEnv) -> None:
             task_ids=frozenset(str(t[0]) for t in cut_targets),
         )
         tier2_env.mark_fault_injected(
-            f'L49 past-span (main-pool cut {bounds.past_span_outage_s:g}s > span={bounds.held_span_s:g}s)',
+            f'L49 past-span (main-pool cut {layout.outage_s:g}s > span={bounds.held_span_s:g}s, '
+            f'wave two at {layout.wave_two_release_s:g}s)',
         )
 
         t_cut_start = time.monotonic()
         cut_start_wall = time.time()
-        primary_killed_fenced, primary_kill_state, standby_promoted_new_timeline = await _cut_and_promote(
-            tier2_env,
-            pre_timeline,
-        )
-
-        # Release the 8 byte-fill tasks per worker so all 32 become held ends during the cut.
-        for _, _, g in cut_targets:
+        await _cut_proxies(tier2_env)
+        # Wave one, at the cut: read within the read budget, so its spans end in the cut.
+        for _, _, g in wave_one:
             _write_gate_payload(tier2_env, run_id, g, str(bounds.bytes_variant_payload_bytes))
-
-        async def _sample_held_total() -> int:
-            nonlocal peak_scrape_failures
-            snaps = [await asyncio.to_thread(_scrape_worker_metrics, svc) for svc in L49_WORKER_SERVICES]
-            peak_scrape_failures += sum(1 for s in snaps if s is None)
-            return sum(s.held_ends for s in snaps if s is not None)
-
-        # Restore the liveness session, the reaper and the producer well before RB; keep worker-pg
-        # (PgBouncer) cut past held_span_s.
-        session_restore_target = t_cut_start + bounds.past_span_session_restore_s
-        while time.monotonic() < session_restore_target:
-            peak_held_total = max(peak_held_total, await _sample_held_total())
-            await asyncio.sleep(SAMPLE_POLL_S)
-
-        session_rep = await asyncio.to_thread(
-            tier2_env.repoint_proxies,
-            ('worker-session-pg', *REAPER_AND_PROD_PROXIES),
-            upstream=STANDBY_UPSTREAM,
-            enabled=True,
-        )
-
-        cut_end_target = t_cut_start + bounds.past_span_outage_s
-        span_wait_cap = t_cut_start + bounds.past_span_outage_s + PAST_SPAN_WAIT_EXTRA_S
-        while time.monotonic() < span_wait_cap:
-            cur_held = await _sample_held_total()
-            peak_held_total = max(peak_held_total, cur_held)
-            ev_count = len(_span_ended_ids(poller))
-            if time.monotonic() >= cut_end_target and ev_count >= expected_cut_total and cur_held == 0:
-                break
-            await asyncio.sleep(SAMPLE_POLL_S)
+        stop_sampling = asyncio.Event()
+        sampler = asyncio.create_task(_sample_held_peak(stop_sampling))
+        try:
+            primary_killed_fenced, primary_kill_state, standby_promoted_new_timeline = await _kill_and_promote(
+                tier2_env,
+                pre_timeline,
+            )
+            # Restore the liveness session, the reaper and the producer well before RB; keep
+            # worker-pg (PgBouncer) cut past held_span_s.
+            await _sleep_until(t_cut_start + layout.session_restore_s)
+            session_rep = await asyncio.to_thread(
+                tier2_env.repoint_proxies,
+                ('worker-session-pg', *REAPER_AND_PROD_PROXIES),
+                upstream=STANDBY_UPSTREAM,
+                enabled=True,
+            )
+            # Wave two, at R + A: its spans are still open A after the return.
+            await _sleep_until(t_cut_start + layout.wave_two_release_s)
+            wave_two_release_wall = time.time()
+            for _, _, g in wave_two:
+                _write_gate_payload(tier2_env, run_id, g, str(bounds.bytes_variant_payload_bytes))
+            await _wait_cut_ends_read(
+                tier2_env,
+                tuple(str(tid) for tid, _, _ in cut_targets),
+                deadline_mono=t_cut_start + layout.beat_read_bound_s,
+                bound_s=layout.beat_read_bound_s,
+            )
+            await _sleep_until(t_cut_start + layout.outage_s)
+        finally:
+            stop_sampling.set()
+            held_peak = await sampler
+            peak_held_total = held_peak.total
+            peak_scrape_failures = held_peak.scrape_failures
 
         repoint_start_wall = time.time()
         pgb_rep = await asyncio.to_thread(
@@ -1660,16 +1766,17 @@ async def test_l49_past_span(tier2_env: Tier2FaultEnv) -> None:
     record = RowRecord(
         row='L49-past-span',
         fault=(
-            f'Span cut of the main pool (worker-pg through PgBouncer, {bounds.past_span_outage_s:g}s > '
-            f'span {bounds.held_span_s:g}s) with the liveness lock held after a sync failover'
+            f'Span cut of the main pool (worker-pg through PgBouncer, {layout.outage_s:g}s > '
+            f'span {bounds.held_span_s:g}s) with the liveness lock held after a sync failover; 4 cut ends '
+            f'per worker released at the cut, 4 at {layout.wave_two_release_s:g}s'
         ),
         invariant=(
             'Each cut end is judged by its own span: an end whose span ended in the cut emits '
             'EndWriteSpanEnded and recovery writes WORKER_CRASHED; an end whose span is open '
-            f'{bounds.past_span_return_allowance_s:g}s after the return is stored once; an end between '
+            f'{layout.return_allowance_s:g}s after the return is stored once; an end between '
             'them is one or the other. span_ended_total per worker matches its ends with a span-ended event, '
             'held_ends -> 0, workers stay up. Not the full failover past the span: the liveness session '
-            f'returns after {bounds.past_span_session_restore_s:g}s and seats 9-16 finish before the cut'
+            f'returns after {layout.session_restore_s:g}s and seats 9-16 finish before the cut'
         ),
         clients='Python',
         precondition=(
@@ -1686,7 +1793,9 @@ async def test_l49_past_span(tier2_env: Tier2FaultEnv) -> None:
             'profile': timing.name,
             'worker_memory_limit_bytes': memory_limit_bytes,
             'cut_window': _cut_window_diag(cut),
-            'return_allowance_s': bounds.past_span_return_allowance_s,
+            'past_span_layout': _past_span_layout_diag(layout),
+            'wave_two_release_wall': wave_two_release_wall,
+            'wave_two_task_ids': wave_two_ids,
             'peak_held_ends_total': peak_held_total,
             'peak_scrape_failures': peak_scrape_failures,
             'cut_ends': cut_ends_diag,
