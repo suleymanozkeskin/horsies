@@ -371,6 +371,19 @@ replace = '''            false => FailedSinceRegain {
                 regain,
                 sends: self.sends.saturating_add(1),
             },'''
-command = 'cargo test -p horsies-core --lib -- worker::end_write_span::tests::a_send_that_fails_after_a_regain_waits_the_first_wait worker::end_write_span::tests::an_end_in_a_send_at_the_regain_waits_the_first_wait'
+command = 'cargo test -p horsies-core --lib -- worker::end_write_span::tests::a_send_that_fails_after_a_regain_waits_the_first_wait worker::end_write_span::tests::an_end_in_a_send_at_the_regain_waits_the_first_wait worker::end_write_span::tests::a_regain_between_the_read_and_the_wait_wakes_the_wait'
+expect = "fail"
+timeout_minutes = 45
+
+# The mutation makes the wait listen for a confirmation only from its start, after the read of the
+# regain record and after the report of the failed send: a confirmation in between is missed, and
+# the end waits the wait of the outage once more.
+
+[[check]]
+id = "end-send-wait-listens-before-the-regain-read"
+file = "core/src/worker/end_write_span.rs"
+find = '            () = woken => wait_reconnect_jitter(hold, sends_done, wake).await,'
+replace = '            () = wake.lock_regained() => wait_reconnect_jitter(hold, sends_done, wake).await,'
+command = 'cargo test -p horsies-core --lib -- worker::end_write_span::tests::a_regain_between_the_read_and_the_wait_wakes_the_wait'
 expect = "fail"
 timeout_minutes = 45

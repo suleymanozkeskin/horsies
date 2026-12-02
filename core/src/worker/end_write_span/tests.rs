@@ -667,6 +667,17 @@ async fn run_timed_stage(
     ends: &HeldEnds,
     script: impl Fn(u32) -> TimedAnswer,
 ) -> (StageOutcome<u32>, Vec<Duration>) {
+    run_timed_stage_told(hold, ends, script, |_again: SendAgain<'_>| {}).await
+}
+
+/// [`run_timed_stage`], with `told` as the `send_again` of the loop: it runs
+/// after the read of the regain record of a failed send and before its wait.
+async fn run_timed_stage_told(
+    hold: &EndHold,
+    ends: &HeldEnds,
+    script: impl Fn(u32) -> TimedAnswer,
+    told: impl FnMut(SendAgain<'_>),
+) -> (StageOutcome<u32>, Vec<Duration>) {
     let started = Instant::now();
     let starts = Mutex::new(Vec::new());
     let outcome = send_within_span(
@@ -685,7 +696,7 @@ async fn run_timed_stage(
                 answer
             }
         },
-        |_again: SendAgain<'_>| {},
+        told,
     )
     .await;
     let starts = starts
@@ -765,6 +776,49 @@ async fn an_end_in_a_send_at_the_regain_waits_the_first_wait() {
         Some(Duration::from_millis(16_000))
     );
     assert!(matches!(outcome, StageOutcome::Applied(6)), "{outcome:?}");
+}
+
+/// A confirmation of the liveness lock after a loss that lands after a
+/// failed send read the regain record, and before its wait starts, wakes
+/// that wait: the wait listens from before the read. The confirmation comes
+/// from the report of the sixth failed send (at 12.5 s, wait 5 s), which
+/// runs between the read and the wait. With jitter 0 the next send starts
+/// at once, at 12.5 s; it fails at once, and the wait after it is the first
+/// wait, so the send after it starts at 13 s and applies. A wait that
+/// listened only from its start would miss the confirmation and send at
+/// 17.5 s.
+#[tokio::test(start_paused = true)]
+async fn a_regain_between_the_read_and_the_wait_wakes_the_wait() {
+    const OUTAGE_SENDS: u32 = 6;
+    let ends = ends_with_jitter(2, 0.0);
+    let hold = held_for_regain_span(&ends);
+    let regain_after_the_read = |again: SendAgain<'_>| {
+        if again.sends == OUTAGE_SENDS {
+            assert_eq!(again.wait, END_SEND_LONGEST_WAIT, "the read saw no regain");
+            ends.note_lock_regained();
+        }
+    };
+    let (outcome, starts) = run_timed_stage_told(
+        &hold,
+        &ends,
+        |number| match number {
+            0..=6 => fails_at_once(),
+            _ => (Duration::ZERO, Ok(number)),
+        },
+        regain_after_the_read,
+    )
+    .await;
+
+    let mut expected = outage_starts();
+    let regain_at = *expected.last().expect("the outage has sends");
+    expected.push(regain_at);
+    expected.push(regain_at + END_SEND_FIRST_WAIT);
+    assert_eq!(starts, expected);
+    assert_eq!(
+        expected.last().copied(),
+        Some(Duration::from_millis(13_000))
+    );
+    assert!(matches!(outcome, StageOutcome::Applied(7)), "{outcome:?}");
 }
 
 /// The sends of one held end of `ends` whose every send fails at once,

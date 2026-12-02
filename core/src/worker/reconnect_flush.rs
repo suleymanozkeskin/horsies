@@ -24,6 +24,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use rand::RngExt;
+use tokio::sync::futures::Notified;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
@@ -181,9 +182,11 @@ impl LockRegains {
         self.0.woken.notify_waiters();
     }
 
-    /// Complete at the next [`LockRegains::note`] after this call.
-    pub(crate) async fn regained(&self) {
-        self.0.woken.notified().await;
+    /// A future that completes at the next [`LockRegains::note`] after this
+    /// call. It listens from the call, not from its first poll: a note
+    /// between the call and the first poll completes it.
+    pub(crate) fn regained(&self) -> Notified<'_> {
+        self.0.woken.notified()
     }
 
     /// Whether surge flushers may run at `now`. Pure apart from the read of

@@ -24,6 +24,9 @@
 //!   starts the waits again: the wait after the next failed send is
 //!   [`END_SEND_FIRST_WAIT`], for an end that the confirmation woke and for
 //!   an end that was in a send at the confirmation ([`FailedSinceRegain`]).
+//!   The wait listens for a confirmation before it reads the record of the
+//!   last one, so a confirmation that lands just before a wait starts wakes
+//!   that wait ([`WaitBeforeNextSend`]).
 //!   The span bounds the count of sends; no count constant applies, apart
 //!   from the sends of a stage that hands over to another stage
 //!   ([`StageSends::AtMost`]).
@@ -38,6 +41,7 @@ use std::future::Future;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
+use tokio::sync::futures::Notified;
 use tokio::time::Instant;
 
 use crate::core::config::ByteSize;
@@ -434,6 +438,69 @@ async fn wait_reconnect_jitter(hold: &EndHold, sends_done: u32, wake: &HeldEnds)
     }
 }
 
+/// The wait before the next send of a stage, after a failed send that may
+/// clear: its length, the count of failed sends that sets the wait after
+/// the next failed send, and the wake that cuts it.
+///
+/// [`WaitBeforeNextSend::after_failed_send`] listens for a confirmation of
+/// the liveness lock after a loss before it reads the record of the last
+/// one. A confirmation that lands before the read starts the count again
+/// ([`FailedSinceRegain`]); a confirmation that lands after the read wakes
+/// the wait. So no confirmation falls between the read and the wait.
+struct WaitBeforeNextSend<'a> {
+    since_regain: FailedSinceRegain,
+    /// [`FailedSinceRegain::wait`], at most the time left in the span.
+    wait: Duration,
+    /// Completes at the first confirmation after a loss after the read.
+    woken: Notified<'a>,
+}
+
+impl<'a> WaitBeforeNextSend<'a> {
+    /// The wait after one more failed send of a stage whose count was
+    /// `since_regain`, with `time_left` in the span. Listens on `wake`
+    /// first, then reads its record. Never waits.
+    fn after_failed_send(
+        wake: &'a HeldEnds,
+        since_regain: FailedSinceRegain,
+        time_left: Duration,
+    ) -> WaitBeforeNextSend<'a> {
+        let woken = wake.lock_regained();
+        let since_regain = since_regain.after_failed_send(wake.last_lock_regain());
+        WaitBeforeNextSend {
+            since_regain,
+            wait: since_regain.wait().min(time_left),
+            woken,
+        }
+    }
+
+    /// What `send_again` is told of the `sends`-th failed send of the stage,
+    /// which failed with `error`. Pure.
+    fn report<'e>(&self, sends: u32, error: &'e FinalizeError) -> SendAgain<'e> {
+        SendAgain {
+            sends,
+            error,
+            wait: self.wait,
+        }
+    }
+
+    /// Wait, or less when a confirmation after a loss wakes the wait; a
+    /// woken end of `hold`, after `sends_done` sends of the end, then waits
+    /// its reconnect jitter ([`wait_reconnect_jitter`]). Returns the count
+    /// for the wait after the next failed send.
+    async fn wait_out(self, hold: &EndHold, sends_done: u32, wake: &HeldEnds) -> FailedSinceRegain {
+        let WaitBeforeNextSend {
+            since_regain,
+            wait,
+            woken,
+        } = self;
+        tokio::select! {
+            () = tokio::time::sleep(wait) => {}
+            () = woken => wait_reconnect_jitter(hold, sends_done, wake).await,
+        }
+        since_regain
+    }
+}
+
 /// Send one stage of an end write within the span of `hold`: the one send
 /// loop of the end path.
 ///
@@ -443,7 +510,8 @@ async fn wait_reconnect_jitter(hold: &EndHold, sends_done: u32, wake: &HeldEnds)
 /// is confirmed again after a loss; the woken send then waits its reconnect
 /// jitter ([`wait_reconnect_jitter`]). The record of the last such
 /// confirmation in `wake` starts the waits again from
-/// [`END_SEND_FIRST_WAIT`] ([`FailedSinceRegain`]).
+/// [`END_SEND_FIRST_WAIT`] ([`FailedSinceRegain`]); the wait after a failed
+/// send listens before it reads that record ([`WaitBeforeNextSend`]).
 ///
 /// Outcomes: [`StageOutcome::Applied`] at the first send that answers;
 /// [`StageOutcome::Refused`] at the first send whose error no send can clear;
@@ -506,23 +574,13 @@ where
             StageSends::WithinSpan => false,
             StageSends::AtMost(most) => sends >= most.get(),
         };
-        since_regain = since_regain.after_failed_send(wake.last_lock_regain());
-        let wait = since_regain.wait();
         match (hold.span_left(sends_before + sends), spent) {
             (None, _) => return StageOutcome::SpanEnded(failed(error)),
             (Some(_), true) => return StageOutcome::StageSendsSpent(failed(error)),
             (Some(time_left), false) => {
-                send_again(SendAgain {
-                    sends,
-                    error: &error,
-                    wait: wait.min(time_left),
-                });
-                tokio::select! {
-                    () = tokio::time::sleep(wait.min(time_left)) => {}
-                    () = wake.lock_regained() => {
-                        wait_reconnect_jitter(hold, sends_before + sends, wake).await;
-                    }
-                }
+                let next = WaitBeforeNextSend::after_failed_send(wake, since_regain, time_left);
+                send_again(next.report(sends, &error));
+                since_regain = next.wait_out(hold, sends_before + sends, wake).await;
             }
         }
         span_left = match hold.span_left(sends_before + sends) {

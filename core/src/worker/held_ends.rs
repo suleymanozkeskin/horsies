@@ -42,6 +42,8 @@ use std::fmt;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use tokio::sync::futures::Notified;
+
 use crate::core::config::{ByteSize, HeldResultsBudget, ResolvedHeldResults, WorkerProfile};
 use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::liveness::{LockHold, LockHoldView};
@@ -377,9 +379,10 @@ impl HeldEnds {
         self.0.regains.note();
     }
 
-    /// Complete at the next [`HeldEnds::note_lock_regained`] after this call.
-    pub(crate) async fn lock_regained(&self) {
-        self.0.regains.regained().await;
+    /// A future that completes at the next [`HeldEnds::note_lock_regained`]
+    /// after this call. It listens from the call, not from its first poll.
+    pub(crate) fn lock_regained(&self) -> Notified<'_> {
+        self.0.regains.regained()
     }
 
     /// The last confirmation of the liveness lock after a loss, as the

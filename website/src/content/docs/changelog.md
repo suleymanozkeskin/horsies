@@ -28,9 +28,11 @@ there is no migration contract between pre-1.0 versions.
   starts the waits again: the wait after the next failed send of each held
   end is 0.5 s, and it doubles from there. This holds for an end that the
   confirmation woke in its wait and for an end that was in a send at the
-  confirmation. In the example, the next send starts at 17 s. With no
-  confirmation during the sends of an end, the waits are unchanged. The
-  deadline of each send is unchanged.
+  confirmation. An end listens for the confirmation from before it reads
+  the record of the last one, so a confirmation that lands just before a
+  wait starts wakes that wait. In the example, the next send starts at
+  17 s. With no confirmation during the sends of an end, the waits are
+  unchanged. The deadline of each send is unchanged.
 
 - **Core: a first operation that meets an install in progress waits for
   it.** A first install holds the install lock from migration 1000, which
