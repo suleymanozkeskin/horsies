@@ -3158,11 +3158,11 @@ note = "Linux Docker host (Docker socket); sync PG16 failover past exit_upper_bo
 cell = "sync-replication-no-loss/frozen-old-primary"
 guarantee = "sync-replication-no-loss"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L26"
-requires = ["docker-toxiproxy"]
+requires = ["docker-tier2"]
 kind = "ROW"
-note = "Planned fault row L26 (gha host) not built yet"
+note = "Linux Docker host (Docker socket); docker pause sync PG16 primary (TCP kept alive) and promote pg-standby while old primary stays paused: proves in-flight statement on single-connection handle ends within [deadline - 0.25s, deadline + CANCELLED_WRITE_END + 2s] and discards dead connection, same handle reaches promoted new primary, zero lost commits, held ends and workflow complete once, and worker/reaper regain within RB with 0 restarts"
 
 [[entry]]
 cell = "sync-replication-no-loss/standby-lost"

@@ -1,4 +1,4 @@
-"""Pure verdict decision functions and bound derivations for Tier 2 failover rows (L24, L25)."""
+"""Pure verdict decision functions and bound derivations for Tier 2 failover rows (L24, L25, L26)."""
 
 from __future__ import annotations
 
@@ -65,6 +65,18 @@ ASYNC_MAX_ACK_WAIT_S: Final = round(SYNC_REPL_LATENCY_S * ASYNC_MAX_ACK_WAIT_RAT
 # replay execution while still leaving > 1.3 s headroom to SIGKILL primary before WAL arrives.
 DEADLINE_BELOW_RTT_EXTRA_MS: Final = 2_500
 DEADLINE_BELOW_RTT_OBSERVE_EXTRA_S: Final = 1.1
+
+# Named product & harness bounds for L26 (frozen old primary via docker pause, TCP kept alive).
+# CANCELLED_WRITE_END = CANCEL_REQUEST_BOUND (5 s) + CANCEL_GRACE (5 s) = 10 s
+# (core/src/broker/child_writes.rs / core/src/db/deadline.rs).
+L26_CANCELLED_WRITE_END_S: Final = 10.0
+L26_PROBE_TIMEOUT_MIN_S: Final = 1
+L26_PROBE_TIMEOUT_CAP_S: Final = 5
+L26_STMT_LOWER_SLACK_S: Final = 0.25
+L26_STMT_UPPER_SLACK_S: Final = 2.0
+L26_HELD_TASK_COUNT: Final = 2
+L26_WF_NODE_COUNT: Final = 2
+L26_TOTAL_HELD_ENDS: Final = L26_HELD_TASK_COUNT + 1  # 2 held tasks + 1 workflow step_b end
 
 
 class Tier2VerdictReason(str, Enum):
@@ -1273,6 +1285,255 @@ def decide_l24_deadline_below_rtt_verdict(
         and obs.ack_after_promotion
     )
     if post_ok:
+        return Tier2VerdictDecision(
+            Verdict.GREEN,
+            Tier2VerdictReason.ALL_CHECKS_PASSED.value,
+            fault_proof=proof,
+        )
+    return Tier2VerdictDecision(
+        Verdict.RED,
+        Tier2VerdictReason.PRODUCT_DEFECT.value,
+        fault_proof=proof,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# L26: frozen old primary (docker pause, TCP alive) during failover
+# --------------------------------------------------------------------------- #
+
+
+@dataclass(frozen=True, slots=True)
+class L26FrozenPrimaryBounds:
+    """Profile-derived bounds for L26 (frozen old primary with live TCP sockets)."""
+
+    probe_pool_timeout_s: int
+    stmt_min_elapsed_s: float
+    stmt_max_elapsed_s: float
+    target_worker_outage_s: float
+    regain_bound_s: float
+
+
+def derive_l26_frozen_primary_bounds(timing: ProfileTiming) -> L26FrozenPrimaryBounds:
+    """Derive L26 statement-termination and outage bounds from ``ProfileTiming``. Pure."""
+    probe_pool_timeout_s = min(
+        L26_PROBE_TIMEOUT_CAP_S,
+        max(L26_PROBE_TIMEOUT_MIN_S, timing.runner_heartbeat_interval_ms // 1_000),
+    )
+    stmt_min_elapsed_s = round(probe_pool_timeout_s - L26_STMT_LOWER_SLACK_S, 3)
+    stmt_max_elapsed_s = round(
+        probe_pool_timeout_s + L26_CANCELLED_WRITE_END_S + L26_STMT_UPPER_SLACK_S,
+        3,
+    )
+    outage = derive_l24_outage_window(timing)
+    return L26FrozenPrimaryBounds(
+        probe_pool_timeout_s=probe_pool_timeout_s,
+        stmt_min_elapsed_s=stmt_min_elapsed_s,
+        stmt_max_elapsed_s=stmt_max_elapsed_s,
+        target_worker_outage_s=outage.nominal_outage_s,
+        regain_bound_s=outage.regain_bound_s,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class L26FrozenPrimaryObservation:
+    """Observed public state of ``L26`` (``sync-replication-no-loss/frozen-old-primary``)."""
+
+    setup_failed: bool
+    post_fault_error: str | None
+    pre_sync_primary_ready: bool
+    pre_standby_flushed_to_primary: bool
+    pre_worker_lock_held: bool
+    pre_reaper_lock_held: bool
+    pre_worker_generation: int | None
+    pre_reaper_generation: int | None
+    pre_completed_task_ok: bool
+    pre_keyed_send_ok: bool
+    pre_completed_workflow_ok: bool
+    held_tasks_started_before_fault: bool
+    inflight_wf_started_before_fault: bool
+    primary_paused_proven: bool
+    primary_remained_paused: bool
+    standby_promoted_new_timeline: bool
+    pre_primary_timeline: int
+    post_standby_timeline: int
+    proxies_repointed_verified: bool
+    metrics_scraped_during_pause: bool
+    held_ends_observed_during_pause: int
+    expected_held_ends: int
+    actual_worker_outage_s: float | None
+    target_worker_outage_s: float
+    regain_bound_s: float
+    stmt_min_elapsed_s: float
+    stmt_max_elapsed_s: float
+    frozen_stmt_elapsed_s: float | None
+    frozen_stmt_succeeded: bool
+    frozen_stmt_failed_retryable: bool
+    post_repoint_same_handle_send_ok: bool
+    post_repoint_task_completed: bool
+    post_repoint_task_exact: bool
+    pre_completed_task_preserved: bool
+    pre_keyed_send_preserved: bool
+    pre_completed_workflow_preserved: bool
+    expected_held_tasks: int
+    held_tasks_completed_count: int
+    held_tasks_exact_result_count: int
+    held_tasks_single_attempt_count: int
+    held_tasks_worker_recorded_count: int
+    inflight_wf_completed: bool
+    inflight_wf_completed_nodes: int
+    inflight_wf_duplicate_node_runs: int
+    inflight_wf_output_exact: bool
+    worker_stayed_running: bool
+    worker_restart_count: int
+    reaper_stayed_running: bool
+    reaper_restart_count: int
+    post_worker_lock_held: bool
+    post_reaper_lock_held: bool
+    post_worker_generation: int | None
+    post_reaper_generation: int | None
+    liveness_regain_elapsed_s: float | None
+
+
+def decide_l26_frozen_primary_verdict(obs: L26FrozenPrimaryObservation) -> Tier2VerdictDecision:
+    """Decide ``L26`` verdict (``docker pause`` old primary with live TCP -> promote standby). Pure.
+
+    INCONCLUSIVE precedes RED for every harness/fault-injection precondition (including if the
+    frozen-primary probe returned earlier than ``stmt_min_elapsed_s``, which indicates TCP did not
+    stay frozen). RED if the probe statement outlived ``deadline + E`` or succeeded, if the same
+    handle failed to reach the promoted standby after repoint, if any pre-failover or held commit
+    was lost, or if worker/reaper failed to regain within ``RB`` with zero restarts.
+    """
+    if obs.setup_failed:
+        return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
+    if obs.post_fault_error is not None:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value,
+        )
+    if not obs.pre_sync_primary_ready or not obs.pre_standby_flushed_to_primary:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.SYNC_PRECONDITION_NOT_MET.value,
+        )
+    if (
+        not obs.pre_worker_lock_held
+        or not obs.pre_reaper_lock_held
+        or obs.pre_worker_generation is None
+        or obs.pre_reaper_generation is None
+    ):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PRE_LIVENESS_NOT_HELD.value,
+        )
+    if (
+        not obs.pre_completed_task_ok
+        or not obs.pre_keyed_send_ok
+        or not obs.pre_completed_workflow_ok
+        or not obs.held_tasks_started_before_fault
+        or not obs.inflight_wf_started_before_fault
+    ):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PRE_WORKLOAD_NOT_READY.value,
+        )
+    if not obs.primary_paused_proven or not obs.primary_remained_paused:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PRIMARY_FENCE_BROKEN.value,
+        )
+    if not obs.standby_promoted_new_timeline:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.STANDBY_PROMOTION_NOT_PROVEN.value,
+        )
+    if not obs.proxies_repointed_verified:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PROXY_TRANSITION_NOT_PROVEN.value,
+        )
+    if (
+        not obs.metrics_scraped_during_pause
+        or obs.held_ends_observed_during_pause < obs.expected_held_ends
+    ):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.HELD_ENDS_NOT_PROVEN.value,
+        )
+    if (
+        obs.actual_worker_outage_s is None
+        or obs.actual_worker_outage_s < obs.target_worker_outage_s - L24_OUTAGE_LOWER_SLACK_S
+        or obs.actual_worker_outage_s >= obs.regain_bound_s
+    ):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS.value,
+        )
+    # If the probe returned before stmt_min_elapsed_s without succeeding, TCP did not stay open/frozen.
+    if (
+        not obs.frozen_stmt_succeeded
+        and (
+            obs.frozen_stmt_elapsed_s is None
+            or obs.frozen_stmt_elapsed_s < obs.stmt_min_elapsed_s
+        )
+    ):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.SYNC_BURST_NOT_PROVEN.value,
+        )
+
+    proof = (
+        f'primary_paused=True, timeline={obs.pre_primary_timeline}->{obs.post_standby_timeline}, '
+        f'worker_outage={obs.actual_worker_outage_s:.2f}s(<RB={obs.regain_bound_s:g}s), '
+        f'frozen_stmt={obs.frozen_stmt_elapsed_s}s(bound=[{obs.stmt_min_elapsed_s:g},{obs.stmt_max_elapsed_s:g}]s,'
+        f'retryable_err={obs.frozen_stmt_failed_retryable}), '
+        f'same_handle_new_primary=(send={obs.post_repoint_same_handle_send_ok},'
+        f'done={obs.post_repoint_task_completed},exact={obs.post_repoint_task_exact}), '
+        f'held={obs.held_tasks_completed_count}/{obs.expected_held_tasks}, '
+        f'wf={obs.inflight_wf_completed}({obs.inflight_wf_completed_nodes}/{L26_WF_NODE_COUNT},'
+        f'dup={obs.inflight_wf_duplicate_node_runs}), '
+        f'worker_gen={obs.pre_worker_generation}->{obs.post_worker_generation}, '
+        f'reaper_gen={obs.pre_reaper_generation}->{obs.post_reaper_generation}'
+    )
+
+    frozen_stmt_ok = (
+        not obs.frozen_stmt_succeeded
+        and obs.frozen_stmt_failed_retryable
+        and obs.frozen_stmt_elapsed_s is not None
+        and obs.stmt_min_elapsed_s <= obs.frozen_stmt_elapsed_s <= obs.stmt_max_elapsed_s
+    )
+    new_primary_ok = (
+        obs.post_repoint_same_handle_send_ok
+        and obs.post_repoint_task_completed
+        and obs.post_repoint_task_exact
+    )
+    durable_ok = (
+        obs.pre_completed_task_preserved
+        and obs.pre_keyed_send_preserved
+        and obs.pre_completed_workflow_preserved
+        and obs.held_tasks_completed_count == obs.expected_held_tasks
+        and obs.held_tasks_exact_result_count == obs.expected_held_tasks
+        and obs.held_tasks_single_attempt_count == obs.expected_held_tasks
+        and obs.held_tasks_worker_recorded_count == obs.expected_held_tasks
+        and obs.inflight_wf_completed
+        and obs.inflight_wf_completed_nodes == L26_WF_NODE_COUNT
+        and obs.inflight_wf_duplicate_node_runs == 0
+        and obs.inflight_wf_output_exact
+    )
+    liveness_ok = (
+        obs.worker_stayed_running
+        and obs.worker_restart_count == 0
+        and obs.reaper_stayed_running
+        and obs.reaper_restart_count == 0
+        and obs.post_worker_lock_held
+        and obs.post_reaper_lock_held
+        and obs.post_worker_generation is not None
+        and obs.post_worker_generation > obs.pre_worker_generation
+        and obs.post_reaper_generation is not None
+        and obs.post_reaper_generation > obs.pre_reaper_generation
+        and obs.liveness_regain_elapsed_s is not None
+        and obs.liveness_regain_elapsed_s <= obs.regain_bound_s
+    )
+    if frozen_stmt_ok and new_primary_ok and durable_ok and liveness_ok:
         return Tier2VerdictDecision(
             Verdict.GREEN,
             Tier2VerdictReason.ALL_CHECKS_PASSED.value,
