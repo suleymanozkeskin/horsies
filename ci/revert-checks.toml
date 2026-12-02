@@ -931,27 +931,52 @@ expect = "fail"
 
 
 # The loop of a shared async child drops its reference to a run frame once the frame is run. The
-# mutation keeps the last frame while the loop waits for the next one.
+# mutation removes the drop: the loop keeps the last frame while it waits for the next one.
 
 [[check]]
 id = "shared-child-loop-keeps-no-run-frame"
 file = "clients/python/horsies/core/worker/shared_child.py"
 find = '''            # The loop waits for the next frame without the last one.
             del frame'''
-replace = '''            self.kept_frame = frame'''
+replace = '''            pass'''
 command = "cd clients/python && uv run pytest tests/unit/test_shared_child.py::TestARunFrameIsFreedOnceTaken -q"
 expect = "fail"
 
 # A seat thread of a shared thread child drops its reference to a job once the job is run. The
-# mutation keeps the last job's frame while the seat waits for the next job.
+# mutation removes the drop: the seat keeps the last job's frame while it waits for the next job.
 
 [[check]]
 id = "thread-seat-keeps-no-run-frame"
 file = "clients/python/horsies/core/worker/thread_child.py"
 find = '''                    # The seat waits for the next job without the last one.
                     del frame, work, cancel'''
-replace = '''                    self.kept_frame = frame'''
+replace = '''                    pass'''
 command = "cd clients/python && uv run pytest tests/unit/test_thread_child.py::TestARunFrameIsFreedOnceTaken -q"
+expect = "fail"
+
+# The control thread of a task child hands each parent frame over in a function of its own, so
+# it holds none while it waits for the next frame. The mutation reads the frame in the loop
+# itself: the thread keeps the last frame it read.
+
+[[check]]
+id = "control-thread-keeps-no-run-frame"
+file = "clients/python/horsies/core/worker/child_main.py"
+find = '''            _forward_next_frame(reader, work)'''
+replace = '''            frame = reader.next_frame()
+            work.put(frame)'''
+command = "cd clients/python && uv run pytest tests/unit/test_child_frames_v2.py::TestTheControlThreadKeepsNoFrame -q"
+expect = "fail"
+
+# The loop of a shared thread child drops the run that it gave to a seat. The mutation removes
+# the drop: the loop keeps the last run frame while it waits for the next frame.
+
+[[check]]
+id = "thread-serve-loop-keeps-no-run-frame"
+file = "clients/python/horsies/core/worker/thread_child.py"
+find = '''                # The loop waits for the next frame without the last run.
+                del frame, work, cancel'''
+replace = '''                pass'''
+command = "cd clients/python && uv run pytest tests/unit/test_thread_child.py::TestARunFrameIsFreedOnceTaken::test_the_serve_loop_holds_none_of_the_frames_it_took -q"
 expect = "fail"
 
 # An isolated child drops the return of a run once its report is written. The mutation keeps the

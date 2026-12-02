@@ -80,9 +80,9 @@ there is no migration contract between pre-1.0 versions.
   result frame that it wrote until the frame of the next result, and the
   loop of an isolated child kept the return of its last run until the next
   run, so an idle child held its last result in memory, at its full size.
-  The serve loop of each mode also kept the last run frame that it took
-  until the next one. Each now drops the result after its write and the run
-  frame after its run.
+  The serve loop of each mode, and the control thread that reads the parent
+  frames, also kept the last run frame that they took until the next one.
+  Each now drops the result after its write and the run frame after its run.
 
 - **Core: a first operation that meets an install in progress waits for
   it.** A first install holds the install lock from migration 1000, which

@@ -419,6 +419,29 @@ def _send_child_frame(sock: socket.socket, frame: ChildFrame) -> None:
         os._exit(PARENT_GONE_EXIT_CODE)
 
 
+def _forward_next_frame(
+    reader: ParentFrames,
+    work: ParentFrameInbox,
+) -> None:
+    """Read one parent frame and hand it to ``work``.
+
+    The frame is a local of this function only, so the control thread keeps
+    no run frame while it waits for the next one."""
+    match reader.next_frame():
+        case core.InitFrame():
+            _exit_bad_parent_frame('Parent sent a second init frame')
+        case core.EventsFrame():
+            _exit_bad_parent_frame('Parent sent an events frame to a task child')
+        case core.CancelRunFrame() as frame:
+            work.put_cancel(frame)
+        case core.ClaimLeaseFrame():
+            _exit_bad_parent_frame('A claim lease frame reached the serve loop of a task child')
+        case core.RunFrame() | core.SharedRunFrame() | core.StopFrame() as frame:
+            work.put(frame)
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 def _read_parent_frames(
     reader: ParentFrames,
     work: ParentFrameInbox,
@@ -431,19 +454,7 @@ def _read_parent_frames(
     with the bad-frame code."""
     try:
         while True:
-            match reader.next_frame():
-                case core.InitFrame():
-                    _exit_bad_parent_frame('Parent sent a second init frame')
-                case core.EventsFrame():
-                    _exit_bad_parent_frame('Parent sent an events frame to a task child')
-                case core.CancelRunFrame() as frame:
-                    work.put_cancel(frame)
-                case core.ClaimLeaseFrame():
-                    _exit_bad_parent_frame('A claim lease frame reached the serve loop of a task child')
-                case core.RunFrame() | core.SharedRunFrame() | core.StopFrame() as frame:
-                    work.put(frame)
-                case _ as unreachable:
-                    assert_never(unreachable)
+            _forward_next_frame(reader, work)
     except (EOFError, OSError):
         os._exit(PARENT_GONE_EXIT_CODE)
     except Exception:

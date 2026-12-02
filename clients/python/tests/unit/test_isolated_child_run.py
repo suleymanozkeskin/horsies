@@ -644,13 +644,16 @@ class TestBounds:
 IDLE_RUNS: Final = 4
 """The runs of a test of the idle child."""
 
-IDLE_RESULT_CHARS: Final = 16 * 1024 * 1024
+IDLE_RESULT_CHARS: Final = 4 * 1024 * 1024
 """The characters of the result of each run of the idle child. One result
 kept is 16 times ``IDLE_HELD_BOUND_BYTES``."""
 
-IDLE_HELD_BOUND_BYTES: Final = 1024 * 1024
-"""The most traced bytes above the reading before the first run that the
+IDLE_HELD_BOUND_BYTES: Final = 256 * 1024
+"""The most traced bytes above the reading after the warmup run that the
 idle child may hold: the records of its runs."""
+
+WARMUP_TASK_ID: Final = uuid.UUID(int=0)
+"""The task of the warmup run: it returns a small result."""
 
 IDLE_WAIT_S: Final = 10.0
 """The longest wait for an idle child to drop what it held."""
@@ -688,6 +691,8 @@ class _IdleChild:
         self.frames = [
             run_frame(task_id=uuid.UUID(int=number)) for number in range(1, IDLE_RUNS + 1)
         ]
+        self.warmup_frame = run_frame(task_id=WARMUP_TASK_ID)
+        self.warmed_runs = 0
         self.ended: list[BaseException] = []
         self._thread = threading.Thread(target=self._serve, name='test-isolated-child')
 
@@ -698,7 +703,9 @@ class _IdleChild:
         task_loop: TaskLoop,
         cancel: RunCancel,
     ) -> SetRunning:
-        _ = frame, init, task_loop, cancel
+        _ = init, task_loop, cancel
+        if frame.task_id == WARMUP_TASK_ID:
+            return set_running(ResultEnvelope('small'))
         return set_running(ResultEnvelope('x' * IDLE_RESULT_CHARS))
 
     def _mark(self, frame: core.RunFrame) -> MarkerEnd:
@@ -727,6 +734,17 @@ class _IdleChild:
     def start(self) -> None:
         self._thread.start()
 
+    def warm_up(self) -> None:
+        """Run one small task and wait for its result. The boot of the child
+        (its ``gc.collect()``) and the one-time allocations of a first run
+        are over then."""
+        self.inbox.put(self.warmup_frame)
+        self.warmed_runs = 1
+        deadline = time.monotonic() + IDLE_WAIT_S
+        while self.socket.results() < self.warmed_runs:
+            assert time.monotonic() < deadline, 'the warmup run wrote no result'
+            time.sleep(IDLE_POLL_S)
+
     def stop(self) -> None:
         self.inbox.put(stop_frame())
         self._thread.join(IDLE_WAIT_S)
@@ -737,14 +755,15 @@ class _IdleChild:
         idle: Callable[[], bool],
         reading: Callable[[], object],
     ) -> None:
-        """Give every frame, then wait until every result is written and
-        ``idle`` holds."""
+        """Give every frame, then wait until every result (and that of the
+        warmup run, if it ran) is written and ``idle`` holds."""
         for index in range(IDLE_RUNS):
             self.inbox.put(self.frames[index])
         deadline = time.monotonic() + IDLE_WAIT_S
-        while self.socket.results() < IDLE_RUNS or not idle():
+        expected = self.warmed_runs + IDLE_RUNS
+        while self.socket.results() < expected or not idle():
             assert time.monotonic() < deadline, (
-                f'{self.socket.results()} of {IDLE_RUNS} results written, and the '
+                f'{self.socket.results()} of {expected} results written, and the '
                 f'child did not drop what it held: {reading()}'
             )
             time.sleep(IDLE_POLL_S)
@@ -759,19 +778,20 @@ class TestAnIdleIsolatedChild:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """``IDLE_RUNS`` runs return a result of ``IDLE_RESULT_CHARS``
-        characters each. With the cyclic collector off and no
-        ``gc.collect()``, the traced bytes come back within
-        ``IDLE_HELD_BOUND_BYTES`` of the reading before the first run."""
+        characters each, after one small warmup run. With the cyclic
+        collector off and no ``gc.collect()``, the traced bytes come back
+        within ``IDLE_HELD_BOUND_BYTES`` of the reading after the warmup."""
         child = _IdleChild(monkeypatch)
         tracing = tracemalloc.is_tracing()
         collecting = gc.isenabled()
         if not tracing:
             tracemalloc.start()
         try:
-            baseline = tracemalloc.get_traced_memory()[0]
-            gc.disable()
             child.start()
             try:
+                child.warm_up()
+                gc.disable()
+                baseline = tracemalloc.get_traced_memory()[0]
                 child.run_all_and_wait_idle(
                     lambda: tracemalloc.get_traced_memory()[0] - baseline
                     <= IDLE_HELD_BOUND_BYTES,

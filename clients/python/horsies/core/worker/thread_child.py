@@ -932,6 +932,8 @@ def serve_runs(
                 cancel = RunCancel()
                 table.add(frame, work, cancel)
                 seats.give(frame, work, cancel)
+                # The loop waits for the next frame without the last run.
+                del frame, work, cancel
             case core.CancelRunFrame(target=target, cause=cause):
                 match target:
                     case core.SharedCancelTarget(dispatch=dispatch, task_id=task_id):

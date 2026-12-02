@@ -1254,6 +1254,17 @@ def _frame_references(frames: list[core.SharedRunFrame]) -> list[int]:
     return [references_to(frames, index) for index in range(len(frames))]
 
 
+class _ForgetfulTaker:
+    """The ``RunTaker`` of the test of ``serve_runs``: it counts the runs and
+    keeps none of their arguments."""
+
+    def __init__(self) -> None:
+        self.given = 0
+
+    def give(self, frame: core.SharedRunFrame, work: ThreadSeatWork, cancel: RunCancel) -> None:
+        self.given += 1
+
+
 class TestARunFrameIsFreedOnceTaken:
     """A seat thread keeps no run frame while it waits for the next job."""
 
@@ -1276,3 +1287,30 @@ class TestARunFrameIsFreedOnceTaken:
         _until(lambda: _frame_references(frames) == free)
 
         assert _frame_references(frames) == free
+
+    def test_the_serve_loop_holds_none_of_the_frames_it_took(self) -> None:
+        """``serve_runs`` takes ``RUN_FRAMES`` frames, hands each to a taker
+        that keeps nothing, and the runs end. While the loop waits for the
+        next frame, each frame has only the reference of the list of the
+        test (``references_of_a_frame_nobody_else_holds``)."""
+        taker = _ForgetfulTaker()
+        table = ThreadRunTable(RUN_FRAMES, _RecordingWriter(), _Clock(), runs=CountedRuns())
+        inbox = ParentFrameInbox()
+        frames = [_frame(dispatch) for dispatch in range(1, RUN_FRAMES + 1)]
+        served = threading.Thread(target=serve_runs, args=(inbox, table, taker))
+        served.start()
+        try:
+            for index in range(RUN_FRAMES):
+                inbox.put(frames[index])
+            _until(lambda: taker.given == RUN_FRAMES)
+            for dispatch in range(1, RUN_FRAMES + 1):
+                _ = table.returned(dispatch, set_running(OK_END))
+                table.finish(dispatch, RssMb(1.0))
+            free = [references_of_a_frame_nobody_else_holds()] * RUN_FRAMES
+            _until(lambda: _frame_references(frames) == free)
+            counts = _frame_references(frames)
+        finally:
+            inbox.put(stop_frame())
+            served.join(WAIT_S)
+
+        assert counts == free
