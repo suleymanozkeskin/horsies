@@ -15,8 +15,11 @@
 //!   first migration and settles the line only with its last. The check then
 //!   reads the line again under the install lock in share mode, in one
 //!   transaction ([`read_line_under_install_lock`]), which waits while an
-//!   install holds the lock, and that reading decides. The check never waits
-//!   for a change of a stored line: the refusal of a stored stage is at once.
+//!   install holds the lock, and that reading decides. The wait is at most
+//!   the wait of an installer for a process that installs, and the request
+//!   bound of its handle for a process that does not ([`lock_of_the_read`]).
+//!   The check never waits for a change of a stored line: the refusal of a
+//!   stored stage is at once.
 //!   The loop runs over a [`LineCheckPort`]: the read, the read under the
 //!   install lock, and the judgement.
 //! - [`line_verdict_under_install_lock`] is the same decision for the read
@@ -741,8 +744,8 @@ impl LineCheckPort for PoolLineCheck<'_> {
 }
 
 /// The check of a process of line `own` in `role` and `mode` on `pool`,
-/// with the install lock `lock` for the read under it, and the statement
-/// log `log` of that read.
+/// with the install lock of the installers `installers` for the read under
+/// it, and the statement log `log` of that read.
 ///
 /// Reads the line, at most [`LINE_CHECK_READS`] times before the install
 /// lock, each followed by one read under the install lock when the reading
@@ -752,7 +755,9 @@ impl LineCheckPort for PoolLineCheck<'_> {
 /// ([`LineVerdict::JudgeAbandoned`], [`LineVerdict::JudgeHeld`]). Never
 /// waits for a change of a stored line; waits for the install lock only
 /// after a reading with no settled line that refuses the process, at most
-/// the wait bound of `lock`.
+/// the wait of [`lock_of_the_read`]: the wait of `installers` in
+/// [`LineCheckMode::Install`], the caller work bound of `pool` (the
+/// declared `pool_timeout_seconds`) in [`LineCheckMode::NoInstall`].
 /// Answers [`LineAdmission::FinishAdvance`] only to an installing worker;
 /// the caller then finishes the advance in place of its install.
 ///
@@ -764,11 +769,36 @@ pub(crate) async fn check_line_at_first_operation(
     own: ReleaseLine,
     role: LineRole,
     mode: LineCheckMode,
-    lock: InstallLockPlan,
+    installers: InstallLockPlan,
     log: StatementLog,
 ) -> Result<LineAdmission, LineCheckError> {
+    let lock = lock_of_the_read(mode, installers, pool.caller_work_bound());
     let port = PoolLineCheck { pool, lock, log };
     run_line_check(&port, own, role, mode).await
+}
+
+/// The install lock of the read under it in a check of a process in `mode`:
+/// the lock of the installers `installers`, waited for at most
+/// - [`LineCheckMode::Install`]: the wait of `installers`
+///   ([`crate::broker::migrations::INSTALL_LOCK_WAIT`] for the fleet lock):
+///   the process installs after the check, and its install waits as long
+///   for the lock;
+/// - [`LineCheckMode::NoInstall`]: `request_bound`, the declared
+///   `pool_timeout_seconds` of the handle: the first operation of a process
+///   that does not install serves a request, and waits for an install no
+///   longer than one unit of its caller work. Then the read ends with
+///   [`LockedLineReadError::InstallLock`], retryable.
+///
+/// Pure.
+fn lock_of_the_read(
+    mode: LineCheckMode,
+    installers: InstallLockPlan,
+    request_bound: Duration,
+) -> InstallLockPlan {
+    match mode {
+        LineCheckMode::Install => installers,
+        LineCheckMode::NoInstall => installers.waited_for(request_bound),
+    }
 }
 
 /// The reading that decides one pass of the check over `port`: the read

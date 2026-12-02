@@ -1314,20 +1314,28 @@ async fn broker_in_mode(
     mode: crate::manifest::SchemaMode,
 ) -> crate::broker::PostgresBroker {
     let config = crate::core::config::PostgresConfig::from_database_url(database.url());
+    broker_of_config_in_mode(&config, mode).await
+}
+
+/// [`broker_in_mode`] on the database and pool settings of `config`.
+async fn broker_of_config_in_mode(
+    config: &crate::core::config::PostgresConfig,
+    mode: crate::manifest::SchemaMode,
+) -> crate::broker::PostgresBroker {
     let family = crate::ClientFamily::Rust;
     match mode {
         crate::manifest::SchemaMode::MigrateAndValidate => {
-            crate::broker::PostgresBroker::connect_with(&config, family)
+            crate::broker::PostgresBroker::connect_with(config, family)
                 .await
                 .expect("connect an installing broker")
         }
         crate::manifest::SchemaMode::ObserveOnly => {
-            crate::broker::PostgresBroker::connect_observe_only(&config, family)
+            crate::broker::PostgresBroker::connect_observe_only(config, family)
                 .await
                 .expect("connect an observing broker")
         }
         crate::manifest::SchemaMode::AssumeInitialized => {
-            crate::broker::PostgresBroker::connect_observe_only(&config, family)
+            crate::broker::PostgresBroker::connect_observe_only(config, family)
                 .await
                 .expect("connect an observing broker")
                 .without_listener()
@@ -4657,6 +4665,242 @@ async fn two_readers_hold_the_install_lock_at_once_and_a_read_leaves_it_free() {
         .get(0);
     assert!(free, "the read left the install lock held");
     drop(other_reader);
+    database.drop().await;
+}
+
+/// The number of pauses of each sequence of
+/// [`the_pauses_of_a_read_under_the_install_lock_grow_within_their_bounds`]:
+/// past the doubling of the ceiling up to the longest pause.
+const PAUSES_CHECKED: usize = 16;
+
+/// The first `count` pauses of [`SharedTryPauses`], each at `share`.
+fn pauses_at(share: JitterShare, count: usize) -> Vec<Duration> {
+    let mut pauses = SharedTryPauses::new();
+    (0..count).map(|_pause| pauses.next(share)).collect()
+}
+
+/// The pauses between the tries of the install lock in share mode. At the
+/// jitter share 0 each pause is its floor; at the whole share each is its
+/// ceiling, which doubles from the shortest pause (25 ms) to the longest
+/// (250 ms) and stays there. At every share the first pause is the
+/// shortest, every pause is within the shortest and the longest, and no
+/// pause is shorter than the one before it. A random share is never above
+/// the whole span.
+#[test]
+fn the_pauses_of_a_read_under_the_install_lock_grow_within_their_bounds() {
+    let millis = |values: [u64; 6]| values.map(Duration::from_millis).to_vec();
+    assert_eq!(
+        pauses_at(JitterShare(0), 6),
+        millis([25, 25, 50, 100, 125, 125]),
+    );
+    assert_eq!(
+        pauses_at(JitterShare(JitterShare::WHOLE), 6),
+        millis([25, 50, 100, 200, 250, 250]),
+    );
+    for thousandths in [0, 1, 250, 500, 750, 999, JitterShare::WHOLE] {
+        let pauses = pauses_at(JitterShare(thousandths), PAUSES_CHECKED);
+        assert_eq!(pauses[0], SHARED_TRY_SHORTEST_PAUSE, "{thousandths}");
+        assert!(
+            pauses.iter().all(
+                |pause| (SHARED_TRY_SHORTEST_PAUSE..=SHARED_TRY_LONGEST_PAUSE).contains(pause)
+            ),
+            "{thousandths}: {pauses:?}"
+        );
+        assert!(
+            pauses.windows(2).all(|pair| pair[0] <= pair[1]),
+            "{thousandths}: {pauses:?}"
+        );
+    }
+    let mut random = RandomPauseJitter;
+    for _draw in 0..PAUSES_CHECKED {
+        let JitterShare(thousandths) = random.next_share();
+        assert!(thousandths <= JitterShare::WHOLE, "{thousandths}");
+    }
+}
+
+/// A jitter source with one share for every pause, which counts its draws.
+struct CountedJitter {
+    share: JitterShare,
+    draws: u32,
+}
+
+impl PauseJitter for CountedJitter {
+    fn next_share(&mut self) -> JitterShare {
+        self.draws += 1;
+        self.share
+    }
+}
+
+/// The wait of [`a_read_under_the_install_lock_backs_off_between_its_tries`]:
+/// long enough that the ceiling of the pauses reaches the longest pause.
+const BACKOFF_TEST_WAIT: Duration = Duration::from_secs(1);
+
+/// The number of pauses at `share` that a read whose tries take no time
+/// makes in `wait`: pauses of [`SharedTryPauses`] until their sum reaches
+/// `wait`, the last one cut to the time left.
+fn pauses_within(wait: Duration, share: JitterShare) -> u32 {
+    let mut pauses = SharedTryPauses::new();
+    let mut paused = Duration::ZERO;
+    let mut count = 0;
+    while paused < wait {
+        paused += pauses.next(share);
+        count += 1;
+    }
+    count
+}
+
+/// While an installer holds the install lock, the read under the lock in
+/// share mode pauses between its tries by [`SharedTryPauses`]: it draws one
+/// jitter share for each pause, and makes no more pauses than a read whose
+/// tries take no time ([`pauses_within`]: 7 in 1 s at the whole share; a
+/// poll of 25 ms pauses about 40 times). It ends at its wait.
+#[tokio::test]
+async fn a_read_under_the_install_lock_backs_off_between_its_tries() {
+    let database = MigrationTestDatabase::create().await;
+    let lock = test_lock().waited_for(BACKOFF_TEST_WAIT);
+    let installer = database.hold_lock(lock.key).await;
+    let mut jitter = CountedJitter {
+        share: JitterShare(JitterShare::WHOLE),
+        draws: 0,
+    };
+    let handle = core_handle(database.url());
+    let open = handle
+        .pools()
+        .expect("the statement layer accepts the test URL");
+
+    let read = read_line_under_install_lock_with(
+        open.pools().session_work(),
+        lock,
+        StatementLog::Off,
+        &mut jitter,
+    )
+    .await;
+
+    drop(open);
+    let _closed = handle.close().await;
+    assert!(
+        matches!(read, Err(LockedLineReadError::InstallLock { waited }) if waited == lock.wait),
+        "{read:?}"
+    );
+    let most = pauses_within(lock.wait, jitter.share);
+    assert!(
+        (1..=most).contains(&jitter.draws),
+        "{} pauses, at most {most}",
+        jitter.draws
+    );
+    drop(installer);
+    database.drop().await;
+}
+
+/// The request bound (`pool_timeout_seconds`) of the brokers of the tests of
+/// the wait of a first operation for the install lock.
+const SHORT_REQUEST_BOUND_SECONDS: u32 = 1;
+
+/// How many request bounds
+/// [`a_first_operation_that_installs_waits_past_its_request_bound_for_the_install_lock`]
+/// waits before it checks that the first operation still waits.
+const REQUEST_BOUNDS_WAITED_PAST: u32 = 3;
+
+/// [`SHORT_REQUEST_BOUND_SECONDS`] as a duration.
+fn short_request_bound() -> Duration {
+    Duration::from_secs(u64::from(SHORT_REQUEST_BOUND_SECONDS))
+}
+
+/// A broker on `database` in the schema mode `mode` whose request bound is
+/// [`SHORT_REQUEST_BOUND_SECONDS`].
+async fn broker_with_short_request_bound(
+    database: &MigrationTestDatabase,
+    mode: crate::manifest::SchemaMode,
+) -> crate::broker::PostgresBroker {
+    let mut config = crate::core::config::PostgresConfig::from_database_url(database.url());
+    config.pool_timeout_seconds = SHORT_REQUEST_BOUND_SECONDS;
+    broker_of_config_in_mode(&config, mode).await
+}
+
+/// A first operation of a handle that does not install (`ObserveOnly`,
+/// `AssumeInitialized`) on an empty database, while an installer holds the
+/// install lock: its read under the install lock waits its own request
+/// bound ([`SHORT_REQUEST_BOUND_SECONDS`]), not the wait of an installer,
+/// then fails with the retryable `InstallLock(WaitBoundReached)` of that
+/// bound. The database stays empty.
+#[tokio::test]
+async fn a_first_operation_that_does_not_install_waits_its_request_bound_for_the_install_lock() {
+    let database = MigrationTestDatabase::create().await;
+    let installer = database.hold_lock(install_lock_key()).await;
+    for mode in [
+        crate::manifest::SchemaMode::ObserveOnly,
+        crate::manifest::SchemaMode::AssumeInitialized,
+    ] {
+        let broker = broker_with_short_request_bound(&database, mode).await;
+        let started = tokio::time::Instant::now();
+        let ended = tokio::time::timeout(LINE_REFUSAL_WAIT, broker.ensure_schema_initialized())
+            .await
+            .unwrap_or_else(|_elapsed| {
+                panic!("{mode:?}: the first operation waited past its request bound")
+            });
+        let elapsed = started.elapsed();
+        broker.close().await;
+        match &ended {
+            Err(
+                error @ BrokerError::InstallLock(InstallLockFailure::WaitBoundReached { waited }),
+            ) => {
+                assert_eq!(*waited, short_request_bound(), "{mode:?}");
+                assert!(error.is_retryable(), "{mode:?}");
+            }
+            other => panic!("{mode:?}: expected the wait bound of the request, got {other:?}"),
+        }
+        assert!(elapsed >= short_request_bound(), "{mode:?}: {elapsed:?}");
+    }
+    assert!(!relation_exists(&database, MIGRATIONS_TABLE).await);
+    drop(installer);
+    database.drop().await;
+}
+
+/// A first operation of a handle that installs, on a schema before the
+/// release line, while an installer holds the install lock: its read under
+/// the install lock waits past its own request bound
+/// ([`SHORT_REQUEST_BOUND_SECONDS`]), as its install waits for the lock
+/// ([`INSTALL_LOCK_WAIT`]). Once the installer frees the lock, the read takes
+/// it, and its reading decides: a schema before the release line refuses
+/// with `RELEASE_LINE_NOT_YET_ADVANCED`.
+#[tokio::test]
+async fn a_first_operation_that_installs_waits_past_its_request_bound_for_the_install_lock() {
+    let database = MigrationTestDatabase::create().await;
+    database
+        .install_first_migrations(ClientFamily::Rust, release_line_position())
+        .await;
+    let installer = database.hold_lock(install_lock_key()).await;
+    let broker =
+        broker_with_short_request_bound(&database, crate::manifest::SchemaMode::MigrateAndValidate)
+            .await;
+    let mut check = tokio::spawn(async move {
+        let ended = broker.ensure_schema_initialized().await;
+        broker.close().await;
+        ended
+    });
+
+    wait_for_a_reader_at_the_lock(&database, &mut check).await;
+    sleep(short_request_bound() * REQUEST_BOUNDS_WAITED_PAST).await;
+    assert!(
+        !check.is_finished(),
+        "the installing first operation ended within {REQUEST_BOUNDS_WAITED_PAST} request bounds"
+    );
+    drop(installer);
+
+    let ended = tokio::time::timeout(LINE_REFUSAL_WAIT, check)
+        .await
+        .expect("the first operation ends once the install lock is free")
+        .expect("the first operation task joins");
+    assert!(
+        matches!(
+            &ended,
+            Err(BrokerError::ReleaseLine(ReleaseLineRefusal::NotYetAdvanced {
+                stored: crate::broker::release_line::StoredLine::SchemaBeforeLine,
+                own_line,
+            })) if *own_line == RELEASE_LINE
+        ),
+        "{ended:?}"
+    );
     database.drop().await;
 }
 

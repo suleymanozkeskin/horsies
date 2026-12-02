@@ -278,3 +278,82 @@ command = '''cargo test -p horsies-core --lib -- broker::migrations::tests::two_
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rreaders_" }
+
+# The read under the install lock in share mode backs off with jitter from 25 ms to 250 ms; a
+# process that does not install waits at most its request bound, an installer INSTALL_LOCK_WAIT
+# (agent/first-install-race).
+
+[[check]]
+id = "first-install-race-reader-request-bound-unit"
+file = "core/src/broker/release_line/boot.rs"
+find = '        LineCheckMode::NoInstall => installers.waited_for(request_bound),'
+replace = '        LineCheckMode::NoInstall => installers,'
+command = 'cargo test -p horsies-core --lib -- broker::release_line::boot::tests::the_read_under_the_install_lock_waits_the_installer_wait_or_the_request_bound --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "first-install-race-reader-request-bound-database"
+file = "core/src/broker/release_line/boot.rs"
+find = '        LineCheckMode::NoInstall => installers.waited_for(request_bound),'
+replace = '        LineCheckMode::NoInstall => installers,'
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_first_operation_that_does_not_install_waits_its_request_bound_for_the_install_lock --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rbound_" }
+
+[[check]]
+id = "first-install-race-installer-wait-unit"
+file = "core/src/broker/release_line/boot.rs"
+find = '        LineCheckMode::Install => installers,'
+replace = '        LineCheckMode::Install => installers.waited_for(request_bound),'
+command = 'cargo test -p horsies-core --lib -- broker::release_line::boot::tests::the_read_under_the_install_lock_waits_the_installer_wait_or_the_request_bound --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "first-install-race-installer-wait-database"
+file = "core/src/broker/release_line/boot.rs"
+find = '        LineCheckMode::Install => installers,'
+replace = '        LineCheckMode::Install => installers.waited_for(request_bound),'
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_first_operation_that_installs_waits_past_its_request_bound_for_the_install_lock --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rinstw_" }
+
+[[check]]
+id = "first-install-race-shared-pauses-grow"
+file = "core/src/broker/migrations.rs"
+find = 'self.ceiling = self.ceiling.saturating_mul(2).min(SHARED_TRY_LONGEST_PAUSE);'
+replace = 'self.ceiling = self.ceiling.saturating_mul(1).min(SHARED_TRY_LONGEST_PAUSE);'
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_pauses_of_a_read_under_the_install_lock_grow_within_their_bounds --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "first-install-race-shared-pauses-capped"
+file = "core/src/broker/migrations.rs"
+find = 'self.ceiling = self.ceiling.saturating_mul(2).min(SHARED_TRY_LONGEST_PAUSE);'
+replace = 'self.ceiling = self.ceiling.saturating_mul(2);'
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_pauses_of_a_read_under_the_install_lock_grow_within_their_bounds --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "first-install-race-shared-pauses-floor"
+file = "core/src/broker/migrations.rs"
+find = '        let floor = (self.ceiling / 2).max(SHARED_TRY_SHORTEST_PAUSE);'
+replace = '        let floor = SHARED_TRY_SHORTEST_PAUSE;'
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_pauses_of_a_read_under_the_install_lock_grow_within_their_bounds --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "first-install-race-shared-try-backs-off"
+file = "core/src/broker/migrations.rs"
+find = '                sleep(pause.min(lock.wait.saturating_sub(waited))).await;'
+replace = '                sleep(INSTALL_LOCK_POLL.min(pause)).await;'
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_read_under_the_install_lock_backs_off_between_its_tries --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rbackoff_" }

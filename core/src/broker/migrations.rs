@@ -184,7 +184,10 @@
 //! same lock in share mode, for one transaction
 //! ([`read_line_under_install_lock`]), when its read before the lock found no
 //! settled line and refused the process: the reader waits until no install
-//! holds the lock, and excludes every install while it reads.
+//! holds the lock, and excludes every install while it reads. Its tries
+//! back off with jitter from 25 ms to 250 ms; a process that installs waits
+//! at most [`INSTALL_LOCK_WAIT`], a process that does not install at most
+//! the request bound of its handle.
 //!
 //! A deadlock (SQLSTATE 40P01) runs the whole install again, at most
 //! [`INSTALL_MAX_ATTEMPTS`] runs in all.
@@ -1564,15 +1567,25 @@ const INSTALL_LOCK_NAME: &str = "horsies:schema:v1";
 
 /// The longest an installer waits for another installer's lock, then
 /// refuses with a retryable [`InstallLockFailure::WaitBoundReached`]. The
-/// release line check of a first operation waits for an install as long
-/// ([`read_line_under_install_lock`]).
+/// release line check of a first operation of a process that installs waits
+/// for an install as long ([`read_line_under_install_lock`]); the check of a
+/// process that does not install waits at most the request bound of its
+/// handle (`crate::broker::release_line::check_line_at_first_operation`).
 pub const INSTALL_LOCK_WAIT: Duration = Duration::from_secs(300);
 
-/// The pause between two tries of the install lock. Each try is a
-/// `pg_try_advisory_lock` (`pg_try_advisory_xact_lock_shared` in a
-/// transaction of its own for a reader of the release line), so a waiting
-/// session holds no snapshot.
+/// The pause between two tries of the install lock by an installer. Each
+/// try is a `pg_try_advisory_lock`, so a waiting installer holds no
+/// snapshot.
 const INSTALL_LOCK_POLL: Duration = Duration::from_millis(25);
+
+/// The shortest pause between two tries of the install lock in share mode
+/// ([`read_line_under_install_lock`]): the first pause, and the floor of
+/// every later one ([`SharedTryPauses`]).
+const SHARED_TRY_SHORTEST_PAUSE: Duration = Duration::from_millis(25);
+
+/// The longest pause between two tries of the install lock in share mode:
+/// the ceiling of the pauses doubles up to it ([`SharedTryPauses`]).
+const SHARED_TRY_LONGEST_PAUSE: Duration = Duration::from_millis(250);
 
 /// The most runs of the whole install: the first run, and one more after
 /// each deadlock (Python `_SCHEMA_INIT_MAX_ATTEMPTS`).
@@ -1607,6 +1620,14 @@ impl InstallLockPlan {
         InstallLockPlan {
             key: install_lock_key(),
             wait: INSTALL_LOCK_WAIT,
+        }
+    }
+
+    /// The same lock, waited for at most `wait`.
+    pub(crate) fn waited_for(self, wait: Duration) -> InstallLockPlan {
+        InstallLockPlan {
+            key: self.key,
+            wait,
         }
     }
 }
@@ -4611,10 +4632,83 @@ enum SharedTry {
     InstallHeld,
 }
 
+/// The share of its jitter span that one pause between two tries of the
+/// install lock in share mode takes ([`SharedTryPauses::next`]), in
+/// thousandths: from 0 (the pause is the floor of its span) to
+/// [`JitterShare::WHOLE`] (the pause is its ceiling). Made only by a
+/// [`PauseJitter`] source, never above [`JitterShare::WHOLE`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct JitterShare(u16);
+
+impl JitterShare {
+    /// The whole span, in thousandths.
+    const WHOLE: u16 = 1000;
+
+    /// This share of `span`.
+    fn of(self, span: Duration) -> Duration {
+        span.saturating_mul(u32::from(self.0)) / u32::from(Self::WHOLE)
+    }
+}
+
+/// Where the jitter share of each pause between two tries of the install
+/// lock in share mode comes from: [`RandomPauseJitter`], or a fixed source
+/// in a test.
+trait PauseJitter {
+    /// The share of the next pause.
+    fn next_share(&mut self) -> JitterShare;
+}
+
+/// A share drawn at random for each pause, uniform from 0 to
+/// [`JitterShare::WHOLE`]: the tries of processes that start together
+/// spread apart.
+struct RandomPauseJitter;
+
+impl PauseJitter for RandomPauseJitter {
+    fn next_share(&mut self) -> JitterShare {
+        JitterShare(rand::rng().random_range(0..=JitterShare::WHOLE))
+    }
+}
+
+/// The pauses between the tries of the install lock in share mode
+/// ([`read_line_under_install_lock`]). The ceiling of the first pause is
+/// [`SHARED_TRY_SHORTEST_PAUSE`]; it doubles after each pause, up to
+/// [`SHARED_TRY_LONGEST_PAUSE`]. The floor of a pause is half its ceiling,
+/// and never under [`SHARED_TRY_SHORTEST_PAUSE`]; the pause is its floor plus
+/// its jitter share of the span from the floor to the ceiling. So every
+/// pause is within [`SHARED_TRY_SHORTEST_PAUSE`] and
+/// [`SHARED_TRY_LONGEST_PAUSE`] (25 ms, 25 to 50 ms, 50 to 100 ms, 100 to
+/// 200 ms, then 125 to 250 ms), and while the ceiling doubles, a pause is
+/// never shorter than the one before it, whatever the shares: the floor of a
+/// doubled ceiling is the ceiling before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SharedTryPauses {
+    /// The ceiling of the next pause.
+    ceiling: Duration,
+}
+
+impl SharedTryPauses {
+    /// The pauses of a read that has not paused yet.
+    fn new() -> SharedTryPauses {
+        SharedTryPauses {
+            ceiling: SHARED_TRY_SHORTEST_PAUSE,
+        }
+    }
+
+    /// The next pause, at `share` of its span; the ceiling of the pause
+    /// after it doubles, up to [`SHARED_TRY_LONGEST_PAUSE`]. No I/O.
+    fn next(&mut self, share: JitterShare) -> Duration {
+        let floor = (self.ceiling / 2).max(SHARED_TRY_SHORTEST_PAUSE);
+        let pause = floor + share.of(self.ceiling.saturating_sub(floor));
+        self.ceiling = self.ceiling.saturating_mul(2).min(SHARED_TRY_LONGEST_PAUSE);
+        pause
+    }
+}
+
 /// Reads the stored release line once under the install lock in share mode,
 /// on one connection of `pool`: one READ COMMITTED transaction per try
-/// ([`shared_try`]), one try every [`INSTALL_LOCK_POLL`], for at most
-/// `lock.wait`. Writes nothing.
+/// ([`shared_try`]), with a pause of [`SharedTryPauses`] at a random jitter
+/// share ([`RandomPauseJitter`]) between two tries, for at most `lock.wait`
+/// from its start. Writes nothing.
 ///
 /// Every installer holds the lock in exclusive mode from before its first
 /// migration to after its last, so the reading is never the state in the
@@ -4624,9 +4718,11 @@ enum SharedTry {
 /// server connection, also behind a pooler in transaction mode, and its end
 /// frees the lock, whatever the end.
 ///
-/// Each try is one unit of caller work: the first shares its deadline with
-/// the checkout, and each later try takes a new one at its start (the wait
-/// between tries is bounded by `lock.wait`, not by a unit).
+/// The wait counts from before the checkout. No pause runs past the end of
+/// the wait: the last pause is cut to the time left, and the try after it
+/// is the last. Each try is one unit of caller work: the first shares its
+/// deadline with the checkout, and each later try takes a new one at its
+/// start (the wait between tries is bounded by `lock.wait`, not by a unit).
 ///
 /// Errors:
 /// - [`LockedLineReadError::InstallLock`]: installers held the lock for the
@@ -4639,6 +4735,19 @@ pub(crate) async fn read_line_under_install_lock(
     lock: InstallLockPlan,
     log: StatementLog,
 ) -> Result<LineReading, LockedLineReadError> {
+    read_line_under_install_lock_with(pool, lock, log, &mut RandomPauseJitter).await
+}
+
+/// [`read_line_under_install_lock`] with the jitter shares of `jitter`.
+///
+/// Errors: as [`read_line_under_install_lock`].
+async fn read_line_under_install_lock_with<J: PauseJitter>(
+    pool: &CorePool,
+    lock: InstallLockPlan,
+    log: StatementLog,
+    jitter: &mut J,
+) -> Result<LineReading, LockedLineReadError> {
+    let started = Instant::now();
     let mut deadline = pool.caller_work_deadline();
     let mut connection = pool
         .checkout_before(CheckoutClass::Batch, deadline)
@@ -4649,18 +4758,20 @@ pub(crate) async fn read_line_under_install_lock(
                 cause: NotSentCause::Checkout(cause),
             }))
         })?;
-    let started = Instant::now();
+    let mut pauses = SharedTryPauses::new();
     loop {
         let tried = shared_try(&mut connection, lock, log, deadline)
             .await
             .map_err(LockedLineReadError::Read)?;
-        match (tried, started.elapsed() >= lock.wait) {
+        let waited = started.elapsed();
+        match (tried, waited >= lock.wait) {
             (SharedTry::Read(reading), _) => return Ok(reading),
             (SharedTry::InstallHeld, true) => {
                 return Err(LockedLineReadError::InstallLock { waited: lock.wait })
             }
             (SharedTry::InstallHeld, false) => {
-                sleep(INSTALL_LOCK_POLL).await;
+                let pause = pauses.next(jitter.next_share());
+                sleep(pause.min(lock.wait.saturating_sub(waited))).await;
                 deadline = pool.caller_work_deadline();
             }
         }

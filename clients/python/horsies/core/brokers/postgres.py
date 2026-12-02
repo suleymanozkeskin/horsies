@@ -1442,10 +1442,11 @@ class PostgresBroker:
         ``OBSERVE_ONLY`` and ``ASSUME_INITIALIZED`` read the release line only:
         ``Ok(SchemaInstallNotRun())``. In every mode, a reading with no settled
         line that refuses the build is read once more under the install lock
-        in share mode, which waits only while an install holds the lock. The
-        core keeps a success for the handle, so a later call runs nothing and
-        answers the same; a failure is not kept. A cancel of the caller does
-        not stop the step.
+        in share mode, which waits only while an install holds the lock: at
+        most 300 s for ``MIGRATE_AND_VALIDATE``, at most ``pool_timeout_seconds``
+        for the other modes. The core keeps a success for the handle, so a
+        later call runs nothing and answers the same; a failure is not kept.
+        A cancel of the caller does not stop the step.
 
         Failures (``_schema_install_answer``):
         - ``DatabaseReleaseLineNewer``, ``DatabaseReleaseLineNotYetAdvanced``,

@@ -22,9 +22,15 @@ there is no migration contract between pre-1.0 versions.
   no release line table; or, for an `ObserveOnly` or `AssumeInitialized`
   handle, no settled line) no longer decides: the check reads the line again
   in one transaction that holds the install lock in share mode
-  (`pg_try_advisory_xact_lock_shared`, one try every 25 ms), and that reading
-  decides. The check waits only while an install holds the lock, at most
-  `INSTALL_LOCK_WAIT` (300 s, the wait of an installer); then it fails with
+  (`pg_try_advisory_xact_lock_shared`), and that reading decides. The check
+  waits only while an install holds the lock. The pause between two tries
+  backs off with jitter: its ceiling starts at 25 ms and doubles after each
+  pause up to 250 ms, and each pause is drawn at random between half its
+  ceiling (at least 25 ms) and its ceiling, so the tries of processes that
+  start together spread apart. A handle that installs (`MigrateAndValidate`)
+  waits at most `INSTALL_LOCK_WAIT` (300 s, the wait of an installer); a
+  handle that does not install (`ObserveOnly`, `AssumeInitialized`) waits at
+  most its `pool_timeout_seconds`. Then the check fails with
   `BrokerError::InstallLock` (`WaitBoundReached`, retryable). The lock lives
   in that transaction only, so the read works through a pooler in
   transaction mode and leaves no lock behind.
@@ -32,7 +38,7 @@ there is no migration contract between pre-1.0 versions.
     the catalog while another process ran its chain was refused with
     `RELEASE_LINE_NOT_YET_ADVANCED`); a process that does not install and
     reads while an install holds the lock (admitted when that install
-    settles the line).
+    settles the line within its `pool_timeout_seconds`).
   - Still refused: a process that does not install and reads before any
     install holds the lock (an empty database or no settled line); and,
     when no install holds the lock, a schema before the release line (every

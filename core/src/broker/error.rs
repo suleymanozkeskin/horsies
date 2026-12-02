@@ -215,7 +215,10 @@ pub enum BrokerError {
     #[error("schema install refused: {0}")]
     SchemaRefused(crate::broker::migrations::SchemaRefusal),
 
-    /// The schema install lock could not be used.
+    /// The schema install lock could not be used: by an install, or by the
+    /// release line check of a first operation, whose read under the lock
+    /// in share mode waits at most `INSTALL_LOCK_WAIT` when the handle
+    /// installs and its `pool_timeout_seconds` when it does not.
     #[error("schema install lock: {0}")]
     InstallLock(InstallLockFailure),
 
@@ -428,8 +431,9 @@ pub fn is_retryable_statement_failure(failure: &StatementFailure) -> bool {
 /// `clients/python/horsies/core/brokers/postgres.py:1466-1525`).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum InstallLockFailure {
-    /// Another installer held the lock for the whole wait bound. Nothing was
-    /// installed by this call. Retryable: the other install ends.
+    /// Another installer held the lock for the whole wait bound `waited`.
+    /// Nothing was installed by this call. Retryable: the other install
+    /// ends.
     #[error("another installer held the lock for {} s", waited.as_secs())]
     WaitBoundReached { waited: std::time::Duration },
     /// The unlock did not release a lock that this connection held: the

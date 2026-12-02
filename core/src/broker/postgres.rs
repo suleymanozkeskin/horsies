@@ -1690,15 +1690,17 @@ impl PostgresBroker {
     /// first call reads the stored release line, and a later call is a no-op
     /// after that read admitted the handle. A read that finds no settled line
     /// is read again under the install lock in share mode, in one
-    /// transaction, after any install that holds the lock (at most
-    /// [`crate::broker::migrations::INSTALL_LOCK_WAIT`]): a handle whose read
-    /// meets a first install that holds the lock is admitted when that
+    /// transaction, after any install that holds the lock: a handle whose
+    /// read meets a first install that holds the lock is admitted when that
     /// install settles the line, and a handle that reads before any install
-    /// holds the lock is refused.
+    /// holds the lock is refused. That handle waits for an install at most
+    /// its `pool_timeout_seconds`; an installing handle waits at most
+    /// [`crate::broker::migrations::INSTALL_LOCK_WAIT`], as its install does.
     ///
     /// Errors: as [`PostgresBroker::migrate`], and
     /// [`BrokerError::InstallCoverage`] when the pass had no outcome (the
-    /// migrations stay committed).
+    /// migrations stay committed). [`BrokerError::InstallLock`] when an
+    /// install held the lock for the whole wait (retryable).
     pub async fn ensure_schema_initialized(&self) -> Result<(), BrokerError> {
         self.ensure_schema_initialized_as(LineRole::Other).await
     }

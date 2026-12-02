@@ -335,6 +335,28 @@ fn a_reading_with_no_settled_line_that_refuses_is_read_again_under_the_install_l
     }
 }
 
+/// The read under the install lock of a process that installs waits as long
+/// as an installer (the fleet lock: `INSTALL_LOCK_WAIT`); the read of a
+/// process that does not install waits its request bound. Both read under
+/// the lock of the installers.
+#[test]
+fn the_read_under_the_install_lock_waits_the_installer_wait_or_the_request_bound() {
+    let installers = InstallLockPlan::fleet();
+    let request_bound = Duration::from_secs(1);
+    assert_eq!(
+        installers,
+        installers.waited_for(crate::broker::migrations::INSTALL_LOCK_WAIT),
+    );
+    assert_eq!(
+        lock_of_the_read(LineCheckMode::Install, installers, request_bound),
+        installers,
+    );
+    assert_eq!(
+        lock_of_the_read(LineCheckMode::NoInstall, installers, request_bound),
+        installers.waited_for(request_bound),
+    );
+}
+
 #[test]
 fn each_withdraw_answer_text_is_its_answer_and_an_unknown_one_is_refused() {
     assert_eq!(
