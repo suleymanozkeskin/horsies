@@ -140,25 +140,32 @@ def parse_cargo_entry_id(entry_id: str) -> tuple[str, str]:
     return parts[0], parts[2]
 
 
+def _harness_test_dirs(repo_root: Path) -> list[Path]:
+    """Return existing Tier 1 and Tier 2 harness test directories under ``repo_root``."""
+    candidates = [
+        repo_root / 'faults' / 'tier1' / 'tests',
+        repo_root / 'faults' / 'tier2' / 'tests',
+    ]
+    return [d for d in candidates if d.is_dir()]
+
+
 def _extract_fault_row_markers(repo_root: Path) -> dict[str, set[str]]:
-    """Map ``fault_row`` IDs (e.g. ``'L1'``) to repo-relative pytest node IDs via AST."""
-    tests_dir = repo_root / 'faults' / 'tier1' / 'tests'
+    """Map ``fault_row`` IDs (e.g. ``'L1'``, ``'L24'``) to repo-relative pytest node IDs via AST."""
     mapping: dict[str, set[str]] = defaultdict(set)
-    if not tests_dir.is_dir():
-        return {}
-    for path in sorted(tests_dir.glob('test_*.py')):
-        tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
-        rel = path.relative_to(repo_root).as_posix()
-        for node in ast.walk(tree):
-            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                continue
-            for dec in node.decorator_list:
-                if not isinstance(dec, ast.Call):
+    for tests_dir in _harness_test_dirs(repo_root):
+        for path in sorted(tests_dir.glob('test_*.py')):
+            tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
+            rel = path.relative_to(repo_root).as_posix()
+            for node in ast.walk(tree):
+                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     continue
-                if not _is_fault_row_decorator(dec.func):
-                    continue
-                if dec.args and isinstance(dec.args[0], ast.Constant) and isinstance(dec.args[0].value, str):
-                    mapping[dec.args[0].value].add(f'{rel}::{node.name}')
+                for dec in node.decorator_list:
+                    if not isinstance(dec, ast.Call):
+                        continue
+                    if not _is_fault_row_decorator(dec.func):
+                        continue
+                    if dec.args and isinstance(dec.args[0], ast.Constant) and isinstance(dec.args[0].value, str):
+                        mapping[dec.args[0].value].add(f'{rel}::{node.name}')
     return dict(mapping)
 
 
@@ -226,11 +233,12 @@ def _resolve_harness_rows(
     if not entries:
         return []
     row_markers = _extract_fault_row_markers(repo_root)
+    targets = tuple(d.relative_to(repo_root).as_posix() for d in _harness_test_dirs(repo_root))
     collected_res = _run_pytest_collect(
         repo_root,
         cwd=repo_root,
         extra_args=('-c', 'clients/python/pyproject.toml', '--rootdir', '.'),
-        targets=('faults/tier1/tests',),
+        targets=targets,
     )
     if isinstance(collected_res, Err):
         return [

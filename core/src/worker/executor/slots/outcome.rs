@@ -1482,9 +1482,11 @@ impl OutcomeWriter {
     /// row.
     ///
     /// Errors: a [`FinalizeError`] of phase 1, with what the batch write
-    /// left ([`WriteFailure`]): an unknown outcome is
+    /// left ([`WriteFailure`]): an unknown outcome, and a reply after a
+    /// cancelled wait for synchronous replication, is
     /// [`WriteFailure::CommitUnknown`] (the replay finds the row
-    /// `AlreadyApplied` when it committed). A batcher queue at its bound
+    /// `AlreadyApplied` when it committed, and its own commit waits for the
+    /// standbys). A batcher queue at its bound
     /// ([`RowNotWritten::QueueFull`]) leaves the row unchanged
     /// ([`WriteFailure::RowUnchanged`]) and is counted in
     /// `horsies.finalize.queue_full`: a held end sends again within its

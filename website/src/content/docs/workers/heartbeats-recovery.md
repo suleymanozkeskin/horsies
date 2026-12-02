@@ -31,7 +31,7 @@ Sent by the main worker process for CLAIMED tasks:
 Written by the worker process for the RUNNING tasks that its children hold:
 
 - Indicates that the task's child process runs it
-- One thread of the worker writes one statement per `runner_heartbeat_interval_ms` for all of these tasks. The thread does not run on the worker's event loop
+- One thread of the worker writes one statement per `runner_heartbeat_interval_ms` for all of these tasks, on a database connection of its own. The thread runs no other work of the worker: the claim loop, the reaper, the result writes and the other database work of the worker cannot delay a heartbeat. It does not run on the worker's event loop. It gets no more CPU than the other threads of the process, so a CPU limit that throttles the process delays it too (see [For CPU-Heavy Tasks](#for-cpu-heavy-tasks))
 - The child writes no beat. A task gets its first beat at the first pass of the thread after its start; the passes are one `runner_heartbeat_interval_ms` apart
 - Task code cannot stop it: C code that holds the GIL in a child does not reach the worker process
 
@@ -85,7 +85,7 @@ Each acquisition of the lock writes a new generation for the worker id, in the s
 
 The worker confirms the lock every 5 seconds. Each confirmation also reads whether the server of the session takes writes: a standby, or a primary whose transactions are read-only (an old primary that a failover fenced), counts as a lost connection, because its lock says nothing about the primary where the reapers look. After a lost connection, it opens a new one and takes the lock again. A lock that another session of the worker still holds, because the server has not yet ended the lost session, counts as held. After a lock statement of the worker failed or did not end, such a lock does not count until the worker takes the lock itself: the session of that statement can hold the lock with no generation. When the lock is not held for the regain bound of the worker (the declared outage duration plus the regain overhead, at most the fail-closed window; see [Database Outage Tolerance](/horsies/configuration/app-config/#database-outage-tolerance)):
 
-- With `fail_stale_running=True` (the default) and a task held, the worker fails closed: it kills every child that holds a task and exits with code 79 at once, with no drain. A supervisor restarts it.
+- With `fail_stale_running=True` (the default) and a task held, the worker fails closed: it kills every child that holds a task and exits with code 79 at once, with no drain. A supervisor restarts it. Each killed task takes the [child crash](#child-process-crash) path when the worker can still reach the database, and stale RUNNING recovery when it cannot.
 - With no task held, no task is at risk. The worker logs it, runs on, and keeps taking the lock again. A task that it starts before the lock is held again makes it fail closed.
 - With `fail_stale_running=False`, the worker logs it and runs on. No reaper recovers a RUNNING row only when every process on the database has `fail_stale_running=False`.
 
@@ -407,7 +407,15 @@ The Python example is in [Threshold Rules](/horsies/configuration/app-config/#th
 
 ### For CPU-Heavy Tasks
 
-A task that holds the GIL does not delay its runner heartbeats, because the worker process writes them. CPU-bound tasks need no extra margin in the thresholds.
+A task that holds the GIL does not delay its runner heartbeats, because the worker process writes them, from a thread that runs no other work of the worker. A CPU-bound task needs no extra margin in the thresholds when the worker process gets the CPU it asks for.
+
+The thread does not protect the heartbeats from a CPU limit of the whole container, such as a cgroup CPU quota. The children share that limit with the worker process. When the tasks use all of it, the kernel stops every thread of the container until the next quota period, the heartbeat thread too, and each thread that runs gets about an equal part of the limit. With a limit of `L` CPUs, `N` children that each keep one CPU busy, a quota period `p` (100 ms by default), and `c` seconds of CPU for one heartbeat pass, a heartbeat takes about this long to land:
+
+```text
+landing time = c × (N + 1) / L + p
+```
+
+Set `running_stale_threshold_ms` to at least `2 × (runner_heartbeat_interval_ms + landing time)`. The smallest threshold that `HRS-204` accepts holds a landing time of 2 s. For example, with `L` = 0.25, `N` = 4 and `c` = 20 ms, the landing time is 20 ms × 5 / 0.25 + 100 ms = 0.5 s. A pass on an open connection needs little CPU. A pass that opens a new connection, after a failed attempt, also runs the TLS handshake and the password authentication, and needs more.
 
 ### For Quick Tasks
 
@@ -524,7 +532,7 @@ An abandoned advance request (the command that requested the advance was killed 
 
 ### Worker Exits With a Runner Heartbeat Error
 
-The log names the cause: the heartbeat thread died, or no heartbeat landed for half of `running_stale_threshold_ms`, with the last database error. Check the database connectivity of the worker host. Under a slow database, raise `running_stale_threshold_ms`: the worker stops after half of it, and a heartbeat may take that half less one `runner_heartbeat_interval_ms` to land.
+The log names the cause: the heartbeat thread died, or no heartbeat landed for half of `running_stale_threshold_ms`, with the last database error. Check the database connectivity of the worker host. Under a slow database, raise `running_stale_threshold_ms`: the worker stops after half of it, and the heartbeat attempts may take that half less one `runner_heartbeat_interval_ms` to land. One attempt is bounded: its connect and its statement have one `runner_heartbeat_interval_ms`. A statement with no reply by then gets a cancel request (sent within 5 s) and 5 s more for its reply. A statement with no successful reply by then fails, and the next attempt opens a new connection. So when one heartbeat statement takes longer than one `runner_heartbeat_interval_ms`, a larger `running_stale_threshold_ms` does not help: raise `runner_heartbeat_interval_ms`.
 
 ### Tasks Not Recovering
 

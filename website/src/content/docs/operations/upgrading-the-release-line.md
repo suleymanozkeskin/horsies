@@ -18,11 +18,31 @@ Two builds of different lines must not run on one database. Their stored rows an
 
 | Release | What you do |
 | ------- | ----------- |
-| Keeps the line (a patch release, or a minor release with no contract change) | Roll out as always. Workers of the old and the new build run side by side. Pending migrations apply at the first start of a process whose schema mode installs, beside live workers. No command is needed |
+| Keeps the line (a patch release, or a minor release with no contract change) | Roll out as always. Workers of the old and the new build run side by side. Pending migrations apply at the first start of a process whose schema mode installs, beside live workers. A process of the old build that starts after them also runs: see [Older Builds of the Line](#older-builds-of-the-line). No command is needed |
 | Changes the line | Run `horsies upgrade` with the new build, then roll out the new workers and producers. The rest of this page |
 | First release with a release line, from a build before it | Stop every worker, scheduler and producer first. See [The First Upgrade](#the-first-upgrade) |
 
 The release notes of a release state its line. `horsies upgrade` of a build that keeps the line ends `ALREADY_SETTLED`, applies the pending migrations of the line, and changes nothing else. It is safe to run on every deploy.
+
+### Older Builds of the Line
+
+A release that keeps the line can add migrations. These migrations are `Online`: they run beside live workers, and they keep the contract of the line. The contract check of CI proves this for each release of a line.
+
+A process of an older build of the line starts on a database that holds these newer migrations, in every schema mode. For example, a pod of the old build restarts during a rolling deploy, before the rollout replaces it. With `MIGRATE_AND_VALIDATE`, the old build starts when both conditions are true:
+
+- The stored release line is the line of the build, and it does not migrate: it is settled at that line, or an advance from that line is requested (a drain).
+- The migrations up to the newest version of the build are its own chain, each recorded as succeeded with its checksum.
+
+`OBSERVE_ONLY` and `ASSUME_INITIALIZED` run no schema statement, so only the release line decides.
+
+The old build does not apply, change or check the newer migrations. Its install applies no migration. On a settled line its `horsies upgrade` ends `ALREADY_SETTLED`. The web UI of the old build serves reads and actions, as the web UI of the newest build does.
+
+During a drain the release line decides first, as in [What Each Process Sees](#what-each-process-sees): a producer of the old build starts, and a worker of the old build exits 82 (`RELEASE_LINE_SUPERSEDED`) while `horsies upgrade` holds the advance.
+
+The old build is refused in these cases:
+
+- The stored line is another line, or an advance migrates. The first operation is refused at once by the release line check: `RELEASE_LINE_NEWER` (a line above the build's), `RELEASE_LINE_NOT_YET_ADVANCED` (a line below it), or `RELEASE_LINE_SUPERSEDED` (an advance away from its line migrates).
+- No line is settled, or the migrations up to the newest version of the build are not its own chain. A process whose schema mode installs is refused by its schema install with `database schema version N is newer than this build supports (M)`.
 
 ## What an Advance Does
 
@@ -75,7 +95,7 @@ The report is one line: `horsies upgrade: <OUTCOME>: <text>`. The text names wha
 | ------- | ------- | ----- |
 | `SETTLED` | The older workers drained, the migrations ran, the line is settled | Done |
 | `FIRST_LINE_SETTLED` | The database had no release line and no live worker. The chain is installed and the line is settled | Done |
-| `ALREADY_SETTLED` | The database is at the line of the build. The pending migrations of the line were applied | Done |
+| `ALREADY_SETTLED` | The database is at the line of the build. The pending migrations of the line were applied. Newer migrations of the line stay as they are | Done |
 | `RELEASE_LINE_NEWER` | The database is ahead of the build. Nothing was written | No, with this build. Run the build of the database's line |
 | `ADVANCE_IN_PROGRESS` | Another run holds the advance. Nothing was written | Yes, after that run ends |
 | `ADVANCE_CONFLICT` | An advance to another line has committed migrations. Only a build of that line finishes it. Nothing was written | No, with this build |

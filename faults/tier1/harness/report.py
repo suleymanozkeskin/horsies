@@ -154,9 +154,11 @@ class BaselineReporter:
         out_dir: Path,
         profile: str,
         liveness_bounds_note: str | None = None,
+        report_title: str = 'Tier 1 Fault Harness Run Report',
     ) -> None:
         self._out_dir = out_dir
         self._profile = profile
+        self._report_title = report_title
         self._liveness_bounds_note = liveness_bounds_note or (
             'Worker liveness regain_bound and owner_gone_span are derived from the profile '
             'database_outage_tolerance and connect_timeout (core/src/worker/liveness/ride_through.rs); '
@@ -216,7 +218,7 @@ class BaselineReporter:
         )
 
         lines: list[str] = [
-            '# Tier 1 Fault Harness Run Report',
+            f'# {self._report_title}',
             '',
             f'- **Profile:** `{self._profile}`',
             f'- **Git SHA:** `{git_sha or "local"}`',

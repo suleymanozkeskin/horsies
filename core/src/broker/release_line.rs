@@ -34,6 +34,7 @@ use std::num::NonZeroU16;
 use crate::broker::core_rows::{column, RowDecodeError};
 use crate::broker::error::BrokerError;
 use crate::db::{CheckoutClass, CorePool, Row, StatementFailure, TypedStatement, WorkDeadline};
+use crate::fault_harness_build::{LineStep, FAULT_HARNESS_BUILD};
 
 mod boot;
 #[cfg(test)]
@@ -44,8 +45,9 @@ pub(crate) use boot::{
     check_line_at_first_operation, line_verdict_under_install_lock, read_line_on, LineAdmission,
     LineCheckError, LineCheckMode, LineReading, LineRole, LockedLineVerdict,
 };
-// The release line verdict of the monitoring app.
-#[cfg(all(feature = "web", test))]
+// The holder of a stored reading, for the tests of the readers of the line:
+// the monitoring app and the schema install.
+#[cfg(test)]
 pub(crate) use boot::AdvanceHolder;
 #[cfg(feature = "web")]
 pub(crate) use boot::{producer_line_verdict, read_line_reading, ProducerLineVerdict};
@@ -117,15 +119,35 @@ impl ReleaseLine {
     }
 }
 
+impl ReleaseLine {
+    /// The line after this one, for a fault harness build variant that takes
+    /// the next line. A const context only: at 65535 there is no next line,
+    /// which fails the build.
+    const fn next_line(self) -> Self {
+        match self.0.checked_add(1) {
+            Some(line) => Self(line),
+            None => panic!("the committed release line is 65535; no next line exists"),
+        }
+    }
+}
+
 impl fmt::Display for ReleaseLine {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{}", self.0)
     }
 }
 
-/// The release line of this build: the committed `core/contract/release_line`.
-pub const RELEASE_LINE: ReleaseLine =
+/// The committed release line: `core/contract/release_line`.
+const COMMITTED_RELEASE_LINE: ReleaseLine =
     ReleaseLine::parse_committed(include_str!("../../contract/release_line"));
+
+/// The release line of this build: the committed `core/contract/release_line`.
+/// Only a fault harness build variant ([`crate::fault_harness_build`], never
+/// a published build) takes the next line.
+pub const RELEASE_LINE: ReleaseLine = match FAULT_HARNESS_BUILD.line_step() {
+    LineStep::Committed => COMMITTED_RELEASE_LINE,
+    LineStep::Next => COMMITTED_RELEASE_LINE.next_line(),
+};
 
 /// The stage of the stored release line, without its times
 /// (`horsies_release_line.state`, `settled_line`, `target_line`).

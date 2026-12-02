@@ -404,6 +404,17 @@ jobs:
         import horsies
         print(f'OK: horsies {horsies.__version__} imports horsies._core from {horsies._core.__file__}')
     steps:
+      # A fault harness build variant (core/src/fault_harness_build.rs) is never released: the
+      # job fails when the variable that names one is set.
+      - name: Refuse a fault harness build variant
+        shell: bash
+        run: |
+          if [ -n "${HORSIES_FAULT_HARNESS_BUILD+set}" ]; then
+            echo "::error::HORSIES_FAULT_HARNESS_BUILD is set; a fault harness build variant (core/src/fault_harness_build.rs) is never released"
+            exit 1
+          fi
+          echo "OK: HORSIES_FAULT_HARNESS_BUILD is not set"
+
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
@@ -631,6 +642,17 @@ jobs:
     env:
       VERSION: ${{ needs.metadata.outputs.version }}
     steps:
+      # A fault harness build variant (core/src/fault_harness_build.rs) is never released: the
+      # job fails when the variable that names one is set.
+      - name: Refuse a fault harness build variant
+        shell: bash
+        run: |
+          if [ -n "${HORSIES_FAULT_HARNESS_BUILD+set}" ]; then
+            echo "::error::HORSIES_FAULT_HARNESS_BUILD is set; a fault harness build variant (core/src/fault_harness_build.rs) is never released"
+            exit 1
+          fi
+          echo "OK: HORSIES_FAULT_HARNESS_BUILD is not set"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

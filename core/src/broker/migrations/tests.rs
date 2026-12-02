@@ -44,8 +44,28 @@ impl MigrationTestDatabase {
         own: ClientFamily,
         lock: InstallLockPlan,
     ) -> Result<(), SchemaInstallError> {
-        self.install_with(own, lock, InstallLineRule::FirstOperation(LineRole::Other))
-            .await
+        self.install_with(
+            own,
+            lock,
+            InstallLineRule::FirstOperation(LineRole::Other),
+            StatementLog::Off,
+        )
+        .await
+    }
+
+    /// [`Self::install`] with every statement logged ([`StatementLog::Info`]).
+    async fn install_logged(
+        &self,
+        own: ClientFamily,
+        lock: InstallLockPlan,
+    ) -> Result<(), SchemaInstallError> {
+        self.install_with(
+            own,
+            lock,
+            InstallLineRule::FirstOperation(LineRole::Other),
+            StatementLog::Info,
+        )
+        .await
     }
 
     /// Runs the install of `horsies upgrade` for `own` with the fleet lock:
@@ -55,30 +75,26 @@ impl MigrationTestDatabase {
         own: ClientFamily,
         lock: InstallLockPlan,
     ) -> Result<(), SchemaInstallError> {
-        self.install_with(own, lock, InstallLineRule::Upgrade).await
+        self.install_with(own, lock, InstallLineRule::Upgrade, StatementLog::Off)
+            .await
     }
 
-    /// Runs the install for `own` with `lock` and `rule` through a new core
-    /// handle, and closes the handle.
+    /// Runs the install for `own` with `lock`, `rule` and `log` through a new
+    /// core handle, and closes the handle.
     async fn install_with(
         &self,
         own: ClientFamily,
         lock: InstallLockPlan,
         rule: InstallLineRule,
+        log: StatementLog,
     ) -> Result<(), SchemaInstallError> {
         let handle = core_handle(self.database.url());
         let open = handle
             .pools()
             .expect("the statement layer accepts the test URL");
-        let installed = install_schema_on(
-            open.pools().session_work(),
-            own,
-            rule,
-            lock,
-            StatementLog::Off,
-        )
-        .await
-        .map(|_ran: InstallRan| ());
+        let installed = install_schema_on(open.pools().session_work(), own, rule, lock, log)
+            .await
+            .map(|_ran: InstallRan| ());
         drop(open);
         let _closed = handle.close().await;
         installed
@@ -551,18 +567,113 @@ fn a_schema_without_a_ledger_is_empty_zero_x_or_unknown() {
     );
 }
 
+/// A version above the chain is not refused by the classification: the
+/// stored release line and the rows of this build's versions decide it
+/// ([`state_above_chain`]).
 #[test]
-fn a_version_above_the_chain_is_newer() {
+fn a_version_above_the_chain_is_read_against_the_stored_line() {
     let chain = test_chain();
     let mut applied: Vec<AppliedMigration> = chain.iter().map(succeeded).collect();
     applied.push(foreign(1003));
     assert_eq!(
         classify(ledger(applied, RUST), &chain),
-        Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
+        Classification::AboveChain {
             stored: 1003,
-            own: 1002,
-        })),
+            family: RUST,
+        },
     );
+}
+
+/// Only this build's own line that does not migrate admits the migrations
+/// after its chain: `SETTLED` at it, or an advance requested from it,
+/// whatever the advance holder; every other reading leaves them to the
+/// newer refusal.
+#[test]
+fn only_the_build_s_own_line_that_does_not_migrate_admits_later_migrations() {
+    use crate::broker::release_line::AdvanceHolder;
+
+    let line = |value: i32| ReleaseLine::from_stored(value).expect("a release line");
+    let (below, own, above) = (line(1), line(2), line(3));
+    let stored = |stage: LineStage, holder: AdvanceHolder| LineReading::Stored { stage, holder };
+    for holder in [AdvanceHolder::Live, AdvanceHolder::Abandoned] {
+        for stage in [
+            LineStage::Settled { line: own },
+            LineStage::AdvanceRequested {
+                from: own,
+                to: above,
+            },
+        ] {
+            assert_eq!(
+                later_migrations_admission(stored(stage, holder), own),
+                LaterMigrationsAdmission::OwnLine,
+                "{stage:?} with {holder:?}"
+            );
+        }
+    }
+    let readings = [
+        LineReading::NoSchema,
+        LineReading::SchemaBeforeLine,
+        LineReading::NotSettled,
+        stored(LineStage::NotSettled, AdvanceHolder::Abandoned),
+        stored(LineStage::Settled { line: below }, AdvanceHolder::Abandoned),
+        stored(LineStage::Settled { line: above }, AdvanceHolder::Abandoned),
+        stored(
+            LineStage::AdvanceRequested {
+                from: below,
+                to: own,
+            },
+            AdvanceHolder::Live,
+        ),
+        stored(
+            LineStage::Migrating {
+                from: own,
+                to: above,
+            },
+            AdvanceHolder::Abandoned,
+        ),
+        stored(
+            LineStage::Migrating {
+                from: below,
+                to: own,
+            },
+            AdvanceHolder::Abandoned,
+        ),
+    ];
+    for reading in readings {
+        assert_eq!(
+            later_migrations_admission(reading, own),
+            LaterMigrationsAdmission::NotAdmitted,
+            "{reading:?}"
+        );
+    }
+}
+
+/// The rows at or below this build's newest version admit the later
+/// migrations only when they are exactly its chain, each recorded as
+/// succeeded with this build's checksum.
+#[test]
+fn only_the_exact_chain_below_the_later_versions_admits_them() {
+    let chain = test_chain();
+    let exact: Vec<AppliedMigration> = chain.iter().map(succeeded).collect();
+    assert!(holds_exactly_the_chain(&exact, &chain));
+
+    let mut failed = exact.clone();
+    failed[1].run = RecordedRun::Failed;
+    let mut edited = exact.clone();
+    edited[2].checksum = vec![0];
+    let mut with_a_foreign_first_row = vec![foreign(65)];
+    with_a_foreign_first_row.extend(exact.iter().cloned());
+    let cases: [Vec<AppliedMigration>; 6] = [
+        Vec::new(),
+        exact[..2].to_vec(),
+        vec![succeeded(&chain[0]), succeeded(&chain[2])],
+        failed,
+        edited,
+        with_a_foreign_first_row,
+    ];
+    for applied in cases {
+        assert!(!holds_exactly_the_chain(&applied, &chain), "{applied:?}");
+    }
 }
 
 /// No baseline row, versions this build does not ship (a horsies-rust 0.x
@@ -673,6 +784,7 @@ fn each_state_decides_its_action() {
             DatabaseState::Current {
                 family: RecordedFamily::Recorded(Python),
                 readers: ReaderPresence::Published,
+                later: LaterMigrations::NotRecorded,
             },
             Python,
             InstallAction::Ready,
@@ -681,6 +793,7 @@ fn each_state_decides_its_action() {
             DatabaseState::Current {
                 family: RecordedFamily::Recorded(Python),
                 readers: ReaderPresence::Missing,
+                later: LaterMigrations::NotRecorded,
             },
             Python,
             InstallAction::CompleteInstall,
@@ -689,6 +802,7 @@ fn each_state_decides_its_action() {
             DatabaseState::Current {
                 family: RecordedFamily::NotRecorded,
                 readers: ReaderPresence::Published,
+                later: LaterMigrations::NotRecorded,
             },
             Rust,
             InstallAction::CompleteInstall,
@@ -697,6 +811,7 @@ fn each_state_decides_its_action() {
             DatabaseState::Current {
                 family: RecordedFamily::NotRecorded,
                 readers: ReaderPresence::Missing,
+                later: LaterMigrations::NotRecorded,
             },
             Rust,
             InstallAction::CompleteInstall,
@@ -705,6 +820,7 @@ fn each_state_decides_its_action() {
             DatabaseState::Current {
                 family: RecordedFamily::Recorded(Rust),
                 readers: ReaderPresence::Published,
+                later: LaterMigrations::NotRecorded,
             },
             Python,
             InstallAction::Refuse(InstallRefusal::OtherFamily {
@@ -716,6 +832,7 @@ fn each_state_decides_its_action() {
             DatabaseState::Current {
                 family: RecordedFamily::Recorded(Rust),
                 readers: ReaderPresence::Missing,
+                later: LaterMigrations::NotRecorded,
             },
             Python,
             InstallAction::Refuse(InstallRefusal::OtherFamily {
@@ -738,6 +855,7 @@ fn each_state_decides_its_action() {
             DatabaseState::Current {
                 family: RecordedFamily::Recorded(TypeScript),
                 readers: ReaderPresence::Published,
+                later: LaterMigrations::NotRecorded,
             },
             Python,
             InstallAction::Refuse(InstallRefusal::OtherFamily {
@@ -749,6 +867,7 @@ fn each_state_decides_its_action() {
             DatabaseState::Current {
                 family: RecordedFamily::Recorded(TypeScript),
                 readers: ReaderPresence::Published,
+                later: LaterMigrations::NotRecorded,
             },
             TypeScript,
             InstallAction::Ready,
@@ -757,11 +876,44 @@ fn each_state_decides_its_action() {
             DatabaseState::Current {
                 family: RecordedFamily::Recorded(Rust),
                 readers: ReaderPresence::Published,
+                later: LaterMigrations::NotRecorded,
             },
             TypeScript,
             InstallAction::Refuse(InstallRefusal::OtherFamily {
                 stored: Rust,
                 own: TypeScript,
+            }),
+        ),
+        // Later migrations of this build's own line decide as none: the
+        // install neither applies nor checks them.
+        (
+            DatabaseState::Current {
+                family: RecordedFamily::Recorded(Rust),
+                readers: ReaderPresence::Published,
+                later: LaterMigrations::OfOwnLine { newest: 1003 },
+            },
+            Rust,
+            InstallAction::Ready,
+        ),
+        (
+            DatabaseState::Current {
+                family: RecordedFamily::NotRecorded,
+                readers: ReaderPresence::Missing,
+                later: LaterMigrations::OfOwnLine { newest: 1003 },
+            },
+            Rust,
+            InstallAction::CompleteInstall,
+        ),
+        (
+            DatabaseState::Current {
+                family: RecordedFamily::Recorded(Python),
+                readers: ReaderPresence::Published,
+                later: LaterMigrations::OfOwnLine { newest: 1003 },
+            },
+            Rust,
+            InstallAction::Refuse(InstallRefusal::OtherFamily {
+                stored: Python,
+                own: Rust,
             }),
         ),
         (
@@ -1040,6 +1192,9 @@ async fn horsies_tables_with_no_bookkeeping_are_refused_unchanged() {
     database.drop().await;
 }
 
+/// A version above the chain with no settled release line (the line table
+/// holds no row) is refused unchanged: only this build's own line that does
+/// not migrate admits migrations after its chain.
 #[tokio::test]
 async fn a_newer_version_is_refused_unchanged() {
     let database = MigrationTestDatabase::create().await;
@@ -1049,6 +1204,7 @@ async fn a_newer_version_is_refused_unchanged() {
         .expect("install into an empty database");
     let own = expected_schema_version();
     let newer = own + 1;
+    database.execute("DELETE FROM horsies_release_line").await;
     database
         .client()
         .execute(
@@ -1075,7 +1231,366 @@ async fn a_newer_version_is_refused_unchanged() {
         other => panic!("expected a newer-schema refusal, got {other:?}"),
     }
     assert_eq!(installed_on(&database).await, before);
+    let line_rows: i64 = database
+        .client()
+        .query_one("SELECT count(*) FROM horsies_release_line", &[])
+        .await
+        .expect("count the line rows")
+        .get(0);
+    assert_eq!(line_rows, 0);
     database.drop().await;
+}
+
+/// The script of the test migration of a later build of this build's
+/// release line: an `Online` change, a CHECK on `horsies_tasks` added
+/// `NOT VALID` (a catalog-only change), which a release that keeps the line
+/// may ship.
+const LATER_SAME_LINE_MIGRATION: SqlScript = SqlScript::new(
+    "test_later_same_line_migration",
+    "ALTER TABLE horsies_tasks ADD CONSTRAINT later_same_line_probe \
+     CHECK (id IS NOT NULL) NOT VALID",
+);
+
+/// What an install of this build may change on a database that holds a
+/// later migration: the bookkeeping rows with their install times, the
+/// CHECK of the later migration with whether it is validated, and the
+/// stored release line row.
+#[derive(Debug, PartialEq, Eq)]
+struct LaterMigrationState {
+    bookkeeping: Vec<(i64, String, bool, Vec<u8>)>,
+    installed_on: Vec<(i64, String)>,
+    probe_validated: Option<bool>,
+    line: (String, i32, String),
+}
+
+async fn later_migration_state(database: &MigrationTestDatabase) -> LaterMigrationState {
+    let probe_validated = database
+        .client()
+        .query_opt(
+            "SELECT convalidated FROM pg_constraint \
+             WHERE conname = 'later_same_line_probe' \
+               AND conrelid = 'horsies_tasks'::regclass",
+            &[],
+        )
+        .await
+        .expect("read the CHECK of the later migration")
+        .map(|row| row.get(0));
+    let line = database
+        .client()
+        .query_one(
+            "SELECT state, settled_line, settled_at::text FROM horsies_release_line",
+            &[],
+        )
+        .await
+        .expect("read the line row");
+    LaterMigrationState {
+        bookkeeping: bookkeeping_rows(database).await,
+        installed_on: installed_on(database).await,
+        probe_validated,
+        line: (line.get(0), line.get(1), line.get(2)),
+    }
+}
+
+/// A broker on `database` in the schema mode `mode`, built as the core
+/// builds the broker of a handle: `AssumeInitialized` is `ObserveOnly` with
+/// no listener.
+async fn broker_in_mode(
+    database: &MigrationTestDatabase,
+    mode: crate::manifest::SchemaMode,
+) -> crate::broker::PostgresBroker {
+    let config = crate::core::config::PostgresConfig::from_database_url(database.url());
+    let family = crate::ClientFamily::Rust;
+    match mode {
+        crate::manifest::SchemaMode::MigrateAndValidate => {
+            crate::broker::PostgresBroker::connect_with(&config, family)
+                .await
+                .expect("connect an installing broker")
+        }
+        crate::manifest::SchemaMode::ObserveOnly => {
+            crate::broker::PostgresBroker::connect_observe_only(&config, family)
+                .await
+                .expect("connect an observing broker")
+        }
+        crate::manifest::SchemaMode::AssumeInitialized => {
+            crate::broker::PostgresBroker::connect_observe_only(&config, family)
+                .await
+                .expect("connect an observing broker")
+                .without_listener()
+        }
+    }
+}
+
+/// Every schema mode of a handle.
+const EVERY_SCHEMA_MODE: [crate::manifest::SchemaMode; 3] = [
+    crate::manifest::SchemaMode::MigrateAndValidate,
+    crate::manifest::SchemaMode::ObserveOnly,
+    crate::manifest::SchemaMode::AssumeInitialized,
+];
+
+/// The answer of the first operation of a new broker of `database` in each
+/// schema mode, as a worker and as another process
+/// ([`crate::broker::PostgresBroker::ensure_schema_initialized_as`]); each
+/// broker is closed after it.
+async fn first_operation_of_every_mode(
+    database: &MigrationTestDatabase,
+) -> Vec<(
+    crate::manifest::SchemaMode,
+    LineRole,
+    Result<(), BrokerError>,
+)> {
+    let mut answers = Vec::new();
+    for mode in EVERY_SCHEMA_MODE {
+        for role in [LineRole::Worker, LineRole::Other] {
+            let broker = broker_in_mode(database, mode).await;
+            let answered = broker.ensure_schema_initialized_as(role).await;
+            broker.close().await;
+            drop(broker);
+            answers.push((mode, role, answered));
+        }
+    }
+    answers
+}
+
+/// The installs of this build: the first operation of a worker and of
+/// another process, and `horsies upgrade`.
+const EVERY_INSTALL_RULE: [InstallLineRule; 3] = [
+    InstallLineRule::FirstOperation(LineRole::Worker),
+    InstallLineRule::FirstOperation(LineRole::Other),
+    InstallLineRule::Upgrade,
+];
+
+/// A later build of this build's release line applied one `Online`
+/// migration ([`LATER_SAME_LINE_MIGRATION`], at the newest version plus
+/// one), and the line stays settled at this build's line. This build still
+/// starts: its read of the state finds its chain current with a later
+/// migration of its line, the first operation of every schema mode is
+/// admitted as a worker and as another process, and the installs of the
+/// first operation and of `horsies upgrade` change nothing (the bookkeeping
+/// rows and their install times, the later CHECK, still not validated, and
+/// the line row).
+#[tokio::test]
+async fn a_build_of_the_settled_line_starts_beside_a_later_migration_of_its_line() {
+    let database = MigrationTestDatabase::create_with_later_same_line_migration().await;
+    let own = expected_schema_version();
+    let before = later_migration_state(&database).await;
+
+    let state = database.read_embedded_state().await;
+    let mut installs = Vec::new();
+    for rule in EVERY_INSTALL_RULE {
+        installs.push((
+            rule,
+            database
+                .install_with(ClientFamily::Rust, test_lock(), rule, StatementLog::Off)
+                .await,
+        ));
+    }
+    let first_operations = first_operation_of_every_mode(&database).await;
+    let after = later_migration_state(&database).await;
+    database.drop().await;
+
+    assert_eq!(
+        before.bookkeeping.last().map(|row| row.0),
+        Some(own + 1),
+        "the later migration is recorded"
+    );
+    assert_eq!(before.probe_validated, Some(false));
+    assert_eq!(
+        (before.line.0.as_str(), before.line.1),
+        ("SETTLED", RELEASE_LINE.as_sql())
+    );
+    assert_eq!(
+        state.expect("read the state"),
+        DatabaseState::Current {
+            family: RUST,
+            readers: ReaderPresence::Published,
+            later: LaterMigrations::OfOwnLine { newest: own + 1 },
+        }
+    );
+    for (rule, installed) in installs {
+        assert!(installed.is_ok(), "{rule:?}: {installed:?}");
+    }
+    for (mode, role, answered) in first_operations {
+        assert!(answered.is_ok(), "{mode:?} as {role:?}: {answered:?}");
+    }
+    assert_eq!(after, before);
+}
+
+/// A producer of this build starts beside a later migration of its line
+/// while an advance from its line is requested (a drain, with no holder):
+/// its first operation in every schema mode and its install are admitted,
+/// and nothing changes. A worker of the line meets the drain in its release
+/// line check first and is superseded. Once the advance migrates, the
+/// producer is refused at once by the line check (`RELEASE_LINE_SUPERSEDED`)
+/// and the install reads the later migration as newer.
+#[tokio::test]
+async fn a_producer_of_a_draining_line_starts_beside_a_later_migration_until_it_migrates() {
+    let database = MigrationTestDatabase::create_with_later_same_line_migration().await;
+    let own = expected_schema_version();
+    let pool = crate::test_support::sql::TestPoolOptions::new()
+        .max_connections(2)
+        .connect(database.url())
+        .await
+        .expect("connect a pool for the line transitions");
+    let next = crate::test_support::request_advance_past_this_build(&pool).await;
+    let before = later_migration_state(&database).await;
+
+    let draining_state = database.read_embedded_state().await;
+    let draining_install = database
+        .install_with(
+            ClientFamily::Rust,
+            test_lock(),
+            InstallLineRule::FirstOperation(LineRole::Other),
+            StatementLog::Off,
+        )
+        .await;
+    let mut draining_producers = Vec::new();
+    for mode in EVERY_SCHEMA_MODE {
+        let broker = broker_in_mode(&database, mode).await;
+        draining_producers.push((
+            mode,
+            broker.ensure_schema_initialized_as(LineRole::Other).await,
+        ));
+        broker.close().await;
+    }
+    let after_producers = later_migration_state(&database).await;
+    let worker = broker_in_mode(&database, crate::manifest::SchemaMode::MigrateAndValidate).await;
+    let draining_worker = worker.ensure_schema_initialized_as(LineRole::Worker).await;
+    worker.close().await;
+
+    crate::test_support::begin_requested_advance(&pool, next).await;
+    let migrating_state = database.read_embedded_state().await;
+    let migrating_install = database
+        .install_with(
+            ClientFamily::Rust,
+            test_lock(),
+            InstallLineRule::FirstOperation(LineRole::Other),
+            StatementLog::Off,
+        )
+        .await;
+    let mut migrating_producers = Vec::new();
+    for mode in EVERY_SCHEMA_MODE {
+        let broker = broker_in_mode(&database, mode).await;
+        migrating_producers.push((
+            mode,
+            broker.ensure_schema_initialized_as(LineRole::Other).await,
+        ));
+        broker.close().await;
+    }
+    pool.close().await;
+    database.drop().await;
+
+    assert_eq!(
+        draining_state.expect("read the state during the drain"),
+        DatabaseState::Current {
+            family: RUST,
+            readers: ReaderPresence::Published,
+            later: LaterMigrations::OfOwnLine { newest: own + 1 },
+        }
+    );
+    assert!(draining_install.is_ok(), "{draining_install:?}");
+    for (mode, answered) in draining_producers {
+        assert!(answered.is_ok(), "{mode:?}: {answered:?}");
+    }
+    assert_eq!(after_producers, before);
+    assert!(
+        matches!(
+            draining_worker,
+            Err(BrokerError::ReleaseLine(ReleaseLineRefusal::Superseded { own_line, to }))
+                if own_line == RELEASE_LINE && to == next
+        ),
+        "{draining_worker:?}"
+    );
+
+    let newer = SchemaRefusal::SchemaNewer {
+        stored: own + 1,
+        own,
+    };
+    assert_eq!(
+        migrating_state.expect("read the state while the advance migrates"),
+        DatabaseState::Unsupported(newer.clone())
+    );
+    match migrating_install {
+        Err(SchemaInstallError::Refused(refusal)) => assert_eq!(refusal, newer),
+        other => panic!("expected a newer-schema refusal, got {other:?}"),
+    }
+    for (mode, answered) in migrating_producers {
+        assert!(
+            matches!(
+                answered,
+                Err(BrokerError::ReleaseLine(ReleaseLineRefusal::Superseded { own_line, to }))
+                    if own_line == RELEASE_LINE && to == next
+            ),
+            "{mode:?}: {answered:?}"
+        );
+    }
+}
+
+/// The same database settled at another line (above this build's) refuses
+/// this build at once, and changes nothing: the first operation of every
+/// schema mode, as a worker and as another process, gets the release line
+/// refusal `RELEASE_LINE_NEWER` from its one read of the line, and the
+/// installs read the later migration as newer.
+#[tokio::test]
+async fn a_later_migration_under_another_settled_line_is_refused_unchanged() {
+    let database = MigrationTestDatabase::create_with_later_same_line_migration().await;
+    let own = expected_schema_version();
+    let other_line = RELEASE_LINE.as_sql() + 1;
+    database
+        .client()
+        .execute(
+            "UPDATE horsies_release_line SET settled_line = $1",
+            &[&other_line],
+        )
+        .await
+        .expect("settle the line above this build's");
+    let before = later_migration_state(&database).await;
+
+    let state = database.read_embedded_state().await;
+    let mut installs = Vec::new();
+    for rule in EVERY_INSTALL_RULE {
+        installs.push((
+            rule,
+            database
+                .install_with(ClientFamily::Rust, test_lock(), rule, StatementLog::Off)
+                .await,
+        ));
+    }
+    let first_operations = first_operation_of_every_mode(&database).await;
+    let after = later_migration_state(&database).await;
+    database.drop().await;
+
+    let newer = SchemaRefusal::SchemaNewer {
+        stored: own + 1,
+        own,
+    };
+    assert_eq!(
+        state.expect("read the state"),
+        DatabaseState::Unsupported(newer.clone())
+    );
+    for (rule, installed) in installs {
+        match installed {
+            Err(SchemaInstallError::Refused(refusal)) => {
+                assert_eq!(refusal, newer, "{rule:?}");
+            }
+            other => panic!("{rule:?}: expected a newer-schema refusal, got {other:?}"),
+        }
+    }
+    for (mode, role, answered) in first_operations {
+        match answered {
+            Err(BrokerError::ReleaseLine(ReleaseLineRefusal::Newer {
+                stored: LineStage::Settled { line },
+                own_line,
+            })) => {
+                assert_eq!(
+                    (line.as_sql(), own_line),
+                    (other_line, RELEASE_LINE),
+                    "{mode:?} as {role:?}"
+                );
+            }
+            other => panic!("{mode:?} as {role:?}: expected RELEASE_LINE_NEWER, got {other:?}"),
+        }
+    }
+    assert_eq!(after, before);
 }
 
 /// A horsies-rust 0.x ledger (versions 1 to 65) is foreign. The read takes
@@ -3033,19 +3548,20 @@ fn the_sub_workflow_failed_code_is_the_eighth_migration_of_the_chain() {
 }
 
 /// A build whose chain ends before migration 1007 meets a database that
-/// applied migration 1007: the classification refuses it as newer.
+/// applied migration 1007: the classification finds a version above its chain, which the stored
+/// release line decides.
 #[test]
-fn a_chain_without_the_sub_workflow_failed_code_refuses_a_database_that_has_it() {
+fn a_chain_without_the_sub_workflow_failed_code_classifies_it_above_the_chain() {
     let chain = embedded_migrations();
     let position = sub_workflow_failed_code_position();
     let applied: Vec<AppliedMigration> = chain[..=position].iter().map(succeeded).collect();
 
     assert_eq!(
         classify(ledger(applied, RUST), &chain[..position]),
-        Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
+        Classification::AboveChain {
             stored: SUB_WORKFLOW_FAILED_CODE_MIGRATION_VERSION,
-            own: chain[position - 1].version,
-        })),
+            family: RUST,
+        },
     );
 }
 
@@ -3126,19 +3642,20 @@ fn the_retry_policy_keys_and_custom_category_is_the_ninth_migration() {
 }
 
 /// A build whose chain ends before migration 1008 meets a database that
-/// applied migration 1008: the classification refuses it as newer.
+/// applied migration 1008: the classification finds a version above its chain, which the stored
+/// release line decides.
 #[test]
-fn a_chain_without_the_retry_policy_keys_refuses_a_database_that_has_them() {
+fn a_chain_without_the_retry_policy_keys_classifies_them_above_the_chain() {
     let chain = embedded_migrations();
     let position = retry_policy_keys_and_custom_category_position();
     let applied: Vec<AppliedMigration> = chain[..=position].iter().map(succeeded).collect();
 
     assert_eq!(
         classify(ledger(applied, RUST), &chain[..position]),
-        Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
+        Classification::AboveChain {
             stored: RETRY_POLICY_KEYS_AND_CUSTOM_CATEGORY_MIGRATION_VERSION,
-            own: chain[position - 1].version,
-        })),
+            family: RUST,
+        },
     );
 }
 
@@ -3223,19 +3740,20 @@ fn the_outputless_plain_result_is_the_tenth_migration() {
 }
 
 /// A build whose chain ends before migration 1009 meets a database that
-/// applied migration 1009: the classification refuses it as newer.
+/// applied migration 1009: the classification finds a version above its chain, which the stored
+/// release line decides.
 #[test]
-fn a_chain_without_the_outputless_plain_result_refuses_a_database_that_has_it() {
+fn a_chain_without_the_outputless_plain_result_classifies_it_above_the_chain() {
     let chain = embedded_migrations();
     let position = outputless_plain_result_position();
     let applied: Vec<AppliedMigration> = chain[..=position].iter().map(succeeded).collect();
 
     assert_eq!(
         classify(ledger(applied, RUST), &chain[..position]),
-        Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
+        Classification::AboveChain {
             stored: OUTPUTLESS_PLAIN_RESULT_MIGRATION_VERSION,
-            own: chain[position - 1].version,
-        })),
+            family: RUST,
+        },
     );
 }
 
@@ -3322,19 +3840,20 @@ fn the_terminalization_miss_claim_generation_is_the_eleventh_migration() {
 }
 
 /// A build whose chain ends before migration 1010 meets a database that
-/// applied migration 1010: the classification refuses it as newer.
+/// applied migration 1010: the classification finds a version above its chain, which the stored
+/// release line decides.
 #[test]
-fn a_chain_without_the_terminalization_miss_claim_generation_refuses_a_database_that_has_it() {
+fn a_chain_without_the_terminalization_miss_claim_generation_classifies_it_above_the_chain() {
     let chain = embedded_migrations();
     let position = terminalization_miss_claim_generation_position();
     let applied: Vec<AppliedMigration> = chain[..=position].iter().map(succeeded).collect();
 
     assert_eq!(
         classify(ledger(applied, RUST), &chain[..position]),
-        Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
+        Classification::AboveChain {
             stored: TERMINALIZATION_MISS_CLAIM_GENERATION_MIGRATION_VERSION,
-            own: chain[position - 1].version,
-        })),
+            family: RUST,
+        },
     );
 }
 
@@ -3414,19 +3933,20 @@ fn the_run_claim_states_is_the_twelfth_migration() {
 }
 
 /// A build whose chain ends before migration 1011 meets a database that
-/// applied migration 1011: the classification refuses it as newer.
+/// applied migration 1011: the classification finds a version above its chain, which the stored
+/// release line decides.
 #[test]
-fn a_chain_without_the_run_claim_states_refuses_a_database_that_has_it() {
+fn a_chain_without_the_run_claim_states_classifies_it_above_the_chain() {
     let chain = embedded_migrations();
     let position = run_claim_states_position();
     let applied: Vec<AppliedMigration> = chain[..=position].iter().map(succeeded).collect();
 
     assert_eq!(
         classify(ledger(applied, RUST), &chain[..position]),
-        Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
+        Classification::AboveChain {
             stored: RUN_CLAIM_STATES_MIGRATION_VERSION,
-            own: chain[position - 1].version,
-        })),
+            family: RUST,
+        },
     );
 }
 
@@ -3652,19 +4172,20 @@ async fn an_install_that_creates_the_line_table_settles_the_line_of_this_build()
 }
 
 /// A build whose chain ends before migration 1012 meets a database that
-/// applied migration 1012: the classification refuses it as newer.
+/// applied migration 1012: the classification finds a version above its chain, which the stored
+/// release line decides.
 #[test]
-fn a_chain_without_the_release_line_refuses_a_database_that_has_it() {
+fn a_chain_without_the_release_line_classifies_it_above_the_chain() {
     let chain = embedded_migrations();
     let position = release_line_position();
     let applied: Vec<AppliedMigration> = chain[..=position].iter().map(succeeded).collect();
 
     assert_eq!(
         classify(ledger(applied, RUST), &chain[..position]),
-        Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
+        Classification::AboveChain {
             stored: RELEASE_LINE_MIGRATION_VERSION,
-            own: chain[position - 1].version,
-        })),
+            family: RUST,
+        },
     );
 }
 
@@ -4968,21 +5489,20 @@ fn the_advance_self_healing_validate_is_the_twenty_sixth_migration() {
     );
 }
 
-/// Migration 1026 is the newest link of the chain: it publishes no reader,
-/// declares no index step, admits no client family, locks no table
+/// Migration 1026 is the twenty-seventh link of the chain: it publishes no
+/// reader, declares no index step, admits no client family, locks no table
 /// (`Online`), and its checksum is SHA-384 of its file. Its text names no
 /// schema, holds no transaction control, alters no table, builds no index
 /// and writes no row at the top level: it drops the three claim functions
 /// of migration 1020 and creates them again with the local taken count and
-/// the live task ids. The file list of the harnesses ends with this file.
+/// the live task ids. Migration 1027 follows it.
 #[test]
-fn the_claim_local_taken_is_the_newest_migration() {
+fn the_claim_local_taken_is_the_twenty_seventh_migration() {
     let chain = embedded_migrations();
-    let (version, name, text) = *LATER_MIGRATION_FILES
-        .last()
-        .expect("the chain has migrations after the baseline");
-    let migration = chain.last().expect("the chain is not empty");
-    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
+    let (version, name, text) = LATER_MIGRATION_FILES[25];
+    let position = advance_self_healing_position() + 2;
+    let migration = &chain[position];
+    assert_eq!(position, 26);
     assert_eq!(version, CLAIM_LOCAL_TAKEN_MIGRATION_VERSION);
     assert_eq!(migration.version, 1026);
     assert_eq!(migration.description, "claim local taken");
@@ -4993,10 +5513,7 @@ fn the_claim_local_taken_is_the_newest_migration() {
         ClientFamily::Rust,
         ClientFamily::TypeScript,
     ] {
-        assert_eq!(
-            family_row_at(chain, chain.len() - 1, own),
-            FamilyRow::NotWritten
-        );
+        assert_eq!(family_row_at(chain, position, own), FamilyRow::NotWritten);
     }
     assert_eq!(migration.readers, ReaderPublication::NotPublished);
     assert!(migration.exact_indexes.is_empty());
@@ -5005,10 +5522,6 @@ fn the_claim_local_taken_is_the_newest_migration() {
     assert_eq!(
         migration.checksum.as_slice(),
         Sha384::digest(text.as_bytes()).as_slice()
-    );
-    assert_eq!(
-        expected_schema_version(),
-        CLAIM_LOCAL_TAKEN_MIGRATION_VERSION
     );
     assert!(
         !text.contains("public."),
@@ -5074,6 +5587,116 @@ fn the_claim_local_taken_is_the_newest_migration() {
     );
     let files = migration_sql_file_texts();
     assert_eq!(
+        files[BASELINE_SQL_FILE_TEXTS.len() + 25],
+        (version, name, text)
+    );
+}
+
+/// The function names of the top-level lines of `text` that start with
+/// `prefix`, in file order.
+fn function_names<'t>(text: &'t str, prefix: &str) -> Vec<&'t str> {
+    top_level_lines(text)
+        .into_iter()
+        .filter_map(|line| line.strip_prefix(prefix))
+        .map(|rest| {
+            rest.split('(')
+                .next()
+                .expect("a function name before its argument list")
+        })
+        .collect()
+}
+
+/// Migration 1027 is the newest link of the chain: it publishes no reader,
+/// declares no index step, admits no client family, locks no table
+/// (`Online`), and its checksum is SHA-384 of its file. Its text names no
+/// schema, holds no transaction control, drops and alters nothing, builds
+/// no index and writes no row at the top level: it creates
+/// `horsies_commit_waits_for_replication` and replaces ten functions in
+/// place, each with its argument list and result. The file list of the
+/// harnesses ends with this file.
+#[test]
+fn the_commit_waits_for_replication_is_the_newest_migration() {
+    let chain = embedded_migrations();
+    let (version, name, text) = *LATER_MIGRATION_FILES
+        .last()
+        .expect("the chain has migrations after the baseline");
+    let migration = chain.last().expect("the chain is not empty");
+    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
+    assert_eq!(chain.len() - 1, advance_self_healing_position() + 3);
+    assert_eq!(version, COMMIT_WAITS_FOR_REPLICATION_MIGRATION_VERSION);
+    assert_eq!(migration.version, 1027);
+    assert_eq!(migration.description, "commit waits for replication");
+    assert_eq!(migration.locking, MigrationLocking::Online);
+    assert!(migration.admitted_families.is_empty());
+    for own in [
+        ClientFamily::Python,
+        ClientFamily::Rust,
+        ClientFamily::TypeScript,
+    ] {
+        assert_eq!(
+            family_row_at(chain, chain.len() - 1, own),
+            FamilyRow::NotWritten
+        );
+    }
+    assert_eq!(migration.readers, ReaderPublication::NotPublished);
+    assert!(migration.exact_indexes.is_empty());
+    assert!(migration.retired_indexes.is_empty());
+    assert_eq!(migration.script.sql(), text);
+    assert_eq!(
+        migration.checksum.as_slice(),
+        Sha384::digest(text.as_bytes()).as_slice()
+    );
+    assert_eq!(
+        expected_schema_version(),
+        COMMIT_WAITS_FOR_REPLICATION_MIGRATION_VERSION
+    );
+    assert!(
+        !text.contains("public."),
+        "the migration names the public schema"
+    );
+    for statement in top_level_lines(text) {
+        let upper = statement.to_uppercase();
+        assert!(
+            !["BEGIN;", "COMMIT;", "ROLLBACK;", "START TRANSACTION;"].contains(&upper.as_str()),
+            "the migration holds transaction control: {statement}"
+        );
+        for refused in [
+            "CREATE INDEX",
+            "CREATE UNIQUE INDEX",
+            "CREATE TABLE",
+            "DROP ",
+            "ALTER ",
+            "INSERT ",
+            "UPDATE ",
+            "DELETE ",
+        ] {
+            assert!(
+                !upper.starts_with(refused),
+                "the migration does more than create and replace functions: {statement}"
+            );
+        }
+    }
+    assert_eq!(
+        function_names(text, "CREATE FUNCTION "),
+        ["horsies_commit_waits_for_replication"]
+    );
+    assert_eq!(
+        function_names(text, "CREATE OR REPLACE FUNCTION "),
+        [
+            "horsies_terminalization_miss",
+            "horsies_cancel_task",
+            "horsies_workflow_node_apply",
+            "horsies_enqueue_task",
+            "horsies_insert_task_rows",
+            "horsies_command_result",
+            "horsies_rerun_command_result",
+            "horsies_settle_first_line",
+            "horsies_workflow_pause",
+            "horsies_workflow_resume",
+        ]
+    );
+    let files = migration_sql_file_texts();
+    assert_eq!(
         files.len(),
         BASELINE_SQL_FILE_TEXTS.len() + LATER_MIGRATION_FILES.len()
     );
@@ -5081,138 +5704,146 @@ fn the_claim_local_taken_is_the_newest_migration() {
 }
 
 /// A build whose chain ends before migration 1021 meets a database that
-/// applied migration 1021: the classification refuses it as newer.
+/// applied migration 1021: the classification finds a version above its chain, which the stored
+/// release line decides.
 #[test]
-fn a_chain_without_the_rerun_in_refuses_a_database_that_has_it() {
+fn a_chain_without_the_rerun_in_classifies_it_above_the_chain() {
     let chain = embedded_migrations();
     let position = rerun_in_position();
     let applied: Vec<AppliedMigration> = chain[..=position].iter().map(succeeded).collect();
 
     assert_eq!(
         classify(ledger(applied, RUST), &chain[..position]),
-        Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
+        Classification::AboveChain {
             stored: RERUN_IN_MIGRATION_VERSION,
-            own: chain[position - 1].version,
-        })),
+            family: RUST,
+        },
     );
 }
 
 /// A build whose chain ends before migration 1020 meets a database that
-/// applied migration 1020: the classification refuses it as newer.
+/// applied migration 1020: the classification finds a version above its chain, which the stored
+/// release line decides.
 #[test]
-fn a_chain_without_the_worker_capabilities_refuses_a_database_that_has_it() {
+fn a_chain_without_the_worker_capabilities_classifies_it_above_the_chain() {
     let chain = embedded_migrations();
     let position = worker_capabilities_position();
     let applied: Vec<AppliedMigration> = chain[..=position].iter().map(succeeded).collect();
 
     assert_eq!(
         classify(ledger(applied, RUST), &chain[..position]),
-        Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
+        Classification::AboveChain {
             stored: WORKER_CAPABILITIES_MIGRATION_VERSION,
-            own: chain[position - 1].version,
-        })),
+            family: RUST,
+        },
     );
 }
 
 /// A build whose chain ends before migration 1019 meets a database that
-/// applied migration 1019: the classification refuses it as newer.
+/// applied migration 1019: the classification finds a version above its chain, which the stored
+/// release line decides.
 #[test]
-fn a_chain_without_the_send_in_refuses_a_database_that_has_it() {
+fn a_chain_without_the_send_in_classifies_it_above_the_chain() {
     let chain = embedded_migrations();
     let position = send_in_position();
     let applied: Vec<AppliedMigration> = chain[..=position].iter().map(succeeded).collect();
 
     assert_eq!(
         classify(ledger(applied, RUST), &chain[..position]),
-        Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
+        Classification::AboveChain {
             stored: SEND_IN_MIGRATION_VERSION,
-            own: chain[position - 1].version,
-        })),
+            family: RUST,
+        },
     );
 }
 
 /// A build whose chain ends before migration 1018 meets a database that
-/// applied migration 1018: the classification refuses it as newer.
+/// applied migration 1018: the classification finds a version above its chain, which the stored
+/// release line decides.
 #[test]
-fn a_chain_without_the_start_refusal_refuses_a_database_that_has_it() {
+fn a_chain_without_the_start_refusal_classifies_it_above_the_chain() {
     let chain = embedded_migrations();
     let position = start_refusal_position();
     let applied: Vec<AppliedMigration> = chain[..=position].iter().map(succeeded).collect();
 
     assert_eq!(
         classify(ledger(applied, RUST), &chain[..position]),
-        Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
+        Classification::AboveChain {
             stored: START_REFUSAL_MIGRATION_VERSION,
-            own: chain[position - 1].version,
-        })),
+            family: RUST,
+        },
     );
 }
 
 /// A build whose chain ends before migration 1017 meets a database that
-/// applied migration 1017: the classification refuses it as newer.
+/// applied migration 1017: the classification finds a version above its chain, which the stored
+/// release line decides.
 #[test]
-fn a_chain_without_the_settle_of_an_ended_workflow_node_refuses_a_database_that_has_it() {
+fn a_chain_without_the_settle_of_an_ended_workflow_node_classifies_it_above_the_chain() {
     let chain = embedded_migrations();
     let position = workflow_settle_ended_node_position();
     let applied: Vec<AppliedMigration> = chain[..=position].iter().map(succeeded).collect();
 
     assert_eq!(
         classify(ledger(applied, RUST), &chain[..position]),
-        Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
+        Classification::AboveChain {
             stored: WORKFLOW_SETTLE_ENDED_NODE_MIGRATION_VERSION,
-            own: chain[position - 1].version,
-        })),
+            family: RUST,
+        },
     );
 }
 
 /// A build whose chain ends before migration 1016 meets a database that
-/// applied migration 1016: the classification refuses it as newer.
+/// applied migration 1016: the classification finds a version above its chain, which the stored
+/// release line decides.
 #[test]
-fn a_chain_without_the_release_of_an_unstarted_attempt_refuses_a_database_that_has_it() {
+fn a_chain_without_the_release_of_an_unstarted_attempt_classifies_it_above_the_chain() {
     let chain = embedded_migrations();
     let position = release_unstarted_attempt_position();
     let applied: Vec<AppliedMigration> = chain[..=position].iter().map(succeeded).collect();
 
     assert_eq!(
         classify(ledger(applied, RUST), &chain[..position]),
-        Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
+        Classification::AboveChain {
             stored: RELEASE_UNSTARTED_ATTEMPT_MIGRATION_VERSION,
-            own: chain[position - 1].version,
-        })),
+            family: RUST,
+        },
     );
 }
 
 /// A build whose chain ends before migration 1015 meets a database that
-/// applied migration 1015: the classification refuses it as newer.
+/// applied migration 1015: the classification finds a version above its chain, which the stored
+/// release line decides.
 #[test]
-fn a_chain_without_the_key_horizon_validation_refuses_a_database_that_has_it() {
+fn a_chain_without_the_key_horizon_validation_classifies_it_above_the_chain() {
     let chain = embedded_migrations();
     let position = key_horizon_validate_position();
     let applied: Vec<AppliedMigration> = chain[..=position].iter().map(succeeded).collect();
 
     assert_eq!(
         classify(ledger(applied, RUST), &chain[..position]),
-        Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
+        Classification::AboveChain {
             stored: KEY_HORIZON_VALIDATE_MIGRATION_VERSION,
-            own: chain[position - 1].version,
-        })),
+            family: RUST,
+        },
     );
 }
 
 /// A build whose chain ends before migration 1014 meets a database that
-/// applied migration 1014: the classification refuses it as newer.
+/// applied migration 1014: the classification finds a version above its chain, which the stored
+/// release line decides.
 #[test]
-fn a_chain_without_the_key_horizon_refuses_a_database_that_has_it() {
+fn a_chain_without_the_key_horizon_classifies_it_above_the_chain() {
     let chain = embedded_migrations();
     let position = key_horizon_position();
     let applied: Vec<AppliedMigration> = chain[..=position].iter().map(succeeded).collect();
 
     assert_eq!(
         classify(ledger(applied, RUST), &chain[..position]),
-        Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
+        Classification::AboveChain {
             stored: KEY_HORIZON_MIGRATION_VERSION,
-            own: chain[position - 1].version,
-        })),
+            family: RUST,
+        },
     );
 }
 
@@ -5354,19 +5985,20 @@ async fn the_key_horizon_migration_admits_1825_days_over_stored_reservations() {
 }
 
 /// A build whose chain ends before migration 1013 meets a database that
-/// applied migration 1013: the classification refuses it as newer.
+/// applied migration 1013: the classification finds a version above its chain, which the stored
+/// release line decides.
 #[test]
-fn a_chain_without_the_installation_refuses_a_database_that_has_it() {
+fn a_chain_without_the_installation_classifies_it_above_the_chain() {
     let chain = embedded_migrations();
     let position = installation_position();
     let applied: Vec<AppliedMigration> = chain[..=position].iter().map(succeeded).collect();
 
     assert_eq!(
         classify(ledger(applied, RUST), &chain[..position]),
-        Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
+        Classification::AboveChain {
             stored: INSTALLATION_MIGRATION_VERSION,
-            own: chain[position - 1].version,
-        })),
+            family: RUST,
+        },
     );
 }
 
@@ -5437,100 +6069,106 @@ async fn each_install_writes_one_installation_id_that_a_second_install_keeps() {
 }
 
 /// A build whose chain ends before migration 1006 meets a database that
-/// applied migration 1006: the classification refuses it as newer.
+/// applied migration 1006: the classification finds a version above its chain, which the stored
+/// release line decides.
 #[test]
-fn a_chain_without_the_typescript_client_family_refuses_a_database_that_has_it() {
+fn a_chain_without_the_typescript_client_family_classifies_it_above_the_chain() {
     let chain = embedded_migrations();
     let position = typescript_client_family_position();
     let applied: Vec<AppliedMigration> = chain[..=position].iter().map(succeeded).collect();
 
     assert_eq!(
         classify(ledger(applied, RUST), &chain[..position]),
-        Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
+        Classification::AboveChain {
             stored: TYPESCRIPT_CLIENT_FAMILY_MIGRATION_VERSION,
-            own: chain[position - 1].version,
-        })),
+            family: RUST,
+        },
     );
 }
 
 /// A build whose chain ends at migration 1004 meets a database that applied
-/// migration 1005: the classification refuses it as newer.
+/// migration 1005: the classification finds a version above its chain, which the stored
+/// release line decides.
 #[test]
-fn a_chain_without_the_claim_generation_by_status_refuses_a_database_that_has_it() {
+fn a_chain_without_the_claim_generation_by_status_classifies_it_above_the_chain() {
     let chain = embedded_migrations();
     let position = claim_generation_by_status_position();
     let applied: Vec<AppliedMigration> = chain[..=position].iter().map(succeeded).collect();
 
     assert_eq!(
         classify(ledger(applied, RUST), &chain[..position]),
-        Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
+        Classification::AboveChain {
             stored: CLAIM_GENERATION_BY_STATUS_MIGRATION_VERSION,
-            own: WORKER_PROFILE_NAME_MIGRATION_VERSION,
-        })),
+            family: RUST,
+        },
     );
 }
 
 /// A build whose chain ends at migration 1003 meets a database that applied
-/// migration 1004: the classification refuses it as newer.
+/// migration 1004: the classification finds a version above its chain, which the stored
+/// release line decides.
 #[test]
-fn a_chain_without_the_worker_profile_name_refuses_a_database_that_has_it() {
+fn a_chain_without_the_worker_profile_name_classifies_it_above_the_chain() {
     let chain = embedded_migrations();
     let applied: Vec<AppliedMigration> = chain[..5].iter().map(succeeded).collect();
 
     assert_eq!(
         classify(ledger(applied, RUST), &chain[..4]),
-        Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
+        Classification::AboveChain {
             stored: 1004,
-            own: ATTEMPT_CANCELLED_MIGRATION_VERSION,
-        })),
+            family: RUST,
+        },
     );
 }
 
 /// A build whose chain ends at migration 1002 meets a database that applied
-/// migration 1003: the classification refuses it as newer.
+/// migration 1003: the classification finds a version above its chain, which the stored
+/// release line decides.
 #[test]
-fn a_chain_without_the_attempt_cancelled_refuses_a_database_that_has_it() {
+fn a_chain_without_the_attempt_cancelled_classifies_it_above_the_chain() {
     let chain = embedded_migrations();
     let applied: Vec<AppliedMigration> = chain[..4].iter().map(succeeded).collect();
 
     assert_eq!(
         classify(ledger(applied, RUST), &chain[..3]),
-        Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
+        Classification::AboveChain {
             stored: 1003,
-            own: START_COMMAND_FINGERPRINT_MIGRATION_VERSION,
-        })),
+            family: RUST,
+        },
     );
 }
 
 /// A build whose chain ends at migration 1001 meets a database that applied
-/// migration 1002: the classification refuses it as newer.
+/// migration 1002: the classification finds a version above its chain, which the stored
+/// release line decides.
 #[test]
-fn a_chain_without_the_start_command_fingerprint_refuses_a_database_that_has_it() {
+fn a_chain_without_the_start_command_fingerprint_classifies_it_above_the_chain() {
     let chain = embedded_migrations();
     let applied: Vec<AppliedMigration> = chain[..3].iter().map(succeeded).collect();
 
     assert_eq!(
         classify(ledger(applied, RUST), &chain[..2]),
-        Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
+        Classification::AboveChain {
             stored: 1002,
-            own: LIFECYCLE_RECORD_MIGRATION_VERSION,
-        })),
+            family: RUST,
+        },
     );
 }
 
 /// A build whose chain ends at the baseline meets a database that applied
-/// migration 1001: the classification refuses it as newer.
+/// migration 1001: the classification finds a version above its chain, which the stored
+/// release line decides.
 #[test]
-fn a_chain_without_the_lifecycle_record_refuses_a_database_that_has_it() {
+fn a_chain_without_the_lifecycle_record_classifies_it_above_the_chain() {
     let chain = embedded_migrations();
     let applied: Vec<AppliedMigration> = chain[..2].iter().map(succeeded).collect();
 
     assert_eq!(
         classify(ledger(applied, RUST), &chain[..1]),
-        Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
+        Classification::AboveChain {
             stored: 1001,
-            own: BASELINE_MIGRATION_VERSION,
-        })),
+            family: RUST,
+        },
     );
 }
 
@@ -7228,6 +7866,7 @@ fn each_migration_declares_how_it_locks() {
             (1024, online),
             (1025, online),
             (1026, online),
+            (1027, online),
         ]
     );
     assert_eq!(
@@ -7636,6 +8275,42 @@ impl MigrationTestDatabase {
             .await
             .expect("install the chain");
         database
+    }
+
+    /// A database that a later build of this build's release line left:
+    /// this build's chain, installed and settled at this build's line, then
+    /// the `Online` test migration [`LATER_SAME_LINE_MIGRATION`] at the
+    /// newest version of the chain plus one, applied by the install of that
+    /// longer chain with its bookkeeping row.
+    async fn create_with_later_same_line_migration() -> Self {
+        let database = Self::create_installed().await;
+        database
+            .install_chain(&chain_with_test_migration(
+                MigrationLocking::Online,
+                LATER_SAME_LINE_MIGRATION,
+            ))
+            .await
+            .expect("the later build of this line applies its migration");
+        database
+    }
+
+    /// The state that this build's install reads on the database with no
+    /// lock ([`read_state_unlocked`] with the embedded chain), through a new
+    /// core handle, which is closed after it.
+    async fn read_embedded_state(&self) -> Result<DatabaseState, SchemaInstallError> {
+        let handle = core_handle(self.database.url());
+        let open = handle
+            .pools()
+            .expect("the statement layer accepts the test URL");
+        let read = read_state_unlocked(
+            open.pools().session_work(),
+            embedded_migrations(),
+            StatementLog::Off,
+        )
+        .await;
+        drop(open);
+        let _closed = handle.close().await;
+        read
     }
 
     /// Runs the install of `chain` through a new core handle
@@ -8570,5 +9245,94 @@ async fn the_upgrade_install_into_a_schema_before_the_line_refuses_a_live_older_
         chain_rows(release_line_position())
     );
     drop(worker);
+    database.drop().await;
+}
+
+/// The names of the statements that `capture` saw logged
+/// ([`StatementLog::Info`], target `horsies.sql`), in order.
+fn logged_statements(capture: &crate::test_support::LogCapture) -> Vec<String> {
+    capture
+        .events()
+        .into_iter()
+        .filter(|event| event.target == "horsies.sql")
+        .filter_map(|event| event.field("statement").map(str::to_owned))
+        .collect()
+}
+
+/// The confirmation of a ready install takes a transaction id and writes
+/// WAL, so its commit waits for synchronous replication and covers every
+/// earlier commit of the schema.
+#[tokio::test]
+async fn the_ready_install_confirmation_commits_with_a_wait() {
+    let database = MigrationTestDatabase::create_installed().await;
+    let writes = crate::test_support::commit_waits::call_writes(
+        database.client(),
+        CONFIRM_READY_INSTALL.name(),
+        CONFIRM_READY_INSTALL.sql(),
+        &[],
+    )
+    .await;
+    assert_eq!(writes.rows.len(), 1);
+    assert!(
+        writes.commit_waits(),
+        "transaction id taken: {}, WAL records: {}",
+        writes.transaction_id_taken,
+        writes.wal_records,
+    );
+    database.drop().await;
+}
+
+/// An install that finds the schema ready with no lock (the family row
+/// recorded, every reader published) answers ready only after its
+/// confirmation: the read of the state, then the confirmation, and nothing
+/// after it.
+#[tokio::test]
+async fn a_ready_install_ends_with_its_confirmation() {
+    let database = MigrationTestDatabase::create_installed().await;
+    let capture = crate::test_support::LogCapture::new();
+    let guard = capture.set_default();
+    let installed = database
+        .install_logged(ClientFamily::Rust, test_lock())
+        .await;
+    drop(guard);
+    installed.expect("the install of a ready schema");
+    let statements = logged_statements(&capture);
+    assert_eq!(
+        statements.last().map(String::as_str),
+        Some(CONFIRM_READY_INSTALL.name()),
+        "{statements:?}"
+    );
+    assert_eq!(
+        statements
+            .iter()
+            .filter(|name| name.as_str() == CONFIRM_READY_INSTALL.name())
+            .count(),
+        1,
+        "{statements:?}"
+    );
+    database.drop().await;
+}
+
+/// The install of an empty database applies the chain under the install
+/// lock and answers ready after one confirmation.
+#[tokio::test]
+async fn a_first_install_confirms_the_ready_schema_once() {
+    let database = MigrationTestDatabase::create().await;
+    let capture = crate::test_support::LogCapture::new();
+    let guard = capture.set_default();
+    let installed = database
+        .install_logged(ClientFamily::Rust, test_lock())
+        .await;
+    drop(guard);
+    installed.expect("the first install");
+    let statements = logged_statements(&capture);
+    assert_eq!(
+        statements
+            .iter()
+            .filter(|name| name.as_str() == CONFIRM_READY_INSTALL.name())
+            .count(),
+        1,
+        "{statements:?}"
+    );
     database.drop().await;
 }

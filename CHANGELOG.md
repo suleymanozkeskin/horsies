@@ -8,6 +8,78 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+- **An older build of a release line starts beside the newer migrations of
+  its line (Python, Rust, TypeScript).** A release that keeps the release
+  line may add `Online` migrations. A process of an older build of the same
+  line that started after them was refused by its schema install ("database
+  schema version N is newer than this build supports (M)"); a worker exited
+  with `SCHEMA_REFUSED` and code 1. In a rolling deploy, a pod of the old
+  build that restarted before the rollout replaced it did not start. The web
+  UI of the old build answered `MISMATCH` and refused its actions
+  (`SCHEMA_INCOMPATIBLE`). Now a database whose stored release line is the
+  line of the build and does not migrate (settled at it, or an advance from
+  it requested), and whose migrations up to the newest version of the build
+  are its own chain, admits the build in every schema mode. The install does
+  not apply, change or check the newer migrations, and `horsies upgrade` of
+  the old build on a settled line ends `ALREADY_SETTLED`. The web UI answers
+  `MATCH`, with the newer stored version in `schema_version`, and serves its
+  actions. During a drain the release line check still decides first: a
+  producer of the old build starts, a worker exits 82. With no settled line,
+  the newer migrations are refused as before; a database at another line,
+  or with an advance that migrates, is refused at once by the release line
+  check.
+- **Core: an answer that reports an earlier commit commits with a wait for
+  synchronous replication (migration 1027).** PostgreSQL waits for the
+  synchronous standbys at a commit only when the transaction took a
+  transaction id and wrote WAL. A write sent again after an unknown outcome
+  that found its own earlier commit wrote no row, so its commit returned at
+  once. With a synchronous standby whose round trip (2.5 s) is longer than
+  the end-write deadline (1 s), the deadline cancel ended the commit wait of
+  a task end (the server warns `canceling wait for synchronous replication`,
+  and the core reads that reply as `OutcomeUnknown`), the next send answered
+  `ALREADY_APPLIED` with no wait, and the worker recorded the end as written
+  and dropped the held result: a failover to the standby lost that end. The
+  new SQL function `horsies_commit_waits_for_replication()` writes one WAL
+  record, a transactional logical decoding message with the prefix
+  `horsies`, and each answer that reports an earlier commit and writes no
+  row calls it: the miss classifier of the terminal writes (each answer for
+  a task with no live row), the admin cancel, the workflow node finish with
+  no phase-2 record, a repeated send (found in history or at the task row
+  insert), the command reads `horsies_command_result` and
+  `horsies_rerun_command_result` (now `VOLATILE`), the settle of the first
+  release line, and the refusals of pause and resume. A schema install that
+  finds the schema ready answers only after one such commit
+  (`confirm_ready_install`), so a ready answer never rests on an install
+  commit that is on the primary only. WAL is one sequence, so the wait of
+  that commit covers the earlier commit. `pg_logical_emit_message` is
+  granted to every role and needs no superuser and no `REPLICATION`; a
+  server that revokes it is not supported. A logical decoding consumer that
+  asks for messages receives one message per such answer.
+  Deployment Topology states the bound: each statement deadline
+  (`runner_heartbeat_interval_ms` for the end of a task) must be longer than
+  the round trip of a commit to the standby, or the worker holds the end and
+  sends it again until one send commits with the wait complete or the
+  end-write span ends.
+- **Core (Linux): every child process of a worker raises its own
+  `oom_score_adj` to 1000 before its program runs, so an out-of-memory kill
+  takes a child before the worker.** Each task child of each mode and
+  client, the preload parent and the handler child write
+  `/proc/self/oom_score_adj` in the forked process, before `exec`. A child
+  that the preload parent forks inherits the value. The worker process keeps
+  its own value. The kernel adds `oom_score_adj / 1000` of the usable memory
+  to the memory use of each process when it picks a victim, so 1000 ranks
+  every child above the worker, whatever their sizes; among the children,
+  the largest still goes first. One out-of-memory event can kill a second
+  process when the first victim leaves the process list of its cgroup before
+  its memory is free; that second victim is another child, never the
+  worker. A child whose write fails runs on with the value of the worker,
+  and the worker logs the first such child once, as a warning that starts
+  with `Child pid=`. Other platforms have no `oom_score_adj` and do not
+  change. Deployment: give the worker a memory limit of its own; under
+  systemd set `OOMPolicy=continue`; on Kubernetes nodes with cgroup v2 set
+  `singleProcessOOMKill: true` in the kubelet configuration, else one kill
+  ends every process of the container.
+
 - **Core: a claim counts the children and seats that are taken on the
   worker, and never takes a task that a child of the worker runs or may
   still run (migration 1026).** A claim budget was taken by the count of the
@@ -36,6 +108,21 @@ and there is no migration contract between pre-1.0 versions.
   `LocalTaken::none()` for a caller that runs no task), a breaking change
   for code that builds the request. The claim pass of the Python binding
   sends `LocalTaken::none()`.
+- **Core: the runner heartbeats are written from a thread of their own
+  (Python, Rust, TypeScript).** The heartbeat writer and the heartbeat
+  connection run on an OS thread of their own, with a tokio runtime of
+  their own. They ran as tasks on the runtime of the worker (two threads),
+  with the claim loop, the reaper and the connection opens of the worker
+  pool, so a stall of that runtime held the heartbeats too. No work on the
+  runtime of the worker delays a heartbeat now. The renewal of the claim
+  leases of the children stays on the runtime of the worker, which drives
+  the sockets of the children. A CPU limit of the whole container still does:
+  the section For CPU-Heavy Tasks of Heartbeats & Recovery gives the margin
+  to add to `running_stale_threshold_ms`. The same page states the bound of
+  one heartbeat attempt: one
+  `runner_heartbeat_interval_ms` for its connect and its statement, then a
+  cancel request (within 5 s) and 5 s for the reply. No config or API
+  change.
 
 - **One schema install call (Python, Rust, TypeScript). Breaking: the Rust
   database ping no longer installs the schema,

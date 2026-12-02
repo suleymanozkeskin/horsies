@@ -1,0 +1,38 @@
+[
+  {
+    "name": "worker-pg",
+    "listen": "0.0.0.0:15432",
+    "upstream": "pg-primary:5432",
+    "enabled": true
+  },
+  {
+    "name": "producer-pg",
+    "listen": "0.0.0.0:15433",
+    "upstream": "pg-primary:5432",
+    "enabled": true
+  },
+  {
+    "name": "worker-session-pg",
+    "listen": "0.0.0.0:15434",
+    "upstream": "pg-primary:5432",
+    "enabled": true
+  },
+  {
+    "name": "pg-repl",
+    "listen": "0.0.0.0:15436",
+    "upstream": "pg-primary:5432",
+    "enabled": true
+  },
+  {
+    "name": "reaper-pg",
+    "listen": "0.0.0.0:15437",
+    "upstream": "pg-primary:5432",
+    "enabled": true
+  },
+  {
+    "name": "reaper-session-pg",
+    "listen": "0.0.0.0:15438",
+    "upstream": "pg-primary:5432",
+    "enabled": true
+  }
+]

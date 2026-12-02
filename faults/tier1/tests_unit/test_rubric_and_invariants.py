@@ -46,6 +46,12 @@ from faults.tier1.harness.report import (
     validate_row_record,
 )
 from faults.tier1.harness.verdicts import (
+    Attempt1EndRecord,
+    Attempt1RecordFields,
+    OomKillCounterNotReadAfterStop,
+    OomKillCounterRead,
+    attempt1_record_fields,
+    classify_attempt1_end_record,
     L2_DOC_LIMIT_REF,
     L4_FAIL_CLOSED_DOC_REF,
     L5_DOC_LIMIT_REF,
@@ -76,6 +82,7 @@ from faults.tier1.harness.verdicts import (
     L36TaskBurstObservation,
     L36WorkflowBurstObservation,
     L38Observation,
+    L38VerdictReason,
     L39BObservation,
     L39Observation,
     TaskExecutionKind,
@@ -1663,21 +1670,32 @@ def test_decide_l38_verdict_all_outcomes() -> None:
     assert green.fault_proof is not None and 'post_kill_held=2' in green.fault_proof
 
     # Fault proof checked BEFORE RED: missing proof + bad outcome -> INCONCLUSIVE, never RED.
-    assert decide_l38_verdict(
+    toxic_missing = decide_l38_verdict(
         replace(base, latency_toxic_proven=False, completed_workflows=7, failed_task_count=1),
-    ).verdict is Verdict.INCONCLUSIVE
-    assert decide_l38_verdict(
+    )
+    assert toxic_missing.verdict is Verdict.INCONCLUSIVE
+    assert toxic_missing.reason == L38VerdictReason.LATENCY_TOXIC_NOT_PROVEN.value
+    nothing_held = decide_l38_verdict(
         replace(base, pre_kill_between_phases_count=0, completed_workflows=7),
-    ).verdict is Verdict.INCONCLUSIVE
-    assert decide_l38_verdict(
+    )
+    assert nothing_held.verdict is Verdict.INCONCLUSIVE
+    assert nothing_held.reason == L38VerdictReason.NO_END_HELD_BEFORE_KILL.value
+    lost_after_kill = decide_l38_verdict(
         replace(base, post_kill_between_phases_count=0, completed_workflows=7),
-    ).verdict is Verdict.INCONCLUSIVE
+    )
+    assert lost_after_kill.verdict is Verdict.INCONCLUSIVE
+    assert lost_after_kill.reason == L38VerdictReason.HELD_END_NOT_PENDING_AFTER_KILL.value
+    for bad_exit in (1, None):
+        not_killed = decide_l38_verdict(
+            replace(base, worker_exit_code=bad_exit, completed_workflows=7),
+        )
+        assert not_killed.verdict is Verdict.INCONCLUSIVE
+        assert not_killed.reason == L38VerdictReason.WORKER_NOT_SIGKILLED.value
+    # Several missing proofs: the earliest gate in the proof chain is named.
     assert decide_l38_verdict(
-        replace(base, worker_exit_code=1, completed_workflows=7),
-    ).verdict is Verdict.INCONCLUSIVE
-    assert decide_l38_verdict(
-        replace(base, worker_exit_code=None, completed_workflows=7),
-    ).verdict is Verdict.INCONCLUSIVE
+        replace(base, pre_kill_between_phases_count=0, worker_exit_code=1),
+    ).reason == L38VerdictReason.WORKER_NOT_SIGKILLED.value
+    assert green.reason is None
 
     # Proven between-phases kill + any product violation -> RED.
     assert decide_l38_verdict(replace(base, completed_workflows=7)).verdict is Verdict.RED
@@ -1692,6 +1710,65 @@ def test_decide_l38_verdict_all_outcomes() -> None:
         replace(base, held_dependents_enqueued_after_kill=False),
     ).verdict is Verdict.RED
     assert decide_l38_verdict(replace(base, reaper_running_after=False)).verdict is Verdict.RED
+
+
+def test_l38_step_a_sleeps_are_staggered_by_latency() -> None:
+    from faults.tier1.tests import test_l38_workflow_kill_between_phases as l38_mod
+
+    sleeps = [
+        l38_mod.step_a_sleep_ms_for(workflow_index=i, hold_latency_ms=250) for i in range(8)
+    ]
+    assert sleeps[0] == l38_mod.STEP_A_BASE_SLEEP_MS
+    assert sleeps[0] > l38_mod.STEP_SLEEP_MS
+    gaps = {b - a for a, b in zip(sleeps, sleeps[1:], strict=False)}
+    assert gaps == {l38_mod.STEP_A_STAGGER_LATENCIES * 250}
+    # A longer latency widens the stagger.
+    assert l38_mod.step_a_sleep_ms_for(workflow_index=1, hold_latency_ms=1_000) > sleeps[1]
+
+
+def test_l38_end_send_retry_window_matches_core_schedule() -> None:
+    from faults.tier1.tests import test_l38_workflow_kill_between_phases as l38_mod
+
+    # First waits of core END_SEND_FIRST_WAIT doubled per failed send: 0.5 + 1 + 2 s.
+    assert l38_mod.end_send_retry_window_ms() == 3_500
+
+
+def test_l38_held_wait_bound_covers_waves_and_end_send_retries() -> None:
+    from faults.tier1.tests import test_l38_workflow_kill_between_phases as l38_mod
+
+    base = {
+        'workflow_count': 8,
+        'worker_slots': 4,
+        'notify_poll_interval_ms': 1_000,
+        'hold_latency_ms': 250,
+    }
+    bound_s = l38_mod.held_wait_bound_s(**base)
+    slowest_ms = l38_mod.step_a_sleep_ms_for(workflow_index=7, hold_latency_ms=250)
+    # 1 s notify poll + 2 waves of the slowest step_a + 3.5 s end-send retries + 1 latency.
+    assert bound_s == pytest.approx((1_000 + 2 * slowest_ms + 3_500 + 250) / 1_000.0)
+    # More slots shorten the bound; every other input lengthens it.
+    assert l38_mod.held_wait_bound_s(**{**base, 'worker_slots': 8}) < bound_s
+    for name in ('workflow_count', 'notify_poll_interval_ms', 'hold_latency_ms'):
+        grown = l38_mod.held_wait_bound_s(**{**base, name: base[name] + 1_000})
+        assert grown > bound_s, name
+
+
+def test_l38_diamond_step_a_sleep_override_only_touches_step_a() -> None:
+    from faults.tier1.tests import test_l38_workflow_kill_between_phases as l38_mod
+
+    spec = l38_mod.build_l4_diamond_workflow(
+        wf_label='unit',
+        sleep_ms=l38_mod.STEP_SLEEP_MS,
+        step_a_sleep_ms=l38_mod.STEP_A_BASE_SLEEP_MS,
+    )
+    sleeps = {n.node_id: n.kwargs['sleep_ms'] for n in spec.nodes if n.node_id != 'step_d'}
+    assert sleeps == {
+        'step_a': l38_mod.STEP_A_BASE_SLEEP_MS,
+        'step_b': l38_mod.STEP_SLEEP_MS,
+        'step_c': l38_mod.STEP_SLEEP_MS,
+    }
+    default_spec = l38_mod.build_l4_diamond_workflow(wf_label='unit', sleep_ms=7)
+    assert {n.kwargs['sleep_ms'] for n in default_spec.nodes if n.node_id != 'step_d'} == {7}
 
 
 def test_l38_find_between_phases_workflows_requires_non_terminal_step_a(
@@ -1983,7 +2060,7 @@ def test_decide_l39b_verdict_all_outcomes() -> None:
         replace(base, readyz_lock_not_held_during_probe=False),
     ).verdict is Verdict.INCONCLUSIVE
 
-    # Expected RED until the claim-gate fix merges: claimed before regain + early exit 79.
+    # A task claimed before regain plus an early exit 79 is a decided RED.
     pre_fix_red = decide_l39b_verdict(
         replace(
             base,
@@ -3397,7 +3474,7 @@ def _sample_l40_base() -> tuple[Any, Any]:
         release_db_s=1024.5,
         attempt2_start_db_s=1052.0,
         stop_before_start_min_margin_s=0.5,
-        attempt1_recovered_as_crashed=True,
+        attempt1_end_record=Attempt1EndRecord.CRASH_BY_RECOVERY,
         child_stopped_after_fault_s=23.0,
         child_kill_upper_bound_s=40.0,
         worker_exited_during_fault=True,
@@ -3454,7 +3531,12 @@ def _sample_l40_base() -> tuple[Any, Any]:
         ('past_post_release_failed', {}, {'post_release_send_succeeded': False}, False, Verdict.RED),
         ('past_child_still_running', {}, {'child_state_during_fault': ChildProcState.RUNNING}, False, Verdict.RED),
         ('past_child_stop_over_bound', {}, {'child_stopped_after_fault_s': 45.0}, False, Verdict.RED),
-        ('past_attempt1_not_crashed', {}, {'attempt1_recovered_as_crashed': False}, False, Verdict.RED),
+        ('past_attempt1_crash_by_recovery', {}, {'attempt1_end_record': Attempt1EndRecord.CRASH_BY_RECOVERY}, False, Verdict.GREEN),
+        ('past_attempt1_crash_by_worker_fast_retry', {}, {'attempt1_end_record': Attempt1EndRecord.CRASH_BY_WORKER, 'attempt2_start_db_s': 1023.0 + 2.98}, False, Verdict.GREEN),
+        ('past_attempt1_crash_by_worker_overlap', {}, {'attempt1_end_record': Attempt1EndRecord.CRASH_BY_WORKER, 'attempt2_start_db_s': 1023.0 + 0.2}, False, Verdict.RED),
+        ('past_attempt1_other_error_code', {}, {'attempt1_end_record': Attempt1EndRecord.OTHER}, False, Verdict.RED),
+        ('past_attempt1_by_cancel', {}, {'attempt1_end_record': Attempt1EndRecord.OTHER}, False, Verdict.RED),
+        ('past_attempt1_missing', {}, {'attempt1_end_record': Attempt1EndRecord.MISSING}, False, Verdict.RED),
         ('past_child_gone_after_release', {}, {'child_gone_db_s': 1025.0, 'release_db_s': 1024.5}, False, Verdict.RED),
         ('past_overlap_margin_violated', {}, {'attempt2_start_db_s': 1023.2}, False, Verdict.RED),
         ('past_child_gone_missing', {}, {'child_gone_db_s': None}, False, Verdict.RED),
@@ -3514,7 +3596,18 @@ def test_decide_l40_verdict_cases(
         ('worker_crashed_attempt', {'worker_crashed_attempts': 1, 'max_attempts': 2}, Verdict.RED, None),
         ('false_fail_closed', {'worker_running_after': False}, Verdict.RED, None),
         ('followup_failed', {'followup_succeeded': False}, Verdict.RED, None),
-        ('too_few_beats_below_derived_min', {'min_beats_per_task': 2}, Verdict.RED, None),
+        (
+            'slow_cadence_below_nominal_is_green',
+            {'min_beats_per_task': 9, 'max_inter_beat_gap_s': 4.6, 'max_gap_s': 4.6},
+            Verdict.GREEN,
+            None,
+        ),
+        (
+            'stalled_writer_tail_is_amber',
+            {'max_tail_gap_s': 15.0, 'max_gap_s': 15.0},
+            Verdict.AMBER,
+            L45_DOC_LIMIT_REF,
+        ),
         ('max_gap_none', {'max_gap_s': None}, Verdict.RED, None),
         ('beat_gap_past_w', {'max_gap_s': 26.0}, Verdict.RED, None),
     ],
@@ -3548,9 +3641,11 @@ def test_decide_l45_verdict_cases(
         reaper_running_after=True,
         followup_succeeded=True,
         min_beats_per_task=15,
-        min_expected_beats_per_task=13,
+        nominal_beats_per_task=13,
         max_head_gap_s=1.05,
         max_tail_gap_s=1.1,
+        max_inter_beat_gap_s=1.45,
+        parent_cpu_share_vcpu=0.19,
         max_gap_s=1.45,
         max_lateness_s=0.45,
         fail_closed_window_s=25.0,
@@ -3562,9 +3657,25 @@ def test_decide_l45_verdict_cases(
     if expected is Verdict.GREEN:
         assert dec.fault_proof is not None
         assert 'throttled_periods=170/180' in dec.fault_proof
-        assert 'margin_s=23.55' in dec.fault_proof
+        assert 'margin_s=' in dec.fault_proof
+        assert 'nominal=13' in dec.fault_proof
+        assert 'parent_cpu_share_vcpu=0.190' in dec.fault_proof
     if case_id == 'cleanup_failed_overrides_green':
         assert dec.fault_proof is not None
+
+
+@pytest.mark.parametrize('timing_name', ['FAST_TIMING', 'DEFAULT_BOUNDS_TIMING'])
+def test_derive_l45_burn_s_outlasts_fail_closed_window(timing_name: str) -> None:
+    from faults.tier1.app import config
+    from faults.tier1.harness.verdicts import L45_BURN_PAST_W_MARGIN_S, derive_l45_burn_s
+
+    timing = getattr(config, timing_name)
+    burn_s = derive_l45_burn_s(
+        runner_heartbeat_s=timing.runner_heartbeat_s,
+        fail_closed_window_s=timing.fail_closed_window_s,
+    )
+    assert burn_s > timing.fail_closed_window_s, timing.name
+    assert burn_s >= timing.fail_closed_window_s + L45_BURN_PAST_W_MARGIN_S, timing.name
 
 
 def _make_l44_base_subcases() -> tuple[Any, Any]:
@@ -3588,7 +3699,7 @@ def _make_l44_base_subcases() -> tuple[Any, Any]:
         child_gone_db_s=1_024.5,
         attempt2_start_db_s=1_051.5,
         stop_before_start_min_margin_s=0.5,
-        attempt1_recovered_as_crashed=True,
+        attempt1_end_record=Attempt1EndRecord.CRASH_BY_RECOVERY,
         child_stopped_after_fault_s=24.5,
         child_kill_upper_bound_s=40.0,
         reaper_running_after_fault=True,
@@ -3874,7 +3985,8 @@ def test_docker_ctl_network_helpers(monkeypatch: pytest.MonkeyPatch) -> None:
         (lambda off, on: (off, replace(on, child_state_during_fault=ChildProcState.PROBE_FAILED)), Verdict.INCONCLUSIVE),
         (lambda off, on: (replace(off, child_state_during_fault=ChildProcState.RUNNING), on), Verdict.RED),
         (lambda off, on: (replace(off, child_gone_before_reconnect=False), on), Verdict.RED),
-        (lambda off, on: (replace(off, attempt1_recovered_as_crashed=False), on), Verdict.RED),
+        (lambda off, on: (replace(off, attempt1_end_record=Attempt1EndRecord.OTHER), on), Verdict.RED),
+        (lambda off, on: (replace(off, attempt1_end_record=Attempt1EndRecord.CRASH_BY_WORKER), on), Verdict.RED),
         (lambda off, on: (replace(off, child_stopped_after_fault_s=45.0), on), Verdict.RED),
         (lambda off, on: (replace(off, child_stopped_after_fault_s=-0.5), on), Verdict.RED),
         (lambda off, on: (replace(off, attempt2_start_db_s=1_024.7), on), Verdict.RED),
@@ -3912,7 +4024,8 @@ def test_docker_ctl_network_helpers(monkeypatch: pytest.MonkeyPatch) -> None:
         'child_probe_failed',
         'child_still_running',
         'child_not_gone_before_reconnect',
-        'attempt1_not_recovered_as_crashed',
+        'attempt1_other_record',
+        'attempt1_crash_by_worker_is_red_for_l44',
         'child_stop_over_bound',
         'child_stop_negative',
         'stop_gap_below_margin',
@@ -3959,7 +4072,7 @@ def test_decide_l44_net_cut_verdict(mutator: Any, expected: Verdict) -> None:
         (lambda off, on: (replace(off, recovered=False), on), False, Verdict.RED, None),
         (lambda off, on: (replace(off, recovered_status='FAILED'), on), False, Verdict.RED, None),
         (lambda off, on: (replace(off, attempts=(1,)), on), False, Verdict.RED, None),
-        (lambda off, on: (replace(off, attempt1_recovered_as_crashed=False), on), False, Verdict.RED, None),
+        (lambda off, on: (replace(off, attempt1_end_record=Attempt1EndRecord.OTHER), on), False, Verdict.RED, None),
         (lambda off, on: (replace(off, time_to_recovery_s=40.0), on), False, Verdict.RED, None),
         (lambda off, on: (replace(off, time_to_recovery_s=65.0), on), False, Verdict.RED, None),
         (lambda off, on: (off, on), False, Verdict.INCONCLUSIVE, None),
@@ -5917,7 +6030,7 @@ def test_l22_l23_manifest_entries_registered() -> None:
     assert by_id['L22']['client'] == 'python'
     assert by_id['L22']['runner'] == 'harness-row'
     assert by_id['L22']['kind'] == 'ROW'
-    assert by_id['L22']['requires'] == ['docker-toxiproxy']
+    assert by_id['L22']['requires'] == ['docker-toxiproxy', 'profile=default-bounds']
 
     assert by_id['L23']['cell'] == 'worker-fails-closed/ddl-behind-reader'
     assert by_id['L23']['guarantee'] == 'worker-fails-closed'
@@ -6329,7 +6442,8 @@ def _sample_l6_base() -> tuple[Any, Any]:
         worker_exit_code=None,
         worker_restart_count=0,
         watchdog_triggered=False,
-        oom_kill_delta=1,
+        oom_kill=OomKillCounterRead(delta=1),
+        worker_docker_oom_killed=False,
         oom_group_kill_delta=0,
         metrics_scrape_ok_count=2,
         metrics_scrape_failed_count=0,
@@ -6374,7 +6488,8 @@ def _sample_l6_base() -> tuple[Any, Any]:
         worker_exit_code=None,
         worker_restart_count=0,
         watchdog_triggered=False,
-        oom_kill_delta=1,
+        oom_kill=OomKillCounterRead(delta=1),
+        worker_docker_oom_killed=False,
         oom_group_kill_delta=0,
         metrics_scrape_ok_count=2,
         metrics_scrape_failed_count=0,
@@ -6412,13 +6527,17 @@ def _sample_l6_base() -> tuple[Any, Any]:
         ('wrong_distinct_pids', True, True, {'distinct_pids_count': 3}, {}, Verdict.INCONCLUSIVE),
         ('parent_pid_not_shared', True, True, {'parent_pid_shared': False}, {}, Verdict.INCONCLUSIVE),
         ('started_before_fault_false', True, True, {'started_before_fault_proven': False}, {}, Verdict.INCONCLUSIVE),
-        ('no_oom_kill', True, True, {'oom_kill_delta': 0}, {}, Verdict.INCONCLUSIVE),
+        ('no_oom_kill', True, True, {'oom_kill': OomKillCounterRead(delta=0)}, {}, Verdict.INCONCLUSIVE),
         ('oom_group_kill', True, True, {'oom_group_kill_delta': 1}, {}, Verdict.INCONCLUSIVE),
-        ('container_exit_137_without_oom_inconclusive', True, True, {'worker_running_throughout': False, 'worker_exit_code': 137, 'oom_kill_delta': 0}, {}, Verdict.INCONCLUSIVE),
-        ('container_exit_1_with_oom_inconclusive', True, True, {'worker_running_throughout': False, 'worker_exit_code': 1, 'oom_kill_delta': 1}, {}, Verdict.INCONCLUSIVE),
-        ('container_exit_137_with_oom_red', True, True, {'worker_running_throughout': False, 'worker_exit_code': 137, 'oom_kill_delta': 1}, {}, Verdict.RED),
-        ('watchdog_without_oom_inconclusive', True, True, {'watchdog_triggered': True, 'oom_kill_delta': 0}, {}, Verdict.INCONCLUSIVE),
-        ('watchdog_with_oom_red', True, True, {'watchdog_triggered': True, 'oom_kill_delta': 1}, {}, Verdict.RED),
+        ('container_exit_137_without_oom_inconclusive', True, True, {'worker_running_throughout': False, 'worker_exit_code': 137, 'oom_kill': OomKillCounterRead(delta=0)}, {}, Verdict.INCONCLUSIVE),
+        ('container_exit_1_with_oom_inconclusive', True, True, {'worker_running_throughout': False, 'worker_exit_code': 1, 'oom_kill': OomKillCounterRead(delta=1)}, {}, Verdict.INCONCLUSIVE),
+        ('container_exit_137_with_oom_red', True, True, {'worker_running_throughout': False, 'worker_exit_code': 137, 'oom_kill': OomKillCounterRead(delta=1)}, {}, Verdict.RED),
+        ('exit_137_not_read_docker_oom_red', True, True, {'worker_running_throughout': False, 'worker_exit_code': 137, 'oom_kill': OomKillCounterNotReadAfterStop(), 'worker_docker_oom_killed': True}, {}, Verdict.RED),
+        ('exit_137_not_read_no_docker_oom_inconclusive', True, True, {'worker_running_throughout': False, 'worker_exit_code': 137, 'oom_kill': OomKillCounterNotReadAfterStop(), 'worker_docker_oom_killed': False}, {}, Verdict.INCONCLUSIVE),
+        ('exit_1_not_read_docker_oom_inconclusive', True, True, {'worker_running_throughout': False, 'worker_exit_code': 1, 'oom_kill': OomKillCounterNotReadAfterStop(), 'worker_docker_oom_killed': True}, {}, Verdict.INCONCLUSIVE),
+        ('running_not_read_inconclusive', True, True, {'oom_kill': OomKillCounterNotReadAfterStop()}, {}, Verdict.INCONCLUSIVE),
+        ('watchdog_without_oom_inconclusive', True, True, {'watchdog_triggered': True, 'oom_kill': OomKillCounterRead(delta=0)}, {}, Verdict.INCONCLUSIVE),
+        ('watchdog_with_oom_red', True, True, {'watchdog_triggered': True, 'oom_kill': OomKillCounterRead(delta=1)}, {}, Verdict.RED),
         ('zero_metrics_scrapes', True, True, {'metrics_scrape_ok_count': 0}, {}, Verdict.INCONCLUSIVE),
         ('final_scrape_failed_with_zero_replaced_inconclusive', True, True, {'children_replaced_delta': 0, 'metrics_final_scrape_ok': False}, {}, Verdict.INCONCLUSIVE),
         ('final_scrape_failed_with_replaced_ge_1_green', True, True, {'children_replaced_delta': 1, 'metrics_final_scrape_ok': False}, {}, Verdict.GREEN),
@@ -6504,13 +6623,17 @@ def test_decide_l06_isolated_verdict_all_paths(
         ('not_colocated', True, True, {'shared_distinct_pids_count': 2}, {}, Verdict.INCONCLUSIVE),
         ('parent_pid_not_shared', True, True, {'parent_pid_shared': False}, {}, Verdict.INCONCLUSIVE),
         ('started_before_fault_false', True, True, {'started_before_fault_proven': False}, {}, Verdict.INCONCLUSIVE),
-        ('no_oom_kill', True, True, {'oom_kill_delta': 0}, {}, Verdict.INCONCLUSIVE),
+        ('no_oom_kill', True, True, {'oom_kill': OomKillCounterRead(delta=0)}, {}, Verdict.INCONCLUSIVE),
         ('oom_group_kill', True, True, {'oom_group_kill_delta': 1}, {}, Verdict.INCONCLUSIVE),
-        ('container_exit_137_without_oom_inconclusive', True, True, {'worker_running_throughout': False, 'worker_exit_code': 137, 'oom_kill_delta': 0}, {}, Verdict.INCONCLUSIVE),
-        ('container_exit_1_with_oom_inconclusive', True, True, {'worker_running_throughout': False, 'worker_exit_code': 1, 'oom_kill_delta': 1}, {}, Verdict.INCONCLUSIVE),
-        ('container_exit_137_with_oom_red', True, True, {'worker_running_throughout': False, 'worker_exit_code': 137, 'oom_kill_delta': 1}, {}, Verdict.RED),
-        ('watchdog_without_oom_inconclusive', True, True, {'watchdog_triggered': True, 'oom_kill_delta': 0}, {}, Verdict.INCONCLUSIVE),
-        ('watchdog_with_oom_red', True, True, {'watchdog_triggered': True, 'oom_kill_delta': 1}, {}, Verdict.RED),
+        ('container_exit_137_without_oom_inconclusive', True, True, {'worker_running_throughout': False, 'worker_exit_code': 137, 'oom_kill': OomKillCounterRead(delta=0)}, {}, Verdict.INCONCLUSIVE),
+        ('container_exit_1_with_oom_inconclusive', True, True, {'worker_running_throughout': False, 'worker_exit_code': 1, 'oom_kill': OomKillCounterRead(delta=1)}, {}, Verdict.INCONCLUSIVE),
+        ('container_exit_137_with_oom_red', True, True, {'worker_running_throughout': False, 'worker_exit_code': 137, 'oom_kill': OomKillCounterRead(delta=1)}, {}, Verdict.RED),
+        ('exit_137_not_read_docker_oom_red', True, True, {'worker_running_throughout': False, 'worker_exit_code': 137, 'oom_kill': OomKillCounterNotReadAfterStop(), 'worker_docker_oom_killed': True}, {}, Verdict.RED),
+        ('exit_137_not_read_no_docker_oom_inconclusive', True, True, {'worker_running_throughout': False, 'worker_exit_code': 137, 'oom_kill': OomKillCounterNotReadAfterStop(), 'worker_docker_oom_killed': False}, {}, Verdict.INCONCLUSIVE),
+        ('exit_1_not_read_docker_oom_inconclusive', True, True, {'worker_running_throughout': False, 'worker_exit_code': 1, 'oom_kill': OomKillCounterNotReadAfterStop(), 'worker_docker_oom_killed': True}, {}, Verdict.INCONCLUSIVE),
+        ('running_not_read_inconclusive', True, True, {'oom_kill': OomKillCounterNotReadAfterStop()}, {}, Verdict.INCONCLUSIVE),
+        ('watchdog_without_oom_inconclusive', True, True, {'watchdog_triggered': True, 'oom_kill': OomKillCounterRead(delta=0)}, {}, Verdict.INCONCLUSIVE),
+        ('watchdog_with_oom_red', True, True, {'watchdog_triggered': True, 'oom_kill': OomKillCounterRead(delta=1)}, {}, Verdict.RED),
         ('zero_metrics_scrapes', True, True, {'metrics_scrape_ok_count': 0}, {}, Verdict.INCONCLUSIVE),
         ('final_scrape_failed_zero_replaced_inconclusive', True, True, {'children_replaced_delta': 0, 'metrics_final_scrape_ok': False}, {}, Verdict.INCONCLUSIVE),
         ('too_few_livez_ok', True, True, {'worker_livez_ok_count': 1, 'worker_livez_probe_failed_count': 3}, {}, Verdict.INCONCLUSIVE),
@@ -8847,3 +8970,374 @@ def test_l47_l48_manifest_markers_and_helpers() -> None:
     ok_errs: list[str] = []
     _restore_producer_proxy_checked(clean_env, ok_errs, label='l47')  # type: ignore[arg-type]
     assert ok_errs == []
+
+
+_CRASH_FIELDS = Attempt1RecordFields(
+    outcome='FAILED',
+    error_code='WORKER_CRASHED',
+    phases_kind='captured',
+    recorded_by_kind='recovery',
+)
+
+
+@pytest.mark.parametrize(
+    ('case_id', 'fields', 'expected'),
+    [
+        ('by_recovery', _CRASH_FIELDS, Attempt1EndRecord.CRASH_BY_RECOVERY),
+        ('by_worker', replace(_CRASH_FIELDS, recorded_by_kind='worker'), Attempt1EndRecord.CRASH_BY_WORKER),
+        ('other_error_code', replace(_CRASH_FIELDS, error_code='TASK_TIMEOUT'), Attempt1EndRecord.OTHER),
+        ('other_outcome', replace(_CRASH_FIELDS, outcome='CANCELLED'), Attempt1EndRecord.OTHER),
+        ('other_phases_kind', replace(_CRASH_FIELDS, phases_kind='absent'), Attempt1EndRecord.OTHER),
+        ('other_writer_cancel', replace(_CRASH_FIELDS, recorded_by_kind='cancel'), Attempt1EndRecord.OTHER),
+        ('no_writer', replace(_CRASH_FIELDS, recorded_by_kind=None), Attempt1EndRecord.OTHER),
+        ('missing_row', None, Attempt1EndRecord.MISSING),
+    ],
+    ids=lambda val: val if isinstance(val, str) else '',
+)
+def test_classify_attempt1_end_record(
+    case_id: str,
+    fields: Attempt1RecordFields | None,
+    expected: Attempt1EndRecord,
+) -> None:
+    assert classify_attempt1_end_record(fields) is expected
+
+
+def test_attempt1_record_fields_reads_the_public_attributes() -> None:
+    class _Writer:
+        kind = 'worker'
+
+    class _Phases:
+        kind = 'captured'
+        recorded_by = _Writer()
+
+    class _Attempt:
+        outcome = 'FAILED'
+        error_code = 'WORKER_CRASHED'
+        phases = _Phases()
+
+    fields = attempt1_record_fields(_Attempt())
+    assert fields == Attempt1RecordFields('FAILED', 'WORKER_CRASHED', 'captured', 'worker')
+    assert attempt1_record_fields(None) is None
+
+
+def test_l44_accepts_only_the_recovery_record() -> None:
+    from faults.tier1.harness.verdicts import L44_ACCEPTED_ATTEMPT1_RECORDS
+
+    assert L44_ACCEPTED_ATTEMPT1_RECORDS == frozenset({Attempt1EndRecord.CRASH_BY_RECOVERY})
+
+
+class _FakeProbeClient:
+    """Scripted /livez and /readyz answers. The last readyz answer repeats."""
+
+    def __init__(self, readyz_answers: list[Any], livez_status: int = 200) -> None:
+        self._readyz_answers = readyz_answers
+        self._livez_status = livez_status
+        self.readyz_calls = 0
+
+    def get_livez(self) -> Any:
+        from faults.tier1.harness.metrics import WorkerProbeResponse
+
+        return WorkerProbeResponse(status=self._livez_status, body='ok\n')
+
+    def get_readyz(self) -> Any:
+        index = min(self.readyz_calls, len(self._readyz_answers) - 1)
+        self.readyz_calls += 1
+        return self._readyz_answers[index]
+
+
+class _FakeClock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+def _readyz(status: int, body: str) -> Any:
+    from faults.tier1.harness.metrics import WorkerProbeResponse
+
+    return WorkerProbeResponse(status=status, body=body)
+
+
+_L6_STARTS = _readyz(503, 'not ready: the worker starts\n')
+
+
+def _run_l6_poll(
+    client: _FakeProbeClient,
+    *,
+    timeout_s: float = 2.0,
+    post_oom: bool = False,
+) -> tuple[Any, _FakeClock]:
+    from faults.tier1.tests.test_l06_child_oom import (
+        L6_POST_OOM_WAIT_BODIES,
+        L6_STARTUP_WAIT_BODIES,
+        _poll_livez_and_readyz,
+    )
+
+    clock = _FakeClock()
+    result = _poll_livez_and_readyz(
+        client,  # type: ignore[arg-type]
+        timeout_s=timeout_s,
+        wait_bodies=L6_POST_OOM_WAIT_BODIES if post_oom else L6_STARTUP_WAIT_BODIES,
+        poll_s=0.5,
+        sleep=clock.sleep,
+        monotonic=clock.monotonic,
+    )
+    return result, clock
+
+
+def test_l6_poll_ready_after_two_starting_answers() -> None:
+    from faults.tier1.tests.test_l06_child_oom import ReadyPollOutcome
+
+    client = _FakeProbeClient([_L6_STARTS, _L6_STARTS, _readyz(200, 'ready\n')])
+    result, _ = _run_l6_poll(client)
+    assert result.outcome is ReadyPollOutcome.READY
+    assert client.readyz_calls == 3
+
+
+def test_l6_poll_starting_until_bound_is_a_bound_outcome() -> None:
+    from faults.tier1.tests.test_l06_child_oom import ReadyPollOutcome
+
+    client = _FakeProbeClient([_L6_STARTS])
+    result, clock = _run_l6_poll(client, timeout_s=2.0)
+    assert result.outcome is ReadyPollOutcome.WAITING_AT_BOUND
+    assert result.body == 'not ready: the worker starts\n'
+    assert clock.now >= 2.0
+
+
+def test_l6_poll_other_503_body_fails_at_once() -> None:
+    from faults.tier1.tests.test_l06_child_oom import ReadyPollOutcome
+
+    client = _FakeProbeClient([_readyz(503, 'not ready: no child serves\n')])
+    result, clock = _run_l6_poll(client)
+    assert result.outcome is ReadyPollOutcome.NOT_READY
+    assert result.body == 'not ready: no child serves\n'
+    assert client.readyz_calls == 1
+    assert clock.now == 0.0
+
+
+_L6_NO_CHILD = _readyz(503, 'not ready: no child serves\n')
+
+
+def test_l6_post_oom_poll_waits_through_no_child_serves_then_ready() -> None:
+    from faults.tier1.tests.test_l06_child_oom import ReadyPollOutcome
+
+    client = _FakeProbeClient([_L6_NO_CHILD, _L6_NO_CHILD, _readyz(200, 'ready\n')])
+    result, _ = _run_l6_poll(client, post_oom=True)
+    assert result.outcome is ReadyPollOutcome.READY
+    assert client.readyz_calls == 3
+
+
+def test_l6_post_oom_poll_no_child_serves_until_the_bound() -> None:
+    from faults.tier1.tests.test_l06_child_oom import ReadyPollOutcome
+
+    result, clock = _run_l6_poll(_FakeProbeClient([_L6_NO_CHILD]), post_oom=True)
+    assert result.outcome is ReadyPollOutcome.WAITING_AT_BOUND
+    assert result.body == 'not ready: no child serves\n'
+    assert clock.now >= 2.0
+
+
+def test_l6_post_oom_poll_other_503_body_fails_at_once() -> None:
+    from faults.tier1.tests.test_l06_child_oom import ReadyPollOutcome
+
+    client = _FakeProbeClient([_readyz(503, 'not ready: the pools of the worker failed\n')])
+    result, _ = _run_l6_poll(client, post_oom=True)
+    assert result.outcome is ReadyPollOutcome.NOT_READY
+    assert client.readyz_calls == 1
+
+
+def test_l6_startup_poll_does_not_wait_through_no_child_serves() -> None:
+    from faults.tier1.tests.test_l06_child_oom import ReadyPollOutcome
+
+    result, _ = _run_l6_poll(_FakeProbeClient([_L6_NO_CHILD]))
+    assert result.outcome is ReadyPollOutcome.NOT_READY
+
+
+def test_l6_poll_livez_not_ok_fails_at_once() -> None:
+    from faults.tier1.tests.test_l06_child_oom import ReadyPollOutcome
+
+    client = _FakeProbeClient([_L6_STARTS], livez_status=503)
+    result, _ = _run_l6_poll(client)
+    assert result.outcome is ReadyPollOutcome.LIVEZ_NOT_OK
+    assert client.readyz_calls == 0
+
+
+def test_l6_poll_transport_error_is_probe_failed() -> None:
+    from faults.tier1.tests.test_l06_child_oom import ReadyPollOutcome
+
+    class _Broken(_FakeProbeClient):
+        def get_readyz(self) -> Any:
+            raise OSError('refused')
+
+    result, _ = _run_l6_poll(_Broken([_L6_STARTS]))
+    assert result.outcome is ReadyPollOutcome.PROBE_FAILED
+    assert 'refused' in (result.error or '')
+
+
+@pytest.mark.parametrize(
+    ('outcome_name', 'expected'),
+    [
+        ('READY', 'OK'),
+        ('WAITING_AT_BOUND', 'NOT_OK_STATUS'),
+        ('NOT_READY', 'NOT_OK_STATUS'),
+        ('LIVEZ_NOT_OK', 'NOT_OK_STATUS'),
+        ('PROBE_FAILED', 'PROBE_FAILED'),
+    ],
+)
+def test_l6_ready_poll_maps_to_probe_outcome(outcome_name: str, expected: str) -> None:
+    from faults.tier1.tests.test_l06_child_oom import (
+        ReadyPollOutcome,
+        ReadyPollResult,
+        _ready_poll_as_probe_result,
+    )
+
+    result = _ready_poll_as_probe_result(ReadyPollResult(ReadyPollOutcome[outcome_name]))
+    assert result.outcome.value == expected
+def test_l39b_main_pool_wait_covers_claimer_heartbeat() -> None:
+    from faults.tier1.app.config import DEFAULT_BOUNDS_TIMING, FAST_TIMING
+    from faults.tier1.harness.verdicts import L39B_RECONNECT_MARGIN_S, l39b_main_pool_wait_s
+
+    for timing in (FAST_TIMING, DEFAULT_BOUNDS_TIMING):
+        heartbeat_s = timing.claimer_heartbeat_interval_ms / 1000.0
+        wait_s = l39b_main_pool_wait_s(timing)
+        assert wait_s > heartbeat_s
+        assert wait_s == heartbeat_s + timing.effective_connect_timeout_s + L39B_RECONNECT_MARGIN_S
+    # The former 15 s literal was shorter than the default-bounds claimer heartbeat.
+    assert l39b_main_pool_wait_s(DEFAULT_BOUNDS_TIMING) > 30.0
+
+
+def test_l39b_probe_start_names_the_gate() -> None:
+    from faults.tier1.harness.verdicts import L39BProbeStart, l39b_probe_start_summary
+
+    started = l39b_probe_start_summary(
+        L39BProbeStart.STARTED,
+        main_pool_wait_s=45.0,
+        worker_exit_code=None,
+    )
+    assert started == 'probe_start=STARTED'
+    not_seen = l39b_probe_start_summary(
+        L39BProbeStart.MAIN_POOL_NOT_SEEN,
+        main_pool_wait_s=45.0,
+        worker_exit_code=None,
+    )
+    assert 'MAIN_POOL_NOT_SEEN' in not_seen and '45s' in not_seen and 'livez' not in not_seen
+    exited = l39b_probe_start_summary(
+        L39BProbeStart.WORKER_EXITED,
+        main_pool_wait_s=45.0,
+        worker_exit_code=79,
+    )
+    assert 'WORKER_EXITED' in exited and 'exit=79' in exited
+
+
+def test_end_send_wait_pinned_to_core() -> None:
+    import re
+    from pathlib import Path
+
+    from faults.tier1.app import config as cfg
+
+    repo_root = Path(__file__).resolve().parents[3]
+    rs = (repo_root / 'core' / 'src' / 'worker' / 'end_write_span.rs').read_text(encoding='utf-8')
+    assert (
+        f'pub(crate) const END_SEND_FIRST_WAIT: Duration = '
+        f'Duration::from_millis({cfg.END_SEND_FIRST_WAIT_MS});'
+    ) in rs
+    assert 'pub(crate) const END_SEND_LONGEST_WAIT: Duration = LIVENESS_PROBE_INTERVAL;' in rs
+    liveness_rs = (repo_root / 'core' / 'src' / 'worker' / 'liveness.rs').read_text(encoding='utf-8')
+    probe = re.search(
+        r'pub const LIVENESS_PROBE_INTERVAL: Duration = Duration::from_secs\((\d+)\);',
+        liveness_rs,
+    )
+    assert probe is not None
+    assert int(probe.group(1)) * 1_000 == cfg.END_SEND_LONGEST_WAIT_MS
+    assert tuple(cfg.end_send_wait_s(n) for n in range(1, 7)) == (0.5, 1.0, 2.0, 4.0, 5.0, 5.0)
+
+    exec_rs = (repo_root / 'core' / 'src' / 'worker' / 'execution.rs').read_text(encoding='utf-8')
+    assert f'const PHASE_RETRY_BASE_DELAY_S: f64 = {cfg.PHASE2_RETRY_BASE_DELAY_S};' in exec_rs
+    assert f'const PHASE_RETRY_MAX_DELAY_S: f64 = {cfg.PHASE2_RETRY_MAX_DELAY_S};' in exec_rs
+    assert tuple(cfg.phase2_retry_delay_s(n) for n in range(1, 4)) == (0.5, 1.0, 2.0)
+
+
+def test_l36_reset_bound_holds_a_fourth_send() -> None:
+    from faults.tier1.app.config import DEFAULT_BOUNDS_TIMING, FAST_TIMING, end_send_wait_s
+    from faults.tier1.harness.l36_helpers import (
+        WorkflowResetBoundError,
+        l36_workflow_reset_bound_s,
+    )
+
+    three_sends_s = sum(end_send_wait_s(n) for n in (1, 2, 3))
+    assert three_sends_s == 3.5
+    for timing in (FAST_TIMING, DEFAULT_BOUNDS_TIMING):
+        bound_s = l36_workflow_reset_bound_s(timing)
+        assert bound_s > three_sends_s
+        assert bound_s < min(timing.held_span_s, timing.fail_closed_window_s)
+
+    too_short = replace(FAST_TIMING, running_stale_threshold_ms=20_000)
+    with pytest.raises(WorkflowResetBoundError, match='fast'):
+        l36_workflow_reset_bound_s(too_short)
+
+
+def test_count_iso_workflows_overlapped_fourth_send() -> None:
+    from types import SimpleNamespace
+
+    from faults.tier1.app.config import DEFAULT_BOUNDS_TIMING
+    from faults.tier1.harness.l36_helpers import (
+        count_iso_workflows_overlapped,
+        l36_workflow_reset_bound_s,
+    )
+
+    inject = 1_000.0
+    wf = SimpleNamespace(
+        nodes=[
+            SimpleNamespace(
+                node_id='step_b',
+                node_index=1,
+                completed_at=datetime.fromtimestamp(inject + 3.6, tz=timezone.utc),
+            ),
+        ],
+    )
+    bound_s = l36_workflow_reset_bound_s(DEFAULT_BOUNDS_TIMING)
+    assert count_iso_workflows_overlapped([wf], start_wall=inject, end_wall=inject + bound_s) == 1  # type: ignore[arg-type]
+    assert count_iso_workflows_overlapped([wf], start_wall=inject, end_wall=inject + 3.5) == 0  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize('kind', ['isolated', 'shared_async'])
+def test_l06_stopped_container_without_kill_proof_names_the_oom_gate(kind: str) -> None:
+    from faults.tier1.harness.verdicts import (
+        L6IsolatedRowObservation,
+        L6SharedAsyncRowObservation,
+        decide_l06_isolated_verdict,
+        decide_l06_shared_async_verdict,
+    )
+
+    iso, sa = _sample_l6_base()
+    stopped = {
+        'worker_running_throughout': False,
+        'worker_exit_code': 137,
+        'oom_kill': OomKillCounterNotReadAfterStop(),
+        'worker_docker_oom_killed': False,
+    }
+    if kind == 'isolated':
+        dec = decide_l06_isolated_verdict(L6IsolatedRowObservation(
+            cgroup_safety_proven=True, sole_worker_proven=True, memory_max_bytes=1 << 30,
+            swap_max_bytes=0, oom_group=0, case=replace(iso, **stopped),
+        ))
+    else:
+        dec = decide_l06_shared_async_verdict(L6SharedAsyncRowObservation(
+            cgroup_safety_proven=True, sole_worker_proven=True, memory_max_bytes=1 << 30,
+            swap_max_bytes=0, oom_group=0, case=replace(sa, **stopped),
+        ))
+    assert dec.verdict is Verdict.INCONCLUSIVE
+    assert dec.reason is not None
+    assert 'oom_kill=not_read_after_stop' in dec.reason
+    assert 'docker_oom_killed=False' in dec.reason
+
+
+def test_l06_counter_type_after_container_stop() -> None:
+    from faults.tier1.tests.test_l06_child_oom import _oom_kill_counter
+
+    assert _oom_kill_counter(0, container_stopped=True) == OomKillCounterNotReadAfterStop()
+    assert _oom_kill_counter(2, container_stopped=True) == OomKillCounterRead(delta=2)
+    assert _oom_kill_counter(0, container_stopped=False) == OomKillCounterRead(delta=0)
