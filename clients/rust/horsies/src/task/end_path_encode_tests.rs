@@ -90,15 +90,16 @@ fn decodes_during<T>(encode: impl FnOnce() -> T) -> (T, u64) {
     (output, decode_passes_on_this_thread() - before)
 }
 
-/// The decode passes that the encode of `value` through the selection of the
-/// macros ran.
-fn decodes_of_selected<T>(value: &T) -> u64
-where
-    T: Serialize + serde::de::DeserializeOwned,
-{
-    let path = EndPath::without_run();
-    let (_result, decodes) = decodes_during(|| (&OutputProbe::new(value)).encode_end(path));
-    decodes
+/// The decode passes that the encode of `$value` ran, through the selection
+/// of the macros. A macro and not a function: the selection reads the type at
+/// the call site, so a generic function would always take the read-back.
+macro_rules! decodes_of_selected {
+    ($value:expr) => {{
+        let value = $value;
+        let path = EndPath::without_run();
+        let (_result, decodes) = decodes_during(|| (&OutputProbe::new(&value)).encode_end(path));
+        decodes
+    }};
 }
 
 mod selection {
@@ -109,27 +110,31 @@ mod selection {
     /// wins for a plain type, the read-back one answers for any other.)
     #[test]
     fn a_plain_type_skips_the_decode_and_a_derived_struct_keeps_it() {
-        assert_eq!(decodes_of_selected(&true), 0);
-        assert_eq!(decodes_of_selected(&-7_i8), 0);
-        assert_eq!(decodes_of_selected(&7_u64), 0);
-        assert_eq!(decodes_of_selected(&1.5_f64), 0);
-        assert_eq!(decodes_of_selected(&1.5_f32), 0);
-        assert_eq!(decodes_of_selected(&"text".to_owned()), 0);
-        assert_eq!(decodes_of_selected(&()), 0);
-        assert_eq!(decodes_of_selected(&Some(3_i32)), 0);
-        assert_eq!(decodes_of_selected(&vec![Some(1_u8), None]), 0);
-        assert_eq!(decodes_of_selected(&Box::new(5_i64)), 0);
+        assert_eq!(decodes_of_selected!(true), 0);
+        assert_eq!(decodes_of_selected!(-7_i8), 0);
+        assert_eq!(decodes_of_selected!(7_u64), 0);
+        assert_eq!(decodes_of_selected!(1.5_f64), 0);
+        assert_eq!(decodes_of_selected!(1.5_f32), 0);
+        assert_eq!(decodes_of_selected!("text".to_owned()), 0);
+        assert_eq!(decodes_of_selected!(()), 0);
+        assert_eq!(decodes_of_selected!(Some(3_i32)), 0);
+        assert_eq!(decodes_of_selected!(vec![Some(1_u8), None]), 0);
+        assert_eq!(decodes_of_selected!(Box::new(5_i64)), 0);
         assert_eq!(
-            decodes_of_selected(&BTreeMap::from([("a".to_owned(), vec![1_i64])])),
+            decodes_of_selected!(BTreeMap::from([("a".to_owned(), vec![1_i64])])),
             0
         );
-        assert_eq!(decodes_of_selected(&serde_json::json!({"a": [1, 2.5]})), 0);
+        assert_eq!(decodes_of_selected!(serde_json::json!({"a": [1, 2.5]})), 0);
         assert_eq!(
-            decodes_of_selected(&rows(2)),
+            decodes_of_selected!(rows(2)),
             1,
             "a Vec of a derived struct"
         );
-        assert_eq!(decodes_of_selected(&rows(1)[0]), 1, "a derived struct");
+        assert_eq!(
+            decodes_of_selected!(rows(1)[0].clone()),
+            1,
+            "a derived struct"
+        );
     }
 
     async fn plain_async(_input: Row) -> Result<Vec<i64>, TaskError<Infallible>> {
@@ -296,6 +301,7 @@ mod selection {
     #[test]
     fn a_derived_struct_with_a_skipping_attribute_still_fails_the_read_back() {
         #[derive(Serialize, Deserialize)]
+        #[allow(dead_code)]
         struct SkipsWriting {
             kept: u32,
             #[serde(skip_serializing)]

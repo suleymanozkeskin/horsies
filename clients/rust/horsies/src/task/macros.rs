@@ -21,6 +21,9 @@
 macro_rules! __horsies_end_output {
     () => {
         |__horsies_value, __horsies_end_path| {
+            // Each expansion uses one of the two traits: the other one is the
+            // trait that the type does not take.
+            #[allow(unused_imports)]
             use $crate::__private::{EncodePlainOutput as _, EncodeReadBackOutput as _};
             (&$crate::__private::OutputProbe::new(__horsies_value)).encode_end(__horsies_end_path)
         }
