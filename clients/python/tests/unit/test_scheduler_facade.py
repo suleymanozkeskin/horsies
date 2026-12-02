@@ -22,6 +22,9 @@ from pydantic import SecretStr
 from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies._catalog.scheduler_manifest import (
     MANIFEST_VERSION,
+    ResilienceManifest,
+    RetryAttemptLimitAttempts,
+    RetryAttemptLimitNoLimit,
     ScheduleActivationDisabled,
     ScheduleActivationEnabled,
     ScheduleManifest,
@@ -44,6 +47,7 @@ from horsies.core.errors import ConfigurationError, HorsiesErrorCode, RegistryEr
 from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.queues import QueueMode
+from horsies.core.models.resilience import WorkerResilienceConfig
 from horsies.core.models.retention import RetentionConfig
 from horsies.core.models.schedule import (
     DailySchedule,
@@ -66,6 +70,7 @@ def _app(
     *schedules: TaskSchedule,
     retention: RetentionConfig | None = None,
     retain_rerun_input: bool = False,
+    resilience: WorkerResilienceConfig | None = None,
 ) -> Horsies:
     """An app with the two report tasks and `schedules`."""
     app = Horsies(
@@ -78,6 +83,7 @@ def _app(
                 retain_rerun_input_default=retain_rerun_input,
             ),
             retention=retention if retention is not None else RetentionConfig(),
+            resilience=resilience if resilience is not None else WorkerResilienceConfig(),
             schedule=ScheduleConfig(check_interval_seconds=5, schedules=list(schedules)),
         ),
     )
@@ -219,6 +225,28 @@ class TestToSchedulerManifest:
         manifest = _manifest(_app(_plain(), retention=retention))
 
         assert _enabled(manifest.schedules[0]).send.retention_class_key == 'forever'
+
+    def test_the_resilience_section_of_the_app_config_is_the_backoff_of_the_start(
+        self,
+    ) -> None:
+        no_limit = WorkerResilienceConfig(
+            database_retry_initial_ms=250,
+            database_retry_max_ms=4_000,
+            database_retry_max_attempts=0,
+        )
+        limited = no_limit.model_copy(update={'database_retry_max_attempts': 7})
+
+        assert _manifest(_app(_plain(), resilience=no_limit)).resilience == ResilienceManifest(
+            database_retry_initial_ms=250,
+            database_retry_max_ms=4_000,
+            database_retry_max_attempts=RetryAttemptLimitNoLimit(),
+            notify_poll_interval_ms=5_000,
+        )
+        assert _manifest(
+            _app(_plain(), resilience=limited),
+        ).resilience.database_retry_max_attempts == RetryAttemptLimitAttempts(attempts=7)
+        document = json.loads(dump_scheduler_manifest(_manifest(_app(_plain()))))
+        assert document['resilience']['database_retry_max_attempts'] == {'kind': 'NO_LIMIT'}
 
     def test_the_dump_is_the_json_text_that_the_core_parses(self) -> None:
         manifest = _manifest(_app(_nightly(), _plain('paused', enabled=False)))
@@ -442,6 +470,18 @@ class TestStart:
             match='Scheduler start failed: the database belongs to another client family',
         ):
             await scheduler.start()
+
+    async def test_a_start_that_a_stop_request_ended_returns_without_an_error(
+        self, core_double: _CoreDouble, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        core_double.start = MagicMock(spec=SchedulerStopped)
+        scheduler, _broker = _scheduler(_nightly())
+
+        with caplog.at_level(logging.INFO, logger='horsies.scheduler'):
+            await scheduler.start()
+
+        assert 'Scheduler start ended at a stop request' in caplog.text
+        core_double.only().start_async.assert_awaited_once_with()
 
     async def test_a_schedule_that_prepare_refuses_raises_before_the_core_is_built(
         self, core_double: _CoreDouble,

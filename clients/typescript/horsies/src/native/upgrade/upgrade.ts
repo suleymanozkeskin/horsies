@@ -19,6 +19,14 @@ export async function runUpgrade(handle: CoreHandle, cancel: NativeUpgradeCancel
   return nativeValueAsync("runUpgrade", () => upgradeAddon().runUpgrade(handle.native, cancel));
 }
 
+/**
+ * Withdraw the advance request of the stored line on the broker of `handle`, when no run holds it. Starts the core of
+ * the process. Throws the `CoreError` of a core that refused the call.
+ */
+export async function withdrawUpgrade(handle: CoreHandle): Promise<UpgradeEnded> {
+  return nativeValueAsync("withdrawUpgrade", () => upgradeAddon().withdrawUpgrade(handle.native));
+}
+
 /** Cancel the run of `cancel` at its next safe point. Idempotent; returns at once. */
 export function cancelUpgrade(cancel: NativeUpgradeCancel): void {
   nativeValue("cancel", () => cancel.cancel());

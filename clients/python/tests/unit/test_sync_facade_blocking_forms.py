@@ -31,6 +31,8 @@ from horsies._core import (
     CoreConnectionError,
     RuntimeStartFailed,
     DatabasePingRecord,
+    SchemaInstalledRecord,
+    SchemaInstallNotRunRecord,
     ExpiredTaskListComplete,
     ExpiredTaskListTruncated,
     HandleClosed,
@@ -55,6 +57,9 @@ from horsies.core.brokers.result_types import (
     DatabaseListenerDisabled,
     DatabaseOperationFailed,
     DatabaseOperationFailedCode,
+    DatabaseReleaseLineNewer,
+    DatabaseReleaseLineNotYetAdvanced,
+    DatabaseReleaseLineSuperseded,
     DatabaseResult,
     StoredResult,
 )
@@ -383,6 +388,54 @@ def test_ping_database_refuses_another_code_as_its_async_form_does() -> None:
         app.ping_database()
     with pytest.raises(AssertionError, match='CLEANUP_FAILED') as awaited:
         asyncio.run(app.ping_database_async())
+
+    assert str(blocking.value) == str(awaited.value)
+
+
+# =============================================================================
+# Horsies.install_schema: CoreHandle.install_schema
+# =============================================================================
+
+
+INSTALL_ANSWERS: Final[dict[str, object]] = {
+    'installed': MagicMock(spec=SchemaInstalledRecord, version=1022),
+    'not_run': MagicMock(spec=SchemaInstallNotRunRecord),
+    'schema_init_failed': _failure(DatabaseErrorCode.SCHEMA_INIT_FAILED),
+    'release_line_newer': DatabaseReleaseLineNewer(
+        message='the database is at a newer line', stored='SETTLED at 3', own_line=2,
+    ),
+    'release_line_not_yet_advanced': DatabaseReleaseLineNotYetAdvanced(
+        message='the database does not admit this line yet', stored='SETTLED at 1', own_line=2,
+    ),
+    'release_line_superseded': DatabaseReleaseLineSuperseded(
+        message='an advance away from this line runs', own_line=2, to_line=3,
+    ),
+    'core_cannot_run_the_call': CORE_REFUSAL,
+}
+
+
+@pytest.mark.parametrize('answer', list(INSTALL_ANSWERS))
+def test_install_schema_gives_the_outcome_of_install_schema_async(answer: str) -> None:
+    handle = _answering('install_schema', INSTALL_ANSWERS[answer])
+    app = _app_with_core_handle(handle)
+
+    blocking = app.install_schema()
+    handle.install_schema_async.assert_not_called()
+    awaited = asyncio.run(app.install_schema_async())
+
+    assert outcome_shape(blocking) == outcome_shape(awaited)
+    handle.install_schema.assert_called_once_with()
+
+
+def test_install_schema_refuses_another_code_as_its_async_form_does() -> None:
+    """A failure code outside the install's catalog is a defect in both forms."""
+    handle = _answering('install_schema', _failure(DatabaseErrorCode.CLEANUP_FAILED))
+    app = _app_with_core_handle(handle)
+
+    with pytest.raises(AssertionError, match='CLEANUP_FAILED') as blocking:
+        app.install_schema()
+    with pytest.raises(AssertionError, match='CLEANUP_FAILED') as awaited:
+        asyncio.run(app.install_schema_async())
 
     assert str(blocking.value) == str(awaited.value)
 

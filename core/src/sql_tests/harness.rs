@@ -17,7 +17,7 @@ use tokio_postgres::{AsyncMessage, Client};
 
 use crate::broker::release_line::RELEASE_LINE;
 use crate::db::{
-    open_connection, parse_connection_url, ConnectPlan, ConnectionEnvironment,
+    open_connection, parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionEnvironment,
     DEFAULT_SOCKET_SETTINGS,
 };
 use crate::migration_sql_file_texts;
@@ -217,8 +217,13 @@ impl Session {
             ConnectionEnvironment::capture().expect("read the connection environment of the test");
         let settings = parse_connection_url(url, &environment)
             .unwrap_or_else(|error| panic!("the test database URL is refused: {error}"));
-        let plan = ConnectPlan::load(&settings, &environment, &DEFAULT_SOCKET_SETTINGS)
-            .unwrap_or_else(|error| panic!("the test connection plan does not load: {error}"));
+        let plan = ConnectPlan::load(
+            &settings,
+            &environment,
+            &DEFAULT_SOCKET_SETTINGS,
+            ConnectPurpose::Writes,
+        )
+        .unwrap_or_else(|error| panic!("the test connection plan does not load: {error}"));
         let (client, mut connection) = open_connection(&plan)
             .await
             .unwrap_or_else(|error| panic!("connecting to the test server failed: {error}"));

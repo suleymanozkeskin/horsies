@@ -386,11 +386,69 @@ export const scheduled = Horsies.create({
 
 | Value | Does |
 |-------|------|
-| `"MIGRATE_AND_VALIDATE"` | The default. Installs and checks the schema |
+| `"MIGRATE_AND_VALIDATE"` | The default. Installs the schema at `app.installSchema()` or at the first operation, or checks it |
 | `"OBSERVE_ONLY"` | Runs no schema statement |
 | `"ASSUME_INITIALIZED"` | Runs no schema statement and uses no listener |
 
 The connection of the worker itself always migrates and validates. `check --live` reads through a connection of its own with `"OBSERVE_ONLY"`.
+
+### Install at Startup
+
+`await app.installSchema()` runs the schema step of the app's handle now, the step that the first send runs otherwise. Call it once when the process starts, before the first send: a refusal then shows at start, and the first send in your transaction does not install the schema while your transaction is open.
+
+<!-- ts-check: alone -->
+```ts
+import type { Horsies, InstallSchemaError } from "horsies";
+
+function nextStep(error: InstallSchemaError): string {
+  switch (error.kind) {
+    case "releaseLineNotYetAdvanced":
+      return "run `upgrade` with this build";
+    case "releaseLineNewer":
+    case "releaseLineSuperseded":
+      return "run a build of the database's release line";
+    case "schemaInitFailed":
+    case "seatRelayFull":
+      return "read the code and the cause";
+  }
+}
+
+async function installAtStartup(app: Horsies): Promise<void> {
+  const installed = await app.installSchema();
+
+  if (!installed.ok) {
+    console.error(`${installed.error.code}: ${nextStep(installed.error)}: ${installed.error.message}`);
+
+    return;
+  }
+
+  switch (installed.value.kind) {
+    case "installed":
+      console.log(`schema version ${String(installed.value.version)}`);
+
+      return;
+    case "notRun":
+      console.log("the schema mode runs no install");
+  }
+}
+```
+
+| Answer | When | After it |
+|--------|------|----------|
+| `ok`: `{ kind: "installed", version }` (`SchemaInstalled`) | `"MIGRATE_AND_VALIDATE"`: the stored release line admits this build; the pending migrations of this build are applied, the client family is recorded or checked, and the coverage pass ran. An empty database gets the whole chain and this build's release line | The database is at `version` (a `bigint`), the schema version of this build |
+| `ok`: `{ kind: "notRun" }` (`SchemaInstallNotRun`) | `"OBSERVE_ONLY"`, `"ASSUME_INITIALIZED"`: the stored release line admits this build. No schema statement ran | Nothing was written |
+| `releaseLineNotYetAdvanced` (`RELEASE_LINE_NOT_YET_ADVANCED`; `stored`, `ownLine`) | The database does not admit this build's line yet: an older line, an advance to it that has not settled, or a schema from before the release line. In `"OBSERVE_ONLY"` and `"ASSUME_INITIALIZED"`, also a database with no horsies schema. Retryable | Nothing was written. Run `upgrade` with this build |
+| `releaseLineNewer` (`RELEASE_LINE_NEWER`; `stored`, `ownLine`) | The database is at a newer release line. Not retryable | Nothing was written. Run a build of the database's line |
+| `releaseLineSuperseded` (`RELEASE_LINE_SUPERSEDED`; `ownLine`, `toLine`) | An advance away from this build's line runs. Not retryable | Nothing was written. Run a build of `toLine` |
+| `schemaInitFailed` (`SCHEMA_INIT_FAILED`; `cause`) | Every other failure: the database cannot be reached, the fleet schema lock did not come within its wait, the schema or the client family is refused. The retry rule is the cause's | Migrations that committed before the failure stay committed |
+| `seatRelayFull` (`SEAT_RELAY_FULL`) | In a `SHARED_THREAD` body: the seat relay held its bound. Retryable | Nothing was sent |
+
+The union of the failures is `InstallSchemaError`. `ownLine` and `toLine` are release lines (`number`, 1 to 65535); `stored` is the stored line as text.
+
+- The call never advances the release line. Only `upgrade` does.
+- A success is kept for the app's handle: a later call runs nothing and gives the same answer. A failure is not kept: the next call, or the next send, runs the step again.
+- In a worker child the call runs on the child's producer handle, as a send does. In a `SHARED_THREAD` body it goes through the seat relay. A call in another `worker_threads` thread throws `AddonOutsideMainThread`.
+- `app.pingDatabase()` is a probe: it connects the app's handle and runs one `SELECT 1`, with no schema statement.
 
 ## Log Format
 

@@ -35,8 +35,8 @@ import { onEventFor, onHandlerChildStartFor } from "./events/register.ts";
 import { tracingPartsOfApp } from "./telemetry/create-hook.ts";
 import type { EventHandler, EventHandlerOptions, HandlerChildStartHook } from "./events/types.ts";
 import { createMonitoringArea, type Monitoring, type MonitoringArea } from "./monitoring/app-area.ts";
-import type { PingDatabaseError, PingWorkersError } from "./monitoring/errors.ts";
-import type { DatabasePing, PingWorkersOptions, WorkerPong } from "./monitoring/health-types.ts";
+import type { InstallSchemaError, PingDatabaseError, PingWorkersError } from "./monitoring/errors.ts";
+import type { DatabasePing, PingWorkersOptions, SchemaInstall, WorkerPong } from "./monitoring/health-types.ts";
 import { type RerunArea, rerunAreaOfCore } from "./rerun/app-area.ts";
 import { registeredCodesOf } from "./rerun/registered-codes.ts";
 import type { RerunError } from "./rerun/errors.ts";
@@ -263,7 +263,20 @@ export class Horsies {
     return taskHandleOf(this.#context.core, readFormOf(contract), taskId);
   }
 
-  /** A timed `SELECT 1` round trip: the latency of the database, or `DATABASE_PING_FAILED`. */
+  /**
+   * Run the schema step of the app's handle now: the step that the first send runs otherwise. Call it once at process
+   * start, before the first send. `MIGRATE_AND_VALIDATE`: reads the stored release line, applies the pending migrations
+   * of this build (an empty database gets the whole chain and this build's release line), records or checks the client
+   * family and runs the coverage pass; answers `installed` with the schema version of this build. `OBSERVE_ONLY` and
+   * `ASSUME_INITIALIZED`: read the release line only; answer `notRun`. It never advances the release line: only
+   * `upgrade` does. The handle keeps a success, so a later call runs nothing and answers the same; a failure is not kept.
+   * In a worker child the call runs on the child's producer handle.
+   */
+  async installSchema(): Promise<Result<SchemaInstall, InstallSchemaError>> {
+    return this.#monitoringArea.installSchema();
+  }
+
+  /** A timed `SELECT 1` round trip, with no schema statement: the latency of the database, or `DATABASE_PING_FAILED`. */
   async pingDatabase(): Promise<Result<DatabasePing, PingDatabaseError>> {
     return this.#monitoringArea.pingDatabase();
   }

@@ -72,9 +72,18 @@ export interface NativeEventStream {
   close(): NativeEnvelope<undefined>;
 }
 
+/**
+ * The connections that a handler reads and acts through: the broker of the handle (the library mount, which writes
+ * as every library handle), or a connection of the handle's manifest with the pools of a monitoring command (the
+ * `web` command: a URL with no `target_session_attrs` connects to the first host that answers).
+ */
+export type HandlerConnections = "appHandle" | "monitoringReads";
+
 /** The settings of a handler. */
 export interface MonitoringHandlerSettings {
   readonly actions: ActionsSwitch;
+  /** The connections of the handler. */
+  readonly connections: HandlerConnections;
   /** The stylesheet that the page loads after its own; absent for none. */
   readonly customCssUrl?: string;
   /** The trace link template that `checkTraceLinkTemplate` accepted; absent for the trace id as text. */

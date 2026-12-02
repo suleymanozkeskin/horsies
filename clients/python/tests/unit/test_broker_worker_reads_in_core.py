@@ -53,6 +53,8 @@ from horsies.core.brokers.result_types import (
     DatabaseResult,
 )
 from horsies.core.models.boot_failure import (
+    ChildPoolSetupFailed,
+    NotReadyInTime,
     ResourceShortage,
     ShortageErrno,
     ThreadStartRefused,
@@ -298,6 +300,60 @@ class TestWorkerStates:
         assert result == Ok([
             _snapshot('w1', SlotHealthAllServing(), SnapshotProfileNamed(name='batch')),
             _snapshot('w2', SlotHealthAllServing(), SnapshotProfileNotRecorded()),
+        ])
+
+    @pytest.mark.asyncio
+    async def test_a_pool_setup_or_ready_miss_record_becomes_its_down_cause(self) -> None:
+        slots_down = _record(
+            SlotsDownRecord,
+            slots=[
+                _record(
+                    DownSlotRecord,
+                    slot=0,
+                    cause='CHILD_POOL_SETUP_FAILED',
+                    detail='OperationalError: too many connections',
+                    down_since=_AT,
+                    failed_boots=1,
+                ),
+                _record(
+                    DownSlotRecord,
+                    slot=2,
+                    cause='NOT_READY_IN_TIME',
+                    detail='no ready frame after 120s',
+                    down_since=_AT,
+                    failed_boots=3,
+                ),
+            ],
+        )
+        broker = _broker_answering(
+            'worker_states_async',
+            _record(WorkerStatesRecord, states=[_state_record('w1', slots_down)]),
+        )
+
+        result = await broker.list_worker_states_async()
+
+        assert result == Ok([
+            _snapshot(
+                'w1',
+                SlotHealthSlotsDown(
+                    (
+                        DownSlot(
+                            slot=0,
+                            cause=ChildPoolSetupFailed(),
+                            detail='OperationalError: too many connections',
+                            down_since=_AT,
+                            failed_boots=1,
+                        ),
+                        DownSlot(
+                            slot=2,
+                            cause=NotReadyInTime(),
+                            detail='no ready frame after 120s',
+                            down_since=_AT,
+                            failed_boots=3,
+                        ),
+                    ),
+                ),
+            ),
         ])
 
     @pytest.mark.asyncio

@@ -5,8 +5,11 @@
 //!   address, or the refusal that names the text and the rule.
 //! - `prepareFleetMetrics(handle, settings)` (sync, pure): a server that
 //!   has not run. It reads through its own lazy handle of the manifest of
-//!   `handle`, with the schema mode `ASSUME_INITIALIZED`: no schema step and
-//!   no listener, as the Rust client's `metrics` command.
+//!   `handle`, with the schema mode `ASSUME_INITIALIZED` (no schema step and
+//!   no listener) and the pools of a monitoring command
+//!   (`PoolProfile::Monitoring`: a URL with no `target_session_attrs`
+//!   connects to the first host that answers), as the Rust client's
+//!   `metrics` command.
 //! - `FleetMetricsServer.run()`: a service run. It logs one WARNING line
 //!   that names each queue or schedule name that the labels do not declare,
 //!   binds the address, then reads the fleet state at most once per collect
@@ -25,7 +28,7 @@ use horsies_core::monitoring::fleet::{serve_fleet_metrics, FleetLabels};
 use horsies_core::telemetry::declared::{warn_folded_names, Folded};
 use horsies_core::telemetry::endpoint::bind_endpoint;
 use horsies_core::telemetry::listen::ListenAddress;
-use horsies_core::ClientFamily;
+use horsies_core::{ClientFamily, PoolProfile};
 use napi::bindgen_prelude::Object;
 use napi::Env;
 use napi_derive::napi;
@@ -155,7 +158,7 @@ fn server_of(
     Ok(FleetMetricsServer {
         handle: Arc::new(LazyHandle::new(
             manifest,
-            lazy.pool_profile(),
+            PoolProfile::Monitoring,
             ClientFamily::TypeScript,
         )),
         listen,
@@ -314,6 +317,7 @@ mod tests {
         )
         .unwrap_or_else(|refusal| panic!("an address in bounds, got {refusal:?}"));
         assert_eq!(server.handle.schema_mode(), SchemaMode::AssumeInitialized);
+        assert_eq!(server.handle.pool_profile(), PoolProfile::Monitoring);
         assert_eq!(server.handle.family(), ClientFamily::TypeScript);
         assert_eq!(server.listen.port(), 9100);
     }

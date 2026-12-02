@@ -590,7 +590,9 @@ mod tests {
         assert!(
             text.contains("__all__ = ['DatabaseOperationFailedCode', 'DatabaseOperationFailed', ")
         );
-        assert!(text.contains("'DatabaseCoreError', 'DatabaseCoreEnqueueError']\n"));
+        assert!(text.contains(
+            "'DatabaseCoreError', 'DatabaseCoreEnqueueError', 'DatabaseCoreSchemaInstallError']\n"
+        ));
         assert!(text.contains("from horsies._catalog.broker import DatabaseErrorCode\n"));
         assert!(text.contains("from horsies._catalog.error_detail import NoCause\n"));
         assert!(text.contains("\n    code: DatabaseOperationFailedCode\n"));

@@ -30,9 +30,12 @@ pub enum WorkerError {
         reason: String,
     },
 
-    /// One attempt of the worker's database start steps did not finish
-    /// within `bound`. Retryable: the start runs again after a backoff.
-    #[error("worker start attempt did not finish within {bound:?}")]
+    /// A check of the worker's database start that runs no DDL (the client
+    /// family read, or the release line read of a handle that installs no
+    /// schema) did not finish within `bound`. The schema install and the
+    /// coverage pass are not cut by this bound. Retryable: the start runs
+    /// again after a backoff.
+    #[error("a worker start check did not finish within {bound:?}")]
     StartTimedOut { bound: std::time::Duration },
 
     /// The last attempt of the worker start found the partition coverage
@@ -49,6 +52,26 @@ pub enum WorkerError {
         .waited.as_millis()
     )]
     CoverageGateBusy {
+        waited: std::time::Duration,
+        attempts: u64,
+    },
+
+    /// The last attempt of the worker start found the heartbeat leaf
+    /// `leaf_name` busy on each try (another session held the leaf lock or a
+    /// lock of its DDL), with no heartbeat leaf for the present instant, and
+    /// the retry budget of the start
+    /// (`WorkerResilienceConfig::database_retry_max_attempts`) was spent.
+    /// `waited` is the time from the first attempt of the start to this
+    /// error, and `attempts` counts the attempts. Retryable: the other
+    /// session ends its transaction.
+    #[error(
+        "the heartbeat leaf {leaf_name} (heartbeat_leaf_busy) is still locked by another \
+         session, and no heartbeat leaf covers the present instant, after the worker start \
+         waited {} ms over {attempts} attempts",
+        .waited.as_millis()
+    )]
+    HeartbeatLeafBusy {
+        leaf_name: String,
         waited: std::time::Duration,
         attempts: u64,
     },
@@ -143,6 +166,7 @@ impl WorkerError {
             Self::ServiceLoopDied { .. } => false,
             Self::StartTimedOut { .. } => true,
             Self::CoverageGateBusy { .. } => true,
+            Self::HeartbeatLeafBusy { .. } => true,
             Self::RunnerHeartbeatLost { .. } => false,
             Self::PlacementRefused(_)
             | Self::SpawnerStart(_)

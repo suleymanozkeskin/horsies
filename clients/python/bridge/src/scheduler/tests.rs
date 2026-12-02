@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use chrono::Utc;
 use horsies_core::manifest::parse_producer_manifest;
-use horsies_core::PoolProfile;
+use horsies_core::{BrokerError, PoolProfile};
 
 use super::*;
 
@@ -41,7 +41,45 @@ const SCHEDULER_MANIFEST: &str = r#"{
     "manifest_version": 1,
     "enabled": true,
     "check_interval_seconds": 1,
+    "resilience": {
+        "database_retry_initial_ms": 500,
+        "database_retry_max_ms": 30000,
+        "database_retry_max_attempts": {"kind": "NO_LIMIT"},
+        "notify_poll_interval_ms": 5000
+    },
     "schedules": []
+}"#;
+
+/// A scheduler manifest of one enabled schedule, whose start connects.
+const ENABLED_SCHEDULER_MANIFEST: &str = r#"{
+    "manifest_version": 1,
+    "enabled": true,
+    "check_interval_seconds": 1,
+    "resilience": {
+        "database_retry_initial_ms": 100,
+        "database_retry_max_ms": 500,
+        "database_retry_max_attempts": {"kind": "NO_LIMIT"},
+        "notify_poll_interval_ms": 5000
+    },
+    "schedules": [{
+        "name": "nightly",
+        "activation": {
+            "kind": "ENABLED",
+            "pattern_json": "{\"kind\":\"interval\",\"every\":\"PT30S\"}",
+            "timezone": "UTC",
+            "catch_up_missed": false,
+            "max_catch_up_runs": 1,
+            "send": {
+                "task_name": "ping",
+                "queue": "default",
+                "priority": 100,
+                "input_json": "{}",
+                "task_options": {"kind": "NO_OPTIONS"},
+                "retention_class_key": "standard_30d",
+                "retain_rerun_input": false
+            }
+        }
+    }]
 }"#;
 
 /// The longest wait for a run that is asked to stop.
@@ -54,6 +92,12 @@ fn connection() -> BrokerConnection {
 
 fn scheduler_manifest() -> Arc<SchedulerManifest> {
     Arc::new(parse_scheduler_manifest(SCHEDULER_MANIFEST).expect("the manifest is complete"))
+}
+
+fn enabled_scheduler_manifest() -> Arc<SchedulerManifest> {
+    Arc::new(
+        parse_scheduler_manifest(ENABLED_SCHEDULER_MANIFEST).expect("the manifest is complete"),
+    )
 }
 
 fn held(stage: Stage) -> (Arc<Mutex<Stage>>, OwnedMutexGuard<Stage>) {
@@ -118,19 +162,28 @@ fn a_failed_family_check_is_a_start_failure_with_its_retryable_flag() {
 }
 
 /// Python `test_scheduler_service.py::TestSchedulerStart::test_schema_init_failure_raises_runtime_error`:
-/// a connect or a schema install that fails before the core start is a
-/// start failure with the cause's text and its retryable flag, which the
-/// facade raises as `RuntimeError`.
+/// a connect, a schema install or a state start that failed (at once, or
+/// after the retry budget) is a start failure with the error's text and its
+/// retryable flag, which the facade raises as `RuntimeError`.
 #[test]
 fn a_failed_connect_or_install_is_a_start_failure_with_its_cause() {
-    for (error, retryable) in [
-        (BrokerError::ConnectionFailed("no route".to_owned()), true),
-        (
-            BrokerError::ClaimContract("a broken answer".to_owned()),
-            false,
-        ),
-    ] {
-        match start_failed(&error) {
+    let steps: [fn(BrokerError) -> SchedulerStartError; 2] = [
+        SchedulerStartError::Connect,
+        SchedulerStartError::ScheduleSync,
+    ];
+    for (error, retryable) in steps.into_iter().flat_map(|step| {
+        [
+            (
+                step(BrokerError::ConnectionFailed("no route".to_owned())),
+                true,
+            ),
+            (
+                step(BrokerError::ClaimContract("a broken answer".to_owned())),
+                false,
+            ),
+        ]
+    }) {
+        match start_not_completed(&error) {
             StartNotCompleted::Failed(failed) => {
                 assert_eq!(failed.message, error.to_string());
                 assert_eq!(failed.retryable, retryable);
@@ -157,6 +210,58 @@ fn a_failed_tick_keeps_the_retryable_flag_of_its_cause() {
         BrokerError::ClaimContract("closed".to_owned()),
     ));
     assert!(!failed.retryable);
+}
+
+/// A stop request before the start ends `start_async` with
+/// `SchedulerStopped` and connects to nothing; the scheduler stays not
+/// started.
+#[tokio::test]
+async fn a_stop_before_the_start_ends_the_start_and_leaves_it_not_started() {
+    let stop = SchedulerStop::new();
+    stop.request_stop();
+    let connection = connection();
+    let (shared, guard) = held(Stage::NotStarted);
+    let outcome = tokio::time::timeout(
+        STOP_WAIT,
+        start_operation(
+            connection.clone(),
+            enabled_scheduler_manifest(),
+            stop,
+            guard,
+        ),
+    )
+    .await
+    .expect("a stop request ends the start at once");
+    assert!(matches!(outcome, StartOutcome::Stopped(_)), "{outcome:?}");
+    assert!(matches!(*shared.lock().await, Stage::NotStarted));
+    assert!(matches!(
+        connection.lazy_handle().connection(),
+        horsies_core::handle::HandleConnection::NeverConnected
+    ));
+}
+
+/// A database that cannot be reached at the start is tried again with the
+/// backoff of the manifest; a stop request during a wait ends the run with
+/// `SchedulerStopped`, and the scheduler stays not started.
+#[tokio::test]
+async fn a_stop_during_the_retried_start_ends_the_run_not_started() {
+    let stop = SchedulerStop::new();
+    let (shared, guard) = held(Stage::NotStarted);
+    let run = tokio::spawn(run_operation(
+        connection(),
+        enabled_scheduler_manifest(),
+        stop.clone(),
+        guard,
+    ));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!run.is_finished(), "a failed connect is tried again");
+    stop.request_stop();
+    let outcome = tokio::time::timeout(STOP_WAIT, run)
+        .await
+        .expect("the stop request ends the wait")
+        .expect("the run joins");
+    assert!(matches!(outcome, RunOutcome::Stopped(_)), "{outcome:?}");
+    assert!(matches!(*shared.lock().await, Stage::NotStarted));
 }
 
 /// A start that completed before answers at once and connects to nothing.

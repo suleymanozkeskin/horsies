@@ -74,7 +74,7 @@ The app's handle connects, checks the client family of the database and installs
 | `invalidCommand`, `invalidPolicy` | `INVALID_COMMAND`, `INVALID_POLICY` | `retryable: false`, `message` | A field of the command or the policy breaks its rule. Nothing ran |
 | `classNotRegistered` | `CLASS_NOT_REGISTERED` | `retryable: false`, `message`, `classKey` | The retention class of the new task has no class row. Nothing is written |
 | `idempotencyKeyRefused` | `IDEMPOTENCY_KEY_REFUSED` | `retryable: false`, `message` | The idempotency key is empty or holds more than 255 UTF-8 bytes. Nothing is written |
-| `idMintRefused` | `ID_MINT_REFUSED` | `retryable: false`, `message` | The id of the new task could not be minted. Nothing is written |
+| `validationFailed` | `VALIDATION_FAILED` | `retryable: false`, `message` | The id of the new task could not be minted. Nothing is written |
 | `clientFamilyMismatch` | `CLIENT_FAMILY_MISMATCH` | `retryable: false`, `message`, `stored` | Another client installed the database, or it records none. Nothing is written |
 | `unknownStoredFamily` | `UNKNOWN_STORED_FAMILY` | `retryable: false`, `message`, `stored` | The family row holds a value that is not a client family: corrupt stored data. Nothing is written |
 | `retryCodeNotDeclared` | `RETRY_CODE_NOT_DECLARED` | `retryable: false`, `message`, `taskName`, `retryCode` | The stored retry list of the source names a custom code that the contract of `taskName` does not declare in `errorCodes`. Nothing is written. The same call meets it again until the contract declares the code |

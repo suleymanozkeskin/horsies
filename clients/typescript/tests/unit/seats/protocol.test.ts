@@ -66,6 +66,12 @@ describe("the messages of a seat isolate", () => {
       requestId: 13,
       request: { area: "facades", operation: { part: "database", call: { method: "pingDatabase", args: [] } } },
     },
+    {
+      kind: "op",
+      protocol: SEAT_PROTOCOL_VERSION,
+      requestId: 14,
+      request: { area: "facades", operation: { part: "database", call: { method: "installSchema", args: [] } } },
+    },
     { kind: "defect", protocol: SEAT_PROTOCOL_VERSION, code: "CLIENT_DEFECT", name: "ClientDefect", message: "seat run: a rule" },
     { kind: "log", protocol: SEAT_PROTOCOL_VERSION, line: "horsies child: a callback threw" },
     { kind: "flushed", protocol: SEAT_PROTOCOL_VERSION },

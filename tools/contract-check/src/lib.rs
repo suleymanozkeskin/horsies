@@ -30,7 +30,7 @@ use std::num::NonZeroU16;
 use tokio_postgres::Client;
 
 use horsies_core::db::{
-    open_connection, parse_connection_url, ConnectPlan, ConnectionEnvironment,
+    open_connection, parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionEnvironment,
     DEFAULT_SOCKET_SETTINGS,
 };
 use horsies_core::{BrokerError, ClientFamily, PostgresBroker};
@@ -1287,12 +1287,15 @@ async fn open_catalog_client(url: &str) -> Result<Client, ComputeSnapshotError> 
             cause: cause.to_string(),
         }
     })?;
-    let plan =
-        ConnectPlan::load(&settings, &environment, &DEFAULT_SOCKET_SETTINGS).map_err(|cause| {
-            ComputeSnapshotError::UrlRefused {
-                cause: cause.to_string(),
-            }
-        })?;
+    let plan = ConnectPlan::load(
+        &settings,
+        &environment,
+        &DEFAULT_SOCKET_SETTINGS,
+        ConnectPurpose::Writes,
+    )
+    .map_err(|cause| ComputeSnapshotError::UrlRefused {
+        cause: cause.to_string(),
+    })?;
     let (client, connection) =
         open_connection(&plan)
             .await

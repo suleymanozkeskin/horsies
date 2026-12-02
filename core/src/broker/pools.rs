@@ -35,10 +35,10 @@ use tokio_util::task::{task_tracker::TaskTrackerToken, TaskTracker};
 
 use crate::core::PostgresConfig;
 use crate::db::{
-    parse_connection_url, ConnectPlan, ConnectPlanError, ConnectionAge, ConnectionEnvironment,
-    CorePool, EnvironmentError, IdlePing, KeptOpen, LoopWork, PoolPlan, PoolRole, PoolSizing,
-    PoolSizingError, Reserve, SocketSettings, StatementProtocol, UrlError, DEFAULT_IDLE_PING_AFTER,
-    WORKER_RESERVED_CONNECTIONS,
+    parse_connection_url, ConnectPlan, ConnectPlanError, ConnectPurpose, ConnectionAge,
+    ConnectionEnvironment, CorePool, EnvironmentError, IdlePing, KeptOpen, LoopWork, PoolPlan,
+    PoolRole, PoolSizing, PoolSizingError, Reserve, SocketSettings, StatementProtocol, UrlError,
+    DEFAULT_IDLE_PING_AFTER, WORKER_RESERVED_CONNECTIONS,
 };
 use crate::manifest::PoolRecycle;
 
@@ -49,7 +49,8 @@ pub const CLOSE_WRITE_BOUND: Duration = Duration::from_secs(5);
 /// The process a broker's pools serve.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PoolProfile {
-    /// A producer or a monitoring handle: the main URL pool keeps no reserve.
+    /// A producer, or any other library handle, whatever its schema mode:
+    /// the main URL pool keeps no reserve.
     Producer,
     /// A worker parent: the main URL pool is the worker profile pool, which
     /// keeps [`WORKER_RESERVED_CONNECTIONS`] free from batch checkouts.
@@ -61,6 +62,23 @@ pub enum PoolProfile {
     /// `check=ConnectionPool.check_connection`); without `check` it pings
     /// none.
     Child { kept_open: KeptOpen, check: bool },
+    /// The handle of a monitoring command (`horsies web`, `horsies metrics`):
+    /// the pools of a producer, whose connections are
+    /// [`ConnectPurpose::MonitoringReads`]: a URL with no
+    /// `target_session_attrs` connects to the first host that answers. Only
+    /// those commands build it.
+    Monitoring,
+}
+
+impl PoolProfile {
+    /// What the connections of the pools and of the listener of a handle
+    /// of this profile are for. Pure.
+    pub const fn connect_purpose(self) -> ConnectPurpose {
+        match self {
+            Self::Producer | Self::Worker | Self::Child { .. } => ConnectPurpose::Writes,
+            Self::Monitoring => ConnectPurpose::MonitoringReads,
+        }
+    }
 }
 
 /// The pool that session work (schema work, partition maintenance) uses.
@@ -140,8 +158,11 @@ impl BrokerPools {
         let main_shape = main_pool_shape(profile);
         let loop_work = match profile {
             PoolProfile::Worker => loops,
-            PoolProfile::Producer | PoolProfile::Child { .. } => LoopWork::NoLoops,
+            PoolProfile::Producer | PoolProfile::Child { .. } | PoolProfile::Monitoring => {
+                LoopWork::NoLoops
+            }
         };
+        let purpose = profile.connect_purpose();
         let main = open_pool(
             &config.database_url,
             main_pool_plan(config, profile).map_err(|cause| PoolSettingsError::Sizing {
@@ -150,6 +171,7 @@ impl BrokerPools {
             })?,
             environment,
             &socket,
+            purpose,
         )?
         .with_loop_work(loop_work);
         let session_url = config.effective_session_database_url();
@@ -170,6 +192,7 @@ impl BrokerPools {
                     })?,
                     environment,
                     &socket,
+                    purpose,
                 )?
                 .with_loop_work(loop_work);
                 SessionPool::Separate { pool }
@@ -322,6 +345,11 @@ impl CoreHandle {
         &self.config
     }
 
+    /// The pool profile of the handle's process.
+    pub(crate) fn profile(&self) -> PoolProfile {
+        self.profile
+    }
+
     /// The open pools, for a read. An `Idle` handle builds its pools first
     /// (no connection; the TLS files and `~/.pgpass` are read again).
     ///
@@ -409,7 +437,7 @@ struct MainPoolShape {
 
 fn main_pool_shape(profile: PoolProfile) -> MainPoolShape {
     match profile {
-        PoolProfile::Producer => MainPoolShape {
+        PoolProfile::Producer | PoolProfile::Monitoring => MainPoolShape {
             role: PoolRole::Main,
             reserve: Reserve::NoReserve,
         },
@@ -436,7 +464,7 @@ fn main_pool_plan(
     let shape = main_pool_shape(profile);
     let plan = pool_plan(config, shape.role, shape.reserve, runtime_protocol(config))?;
     match profile {
-        PoolProfile::Producer | PoolProfile::Worker => Ok(plan),
+        PoolProfile::Producer | PoolProfile::Worker | PoolProfile::Monitoring => Ok(plan),
         PoolProfile::Child { kept_open, check } => Ok(PoolPlan {
             sizing: plan.sizing.keeping_open(kept_open)?,
             idle_ping: match check {
@@ -492,18 +520,19 @@ fn connection_age(recycle: PoolRecycle) -> ConnectionAge {
     }
 }
 
-/// Parses one URL, loads its connection plan with `socket` and builds the
-/// pool.
+/// Parses one URL, loads its connection plan with `socket` for connections
+/// of `purpose` and builds the pool.
 fn open_pool(
     url: &str,
     plan: PoolPlan,
     environment: &ConnectionEnvironment,
     socket: &SocketSettings,
+    purpose: ConnectPurpose,
 ) -> Result<CorePool, PoolSettingsError> {
     let role = plan.role;
     let settings = parse_connection_url(url, environment)
         .map_err(|cause| PoolSettingsError::Url { role, cause })?;
-    let connect = ConnectPlan::load(&settings, environment, socket)
+    let connect = ConnectPlan::load(&settings, environment, socket, purpose)
         .map_err(|cause| PoolSettingsError::Plan { role, cause })?;
     Ok(CorePool::new(plan, Arc::new(connect)))
 }
@@ -540,6 +569,7 @@ pub(crate) fn core_pool_for_test_url(url: &str) -> CorePool {
         plan,
         &ConnectionEnvironment::isolated(),
         &config.socket_settings(),
+        ConnectPurpose::Writes,
     )
     .expect("the URL of a test pool is accepted by the statement layer")
 }
@@ -565,6 +595,7 @@ pub(crate) fn worker_core_pool_for_test_url(url: &str, size: u32) -> CorePool {
         plan,
         &ConnectionEnvironment::isolated(),
         &config.socket_settings(),
+        ConnectPurpose::Writes,
     )
     .expect("the URL of a test pool is accepted by the statement layer")
 }
@@ -589,6 +620,7 @@ pub(crate) fn session_core_pool_for_test_url(url: &str, size: u32) -> CorePool {
         plan,
         &ConnectionEnvironment::isolated(),
         &config.socket_settings(),
+        ConnectPurpose::Writes,
     )
     .expect("the URL of a test pool is accepted by the statement layer")
 }
@@ -618,6 +650,7 @@ pub(crate) fn unpinged_single_connection_core_pool_for_url(url: &str) -> CorePoo
         plan,
         &ConnectionEnvironment::isolated(),
         &crate::db::DEFAULT_SOCKET_SETTINGS,
+        ConnectPurpose::Writes,
     )
     .expect("the URL of a test pool is accepted by the statement layer")
 }
@@ -716,6 +749,60 @@ mod tests {
         let shape = main_pool_shape(PoolProfile::Producer);
         assert_eq!(shape.role, PoolRole::Main);
         assert_eq!(shape.reserve, Reserve::NoReserve);
+    }
+
+    /// The handle of a monitoring command has the pools of a producer, and
+    /// both of its connection plans (the main pool and a separate session
+    /// pool) are plans of monitoring reads. Every other profile writes.
+    #[test]
+    fn a_monitoring_handle_has_producer_pools_whose_plans_are_monitoring_reads() {
+        let shape = main_pool_shape(PoolProfile::Monitoring);
+        assert_eq!(shape.role, PoolRole::Main);
+        assert_eq!(shape.reserve, Reserve::NoReserve);
+        let mut separate = config();
+        separate.session_database = crate::core::config::SessionDatabase::Separate {
+            url: "postgresql://horsies:secret@direct.example:5432/app".to_owned(),
+        };
+        let pools = BrokerPools::open_with_environment(
+            &separate,
+            PoolProfile::Monitoring,
+            &ConnectionEnvironment::isolated(),
+        )
+        .expect("pools build without I/O");
+        assert_eq!(
+            pools.main().connect_plan().purpose(),
+            ConnectPurpose::MonitoringReads
+        );
+        assert_eq!(pools.session_work().role(), PoolRole::Session);
+        assert_eq!(
+            pools.session_work().connect_plan().purpose(),
+            ConnectPurpose::MonitoringReads
+        );
+        for profile in [
+            PoolProfile::Producer,
+            PoolProfile::Worker,
+            PoolProfile::Child {
+                kept_open: KeptOpen::NoConnections,
+                check: false,
+            },
+        ] {
+            assert_eq!(
+                profile.connect_purpose(),
+                ConnectPurpose::Writes,
+                "{profile:?}"
+            );
+            let pools = BrokerPools::open_with_environment(
+                &separate,
+                profile,
+                &ConnectionEnvironment::isolated(),
+            )
+            .expect("pools build without I/O");
+            assert_eq!(
+                pools.session_work().connect_plan().purpose(),
+                ConnectPurpose::Writes,
+                "{profile:?}"
+            );
+        }
     }
 
     fn kept(count: u32) -> KeptOpen {

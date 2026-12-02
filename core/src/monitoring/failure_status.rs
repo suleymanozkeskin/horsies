@@ -12,11 +12,15 @@ use crate::db::Transience;
 ///   (serialization failure, deadlock), 53 (insufficient resources), 55
 ///   (object not in prerequisite state, for example 55P03 lock not
 ///   available) and 57 (operator intervention, for example 57014 statement
-///   timeout) ([`crate::db::TRANSIENT_SQLSTATE_CLASSES`]); a connection that
-///   did not answer; a pool checkout that timed out.
+///   timeout) ([`crate::db::TRANSIENT_SQLSTATE_CLASSES`]); the answers of a
+///   server for its own state: 25006 (a server that takes no writes, as a
+///   standby or a demoted primary during a failover), 25P03 (a session ended
+///   for an idle transaction) and 58030 (a storage I/O error)
+///   ([`crate::db::sqlstate_code_transience`]); a connection that did not
+///   answer; a pool checkout that timed out.
 /// - `Permanent`, 500 (Internal Server Error): the same request fails again
 ///   until the schema, the stored data, the configuration or the input
-///   changes. Every other SQLSTATE class, for example 22 (data), 23
+///   changes. Every other SQLSTATE, for example of class 22 (data), 23
 ///   (integrity, for example 23514 check violation) and 42 (syntax or
 ///   undefined object), and an SQLSTATE whose class the core does not know;
 ///   a connection setting that the core refuses.

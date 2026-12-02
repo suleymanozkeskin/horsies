@@ -479,3 +479,110 @@ SELECT rl_expect_sqlstate('line row: a target not above the settled line',
     '23514');
 SELECT rl_expect_sqlstate('line row: a settled line outside 1..65535',
     $q$UPDATE horsies_release_line SET settled_line = 0$q$, '23514');
+
+------------------------------------------------------------------------------------------------------------------------
+-- The abandonment grace of a request and the record of a refused advance migration (migration 1024)
+------------------------------------------------------------------------------------------------------------------------
+
+-- The two records as one text: whether the first read with no holder is recorded, whether a failure is recorded,
+-- and the failure's version, SQLSTATE and text.
+CREATE FUNCTION rl_records() RETURNS text LANGUAGE sql AS $$
+    SELECT concat_ws(':', (r.holder_free_seen_at IS NOT NULL)::text, (r.migration_failed_at IS NOT NULL)::text,
+        COALESCE(r.migration_failed_version::text, '-'), COALESCE(r.migration_failed_sqlstate, '-'),
+        COALESCE(r.migration_failure, '-'))
+    FROM horsies_release_line_records() r
+$$;
+
+-- The worker's judgement of the request to p_to with the grace p_grace_ms: the answer, and which times it carries.
+CREATE FUNCTION rl_judge(p_to integer, p_grace_ms bigint) RETURNS text LANGUAGE sql AS $$
+    SELECT concat_ws(':', j.answer, (j.holder_free_seen_at IS NOT NULL)::text, (j.judged_at IS NOT NULL)::text)
+    FROM horsies_withdraw_abandoned_line_advance(p_to, p_grace_ms) j
+$$;
+
+SELECT rl_expect('records: settled, nothing recorded', rl_records(), 'false:false:-:-:-');
+SELECT rl_expect('judge: settled is not requested', rl_judge(4, 600000), 'NOT_REQUESTED:false:false');
+SELECT rl_expect_sqlstate('judge: line 0',
+    $q$SELECT * FROM horsies_withdraw_abandoned_line_advance(0, 1000)$q$, '22023');
+SELECT rl_expect_sqlstate('judge: a grace of 0',
+    $q$SELECT * FROM horsies_withdraw_abandoned_line_advance(4, 0)$q$, '22023');
+SELECT rl_expect_sqlstate('judge: a grace over one day',
+    $q$SELECT * FROM horsies_withdraw_abandoned_line_advance(4, 86400001)$q$, '22023');
+
+SELECT rl_expect('request: settled at 3 requests 4',
+    (SELECT r.outcome FROM horsies_request_line_advance(3, 4, 'host-a 7 t4') r), 'REQUESTED');
+SELECT rl_expect('judge: a request of another target', rl_judge(5, 600000), 'NOT_REQUESTED:false:false');
+SELECT rl_expect('judge: the first read with no holder is recorded', rl_judge(4, 600000),
+    'FIRST_SEEN_ABANDONED:true:true');
+SELECT rl_expect('records: the first read with no holder', rl_records(), 'true:false:-:-:-');
+SELECT rl_expect('judge: within the grace changes nothing', rl_judge(4, 600000), 'WITHIN_GRACE:true:true');
+SELECT rl_expect('judge: within the grace answers the first read',
+    (SELECT (j.holder_free_seen_at = r.holder_free_seen_at)::text
+     FROM horsies_withdraw_abandoned_line_advance(4, 600000) j, horsies_release_line_records() r),
+    'true');
+SELECT rl_expect('state: within the grace the request stays', rl_state(),
+    'ADVANCE_REQUESTED:3:4:true:true:false:ABANDONED');
+
+SELECT rl_expect('request: the same request again holds it again',
+    (SELECT r.outcome FROM horsies_request_line_advance(3, 4, 'host-b 8 t5') r), 'ALREADY_REQUESTED');
+SELECT rl_expect('records: the request again clears the first read', rl_records(), 'false:false:-:-:-');
+
+SELECT rl_expect('judge: the first read again', rl_judge(4, 600000), 'FIRST_SEEN_ABANDONED:true:true');
+SELECT pg_advisory_lock(horsies_release_line_advance_key());
+SELECT rl_expect('judge: a live holder', rl_judge(4, 600000), 'HOLDER_LIVE:false:false');
+SELECT rl_expect('records: a live holder clears the first read', rl_records(), 'false:false:-:-:-');
+SELECT pg_advisory_unlock(horsies_release_line_advance_key());
+
+SELECT rl_expect('judge: the first read after the holder', rl_judge(4, 1000), 'FIRST_SEEN_ABANDONED:true:true');
+UPDATE horsies_release_line SET holder_free_seen_at = holder_free_seen_at - interval '2 seconds';
+SELECT rl_expect('judge: past the grace withdraws', rl_judge(4, 1000), 'WITHDRAWN:false:false');
+SELECT rl_expect('state: the withdraw after the grace settles the same line again', rl_state(),
+    'SETTLED:3:-:false:false:false:ABANDONED');
+SELECT rl_expect('records: the withdraw clears the first read', rl_records(), 'false:false:-:-:-');
+SELECT rl_expect('fence: the withdraw after the grace does not change the fence',
+    rl_fence(), 'LINE_ADVANCED,LINE_ADVANCED,ADMITTED,LINE_NOT_YET_ADVANCED');
+
+SELECT rl_expect('request: 4 again', (SELECT r.outcome FROM horsies_request_line_advance(3, 4, 'host-a 7 t6') r),
+    'REQUESTED');
+SELECT rl_expect('judge: the first read before the operator withdraw', rl_judge(4, 600000),
+    'FIRST_SEEN_ABANDONED:true:true');
+SELECT rl_expect('withdraw: the operator withdraw is at once', horsies_withdraw_line_advance(4), 'WITHDRAWN');
+SELECT rl_expect('records: the operator withdraw clears the first read', rl_records(), 'false:false:-:-:-');
+
+SELECT rl_expect('request: 4 once more', (SELECT r.outcome FROM horsies_request_line_advance(3, 4, 'host-a 7 t7') r),
+    'REQUESTED');
+SELECT rl_expect('judge: the first read before the migrations', rl_judge(4, 600000),
+    'FIRST_SEEN_ABANDONED:true:true');
+SELECT rl_expect('begin: the start of the migrations', horsies_begin_line_migration(4), 'MIGRATING');
+SELECT rl_expect('records: the start of the migrations clears the first read', rl_records(), 'false:false:-:-:-');
+SELECT rl_expect('judge: migrating', rl_judge(4, 600000), 'MIGRATION_STARTED:false:false');
+
+SELECT rl_expect_sqlstate('record: a version below 1000',
+    $q$SELECT horsies_record_line_migration_failure(4, 999, '23505', 't')$q$, '22023');
+SELECT rl_expect_sqlstate('record: a SQLSTATE of four characters',
+    $q$SELECT horsies_record_line_migration_failure(4, 1023, '2350', 't')$q$, '22023');
+SELECT rl_expect_sqlstate('record: an empty text',
+    $q$SELECT horsies_record_line_migration_failure(4, 1023, '23505', '')$q$, '22023');
+SELECT rl_expect_sqlstate('record: a text over 1024 characters',
+    $q$SELECT horsies_record_line_migration_failure(4, 1023, '23505', repeat('x', 1025))$q$, '22023');
+SELECT rl_expect('record: another target', horsies_record_line_migration_failure(5, 1023, '23505', 't'),
+    'OTHER_TARGET');
+SELECT rl_expect('record: migrating to the target', horsies_record_line_migration_failure(4, 1023, '23505', 'a refusal'),
+    'RECORDED');
+SELECT rl_expect('records: the refused migration', rl_records(), 'false:true:1023:23505:a refusal');
+SELECT rl_expect('record: a later failure replaces it', horsies_record_line_migration_failure(4, 1024, '42P07', 'another'),
+    'RECORDED');
+SELECT rl_expect('records: the later refused migration', rl_records(), 'false:true:1024:42P07:another');
+SELECT rl_expect_sqlstate('line row: a partial failure record',
+    $q$UPDATE horsies_release_line SET migration_failure = NULL$q$, '23514');
+SELECT rl_expect_sqlstate('line row: an abandonment record while migrating',
+    $q$UPDATE horsies_release_line SET holder_free_seen_at = now()$q$, '23514');
+SELECT rl_expect('settle: the settle of the target', horsies_settle_line_advance(4), 'SETTLED');
+SELECT rl_expect('records: the settle clears the failure', rl_records(), 'false:false:-:-:-');
+SELECT rl_expect('record: settled is not migrating', horsies_record_line_migration_failure(4, 1023, '23505', 't'),
+    'NOT_MIGRATING');
+SELECT rl_expect_sqlstate('line row: a failure record outside MIGRATING',
+    $q$UPDATE horsies_release_line SET migration_failed_at = now(), migration_failed_version = 1023,
+        migration_failed_sqlstate = '23505', migration_failure = 't'$q$,
+    '23514');
+SELECT rl_expect_sqlstate('line row: an abandonment record outside a request',
+    $q$UPDATE horsies_release_line SET holder_free_seen_at = now()$q$, '23514');

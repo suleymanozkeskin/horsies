@@ -60,7 +60,7 @@ from horsies.core.app import Horsies
 from horsies.core.models.tasks import RetryPolicy, TaskError
 from horsies.core.send_in.rerun_flow import RERUN_ANSWERS
 from horsies.core.send_in.types import CommandId
-from horsies.core.types.result import Result
+from horsies.core.types.result import Result, is_ok
 from tests.integration.conftest import DB_URL
 from tests.integration.rerun_in_support import DATABASE, suite_app
 from tests.integration.task_history_harness import insert_live_task, prepare_move_storage
@@ -110,8 +110,8 @@ def _command(source: UUID, *, key: str | None = None) -> RerunCommand:
 @pytest.fixture
 def app() -> Iterator[Horsies]:
     horsies_app = suite_app()
-    installed = asyncio.run(horsies_app.get_broker().ensure_schema_initialized())
-    assert installed == Ok(None), installed
+    installed = horsies_app.install_schema()
+    assert is_ok(installed), installed
     yield horsies_app
     _ = horsies_app.get_broker().close()
 

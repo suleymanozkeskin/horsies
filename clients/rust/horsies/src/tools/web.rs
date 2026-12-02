@@ -224,7 +224,7 @@ fn serve(args: &WebArgs) -> Result<(), WebError> {
         crate::cli::LogFormat::TextLogs,
     );
     let config = resolve_config(&config_source(args))?;
-    let app = Horsies::with_schema_mode(config, SchemaMode::ObserveOnly)
+    let app = Horsies::for_monitoring_command(config, SchemaMode::ObserveOnly)
         .map_err(WebError::ConfigInvalid)?;
     let monitoring = MonitoringConfig {
         ui: MonitoringUiConfig {

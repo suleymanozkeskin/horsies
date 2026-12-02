@@ -4,6 +4,7 @@ from horsies.core.brokers.result_types import (
     DatabaseOperationError,
     DatabaseResult,
     DatabaseEnqueueError,
+    DatabaseSchemaInstallError,
     DatabaseSyncCallError,
     DatabaseOperationFailed,
     DatabaseOperationFailedCode,
@@ -18,7 +19,9 @@ from horsies.core.brokers.result_types import (
     DatabaseAsyncContext,
     DatabaseListenerDisabled,
     DatabaseReleaseLineAdvanced,
+    DatabaseReleaseLineNewer,
     DatabaseReleaseLineNotYetAdvanced,
+    DatabaseReleaseLineSuperseded,
     DatabaseWaitInsideTask,
 )
 
@@ -28,6 +31,7 @@ __all__ = [
     'DatabaseOperationError',
     'DatabaseResult',
     'DatabaseEnqueueError',
+    'DatabaseSchemaInstallError',
     'DatabaseSyncCallError',
     'DatabaseOperationFailed',
     'DatabaseOperationFailedCode',
@@ -42,6 +46,8 @@ __all__ = [
     'DatabaseAsyncContext',
     'DatabaseListenerDisabled',
     'DatabaseReleaseLineAdvanced',
+    'DatabaseReleaseLineNewer',
     'DatabaseReleaseLineNotYetAdvanced',
+    'DatabaseReleaseLineSuperseded',
     'DatabaseWaitInsideTask',
 ]

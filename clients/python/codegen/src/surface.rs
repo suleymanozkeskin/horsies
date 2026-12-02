@@ -157,7 +157,10 @@ const TRACE_CARRIER_PARAMETERS: &[StubParameter] = &[
 
 const CORE_HANDLE_PARAMETERS: &[StubParameter] = &[
     positional("manifest_json", "str"),
-    keyword("pool_profile", "Literal['PRODUCER', 'WORKER']"),
+    keyword(
+        "pool_profile",
+        "Literal['PRODUCER', 'WORKER', 'MONITORING']",
+    ),
 ];
 
 const SET_PANIC_RULE_PARAMETERS: &[StubParameter] =
@@ -448,7 +451,8 @@ const INSTALLATION_READ_OUTCOME: &str =
 
 /// The outcome of `CoreHandle.reset_installation`.
 const INSTALLATION_RESET_OUTCOME: &str = "InstallationReset | InstallationCurrentDiffers | InstallationNotRecorded | NoInstallationTable | InstallationQueryFailed | InstallationResetOutcomeUnknown";
-const INSTALL_OUTCOME: &str = "SchemaInstalled | SchemaInstallNotRun | DatabaseOperationFailed";
+const INSTALL_OUTCOME: &str =
+    "SchemaInstalledRecord | SchemaInstallNotRunRecord | DatabaseCoreSchemaInstallError";
 /// A refused or failed send is a generated class of
 /// `horsies._catalog.broker_errors`, built in Rust.
 const SEND_OUTCOME: &str = "Enqueued | DatabaseCoreEnqueueError";
@@ -579,7 +583,7 @@ const STOP_BEFORE_START_OUTCOME: &str =
     "StoppedBeforeStart | ResumedBeforeStart | StopBeforeStartFailed";
 
 const SCHEDULER_START_OUTCOME: &str =
-    "SchedulerStarted | SchedulerStartRefused | SchedulerStartFailed";
+    "SchedulerStarted | SchedulerStopped | SchedulerStartRefused | SchedulerStartFailed";
 const SCHEDULER_TICK_OUTCOME: &str = "SchedulerTicked | SchedulerTickFailed";
 const SCHEDULER_RUN_OUTCOME: &str =
     "SchedulerStopped | SchedulerStartRefused | SchedulerStartFailed";
@@ -589,7 +593,7 @@ const CORE_SCHEDULER_METHODS: &[StubFunction] = &[
         name: "start_async",
         parameters: &[],
         returns: TypeText::FutureOf(SCHEDULER_START_OUTCOME),
-        doc: "Connect, install the schema once per handle, and start the scheduler: the start checks,\nthe client family check and the state start. Writes. A start that completed before\nanswers SchedulerStarted at once.",
+        doc: "Start the scheduler with the core's retries: the start checks, then the connect, the\nschema install once per handle, the client family check and the state start, tried again\nafter a database error that can clear. Writes. A stop request before the start completes\nanswers SchedulerStopped. A start that completed before answers SchedulerStarted at once.",
     },
     StubFunction {
         name: "tick_async",
@@ -712,6 +716,12 @@ const CORE_HANDLE_METHODS: &[StubFunction] = &[
         doc: "horsies upgrade: advance the release line of the database to this build's line. The\nfirst signal cancels the run at its next safe point (outcome INTERRUPTED); a second one\nleaves it.",
     },
     StubFunction {
+        name: "withdraw_advance",
+        parameters: &[],
+        returns: TypeText::Plain("UpgradeDone | UpgradeRefused"),
+        doc: "horsies upgrade --withdraw: withdraw an advance request that no running horsies upgrade\nholds, at once (outcome WITHDRAWN). It never withdraws a held request, nor one whose\nmigrations started.",
+    },
+    StubFunction {
         name: "check_worker_connections",
         parameters: &[positional("profiles_json", "str")],
         returns: TypeText::Plain("list[WorkerConnectionError]"),
@@ -721,7 +731,7 @@ const CORE_HANDLE_METHODS: &[StubFunction] = &[
         name: "install_schema",
         parameters: &[],
         returns: TypeText::Plain(INSTALL_OUTCOME),
-        doc: "Apply the embedded migrations, check the schema version, then run the startup coverage\npass that creates the history leaves of the current UTC day and the lookahead, once per\nhandle. Writes.",
+        doc: "Run the schema step of the handle now: read the release line, apply the embedded\nmigrations, check the schema version, then run the startup coverage pass that creates the\nhistory leaves of the current UTC day and the lookahead, once per handle. Writes.",
     },
     StubFunction {
         name: "install_schema_async",
@@ -1680,14 +1690,14 @@ const RECORD_CLASSES: &[StubClass] = &[
         methods: &[],
     },
     StubClass {
-        name: "SchemaInstalled",
+        name: "SchemaInstalledRecord",
         doc: "The migrations ran, and the database is at version.",
         constructor: Constructor::NoConstructor,
         properties: &[property("version", "int")],
         methods: &[],
     },
     StubClass {
-        name: "SchemaInstallNotRun",
+        name: "SchemaInstallNotRunRecord",
         doc: "The handle was built with the OBSERVE_ONLY or the ASSUME_INITIALIZED schema mode, so the install ran nothing.",
         constructor: Constructor::NoConstructor,
         properties: &[],
@@ -2380,7 +2390,7 @@ const RECORD_CLASSES: &[StubClass] = &[
     },
     StubClass {
         name: "SchedulerStartFailed",
-        doc: "The start failed before the state start: the connect, the schema install or the client\nfamily check. No schedule state was written.",
+        doc: "The start failed: the connect, the schema install, the client family check or the state\nstart met an error that does not clear, or an error that can clear after the retry budget\nof the resilience section. A state write whose outcome is unknown may have committed; the\nnext start reads the rows again.",
         constructor: Constructor::NoConstructor,
         properties: &[property("message", "str"), property("retryable", "bool")],
         methods: &[],
@@ -2401,7 +2411,7 @@ const RECORD_CLASSES: &[StubClass] = &[
     },
     StubClass {
         name: "SchedulerStopped",
-        doc: "The run ended at a stop request.",
+        doc: "The run ended at a stop request, or a stop request ended the start before it completed.",
         constructor: Constructor::NoConstructor,
         properties: &[],
         methods: &[],
@@ -2411,7 +2421,7 @@ const RECORD_CLASSES: &[StubClass] = &[
 const HANDLE_CLASSES: &[StubClass] = &[
     StubClass {
     name: "CoreHandle",
-    doc: "The core handle of one producer manifest and the pool profile of its process: PRODUCER,\nor WORKER (the main core pool keeps 2 connections free from batch checkouts for the\nper-task writes). Building it starts nothing.",
+    doc: "The core handle of one producer manifest and the pool profile of its process: PRODUCER,\nWORKER (the main core pool keeps 2 connections free from batch checkouts for the\nper-task writes), or MONITORING (the web and metrics commands). Building it starts nothing.",
     constructor: Constructor::Parameters(CORE_HANDLE_PARAMETERS),
     properties: &[property("manifest_version", "int")],
     methods: &HANDLE_METHODS,
@@ -2635,7 +2645,7 @@ const MONITORING_CLASSES: &[StubClass] = &[
         constructor: Constructor::NoConstructor,
         properties: &[
             property("slot", "int"),
-            property("cause", "ResourceShortageRecord | Literal['THREAD_START_REFUSED']"),
+            property("cause", "ResourceShortageRecord | Literal['THREAD_START_REFUSED', 'CHILD_POOL_SETUP_FAILED', 'NOT_READY_IN_TIME']"),
             property("detail", "str"),
             property("down_since", "datetime.datetime"),
             property("failed_boots", "int"),
@@ -4365,7 +4375,7 @@ const WORKER_CLASSES: &[StubClass] = &[
     },
     StubClass {
         name: "WorkerSuperseded",
-        doc: "An advance to the release line to_line superseded the worker's line: it stopped.\nexit_code is 82: horsies worker exits with it (superseded, do not restart).",
+        doc: "An advance to the release line to_line superseded the worker's line: it stopped.\nexit_code is 82: horsies worker exits with it (superseded; restart with backoff).",
         constructor: Constructor::NoConstructor,
         properties: &[
             property("to_line", "int"),
@@ -4663,6 +4673,7 @@ const IMPORTS: &[StubImport] = &[
         module: "horsies._catalog.broker_errors",
         names: &[
             "DatabaseCoreEnqueueError",
+            "DatabaseCoreSchemaInstallError",
             "DatabaseInvalidInput",
             "DatabaseInvalidJsonPayload",
             "DatabaseListenerDisabled",

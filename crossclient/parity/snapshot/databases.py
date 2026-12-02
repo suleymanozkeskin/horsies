@@ -20,9 +20,14 @@ from psycopg import sql
 from pydantic import SecretStr
 from sqlalchemy.engine import make_url
 
-from horsies._catalog.broker_errors import DatabaseOperationFailed
+from horsies._catalog.broker_errors import (
+    DatabaseOperationFailed,
+    DatabaseReleaseLineNewer,
+    DatabaseReleaseLineNotYetAdvanced,
+    DatabaseReleaseLineSuperseded,
+)
 from horsies._catalog.manifest import dump_producer_manifest
-from horsies._core import CoreHandle, SchemaInstalled, SchemaInstallNotRun
+from horsies._core import CoreHandle, SchemaInstalledRecord, SchemaInstallNotRunRecord
 from horsies.core.manifest import install_coverage_of, to_producer_manifest
 from horsies.core.models.app_database import NO_APP_DATABASES
 from horsies.core.models.broker import PostgresConfig
@@ -105,6 +110,11 @@ def install_baseline_schema(
     reads them as offsets from the start of its run window (``DatedName``).
     The handle is closed before the return.
 
+    Errors: ``DatabaseSetupFailed`` at the step ``INSTALL`` with the message
+    of the core's failure: ``DatabaseOperationFailed``, or a release line
+    refusal (``DatabaseReleaseLineNewer``,
+    ``DatabaseReleaseLineNotYetAdvanced``, ``DatabaseReleaseLineSuperseded``).
+
     Raises:
         AssertionError: the install ran nothing, which a handle in the
             ``MIGRATE_AND_VALIDATE`` mode never answers (a defect).
@@ -124,13 +134,18 @@ def install_baseline_schema(
     finally:
         _ = handle.close()
     match outcome:
-        case SchemaInstalled():
+        case SchemaInstalledRecord():
             return Ok(None)
-        case SchemaInstallNotRun():
+        case SchemaInstallNotRunRecord():
             raise AssertionError(
                 f'the install of {database.name} ran nothing, but its handle migrates',
             )
-        case DatabaseOperationFailed(message=message):
+        case (
+            DatabaseOperationFailed(message=message)
+            | DatabaseReleaseLineNewer(message=message)
+            | DatabaseReleaseLineNotYetAdvanced(message=message)
+            | DatabaseReleaseLineSuperseded(message=message)
+        ):
             return Err(
                 DatabaseSetupFailed(
                     step=SetupStep.INSTALL, database=database.name, cause=message,

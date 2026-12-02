@@ -13,6 +13,7 @@ import type {
   NativePreparedScheduler,
   PatternCheck,
   RejectBound,
+  ResilienceFacts,
   SchedulerConfigFacts,
   SchedulerPreparation,
 } from "../../../horsies/src/native/scheduler/addon.ts";
@@ -25,6 +26,14 @@ import type { DeclaredEntry, ScheduleSection, TaskSchedule } from "../../../hors
 import { h } from "../../../horsies/src/wire/public.ts";
 import { DATABASE_URL, fakeEnvironment, OPTIONS_TEXT } from "../app/support.ts";
 import { OutageTolerance } from "../../../horsies/src/config/outage-tolerance.ts";
+
+/** The resilience facts of an app that sets none: the core's defaults, as the fake core answers them. */
+export const DEFAULT_RESILIENCE_FACTS: ResilienceFacts = {
+  databaseRetryInitialMs: 500n,
+  databaseRetryMaxMs: 30_000n,
+  databaseRetryMaxAttempts: { kind: "noLimit" },
+  notifyPollIntervalMs: 5_000n,
+};
 
 /** A task of the default queue. */
 export const report = defineTask({ name: "report", input: { format: h.string() }, output: h.null() });
@@ -104,6 +113,7 @@ export type CoreScript = {
   readonly zones?: readonly string[];
   readonly rejectBound?: RejectBound;
   readonly retainRerunInput?: boolean;
+  readonly resilience?: ResilienceFacts;
   readonly preparation?: SchedulerPreparation;
 };
 
@@ -144,6 +154,7 @@ export function fakeCore(script: CoreScript = {}): FakeCore {
       return {
         rejectBound: script.rejectBound ?? { kind: "noBound" },
         retainRerunInput: script.retainRerunInput ?? false,
+        resilience: script.resilience ?? DEFAULT_RESILIENCE_FACTS,
         queues: names.map((queueName) => ({
           queueName,
           priority: queueName === "default" ? { kind: "defaultQueue" } : { kind: "configured", priority: queueName === "urgent" ? 1 : 50 },

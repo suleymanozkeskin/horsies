@@ -12,12 +12,6 @@ use tokio_postgres::error::SqlState;
 use crate::broker::error::BrokerError;
 use crate::db::{sqlstate_transience, RefusalCause, StatementFailure, Transience};
 
-/// SQLSTATEs of a permanent class that a server answers for its own state,
-/// not for the statement: `read_only_sql_transaction` (25006), the answer of
-/// a standby or of a demoted primary during a failover. A start refused
-/// with one of them is not a refusal of this start.
-const SERVER_STATE_SQLSTATES: [SqlState; 1] = [SqlState::READ_ONLY_SQL_TRANSACTION];
-
 /// What a failed start, or a failed stop of a start that missed, means for
 /// the task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,9 +19,11 @@ pub enum StartFailureKind {
     /// The start is not confirmed, and no server refused this start for
     /// good: nothing reached the server (no connection, a refused login,
     /// a refused TLS certificate, a closed pool, a statement-pooled URL,
-    /// refused pool settings), the reply was lost, a cause that may clear
-    /// (SQLSTATE classes 08, 40, 53, 55, 57; a cancel at the bound), or a
-    /// server that answers for its own state (`read_only_sql_transaction`).
+    /// refused pool settings), the reply was lost, or a cause that may
+    /// clear: a transient SQLSTATE (classes 08, 40, 53, 55, 57, and the
+    /// answers of a server for its own state: `read_only_sql_transaction`
+    /// 25006, `idle_in_transaction_session_timeout` 25P03, `io_error`
+    /// 58030), or a cancel at the bound.
     /// The run ends `OWNERSHIP_UNCONFIRMED`: the worker releases the row
     /// with no attempt charged, and the next claim waits for the reclaim
     /// delay.
@@ -98,14 +94,13 @@ impl StartFailureKind {
         }
     }
 
-    /// The kind of a server refusal with SQLSTATE `code`. Pure.
+    /// The kind of a server refusal with SQLSTATE `code`, by its
+    /// transience ([`sqlstate_transience`], which reads the server-state
+    /// codes as transient). Pure.
     fn of_server_refusal(code: &SqlState) -> Self {
-        match (
-            sqlstate_transience(code),
-            SERVER_STATE_SQLSTATES.contains(code),
-        ) {
-            (Transience::Transient, _) | (Transience::Permanent, true) => Self::Unconfirmed,
-            (Transience::Permanent, false) => Self::Refused,
+        match sqlstate_transience(code) {
+            Transience::Transient => Self::Unconfirmed,
+            Transience::Permanent => Self::Refused,
         }
     }
 

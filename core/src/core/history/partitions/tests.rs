@@ -2028,6 +2028,101 @@ async fn pruning_finalizes_a_timeout_interrupted_detach_before_sweeping_it() {
     database.drop().await;
 }
 
+/// A leaf whose concurrent detach was cut (its detach is pending): the leaf
+/// check that both moves call right before their insert
+/// (`horsies_require_history_leaf`) refuses it with 55H01 (history leaf
+/// missing, retryable), in place of the 23514 of partition routing
+/// (migration 1023). The DETAIL names the leaf and its class partition. The
+/// moves themselves run against a detached leaf in
+/// `history_leaf_detached_cases.sql`: both states reach the same call.
+#[tokio::test]
+async fn the_leaf_check_refuses_a_leaf_whose_detach_is_pending_with_55h01() {
+    let database = TestDatabase::create_with_connections(4).await;
+    let class_key = "standard_1d";
+    let parent = register_class(&database.pool, class_key, 1).await;
+    let mut clock = database
+        .pool
+        .acquire()
+        .await
+        .expect("acquire the clock connection");
+    let now = database_now(&mut clock).await;
+    drop(clock);
+    let lower = (now - Duration::days(6))
+        .with_hour(0)
+        .and_then(|value| value.with_minute(0))
+        .and_then(|value| value.with_second(0))
+        .and_then(|value| value.with_nanosecond(0))
+        .expect("truncate the leaf day");
+    let leaf = leaf_ref(&parent, class_key, lower);
+    assert!(matches!(
+        create_leaf(&database.pool, &leaf).await,
+        LeafCreation::Created { .. }
+    ));
+
+    let mut blocker = database.pool.acquire().await.expect("acquire old snapshot");
+    sql::query("BEGIN ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *blocker)
+        .await
+        .expect("begin old snapshot");
+    sql::query(&format!("SELECT count(*) FROM {}", leaf.leaf_name()))
+        .execute(&mut *blocker)
+        .await
+        .expect("establish old snapshot on leaf");
+    let command = DetachExpiredHistoryLeaf::new(leaf.clone(), Some(EXPECTED_TIMEOUT_DETACH_MS))
+        .expect("short detach command");
+    let _timed_out = detach_expired_leaf(
+        &core_pool_for_test_url(database.pool.url()),
+        StatementLog::Off,
+        &command,
+    )
+    .await
+    .expect_err("the old snapshot cuts the concurrent detach at its timeout");
+    sql::query("ROLLBACK")
+        .execute(&mut *blocker)
+        .await
+        .expect("release old snapshot");
+    drop(blocker);
+    let inspector = core_pool_for_test_url(database.pool.url());
+    assert!(matches!(
+        inspect_leaf_in_pool(
+            &inspector,
+            StatementLog::Off,
+            &InspectHistoryLeaf::new(leaf.clone())
+        )
+        .await
+        .expect("classify the cut detach"),
+        LeafInspection::DetachInterrupted { .. }
+    ));
+    inspector.close();
+
+    let refused = sql::query("SELECT horsies_require_history_leaf($1, $2)")
+        .bind(class_key)
+        .bind(lower + Duration::hours(1))
+        .execute(&database.pool)
+        .await
+        .expect_err("a leaf whose detach is pending takes no row");
+    let server = refused
+        .as_database_error()
+        .expect("the leaf check refuses with a server error");
+    assert_eq!(
+        server.code().code(),
+        crate::core::history::errors::HISTORY_LEAF_MISSING_SQLSTATE,
+        "{server}"
+    );
+    assert_eq!(
+        server.detail(),
+        Some(
+            format!(
+                "the leaf {} is being detached from {parent}",
+                leaf.leaf_name()
+            )
+            .as_str()
+        ),
+        "{server}"
+    );
+    database.drop().await;
+}
+
 #[tokio::test]
 async fn history_sweep_stops_at_its_leaf_bound_and_reports_truncation() {
     let database = TestDatabase::create_with_connections(4).await;

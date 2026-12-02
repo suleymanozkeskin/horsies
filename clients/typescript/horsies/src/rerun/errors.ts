@@ -101,10 +101,10 @@ export interface RerunTaskNotRegistered {
   readonly taskName: string;
 }
 
-/** The task id source refused to mint the new task's id. Nothing is written. */
-export interface RerunIdMintRefused {
-  readonly kind: "idMintRefused";
-  readonly code: typeof RerunErrorCode.ID_MINT_REFUSED;
+/** The core refused the rerun for a failed check, here the mint of the new task's id. Nothing is written. */
+export interface RerunValidationFailed {
+  readonly kind: "validationFailed";
+  readonly code: typeof RerunErrorCode.VALIDATION_FAILED;
   readonly retryable: false;
   readonly message: string;
 }
@@ -150,7 +150,7 @@ export type RerunRequestRefused = RerunInvalidCommand | RerunInvalidPolicy;
 export type RerunStepRefused =
   | RerunClassNotRegistered
   | RerunIdempotencyKeyRefused
-  | RerunIdMintRefused
+  | RerunValidationFailed
   | RerunClientFamilyMismatch
   | RerunUnknownStoredFamily
   | RerunRetryCodeNotDeclared

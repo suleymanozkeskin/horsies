@@ -6,7 +6,9 @@ the input of the core's scheduler (the manifest generated from horsies-core,
 `clients/python/horsies/_catalog/scheduler_manifest.py`). Per schedule, in config
 order, it gives the pattern text, the timezone, the catch-up rule and the send
 facts of each slot: the task, the queue and its priority, the input text, the
-task's options text, the retention class key and the rerun-input posture.
+task's options text, the retention class key and the rerun-input posture. The
+resilience section of the app config gives the backoff of the start after a
+database error that can clear.
 
 The core builds the send command of each schedule from these facts at its
 start, and refuses a schedule whose command or pattern it cannot use
@@ -19,6 +21,10 @@ from typing import TYPE_CHECKING
 
 from horsies._catalog.scheduler_manifest import (
     MANIFEST_VERSION,
+    ResilienceManifest,
+    RetryAttemptLimit,
+    RetryAttemptLimitAttempts,
+    RetryAttemptLimitNoLimit,
     ScheduleActivationDisabled,
     ScheduleActivationEnabled,
     ScheduleManifest,
@@ -31,6 +37,7 @@ from horsies._catalog.scheduler_manifest import (
 from horsies.core.brokers.postgres import EMPTY_TASK_INPUT
 from horsies.core.codec.json_io import dumps_json
 from horsies.core.history.ddl.classes import resolve_retention_class_key
+from horsies.core.models.resilience import WorkerResilienceConfig
 from horsies.core.models.retention import resolve_queue_retention_class
 from horsies.core.models.schedule import ScheduleConfig, TaskSchedule
 from horsies.core.scheduler.validation import PreparedSchedule, PreparedSchedules
@@ -64,11 +71,32 @@ def to_scheduler_manifest(
         manifest_version=MANIFEST_VERSION,
         enabled=schedule_config.enabled,
         check_interval_seconds=schedule_config.check_interval_seconds,
+        resilience=resilience_manifest(app.config.resilience),
         schedules=tuple(
             _schedule_manifest(app, schedule, prepared)
             for schedule in schedule_config.schedules
         ),
     )
+
+
+def resilience_manifest(config: WorkerResilienceConfig) -> ResilienceManifest:
+    """The resilience section of `config`, in the form of the worker manifest's:
+    `database_retry_max_attempts=0` (no limit) is its own variant. Pure.
+    """
+    return ResilienceManifest(
+        database_retry_initial_ms=config.database_retry_initial_ms,
+        database_retry_max_ms=config.database_retry_max_ms,
+        database_retry_max_attempts=_retry_attempt_limit(config.database_retry_max_attempts),
+        notify_poll_interval_ms=config.notify_poll_interval_ms,
+    )
+
+
+def _retry_attempt_limit(attempts: int) -> RetryAttemptLimit:
+    match attempts:
+        case 0:
+            return RetryAttemptLimitNoLimit()
+        case limit:
+            return RetryAttemptLimitAttempts(attempts=limit)
 
 
 def resolve_schedule_queue(app: Horsies, schedule: TaskSchedule) -> str:

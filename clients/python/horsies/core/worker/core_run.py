@@ -15,7 +15,7 @@ own threads. This module:
   on the main thread, with `SIGTERM` and `SIGINT` handlers that ask the run
   to stop;
 - exits with the core's exit code of the run end (`exit_code`): 0 on an
-  operator stop; 82 ("superseded, do not restart") when an advance of the
+  operator stop; 82 ("superseded; restart with backoff") when an advance of the
   release line superseded the worker, or its start met a database whose line
   moved past this build (`RELEASE_LINE_NEWER`, `RELEASE_LINE_SUPERSEDED`);
   else 1. The core never ends the process for a superseded worker: the run
@@ -261,8 +261,11 @@ def exit_code_of(
         case _core.WorkerSuperseded(to_line=to_line, reason=reason):
             logger.warning(
                 'Worker superseded (%s): an advance to release line %s superseded '
-                'this build; do not restart it',
+                'this build; restart it with backoff: a build of release line %s '
+                'replaces it, and this build starts again only when the advance '
+                'request is withdrawn',
                 reason,
+                to_line,
                 to_line,
             )
         case _core.WorkerBootFailed(cause=cause, message=message):

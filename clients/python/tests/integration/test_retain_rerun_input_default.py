@@ -20,12 +20,13 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from horsies.core.brokers.enqueue_task import SendKind
 from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.models.broker import PostgresConfig
-from horsies.core.types.result import is_err
+from horsies.core.types.result import is_err, is_ok
 from tests.integration.isolated_database import (
     MakeDatabase,
     make_database,
 )
 from tests.sqlalchemy_url import sqlalchemy_url
+from tests.schema_install_support import app_on
 
 __all__ = ['make_database']
 
@@ -64,14 +65,16 @@ async def test_none_inherits_and_explicit_overrides(
     make_database: MakeDatabase,
 ) -> None:
     url = await make_database()
-    broker = PostgresBroker(
+    installing_app = app_on(
         PostgresConfig(
             database_url=SecretStr(url),
             retain_rerun_input_default=True,
         )
     )
+    broker = installing_app.get_broker()
     try:
-        await broker.ensure_schema_initialized()
+        installed = await installing_app.install_schema_async()
+        assert is_ok(installed), installed
         inherited = await _enqueue(broker, retain=None)
         declined = await _enqueue(broker, retain=False)
         explicit = await _enqueue(broker, retain=True)

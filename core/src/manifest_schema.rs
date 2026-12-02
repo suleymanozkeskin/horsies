@@ -461,6 +461,8 @@ pub const SCHEDULER_MANIFEST: ManifestModule = ManifestModule {
         <ScheduleSendManifest as ManifestItem>::ITEM,
         <ScheduleActivation as ManifestItem>::ITEM,
         <ScheduleManifest as ManifestItem>::ITEM,
+        <RetryAttemptLimit as ManifestItem>::ITEM,
+        <ResilienceManifest as ManifestItem>::ITEM,
         <SchedulerManifest as ManifestItem>::ITEM,
     ],
 };
@@ -1024,6 +1026,10 @@ mod tests {
             [
                 "QUEUE_PRIORITY",
                 "MAX_CATCH_UP_RUNS",
+                "RETRY_ATTEMPTS",
+                "RETRY_INITIAL_MS",
+                "RETRY_MAX_MS",
+                "POLL_INTERVAL_MS",
                 "MANIFEST_VERSION",
                 "CHECK_INTERVAL_SECONDS",
             ]
@@ -1445,6 +1451,12 @@ mod tests {
             "manifest_version": SCHEDULER_MANIFEST_VERSION,
             "enabled": true,
             "check_interval_seconds": 5,
+            "resilience": {
+                "database_retry_initial_ms": 500,
+                "database_retry_max_ms": 30_000,
+                "database_retry_max_attempts": {"kind": "NO_LIMIT"},
+                "notify_poll_interval_ms": 5_000
+            },
             "schedules": [{
                 "name": "pattern",
                 "activation": {

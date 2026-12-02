@@ -76,7 +76,7 @@ use crate::operations::task_lists::{
     expired_tasks_operation, stale_tasks_operation, stale_threshold,
 };
 use crate::operations::task_workflow_node::task_workflow_node_operation;
-use crate::operations::upgrade::upgrade_operation;
+use crate::operations::upgrade::{upgrade_operation, withdraw_operation};
 use crate::operations::worker_connections::check_worker_connections_operation;
 use crate::operations::worker_ping::{ping_request, ping_wait_bound, ping_workers_operation};
 use crate::operations::worker_reads::{
@@ -182,14 +182,15 @@ impl BrokerConnection {
     }
 }
 
-/// The pool profile of a `CoreHandle`'s process: `PRODUCER` or `WORKER`.
-/// Pure.
+/// The pool profile of a `CoreHandle`'s process: `PRODUCER`, `WORKER`, or
+/// `MONITORING` (the `web` and `metrics` commands). Pure.
 fn handle_profile(text: &str) -> Result<PoolProfile, String> {
     match text {
         "PRODUCER" => Ok(PoolProfile::Producer),
         "WORKER" => Ok(PoolProfile::Worker),
+        "MONITORING" => Ok(PoolProfile::Monitoring),
         other => Err(format!(
-            "pool_profile must be 'PRODUCER' or 'WORKER', not {other:?}"
+            "pool_profile must be 'PRODUCER', 'WORKER' or 'MONITORING', not {other:?}"
         )),
     }
 }
@@ -428,6 +429,23 @@ impl CoreHandle {
         )
     }
 
+    /// `horsies upgrade --withdraw` (`PostgresBroker::withdraw_advance`):
+    /// withdraw an advance request that no running `horsies upgrade` holds,
+    /// at once. Answers `UpgradeDone` (outcome `WITHDRAWN`) or
+    /// `UpgradeRefused` with the core's report. Two statements, each within
+    /// the caller work deadline. Blocking only: its caller, the CLI, is
+    /// sync.
+    fn withdraw_advance(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let core = checked_core(py)?;
+        call_blocking(
+            py,
+            core,
+            "CoreHandle.withdraw_advance",
+            CallKind::Write,
+            withdraw_operation(self.connection()),
+        )
+    }
+
     /// The worker connection step of the live check
     /// (`check_handle_worker_connections`, the rule of both clients): one
     /// `WorkerConnectionError` per profile of `profiles_json` whose worker
@@ -452,10 +470,14 @@ impl CoreHandle {
         )
     }
 
-    /// Apply the embedded migrations, check the schema version, then run the
-    /// startup coverage pass, once per handle: `SchemaInstalled`,
-    /// `SchemaInstallNotRun` (an `OBSERVE_ONLY` or `ASSUME_INITIALIZED`
-    /// handle), or the generated broker error class with `SCHEMA_INIT_FAILED`. Writes.
+    /// Run the schema step of the handle now: read the release line, apply
+    /// the embedded migrations, check the schema version, then run the
+    /// startup coverage pass, once per handle: `SchemaInstalledRecord`,
+    /// `SchemaInstallNotRunRecord` (an `OBSERVE_ONLY` or
+    /// `ASSUME_INITIALIZED` handle), or the generated broker error class of
+    /// the failure: `SCHEMA_INIT_FAILED`, or the release line refusal
+    /// (`RELEASE_LINE_NEWER`, `RELEASE_LINE_NOT_YET_ADVANCED`,
+    /// `RELEASE_LINE_SUPERSEDED`). Writes.
     fn install_schema(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let core = checked_core(py)?;
         call_blocking(
@@ -2286,9 +2308,10 @@ mod tests {
     }"#;
 
     #[test]
-    fn the_two_pool_profiles_are_read_and_any_other_text_is_refused() {
+    fn the_three_pool_profiles_are_read_and_any_other_text_is_refused() {
         assert_eq!(handle_profile("PRODUCER"), Ok(PoolProfile::Producer));
         assert_eq!(handle_profile("WORKER"), Ok(PoolProfile::Worker));
+        assert_eq!(handle_profile("MONITORING"), Ok(PoolProfile::Monitoring));
         let refused = handle_profile("CHILD").expect_err("a child has a handle of its own");
         assert!(refused.contains("\"CHILD\""), "{refused}");
     }

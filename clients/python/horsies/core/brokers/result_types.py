@@ -18,8 +18,8 @@ The library uses two distinct error systems:
    match on the variant. A method with fewer failures returns a subset:
    ``enqueue_async`` returns ``Result[UUID, DatabaseEnqueueError]``,
    ``enqueue`` adds ``DatabaseSyncCallError``, and
-   ``ensure_schema_initialized`` returns
-   ``Result[None, DatabaseOperationFailed]``.
+   ``Horsies.install_schema_async`` returns
+   ``Result[SchemaInstall, DatabaseSchemaInstallError]``.
 
 Where Result stops and exceptions take over (the "stop line"):
 
@@ -36,11 +36,11 @@ Where Result stops and exceptions take over (the "stop line"):
 * **Process boundaries** (CLI startup, scheduler startup) -- convert
   ``Err`` to an exception and let the process crash.  These are fatal
   startup failures where no further recovery is possible within the
-  process.  This is intentional, not a gap: the orchestration layer
-  (CLI) already wraps these in retry loops
-  (``_ensure_schema_with_retry``) *before* the service starts.
-  ``error.failure_cause()`` gives the exception to raise ``from``, or
-  ``NoCause()``.
+  process.  This is intentional, not a gap: the core retries the worker
+  start and the scheduler start after a database error that can clear,
+  with the backoff of ``AppConfig.resilience``, *before* the service
+  starts.  ``error.failure_cause()`` gives the exception to raise
+  ``from``, or ``NoCause()``.
 
 * **Workflow start** (``start_workflow_async``, ``start_workflow``) --
   returns ``WorkflowStartResult`` (see ``start_types.py``).  A schema
@@ -64,6 +64,7 @@ from horsies._catalog.broker_errors import (
     DatabaseAsyncContext as DatabaseAsyncContext,
     DatabaseCoreEnqueueError as DatabaseCoreEnqueueError,
     DatabaseCoreError as DatabaseCoreError,
+    DatabaseCoreSchemaInstallError as DatabaseCoreSchemaInstallError,
     DatabaseEnqueueFailed as DatabaseEnqueueFailed,
     DatabaseIdempotencyKeyConflict as DatabaseIdempotencyKeyConflict,
     DatabaseInvalidInput as DatabaseInvalidInput,
@@ -74,7 +75,9 @@ from horsies._catalog.broker_errors import (
     DatabaseOperationFailedCode as DatabaseOperationFailedCode,
     DatabasePayloadMismatch as DatabasePayloadMismatch,
     DatabaseReleaseLineAdvanced as DatabaseReleaseLineAdvanced,
+    DatabaseReleaseLineNewer as DatabaseReleaseLineNewer,
     DatabaseReleaseLineNotYetAdvanced as DatabaseReleaseLineNotYetAdvanced,
+    DatabaseReleaseLineSuperseded as DatabaseReleaseLineSuperseded,
     DatabaseWaitInsideTask as DatabaseWaitInsideTask,
 )
 from horsies.core.types.error_detail import NoCause
@@ -142,6 +145,13 @@ type DatabaseEnqueueError = DatabaseCoreEnqueueError
 type DatabaseSyncCallError = DatabaseAsyncContext
 """The failure that a sync facade adds to its async method: it was called
 inside a running event loop. Nothing ran."""
+
+
+type DatabaseSchemaInstallError = DatabaseCoreSchemaInstallError
+"""Every failure of ``Horsies.install_schema_async``: ``DatabaseOperationFailed``
+with ``SCHEMA_INIT_FAILED``, or the refusal of the stored release line
+(``DatabaseReleaseLineNewer``, ``DatabaseReleaseLineNotYetAdvanced``,
+``DatabaseReleaseLineSuperseded``)."""
 
 
 @dataclass(slots=True, frozen=True)
