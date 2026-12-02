@@ -18,9 +18,10 @@ use std::time::Duration;
 use super::held_exits::{ExitRelease, HeldExits};
 use super::route::IsolatedCancelStop;
 use super::scripted::{
-    act_on_runs, answer_of, async_work, boot, claimed_at, isolated_config, isolated_init, layout,
-    read_frame, run_cancelled, run_ref, send, shared_async_init, shared_config, shared_thread_init,
-    shell, start_isolated_from, start_isolated_with_live, start_shared_from,
+    act_on_runs, answer_of, answer_runs, async_work, boot, claimed_at, isolated_config,
+    isolated_init, layout, read_frame, reported, result_frame, run_cancelled, run_ref, send,
+    serving, serving_pid, shared_async_init, shared_config, shared_thread_init, shell,
+    start_isolated, start_isolated_from, start_isolated_with_live, start_shared_from,
     start_shared_with_live, submit_isolated, submit_isolated_with_cancel_stop, submit_shared, task,
     thread_work, timeout_ms, until, Shown, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
@@ -56,7 +57,9 @@ const LONG_KILL_WAIT: Duration = Duration::from_secs(20);
 /// within [`LONG_KILL_WAIT`].
 const WATCHED_WHILE_HELD: Duration = Duration::from_millis(500);
 
-/// How long the child of a stopped run that left work runs before it exits.
+/// How long the child of a stopped run that left work runs after its report
+/// before it exits: the slot retires the child for this long, and the test
+/// reads the pool in that time.
 const LEFT_WORK_RUNS_S: u64 = 2;
 
 /// The cause of every lost-claim stop of these tests.
@@ -194,6 +197,59 @@ async fn an_isolated_slot_stays_taken_until_its_slot_ended_the_run_and_its_stop(
     let _ = spawner.stop(SPAWNER_STOP_WAIT);
 }
 
+/// A run that ends with a result on a child that serves on: once its slot
+/// ended the run and waits for the next task on the same child, the slot is
+/// free, nothing is taken, and the task is not live.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_that_ended_on_a_child_that_serves_on_frees_its_slot() {
+    let ended = task(1, ExecutionClass::Isolated);
+    let script = format!(
+        "{}{}",
+        boot(&isolated_init()),
+        answer_runs(&[(&ended, vec![result_frame(&ended, 1)])], 1),
+    );
+    let spawner = Spawner::start().unwrap();
+    let (pool, board) = start_isolated(&spawner, 1, isolated_config(shell(&script)));
+    let child = serving(&board, 0).await;
+    until(
+        "the child waits for a task",
+        STATE_WAIT,
+        &[Shown::Board(&board)],
+        || pool.free_slots() == 1,
+    )
+    .await;
+
+    let end = submit_isolated(&pool, &ended, IsolatedDeadline::NoDeadline);
+    assert_eq!(
+        pool.taken().taken,
+        1,
+        "a submitted task takes its slot at once"
+    );
+    assert_eq!(answer_of(end).await, reported(1));
+    // The slot counts as free only once it waits for its next task again,
+    // which is after it ended the run.
+    until(
+        "the slot of the ended run waits for its next task",
+        STATE_WAIT,
+        &[Shown::Board(&board)],
+        || pool.free_slots() == 1,
+    )
+    .await;
+    assert_eq!(
+        serving_pid(&board, 0),
+        Some(child),
+        "the child that ran the task serves on"
+    );
+    assert_eq!(
+        pool.taken(),
+        PoolTaken::default(),
+        "a run that its slot ended on a child that serves on takes no slot and is not live"
+    );
+
+    let _ = pool.stop(Duration::from_secs(5)).await;
+    let _ = spawner.stop(SPAWNER_STOP_WAIT);
+}
+
 /// The kill of a stopped run: the slot drops the run's dispatch and kills
 /// the child, but the exit of the child is held back (the kill is not
 /// delivered yet). The task stays taken and live in the pool, also with no
@@ -257,7 +313,8 @@ async fn a_killed_run_stays_live_until_its_childs_exit_is_seen() {
 
 /// A stopped run whose child reports that the body left work on its loop:
 /// the end is written, and the slot retires the child, which runs that work
-/// until it exits. The task stays taken and live until the exit is seen.
+/// until it exits. The task stays taken and live while the slot retires the
+/// child, until the exit is seen.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stopped_run_that_left_work_stays_live_until_the_retired_child_exits() {
     let left_work = task(1, ExecutionClass::Isolated);
@@ -301,6 +358,21 @@ async fn a_stopped_run_that_left_work_stays_live_until_the_retired_child_exits()
         answer_of(end).await,
         AttemptEnd::ClaimLost(LostClaimEnd::ReportedByChild { .. })
     ));
+    // The slot answers the task before it leaves its serve loop: the pool
+    // is read once the slot retires the child, past the end of the run. The
+    // child exits by itself only `LEFT_WORK_RUNS_S` after its report.
+    until(
+        "the slot retires the child that runs the work that the task left",
+        STATE_WAIT,
+        &[Shown::Board(&board)],
+        || {
+            matches!(
+                board.phases_of(ExecutionClass::Isolated).as_slice(),
+                [SlotPhase::Retiring]
+            )
+        },
+    )
+    .await;
     assert_eq!(
         pool.taken(),
         PoolTaken {
