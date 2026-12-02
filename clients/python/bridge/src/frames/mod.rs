@@ -208,10 +208,43 @@ fn encode_child_frame(py: Python<'_>, frame: ChildFrameArgument<'_>) -> PyResult
 /// What one write of a child frame ended with.
 enum FrameWrite {
     Written,
-    /// A write failed: the worker closed its end of the channel, or the
-    /// channel is broken.
+    /// The worker closed its end of the channel: the write failed with a
+    /// broken pipe or a reset connection, or the channel took no byte.
     ParentGone,
+    /// The write found no room (`EAGAIN`): the channel is not blocking.
+    /// That is a defect of the caller, not a closed channel.
+    ChannelNotBlocking,
+    /// The write failed with an error of the operating system that no other
+    /// outcome names.
+    Failed {
+        errno: i32,
+    },
     TooLarge(FrameEncodeError),
+}
+
+/// A write that failed with an error of the operating system that no other
+/// outcome of `write_child_frame` names. Nothing says how much of the frame
+/// reached the channel.
+#[pyclass(module = "horsies._core", frozen, get_all)]
+pub struct FrameWriteFailed {
+    /// The `errno` of the failed write.
+    errno: i32,
+}
+
+/// The outcome of one failed write, from its error.
+fn classify_write_error(error: &io::Error) -> FrameWrite {
+    match error.kind() {
+        ErrorKind::BrokenPipe | ErrorKind::ConnectionReset | ErrorKind::WriteZero => {
+            FrameWrite::ParentGone
+        }
+        ErrorKind::WouldBlock => FrameWrite::ChannelNotBlocking,
+        _ => match error.raw_os_error() {
+            Some(errno) => FrameWrite::Failed { errno },
+            // Every error of `write_parts` is an error of the operating
+            // system, except the zero write that is matched above.
+            None => unreachable!("a write failed without an errno: {error}"),
+        },
+    }
 }
 
 /// Write `head` and then `body` to `sink` in as few writes as the sink
@@ -239,23 +272,36 @@ fn write_frame(fd: RawFd, frame: &ChildFrame) -> FrameWrite {
         Ok(encoded) => encoded,
         Err(error) => return FrameWrite::TooLarge(error),
     };
-    // SAFETY: the caller passes the descriptor of a socket that it keeps
-    // open for the whole call. `ManuallyDrop` leaves the descriptor open:
+    // SAFETY: `File::from_raw_fd` needs an open descriptor that nothing
+    // else closes during the call. The caller passes the descriptor of a
+    // socket that it keeps open for the whole call, and `write_child_frame`
+    // refuses a negative number. `ManuallyDrop` leaves the descriptor open:
     // this call only writes to it.
+    //
+    // The write is `writev(2)`, which does not set `MSG_NOSIGNAL`. A write
+    // to a closed channel ends as `ParentGone` only while the process
+    // ignores `SIGPIPE`, as Python does from its start. Task code that
+    // restores the default action of `SIGPIPE` makes the same write kill the
+    // child with the signal; the parent sees a child that ended on a signal.
     let channel = ManuallyDrop::new(unsafe { File::from_raw_fd(fd) });
     match write_parts(&*channel, encoded.head(), encoded.body()) {
         Ok(()) => FrameWrite::Written,
-        Err(_) => FrameWrite::ParentGone,
+        Err(error) => classify_write_error(&error),
     }
 }
 
 /// Write a child frame to the descriptor `fd` of the channel to the worker
-/// parent, with the GIL released: `'WRITTEN'`; `'PARENT_GONE'` when a write
-/// failed; `FrameTooLarge` when its metadata or its result is over a bound
-/// of the header (nothing is written then). `fd` must be an open, blocking
-/// descriptor that the caller keeps open for the call; the call writes to it
-/// and never closes it. The text of a result is written from the `str` that
-/// holds it: no copy of it is made, in Python or in Rust.
+/// parent, with the GIL released: `'WRITTEN'`; `'PARENT_GONE'` when the
+/// worker closed its end (broken pipe, reset connection, a zero write);
+/// `'CHANNEL_NOT_BLOCKING'` when the write found no room, so the descriptor
+/// is not blocking (a defect of the caller); `FrameWriteFailed` with the
+/// `errno` of any other failed write; `FrameTooLarge` when its metadata or
+/// its result is over a bound of the header (nothing is written then). A
+/// failed write may have written part of the frame. `fd` must be an open,
+/// blocking descriptor that the caller keeps open for the call; the call
+/// writes to it and never closes it. The text of a result is written from the `str` that
+/// holds it: an ASCII text is not copied, in Python or in Rust; any other text
+/// has one UTF-8 copy, made by the `str` and kept with it.
 ///
 /// Raises `ValueError` for a negative `fd`. Not atomic across threads: one
 /// thread writes to a channel at a time (the frame writer).
@@ -275,6 +321,8 @@ fn write_child_frame(
     match written {
         FrameWrite::Written => "WRITTEN".into_py_any(py),
         FrameWrite::ParentGone => "PARENT_GONE".into_py_any(py),
+        FrameWrite::ChannelNotBlocking => "CHANNEL_NOT_BLOCKING".into_py_any(py),
+        FrameWrite::Failed { errno } => FrameWriteFailed { errno }.into_py_any(py),
         FrameWrite::TooLarge(error) => FrameTooLarge::of(error).into_py_any(py),
     }
 }
@@ -385,6 +433,7 @@ pub fn add_frames(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<ProtocolNumbers>()?;
     module.add_class::<FrameOverBoundRecord>()?;
     module.add_class::<FrameTooLarge>()?;
+    module.add_class::<FrameWriteFailed>()?;
     module.add_class::<FrameReaderHandle>()?;
     module.add_class::<link::ChildFrameLinkHandle>()?;
     module.add_function(wrap_pyfunction!(protocol_numbers, module)?)?;

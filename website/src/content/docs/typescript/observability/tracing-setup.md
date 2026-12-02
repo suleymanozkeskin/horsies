@@ -118,8 +118,9 @@ The body runs inside its attempt span. A span that the body opens nests under it
 | A thrown value | The value is recorded on the span; ERROR, `error.type` = the stored code |
 | The deadline of the run | ERROR, `error.type` = `TASK_TIMEOUT` |
 | An operator cancel | ERROR, `error.type` = `TASK_CANCELLED` |
+| The loss of the claim of the run | ERROR, `error.type` = `CLAIM_LOST` |
 
-- The span ends at the core's end of the body. In a `SHARED_ASYNC` child, the core ends a run at its deadline or at an operator cancel while the body can run on. The span ends there, so a body that never settles still gets its span.
+- The span ends at the core's end of the body. In a `SHARED_ASYNC` child, the core ends a run at its deadline, at an operator cancel or at the loss of its claim while the body can run on. The span ends there, so a body that never settles still gets its span.
 - In a seat isolate, the span ends at the settle of the run. A sync body that holds its isolate past its deadline ends its span at that settle.
 - A body that does not start gets no span.
 - The attributes are those of [Attributes](/horsies/observability/tracing/#attributes). `horsies.task.execution` is `ISOLATED`, `SHARED_ASYNC` or `SHARED_THREAD`.

@@ -524,7 +524,7 @@ const START_WORKFLOW_OUTCOME: &str =
     "WorkflowStarted | WorkflowExists | WorkflowStartIdConflict | \
      WorkflowStartCommandConflict | WorkflowStartEnqueueFailed | \
      WorkflowStartReleaseLineNewer | WorkflowStartReleaseLineSuperseded | \
-     WorkflowStartReleaseLineNotYetAdvanced";
+     WorkflowStartReleaseLineNotYetAdvanced | WorkflowStartReleaseLineMigrationFailed";
 const START_WORKFLOW_PARAMETERS: &[StubParameter] =
     &[positional("request", "WorkflowStartRequest")];
 const REGISTER_CHILD_SPEC_SOURCE_PARAMETERS: &[StubParameter] = &[positional(
@@ -4104,6 +4104,13 @@ const FRAME_CLASSES: &[StubClass] = &[
         methods: &[],
     },
     StubClass {
+        name: "FrameWriteFailed",
+        doc: "A write of a child frame that failed with an error of the operating system that no other\noutcome of write_child_frame names. Part of the frame may have reached the channel.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("errno", "int")],
+        methods: &[],
+    },
+    StubClass {
         name: "ProtocolNumbers",
         doc: "The protocol version, the exit codes of a child, the spawn request byte, and the bounds\nthat a child applies before it builds a frame: the names of a report of left work, the\nbytes of a body, the handlers of a handler child and the characters of a handler name.",
         constructor: Constructor::NoConstructor,
@@ -4372,7 +4379,7 @@ const WORKER_BOOT_CAUSE: &str = "Literal['SCHEMA_REFUSED', 'CLIENT_FAMILY_REFUSE
      'DATABASE_REFUSED', 'BOOT_ATTEMPTS_EXHAUSTED', 'CHILD_HOOK_FAILED', 'PRELOAD_REFUSED', \
      'BASELINE_OVER_LIMIT', 'PLACEMENT_REFUSED', 'SPAWNER_START_FAILED', 'CONFIG_REFUSED', \
      'LISTENER_REFUSED', 'RELEASE_LINE_NEWER', 'RELEASE_LINE_SUPERSEDED', \
-     'RELEASE_LINE_NOT_YET_ADVANCED']";
+     'RELEASE_LINE_NOT_YET_ADVANCED', 'RELEASE_LINE_MIGRATION_FAILED']";
 const WORKER_FAIL_CAUSE: &str = "Literal['SERVICE_LOOP_DIED', 'RUNNER_HEARTBEAT_LOST', \
      'POOL_FAILED', 'BASELINE_OVER_LIMIT', 'CLAIM_FAILED', 'RELEASE_LINE_NOT_YET_ADVANCED']";
 const SUPERSEDED_REASON: &str = "Literal['ADVANCE_REQUESTED', 'ADVANCED_WHILE_RUNNING']";
@@ -4615,8 +4622,8 @@ const FUNCTIONS: &[StubFunction] = &[
     StubFunction {
         name: "write_child_frame",
         parameters: &[positional("fd", "int"), positional("frame", "ReadyFrame | BootFailedFrame | ResultFrame | BodyReturnedFrame | LeftWorkEndedFrame | LeftWorkStuckFrame | SharedResultFrame | DeadlineFiredFrame | SecondCancelFrame | CancelFiredFrame | RunCancelledFrame | RunStuckFrame | LeftoverCancelFrame | LeftoverStuckFrame | LoopBlockedFrame | HandlerStatsFrame")],
-        returns: TypeText::Plain("Literal['WRITTEN', 'PARENT_GONE'] | FrameTooLarge"),
-        doc: "Write a child frame to the descriptor fd of the channel to the worker parent, with the GIL\nreleased: 'WRITTEN', 'PARENT_GONE' when a write failed, or FrameTooLarge when the frame is\nover a bound of the header (nothing is written then). fd must be an open, blocking\ndescriptor that the caller keeps open; the call never closes it. The text of a result is\nwritten from the str that holds it: no copy of it is made. Raises ValueError for a negative\nfd.",
+        returns: TypeText::Plain("Literal['WRITTEN', 'PARENT_GONE', 'CHANNEL_NOT_BLOCKING'] | FrameWriteFailed | FrameTooLarge"),
+        doc: "Write a child frame to the descriptor fd of the channel to the worker parent, with the GIL\nreleased: 'WRITTEN'; 'PARENT_GONE' when the worker closed its end (broken pipe, reset\nconnection, zero write); 'CHANNEL_NOT_BLOCKING' when the write found no room, so fd is\nnot blocking (a defect of the caller); FrameWriteFailed with the errno of any other failed\nwrite; or FrameTooLarge when the frame is over a bound of the header (nothing is written\nthen). A failed write may have written part of the frame. fd must be an open, blocking\ndescriptor that the caller keeps open; the call never closes it. The text of a result is\nwritten from the str that holds it: an ASCII text is not copied, any other text has one\nUTF-8 copy that the str keeps. Raises ValueError for a negative fd.",
     },
     StubFunction {
         name: "build_encode_plan",
@@ -4782,6 +4789,7 @@ const IMPORTS: &[StubImport] = &[
             "WorkflowStartCommandConflict",
             "WorkflowStartEnqueueFailed",
             "WorkflowStartIdConflict",
+            "WorkflowStartReleaseLineMigrationFailed",
             "WorkflowStartReleaseLineNewer",
             "WorkflowStartReleaseLineNotYetAdvanced",
             "WorkflowStartReleaseLineSuperseded",

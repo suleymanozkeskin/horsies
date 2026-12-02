@@ -232,7 +232,7 @@ describe("sync and async bodies, the loop marks, the observer", () => {
 
     assert.deepEqual(timedOut.observation.ends, [{ kind: "timedOut" }]);
     assert.deepEqual(cancelled.observation.ends, [{ kind: "cancelled" }]);
-    assert.deepEqual(lost.observation.ends, [{ kind: "cancelled" }]);
+    assert.deepEqual(lost.observation.ends, [{ kind: "claimLost" }]);
     assert.deepEqual(returned.observation.ends, [{ kind: "returned" }]);
   });
 });

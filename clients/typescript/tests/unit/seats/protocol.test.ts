@@ -114,6 +114,8 @@ describe("the messages of the main thread", () => {
     bodyEndedMessage(5n, { kind: "returned" }),
     bodyEndedMessage(6n, { kind: "failed", code: "TOO_BIG" }),
     bodyEndedMessage(7n, { kind: "timedOut" }),
+    bodyEndedMessage(8n, { kind: "cancelled" }),
+    bodyEndedMessage(9n, { kind: "claimLost" }),
     replyMessage(3, {
       kind: "reply",
       reply: { area: "facades", reply: { envelope: { kind: "value", value: { kind: "json", text: "[]" } } } },

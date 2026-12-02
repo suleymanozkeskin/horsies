@@ -276,7 +276,8 @@ class LoopWatchdog(ExcludedSpans):
         self._samples: _BlockSamples = _NoSample()
         self._loop_thread_id = threading.get_ident()
         self._stopped = threading.Event()
-        self._tick: asyncio.TimerHandle = loop.call_later(LOOP_TURN_TICK_S, self._turn)
+        # Set by ``start``: no timer runs on the loop before it.
+        self._tick: asyncio.TimerHandle | None = None
         self._thread = threading.Thread(
             target=self._watch,
             name='horsies-loop-watchdog',
@@ -286,10 +287,11 @@ class LoopWatchdog(ExcludedSpans):
     def start(self) -> Result[None, BootFailedFrame]:
         """Start the thread. ``Err``: the OS refused it (``ThreadStartRefused``)."""
         self._begin_turn()
+        self._tick = self._loop.call_later(LOOP_TURN_TICK_S, self._turn)
         try:
             self._thread.start()
         except RuntimeError as exc:
-            self._tick.cancel()
+            self._cancel_tick()
             return Err(
                 boot_failed_frame(ThreadStartRefused(), type(exc).__name__, str(exc)),
             )
@@ -297,10 +299,19 @@ class LoopWatchdog(ExcludedSpans):
 
     def stop(self) -> None:
         """End the timer and the thread, bounded by ``WATCHDOG_STOP_WAIT_S``."""
-        self._tick.cancel()
+        self._cancel_tick()
         self._stopped.set()
         if self._thread.is_alive():
             self._thread.join(WATCHDOG_STOP_WAIT_S)
+
+    def _cancel_tick(self) -> None:
+        match self._tick:
+            case asyncio.TimerHandle() as tick:
+                tick.cancel()
+            case None:
+                pass
+            case _ as unreachable:
+                assert_never(unreachable)
 
     @contextmanager
     def excluded(self) -> Iterator[None]:
@@ -378,9 +389,15 @@ class LoopWatchdog(ExcludedSpans):
     def _poll(self) -> _Block | _NoBlock:
         """One look at the record of the loop. Takes a sample of the task
         that runs when the time charged to task code is past
-        ``CULPRIT_SAMPLE_AFTER_MS`` and no span is open (also at a block).
-        ``_Block``: the charged time is at the limit."""
+        ``CULPRIT_SAMPLE_AFTER_MS`` and no span is open (also at a block). Drops
+        the samples of an earlier turn. ``_Block``: the charged time is at the limit."""
         measure = self._measure
+        if measure.turn != self._samples_of_turn:
+            # The samples belong to an earlier turn: a block of this turn
+            # must not name their run, also when no sample is taken now
+            # (a span is open).
+            self._samples_of_turn = measure.turn
+            self._samples = _NoSample()
         charged_ms = measure.charged_ms(self._clock())
         match measure.span:
             case _OpenSpan():

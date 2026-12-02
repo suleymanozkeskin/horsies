@@ -17,6 +17,7 @@ from horsies import (
     TaskSendIdempotencyKeyConflict,
     TaskSendPayloadMismatch,
     TaskSendPayloadTooLarge,
+    TaskSendReleaseLineMigrationFailed,
     TaskSendReleaseLineNewer,
     TaskSendReleaseLineNotYetAdvanced,
     TaskSendReleaseLineSuperseded,
@@ -38,12 +39,14 @@ def sync_resends(
     line_not_yet_advanced: TaskSendReleaseLineNotYetAdvanced,
     line_newer: TaskSendReleaseLineNewer,
     line_superseded: TaskSendReleaseLineSuperseded,
+    line_migration_failed: TaskSendReleaseLineMigrationFailed,
 ) -> None:
     _ = task.resend(enqueue_failed)
     _ = task.resend(async_context)
     _ = task.resend(line_not_yet_advanced)
     _ = task.resend(line_newer)  # pyright: ignore[reportArgumentType]
     _ = task.resend(line_superseded)  # pyright: ignore[reportArgumentType]
+    _ = task.resend(line_migration_failed)  # pyright: ignore[reportArgumentType]
     _ = task.resend(key_conflict)  # pyright: ignore[reportArgumentType]
     _ = task.resend(suppressed)  # pyright: ignore[reportArgumentType]
     _ = task.resend(validation_failed)  # pyright: ignore[reportArgumentType]

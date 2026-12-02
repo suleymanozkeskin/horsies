@@ -266,8 +266,7 @@ def _validated_and_dumped(
     adapter = _get_adapter(expected_type)
     validated = _validate_input(adapter, value, location)
     dumped_json = cast(Json, _dump(adapter, validated, 'json', location))
-    with spans.excluded():
-        _scan_dumped_wire(adapter, validated, dumped_json, expected_type, location)
+    _scan_dumped_wire(adapter, validated, dumped_json, expected_type, location, spans)
     return validated, dumped_json
 
 
@@ -277,27 +276,34 @@ def _scan_dumped_wire(
     dumped_json: Json,
     expected_type: TypeAnnotation,
     location: tuple[str, ...],
+    spans: ExcludedSpans,
 ) -> None:
     """The scans of the wire form of a value: no non-finite float and no lone
     surrogate (`_scan_wire_json`), and no reserved key. A second dump (mode
     'python') runs only when a key holds U+FFFD, as `encode_value` says.
 
+    Each scan runs inside `spans.excluded()`. The second dump can run task
+    code (a serializer), so it runs outside a span.
+
     Raises:
         StrictJsonError: as `encode_value`.
         ValueValidationError: when the second dump fails, as `encode_value`.
     """
-    if _scan_wire_json(dumped_json, location):
-        _ = _scan_wire_json(
-            _dump(adapter, validated, 'python', location), location,
-        )
-    if _is_task_error_type(expected_type):
-        # TaskError's own `code` field legitimately emits
-        # `{"__builtin_task_code__": "..."}` for built-in codes.
-        # Path-aware allowance: scan only the user-controlled fields
-        # (`data`, `exception`, `message`) and skip `code`.
-        _scan_task_error_user_fields(dumped_json)
-    else:
-        _scan_reserved_keys(dumped_json)
+    with spans.excluded():
+        key_holds_replacement = _scan_wire_json(dumped_json, location)
+    if key_holds_replacement:
+        dumped_python = _dump(adapter, validated, 'python', location)
+        with spans.excluded():
+            _ = _scan_wire_json(dumped_python, location)
+    with spans.excluded():
+        if _is_task_error_type(expected_type):
+            # TaskError's own `code` field legitimately emits
+            # `{"__builtin_task_code__": "..."}` for built-in codes.
+            # Path-aware allowance: scan only the user-controlled fields
+            # (`data`, `exception`, `message`) and skip `code`.
+            _scan_task_error_user_fields(dumped_json)
+        else:
+            _scan_reserved_keys(dumped_json)
 
 
 @dataclass(frozen=True, slots=True)

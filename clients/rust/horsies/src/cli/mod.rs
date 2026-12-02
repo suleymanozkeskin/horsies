@@ -533,6 +533,13 @@ mod tests {
                 1,
             ),
             (
+                Err(WorkerRunError::BootFailed {
+                    cause: WorkerBootCause::ReleaseLineMigrationFailed,
+                    message: String::new(),
+                }),
+                1,
+            ),
+            (
                 Err(WorkerRunError::Failed {
                     cause: WorkerFailCause::ClaimFailed,
                     message: String::new(),

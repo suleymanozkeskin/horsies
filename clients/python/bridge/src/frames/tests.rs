@@ -1077,11 +1077,11 @@ const MEMORY_TEST_HELPERS: &CStr = c"import sys
 task_id = uuid.UUID('0190f2d8-7c1e-7a3b-9f00-000000000001')
 started_at = datetime.datetime(2026, 11, 17, 10, 0, 1, tzinfo=datetime.UTC)
 
-def result_frame(chars):
+def result_frame(chars, char='x'):
     return core.SharedResultFrame(
         dispatch=3,
         task_id=task_id,
-        end=core.TaskResult(envelope='x' * chars),
+        end=core.TaskResult(envelope=char * chars),
         started_at=started_at,
         rss_mb=12.0,
         child='SERVES_ON',
@@ -1255,4 +1255,91 @@ else:
         .map(drop)
     })
     .expect("the closed channel and the bad descriptor are reported");
+}
+
+/// A result text with characters of one, two, three and four UTF-8 bytes,
+/// and with a NUL, is written byte for byte as `encode_child_frame` gives it.
+/// A text with a lone surrogate cannot be framed: the frame raises
+/// `UnicodeEncodeError` where it is built.
+#[test]
+fn write_child_frame_writes_a_text_that_is_not_ascii_byte_for_byte() {
+    Python::initialize();
+    Python::attach(|py| {
+        run_python(
+            py,
+            &with_write_helpers(
+                "for char in ('\\u00e9', '\\u20ac', '\\U0001F600', '\\x00'):
+    frame = result_frame(1024 * 1024, char)
+    expected = core.encode_child_frame(frame)
+    here, there = socket.socketpair()
+    thread, received = read_all(there, len(expected))
+    outcome = core.write_child_frame(here.fileno(), frame)
+    thread.join()
+    assert outcome == 'WRITTEN', (char, outcome)
+    assert b''.join(received) == expected, char
+    here.close()
+    there.close()
+try:
+    result_frame(4, '\\ud800')
+except UnicodeEncodeError:
+    pass
+else:
+    raise AssertionError('a lone surrogate must not frame')
+",
+            ),
+            &[],
+        )
+        .map(drop)
+    })
+    .expect("every text arrives as encoded");
+}
+
+/// A descriptor that is not blocking, with a frame larger than the buffer
+/// of the socket and nobody reading, gives `'CHANNEL_NOT_BLOCKING'`: it is
+/// not `'PARENT_GONE'`.
+#[test]
+fn write_child_frame_reports_a_channel_that_is_not_blocking() {
+    Python::initialize();
+    Python::attach(|py| {
+        run_python(
+            py,
+            &with_write_helpers(
+                "here, there = socket.socketpair()
+here.setblocking(False)
+outcome = core.write_child_frame(here.fileno(), result_frame(8 * 1024 * 1024))
+assert outcome == 'CHANNEL_NOT_BLOCKING', outcome
+",
+            ),
+            &[],
+        )
+        .map(drop)
+    })
+    .expect("a descriptor that is not blocking is named");
+}
+
+/// A write that fails for a reason other than a closed channel (here
+/// `EBADF`, a descriptor open for reading only) gives `FrameWriteFailed`
+/// with its `errno`.
+#[test]
+fn write_child_frame_reports_the_errno_of_any_other_failed_write() {
+    Python::initialize();
+    Python::attach(|py| {
+        run_python(
+            py,
+            &with_write_helpers(
+                "import errno, os
+fd = os.open('/dev/null', os.O_RDONLY)
+try:
+    outcome = core.write_child_frame(fd, result_frame(16))
+finally:
+    os.close(fd)
+assert isinstance(outcome, core.FrameWriteFailed), outcome
+assert outcome.errno == errno.EBADF, outcome.errno
+",
+            ),
+            &[],
+        )
+        .map(drop)
+    })
+    .expect("the errno of the failed write is reported");
 }

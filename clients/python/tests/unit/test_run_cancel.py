@@ -37,6 +37,7 @@ from horsies.core.app import Horsies
 from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.tasks import TaskError
+from horsies.core.telemetry.attempt_span import BodyFirst, ParentStopFirst
 from horsies.core.types.result import Ok, Result
 from horsies.core.worker import child_main, child_runner
 from horsies.core.worker.child_frames import (
@@ -65,6 +66,7 @@ from horsies.core.worker.run_cancel import (
     EndCancelled,
     EndNotCancelled,
     IsolatedRuns,
+    NoParentStop,
     NotThisRun,
     RunCancel,
     SkipTheBody,
@@ -355,6 +357,35 @@ class TestThePhasesOfARun:
         )
         cancel.end_body()
         assert cancel.fix_end() == EndCancelled(body=CancelledBody.RAN)
+
+    def test_the_parent_stop_is_the_recorded_cause_of_the_parent(self) -> None:
+        not_requested = RunCancel()
+        deadline = RunCancel()
+        _ = deadline.request_deadline()
+        operator = RunCancel()
+        _ = operator.request_stop(CancelCause.OPERATOR)
+        lost = RunCancel()
+        _ = lost.request_stop(CancelCause.CLAIM_LOST)
+
+        assert not_requested.parent_stop() == NoParentStop()
+        assert deadline.parent_stop() == NoParentStop()
+        assert operator.parent_stop() is CancelCause.OPERATOR
+        assert lost.parent_stop() is CancelCause.CLAIM_LOST
+
+    def test_the_isolated_order_is_the_stop_of_the_parent_with_its_cause(self) -> None:
+        not_requested = RunCancel()
+        operator = RunCancel()
+        _ = operator.request_stop(CancelCause.OPERATOR)
+        lost = RunCancel()
+        _ = lost.request_stop(CancelCause.CLAIM_LOST)
+
+        assert child_runner._isolated_order(not_requested) == BodyFirst()
+        assert child_runner._isolated_order(operator) == ParentStopFirst(
+            cause=CancelCause.OPERATOR,
+        )
+        assert child_runner._isolated_order(lost) == ParentStopFirst(
+            cause=CancelCause.CLAIM_LOST,
+        )
 
     def test_a_lost_claim_before_the_body_skips_the_body(self) -> None:
         cancel = RunCancel()

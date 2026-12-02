@@ -65,6 +65,7 @@ impl StartFailureKind {
             | BrokerError::ReleaseLine(_)
             | BrokerError::ReleaseLineChanged
             | BrokerError::ReleaseLineNotYetAdvanced { .. }
+            | BrokerError::ReleaseLineMigrationFailed(_)
             | BrokerError::ClientFamilyMismatch { .. }
             | BrokerError::UnknownStoredFamily(_)
             | BrokerError::SchemaRefused(_)

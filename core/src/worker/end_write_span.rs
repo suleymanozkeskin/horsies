@@ -299,13 +299,25 @@ pub(crate) struct EndSend {
     pub(crate) span_left: Duration,
 }
 
-/// A send that failed and is sent again after `wait`.
+/// Where the wait after a failed send ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WaitEnd {
+    /// Before the span end: a timed send follows the wait.
+    BeforeSpanEnd,
+    /// At the span end: no timed send follows. Only a confirmation of the
+    /// liveness lock after a loss, which wakes the wait, can bring a send.
+    AtSpanEnd,
+}
+
+/// A send that failed and is sent again after `wait`, or not sent again
+/// when `wait_end` is [`WaitEnd::AtSpanEnd`] and no wake comes.
 #[derive(Debug)]
 pub(crate) struct SendAgain<'a> {
     /// The sends of the stage so far, the failed one included.
     pub(crate) sends: u32,
     pub(crate) error: &'a FinalizeError,
     pub(crate) wait: Duration,
+    pub(crate) wait_end: WaitEnd,
 }
 
 /// The sends of an end so far, every one failed with an error that may
@@ -370,6 +382,14 @@ pub(crate) fn wait_within_span(backoff: Duration, time_left: Duration) -> Durati
     match time_left >= END_SEND_FIRST_WAIT.saturating_mul(2) {
         true => backoff.min(time_left / 2),
         false => backoff.min(time_left),
+    }
+}
+
+/// Where a `wait` ends, with `time_left` in the span at its start. Pure.
+pub(crate) fn wait_end_of(wait: Duration, time_left: Duration) -> WaitEnd {
+    match wait >= time_left {
+        true => WaitEnd::AtSpanEnd,
+        false => WaitEnd::BeforeSpanEnd,
     }
 }
 
@@ -477,6 +497,8 @@ struct WaitBeforeNextSend<'a> {
     /// [`FailedSinceRegain::wait`] within the time left in the span
     /// ([`wait_within_span`]).
     wait: Duration,
+    /// Where `wait` ends ([`wait_end_of`]).
+    wait_end: WaitEnd,
     /// Completes at the first wake of a confirmation after a loss after the
     /// listener was made, before the read.
     woken: Notified<'a>,
@@ -495,9 +517,11 @@ impl<'a> WaitBeforeNextSend<'a> {
     ) -> WaitBeforeNextSend<'a> {
         let woken = wake.lock_regained();
         let since_regain = since_regain.after_failed_send(wake.last_lock_regain());
+        let wait = wait_within_span(since_regain.wait(), time_left);
         WaitBeforeNextSend {
             since_regain,
-            wait: wait_within_span(since_regain.wait(), time_left),
+            wait,
+            wait_end: wait_end_of(wait, time_left),
             woken,
             wake,
         }
@@ -510,6 +534,7 @@ impl<'a> WaitBeforeNextSend<'a> {
             sends,
             error,
             wait: self.wait,
+            wait_end: self.wait_end,
         }
     }
 
@@ -528,6 +553,7 @@ impl<'a> WaitBeforeNextSend<'a> {
         let WaitBeforeNextSend {
             since_regain,
             wait,
+            wait_end: _,
             woken,
             wake,
         } = self;

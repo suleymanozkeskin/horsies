@@ -22,10 +22,10 @@ raises later is logged once per process. A span covers what the body of the
 run returned, or the timeout of a run whose deadline came first in its
 child: each body place gives the order of the two (`BodyEndOrder`), read
 when the steps return, and a `DeadlineFirst` ends the span with
-`RunTimedOut` (`TASK_TIMEOUT`), the end that the child reports. An
-`ParentStopFirst` ends it with `RunCancelledByOperator`
-(`TASK_CANCELLED`): the parent stopped the run while the steps ran (an
-operator cancel, or a lost claim). A
+`RunTimedOut` (`TASK_TIMEOUT`), the end that the child reports. A
+`ParentStopFirst` (the parent stopped the run while the steps ran) ends it
+with its cause: `RunCancelledByOperator` (`TASK_CANCELLED`) for an operator
+cancel, `ClaimLost` (`CLAIM_LOST`) for a lost claim. A
 run that the worker ends (an isolated timeout, a kill, a lost child) is not
 ended here: the handler child of the worker makes its span.
 
@@ -55,7 +55,9 @@ from horsies.core.logging import (
 )
 from horsies.core.models.tasks import Execution
 from horsies.core.models.tracing import NoTracing, OtelTracing
+from horsies.core.task_runtime import CancelCause
 from horsies.core.worker.child_frames import RunTrace
+from horsies.core.worker.run_cancel import ParentStopCause
 from horsies.core.worker.run_return import (
     BodyInterrupted,
     EncodedResult,
@@ -123,8 +125,24 @@ class RunCancelledByOperator:
 RUN_CANCELLED_BY_OPERATOR: Final = RunCancelledByOperator()
 """The end of the span of a run that an operator cancelled."""
 
+
+@dataclass(frozen=True, slots=True)
+class ClaimLost:
+    """The claim of the run was lost while its steps ran (recovery or
+    another worker took the task): the worker stopped the run, this attempt
+    records no outcome, and what the body returned is dropped."""
+
+
+RUN_CLAIM_LOST: Final = ClaimLost()
+"""The end of the span of a run whose claim was lost."""
+
 type AttemptEnd = (
-    ResultOutcome | BodyInterrupted | RunTimedOut | RunCancelledByOperator | ScopeRaised
+    ResultOutcome
+    | BodyInterrupted
+    | RunTimedOut
+    | RunCancelledByOperator
+    | ClaimLost
+    | ScopeRaised
 )
 """How the steps of a run ended, for its span."""
 
@@ -144,8 +162,11 @@ class BodyFirst:
 
 @dataclass(frozen=True, slots=True)
 class ParentStopFirst:
-    """A stop that the parent sent (an operator cancel, or a lost claim)
-    reached the run before its steps returned: the run ends cancelled."""
+    """A stop that the parent sent reached the run before its steps
+    returned. ``cause`` is an operator cancel (the run ends cancelled) or a
+    lost claim (the attempt records no outcome)."""
+
+    cause: ParentStopCause
 
 
 type BodyEndOrder = DeadlineFirst | BodyFirst | ParentStopFirst
@@ -426,10 +447,22 @@ def _span_end(ran: EncodedResult | BodyInterrupted, order: BodyEndOrder) -> Atte
     match order:
         case DeadlineFirst():
             return RUN_TIMED_OUT
-        case ParentStopFirst():
-            return RUN_CANCELLED_BY_OPERATOR
+        case ParentStopFirst(cause=cause):
+            return _end_at_parent_stop(cause)
         case BodyFirst():
             return _end_of(ran)
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def _end_at_parent_stop(cause: ParentStopCause) -> RunCancelledByOperator | ClaimLost:
+    """The end of a span whose run the parent stopped for ``cause`` before
+    its steps returned. Pure."""
+    match cause:
+        case CancelCause.OPERATOR:
+            return RUN_CANCELLED_BY_OPERATOR
+        case CancelCause.CLAIM_LOST:
+            return RUN_CLAIM_LOST
         case _ as unreachable:
             assert_never(unreachable)
 

@@ -52,6 +52,7 @@ from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.tasks import Execution, TaskError
 from horsies.core.models.tracing import ChildOfSend, LinkedToSend
+from horsies.core.task_runtime import CancelCause
 from horsies.core.telemetry import attempt_otel, attempt_span
 from horsies.core.telemetry.attempt_otel import OtelAttemptRecorder
 from horsies.core.telemetry.attempt_span import (
@@ -60,6 +61,7 @@ from horsies.core.telemetry.attempt_span import (
     AttemptSubject,
     BodyEndOrder,
     BodyFirst,
+    ClaimLost,
     DeadlineFirst,
     FlushNotConfirmed,
     FlushRaised,
@@ -737,6 +739,8 @@ class TestTheEndOfEachOutcome:
                 ['exception'],
                 id='scope-raised',
             ),
+            pytest.param(RunCancelledByOperator(), 'TASK_CANCELLED', [], id='cancelled'),
+            pytest.param(ClaimLost(), 'CLAIM_LOST', [], id='claim-lost'),
         ],
     )
     def test_the_status_follows_the_end(
@@ -983,11 +987,32 @@ class TestTheOrderAtTheEndOfTheSteps:
         recorder = _EndRecorder()
         use_attempt_spans(OtelAttemptSpans(recorder=recorder))
         try:
-            returned = run_in_attempt_span(_subject(), _ok_steps, ParentStopFirst)
+            returned = run_in_attempt_span(
+                _subject(),
+                _ok_steps,
+                lambda: ParentStopFirst(cause=CancelCause.OPERATOR),
+            )
         finally:
             use_attempt_spans(NO_ATTEMPT_SPANS)
 
         assert recorder.ends == [RunCancelledByOperator()]
+        assert returned == ResultEnvelope('{"ok": 1}')
+
+    def test_a_lost_claim_that_came_first_ends_the_span_with_the_lost_claim(
+        self,
+    ) -> None:
+        recorder = _EndRecorder()
+        use_attempt_spans(OtelAttemptSpans(recorder=recorder))
+        try:
+            returned = run_in_attempt_span(
+                _subject(),
+                _ok_steps,
+                lambda: ParentStopFirst(cause=CancelCause.CLAIM_LOST),
+            )
+        finally:
+            use_attempt_spans(NO_ATTEMPT_SPANS)
+
+        assert recorder.ends == [ClaimLost()]
         assert returned == ResultEnvelope('{"ok": 1}')
 
     def test_steps_that_came_first_end_the_span_with_their_outcome(self) -> None:

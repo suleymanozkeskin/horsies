@@ -1,6 +1,7 @@
 /// Typed error types for PostgresBroker operations.
 ///
 /// Mirrors Python's `clients/python/horsies/core/brokers/result_types.py`.
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -8,8 +9,8 @@ use crate::broker::class_coverage::ClassReadRefused;
 use crate::broker::health::WorkerStateUnreadable;
 use crate::broker::process_listener::ListenError;
 use crate::broker::release_line::{
-    write_line_refusal, PastLine, RefusedWriteLine, ReleaseLine, ReleaseLineRefusal, StoredLine,
-    WriteLineRefusal,
+    write_line_refusal, PastLine, RefusedWriteLine, ReleaseLine, ReleaseLineMigrationFailed,
+    ReleaseLineRefusal, StoredLine, WriteLineRefusal,
 };
 use crate::broker::{BrokerError, EnqueueRefusal, EnqueueRefusalCause};
 use crate::core::codec::{check_json_text, StrictJsonError};
@@ -18,6 +19,7 @@ use crate::core::history::reads::detail::TaskAbsenceReason;
 use crate::core::{TaskInfo, TaskStatus};
 use crate::error_catalog::ErrorEnum;
 use crate::failure_cause::FailureCause;
+use crate::SqlStateCode;
 
 /// Categorized broker operation failure codes.
 ///
@@ -79,6 +81,10 @@ pub enum DatabaseErrorCode {
     /// An advance away from this build's release line runs; the call ran
     /// nothing (a schema install, a write). Not retryable for this build.
     ReleaseLineSuperseded,
+    /// The stored release line migrates, and records a migration of the
+    /// advance that failed for good; nothing was written. Not retryable
+    /// until an operator runs `horsies upgrade` again.
+    ReleaseLineMigrationFailed,
 }
 
 impl std::fmt::Display for DatabaseErrorCode {
@@ -377,6 +383,39 @@ pub enum DatabaseOperationError {
         #[error_slot(slot_type = "Int")]
         to_line: ReleaseLine,
     },
+    /// A migration of the advance that the stored release line runs failed for good. Nothing was written.
+    ///
+    /// ``from_line`` and ``to_line`` are the lines of the advance;
+    /// ``own_line`` is the release line of this build. The server refused
+    /// schema migration ``version`` with SQLSTATE ``sqlstate`` and the text
+    /// ``failure``; ``failed_at`` is the time of the record, in UTC, as text.
+    /// No worker tries the advance again while the record stands. The same
+    /// call is refused again until an operator fixes the cause and runs
+    /// ``horsies upgrade`` with a build of ``to_line``: its settle clears
+    /// the record.
+    #[error_class(
+        class = "DatabaseReleaseLineMigrationFailed",
+        code = "ReleaseLineMigrationFailed",
+        never_retryable
+    )]
+    ReleaseLineMigrationFailed {
+        #[error_slot(slot_type = "Str", hidden)]
+        message: String,
+        #[error_slot(slot_type = "Int")]
+        from_line: ReleaseLine,
+        #[error_slot(slot_type = "Int")]
+        to_line: ReleaseLine,
+        #[error_slot(slot_type = "Int")]
+        own_line: ReleaseLine,
+        #[error_slot(slot_type = "Int")]
+        version: i64,
+        #[error_slot(slot_type = "Str", display)]
+        sqlstate: SqlStateCode,
+        #[error_slot(slot_type = "Str")]
+        failure: String,
+        #[error_slot(slot_type = "Str", display)]
+        failed_at: DateTime<Utc>,
+    },
 }
 
 impl From<DatabaseOperationFailedCode> for DatabaseErrorCode {
@@ -407,7 +446,8 @@ impl DatabaseOperationError {
             | Self::WaitInsideTask { message }
             | Self::ReleaseLineNotYetAdvanced { message, .. }
             | Self::ReleaseLineNewer { message, .. }
-            | Self::ReleaseLineSuperseded { message, .. } => message,
+            | Self::ReleaseLineSuperseded { message, .. }
+            | Self::ReleaseLineMigrationFailed { message, .. } => message,
         }
     }
 
@@ -421,6 +461,7 @@ impl DatabaseOperationError {
             Self::ReleaseLineNotYetAdvanced { .. } => true,
             Self::ReleaseLineNewer { .. }
             | Self::ReleaseLineSuperseded { .. }
+            | Self::ReleaseLineMigrationFailed { .. }
             | Self::PayloadMismatch { .. }
             | Self::IdempotencyKeyConflict { .. }
             | Self::InvalidJsonPayload { .. }
@@ -456,7 +497,8 @@ impl DatabaseOperationError {
             | Self::WaitInsideTask { .. }
             | Self::ReleaseLineNotYetAdvanced { .. }
             | Self::ReleaseLineNewer { .. }
-            | Self::ReleaseLineSuperseded { .. } => FailureCause::PreconditionFailed,
+            | Self::ReleaseLineSuperseded { .. }
+            | Self::ReleaseLineMigrationFailed { .. } => FailureCause::PreconditionFailed,
         }
     }
 }
@@ -491,7 +533,8 @@ impl std::error::Error for DatabaseOperationError {
             | Self::WaitInsideTask { .. }
             | Self::ReleaseLineNotYetAdvanced { .. }
             | Self::ReleaseLineNewer { .. }
-            | Self::ReleaseLineSuperseded { .. } => None,
+            | Self::ReleaseLineSuperseded { .. }
+            | Self::ReleaseLineMigrationFailed { .. } => None,
         }
     }
 }
@@ -531,12 +574,19 @@ impl DatabaseOperationError {
     ///   ([`BrokerError::ReleaseLine`]): `RELEASE_LINE_NEWER`,
     ///   `RELEASE_LINE_NOT_YET_ADVANCED` or `RELEASE_LINE_SUPERSEDED`
     ///   ([`Self::release_line_install_refused`]).
+    /// - The stored release line records a failed migration of the advance
+    ///   ([`BrokerError::ReleaseLineMigrationFailed`]):
+    ///   `RELEASE_LINE_MIGRATION_FAILED`.
     /// - Every other error, the refusals of the write fence included (the
     ///   install sends no producer write): `SCHEMA_INIT_FAILED`
     ///   ([`Self::schema_init_failed`]).
     pub(crate) fn schema_install_failed(error: BrokerError) -> Self {
         match error {
             BrokerError::ReleaseLine(refusal) => Self::release_line_install_refused(refusal),
+            BrokerError::ReleaseLineMigrationFailed(failed) => Self::release_line_migration_failed(
+                format!("Schema install refused: {failed}"),
+                *failed,
+            ),
             BrokerError::InvalidWorkflowNodeStatus
             | BrokerError::IncompleteTaskHistoryCutover
             | BrokerError::Serialization(_)
@@ -591,6 +641,30 @@ impl DatabaseOperationError {
                 own_line,
                 to_line: to,
             },
+        }
+    }
+
+    /// `RELEASE_LINE_MIGRATION_FAILED` of the recorded failure `failed`,
+    /// with the message `message`. Pure.
+    fn release_line_migration_failed(message: String, failed: ReleaseLineMigrationFailed) -> Self {
+        let ReleaseLineMigrationFailed {
+            from,
+            to,
+            own_line,
+            version,
+            sqlstate,
+            failure,
+            failed_at,
+        } = failed;
+        Self::ReleaseLineMigrationFailed {
+            message,
+            from_line: from,
+            to_line: to,
+            own_line,
+            version,
+            sqlstate,
+            failure,
+            failed_at,
         }
     }
 
@@ -745,18 +819,19 @@ impl DatabaseOperationError {
             | BrokerError::ProcessRuntime(_) => Self::enqueue_failed(task_name, error),
             BrokerError::ReleaseLineAdvanced { .. }
             | BrokerError::ReleaseLine(_)
-            | BrokerError::ReleaseLineNotYetAdvanced { .. } => {
+            | BrokerError::ReleaseLineNotYetAdvanced { .. }
+            | BrokerError::ReleaseLineMigrationFailed(_) => {
                 Self::release_line_refused(task_name, error)
             }
         }
     }
 
-    /// `RELEASE_LINE_NEWER`, `RELEASE_LINE_SUPERSEDED` or
-    /// `RELEASE_LINE_NOT_YET_ADVANCED` for the
-    /// enqueue of `task_name` that the release line refused with `error`
-    /// ([`write_line_refusal`]): the stored line as text, this build's line,
-    /// and the error's text. Another error is [`Self::enqueue_failed`].
-    /// Pure.
+    /// `RELEASE_LINE_NEWER`, `RELEASE_LINE_SUPERSEDED`,
+    /// `RELEASE_LINE_NOT_YET_ADVANCED` or `RELEASE_LINE_MIGRATION_FAILED` for
+    /// the enqueue of `task_name` that the release line refused with `error`
+    /// ([`write_line_refusal`]): the stored line as text (or the recorded
+    /// failure), this build's line, and the error's text. Another error is
+    /// [`Self::enqueue_failed`]. Pure.
     pub fn release_line_refused(task_name: &str, error: BrokerError) -> Self {
         let message = error.to_string();
         match write_line_refusal(&error) {
@@ -782,6 +857,9 @@ impl DatabaseOperationError {
                     stored,
                     own_line,
                 }
+            }
+            WriteLineRefusal::Refused(RefusedWriteLine::MigrationFailed(failed)) => {
+                Self::release_line_migration_failed(message, *failed)
             }
             WriteLineRefusal::NotLineRefusal => Self::enqueue_failed(task_name, error),
         }
@@ -1362,6 +1440,7 @@ mod tests {
             DatabaseErrorCode::ReleaseLineNotYetAdvanced,
             DatabaseErrorCode::ReleaseLineNewer,
             DatabaseErrorCode::ReleaseLineSuperseded,
+            DatabaseErrorCode::ReleaseLineMigrationFailed,
         ];
         for code in codes {
             let json = serde_json::to_string(&code).unwrap();
@@ -1500,6 +1579,75 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&DatabaseErrorCode::ReleaseLineSuperseded).unwrap(),
             "\"RELEASE_LINE_SUPERSEDED\""
+        );
+    }
+
+    /// A recorded migration failure of the advance, at a schema install and
+    /// at an enqueue, is `RELEASE_LINE_MIGRATION_FAILED`: never retryable,
+    /// with the lines of the advance, this build's line and the record (the
+    /// migration, its SQLSTATE, its text and the time of the record).
+    #[test]
+    fn a_recorded_migration_failure_is_its_own_class() {
+        let line = |value: i32| ReleaseLine::from_stored(value).expect("a line");
+        let failed_at = chrono::DateTime::parse_from_rfc3339("2026-12-02T08:30:00Z")
+            .expect("a time")
+            .with_timezone(&Utc);
+        let failed = || ReleaseLineMigrationFailed {
+            from: line(3),
+            to: line(4),
+            own_line: line(4),
+            version: 1031,
+            sqlstate: SqlStateCode::parse("23505").expect("a SQLSTATE"),
+            failure: "duplicate key value".to_owned(),
+            failed_at,
+        };
+        let installed = DatabaseOperationError::schema_install_failed(
+            BrokerError::ReleaseLineMigrationFailed(Box::new(failed())),
+        );
+        let enqueued = DatabaseOperationError::enqueue_error(
+            "task",
+            BrokerError::ReleaseLineMigrationFailed(Box::new(failed())),
+        );
+        for (error, prefix) in [(&installed, "Schema install refused: "), (&enqueued, "")] {
+            assert_eq!(error.code(), DatabaseErrorCode::ReleaseLineMigrationFailed);
+            assert!(!error.retryable(), "{error}");
+            assert_eq!(error.failure_cause(), FailureCause::PreconditionFailed);
+            assert_eq!(error.message(), format!("{prefix}{}", failed()));
+            assert!(
+                matches!(
+                    error,
+                    DatabaseOperationError::ReleaseLineMigrationFailed {
+                        from_line,
+                        to_line,
+                        own_line,
+                        version: 1031,
+                        sqlstate,
+                        failure,
+                        failed_at: at,
+                        ..
+                    } if *from_line == line(3)
+                        && *to_line == line(4)
+                        && *own_line == line(4)
+                        && sqlstate.as_str() == "23505"
+                        && failure == "duplicate key value"
+                        && *at == failed_at
+                ),
+                "{error:?}"
+            );
+        }
+        let text = failed().to_string();
+        for part in [
+            "release line 4 is not admitted",
+            "from release line 3 to 4",
+            "schema migration 1031",
+            "SQLSTATE 23505: duplicate key value",
+            "run horsies upgrade with a build of release line 4",
+        ] {
+            assert!(text.contains(part), "{part:?} in {text}");
+        }
+        assert_eq!(
+            serde_json::to_string(&DatabaseErrorCode::ReleaseLineMigrationFailed).unwrap(),
+            "\"RELEASE_LINE_MIGRATION_FAILED\""
         );
     }
 

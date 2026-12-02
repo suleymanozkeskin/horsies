@@ -10,7 +10,7 @@ from typing import Literal, final
 from horsies._catalog.broker_errors import DatabaseCoreEnqueueError, DatabaseCoreSchemaInstallError, DatabaseInvalidInput, DatabaseInvalidJsonPayload, DatabaseListenerDisabled, DatabaseOperationFailed
 from horsies._catalog.monitoring_errors import MonitoringQueryCoreError, TaskActionCoreError
 from horsies._catalog.workflow_handle_errors import WorkflowHandleDatabaseOperationFailed, WorkflowHandleResumeRecoveryFailed, WorkflowHandleStoredDataInvalid
-from horsies._catalog.workflow_start_errors import WorkflowStartCommandConflict, WorkflowStartEnqueueFailed, WorkflowStartIdConflict, WorkflowStartReleaseLineNewer, WorkflowStartReleaseLineNotYetAdvanced, WorkflowStartReleaseLineSuperseded
+from horsies._catalog.workflow_start_errors import WorkflowStartCommandConflict, WorkflowStartEnqueueFailed, WorkflowStartIdConflict, WorkflowStartReleaseLineMigrationFailed, WorkflowStartReleaseLineNewer, WorkflowStartReleaseLineNotYetAdvanced, WorkflowStartReleaseLineSuperseded
 
 
 class CoreError(Exception):
@@ -300,13 +300,13 @@ class CoreHandle:
         on the callback thread for each sub-workflow child that an operation builds. A second
         registration raises RuntimeError. Starts nothing.
         """
-    def start_workflow(self, request: WorkflowStartRequest) -> WorkflowStarted | WorkflowExists | WorkflowStartIdConflict | WorkflowStartCommandConflict | WorkflowStartEnqueueFailed | WorkflowStartReleaseLineNewer | WorkflowStartReleaseLineSuperseded | WorkflowStartReleaseLineNotYetAdvanced:
+    def start_workflow(self, request: WorkflowStartRequest) -> WorkflowStarted | WorkflowExists | WorkflowStartIdConflict | WorkflowStartCommandConflict | WorkflowStartEnqueueFailed | WorkflowStartReleaseLineNewer | WorkflowStartReleaseLineSuperseded | WorkflowStartReleaseLineNotYetAdvanced | WorkflowStartReleaseLineMigrationFailed:
         """Start one workflow. Writes; a caller that leaves does not stop it. The children of its
         sub-workflow roots come from the child spec source. A build that raised (KeyboardInterrupt,
         SystemExit, or an Exception such as SerializationError) rolls the start back and raises it
         again. With no child spec source it raises RuntimeError.
         """
-    def start_workflow_async(self, request: WorkflowStartRequest) -> asyncio.Future[WorkflowStarted | WorkflowExists | WorkflowStartIdConflict | WorkflowStartCommandConflict | WorkflowStartEnqueueFailed | WorkflowStartReleaseLineNewer | WorkflowStartReleaseLineSuperseded | WorkflowStartReleaseLineNotYetAdvanced]:
+    def start_workflow_async(self, request: WorkflowStartRequest) -> asyncio.Future[WorkflowStarted | WorkflowExists | WorkflowStartIdConflict | WorkflowStartCommandConflict | WorkflowStartEnqueueFailed | WorkflowStartReleaseLineNewer | WorkflowStartReleaseLineSuperseded | WorkflowStartReleaseLineNotYetAdvanced | WorkflowStartReleaseLineMigrationFailed]:
         """The awaitable form of the method above."""
     def resume_workflow(self, workflow_id: uuid.UUID) -> WorkflowResumed | WorkflowNotPaused | WorkflowAbsent | WorkflowHandleDatabaseOperationFailed | WorkflowHandleStoredDataInvalid | WorkflowHandleResumeRecoveryFailed:
         """Resume one workflow tree. Writes; a caller that leaves does not stop it. The child starts
@@ -3749,6 +3749,15 @@ class ResultOverBound:
 
 
 @final
+class FrameWriteFailed:
+    """A write of a child frame that failed with an error of the operating system that no other
+    outcome of write_child_frame names. Part of the frame may have reached the channel.
+    """
+    @property
+    def errno(self) -> int: ...
+
+
+@final
 class ProtocolNumbers:
     """The protocol version, the exit codes of a child, the spawn request byte, and the bounds
     that a child applies before it builds a frame: the names of a report of left work, the
@@ -4075,7 +4084,7 @@ class WorkerBootFailed:
     cause; exit_code is the core's exit code of the end.
     """
     @property
-    def cause(self) -> Literal['SCHEMA_REFUSED', 'CLIENT_FAMILY_REFUSED', 'STATEMENT_POOLED_URL', 'SESSION_NOT_CAPABLE', 'START_TIMED_OUT', 'DATABASE_UNAVAILABLE', 'DATABASE_REFUSED', 'BOOT_ATTEMPTS_EXHAUSTED', 'CHILD_HOOK_FAILED', 'PRELOAD_REFUSED', 'BASELINE_OVER_LIMIT', 'PLACEMENT_REFUSED', 'SPAWNER_START_FAILED', 'CONFIG_REFUSED', 'LISTENER_REFUSED', 'RELEASE_LINE_NEWER', 'RELEASE_LINE_SUPERSEDED', 'RELEASE_LINE_NOT_YET_ADVANCED']: ...
+    def cause(self) -> Literal['SCHEMA_REFUSED', 'CLIENT_FAMILY_REFUSED', 'STATEMENT_POOLED_URL', 'SESSION_NOT_CAPABLE', 'START_TIMED_OUT', 'DATABASE_UNAVAILABLE', 'DATABASE_REFUSED', 'BOOT_ATTEMPTS_EXHAUSTED', 'CHILD_HOOK_FAILED', 'PRELOAD_REFUSED', 'BASELINE_OVER_LIMIT', 'PLACEMENT_REFUSED', 'SPAWNER_START_FAILED', 'CONFIG_REFUSED', 'LISTENER_REFUSED', 'RELEASE_LINE_NEWER', 'RELEASE_LINE_SUPERSEDED', 'RELEASE_LINE_NOT_YET_ADVANCED', 'RELEASE_LINE_MIGRATION_FAILED']: ...
     @property
     def message(self) -> str: ...
     @property
@@ -4181,13 +4190,16 @@ def encode_preload_frame(frame: PreloadReadyFrame | ChildForkedFrame | ForkFaile
     """Encode a preload frame: its bytes. Pure."""
 
 
-def write_child_frame(fd: int, frame: ReadyFrame | BootFailedFrame | ResultFrame | BodyReturnedFrame | LeftWorkEndedFrame | LeftWorkStuckFrame | SharedResultFrame | DeadlineFiredFrame | SecondCancelFrame | CancelFiredFrame | RunCancelledFrame | RunStuckFrame | LeftoverCancelFrame | LeftoverStuckFrame | LoopBlockedFrame | HandlerStatsFrame) -> Literal['WRITTEN', 'PARENT_GONE'] | FrameTooLarge:
+def write_child_frame(fd: int, frame: ReadyFrame | BootFailedFrame | ResultFrame | BodyReturnedFrame | LeftWorkEndedFrame | LeftWorkStuckFrame | SharedResultFrame | DeadlineFiredFrame | SecondCancelFrame | CancelFiredFrame | RunCancelledFrame | RunStuckFrame | LeftoverCancelFrame | LeftoverStuckFrame | LoopBlockedFrame | HandlerStatsFrame) -> Literal['WRITTEN', 'PARENT_GONE', 'CHANNEL_NOT_BLOCKING'] | FrameWriteFailed | FrameTooLarge:
     """Write a child frame to the descriptor fd of the channel to the worker parent, with the GIL
-    released: 'WRITTEN', 'PARENT_GONE' when a write failed, or FrameTooLarge when the frame is
-    over a bound of the header (nothing is written then). fd must be an open, blocking
+    released: 'WRITTEN'; 'PARENT_GONE' when the worker closed its end (broken pipe, reset
+    connection, zero write); 'CHANNEL_NOT_BLOCKING' when the write found no room, so fd is
+    not blocking (a defect of the caller); FrameWriteFailed with the errno of any other failed
+    write; or FrameTooLarge when the frame is over a bound of the header (nothing is written
+    then). A failed write may have written part of the frame. fd must be an open, blocking
     descriptor that the caller keeps open; the call never closes it. The text of a result is
-    written from the str that holds it: no copy of it is made. Raises ValueError for a negative
-    fd.
+    written from the str that holds it: an ASCII text is not copied, any other text has one
+    UTF-8 copy that the str keeps. Raises ValueError for a negative fd.
     """
 
 

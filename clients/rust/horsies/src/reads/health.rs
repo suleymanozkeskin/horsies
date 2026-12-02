@@ -82,7 +82,10 @@ impl Horsies {
     /// Errors: `ReleaseLineNotYetAdvanced` (retryable: run `upgrade` with this
     /// build), `ReleaseLineNewer` and `ReleaseLineSuperseded` (not retryable:
     /// run a build of the database's line) when the stored release line
-    /// refuses this build, with nothing written; `OperationFailed` with
+    /// refuses this build, with nothing written; `ReleaseLineMigrationFailed`
+    /// (not retryable: fix the cause that it names, then run `upgrade` with a
+    /// build of `to_line`) when the stored line records a failed migration of
+    /// the advance, with nothing written; `OperationFailed` with
     /// `SCHEMA_INIT_FAILED` for every other failure, with the retry
     /// classification of its cause. Migrations that committed before a
     /// failure stay committed.

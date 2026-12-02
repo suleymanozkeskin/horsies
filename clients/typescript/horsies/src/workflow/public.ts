@@ -64,6 +64,7 @@ export type {
   WorkflowStartCommandConflict,
   WorkflowStartEnqueueFailed,
   WorkflowStartIdConflict,
+  WorkflowStartReleaseLineMigrationFailed,
   WorkflowStartReleaseLineNewer,
   WorkflowStartReleaseLineNotYetAdvanced,
   WorkflowStartReleaseLineSuperseded,

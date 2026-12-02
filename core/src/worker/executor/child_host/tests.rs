@@ -22,9 +22,10 @@ use crate::core::task::result::TaskResult;
 use crate::events::AttemptStart;
 use crate::process_exit::{ExitDrain, ProcessExit};
 use crate::worker::executor::protocol::{
-    encode_parent_frame, ChildAfterFrame, ChildFrame, DispatchNumber, FrameReader, LoopCulprit,
-    ParentFrame, RefusalReason, RssReading, RunEnd, RunRef, SeatEnd, SharedResultFrame,
-    StoredOptionsRefusal, BAD_PARENT_FRAME_EXIT_CODE, LOOP_BLOCK_LIMIT, PARENT_GONE_EXIT_CODE,
+    encode_parent_frame, CancelRunCause, ChildAfterFrame, ChildFrame, DispatchNumber, FrameReader,
+    LoopCulprit, ParentFrame, RefusalReason, RssReading, RunEnd, RunRef, SeatEnd,
+    SharedResultFrame, StoredOptionsRefusal, BAD_PARENT_FRAME_EXIT_CODE, LOOP_BLOCK_LIMIT,
+    PARENT_GONE_EXIT_CODE,
 };
 
 /// The polls of a wait for a seat to free its run, and the time between two.
@@ -166,7 +167,7 @@ fn a_thread_run_whose_body_returned_first_ignores_the_deadline_and_a_cancel() {
     assert_eq!(gate.begin_body(), BodyStart::Start);
     assert_eq!(gate.finish(), GateEnd::Returned);
     assert_eq!(gate.fire_deadline(), DeadlineFire::Lost);
-    assert_eq!(gate.cancel(), GateCancel::RunEnded);
+    assert_eq!(gate.cancel(CancelRunCause::Operator), GateCancel::RunEnded);
 }
 
 /// The deadline of a thread run fires first: the return reads it, and a
@@ -176,7 +177,7 @@ fn a_thread_run_whose_deadline_fired_first_ignores_a_cancel() {
     let gate = RunGate::new();
     assert_eq!(gate.begin_body(), BodyStart::Start);
     assert_eq!(gate.fire_deadline(), DeadlineFire::Won);
-    assert_eq!(gate.cancel(), GateCancel::RunEnded);
+    assert_eq!(gate.cancel(CancelRunCause::Operator), GateCancel::RunEnded);
     assert_eq!(gate.fire_deadline(), DeadlineFire::Lost);
     assert_eq!(gate.finish(), GateEnd::DeadlineFired);
 }
@@ -187,10 +188,39 @@ fn a_thread_run_whose_deadline_fired_first_ignores_a_cancel() {
 fn an_operator_cancel_while_the_thread_body_runs_wins_over_the_deadline() {
     let gate = RunGate::new();
     assert_eq!(gate.begin_body(), BodyStart::Start);
-    assert_eq!(gate.cancel(), GateCancel::BodyRunning);
-    assert_eq!(gate.cancel(), GateCancel::RunEnded);
+    assert_eq!(
+        gate.cancel(CancelRunCause::Operator),
+        GateCancel::BodyRunning
+    );
+    assert_eq!(gate.cancel(CancelRunCause::Operator), GateCancel::RunEnded);
     assert_eq!(gate.fire_deadline(), DeadlineFire::Lost);
-    assert_eq!(gate.finish(), GateEnd::CancelFired);
+    assert_eq!(
+        gate.finish(),
+        GateEnd::CancelFired {
+            cause: CancelRunCause::Operator
+        }
+    );
+}
+
+/// The stop of a lost claim of a thread run whose body runs wins over a
+/// later deadline and a later operator cancel, and the return reads it
+/// with its own cause: the body ends as a lost claim, not as cancelled.
+#[test]
+fn a_lost_claim_while_the_thread_body_runs_is_read_with_its_cause() {
+    let gate = RunGate::new();
+    assert_eq!(gate.begin_body(), BodyStart::Start);
+    assert_eq!(
+        gate.cancel(CancelRunCause::ClaimLost),
+        GateCancel::BodyRunning
+    );
+    assert_eq!(gate.cancel(CancelRunCause::Operator), GateCancel::RunEnded);
+    assert_eq!(gate.fire_deadline(), DeadlineFire::Lost);
+    assert_eq!(
+        gate.finish(),
+        GateEnd::CancelFired {
+            cause: CancelRunCause::ClaimLost
+        }
+    );
 }
 
 /// An operator cancel before the body starts keeps the body from starting,
@@ -198,11 +228,17 @@ fn an_operator_cancel_while_the_thread_body_runs_wins_over_the_deadline() {
 #[test]
 fn an_operator_cancel_before_the_thread_body_keeps_it_from_starting() {
     let gate = RunGate::new();
-    assert_eq!(gate.cancel(), GateCancel::BeforeBody);
+    assert_eq!(
+        gate.cancel(CancelRunCause::Operator),
+        GateCancel::BeforeBody
+    );
     assert_eq!(gate.begin_body(), BodyStart::CancelledBeforeBody);
 
     let no_body = RunGate::new();
-    assert_eq!(no_body.cancel(), GateCancel::BeforeBody);
+    assert_eq!(
+        no_body.cancel(CancelRunCause::Operator),
+        GateCancel::BeforeBody
+    );
     assert_eq!(no_body.end_without_body(), BodyStart::CancelledBeforeBody);
 }
 
@@ -211,7 +247,7 @@ fn an_operator_cancel_before_the_thread_body_keeps_it_from_starting() {
 fn a_thread_run_with_no_body_ignores_a_later_cancel() {
     let gate = RunGate::new();
     assert_eq!(gate.end_without_body(), BodyStart::Start);
-    assert_eq!(gate.cancel(), GateCancel::RunEnded);
+    assert_eq!(gate.cancel(CancelRunCause::Operator), GateCancel::RunEnded);
 }
 
 fn seat_run(number: u64) -> RunRef {

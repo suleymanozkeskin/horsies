@@ -1427,7 +1427,7 @@ class TestVersionThreeParentFrames:
         match _parent(init_meta(protocol=2)):
             case core.ParentProtocolMismatch(received=received, expected=expected):
                 assert received == 2
-                assert expected == 7
+                assert expected == core.protocol_numbers().protocol_version
             case other:
                 pytest.fail(f'a version-2 init frame is a mismatch, got {other!r}')
 
@@ -1437,7 +1437,7 @@ class TestVersionThreeParentFrames:
         match _parent(init_meta(protocol=3)):
             case core.ParentProtocolMismatch(received=received, expected=expected):
                 assert received == 3
-                assert expected == 7
+                assert expected == core.protocol_numbers().protocol_version
             case other:
                 pytest.fail(f'a version-3 init frame is a mismatch, got {other!r}')
 

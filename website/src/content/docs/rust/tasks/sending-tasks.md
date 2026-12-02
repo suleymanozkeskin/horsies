@@ -133,6 +133,7 @@ The meaning of the key horizon and of retention is on [The Key Horizon](/horsies
 | `ReleaseLineNewer` | `RELEASE_LINE_NEWER` | `task_id`, `payload`, `message`, `stored`, `own_line` | Refused |
 | `ReleaseLineSuperseded` | `RELEASE_LINE_SUPERSEDED` | `task_id`, `payload`, `message`, `own_line`, `to_line` | Refused |
 | `ReleaseLineNotYetAdvanced` | `RELEASE_LINE_NOT_YET_ADVANCED` | `task_id`, `payload`, `message`, `stored`, `own_line` | Accepted |
+| `ReleaseLineMigrationFailed` | `RELEASE_LINE_MIGRATION_FAILED` | `task_id`, `payload`, `message`, `from_line`, `to_line`, `own_line`, `version`, `sqlstate`, `failure`, `failed_at` | Refused |
 
 - `ValidationFailed` with the cause `BrokerRefusalCause::Check` is also the answer of a generated send through an app that does not register the task. The `cause` of `ValidationFailed` is a `BrokerRefusalCause`: `Check` (Python `NoCause()`), `ValueRule(text)` (a `ValueError` of a rule) or `JsonUnreadable(text)` (a `SerializationError`). The `cause` of `EnqueueFailed` is an `EnqueueFailureCause`: `Error { text, retryable, failure }` (the core's class of the failure) or `Check` (Python `NoCause()`). `error.failure_cause()` gives the `FailureCause` of either.
 - `EnqueueFailed`: the row may or may not exist. `retryable` is the classification of the cause.

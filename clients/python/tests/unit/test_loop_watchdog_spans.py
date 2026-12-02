@@ -16,13 +16,13 @@ from collections.abc import Iterator
 from typing import Any, Final, NoReturn
 
 import pytest
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, FieldSerializationInfo, field_serializer, field_validator
 
 from horsies.core.codec.excluded_spans import NO_EXCLUDED_SPANS
 from horsies.core.models.tasks import TaskError
 from horsies.core.types.result import Err, Ok
 from horsies.core.worker import child_runner, loop_watchdog
-from horsies.core.worker.child_frames import BlockingRun, LoopBlockedFrame
+from horsies.core.worker.child_frames import BlockingRun, CulpritUnknown, LoopBlockedFrame
 from horsies.core.worker.loop_watchdog import LoopWatchdog
 from horsies.core.worker.run_mark import RunMark
 from horsies.core.worker.run_return import EncodedResult
@@ -148,6 +148,34 @@ class TestTheTimeChargedToTaskCode:
             (BlockingRun(dispatch=9, task_id=_task_id(9)), 5_100),
         ]
 
+    def test_a_block_in_an_open_span_does_not_name_the_run_of_an_earlier_turn(
+        self, measured: _Measured
+    ) -> None:
+        """Turn 0 sampled a run. In turn 1, 5.1 s of task code that no
+        sample saw, then a span opens (a poll takes no sample in a span): the
+        block of 5,100 ms names no run, not the run of turn 0."""
+        earlier = RunMark(dispatch=1, task_id=_task_id(1))
+        measured.watchdog._samples = loop_watchdog._OneRun(earlier)
+        measured.watchdog._turn()
+        measured.clock.advance(5.1)
+        with measured.watchdog.excluded():
+            measured.clock.advance(0.5)
+            verdict = measured.poll()
+
+        assert verdict == loop_watchdog._Block(blocked_ms=5_100)
+        measured.watchdog._report_block(5_100)
+        assert [(r.culprit, r.blocked_ms) for r in measured.reports] == [
+            (CulpritUnknown(), 5_100),
+        ]
+
+    def test_the_watchdog_starts_no_timer_before_it_starts(
+        self, measured: _Measured
+    ) -> None:
+        """A watchdog that is built and not started leaves no timer on the
+        loop: a start that fails before ``start`` has nothing to cancel."""
+        assert measured.watchdog._tick is None
+        measured.watchdog.stop()
+
     def test_eight_ends_in_one_turn_charge_only_their_task_time(
         self, measured: _Measured
     ) -> None:
@@ -256,6 +284,35 @@ class TestTheEncodeOfAResultOnTheSeat:
             'task',
             _TaskType(row_type),
             Ok(row_type.model_construct(text='a')),
+            measured.watchdog,
+        )
+
+        assert isinstance(ended, EncodedResult)
+        assert measured.poll() == loop_watchdog._Block(blocked_ms=5_100)
+
+    def test_the_second_dump_of_a_replacement_key_is_task_code(
+        self, measured: _Measured
+    ) -> None:
+        """A dict key with U+FFFD makes the encode dump the value a second
+        time (mode 'python'). The serializer of the field is task code and
+        takes 5.1 s in that dump only: the block is 5,100 ms."""
+        clock = measured.clock
+
+        class Keyed(BaseModel):
+            pairs: dict[str, int]
+
+            @field_serializer('pairs')
+            def slow_in_python_mode(
+                self, value: dict[str, int], info: FieldSerializationInfo
+            ) -> dict[str, int]:
+                if info.mode == 'python':
+                    clock.advance(5.1)
+                return value
+
+        ended = child_runner.encoded_body_end(
+            'task',
+            _TaskType(Keyed),
+            Ok(Keyed.model_construct(pairs={'a\ufffdb': 1})),
             measured.watchdog,
         )
 

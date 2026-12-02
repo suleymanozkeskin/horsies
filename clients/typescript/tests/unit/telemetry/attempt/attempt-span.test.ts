@@ -213,12 +213,13 @@ describe("the attempt span", () => {
     }
   });
 
-  test("each end sets its status: unset for a returned value, the error code, TASK_TIMEOUT, TASK_CANCELLED", async () => {
+  test("each end sets its status: unset for a returned value, the error code, TASK_TIMEOUT, TASK_CANCELLED, CLAIM_LOST", async () => {
     const ends: readonly [BodyEnd, number, string | undefined][] = [
       [{ kind: "returned" }, otel.SpanStatusCode.UNSET, undefined],
       [{ kind: "failed", code: "RATE_LIMITED" }, otel.SpanStatusCode.ERROR, "RATE_LIMITED"],
       [{ kind: "timedOut" }, otel.SpanStatusCode.ERROR, "TASK_TIMEOUT"],
       [{ kind: "cancelled" }, otel.SpanStatusCode.ERROR, "TASK_CANCELLED"],
+      [{ kind: "claimLost" }, otel.SpanStatusCode.ERROR, "CLAIM_LOST"],
     ];
 
     for (const [end] of ends) {
@@ -255,12 +256,12 @@ describe("the attempt span", () => {
     assert.deepEqual(span.events, []);
   });
 
-  test("SHARED_ASYNC: a lost claim ends the span with TASK_CANCELLED, as the core ends the body", () => {
+  test("SHARED_ASYNC: a lost claim ends the span with CLAIM_LOST, as the core ends the body", () => {
     const observation = observerOf("childOfSend").observer.enter(factsWith({ kind: "noCarrier" }, NOT_IN_WORKFLOW));
 
     observation.cancelled("CLAIM_LOST");
 
-    assert.equal(onlySpan(sdk.spans(), "run resize").attributes["error.type"], "TASK_CANCELLED");
+    assert.equal(onlySpan(sdk.spans(), "run resize").attributes["error.type"], "CLAIM_LOST");
   });
 
   test("ISOLATED: the span ends with the body, not at the cancel signal", () => {

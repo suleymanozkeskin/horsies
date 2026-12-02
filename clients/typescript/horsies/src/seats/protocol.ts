@@ -373,6 +373,7 @@ function bodyEndOf(end: object): BodyEnd {
     case "returned":
     case "timedOut":
     case "cancelled":
+    case "claimLost":
       return { kind };
     case "failed":
       return { kind, code: textField(end, "code") };

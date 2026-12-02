@@ -161,6 +161,7 @@ The broker installs the schema at its first initialization: `app.install_schema(
 ```python
 from horsies import (
     DatabaseOperationFailed,
+    DatabaseReleaseLineMigrationFailed,
     DatabaseReleaseLineNewer,
     DatabaseReleaseLineNotYetAdvanced,
     DatabaseReleaseLineSuperseded,
@@ -180,6 +181,8 @@ async def install_at_startup(app: Horsies) -> None:
             print('this schema mode runs no install')
         case Err(DatabaseReleaseLineNotYetAdvanced(message=message)):
             raise SystemExit(f'run horsies upgrade with this build: {message}')
+        case Err(DatabaseReleaseLineMigrationFailed(message=message)):
+            raise SystemExit(f'fix the failed migration, then run horsies upgrade: {message}')
         case Err(DatabaseReleaseLineNewer(message=message) | DatabaseReleaseLineSuperseded(message=message)):
             raise SystemExit(f"run a build of the database's release line: {message}")
         case Err(DatabaseOperationFailed(message=message, retryable=retryable)):
@@ -193,10 +196,11 @@ async def install_at_startup(app: Horsies) -> None:
 | `Err(DatabaseReleaseLineNotYetAdvanced)` | The database does not admit this build's line yet: an older line, an advance to it that has not settled, or a schema from before the release line. In `OBSERVE_ONLY` and `ASSUME_INITIALIZED`, also a database with no horsies schema. `retryable` is `True` | Nothing was written. Run `horsies upgrade` with this build |
 | `Err(DatabaseReleaseLineNewer)` | The database is at a newer release line. `retryable` is `False` | Nothing was written. Run a build of the database's line |
 | `Err(DatabaseReleaseLineSuperseded)` | An advance away from this build's line runs; `to_line` is the line of the advance. `retryable` is `False` | Nothing was written. Run a build of `to_line` |
+| `Err(DatabaseReleaseLineMigrationFailed)` | `horsies upgrade` recorded an advance migration that the server refused with a permanent SQLSTATE. `retryable` is `False`. The error has `from_line`, `to_line`, `own_line`, `version`, `sqlstate`, `failure` and `failed_at` | Nothing was written. Fix the cause that `version`, `sqlstate` and `failure` name, then run `horsies upgrade` with a build of `to_line`. |
 | `Err(DatabaseOperationFailed)` with `SCHEMA_INIT_FAILED` | Every other failure: the database cannot be reached, the fleet schema lock did not come within its wait, the schema or the client family is refused. `retryable` is the classification of the cause | Migrations that committed before the failure stay committed |
 | `Err(DatabaseAsyncContext)` | The sync form on a thread that runs an event loop | Nothing ran. Call `install_schema_async()` |
 
 - The call never advances the release line. Only `horsies upgrade` does.
 - A success is kept for the app's handle: a later call runs nothing and gives the same answer. A failure is not kept: the next call, or the next send, runs the step again.
 - `app.ping_database()` is a probe: it runs one `SELECT 1` and no schema statement.
-- `RELEASE_LINE_NEWER`, `RELEASE_LINE_SUPERSEDED` and `RELEASE_LINE_NOT_YET_ADVANCED` are the same on every call: a send, a workflow start, a send or a rerun in your transaction, and the install. The table is on [Error Types](/horsies/tasks/error-types/).
+- `RELEASE_LINE_NEWER`, `RELEASE_LINE_SUPERSEDED` and `RELEASE_LINE_NOT_YET_ADVANCED` are the same on every call: a send, a workflow start, a send or a rerun in your transaction, and the install. `RELEASE_LINE_MIGRATION_FAILED` is given by a send, a workflow start, `broker.enqueue` and the install; a send or a rerun in your transaction gives `RELEASE_LINE_NOT_YET_ADVANCED` while a failed migration is recorded. The table is on [Error Types](/horsies/tasks/error-types/).

@@ -33,6 +33,7 @@ from horsies.core.brokers.result_types import (
     DatabaseOperationFailed,
     DatabaseOperationFailedCode,
     DatabasePayloadMismatch,
+    DatabaseReleaseLineMigrationFailed,
     DatabaseReleaseLineNewer,
     DatabaseReleaseLineNotYetAdvanced,
     DatabaseReleaseLineSuperseded,
@@ -45,6 +46,7 @@ from horsies.core.models.task_send_types import (
     TaskSendError,
     TaskSendIdempotencyKeyConflict,
     TaskSendPayloadMismatch,
+    TaskSendReleaseLineMigrationFailed,
     TaskSendReleaseLineNewer,
     TaskSendReleaseLineNotYetAdvanced,
     TaskSendReleaseLineSuperseded,
@@ -98,6 +100,16 @@ def _every_variant(cause: BaseException) -> list[DatabaseOperationError]:
             message=message, stored='release line 3, settled', own_line=2,
         ),
         DatabaseReleaseLineSuperseded(message=message, own_line=2, to_line=3),
+        DatabaseReleaseLineMigrationFailed(
+            message=message,
+            from_line=2,
+            to_line=3,
+            own_line=3,
+            version=1031,
+            sqlstate='23505',
+            failure='duplicate key value',
+            failed_at='2026-12-02 08:30:00 UTC',
+        ),
     ]
 
 
@@ -246,6 +258,7 @@ SEND_VARIANT_OF: dict[type[Any], type[Any]] = {
     DatabaseReleaseLineNewer: TaskSendReleaseLineNewer,
     DatabaseReleaseLineSuperseded: TaskSendReleaseLineSuperseded,
     DatabaseReleaseLineNotYetAdvanced: TaskSendReleaseLineNotYetAdvanced,
+    DatabaseReleaseLineMigrationFailed: TaskSendReleaseLineMigrationFailed,
 }
 
 
