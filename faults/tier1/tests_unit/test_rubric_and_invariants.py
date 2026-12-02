@@ -8289,10 +8289,10 @@ def test_l18_helpers_metrics_parser_and_trackers(monkeypatch: pytest.MonkeyPatch
 
     # _L18ChildTracker never maps STOPPED_OR_ZOMBIE to GONE and preserves earliest GONE.
     proc_seq = iter([
-        ProcStatSample(state=ChildProcState.RUNNING, proc_state_char='S', exit_code=None),
-        ProcStatSample(state=ChildProcState.STOPPED_OR_ZOMBIE, proc_state_char='T', exit_code=None),
-        ProcStatSample(state=ChildProcState.GONE, proc_state_char=None, exit_code=None),
-        ProcStatSample(state=ChildProcState.PROBE_FAILED, proc_state_char=None, exit_code=None),
+        ProcStatSample(state=ChildProcState.RUNNING, raw_code='S', exit_code=None),
+        ProcStatSample(state=ChildProcState.STOPPED_OR_ZOMBIE, raw_code='T', exit_code=None),
+        ProcStatSample(state=ChildProcState.GONE, raw_code=None, exit_code=None),
+        ProcStatSample(state=ChildProcState.PROBE_FAILED, raw_code=None, exit_code=None),
     ])
     fake_env.docker.sample_proc_stat = lambda svc, pid: next(proc_seq)
     monkeypatch.setattr(l18_mod, 'fetch_pg_clock_epoch', lambda url: 2001.25)
