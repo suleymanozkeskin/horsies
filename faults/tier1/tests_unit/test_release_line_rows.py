@@ -303,11 +303,11 @@ def test_install_hold_admits_only_the_command_at_migrating() -> None:
     clean.check((), requested)
     clean.check(('rl_l14_up_session',), migrating)
     assert clean.violation is None
-    assert clean.waiters_seen == {'rl_l14_up_session'}
+    assert clean.tries_seen == {'rl_l14_up_session'}
 
     early = InstallHold(command_label='rl_l14_up')
     early.check(('rl_l14_up',), requested)
-    assert early.violation == 'the command waited on the install lock before MIGRATING was read'
+    assert early.violation == 'the command tried the install lock before MIGRATING was read'
 
     other = InstallHold(command_label='rl_l32b_up1')
     other.check(('rl_l32b_b1_session',), migrating)
@@ -338,6 +338,10 @@ def test_release_line_constants_pinned_to_core() -> None:
         f'pub const INSTALL_LOCK_WAIT: Duration = Duration::from_secs({int(support.INSTALL_LOCK_WAIT_S)});'
         in migrations_rs
     )
+    poll_ms = round(support.INSTALL_LOCK_POLL_S * 1_000)
+    assert f'const INSTALL_LOCK_POLL: Duration = Duration::from_millis({poll_ms});' in migrations_rs
+    assert f'"{support.INSTALL_LOCK_TRY_SQL}",' in migrations_rs
+    assert migrations_rs.count('pg_try_advisory_lock($1) AS acquired') == 1
     assert f'ADD CONSTRAINT {support.FAULT_EXCLUSIVE_CONSTRAINT} CHECK (id IS NOT NULL);' in migrations_rs
     assert f'"ALTER TABLE horsies_tasks ADD COLUMN {support.FAULT_ONLINE_COLUMN} text;\\n"' in migrations_rs
     boot_rs = (CORE_SRC / 'broker' / 'release_line' / 'boot.rs').read_text(encoding='utf-8')

@@ -66,8 +66,10 @@ Windows: a row that reads ``MIGRATING`` holds the install lock (the session
 advisory lock of every installer) from the first read of the request until it
 reads ``MIGRATING`` (plus a hold of named length). Step 5 of ``horsies
 upgrade`` waits for it when the advance has a migration to apply. Every poll
-during the hold reads the install lock waiters: only the command may wait,
-and only at ``MIGRATING``; anything else makes the row INCONCLUSIVE. ``L30``
+during the hold reads the tries of the install lock (an installer that waits
+polls ``pg_try_advisory_lock`` and never queues in ``pg_locks``): only the
+command may try it, and only at ``MIGRATING``; anything else makes the row
+INCONCLUSIVE. ``L30``
 holds nothing (no migration is pending, so the settle takes no install lock):
 its drain ends no earlier than the last read that still found the request,
 and sends after the first read of the new settled line are after
@@ -398,7 +400,7 @@ async def _boot_and_watch(
 ) -> tuple[LineProcess, int | None, bool]:
     """Start a worker and watch it until it exits or ``timeout_s``: its exit
     code (``None`` while it runs) and whether its lock was ever seen held.
-    With ``hold_poll``, each watch step checks the install lock waiters."""
+    With ``hold_poll``, each watch step checks the install lock tries."""
     proc = await run.start_worker(label, build)
     took_lock = False
     deadline = time.monotonic() + timeout_s
@@ -612,7 +614,7 @@ async def _watch_advance(
     hold_after_migrating_s: float,
     stop_when_migrating: bool = False,
 ) -> _AdvanceWatch:
-    """Poll the stored line (and, with ``hold``, the install lock waiters), the
+    """Poll the stored line (and, with ``hold``, the install lock tries), the
     older locks and the backends of the older workers until the command ends
     (or, with ``stop_when_migrating``, until ``MIGRATING`` is read). The hold
     is taken at the first read of the request and released

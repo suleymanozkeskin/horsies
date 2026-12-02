@@ -516,10 +516,13 @@ def table_lock_waiters(db_url: str, *, table: str, application_names: Sequence[s
         return 0 if row is None else int(row[0])
 
 
-def advisory_lock_waiters(db_url: str, *, key: int) -> tuple[str, ...]:
-    """The application names of the backends of this database that wait (not
-    granted) for the session advisory lock ``key`` (one bigint key: ``classid``
-    holds its high 32 bits, ``objid`` its low 32 bits, ``objsubid`` 1).
+def statement_tries(db_url: str, *, statement_text: str, window_s: float) -> tuple[str, ...]:
+    """The application names of the backends of this database whose last
+    statement holds ``statement_text`` and started within ``window_s`` before
+    the read (``pg_stat_activity.query`` and ``query_start``). An installer
+    that waits for the install lock runs one ``pg_try_advisory_lock`` every
+    poll interval and never queues in ``pg_locks``, so its tries are what a
+    read can see.
 
     Raises:
         psycopg.Error: connect or read failed.
@@ -527,13 +530,13 @@ def advisory_lock_waiters(db_url: str, *, key: int) -> tuple[str, ...]:
     with psycopg.connect(db_url, autocommit=True) as conn:
         rows = conn.execute(
             """
-            SELECT a.application_name FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
-            WHERE l.locktype = 'advisory' AND l.granted IS FALSE AND l.objsubid = 1
-              AND l.database = (SELECT d.oid FROM pg_database d WHERE d.datname = current_database())
-              AND ((l.classid::bigint << 32) | l.objid::bigint) = %s
+            SELECT a.application_name FROM pg_stat_activity a
+            WHERE a.datname = current_database() AND a.pid <> pg_backend_pid()
+              AND position(%s IN a.query) > 0
+              AND a.query_start >= clock_timestamp() - make_interval(secs => %s)
             ORDER BY a.application_name
             """,
-            (key,),
+            (statement_text, window_s),
         ).fetchall()
         return tuple(str(r[0]) for r in rows)
 

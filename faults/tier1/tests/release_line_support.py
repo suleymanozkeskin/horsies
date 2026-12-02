@@ -52,7 +52,6 @@ from faults.tier1.harness.release_line import (
     VerifyReport,
     VerifyRequest,
     WORKER_APP_LOCATOR,
-    advisory_lock_waiters,
     build_present,
     create_row_database,
     drop_row_database,
@@ -67,6 +66,7 @@ from faults.tier1.harness.release_line import (
     run_verifier,
     spawn_upgrade,
     spawn_worker,
+    statement_tries,
 )
 from faults.tier1.harness.release_line_verdicts import (
     InstallAdmitted,
@@ -77,11 +77,16 @@ from faults.tier1.harness.release_line_verdicts import (
 )
 from faults.tier1.tests.conftest import FaultEnv
 
-# Mirrors core/src/broker/migrations.rs (INSTALL_LOCK_NAME, INSTALL_LOCK_WAIT) and
-# core/src/broker/release_line/boot.rs (ADVANCE_ABANDONMENT_GRACE); pinned in
-# faults/tier1/tests_unit/test_release_line_rows.py.
+# Mirrors core/src/broker/migrations.rs (INSTALL_LOCK_NAME, INSTALL_LOCK_WAIT, INSTALL_LOCK_POLL,
+# the text of TRY_INSTALL_LOCK) and core/src/broker/release_line/boot.rs
+# (ADVANCE_ABANDONMENT_GRACE); pinned in faults/tier1/tests_unit/test_release_line_rows.py.
 INSTALL_LOCK_NAME: Final = 'horsies:schema:v1'
 INSTALL_LOCK_WAIT_S: Final = 300.0
+INSTALL_LOCK_POLL_S: Final = 0.025
+INSTALL_LOCK_TRY_SQL: Final = 'SELECT pg_try_advisory_lock($1) AS acquired'
+# A read counts a try of the install lock that started within this many poll intervals: an
+# installer that waits tries once per interval.
+INSTALL_LOCK_TRY_WINDOW_POLLS: Final = 20
 ADVANCE_ABANDONMENT_GRACE_S: Final = 600.0
 FAULT_EXCLUSIVE_CONSTRAINT: Final = 'horsies_fault_harness_exclusive'
 FAULT_ONLINE_COLUMN: Final = 'horsies_fault_harness_note'
@@ -651,16 +656,19 @@ class InstallHold:
     length), so that step 5 of ``horsies upgrade`` waits for it and
     ``MIGRATING`` is read on the PostgreSQL clock.
 
-    Every poll while it is held reads the waiters on the install lock before
-    the stored line (``check``): the only waiter may be a session of the
-    command, and only while the line is ``MIGRATING``. Anything else is the
-    hold changing what the row observes: ``violation`` names it, and the row
-    is INCONCLUSIVE."""
+    Every poll while it is held reads the tries of the install lock before the
+    stored line (``check``): an installer that waits runs one
+    ``pg_try_advisory_lock`` every ``INSTALL_LOCK_POLL_S`` and never queues in
+    ``pg_locks``, so a backend whose last statement is that try, started
+    within ``INSTALL_LOCK_TRY_WINDOW_POLLS`` intervals, is waiting. The only
+    one may be a session of the command, and only while the line is
+    ``MIGRATING``. Anything else is the hold changing what the row observes:
+    ``violation`` names it, and the row is INCONCLUSIVE."""
 
     command_label: str
     taken_at: float | None = None
     released_at: float | None = None
-    waiters_seen: set[str] = field(default_factory=set[str])
+    tries_seen: set[str] = field(default_factory=set[str])
     violation: str | None = None
 
     @property
@@ -687,34 +695,38 @@ class InstallHold:
             run.release_install_lock()
             self.released_at = time.time()
 
-    def read_waiters(self, run: RowRun) -> tuple[str, ...]:
-        """The application names that wait on the install lock, or none when the
-        hold is not held.
+    def read_tries(self, run: RowRun) -> tuple[str, ...]:
+        """The application names that try the install lock now, or none when
+        the hold is not held.
 
         Raises:
             psycopg.Error: connect or read failed.
         """
         if not self.held:
             return ()
-        return advisory_lock_waiters(run.observer_url, key=install_lock_key())
+        return statement_tries(
+            run.observer_url,
+            statement_text=INSTALL_LOCK_TRY_SQL,
+            window_s=INSTALL_LOCK_TRY_WINDOW_POLLS * INSTALL_LOCK_POLL_S,
+        )
 
-    def check(self, waiters: Sequence[str], read_after: LineRead) -> None:
-        """Record ``waiters`` (read before ``read_after``) and the first violation."""
+    def check(self, tries: Sequence[str], read_after: LineRead) -> None:
+        """Record ``tries`` (read before ``read_after``) and the first violation."""
         commands = command_session_names(self.command_label)
-        for name in waiters:
-            self.waiters_seen.add(name)
+        for name in tries:
+            self.tries_seen.add(name)
             if self.violation is not None:
                 continue
             if name not in commands:
-                self.violation = f'{name!r} waited on the install lock that the harness held'
+                self.violation = f'{name!r} tried the install lock that the harness held'
             elif stored_state(read_after)[0] != 'MIGRATING':
-                self.violation = 'the command waited on the install lock before MIGRATING was read'
+                self.violation = 'the command tried the install lock before MIGRATING was read'
 
     def metrics(self) -> dict[str, Any]:
         return {
             'install_hold_taken_at': self.taken_at,
             'install_hold_released_at': self.released_at,
-            'install_lock_waiters_seen': sorted(self.waiters_seen),
+            'install_lock_tries_seen': sorted(self.tries_seen),
             'install_hold_violation': self.violation,
         }
 
@@ -726,7 +738,7 @@ async def poll_line(
     older_line: int,
     hold: InstallHold | None,
 ) -> LineRead:
-    """One poll of the stored line: the install lock waiters first (while the
+    """One poll of the stored line: the install lock tries first (while the
     hold is held), then the line; the timeline records the stage; the hold is
     taken at the first read of the request.
 
@@ -734,11 +746,11 @@ async def poll_line(
         psycopg.Error: a read failed.
         RuntimeError: the hold could not be taken.
     """
-    waiters = () if hold is None else await asyncio.to_thread(hold.read_waiters, run)
+    tries = () if hold is None else await asyncio.to_thread(hold.read_tries, run)
     read = await asyncio.to_thread(read_line, run.observer_url)
     timeline.observe(read, older_line=older_line)
     if hold is not None:
-        hold.check(waiters, read)
+        hold.check(tries, read)
         if timeline.requested_observed_at is not None:
             hold.take(run)
     return read

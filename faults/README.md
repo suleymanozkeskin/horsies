@@ -96,9 +96,11 @@ because the database refuses the older line. To read the `MIGRATING` stage on th
 clock, a row holds the install lock (the session advisory lock of every installer,
 `horsies:schema:v1`) from the first read of the request until it reads `MIGRATING`. When the
 advance has a migration to apply, step 5 of `horsies upgrade` waits for it within
-`INSTALL_LOCK_WAIT` (300 s). Every poll during the hold reads the waiters on the install lock
-before the stored line: the only waiter may be a session of the command, and only while the line is
-`MIGRATING`; anything else makes the row `INCONCLUSIVE` and names the waiter. An advance with no
+`INSTALL_LOCK_WAIT` (300 s). An installer that waits polls `pg_try_advisory_lock` every 25 ms
+(`INSTALL_LOCK_POLL`) and never queues in `pg_locks`, so every poll during the hold reads, before the
+stored line, the backends whose last statement is that try and started within 20 poll intervals:
+the only one may be a session of the command, and only while the line is `MIGRATING`; anything
+else makes the row `INCONCLUSIVE` and names the session. An advance with no
 migration (`L30`) settles without the lock, so `L30` holds nothing: its drain ends no earlier than
 the last read that still found the request, and a send after the first read of the new settled
 line is after `MIGRATING`.
@@ -132,7 +134,7 @@ Every remaining direct SQL query in `faults/tier1/` is listed below with its rea
 | `harness/release_line.py` | `create_row_database`, `drop_row_database`, `row_database_exists` | `pg_database` (`CREATE DATABASE` / `DROP DATABASE ... WITH (FORCE)`) | Release-line rows: the database of one row run, created empty and dropped (and checked gone) in cleanup |
 | `harness/release_line.py` | `read_line` | `horsies_release_line` | Release-line rows: the stored line, its stage and its PostgreSQL-clock times (`requested_at`, `migrating_at`, `settled_at`, `holder_free_seen_at`); the row is cleared at the settle, so polls record each stage as they see it |
 | `harness/release_line.py` | `read_migration_versions`, `read_migration_installed_on`, `read_migration_presence`, `read_table_constraint_names`, `read_table_column_names` | `horsies_migrations`, `pg_constraint`, `pg_attribute` | Release-line rows: the chain a build installed (build identity probe, `L14` `L29` `L30` `L32` migrations), the start of `L29`'s `Online` migration (`installed_on`) and the first read that finds it (an upper bound of its commit), the variant's constraint or column |
-| `harness/release_line.py` | `read_liveness`, `read_liveness_sample`, `advisory_lock_holder_pids`, `advisory_lock_waiters`, `backend_pids`, `read_backends_with_prefixes`, `terminate_backend`, `table_lock_waiters`, `pg_clock_epoch` | `horsies_worker_liveness` (through `to_jsonb`, so a `0.8.2` schema reads), `pg_locks`, `pg_stat_activity`, `clock_timestamp()` | Release-line rows: which worker holds its liveness lock and its recorded line, regain bound and drain flag, between two clock reads (the last older lock seen held, the first sample with every older lock free); the backends of the older workers (`L14`, `L30`); the waiters on the install lock during a hold; the lock session to terminate (`L33`); the sessions of a killed command (`L32`); the command waiting on `horsies_release_line` behind an open drain transaction (`L35`) |
+| `harness/release_line.py` | `read_liveness`, `read_liveness_sample`, `advisory_lock_holder_pids`, `statement_tries`, `backend_pids`, `read_backends_with_prefixes`, `terminate_backend`, `table_lock_waiters`, `pg_clock_epoch` | `horsies_worker_liveness` (through `to_jsonb`, so a `0.8.2` schema reads), `pg_locks`, `pg_stat_activity`, `clock_timestamp()` | Release-line rows: which worker holds its liveness lock and its recorded line, regain bound and drain flag, between two clock reads (the last older lock seen held, the first sample with every older lock free); the backends of the older workers (`L14`, `L30`); the sessions that try the install lock during a hold (their last statement and its start); the lock session to terminate (`L33`); the sessions of a killed command (`L32`); the command waiting on `horsies_release_line` behind an open drain transaction (`L35`) |
 | `harness/release_line.py` | `read_task_row_counts` | `horsies_tasks`, `horsies_task_history` | `L31` shared invariant 1 for the `0.8.2` probe tasks: this build does not read a database before the release line through its monitoring API |
 
 Note: INV-2 (attempt bounds/density), INV-6 (keyed send replay and `ScheduleStateInfo`), `L3` reclaim counts, `L4` workflow task lists, and `L9` subcase task counts all run strictly through public `Horsies` and `horsies.monitoring` APIs.
