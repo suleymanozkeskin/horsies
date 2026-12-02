@@ -81,6 +81,11 @@ CREATE TABLE IF NOT EXISTS fault_unfenced_writes (
     worker_host text NOT NULL,
     written_at timestamp with time zone NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS fault_send_in_orders (
+    order_key text PRIMARY KEY,
+    created_at timestamp with time zone NOT NULL DEFAULT now()
+);
 """
 
 
@@ -358,10 +363,12 @@ def truncate_all(db_url: str) -> None:
                     horsies_worker_liveness,
                     horsies_worker_capabilities,
                     horsies_key_reservations,
+                    horsies_command_answers,
                     fault_fenced_state,
                     fault_fenced_committed,
                     fault_fenced_refusals,
-                    fault_unfenced_writes
+                    fault_unfenced_writes,
+                    fault_send_in_orders
                 CASCADE
                 """,
             )
@@ -1496,6 +1503,10 @@ def reset_server_tcp_keepalives(db_url: str) -> ServerTcpKeepaliveSettings:
     return effective
 
 
+APP_BACKENDS_GONE_DEFAULT_TIMEOUT_S: Final = 10.0
+APP_BACKENDS_GONE_POLL_S: Final = 0.05
+
+
 def parse_plpgsql_function_calls_result(
     setting_row: tuple[Any, ...] | None,
     calls_row: tuple[Any, ...] | None,
@@ -1531,3 +1542,44 @@ def fetch_plpgsql_function_calls(
             )
             calls_row = cur.fetchone()
     return parse_plpgsql_function_calls_result(setting_row, calls_row)
+
+
+def count_send_in_orders(db_url: str, *, order_key: str) -> int:
+    """Count rows in external ``fault_send_in_orders`` matching ``order_key``."""
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                'SELECT count(*) FROM fault_send_in_orders WHERE order_key = %s',
+                (order_key,),
+            )
+            row = cur.fetchone()
+            return int(row[0]) if row else 0
+
+
+def wait_app_backends_gone(
+    db_url: str,
+    *,
+    application_name: str,
+    timeout_s: float = APP_BACKENDS_GONE_DEFAULT_TIMEOUT_S,
+    poll_s: float = APP_BACKENDS_GONE_POLL_S,
+) -> bool:
+    """Wait until PostgreSQL reports zero ``pg_stat_activity`` backends for ``application_name``."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        with psycopg.connect(db_url, autocommit=True) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT count(*)
+                    FROM pg_stat_activity
+                    WHERE datname = current_database()
+                      AND application_name = %s
+                      AND pid <> pg_backend_pid()
+                    """,
+                    (application_name,),
+                )
+                row = cur.fetchone()
+                if row is not None and int(row[0]) == 0:
+                    return True
+        time.sleep(poll_s)
+    return False

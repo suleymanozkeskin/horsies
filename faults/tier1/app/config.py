@@ -23,6 +23,7 @@ from pydantic import SecretStr
 
 from horsies import (
     AppConfig,
+    AppDatabase,
     ByteSize,
     ChildPreload,
     IsolatedChildren,
@@ -668,6 +669,8 @@ def build_app_config(
     pool_timeout_seconds: int | None = None,
     outage_tolerance: OutageToleranceSetting | None = None,
     l18_role: str | None = None,
+    app_databases: dict[str, AppDatabase] | None = None,
+    retain_rerun_input_default: bool = False,
 ) -> AppConfig:
     """Build an ``AppConfig`` for the Tier 1 harness without altering product code."""
     timing = load_profile_timing(profile_name)
@@ -715,6 +718,7 @@ def build_app_config(
             pool_size=pool_size,
             max_overflow=max_overflow,
             pool_timeout_seconds=resolved_pool_timeout,
+            retain_rerun_input_default=retain_rerun_input_default,
         )
     else:
         database = PostgresConfig(
@@ -723,7 +727,10 @@ def build_app_config(
             pool_pre_ping=pool_pre_ping,
             pool_size=pool_size,
             max_overflow=max_overflow,
+            retain_rerun_input_default=retain_rerun_input_default,
         )
+
+    resolved_app_databases = dict(app_databases) if app_databases is not None else {}
 
     if timing.name == 'default-bounds':
         if resolved_running_stale_ms != timing.running_stale_threshold_ms:
@@ -740,6 +747,7 @@ def build_app_config(
             database_outage_tolerance=resolved_tolerance,
             idempotency_key_horizon=timedelta(days=1),
             database=database,
+            app_databases=resolved_app_databases,
             worker_profiles=fault_worker_profiles(timing),
         )
 
@@ -747,6 +755,7 @@ def build_app_config(
         database_outage_tolerance=resolved_tolerance,
         idempotency_key_horizon=timedelta(days=1),
         database=database,
+        app_databases=resolved_app_databases,
         claim_lease_ms=timing.claim_lease_ms,
         max_claim_renew_age_ms=timing.max_claim_renew_age_ms,
         recovery=RecoveryConfig(

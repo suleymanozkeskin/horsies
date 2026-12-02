@@ -2129,22 +2129,122 @@ kind = "LINK"
 [[entry]]
 cell = "send-in/conn-lost-before-commit"
 guarantee = "send-in"
-client = "core"
-runner = "missing"
-id = "L47"
+client = "python"
+runner = "harness-row"
+id = "L47-python-psycopg"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L47 (gha host) not built yet"
+note = "Python psycopg.AsyncConnection: upstream reset_peer on COMMIT after send_in_async before COMMIT; verifies atomic rollback (0 orders, CommandNotRecorded, 0 tasks) and idempotent retry + replay"
+
+[[entry]]
+cell = "send-in/conn-lost-before-commit"
+guarantee = "send-in"
+client = "python"
+runner = "harness-row"
+id = "L47-python-sqlalchemy"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Python SQLAlchemy AsyncConnection (postgresql+psycopg): upstream reset_peer on COMMIT after send_in_async before COMMIT; verifies atomic rollback (0 orders, CommandNotRecorded, 0 tasks) and idempotent retry + replay"
+
+[[entry]]
+cell = "send-in/conn-lost-before-commit"
+guarantee = "send-in"
+client = "rust"
+runner = "missing"
+id = "L47-rust-sqlx"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned Rust sqlx caller-transaction send_in fault row (not built yet)"
+
+[[entry]]
+cell = "send-in/conn-lost-before-commit"
+guarantee = "send-in"
+client = "rust"
+runner = "missing"
+id = "L47-rust-tokio-postgres"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned Rust tokio-postgres caller-transaction send_in fault row (not built yet)"
+
+[[entry]]
+cell = "send-in/conn-lost-before-commit"
+guarantee = "send-in"
+client = "typescript"
+runner = "missing"
+id = "L47-ts-pg"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned TypeScript pg caller-transaction sendIn fault row (not built yet)"
+
+[[entry]]
+cell = "send-in/conn-lost-before-commit"
+guarantee = "send-in"
+client = "typescript"
+runner = "missing"
+id = "L47-ts-postgres-js"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned TypeScript postgres.js caller-transaction sendIn fault row (not built yet)"
 
 [[entry]]
 cell = "send-in/lost-commit-reply"
 guarantee = "send-in"
-client = "core"
-runner = "missing"
-id = "L48"
+client = "python"
+runner = "harness-row"
+id = "L48-send-in-python-psycopg"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L48 (gha host) not built yet"
+note = "Python psycopg.AsyncConnection: downstream reset_peer on COMMIT after send_in_async plus per-driver uncommitted control; verifies command_result_async recovery, TaskKeyReplayed with 1 task per key, and CommandNotRecorded distinction (toxic firing on COMMIT reply inferred from active toxic + COMMIT connection error + pre-retry committed order row)"
+
+[[entry]]
+cell = "send-in/lost-commit-reply"
+guarantee = "send-in"
+client = "python"
+runner = "harness-row"
+id = "L48-send-in-python-sqlalchemy"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Python SQLAlchemy AsyncConnection (postgresql+psycopg): downstream reset_peer on COMMIT after send_in_async plus per-driver uncommitted control; verifies command_result_async recovery, TaskKeyReplayed with 1 task per key, and CommandNotRecorded distinction (toxic firing on COMMIT reply inferred from active toxic + COMMIT connection error + pre-retry committed order row)"
+
+[[entry]]
+cell = "send-in/lost-commit-reply"
+guarantee = "send-in"
+client = "rust"
+runner = "missing"
+id = "L48-send-in-rust-sqlx"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned Rust sqlx lost-commit-reply send_in fault row (not built yet)"
+
+[[entry]]
+cell = "send-in/lost-commit-reply"
+guarantee = "send-in"
+client = "rust"
+runner = "missing"
+id = "L48-send-in-rust-tokio-postgres"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned Rust tokio-postgres lost-commit-reply send_in fault row (not built yet)"
+
+[[entry]]
+cell = "send-in/lost-commit-reply"
+guarantee = "send-in"
+client = "typescript"
+runner = "missing"
+id = "L48-send-in-ts-pg"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned TypeScript pg lost-commit-reply sendIn fault row (not built yet)"
+
+[[entry]]
+cell = "send-in/lost-commit-reply"
+guarantee = "send-in"
+client = "typescript"
+runner = "missing"
+id = "L48-send-in-ts-postgres-js"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned TypeScript postgres.js lost-commit-reply sendIn fault row (not built yet)"
 
 [[entry]]
 cell = "send-in/advance"
@@ -2249,12 +2349,62 @@ kind = "LINK"
 [[entry]]
 cell = "rerun-in-caller-tx/lost-commit-reply"
 guarantee = "rerun-in-caller-tx"
-client = "core"
-runner = "missing"
-id = "L48"
+client = "python"
+runner = "harness-row"
+id = "L48-rerun-in-python-psycopg"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L48 (gha host) not built yet"
+note = "Python psycopg.AsyncConnection: downstream reset_peer on COMMIT after rerun_task_in_async plus per-driver uncommitted control; verifies parse_rerun_command_id + command_result_async recovery, RerunKeyReplayed (1 rerun per key), rerun completion, and CommandNotRecorded distinction (toxic firing on COMMIT reply inferred from active toxic + COMMIT connection error + pre-retry committed order row)"
+
+[[entry]]
+cell = "rerun-in-caller-tx/lost-commit-reply"
+guarantee = "rerun-in-caller-tx"
+client = "python"
+runner = "harness-row"
+id = "L48-rerun-in-python-sqlalchemy"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Python SQLAlchemy AsyncConnection (postgresql+psycopg): downstream reset_peer on COMMIT after rerun_task_in_async plus per-driver uncommitted control; verifies parse_rerun_command_id + command_result_async recovery, RerunKeyReplayed (1 rerun per key), rerun completion, and CommandNotRecorded distinction (toxic firing on COMMIT reply inferred from active toxic + COMMIT connection error + pre-retry committed order row)"
+
+[[entry]]
+cell = "rerun-in-caller-tx/lost-commit-reply"
+guarantee = "rerun-in-caller-tx"
+client = "rust"
+runner = "missing"
+id = "L48-rerun-in-rust-sqlx"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned Rust sqlx lost-commit-reply rerun_task_in fault row (not built yet)"
+
+[[entry]]
+cell = "rerun-in-caller-tx/lost-commit-reply"
+guarantee = "rerun-in-caller-tx"
+client = "rust"
+runner = "missing"
+id = "L48-rerun-in-rust-tokio-postgres"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned Rust tokio-postgres lost-commit-reply rerun_task_in fault row (not built yet)"
+
+[[entry]]
+cell = "rerun-in-caller-tx/lost-commit-reply"
+guarantee = "rerun-in-caller-tx"
+client = "typescript"
+runner = "missing"
+id = "L48-rerun-in-ts-pg"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned TypeScript pg lost-commit-reply rerunTaskIn fault row (not built yet)"
+
+[[entry]]
+cell = "rerun-in-caller-tx/lost-commit-reply"
+guarantee = "rerun-in-caller-tx"
+client = "typescript"
+runner = "missing"
+id = "L48-rerun-in-ts-postgres-js"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned TypeScript postgres.js lost-commit-reply rerunTaskIn fault row (not built yet)"
 
 # === workflow-start-once ===
 

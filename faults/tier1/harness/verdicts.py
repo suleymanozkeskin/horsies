@@ -5210,3 +5210,391 @@ def decide_l18_grace_verdict(obs: L18GraceObservation) -> VerdictDecision:
         fault_proof=proof,
         reason=L18VerdictReason.PRODUCT_DEFECT.value,
     )
+
+
+# --------------------------------------------------------------------------- #
+# L47 / L48: Transactional send_in and rerun_task_in per-(client, driver, cell) decisions
+# --------------------------------------------------------------------------- #
+
+
+class SendInVerdictReason(str, Enum):
+    """Closed reason vocabulary for L47 and L48 transactional caller-DB verdicts."""
+
+    SETUP_FAILED = 'setup_failed'
+    POST_FAULT_HARNESS_ERROR = 'post_fault_harness_error'
+    PRECONDITION_NOT_MET = 'precondition_not_met'
+    FAULT_NOT_PROVEN = 'fault_not_proven'
+    BACKEND_NOT_GONE = 'backend_not_gone'
+    COMMAND_ID_NOT_PARSED = 'command_id_not_parsed'
+    PRE_RETRY_COMMIT_NOT_PROVEN = 'pre_retry_commit_not_proven'
+    RETRY_OPERATIONAL_ERROR = 'retry_operational_error'
+    CONTROL_PRECONDITION_FAILED = 'control_precondition_failed'
+    PRODUCT_DEFECT = 'product_defect'
+    ALL_CHECKS_PASSED = 'all_checks_passed'
+
+
+@dataclass(frozen=True, slots=True)
+class L47Observation:
+    """Observables for one ``(client, driver)`` in L47 (``send-in/conn-lost-before-commit``)."""
+
+    driver: str
+    send_in_queued: bool
+    open_tx_command_not_recorded: bool
+    open_tx_order_count: int | None
+    upstream_reset_toxic_active: bool
+    commit_connection_error: bool
+    backend_gone_after_drop: bool
+    command_id_parsed: bool
+    post_drop_order_count: int | None
+    post_drop_command_not_recorded: bool
+    post_drop_task_count: int | None
+    retry_send_in_queued: bool
+    retry_committed: bool
+    retry_operational_error: str | None
+    retry_order_count: int | None
+    retry_command_enqueued: bool
+    retry_task_count: int | None
+    retry_task_completed: bool
+    retry_task_result_exact: bool
+    retry_task_attempts: int
+    replay_returned_same_id: bool
+    setup_failed: bool
+    post_fault_error: str | None
+
+
+def decide_l47_verdict(obs: L47Observation) -> VerdictDecision:
+    """Decide one ``(client, driver)`` L47 verdict: SETUP_FAILED, INCONCLUSIVE before RED. Pure."""
+    if obs.setup_failed:
+        return VerdictDecision(
+            verdict=Verdict.SETUP_FAILED,
+            reason=SendInVerdictReason.SETUP_FAILED.value,
+        )
+    if obs.post_fault_error is not None:
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=SendInVerdictReason.POST_FAULT_HARNESS_ERROR.value,
+        )
+    if (
+        not obs.send_in_queued
+        or not obs.open_tx_command_not_recorded
+        or obs.open_tx_order_count != 0
+    ):
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=SendInVerdictReason.PRECONDITION_NOT_MET.value,
+        )
+    if not obs.upstream_reset_toxic_active or not obs.commit_connection_error:
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=SendInVerdictReason.FAULT_NOT_PROVEN.value,
+        )
+    if not obs.backend_gone_after_drop:
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=SendInVerdictReason.BACKEND_NOT_GONE.value,
+        )
+    if not obs.command_id_parsed:
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=SendInVerdictReason.COMMAND_ID_NOT_PARSED.value,
+        )
+    if obs.retry_operational_error is not None:
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=SendInVerdictReason.RETRY_OPERATIONAL_ERROR.value,
+        )
+
+    proof = (
+        f'{obs.driver}(upstream_rst=True,commit_conn_err=True,backend_gone=True,'
+        f'drop_orders={obs.post_drop_order_count},'
+        f'drop_not_rec={obs.post_drop_command_not_recorded},'
+        f'drop_tasks={obs.post_drop_task_count},'
+        f'retry_orders={obs.retry_order_count},'
+        f'retry_enq={obs.retry_command_enqueued},'
+        f'retry_tasks={obs.retry_task_count},'
+        f'done={obs.retry_task_completed},'
+        f'exact={obs.retry_task_result_exact},'
+        f'att={obs.retry_task_attempts},'
+        f'replay={obs.replay_returned_same_id})'
+    )
+
+    driver_ok = (
+        obs.post_drop_order_count == 0
+        and obs.post_drop_command_not_recorded
+        and obs.post_drop_task_count == 0
+        and obs.retry_send_in_queued
+        and obs.retry_committed
+        and obs.retry_order_count == 1
+        and obs.retry_command_enqueued
+        and obs.retry_task_count == 1
+        and obs.retry_task_completed
+        and obs.retry_task_result_exact
+        and obs.retry_task_attempts == 1
+        and obs.replay_returned_same_id
+    )
+    if not driver_ok:
+        return VerdictDecision(
+            verdict=Verdict.RED,
+            fault_proof=proof,
+            reason=SendInVerdictReason.PRODUCT_DEFECT.value,
+        )
+    return VerdictDecision(
+        verdict=Verdict.GREEN,
+        fault_proof=proof,
+        reason=SendInVerdictReason.ALL_CHECKS_PASSED.value,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class L48SendInObservation:
+    """Observables for one ``(client, driver)`` in L48-send-in (``send-in/lost-commit-reply``) plus its control."""
+
+    driver: str
+    send_in_queued: bool
+    downstream_reset_toxic_active: bool
+    commit_connection_error: bool
+    backend_gone_after_rst: bool
+    command_id_parsed: bool
+    pre_retry_order_count: int | None
+    post_rst_command_enqueued: bool
+    retry_send_in_queued: bool
+    retry_committed: bool
+    retry_operational_error: str | None
+    retry_command_replayed_same_id: bool
+    final_task_count: int | None
+    task_completed: bool
+    task_result_exact: bool
+    task_attempts: int
+    control_send_in_queued: bool
+    control_upstream_reset_toxic_active: bool
+    control_commit_connection_error: bool
+    control_backend_gone: bool
+    control_command_id_parsed: bool
+    control_order_count: int | None
+    control_command_not_recorded: bool
+    control_task_count: int | None
+    setup_failed: bool
+    post_fault_error: str | None
+
+
+def decide_l48_send_in_verdict(obs: L48SendInObservation) -> VerdictDecision:
+    """Decide one ``(client, driver)`` L48-send-in verdict: SETUP_FAILED, INCONCLUSIVE before RED. Pure."""
+    if obs.setup_failed:
+        return VerdictDecision(
+            verdict=Verdict.SETUP_FAILED,
+            reason=SendInVerdictReason.SETUP_FAILED.value,
+        )
+    if obs.post_fault_error is not None:
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=SendInVerdictReason.POST_FAULT_HARNESS_ERROR.value,
+        )
+    if not obs.send_in_queued:
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=SendInVerdictReason.PRECONDITION_NOT_MET.value,
+        )
+    if not obs.downstream_reset_toxic_active or not obs.commit_connection_error:
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=SendInVerdictReason.FAULT_NOT_PROVEN.value,
+        )
+    if not obs.backend_gone_after_rst:
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=SendInVerdictReason.BACKEND_NOT_GONE.value,
+        )
+    if not obs.command_id_parsed:
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=SendInVerdictReason.COMMAND_ID_NOT_PARSED.value,
+        )
+    if obs.pre_retry_order_count != 1:
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=SendInVerdictReason.PRE_RETRY_COMMIT_NOT_PROVEN.value,
+        )
+    if obs.retry_operational_error is not None:
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=SendInVerdictReason.RETRY_OPERATIONAL_ERROR.value,
+        )
+    if (
+        not obs.control_send_in_queued
+        or not obs.control_upstream_reset_toxic_active
+        or not obs.control_commit_connection_error
+        or not obs.control_backend_gone
+        or not obs.control_command_id_parsed
+    ):
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=SendInVerdictReason.CONTROL_PRECONDITION_FAILED.value,
+        )
+
+    proof = (
+        f'{obs.driver}(downstream_rst=True,commit_conn_err=True,backend_gone=True,'
+        f'pre_orders={obs.pre_retry_order_count},'
+        f'post_rst_enq={obs.post_rst_command_enqueued},'
+        f'retry_replay={obs.retry_command_replayed_same_id},'
+        f'tasks={obs.final_task_count},done={obs.task_completed},'
+        f'exact={obs.task_result_exact},att={obs.task_attempts});'
+        f'uncommitted_ctrl(orders={obs.control_order_count},'
+        f'not_rec={obs.control_command_not_recorded},tasks={obs.control_task_count})'
+    )
+
+    control_ok = (
+        obs.control_order_count == 0
+        and obs.control_command_not_recorded
+        and obs.control_task_count == 0
+    )
+    driver_ok = (
+        obs.post_rst_command_enqueued
+        and obs.retry_send_in_queued
+        and obs.retry_committed
+        and obs.retry_command_replayed_same_id
+        and obs.final_task_count == 1
+        and obs.task_completed
+        and obs.task_result_exact
+        and obs.task_attempts == 1
+    )
+    if not (control_ok and driver_ok):
+        return VerdictDecision(
+            verdict=Verdict.RED,
+            fault_proof=proof,
+            reason=SendInVerdictReason.PRODUCT_DEFECT.value,
+        )
+    return VerdictDecision(
+        verdict=Verdict.GREEN,
+        fault_proof=proof,
+        reason=SendInVerdictReason.ALL_CHECKS_PASSED.value,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class L48RerunInObservation:
+    """Observables for one ``(client, driver)`` in L48-rerun-in (``rerun-in-caller-tx/lost-commit-reply``)."""
+
+    driver: str
+    source_failed_with_seed_error: bool
+    rerun_in_queued: bool
+    downstream_reset_toxic_active: bool
+    commit_connection_error: bool
+    backend_gone_after_rst: bool
+    command_id_parsed: bool
+    pre_retry_order_count: int | None
+    post_rst_rerun_enqueued: bool
+    retry_rerun_in_queued: bool
+    retry_committed: bool
+    retry_operational_error: str | None
+    retry_command_replayed_same_id: bool
+    final_task_count_delta: int | None
+    rerun_task_completed: bool
+    rerun_task_result_exact: bool
+    rerun_task_attempts: int
+    control_source_failed_with_seed_error: bool
+    control_rerun_in_queued: bool
+    control_upstream_reset_toxic_active: bool
+    control_commit_connection_error: bool
+    control_backend_gone: bool
+    control_command_id_parsed: bool
+    control_order_count: int | None
+    control_command_not_recorded: bool
+    control_unexpected_task_count: int | None
+    setup_failed: bool
+    post_fault_error: str | None
+
+
+def decide_l48_rerun_in_verdict(obs: L48RerunInObservation) -> VerdictDecision:
+    """Decide one ``(client, driver)`` L48-rerun-in verdict: SETUP_FAILED, INCONCLUSIVE before RED. Pure."""
+    if obs.setup_failed:
+        return VerdictDecision(
+            verdict=Verdict.SETUP_FAILED,
+            reason=SendInVerdictReason.SETUP_FAILED.value,
+        )
+    if obs.post_fault_error is not None:
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=SendInVerdictReason.POST_FAULT_HARNESS_ERROR.value,
+        )
+    if not obs.source_failed_with_seed_error or not obs.rerun_in_queued:
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=SendInVerdictReason.PRECONDITION_NOT_MET.value,
+        )
+    if not obs.downstream_reset_toxic_active or not obs.commit_connection_error:
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=SendInVerdictReason.FAULT_NOT_PROVEN.value,
+        )
+    if not obs.backend_gone_after_rst:
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=SendInVerdictReason.BACKEND_NOT_GONE.value,
+        )
+    if not obs.command_id_parsed:
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=SendInVerdictReason.COMMAND_ID_NOT_PARSED.value,
+        )
+    if obs.pre_retry_order_count != 1:
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=SendInVerdictReason.PRE_RETRY_COMMIT_NOT_PROVEN.value,
+        )
+    if obs.retry_operational_error is not None:
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=SendInVerdictReason.RETRY_OPERATIONAL_ERROR.value,
+        )
+    if (
+        not obs.control_source_failed_with_seed_error
+        or not obs.control_rerun_in_queued
+        or not obs.control_upstream_reset_toxic_active
+        or not obs.control_commit_connection_error
+        or not obs.control_backend_gone
+        or not obs.control_command_id_parsed
+    ):
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=SendInVerdictReason.CONTROL_PRECONDITION_FAILED.value,
+        )
+
+    proof = (
+        f'{obs.driver}(downstream_rst=True,commit_conn_err=True,backend_gone=True,'
+        f'pre_orders={obs.pre_retry_order_count},'
+        f'post_rst_enq={obs.post_rst_rerun_enqueued},'
+        f'retry_replay={obs.retry_command_replayed_same_id},'
+        f'task_delta={obs.final_task_count_delta},'
+        f'done={obs.rerun_task_completed},exact={obs.rerun_task_result_exact},'
+        f'att={obs.rerun_task_attempts});'
+        f'uncommitted_ctrl(orders={obs.control_order_count},'
+        f'not_rec={obs.control_command_not_recorded},'
+        f'unexpected_tasks={obs.control_unexpected_task_count})'
+    )
+
+    control_ok = (
+        obs.control_order_count == 0
+        and obs.control_command_not_recorded
+        and obs.control_unexpected_task_count == 0
+    )
+    driver_ok = (
+        obs.post_rst_rerun_enqueued
+        and obs.retry_rerun_in_queued
+        and obs.retry_committed
+        and obs.retry_command_replayed_same_id
+        and obs.final_task_count_delta == 2
+        and obs.rerun_task_completed
+        and obs.rerun_task_result_exact
+        and obs.rerun_task_attempts == 1
+    )
+    if not (control_ok and driver_ok):
+        return VerdictDecision(
+            verdict=Verdict.RED,
+            fault_proof=proof,
+            reason=SendInVerdictReason.PRODUCT_DEFECT.value,
+        )
+    return VerdictDecision(
+        verdict=Verdict.GREEN,
+        fault_proof=proof,
+        reason=SendInVerdictReason.ALL_CHECKS_PASSED.value,
+    )
