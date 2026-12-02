@@ -1019,3 +1019,60 @@ replace = '''const MAILBOX_FRAMES_PER_SEAT: usize = 4;'''
 command = 'cargo test -p horsies-core --lib -- worker::executor::supervisor::tests::the_mailbox_holds_five_frames_per_seat_and_two --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "slot-end-progress-frame-not-applied"
+file = "core/src/worker/executor/slots/shared_slot.rs"
+find = '''        ChildFrame::EndProgress(progress) => on_end_progress(generation, &progress),'''
+replace = '''        ChildFrame::EndProgress(progress) => match false {
+            true => on_end_progress(generation, &progress),
+            false => Ok(()),
+        },'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_slot::end_path_slot_tests::an_end_path_whose_work_grows_keeps_its_seat_and_a_stopped_end_path_is_killed --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "slot-backstops-not-run-on-expiry"
+file = "core/src/worker/executor/slots/shared_slot.rs"
+find = '''            run_backstops(generation).await;
+            Flow::Continue'''
+replace = '''            let _ = run_backstops;
+            Flow::Continue'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_slot::end_path_slot_tests::an_end_path_whose_work_grows_keeps_its_seat_and_a_stopped_end_path_is_killed --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "slot-backstop-ignores-the-reception-of-the-channel"
+file = "core/src/worker/executor/slots/shared_slot.rs"
+find = '''    let reception = generation.channel.reception();'''
+replace = '''    let reception = crate::worker::executor::supervisor::Reception {
+        frames_done: 0,
+        state: crate::worker::executor::supervisor::ReceptionState::Idle {
+            last_frame_end: now - std::time::Duration::from_secs(60),
+        },
+    };'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_slot::end_path_slot_tests::a_frame_of_another_seat_in_reception_holds_a_due_backstop_until_it_stalls --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "slot-cancel-in-end-path-does-not-rearm-the-backstop"
+file = "core/src/worker/executor/slots/shared_slot.rs"
+find = '''            CancelSend::SendAfterEndPath { run, rearm } => {
+                rearm_first_backstop(generation, run, rearm);'''
+replace = '''            CancelSend::SendAfterEndPath { run, rearm } => {
+                let _ = rearm;'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_slot::end_path_slot_tests::a_cancel_during_the_end_path_with_16_seats_does_not_kill_the_child_at_once --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "slot-count-that-does-not-grow-is-merged-not-refused"
+file = "core/src/worker/executor/supervisor/channel.rs"
+find = '''            match new.work > queued.work {'''
+replace = '''            match new.work >= queued.work {'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_slot::end_path_slot_tests::a_progress_count_that_does_not_grow_ends_the_child_as_a_violation --exact'
+expect = "fail"
+timeout_minutes = 45
