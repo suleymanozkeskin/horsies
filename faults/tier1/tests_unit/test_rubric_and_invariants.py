@@ -8262,7 +8262,7 @@ def test_l18_helpers_metrics_parser_and_trackers(monkeypatch: pytest.MonkeyPatch
     probe_seq = iter([
         HttpProbeResult(outcome=HttpProbeOutcome.OK, status_code=200),
         HttpProbeResult(outcome=HttpProbeOutcome.NOT_OK_STATUS, status_code=503),
-        HttpProbeResult(outcome=HttpProbeOutcome.PROBE_FAILED, error='down'),
+        HttpProbeResult(outcome=HttpProbeOutcome.PROBE_FAILED),
     ])
     running_seq = iter([True, True, False])
     fake_env = SimpleNamespace(

@@ -291,9 +291,9 @@ def _probe_http_endpoint(url: str, *, timeout_s: float = L18_HTTP_PROBE_TIMEOUT_
                 status_code=status,
             )
     except urllib.error.HTTPError as exc:
-        return HttpProbeResult(outcome=HttpProbeOutcome.NOT_OK_STATUS, status_code=int(exc.code), error=str(exc))
-    except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError) as exc:
-        return HttpProbeResult(outcome=HttpProbeOutcome.PROBE_FAILED, error=str(exc))
+        return HttpProbeResult(outcome=HttpProbeOutcome.NOT_OK_STATUS, status_code=int(exc.code))
+    except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError):
+        return HttpProbeResult(outcome=HttpProbeOutcome.PROBE_FAILED)
 
 
 def _attempt1_snapshot(detail: TaskDetail) -> tuple[Any, ...] | None:
