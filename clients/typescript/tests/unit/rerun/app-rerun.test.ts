@@ -180,8 +180,8 @@ describe("app.rerunTask errors", () => {
         { kind: "idempotencyKeyRefused", code: "IDEMPOTENCY_KEY_REFUSED", retryable: false, message: "rerun idempotency key failed" },
       ],
       [
-        { code: "ID_MINT_REFUSED", message: "rerun identity mint failed" },
-        { kind: "idMintRefused", code: "ID_MINT_REFUSED", retryable: false, message: "rerun identity mint failed" },
+        { code: "VALIDATION_FAILED", message: "rerun identity mint failed" },
+        { kind: "validationFailed", code: "VALIDATION_FAILED", retryable: false, message: "rerun identity mint failed" },
       ],
       [
         { code: "CLIENT_FAMILY_MISMATCH", message: "rerun refused", stored: { kind: "recorded", family: "PYTHON" } },

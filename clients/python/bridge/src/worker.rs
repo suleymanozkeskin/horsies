@@ -94,7 +94,7 @@ pub struct WorkerFailed {
 
 /// An advance to the release line `to_line` superseded the worker's line:
 /// it stopped. `reason` is the wire value of the core's reason; `exit_code`
-/// as above (82, "superseded, do not restart").
+/// as above (82, "superseded; restart with backoff").
 #[pyclass(module = "horsies._core", frozen, get_all)]
 #[derive(Clone, Debug)]
 pub struct WorkerSuperseded {

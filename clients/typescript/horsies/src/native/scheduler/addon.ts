@@ -19,6 +19,19 @@ export type TimezoneCheck = "known" | "unknown";
 /** The payload bound of each schedule's input: none, or the most UTF-8 bytes of an input text that a send takes. */
 export type RejectBound = { readonly kind: "noBound" } | { readonly kind: "bytes"; readonly bytes: bigint };
 
+/** The limit on the consecutive start attempts: none (the config's 0 attempts), or the most attempts. */
+export type RetryLimitFacts =
+  | { readonly kind: "noLimit" }
+  | { readonly kind: "attempts"; readonly attempts: bigint };
+
+/** The resilience section of the accepted config: the backoff of the scheduler start. */
+export interface ResilienceFacts {
+  readonly databaseRetryInitialMs: bigint;
+  readonly databaseRetryMaxMs: bigint;
+  readonly databaseRetryMaxAttempts: RetryLimitFacts;
+  readonly notifyPollIntervalMs: bigint;
+}
+
 /** What the accepted config gives a send on one queue: its priority and the retention class of a plain send. */
 export interface QueueSendFacts {
   readonly queueName: string;
@@ -27,12 +40,13 @@ export interface QueueSendFacts {
 }
 
 /**
- * What the accepted config resolves for the schedules: the payload bound, the rerun-input default, and the facts of
- * each asked queue, in the asked order.
+ * What the accepted config resolves for the schedules: the payload bound, the rerun-input default, the resilience
+ * section and the facts of each asked queue, in the asked order.
  */
 export interface SchedulerConfigFacts {
   readonly rejectBound: RejectBound;
   readonly retainRerunInput: boolean;
+  readonly resilience: ResilienceFacts;
   readonly queues: QueueSendFacts[];
 }
 
@@ -55,7 +69,8 @@ export type SchedulerPreparation =
  * - `stopped`: at a stop request;
  * - `startRefused`: the start refused `schedule` before any state write (a zone that the core does not know, a send
  *   that the command rules refuse, a pattern with no slot after the database time); `reason` names both;
- * - `startFailed`: the connect, the schema install or the client family check failed, and no state was written.
+ * - `startFailed`: the connect, the schema install, the client family check or the first read or write of the state
+ *   rows failed with an error that does not clear, or with the last error after the retry budget of `resilience`.
  */
 export type SchedulerRunEnded =
   | { readonly kind: "stopped" }

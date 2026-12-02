@@ -96,9 +96,10 @@ const RAW_PARAMETER: &str = "raw";
 /// know.
 const UNKNOWN_CLASS_FUNCTION: &str = "unknownClass";
 
-/// The name of the `Int` slot that holds a release line. The public value
-/// gives it as a `number`; the converter checks its bounds.
-const RELEASE_LINE_SLOT: &str = "own_line";
+/// The names of the `Int` slots that hold a release line: the line of this
+/// build, and the line of an advance. The public value gives each as a
+/// `number`; the converter checks its bounds.
+const RELEASE_LINE_SLOTS: &[&str] = &["own_line", "to_line"];
 
 /// The lowest and the highest release line: the bounds of the core's
 /// `ReleaseLine` (a `NonZeroU16`).
@@ -679,8 +680,8 @@ fn public_name(name: &str) -> String {
 }
 
 /// The TypeScript type of the field `name` of the public value: `number`
-/// for the release line slot ([`RELEASE_LINE_SLOT`]), else the type of
-/// its slot type. Pure.
+/// for a release line slot ([`RELEASE_LINE_SLOTS`]), else the type of its
+/// slot type. Pure.
 fn public_slot_type(name: &str, slot_type: SlotType) -> String {
     match is_release_line_slot(name, slot_type) {
         true => "number".to_owned(),
@@ -688,11 +689,11 @@ fn public_slot_type(name: &str, slot_type: SlotType) -> String {
     }
 }
 
-/// Whether the field `name` holds a release line: an `Int` slot with the
-/// name [`RELEASE_LINE_SLOT`]. Pure.
+/// Whether the field `name` holds a release line: an `Int` slot with a
+/// name of [`RELEASE_LINE_SLOTS`]. Pure.
 fn is_release_line_slot(name: &str, slot_type: SlotType) -> bool {
     match slot_type {
-        SlotType::Int => name == RELEASE_LINE_SLOT,
+        SlotType::Int => RELEASE_LINE_SLOTS.contains(&name),
         SlotType::Str
         | SlotType::Bool
         | SlotType::Uuid

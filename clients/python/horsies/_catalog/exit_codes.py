@@ -73,8 +73,8 @@ a run; the child ended itself and the worker replaces it.
 """
 
 RELEASE_LINE_SUPERSEDED_EXIT_CODE: Final = 82
-"""The worker process: an advance superseded its release line (superseded,
-do not restart); a build of the newer line replaces it.
+"""The worker process: an advance superseded its release line (superseded;
+restart with backoff); a build of the newer line replaces it.
 """
 
 CLAIM_LEASE_ENDED_EXIT_CODE: Final = 83

@@ -56,6 +56,11 @@ function spawnUpgrade(suite: Suite, env: Readonly<Record<string, string>> = {}):
   return suite.spawnEntry("upgrade", ["upgrade", "--log-level", "INFO"], env);
 }
 
+/** Start `upgrade --withdraw`. Not waited for. */
+function spawnWithdraw(suite: Suite): TestProcess {
+  return suite.spawnEntry("upgrade", ["upgrade", "--withdraw", "--log-level", "INFO"], {});
+}
+
 /** Wait for the end of `upgrade`. Fails the test when it does not exit with a code in time. */
 async function upgradeEnd(upgrade: TestProcess): Promise<UpgradeEnd> {
   const exit = await upgrade.waitExit(UPGRADE_LIMIT_MS);
@@ -76,6 +81,13 @@ async function runUpgrade(suite: Suite, env: Readonly<Record<string, string>> = 
 function assertOutcome(end: UpgradeEnd, code: 0 | 1, outcome: string): void {
   assert.equal(end.code, code, end.output);
   assert.ok(end.output.includes(`horsies upgrade: ${outcome}: `), end.output);
+  assert.ok(end.output.includes(`horsies upgrade ended: ${outcome}`), end.output);
+}
+
+/** Assert that `end` is the withdraw outcome `outcome` with `code`: the core's report and the last record of the run. */
+function assertWithdrawOutcome(end: UpgradeEnd, code: 0 | 1, outcome: string): void {
+  assert.equal(end.code, code, end.output);
+  assert.ok(end.output.includes(`horsies upgrade --withdraw: ${outcome}: `), end.output);
   assert.ok(end.output.includes(`horsies upgrade ended: ${outcome}`), end.output);
 }
 
@@ -223,6 +235,63 @@ describe("upgrade", () => {
       });
       assertOutcome(await runUpgrade(suite), 0, "SETTLED");
       assert.deepEqual(await storedLine(suite), { state: "SETTLED", line: before + 1 });
+    },
+    DRAIN_TEST_LIMIT_MS,
+  );
+
+  e2eTest("--withdraw on a database with no advance request: NOT_REQUESTED on stderr and exit 1, nothing written", "default", async (suite) => {
+    const before = await storedLine(suite);
+
+    assertWithdrawOutcome(await upgradeEnd(spawnWithdraw(suite)), 1, "NOT_REQUESTED");
+    assert.deepEqual(await storedLine(suite), before);
+  });
+
+  e2eTest(
+    "--withdraw while a run holds the request: ADVANCE_IN_PROGRESS on stderr and exit 1, the request stays",
+    "default",
+    async (suite) => {
+      const before = await settleAtTheLineBefore(suite);
+      const worker = await liveOlderWorker(suite, before);
+
+      try {
+        const upgrade = spawnUpgrade(suite);
+
+        await upgrade.waitUntil(REQUEST_LIMIT_MS, "the run writes its request", async () => (await storedLine(suite)).state === "ADVANCE_REQUESTED");
+        assertWithdrawOutcome(await upgradeEnd(spawnWithdraw(suite)), 1, "ADVANCE_IN_PROGRESS");
+        assert.deepEqual(await storedLine(suite), { state: "ADVANCE_REQUESTED", line: before });
+        upgrade.signal("SIGTERM");
+        assertOutcome(await upgradeEnd(upgrade), 1, "INTERRUPTED");
+      } finally {
+        await worker.close();
+      }
+    },
+    DRAIN_TEST_LIMIT_MS,
+  );
+
+  e2eTest(
+    "--withdraw of a request that no run holds: WITHDRAWN on stdout and exit 0, the database stays at its settled line",
+    "default",
+    async (suite) => {
+      const before = await settleAtTheLineBefore(suite);
+      const worker = await liveOlderWorker(suite, before);
+
+      try {
+        const upgrade = spawnUpgrade(suite);
+
+        await upgrade.waitUntil(REQUEST_LIMIT_MS, "the run writes its request", async () => (await storedLine(suite)).state === "ADVANCE_REQUESTED");
+        upgrade.signal("SIGTERM");
+        assertOutcome(await upgradeEnd(upgrade), 1, "INTERRUPTED");
+
+        await pollFor(HOLDER_FREE_LIMIT_MS, "the advance holder of the ended run is free", async () => {
+          const read = await suite.rows.query("the advance holder", "SELECT advance_holder FROM horsies_release_line_state()");
+
+          return read.rows[0]?.[0] === "ABANDONED" ? found(undefined) : NOT_YET;
+        });
+        assertWithdrawOutcome(await upgradeEnd(spawnWithdraw(suite)), 0, "WITHDRAWN");
+        assert.deepEqual(await storedLine(suite), { state: "SETTLED", line: before });
+      } finally {
+        await worker.close();
+      }
     },
     DRAIN_TEST_LIMIT_MS,
   );

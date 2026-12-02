@@ -1,7 +1,7 @@
 ---
 title: Database Schema
 section: shared
-summary: PostgreSQL tables for live tasks, the task-history archive, workflows, heartbeats, worker states, and schedules (migration chain 1000 to 1022).
+summary: PostgreSQL tables for live tasks, the task-history archive, workflows, heartbeats, worker states, and schedules (migration chain 1000 to 1025).
 related: [../../configuration/broker-config]
 tags: [internals, database, schema, PostgreSQL, task-history]
 ---
@@ -35,6 +35,9 @@ The schema is a chain of migrations. Each migration runs in its own transaction,
 | 1020 | `core/migrations/1020_worker_capabilities.sql` | The capability of each live worker: the table `horsies_worker_capabilities` (one row per distinct set of registered task names, claimed queues and served execution classes, keyed by its SHA-256), and three columns on `horsies_worker_liveness` (`capability_hash`, `draining`, `lock_free_seen_at`). `horsies_take_worker_liveness` takes the capability and writes it with the generation. `horsies_mark_worker_draining` sets the drain flag. `horsies_release_unregistered_claims` returns claims of task names that the claiming worker does not register to the queue, with a reclaim delay, while a live worker that is not draining can run them, and answers `NO_CAPABLE_WORKER` otherwise. `horsies_claim`, `horsies_claim_plan` and `horsies_claim_candidates` take `p_skip_task_names`, the task names whose rows the pass neither plans nor takes. `horsies_forget_ended_worker_liveness` marks an ended worker at its first sweep, deletes its row after its regain bound, and deletes capabilities that no worker names |
 | 1021 | `core/migrations/1021_rerun_in.sql` | The rerun of a terminal task in the caller's transaction, as a command whose id is the id of the new task: `horsies_rerun_in_read` (the release-line fence, then the installation id of the caller's handle, then the source read of `horsies_rerun_source_read`; it writes nothing), `horsies_rerun_in` (the new task with the lineage `RERUN` for an eligible source), `horsies_rerun_in_refusal` (the recorded refusal of a source) and `horsies_rerun_command_result` (the recorded answer of one rerun command, with the lineage of its task); each answer is a returned row. `horsies_command_answers` gets the nullable columns `answer_detail` and `source_task_id`, and its CHECK `horsies_command_answers_answer_shape` admits the answers of the kind `TASK_RERUN` (dropped and added again `NOT VALID`) |
 | 1022 | `core/migrations/1022_rerun_in_validate.sql` | Validates the CHECK `horsies_command_answers_answer_shape` of 1021, in its own transaction |
+| 1023 | `core/migrations/1023_history_leaf_detached.sql` | The leaf check of a move to history: `horsies_require_history_leaf` also refuses a leaf that is detached from its class partition, or whose detach is pending, with `55H01` (history leaf missing, retryable) before the insert, in place of the `23514` of partition routing. The function is replaced in place; no row is written |
+| 1024 | `core/migrations/1024_advance_self_healing.sql` | An advance of the release line that recovers by itself: five nullable columns on `horsies_release_line` (`holder_free_seen_at`, the first read of a worker that found the advance request with no holder; `migration_failed_at`, `migration_failed_version`, `migration_failed_sqlstate` and `migration_failure`, the advance migration that the server refused with a permanent SQLSTATE) and the CHECK `horsies_release_line_advance_records` (added `NOT VALID`). `horsies_release_line_records` reads both records. `horsies_withdraw_abandoned_line_advance` records the first read with no holder (`FIRST_SEEN_ABANDONED`), answers `WITHIN_GRACE` until the grace passed from it, then withdraws (`WITHDRAWN`); a live holder clears the record (`HOLDER_LIVE`). `horsies_record_line_migration_failure` records a refused migration while the advance migrates. Replaced in place, same arguments and results: `horsies_request_line_advance` (a request again clears the first read), `horsies_begin_line_migration` and `horsies_withdraw_line_advance` (clear it), `horsies_settle_line_advance` (clears the failure record) |
+| 1025 | `core/migrations/1025_advance_self_healing_validate.sql` | Validates the CHECK `horsies_release_line_advance_records` of 1024, in its own transaction |
 
 The files of migration 1000:
 
@@ -49,7 +52,7 @@ The files of migration 1000:
 | `0007_scheduler_monitoring_functions.sql` | The schedule fire and slot id functions, and the monitoring reads: task detail, list, facets, status counts and breakdown, stale and expired lists, workflow names, runs, run and node, schedules |
 | `0008_history_maintenance_functions.sql` | The history maintenance functions: the coverage probe, retention class registration, leaf creation, the reader publication and the miss classifier |
 
-The broker installs the schema at its first initialization (`ensure_schema_initialized`, or the first
+The broker installs the schema at its first initialization (`Horsies.install_schema`, or the first
 enqueue, result wait, task info read, workflow start or scheduler start):
 
 1. It reads the state of the current schema, with no lock.
@@ -549,6 +552,11 @@ the fence admits no line, until the next install ends the chain.
 | `requested_at` | `timestamptz` | When the advance was requested; set exactly when `state` is not `SETTLED` |
 | `requested_by` | `text` | The run that requested the advance, 1 to 512 characters; set exactly when `state` is not `SETTLED` |
 | `migrating_at` | `timestamptz` | When the advance migrations started; set exactly when `state` is `MIGRATING` |
+| `holder_free_seen_at` | `timestamptz` | The first read of a worker of the settled line that found the request with no holder (the database clock); only while `state` is `ADVANCE_REQUESTED`. A request again by `horsies upgrade` and a read that finds a live holder clear it |
+| `migration_failed_at` | `timestamptz` | When an advance migration was refused with a permanent SQLSTATE; only while `state` is `MIGRATING`. The four failure columns are all set or all `NULL`; the settle clears them |
+| `migration_failed_version` | `bigint` | The version of that migration |
+| `migration_failed_sqlstate` | `text` | Its SQLSTATE, five characters |
+| `migration_failure` | `text` | The text of the refusal, 1 to 1024 characters |
 
 A producer write calls `horsies_release_line_fence` first: the writer's line is admitted only when it is the settled
 line and no advance migrates. An older line is refused with SQLSTATE `HR001`, a newer one (or any line while the
@@ -558,6 +566,12 @@ EXCLUSIVE on this table. `horsies_begin_line_migration` answers `WORKERS_LIVE` a
 whose recorded line is below the target (or not recorded) holds its liveness lock; it runs only in a `READ COMMITTED`
 transaction, and it and `horsies_settle_line_advance` refuse `lock_timeout = 0` (SQLSTATE `25000`): while a
 transition waits for its lock, every fence call waits behind it.
+
+A worker of the settled line withdraws a request with no holder only through
+`horsies_withdraw_abandoned_line_advance(p_expected_to_line, p_grace_ms)`, with a grace of 10 minutes counted from
+`holder_free_seen_at`; `horsies upgrade --withdraw` calls `horsies_withdraw_line_advance`, which withdraws a request
+with no holder at once. A worker of the target line that finds `MIGRATING` with no holder finishes the advance, unless
+a refused migration is recorded.
 
 ## horsies_installation
 

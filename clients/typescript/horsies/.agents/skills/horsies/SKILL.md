@@ -22,7 +22,7 @@ folder only when the task needs it:
 |---|---|
 | `tasks.md` | `defineTask`, the `h.*` wire types, the zod adapter, the stored input, `app.implement`, `ok` and `err` of the body's second argument, the exception map, `TaskRuntime`, the fencing token, the cancel signal, `runtime.spawn`, app state, retry policies, `app.send`, `TaskSendError`, `resend`, `app.sendIn` and `app.commandResult`, `TaskHandle`, `TaskOutcome`, `ReadError`, tests of a body |
 | `workflows.md` | `defineWorkflow`, the builder `w`, a value or an upstream node per parameter, `h.taskOutcome`, joins, the workflow context (`runtime.workflowContext`), the success policy, check cases, sub-workflows, `app.start`, `WorkflowStartError`, `resendStart`, `WorkflowHandle`, `app.workflowHandle` |
-| `configs.md` | `Horsies.create` and its refusals, the broker, queues, schedules, worker profiles and shared thread seats, recovery, retention, tracing, `cli.run` and its commands |
+| `configs.md` | `Horsies.create` and its refusals, `app.installSchema`, the broker, queues, schedules, worker profiles and shared thread seats, recovery, retention, tracing, `cli.run` and its commands |
 | `monitoring.md` | `app.pingDatabase`, `app.pingWorkers`, `app.monitoring`, the operator cancel, `createMonitoringHandler`, `app.rerunTask` and `app.rerunTaskIn`, event handlers (`app.onEvent`, `app.onHandlerChildStart`) |
 
 The package has four entry points. The `exports` map allows no deep import:
@@ -269,7 +269,7 @@ node app.ts check [--live] [--log-level LEVEL]
 node app.ts scheduler [--log-level LEVEL]
 node app.ts web [--host HOST] [--port PORT] [--authorization none|trusted-header] [--trusted-header NAME] [--enable-actions] [--trace-link TEMPLATE] [--log-level LEVEL]
 node app.ts metrics --metrics-listen HOST:PORT [--log-level LEVEL]
-node app.ts upgrade [--log-level LEVEL]
+node app.ts upgrade [--withdraw] [--log-level LEVEL]
 npx horsies get-docs [--output DIR] [--ref main]
 npx horsies skills install --target DIR [--force]
 ```
@@ -288,7 +288,10 @@ npx horsies skills install --target DIR [--force]
   report from the drain names two ways out: run it again to finish the job,
   or start one worker of the older line, which withdraws the request. A
   session pool below 2 connections (`poolSize + maxOverflow`) is refused with
-  `SESSION_POOL_TOO_SMALL`. See `configs.md`.
+  `SESSION_POOL_TOO_SMALL`. `upgrade --withdraw` withdraws, at once, an
+  advance request that no running `upgrade` holds: `WITHDRAWN` is exit code
+  0; `NOT_REQUESTED`, `ADVANCE_IN_PROGRESS` and `MIGRATION_STARTED` are exit
+  code 1 with nothing written. See `configs.md`.
 - `--profile` has no default. Worker settings are in named profiles in
   `workerProfiles`, not in flags. See `configs.md`.
 - The `horsies` bin of the package copies this skill folder to

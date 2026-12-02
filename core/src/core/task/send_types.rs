@@ -987,8 +987,8 @@ mod tests {
 
     /// Python `test_broker_postgres.py::TestEnqueueCatch::test_schema_init_operator_state_stays_enqueue_failed`:
     /// a schema state that an operator must repair (a newer schema, a cutover
-    /// that is not complete, a lost install lock) fails the send as
-    /// `ENQUEUE_FAILED`, not retryable, and never as a refusal of the input.
+    /// that is not complete) fails the send as `ENQUEUE_FAILED`, not
+    /// retryable, and never as a refusal of the input.
     #[test]
     fn a_schema_state_for_the_operator_is_an_enqueue_failure_that_is_not_retryable() {
         for state in [
@@ -997,7 +997,6 @@ mod tests {
                 own: 1000,
             }),
             BrokerError::IncompleteTaskHistoryCutover,
-            BrokerError::InstallLock(crate::broker::error::InstallLockFailure::OwnershipLost),
         ] {
             let error = send_error_from_enqueue(Uuid::from_u128(1), sample_payload(), &state);
 
@@ -1005,6 +1004,21 @@ mod tests {
             assert!(!error.retryable(), "{state}");
             assert_eq!(error.message(), state.to_string());
         }
+    }
+
+    /// An install whose session lost the install lock fails the send as
+    /// `ENQUEUE_FAILED`, retryable: the next install reads the committed
+    /// state again under the lock.
+    #[test]
+    fn a_lost_install_lock_is_a_retryable_enqueue_failure() {
+        let state =
+            BrokerError::InstallLock(crate::broker::error::InstallLockFailure::OwnershipLost);
+
+        let error = send_error_from_enqueue(Uuid::from_u128(1), sample_payload(), &state);
+
+        assert_eq!(error.code(), TaskSendErrorCode::EnqueueFailed);
+        assert!(error.retryable());
+        assert_eq!(error.message(), state.to_string());
     }
 
     /// Python `test_broker_postgres.py::TestEnqueueCatch::test_write_error_keeps_its_classification`:

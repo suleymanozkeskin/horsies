@@ -5,10 +5,11 @@ modules, the check and encode of each schedule's kwargs against the task's
 signature (``prepare_schedules``), and the queue, priority and retention class
 of each schedule (``to_scheduler_manifest``). It gives them to
 ``horsies._core.CoreScheduler`` as one scheduler manifest. The core runs the
-start (the client family check and the state rows), each tick (the due read,
-the existence heal and one fire per due schedule), the slot calculator and the
-config digest, with the database time as the only clock, and logs each
-outcome.
+start (the connect, the schema install, the client family check and the state
+rows, tried again after a database error that can clear, with the backoff of
+``AppConfig.resilience``), each tick (the due read, the existence heal and one
+fire per due schedule), the slot calculator and the config digest, with the
+database time as the only clock, and logs each outcome.
 """
 
 from __future__ import annotations
@@ -61,8 +62,10 @@ def _raise_start_not_completed(
     Raises:
         ConfigurationError: the core refused a schedule before any state
             write (``CONFIG_INVALID_SCHEDULE``; the refusal in ``notes``).
-        RuntimeError: the start failed before the state start: the connect,
-            the schema install or the client family check.
+        RuntimeError: the start failed: the connect, the schema install, the
+            client family check or the state start met an error that does
+            not clear, or an error that can clear after the retry budget of
+            ``AppConfig.resilience``.
     """
     match outcome:
         case SchedulerStartRefused(schedule=schedule, reason=reason):
@@ -114,8 +117,11 @@ class Scheduler:
     async def start(self) -> None:
         """Build the core scheduler once, then start it: connect, install the
         schema once per broker handle, check the client family and store the
-        state rows of new and changed schedules. A start that completed
-        returns at once.
+        state rows of new and changed schedules. The core tries an attempt
+        that fails with a database error that can clear again, after the
+        backoff of ``AppConfig.resilience`` (no limit by default). A stop
+        request before the start completes ends it with no error and no state
+        written. A start that completed returns at once.
 
         Raises:
             HorsiesError: broker construction failed (``get_broker``).
@@ -123,15 +129,18 @@ class Scheduler:
                 (``prepare_schedules``, the first error), or the core refused
                 a schedule (a zone it does not know, a send command it
                 refuses, or a pattern with no slot after the database time).
-            RuntimeError: the connect, the schema install or the client
-                family check failed.
-            All propagate through run_forever to the CLI boundary: fail-fast
-            at boot, exit 1; nothing has been enqueued yet.
+            RuntimeError: the connect, the schema install, the client family
+                check or the state start failed with an error that does not
+                clear, or after the retry budget.
+            All propagate through run_forever to the CLI boundary: exit 1;
+            nothing has been enqueued yet.
         """
         core = self._core_scheduler()
         match await core.start_async():
             case SchedulerStarted():
                 logger.info('Scheduler started successfully')
+            case SchedulerStopped():
+                logger.info('Scheduler start ended at a stop request')
             case SchedulerStartRefused() | SchedulerStartFailed() as not_started:
                 _raise_start_not_completed(not_started)
 
@@ -163,9 +172,11 @@ class Scheduler:
                 pass
 
     async def run_forever(self) -> None:
-        """The start when none completed, then one tick at once and one per
+        """The start when none completed (tried again by the core after a
+        database error that can clear), then one tick at once and one per
         ``check_interval_seconds`` until a stop request. With the master
-        switch off or no schedule, the wait for the stop request.
+        switch off or no schedule, the wait for the stop request. A stop
+        request during the start ends the run.
 
         The core logs each failed tick and runs the next one. stop() always
         runs via finally once the loop is entered.

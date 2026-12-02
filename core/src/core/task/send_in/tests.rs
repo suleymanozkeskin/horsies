@@ -521,6 +521,28 @@ fn cannot_connect_now_retries_the_whole_transaction() {
     );
 }
 
+/// A server that takes no writes during a failover (`25006`), a session
+/// ended for an idle transaction (`25P03`) and a failed storage (`58030`)
+/// retry the whole transaction, as in every catalog; the other codes of
+/// their classes follow the driver.
+#[test]
+fn a_server_state_answer_retries_the_whole_transaction() {
+    for code in ["25006", "25P03", "58030"] {
+        assert_eq!(
+            statement_retry(state(code)),
+            SendInRetry::WholeTransaction,
+            "{code}"
+        );
+    }
+    for code in ["25001", "58000"] {
+        assert_eq!(
+            statement_retry(state(code)),
+            SendInRetry::DriverRule,
+            "{code}"
+        );
+    }
+}
+
 #[test]
 fn query_canceled_keeps_the_driver_rule() {
     assert_eq!(statement_retry(state("57014")), SendInRetry::DriverRule);

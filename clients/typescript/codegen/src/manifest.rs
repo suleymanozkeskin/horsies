@@ -1513,6 +1513,7 @@ mod tests {
         ));
         assert!(text.contains("  readonly schedules: ReadonlyArray<ScheduleManifest>;\n"));
         assert!(text.contains("  readonly pattern_json: string;\n"));
+        assert!(text.contains("  readonly resilience: ResilienceManifest;\n"));
         assert!(text.contains(
             "    [\"schedules\", value.schedules.map((item) => scheduleManifestToWire(item))],\n"
         ));

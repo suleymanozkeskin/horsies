@@ -26,7 +26,6 @@ from pydantic import SecretStr
 
 from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
-from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.queues import QueueMode
@@ -43,6 +42,7 @@ from horsies.core.workflows.registry import (
     unregister_workflow_definition,
 )
 from tests.integration.conftest import DB_URL
+from tests.schema_install_support import app_on
 
 pytestmark = [pytest.mark.integration]
 
@@ -100,8 +100,9 @@ def schema_ready() -> None:
     """Create the schema with a default broker, then close that broker."""
 
     async def initialize() -> None:
-        broker = PostgresBroker(PostgresConfig(database_url=SecretStr(DB_URL)))
-        initialized = await broker.ensure_schema_initialized()
+        installing_app = app_on(PostgresConfig(database_url=SecretStr(DB_URL)))
+        broker = installing_app.get_broker()
+        initialized = await installing_app.install_schema_async()
         closed = await broker.close_async()
         assert initialized.is_ok(), initialized
         assert closed.is_ok(), closed

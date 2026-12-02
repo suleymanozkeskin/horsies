@@ -2,7 +2,7 @@
 //! of a worker whose release line an advance superseded, a failed start, or
 //! a failure after the start. The exit contract of `horsies worker` in each
 //! client: 0 on an operator stop; [`RELEASE_LINE_SUPERSEDED_EXIT_CODE`]
-//! ("superseded, do not restart") for [`WorkerRunEnd::Superseded`] and for
+//! ("superseded; restart with backoff") for [`WorkerRunEnd::Superseded`] and for
 //! the boot causes [`WorkerBootCause::ReleaseLineNewer`] and
 //! [`WorkerBootCause::ReleaseLineSuperseded`] ([`WorkerBootCause::exit`]);
 //! 1 for every other end.
@@ -53,11 +53,12 @@ pub enum WorkerBootCause {
     StatementPooledUrl,
     /// The session URL does not keep session state (LISTEN gets no NOTIFY).
     SessionNotCapable,
-    /// One attempt of the database start did not end within its bound, and
-    /// no retry was left.
+    /// A check of the database start that runs no DDL did not end within
+    /// its bound, and no retry was left.
     StartTimedOut,
-    /// A database error that can clear, or the partition coverage gate held
-    /// by another process, after the last retry of the start.
+    /// A database error that can clear, the partition coverage gate held by
+    /// another process, or a heartbeat leaf locked by another session, after
+    /// the last retry of the start.
     DatabaseUnavailable,
     /// A database error that does not clear on a retry.
     DatabaseRefused,
@@ -102,7 +103,9 @@ pub enum WorkerExit {
     /// An operator stop: exit 0.
     Stopped,
     /// The release line moved past this build: exit
-    /// [`RELEASE_LINE_SUPERSEDED_EXIT_CODE`], "superseded, do not restart".
+    /// [`RELEASE_LINE_SUPERSEDED_EXIT_CODE`], "superseded; restart with
+    /// backoff". A restart of the same build is refused while the advance
+    /// runs, and starts again once the request is withdrawn.
     Superseded,
     /// Any other end: exit 1.
     Failed,
@@ -248,8 +251,9 @@ pub enum WorkerRunEnd {
     /// replacement child, which stops the worker gracefully).
     Stopped,
     /// An advance to the release line `to_line` superseded the worker's
-    /// line: the worker stopped. "Superseded, do not restart": a build of
-    /// `to_line` replaces it.
+    /// line: the worker stopped. "Superseded; restart with backoff": a build
+    /// of `to_line` replaces it, and a restart of this build starts again
+    /// only when the request is withdrawn.
     Superseded {
         to_line: ReleaseLine,
         reason: SupersededReason,
@@ -328,7 +332,9 @@ fn boot_cause(error: &WorkerError) -> WorkerBootCause {
         },
         WorkerError::Config(_) | WorkerError::OutageTolerance(_) => WorkerBootCause::ConfigRefused,
         WorkerError::StartTimedOut { .. } => WorkerBootCause::StartTimedOut,
-        WorkerError::CoverageGateBusy { .. } => WorkerBootCause::DatabaseUnavailable,
+        WorkerError::CoverageGateBusy { .. } | WorkerError::HeartbeatLeafBusy { .. } => {
+            WorkerBootCause::DatabaseUnavailable
+        }
         WorkerError::PlacementRefused(_) => WorkerBootCause::PlacementRefused,
         WorkerError::SpawnerStart(_) => WorkerBootCause::SpawnerStartFailed,
         WorkerError::PreloadRefused { .. } => WorkerBootCause::PreloadRefused,
@@ -433,6 +439,14 @@ mod tests {
             ),
             (
                 WorkerError::CoverageGateBusy {
+                    waited: std::time::Duration::from_millis(1_500),
+                    attempts: 4,
+                },
+                WorkerBootCause::DatabaseUnavailable,
+            ),
+            (
+                WorkerError::HeartbeatLeafBusy {
+                    leaf_name: "horsies_heartbeats_2026_11_21_04".to_owned(),
                     waited: std::time::Duration::from_millis(1_500),
                     attempts: 4,
                 },

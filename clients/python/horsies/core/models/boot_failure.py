@@ -1,11 +1,13 @@
 """Why a worker child failed to boot, as closed cause types.
 
 A child reports the causes that it can see in its boot failure frame. The
-worker parent sees a spawn failure itself. Each cause here is either one that
-can clear by itself, or one that is the same on every boot of the same code
-and settings. ``ClearableBootCause`` names the first group. The worker parent
-adds the causes that it alone sees
-(``core/src/worker/executor/supervisor/boot.rs``).
+worker parent sees a spawn failure and a ready frame that did not come in
+time itself. Each cause here is either one that can clear by itself, or one
+that is the same on every boot of the same code and settings.
+``ClearableBootCause`` names the causes that can keep a slot down: the
+first group, and a pool setup that failed or a ready frame that did not come
+in time while another child of the worker serves. The worker parent adds the
+causes that it alone sees (``core/src/worker/executor/supervisor/boot.rs``).
 
 This module is pure. It does no I/O and holds no state.
 """
@@ -73,7 +75,21 @@ class ChildPoolSetupFailed:
     """The child could not set up its database connection pool, for example
     because the URL does not parse.
 
-    The same settings fail again, so this cause repeats.
+    On its own, this cause repeats: the same settings fail again. While
+    another child of the worker serves, it can clear: that child set up its
+    pool with the same settings. Then only the slot goes down, and the
+    worker boots it again later.
+    """
+
+
+@dataclass(frozen=True, slots=True)
+class NotReadyInTime:
+    """The child sent no ready frame within the ready bound of the child.
+    The worker parent sees this cause, not the child.
+
+    On its own, this cause repeats. While another child of the worker
+    serves, it can clear: that child booted the same code in time. Then
+    only the slot goes down, and the worker boots it again later.
     """
 
 
@@ -161,8 +177,10 @@ ReportedBootCause: TypeAlias = (
     | TaskLoopCreateFailed
     | ThreadStartRefused
 )
-ClearableBootCause: TypeAlias = ResourceShortage | ThreadStartRefused
-ModelBootCause: TypeAlias = ReportedBootCause | SpawnFailed
+ClearableBootCause: TypeAlias = (
+    ResourceShortage | ThreadStartRefused | ChildPoolSetupFailed | NotReadyInTime
+)
+ModelBootCause: TypeAlias = ReportedBootCause | SpawnFailed | NotReadyInTime
 
 
 def describe_boot_cause(cause: ModelBootCause) -> str:
@@ -180,6 +198,8 @@ def describe_boot_cause(cause: ModelBootCause) -> str:
             return 'the OS refused a thread of the child'
         case SpawnFailed():
             return 'the OS refused to start the child process'
+        case NotReadyInTime():
+            return 'the child was not ready in time'
         case _ as unreachable:
             assert_never(unreachable)
 

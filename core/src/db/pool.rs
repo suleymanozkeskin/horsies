@@ -17,7 +17,10 @@
 //!   (`pooling_check`), the session pool included.
 //! - A connection that a failure discarded runs nothing more; a dropped open
 //!   transaction discards its connection (the server rolls the transaction
-//!   back when the socket closes).
+//!   back when the socket closes). A refusal with `read_only_sql_transaction`
+//!   (25006) discards its connection too: its server takes no writes, and
+//!   the pool hands the newest returned connection out first, so a kept
+//!   connection would meet the same refusal at the next write.
 //! - A connection of a pool that keeps its session
 //!   ([`StatementProtocol::PreparedPerConnection`]) runs
 //!   [`KEPT_SESSION_SETUP_SQL`] once when it opens.
@@ -49,8 +52,9 @@ use super::connect::{open_connection, ConnectPlan, DriverConnection};
 use super::ddl::PartitionDdl;
 use super::deadline::{PartitionDdlBound, WorkDeadline};
 use super::failure::{
-    error_scope, CancelRequestOutcome, CheckoutFailure, ConnectError, ConnectFailure, ErrorScope,
-    NotSentCause, RefusalCause, StatementFailure, UnknownOutcomeCause,
+    error_scope, sqlstate_subject, CancelRequestOutcome, CheckoutFailure, ConnectError,
+    ConnectFailure, ErrorScope, NotSentCause, RefusalCause, ServerState, SqlStateSubject,
+    StatementFailure, UnknownOutcomeCause,
 };
 use super::notice::{ConnectionNotices, NoticeSlot};
 use super::pooling_check::{run_pooling_check, PoolingCheckPassed};
@@ -1199,10 +1203,13 @@ impl PooledConnection {
     /// parameters) with no deadline: with
     /// [`PooledConnection::run_schema_change_in_transaction`], the only run of
     /// the core that has none. An index build (`CREATE INDEX CONCURRENTLY`,
-    /// which no transaction block may hold) runs as long as the table needs.
-    /// The lock proof means that the install lock is held, so no other
-    /// installer waits on it unbounded. Only the connection's own bounds (TCP
-    /// user timeout and keepalives) end a lost connection.
+    /// which no transaction block may hold) runs as long as the table needs,
+    /// and first waits, with no bound, for every older transaction of other
+    /// sessions. The lock proof means that the install lock is held, so no
+    /// other installer waits on it unbounded. Only the connection's own bounds
+    /// (TCP user timeout and keepalives) end a lost connection. A caller that
+    /// drops the run before its reply (a stop request) sends a cancel request
+    /// ([`CancelOnDrop`]).
     ///
     /// The session `statement_timeout` applies: the installer sets it to 0
     /// around the run and restores it after, so that a role or database
@@ -1239,7 +1246,11 @@ impl PooledConnection {
         self.run_unbounded(script.name(), &sql).await
     }
 
-    /// Runs `sql` with no deadline.
+    /// Runs `sql` with no deadline. A drop of the run before its reply sends
+    /// a cancel request, within [`CANCEL_REQUEST_BOUND`]: a dropped
+    /// connection sends none, and the server does not see a closed socket
+    /// while a statement runs, so without it the statement would run to its
+    /// end and keep its locks (the session install lock among them).
     async fn run_unbounded(
         &mut self,
         name: &'static str,
@@ -1247,8 +1258,26 @@ impl PooledConnection {
     ) -> Result<(), StatementFailure> {
         self.ensure_usable(name)?;
         self.start_run();
+        let mut cancel = CancelOnDrop {
+            arm: CancelArm::Armed {
+                statement: name,
+                target: self.cancel_target(),
+            },
+        };
         let outcome = run_bounded(run_command(&self.object.client, sql), Bounding::Unbounded).await;
+        cancel.disarm();
         self.settle(name, outcome)
+    }
+
+    /// Where a cancel request of a statement on this connection goes: a new
+    /// connection with the TLS of the plan, within the connect attempt bound
+    /// of the URL or [`CANCEL_REQUEST_BOUND`], whichever is shorter.
+    fn cancel_target(&self) -> CancelTarget {
+        CancelTarget {
+            token: self.object.client.cancel_token(),
+            tls: self.connect.tls().clone(),
+            bound: self.connect.attempt_bound().min(CANCEL_REQUEST_BOUND),
+        }
     }
 
     /// Runs one partition DDL statement (simple query protocol, no
@@ -1295,11 +1324,7 @@ impl PooledConnection {
         Ok(Bounding::CancelAfter {
             left,
             bound: deadline.statement_bound(),
-            target: Box::new(CancelTarget {
-                token: self.object.client.cancel_token(),
-                tls: self.connect.tls().clone(),
-                bound: self.connect.attempt_bound().min(CANCEL_REQUEST_BOUND),
-            }),
+            target: Box::new(self.cancel_target()),
         })
     }
 
@@ -1358,7 +1383,9 @@ impl PooledConnection {
 
     /// Sorts a driver error into the three outcomes.
     ///
-    /// - A server ERROR: refused; the connection stays usable.
+    /// - A server ERROR: refused. The connection stays usable, unless its
+    ///   server takes no writes ([`session_after_refusal`]): then it is
+    ///   discarded.
     /// - A server FATAL or PANIC: the session ended. Before the run it is
     ///   `NotSent`; during the run the outcome is unknown.
     /// - Any other driver error: the connection is discarded. Before the run
@@ -1373,6 +1400,10 @@ impl PooledConnection {
         let scope = server_error.as_ref().map(error_scope);
         match (attempt.stage, server_error, scope) {
             (Stage::Prepare | Stage::Run, Some(error), Some(ErrorScope::Statement)) => {
+                match session_after_refusal(error.code()) {
+                    SessionAfterRefusal::Usable => {}
+                    SessionAfterRefusal::OnServerThatTakesNoWrites => self.discard(),
+                }
                 let cause = match (cancel, error.code() == &SqlState::QUERY_CANCELED) {
                     (CancelContext::CancelledAfter(bound), true) => {
                         RefusalCause::CancelledAfterBound {
@@ -1409,6 +1440,35 @@ impl PooledConnection {
                 StatementFailure::OutcomeUnknown { statement, cause }
             }
         }
+    }
+}
+
+/// What a refusal of statement scope leaves of the session that met it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SessionAfterRefusal {
+    /// The session runs the next statement.
+    Usable,
+    /// The server of the session takes no writes (25006): a standby, or a
+    /// primary whose transactions are read-only. Every later write of the
+    /// session meets the same refusal, and the pool hands the newest
+    /// returned connection out first, so the connection is discarded. A new
+    /// connection asks for a server that takes writes
+    /// (`target_session_attrs`, [`super::connect`]).
+    OnServerThatTakesNoWrites,
+}
+
+/// What a refusal of statement scope with SQLSTATE `code` leaves of its
+/// session. `idle_in_transaction_session_timeout` (25P03) comes with
+/// severity FATAL, whose scope discards the connection on its own. Pure.
+fn session_after_refusal(code: &SqlState) -> SessionAfterRefusal {
+    match sqlstate_subject(code.code()) {
+        SqlStateSubject::ServerState(ServerState::TakesNoWrites) => {
+            SessionAfterRefusal::OnServerThatTakesNoWrites
+        }
+        SqlStateSubject::ServerState(
+            ServerState::IdleSessionEnded | ServerState::StorageFailed,
+        )
+        | SqlStateSubject::Request => SessionAfterRefusal::Usable,
     }
 }
 
@@ -1469,9 +1529,79 @@ impl CancelTarget {
     }
 }
 
+/// The cancel request of a run with no deadline, sent when the run is
+/// dropped before its reply: a stop request cut the caller. The request runs
+/// in its own task on the current runtime, within the bound of its target
+/// ([`CANCEL_REQUEST_BOUND`] at most), and its outcome is logged. Outside a
+/// runtime no task can run: the drop logs that no cancel was sent.
+struct CancelOnDrop {
+    arm: CancelArm,
+}
+
+/// Whether a drop of a [`CancelOnDrop`] sends its cancel request.
+enum CancelArm {
+    /// The run of `statement` has no reply yet: a drop sends the cancel
+    /// request to `target`.
+    Armed {
+        statement: &'static str,
+        target: CancelTarget,
+    },
+    /// The run has its reply: a drop sends nothing.
+    Disarmed,
+}
+
+impl CancelOnDrop {
+    /// The run has its reply: nothing is sent at the drop.
+    fn disarm(&mut self) {
+        self.arm = CancelArm::Disarmed;
+    }
+}
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        let (statement, target) = match std::mem::replace(&mut self.arm, CancelArm::Disarmed) {
+            CancelArm::Armed { statement, target } => (statement, target),
+            CancelArm::Disarmed => return,
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                let _detached = runtime.spawn(async move {
+                    let outcome = target.send().await;
+                    log_cancel_on_drop(statement, &outcome);
+                });
+            }
+            Err(_no_runtime) => tracing::warn!(
+                statement,
+                "the run of {statement} was dropped before its reply outside a runtime; no \
+                 cancel request was sent, and the server runs the statement to its end",
+            ),
+        }
+    }
+}
+
+/// The log line of the cancel request of a dropped run: info when the server
+/// took it, a warning when it was not sent.
+fn log_cancel_on_drop(statement: &'static str, outcome: &CancelRequestOutcome) {
+    match outcome {
+        CancelRequestOutcome::Sent => tracing::info!(
+            statement,
+            "the run of {statement} was dropped before its reply; a cancel request was sent",
+        ),
+        CancelRequestOutcome::Failed(_) | CancelRequestOutcome::TimedOut { .. } => {
+            tracing::warn!(
+                statement,
+                %outcome,
+                "the run of {statement} was dropped before its reply; the cancel request was \
+                 not sent ({outcome}), and the server runs the statement to its end",
+            );
+        }
+    }
+}
+
 /// The bound of one run, with what a cancel needs.
 enum Bounding {
-    /// No deadline: [`PooledConnection::run_schema_change`] only.
+    /// No deadline: [`PooledConnection::run_schema_change`] only. Its caller
+    /// holds a [`CancelOnDrop`] for the time of the run.
     Unbounded,
     /// After `left` the core sends a cancel request, then waits
     /// [`CANCEL_GRACE`]. `bound` is the declared bound of the deadline, for
@@ -1782,6 +1912,29 @@ mod tests {
     }
 
     #[test]
+    fn only_a_server_that_takes_no_writes_ends_the_use_of_a_refused_session() {
+        assert_eq!(
+            session_after_refusal(&SqlState::READ_ONLY_SQL_TRANSACTION),
+            SessionAfterRefusal::OnServerThatTakesNoWrites
+        );
+        for code in [
+            SqlState::IO_ERROR,
+            SqlState::IDLE_IN_TRANSACTION_SESSION_TIMEOUT,
+            SqlState::T_R_SERIALIZATION_FAILURE,
+            SqlState::LOCK_NOT_AVAILABLE,
+            SqlState::UNIQUE_VIOLATION,
+            SqlState::CHECK_VIOLATION,
+        ] {
+            assert_eq!(
+                session_after_refusal(&code),
+                SessionAfterRefusal::Usable,
+                "{}",
+                code.code()
+            );
+        }
+    }
+
+    #[test]
     fn a_success_reply_without_a_warning_is_confirmed() {
         let answer = success_reply("probe", 7_u64, NoticeSlot::NoWarning);
         assert!(matches!(answer, Ok(7)), "{answer:?}");
@@ -1814,5 +1967,62 @@ mod tests {
     async fn an_unbounded_run_is_completed() {
         let outcome = run_bounded(async { Ok::<u64, AttemptError>(7) }, Bounding::Unbounded).await;
         assert!(matches!(outcome, BoundedOutcome::Completed(Ok(7))));
+    }
+
+    /// A run with no deadline (a schema change) that its caller drops before
+    /// its reply, as a stop request does, sends a cancel request: the server
+    /// ends the statement within the cancel bound, so its backend does not
+    /// run on to the end of the statement with its locks. Without the
+    /// request, the `pg_sleep(60)` of this test runs for 60 s.
+    #[tokio::test]
+    async fn a_run_with_no_deadline_dropped_before_its_reply_is_cancelled() {
+        const APPLICATION: &str = "horsies_cancel_on_drop_probe";
+        let database = crate::test_support::TestDatabase::create_empty().await;
+        let separator = if database.url().contains('?') {
+            '&'
+        } else {
+            '?'
+        };
+        let url = format!(
+            "{}{separator}application_name={APPLICATION}",
+            database.url()
+        );
+        let pool = crate::broker::pools::core_pool_for_test_url(&url);
+        let mut connection = pool
+            .checkout(CheckoutClass::Batch)
+            .await
+            .expect("check out a connection of the probe");
+
+        let cut = tokio::time::timeout(
+            Duration::from_millis(500),
+            connection.run_unbounded("cancel_on_drop_probe", "SELECT pg_sleep(60)"),
+        )
+        .await;
+        assert!(cut.is_err(), "the sleep runs past the cut: {cut:?}");
+        drop(connection);
+
+        let bound = Instant::now() + CANCEL_REQUEST_BOUND + CANCEL_GRACE;
+        loop {
+            let active: i64 = database
+                .client()
+                .query_one(
+                    "SELECT count(*) FROM pg_stat_activity
+                     WHERE application_name = $1 AND state = 'active'",
+                    &[&APPLICATION],
+                )
+                .await
+                .expect("read the sessions of the probe")
+                .get(0);
+            if active == 0 {
+                break;
+            }
+            assert!(
+                Instant::now() < bound,
+                "the cut statement still runs after the cancel bound"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        pool.close();
+        database.drop().await;
     }
 }

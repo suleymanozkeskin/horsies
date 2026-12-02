@@ -410,7 +410,7 @@ RetentionConfig(
 
 ## Resilience Configuration
 
-Configure worker retry/backoff and NOTIFY fallback polling. The fields and their ranges are on [Resilience](/horsies/workers/worker-architecture/#resilience).
+Configure the retry and backoff of the worker and of the scheduler start, and NOTIFY fallback polling. The fields and their ranges are on [Resilience](/horsies/workers/worker-architecture/#resilience). The scheduler start uses the same rule: see [Scheduler Overview](/horsies/scheduling/scheduler-overview/#start).
 
 ```python
 from datetime import timedelta

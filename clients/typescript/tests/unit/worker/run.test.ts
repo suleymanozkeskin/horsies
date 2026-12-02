@@ -295,7 +295,7 @@ describe("the worker run", () => {
       );
       assert.equal(
         workerSupersededText({ kind: "superseded", toLine: 2, reason, exitCode: 82 }),
-        `worker superseded (${reason}): an advance to release line 2 superseded this build; do not restart this build`,
+        `worker superseded (${reason}): an advance to release line 2 superseded this build; restart it with backoff: a build of release line 2 replaces it, and this build starts again only when the advance request is withdrawn`,
       );
     }
   });

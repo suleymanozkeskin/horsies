@@ -12,6 +12,7 @@ import type {
 } from "../../horsies/src/native/facades/fleet-metrics.ts";
 import type {
   AccessGrantArg,
+  HandlerConnections,
   MonitoringEventStep,
   MonitoringHeaderRecord,
   MonitoringHandlerSettings,
@@ -94,6 +95,8 @@ export const streamMatches: Mutual<Stream, NativeEventStream> = true;
 export const serverMatches: Mutual<Server, NativeFleetMetricsServer> = true;
 
 export const actionsMatches: Mutual<Generated.ActionsSwitch, ActionsSwitch> = true;
+
+export const handlerConnectionsMatches: Mutual<Generated.HandlerConnections, HandlerConnections> = true;
 export const needMatches: Mutual<Generated.RouteNeed, RouteNeed> = true;
 export const formMatches: Mutual<Generated.ResponseFormName, ResponseFormName> = true;
 export const accessMatches: Mutual<Generated.RouteAccessRecord, RouteAccessRecord> = true;

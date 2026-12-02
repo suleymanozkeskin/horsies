@@ -13,8 +13,17 @@
 //!   doubling to 5 s, while any subscriber exists. After the LISTEN of every
 //!   channel, every subscriber reads a gap: notifications may have been lost,
 //!   so the subscriber reads its state again.
-//! - Health: a probe (`SELECT 1`) on the same connection after notification
-//!   activity at most once per second, and after 60 s with no activity.
+//! - Health: a probe on the same connection after notification activity at
+//!   most once per second, and after 60 s with no activity. The probe reads
+//!   whether the server takes writes ([`super::server_writes`]). The
+//!   listener of a process that writes ([`ConnectPurpose::Writes`]) connects
+//!   again, as after a lost connection, when its server takes none (a
+//!   standby, or an old primary that a failover fenced read-only): such a
+//!   server gets no notification of the primary. The listener of a
+//!   monitoring command ([`ConnectPurpose::MonitoringReads`]) follows its
+//!   pools, which may reach a primary through a read-only role, where
+//!   `LISTEN` works: only a standby makes it connect again
+//!   ([`probe_verdict`]).
 //! - [`Listener::close`] stops every subscription; each reads `Stopped`.
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -26,10 +35,13 @@ use std::time::Duration;
 use tokio::sync::{oneshot, Notify};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
-use tokio_postgres::{AsyncMessage, Client};
+use tokio_postgres::{AsyncMessage, Client, SimpleQueryMessage, SimpleQueryRow};
 
-use super::connect::{open_connection, ConnectPlan, DriverConnection};
+use super::connect::{open_connection, ConnectPlan, ConnectPurpose, DriverConnection};
 use super::failure::{ConnectError, ConnectFailure, DriverErrorText, Transience};
+use super::server_writes::{
+    server_writes_of, ReadOnlyServer, ServerWrites, ServerWritesUnknown, SERVER_WRITES_SQL,
+};
 use crate::process_runtime::spawn_on_process_runtime;
 
 /// PostgreSQL's identifier limit (NAMEDATALEN - 1).
@@ -61,8 +73,6 @@ pub const LISTENER_STATEMENT_BOUND: Duration = Duration::from_secs(5);
 
 /// The longest [`Listener::close`] waits for the listener task.
 pub const LISTENER_CLOSE_BOUND: Duration = Duration::from_secs(5);
-
-const PROBE_SQL: &str = "SELECT 1";
 
 const LOG_TARGET: &str = "horsies.listener";
 
@@ -922,7 +932,7 @@ async fn run_listener(shared: Arc<Shared>, plan: Arc<ConnectPlan>) {
         }
         link = match link {
             Link::Down(down) => step_down(&shared, &plan, down, &snapshot).await,
-            Link::Up(up) => step_up(&shared, up, &snapshot).await,
+            Link::Up(up) => step_up(&shared, up, &snapshot, plan.purpose()).await,
         };
     }
 }
@@ -1008,7 +1018,12 @@ async fn bring_up(
     }
 }
 
-async fn step_up(shared: &Arc<Shared>, mut up: Box<UpState>, snapshot: &Snapshot) -> Link {
+async fn step_up(
+    shared: &Arc<Shared>,
+    mut up: Box<UpState>,
+    snapshot: &Snapshot,
+    purpose: ConnectPurpose,
+) -> Link {
     if let Err(failure) = reconcile(&mut up, &snapshot.desired).await {
         tracing::warn!(target: LOG_TARGET, %failure, "the listener lost its connection");
         up.driver.abort();
@@ -1033,7 +1048,7 @@ async fn step_up(shared: &Arc<Shared>, mut up: Box<UpState>, snapshot: &Snapshot
             Link::Down(DownState::after_loss())
         }
         () = shared.task_wake.notified() => Link::Up(up),
-        () = tokio::time::sleep(PROBE_AFTER_ACTIVITY) => probe_if_due(shared, up).await,
+        () = tokio::time::sleep(PROBE_AFTER_ACTIVITY) => probe_if_due(shared, up, purpose).await,
     }
 }
 
@@ -1097,7 +1112,7 @@ fn probe_due(activity: ActivitySinceProbe, since_probe: Duration) -> ProbeDue {
     }
 }
 
-async fn probe_if_due(shared: &Arc<Shared>, mut up: Box<UpState>) -> Link {
+async fn probe_if_due(shared: &Arc<Shared>, mut up: Box<UpState>, purpose: ConnectPurpose) -> Link {
     let notifications = shared.notification_count();
     let activity = match notifications == up.notifications_at_probe {
         true => ActivitySinceProbe::NotSeen,
@@ -1106,11 +1121,24 @@ async fn probe_if_due(shared: &Arc<Shared>, mut up: Box<UpState>) -> Link {
     let due = probe_due(activity, up.last_probe.elapsed());
     match due {
         ProbeDue::Later => Link::Up(up),
-        ProbeDue::Now => match run_bounded(&up.client, PROBE_SQL).await {
-            Ok(()) => {
+        ProbeDue::Now => match probe_server(&up.client)
+            .await
+            .map(|server| probe_verdict(purpose, server))
+        {
+            Ok(ProbeVerdict::Keep) => {
                 up.last_probe = Instant::now();
                 up.notifications_at_probe = notifications;
                 Link::Up(up)
+            }
+            Ok(ProbeVerdict::ConnectAgain(reason)) => {
+                tracing::warn!(
+                    target: LOG_TARGET,
+                    %reason,
+                    "the listener connects again: {reason}, so it gets no notification of the \
+                     primary",
+                );
+                up.driver.abort();
+                Link::Down(DownState::after_loss())
             }
             Err(failure) => {
                 tracing::warn!(target: LOG_TARGET, %failure, "the listener probe failed");
@@ -1118,6 +1146,138 @@ async fn probe_if_due(shared: &Arc<Shared>, mut up: Box<UpState>) -> Link {
                 Link::Down(DownState::after_loss())
             }
         },
+    }
+}
+
+/// What the answer of a probe means for the listener connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProbeVerdict {
+    /// The connection stays.
+    Keep,
+    /// The listener connects again, as after a lost connection.
+    ConnectAgain(ReadOnlyServer),
+}
+
+/// The verdict of a probe that found `server` on a listener connection of
+/// `purpose`. Pure.
+///
+/// - [`ConnectPurpose::Writes`]: a server that takes no writes is a loss.
+///   Its events are not those of the primary that the process writes to.
+/// - [`ConnectPurpose::MonitoringReads`]: only a standby is a loss. The
+///   listener follows the pools of the monitoring command, which may reach
+///   a primary through a role whose transactions are read-only; `LISTEN`
+///   works there, and its notifications are those of the server that the
+///   pools read.
+fn probe_verdict(purpose: ConnectPurpose, server: ServerWrites) -> ProbeVerdict {
+    match (purpose, server) {
+        (_, ServerWrites::Accepted)
+        | (
+            ConnectPurpose::MonitoringReads,
+            ServerWrites::Refused(ReadOnlyServer::ReadOnlyTransactions),
+        ) => ProbeVerdict::Keep,
+        (ConnectPurpose::Writes, ServerWrites::Refused(reason))
+        | (
+            ConnectPurpose::MonitoringReads,
+            ServerWrites::Refused(reason @ ReadOnlyServer::InRecovery),
+        ) => ProbeVerdict::ConnectAgain(reason),
+    }
+}
+
+/// Why a probe of the listener connection gave no answer.
+#[derive(Debug, thiserror::Error)]
+enum ProbeFailure {
+    /// The server refused the probe, or the connection failed during it.
+    #[error("the probe failed: {}", DriverErrorText(.0))]
+    Statement(tokio_postgres::Error),
+    /// The probe did not end within its bound.
+    #[error("the probe did not end within {bound:?}")]
+    TimedOut { bound: Duration },
+    /// The answer is outside the contract of the probe statement.
+    #[error("the probe answer does not decode: {0}")]
+    Answer(ProbeAnswerError),
+}
+
+/// Why the answer of a probe does not decode.
+#[derive(Debug, thiserror::Error)]
+enum ProbeAnswerError {
+    /// The probe answers one row.
+    #[error("{rows} rows; the probe answers one")]
+    RowCount { rows: usize },
+    /// A column is missing.
+    #[error("column {name}: {cause}")]
+    ColumnMissing {
+        name: &'static str,
+        cause: tokio_postgres::Error,
+    },
+    /// A column is NULL.
+    #[error("column {name} is NULL")]
+    ColumnNull { name: &'static str },
+    /// The two values are not an answer of a server.
+    #[error("{0}")]
+    Unknown(ServerWritesUnknown),
+}
+
+/// One probe of the listener connection ([`SERVER_WRITES_SQL`], simple
+/// query protocol), within [`LISTENER_STATEMENT_BOUND`]: whether its server
+/// takes writes.
+///
+/// Errors: [`ProbeFailure`].
+async fn probe_server(client: &Client) -> Result<ServerWrites, ProbeFailure> {
+    let messages = match tokio::time::timeout(
+        LISTENER_STATEMENT_BOUND,
+        client.simple_query(SERVER_WRITES_SQL),
+    )
+    .await
+    {
+        Ok(Ok(messages)) => messages,
+        Ok(Err(error)) => return Err(ProbeFailure::Statement(error)),
+        Err(_elapsed) => {
+            return Err(ProbeFailure::TimedOut {
+                bound: LISTENER_STATEMENT_BOUND,
+            })
+        }
+    };
+    server_writes_of_messages(&messages).map_err(ProbeFailure::Answer)
+}
+
+/// The answer of the messages of one [`SERVER_WRITES_SQL`]. Pure.
+///
+/// Errors: [`ProbeAnswerError`]: not exactly one row, or a column that is
+/// missing, NULL or outside the answers of [`server_writes_of`].
+fn server_writes_of_messages(
+    messages: &[SimpleQueryMessage],
+) -> Result<ServerWrites, ProbeAnswerError> {
+    let rows: Vec<&SimpleQueryRow> = messages
+        .iter()
+        .filter_map(|message| match message {
+            SimpleQueryMessage::Row(row) => Some(row),
+            // The enum is non-exhaustive: the command tag, the row
+            // description and any later message carry no row.
+            _ => None,
+        })
+        .collect();
+    let [row] = rows.as_slice() else {
+        return Err(ProbeAnswerError::RowCount { rows: rows.len() });
+    };
+    server_writes_of(
+        text_column(row, "in_recovery")?,
+        text_column(row, "transaction_read_only")?,
+    )
+    .map_err(ProbeAnswerError::Unknown)
+}
+
+/// The text of column `name` of `row`. Pure.
+///
+/// Errors: [`ProbeAnswerError::ColumnMissing`],
+/// [`ProbeAnswerError::ColumnNull`].
+fn text_column<'row>(
+    row: &'row SimpleQueryRow,
+    name: &'static str,
+) -> Result<&'row str, ProbeAnswerError> {
+    match row.try_get(name) {
+        Ok(Some(value)) => Ok(value),
+        Ok(None) => Err(ProbeAnswerError::ColumnNull { name }),
+        Err(cause) => Err(ProbeAnswerError::ColumnMissing { name, cause }),
     }
 }
 
@@ -1144,6 +1304,54 @@ async fn drive_connection(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The listener of a process that writes connects again on every
+    /// server that takes no writes; the listener of a monitoring command
+    /// only on a standby.
+    #[test]
+    fn each_purpose_and_server_answer_has_its_probe_verdict() {
+        let read_only = ServerWrites::Refused(ReadOnlyServer::ReadOnlyTransactions);
+        let standby = ServerWrites::Refused(ReadOnlyServer::InRecovery);
+        let cases = [
+            (
+                ConnectPurpose::Writes,
+                ServerWrites::Accepted,
+                ProbeVerdict::Keep,
+            ),
+            (
+                ConnectPurpose::Writes,
+                read_only,
+                ProbeVerdict::ConnectAgain(ReadOnlyServer::ReadOnlyTransactions),
+            ),
+            (
+                ConnectPurpose::Writes,
+                standby,
+                ProbeVerdict::ConnectAgain(ReadOnlyServer::InRecovery),
+            ),
+            (
+                ConnectPurpose::MonitoringReads,
+                ServerWrites::Accepted,
+                ProbeVerdict::Keep,
+            ),
+            (
+                ConnectPurpose::MonitoringReads,
+                read_only,
+                ProbeVerdict::Keep,
+            ),
+            (
+                ConnectPurpose::MonitoringReads,
+                standby,
+                ProbeVerdict::ConnectAgain(ReadOnlyServer::InRecovery),
+            ),
+        ];
+        for (purpose, server, verdict) in cases {
+            assert_eq!(
+                probe_verdict(purpose, server),
+                verdict,
+                "{purpose:?} {server:?}"
+            );
+        }
+    }
 
     #[test]
     fn channel_names_are_bounded() {
@@ -1405,8 +1613,13 @@ mod tests {
             &environment,
         )
         .expect("the URL parses");
-        let plan = ConnectPlan::load(&settings, &environment, &DEFAULT_SOCKET_SETTINGS)
-            .expect("the plan loads");
+        let plan = ConnectPlan::load(
+            &settings,
+            &environment,
+            &DEFAULT_SOCKET_SETTINGS,
+            ConnectPurpose::Writes,
+        )
+        .expect("the plan loads");
         let listener = Listener::start(Arc::new(plan));
         let channel = ChannelName::parse("task_done").expect("valid name");
 

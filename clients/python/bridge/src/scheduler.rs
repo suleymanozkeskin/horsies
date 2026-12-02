@@ -1,10 +1,14 @@
 //! `CoreScheduler`: the scheduler of one scheduler manifest, on the broker
 //! of a `CoreHandle` (Python `Scheduler`, `core/scheduler/service.py`).
 //!
-//! - `start_async`: connect and install the schema once per handle, as
-//!   Python's `start()`, then the core start: the start checks, the client
-//!   family check and the state start. A start that completed is not run
-//!   again: a later `start_async` answers `SchedulerStarted` at once.
+//! - `start_async`: the core's start with retries
+//!   (`SchedulerService::start_with_retries`): the start checks, then the
+//!   connect and the schema install once per handle, the client family
+//!   check and the state start, tried again after a database error that can
+//!   clear, with the backoff of the manifest's resilience section. A stop
+//!   request before the start completes ends it with `SchedulerStopped`. A
+//!   start that completed is not run again: a later `start_async` answers
+//!   `SchedulerStarted` at once.
 //! - `tick_async`: one tick of a started scheduler: the due read, the
 //!   existence heal on its cadence, one fire per due schedule.
 //! - `run_async`: the start when none completed, then one tick at once and
@@ -23,7 +27,7 @@ use std::sync::Arc;
 
 use horsies_core::scheduler_manifest::{parse_scheduler_manifest, SchedulerManifest};
 use horsies_core::{
-    BrokerError, SchedulerService, SchedulerStartError, SchedulerStarted as StartedStage,
+    SchedulerService, SchedulerStartEnd, SchedulerStartError, SchedulerStarted as StartedStage,
     SchedulerStop, SchedulerTickError,
 };
 use pyo3::exceptions::PyRuntimeError;
@@ -93,7 +97,8 @@ impl CoreScheduler {
         })
     }
 
-    /// Start the scheduler: `SchedulerStarted`, `SchedulerStartRefused` or
+    /// Start the scheduler: `SchedulerStarted`, `SchedulerStopped` (a stop
+    /// request before the start completed), `SchedulerStartRefused` or
     /// `SchedulerStartFailed`. Writes the state rows of new and changed
     /// schedules. Runs on to its end when the caller leaves.
     fn start_async<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
@@ -178,8 +183,11 @@ pub struct SchedulerStartRefused {
     pub reason: String,
 }
 
-/// The start failed before the state start: the connect, the schema
-/// install, or the client family check. No schedule state was written.
+/// The start failed: the connect, the schema install, the client family
+/// check or the state start met an error that does not clear, or an error
+/// that can clear after the retry budget of the resilience section. A
+/// state write whose outcome is unknown may have committed; the next start
+/// reads the rows again.
 #[pyclass(module = "horsies._core", frozen, get_all)]
 #[derive(Clone, Debug)]
 pub struct SchedulerStartFailed {
@@ -204,7 +212,8 @@ pub struct SchedulerTickFailed {
     pub retryable: bool,
 }
 
-/// The run ended at a stop request.
+/// The run ended at a stop request, or a stop request ended the start
+/// before it completed.
 #[pyclass(module = "horsies._core", frozen)]
 #[derive(Clone, Debug)]
 pub struct SchedulerStopped {}
@@ -220,6 +229,8 @@ enum StartNotCompleted {
 #[derive(Debug)]
 enum StartOutcome {
     Started(SchedulerStarted),
+    /// A stop request ended the start before it completed.
+    Stopped(SchedulerStopped),
     NotCompleted(StartNotCompleted),
 }
 
@@ -258,6 +269,7 @@ impl<'py> IntoPyObject<'py> for StartOutcome {
     fn into_pyobject(self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         match self {
             Self::Started(started) => started.into_bound_py_any(py),
+            Self::Stopped(stopped) => stopped.into_bound_py_any(py),
             Self::NotCompleted(not_completed) => not_completed.into_pyobject(py),
         }
     }
@@ -306,15 +318,7 @@ fn started_stage(started: StartedStage) -> Stage {
     }
 }
 
-/// The failure of a start step that met `error`. Pure.
-fn start_failed(error: &BrokerError) -> StartNotCompleted {
-    StartNotCompleted::Failed(SchedulerStartFailed {
-        message: error.to_string(),
-        retryable: error.is_retryable(),
-    })
-}
-
-/// The record of a refused manifest start. Pure.
+/// The record of a start that was refused or that failed. Pure.
 fn start_not_completed(error: &SchedulerStartError) -> StartNotCompleted {
     match error {
         SchedulerStartError::UnknownTimezone { schedule, .. }
@@ -325,12 +329,12 @@ fn start_not_completed(error: &SchedulerStartError) -> StartNotCompleted {
                 reason: error.to_string(),
             })
         }
-        SchedulerStartError::ClientFamily(cause) => {
-            StartNotCompleted::Failed(SchedulerStartFailed {
-                message: error.to_string(),
-                retryable: cause.is_retryable(),
-            })
-        }
+        SchedulerStartError::Connect(_)
+        | SchedulerStartError::ClientFamily(_)
+        | SchedulerStartError::ScheduleSync(_) => StartNotCompleted::Failed(SchedulerStartFailed {
+            message: error.to_string(),
+            retryable: error.is_retryable(),
+        }),
     }
 }
 
@@ -345,26 +349,22 @@ fn tick_failed(error: &SchedulerTickError) -> SchedulerTickFailed {
     }
 }
 
-/// Connect with the schema installed once per handle, then run the core
-/// start of the manifest.
+/// The core's start of the manifest with retries: the start checks, then
+/// the connect and the schema install once per handle, the client family
+/// check and the state start ([`SchedulerService::start_with_retries`]).
 async fn start_scheduler(
     connection: &BrokerConnection,
     manifest: &SchedulerManifest,
     stop: &SchedulerStop,
-) -> Result<StartedStage, StartNotCompleted> {
-    let broker = connection
-        .initialized_broker()
-        .await
-        .map_err(|error| start_failed(&error))?;
-    SchedulerService::from_manifest(broker, manifest.clone(), stop)
-        .start()
+) -> Result<SchedulerStartEnd, StartNotCompleted> {
+    SchedulerService::start_with_retries(connection.lazy_handle(), manifest.clone(), stop)
         .await
         .map_err(|error| start_not_completed(&error))
 }
 
 /// `start_async`: the core start when no start completed. Writes; runs on
-/// to its end when the caller leaves. A refused or failed start leaves the
-/// scheduler not started, so a later start runs again.
+/// to its end when the caller leaves. A refused or failed start, and a stop
+/// request before the start completed, leave the scheduler not started.
 async fn start_operation(
     connection: BrokerConnection,
     manifest: Arc<SchedulerManifest>,
@@ -378,10 +378,11 @@ async fn start_operation(
         Stage::NotStarted => {}
     }
     match start_scheduler(&connection, &manifest, &stop).await {
-        Ok(started) => {
+        Ok(SchedulerStartEnd::Started(started)) => {
             *stage = started_stage(started);
             StartOutcome::Started(SchedulerStarted {})
         }
+        Ok(SchedulerStartEnd::StopRequested) => StartOutcome::Stopped(SchedulerStopped {}),
         Err(not_completed) => StartOutcome::NotCompleted(not_completed),
     }
 }
@@ -407,7 +408,8 @@ async fn tick_operation(mut stage: OwnedMutexGuard<Stage>) -> TickOutcome {
 /// `run_async`: the start when none completed, then the ticks of an active
 /// scheduler until a stop request, or the wait for the stop request of an
 /// idle one. After a run, the scheduler is `RunEnded`; a run of a scheduler
-/// whose run ended ends at once.
+/// whose run ended ends at once. A stop request before the start completed
+/// ends the run with the scheduler not started.
 async fn run_operation(
     connection: BrokerConnection,
     manifest: Arc<SchedulerManifest>,
@@ -416,7 +418,11 @@ async fn run_operation(
 ) -> RunOutcome {
     let started = match std::mem::replace(&mut *stage, Stage::RunEnded) {
         Stage::NotStarted => match start_scheduler(&connection, &manifest, &stop).await {
-            Ok(started) => started_stage(started),
+            Ok(SchedulerStartEnd::Started(started)) => started_stage(started),
+            Ok(SchedulerStartEnd::StopRequested) => {
+                *stage = Stage::NotStarted;
+                return RunOutcome::Stopped(SchedulerStopped {});
+            }
             Err(not_completed) => {
                 *stage = Stage::NotStarted;
                 return RunOutcome::NotCompleted(not_completed);

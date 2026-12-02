@@ -405,6 +405,12 @@ pub enum SlotDownCause {
     ResourceShortage { errno: ShortageErrno },
     /// The OS refused a thread that the child starts at boot.
     ThreadStartRefused,
+    /// The child could not set up its database connection pool while
+    /// another child of the worker served.
+    ChildPoolSetupFailed,
+    /// The child sent no ready frame within its ready bound while another
+    /// child of the worker served.
+    NotReadyInTime,
 }
 
 impl From<ClearableBootCause> for SlotDownCause {
@@ -412,6 +418,8 @@ impl From<ClearableBootCause> for SlotDownCause {
         match cause {
             ClearableBootCause::ResourceShortage(errno) => Self::ResourceShortage { errno },
             ClearableBootCause::ThreadStartRefused => Self::ThreadStartRefused,
+            ClearableBootCause::ChildPoolSetupFailed => Self::ChildPoolSetupFailed,
+            ClearableBootCause::NotReadyInTime => Self::NotReadyInTime,
         }
     }
 }

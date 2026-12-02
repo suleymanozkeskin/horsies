@@ -27,9 +27,14 @@ from horsies._core import (
 )
 from horsies.core.app import Horsies
 from horsies.core.brokers.enqueue_task import SendKind
-from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.history.periods import RetentionDays, period_class_key
-from horsies.core.brokers.result_types import DatabaseErrorCode, DatabaseOperationFailed
+from horsies.core.brokers.result_types import (
+    DatabaseErrorCode,
+    DatabaseOperationFailed,
+    DatabaseReleaseLineNewer,
+    DatabaseReleaseLineNotYetAdvanced,
+    DatabaseReleaseLineSuperseded,
+)
 from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.schema_mode import SchemaMode
@@ -71,6 +76,9 @@ _MIGRATION_DESCRIPTIONS: Final[dict[int, str]] = {
     1020: 'worker capabilities',
     1021: 'rerun in',
     1022: 'rerun in validate',
+    1023: 'history leaf detached',
+    1024: 'advance self healing',
+    1025: 'advance self healing validate',
 }
 """The description that the bookkeeping row of each migration of the chain
 stores (``MIGRATION_SOURCES``, ``core/src/broker/migrations.rs``)."""
@@ -110,24 +118,41 @@ async def _connect(url: str) -> Connection:
     return await psycopg.AsyncConnection.connect(to_psycopg_url(url), autocommit=True)
 
 
+def _app_on(url: str, schema_mode: SchemaMode) -> Horsies:
+    """A new app on the database of ``url`` in ``schema_mode``. No I/O."""
+    return Horsies(
+        AppConfig(
+            database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
+            database=PostgresConfig(database_url=SecretStr(url)),
+        ),
+        schema_mode=schema_mode,
+    )
+
+
 async def _initialize(
     url: str, *, schema_mode: SchemaMode = SchemaMode.MIGRATE_AND_VALIDATE,
 ) -> Ok[None] | Err[str]:
-    """Run the install with a new broker; return the refusal text on failure."""
-    broker = PostgresBroker(
-        PostgresConfig(database_url=SecretStr(url)),
-        schema_mode=schema_mode,
-    )
+    """Run the install with a new app (``Horsies.install_schema_async``);
+    return the text of the failure or the refusal on failure."""
+    app = _app_on(url, schema_mode)
     try:
-        match await broker.ensure_schema_initialized():
+        match await app.install_schema_async():
             case Ok():
                 return Ok(None)
-            case Err(DatabaseOperationFailed(code=DatabaseErrorCode.SCHEMA_INIT_FAILED) as failed):
+            case Err(
+                (
+                    DatabaseOperationFailed(code=DatabaseErrorCode.SCHEMA_INIT_FAILED)
+                    | DatabaseReleaseLineNewer()
+                    | DatabaseReleaseLineNotYetAdvanced()
+                    | DatabaseReleaseLineSuperseded()
+                ) as failed
+            ):
                 return Err(failed.message)
             case Err(other):
                 pytest.fail(f'unexpected install error: {other!r}')
     finally:
-        _ = await broker.close_async()
+        _ = await app.get_broker().close_async()
 
 
 async def _fetch_one(connection: Connection, query: LiteralString) -> tuple[object, ...]:
@@ -304,7 +329,8 @@ async def test_a_fresh_install_covers_a_cancel_and_an_expiry_with_no_worker(
     app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), idempotency_key_horizon=timedelta(days=1), database=PostgresConfig(database_url=SecretStr(database_url))))
     broker = app.get_broker()
     try:
-        assert await broker.ensure_schema_initialized() == Ok(None)
+        installed = await app.install_schema_async()
+        assert is_ok(installed), installed
         connection = await _connect(database_url)
         try:
             assert await _fetch_one(
@@ -365,7 +391,8 @@ async def test_the_install_covers_the_declared_periods_of_the_retention_config(
     )
     broker = app.get_broker()
     try:
-        assert await broker.ensure_schema_initialized() == Ok(None)
+        installed = await app.install_schema_async()
+        assert is_ok(installed), installed
         task_id = mint_task_id()
         sent = await broker.enqueue_async(
             'install.coverage',
@@ -527,9 +554,9 @@ async def test_a_family_row_that_holds_no_client_family_fails_closed(database_ur
         )
         await connection.execute("UPDATE horsies_client_family SET family = 'GO'")
         before = await _fetch_one(connection, _OBJECT_COUNT_SQL)
-        broker = PostgresBroker(PostgresConfig(database_url=SecretStr(database_url)))
+        app = _app_on(database_url, SchemaMode.MIGRATE_AND_VALIDATE)
         try:
-            match await broker.ensure_schema_initialized():
+            match await app.install_schema_async():
                 case Err(
                     DatabaseOperationFailed(
                         code=DatabaseErrorCode.SCHEMA_INIT_FAILED,
@@ -542,7 +569,7 @@ async def test_a_family_row_that_holds_no_client_family_fails_closed(database_ur
                 case other:
                     pytest.fail(f'expected the contract violation of the family row: {other!r}')
         finally:
-            _ = await broker.close_async()
+            _ = await app.get_broker().close_async()
         assert await _fetch_one(connection, _OBJECT_COUNT_SQL) == before
         assert await _fetch_one(connection, 'SELECT family FROM horsies_client_family') == ('GO',)
     finally:

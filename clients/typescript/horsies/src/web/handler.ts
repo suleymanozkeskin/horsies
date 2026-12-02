@@ -20,6 +20,7 @@ import { thrownFacts } from "../native/call/thrown-facts.ts";
 import type { ThrownFacts } from "../native/call/thrown-facts.ts";
 import type {
   AccessGrantArg,
+  HandlerConnections,
   MonitoringHandlerSettings,
   MonitoringRequestArg,
   MonitoringResponseRecord,
@@ -122,23 +123,46 @@ export function createMonitoringHandler(app: Horsies, options: MonitoringHandler
  * no child spec source.
  */
 export function monitoringHandlerOf(app: MonitoringHandlerApp, options: MonitoringHandlerOptions): MonitoringHandler {
+  return handlerThrough(app, options, "appHandle");
+}
+
+/**
+ * The monitoring handler of the `web` command for the app facts `app`: it reads and acts through a connection of the
+ * app's manifest with the pools of a monitoring command, not through the app's broker. Starts nothing. Throws
+ * `ClientDefect` when the handle of `app` has no child spec source.
+ */
+export function webCommandHandlerOf(app: MonitoringHandlerApp, options: MonitoringHandlerOptions): MonitoringHandler {
+  return handlerThrough(app, options, "monitoringReads");
+}
+
+/** The monitoring handler of `app` through `connections`. Starts nothing. */
+function handlerThrough(
+  app: MonitoringHandlerApp,
+  options: MonitoringHandlerOptions,
+  connections: HandlerConnections,
+): MonitoringHandler {
   return monitoringHandlerOver(
-    nativeMonitoringBridge(app.coreHandle, handlerSettings(app, options, EVENT_HEARTBEAT_MS)),
+    nativeMonitoringBridge(app.coreHandle, handlerSettings(app, options, EVENT_HEARTBEAT_MS, connections)),
     options,
   );
 }
 
-/** The settings of the core handler of `app` with `options`. Pure. */
+/**
+ * The settings of the core handler of `app` with `options`, through `connections`: `appHandle` for the library mount,
+ * `monitoringReads` for the `web` command. Pure.
+ */
 export function handlerSettings(
   app: MonitoringHandlerApp,
   options: MonitoringHandlerOptions,
   heartbeatMs: number,
+  connections: HandlerConnections,
 ): MonitoringHandlerSettings {
   const customCssUrl = options.ui?.customCssUrl;
   const traceLink = options.ui?.traceLink;
 
   return {
     actions: options.actions ?? "enabled",
+    connections,
     ...(customCssUrl === undefined ? {} : { customCssUrl: customCssUrl.toWellFormed() }),
     ...(traceLink === undefined ? {} : { traceLinkTemplate: traceLink.text }),
     clientVersion: app.clientVersion,
