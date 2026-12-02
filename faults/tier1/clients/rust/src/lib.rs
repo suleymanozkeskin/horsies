@@ -9,21 +9,28 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use horsies::monitoring::{
-    self, AttemptClaimsInfo, AttemptFinalizingInfo, AttemptPhasesInfo, AttemptRecordedByInfo,
-    TaskDetail, TaskDetailRead,
+    self, resolve_monitoring_window, AttemptClaimsInfo, AttemptFinalizingInfo, AttemptPhasesInfo,
+    AttemptRecordedByInfo, TaskDetail, TaskDetailRead, TaskFilters, TaskListQuery,
+    MAX_TASK_PAGE_LIMIT,
+};
+use horsies::rerun::{
+    self, EnqueueRetention, RerunApplied, RerunCommand, RerunEnqueuePolicy,
 };
 use horsies::{
-    blocking_task, task, AppConfig, ByteSize, ChildPreload, CustomErrorCode, Horsies,
+    blocking_task, task, AppConfig, AppDatabase, AppDatabases, AppTransaction, ByteSize,
+    ChildPreload, CommandResult, CustomErrorCode, DeclaredAppDatabase, Horsies, IdempotencyKey,
     IsolatedChildren, KeyHorizon, OutageTolerance, RecoveryConfig, RetryPolicy, SchemaMode,
-    SessionDatabase, SharedAsyncChildren, SharedThreadChildren, TaskError, TaskFunction,
-    TaskOutcome, TaskRuntime, WaitLimit, WorkerProfile,
+    SessionDatabase, SharedAsyncChildren, SharedThreadChildren, SqlxCaller, TaskError,
+    TaskFunction, TaskOutcome, TaskRuntime, TaskSendApplied, TaskSendOptions, TokioPostgresCaller,
+    WaitLimit, WorkerProfile,
 };
 use serde::{Deserialize, Serialize};
+use sqlx::postgres::PgPoolOptions;
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
@@ -35,6 +42,11 @@ const HEALTHCHECK_WAIT_SLICE_S: u64 = 5;
 const HEALTHCHECK_WAIT_MIN_MS: u64 = 500;
 const HEALTHCHECK_POLL_MS: u64 = 250;
 const GATED_SEND_WAIT_S: f64 = 30.0;
+const TX_COMMIT_GATE_WAIT_S: f64 = 45.0;
+const TOKIO_PG_CONN_CLOSE_TIMEOUT_S: u64 = 5;
+const RERUN_RESERVATION_HOURS: i64 = 24;
+const APP_DB_NAME: &str = "core";
+const PG_CONNECTION_SQLSTATE_PREFIX: &str = "08";
 const WAIT_TASKS_POLL_MS: u64 = 100;
 const WORKER_STATE_POLL_MS: u64 = 200;
 /// Matches Python `faults/tier1/app/instance.py::L5_SHARED_TIMEOUT_MS` (600 s),
@@ -45,6 +57,7 @@ pub const L5_SHARED_TIMEOUT_MS: u64 = 600_000;
 pub enum FaultTaskCode {
     RuntimeMissing,
     ExternalStoreError,
+    L48SeedFailure,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -692,6 +705,49 @@ pub fn fault_l5_zombie_shared_thread(
     run_l5_sync_body(&rt, &run_id, case_id, hold_timeout_s, "SHARED_THREAD")
 }
 
+#[allow(clippy::needless_pass_by_value)]
+#[task("fault_l47_send_in_echo")]
+pub async fn fault_l47_send_in_echo(label: String) -> Result<String, TaskError<Infallible>> {
+    Ok(format!("l47_ok:{label}"))
+}
+
+#[allow(clippy::needless_pass_by_value)]
+#[task("fault_l48_send_in_echo")]
+pub async fn fault_l48_send_in_echo(label: String) -> Result<String, TaskError<Infallible>> {
+    Ok(format!("l48_send_in_ok:{label}"))
+}
+
+#[allow(clippy::needless_pass_by_value)]
+#[blocking_task("fault_l48_rerun_source")]
+pub fn fault_l48_rerun_source(
+    run_id: String,
+    case_id: String,
+    label: String,
+) -> Result<String, TaskError<FaultTaskCode>> {
+    let dir = shared_dir().join(&run_id);
+    fs::create_dir_all(&dir).map_err(|e| {
+        TaskError::custom(
+            FaultTaskCode::ExternalStoreError,
+            format!("create_dir_all {}: {e}", dir.display()),
+        )
+    })?;
+    let marker = dir.join(format!("{case_id}_failed_once.marker"));
+    match OpenOptions::new().write(true).create_new(true).open(&marker) {
+        Ok(mut handle) => {
+            let _ = handle.write_all(label.as_bytes());
+            Err(TaskError::custom(
+                FaultTaskCode::L48SeedFailure,
+                format!("seed failure for {label}"),
+            ))
+        }
+        Err(err) if err.kind() == ErrorKind::AlreadyExists => Ok(format!("l48_rerun_ok:{label}")),
+        Err(err) => Err(TaskError::custom(
+            FaultTaskCode::ExternalStoreError,
+            format!("open {}: {err}", marker.display()),
+        )),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // App builder matching faults/tier1/app/config.py profiles
 // ---------------------------------------------------------------------------
@@ -708,6 +764,7 @@ fn with_connect_timeout(url: &str, seconds: Option<u32>) -> String {
 
 pub struct FaultApp {
     pub app: Horsies,
+    pub core_db: DeclaredAppDatabase,
     pub healthcheck: TaskFunction<(), String, Infallible>,
     pub echo: TaskFunction<fault_echo::Input, String, Infallible>,
     pub l3_start_probe: TaskFunction<fault_l3_start_probe::Input, String, FaultTaskCode>,
@@ -723,6 +780,9 @@ pub struct FaultApp {
         TaskFunction<fault_l5_zombie_shared_async::Input, AttemptOutcomePayload, FaultTaskCode>,
     pub l5_shared_thread:
         TaskFunction<fault_l5_zombie_shared_thread::Input, AttemptOutcomePayload, FaultTaskCode>,
+    pub l47_send_in_echo: TaskFunction<fault_l47_send_in_echo::Input, String, Infallible>,
+    pub l48_send_in_echo: TaskFunction<fault_l48_send_in_echo::Input, String, Infallible>,
+    pub l48_rerun_source: TaskFunction<fault_l48_rerun_source::Input, String, FaultTaskCode>,
 }
 
 const WEB_POOL_TIMEOUT_FAST_S: u32 = 5;
@@ -783,6 +843,14 @@ fn build_app_config(db_url_override: Option<&str>) -> Result<AppConfig, String> 
 
     let key_horizon = KeyHorizon::from_days(1).expect("one day is a valid key horizon");
     let mut config = AppConfig::from_database_url(&resolved_db_url, tolerance, key_horizon);
+    config.app_databases = AppDatabases::new([(APP_DB_NAME, AppDatabase::same_as_horsies_database())])
+        .map_err(|e| format!("app_databases config failed: {e}"))?;
+    if std::env::var("FAULT_RETAIN_RERUN_INPUT")
+        .ok()
+        .is_some_and(|v| v.trim() == "1")
+    {
+        config.database.retain_rerun_input_default = true;
+    }
     config.database.pool_size = 5;
     config.database.max_overflow = 5;
     config.database.pool_pre_ping = true;
@@ -856,6 +924,7 @@ pub fn build_app(db_url_override: Option<&str>) -> Result<FaultApp, String> {
     let config = build_app_config(db_url_override)?;
 
     let mut app = Horsies::new(config).map_err(|e| e.to_string())?;
+    let core_db = app.app_database(APP_DB_NAME).map_err(|e| e.to_string())?;
     let healthcheck = fault_healthcheck::register(&mut app).map_err(|e| e.to_string())?;
     let echo = fault_echo::register(&mut app).map_err(|e| e.to_string())?;
     let l3_start_probe = fault_l3_start_probe::register(&mut app).map_err(|e| e.to_string())?;
@@ -865,9 +934,13 @@ pub fn build_app(db_url_override: Option<&str>) -> Result<FaultApp, String> {
     let l5_iso_default = fault_l5_zombie_default_policy::register(&mut app).map_err(|e| e.to_string())?;
     let l5_shared_async = fault_l5_zombie_shared_async::register(&mut app).map_err(|e| e.to_string())?;
     let l5_shared_thread = fault_l5_zombie_shared_thread::register(&mut app).map_err(|e| e.to_string())?;
+    let l47_send_in_echo = fault_l47_send_in_echo::register(&mut app).map_err(|e| e.to_string())?;
+    let l48_send_in_echo = fault_l48_send_in_echo::register(&mut app).map_err(|e| e.to_string())?;
+    let l48_rerun_source = fault_l48_rerun_source::register(&mut app).map_err(|e| e.to_string())?;
 
     Ok(FaultApp {
         app,
+        core_db,
         healthcheck,
         echo,
         l3_start_probe,
@@ -877,6 +950,9 @@ pub fn build_app(db_url_override: Option<&str>) -> Result<FaultApp, String> {
         l5_iso_default,
         l5_shared_async,
         l5_shared_thread,
+        l47_send_in_echo,
+        l48_send_in_echo,
+        l48_rerun_source,
     })
 }
 
@@ -1006,6 +1082,564 @@ async fn send_l3_start_parallel(
     }
     Ok(ordered)
 }
+
+fn with_application_name(url: &str, app_name: &str) -> String {
+    let (base, query) = url.split_once('?').unwrap_or((url, ""));
+    let mut parts: Vec<String> = query
+        .split('&')
+        .filter(|p| !p.is_empty() && !p.starts_with("application_name="))
+        .map(str::to_owned)
+        .collect();
+    parts.push(format!("application_name={app_name}"));
+    format!("{base}?{}", parts.join("&"))
+}
+
+fn is_sqlx_connection_commit_error(err: &sqlx::Error) -> bool {
+    match err {
+        sqlx::Error::Database(db_err) => db_err
+            .code()
+            .is_some_and(|code| code.starts_with(PG_CONNECTION_SQLSTATE_PREFIX)),
+        sqlx::Error::Io(_)
+        | sqlx::Error::Protocol(_)
+        | sqlx::Error::PoolClosed
+        | sqlx::Error::PoolTimedOut
+        | sqlx::Error::WorkerCrashed => true,
+        _ => false,
+    }
+}
+
+fn sqlx_error_class(err: &sqlx::Error) -> &'static str {
+    match err {
+        sqlx::Error::Database(_) => "sqlx::Error::Database",
+        sqlx::Error::Io(_) => "sqlx::Error::Io",
+        sqlx::Error::Protocol(_) => "sqlx::Error::Protocol",
+        sqlx::Error::PoolClosed => "sqlx::Error::PoolClosed",
+        sqlx::Error::PoolTimedOut => "sqlx::Error::PoolTimedOut",
+        sqlx::Error::WorkerCrashed => "sqlx::Error::WorkerCrashed",
+        _ => "sqlx::Error::Other",
+    }
+}
+
+fn is_tokio_pg_connection_commit_error(err: &tokio_postgres::Error) -> bool {
+    err.code()
+        .is_none_or(|sqlstate| sqlstate.code().starts_with(PG_CONNECTION_SQLSTATE_PREFIX))
+}
+
+fn tokio_pg_error_class(err: &tokio_postgres::Error) -> &'static str {
+    if err.code().is_some() {
+        "tokio_postgres::Error::Db"
+    } else if err.is_closed() {
+        "tokio_postgres::Error::Closed"
+    } else {
+        "tokio_postgres::Error::Io"
+    }
+}
+
+fn insert_order_sql(on_conflict_do_nothing: bool) -> &'static str {
+    if on_conflict_do_nothing {
+        "INSERT INTO fault_send_in_orders (order_key) VALUES ($1) ON CONFLICT (order_key) DO NOTHING"
+    } else {
+        "INSERT INTO fault_send_in_orders (order_key) VALUES ($1)"
+    }
+}
+
+fn serialize_task_outcome<E: CustomErrorCode>(
+    res: &Result<TaskOutcome<String, E>, horsies::ReadError>,
+) -> serde_json::Value {
+    match res {
+        Ok(TaskOutcome::Succeeded(val)) => serde_json::json!({
+            "ok": true,
+            "kind": "succeeded",
+            "value": val,
+            "error_code": serde_json::Value::Null,
+        }),
+        Ok(TaskOutcome::Failed(err)) => serde_json::json!({
+            "ok": true,
+            "kind": "failed",
+            "value": serde_json::Value::Null,
+            "error_code": err.code().as_str(),
+        }),
+        Err(err) => serde_json::json!({
+            "ok": false,
+            "kind": "read_error",
+            "value": serde_json::Value::Null,
+            "error_code": format!("{err}"),
+        }),
+    }
+}
+
+fn serialize_send_command_result(
+    res: &CommandResult<TaskSendApplied<String, Infallible>, horsies::TaskSendRefused>,
+) -> serde_json::Value {
+    match res {
+        CommandResult::NotRecorded => serde_json::json!({
+            "parsed": true,
+            "kind": "not_recorded",
+            "task_id": serde_json::Value::Null,
+        }),
+        CommandResult::Pending => serde_json::json!({
+            "parsed": true,
+            "kind": "pending",
+            "task_id": serde_json::Value::Null,
+        }),
+        CommandResult::Applied(TaskSendApplied::Enqueued(handle)) => serde_json::json!({
+            "parsed": true,
+            "kind": "enqueued",
+            "task_id": handle.task_id().to_string(),
+        }),
+        CommandResult::Applied(TaskSendApplied::KeyReplayed(handle)) => serde_json::json!({
+            "parsed": true,
+            "kind": "key_replayed",
+            "task_id": handle.task_id().to_string(),
+        }),
+        CommandResult::Refused(refusal) => serde_json::json!({
+            "parsed": true,
+            "kind": "refused",
+            "task_id": serde_json::Value::Null,
+            "detail": format!("{refusal:?}"),
+        }),
+    }
+}
+
+fn serialize_rerun_command_result(
+    res: &CommandResult<RerunApplied, rerun::RerunRefused>,
+) -> serde_json::Value {
+    match res {
+        CommandResult::NotRecorded => serde_json::json!({
+            "parsed": true,
+            "kind": "not_recorded",
+            "task_id": serde_json::Value::Null,
+            "source_task_id": serde_json::Value::Null,
+            "rerun_root_task_id": serde_json::Value::Null,
+        }),
+        CommandResult::Pending => serde_json::json!({
+            "parsed": true,
+            "kind": "pending",
+            "task_id": serde_json::Value::Null,
+            "source_task_id": serde_json::Value::Null,
+            "rerun_root_task_id": serde_json::Value::Null,
+        }),
+        CommandResult::Applied(RerunApplied::Enqueued {
+            new_task_id,
+            source_task_id,
+            rerun_root_task_id,
+        }) => serde_json::json!({
+            "parsed": true,
+            "kind": "rerun_enqueued",
+            "task_id": new_task_id.to_string(),
+            "source_task_id": source_task_id.to_string(),
+            "rerun_root_task_id": rerun_root_task_id.to_string(),
+        }),
+        CommandResult::Applied(RerunApplied::KeyReplayed { existing_task_id }) => {
+            serde_json::json!({
+                "parsed": true,
+                "kind": "rerun_key_replayed",
+                "task_id": existing_task_id.to_string(),
+                "source_task_id": serde_json::Value::Null,
+                "rerun_root_task_id": serde_json::Value::Null,
+            })
+        }
+        CommandResult::Refused(refusal) => serde_json::json!({
+            "parsed": true,
+            "kind": "refused",
+            "task_id": serde_json::Value::Null,
+            "source_task_id": serde_json::Value::Null,
+            "rerun_root_task_id": serde_json::Value::Null,
+            "detail": format!("{refusal:?}"),
+        }),
+    }
+}
+
+struct SendInTxParams<'a> {
+    driver: &'a str,
+    proxy_db_url: &'a str,
+    app_name: &'a str,
+    task_kind: &'a str,
+    order_key: &'a str,
+    on_conflict_do_nothing: bool,
+    idem_key: &'a str,
+    label: &'a str,
+    run_id: &'a str,
+    ready_marker: &'a str,
+    commit_gate: &'a str,
+}
+
+async fn run_send_in_tx(
+    built: &FaultApp,
+    p: &SendInTxParams<'_>,
+) -> Result<serde_json::Value, String> {
+    let conn_url = with_application_name(p.proxy_db_url, p.app_name);
+    let opts = TaskSendOptions::new().idempotency_key(
+        IdempotencyKey::new(p.idem_key)
+            .map_err(|e| format!("bad idempotency_key {:?}: {e}", p.idem_key))?,
+    );
+
+    match p.driver {
+        "sqlx" => {
+            let pool = PgPoolOptions::new()
+                .max_connections(1)
+                .connect(&conn_url)
+                .await
+                .map_err(|e| format!("sqlx connect failed: {e}"))?;
+            let result = async {
+                let mut tx = pool
+                    .begin()
+                    .await
+                    .map_err(|e| format!("sqlx begin failed: {e}"))?;
+                if p.order_key != "-" {
+                    sqlx::query(insert_order_sql(p.on_conflict_do_nothing))
+                        .bind(p.order_key)
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(|e| format!("sqlx order insert failed: {e}"))?;
+                }
+                let cmd_text = {
+                    let mut caller = SqlxCaller::new(&mut tx);
+                    let mut app_tx = AppTransaction::new(&mut caller, &built.core_db);
+                    match p.task_kind {
+                        "l47" => built
+                            .l47_send_in_echo
+                            .send_in_with_options(
+                                &mut app_tx,
+                                opts,
+                                fault_l47_send_in_echo::Input {
+                                    label: p.label.to_owned(),
+                                },
+                            )
+                            .await
+                            .map_err(|e| format!("sqlx send_in l47 failed: {e}"))?
+                            .command_id()
+                            .to_string(),
+                        "l48_send_in" => built
+                            .l48_send_in_echo
+                            .send_in_with_options(
+                                &mut app_tx,
+                                opts,
+                                fault_l48_send_in_echo::Input {
+                                    label: p.label.to_owned(),
+                                },
+                            )
+                            .await
+                            .map_err(|e| format!("sqlx send_in l48 failed: {e}"))?
+                            .command_id()
+                            .to_string(),
+                        other => return Err(format!("unknown task_kind {other:?}")),
+                    }
+                };
+                if p.ready_marker != "-" {
+                    write_marker(
+                        p.run_id,
+                        p.ready_marker,
+                        &serde_json::json!({
+                            "queued": true,
+                            "command_id": cmd_text,
+                        }),
+                    )?;
+                }
+                if p.commit_gate != "-"
+                    && !wait_for_gate_async(p.run_id, p.commit_gate, TX_COMMIT_GATE_WAIT_S).await
+                {
+                    return Err(format!(
+                        "sqlx send-in-tx timed out waiting for commit gate {:?}",
+                        p.commit_gate
+                    ));
+                }
+                // Isolated COMMIT: only COMMIT errors are classified here.
+                match tx.commit().await {
+                    Ok(()) => Ok(serde_json::json!({
+                        "queued": true,
+                        "command_id": cmd_text,
+                        "committed": true,
+                        "commit_error_class": serde_json::Value::Null,
+                        "commit_connection_error": false,
+                        "commit_error_detail": serde_json::Value::Null,
+                    })),
+                    Err(err) => Ok(serde_json::json!({
+                        "queued": true,
+                        "command_id": cmd_text,
+                        "committed": false,
+                        "commit_error_class": sqlx_error_class(&err),
+                        "commit_connection_error": is_sqlx_connection_commit_error(&err),
+                        "commit_error_detail": format!("{err}"),
+                    })),
+                }
+            }
+            .await;
+            pool.close().await;
+            result
+        }
+        "tokio-postgres" => {
+            let (mut client, connection) = tokio_postgres::connect(&conn_url, tokio_postgres::NoTls)
+                .await
+                .map_err(|e| format!("tokio-postgres connect failed: {e}"))?;
+            let conn_task = tokio::spawn(async move {
+                let _ = connection.await;
+            });
+            let result = async {
+                let mut tx = client
+                    .transaction()
+                    .await
+                    .map_err(|e| format!("tokio-postgres begin failed: {e}"))?;
+                if p.order_key != "-" {
+                    tx.execute(insert_order_sql(p.on_conflict_do_nothing), &[&p.order_key])
+                        .await
+                        .map_err(|e| format!("tokio-postgres order insert failed: {e}"))?;
+                }
+                let cmd_text = {
+                    let mut caller = TokioPostgresCaller::new(&mut tx);
+                    let mut app_tx = AppTransaction::new(&mut caller, &built.core_db);
+                    match p.task_kind {
+                        "l47" => built
+                            .l47_send_in_echo
+                            .send_in_with_options(
+                                &mut app_tx,
+                                opts,
+                                fault_l47_send_in_echo::Input {
+                                    label: p.label.to_owned(),
+                                },
+                            )
+                            .await
+                            .map_err(|e| format!("tokio-postgres send_in l47 failed: {e}"))?
+                            .command_id()
+                            .to_string(),
+                        "l48_send_in" => built
+                            .l48_send_in_echo
+                            .send_in_with_options(
+                                &mut app_tx,
+                                opts,
+                                fault_l48_send_in_echo::Input {
+                                    label: p.label.to_owned(),
+                                },
+                            )
+                            .await
+                            .map_err(|e| format!("tokio-postgres send_in l48 failed: {e}"))?
+                            .command_id()
+                            .to_string(),
+                        other => return Err(format!("unknown task_kind {other:?}")),
+                    }
+                };
+                if p.ready_marker != "-" {
+                    write_marker(
+                        p.run_id,
+                        p.ready_marker,
+                        &serde_json::json!({
+                            "queued": true,
+                            "command_id": cmd_text,
+                        }),
+                    )?;
+                }
+                if p.commit_gate != "-"
+                    && !wait_for_gate_async(p.run_id, p.commit_gate, TX_COMMIT_GATE_WAIT_S).await
+                {
+                    return Err(format!(
+                        "tokio-postgres send-in-tx timed out waiting for commit gate {:?}",
+                        p.commit_gate
+                    ));
+                }
+                // Isolated COMMIT: only COMMIT errors are classified here.
+                match tx.commit().await {
+                    Ok(()) => Ok(serde_json::json!({
+                        "queued": true,
+                        "command_id": cmd_text,
+                        "committed": true,
+                        "commit_error_class": serde_json::Value::Null,
+                        "commit_connection_error": false,
+                        "commit_error_detail": serde_json::Value::Null,
+                    })),
+                    Err(err) => Ok(serde_json::json!({
+                        "queued": true,
+                        "command_id": cmd_text,
+                        "committed": false,
+                        "commit_error_class": tokio_pg_error_class(&err),
+                        "commit_connection_error": is_tokio_pg_connection_commit_error(&err),
+                        "commit_error_detail": format!("{err}"),
+                    })),
+                }
+            }
+            .await;
+            drop(client);
+            let _ = tokio::time::timeout(
+                Duration::from_secs(TOKIO_PG_CONN_CLOSE_TIMEOUT_S),
+                conn_task,
+            )
+            .await;
+            result
+        }
+        other => Err(format!("unsupported rust send-in driver {other:?}")),
+    }
+}
+
+struct RerunInTxParams<'a> {
+    driver: &'a str,
+    proxy_db_url: &'a str,
+    app_name: &'a str,
+    source_task_id: Uuid,
+    order_key: &'a str,
+    on_conflict_do_nothing: bool,
+    idem_key: &'a str,
+    run_id: &'a str,
+    ready_marker: &'a str,
+    commit_gate: &'a str,
+}
+
+async fn run_rerun_in_tx(
+    built: &FaultApp,
+    p: &RerunInTxParams<'_>,
+) -> Result<serde_json::Value, String> {
+    let conn_url = with_application_name(p.proxy_db_url, p.app_name);
+    let command = RerunCommand::new(p.source_task_id, None, Some(p.idem_key.to_owned()));
+    let policy = RerunEnqueuePolicy::new(
+        EnqueueRetention::Default,
+        true,
+        chrono::Duration::hours(RERUN_RESERVATION_HOURS),
+    )
+    .map_err(|e| format!("RerunEnqueuePolicy::new failed: {e}"))?;
+
+    match p.driver {
+        "sqlx" => {
+            let pool = PgPoolOptions::new()
+                .max_connections(1)
+                .connect(&conn_url)
+                .await
+                .map_err(|e| format!("sqlx connect failed: {e}"))?;
+            let result = async {
+                let mut tx = pool
+                    .begin()
+                    .await
+                    .map_err(|e| format!("sqlx begin failed: {e}"))?;
+                if p.order_key != "-" {
+                    sqlx::query(insert_order_sql(p.on_conflict_do_nothing))
+                        .bind(p.order_key)
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(|e| format!("sqlx order insert failed: {e}"))?;
+                }
+                let cmd_text = {
+                    let mut caller = SqlxCaller::new(&mut tx);
+                    let mut app_tx = AppTransaction::new(&mut caller, &built.core_db);
+                    rerun::rerun_task_in(&built.app, &mut app_tx, &command, &policy)
+                        .await
+                        .map_err(|e| format!("sqlx rerun_task_in failed: {e}"))?
+                        .command_id()
+                        .to_string()
+                };
+                if p.ready_marker != "-" {
+                    write_marker(
+                        p.run_id,
+                        p.ready_marker,
+                        &serde_json::json!({
+                            "queued": true,
+                            "command_id": cmd_text,
+                        }),
+                    )?;
+                }
+                if p.commit_gate != "-"
+                    && !wait_for_gate_async(p.run_id, p.commit_gate, TX_COMMIT_GATE_WAIT_S).await
+                {
+                    return Err(format!(
+                        "sqlx rerun-in-tx timed out waiting for commit gate {:?}",
+                        p.commit_gate
+                    ));
+                }
+                match tx.commit().await {
+                    Ok(()) => Ok(serde_json::json!({
+                        "queued": true,
+                        "command_id": cmd_text,
+                        "committed": true,
+                        "commit_error_class": serde_json::Value::Null,
+                        "commit_connection_error": false,
+                        "commit_error_detail": serde_json::Value::Null,
+                    })),
+                    Err(err) => Ok(serde_json::json!({
+                        "queued": true,
+                        "command_id": cmd_text,
+                        "committed": false,
+                        "commit_error_class": sqlx_error_class(&err),
+                        "commit_connection_error": is_sqlx_connection_commit_error(&err),
+                        "commit_error_detail": format!("{err}"),
+                    })),
+                }
+            }
+            .await;
+            pool.close().await;
+            result
+        }
+        "tokio-postgres" => {
+            let (mut client, connection) = tokio_postgres::connect(&conn_url, tokio_postgres::NoTls)
+                .await
+                .map_err(|e| format!("tokio-postgres connect failed: {e}"))?;
+            let conn_task = tokio::spawn(async move {
+                let _ = connection.await;
+            });
+            let result = async {
+                let mut tx = client
+                    .transaction()
+                    .await
+                    .map_err(|e| format!("tokio-postgres begin failed: {e}"))?;
+                if p.order_key != "-" {
+                    tx.execute(insert_order_sql(p.on_conflict_do_nothing), &[&p.order_key])
+                        .await
+                        .map_err(|e| format!("tokio-postgres order insert failed: {e}"))?;
+                }
+                let cmd_text = {
+                    let mut caller = TokioPostgresCaller::new(&mut tx);
+                    let mut app_tx = AppTransaction::new(&mut caller, &built.core_db);
+                    rerun::rerun_task_in(&built.app, &mut app_tx, &command, &policy)
+                        .await
+                        .map_err(|e| format!("tokio-postgres rerun_task_in failed: {e}"))?
+                        .command_id()
+                        .to_string()
+                };
+                if p.ready_marker != "-" {
+                    write_marker(
+                        p.run_id,
+                        p.ready_marker,
+                        &serde_json::json!({
+                            "queued": true,
+                            "command_id": cmd_text,
+                        }),
+                    )?;
+                }
+                if p.commit_gate != "-"
+                    && !wait_for_gate_async(p.run_id, p.commit_gate, TX_COMMIT_GATE_WAIT_S).await
+                {
+                    return Err(format!(
+                        "tokio-postgres rerun-in-tx timed out waiting for commit gate {:?}",
+                        p.commit_gate
+                    ));
+                }
+                match tx.commit().await {
+                    Ok(()) => Ok(serde_json::json!({
+                        "queued": true,
+                        "command_id": cmd_text,
+                        "committed": true,
+                        "commit_error_class": serde_json::Value::Null,
+                        "commit_connection_error": false,
+                        "commit_error_detail": serde_json::Value::Null,
+                    })),
+                    Err(err) => Ok(serde_json::json!({
+                        "queued": true,
+                        "command_id": cmd_text,
+                        "committed": false,
+                        "commit_error_class": tokio_pg_error_class(&err),
+                        "commit_connection_error": is_tokio_pg_connection_commit_error(&err),
+                        "commit_error_detail": format!("{err}"),
+                    })),
+                }
+            }
+            .await;
+            drop(client);
+            let _ = tokio::time::timeout(
+                Duration::from_secs(TOKIO_PG_CONN_CLOSE_TIMEOUT_S),
+                conn_task,
+            )
+            .await;
+            result
+        }
+        other => Err(format!("unsupported rust rerun-in driver {other:?}")),
+    }
+}
+
 
 pub async fn run_ctl(built: &FaultApp, args: &[String]) -> Result<serde_json::Value, String> {
     match args {
@@ -1282,6 +1916,172 @@ pub async fn run_ctl(built: &FaultApp, args: &[String]) -> Result<serde_json::Va
             Err(format!(
                 "worker state for hostname={hostname:?} not published within {timeout_s}s: {last_err}"
             ))
+        }
+        [cmd, task_name] if cmd == "list-task-ids" => {
+            let window = resolve_monitoring_window(None, None, None)
+                .map_err(|e| format!("resolve_monitoring_window failed: {e}"))?;
+            let filters = TaskFilters {
+                task_names: vec![task_name.clone()],
+                ..TaskFilters::default()
+            };
+            let mut ids: Vec<String> = Vec::new();
+            let mut offset: i64 = 0;
+            loop {
+                let query = TaskListQuery::new(window)
+                    .with_filters(filters.clone())
+                    .with_pagination(offset, MAX_TASK_PAGE_LIMIT)
+                    .map_err(|e| format!("list-task-ids pagination failed: {e}"))?;
+                let page = monitoring::list_tasks(&built.app, &query)
+                    .await
+                    .map_err(|e| format!("list_tasks failed: {e}"))?;
+                for row in &page.rows {
+                    ids.push(row.task_id.to_string());
+                }
+                offset += i64::try_from(page.rows.len()).unwrap_or(0);
+                if page.rows.is_empty() || offset >= page.total {
+                    break;
+                }
+            }
+            Ok(serde_json::json!({ "task_ids": ids }))
+        }
+        [cmd, run_id, case_id, label] if cmd == "send-l48-rerun-source" => {
+            let handle = built
+                .l48_rerun_source
+                .send(fault_l48_rerun_source::Input {
+                    run_id: run_id.clone(),
+                    case_id: case_id.clone(),
+                    label: label.clone(),
+                })
+                .await
+                .map_err(|e| format!("send-l48-rerun-source failed: {e}"))?;
+            Ok(serde_json::json!({ "task_id": handle.task_id().to_string() }))
+        }
+        [cmd, task_kind, idem_key, label] if cmd == "send-echo-keyed" => {
+            let opts = TaskSendOptions::new().idempotency_key(
+                IdempotencyKey::new(idem_key)
+                    .map_err(|e| format!("bad idempotency_key {idem_key:?}: {e}"))?,
+            );
+            let tid = match task_kind.as_str() {
+                "l47" => built
+                    .l47_send_in_echo
+                    .send_with_options(opts, fault_l47_send_in_echo::Input { label: label.clone() })
+                    .await
+                    .map_err(|e| format!("send-echo-keyed l47 failed: {e}"))?
+                    .task_id(),
+                "l48_send_in" => built
+                    .l48_send_in_echo
+                    .send_with_options(opts, fault_l48_send_in_echo::Input { label: label.clone() })
+                    .await
+                    .map_err(|e| format!("send-echo-keyed l48_send_in failed: {e}"))?
+                    .task_id(),
+                other => return Err(format!("unknown task_kind {other:?}")),
+            };
+            Ok(serde_json::json!({ "task_id": tid.to_string() }))
+        }
+        [cmd, task_kind, raw_id, wait_ms_raw] if cmd == "task-result" => {
+            let tid = Uuid::parse_str(raw_id)
+                .map_err(|e| format!("bad uuid {raw_id:?}: {e}"))?;
+            let wait_ms: u64 = wait_ms_raw
+                .parse()
+                .map_err(|e| format!("bad wait_ms {wait_ms_raw:?}: {e}"))?;
+            let limit = WaitLimit::Within(Duration::from_millis(wait_ms.max(100)));
+            match task_kind.as_str() {
+                "l47" | "l48_send_in" => Ok(serialize_task_outcome(
+                    &built.app.get_result::<String, Infallible>(tid, limit).await,
+                )),
+                "l48_rerun" => Ok(serialize_task_outcome(
+                    &built
+                        .app
+                        .get_result::<String, FaultTaskCode>(tid, limit)
+                        .await,
+                )),
+                other => Err(format!("unknown task_kind {other:?}")),
+            }
+        }
+        [cmd, cmd_kind, cmd_text] if cmd == "command-result" => match cmd_kind.as_str() {
+            "l47" => match built.l47_send_in_echo.parse_command_id(cmd_text) {
+                Ok(parsed) => {
+                    let res = built
+                        .app
+                        .command_result(&parsed)
+                        .await
+                        .map_err(|e| format!("command_result(l47) failed: {e}"))?;
+                    Ok(serialize_send_command_result(&res))
+                }
+                Err(_) => Ok(serde_json::json!({ "parsed": false })),
+            },
+            "l48_send_in" => match built.l48_send_in_echo.parse_command_id(cmd_text) {
+                Ok(parsed) => {
+                    let res = built
+                        .app
+                        .command_result(&parsed)
+                        .await
+                        .map_err(|e| format!("command_result(l48_send_in) failed: {e}"))?;
+                    Ok(serialize_send_command_result(&res))
+                }
+                Err(_) => Ok(serde_json::json!({ "parsed": false })),
+            },
+            "l48_rerun" => match rerun::parse_rerun_command_id(cmd_text) {
+                Ok(parsed) => {
+                    let res = built
+                        .app
+                        .command_result(&parsed)
+                        .await
+                        .map_err(|e| format!("command_result(l48_rerun) failed: {e}"))?;
+                    Ok(serialize_rerun_command_result(&res))
+                }
+                Err(_) => Ok(serde_json::json!({ "parsed": false })),
+            },
+            other => Err(format!("unknown cmd_kind {other:?}")),
+        },
+        [cmd, driver, proxy_db_url, app_name, task_kind, order_key, on_conflict_raw, idem_key, label, run_id, ready_marker, commit_gate]
+            if cmd == "send-in-tx" =>
+        {
+            let on_conflict_do_nothing: bool = on_conflict_raw
+                .parse()
+                .map_err(|e| format!("bad on_conflict_do_nothing {on_conflict_raw:?}: {e}"))?;
+            run_send_in_tx(
+                built,
+                &SendInTxParams {
+                    driver,
+                    proxy_db_url,
+                    app_name,
+                    task_kind,
+                    order_key,
+                    on_conflict_do_nothing,
+                    idem_key,
+                    label,
+                    run_id,
+                    ready_marker,
+                    commit_gate,
+                },
+            )
+            .await
+        }
+        [cmd, driver, proxy_db_url, app_name, source_raw, order_key, on_conflict_raw, idem_key, run_id, ready_marker, commit_gate]
+            if cmd == "rerun-in-tx" =>
+        {
+            let source_task_id = Uuid::parse_str(source_raw)
+                .map_err(|e| format!("bad source_task_id {source_raw:?}: {e}"))?;
+            let on_conflict_do_nothing: bool = on_conflict_raw
+                .parse()
+                .map_err(|e| format!("bad on_conflict_do_nothing {on_conflict_raw:?}: {e}"))?;
+            run_rerun_in_tx(
+                built,
+                &RerunInTxParams {
+                    driver,
+                    proxy_db_url,
+                    app_name,
+                    source_task_id,
+                    order_key,
+                    on_conflict_do_nothing,
+                    idem_key,
+                    run_id,
+                    ready_marker,
+                    commit_gate,
+                },
+            )
+            .await
         }
         _ => Err(format!("unknown ctl args: {args:?}")),
     }

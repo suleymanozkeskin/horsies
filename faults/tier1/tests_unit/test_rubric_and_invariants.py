@@ -7794,7 +7794,7 @@ def test_l47_l48_observation_dataclasses_have_zero_defaults() -> None:
 def test_decide_l47_verdict_green_and_setup_failed() -> None:
     from faults.tier1.harness.verdicts import SendInVerdictReason, decide_l47_verdict
 
-    for driver in ('psycopg', 'sqlalchemy'):
+    for driver in ('psycopg', 'sqlalchemy', 'sqlx', 'tokio-postgres', 'pg', 'postgres-js'):
         clean = _clean_l47_obs(driver)
         dec = decide_l47_verdict(clean)
         assert dec.verdict is Verdict.GREEN
@@ -7869,7 +7869,7 @@ def test_decide_l47_red_paths(case_name: str, overrides: dict[str, Any]) -> None
 def test_decide_l48_send_in_green_and_setup_failed() -> None:
     from faults.tier1.harness.verdicts import SendInVerdictReason, decide_l48_send_in_verdict
 
-    for driver in ('psycopg', 'sqlalchemy'):
+    for driver in ('psycopg', 'sqlalchemy', 'sqlx', 'tokio-postgres', 'pg', 'postgres-js'):
         clean = _clean_l48_send_in_obs(driver)
         dec = decide_l48_send_in_verdict(clean)
         assert dec.verdict is Verdict.GREEN
@@ -7946,7 +7946,7 @@ def test_decide_l48_send_in_red_paths(case_name: str, overrides: dict[str, Any])
 def test_decide_l48_rerun_in_green_and_setup_failed() -> None:
     from faults.tier1.harness.verdicts import SendInVerdictReason, decide_l48_rerun_in_verdict
 
-    for driver in ('psycopg', 'sqlalchemy'):
+    for driver in ('psycopg', 'sqlalchemy', 'sqlx', 'tokio-postgres', 'pg', 'postgres-js'):
         clean = _clean_l48_rerun_in_obs(driver)
         dec = decide_l48_rerun_in_verdict(clean)
         assert dec.verdict is Verdict.GREEN
@@ -8062,7 +8062,7 @@ def test_l47_l48_manifest_markers_and_helpers() -> None:
         'L48-rerun-in-python-psycopg',
         'L48-rerun-in-python-sqlalchemy',
     }
-    expected_rust_missing = {
+    expected_rust_ids = {
         'L47-rust-sqlx',
         'L47-rust-tokio-postgres',
         'L48-send-in-rust-sqlx',
@@ -8070,7 +8070,7 @@ def test_l47_l48_manifest_markers_and_helpers() -> None:
         'L48-rerun-in-rust-sqlx',
         'L48-rerun-in-rust-tokio-postgres',
     }
-    expected_ts_missing = {
+    expected_ts_ids = {
         'L47-ts-pg',
         'L47-ts-postgres-js',
         'L48-send-in-ts-pg',
@@ -8078,25 +8078,20 @@ def test_l47_l48_manifest_markers_and_helpers() -> None:
         'L48-rerun-in-ts-pg',
         'L48-rerun-in-ts-postgres-js',
     }
-    assert set(by_id.keys()) == expected_python_ids | expected_rust_missing | expected_ts_missing
+    assert set(by_id.keys()) == expected_python_ids | expected_rust_ids | expected_ts_ids
 
     markers = _extract_fault_row_markers(REPO_ROOT)
-    for row_id in expected_python_ids:
-        entry = by_id[row_id]
-        assert entry.runner is RunnerKind.HARNESS_ROW, row_id
-        assert entry.client is ClientKind.PYTHON, row_id
-        assert entry.requires == (Requirement.DOCKER_TOXIPROXY,), row_id
-        assert row_id in markers, f'missing @pytest.mark.fault_row({row_id!r})'
-
-    for row_id in expected_rust_missing:
-        entry = by_id[row_id]
-        assert entry.runner is RunnerKind.MISSING, row_id
-        assert entry.client is ClientKind.RUST, row_id
-
-    for row_id in expected_ts_missing:
-        entry = by_id[row_id]
-        assert entry.runner is RunnerKind.MISSING, row_id
-        assert entry.client is ClientKind.TYPESCRIPT, row_id
+    for client_kind, row_ids in (
+        (ClientKind.PYTHON, expected_python_ids),
+        (ClientKind.RUST, expected_rust_ids),
+        (ClientKind.TYPESCRIPT, expected_ts_ids),
+    ):
+        for row_id in row_ids:
+            entry = by_id[row_id]
+            assert entry.runner is RunnerKind.HARNESS_ROW, row_id
+            assert entry.client is client_kind, row_id
+            assert entry.requires == (Requirement.DOCKER_TOXIPROXY,), row_id
+            assert row_id in markers, f'missing @pytest.mark.fault_row({row_id!r})'
 
     # URL helpers
     assert _with_application_name(

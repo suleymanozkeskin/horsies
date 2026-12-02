@@ -14,7 +14,7 @@ import socket
 import struct
 import time
 import urllib.parse
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
@@ -533,18 +533,22 @@ class DockerCtl:
         cmd: list[str],
         *,
         timeout: float = 30.0,
+        env: Mapping[str, str] | None = None,
     ) -> tuple[int, str, str]:
         """Run ``cmd`` inside ``service`` and return ``(exit_code, stdout, stderr)``."""
         cid = self.find_service(service)
+        exec_body: dict[str, Any] = {
+            'AttachStdout': True,
+            'AttachStderr': True,
+            'Tty': False,
+            'Cmd': cmd,
+        }
+        if env:
+            exec_body['Env'] = [f'{k}={v}' for k, v in env.items()]
         created = self._request_json(
             'POST',
             f'/containers/{cid}/exec',
-            body={
-                'AttachStdout': True,
-                'AttachStderr': True,
-                'Tty': False,
-                'Cmd': cmd,
-            },
+            body=exec_body,
             allowed_statuses=(201,),
             timeout=timeout,
         )

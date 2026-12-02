@@ -326,7 +326,8 @@ def _truncate_client_db_if_initialized(db_url: str) -> None:
                         fault_fenced_state,
                         fault_fenced_committed,
                         fault_fenced_refusals,
-                        fault_unfenced_writes
+                        fault_unfenced_writes,
+                        fault_send_in_orders
                     CASCADE
                     """,
                 )
