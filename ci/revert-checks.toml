@@ -876,15 +876,15 @@ expect = "fail"
 
 [[check]]
 id = "l26-held-ends-read-the-reaper-endpoint"
-file = "faults/tier2/tests/test_l26_frozen_old_primary.py"
+file = "faults/tier2/harness/held_ends.py"
 find = '''reaper = _read_held_ends(reaper_client, endpoint='reaper')'''
-replace = '''reaper = 0'''
+replace = '''reaper = EndpointHeldEnds(worker_id='reaper-not-read', held_ends=0)'''
 command = '''uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier2/tests_unit/test_l26_frozen_primary_verdicts.py -k "scrape_held_ends_sample" -q'''
 expect = "fail"
 
 [[check]]
 id = "l26-held-ends-sum-counts-both-containers"
-file = "faults/tier2/harness/verdicts.py"
+file = "faults/tier2/harness/held_ends.py"
 find = '''return self.worker_held_ends + self.reaper_held_ends'''
 replace = '''return self.worker_held_ends'''
 command = '''uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier2/tests_unit/test_l26_frozen_primary_verdicts.py -k "held_through_pause_counts_worker_and_reaper or green_fast_inconclusive" -q'''
@@ -912,4 +912,80 @@ file = "faults/tier2/harness/verdicts.py"
 find = '''if obs.held_ends_reachable_below_tolerance and not _l26_held_ends_proven('''
 replace = '''if False and not _l26_held_ends_proven('''
 command = '''uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier2/tests_unit/test_l26_frozen_primary_verdicts.py -k "inconclusive_before_red" -q'''
+expect = "fail"
+
+# ---- L24 reads its held ends from the worker and the reaper through the shared read ----
+
+[[check]]
+id = "l24-held-ends-read-the-reaper-endpoint"
+file = "faults/tier2/harness/held_ends.py"
+find = '''reaper = _read_held_ends(reaper_client, endpoint='reaper')'''
+replace = '''reaper = EndpointHeldEnds(worker_id='reaper-not-read', held_ends=0)'''
+command = '''uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier2/tests_unit/test_held_ends.py -k "scrape_held_ends_sample or wait_held_ends_count" -q'''
+expect = "fail"
+
+[[check]]
+id = "l24-held-ends-sum-counts-both-containers"
+file = "faults/tier2/harness/held_ends.py"
+find = '''return self.worker_held_ends + self.reaper_held_ends'''
+replace = '''return self.worker_held_ends'''
+command = '''uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier2/tests_unit/test_held_ends.py faults/tier2/tests_unit/test_tier2_failover_verdicts.py -k "sums_worker_and_reaper or accepts_reaper_held_ends" -q'''
+expect = "fail"
+
+[[check]]
+id = "l24-held-ends-wait-ends-on-the-summed-total"
+file = "faults/tier2/harness/held_ends.py"
+find = '''                if sample.total >= expected:'''
+replace = '''                if sample.worker_held_ends >= expected:'''
+command = '''uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier2/tests_unit/test_held_ends.py -k "wait_held_ends_count" -q'''
+expect = "fail"
+
+[[check]]
+id = "l24-held-ends-wait-not-run-is-its-own-outcome"
+file = "faults/tier2/harness/held_ends.py"
+find = '''        case HeldEndsWaitNotRun():
+            return wait'''
+replace = '''        case HeldEndsWaitNotRun():
+            return HeldEndsNotSampled(failed_scrapes=0)'''
+command = '''uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier2/tests_unit/test_held_ends.py -k "one_outcome_per_wait" -q'''
+expect = "fail"
+
+[[check]]
+id = "l24-unproven-held-ends-block-the-verdict"
+file = "faults/tier2/harness/verdicts.py"
+find = '''    if not held_ends_proven(obs.held_ends_during_outage):'''
+replace = '''    if False:'''
+command = '''uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier2/tests_unit/test_tier2_failover_verdicts.py -k "decide_l24_no_loss_inconclusive_before_red or accepts_reaper_held_ends_and_rejects_unproven" -q'''
+expect = "fail"
+
+[[check]]
+id = "l24-l26-held-ends-same-worker-id-is-a-failed-read"
+file = "faults/tier2/harness/held_ends.py"
+find = '''    if reaper.worker_id == worker.worker_id:'''
+replace = '''    if False:'''
+command = '''uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier2/tests_unit/test_held_ends.py -k "same_worker_id" -q'''
+expect = "fail"
+
+[[check]]
+id = "l24-l26-held-ends-undeclared-gauge-is-a-failed-read"
+file = "faults/tier2/harness/held_ends.py"
+find = '''    if _HELD_ENDS_DECLARATION not in lines:'''
+replace = '''    if False:'''
+command = '''uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier2/tests_unit/test_held_ends.py -k "refuses_an_answer_without_one_read or failed_read_is_no_partial_sum" -q'''
+expect = "fail"
+
+[[check]]
+id = "l24-l26-held-ends-value-is-a-count"
+file = "faults/tier2/harness/held_ends.py"
+find = '''    if not math.isfinite(value) or value < 0 or not value.is_integer():'''
+replace = '''    if False:'''
+command = '''uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier2/tests_unit/test_held_ends.py -k "refuses_an_answer_without_one_read" -q'''
+expect = "fail"
+
+[[check]]
+id = "l24-l26-held-ends-declared-gauge-without-sample-reads-zero"
+file = "faults/tier2/harness/held_ends.py"
+find = '''            held: int | ExpositionRefused = 0'''
+replace = '''            held: int | ExpositionRefused = ExpositionRefused(cause='no sample')'''
+command = '''uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier2/tests_unit/test_held_ends.py -k "declared_gauge_without_sample_reads_zero" -q'''
 expect = "fail"
