@@ -13,6 +13,12 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
+- **Python: a shared async child frees each result once its frame is
+  written.** The writer thread of the child kept the last result frame that
+  it wrote until the frame of the next result, so an idle child held its last
+  result in memory, at its full size. The thread now drops each frame after
+  its write.
+
 - **Core: a first operation that meets an install in progress waits for
   it.** A first install holds the install lock from migration 1000, which
   creates `horsies_migrations`, to the transaction of its last migration,
