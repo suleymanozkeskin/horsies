@@ -402,11 +402,15 @@ impl UpgradePort for DatabaseUpgrade<'_> {
             .map_err(|error| match error {
                 LineCheckError::Statement(failure) => unavailable(failure),
                 LineCheckError::RowDecode(error) => row_decode(error),
-                // A read neither refuses nor withdraws.
+                // A read neither refuses, nor withdraws, nor takes the
+                // install lock.
                 LineCheckError::Refused(refusal) => {
                     unreachable!("a read of the stored line refused: {refusal}")
                 }
                 LineCheckError::Changed => unreachable!("a read of the stored line withdrew"),
+                LineCheckError::InstallLock(failure) => {
+                    unreachable!("a read of the stored line took the install lock: {failure}")
+                }
             })
     }
 

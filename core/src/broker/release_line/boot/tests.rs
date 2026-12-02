@@ -231,6 +231,46 @@ fn the_decision_of_a_process_that_does_not_install_refuses_where_no_line_settled
     }
 }
 
+/// A reading with no settled line decides before the install lock only when
+/// it admits the process; when it refuses the process (a schema before the
+/// release line, or no line for a process that does not install), the check
+/// reads again under the install lock. A stored stage always decides.
+#[test]
+fn a_reading_with_no_settled_line_that_refuses_is_read_again_under_the_install_lock() {
+    let own = line(OWN);
+    let again = ReadingBeforeLock::ReadAgainUnderLock;
+    let decides = ReadingBeforeLock::Decides;
+    for role in [LineRole::Worker, LineRole::Other] {
+        for (reading, mode, expected) in [
+            (LineReading::NoSchema, LineCheckMode::Install, decides),
+            (LineReading::NotSettled, LineCheckMode::Install, decides),
+            (LineReading::SchemaBeforeLine, LineCheckMode::Install, again),
+            (LineReading::NoSchema, LineCheckMode::NoInstall, again),
+            (LineReading::NotSettled, LineCheckMode::NoInstall, again),
+            (
+                LineReading::SchemaBeforeLine,
+                LineCheckMode::NoInstall,
+                again,
+            ),
+        ] {
+            assert_eq!(
+                reading_before_lock(reading, own, role, mode),
+                expected,
+                "{role:?}, {reading:?}, {mode:?}"
+            );
+        }
+        for (reading, _worker, _other) in stored_rows() {
+            for mode in [LineCheckMode::Install, LineCheckMode::NoInstall] {
+                assert_eq!(
+                    reading_before_lock(reading, own, role, mode),
+                    decides,
+                    "{role:?}, {reading:?}, {mode:?}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn each_withdraw_answer_text_is_its_answer_and_an_unknown_one_is_refused() {
     assert_eq!(
@@ -302,26 +342,43 @@ fn a_refusal_names_the_build_line_and_the_stored_line() {
 // The withdraw loop, over a scripted port
 // ---------------------------------------------------------------------------
 
-/// A port that answers each read and each withdraw from its script, in
-/// order, and counts the reads. A call past the script is a defect of the
-/// test.
+/// A port that answers each read, each read under the install lock and
+/// each withdraw from its script, in order, and counts the reads. A call
+/// past the script is a defect of the test.
 struct ScriptedPort {
     reads: std::sync::Mutex<std::collections::VecDeque<LineReading>>,
+    locked_reads: std::sync::Mutex<std::collections::VecDeque<LineReading>>,
     withdraws: std::sync::Mutex<std::collections::VecDeque<WithdrawAnswer>>,
     reads_made: std::sync::atomic::AtomicU32,
+    locked_reads_made: std::sync::atomic::AtomicU32,
 }
 
 impl ScriptedPort {
     fn new(reads: Vec<LineReading>, withdraws: Vec<WithdrawAnswer>) -> Self {
+        Self::with_locked_reads(reads, Vec::new(), withdraws)
+    }
+
+    fn with_locked_reads(
+        reads: Vec<LineReading>,
+        locked_reads: Vec<LineReading>,
+        withdraws: Vec<WithdrawAnswer>,
+    ) -> Self {
         Self {
             reads: std::sync::Mutex::new(reads.into()),
+            locked_reads: std::sync::Mutex::new(locked_reads.into()),
             withdraws: std::sync::Mutex::new(withdraws.into()),
             reads_made: std::sync::atomic::AtomicU32::new(0),
+            locked_reads_made: std::sync::atomic::AtomicU32::new(0),
         }
     }
 
     fn reads_made(&self) -> u32 {
         self.reads_made.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn locked_reads_made(&self) -> u32 {
+        self.locked_reads_made
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -332,6 +389,18 @@ impl LineCheckPort for ScriptedPort {
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let next = self.reads.lock().expect("the script lock").pop_front();
         Ok(next.expect("the check read past its script"))
+    }
+
+    async fn read_under_install_lock(&self) -> Result<LineReading, LineCheckError> {
+        let _counted = self
+            .locked_reads_made
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let next = self
+            .locked_reads
+            .lock()
+            .expect("the script lock")
+            .pop_front();
+        Ok(next.expect("the check read under the install lock past its script"))
     }
 
     async fn withdraw(&self, to: ReleaseLine) -> Result<WithdrawAnswer, LineCheckError> {
@@ -432,6 +501,87 @@ async fn a_withdraw_that_withdrew_admits_the_worker() {
     assert_eq!(port.reads_made(), 1);
 }
 
+/// A reading before the install lock that does not decide is followed by one
+/// read under the install lock, and that reading decides: a first install
+/// that ended in the meantime admits the process, and the same reading
+/// under the lock refuses it. A reading that decides takes no lock.
+#[tokio::test]
+async fn a_reading_that_does_not_decide_is_read_again_under_the_install_lock() {
+    let own = line(OWN);
+    let settled_own = stored(LineStage::Settled { line: own }, AdvanceHolder::Abandoned);
+    let cases = [
+        (
+            LineCheckMode::Install,
+            LineReading::SchemaBeforeLine,
+            vec![settled_own],
+            Ok(()),
+            1,
+        ),
+        (
+            LineCheckMode::Install,
+            LineReading::SchemaBeforeLine,
+            vec![LineReading::SchemaBeforeLine],
+            Err(ReleaseLineRefusal::NotYetAdvanced {
+                stored: StoredLine::SchemaBeforeLine,
+                own_line: own,
+            }),
+            1,
+        ),
+        (
+            LineCheckMode::NoInstall,
+            LineReading::SchemaBeforeLine,
+            vec![settled_own],
+            Ok(()),
+            1,
+        ),
+        (
+            LineCheckMode::NoInstall,
+            LineReading::NotSettled,
+            vec![settled_own],
+            Ok(()),
+            1,
+        ),
+        (
+            LineCheckMode::NoInstall,
+            LineReading::NoSchema,
+            vec![LineReading::NoSchema],
+            Err(ReleaseLineRefusal::NotYetAdvanced {
+                stored: StoredLine::NoSchema,
+                own_line: own,
+            }),
+            1,
+        ),
+        (
+            LineCheckMode::Install,
+            LineReading::NoSchema,
+            Vec::new(),
+            Ok(()),
+            0,
+        ),
+        (LineCheckMode::NoInstall, settled_own, Vec::new(), Ok(()), 0),
+    ];
+    for (mode, first, under_lock, expected, locked_reads) in cases {
+        for role in [LineRole::Worker, LineRole::Other] {
+            let port = ScriptedPort::with_locked_reads(vec![first], under_lock.clone(), Vec::new());
+
+            let checked = run_line_check(&port, own, role, mode).await;
+
+            let outcome = match checked {
+                Ok(()) => Ok(()),
+                Err(LineCheckError::Refused(refusal)) => Err(refusal),
+                Err(other) => panic!("{mode:?}, {first:?}, {role:?}: {other}"),
+            };
+            assert_eq!(outcome, expected, "{mode:?}, {first:?}, {role:?}");
+            assert_eq!(port.reads_made(), 1, "{mode:?}, {first:?}, {role:?}");
+            assert_eq!(
+                port.locked_reads_made(),
+                locked_reads,
+                "{mode:?}, {first:?}, {role:?}"
+            );
+        }
+    }
+}
+
 /// The read under the install lock: the same table in install mode, and a
 /// withdraw that the check before the lock would have run is a change.
 #[test]
@@ -494,10 +644,26 @@ async fn check(
     mode: LineCheckMode,
 ) -> Result<(), LineCheckError> {
     let core = core_pool_for_test_url(pool.url());
-    let checked =
-        check_line_at_first_operation(&core, own, role, mode, core.caller_work_deadline()).await;
+    let checked = check_line_at_first_operation(
+        &core,
+        fleet_lock_read(&core),
+        own,
+        role,
+        mode,
+        core.caller_work_deadline(),
+    )
+    .await;
     core.close();
     checked
+}
+
+/// The read under the install lock of every installer, on `core`.
+fn fleet_lock_read(core: &CorePool) -> InstallLockRead<'_> {
+    InstallLockRead {
+        pool: core,
+        lock: InstallLockPlan::fleet(),
+        log: StatementLog::Off,
+    }
 }
 
 fn refusal_of(checked: Result<(), LineCheckError>) -> ReleaseLineRefusal {
@@ -667,7 +833,8 @@ async fn a_build_of_another_line_is_refused_at_once_in_both_directions() {
 /// An empty database has no line table and no migration bookkeeping table
 /// (`LineReading::NoSchema`): an install continues (it creates the table and
 /// settles this build's line), and a process that does not install is
-/// refused as not yet advanced.
+/// refused as not yet advanced, by its read under the install lock, which no
+/// install holds.
 #[tokio::test]
 async fn a_database_with_no_line_table_admits_an_install_only() {
     let database = TestDatabase::create_empty().await;
@@ -676,6 +843,7 @@ async fn a_database_with_no_line_table_admits_an_install_only() {
 
     let observed = check_line_at_first_operation(
         &core,
+        fleet_lock_read(&core),
         RELEASE_LINE,
         LineRole::Other,
         LineCheckMode::NoInstall,
@@ -684,6 +852,7 @@ async fn a_database_with_no_line_table_admits_an_install_only() {
     .await;
     let installing = check_line_at_first_operation(
         &core,
+        fleet_lock_read(&core),
         RELEASE_LINE,
         LineRole::Worker,
         LineCheckMode::Install,
@@ -705,7 +874,8 @@ async fn a_database_with_no_line_table_admits_an_install_only() {
 /// A database with the migration bookkeeping table and no release line
 /// table (a chain that ends before the release line;
 /// `LineReading::SchemaBeforeLine`) refuses an installing worker and an
-/// observer as not yet advanced, and writes nothing.
+/// observer as not yet advanced, by the read under the install lock, which
+/// no install holds, and writes nothing.
 #[tokio::test]
 async fn a_schema_before_the_release_line_refuses_an_install_on_a_database() {
     let database = TestDatabase::create_empty().await;
@@ -722,8 +892,15 @@ async fn a_schema_before_the_release_line_refuses_an_install_on_a_database() {
     let mut refusals = Vec::new();
     for mode in [LineCheckMode::Install, LineCheckMode::NoInstall] {
         refusals.push(refusal_of(
-            check_line_at_first_operation(&core, RELEASE_LINE, LineRole::Worker, mode, deadline)
-                .await,
+            check_line_at_first_operation(
+                &core,
+                fleet_lock_read(&core),
+                RELEASE_LINE,
+                LineRole::Worker,
+                mode,
+                deadline,
+            )
+            .await,
         ));
     }
     core.close();

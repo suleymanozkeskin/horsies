@@ -8,6 +8,26 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+- **Core: a process that starts during the first install of a database is
+  admitted after the install.** A first install holds the install lock from
+  migration 1000, which creates `horsies_migrations`, to the transaction of
+  its last migration, which settles the release line. The release line check
+  at the first operation reads the line before the install lock. A reading
+  there that finds no settled line and refuses the process (the bookkeeping
+  table and no release line table; or, for an `ObserveOnly` or
+  `AssumeInitialized` handle, no settled line) no longer decides: the check
+  reads the line again under the install lock in share mode, and that
+  reading decides. The check waits while an install holds the lock, at most
+  `INSTALL_LOCK_WAIT` (300 s, the wait of an installer), and then fails with
+  `BrokerError::InstallLock` (`WaitBoundReached`, retryable). Processes that
+  start together on an empty database are now admitted when the first
+  install settles the line; before, a process that read the catalog during
+  the chain was refused with `RELEASE_LINE_NOT_YET_ADVANCED`. With no install
+  running, the lock is free at once and the refusals are as before: a schema
+  before the release line (`horsies upgrade` installs into it), and no
+  settled line for a handle that does not install. A stored stage still
+  refuses at once.
+
 - **Breaking (TypeScript): a superseded worker run is an orderly end, not
   an error.** The run of `<entry> worker` returns `ok` with
   `{ kind: "superseded", toLine, reason, exitCode }` next to

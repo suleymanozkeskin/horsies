@@ -1676,10 +1676,11 @@ async fn an_installer_that_waits_for_the_lock_does_not_block_a_concurrent_index_
 
 /// Python `test_broker_postgres.py::TestBaselineInstall::test_read_only_broker_runs_no_schema_statement`:
 /// an observe-only broker runs no schema statement. Its first operation
-/// reads the release line, and a database with no line table does not admit
-/// it (`NotYetAdvanced` with `StoredLine::NoSchema`): the read is not a
-/// schema statement, and the database stays empty. Its `migrate` installs
-/// nothing and reads nothing.
+/// reads the release line, again under the install lock in share mode (no
+/// install holds it), and a database with no line table does not admit it
+/// (`NotYetAdvanced` with `StoredLine::NoSchema`): the reads and the lock are
+/// not schema statements, and the database stays empty. Its `migrate`
+/// installs nothing and reads nothing.
 #[tokio::test]
 async fn an_observe_only_broker_runs_no_schema_statement() {
     let database = MigrationTestDatabase::create().await;
@@ -3814,6 +3815,214 @@ async fn an_installing_broker_is_refused_before_the_install_lock_and_any_migrati
         ("SETTLED".to_owned(), newer)
     );
     database.drop().await;
+}
+
+// ---- A first operation during the first install of a database ----
+
+/// The pause between two reads of its gate by an install held at a
+/// migration ([`hold_the_install_at`]).
+const INSTALL_GATE_POLL: Duration = Duration::from_millis(10);
+
+/// The longest an install held at a migration waits for its gate, then
+/// fails that migration: twice the wait of the test for the second first
+/// operation at the install lock, so the gate opens first in a run that
+/// passes.
+const INSTALL_GATE_WAIT: Duration = Duration::from_secs(40);
+
+/// Holds the install of the migration at `position` of the embedded chain
+/// at its first DDL command, through an event trigger, until the test opens
+/// the gate ([`open_the_install_gate`]): the install keeps the install lock,
+/// and the migrations before `position` stay committed. The trigger counts
+/// its runs for that migration in the sequence `install_gate_reached`
+/// (`nextval` is not transactional, so the test sees it at once), and reads
+/// the gate table `install_gate` again every [`INSTALL_GATE_POLL`] (a
+/// volatile function takes a new snapshot for each statement). After
+/// [`INSTALL_GATE_WAIT`] it fails the migration with SQLSTATE P0001. The
+/// objects are not `horsies_` tables, so the install does not classify them.
+async fn hold_the_install_at(database: &MigrationTestDatabase, position: usize) {
+    let first_line = embedded_migrations()[position]
+        .script
+        .sql()
+        .lines()
+        .next()
+        .expect("the text of a migration has a first line");
+    let first_line = format!("{SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL}\n{first_line}");
+    let polls = INSTALL_GATE_WAIT.as_millis() / INSTALL_GATE_POLL.as_millis();
+    database
+        .execute(
+            "CREATE TABLE install_gate (open boolean NOT NULL);
+             INSERT INTO install_gate VALUES (false);
+             CREATE SEQUENCE install_gate_reached;",
+        )
+        .await;
+    database
+        .execute(&format!(
+            "CREATE FUNCTION install_gate_hold() RETURNS event_trigger
+             LANGUAGE plpgsql AS $$
+             BEGIN
+                 IF NOT starts_with(current_query(), {first_line}) THEN
+                     RETURN;
+                 END IF;
+                 PERFORM nextval('install_gate_reached');
+                 FOR poll IN 1..{polls} LOOP
+                     IF (SELECT open FROM install_gate) THEN
+                         RETURN;
+                     END IF;
+                     PERFORM pg_sleep({poll_seconds});
+                 END LOOP;
+                 RAISE EXCEPTION 'the install gate stayed closed';
+             END
+             $$",
+            first_line = sql_literal(&first_line),
+            poll_seconds = INSTALL_GATE_POLL.as_secs_f64(),
+        ))
+        .await;
+    database
+        .execute(
+            "CREATE EVENT TRIGGER install_gate_hold ON ddl_command_start
+             EXECUTE FUNCTION install_gate_hold()",
+        )
+        .await;
+}
+
+/// Waits until the install reached the gate of [`hold_the_install_at`].
+async fn wait_until_the_install_is_held(database: &MigrationTestDatabase) {
+    let until = tokio::time::Instant::now() + LINE_REFUSAL_WAIT;
+    loop {
+        let reached: bool = database
+            .client()
+            .query_one("SELECT is_called FROM install_gate_reached", &[])
+            .await
+            .expect("read the gate sequence")
+            .get(0);
+        if reached {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < until,
+            "the install never reached its gate"
+        );
+        sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// Opens the gate of [`hold_the_install_at`]: the held install continues.
+async fn open_the_install_gate(database: &MigrationTestDatabase) {
+    database
+        .execute("UPDATE install_gate SET open = true")
+        .await;
+}
+
+/// Waits until a session of `database` other than this test's own last ran
+/// the try of the install lock in share mode: a release line check whose
+/// reading before the lock did not decide, which now waits for the lock.
+/// Panics with the outcome of `check` when it ends first.
+async fn wait_for_a_reader_at_the_lock(
+    database: &MigrationTestDatabase,
+    check: &mut tokio::task::JoinHandle<Result<(), BrokerError>>,
+) {
+    let until = tokio::time::Instant::now() + LINE_REFUSAL_WAIT;
+    loop {
+        if check.is_finished() {
+            let ended = check.await.expect("the first operation task joins");
+            panic!("the first operation ended before it waited for the install lock: {ended:?}");
+        }
+        let waiting: i64 = database
+            .client()
+            .query_one(
+                "SELECT count(*) FROM pg_stat_activity
+                 WHERE datname = current_database()
+                   AND pid <> pg_backend_pid()
+                   AND query = $1",
+                &[&TRY_INSTALL_LOCK_SHARED.sql()],
+            )
+            .await
+            .expect("read the sessions")
+            .get(0);
+        if waiting > 0 {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < until,
+            "no first operation reached the install lock in share mode"
+        );
+        sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// The schema mode of the second first operation of
+/// [`a_first_operation_during_a_first_install_is_admitted`].
+#[derive(Clone, Copy, Debug)]
+enum SecondOperation {
+    /// `MigrateAndValidate`.
+    Installs,
+    /// `ObserveOnly`.
+    Observes,
+}
+
+/// Two first operations on an empty database. The first installs: it takes
+/// the install lock, commits migrations 1000 to 1011, and is held at the
+/// first DDL command of migration 1012. The second starts then, in `second`
+/// mode: its read before the install lock finds the bookkeeping table and no
+/// release line table, which does not decide, so it waits for the install
+/// lock in share mode. The test checks that it waits, then lets the first
+/// install end: the first install settles this build's line, and the second
+/// reads the settled line under the lock and is admitted. Neither is
+/// refused, and the database holds the whole chain at this build's line.
+async fn a_first_operation_during_a_first_install_is_admitted(second: SecondOperation) {
+    let database = MigrationTestDatabase::create().await;
+    hold_the_install_at(&database, release_line_position()).await;
+    let first_broker =
+        crate::broker::PostgresBroker::from_test_url(database.url(), ClientFamily::Rust);
+    let first = tokio::spawn(async move { first_broker.ensure_schema_initialized().await });
+    wait_until_the_install_is_held(&database).await;
+    assert!(relation_exists(&database, MIGRATIONS_TABLE).await);
+    assert!(!relation_exists(&database, "horsies_release_line").await);
+
+    let second_broker = match second {
+        SecondOperation::Installs => {
+            crate::broker::PostgresBroker::from_test_url(database.url(), ClientFamily::Rust)
+        }
+        SecondOperation::Observes => crate::broker::PostgresBroker::from_test_url_observe_only(
+            database.url(),
+            ClientFamily::Rust,
+        ),
+    };
+    let mut second_check =
+        tokio::spawn(async move { second_broker.ensure_schema_initialized().await });
+    wait_for_a_reader_at_the_lock(&database, &mut second_check).await;
+    open_the_install_gate(&database).await;
+
+    let first_ended = tokio::time::timeout(INSTALL_GATE_WAIT, first)
+        .await
+        .expect("the first install ends once its gate is open")
+        .expect("the first install task joins");
+    let second_ended = tokio::time::timeout(INSTALL_GATE_WAIT, second_check)
+        .await
+        .expect("the second first operation ends once the install lock is free")
+        .expect("the second first operation task joins");
+
+    first_ended.unwrap_or_else(|error| panic!("the first install: {error}"));
+    second_ended.unwrap_or_else(|error| panic!("{second:?}: {error}"));
+    assert_eq!(
+        stored_release_line(&database).await,
+        ("SETTLED".to_owned(), RELEASE_LINE.as_sql())
+    );
+    assert_eq!(
+        bookkeeping_rows(&database).await,
+        chain_rows(embedded_migrations().len())
+    );
+    database.drop().await;
+}
+
+#[tokio::test]
+async fn an_installing_first_operation_during_a_first_install_waits_and_is_admitted() {
+    a_first_operation_during_a_first_install_is_admitted(SecondOperation::Installs).await;
+}
+
+#[tokio::test]
+async fn an_observing_first_operation_during_a_first_install_waits_and_is_admitted() {
+    a_first_operation_during_a_first_install_is_admitted(SecondOperation::Observes).await;
 }
 
 /// The position of migration 1013 in the embedded chain: the number of

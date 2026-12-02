@@ -138,6 +138,13 @@
 //!      family row (Python `CompleteInstall`).
 //! 4. Release the lock and check the release.
 //!
+//! The release line check of a first operation
+//! (`crate::broker::release_line::check_line_at_first_operation`) takes the
+//! same lock in share mode ([`read_line_under_install_lock`]) when its read
+//! before the lock found no settled line and refused the process: a shared
+//! holder waits until no install holds the lock, and excludes every install
+//! while it reads.
+//!
 //! A deadlock (SQLSTATE 40P01) runs the whole install again, at most
 //! [`INSTALL_MAX_ATTEMPTS`] runs in all.
 //!
@@ -1318,11 +1325,14 @@ fn exclusive_admission(stage: LineStage, own: ReleaseLine) -> ExclusiveAdmission
 const INSTALL_LOCK_NAME: &str = "horsies:schema:v1";
 
 /// The longest an installer waits for another installer's lock, then
-/// refuses with a retryable [`InstallLockFailure::WaitBoundReached`].
+/// refuses with a retryable [`InstallLockFailure::WaitBoundReached`]. The
+/// release line check of a first operation waits for an install as long
+/// ([`read_line_under_install_lock`]).
 pub const INSTALL_LOCK_WAIT: Duration = Duration::from_secs(300);
 
 /// The pause between two tries of the install lock. Each try is a
-/// `pg_try_advisory_lock`, so a waiting installer holds no snapshot.
+/// `pg_try_advisory_lock` (`pg_try_advisory_lock_shared` for a reader of the
+/// release line), so a waiting session holds no snapshot.
 const INSTALL_LOCK_POLL: Duration = Duration::from_millis(25);
 
 /// The most runs of the whole install: the first run, and one more after
@@ -1480,6 +1490,23 @@ static TRY_INSTALL_LOCK: TypedStatement = TypedStatement::new(
 static RELEASE_INSTALL_LOCK: TypedStatement = TypedStatement::new(
     "release_install_lock",
     "SELECT pg_advisory_unlock($1) AS released",
+    &[ParameterType::Int8],
+);
+
+/// One try of the install lock in share mode; it never waits. Every
+/// installer takes the lock in exclusive mode, so a shared holder excludes
+/// every install and no other shared holder.
+static TRY_INSTALL_LOCK_SHARED: TypedStatement = TypedStatement::new(
+    "try_install_lock_shared",
+    "SELECT pg_try_advisory_lock_shared($1) AS acquired",
+    &[ParameterType::Int8],
+);
+
+/// The release of the install lock in share mode: false when the session
+/// held no shared lock.
+static RELEASE_INSTALL_LOCK_SHARED: TypedStatement = TypedStatement::new(
+    "release_install_lock_shared",
+    "SELECT pg_advisory_unlock_shared($1) AS released",
     &[ParameterType::Int8],
 );
 
@@ -3129,6 +3156,7 @@ async fn check_line_under_lock(
             LineCheckError::RowDecode(error) => SchemaInstallError::RowDecode(error),
             LineCheckError::Refused(refusal) => SchemaInstallError::ReleaseLine(refusal),
             LineCheckError::Changed => SchemaInstallError::ReleaseLineChanged,
+            LineCheckError::InstallLock(failure) => SchemaInstallError::Lock(failure),
         })?;
     let verdict = match rule {
         InstallLineRule::FirstOperation(role) => {
@@ -3892,6 +3920,128 @@ impl Drop for LockAttempt {
     }
 }
 
+/// The mode in which a session takes the install lock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InstallLockMode {
+    /// An installer: no other session holds the lock, in any mode.
+    Exclusive,
+    /// A reader of the stored release line: no installer holds the lock;
+    /// other readers may.
+    Shared,
+}
+
+impl InstallLockMode {
+    /// One try of the lock in this mode.
+    fn try_statement(self) -> &'static TypedStatement {
+        match self {
+            Self::Exclusive => &TRY_INSTALL_LOCK,
+            Self::Shared => &TRY_INSTALL_LOCK_SHARED,
+        }
+    }
+
+    /// The release of the lock in this mode.
+    fn release_statement(self) -> &'static TypedStatement {
+        match self {
+            Self::Exclusive => &RELEASE_INSTALL_LOCK,
+            Self::Shared => &RELEASE_INSTALL_LOCK_SHARED,
+        }
+    }
+}
+
+/// Why a take of the install lock ended without the lock.
+#[derive(Debug)]
+enum LockTakeFailure {
+    /// Other sessions held the lock in a conflicting mode for the whole wait
+    /// `waited`. The connection went back to the pool.
+    WaitBoundReached { waited: Duration },
+    /// The checkout or a try failed; the connection is discarded.
+    Statement(StatementFailure),
+    /// A try answered a row of another shape; the connection is discarded.
+    RowDecode(RowDecodeError),
+}
+
+impl From<LockTakeFailure> for SchemaInstallError {
+    fn from(failure: LockTakeFailure) -> Self {
+        match failure {
+            LockTakeFailure::WaitBoundReached { waited } => {
+                SchemaInstallError::Lock(InstallLockFailure::WaitBoundReached { waited })
+            }
+            LockTakeFailure::Statement(failure) => SchemaInstallError::Statement(failure),
+            LockTakeFailure::RowDecode(error) => SchemaInstallError::RowDecode(error),
+        }
+    }
+}
+
+impl From<LockTakeFailure> for LineCheckError {
+    fn from(failure: LockTakeFailure) -> Self {
+        match failure {
+            LockTakeFailure::WaitBoundReached { waited } => {
+                LineCheckError::InstallLock(InstallLockFailure::WaitBoundReached { waited })
+            }
+            LockTakeFailure::Statement(failure) => LineCheckError::Statement(failure),
+            LockTakeFailure::RowDecode(error) => LineCheckError::RowDecode(error),
+        }
+    }
+}
+
+/// Checks out a session-work connection of `pool` and takes the install
+/// lock in `mode` on it: one try every [`INSTALL_LOCK_POLL`], for at most
+/// `lock.wait` (Python `_acquire_session_advisory_lock`, with the bound of
+/// the core). The loop ends when the lock is taken or the wait has passed.
+///
+/// Each try is one unit of caller work: the first shares its deadline with
+/// the checkout, and each later try takes a new one at its start (the wait
+/// between tries is bounded by `lock.wait`, not by a unit).
+///
+/// Errors: [`LockTakeFailure`].
+async fn take_install_lock(
+    pool: &CorePool,
+    lock: InstallLockPlan,
+    mode: InstallLockMode,
+    log: StatementLog,
+) -> Result<LockAttempt, LockTakeFailure> {
+    let statement = mode.try_statement();
+    let mut deadline = pool.caller_work_deadline();
+    let connection = pool
+        .checkout_before(CheckoutClass::Batch, deadline)
+        .await
+        .map_err(|cause| {
+            LockTakeFailure::Statement(StatementFailure::NotSent {
+                statement: statement.name(),
+                cause: NotSentCause::Checkout(cause),
+            })
+        })?;
+    let mut attempt = LockAttempt {
+        connection,
+        hold: LockHold::MayHold,
+    };
+    let started = Instant::now();
+    loop {
+        let rows = query_on(
+            &mut attempt.connection,
+            log,
+            &statement.bind().value(&lock.key).finish(),
+            deadline,
+        )
+        .await
+        .map_err(LockTakeFailure::Statement)?;
+        let row = one_row(rows, statement).map_err(LockTakeFailure::RowDecode)?;
+        let acquired: bool =
+            column(&row, statement, "acquired").map_err(LockTakeFailure::RowDecode)?;
+        match (acquired, started.elapsed() >= lock.wait) {
+            (true, _) => return Ok(attempt),
+            (false, true) => {
+                attempt.hold = LockHold::NotHeld;
+                return Err(LockTakeFailure::WaitBoundReached { waited: lock.wait });
+            }
+            (false, false) => {
+                sleep(INSTALL_LOCK_POLL).await;
+                deadline = pool.caller_work_deadline();
+            }
+        }
+    }
+}
+
 /// A session that holds the install lock. Its [`InstallLockHeld`] is the
 /// proof that the schema changes of the install need; [`LockSession::release`]
 /// consumes the session, and with it the proof.
@@ -3901,15 +4051,8 @@ struct LockSession {
 }
 
 impl LockSession {
-    /// Checks out a session-work connection and takes the lock on it: one
-    /// `pg_try_advisory_lock` every [`INSTALL_LOCK_POLL`], for at most
-    /// `lock.wait` (Python `_acquire_session_advisory_lock`, with the bound
-    /// of the core). The loop ends when the lock is taken or the wait has
-    /// passed.
-    ///
-    /// Each try is one unit of caller work: the first shares its deadline
-    /// with the checkout, and each later try takes a new one at its start
-    /// (the wait between tries is bounded by `lock.wait`, not by a unit).
+    /// Checks out a session-work connection and takes the lock on it in
+    /// exclusive mode ([`take_install_lock`]).
     ///
     /// Errors: `Lock(WaitBoundReached)` when another session held the lock
     /// for the whole wait; `Statement` or `RowDecode` when a try failed (the
@@ -3919,45 +4062,11 @@ impl LockSession {
         lock: InstallLockPlan,
         log: StatementLog,
     ) -> Result<LockSession, SchemaInstallError> {
-        let mut deadline = pool.caller_work_deadline();
-        let connection = checkout(pool, &TRY_INSTALL_LOCK, deadline).await?;
-        let mut attempt = LockAttempt {
-            connection,
-            hold: LockHold::MayHold,
-        };
-        let started = Instant::now();
-        loop {
-            let rows = query_on(
-                &mut attempt.connection,
-                log,
-                &TRY_INSTALL_LOCK.bind().value(&lock.key).finish(),
-                deadline,
-            )
-            .await?;
-            let acquired: bool = column(
-                &one_row(rows, &TRY_INSTALL_LOCK)?,
-                &TRY_INSTALL_LOCK,
-                "acquired",
-            )?;
-            match (acquired, started.elapsed() >= lock.wait) {
-                (true, _) => {
-                    return Ok(LockSession {
-                        attempt,
-                        held: InstallLockHeld::acquired(pool.caller_work_bound()),
-                    })
-                }
-                (false, true) => {
-                    attempt.hold = LockHold::NotHeld;
-                    return Err(SchemaInstallError::Lock(
-                        InstallLockFailure::WaitBoundReached { waited: lock.wait },
-                    ));
-                }
-                (false, false) => {
-                    sleep(INSTALL_LOCK_POLL).await;
-                    deadline = pool.caller_work_deadline();
-                }
-            }
-        }
+        let attempt = take_install_lock(pool, lock, InstallLockMode::Exclusive, log).await?;
+        Ok(LockSession {
+            attempt,
+            held: InstallLockHeld::acquired(pool.caller_work_bound()),
+        })
     }
 
     /// Releases the lock and checks the release (Python
@@ -3968,7 +4077,15 @@ impl LockSession {
     /// holds.
     async fn release(mut self, key: i64, log: StatementLog) -> Result<(), SchemaInstallError> {
         let deadline = self.held.step_deadline();
-        match release_lock(&mut self.attempt.connection, key, log, deadline).await {
+        let released = release_lock::<SchemaInstallError>(
+            &mut self.attempt.connection,
+            key,
+            InstallLockMode::Exclusive,
+            log,
+            deadline,
+        )
+        .await;
+        match released {
             Ok(true) => {
                 self.attempt.hold = LockHold::NotHeld;
                 Ok(())
@@ -3986,25 +4103,84 @@ impl LockSession {
     }
 }
 
-async fn release_lock(
+/// The release of the install lock in `mode` on `connection`, before
+/// `deadline`: whether the session held the lock in that mode.
+///
+/// Errors: the statement failure or the row decode error, as the caller's
+/// error type `E`.
+async fn release_lock<E: From<StatementFailure> + From<RowDecodeError>>(
     connection: &mut PooledConnection,
     key: i64,
+    mode: InstallLockMode,
     log: StatementLog,
     deadline: WorkDeadline,
-) -> Result<bool, SchemaInstallError> {
+) -> Result<bool, E> {
+    let statement = mode.release_statement();
     let rows = query_on(
         connection,
         log,
-        &RELEASE_INSTALL_LOCK.bind().value(&key).finish(),
+        &statement.bind().value(&key).finish(),
         deadline,
     )
     .await?;
-    column(
-        &one_row(rows, &RELEASE_INSTALL_LOCK)?,
-        &RELEASE_INSTALL_LOCK,
-        "released",
+    Ok(column(&one_row(rows, statement)?, statement, "released")?)
+}
+
+/// Reads the stored release line once under the install lock in share mode,
+/// on a session-work connection of `pool`: takes the lock
+/// ([`take_install_lock`]: one `pg_try_advisory_lock_shared` every
+/// [`INSTALL_LOCK_POLL`], for at most `lock.wait`), then reads the line
+/// ([`read_line_on`]) and releases the lock within one unit of caller work.
+/// Writes nothing.
+///
+/// Every installer holds the lock in exclusive mode from before its first
+/// migration to after its last, so the reading is never the state in the
+/// middle of a chain: the chain of every install has ended or stopped, or
+/// has not started. The wait lasts while an install holds the lock.
+///
+/// A release that fails after a read under the lock keeps the reading: the
+/// connection is discarded, which ends the session and its lock.
+///
+/// Errors:
+/// - `InstallLock(WaitBoundReached)`: installers held the lock for the whole
+///   wait; retryable (the install ends).
+/// - `InstallLock(OwnershipLost)`: the release found no shared lock of the
+///   session, so the read may not have run under it; the reading is not
+///   used and the connection is discarded.
+/// - `Statement`, `RowDecode`: of the take or the read.
+pub(crate) async fn read_line_under_install_lock(
+    pool: &CorePool,
+    lock: InstallLockPlan,
+    log: StatementLog,
+) -> Result<LineReading, LineCheckError> {
+    let mut attempt = take_install_lock(pool, lock, InstallLockMode::Shared, log).await?;
+    let deadline = pool.caller_work_deadline();
+    let reading = read_line_on(&mut attempt.connection, log, deadline).await;
+    let released = release_lock::<LineCheckError>(
+        &mut attempt.connection,
+        lock.key,
+        InstallLockMode::Shared,
+        log,
+        deadline,
     )
-    .map_err(SchemaInstallError::from)
+    .await;
+    match released {
+        Ok(true) => {
+            attempt.hold = LockHold::NotHeld;
+            reading
+        }
+        Ok(false) => Err(LineCheckError::InstallLock(
+            InstallLockFailure::OwnershipLost,
+        )),
+        Err(failure) => {
+            tracing::warn!(
+                error = %failure,
+                "releasing the schema install lock in share mode failed: {failure}; the \
+                 connection is discarded",
+            );
+            reading
+        }
+    }
 }
 
 #[cfg(test)]
