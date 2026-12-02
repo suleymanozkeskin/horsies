@@ -14,6 +14,7 @@ import { isMainThread, threadId } from "node:worker_threads";
 import pg from "pg";
 
 import {
+  AppDatabase,
   ByteSize,
   defineTask,
   h,
@@ -334,6 +335,29 @@ export const faultL5ZombieSharedThread = defineTask({
   retryPolicy: l2l5RetryPolicy,
 });
 
+export const faultL47SendInEcho = defineTask({
+  name: "fault_l47_send_in_echo",
+  input: { label: h.string() },
+  output: h.string(),
+});
+
+export const faultL48SendInEcho = defineTask({
+  name: "fault_l48_send_in_echo",
+  input: { label: h.string() },
+  output: h.string(),
+});
+
+export const faultL48RerunSource = defineTask({
+  name: "fault_l48_rerun_source",
+  input: {
+    run_id: h.string(),
+    case_id: h.string(),
+    label: h.string(),
+  },
+  output: h.string(),
+  errorCodes: ["L48_SEED_FAILURE", "EXTERNAL_STORE_ERROR"],
+});
+
 const ALL_TASKS = [
   faultHealthcheck,
   faultEcho,
@@ -344,6 +368,9 @@ const ALL_TASKS = [
   faultL5ZombieDefaultPolicy,
   faultL5ZombieSharedAsync,
   faultL5ZombieSharedThread,
+  faultL47SendInEcho,
+  faultL48SendInEcho,
+  faultL48RerunSource,
 ] as const;
 
 // ---------------------------------------------------------------------------
@@ -431,10 +458,12 @@ export function buildApp(
   };
 
   const poolTimeoutSeconds = resolvePoolTimeoutOverride(isDefaultBounds);
+  const retainRerunInputDefault = process.env["FAULT_RETAIN_RERUN_INPUT"]?.trim() === "1";
   const baseConfig: HorsiesConfig = {
     databaseOutageTolerance: tolerance,
     // A keyed send of a fault row and its resend fit in one day.
     idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
+    appDatabases: { core: AppDatabase.sameAsHorsiesDatabase() },
     ...(options?.observeOnly ? { schemaMode: "OBSERVE_ONLY" as const } : {}),
     database: {
       databaseUrl: { kind: "value", value: resolvedDbUrl },
@@ -442,6 +471,7 @@ export function buildApp(
       poolPrePing: true,
       poolSize: 5,
       maxOverflow: 5,
+      ...(retainRerunInputDefault ? { retainRerunInputDefault: "keep" as const } : {}),
       ...(poolTimeoutSeconds !== undefined ? { poolTimeoutSeconds } : {}),
     },
     workerProfiles,
@@ -686,6 +716,31 @@ function implementTasks(app: Horsies): void {
       );
       return runtime.ok(payload);
     } catch (cause) {
+      return runtime.err({ code: "EXTERNAL_STORE_ERROR", message: errorMessage(cause) });
+    }
+  });
+
+  app.implement(faultL47SendInEcho, ({ label }, runtime) => runtime.ok(`l47_ok:${label}`));
+
+  app.implement(faultL48SendInEcho, ({ label }, runtime) => runtime.ok(`l48_send_in_ok:${label}`));
+
+  app.implement(faultL48RerunSource, ({ run_id, case_id, label }, runtime) => {
+    const dir = path.join(sharedDir(), run_id);
+    fs.mkdirSync(dir, { recursive: true });
+    const marker = path.join(dir, `${case_id}_failed_once.marker`);
+    try {
+      const fd = fs.openSync(marker, "wx", 0o644);
+      try {
+        fs.writeSync(fd, label);
+      } finally {
+        fs.closeSync(fd);
+      }
+      return runtime.err({ code: "L48_SEED_FAILURE", message: `seed failure for ${label}` });
+    } catch (cause) {
+      const errCode = (cause as NodeJS.ErrnoException | null)?.code;
+      if (errCode === "EEXIST") {
+        return runtime.ok(`l48_rerun_ok:${label}`);
+      }
       return runtime.err({ code: "EXTERNAL_STORE_ERROR", message: errorMessage(cause) });
     }
   });

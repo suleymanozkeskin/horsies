@@ -52,9 +52,7 @@ from horsies import (
     Failed,
     Ok,
     OnError,
-    ReadDatabaseError,
     ReadResult,
-    ReadWaitTimeout,
     Succeeded,
     TaskError,
     TaskHandle,
@@ -120,6 +118,7 @@ from faults.tier2.harness.held_ends import (
     summarize_held_ends_during_outage,
     wait_held_ends_count,
 )
+from faults.tier2.harness.observations import wait_task_read_bounded as _harness_wait_task_read_bounded
 from faults.tier2.harness.replication import (
     PUBLIC_SCHEMA_NAME,
     REQUIRED_SYNC_STANDBY_NAMES,
@@ -473,35 +472,16 @@ async def _wait_task_read_bounded(
     timeout_s: float,
 ) -> tuple[ReadResult[Any, TaskError[Any]] | None, TaskDetail | None, bool]:
     """Wait boundedly via public ``TaskHandle.get_async`` and ``read_task_detail``."""
-    deadline = time.monotonic() + timeout_s
-    last_read: ReadResult[Any, TaskError[Any]] | None = None
-    while True:
-        remaining_s = deadline - time.monotonic()
-        if remaining_s <= ZERO_SECONDS_S:
-            detail = await _read_task_detail_retry(handle.task_id)
-            if detail is not None and detail.task_row.status in TERMINAL_TASK_STATUSES:
-                return last_read, detail, False
-            return last_read, detail, True
-        wait_ms = min(RESULT_WAIT_SLICE_MAX_MS, max(MIN_WAIT_SLICE_MS, int(remaining_s * 1_000)))
-        read = await handle.get_async(wait_ms=wait_ms)
-        last_read = read
-        match read:
-            case Ok():
-                detail = await _read_task_detail_retry(handle.task_id)
-                return read, detail, False
-            case Err(err_value=ReadWaitTimeout()):
-                detail = await _read_task_detail_retry(handle.task_id)
-                if detail is not None and detail.task_row.status in TERMINAL_TASK_STATUSES:
-                    return read, detail, False
-            case Err(err_value=ReadDatabaseError()):
-                await asyncio.sleep(
-                    min(TRANSIENT_READ_RETRY_S, max(ZERO_SECONDS_S, deadline - time.monotonic())),
-                )
-            case Err():
-                detail = await _read_task_detail_retry(handle.task_id)
-                if detail is not None and detail.task_row.status in TERMINAL_TASK_STATUSES:
-                    return read, detail, False
-                return read, detail, True
+    outcome = await _harness_wait_task_read_bounded(
+        instance.app,
+        handle,
+        timeout_s=timeout_s,
+        read_retry_timeout_s=POST_SWITCH_READ_TIMEOUT_S,
+        slice_max_ms=RESULT_WAIT_SLICE_MAX_MS,
+        min_slice_ms=MIN_WAIT_SLICE_MS,
+        retry_sleep_s=TRANSIENT_READ_RETRY_S,
+    )
+    return outcome.read, outcome.detail, outcome.timed_out
 
 
 def _build_tier2_diamond_workflow(

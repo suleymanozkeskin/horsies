@@ -6,7 +6,7 @@ import re
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Final
+from typing import Any, Final
 
 import psycopg
 
@@ -70,6 +70,7 @@ class SyncReplicationSnapshot:
     synchronous_standby_names: str
     replicas: tuple[ReplicaStatus, ...]
     current_wal_flush_lsn: str | None = None
+    server_now_epoch: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -343,6 +344,14 @@ def fetch_sync_replication_snapshot(db_url: str) -> SyncReplicationSnapshot:
             )
             replica_rows = cur.fetchall()
 
+            cur.execute('SELECT EXTRACT(EPOCH FROM now())::double precision')
+            now_row = cur.fetchone()
+            server_now_epoch = (
+                float(str(now_row[0]))
+                if (now_row is not None and now_row[0] is not None)
+                else None
+            )
+
     return SyncReplicationSnapshot(
         in_recovery=in_recovery,
         timeline_id=timeline_id,
@@ -351,6 +360,7 @@ def fetch_sync_replication_snapshot(db_url: str) -> SyncReplicationSnapshot:
         synchronous_standby_names=synchronous_standby_names,
         replicas=parse_replica_status_rows(replica_rows),
         current_wal_flush_lsn=current_wal_flush_lsn,
+        server_now_epoch=server_now_epoch,
     )
 
 
@@ -591,3 +601,343 @@ def has_sync_rep_waiter_matching(db_url: str, *, query_substring: str) -> bool:
             )
             row = cur.fetchone()
     return parse_active_query_count(row) > 0
+
+
+# --------------------------------------------------------------------------- #
+# Strict standby-absence verification & server-clock SyncRep waiter tracking
+# --------------------------------------------------------------------------- #
+
+
+def is_sync_standby_absent(
+    snapshot: SyncReplicationSnapshot,
+    *,
+    standby_app_name: str = SYNC_STANDBY_APP_NAME,
+    expected_sync_standby_names: str = REQUIRED_SYNC_STANDBY_NAMES,
+) -> bool:
+    """Return True iff the primary still requires sync commit AND has zero ``pg_stat_replication`` row for ``standby_app_name``. Pure."""
+    if snapshot.in_recovery:
+        return False
+    if snapshot.synchronous_commit not in REQUIRED_SYNC_COMMIT_VALUES:
+        return False
+    if snapshot.synchronous_standby_names.strip() != expected_sync_standby_names:
+        return False
+    return find_replica_status(snapshot, standby_app_name=standby_app_name) is None
+
+
+def wait_sync_standby_absent(
+    primary_db_url: str,
+    *,
+    standby_app_name: str = SYNC_STANDBY_APP_NAME,
+    expected_sync_standby_names: str = REQUIRED_SYNC_STANDBY_NAMES,
+    timeout_s: float = DEFAULT_CONFIG_RELOAD_TIMEOUT_S,
+    poll_s: float = DEFAULT_POLL_INTERVAL_S,
+) -> SyncReplicationSnapshot | None:
+    """Poll ``primary_db_url`` until ``standby_app_name`` disappears from ``pg_stat_replication``.
+
+    Returns the first absent ``SyncReplicationSnapshot`` (carrying ``server_now_epoch``,
+    ``synchronous_standby_names``, and ``synchronous_commit``) or ``None`` if the standby
+    remained present through ``timeout_s``.
+    """
+    deadline = time.monotonic() + timeout_s
+    while True:
+        snap = fetch_sync_replication_snapshot(primary_db_url)
+        if is_sync_standby_absent(
+            snap,
+            standby_app_name=standby_app_name,
+            expected_sync_standby_names=expected_sync_standby_names,
+        ):
+            return snap
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(poll_s)
+
+
+_SYNC_REP_WAITERS_WITH_NOW_SQL: Final = """
+WITH sample AS (
+    SELECT (EXTRACT(EPOCH FROM now()) * 1000000)::bigint AS sample_now_us
+)
+SELECT
+    s.sample_now_us,
+    a.pid,
+    (EXTRACT(EPOCH FROM a.query_start) * 1000000)::bigint AS query_start_us,
+    a.query
+FROM sample s
+LEFT JOIN pg_stat_activity a
+  ON a.datname = current_database()
+ AND a.pid <> pg_backend_pid()
+ AND a.wait_event = 'SyncRep'
+ AND COALESCE(a.query, '') LIKE ANY(%s)
+ORDER BY a.query_start NULLS LAST, a.pid NULLS LAST
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class ActiveSyncRepWaiter:
+    """One active ``SyncRep`` backend sample keyed by ``(pid, query_start_us)`` on PostgreSQL's clock."""
+
+    pid: int
+    query_start_us: int
+    query: str
+
+
+@dataclass(frozen=True, slots=True)
+class SyncRepWaiterSample:
+    """One atomic PostgreSQL server-clock snapshot of matching ``SyncRep`` waiters."""
+
+    server_now_us: int
+    waiters: tuple[ActiveSyncRepWaiter, ...]
+
+
+def parse_sync_rep_waiter_sample(rows: Sequence[tuple[object, ...]]) -> SyncRepWaiterSample:
+    """Parse rows of ``_SYNC_REP_WAITERS_WITH_NOW_SQL`` into a typed ``SyncRepWaiterSample``. Pure."""
+    if not rows:
+        raise ValueError('Empty result reading server now() for SyncRep waiter sample')
+    first = rows[0]
+    if len(first) < 4 or first[0] is None:
+        raise ValueError(f'Invalid SyncRep waiter sample row: {first!r}')
+    server_now_us = int(str(first[0]))
+    waiters: list[ActiveSyncRepWaiter] = []
+    for row in rows:
+        if len(row) < 4:
+            raise ValueError(f'Expected 4 columns from SyncRep waiter query, got {len(row)}')
+        if row[1] is None or row[2] is None:
+            continue
+        waiters.append(
+            ActiveSyncRepWaiter(
+                pid=int(str(row[1])),
+                query_start_us=int(str(row[2])),
+                query=str(row[3] or ''),
+            ),
+        )
+    return SyncRepWaiterSample(server_now_us=server_now_us, waiters=tuple(waiters))
+
+
+def fetch_sync_rep_waiter_sample_on_cursor(
+    cur: psycopg.Cursor[tuple[object, ...]],
+    *,
+    query_substrings: Sequence[str],
+) -> SyncRepWaiterSample:
+    """Execute ``_SYNC_REP_WAITERS_WITH_NOW_SQL`` on an open cursor for ``query_substrings``."""
+    patterns = [f'%{sub}%' for sub in query_substrings]
+    cur.execute(_SYNC_REP_WAITERS_WITH_NOW_SQL, (patterns,))
+    return parse_sync_rep_waiter_sample(cur.fetchall())
+
+
+def fetch_sync_rep_waiter_sample(
+    db_url: str,
+    *,
+    query_substrings: Sequence[str],
+) -> SyncRepWaiterSample:
+    """Read one atomic server-clock sample of ``SyncRep`` waiters matching ``query_substrings``."""
+    with psycopg.connect(db_url, connect_timeout=DB_CONNECT_TIMEOUT_S, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            return fetch_sync_rep_waiter_sample_on_cursor(
+                cur,
+                query_substrings=query_substrings,
+            )
+
+
+@dataclass(slots=True)
+class _TrackedWaiterState:
+    pid: int
+    query_start_us: int
+    first_seen_us: int
+    last_seen_us: int
+    gone_at_us: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SyncRepWaiterRecord:
+    """Evaluated server-clock lifecycle of one ``(pid, query_start_us)`` ``SyncRep`` waiter."""
+
+    pid: int
+    query_start_epoch: float
+    gone_at_epoch: float | None
+    wait_s: float
+    cancel_to_reply_s: float | None
+    within_bounds: bool | None
+    ended_too_early: bool
+    exceeded_deadline_plus_e: bool
+
+    def to_metric_dict(self) -> dict[str, Any]:
+        return {
+            'pid': self.pid,
+            'query_start_epoch': round(self.query_start_epoch, 6),
+            'gone_at_epoch': round(self.gone_at_epoch, 6) if self.gone_at_epoch is not None else None,
+            'wait_s': round(self.wait_s, 4),
+            'cancel_to_reply_s': (
+                round(self.cancel_to_reply_s, 4) if self.cancel_to_reply_s is not None else None
+            ),
+            'within_bounds': self.within_bounds,
+            'ended_too_early': self.ended_too_early,
+            'exceeded_deadline_plus_e': self.exceeded_deadline_plus_e,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class SyncRepWaiterSummary:
+    """Aggregated server-clock proof for all ``SyncRep`` waiters of one statement kind."""
+
+    sample_count: int
+    total_waiters_seen: int
+    cancelled_waiters_count: int
+    bounded_cancelled_waiters_count: int
+    ended_too_early_count: int
+    exceeded_deadline_plus_e_count: int
+    still_active_count: int
+    earliest_query_start_epoch: float | None
+    last_sample_epoch: float | None
+    wait_durations_s: tuple[float, ...]
+    cancel_to_reply_samples_s: tuple[float, ...]
+    max_cancel_to_reply_s: float | None
+    max_active_wait_s: float | None
+    records: tuple[SyncRepWaiterRecord, ...]
+
+
+class SyncRepWaiterTracker:
+    """Pure server-clock tracker keying ``SyncRep`` waiters by ``(pid, query_start_us)``."""
+
+    def __init__(self, *, query_substring: str) -> None:
+        self._query_substring = query_substring
+        self._waiters: dict[tuple[int, int], _TrackedWaiterState] = {}
+        self._sample_count = 0
+        self._last_sample_us: int | None = None
+
+    @property
+    def sample_count(self) -> int:
+        return self._sample_count
+
+    @property
+    def total_waiters_seen(self) -> int:
+        return len(self._waiters)
+
+    def record_sample(self, sample: SyncRepWaiterSample) -> None:
+        """Ingest one server-clock ``SyncRepWaiterSample`` and close waiters that disappeared."""
+        self._sample_count += 1
+        self._last_sample_us = sample.server_now_us
+        present_keys: set[tuple[int, int]] = set()
+        for waiter in sample.waiters:
+            if self._query_substring not in waiter.query:
+                continue
+            key = (waiter.pid, waiter.query_start_us)
+            present_keys.add(key)
+            existing = self._waiters.get(key)
+            if existing is None:
+                self._waiters[key] = _TrackedWaiterState(
+                    pid=waiter.pid,
+                    query_start_us=waiter.query_start_us,
+                    first_seen_us=sample.server_now_us,
+                    last_seen_us=sample.server_now_us,
+                )
+            else:
+                existing.last_seen_us = sample.server_now_us
+        for key, state in self._waiters.items():
+            if state.gone_at_us is None and key not in present_keys:
+                state.gone_at_us = sample.server_now_us
+
+    def has_active_waiter_past_deadline(self, *, deadline_s: float) -> bool:
+        """Return True iff any still-active waiter has ``last_sample - query_start > deadline_s``."""
+        if self._last_sample_us is None:
+            return False
+        for state in self._waiters.values():
+            if state.gone_at_us is None:
+                wait_s = (self._last_sample_us - state.query_start_us) / 1_000_000.0
+                if wait_s > deadline_s:
+                    return True
+        return False
+
+    def summarize(
+        self,
+        *,
+        deadline_s: float,
+        lower_tolerance_s: float,
+        worst_end_after_deadline_s: float,
+    ) -> SyncRepWaiterSummary:
+        """Evaluate every tracked waiter against ``[deadline_s - lower_tolerance_s, deadline_s + E]``. Pure."""
+        min_s = deadline_s - lower_tolerance_s
+        max_s = deadline_s + worst_end_after_deadline_s
+        records: list[SyncRepWaiterRecord] = []
+        wait_durations: list[float] = []
+        cancel_to_reply: list[float] = []
+        cancelled = 0
+        bounded = 0
+        too_early = 0
+        exceeded = 0
+        still_active = 0
+        max_active_wait_s: float | None = None
+        earliest_qs_us: int | None = None
+
+        ordered = sorted(self._waiters.values(), key=lambda s: (s.query_start_us, s.pid))
+        for state in ordered:
+            if earliest_qs_us is None or state.query_start_us < earliest_qs_us:
+                earliest_qs_us = state.query_start_us
+            qs_epoch = state.query_start_us / 1_000_000.0
+            if state.gone_at_us is not None:
+                cancelled += 1
+                wait_s = (state.gone_at_us - state.query_start_us) / 1_000_000.0
+                c2r_s = round(wait_s - deadline_s, 4)
+                wait_durations.append(round(wait_s, 4))
+                cancel_to_reply.append(c2r_s)
+                is_early = wait_s < min_s
+                is_over = wait_s > max_s
+                is_within = (not is_early) and (not is_over)
+                if is_within:
+                    bounded += 1
+                if is_early:
+                    too_early += 1
+                if is_over:
+                    exceeded += 1
+                records.append(
+                    SyncRepWaiterRecord(
+                        pid=state.pid,
+                        query_start_epoch=qs_epoch,
+                        gone_at_epoch=state.gone_at_us / 1_000_000.0,
+                        wait_s=wait_s,
+                        cancel_to_reply_s=c2r_s,
+                        within_bounds=is_within,
+                        ended_too_early=is_early,
+                        exceeded_deadline_plus_e=is_over,
+                    ),
+                )
+            else:
+                still_active += 1
+                end_us = self._last_sample_us if self._last_sample_us is not None else state.last_seen_us
+                wait_s = (end_us - state.query_start_us) / 1_000_000.0
+                if max_active_wait_s is None or wait_s > max_active_wait_s:
+                    max_active_wait_s = round(wait_s, 4)
+                is_over = wait_s > max_s
+                if is_over:
+                    exceeded += 1
+                records.append(
+                    SyncRepWaiterRecord(
+                        pid=state.pid,
+                        query_start_epoch=qs_epoch,
+                        gone_at_epoch=None,
+                        wait_s=wait_s,
+                        cancel_to_reply_s=None,
+                        within_bounds=None,
+                        ended_too_early=False,
+                        exceeded_deadline_plus_e=is_over,
+                    ),
+                )
+
+        return SyncRepWaiterSummary(
+            sample_count=self._sample_count,
+            total_waiters_seen=len(records),
+            cancelled_waiters_count=cancelled,
+            bounded_cancelled_waiters_count=bounded,
+            ended_too_early_count=too_early,
+            exceeded_deadline_plus_e_count=exceeded,
+            still_active_count=still_active,
+            earliest_query_start_epoch=(
+                earliest_qs_us / 1_000_000.0 if earliest_qs_us is not None else None
+            ),
+            last_sample_epoch=(
+                self._last_sample_us / 1_000_000.0 if self._last_sample_us is not None else None
+            ),
+            wait_durations_s=tuple(wait_durations),
+            cancel_to_reply_samples_s=tuple(cancel_to_reply),
+            max_cancel_to_reply_s=max(cancel_to_reply) if cancel_to_reply else None,
+            max_active_wait_s=max_active_wait_s,
+            records=tuple(records),
+        )

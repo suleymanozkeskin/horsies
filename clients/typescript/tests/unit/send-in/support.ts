@@ -17,6 +17,7 @@ import type {
   SendInAnswerRecord,
   SendInErrorRecord,
   SendInPreparation,
+  SendInRecheckRecord,
   SqlStateRecord,
 } from "../../../horsies/src/native/sends/send-in.ts";
 import type {
@@ -39,6 +40,7 @@ import type {
   SendInCore,
   SendInFailureRead,
   SendInOperations,
+  SendInRecheckArgs,
   SendInRow,
 } from "../../../horsies/src/send-in/core.ts";
 import type { SendInContext } from "../../../horsies/src/send-in/send-in.ts";
@@ -107,6 +109,24 @@ export function errorRecord(
 /** The answer of the fake core to the row: a record, or a throw (a `CoreError` of the call, a defect). */
 export type AnswerScript = { readonly kind: "record"; readonly record: SendInAnswerRecord } | { readonly kind: "throw"; readonly cause: Error };
 
+/** The first answer of a statement that found the installation `HOLDER_TASK_ID`. */
+export const OTHER_INSTALLATION_ANSWER: AnswerScript = {
+  kind: "record",
+  record: {
+    kind: "failed",
+    error: errorRecord(
+      {
+        kind: "transactionOnOtherDatabase",
+        database: "core",
+        expectedInstallationId: INSTALLATION_ID,
+        found: { kind: "recorded", installationId: HOLDER_TASK_ID },
+      },
+      "USABLE_NOTHING_WRITTEN",
+      "NEVER",
+    ),
+  },
+};
+
 /** The answers of the fake core to the operations of a rerun. */
 export type RerunScript = {
   /** The start of a rerun: a relay at its bound of admitted commands. Without it, the rerun starts. */
@@ -124,6 +144,10 @@ export type CoreScript = {
   readonly start?: SeatRelayFullOutcome;
   readonly prepare?: SendInPreparation | SeatRelayFullOutcome;
   readonly answer?: AnswerScript;
+  /** The answer to the row of the second statement (after a recheck that said `sendAgain`); `answer` when left out. */
+  readonly secondAnswer?: AnswerScript;
+  /** The answer of the recheck; without it the recheck is a defect of the test. */
+  readonly recheck?: SendInRecheckRecord;
   readonly failure?: SendInFailureRead;
   readonly read?: CommandRead | SeatRelayFullOutcome;
   readonly rerun?: RerunScript;
@@ -143,6 +167,7 @@ export type CoreCalls = {
   readonly lifecycle: ("start" | "startRerun" | "end")[];
   readonly prepares: { readonly request: EnqueueRequest; readonly trace: TraceArgument; readonly database: string }[];
   readonly answers: SendInRow[];
+  readonly rechecks: SendInRecheckArgs[];
   readonly failures: { readonly database: string; readonly sqlState: SqlStateRecord }[];
   readonly reads: string[];
   readonly rerun: RerunCalls;
@@ -164,13 +189,21 @@ function fakeOperations(script: CoreScript, calls: CoreCalls): SendInOperations 
     answer: async (row) => {
       calls.answers.push(row);
 
-      const answer = script.answer ?? { kind: "record", record: QUEUED };
+      const first = script.answer ?? { kind: "record", record: QUEUED };
+      const answer = calls.answers.length > 1 ? (script.secondAnswer ?? first) : first;
 
       if (answer.kind === "throw") {
         throw answer.cause;
       }
 
       return answer.record;
+    },
+    recheck: async (row) => {
+      calls.rechecks.push(row);
+
+      assert.ok(script.recheck !== undefined, "the test scripted no recheck");
+
+      return script.recheck;
     },
     failure: async (database, sqlState) => {
       calls.failures.push({ database, sqlState });
@@ -224,6 +257,7 @@ export function fakeSendInCore(script: CoreScript = {}): { readonly core: SendIn
     lifecycle: [],
     prepares: [],
     answers: [],
+    rechecks: [],
     failures: [],
     reads: [],
     rerun: { prepares: [], decides: [], answers: [], failures: [], reads: [] },
@@ -266,6 +300,7 @@ export function fakeAddonCalls(): SendInAddonCalls {
   return {
     prepare: async () => PREPARED_SEND_IN,
     answer: async () => QUEUED,
+    recheck: async () => ({ kind: "refusalStands" }),
     failure: async (database, sqlState) => statementFailedRead(database, sqlState),
     commandResult: async () => ({ kind: "read", result: { kind: "commandNotRecorded" } }),
     rerunPrepare: async () => PREPARED_RERUN,

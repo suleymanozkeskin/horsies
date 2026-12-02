@@ -9,7 +9,9 @@
 //!   repeat of the same command changes nothing.
 //! - The connection runs no schema step and opens no listener
 //!   (`SchemaMode::ObserveOnly`). It writes only the installation row.
-//! - A running process keeps the id it read until it restarts.
+//! - A running process keeps the id it read until a send in a caller's
+//!   transaction finds the new id (the handle then reads its id again), or
+//!   until it restarts.
 
 use horsies_core::handle::HandleClose;
 use horsies_core::{
@@ -93,7 +95,7 @@ pub(super) fn reset_report(
     match outcome {
         Ok(InstallationReset::Reset { previous, current }) => ResetReport::Done(format!(
             "installation id reset: {previous} -> {current}\n  a process that read the \
-             installation id keeps it until it restarts"
+             installation id keeps it until a send in a caller's transaction finds the new id"
         )),
         Ok(InstallationReset::CurrentDiffers { stored }) => ResetReport::Refused(format!(
             "error: the database stores the installation id {stored}, not {current}; nothing \
@@ -159,7 +161,8 @@ mod tests {
             report,
             ResetReport::Done(format!(
                 "installation id reset: {CURRENT} -> {OTHER}\n  a process that read the \
-                 installation id keeps it until it restarts"
+                 installation id keeps it until a send in a caller's transaction finds the \
+                 new id"
             ))
         );
     }

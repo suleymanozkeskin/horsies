@@ -1,359 +1,915 @@
-# Revert checks of integration/group-7 (every check of the group). Format: ci/README.md.
+# Revert checks of integration/group-8 (every check of the group). Format: ci/README.md.
 
-
-[[check]]
-id = "beat-writer-on-own-thread"
-file = "core/src/worker/runner_beats.rs"
-find = '    let _detached = std::thread::Builder::new()'
-replace = '''    let run = tokio::spawn(run);
-    let run = async move {
-        let _ended = run.await;
-    };
-    let _detached = std::thread::Builder::new()'''
-command = 'cargo test -p horsies-core --lib -- worker::runner_beats::beat_writer_tests::beats_land_one_interval_apart_while_the_launching_runtime_is_blocked'
-expect = "fail"
-timeout_minutes = 45
-env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_beatiso_" }
-
+# ---- The /livez turn moves before each database step of a claim pass ----
 
 [[check]]
-id = "beat-connection-on-writer-runtime"
-file = "core/src/worker/runner_beats.rs"
-find = '    Ok(CorePool::on_checkout_runtime(plan, Arc::new(connect)))'
-replace = '    Ok(CorePool::new(plan, Arc::new(connect)))'
-command = 'cargo test -p horsies-core --lib -- worker::runner_beats::beat_writer_tests::the_beat_connection_ends_with_the_runtime_that_opened_it'
-expect = "fail"
-timeout_minutes = 45
-env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_beatiso_" }
-
-
-[[check]]
-id = "lease-renewal-on-socket-runtime"
-file = "core/src/worker/runner_beats.rs"
-find = '''    let writer_thread = start_writer_thread(writer(coverage))?;
-    let watch = start_watch(context, stop_received)?;
-    let writer = tokio::spawn(
-        with_lease_renewal(writer_thread_end(writer_thread), renewal).with_current_subscriber(),
-    );'''
-replace = '''    let writer_thread = start_writer_thread(with_lease_renewal(writer(coverage), renewal))?;
-    let watch = start_watch(context, stop_received)?;
-    let writer = tokio::spawn(writer_thread_end(writer_thread));'''
-command = 'cargo test -p horsies-core --lib -- worker::runner_beats::claim_lease_tests::a_renewal_on_a_full_socket_outlasts_a_stall_of_the_worker_runtime'
+id = "livez-turn-before-the-claim"
+file = "core/src/worker/claim_pass.rs"
+find = '''    turn.step_starts();
+    let pass = steps.claim(request).await?;'''
+replace = '    let pass = steps.claim(request).await?;'
+command = 'cargo test -p horsies-core --lib --features web -- worker::claim_pass::tests::'
 expect = "fail"
 timeout_minutes = 45
 
 
-# ---- An older build of a settled line starts beside later migrations of its line ----
+[[check]]
+id = "livez-turn-before-the-workflow-filter"
+file = "core/src/worker/claim_pass.rs"
+find = '''            turn.step_starts();
+            let dropped = steps.non_runnable_workflow_tasks(&claims).await?;'''
+replace = '            let dropped = steps.non_runnable_workflow_tasks(&claims).await?;'
+command = 'cargo test -p horsies-core --lib --features web -- worker::claim_pass::tests::each_database_step_of_a_pass_moves_the_turn_first --exact'
+expect = "fail"
+timeout_minutes = 45
+
 
 [[check]]
-id = "same-line-later-migrations-refused-again"
+id = "livez-turn-before-the-class-return"
+file = "core/src/worker/claim_pass.rs"
+find = '''    turn.step_starts();
+    let outcomes = steps.return_as_isolated(&claims).await?;'''
+replace = '    let outcomes = steps.return_as_isolated(&claims).await?;'
+command = 'cargo test -p horsies-core --lib --features web -- worker::claim_pass::tests::each_database_step_of_a_pass_moves_the_turn_first --exact'
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "livez-turn-before-the-unregistered-return"
+file = "core/src/worker/claim_pass.rs"
+find = '''    turn.step_starts();
+    let outcomes: HashMap<Uuid, UnregisteredReturn> = match steps.return_unregistered(&claims).await'''
+replace = '    let outcomes: HashMap<Uuid, UnregisteredReturn> = match steps.return_unregistered(&claims).await'
+command = 'cargo test -p horsies-core --lib --features web -- worker::claim_pass::tests::each_database_step_of_a_pass_moves_the_turn_first --exact'
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "livez-turn-before-the-start-check"
+file = "core/src/worker/queue_cap_hold.rs"
+find = '''    turn.step_starts();
+    let starts = count_queue_starts('''
+replace = '    let starts = count_queue_starts('
+command = 'cargo test -p horsies-core --lib --features web -- broker::lifecycle_tests::soft_cap_start_check::the_start_check_moves_the_turn_only_before_its_statement --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_e1turn_" }
+
+
+[[check]]
+id = "livez-step-turn-allows-the-step-bound"
+file = "core/src/worker/claim_pass.rs"
+find = '        self.endpoint.claim_turn_within(self.step_bound.get());'
+replace = '        self.endpoint.claim_turn_within(std::time::Duration::ZERO);'
+command = 'cargo test -p horsies-core --lib --features web -- worker::claim_pass::tests::livez::a_step_that_runs_to_its_bound_keeps_livez_live_and_a_stuck_step_turns_it_late --exact'
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "livez-step-turn-fails-a-stuck-step"
+file = "core/src/worker/claim_pass.rs"
+find = '        self.endpoint.claim_turn_within(self.step_bound.get());'
+replace = '        self.endpoint.claim_turn_within(self.step_bound.get().saturating_mul(2));'
+command = 'cargo test -p horsies-core --lib --features web -- worker::claim_pass::tests::livez::a_step_that_runs_to_its_bound_keeps_livez_live_and_a_stuck_step_turns_it_late --exact'
+expect = "fail"
+timeout_minutes = 45
+
+
+# ---- A workflow's recovery count resets after a pass that recovers it ----
+
+[[check]]
+id = "recovery-count-reset-runs-at-the-pass-end"
+file = "core/src/workflow_engine/recovery.rs"
+find = '            reset_counts_of_recovered(broker, counting, &mut report).await;'
+replace = '            let _not_reset = reset_counts_of_recovered;'
+command = 'cargo test -p horsies-core --lib --features web -- workflow_engine::port_tests::recovery_limit_pass::a_repair_before_the_limit_saves_the_workflow --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_e1count_" }
+
+
+[[check]]
+id = "recovery-persistent-raise-blocks-the-reset"
+file = "core/src/workflow_engine/recovery_limit.rs"
+find = '''            counting.note_raised_persistent(workflow_id);
+'''
+replace = ''
+command = 'cargo test -p horsies-core --lib --features web -- workflow_engine::port_tests::recovery_limit_pass::a_recovered_node_beside_a_raising_node_keeps_the_count --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_e1count_" }
+
+
+[[check]]
+id = "recovery-finished-note-keeps-a-raise"
+file = "core/src/workflow_engine/recovery_limit.rs"
+find = '''        let _noted = self
+            .workflows()
+            .entry(workflow_id)
+            .or_insert(WorkflowInPass::Recovered);'''
+replace = '''        let _noted = self
+            .workflows()
+            .insert(workflow_id, WorkflowInPass::Recovered);'''
+command = 'cargo test -p horsies-core --lib --features web -- workflow_engine::recovery_limit::tests::only_a_workflow_with_a_finished_candidate_and_no_persistent_raise_is_recovered --exact'
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "recovery-transient-raise-keeps-the-count"
+file = "core/src/workflow_engine/recovery_limit.rs"
+find = '''        FailureClass::Transient => FailureRecord::NotCounted,
+        FailureClass::Persistent => {
+            counting.note_raised_persistent(workflow_id);'''
+replace = '''        FailureClass::Transient => {
+            counting.note_finished(workflow_id);
+            FailureRecord::NotCounted
+        }
+        FailureClass::Persistent => {
+            counting.note_raised_persistent(workflow_id);'''
+command = 'cargo test -p horsies-core --lib --features web -- workflow_engine::port_tests::recovery_limit_pass::a_pass_with_only_a_transient_raise_keeps_the_count --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_e1count_" }
+
+
+[[check]]
+id = "recovery-reset-takes-only-recovered-workflows"
+file = "core/src/workflow_engine/recovery_limit.rs"
+find = '     WHERE workflow_id = ANY($1::uuid[])'
+replace = '     WHERE workflow_id = ANY($1::uuid[]) OR TRUE'
+command = 'cargo test -p horsies-core --lib --features web -- workflow_engine::port_tests::recovery_limit_pass::a_pass_that_does_not_select_a_workflow_keeps_its_count --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_e1count_" }
+
+# A send in the caller's transaction after an installation reset reads the handle's id again and
+# sends once more on the new id (agent/recovery-e-send-schedule).
+
+[[check]]
+id = "send-in-recheck-adopts-the-found-id"
+file = "core/src/broker/installation.rs"
+find = '        RecordedInstallation::Recorded(current) if current == found => {'
+replace = '        RecordedInstallation::Recorded(current) if current != found => {'
+command = 'cargo test -p horsies-core --lib -- broker::installation::tests::a_recheck_after_a_reset_keeps_the_found_id --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "send-in-recheck-keeps-the-new-id"
+file = "core/src/broker/postgres.rs"
+find = '                *self.lock_kept_installation() = KeptInstallation::Read(current);'
+replace = '                let _kept = current;'
+command = 'cargo test -p horsies-core --lib -- broker::installation::tests::a_recheck_after_a_reset_keeps_the_found_id --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "send-in-recheck-no-read-for-no-row"
+file = "core/src/broker/postgres.rs"
+find = '            FoundInstallation::NotRecorded => return Ok(InstallationRecheck::Differs),'
+replace = '            FoundInstallation::NotRecorded => InstallationId::from_uuid(Uuid::nil()),'
+command = 'cargo test -p horsies-core --lib -- broker::installation::tests::a_recheck_of_no_found_row_answers_differs_with_no_read --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "send-in-rust-runs-again-on-the-new-id"
+file = "clients/rust/horsies/src/send/send_in.rs"
+find = '            let again = statement_on(checked, current);'
+replace = '            let again = statement_on(checked, expected);'
+command = 'cargo test -p horsies --features tokio-postgres,sqlx --test send_in_caller_transaction -- a_reset_between_two_sends_in_one_transaction_queues_the_second_send --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "send-in-ts-sends-again-after-a-reset"
+file = "clients/typescript/horsies/src/send-in/send-in.ts"
+find = '      return runSecondStatement(send, transaction, { ...prepared, installationId: rechecked.installationId }, rechecked.statement);'
+replace = '      return err(sendInErrorOf(refusal, undefined, prepared.readForm));'
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/send-in/send-in.test.ts -t "a reset: the same send runs once more in the same transaction on the new id, and is Queued"'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "send-in-ts-rechecks-after-another-installation"
+file = "clients/typescript/horsies/src/send-in/send-in.ts"
+find = '      return answer.error.error.kind === "transactionOnOtherDatabase"'
+replace = '      return false'
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/send-in/send-in.test.ts -t "a handle whose database does not hold the found id: the first error stands, and one statement ran"'''
+expect = "fail"
+timeout_minutes = 45
+
+# A refused schedule slot stays due until its third refused fire; the count is kept in
+# horsies_schedule_state (migration 1028; agent/recovery-e-send-schedule).
+
+[[check]]
+id = "schedule-refused-verdict-moves-at-first-refusal"
+file = "core/src/worker/scheduler/service.rs"
+find = '    match refused_fires >= REFUSED_FIRES_BEFORE_SKIP {'
+replace = '    match refused_fires >= 1 {'
+command = 'cargo test -p horsies-core --lib -- worker::scheduler::service::tests::the_third_refused_fire_of_a_slot_moves_the_row_past_it --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "schedule-refused-count-adds-one-per-slot"
+file = "core/src/worker/scheduler/state.rs"
+find = 'SET refused_fires = CASE WHEN refused_slot_at = $2 THEN refused_fires + 1 ELSE 1 END,'
+replace = 'SET refused_fires = CASE WHEN refused_slot_at = $2 THEN 1 ELSE 1 END,'
+command = 'cargo test -p horsies-core --lib -- worker::scheduler::state::tests::the_second_refused_fire_of_the_same_slot_is_counted_as_two worker::scheduler::service::tests::fire_tests::two_schedulers_share_one_refusal_count'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "schedule-refused-count-survives-a-restart"
+file = "core/src/worker/scheduler/service.rs"
+find = 'const REFUSED_FIRES_BEFORE_SKIP: u32 = 3;'
+replace = 'const REFUSED_FIRES_BEFORE_SKIP: u32 = 1;'
+command = 'cargo test -p horsies-core --lib -- worker::scheduler::service::tests::fire_tests::the_refusal_count_survives_a_scheduler_restart --exact'
+expect = "fail"
+timeout_minutes = 45
+
+# A command read waits for synchronous replication only when it found a commit (migration 1029;
+# agent/review-fixes-2834-2830). Each mutation moves one call of horsies_commit_waits_for_replication: back
+# before the first read (NOT_RECORDED takes a transaction id again), or out of one answer that found a commit.
+
+[[check]]
+id = "command-read-task-waits"
+file = "core/migrations/1029_command_read_waits_for_a_found_commit.sql"
+find = '''
+       OR EXISTS (SELECT 1 FROM horsies_task_provenance_staged(p_command_id)) THEN
+        PERFORM horsies_commit_waits_for_replication();
+'''
+replace = '''
+       OR EXISTS (SELECT 1 FROM horsies_task_provenance_staged(p_command_id)) THEN
+'''
+command = "cargo test -p horsies-core --lib -- sql_tests::terminalization_functions::commit_waits_for_replication::a_command_read_commits_with_a_wait sql_tests::terminalization_functions::commit_waits_for_replication::a_command_read_of_a_history_task_commits_with_a_wait"
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "command-read-not-recorded-takes-no-xid"
+file = "core/migrations/1029_command_read_waits_for_a_found_commit.sql"
+find = '''
+        RAISE EXCEPTION 'horsies_command_result: the command id is required'
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+'''
+replace = '''
+        RAISE EXCEPTION 'horsies_command_result: the command id is required'
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    PERFORM horsies_commit_waits_for_replication();
+'''
+command = "cargo test -p horsies-core --lib -- sql_tests::terminalization_functions::commit_waits_for_replication::a_command_read_not_recorded_takes_no_transaction_id"
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "rerun-command-read-not-recorded-takes-no-xid"
+file = "core/migrations/1029_command_read_waits_for_a_found_commit.sql"
+find = '''
+        RAISE EXCEPTION 'horsies_rerun_command_result: the command id is required'
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+'''
+replace = '''
+        RAISE EXCEPTION 'horsies_rerun_command_result: the command id is required'
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    PERFORM horsies_commit_waits_for_replication();
+'''
+command = "cargo test -p horsies-core --lib -- sql_tests::terminalization_functions::commit_waits_for_replication::a_rerun_command_read_not_recorded_takes_no_transaction_id"
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "command-read-answer-waits"
+file = "core/migrations/1029_command_read_waits_for_a_found_commit.sql"
+find = '''
+        PERFORM horsies_commit_waits_for_replication();
+        RETURN QUERY SELECT 'ANSWER'::text, v_answer.command_kind::text, v_answer.answer::text,
+            v_answer.subject_task_id;
+'''
+replace = '''
+        RETURN QUERY SELECT 'ANSWER'::text, v_answer.command_kind::text, v_answer.answer::text,
+            v_answer.subject_task_id;
+'''
+command = "cargo test -p horsies-core --lib -- sql_tests::terminalization_functions::commit_waits_for_replication::a_command_read_of_an_answer_row_commits_with_a_wait"
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "rerun-command-read-answer-waits"
+file = "core/migrations/1029_command_read_waits_for_a_found_commit.sql"
+find = '''
+        PERFORM horsies_commit_waits_for_replication();
+        RETURN QUERY SELECT 'ANSWER'::text, v_answer.command_kind::text, v_answer.answer::text,
+            v_answer.subject_task_id, v_answer.answer_detail, v_answer.source_task_id, NULL::uuid, NULL::uuid;
+'''
+replace = '''
+        RETURN QUERY SELECT 'ANSWER'::text, v_answer.command_kind::text, v_answer.answer::text,
+            v_answer.subject_task_id, v_answer.answer_detail, v_answer.source_task_id, NULL::uuid, NULL::uuid;
+'''
+command = "cargo test -p horsies-core --lib -- sql_tests::terminalization_functions::commit_waits_for_replication::a_rerun_command_read_of_an_answer_row_commits_with_a_wait"
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "rerun-command-read-live-task-waits"
+file = "core/migrations/1029_command_read_waits_for_a_found_commit.sql"
+find = '''
+        PERFORM horsies_commit_waits_for_replication();
+        RETURN QUERY SELECT 'TASK'::text, NULL::text, NULL::text, NULL::uuid, NULL::text, NULL::uuid, v_rerun_of,
+'''
+replace = '''
+        RETURN QUERY SELECT 'TASK'::text, NULL::text, NULL::text, NULL::uuid, NULL::text, NULL::uuid, v_rerun_of,
+'''
+command = "cargo test -p horsies-core --lib -- sql_tests::terminalization_functions::commit_waits_for_replication::a_rerun_command_read_commits_with_a_wait"
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "rerun-command-read-history-task-waits"
+file = "core/migrations/1029_command_read_waits_for_a_found_commit.sql"
+find = '''
+    IF FOUND AND v_detail.location = 'HISTORY' THEN
+        PERFORM horsies_commit_waits_for_replication();
+'''
+replace = '''
+    IF FOUND AND v_detail.location = 'HISTORY' THEN
+'''
+command = "cargo test -p horsies-core --lib -- sql_tests::terminalization_functions::commit_waits_for_replication::a_rerun_command_read_of_a_history_task_commits_with_a_wait"
+expect = "fail"
+timeout_minutes = 45
+
+# An older build of a line is refused beside a later migration of its line that is recorded as failed
+# (agent/review-fixes-2834-2830).
+
+[[check]]
+id = "failed-later-migration-classified"
 file = "core/src/broker/migrations.rs"
-find = '        return Classification::AboveChain { stored, family };'
-replace = '        return Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer { stored, own }));'
-command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_build_of_the_settled_line_starts_beside_a_later_migration_of_its_line broker::migrations::tests::a_version_above_the_chain_is_read_against_the_stored_line'
+find = '            Some(version) => ChainBesideLaterRows::LaterMigrationFailed { version },'
+replace = '            Some(_version) => ChainBesideLaterRows::ChainWithNoFailedLater,'
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_failed_later_migration_is_not_admitted_beside_the_chain broker::migrations::tests::a_failed_later_migration_of_the_line_refuses_the_build_unchanged'
 expect = "fail"
 timeout_minutes = 45
-env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_sameline_" }
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_failedlat_" }
 
 
 [[check]]
-id = "same-line-later-migrations-any-line"
+id = "failed-later-migration-read"
 file = "core/src/broker/migrations.rs"
-find = '        } if line == own => LaterMigrationsAdmission::OwnLine,'
-replace = '        } if line != own => LaterMigrationsAdmission::OwnLine,'
-command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_later_migration_under_another_settled_line_is_refused_unchanged broker::migrations::tests::only_the_build_s_own_line_that_does_not_migrate_admits_later_migrations'
+find = '     WHERE m.version <= $1 OR NOT m.success'
+replace = '     WHERE m.version <= $1'
+command = 'cargo test -p horsies-core --lib --features web -- broker::migrations::tests::a_failed_later_migration_of_the_line_refuses_the_build_unchanged web::tests::the_schema_probe_mismatches_beside_a_failed_later_migration_of_the_build_s_line'
 expect = "fail"
 timeout_minutes = 45
-env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_sameline_" }
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_failedlat_" }
 
 
 [[check]]
-id = "same-line-later-migrations-not-in-drain"
+id = "failed-later-migration-install-refuses"
 file = "core/src/broker/migrations.rs"
-find = '        } if from == own => LaterMigrationsAdmission::OwnLine,'
-replace = '        } if from != own => LaterMigrationsAdmission::OwnLine,'
-command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_producer_of_a_draining_line_starts_beside_a_later_migration_until_it_migrates broker::migrations::tests::only_the_build_s_own_line_that_does_not_migrate_admits_later_migrations'
+find = '''
+        ChainBesideLaterRows::LaterMigrationFailed { version } => {
+            return Ok(DatabaseState::Unsupported(
+                SchemaRefusal::MigrationIncomplete { version },
+            ));
+        }
+'''
+replace = '''
+        ChainBesideLaterRows::LaterMigrationFailed { .. } => {}
+'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_failed_later_migration_of_the_line_refuses_the_build_unchanged'
 expect = "fail"
 timeout_minutes = 45
-env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_sameline_" }
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_failedlat_" }
 
 
 [[check]]
-id = "same-line-later-migrations-web-mismatch"
+id = "failed-later-migration-web-mismatch"
 file = "core/src/web/schema.rs"
-find = '                status: status(SchemaState::Match),'
-replace = '                status: status(SchemaState::Mismatch),'
-command = 'cargo test -p horsies-core --lib --features web -- web::tests::the_schema_probe_matches_beside_a_later_migration_of_the_build_s_line'
-expect = "fail"
-timeout_minutes = 45
-env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_sameline_" }
-
-# A success that rests on an earlier commit waits for the standby (agent/replay-waits-for-sync-replication).
-
-
-# An answer that reports an earlier commit commits with a wait for synchronous replication (migration 1027;
-# agent/replay-waits-for-sync-replication).
-
-[[check]]
-id = "commit-waits-finalize-replay"
-file = "core/migrations/1027_commit_waits_for_replication.sql"
 find = '''
-        PERFORM horsies_commit_waits_for_replication();
-        SELECT p.* INTO v_provenance FROM horsies_task_provenance_staged(p_task_id) AS p;
-        IF NOT FOUND THEN
-            RETURN QUERY SELECT
-                p_task_id, NULL::bigint, 'TASK_ABSENT'::text,
+            ChainBesideLaterRows::NotTheChain
+            | ChainBesideLaterRows::LaterMigrationFailed { .. } => Ok(mismatch),
 '''
 replace = '''
-        SELECT p.* INTO v_provenance FROM horsies_task_provenance_staged(p_task_id) AS p;
-        IF NOT FOUND THEN
-            RETURN QUERY SELECT
-                p_task_id, NULL::bigint, 'TASK_ABSENT'::text,
+            ChainBesideLaterRows::NotTheChain => Ok(mismatch),
+            ChainBesideLaterRows::LaterMigrationFailed { .. } => Ok(ProbeReading {
+                status: status(SchemaState::Match),
+                line: web_line_verdict(reading, RELEASE_LINE),
+            }),
 '''
-command = "cargo test -p horsies-core --lib -- sql_tests::terminalization_functions::commit_waits_for_replication::a_success_batch_sent_again_commits_with_a_wait"
+command = 'cargo test -p horsies-core --lib --features web -- web::tests::the_schema_probe_mismatches_beside_a_failed_later_migration_of_the_build_s_line'
 expect = "fail"
 timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_failedlat_" }
 
-
-[[check]]
-id = "commit-waits-helper-writes-wal"
-file = "core/migrations/1027_commit_waits_for_replication.sql"
-find = '''    PERFORM pg_logical_emit_message(true, 'horsies', ''::text);'''
-replace = "    PERFORM pg_current_xact_id();"
-command = "cargo test -p horsies-core --lib -- sql_tests::terminalization_functions::commit_waits_for_replication::the_helper_writes_one_wal_record_and_takes_the_transaction_id"
-expect = "fail"
-timeout_minutes = 45
-
+# The worker warns at start when its own oom_score_adj is above the limit that keeps its children preferred.
 
 [[check]]
-id = "commit-waits-node-finish-replay"
-file = "core/migrations/1027_commit_waits_for_replication.sql"
-find = '''
-        PERFORM horsies_commit_waits_for_replication();
-        SELECT n.workflow_id, n.task_index, n.status, w.status AS workflow_status INTO v_node
-'''
-replace = '''
-        SELECT n.workflow_id, n.task_index, n.status, w.status AS workflow_status INTO v_node
-'''
-command = "cargo test -p horsies-core --lib -- sql_tests::terminalization_functions::commit_waits_for_replication::a_node_finish_sent_again_commits_with_a_wait"
-expect = "fail"
-timeout_minutes = 45
-
-
-[[check]]
-id = "commit-waits-send-repeat-live"
-file = "core/migrations/1027_commit_waits_for_replication.sql"
-find = '''
-    PERFORM horsies_commit_waits_for_replication();
-    SELECT array_agg(u.id ORDER BY u.id) INTO v_conflicts
-'''
-replace = '''
-    SELECT array_agg(u.id ORDER BY u.id) INTO v_conflicts
-'''
-command = "cargo test -p horsies-core --lib -- sql_tests::terminalization_functions::commit_waits_for_replication::a_send_repeated_while_its_task_is_live_commits_with_a_wait"
-expect = "fail"
-timeout_minutes = 45
-
-
-[[check]]
-id = "commit-waits-command-read"
-file = "core/migrations/1027_commit_waits_for_replication.sql"
-find = '''
-    PERFORM horsies_commit_waits_for_replication();
-    SELECT a.* INTO v_answer
-    FROM horsies_command_answers a
-    WHERE a.command_id = p_command_id
-      AND (a.expires_at IS NULL OR a.expires_at > statement_timestamp());
-    IF FOUND THEN
-        RETURN QUERY SELECT 'ANSWER'::text, v_answer.command_kind::text, v_answer.answer::text,
-            v_answer.subject_task_id;
-'''
-replace = '''
-    SELECT a.* INTO v_answer
-    FROM horsies_command_answers a
-    WHERE a.command_id = p_command_id
-      AND (a.expires_at IS NULL OR a.expires_at > statement_timestamp());
-    IF FOUND THEN
-        RETURN QUERY SELECT 'ANSWER'::text, v_answer.command_kind::text, v_answer.answer::text,
-            v_answer.subject_task_id;
-'''
-command = "cargo test -p horsies-core --lib -- sql_tests::terminalization_functions::commit_waits_for_replication::a_command_read_commits_with_a_wait"
-expect = "fail"
-timeout_minutes = 45
-
-
-[[check]]
-id = "commit-waits-unknown-commit-keeps-the-end-held"
-file = "core/src/worker/executor/slots/outcome.rs"
-find = "        BatchWriteError::CommitUnknown { .. } => WriteFailure::CommitUnknown,"
-replace = "        BatchWriteError::CommitUnknown { .. } => WriteFailure::Refused,"
-command = "cargo test -p horsies-core --lib -- worker::executor::slots::outcome::plain_success_end_tests::a_cancelled_replication_wait"
-expect = "fail"
-timeout_minutes = 45
-
-
-[[check]]
-id = "commit-waits-ready-install-unlocked"
-file = "core/src/broker/migrations.rs"
-find = "        InstallAction::Ready => return Ok(confirm_ready_unlocked(pool, log).await?),"
-replace = "        InstallAction::Ready => return Ok(()),"
-command = "cargo test -p horsies-core --lib -- broker::migrations::tests::a_ready_install_ends_with_its_confirmation"
-expect = "fail"
-timeout_minutes = 45
-
-
-[[check]]
-id = "commit-waits-ready-install-under-lock"
-file = "core/src/broker/migrations.rs"
-find = "                return Ok(confirm_ready(connection, log, lock.step_deadline()).await?);"
-replace = "                return Ok(());"
-command = "cargo test -p horsies-core --lib -- broker::migrations::tests::a_first_install_confirms_the_ready_schema_once"
-expect = "fail"
-timeout_minutes = 45
-
-# Every child raises its own oom_score_adj (agent/child-oom-score-adj).
-
-
-# Linux: every child of a worker raises its own oom_score_adj before exec; the worker keeps its own
-# (agent/child-oom-score-adj). The mutation removes the write to /proc/self/oom_score_adj and keeps
-# the record that reports a raise, so only the value that the kernel holds can show it.
-
-[[check]]
-id = "child-oom-score-write-exec-child"
+id = "worker-oom-score-limit-is-inclusive"
 file = "core/src/worker/executor/supervisor/spawner/oom_score.rs"
-find = '    let written = unsafe { libc::write(file, text.as_ptr().cast::<libc::c_void>(), text.len()) };'
-replace = '    let written = text.len() as libc::ssize_t;'
-command = 'cargo test -p horsies-core --lib -- worker::executor::supervisor::spawner::oom_score::tests::a_spawned_child_holds_the_raised_oom_score_and_the_worker_keeps_its_own --exact'
+find = '        Ok(adj) if adj > WORKER_OOM_SCORE_ADJ_WEAKENS_CHILDREN_ABOVE => {'
+replace = '        Ok(adj) if adj >= WORKER_OOM_SCORE_ADJ_WEAKENS_CHILDREN_ABOVE => {'
+command = 'cargo test -p horsies-core --lib -- worker::executor::supervisor::spawner::oom_score::tests::a_worker_value_at_the_limit_keeps_the_children_preferred --exact'
 expect = "fail"
 timeout_minutes = 45
 
-
 [[check]]
-id = "child-oom-score-write-forked-child"
+id = "worker-oom-score-above-limit-is-not-warned"
 file = "core/src/worker/executor/supervisor/spawner/oom_score.rs"
-find = '    let written = unsafe { libc::write(file, text.as_ptr().cast::<libc::c_void>(), text.len()) };'
-replace = '    let written = text.len() as libc::ssize_t;'
-command = 'cargo test -p horsies-core --lib -- worker::executor::supervisor::spawner::preload::tests::a_forked_child_holds_the_raised_oom_score_of_the_preload_process --exact'
+find = '        Ok(adj) if adj > WORKER_OOM_SCORE_ADJ_WEAKENS_CHILDREN_ABOVE => {'
+replace = '        Ok(adj) if adj > CHILD_OOM_SCORE_ADJ => {'
+command = 'cargo test -p horsies-core --lib -- worker::executor::supervisor::spawner::oom_score::tests::a_worker_value_above_the_limit_weakens_the_children --exact'
 expect = "fail"
 timeout_minutes = 45
 
 
-# A first operation with no settled line reads the line again under the install lock in share
-# mode (agent/first-install-race).
+# The fault judge: a fast INCONCLUSIVE passes only with a verdict reason that the
+# default-bounds row declares; AMBER passes only on a row that allows it, with its
+# limit (fault/judge-tightened).
+
 [[check]]
-id = "first-install-race-decide-before-lock-unit"
-file = "core/src/broker/release_line/boot.rs"
-find = '                LineVerdict::Refuse(_) => ReadingBeforeLock::ReadAgainUnderLock,'
-replace = '                LineVerdict::Refuse(_) => ReadingBeforeLock::Decides,'
-command = '''cargo test -p horsies-core --lib -- broker::release_line::boot::tests::a_reading_with_no_settled_line_that_refuses_is_read_again_under_the_install_lock broker::release_line::boot::tests::a_reading_that_does_not_decide_is_read_again_under_the_install_lock'''
+id = "fault-judge-inconclusive-needs-declared-reason"
+file = ".github/scripts/group_verify.py"
+find = '                case ReasonRecorded(reason=text) if text in declared:'
+replace = '                case ReasonRecorded():'
+command = '''uvx --with pyyaml pytest .github/scripts/test_group_verify.py -q -k 'test_the_judge_gives_one_outcome_per_verdict or test_the_fault_judge_command_exits_by_the_judgement' '''
+expect = "fail"
+timeout_minutes = 10
+
+
+[[check]]
+id = "fault-judge-amber-needs-the-row-allowance"
+file = ".github/scripts/group_verify.py"
+find = '''        case AmberRefused():
+            return RowOutcome.AMBER_NOT_ALLOWED'''
+replace = '''        case AmberRefused():
+            return RowOutcome.AMBER'''
+command = '''uvx --with pyyaml pytest .github/scripts/test_group_verify.py -q -k 'test_the_judge_gives_one_outcome_per_verdict or test_the_judge_names_the_reason_and_the_limit_it_fails' '''
+expect = "fail"
+timeout_minutes = 10
+
+
+[[check]]
+id = "fault-judge-amber-cites-the-allowed-limit"
+file = ".github/scripts/group_verify.py"
+find = '                case DocLimitCited(doc_limit_ref=doc_limit_ref) if doc_limit_ref == allowed:'
+replace = '                case DocLimitCited():'
+command = '''uvx --with pyyaml pytest .github/scripts/test_group_verify.py -q -k 'test_the_judge_gives_one_outcome_per_verdict or test_the_fault_judge_command_exits_by_the_judgement' '''
+expect = "fail"
+timeout_minutes = 10
+
+
+[[check]]
+id = "fault-plan-default-bounds-row-needs-reasons"
+file = ".github/scripts/group_verify.py"
+find = '''        if requires_default_bounds:
+            return Err('''
+replace = '''        if False:
+            return Err('''
+command = '''uvx --with pyyaml pytest .github/scripts/test_group_verify.py -q -k 'test_fault_plan_refuses_a_malformed_judge_policy' '''
+expect = "fail"
+timeout_minutes = 10
+
+
+[[check]]
+id = "fault-manifest-default-bounds-row-needs-reasons"
+file = "faults/runner/manifest.py"
+find = '''        if declares:
+            return Err('''
+replace = '''        if False:
+            return Err('''
+command = '''PYTHONPATH="$PWD" uvx pytest faults/tests_unit/test_fault_runner.py -q -k 'test_manifest_schema_rejects_a_malformed_judge_policy' '''
+expect = "fail"
+timeout_minutes = 10
+
+
+# The verdict reasons that the fault judge reads, and the long L1-refuse sub-case
+# scaled per profile (fault/judge-tightened).
+
+[[check]]
+id = "l1-row-reason-operational-first"
+file = "faults/tier1/harness/verdicts.py"
+find = '    return (operational or reasons)[0]'
+replace = '    return reasons[0]'
+command = '''PYTHONPATH="$PWD" uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier1/tests_unit/test_rubric_and_invariants.py -q -k 'test_l01_verdict_reasons' '''
 expect = "fail"
 timeout_minutes = 45
 
-[[check]]
-id = "first-install-race-decide-before-lock-database"
-file = "core/src/broker/release_line/boot.rs"
-find = '                LineVerdict::Refuse(_) => ReadingBeforeLock::ReadAgainUnderLock,'
-replace = '                LineVerdict::Refuse(_) => ReadingBeforeLock::Decides,'
-command = '''cargo test -p horsies-core --lib -- broker::migrations::tests::an_installing_first_operation_during_a_first_install_waits_and_is_admitted broker::migrations::tests::an_observing_first_operation_during_a_first_install_waits_and_is_admitted'''
-expect = "fail"
-timeout_minutes = 45
-env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rdecide_" }
 
 [[check]]
-id = "first-install-race-shared-try-never-waits"
+id = "l22-row-reason-operational-first"
+file = "faults/tier1/harness/verdicts.py"
+find = '            reason=(operational or reasons)[0].value,'
+replace = '            reason=reasons[0].value,'
+command = '''PYTHONPATH="$PWD" uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier1/tests_unit/test_rubric_and_invariants.py -q -k 'test_l22_verdict_reasons' '''
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "l33-exit-79-profile-limit-reason-code"
+file = "faults/tier1/harness/release_line_verdicts.py"
+find = '                L33Exit79Reason.DRAIN_TIMEOUT_ENDS_DRAIN_BEFORE_REGAIN_BOUND.value,'
+replace = "                'drain timeout ends the drain before the regain bound',"
+command = '''PYTHONPATH="$PWD" uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier1/tests_unit/test_release_line_rows.py -q -k 'test_l33_exit_79_verdict_paths' '''
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "l1-refuse-long-outage-per-profile"
+file = "faults/tier1/tests/test_l01_db_outage_at_finalize.py"
+find = '        timing.outage_tolerance_s - OUTAGE_TOLERANCE_MARGIN_S - REFUSE_LONG_TOLERANCE_HEADROOM_S,'
+replace = '        REFUSE_LONG_CALIBRATED_OUTAGE_S,'
+command = '''PYTHONPATH="$PWD" uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier1/tests_unit/test_rubric_and_invariants.py -q -k 'test_l01_refuse_long_outage_is_scaled_per_profile_and_proves_on_fast' '''
+expect = "fail"
+timeout_minutes = 45
+
+
+# The L35 open drain transaction's hold: the poll decision, the hold-end gate, the tries check
+# while the fence lock is held, and the reason that names a MIGRATING not read
+# (fault/l35-observation).
+
+[[check]]
+id = "l35-open-hold-waiter-first"
+file = "faults/tier1/harness/release_line_verdicts.py"
+find = '''    if waiters >= 1:
+        return OpenHoldEnd.WAITER_SEEN
+'''
+replace = ''
+command = 'uv run --project clients/python python -m pytest -c clients/python/pyproject.toml --rootdir . "faults/tier1/tests_unit/test_release_line_rows.py::test_open_hold_step_of_each_poll" -q'
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "l35-open-hold-end-gate"
+file = "faults/tier1/harness/release_line_verdicts.py"
+find = '    if sub.hold_end is not OpenHoldEnd.WAITER_SEEN:'
+replace = '    if sub.hold_end is OpenHoldEnd.NOT_HELD:'
+command = 'uv run --project clients/python python -m pytest -c clients/python/pyproject.toml --rootdir . "faults/tier1/tests_unit/test_release_line_rows.py::test_l35_verdict_paths" -q'
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "l35-open-hold-tries-before-migrating"
+file = "faults/tier1/tests/release_line_support.py"
+find = '        self._check(tries, migrating_read=False)'
+replace = '        self._check(tries, migrating_read=True)'
+command = 'uv run --project clients/python python -m pytest -c clients/python/pyproject.toml --rootdir . "faults/tier1/tests_unit/test_release_line_rows.py::test_install_hold_before_migrating_admits_no_try" -q'
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "l35-migrating-not-read-reason"
+file = "faults/tier1/harness/release_line_verdicts.py"
+find = "f'MIGRATING was not read; the command {command}'"
+replace = "'stage or send not observed'"
+command = 'uv run --project clients/python python -m pytest -c clients/python/pyproject.toml --rootdir . "faults/tier1/tests_unit/test_release_line_rows.py::test_l35_migrating_not_read_names_the_command_end" -q'
+expect = "fail"
+timeout_minutes = 45
+
+
+# A first install runs migrations 1000 through 1012 in one transaction (agent/stopped-first-install-heals).
+# The first mutation makes a first install run each migration in its own transaction again: a stop
+# then commits the migrations before it, and the next install is refused as a schema before the line.
+
+[[check]]
+id = "first-install-one-transaction-through-1012"
 file = "core/src/broker/migrations.rs"
-find = '    "SELECT pg_try_advisory_xact_lock_shared($1) AS acquired",'
-replace = '    "SELECT $1::bigint IS NOT NULL AS acquired",'
-command = '''cargo test -p horsies-core --lib -- broker::migrations::tests::a_read_under_the_install_lock_ends_at_its_wait_while_an_installer_holds_the_lock broker::migrations::tests::an_installing_first_operation_during_a_first_install_waits_and_is_admitted broker::migrations::tests::an_observing_first_operation_during_a_first_install_waits_and_is_admitted'''
+find = '        (0, Some(creating)) => FirstTransaction::ThroughReleaseLine { end: creating + 1 },'
+replace = '        (0, Some(_creating)) => FirstTransaction::OneMigration,'
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_first_install_that_stops_before_migration_1012_commits_leaves_an_empty_database broker::migrations::tests::a_first_install_ended_inside_its_first_transaction_is_completed_by_the_next_install broker::migrations::tests::a_first_install_runs_migrations_1000_through_1012_in_one_transaction'
 expect = "fail"
 timeout_minutes = 45
-env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rshared_" }
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_firstinst_" }
+
+
+# The second mutation lets an installing process continue on a schema before the release line: the
+# test of the released schemas (0.8.0, 0.8.1, 0.8.2) must see the refusal.
 
 [[check]]
-id = "first-install-race-reader-excludes-readers"
-file = "core/src/broker/migrations.rs"
-find = '    "SELECT pg_try_advisory_xact_lock_shared($1) AS acquired",'
-replace = '    "SELECT pg_try_advisory_xact_lock($1) AS acquired",'
-command = '''cargo test -p horsies-core --lib -- broker::migrations::tests::two_readers_hold_the_install_lock_at_once_and_a_read_leaves_it_free'''
-expect = "fail"
-timeout_minutes = 45
-env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rreaders_" }
-
-# The read under the install lock in share mode backs off with jitter from 25 ms to 250 ms; a
-# process that does not install waits at most its request bound, an installer INSTALL_LOCK_WAIT
-# (agent/first-install-race).
-
-[[check]]
-id = "first-install-race-reader-request-bound-unit"
+id = "pre-line-schema-still-refuses-installers"
 file = "core/src/broker/release_line/boot.rs"
-find = '        LineCheckMode::NoInstall => installers.waited_for(request_bound),'
-replace = '        LineCheckMode::NoInstall => installers,'
-command = 'cargo test -p horsies-core --lib -- broker::release_line::boot::tests::the_read_under_the_install_lock_waits_the_installer_wait_or_the_request_bound --exact'
+find = '''        LineReading::SchemaBeforeLine => {
+            return StageVerdict::Refuse(ReleaseLineRefusal::NotYetAdvanced {
+                stored: StoredLine::SchemaBeforeLine,
+                own_line: own,
+            });
+        }'''
+replace = '''        LineReading::SchemaBeforeLine => {
+            return not_settled_verdict(StoredLine::SchemaBeforeLine, own, mode);
+        }'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_database_of_a_release_before_the_line_still_refuses_an_installing_broker'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_preline_" }
+
+
+# ---- horsies upgrade: the step that writes MIGRATING tries again after a lock wait ----
+
+[[check]]
+id = "migrating-deadline-after-lock-wait"
+file = "core/src/broker/release_line/upgrade/database.rs"
+find = '            WorkDeadline::caller_work_after_lock_wait(lock_wait.duration(), caller_work_bound);'
+replace = '            WorkDeadline::caller_work(caller_work_bound);'
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_migrating_step_that_meets_its_lock_wait_keeps_the_holder_session_and_settles_later broker::migrations::tests::a_migrating_step_that_meets_its_lock_wait_on_every_try_ends_with_the_tries_exhausted'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_mlockw_" }
+
+[[check]]
+id = "migrating-lock-wait-lost-session-fails"
+file = "core/src/broker/release_line/upgrade/database.rs"
+find = '            Err(unavailable(rollback))'
+replace = '            Ok(TransitionEnd::LockWaitMet { failure, lock_wait })'
+command = 'cargo test -p horsies-core --lib -- broker::release_line::upgrade::tests::a_transition_lock_wait_whose_rollback_failed_is_the_failure_of_the_rollback --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_mlockw_" }
+
+[[check]]
+id = "migrating-lock-wait-outside-advance-wait"
+file = "core/src/broker/release_line/upgrade/run.rs"
+find = '            DrainNext::AfterLockWait => {}'
+replace = '''            DrainNext::AfterLockWait => {
+                within_advance_wait(read, started, worker_bound.saturating_add(slack), from, own)?;
+            }'''
+command = 'cargo test -p horsies-core --lib -- broker::release_line::upgrade::tests::the_tries_of_migrating_that_meet_the_lock_wait_end_the_run broker::migrations::tests::a_migrating_step_that_meets_its_lock_wait_on_every_try_ends_with_the_tries_exhausted'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_mlockw_" }
+
+
+# ---- Fault rows L47/L48: one typed caller-transaction outcome for the Python, Rust and TypeScript drivers ----
+
+[[check]]
+id = "send-in-row-lost-connection-is-operational"
+file = "faults/tier1/harness/caller_tx.py"
+find = '''        case TxErrorKind.CONNECTION | TxErrorKind.DRIVER:
+            return True
+        case TxErrorKind.SQL | TxErrorKind.REFUSED:
+            return False'''
+replace = '''        case TxErrorKind.DRIVER:
+            return True
+        case TxErrorKind.CONNECTION | TxErrorKind.SQL | TxErrorKind.REFUSED:
+            return False'''
+command = 'PYTHONPATH=. uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier1/tests_unit/test_caller_tx.py -q -k "operational"'
 expect = "fail"
 timeout_minutes = 45
 
+
 [[check]]
-id = "first-install-race-reader-request-bound-database"
+id = "send-in-row-open-backend-through-proxy"
+file = "faults/tier1/harness/caller_tx.py"
+find = '''    if row.client_addr is None or row.client_addr not in proxy_addresses:
+        return OpenBackendProof.NOT_THROUGH_PROXY
+'''
+replace = ''
+command = 'PYTHONPATH=. uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier1/tests_unit/test_caller_tx.py -q -k "decide_open_backend"'
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "send-in-row-control-error-apart"
+file = "faults/tier1/tests/test_l47_l48_send_in_caller_tx.py"
+find = '                run.control_error = _error_text(exc)'
+replace = '                run.post_fault_error = _error_text(exc)'
+command = 'PYTHONPATH=. uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier1/tests_unit/test_caller_tx.py -q -k "control_error_never_hides"'
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "send-in-l47-committed-order-is-fault-not-proven"
+file = "faults/tier1/harness/verdicts.py"
+find = '''        or obs.post_drop_order_count != 0
+'''
+replace = ''
+command = 'PYTHONPATH=. uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier1/tests_unit/test_rubric_and_invariants.py -q -k "test_decide_l47_inconclusive_strictly_precedes_red and post_drop_order"'
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "send-in-l47-replay-lost-connection"
+file = "faults/tier1/harness/verdicts.py"
+find = '''    if obs.replay_operational_error is not None:
+        return _send_in_inconclusive(SendInVerdictReason.REPLAY_OPERATIONAL_ERROR)
+'''
+replace = ''
+command = 'PYTHONPATH=. uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier1/tests_unit/test_rubric_and_invariants.py -q -k "replay_operational_error_is_inconclusive"'
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "send-in-l48-control-committed-order"
+file = "faults/tier1/harness/verdicts.py"
+find = '    if not held or control_order_count != 0:'
+replace = '    if not held:'
+command = 'PYTHONPATH=. uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier1/tests_unit/test_rubric_and_invariants.py -q -k "control_gates_precede_control_red and ctrl_order"'
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "send-in-l48-control-after-main-red"
+file = "faults/tier1/harness/verdicts.py"
+find = '''    main_gate = _l48_main_gate(
+        post_fault_error=obs.post_fault_error,
+        queued=obs.send_in_queued,'''
+replace = '''    if obs.control_error is not None:
+        return _send_in_inconclusive(SendInVerdictReason.CONTROL_HARNESS_ERROR)
+    main_gate = _l48_main_gate(
+        post_fault_error=obs.post_fault_error,
+        queued=obs.send_in_queued,'''
+command = 'PYTHONPATH=. uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier1/tests_unit/test_rubric_and_invariants.py -q -k "test_decide_l48_send_in_control_failure_never_hides_a_main_red"'
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "fault-ts-pg-lost-connection-signal"
+file = "faults/tier1/clients/typescript/caller-tx.ts"
+find = '        error.message.startsWith(PG_CONNECTION_TERMINATED)'
+replace = '        error.message.includes("socket")'
+command = 'node --test faults/tier1/clients/typescript/caller-tx.test.ts'
+expect = "fail"
+timeout_minutes = 10
+
+
+[[check]]
+id = "fault-rust-lost-connection-kind"
+file = "faults/tier1/clients/rust/src/lib.rs"
+find = '        SqlStateOf::ConnectionLost => (TxErrorKind::Connection, None),'
+replace = '        SqlStateOf::ConnectionLost => (TxErrorKind::Driver, None),'
+command = 'cargo test --manifest-path faults/tier1/clients/rust/Cargo.toml --locked --lib -- caller_tx_tests::'
+expect = "fail"
+timeout_minutes = 50
+
+
+# ---- The revert-check plan refuses an entry whose test database prefix is outside its form ----
+
+[[check]]
+id = "revert-plan-test-database-prefix-form"
+file = ".github/scripts/group_verify.py"
+find = '            and TEST_DATABASE_PREFIX_PATTERN.fullmatch(text) is None'
+replace = '            and False'
+command = '''uvx --with pyyaml pytest .github/scripts/test_group_verify.py -q -k 'test_a_test_database_prefix_outside_its_form_fails_the_plan' '''
+expect = "fail"
+timeout_minutes = 10
+
+
+# A first horsies upgrade that stopped after migration 1010 or 1011 is completed by the next
+# installing process (agent/stopped-first-upgrade-heals). The first mutation refuses an installing
+# process on that schema, as on a schema of a release: the completion tests must fail.
+
+[[check]]
+id = "stopped-first-upgrade-admits-installers"
 file = "core/src/broker/release_line/boot.rs"
-find = '        LineCheckMode::NoInstall => installers.waited_for(request_bound),'
-replace = '        LineCheckMode::NoInstall => installers,'
-command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_first_operation_that_does_not_install_waits_its_request_bound_for_the_install_lock --exact'
+find = '''        LineReading::FirstUpgradeStopped { .. } => {
+            return not_settled_verdict(StoredLine::SchemaBeforeLine, own, mode);
+        }'''
+replace = '''        LineReading::FirstUpgradeStopped { .. } => {
+            return StageVerdict::Refuse(ReleaseLineRefusal::NotYetAdvanced {
+                stored: StoredLine::SchemaBeforeLine,
+                own_line: own,
+            });
+        }'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_first_upgrade_from_0_8_2_stopped_after_1010_or_1011_is_completed_by_an_install broker::migrations::tests::a_stopped_first_upgrade_is_not_completed_beside_a_live_worker_before_the_line broker::release_line::boot::tests::a_stopped_first_upgrade_admits_an_install_and_refuses_every_other_process'
 expect = "fail"
 timeout_minutes = 45
-env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rbound_" }
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_sfuadmit_" }
+
+
+# The second mutation admits every process, also one that does not install: the observer test must
+# fail.
 
 [[check]]
-id = "first-install-race-installer-wait-unit"
+id = "stopped-first-upgrade-refuses-observers"
 file = "core/src/broker/release_line/boot.rs"
-find = '        LineCheckMode::Install => installers,'
-replace = '        LineCheckMode::Install => installers.waited_for(request_bound),'
-command = 'cargo test -p horsies-core --lib -- broker::release_line::boot::tests::the_read_under_the_install_lock_waits_the_installer_wait_or_the_request_bound --exact'
+find = '''        LineReading::FirstUpgradeStopped { .. } => {
+            return not_settled_verdict(StoredLine::SchemaBeforeLine, own, mode);
+        }'''
+replace = '''        LineReading::FirstUpgradeStopped { .. } => {
+            return StageVerdict::Current;
+        }'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_stopped_first_upgrade_refuses_a_process_that_does_not_install broker::release_line::boot::tests::a_stopped_first_upgrade_admits_an_install_and_refuses_every_other_process'
 expect = "fail"
 timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_sfuobs_" }
+
+
+# The third mutation moves the bound to the newest migration of 0.8.2 itself: a 0.8.2 database (and
+# an upgrade that stopped at 1010) would be completed by an installing process. The refusal tests
+# must fail.
 
 [[check]]
-id = "first-install-race-installer-wait-database"
-file = "core/src/broker/release_line/boot.rs"
-find = '        LineCheckMode::Install => installers,'
-replace = '        LineCheckMode::Install => installers.waited_for(request_bound),'
-command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_first_operation_that_installs_waits_past_its_request_bound_for_the_install_lock --exact'
-expect = "fail"
-timeout_minutes = 45
-env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rinstw_" }
-
-[[check]]
-id = "first-install-race-shared-pauses-grow"
+id = "stopped-first-upgrade-bound-is-the-newest-release"
 file = "core/src/broker/migrations.rs"
-find = 'self.ceiling = self.ceiling.saturating_mul(2).min(SHARED_TRY_LONGEST_PAUSE);'
-replace = 'self.ceiling = self.ceiling.saturating_mul(1).min(SHARED_TRY_LONGEST_PAUSE);'
-command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_pauses_of_a_read_under_the_install_lock_grow_within_their_bounds --exact'
+find = '        *version > NEWEST_MIGRATION_OF_A_RELEASE_BEFORE_THE_LINE'
+replace = '        *version >= NEWEST_MIGRATION_OF_A_RELEASE_BEFORE_THE_LINE'
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_database_of_a_release_before_the_line_still_refuses_an_installing_broker broker::migrations::tests::a_first_upgrade_that_stopped_before_1010_committed_still_refuses_an_install broker::migrations::tests::only_migrations_1010_and_1011_are_applied_by_no_release_before_the_line'
 expect = "fail"
 timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_sfubound_" }
+
+
+# The fourth mutation drops the read of the live workers of a build before the release line from
+# the completion: the test with a live 0.8.2 worker must fail.
 
 [[check]]
-id = "first-install-race-shared-pauses-capped"
+id = "stopped-first-upgrade-reads-pre-line-workers"
 file = "core/src/broker/migrations.rs"
-find = 'self.ceiling = self.ceiling.saturating_mul(2).min(SHARED_TRY_LONGEST_PAUSE);'
-replace = 'self.ceiling = self.ceiling.saturating_mul(2);'
-command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_pauses_of_a_read_under_the_install_lock_grow_within_their_bounds --exact'
+find = '''        (InstallLineRule::FirstOperation(_), LineReading::FirstUpgradeStopped { newest }) => {
+            PreLineWorkerRead::StoppedFirstUpgrade { newest }
+        }'''
+replace = '''        (InstallLineRule::FirstOperation(_), LineReading::FirstUpgradeStopped { .. }) => {
+            PreLineWorkerRead::NotRead
+        }'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_stopped_first_upgrade_is_not_completed_beside_a_live_worker_before_the_line broker::migrations::tests::only_the_upgrade_and_the_completion_of_a_stopped_upgrade_read_the_pre_line_workers'
 expect = "fail"
 timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_sfuread_" }
 
 [[check]]
-id = "first-install-race-shared-pauses-floor"
-file = "core/src/broker/migrations.rs"
-find = '        let floor = (self.ceiling / 2).max(SHARED_TRY_SHORTEST_PAUSE);'
-replace = '        let floor = SHARED_TRY_SHORTEST_PAUSE;'
-command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_pauses_of_a_read_under_the_install_lock_grow_within_their_bounds --exact'
+id = "l19-faketime-shared-memory-off"
+file = "faults/tier2/postgres/faketime-entrypoint.sh"
+find = 'export FAKETIME_DISABLE_SHM=1'
+replace = ''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier2/tests_unit/test_l19_db_clock_forward_verdicts.py::test_faketime_entrypoint_execs_postgres_with_libfaketime_shared_memory_off -q'
 expect = "fail"
-timeout_minutes = 45
 
 [[check]]
-id = "first-install-race-shared-try-backs-off"
-file = "core/src/broker/migrations.rs"
-find = '                sleep(pause.min(lock.wait.saturating_sub(waited))).await;'
-replace = '                sleep(INSTALL_LOCK_POLL.min(pause)).await;'
-command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_read_under_the_install_lock_backs_off_between_its_tries --exact'
+id = "l19-post-jump-wait-counts-slot-rows"
+file = "faults/tier2/tests/test_l19_db_clock_forward.py"
+find = '            if last_counts.reached(L19_SCHEDULE_MIN_POST_JUMP_SLOTS):'
+replace = '            if last_counts.latest + last_counts.catchup > 0:'
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier2/tests_unit/test_l19_db_clock_forward_verdicts.py::test_post_jump_slot_wait_returns_timed_out_with_counts -q'
 expect = "fail"
-timeout_minutes = 45
-env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rbackoff_" }
+
+[[check]]
+id = "l19-gap-window-ends-before-the-lagging-slot"
+file = "faults/tier2/harness/faketime.py"
+find = '    end_epoch = bracket.pre_epoch + bracket.offset_s - bracket.interval_s'
+replace = '    end_epoch = bracket.post_epoch - bracket.interval_s'
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier2/tests_unit/test_l19_db_clock_forward_verdicts.py::test_gap_window_excludes_a_legitimate_latest_only_slot_that_lags_the_jumped_clock -q'
+expect = "fail"
+
+[[check]]
+id = "l26-held-ends-read-the-reaper-endpoint"
+file = "faults/tier2/tests/test_l26_frozen_old_primary.py"
+find = '''reaper = _read_held_ends(reaper_client, endpoint='reaper')'''
+replace = '''reaper = 0'''
+command = '''uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier2/tests_unit/test_l26_frozen_primary_verdicts.py -k "scrape_held_ends_sample" -q'''
+expect = "fail"
+
+[[check]]
+id = "l26-held-ends-sum-counts-both-containers"
+file = "faults/tier2/harness/verdicts.py"
+find = '''return self.worker_held_ends + self.reaper_held_ends'''
+replace = '''return self.worker_held_ends'''
+command = '''uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier2/tests_unit/test_l26_frozen_primary_verdicts.py -k "held_through_pause_counts_worker_and_reaper or green_fast_inconclusive" -q'''
+expect = "fail"
+
+[[check]]
+id = "l26-held-ends-judged-only-after-due"
+file = "faults/tier2/harness/verdicts.py"
+find = '''sample.started_s >= due_s'''
+replace = '''sample.started_s >= 0.0'''
+command = '''uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier2/tests_unit/test_l26_frozen_primary_verdicts.py -k "not_sampled_after_due or held_through_pause_counts" -q'''
+expect = "fail"
+
+[[check]]
+id = "l26-held-ends-due-follows-marker-end"
+file = "faults/tier2/harness/verdicts.py"
+find = '''L26_FINALIZING_MARKER_END_S + L26_HELD_END_REPORT_SLACK_S'''
+replace = '''L26_HELD_END_REPORT_SLACK_S'''
+command = '''uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier2/tests_unit/test_l26_frozen_primary_verdicts.py -k "held_ends_due_follows_finalizing_marker_end or derive_l26_frozen_primary_bounds_both_profiles" -q'''
+expect = "fail"
+
+[[check]]
+id = "l26-unproven-held-ends-block-the-verdict"
+file = "faults/tier2/harness/verdicts.py"
+find = '''if obs.held_ends_reachable_below_tolerance and not _l26_held_ends_proven('''
+replace = '''if False and not _l26_held_ends_proven('''
+command = '''uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier2/tests_unit/test_l26_frozen_primary_verdicts.py -k "inconclusive_before_red" -q'''
+expect = "fail"

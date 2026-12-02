@@ -203,6 +203,15 @@ class CoreHandle:
         """
     def prepare_send_in_async(self, request: EnqueueRequest) -> asyncio.Future[SendInPrepared | DatabaseCoreEnqueueError | SendInHandleFailed]:
         """The awaitable form of the method above."""
+    def recheck_send_in(self, prepared: SendInPrepared, found: uuid.UUID | None) -> SendInPrepared | SendInRefusalStands | SendInHandleFailed:
+        """After the statement of prepared found another installation id (found; None: the database
+        holds no installation row), read the handle's own id again: SendInPrepared, the same send
+        on the id that the handle keeps from now on (run it once more in the caller's
+        transaction); SendInRefusalStands; or SendInHandleFailed. Reads only; nothing is written
+        in the caller's transaction.
+        """
+    def recheck_send_in_async(self, prepared: SendInPrepared, found: uuid.UUID | None) -> asyncio.Future[SendInPrepared | SendInRefusalStands | SendInHandleFailed]:
+        """The awaitable form of the method above."""
     def send_in_failure(self, database: DeclaredAppDatabase, sql_state: str | None, *, connection_lost: bool) -> SendInKeyConflict | SendInClassNotRegistered | SendInLineAdvanced | SendInLineNotYetAdvanced | SendInOtherInstallation | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused:
         """The send error of a send statement that the caller's driver failed on database, with the
         SQLSTATE that the driver gave (None: it gave none); connection_lost is true when the driver
@@ -3118,13 +3127,21 @@ class SendInPrepared:
 @final
 class SendInHandleFailed:
     """The app's handle could not give what the send needs: the schema install, the client
-    family check or the installation id. Nothing was sent; the caller's transaction is
-    unchanged. retry is the core's rule.
+    family check or the installation id (also its second read after a statement found another
+    id). Nothing was written in the caller's transaction. retry is the core's rule.
     """
     @property
     def message(self) -> str: ...
     @property
     def retry(self) -> Literal['NEVER', 'USE_ASYNC_FORM', 'WHEN_CAUSE_CLEARS', 'AFTER_LINE_SETTLES', 'IN_NEW_TRANSACTION', 'WHOLE_TRANSACTION', 'DRIVER_RULE']: ...
+
+
+@final
+class SendInRefusalStands:
+    """The handle's own database does not hold the installation id that the statement found:
+    the refusal of the statement (SendInOtherInstallation) stands, and the handle keeps its
+    id.
+    """
 
 
 @final

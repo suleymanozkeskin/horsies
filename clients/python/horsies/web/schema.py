@@ -8,7 +8,8 @@ bookkeeping and adapts:
 
 * the versions agree, or the database holds this build's chain followed by
   later migrations of this build's release line (the stored line is this
-  build's and does not migrate) — full functionality;
+  build's and does not migrate, and no later migration is recorded as
+  failed) — full functionality;
 * they disagree — reads are still served, because most of them keep working
   across a version step, but actions are refused server-side: writing through
   a contract this build does not share is how data gets corrupted;
@@ -52,7 +53,7 @@ RELEASE_LINE_INCOMPATIBLE = 'RELEASE_LINE_INCOMPATIBLE'
 stored release line does not admit the writes of this build (an advance moved
 the database past it, or does not admit it yet). The core's handler gives it."""
 
-EXPECTED_SCHEMA_VERSION: Final = 1027
+EXPECTED_SCHEMA_VERSION: Final = 1029
 """The schema version this build writes through: the version of the
 newest migration of the chain (``MIGRATION_SOURCES``,
 ``core/src/broker/migrations.rs``). The core answers an

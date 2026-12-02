@@ -766,19 +766,46 @@ def _run_tier2_harness_rows_batch(
     runner_error: str | None = None
     teardown_error: str | None = None
     try:
-        dist_dir = repo_root / 'faults' / 'tier1' / 'dist'
-        if dist_dir.is_dir() and any(dist_dir.glob('horsies-*.whl')):
-            build = subprocess.run(
-                [*base_cmd, 'build', 'worker'],
-                cwd=str(repo_root),
-                env=compose_env,
-                capture_output=True,
-                text=True,
-                timeout=TIER2_BUILD_TIMEOUT_S,
-                check=False,
+        needs_faketime = any(
+            node.split('::', 1)[0] == 'faults/tier2/tests/test_l19_db_clock_forward.py'
+            for node in test_nodes
+        )
+        svc_proc = subprocess.run(
+            [*base_cmd, 'config', '--services'],
+            cwd=str(repo_root),
+            env=compose_env,
+            capture_output=True,
+            text=True,
+            timeout=TIER2_CREATE_TIMEOUT_S,
+            check=False,
+        )
+        if svc_proc.returncode != 0:
+            setup_error = (
+                f'tier2 compose config --services failed: {_tail(svc_proc.stdout + svc_proc.stderr)}'
             )
-            if build.returncode != 0:
-                setup_error = f'tier2 compose build failed: {_tail(build.stdout + build.stderr)}'
+            all_services: list[str] = []
+        else:
+            all_services = [line.strip() for line in svc_proc.stdout.splitlines() if line.strip()]
+
+        if setup_error is None:
+            dist_dir = repo_root / 'faults' / 'tier1' / 'dist'
+            build_services: list[str] = []
+            if dist_dir.is_dir() and any(dist_dir.glob('horsies-*.whl')):
+                build_services.append('worker')
+            if needs_faketime and 'pg-faketime' in all_services:
+                build_services.append('pg-faketime')
+            if build_services:
+                build = subprocess.run(
+                    [*base_cmd, 'build', *build_services],
+                    cwd=str(repo_root),
+                    env=compose_env,
+                    capture_output=True,
+                    text=True,
+                    timeout=TIER2_BUILD_TIMEOUT_S,
+                    check=False,
+                )
+                if build.returncode != 0:
+                    setup_error = f'tier2 compose build failed: {_tail(build.stdout + build.stderr)}'
 
         if setup_error is None:
             up = subprocess.run(
@@ -794,17 +821,26 @@ def _run_tier2_harness_rows_batch(
                 setup_error = f'tier2 compose up failed: {_tail(up.stdout + up.stderr)}'
 
         if setup_error is None:
-            create = subprocess.run(
-                [*base_cmd, 'create', 'worker', 'reaper'],
-                cwd=str(repo_root),
-                env=compose_env,
-                capture_output=True,
-                text=True,
-                timeout=TIER2_CREATE_TIMEOUT_S,
-                check=False,
-            )
-            if create.returncode != 0:
-                setup_error = f'tier2 compose create failed: {_tail(create.stdout + create.stderr)}'
+            core_or_runner = {'pg-primary', 'toxiproxy', 'pg-standby', 'runner'}
+            create_services = [
+                svc
+                for svc in all_services
+                if svc not in core_or_runner and (svc != 'pg-faketime' or needs_faketime)
+            ]
+            if create_services:
+                create = subprocess.run(
+                    [*base_cmd, 'create', *create_services],
+                    cwd=str(repo_root),
+                    env=compose_env,
+                    capture_output=True,
+                    text=True,
+                    timeout=TIER2_CREATE_TIMEOUT_S,
+                    check=False,
+                )
+                if create.returncode != 0:
+                    setup_error = (
+                        f'tier2 compose create failed: {_tail(create.stdout + create.stderr)}'
+                    )
 
         if setup_error is None:
             run_cmd = [

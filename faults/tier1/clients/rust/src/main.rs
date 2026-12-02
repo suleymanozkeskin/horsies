@@ -44,7 +44,7 @@ fn run_web_mount(args: &[String]) -> ExitCode {
     while idx < args.len() {
         match args[idx].as_str() {
             "--host" if idx + 1 < args.len() => {
-                host = args[idx + 1].clone();
+                host.clone_from(&args[idx + 1]);
                 idx += 2;
             }
             "--port" if idx + 1 < args.len() => {

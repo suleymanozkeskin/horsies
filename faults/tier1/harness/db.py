@@ -23,6 +23,8 @@ from typing import Any, Final
 import psycopg
 from psycopg.rows import dict_row
 
+from faults.tier1.harness.caller_tx import BackendRow
+
 POSTGRES_CONNECT_TIMEOUT_S: Final = 3
 POSTGRES_READY_POLL_S: Final = 0.3
 APP_CONNECTION_POLL_S: Final = 0.2
@@ -517,6 +519,8 @@ REWIND_DROP_COLUMNS: Final[tuple[tuple[int, str, str], ...]] = (
     (1024, 'horsies_release_line', 'migration_failed_version'),
     (1024, 'horsies_release_line', 'migration_failed_sqlstate'),
     (1024, 'horsies_release_line', 'migration_failure'),
+    (1028, 'horsies_schedule_state', 'refused_slot_at'),
+    (1028, 'horsies_schedule_state', 'refused_fires'),
 )
 REWIND_DROP_FUNCTIONS: Final[tuple[tuple[int, str], ...]] = (
     (1016, 'horsies_release_unstarted_attempt'),
@@ -1568,6 +1572,26 @@ def count_send_in_orders(db_url: str, *, order_key: str) -> int:
             )
             row = cur.fetchone()
             return int(row[0]) if row else 0
+
+
+def sample_app_backends(db_url: str, *, application_name: str) -> tuple[BackendRow, ...]:
+    """Read ``state`` and ``host(client_addr)`` of every backend of ``application_name`` in the
+    current database, in pid order, on PostgreSQL's ``pg_stat_activity``. One read; no wait."""
+    with psycopg.connect(db_url, autocommit=True, connect_timeout=POSTGRES_CONNECT_TIMEOUT_S) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT state, host(client_addr)
+                FROM pg_stat_activity
+                WHERE datname = current_database()
+                  AND application_name = %s
+                  AND pid <> pg_backend_pid()
+                ORDER BY pid
+                """,
+                (application_name,),
+            )
+            rows = cur.fetchall()
+    return tuple(BackendRow(state=row[0], client_addr=row[1]) for row in rows)
 
 
 def wait_app_backends_gone(

@@ -241,7 +241,8 @@ class RecoveryConfig(BaseModel):
             'workflow. At the default check interval, the default limit is '
             'reached 24 intervals after the first pass, about 720 seconds. '
             'The count is stored, so a worker '
-            'restart keeps it, and it has no reset (3-1000).'
+            'restart keeps it. A pass that recovers the workflow with no '
+            'persistent raise resets it (3-1000).'
         ),
     )
 

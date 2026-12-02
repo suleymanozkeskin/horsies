@@ -4,7 +4,7 @@
 name = "horsies-fault-worker"
 version = "0.1.0-alpha.1"
 edition = "2021"
-description = "Rust worker and black-box control CLI for the Tier 1 fault harness (L37)"
+description = "Rust worker and black-box control CLI for the Tier 1 fault harness (L37, L47, L48)"
 publish = false
 
 [[bin]]
@@ -14,10 +14,11 @@ path = "src/main.rs"
 [dependencies]
 axum = "0.8"
 chrono = { version = "0.4", features = ["serde"] }
-horsies = { path = "../../../../clients/rust/horsies", features = ["web"] }
+horsies = { path = "../../../../clients/rust/horsies", features = ["web", "sqlx", "tokio-postgres"] }
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "uuid", "chrono"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time"] }
 tokio-postgres = { version = "=0.7.18", features = ["with-uuid-1", "with-chrono-0_4"] }
 uuid = { version = "1", features = ["v4", "serde"] }

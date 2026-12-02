@@ -7,6 +7,8 @@
 // - `sendInAnswer`: the answer of the statement's row, from the same request, trace and installation id. Does no I/O.
 // - `sendInFailure`: the error of a driver failure of the statement by its SQLSTATE; a missing function or table reads
 //   the stored release line on the app's handle.
+// - `sendInRecheck`: after the statement found another installation id, the handle's second read of its own database's
+//   id. On a reset it gives the statement of the same send on the id that the handle keeps now.
 // - `commandResult`: the answer of a task send by its command id. Reads only.
 // - `checkAppDatabases`: the core's rule of the app database names of an app config. Pure: starts nothing.
 
@@ -119,6 +121,15 @@ export type SendInAnswerRecord =
   | { readonly kind: "queued"; readonly commandId: string }
   | { readonly kind: "failed"; readonly error: SendInErrorRecord };
 
+/** What the app's handle answers after the statement found another installation id. */
+export type SendInRecheckRecord =
+  /** The handle's database holds the found id: run `statement` once more in the caller's transaction. */
+  | { readonly kind: "sendAgain"; readonly statement: CallerStatementRecord; readonly installationId: string }
+  /** The handle's database does not hold the found id: the refusal of the first statement stands. */
+  | { readonly kind: "refusalStands" }
+  /** The second read of the handle's id failed (`HANDLE_CONNECT_FAILED`); the first statement wrote nothing. */
+  | { readonly kind: "failed"; readonly error: SendInErrorRecord };
+
 /** The answer of a command, as the database records it. */
 export type CommandResultRecord =
   | { readonly kind: "commandApplied"; readonly answer: TaskSendAppliedRecord }
@@ -167,6 +178,13 @@ export interface SendInAddon {
     row: CallerRowArg,
   ): NativeEnvelope<SendInAnswerRecord>;
   sendInFailure(handle: NativeCoreHandle, database: string, sqlState: SqlStateRecord): Promise<NativeEnvelope<SendInErrorRecord>>;
+  sendInRecheck(
+    handle: NativeCoreHandle,
+    request: EnqueueRequest,
+    trace: TraceArgument,
+    found: FoundInstallationRecord,
+    database: string,
+  ): Promise<NativeEnvelope<SendInRecheckRecord>>;
   commandResult(handle: NativeCoreHandle, commandId: string): Promise<NativeEnvelope<CommandRead>>;
   checkAppDatabases(names: string[]): NativeEnvelope<AppDatabasesCheck>;
 }
@@ -209,6 +227,20 @@ export function sendInAnswer(
 /** The error of a driver failure of the statement. A missing function or table reads the stored line. */
 export async function sendInFailure(handle: CoreHandle, database: string, sqlState: SqlStateRecord): Promise<SendInErrorRecord> {
   return nativeValueAsync("sendInFailure", () => sendInAddon().sendInFailure(handle.native, database, sqlState));
+}
+
+/**
+ * The recheck of the installation id of the app's handle, after the statement of `request` found `found`. Reads the
+ * handle's own database once. When it holds `found`, the handle keeps it from now on.
+ */
+export async function sendInRecheck(
+  handle: CoreHandle,
+  request: EnqueueRequest,
+  trace: TraceArgument,
+  found: FoundInstallationRecord,
+  database: string,
+): Promise<SendInRecheckRecord> {
+  return nativeValueAsync("sendInRecheck", () => sendInAddon().sendInRecheck(handle.native, request, trace, found, database));
 }
 
 /** The answer of the task send `commandId`. Reads only. */

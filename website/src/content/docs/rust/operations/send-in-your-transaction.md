@@ -189,7 +189,7 @@ The command id prints as its canonical UUID text (`queued.command_id().to_string
 | `ValidationFailed { message, cause }` | The input, an option or the key was refused | `Unchanged` | `Never` |
 | `PayloadTooLarge { size_bytes, limit_bytes }` | The input is over `payload.reject_bytes` | `Unchanged` | `Never` |
 | `AppDatabaseNotDeclared(AppDatabaseNotDeclared)` | The app that sends does not declare the database (a `DeclaredAppDatabase` of another app) | `Unchanged` | `Never` |
-| `HandleConnectFailed(SendInHandleError)` | The app's handle could not connect, install the schema, check the client family or read the installation id | `Unchanged` | `WhenCauseClears` or `Never`, by the cause |
+| `HandleConnectFailed(SendInHandleError)` | The app's handle could not connect, install the schema, check the client family or read the installation id (also its second read after a statement found another id; that statement wrote nothing) | `Unchanged` | `WhenCauseClears` or `Never`, by the cause |
 | `ReleaseLineAdvanced { stored, own_line, seen }` | The database admits a newer release line than this build's | `UsableNothingWritten`; `Aborted` when `seen` is `MissingFunction` | `Never` for this build |
 | `ReleaseLineNotYetAdvanced { stored, own_line }` | The database does not admit this build's line yet | `UsableNothingWritten` | `AfterLineSettles` |
 | `TransactionOnOtherDatabase { database, expected, found }` | Your transaction runs on a horsies database of another installation | `UsableNothingWritten` | `Never` |
@@ -234,7 +234,7 @@ Every answer is a returned row, never an SQL error, so a refusal leaves your tra
 
 **Database role.** The statement runs as the role of your connection. That role needs the same privileges on the horsies functions and tables as the role of the app's own database URL.
 
-**Installation id.** The app's handle reads the installation id of the horsies database once, and keeps it until the process restarts. After `<binary> installation reset --current <id>` (for a database restored from a dump of another one), restart every producer: until then its sends are `TransactionOnOtherDatabase`.
+**Installation id.** The app's handle reads the installation id of the horsies database once, and keeps it. After `<binary> installation reset --current <id>` (for a database restored from a dump of another one), the statement of the next send finds the new id and writes nothing. The handle then reads its own id again. When its database stores the id that the statement found, the handle keeps that id, and the send runs its statement once more in your transaction, on the new id. You do not restart the producers. The send ends with `TransactionOnOtherDatabase` only when the handle's database stores another id (your transaction is on another database), or when a second reset comes between the two statements. When the second read fails, the send ends with `HandleConnectFailed` (nothing written; `retry()` tells whether the cause can clear).
 
 **Answer rows.** A key replay and a key conflict each write one row of `horsies_command_answers`; a send that enqueued has the task row as its answer. An answer row expires after the retention period of the send's class, and the reaper deletes it. The table holds about (key replays + key conflicts per second) × the class period rows. It never expires for the `forever` class: there each replay and each conflict adds one row for good.
 

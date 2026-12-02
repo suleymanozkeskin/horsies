@@ -109,9 +109,9 @@ async fn a_handle_of_the_other_family_starts_no_scheduler_and_writes_no_state() 
 }
 
 /// Python `test_scheduler_service.py::test_normal_run_permanent_failure_skips_slot`:
-/// a fire that the database refuses on every try moves the row past the
-/// slot with a second fire of no slots, records no run and writes no task
-/// (horsies-rust #77).
+/// a fire that the database refuses on every try keeps its slot due for two
+/// refusals; at the third the row moves past the slot with a second fire of
+/// no slots, records no run and writes no task (horsies-rust #77).
 #[tokio::test]
 async fn normal_run_permanent_failure_skips_slot() {
     let pool = test_pool().await;
@@ -123,6 +123,14 @@ async fn normal_run_permanent_failure_skips_slot() {
     refuse_slot_rows(&pool, &name).await;
 
     let now = Utc.with_ymd_and_hms(2025, 6, 1, 12, 0, 30).unwrap();
+    for refusal in 1..REFUSED_FIRES_BEFORE_SKIP {
+        fire_once(&pool, &schedule, slot, now)
+            .await
+            .expect("a refused fire is counted");
+        let row = state::test_rows::state_row(&pool, &name).await.unwrap();
+        assert_eq!(row.next_run_at, slot);
+        assert_eq!(row.refused_fires, Some(i32::try_from(refusal).unwrap()));
+    }
     let fired = fire_once(&pool, &schedule, slot, now).await;
     drop_slot_refusal(&pool).await;
 
@@ -134,13 +142,14 @@ async fn normal_run_permanent_failure_skips_slot() {
     );
     assert_eq!(row.run_count, 0);
     assert!(row.last_task_id.is_none());
+    assert_eq!(row.refused_fires, Some(3));
     assert_eq!(task_count(&pool, &name).await, 0);
     cleanup(&pool, &name, &name).await;
 }
 
 /// Python `test_scheduler_service.py::test_catch_up_permanent_failure_skips_doomed_slot`:
-/// in catch-up mode a refused fire of three due slots moves past the first
-/// slot only, records no run and writes no task.
+/// in catch-up mode the third refused fire of three due slots moves past the
+/// first slot only, records no run and writes no task.
 #[tokio::test]
 async fn catch_up_permanent_failure_skips_doomed_slot() {
     let pool = test_pool().await;
@@ -154,6 +163,11 @@ async fn catch_up_permanent_failure_skips_doomed_slot() {
 
     // Three slots are due: 12:00, 12:01, 12:02.
     let now = Utc.with_ymd_and_hms(2025, 6, 1, 12, 2, 30).unwrap();
+    for _ in 1..REFUSED_FIRES_BEFORE_SKIP {
+        fire_once(&pool, &schedule, first_slot, now)
+            .await
+            .expect("a refused fire is counted");
+    }
     let fired = fire_once(&pool, &schedule, first_slot, now).await;
     drop_slot_refusal(&pool).await;
 
@@ -166,6 +180,28 @@ async fn catch_up_permanent_failure_skips_doomed_slot() {
     assert_eq!(row.run_count, 0);
     assert_eq!(task_count(&pool, &name).await, 0);
     cleanup(&pool, &name, &name).await;
+}
+
+/// One and two refused fires of a slot keep it due; the third and every
+/// later one move the row past it.
+#[test]
+fn the_third_refused_fire_of_a_slot_moves_the_row_past_it() {
+    assert_eq!(
+        refused_fire_verdict(1),
+        RefusedFireVerdict::StaysDue { refused_fires: 1 }
+    );
+    assert_eq!(
+        refused_fire_verdict(2),
+        RefusedFireVerdict::StaysDue { refused_fires: 2 }
+    );
+    assert_eq!(
+        refused_fire_verdict(3),
+        RefusedFireVerdict::MovePast { refused_fires: 3 }
+    );
+    assert_eq!(
+        refused_fire_verdict(4),
+        RefusedFireVerdict::MovePast { refused_fires: 4 }
+    );
 }
 
 #[test]
