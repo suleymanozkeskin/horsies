@@ -270,3 +270,25 @@ command = "cargo test -p horsies-core --lib -- sql_tests::baseline_lifecycle_fun
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_cb_8_" }
+
+# Linux: every child of a worker raises its own oom_score_adj before exec; the worker keeps its own
+# (agent/child-oom-score-adj). The mutation removes the write to /proc/self/oom_score_adj and keeps
+# the record that reports a raise, so only the value that the kernel holds can show it.
+
+[[check]]
+id = "child-oom-score-write-exec-child"
+file = "core/src/worker/executor/supervisor/spawner/oom_score.rs"
+find = '    let written = unsafe { libc::write(file, text.as_ptr().cast::<libc::c_void>(), text.len()) };'
+replace = '    let written = text.len() as libc::ssize_t;'
+command = 'cargo test -p horsies-core --lib -- worker::executor::supervisor::spawner::oom_score::tests::a_spawned_child_holds_the_raised_oom_score_and_the_worker_keeps_its_own --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "child-oom-score-write-forked-child"
+file = "core/src/worker/executor/supervisor/spawner/oom_score.rs"
+find = '    let written = unsafe { libc::write(file, text.as_ptr().cast::<libc::c_void>(), text.len()) };'
+replace = '    let written = text.len() as libc::ssize_t;'
+command = 'cargo test -p horsies-core --lib -- worker::executor::supervisor::spawner::preload::tests::a_forked_child_holds_the_raised_oom_score_of_the_preload_process --exact'
+expect = "fail"
+timeout_minutes = 45
