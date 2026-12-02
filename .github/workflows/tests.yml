@@ -94,7 +94,7 @@ jobs:
           enable-cache: true
 
       - name: Download the dev wheel
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: horsies-dev-wheel
           path: dist
@@ -175,7 +175,7 @@ jobs:
           enable-cache: true
 
       - name: Download the dev wheel
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: horsies-dev-wheel
           path: dist
@@ -229,7 +229,7 @@ jobs:
           enable-cache: true
 
       - name: Download the dev wheel
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: horsies-dev-wheel
           path: dist
@@ -267,7 +267,7 @@ jobs:
           enable-cache: true
 
       - name: Download the dev wheel
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: horsies-dev-wheel
           path: dist
@@ -318,7 +318,7 @@ jobs:
 
       - name: Download the dev wheel
         if: steps.changed.outputs.run == 'true'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: horsies-dev-wheel
           path: dist
@@ -1089,7 +1089,7 @@ jobs:
           bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
 
       - name: Download the dev addon
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: typescript-dev-addon
           path: clients/typescript/bridge
@@ -1151,7 +1151,7 @@ jobs:
         run: docker compose -f clients/python/tests/fixtures/pgbouncer/compose.yaml up -d --wait
 
       - name: Download the dev addon
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: typescript-dev-addon
           path: clients/typescript/bridge
@@ -1227,7 +1227,7 @@ jobs:
           bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
 
       - name: Download the dev addon
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: typescript-dev-addon
           path: clients/typescript/bridge
@@ -1304,13 +1304,13 @@ jobs:
           enable-cache: true
 
       - name: Download the dev addon
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: typescript-dev-addon
           path: clients/typescript/bridge
 
       - name: Download the dev wheel
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: horsies-dev-wheel
           path: dist
@@ -1433,7 +1433,7 @@ jobs:
           enable-cache: true
 
       - name: Download the dev wheel
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: horsies-dev-wheel
           path: dist
