@@ -849,6 +849,122 @@ const EXPECTED_TIMEOUT_DETACH_MS: u64 = 100;
 /// detach tests in this file.
 const SUCCEEDING_DETACH_TIMEOUT_MS: u64 = 5_000;
 
+/// Statement timeout of a detach that the test cancels itself. It is far
+/// above `DETACH_CUT_WAIT_BOUND`, so the cancel is the only cut.
+const CANCELLED_DETACH_TIMEOUT_MS: u64 = 60_000;
+
+/// How long `cut_detach_after_phase_one` waits for the detach to be pending
+/// and in a lock wait. Phase one of a detach runs before the wait and takes
+/// longer on a loaded server; the bound is inside `CANCELLED_DETACH_TIMEOUT_MS`.
+const DETACH_CUT_WAIT_BOUND: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Pause between two polls of the detach state.
+const DETACH_CUT_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(10);
+
+/// SQLSTATE of a cancelled statement (`query_canceled`).
+const QUERY_CANCELED_SQLSTATE: &str = "57014";
+
+/// The backend that runs the concurrent detach of `$1`, when the detach is
+/// pending (`inhdetachpending`) and the backend waits for a lock.
+const PENDING_DETACH_BACKEND_SQL: &str = "SELECT a.pid FROM pg_stat_activity AS a
+     WHERE a.datname = current_database()
+       AND a.wait_event_type = 'Lock'
+       AND a.query LIKE '%DETACH PARTITION%'
+       AND EXISTS (
+           SELECT 1 FROM pg_inherits AS i
+           WHERE i.inhrelid = to_regclass($1::text) AND i.inhdetachpending
+       )";
+
+/// Leaves `leaf` with a pending detach, cut after the first transaction of
+/// `DETACH PARTITION ... CONCURRENTLY` committed.
+///
+/// A reader holds an old snapshot on the leaf. The detach runs under a long
+/// timeout. The test polls the database of `pool` until the leaf is pending
+/// and the detaching backend waits for a lock, then cancels that backend,
+/// so the cut cannot land before the detach is pending. It asserts the
+/// 57014 refusal, releases the reader and asserts `DetachInterrupted`.
+/// Panics with the leaf name and the last state when the wait bound passes.
+async fn cut_detach_after_phase_one(pool: &TestPool, leaf: &LeafRef) {
+    let mut blocker = pool.acquire().await.expect("acquire old snapshot");
+    sql::query("BEGIN ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *blocker)
+        .await
+        .expect("begin old snapshot");
+    sql::query(&format!("SELECT count(*) FROM {}", leaf.leaf_name()))
+        .execute(&mut *blocker)
+        .await
+        .expect("establish old snapshot on leaf");
+    let command = DetachExpiredHistoryLeaf::new(leaf.clone(), Some(CANCELLED_DETACH_TIMEOUT_MS))
+        .expect("long detach command");
+    let core = core_pool_for_test_url(pool.url());
+    let detach =
+        tokio::spawn(async move { detach_expired_leaf(&core, StatementLog::Off, &command).await });
+
+    let started = std::time::Instant::now();
+    let backend_pid: i32 = loop {
+        let pending: Option<i32> = sql::query_scalar(PENDING_DETACH_BACKEND_SQL)
+            .bind(leaf.leaf_name())
+            .fetch_optional(pool)
+            .await
+            .expect("read the pending detach backend");
+        match pending {
+            Some(pid) => break pid,
+            None => {
+                assert!(
+                    !detach.is_finished(),
+                    "the detach of {} ended before it was pending and waiting: {:?}",
+                    leaf.leaf_name(),
+                    detach.await
+                );
+                assert!(
+                    started.elapsed() < DETACH_CUT_WAIT_BOUND,
+                    "the detach of {} was not pending and waiting for a lock within {DETACH_CUT_WAIT_BOUND:?}",
+                    leaf.leaf_name()
+                );
+                tokio::time::sleep(DETACH_CUT_POLL_INTERVAL).await;
+            }
+        }
+    };
+    let cancelled: bool = sql::query_scalar("SELECT pg_cancel_backend($1)")
+        .bind(backend_pid)
+        .fetch_one(pool)
+        .await
+        .expect("cancel the detaching backend");
+    assert!(cancelled, "backend {backend_pid} did not accept the cancel");
+    let refusal = detach
+        .await
+        .expect("join the detach task")
+        .expect_err("the cancelled detach is refused");
+    assert!(
+        matches!(
+            &refusal,
+            HistoryError::Statement(StatementFailure::StatementRefused { cause, .. })
+                if cause.server_error().code().code() == QUERY_CANCELED_SQLSTATE
+        ),
+        "{refusal:?}"
+    );
+    sql::query("ROLLBACK")
+        .execute(&mut *blocker)
+        .await
+        .expect("release old snapshot");
+    drop(blocker);
+
+    let inspector = core_pool_for_test_url(pool.url());
+    let inspection = inspect_leaf_in_pool(
+        &inspector,
+        StatementLog::Off,
+        &InspectHistoryLeaf::new(leaf.clone()),
+    )
+    .await
+    .expect("classify the cut detach");
+    inspector.close();
+    assert!(
+        matches!(inspection, LeafInspection::DetachInterrupted { .. }),
+        "{}: {inspection:?}",
+        leaf.leaf_name()
+    );
+}
+
 const PUBLICATION_LOCK_SQL: &str =
     "SELECT pg_advisory_lock(hashtextextended('horsies:reader-publication:v1', 1601))";
 const PUBLICATION_UNLOCK_SQL: &str =
@@ -1955,7 +2071,7 @@ async fn heartbeat_sweep_reports_one_leaf_error_and_sweeps_the_next_leaf() {
 }
 
 #[tokio::test]
-async fn pruning_finalizes_a_timeout_interrupted_detach_before_sweeping_it() {
+async fn pruning_finalizes_an_interrupted_detach_before_sweeping_it() {
     let database = TestDatabase::create_with_connections(4).await;
     let class_key = "standard_1d";
     let parent = register_class(&database.pool, class_key, 1).await;
@@ -1978,43 +2094,7 @@ async fn pruning_finalizes_a_timeout_interrupted_detach_before_sweeping_it() {
         LeafCreation::Created { .. }
     ));
 
-    let mut blocker = database.pool.acquire().await.expect("acquire old snapshot");
-    sql::query("BEGIN ISOLATION LEVEL REPEATABLE READ")
-        .execute(&mut *blocker)
-        .await
-        .expect("begin old snapshot");
-    sql::query(&format!("SELECT count(*) FROM {}", leaf.leaf_name()))
-        .execute(&mut *blocker)
-        .await
-        .expect("establish old snapshot on leaf");
-    let command = DetachExpiredHistoryLeaf::new(leaf.clone(), Some(EXPECTED_TIMEOUT_DETACH_MS))
-        .expect("short detach command");
-    let timed_out = detach_expired_leaf(
-        &core_pool_for_test_url(database.pool.url()),
-        StatementLog::Off,
-        &command,
-    )
-    .await
-    .expect_err("old snapshot must interrupt concurrent detach at the timeout");
-    assert!(timed_out.to_string().contains("statement timeout"));
-
-    let inspector = core_pool_for_test_url(database.pool.url());
-    assert!(matches!(
-        inspect_leaf_in_pool(
-            &inspector,
-            StatementLog::Off,
-            &InspectHistoryLeaf::new(leaf.clone())
-        )
-        .await
-        .expect("classify interrupted detach"),
-        LeafInspection::DetachInterrupted { .. }
-    ));
-    inspector.close();
-    sql::query("ROLLBACK")
-        .execute(&mut *blocker)
-        .await
-        .expect("release old snapshot");
-    drop(blocker);
+    cut_detach_after_phase_one(&database.pool, &leaf).await;
 
     let pass = prune_expired_partitions(
         &core_pool_for_test_url(database.pool.url()),
@@ -2059,41 +2139,7 @@ async fn the_leaf_check_refuses_a_leaf_whose_detach_is_pending_with_55h01() {
         LeafCreation::Created { .. }
     ));
 
-    let mut blocker = database.pool.acquire().await.expect("acquire old snapshot");
-    sql::query("BEGIN ISOLATION LEVEL REPEATABLE READ")
-        .execute(&mut *blocker)
-        .await
-        .expect("begin old snapshot");
-    sql::query(&format!("SELECT count(*) FROM {}", leaf.leaf_name()))
-        .execute(&mut *blocker)
-        .await
-        .expect("establish old snapshot on leaf");
-    let command = DetachExpiredHistoryLeaf::new(leaf.clone(), Some(EXPECTED_TIMEOUT_DETACH_MS))
-        .expect("short detach command");
-    let _timed_out = detach_expired_leaf(
-        &core_pool_for_test_url(database.pool.url()),
-        StatementLog::Off,
-        &command,
-    )
-    .await
-    .expect_err("the old snapshot cuts the concurrent detach at its timeout");
-    sql::query("ROLLBACK")
-        .execute(&mut *blocker)
-        .await
-        .expect("release old snapshot");
-    drop(blocker);
-    let inspector = core_pool_for_test_url(database.pool.url());
-    assert!(matches!(
-        inspect_leaf_in_pool(
-            &inspector,
-            StatementLog::Off,
-            &InspectHistoryLeaf::new(leaf.clone())
-        )
-        .await
-        .expect("classify the cut detach"),
-        LeafInspection::DetachInterrupted { .. }
-    ));
-    inspector.close();
+    cut_detach_after_phase_one(&database.pool, &leaf).await;
 
     let refused = sql::query("SELECT horsies_require_history_leaf($1, $2)")
         .bind(class_key)
@@ -2469,7 +2515,7 @@ async fn reader_write_version(pool: &TestPool) -> String {
 /// readers are current and do not name the leaf.
 #[tokio::test]
 async fn detach_publishes_changed_history_only_and_finalization_repairs_stale_readers() {
-    use super::manager::finalize_interrupted_detach;
+    use super::manager::{finalize_interrupted_detach, FinalizeInterruptedLeafOutcome};
     use crate::core::history::commands::FinalizeInterruptedLeafDetach;
 
     for heartbeat in [true, false] {
@@ -2513,26 +2559,7 @@ async fn detach_publishes_changed_history_only_and_finalization_repairs_stale_re
             let core = core_pool_for_test_url(database.pool.url());
             match interrupted {
                 true => {
-                    let mut blocker = database.pool.acquire().await.unwrap();
-                    sql::query("BEGIN ISOLATION LEVEL REPEATABLE READ")
-                        .execute(&mut *blocker)
-                        .await
-                        .unwrap();
-                    sql::query(&format!("SELECT count(*) FROM {}", leaf.leaf_name()))
-                        .execute(&mut *blocker)
-                        .await
-                        .unwrap();
-                    let command = DetachExpiredHistoryLeaf::new(
-                        leaf.clone(),
-                        Some(EXPECTED_TIMEOUT_DETACH_MS),
-                    )
-                    .unwrap();
-                    let error = detach_expired_leaf(&core, StatementLog::Off, &command)
-                        .await
-                        .unwrap_err();
-                    assert!(error.to_string().contains("statement timeout"));
-                    sql::query("ROLLBACK").execute(&mut *blocker).await.unwrap();
-                    drop(blocker);
+                    cut_detach_after_phase_one(&database.pool, &leaf).await;
                 }
                 false => {
                     let command = DetachExpiredHistoryLeaf::new(
@@ -2547,9 +2574,17 @@ async fn detach_publishes_changed_history_only_and_finalization_repairs_stale_re
                 }
             }
             let finalize = FinalizeInterruptedLeafDetach::new(leaf.clone(), Some(5_000)).unwrap();
-            finalize_interrupted_detach(&core, StatementLog::Off, &finalize)
+            let first = finalize_interrupted_detach(&core, StatementLog::Off, &finalize)
                 .await
                 .unwrap();
+            assert!(
+                matches!(
+                    first,
+                    FinalizeInterruptedLeafOutcome::Inspection(LeafInspection::Detached { .. })
+                ),
+                "{}: {first:?}",
+                leaf.leaf_name()
+            );
             let after_first = reader_write_version(&database.pool).await;
             assert_eq!(after_first != published, !heartbeat);
             finalize_interrupted_detach(&core, StatementLog::Off, &finalize)
