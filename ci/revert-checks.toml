@@ -863,3 +863,16 @@ command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/
 expect = "fail"
 timeout_minutes = 45
 env = { PYTHONPATH = "." }
+
+# ---- Fault row L3-start: the burst waits for a claim pass result under the toxic ----
+# The mutation proves the claim link when settled claim passes grow by two instead of one.
+
+[[check]]
+id = "l3-start-claim-link-proof-needs-one-settled-pass"
+file = "faults/tier1/harness/claim_link.py"
+find = '''                if counts.settled - baseline.settled >= CLAIM_LINK_MIN_GROWTH:'''
+replace = '''                if counts.settled - baseline.settled > CLAIM_LINK_MIN_GROWTH:'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier1/tests_unit/test_claim_link.py -k "proven_when_settled_passes_grow_by_one"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }

@@ -28,6 +28,19 @@ from horsies.monitoring import (
 from faults.tier1.app import instance
 from faults.tier1.app.config import WORKER_ISOLATED_COUNT
 from faults.tier1.app.instance import fault_echo, fault_l3_start_probe
+from faults.tier1.harness.claim_link import (
+    AttemptEntry,
+    BurstAttempt,
+    ClaimLinkOutcome,
+    ClaimLinkResult,
+    ClaimLinkUnprovenAttempt,
+    ClaimPassCounts,
+    ClaimPassRead,
+    ScrapeFailed,
+    claim_link_proof_bound_s,
+    claim_pass_counts_from_text,
+    wait_for_claim_link,
+)
 from faults.tier1.harness.db import list_app_backend_pids
 from faults.tier1.harness.invariants import ExitExpectation
 from faults.tier1.harness.metrics import WorkerMetricsClient, parse_unstarted_released
@@ -314,12 +327,62 @@ async def test_l03_claim_reply_reset_peer(fault_env: FaultEnv) -> None:
     )
 
 
+async def _prove_claim_link(
+    metrics_client: WorkerMetricsClient,
+    *,
+    bound_s: float,
+) -> ClaimLinkOutcome:
+    """Wait until one claim pass returned a result since now; the baseline is read first."""
+
+    async def read_counts() -> ClaimPassRead:
+        try:
+            text = await asyncio.to_thread(metrics_client.get_metrics_text)
+        except (OSError, RuntimeError) as exc:
+            return ScrapeFailed(cause=f'{type(exc).__name__}: {exc}')
+        return claim_pass_counts_from_text(text)
+
+    baseline = await read_counts()
+    match baseline:
+        case ScrapeFailed():
+            return ClaimLinkOutcome(
+                result=ClaimLinkResult.UNPROVEN,
+                wait_s=0.0,
+                failed_passes=0,
+                scrape_failures=1,
+            )
+        case ClaimPassCounts():
+            return await wait_for_claim_link(
+                read_counts=read_counts,
+                baseline=baseline,
+                bound_s=bound_s,
+                poll_s=BURST_POLL_S,
+                now=time.monotonic,
+                sleep=asyncio.sleep,
+            )
+
+
+async def _count_orphaned_claimed(task_ids: list[UUID]) -> int:
+    """Count tasks that are CLAIMED with no ``started_at`` now."""
+    orphaned = 0
+    for task_id in task_ids:
+        detail = await read_task_detail(instance.app, task_id)
+        if (
+            detail is not None
+            and detail.task_row.status == 'CLAIMED'
+            and detail.task_row.started_at is None
+        ):
+            orphaned += 1
+    return orphaned
+
+
 @pytest.mark.fault_row('L3-start')
 @pytest.mark.asyncio(loop_scope='session')
 async def test_l03_start_reply_reset_peer(fault_env: FaultEnv) -> None:
     """Fault Row L3-start: downstream ``reset_peer`` hitting ``horsies_start_attempt`` reply.
 
-    Proves the lost start reply was exercised strictly from public data:
+    Before each burst, waits until one claim pass returned a result under the toxic, so the
+    claim reply of the burst does not orphan the claim budget (``claim_link_unproven`` attempts
+    send no burst). Proves the lost start reply was exercised strictly from public data:
     - ``horsies_finalize_unstarted_released_total{from="running"}`` delta >= 1
       (scraped from ``worker --metrics-listen`` over the row);
     - completed tasks show public ``AttemptClaimsCountedInfo(count >= 2)``
@@ -367,7 +430,11 @@ async def test_l03_start_reply_reset_peer(fault_env: FaultEnv) -> None:
     reset_toxic_proven = False
     dropped_backend_pids: set[int] = set()
     inject_attempts = 0
+    attempt_entries: list[AttemptEntry] = []
     t_clear = time.monotonic()
+    claim_link_bound_s = claim_link_proof_bound_s(
+        notify_poll_interval_ms=fault_env.timing.notify_poll_interval_ms,
+    )
 
     wait_bound_s = max(
         L3_START_WAIT_MIN_S,
@@ -380,6 +447,14 @@ async def test_l03_start_reply_reset_peer(fault_env: FaultEnv) -> None:
         inject_attempts = attempt_idx + 1
         fault_env.clear_fault_injected()
         batch_uuids: list[UUID] = []
+        attempt_start_unstarted = dict(after_unstarted)
+        attempt_claim_link = ClaimLinkOutcome(
+            result=ClaimLinkResult.UNPROVEN,
+            wait_s=0.0,
+            failed_passes=0,
+            scrape_failures=0,
+        )
+        orphaned_at_window_end = 0
         pre_pids = set(
             list_app_backend_pids(fault_env.direct_db_url, application_name='fault_worker'),
         )
@@ -397,6 +472,20 @@ async def test_l03_start_reply_reset_peer(fault_env: FaultEnv) -> None:
                 f'L3-start reset_peer (toxicity={L3_START_RESET_TOXICITY}) during '
                 f'{TASK_COUNT}-task start-reply burst (attempt {inject_attempts})',
             )
+            attempt_claim_link = await _prove_claim_link(
+                metrics_client,
+                bound_s=claim_link_bound_s,
+            )
+            if attempt_claim_link.result is ClaimLinkResult.UNPROVEN:
+                attempt_entries.append(
+                    ClaimLinkUnprovenAttempt(
+                        attempt=inject_attempts,
+                        wait_s=attempt_claim_link.wait_s,
+                        failed_passes=attempt_claim_link.failed_passes,
+                        scrape_failures=attempt_claim_link.scrape_failures,
+                    ),
+                )
+                continue
             sent_results = await asyncio.gather(
                 *(
                     fault_l3_start_probe.send_async(
@@ -435,6 +524,7 @@ async def test_l03_start_reply_reset_peer(fault_env: FaultEnv) -> None:
                     except Exception:
                         pass
                 await asyncio.sleep(BURST_POLL_S)
+            orphaned_at_window_end = await _count_orphaned_claimed(batch_uuids)
         finally:
             post_pids = set(
                 list_app_backend_pids(fault_env.direct_db_url, application_name='fault_worker'),
@@ -442,6 +532,10 @@ async def test_l03_start_reply_reset_peer(fault_env: FaultEnv) -> None:
             dropped_backend_pids.update(pre_pids - post_pids)
             t_clear = time.monotonic()
             fault_env.toxiproxy.clear_toxics('worker-pg')
+            if attempt_claim_link.result is ClaimLinkResult.UNPROVEN and (
+                attempt_idx + 1 < L3_START_INJECT_MAX_ATTEMPTS
+            ):
+                await asyncio.sleep(IDLE_POOL_SETTLE_S)
 
         batch_terminal = await wait_tasks_detail(
             instance.app,
@@ -459,6 +553,21 @@ async def test_l03_start_reply_reset_peer(fault_env: FaultEnv) -> None:
                 metrics_scraped = False
 
         running_delta = after_unstarted['running'] - before_unstarted['running']
+        attempt_entries.append(
+            BurstAttempt(
+                attempt=inject_attempts,
+                wait_s=attempt_claim_link.wait_s,
+                failed_passes=attempt_claim_link.failed_passes,
+                scrape_failures=attempt_claim_link.scrape_failures,
+                orphaned_claimed_at_window_end=orphaned_at_window_end,
+                released_from_running=(
+                    after_unstarted['running'] - attempt_start_unstarted['running']
+                ),
+                released_from_claimed=(
+                    after_unstarted['claimed'] - attempt_start_unstarted['claimed']
+                ),
+            ),
+        )
         batch_unstarted_crashed = sum(
             1
             for d in batch_terminal
@@ -592,6 +701,8 @@ async def test_l03_start_reply_reset_peer(fault_env: FaultEnv) -> None:
             'failed': len(failed_details),
             'failed_details': failed_details,
             'inject_attempts': inject_attempts,
+            'claim_link_bound_s': round(claim_link_bound_s, 3),
+            'attempts_detail': [entry.as_metrics() for entry in attempt_entries],
             'reset_toxic_proven': reset_toxic_proven,
             'dropped_backend_count': len(dropped_backend_pids),
             'metrics_scraped': metrics_scraped,

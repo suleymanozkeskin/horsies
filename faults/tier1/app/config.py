@@ -63,6 +63,13 @@ END_SEND_FIRST_WAIT_MS: Final = 500
 END_SEND_LONGEST_WAIT_MS: Final = LIVENESS_PROBE_INTERVAL_MS
 PHASE2_RETRY_BASE_DELAY_S: Final = 0.5
 PHASE2_RETRY_MAX_DELAY_S: Final = 15.0
+# Claim-pass retry schedule mirroring core/src/core/config/resilience.rs (`Default` of
+# `WorkerResilienceConfig`) and core/src/worker/backoff.rs (`RetryBackoff`: the delay of attempt n is
+# min(max, initial * 2^(n-1)) with jitter up to the factor below). The fault app keeps these defaults.
+# Pinned against core/src in faults/tier1/tests_unit/test_claim_link.py.
+CLAIM_RETRY_INITIAL_MS: Final = 500
+CLAIM_RETRY_MAX_MS: Final = 30_000
+CLAIM_RETRY_JITTER_MAX_FACTOR: Final = 1.25
 # Worker stop bounds mirroring core/src/worker/stop_bounds.rs and its referenced modules.
 # Pinned against core/src in faults/tier1/tests_unit/test_rubric_and_invariants.py.
 CANCEL_REQUEST_BOUND_MS: Final = 5_000
