@@ -21,6 +21,14 @@ and there is no migration contract between pre-1.0 versions.
   follows a later frame of its run. New public names: `enter_end_path`,
   `end_path_step`, `EndPathEntry`, `EndPathStep`, `EndPathRefused`.
 
+- **Rust and TypeScript: a result above the frame body bound ends
+  `WORKER_SERIALIZATION_ERROR`.** A result above `MAX_BODY_BYTES` (1 GiB
+  less one byte) ended as a worker failure. Now the task ends with
+  `WORKER_SERIALIZATION_ERROR`, and its error data holds `result_bytes_above`,
+  the bound that the result is above. The value is a lower bound of the size
+  of the result, not its size. A result above the bound is refused before it
+  is read.
+
 - **Rust: the encode of a returned result no longer holds a runtime thread
   of a shared async child.** After an async body returned, the child
   encoded the value, read it back, and wrapped it in the result envelope on

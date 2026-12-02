@@ -896,7 +896,7 @@ impl ChildChannel {
 
     /// Write raw bytes to the child, for tests of the reader rules.
     #[cfg(test)]
-    pub(super) async fn send_raw(&mut self, bytes: &[u8]) -> io::Result<()> {
+    pub(crate) async fn send_raw(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.writer.lock().await.write_all(bytes).await
     }
 }

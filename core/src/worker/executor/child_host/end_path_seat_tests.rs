@@ -21,6 +21,7 @@ use std::time::Instant;
 
 use tokio::sync::{mpsc, Notify};
 
+use super::body_scope::{BodyOutcome, BodyRun, BodyRunKey, BodyScope, BodySpans};
 use super::cancel_tests::{
     async_task, async_work_with_grace, blocking_task, context_with, dispatch, shared_probe,
     shared_run_frame, thread_work, until_the_frames_are_handled, ChildFrames, FRAME_READ_PAUSE,
@@ -283,9 +284,27 @@ where
     F: FnOnce(SeatScript) -> Fut,
     Fut: Future<Output = T>,
 {
+    with_seat_in_scope(task, kind, timeout_ms, BodyScope::NoScope, script).await
+}
+
+/// [`with_seat`] with `scope` as the body scope of the child.
+async fn with_seat_in_scope<T, F, Fut>(
+    task: RegisteredTask,
+    kind: SeatKind,
+    timeout_ms: u64,
+    scope: BodyScope,
+    script: F,
+) -> T
+where
+    F: FnOnce(SeatScript) -> Fut,
+    Fut: Future<Output = T>,
+{
     let pool = migrated_pool().await;
     let (task_id, generation) = seed_claimed(&pool, false).await;
-    let (context, child) = context_with(&pool, task);
+    let (mut context, child) = context_with(&pool, task);
+    Arc::get_mut(&mut context.app)
+        .expect("the app of a new context has no other holder")
+        .body_scope = scope;
     let run = RunRef {
         dispatch: dispatch(1),
         task_id,
@@ -685,4 +704,69 @@ async fn a_lost_claim_in_a_thread_end_path_reports_after_the_end_path_stopped() 
             cause: CancelCause::ClaimLost
         })
     );
+}
+
+/// Records how each body ended: the outcome that the host gives to the close
+/// of the span of the run.
+#[derive(Default)]
+struct RecordedSpanEnds {
+    ends: Mutex<Vec<String>>,
+}
+
+impl RecordedSpanEnds {
+    fn ends(&self) -> Vec<String> {
+        self.ends
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl BodySpans for RecordedSpanEnds {
+    fn open(&self, _run: &BodyRun<'_>) -> tracing::Span {
+        tracing::Span::none()
+    }
+
+    fn close(&self, _run: BodyRunKey, _span: &tracing::Span, end: &BodyOutcome<'_>) {
+        self.ends
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(format!("{end:?}"));
+    }
+}
+
+/// A lost claim during a thread end path: the end of the attempt is the lost
+/// claim. The span of the body closes with `ClaimLost`, once, and the frames
+/// are `cancel_fired`, then the cancelled end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lost_claim_in_a_thread_end_path_ends_the_attempt_with_claim_lost() {
+    let log = EndPathLog::default();
+    let (release, release_receiver) = thread_release();
+    let task = blocking_task(ThreadSeesTheStopInItsEndPath {
+        log: log.clone(),
+        release: release_receiver,
+    });
+    let spans = Arc::new(RecordedSpanEnds::default());
+    let scope = BodyScope::Spans(spans.clone());
+    let entered = log.entered.clone();
+    with_seat_in_scope(
+        task,
+        SeatKind::Thread,
+        600_000,
+        scope,
+        |mut seat| async move {
+            entered.notified().await;
+            seat.cancel(CancelRunCause::ClaimLost).await;
+            until_the_frames_are_handled(&seat.parent, shared_probe()).await;
+            release.send(()).expect("the body waits for the release");
+            assert_eq!(seat.child.next().await, ChildFrame::CancelFired(seat.run));
+            ended_with(
+                seat.child.next().await,
+                seat.run,
+                SeatEnd::Cancelled(CancelledBody::Ran),
+            );
+        },
+    )
+    .await;
+    assert_eq!(spans.ends(), vec!["ClaimLost".to_owned()]);
 }
