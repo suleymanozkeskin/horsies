@@ -77,7 +77,10 @@ pub(crate) const STOP_STEPS_AFTER_BATCHER_CLOSE: Duration = HandlerChildBounds::
 
 /// The longest time a claim pass that runs when the stop is asked takes to
 /// end. The pass reads the stop after each step and runs no later step
-/// (`claim_for_dispatch`), so only the step in flight ends. Built only by
+/// (`claim_for_dispatch`), so only the step in flight ends. It is the bound
+/// of the longest database step of a pass, so the `/livez` turn of the claim
+/// loop allows it before each step
+/// (`crate::worker::claim_pass::EndpointStepTurn`). Built only by
 /// [`ClaimPassBound::of_worker`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ClaimPassBound(Duration);

@@ -40,6 +40,30 @@ and there is no migration contract between pre-1.0 versions.
     process; `horsies upgrade` installs into it) and a line table with no
     row (a process that does not install).
   - A stored stage still refuses at once.
+- **A workflow's recovery count resets after a pass that recovers it
+  (Python, Rust, TypeScript).** A workflow fails with
+  `WORKFLOW_RECOVERY_LIMIT_REACHED` after `workflow_recovery_failure_limit`
+  reaper passes (default 25) in which its recovery raised a persistent
+  error. The count had no reset: a workflow that raised in some passes, was
+  repaired, and raised again much later reached the limit with fewer raises
+  in a row. Now a reaper pass in which a repair of the workflow finished and
+  no repair of it raised a persistent error deletes its count, so only
+  raises in passes with no recovery between them reach the limit. A pass
+  that does not select the workflow, or whose repairs of it raised only
+  transient errors, keeps the count. A workflow that raises on every pass
+  still reaches the limit, also when another of its nodes recovers in the
+  same pass.
+- **A slow claim statement no longer fails the worker liveness probe
+  (Python, Rust, TypeScript).** `GET /livez` answered 503 when one claim
+  pass took longer than 30 seconds. One statement of a pass on a slow
+  database may run to its deadline, one runner heartbeat interval (default
+  30 seconds), plus 10 seconds of cancel grace, and a pass runs up to five
+  such steps. A liveness probe could then restart a worker whose loop was
+  slow, not stuck, and kill its running tasks. Now the loop sets the deadline again before each database
+  step of a pass (the claim, the workflow filter, the two returns of claims
+  and the start check of a capped queue): the bound of the longest step of
+  a pass plus 30 seconds. A step that has not ended by then still turns
+  `/livez` to 503.
 - **An older build of a release line starts beside the newer migrations of
   its line (Python, Rust, TypeScript).** A release that keeps the release
   line may add `Online` migrations. A process of an older build of the same

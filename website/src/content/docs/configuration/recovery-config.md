@@ -99,9 +99,15 @@ intervals after the first pass, which is about 720 seconds.
 - **The count is stored.** It is in `horsies_workflow_recovery_failures`, so a
   worker restart keeps it, and all workers share it. A pass that is lost also
   loses its count, so the bound moves later, never sooner.
-- **The count has no reset, so a later unrelated raise after a repair reaches
-  the limit sooner.** Delete the row of a workflow to start its count again. A
-  row is deleted with its workflow.
+- **A pass that recovers the workflow with no persistent raise resets the
+  count.** At the end of each reaper pass, the count of a workflow is deleted
+  when a repair of it finished in the pass and no repair of it raised a
+  persistent error in the pass. So only persistent raises in passes with no
+  recovery of the workflow between them reach the limit, and a raise after a
+  repair counts from one. A pass that does not select the workflow, or whose
+  repairs of it raised only transient errors, keeps the count. The resume pass
+  resets nothing. To start a count again by hand, delete the row of the
+  workflow. A row is deleted with its workflow.
 - **The resume pass does not count.** It logs the raise, and the reaper counts
   the same candidate.
 
