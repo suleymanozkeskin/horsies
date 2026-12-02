@@ -697,6 +697,7 @@ def build_app_config(
     db_url: str | None = None,
     session_db_url: str | None = None,
     profile_name: str | None = None,
+    pgbouncer_transaction_mode: bool = False,
     pool_pre_ping: bool = True,
     pool_size: int = 5,
     max_overflow: int = 5,
@@ -748,6 +749,7 @@ def build_app_config(
         database = PostgresConfig(
             database_url=SecretStr(resolved_db_url),
             session_database=session_db,
+            pgbouncer_transaction_mode=pgbouncer_transaction_mode,
             pool_pre_ping=pool_pre_ping,
             pool_size=pool_size,
             max_overflow=max_overflow,
@@ -758,6 +760,7 @@ def build_app_config(
         database = PostgresConfig(
             database_url=SecretStr(resolved_db_url),
             session_database=session_db,
+            pgbouncer_transaction_mode=pgbouncer_transaction_mode,
             pool_pre_ping=pool_pre_ping,
             pool_size=pool_size,
             max_overflow=max_overflow,

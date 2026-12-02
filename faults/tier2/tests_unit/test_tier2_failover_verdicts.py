@@ -1274,7 +1274,7 @@ def test_tier2_compose_workflow_manifest_and_readme_contracts() -> None:
     assert 'synchronous_commit=on' in compose_text
     assert compose_text.count('- track_functions=pl') == 2
     assert 'ghcr.io/shopify/toxiproxy:2.12.0@sha256:' in compose_text
-    assert 'pgbouncer:' not in compose_text
+    assert 'docker.io/edoburu/pgbouncer:v1.24.1-p1@sha256:' in compose_text
     assert 'pg_isready -h 127.0.0.1 -p 5432' in compose_text
 
     primary_init_text = (REPO_ROOT / 'faults' / 'tier2' / 'postgres' / 'primary-init.sh').read_text(
