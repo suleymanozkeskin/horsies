@@ -60,6 +60,25 @@ and there is no migration contract between pre-1.0 versions.
   the round trip of a commit to the standby, or the worker holds the end and
   sends it again until one send commits with the wait complete or the
   end-write span ends.
+- **Core (Linux): every child process of a worker raises its own
+  `oom_score_adj` to 1000 before its program runs, so an out-of-memory kill
+  takes a child before the worker.** Each task child of each mode and
+  client, the preload parent and the handler child write
+  `/proc/self/oom_score_adj` in the forked process, before `exec`. A child
+  that the preload parent forks inherits the value. The worker process keeps
+  its own value. The kernel adds `oom_score_adj / 1000` of the usable memory
+  to the memory use of each process when it picks a victim, so 1000 ranks
+  every child above the worker, whatever their sizes; among the children,
+  the largest still goes first. One out-of-memory event can kill a second
+  process when the first victim leaves the process list of its cgroup before
+  its memory is free; that second victim is another child, never the
+  worker. A child whose write fails runs on with the value of the worker,
+  and the worker logs the first such child once, as a warning that starts
+  with `Child pid=`. Other platforms have no `oom_score_adj` and do not
+  change. Deployment: give the worker a memory limit of its own; under
+  systemd set `OOMPolicy=continue`; on Kubernetes nodes with cgroup v2 set
+  `singleProcessOOMKill: true` in the kubelet configuration, else one kill
+  ends every process of the container.
 
 - **Core: a claim counts the children and seats that are taken on the
   worker, and never takes a task that a child of the worker runs or may
