@@ -113,6 +113,7 @@ fn request(config: &ClaimerConfig, worker_id: &str) -> ClaimPassRequest {
         cluster_wide_cap: config.cluster_wide_cap,
         claim_lease_ms: NonZeroU32::new(60_000).expect("positive lease"),
         skipped_task_names: crate::broker::claims::SkippedTaskNames::none(),
+        local_taken: crate::broker::claims::LocalTaken::none(),
     }
 }
 

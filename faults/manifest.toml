@@ -437,11 +437,11 @@ note = "Planned fault row L46 (gha host) not built yet"
 cell = "crash-at-most-once/check-text"
 guarantee = "crash-at-most-once"
 client = "python"
-runner = "missing"
-id = "py-unit:"
+runner = "pytest"
+id = "clients/python/tests/unit/test_crash_rule.py::TestAppCrashRules::test_the_rules_follow_each_task_retry_policy_in_name_order"
 requires = []
-kind = "SUITE-GAP"
-note = "Missing suite proof planned in py-unit:"
+kind = "LINK"
+
 
 [[entry]]
 cell = "crash-at-most-once/check-text"
@@ -725,11 +725,21 @@ note = "Direct worker docker network disconnect with server keepalive off/on; pr
 cell = "no-overlapping-attempts/peer-threshold"
 guarantee = "no-overlapping-attempts"
 client = "python"
-runner = "missing"
-id = "L18"
+runner = "harness-row"
+id = "L18-immediate"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L18 (gha host) not built yet"
+note = "Linux Docker Compose direct-DB LOCK TABLE horsies_heartbeats IN EXCLUSIVE MODE held in (peer_stale, owner_W) with mismatched running_stale_threshold_ms (peer 40s/120s vs owner 120s/300s): proves peer recovers no-grace ISOLATED task (running_failed >= 1), owner stays alive without failing closed (0 restarts, /livez head+tail and /livez+/readyz 200 after, follow-up OK), kills old child at once after unlock (ClaimLost/InHistory, <= derived D + slack), and attempt-1 history is unchanged"
+
+[[entry]]
+cell = "no-overlapping-attempts/peer-threshold"
+guarantee = "no-overlapping-attempts"
+client = "python"
+runner = "harness-row"
+id = "L18-grace"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Linux Docker Compose direct-DB LOCK TABLE horsies_heartbeats IN EXCLUSIVE MODE held in (peer_stale, owner_W) with mismatched running_stale_threshold_ms (peer 40s/120s vs owner 120s/300s): proves peer recovers 2s-grace retryable ISOLATED task (running_retried >= 1), continuous public claim/attempt sampling catches any owner over-claim of attempt 2 as RED on both fast and default-bounds, owner delivers CancelCause.CLAIM_LOST and kills ignoring child inside derived grace bounds with bounded overlap (first_gone - attempt2_started_at <= derived overlap bound), and attempt 1 wrote nothing"
 
 [[entry]]
 cell = "no-overlapping-attempts/db-clock-forward"
@@ -2249,11 +2259,78 @@ note = "Planned fault row L35 (gha host) not built yet"
 cell = "send-in/logic"
 guarantee = "send-in"
 client = "python"
-runner = "missing"
-id = "py-int:"
-requires = []
-kind = "SUITE-GAP"
-note = "Missing suite proof planned in py-int:"
+runner = "pytest"
+id = "clients/python/tests/integration/test_send_in_caller_transaction.py::test_a_committed_send_is_its_task"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "send-in/logic"
+guarantee = "send-in"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_send_in_caller_transaction.py::test_a_rolled_back_send_leaves_nothing"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "send-in/logic"
+guarantee = "send-in"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_send_in_caller_transaction.py::test_a_key_conflict_is_refused_at_the_call_and_the_transaction_commits"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "send-in/logic"
+guarantee = "send-in"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_send_in_caller_transaction.py::test_a_serialization_failure_retries_the_whole_transaction"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "send-in/logic"
+guarantee = "send-in"
+client = "rust"
+runner = "cargo"
+id = "horsies --exact a_rolled_back_send_leaves_nothing"
+cargo_target = "send_in_caller_transaction"
+cargo_features = ["sqlx", "tokio-postgres"]
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "send-in/logic"
+guarantee = "send-in"
+client = "rust"
+runner = "cargo"
+id = "horsies --exact a_repeatable_read_send_after_another_commit_of_its_key_retries_the_whole_transaction"
+cargo_target = "send_in_caller_transaction"
+cargo_features = ["sqlx", "tokio-postgres"]
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "send-in/logic"
+guarantee = "send-in"
+client = "typescript"
+runner = "ts-unit"
+id = "clients/typescript/tests/runtime/native/send-in-drivers.test.ts::pg: a rolled back send leaves no record, and its answer is commandNotRecorded"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
+
+[[entry]]
+cell = "send-in/logic"
+guarantee = "send-in"
+client = "typescript"
+runner = "ts-unit"
+id = "clients/typescript/tests/runtime/native/send-in-drivers.test.ts::pg: a committed send is Queued, and its answer is commandApplied taskEnqueued"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
+
 
 # === rerun-in-caller-tx ===
 
@@ -2293,11 +2370,20 @@ kind = "LINK"
 cell = "rerun-in-caller-tx/commit-rollback"
 guarantee = "rerun-in-caller-tx"
 client = "python"
-runner = "missing"
-id = "clients/python/tests/integration/test_task_history_rerun.py"
-requires = []
-kind = "SUITE-GAP"
-note = "Add commit-and-rollback caller transaction test in Python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_rerun_in_caller_transaction.py::test_a_committed_rerun_is_its_task_with_its_lineage"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "rerun-in-caller-tx/commit-rollback"
+guarantee = "rerun-in-caller-tx"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_rerun_in_caller_transaction.py::test_a_rolled_back_rerun_leaves_nothing"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
 
 [[entry]]
 cell = "rerun-in-caller-tx/typescript-db"
