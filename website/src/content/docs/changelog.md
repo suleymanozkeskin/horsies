@@ -42,6 +42,277 @@ there is no migration contract between pre-1.0 versions.
   for code that builds the request. The claim pass of the Python binding
   sends `LocalTaken::none()`.
 
+- **One schema install call (Python, Rust, TypeScript). Breaking: the Rust
+  database ping no longer installs the schema,
+  `PostgresBroker.ensure_schema_initialized` is removed, and two new error
+  variants widen the database error types.**
+  `app.install_schema()` and `await app.install_schema_async()` (Python),
+  `app.install_schema().await` and `app.blocking().install_schema()` (Rust),
+  `await app.installSchema()` (TypeScript)
+  run the schema step of the app's handle now: the step that the first send
+  runs otherwise (the core call `CoreConnection::install_schema`). Call it
+  once at process start, before the first send. In
+  `MIGRATE_AND_VALIDATE` it reads the stored release line, applies the
+  pending migrations of the build, settles the build's line on an empty
+  database, records or checks the client family and runs the coverage pass,
+  and answers `SchemaInstalled(version)` (Rust
+  `SchemaInstall::Installed { version }`). In `OBSERVE_ONLY` and
+  `ASSUME_INITIALIZED` it reads the release line only and answers
+  `SchemaInstallNotRun()` (Rust `SchemaInstall::NotRun`). It never advances
+  the release line. A success is kept for the handle; a failure is not. A
+  refusal of the stored release line is its own failure class, not
+  `SCHEMA_INIT_FAILED`: `RELEASE_LINE_NOT_YET_ADVANCED`
+  (`DatabaseReleaseLineNotYetAdvanced`, retryable: run `horsies upgrade`
+  with the build), the new `RELEASE_LINE_NEWER` (`DatabaseReleaseLineNewer`,
+  with `stored` and `own_line`, not retryable) and the new
+  `RELEASE_LINE_SUPERSEDED` (`DatabaseReleaseLineSuperseded`, with
+  `own_line` and `to_line`, not retryable). Every other failure is
+  `SCHEMA_INIT_FAILED`. Python: the failure union is
+  `DatabaseSchemaInstallError`, the answer union `SchemaInstall`; the sync
+  form answers `ASYNC_CONTEXT` on a thread that runs an event loop. Rust:
+  the failure is `DatabaseOperationError`. TypeScript: the answer is
+  `SchemaInstall` (`{ kind: "installed", version }` or
+  `{ kind: "notRun" }`), the failure union `InstallSchemaError`
+  (`releaseLineNotYetAdvanced`, `releaseLineNewer`, `releaseLineSuperseded`
+  with `ownLine` and `toLine`, `schemaInitFailed`, and `seatRelayFull` in a
+  `SHARED_THREAD` body, where the call goes through the seat relay).
+  `horsies scheduler` installs in the core start of the scheduler
+  (`SchedulerService::start_with_retries`, the same schema step), which
+  retries a retryable failure.
+  Breaking: Rust `Horsies::ping_database` connects and runs one `SELECT 1`,
+  with no release line read and no schema statement; code that used it to
+  install the schema calls `install_schema`. Python
+  `PostgresBroker.ensure_schema_initialized` is removed, with no
+  replacement on the broker: call `app.install_schema_async()`. Breaking:
+  the new variants widen closed types, so an exhaustive `match` on them
+  needs the new arms: in Python, `DatabaseErrorCode` (`RELEASE_LINE_NEWER`,
+  `RELEASE_LINE_SUPERSEDED`) and the unions `DatabaseCoreError` and
+  `DatabaseOperationError` (`DatabaseReleaseLineNewer`,
+  `DatabaseReleaseLineSuperseded`); in Rust, `DatabaseErrorCode` and
+  `DatabaseOperationError` (`ReleaseLineNewer`, `ReleaseLineSuperseded`);
+  in TypeScript, `DatabaseErrorCode` (`RELEASE_LINE_NEWER`,
+  `RELEASE_LINE_SUPERSEDED`).
+  A send and a workflow start keep `RELEASE_LINE_ADVANCED` for both states
+  that the install call names `RELEASE_LINE_NEWER` and
+  `RELEASE_LINE_SUPERSEDED`.
+
+- **Breaking: a database failover heals itself (Python, Rust,
+  TypeScript).** Breaking in each client: a URL with no
+  `target_session_attrs` connects only to a server that takes writes; three
+  SQLSTATEs become retryable, with the changes of behaviour below; a move
+  into a detached history leaf answers `55H01`.
+  - Breaking: `read_only_sql_transaction` (25006, a standby or a demoted
+    primary during a failover), `idle_in_transaction_session_timeout`
+    (25P03) and `io_error` (58030) are transient in every catalog, from one
+    table in the core. Before, only the start of a claimed task read 25006
+    as transient, and every other path read the three codes as permanent.
+    - Breaking: `retryable` (Python, TypeScript) and `is_retryable()`
+      (Rust) are true for them.
+    - Breaking: the `retry` of a statement failure of a send or a rerun in
+      the caller's transaction is `WHOLE_TRANSACTION` for them (it was
+      `DRIVER_RULE`). After 25006, close that connection before the retry:
+      the caller's pool keeps it, and the retry must reach the horsies
+      primary. A transaction that the caller opened `READ ONLY`, or one on a
+      replica, meets 25006 at every retry.
+    - Breaking: the monitoring routes answer 503 for them (it was 500).
+    - Breaking: a claim pass that meets one of them backs off; before, the
+      worker stopped and exited.
+    - The worker sends the end of a task again within its end-write span
+      (before, the end stopped its sends), a schedule fire keeps the
+      schedule due (before, it skipped its slot), workflow recovery does not
+      count the failure, and the start of a claimed task is unconfirmed and
+      not charged.
+  - A pooled connection that answers 25006 is closed, not handed out again.
+  - Breaking: a process that writes asks for `read-write` when its URL has
+    no `target_session_attrs`: every app handle whatever its schema mode,
+    every worker, scheduler and worker child, and `horsies upgrade`,
+    `horsies installation reset` and `check --live`. The driver reads
+    `SHOW transaction_read_only` once per new connection, refuses a standby
+    or a primary whose transactions are read-only with a transient connect
+    failure, and tries the next host of the URL. The `horsies web` and
+    `horsies metrics` commands of the three clients connect to the first
+    host that answers, as before, so a read replica still serves them. A
+    value in the URL is kept; `target_session_attrs=any` connects to the
+    first host that answers. A process that writes refuses
+    `target_session_attrs=read-only` when it loads its URL, with a permanent
+    error. Rust: `ConnectionSettings::target_session` returns the new
+    `TargetSessionParameter` (`NotGiven` or `Given(TargetSession)`),
+    `ConnectPlan::load` takes the new `ConnectPurpose` (`Writes` or
+    `MonitoringReads`), `PoolProfile` has the new variant `Monitoring`, and
+    `ConnectPlanError` has the new variant `ReadOnlyTargetForWrites`.
+  - The probe of the worker liveness lock and the probe of the listener read
+    whether the server of their session takes writes
+    (`pg_is_in_recovery()` and `transaction_read_only`). A server that takes
+    none is a lost session: the worker takes its lock again on a new
+    connection, and the listener connects again (each subscriber reads a
+    gap). The listener of `horsies web` follows its pools: only a standby
+    makes it connect again.
+  - Breaking: migration 1023: `horsies_require_history_leaf` refuses a move
+    to history whose leaf is detached, or whose detach is pending, with
+    `55H01` (history leaf missing, retryable) before the insert. Partition
+    routing refused such a row with `23514` (permanent).
+  - A refused login (`28000`, `28P01`) stays permanent: a process reads its
+    password and TLS files once, at its start. A worker and a scheduler end,
+    and their supervisor starts them again with the rotated secret; a
+    producer in an application server returns the permanent error to its
+    callers and runs on until its own restart.
+
+- **Core: a worker start no longer gives up on a fault that can clear.**
+  The 30 s limit of a start attempt now applies only to the checks that
+  run no DDL: the client family read, and the release line read of a
+  handle that installs no schema. The schema install has no limit of the
+  start: each of its steps keeps its own (the install lock wait of 300 s,
+  the lock wait of each migration, the deadline of each statement other
+  than the migration text), and a migration or an index build runs as long
+  as it needs. A concurrent index build also waits, with no limit, for
+  every older transaction of other sessions. Before, a migration longer
+  than 30 s was cut and tried again at each attempt. A stop request during
+  a start attempt now ends the start at once. When the stop cuts a running
+  schema change, the worker sends a cancel request (within 5 s), so the
+  server ends the statement, rolls back the migration and releases the
+  install lock; the next install replaces an index build that the stop
+  cut. The message of `WorkerError::StartTimedOut` is now
+  `a worker start check did not finish within ...` (before:
+  `worker start attempt did not finish within ...`). A heartbeat
+  partition whose lock another session holds at the start is tried again
+  with the start backoff (the log line
+  `Worker start waits for the heartbeat leaf ...`), and a database error
+  while the start creates a heartbeat partition follows its own retry
+  rule. Before, both refused the start as a config error (exit 1). Only a
+  conflict between the partition catalog and the tables still refuses the
+  start. A heartbeat partition that stays locked past the retry budget
+  ends the start with the new `WorkerError::HeartbeatLeafBusy` (boot cause
+  `DATABASE_UNAVAILABLE`). An install whose connection lost the install
+  lock (`InstallLockFailure::OwnershipLost`) is now retryable, also for a
+  send (`ENQUEUE_FAILED` with `retryable` true): each migration commits
+  with its record, so the next install runs only what did not commit.
+
+- **Core: a child whose connection pool setup fails, or that is not ready
+  in time, takes only its slot down after the first start while another
+  child of the same execution class serves (breaking).** Such a slot takes
+  no task and boots again after the slot-down wait (1 s, doubling, at most
+  60 s). The worker and its other slots go on, and these failures no
+  longer count toward the three boot attempts. At the first start, and
+  when only children of another execution class serve (their pool
+  settings differ), both causes still count, and the third failure stops
+  the worker as before. A down slot can now hold the causes
+  `ChildPoolSetupFailed` and `NotReadyInTime`: `ClearableBootCause` gains
+  both variants (Python: `ChildPoolSetupFailed()` and the new
+  `NotReadyInTime()`, both exported from `horsies`; TypeScript:
+  `{ kind: "childPoolSetupFailed" }` and `{ kind: "notReadyInTime" }`);
+  the Python `ModelBootCause` gains `NotReadyInTime`; the `slots_down`
+  column stores them as `child_pool_setup_failed` and `not_ready_in_time`;
+  the `SlotDown` event carries them as `SlotDownCause` variants, and the
+  event contract version is 14. A match on `ClearableBootCause`,
+  `ModelBootCause` or `SlotDownCause` needs the new arms.
+
+- **Scheduler: the start retries a database error that can clear
+  (breaking for the core, Python and Rust APIs).** The scheduler command
+  of the Python, Rust and TypeScript clients starts through one core
+  function, `SchedulerService::start_with_retries`. It first checks the
+  schedules with no database call, so a refused schedule now ends the
+  start before the connect, and a scheduler with no schedule connects to
+  nothing. Then it connects, installs the schema, checks the client family
+  and writes the state rows of new and changed schedules. One rule applies
+  to every step: an attempt that fails with an error that can clear is
+  tried again after the backoff of the `resilience` section
+  (`database_retry_initial_ms`, `database_retry_max_ms`,
+  `database_retry_max_attempts`; no limit by default), with one error line
+  per try. A database that does not admit this build's release line yet
+  is such an error: the scheduler waits until the advance to its line
+  settles, as the Python command did before. An error that does not clear
+  (a newer release line, or an advance away from this build's line among
+  them), or the last error after the budget, ends the start with exit 1.
+  A stop signal during the start exits 0; the stop writes no state. A
+  failed read or write of the state rows at start is now an error of the
+  start; before, it was logged and the start went on. A state write whose
+  outcome is unknown may have committed; the next try reads the rows
+  again. Before, the Rust and TypeScript commands exited 1 at the first
+  failed connect, and the Python command retried only the schema install.
+  The programmatic calls change the same way: Python `Scheduler.start()`
+  and `Scheduler.run_forever()`, Rust `PreparedScheduler::run` (and
+  `Horsies::run_scheduler`), and TypeScript `runScheduler` now wait
+  through a database outage (no limit by default) instead of returning
+  `StartFailed` with `retryable` true at once. The scheduler manifest has
+  the new member `resilience` (the resilience section of the app config,
+  in the form of the worker manifest); `SchedulerStartError` has the new
+  variants `Connect` and `ScheduleSync` and the method `is_retryable`;
+  `SchedulerStartEnd` is new; `CoreScheduler.start_async` answers
+  `SchedulerStopped` when a stop request ends the start.
+
+- **Release line: an abandoned advance recovers by itself (core, Python,
+  Rust).** A worker of the older line that restarts while an advance request
+  of its line has no holder (the `horsies upgrade` run ended) is refused as
+  superseded (exit 82) and records the first read that found no holder
+  (`holder_free_seen_at`, on the database clock). Once 10 minutes passed
+  from that read with no holder, a restarting worker withdraws the request
+  and starts; a run of `horsies upgrade` that holds the request again, or a
+  read that finds a live holder, clears the record, so only a span with no
+  holder counts. Supervisors restart a worker that exits 82 with backoff.
+  New `horsies upgrade --withdraw` (Python, Rust; core
+  `PostgresBroker::withdraw_advance`, report `withdraw_report`, outcome
+  `AdvanceWithdrawn` and error `WithdrawError`, re-exported by the Rust
+  client) withdraws a request that no running `horsies upgrade` holds at
+  once, with the outcome `WITHDRAWN`, or refuses with `NOT_REQUESTED`, `ADVANCE_IN_PROGRESS`,
+  `MIGRATION_STARTED`, `LINE_CHANGED`, `POOL_SETTINGS_REFUSED`,
+  `DATABASE_UNAVAILABLE` or `ROW_DECODE` (exit 1). A run of `horsies upgrade`
+  never withdraws its own request. A worker of the newer line whose start
+  finds `MIGRATING` to its own line with no holder finishes the advance under
+  the advance holder lock and the install lock: the rest of the chain, or
+  the settle alone when no migration is pending; then, as a worker that
+  finds the advance already settled, it runs its own install (the client
+  family check and the pending migrations of the line). `ADVANCE_IN_PROGRESS`
+  names any session that holds the advance: a running `horsies upgrade`, or
+  a worker that finishes it. A statement of an advance migration that the
+  server refuses with a permanent SQLSTATE is recorded on the release
+  line (`migration_failed_at`, `migration_failed_version`,
+  `migration_failed_sqlstate`, `migration_failure`); while it is recorded,
+  no worker tries the advance again (the start is refused as
+  `RELEASE_LINE_NOT_YET_ADVANCED`, exit 1), `horsies upgrade` still tries it,
+  and its settle clears the record. Migration 1024 adds the five columns,
+  the CHECK `horsies_release_line_advance_records` (`NOT VALID`) and the
+  functions `horsies_release_line_records`,
+  `horsies_withdraw_abandoned_line_advance` and
+  `horsies_record_line_migration_failure`, and replaces
+  `horsies_request_line_advance`, `horsies_begin_line_migration`,
+  `horsies_settle_line_advance` and `horsies_withdraw_line_advance` in place;
+  migration 1025 validates the CHECK. Both are `Online`.
+
+- **Worker: one fault gives one exit code.** The fail-closed exits of a
+  worker have a fixed order: 82 (the database moved past the worker's
+  release line) before 79 (the liveness lock not held past its regain bound
+  with a task held) before 1 or 77 (the runner heartbeats). The runner
+  heartbeat watchdog reads the decision of the liveness watchdog before it
+  closes the registry of held tasks, and ends the process with 82 or 79 when
+  that decision gives one; during its 120 s grace the liveness watchdog
+  still ends the process with 82 or 79. A worker that holds no task never
+  exits 79. The log line of an exit 79 names both `unconfirmed_s` and
+  `uncovered_s` (or `runner_beats = "not started"`). The process exits once,
+  with the code of the first exit: a second watchdog that ends it at the
+  same time runs no second host drain, and past 3 s ends the process itself
+  with that first code.
+
+- **Breaking: the mint failure of a plain rerun is `ValidationFailed`.** A
+  rerun in the app's transaction whose new task id cannot be minted fails
+  with `RerunError::ValidationFailed { message, cause }`, the name of a send
+  and of a rerun in the caller's transaction for the same failure, in place
+  of `RerunError::Identity`; the rerun code `ID_MINT_REFUSED` is replaced by
+  `VALIDATION_FAILED` (Python `RerunErrorCode.VALIDATION_FAILED`).
+
+- **Breaking (TypeScript): the mint failure of a plain rerun is
+  `RerunValidationFailed`.** The rerun refusal `RerunIdMintRefused`
+  (`kind: "idMintRefused"`, `code: "ID_MINT_REFUSED"`) is replaced by
+  `RerunValidationFailed` (`kind: "validationFailed"`,
+  `code: "VALIDATION_FAILED"`) in `RerunStepRefused`.
+
+- **TypeScript: `<entry> upgrade --withdraw`.** The command withdraws an
+  advance request that no running `upgrade` holds, at once: the outcome
+  `WITHDRAWN` ends with exit code 0, and `NOT_REQUESTED`,
+  `ADVANCE_IN_PROGRESS`, `MIGRATION_STARTED`, `LINE_CHANGED`,
+  `POOL_SETTINGS_REFUSED`, `DATABASE_UNAVAILABLE`, `ROW_DECODE` and
+  `CONNECT_FAILED` end with exit code 1 and write nothing. The report text is
+  the core's, as in Python and Rust.
+
 - **Breaking (TypeScript): a superseded worker run is an orderly end, not
   an error.** The run of `<entry> worker` returns `ok` with
   `{ kind: "superseded", toLine, reason, exitCode }` next to

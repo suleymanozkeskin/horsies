@@ -22,6 +22,10 @@ __all__ = [
     'ScheduleActivationDisabled',
     'ScheduleActivation',
     'ScheduleManifest',
+    'RetryAttemptLimitAttempts',
+    'RetryAttemptLimitNoLimit',
+    'RetryAttemptLimit',
+    'ResilienceManifest',
     'SchedulerManifest',
     'dump_scheduler_manifest',
     'MANIFEST_VERSION',
@@ -29,6 +33,14 @@ __all__ = [
     'QUEUE_PRIORITY_MAX',
     'MAX_CATCH_UP_RUNS_MIN',
     'MAX_CATCH_UP_RUNS_MAX',
+    'RETRY_ATTEMPTS_MIN',
+    'RETRY_ATTEMPTS_MAX',
+    'RETRY_INITIAL_MS_MIN',
+    'RETRY_INITIAL_MS_MAX',
+    'RETRY_MAX_MS_MIN',
+    'RETRY_MAX_MS_MAX',
+    'POLL_INTERVAL_MS_MIN',
+    'POLL_INTERVAL_MS_MAX',
     'MANIFEST_VERSION_MIN',
     'MANIFEST_VERSION_MAX',
     'CHECK_INTERVAL_SECONDS_MIN',
@@ -43,6 +55,18 @@ QUEUE_PRIORITY_MAX: Final = 100
 
 MAX_CATCH_UP_RUNS_MIN: Final = 1
 MAX_CATCH_UP_RUNS_MAX: Final = 10000
+
+RETRY_ATTEMPTS_MIN: Final = 1
+RETRY_ATTEMPTS_MAX: Final = 10000
+
+RETRY_INITIAL_MS_MIN: Final = 100
+RETRY_INITIAL_MS_MAX: Final = 60000
+
+RETRY_MAX_MS_MIN: Final = 500
+RETRY_MAX_MS_MAX: Final = 300000
+
+POLL_INTERVAL_MS_MIN: Final = 1000
+POLL_INTERVAL_MS_MAX: Final = 300000
 
 MANIFEST_VERSION_MIN: Final = 1
 MANIFEST_VERSION_MAX: Final = 1
@@ -146,6 +170,39 @@ class ScheduleManifest:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class RetryAttemptLimitAttempts:
+    """At most `attempts` attempts."""
+
+    kind: Literal['ATTEMPTS'] = 'ATTEMPTS'
+
+    attempts: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RetryAttemptLimitNoLimit:
+    """No limit on the attempts."""
+
+    kind: Literal['NO_LIMIT'] = 'NO_LIMIT'
+
+
+type RetryAttemptLimit = RetryAttemptLimitAttempts | RetryAttemptLimitNoLimit
+"""How often the backoff after a database error tries again."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ResilienceManifest:
+    """Retry and backoff after database errors, and the poll interval."""
+
+    database_retry_initial_ms: int
+
+    database_retry_max_ms: int
+
+    database_retry_max_attempts: RetryAttemptLimit
+
+    notify_poll_interval_ms: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class SchedulerManifest:
     """The manifest of a scheduler process."""
 
@@ -159,6 +216,12 @@ class SchedulerManifest:
 
     check_interval_seconds: int
     """The wait between two ticks."""
+
+    resilience: ResilienceManifest
+    """The backoff of the scheduler start after a database error that can
+    clear: the resilience section of the app config, with the rule of
+    the worker start.
+    """
 
     schedules: tuple[ScheduleManifest, ...]
     """Every configured schedule, in the order of the config."""

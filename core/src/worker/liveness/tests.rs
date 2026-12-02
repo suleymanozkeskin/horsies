@@ -183,7 +183,7 @@ fn test_record() -> LivenessRecord {
 }
 
 /// Held ends of a test: 4 ends and a budget of 1 MiB, telemetry off.
-fn test_held_ends() -> HeldEnds {
+pub(super) fn test_held_ends() -> HeldEnds {
     HeldEnds::new(
         HeldEndsCapacity::of_count(std::num::NonZeroUsize::new(4).expect("four")),
         crate::core::config::ResolvedHeldResults::Budget(
@@ -392,6 +392,101 @@ fn the_watch_fails_closed_only_past_the_bound_with_a_task_at_risk() {
     );
 }
 
+/// The fixed order of the fail-closed exits: a database past the worker's
+/// line decides exit 82 before a lock lost with a task held decides exit
+/// 79; an idle worker past the regain bound runs on (never 79), and a lock
+/// confirmed within the bound decides nothing.
+#[test]
+fn the_decision_puts_the_line_before_the_lock_and_needs_a_held_task_for_79() {
+    let bound = Duration::from_secs(1);
+    let past = Duration::from_secs(5);
+    let now = Instant::now;
+
+    let ends = test_held_ends();
+    let _ticket = hold_end(&ends, 1);
+    let lost_with_task = LivenessExitFacts::lock_lost_for_test(
+        past,
+        bound,
+        HeldWork {
+            dispatches: LiveDispatches::default(),
+            ends,
+        },
+    );
+    match lost_with_task.decide(now()) {
+        WatchDecision::LockLost { unconfirmed, .. } => assert!(unconfirmed >= past),
+        other => panic!("expected LockLost, got {other:?}"),
+    }
+
+    let advanced = crate::broker::release_line::ReleaseLine::from_stored(
+        crate::broker::release_line::RELEASE_LINE.as_sql() + 1,
+    )
+    .expect("a line above this build's line");
+    lost_with_task
+        .line_for_test()
+        .note(LineStage::Settled { line: advanced });
+    assert_eq!(
+        lost_with_task.decide(now()),
+        WatchDecision::Superseded {
+            stored: LineStage::Settled { line: advanced },
+        },
+    );
+
+    let idle = LivenessExitFacts::lock_lost_for_test(past, bound, no_held_work());
+    match idle.decide(now()) {
+        WatchDecision::PastBoundRunOn { unconfirmed, .. } => assert!(unconfirmed >= past),
+        other => panic!("an idle worker never exits 79; got {other:?}"),
+    }
+
+    let within = LivenessExitFacts::without_exits_for_test(no_held_work());
+    assert_eq!(within.decide(now()), WatchDecision::WithinBound);
+}
+
+/// The log line of the exit 79 names the time without a confirmed lock and,
+/// once the runner beats started, the time without a covered beat pass
+/// (`uncovered_s`); before that it says `runner_beats = "not started"`.
+#[test]
+fn the_exit_79_line_names_both_clocks_or_that_the_beats_have_not_started() {
+    let capture = crate::test_support::LogCapture::new();
+    let _guard = capture.set_default();
+    let facts = LivenessExitFacts::lock_lost_for_test(
+        Duration::from_secs(5),
+        Duration::from_secs(1),
+        no_held_work(),
+    );
+    let line_start = "worker failed closed: its liveness lock is not held past its regain bound";
+
+    log_lock_lost(&facts, Duration::from_secs(5), "a scripted loss");
+    facts.attach_beat_coverage(
+        crate::worker::runner_beats::BeatCoverageView::covered_at_for_test(
+            Instant::now()
+                .checked_sub(Duration::from_secs(3))
+                .expect("the monotonic clock is past the test's span"),
+        ),
+    );
+    log_lock_lost(&facts, Duration::from_secs(5), "a scripted loss");
+
+    let lines = capture.lines_starting(tracing::Level::ERROR, line_start);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    let (before, after) = (&lines[0], &lines[1]);
+    for line in [before, after] {
+        assert_eq!(line.field("exit_code"), Some("79"), "{line:?}");
+        assert_eq!(line.field("unconfirmed_s"), Some("5.0"), "{line:?}");
+    }
+    assert_eq!(
+        before.field("runner_beats"),
+        Some("not started"),
+        "{before:?}"
+    );
+    assert_eq!(before.field("uncovered_s"), None, "{before:?}");
+    let uncovered: f64 = after
+        .field("uncovered_s")
+        .expect("the line names the runner-beat clock")
+        .parse()
+        .expect("a number of seconds");
+    assert!(uncovered >= 3.0, "{uncovered}");
+    assert_eq!(after.field("runner_beats"), None, "{after:?}");
+}
+
 /// The worker fails closed by the same flag with which its peers recover
 /// the RUNNING rows of a gone owner, and the production bounds hold the
 /// probe interval well inside the regain bound.
@@ -486,8 +581,13 @@ fn a_lock_held_elsewhere_confirms_only_while_every_acquisition_is_recorded() {
 fn test_plan(url: &str) -> ConnectPlan {
     let environment = ConnectionEnvironment::isolated();
     let settings = parse_connection_url(url, &environment).expect("the test URL parses");
-    ConnectPlan::load(&settings, &environment, &DEFAULT_SOCKET_SETTINGS)
-        .expect("the test connection plan loads")
+    ConnectPlan::load(
+        &settings,
+        &environment,
+        &DEFAULT_SOCKET_SETTINGS,
+        ConnectPurpose::Writes,
+    )
+    .expect("the test connection plan loads")
 }
 
 /// The body of a probe process: the liveness lock of the worker id that the
@@ -1724,18 +1824,10 @@ fn immediate_exit_probe() {
     let Some(_probe) = std::env::var_os(EXIT_PROBE_ENV) else {
         return;
     };
-    let context = WatchContext {
-        shared: SharedConfirmation::new(Instant::now()),
-        rule: rule(LivenessRecovery::FailClosed),
-        held: no_held_work(),
-        line: LineWatcher::new(
-            crate::broker::release_line::RELEASE_LINE,
-            CancellationToken::new(),
-        ),
-        exit: ProcessExit::Immediate(crate::process_exit::ExitDrain::OutputOnly),
-    };
+    let facts = LivenessExitFacts::without_exits_for_test(no_held_work());
+    let exit = ProcessExit::Immediate(crate::process_exit::ExitDrain::OutputOnly);
     let _watch = std::thread::spawn(move || {
-        fail_closed(&context, Duration::from_secs(60), &Hold::Confirmed);
+        end_lock_lost(&facts, &exit, Duration::from_secs(60), "a scripted loss");
     });
     let until = Instant::now() + WAIT;
     while Instant::now() < until {
@@ -2042,6 +2134,139 @@ async fn a_server_refusal_of_the_line_read_keeps_the_lock_confirmed() {
     let ended = started.running.stop(StopOutcome::Clean).await;
     assert_eq!(ended, LivenessEnd::Released);
     drop(started.holder);
+}
+
+/// A lock statement that only tries an advisory lock and writes nothing: a
+/// session for the probe on a server whose transactions are read-only,
+/// where the take of the liveness lock (which writes its generation) is
+/// refused.
+struct TryLockOnly;
+
+impl LockStatement for TryLockOnly {
+    type Answer = bool;
+
+    fn sql(&self) -> &'static str {
+        "SELECT pg_try_advisory_lock(hashtextextended('horsies-liveness-probe-test', 0)) AS taken"
+    }
+
+    fn parameters(&self) -> Vec<&(dyn tokio_postgres::types::ToSql + Sync)> {
+        Vec::new()
+    }
+
+    fn decode(&self, row: &Row) -> Result<bool, String> {
+        row.try_get("taken").map_err(|error| error.to_string())
+    }
+}
+
+/// `url` with more query parameters.
+fn with_query(url: &str, query: &str) -> String {
+    let separator = if url.contains('?') { '&' } else { '?' };
+    format!("{url}{separator}{query}")
+}
+
+/// The probe of a session whose server takes writes confirms the lock and
+/// reads the stored line. The probe of a session whose server runs
+/// read-only transactions (an old primary that a failover fenced with
+/// `default_transaction_read_only`) is a loss: the lock of that server says
+/// nothing about the primary where the peers look for it.
+#[tokio::test]
+async fn a_probe_of_a_session_whose_server_takes_no_writes_is_a_loss() {
+    let url = migrated_database_url().await;
+
+    let (writable, _taken) = LockSession::open(&test_plan(&url), TryLockOnly)
+        .await
+        .expect("a session on the test server");
+    let confirmed = probe_step(read_probe(&writable).await);
+    assert!(
+        matches!(
+            &confirmed,
+            ProbeStep::Confirmed(Ok(LineStage::Settled { line })) if *line == crate::broker::release_line::RELEASE_LINE
+        ),
+        "{confirmed:?}"
+    );
+    drop(writable);
+
+    let read_only_url = with_query(
+        &url,
+        "target_session_attrs=any&options=-c%20default_transaction_read_only%3Don",
+    );
+    let (read_only, _taken) = LockSession::open(&test_plan(&read_only_url), TryLockOnly)
+        .await
+        .expect("a session with read-only transactions, asked for by the URL");
+    let lost = probe_step(read_probe(&read_only).await);
+    assert!(
+        matches!(
+            &lost,
+            ProbeStep::Lost(cause) if cause.contains("transaction_read_only is on")
+        ),
+        "{lost:?}"
+    );
+}
+
+/// The statement of the liveness probe reads the stage function, whose body
+/// reads no lock table, and names neither the state function (which reads
+/// the advance holder in `pg_locks`) nor `pg_locks`: the probe of every
+/// worker every 5 s scans no lock table.
+#[test]
+fn the_liveness_probe_reads_no_lock_table() {
+    let sql = LIVENESS_PROBE.sql();
+    assert!(sql.contains("horsies_release_line_stage()"), "{sql}");
+    assert!(!sql.contains("horsies_release_line_state"), "{sql}");
+    assert!(!sql.contains("pg_locks"), "{sql}");
+}
+
+/// An answer whose server columns do not decode: whether the server takes
+/// writes is not known, and the server answered, so the lock stays
+/// confirmed and the probe logs an error (`ProbeStep::AnswerUnreadable`);
+/// it is not a loss.
+#[tokio::test]
+async fn a_probe_answer_that_does_not_decode_keeps_the_lock_confirmed() {
+    let url = migrated_database_url().await;
+    let (session, _taken) = LockSession::open(&test_plan(&url), TryLockOnly)
+        .await
+        .expect("a session on the test server");
+    let rows = session
+        .query_within(
+            "unreadable_probe",
+            "SELECT 'maybe'::text AS in_recovery, 'off'::text AS transaction_read_only, \
+             NULL::text AS state, NULL::integer AS settled_line, NULL::integer AS target_line",
+            &[],
+            SESSION_LOCK_STATEMENT_BOUND,
+        )
+        .await;
+
+    let step = probe_step(rows);
+
+    assert!(
+        matches!(
+            &step,
+            ProbeStep::AnswerUnreadable(RowDecodeError::Shape { .. })
+        ),
+        "{step:?}"
+    );
+}
+
+/// A database with no stored release line: the stage function answers no
+/// row, and the probe's all-NULL line columns read as no settled line. The
+/// lock is confirmed.
+#[tokio::test]
+async fn a_probe_of_a_database_with_no_stored_line_reads_no_settled_line() {
+    let pool = migrated_pool().await;
+    let url = migrated_database_url().await;
+    let _deleted = sql::query("DELETE FROM horsies_release_line")
+        .execute(&pool)
+        .await
+        .expect("delete the stored line of the test database");
+    let (session, _taken) = LockSession::open(&test_plan(&url), TryLockOnly)
+        .await
+        .expect("a session on the test server");
+
+    let step = probe_step(read_probe(&session).await);
+
+    assert!(
+        matches!(&step, ProbeStep::Confirmed(Ok(LineStage::NotSettled))),
+        "{step:?}"
+    );
 }
 
 /// A probe that reads a line below the worker's (the line moved back, as

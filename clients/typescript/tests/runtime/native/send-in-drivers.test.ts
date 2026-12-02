@@ -340,21 +340,25 @@ describe("app.sendIn with a database", () => {
   test("postgres.js: a transaction whose connection is destroyed is STATEMENT_FAILED connectionLost, ABORTED, WHOLE_TRANSACTION", async () => {
     const sql = (await postgres())(testDatabaseUrl(), { onnotice: () => undefined });
     const errors: TaskSendInError[] = [];
+    let sent: Promise<void> = Promise.resolve();
 
-    // The callback destroys the connection of its own transaction, so the commit of `sql.begin` fails: the test reads
-    // the error of the send, not the result of `sql.begin`.
+    // The callback destroys the connection of its own transaction, so `sql.begin` fails: the test reads the error of
+    // the send, not the result of `sql.begin`. `sql.begin` can reject as soon as the connection closes, before the
+    // send settles, so the test waits for the send itself.
     await sql
       .begin(async (transactionSql) => {
         await sql.end({ timeout: 0 });
 
-        const outcome = await app.sendIn({ transaction: postgresTransaction(transactionSql), database: "core" }, receipt, {
-          orderId: 15,
-        });
-
-        assert.ok(!outcome.ok, "a send on a destroyed connection fails");
-        errors.push(outcome.error);
+        sent = app
+          .sendIn({ transaction: postgresTransaction(transactionSql), database: "core" }, receipt, { orderId: 15 })
+          .then((outcome) => {
+            assert.ok(!outcome.ok, "a send on a destroyed connection fails");
+            errors.push(outcome.error);
+          });
+        await sent;
       })
       .catch((cause: unknown) => cause);
+    await sent;
 
     const [error] = errors;
 

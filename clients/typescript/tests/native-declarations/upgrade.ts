@@ -9,6 +9,8 @@ export const newUpgradeCancelMatches: SameFunction<typeof Generated.newUpgradeCa
 
 export const runUpgradeMatches: SameFunction<typeof Generated.runUpgrade, UpgradeAddon["runUpgrade"]> = true;
 
+export const withdrawUpgradeMatches: SameFunction<typeof Generated.withdrawUpgrade, UpgradeAddon["withdrawUpgrade"]> = true;
+
 // The class, method by method, and its member set: no method on one side only.
 export const cancelMatches: SameFunction<Generated.UpgradeCancel["cancel"], NativeUpgradeCancel["cancel"]> = true;
 

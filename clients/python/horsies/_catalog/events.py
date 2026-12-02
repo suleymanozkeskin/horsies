@@ -69,6 +69,8 @@ __all__ = [
     'ReplaceReason',
     'SlotDownCauseResourceShortage',
     'SlotDownCauseThreadStartRefused',
+    'SlotDownCauseChildPoolSetupFailed',
+    'SlotDownCauseNotReadyInTime',
     'SlotDownCause',
     'TaskClaimed',
     'ClaimReleased',
@@ -90,7 +92,7 @@ __all__ = [
     'decode_event',
 ]
 
-EVENT_CONTRACT_VERSION: Final = 13
+EVENT_CONTRACT_VERSION: Final = 14
 """The version of the event contract that this module reads."""
 
 
@@ -597,9 +599,25 @@ class SlotDownCauseThreadStartRefused:
     """The OS refused a thread that the child starts at boot."""
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SlotDownCauseChildPoolSetupFailed:
+    """The child could not set up its database connection pool while
+    another child of the worker served.
+    """
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SlotDownCauseNotReadyInTime:
+    """The child sent no ready frame within its ready bound while another
+    child of the worker served.
+    """
+
+
 type SlotDownCause = (
     SlotDownCauseResourceShortage
     | SlotDownCauseThreadStartRefused
+    | SlotDownCauseChildPoolSetupFailed
+    | SlotDownCauseNotReadyInTime
 )
 """Why a slot is down: a boot failure that can clear. The worker boots the
 slot again later.
@@ -1917,6 +1935,10 @@ def _read_slot_down_cause(value: object, at: _At) -> Result[SlotDownCause, Malfo
             return _read_slot_down_cause_resource_shortage(fields, at.inside('ResourceShortage'))
         case 'ThreadStartRefused':
             return _read_slot_down_cause_thread_start_refused(fields, at.inside('ThreadStartRefused'))
+        case 'ChildPoolSetupFailed':
+            return _read_slot_down_cause_child_pool_setup_failed(fields, at.inside('ChildPoolSetupFailed'))
+        case 'NotReadyInTime':
+            return _read_slot_down_cause_not_ready_in_time(fields, at.inside('NotReadyInTime'))
         case _:
             return at.refuse(f'SlotDownCause has no value {tag[:_MAX_REFUSED_NAME_CHARS]!r}')
 
@@ -1950,6 +1972,26 @@ def _read_slot_down_cause_thread_start_refused(fields: list[object], here: _At) 
         case _:
             return here.refuse(f'expected 0 items, found {len(fields)}')
     return Ok(SlotDownCauseThreadStartRefused())
+
+
+def _read_slot_down_cause_child_pool_setup_failed(fields: list[object], here: _At) -> Result[SlotDownCauseChildPoolSetupFailed, MalformedEvent]:
+    """A variant `SlotDownCauseChildPoolSetupFailed` from the items of its fields."""
+    match fields:
+        case []:
+            pass
+        case _:
+            return here.refuse(f'expected 0 items, found {len(fields)}')
+    return Ok(SlotDownCauseChildPoolSetupFailed())
+
+
+def _read_slot_down_cause_not_ready_in_time(fields: list[object], here: _At) -> Result[SlotDownCauseNotReadyInTime, MalformedEvent]:
+    """A variant `SlotDownCauseNotReadyInTime` from the items of its fields."""
+    match fields:
+        case []:
+            pass
+        case _:
+            return here.refuse(f'expected 0 items, found {len(fields)}')
+    return Ok(SlotDownCauseNotReadyInTime())
 
 
 def _read_task_claimed(fields: list[object], here: _At) -> Result[TaskClaimed, MalformedEvent]:

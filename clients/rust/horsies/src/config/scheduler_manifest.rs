@@ -5,7 +5,8 @@
 //! enabled schedule is its pattern text, timezone, catch-up rule and the
 //! send facts of each slot (the task, the queue and its priority, the input
 //! text, the task's options text, the retention class key and the
-//! rerun-input posture).
+//! rerun-input posture). The resilience section of the config gives the
+//! backoff of the start after a database error that can clear.
 //!
 //! The core's scheduler manifest types are built only by its parser, so the
 //! builder writes the JSON document and the parser reads it back: every
@@ -17,7 +18,7 @@ use horsies_core::manifest::ManifestRefused;
 use horsies_core::scheduler_manifest::{
     parse_scheduler_manifest, SchedulerManifest, SCHEDULER_MANIFEST_VERSION,
 };
-use horsies_core::{RegisteredTask, TaskRegistry};
+use horsies_core::{RegisteredTask, TaskRegistry, WorkerResilienceConfig};
 use serde_json::{json, Value};
 
 use crate::registry::{queue_priority, resolve_task_queue};
@@ -66,9 +67,26 @@ pub(crate) fn scheduler_manifest(
         "manifest_version": SCHEDULER_MANIFEST_VERSION,
         "enabled": schedule.enabled,
         "check_interval_seconds": schedule.check_interval_seconds,
+        "resilience": resilience_document(&config.resilience),
         "schedules": schedules,
     });
     parse_scheduler_manifest(&document.to_string()).map_err(ScheduleManifestRefused::Refused)
+}
+
+/// The resilience section of the document, in the form of the worker
+/// manifest's: 0 attempts is no limit. The core's parser checks each bound.
+/// Pure.
+fn resilience_document(resilience: &WorkerResilienceConfig) -> Value {
+    let attempts = match resilience.database_retry_max_attempts {
+        0 => json!({"kind": "NO_LIMIT"}),
+        attempts => json!({"kind": "ATTEMPTS", "attempts": attempts}),
+    };
+    json!({
+        "database_retry_initial_ms": resilience.database_retry_initial_ms,
+        "database_retry_max_ms": resilience.database_retry_max_ms,
+        "database_retry_max_attempts": attempts,
+        "notify_poll_interval_ms": resilience.notify_poll_interval_ms,
+    })
 }
 
 /// One schedule of the document: disabled, or enabled with its send.
@@ -425,6 +443,31 @@ mod tests {
             refused,
             ScheduleManifestRefused::QueueNotAdmitted { position: 0, .. }
         ));
+    }
+
+    /// The resilience section of the config is the backoff of the start:
+    /// 0 attempts is no limit, any other count is that limit.
+    #[test]
+    fn the_resilience_section_of_the_config_is_the_backoff_of_the_start() {
+        let mut config = config();
+        config.resilience.database_retry_initial_ms = 250;
+        config.resilience.database_retry_max_ms = 4_000;
+        config.resilience.database_retry_max_attempts = 0;
+        let schedule = ScheduleConfig::new(vec![nightly()]);
+        let tasks = registry(&config, None);
+        let backoff = scheduler_manifest(&config, &schedule, &tasks)
+            .unwrap()
+            .resilience
+            .to_config();
+        assert_eq!(backoff.database_retry_initial_ms, 250);
+        assert_eq!(backoff.database_retry_max_ms, 4_000);
+        assert_eq!(backoff.database_retry_max_attempts, 0);
+        config.resilience.database_retry_max_attempts = 7;
+        let limited = scheduler_manifest(&config, &schedule, &tasks)
+            .unwrap()
+            .resilience
+            .to_config();
+        assert_eq!(limited.database_retry_max_attempts, 7);
     }
 
     #[test]

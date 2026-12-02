@@ -3,7 +3,8 @@
 //
 // - `sends`: the prepared facts of a send, an enqueue, a task info read (`ProducerCore`).
 // - `facades`: one function of a facade part of the addon (the monitoring and health reads, the cancel, the rerun),
-//   or the database ping of the core handle, with the app's own core handle; the reply is the envelope that it gave.
+//   or the database ping or the schema install of the core handle, with the app's own core handle; the reply is the
+//   envelope that it gave.
 // - `workflows`: a workflow start, restart, read or handle change (`ProducerCore.workflows`).
 // - `sendIn`: the prepare, the row answer and the failure of a send or a rerun in the caller's transaction, the
 //   decision on the first row of a rerun, and the read of a command's answer, on the app's own core handle
@@ -12,7 +13,7 @@
 //   relay of the isolate throws the same class. A defect of the package rejects: the pool gives it to the defect rule.
 
 import { appCoreHandle, type CoreAccess, type ProducerCore, type SendsSeatOperation, type SendsSeatReply } from "../app/core-access.ts";
-import type { FacadesSeatOperation, FacadesSeatReply } from "../monitoring/seat-calls.ts";
+import type { DatabaseHandleCall, FacadesSeatOperation, FacadesSeatReply } from "../monitoring/seat-calls.ts";
 import { cancelAddon, type CancelAddon } from "../native/facades/cancel.ts";
 import { healthAddon, type HealthAddon } from "../native/facades/health.ts";
 import { monitoringReadsAddon, type MonitoringReadsAddon } from "../native/facades/monitoring-reads.ts";
@@ -106,9 +107,21 @@ async function facadesReply(handle: NativeCoreHandle, facades: FacadeAddons, ope
     case "rerun":
       return { envelope: await partCall(facades.rerun(), handle, operation.call) };
     case "database":
-      return { envelope: await handle.pingDatabase() };
+      return { envelope: await databaseReply(handle, operation.call) };
     default:
       return unreachable(operation, "facadesReply");
+  }
+}
+
+/** The envelope of the call `call` of the main thread's core handle `handle` itself. */
+async function databaseReply(handle: NativeCoreHandle, call: DatabaseHandleCall): Promise<FacadesSeatReply["envelope"]> {
+  switch (call.method) {
+    case "pingDatabase":
+      return handle.pingDatabase();
+    case "installSchema":
+      return handle.installSchema();
+    default:
+      return unreachable(call, "databaseReply");
   }
 }
 

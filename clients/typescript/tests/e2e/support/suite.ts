@@ -376,23 +376,19 @@ function readinessTask(readiness: ReadyClass): typeof healthcheck | typeof share
   }
 }
 
-/** Install the schema through the app's core handle, before any worker starts (Rust: the first `ping_database`). */
+/** Install the schema with `app.installSchema()`, before any worker starts (Rust: `install_schema`). */
 async function installSchema(app: Horsies, databaseName: string): Promise<void> {
-  const core = appInternals(app).core;
+  const installed = await app.installSchema();
 
-  if (core.kind !== "addon") {
-    assert.fail(`the app of the test process has no addon core (${core.kind})`);
+  if (!installed.ok) {
+    assert.fail(`install the schema in ${databaseName}: ${installed.error.code}: ${installed.error.message}`);
   }
 
-  const installed = await core.handle.installSchema();
-
-  switch (installed.kind) {
+  switch (installed.value.kind) {
     case "installed":
       return;
     case "notRun":
       assert.fail(`install the schema in ${databaseName}: the schema mode of the app runs no install`);
-    case "failed":
-      assert.fail(`install the schema in ${databaseName}: ${installed.error.class}: ${installed.error.slots.map((slot) => slot.name).join(", ")}`);
   }
 }
 

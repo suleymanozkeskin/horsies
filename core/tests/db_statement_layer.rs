@@ -27,9 +27,9 @@ use uuid::Uuid;
 
 use horsies_core::db::{
     open_connection, parse_connection_url, ChannelName, CheckoutClass, CheckoutFailure,
-    ConnectFailure, ConnectPlan, ConnectionAge, ConnectionEnvironment, CorePool, DatabasePassword,
-    DiscardReason, EnvironmentPassword, FailedTransactionOutcome, HomeDirectory, IdlePing,
-    IsolationLevel, Listener, ListenerClose, NotSentCause, ParameterType, PayloadEvent,
+    ConnectFailure, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment, CorePool,
+    DatabasePassword, DiscardReason, EnvironmentPassword, FailedTransactionOutcome, HomeDirectory,
+    IdlePing, IsolationLevel, Listener, ListenerClose, NotSentCause, ParameterType, PayloadEvent,
     PayloadFilter, PoolPlan, PoolRole, PoolSizing, PooledConnection, QueueCapacity, RefusalCause,
     Reserve, RollbackOutcome, StatementFailure, StatementProtocol, Transience, TypedStatement,
     UnknownOutcomeCause, WakeEvent, WorkDeadline, DEFAULT_SOCKET_SETTINGS,
@@ -120,6 +120,16 @@ const WARN: TypedStatement = TypedStatement::new("stmt_test_warn", "SELECT stmt_
 
 const EVENT_BOUND: Duration = Duration::from_secs(15);
 
+/// The query of a URL whose sessions run read-only transactions
+/// (`default_transaction_read_only`, as on an old primary that a failover
+/// fenced), with no `target_session_attrs`.
+const READ_ONLY_SESSIONS: &str = "options=-c%20default_transaction_read_only%3Don";
+
+/// [`READ_ONLY_SESSIONS`] with `target_session_attrs=any`: the URL asks for
+/// any server, so the connection opens.
+const READ_ONLY_SESSIONS_ANY_TARGET: &str =
+    "target_session_attrs=any&options=-c%20default_transaction_read_only%3Don";
+
 fn test_environment() -> ConnectionEnvironment {
     let password = match std::env::var("PGPASSWORD") {
         Ok(text) if !text.is_empty() => {
@@ -180,10 +190,14 @@ fn with_database(url: &str, database: &str, extra_query: &str) -> String {
 }
 
 fn load_plan(url: &str) -> Arc<ConnectPlan> {
+    load_plan_for(url, ConnectPurpose::Writes)
+}
+
+fn load_plan_for(url: &str, purpose: ConnectPurpose) -> Arc<ConnectPlan> {
     let environment = test_environment();
     let settings = parse_connection_url(url, &environment).expect("test URL parses");
     Arc::new(
-        ConnectPlan::load(&settings, &environment, &DEFAULT_SOCKET_SETTINGS)
+        ConnectPlan::load(&settings, &environment, &DEFAULT_SOCKET_SETTINGS, purpose)
             .expect("test plan loads"),
     )
 }
@@ -443,6 +457,8 @@ async fn a_server_error_is_refused_with_its_class_and_the_connection_stays() {
         for (code, expected) in [
             ("40001", Transience::Transient),
             ("55P03", Transience::Transient),
+            ("58030", Transience::Transient),
+            ("25P03", Transience::Transient),
             ("23505", Transience::Permanent),
             ("22012", Transience::Permanent),
         ] {
@@ -464,6 +480,112 @@ async fn a_server_error_is_refused_with_its_class_and_the_connection_stays() {
         drop(connection);
         pool.close();
     }
+    database.remove().await;
+}
+
+/// A write on a server that takes no writes is refused with
+/// `read_only_sql_transaction` (25006), transient, and the pool discards the
+/// connection: the next checkout opens a new one instead of handing the same
+/// read-only session back. The URL asks for any server
+/// (`target_session_attrs=any`), so the connection opens.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_only_refusal_discards_the_connection() {
+    let database = TestDatabase::create().await;
+    for protocol in [
+        StatementProtocol::PreparedPerConnection,
+        StatementProtocol::UnnamedOnly,
+    ] {
+        let pool = CorePool::new(
+            one_connection_plan(protocol),
+            load_plan(&database.url(READ_ONLY_SESSIONS_ANY_TARGET)),
+        );
+        let mut connection = pool
+            .checkout(CheckoutClass::Reserved)
+            .await
+            .expect("checkout");
+        let first = backend_pid(&mut connection).await;
+        let id: i32 = 7;
+        let label = "read only".to_owned();
+        let failure = connection
+            .execute(
+                &INSERT_ITEM.bind().value(&id).value(&label).finish(),
+                test_deadline(),
+            )
+            .await
+            .expect_err("a read-only transaction refuses the insert");
+        match &failure {
+            StatementFailure::StatementRefused {
+                cause: RefusalCause::Server(error),
+                ..
+            } => assert_eq!(error.code(), &SqlState::READ_ONLY_SQL_TRANSACTION),
+            other => panic!("{protocol:?}: expected StatementRefused 25006, got {other}"),
+        }
+        assert_eq!(failure.transience(), Transience::Transient, "{protocol:?}");
+        assert_discarded(&mut connection).await;
+        drop(connection);
+        let mut next = pool
+            .checkout(CheckoutClass::Reserved)
+            .await
+            .expect("a new connection");
+        assert_ne!(
+            backend_pid(&mut next).await,
+            first,
+            "{protocol:?}: the read-only connection is not handed out again",
+        );
+        drop(next);
+        pool.close();
+    }
+    database.remove().await;
+}
+
+/// A URL with no `target_session_attrs` connects only to a server that takes
+/// writes: a server whose transactions are read-only is refused at connect,
+/// with a transient failure.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_url_without_a_target_refuses_a_server_that_takes_no_writes() {
+    let database = TestDatabase::create().await;
+    let pool = CorePool::new(
+        one_connection_plan(StatementProtocol::PreparedPerConnection),
+        load_plan(&database.url(READ_ONLY_SESSIONS)),
+    );
+    let failure = pool
+        .checkout(CheckoutClass::Reserved)
+        .await
+        .err()
+        .expect("a server that takes no writes is refused");
+    match &failure {
+        CheckoutFailure::ConnectFailed { cause, .. } => assert!(
+            matches!(cause.cause, ConnectFailure::TransportFailed(_)),
+            "{cause}"
+        ),
+        other => panic!("expected ConnectFailed, got {other}"),
+    }
+    assert_eq!(failure.transience(), Transience::Transient);
+    pool.close();
+    database.remove().await;
+}
+
+/// The pools of a monitoring command connect to the first host that
+/// answers when the URL sets no `target_session_attrs`: a server whose
+/// transactions are read-only (a read replica, or a primary that a
+/// read-only role reaches) serves their reads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_monitoring_plan_without_a_target_reads_from_a_server_that_takes_no_writes() {
+    let database = TestDatabase::create().await;
+    let pool = CorePool::new(
+        one_connection_plan(StatementProtocol::PreparedPerConnection),
+        load_plan_for(
+            &database.url(READ_ONLY_SESSIONS),
+            ConnectPurpose::MonitoringReads,
+        ),
+    );
+    let mut connection = pool
+        .checkout(CheckoutClass::Reserved)
+        .await
+        .expect("a monitoring plan connects to a server that takes no writes");
+    let _pid = backend_pid(&mut connection).await;
+    drop(connection);
+    pool.close();
     database.remove().await;
 }
 
@@ -1274,6 +1396,99 @@ async fn the_listener_delivers_payloads_and_a_gap_after_a_reconnect() {
     database.remove().await;
 }
 
+/// A listener whose server takes no writes (here: its session runs
+/// read-only transactions, as on an old primary that a failover fenced)
+/// gets no notification of the primary: the probe after the notification
+/// activity finds it, and the listener connects again. Each subscriber
+/// reads a gap.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_listener_connects_again_when_its_server_takes_no_writes() {
+    let database = TestDatabase::create().await;
+    let listener = Listener::start(load_plan(&database.url(READ_ONLY_SESSIONS_ANY_TARGET)));
+    let pool = database.pool(
+        PoolRole::Main,
+        1,
+        Reserve::NoReserve,
+        StatementProtocol::PreparedPerConnection,
+    );
+    let channel_text = "stmt_read_only_listener".to_owned();
+    let subscription = listener
+        .subscribe_payloads(
+            ChannelName::parse(&channel_text).expect("valid channel"),
+            QueueCapacity::new(16).expect("valid capacity"),
+        )
+        .await
+        .expect("subscribe: a read-only transaction runs LISTEN");
+    notify(&pool, &channel_text, "first").await;
+    assert_eq!(
+        tokio::time::timeout(EVENT_BOUND, subscription.recv())
+            .await
+            .expect("first payload in time"),
+        PayloadEvent::Payload("first".to_owned()),
+    );
+    assert_eq!(
+        tokio::time::timeout(EVENT_BOUND, subscription.recv())
+            .await
+            .expect("the probe after the activity connects again: a gap in time"),
+        PayloadEvent::Gap,
+    );
+    assert_eq!(listener.close().await, ListenerClose::Closed);
+    pool.close();
+    database.remove().await;
+}
+
+/// The listener of a monitoring command follows its pools: on a session
+/// whose transactions are read-only (a primary that a read-only role
+/// reaches), `LISTEN` works, so the probe after the notification activity
+/// keeps the connection. No gap follows; the next payload arrives.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_monitoring_listener_keeps_its_connection_on_a_read_only_session() {
+    let database = TestDatabase::create().await;
+    let listener = Listener::start(load_plan_for(
+        &database.url(READ_ONLY_SESSIONS),
+        ConnectPurpose::MonitoringReads,
+    ));
+    let pool = database.pool(
+        PoolRole::Main,
+        1,
+        Reserve::NoReserve,
+        StatementProtocol::PreparedPerConnection,
+    );
+    let channel_text = "stmt_monitoring_listener".to_owned();
+    let subscription = listener
+        .subscribe_payloads(
+            ChannelName::parse(&channel_text).expect("valid channel"),
+            QueueCapacity::new(16).expect("valid capacity"),
+        )
+        .await
+        .expect("subscribe: a read-only transaction runs LISTEN");
+    notify(&pool, &channel_text, "first").await;
+    assert_eq!(
+        tokio::time::timeout(EVENT_BOUND, subscription.recv())
+            .await
+            .expect("first payload in time"),
+        PayloadEvent::Payload("first".to_owned()),
+    );
+    // The probe runs at least one second after the activity; three seconds
+    // pass more than one probe.
+    assert!(
+        tokio::time::timeout(Duration::from_secs(3), subscription.recv())
+            .await
+            .is_err(),
+        "no gap: the probe keeps the connection",
+    );
+    notify(&pool, &channel_text, "second").await;
+    assert_eq!(
+        tokio::time::timeout(EVENT_BOUND, subscription.recv())
+            .await
+            .expect("second payload in time"),
+        PayloadEvent::Payload("second".to_owned()),
+    );
+    assert_eq!(listener.close().await, ListenerClose::Closed);
+    pool.close();
+    database.remove().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_wake_subscription_follows_its_payload_filter() {
     let database = TestDatabase::create().await;
@@ -1789,6 +2004,18 @@ async fn assert_discarded(connection: &mut PooledConnection) {
             ..
         }) => {}
         other => panic!("expected NotSent ConnectionDiscarded, got {other:?}"),
+    }
+}
+
+/// The plan of a pool of one connection that pings no idle connection.
+fn one_connection_plan(protocol: StatementProtocol) -> PoolPlan {
+    PoolPlan {
+        role: PoolRole::Main,
+        sizing: PoolSizing::new(1, Reserve::NoReserve).expect("valid sizing"),
+        checkout_wait: Duration::from_secs(5),
+        idle_ping: IdlePing::Off,
+        max_age: ConnectionAge::Unlimited,
+        protocol,
     }
 }
 

@@ -198,7 +198,9 @@ list_schedules(app)                                  # next run, then name; at m
   `get_execution_class_report_async`.
 - A snapshot's `slot_health` is `SlotHealthAllServing()` or `SlotHealthSlotsDown(slots)` (the
   worker is degraded). Each `DownSlot` has `slot`, `cause`
-  (`ResourceShortage(errno)` or `ThreadStartRefused()`), `detail` (at
+  (`ResourceShortage(errno)`, `ThreadStartRefused()`, `ChildPoolSetupFailed()`
+  or `NotReadyInTime()`; the last two only after the first start while
+  another child of the same execution class serves), `detail` (at
   most 2400 characters), `down_since` and `failed_boots`. A slot is down
   when its child start failed for a cause that can clear; it takes no task and
   boots again after a growing wait. Match both variants.

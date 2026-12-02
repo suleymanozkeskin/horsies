@@ -46,8 +46,11 @@ async fn check_health(app: &Horsies) -> Result<(), DatabaseOperationError> {
   `OperationFailed` carries its `cause`, a `Box<BrokerOperationSource>` (the
   `BrokerError`, a refused class read, a snapshot that does not read, a
   refused subscription); `InvalidInput` carries `BrokerRefusalCause::Check`.
-  Each read connects the app's handle and installs the schema once per
-  handle, as a send does.
+  `ping_database` connects the app's handle and runs one `SELECT 1`, with
+  no schema statement. Every other read connects the app's handle and
+  installs the schema once per handle, as a send does. To install the
+  schema at startup, call `app.install_schema().await` (configs.md, "The
+  App").
 - `ping_workers` stops at the first of: the target worker replied,
   `MinResponses::AtLeast(n)` workers replied, `wait` passed. A zero `wait`, or a `wait` above
   `WORKER_PING_WAIT_BOUND` (60 s), is `INVALID_INPUT`. An app with no listener (`SchemaMode::AssumeInitialized`)

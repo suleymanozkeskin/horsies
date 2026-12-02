@@ -47,8 +47,8 @@ use crate::core::history::maintenance::coverage::{
 };
 use crate::core::PostgresConfig;
 use crate::db::{
-    open_connection, parse_connection_url, ConnectPlan, ConnectionEnvironment, WorkDeadline,
-    DEFAULT_SOCKET_SETTINGS,
+    open_connection, parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionEnvironment,
+    WorkDeadline, DEFAULT_SOCKET_SETTINGS,
 };
 
 /// The time that a test gives one unit of work on a healthy test database.
@@ -228,8 +228,13 @@ pub(crate) async fn connect_collecting_notices(
         ConnectionEnvironment::capture().expect("read the connection environment of the test");
     let settings = parse_connection_url(url, &environment)
         .unwrap_or_else(|error| panic!("the test database URL is refused: {error}"));
-    let plan = ConnectPlan::load(&settings, &environment, &DEFAULT_SOCKET_SETTINGS)
-        .unwrap_or_else(|error| panic!("the test connection plan does not load: {error}"));
+    let plan = ConnectPlan::load(
+        &settings,
+        &environment,
+        &DEFAULT_SOCKET_SETTINGS,
+        ConnectPurpose::Writes,
+    )
+    .unwrap_or_else(|error| panic!("the test connection plan does not load: {error}"));
     let (client, mut connection) = open_connection(&plan)
         .await
         .unwrap_or_else(|error| panic!("connecting to the test server failed: {error}"));

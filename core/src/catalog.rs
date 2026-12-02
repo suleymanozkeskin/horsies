@@ -251,7 +251,7 @@ mod tests {
                 "INVALID_POLICY",
                 "CLASS_NOT_REGISTERED",
                 "IDEMPOTENCY_KEY_REFUSED",
-                "ID_MINT_REFUSED",
+                "VALIDATION_FAILED",
                 "CLIENT_FAMILY_MISMATCH",
                 "UNKNOWN_STORED_FAMILY",
                 "CONTRACT_VIOLATION",
@@ -446,6 +446,8 @@ mod tests {
             "WAIT_INSIDE_TASK",
             "RELEASE_LINE_ADVANCED",
             "RELEASE_LINE_NOT_YET_ADVANCED",
+            "RELEASE_LINE_NEWER",
+            "RELEASE_LINE_SUPERSEDED",
         ]);
         // clients/python/horsies/core/models/task_send_types.py
         assert_python_members::<TaskSendErrorCode>(&[

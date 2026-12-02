@@ -124,6 +124,7 @@ app.implement(foreignState, (_input, runtime) => runtime.ok(runtime.state(foreig
 
 app.implement(facadesProbe, async (_input, { ok }) => {
   const ping = await app.pingDatabase();
+  const install = await app.installSchema();
   const taskId = TaskId.parse("0190a5b2-7c3d-7e4f-8a9b-0c1d2e3f4a5b");
 
   if (!taskId.ok) {
@@ -132,7 +133,9 @@ app.implement(facadesProbe, async (_input, { ok }) => {
 
   const cancel = await app.monitoring.cancelTask(taskId.value, { policy: "includeRunning" });
 
-  return ok(`ping ${ping.ok ? String(ping.value.latencyMs) : ping.error.code}; cancel ${cancel.ok ? "ok" : cancel.error.code}`);
+  return ok(
+    `ping ${ping.ok ? String(ping.value.latencyMs) : ping.error.code}; install ${install.ok ? install.value.kind : install.error.code}; cancel ${cancel.ok ? "ok" : cancel.error.code}`,
+  );
 });
 
 await cli.run(app);

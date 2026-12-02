@@ -34,6 +34,23 @@ const ALL_PARTS: TaskInfoParts = TaskInfoParts {
     attempts: true,
 };
 
+/// How long the body marker is watched after the crash is recorded: a
+/// second start would show in this window.
+const NO_MORE_STARTS_WINDOW: Duration = Duration::from_secs(6);
+
+/// The interval of the body marker checks.
+const NO_MORE_STARTS_POLL: Duration = Duration::from_millis(250);
+
+/// The lines of the body marker of `token`: one for each start of the body.
+fn body_starts(suite: &Suite, token: &str) -> usize {
+    suite
+        .markers
+        .read(&format!("{token}-body"))
+        .map_or(0, |text| {
+            text.lines().filter(|line| !line.is_empty()).count()
+        })
+}
+
 /// The process id of the isolated child of a split profile.
 async fn isolated_pid(suite: &Suite) -> u32 {
     let handle = suite
@@ -440,6 +457,43 @@ async fn a_crash_in_task_code_ends_one_child_not_the_worker() {
         .await
         .expect("send after the crash");
     assert_eq!(succeeded(&after, RESULT_WAIT).await, 8);
+}
+
+/// Fault-matrix cell `crash-at-most-once/one-start`. Python:
+/// `test_child_isolation.py::test_a_crash_in_the_middle_of_a_body_gives_one_attempt_and_one_start`.
+/// A body that writes its start line and then ends its child: the task ends
+/// `FAILED` with `WORKER_CRASHED`, with `retry_count` 0 and one attempt row,
+/// and the body marker holds one start line, also after the time in which a
+/// second start would show. The worker runs on.
+#[tokio::test]
+#[serial]
+async fn a_crash_in_the_middle_of_a_body_gives_one_attempt_and_one_start() {
+    let suite = Suite::start(BIN, Instance::Default).await;
+    let mut worker = suite.worker(Profile::Isolated1).await;
+    let token = Uuid::new_v4().simple().to_string();
+    let handle = suite
+        .function(basic::crash_mid_body::function)
+        .send(basic::crash_mid_body::Input {
+            token: token.clone(),
+        })
+        .await
+        .expect("send e2e_crash_mid_body");
+    assert_eq!(failed_code(&handle, RESULT_WAIT).await, "WORKER_CRASHED");
+    let deadline = Instant::now() + NO_MORE_STARTS_WINDOW;
+    while Instant::now() < deadline {
+        assert_eq!(body_starts(&suite, &token), 1, "the body started once");
+        tokio::time::sleep(NO_MORE_STARTS_POLL).await;
+    }
+    let info = handle.info(ALL_PARTS).await.expect("read the info");
+    assert_eq!((info.status, info.retry_count), (TaskStatus::Failed, 0));
+    let attempts = info.attempts.expect("attempts were asked for");
+    assert_eq!(attempts.len(), 1, "one attempt row");
+    assert_eq!(attempts[0].error_code.as_deref(), Some("WORKER_CRASHED"));
+    assert!(
+        worker.exit_status().is_none(),
+        "the worker ended with the child\n{}",
+        worker.report()
+    );
 }
 
 /// Python: `test_child_recycling.py`. Each isolated child of

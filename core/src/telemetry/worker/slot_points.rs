@@ -32,20 +32,22 @@ fn slot_index(index: usize) -> Option<SlotIndex> {
 }
 
 /// The cause of a slot that is down. Only a cause that can clear puts a
-/// slot down; a cause that repeats counts toward the boot attempts and gives
-/// no `SlotDown`.
+/// slot down (a pool setup that failed and a ready frame that did not come
+/// in time can clear after the first start while another child of its
+/// execution class serves); a cause that repeats
+/// counts toward the boot attempts and gives no `SlotDown`.
 fn down_cause(cause: BootFailureCause) -> Option<SlotDownCause> {
     match cause {
         BootFailureCause::ResourceShortage(errno) => {
             Some(SlotDownCause::ResourceShortage { errno })
         }
         BootFailureCause::ThreadStartRefused => Some(SlotDownCause::ThreadStartRefused),
+        BootFailureCause::ChildPoolSetupFailed => Some(SlotDownCause::ChildPoolSetupFailed),
+        BootFailureCause::NotReadyInTime => Some(SlotDownCause::NotReadyInTime),
         BootFailureCause::AppLoadFailed
-        | BootFailureCause::ChildPoolSetupFailed
         | BootFailureCause::TaskLoopCreateFailed
         | BootFailureCause::SpawnFailed
         | BootFailureCause::LostBeforeReady { .. }
-        | BootFailureCause::NotReadyInTime
         | BootFailureCause::ProtocolMismatch(_) => None,
     }
 }
@@ -162,5 +164,47 @@ impl TelemetryOn {
             child_execution: kind,
             slot,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::events::ShortageErrno;
+    use crate::worker::executor::supervisor::{ChildExit, LossCause};
+
+    /// Each cause that can put a slot down gives its `SlotDown` cause; a
+    /// cause that only repeats gives none.
+    #[test]
+    fn each_cause_that_puts_a_slot_down_gives_its_event_cause() {
+        assert_eq!(
+            down_cause(BootFailureCause::ResourceShortage(ShortageErrno::Emfile)),
+            Some(SlotDownCause::ResourceShortage {
+                errno: ShortageErrno::Emfile
+            })
+        );
+        assert_eq!(
+            down_cause(BootFailureCause::ThreadStartRefused),
+            Some(SlotDownCause::ThreadStartRefused)
+        );
+        assert_eq!(
+            down_cause(BootFailureCause::ChildPoolSetupFailed),
+            Some(SlotDownCause::ChildPoolSetupFailed)
+        );
+        assert_eq!(
+            down_cause(BootFailureCause::NotReadyInTime),
+            Some(SlotDownCause::NotReadyInTime)
+        );
+        for repeats in [
+            BootFailureCause::AppLoadFailed,
+            BootFailureCause::TaskLoopCreateFailed,
+            BootFailureCause::SpawnFailed,
+            BootFailureCause::LostBeforeReady {
+                loss: LossCause::ChildDied,
+                exit: ChildExit::ExitUnknown,
+            },
+        ] {
+            assert_eq!(down_cause(repeats), None, "{repeats}");
+        }
     }
 }

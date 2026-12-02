@@ -23,6 +23,8 @@ export const DatabaseErrorCode = {
   WAIT_INSIDE_TASK: "WAIT_INSIDE_TASK",
   RELEASE_LINE_ADVANCED: "RELEASE_LINE_ADVANCED",
   RELEASE_LINE_NOT_YET_ADVANCED: "RELEASE_LINE_NOT_YET_ADVANCED",
+  RELEASE_LINE_NEWER: "RELEASE_LINE_NEWER",
+  RELEASE_LINE_SUPERSEDED: "RELEASE_LINE_SUPERSEDED",
 } as const;
 
 export type DatabaseErrorCode = (typeof DatabaseErrorCode)[keyof typeof DatabaseErrorCode];

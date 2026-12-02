@@ -33,7 +33,7 @@ async function checkHealth(app: Horsies): Promise<void> {
 }
 ```
 
-- `pingDatabase` connects the app's handle and sends a timed `SELECT 1`. It does not install the schema.
+- `pingDatabase` connects the app's handle and sends a timed `SELECT 1`. It does not install the schema. To install the schema at startup, call `app.installSchema()` ([Install at Startup](/horsies/typescript/configuration/app-config/#install-at-startup)).
 - Each other read connects the app's handle and installs the schema once per handle, as a send does. Then it reads only.
 - Each read calls the addon on the main thread of the process. In a worker child, the read uses the child's producer handle. In a `SHARED_THREAD` body, the read goes through the seat relay. A call in another `worker_threads` thread throws `AddonOutsideMainThread`.
 
@@ -119,7 +119,7 @@ async function downSlots(app: Horsies): Promise<void> {
 | `queuePriorities`, `queueMaxConcurrency` | `ReadonlyMap<string, bigint>` |
 | `recoveryConfig` | `RecoveryConfigSnapshot`: the recovery settings and the health of the maintenance passes, as the worker wrote them (a JSON object) |
 | `memoryUsageMb`, `memoryPercent`, `cpuPercent`, `childrenMemoryMb` | `Measure`: `{ kind: "measured", value }` or `{ kind: "notMeasured" }`. `memoryUsageMb` is the resident memory of the worker process only; `childrenMemoryMb` is the sum over its children |
-| `slotHealth` | `{ kind: "allSlotsServing" }` or `{ kind: "slotsDown", slots }`. Each `DownSlot` has `slot`, `cause` (`{ kind: "resourceShortage", errno }` or `{ kind: "threadStartRefused" }`), `detail`, `downSince` and `failedBoots` (`bigint`) |
+| `slotHealth` | `{ kind: "allSlotsServing" }` or `{ kind: "slotsDown", slots }`. Each `DownSlot` has `slot`, `cause` (`{ kind: "resourceShortage", errno }`, `{ kind: "threadStartRefused" }`, `{ kind: "childPoolSetupFailed" }` or `{ kind: "notReadyInTime" }`), `detail`, `downSince` and `failedBoots` (`bigint`) |
 | `executionClassBudgets` | `readonly ExecutionClassBudget[]`: each claim budget with its `budget` execution class, its `capacity` (`bigint`) and the execution classes it `serves` |
 | `profile` | `SnapshotProfile`: `{ kind: "named", name }`, or `{ kind: "notRecorded" }` for a snapshot that holds no profile name |
 

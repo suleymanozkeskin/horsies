@@ -9,7 +9,12 @@ def install() -> Report:
     """Install this build's schema in the case's database: the outcome class
     and its facts."""
     import horsies._core as core
-    from horsies._catalog.broker_errors import DatabaseOperationFailed
+    from horsies._catalog.broker_errors import (
+        DatabaseOperationFailed,
+        DatabaseReleaseLineNewer,
+        DatabaseReleaseLineNotYetAdvanced,
+        DatabaseReleaseLineSuperseded,
+    )
     from tests.extension.programs.support import database_url, manifest_json
 
     handle = core.CoreHandle(
@@ -17,12 +22,18 @@ def install() -> Report:
         pool_profile='PRODUCER',
     )
     match handle.install_schema():
-        case core.SchemaInstalled(version=version):
+        case core.SchemaInstalledRecord(version=version):
             return {'outcome': 'SchemaInstalled', 'version': version}
-        case core.SchemaInstallNotRun():
+        case core.SchemaInstallNotRunRecord():
             return {'outcome': 'SchemaInstallNotRun'}
         case DatabaseOperationFailed(code=code, message=message):
             return {'outcome': 'DatabaseOperationFailed', 'code': code.value, 'message': message}
+        case (
+            DatabaseReleaseLineNewer(code=code, message=message)
+            | DatabaseReleaseLineNotYetAdvanced(code=code, message=message)
+            | DatabaseReleaseLineSuperseded(code=code, message=message)
+        ):
+            return {'outcome': 'ReleaseLineRefused', 'code': code.value, 'message': message}
 
 
 if __name__ == '__main__':

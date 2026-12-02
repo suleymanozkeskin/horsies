@@ -7,6 +7,7 @@ import type { CoreAccess } from "../../../../horsies/src/app/core-access.ts";
 import { TaskId, WorkflowId } from "../../../../horsies/src/contract/ids.ts";
 import { CoreHandle } from "../../../../horsies/src/native/handle/core-handle.ts";
 import { listItems, wireJsonOfCoreText } from "../../../../horsies/src/monitoring/model-json.ts";
+import { unreachable } from "../../../../horsies/src/wire/unreachable.ts";
 import type { NativeEnvelope } from "../../../../horsies/src/native/call/envelope.ts";
 import type { NativeCoreHandle } from "../../../../horsies/src/native/handle/addon.ts";
 import type { CauseRecord, RawCatalogError, RawSlot } from "../../../../horsies/src/native/values/records.ts";
@@ -185,4 +186,35 @@ export function brokerInvalidInput(message: string): RawCatalogError {
 /** The raw record of `DatabaseListenerDisabled`. */
 export function brokerListenerDisabled(): RawCatalogError {
   return { class: "DatabaseListenerDisabled", slots: [textSlot("message", "ping_workers listener unavailable")] };
+}
+
+/** An integer slot. */
+export function integerSlot(name: string, value: bigint): RawSlot {
+  return { name, value: { kind: "integer", value } };
+}
+
+/** The class of a schema install that the stored release line refused. */
+export type InstallLineRefusalClass =
+  | "DatabaseReleaseLineNotYetAdvanced"
+  | "DatabaseReleaseLineNewer"
+  | "DatabaseReleaseLineSuperseded";
+
+/**
+ * The raw record of a schema install that the stored release line refused; the line of this build is 2. Not yet
+ * advanced: the stored line `Settled(1)`. Newer: the stored line `Settled(3)`. Superseded: an advance to line 3.
+ */
+export function brokerReleaseLineRefused(className: InstallLineRefusalClass): RawCatalogError {
+  const message = textSlot("message", "Schema install refused: the release line refused this build");
+  const ownLine = integerSlot("own_line", 2n);
+
+  switch (className) {
+    case "DatabaseReleaseLineNotYetAdvanced":
+      return { class: className, slots: [message, textSlot("stored", "Settled(1)"), ownLine] };
+    case "DatabaseReleaseLineNewer":
+      return { class: className, slots: [message, textSlot("stored", "Settled(3)"), ownLine] };
+    case "DatabaseReleaseLineSuperseded":
+      return { class: className, slots: [message, ownLine, integerSlot("to_line", 3n)] };
+    default:
+      return unreachable(className, "brokerReleaseLineRefused");
+  }
 }

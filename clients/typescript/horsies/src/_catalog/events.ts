@@ -5,7 +5,7 @@ import type { BuiltInTaskCode } from "./task_code.ts";
 import type { DecodeResult, WireJson } from "./wire_json.ts";
 
 /** The version of the event contract that this module reads. */
-export const EVENT_CONTRACT_VERSION = 13;
+export const EVENT_CONTRACT_VERSION = 14;
 
 export type StopReason =
   | "CLAIM_LOST"
@@ -260,9 +260,19 @@ export interface SlotDownCauseThreadStartRefused {
   readonly kind: "threadStartRefused";
 }
 
+export interface SlotDownCauseChildPoolSetupFailed {
+  readonly kind: "childPoolSetupFailed";
+}
+
+export interface SlotDownCauseNotReadyInTime {
+  readonly kind: "notReadyInTime";
+}
+
 export type SlotDownCause =
   | SlotDownCauseResourceShortage
-  | SlotDownCauseThreadStartRefused;
+  | SlotDownCauseThreadStartRefused
+  | SlotDownCauseChildPoolSetupFailed
+  | SlotDownCauseNotReadyInTime;
 
 export interface TaskClaimed {
   readonly kind: "TaskClaimed";
@@ -1578,6 +1588,26 @@ function readSlotDownCauseThreadStartRefused(
   return accept(Object.freeze({ kind: "threadStartRefused" }));
 }
 
+function readSlotDownCauseChildPoolSetupFailed(
+  fields: ReadonlyArray<WireJson>,
+): DecodeResult<SlotDownCauseChildPoolSetupFailed, ValueRefusal> {
+  if (fields.length !== 0) {
+    return refuse({ kind: "itemCount", expected: 0, found: fields.length });
+  }
+
+  return accept(Object.freeze({ kind: "childPoolSetupFailed" }));
+}
+
+function readSlotDownCauseNotReadyInTime(
+  fields: ReadonlyArray<WireJson>,
+): DecodeResult<SlotDownCauseNotReadyInTime, ValueRefusal> {
+  if (fields.length !== 0) {
+    return refuse({ kind: "itemCount", expected: 0, found: fields.length });
+  }
+
+  return accept(Object.freeze({ kind: "notReadyInTime" }));
+}
+
 function readSlotDownCause(value: WireJson): DecodeResult<SlotDownCause, ValueRefusal> {
   const variant = readVariant(value, "SlotDownCause");
 
@@ -1592,6 +1622,10 @@ function readSlotDownCause(value: WireJson): DecodeResult<SlotDownCause, ValueRe
       return within("ResourceShortage", readSlotDownCauseResourceShortage(fields));
     case "ThreadStartRefused":
       return within("ThreadStartRefused", readSlotDownCauseThreadStartRefused(fields));
+    case "ChildPoolSetupFailed":
+      return within("ChildPoolSetupFailed", readSlotDownCauseChildPoolSetupFailed(fields));
+    case "NotReadyInTime":
+      return within("NotReadyInTime", readSlotDownCauseNotReadyInTime(fields));
     default:
       return refuseUnknownName("SlotDownCause", tag);
   }

@@ -255,9 +255,10 @@ pub enum AppRerunFailure {
     InvalidPolicy { message: String },
     /// The idempotency key is not valid. Nothing is written.
     IdempotencyKeyRefused { message: String },
-    /// The task id source refused to mint the new task's id. Nothing is
-    /// written.
-    IdMintRefused { message: String },
+    /// A check before the write refused the rerun: the id of the new task
+    /// could not be minted. Nothing is written. The send's name of the same
+    /// failure.
+    ValidationFailed { message: String },
     /// The database records another client family, or none. Nothing is read
     /// or written.
     ClientFamilyMismatch {
@@ -302,7 +303,7 @@ pub fn app_failure(error: RerunError) -> AppRerunFailure {
         }
         RerunError::InvalidPolicy(_) => AppRerunFailure::InvalidPolicy { message },
         RerunError::Idempotency(_) => AppRerunFailure::IdempotencyKeyRefused { message },
-        RerunError::Identity(_) => AppRerunFailure::IdMintRefused { message },
+        RerunError::ValidationFailed { .. } => AppRerunFailure::ValidationFailed { message },
         RerunError::ClientFamilyMismatch { stored, own: _ } => {
             AppRerunFailure::ClientFamilyMismatch {
                 message,
@@ -630,10 +631,10 @@ mod tests {
                 },
             ),
             (
-                RerunError::Identity(Uuid7Error::ClockOutOfRange),
-                AppRerunFailure::IdMintRefused {
-                    message: "rerun identity mint failed: millisecond clock is outside the \
-                              48-bit range"
+                RerunError::of_mint_refused(&Uuid7Error::ClockOutOfRange),
+                AppRerunFailure::ValidationFailed {
+                    message: "the rerun was refused before its write: task identity mint \
+                              failed: millisecond clock is outside the 48-bit range"
                         .to_owned(),
                 },
             ),

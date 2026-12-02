@@ -42,7 +42,8 @@ use uuid::Uuid;
 
 use crate::db::{
     open_connection, parse_connection_url, ConnectError, ConnectPlan, ConnectPlanError,
-    ConnectionEnvironment, DriverConnection, EnvironmentError, UrlError, DEFAULT_SOCKET_SETTINGS,
+    ConnectPurpose, ConnectionEnvironment, DriverConnection, EnvironmentError, UrlError,
+    DEFAULT_SOCKET_SETTINGS,
 };
 
 /// The sessions of a pool when the test names no bound (sqlx's default,
@@ -697,7 +698,12 @@ pub(crate) fn with_endpoint(url: &str, host: &str, port: u16) -> String {
 async fn open_session(url: &str) -> Result<(Client, DriverConnection), Error> {
     let environment = ConnectionEnvironment::capture()?;
     let settings = parse_connection_url(url, &environment)?;
-    let plan = ConnectPlan::load(&settings, &environment, &DEFAULT_SOCKET_SETTINGS)?;
+    let plan = ConnectPlan::load(
+        &settings,
+        &environment,
+        &DEFAULT_SOCKET_SETTINGS,
+        ConnectPurpose::Writes,
+    )?;
     Ok(open_connection(&plan).await?)
 }
 

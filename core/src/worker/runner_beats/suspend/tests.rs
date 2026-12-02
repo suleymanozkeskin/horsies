@@ -867,6 +867,9 @@ async fn a_resume_check_that_runs_out_fails_the_worker_closed_with_the_suspend_a
         dead_writer: DeadWriter::default(),
         live: LiveDispatches::default(),
         fail_closed_stop: fail_closed_stop.clone(),
+        preceding: crate::worker::liveness::LivenessExitFacts::without_exits_for_test(
+            crate::worker::liveness::HeldWork::of_dispatches_for_test(LiveDispatches::default()),
+        ),
         exit: ProcessExit::Standard,
     };
     let (stop_sender, stop_received) = std::sync::mpsc::channel::<()>();

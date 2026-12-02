@@ -537,6 +537,9 @@ async fn the_beat_loop_keeps_a_held_row_out_of_stale_recovery() {
         live.clone(),
         cancel.clone(),
         FailClosedStop::new(CancellationToken::new()),
+        crate::worker::liveness::LivenessExitFacts::without_exits_for_test(
+            crate::worker::liveness::HeldWork::of_dispatches_for_test(live.clone()),
+        ),
         ProcessExit::Standard,
     )
     .expect("start the beat loop");

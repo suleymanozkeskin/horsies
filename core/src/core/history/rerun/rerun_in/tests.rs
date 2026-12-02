@@ -685,6 +685,21 @@ fn each_error_states_its_transaction_after_its_retry_and_its_code() {
     }
 }
 
+/// A statement of the rerun that meets a server that takes no writes
+/// (`25006`, the answer of a standby or a demoted primary during a
+/// failover) runs the whole transaction again: the server-state rule of the
+/// send in the caller's transaction.
+#[test]
+fn a_statement_that_meets_a_server_that_takes_no_writes_retries_the_whole_transaction() {
+    let error: RerunInError<&'static str> = RerunInError::StatementFailed {
+        database: database(),
+        sql_state: SqlStateOf::Database(SqlStateCode::parse("25006").expect("a SQLSTATE")),
+        driver_error: "cannot execute INSERT in a read-only transaction",
+    };
+    assert_eq!(error.retry(), SendInRetry::WholeTransaction);
+    assert_eq!(error.transaction_after(), CallerTransactionAfter::Aborted);
+}
+
 #[test]
 fn a_stop_names_the_app_database_and_the_command_id() {
     let error: RerunInError<&str> = RerunInStop::Refused(RerunRefused::SourceLive {

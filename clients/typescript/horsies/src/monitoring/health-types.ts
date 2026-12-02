@@ -16,6 +16,24 @@ export interface DatabasePing {
   readonly latencyMs: number;
 }
 
+/**
+ * `MIGRATE_AND_VALIDATE`: the stored release line admits this build, the pending migrations of this build are applied,
+ * the client family is recorded or checked, and the coverage pass ran. The database is at `version`, the schema version
+ * of this build.
+ */
+export interface SchemaInstalled {
+  readonly kind: "installed";
+  readonly version: bigint;
+}
+
+/** `OBSERVE_ONLY`, `ASSUME_INITIALIZED`: the stored release line admits this build. No schema statement ran. */
+export interface SchemaInstallNotRun {
+  readonly kind: "notRun";
+}
+
+/** How the schema step of the app's handle ended. */
+export type SchemaInstall = SchemaInstalled | SchemaInstallNotRun;
+
 /** One worker's reply to a ping. */
 export interface WorkerPong {
   readonly workerId: string;
@@ -51,7 +69,9 @@ export type { ShortageErrno };
 /** A boot failure cause that can clear by itself. */
 export type ClearableBootCause =
   | { readonly kind: "resourceShortage"; readonly errno: ShortageErrno }
-  | { readonly kind: "threadStartRefused" };
+  | { readonly kind: "threadStartRefused" }
+  | { readonly kind: "childPoolSetupFailed" }
+  | { readonly kind: "notReadyInTime" };
 
 /** A worker slot whose last child boot failed for a cause that can clear. */
 export interface DownSlot {
