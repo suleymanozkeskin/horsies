@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.13"
 resolution-markers = [
     "python_full_version >= '3.15'",
@@ -316,7 +316,7 @@ requires-dist = [
     { name = "opentelemetry-api", marker = "extra == 'otel'", specifier = ">=1.30" },
     { name = "psutil", specifier = ">=7.2.1" },
     { name = "psycopg", specifier = ">=3.3.7" },
-    { name = "psycopg", extras = ["binary"], marker = "extra == 'pg-binary'", specifier = ">=3.3.7" },
+    { name = "psycopg", extras = ["binary"], marker = "extra == 'pg-binary'", specifier = ">=3.3.9" },
     { name = "psycopg", extras = ["c"], marker = "extra == 'pg-c'", specifier = ">=3.3.7" },
     { name = "psycopg-pool", specifier = ">=3.2.0" },
     { name = "pydantic", specifier = ">=2.12.5" },
@@ -333,7 +333,7 @@ dev = [
     { name = "jinja2", specifier = ">=3.1.0" },
     { name = "opentelemetry-api", specifier = ">=1.30" },
     { name = "opentelemetry-sdk", specifier = ">=1.30" },
-    { name = "psycopg", extras = ["binary"], specifier = ">=3.3.7" },
+    { name = "psycopg", extras = ["binary"], specifier = ">=3.3.9" },
     { name = "pyright", specifier = ">=1.1.409" },
     { name = "pytest", specifier = ">=8.3.4" },
     { name = "pytest-asyncio", specifier = ">=0.25.0" },

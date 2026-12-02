@@ -44,7 +44,7 @@ dependencies = [
 web = ["fastapi>=0.115.0", "uvicorn>=0.30.0"]
 # psycopg's own extras pin the C build to the psycopg version; a C build of
 # another version fails at import.
-pg-binary = ["psycopg[binary]>=3.3.7"]
+pg-binary = ["psycopg[binary]>=3.3.9"]
 pg-c = ["psycopg[c]>=3.3.7"]
 # The OpenTelemetry API, for `AppConfig(tracing=OtelTracing())`: spans of the
 # sends and producer metrics. The user's SDK decides what is exported. 1.30
@@ -78,7 +78,7 @@ include = [
 
 [dependency-groups]
 dev = [
-    "psycopg[binary]>=3.3.7",
+    "psycopg[binary]>=3.3.9",
     "pyright>=1.1.409",
     "ty>=0.0.34",
     "python-dotenv>=1.2.1",
