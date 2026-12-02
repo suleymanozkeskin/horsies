@@ -837,6 +837,6 @@ def test_l27_manifest_markers_and_fault_plan_contract() -> None:
                 assert plan_entry.tier is gv_mod.FaultTier.TIER2
                 assert plan_entry.targets == ('faults/tier2/tests/test_l27_standby_lost.py',)
                 assert set(plan_entry.rows) == {'L27-task-end', 'L27-standby-lost'}
-                assert plan_entry.default_bounds_rows == ()
+                assert dict(plan_entry.row_judges) == {}
         finally:
             sys.modules.pop(mod_name, None)

@@ -456,7 +456,7 @@ def test_l28_compose_manifest_plan_runner_and_readme_contracts() -> None:
             assert plan_entry.tier is gv_mod.FaultTier.TIER2
             assert plan_entry.targets == ('faults/tier2/tests/test_l28_pgbouncer_cancel.py',)
             assert set(plan_entry.rows) == {'L28-peered', 'L28-unpeered'}
-            assert plan_entry.default_bounds_rows == ()
+            assert dict(plan_entry.row_judges) == {}
     finally:
         sys.modules.pop(mod_name, None)
 
