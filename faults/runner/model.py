@@ -70,6 +70,7 @@ class Requirement(str, Enum):
     POSTGRES_CREATEDB = 'postgres-createdb'
     PGBOUNCER = 'pgbouncer'
     DOCKER_TOXIPROXY = 'docker-toxiproxy'
+    DOCKER_TIER2 = 'docker-tier2'
     PROFILE_DEFAULT_BOUNDS = 'profile=default-bounds'
     VIRT = 'virt'
     SCALE = 'scale'

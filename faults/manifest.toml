@@ -1183,11 +1183,12 @@ kind = "LINK"
 cell = "owner-gone-rule/failover"
 guarantee = "owner-gone-rule"
 client = "python"
-runner = "missing"
-id = "L24"
-requires = ["docker-toxiproxy"]
+runner = "harness-row"
+id = "L24-owner-gone"
+# Requires default-bounds: the claim needs O < outage < T; on fast T = 8 s <= O = 17 s, so no outage length fits and the row can only be INCONCLUSIVE.
+requires = ["docker-tier2", "profile=default-bounds"]
 kind = "ROW"
-note = "Planned fault row L24 (gha host) not built yet"
+note = "Linux Docker host (Docker socket); sync PG16 failover below tolerance with reaper repointed first: proves public.horsies_unheld_worker_owners call delta >= 1 while worker is cut, zero OWNER_GONE recovery, and worker regain with newer generation on default-bounds (O=35s < outage < T=60s; fast reports INCONCLUSIVE when healthy because T=8s <= O=17s)"
 
 [[entry]]
 cell = "owner-gone-rule/drain-session-loss"
@@ -3073,21 +3074,21 @@ note = "Add multi-tick drain test proving catch-up drains >100 missed slots acro
 cell = "sync-replication-no-loss/short-failover"
 guarantee = "sync-replication-no-loss"
 client = "python"
-runner = "missing"
-id = "L24"
-requires = ["docker-toxiproxy"]
+runner = "harness-row"
+id = "L24-no-loss"
+requires = ["docker-tier2"]
 kind = "ROW"
-note = "Planned fault row L24 (gha host) not built yet"
+note = "Linux Docker host (Docker socket); sync PG16 failover with pg-repl latency toxic D=2.5s + paired async control (synchronous_standby_names='' loses 4/4): proves plain send, keyed send, task end, and workflow advance each committed inside [t_kill-D, t_kill] survive, plus held ends and diamond phase-2 stored once on promoted standby"
 
 [[entry]]
 cell = "sync-replication-no-loss/long-failover"
 guarantee = "sync-replication-no-loss"
 client = "python"
-runner = "missing"
-id = "L25"
-requires = ["docker-toxiproxy"]
+runner = "harness-row"
+id = "L25-no-loss"
+requires = ["docker-tier2"]
 kind = "ROW"
-note = "Planned fault row L25 (gha host) not built yet"
+note = "Linux Docker host (Docker socket); sync PG16 failover past exit_upper_bound_s with pg-repl latency toxic D=2.5s + paired async control (synchronous_standby_names='' loses 4/4): proves plain send, keyed send, task end, and workflow advance each committed inside [t_kill-D, t_kill], plus pre-failover workflow, survive with zero lost commits"
 
 [[entry]]
 cell = "sync-replication-no-loss/frozen-old-primary"
@@ -3137,21 +3138,22 @@ note = "Planned fault row L46 (gha host) not built yet"
 cell = "liveness-after-failover/regain"
 guarantee = "liveness-after-failover"
 client = "python"
-runner = "missing"
-id = "L24"
-requires = ["docker-toxiproxy"]
+runner = "harness-row"
+id = "L24-regain"
+# Requires default-bounds: the claim needs O < outage < T; on fast T = 8 s <= O = 17 s, so no outage length fits and the row can only be INCONCLUSIVE.
+requires = ["docker-tier2", "profile=default-bounds"]
 kind = "ROW"
-note = "Planned fault row L24 (gha host) not built yet"
+note = "Linux Docker host (Docker socket); sync PG16 failover below tolerance: proves worker and reaper survive with 0 restarts and regain liveness locks with strictly newer generations within derived RB on default-bounds (O=35s < outage < T=60s; fast reports INCONCLUSIVE when healthy because T=8s <= O=17s)"
 
 [[entry]]
 cell = "liveness-after-failover/past-bound"
 guarantee = "liveness-after-failover"
 client = "python"
-runner = "missing"
-id = "L25"
-requires = ["docker-toxiproxy"]
+runner = "harness-row"
+id = "L25-past-bound"
+requires = ["docker-tier2"]
 kind = "ROW"
-note = "Planned fault row L25 (gha host) not built yet"
+note = "Linux Docker host (Docker socket); sync PG16 failover past exit_upper_bound_s: proves worker holding only ended bodies exits 79 in derived [exit_lower, exit_upper] and repointed peer reaper recovers via OWNER_GONE strictly after worker exit 79 and after pg_promoted_epoch + owner_gone_span"
 
 [[entry]]
 cell = "liveness-after-failover/no-claim-before-regain"
