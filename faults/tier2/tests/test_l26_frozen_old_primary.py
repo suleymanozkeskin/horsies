@@ -38,8 +38,9 @@ import asyncio
 import http.client
 import json
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import Any, Final, assert_never
 from uuid import UUID
 
 import psycopg
@@ -50,6 +51,7 @@ from horsies import (
     Horsies,
     Ok,
     OnError,
+    ReadResult,
     Result,
     Succeeded,
     TaskError,
@@ -59,6 +61,14 @@ from horsies import (
     WorkflowHandle,
     WorkflowSpec,
     is_ok,
+)
+from horsies.monitoring import (
+    MonitoringQueryDatabaseOperationFailed,
+    MonitoringQueryHistoryContractViolation,
+    TaskDetail,
+    WorkflowNodeDetail,
+    WorkflowRunDetail,
+    get_workflow_node,
 )
 
 from faults.tier1.app.config import build_app_config
@@ -71,6 +81,7 @@ from faults.tier1.harness.invariants import ExitExpectation
 from faults.tier1.harness.metrics import WorkerMetricsClient, parse_held_ends
 from faults.tier1.harness.public_api import (
     MonitoringReadError,
+    MonitoringReadErrorKind,
     read_task_detail,
     read_workflow_detail,
     wait_task_handle_detail,
@@ -242,7 +253,7 @@ def _wait_standby_flushed_to_primary(
     return False
 
 
-async def _read_task_detail_retry(target_app: Horsies, task_id: UUID) -> Any:
+async def _read_task_detail_retry(target_app: Horsies, task_id: UUID) -> TaskDetail | None:
     deadline = time.monotonic() + READ_RETRY_TIMEOUT_S
     last_err: BaseException | None = None
     while True:
@@ -255,7 +266,7 @@ async def _read_task_detail_retry(target_app: Horsies, task_id: UUID) -> Any:
             await asyncio.sleep(READ_RETRY_SLEEP_S)
 
 
-async def _read_wf_detail_retry(target_app: Horsies, workflow_id: UUID) -> Any:
+async def _read_wf_detail_retry(target_app: Horsies, workflow_id: UUID) -> WorkflowRunDetail | None:
     deadline = time.monotonic() + READ_RETRY_TIMEOUT_S
     last_err: BaseException | None = None
     while True:
@@ -266,6 +277,87 @@ async def _read_wf_detail_retry(target_app: Horsies, workflow_id: UUID) -> Any:
             if time.monotonic() >= deadline:
                 raise last_err
             await asyncio.sleep(READ_RETRY_SLEEP_S)
+
+
+async def _read_workflow_node_detail_retry(
+    target_app: Horsies,
+    workflow_id: str,
+    node_index: int,
+) -> WorkflowNodeDetail | None:
+    """Read per-node detail and attempt history through ``horsies.monitoring.get_workflow_node``."""
+    deadline = time.monotonic() + READ_RETRY_TIMEOUT_S
+    last_err: BaseException | None = None
+    while True:
+        try:
+            result = await get_workflow_node(target_app, workflow_id, node_index)
+            match result:
+                case Ok(ok_value=detail):
+                    return detail
+                case Err(err_value=MonitoringQueryDatabaseOperationFailed() as err):
+                    raise MonitoringReadError(
+                        MonitoringReadErrorKind.DATABASE_OPERATION_FAILED,
+                        f'get_workflow_node({workflow_id}, {node_index}) database failure: {err.message}',
+                    )
+                case Err(err_value=MonitoringQueryHistoryContractViolation() as err):
+                    raise MonitoringReadError(
+                        MonitoringReadErrorKind.HISTORY_CONTRACT_VIOLATION,
+                        f'get_workflow_node({workflow_id}, {node_index}) history contract violation: '
+                        f'{err.message}',
+                    )
+                case _ as unreachable:
+                    assert_never(unreachable)
+        except MonitoringReadError as exc:
+            if exc.kind is MonitoringReadErrorKind.HISTORY_CONTRACT_VIOLATION:
+                raise
+            last_err = exc
+            if time.monotonic() >= deadline:
+                raise last_err
+            await asyncio.sleep(READ_RETRY_SLEEP_S)
+        except (OSError, TimeoutError) as exc:
+            last_err = exc
+            if time.monotonic() >= deadline:
+                raise last_err
+            await asyncio.sleep(READ_RETRY_SLEEP_S)
+
+
+@dataclass(frozen=True, slots=True)
+class InflightWorkflowOutcomeSummary:
+    """Summary extracted from ``WorkflowHandle.get_async``, ``WorkflowRunDetail``, and ``WorkflowNodeDetail``."""
+
+    completed: bool
+    completed_nodes: int
+    duplicate_node_runs: int
+    output_exact: bool
+
+
+async def summarize_inflight_workflow_outcome(
+    wf_read: ReadResult[Any, TaskError[Any]],
+    wf_detail: WorkflowRunDetail,
+    *,
+    expected_output: str,
+    read_node_detail: Callable[[str, int], Awaitable[WorkflowNodeDetail | None]],
+) -> InflightWorkflowOutcomeSummary:
+    """Extract L26's in-flight workflow checks from public ``horsies`` workflow models."""
+    completed = wf_detail.run.status == 'COMPLETED'
+    completed_nodes = sum(
+        1 for node in wf_detail.nodes if node.node_status == 'COMPLETED'
+    )
+    duplicate_node_runs = 0
+    for node in wf_detail.nodes:
+        node_detail = await read_node_detail(wf_detail.run.workflow_id, node.node_index)
+        if node_detail is None or len(node_detail.attempts) != 1:
+            duplicate_node_runs += 1
+    output_exact = (
+        isinstance(wf_read, Ok)
+        and isinstance(wf_read.ok_value, Succeeded)
+        and wf_read.ok_value.value == expected_output
+    )
+    return InflightWorkflowOutcomeSummary(
+        completed=completed,
+        completed_nodes=completed_nodes,
+        duplicate_node_runs=duplicate_node_runs,
+        output_exact=output_exact,
+    )
 
 
 @pytest.mark.fault_row('L26')
@@ -758,7 +850,11 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
                 tier2_env.register_keyed_send(pre_keyed_key, [str(pre_keyed_handle.task_id)])
 
                 p_wf = await _read_wf_detail_retry(app, pre_wf_handle.workflow_id)
-                pre_completed_workflow_preserved = p_wf is not None and p_wf.run.status == 'COMPLETED'
+                pre_completed_workflow_preserved = (
+                    p_wf is not None
+                    and p_wf.run.status == 'COMPLETED'
+                    and len(p_wf.nodes) == L26_WF_NODE_COUNT
+                )
 
                 # Verify held-end tasks and in-flight workflow complete once with exact results.
                 terminal_wait_s = max(
@@ -789,19 +885,20 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
                     inflight_wf_handle,
                     timeout_s=terminal_wait_s,
                 )
-                inflight_wf_completed = wf_detail.run.status == 'COMPLETED'
-                inflight_wf_completed_nodes = sum(
-                    1 for node in wf_detail.tasks if node.status == 'COMPLETED'
+                wf_summary = await summarize_inflight_workflow_outcome(
+                    wf_read,
+                    wf_detail,
+                    expected_output=f'{inflight_wf_label}:B',
+                    read_node_detail=lambda wid, idx: _read_workflow_node_detail_retry(
+                        app,
+                        wid,
+                        idx,
+                    ),
                 )
-                for node in wf_detail.tasks:
-                    if node.task_id is not None:
-                        node_detail = await _read_task_detail_retry(app, node.task_id)
-                        if node_detail is not None and len(node_detail.attempts) > 1:
-                            inflight_wf_duplicate_node_runs += 1
-                inflight_wf_output_exact = (
-                    isinstance(wf_read, Ok)
-                    and wf_read.ok_value == f'{inflight_wf_label}:B'
-                )
+                inflight_wf_completed = wf_summary.completed
+                inflight_wf_completed_nodes = wf_summary.completed_nodes
+                inflight_wf_duplicate_node_runs = wf_summary.duplicate_node_runs
+                inflight_wf_output_exact = wf_summary.output_exact
 
                 # Confirm pg-primary remained paused the entire time and workers had 0 restarts.
                 primary_after = await asyncio.to_thread(tier2_env.docker.inspect, 'pg-primary')

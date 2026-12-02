@@ -2,15 +2,40 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import sys
 from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from horsies import CoreConnectionError, CoreServerError
+from horsies import (
+    CoreConnectionError,
+    CoreServerError,
+    Err as HorsiesErr,
+    Failed,
+    Ok as HorsiesOk,
+    ReadWaitTimeout,
+    Succeeded,
+    TaskError,
+)
+from horsies.monitoring import (
+    AttemptPhasesNotCapturedInfo,
+    NodeEndpointNotTerminalInfo,
+    NodeEndpointTerminalInfo,
+    NodeTimingExactInfo,
+    RunCoverageExactInfo,
+    RunTimingComposedInfo,
+    TaskAttemptDetail,
+    WorkflowEdge,
+    WorkflowNodeDetail,
+    WorkflowNodeSummary,
+    WorkflowRunDetail,
+    WorkflowRunSummary,
+)
 
 from faults.runner.manifest import load_manifest
 from faults.runner.model import Ok, Requirement, RunnerKind
@@ -37,6 +62,10 @@ from faults.tier2.harness.verdicts import (
     classify_l26_send_error,
     decide_l26_frozen_primary_verdict,
     derive_l26_frozen_primary_bounds,
+)
+from faults.tier2.tests.test_l26_frozen_old_primary import (
+    InflightWorkflowOutcomeSummary,
+    summarize_inflight_workflow_outcome,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -366,3 +395,196 @@ def test_l26_manifest_markers_and_fault_plan_contract() -> None:
             assert item.default_bounds_rows == ('L26',)
     finally:
         sys.modules.pop(mod_name, None)
+
+
+def _real_attempt(attempt: int) -> TaskAttemptDetail:
+    now = datetime(2026, 12, 2, 12, 0, 0, tzinfo=timezone.utc)
+    return TaskAttemptDetail(
+        attempt=attempt,
+        outcome='COMPLETED',
+        will_retry=False,
+        error_code=None,
+        error_message=None,
+        failed_reason=None,
+        worker_hostname='worker-1',
+        started_at=now,
+        finished_at=now,
+        phases=AttemptPhasesNotCapturedInfo(),
+    )
+
+
+def _real_workflow_detail(
+    *,
+    workflow_id: str = '11111111-1111-4111-8111-111111111111',
+    run_status: str = 'COMPLETED',
+    node_statuses: tuple[str, str] = ('COMPLETED', 'COMPLETED'),
+) -> WorkflowRunDetail:
+    now = datetime(2026, 12, 2, 12, 0, 0, tzinfo=timezone.utc)
+    nodes: list[WorkflowNodeSummary] = []
+    for idx, (nid, status) in enumerate(zip(('step_a', 'step_b'), node_statuses, strict=True)):
+        endpoint = (
+            NodeEndpointTerminalInfo(status=status, at=now)
+            if status in ('COMPLETED', 'FAILED', 'SKIPPED')
+            else NodeEndpointNotTerminalInfo()
+        )
+        nodes.append(
+            WorkflowNodeSummary(
+                node_index=idx,
+                node_id=nid,
+                task_name='fault_l36_wf_step_shared_async',
+                node_status=status,
+                is_sub_workflow=False,
+                sub_workflow_id=None,
+                allow_failed_dependencies=False,
+                started_at=now,
+                completed_at=now if status == 'COMPLETED' else None,
+                execution_seconds=0.1 if status == 'COMPLETED' else None,
+                child_total=None,
+                child_failed=None,
+                timing=NodeTimingExactInfo(segments=[], endpoint=endpoint),
+            ),
+        )
+    return WorkflowRunDetail(
+        run=WorkflowRunSummary(
+            workflow_id=workflow_id,
+            workflow_name='fault_l26_wf_sample',
+            definition_key='fault_l26_wf.sample.v1',
+            status=run_status,
+            created_at=now,
+            completed_at=now if run_status == 'COMPLETED' else None,
+            wall_seconds=1.0,
+        ),
+        nodes=nodes,
+        edges=[WorkflowEdge(from_index=0, to_index=1)],
+        failed_count=0,
+        failed_indices=[],
+        trace_id=None,
+        timing=RunTimingComposedInfo(
+            as_of=now,
+            captured_since=now,
+            coverage=RunCoverageExactInfo(),
+            range_started_at=now,
+            range_ended_at=now,
+            open_segments=False,
+            pauses=[],
+        ),
+    )
+
+
+def _real_node_detail(node_index: int, *, attempt_count: int) -> WorkflowNodeDetail:
+    return WorkflowNodeDetail(
+        node_index=node_index,
+        node_id='step_a' if node_index == 0 else 'step_b',
+        task_name='fault_l36_wf_step_shared_async',
+        node_status='COMPLETED',
+        is_sub_workflow=False,
+        node_error=None,
+        task_row=None,
+        attempts=[_real_attempt(i) for i in range(1, attempt_count + 1)],
+    )
+
+
+def test_summarize_inflight_workflow_outcome_with_real_horsies_models() -> None:
+    wf_detail = _real_workflow_detail()
+    assert not hasattr(wf_detail, 'tasks')
+    node_map: dict[int, WorkflowNodeDetail | None] = {
+        0: _real_node_detail(0, attempt_count=1),
+        1: _real_node_detail(1, attempt_count=1),
+    }
+    seen_calls: list[tuple[str, int]] = []
+
+    async def _read_node(workflow_id: str, node_index: int) -> WorkflowNodeDetail | None:
+        seen_calls.append((workflow_id, node_index))
+        return node_map[node_index]
+
+    clean = asyncio.run(
+        summarize_inflight_workflow_outcome(
+            HorsiesOk(Succeeded(value='l26_wf_abc123:B')),
+            wf_detail,
+            expected_output='l26_wf_abc123:B',
+            read_node_detail=_read_node,
+        ),
+    )
+    assert clean == InflightWorkflowOutcomeSummary(
+        completed=True,
+        completed_nodes=L26_WF_NODE_COUNT,
+        duplicate_node_runs=0,
+        output_exact=True,
+    )
+    assert seen_calls == [
+        ('11111111-1111-4111-8111-111111111111', 0),
+        ('11111111-1111-4111-8111-111111111111', 1),
+    ]
+
+    # Wrong output, Failed outcome, or ReadError must all report output_exact=False.
+    wrong_val = asyncio.run(
+        summarize_inflight_workflow_outcome(
+            HorsiesOk(Succeeded(value='l26_wf_abc123:A')),
+            wf_detail,
+            expected_output='l26_wf_abc123:B',
+            read_node_detail=_read_node,
+        ),
+    )
+    assert wrong_val.output_exact is False
+
+    failed_outcome = asyncio.run(
+        summarize_inflight_workflow_outcome(
+            HorsiesOk(Failed(TaskError(code='L26_FAIL', message='failed'))),
+            wf_detail,
+            expected_output='l26_wf_abc123:B',
+            read_node_detail=_read_node,
+        ),
+    )
+    assert failed_outcome.output_exact is False
+
+    read_err = asyncio.run(
+        summarize_inflight_workflow_outcome(
+            HorsiesErr(ReadWaitTimeout(message='timed out')),
+            wf_detail,
+            expected_output='l26_wf_abc123:B',
+            read_node_detail=_read_node,
+        ),
+    )
+    assert read_err.output_exact is False
+
+    # Duplicate attempt count (>1) or missing node detail increments duplicate_node_runs.
+    node_map[1] = _real_node_detail(1, attempt_count=2)
+    dup = asyncio.run(
+        summarize_inflight_workflow_outcome(
+            HorsiesOk(Succeeded(value='l26_wf_abc123:B')),
+            wf_detail,
+            expected_output='l26_wf_abc123:B',
+            read_node_detail=_read_node,
+        ),
+    )
+    assert dup.duplicate_node_runs == 1
+
+    node_map[0] = None
+    missing_and_dup = asyncio.run(
+        summarize_inflight_workflow_outcome(
+            HorsiesOk(Succeeded(value='l26_wf_abc123:B')),
+            wf_detail,
+            expected_output='l26_wf_abc123:B',
+            read_node_detail=_read_node,
+        ),
+    )
+    assert missing_and_dup.duplicate_node_runs == 2
+
+    # Incomplete workflow and non-terminal node report completed=False and completed_nodes=1.
+    partial_detail = _real_workflow_detail(
+        run_status='RUNNING',
+        node_statuses=('COMPLETED', 'RUNNING'),
+    )
+    node_map[0] = _real_node_detail(0, attempt_count=1)
+    node_map[1] = _real_node_detail(1, attempt_count=0)
+    partial = asyncio.run(
+        summarize_inflight_workflow_outcome(
+            HorsiesOk(Succeeded(value='l26_wf_abc123:B')),
+            partial_detail,
+            expected_output='l26_wf_abc123:B',
+            read_node_detail=_read_node,
+        ),
+    )
+    assert partial.completed is False
+    assert partial.completed_nodes == 1
+    assert partial.duplicate_node_runs == 1
