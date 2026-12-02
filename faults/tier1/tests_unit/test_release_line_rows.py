@@ -831,7 +831,12 @@ def test_l35_hold_premise_pinned_to_core() -> None:
     lock = begin.index('LOCK TABLE horsies_release_line IN ACCESS EXCLUSIVE MODE;')
     assert 'horsies_release_line r' not in begin[:lock], 'the lock comes before every read of the line'
     upgrade_rs = (CORE_SRC / 'broker' / 'release_line' / 'upgrade' / 'database.rs').read_text(encoding='utf-8')
-    assert 'let setting = exclusive_lock_wait(self.pool.caller_work_bound()).setting();' in upgrade_rs
+    assert (
+        '        let caller_work_bound = self.pool.caller_work_bound();\n'
+        '        let lock_wait = exclusive_lock_wait(caller_work_bound);\n'
+    ) in upgrade_rs
+    assert '        let setting = lock_wait.setting();\n' in upgrade_rs
+    assert '&SET_LOCAL_LOCK_TIMEOUT.bind().value(&setting).finish(),' in upgrade_rs
     migrations_rs = (CORE_SRC / 'broker' / 'migrations.rs').read_text(encoding='utf-8')
     assert (
         'pub(crate) fn exclusive_lock_wait(caller_work_bound: Duration) -> MigrationLockWait {\n'
