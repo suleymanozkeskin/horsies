@@ -295,6 +295,24 @@ def test_the_vectors_cover_every_event_type_of_the_contract_version() -> None:
     assert _vector_file()['contract_version'] == events.EVENT_CONTRACT_VERSION
 
 
+@pytest.mark.parametrize(
+    ('tag', 'cause'),
+    [
+        ('ChildPoolSetupFailed', events.SlotDownCauseChildPoolSetupFailed()),
+        ('NotReadyInTime', events.SlotDownCauseNotReadyInTime()),
+    ],
+)
+def test_a_pool_setup_or_ready_miss_decodes_as_its_slot_down_cause(
+    tag: str,
+    cause: events.SlotDownCause,
+) -> None:
+    wire = _sample('slot_down')
+    wire[-1] = [tag]
+    assert events.decode_event(wire) == Ok(
+        events.SlotDown(at=AT, child_execution='SHARED_ASYNC', slot=1, cause=cause),
+    )
+
+
 def test_an_internal_field_is_left_out_of_repr() -> None:
     ended = EXPECTED['attempt_ended_by_worker']
     assert isinstance(ended, events.AttemptEnded)

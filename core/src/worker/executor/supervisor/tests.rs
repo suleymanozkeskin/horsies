@@ -44,12 +44,30 @@ fn cause_of(end: BootEnd) -> BootFailureCause {
 const POOL_ALONE_AT_START: PoolAtFailure = PoolAtFailure {
     first_generation_in: false,
     another_child_serves: false,
+    another_child_of_its_class_serves: false,
     every_other_slot_down: true,
 };
 
 const POOL_SERVING: PoolAtFailure = PoolAtFailure {
     first_generation_in: true,
     another_child_serves: true,
+    another_child_of_its_class_serves: true,
+    every_other_slot_down: false,
+};
+
+/// After the first start, only a child of another execution class serves.
+const POOL_SERVING_ANOTHER_CLASS_ONLY: PoolAtFailure = PoolAtFailure {
+    first_generation_in: true,
+    another_child_serves: true,
+    another_child_of_its_class_serves: false,
+    every_other_slot_down: false,
+};
+
+/// At the first start, a child of the same class is ready already.
+const POOL_SERVING_AT_START: PoolAtFailure = PoolAtFailure {
+    first_generation_in: false,
+    another_child_serves: true,
+    another_child_of_its_class_serves: true,
     every_other_slot_down: false,
 };
 
@@ -345,7 +363,7 @@ fn a_cause_that_can_clear_counts_when_every_other_slot_is_down() {
 fn a_spared_attempt_starts_the_count_again() {
     let mut counts = BootCounts::default();
     assert!(matches!(
-        counts.after_failure(BootFailureCause::NotReadyInTime, POOL_SERVING, 0),
+        counts.after_failure(BootFailureCause::AppLoadFailed, POOL_SERVING, 0),
         BootDecision::Retry { counted: 1, .. }
     ));
     assert!(matches!(
@@ -353,9 +371,128 @@ fn a_spared_attempt_starts_the_count_again() {
         BootDecision::SlotDown { counted: 0, .. }
     ));
     assert!(matches!(
-        counts.after_failure(BootFailureCause::NotReadyInTime, POOL_SERVING, 0),
+        counts.after_failure(BootFailureCause::AppLoadFailed, POOL_SERVING, 0),
         BootDecision::Retry { counted: 1, .. }
     ));
+}
+
+/// A pool setup that failed and a ready frame that did not come in time
+/// put only the slot down while another child serves: the slot boots again
+/// after the slot-down wait, the count starts again, and the pool never
+/// fails for them.
+#[test]
+fn a_pool_setup_or_ready_miss_puts_only_the_slot_down_while_another_child_serves() {
+    for cause in [
+        BootFailureCause::ChildPoolSetupFailed,
+        BootFailureCause::NotReadyInTime,
+    ] {
+        let mut counts = BootCounts::default();
+        for failed_before in 0..10_u32 {
+            let failed_boots = NonZeroU32::new(failed_before + 1).unwrap();
+            assert_eq!(
+                counts.after_failure(cause, POOL_SERVING, failed_before),
+                BootDecision::SlotDown {
+                    counted: 0,
+                    failed_boots,
+                    wait: slot_down_delay(failed_boots),
+                },
+                "{cause}"
+            );
+        }
+    }
+}
+
+/// With no other child serving, a pool setup that failed and a ready frame
+/// that did not come in time repeat: each counts one attempt, and the last
+/// one fails the pool.
+#[test]
+fn a_pool_setup_or_ready_miss_counts_to_the_bound_when_no_other_child_serves() {
+    let no_other_child = PoolAtFailure {
+        first_generation_in: true,
+        another_child_serves: false,
+        another_child_of_its_class_serves: false,
+        every_other_slot_down: true,
+    };
+    for pool in [POOL_ALONE_AT_START, no_other_child] {
+        for cause in [
+            BootFailureCause::ChildPoolSetupFailed,
+            BootFailureCause::NotReadyInTime,
+        ] {
+            let mut counts = BootCounts::default();
+            assert!(matches!(
+                counts.after_failure(cause, pool, 0),
+                BootDecision::Retry { counted: 1, .. }
+            ));
+            assert!(matches!(
+                counts.after_failure(cause, pool, 0),
+                BootDecision::Retry { counted: 2, .. }
+            ));
+            assert_eq!(
+                counts.after_failure(cause, pool, 0),
+                BootDecision::Exhausted {
+                    attempts: CHILD_BOOT_ATTEMPTS,
+                    last: LastRecord::AttemptFailed,
+                },
+                "{cause}"
+            );
+        }
+    }
+}
+
+/// The three failures of `cause` on `pool`: two counted retries, then the
+/// pool fails.
+fn assert_counts_to_the_bound(cause: BootFailureCause, pool: PoolAtFailure) {
+    let mut counts = BootCounts::default();
+    assert!(
+        matches!(
+            counts.after_failure(cause, pool, 0),
+            BootDecision::Retry { counted: 1, .. }
+        ),
+        "{cause}"
+    );
+    assert!(
+        matches!(
+            counts.after_failure(cause, pool, 0),
+            BootDecision::Retry { counted: 2, .. }
+        ),
+        "{cause}"
+    );
+    assert_eq!(
+        counts.after_failure(cause, pool, 0),
+        BootDecision::Exhausted {
+            attempts: CHILD_BOOT_ATTEMPTS,
+            last: LastRecord::AttemptFailed,
+        },
+        "{cause}"
+    );
+}
+
+/// An isolated slot whose pool setup fails, or whose ready frame does not
+/// come in time, while only a shared child serves: the serving child has
+/// other settings (the pool of its kind), so the cause repeats, counts each
+/// attempt, and the third failure fails the pool. A worker whose isolated
+/// class is broken fails where its supervisor sees it.
+#[test]
+fn a_pool_setup_or_ready_miss_counts_when_only_a_child_of_another_class_serves() {
+    for cause in [
+        BootFailureCause::ChildPoolSetupFailed,
+        BootFailureCause::NotReadyInTime,
+    ] {
+        assert_counts_to_the_bound(cause, POOL_SERVING_ANOTHER_CLASS_ONLY);
+    }
+}
+
+/// At the first start these causes repeat also while a child of the same
+/// class is ready: a deploy that breaks a class reports no start, as for an
+/// outside kill.
+#[test]
+fn a_pool_setup_or_ready_miss_counts_at_the_first_start() {
+    for cause in [
+        BootFailureCause::ChildPoolSetupFailed,
+        BootFailureCause::NotReadyInTime,
+    ] {
+        assert_counts_to_the_bound(cause, POOL_SERVING_AT_START);
+    }
 }
 
 #[test]
@@ -383,6 +520,7 @@ fn an_outside_kill_is_spared_only_while_another_child_serves() {
     let no_other_child = PoolAtFailure {
         first_generation_in: true,
         another_child_serves: false,
+        another_child_of_its_class_serves: false,
         every_other_slot_down: true,
     };
     assert!(matches!(

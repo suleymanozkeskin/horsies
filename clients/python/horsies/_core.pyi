@@ -7,7 +7,7 @@ import uuid
 from collections.abc import Callable
 from typing import Literal, final
 
-from horsies._catalog.broker_errors import DatabaseCoreEnqueueError, DatabaseInvalidInput, DatabaseInvalidJsonPayload, DatabaseListenerDisabled, DatabaseOperationFailed
+from horsies._catalog.broker_errors import DatabaseCoreEnqueueError, DatabaseCoreSchemaInstallError, DatabaseInvalidInput, DatabaseInvalidJsonPayload, DatabaseListenerDisabled, DatabaseOperationFailed
 from horsies._catalog.monitoring_errors import MonitoringQueryCoreError, TaskActionCoreError
 from horsies._catalog.workflow_handle_errors import WorkflowHandleDatabaseOperationFailed, WorkflowHandleResumeRecoveryFailed, WorkflowHandleStoredDataInvalid
 from horsies._catalog.workflow_start_errors import WorkflowStartCommandConflict, WorkflowStartEnqueueFailed, WorkflowStartIdConflict, WorkflowStartReleaseLineAdvanced, WorkflowStartReleaseLineNotYetAdvanced
@@ -127,10 +127,10 @@ class CorePreconditionFailed(CoreFailure):
 @final
 class CoreHandle:
     """The core handle of one producer manifest and the pool profile of its process: PRODUCER,
-    or WORKER (the main core pool keeps 2 connections free from batch checkouts for the
-    per-task writes). Building it starts nothing.
+    WORKER (the main core pool keeps 2 connections free from batch checkouts for the
+    per-task writes), or MONITORING (the web and metrics commands). Building it starts nothing.
     """
-    def __init__(self, manifest_json: str, *, pool_profile: Literal['PRODUCER', 'WORKER']) -> None: ...
+    def __init__(self, manifest_json: str, *, pool_profile: Literal['PRODUCER', 'WORKER', 'MONITORING']) -> None: ...
     @property
     def manifest_version(self) -> int: ...
     def close(self) -> HandleClosed:
@@ -160,16 +160,21 @@ class CoreHandle:
         first signal cancels the run at its next safe point (outcome INTERRUPTED); a second one
         leaves it.
         """
+    def withdraw_advance(self) -> UpgradeDone | UpgradeRefused:
+        """horsies upgrade --withdraw: withdraw an advance request that no running horsies upgrade
+        holds, at once (outcome WITHDRAWN). It never withdraws a held request, nor one whose
+        migrations started.
+        """
     def check_worker_connections(self, profiles_json: str) -> list[WorkerConnectionError]:
         """The worker connection step of the live check: each profile against the server connection
         limit. No profile, or PgBouncer transaction mode, connects nothing. Reads only.
         """
-    def install_schema(self) -> SchemaInstalled | SchemaInstallNotRun | DatabaseOperationFailed:
-        """Apply the embedded migrations, check the schema version, then run the startup coverage
-        pass that creates the history leaves of the current UTC day and the lookahead, once per
-        handle. Writes.
+    def install_schema(self) -> SchemaInstalledRecord | SchemaInstallNotRunRecord | DatabaseCoreSchemaInstallError:
+        """Run the schema step of the handle now: read the release line, apply the embedded
+        migrations, check the schema version, then run the startup coverage pass that creates the
+        history leaves of the current UTC day and the lookahead, once per handle. Writes.
         """
-    def install_schema_async(self) -> asyncio.Future[SchemaInstalled | SchemaInstallNotRun | DatabaseOperationFailed]:
+    def install_schema_async(self) -> asyncio.Future[SchemaInstalledRecord | SchemaInstallNotRunRecord | DatabaseCoreSchemaInstallError]:
         """The awaitable form of the method above."""
     def with_install_coverage(self, install_coverage: InstallCoverage) -> CoreHandle:
         """A new handle of the same manifest and pool profile whose schema install ends with the
@@ -539,10 +544,11 @@ class CoreScheduler:
     call while another is in flight raises RuntimeError.
     """
     def __init__(self, handle: CoreHandle, manifest_json: str) -> None: ...
-    def start_async(self) -> asyncio.Future[SchedulerStarted | SchedulerStartRefused | SchedulerStartFailed]:
-        """Connect, install the schema once per handle, and start the scheduler: the start checks,
-        the client family check and the state start. Writes. A start that completed before
-        answers SchedulerStarted at once.
+    def start_async(self) -> asyncio.Future[SchedulerStarted | SchedulerStopped | SchedulerStartRefused | SchedulerStartFailed]:
+        """Start the scheduler with the core's retries: the start checks, then the connect, the
+        schema install once per handle, the client family check and the state start, tried again
+        after a database error that can clear. Writes. A stop request before the start completes
+        answers SchedulerStopped. A start that completed before answers SchedulerStarted at once.
         """
     def tick_async(self) -> asyncio.Future[SchedulerTicked | SchedulerTickFailed]:
         """One tick: the due read, the existence heal on its cadence, one fire per due schedule.
@@ -813,14 +819,14 @@ class IdMintRefused:
 
 
 @final
-class SchemaInstalled:
+class SchemaInstalledRecord:
     """The migrations ran, and the database is at version."""
     @property
     def version(self) -> int: ...
 
 
 @final
-class SchemaInstallNotRun:
+class SchemaInstallNotRunRecord:
     """The handle was built with the OBSERVE_ONLY or the ASSUME_INITIALIZED schema mode, so the install ran nothing."""
 
 
@@ -1624,8 +1630,10 @@ class SchedulerStartRefused:
 
 @final
 class SchedulerStartFailed:
-    """The start failed before the state start: the connect, the schema install or the client
-    family check. No schedule state was written.
+    """The start failed: the connect, the schema install, the client family check or the state
+    start met an error that does not clear, or an error that can clear after the retry budget
+    of the resilience section. A state write whose outcome is unknown may have committed; the
+    next start reads the rows again.
     """
     @property
     def message(self) -> str: ...
@@ -1649,7 +1657,7 @@ class SchedulerTickFailed:
 
 @final
 class SchedulerStopped:
-    """The run ended at a stop request."""
+    """The run ended at a stop request, or a stop request ended the start before it completed."""
 
 
 @final
@@ -1834,7 +1842,7 @@ class DownSlotRecord:
     @property
     def slot(self) -> int: ...
     @property
-    def cause(self) -> ResourceShortageRecord | Literal['THREAD_START_REFUSED']: ...
+    def cause(self) -> ResourceShortageRecord | Literal['THREAD_START_REFUSED', 'CHILD_POOL_SETUP_FAILED', 'NOT_READY_IN_TIME']: ...
     @property
     def detail(self) -> str: ...
     @property
@@ -4015,7 +4023,7 @@ class WorkerFailed:
 @final
 class WorkerSuperseded:
     """An advance to the release line to_line superseded the worker's line: it stopped.
-    exit_code is 82: horsies worker exits with it (superseded, do not restart).
+    exit_code is 82: horsies worker exits with it (superseded; restart with backoff).
     """
     @property
     def to_line(self) -> int: ...

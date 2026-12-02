@@ -437,7 +437,7 @@ profiles = {
 
 `horsies check` runs phased validation (config and every worker profile, imports,
 DAG, builders, policies, optional live DB check and worker connection check).
-Worker and scheduler also run check at startup.
+Worker and scheduler also run check at startup. The scheduler start tries the connect, the schema install, the client family check and the state rows again after a database error that can clear, with the backoff of `AppConfig.resilience` (no limit by default).
 
 A worker owns one child and one socket per slot. An isolated child holds one
 task, so a crash or a timeout affects only that task; a crash of a shared child

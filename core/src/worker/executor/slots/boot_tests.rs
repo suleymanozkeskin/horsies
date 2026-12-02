@@ -398,6 +398,69 @@ async fn one_slot_short_of_resources_is_down_while_the_other_serves() {
     stop_pool(pool, spawner).await;
 }
 
+/// After the first start, a retired child's replacement whose pool setup
+/// fails while another child of its class serves takes only its slot down:
+/// three failed boots in a row, which would fail the pool if they counted,
+/// keep the slot down with the cause, the other slot serves, and the fourth
+/// boot returns the slot to service. The pool never fails.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pool_setup_failure_while_another_slot_serves_takes_only_its_slot_down() {
+    let dir = TestDir::new();
+    let first = task(1, ExecutionClass::Isolated);
+    let init = isolated_init();
+    let no_pool = boot_failed(
+        ReportedBootCause::ChildPoolSetupFailed,
+        "OperationalError",
+        "too many connections",
+    );
+    let script = format!(
+        "{}case $n in 3|4|5) {};; *) {}{};; esac",
+        ticket(&dir),
+        fail_boot(&init, &no_pool),
+        boot(&init),
+        answer_runs(&[(&first, vec![result_frame(&first, 1)])], 1),
+    );
+    let spawner = Spawner::start().unwrap();
+    let config = IsolatedPoolConfig {
+        tasks_per_child: TaskLimit::After(NonZeroU64::MIN),
+        ..isolated_config(shell(&script))
+    };
+    let (pool, board) = start_isolated(&spawner, 2, config);
+    let _ = serving(&board, 0).await;
+    let _ = serving(&board, 1).await;
+
+    let answer = answer_of(submit_isolated(&pool, &first, IsolatedDeadline::NoDeadline)).await;
+    until(
+        "the replacement whose pool setup fails is down and the other slot serves",
+        STATE_WAIT,
+        &[Shown::Board(&board), Shown::Tickets(&dir)],
+        || !board.down_slots().is_empty(),
+    )
+    .await;
+    let down = board.down_slots();
+    assert_eq!(down.len(), 1);
+    assert_eq!(down[0].1.cause, BootFailureCause::ChildPoolSetupFailed);
+    assert_eq!(isolated_capacity(&pool.service()), 1);
+    until(
+        "both slots serve after three failed boots",
+        STATE_WAIT,
+        &[Shown::Board(&board), Shown::Tickets(&dir)],
+        || {
+            tickets(&dir) == 6
+                && board
+                    .phases_of(ExecutionClass::Isolated)
+                    .iter()
+                    .all(|phase| matches!(phase, SlotPhase::Serving { .. }))
+        },
+    )
+    .await;
+
+    assert_eq!(answer, reported(1));
+    assert_eq!(board.health(), PoolHealth::Serving);
+    assert!(board.down_slots().is_empty());
+    stop_pool(pool, spawner).await;
+}
+
 /// Python `TestDownSlots::test_the_first_start_stops_when_no_slot_boots`:
 /// every slot is down, so the failed boots count.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

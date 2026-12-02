@@ -35,7 +35,7 @@ from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.models.tracing import NoTracing, OtelTracing
-from horsies.core.types.result import Err, Ok, Result
+from horsies.core.types.result import Err, Ok, Result, is_ok
 from tests.session_database import base_database_url
 
 DATABASE: Final = "core"
@@ -72,8 +72,8 @@ def suite_app(
 async def install_handle_schema(app: Horsies) -> UUID:
     '''Install the schema of the suite database through the handle of `app`
     (once per handle) and give the installation id that the handle reads.'''
-    installed = await app.get_broker().ensure_schema_initialized()
-    assert installed == Ok(None), installed
+    installed = await app.install_schema_async()
+    assert is_ok(installed), installed
     with psycopg.connect(base_database_url()) as connection:
         row = connection.execute("SELECT installation_id FROM horsies_installation").fetchone()
     assert row is not None, "the suite database holds no installation row"

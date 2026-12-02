@@ -570,11 +570,13 @@ async fn a_history_failure_does_not_stop_heartbeat_repair() {
     database.drop().await;
 }
 
-/// `test_startup_refuses_when_current_heartbeat_leaf_is_busy`: startup on a
-/// fresh database refuses while another session holds the lock of the
-/// current heartbeat leaf.
+/// Startup on a fresh database while another session holds the lock of the
+/// current heartbeat leaf: the verdict is `HeartbeatLeafBusy` with that
+/// leaf, which the worker start retries after a backoff. It is not a
+/// refusal: the holder ends its transaction and the next pass creates the
+/// leaf.
 #[tokio::test]
-async fn startup_refuses_while_the_current_heartbeat_leaf_is_busy() {
+async fn startup_waits_while_the_current_heartbeat_leaf_is_busy() {
     let database = TestDatabase::create_with_connections(4).await;
     let hour = database_hour(&database.pool).await;
     let mut holder = database.pool.begin().await.expect("begin lock holder");
@@ -596,12 +598,24 @@ async fn startup_refuses_while_the_current_heartbeat_leaf_is_busy() {
     .await;
     holder.rollback().await.expect("release the lock");
     match outcome.expect("startup coverage") {
-        StartupCoverageOutcome::Refused(CoverageOutcome::Failed(failure)) => {
-            assert!(!failure.heartbeat_covered_now);
-            assert!(failure.refusal.contains("Busy"), "{failure:?}");
+        StartupCoverageOutcome::HeartbeatLeafBusy { leaf_name } => {
+            assert!(leaf_name.starts_with("horsies_heartbeats_"), "{leaf_name}");
         }
-        other => panic!("expected a refused startup, got {other:?}"),
+        other => panic!("expected a busy heartbeat leaf, got {other:?}"),
     }
+    let after_release = ensure_startup_coverage_in_pool(
+        &crate::broker::pools::core_pool_for_test_url(database.pool.url()),
+        crate::broker::core_rows::StatementLog::Off,
+        3,
+        6,
+        &[],
+    )
+    .await
+    .expect("startup coverage after the holder ended");
+    assert!(
+        matches!(after_release, StartupCoverageOutcome::Ready(_)),
+        "{after_release:?}"
+    );
     database.drop().await;
 }
 

@@ -14,7 +14,8 @@
 //! - `schedulerConfigFacts(appConfigJson, queueNames)`: what the accepted
 //!   config resolves for the schedules, by the rules of the Rust client's
 //!   scheduler manifest: the payload reject bound, the rerun-input default,
-//!   and per queue the priority and the retention class key of a send that
+//!   the resilience section (the backoff of the scheduler start), and per
+//!   queue the priority and the retention class key of a send that
 //!   chooses no retention.
 //!
 //! No check applies the fork and stop rule of a core call: each reads only
@@ -22,7 +23,7 @@
 
 use chrono_tz::Tz;
 use horsies_core::scheduler_manifest::PatternJson;
-use horsies_core::{AppConfig, CustomQueueConfig, QueueMode};
+use horsies_core::{AppConfig, CustomQueueConfig, QueueMode, WorkerResilienceConfig};
 use napi::bindgen_prelude::BigInt;
 use napi_derive::napi;
 
@@ -121,6 +122,32 @@ pub enum RejectBound {
     Bytes { bytes: BigInt },
 }
 
+/// The limit on the consecutive start attempts after a database error that
+/// can clear, in the form of the worker manifest's `RetryAttemptLimit`.
+#[napi(
+    discriminant = "kind",
+    discriminant_case = "camelCase",
+    object_from_js = false
+)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RetryLimitFacts {
+    /// The start retries with no limit (the config's 0 attempts).
+    NoLimit,
+    /// The start ends after `attempts` attempts.
+    Attempts { attempts: BigInt },
+}
+
+/// The resilience section of the accepted config: the backoff of the
+/// scheduler start. The core's manifest parser checks each bound.
+#[napi(object, object_from_js = false)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResilienceFacts {
+    pub database_retry_initial_ms: BigInt,
+    pub database_retry_max_ms: BigInt,
+    pub database_retry_max_attempts: RetryLimitFacts,
+    pub notify_poll_interval_ms: BigInt,
+}
+
 /// What the accepted config gives a send on one queue.
 #[napi(object, object_from_js = false)]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -143,6 +170,8 @@ pub struct SchedulerConfigFacts {
     /// Keep each slot's input for a rerun of its task
     /// (`broker.retain_rerun_input_default`).
     pub retain_rerun_input: bool,
+    /// The backoff of the scheduler start (`resilience` of the config).
+    pub resilience: ResilienceFacts,
     /// The facts of each asked queue, in the asked order.
     pub queues: Vec<QueueSendFacts>,
 }
@@ -191,8 +220,25 @@ fn config_facts(text: &str, queue_names: &[String]) -> Result<SchedulerConfigFac
             },
         },
         retain_rerun_input: config.database.retain_rerun_input_default,
+        resilience: resilience_facts(&config.resilience),
         queues,
     })
+}
+
+/// The resilience facts of the config's section: 0 attempts is no limit,
+/// as in the worker manifest. Pure.
+fn resilience_facts(resilience: &WorkerResilienceConfig) -> ResilienceFacts {
+    ResilienceFacts {
+        database_retry_initial_ms: bigint_of_u64(resilience.database_retry_initial_ms),
+        database_retry_max_ms: bigint_of_u64(resilience.database_retry_max_ms),
+        database_retry_max_attempts: match resilience.database_retry_max_attempts {
+            0 => RetryLimitFacts::NoLimit,
+            attempts => RetryLimitFacts::Attempts {
+                attempts: bigint_of_u64(attempts),
+            },
+        },
+        notify_poll_interval_ms: bigint_of_u64(resilience.notify_poll_interval_ms),
+    }
 }
 
 /// The facts of a send on `queue`. Pure.
@@ -241,6 +287,7 @@ mod tests {
         "queue_mode": "custom",
         "custom_queues": [{"name": "urgent", "priority": 20}, {"name": "bulk"}],
         "payload": {"reject_bytes": 4096},
+        "resilience": {"database_retry_initial_ms": 250, "database_retry_max_ms": 4000, "database_retry_max_attempts": 7, "notify_poll_interval_ms": 2000},
         "retention": {"queue_retention": {"bulk": null}}
     }"#;
 
@@ -333,6 +380,12 @@ mod tests {
             SchedulerConfigFacts {
                 reject_bound: RejectBound::NoBound,
                 retain_rerun_input: false,
+                resilience: ResilienceFacts {
+                    database_retry_initial_ms: bigint_of_u64(500),
+                    database_retry_max_ms: bigint_of_u64(30_000),
+                    database_retry_max_attempts: RetryLimitFacts::NoLimit,
+                    notify_poll_interval_ms: bigint_of_u64(5_000),
+                },
                 queues: vec![QueueSendFacts {
                     queue_name: "default".to_owned(),
                     priority: SendPriority::DefaultQueue,
@@ -352,6 +405,17 @@ mod tests {
             }
         );
         assert!(facts.retain_rerun_input);
+        assert_eq!(
+            facts.resilience,
+            ResilienceFacts {
+                database_retry_initial_ms: bigint_of_u64(250),
+                database_retry_max_ms: bigint_of_u64(4_000),
+                database_retry_max_attempts: RetryLimitFacts::Attempts {
+                    attempts: bigint_of_u64(7)
+                },
+                notify_poll_interval_ms: bigint_of_u64(2_000),
+            }
+        );
         assert_eq!(
             facts.queues,
             vec![

@@ -287,4 +287,4 @@ The module `@/horsies/app` builds the app with `Horsies.create` and exports it. 
 
 **Do not give a `basePath` that differs from the path where the host routes the handler.** A request outside `basePath` is answered 404, and the page builds its links from `basePath`.
 
-**Do not point the handler at a database to create the schema.** The handler runs no schema step. Start a worker or send a task from the app to install it.
+**Do not point the handler at a database to create the schema.** The handler runs no schema step. Install the schema with `app.installSchema()` on an app of the default schema mode, or start a worker.

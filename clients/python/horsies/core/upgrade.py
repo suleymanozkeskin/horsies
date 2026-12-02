@@ -9,6 +9,13 @@ database to the line of this build.
   too.
 - ``SIGINT`` and ``SIGTERM`` cancel the run at its next safe point; the report
   names what stays, and a rerun continues.
+- ``horsies upgrade --withdraw`` withdraws an advance request that no running
+  ``horsies upgrade`` holds, at once (the core operation
+  ``PostgresBroker::withdraw_advance``): the database stays at its settled
+  line, and the workers of that line start again. It never withdraws a held
+  request, nor one whose migrations started. Without it, a worker of the older
+  line that restarts with backoff withdraws a request that no run has held for
+  the abandonment grace (10 minutes).
 """
 
 from __future__ import annotations
@@ -58,6 +65,24 @@ def upgrade_database(database: PostgresConfig) -> UpgradeEnd:
         return call_refusal_or_raise(exc)
     finally:
         close_handle(handle, 'upgrade')
+
+
+def withdraw_advance(database: PostgresConfig) -> UpgradeEnd:
+    """Run ``horsies upgrade --withdraw`` on ``database`` on a core handle of
+    its own, which it closes at the end: ``UpgradeDone`` (outcome
+    ``WITHDRAWN``) or ``UpgradeRefused`` with the core's report.
+
+    Raises:
+        ForkedAfterCoreStart, CoreStopped: a state of the process
+            (``call_refusal_or_raise``).
+    """
+    handle = observe_only_handle(database)
+    try:
+        return handle.withdraw_advance()
+    except CoreError as exc:
+        return call_refusal_or_raise(exc)
+    finally:
+        close_handle(handle, 'upgrade --withdraw')
 
 
 def upgrade_exit(end: UpgradeEnd) -> UpgradeExit:

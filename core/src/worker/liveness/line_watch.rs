@@ -32,7 +32,9 @@ use tokio_util::sync::CancellationToken;
 use crate::broker::release_line::{LineStage, ReleaseLine};
 
 /// Exit code of a worker process whose release line an advance superseded:
-/// "superseded, do not restart". A build of the newer line replaces it. The
+/// "superseded; restart with backoff". A build of the newer line replaces
+/// it; a restart of the same build is refused while the advance runs, and
+/// starts again once the request is withdrawn. The
 /// CLI of each client exits with it for a `Superseded` run end and for the
 /// boot causes `RELEASE_LINE_NEWER` and `RELEASE_LINE_SUPERSEDED`; the
 /// watchdog of the liveness lock ends the process with it when the database

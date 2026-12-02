@@ -21,7 +21,10 @@
 //!    - settled at this build's line: the install applies pending same-line
 //!      migrations ([`UpgradeOutcome::AlreadySettled`]);
 //!    - settled at an older line: the request is written, then the drain;
-//!    - an abandoned request to this line: the drain;
+//!    - an abandoned request to this line: the request again (it clears the
+//!      record of the first read that found it with no holder, so the
+//!      abandonment grace of the older workers counts again), then the
+//!      drain;
 //!    - an abandoned request to another line: the run releases the holder
 //!      lock, withdraws the request, takes the holder lock again and decides
 //!      again (at most [`START_DECISIONS`] decisions);
@@ -45,11 +48,26 @@
 //!    pending migrations, the last one with `horsies_settle_line_advance`.
 //!    The settle runs alone only when the install applied no migration;
 //!    applied migrations with the line still `MIGRATING` are a defect of the
-//!    install, and the run panics.
+//!    install, and the run panics. A migration that the server refuses with
+//!    a permanent SQLSTATE is recorded on the stored line
+//!    (`horsies_record_line_migration_failure`): the workers of the newer
+//!    line then stop trying the advance by themselves; a rerun of the
+//!    command still tries it, and its settle clears the record.
 //!
 //! Every end after the request names what stays ([`AdvanceState`]); in the
-//! drain that is the request and its two ways out: run `horsies upgrade`
-//! again, or start one worker of the older line, which withdraws it.
+//! drain that is the request and the ways out: run `horsies upgrade` again,
+//! run `horsies upgrade --withdraw`, or let the workers of the older line
+//! restart with backoff: once no run has held the request for
+//! [`ADVANCE_ABANDONMENT_GRACE`], counted from the first read of such a
+//! worker that found no holder, that worker withdraws it.
+//!
+//! A worker of this build's line that finds `MIGRATING` to its line with no
+//! holder finishes step 5 itself ([`run::finish_advance`]), under the
+//! advance holder lock, unless a refused migration is recorded.
+//!
+//! `horsies upgrade --withdraw` ([`run::withdraw_advance`]) withdraws a
+//! request that no run holds, at once. It never withdraws a request that a
+//! running advance holds, nor one whose migrations started.
 //!
 //! Cancel: the caller's cancel ([`UpgradeCancel`]) is read before each
 //! write and during each wait. A cancelled run ends with
@@ -60,19 +78,25 @@
 //!
 //! What a run never does: start, stop or kill a process; refuse producers
 //! of the older line during the drain; roll back a committed migration;
-//! withdraw a request after `MIGRATING`; withdraw its own request. A rerun
-//! after any end continues from the stored state.
+//! withdraw a request after `MIGRATING`; withdraw its own request, on any
+//! end. A rerun after any end continues from the stored state.
 
 use std::fmt;
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
+
 use crate::broker::core_rows::RowDecodeError;
 use crate::broker::error::BrokerError;
 use crate::broker::migrations::ChainSettle;
-use crate::broker::release_line::{LineReading, LineStage, ReleaseLine, ReleaseLineRefusal};
+use crate::broker::release_line::boot::ADVANCE_ABANDONMENT_GRACE;
+use crate::broker::release_line::{
+    LineReading, LineStage, ReleaseLine, ReleaseLineRefusal, StoredLine,
+};
 use crate::broker::stale_recovery::OwnerRegainBound;
 use crate::broker::PoolSettingsError;
 use crate::core::config::worker_profile::MAX_DRAIN_TIMEOUT;
+use crate::db::RefusalCause;
 use crate::db::StatementFailure;
 use crate::worker::liveness::{LIVENESS_PROBE_INTERVAL, OWNER_GONE_MARGIN};
 use crate::worker::recovery::owner_gone::owner_gone_span;
@@ -248,14 +272,18 @@ pub enum AdvanceState {
     /// The run wrote nothing: the database is as it was.
     NothingWritten,
     /// The advance request from `from` to `to` stays. Once this process
-    /// ends, no session holds the advance: older workers that exited stay
-    /// out. Two ways out: run `horsies upgrade` again (it continues the
-    /// drain), or start one worker of `from` (it withdraws the request, and
-    /// the fleet runs on at `from`).
+    /// ends, no session holds the advance. The ways out: run `horsies
+    /// upgrade` again (it continues the drain); run `horsies upgrade
+    /// --withdraw` (the fleet runs on at `from`); or let the workers of
+    /// `from` restart with backoff: they are refused until no run has held
+    /// the request for [`ADVANCE_ABANDONMENT_GRACE`], counted from the first
+    /// read of such a worker that found no holder, and that worker then
+    /// withdraws it. Producers of `from` keep their writes meanwhile.
     Draining { from: ReleaseLine, to: ReleaseLine },
     /// `MIGRATING` from `from` to `to` committed and the install did not
-    /// start: no line is admitted for writes and no worker of either line
-    /// starts until a rerun installs the chain and settles.
+    /// end: no line is admitted for writes. A rerun installs the chain and
+    /// settles; so does the first worker of `to` that starts while no run
+    /// holds the advance, unless a refused advance migration is recorded.
     Migrating { from: ReleaseLine, to: ReleaseLine },
 }
 
@@ -266,13 +294,17 @@ impl fmt::Display for AdvanceState {
             Self::Draining { from, to } => write!(
                 formatter,
                 "the advance request from release line {from} to {to} stays; run horsies upgrade \
-                 again to continue the drain, or start one worker of release line {from}, which \
-                 withdraws the request"
+                 again to continue the drain, or horsies upgrade --withdraw to withdraw it now; \
+                 workers of release line {from} that restart with backoff withdraw it themselves \
+                 once no horsies upgrade has held it for {} s; producers of release line {from} \
+                 keep writing meanwhile",
+                ADVANCE_ABANDONMENT_GRACE.as_secs()
             ),
             Self::Migrating { from, to } => write!(
                 formatter,
-                "the advance from release line {from} to {to} is migrating; no worker starts \
-                 until horsies upgrade runs again and settles it"
+                "the advance from release line {from} to {to} is migrating; run horsies upgrade \
+                 again to settle it, or start a worker of release line {to}: it finishes the \
+                 advance when no horsies upgrade holds it and no refused migration is recorded"
             ),
         }
     }
@@ -292,9 +324,13 @@ pub enum UpgradeError {
         stored: LineStage,
         own_line: ReleaseLine,
     },
-    /// Another run holds the advance. Nothing was written. Retryable after
-    /// that run ends.
-    #[error("another horsies upgrade holds the advance ({requested_by}); nothing was written")]
+    /// Another session holds the advance: a run of `horsies upgrade`, or a
+    /// worker of the target line that finishes it. Nothing was written.
+    /// Retryable after that session ends.
+    #[error(
+        "another session holds the advance (a running horsies upgrade, or a worker of the target \
+         line that finishes it; requested by {requested_by}); nothing was written"
+    )]
     AdvanceInProgress { requested_by: AdvanceRequester },
     /// An advance to another line has migrations committed; only a build of
     /// `migrating_to` finishes it. Nothing was written. Not retryable with
@@ -884,4 +920,258 @@ pub(crate) enum HolderTake {
 pub(crate) struct LinelessRead {
     pub(crate) workers: Vec<String>,
     pub(crate) reach: WorkerListReach,
+}
+
+/// The longest text of a recorded refused migration: the column CHECK of
+/// `horsies_release_line.migration_failure`.
+pub(crate) const MIGRATION_FAILURE_TEXT_MAX_CHARS: usize = 1024;
+
+/// An advance migration that the server refused with a permanent SQLSTATE,
+/// as the stored line records it. Frozen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MigrationFailure {
+    version: i64,
+    sqlstate: String,
+    failure: String,
+}
+
+impl MigrationFailure {
+    /// The failure of migration `version` that the server refused with
+    /// `cause`: its SQLSTATE and the text of `failure`, cut to
+    /// [`MIGRATION_FAILURE_TEXT_MAX_CHARS`] characters. Pure.
+    pub(crate) fn of_refusal(version: i64, cause: &RefusalCause, failure: &str) -> Self {
+        Self {
+            version,
+            sqlstate: cause.server_error().code().code().to_owned(),
+            failure: failure
+                .chars()
+                .take(MIGRATION_FAILURE_TEXT_MAX_CHARS)
+                .collect(),
+        }
+    }
+
+    /// The failure of the columns of a stored record. Pure.
+    pub(crate) fn of_stored(version: i64, sqlstate: String, failure: String) -> Self {
+        Self {
+            version,
+            sqlstate,
+            failure,
+        }
+    }
+
+    pub(crate) fn version(&self) -> i64 {
+        self.version
+    }
+
+    pub(crate) fn sqlstate(&self) -> &str {
+        &self.sqlstate
+    }
+
+    pub(crate) fn failure(&self) -> &str {
+        &self.failure
+    }
+}
+
+impl fmt::Display for MigrationFailure {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "schema migration {} was refused with SQLSTATE {}: {}",
+            self.version, self.sqlstate, self.failure
+        )
+    }
+}
+
+/// Whether the stored line records a refused advance migration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum MigrationFailureRecord {
+    NotRecorded,
+    /// Recorded at `failed_at`.
+    Recorded {
+        failed_at: DateTime<Utc>,
+        failure: MigrationFailure,
+    },
+}
+
+/// The answer of `horsies_record_line_migration_failure`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RecordAnswer {
+    /// The failure is recorded.
+    Recorded,
+    /// The stored line does not migrate: nothing changed.
+    NotMigrating,
+    /// The stored line migrates to another line: nothing changed.
+    OtherTarget,
+}
+
+impl RecordAnswer {
+    /// The answer of its text. Pure.
+    ///
+    /// Errors: an unknown text.
+    pub(crate) fn decode(answer: &str) -> Result<Self, String> {
+        match answer {
+            "RECORDED" => Ok(Self::Recorded),
+            "NOT_MIGRATING" => Ok(Self::NotMigrating),
+            "OTHER_TARGET" => Ok(Self::OtherTarget),
+            other => Err(format!(
+                "horsies_record_line_migration_failure answered {other:?}"
+            )),
+        }
+    }
+}
+
+/// How a worker's finish of an advance to its own line ended
+/// ([`run::finish_advance`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FinishEnd {
+    /// This finish ran the rest of the chain, or the settle alone: the
+    /// database is settled at the worker's line.
+    Finished,
+    /// The line read under the holder lock was already settled at the
+    /// worker's line: another process finished the advance first. Nothing
+    /// was written.
+    SettledBefore,
+    /// Another session holds the advance holder lock (a running `horsies
+    /// upgrade`, or another worker of the line that finishes the advance).
+    /// Nothing was written.
+    HolderLive,
+    /// A refused advance migration is recorded: no worker tries the advance
+    /// again until `horsies upgrade` settles it. Nothing was written.
+    FailureRecorded {
+        failed_at: DateTime<Utc>,
+        failure: MigrationFailure,
+    },
+}
+
+/// Why a worker's finish of an advance to its own line did not end
+/// ([`run::finish_advance`]). Each variant states what remains true.
+#[derive(Debug)]
+pub(crate) enum FinishError {
+    /// The stored line changed while the finish ran: the line table is
+    /// gone, the line read under the holder lock is neither `MIGRATING` to
+    /// the worker's line nor settled at it, or the install or the settle
+    /// found another line. Nothing more was written. Retryable: a later
+    /// start reads the line again.
+    LineChanged,
+    /// A statement failed: the holder take, a read, the settle alone, or the
+    /// install outside a migration transaction. The migrations that
+    /// committed stay. Retryable when the failure is transient.
+    Statement(StatementFailure),
+    /// A row did not have the shape its reader requires. Not retryable.
+    RowDecode(RowDecodeError),
+    /// A migration met its lock wait on every run of the install; the
+    /// migrations before it stay. Retryable.
+    LockWaitExhausted {
+        version: i64,
+        lock_wait: Duration,
+        failure: StatementFailure,
+    },
+    /// The install failed: a migration transaction rolled back (a refused
+    /// migration is recorded first), the install lock was not taken, or the
+    /// stored schema refused this build. Retryable when `cause` is.
+    InstallFailed { cause: BrokerError },
+}
+
+/// How `horsies upgrade --withdraw` ended when it withdrew a request: the
+/// database stays at `from`, and the request to `to` is gone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AdvanceWithdrawn {
+    pub from: ReleaseLine,
+    pub to: ReleaseLine,
+}
+
+impl AdvanceWithdrawn {
+    /// The name of the outcome in the report of the command. Pure.
+    pub const fn name(&self) -> &'static str {
+        "WITHDRAWN"
+    }
+}
+
+impl fmt::Display for AdvanceWithdrawn {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "the advance request from release line {} to {} is withdrawn; the database stays at \
+             release line {}, and its workers start again",
+            self.from, self.to, self.from
+        )
+    }
+}
+
+/// Why `horsies upgrade --withdraw` withdrew nothing. Each variant states
+/// what remains true.
+#[derive(Debug, thiserror::Error)]
+pub enum WithdrawError {
+    /// The stored line holds no advance request. Nothing was written. Not
+    /// retryable: there is nothing to withdraw.
+    #[error("no advance request is stored: the database is at {stored}; nothing was written")]
+    NotRequested { stored: StoredLine },
+    /// Another session holds the advance: a running `horsies upgrade` (the
+    /// request is not abandoned), or a worker of the target line that
+    /// finishes it. Nothing was written. Retryable after that session ends.
+    #[error(
+        "another session holds the advance (a running horsies upgrade, or a worker of the target \
+         line that finishes it; requested by {requested_by}); nothing was written"
+    )]
+    AdvanceInProgress { requested_by: AdvanceRequester },
+    /// The migrations of the advance from `from` to `to` started: a
+    /// migrating advance is never withdrawn. Nothing was written. Not
+    /// retryable: run `horsies upgrade` with a build of `to`.
+    #[error(
+        "the advance from release line {from} to {to} is migrating and is never withdrawn; run \
+         horsies upgrade with a build of release line {to}; nothing was written"
+    )]
+    MigrationStarted { from: ReleaseLine, to: ReleaseLine },
+    /// The stored line changed between the read and the withdraw. Nothing
+    /// was written. Retryable: a rerun reads the line again.
+    #[error(
+        "the stored release line changed while horsies upgrade --withdraw ran; nothing was \
+         written; run it again"
+    )]
+    LineChanged,
+    /// The pools of the handle could not open again after a close. Nothing
+    /// was written.
+    #[error("the pools of the handle did not open: {cause}; nothing was written")]
+    PoolSettingsRefused { cause: PoolSettingsError },
+    /// A statement failed. Nothing was written, except when the reply to the
+    /// withdraw was lost (`OutcomeUnknown`): the request may be withdrawn.
+    /// Retryable when the failure is transient.
+    #[error("a statement of horsies upgrade --withdraw failed: {cause}")]
+    DatabaseUnavailable { cause: StatementFailure },
+    /// A row did not have the shape its reader requires. Not retryable.
+    #[error("horsies upgrade --withdraw: {0}")]
+    RowDecode(RowDecodeError),
+}
+
+impl WithdrawError {
+    /// The name of the error in the report of the command. Pure.
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::NotRequested { .. } => "NOT_REQUESTED",
+            Self::AdvanceInProgress { .. } => "ADVANCE_IN_PROGRESS",
+            Self::MigrationStarted { .. } => "MIGRATION_STARTED",
+            Self::LineChanged => "LINE_CHANGED",
+            Self::PoolSettingsRefused { .. } => "POOL_SETTINGS_REFUSED",
+            Self::DatabaseUnavailable { .. } => "DATABASE_UNAVAILABLE",
+            Self::RowDecode(_) => "ROW_DECODE",
+        }
+    }
+}
+
+/// The report of a run of `horsies upgrade --withdraw`: exit status 0 for a
+/// withdrawn request, 1 for every error. Pure.
+pub fn withdraw_report(ended: &Result<AdvanceWithdrawn, WithdrawError>) -> UpgradeReport {
+    match ended {
+        Ok(withdrawn) => UpgradeReport::Done {
+            outcome: withdrawn.name(),
+            text: format!(
+                "horsies upgrade --withdraw: {}: {withdrawn}",
+                withdrawn.name()
+            ),
+        },
+        Err(error) => UpgradeReport::Refused {
+            outcome: error.name(),
+            text: format!("horsies upgrade --withdraw: {}: {error}", error.name()),
+        },
+    }
 }

@@ -10,6 +10,18 @@ export const QUEUE_PRIORITY_MAX = 100;
 export const MAX_CATCH_UP_RUNS_MIN = 1;
 export const MAX_CATCH_UP_RUNS_MAX = 10_000;
 
+export const RETRY_ATTEMPTS_MIN = 1;
+export const RETRY_ATTEMPTS_MAX = 10_000;
+
+export const RETRY_INITIAL_MS_MIN = 100;
+export const RETRY_INITIAL_MS_MAX = 60_000;
+
+export const RETRY_MAX_MS_MIN = 500;
+export const RETRY_MAX_MS_MAX = 300_000;
+
+export const POLL_INTERVAL_MS_MIN = 1000;
+export const POLL_INTERVAL_MS_MAX = 300_000;
+
 export const MANIFEST_VERSION_MIN = 1;
 export const MANIFEST_VERSION_MAX = 1;
 
@@ -61,10 +73,31 @@ export interface ScheduleManifest {
   readonly activation: ScheduleActivation;
 }
 
+export interface RetryAttemptLimitAttempts {
+  readonly kind: "ATTEMPTS";
+  readonly attempts: number;
+}
+
+export interface RetryAttemptLimitNoLimit {
+  readonly kind: "NO_LIMIT";
+}
+
+export type RetryAttemptLimit =
+  | RetryAttemptLimitAttempts
+  | RetryAttemptLimitNoLimit;
+
+export interface ResilienceManifest {
+  readonly database_retry_initial_ms: number;
+  readonly database_retry_max_ms: number;
+  readonly database_retry_max_attempts: RetryAttemptLimit;
+  readonly notify_poll_interval_ms: number;
+}
+
 export interface SchedulerManifest {
   readonly manifest_version: number;
   readonly enabled: boolean;
   readonly check_interval_seconds: number;
+  readonly resilience: ResilienceManifest;
   readonly schedules: ReadonlyArray<ScheduleManifest>;
 }
 
@@ -133,11 +166,38 @@ export function scheduleManifestToWire(value: ScheduleManifest): ReadonlyMap<str
   ]);
 }
 
+export function retryAttemptLimitToWire(value: RetryAttemptLimit): ReadonlyMap<string, WireJson> {
+  switch (value.kind) {
+    case "ATTEMPTS":
+      return new Map<string, WireJson>([
+        ["kind", "ATTEMPTS"],
+        ["attempts", integerToWire(value.attempts, "RetryAttemptLimitAttempts.attempts")],
+      ]);
+    case "NO_LIMIT":
+      return new Map<string, WireJson>([["kind", "NO_LIMIT"]]);
+    default: {
+      const unreachable: never = value;
+
+      return unreachable;
+    }
+  }
+}
+
+export function resilienceManifestToWire(value: ResilienceManifest): ReadonlyMap<string, WireJson> {
+  return new Map<string, WireJson>([
+    ["database_retry_initial_ms", integerToWire(value.database_retry_initial_ms, "ResilienceManifest.database_retry_initial_ms")],
+    ["database_retry_max_ms", integerToWire(value.database_retry_max_ms, "ResilienceManifest.database_retry_max_ms")],
+    ["database_retry_max_attempts", retryAttemptLimitToWire(value.database_retry_max_attempts)],
+    ["notify_poll_interval_ms", integerToWire(value.notify_poll_interval_ms, "ResilienceManifest.notify_poll_interval_ms")],
+  ]);
+}
+
 export function schedulerManifestToWire(value: SchedulerManifest): ReadonlyMap<string, WireJson> {
   return new Map<string, WireJson>([
     ["manifest_version", integerToWire(value.manifest_version, "SchedulerManifest.manifest_version")],
     ["enabled", value.enabled],
     ["check_interval_seconds", integerToWire(value.check_interval_seconds, "SchedulerManifest.check_interval_seconds")],
+    ["resilience", resilienceManifestToWire(value.resilience)],
     ["schedules", value.schedules.map((item) => scheduleManifestToWire(item))],
   ]);
 }

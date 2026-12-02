@@ -455,9 +455,11 @@ mod tests {
     }
 
     /// A workflow action whose statement the server refused answers by the
-    /// SQLSTATE class: 40 (serialization), 55 (lock not available) and 57
-    /// (statement timeout) may clear, 503; 23 (a CHECK violation), 22, 42
-    /// and an internal error (XX) stay, 500.
+    /// SQLSTATE: 40 (serialization), 55 (lock not available), 57 (statement
+    /// timeout) and the answers of a server for its own state (25006, a
+    /// server that takes no writes; 58030, a storage I/O error) may clear,
+    /// 503; 23 (a CHECK violation), 22, 42 and an internal error (XX) stay,
+    /// 500.
     #[tokio::test]
     async fn a_refused_workflow_statement_answers_by_its_sqlstate_class() {
         let workflow_id = Uuid::nil();
@@ -465,6 +467,8 @@ mod tests {
             ("40001", 503),
             ("55P03", 503),
             ("57014", 503),
+            ("25006", 503),
+            ("58030", 503),
             ("23514", 500),
             ("22023", 500),
             ("42P01", 500),

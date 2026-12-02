@@ -73,10 +73,29 @@ function enabledSchedule(name: string, patternJson: string, timezone = "UTC"): o
   };
 }
 
-/** The text of a scheduler manifest of `schedules`, with the section defaults. */
-function manifestText(schedules: readonly object[]): string {
-  return JSON.stringify({ manifest_version: 1, enabled: true, check_interval_seconds: 1, schedules });
+/** The resilience section of the manifests of this file: the core's defaults. */
+const RESILIENCE = {
+  database_retry_initial_ms: 500,
+  database_retry_max_ms: 30_000,
+  database_retry_max_attempts: { kind: "NO_LIMIT" },
+  notify_poll_interval_ms: 5_000,
+};
+
+/** The text of a scheduler manifest of `schedules`, with the section defaults (or the resilience section `resilience`). */
+function manifestText(schedules: readonly object[], resilience: object = RESILIENCE): string {
+  return JSON.stringify({ manifest_version: 1, enabled: true, check_interval_seconds: 1, resilience, schedules });
 }
+
+/** The retries of a start after a refused connect, in the bounded resilience section. */
+const REFUSED_CONNECT_RETRIES = 2;
+
+/** A resilience section whose start tries a refused connect again `REFUSED_CONNECT_RETRIES` times, 100 ms to 500 ms apart. */
+const BOUNDED_RESILIENCE = {
+  database_retry_initial_ms: 100,
+  database_retry_max_ms: 500,
+  database_retry_max_attempts: { kind: "ATTEMPTS", attempts: REFUSED_CONNECT_RETRIES },
+  notify_poll_interval_ms: 5_000,
+};
 
 /** The most reads of the schedule state while a test waits for the start to write its row. */
 const MAX_STATE_READS = 100;
@@ -197,6 +216,12 @@ describe("the scheduler area of the addon", () => {
     assert.deepEqual(schedulerConfigFacts(defaultMode, ["default"]), {
       rejectBound: { kind: "noBound" },
       retainRerunInput: false,
+      resilience: {
+        databaseRetryInitialMs: 500n,
+        databaseRetryMaxMs: 30_000n,
+        databaseRetryMaxAttempts: { kind: "noLimit" },
+        notifyPollIntervalMs: 5_000n,
+      },
       queues: [{ queueName: "default", priority: { kind: "defaultQueue" }, retentionClassKey: "standard_30d" }],
     });
 
@@ -207,12 +232,24 @@ describe("the scheduler area of the addon", () => {
       queue_mode: "custom",
       custom_queues: [{ name: "urgent", priority: 20 }],
       payload: { reject_bytes: 4096 },
+      resilience: {
+        database_retry_initial_ms: 250,
+        database_retry_max_ms: 4_000,
+        database_retry_max_attempts: 7,
+        notify_poll_interval_ms: 2_000,
+      },
       retention: { queue_retention: { urgent: null } },
     });
 
     assert.deepEqual(schedulerConfigFacts(customMode, ["urgent"]), {
       rejectBound: { kind: "bytes", bytes: 4096n },
       retainRerunInput: true,
+      resilience: {
+        databaseRetryInitialMs: 250n,
+        databaseRetryMaxMs: 4_000n,
+        databaseRetryMaxAttempts: { kind: "attempts", attempts: 7n },
+        notifyPollIntervalMs: 2_000n,
+      },
       queues: [{ queueName: "urgent", priority: { kind: "configured", priority: 20 }, retentionClassKey: "forever" }],
     });
     assert.throws(() => schedulerConfigFacts(customMode, ["absent"]), ClientDefect);
@@ -276,14 +313,19 @@ describe("the scheduler area of the addon", () => {
     await handle.close();
   });
 
-  test("a run whose connect is refused is a start failure", async () => {
+  test("a run whose connect is refused tries it again for its retry budget, then is a start failure that may pass later", async () => {
     const handle = buildCoreHandle(manifestJson(REFUSED_DATABASE_URL, false), "PRODUCER");
-    const prepared = prepareScheduler(manifestText([]));
+    // A start with a schedule to fire connects; one with none connects to nothing and waits for the stop.
+    const schedule = enabledSchedule("refused-connect", textOf({ kind: "hourly", minute: 0 }));
+    const prepared = prepareScheduler(manifestText([schedule], BOUNDED_RESILIENCE));
 
     assert.equal(prepared.kind, "prepared");
 
     if (prepared.kind === "prepared") {
-      assert.equal((await runScheduler(prepared.scheduler, handle)).kind, "startFailed");
+      const ended = await runScheduler(prepared.scheduler, handle);
+
+      assert.equal(ended.kind, "startFailed");
+      assert.equal(ended.kind === "startFailed" ? ended.retryable : false, true);
     }
 
     await handle.close();

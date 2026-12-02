@@ -1,8 +1,8 @@
 //! Blocking forms of the async API, for a program that does not run a
 //! tokio runtime (Python's sync calls: `send`, `resend`,
-//! `TaskHandle.get` and `info`, the app's reads by task id and health
-//! reads, `check(live=True)`, the workflow starts and the sync methods of
-//! `WorkflowHandle`).
+//! `TaskHandle.get` and `info`, the app's schema install, its reads by task
+//! id and health reads, `check(live=True)`, the workflow starts and the sync
+//! methods of `WorkflowHandle`).
 //!
 //! Each async type gives a view with `blocking()`: [`TaskFunctionView`],
 //! [`TaskHandleView`], [`HorsiesView`], [`WorkflowFunctionView`],
@@ -68,8 +68,8 @@ use crate::handle::checked_task_wait;
 use crate::process_state::{runtime_for, RuntimeStartFailed};
 use crate::{
     CustomErrorCode, Horsies, HorsiesError, HorsiesErrorCode, LiveCheckPassed, MinResponses,
-    PingTarget, ReadError, StoredResult, TaskFunction, TaskHandle, TaskInfo, TaskInfoParts,
-    TaskOutcome, TaskSendOptions, ValidationReport, WaitLimit, WorkerHistoryLimit,
+    PingTarget, ReadError, SchemaInstall, StoredResult, TaskFunction, TaskHandle, TaskInfo,
+    TaskInfoParts, TaskOutcome, TaskSendOptions, ValidationReport, WaitLimit, WorkerHistoryLimit,
 };
 
 /// Where a blocking call can run.
@@ -416,6 +416,16 @@ impl HorsiesView<'_> {
             self.app.get_task_info(task_id, parts),
             &format!("Horsies::get_task_info() for task {task_id}"),
             "app.get_task_info(task_id, parts)",
+        )
+    }
+
+    /// `Horsies::install_schema`, blocking.
+    pub fn install_schema(&self) -> Result<SchemaInstall, DatabaseOperationError> {
+        block_health(
+            self.app.install_schema(),
+            DatabaseOperationFailedCode::SchemaInitFailed,
+            "Horsies::install_schema()",
+            "app.install_schema()",
         )
     }
 

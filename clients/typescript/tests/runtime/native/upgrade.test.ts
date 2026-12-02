@@ -12,7 +12,7 @@ import { after, before, describe, test } from "node:test";
 import { requireDevAddon } from "../../../horsies/src/native/dev-addon.ts";
 import { buildCoreHandle } from "../../../horsies/src/native/handle/core-handle.ts";
 import type { UpgradeEnded } from "../../../horsies/src/native/upgrade/addon.ts";
-import { cancelUpgrade, newUpgradeCancel, runUpgrade } from "../../../horsies/src/native/upgrade/upgrade.ts";
+import { cancelUpgrade, newUpgradeCancel, runUpgrade, withdrawUpgrade } from "../../../horsies/src/native/upgrade/upgrade.ts";
 import { openSession, parseTarget, type PostgresSession, postgresErrorText } from "../../e2e/support/postgres/client.ts";
 import { createFreshDatabase, type FreshDatabase } from "./fresh-database.ts";
 import { manifestJsonWithSchema } from "./manifest.ts";
@@ -114,6 +114,20 @@ describe("the upgrade area of the addon", () => {
       assertEnded(await upgradeOnce(database.url, "noCancel"), "refused", "ADVANCE_IN_PROGRESS");
     } finally {
       await holder.close();
+    }
+  });
+
+  test("a withdraw on the settled database is NOT_REQUESTED and writes nothing", async () => {
+    const handle = buildCoreHandle(manifestJsonWithSchema(database.url, false, "OBSERVE_ONLY"), "PRODUCER");
+
+    try {
+      const ended = await withdrawUpgrade(handle);
+
+      assert.equal(ended.kind, "refused", ended.text);
+      assert.equal(ended.outcome, "NOT_REQUESTED", ended.text);
+      assert.ok(ended.text.startsWith("horsies upgrade --withdraw: NOT_REQUESTED: "), ended.text);
+    } finally {
+      await handle.close();
     }
   });
 

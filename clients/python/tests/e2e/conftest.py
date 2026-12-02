@@ -94,7 +94,7 @@ async def broker(
 ) -> AsyncGenerator[PostgresBroker, None]:
     """Broker used by e2e tasks, bound before any sync test can claim it."""
     brk = default_instance.broker
-    await initialize_session_broker(brk, seed_history=True)
+    await initialize_session_broker(default_instance.app, seed_history=True)
     yield brk
     closed = await brk.close_async()
     assert is_ok(closed), closed
@@ -104,7 +104,7 @@ async def broker(
 async def custom_broker() -> AsyncGenerator[PostgresBroker, None]:
     """Custom-queue broker instance for e2e tasks."""
     brk = instance_custom.broker
-    await initialize_session_broker(brk)
+    await initialize_session_broker(instance_custom.app)
     yield brk
     closed = await brk.close_async()
     assert is_ok(closed), closed
@@ -114,7 +114,7 @@ async def custom_broker() -> AsyncGenerator[PostgresBroker, None]:
 async def priority_binding_broker() -> AsyncGenerator[PostgresBroker, None]:
     """Broker for the subworkflow priority-binding claim-order e2e."""
     brk = instance_priority_binding.broker
-    await initialize_session_broker(brk)
+    await initialize_session_broker(instance_priority_binding.app)
     yield brk
     closed = await brk.close_async()
     assert is_ok(closed), closed
@@ -124,7 +124,7 @@ async def priority_binding_broker() -> AsyncGenerator[PostgresBroker, None]:
 async def cluster_cap_broker() -> AsyncGenerator[PostgresBroker, None]:
     """Broker instance with cluster_wide_cap for e2e tasks."""
     brk = instance_cluster_cap.broker
-    await initialize_session_broker(brk)
+    await initialize_session_broker(instance_cluster_cap.app)
     yield brk
     closed = await brk.close_async()
     assert is_ok(closed), closed
@@ -134,7 +134,7 @@ async def cluster_cap_broker() -> AsyncGenerator[PostgresBroker, None]:
 async def recovery_broker() -> AsyncGenerator[PostgresBroker, None]:
     """Broker instance with fast recovery thresholds for crash-detection tests."""
     brk = instance_recovery.broker
-    await initialize_session_broker(brk)
+    await initialize_session_broker(instance_recovery.app)
     yield brk
     closed = await brk.close_async()
     assert is_ok(closed), closed
@@ -145,7 +145,7 @@ async def left_work_marker_broker() -> AsyncGenerator[PostgresBroker, None]:
     """Broker instance with small recovery thresholds for the finalizing
     marker of an isolated async task that leaves work."""
     brk = instance_left_work_marker.broker
-    await initialize_session_broker(brk)
+    await initialize_session_broker(instance_left_work_marker.app)
     yield brk
     closed = await brk.close_async()
     assert is_ok(closed), closed
@@ -155,7 +155,7 @@ async def left_work_marker_broker() -> AsyncGenerator[PostgresBroker, None]:
 async def core_stopped_broker() -> AsyncGenerator[PostgresBroker, None]:
     """Broker instance whose tasks stop the core of their isolated child."""
     brk = instance_core_stopped_child.broker
-    await initialize_session_broker(brk)
+    await initialize_session_broker(instance_core_stopped_child.app)
     yield brk
     closed = await brk.close_async()
     assert is_ok(closed), closed
@@ -165,7 +165,7 @@ async def core_stopped_broker() -> AsyncGenerator[PostgresBroker, None]:
 async def softcap_broker() -> AsyncGenerator[PostgresBroker, None]:
     """Broker instance with soft cap (prefetch_buffer > 0) for lease contention tests."""
     brk = instance_softcap.broker
-    await initialize_session_broker(brk)
+    await initialize_session_broker(instance_softcap.app)
     yield brk
     closed = await brk.close_async()
     assert is_ok(closed), closed
@@ -175,7 +175,7 @@ async def softcap_broker() -> AsyncGenerator[PostgresBroker, None]:
 async def isolation_broker() -> AsyncGenerator[PostgresBroker, None]:
     """Broker for child isolation e2e tests."""
     brk = instance_child_isolation.broker
-    await initialize_session_broker(brk)
+    await initialize_session_broker(instance_child_isolation.app)
     yield brk
     closed = await brk.close_async()
     assert is_ok(closed), closed
@@ -185,7 +185,7 @@ async def isolation_broker() -> AsyncGenerator[PostgresBroker, None]:
 async def isolation_prefetch_broker() -> AsyncGenerator[PostgresBroker, None]:
     """Broker for child isolation e2e tests with a prefetch buffer."""
     brk = instance_child_isolation_prefetch.broker
-    await initialize_session_broker(brk)
+    await initialize_session_broker(instance_child_isolation_prefetch.app)
     yield brk
     closed = await brk.close_async()
     assert is_ok(closed), closed
@@ -195,7 +195,7 @@ async def isolation_prefetch_broker() -> AsyncGenerator[PostgresBroker, None]:
 async def requeue_guard_broker() -> AsyncGenerator[PostgresBroker, None]:
     """Broker for requeue-guard age-guard e2e tests."""
     brk = instance_requeue_guard.broker
-    await initialize_session_broker(brk)
+    await initialize_session_broker(instance_requeue_guard.app)
     yield brk
     closed = await brk.close_async()
     assert is_ok(closed), closed
@@ -205,7 +205,7 @@ async def requeue_guard_broker() -> AsyncGenerator[PostgresBroker, None]:
 async def scheduler_broker() -> AsyncGenerator[PostgresBroker, None]:
     """Broker instance for scheduler e2e tests."""
     brk = instance_scheduler.broker
-    await initialize_session_broker(brk)
+    await initialize_session_broker(instance_scheduler.app)
     yield brk
     closed = await brk.close_async()
     assert is_ok(closed), closed
@@ -215,7 +215,7 @@ async def scheduler_broker() -> AsyncGenerator[PostgresBroker, None]:
 async def retry_precedence_broker() -> AsyncGenerator[PostgresBroker, None]:
     """Broker instance for retry-precedence e2e tests."""
     brk = instance_retry_precedence.broker
-    await initialize_session_broker(brk)
+    await initialize_session_broker(instance_retry_precedence.app)
     yield brk
     closed = await brk.close_async()
     assert is_ok(closed), closed
@@ -269,7 +269,7 @@ async def clean_db(request: pytest.FixtureRequest) -> AsyncGenerator[None, None]
         yield
         return
 
-    schema = await default_instance.broker.ensure_schema_initialized()
+    schema = await default_instance.app.install_schema_async()
     assert schema.is_ok(), schema
     async with current_resources(default_instance.broker).session_factory() as session:
         await cleanup_tables(session)

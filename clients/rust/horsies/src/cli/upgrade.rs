@@ -10,6 +10,11 @@
 //!   report names what stays, and a rerun continues.
 //! - Exit status 0 with the report on stdout when the database is at this
 //!   build's line; 1 with the report on stderr otherwise.
+//! - `<binary> upgrade --withdraw` withdraws an advance request that no
+//!   running `horsies upgrade` holds, at once (the core operation
+//!   `PostgresBroker::withdraw_advance`): exit status 0 when it withdrew one,
+//!   1 otherwise. It never withdraws a held request, nor one whose
+//!   migrations started.
 
 use horsies_core::handle::HandleClose;
 use horsies_core::{
@@ -20,7 +25,7 @@ use horsies_core::{
 use crate::check::live_check_handle;
 use crate::process_state::refuse_in_a_fork;
 use crate::signals::stop_on_signals;
-use crate::{Horsies, ValidationReport};
+use crate::{withdraw_report, AdvanceWithdrawn, Horsies, ValidationReport, WithdrawError};
 
 /// Why the run did not start.
 #[derive(Debug)]
@@ -55,6 +60,39 @@ pub(super) async fn upgrade(
     signals.abort();
     let _closed: HandleClose = handle.close().await;
     ended
+}
+
+/// Run `horsies upgrade --withdraw` for the database of `app` on a handle
+/// of its own, which it closes at the end. Two statements, each within the
+/// caller work deadline; no signal handler.
+///
+/// Errors: [`UpgradeNotRun`].
+///
+/// # Panics
+///
+/// In a process that was forked without `exec` after the core's process
+/// runtime started. Nothing connected.
+pub(super) async fn withdraw(
+    app: &Horsies,
+) -> Result<Result<AdvanceWithdrawn, WithdrawError>, UpgradeNotRun> {
+    refuse_in_a_fork(format_args!("upgrade --withdraw"));
+    let handle = live_check_handle(app.config()).map_err(UpgradeNotRun::Config)?;
+    let ended = match handle.broker().await {
+        Ok(broker) => Ok(broker.withdraw_advance().await),
+        Err(error) => Err(UpgradeNotRun::Connect(error)),
+    };
+    let _closed: HandleClose = handle.close().await;
+    ended
+}
+
+/// The report of a run of `horsies upgrade --withdraw`. Pure.
+pub(super) fn withdraw_report_of(
+    ran: &Result<Result<AdvanceWithdrawn, WithdrawError>, UpgradeNotRun>,
+) -> UpgradeReport {
+    match ran {
+        Ok(ended) => withdraw_report(ended),
+        Err(not_run) => not_run_report(not_run),
+    }
 }
 
 /// The report of a run that did not start. Pure.
@@ -106,6 +144,41 @@ mod tests {
                 }
             ),
             "{changed:?}"
+        );
+    }
+
+    #[test]
+    fn a_withdraw_reports_its_end_and_a_withdraw_that_did_not_connect_wrote_nothing() {
+        let line = horsies_core::RELEASE_LINE;
+        let withdrawn = withdraw_report_of(&Ok(Ok(AdvanceWithdrawn {
+            from: line,
+            to: line,
+        })));
+        assert!(
+            matches!(&withdrawn, UpgradeReport::Done { outcome: "WITHDRAWN", text }
+                if text.starts_with("horsies upgrade --withdraw: WITHDRAWN: ")),
+            "{withdrawn:?}"
+        );
+        let in_progress = withdraw_report_of(&Ok(Err(WithdrawError::AdvanceInProgress {
+            requested_by: horsies_core::AdvanceRequester::NotRecorded,
+        })));
+        assert!(
+            matches!(
+                &in_progress,
+                UpgradeReport::Refused {
+                    outcome: "ADVANCE_IN_PROGRESS",
+                    ..
+                }
+            ),
+            "{in_progress:?}"
+        );
+        let not_connected = withdraw_report_of(&Err(UpgradeNotRun::Connect(
+            horsies_core::BrokerError::ListenerClosed,
+        )));
+        assert!(
+            matches!(&not_connected, UpgradeReport::Refused { outcome: "CONNECT_FAILED", text }
+                if text.ends_with("nothing was written")),
+            "{not_connected:?}"
         );
     }
 

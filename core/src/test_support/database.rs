@@ -30,7 +30,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use horsies_core::db::{
-    open_connection, parse_connection_url, ConnectPlan, ConnectionEnvironment,
+    open_connection, parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionEnvironment,
     DEFAULT_SOCKET_SETTINGS,
 };
 use tokio::runtime::{Handle, Id as RuntimeId};
@@ -205,8 +205,13 @@ pub(crate) async fn connect(url: &str) -> Client {
         ConnectionEnvironment::capture().expect("read the connection environment of the test");
     let settings = parse_connection_url(url, &environment)
         .unwrap_or_else(|error| panic!("the test database URL is refused: {error}"));
-    let plan = ConnectPlan::load(&settings, &environment, &DEFAULT_SOCKET_SETTINGS)
-        .unwrap_or_else(|error| panic!("the test connection plan does not load: {error}"));
+    let plan = ConnectPlan::load(
+        &settings,
+        &environment,
+        &DEFAULT_SOCKET_SETTINGS,
+        ConnectPurpose::Writes,
+    )
+    .unwrap_or_else(|error| panic!("the test connection plan does not load: {error}"));
     let (client, connection) = open_connection(&plan)
         .await
         .unwrap_or_else(|error| panic!("connecting to the test server failed: {error}"));

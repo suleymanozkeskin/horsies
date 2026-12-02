@@ -200,12 +200,22 @@ pub struct Endpoint {
     pub port: u16,
 }
 
-/// The `target_session_attrs` parameter.
+/// A value of the `target_session_attrs` parameter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TargetSession {
     Any,
     ReadWrite,
     ReadOnly,
+}
+
+/// The `target_session_attrs` parameter of a URL: given, or not. The
+/// connection plan decides the server that a URL without it asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TargetSessionParameter {
+    /// The URL does not set the parameter.
+    NotGiven,
+    /// The URL sets the parameter to this value.
+    Given(TargetSession),
 }
 
 /// The `channel_binding` parameter.
@@ -234,7 +244,7 @@ pub struct ConnectionSettings {
     options: Option<String>,
     connect_timeout: Duration,
     tls: TlsSettings,
-    target_session: TargetSession,
+    target_session: TargetSessionParameter,
     channel_binding: ChannelBindingPolicy,
     host_order: HostOrder,
     masked_url: MaskedUrl,
@@ -285,7 +295,7 @@ impl ConnectionSettings {
         &self.tls
     }
 
-    pub fn target_session(&self) -> TargetSession {
+    pub fn target_session(&self) -> TargetSessionParameter {
         self.target_session
     }
 
@@ -1075,11 +1085,12 @@ fn connect_timeout(value: Option<String>) -> Result<Duration, UrlError> {
     }
 }
 
-fn target_session(value: Option<&str>) -> Result<TargetSession, UrlError> {
+fn target_session(value: Option<&str>) -> Result<TargetSessionParameter, UrlError> {
     match value {
-        None | Some("any") => Ok(TargetSession::Any),
-        Some("read-write") => Ok(TargetSession::ReadWrite),
-        Some("read-only") => Ok(TargetSession::ReadOnly),
+        None => Ok(TargetSessionParameter::NotGiven),
+        Some("any") => Ok(TargetSessionParameter::Given(TargetSession::Any)),
+        Some("read-write") => Ok(TargetSessionParameter::Given(TargetSession::ReadWrite)),
+        Some("read-only") => Ok(TargetSessionParameter::Given(TargetSession::ReadOnly)),
         Some(other) => Err(UrlError::UnsupportedValue {
             name: "target_session_attrs",
             value: other.to_owned(),
@@ -1235,7 +1246,7 @@ mod tests {
         assert_eq!(settings.user(), &UserName::ProcessUser);
         assert_eq!(settings.password(), &UrlPassword::NotGiven);
         assert_eq!(settings.database(), &DatabaseName::SameAsUser);
-        assert_eq!(settings.target_session(), TargetSession::Any);
+        assert_eq!(settings.target_session(), TargetSessionParameter::NotGiven);
         assert_eq!(settings.channel_binding(), ChannelBindingPolicy::Prefer);
         assert_eq!(settings.host_order(), HostOrder::AsGiven);
     }
@@ -1570,9 +1581,19 @@ mod tests {
 
     #[test]
     fn target_session_values() {
-        let settings =
-            parse("postgresql://h/d?target_session_attrs=read-write").expect("valid URL");
-        assert_eq!(settings.target_session(), TargetSession::ReadWrite);
+        for (value, given) in [
+            ("any", TargetSession::Any),
+            ("read-write", TargetSession::ReadWrite),
+            ("read-only", TargetSession::ReadOnly),
+        ] {
+            let settings = parse(&format!("postgresql://h/d?target_session_attrs={value}"))
+                .expect("valid URL");
+            assert_eq!(
+                settings.target_session(),
+                TargetSessionParameter::Given(given),
+                "{value}"
+            );
+        }
         assert_eq!(
             parse("postgresql://h/d?target_session_attrs=primary"),
             Err(UrlError::UnsupportedValue {

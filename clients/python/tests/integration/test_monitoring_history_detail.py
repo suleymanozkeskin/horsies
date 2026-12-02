@@ -24,7 +24,7 @@ from horsies.core.app import Horsies
 from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.tasks import TaskStatus
-from horsies.core.types.result import is_err
+from horsies.core.types.result import is_err, is_ok
 from horsies.monitoring import TaskDetail, TaskDetailNotFound
 from horsies.monitoring.queries import get_task_detail, get_workflow_node
 from tests.integration.test_task_result_history_fallback import (
@@ -51,7 +51,8 @@ class TestTaskDetailFromHistory:
         app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), idempotency_key_horizon=timedelta(days=1), database=PostgresConfig(database_url=SecretStr(url))))
         broker = app.get_broker()
         try:
-            await broker.ensure_schema_initialized()
+            installed = await app.install_schema_async()
+            assert is_ok(installed), installed
             completed, cancelled = await populated_history(url)
 
             outcome = await get_task_detail(app, uuid.UUID(completed))
@@ -84,7 +85,8 @@ class TestTaskDetailFromHistory:
         app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), idempotency_key_horizon=timedelta(days=1), database=PostgresConfig(database_url=SecretStr(url))))
         broker = app.get_broker()
         try:
-            await broker.ensure_schema_initialized()
+            installed = await app.install_schema_async()
+            assert is_ok(installed), installed
             engine = create_async_engine(sqlalchemy_url(url))
             workflow_id = str(uuid.uuid4())
             try:

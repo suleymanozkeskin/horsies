@@ -70,14 +70,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | `TaskFunctionView` | `task_function.blocking()` | `send`, `send_with_options`, `with_options`, `resend` |
 | `TaskFunctionWithOptionsView` | `task_function.blocking().with_options(options)` | `send` |
 | `TaskHandleView` | `handle.blocking()` | `get`, `info` |
-| `HorsiesView` | `app.blocking()` | `get_result`, `get_raw_result`, `get_task_info`, `ping_database`, `ping_workers`, `list_worker_states`, `get_worker_state`, `get_worker_state_history`, `get_execution_class_coverage`, `get_execution_class_report`, `check_live`, `start`, `start_with_id`, `start_workflow`, `start_workflow_with` |
+| `HorsiesView` | `app.blocking()` | `get_result`, `get_raw_result`, `get_task_info`, `install_schema`, `ping_database`, `ping_workers`, `list_worker_states`, `get_worker_state`, `get_worker_state_history`, `get_execution_class_coverage`, `get_execution_class_report`, `check_live`, `start`, `start_with_id`, `start_workflow`, `start_workflow_with` |
 | `WorkflowFunctionView` | `workflow_function.blocking()` | `start`, `start_with_id`, `resend_start` |
 | `WorkflowTemplateView` | `workflow_template.blocking()` | `start`, `start_with_id` |
 | `WorkflowHandleView` | `workflow_handle.blocking()` | `get`, `result_for`, `status`, `results`, `nodes`, `cancel`, `pause`, `resume` |
 
 The starts of a definition by its type are methods of the app view: `app.blocking().start_workflow::<D>()` and `app.blocking().start_workflow_with::<D>(params)`.
 
-The sends, their options and `TaskSendError` are on [Sending Tasks](/horsies/rust/tasks/sending-tasks/); the reads and `ReadError` on [Retrieving Results](/horsies/rust/tasks/retrieving-results/); the workflow starts, `WorkflowStartError`, the handle and its errors on [Workflow API](/horsies/rust/concepts/workflows/workflow-api/); the health reads on [Health Reads](/horsies/rust/monitoring/health-reads/).
+The sends, their options and `TaskSendError` are on [Sending Tasks](/horsies/rust/tasks/sending-tasks/); the reads and `ReadError` on [Retrieving Results](/horsies/rust/tasks/retrieving-results/); the workflow starts, `WorkflowStartError`, the handle and its errors on [Workflow API](/horsies/rust/concepts/workflows/workflow-api/); the health reads on [Health Reads](/horsies/rust/monitoring/health-reads/); the schema install on [Install at Startup](/horsies/rust/configuration/app-config/#install-at-startup).
 
 The app has no blocking form of `get_stale_tasks` and `get_expired_tasks`, and of the `horsies::monitoring` functions.
 
