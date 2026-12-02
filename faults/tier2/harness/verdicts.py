@@ -42,13 +42,29 @@ L25_EXIT_WAIT_EXTRA_S: Final = 15.0
 L25_CLOCK_ROUNDING_EPSILON_S: Final = 0.001
 
 # Synchronous vs asynchronous replication latency toxic D on pg-repl.
-# D = 2.5 s stays well below FINALIZING_MARKER_BOUND (10 s) while giving a > 5x margin over
-# asynchronous burst latency (< 0.5 s) so the paired async control loses 4/4 commits cleanly.
-SYNC_REPL_LATENCY_MS: Final = 2_500
+# Derived per profile strictly below the worker's end-write statement deadline
+# (runner_heartbeat_interval_ms) so L24-no-loss / L25-no-loss complete all 4 commit kinds cleanly
+# without tripping WorkDeadline cancel during SyncRepWaitForLSN, while staying well above async
+# burst latency (< 0.25 s) so the paired async control loses 4/4 commits cleanly.
+SYNC_REPL_LATENCY_CAP_MS: Final = 2_500
+SYNC_REPL_DEADLINE_MARGIN_MS: Final = 350
+SYNC_REPL_LATENCY_MIN_MS: Final = 400
+SYNC_MIN_ACK_WAIT_RATIO: Final = 0.8
+ASYNC_MAX_ACK_WAIT_RATIO: Final = 0.48
+
+# Default-bounds reference constants retained for direct unit tests and documentation.
+SYNC_REPL_LATENCY_MS: Final = SYNC_REPL_LATENCY_CAP_MS
 SYNC_REPL_LATENCY_S: Final = SYNC_REPL_LATENCY_MS / 1_000.0
-SYNC_ACK_WAIT_TOLERANCE_S: Final = 0.5
-SYNC_MIN_ACK_WAIT_S: Final = SYNC_REPL_LATENCY_S - SYNC_ACK_WAIT_TOLERANCE_S
-ASYNC_MAX_ACK_WAIT_S: Final = 1.2
+SYNC_ACK_WAIT_TOLERANCE_S: Final = round(SYNC_REPL_LATENCY_S * (1.0 - SYNC_MIN_ACK_WAIT_RATIO), 3)
+SYNC_MIN_ACK_WAIT_S: Final = round(SYNC_REPL_LATENCY_S * SYNC_MIN_ACK_WAIT_RATIO, 3)
+ASYNC_MAX_ACK_WAIT_S: Final = round(SYNC_REPL_LATENCY_S * ASYNC_MAX_ACK_WAIT_RATIO, 3)
+
+# Named offsets for L24-deadline-below-rtt (D strictly above the profile's end-write deadline):
+# +2500 ms keeps D > end_write_deadline on every profile while staying below fast claim_lease (4 s);
+# observing for end_write_deadline + 1.1 s allows WorkDeadline cancel + 0.5 s replay backoff +
+# replay execution while still leaving > 1.3 s headroom to SIGKILL primary before WAL arrives.
+DEADLINE_BELOW_RTT_EXTRA_MS: Final = 2_500
+DEADLINE_BELOW_RTT_OBSERVE_EXTRA_S: Final = 1.1
 
 
 class Tier2VerdictReason(str, Enum):
@@ -89,6 +105,68 @@ class Tier2VerdictDecision:
     reason: str
     fault_proof: str | None = None
     doc_limit_ref: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SyncReplLatencyBounds:
+    """Profile-derived ``pg-repl`` latency toxic D kept strictly below the profile's end-write deadline."""
+
+    end_write_deadline_ms: int
+    repl_latency_ms: int
+    repl_latency_s: float
+    min_sync_ack_wait_s: float
+    max_async_ack_wait_s: float
+
+
+@dataclass(frozen=True, slots=True)
+class L24DeadlineBelowRttBounds:
+    """Profile-derived ``pg-repl`` latency D strictly above the profile's end-write deadline."""
+
+    end_write_deadline_ms: int
+    end_write_deadline_s: float
+    repl_latency_ms: int
+    repl_latency_s: float
+    observe_after_syncrep_s: float
+
+
+def derive_sync_repl_latency_bounds(timing: ProfileTiming) -> SyncReplLatencyBounds:
+    """Derive ``pg-repl`` latency D strictly below ``timing.runner_heartbeat_interval_ms``. Pure."""
+    end_write_deadline_ms = timing.runner_heartbeat_interval_ms
+    raw_ms = min(SYNC_REPL_LATENCY_CAP_MS, end_write_deadline_ms - SYNC_REPL_DEADLINE_MARGIN_MS)
+    if raw_ms < SYNC_REPL_LATENCY_MIN_MS:
+        raise ValueError(
+            f'Profile {timing.name!r} end_write_deadline_ms={end_write_deadline_ms} leaves '
+            f'repl_latency_ms={raw_ms} < SYNC_REPL_LATENCY_MIN_MS={SYNC_REPL_LATENCY_MIN_MS}',
+        )
+    repl_latency_s = raw_ms / 1_000.0
+    return SyncReplLatencyBounds(
+        end_write_deadline_ms=end_write_deadline_ms,
+        repl_latency_ms=raw_ms,
+        repl_latency_s=repl_latency_s,
+        min_sync_ack_wait_s=round(repl_latency_s * SYNC_MIN_ACK_WAIT_RATIO, 3),
+        max_async_ack_wait_s=round(repl_latency_s * ASYNC_MAX_ACK_WAIT_RATIO, 3),
+    )
+
+
+def derive_l24_deadline_below_rtt_bounds(timing: ProfileTiming) -> L24DeadlineBelowRttBounds:
+    """Derive ``L24-deadline-below-rtt`` latency D > end-write deadline and pre-kill observe window. Pure."""
+    end_write_deadline_ms = timing.runner_heartbeat_interval_ms
+    end_write_deadline_s = end_write_deadline_ms / 1_000.0
+    repl_latency_ms = end_write_deadline_ms + DEADLINE_BELOW_RTT_EXTRA_MS
+    repl_latency_s = repl_latency_ms / 1_000.0
+    observe_after_syncrep_s = round(end_write_deadline_s + DEADLINE_BELOW_RTT_OBSERVE_EXTRA_S, 3)
+    if observe_after_syncrep_s >= repl_latency_s:
+        raise ValueError(
+            f'observe_after_syncrep_s={observe_after_syncrep_s} must stay strictly below '
+            f'repl_latency_s={repl_latency_s}',
+        )
+    return L24DeadlineBelowRttBounds(
+        end_write_deadline_ms=end_write_deadline_ms,
+        end_write_deadline_s=end_write_deadline_s,
+        repl_latency_ms=repl_latency_ms,
+        repl_latency_s=repl_latency_s,
+        observe_after_syncrep_s=observe_after_syncrep_s,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -1038,6 +1116,163 @@ def decide_l25_past_bound_verdict(obs: L25Observation) -> Tier2VerdictDecision:
         and obs.recovered_after_exit_count == obs.expected_held_tasks
     )
     if exit_ok and reaper_ok and recovery_ok:
+        return Tier2VerdictDecision(
+            Verdict.GREEN,
+            Tier2VerdictReason.ALL_CHECKS_PASSED.value,
+            fault_proof=proof,
+        )
+    return Tier2VerdictDecision(
+        Verdict.RED,
+        Tier2VerdictReason.PRODUCT_DEFECT.value,
+        fault_proof=proof,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# L24-deadline-below-rtt: sync replication RTT D > end-write deadline
+# --------------------------------------------------------------------------- #
+
+
+@dataclass(frozen=True, slots=True)
+class L24DeadlineBelowRttObservation:
+    """Observed public state of ``L24-deadline-below-rtt`` (D > profile end-write deadline).
+
+    Pins the synchronous-replication durability rule when ``complete_plain_successes`` hits its
+    end-write ``WorkDeadline`` during ``SyncRepWaitForLSN`` and replays: the worker must never emit
+    ``AttemptRecordCompleted`` before the standby has the end; the end stays held and completes
+    once after standby promotion.
+    """
+
+    setup_failed: bool
+    post_fault_error: str | None
+    pre_sync_primary_ready: bool
+    end_write_deadline_ms: int
+    repl_latency_ms: int
+    repl_latency_toxic_verified: bool
+    syncrep_wait_observed: bool
+    elapsed_syncrep_to_kill_s: float | None
+    metrics_scraped_pre_kill: bool
+    finalize_retries_delta: int
+    held_ends_pre_kill: int
+    ack_before_kill: bool
+    primary_killed_fenced: bool
+    primary_remained_fenced: bool
+    standby_promoted_new_timeline: bool
+    pre_primary_timeline: int
+    post_standby_timeline: int
+    pre_repoint_completed: bool
+    proxy_repoint_verified: bool
+    worker_alive_zero_restarts: bool
+    final_completed: bool
+    final_result_exact: bool
+    final_attempt_count: int
+    final_recorded_by_recovery: bool
+    ack_after_promotion: bool
+
+
+def decide_l24_deadline_below_rtt_verdict(
+    obs: L24DeadlineBelowRttObservation,
+) -> Tier2VerdictDecision:
+    """Decide ``L24-deadline-below-rtt`` verdict (D above end-write deadline). Pure.
+
+    RED if an acknowledged task end (``AttemptRecordCompleted`` emitted before primary ``SIGKILL``)
+    is missing on the promoted standby, or if an unacknowledged end fails to stay held and complete
+    once after standby promotion. GREEN iff the fault held (``D > end_write_deadline``, ``SyncRep``
+    wait observed, primary fenced, standby promoted), the end was never acknowledged-and-lost,
+    at least one deadline-triggered finalize retry occurred while keeping the end held, and the
+    task completed once with the exact result after promotion.
+    """
+    if obs.setup_failed:
+        return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
+    if not obs.pre_sync_primary_ready:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.SYNC_PRECONDITION_NOT_MET.value,
+        )
+    if not obs.repl_latency_toxic_verified or obs.repl_latency_ms <= obs.end_write_deadline_ms:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.SYNC_BURST_NOT_PROVEN.value,
+        )
+    if not obs.syncrep_wait_observed:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.SYNC_BURST_NOT_PROVEN.value,
+        )
+    if not obs.primary_killed_fenced or not obs.primary_remained_fenced:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PRIMARY_FENCE_BROKEN.value,
+        )
+    if not obs.standby_promoted_new_timeline:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.STANDBY_PROMOTION_NOT_PROVEN.value,
+        )
+    if obs.post_fault_error is not None:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value,
+        )
+
+    repl_latency_s = obs.repl_latency_ms / 1_000.0
+    proof = (
+        f'primary_fenced=True, timeline={obs.pre_primary_timeline}->{obs.post_standby_timeline}, '
+        f'deadline={obs.end_write_deadline_ms}ms<repl_D={obs.repl_latency_ms}ms, '
+        f'syncrep_to_kill={obs.elapsed_syncrep_to_kill_s}s, '
+        f'retries_delta={obs.finalize_retries_delta}, held_pre_kill={obs.held_ends_pre_kill}, '
+        f'ack_before_kill={obs.ack_before_kill}, pre_repoint_completed={obs.pre_repoint_completed}, '
+        f'final_completed={obs.final_completed}(att={obs.final_attempt_count},'
+        f'exact={obs.final_result_exact},recovery={obs.final_recorded_by_recovery}), '
+        f'worker_alive={obs.worker_alive_zero_restarts}, ack_after_prom={obs.ack_after_promotion}'
+    )
+
+    # Primary durability invariant: an acknowledged task end must NEVER be missing on the promoted
+    # synchronous standby (catches ReplicationWaitCancelled -> read-only AlreadyApplied replay even
+    # when the buggy worker drops held_ends to 0 on early acknowledgement).
+    if obs.ack_before_kill and not obs.pre_repoint_completed:
+        return Tier2VerdictDecision(
+            Verdict.RED,
+            Tier2VerdictReason.PRODUCT_DEFECT.value,
+            fault_proof=proof,
+        )
+    # If the end already reached the standby before primary SIGKILL, the primary was not killed
+    # before WAL arrival, so the un-replicated deadline-cancel survival claim was not exercised.
+    if obs.pre_repoint_completed:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.SYNC_BURST_NOT_PROVEN.value,
+        )
+
+    if (
+        obs.elapsed_syncrep_to_kill_s is None
+        or not (0.0 < obs.elapsed_syncrep_to_kill_s < repl_latency_s)
+    ):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.SYNC_BURST_NOT_PROVEN.value,
+        )
+    if not obs.metrics_scraped_pre_kill or obs.finalize_retries_delta < 1:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.SYNC_BURST_NOT_PROVEN.value,
+        )
+    if not obs.proxy_repoint_verified:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PROXY_TRANSITION_NOT_PROVEN.value,
+        )
+
+    post_ok = (
+        obs.held_ends_pre_kill >= 1
+        and obs.worker_alive_zero_restarts
+        and obs.final_completed
+        and obs.final_result_exact
+        and obs.final_attempt_count == 1
+        and not obs.final_recorded_by_recovery
+        and obs.ack_after_promotion
+    )
+    if post_ok:
         return Tier2VerdictDecision(
             Verdict.GREEN,
             Tier2VerdictReason.ALL_CHECKS_PASSED.value,

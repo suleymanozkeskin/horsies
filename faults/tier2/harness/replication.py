@@ -573,3 +573,21 @@ def has_non_heartbeat_sync_rep_waiters(db_url: str) -> bool:
             )
             row = cur.fetchone()
     return parse_active_query_count(row) > 0
+
+
+def has_sync_rep_waiter_matching(db_url: str, *, query_substring: str) -> bool:
+    """Return True iff any backend matching ``query_substring`` is waiting on ``SyncRep``."""
+    pattern = f'%{query_substring}%'
+    with psycopg.connect(db_url, connect_timeout=DB_CONNECT_TIMEOUT_S, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT COUNT(*)::bigint "
+                "FROM pg_stat_activity "
+                "WHERE datname = current_database() "
+                "  AND pid <> pg_backend_pid() "
+                "  AND wait_event = 'SyncRep' "
+                "  AND COALESCE(query, '') LIKE %s",
+                (pattern,),
+            )
+            row = cur.fetchone()
+    return parse_active_query_count(row) > 0
