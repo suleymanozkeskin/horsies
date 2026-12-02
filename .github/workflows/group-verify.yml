@@ -1613,15 +1613,16 @@ jobs:
           chmod -R 0777 "faults/${FAULT_TIER}/out"
 
           if [ "${FAULT_TIER}" = "tier2" ]; then
+            mapfile -t tier2_services < <(docker compose -f "${compose_file}" config --services)
             docker compose -f "${compose_file}" build worker
             docker compose -f "${compose_file}" up -d pg-primary toxiproxy pg-standby
             create_services=()
-            while IFS= read -r service; do
+            for service in "${tier2_services[@]}"; do
               case "${service}" in
                 pg-primary|toxiproxy|pg-standby|runner) continue ;;
               esac
               create_services+=("${service}")
-            done < <(docker compose -f "${compose_file}" config --services)
+            done
             if [ "${#create_services[@]}" -gt 0 ]; then
               docker compose -f "${compose_file}" create "${create_services[@]}"
             fi

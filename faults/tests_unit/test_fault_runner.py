@@ -19,7 +19,6 @@ from faults.runner.execute import (
     _split_harness_entries_by_tier,
     missing_requirements_for,
     parse_harness_report_rows,
-    tier2_services_to_create,
 )
 from faults.runner.manifest import (
     ManifestSchemaError,
@@ -870,9 +869,3 @@ def test_harness_row_pytest_targets_preserve_node_ids_for_multi_row_files() -> N
     nodes, missing = _harness_row_pytest_targets(row_markers, ['L37-rust-L2', 'L99'])
     assert nodes == ['/workspace/faults/tier1/tests/test_l37_client_workers.py::test_l37_rust_l2']
     assert missing == {'L99'}
-
-
-def test_tier2_services_to_create_skips_the_up_services_and_the_runner() -> None:
-    listed = 'pg-primary\ntoxiproxy\npg-standby\npgbouncer-l49\n  worker-l49-1 \n\nworker\nreaper\nrunner\n'
-    assert tier2_services_to_create(listed) == ('pgbouncer-l49', 'worker-l49-1', 'worker', 'reaper')
-    assert tier2_services_to_create('pg-primary\nrunner\n') == ()

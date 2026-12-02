@@ -3325,11 +3325,21 @@ note = "Planned fault row L41 (gha host) not built yet"
 cell = "pooler-support/cancel"
 guarantee = "pooler-support"
 client = "python"
-runner = "missing"
-id = "L28"
-requires = ["docker-toxiproxy"]
+runner = "harness-row"
+id = "L28-peered"
+requires = ["docker-tier2"]
 kind = "ROW"
-note = "Planned fault row L28 (gha host) not built yet"
+note = "Linux Docker host (Docker socket); statement cancel through two peered PgBouncer v1.24.1 transaction-mode processes with deterministic wire-level CancelRequest routing to peer 2: proves warm-connection reuse, pg_locks waiter cleared while locked, retryable CoreServerError(sqlstate=57014) within [P - 0.25s, P + CANCEL_GRACE - 1s], 0 rows committed, and connection discard on follow-up (preventing any late cancel from affecting the next statement)"
+
+[[entry]]
+cell = "pooler-support/cancel"
+guarantee = "pooler-support"
+client = "python"
+runner = "harness-row"
+id = "L28-unpeered"
+requires = ["docker-tier2"]
+kind = "ROW"
+note = "Linux Docker host (Docker socket); statement cancel through two unpeered PgBouncer v1.24.1 transaction-mode processes with deterministic wire-level CancelRequest routing to peer 2: proves warm-connection reuse, pg_locks waiter persists after cancel, retryable CoreConnectionError (OutcomeUnknown) within [P + CANCEL_GRACE - 0.25s, P + WORST_END_AFTER_DEADLINE + 2s], and connection discard on follow-up"
 
 # === connection-bounds ===
 
