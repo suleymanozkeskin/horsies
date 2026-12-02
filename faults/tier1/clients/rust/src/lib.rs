@@ -1055,9 +1055,9 @@ pub async fn run_ctl(built: &FaultApp, args: &[String]) -> Result<serde_json::Va
                 .map_err(|e| format!("bad count {count_raw:?}: {e}"))?;
             let _ = built
                 .app
-                .ping_database()
+                .install_schema()
                 .await
-                .map_err(|e| format!("ping_database failed: {e}"))?;
+                .map_err(|e| format!("install_schema failed: {e}"))?;
             write_marker(run_id, ready_name, &serde_json::json!({ "ready": true }))?;
             if !wait_for_gate_async(run_id, gate_name, GATED_SEND_WAIT_S).await {
                 return Err(format!("send-echo-gated timed out waiting for gate {gate_name:?}"));
@@ -1088,9 +1088,9 @@ pub async fn run_ctl(built: &FaultApp, args: &[String]) -> Result<serde_json::Va
                 .map_err(|e| format!("bad sleep_ms {sleep_raw:?}: {e}"))?;
             let _ = built
                 .app
-                .ping_database()
+                .install_schema()
                 .await
-                .map_err(|e| format!("ping_database failed: {e}"))?;
+                .map_err(|e| format!("install_schema failed: {e}"))?;
             write_marker(run_id, ready_name, &serde_json::json!({ "ready": true }))?;
             if !wait_for_gate_async(run_id, gate_name, GATED_SEND_WAIT_S).await {
                 return Err(format!(

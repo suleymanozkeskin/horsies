@@ -56,6 +56,8 @@ export type {
   RunTraceNoCarrier,
   SlotDown,
   SlotDownCause,
+  SlotDownCauseChildPoolSetupFailed,
+  SlotDownCauseNotReadyInTime,
   SlotDownCauseResourceShortage,
   SlotDownCauseThreadStartRefused,
   SlotRecovered,

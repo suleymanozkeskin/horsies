@@ -153,6 +153,24 @@ pub fn abort() -> Result<String, TaskError<Infallible>> {
     std::process::abort();
 }
 
+/// Writes one line `<pid> <start ms>` to the marker `<token>-body`, then
+/// ends its own child process. The default retry policy applies: no retry
+/// on `WORKER_CRASHED`. The lines of the marker count the body starts.
+#[blocking_task("e2e_crash_mid_body")]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the parameters of a task are its wire contract: the task attribute decodes each \
+              input as an owned value"
+)]
+pub fn crash_mid_body(token: String) -> Result<String, TaskError<BasicCode>> {
+    markers::append_line(
+        &format!("{token}-body"),
+        &format!("{} {}", std::process::id(), markers::unix_millis()),
+    )
+    .map_err(|cause| TaskError::custom(BasicCode::MarkerFailed, cause.to_string()))?;
+    std::process::abort();
+}
+
 /// Python `e2e_idempotent`: runs once per token; a second run of a token
 /// fails with `DOUBLE_EXECUTION`.
 #[task("e2e_idempotent")]

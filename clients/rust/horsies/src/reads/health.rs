@@ -1,20 +1,24 @@
-//! Health reads on the app (Python `Horsies.ping_database`,
-//! `ping_workers`, `list_worker_states`, `get_worker_state`,
-//! `get_worker_state_history`, `get_stale_tasks`, `get_expired_tasks`, and
-//! the class reads).
+//! The schema install of the app and the health reads on the app (Python
+//! `Horsies.install_schema`, `ping_database`, `ping_workers`,
+//! `list_worker_states`, `get_worker_state`, `get_worker_state_history`,
+//! `get_stale_tasks`, `get_expired_tasks`, and the class reads).
 //!
-//! Each read connects the app's handle, installs the schema once per handle
-//! as a send does, and reads only. A failure is the core's
-//! `DatabaseOperationError` with Python's broker code: a failed connect or
-//! install has the code of the read (`DATABASE_PING_FAILED`, `WORKER_PING_FAILED`,
-//! `MONITORING_QUERY_FAILED`). In a process that was forked without `exec`
-//! after the core's process runtime started, each read panics before it
-//! connects (`process_state::refuse_in_a_fork`).
+//! `install_schema` runs the schema step of the app's handle now.
+//! `ping_database` connects the app's handle and runs one timed `SELECT 1`:
+//! it runs no schema statement. Every other read connects the app's handle,
+//! installs the schema once per handle as a send does, and reads only. A
+//! failure is the core's `DatabaseOperationError` with Python's broker code:
+//! a failed connect or install has the code of the read
+//! (`DATABASE_PING_FAILED`, `WORKER_PING_FAILED`, `MONITORING_QUERY_FAILED`).
+//! In a process that was forked without `exec` after the core's process
+//! runtime started, each call panics before it connects
+//! (`process_state::refuse_in_a_fork`).
 
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 use std::time::Duration;
 
+use horsies_core::handle::SchemaInstall;
 use horsies_core::{
     BoundedTaskList, BrokerError, BrokerOperationSource, DatabaseOperationError,
     DatabaseOperationFailedCode, DatabasePing, ExecutionClassCoverage, ExecutionClassReport,
@@ -54,17 +58,68 @@ pub enum WorkerHistoryLimit {
 }
 
 impl Horsies {
-    /// A timed `SELECT 1` round trip: the latency of the database.
+    /// Run the schema step of the app's handle now: the step that the first
+    /// send runs otherwise. Call it once at process start, before the first
+    /// send, so that a refusal shows at start and the first send in the
+    /// caller's transaction does not install the schema while that
+    /// transaction is open. In a worker child it runs on the child's producer
+    /// handle, as a send does.
+    ///
+    /// By the schema mode of the app:
+    /// - `MigrateAndValidate`: reads the stored release line, applies the
+    ///   pending migrations of this build under the fleet schema lock (an
+    ///   empty database gets the whole chain and this build's release line),
+    ///   records or checks the client family, and runs the startup coverage
+    ///   pass. Writes. Answers `SchemaInstall::Installed { version }`.
+    /// - `ObserveOnly`, `AssumeInitialized`: reads the stored release line
+    ///   only; no schema statement runs. Answers `SchemaInstall::NotRun`.
+    ///
+    /// It never advances the release line: only `upgrade` does. A success is
+    /// kept for the handle, so a later call runs nothing and answers the
+    /// same. A failure is not kept: the next call, or the next send, runs the
+    /// step again.
+    ///
+    /// Errors: `ReleaseLineNotYetAdvanced` (retryable: run `upgrade` with this
+    /// build), `ReleaseLineNewer` and `ReleaseLineSuperseded` (not retryable:
+    /// run a build of the database's line) when the stored release line
+    /// refuses this build, with nothing written; `OperationFailed` with
+    /// `SCHEMA_INIT_FAILED` for every other failure, with the retry
+    /// classification of its cause. Migrations that committed before a
+    /// failure stay committed.
+    ///
+    /// # Panics
+    ///
+    /// In a fork, without `exec`, of the process that started the core's
+    /// process runtime. Nothing ran.
+    pub async fn install_schema(&self) -> Result<SchemaInstall, DatabaseOperationError> {
+        refuse_in_a_fork(format_args!("Horsies::install_schema"));
+        self.reads_handle().install_schema().await
+    }
+
+    /// A timed `SELECT 1` round trip: the latency of the database. It
+    /// connects the app's handle and runs no schema statement: no install,
+    /// no release line read.
     ///
     /// Errors: `DATABASE_PING_FAILED` with the retry classification of the cause.
+    ///
+    /// # Panics
+    ///
+    /// In a fork, without `exec`, of the process that started the core's
+    /// process runtime. Nothing ran.
     pub async fn ping_database(&self) -> Result<DatabasePing, DatabaseOperationError> {
-        self.health_broker(
-            DatabaseOperationFailedCode::DatabasePingFailed,
-            "ping_database",
-        )
-        .await?
-        .ping_database()
-        .await
+        refuse_in_a_fork(format_args!("Horsies::ping_database"));
+        self.reads_handle()
+            .broker()
+            .await
+            .map_err(|error| {
+                connect_failure(
+                    DatabaseOperationFailedCode::DatabasePingFailed,
+                    "ping_database",
+                    error,
+                )
+            })?
+            .ping_database()
+            .await
     }
 
     /// Ping the workers and collect the distinct replies by worker id,

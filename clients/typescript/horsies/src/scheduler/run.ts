@@ -54,7 +54,11 @@ export type SchedulerRunError =
   | { readonly kind: "checkRefused"; readonly report: CheckReport }
   /** The core's start refused `schedule` before any state write; `reason` names the schedule and the cause. */
   | { readonly kind: "startRefused"; readonly schedule: string; readonly reason: string }
-  /** The connect, the schema install or the client family check failed; no schedule state was written. */
+  /**
+   * The start failed with an error that does not clear, or with the last error after the retry budget of `resilience`
+   * (the connect, the schema install, the client family check, or the first read or write of the schedule state).
+   * `retryable` tells whether the last error could clear.
+   */
   | { readonly kind: "startFailed"; readonly message: string; readonly retryable: boolean }
   /** The core of this process refused the call: it could not start, it stopped, or this process is a fork. */
   | { readonly kind: "coreRefused"; readonly error: CoreError };

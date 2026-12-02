@@ -29,6 +29,14 @@ function sendOf(task: string, queue: string, priority: number, inputJson: string
   };
 }
 
+/** The resilience section that the fake core answers by default (`DEFAULT_RESILIENCE_FACTS`), in the manifest's form. */
+const DEFAULT_RESILIENCE_MANIFEST = {
+  database_retry_initial_ms: 500,
+  database_retry_max_ms: 30_000,
+  database_retry_max_attempts: { kind: "NO_LIMIT" },
+  notify_poll_interval_ms: 5_000,
+};
+
 describe("the scheduler manifest of a declaration", () => {
   test("the send facts of an enabled schedule, in the members' order", () => {
     const core = fakeCore({ retainRerunInput: true });
@@ -53,6 +61,7 @@ describe("the scheduler manifest of a declaration", () => {
       manifest_version: 1,
       enabled: true,
       check_interval_seconds: 1,
+      resilience: DEFAULT_RESILIENCE_MANIFEST,
       schedules: [
         {
           name: "daily-report",
@@ -115,7 +124,35 @@ describe("the scheduler manifest of a declaration", () => {
 
     declare(defaultModeApp(), [], { kind: "core", calls: core }, { enabled: false, checkIntervalSeconds: 30 });
 
-    assert.equal(onlyManifest(core.manifests), '{"manifest_version":1,"enabled":false,"check_interval_seconds":30,"schedules":[]}');
+    assert.equal(
+      onlyManifest(core.manifests),
+      `{"manifest_version":1,"enabled":false,"check_interval_seconds":30,"resilience":${JSON.stringify(DEFAULT_RESILIENCE_MANIFEST)},"schedules":[]}`,
+    );
+  });
+
+  test("the resilience section: the facts of the core, with no limit or with a number of attempts", () => {
+    const noLimit = fakeCore();
+
+    const limited = fakeCore({
+      resilience: {
+        databaseRetryInitialMs: 250n,
+        databaseRetryMaxMs: 4_000n,
+        databaseRetryMaxAttempts: { kind: "attempts", attempts: 7n },
+        notifyPollIntervalMs: 2_000n,
+      },
+    });
+
+    declare(defaultModeApp(), [], { kind: "core", calls: noLimit });
+
+    declare(defaultModeApp(), [], { kind: "core", calls: limited });
+
+    assert.deepEqual(JSON.parse(onlyManifest(noLimit.manifests)).resilience, DEFAULT_RESILIENCE_MANIFEST);
+    assert.deepEqual(JSON.parse(onlyManifest(limited.manifests)).resilience, {
+      database_retry_initial_ms: 250,
+      database_retry_max_ms: 4000,
+      database_retry_max_attempts: { kind: "ATTEMPTS", attempts: 7 },
+      notify_poll_interval_ms: 2000,
+    });
   });
 
   test("the defaults of an entry: the zone UTC, no catch-up, 100 catch-up runs", () => {

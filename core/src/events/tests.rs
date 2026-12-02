@@ -620,6 +620,14 @@ fn the_reasons_of_the_core_convert_one_to_one() {
         SlotDownCause::from(ClearableBootCause::ThreadStartRefused),
         SlotDownCause::ThreadStartRefused
     );
+    assert_eq!(
+        SlotDownCause::from(ClearableBootCause::ChildPoolSetupFailed),
+        SlotDownCause::ChildPoolSetupFailed
+    );
+    assert_eq!(
+        SlotDownCause::from(ClearableBootCause::NotReadyInTime),
+        SlotDownCause::NotReadyInTime
+    );
 }
 
 #[test]

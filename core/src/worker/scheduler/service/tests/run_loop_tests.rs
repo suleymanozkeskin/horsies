@@ -198,11 +198,11 @@ async fn the_start_keeps_and_logs_the_row_of_a_schedule_not_in_its_config() {
     }
 }
 
-/// Python `TestInitializeSchedules::test_store_failure_is_logged_and_start_goes_on`:
-/// a database error of the start write is logged and does not refuse the
-/// start; the row is left to the tick's existence heal.
+/// A database error of the start write is an error of the start
+/// (`ScheduleSync`), with the flag of its cause: a raised exception does not
+/// clear. No row is written. The start with retries decides on it.
 #[tokio::test]
-async fn a_failed_start_write_is_logged_and_the_start_goes_on() {
+async fn a_failed_start_write_is_an_error_of_the_start() {
     let pool = test_pool().await;
     let core = core_pool_of(&pool);
     let name = format!("start_write_failure_{}", Uuid::new_v4().simple());
@@ -221,8 +221,6 @@ async fn a_failed_start_write_is_logged_and_the_start_goes_on() {
     .execute(&pool)
     .await
     .expect("create the start write failure trigger");
-    let capture = LogCapture::new();
-    let _default = capture.set_default();
 
     let started = initialize_schedules(
         &core,
@@ -240,24 +238,23 @@ async fn a_failed_start_write_is_logged_and_the_start_goes_on() {
     .expect("drop the start write failure trigger");
     core.close();
 
-    started.expect("a failed start write does not refuse the start");
-    let logged = capture.lines_starting(
-        tracing::Level::ERROR,
-        "Failed to store schedule state rows at start",
-    );
-    assert_eq!(logged.len(), 1, "{logged:?}");
+    match started {
+        Err(error @ SchedulerStartError::ScheduleSync(_)) => {
+            assert!(!error.is_retryable(), "{error}");
+        }
+        Err(other) => panic!("expected the schedule sync error, got {other}"),
+        Ok(()) => panic!("a failed start write is an error of the start"),
+    }
     assert!(state::test_rows::state_row(&pool, &name).await.is_none());
 }
 
-/// Python `TestInitializeSchedulesAdditionalPaths::test_start_read_failure_is_logged_and_writes_nothing`:
-/// a start read that fails is logged and does not refuse the start; no
-/// write follows it, and the tick's existence heal creates the rows.
+/// A start read that fails is an error of the start (`ScheduleSync`) with
+/// the flag of its cause: a database that cannot be reached can clear, so
+/// the start with retries tries again. No write follows the failed read.
 #[tokio::test]
-async fn a_failed_start_read_is_logged_and_writes_nothing() {
+async fn a_failed_start_read_is_an_error_of_the_start_that_can_clear() {
     let core = crate::broker::pools::core_pool_for_test_url(unreachable_pool().url());
     let plan = active_plan(manifest_for(&[interval_schedule_secs("unread_start", 60)]));
-    let capture = LogCapture::new();
-    let _default = capture.set_default();
 
     let started = initialize_schedules(
         &core,
@@ -268,16 +265,12 @@ async fn a_failed_start_read_is_logged_and_writes_nothing() {
     .await;
     core.close();
 
-    started.expect("a failed start read does not refuse the start");
-    let read_failed = capture.lines_starting(
-        tracing::Level::ERROR,
-        "Failed to read schedule state rows at start",
-    );
-    assert_eq!(read_failed.len(), 1, "{read_failed:?}");
-    assert!(capture
-        .lines_starting(
-            tracing::Level::ERROR,
-            "Failed to store schedule state rows at start"
-        )
-        .is_empty());
+    match started {
+        Err(SchedulerStartError::ScheduleSync(cause)) => {
+            assert!(cause.is_retryable(), "{cause}");
+            assert!(cause.to_string().contains("schedule_start_read"), "{cause}");
+        }
+        Err(other) => panic!("expected the schedule sync error, got {other}"),
+        Ok(()) => panic!("a failed start read is an error of the start"),
+    }
 }

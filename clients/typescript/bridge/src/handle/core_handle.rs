@@ -15,7 +15,7 @@ use std::fmt;
 use std::sync::{Arc, OnceLock};
 
 use horsies_core::handle::{CoreConnection as LazyHandle, HandleConnection};
-use horsies_core::manifest::{parse_producer_manifest, ProducerManifest, SchemaMode};
+use horsies_core::manifest::{parse_producer_manifest, ProducerManifest};
 use horsies_core::{
     BrokerError, ChildSpecSource, ClientFamily, CoverageRequest, DatabaseOperationError,
     PoolProfile, PostgresBroker, RetentionDays,
@@ -35,7 +35,9 @@ use crate::values::records::Outcome;
 #[napi(string_enum = "UPPERCASE")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HandleProfile {
-    /// A producer or a monitoring process: the main pool keeps no reserve.
+    /// A producer, or any other handle of the app: the main pool keeps no
+    /// reserve. The `web` and `metrics` commands read through connections
+    /// of their own (`PoolProfile::Monitoring`).
     Producer,
     /// A worker parent: the main pool keeps connections free from batch
     /// checkouts for the per-task writes.
@@ -85,15 +87,27 @@ impl BrokerConnection {
         }
     }
 
+    /// A new connection of the same manifest and install coverage, with
+    /// the pools of a monitoring command (`PoolProfile::Monitoring`): the
+    /// connection of the `web` command. It shares no broker with this one.
+    /// Starts nothing.
+    pub fn for_monitoring_command(&self) -> Self {
+        Self {
+            handle: Arc::new(
+                LazyHandle::new(
+                    self.handle.manifest().clone(),
+                    PoolProfile::Monitoring,
+                    ClientFamily::TypeScript,
+                )
+                .with_install_coverage(self.handle.install_coverage().clone()),
+            ),
+        }
+    }
+
     /// The connected broker. Connects at the first call; a failure is
     /// returned and not kept.
     pub async fn broker(&self) -> Result<Arc<PostgresBroker>, BrokerError> {
         self.handle.broker().await
-    }
-
-    /// The schema mode of the handle's manifest.
-    pub fn schema_mode(&self) -> SchemaMode {
-        self.handle.schema_mode()
     }
 
     /// The core's lazy handle, for a core function of a later area.

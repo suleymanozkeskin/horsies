@@ -549,8 +549,8 @@ SELECT fixture_check(
     $q$) AS t(unlocked boolean))
 );
 SELECT fixture_check(
-    'detach during moves: the move then finds no leaf for its row: 23514',
-    (SELECT state FROM dblink_get_result('b') AS t(state text)) = '23514'
+    'detach during moves: the move then finds its leaf detached: 55H01 (history leaf missing)',
+    (SELECT state FROM dblink_get_result('b') AS t(state text)) = '55H01'
 );
 SELECT * FROM dblink_get_result('b') AS t(state text);
 SELECT fixture_check(
@@ -560,12 +560,12 @@ SELECT fixture_check(
 
 -- After the detach, before the drop: the leaf has no parent.
 SELECT fixture_check(
-    'after detach: a move into the detached leaf raises 23514 and the task stays live',
+    'after detach: a move into the detached leaf raises 55H01 (history leaf missing) and the task stays live',
     (SELECT states FROM dblink('a', $q$
         SELECT fixture_sqlstate(format('SELECT fixture_move_at(%L, %L)',
                    (SELECT id FROM fixture_ids WHERE name = 'during_row'), '2021-02-04 10:00:00+00'))
             || '/' || fixture_place('during_row')
-    $q$) AS t(states text)) = '23514/live'
+    $q$) AS t(states text)) = '55H01/live'
 );
 
 -- After the drop.

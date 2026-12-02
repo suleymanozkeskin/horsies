@@ -1933,3 +1933,34 @@ async fn a_rerun_that_meets_a_dropped_function_with_no_advance_keeps_the_refusal
     };
     assert_eq!(cause.server_error().code().code(), "42883");
 }
+
+/// The mint failure of the plain rerun is the send's `ValidationFailed`: a
+/// refusal by a check of the core, with the rule's text, the text of the
+/// rerun in the caller's transaction for the same failure.
+#[test]
+fn a_mint_failure_of_the_plain_rerun_is_validation_failed() {
+    let refused = crate::core::history::identity::uuid7::Uuid7Error::ClockOutOfRange;
+    let error = RerunError::of_mint_refused(&refused);
+    let in_caller_transaction: super::RerunInError<std::io::Error> =
+        super::RerunInError::of_mint_refused(&refused);
+    let rule = "task identity mint failed: millisecond clock is outside the 48-bit range";
+    match (&error, &in_caller_transaction) {
+        (
+            RerunError::ValidationFailed { message, cause },
+            super::RerunInError::ValidationFailed {
+                message: in_message,
+                cause: in_cause,
+            },
+        ) => {
+            assert_eq!(message, rule);
+            assert_eq!(in_message, rule);
+            assert_eq!(*cause, crate::broker::BrokerRefusalCause::Check);
+            assert_eq!(in_cause, cause);
+        }
+        other => panic!("expected ValidationFailed from both reruns, got {other:?}"),
+    }
+    assert_eq!(
+        error.to_string(),
+        format!("the rerun was refused before its write: {rule}")
+    );
+}

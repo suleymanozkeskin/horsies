@@ -16,12 +16,12 @@ async def test_pgbouncer_lane_does_not_initialize_default_brokers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv('HORSIES_PGBOUNCER_TEST', '1')
-    broker = MagicMock()
-    broker.ensure_schema_initialized = AsyncMock()
+    app = MagicMock()
+    app.install_schema_async = AsyncMock()
     database_access = MagicMock()
     monkeypatch.setattr(session_broker, 'current_resources', database_access)
 
-    await initialize_session_broker(broker, seed_history=True)
+    await initialize_session_broker(app, seed_history=True)
 
-    broker.ensure_schema_initialized.assert_not_awaited()
+    app.install_schema_async.assert_not_awaited()
     database_access.assert_not_called()

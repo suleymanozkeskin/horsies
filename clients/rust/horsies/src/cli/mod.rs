@@ -22,10 +22,12 @@
 //!   `horsies installation reset`; a new installation id for the app's
 //!   database when it stores `ID` (a database restored from a dump of
 //!   another one).
-//! - `<binary> upgrade [--log-level LEVEL]`: Python `horsies upgrade`;
-//!   advance the release line of the app's database to this build's line:
-//!   the drain of the workers of the older line, the migrations and the
-//!   settle. `SIGTERM` and `SIGINT` cancel it at its next safe point.
+//! - `<binary> upgrade [--withdraw] [--log-level LEVEL]`: Python `horsies
+//!   upgrade`; advance the release line of the app's database to this
+//!   build's line: the drain of the workers of the older line, the
+//!   migrations and the settle. `SIGTERM` and `SIGINT` cancel it at its next
+//!   safe point. `--withdraw` withdraws an advance request that no running
+//!   `horsies upgrade` holds, at once, in place of the advance.
 //!
 //! The worker starts this binary again for each child; `run` sees the child
 //! mode argument first and serves the child. Every line of `main` before
@@ -37,7 +39,7 @@
 //!
 //! Exit codes: 0 on an operator stop (`SIGTERM`, `SIGINT`), on a passing
 //! check, on a reset that wrote a new id and on an upgrade that ends with
-//! the database at this build's line; 82 ("superseded, do not restart") when
+//! the database at this build's line; 82 ("superseded; restart with backoff") when
 //! `worker` ends superseded by an advance of the release line or its start
 //! meets a database whose line moved past this build
 //! ([`WorkerRunError::exit`]); 1 on any other end; 2 for arguments that do
@@ -191,11 +193,35 @@ enum Command {
     /// Advance the release line of the app's database to this build's line:
     /// workers of the older line drain and exit with code 82, then the
     /// migrations run and the line settles. Run it before the workers of
-    /// this build start.
+    /// this build start. With `--withdraw`, withdraw the advance request
+    /// that no running `horsies upgrade` holds, at once: the database stays
+    /// at its settled line and its workers start again; a held request and
+    /// a migrating advance are never withdrawn.
     Upgrade {
+        #[arg(long)]
+        withdraw: bool,
         #[arg(long, value_enum, ignore_case = true, default_value = "INFO")]
         log_level: LogLevel,
     },
+}
+
+/// What `upgrade` runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UpgradeRun {
+    /// The advance of the release line to this build's line.
+    Advance,
+    /// The withdraw of an advance request that no run holds.
+    Withdraw,
+}
+
+impl UpgradeRun {
+    /// The run of the `--withdraw` flag. Pure.
+    fn of_flag(withdraw: bool) -> Self {
+        match withdraw {
+            true => Self::Withdraw,
+            false => Self::Advance,
+        }
+    }
 }
 
 /// The commands of `installation`.
@@ -292,11 +318,21 @@ fn run_command(mut app: Horsies, command: Command, format: LogFormat) -> ExitCod
             block_on_process_runtime(metrics::serve(&app, &metrics_listen))
                 .map_or(ExitCode::FAILURE, metrics_exit)
         }
-        Command::Upgrade { log_level } => {
+        Command::Upgrade {
+            withdraw,
+            log_level,
+        } => {
             logging::install_logs(log_level.child_level(), format);
-            block_on_process_runtime(upgrade::upgrade(&app)).map_or(ExitCode::FAILURE, |ran| {
-                upgrade_exit(&upgrade::report_of(&ran))
-            })
+            match UpgradeRun::of_flag(withdraw) {
+                UpgradeRun::Advance => block_on_process_runtime(upgrade::upgrade(&app))
+                    .map_or(ExitCode::FAILURE, |ran| {
+                        upgrade_exit(&upgrade::report_of(&ran))
+                    }),
+                UpgradeRun::Withdraw => block_on_process_runtime(upgrade::withdraw(&app))
+                    .map_or(ExitCode::FAILURE, |ran| {
+                        upgrade_exit(&upgrade::withdraw_report_of(&ran))
+                    }),
+            }
         }
     }
 }
@@ -560,11 +596,12 @@ mod tests {
     }
 
     #[test]
-    fn upgrade_takes_a_level_and_no_other_argument() {
+    fn upgrade_takes_a_level_the_withdraw_flag_and_no_other_argument() {
         let cli = parse(&["app", "upgrade"]).unwrap();
         assert!(matches!(
             cli.command,
             Command::Upgrade {
+                withdraw: false,
                 log_level: LogLevel::Info
             }
         ));
@@ -572,9 +609,20 @@ mod tests {
         assert!(matches!(
             cli.command,
             Command::Upgrade {
+                withdraw: false,
                 log_level: LogLevel::Debug
             }
         ));
+        let cli = parse(&["app", "upgrade", "--withdraw"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Upgrade {
+                withdraw: true,
+                log_level: LogLevel::Info
+            }
+        ));
+        assert_eq!(UpgradeRun::of_flag(true), UpgradeRun::Withdraw);
+        assert_eq!(UpgradeRun::of_flag(false), UpgradeRun::Advance);
         let error = parse(&["app", "upgrade", "--line", "3"]).unwrap_err();
         assert_eq!(error.exit_code(), 2);
     }

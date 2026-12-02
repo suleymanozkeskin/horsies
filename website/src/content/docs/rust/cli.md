@@ -165,7 +165,8 @@ An unknown command, or no command, is an argument error: exit code 2.
 
 - The scheduler exits with code 1 when the app config has no `schedule` section, or when `schedule.enabled` is `false`.
 - The app check runs before the scheduler starts, with the schedules. A refused check prints its report on stderr and exits with code 1.
-- `SIGTERM` or `SIGINT` stops the scheduler, and it exits with code 0.
+- The start tries again after a database error that can clear, with the backoff of `AppConfig.resilience` (no limit by default): a database that is down at the start does not stop the scheduler. A refused schedule, an error that does not clear, or the last error after `database_retry_max_attempts` tries exits with code 1. See [Scheduler Overview](/horsies/scheduling/scheduler-overview/#start).
+- `SIGTERM` or `SIGINT` stops the scheduler, also during the start, and it exits with code 0.
 
 ### `check`
 

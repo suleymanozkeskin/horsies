@@ -7,6 +7,8 @@ import type {
   PatternCheck,
   QueueSendFacts,
   RejectBound,
+  ResilienceFacts,
+  RetryLimitFacts,
   SchedulerAddon,
   SchedulerConfigFacts,
   SchedulerPreparation,
@@ -48,6 +50,8 @@ export const preparedSchedulerMatches: Mutual<Generated.PreparedScheduler, Nativ
 export const patternCheckMatches: Mutual<Generated.PatternCheck, PatternCheck> = true;
 export const timezoneCheckMatches: Mutual<Generated.TimezoneCheck, TimezoneCheck> = true;
 export const rejectBoundMatches: Mutual<Generated.RejectBound, RejectBound> = true;
+export const retryLimitFactsMatches: Mutual<Generated.RetryLimitFacts, RetryLimitFacts> = true;
+export const resilienceFactsMatches: Mutual<Generated.ResilienceFacts, ResilienceFacts> = true;
 export const queueSendFactsMatches: Mutual<Generated.QueueSendFacts, QueueSendFacts> = true;
 export const configFactsMatches: Mutual<Generated.SchedulerConfigFacts, SchedulerConfigFacts> = true;
 export const preparationMatches: Mutual<Generated.SchedulerPreparation, SchedulerPreparation> = true;

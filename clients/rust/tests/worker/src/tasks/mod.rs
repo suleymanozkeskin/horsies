@@ -54,6 +54,7 @@ fn register_default(app: &mut Horsies) -> Result<(), HorsiesError> {
     let _pid = basic::pid::register(app)?;
     let _panics = basic::panics::register(app)?;
     let _abort = basic::abort::register(app)?;
+    let _crash_mid_body = basic::crash_mid_body::register(app)?;
     let _idempotent = basic::idempotent::register(app)?;
     let _slow_idempotent = basic::slow_idempotent::register(app)?;
     let _wait_inside_task = basic::wait_inside_task::register(app)?;

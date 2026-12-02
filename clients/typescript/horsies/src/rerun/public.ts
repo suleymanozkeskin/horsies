@@ -33,7 +33,7 @@ export type {
   RerunContractViolation,
   RerunError,
   RerunFamilyCheckFailed,
-  RerunIdMintRefused,
+  RerunValidationFailed,
   RerunInvalidCommand,
   RerunInvalidPolicy,
   RerunRequestRefused,

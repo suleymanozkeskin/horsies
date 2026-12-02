@@ -410,8 +410,9 @@ impl BrokerError {
 /// Whether a failed core statement can be retried: its cause may clear.
 ///
 /// The rule is the statement layer's [`Transience`]: SQLSTATE classes 08,
-/// 40, 53, 55 and 57 ([`crate::db::TRANSIENT_SQLSTATE_CLASSES`]) and lost
-/// connections are
+/// 40, 53, 55 and 57 ([`crate::db::TRANSIENT_SQLSTATE_CLASSES`]), the
+/// answers of a server for its own state (25006, 25P03, 58030;
+/// [`crate::db::sqlstate_code_transience`]) and lost connections are
 /// transient; a closed pool and a statement-pooled URL are not. For
 /// `OutcomeUnknown` the flag says nothing about whether a replay is safe.
 pub fn is_retryable_statement_failure(failure: &StatementFailure) -> bool {
@@ -431,17 +432,21 @@ pub enum InstallLockFailure {
     WaitBoundReached { waited: std::time::Duration },
     /// The unlock did not release a lock that this connection held: the
     /// session lost the lock during the install. The install may or may not
-    /// have completed. Not retryable.
+    /// have completed. Retryable: each migration commits with its
+    /// bookkeeping row, so a later install reads the state again under the
+    /// lock and runs only what did not commit.
     #[error("the lock was no longer held at the unlock; ownership was lost")]
     OwnershipLost,
 }
 
 impl InstallLockFailure {
-    /// Whether a later install can succeed.
+    /// Whether a later install can succeed: both causes can clear. The
+    /// other installer ends; a lost session is replaced by a new one, whose
+    /// install reads the committed state again.
     pub fn is_retryable(&self) -> bool {
         match self {
             Self::WaitBoundReached { .. } => true,
-            Self::OwnershipLost => false,
+            Self::OwnershipLost => true,
         }
     }
 }
@@ -501,10 +506,27 @@ mod tests {
         }
     }
 
+    /// A server that takes no writes (25006, a standby or a demoted primary
+    /// during a failover), a session ended for an idle transaction (25P03)
+    /// and a failed storage (58030) are answers of the server for its own
+    /// state: a statement refused with one of them is retryable, and so is
+    /// every consumer that reads the flag (an end write sends again, the
+    /// claim loop backs off, a schedule stays due, workflow recovery does
+    /// not count it).
+    #[tokio::test]
+    async fn every_server_state_sqlstate_is_retryable() {
+        for code in ["25006", "25P03", "58030"] {
+            assert!(
+                refused(server_error(code).await).is_retryable(),
+                "{code} must be retryable"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn a_sqlstate_outside_the_five_classes_is_not_retryable() {
         for code in [
-            "23505", "23514", "22P02", "42P01", "42883", "P0001", "XX000", "58030", "54000",
+            "23505", "23514", "22P02", "42P01", "42883", "P0001", "XX000", "58000", "54000",
         ] {
             assert!(
                 !refused(server_error(code).await).is_retryable(),

@@ -90,8 +90,16 @@ pub enum ShortageErrnoName {
 )]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BootCauseRecord {
-    ResourceShortage { errno: ShortageErrnoName },
+    ResourceShortage {
+        errno: ShortageErrnoName,
+    },
     ThreadStartRefused,
+    /// The child could not set up its database connection pool while
+    /// another child of the worker served.
+    ChildPoolSetupFailed,
+    /// The child sent no ready frame within its ready bound while another
+    /// child of the worker served.
+    NotReadyInTime,
 }
 
 /// A worker slot whose last child boot failed for a cause that can clear.
@@ -628,6 +636,8 @@ const fn boot_cause(cause: ClearableBootCause) -> BootCauseRecord {
             },
         },
         ClearableBootCause::ThreadStartRefused => BootCauseRecord::ThreadStartRefused,
+        ClearableBootCause::ChildPoolSetupFailed => BootCauseRecord::ChildPoolSetupFailed,
+        ClearableBootCause::NotReadyInTime => BootCauseRecord::NotReadyInTime,
     }
 }
 
@@ -897,12 +907,22 @@ mod tests {
             boot_cause(ClearableBootCause::ThreadStartRefused),
             BootCauseRecord::ThreadStartRefused
         );
+        assert_eq!(
+            boot_cause(ClearableBootCause::ChildPoolSetupFailed),
+            BootCauseRecord::ChildPoolSetupFailed
+        );
+        assert_eq!(
+            boot_cause(ClearableBootCause::NotReadyInTime),
+            BootCauseRecord::NotReadyInTime
+        );
         let names: Vec<ShortageErrnoName> = ShortageErrno::ALL
             .into_iter()
             .map(
                 |errno| match boot_cause(ClearableBootCause::ResourceShortage(errno)) {
                     BootCauseRecord::ResourceShortage { errno } => errno,
-                    BootCauseRecord::ThreadStartRefused => panic!("a shortage"),
+                    BootCauseRecord::ThreadStartRefused
+                    | BootCauseRecord::ChildPoolSetupFailed
+                    | BootCauseRecord::NotReadyInTime => panic!("a shortage"),
                 },
             )
             .collect();

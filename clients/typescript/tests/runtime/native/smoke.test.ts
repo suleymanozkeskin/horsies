@@ -1,7 +1,7 @@
 // The smoke test of the bridge core with a built addon and a database: a handle connects, installs
 // the schema, reads its status, pings, and closes. A refused manifest, a refused connection, and a
 // schema mode that installs nothing (on an installed database, and refused by the release line on an
-// empty one) give their values.
+// empty one, with the refusal's own class) give their values.
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
@@ -91,7 +91,7 @@ describe("the bridge core with a database", () => {
     assert.equal(await observer.close(), undefined);
   });
 
-  test("an install under OBSERVE_ONLY on an empty database is refused by the release line with SCHEMA_INIT_FAILED", async () => {
+  test("an install under OBSERVE_ONLY on an empty database is DatabaseReleaseLineNotYetAdvanced, not SCHEMA_INIT_FAILED", async () => {
     const empty = await createFreshDatabase();
 
     try {
@@ -100,10 +100,10 @@ describe("the bridge core with a database", () => {
 
       assert.equal(await observer.close(), undefined);
       assert.ok(
-        installed.kind === "failed" && isOperationFailed(installed.error, "SCHEMA_INIT_FAILED"),
+        installed.kind === "failed" && installed.error.class === "DatabaseReleaseLineNotYetAdvanced",
         outcomeText(installed),
       );
-      assert.match(messageText(installed.error), /is not yet admitted: the database is at no horsies schema/u);
+      assert.match(messageText(installed.error), /^Schema install refused: .*is not yet admitted: the database is at no horsies schema/u);
     } finally {
       await empty.drop();
     }

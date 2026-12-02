@@ -65,9 +65,10 @@ class RerunErrorCode(StrEnum):
     Nothing was written.
     """
 
-    ID_MINT_REFUSED = 'ID_MINT_REFUSED'
-    """The task id source refused to mint the id of the new task. Nothing
-    was written.
+    VALIDATION_FAILED = 'VALIDATION_FAILED'
+    """A check before the write refused the rerun: the id of the new task
+    could not be minted. Nothing was written. The text of the send's
+    member of the same failure.
     """
 
     CLIENT_FAMILY_MISMATCH = 'CLIENT_FAMILY_MISMATCH'

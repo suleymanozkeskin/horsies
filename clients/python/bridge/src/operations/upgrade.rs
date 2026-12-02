@@ -1,9 +1,12 @@
-//! `horsies upgrade` through the core (`PostgresBroker::upgrade`): the
+//! `horsies upgrade` through the core (`PostgresBroker::upgrade`), and
+//! `horsies upgrade --withdraw` (`PostgresBroker::withdraw_advance`): the
 //! report of the run as `UpgradeDone` (exit status 0) or `UpgradeRefused`
 //! (exit status 1), with the outcome name and the text of the core's
 //! report, which the Rust and TypeScript CLIs print too.
 
-use horsies_core::{upgrade_connect_failed_report, upgrade_report, UpgradeCancel, UpgradeReport};
+use horsies_core::{
+    upgrade_connect_failed_report, upgrade_report, withdraw_report, UpgradeCancel, UpgradeReport,
+};
 use pyo3::prelude::*;
 use pyo3::IntoPyObjectExt;
 
@@ -69,9 +72,19 @@ pub async fn upgrade_operation(connection: BrokerConnection, cancel: UpgradeCanc
     }
 }
 
+/// Connect the handle's broker and run `horsies upgrade --withdraw`: one
+/// read of the stored line and, for a request that no run holds, its
+/// withdraw.
+pub async fn withdraw_operation(connection: BrokerConnection) -> UpgradeEnd {
+    match connection.broker().await {
+        Ok(broker) => end_record(withdraw_report(&broker.withdraw_advance().await)),
+        Err(error) => end_record(upgrade_connect_failed_report(&error)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use horsies_core::{AdvanceState, UpgradeError};
+    use horsies_core::{AdvanceState, UpgradeError, WithdrawError};
 
     use super::*;
 
@@ -87,6 +100,21 @@ mod tests {
                 text: "horsies upgrade: INTERRUPTED: horsies upgrade was interrupted: nothing \
                        was written"
                     .to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn a_refused_withdraw_keeps_the_name_and_the_text_of_the_core_report() {
+        let record = end_record(withdraw_report(&Err(WithdrawError::LineChanged)));
+        assert_eq!(
+            record,
+            UpgradeEnd::Refused(UpgradeRefused {
+                outcome: "LINE_CHANGED".to_owned(),
+                text: format!(
+                    "horsies upgrade --withdraw: LINE_CHANGED: {}",
+                    WithdrawError::LineChanged
+                ),
             })
         );
     }

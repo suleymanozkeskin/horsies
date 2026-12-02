@@ -114,6 +114,24 @@ export interface DatabaseReleaseLineNotYetAdvanced {
   readonly ownLine: number;
 }
 
+export interface DatabaseReleaseLineNewer {
+  readonly kind: "releaseLineNewer";
+  readonly code: "RELEASE_LINE_NEWER";
+  readonly retryable: false;
+  readonly message: string;
+  readonly stored: string;
+  readonly ownLine: number;
+}
+
+export interface DatabaseReleaseLineSuperseded {
+  readonly kind: "releaseLineSuperseded";
+  readonly code: "RELEASE_LINE_SUPERSEDED";
+  readonly retryable: false;
+  readonly message: string;
+  readonly ownLine: number;
+  readonly toLine: number;
+}
+
 export type DatabaseCoreError =
   | DatabaseOperationFailed
   | DatabaseEnqueueFailed
@@ -125,7 +143,9 @@ export type DatabaseCoreError =
   | DatabaseListenerDisabled
   | DatabaseWaitInsideTask
   | DatabaseReleaseLineAdvanced
-  | DatabaseReleaseLineNotYetAdvanced;
+  | DatabaseReleaseLineNotYetAdvanced
+  | DatabaseReleaseLineNewer
+  | DatabaseReleaseLineSuperseded;
 
 export type DatabaseCoreEnqueueError =
   | DatabaseEnqueueFailed
@@ -135,6 +155,12 @@ export type DatabaseCoreEnqueueError =
   | DatabaseInvalidInput
   | DatabaseReleaseLineAdvanced
   | DatabaseReleaseLineNotYetAdvanced;
+
+export type DatabaseCoreSchemaInstallError =
+  | DatabaseOperationFailed
+  | DatabaseReleaseLineNewer
+  | DatabaseReleaseLineNotYetAdvanced
+  | DatabaseReleaseLineSuperseded;
 
 export interface NativeDatabaseOperationFailed {
   readonly class: "DatabaseOperationFailed";
@@ -226,6 +252,24 @@ export interface NativeDatabaseReleaseLineNotYetAdvanced {
   };
 }
 
+export interface NativeDatabaseReleaseLineNewer {
+  readonly class: "DatabaseReleaseLineNewer";
+  readonly slots: {
+    readonly message: string;
+    readonly stored: string;
+    readonly own_line: bigint;
+  };
+}
+
+export interface NativeDatabaseReleaseLineSuperseded {
+  readonly class: "DatabaseReleaseLineSuperseded";
+  readonly slots: {
+    readonly message: string;
+    readonly own_line: bigint;
+    readonly to_line: bigint;
+  };
+}
+
 /** The value that the bridge gives: the class name and the instance slots by core name. */
 export type NativeDatabaseCoreError =
   | NativeDatabaseOperationFailed
@@ -238,7 +282,9 @@ export type NativeDatabaseCoreError =
   | NativeDatabaseListenerDisabled
   | NativeDatabaseWaitInsideTask
   | NativeDatabaseReleaseLineAdvanced
-  | NativeDatabaseReleaseLineNotYetAdvanced;
+  | NativeDatabaseReleaseLineNotYetAdvanced
+  | NativeDatabaseReleaseLineNewer
+  | NativeDatabaseReleaseLineSuperseded;
 
 const MIN_RELEASE_LINE = 1n;
 const MAX_RELEASE_LINE = 65_535n;
@@ -585,6 +631,40 @@ export function databaseCoreErrorFromNative(raw: NativeDatabaseCoreError): Datab
         message: raw.slots.message,
         stored: raw.slots.stored,
         ownLine: releaseLineOfNative(raw.slots.own_line, "own_line"),
+      };
+
+      return Object.freeze(
+        Object.defineProperties(value, {
+          message: { enumerable: false },
+        }),
+      );
+    }
+
+    case "DatabaseReleaseLineNewer": {
+      const value: DatabaseReleaseLineNewer = {
+        kind: "releaseLineNewer",
+        code: "RELEASE_LINE_NEWER",
+        retryable: false,
+        message: raw.slots.message,
+        stored: raw.slots.stored,
+        ownLine: releaseLineOfNative(raw.slots.own_line, "own_line"),
+      };
+
+      return Object.freeze(
+        Object.defineProperties(value, {
+          message: { enumerable: false },
+        }),
+      );
+    }
+
+    case "DatabaseReleaseLineSuperseded": {
+      const value: DatabaseReleaseLineSuperseded = {
+        kind: "releaseLineSuperseded",
+        code: "RELEASE_LINE_SUPERSEDED",
+        retryable: false,
+        message: raw.slots.message,
+        ownLine: releaseLineOfNative(raw.slots.own_line, "own_line"),
+        toLine: releaseLineOfNative(raw.slots.to_line, "to_line"),
       };
 
       return Object.freeze(

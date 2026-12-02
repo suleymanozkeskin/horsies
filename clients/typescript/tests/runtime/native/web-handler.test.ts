@@ -51,7 +51,7 @@ function shortHeartbeatHandler(manifest: string, options: MonitoringHandlerOptio
   const app = testApp(probedHandle(manifest));
 
   return monitoringHandlerOver(
-    nativeMonitoringBridge(app.coreHandle, handlerSettings(app, options, TEST_HEARTBEAT_MS)),
+    nativeMonitoringBridge(app.coreHandle, handlerSettings(app, options, TEST_HEARTBEAT_MS, "appHandle")),
     options,
   );
 }

@@ -17,6 +17,7 @@ mod baseline_sql;
 mod baseline_workflow_functions;
 mod harness;
 mod history_functions_sql;
+mod history_leaf_detached_sql;
 mod history_maintenance_sql;
 mod installation_sql;
 mod lifecycle_record_sql;

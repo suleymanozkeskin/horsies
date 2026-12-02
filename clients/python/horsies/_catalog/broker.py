@@ -92,3 +92,13 @@ class DatabaseErrorCode(StrEnum):
     """The database does not admit this build's release line yet; nothing
     was written. Retryable after the advance settles.
     """
+
+    RELEASE_LINE_NEWER = 'RELEASE_LINE_NEWER'
+    """The database is at a newer release line than this build's; the
+    schema install ran nothing. Not retryable for this build.
+    """
+
+    RELEASE_LINE_SUPERSEDED = 'RELEASE_LINE_SUPERSEDED'
+    """An advance away from this build's release line runs; the schema
+    install ran nothing. Not retryable for this build.
+    """

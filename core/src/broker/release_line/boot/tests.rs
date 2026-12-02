@@ -68,9 +68,11 @@ fn stored_rows() -> Vec<(LineReading, LineVerdict, LineVerdict)> {
         from: line(2),
         to: line(3),
     };
-    let migrating_older = LineStage::Migrating {
+    // From a line below the build's line to a line past it: this build's
+    // line is not the target, so no worker of it finishes the advance.
+    let migrating_older_elsewhere = LineStage::Migrating {
         from: line(1),
-        to: line(2),
+        to: line(3),
     };
     let migrating_newer = LineStage::Migrating {
         from: line(3),
@@ -107,9 +109,9 @@ fn stored_rows() -> Vec<(LineReading, LineVerdict, LineVerdict)> {
             ),
             (stored(migrating_own, holder), superseded(3), superseded(3)),
             (
-                stored(migrating_older, holder),
-                not_yet(stage(migrating_older)),
-                not_yet(stage(migrating_older)),
+                stored(migrating_older_elsewhere, holder),
+                not_yet(stage(migrating_older_elsewhere)),
+                not_yet(stage(migrating_older_elsewhere)),
             ),
             (
                 stored(migrating_newer, holder),
@@ -119,20 +121,82 @@ fn stored_rows() -> Vec<(LineReading, LineVerdict, LineVerdict)> {
         ]);
     }
     // The drain of the build's own line: only a worker stops, and only a
-    // worker withdraws an abandoned request.
+    // worker judges the request, with a live holder and with none.
     rows.extend([
         (
             stored(requested_own, AdvanceHolder::Live),
-            superseded(3),
+            LineVerdict::JudgeHeld { to: line(3) },
             LineVerdict::Current,
         ),
         (
             stored(requested_own, AdvanceHolder::Abandoned),
-            LineVerdict::Withdraw { to: line(3) },
+            LineVerdict::JudgeAbandoned { to: line(3) },
             LineVerdict::Current,
         ),
     ]);
     rows
+}
+
+/// An advance from a line below the build's line that migrates to the
+/// build's line.
+fn migrating_to_own() -> LineStage {
+    LineStage::Migrating {
+        from: line(1),
+        to: line(OWN),
+    }
+}
+
+/// An advance that migrates to the build's line: only an installing worker
+/// finishes it, and only when no holder lives; every other process, and a
+/// worker while a holder lives or when it does not install, is not yet
+/// advanced.
+#[test]
+fn only_an_installing_worker_finishes_an_advance_to_its_line_that_has_no_holder() {
+    let own = line(OWN);
+    let refused = not_yet(StoredLine::Stage(migrating_to_own()));
+    assert_eq!(
+        line_verdict(
+            stored(migrating_to_own(), AdvanceHolder::Abandoned),
+            own,
+            LineRole::Worker,
+            LineCheckMode::Install,
+        ),
+        LineVerdict::FinishAdvance { from: line(1) }
+    );
+    for (holder, role, mode) in [
+        (
+            AdvanceHolder::Live,
+            LineRole::Worker,
+            LineCheckMode::Install,
+        ),
+        (
+            AdvanceHolder::Abandoned,
+            LineRole::Worker,
+            LineCheckMode::NoInstall,
+        ),
+        (
+            AdvanceHolder::Live,
+            LineRole::Worker,
+            LineCheckMode::NoInstall,
+        ),
+        (
+            AdvanceHolder::Abandoned,
+            LineRole::Other,
+            LineCheckMode::Install,
+        ),
+        (AdvanceHolder::Live, LineRole::Other, LineCheckMode::Install),
+        (
+            AdvanceHolder::Abandoned,
+            LineRole::Other,
+            LineCheckMode::NoInstall,
+        ),
+    ] {
+        assert_eq!(
+            line_verdict(stored(migrating_to_own(), holder), own, role, mode),
+            refused,
+            "{holder:?} {role:?} {mode:?}"
+        );
+    }
 }
 
 /// `MigrateAndValidate`: every row of the table, for a worker and for
@@ -253,6 +317,51 @@ fn each_withdraw_answer_text_is_its_answer_and_an_unknown_one_is_refused() {
     assert!(unknown.contains("\"WITHDRAWN_TWICE\""), "{unknown}");
 }
 
+/// Each answer of the worker's withdraw after the grace is its answer
+/// with the times that it carries; another text, or times against the
+/// answer, are refused.
+#[test]
+fn each_abandoned_answer_needs_its_times_and_an_unknown_one_is_refused() {
+    let seen = chrono::Utc::now();
+    let judged = seen + chrono::Duration::seconds(5);
+    for (text, answer) in [
+        ("WITHDRAWN", AbandonedAnswer::Withdrawn),
+        ("HOLDER_LIVE", AbandonedAnswer::HolderLive),
+        ("MIGRATION_STARTED", AbandonedAnswer::MigrationStarted),
+        ("NOT_REQUESTED", AbandonedAnswer::NotRequested),
+    ] {
+        assert_eq!(AbandonedAnswer::decode(text, None, None), Ok(answer));
+        assert!(AbandonedAnswer::decode(text, Some(seen), Some(judged)).is_err());
+    }
+    assert_eq!(
+        AbandonedAnswer::decode("FIRST_SEEN_ABANDONED", Some(seen), Some(seen)),
+        Ok(AbandonedAnswer::FirstSeenAbandoned { seen_at: seen })
+    );
+    assert_eq!(
+        AbandonedAnswer::decode("WITHIN_GRACE", Some(seen), Some(judged)),
+        Ok(AbandonedAnswer::WithinGrace {
+            seen_at: seen,
+            judged_at: judged,
+        })
+    );
+    assert!(AbandonedAnswer::decode("WITHIN_GRACE", None, None).is_err());
+    assert!(AbandonedAnswer::decode("FIRST_SEEN_ABANDONED", Some(seen), None).is_err());
+    let unknown =
+        AbandonedAnswer::decode("WITHDRAWN_TWICE", None, None).expect_err("an unknown answer");
+    assert!(unknown.contains("\"WITHDRAWN_TWICE\""), "{unknown}");
+}
+
+/// The abandonment grace is 10 minutes, and its milliseconds are the
+/// argument of the SQL function.
+#[test]
+fn the_abandonment_grace_is_ten_minutes() {
+    assert_eq!(
+        ADVANCE_ABANDONMENT_GRACE,
+        std::time::Duration::from_secs(600)
+    );
+    assert_eq!(ADVANCE_ABANDONMENT_GRACE_MS, 600_000);
+}
+
 #[test]
 fn each_holder_text_is_its_holder_and_no_row_is_no_settled_line() {
     assert_eq!(advance_holder_of("LIVE"), Ok(AdvanceHolder::Live));
@@ -302,20 +411,20 @@ fn a_refusal_names_the_build_line_and_the_stored_line() {
 // The withdraw loop, over a scripted port
 // ---------------------------------------------------------------------------
 
-/// A port that answers each read and each withdraw from its script, in
+/// A port that answers each read and each judgement from its script, in
 /// order, and counts the reads. A call past the script is a defect of the
 /// test.
 struct ScriptedPort {
     reads: std::sync::Mutex<std::collections::VecDeque<LineReading>>,
-    withdraws: std::sync::Mutex<std::collections::VecDeque<WithdrawAnswer>>,
+    judgements: std::sync::Mutex<std::collections::VecDeque<AbandonedAnswer>>,
     reads_made: std::sync::atomic::AtomicU32,
 }
 
 impl ScriptedPort {
-    fn new(reads: Vec<LineReading>, withdraws: Vec<WithdrawAnswer>) -> Self {
+    fn new(reads: Vec<LineReading>, judgements: Vec<AbandonedAnswer>) -> Self {
         Self {
             reads: std::sync::Mutex::new(reads.into()),
-            withdraws: std::sync::Mutex::new(withdraws.into()),
+            judgements: std::sync::Mutex::new(judgements.into()),
             reads_made: std::sync::atomic::AtomicU32::new(0),
         }
     }
@@ -334,10 +443,10 @@ impl LineCheckPort for ScriptedPort {
         Ok(next.expect("the check read past its script"))
     }
 
-    async fn withdraw(&self, to: ReleaseLine) -> Result<WithdrawAnswer, LineCheckError> {
-        assert_eq!(to, line(3), "the withdraw names the target of the request");
-        let next = self.withdraws.lock().expect("the script lock").pop_front();
-        Ok(next.expect("the check withdrew past its script"))
+    async fn withdraw_abandoned(&self, to: ReleaseLine) -> Result<AbandonedAnswer, LineCheckError> {
+        assert_eq!(to, line(3), "the judgement names the target of the request");
+        let next = self.judgements.lock().expect("the script lock").pop_front();
+        Ok(next.expect("the check judged past its script"))
     }
 }
 
@@ -352,15 +461,26 @@ fn abandoned_request() -> LineReading {
     )
 }
 
+/// A request from the build line to line 3 that a live holder holds.
+fn held_request() -> LineReading {
+    stored(
+        LineStage::AdvanceRequested {
+            from: line(OWN),
+            to: line(3),
+        },
+        AdvanceHolder::Live,
+    )
+}
+
 /// The worker check of line 2 over `port`.
-async fn worker_check(port: &ScriptedPort) -> Result<(), LineCheckError> {
+async fn worker_check(port: &ScriptedPort) -> Result<LineAdmission, LineCheckError> {
     run_line_check(port, line(OWN), LineRole::Worker, LineCheckMode::Install).await
 }
 
-/// A withdraw that found no request (another worker withdrew first) reads
+/// A judgement that found no request (another worker withdrew first) reads
 /// again, and the settled line of the second read admits the worker.
 #[tokio::test]
-async fn a_withdraw_that_found_no_request_reads_again_and_a_settled_line_admits() {
+async fn a_judgement_that_found_no_request_reads_again_and_a_settled_line_admits() {
     let port = ScriptedPort::new(
         vec![
             abandoned_request(),
@@ -369,24 +489,24 @@ async fn a_withdraw_that_found_no_request_reads_again_and_a_settled_line_admits(
                 AdvanceHolder::Abandoned,
             ),
         ],
-        vec![WithdrawAnswer::NotRequested],
+        vec![AbandonedAnswer::NotRequested],
     );
 
-    worker_check(&port)
-        .await
-        .expect("the second read admits the worker");
-
+    assert_eq!(
+        worker_check(&port).await.expect("the second read admits"),
+        LineAdmission::Current
+    );
     assert_eq!(port.reads_made(), 2);
 }
 
-/// Each of the two reads finds an abandoned request that its withdraw then
-/// does not find: the check ends with `Changed` after two reads, and a later
-/// start reads again.
+/// Each of the two reads finds an abandoned request that its judgement then
+/// does not find: the check ends with `Changed` after two reads, and a
+/// later start reads again.
 #[tokio::test]
-async fn two_withdraws_that_found_no_request_end_the_check_as_changed() {
+async fn two_judgements_that_found_no_request_end_the_check_as_changed() {
     let port = ScriptedPort::new(
         vec![abandoned_request(), abandoned_request()],
-        vec![WithdrawAnswer::NotRequested, WithdrawAnswer::NotRequested],
+        vec![AbandonedAnswer::NotRequested, AbandonedAnswer::NotRequested],
     );
 
     let checked = worker_check(&port).await;
@@ -399,11 +519,21 @@ async fn two_withdraws_that_found_no_request_end_the_check_as_changed() {
     assert_eq!(LINE_CHECK_READS, 2);
 }
 
-/// A holder that took the advance, or migrations that started, between the
-/// read and the withdraw: the worker is superseded and reads no more.
+/// A holder that took the advance, migrations that started, the first read
+/// with no holder, and a request within the grace: the worker is
+/// superseded and reads no more; its supervisor restarts it with backoff.
 #[tokio::test]
-async fn a_withdraw_that_meets_a_live_advance_supersedes_the_worker() {
-    for answer in [WithdrawAnswer::HolderLive, WithdrawAnswer::MigrationStarted] {
+async fn a_request_held_or_within_the_grace_supersedes_the_worker() {
+    let seen = chrono::Utc::now();
+    for answer in [
+        AbandonedAnswer::HolderLive,
+        AbandonedAnswer::MigrationStarted,
+        AbandonedAnswer::FirstSeenAbandoned { seen_at: seen },
+        AbandonedAnswer::WithinGrace {
+            seen_at: seen,
+            judged_at: seen + chrono::Duration::seconds(30),
+        },
+    ] {
         let port = ScriptedPort::new(vec![abandoned_request()], vec![answer]);
 
         let checked = worker_check(&port).await;
@@ -420,15 +550,63 @@ async fn a_withdraw_that_meets_a_live_advance_supersedes_the_worker() {
     }
 }
 
-/// A withdraw that withdrew the request admits the worker after one read.
+/// A read that finds a live holder is judged too, so the judgement clears
+/// the abandonment record: `HOLDER_LIVE` supersedes the worker after one
+/// read and one judgement; a holder that ended before the judgement is
+/// judged as abandoned (here withdrawn after the grace: the worker starts).
 #[tokio::test]
-async fn a_withdraw_that_withdrew_admits_the_worker() {
-    let port = ScriptedPort::new(vec![abandoned_request()], vec![WithdrawAnswer::Withdrawn]);
+async fn a_read_with_a_live_holder_is_judged_and_the_judgement_decides() {
+    let held = ScriptedPort::new(vec![held_request()], vec![AbandonedAnswer::HolderLive]);
 
-    worker_check(&port)
-        .await
-        .expect("the withdraw admits the worker");
+    assert_eq!(
+        refusal_of(worker_check(&held).await),
+        ReleaseLineRefusal::Superseded {
+            own_line: line(OWN),
+            to: line(3),
+        }
+    );
+    assert_eq!(held.reads_made(), 1);
+    assert!(
+        held.judgements.lock().expect("the script lock").is_empty(),
+        "the held request is judged once"
+    );
 
+    let ended = ScriptedPort::new(vec![held_request()], vec![AbandonedAnswer::Withdrawn]);
+
+    assert_eq!(
+        worker_check(&ended).await.expect("the withdraw admits"),
+        LineAdmission::Current
+    );
+    assert_eq!(ended.reads_made(), 1);
+}
+
+/// A request withdrawn after the grace admits the worker after one read.
+#[tokio::test]
+async fn a_request_withdrawn_after_the_grace_admits_the_worker() {
+    let port = ScriptedPort::new(vec![abandoned_request()], vec![AbandonedAnswer::Withdrawn]);
+
+    assert_eq!(
+        worker_check(&port).await.expect("the withdraw admits"),
+        LineAdmission::Current
+    );
+    assert_eq!(port.reads_made(), 1);
+}
+
+/// An advance to the worker's line with no holder: the installing worker
+/// is admitted to finish it, with no judgement.
+#[tokio::test]
+async fn an_advance_to_the_worker_line_with_no_holder_admits_the_finish() {
+    let port = ScriptedPort::new(
+        vec![stored(migrating_to_own(), AdvanceHolder::Abandoned)],
+        vec![],
+    );
+
+    assert_eq!(
+        worker_check(&port)
+            .await
+            .expect("the check admits the finish"),
+        LineAdmission::FinishAdvance { from: line(1) }
+    );
     assert_eq!(port.reads_made(), 1);
 }
 
@@ -469,7 +647,26 @@ fn the_read_under_the_install_lock_continues_refuses_or_names_a_change() {
         LockedLineVerdict::Changed
     );
     assert_eq!(
+        line_verdict_under_install_lock(
+            stored(migrating_to_own(), AdvanceHolder::Abandoned),
+            own,
+            LineRole::Worker,
+        ),
+        LockedLineVerdict::Changed
+    );
+    assert_eq!(
         line_verdict_under_install_lock(abandoned_request(), own, LineRole::Other),
+        LockedLineVerdict::Continue
+    );
+    assert_eq!(
+        line_verdict_under_install_lock(held_request(), own, LineRole::Worker),
+        LockedLineVerdict::Refuse(ReleaseLineRefusal::Superseded {
+            own_line: own,
+            to: line(3),
+        })
+    );
+    assert_eq!(
+        line_verdict_under_install_lock(held_request(), own, LineRole::Other),
         LockedLineVerdict::Continue
     );
 }
@@ -492,7 +689,7 @@ async fn check(
     own: ReleaseLine,
     role: LineRole,
     mode: LineCheckMode,
-) -> Result<(), LineCheckError> {
+) -> Result<LineAdmission, LineCheckError> {
     let core = core_pool_for_test_url(pool.url());
     let checked =
         check_line_at_first_operation(&core, own, role, mode, core.caller_work_deadline()).await;
@@ -500,7 +697,7 @@ async fn check(
     checked
 }
 
-fn refusal_of(checked: Result<(), LineCheckError>) -> ReleaseLineRefusal {
+fn refusal_of(checked: Result<LineAdmission, LineCheckError>) -> ReleaseLineRefusal {
     match checked {
         Err(LineCheckError::Refused(refusal)) => refusal,
         other => panic!("expected a refusal, got {other:?}"),
@@ -519,27 +716,368 @@ async fn a_database_settled_at_the_build_line_admits_every_process() {
     }
 }
 
-/// A worker that meets an abandoned request of its own line withdraws it
-/// and continues: the database is settled at its line again, with no
-/// target.
-#[tokio::test]
-async fn a_worker_withdraws_an_abandoned_request_of_its_line_and_continues() {
-    let pool = migrated_pool().await;
-    let _to = request_advance_past_this_build(&pool).await;
+/// The abandonment record of the stored line: `holder_free_seen_at`.
+async fn holder_free_seen_at(pool: &sql::TestPool) -> Option<chrono::DateTime<chrono::Utc>> {
+    sql::query_scalar("SELECT holder_free_seen_at FROM horsies_release_line_records()")
+        .fetch_one(pool)
+        .await
+        .expect("read the abandonment record")
+}
 
-    check(
-        &pool,
-        RELEASE_LINE,
-        LineRole::Worker,
-        LineCheckMode::Install,
+/// Moves the abandonment record of the stored line `past` the grace into
+/// the past, as if the first read with no holder had been that long ago.
+async fn age_the_abandonment_record(pool: &sql::TestPool, past: std::time::Duration) {
+    let _aged = sql::query(
+        "UPDATE horsies_release_line \
+         SET holder_free_seen_at = holder_free_seen_at - $1::bigint * interval '1 millisecond'",
     )
+    .bind(i64::try_from(past.as_millis()).expect("a test span in milliseconds"))
+    .execute(pool)
     .await
-    .expect("the worker continues after the withdraw");
+    .expect("age the abandonment record");
+}
+
+/// A worker that meets a request of its own line with no holder records
+/// the first read with no holder and is refused as superseded; a later
+/// check within the grace is refused again and keeps the first time; once
+/// the grace passed from that time, the check withdraws the request and
+/// the worker continues: the database is settled at its line again.
+#[tokio::test]
+async fn a_worker_withdraws_a_request_with_no_holder_only_after_the_abandonment_grace() {
+    let pool = migrated_pool().await;
+    let to = request_advance_past_this_build(&pool).await;
+    let superseded = ReleaseLineRefusal::Superseded {
+        own_line: RELEASE_LINE,
+        to,
+    };
+    let worker = || {
+        check(
+            &pool,
+            RELEASE_LINE,
+            LineRole::Worker,
+            LineCheckMode::Install,
+        )
+    };
+
+    assert_eq!(refusal_of(worker().await), superseded);
+    let first = holder_free_seen_at(&pool)
+        .await
+        .expect("the first read with no holder is recorded");
+    assert_eq!(refusal_of(worker().await), superseded);
+    assert_eq!(holder_free_seen_at(&pool).await, Some(first));
+    assert_eq!(
+        stored_line(&pool).await,
+        (
+            "ADVANCE_REQUESTED".to_owned(),
+            RELEASE_LINE.as_sql(),
+            Some(to.as_sql())
+        )
+    );
+
+    age_the_abandonment_record(&pool, ADVANCE_ABANDONMENT_GRACE).await;
+    assert_eq!(
+        worker()
+            .await
+            .expect("the worker continues after the withdraw"),
+        LineAdmission::Current
+    );
+    assert_eq!(
+        stored_line(&pool).await,
+        ("SETTLED".to_owned(), RELEASE_LINE.as_sql(), None)
+    );
+    assert_eq!(holder_free_seen_at(&pool).await, None);
+}
+
+/// A holder that comes back clears the abandonment record: the grace
+/// counts again from the next read with no holder, so a span with a live
+/// holder never counts toward it. Both a run of the command that holds the
+/// request again (the request answers `ALREADY_REQUESTED`) and a check that
+/// finds a live holder clear it.
+#[tokio::test]
+async fn a_holder_that_comes_back_clears_the_abandonment_record() {
+    let pool = migrated_pool().await;
+    let to = request_advance_past_this_build(&pool).await;
+    let worker = || {
+        check(
+            &pool,
+            RELEASE_LINE,
+            LineRole::Worker,
+            LineCheckMode::Install,
+        )
+    };
+
+    let _first = refusal_of(worker().await);
+    assert!(holder_free_seen_at(&pool).await.is_some());
+    let again: String = sql::query_scalar(
+        "SELECT outcome FROM horsies_request_line_advance($1, $2, 'release line test')",
+    )
+    .bind(RELEASE_LINE.as_sql())
+    .bind(to.as_sql())
+    .fetch_one(&pool)
+    .await
+    .expect("request the advance again");
+    assert_eq!(again, "ALREADY_REQUESTED");
+    assert_eq!(holder_free_seen_at(&pool).await, None);
+
+    let _second = refusal_of(worker().await);
+    assert!(holder_free_seen_at(&pool).await.is_some());
+    let holder = hold_the_advance(pool.url()).await;
+    let _held = refusal_of(worker().await);
+    assert_eq!(holder_free_seen_at(&pool).await, None);
+    drop(holder);
+}
+
+/// An advance from the line before this build's line that migrates to this
+/// line with no holder (`horsies upgrade` died after `MIGRATING`, and every
+/// migration of the chain is applied): an installing worker of this line
+/// finishes it with the settle alone and starts.
+#[tokio::test]
+async fn a_worker_finishes_an_abandoned_advance_to_its_line_with_the_settle_alone() {
+    let pool = migrated_pool().await;
+    migrating_to_this_build(&pool).await;
+    let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
+
+    broker
+        .ensure_schema_initialized_as(LineRole::Worker)
+        .await
+        .expect("the worker finishes the advance and starts");
 
     assert_eq!(
         stored_line(&pool).await,
         ("SETTLED".to_owned(), RELEASE_LINE.as_sql(), None)
     );
+}
+
+/// A recorded refused advance migration stops the finish: an installing
+/// worker of the target line is refused as not yet advanced, and the
+/// stored line stays as it was.
+#[tokio::test]
+async fn a_recorded_refused_migration_refuses_the_worker_and_writes_nothing() {
+    let pool = migrated_pool().await;
+    migrating_to_this_build(&pool).await;
+    let recorded: String = sql::query_scalar(
+        "SELECT horsies_record_line_migration_failure($1, 1024, '23505', 'a test refusal')",
+    )
+    .bind(RELEASE_LINE.as_sql())
+    .fetch_one(&pool)
+    .await
+    .expect("record a refused migration");
+    assert_eq!(recorded, "RECORDED");
+    let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
+
+    let refused = broker
+        .ensure_schema_initialized_as(LineRole::Worker)
+        .await
+        .expect_err("the recorded failure refuses the worker");
+
+    assert!(
+        matches!(
+            refused,
+            BrokerError::ReleaseLine(ReleaseLineRefusal::NotYetAdvanced {
+                stored: StoredLine::Stage(LineStage::Migrating { to, .. }),
+                own_line,
+            }) if to == RELEASE_LINE && own_line == RELEASE_LINE
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        stored_line(&pool).await,
+        (
+            "MIGRATING".to_owned(),
+            RELEASE_LINE.as_sql() - 1,
+            Some(RELEASE_LINE.as_sql())
+        )
+    );
+}
+
+/// While a running advance holds the holder lock, an installing worker of
+/// the target line does not finish it: it is refused as not yet advanced.
+#[tokio::test]
+async fn a_worker_does_not_finish_an_advance_that_a_holder_runs() {
+    let pool = migrated_pool().await;
+    migrating_to_this_build(&pool).await;
+    let _holder = hold_the_advance(pool.url()).await;
+
+    let refusal = refusal_of(
+        check(
+            &pool,
+            RELEASE_LINE,
+            LineRole::Worker,
+            LineCheckMode::Install,
+        )
+        .await,
+    );
+
+    assert!(
+        matches!(refusal, ReleaseLineRefusal::NotYetAdvanced { .. }),
+        "{refusal:?}"
+    );
+    assert_eq!(stored_line(&pool).await.0, "MIGRATING");
+}
+
+/// A producer that installs never finishes an advance: it is refused as not
+/// yet advanced and writes nothing.
+#[tokio::test]
+async fn a_producer_never_finishes_an_advance() {
+    let pool = migrated_pool().await;
+    migrating_to_this_build(&pool).await;
+    let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
+
+    let refused = broker
+        .ensure_schema_initialized()
+        .await
+        .expect_err("the producer is refused");
+
+    assert!(
+        matches!(
+            refused,
+            BrokerError::ReleaseLine(ReleaseLineRefusal::NotYetAdvanced { .. })
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(stored_line(&pool).await.0, "MIGRATING");
+}
+
+/// Two workers of this build's line start while the advance to it migrates
+/// with no holder; both checks admit the finish. Worker A finishes it.
+/// Worker B then takes the holder lock and reads the line settled: its own
+/// plain install runs after the finish all the same, so a worker of another
+/// client family is refused by the family check, and a worker of the
+/// database's family starts.
+#[tokio::test]
+async fn a_second_worker_that_finds_the_advance_settled_runs_its_own_install() {
+    let pool = migrated_pool().await;
+    migrating_to_this_build(&pool).await;
+    let from = ReleaseLine::from_stored(RELEASE_LINE.as_sql() - 1).expect("the line before");
+    let first = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
+    first
+        .install_after_admission(LineRole::Worker, LineAdmission::FinishAdvance { from })
+        .await
+        .expect("worker A finishes the advance");
+    assert_eq!(
+        stored_line(&pool).await,
+        ("SETTLED".to_owned(), RELEASE_LINE.as_sql(), None)
+    );
+
+    let other_family = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Python);
+    let refused = other_family
+        .install_after_admission(LineRole::Worker, LineAdmission::FinishAdvance { from })
+        .await
+        .expect_err("the install after the finish checks the client family");
+    assert!(
+        matches!(refused, BrokerError::ClientFamilyMismatch { .. }),
+        "{refused:?}"
+    );
+    let same_family = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
+    same_family
+        .install_after_admission(LineRole::Worker, LineAdmission::FinishAdvance { from })
+        .await
+        .expect("worker B of the database's family starts");
+}
+
+/// The longest wait of a test for the server to end a dropped session and
+/// free its advisory lock.
+const SESSION_END_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// The pause between two reads of that wait.
+const SESSION_END_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Wait until no session holds the advance holder lock of `pool`.
+///
+/// # Panics
+///
+/// Past [`SESSION_END_WAIT`]: the test cannot go on.
+async fn wait_until_no_advance_holder(pool: &sql::TestPool) {
+    let until = tokio::time::Instant::now() + SESSION_END_WAIT;
+    loop {
+        let holder: String =
+            sql::query_scalar("SELECT advance_holder FROM horsies_release_line_state()")
+                .fetch_one(pool)
+                .await
+                .expect("read the advance holder");
+        match (holder.as_str(), tokio::time::Instant::now() < until) {
+            ("ABANDONED", _) => return,
+            (_, true) => tokio::time::sleep(SESSION_END_POLL).await,
+            (_, false) => {
+                panic!("the advance holder lock is still held after {SESSION_END_WAIT:?}")
+            }
+        }
+    }
+}
+
+/// `horsies upgrade --withdraw` on a database: a live holder refuses it
+/// with `ADVANCE_IN_PROGRESS` and nothing changes; the run keeps no lock, so
+/// a new holder takes the advance holder lock after it; with no holder it
+/// withdraws the request, and a second run finds no request.
+#[tokio::test]
+async fn the_withdraw_command_refuses_a_held_request_and_withdraws_an_abandoned_one() {
+    let pool = migrated_pool().await;
+    let to = request_advance_past_this_build(&pool).await;
+    let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
+    let holder = hold_the_advance(pool.url()).await;
+
+    let held = broker.withdraw_advance().await;
+
+    assert!(
+        matches!(
+            held,
+            Err(crate::broker::release_line::WithdrawError::AdvanceInProgress { .. })
+        ),
+        "{held:?}"
+    );
+    assert_eq!(
+        stored_line(&pool).await,
+        (
+            "ADVANCE_REQUESTED".to_owned(),
+            RELEASE_LINE.as_sql(),
+            Some(to.as_sql())
+        )
+    );
+    drop(holder);
+    wait_until_no_advance_holder(&pool).await;
+    let retaken = hold_the_advance(pool.url()).await;
+    drop(retaken);
+    wait_until_no_advance_holder(&pool).await;
+
+    let withdrawn = broker
+        .withdraw_advance()
+        .await
+        .expect("no holder: the request is withdrawn");
+
+    assert_eq!(
+        withdrawn,
+        crate::broker::release_line::AdvanceWithdrawn {
+            from: RELEASE_LINE,
+            to,
+        }
+    );
+    assert_eq!(
+        stored_line(&pool).await,
+        ("SETTLED".to_owned(), RELEASE_LINE.as_sql(), None)
+    );
+    let again = broker.withdraw_advance().await;
+    assert!(
+        matches!(
+            again,
+            Err(crate::broker::release_line::WithdrawError::NotRequested { .. })
+        ),
+        "{again:?}"
+    );
+}
+
+/// The database of `pool` (settled at this build's line, every migration
+/// applied) as an advance from the line before it to this line that
+/// migrates with no holder: the state that `horsies upgrade` leaves when it
+/// dies after `MIGRATING` and after the last migration committed.
+async fn migrating_to_this_build(pool: &sql::TestPool) {
+    let _moved = sql::query(
+        "UPDATE horsies_release_line \
+         SET state = 'MIGRATING', settled_line = $1 - 1, target_line = $1, \
+             requested_at = now(), requested_by = 'release line test', migrating_at = now()",
+    )
+    .bind(RELEASE_LINE.as_sql())
+    .execute(pool)
+    .await
+    .expect("move the stored line to MIGRATING to this build's line");
 }
 
 /// Only workers withdraw: a producer that meets an abandoned request of its

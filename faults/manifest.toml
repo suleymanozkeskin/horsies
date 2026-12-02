@@ -331,21 +331,20 @@ kind = "LINK"
 cell = "crash-at-most-once/one-start"
 guarantee = "crash-at-most-once"
 client = "python"
-runner = "missing"
-id = "clients/python/tests/e2e/test_child_isolation.py"
-requires = []
-kind = "SUITE-GAP"
-note = "Assert single attempt row and single body marker after mid-body crash"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_child_isolation.py::test_a_crash_in_the_middle_of_a_body_gives_one_attempt_and_one_start"
+requires = ["postgres-createdb"]
+kind = "LINK"
 
 [[entry]]
 cell = "crash-at-most-once/one-start"
 guarantee = "crash-at-most-once"
 client = "rust"
-runner = "missing"
-id = "clients/rust/tests/worker/tests/child_model.rs"
-requires = []
-kind = "SUITE-GAP"
-note = "Assert single attempt row and single body marker after mid-body crash"
+runner = "cargo"
+id = "horsies-test-worker --exact a_crash_in_the_middle_of_a_body_gives_one_attempt_and_one_start"
+cargo_target = "child_model"
+requires = ["postgres-createdb"]
+kind = "LINK"
 
 [[entry]]
 cell = "crash-at-most-once/one-start"

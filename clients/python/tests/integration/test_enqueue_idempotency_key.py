@@ -34,6 +34,7 @@ from horsies.core.types.result import Err, Ok, is_ok
 from horsies.core.models.key_horizon import SendKey
 from tests.broker_resources_support import current_resources
 from tests.integration.terminal_writes import cancel_live_task
+from tests.schema_install_support import app_on
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -254,15 +255,16 @@ async def send_concurrently(
     db_url: str, sends: tuple[Send, ...], key: str
 ) -> tuple[DatabaseResult[str], ...]:
     """Run every send at once, each on its own pooled connection."""
-    broker = PostgresBroker(
+    installing_app = app_on(
         PostgresConfig(
             database_url=SecretStr(db_url),
             pool_size=len(sends),
             max_overflow=0,
         )
     )
+    broker = installing_app.get_broker()
     try:
-        initialized = await broker.ensure_schema_initialized()
+        initialized = await installing_app.install_schema_async()
         assert initialized.is_ok(), initialized
         return tuple(
             await asyncio.gather(*(enqueue(broker, send, key) for send in sends))

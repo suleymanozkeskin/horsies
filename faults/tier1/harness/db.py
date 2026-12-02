@@ -512,6 +512,11 @@ REWIND_DROP_COLUMNS: Final[tuple[tuple[int, str, str], ...]] = (
     (1020, 'horsies_worker_liveness', 'lock_free_seen_at'),
     (1021, 'horsies_command_answers', 'answer_detail'),
     (1021, 'horsies_command_answers', 'source_task_id'),
+    (1024, 'horsies_release_line', 'holder_free_seen_at'),
+    (1024, 'horsies_release_line', 'migration_failed_at'),
+    (1024, 'horsies_release_line', 'migration_failed_version'),
+    (1024, 'horsies_release_line', 'migration_failed_sqlstate'),
+    (1024, 'horsies_release_line', 'migration_failure'),
 )
 REWIND_DROP_FUNCTIONS: Final[tuple[tuple[int, str], ...]] = (
     (1016, 'horsies_release_unstarted_attempt'),
@@ -530,6 +535,9 @@ REWIND_DROP_FUNCTIONS: Final[tuple[tuple[int, str], ...]] = (
     (1021, 'horsies_rerun_in'),
     (1021, 'horsies_rerun_in_refusal'),
     (1021, 'horsies_rerun_command_result'),
+    (1024, 'horsies_release_line_records'),
+    (1024, 'horsies_withdraw_abandoned_line_advance'),
+    (1024, 'horsies_record_line_migration_failure'),
 )
 # Pre-1014 function overloads dropped without IF EXISTS by migrations >= 1014.
 # Re-created as minimal no-op stubs during full object rewind (only while no workers are running)
@@ -653,7 +661,7 @@ def rewind_migrations_from(
     and cleanup), drops every non-idempotent table, column, and function introduced at
     ``version >= min_version`` and installs minimal stubs for pre-``min_version`` overloads that
     later migrations drop without ``IF EXISTS``, so re-applying the embedded chain via
-    ``ensure_schema_initialized()`` runs cleanly end-to-end.
+    ``Horsies.install_schema_async()`` runs cleanly end-to-end.
 
     When ``drop_objects=False`` (used while live workers remain running and migration 1014 is
     blocked behind an ``AccessShareLock`` reader so later migrations never execute), deletes only

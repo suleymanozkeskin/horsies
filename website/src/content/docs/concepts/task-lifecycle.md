@@ -139,8 +139,10 @@ attempt charged (see below).
 
 - The start of the child is not confirmed, and no server refused it for
   good: nothing reached the server (no connection, a refused login, a closed
-  pool), its reply was lost, its cause may clear (SQLSTATE classes 08, 40,
-  53, 55, 57), or the server answered `read_only_sql_transaction` (25006)
+  pool), its reply was lost, or its cause may clear: SQLSTATE classes 08,
+  40, 53, 55, 57, and the answers of a server for its own state
+  (`read_only_sql_transaction` 25006, `idle_in_transaction_session_timeout`
+  25P03, `io_error` 58030)
 - The worker returns the row to the queue in one statement
   (`horsies_release_unstarted_attempt`), from `CLAIMED`, or from `RUNNING`
   when the start committed and its reply was lost; no attempt row is written

@@ -500,6 +500,8 @@ mod tests {
             .contains("\ndef dump_scheduler_manifest(manifest: SchedulerManifest) -> str:\n"));
         assert!(rendered.contains("    schedules: tuple[ScheduleManifest, ...]\n"));
         assert!(rendered.contains("    pattern_json: str\n"));
+        assert!(rendered.contains("    resilience: ResilienceManifest\n"));
+        assert!(rendered.contains("\nRETRY_ATTEMPTS_MIN: Final = 1\n"));
     }
 
     #[test]

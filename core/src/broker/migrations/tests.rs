@@ -264,9 +264,12 @@ fn the_install_lock_key_is_python_s() {
     assert_eq!(InstallLockPlan::fleet().wait, INSTALL_LOCK_WAIT);
 }
 
+/// A lost install lock can clear: each migration committed with its
+/// bookkeeping row, so the next install reads the state again and runs only
+/// what did not commit. A busy lock can clear when the other installer ends.
 #[test]
-fn a_lost_lock_is_not_retryable_and_a_busy_lock_is() {
-    assert!(!BrokerError::InstallLock(InstallLockFailure::OwnershipLost).is_retryable());
+fn a_lost_lock_and_a_busy_lock_are_retryable() {
+    assert!(BrokerError::InstallLock(InstallLockFailure::OwnershipLost).is_retryable());
     assert!(
         BrokerError::InstallLock(InstallLockFailure::WaitBoundReached {
             waited: INSTALL_LOCK_WAIT,
@@ -856,7 +859,7 @@ fn each_install_error_keeps_its_meaning_as_a_broker_error() {
     ));
     assert!(busy.is_retryable());
     let lost = BrokerError::from(SchemaInstallError::Lock(InstallLockFailure::OwnershipLost));
-    assert!(!lost.is_retryable());
+    assert!(lost.is_retryable());
 
     let timed_out = BrokerError::from(SchemaInstallError::Statement(StatementFailure::NotSent {
         statement: "read_schema_catalog",
@@ -1918,10 +1921,10 @@ async fn a_failed_migration_rolls_back_and_releases_the_lock() {
     let failed = database.install(ClientFamily::Rust, lock).await;
 
     match failed {
-        Err(SchemaInstallError::Statement(StatementFailure::StatementRefused {
-            statement,
-            cause,
-        })) => {
+        Err(SchemaInstallError::InMigration {
+            version: 1000,
+            failure: StatementFailure::StatementRefused { statement, cause },
+        }) => {
             assert_eq!(statement, "migration_1000_baseline");
             assert_eq!(cause.server_error().code(), &SqlState::DUPLICATE_TABLE);
         }
@@ -2111,9 +2114,10 @@ async fn a_deadlock_on_every_run_stops_after_the_last_attempt() {
         .await;
 
     match failed {
-        Err(SchemaInstallError::Statement(StatementFailure::StatementRefused {
-            cause, ..
-        })) => {
+        Err(SchemaInstallError::InMigration {
+            failure: StatementFailure::StatementRefused { cause, .. },
+            ..
+        }) => {
             assert!(is_deadlock_refusal(&cause), "{cause}");
         }
         other => panic!("expected the deadlock, got {other:?}"),
@@ -2247,10 +2251,10 @@ async fn a_failed_reader_publication_rolls_back_migration_1000() {
         .await;
 
     match failed {
-        Err(SchemaInstallError::Statement(StatementFailure::StatementRefused {
-            statement,
-            cause,
-        })) => {
+        Err(SchemaInstallError::InMigration {
+            version: 1000,
+            failure: StatementFailure::StatementRefused { statement, cause },
+        }) => {
             assert_eq!(statement, "publish_history_readers");
             assert_eq!(cause.server_error().code(), &SqlState::RAISE_EXCEPTION);
         }
@@ -2583,7 +2587,7 @@ async fn a_failed_migration_keeps_the_indexes_that_it_retires() {
         .await;
 
     assert!(
-        matches!(failed, Err(SchemaInstallError::Statement(_))),
+        matches!(failed, Err(SchemaInstallError::InMigration { .. })),
         "{failed:?}"
     );
     assert!(database
@@ -4743,19 +4747,16 @@ fn the_rerun_in_the_caller_transaction_is_the_twenty_second_migration() {
     );
 }
 
-/// Migration 1022 is the newest link of the chain: it only validates the
-/// answer shape CHECK of migration 1021, in its own transaction (`Online`:
-/// SHARE UPDATE EXCLUSIVE). The file list of the harnesses ends with this
-/// file.
+/// Migration 1022 is the twenty-third link of the chain: it only validates
+/// the answer shape CHECK of migration 1021, in its own transaction
+/// (`Online`: SHARE UPDATE EXCLUSIVE). Migration 1023 follows it.
 #[test]
-fn the_rerun_in_validate_is_the_newest_migration() {
+fn the_rerun_in_validate_is_the_twenty_third_migration() {
     let chain = embedded_migrations();
-    let (version, name, text) = *LATER_MIGRATION_FILES
-        .last()
-        .expect("the chain has migrations after the baseline");
-    let migration = chain.last().expect("the chain is not empty");
-    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
-    assert_eq!(rerun_in_position(), chain.len() - 2);
+    let (version, name, text) = LATER_MIGRATION_FILES[21];
+    let position = rerun_in_position() + 1;
+    let migration = &chain[position];
+    assert_eq!(position, 22);
     assert_eq!(version, RERUN_IN_VALIDATE_MIGRATION_VERSION);
     assert_eq!(migration.version, 1022);
     assert_eq!(migration.description, "rerun in validate");
@@ -4764,13 +4765,207 @@ fn the_rerun_in_validate_is_the_newest_migration() {
     assert_eq!(migration.readers, ReaderPublication::NotPublished);
     assert_eq!(migration.script.sql(), text);
     assert_eq!(
-        expected_schema_version(),
-        RERUN_IN_VALIDATE_MIGRATION_VERSION
-    );
-    assert_eq!(
         top_level_lines(text),
         ["ALTER TABLE horsies_command_answers VALIDATE CONSTRAINT \
           horsies_command_answers_answer_shape;"]
+    );
+    let files = migration_sql_file_texts();
+    assert_eq!(
+        files[BASELINE_SQL_FILE_TEXTS.len() + 21],
+        (version, name, text)
+    );
+}
+
+/// Migration 1023 is the twenty-fourth link of the chain: it replaces
+/// `horsies_require_history_leaf` in place with its arguments and result,
+/// and does nothing else (`Online`: no table lock). It publishes no reader,
+/// admits no client family, and its checksum is SHA-384 of its file.
+/// Migration 1024 follows it.
+#[test]
+fn the_history_leaf_detached_is_the_twenty_fourth_migration() {
+    let chain = embedded_migrations();
+    let (version, name, text) = LATER_MIGRATION_FILES[22];
+    let position = rerun_in_position() + 2;
+    let migration = &chain[position];
+    assert_eq!(position, 23);
+    assert_eq!(version, HISTORY_LEAF_DETACHED_MIGRATION_VERSION);
+    assert_eq!(migration.version, 1023);
+    assert_eq!(migration.description, "history leaf detached");
+    assert_eq!(migration.locking, MigrationLocking::Online);
+    assert!(migration.admitted_families.is_empty());
+    assert_eq!(migration.readers, ReaderPublication::NotPublished);
+    assert!(migration.exact_indexes.is_empty());
+    assert!(migration.retired_indexes.is_empty());
+    assert_eq!(migration.script.sql(), text);
+    assert_eq!(
+        migration.checksum.as_slice(),
+        Sha384::digest(text.as_bytes()).as_slice()
+    );
+    assert!(
+        !text.contains("public."),
+        "the migration names the public schema"
+    );
+    assert_eq!(
+        top_level_lines(text),
+        [
+            "CREATE OR REPLACE FUNCTION horsies_require_history_leaf(p_class_key text, \
+             p_terminal_at timestamp with time zone) RETURNS void",
+            "DECLARE",
+            "BEGIN",
+            "END",
+        ]
+    );
+    let files = migration_sql_file_texts();
+    assert_eq!(
+        files[BASELINE_SQL_FILE_TEXTS.len() + 22],
+        (version, name, text)
+    );
+}
+
+/// The position of migration 1024 in the embedded chain.
+fn advance_self_healing_position() -> usize {
+    embedded_migrations()
+        .iter()
+        .position(|migration| migration.version == ADVANCE_SELF_HEALING_MIGRATION_VERSION)
+        .expect("migration 1024 is a link of the chain")
+}
+
+/// Migration 1024 is the twenty-fifth link of the chain: it publishes no
+/// reader, declares no index step, admits no client family, locks no table
+/// beyond a catalog change (`Online`), and its checksum is SHA-384 of its
+/// file. Its text names no schema, holds no transaction control, builds no
+/// index and writes no row at the top level. It alters only
+/// `horsies_release_line` (five nullable columns, and the CHECK
+/// `horsies_release_line_advance_records` added `NOT VALID`), replaces four
+/// functions of the line in place, creates three and drops none. Migration
+/// 1025 follows it.
+#[test]
+fn the_advance_self_healing_is_the_twenty_fifth_migration() {
+    let chain = embedded_migrations();
+    let (version, name, text) = LATER_MIGRATION_FILES[23];
+    let position = advance_self_healing_position();
+    let migration = &chain[position];
+    assert_eq!(position, 24);
+    assert_eq!(version, ADVANCE_SELF_HEALING_MIGRATION_VERSION);
+    assert_eq!(migration.version, 1024);
+    assert_eq!(migration.description, "advance self healing");
+    assert_eq!(migration.locking, MigrationLocking::Online);
+    assert!(migration.admitted_families.is_empty());
+    assert_eq!(migration.readers, ReaderPublication::NotPublished);
+    assert!(migration.exact_indexes.is_empty());
+    assert!(migration.retired_indexes.is_empty());
+    assert_eq!(migration.script.sql(), text);
+    assert_eq!(
+        migration.checksum.as_slice(),
+        Sha384::digest(text.as_bytes()).as_slice()
+    );
+    assert!(
+        !text.contains("public."),
+        "the migration names the public schema"
+    );
+    let top_level = top_level_lines(text);
+    for statement in &top_level {
+        let upper = statement.to_uppercase();
+        assert!(
+            !["BEGIN;", "COMMIT;", "ROLLBACK;", "START TRANSACTION;"].contains(&upper.as_str()),
+            "the migration holds transaction control: {statement}"
+        );
+        for refused in [
+            "CREATE INDEX",
+            "CREATE UNIQUE INDEX",
+            "CREATE TABLE",
+            "DROP ",
+            "INSERT ",
+            "UPDATE ",
+            "DELETE ",
+        ] {
+            assert!(
+                !upper.starts_with(refused),
+                "the migration does more than its columns, its CHECK and its functions: {statement}"
+            );
+        }
+    }
+    let starting = |prefix: &str| {
+        top_level
+            .iter()
+            .filter(|line| line.starts_with(prefix))
+            .copied()
+            .collect::<Vec<&str>>()
+    };
+    assert_eq!(
+        starting("ALTER "),
+        [
+            "ALTER TABLE horsies_release_line",
+            "ALTER TABLE horsies_release_line",
+        ]
+    );
+    assert!(
+        text.contains("\n    ) NOT VALID;\n"),
+        "the CHECK is added NOT VALID"
+    );
+    let names = |prefix: &str| -> Vec<String> {
+        starting(prefix)
+            .iter()
+            .map(|line| {
+                line.trim_start_matches(prefix)
+                    .split('(')
+                    .next()
+                    .expect("a function name before its argument list")
+                    .to_owned()
+            })
+            .collect()
+    };
+    assert_eq!(
+        names("CREATE FUNCTION "),
+        [
+            "horsies_release_line_records",
+            "horsies_withdraw_abandoned_line_advance",
+            "horsies_record_line_migration_failure",
+        ]
+    );
+    assert_eq!(
+        names("CREATE OR REPLACE FUNCTION "),
+        [
+            "horsies_request_line_advance",
+            "horsies_begin_line_migration",
+            "horsies_settle_line_advance",
+            "horsies_withdraw_line_advance",
+        ]
+    );
+    let files = migration_sql_file_texts();
+    assert_eq!(
+        files[BASELINE_SQL_FILE_TEXTS.len() + 23],
+        (version, name, text)
+    );
+}
+
+/// Migration 1025 is the newest link of the chain: it only validates the
+/// CHECK of migration 1024, in its own transaction (`Online`: SHARE UPDATE
+/// EXCLUSIVE). The file list of the harnesses ends with this file.
+#[test]
+fn the_advance_self_healing_validate_is_the_newest_migration() {
+    let chain = embedded_migrations();
+    let (version, name, text) = *LATER_MIGRATION_FILES
+        .last()
+        .expect("the chain has migrations after the baseline");
+    let migration = chain.last().expect("the chain is not empty");
+    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
+    assert_eq!(advance_self_healing_position(), chain.len() - 2);
+    assert_eq!(version, ADVANCE_SELF_HEALING_VALIDATE_MIGRATION_VERSION);
+    assert_eq!(migration.version, 1025);
+    assert_eq!(migration.description, "advance self healing validate");
+    assert_eq!(migration.locking, MigrationLocking::Online);
+    assert!(migration.admitted_families.is_empty());
+    assert_eq!(migration.readers, ReaderPublication::NotPublished);
+    assert_eq!(migration.script.sql(), text);
+    assert_eq!(
+        expected_schema_version(),
+        ADVANCE_SELF_HEALING_VALIDATE_MIGRATION_VERSION
+    );
+    assert_eq!(
+        top_level_lines(text),
+        ["ALTER TABLE horsies_release_line VALIDATE CONSTRAINT \
+          horsies_release_line_advance_records;"]
     );
     let files = migration_sql_file_texts();
     assert_eq!(
@@ -6089,10 +6284,10 @@ async fn a_1004_database_with_claimed_rows_with_no_claim_generation_stops_at_100
         .await;
 
     let refusal = match stopped {
-        Err(SchemaInstallError::Statement(StatementFailure::StatementRefused {
-            statement,
-            cause,
-        })) => {
+        Err(SchemaInstallError::InMigration {
+            version: 1005,
+            failure: StatementFailure::StatementRefused { statement, cause },
+        }) => {
             assert_eq!(statement, "migration_1005_claim_generation_by_status");
             cause.server_error().clone()
         }
@@ -6616,10 +6811,11 @@ fn assert_refused_as_a_schema_before_the_line(refused: &Result<(), SchemaInstall
 /// `position`, by [`fail_the_migration_at`].
 fn assert_stopped_at(stopped: Result<(), SchemaInstallError>, position: usize) {
     match stopped {
-        Err(SchemaInstallError::Statement(StatementFailure::StatementRefused {
-            statement,
-            cause,
-        })) => {
+        Err(SchemaInstallError::InMigration {
+            version,
+            failure: StatementFailure::StatementRefused { statement, cause },
+        }) => {
+            assert_eq!(version, embedded_migrations()[position].version);
             assert_eq!(statement, embedded_migrations()[position].script.name());
             assert_eq!(cause.server_error().code(), &SqlState::RAISE_EXCEPTION);
         }
@@ -6747,10 +6943,10 @@ async fn a_refused_family_row_rolls_back_the_migration_that_admits_its_family() 
         .await;
 
     match refused {
-        Err(SchemaInstallError::Statement(StatementFailure::StatementRefused {
-            statement,
-            cause,
-        })) => {
+        Err(SchemaInstallError::InMigration {
+            failure: StatementFailure::StatementRefused { statement, cause },
+            ..
+        }) => {
             assert_eq!(statement, RECORD_CLIENT_FAMILY.name());
             assert_eq!(cause.server_error().code(), &SqlState::RAISE_EXCEPTION);
         }
@@ -6923,6 +7119,9 @@ fn each_migration_declares_how_it_locks() {
             (1020, online),
             (1021, online),
             (1022, online),
+            (1023, online),
+            (1024, online),
+            (1025, online),
         ]
     );
     assert_eq!(
@@ -7132,6 +7331,33 @@ fn a_met_lock_wait_runs_the_install_again_until_the_last_run() {
         }
         other => panic!("expected LockWaitExhausted, got {other:?}"),
     }
+}
+
+/// A statement failure of a migration transaction carries the version of
+/// the migration; a met lock wait and every other failure stay as they are.
+#[test]
+fn a_statement_failure_of_a_migration_transaction_carries_its_version() {
+    match in_migration(
+        RunFailure::Install(SchemaInstallError::Statement(carried_failure())),
+        1024,
+    ) {
+        RunFailure::Install(SchemaInstallError::InMigration {
+            version: 1024,
+            failure,
+        }) => assert_eq!(failure.statement(), carried_failure().statement()),
+        other => panic!("expected InMigration, got {other}"),
+    }
+    assert!(matches!(
+        in_migration(met_lock_wait(), 1024),
+        RunFailure::LockWaitMet { version: 1014, .. }
+    ));
+    assert!(matches!(
+        in_migration(
+            RunFailure::Install(SchemaInstallError::ReleaseLineChanged),
+            1024
+        ),
+        RunFailure::Install(SchemaInstallError::ReleaseLineChanged)
+    ));
 }
 
 #[test]

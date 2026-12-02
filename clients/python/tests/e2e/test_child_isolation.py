@@ -33,6 +33,7 @@ from tests.e2e.helpers.worker import run_worker
 from tests.e2e.tasks import instance_child_isolation as isolation
 from tests.e2e.tasks import instance_child_isolation_prefetch as prefetch
 from tests.e2e.tasks.profiles import drain_profile_name, preload_profile_name
+from tests.integration.history_seeding import read_attempts
 
 INSTANCE = 'tests.e2e.tasks.instance_child_isolation:app'
 PREFETCH_INSTANCE = 'tests.e2e.tasks.instance_child_isolation_prefetch:app'
@@ -40,6 +41,10 @@ SLOW_START_S = 60.0
 FINISH_TIMEOUT_S = 90.0
 # Past running_stale_threshold_ms of the isolation instance (34 s).
 GIL_HOLD_S = 40
+# How long the body marker is watched after the crash is recorded: a second
+# start would show in this window.
+NO_MORE_STARTS_WINDOW_S = 6.0
+NO_MORE_STARTS_POLL_S = 0.25
 
 
 @dataclass(slots=True)
@@ -243,6 +248,55 @@ async def test_crash_leaves_healthy_siblings_running(
         )
         await _assert_error(isolation_broker, victim.task_id, 'WORKER_CRASHED')
         await _wait_all(isolation_broker, [h.task_id for h in healthy], 'COMPLETED')
+
+
+def _body_starts(marker: Path) -> int:
+    """The lines of the body marker: one for each start of the body."""
+    if not marker.exists():
+        return 0
+    return len([line for line in marker.read_text(encoding='ascii').splitlines() if line])
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio(loop_scope='function')
+async def test_a_crash_in_the_middle_of_a_body_gives_one_attempt_and_one_start(
+    isolation_broker: PostgresBroker,
+    tmp_path: Path,
+) -> None:
+    """Fault-matrix cell crash-at-most-once/one-start. A body that writes its
+    start line and then kills its child: the task ends FAILED with
+    WORKER_CRASHED, retry_count 0, one attempt row, and the marker holds one
+    start line, also after the time in which a second start would show."""
+    marker = tmp_path / 'body-starts'
+    with _worker(
+        INSTANCE,
+        children=1,
+        ready_check=_ready_check(isolation.healthcheck),
+        timeout=SLOW_START_S,
+    ):
+        handle = unwrap_send(
+            await isolation.crash_mid_body.send_async(marker_path=str(marker)),
+        )
+        session_factory = current_resources(isolation_broker).session_factory
+        await wait_for_status(
+            session_factory, handle.task_id, 'FAILED', timeout_s=FINISH_TIMEOUT_S,
+        )
+        deadline = time.monotonic() + NO_MORE_STARTS_WINDOW_S
+        while time.monotonic() < deadline:
+            assert _body_starts(marker) == 1, 'the body started once'
+            await asyncio.sleep(NO_MORE_STARTS_POLL_S)
+
+    await _assert_error(isolation_broker, handle.task_id, 'WORKER_CRASHED')
+    read = await isolation_broker.get_task_info_async(handle.task_id)
+    assert not is_err(read), f'the task info could not be read: {read}'
+    info = read.ok_value
+    assert info is not None
+    assert (info.status.value, info.retry_count) == ('FAILED', 0)
+    attempts = await read_attempts(isolation_broker, str(handle.task_id))
+    assert [(attempt.attempt, attempt.error_code) for attempt in attempts] == [
+        (1, 'WORKER_CRASHED'),
+    ]
+    assert _body_starts(marker) == 1
 
 
 @pytest.mark.e2e

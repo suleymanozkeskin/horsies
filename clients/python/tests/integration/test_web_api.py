@@ -1158,7 +1158,7 @@ class TestTheToolNeverRunsDdl:
         enabled = cli.resolve_web_app(web_args(database_url=fresh_database))
         enabled.schema_mode = SchemaMode.MIGRATE_AND_VALIDATE
 
-        initialized = await enabled.get_broker().ensure_schema_initialized()
+        initialized = await enabled.install_schema_async()
 
         assert not is_err(initialized)
         tasks_relation, version_relation = await relation_names(fresh_database)

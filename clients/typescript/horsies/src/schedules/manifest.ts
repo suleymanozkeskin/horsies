@@ -9,11 +9,18 @@
 
 import {
   MANIFEST_VERSION,
+  type ResilienceManifest,
+  type RetryAttemptLimit,
   type ScheduleManifest,
   schedulerManifestToWire,
   type ScheduleSendManifest,
 } from "../_catalog/scheduler_manifest.ts";
-import type { QueueSendFacts, SchedulerConfigFacts } from "../native/scheduler/addon.ts";
+import type {
+  QueueSendFacts,
+  ResilienceFacts,
+  RetryLimitFacts,
+  SchedulerConfigFacts,
+} from "../native/scheduler/addon.ts";
 import type { SendPriority } from "../native/sends/addon.ts";
 import { raiseDefect } from "../native/call/defect.ts";
 import { DEFAULT_QUEUE_PRIORITY } from "../_catalog/send_bounds.ts";
@@ -43,9 +50,32 @@ export function schedulerManifestText(
       manifest_version: MANIFEST_VERSION,
       enabled: section.enabled,
       check_interval_seconds: section.checkIntervalSeconds,
+      resilience: resilienceManifest(facts.config.resilience),
       schedules: schedules.map((schedule) => scheduleManifest(schedule, facts)),
     }),
   );
+}
+
+/** The resilience section: the values of the core's accepted config, in the form of the worker manifest's. */
+function resilienceManifest(resilience: ResilienceFacts): ResilienceManifest {
+  return {
+    database_retry_initial_ms: Number(resilience.databaseRetryInitialMs),
+    database_retry_max_ms: Number(resilience.databaseRetryMaxMs),
+    database_retry_max_attempts: retryAttemptLimit(resilience.databaseRetryMaxAttempts),
+    notify_poll_interval_ms: Number(resilience.notifyPollIntervalMs),
+  };
+}
+
+/** The attempt limit of the manifest. */
+function retryAttemptLimit(limit: RetryLimitFacts): RetryAttemptLimit {
+  switch (limit.kind) {
+    case "noLimit":
+      return { kind: "NO_LIMIT" };
+    case "attempts":
+      return { kind: "ATTEMPTS", attempts: Number(limit.attempts) };
+    default:
+      return unreachable(limit, "retryAttemptLimit");
+  }
 }
 
 /** One schedule of the manifest. */

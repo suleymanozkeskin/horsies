@@ -96,18 +96,21 @@ async fn a_failure_that_never_reached_the_server_is_unconfirmed() {
     }
 }
 
-/// `read_only_sql_transaction` (25006) is of a permanent class, and it is
-/// the answer of a standby or a demoted primary during a failover: the
-/// start is unconfirmed. A refusal whose cause may clear is unconfirmed
-/// too, and so is a cancel at the bound.
+/// The answers of a server for its own state (25006, the answer of a
+/// standby or a demoted primary during a failover; 25P03; 58030) are
+/// transient, and the start that met one is unconfirmed. A refusal whose
+/// cause may clear is unconfirmed too, and so is a cancel at the bound.
 #[tokio::test]
-async fn a_read_only_refusal_and_a_refusal_that_may_clear_are_unconfirmed() {
-    let read_only = refused_with(server_error("25006").await);
-    assert!(!read_only.is_retryable(), "25006 is of a permanent class");
-    assert_eq!(
-        StartFailureKind::of(&read_only),
-        StartFailureKind::Unconfirmed
-    );
+async fn a_server_state_refusal_and_a_refusal_that_may_clear_are_unconfirmed() {
+    for code in ["25006", "25P03", "58030"] {
+        let server_state = refused_with(server_error(code).await);
+        assert!(server_state.is_retryable(), "{code} is transient");
+        assert_eq!(
+            StartFailureKind::of(&server_state),
+            StartFailureKind::Unconfirmed,
+            "{code}"
+        );
+    }
     for code in ["40001", "40P01", "55P03", "57014", "08006", "53300"] {
         assert_eq!(
             StartFailureKind::of(&refused_with(server_error(code).await)),

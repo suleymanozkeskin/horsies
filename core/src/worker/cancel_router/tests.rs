@@ -669,6 +669,9 @@ fn start_beats(
         live.clone(),
         beats_cancel.clone(),
         fail_closed_stop.clone(),
+        crate::worker::liveness::LivenessExitFacts::without_exits_for_test(
+            crate::worker::liveness::HeldWork::of_dispatches_for_test(live.clone()),
+        ),
         crate::process_exit::ProcessExit::Standard,
     )
     .expect("start the beat loop");

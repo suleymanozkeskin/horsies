@@ -1,5 +1,6 @@
 // The facade calls of a seat body go through the seat relay to the main thread of the child: each kind (a monitoring
-// read, a health read, a worker ping, the database ping, the cancel, the rerun) runs the main thread's addon function
+// read, a health read, a worker ping, the database ping, the schema install, the cancel, the rerun) runs the main
+// thread's addon function
 // with the main thread's core handle, and the seat call gives that answer as its own `Result`; none throws
 // `AddonOutsideMainThread`. Past the bound of the relay, each kind gives `SEAT_RELAY_FULL` through its own error union.
 
@@ -92,7 +93,7 @@ function loopbackRelay(main: CoreAccess, facades: FacadeAddons): IsolateRelay {
   return relay;
 }
 
-/** The main thread's handle, with a database ping. */
+/** The main thread's handle, with a database ping and a schema install. */
 function mainHandle(called: string[]): NativeCoreHandle {
   return {
     ...fakeHandle(),
@@ -100,6 +101,11 @@ function mainHandle(called: string[]): NativeCoreHandle {
       called.push("pingDatabase");
 
       return valueEnvelope({ kind: "done" as const, record: { latencyMs: 4 } });
+    },
+    installSchema: async () => {
+      called.push("installSchema");
+
+      return valueEnvelope({ kind: "installed" as const, version: 1_006n });
     },
   };
 }
@@ -142,6 +148,13 @@ describe("each facade call kind of a seat body goes through the relay", () => {
 
     assert.deepEqual(await area.pingDatabase(), { ok: true, value: { latencyMs: 4 } });
     assert.deepEqual(called, ["pingDatabase"]);
+  });
+
+  test("the schema install", async () => {
+    const { area, called } = seatArea();
+
+    assert.deepEqual(await area.installSchema(), { ok: true, value: { kind: "installed", version: 1_006n } });
+    assert.deepEqual(called, ["installSchema"]);
   });
 
   test("the cancel", async () => {
@@ -213,6 +226,10 @@ describe("each facade call kind past the bound of the relay gives SEAT_RELAY_FUL
 
   test("the database ping", async () => {
     assert.deepEqual(failure(await fullSeatArea().area.pingDatabase()), RELAY_FULL);
+  });
+
+  test("the schema install", async () => {
+    assert.deepEqual(failure(await fullSeatArea().area.installSchema()), RELAY_FULL);
   });
 
   test("the cancel", async () => {
