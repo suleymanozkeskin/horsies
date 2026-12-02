@@ -44,8 +44,9 @@ pub(crate) use boot::{
     check_line_at_first_operation, line_verdict_under_install_lock, read_line_on, LineAdmission,
     LineCheckError, LineCheckMode, LineReading, LineRole, LockedLineVerdict,
 };
-// The release line verdict of the monitoring app.
-#[cfg(all(feature = "web", test))]
+// The holder of a stored reading, for the tests of the readers of the line:
+// the monitoring app and the schema install.
+#[cfg(test)]
 pub(crate) use boot::AdvanceHolder;
 #[cfg(feature = "web")]
 pub(crate) use boot::{producer_line_verdict, read_line_reading, ProducerLineVerdict};

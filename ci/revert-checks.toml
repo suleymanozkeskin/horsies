@@ -2832,3 +2832,25 @@ command = "cargo test -p horsies-test-worker --test child_model -- a_crash_in_th
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_ostart_rs_" }
+
+# ---- An older build of a settled line starts beside later migrations of its line ----
+
+[[check]]
+id = "same-line-later-migrations-refused-again"
+file = "core/src/broker/migrations.rs"
+find = '        return Classification::AboveChain { stored, family };'
+replace = '        return Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer { stored, own }));'
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_build_of_the_settled_line_starts_beside_a_later_migration_of_its_line broker::migrations::tests::a_version_above_the_chain_is_read_against_the_stored_line'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_sameline_" }
+
+[[check]]
+id = "same-line-later-migrations-any-line"
+file = "core/src/broker/migrations.rs"
+find = '        } if line == own => LaterMigrationsAdmission::SettledAtOwnLine,'
+replace = '        } if line != own => LaterMigrationsAdmission::SettledAtOwnLine,'
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_later_migration_under_another_settled_line_is_refused_unchanged broker::migrations::tests::only_a_line_settled_at_the_build_s_line_admits_later_migrations'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_sameline_" }

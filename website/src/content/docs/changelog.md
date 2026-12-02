@@ -13,6 +13,24 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
+- **An older build of a release line starts beside the newer migrations of
+  its line (Python, Rust, TypeScript).** A release that keeps the release
+  line may add `Online` migrations. A process of an older build of the same
+  line that started after them was refused by its schema install ("database
+  schema version N is newer than this build supports (M)"); a worker exited
+  with `SCHEMA_REFUSED` and code 1. In a rolling deploy, a pod of the old
+  build that restarted before the rollout replaced it did not start. Now a
+  database whose stored release line is settled at the line of the build,
+  and whose migrations up to the newest version of the build are its own
+  chain, admits the build in every schema mode. The install does not apply,
+  change or check the newer migrations, and `horsies upgrade` of the old
+  build ends `ALREADY_SETTLED`.
+  With no settled line, or an advance requested or migrating, the newer
+  migrations are refused as before; a database at another line is refused
+  at once by the release line check (`RELEASE_LINE_NEWER`). The web UI of
+  the old build still refuses actions (`SCHEMA_INCOMPATIBLE`): its schema
+  verdict compares the newest version only.
+
 - **One schema install call (Python, Rust, TypeScript). Breaking: the Rust
   database ping no longer installs the schema,
   `PostgresBroker.ensure_schema_initialized` is removed, and two new error

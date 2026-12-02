@@ -74,11 +74,18 @@ enqueue, result wait, task info read, workflow start or scheduler start):
    records its own family. A database that holds the whole chain with no family row or a missing reader (removed
    out of band, or an install that stopped before the publication): it takes the lock, publishes the readers and
    writes the family row.
-4. Any other database is refused with `SCHEMA_INIT_FAILED`, and nothing is changed. The refusal names what the
+4. A database whose bookkeeping records versions above this build's chain: it reads the stored release line.
+   When the line is settled at this build's line, and the rows up to this build's newest version are the whole
+   chain with this build's checksums, the newer versions are migrations of a later build of the same line. A
+   migration that keeps the line is `Online` and keeps the contract of the line, so an older build of the line
+   starts beside it, as in step 3. The install does not apply, change or check the newer migrations. Under any
+   other stored line (no line, another line, an advance requested or migrating), the database is refused as a
+   newer version (step 5).
+5. Any other database is refused with `SCHEMA_INIT_FAILED`, and nothing is changed. The refusal names what the
    database holds: a horsies 0.x schema, `horsies_` tables with no bookkeeping, a newer version, a migration
    recorded as failed, a migration applied from another text (checksum), migration versions this build does not
    ship, or another client family (`RUST` or `TYPESCRIPT`).
-5. A family row whose value is not `PYTHON`, `RUST` or `TYPESCRIPT` is corrupt stored data: the CHECK
+6. A family row whose value is not `PYTHON`, `RUST` or `TYPESCRIPT` is corrupt stored data: the CHECK
    `horsies_client_family_family_known` refuses such a value. The install, every write and a rerun are refused
    with `CoreContractViolation`, whose message names the stored value, and nothing is changed.
 
@@ -219,8 +226,9 @@ changes: a database that holds another checksum for a version is refused. `horsi
 version 1000 only so that a 0.x process that runs migrations stops with "database schema is newer than this build
 supports".
 
-A broker of `SchemaMode.OBSERVE_ONLY` or `SchemaMode.ASSUME_INITIALIZED` runs no schema statement. The monitoring tool never runs one; it
-reads the highest successful version in `horsies_migrations`.
+A broker of `SchemaMode.OBSERVE_ONLY` or `SchemaMode.ASSUME_INITIALIZED` runs no schema statement. It reads the
+stored release line only, so the newer migrations of its own line do not refuse it. The monitoring tool never runs
+one; it reads the highest successful version in `horsies_migrations`.
 
 The schema has no database defaults: every insert names every value.
 
