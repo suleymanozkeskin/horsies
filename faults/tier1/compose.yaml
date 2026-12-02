@@ -26,6 +26,8 @@ services:
       - -c
       - synchronous_commit=on
       - -c
+      - track_functions=pl
+      - -c
       - log_min_messages=warning
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U horsies -d horsies_faults"]
