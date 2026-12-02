@@ -701,7 +701,7 @@ runner = "harness-row"
 id = "L7"
 requires = ["docker-toxiproxy", "profile=default-bounds"]
 kind = "ROW"
-note = "Shared L7 row verdict (single row covers both blackhole and frozen_server sub-cases; any failing sub-case colors all L7 cells): blackhole past regain bound on default-bounds (observed exit 79 within derived RB, child killed in bounds, zero overlap; fast reports INCONCLUSIVE when passing because W-I <= RB)"
+note = "Shared L7 row verdict (single row covers both blackhole and frozen_server sub-cases; any failing sub-case colors all L7 cells): blackhole past regain bound on default-bounds (W=fail_closed_window=150s, I=runner_heartbeat=30s, RB=regain_bound=95s; observed exit 79 within derived RB, child killed in bounds, zero overlap; fast can never be GREEN and reports INCONCLUSIVE when passing because W=25s, I=1s, RB=25s give W-I=24s <= RB=25s)"
 
 [[entry]]
 cell = "no-overlapping-attempts/beats-blocked"
@@ -986,7 +986,7 @@ runner = "harness-row"
 id = "L7"
 requires = ["docker-toxiproxy", "profile=default-bounds"]
 kind = "ROW (CALIBRATION)"
-note = "Shared L7 row verdict (single row covers both blackhole and frozen_server sub-cases; any failing sub-case colors all L7 cells): blackhole past regain bound on default-bounds (observed exit 79 at 91.99s within derived RB=95s, child killed in bounds, zero overlap; fast reports INCONCLUSIVE when passing because W-I <= RB)"
+note = "Shared L7 row verdict (single row covers both blackhole and frozen_server sub-cases; any failing sub-case colors all L7 cells): blackhole past regain bound on default-bounds (W=fail_closed_window=150s, I=runner_heartbeat=30s, RB=regain_bound=95s; observed exit 79 within derived RB=95s, child killed in bounds, zero overlap; fast can never be GREEN and reports INCONCLUSIVE when passing because W=25s, I=1s, RB=25s give W-I=24s <= RB=25s)"
 
 [[entry]]
 cell = "worker-fails-closed/lock"
@@ -1015,7 +1015,7 @@ runner = "harness-row"
 id = "L7"
 requires = ["docker-toxiproxy", "profile=default-bounds"]
 kind = "ROW"
-note = "Shared L7 row verdict (single row covers both blackhole and frozen_server sub-cases; any failing sub-case colors all L7 cells): docker pause postgres past regain bound on default-bounds (observed exit 79 at 91.88s, before W=150s; states the observed exit without claiming exit-code precedence if both RB and W breach; fast reports INCONCLUSIVE when passing because W-I <= RB); proves child killed in bounds, idle reaper survives, and recovery completes with zero overlap"
+note = "Shared L7 row verdict (single row covers both blackhole and frozen_server sub-cases; any failing sub-case colors all L7 cells): docker pause postgres past regain bound on default-bounds (W=fail_closed_window=150s, I=runner_heartbeat=30s, RB=regain_bound=95s; observed exit 79 within derived RB=95s, before W=150s; states the observed exit without claiming exit-code precedence if both RB and W breach; fast can never be GREEN and reports INCONCLUSIVE when passing because W=25s, I=1s, RB=25s give W-I=24s <= RB=25s); proves child killed in bounds, idle reaper survives, and recovery completes with zero overlap"
 
 [[entry]]
 cell = "worker-fails-closed/conn-exhaust"
@@ -1435,6 +1435,7 @@ runner = "harness-row"
 id = "L16"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
+note = "16A pg_terminate_backend on verified LISTEN backend; 16B no-cancel control confirms public.horsies_run_claim_states call delta=0 across listener loss + live beats, followed by isolated 16B beat-miss cancel (worker-session-pg disabled, 0 session backends, quiet baseline over one PostgreSQL stats flush interval) proving public.horsies_run_claim_states call delta >= 1 via pg_stat_user_functions (cluster-wide track_functions=pl in tier1 compose)"
 
 [[entry]]
 cell = "cancel/listener-backend-kill"
