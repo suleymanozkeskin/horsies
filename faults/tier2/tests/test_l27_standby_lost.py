@@ -2,19 +2,23 @@
 
 Proves both matrix cells independently with zero shared verdict coloring:
 - ``L27-task-end`` (``task-end-survives-outage/standby-lost``): stopping ``pg-standby`` while
-  ``ISOLATED`` tasks finish causes end writes (initial commit + replay) to cancel
-  ``SyncRepWaitForLSN`` at the profile end-write deadline. Although PostgreSQL commits locally on
-  ``pg-primary``, the worker captures the server warning on every run (never emits
-  ``AttemptRecordCompleted`` while the standby is absent, increments
-  ``horsies_finalize_retries_total``, keeps ``horsies_finalize_held_ends >= 2``), and completes
-  each task once with exact result once ``pg-standby`` returns.
+  ``ISOLATED`` tasks finish causes end writes (initial commit and replay) to block in
+  ``SyncRepWaitForLSN`` and cancel on the server clock within ``[deadline - tolerance, deadline + E]``
+  (recording per-waiter cancel-to-reply times and cancelled-commit count per run). Although
+  PostgreSQL commits locally on ``pg-primary``, the worker never emits ``AttemptRecordCompleted``
+  while the standby is absent, increments ``horsies_finalize_retries_total`` across initial and
+  replay sends for every task (``>= 2 * expected_tasks``), keeps ``horsies_finalize_held_ends >= 2``
+  through the end of the observe window, and completes each task once with exact result once
+  ``pg-standby`` returns inside the derived held span.
 - ``L27-standby-lost`` (``sync-replication-no-loss/standby-lost``): with ``pg-standby`` stopped,
-  3/3 independent short-deadline producer ``send_async`` calls commit locally on ``pg-primary``
-  yet return retryable ``Err`` (never ``Ok``), and an ``ISOLATED`` worker end commits locally on
-  ``pg-primary`` yet stays held with zero ``AttemptRecordCompleted``. ``SIGKILL`` + fencing of
-  ``pg-primary`` followed by ``pg-standby`` restart & promotion proves zero acknowledged commits
-  are lost, unacknowledged primary-only rows are absent on the promoted standby, and the surviving
-  worker flushes its held end once on timeline 2 with zero restarts.
+  3/3 delayed short-deadline producer ``send_async`` calls and 1 ``ISOLATED`` worker end write
+  commit locally on ``pg-primary`` and cancel in ``SyncRepWaitForLSN`` within
+  ``[deadline - tolerance, deadline + E]`` on the server clock, yet return retryable
+  ``TaskSendEnqueueFailed`` (never ``Ok``) and emit zero ``AttemptRecordCompleted`` before
+  ``pg-primary`` ``SIGKILL`` + fencing and ``pg-standby`` promotion. Fault proof confirms none of
+  the unacknowledged primary-only commits reached the stopped standby (0 commits were acknowledged
+  during the outage; acknowledged-commit durability is exercised by L24), and the surviving worker
+  flushes its held end once on timeline 2 with zero restarts.
 """
 
 from __future__ import annotations
@@ -23,13 +27,13 @@ import asyncio
 import http.client
 import json
 import time
+from pathlib import Path
 from typing import Any, Final
-from uuid import UUID
 
 import psycopg
 import pytest
 
-from horsies import Err, Horsies, Ok, Result, Succeeded, TaskError, TaskHandle, is_ok
+from horsies import Horsies, Ok, Result, Succeeded, TaskError, TaskHandle, is_ok
 
 from faults.tier1.app.config import build_app_config
 from faults.tier1.app.instance import (
@@ -41,31 +45,44 @@ from faults.tier1.app.instance import (
 from faults.tier1.harness.db import wait_postgres
 from faults.tier1.harness.docker_ctl import ContainerState
 from faults.tier1.harness.invariants import ExitExpectation
-from faults.tier1.harness.metrics import (
-    WorkerMetricsClient,
-    parse_held_ends,
-    parse_prometheus_counter_sum,
-)
+from faults.tier1.harness.metrics import WorkerMetricsClient
 from faults.tier1.harness.public_api import (
     MonitoringReadError,
-    attempt_recorded_by_kind,
     list_task_ids_by_name,
-    read_task_detail,
-    wait_task_handle_detail,
 )
 from faults.tier1.harness.report import RowRecord
+from faults.tier1.harness.verdicts import attempt_recorded_by_kind
+from faults.tier2.harness.observations import (
+    AttemptEventNotSeen,
+    AttemptEventReadFailed,
+    AttemptEventSeen,
+    FinalizeCountersReadFailed,
+    FinalizeCountersSample,
+    ProducerSendOutcomeKind,
+    classify_producer_send_result,
+    read_attempt_completed_event,
+    read_task_detail_retry,
+    scrape_finalize_counters,
+    wait_held_ends_zero,
+    wait_task_read_bounded,
+)
 from faults.tier2.harness.replication import (
+    DB_CONNECT_TIMEOUT_S,
     REQUIRED_SYNC_STANDBY_NAMES,
     SYNC_STANDBY_APP_NAME,
+    SyncRepWaiterTracker,
     fetch_node_role_and_timeline,
+    fetch_sync_rep_waiter_sample_on_cursor,
     fetch_sync_replication_snapshot,
-    has_sync_rep_waiter_matching,
+    is_sync_standby_absent,
     is_synchronous_primary_ready,
     promote_standby,
+    wait_sync_standby_absent,
     wait_sync_standby_ready,
 )
 from faults.tier2.harness.verdicts import (
     L27_END_TASK_COUNT,
+    L27_PROBE_ENQUEUE_DELAY_S,
     L27_PRODUCER_POOL_TIMEOUT_S,
     L27_PRODUCER_SEND_COUNT,
     L27StandbyLostObservation,
@@ -95,9 +112,7 @@ WORKER_PROXIES: Final[tuple[str, ...]] = ('worker-pg', 'worker-session-pg')
 PRODUCER_PROXIES: Final[tuple[str, ...]] = ('producer-pg',)
 
 COMPLETE_TASKS_QUERY_SUBSTRING: Final = 'horsies_complete_tasks_fused'
-FINALIZE_RETRIES_METRIC: Final = 'horsies_finalize_retries_total'
-FINALIZE_PHASE1_STAGE: Final = 'phase1_persist'
-FINALIZE_SPAN_ENDED_METRIC: Final = 'horsies_finalize_span_ended_total'
+ENQUEUE_TASK_QUERY_SUBSTRING: Final = 'horsies_enqueue_task'
 L27_PROBE_TASK_NAME: Final = 'fault_l27_unacked_send_probe'
 
 STANDBY_STOP_POLL_S: Final = 0.2
@@ -106,17 +121,9 @@ PRIMARY_KILL_WAIT_S: Final = 15.0
 STANDBY_PROMOTE_WAIT_S: Final = 30
 MARKER_READY_TIMEOUT_S: Final = 45.0
 METRICS_SCRAPE_TIMEOUT_S: Final = 1.0
-POLL_SLICE_S: Final = 0.05
-PRIMARY_LOCAL_COMMIT_POLL_TIMEOUT_S: Final = 15.0
-ACK_POLL_TIMEOUT_S: Final = 15.0
-HELD_ZERO_WAIT_TIMEOUT_S: Final = 15.0
-TERMINAL_WAIT_MIN_S: Final = 60.0
-TERMINAL_WAIT_MARGIN_S: Final = 30.0
 HOLD_TIMEOUT_MIN_S: Final = 90.0
 HOLD_TIMEOUT_MARGIN_S: Final = 45.0
 DIRECT_OBS_POOL_TIMEOUT_S: Final = 5
-READ_RETRY_TIMEOUT_S: Final = 15.0
-READ_RETRY_SLEEP_S: Final = 0.25
 ZERO_SECONDS_S: Final = 0.0
 
 _OPERATIONAL_ERRORS: Final[tuple[type[BaseException], ...]] = (
@@ -128,21 +135,42 @@ _OPERATIONAL_ERRORS: Final[tuple[type[BaseException], ...]] = (
     RuntimeError,
     json.JSONDecodeError,
 )
-_METRICS_SCRAPE_ERRORS: Final[tuple[type[BaseException], ...]] = (
-    OSError,
-    http.client.HTTPException,
-    TimeoutError,
-    ValueError,
-)
 
-L27_CLOCK_DOCUMENTATION: Final[dict[str, tuple[str, ...]]] = {
+L27_TASK_END_CLOCK_DOCUMENTATION: Final[dict[str, tuple[str, ...]]] = {
+    'postgres_server_clock': (
+        'standby_absent_server_epoch',
+        'standby_returned_server_epoch',
+        'syncrep_waiter.query_start_epoch',
+        'syncrep_waiter.gone_at_epoch',
+        'syncrep_waiter.wait_s',
+        'syncrep_waiter.cancel_to_reply_s',
+        'child_unbeat_span_s',
+        'held_outage_span_s',
+    ),
     'runner_monotonic': (
         'duration_s',
         'observe_window_s',
     ),
+}
+
+L27_STANDBY_LOST_CLOCK_DOCUMENTATION: Final[dict[str, tuple[str, ...]]] = {
     'postgres_server_clock': (
-        'task.started_at',
-        'task.terminal_at',
+        'standby_absent_server_epoch',
+        'end_waiter.query_start_epoch',
+        'end_waiter.gone_at_epoch',
+        'end_waiter.wait_s',
+        'end_waiter.cancel_to_reply_s',
+        'producer_waiter.query_start_epoch',
+        'producer_waiter.gone_at_epoch',
+        'producer_waiter.wait_s',
+        'producer_waiter.cancel_to_reply_s',
+        'child_unbeat_span_s',
+    ),
+    'runner_monotonic': (
+        'duration_s',
+        'observe_window_s',
+        'proxy_outage_s',
+        'end_held_total_s',
     ),
 }
 
@@ -155,85 +183,32 @@ def _l27_unacked_send_probe_fn(*, label: str) -> Result[str, TaskError]:
     return Ok(label)
 
 
-def _attempt_completed_event_seen(tier2_env: Tier2FaultEnv, task_id: str) -> bool:
-    """Return True iff the worker emitted ``AttemptRecordCompleted`` for ``task_id``."""
-    events_path = tier2_env.shared_dir / EVENTS_DIR_NAME / ATTEMPT_COMPLETED_EVENTS_FILE
-    if not events_path.is_file():
-        return False
-    try:
-        text = events_path.read_text(encoding='utf-8')
-    except OSError:
-        return False
-    for line in text.splitlines():
-        if not line:
-            continue
-        try:
-            payload = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(payload, dict) and payload.get('task_id') == task_id:
-            return True
-    return False
+def _events_file_path(tier2_env: Tier2FaultEnv) -> Path:
+    return tier2_env.shared_dir / EVENTS_DIR_NAME / ATTEMPT_COMPLETED_EVENTS_FILE
 
 
-def _scrape_finalize_counters(
-    client: WorkerMetricsClient,
-) -> tuple[bool, int, int, int]:
-    """Read ``(ok, phase1_retries, held_ends, span_ended)`` from worker ``/metrics``."""
-    try:
-        text = client.get_metrics_text()
-        retries = int(
-            round(
-                parse_prometheus_counter_sum(
-                    text,
-                    FINALIZE_RETRIES_METRIC,
-                    labels={'stage': FINALIZE_PHASE1_STAGE},
-                ),
-            ),
+def _count_attempt_completed_events(
+    events_path: Path,
+    task_ids: list[str],
+    *,
+    allow_partial_last_line: bool,
+) -> tuple[int, bool, str | None]:
+    """Return ``(seen_count, any_read_failed, first_error)`` for ``task_ids``."""
+    seen = 0
+    for tid in task_ids:
+        outcome = read_attempt_completed_event(
+            events_path,
+            task_id=tid,
+            allow_partial_last_line=allow_partial_last_line,
         )
-        span_ended = int(round(parse_prometheus_counter_sum(text, FINALIZE_SPAN_ENDED_METRIC)))
-        return True, retries, parse_held_ends(text), span_ended
-    except _METRICS_SCRAPE_ERRORS:
-        return False, 0, 0, 0
-
-
-def _wait_sync_standby_absent(
-    primary_direct_db_url: str,
-    *,
-    timeout_s: float = STANDBY_STOP_VERIFY_TIMEOUT_S,
-) -> bool:
-    """Return True once ``pg_stat_replication`` on primary reports zero ``sync`` standbys."""
-    deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
-        snap = fetch_sync_replication_snapshot(primary_direct_db_url)
-        if not any(s.sync_state == 'sync' for s in snap.replicas):
-            return True
-        time.sleep(STANDBY_STOP_POLL_S)
-    snap = fetch_sync_replication_snapshot(primary_direct_db_url)
-    return not any(s.sync_state == 'sync' for s in snap.replicas)
-
-
-def _is_sync_standby_absent(primary_direct_db_url: str) -> bool:
-    snap = fetch_sync_replication_snapshot(primary_direct_db_url)
-    return not any(s.sync_state == 'sync' for s in snap.replicas)
-
-
-async def _read_task_detail_retry(
-    target_app: Horsies,
-    task_id: UUID,
-    *,
-    timeout_s: float = READ_RETRY_TIMEOUT_S,
-) -> Any:
-    deadline = time.monotonic() + timeout_s
-    last_err: BaseException | None = None
-    while True:
-        try:
-            return await read_task_detail(target_app, task_id)
-        except (MonitoringReadError, OSError, TimeoutError) as exc:
-            last_err = exc
-            if time.monotonic() >= deadline:
-                raise last_err
-            await asyncio.sleep(READ_RETRY_SLEEP_S)
+        match outcome:
+            case AttemptEventSeen():
+                seen += 1
+            case AttemptEventNotSeen():
+                pass
+            case AttemptEventReadFailed(reason=reason):
+                return seen, True, reason
+    return seen, False, None
 
 
 async def _build_warm_app(
@@ -286,22 +261,27 @@ async def _kill_and_fence_primary(tier2_env: Tier2FaultEnv) -> tuple[bool, Conta
     return fenced, state
 
 
-async def _wait_held_ends_zero(
-    metrics_client: WorkerMetricsClient,
+def _sample_waiters_once_on_conn(
+    conn: psycopg.Connection[tuple[object, ...]],
     *,
-    timeout_s: float = HELD_ZERO_WAIT_TIMEOUT_S,
-) -> int | None:
-    deadline = time.monotonic() + timeout_s
-    last_held: int | None = None
-    while True:
-        ok, _, held, _ = await asyncio.to_thread(_scrape_finalize_counters, metrics_client)
-        if ok:
-            last_held = held
-            if held == 0:
-                return 0
-        if time.monotonic() >= deadline:
-            return last_held
-        await asyncio.sleep(POLL_SLICE_S)
+    query_substrings: tuple[str, ...],
+    trackers: tuple[SyncRepWaiterTracker, ...],
+) -> bool:
+    """Take one atomic server-clock sample on ``conn`` and record into ``trackers``.
+
+    Returns True on success, False if the query failed (without falsely closing active waiters).
+    """
+    try:
+        with conn.cursor() as cur:
+            sample = fetch_sync_rep_waiter_sample_on_cursor(
+                cur,
+                query_substrings=query_substrings,
+            )
+    except (psycopg.Error, ValueError):
+        return False
+    for tracker in trackers:
+        tracker.record_sample(sample)
+    return True
 
 
 # --------------------------------------------------------------------------- #
@@ -324,6 +304,7 @@ async def test_l27_task_end_standby_lost_then_returns(tier2_env: Tier2FaultEnv) 
     expected_results = {cid: f'l1_ok:{cid}' for cid in case_ids}
     expected_task_ids: list[str] = []
     cleanup_errors: list[str] = []
+    events_path = _events_file_path(tier2_env)
     metrics_client = WorkerMetricsClient(
         tier2_env.worker_metrics_url,
         timeout_s=METRICS_SCRAPE_TIMEOUT_S,
@@ -340,23 +321,42 @@ async def test_l27_task_end_standby_lost_then_returns(tier2_env: Tier2FaultEnv) 
     baseline_span_ended = 0
 
     standby_stopped_proven = False
+    standby_absent_server_epoch: float | None = None
+    standby_returned_server_epoch: float | None = None
     syncrep_wait_observed = False
     standby_absent_during_observe = False
+
+    end_tracker = SyncRepWaiterTracker(query_substring=COMPLETE_TASKS_QUERY_SUBSTRING)
+    waiter_sample_failures = 0
+    final_waiter_sample_ok = False
+    metrics_sample_count = 0
+    metrics_scrape_failures = 0
+    event_sample_count = 0
+    event_read_failed_while_stopped = False
+    event_read_error_while_stopped: str | None = None
     primary_locally_committed_count = 0
-    metrics_scraped_while_stopped = False
+    end_window_metrics_scraped = False
     finalize_retries_delta = 0
     held_ends_while_stopped = 0
     span_ended_delta = 0
     ack_while_standby_stopped = 0
 
     standby_returned_sync = False
+    child_unbeat_span_s: float | None = None
+    held_outage_span_s: float | None = None
     worker_alive_zero_restarts = False
+    terminal_wait_timed_out_count = 0
+    final_task_statuses: list[str] = []
     final_completed_count = 0
     final_exact_result_count = 0
     final_single_attempt_count = 0
     final_worker_recorded_count = 0
+    event_read_failed_after_return = False
+    event_read_error_after_return: str | None = None
     ack_after_return_count = 0
+    post_return_metrics_scraped = False
     held_ends_after_return: int | None = None
+    held_zero_sample_count = 0
 
     try:
         try:
@@ -411,14 +411,13 @@ async def test_l27_task_end_standby_lost_then_returns(tier2_env: Tier2FaultEnv) 
                     timeout_s=MARKER_READY_TIMEOUT_S,
                 )
 
-            base_ok, base_retries, _, base_span_ended = await asyncio.to_thread(
-                _scrape_finalize_counters,
-                metrics_client,
-            )
-            if not base_ok:
-                raise _PreFaultSetupError('Baseline scrape of worker /metrics failed')
-            baseline_retries = base_retries
-            baseline_span_ended = base_span_ended
+            base_scrape = await asyncio.to_thread(scrape_finalize_counters, metrics_client)
+            match base_scrape:
+                case FinalizeCountersSample(phase1_retries=base_r, span_ended=base_s):
+                    baseline_retries = base_r
+                    baseline_span_ended = base_s
+                case FinalizeCountersReadFailed(reason=reason):
+                    raise _PreFaultSetupError(f'Baseline scrape of worker /metrics failed: {reason}')
         except (_PreFaultSetupError, *_OPERATIONAL_ERRORS) as exc:
             setup_error = f'{type(exc).__name__}: {exc}'
 
@@ -429,89 +428,195 @@ async def test_l27_task_end_standby_lost_then_returns(tier2_env: Tier2FaultEnv) 
             )
             try:
                 assert primary_obs_app is not None
-                # Stop pg-standby cleanly (no reinit marker) and prove absence at source.
+                # Stop pg-standby cleanly (no reinit marker) and prove strict absence + sync GUCs at source.
                 await asyncio.to_thread(tier2_env.docker.ensure_stopped, 'pg-standby')
-                standby_stopped_proven = await asyncio.to_thread(
-                    _wait_sync_standby_absent,
+                absent_snap = await asyncio.to_thread(
+                    wait_sync_standby_absent,
                     tier2_env.primary_direct_db_url,
+                    standby_app_name=SYNC_STANDBY_APP_NAME,
+                    expected_sync_standby_names=REQUIRED_SYNC_STANDBY_NAMES,
+                    timeout_s=STANDBY_STOP_VERIFY_TIMEOUT_S,
+                    poll_s=STANDBY_STOP_POLL_S,
                 )
+                standby_stopped_proven = absent_snap is not None
+                if absent_snap is not None:
+                    standby_absent_server_epoch = absent_snap.server_now_epoch
 
                 # Release all gated ISOLATED tasks while standby is stopped.
                 for cid in case_ids:
                     tier2_env.write_gate(run_id, f'{cid}_go')
 
-                # Wait for horsies_complete_tasks_fused to enter SyncRepWaitForLSN on primary.
-                syncrep_deadline = time.monotonic() + bounds.syncrep_wait_timeout_s
-                t_first_syncrep_mono: float | None = None
-                while time.monotonic() < syncrep_deadline:
-                    if await asyncio.to_thread(
-                        has_sync_rep_waiter_matching,
-                        tier2_env.primary_direct_db_url,
-                        query_substring=COMPLETE_TASKS_QUERY_SUBSTRING,
-                    ):
-                        syncrep_wait_observed = True
-                        t_first_syncrep_mono = time.monotonic()
-                        break
-                    await asyncio.sleep(POLL_SLICE_S)
-
-                # Observe across >= 2 full end-write deadline cancellations (initial + replay).
-                if syncrep_wait_observed and t_first_syncrep_mono is not None:
-                    observe_until = t_first_syncrep_mono + bounds.task_end_observe_s
-                    while True:
-                        ok_now, retries_now, held_now, span_now = await asyncio.to_thread(
-                            _scrape_finalize_counters,
-                            metrics_client,
+                # Persistent primary connection for atomic server-clock SyncRep waiter sampling.
+                waiter_conn = await asyncio.to_thread(
+                    psycopg.connect,
+                    tier2_env.primary_direct_db_url,
+                    connect_timeout=DB_CONNECT_TIMEOUT_S,
+                    autocommit=True,
+                )
+                try:
+                    syncrep_deadline = time.monotonic() + bounds.syncrep_wait_timeout_s
+                    t_first_syncrep_mono: float | None = None
+                    while time.monotonic() < syncrep_deadline:
+                        ok_w = await asyncio.to_thread(
+                            _sample_waiters_once_on_conn,
+                            waiter_conn,
+                            query_substrings=(COMPLETE_TASKS_QUERY_SUBSTRING,),
+                            trackers=(end_tracker,),
                         )
-                        if ok_now:
-                            metrics_scraped_while_stopped = True
-                            finalize_retries_delta = max(
-                                finalize_retries_delta,
-                                retries_now - baseline_retries,
-                            )
-                            held_ends_while_stopped = max(held_ends_while_stopped, held_now)
-                            span_ended_delta = max(span_ended_delta, span_now - baseline_span_ended)
-                        ack_now = sum(
-                            1
-                            for tid in expected_task_ids
-                            if _attempt_completed_event_seen(tier2_env, tid)
-                        )
-                        ack_while_standby_stopped = max(ack_while_standby_stopped, ack_now)
-                        remaining = observe_until - time.monotonic()
-                        if remaining <= ZERO_SECONDS_S:
+                        if not ok_w:
+                            waiter_sample_failures += 1
+                        if end_tracker.total_waiters_seen > 0:
+                            syncrep_wait_observed = True
+                            t_first_syncrep_mono = time.monotonic()
                             break
-                        await asyncio.sleep(min(POLL_SLICE_S, remaining))
+                        await asyncio.sleep(bounds.waiter_poll_s)
 
-                    # Verify standby is STILL absent and check local primary commits via public monitoring.
-                    standby_absent_during_observe = await asyncio.to_thread(
-                        _is_sync_standby_absent,
+                    # Observe across >= 2 full end-write deadline cancellations (initial + replay),
+                    # extending up to stuck_waiter_extension_cap_s only if a waiter stays stuck past deadline.
+                    if syncrep_wait_observed and t_first_syncrep_mono is not None:
+                        observe_until = t_first_syncrep_mono + bounds.task_end_observe_s
+                        stuck_cap = t_first_syncrep_mono + bounds.stuck_waiter_extension_cap_s
+                        while True:
+                            ok_w = await asyncio.to_thread(
+                                _sample_waiters_once_on_conn,
+                                waiter_conn,
+                                query_substrings=(COMPLETE_TASKS_QUERY_SUBSTRING,),
+                                trackers=(end_tracker,),
+                            )
+                            if not ok_w:
+                                waiter_sample_failures += 1
+                            scrape = await asyncio.to_thread(scrape_finalize_counters, metrics_client)
+                            match scrape:
+                                case FinalizeCountersSample(
+                                    phase1_retries=retries_now,
+                                    held_ends=held_now,
+                                    span_ended=span_now,
+                                ):
+                                    metrics_sample_count += 1
+                                    finalize_retries_delta = max(
+                                        finalize_retries_delta,
+                                        retries_now - baseline_retries,
+                                    )
+                                    held_ends_while_stopped = held_now
+                                    span_ended_delta = max(
+                                        span_ended_delta,
+                                        span_now - baseline_span_ended,
+                                    )
+                                case FinalizeCountersReadFailed():
+                                    metrics_scrape_failures += 1
+
+                            event_sample_count += 1
+                            ack_now, ev_err, ev_reason = _count_attempt_completed_events(
+                                events_path,
+                                expected_task_ids,
+                                allow_partial_last_line=True,
+                            )
+                            if ev_err:
+                                event_read_failed_while_stopped = True
+                                if event_read_error_while_stopped is None:
+                                    event_read_error_while_stopped = ev_reason
+                            ack_while_standby_stopped = max(ack_while_standby_stopped, ack_now)
+
+                            now_mono = time.monotonic()
+                            cur_summary = end_tracker.summarize(
+                                deadline_s=bounds.end_write_deadline_s,
+                                lower_tolerance_s=bounds.waiter_deadline_lower_tolerance_s,
+                                worst_end_after_deadline_s=bounds.worst_end_after_deadline_s,
+                            )
+                            if (
+                                cur_summary.exceeded_deadline_plus_e_count > 0
+                                or (
+                                    cur_summary.bounded_cancelled_waiters_count >= 2
+                                    and finalize_retries_delta >= 2 * L27_END_TASK_COUNT
+                                    and not end_tracker.has_active_waiter_past_deadline(
+                                        deadline_s=bounds.end_write_deadline_s,
+                                    )
+                                )
+                            ):
+                                break
+                            if now_mono >= observe_until:
+                                if (
+                                    end_tracker.has_active_waiter_past_deadline(
+                                        deadline_s=bounds.end_write_deadline_s,
+                                    )
+                                    and now_mono < stuck_cap
+                                ):
+                                    await asyncio.sleep(
+                                        min(bounds.waiter_poll_s, max(ZERO_SECONDS_S, stuck_cap - now_mono)),
+                                    )
+                                    continue
+                                break
+                            await asyncio.sleep(min(bounds.waiter_poll_s, observe_until - now_mono))
+
+                        # Take one final waiter sample right at observe-window close.
+                        final_waiter_sample_ok = await asyncio.to_thread(
+                            _sample_waiters_once_on_conn,
+                            waiter_conn,
+                            query_substrings=(COMPLETE_TASKS_QUERY_SUBSTRING,),
+                            trackers=(end_tracker,),
+                        )
+                        if not final_waiter_sample_ok:
+                            waiter_sample_failures += 1
+                finally:
+                    await asyncio.to_thread(waiter_conn.close)
+
+                if syncrep_wait_observed:
+                    # Verify standby is STILL strictly absent (zero pg_standby row + sync GUCs intact).
+                    end_absent_snap = await asyncio.to_thread(
+                        fetch_sync_replication_snapshot,
                         tier2_env.primary_direct_db_url,
                     )
+                    standby_absent_during_observe = is_sync_standby_absent(
+                        end_absent_snap,
+                        standby_app_name=SYNC_STANDBY_APP_NAME,
+                        expected_sync_standby_names=REQUIRED_SYNC_STANDBY_NAMES,
+                    )
+
                     primary_locally_committed_count = 0
                     for handle in staged_handles.values():
-                        detail = await _read_task_detail_retry(primary_obs_app, handle.task_id)
+                        detail = await read_task_detail_retry(
+                            primary_obs_app,
+                            handle.task_id,
+                            timeout_s=bounds.primary_local_commit_poll_timeout_s,
+                        )
                         if detail is not None and detail.task_row.status == 'COMPLETED':
                             primary_locally_committed_count += 1
 
-                    ok_end, retries_end, held_end, span_end = await asyncio.to_thread(
-                        _scrape_finalize_counters,
-                        metrics_client,
+                    # Strict final window-end /metrics scrape: GREEN requires THIS sample to succeed.
+                    end_scrape = await asyncio.to_thread(scrape_finalize_counters, metrics_client)
+                    match end_scrape:
+                        case FinalizeCountersSample(
+                            phase1_retries=retries_end,
+                            held_ends=held_end,
+                            span_ended=span_end,
+                        ):
+                            end_window_metrics_scraped = True
+                            metrics_sample_count += 1
+                            finalize_retries_delta = max(
+                                finalize_retries_delta,
+                                retries_end - baseline_retries,
+                            )
+                            held_ends_while_stopped = held_end
+                            span_ended_delta = max(
+                                span_ended_delta,
+                                span_end - baseline_span_ended,
+                            )
+                        case FinalizeCountersReadFailed():
+                            end_window_metrics_scraped = False
+                            metrics_scrape_failures += 1
+
+                    # Strict final read of AttemptRecordCompleted file at window close.
+                    event_sample_count += 1
+                    ack_end, ev_err_end, ev_reason_end = _count_attempt_completed_events(
+                        events_path,
+                        expected_task_ids,
+                        allow_partial_last_line=False,
                     )
-                    if ok_end:
-                        metrics_scraped_while_stopped = True
-                        finalize_retries_delta = max(
-                            finalize_retries_delta,
-                            retries_end - baseline_retries,
-                        )
-                        held_ends_while_stopped = held_end
-                        span_ended_delta = max(span_ended_delta, span_end - baseline_span_ended)
-                    ack_while_standby_stopped = max(
-                        ack_while_standby_stopped,
-                        sum(
-                            1
-                            for tid in expected_task_ids
-                            if _attempt_completed_event_seen(tier2_env, tid)
-                        ),
-                    )
+                    if ev_err_end:
+                        event_read_failed_while_stopped = True
+                        if event_read_error_while_stopped is None:
+                            event_read_error_while_stopped = ev_reason_end
+                    ack_while_standby_stopped = max(ack_while_standby_stopped, ack_end)
 
                 # Restart pg-standby (same PGDATA, no reinit) and wait for sync streaming to return.
                 await asyncio.to_thread(tier2_env.docker.ensure_running_fresh, 'pg-standby')
@@ -531,19 +636,21 @@ async def test_l27_task_end_standby_lost_then_returns(tier2_env: Tier2FaultEnv) 
                     standby_app_name=SYNC_STANDBY_APP_NAME,
                     expected_sync_standby_names=REQUIRED_SYNC_STANDBY_NAMES,
                 )
+                standby_returned_server_epoch = return_snap.server_now_epoch
 
-                # Wait for every held end to settle cleanly through public APIs.
-                terminal_wait_s = max(
-                    TERMINAL_WAIT_MIN_S,
-                    timing.check_interval_s + TERMINAL_WAIT_MARGIN_S,
-                )
+                # Wait boundedly for every held end via public APIs; timeout returns data (RED, never INCONCLUSIVE).
                 for cid, handle in staged_handles.items():
-                    read, detail = await wait_task_handle_detail(
+                    bounded_read = await wait_task_read_bounded(
                         app,
                         handle,
-                        timeout_s=terminal_wait_s,
+                        timeout_s=bounds.terminal_wait_s,
                     )
-                    if detail.task_row.status == 'COMPLETED':
+                    final_task_statuses.append(bounded_read.last_status)
+                    if bounded_read.timed_out:
+                        terminal_wait_timed_out_count += 1
+                    detail = bounded_read.detail
+                    read = bounded_read.read
+                    if detail is not None and detail.task_row.status == 'COMPLETED':
                         final_completed_count += 1
                     if (
                         isinstance(read, Ok)
@@ -551,29 +658,61 @@ async def test_l27_task_end_standby_lost_then_returns(tier2_env: Tier2FaultEnv) 
                         and read.ok_value.value == expected_results[cid]
                     ):
                         final_exact_result_count += 1
-                    if len(detail.attempts) == 1:
+                    if detail is not None and len(detail.attempts) == 1:
                         final_single_attempt_count += 1
-                    if detail.attempts and attempt_recorded_by_kind(detail.attempts[0].phases) == 'worker':
+                    if (
+                        detail is not None
+                        and detail.attempts
+                        and attempt_recorded_by_kind(detail.attempts[0].phases) == 'worker'
+                    ):
                         final_worker_recorded_count += 1
 
-                ack_deadline = time.monotonic() + ACK_POLL_TIMEOUT_S
-                while time.monotonic() < ack_deadline:
-                    ack_after_return_count = sum(
-                        1
-                        for tid in expected_task_ids
-                        if _attempt_completed_event_seen(tier2_env, tid)
+                ack_deadline = time.monotonic() + bounds.ack_poll_timeout_s
+                while True:
+                    ack_after, ev_err_post, ev_reason_post = _count_attempt_completed_events(
+                        events_path,
+                        expected_task_ids,
+                        allow_partial_last_line=True,
                     )
-                    if ack_after_return_count >= len(expected_task_ids):
+                    if ev_err_post:
+                        event_read_failed_after_return = True
+                        event_read_error_after_return = ev_reason_post
                         break
-                    await asyncio.sleep(POLL_SLICE_S)
+                    ack_after_return_count = ack_after
+                    if ack_after_return_count >= len(expected_task_ids) or time.monotonic() >= ack_deadline:
+                        break
+                    await asyncio.sleep(bounds.waiter_poll_s)
 
-                held_ends_after_return = await _wait_held_ends_zero(metrics_client)
-                ok_post, _, _, span_post = await asyncio.to_thread(
-                    _scrape_finalize_counters,
-                    metrics_client,
+                # Strict final read of AttemptRecordCompleted after standby return.
+                ack_final, ev_err_final, ev_reason_final = _count_attempt_completed_events(
+                    events_path,
+                    expected_task_ids,
+                    allow_partial_last_line=False,
                 )
-                if ok_post:
-                    span_ended_delta = max(span_ended_delta, span_post - baseline_span_ended)
+                if ev_err_final:
+                    event_read_failed_after_return = True
+                    if event_read_error_after_return is None:
+                        event_read_error_after_return = ev_reason_final
+                else:
+                    ack_after_return_count = ack_final
+
+                held_wait = await wait_held_ends_zero(
+                    metrics_client,
+                    timeout_s=bounds.held_zero_wait_timeout_s,
+                    poll_s=bounds.waiter_poll_s,
+                )
+                held_ends_after_return = held_wait.held_ends
+                held_zero_sample_count = held_wait.sample_count
+                if held_wait.last_span_ended is not None:
+                    span_ended_delta = max(span_ended_delta, held_wait.last_span_ended - baseline_span_ended)
+
+                post_scrape = await asyncio.to_thread(scrape_finalize_counters, metrics_client)
+                match post_scrape:
+                    case FinalizeCountersSample(span_ended=span_post):
+                        post_return_metrics_scraped = held_ends_after_return is not None
+                        span_ended_delta = max(span_ended_delta, span_post - baseline_span_ended)
+                    case FinalizeCountersReadFailed():
+                        post_return_metrics_scraped = False
 
                 worker_after = await asyncio.to_thread(tier2_env.docker.inspect, 'worker')
                 worker_alive_zero_restarts = (
@@ -620,6 +759,28 @@ async def test_l27_task_end_standby_lost_then_returns(tier2_env: Tier2FaultEnv) 
         except CLEANUP_OPERATIONAL_ERRORS as exc:
             cleanup_errors.append(f'L27-task-end leftover backend check: {type(exc).__name__}: {exc}')
 
+    end_summary = end_tracker.summarize(
+        deadline_s=bounds.end_write_deadline_s,
+        lower_tolerance_s=bounds.waiter_deadline_lower_tolerance_s,
+        worst_end_after_deadline_s=bounds.worst_end_after_deadline_s,
+    )
+    if (
+        standby_absent_server_epoch is not None
+        and end_summary.earliest_query_start_epoch is not None
+    ):
+        child_unbeat_span_s = round(
+            end_summary.earliest_query_start_epoch - standby_absent_server_epoch,
+            3,
+        )
+    if (
+        standby_returned_server_epoch is not None
+        and end_summary.earliest_query_start_epoch is not None
+    ):
+        held_outage_span_s = round(
+            standby_returned_server_epoch - end_summary.earliest_query_start_epoch,
+            3,
+        )
+
     obs = L27TaskEndObservation(
         setup_failed=setup_error is not None,
         post_fault_error=post_fault_error,
@@ -629,19 +790,35 @@ async def test_l27_task_end_standby_lost_then_returns(tier2_env: Tier2FaultEnv) 
         standby_stopped_proven=standby_stopped_proven,
         syncrep_wait_observed=syncrep_wait_observed,
         standby_absent_during_observe=standby_absent_during_observe,
+        waiter_sample_count=end_summary.sample_count,
+        waiter_sample_failed=(end_summary.sample_count == 0) or (not final_waiter_sample_ok),
+        cancelled_waiters_count=end_summary.cancelled_waiters_count,
+        bounded_cancelled_waiters_count=end_summary.bounded_cancelled_waiters_count,
+        waiters_ended_too_early_count=end_summary.ended_too_early_count,
+        waiters_exceeded_deadline_plus_e_count=end_summary.exceeded_deadline_plus_e_count,
+        cancel_to_reply_samples_s=end_summary.cancel_to_reply_samples_s,
         primary_locally_committed_count=primary_locally_committed_count,
-        metrics_scraped_while_stopped=metrics_scraped_while_stopped,
+        end_window_metrics_scraped=end_window_metrics_scraped,
         finalize_retries_delta=finalize_retries_delta,
         held_ends_while_stopped=held_ends_while_stopped,
         span_ended_delta=span_ended_delta,
+        event_read_failed_while_stopped=event_read_failed_while_stopped,
         ack_while_standby_stopped=ack_while_standby_stopped,
         standby_returned_sync=standby_returned_sync,
+        child_unbeat_span_s=child_unbeat_span_s,
+        max_child_unbeat_span_s=bounds.max_child_unbeat_span_s,
+        held_outage_span_s=held_outage_span_s,
+        held_span_s=bounds.held_span_s,
         worker_alive_zero_restarts=worker_alive_zero_restarts,
+        terminal_wait_timed_out_count=terminal_wait_timed_out_count,
+        final_task_statuses=tuple(final_task_statuses),
         final_completed_count=final_completed_count,
         final_exact_result_count=final_exact_result_count,
         final_single_attempt_count=final_single_attempt_count,
         final_worker_recorded_count=final_worker_recorded_count,
+        event_read_failed_after_return=event_read_failed_after_return,
         ack_after_return_count=ack_after_return_count,
+        post_return_metrics_scraped=post_return_metrics_scraped,
         held_ends_after_return=held_ends_after_return,
     )
     decision = decide_l27_task_end_verdict(obs)
@@ -651,7 +828,8 @@ async def test_l27_task_end_standby_lost_then_returns(tier2_env: Tier2FaultEnv) 
         f'Linux Docker host (Docker socket); PostgreSQL 16 sync streaming '
         f'(fsync=on, synchronous_commit=on, synchronous_standby_names={REQUIRED_SYNC_STANDBY_NAMES!r}); '
         f'ISOLATED tasks; profile={timing.name} (end_write_deadline={bounds.end_write_deadline_ms}ms, '
-        f'observe={bounds.task_end_observe_s:g}s < held_span={bounds.held_span_s:g}s)'
+        f'E={bounds.worst_end_after_deadline_s:g}s, observe={bounds.task_end_observe_s:g}s < '
+        f'held_span={bounds.held_span_s:g}s, W-I={bounds.max_child_unbeat_span_s:g}s)'
     )
     cleanup_suffix = f'; cleanup_errors={cleanup_errors}' if cleanup_errors else ''
     err_prefix = (
@@ -663,11 +841,16 @@ async def test_l27_task_end_standby_lost_then_returns(tier2_env: Tier2FaultEnv) 
         f'{err_prefix} [reason={decision.reason}]{cleanup_suffix}'
         if err_prefix is not None
         else (
-            f'standby_stopped={standby_stopped_proven} syncrep={syncrep_wait_observed} '
+            f'standby_stopped={standby_stopped_proven} waiters(cancelled={end_summary.cancelled_waiters_count},'
+            f'bounded={end_summary.bounded_cancelled_waiters_count},'
+            f'over={end_summary.exceeded_deadline_plus_e_count},'
+            f'c2r_s={list(end_summary.cancel_to_reply_samples_s)}) '
             f'primary_local={primary_locally_committed_count}/{L27_END_TASK_COUNT} '
             f'retries_delta={finalize_retries_delta} held_stopped={held_ends_while_stopped} '
             f'ack_stopped={ack_while_standby_stopped} span_ended={span_ended_delta} '
-            f'returned={standby_returned_sync} completed={final_completed_count}/{L27_END_TASK_COUNT} '
+            f'spans(unbeat={child_unbeat_span_s}s,held={held_outage_span_s}s) '
+            f'returned={standby_returned_sync} timed_out={terminal_wait_timed_out_count} '
+            f'completed={final_completed_count}/{L27_END_TASK_COUNT} '
             f'exact={final_exact_result_count}/{L27_END_TASK_COUNT} '
             f'att1={final_single_attempt_count}/{L27_END_TASK_COUNT} '
             f'ack_after={ack_after_return_count}/{L27_END_TASK_COUNT} '
@@ -679,13 +862,15 @@ async def test_l27_task_end_standby_lost_then_returns(tier2_env: Tier2FaultEnv) 
         row='L27-task-end',
         fault=(
             f'Stop synchronous pg-standby while {L27_END_TASK_COUNT} ISOLATED tasks finalize '
-            f'(observe {bounds.task_end_observe_s:g}s across >= 2 end-write deadline cancels), '
-            f'then restart pg-standby'
+            f'(observe {bounds.task_end_observe_s:g}s across initial + replay end-write deadline '
+            f'cancels on server clock), then restart pg-standby'
         ),
         invariant=(
-            'End writes hit ReplicationWaitCancelled (never acknowledged while standby is absent '
-            'even after local primary commit); ends stay held across initial + replay cancels and '
-            'complete once with exact results after standby returns with 0 worker restarts'
+            f'End writes cancel in SyncRepWaitForLSN within [deadline - tol, deadline + E] on the '
+            f'server clock (cancelled_commits={end_summary.bounded_cancelled_waiters_count} this run; '
+            f'never acknowledged while standby is absent even after local primary commit); ends stay '
+            f'held across initial + replay cancels for every task (retries_delta >= {2 * L27_END_TASK_COUNT}) '
+            f'and store once with exact results after standby returns with 0 worker restarts'
         ),
         clients='Python',
         precondition=precondition_label,
@@ -698,29 +883,58 @@ async def test_l27_task_end_standby_lost_then_returns(tier2_env: Tier2FaultEnv) 
         doc_limit_ref=decision.doc_limit_ref,
         metrics={
             'profile': timing.name,
-            'clocks': L27_CLOCK_DOCUMENTATION,
+            'clocks': L27_TASK_END_CLOCK_DOCUMENTATION,
             'setup_error': setup_error,
             'post_fault_error': post_fault_error,
             'end_write_deadline_ms': bounds.end_write_deadline_ms,
+            'end_waiter_min_s': bounds.end_waiter_min_s,
+            'end_waiter_max_s': bounds.end_waiter_max_s,
             'held_span_s': bounds.held_span_s,
+            'max_child_unbeat_span_s': bounds.max_child_unbeat_span_s,
             'observe_window_s': bounds.task_end_observe_s,
+            'terminal_wait_s': bounds.terminal_wait_s,
             'standby_stopped_proven': standby_stopped_proven,
+            'standby_absent_server_epoch': standby_absent_server_epoch,
+            'standby_returned_server_epoch': standby_returned_server_epoch,
             'syncrep_wait_observed': syncrep_wait_observed,
             'standby_absent_during_observe': standby_absent_during_observe,
+            'waiter_sample_count': end_summary.sample_count,
+            'waiter_sample_failures': waiter_sample_failures,
+            'cancelled_waiters_count': end_summary.cancelled_waiters_count,
+            'bounded_cancelled_waiters_count': end_summary.bounded_cancelled_waiters_count,
+            'waiters_ended_too_early_count': end_summary.ended_too_early_count,
+            'waiters_exceeded_deadline_plus_e_count': end_summary.exceeded_deadline_plus_e_count,
+            'wait_durations_s': list(end_summary.wait_durations_s),
+            'cancel_to_reply_samples_s': list(end_summary.cancel_to_reply_samples_s),
+            'max_cancel_to_reply_s': end_summary.max_cancel_to_reply_s,
+            'waiter_records': [r.to_metric_dict() for r in end_summary.records],
+            'metrics_sample_count': metrics_sample_count,
+            'metrics_scrape_failures': metrics_scrape_failures,
+            'event_sample_count': event_sample_count,
+            'event_read_failed_while_stopped': event_read_failed_while_stopped,
+            'event_read_error_while_stopped': event_read_error_while_stopped,
             'primary_locally_committed_count': primary_locally_committed_count,
-            'metrics_scraped_while_stopped': metrics_scraped_while_stopped,
+            'end_window_metrics_scraped': end_window_metrics_scraped,
             'finalize_retries_delta': finalize_retries_delta,
             'held_ends_while_stopped': held_ends_while_stopped,
             'span_ended_delta': span_ended_delta,
             'ack_while_standby_stopped': ack_while_standby_stopped,
             'standby_returned_sync': standby_returned_sync,
+            'child_unbeat_span_s': child_unbeat_span_s,
+            'held_outage_span_s': held_outage_span_s,
             'worker_alive_zero_restarts': worker_alive_zero_restarts,
+            'terminal_wait_timed_out_count': terminal_wait_timed_out_count,
+            'final_task_statuses': final_task_statuses,
             'final_completed_count': final_completed_count,
             'final_exact_result_count': final_exact_result_count,
             'final_single_attempt_count': final_single_attempt_count,
             'final_worker_recorded_count': final_worker_recorded_count,
+            'event_read_failed_after_return': event_read_failed_after_return,
+            'event_read_error_after_return': event_read_error_after_return,
             'ack_after_return_count': ack_after_return_count,
+            'post_return_metrics_scraped': post_return_metrics_scraped,
             'held_ends_after_return': held_ends_after_return,
+            'held_zero_sample_count': held_zero_sample_count,
             'verdict_reason': decision.reason,
             'cleanup_errors': cleanup_errors,
         },
@@ -743,7 +957,7 @@ async def test_l27_task_end_standby_lost_then_returns(tier2_env: Tier2FaultEnv) 
 @pytest.mark.fault_row('L27-standby-lost')
 @pytest.mark.asyncio(loop_scope='session')
 async def test_l27_standby_lost_no_unreplicated_ack_across_failover(tier2_env: Tier2FaultEnv) -> None:
-    """L27-standby-lost: no send or end acknowledged without standby; zero acknowledged loss on primary SIGKILL."""
+    """L27-standby-lost: no send or end acknowledged without standby; held end lands once after failover."""
     started = time.monotonic()
     timing = tier2_env.timing
     is_default_bounds = timing.name == 'default-bounds'
@@ -755,6 +969,7 @@ async def test_l27_standby_lost_no_unreplicated_ack_across_failover(tier2_env: T
     expected_result = f'l1_ok:{end_case_id}'
     expected_task_ids: list[str] = []
     cleanup_errors: list[str] = []
+    events_path = _events_file_path(tier2_env)
     metrics_client = WorkerMetricsClient(
         tier2_env.worker_metrics_url,
         timeout_s=METRICS_SCRAPE_TIMEOUT_S,
@@ -774,17 +989,33 @@ async def test_l27_standby_lost_no_unreplicated_ack_across_failover(tier2_env: T
     baseline_span_ended = 0
 
     standby_stopped_proven = False
+    standby_absent_server_epoch: float | None = None
     standby_absent_during_observe = False
     syncrep_wait_observed = False
+
+    end_tracker = SyncRepWaiterTracker(query_substring=COMPLETE_TASKS_QUERY_SUBSTRING)
+    producer_tracker = SyncRepWaiterTracker(query_substring=ENQUEUE_TASK_QUERY_SUBSTRING)
+    waiter_sample_failures = 0
+    final_waiter_sample_ok = False
+    metrics_sample_count = 0
+    metrics_scrape_failures = 0
+    event_sample_count = 0
+
     producer_sends_attempted = 0
     producer_sends_succeeded = 0
     producer_sends_retryable_errors = 0
+    producer_sends_non_retryable_errors = 0
+    producer_sends_other_errors = 0
+    producer_error_causes: list[str] = []
     producer_primary_committed_count = 0
+
     end_primary_committed_locally = False
-    metrics_scraped_pre_kill = False
+    end_window_metrics_scraped = False
     finalize_retries_delta = 0
     held_ends_pre_kill = 0
     span_ended_delta = 0
+    event_read_failed_pre_kill = False
+    event_read_error_pre_kill: str | None = None
     end_ack_before_kill = False
 
     primary_killed_fenced = False
@@ -795,14 +1026,27 @@ async def test_l27_standby_lost_no_unreplicated_ack_across_failover(tier2_env: T
     standby_had_unacked_send_count = 0
     pre_repoint_end_completed = False
     proxy_repoint_verified = False
-    worker_alive_zero_restarts = False
 
+    t_first_end_syncrep_mono: float | None = None
+    t_proxy_disable_mono: float | None = None
+    t_worker_repoint_mono: float | None = None
+    child_unbeat_span_s: float | None = None
+    proxy_outage_s: float | None = None
+    end_held_total_s: float | None = None
+
+    worker_alive_zero_restarts = False
+    terminal_wait_timed_out = False
+    final_task_status = 'NOT_SAMPLED'
     final_completed = False
     final_result_exact = False
     final_attempt_count = 0
     final_recorded_by_recovery = False
+    event_read_failed_after_promotion = False
+    event_read_error_after_promotion: str | None = None
     end_ack_after_promotion = False
+    post_promotion_metrics_scraped = False
     held_ends_after_promotion: int | None = None
+    held_zero_sample_count = 0
 
     try:
         try:
@@ -864,135 +1108,240 @@ async def test_l27_standby_lost_no_unreplicated_ack_across_failover(tier2_env: T
                 timeout_s=MARKER_READY_TIMEOUT_S,
             )
 
-            base_ok, base_retries, _, base_span_ended = await asyncio.to_thread(
-                _scrape_finalize_counters,
-                metrics_client,
-            )
-            if not base_ok:
-                raise _PreFaultSetupError('Baseline scrape of worker /metrics failed')
-            baseline_retries = base_retries
-            baseline_span_ended = base_span_ended
+            base_scrape = await asyncio.to_thread(scrape_finalize_counters, metrics_client)
+            match base_scrape:
+                case FinalizeCountersSample(phase1_retries=base_r, span_ended=base_s):
+                    baseline_retries = base_r
+                    baseline_span_ended = base_s
+                case FinalizeCountersReadFailed(reason=reason):
+                    raise _PreFaultSetupError(f'Baseline scrape of worker /metrics failed: {reason}')
 
             # Warm runner's main app pool before fault injection.
-            await _read_task_detail_retry(app, end_handle.task_id)
+            await read_task_detail_retry(
+                app,
+                end_handle.task_id,
+                timeout_s=bounds.primary_local_commit_poll_timeout_s,
+            )
         except (_PreFaultSetupError, *_OPERATIONAL_ERRORS) as exc:
             setup_error = f'{type(exc).__name__}: {exc}'
 
         if setup_error is None:
             tier2_env.mark_fault_injected(
-                f'L27-standby-lost stop pg-standby -> {L27_PRODUCER_SEND_COUNT} sends + ISOLATED end -> '
-                f'SIGKILL primary -> promote pg-standby',
+                f'L27-standby-lost stop pg-standby -> {L27_PRODUCER_SEND_COUNT} delayed sends + '
+                f'ISOLATED end -> SIGKILL primary -> promote pg-standby',
             )
             try:
                 assert primary_obs_app is not None
                 assert end_handle is not None
-                # Stop pg-standby cleanly (no reinit marker) and prove absence at source.
+                # Stop pg-standby cleanly (no reinit marker) and prove strict absence + sync GUCs at source.
                 await asyncio.to_thread(tier2_env.docker.ensure_stopped, 'pg-standby')
-                standby_stopped_proven = await asyncio.to_thread(
-                    _wait_sync_standby_absent,
+                absent_snap = await asyncio.to_thread(
+                    wait_sync_standby_absent,
                     tier2_env.primary_direct_db_url,
+                    standby_app_name=SYNC_STANDBY_APP_NAME,
+                    expected_sync_standby_names=REQUIRED_SYNC_STANDBY_NAMES,
+                    timeout_s=STANDBY_STOP_VERIFY_TIMEOUT_S,
+                    poll_s=STANDBY_STOP_POLL_S,
                 )
+                standby_stopped_proven = absent_snap is not None
+                if absent_snap is not None:
+                    standby_absent_server_epoch = absent_snap.server_now_epoch
 
-                # Release the ISOLATED task gate simultaneously with the 3 sequential producer
-                # sends: while the child finalizing marker runs (~10 s, no pg_notify), the 3
-                # short-deadline producer sends each exercise SyncRepWaitForLSN cancel + replay.
+                # Release the ISOLATED task gate concurrently with 3 delayed short-deadline producer sends
+                # while one persistent primary cursor tracks SyncRep waiters for BOTH statements.
                 tier2_env.write_gate(run_id, f'{end_case_id}_go')
 
-                async def _run_producer_sends() -> tuple[int, int, int]:
-                    attempted = 0
-                    succeeded = 0
-                    retryable_errs = 0
+                waiter_conn = await asyncio.to_thread(
+                    psycopg.connect,
+                    tier2_env.primary_direct_db_url,
+                    connect_timeout=DB_CONNECT_TIMEOUT_S,
+                    autocommit=True,
+                )
+                stop_sampler = asyncio.Event()
+
+                async def _sampler_loop() -> None:
+                    nonlocal waiter_sample_failures, syncrep_wait_observed, t_first_end_syncrep_mono
+                    while not stop_sampler.is_set():
+                        ok_w = await asyncio.to_thread(
+                            _sample_waiters_once_on_conn,
+                            waiter_conn,
+                            query_substrings=(
+                                COMPLETE_TASKS_QUERY_SUBSTRING,
+                                ENQUEUE_TASK_QUERY_SUBSTRING,
+                            ),
+                            trackers=(end_tracker, producer_tracker),
+                        )
+                        if not ok_w:
+                            waiter_sample_failures += 1
+                        if end_tracker.total_waiters_seen > 0 and not syncrep_wait_observed:
+                            syncrep_wait_observed = True
+                            t_first_end_syncrep_mono = time.monotonic()
+                        await asyncio.sleep(bounds.waiter_poll_s)
+
+                async def _run_producer_sends() -> None:
+                    nonlocal producer_sends_attempted, producer_sends_succeeded
+                    nonlocal producer_sends_retryable_errors, producer_sends_non_retryable_errors
+                    nonlocal producer_sends_other_errors
                     for idx in range(L27_PRODUCER_SEND_COUNT):
-                        attempted += 1
-                        res = await probe_task_ref.send_async(
+                        producer_sends_attempted += 1
+                        res = await probe_task_ref.with_options(
+                            delay_seconds=L27_PROBE_ENQUEUE_DELAY_S,
+                        ).send_async(
                             label=f'{run_id}_p{idx}',
                         )
-                        match res:
-                            case Ok():
-                                succeeded += 1
-                            case Err(err_value=send_err):
-                                if getattr(send_err, 'retryable', False):
-                                    retryable_errs += 1
-                    return attempted, succeeded, retryable_errs
+                        classified = classify_producer_send_result(res)
+                        match classified.kind:
+                            case ProducerSendOutcomeKind.SUCCEEDED:
+                                producer_sends_succeeded += 1
+                            case ProducerSendOutcomeKind.RETRYABLE_ENQUEUE_FAILED:
+                                producer_sends_retryable_errors += 1
+                                if classified.cause_class is not None:
+                                    producer_error_causes.append(classified.cause_class)
+                            case ProducerSendOutcomeKind.NON_RETRYABLE_ENQUEUE_FAILED:
+                                producer_sends_non_retryable_errors += 1
+                                if classified.cause_class is not None:
+                                    producer_error_causes.append(classified.cause_class)
+                            case ProducerSendOutcomeKind.OTHER_SEND_ERROR:
+                                producer_sends_other_errors += 1
+                                if classified.error_type is not None:
+                                    producer_error_causes.append(classified.error_type)
 
-                async def _watch_worker_end_syncrep() -> bool:
-                    deadline = time.monotonic() + bounds.syncrep_wait_timeout_s
-                    while time.monotonic() < deadline:
-                        if await asyncio.to_thread(
-                            has_sync_rep_waiter_matching,
-                            tier2_env.primary_direct_db_url,
-                            query_substring=COMPLETE_TASKS_QUERY_SUBSTRING,
+                sampler_task = asyncio.create_task(_sampler_loop())
+                try:
+                    await _run_producer_sends()
+
+                    # Wait for the worker end write to enter SyncRepWaitForLSN.
+                    syncrep_deadline = time.monotonic() + bounds.syncrep_wait_timeout_s
+                    while not syncrep_wait_observed and time.monotonic() < syncrep_deadline:
+                        event_sample_count += 1
+                        ack_now, ev_err, ev_reason = _count_attempt_completed_events(
+                            events_path,
+                            [end_tid],
+                            allow_partial_last_line=True,
+                        )
+                        if ev_err:
+                            event_read_failed_pre_kill = True
+                            if event_read_error_pre_kill is None:
+                                event_read_error_pre_kill = ev_reason
+                            break
+                        if ack_now > 0:
+                            end_ack_before_kill = True
+                            break
+                        await asyncio.sleep(bounds.waiter_poll_s)
+
+                    # Observe until at least 1 end waiter cancels within bounds + local commit + retry,
+                    # extending up to stuck_waiter_extension_cap_s only if an active waiter is stuck past deadline.
+                    anchor_mono = (
+                        t_first_end_syncrep_mono
+                        if t_first_end_syncrep_mono is not None
+                        else time.monotonic()
+                    )
+                    observe_until = anchor_mono + max(
+                        bounds.failover_end_observe_s,
+                        bounds.primary_local_commit_poll_timeout_s,
+                    )
+                    stuck_cap = anchor_mono + bounds.stuck_waiter_extension_cap_s
+                    while True:
+                        event_sample_count += 1
+                        ack_now, ev_err, ev_reason = _count_attempt_completed_events(
+                            events_path,
+                            [end_tid],
+                            allow_partial_last_line=True,
+                        )
+                        if ev_err:
+                            event_read_failed_pre_kill = True
+                            if event_read_error_pre_kill is None:
+                                event_read_error_pre_kill = ev_reason
+                        if ack_now > 0:
+                            end_ack_before_kill = True
+
+                        scrape = await asyncio.to_thread(scrape_finalize_counters, metrics_client)
+                        match scrape:
+                            case FinalizeCountersSample(
+                                phase1_retries=retries_now,
+                                held_ends=held_now,
+                                span_ended=span_now,
+                            ):
+                                metrics_sample_count += 1
+                                finalize_retries_delta = max(
+                                    finalize_retries_delta,
+                                    retries_now - baseline_retries,
+                                )
+                                held_ends_pre_kill = held_now
+                                span_ended_delta = max(
+                                    span_ended_delta,
+                                    span_now - baseline_span_ended,
+                                )
+                            case FinalizeCountersReadFailed():
+                                metrics_scrape_failures += 1
+
+                        primary_end_detail = await read_task_detail_retry(
+                            primary_obs_app,
+                            end_handle.task_id,
+                            timeout_s=bounds.primary_local_commit_poll_timeout_s,
+                        )
+                        if (
+                            primary_end_detail is not None
+                            and primary_end_detail.task_row.status == 'COMPLETED'
                         ):
-                            return True
-                        if _attempt_completed_event_seen(tier2_env, end_tid):
-                            return False
-                        await asyncio.sleep(POLL_SLICE_S)
-                    return False
+                            end_primary_committed_locally = True
 
-                sends_outcome, saw_syncrep = await asyncio.gather(
-                    _run_producer_sends(),
-                    _watch_worker_end_syncrep(),
-                )
-                (
-                    producer_sends_attempted,
-                    producer_sends_succeeded,
-                    producer_sends_retryable_errors,
-                ) = sends_outcome
-                syncrep_wait_observed = saw_syncrep
-
-                # Wait until the worker's end write has committed locally on pg-primary and
-                # recorded at least one finalize retry (or observe window ends), while still
-                # leaving generous headroom inside EndWriteSpan.
-                local_wait_deadline = time.monotonic() + max(
-                    PRIMARY_LOCAL_COMMIT_POLL_TIMEOUT_S,
-                    bounds.failover_end_observe_s,
-                )
-                while True:
-                    if not syncrep_wait_observed and await asyncio.to_thread(
-                        has_sync_rep_waiter_matching,
-                        tier2_env.primary_direct_db_url,
-                        query_substring=COMPLETE_TASKS_QUERY_SUBSTRING,
-                    ):
-                        syncrep_wait_observed = True
-                    if _attempt_completed_event_seen(tier2_env, end_tid):
-                        end_ack_before_kill = True
-                    ok_now, retries_now, held_now, span_now = await asyncio.to_thread(
-                        _scrape_finalize_counters,
-                        metrics_client,
-                    )
-                    if ok_now:
-                        metrics_scraped_pre_kill = True
-                        finalize_retries_delta = max(
-                            finalize_retries_delta,
-                            retries_now - baseline_retries,
+                        cur_end_summary = end_tracker.summarize(
+                            deadline_s=bounds.end_write_deadline_s,
+                            lower_tolerance_s=bounds.waiter_deadline_lower_tolerance_s,
+                            worst_end_after_deadline_s=bounds.worst_end_after_deadline_s,
                         )
-                        held_ends_pre_kill = held_now
-                        span_ended_delta = max(span_ended_delta, span_now - baseline_span_ended)
-                    primary_end_detail = await _read_task_detail_retry(
-                        primary_obs_app,
-                        end_handle.task_id,
+                        if (
+                            end_ack_before_kill
+                            or cur_end_summary.exceeded_deadline_plus_e_count > 0
+                            or (
+                                syncrep_wait_observed
+                                and end_primary_committed_locally
+                                and finalize_retries_delta >= 1
+                                and cur_end_summary.bounded_cancelled_waiters_count >= 1
+                            )
+                        ):
+                            break
+                        now_mono = time.monotonic()
+                        if now_mono >= observe_until:
+                            if (
+                                end_tracker.has_active_waiter_past_deadline(
+                                    deadline_s=bounds.end_write_deadline_s,
+                                )
+                                and now_mono < stuck_cap
+                            ):
+                                await asyncio.sleep(
+                                    min(bounds.waiter_poll_s, max(ZERO_SECONDS_S, stuck_cap - now_mono)),
+                                )
+                                continue
+                            break
+                        await asyncio.sleep(bounds.waiter_poll_s)
+                finally:
+                    stop_sampler.set()
+                    await sampler_task
+                    # Take one final waiter sample right before closing the connection.
+                    final_waiter_sample_ok = await asyncio.to_thread(
+                        _sample_waiters_once_on_conn,
+                        waiter_conn,
+                        query_substrings=(
+                            COMPLETE_TASKS_QUERY_SUBSTRING,
+                            ENQUEUE_TASK_QUERY_SUBSTRING,
+                        ),
+                        trackers=(end_tracker, producer_tracker),
                     )
-                    if (
-                        primary_end_detail is not None
-                        and primary_end_detail.task_row.status == 'COMPLETED'
-                    ):
-                        end_primary_committed_locally = True
-                    if (
-                        end_ack_before_kill
-                        or (
-                            syncrep_wait_observed
-                            and end_primary_committed_locally
-                            and finalize_retries_delta >= 1
-                        )
-                        or time.monotonic() >= local_wait_deadline
-                    ):
-                        break
-                    await asyncio.sleep(POLL_SLICE_S)
+                    if not final_waiter_sample_ok:
+                        waiter_sample_failures += 1
+                    await asyncio.to_thread(waiter_conn.close)
 
-                # Confirm standby is still absent and count producer rows locally committed on primary.
-                standby_absent_during_observe = await asyncio.to_thread(
-                    _is_sync_standby_absent,
+                # Confirm standby is STILL strictly absent and count producer rows committed locally on primary.
+                end_absent_snap = await asyncio.to_thread(
+                    fetch_sync_replication_snapshot,
                     tier2_env.primary_direct_db_url,
+                )
+                standby_absent_during_observe = is_sync_standby_absent(
+                    end_absent_snap,
+                    standby_app_name=SYNC_STANDBY_APP_NAME,
+                    expected_sync_standby_names=REQUIRED_SYNC_STANDBY_NAMES,
                 )
                 primary_probe_ids = await list_task_ids_by_name(
                     primary_obs_app,
@@ -1000,22 +1349,44 @@ async def test_l27_standby_lost_no_unreplicated_ack_across_failover(tier2_env: T
                 )
                 producer_primary_committed_count = len(primary_probe_ids)
 
-                if _attempt_completed_event_seen(tier2_env, end_tid):
-                    end_ack_before_kill = True
-                ok_final, retries_final, held_final, span_final = await asyncio.to_thread(
-                    _scrape_finalize_counters,
-                    metrics_client,
+                # Strict final pre-kill reads of AttemptRecordCompleted and worker /metrics.
+                event_sample_count += 1
+                ack_pre_final, ev_err_pre_final, ev_reason_pre_final = _count_attempt_completed_events(
+                    events_path,
+                    [end_tid],
+                    allow_partial_last_line=False,
                 )
-                if ok_final:
-                    metrics_scraped_pre_kill = True
-                    finalize_retries_delta = max(
-                        finalize_retries_delta,
-                        retries_final - baseline_retries,
-                    )
-                    held_ends_pre_kill = held_final
-                    span_ended_delta = max(span_ended_delta, span_final - baseline_span_ended)
+                if ev_err_pre_final:
+                    event_read_failed_pre_kill = True
+                    if event_read_error_pre_kill is None:
+                        event_read_error_pre_kill = ev_reason_pre_final
+                if ack_pre_final > 0:
+                    end_ack_before_kill = True
+
+                final_pre_scrape = await asyncio.to_thread(scrape_finalize_counters, metrics_client)
+                match final_pre_scrape:
+                    case FinalizeCountersSample(
+                        phase1_retries=retries_final,
+                        held_ends=held_final,
+                        span_ended=span_final,
+                    ):
+                        end_window_metrics_scraped = True
+                        metrics_sample_count += 1
+                        finalize_retries_delta = max(
+                            finalize_retries_delta,
+                            retries_final - baseline_retries,
+                        )
+                        held_ends_pre_kill = held_final
+                        span_ended_delta = max(
+                            span_ended_delta,
+                            span_final - baseline_span_ended,
+                        )
+                    case FinalizeCountersReadFailed():
+                        end_window_metrics_scraped = False
+                        metrics_scrape_failures += 1
 
                 # Disable all proxies, SIGKILL & fence pg-primary, then start & promote pg-standby.
+                t_proxy_disable_mono = time.monotonic()
                 await _disable_proxies(tier2_env, ALL_PROXIES)
                 primary_killed_fenced, primary_kill_state = await _kill_and_fence_primary(tier2_env)
 
@@ -1055,7 +1426,11 @@ async def test_l27_standby_lost_no_unreplicated_ack_across_failover(tier2_env: T
                 standby_probe_ids = await list_task_ids_by_name(app, task_name=L27_PROBE_TASK_NAME)
                 standby_had_unacked_send_count = len(standby_probe_ids)
 
-                pre_repoint_detail = await _read_task_detail_retry(app, end_handle.task_id)
+                pre_repoint_detail = await read_task_detail_retry(
+                    app,
+                    end_handle.task_id,
+                    timeout_s=bounds.primary_local_commit_poll_timeout_s,
+                )
                 pre_repoint_end_completed = (
                     pre_repoint_detail is not None
                     and pre_repoint_detail.task_row.status == 'COMPLETED'
@@ -1068,43 +1443,79 @@ async def test_l27_standby_lost_no_unreplicated_ack_across_failover(tier2_env: T
                     upstream=STANDBY_UPSTREAM,
                     enabled=True,
                 )
+                t_worker_repoint_mono = time.monotonic()
                 proxy_repoint_verified = prod_repointed and worker_repointed
 
-                terminal_wait_s = max(
-                    TERMINAL_WAIT_MIN_S,
-                    timing.check_interval_s + TERMINAL_WAIT_MARGIN_S,
-                )
-                read, detail = await wait_task_handle_detail(
+                # Wait boundedly via public API; timeout returns data (RED, never INCONCLUSIVE).
+                bounded_read = await wait_task_read_bounded(
                     app,
                     end_handle,
-                    timeout_s=terminal_wait_s,
+                    timeout_s=bounds.terminal_wait_s,
                 )
-                final_completed = detail.task_row.status == 'COMPLETED'
+                terminal_wait_timed_out = bounded_read.timed_out
+                final_task_status = bounded_read.last_status
+                detail = bounded_read.detail
+                read = bounded_read.read
+                final_completed = detail is not None and detail.task_row.status == 'COMPLETED'
                 final_result_exact = (
                     isinstance(read, Ok)
                     and isinstance(read.ok_value, Succeeded)
                     and read.ok_value.value == expected_result
                 )
-                final_attempt_count = len(detail.attempts)
+                final_attempt_count = len(detail.attempts) if detail is not None else 0
                 final_recorded_by_recovery = bool(
-                    detail.attempts
+                    detail is not None
+                    and detail.attempts
                     and attempt_recorded_by_kind(detail.attempts[0].phases) == 'recovery',
                 )
 
-                ack_deadline = time.monotonic() + ACK_POLL_TIMEOUT_S
-                while time.monotonic() < ack_deadline:
-                    if _attempt_completed_event_seen(tier2_env, end_tid):
+                ack_deadline = time.monotonic() + bounds.ack_poll_timeout_s
+                while True:
+                    ack_post, ev_err_post, ev_reason_post = _count_attempt_completed_events(
+                        events_path,
+                        [end_tid],
+                        allow_partial_last_line=True,
+                    )
+                    if ev_err_post:
+                        event_read_failed_after_promotion = True
+                        event_read_error_after_promotion = ev_reason_post
+                        break
+                    if ack_post > 0:
                         end_ack_after_promotion = True
                         break
-                    await asyncio.sleep(POLL_SLICE_S)
+                    if time.monotonic() >= ack_deadline:
+                        break
+                    await asyncio.sleep(bounds.waiter_poll_s)
 
-                held_ends_after_promotion = await _wait_held_ends_zero(metrics_client)
-                ok_post, _, _, span_post = await asyncio.to_thread(
-                    _scrape_finalize_counters,
-                    metrics_client,
+                ack_post_final, ev_err_post_final, ev_reason_post_final = _count_attempt_completed_events(
+                    events_path,
+                    [end_tid],
+                    allow_partial_last_line=False,
                 )
-                if ok_post:
-                    span_ended_delta = max(span_ended_delta, span_post - baseline_span_ended)
+                if ev_err_post_final:
+                    event_read_failed_after_promotion = True
+                    if event_read_error_after_promotion is None:
+                        event_read_error_after_promotion = ev_reason_post_final
+                else:
+                    end_ack_after_promotion = ack_post_final > 0
+
+                held_wait = await wait_held_ends_zero(
+                    metrics_client,
+                    timeout_s=bounds.held_zero_wait_timeout_s,
+                    poll_s=bounds.waiter_poll_s,
+                )
+                held_ends_after_promotion = held_wait.held_ends
+                held_zero_sample_count = held_wait.sample_count
+                if held_wait.last_span_ended is not None:
+                    span_ended_delta = max(span_ended_delta, held_wait.last_span_ended - baseline_span_ended)
+
+                post_scrape = await asyncio.to_thread(scrape_finalize_counters, metrics_client)
+                match post_scrape:
+                    case FinalizeCountersSample(span_ended=span_post):
+                        post_promotion_metrics_scraped = held_ends_after_promotion is not None
+                        span_ended_delta = max(span_ended_delta, span_post - baseline_span_ended)
+                    case FinalizeCountersReadFailed():
+                        post_promotion_metrics_scraped = False
 
                 primary_after = await asyncio.to_thread(tier2_env.docker.inspect, 'pg-primary')
                 primary_remained_fenced = is_primary_fence_intact(primary_kill_state, primary_after)
@@ -1138,6 +1549,29 @@ async def test_l27_standby_lost_no_unreplicated_ack_across_failover(tier2_env: T
             except CLEANUP_OPERATIONAL_ERRORS as exc:
                 cleanup_errors.append(f'L27-standby-lost leftover backend check: {type(exc).__name__}: {exc}')
 
+    end_summary = end_tracker.summarize(
+        deadline_s=bounds.end_write_deadline_s,
+        lower_tolerance_s=bounds.waiter_deadline_lower_tolerance_s,
+        worst_end_after_deadline_s=bounds.worst_end_after_deadline_s,
+    )
+    producer_summary = producer_tracker.summarize(
+        deadline_s=bounds.producer_deadline_s,
+        lower_tolerance_s=bounds.waiter_deadline_lower_tolerance_s,
+        worst_end_after_deadline_s=bounds.worst_end_after_deadline_s,
+    )
+    if (
+        standby_absent_server_epoch is not None
+        and end_summary.earliest_query_start_epoch is not None
+    ):
+        child_unbeat_span_s = round(
+            end_summary.earliest_query_start_epoch - standby_absent_server_epoch,
+            3,
+        )
+    if t_proxy_disable_mono is not None and t_worker_repoint_mono is not None:
+        proxy_outage_s = round(t_worker_repoint_mono - t_proxy_disable_mono, 3)
+    if t_first_end_syncrep_mono is not None and t_worker_repoint_mono is not None:
+        end_held_total_s = round(t_worker_repoint_mono - t_first_end_syncrep_mono, 3)
+
     obs = L27StandbyLostObservation(
         setup_failed=setup_error is not None,
         post_fault_error=post_fault_error,
@@ -1147,15 +1581,33 @@ async def test_l27_standby_lost_no_unreplicated_ack_across_failover(tier2_env: T
         standby_stopped_proven=standby_stopped_proven,
         standby_absent_during_observe=standby_absent_during_observe,
         syncrep_wait_observed=syncrep_wait_observed,
+        end_waiter_sample_count=end_summary.sample_count,
+        end_waiter_sample_failed=(end_summary.sample_count == 0) or (not final_waiter_sample_ok),
+        end_cancelled_waiters_count=end_summary.cancelled_waiters_count,
+        end_bounded_cancelled_waiters_count=end_summary.bounded_cancelled_waiters_count,
+        end_waiters_ended_too_early_count=end_summary.ended_too_early_count,
+        end_waiters_exceeded_deadline_plus_e_count=end_summary.exceeded_deadline_plus_e_count,
+        end_cancel_to_reply_samples_s=end_summary.cancel_to_reply_samples_s,
+        producer_waiter_sample_count=producer_summary.sample_count,
+        producer_waiter_sample_failed=(producer_summary.sample_count == 0) or (not final_waiter_sample_ok),
+        producer_cancelled_waiters_count=producer_summary.cancelled_waiters_count,
+        producer_bounded_cancelled_waiters_count=producer_summary.bounded_cancelled_waiters_count,
+        producer_waiters_ended_too_early_count=producer_summary.ended_too_early_count,
+        producer_waiters_exceeded_deadline_plus_e_count=producer_summary.exceeded_deadline_plus_e_count,
+        producer_cancel_to_reply_samples_s=producer_summary.cancel_to_reply_samples_s,
         producer_sends_attempted=producer_sends_attempted,
         producer_sends_succeeded=producer_sends_succeeded,
         producer_sends_retryable_errors=producer_sends_retryable_errors,
+        producer_sends_non_retryable_errors=producer_sends_non_retryable_errors,
+        producer_sends_other_errors=producer_sends_other_errors,
+        producer_error_causes=tuple(producer_error_causes),
         producer_primary_committed_count=producer_primary_committed_count,
         end_primary_committed_locally=end_primary_committed_locally,
-        metrics_scraped_pre_kill=metrics_scraped_pre_kill,
+        end_window_metrics_scraped=end_window_metrics_scraped,
         finalize_retries_delta=finalize_retries_delta,
         held_ends_pre_kill=held_ends_pre_kill,
         span_ended_delta=span_ended_delta,
+        event_read_failed_pre_kill=event_read_failed_pre_kill,
         end_ack_before_kill=end_ack_before_kill,
         primary_killed_fenced=primary_killed_fenced,
         primary_remained_fenced=primary_remained_fenced,
@@ -1165,12 +1617,22 @@ async def test_l27_standby_lost_no_unreplicated_ack_across_failover(tier2_env: T
         standby_had_unacked_send_count=standby_had_unacked_send_count,
         pre_repoint_end_completed=pre_repoint_end_completed,
         proxy_repoint_verified=proxy_repoint_verified,
+        child_unbeat_span_s=child_unbeat_span_s,
+        max_child_unbeat_span_s=bounds.max_child_unbeat_span_s,
+        proxy_outage_s=proxy_outage_s,
+        liveness_regain_bound_s=bounds.liveness_regain_bound_s,
+        end_held_total_s=end_held_total_s,
+        held_span_s=bounds.held_span_s,
         worker_alive_zero_restarts=worker_alive_zero_restarts,
+        terminal_wait_timed_out=terminal_wait_timed_out,
+        final_task_status=final_task_status,
         final_completed=final_completed,
         final_result_exact=final_result_exact,
         final_attempt_count=final_attempt_count,
         final_recorded_by_recovery=final_recorded_by_recovery,
+        event_read_failed_after_promotion=event_read_failed_after_promotion,
         end_ack_after_promotion=end_ack_after_promotion,
+        post_promotion_metrics_scraped=post_promotion_metrics_scraped,
         held_ends_after_promotion=held_ends_after_promotion,
     )
     decision = decide_l27_standby_lost_verdict(obs)
@@ -1180,7 +1642,8 @@ async def test_l27_standby_lost_no_unreplicated_ack_across_failover(tier2_env: T
         f'Linux Docker host (Docker socket); PostgreSQL 16 sync streaming '
         f'(fsync=on, synchronous_commit=on, synchronous_standby_names={REQUIRED_SYNC_STANDBY_NAMES!r}); '
         f'profile={timing.name} (end_write_deadline={bounds.end_write_deadline_ms}ms, '
-        f'producer_timeout={L27_PRODUCER_POOL_TIMEOUT_S}s)'
+        f'producer_timeout={L27_PRODUCER_POOL_TIMEOUT_S}s, E={bounds.worst_end_after_deadline_s:g}s, '
+        f'RB={bounds.liveness_regain_bound_s:g}s, held_span={bounds.held_span_s:g}s)'
     )
     cleanup_suffix = f'; cleanup_errors={cleanup_errors}' if cleanup_errors else ''
     err_prefix = (
@@ -1195,25 +1658,36 @@ async def test_l27_standby_lost_no_unreplicated_ack_across_failover(tier2_env: T
             f'timeline={pre_primary_timeline}->{post_standby_timeline} fenced={primary_remained_fenced} '
             f'sends(local={producer_primary_committed_count}/{L27_PRODUCER_SEND_COUNT},'
             f'ok={producer_sends_succeeded},retry_err={producer_sends_retryable_errors},'
+            f'waiters_bounded={producer_summary.bounded_cancelled_waiters_count}/{producer_summary.cancelled_waiters_count},'
+            f'c2r_s={list(producer_summary.cancel_to_reply_samples_s)},'
             f'standby={standby_had_unacked_send_count}) '
-            f'end(local={end_primary_committed_locally},retries={finalize_retries_delta},'
-            f'held={held_ends_pre_kill},ack_pre={end_ack_before_kill},'
-            f'pre_repoint={pre_repoint_end_completed},final={final_completed},'
-            f'att={final_attempt_count},exact={final_result_exact},'
+            f'end(local={end_primary_committed_locally},'
+            f'waiters_bounded={end_summary.bounded_cancelled_waiters_count}/{end_summary.cancelled_waiters_count},'
+            f'c2r_s={list(end_summary.cancel_to_reply_samples_s)},'
+            f'retries={finalize_retries_delta},held={held_ends_pre_kill},ack_pre={end_ack_before_kill},'
+            f'pre_repoint={pre_repoint_end_completed},timed_out={terminal_wait_timed_out}({final_task_status}),'
+            f'final={final_completed},att={final_attempt_count},exact={final_result_exact},'
             f'ack_post={end_ack_after_promotion},held_post={held_ends_after_promotion}) '
+            f'spans(unbeat={child_unbeat_span_s}s,proxy={proxy_outage_s}s,held={end_held_total_s}s) '
             f'worker_alive={worker_alive_zero_restarts} [reason={decision.reason}]{cleanup_suffix}'
         )
+    )
+    total_cancelled = (
+        producer_summary.bounded_cancelled_waiters_count
+        + end_summary.bounded_cancelled_waiters_count
     )
     rec = RowRecord(
         row='L27-standby-lost',
         fault=(
-            f'Stop synchronous pg-standby, execute {L27_PRODUCER_SEND_COUNT} short-deadline sends '
-            f'plus an ISOLATED worker end write, then SIGKILL & fence pg-primary and promote pg-standby'
+            f'Stop synchronous pg-standby, execute {L27_PRODUCER_SEND_COUNT} delayed short-deadline '
+            f'sends plus an ISOLATED worker end write, then SIGKILL & fence pg-primary and promote pg-standby'
         ),
         invariant=(
-            'Neither producer sends nor worker ends are reported as success without the standby '
-            '(warning captured on every run); zero acknowledged commits lost on failover and held '
-            'end completes once on promoted standby with 0 worker restarts'
+            f'Neither producer sends nor worker ends are reported as success without the standby '
+            f'(cancelled_commits={total_cancelled} this run within [deadline - tol, deadline + E]); '
+            f'fault proof confirms primary-only unacked commits are absent on promoted standby '
+            f'(acknowledged-commit durability is not exercised here with 0 acked commits); held end '
+            f'stores once on timeline 2 with 0 worker restarts'
         ),
         clients='Python',
         precondition=precondition_label,
@@ -1226,23 +1700,60 @@ async def test_l27_standby_lost_no_unreplicated_ack_across_failover(tier2_env: T
         doc_limit_ref=decision.doc_limit_ref,
         metrics={
             'profile': timing.name,
-            'clocks': L27_CLOCK_DOCUMENTATION,
+            'clocks': L27_STANDBY_LOST_CLOCK_DOCUMENTATION,
             'setup_error': setup_error,
             'post_fault_error': post_fault_error,
             'end_write_deadline_ms': bounds.end_write_deadline_ms,
             'producer_pool_timeout_s': L27_PRODUCER_POOL_TIMEOUT_S,
+            'end_waiter_min_s': bounds.end_waiter_min_s,
+            'end_waiter_max_s': bounds.end_waiter_max_s,
+            'producer_waiter_min_s': bounds.producer_waiter_min_s,
+            'producer_waiter_max_s': bounds.producer_waiter_max_s,
+            'observe_window_s': bounds.failover_end_observe_s,
+            'terminal_wait_s': bounds.terminal_wait_s,
+            'max_child_unbeat_span_s': bounds.max_child_unbeat_span_s,
+            'liveness_regain_bound_s': bounds.liveness_regain_bound_s,
+            'held_span_s': bounds.held_span_s,
             'standby_stopped_proven': standby_stopped_proven,
+            'standby_absent_server_epoch': standby_absent_server_epoch,
             'standby_absent_during_observe': standby_absent_during_observe,
             'syncrep_wait_observed': syncrep_wait_observed,
+            'end_waiter_sample_count': end_summary.sample_count,
+            'end_cancelled_waiters_count': end_summary.cancelled_waiters_count,
+            'end_bounded_cancelled_waiters_count': end_summary.bounded_cancelled_waiters_count,
+            'end_waiters_ended_too_early_count': end_summary.ended_too_early_count,
+            'end_waiters_exceeded_deadline_plus_e_count': end_summary.exceeded_deadline_plus_e_count,
+            'end_wait_durations_s': list(end_summary.wait_durations_s),
+            'end_cancel_to_reply_samples_s': list(end_summary.cancel_to_reply_samples_s),
+            'end_max_cancel_to_reply_s': end_summary.max_cancel_to_reply_s,
+            'end_waiter_records': [r.to_metric_dict() for r in end_summary.records],
+            'producer_waiter_sample_count': producer_summary.sample_count,
+            'producer_cancelled_waiters_count': producer_summary.cancelled_waiters_count,
+            'producer_bounded_cancelled_waiters_count': producer_summary.bounded_cancelled_waiters_count,
+            'producer_waiters_ended_too_early_count': producer_summary.ended_too_early_count,
+            'producer_waiters_exceeded_deadline_plus_e_count': producer_summary.exceeded_deadline_plus_e_count,
+            'producer_wait_durations_s': list(producer_summary.wait_durations_s),
+            'producer_cancel_to_reply_samples_s': list(producer_summary.cancel_to_reply_samples_s),
+            'producer_max_cancel_to_reply_s': producer_summary.max_cancel_to_reply_s,
+            'producer_waiter_records': [r.to_metric_dict() for r in producer_summary.records],
+            'waiter_sample_failures': waiter_sample_failures,
+            'metrics_sample_count': metrics_sample_count,
+            'metrics_scrape_failures': metrics_scrape_failures,
+            'event_sample_count': event_sample_count,
             'producer_sends_attempted': producer_sends_attempted,
             'producer_sends_succeeded': producer_sends_succeeded,
             'producer_sends_retryable_errors': producer_sends_retryable_errors,
+            'producer_sends_non_retryable_errors': producer_sends_non_retryable_errors,
+            'producer_sends_other_errors': producer_sends_other_errors,
+            'producer_error_causes': producer_error_causes,
             'producer_primary_committed_count': producer_primary_committed_count,
             'end_primary_committed_locally': end_primary_committed_locally,
-            'metrics_scraped_pre_kill': metrics_scraped_pre_kill,
+            'end_window_metrics_scraped': end_window_metrics_scraped,
             'finalize_retries_delta': finalize_retries_delta,
             'held_ends_pre_kill': held_ends_pre_kill,
             'span_ended_delta': span_ended_delta,
+            'event_read_failed_pre_kill': event_read_failed_pre_kill,
+            'event_read_error_pre_kill': event_read_error_pre_kill,
             'end_ack_before_kill': end_ack_before_kill,
             'pre_primary_timeline': pre_primary_timeline,
             'post_standby_timeline': post_standby_timeline,
@@ -1250,13 +1761,22 @@ async def test_l27_standby_lost_no_unreplicated_ack_across_failover(tier2_env: T
             'standby_had_unacked_send_count': standby_had_unacked_send_count,
             'pre_repoint_end_completed': pre_repoint_end_completed,
             'proxy_repoint_verified': proxy_repoint_verified,
+            'child_unbeat_span_s': child_unbeat_span_s,
+            'proxy_outage_s': proxy_outage_s,
+            'end_held_total_s': end_held_total_s,
             'worker_alive_zero_restarts': worker_alive_zero_restarts,
+            'terminal_wait_timed_out': terminal_wait_timed_out,
+            'final_task_status': final_task_status,
             'final_completed': final_completed,
             'final_result_exact': final_result_exact,
             'final_attempt_count': final_attempt_count,
             'final_recorded_by_recovery': final_recorded_by_recovery,
+            'event_read_failed_after_promotion': event_read_failed_after_promotion,
+            'event_read_error_after_promotion': event_read_error_after_promotion,
             'end_ack_after_promotion': end_ack_after_promotion,
+            'post_promotion_metrics_scraped': post_promotion_metrics_scraped,
             'held_ends_after_promotion': held_ends_after_promotion,
+            'held_zero_sample_count': held_zero_sample_count,
             'verdict_reason': decision.reason,
             'cleanup_errors': cleanup_errors,
         },

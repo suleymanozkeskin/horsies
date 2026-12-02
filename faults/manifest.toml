@@ -238,7 +238,7 @@ runner = "harness-row"
 id = "L27-task-end"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Linux Docker host (Docker socket); stop synchronous PG16 standby while 2 ISOLATED tasks finalize: proves end writes cancel SyncRepWaitForLSN at end_write_deadline (local primary commits observed yet zero AttemptRecordCompleted emitted while standby is absent, retries_delta >= 2 across initial + replay, held_ends >= 2) and complete once with exact results after pg-standby returns with 0 worker restarts"
+note = "Linux Docker host (Docker socket); stop synchronous PG16 standby while 2 ISOLATED tasks finalize: proves end-write SyncRep waiters cancel on server clock within [deadline - tol, deadline + E] (recording cancel-to-reply and cancelled-commit count per run), local primary commits emit zero AttemptRecordCompleted while standby is absent, retries_delta >= 2 * expected_tasks across initial + replay, held_ends >= 2 at observe-window end, spans stay within min(RB, F) and W - I, and tasks store once with exact results after pg-standby returns with 0 worker restarts"
 
 [[entry]]
 cell = "task-end-survives-outage/kill-in-finalize"
@@ -3172,7 +3172,7 @@ runner = "harness-row"
 id = "L27-standby-lost"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Linux Docker host (Docker socket); stop synchronous PG16 standby, run 3 short-deadline producer sends plus an ISOLATED worker end, then SIGKILL & fence pg-primary and promote pg-standby: proves 3/3 locally committed producer sends return retryable Err (0 Ok), worker emits 0 AttemptRecordCompleted before kill, unacknowledged primary-only rows are absent on promoted standby, and the surviving worker flushes its held end once on timeline 2 with 0 restarts"
+note = "Linux Docker host (Docker socket); stop synchronous PG16 standby, run 3 delayed short-deadline producer sends plus an ISOLATED worker end, then SIGKILL & fence pg-primary and promote pg-standby: proves producer and worker SyncRep waiters cancel on server clock within [deadline - tol, deadline + E], 3/3 locally committed sends return retryable TaskSendEnqueueFailed (0 Ok), worker emits 0 AttemptRecordCompleted before kill, fault proof confirms unacknowledged primary-only rows are absent on promoted standby (0 acked commits during outage; acknowledged-commit durability is exercised by L24), and the surviving worker stores its held end once on timeline 2 with 0 restarts"
 
 [[entry]]
 cell = "sync-replication-no-loss/under-load"
