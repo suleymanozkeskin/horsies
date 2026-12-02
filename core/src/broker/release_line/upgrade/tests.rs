@@ -228,7 +228,16 @@ impl UpgradePort for ScriptedDatabase {
 
     async fn begin_migration(&mut self, _to: ReleaseLine) -> Result<BeginAnswer, PortFailure> {
         self.record(Call::Begin);
-        Ok(next(&mut self.begins, "begin_migration"))
+        let answer = next(&mut self.begins, "begin_migration");
+        // A lock wait met takes its whole wait, as on a database.
+        match answer {
+            BeginAnswer::LockWaitMet { lock_wait } => tokio::time::sleep(lock_wait).await,
+            BeginAnswer::Migrating
+            | BeginAnswer::WorkersLive
+            | BeginAnswer::NotRequested
+            | BeginAnswer::OtherTarget => {}
+        }
+        Ok(answer)
     }
 
     async fn install(&mut self) -> Result<InstallRan, InstallFailure> {
@@ -775,7 +784,9 @@ async fn a_begin_that_finds_a_live_worker_or_meets_its_lock_wait_returns_to_the_
 
 /// The step that writes `MIGRATING` meets its lock wait on the line table
 /// on every try: the run ends after [`MIGRATING_LOCK_WAIT_TRIES`] tries,
-/// with the request kept.
+/// with the request kept. No waited worker was seen, so the advance wait
+/// is the slack alone, and the tries with their lock waits outlast it: the
+/// advance wait does not end a drain that had ended.
 #[tokio::test(start_paused = true)]
 async fn the_tries_of_migrating_that_meet_the_lock_wait_end_the_run() {
     let tries = MIGRATING_LOCK_WAIT_TRIES as usize;
@@ -785,7 +796,9 @@ async fn the_tries_of_migrating_that_meet_the_lock_wait_end_the_run() {
         begins: std::iter::repeat_n(lock_wait_met(), tries).collect(),
         ..advance_from_line_one()
     };
+    let started = Instant::now();
     let ended = run(&mut database).await;
+    assert!(started.elapsed() > slack(), "{:?}", started.elapsed());
     assert!(
         matches!(
             ended,
@@ -1951,6 +1964,121 @@ async fn an_install_refused_in_a_migration_transaction_for_good_is_a_refused_mig
             "not a refused migration"
         );
     }
+}
+
+/// The refusal of the statement of a transition with SQLSTATE `code`.
+async fn transition_refusal(code: &str) -> crate::db::StatementFailure {
+    crate::db::StatementFailure::StatementRefused {
+        statement: "begin_line_migration",
+        cause: crate::db::RefusalCause::Server(Box::new(
+            crate::test_support::raised_server_error(code, "test refusal").await,
+        )),
+    }
+}
+
+/// The lock wait of a transition with a caller work bound of 30 s.
+fn transition_lock_wait() -> crate::broker::migrations::MigrationLockWait {
+    crate::broker::migrations::exclusive_lock_wait(Duration::from_secs(30))
+}
+
+/// The SQLSTATE of a refused statement; `None` for another failure.
+fn refused_code(failure: &crate::db::StatementFailure) -> Option<String> {
+    match failure {
+        crate::db::StatementFailure::StatementRefused { cause, .. } => {
+            Some(cause.server_error().code().code().to_owned())
+        }
+        crate::db::StatementFailure::NotSent { .. }
+        | crate::db::StatementFailure::OutcomeUnknown { .. } => None,
+    }
+}
+
+/// A transition that met its lock wait (55P03) and rolled back is a lock
+/// wait met with its lock wait: the session stays the holder session.
+#[tokio::test]
+async fn a_transition_lock_wait_that_rolled_back_is_a_lock_wait_met() {
+    let lock_wait = transition_lock_wait();
+    let ended = super::database::failed_transition_end(
+        transition_refusal("55P03").await,
+        lock_wait,
+        crate::db::RollbackOutcome::RolledBack,
+    );
+    match ended {
+        Ok(super::database::TransitionEnd::LockWaitMet {
+            failure,
+            lock_wait: met,
+        }) => {
+            assert_eq!(met, lock_wait);
+            assert_eq!(refused_code(&failure).as_deref(), Some("55P03"));
+        }
+        other => panic!("expected a lock wait met, got {other:?}"),
+    }
+}
+
+/// A transition that met its lock wait and whose `ROLLBACK` failed lost its
+/// session: the transition fails with the failure of the `ROLLBACK`, not
+/// with a lock wait met.
+#[tokio::test]
+async fn a_transition_lock_wait_whose_rollback_failed_is_the_failure_of_the_rollback() {
+    let rollback = crate::db::StatementFailure::NotSent {
+        statement: "rollback",
+        cause: crate::db::NotSentCause::ConnectionDiscarded,
+    };
+    let ended = super::database::failed_transition_end(
+        transition_refusal("55P03").await,
+        transition_lock_wait(),
+        crate::db::RollbackOutcome::ConnectionDiscarded(crate::db::DiscardReason::RollbackFailed(
+            rollback,
+        )),
+    );
+    assert!(
+        matches!(
+            ended,
+            Err(PortFailure::Statement(
+                crate::db::StatementFailure::NotSent {
+                    statement: "rollback",
+                    cause: crate::db::NotSentCause::ConnectionDiscarded,
+                }
+            ))
+        ),
+        "{ended:?}"
+    );
+}
+
+/// A transition whose statement failed for another cause fails with that
+/// failure, whatever its `ROLLBACK` did.
+#[tokio::test]
+async fn a_transition_failure_other_than_a_lock_wait_is_that_failure() {
+    let refused = super::database::failed_transition_end(
+        transition_refusal("23505").await,
+        transition_lock_wait(),
+        crate::db::RollbackOutcome::RolledBack,
+    );
+    match refused {
+        Err(PortFailure::Statement(failure)) => {
+            assert_eq!(refused_code(&failure).as_deref(), Some("23505"));
+        }
+        other => panic!("expected the refusal, got {other:?}"),
+    }
+    let cut = super::database::failed_transition_end(
+        crate::db::StatementFailure::NotSent {
+            statement: "begin_line_migration",
+            cause: crate::db::NotSentCause::ConnectionDiscarded,
+        },
+        transition_lock_wait(),
+        crate::db::RollbackOutcome::ConnectionDiscarded(crate::db::DiscardReason::EarlierFailure),
+    );
+    assert!(
+        matches!(
+            cut,
+            Err(PortFailure::Statement(
+                crate::db::StatementFailure::NotSent {
+                    statement: "begin_line_migration",
+                    ..
+                }
+            ))
+        ),
+        "{cut:?}"
+    );
 }
 
 /// A worker whose session pool admits fewer batch checkouts than the finish

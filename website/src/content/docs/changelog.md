@@ -31,6 +31,26 @@ there is no migration contract between pre-1.0 versions.
   upgrade from one that stopped), and it is refused as before. An install
   into a database that holds migrations runs each pending migration in its
   own transaction, as before.
+- **Core: `horsies upgrade` tries the step that writes `MIGRATING` again
+  after a lock wait.** The step takes the lock on `horsies_release_line`
+  after every open transaction of a producer that called the write fence.
+  Its transaction waits for that lock at most `pool_timeout_seconds`
+  (`lock_timeout`), and now has a deadline of that lock wait plus
+  `pool_timeout_seconds`. The server ends the wait first (SQLSTATE
+  `55P03`), the transaction rolls back on the holder session, which keeps
+  the advance holder lock, and the run reads the drain again 5 s later and
+  tries again, at most 3 tries; then it ends
+  `LINE_TABLE_LOCK_WAIT_EXHAUSTED` and the request stays. Before, the
+  deadline was the lock wait itself and started before `BEGIN`, so it
+  ended first: the session was cancelled or its `ROLLBACK` was not sent,
+  and the run ended `DATABASE_UNAVAILABLE` at its next read. The advance
+  wait no longer ends the run during these tries (before, a run with no
+  older worker seen ended `OLDER_LINE_WORKERS_LIVE` with no worker after
+  its second try): the drain had ended. A `ROLLBACK` that fails after a
+  lock wait still discards the holder session; the run then ends
+  `DATABASE_UNAVAILABLE` at that step, with the failure of the
+  `ROLLBACK`. The settle that runs alone takes the same deadline.
+
 - **Core: a first operation that meets an install in progress waits for
   it.** A first install holds the install lock from migration 1000, which
   creates `horsies_migrations`, to the transaction of its last migration,

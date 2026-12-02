@@ -53,6 +53,15 @@ pub(crate) enum DeadlineClass {
     /// Work for a caller (a send, a start, a read, a web action): the
     /// declared `pool_timeout_seconds` over the whole unit.
     CallerWork,
+    /// Work for a caller whose statement waits for a lock under a server
+    /// `lock_timeout` (a transition of `horsies upgrade` that writes the
+    /// release line): that lock wait, then the declared
+    /// `pool_timeout_seconds` for the rest of the unit (`BEGIN`, the work
+    /// after the lock, `COMMIT` or `ROLLBACK`). The server ends the lock
+    /// wait (55P03) one `pool_timeout_seconds` before the client deadline,
+    /// so the unit rolls back on its own session; the client deadline only
+    /// ends a unit whose server does not answer.
+    CallerWorkAfterLockWait,
     /// A read with its own declared bound (cancelled runs, a task workflow
     /// node, the fleet read): the checkout and the statement share it.
     ExplicitRead,
@@ -258,6 +267,23 @@ impl WorkDeadline {
         WorkDeadline::after(DeadlineClass::CallerWork, pool_timeout)
     }
 
+    /// A unit of work for a caller that starts now and whose statement
+    /// waits at most `lock_wait` for a lock (its `lock_timeout`):
+    /// `lock_wait`, then the declared `pool_timeout_seconds` for the rest
+    /// of the unit ([`DeadlineClass::CallerWorkAfterLockWait`]). It ends
+    /// after the lock wait by `pool_timeout`; a pool whose
+    /// `pool_timeout_seconds` is 0 checks out no connection, so no unit
+    /// runs with a zero margin. Reads the monotonic clock.
+    pub(crate) fn caller_work_after_lock_wait(
+        lock_wait: Duration,
+        pool_timeout: Duration,
+    ) -> WorkDeadline {
+        WorkDeadline::after(
+            DeadlineClass::CallerWorkAfterLockWait,
+            lock_wait.saturating_add(pool_timeout),
+        )
+    }
+
     /// A read with its own declared bound that starts now, before its
     /// checkout.
     pub(crate) fn explicit_read(bound: ExplicitReadBound) -> WorkDeadline {
@@ -359,6 +385,11 @@ mod tests {
                 WorkDeadline::caller_work(INTERVAL),
                 DeadlineClass::CallerWork,
                 INTERVAL,
+            ),
+            (
+                WorkDeadline::caller_work_after_lock_wait(Duration::from_secs(20), INTERVAL),
+                DeadlineClass::CallerWorkAfterLockWait,
+                Duration::from_secs(50),
             ),
             (
                 WorkDeadline::explicit_read(ExplicitReadBound::checkout_then_statement(

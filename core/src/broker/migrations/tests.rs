@@ -10014,7 +10014,17 @@ async fn run_upgrade_on(
     cancel: &tokio_util::sync::CancellationToken,
 ) -> Result<crate::broker::release_line::UpgradeOutcome, crate::broker::release_line::UpgradeError>
 {
-    let handle = core_handle(url);
+    run_upgrade_with(&crate::core::PostgresConfig::from_database_url(url), cancel).await
+}
+
+/// Runs `horsies upgrade` of this build through a new core handle with
+/// `config`, and closes the handle.
+async fn run_upgrade_with(
+    config: &crate::core::PostgresConfig,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<crate::broker::release_line::UpgradeOutcome, crate::broker::release_line::UpgradeError>
+{
+    let handle = crate::test_support::core_handle_with(config);
     let open = handle
         .pools()
         .expect("the statement layer accepts the test URL");
@@ -10345,6 +10355,243 @@ async fn an_upgrade_with_a_session_pool_of_one_connection_is_refused_and_writes_
         stored_release_line(&database).await,
         ("SETTLED".to_owned(), line_before_this_build())
     );
+    database.drop().await;
+}
+
+/// The `pool_timeout_seconds` of the runs that meet a lock wait on the line
+/// table: the lock wait of each try of the step that writes `MIGRATING`.
+const LINE_TABLE_LOCK_WAIT_SECONDS: u32 = 2;
+
+/// The pause between two reads of the locks of the line table.
+const LOCK_POLL_INTERVAL: Duration = Duration::from_millis(20);
+
+/// The longest a test waits for a lock state of the line table, or for a
+/// run that meets the lock wait on every try.
+const LOCK_POLL_LIMIT: Duration = Duration::from_secs(120);
+
+/// Runs `horsies upgrade` of this build on the database of `url` with a
+/// `pool_timeout_seconds` of [`LINE_TABLE_LOCK_WAIT_SECONDS`].
+async fn run_upgrade_with_short_lock_wait(
+    url: &str,
+) -> Result<crate::broker::release_line::UpgradeOutcome, crate::broker::release_line::UpgradeError>
+{
+    let config = crate::core::PostgresConfig {
+        pool_timeout_seconds: LINE_TABLE_LOCK_WAIT_SECONDS,
+        ..crate::core::PostgresConfig::from_database_url(url)
+    };
+    run_upgrade_with(&config, &tokio_util::sync::CancellationToken::new()).await
+}
+
+/// A session of `database` in an open transaction that called the fence
+/// for the line before this build's, as a producer write of that line does:
+/// it holds ACCESS SHARE on `horsies_release_line` until it ends.
+async fn open_fence_transaction(database: &MigrationTestDatabase) -> Client {
+    let producer = database.database.connect().await;
+    producer
+        .batch_execute(&format!(
+            "BEGIN; SELECT horsies_release_line_fence({})",
+            line_before_this_build()
+        ))
+        .await
+        .expect("open a producer transaction that called the fence");
+    producer
+}
+
+/// One read of the locks of the line table of a database: the sessions
+/// that wait for a lock on `horsies_release_line`, and the session that
+/// holds the advance holder lock.
+#[derive(Debug)]
+struct LineTableLocks {
+    waiting: Vec<i32>,
+    holder: Option<i32>,
+}
+
+/// The [`LineTableLocks`] of `database`. `pg_locks` is read for this
+/// database only: the test databases are copies of one template and share
+/// relation ids.
+async fn line_table_locks(database: &MigrationTestDatabase) -> LineTableLocks {
+    let row = database
+        .client()
+        .query_one(
+            "WITH this AS (SELECT d.oid FROM pg_database d WHERE d.datname = current_database())
+             SELECT
+                 ARRAY(SELECT l.pid FROM pg_locks l
+                       WHERE l.locktype = 'relation'
+                         AND l.database = (SELECT oid FROM this)
+                         AND l.relation = 'horsies_release_line'::regclass
+                         AND NOT l.granted
+                       ORDER BY l.pid) AS waiting,
+                 (SELECT l.pid FROM pg_locks l
+                  WHERE l.locktype = 'advisory'
+                    AND l.database = (SELECT oid FROM this)
+                    AND l.objsubid = 1
+                    AND l.granted
+                    AND ((l.classid::bigint << 32) | l.objid::bigint)
+                        = horsies_release_line_advance_key()) AS holder",
+            &[],
+        )
+        .await
+        .expect("read the locks of the line table");
+    LineTableLocks {
+        waiting: row.get("waiting"),
+        holder: row.get("holder"),
+    }
+}
+
+/// Reads the [`LineTableLocks`] of `database` until `wanted` holds, at
+/// most [`LOCK_POLL_LIMIT`]; `what` names the state in the panic.
+async fn poll_line_table_locks(
+    database: &MigrationTestDatabase,
+    what: &str,
+    wanted: impl Fn(&LineTableLocks) -> bool,
+) -> LineTableLocks {
+    let polled = async {
+        loop {
+            let locks = line_table_locks(database).await;
+            match wanted(&locks) {
+                true => return locks,
+                false => sleep(LOCK_POLL_INTERVAL).await,
+            }
+        }
+    };
+    tokio::time::timeout(LOCK_POLL_LIMIT, polled)
+        .await
+        .unwrap_or_else(|_elapsed| panic!("{what}: not within {LOCK_POLL_LIMIT:?}"))
+}
+
+/// A producer transaction that called the fence holds the line table when
+/// the drain ends: the step that writes `MIGRATING` waits for it on the
+/// holder session and meets its lock wait (55P03) before its deadline; the
+/// transaction rolls back and the session keeps the advance holder lock.
+/// After the producer commits, the next try on the same session writes
+/// `MIGRATING`, and the run settles.
+#[tokio::test]
+async fn a_migrating_step_that_meets_its_lock_wait_keeps_the_holder_session_and_settles_later() {
+    let database = MigrationTestDatabase::create_installed().await;
+    settle_at_the_line_before_this_build(&database).await;
+    let producer = open_fence_transaction(&database).await;
+    let url = database.url().to_owned();
+    let running = tokio::spawn(async move { run_upgrade_with_short_lock_wait(&url).await });
+
+    let waiting = poll_line_table_locks(&database, "the step waits for the line table", |locks| {
+        !locks.waiting.is_empty()
+    })
+    .await;
+    let holder = waiting
+        .holder
+        .expect("the run holds the advance holder lock");
+    assert_eq!(
+        waiting.waiting,
+        vec![holder],
+        "the step waits on the holder session"
+    );
+    let waited = poll_line_table_locks(&database, "the lock wait of the step ends", |locks| {
+        locks.waiting.is_empty()
+    })
+    .await;
+    assert_eq!(
+        waited.holder,
+        Some(holder),
+        "the holder session keeps the lock"
+    );
+    producer
+        .batch_execute("COMMIT")
+        .await
+        .expect("commit the producer transaction");
+
+    let ended = running.await.expect("the run ends");
+    assert!(
+        matches!(
+            ended,
+            Ok(crate::broker::release_line::UpgradeOutcome::Settled { from, to })
+                if from.as_sql() == line_before_this_build() && to == RELEASE_LINE
+        ),
+        "{ended:?}"
+    );
+    assert_eq!(
+        stored_release_line(&database).await,
+        ("SETTLED".to_owned(), RELEASE_LINE.as_sql())
+    );
+    database.drop().await;
+}
+
+/// A producer transaction that called the fence stays open through every
+/// try of the step that writes `MIGRATING`: each try waits for it on the
+/// holder session and meets its lock wait, and the run ends
+/// `LineTableLockWaitExhausted` after the last try, not
+/// `DatabaseUnavailable` and not `OlderLineWorkersLive` (no worker was
+/// waited for, so the advance wait is the slack alone). The request stays.
+#[tokio::test]
+async fn a_migrating_step_that_meets_its_lock_wait_on_every_try_ends_with_the_tries_exhausted() {
+    use crate::broker::release_line::upgrade::MIGRATING_LOCK_WAIT_TRIES;
+
+    let database = MigrationTestDatabase::create_installed().await;
+    settle_at_the_line_before_this_build(&database).await;
+    let producer = open_fence_transaction(&database).await;
+    let url = database.url().to_owned();
+    let running = tokio::spawn(async move { run_upgrade_with_short_lock_wait(&url).await });
+
+    // One read of the locks at the start of each wait of the step.
+    let watched = async {
+        let mut waits: Vec<LineTableLocks> = Vec::new();
+        let mut in_wait = false;
+        while !running.is_finished() {
+            let locks = line_table_locks(&database).await;
+            match (in_wait, locks.waiting.is_empty()) {
+                (false, false) => {
+                    waits.push(locks);
+                    in_wait = true;
+                }
+                (true, true) => in_wait = false,
+                (false, true) | (true, false) => {}
+            }
+            sleep(LOCK_POLL_INTERVAL).await;
+        }
+        waits
+    };
+    let waits = tokio::time::timeout(LOCK_POLL_LIMIT, watched)
+        .await
+        .expect("the run ends");
+    let ended = running.await.expect("the run ends");
+
+    match ended {
+        Err(crate::broker::release_line::UpgradeError::LineTableLockWaitExhausted {
+            attempts,
+            lock_wait,
+            from,
+            to,
+        }) => {
+            assert_eq!(attempts, MIGRATING_LOCK_WAIT_TRIES);
+            assert_eq!(
+                lock_wait,
+                Duration::from_secs(u64::from(LINE_TABLE_LOCK_WAIT_SECONDS))
+            );
+            assert_eq!(from.as_sql(), line_before_this_build());
+            assert_eq!(to, RELEASE_LINE);
+        }
+        other => panic!("expected LineTableLockWaitExhausted, got {other:?}"),
+    }
+    let tries = usize::try_from(MIGRATING_LOCK_WAIT_TRIES).expect("the tries fit usize");
+    assert_eq!(waits.len(), tries, "{waits:?}");
+    let holder = waits[0]
+        .holder
+        .expect("the run holds the advance holder lock");
+    for wait in &waits {
+        assert_eq!(
+            wait.waiting,
+            vec![holder],
+            "every try waits on the holder session"
+        );
+        assert_eq!(wait.holder, Some(holder), "{waits:?}");
+    }
+    assert_eq!(
+        stored_release_line(&database).await,
+        ("ADVANCE_REQUESTED".to_owned(), line_before_this_build())
+    );
+    producer
+        .batch_execute("ROLLBACK")
+        .await
+        .expect("end the producer transaction");
     database.drop().await;
 }
 

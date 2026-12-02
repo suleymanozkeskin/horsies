@@ -54,7 +54,7 @@ The old build is refused in these cases:
 2. It reads the stored line and decides. The table in [Outcomes](#outcomes) lists each case.
 3. It writes the advance request. Workers of the older line see it within 5 seconds. Each stops claiming, drains its running tasks, ends its liveness row, releases its lock, and exits with code 82.
 4. It waits until no worker of the older line holds its liveness lock. It reads the workers every 5 seconds.
-5. It writes `MIGRATING`. From now on the database admits no line for writes.
+5. It writes `MIGRATING`. From now on the database admits no line for writes. This step first waits until every open transaction in which a producer wrote through horsies has ended, at most `pool_timeout_seconds`. When a transaction stays open longer, the step rolls back, reads the workers again after 5 seconds and tries again. After 3 such tries the run ends `LINE_TABLE_LOCK_WAIT_EXHAUSTED`.
 6. It runs the pending migrations under the install lock. The last migration settles the new line in its own transaction.
 
 The command starts, stops and kills no process. The older workers stop by themselves, and your orchestrator starts the new ones. The command does not wait for your producers.
