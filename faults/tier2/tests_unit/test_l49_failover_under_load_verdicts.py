@@ -335,6 +335,17 @@ def _with_outage0(obs: L49ShortFailoverObservation, **overrides: Any) -> L49Shor
     return _with_worker0(obs, outage=replace(outage, **overrides))
 
 
+def _with_every_child_rss_slope(
+    obs: L49ShortFailoverObservation,
+    slope: RssSlope | RssSlopeNotComputable,
+) -> L49ShortFailoverObservation:
+    workers: list[L49WorkerObservation] = []
+    for worker in obs.workers:
+        assert isinstance(worker.outage, L49OutageSamples)
+        workers.append(replace(worker, outage=replace(worker.outage, child_rss_slope=slope)))
+    return replace(obs, workers=tuple(workers))
+
+
 def test_short_failover_green_for_both_profiles_and_variants() -> None:
     for profile in ('fast', 'default-bounds'):
         for variant in L49Variant:
@@ -466,7 +477,7 @@ def test_short_failover_proof_names_every_failed_claim_with_its_worker() -> None
 def test_short_failover_child_rss_slope_is_diagnostics_only(slope: RssSlope | RssSlopeNotComputable) -> None:
     # The child reads its RSS while the result of the end is alive: the slope is printed, never judged.
     for variant in L49Variant:
-        res = decide_l49_short_failover_verdict(_with_outage0(_clean_short_obs(variant=variant), child_rss_slope=slope))
+        res = decide_l49_short_failover_verdict(_with_every_child_rss_slope(_clean_short_obs(variant=variant), slope))
         assert res.verdict is Verdict.GREEN, (variant, slope)
         assert res.fault_proof is not None
         printed = f'{slope.bytes_per_end:.0f}' if isinstance(slope, RssSlope) else 'not_computable'
