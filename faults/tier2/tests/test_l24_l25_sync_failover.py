@@ -9,6 +9,8 @@ Per-cell manifest rows produced by this module:
   independently waits ``>= 0.8 * D`` for synchronous standby flush and is hit by a fenced
   ``SIGKILL`` strictly inside ``[0, D)`` of its own ack, with ``pg_stat_replication`` verified
   right before each ``SIGKILL``) and proves zero commit loss plus held ends & phase-2 stored once.
+  The held ends are read during the outage as ``horsies_finalize_held_ends`` summed over the
+  ``worker`` and ``reaper`` containers, which both serve the held runs' queue.
 - ``L24-deadline-below-rtt`` (``sync-replication-no-loss/short-failover``): installs latency toxic
   ``D_above = end_write_deadline_ms + 2500 ms`` (``3500 ms`` on ``fast``, ``32500 ms`` on
   ``default-bounds``) strictly above the profile's end-write deadline so ``horsies_complete_tasks_fused``
@@ -112,9 +114,10 @@ from faults.tier1.harness.verdicts import (
     parse_owner_gone_lock_free_epoch,
 )
 from faults.tier2.harness.held_ends import (
+    HeldEndsWaitNotRun,
     HeldEndsWaitResult,
     describe_held_ends_during_outage,
-    held_end_changes,
+    held_ends_wait_record,
     summarize_held_ends_during_outage,
     wait_held_ends_count,
 )
@@ -1644,7 +1647,7 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
     proxies_disabled_during_outage = False
     reaper_proxies_repointed_verified = False
     worker_proxies_repointed_verified = False
-    held_ends_wait = HeldEndsWaitResult(samples=(), failed_scrapes=0, last_failure=None)
+    held_ends_wait: HeldEndsWaitResult | HeldEndsWaitNotRun = HeldEndsWaitNotRun()
     actual_outage_s: float | None = None
     pg_pre_restore_epoch: float | None = None
 
@@ -2252,8 +2255,7 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
         all_sync_kills_fenced_and_promoted=all_sync_kills_fenced_and_promoted,
     )
     held_ends_during_outage = summarize_held_ends_during_outage(
-        held_ends_wait.samples,
-        failed_scrapes=held_ends_wait.failed_scrapes,
+        held_ends_wait,
         expected=L24_TOTAL_HELD_ENDS,
     )
     held_ends_label = describe_held_ends_during_outage(held_ends_during_outage)
@@ -2351,10 +2353,7 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
         'regain_bound_s': window.regain_bound_s,
         'tolerance_separable': window.tolerance_separable,
         'held_ends_during_outage': held_ends_label,
-        'held_end_samples': len(held_ends_wait.samples),
-        'held_end_changes': held_end_changes(held_ends_wait.samples),
-        'held_end_scrape_failures': held_ends_wait.failed_scrapes,
-        'last_held_end_scrape_failure': held_ends_wait.last_failure,
+        **held_ends_wait_record(held_ends_wait),
         'pre_worker_generation': pre_worker_generation,
         'post_worker_generation': post_worker_generation,
         'pre_reaper_generation': pre_reaper_generation,

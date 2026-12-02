@@ -26,6 +26,8 @@ from faults.tier2.harness.held_ends import (
     HeldEndsBelowExpected,
     HeldEndsNotSampled,
     HeldEndsSample,
+    HeldEndsWaitNotRun,
+    HeldEndsWaitResult,
     summarize_held_ends_during_outage,
 )
 from faults.tier2.harness.replication import (
@@ -163,8 +165,10 @@ def _clean_l24_obs() -> L24Observation:
         reaper_proxies_repointed_verified=True,
         worker_proxies_repointed_verified=True,
         held_ends_during_outage=summarize_held_ends_during_outage(
-            [HeldEndsSample(started_s=1.2, worker_held_ends=1, reaper_held_ends=2)],
-            failed_scrapes=0,
+            HeldEndsWaitResult(
+                samples=(HeldEndsSample(started_s=1.2, worker_held_ends=1, reaper_held_ends=2),),
+                failures=(),
+            ),
             expected=3,
         ),
         reaper_min_probe_window_s=35.0,
@@ -513,8 +517,10 @@ def test_l24_no_loss_accepts_reaper_held_ends_and_rejects_unproven() -> None:
     reaper_held = replace(
         clean,
         held_ends_during_outage=summarize_held_ends_during_outage(
-            [HeldEndsSample(started_s=0.8, worker_held_ends=0, reaper_held_ends=3)],
-            failed_scrapes=0,
+            HeldEndsWaitResult(
+                samples=(HeldEndsSample(started_s=0.8, worker_held_ends=0, reaper_held_ends=3),),
+                failures=(),
+            ),
             expected=3,
         ),
     )
@@ -555,6 +561,7 @@ def test_l24_no_loss_accepts_reaper_held_ends_and_rejects_unproven() -> None:
         ('reaper_repoint_not_verified', {'reaper_proxies_repointed_verified': False}),
         ('worker_repoint_not_verified', {'worker_proxies_repointed_verified': False}),
         ('metrics_not_scraped', {'held_ends_during_outage': HeldEndsNotSampled(failed_scrapes=2)}),
+        ('held_ends_wait_not_run', {'held_ends_during_outage': HeldEndsWaitNotRun()}),
         (
             'held_ends_short',
             {
