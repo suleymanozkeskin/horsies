@@ -1609,6 +1609,7 @@ jobs:
           FAULT_PROFILE: ${{ matrix.profile }}
           NEEDS_RUST: ${{ matrix.needs_rust && 'true' || 'false' }}
           NEEDS_TS: ${{ matrix.needs_ts && 'true' || 'false' }}
+          NEEDS_FAKETIME: ${{ matrix.needs_faketime && 'true' || 'false' }}
         run: |
           set -euo pipefail
           compose_file="faults/${FAULT_TIER}/compose.yaml"
@@ -1617,15 +1618,23 @@ jobs:
 
           if [ "${FAULT_TIER}" = "tier2" ]; then
             mapfile -t tier2_services < <(docker compose -f "${compose_file}" config --services)
-            docker compose -f "${compose_file}" build worker
-            docker compose -f "${compose_file}" up -d pg-primary toxiproxy pg-standby
+            tier2_build_services=(worker)
             create_services=()
             for service in "${tier2_services[@]}"; do
               case "${service}" in
                 pg-primary|toxiproxy|pg-standby|runner) continue ;;
+                pg-faketime)
+                  if [ "${NEEDS_FAKETIME}" = "true" ]; then
+                    tier2_build_services+=(pg-faketime)
+                    create_services+=(pg-faketime)
+                  fi
+                  continue
+                  ;;
               esac
               create_services+=("${service}")
             done
+            docker compose -f "${compose_file}" build "${tier2_build_services[@]}"
+            docker compose -f "${compose_file}" up -d pg-primary toxiproxy pg-standby
             if [ "${#create_services[@]}" -gt 0 ]; then
               docker compose -f "${compose_file}" create "${create_services[@]}"
             fi

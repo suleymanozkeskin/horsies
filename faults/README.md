@@ -152,6 +152,7 @@ Every remaining direct SQL query in `faults/tier1/` and `faults/tier2/` is liste
 | `harness/release_line.py` | `read_migration_versions`, `read_migration_installed_on`, `read_migration_presence`, `read_table_constraint_names`, `read_table_column_names` | `horsies_migrations`, `pg_constraint`, `pg_attribute` | Release-line rows: the chain a build installed (build identity probe, `L14` `L29` `L30` `L32` migrations), the start of `L29`'s `Online` migration (`installed_on`) and the first read that finds it (an upper bound of its commit), the variant's constraint or column |
 | `harness/release_line.py` | `read_liveness`, `read_liveness_sample`, `advisory_lock_holder_pids`, `statement_tries`, `backend_pids`, `read_backends_with_prefixes`, `terminate_backend`, `table_lock_waiters`, `pg_clock_epoch` | `horsies_worker_liveness` (through `to_jsonb`, so a `0.8.2` schema reads), `pg_locks`, `pg_stat_activity`, `clock_timestamp()` | Release-line rows: which worker holds its liveness lock and its recorded line, regain bound and drain flag, between two clock reads (the last older lock seen held, the first sample with every older lock free); the backends of the older workers (`L14`, `L30`); the sessions that try the install lock during a hold (their last statement and its start); the lock session to terminate (`L33`); the sessions of a killed command (`L32`); the command waiting on `horsies_release_line` behind an open drain transaction (`L35`) |
 | `harness/release_line.py` | `read_task_row_counts` | `horsies_tasks`, `horsies_task_history` | `L31` shared invariant 1 for the `0.8.2` probe tasks: this build does not read a database before the release line through its monitoring API |
+| `tier2/harness/faketime.py` | `fetch_pg_clock_epoch`, `fetch_pg_postmaster_start_time`, `fetch_schedule_slot_rows` | `clock_timestamp()`, `pg_postmaster_start_time()`, `horsies_tasks`, `horsies_task_history`, `horsies_schedule_slot_task_id(...)` | Server-clock jump proof and single-clock kill-time brackets without PostgreSQL restart (`L19-claim-loss`, `L19-db-forward`, `L19-schedule-slot`), plus exact live + history scheduled-slot uniqueness and deterministic slot-ID audit for `L19-schedule-slot` |
 
 Note: INV-2 (attempt bounds/density), INV-6 (keyed send replay and `ScheduleStateInfo`), `L3` reclaim counts, `L4` workflow task lists, and `L9` subcase task counts all run strictly through public `Horsies` and `horsies.monitoring` APIs.
 
@@ -370,7 +371,8 @@ Artifacts written to `faults/tier1/out/`:
 - `logs/` — per-row `worker` and `reaper` container diagnostic logs
 
 The multi-node Tier 2 suite (`L24-no-loss`, `L24-deadline-below-rtt`, `L24-regain`,
-`L24-owner-gone`, `L25-no-loss`, `L25-past-bound`, `L27-task-end`, `L27-standby-lost`,
+`L24-owner-gone`, `L25-no-loss`, `L25-past-bound`, `L19-claim-loss`, `L19-db-forward`,
+`L19-schedule-slot`, `L27-task-end`, `L27-standby-lost`,
 `L28-peered`, `L28-unpeered`) requires a Linux Docker host with access to the Docker socket and
 runs on GitHub Actions via the unified `fault-plan` / `fault` matrix job in
 `.github/workflows/group-verify.yml` whenever `fault_rows` selects `tier2`, `all`, or matching row
@@ -382,6 +384,12 @@ ids (with `fault_profile` in `fast`, `default-bounds`, or `both`). Artifacts are
 warm-connection reuse, SQLSTATE `57014` (`CoreServerError`) with zero committed rows and connection
 discard under peering vs `OutcomeUnknown` (`CoreConnectionError`) within `P + E` and connection
 discard without peering.
+`L19` steps the wall clock of `pg-faketime` (`libfaketime` with
+`FAKETIME_DONT_FAKE_MONOTONIC=1`, `FAKETIME_NO_CACHE=1`, `FAKETIME_DISABLE_SHM=1`; with shared
+memory on, the root stage of `docker-entrypoint.sh` creates a semaphore that the `postgres` stage
+cannot open, and PostgreSQL never starts) forward past `running_stale_threshold_ms`
+under 4-seat `ISOLATED` load and two recurring 5-second schedules, verifying lost-claim child stop
+bounds, worker/reaper survival without false fail-closed, and schedule slot uniqueness.
 
 ## Unified Dispatcher (`faults/run`)
 

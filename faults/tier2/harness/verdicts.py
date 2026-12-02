@@ -1,7 +1,8 @@
-"""Pure verdict decision functions and bound derivations for Tier 2 rows (L24, L25, L27, L28)."""
+"""Pure verdict decision functions and bound derivations for Tier 2 rows (L19, L24, L25, L27, L28)."""
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from enum import Enum
 from typing import Final
@@ -11,9 +12,13 @@ from faults.tier1.app.config import (
     CANCEL_REQUEST_BOUND_MS,
     END_SEND_LONGEST_WAIT_MS,
     FINALIZING_MARKER_END_S,
+    L18_CANCEL_GRACE_MS,
     LIVENESS_LOCK_LOST_EXIT_CODE,
     LIVENESS_PROBE_INTERVAL_MS,
     LIVENESS_WATCH_INTERVAL_MS,
+    RUN_CLAIM_STATES_CHECKOUT_WAIT_MS,
+    RUN_CLAIM_STATES_STATEMENT_BOUND_MS,
+    WORKER_ISOLATED_COUNT,
     WORST_END_AFTER_DEADLINE_MS,
     ProfileTiming,
     end_send_wait_s,
@@ -21,6 +26,7 @@ from faults.tier1.app.config import (
 from faults.tier1.harness.docker_ctl import ContainerState
 from faults.tier1.harness.report import Verdict
 from faults.tier1.harness.verdicts import RecoveryEvidenceKind
+from faults.tier2.harness.faketime import L19_SCHEDULE_INTERVAL_S
 
 # Named margins for L24 outage derivation from profile O (regain_overhead_s), T (outage_tolerance_s),
 # and reaper check_interval_s.
@@ -120,6 +126,12 @@ class Tier2VerdictReason(str, Enum):
     LOCK_CONTENTION_NOT_PROVEN = 'lock_contention_not_proven'
     CANCEL_ROUTING_NOT_PROVEN = 'cancel_routing_not_proven'
     CONNECTION_REUSE_NOT_PROVEN = 'connection_reuse_not_proven'
+    CLOCK_JUMP_NOT_PROVEN = 'clock_jump_not_proven'
+    RECOVERY_NOT_TRIGGERED = 'recovery_not_triggered'
+    METRICS_SCRAPE_FAILED = 'metrics_scrape_failed'
+    PROC_SAMPLE_NOT_PROVEN = 'proc_sample_not_proven'
+    SCHEDULE_PRECONDITION_NOT_MET = 'schedule_precondition_not_met'
+    SCHEDULE_DRAIN_TIMED_OUT = 'schedule_drain_timed_out'
     PRODUCT_DEFECT = 'product_defect'
     ALL_CHECKS_PASSED = 'all_checks_passed'
 
@@ -2237,5 +2249,519 @@ def decide_l28_unpeered_verdict(obs: L28UnpeeredObservation) -> Tier2VerdictDeci
     return Tier2VerdictDecision(
         Verdict.RED,
         Tier2VerdictReason.PRODUCT_DEFECT.value,
+        fault_proof=proof,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# L19: libfaketime DB clock forward jump past running_stale_threshold_ms
+# --------------------------------------------------------------------------- #
+
+L19_MS_PER_SECOND: Final = 1_000.0
+L19_CLOCK_JUMP_FAST_MARGIN_S: Final = 40
+L19_CLOCK_JUMP_DEFAULT_MARGIN_S: Final = 60
+L19_MIN_PROVEN_JUMP_MARGIN_S: Final = 10.0
+L19_MAX_JUMP_WALL_S: Final = 5.0
+L19_STOP_POLL_S: Final = 0.1
+L19_STOP_SLACK_S: Final = 3.0
+# Tolerance for single-clock gone_before >= recovery - tolerance (covers one proc-stat exec bracket).
+L19_KILL_BEFORE_RECOVERY_TOLERANCE_S: Final = 0.25
+L19_CANCEL_GRACE_S: Final = L18_CANCEL_GRACE_MS / L19_MS_PER_SECOND
+L19_CANCEL_POLL_INTERVAL_S: Final = 0.02
+L19_CANCEL_DB_READ_ALLOWANCE_S: Final = 0.23
+L19_PROC_STAT_LATENCY_ALLOWANCE_S: Final = 0.4
+L19_SIGKILL_REAP_ALLOWANCE_S: Final = 0.5
+L19_SCHEDULE_MIN_PRE_JUMP_RUNS: Final = 2
+L19_SCHEDULE_MIN_POST_JUMP_SLOTS: Final = 2
+L19_SCHED_DRAIN_BASE_S: Final = 30.0
+L19_SCHED_DRAIN_PER_WAVE_S: Final = 3.0
+
+
+def derive_l19_schedule_drain_timeout_s(
+    pending_rows: int,
+    *,
+    worker_seats: int = WORKER_ISOLATED_COUNT,
+) -> float:
+    """Derive scheduled-task drain timeout from backlog row count and ISOLATED seat count. Pure."""
+    if pending_rows < 0:
+        raise ValueError(f'pending_rows must be >= 0, got {pending_rows}')
+    if worker_seats < 1:
+        raise ValueError(f'worker_seats must be >= 1, got {worker_seats}')
+    waves = max(1, math.ceil(pending_rows / worker_seats))
+    return round(L19_SCHED_DRAIN_BASE_S + waves * L19_SCHED_DRAIN_PER_WAVE_S, 3)
+
+
+@dataclass(frozen=True, slots=True)
+class L19ClockForwardBounds:
+    """Profile-derived clock jump, lost-claim stop, and overlap bounds for L19."""
+
+    running_stale_s: float
+    step_jump_s: int
+    min_proven_jump_s: float
+    max_jump_wall_s: float
+    detection_bound_s: float
+    kill_before_recovery_tolerance_s: float
+    immediate_kill_upper_s: float
+    grace_kill_upper_s: float
+    overlap_upper_s: float
+    grace_cancel_to_kill_lower_s: float
+    grace_cancel_to_kill_upper_s: float
+
+
+def derive_l19_clock_forward_bounds(timing: ProfileTiming) -> L19ClockForwardBounds:
+    """Derive L19 DB clock-jump and lost-claim stop bounds strictly from named constants. Pure."""
+    running_stale_s = timing.running_stale_s
+    jump_margin_s = (
+        L19_CLOCK_JUMP_FAST_MARGIN_S
+        if timing.name == 'fast'
+        else L19_CLOCK_JUMP_DEFAULT_MARGIN_S
+    )
+    step_jump_s = int(round(running_stale_s)) + jump_margin_s
+    min_proven_jump_s = round(running_stale_s + L19_MIN_PROVEN_JUMP_MARGIN_S, 3)
+
+    worst_beat_s = timing.runner_heartbeat_s + WORST_END_AFTER_DEADLINE_MS / L19_MS_PER_SECOND
+    claim_read_s = (
+        RUN_CLAIM_STATES_CHECKOUT_WAIT_MS + RUN_CLAIM_STATES_STATEMENT_BOUND_MS
+    ) / L19_MS_PER_SECOND
+    detection_bound_s = round(timing.runner_heartbeat_s + worst_beat_s + claim_read_s, 3)
+
+    immediate_kill_upper_s = round(detection_bound_s + L19_STOP_POLL_S + L19_STOP_SLACK_S, 3)
+    grace_kill_upper_s = round(
+        detection_bound_s + L19_CANCEL_GRACE_S + L19_STOP_POLL_S + L19_STOP_SLACK_S,
+        3,
+    )
+    overlap_upper_s = round(detection_bound_s + L19_CANCEL_GRACE_S, 3)
+    grace_lower = round(
+        L19_CANCEL_GRACE_S - (L19_CANCEL_POLL_INTERVAL_S + L19_CANCEL_DB_READ_ALLOWANCE_S),
+        3,
+    )
+    grace_upper = round(
+        L19_CANCEL_GRACE_S
+        + L19_STOP_POLL_S
+        + L19_PROC_STAT_LATENCY_ALLOWANCE_S
+        + L19_SIGKILL_REAP_ALLOWANCE_S,
+        3,
+    )
+    return L19ClockForwardBounds(
+        running_stale_s=running_stale_s,
+        step_jump_s=step_jump_s,
+        min_proven_jump_s=min_proven_jump_s,
+        max_jump_wall_s=L19_MAX_JUMP_WALL_S,
+        detection_bound_s=detection_bound_s,
+        kill_before_recovery_tolerance_s=L19_KILL_BEFORE_RECOVERY_TOLERANCE_S,
+        immediate_kill_upper_s=immediate_kill_upper_s,
+        grace_kill_upper_s=grace_kill_upper_s,
+        overlap_upper_s=overlap_upper_s,
+        grace_cancel_to_kill_lower_s=grace_lower,
+        grace_cancel_to_kill_upper_s=grace_upper,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class L19ClockJumpProof:
+    """Shared source-level proof that ``pg-faketime`` stepped forward without restarting."""
+
+    faketime_pg_no_restart: bool
+    pg_jump_observed_s: float | None
+    jump_wall_elapsed_s: float | None
+    step_count: int
+    total_offset_s: int
+
+
+def _is_l19_clock_jump_proven(
+    jump: L19ClockJumpProof,
+    bounds: L19ClockForwardBounds,
+) -> bool:
+    """Return True iff PostgreSQL's clock stepped >= ``min_proven_jump_s`` without restart. Pure."""
+    if not jump.faketime_pg_no_restart or jump.step_count < 1:
+        return False
+    if jump.pg_jump_observed_s is None or jump.jump_wall_elapsed_s is None:
+        return False
+    net_jump_s = jump.pg_jump_observed_s - jump.jump_wall_elapsed_s
+    return (
+        net_jump_s >= bounds.min_proven_jump_s
+        and jump.jump_wall_elapsed_s <= bounds.max_jump_wall_s
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class L19ClaimLossObservation:
+    """Observables for ``L19-claim-loss`` (``no-overlapping-attempts/db-clock-forward``)."""
+
+    bounds: L19ClockForwardBounds
+    jump: L19ClockJumpProof
+    pre_tasks_running_and_beating: bool
+    pre_all_pids_distinct_running: bool
+
+    # Recovery proof on pg-faketime
+    recovery_metrics_scraped: bool
+    imm_recovered_failed_crashed: bool
+    imm_attempt_count: int
+    imm_recorded_by_recovery: bool
+    grace_attempt2_started: bool
+    grace_attempt2_completed_exact: bool
+    grace_attempt_count: int
+    recovery_metric_failed_delta: int
+    recovery_metric_retried_delta: int
+
+    # Immediate (no-grace) lost-claim stop observables on pg-faketime's clock
+    imm_child_gone_proven: bool
+    imm_child_running_after_bound: bool
+    imm_kill_lower_s: float | None
+    imm_kill_upper_s: float | None
+    imm_attempt1_external_writes: int
+
+    # Grace (2s) lost-claim stop & bounded-overlap observables on pg-faketime's clock
+    grace_cancel_cause_claim_lost: bool
+    grace_child_gone_proven: bool
+    grace_child_running_after_bound: bool
+    grace_kill_lower_s: float | None
+    grace_kill_upper_s: float | None
+    grace_cancel_to_kill_lower_s: float | None
+    grace_cancel_to_kill_upper_s: float | None
+    grace_overlap_gone_minus_att2_start_s: float | None
+    grace_attempt1_external_writes: int
+    grace_attempt2_fenced_committed: int
+
+    # All 4 load attempt-1 children stopped
+    all_load_attempt1_children_gone: bool
+    any_load_child_running_after_bound: bool
+
+    # Owner & reaper survival
+    worker_alive_zero_restarts: bool
+    reaper_alive_zero_restarts: bool
+
+    setup_failed: bool
+    post_fault_error: str | None
+
+
+def decide_l19_claim_loss_verdict(obs: L19ClaimLossObservation) -> Tier2VerdictDecision:
+    """Decide ``L19-claim-loss`` (``no-overlapping-attempts/db-clock-forward``). Pure.
+
+    Missing samples (failed metrics scrape, or a child with neither a ``GONE`` sample nor a
+    conclusive ``RUNNING`` sample after the kill bound) yield ``INCONCLUSIVE``. A child that
+    was gone strictly before ``recovery - tolerance`` or conclusively ``RUNNING`` after the
+    kill bound yields ``RED`` with its single-clock database timestamps in ``fault_proof``.
+    """
+    if obs.setup_failed:
+        return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
+    if obs.post_fault_error is not None:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value,
+        )
+    if not obs.pre_tasks_running_and_beating or not obs.pre_all_pids_distinct_running:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PRE_WORKLOAD_NOT_READY.value,
+        )
+    if not _is_l19_clock_jump_proven(obs.jump, obs.bounds):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.CLOCK_JUMP_NOT_PROVEN.value,
+        )
+    if not obs.recovery_metrics_scraped:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.METRICS_SCRAPE_FAILED.value,
+        )
+    if (
+        not obs.imm_recovered_failed_crashed
+        or not obs.grace_attempt2_started
+        or obs.recovery_metric_failed_delta < 1
+        or obs.recovery_metric_retried_delta < 1
+    ):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.RECOVERY_NOT_TRIGGERED.value,
+        )
+
+    # Missing/unproven /proc or DB clock samples -> INCONCLUSIVE (RED requires conclusive RUNNING
+    # after the bound or an out-of-bounds conclusive GONE timestamp).
+    imm_missing_sample = (
+        not obs.imm_child_gone_proven and not obs.imm_child_running_after_bound
+    ) or (
+        obs.imm_child_gone_proven
+        and (obs.imm_kill_lower_s is None or obs.imm_kill_upper_s is None)
+    )
+    grace_missing_sample = (
+        not obs.grace_child_gone_proven and not obs.grace_child_running_after_bound
+    ) or (
+        obs.grace_child_gone_proven
+        and (
+            obs.grace_kill_lower_s is None
+            or obs.grace_kill_upper_s is None
+            or obs.grace_overlap_gone_minus_att2_start_s is None
+        )
+    )
+    load_missing_sample = (
+        not obs.all_load_attempt1_children_gone and not obs.any_load_child_running_after_bound
+    )
+    if imm_missing_sample or grace_missing_sample or load_missing_sample:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PROC_SAMPLE_NOT_PROVEN.value,
+        )
+
+    proof = (
+        f'pg_jump={obs.jump.pg_jump_observed_s}s(wall={obs.jump.jump_wall_elapsed_s}s,'
+        f'steps={obs.jump.step_count},offset=+{obs.jump.total_offset_s}s,'
+        f'stale={obs.bounds.running_stale_s:g}s), '
+        f'rec_delta=(fail={obs.recovery_metric_failed_delta},retry={obs.recovery_metric_retried_delta}), '
+        f'imm=(gone={obs.imm_child_gone_proven},run_past={obs.imm_child_running_after_bound},'
+        f'kill=[{obs.imm_kill_lower_s},{obs.imm_kill_upper_s}]s in '
+        f'[{-obs.bounds.kill_before_recovery_tolerance_s},{obs.bounds.immediate_kill_upper_s}]s,'
+        f'ext1={obs.imm_attempt1_external_writes}), '
+        f'grace=(claim_lost={obs.grace_cancel_cause_claim_lost},'
+        f'gone={obs.grace_child_gone_proven},run_past={obs.grace_child_running_after_bound},'
+        f'kill=[{obs.grace_kill_lower_s},{obs.grace_kill_upper_s}]s in '
+        f'[{-obs.bounds.kill_before_recovery_tolerance_s},{obs.bounds.grace_kill_upper_s}]s,'
+        f'cancel_to_kill=[{obs.grace_cancel_to_kill_lower_s},{obs.grace_cancel_to_kill_upper_s}]s,'
+        f'overlap={obs.grace_overlap_gone_minus_att2_start_s}s<={obs.bounds.overlap_upper_s}s,'
+        f'ext1={obs.grace_attempt1_external_writes},fenced2={obs.grace_attempt2_fenced_committed})'
+    )
+
+    min_kill_s = -obs.bounds.kill_before_recovery_tolerance_s
+    imm_ok = (
+        obs.imm_attempt_count == 1
+        and obs.imm_recorded_by_recovery
+        and obs.imm_child_gone_proven
+        and obs.imm_kill_lower_s is not None
+        and obs.imm_kill_upper_s is not None
+        and obs.imm_kill_lower_s >= min_kill_s
+        and obs.imm_kill_upper_s <= obs.bounds.immediate_kill_upper_s
+        and obs.imm_attempt1_external_writes == 0
+    )
+    grace_ok = (
+        obs.grace_attempt_count == 2
+        and obs.grace_attempt2_completed_exact
+        and obs.grace_cancel_cause_claim_lost
+        and obs.grace_child_gone_proven
+        and obs.grace_kill_lower_s is not None
+        and obs.grace_kill_upper_s is not None
+        and obs.grace_kill_lower_s >= min_kill_s
+        and obs.grace_kill_upper_s <= obs.bounds.grace_kill_upper_s
+        and obs.grace_cancel_to_kill_lower_s is not None
+        and obs.grace_cancel_to_kill_upper_s is not None
+        and obs.grace_cancel_to_kill_lower_s >= obs.bounds.grace_cancel_to_kill_lower_s
+        and obs.grace_cancel_to_kill_upper_s <= obs.bounds.grace_cancel_to_kill_upper_s
+        and obs.grace_overlap_gone_minus_att2_start_s is not None
+        and obs.grace_overlap_gone_minus_att2_start_s <= obs.bounds.overlap_upper_s
+        and obs.grace_attempt1_external_writes == 0
+        and obs.grace_attempt2_fenced_committed == 1
+    )
+    workers_ok = (
+        obs.all_load_attempt1_children_gone
+        and obs.worker_alive_zero_restarts
+        and obs.reaper_alive_zero_restarts
+    )
+
+    if imm_ok and grace_ok and workers_ok:
+        return Tier2VerdictDecision(
+            Verdict.GREEN,
+            Tier2VerdictReason.ALL_CHECKS_PASSED.value,
+            fault_proof=proof,
+        )
+    return Tier2VerdictDecision(
+        Verdict.RED,
+        Tier2VerdictReason.PRODUCT_DEFECT.value,
+        fault_proof=proof,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class L19DbForwardObservation:
+    """Observables for ``L19-db-forward`` (``db-clock/db-forward``)."""
+
+    bounds: L19ClockForwardBounds
+    jump: L19ClockJumpProof
+    pre_worker_livez_ok: bool
+    during_worker_livez_all_ok: bool
+    during_worker_livez_samples: int
+    post_worker_livez_ok: bool
+    post_worker_readyz_ok: bool
+    worker_alive_zero_restarts: bool
+    reaper_alive_zero_restarts: bool
+    followup_task_completed_exact: bool
+    followup_started_on_jumped_clock: bool
+    setup_failed: bool
+    post_fault_error: str | None
+
+
+def decide_l19_db_forward_verdict(obs: L19DbForwardObservation) -> Tier2VerdictDecision:
+    """Decide ``L19-db-forward`` (``db-clock/db-forward``). Pure."""
+    if obs.setup_failed:
+        return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
+    if obs.post_fault_error is not None:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value,
+        )
+    if not obs.pre_worker_livez_ok:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PRE_WORKLOAD_NOT_READY.value,
+        )
+    if not _is_l19_clock_jump_proven(obs.jump, obs.bounds):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.CLOCK_JUMP_NOT_PROVEN.value,
+        )
+    if obs.during_worker_livez_samples < 1:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value,
+        )
+
+    proof = (
+        f'pg_jump={obs.jump.pg_jump_observed_s}s(wall={obs.jump.jump_wall_elapsed_s}s,'
+        f'offset=+{obs.jump.total_offset_s}s), '
+        f'worker_alive={obs.worker_alive_zero_restarts}, '
+        f'reaper_alive={obs.reaper_alive_zero_restarts}, '
+        f'livez_samples={obs.during_worker_livez_samples}(all_ok={obs.during_worker_livez_all_ok}), '
+        f'followup_ok={obs.followup_task_completed_exact}(jumped_clock={obs.followup_started_on_jumped_clock})'
+    )
+
+    product_ok = (
+        obs.worker_alive_zero_restarts
+        and obs.reaper_alive_zero_restarts
+        and obs.during_worker_livez_all_ok
+        and obs.post_worker_livez_ok
+        and obs.post_worker_readyz_ok
+        and obs.followup_task_completed_exact
+        and obs.followup_started_on_jumped_clock
+    )
+    if product_ok:
+        return Tier2VerdictDecision(
+            Verdict.GREEN,
+            Tier2VerdictReason.ALL_CHECKS_PASSED.value,
+            fault_proof=proof,
+        )
+    return Tier2VerdictDecision(
+        Verdict.RED,
+        Tier2VerdictReason.PRODUCT_DEFECT.value,
+        fault_proof=proof,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class L19ScheduleSlotObservation:
+    """Observables for ``L19-schedule-slot`` (``schedule-slot-once/clock``)."""
+
+    bounds: L19ClockForwardBounds
+    jump: L19ClockJumpProof
+    pre_latest_runs: int
+    pre_catchup_runs: int
+    post_latest_runs: int
+    post_catchup_runs: int
+    post_jump_wait_timed_out: bool
+    latest_last_run_epoch: float | None
+    catchup_last_run_epoch: float | None
+    latest_total_rows: int
+    latest_duplicate_slots: int
+    latest_duplicate_ids: int
+    latest_mismatched_slot_ids: int
+    latest_failed_or_aborted_rows: int
+    latest_pending_or_active_rows: int
+    latest_post_jump_slots: int
+    latest_missed_gap_slots: int
+    gap_window_measured: bool
+    latest_last_run_advanced_past_jump: bool
+    catchup_total_rows: int
+    catchup_duplicate_slots: int
+    catchup_duplicate_ids: int
+    catchup_mismatched_slot_ids: int
+    catchup_failed_or_aborted_rows: int
+    catchup_pending_or_active_rows: int
+    catchup_post_jump_slots: int
+    catchup_last_run_advanced_past_jump: bool
+    scheduler_alive_zero_restarts: bool
+    setup_failed: bool
+    post_fault_error: str | None
+
+
+def decide_l19_schedule_slot_verdict(obs: L19ScheduleSlotObservation) -> Tier2VerdictDecision:
+    """Decide ``L19-schedule-slot`` (``schedule-slot-once/clock``). Pure.
+
+    A scheduler that stops firing after the forward jump, fires duplicate slots/IDs, emits
+    latest-only rows inside the skipped gap (``latest_missed_gap_slots > 0``), or leaves
+    ``FAILED``/aborted scheduled tasks returns ``RED`` with run counts and ``last_run_at``
+    epochs in ``fault_proof``. Rows still ``PENDING``/active after the derived drain bound
+    with zero product defects yield ``INCONCLUSIVE`` (``schedule_drain_timed_out``). A jump
+    bracket too loose to name a gap window (``gap_window_measured`` False) yields
+    ``INCONCLUSIVE`` (``clock_jump_not_proven``).
+    """
+    if obs.setup_failed:
+        return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
+    if obs.post_fault_error is not None:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value,
+        )
+    if (
+        obs.pre_latest_runs < L19_SCHEDULE_MIN_PRE_JUMP_RUNS
+        or obs.pre_catchup_runs < L19_SCHEDULE_MIN_PRE_JUMP_RUNS
+    ):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.SCHEDULE_PRECONDITION_NOT_MET.value,
+        )
+    if not _is_l19_clock_jump_proven(obs.jump, obs.bounds) or not obs.gap_window_measured:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.CLOCK_JUMP_NOT_PROVEN.value,
+        )
+
+    jumped_intervals = max(1, obs.jump.total_offset_s // L19_SCHEDULE_INTERVAL_S)
+    proof = (
+        f'pg_jump={obs.jump.pg_jump_observed_s}s(offset=+{obs.jump.total_offset_s}s,'
+        f'gap_intervals={jumped_intervals},wait_timed_out={obs.post_jump_wait_timed_out}), '
+        f'latest=(runs={obs.pre_latest_runs}->{obs.post_latest_runs},'
+        f'last_run={obs.latest_last_run_epoch},rows={obs.latest_total_rows},'
+        f'post={obs.latest_post_jump_slots},gap_slots={obs.latest_missed_gap_slots},'
+        f'dups={obs.latest_duplicate_slots}/{obs.latest_duplicate_ids},'
+        f'failed={obs.latest_failed_or_aborted_rows},pending={obs.latest_pending_or_active_rows}), '
+        f'catchup=(runs={obs.pre_catchup_runs}->{obs.post_catchup_runs},'
+        f'last_run={obs.catchup_last_run_epoch},rows={obs.catchup_total_rows},'
+        f'post={obs.catchup_post_jump_slots},'
+        f'dups={obs.catchup_duplicate_slots}/{obs.catchup_duplicate_ids},'
+        f'failed={obs.catchup_failed_or_aborted_rows},pending={obs.catchup_pending_or_active_rows})'
+    )
+
+    latest_product_ok = (
+        obs.post_latest_runs >= obs.pre_latest_runs + L19_SCHEDULE_MIN_POST_JUMP_SLOTS
+        and obs.latest_total_rows >= obs.post_latest_runs
+        and obs.latest_duplicate_slots == 0
+        and obs.latest_duplicate_ids == 0
+        and obs.latest_mismatched_slot_ids == 0
+        and obs.latest_failed_or_aborted_rows == 0
+        and obs.latest_post_jump_slots >= L19_SCHEDULE_MIN_POST_JUMP_SLOTS
+        and obs.latest_missed_gap_slots == 0
+        and obs.latest_last_run_advanced_past_jump
+    )
+    catchup_product_ok = (
+        obs.post_catchup_runs >= obs.pre_catchup_runs + L19_SCHEDULE_MIN_POST_JUMP_SLOTS
+        and obs.catchup_total_rows >= obs.post_catchup_runs
+        and obs.catchup_duplicate_slots == 0
+        and obs.catchup_duplicate_ids == 0
+        and obs.catchup_mismatched_slot_ids == 0
+        and obs.catchup_failed_or_aborted_rows == 0
+        and obs.catchup_post_jump_slots >= L19_SCHEDULE_MIN_POST_JUMP_SLOTS
+        and obs.catchup_last_run_advanced_past_jump
+    )
+    if not (latest_product_ok and catchup_product_ok and obs.scheduler_alive_zero_restarts):
+        return Tier2VerdictDecision(
+            Verdict.RED,
+            Tier2VerdictReason.PRODUCT_DEFECT.value,
+            fault_proof=proof,
+        )
+    if obs.latest_pending_or_active_rows > 0 or obs.catchup_pending_or_active_rows > 0:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.SCHEDULE_DRAIN_TIMED_OUT.value,
+        )
+    return Tier2VerdictDecision(
+        Verdict.GREEN,
+        Tier2VerdictReason.ALL_CHECKS_PASSED.value,
         fault_proof=proof,
     )
