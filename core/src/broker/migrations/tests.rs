@@ -44,8 +44,28 @@ impl MigrationTestDatabase {
         own: ClientFamily,
         lock: InstallLockPlan,
     ) -> Result<(), SchemaInstallError> {
-        self.install_with(own, lock, InstallLineRule::FirstOperation(LineRole::Other))
-            .await
+        self.install_with(
+            own,
+            lock,
+            InstallLineRule::FirstOperation(LineRole::Other),
+            StatementLog::Off,
+        )
+        .await
+    }
+
+    /// [`Self::install`] with every statement logged ([`StatementLog::Info`]).
+    async fn install_logged(
+        &self,
+        own: ClientFamily,
+        lock: InstallLockPlan,
+    ) -> Result<(), SchemaInstallError> {
+        self.install_with(
+            own,
+            lock,
+            InstallLineRule::FirstOperation(LineRole::Other),
+            StatementLog::Info,
+        )
+        .await
     }
 
     /// Runs the install of `horsies upgrade` for `own` with the fleet lock:
@@ -55,30 +75,26 @@ impl MigrationTestDatabase {
         own: ClientFamily,
         lock: InstallLockPlan,
     ) -> Result<(), SchemaInstallError> {
-        self.install_with(own, lock, InstallLineRule::Upgrade).await
+        self.install_with(own, lock, InstallLineRule::Upgrade, StatementLog::Off)
+            .await
     }
 
-    /// Runs the install for `own` with `lock` and `rule` through a new core
-    /// handle, and closes the handle.
+    /// Runs the install for `own` with `lock`, `rule` and `log` through a new
+    /// core handle, and closes the handle.
     async fn install_with(
         &self,
         own: ClientFamily,
         lock: InstallLockPlan,
         rule: InstallLineRule,
+        log: StatementLog,
     ) -> Result<(), SchemaInstallError> {
         let handle = core_handle(self.database.url());
         let open = handle
             .pools()
             .expect("the statement layer accepts the test URL");
-        let installed = install_schema_on(
-            open.pools().session_work(),
-            own,
-            rule,
-            lock,
-            StatementLog::Off,
-        )
-        .await
-        .map(|_ran: InstallRan| ());
+        let installed = install_schema_on(open.pools().session_work(), own, rule, lock, log)
+            .await
+            .map(|_ran: InstallRan| ());
         drop(open);
         let _closed = handle.close().await;
         installed
@@ -8673,5 +8689,94 @@ async fn the_upgrade_install_into_a_schema_before_the_line_refuses_a_live_older_
         chain_rows(release_line_position())
     );
     drop(worker);
+    database.drop().await;
+}
+
+/// The names of the statements that `capture` saw logged
+/// ([`StatementLog::Info`], target `horsies.sql`), in order.
+fn logged_statements(capture: &crate::test_support::LogCapture) -> Vec<String> {
+    capture
+        .events()
+        .into_iter()
+        .filter(|event| event.target == "horsies.sql")
+        .filter_map(|event| event.field("statement").map(str::to_owned))
+        .collect()
+}
+
+/// The confirmation of a ready install takes a transaction id and writes
+/// WAL, so its commit waits for synchronous replication and covers every
+/// earlier commit of the schema.
+#[tokio::test]
+async fn the_ready_install_confirmation_commits_with_a_wait() {
+    let database = MigrationTestDatabase::create_installed().await;
+    let writes = crate::test_support::commit_waits::call_writes(
+        database.client(),
+        CONFIRM_READY_INSTALL.name(),
+        CONFIRM_READY_INSTALL.sql(),
+        &[],
+    )
+    .await;
+    assert_eq!(writes.rows.len(), 1);
+    assert!(
+        writes.commit_waits(),
+        "transaction id taken: {}, WAL records: {}",
+        writes.transaction_id_taken,
+        writes.wal_records,
+    );
+    database.drop().await;
+}
+
+/// An install that finds the schema ready with no lock (the family row
+/// recorded, every reader published) answers ready only after its
+/// confirmation: the read of the state, then the confirmation, and nothing
+/// after it.
+#[tokio::test]
+async fn a_ready_install_ends_with_its_confirmation() {
+    let database = MigrationTestDatabase::create_installed().await;
+    let capture = crate::test_support::LogCapture::new();
+    let guard = capture.set_default();
+    let installed = database
+        .install_logged(ClientFamily::Rust, test_lock())
+        .await;
+    drop(guard);
+    installed.expect("the install of a ready schema");
+    let statements = logged_statements(&capture);
+    assert_eq!(
+        statements.last().map(String::as_str),
+        Some(CONFIRM_READY_INSTALL.name()),
+        "{statements:?}"
+    );
+    assert_eq!(
+        statements
+            .iter()
+            .filter(|name| name.as_str() == CONFIRM_READY_INSTALL.name())
+            .count(),
+        1,
+        "{statements:?}"
+    );
+    database.drop().await;
+}
+
+/// The install of an empty database applies the chain under the install
+/// lock and answers ready after one confirmation.
+#[tokio::test]
+async fn a_first_install_confirms_the_ready_schema_once() {
+    let database = MigrationTestDatabase::create().await;
+    let capture = crate::test_support::LogCapture::new();
+    let guard = capture.set_default();
+    let installed = database
+        .install_logged(ClientFamily::Rust, test_lock())
+        .await;
+    drop(guard);
+    installed.expect("the first install");
+    let statements = logged_statements(&capture);
+    assert_eq!(
+        statements
+            .iter()
+            .filter(|name| name.as_str() == CONFIRM_READY_INSTALL.name())
+            .count(),
+        1,
+        "{statements:?}"
+    );
     database.drop().await;
 }

@@ -27,9 +27,14 @@ and there is no migration contract between pre-1.0 versions.
   no phase-2 record, a repeated send (found in history or at the task row
   insert), the command reads `horsies_command_result` and
   `horsies_rerun_command_result` (now `VOLATILE`), the settle of the first
-  release line, and the refusals of pause and resume. WAL is one sequence,
-  so the wait of that commit covers the earlier commit. A logical decoding
-  consumer that asks for messages receives one message per such answer.
+  release line, and the refusals of pause and resume. A schema install that
+  finds the schema ready answers only after one such commit
+  (`confirm_ready_install`), so a ready answer never rests on an install
+  commit that is on the primary only. WAL is one sequence, so the wait of
+  that commit covers the earlier commit. `pg_logical_emit_message` is
+  granted to every role and needs no superuser and no `REPLICATION`; a
+  server that revokes it is not supported. A logical decoding consumer that
+  asks for messages receives one message per such answer.
   Deployment Topology states the bound: each statement deadline
   (`runner_heartbeat_interval_ms` for the end of a task) must be longer than
   the round trip of a commit to the standby, or the worker holds the end and

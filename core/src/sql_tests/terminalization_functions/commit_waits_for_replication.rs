@@ -8,17 +8,16 @@
 //! - Each test commits the earlier write first, in autocommit. Then it runs
 //!   the answer that finds that write twice, each time in a transaction that
 //!   is rolled back: once for its rows and its transaction id, once under
-//!   `EXPLAIN (ANALYZE, WAL)` for the WAL records of the call.
+//!   `EXPLAIN (ANALYZE, WAL)` for the WAL records of the call
+//!   ([`commit_waits::call_writes`]).
 //! - The answers for a live row lock that row, and a row lock writes WAL:
 //!   one test pins that for a lost claim.
-
-use serde_json::Value;
+//! - The helper writes its WAL record for a role with the privileges of an
+//!   application role only: no superuser, no `REPLICATION`.
 
 use super::*;
 use crate::broker::release_line::RELEASE_LINE;
-
-/// Whether the open transaction took a transaction id.
-const TRANSACTION_ID_TAKEN_SQL: &str = "SELECT pg_current_xact_id_if_assigned() IS NOT NULL";
+use crate::test_support::commit_waits::{self, CallWrites};
 
 /// The helper of migration 1027 alone.
 const HELPER_SQL: &str = "SELECT horsies_commit_waits_for_replication()";
@@ -97,63 +96,14 @@ fn outcome_of(writer: &str) -> String {
 /// The sent_at of the task `$1`.
 const SENT_AT_SQL: &str = "SELECT sent_at FROM horsies_tasks WHERE id = $1";
 
-/// What one call did in a transaction that is rolled back.
-struct CallWrites {
-    /// The rows of the call.
-    rows: Vec<Row>,
-    /// Whether the transaction took a transaction id by the end of the call.
-    transaction_id_taken: bool,
-    /// The WAL records of the call: `WAL Records` of the top plan node of
-    /// `EXPLAIN (ANALYZE, WAL)`, which counts the records of the functions
-    /// that the call runs.
-    wal_records: i64,
-}
-
-/// Runs `statement` with `parameters` in a transaction that is rolled back,
-/// twice: once for its rows and its transaction id, once under
-/// `EXPLAIN (ANALYZE, WAL, FORMAT JSON)` for its WAL records. The database
-/// is the same at both runs, so both take the same path.
-///
-/// # Panics
-///
-/// When a statement fails, with `name` and the server error, or when the
-/// plan holds no WAL count.
+/// [`commit_waits::call_writes`] on the connection of `session`.
 async fn call_writes(
     session: &Session,
     name: &str,
     statement: &str,
     parameters: &[&(dyn ToSql + Sync)],
 ) -> CallWrites {
-    let client = session.client();
-    session.run_script("BEGIN", "BEGIN").await;
-    let rows = client
-        .query(statement, parameters)
-        .await
-        .unwrap_or_else(|error| panic!("{name}: {}", describe(&error)));
-    let transaction_id_taken: bool = client
-        .query_one(TRANSACTION_ID_TAKEN_SQL, &[])
-        .await
-        .unwrap_or_else(|error| panic!("{name}: read the transaction id: {}", describe(&error)))
-        .get(0);
-    session.run_script("ROLLBACK", "ROLLBACK").await;
-    session.run_script("BEGIN", "BEGIN").await;
-    let plan: Value = client
-        .query_one(
-            &format!("EXPLAIN (ANALYZE, WAL, FORMAT JSON) {statement}"),
-            parameters,
-        )
-        .await
-        .unwrap_or_else(|error| panic!("{name}: explain: {}", describe(&error)))
-        .get(0);
-    session.run_script("ROLLBACK", "ROLLBACK").await;
-    let wal_records = plan[0]["Plan"]["WAL Records"]
-        .as_i64()
-        .unwrap_or_else(|| panic!("{name}: the plan holds no WAL count: {plan}"));
-    CallWrites {
-        rows,
-        transaction_id_taken,
-        wal_records,
-    }
+    commit_waits::call_writes(session.client(), name, statement, parameters).await
 }
 
 /// Asserts that the call answered `expected` in the text column of its one
@@ -164,12 +114,11 @@ fn assert_answer_commit_waits(writes: &CallWrites, name: &str, expected: &str) {
     let answer: String = writes.rows[0].get(0);
     assert_eq!(answer, expected, "{name}: the answer");
     assert!(
+        writes.commit_waits(),
+        "{name}: the answer took a transaction id: {}, and wrote {} WAL records; its commit waits for the \
+         standbys only with both",
         writes.transaction_id_taken,
-        "{name}: the answer took no transaction id, so its commit does not wait for the standbys",
-    );
-    assert!(
-        writes.wal_records >= 1,
-        "{name}: the answer wrote no WAL record, so its commit does not wait for the standbys",
+        writes.wal_records,
     );
 }
 
@@ -596,4 +545,64 @@ async fn a_resume_sent_again_commits_with_a_wait() {
     .await;
 
     assert_answer_commit_waits(&repeat, "the repeated resume", "NOT_PAUSED");
+}
+
+/// Creates the login role `role` with the privileges of an application role
+/// on the installed schema ("the privileges of the horsies functions and
+/// tables", Atomic Enqueue and Topology) and no other attribute, and makes
+/// it the role of the open transaction.
+fn application_role_sql(role: &str) -> String {
+    format!(
+        "CREATE ROLE {role} LOGIN NOSUPERUSER NOREPLICATION NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+         GRANT USAGE ON SCHEMA public TO {role};
+         GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {role};
+         GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {role};
+         GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO {role};
+         SET LOCAL ROLE {role};"
+    )
+}
+
+/// The name of the current role and whether it is a superuser and has
+/// `REPLICATION`.
+const CURRENT_ROLE_SQL: &str = "
+    SELECT current_user::text, r.rolsuper, r.rolreplication FROM pg_roles r WHERE r.rolname = current_user
+";
+
+/// The helper writes its WAL record for a login role with the privileges of
+/// an application role only: `pg_logical_emit_message` needs no superuser
+/// and no `REPLICATION`. The role, its grants and the call share one
+/// transaction that is rolled back, so the role never outlives the test.
+#[tokio::test]
+async fn the_helper_writes_its_wal_record_for_an_application_role() {
+    let session = covered().await;
+    let client = session.client();
+    let role = format!(
+        "{}app_{}",
+        crate::test_support::database_name_prefix(),
+        Uuid::new_v4().simple()
+    );
+    client
+        .batch_execute(&format!("BEGIN; {}", application_role_sql(&role)))
+        .await
+        .unwrap_or_else(|error| panic!("become the application role: {}", describe(&error)));
+    let current = client
+        .query_one(CURRENT_ROLE_SQL, &[])
+        .await
+        .unwrap_or_else(|error| panic!("read the current role: {}", describe(&error)));
+    let wal_records = commit_waits::explained_wal_records(
+        client,
+        "the helper as the application role",
+        HELPER_SQL,
+        &[],
+    )
+    .await;
+    client
+        .batch_execute("ROLLBACK")
+        .await
+        .unwrap_or_else(|error| panic!("roll back: {}", describe(&error)));
+
+    assert_eq!(current.get::<_, String>(0), role);
+    assert!(!current.get::<_, bool>(1), "the role is a superuser");
+    assert!(!current.get::<_, bool>(2), "the role has REPLICATION");
+    assert_eq!(wal_records, 1);
 }

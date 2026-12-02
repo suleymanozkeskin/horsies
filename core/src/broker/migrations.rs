@@ -1526,6 +1526,18 @@ impl InstallLockPlan {
 
 // ---- Statements ----
 
+/// The confirmation of a ready install: `horsies_commit_waits_for_replication`
+/// (migration 1027) writes one WAL record and no row, so the commit of this
+/// statement waits for synchronous replication. WAL is one sequence: a reply
+/// with no replication-wait warning means that every earlier commit of the
+/// schema is on the synchronous standbys, also the commits of another
+/// process and the family row that `ON CONFLICT DO NOTHING` found.
+static CONFIRM_READY_INSTALL: TypedStatement = TypedStatement::new(
+    "confirm_ready_install",
+    "SELECT horsies_commit_waits_for_replication()",
+    &[],
+);
+
 /// The catalog facts of the current schema (Python `_CATALOG_SQL`): which
 /// bookkeeping tables exist, and the names of the `horsies_` tables, at most
 /// `$1` of them.
@@ -3192,7 +3204,7 @@ async fn install_once(
 ) -> Result<(), RunFailure> {
     let state = read_state_unlocked(pool, chain, log).await?;
     match decide(&state, own) {
-        InstallAction::Ready => return Ok(()),
+        InstallAction::Ready => return Ok(confirm_ready_unlocked(pool, log).await?),
         InstallAction::Refuse(refusal) => return Err(SchemaInstallError::from(refusal).into()),
         InstallAction::ApplyFrom(_) | InstallAction::CompleteInstall => {}
     }
@@ -3231,6 +3243,42 @@ async fn read_state_unlocked(
     let deadline = pool.caller_work_deadline();
     let mut connection = checkout(pool, &READ_SCHEMA_CATALOG, deadline).await?;
     read_state(&mut connection, chain, log, deadline).await
+}
+
+/// Confirms a ready install ([`confirm_ready`]) on a connection that is
+/// returned to the pool after the statement.
+async fn confirm_ready_unlocked(
+    pool: &CorePool,
+    log: StatementLog,
+) -> Result<(), SchemaInstallError> {
+    let deadline = pool.caller_work_deadline();
+    let mut connection = checkout(pool, &CONFIRM_READY_INSTALL, deadline).await?;
+    confirm_ready(&mut connection, log, deadline).await
+}
+
+/// Confirms a ready install with [`CONFIRM_READY_INSTALL`] in autocommit on
+/// `connection`, within `deadline`. An install answers ready only after this
+/// commit: a ready answer read from commits that are on the primary only (a
+/// cancel request ended their wait for replication) is not durable until a
+/// commit of its own waits for the standbys.
+///
+/// Errors: [`SchemaInstallError::Statement`] with the failure of the
+/// statement. A reply after the server cancelled the wait for synchronous
+/// replication is `OutcomeUnknown`: the install is not confirmed, and the
+/// caller sends it again.
+async fn confirm_ready(
+    connection: &mut PooledConnection,
+    log: StatementLog,
+    deadline: WorkDeadline,
+) -> Result<(), SchemaInstallError> {
+    let _rows = query_on(
+        connection,
+        log,
+        &CONFIRM_READY_INSTALL.bind().finish(),
+        deadline,
+    )
+    .await?;
+    Ok(())
 }
 
 /// Checks out a session-work connection whose first statement is `first`,
@@ -3273,7 +3321,9 @@ async fn install_under_lock(
     let mut state = read_state(connection, chain, log, lock.step_deadline()).await?;
     for _action in 0..LOCKED_ACTION_BOUND {
         match decide(&state, own) {
-            InstallAction::Ready => return Ok(()),
+            InstallAction::Ready => {
+                return Ok(confirm_ready(connection, log, lock.step_deadline()).await?);
+            }
             InstallAction::Refuse(refusal) => return Err(SchemaInstallError::from(refusal).into()),
             InstallAction::ApplyFrom(first) => {
                 apply_chain(connection, lock, chain, first, own, settle, log).await?;
@@ -3288,7 +3338,7 @@ async fn install_under_lock(
         state = read_state(connection, chain, log, lock.step_deadline()).await?;
     }
     match decide(&state, own) {
-        InstallAction::Ready => Ok(()),
+        InstallAction::Ready => Ok(confirm_ready(connection, log, lock.step_deadline()).await?),
         InstallAction::Refuse(refusal) => Err(SchemaInstallError::from(refusal).into()),
         action @ (InstallAction::ApplyFrom(_) | InstallAction::CompleteInstall) => panic!(
             "the schema install still decides {action:?} for {state:?} after \

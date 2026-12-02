@@ -365,3 +365,21 @@ replace = "        BatchWriteError::CommitUnknown { .. } => WriteFailure::Refuse
 command = "cargo test -p horsies-core --lib -- worker::executor::slots::outcome::plain_success_end_tests::a_cancelled_replication_wait"
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "commit-waits-ready-install-unlocked"
+file = "core/src/broker/migrations.rs"
+find = "        InstallAction::Ready => return Ok(confirm_ready_unlocked(pool, log).await?),"
+replace = "        InstallAction::Ready => return Ok(()),"
+command = "cargo test -p horsies-core --lib -- broker::migrations::tests::a_ready_install_ends_with_its_confirmation"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "commit-waits-ready-install-under-lock"
+file = "core/src/broker/migrations.rs"
+find = "                return Ok(confirm_ready(connection, log, lock.step_deadline()).await?);"
+replace = "                return Ok(());"
+command = "cargo test -p horsies-core --lib -- broker::migrations::tests::a_first_install_confirms_the_ready_schema_once"
+expect = "fail"
+timeout_minutes = 45

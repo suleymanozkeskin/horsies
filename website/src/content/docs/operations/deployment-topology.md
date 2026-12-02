@@ -88,7 +88,13 @@ With synchronous replication, each commit waits for one round trip to the standb
 
 Horsies cancels each statement at its deadline. A cancel request that reaches a commit while the commit waits for the standby ends the wait. The transaction is then committed on the primary only, and the server sends the warning `canceling wait for synchronous replication`. A failover before the standby has the transaction loses it. Horsies reads a reply after this warning as an unknown outcome, never as a confirmed commit, and sends the write again.
 
-A write that is sent again and finds its earlier commit (the task end is stored, the send is recorded, the command is answered) writes one WAL record and no row, so its commit waits for the standby too. WAL is one sequence: when that wait completes, the earlier commit is on the standby. The answer of the repeat confirms the earlier commit.
+A write that is sent again and finds its earlier commit (the task end is stored, the send is recorded, the command is answered) writes one WAL record and no row, so its commit waits for the standby too. WAL is one sequence: when that wait completes, the earlier commit is on the standby. The answer of the repeat confirms the earlier commit. The schema install does the same: an install that finds the schema ready answers only after one such commit.
+
+The SQL function `horsies_commit_waits_for_replication()` writes that record with `pg_logical_emit_message(true, 'horsies', '')`, a transactional logical decoding message:
+
+- PostgreSQL grants this function to every role, and it works at every `wal_level`. The horsies role needs no superuser and no `REPLICATION`.
+- A provider or a server that revokes `EXECUTE` on `pg_logical_emit_message` is not supported: each answer that finds an earlier commit, and each schema install, fails with `42501` (`insufficient_privilege`).
+- A logical decoding consumer of the horsies database that asks for messages (for example `pgoutput` with `messages 'true'`, or a change data capture tool) receives one message with the prefix `horsies` and an empty content for each such answer. Filter the prefix out, or leave messages off.
 
 Set each deadline longer than the round trip of a commit to the standby under load:
 
