@@ -676,6 +676,54 @@ fn only_the_exact_chain_below_the_later_versions_admits_them() {
     }
 }
 
+/// The rows of a database with later migrations admit them only when the
+/// rows at or below the chain's newest version are exactly the chain and no
+/// later row is recorded as failed. A failed later row gives the oldest
+/// failed version, also when a later row after it succeeded; rows that are
+/// not the chain are refused as not the chain before any later row is
+/// read.
+#[test]
+fn a_failed_later_migration_is_not_admitted_beside_the_chain() {
+    let chain = test_chain();
+    let exact: Vec<AppliedMigration> = chain.iter().map(succeeded).collect();
+    let failed = |version: i64| AppliedMigration {
+        version,
+        run: RecordedRun::Failed,
+        checksum: vec![0],
+    };
+    let with = |later: &[AppliedMigration]| -> Vec<AppliedMigration> {
+        exact.iter().chain(later).cloned().collect()
+    };
+    let mut edited = exact.clone();
+    edited[2].checksum = vec![0];
+    edited.push(failed(1004));
+
+    assert_eq!(
+        chain_beside_later_rows(&with(&[]), &chain),
+        ChainBesideLaterRows::ChainWithNoFailedLater
+    );
+    assert_eq!(
+        chain_beside_later_rows(&with(&[foreign(1003), foreign(1004)]), &chain),
+        ChainBesideLaterRows::ChainWithNoFailedLater
+    );
+    assert_eq!(
+        chain_beside_later_rows(&with(&[failed(1003)]), &chain),
+        ChainBesideLaterRows::LaterMigrationFailed { version: 1003 }
+    );
+    assert_eq!(
+        chain_beside_later_rows(&with(&[foreign(1003), failed(1004), failed(1005)]), &chain),
+        ChainBesideLaterRows::LaterMigrationFailed { version: 1004 }
+    );
+    assert_eq!(
+        chain_beside_later_rows(&edited, &chain),
+        ChainBesideLaterRows::NotTheChain
+    );
+    assert_eq!(
+        chain_beside_later_rows(&exact[..2], &chain),
+        ChainBesideLaterRows::NotTheChain
+    );
+}
+
 /// No baseline row, versions this build does not ship (a horsies-rust 0.x
 /// ledger), a later migration without the baseline, and a gap.
 #[test]
@@ -1588,6 +1636,75 @@ async fn a_later_migration_under_another_settled_line_is_refused_unchanged() {
                 );
             }
             other => panic!("{mode:?} as {role:?}: expected RELEASE_LINE_NEWER, got {other:?}"),
+        }
+    }
+    assert_eq!(after, before);
+}
+
+/// A later build of this build's line recorded its migration as failed
+/// (the bookkeeping row of [`LATER_SAME_LINE_MIGRATION`] with `success`
+/// FALSE), and the line stays settled at this build's line. This build is
+/// refused as a build whose chain holds that migration is: the state read,
+/// every install and the first operation of an installing handle, as a
+/// worker and as another process, answer `MigrationIncomplete` with the
+/// failed version, and nothing changes. A handle that does not install
+/// reads no bookkeeping row, as on a database with a failed migration of
+/// its own chain.
+#[tokio::test]
+async fn a_failed_later_migration_of_the_line_refuses_the_build_unchanged() {
+    let database = MigrationTestDatabase::create_with_later_same_line_migration().await;
+    let own = expected_schema_version();
+    let later = own + 1;
+    let marked = database
+        .client()
+        .execute(
+            "UPDATE horsies_migrations SET success = FALSE WHERE version = $1",
+            &[&later],
+        )
+        .await
+        .expect("record the later migration as failed");
+    assert_eq!(marked, 1, "one bookkeeping row of the later migration");
+    let before = later_migration_state(&database).await;
+
+    let state = database.read_embedded_state().await;
+    let mut installs = Vec::new();
+    for rule in EVERY_INSTALL_RULE {
+        installs.push((
+            rule,
+            database
+                .install_with(ClientFamily::Rust, test_lock(), rule, StatementLog::Off)
+                .await,
+        ));
+    }
+    let mut first_operations = Vec::new();
+    for role in [LineRole::Worker, LineRole::Other] {
+        let broker =
+            broker_in_mode(&database, crate::manifest::SchemaMode::MigrateAndValidate).await;
+        first_operations.push((role, broker.ensure_schema_initialized_as(role).await));
+        broker.close().await;
+    }
+    let after = later_migration_state(&database).await;
+    database.drop().await;
+
+    let failed = SchemaRefusal::MigrationIncomplete { version: later };
+    assert_eq!(
+        state.expect("read the state"),
+        DatabaseState::Unsupported(failed.clone())
+    );
+    for (rule, installed) in installs {
+        match installed {
+            Err(SchemaInstallError::Refused(refusal)) => {
+                assert_eq!(refusal, failed, "{rule:?}");
+            }
+            other => panic!("{rule:?}: expected a failed-migration refusal, got {other:?}"),
+        }
+    }
+    for (role, answered) in first_operations {
+        match answered {
+            Err(BrokerError::SchemaRefused(refusal)) => {
+                assert_eq!(refusal, failed, "{role:?}");
+            }
+            other => panic!("{role:?}: expected a failed-migration refusal, got {other:?}"),
         }
     }
     assert_eq!(after, before);
@@ -5606,23 +5723,21 @@ fn function_names<'t>(text: &'t str, prefix: &str) -> Vec<&'t str> {
         .collect()
 }
 
-/// Migration 1027 is the newest link of the chain: it publishes no reader,
-/// declares no index step, admits no client family, locks no table
+/// Migration 1027 is the twenty-eighth link of the chain: it publishes no
+/// reader, declares no index step, admits no client family, locks no table
 /// (`Online`), and its checksum is SHA-384 of its file. Its text names no
 /// schema, holds no transaction control, drops and alters nothing, builds
 /// no index and writes no row at the top level: it creates
 /// `horsies_commit_waits_for_replication` and replaces ten functions in
-/// place, each with its argument list and result. The file list of the
-/// harnesses ends with this file.
+/// place, each with its argument list and result. Migration 1030 follows
+/// it.
 #[test]
-fn the_commit_waits_for_replication_is_the_newest_migration() {
+fn the_commit_waits_for_replication_is_the_twenty_eighth_migration() {
     let chain = embedded_migrations();
-    let (version, name, text) = *LATER_MIGRATION_FILES
-        .last()
-        .expect("the chain has migrations after the baseline");
-    let migration = chain.last().expect("the chain is not empty");
-    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
-    assert_eq!(chain.len() - 1, advance_self_healing_position() + 3);
+    let (version, name, text) = LATER_MIGRATION_FILES[26];
+    let position = advance_self_healing_position() + 3;
+    let migration = &chain[position];
+    assert_eq!(position, 27);
     assert_eq!(version, COMMIT_WAITS_FOR_REPLICATION_MIGRATION_VERSION);
     assert_eq!(migration.version, 1027);
     assert_eq!(migration.description, "commit waits for replication");
@@ -5633,10 +5748,7 @@ fn the_commit_waits_for_replication_is_the_newest_migration() {
         ClientFamily::Rust,
         ClientFamily::TypeScript,
     ] {
-        assert_eq!(
-            family_row_at(chain, chain.len() - 1, own),
-            FamilyRow::NotWritten
-        );
+        assert_eq!(family_row_at(chain, position, own), FamilyRow::NotWritten);
     }
     assert_eq!(migration.readers, ReaderPublication::NotPublished);
     assert!(migration.exact_indexes.is_empty());
@@ -5645,10 +5757,6 @@ fn the_commit_waits_for_replication_is_the_newest_migration() {
     assert_eq!(
         migration.checksum.as_slice(),
         Sha384::digest(text.as_bytes()).as_slice()
-    );
-    assert_eq!(
-        expected_schema_version(),
-        COMMIT_WAITS_FOR_REPLICATION_MIGRATION_VERSION
     );
     assert!(
         !text.contains("public."),
@@ -5694,6 +5802,103 @@ fn the_commit_waits_for_replication_is_the_newest_migration() {
             "horsies_workflow_pause",
             "horsies_workflow_resume",
         ]
+    );
+    let files = migration_sql_file_texts();
+    assert_eq!(
+        files[BASELINE_SQL_FILE_TEXTS.len() + 26],
+        (version, name, text)
+    );
+}
+
+/// Migration 1030 is the newest link of the chain: it publishes no reader,
+/// declares no index step, admits no client family, locks no table
+/// (`Online`), and its checksum is SHA-384 of its file. Its text names no
+/// schema, holds no transaction control, creates, drops and alters nothing,
+/// builds no index and writes no row at the top level: it replaces the two
+/// command reads in place, each with its argument list and result. Each
+/// answer that found a commit calls `horsies_commit_waits_for_replication`
+/// once: `ANSWER` and `TASK` of `horsies_command_result`, `ANSWER`, `TASK`
+/// and `TASK` from history of `horsies_rerun_command_result`. The file list
+/// of the harnesses ends with this file.
+#[test]
+fn the_command_read_waits_for_a_found_commit_is_the_newest_migration() {
+    let chain = embedded_migrations();
+    let (version, name, text) = *LATER_MIGRATION_FILES
+        .last()
+        .expect("the chain has migrations after the baseline");
+    let migration = chain.last().expect("the chain is not empty");
+    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
+    assert_eq!(chain.len() - 1, advance_self_healing_position() + 4);
+    assert_eq!(
+        version,
+        COMMAND_READ_WAITS_FOR_A_FOUND_COMMIT_MIGRATION_VERSION
+    );
+    assert_eq!(migration.version, 1030);
+    assert_eq!(
+        migration.description,
+        "command read waits for a found commit"
+    );
+    assert_eq!(migration.locking, MigrationLocking::Online);
+    assert!(migration.admitted_families.is_empty());
+    for own in [
+        ClientFamily::Python,
+        ClientFamily::Rust,
+        ClientFamily::TypeScript,
+    ] {
+        assert_eq!(
+            family_row_at(chain, chain.len() - 1, own),
+            FamilyRow::NotWritten
+        );
+    }
+    assert_eq!(migration.readers, ReaderPublication::NotPublished);
+    assert!(migration.exact_indexes.is_empty());
+    assert!(migration.retired_indexes.is_empty());
+    assert_eq!(migration.script.sql(), text);
+    assert_eq!(
+        migration.checksum.as_slice(),
+        Sha384::digest(text.as_bytes()).as_slice()
+    );
+    assert_eq!(
+        expected_schema_version(),
+        COMMAND_READ_WAITS_FOR_A_FOUND_COMMIT_MIGRATION_VERSION
+    );
+    assert!(
+        !text.contains("public."),
+        "the migration names the public schema"
+    );
+    for statement in top_level_lines(text) {
+        let upper = statement.to_uppercase();
+        assert!(
+            !["BEGIN;", "COMMIT;", "ROLLBACK;", "START TRANSACTION;"].contains(&upper.as_str()),
+            "the migration holds transaction control: {statement}"
+        );
+        for refused in [
+            "CREATE INDEX",
+            "CREATE UNIQUE INDEX",
+            "CREATE TABLE",
+            "CREATE FUNCTION",
+            "DROP ",
+            "ALTER ",
+            "INSERT ",
+            "UPDATE ",
+            "DELETE ",
+        ] {
+            assert!(
+                !upper.starts_with(refused),
+                "the migration does more than replace functions: {statement}"
+            );
+        }
+    }
+    assert_eq!(
+        function_names(text, "CREATE OR REPLACE FUNCTION "),
+        ["horsies_command_result", "horsies_rerun_command_result"]
+    );
+    assert_eq!(
+        text.matches("PERFORM horsies_commit_waits_for_replication();")
+            .count(),
+        5,
+        "one call in each answer that found a commit: ANSWER and TASK of the command read, \
+         ANSWER, TASK and TASK from history of the rerun command read"
     );
     let files = migration_sql_file_texts();
     assert_eq!(
@@ -7867,6 +8072,7 @@ fn each_migration_declares_how_it_locks() {
             (1025, online),
             (1026, online),
             (1027, online),
+            (1030, online),
         ]
     );
     assert_eq!(

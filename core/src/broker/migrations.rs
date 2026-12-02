@@ -125,6 +125,10 @@
 //!   writes one WAL record, and the miss classifier, the admin cancel, the
 //!   node apply, the send, the task row insert, the two command reads, the
 //!   first line settle, the pause and the resume call it in those answers.
+//!   Version 1030 (`1030_command_read_waits_for_a_found_commit.sql`) makes
+//!   the two command reads call it only in the answers that found a commit
+//!   (`ANSWER`, `TASK`): `NOT_RECORDED` takes no transaction id and writes
+//!   no WAL.
 //!
 //! The released text of a migration never changes: a database that applied
 //! another text of it is refused ([`SchemaRefusal::MigrationEdited`]), so a
@@ -395,13 +399,17 @@ pub(crate) const CLAIM_LOCAL_TAKEN_MIGRATION_VERSION: i64 = 1026;
 /// commit wait for synchronous replication at its own commit
 /// (`core/migrations/1027_commit_waits_for_replication.sql`).
 pub(crate) const COMMIT_WAITS_FOR_REPLICATION_MIGRATION_VERSION: i64 = 1027;
+/// Version of the migration that makes the command reads wait for
+/// synchronous replication only in the answers that found a commit
+/// (`core/migrations/1030_command_read_waits_for_a_found_commit.sql`).
+pub(crate) const COMMAND_READ_WAITS_FOR_A_FOUND_COMMIT_MIGRATION_VERSION: i64 = 1030;
 
 /// The files of `core/migrations/`, one per migration after the baseline,
 /// in apply order: the version of the migration, the file name and the text.
 /// The core includes them by relative path and keeps no copy. A file added to
 /// the folder without a line here fails
 /// `later_migration_list_is_the_whole_folder`.
-pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 27] = [
+pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 28] = [
     (
         LIFECYCLE_RECORD_MIGRATION_VERSION,
         "1001_lifecycle_record.sql",
@@ -536,6 +544,11 @@ pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 27] = [
         COMMIT_WAITS_FOR_REPLICATION_MIGRATION_VERSION,
         "1027_commit_waits_for_replication.sql",
         include_str!("../../migrations/1027_commit_waits_for_replication.sql"),
+    ),
+    (
+        COMMAND_READ_WAITS_FOR_A_FOUND_COMMIT_MIGRATION_VERSION,
+        "1030_command_read_waits_for_a_found_commit.sql",
+        include_str!("../../migrations/1030_command_read_waits_for_a_found_commit.sql"),
     ),
 ];
 
@@ -751,7 +764,7 @@ struct MigrationSource {
 /// The embedded chain, in apply order: the baseline, then the migrations of
 /// [`LATER_MIGRATION_FILES`]. The Python client installs through the core,
 /// so both clients apply the same chain.
-const MIGRATION_SOURCES: [MigrationSource; 28] = [
+const MIGRATION_SOURCES: [MigrationSource; 29] = [
     // The baseline creates horsies_client_family with the CHECK
     // horsies_client_family_family_known: family IN ('PYTHON', 'RUST')
     // (baseline `0001_tables.sql`). Online: it runs on an empty database
@@ -1227,6 +1240,24 @@ const MIGRATION_SOURCES: [MigrationSource; 28] = [
         exact_indexes: &[],
         retired_indexes: &[],
     },
+    // The migration changes no table, builds no index, publishes no reader
+    // and writes no row. It replaces horsies_command_result and
+    // horsies_rerun_command_result in place (CREATE OR REPLACE, same
+    // arguments and result). Online: a function replacement locks only
+    // catalog rows.
+    MigrationSource {
+        version: LATER_MIGRATION_FILES[27].0,
+        description: "command read waits for a found commit",
+        script: SqlScript::new(
+            "migration_1030_command_read_waits_for_a_found_commit",
+            LATER_MIGRATION_FILES[27].2,
+        ),
+        admitted_families: &[],
+        readers: ReaderPublication::NotPublished,
+        locking: MigrationLocking::Online,
+        exact_indexes: &[],
+        retired_indexes: &[],
+    },
 ];
 
 /// The text of the `Exclusive` migration of a fault harness build variant
@@ -1660,15 +1691,18 @@ static READ_BOOKKEEPING: TypedStatement = TypedStatement::new(
 );
 
 /// The bookkeeping rows at or below version `$1` (the newest version of
-/// this build's chain), oldest first, at most `$2`
-/// ([`CATALOG_ROW_LIMIT`]). Read only when the bookkeeping records a
-/// version above the chain ([`Classification::AboveChain`], and the schema
-/// probe of the monitoring app): the rows above it are not read.
-pub(crate) static READ_BOOKKEEPING_UP_TO: TypedStatement = TypedStatement::new(
-    "read_bookkeeping_up_to",
+/// this build's chain), and the rows above it that are recorded as failed,
+/// oldest first, at most `$2` ([`CATALOG_ROW_LIMIT`]). Read only when the
+/// bookkeeping records a version above the chain
+/// ([`Classification::AboveChain`], and the schema probe of the monitoring
+/// app). The rows above the chain that succeeded are not read. A chain has
+/// fewer rows than the limit, so the read holds every row of a chain and,
+/// after them, a failed row above it whenever one exists.
+pub(crate) static READ_CHAIN_ROWS_AND_LATER_FAILURES: TypedStatement = TypedStatement::new(
+    "read_chain_rows_and_later_failures",
     "SELECT m.version, m.success, m.checksum
      FROM horsies_migrations m
-     WHERE m.version <= $1
+     WHERE m.version <= $1 OR NOT m.success
      ORDER BY m.version
      LIMIT $2",
     &[ParameterType::Int8, ParameterType::Int8],
@@ -1870,10 +1904,11 @@ enum Classification {
     ChainCurrent { family: RecordedFamily },
     /// The newest bookkeeping row, `stored`, is above the newest version of
     /// this build's chain. The stored release line is read next, and on this
-    /// build's own line the rows at or below this build's newest version
-    /// ([`READ_BOOKKEEPING_UP_TO`]): they decide between
-    /// [`DatabaseState::Current`] with [`LaterMigrations::OfOwnLine`] and
-    /// [`SchemaRefusal::SchemaNewer`] ([`state_above_chain`]).
+    /// build's own line the rows at or below this build's newest version and
+    /// the failed rows above it ([`READ_CHAIN_ROWS_AND_LATER_FAILURES`]):
+    /// they decide between [`DatabaseState::Current`] with
+    /// [`LaterMigrations::OfOwnLine`], [`SchemaRefusal::SchemaNewer`] and
+    /// [`SchemaRefusal::MigrationIncomplete`] ([`state_above_chain`]).
     AboveChain { stored: i64, family: RecordedFamily },
 }
 
@@ -1884,12 +1919,13 @@ pub(crate) enum LaterMigrations {
     /// chain.
     NotRecorded,
     /// The bookkeeping records versions above this build's chain, up to
-    /// `newest`, and the stored release line is this build's line and does
-    /// not migrate ([`LaterMigrationsAdmission::OwnLine`]): they are
-    /// migrations of a later build of the same line. A
-    /// migration that keeps the line is `Online`, and the contract check
-    /// proves that two builds of one line share the contract, so this build
-    /// runs beside them. The install does not apply, change or check them.
+    /// `newest`, the stored release line is this build's line and does not
+    /// migrate ([`LaterMigrationsAdmission::OwnLine`]), and none of them is
+    /// recorded as failed: they are migrations of a later build of the same
+    /// line. A migration that keeps the line is `Online`, and the contract
+    /// check proves that two builds of one line share the contract, so this
+    /// build runs beside them. The install does not apply or change them,
+    /// and does not compare their checksums.
     OfOwnLine { newest: i64 },
 }
 
@@ -1962,7 +1998,8 @@ pub enum SchemaRefusal {
     /// recorded as succeeded with this build's checksum. A database at this
     /// build's line (`SETTLED` at it, or an advance requested from it) whose
     /// rows are its chain followed by later versions admits this build: the
-    /// later versions are migrations of a later build of the same line.
+    /// later versions are migrations of a later build of the same line. A
+    /// later version recorded as failed is [`Self::MigrationIncomplete`].
     #[error("database schema version {stored} is newer than this build supports ({own})")]
     SchemaNewer { stored: i64, own: i64 },
     /// The bookkeeping is not a start of this build's chain: it has no
@@ -1975,7 +2012,9 @@ pub enum SchemaRefusal {
         listed(&shipped_versions())
     )]
     ForeignMigrations { versions: Vec<i64> },
-    /// A bookkeeping row is recorded as failed.
+    /// A bookkeeping row is recorded as failed: a row of this build's chain,
+    /// or a row above it on a database that otherwise admits this build
+    /// beside the later migrations of its line ([`LaterMigrations::OfOwnLine`]).
     #[error("schema migration {version} is recorded as failed")]
     MigrationIncomplete { version: i64 },
     /// The name of an index that migration `version` declares (exact or
@@ -2384,25 +2423,73 @@ fn holds_exactly_the_chain(applied: &[AppliedMigration], chain: &[EmbeddedMigrat
         && first_broken_row(applied, chain).is_none()
 }
 
-/// Whether `rows` of [`READ_BOOKKEEPING_UP_TO`] are exactly the embedded
-/// chain, each recorded as succeeded with this build's checksum: the test
-/// of the schema probe of the monitoring app, the same as the install's
-/// ([`state_above_chain`]). Pure.
+/// What the rows of [`READ_CHAIN_ROWS_AND_LATER_FAILURES`] say about a
+/// database whose bookkeeping records versions above the chain of a build.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ChainBesideLaterRows {
+    /// The rows at or below the newest version of the chain are exactly the
+    /// chain, each recorded as succeeded with this build's checksum, and no
+    /// row above it is recorded as failed.
+    ChainWithNoFailedLater,
+    /// The rows at or below the newest version of the chain are not exactly
+    /// the chain.
+    NotTheChain,
+    /// The rows at or below the newest version of the chain are exactly the
+    /// chain, and a row above it is recorded as failed: `version` is the
+    /// oldest such row.
+    LaterMigrationFailed { version: i64 },
+}
+
+/// Classifies `applied`, the rows of [`READ_CHAIN_ROWS_AND_LATER_FAILURES`]
+/// in ascending version order, against `chain`: the rows at or below the
+/// newest version of `chain` must be exactly `chain`
+/// ([`holds_exactly_the_chain`]), and no row above it may be recorded as
+/// failed. Pure.
+fn chain_beside_later_rows(
+    applied: &[AppliedMigration],
+    chain: &[EmbeddedMigration],
+) -> ChainBesideLaterRows {
+    let own = newest_version(chain);
+    let (own_rows, later_rows): (Vec<AppliedMigration>, Vec<AppliedMigration>) =
+        applied.iter().cloned().partition(|row| row.version <= own);
+    match holds_exactly_the_chain(&own_rows, chain) {
+        false => ChainBesideLaterRows::NotTheChain,
+        true => match oldest_failed_version(&later_rows) {
+            Some(version) => ChainBesideLaterRows::LaterMigrationFailed { version },
+            None => ChainBesideLaterRows::ChainWithNoFailedLater,
+        },
+    }
+}
+
+/// The version of the first row of `rows` that is recorded as failed. Pure.
+fn oldest_failed_version(rows: &[AppliedMigration]) -> Option<i64> {
+    rows.iter().find_map(|row| match row.run {
+        RecordedRun::Failed => Some(row.version),
+        RecordedRun::Succeeded => None,
+    })
+}
+
+/// [`chain_beside_later_rows`] of `rows` of
+/// [`READ_CHAIN_ROWS_AND_LATER_FAILURES`] against the embedded chain: the
+/// test of the schema probe of the monitoring app, the same as the
+/// install's ([`state_above_chain`]). Pure.
 ///
 /// Errors: a row that does not decode.
 #[cfg(feature = "web")]
-pub(crate) fn rows_hold_the_embedded_chain(rows: &[Row]) -> Result<bool, RowDecodeError> {
-    let applied = applied_migrations_up_to(rows)?;
-    Ok(holds_exactly_the_chain(&applied, embedded_migrations()))
+pub(crate) fn rows_beside_the_embedded_chain(
+    rows: &[Row],
+) -> Result<ChainBesideLaterRows, RowDecodeError> {
+    let applied = applied_migrations_of_chain_read(rows)?;
+    Ok(chain_beside_later_rows(&applied, embedded_migrations()))
 }
 
-/// The rows of [`READ_BOOKKEEPING_UP_TO`] as applied migrations, in the
-/// order of the read. Pure.
+/// The rows of [`READ_CHAIN_ROWS_AND_LATER_FAILURES`] as applied
+/// migrations, in the order of the read. Pure.
 ///
 /// Errors: a row that does not decode.
-fn applied_migrations_up_to(rows: &[Row]) -> Result<Vec<AppliedMigration>, RowDecodeError> {
+fn applied_migrations_of_chain_read(rows: &[Row]) -> Result<Vec<AppliedMigration>, RowDecodeError> {
     rows.iter()
-        .map(|row| applied_migration(row, &READ_BOOKKEEPING_UP_TO))
+        .map(|row| applied_migration(row, &READ_CHAIN_ROWS_AND_LATER_FAILURES))
         .collect()
 }
 
@@ -3709,16 +3796,20 @@ async fn read_state(
 /// 1. one read of the stored release line ([`read_line_on`]);
 /// 2. when it is this build's line ([`RELEASE_LINE`]) and does not migrate
 ///    ([`later_migrations_admission`]), one read of the bookkeeping rows at
-///    or below the newest version of `chain` ([`READ_BOOKKEEPING_UP_TO`]);
-/// 3. when they are exactly `chain`, each recorded as succeeded with this
-///    build's checksum, one read of the history readers.
+///    or below the newest version of `chain` and of the failed rows above it
+///    ([`READ_CHAIN_ROWS_AND_LATER_FAILURES`]);
+/// 3. when the rows at or below it are exactly `chain`, each recorded as
+///    succeeded with this build's checksum, and no row above it is recorded
+///    as failed, one read of the history readers.
 ///
 /// Then the database is [`DatabaseState::Current`] with
 /// [`LaterMigrations::OfOwnLine`]: migrations of a later build of this
-/// build's line, which the install leaves as they are. Every other case is
-/// [`SchemaRefusal::SchemaNewer`], as for a database of another line. The
-/// rows above the chain are not read, so their count is not bounded by
-/// [`CATALOG_ROW_LIMIT`]. Changes nothing.
+/// build's line, which the install leaves as they are. A failed row above
+/// the chain is [`SchemaRefusal::MigrationIncomplete`] with the oldest
+/// failed version, as a build whose chain holds it answers. Every other
+/// case is [`SchemaRefusal::SchemaNewer`], as for a database of another
+/// line. The rows above the chain that succeeded are not read, so their
+/// count is not bounded by [`CATALOG_ROW_LIMIT`]. Changes nothing.
 ///
 /// Errors: `Statement` (every failure of the line read other than a
 /// missing function or table, and every failure of the other reads);
@@ -3740,19 +3831,24 @@ async fn state_above_chain(
         LaterMigrationsAdmission::OwnLine => {}
         LaterMigrationsAdmission::NotAdmitted => return Ok(newer),
     }
-    let own_rows = read_bookkeeping_up_to(connection, log, own, deadline).await?;
-    match holds_exactly_the_chain(&own_rows, chain) {
-        true => {}
-        false => return Ok(newer),
+    let rows = read_chain_rows_and_later_failures(connection, log, own, deadline).await?;
+    match chain_beside_later_rows(&rows, chain) {
+        ChainBesideLaterRows::ChainWithNoFailedLater => {}
+        ChainBesideLaterRows::NotTheChain => return Ok(newer),
+        ChainBesideLaterRows::LaterMigrationFailed { version } => {
+            return Ok(DatabaseState::Unsupported(
+                SchemaRefusal::MigrationIncomplete { version },
+            ));
+        }
     }
     tracing::info!(
         release_line = %RELEASE_LINE,
         own_version = own,
         stored_version = stored,
         "the database holds this build's migration chain (up to version {own}) and later \
-         migrations up to version {stored}, at release line {RELEASE_LINE}: they belong to a \
-         later build of this release line, and this build runs beside them without applying or \
-         checking them",
+         migrations up to version {stored}, none recorded as failed, at release line \
+         {RELEASE_LINE}: they belong to a later build of this release line, and this build runs \
+         beside them without applying or changing them",
     );
     Ok(DatabaseState::Current {
         family,
@@ -3761,11 +3857,13 @@ async fn state_above_chain(
     })
 }
 
-/// Reads the bookkeeping rows at or below version `up_to`, in ascending
-/// version order, at most [`CATALOG_ROW_LIMIT`] of them
-/// ([`READ_BOOKKEEPING_UP_TO`]). A chain is shorter than the limit, so a
-/// read of the limit is never taken for a chain. Changes nothing.
-async fn read_bookkeeping_up_to(
+/// Reads the bookkeeping rows at or below version `up_to` and the rows
+/// above it that are recorded as failed, in ascending version order, at
+/// most [`CATALOG_ROW_LIMIT`] of them
+/// ([`READ_CHAIN_ROWS_AND_LATER_FAILURES`]). A chain is shorter than the
+/// limit, so a read of the limit always holds the rows of a chain. Changes
+/// nothing.
+async fn read_chain_rows_and_later_failures(
     connection: &mut PooledConnection,
     log: StatementLog,
     up_to: i64,
@@ -3775,7 +3873,7 @@ async fn read_bookkeeping_up_to(
     let rows = query_on(
         connection,
         log,
-        &READ_BOOKKEEPING_UP_TO
+        &READ_CHAIN_ROWS_AND_LATER_FAILURES
             .bind()
             .value(&up_to)
             .value(&limit)
@@ -3783,7 +3881,7 @@ async fn read_bookkeeping_up_to(
         deadline,
     )
     .await?;
-    Ok(applied_migrations_up_to(&rows)?)
+    Ok(applied_migrations_of_chain_read(&rows)?)
 }
 
 /// Reads whether every history reader exists ([`READ_READERS_PUBLISHED`]).

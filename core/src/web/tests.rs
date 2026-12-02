@@ -1153,6 +1153,49 @@ async fn the_schema_probe_matches_beside_a_later_migration_of_the_build_s_line()
     );
 }
 
+/// A later build of this build's release line recorded one migration as
+/// failed (its bookkeeping row at the expected version plus one with
+/// `success` FALSE) and a migration after it as succeeded, and the line is
+/// settled at this build's line. The schema probe decides it as the schema
+/// install does: `MISMATCH` with the newest successful version and the line
+/// unread.
+#[tokio::test]
+async fn the_schema_probe_mismatches_beside_a_failed_later_migration_of_the_build_s_line() {
+    let pool = migrated_pool().await;
+    let expected = crate::expected_schema_version();
+    for (version, success) in [(expected + 1, false), (expected + 2, true)] {
+        sql::query(
+            "INSERT INTO horsies_migrations \
+                 (version, description, installed_on, success, checksum, execution_time) \
+             VALUES ($1, 'a later build of this line', now(), $2, '\\x00'::bytea, 0)",
+        )
+        .bind(version)
+        .bind(success)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let broker = Arc::new(PostgresBroker::from_test_url(
+        pool.url(),
+        crate::ClientFamily::Rust,
+    ));
+
+    let reading = probe_reading_of(&broker).await;
+    broker.close().await;
+
+    assert_eq!(
+        reading,
+        (
+            SchemaStatus {
+                state: SchemaState::Mismatch,
+                version: Some(expected + 2),
+                expected_version: expected,
+            },
+            WebLineVerdict::Unread,
+        )
+    );
+}
+
 #[tokio::test]
 async fn schema_probe_caches_successes_and_with_no_failure_hold_reads_again_after_a_failure() {
     let expected = crate::expected_schema_version();

@@ -1,7 +1,7 @@
 ---
 title: Database Schema
 section: shared
-summary: PostgreSQL tables for live tasks, the task-history archive, workflows, heartbeats, worker states, and schedules (migration chain 1000 to 1027).
+summary: PostgreSQL tables for live tasks, the task-history archive, workflows, heartbeats, worker states, and schedules (migration chain 1000 to 1030).
 related: [../../configuration/broker-config]
 tags: [internals, database, schema, PostgreSQL, task-history]
 ---
@@ -40,6 +40,7 @@ The schema is a chain of migrations. Each migration runs in its own transaction,
 | 1025 | `core/migrations/1025_advance_self_healing_validate.sql` | Validates the CHECK `horsies_release_line_advance_records` of 1024, in its own transaction |
 | 1026 | `core/migrations/1026_claim_local_taken.sql` | What is taken on the claiming worker, in the claim: `horsies_claim` takes `p_local_taken`, the slots or seats of each budget that are taken on the worker, and counts a budget as taken by the greater of it and the worker's rows in flight; `horsies_claim`, `horsies_claim_plan` and `horsies_claim_candidates` take `p_live_task_ids`, the tasks that a child of the worker runs or may still run, whose rows the pass neither plans nor takes |
 | 1027 | `core/migrations/1027_commit_waits_for_replication.sql` | Each answer that reports an earlier commit and writes no row commits with a wait for synchronous replication: `horsies_commit_waits_for_replication` (new) writes one WAL record, a transactional logical decoding message with the prefix `horsies`, which takes the transaction id. PostgreSQL waits for the synchronous standbys at a commit only when the transaction wrote WAL, and WAL is one sequence, so that wait covers the earlier commit. It is called by `horsies_terminalization_miss` and `horsies_cancel_task` (a task with no live row), `horsies_workflow_node_apply` (no phase-2 record), `horsies_enqueue_task` (a repeated send found in history), `horsies_insert_task_rows` (an id that a live row holds), `horsies_command_result` and `horsies_rerun_command_result` (every answer; both are `VOLATILE` now), `horsies_settle_first_line` (`LINE_RECORDED` before the lock), `horsies_workflow_pause` and `horsies_workflow_resume` (the refusal that reports the status) |
+| 1030 | `core/migrations/1030_command_read_waits_for_a_found_commit.sql` | `horsies_command_result` and `horsies_rerun_command_result` call `horsies_commit_waits_for_replication` only in the answers that found a commit (`ANSWER`, `TASK`), after the read that found it. `NOT_RECORDED` reports no commit: it takes no transaction id and writes no WAL. Both stay `VOLATILE`. Replaced in place, same arguments and results |
 
 The files of migration 1000:
 
@@ -81,8 +82,10 @@ enqueue, result wait, task info read, workflow start or scheduler start):
    and the rows up to this build's newest version are the whole chain with this build's checksums, the newer
    versions are migrations of a later build of the same line. A migration that keeps the line is `Online` and
    keeps the contract of the line, so an older build of the line starts beside it, as in step 3. The install does
-   not apply, change or check the newer migrations. Under any other stored line (no line, another line, an
-   advance from another line, or an advance that migrates), the database is refused as a newer version (step 5).
+   not apply or change the newer migrations, and does not compare their checksums. A newer migration recorded as
+   failed is refused as a migration recorded as failed (step 5), as the build that ships it refuses it. Under any
+   other stored line (no line, another line, an advance from another line, or an advance that migrates), the
+   database is refused as a newer version (step 5).
 5. Any other database is refused with `SCHEMA_INIT_FAILED`, and nothing is changed. The refusal names what the
    database holds: a horsies 0.x schema, `horsies_` tables with no bookkeeping, a newer version, a migration
    recorded as failed, a migration applied from another text (checksum), migration versions this build does not

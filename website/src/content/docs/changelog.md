@@ -13,6 +13,29 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
+- **Core: a command read that finds no answer and no task writes nothing
+  (migration 1030).** Migration 1027 made each answer of
+  `horsies_command_result` and `horsies_rerun_command_result` commit with a
+  wait for synchronous replication, `NOT_RECORDED` included. That answer
+  reports no commit, so it has nothing to wait for, yet each read of a
+  command id that no source holds took a transaction id, wrote one WAL
+  record and waited one round trip to the synchronous standby. Migration
+  1030 calls `horsies_commit_waits_for_replication()` only in the answers
+  that found a commit (`ANSWER` and `TASK`), after the read that found it.
+  `NOT_RECORDED` takes no transaction id and writes no WAL. Both functions
+  keep their arguments and results, and stay `VOLATILE`.
+- **An older build of a release line is refused beside a newer migration of
+  its line that is recorded as failed (Python, Rust, TypeScript).** The
+  schema install admitted an older build beside the newer migrations of its
+  line also when a bookkeeping row above the build's chain was recorded as
+  failed (`success` false), while the build that ships that migration
+  refuses the database. Now the install of the older build refuses it in
+  the same way: `schema migration N is recorded as failed`
+  (`MigrationIncomplete`), with the oldest failed version, and nothing
+  changes. The schema probe of the web UI applies the same rule when its
+  highest successful version is above the expected one, and answers
+  `MISMATCH`. `OBSERVE_ONLY` and `ASSUME_INITIALIZED` read no bookkeeping
+  row and do not change.
 - **An older build of a release line starts beside the newer migrations of
   its line (Python, Rust, TypeScript).** A release that keeps the release
   line may add `Online` migrations. A process of an older build of the same

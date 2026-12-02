@@ -20,6 +20,7 @@ use crate::broker::migrations::{
     ADVANCE_SELF_HEALING_MIGRATION_VERSION, ADVANCE_SELF_HEALING_VALIDATE_MIGRATION_VERSION,
     ATTEMPT_CANCELLED_MIGRATION_VERSION, BASELINE_MIGRATION_VERSION,
     CLAIM_GENERATION_BY_STATUS_MIGRATION_VERSION, CLAIM_LOCAL_TAKEN_MIGRATION_VERSION,
+    COMMAND_READ_WAITS_FOR_A_FOUND_COMMIT_MIGRATION_VERSION,
     COMMIT_WAITS_FOR_REPLICATION_MIGRATION_VERSION, HISTORY_LEAF_DETACHED_MIGRATION_VERSION,
     INSTALLATION_MIGRATION_VERSION, KEY_HORIZON_MIGRATION_VERSION,
     KEY_HORIZON_VALIDATE_MIGRATION_VERSION, LATER_MIGRATION_FILES,
@@ -524,6 +525,15 @@ const LATER_MIGRATION_OBJECTS: [MigrationObjects; LATER_MIGRATION_FILES.len()] =
         added_tables: &[],
         dropped_tables: &[],
         added_functions: &["horsies_commit_waits_for_replication"],
+        dropped_functions: &[],
+    },
+    // A command read waits for synchronous replication only when it found a
+    // commit: the two command reads are replaced in place under their names.
+    MigrationObjects {
+        version: COMMAND_READ_WAITS_FOR_A_FOUND_COMMIT_MIGRATION_VERSION,
+        added_tables: &[],
+        dropped_tables: &[],
+        added_functions: &[],
         dropped_functions: &[],
     },
 ];

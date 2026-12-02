@@ -140,7 +140,7 @@ probed (cached 60 s):
 <!-- members: SchemaState -->
 | State | Meaning | Reads | Actions |
 |---|---|---|---|
-| `MATCH` | stored == expected, or stored > expected where the stored release line is this build's line and does not migrate and the migrations up to expected are this build's chain (later migrations of its line) | served | allowed (policy permitting) |
+| `MATCH` | stored == expected, or stored > expected where the stored release line is this build's line and does not migrate and the migrations up to expected are this build's chain and none after it is recorded as failed (later migrations of its line) | served | allowed (policy permitting) |
 | `MISMATCH` | version differs, and not the later migrations of this build's line | served | 409 `SCHEMA_INCOMPATIBLE`, server-side |
 | `ABSENT` | a successful probe found no horsies schema | — | refused; the tool never initializes a database |
 | `ZERO_X` | a successful probe found a horsies 0.x schema (`horsies_schema_version` without `horsies_migrations`, or a version below 1000) | — | refused; the remedy is a new database, not a worker start |
