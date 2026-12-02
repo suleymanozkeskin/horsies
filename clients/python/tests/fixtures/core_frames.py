@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import json
 import struct
+import sys
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Final, Literal
 
@@ -372,3 +374,16 @@ def init_frame(
     )
     assert isinstance(frame, core.InitFrame), frame
     return frame
+
+
+def references_to(frames: Sequence[object], index: int) -> int:
+    """The references to ``frames[index]`` that a reader of the list sees:
+    the list, and the call of this function."""
+    return sys.getrefcount(frames[index])
+
+
+def references_of_a_frame_nobody_else_holds() -> int:
+    """What ``references_to`` gives for a frame that only its list holds.
+    A frame that a test passed to a child gives more once the child still
+    holds it."""
+    return references_to([run_frame(task_id=uuid.UUID(int=1))], 0)

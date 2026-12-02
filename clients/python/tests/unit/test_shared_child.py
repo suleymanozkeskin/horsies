@@ -14,6 +14,7 @@ import asyncio
 import concurrent.futures
 import contextlib
 import contextvars
+import functools
 import gc
 import json
 import logging
@@ -21,9 +22,11 @@ import socket
 import struct
 import threading
 import time
+import tracemalloc
 import uuid
 from collections.abc import Callable
-from typing import Any, Final, NoReturn
+from dataclasses import dataclass
+from typing import Any, Final, NoReturn, assert_never
 
 import pytest
 
@@ -71,6 +74,7 @@ from horsies.core.worker.run_return import (
     RunCancelled,
 )
 from horsies.core.worker.shared_child import (
+    FRAMES_PER_CHILD,
     FRAMES_PER_SEAT,
     FrameWithResult,
     FrameWriter,
@@ -84,6 +88,8 @@ from tests.fixtures.core_frames import (
     init_frame,
     isolated_cancel_frame,
     refusal,
+    references_of_a_frame_nobody_else_holds,
+    references_to,
     run_frame,
     shared_async_kind,
     shared_cancel_frame,
@@ -2220,3 +2226,297 @@ class TestBoundedResultFrame:
             rss=RssMb(1.0),
         )
         assert bounded_result_frame('x', frame) == frame
+
+
+RUN_FRAMES: Final = 4
+"""The run frames of the test of the idle loop."""
+
+RESULT_CHARS: Final = 4 * 1024 * 1024
+"""The characters of each large result of the memory test: one copy that
+the child keeps is 16 times ``HELD_BOUND_BYTES``."""
+
+RESULTS_AT_FIRST_READING: Final = 8
+"""The large results written before the first reading of the traced bytes."""
+
+RESULTS_AT_SECOND_READING: Final = 16
+"""The large results written before the second reading of the traced bytes."""
+
+HELD_BOUND_BYTES: Final = 256 * 1024
+"""The most traced bytes above the reading before the first large run that
+the child may hold once its result frames are written. What stays of each
+run is a few hundred bytes: its dispatch number, body end order and cancel
+state in the scripted seats, and its cancelled deadline timer in the loop.
+One kept result is ``RESULT_CHARS`` bytes."""
+
+FREED_WAIT_S: Final = 10.0
+"""The longest wait for the traced bytes to come back within
+``HELD_BOUND_BYTES`` after the test parent read a result frame: the writer
+thread returns from its write a moment after the last byte is read."""
+
+MEMORY_TEST_POLL_S: Final = 0.001
+"""The pause between two checks of the memory test."""
+
+READ_BUFFER_BYTES: Final = 64 * 1024
+"""The read buffer of the test parent, allocated once."""
+
+SHARED_RESULT_KIND: Final = 'shared_result'
+"""The ``kind`` of the metadata of a ``SharedResultFrame`` on the wire."""
+
+
+@dataclass(frozen=True, slots=True)
+class _StreamEnded:
+    """The child end of the socket closed between two frames."""
+
+
+@dataclass(frozen=True, slots=True)
+class _BrokenStream:
+    """The bytes from the child are not whole frames: ``reason``."""
+
+    reason: str
+
+
+class _ParentReader:
+    """The parent end of the socket of a test child. A thread of its own
+    reads the frames (``_HEADER``, the metadata, the body) and counts the
+    whole frames of each metadata ``kind``. Every read goes into one buffer
+    that is allocated once, so the reader keeps no frame. After a broken
+    stream it records the reason in ``broken`` and reads the rest without
+    counting, so the writer of the child never blocks."""
+
+    def __init__(self, sock: socket.socket) -> None:
+        self._sock = sock
+        self._buffer = memoryview(bytearray(READ_BUFFER_BYTES))
+        self._lock = threading.Lock()
+        self._counts: dict[str, int] = {}
+        self.broken: list[str] = []
+        self._thread = threading.Thread(
+            target=self._drain,
+            name='test-parent-reader',
+            daemon=True,
+        )
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def join(self, timeout_s: float) -> None:
+        """Wait for the end of the stream, at most ``timeout_s``."""
+        self._thread.join(timeout_s)
+        assert not self._thread.is_alive(), (
+            f'the test parent still reads {timeout_s} s after the child end closed'
+        )
+
+    def count(self, kind: str) -> int:
+        """The whole frames of ``kind`` read so far."""
+        with self._lock:
+            return self._counts.get(kind, 0)
+
+    def _drain(self) -> None:
+        try:
+            match self._count_frames():
+                case _StreamEnded():
+                    return
+                case _BrokenStream(reason=reason):
+                    self.broken.append(reason)
+                case _ as unreachable:
+                    assert_never(unreachable)
+            while self._sock.recv_into(self._buffer) > 0:
+                pass
+        except OSError as exc:
+            self.broken.append(f'the read of the parent end failed: {exc!r}')
+
+    def _count_frames(self) -> _StreamEnded | _BrokenStream:
+        """Count whole frames until the stream ends between two frames, or
+        until a frame is broken."""
+        while True:
+            got = self._read_exactly(_HEADER.size)
+            if got == 0:
+                return _StreamEnded()
+            if got < _HEADER.size:
+                return _BrokenStream(f'the stream ended after {got} bytes of a header')
+            meta_bytes, body_bytes = _HEADER.unpack_from(self._buffer)
+            if meta_bytes > READ_BUFFER_BYTES:
+                return _BrokenStream(
+                    f'a frame has {meta_bytes} metadata bytes, over the read buffer',
+                )
+            if self._read_exactly(meta_bytes) < meta_bytes:
+                return _BrokenStream('the stream ended inside the metadata of a frame')
+            kind = json.loads(self._buffer[:meta_bytes].tobytes())['kind']
+            if self._skip(body_bytes) < body_bytes:
+                return _BrokenStream(
+                    f'the stream ended inside the body of a {kind} frame',
+                )
+            with self._lock:
+                self._counts[kind] = self._counts.get(kind, 0) + 1
+
+    def _read_exactly(self, size: int) -> int:
+        """Read ``size`` bytes into the start of the buffer, fewer when the
+        stream ends first. Returns the bytes read."""
+        got = 0
+        while got < size:
+            read = self._sock.recv_into(self._buffer[got:size])
+            if read == 0:
+                return got
+            got += read
+        return got
+
+    def _skip(self, size: int) -> int:
+        """Read and drop ``size`` bytes, fewer when the stream ends first.
+        Returns the bytes read."""
+        skipped = 0
+        while skipped < size:
+            read = self._sock.recv_into(
+                self._buffer,
+                min(size - skipped, READ_BUFFER_BYTES),
+            )
+            if read == 0:
+                return skipped
+            skipped += read
+        return skipped
+
+
+async def _until_result_frames(reader: _ParentReader, count: int) -> None:
+    """Wait until the test parent has read ``count`` result frames, at most
+    ``RUN_TIMEOUT_S``."""
+    deadline = time.monotonic() + RUN_TIMEOUT_S
+    while reader.count(SHARED_RESULT_KIND) < count:
+        assert time.monotonic() < deadline, (
+            f'the test parent read {reader.count(SHARED_RESULT_KIND)} of {count} '
+            f'result frames in {RUN_TIMEOUT_S} s; broken stream: {reader.broken}'
+        )
+        await asyncio.sleep(MEMORY_TEST_POLL_S)
+
+
+async def _held_once_written(baseline: int) -> int:
+    """The traced bytes above ``baseline``, read with no ``gc.collect()``,
+    once they are within ``HELD_BOUND_BYTES``. Fails after ``FREED_WAIT_S``
+    with the bytes that the child still holds."""
+    deadline = time.monotonic() + FREED_WAIT_S
+    while True:
+        held = tracemalloc.get_traced_memory()[0] - baseline
+        if held <= HELD_BOUND_BYTES:
+            return held
+        assert time.monotonic() < deadline, (
+            f'the child holds {held} traced bytes above the reading before the '
+            f'first large run, {FREED_WAIT_S} s after its result frames were '
+            f'read; the bound is {HELD_BOUND_BYTES} bytes, one result is '
+            f'{RESULT_CHARS} bytes'
+        )
+        await asyncio.sleep(MEMORY_TEST_POLL_S)
+
+
+class TestAWrittenResultIsFreed:
+    """The child keeps no copy of a result once the frame of that result is
+    written to the parent."""
+
+    def test_results_written_one_after_another_leave_no_copy(
+        self,
+        exits: list[tuple[str, int]],
+    ) -> None:
+        """One seat runs ``RESULTS_AT_SECOND_READING`` tasks in a row, each
+        with a result of ``RESULT_CHARS`` characters. Each end takes the
+        real way to the parent: ``SeatLoop._send_end`` queues it on a
+        ``FrameWriter``, whose thread bounds the result and writes it with
+        ``_send_child_frame`` (the core encodes it) to a socket pair. A
+        thread of the test reads the parent end and counts the frames.
+
+        A small run comes first, so the one-time allocations of the path
+        come before the reading that the others are compared with. From that
+        reading on the cyclic collector is off, and nothing calls
+        ``gc.collect()``: reference counts alone must free each result.
+        After ``RESULTS_AT_FIRST_READING`` and after
+        ``RESULTS_AT_SECOND_READING`` result frames are read, the traced
+        bytes come back within ``HELD_BOUND_BYTES`` of that reading."""
+
+        async def large_result() -> str:
+            return 'x' * RESULT_CHARS
+
+        async def small_result() -> str:
+            return 'small'
+
+        seats = _ScriptedSeats({'large': large_result, 'small': small_result})
+        inbox = ParentFrameInbox()
+        parent_end, child_end = socket.socketpair()
+        reader = _ParentReader(parent_end)
+        writer = FrameWriter(
+            functools.partial(child_main._send_child_frame, child_end),
+            capacity=FRAMES_PER_SEAT + FRAMES_PER_CHILD,
+        )
+        readings: list[int] = []
+
+        async def scenario() -> None:
+            seat_loop = SeatLoop(1, EXECUTOR_THREADS, writer, _rss, CountedRuns())
+            seat_loop.install_marks()
+            serving = asyncio.ensure_future(seat_loop.serve(inbox, seats))
+            inbox.put(_frame(1, 'small'))
+            await _until_result_frames(reader, 1)
+            gc.disable()
+            baseline = tracemalloc.get_traced_memory()[0]
+            for written in range(1, RESULTS_AT_SECOND_READING + 1):
+                inbox.put(_frame(1 + written, 'large'))
+                await _until_result_frames(reader, 1 + written)
+                if written in (RESULTS_AT_FIRST_READING, RESULTS_AT_SECOND_READING):
+                    readings.append(await _held_once_written(baseline))
+            inbox.put(stop_frame())
+            await asyncio.wait_for(serving, RUN_TIMEOUT_S)
+
+        tracing = tracemalloc.is_tracing()
+        collecting = gc.isenabled()
+        if not tracing:
+            tracemalloc.start()
+        try:
+            assert writer.start().is_ok()
+            reader.start()
+            try:
+                asyncio.run(scenario())
+            finally:
+                try:
+                    writer.close(RUN_TIMEOUT_S)
+                    child_end.shutdown(socket.SHUT_WR)
+                    reader.join(RUN_TIMEOUT_S)
+                finally:
+                    parent_end.close()
+                    child_end.close()
+        finally:
+            if collecting:
+                gc.enable()
+            if not tracing:
+                tracemalloc.stop()
+
+        assert len(readings) == 2, readings
+        assert reader.broken == []
+        assert exits == []
+        assert seats.started == list(range(1, RESULTS_AT_SECOND_READING + 2))
+
+
+class TestARunFrameIsFreedOnceTaken:
+    """The loop of a shared async child keeps no run frame while it waits."""
+
+    def test_the_idle_loop_holds_none_of_the_frames_it_ran(self) -> None:
+        """``RUN_FRAMES`` frames run to their ends. Once the loop waits for
+        the next frame, each frame has only the reference of the list of the
+        test (``references_of_a_frame_nobody_else_holds``)."""
+        seat_loop, writer, _started = _seat_loop(1, {'small': _small_result})
+        inbox = ParentFrameInbox()
+        frames = [_frame(dispatch, 'small') for dispatch in range(1, RUN_FRAMES + 1)]
+        free = [references_of_a_frame_nobody_else_holds()] * RUN_FRAMES
+
+        async def scenario() -> list[int]:
+            serving = asyncio.ensure_future(seat_loop.serve(inbox))
+            for index in range(RUN_FRAMES):
+                inbox.put(frames[index])
+                await _until(lambda: len(_results(writer)) == index + 1)
+            await _until(lambda: _frame_references(frames) == free)
+            counts = _frame_references(frames)
+            inbox.put(stop_frame())
+            await asyncio.wait_for(serving, RUN_TIMEOUT_S)
+            return counts
+
+        assert asyncio.run(scenario()) == free
+
+
+def _frame_references(frames: list[core.SharedRunFrame]) -> list[int]:
+    return [references_to(frames, index) for index in range(len(frames))]
+
+
+async def _small_result() -> str:
+    return 'small'

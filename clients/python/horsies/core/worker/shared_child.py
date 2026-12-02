@@ -353,7 +353,8 @@ class FrameWriter:
     Once a result frame of a run that met the stopped core of the child is
     written, the thread ends the process (``end_shared_child_after_frame``): the
     worker has the release of a refused start, or the result of a body that
-    finished, first.
+    finished, first. The thread keeps no reference to a frame that it wrote:
+    a written result is freed before the thread waits for the next frame.
     """
 
     def __init__(self, write: Callable[[ChildFrame], None], capacity: int) -> None:
@@ -402,16 +403,24 @@ class FrameWriter:
         self._thread.join(timeout_s)
 
     def _run(self) -> None:
+        """Write each queued frame until the stop marker. ``item`` is the only
+        local that refers to a frame, and it is deleted after the write."""
         while True:
             item = self._queue.get()
             match item:
                 case _WriterStop():
                     return
-                case _ResultToWrite(task_name=task_name, frame=frame):
-                    self._write(bounded_result_frame(task_name, frame))
-                    _end_after_written(frame)
+                case _ResultToWrite():
+                    self._write_result(item)
                 case _:
                     self._write(item)
+            del item
+
+    def _write_result(self, item: _ResultToWrite) -> None:
+        """Bound, encode and write one frame with a result, then end the
+        child when its run met the stopped core (``_end_after_written``)."""
+        self._write(bounded_result_frame(item.task_name, item.frame))
+        _end_after_written(item.frame)
 
 
 def _end_after_written(frame: FrameWithResult) -> None:
@@ -658,6 +667,8 @@ class SeatLoop:
                     )
                 case _ as unreachable:
                     assert_never(unreachable)
+            # The loop waits for the next frame without the last one.
+            del frame
 
     def _start(self, frame: core.SharedRunFrame, started: StartedSeats) -> None:
         """Start the run of ``frame`` on a free seat, in a context with its

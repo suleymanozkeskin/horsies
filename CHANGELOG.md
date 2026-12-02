@@ -164,6 +164,16 @@ and there is no migration contract between pre-1.0 versions.
   `DATABASE_UNAVAILABLE` at that step, with the failure of the
   `ROLLBACK`. The settle that runs alone takes the same deadline.
 
+- **Python: an idle task child frees the last result it wrote and the last
+  run frame it took, in the isolated, the shared async and the shared thread
+  mode.** The writer thread of a shared child (async or thread) kept the last
+  result frame that it wrote until the frame of the next result, and the
+  loop of an isolated child kept the return of its last run until the next
+  run, so an idle child held its last result in memory, at its full size.
+  The serve loop of each mode, and the control thread that reads the parent
+  frames, also kept the last run frame that they took until the next one.
+  Each now drops the result after its write and the run frame after its run.
+
 - **Core: a first operation that meets an install in progress waits for
   it.** A first install holds the install lock from migration 1000, which
   creates `horsies_migrations`, to the transaction of its last migration,
