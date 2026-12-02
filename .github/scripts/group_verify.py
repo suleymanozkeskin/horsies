@@ -78,6 +78,16 @@ MAX_TIMEOUT = timedelta(minutes=60)
 READER_DRAIN_TIMEOUT = timedelta(seconds=30)
 ID_PATTERN = re.compile(r'[a-z0-9][a-z0-9_-]{0,62}')
 ENV_NAME_PATTERN = re.compile(r'[A-Z_][A-Z0-9_]{0,63}')
+# The name prefix of the test databases of the core, client and fault suites.
+# Each suite refuses a value that is not a lowercase identifier of at most 24
+# bytes that ends in `_`: the longest generated name then stays inside
+# PostgreSQL's 63-byte identifier limit. The plan refuses such an entry
+# before a job runs.
+TEST_DATABASE_PREFIX_ENV = 'HORSIES_TEST_DATABASE_PREFIX'
+MAX_TEST_DATABASE_PREFIX_BYTES = 24
+TEST_DATABASE_PREFIX_PATTERN = re.compile(
+    rf'[a-z][a-z0-9_]{{0,{MAX_TEST_DATABASE_PREFIX_BYTES - 2}}}_'
+)
 # The line cargo prints when a crate fails to build.
 CARGO_COMPILE_FAILURE_MARKER = 'error: could not compile `'
 EXPECT_FAIL = 'fail'
@@ -388,6 +398,19 @@ def _env(
                 CheckFileError(
                     subject,
                     f'env {name!r} must match {ENV_NAME_PATTERN.pattern} and hold a string',
+                )
+            )
+            continue
+        if (
+            name == TEST_DATABASE_PREFIX_ENV
+            and TEST_DATABASE_PREFIX_PATTERN.fullmatch(text) is None
+        ):
+            errors.append(
+                CheckFileError(
+                    subject,
+                    f'env {name}={text!r} must match '
+                    f'{TEST_DATABASE_PREFIX_PATTERN.pattern} (a lowercase identifier '
+                    f'of at most {MAX_TEST_DATABASE_PREFIX_BYTES} bytes that ends in _)',
                 )
             )
             continue

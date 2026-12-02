@@ -256,6 +256,44 @@ def test_an_invalid_entry_fails_the_plan(
             pytest.fail('the entry was accepted')
 
 
+def _with_database_prefix(prefix: str) -> str:
+    """VALID_FILE with `env` setting the test database prefix to `prefix`."""
+    return VALID_FILE + f'env = {{ HORSIES_TEST_DATABASE_PREFIX = "{prefix}" }}\n'
+
+
+@pytest.mark.parametrize(
+    'prefix',
+    [
+        'horsies_test_failedlater_',  # 25 bytes
+        'horsies_test',  # no `_` at the end
+        'Horsies_test_',  # an upper-case letter
+        '1horsies_test_',  # a digit first
+        'horsies-test_',  # a `-`
+        '',  # empty
+    ],
+)
+def test_a_test_database_prefix_outside_its_form_fails_the_plan(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], prefix: str
+) -> None:
+    check_file = tmp_path / 'checks.toml'
+    check_file.write_text(_with_database_prefix(prefix), encoding='utf-8')
+    assert group_verify.command_plan(check_file) == 1
+    printed = capsys.readouterr().out
+    assert f'entry 1 (guard-line): env HORSIES_TEST_DATABASE_PREFIX={prefix!r}' in printed
+
+
+def test_a_test_database_prefix_of_24_bytes_plans(tmp_path: Path) -> None:
+    prefix = 'horsies_test_abcdefghij_'
+    assert len(prefix.encode('utf-8')) == group_verify.MAX_TEST_DATABASE_PREFIX_BYTES
+    check_file = tmp_path / 'checks.toml'
+    check_file.write_text(_with_database_prefix(prefix), encoding='utf-8')
+    match group_verify.load_checks(check_file):
+        case Ok(value=[check]):
+            assert check.env == {'HORSIES_TEST_DATABASE_PREFIX': prefix}
+        case other:
+            pytest.fail(f'expected one planned check, got {other}')
+
+
 def test_a_repeated_id_fails_the_plan(tmp_path: Path) -> None:
     check_file = tmp_path / 'checks.toml'
     check_file.write_text(VALID_FILE + VALID_FILE, encoding='utf-8')

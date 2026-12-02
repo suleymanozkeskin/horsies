@@ -764,3 +764,15 @@ replace = '        SqlStateOf::ConnectionLost => (TxErrorKind::Driver, None),'
 command = 'cargo test --manifest-path faults/tier1/clients/rust/Cargo.toml --locked --lib -- caller_tx_tests::'
 expect = "fail"
 timeout_minutes = 50
+
+
+# ---- The revert-check plan refuses an entry whose test database prefix is outside its form ----
+
+[[check]]
+id = "revert-plan-test-database-prefix-form"
+file = ".github/scripts/group_verify.py"
+find = '            and TEST_DATABASE_PREFIX_PATTERN.fullmatch(text) is None'
+replace = '            and False'
+command = '''uvx --with pyyaml pytest .github/scripts/test_group_verify.py -q -k 'test_a_test_database_prefix_outside_its_form_fails_the_plan' '''
+expect = "fail"
+timeout_minutes = 10

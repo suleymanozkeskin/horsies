@@ -180,7 +180,7 @@ most 16 at the same time:
 | `command` | string | a bash command, run from the repository root with `-euo pipefail` |
 | `expect` | string | `"fail"` (the only accepted value) |
 | `timeout_minutes` | integer | optional; 1 to 60, default 40; applies to each of the two runs |
-| `env` | table | optional; at most 16 string variables for the command |
+| `env` | table | optional; at most 16 string variables for the command; `HORSIES_TEST_DATABASE_PREFIX` must match `[a-z][a-z0-9_]{0,22}_` (at most 24 bytes) |
 
 Example entry:
 
