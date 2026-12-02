@@ -384,7 +384,8 @@ def decide_l35_subcase(shared: L35SharedObservation, sub: L35SubcaseObservation)
         f'{sub.kind.value}: send {sub.send_started_at:.3f}-{sub.send_ended_at:.3f}, '
         f'requested_at={shared.requested_at:.3f}, migrating_at={shared.migrating_at:.3f} '
         f'(observed {shared.migrating_observed_at:.3f}), snapshot_at={sub.snapshot_at}, '
-        f'answer={sub.answer}/{sub.answer_code}, fence={sub.fence_answered}, commit={sub.committed_after}'
+        f'answer={None if sub.answer is None else sub.answer.value}/{sub.answer_code}, '
+        f'fence={sub.fence_answered}, commit={sub.committed_after}'
     )
     match sub.kind:
         case L35Kind.DRAIN_READ_COMMITTED:

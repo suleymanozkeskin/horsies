@@ -325,14 +325,18 @@ class LivenessRow:
 
 
 def read_liveness(db_url: str) -> tuple[LivenessRow, ...]:
-    """Every liveness row with its lock state (``pg_locks``). The columns of
-    the release line are read through ``to_jsonb``, so a schema before the
+    """Every liveness row with its lock state (``pg_locks``); none while the
+    table does not exist yet (a worker still installs its schema). The columns
+    of the release line are read through ``to_jsonb``, so a schema before the
     line (no such columns) reads as ``None``.
 
     Raises:
         psycopg.Error: connect or read failed.
     """
     with psycopg.connect(db_url, autocommit=True) as conn:
+        exists = conn.execute("SELECT to_regclass('horsies_worker_liveness') IS NOT NULL").fetchone()
+        if exists is None or not bool(exists[0]):
+            return ()
         rows = conn.execute(
             """
             SELECT wl.worker_id,
