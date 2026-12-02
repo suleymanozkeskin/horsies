@@ -8,6 +8,7 @@ schedule even if a defect wrote a non-deterministic task ID.
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Final
 
 from horsies import (
@@ -41,14 +42,14 @@ def build_l19_scheduler_app() -> Horsies:
             TaskSchedule(
                 name=L19_SCHEDULE_LATEST_NAME,
                 task_name=L19_SCHEDULE_LATEST_TASK,
-                pattern=IntervalSchedule(seconds=L19_SCHEDULE_INTERVAL_S),
+                pattern=IntervalSchedule(every=timedelta(seconds=L19_SCHEDULE_INTERVAL_S)),
                 kwargs={'label': L19_SCHEDULE_LATEST_NAME},
                 catch_up_missed=False,
             ),
             TaskSchedule(
                 name=L19_SCHEDULE_CATCHUP_NAME,
                 task_name=L19_SCHEDULE_CATCHUP_TASK,
-                pattern=IntervalSchedule(seconds=L19_SCHEDULE_INTERVAL_S),
+                pattern=IntervalSchedule(every=timedelta(seconds=L19_SCHEDULE_INTERVAL_S)),
                 kwargs={'label': L19_SCHEDULE_CATCHUP_NAME},
                 catch_up_missed=True,
                 max_catch_up_runs=L19_SCHEDULE_MAX_CATCHUP_RUNS,

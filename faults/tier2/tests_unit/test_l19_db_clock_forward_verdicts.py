@@ -6,16 +6,29 @@ import importlib.util
 import re
 import stat
 import sys
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from uuid import UUID
+
+from horsies import IntervalSchedule
+from horsies.monitoring import (
+    AttemptPhasesNotCapturedInfo,
+    TaskAttemptDetail,
+    TaskDetail,
+    TaskRowInfo,
+)
 
 from faults.runner.manifest import Ok, Requirement, RunnerKind, load_manifest
 from faults.runner.resolve import _extract_fault_row_markers
 from faults.tier1.app.config import WORKER_ISOLATED_COUNT, load_profile_timing
 from faults.tier1.harness.docker_ctl import ChildProcState
 from faults.tier1.harness.report import Verdict
+from faults.tier2.app.l19_scheduler_instance import (
+    L19_SCHEDULE_CATCHUP_NAME,
+    L19_SCHEDULE_LATEST_NAME,
+    build_l19_scheduler_app,
+)
 from faults.tier2.harness.faketime import (
     L19_SCHEDULE_INTERVAL_S,
     ChildGoneTracker,
@@ -415,26 +428,71 @@ def test_child_gone_tracker_and_recovery_scraper() -> None:
     err_res = scrape_recovery_totals(_FakeMetrics(w_txt), _FakeMetrics(OSError('down')), include_reaper=True)  # type: ignore[arg-type]
     assert isinstance(err_res, RecoveryTotalsScrapeFailed) and 'reaper' in err_res.error
 
-    # task_attempt_finished_epoch reads attempt 1 finished_at from TaskDetail.
+    # task_attempt_finished_epoch reads attempt 1 finished_at from real TaskDetail.
     ts = datetime(2026, 12, 2, 12, 0, 0, tzinfo=timezone.utc)
+    tid = UUID('22222222-2222-4222-8222-222222222222')
 
-    @dataclass
-    class _Att:
-        attempt: int
-        finished_at: datetime | None
+    def _real_task_detail(
+        *,
+        attempt_finished_at: datetime | None,
+        row_failed_at: datetime | None,
+    ) -> TaskDetail:
+        return TaskDetail(
+            task_row=TaskRowInfo(
+                task_id=tid,
+                status='FAILED',
+                error_code='WORKER_CRASHED',
+                failed_reason='stale running recovery',
+                retry_count=0,
+                max_retries=0,
+                enqueued_at=ts,
+                started_at=ts,
+                completed_at=None,
+                failed_at=row_failed_at,
+                queue_seconds=0.0,
+                execution_seconds=1.0,
+                worker_hostname='worker-1',
+                good_until=None,
+                execution=None,
+                trace_id=None,
+            ),
+            task_name='fault_l18_kill_at_once',
+            queue='default',
+            priority=100,
+            is_workflow_task=False,
+            error_category='operational',
+            attempts=[
+                TaskAttemptDetail(
+                    attempt=1,
+                    outcome='FAILED',
+                    will_retry=False,
+                    error_code='WORKER_CRASHED',
+                    error_message='stale running recovery',
+                    failed_reason='stale running recovery',
+                    worker_hostname='worker-1',
+                    started_at=ts,
+                    finished_at=attempt_finished_at,
+                    phases=AttemptPhasesNotCapturedInfo(),
+                ),
+            ],
+            workflow_id=None,
+            workflow_node_index=None,
+        )
 
-    @dataclass
-    class _Row:
-        failed_at: datetime | None
-        completed_at: datetime | None
-
-    @dataclass
-    class _Det:
-        attempts: list[Any]
-        task_row: _Row
-
-    assert task_attempt_finished_epoch(_Det([_Att(1, ts)], _Row(None, None)), attempt=1) == ts.timestamp()
-    assert task_attempt_finished_epoch(_Det([_Att(1, None)], _Row(ts, None)), attempt=1) == ts.timestamp()
+    assert (
+        task_attempt_finished_epoch(
+            _real_task_detail(attempt_finished_at=ts, row_failed_at=None),
+            attempt=1,
+        )
+        == ts.timestamp()
+    )
+    assert (
+        task_attempt_finished_epoch(
+            _real_task_detail(attempt_finished_at=None, row_failed_at=ts),
+            attempt=1,
+        )
+        == ts.timestamp()
+    )
 
 
 def test_faketime_helpers_and_slot_audit(tmp_path: Path) -> None:
@@ -538,3 +596,24 @@ def test_l19_dockerfile_compose_manifest_plan_and_readme_contracts() -> None:
     for row_id in expected_cells:
         assert row_id in readme_text
     assert 'tier2/harness/faketime.py' in readme_text
+
+
+def test_l19_scheduler_app_and_test_module_validate_against_real_horsies() -> None:
+    sched_app = build_l19_scheduler_app()
+    report = sched_app.check(live=False)
+    assert not report.refusals, report.format_diagnostic()
+    assert sched_app.config.schedule is not None
+    schedules = {s.name: s for s in sched_app.config.schedule.schedules}
+    assert set(schedules.keys()) == {L19_SCHEDULE_LATEST_NAME, L19_SCHEDULE_CATCHUP_NAME}
+    latest = schedules[L19_SCHEDULE_LATEST_NAME]
+    catchup = schedules[L19_SCHEDULE_CATCHUP_NAME]
+    assert isinstance(latest.pattern, IntervalSchedule)
+    assert latest.pattern.every == timedelta(seconds=L19_SCHEDULE_INTERVAL_S)
+    assert latest.catch_up_missed is False
+    assert isinstance(catchup.pattern, IntervalSchedule)
+    assert catchup.pattern.every == timedelta(seconds=L19_SCHEDULE_INTERVAL_S)
+    assert catchup.catch_up_missed is True
+
+    import faults.tier2.tests.test_l19_db_clock_forward as l19_test_mod
+
+    assert callable(l19_test_mod.test_l19_db_clock_forward)
