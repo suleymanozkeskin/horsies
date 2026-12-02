@@ -873,3 +873,43 @@ find = '    end_epoch = bracket.pre_epoch + bracket.offset_s - bracket.interval_
 replace = '    end_epoch = bracket.post_epoch - bracket.interval_s'
 command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier2/tests_unit/test_l19_db_clock_forward_verdicts.py::test_gap_window_excludes_a_legitimate_latest_only_slot_that_lags_the_jumped_clock -q'
 expect = "fail"
+
+[[check]]
+id = "l26-held-ends-read-the-reaper-endpoint"
+file = "faults/tier2/tests/test_l26_frozen_old_primary.py"
+find = '''reaper = _read_held_ends(reaper_client, endpoint='reaper')'''
+replace = '''reaper = 0'''
+command = '''uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier2/tests_unit/test_l26_frozen_primary_verdicts.py -k "scrape_held_ends_sample" -q'''
+expect = "fail"
+
+[[check]]
+id = "l26-held-ends-sum-counts-both-containers"
+file = "faults/tier2/harness/verdicts.py"
+find = '''return self.worker_held_ends + self.reaper_held_ends'''
+replace = '''return self.worker_held_ends'''
+command = '''uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier2/tests_unit/test_l26_frozen_primary_verdicts.py -k "held_through_pause_counts_worker_and_reaper or green_fast_inconclusive" -q'''
+expect = "fail"
+
+[[check]]
+id = "l26-held-ends-judged-only-after-due"
+file = "faults/tier2/harness/verdicts.py"
+find = '''sample.started_s >= due_s'''
+replace = '''sample.started_s >= 0.0'''
+command = '''uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier2/tests_unit/test_l26_frozen_primary_verdicts.py -k "not_sampled_after_due or held_through_pause_counts" -q'''
+expect = "fail"
+
+[[check]]
+id = "l26-held-ends-due-follows-marker-end"
+file = "faults/tier2/harness/verdicts.py"
+find = '''L26_FINALIZING_MARKER_END_S + L26_HELD_END_REPORT_SLACK_S'''
+replace = '''L26_HELD_END_REPORT_SLACK_S'''
+command = '''uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier2/tests_unit/test_l26_frozen_primary_verdicts.py -k "held_ends_due_follows_finalizing_marker_end or derive_l26_frozen_primary_bounds_both_profiles" -q'''
+expect = "fail"
+
+[[check]]
+id = "l26-unproven-held-ends-block-the-verdict"
+file = "faults/tier2/harness/verdicts.py"
+find = '''if obs.held_ends_reachable_below_tolerance and not _l26_held_ends_proven('''
+replace = '''if False and not _l26_held_ends_proven('''
+command = '''uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier2/tests_unit/test_l26_frozen_primary_verdicts.py -k "inconclusive_before_red" -q'''
+expect = "fail"
