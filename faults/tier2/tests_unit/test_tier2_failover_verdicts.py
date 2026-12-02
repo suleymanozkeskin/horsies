@@ -45,19 +45,23 @@ from faults.tier2.harness.verdicts import (
     SYNC_MIN_ACK_WAIT_S,
     SYNC_REPL_LATENCY_MS,
     AsyncControlObservation,
+    L24DeadlineBelowRttObservation,
     L24Observation,
     L25Observation,
     L25TerminalOrder,
     SyncCommitBurstObservation,
     Tier2VerdictReason,
     classify_l25_terminal_order,
+    decide_l24_deadline_below_rtt_verdict,
     decide_l24_no_loss_verdict,
     decide_l24_owner_gone_verdict,
     decide_l24_regain_verdict,
     decide_l25_no_loss_verdict,
     decide_l25_past_bound_verdict,
+    derive_l24_deadline_below_rtt_bounds,
     derive_l24_outage_window,
     derive_l25_outage_window,
+    derive_sync_repl_latency_bounds,
     evaluate_l25_owner_gone_bounds,
     is_primary_fence_intact,
     is_task_completed_before_restore,
@@ -382,6 +386,37 @@ def test_bound_derivations_fence_and_l25_order_helpers() -> None:
         w25 = derive_l25_outage_window(timing)
         assert w25.exit_lower_bound_s < w25.regain_bound_s < w25.exit_upper_bound_s < w25.nominal_outage_s
         assert w25.exit_wait_cutoff_s >= w25.nominal_outage_s
+
+    fast_repl = derive_sync_repl_latency_bounds(FAST_TIMING)
+    assert fast_repl.end_write_deadline_ms == 1_000
+    assert fast_repl.repl_latency_ms == 650
+    assert fast_repl.repl_latency_s == 0.65
+    assert fast_repl.min_sync_ack_wait_s == 0.52
+    assert fast_repl.max_async_ack_wait_s == 0.312
+    assert fast_repl.repl_latency_ms < fast_repl.end_write_deadline_ms
+
+    def_repl = derive_sync_repl_latency_bounds(DEFAULT_BOUNDS_TIMING)
+    assert def_repl.end_write_deadline_ms == 30_000
+    assert def_repl.repl_latency_ms == 2_500
+    assert def_repl.repl_latency_s == 2.5
+    assert def_repl.min_sync_ack_wait_s == 2.0
+    assert def_repl.max_async_ack_wait_s == 1.2
+    assert def_repl.repl_latency_ms < def_repl.end_write_deadline_ms
+
+    with pytest.raises(ValueError, match='SYNC_REPL_LATENCY_MIN_MS'):
+        derive_sync_repl_latency_bounds(replace(FAST_TIMING, runner_heartbeat_interval_ms=500))
+
+    fast_drtt = derive_l24_deadline_below_rtt_bounds(FAST_TIMING)
+    assert fast_drtt.end_write_deadline_ms == 1_000
+    assert fast_drtt.repl_latency_ms == 3_500
+    assert fast_drtt.observe_after_syncrep_s == 2.1
+    assert fast_drtt.end_write_deadline_s < fast_drtt.observe_after_syncrep_s < fast_drtt.repl_latency_s
+
+    def_drtt = derive_l24_deadline_below_rtt_bounds(DEFAULT_BOUNDS_TIMING)
+    assert def_drtt.end_write_deadline_ms == 30_000
+    assert def_drtt.repl_latency_ms == 32_500
+    assert def_drtt.observe_after_syncrep_s == 31.1
+    assert def_drtt.end_write_deadline_s < def_drtt.observe_after_syncrep_s < def_drtt.repl_latency_s
 
     stopped_1 = ContainerState(
         container_id='c1', name='pg-primary', hostname='h1', status='exited',
@@ -823,6 +858,131 @@ def test_decide_l25_no_loss_inconclusive_and_red_paths() -> None:
 
 
 # --------------------------------------------------------------------------- #
+# L24-deadline-below-rtt verdict tests (D > profile end-write deadline)
+# --------------------------------------------------------------------------- #
+
+
+def _clean_l24_deadline_below_rtt_obs() -> L24DeadlineBelowRttObservation:
+    return L24DeadlineBelowRttObservation(
+        setup_failed=False,
+        post_fault_error=None,
+        pre_sync_primary_ready=True,
+        end_write_deadline_ms=1_000,
+        repl_latency_ms=3_500,
+        repl_latency_toxic_verified=True,
+        syncrep_wait_observed=True,
+        elapsed_syncrep_to_kill_s=2.15,
+        metrics_scraped_pre_kill=True,
+        finalize_retries_delta=1,
+        held_ends_pre_kill=1,
+        ack_before_kill=False,
+        primary_killed_fenced=True,
+        primary_remained_fenced=True,
+        standby_promoted_new_timeline=True,
+        pre_primary_timeline=1,
+        post_standby_timeline=2,
+        pre_repoint_completed=False,
+        proxy_repoint_verified=True,
+        worker_alive_zero_restarts=True,
+        final_completed=True,
+        final_result_exact=True,
+        final_attempt_count=1,
+        final_recorded_by_recovery=False,
+        ack_after_promotion=True,
+    )
+
+
+def test_decide_l24_deadline_below_rtt_verdict_all_paths() -> None:
+    clean = _clean_l24_deadline_below_rtt_obs()
+    green = decide_l24_deadline_below_rtt_verdict(clean)
+    assert green.verdict is Verdict.GREEN
+    assert green.reason == Tier2VerdictReason.ALL_CHECKS_PASSED.value
+    assert green.fault_proof is not None and 'deadline=1000ms<repl_D=3500ms' in green.fault_proof
+
+    # default-bounds shape also GREEN.
+    green_def = decide_l24_deadline_below_rtt_verdict(
+        replace(clean, end_write_deadline_ms=30_000, repl_latency_ms=32_500, elapsed_syncrep_to_kill_s=31.15),
+    )
+    assert green_def.verdict is Verdict.GREEN
+
+    # SETUP_FAILED precedence.
+    sf = decide_l24_deadline_below_rtt_verdict(replace(clean, setup_failed=True, ack_before_kill=True))
+    assert sf.verdict is Verdict.SETUP_FAILED
+    assert sf.reason == Tier2VerdictReason.SETUP_FAILED.value
+
+    # Pre-failover and failover-mechanics INCONCLUSIVE gates (even paired with ack_before_kill=True).
+    for overrides, expected_reason in (
+        ({'pre_sync_primary_ready': False}, Tier2VerdictReason.SYNC_PRECONDITION_NOT_MET.value),
+        ({'repl_latency_toxic_verified': False}, Tier2VerdictReason.SYNC_BURST_NOT_PROVEN.value),
+        ({'repl_latency_ms': 1_000}, Tier2VerdictReason.SYNC_BURST_NOT_PROVEN.value),
+        ({'syncrep_wait_observed': False}, Tier2VerdictReason.SYNC_BURST_NOT_PROVEN.value),
+        ({'primary_killed_fenced': False}, Tier2VerdictReason.PRIMARY_FENCE_BROKEN.value),
+        ({'primary_remained_fenced': False}, Tier2VerdictReason.PRIMARY_FENCE_BROKEN.value),
+        ({'standby_promoted_new_timeline': False}, Tier2VerdictReason.STANDBY_PROMOTION_NOT_PROVEN.value),
+        ({'post_fault_error': 'RuntimeError: broken pipe'}, Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value),
+    ):
+        res = decide_l24_deadline_below_rtt_verdict(replace(clean, ack_before_kill=True, **overrides))
+        assert res.verdict is Verdict.INCONCLUSIVE, overrides
+        assert res.reason == expected_reason
+        assert res.fault_proof is None
+
+    # Primary durability defect: AttemptRecordCompleted emitted before primary SIGKILL while
+    # promoted standby is missing the end -> RED even if buggy worker dropped held_ends to 0 and
+    # even without finalize_retries_delta / elapsed check.
+    acked_and_lost = decide_l24_deadline_below_rtt_verdict(
+        replace(
+            clean,
+            ack_before_kill=True,
+            pre_repoint_completed=False,
+            held_ends_pre_kill=0,
+            finalize_retries_delta=0,
+            final_completed=False,
+        ),
+    )
+    assert acked_and_lost.verdict is Verdict.RED
+    assert acked_and_lost.reason == Tier2VerdictReason.PRODUCT_DEFECT.value
+    assert acked_and_lost.fault_proof is not None and 'ack_before_kill=True' in acked_and_lost.fault_proof
+
+    # WAL already reached standby before SIGKILL -> INCONCLUSIVE (un-replicated kill not proven).
+    for ack_flag in (False, True):
+        arrived = decide_l24_deadline_below_rtt_verdict(
+            replace(clean, ack_before_kill=ack_flag, pre_repoint_completed=True),
+        )
+        assert arrived.verdict is Verdict.INCONCLUSIVE
+        assert arrived.reason == Tier2VerdictReason.SYNC_BURST_NOT_PROVEN.value
+
+    # Post-kill fault-proof INCONCLUSIVE gates take strict precedence over post-promotion RED.
+    for overrides, expected_reason in (
+        ({'elapsed_syncrep_to_kill_s': None}, Tier2VerdictReason.SYNC_BURST_NOT_PROVEN.value),
+        ({'elapsed_syncrep_to_kill_s': 0.0}, Tier2VerdictReason.SYNC_BURST_NOT_PROVEN.value),
+        ({'elapsed_syncrep_to_kill_s': 3.5}, Tier2VerdictReason.SYNC_BURST_NOT_PROVEN.value),
+        ({'metrics_scraped_pre_kill': False}, Tier2VerdictReason.SYNC_BURST_NOT_PROVEN.value),
+        ({'finalize_retries_delta': 0}, Tier2VerdictReason.SYNC_BURST_NOT_PROVEN.value),
+        ({'proxy_repoint_verified': False}, Tier2VerdictReason.PROXY_TRANSITION_NOT_PROVEN.value),
+    ):
+        res = decide_l24_deadline_below_rtt_verdict(replace(clean, final_completed=False, **overrides))
+        assert res.verdict is Verdict.INCONCLUSIVE, overrides
+        assert res.reason == expected_reason
+        assert res.fault_proof is None
+
+    # Post-promotion RED paths when fault held cleanly.
+    for overrides in (
+        {'held_ends_pre_kill': 0},
+        {'worker_alive_zero_restarts': False},
+        {'final_completed': False},
+        {'final_result_exact': False},
+        {'final_attempt_count': 0},
+        {'final_attempt_count': 2},
+        {'final_recorded_by_recovery': True},
+        {'ack_after_promotion': False},
+    ):
+        res = decide_l24_deadline_below_rtt_verdict(replace(clean, **overrides))
+        assert res.verdict is Verdict.RED, overrides
+        assert res.reason == Tier2VerdictReason.PRODUCT_DEFECT.value
+        assert res.fault_proof
+
+
+# --------------------------------------------------------------------------- #
 # Promotion (WAL-file timeline, no CHECKPOINT), timeouts, repoint read-back, hooks, teardown
 # --------------------------------------------------------------------------- #
 
@@ -899,6 +1059,56 @@ def test_promote_standby_reads_walfile_timeline_without_checkpoint_and_timeout_p
     monkeypatch.setattr(repl_mod, 'fetch_sync_replication_snapshot', lambda _url: not_ready)
     with pytest.raises(TimeoutError, match='did not reach streaming\\+sync'):
         repl_mod.wait_sync_standby_ready('postgresql://primary/test', timeout_s=0.02, poll_s=0.01)
+
+    # has_sync_rep_waiter_matching queries pg_stat_activity for wait_event='SyncRep' + LIKE pattern.
+    seen_queries: list[tuple[str, object]] = []
+
+    class _PatternCursor:
+        def __init__(self, row: tuple[object, ...] | None) -> None:
+            self._row = row
+
+        def __enter__(self) -> _PatternCursor:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def execute(self, sql: str, params: object = None) -> None:
+            seen_queries.append((sql, params))
+
+        def fetchone(self) -> tuple[object, ...] | None:
+            return self._row
+
+    class _PatternConn:
+        def __init__(self, row: tuple[object, ...] | None) -> None:
+            self._row = row
+
+        def __enter__(self) -> _PatternConn:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def cursor(self) -> _PatternCursor:
+            return _PatternCursor(self._row)
+
+    rows_iter = iter([(1,), (0,)])
+    monkeypatch.setattr(
+        repl_mod.psycopg,
+        'connect',
+        lambda *_a, **_kw: _PatternConn(next(rows_iter)),
+    )
+    assert repl_mod.has_sync_rep_waiter_matching(
+        'postgresql://primary/test',
+        query_substring='horsies_complete_tasks_fused',
+    ) is True
+    assert repl_mod.has_sync_rep_waiter_matching(
+        'postgresql://primary/test',
+        query_substring='horsies_complete_tasks_fused',
+    ) is False
+    assert len(seen_queries) == 2
+    assert "wait_event = 'SyncRep'" in seen_queries[0][0]
+    assert seen_queries[0][1] == ('%horsies_complete_tasks_fused%',)
 
 
 def test_repoint_readback_hook_inconclusive_harness_check_error_and_session_teardown(
@@ -1071,21 +1281,66 @@ def test_tier2_compose_workflow_manifest_and_readme_contracts() -> None:
     wf_path = REPO_ROOT / '.github' / 'workflows' / 'group-verify.yml'
     if wf_path.is_file():
         wf_text = wf_path.read_text(encoding='utf-8')
-        assert 'fault_tier2_rows:' in wf_text
-        assert 'fault_tier2_profile:' in wf_text
-        assert 'fault_tier2_assert_all_green:' in wf_text
-        assert 'only_fault_tier2:' in wf_text
-        assert 'only_fault_tier2=true requires a non-empty fault_tier2_rows input' in wf_text
-        assert 'runs-on: ubuntu-24.04' in wf_text
-        assert 'timeout-minutes: 60' in wf_text
-        assert 'docker compose -f faults/tier2/compose.yaml down -v --remove-orphans' in wf_text
+        assert 'fault_tier2_rows:' not in wf_text
+        assert 'only_fault_tier2:' not in wf_text
+        assert 'fault-plan:' in wf_text
+        assert 'fault-collect-tier2' in wf_text
+        assert 'if [ "${FAULT_TIER}" = "tier2" ]; then' in wf_text
+        assert 'docker compose -f "${compose_file}" up -d pg-primary toxiproxy pg-standby' in wf_text
+        assert 'group_verify.py fault-judge' in wf_text
 
-    expected_ids = {'L24-no-loss', 'L24-regain', 'L24-owner-gone', 'L25-no-loss', 'L25-past-bound'}
+    script_path = REPO_ROOT / '.github' / 'scripts' / 'group_verify.py'
+    if script_path.is_file():
+        import importlib.util
+        import sys
+
+        mod_name = '_group_verify_contract'
+        spec = importlib.util.spec_from_file_location(mod_name, script_path)
+        assert spec is not None and spec.loader is not None
+        gv_mod = importlib.util.module_from_spec(spec)
+        sys.modules[mod_name] = gv_mod
+        try:
+            spec.loader.exec_module(gv_mod)
+            planned = gv_mod.plan_fault_rows(
+                REPO_ROOT,
+                'tier2',
+                gv_mod.FaultProfileChoice.BOTH,
+            )
+            assert isinstance(planned, gv_mod.Ok), planned
+            entries = planned.value.entries
+            assert len(entries) == 2
+            assert {e.profile for e in entries} == {
+                gv_mod.FaultProfile.FAST,
+                gv_mod.FaultProfile.DEFAULT_BOUNDS,
+            }
+            for entry in entries:
+                assert entry.tier is gv_mod.FaultTier.TIER2
+                assert entry.targets == ('faults/tier2/tests/test_l24_l25_sync_failover.py',)
+                assert set(entry.rows) == {
+                    'L24-no-loss',
+                    'L24-deadline-below-rtt',
+                    'L24-regain',
+                    'L24-owner-gone',
+                    'L25-no-loss',
+                    'L25-past-bound',
+                }
+                assert set(entry.default_bounds_rows) == {'L24-owner-gone', 'L24-regain'}
+        finally:
+            sys.modules.pop(mod_name, None)
+
+    expected_ids = {
+        'L24-no-loss',
+        'L24-deadline-below-rtt',
+        'L24-regain',
+        'L24-owner-gone',
+        'L25-no-loss',
+        'L25-past-bound',
+    }
     loaded = load_manifest(REPO_ROOT / 'faults' / 'manifest.toml')
     assert isinstance(loaded, Ok), loaded
     tier2_entries = [e for e in loaded.value.entries if e.id in expected_ids]
     assert {e.id for e in tier2_entries} == expected_ids
-    assert len(tier2_entries) == 5
+    assert len(tier2_entries) == 6
     default_bounds_only = {'L24-regain', 'L24-owner-gone'}
     for entry in tier2_entries:
         assert entry.runner is RunnerKind.HARNESS_ROW
@@ -1108,6 +1363,8 @@ def test_tier2_compose_workflow_manifest_and_readme_contracts() -> None:
     assert 'fetch_sync_replication_snapshot' in readme_text
     assert 'fetch_node_role_and_timeline' in readme_text
     assert 'fetch_worker_liveness_rows' in readme_text
+    assert 'has_sync_rep_waiter_matching' in readme_text
+    assert 'L24-deadline-below-rtt' in readme_text
     assert 'read_sync_replication_snapshot' not in readme_text
     assert 'replacement worker resumes cleanly' not in readme_text
     assert 'fresh `reaper`' not in readme_text
