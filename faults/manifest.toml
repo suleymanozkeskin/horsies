@@ -3169,11 +3169,15 @@ note = "Linux Docker host (Docker socket); sync PG16 failover past exit_upper_bo
 cell = "sync-replication-no-loss/frozen-old-primary"
 guarantee = "sync-replication-no-loss"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L26"
-requires = ["docker-toxiproxy"]
+# Requires default-bounds: on fast, outage_tolerance (8 s) <= FINALIZING_MARKER_BOUND (10 s)
+# and <= regain_overhead (17 s), so held ends cannot reach the parent during the pause inside T
+# and the row reports INCONCLUSIVE with profile_cannot_prove_held_ends_below_tolerance when healthy
+# (while still returning RED for any product defect).
+requires = ["docker-tier2", "profile=default-bounds"]
 kind = "ROW"
-note = "Planned fault row L26 (gha host) not built yet"
+note = "Linux Docker host (Docker socket); docker pause sync PG16 primary (TCP kept alive) and promote pg-standby while old primary stays paused until cleanup: proves isolated single-connection producer probe (pool_pre_ping=False) ends within [P - 0.25s, P + WORST_END_AFTER_DEADLINE + 2s] with typed CoreServerError(57014) or CoreConnectionError and discards the dead connection before repoint (second probe ends within [P - 0.25s, P + CANCEL_GRACE - 1.5s]), same handle reaches promoted new primary, zero lost commits, held ends and workflow complete once (held during pause proven on default-bounds; worker statements in flight at pause are not separated from repoint on fast), and worker/reaper regain within RB with 0 restarts"
 
 [[entry]]
 cell = "sync-replication-no-loss/standby-lost"

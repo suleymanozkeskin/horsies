@@ -9800,3 +9800,25 @@ def test_l1_refuse_and_l17_prove_on_every_profile() -> None:
     for entry in _manifest_entries():
         if entry['id'] in ('L1-refuse', 'L17'):
             assert 'profile=default-bounds' not in entry['requires'], entry['id']
+
+
+def test_finalizing_marker_bound_pinned_to_core() -> None:
+    """Pin FINALIZING_MARKER_BOUND_MS / FINALIZING_MARKER_END_MS against core/src/broker/child_writes.rs."""
+    from faults.tier1.app.config import (
+        FINALIZING_MARKER_BOUND_MS,
+        FINALIZING_MARKER_END_MS,
+        FINALIZING_MARKER_END_S,
+        WORST_END_AFTER_DEADLINE_MS,
+    )
+
+    child_writes_rs = (
+        Path(__file__).resolve().parents[3] / 'core' / 'src' / 'broker' / 'child_writes.rs'
+    ).read_text(encoding='utf-8')
+    marker_match = re.search(
+        r'pub const FINALIZING_MARKER_BOUND:\s*Duration\s*=\s*Duration::from_secs\((\d+)\)',
+        child_writes_rs,
+    )
+    assert marker_match is not None, 'FINALIZING_MARKER_BOUND not found in core/src/broker/child_writes.rs'
+    assert int(marker_match.group(1)) * 1_000 == FINALIZING_MARKER_BOUND_MS
+    assert FINALIZING_MARKER_END_MS == FINALIZING_MARKER_BOUND_MS + WORST_END_AFTER_DEADLINE_MS
+    assert FINALIZING_MARKER_END_S == FINALIZING_MARKER_END_MS / 1_000.0

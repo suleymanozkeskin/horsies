@@ -1,16 +1,19 @@
-"""Pure verdict decision functions and bound derivations for Tier 2 rows (L19, L24, L25, L27, L28)."""
+"""Pure verdict decision functions and bound derivations for Tier 2 rows (L19, L24, L25, L26, L27, L28)."""
 
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
-from typing import Final
+from typing import Final, assert_never
 
 from faults.tier1.app.config import (
     CANCEL_GRACE_MS,
     CANCEL_REQUEST_BOUND_MS,
     END_SEND_LONGEST_WAIT_MS,
+    FINALIZING_MARKER_BOUND_MS,
+    FINALIZING_MARKER_END_MS,
     FINALIZING_MARKER_END_S,
     L18_CANCEL_GRACE_MS,
     LIVENESS_LOCK_LOST_EXIT_CODE,
@@ -97,6 +100,27 @@ L27_EVENT_DELIVERY_MARGIN_S: Final = 10.0
 L27_STUCK_WAITER_EXTENSION_MARGIN_S: Final = 0.5
 L27_FAILOVER_KILL_RESERVE_S: Final = 5.0
 
+# Named product & harness bounds for L26 (frozen old primary via docker pause, TCP kept alive).
+# All product constants are derived from faults.tier1.app.config (pinned against core/src).
+L26_CANCEL_GRACE_S: Final = CANCEL_GRACE_MS / 1_000.0
+L26_CANCELLED_WRITE_END_S: Final = WORST_END_AFTER_DEADLINE_MS / 1_000.0
+L26_FINALIZING_MARKER_BOUND_S: Final = FINALIZING_MARKER_BOUND_MS / 1_000.0
+L26_FINALIZING_MARKER_END_S: Final = FINALIZING_MARKER_END_MS / 1_000.0
+L26_PROBE_TIMEOUT_MIN_S: Final = 1
+L26_PROBE_TIMEOUT_CAP_S: Final = 5
+L26_STMT_LOWER_SLACK_S: Final = 0.25
+L26_STMT_UPPER_SLACK_S: Final = 2.0
+# Margin below P + CANCEL_GRACE separating a discarded connection (reconnect times out near P)
+# from a kept dead connection (statement hits P + cancel + CANCEL_GRACE >= P + 5 s).
+L26_DISCARD_PROBE_GRACE_MARGIN_S: Final = 1.5
+# Time from the end of the finalizing marker to the parent's read of the end (the read reserves
+# the end in the held ends), plus the gate poll and the returning-marker file write before the
+# marker: in-process steps; 2 s absorbs CPU contention on a 2-vCPU host.
+L26_HELD_END_REPORT_SLACK_S: Final = 2.0
+L26_HELD_TASK_COUNT: Final = 2
+L26_WF_NODE_COUNT: Final = 2
+L26_TOTAL_HELD_ENDS: Final = L26_HELD_TASK_COUNT + 1  # 2 held tasks + 1 workflow step_b end
+
 
 class Tier2VerdictReason(str, Enum):
     """Closed reason vocabulary for Tier 2 failover row verdicts."""
@@ -121,6 +145,8 @@ class Tier2VerdictReason(str, Enum):
     OUTAGE_WINDOW_NOT_IN_BOUNDS = 'outage_window_not_in_bounds'
     REAPER_UNHELD_PROBE_NOT_PROVEN = 'reaper_unheld_probe_not_proven'
     EXIT_OR_TERMINAL_CLOCK_NOT_PROVEN = 'exit_or_terminal_clock_not_proven'
+    FROZEN_SOCKET_NOT_PROVEN = 'frozen_socket_not_proven'
+    FROZEN_SOCKET_PROBE_SUCCEEDED = 'frozen_socket_probe_succeeded'
     PROFILE_CANNOT_SEPARATE_TOLERANCE_FROM_OVERHEAD = 'profile_cannot_separate_tolerance_from_overhead'
     PGBOUNCER_CONFIG_NOT_PROVEN = 'pgbouncer_config_not_proven'
     LOCK_CONTENTION_NOT_PROVEN = 'lock_contention_not_proven'
@@ -132,6 +158,7 @@ class Tier2VerdictReason(str, Enum):
     PROC_SAMPLE_NOT_PROVEN = 'proc_sample_not_proven'
     SCHEDULE_PRECONDITION_NOT_MET = 'schedule_precondition_not_met'
     SCHEDULE_DRAIN_TIMED_OUT = 'schedule_drain_timed_out'
+    PROFILE_CANNOT_PROVE_HELD_ENDS_BELOW_TOLERANCE = 'profile_cannot_prove_held_ends_below_tolerance'
     PRODUCT_DEFECT = 'product_defect'
     ALL_CHECKS_PASSED = 'all_checks_passed'
 
@@ -2759,6 +2786,611 @@ def decide_l19_schedule_slot_verdict(obs: L19ScheduleSlotObservation) -> Tier2Ve
         return Tier2VerdictDecision(
             Verdict.INCONCLUSIVE,
             Tier2VerdictReason.SCHEDULE_DRAIN_TIMED_OUT.value,
+        )
+    return Tier2VerdictDecision(
+        Verdict.GREEN,
+        Tier2VerdictReason.ALL_CHECKS_PASSED.value,
+        fault_proof=proof,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# L26: frozen old primary (docker pause, TCP alive) during failover
+# --------------------------------------------------------------------------- #
+
+
+class L26FrozenStmtOutcomeKind(str, Enum):
+    """Typed core outcome classification for an L26 frozen-primary probe send error."""
+
+    REFUSED_AFTER_CANCEL = 'refused_after_cancel'
+    OUTCOME_UNKNOWN = 'outcome_unknown'
+    OTHER_SERVER_ERROR = 'other_server_error'
+    OTHER_ENQUEUE_ERROR = 'other_enqueue_error'
+    OTHER_SEND_ERROR = 'other_send_error'
+
+
+@dataclass(frozen=True, slots=True)
+class L26SendErrorClassification:
+    """Closed typed classification of an L26 send error cause."""
+
+    kind: L26FrozenStmtOutcomeKind
+    retryable: bool
+    cause_class: str
+    cause_sqlstate: str | None = None
+
+
+def classify_l26_send_error(
+    *,
+    is_enqueue_failed: bool,
+    retryable: bool,
+    cause: object,
+) -> L26SendErrorClassification:
+    """Classify an L26 probe send error using typed ``horsies`` core causes. Pure.
+
+    Separates refusal after cancel (``CoreServerError`` with SQLSTATE ``57014``) from
+    ``OutcomeUnknown`` / no-reply / connect timeout (``CoreConnectionError``) without
+    reading error text or falling back to ``getattr``.
+    """
+    from horsies import CoreConnectionError, CoreServerError
+
+    cause_class = type(cause).__name__
+    if not is_enqueue_failed:
+        return L26SendErrorClassification(
+            kind=L26FrozenStmtOutcomeKind.OTHER_SEND_ERROR,
+            retryable=False,
+            cause_class=cause_class,
+        )
+    if isinstance(cause, CoreServerError):
+        sqlstate = str(cause.sqlstate)
+        kind = (
+            L26FrozenStmtOutcomeKind.REFUSED_AFTER_CANCEL
+            if sqlstate == '57014'
+            else L26FrozenStmtOutcomeKind.OTHER_SERVER_ERROR
+        )
+        return L26SendErrorClassification(
+            kind=kind,
+            retryable=retryable,
+            cause_class=cause_class,
+            cause_sqlstate=sqlstate,
+        )
+    if isinstance(cause, CoreConnectionError):
+        return L26SendErrorClassification(
+            kind=L26FrozenStmtOutcomeKind.OUTCOME_UNKNOWN,
+            retryable=retryable,
+            cause_class=cause_class,
+        )
+    return L26SendErrorClassification(
+        kind=L26FrozenStmtOutcomeKind.OTHER_ENQUEUE_ERROR,
+        retryable=retryable,
+        cause_class=cause_class,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class L26FrozenPrimaryBounds:
+    """Profile-derived bounds for L26 (frozen old primary with live TCP sockets)."""
+
+    probe_pool_timeout_s: int
+    stmt_min_elapsed_s: float
+    stmt_max_elapsed_s: float
+    discard_probe_min_elapsed_s: float
+    discard_probe_max_elapsed_s: float
+    target_worker_outage_s: float
+    outage_lower_bound_s: float
+    outage_upper_bound_s: float
+    regain_bound_s: float
+    finalizing_marker_bound_s: float
+    finalizing_marker_end_s: float
+    held_ends_due_after_gates_s: float
+    held_ends_sample_before_s: float
+    held_ends_reachable_below_tolerance: bool
+
+
+def derive_l26_frozen_primary_bounds(timing: ProfileTiming) -> L26FrozenPrimaryBounds:
+    """Derive L26 statement-termination, discard-separation, and outage bounds. Pure.
+
+    ``probe_pool_timeout_s`` (``P``) follows ``timing.runner_heartbeat_interval_ms // 1000``
+    clamped to ``[L26_PROBE_TIMEOUT_MIN_S, L26_PROBE_TIMEOUT_CAP_S]`` (1 s on ``fast``,
+    5 s on ``default-bounds``): tracking ``I`` keeps the probe deadline aligned with the
+    profile's statement-deadline scale while capping at 5 s so both sequential frozen-primary
+    probes (deadline + ``E``, then pre-repoint discard check near ``P``) finish comfortably
+    inside the failover window.
+
+    Held-end sample window, measured from the pause on the runner's monotonic clock:
+    - ``held_ends_due_after_gates_s`` = ``FINALIZING_MARKER_END`` (20 s: the longest finalizing
+      marker written through the core, ``FINALIZING_MARKER_BOUND`` plus the cancel request and
+      its grace, ``core/src/broker/child_writes.rs``) + ``L26_HELD_END_REPORT_SLACK_S``. A
+      ``SHARED_ASYNC`` body released by its gate writes the marker on the frozen primary; the
+      seat stops waiting for it at ``FINALIZING_MARKER_TIMEOUT_S`` (10 s, within the core
+      bound), the run reports its end, and the parent's read of the end reserves it in the
+      held ends. The gauge
+      ``horsies_finalize_held_ends`` is set in the same critical section as the reservation and
+      ``/metrics`` renders the registry at each scrape, so a scrape that starts at or after
+      ``gates_written + held_ends_due_after_gates_s`` reads every held end.
+    - ``held_ends_sample_before_s`` = ``target_worker_outage_s``: the worker and reaper proxies
+      move to the promoted standby at this time, after which the ends may be stored.
+
+    On ``fast``, the repoint (6 s) comes before the due time (22 s), so held ends cannot be
+    read during the pause within ``T`` (``held_ends_reachable_below_tolerance=False``). On
+    ``default-bounds``, due (22 s) < repoint (47.5 s) < ``T`` (60 s).
+    """
+    probe_pool_timeout_s = min(
+        L26_PROBE_TIMEOUT_CAP_S,
+        max(L26_PROBE_TIMEOUT_MIN_S, timing.runner_heartbeat_interval_ms // 1_000),
+    )
+    stmt_min_elapsed_s = round(probe_pool_timeout_s - L26_STMT_LOWER_SLACK_S, 3)
+    stmt_max_elapsed_s = round(
+        probe_pool_timeout_s + L26_CANCELLED_WRITE_END_S + L26_STMT_UPPER_SLACK_S,
+        3,
+    )
+    discard_probe_min_elapsed_s = stmt_min_elapsed_s
+    discard_probe_max_elapsed_s = round(
+        probe_pool_timeout_s + L26_CANCEL_GRACE_S - L26_DISCARD_PROBE_GRACE_MARGIN_S,
+        3,
+    )
+    outage = derive_l24_outage_window(timing)
+    held_ends_due_after_gates_s = round(
+        L26_FINALIZING_MARKER_END_S + L26_HELD_END_REPORT_SLACK_S,
+        3,
+    )
+    held_ends_sample_before_s = outage.nominal_outage_s
+    # A separable outage window keeps nominal_outage_s below T (derive_l24_outage_window).
+    held_ends_reachable = (
+        outage.tolerance_separable
+        and held_ends_due_after_gates_s < held_ends_sample_before_s
+    )
+    return L26FrozenPrimaryBounds(
+        probe_pool_timeout_s=probe_pool_timeout_s,
+        stmt_min_elapsed_s=stmt_min_elapsed_s,
+        stmt_max_elapsed_s=stmt_max_elapsed_s,
+        discard_probe_min_elapsed_s=discard_probe_min_elapsed_s,
+        discard_probe_max_elapsed_s=discard_probe_max_elapsed_s,
+        target_worker_outage_s=outage.nominal_outage_s,
+        outage_lower_bound_s=outage.outage_lower_bound_s,
+        outage_upper_bound_s=outage.outage_upper_bound_s,
+        regain_bound_s=outage.regain_bound_s,
+        finalizing_marker_bound_s=L26_FINALIZING_MARKER_BOUND_S,
+        finalizing_marker_end_s=L26_FINALIZING_MARKER_END_S,
+        held_ends_due_after_gates_s=held_ends_due_after_gates_s,
+        held_ends_sample_before_s=held_ends_sample_before_s,
+        held_ends_reachable_below_tolerance=held_ends_reachable,
+    )
+
+
+def derive_l26_held_ends_due_s(
+    bounds: L26FrozenPrimaryBounds,
+    *,
+    gates_written_s: float,
+) -> float:
+    """Seconds after the pause from which every held end reads held, for a run whose gates were
+    written ``gates_written_s`` after the pause (``held_ends_due_after_gates_s`` later). Pure."""
+    return round(gates_written_s + bounds.held_ends_due_after_gates_s, 3)
+
+
+@dataclass(frozen=True, slots=True)
+class L26HeldEndsSample:
+    """One read of ``horsies_finalize_held_ends`` on the ``worker`` and on the ``reaper``
+    container, started ``started_s`` after the pause (runner monotonic clock).
+
+    Both containers run ``horsies worker`` on the row's queue, so either may claim a held run
+    and hold its end. A sample holds both reads; a failed read of either is no sample.
+    """
+
+    started_s: float
+    worker_held_ends: int
+    reaper_held_ends: int
+
+    @property
+    def total(self) -> int:
+        """The held ends of both containers."""
+        return self.worker_held_ends + self.reaper_held_ends
+
+
+@dataclass(frozen=True, slots=True)
+class L26HeldEndsGatesNotWritten:
+    """The run ended before the gates of the held runs were written: no end was due."""
+
+
+@dataclass(frozen=True, slots=True)
+class L26HeldEndsNotSampledAfterDue:
+    """No sample started between the due time and the repoint of the worker and reaper proxies."""
+
+    due_s: float
+    samples_before_due: int
+    failed_scrapes: int
+
+
+@dataclass(frozen=True, slots=True)
+class L26HeldEndsBelowExpected:
+    """The first sample after the due time that read fewer held ends than expected."""
+
+    sample: L26HeldEndsSample
+    expected: int
+    due_s: float
+
+
+@dataclass(frozen=True, slots=True)
+class L26HeldEndsHeldThroughPause:
+    """Every sample from the due time to the repoint read at least the expected held ends."""
+
+    first: L26HeldEndsSample
+    last: L26HeldEndsSample
+    samples_after_due: int
+    least_total: int
+    due_s: float
+
+
+L26HeldEndsDuringPause = (
+    L26HeldEndsGatesNotWritten
+    | L26HeldEndsNotSampledAfterDue
+    | L26HeldEndsBelowExpected
+    | L26HeldEndsHeldThroughPause
+)
+
+
+def summarize_l26_held_ends_during_pause(
+    samples: Sequence[L26HeldEndsSample],
+    *,
+    failed_scrapes: int,
+    due_s: float,
+    expected: int,
+) -> L26HeldEndsDuringPause:
+    """Fold the samples of the pause into one held-ends outcome. Pure.
+
+    ``samples`` are in time order, all taken before the repoint of the worker and reaper proxies.
+    Only samples that started at or after ``due_s`` count: before it, an end may still be in its
+    finalizing marker. Returns ``L26HeldEndsBelowExpected`` for the first counted sample below
+    ``expected``, ``L26HeldEndsNotSampledAfterDue`` when no sample counts, else
+    ``L26HeldEndsHeldThroughPause``.
+    """
+    after_due = tuple(sample for sample in samples if sample.started_s >= due_s)
+    if not after_due:
+        return L26HeldEndsNotSampledAfterDue(
+            due_s=due_s,
+            samples_before_due=len(samples),
+            failed_scrapes=failed_scrapes,
+        )
+    for sample in after_due:
+        if sample.total < expected:
+            return L26HeldEndsBelowExpected(sample=sample, expected=expected, due_s=due_s)
+    return L26HeldEndsHeldThroughPause(
+        first=after_due[0],
+        last=after_due[-1],
+        samples_after_due=len(after_due),
+        least_total=min(sample.total for sample in after_due),
+        due_s=due_s,
+    )
+
+
+def _describe_l26_held_end_sample(sample: L26HeldEndsSample) -> str:
+    return (
+        f'{sample.total}(worker={sample.worker_held_ends},reaper={sample.reaper_held_ends})'
+        f'@{sample.started_s:g}s'
+    )
+
+
+def describe_l26_held_ends_during_pause(evidence: L26HeldEndsDuringPause) -> str:
+    """One-line proof text of a held-ends outcome. Pure."""
+    match evidence:
+        case L26HeldEndsGatesNotWritten():
+            return 'gates_not_written'
+        case L26HeldEndsNotSampledAfterDue():
+            return (
+                f'not_sampled_after_due(due={evidence.due_s:g}s,'
+                f'before_due={evidence.samples_before_due},failed={evidence.failed_scrapes})'
+            )
+        case L26HeldEndsBelowExpected():
+            return (
+                f'below_expected({_describe_l26_held_end_sample(evidence.sample)}'
+                f'<{evidence.expected},due={evidence.due_s:g}s)'
+            )
+        case L26HeldEndsHeldThroughPause():
+            return (
+                f'held_through_pause(first={_describe_l26_held_end_sample(evidence.first)},'
+                f'last={_describe_l26_held_end_sample(evidence.last)},'
+                f'samples={evidence.samples_after_due},least={evidence.least_total},'
+                f'due={evidence.due_s:g}s)'
+            )
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def _l26_held_ends_proven(evidence: L26HeldEndsDuringPause) -> bool:
+    match evidence:
+        case L26HeldEndsHeldThroughPause():
+            return True
+        case L26HeldEndsBelowExpected():
+            return False
+        case L26HeldEndsNotSampledAfterDue():
+            return False
+        case L26HeldEndsGatesNotWritten():
+            return False
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+@dataclass(frozen=True, slots=True)
+class L26FrozenPrimaryObservation:
+    """Observed public state of ``L26`` (``sync-replication-no-loss/frozen-old-primary``)."""
+
+    setup_failed: bool
+    post_fault_error: str | None
+    pre_sync_primary_ready: bool
+    pre_standby_flushed_to_primary: bool
+    pre_worker_lock_held: bool
+    pre_reaper_lock_held: bool
+    pre_worker_generation: int | None
+    pre_reaper_generation: int | None
+    pre_completed_task_ok: bool
+    pre_keyed_send_ok: bool
+    pre_completed_workflow_ok: bool
+    held_tasks_started_before_fault: bool
+    inflight_wf_started_before_fault: bool
+    primary_paused_proven: bool
+    primary_remained_paused: bool
+    standby_promoted_new_timeline: bool
+    pre_primary_timeline: int
+    post_standby_timeline: int
+    proxies_repointed_verified: bool
+    held_ends_during_pause: L26HeldEndsDuringPause
+    held_ends_reachable_below_tolerance: bool
+    actual_worker_outage_s: float | None
+    target_worker_outage_s: float
+    outage_lower_bound_s: float
+    outage_upper_bound_s: float
+    regain_bound_s: float
+    stmt_min_elapsed_s: float
+    stmt_max_elapsed_s: float
+    frozen_stmt_elapsed_s: float | None
+    frozen_stmt_timed_out: bool
+    frozen_stmt_succeeded: bool
+    frozen_stmt_failed_retryable: bool
+    frozen_stmt_outcome_kind: L26FrozenStmtOutcomeKind | None
+    frozen_stmt_cause_class: str | None
+    discard_probe_min_elapsed_s: float
+    discard_probe_max_elapsed_s: float
+    discard_probe_elapsed_s: float | None
+    discard_probe_timed_out: bool
+    discard_probe_succeeded: bool
+    discard_probe_failed_retryable: bool
+    discard_probe_outcome_kind: L26FrozenStmtOutcomeKind | None
+    discard_probe_cause_class: str | None
+    post_repoint_same_handle_send_ok: bool
+    post_repoint_task_completed: bool
+    post_repoint_task_exact: bool
+    pre_completed_task_preserved: bool
+    pre_keyed_send_preserved: bool
+    pre_completed_workflow_preserved: bool
+    expected_held_tasks: int
+    held_tasks_completed_count: int
+    held_tasks_exact_result_count: int
+    held_tasks_single_attempt_count: int
+    held_tasks_worker_recorded_count: int
+    inflight_wf_completed: bool
+    inflight_wf_completed_nodes: int
+    inflight_wf_duplicate_node_runs: int
+    inflight_wf_output_exact: bool
+    worker_stayed_running: bool
+    worker_restart_count: int
+    reaper_stayed_running: bool
+    reaper_restart_count: int
+    post_worker_lock_held: bool
+    post_reaper_lock_held: bool
+    post_worker_generation: int | None
+    post_reaper_generation: int | None
+    liveness_regain_elapsed_s: float | None
+
+
+def decide_l26_frozen_primary_verdict(obs: L26FrozenPrimaryObservation) -> Tier2VerdictDecision:
+    """Decide ``L26`` verdict (``docker pause`` old primary with live TCP -> promote standby). Pure.
+
+    INCONCLUSIVE precedes RED for every harness/fault-injection precondition, including:
+    - either frozen-primary probe succeeding while ``producer-pg`` points at the paused primary
+      (``FROZEN_SOCKET_PROBE_SUCCEEDED``);
+    - either frozen-primary probe returning earlier than ``P - 0.25 s`` without hanging
+      (``FROZEN_SOCKET_NOT_PROVEN``);
+    - worker outage outside ``[outage_lower_bound_s, T)`` (``OUTAGE_WINDOW_NOT_IN_BOUNDS``);
+    - on a profile that can read held ends in the pause, no ``L26HeldEndsHeldThroughPause``
+      (worker + reaper held ends below the expected count, or no sample, between the due time
+      and the repoint) (``HELD_ENDS_NOT_PROVEN``).
+
+    RED if Probe 1 hung past the safety timeout or outlived ``P + E + 2 s`` or returned a
+    non-retryable/unrecognized error, if Probe 2 (sent before repoint on the same handle with
+    ``pool_pre_ping=False``) hung or exceeded ``P + CANCEL_GRACE - 1.5 s`` (proving the dead
+    connection was kept instead of discarded), if the same handle failed to reach the promoted
+    standby after repoint, if any pre-failover or held commit was lost, or if worker/reaper
+    failed to regain within ``RB`` with zero restarts.
+
+    When all product checks pass on ``fast`` (``held_ends_reachable_below_tolerance=False``),
+    returns ``INCONCLUSIVE`` with ``PROFILE_CANNOT_PROVE_HELD_ENDS_BELOW_TOLERANCE`` (while
+    still returning ``RED`` for any product defect observed on ``fast``).
+    """
+    if obs.setup_failed:
+        return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
+    if obs.post_fault_error is not None:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value,
+        )
+    if not obs.pre_sync_primary_ready or not obs.pre_standby_flushed_to_primary:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.SYNC_PRECONDITION_NOT_MET.value,
+        )
+    if (
+        not obs.pre_worker_lock_held
+        or not obs.pre_reaper_lock_held
+        or obs.pre_worker_generation is None
+        or obs.pre_reaper_generation is None
+    ):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PRE_LIVENESS_NOT_HELD.value,
+        )
+    if (
+        not obs.pre_completed_task_ok
+        or not obs.pre_keyed_send_ok
+        or not obs.pre_completed_workflow_ok
+        or not obs.held_tasks_started_before_fault
+        or not obs.inflight_wf_started_before_fault
+    ):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PRE_WORKLOAD_NOT_READY.value,
+        )
+    if not obs.primary_paused_proven or not obs.primary_remained_paused:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PRIMARY_FENCE_BROKEN.value,
+        )
+    if not obs.standby_promoted_new_timeline:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.STANDBY_PROMOTION_NOT_PROVEN.value,
+        )
+    if not obs.proxies_repointed_verified:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PROXY_TRANSITION_NOT_PROVEN.value,
+        )
+    if obs.held_ends_reachable_below_tolerance and not _l26_held_ends_proven(
+        obs.held_ends_during_pause,
+    ):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.HELD_ENDS_NOT_PROVEN.value,
+        )
+    if (
+        obs.actual_worker_outage_s is None
+        or obs.actual_worker_outage_s < obs.outage_lower_bound_s
+        or obs.actual_worker_outage_s >= obs.outage_upper_bound_s
+    ):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS.value,
+        )
+    if obs.frozen_stmt_succeeded or obs.discard_probe_succeeded:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.FROZEN_SOCKET_PROBE_SUCCEEDED.value,
+        )
+    # If Probe 1 returned before stmt_min_elapsed_s without hanging, TCP did not stay open/frozen.
+    if not obs.frozen_stmt_timed_out and (
+        obs.frozen_stmt_elapsed_s is None
+        or obs.frozen_stmt_elapsed_s < obs.stmt_min_elapsed_s
+    ):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.FROZEN_SOCKET_NOT_PROVEN.value,
+        )
+    # If Probe 1 completed without hanging and Probe 2 returned before discard_probe_min_elapsed_s
+    # without hanging, TCP did not stay frozen during the pre-repoint discard probe.
+    if (
+        not obs.frozen_stmt_timed_out
+        and not obs.discard_probe_timed_out
+        and (
+            obs.discard_probe_elapsed_s is None
+            or obs.discard_probe_elapsed_s < obs.discard_probe_min_elapsed_s
+        )
+    ):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.FROZEN_SOCKET_NOT_PROVEN.value,
+        )
+
+    probe1_kind = (
+        obs.frozen_stmt_outcome_kind.value
+        if obs.frozen_stmt_outcome_kind is not None
+        else 'none'
+    )
+    probe2_kind = (
+        obs.discard_probe_outcome_kind.value
+        if obs.discard_probe_outcome_kind is not None
+        else 'none'
+    )
+    proof = (
+        f'primary_paused=True, timeline={obs.pre_primary_timeline}->{obs.post_standby_timeline}, '
+        f'worker_outage={obs.actual_worker_outage_s:.2f}s(<T={obs.outage_upper_bound_s:g}s), '
+        f'frozen_stmt={obs.frozen_stmt_elapsed_s}s(bound=[{obs.stmt_min_elapsed_s:g},'
+        f'{obs.stmt_max_elapsed_s:g}]s,timed_out={obs.frozen_stmt_timed_out},'
+        f'outcome={probe1_kind},cause={obs.frozen_stmt_cause_class},'
+        f'retryable={obs.frozen_stmt_failed_retryable}), '
+        f'discard_probe={obs.discard_probe_elapsed_s}s(bound=[{obs.discard_probe_min_elapsed_s:g},'
+        f'{obs.discard_probe_max_elapsed_s:g}]s,timed_out={obs.discard_probe_timed_out},'
+        f'outcome={probe2_kind},cause={obs.discard_probe_cause_class},'
+        f'retryable={obs.discard_probe_failed_retryable}), '
+        f'same_handle_new_primary=(send={obs.post_repoint_same_handle_send_ok},'
+        f'done={obs.post_repoint_task_completed},exact={obs.post_repoint_task_exact}), '
+        f'held={obs.held_tasks_completed_count}/{obs.expected_held_tasks}, '
+        f'held_ends_in_pause={describe_l26_held_ends_during_pause(obs.held_ends_during_pause)}, '
+        f'wf={obs.inflight_wf_completed}({obs.inflight_wf_completed_nodes}/{L26_WF_NODE_COUNT},'
+        f'dup={obs.inflight_wf_duplicate_node_runs}), '
+        f'worker_gen={obs.pre_worker_generation}->{obs.post_worker_generation}, '
+        f'reaper_gen={obs.pre_reaper_generation}->{obs.post_reaper_generation}'
+    )
+
+    valid_outcomes = (
+        L26FrozenStmtOutcomeKind.REFUSED_AFTER_CANCEL,
+        L26FrozenStmtOutcomeKind.OUTCOME_UNKNOWN,
+    )
+    frozen_stmt_ok = (
+        not obs.frozen_stmt_timed_out
+        and not obs.frozen_stmt_succeeded
+        and obs.frozen_stmt_failed_retryable
+        and obs.frozen_stmt_outcome_kind in valid_outcomes
+        and obs.frozen_stmt_elapsed_s is not None
+        and obs.stmt_min_elapsed_s <= obs.frozen_stmt_elapsed_s <= obs.stmt_max_elapsed_s
+    )
+    discard_probe_ok = (
+        not obs.discard_probe_timed_out
+        and not obs.discard_probe_succeeded
+        and obs.discard_probe_failed_retryable
+        and obs.discard_probe_outcome_kind in valid_outcomes
+        and obs.discard_probe_elapsed_s is not None
+        and obs.discard_probe_min_elapsed_s <= obs.discard_probe_elapsed_s <= obs.discard_probe_max_elapsed_s
+    )
+    new_primary_ok = (
+        obs.post_repoint_same_handle_send_ok
+        and obs.post_repoint_task_completed
+        and obs.post_repoint_task_exact
+    )
+    durable_ok = (
+        obs.pre_completed_task_preserved
+        and obs.pre_keyed_send_preserved
+        and obs.pre_completed_workflow_preserved
+        and obs.held_tasks_completed_count == obs.expected_held_tasks
+        and obs.held_tasks_exact_result_count == obs.expected_held_tasks
+        and obs.held_tasks_single_attempt_count == obs.expected_held_tasks
+        and obs.held_tasks_worker_recorded_count == obs.expected_held_tasks
+        and obs.inflight_wf_completed
+        and obs.inflight_wf_completed_nodes == L26_WF_NODE_COUNT
+        and obs.inflight_wf_duplicate_node_runs == 0
+        and obs.inflight_wf_output_exact
+    )
+    liveness_ok = (
+        obs.worker_stayed_running
+        and obs.worker_restart_count == 0
+        and obs.reaper_stayed_running
+        and obs.reaper_restart_count == 0
+        and obs.post_worker_lock_held
+        and obs.post_reaper_lock_held
+        and obs.post_worker_generation is not None
+        and obs.post_worker_generation > obs.pre_worker_generation
+        and obs.post_reaper_generation is not None
+        and obs.post_reaper_generation > obs.pre_reaper_generation
+        and obs.liveness_regain_elapsed_s is not None
+        and obs.liveness_regain_elapsed_s <= obs.regain_bound_s
+    )
+    if not (frozen_stmt_ok and discard_probe_ok and new_primary_ok and durable_ok and liveness_ok):
+        return Tier2VerdictDecision(
+            Verdict.RED,
+            Tier2VerdictReason.PRODUCT_DEFECT.value,
+            fault_proof=proof,
+        )
+    if not obs.held_ends_reachable_below_tolerance:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PROFILE_CANNOT_PROVE_HELD_ENDS_BELOW_TOLERANCE.value,
         )
     return Tier2VerdictDecision(
         Verdict.GREEN,
