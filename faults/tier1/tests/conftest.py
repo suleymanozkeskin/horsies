@@ -669,6 +669,19 @@ class FaultEnv:
         if extra_violations:
             inv.violations.extend(extra_violations)
 
+        self.record_with_invariants(records, inv)
+        return inv
+
+    def record_with_invariants(
+        self,
+        records: Sequence[RowRecord],
+        inv: InvariantReport,
+    ) -> None:
+        """Record every row verdict against ``inv``, a shared invariant report that
+        the caller ran (on the shared database, or on a row database of its own),
+        then enforce the gates."""
+        if not records:
+            raise ValueError('record_with_invariants requires at least one RowRecord')
         self.capture_logs(records[0].row)
         for rec in records:
             rec.invariants_ok = inv.ok
@@ -689,7 +702,6 @@ class FaultEnv:
                 'Non-GREEN verdicts under FAULT_ASSERT_ALL_GREEN=1: '
                 + '; '.join(f'{rec.row}={rec.verdict.value} ({rec.summary})' for rec in non_green)
             )
-        return inv
 
 
 _ACTIVE_ENV: FaultEnv | None = None

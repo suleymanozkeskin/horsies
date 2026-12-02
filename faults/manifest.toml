@@ -1152,11 +1152,11 @@ note = "Planned fault row L24 (gha host) not built yet"
 cell = "owner-gone-rule/drain-session-loss"
 guarantee = "owner-gone-rule"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L33"
-requires = ["docker-toxiproxy"]
+requires = ["docker-toxiproxy", "profile=default-bounds"]
 kind = "ROW"
-note = "Planned fault row L33 (gha host) not built yet"
+note = "pg_terminate_backend of an older worker lock session in its drain for horsies upgrade of the next line (fault harness build variant next-line): the worker cannot take its lock again, exits 79 within its regain bound, and MIGRATING comes no earlier than its owner-gone span after the kill and no later than the span plus the observation slack; the held task ends WORKER_CRASHED once. fast reports INCONCLUSIVE when otherwise passing: its drain timeout (10 s) ends the drain before the regain bound (25 s)"
 
 # === child-containment ===
 
@@ -2239,11 +2239,31 @@ note = "Planned TypeScript postgres.js lost-commit-reply sendIn fault row (not b
 cell = "send-in/advance"
 guarantee = "send-in"
 client = "python"
-runner = "missing"
-id = "L35"
+runner = "harness-row"
+id = "L35-drain-read-committed"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L35 (gha host) not built yet"
+note = "send_in of an older-line producer in a read committed transaction during the drain of horsies upgrade (next-line-exclusive-migration): queued, committed, and completed once by a worker of the new line"
+
+[[entry]]
+cell = "send-in/advance"
+guarantee = "send-in"
+client = "python"
+runner = "harness-row"
+id = "L35-migrating-read-committed"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "send_in of an older-line producer in read committed after MIGRATING is read: refused as RELEASE_LINE_ADVANCED by the write fence, nothing written, the caller transaction commits; the advance migration converts no rows (old-format rows not exercised)"
+
+[[entry]]
+cell = "send-in/advance"
+guarantee = "send-in"
+client = "python"
+runner = "harness-row"
+id = "L35-migrating-repeatable-read"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "send_in of an older-line producer in a repeatable read transaction whose snapshot was taken in the drain, called after MIGRATING is read: refused as RELEASE_LINE_ADVANCED by the write fence, nothing written, the caller transaction commits"
 
 [[entry]]
 cell = "send-in/logic"
@@ -3166,21 +3186,71 @@ kind = "LINK"
 cell = "schema-version-gate/mixed-builds"
 guarantee = "schema-version-gate"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L14"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L14 (gha host) not built yet"
+note = "Workers and producers of line M under load; horsies upgrade of line M + 1 with an Exclusive migration (fault harness build variant next-line-exclusive-migration): older workers stop claiming, drain and exit 82 with their rows deleted; older sends apply in the drain and are refused RELEASE_LINE_ADVANCED from MIGRATING on, writing nothing; MIGRATING after the last older lock is free; SETTLED; a worker of M + 1 completes every task once"
 
 [[entry]]
 cell = "schema-version-gate/release-line"
 guarantee = "schema-version-gate"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L29"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L29 (gha host) not built yet"
+note = "Workers of the build under test under load; a build of the same line with one Online migration (same-line-online-migration) starts and applies it beside them: no worker stops, no start refused, no fail-closed stop, every task completes once"
+
+[[entry]]
+cell = "schema-version-gate/release-line"
+guarantee = "schema-version-gate"
+client = "python"
+runner = "harness-row"
+id = "L30"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Contract change with no SQL migration (next-line, chain equal to the build under test): the handshake of L14, and older-line sends after MIGRATING refused RELEASE_LINE_ADVANCED, writing nothing"
+
+[[entry]]
+cell = "schema-version-gate/release-line"
+guarantee = "schema-version-gate"
+client = "python"
+runner = "harness-row"
+id = "L31"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Workers of horsies 0.8.2 live: horsies upgrade returns WORKERS_WITHOUT_RELEASE_LINE naming them and migrates nothing; a worker of the build under test is refused at once with exit 1; the 0.8.2 fleet keeps working"
+
+[[entry]]
+cell = "schema-version-gate/release-line"
+guarantee = "schema-version-gate"
+client = "python"
+runner = "harness-row"
+id = "L32-killed-during-wait"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "kill -9 of horsies upgrade in its drain wait: restarts of older workers are refused with 82 inside the abandonment grace (600 s, no holder), the first restart after it withdraws the request and claims; no migration ran"
+
+[[entry]]
+cell = "schema-version-gate/release-line"
+guarantee = "schema-version-gate"
+client = "python"
+runner = "harness-row"
+id = "L32-killed-after-migrating"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "kill -9 of horsies upgrade after MIGRATING: an older worker is refused with 82 and a rerun of the command continues the chain (one Exclusive migration) and returns SETTLED"
+
+[[entry]]
+cell = "schema-version-gate/release-line"
+guarantee = "schema-version-gate"
+client = "python"
+runner = "harness-row"
+id = "L34"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "A worker of line M + 1 (next-line) on a database settled at M: refused at once with exit 1 within one connect and one statement; no request written; the older worker keeps working"
 
 # === partition-coverage ===
 
