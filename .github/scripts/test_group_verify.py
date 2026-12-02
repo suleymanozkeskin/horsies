@@ -1,6 +1,8 @@
-"""Tests of group_verify.py: one per outcome of the plan, the run and the summary.
+"""Tests of group_verify.py: one per outcome of the revert plan and run, the
+fault planner and judge, and the summary gate; and the job graph of
+.github/workflows/group-verify.yml.
 
-    uvx pytest .github/scripts/test_group_verify.py
+    uvx --with pyyaml pytest .github/scripts/test_group_verify.py
 
 The commands are small shell commands on a file in a temporary folder; no
 build runs.
@@ -9,12 +11,38 @@ build runs.
 from __future__ import annotations
 
 import json
+import re
+from collections.abc import Mapping
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
 import group_verify
 import pytest
-from group_verify import CheckResult, Err, JobResult, Ok, Outcome, RevertCheck
+import yaml
+from group_verify import (
+    CheckResult,
+    Err,
+    FaultJobExpectation,
+    FaultMatrixEntry,
+    FaultPlan,
+    FaultProfile,
+    FaultProfileChoice,
+    JobResult,
+    JudgedRow,
+    Ok,
+    Outcome,
+    ReportCommitMismatch,
+    ReportFileMissing,
+    ReportInvalid,
+    ReportJudged,
+    ReportProfileMismatch,
+    ReportRejected,
+    RevertCheck,
+    RowOutcome,
+    RunScope,
+    StepStatus,
+)
 
 GUARDED_TEXT = 'guard = on\n'
 SHORT_TIMEOUT = timedelta(seconds=2)
@@ -244,8 +272,8 @@ def test_the_summary_lists_failed_steps_and_failing_ids() -> None:
     }
     steps = {
         'static-checks': [
-            group_verify.StepRecord('fmt', True, '0'),
-            group_verify.StepRecord('clippy', False, '101'),
+            group_verify.StepRecord('fmt', StepStatus.PASS, '0'),
+            group_verify.StepRecord('clippy', StepStatus.FAIL, '101'),
         ]
     }
     checks: dict[str, CheckResult | None] = {
@@ -278,3 +306,877 @@ def test_an_unknown_job_result_is_refused() -> None:
             assert "'neutral'" in cause
         case Ok():
             pytest.fail('the result was accepted')
+
+
+# ---------------------------------------------------------------- the fault planner
+
+FAST = FaultProfile.FAST
+DEFAULT_BOUNDS = FaultProfile.DEFAULT_BOUNDS
+SHA = 'a' * 40
+
+FAULT_MANIFEST = """
+[[entry]]
+id = "L1-refuse"
+client = "python"
+runner = "harness-row"
+requires = ["docker-toxiproxy", "profile=default-bounds"]
+
+[[entry]]
+id = "L1-refuse"
+client = "python"
+runner = "harness-row"
+requires = ["profile=default-bounds", "docker-toxiproxy"]
+
+[[entry]]
+id = "L1-lock"
+client = "python"
+runner = "harness-row"
+requires = ["docker-toxiproxy"]
+
+[[entry]]
+id = "L15-python-cold"
+client = "python"
+runner = "harness-row"
+
+[[entry]]
+id = "L15-rust-cold"
+client = "rust"
+runner = "harness-row"
+
+[[entry]]
+id = "L15-ts-cold"
+client = "typescript"
+runner = "harness-row"
+
+[[entry]]
+id = "L24-no-loss"
+client = "python"
+runner = "harness-row"
+
+[[entry]]
+id = "L24-regain"
+client = "python"
+runner = "harness-row"
+requires = ["profile=default-bounds"]
+
+[[entry]]
+id = "L25-no-loss"
+client = "python"
+runner = "harness-row"
+
+[[entry]]
+id = "L25"
+client = "python"
+runner = "missing"
+requires = ["profile=default-bounds"]
+"""
+
+
+def _make_fault_repo(tmp_path: Path) -> Path:
+    tier1_dir = tmp_path / 'faults' / 'tier1' / 'tests'
+    tier2_dir = tmp_path / 'faults' / 'tier2' / 'tests'
+    tier1_dir.mkdir(parents=True)
+    tier2_dir.mkdir(parents=True)
+    (tier1_dir / 'test_l01_outage.py').write_text(
+        'import pytest\n'
+        '@pytest.mark.fault_row("L1-refuse")\n'
+        'async def test_l01_refuse(): pass\n'
+        '@pytest.mark.fault_row("L1-lock")\n'
+        'async def test_l01_lock(): pass\n'
+        'def helper(): pass\n',
+        encoding='utf-8',
+    )
+    (tier1_dir / 'test_l10_poison.py').write_text(
+        'import pytest\n'
+        '@pytest.mark.fault_row("L10")\n'
+        'async def test_l10_poison(): pass\n',
+        encoding='utf-8',
+    )
+    (tier1_dir / 'test_l15_web.py').write_text(
+        'import pytest\n'
+        '@pytest.mark.fault_row("L15-python-cold")\n'
+        'async def test_l15_python_cold(): pass\n'
+        '@pytest.mark.fault_row("L15-rust-cold")\n'
+        'async def test_l15_rust_cold(): pass\n'
+        '@pytest.mark.fault_row("L15-ts-cold")\n'
+        'async def test_l15_ts_cold(): pass\n',
+        encoding='utf-8',
+    )
+    (tier2_dir / 'test_l24_l25_failover.py').write_text(
+        'import pytest\n'
+        '@pytest.mark.fault_row("L24-no-loss")\n'
+        '@pytest.mark.fault_row("L24-regain")\n'
+        'async def test_l24_short(): pass\n'
+        '@pytest.mark.fault_row("L25-no-loss")\n'
+        'async def test_l25_long(): pass\n',
+        encoding='utf-8',
+    )
+    (tmp_path / 'faults' / 'manifest.toml').write_text(FAULT_MANIFEST, encoding='utf-8')
+    return tmp_path
+
+
+def _plan(repo: Path, selector: str, choice: FaultProfileChoice = FaultProfileChoice.FAST) -> FaultPlan:
+    match group_verify.plan_fault_rows(repo, selector, choice):
+        case Ok(value=plan):
+            return plan
+        case Err(error=cause):
+            pytest.fail(f'the selector {selector!r} was refused: {cause}')
+
+
+def _plan_error(repo: Path, selector: str) -> str:
+    match group_verify.plan_fault_rows(repo, selector, FaultProfileChoice.FAST):
+        case Ok(value=plan):
+            pytest.fail(f'the selector {selector!r} was accepted: {plan}')
+        case Err(error=cause):
+            return cause
+
+
+def test_fault_plan_resolves_all_tiers_rows_and_workers(tmp_path: Path) -> None:
+    plan = _plan(_make_fault_repo(tmp_path), 'all')
+    by_id = {entry.id: entry for entry in plan.entries}
+    assert list(by_id) == [
+        'tier1-l01-outage',
+        'tier1-l10-poison',
+        'tier1-l15-web',
+        'tier2-l24-l25-failover',
+    ]
+    outage = by_id['tier1-l01-outage']
+    assert outage.key == 'fast-tier1-l01-outage'
+    assert outage.targets == ('faults/tier1/tests/test_l01_outage.py',)
+    assert outage.rows == ('L1-refuse', 'L1-lock')
+    assert outage.default_bounds_rows == ('L1-refuse',)
+    assert (outage.needs_rust, outage.needs_ts) == (False, False)
+    assert (by_id['tier1-l15-web'].needs_rust, by_id['tier1-l15-web'].needs_ts) == (True, True)
+    assert by_id['tier2-l24-l25-failover'].rows == ('L24-no-loss', 'L24-regain', 'L25-no-loss')
+    assert by_id['tier2-l24-l25-failover'].default_bounds_rows == ('L24-regain',)
+    assert plan.unlisted_rows == ('L10',)
+    assert plan.needs_rust_worker and plan.needs_ts_addon
+
+
+def test_fault_plan_row_number_selects_only_that_number(tmp_path: Path) -> None:
+    repo = _make_fault_repo(tmp_path)
+    plan = _plan(repo, 'l1')
+    assert [entry.id for entry in plan.entries] == ['tier1-l01-outage']
+    narrow = _plan(repo, 'L1-lock, l24')
+    by_id = {entry.id: entry for entry in narrow.entries}
+    assert by_id['tier1-l01-outage'].targets == (
+        'faults/tier1/tests/test_l01_outage.py::test_l01_lock',
+    )
+    assert by_id['tier1-l01-outage'].rows == ('L1-lock',)
+    assert by_id['tier2-l24-l25-failover'].targets == (
+        'faults/tier2/tests/test_l24_l25_failover.py::test_l24_short',
+    )
+    assert not narrow.needs_rust_worker and not narrow.needs_ts_addon
+    rust_only = _plan(repo, 'L15-rust-cold')
+    assert rust_only.needs_rust_worker and not rust_only.needs_ts_addon
+
+
+@pytest.mark.parametrize(
+    'selector',
+    [
+        'test_l10_poison',
+        'l10_poison',
+        'test_l10_poison.py',
+        'faults/tier1/tests/test_l10_poison.py',
+        'faults/tier1/tests/test_l10_poison.py::test_l10_poison',
+        'test_l10_poison or l10',
+        'L10',
+    ],
+)
+def test_fault_plan_name_tokens_select_by_exact_name(tmp_path: Path, selector: str) -> None:
+    plan = _plan(_make_fault_repo(tmp_path), selector)
+    assert [entry.id for entry in plan.entries] == ['tier1-l10-poison']
+
+
+def test_fault_plan_row_id_prefix_selects_the_rows_under_it(tmp_path: Path) -> None:
+    plan = _plan(_make_fault_repo(tmp_path), 'L15-python, l15-ts')
+    assert plan.entries[0].rows == ('L15-python-cold', 'L15-ts-cold')
+
+
+def test_fault_plan_both_profiles_gives_one_job_per_profile_and_file(tmp_path: Path) -> None:
+    plan = _plan(_make_fault_repo(tmp_path), 'tier2', FaultProfileChoice.BOTH)
+    assert [entry.key for entry in plan.entries] == [
+        'default-bounds-tier2-l24-l25-failover',
+        'fast-tier2-l24-l25-failover',
+    ]
+
+
+@pytest.mark.parametrize('selector', ['', ',', '   ', ' , or , '])
+def test_fault_plan_refuses_a_selector_with_no_token(tmp_path: Path, selector: str) -> None:
+    assert 'holds no row token' in _plan_error(_make_fault_repo(tmp_path), selector)
+
+
+@pytest.mark.parametrize('token', ['l999', 'outage', 'poison', 'lock', 'cold'])
+def test_fault_plan_refuses_a_token_that_selects_no_test(tmp_path: Path, token: str) -> None:
+    assert f'{token!r} matched no fault test' in _plan_error(_make_fault_repo(tmp_path), token)
+
+
+def test_fault_plan_refuses_a_missing_manifest(tmp_path: Path) -> None:
+    repo = _make_fault_repo(tmp_path)
+    (repo / 'faults' / 'manifest.toml').unlink()
+    assert 'the fault manifest does not exist' in _plan_error(repo, 'all')
+
+
+def test_fault_plan_refuses_a_malformed_manifest(tmp_path: Path) -> None:
+    repo = _make_fault_repo(tmp_path)
+    (repo / 'faults' / 'manifest.toml').write_text('[[entry]\n', encoding='utf-8')
+    assert 'not valid UTF-8 TOML' in _plan_error(repo, 'all')
+
+
+def test_fault_plan_refuses_entries_of_one_row_that_disagree(tmp_path: Path) -> None:
+    repo = _make_fault_repo(tmp_path)
+    (repo / 'faults' / 'manifest.toml').write_text(
+        FAULT_MANIFEST
+        + '[[entry]]\nid = "L1-lock"\nclient = "python"\nrunner = "harness-row"\n'
+        + 'requires = ["profile=default-bounds"]\n',
+        encoding='utf-8',
+    )
+    assert 'an earlier entry of the same id' in _plan_error(repo, 'all')
+
+
+def test_fault_plan_refuses_a_test_file_that_does_not_parse(tmp_path: Path) -> None:
+    repo = _make_fault_repo(tmp_path)
+    (repo / 'faults' / 'tier1' / 'tests' / 'test_l99_broken.py').write_text(
+        'def test_l99(:\n', encoding='utf-8'
+    )
+    assert 'cannot be parsed as Python' in _plan_error(repo, 'all')
+
+
+def test_fault_plan_refuses_a_selected_test_with_no_row_marker(tmp_path: Path) -> None:
+    repo = _make_fault_repo(tmp_path)
+    (repo / 'faults' / 'tier1' / 'tests' / 'test_l98_bare.py').write_text(
+        'async def test_l98_bare(): pass\n', encoding='utf-8'
+    )
+    assert 'no fault_row marker' in _plan_error(repo, 'l98')
+
+
+def test_fault_plan_refuses_a_row_marked_on_two_tests(tmp_path: Path) -> None:
+    repo = _make_fault_repo(tmp_path)
+    (repo / 'faults' / 'tier1' / 'tests' / 'test_l97_twice.py').write_text(
+        'import pytest\n'
+        '@pytest.mark.fault_row("L1-lock")\n'
+        'async def test_l97_twice(): pass\n',
+        encoding='utf-8',
+    )
+    assert "['L1-lock']" in _plan_error(repo, 'all')
+
+
+def test_the_fault_plan_command_writes_a_matrix_that_reads_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _make_fault_repo(tmp_path)
+    out = tmp_path / 'gh_output'
+    monkeypatch.setenv('GITHUB_OUTPUT', str(out))
+    assert group_verify.command_fault_plan(repo, 'l24 or l25', FaultProfileChoice.BOTH) == 0
+    outputs = dict(
+        line.split('=', 1) for line in out.read_text(encoding='utf-8').splitlines()
+    )
+    assert outputs['count'] == '2'
+    assert outputs['needs_rust_worker'] == 'false'
+    assert outputs['needs_ts_addon'] == 'false'
+    assert group_verify.parse_fault_matrix(outputs['matrix']) == Ok(
+        _plan(repo, 'l24 or l25', FaultProfileChoice.BOTH).entries
+    )
+
+
+@pytest.mark.parametrize(
+    ('change', 'cause_part'),
+    [
+        (('"profile": "fast"', '"profile": "slow"'), "'slow' is not a valid FaultProfile"),
+        (('"rows": "L1-lock"', '"rows": ""'), '`rows` is empty'),
+        (('"default_bounds_rows": ""', '"default_bounds_rows": "L7"'), 'outside `rows`'),
+        (('"key": "fast-tier1-x"', '"key": "x"'), 'is not `<profile>-<id>`'),
+        (('"needs_ts": false', '"needs_ts": "no"'), 'wrong type'),
+    ],
+)
+def test_a_malformed_fault_matrix_is_refused(change: tuple[str, str], cause_part: str) -> None:
+    matrix = json.dumps(
+        {
+            'include': [
+                {
+                    'key': 'fast-tier1-x',
+                    'id': 'tier1-x',
+                    'profile': 'fast',
+                    'tier': 'tier1',
+                    'targets': 'faults/tier1/tests/test_x.py',
+                    'rows': 'L1-lock',
+                    'default_bounds_rows': '',
+                    'needs_rust': False,
+                    'needs_ts': False,
+                }
+            ]
+        }
+    ).replace(*change)
+    match group_verify.parse_fault_matrix(matrix):
+        case Err(error=cause):
+            assert cause_part in cause, cause
+        case Ok():
+            pytest.fail('the matrix was accepted')
+
+
+# ---------------------------------------------------------------- the fault judge
+
+
+def _row(
+    row: str,
+    verdict: str,
+    *,
+    invariants_ok: bool = True,
+    **extra: Any,
+) -> dict[str, Any]:
+    record: dict[str, Any] = {
+        'row': row,
+        'verdict': verdict,
+        'calibrated': True,
+        'duration_s': 12.5,
+        'invariants_ok': invariants_ok,
+        'summary': f'{row} summary',
+        'fault_proof': 'toxiproxy_refuse' if verdict in ('GREEN', 'AMBER', 'RED') else None,
+        'doc_limit_ref': 'workers/heartbeats-recovery.md#limits' if verdict == 'AMBER' else None,
+    }
+    record.update(extra)
+    return record
+
+
+def _report(rows: list[dict[str, Any]], profile: str = 'fast', sha: str = SHA) -> str:
+    return json.dumps({'profile': profile, 'git_sha': sha, 'rows': rows})
+
+
+def _expect(
+    rows: tuple[str, ...],
+    profile: FaultProfile = FAST,
+    default_bounds_rows: frozenset[str] = frozenset(),
+) -> FaultJobExpectation:
+    return FaultJobExpectation('fast-tier1-x', profile, SHA, rows, default_bounds_rows)
+
+
+def _judge(expectation: FaultJobExpectation, text: str) -> group_verify.FaultJobJudgement:
+    return group_verify.judge_fault_job(
+        expectation, group_verify.parse_fault_report(text, 'report.json')
+    )
+
+
+@pytest.mark.parametrize(
+    ('verdict', 'invariants_ok', 'profile', 'needs_default_bounds', 'outcome'),
+    [
+        ('GREEN', True, FAST, False, RowOutcome.GREEN),
+        ('AMBER', True, FAST, False, RowOutcome.AMBER),
+        ('INCONCLUSIVE', True, FAST, True, RowOutcome.INCONCLUSIVE_NEEDS_DEFAULT_BOUNDS),
+        ('INCONCLUSIVE', True, FAST, False, RowOutcome.INCONCLUSIVE),
+        ('INCONCLUSIVE', True, DEFAULT_BOUNDS, True, RowOutcome.INCONCLUSIVE),
+        ('RED', True, FAST, False, RowOutcome.RED),
+        ('SETUP_FAILED', False, FAST, False, RowOutcome.SETUP_FAILED),
+        ('NOT_EXERCISED', True, DEFAULT_BOUNDS, True, RowOutcome.NOT_EXERCISED),
+        ('GREEN', False, FAST, False, RowOutcome.INVARIANTS_FAILED),
+        ('INCONCLUSIVE', False, FAST, True, RowOutcome.INVARIANTS_FAILED),
+    ],
+)
+def test_the_judge_gives_one_outcome_per_verdict(
+    verdict: str,
+    invariants_ok: bool,
+    profile: FaultProfile,
+    needs_default_bounds: bool,
+    outcome: RowOutcome,
+) -> None:
+    expectation = _expect(
+        ('L1-refuse',),
+        profile,
+        frozenset({'L1-refuse'}) if needs_default_bounds else frozenset(),
+    )
+    report = _report(
+        [_row('L1-refuse', verdict, invariants_ok=invariants_ok)], profile=profile.value
+    )
+    judgement = _judge(expectation, report)
+    match judgement:
+        case ReportJudged(rows=(JudgedRow(outcome=found),)):
+            assert found is outcome
+        case other:
+            pytest.fail(f'expected one judged row, got {other}')
+    assert (group_verify.fault_job_failures(judgement) == []) is group_verify.row_outcome_passes(
+        outcome
+    )
+
+
+def test_the_judge_fails_an_expected_row_that_the_report_lacks() -> None:
+    judgement = _judge(_expect(('L1-refuse', 'L1-lock')), _report([_row('L1-lock', 'GREEN')]))
+    assert group_verify.fault_job_failures(judgement) == [
+        'L1-refuse: NO_RESULT (not in report.json)'
+    ]
+
+
+def test_the_judge_fails_a_row_that_no_selected_test_marks() -> None:
+    judgement = _judge(
+        _expect(('L1-lock',)), _report([_row('L1-lock', 'GREEN'), _row('L77', 'GREEN')])
+    )
+    assert group_verify.fault_job_failures(judgement) == ['L77: UNEXPECTED_ROW']
+
+
+def test_the_judge_rejects_a_report_of_another_profile() -> None:
+    judgement = _judge(
+        _expect(('L1-lock',), DEFAULT_BOUNDS), _report([_row('L1-lock', 'GREEN')], 'fast')
+    )
+    assert judgement == ReportRejected(
+        judgement.expectation, ReportProfileMismatch(DEFAULT_BOUNDS, 'fast')
+    )
+
+
+def test_the_judge_rejects_a_report_of_another_commit() -> None:
+    judgement = _judge(_expect(('L1-lock',)), _report([_row('L1-lock', 'GREEN')], sha='b' * 40))
+    assert judgement == ReportRejected(
+        judgement.expectation, ReportCommitMismatch(SHA, 'b' * 40)
+    )
+
+
+def test_the_judge_rejects_a_missing_report(tmp_path: Path) -> None:
+    path = tmp_path / 'report.json'
+    judgement = group_verify.judge_fault_job(
+        _expect(('L1-lock',)), group_verify.read_fault_report(path)
+    )
+    assert judgement == ReportRejected(judgement.expectation, ReportFileMissing(str(path)))
+    assert group_verify.fault_job_failures(judgement)[0].startswith('NO_RESULT')
+
+
+@pytest.mark.parametrize(
+    ('text', 'cause_part'),
+    [
+        ('{"profile": "fast"', 'not JSON'),
+        ('[]', 'the top level is not an object'),
+        (json.dumps({'profile': 'fast', 'git_sha': SHA}), '`rows` must be a list'),
+        (_report([_row('L1-lock', 'BLUE')]), "`verdict` 'BLUE' is not one of"),
+        (_report([_row('L1-lock', 'GREEN'), _row('L1-lock', 'RED')]), 'occurs twice'),
+        (_report([_row('L1-lock', 'GREEN', fault_proof=None)]), 'GREEN needs a non-empty `fault_proof`'),
+        (_report([_row('L2', 'AMBER', doc_limit_ref='')]), 'AMBER needs a non-empty `doc_limit_ref`'),
+        (_report([_row('L1-lock', 'GREEN', duration_s=float('nan'))]), '`duration_s` must be a finite number'),
+        (_report([_row('L1-lock', 'GREEN', calibrated='yes')]), '`calibrated` must be a boolean'),
+    ],
+)
+def test_the_judge_rejects_a_malformed_report(text: str, cause_part: str) -> None:
+    match group_verify.parse_fault_report(text, 'report.json'):
+        case Err(error=ReportInvalid(cause=cause)):
+            assert cause_part in cause, cause
+        case other:
+            pytest.fail(f'expected ReportInvalid, got {other}')
+
+
+def test_the_fault_judge_command_exits_by_the_judgement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv('GITHUB_STEP_SUMMARY', raising=False)
+    report = tmp_path / 'report.json'
+    report.write_text(
+        _report([_row('L1-refuse', 'INCONCLUSIVE'), _row('L1-lock', 'GREEN')]), encoding='utf-8'
+    )
+
+    def judge(default_bounds_rows: str) -> int:
+        return group_verify.command_fault_judge(
+            report, 'fast-tier1-x', FAST, SHA, 'L1-refuse L1-lock', default_bounds_rows
+        )
+
+    assert judge('L1-refuse') == 0
+    assert judge('') == 1
+    assert judge('L7') == 1
+
+
+# ---------------------------------------------------------------- the summary gate
+
+
+def _entry(profile: FaultProfile, rows: tuple[str, ...]) -> FaultMatrixEntry:
+    return FaultMatrixEntry(
+        id='tier1-l01-outage',
+        profile=profile,
+        tier=group_verify.FaultTier.TIER1,
+        targets=('faults/tier1/tests/test_l01_outage.py',),
+        rows=rows,
+        default_bounds_rows=(),
+        needs_rust=False,
+        needs_ts=False,
+    )
+
+
+def _scope_with(*entries: FaultMatrixEntry) -> RunScope:
+    return RunScope(group_verify.SuiteScope.FAULTS_ONLY, group_verify.FaultRowsPlanned(entries))
+
+
+PLAIN_DISPATCH = RunScope(group_verify.SuiteScope.ALL_SUITES, group_verify.NoFaultRows())
+
+
+def test_a_plain_dispatch_requires_every_suite_job() -> None:
+    required = group_verify.required_jobs(PLAIN_DISPATCH, ['retry-count-fence'])
+    assert set(required) == {
+        'resolve',
+        'python-wheel',
+        'fault-unit',
+        *group_verify.SUITE_JOBS,
+        'revert',
+    }
+
+
+def test_the_gate_fails_a_skipped_required_job() -> None:
+    jobs = {job: JobResult.SUCCESS for job in group_verify.required_jobs(PLAIN_DISPATCH, [])}
+    jobs['python'] = JobResult.SKIPPED
+    failures = group_verify.gate_failures(
+        jobs, group_verify.required_jobs(PLAIN_DISPATCH, []), PLAIN_DISPATCH, {}, []
+    )
+    assert failures == [
+        group_verify.GateFailure('python', 'this run requires the job, and it was skipped')
+    ]
+
+
+def test_the_gate_passes_a_clean_plain_dispatch_with_skipped_fault_jobs() -> None:
+    required = group_verify.required_jobs(PLAIN_DISPATCH, [])
+    jobs = {job: JobResult.SUCCESS for job in required}
+    jobs.update({'fault-plan': JobResult.SKIPPED, 'fault': JobResult.SKIPPED})
+    assert group_verify.gate_failures(jobs, required, PLAIN_DISPATCH, {}, []) == []
+
+
+def test_the_run_scope_refuses_an_unknown_only_faults_value() -> None:
+    assert isinstance(group_verify.read_run_scope('yes', '', ''), Err)
+
+
+def test_a_fault_selector_without_a_matrix_fails_the_gate() -> None:
+    match group_verify.read_run_scope('true', 'l1', ''):
+        case Ok(value=scope):
+            pass
+        case Err(error=cause):
+            pytest.fail(cause)
+    assert group_verify.required_jobs(scope, []) == ('resolve', 'python-wheel', 'fault-unit', 'fault-plan')
+    failures = group_verify.gate_failures({}, (), scope, {}, [])
+    assert [failure.subject for failure in failures] == ['fault-plan']
+
+
+def test_the_summary_judges_every_planned_fault_job_per_profile(tmp_path: Path) -> None:
+    fast_entry = _entry(FAST, ('L1-lock',))
+    slow_entry = _entry(DEFAULT_BOUNDS, ('L1-lock',))
+    fast_dir = tmp_path / f'group-verify-fault-{fast_entry.key}'
+    fast_dir.mkdir()
+    (fast_dir / 'report.json').write_text(_report([_row('L1-lock', 'GREEN')]), encoding='utf-8')
+    scope = _scope_with(slow_entry, fast_entry)
+    judgements = group_verify.judge_fault_artifacts(tmp_path, scope, SHA)
+    failures = group_verify.gate_failures(
+        {'fault': JobResult.FAILURE}, (), scope, {}, judgements
+    )
+    assert [(f.subject, f.cause.split(':')[0]) for f in failures] == [
+        ('fault', 'the job ended failure'),
+        (f'fault {slow_entry.key}', 'NO_RESULT'),
+    ]
+    text = group_verify.render_summary(
+        {'fault': JobResult.FAILURE}, {}, {}, 'r', SHA, fault_judgements=judgements, failures=failures
+    )
+    assert '## Fault rows: `default-bounds` (1 jobs)' in text
+    assert '## Fault rows: `fast` (1 jobs)' in text
+    assert '| `fast-tier1-l01-outage` | `L1-lock` | **GREEN** | pass (GREEN) | yes | 12.5s | ok |' in text
+    assert 'The run fails (2):' in text
+
+
+def test_the_summary_command_exits_one_on_a_malformed_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = _entry(FAST, ('L1-lock',))
+    artifact = tmp_path / f'group-verify-fault-{entry.key}'
+    artifact.mkdir()
+    (artifact / 'report.json').write_text('{"rows": ', encoding='utf-8')
+    matrix = json.dumps({'include': [entry.to_matrix_dict()]})
+    needs = {
+        job: {'result': 'success', 'outputs': {}}
+        for job in ('resolve', 'python-wheel', 'fault-unit', 'fault-plan', 'fault')
+    }
+    monkeypatch.setenv('NEEDS_JSON', json.dumps(needs))
+    monkeypatch.setenv('ONLY_FAULTS', 'true')
+    monkeypatch.setenv('FAULT_ROWS', 'l1')
+    monkeypatch.setenv('PLANNED_FAULT_MATRIX', matrix)
+    monkeypatch.setenv('TESTED_SHA', SHA)
+    monkeypatch.delenv('GITHUB_STEP_SUMMARY', raising=False)
+    out = tmp_path / 'summary.md'
+    assert group_verify.command_summary(tmp_path, out) == 1
+    assert 'REPORT_INVALID' in out.read_text(encoding='utf-8')
+    (artifact / 'report.json').write_text(_report([_row('L1-lock', 'GREEN')]), encoding='utf-8')
+    assert group_verify.command_summary(tmp_path, out) == 0
+
+
+def test_a_skipped_step_is_listed_beside_failed_steps(tmp_path: Path) -> None:
+    job_dir = tmp_path / 'group-verify-fault-unit' / 'fault-unit'
+    job_dir.mkdir(parents=True)
+    (job_dir / 'steps.tsv').write_text(
+        'fault-folders\tskipped\tthe tested commit has no faults/ folder\t0\n'
+        'fault-unit-tests\tfail\t1\t9\n'
+        'fault-resolve\tpass\t0\t4\n',
+        encoding='utf-8',
+    )
+    steps = group_verify.read_step_records(tmp_path)
+    text = group_verify.render_summary({'fault-unit': JobResult.FAILURE}, steps, {}, 'r', 's')
+    assert (
+        '| fault-unit | failure | `fault-folders` (skipped: the tested commit has no faults/ folder), '
+        '`fault-unit-tests` (exit 1) |'
+    ) in text
+
+
+# ---------------------------------------------------------------- the workflow graph
+
+WORKFLOW_PATH = Path(__file__).resolve().parents[1] / 'workflows' / 'group-verify.yml'
+STATUS_FUNCTIONS = ('always()', '!cancelled()', 'cancelled()', 'failure()')
+EXPRESSION_TOKEN = re.compile(
+    r"\s*(?:(?P<op>&&|\|\||==|!=|!|\(|\))|(?P<string>'[^']*')|(?P<name>[A-Za-z_][A-Za-z0-9_.-]*))"
+)
+
+
+def _workflow_jobs() -> dict[str, dict[str, Any]]:
+    document: Any = yaml.safe_load(WORKFLOW_PATH.read_text(encoding='utf-8'))
+    return document['jobs']
+
+
+def _needs(job: Mapping[str, Any]) -> list[str]:
+    needs: Any = job.get('needs', [])
+    return [needs] if isinstance(needs, str) else list(needs)
+
+
+def _ancestors(jobs: Mapping[str, Mapping[str, Any]], name: str) -> set[str]:
+    found: set[str] = set()
+    pending = _needs(jobs[name])
+    while pending:
+        parent = pending.pop()
+        if parent not in found:
+            found.add(parent)
+            pending.extend(_needs(jobs[parent]))
+    return found
+
+
+def _condition(job: Mapping[str, Any]) -> str:
+    text = str(job.get('if', 'success()')).strip()
+    if text.startswith('${{') and text.endswith('}}'):
+        text = text[3:-2]
+    return ' '.join(text.split())
+
+
+def _with_implied_success(condition: str) -> str:
+    """GitHub runs a job `if` that calls no status function as `success() && (if)`."""
+    if any(function in condition for function in ('success()', *STATUS_FUNCTIONS)):
+        return condition
+    return f'success() && ({condition})'
+
+
+class _Expression:
+    """Evaluates the subset of GitHub expressions that the jobs' `if` use:
+    `!`, `&&`, `||`, `==`, `!=`, parentheses, quoted strings, `true`/`false`,
+    `inputs.*`, `needs.<job>.result`, `needs.<job>.outputs.*` and the status
+    functions. Any other text fails the test, so the evaluator grows with the
+    workflow."""
+
+    def __init__(self, text: str, context: Mapping[str, Any], status: Mapping[str, bool]) -> None:
+        self.tokens: list[tuple[str, str]] = []
+        position = 0
+        while position < len(text):
+            found = EXPRESSION_TOKEN.match(text, position)
+            assert found is not None and found.end() > position, f'cannot read {text[position:]!r}'
+            kind = found.lastgroup
+            assert kind is not None
+            self.tokens.append((kind, found.group(kind)))
+            position = found.end()
+        self.position = 0
+        self.context = context
+        self.status = status
+
+    def value(self) -> Any:
+        result = self._or()
+        assert self.position == len(self.tokens), f'unread tokens {self.tokens[self.position:]}'
+        return result
+
+    def _peek(self) -> str:
+        return self.tokens[self.position][1] if self.position < len(self.tokens) else ''
+
+    def _take(self) -> tuple[str, str]:
+        token = self.tokens[self.position]
+        self.position += 1
+        return token
+
+    def _or(self) -> Any:
+        left = self._and()
+        while self._peek() == '||':
+            self._take()
+            right = self._and()
+            left = left or right
+        return left
+
+    def _and(self) -> Any:
+        left = self._not()
+        while self._peek() == '&&':
+            self._take()
+            right = self._not()
+            left = left and right
+        return left
+
+    def _not(self) -> Any:
+        if self._peek() == '!':
+            self._take()
+            return not self._not()
+        left = self._primary()
+        if self._peek() in ('==', '!='):
+            operator = self._take()[1]
+            right = self._primary()
+            return (left == right) if operator == '==' else (left != right)
+        return left
+
+    def _primary(self) -> Any:
+        kind, text = self._take()
+        match kind, text:
+            case 'op', '(':
+                inner = self._or()
+                assert self._take()[1] == ')'
+                return inner
+            case 'string', _:
+                return text[1:-1]
+            case 'name', 'true':
+                return True
+            case 'name', 'false':
+                return False
+            case 'name', ('always' | 'cancelled' | 'failure' | 'success'):
+                assert (self._take()[1], self._take()[1]) == ('(', ')')
+                return self.status[text]
+            case 'name', _:
+                head, *rest = text.split('.')
+                value: Any = self.context[head]
+                for part in rest:
+                    value = value[part]
+                return value
+            case _:
+                raise AssertionError(f'unexpected token {text!r}')
+
+
+def _simulate(inputs: Mapping[str, Any], outputs: Mapping[str, Mapping[str, str]]) -> dict[str, str]:
+    """The result of every job when every job that starts succeeds. A job-level
+    `success()` is true only when every ancestor succeeded (a skipped ancestor
+    makes it false, also through a job that ran: actions/runner#491)."""
+    jobs = _workflow_jobs()
+    results: dict[str, str] = {}
+    while len(results) < len(jobs):
+        ready = [
+            name
+            for name in jobs
+            if name not in results and all(parent in results for parent in _needs(jobs[name]))
+        ]
+        assert ready, 'the job graph has a cycle'
+        for name in ready:
+            ancestors = _ancestors(jobs, name)
+            status = {
+                'always': True,
+                'cancelled': False,
+                'failure': any(results[a] == 'failure' for a in ancestors),
+                'success': all(results[a] == 'success' for a in ancestors),
+            }
+            needs = {
+                parent: {
+                    'result': results[parent],
+                    'outputs': _DefaultEmpty(
+                        outputs.get(parent, {}) if results[parent] == 'success' else {}
+                    ),
+                }
+                for parent in _needs(jobs[name])
+            }
+            runs = _Expression(
+                _with_implied_success(_condition(jobs[name])),
+                {'inputs': inputs, 'needs': needs},
+                status,
+            ).value()
+            results[name] = 'success' if runs else 'skipped'
+    return results
+
+
+class _DefaultEmpty(dict[str, str]):
+    """`needs.<job>.outputs.<name>` of an output that the job did not write is ''."""
+
+    def __missing__(self, key: str) -> str:
+        return ''
+
+
+PLAN_OUTPUTS: dict[str, dict[str, str]] = {
+    'revert-plan': {'count': '1', 'ids': '["retry-count-fence"]'},
+    'fault-plan': {'count': '2', 'needs_rust_worker': 'true', 'needs_ts_addon': 'true'},
+}
+
+
+def test_a_plain_dispatch_runs_every_suite_job_and_no_fault_job() -> None:
+    results = _simulate(
+        {'ref': 'integration/group-6', 'fault_rows': '', 'fault_profile': 'fast', 'only_faults': False},
+        PLAN_OUTPUTS,
+    )
+    skipped = {name for name, result in results.items() if result == 'skipped'}
+    assert skipped == {'fault-plan', 'rust-fault-worker', 'fault'}
+    assert set(group_verify.required_jobs(PLAIN_DISPATCH, ['retry-count-fence'])) <= {
+        name for name, result in results.items() if result == 'success'
+    }
+
+
+def test_a_faults_only_dispatch_runs_the_fault_jobs_and_no_suite() -> None:
+    results = _simulate(
+        {'ref': 'r', 'fault_rows': 'all', 'fault_profile': 'both', 'only_faults': True},
+        PLAN_OUTPUTS,
+    )
+    ran = {name for name, result in results.items() if result == 'success'}
+    assert ran == {
+        'resolve',
+        'fault-plan',
+        'python-wheel',
+        'typescript-addon',
+        'rust-fault-worker',
+        'fault-unit',
+        'fault',
+        'summary',
+    }
+
+
+def test_a_full_dispatch_with_fault_rows_runs_every_job() -> None:
+    results = _simulate(
+        {'ref': 'r', 'fault_rows': 'l1', 'fault_profile': 'fast', 'only_faults': False},
+        PLAN_OUTPUTS,
+    )
+    assert {name for name, result in results.items() if result == 'skipped'} == set()
+
+
+def test_a_job_below_a_conditional_job_states_its_own_status_check() -> None:
+    jobs = _workflow_jobs()
+    conditional = {name for name, job in jobs.items() if 'if' in job}
+    for name, job in jobs.items():
+        if _ancestors(jobs, name) & conditional:
+            condition = _condition(job)
+            assert any(function in condition for function in STATUS_FUNCTIONS), (
+                f'{name} has a conditional ancestor and no status function in its if: {condition!r}'
+            )
+
+
+def test_the_fault_jobs_judge_reports_and_upload_them_per_profile() -> None:
+    jobs = _workflow_jobs()
+    fault = jobs['fault']
+    assert fault['timeout-minutes'] == 60
+    steps = {step.get('name', ''): step for step in fault['steps']}
+    judge = steps['Judge the fault rows']
+    assert judge['if'] == '${{ always() }}'
+    assert 'group_verify.py fault-judge' in judge['run']
+    upload = steps['Upload the fault report and logs']
+    assert upload['with']['name'] == 'group-verify-fault-${{ matrix.key }}'
+    workflow_text = WORKFLOW_PATH.read_text(encoding='utf-8')
+    assert ' -k ' not in workflow_text
+    assert 'fault_assert_all_green' not in workflow_text
+    assert 'FAULT_ASSERT_ALL_GREEN' not in workflow_text
+    assert _needs(jobs['python-wheel']) == ['resolve']
+
+
+def test_fault_unit_checks_its_folders_collects_every_row_module_and_saves_its_cache() -> None:
+    steps = {step.get('id', step.get('name', '')): step for step in _workflow_jobs()['fault-unit']['steps']}
+    assert 'group-verify-step.sh fault-folders --skipped' in steps['fault-folders']['run']
+    assert 'faults/run' in steps['fault-folders']['run']
+    assert '--collect-only' in steps['fault-collect-tier1']['run']
+    assert '--collect-only' in steps['fault-collect-tier2']['run']
+    assert 'faults/run --resolve-only' in steps['fault-resolve']['run']
+    cache = next(step for step in steps.values() if 'Swatinem/rust-cache' in str(step.get('uses', '')))
+    assert cache['with']['save-if'] is True
+
+
+def test_every_action_and_service_image_is_pinned() -> None:
+    for name, job in _workflow_jobs().items():
+        for step in job.get('steps', []):
+            uses = step.get('uses')
+            if uses is not None:
+                assert re.fullmatch(r'[\w.-]+/[\w.-]+@[0-9a-f]{40}', uses), f'{name}: {uses}'
+        for service in job.get('services', {}).values():
+            assert re.fullmatch(r'[\w./:-]+@sha256:[0-9a-f]{64}', service['image']), (
+                f'{name}: {service["image"]}'
+            )

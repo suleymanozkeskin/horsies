@@ -5,7 +5,8 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-COPY --from=ghcr.io/astral-sh/uv:0.11.14 /uv /usr/local/bin/uv
+# Digest-pinned uv 0.11.14 (the UV_VERSION of the workflows).
+COPY --from=ghcr.io/astral-sh/uv:0.11.14@sha256:1025398289b62de8269e70c45b91ffa37c373f38118d7da036fb8bb8efc85d97 /uv /usr/local/bin/uv
 
 ENV UV_PYTHON_INSTALL_DIR=/opt/python \
     VIRTUAL_ENV=/opt/venv \
@@ -20,9 +21,9 @@ RUN uv venv --python 3.13 /opt/venv \
         /tmp/wheelhouse/horsies-*.whl \
         "fastapi==0.165.0" \
         "uvicorn==0.55.0" \
-        "psycopg[binary]>=3.3.7" \
-        "pytest>=8.3.4" \
-        "pytest-asyncio>=0.25.0" \
+        "psycopg[binary]==3.3.9" \
+        "pytest==9.2.0" \
+        "pytest-asyncio==1.5.0" \
     && rm -rf /tmp/wheelhouse
 
 WORKDIR /workspace

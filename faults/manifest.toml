@@ -147,7 +147,10 @@ guarantee = "task-end-survives-outage"
 client = "python"
 runner = "harness-row"
 id = "L1-refuse"
-requires = ["docker-toxiproxy"]
+# Requires default-bounds: the 30 s sub-case outlasts the fast outage tolerance
+# (8 s) and fail-closed window (25 s), so on fast the worker fails closed
+# and the row can only be INCONCLUSIVE.
+requires = ["docker-toxiproxy", "profile=default-bounds"]
 kind = "ROW"
 note = "Active DB refusal at ISOLATED finalize (2s control below old 3.5s span; 5s and 30s prove survival inside 60s tolerance); calibrated under default-bounds"
 
@@ -167,7 +170,10 @@ guarantee = "task-end-survives-outage"
 client = "python"
 runner = "harness-row"
 id = "L1-blackhole"
-requires = ["docker-toxiproxy"]
+# Requires default-bounds: the 30 s sub-case outlasts the fast outage tolerance
+# (8 s) and fail-closed window (25 s), so on fast the worker fails closed
+# and the row can only be INCONCLUSIVE.
+requires = ["docker-toxiproxy", "profile=default-bounds"]
 kind = "ROW"
 note = "Silent network blackhole (30s = 20s child finalizing marker bound + 10s parent held-end window) at ISOLATED finalize; calibrated under default-bounds"
 
@@ -177,7 +183,10 @@ guarantee = "task-end-survives-outage"
 client = "python"
 runner = "harness-row"
 id = "L1-pause"
-requires = ["docker-toxiproxy"]
+# Requires default-bounds: the 30 s sub-case outlasts the fast outage tolerance
+# (8 s) and fail-closed window (25 s), so on fast the worker fails closed
+# and the row can only be INCONCLUSIVE.
+requires = ["docker-toxiproxy", "profile=default-bounds"]
 kind = "ROW"
 note = "Frozen PostgreSQL server via docker pause (30s = 20s child finalizing marker bound + 10s parent held-end window; worker connects through Toxiproxy in this stack) at ISOLATED finalize; proves finalize survival only (statement-deadline check is separate); calibrated under default-bounds"
 
@@ -698,6 +707,9 @@ guarantee = "no-overlapping-attempts"
 client = "python"
 runner = "harness-row"
 id = "L7"
+# Requires default-bounds: on fast W - I = 24 s <= RB = 25 s, so the exit 79
+# of the regain bound cannot be told from the fail-closed exit and the row
+# can only be INCONCLUSIVE.
 requires = ["docker-toxiproxy", "profile=default-bounds"]
 kind = "ROW"
 note = "Shared L7 row verdict (single row covers both blackhole and frozen_server sub-cases; any failing sub-case colors all L7 cells): blackhole past regain bound on default-bounds (W=fail_closed_window=150s, I=runner_heartbeat=30s, RB=regain_bound=95s; observed exit 79 within derived RB, child killed in bounds, zero overlap; fast can never be GREEN and reports INCONCLUSIVE when passing because W=25s, I=1s, RB=25s give W-I=24s <= RB=25s)"
@@ -708,6 +720,9 @@ guarantee = "no-overlapping-attempts"
 client = "python"
 runner = "harness-row"
 id = "L17"
+# Requires default-bounds: the cell claims the lock past the default-bounds
+# fail-closed window (W = 150 s); the fast lock is the suite cell
+# worker-fails-closed/lock-fast.
 requires = ["docker-toxiproxy", "profile=default-bounds"]
 kind = "ROW (CALIBRATION)"
 
@@ -961,6 +976,10 @@ guarantee = "crash-detected"
 client = "python"
 runner = "harness-row"
 id = "L44-silent-peer"
+# Requires default-bounds: the claim compares recovery with server
+# keepalives on and off; on fast the owner-gone span (40 s) ends recovery
+# first, so the comparison is not exercised and the row can only be
+# INCONCLUSIVE.
 requires = ["docker-toxiproxy", "profile=default-bounds"]
 kind = "ROW"
 note = "Direct worker docker network disconnect; server keepalive off (4.5-5.5 min stale fallback) vs on (earlier lock release and recovery)"
@@ -993,6 +1012,9 @@ guarantee = "worker-fails-closed"
 client = "python"
 runner = "harness-row"
 id = "L7"
+# Requires default-bounds: on fast W - I = 24 s <= RB = 25 s, so the exit 79
+# of the regain bound cannot be told from the fail-closed exit and the row
+# can only be INCONCLUSIVE.
 requires = ["docker-toxiproxy", "profile=default-bounds"]
 kind = "ROW (CALIBRATION)"
 note = "Shared L7 row verdict (single row covers both blackhole and frozen_server sub-cases; any failing sub-case colors all L7 cells): blackhole past regain bound on default-bounds (W=fail_closed_window=150s, I=runner_heartbeat=30s, RB=regain_bound=95s; observed exit 79 within derived RB=95s, child killed in bounds, zero overlap; fast can never be GREEN and reports INCONCLUSIVE when passing because W=25s, I=1s, RB=25s give W-I=24s <= RB=25s)"
@@ -1003,6 +1025,9 @@ guarantee = "worker-fails-closed"
 client = "python"
 runner = "harness-row"
 id = "L17"
+# Requires default-bounds: the cell claims the lock past the default-bounds
+# fail-closed window (W = 150 s); the fast lock is the suite cell
+# worker-fails-closed/lock-fast.
 requires = ["docker-toxiproxy", "profile=default-bounds"]
 kind = "ROW (CALIBRATION)"
 
@@ -1022,6 +1047,9 @@ guarantee = "worker-fails-closed"
 client = "python"
 runner = "harness-row"
 id = "L7"
+# Requires default-bounds: on fast W - I = 24 s <= RB = 25 s, so the exit 79
+# of the regain bound cannot be told from the fail-closed exit and the row
+# can only be INCONCLUSIVE.
 requires = ["docker-toxiproxy", "profile=default-bounds"]
 kind = "ROW"
 note = "Shared L7 row verdict (single row covers both blackhole and frozen_server sub-cases; any failing sub-case colors all L7 cells): docker pause postgres past regain bound on default-bounds (W=fail_closed_window=150s, I=runner_heartbeat=30s, RB=regain_bound=95s; observed exit 79 within derived RB=95s, before W=150s; states the observed exit without claiming exit-code precedence if both RB and W breach; fast can never be GREEN and reports INCONCLUSIVE when passing because W=25s, I=1s, RB=25s give W-I=24s <= RB=25s); proves child killed in bounds, idle reaper survives, and recovery completes with zero overlap"
@@ -1062,7 +1090,10 @@ guarantee = "worker-fails-closed"
 client = "python"
 runner = "harness-row"
 id = "L22"
-requires = ["docker-toxiproxy"]
+# Requires default-bounds: the claim needs O < fault < T; on fast
+# T = 8 s <= O = 17 s, so no fault length fits and the row can only be
+# INCONCLUSIVE.
+requires = ["docker-toxiproxy", "profile=default-bounds"]
 kind = "ROW"
 note = "ACCESS EXCLUSIVE lock on horsies_tasks and docker pause postgres with O < fault < T (< RB) (calibrated at default-bounds 45s vs O=35s, T=60s, RB=95s; fast T=8s <= O=17s reports INCONCLUSIVE when passing and RED on real defects): no fail-closed stop, beats cancel within [I-0.25s, I+E] and resume after fault"
 
