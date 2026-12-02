@@ -169,12 +169,13 @@ describe("the attempt span of a seat body", () => {
     }
   });
 
-  test("each verdict sets its status: unset for a returned value, the error code, TASK_TIMEOUT, TASK_CANCELLED", async () => {
+  test("each verdict sets its status: unset for a returned value, the error code, TASK_TIMEOUT, TASK_CANCELLED, CLAIM_LOST", async () => {
     const ends: readonly [BodyEnd, number, string | undefined][] = [
       [{ kind: "returned" }, otel.SpanStatusCode.UNSET, undefined],
       [{ kind: "failed", code: "RATE_LIMITED" }, otel.SpanStatusCode.ERROR, "RATE_LIMITED"],
       [{ kind: "timedOut" }, otel.SpanStatusCode.ERROR, "TASK_TIMEOUT"],
       [{ kind: "cancelled" }, otel.SpanStatusCode.ERROR, "TASK_CANCELLED"],
+      [{ kind: "claimLost" }, otel.SpanStatusCode.ERROR, "CLAIM_LOST"],
     ];
 
     for (const [end] of ends) {

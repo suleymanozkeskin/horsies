@@ -107,6 +107,7 @@ enum ClosedEnd {
     Failed(TaskErrorCode),
     TimedOut,
     Cancelled,
+    ClaimLost,
 }
 
 /// One call of a client scope.
@@ -189,6 +190,7 @@ impl BodySpans for RecordingSpans {
             BodyOutcome::Failed { error_code } => ClosedEnd::Failed((*error_code).clone()),
             BodyOutcome::TimedOut => ClosedEnd::TimedOut,
             BodyOutcome::Cancelled => ClosedEnd::Cancelled,
+            BodyOutcome::ClaimLost => ClosedEnd::ClaimLost,
         };
         self.keep(ScopeCall::Closed {
             span: span_number(span),
@@ -488,16 +490,17 @@ async fn isolated_run_of(
     isolated_run_with(CancelBeforeBody::NoCancel, make_task, result).await
 }
 
-/// Whether the run of [`isolated_run_with`] has an operator cancel before
-/// its body starts.
+/// Whether the run of [`isolated_run_with`] has a stop of the parent before
+/// its body starts: an operator cancel, or the stop of a lost claim.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CancelBeforeBody {
     NoCancel,
     OperatorCancel,
+    ClaimLost,
 }
 
-/// [`isolated_run_of`], with an operator cancel fired on the run before the
-/// body starts when `cancel` says so.
+/// [`isolated_run_of`], with the stop that `cancel` names fired on the run
+/// before the body starts.
 async fn isolated_run_with(
     cancel: CancelBeforeBody,
     make_task: fn(&SeenInside, fn() -> RawTaskResult) -> RegisteredTask,
@@ -514,6 +517,9 @@ async fn isolated_run_with(
         CancelBeforeBody::NoCancel => {}
         CancelBeforeBody::OperatorCancel => {
             let _fired = run_scope.fire_cancel(CancelCause::Operator);
+        }
+        CancelBeforeBody::ClaimLost => {
+            let _fired = run_scope.fire_cancel(CancelCause::ClaimLost);
         }
     }
     let result = isolated_body(&run_scope, &facts.task_name, task, b"{}".to_vec(), open).await;
@@ -611,6 +617,38 @@ async fn a_cancelled_body_closes_its_scope_as_cancelled() {
                 end: ClosedEnd::Cancelled
             })
         );
+    }
+}
+
+/// A body whose claim was lost closes its scope as a lost claim, whatever
+/// it returned: not as an operator cancel.
+#[tokio::test]
+async fn a_body_whose_claim_was_lost_closes_its_scope_as_a_lost_claim() {
+    for make_task in [async_task, blocking_task] {
+        let (_result, calls, _seen) =
+            isolated_run_with(CancelBeforeBody::ClaimLost, make_task, returns_one).await;
+        let span = opened_span(&calls);
+        assert_eq!(
+            calls.last(),
+            Some(&ScopeCall::Closed {
+                span,
+                end: ClosedEnd::ClaimLost
+            })
+        );
+    }
+}
+
+/// The end of a body whose run's cancel signal fired first is its cause:
+/// the deadline a timeout, an operator cancel a cancel, a lost claim a lost
+/// claim.
+#[test]
+fn the_end_of_a_stopped_body_is_the_first_cause_of_its_signal() {
+    for (cause, end) in [
+        (CancelCause::Deadline, BodyOutcome::TimedOut),
+        (CancelCause::Operator, BodyOutcome::Cancelled),
+        (CancelCause::ClaimLost, BodyOutcome::ClaimLost),
+    ] {
+        assert_eq!(BodyOutcome::of_parent_stop(cause), end, "{cause:?}");
     }
 }
 

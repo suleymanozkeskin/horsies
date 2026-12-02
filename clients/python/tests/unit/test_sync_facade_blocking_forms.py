@@ -57,6 +57,7 @@ from horsies.core.brokers.result_types import (
     DatabaseListenerDisabled,
     DatabaseOperationFailed,
     DatabaseOperationFailedCode,
+    DatabaseReleaseLineMigrationFailed,
     DatabaseReleaseLineNewer,
     DatabaseReleaseLineNotYetAdvanced,
     DatabaseReleaseLineSuperseded,
@@ -409,6 +410,16 @@ INSTALL_ANSWERS: Final[dict[str, object]] = {
     ),
     'release_line_superseded': DatabaseReleaseLineSuperseded(
         message='an advance away from this line runs', own_line=2, to_line=3,
+    ),
+    'release_line_migration_failed': DatabaseReleaseLineMigrationFailed(
+        message='a migration of the advance failed for good',
+        from_line=2,
+        to_line=3,
+        own_line=3,
+        version=1031,
+        sqlstate='23505',
+        failure='duplicate key value',
+        failed_at='2026-12-02 08:30:00 UTC',
     ),
     'core_cannot_run_the_call': CORE_REFUSAL,
 }

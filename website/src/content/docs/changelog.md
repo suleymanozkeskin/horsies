@@ -146,6 +146,51 @@ there is no migration contract between pre-1.0 versions.
   wait starts wakes that wait. In the example, the next send starts at
   17 s. With no confirmation during the sends of an end, the waits are
   unchanged. The deadline of each send is unchanged.
+- **Release line: a recorded failed migration of an advance is its own
+  refusal, `RELEASE_LINE_MIGRATION_FAILED` (core, Python, Rust, TypeScript).
+  Breaking: a match over these errors has one more class.** While the stored
+  line is `MIGRATING` and records an advance migration that the server
+  refused with a permanent SQLSTATE, a process was refused as
+  `RELEASE_LINE_NOT_YET_ADVANCED` (retryable; a worker start exits 1). That
+  code tells the operator to run `horsies upgrade`, which meets the same
+  failure again. Now the refusal names the record: the lines of the advance
+  (`from_line`, `to_line`), the line of the build (`own_line`), the
+  migration (`version`), its SQLSTATE (`sqlstate`; a `SqlStateCode` in
+  Rust), its text (`failure`) and the time of the record (`failed_at`, UTC,
+  as text). It is not retryable, and the resend methods refuse it. Fix the
+  cause that it names, then run `horsies upgrade` with a build of `to_line`:
+  its settle clears the record. These paths read the record: the check at
+  the first operation (the schema install, a producer, a worker start), the
+  install under the install lock, the finish of an abandoned advance by a
+  worker, the take of the liveness lock at a worker start, and the write
+  fence (`55H02`) of a send, a workflow start and a schedule fire. A read
+  of the record that fails keeps `RELEASE_LINE_NOT_YET_ADVANCED`. A worker start ends with the
+  boot cause `RELEASE_LINE_MIGRATION_FAILED`, exit 1. A schedule fire stays
+  due and logs the refusal. The `result` label of the send metric has the
+  new value `RELEASE_LINE_MIGRATION_FAILED`. New classes:
+  `DatabaseReleaseLineMigrationFailed`, `TaskSendReleaseLineMigrationFailed`
+  and `WorkflowStartReleaseLineMigrationFailed` (Python and TypeScript; the
+  TypeScript `kind` is `releaseLineMigrationFailed`), the Rust variants
+  `ReleaseLineMigrationFailed` of `DatabaseOperationError`, `TaskSendError`
+  and `WorkflowStartError` with their codes, and
+  `WorkerBootCause::ReleaseLineMigrationFailed`; in the core,
+  `BrokerError::ReleaseLineMigrationFailed` and the struct
+  `ReleaseLineMigrationFailed`. A send or a rerun in the caller's
+  transaction and the line watch of a running worker do not change: they
+  stay `RELEASE_LINE_NOT_YET_ADVANCED`.
+- **Observability: a run stopped for a lost claim has its own replace
+  reason and span end (core, Python, Rust, TypeScript).** When a worker
+  loses the claim of a running attempt, it stops the run. The replace of
+  the child was counted as `killed_by_parent` (an isolated child killed at
+  the end of the grace) or `at_deadline` (a thread child closed for the
+  stop), and the attempt span ended as an operator cancel
+  (`TASK_CANCELLED`). Now the replace reason is `claim_lost`, a new value
+  of the `reason` label of the child replace metric, and the attempt span
+  ends with ERROR and `error.type` = `CLAIM_LOST`. A run that reaches its
+  deadline still records `at_deadline` and `TASK_TIMEOUT`. An operator
+  cancel still records `killed_by_parent` and `TASK_CANCELLED`. The event
+  contract version is 15: the `ReplaceReason` choice of the events has the
+  new value `CLAIM_LOST`.
 - **A first `horsies upgrade` from 0.8.x that stops after migration 1010 or
   1011 is completed by the next installing process (Python, Rust,
   TypeScript).** The first upgrade from a build before the release line
@@ -704,7 +749,7 @@ there is no migration contract between pre-1.0 versions.
   line (`migration_failed_at`, `migration_failed_version`,
   `migration_failed_sqlstate`, `migration_failure`); while it is recorded,
   no worker tries the advance again (the start is refused as
-  `RELEASE_LINE_NOT_YET_ADVANCED`, exit 1), `horsies upgrade` still tries it,
+  `RELEASE_LINE_MIGRATION_FAILED`, exit 1), `horsies upgrade` still tries it,
   and its settle clears the record. Migration 1024 adds the five columns,
   the CHECK `horsies_release_line_advance_records` (`NOT VALID`) and the
   functions `horsies_release_line_records`,

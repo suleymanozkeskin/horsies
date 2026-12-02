@@ -23,7 +23,7 @@ describe("allowListOf", () => {
     expect(allowListOf({ rule: "r", places: [ANY_WIRE, NODE] })).toEqual({ ok: true, value: [ANY_WIRE, NODE] });
   });
 
-  test("the committed list holds the eight places of the type-level model", () => {
+  test("the committed list holds the six places of the type-level model", () => {
     const file = fileURLToPath(new URL("unknown-allowed.json", import.meta.url));
     const list = allowListOf(JSON.parse(readFileSync(file, "utf8")));
 
@@ -32,8 +32,6 @@ describe("allowListOf", () => {
       "AnyValueWire",
       "OutputWire",
       "AnyNode",
-      "StateEntry",
-      "CheckedState",
       "NodeCode<N>",
       "NodeById<N, Id>",
     ]);

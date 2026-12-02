@@ -99,6 +99,22 @@ export interface TaskSendReleaseLineNotYetAdvanced {
   readonly ownLine: number;
 }
 
+export interface TaskSendReleaseLineMigrationFailed {
+  readonly kind: "releaseLineMigrationFailed";
+  readonly code: "RELEASE_LINE_MIGRATION_FAILED";
+  readonly retryable: false;
+  readonly taskId: string;
+  readonly payload: TaskSendPayload;
+  readonly message: string;
+  readonly fromLine: number;
+  readonly toLine: number;
+  readonly ownLine: number;
+  readonly version: bigint;
+  readonly sqlstate: string;
+  readonly failure: string;
+  readonly failedAt: string;
+}
+
 export type TaskSendCoreError =
   | TaskSendSuppressed
   | TaskSendValidationFailed
@@ -108,7 +124,8 @@ export type TaskSendCoreError =
   | TaskSendIdempotencyKeyConflict
   | TaskSendReleaseLineNewer
   | TaskSendReleaseLineSuperseded
-  | TaskSendReleaseLineNotYetAdvanced;
+  | TaskSendReleaseLineNotYetAdvanced
+  | TaskSendReleaseLineMigrationFailed;
 
 export interface NativeTaskSendPayload {
   readonly task_name: string;
@@ -211,6 +228,22 @@ export interface NativeTaskSendReleaseLineNotYetAdvanced {
   };
 }
 
+export interface NativeTaskSendReleaseLineMigrationFailed {
+  readonly class: "TaskSendReleaseLineMigrationFailed";
+  readonly slots: {
+    readonly task_id: string;
+    readonly payload: NativeTaskSendPayload;
+    readonly message: string;
+    readonly from_line: bigint;
+    readonly to_line: bigint;
+    readonly own_line: bigint;
+    readonly version: bigint;
+    readonly sqlstate: string;
+    readonly failure: string;
+    readonly failed_at: string;
+  };
+}
+
 /** The value that the bridge gives: the class name and the instance slots by core name. */
 export type NativeTaskSendCoreError =
   | NativeTaskSendSuppressed
@@ -221,7 +254,8 @@ export type NativeTaskSendCoreError =
   | NativeTaskSendIdempotencyKeyConflict
   | NativeTaskSendReleaseLineNewer
   | NativeTaskSendReleaseLineSuperseded
-  | NativeTaskSendReleaseLineNotYetAdvanced;
+  | NativeTaskSendReleaseLineNotYetAdvanced
+  | NativeTaskSendReleaseLineMigrationFailed;
 
 const NANOSECONDS_PER_MICROSECOND = 1000n;
 
@@ -427,6 +461,31 @@ export function taskSendCoreErrorFromNative(raw: NativeTaskSendCoreError): TaskS
         message: raw.slots.message,
         stored: raw.slots.stored,
         ownLine: releaseLineOfNative(raw.slots.own_line, "own_line"),
+      };
+
+      return Object.freeze(
+        Object.defineProperties(value, {
+          payload: { enumerable: false },
+          message: { enumerable: false },
+        }),
+      );
+    }
+
+    case "TaskSendReleaseLineMigrationFailed": {
+      const value: TaskSendReleaseLineMigrationFailed = {
+        kind: "releaseLineMigrationFailed",
+        code: "RELEASE_LINE_MIGRATION_FAILED",
+        retryable: false,
+        taskId: raw.slots.task_id,
+        payload: taskSendPayloadFromNative(raw.slots.payload),
+        message: raw.slots.message,
+        fromLine: releaseLineOfNative(raw.slots.from_line, "from_line"),
+        toLine: releaseLineOfNative(raw.slots.to_line, "to_line"),
+        ownLine: releaseLineOfNative(raw.slots.own_line, "own_line"),
+        version: raw.slots.version,
+        sqlstate: raw.slots.sqlstate,
+        failure: raw.slots.failure,
+        failedAt: raw.slots.failed_at,
       };
 
       return Object.freeze(

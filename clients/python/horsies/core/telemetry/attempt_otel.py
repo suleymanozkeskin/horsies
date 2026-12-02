@@ -27,7 +27,9 @@ This module imports `opentelemetry`. `attempt_spans_of` imports it only for
   ERROR with `error.type` = `TASK_TIMEOUT`, the code that the worker
   records; what the body returned is not recorded. A run that an operator
   cancelled (`RunCancelledByOperator`) sets ERROR with `error.type` =
-  `TASK_CANCELLED`, the code of its attempt row. A body that a refusal of
+  `TASK_CANCELLED`, the code of its attempt row. A run whose claim was lost
+  (`ClaimLost`) sets ERROR with `error.type` = `CLAIM_LOST`, the stop
+  reason of the events; the attempt records no outcome. A body that a refusal of
   the core ended, and an exception that left the steps, set ERROR with
   `error.type` = the class name of the exception, which is recorded.
 
@@ -49,12 +51,14 @@ from opentelemetry.trace import Link, Span, SpanKind, Status, StatusCode, Tracer
 from opentelemetry.util.types import AttributeValue
 
 from horsies import __version__
+from horsies._catalog.events import StopReason
 from horsies._catalog.task_codes import OutcomeCode
 from horsies.core.logging import NoSpanIds, SpanIds
 from horsies.core.models.tracing import ChildOfSend, LinkedToSend
 from horsies.core.telemetry.attempt_span import (
     AttemptEnd,
     AttemptSubject,
+    ClaimLost,
     FlushNotConfirmed,
     ProviderFlush,
     ProviderHasNoFlush,
@@ -87,6 +91,10 @@ PROCESS_OPERATION_TYPE: Final = 'process'
 RUN_OPERATION_NAME: Final = 'run'
 """`messaging.operation.name` of an attempt, and the first word of its span
 name."""
+
+CLAIM_LOST_ERROR_TYPE: Final[StopReason] = 'CLAIM_LOST'
+"""`error.type` of the span of a run whose claim was lost: the stop reason
+of the events. The attempt records no outcome for it."""
 
 MESSAGING_SYSTEM_KEY: Final = 'messaging.system'
 MESSAGING_OPERATION_TYPE_KEY: Final = 'messaging.operation.type'
@@ -183,6 +191,8 @@ class OtelAttemptSpan:
                 mark_error(self.span, OutcomeCode.TASK_TIMEOUT.value)
             case RunCancelledByOperator():
                 mark_error(self.span, OutcomeCode.TASK_CANCELLED.value)
+            case ClaimLost():
+                mark_error(self.span, CLAIM_LOST_ERROR_TYPE)
             case BodyInterrupted(refusal=exception) | ScopeRaised(exception=exception):
                 self.span.record_exception(exception)
                 mark_error(self.span, type(exception).__qualname__)

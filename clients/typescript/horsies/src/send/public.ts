@@ -22,6 +22,7 @@ export type {
   TaskSendPayload,
   TaskSendPayloadMismatch,
   TaskSendPayloadTooLarge,
+  TaskSendReleaseLineMigrationFailed,
   TaskSendReleaseLineNewer,
   TaskSendReleaseLineNotYetAdvanced,
   TaskSendReleaseLineSuperseded,

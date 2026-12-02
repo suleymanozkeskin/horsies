@@ -33,6 +33,7 @@ from horsies._catalog.workflow_start_errors import (
     WorkflowStartCoreError as WorkflowStartCoreError,
     WorkflowStartEnqueueFailed as WorkflowStartEnqueueFailed,
     WorkflowStartIdConflict as WorkflowStartIdConflict,
+    WorkflowStartReleaseLineMigrationFailed as WorkflowStartReleaseLineMigrationFailed,
     WorkflowStartReleaseLineNewer as WorkflowStartReleaseLineNewer,
     WorkflowStartReleaseLineNotYetAdvanced as WorkflowStartReleaseLineNotYetAdvanced,
     WorkflowStartReleaseLineSuperseded as WorkflowStartReleaseLineSuperseded,
@@ -77,6 +78,8 @@ type WorkflowStartResendable = (
 )
 """The variants that the retry methods accept. Each carries the id of its start.
 ``WorkflowStartReleaseLineNotYetAdvanced`` starts after the advance to this
-build's release line settles."""
+build's release line settles. ``WorkflowStartReleaseLineMigrationFailed`` is
+not among them: the same start is refused until an operator runs
+``horsies upgrade`` again."""
 
 type WorkflowStartResult[T] = Result[T, WorkflowStartError]

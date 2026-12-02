@@ -321,11 +321,14 @@ impl CancelBound {
         }
     }
 
-    /// The replace reason of the kill at this bound.
-    fn replace_reason(self) -> ReplaceReason {
-        match self {
-            Self::Deadline(_) | Self::Unbounded => ReplaceReason::AtDeadline,
-            Self::GraceEnd(_) => ReplaceReason::KilledByParent,
+    /// The replace reason of the kill at this bound of a run stopped for
+    /// `cause`: the deadline when it came first; else the end of the grace
+    /// of the stop, a lost claim or an operator cancel. Pure.
+    fn replace_reason(self, cause: StopCause) -> ReplaceReason {
+        match (self, cause) {
+            (Self::Deadline(_) | Self::Unbounded, _) => ReplaceReason::AtDeadline,
+            (Self::GraceEnd(_), StopCause::ClaimLost(_)) => ReplaceReason::ClaimLost,
+            (Self::GraceEnd(_), StopCause::OperatorCancel) => ReplaceReason::KilledByParent,
         }
     }
 }
@@ -1143,7 +1146,7 @@ async fn end_after_stop(
             answer.send(end_after_stop_kill(channel, cause).await);
             AfterRun::ChildGone {
                 finished: TasksFinished::AtLeastOne,
-                reason: bound.replace_reason(),
+                reason: bound.replace_reason(cause),
             }
         }
         FirstAnswer::DrainDeadline => {

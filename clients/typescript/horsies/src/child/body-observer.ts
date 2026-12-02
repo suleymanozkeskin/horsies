@@ -7,8 +7,8 @@
 // recorded facts, the core's end of the body (the core's `bodyEnded` post, after the settle); for a run with none, the
 // end that the body adapter saw. `cancelled` comes
 // when the run's cancel signal fires (the core's `cancelRun` post), before or after the other calls: the core then
-// decided the end of the run (`TASK_TIMEOUT` at the deadline, `TASK_CANCELLED` at an operator cancel), whatever the
-// body does later. The child's exit rule awaits `flush`, within its bound.
+// decided the end of the run (`TASK_TIMEOUT` at the deadline, `TASK_CANCELLED` at an operator cancel, `CLAIM_LOST` at
+// the loss of the claim), whatever the body does later. The child's exit rule awaits `flush`, within its bound.
 
 import type { AppContext } from "../app/context.ts";
 import type { BodyFactsRecord, CancelCauseName } from "../native/child/addon.ts";
@@ -18,7 +18,8 @@ export type BodyEnd =
   | { readonly kind: "returned" }
   | { readonly kind: "failed"; readonly code: string }
   | { readonly kind: "timedOut" }
-  | { readonly kind: "cancelled" };
+  | { readonly kind: "cancelled" }
+  | { readonly kind: "claimLost" };
 
 /** The observation of one body. No method may throw: a throw is a defect of the observer and ends the child. */
 export interface BodyObservation {

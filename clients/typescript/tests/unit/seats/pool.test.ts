@@ -267,7 +267,7 @@ describe("runs on the seat pool", () => {
 
     const verdicts = fakes.isolate(0).posts.flatMap((post) => (post.kind === "bodyEnded" ? [post.end] : []));
 
-    assert.deepEqual(verdicts, [{ kind: "returned" }, { kind: "failed", code: "TOO_BIG" }, { kind: "timedOut" }, { kind: "cancelled" }, { kind: "cancelled" }]);
+    assert.deepEqual(verdicts, [{ kind: "returned" }, { kind: "failed", code: "TOO_BIG" }, { kind: "timedOut" }, { kind: "cancelled" }, { kind: "claimLost" }]);
     assert.equal(fakes.isolate(0).posts.find((post) => post.kind === "bodyEnded")?.endedAtEpochNanoseconds, ENDED_AT.epochNanoseconds);
   });
 

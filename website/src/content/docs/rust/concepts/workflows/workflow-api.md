@@ -249,6 +249,7 @@ async fn start_report(rt: TaskRuntime, region: String) -> Result<Uuid, TaskError
 | `ReleaseLineNewer` | `ReleaseLineNewer` | `workflow_id`, `stored`, `own_line` |
 | `ReleaseLineSuperseded` | `ReleaseLineSuperseded` | `workflow_id`, `own_line`, `to_line` |
 | `ReleaseLineNotYetAdvanced` | `ReleaseLineNotYetAdvanced` | `workflow_id`, `stored`, `own_line` |
+| `ReleaseLineMigrationFailed` | `ReleaseLineMigrationFailed` | `workflow_id`, `from_line`, `to_line`, `own_line`, `version`, `sqlstate`, `failure`, `failed_at` |
 
 `retryable()` is `false` for every variant but `EnqueueFailed` (the classification of its cause) and `ReleaseLineNotYetAdvanced` (always `true`).
 
@@ -262,6 +263,7 @@ async fn start_report(rt: TaskRuntime, region: String) -> Result<Uuid, TaskError
 | `ReleaseLineNewer` | The database is at a release line above this build's. Nothing was written. Not retryable for this build |
 | `ReleaseLineSuperseded` | An advance away from this build's line is migrating. Nothing was written. Not retryable for this build: run a build of the target line |
 | `ReleaseLineNotYetAdvanced` | The database does not admit this build's release line yet. Nothing was written. `resend_start` succeeds after the advance settles |
+| `ReleaseLineMigrationFailed` | `horsies upgrade` recorded an advance migration that the server refused with a permanent SQLSTATE. Nothing was written. Not retryable: `resend_start` refuses it. Fix the cause that `version`, `sqlstate` and `failure` name, then run `horsies upgrade` with a build of `to_line`. |
 
 `WorkflowFunction::resend_start(&error)` starts again with the error's `workflow_id`. It takes an `EnqueueFailed`, an `AsyncContext` or a `ReleaseLineNotYetAdvanced` error. It refuses with `ValidationFailed` an error with another code and an error of another workflow name. For a template, call `start_with_id(parameters, workflow_id)` with the error's id. The meaning of each code is on the [Errors Reference](/horsies/tasks/errors/#workflow-start-error-codes).
 
