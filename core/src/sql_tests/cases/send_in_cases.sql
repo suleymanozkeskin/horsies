@@ -373,24 +373,24 @@ SELECT sin_expect('advance: requested',
 SELECT sin_expect('advance requested: the settled line still sends',
     sin_send(build_release_line(), sin_installation(), sin_id(32), 'forever', NULL, 'f32'), 'ENQUEUED:-:-:-:-:-:-');
 SELECT sin_expect('advance: migrating', horsies_begin_line_migration(build_release_line() + 1), 'MIGRATING');
-SELECT sin_expect('migrating: the build line (the source of the advance) is advanced, with the stored advance',
+SELECT sin_expect('migrating: the build line (the source of the advance) is superseded, with the stored advance',
     sin_send(build_release_line(), sin_installation(), sin_id(33), 'forever', 'k33', 'f33'),
-    'RELEASE_LINE_ADVANCED:-:-:-:MIGRATING:' || build_release_line() || ':' || (build_release_line() + 1));
+    'RELEASE_LINE_SUPERSEDED:-:-:-:MIGRATING:' || build_release_line() || ':' || (build_release_line() + 1));
 SELECT sin_expect('migrating: nothing is written', sin_written(sin_id(33)), '0:0:0');
 SELECT sin_expect('migrating: the target line is not yet advanced, with the stored advance',
     sin_send(build_release_line() + 1, sin_installation(), sin_id(37), 'forever', 'k37', 'f37'),
     'RELEASE_LINE_NOT_YET_ADVANCED:-:-:-:MIGRATING:' || build_release_line() || ':' || (build_release_line() + 1));
 SELECT sin_expect('migrating: the target line writes nothing', sin_written(sin_id(37)), '0:0:0');
 SELECT sin_expect('advance: settled', horsies_settle_line_advance(build_release_line() + 1), 'SETTLED');
-SELECT sin_expect('advanced: the build line is advanced, with the stored line',
+SELECT sin_expect('advanced: the build line is newer, with the stored line',
     sin_send(build_release_line(), sin_installation(), sin_id(34), 'forever', 'k34', 'f34'),
-    'RELEASE_LINE_ADVANCED:-:-:-:SETTLED:' || (build_release_line() + 1) || ':-');
+    'RELEASE_LINE_NEWER:-:-:-:SETTLED:' || (build_release_line() + 1) || ':-');
 SELECT sin_expect('advanced: nothing is written', sin_written(sin_id(34)), '0:0:0');
 SELECT sin_expect('advanced: no reservation of the key',
     (SELECT count(*)::text FROM horsies_key_reservations WHERE idempotency_key_digest = sha256('k34'::bytea)), '0');
 SELECT sin_expect('advanced: the fence answers before a wrong installation, a NULL command and a class that is not '
     || 'registered',
     sin_send(build_release_line(), '00000000-0000-4000-8000-000000000001', NULL, 'standard_9d', 'k35', 'f35'),
-    'RELEASE_LINE_ADVANCED:-:-:-:SETTLED:' || (build_release_line() + 1) || ':-');
+    'RELEASE_LINE_NEWER:-:-:-:SETTLED:' || (build_release_line() + 1) || ':-');
 SELECT sin_expect('advanced: the new line sends',
     sin_send(build_release_line() + 1, sin_installation(), sin_id(36), 'forever', NULL, 'f36'), 'ENQUEUED:-:-:-:-:-:-');

@@ -32,7 +32,7 @@ Written by the worker process for the RUNNING tasks that its children hold:
 
 - Indicates that the task's child process runs it
 - One thread of the worker writes one statement per `runner_heartbeat_interval_ms` for all of these tasks, on a database connection of its own. The thread runs no other work of the worker: the claim loop, the reaper, the result writes and the other database work of the worker cannot delay a heartbeat. It does not run on the worker's event loop. It gets no more CPU than the other threads of the process, so a CPU limit that throttles the process delays it too (see [For CPU-Heavy Tasks](#for-cpu-heavy-tasks))
-- The thread protects the database heartbeat only. With `fail_stale_running=True`, the renewal of the [claim lease of each child](#the-claim-lease-of-a-child) runs on the worker runtime, because that runtime drives the sockets of the children. A stall of the worker runtime delays the renewals. A child whose lease ends while it holds a task exits with code 83, also while the heartbeats land in the database
+- The thread protects the database heartbeat only. With `fail_stale_running=True`, the renewal of the [run lease of each child](#the-run-lease-of-a-child) runs on the worker runtime, because that runtime drives the sockets of the children. A stall of the worker runtime delays the renewals. A child whose lease ends while it holds a task exits with code 83, also while the heartbeats land in the database
 - The child writes no beat. A task gets its first beat at the first pass of the thread after its start; the passes are one `runner_heartbeat_interval_ms` apart
 - Task code cannot stop it: C code that holds the GIL in a child does not reach the worker process
 
@@ -64,9 +64,9 @@ With `fail_stale_running=False`, or with no recovery config, no reaper fails a R
 
 Failed writes are logged at the first failure of a run, then at most once per 60 seconds.
 
-### The Claim Lease of a Child
+### The Run Lease of a Child
 
-With `fail_stale_running=True`, each child that holds a task also has a claim lease, so a task body stops also when the worker process cannot act (for example a worker stopped with SIGSTOP while its children run):
+With `fail_stale_running=True`, each child that holds a task also has a run lease, so a task body stops also when the worker process cannot act (for example a worker stopped with SIGSTOP while its children run):
 
 - The frame that gives the child a task carries its first lease. After each heartbeat pass that covered the tasks of the worker, the worker sends each child that holds a task a new lease.
 - The lease ends where the worker would fail closed: half of `running_stale_threshold_ms` after the start of the newest covered pass. The child counts it on its monotonic clock from the moment it received the frame.
@@ -279,7 +279,7 @@ Result:
 - A run whose result reached the worker before the stop reached the body is written as without a stop. The fence answers that the claim is not held, and nothing is stored.
 - Until the child of the stopped run can no longer run it (the child reported the end and takes its next task, or its exit is seen), its child or seat counts as taken in the claims of the worker, and the worker claims no row of its task. The next attempt runs on another worker, or on this worker after that. See [Budgets per Execution Class](/horsies/workers/concurrency/#budgets-per-execution-class).
 
-The stop needs a worker that runs. For a worker that cannot act, see [The Claim Lease of a Child](#the-claim-lease-of-a-child).
+The stop needs a worker that runs. For a worker that cannot act, see [The Run Lease of a Child](#the-run-lease-of-a-child).
 
 On Linux, with `fail_stale_running=True`, the worker sees a suspend that its kernel goes through (suspend to RAM, suspend to idle, hibernate): its heartbeat watchdog reads the boot clock next to the monotonic clock every 250 ms. At a suspend the worker runs one heartbeat pass at once, so the runs whose claims were recovered during the suspend are stopped without waiting for the next pass. A pass that started after the suspend must get an answer from the heartbeat statement by the end of the fail-closed window counted on the boot clock, and never sooner than `2 × (runner_heartbeat_interval_ms + 10 s) + 250 ms`. The claim-state read of the runs that it missed must then end within 34 s of that answer; when that read fails, the worker runs one more pass at once. Otherwise the worker fails closed with exit code 77. A hypervisor pause, a live-migration stop or a stop of the VM process does not go through the kernel's suspend path, and the worker does not see it as a suspend. On other platforms, and when the boot clock cannot be read, the worker sees no suspend. No fault row covers a suspend.
 
@@ -408,7 +408,7 @@ The Python example is in [Threshold Rules](/horsies/configuration/app-config/#th
 
 ### For CPU-Heavy Tasks
 
-A task that holds the GIL does not delay its runner heartbeats, because the worker process writes them, from a thread that runs no other work of the worker. A CPU-bound task needs no extra margin in the thresholds when the worker process gets the CPU it asks for. The thread does not protect the claim-lease renewals of the children: they run on the worker runtime, and a stall of that runtime delays them (see [Runner Heartbeat](#runner-heartbeat)).
+A task that holds the GIL does not delay its runner heartbeats, because the worker process writes them, from a thread that runs no other work of the worker. A CPU-bound task needs no extra margin in the thresholds when the worker process gets the CPU it asks for. The thread does not protect the run-lease renewals of the children: they run on the worker runtime, and a stall of that runtime delays them (see [Runner Heartbeat](#runner-heartbeat)).
 
 The thread does not protect the heartbeats from a CPU limit of the whole container, such as a cgroup CPU quota. The children share that limit with the worker process. When the tasks use all of it, the kernel stops every thread of the container until the next quota period, the heartbeat thread too, and each thread that runs gets about an equal part of the limit. With a limit of `L` CPUs, `N` children that each keep one CPU busy, a quota period `p` (100 ms by default), and `c` seconds of CPU for one heartbeat pass, a heartbeat takes about this long to land:
 
@@ -512,7 +512,7 @@ so the alarm precedes the lapse rather than reporting it.
 
 With `fail_stale_running` on, a worker that cannot write runner heartbeats kills its tasks before the reaper acts on them. A task can still be marked stale while it runs when the worker process itself cannot run its threads:
 
-- The worker process is paused, for example by SIGSTOP or a frozen container, while its children run. With `fail_stale_running` on, each child ends itself at the end of its [claim lease](#the-claim-lease-of-a-child), before the reaper may recover its tasks, so the body of the first attempt does not run next to a retry
+- The worker process is paused, for example by SIGSTOP or a frozen container, while its children run. With `fail_stale_running` on, each child ends itself at the end of its [run lease](#the-run-lease-of-a-child), before the reaper may recover its tasks, so the body of the first attempt does not run next to a retry
 - C code in the worker process, such as a C extension call in a workflow's `build_with()`, holds the GIL for longer than `running_stale_threshold_ms` minus one heartbeat interval. Python code does not: it lets other threads run
 
 Raise `running_stale_threshold_ms`, for example to 600,000 (10 minutes).

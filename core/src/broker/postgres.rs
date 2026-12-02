@@ -2023,9 +2023,9 @@ impl PostgresBroker {
                 return Err(
                     match classify_missing_function(open.main(), failure, deadline).await {
                         ProducerFailure::Statement(failure) => RerunError::Statement(failure),
-                        ProducerFailure::LineAdvanced { stored, cause, .. } => {
+                        ProducerFailure::LineAdvanced { past, cause } => {
                             RerunError::ReleaseLineAdvanced {
-                                stored,
+                                past,
                                 own_line: RELEASE_LINE,
                                 cause,
                             }

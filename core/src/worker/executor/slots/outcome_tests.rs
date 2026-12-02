@@ -839,7 +839,7 @@ async fn a_refused_start_is_charged_and_bounded_by_the_retry_budget() {
 /// releases nothing: the row stays CLAIMED at its claim, with its lease, so
 /// it waits for the claim lease and is never taken again at once.
 #[tokio::test]
-async fn a_refused_start_whose_charge_is_refused_waits_for_the_claim_lease() {
+async fn a_refused_start_whose_charge_is_refused_waits_for_the_run_lease() {
     let pool = migrated_pool().await;
     let task_id = Uuid::new_v4();
     let generation = seed_claimed(&pool, task_id).await;

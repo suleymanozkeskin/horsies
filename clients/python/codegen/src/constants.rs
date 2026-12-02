@@ -10,9 +10,9 @@ use horsies_core::core::config::broker::{BROKER_MAX_OVERFLOW_DEFAULT, BROKER_POO
 use horsies_core::core::workflow::spec::MAX_WORKFLOW_NODES;
 use horsies_core::frame_protocol::{
     BAD_ARGUMENTS_EXIT_CODE, BAD_PARENT_FRAME_EXIT_CODE, BOOT_FAILED_EXIT_CODE,
-    CHILD_HOOK_FAILED_EXIT_CODE, CLAIM_LEASE_ENDED_EXIT_CODE, CORE_STOPPED_EXIT_CODE,
-    MEMORY_LIMIT_EXIT_CODE, PARENT_GONE_EXIT_CODE, PROTOCOL_MISMATCH_EXIT_CODE,
-    REPARENT_FAILED_EXIT_CODE, STOPPED_WITH_EXECUTOR_THREADS_EXIT_CODE,
+    CHILD_HOOK_FAILED_EXIT_CODE, CORE_STOPPED_EXIT_CODE, MEMORY_LIMIT_EXIT_CODE,
+    PARENT_GONE_EXIT_CODE, PROTOCOL_MISMATCH_EXIT_CODE, REPARENT_FAILED_EXIT_CODE,
+    RUN_LEASE_ENDED_EXIT_CODE, STOPPED_WITH_EXECUTOR_THREADS_EXIT_CODE,
 };
 use horsies_core::monitoring::{
     LIST_ROW_BOUND, MAX_BREAKDOWN_LIMIT, MAX_TASK_PAGE_LIMIT, MAX_TASK_PAGE_REACH,
@@ -229,11 +229,11 @@ const EXIT_CODE_CONSTANTS: [CoreConstant; 14] = [
         value: CoreValue::Integer(RELEASE_LINE_SUPERSEDED_EXIT_CODE as i64),
     },
     CoreConstant {
-        name: "CLAIM_LEASE_ENDED_EXIT_CODE",
-        doc: "A child: its claim lease ended while it held a run (the worker confirmed\n\
+        name: "RUN_LEASE_ENDED_EXIT_CODE",
+        doc: "A child: its run lease ended while it held a run (the worker confirmed\n\
               none of their claims within its fail-closed window); the child ended\n\
               itself with every run it held.",
-        value: CoreValue::Integer(CLAIM_LEASE_ENDED_EXIT_CODE as i64),
+        value: CoreValue::Integer(RUN_LEASE_ENDED_EXIT_CODE as i64),
     },
     CoreConstant {
         name: "CHILD_HOOK_FAILED_EXIT_CODE",
@@ -516,7 +516,7 @@ mod tests {
                 "RELEASE_LINE_SUPERSEDED_EXIT_CODE",
                 RELEASE_LINE_SUPERSEDED_EXIT_CODE,
             ),
-            ("CLAIM_LEASE_ENDED_EXIT_CODE", CLAIM_LEASE_ENDED_EXIT_CODE),
+            ("RUN_LEASE_ENDED_EXIT_CODE", RUN_LEASE_ENDED_EXIT_CODE),
             ("CHILD_HOOK_FAILED_EXIT_CODE", CHILD_HOOK_FAILED_EXIT_CODE),
         ] {
             assert!(

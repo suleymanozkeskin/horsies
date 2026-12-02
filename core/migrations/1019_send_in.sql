@@ -79,9 +79,10 @@ CREATE INDEX horsies_command_answers_expiry_idx
 --
 -- Guarantee, in this order:
 -- 1. The write fence (horsies_release_line_fence(p_release_line)) runs before any other check, read or lock.
---    LINE_ADVANCED returns RELEASE_LINE_ADVANCED and LINE_NOT_YET_ADVANCED returns RELEASE_LINE_NOT_YET_ADVANCED,
---    each with the stored line (stored_state, stored_settled_line, stored_target_line; all NULL when no line has
---    settled). Nothing is written.
+--    LINE_ADVANCED returns RELEASE_LINE_SUPERSEDED while the advance away from p_release_line migrates
+--    (state MIGRATING, settled line = p_release_line) and RELEASE_LINE_NEWER otherwise (the database is at a line
+--    above p_release_line); LINE_NOT_YET_ADVANCED returns RELEASE_LINE_NOT_YET_ADVANCED. Each carries the stored line
+--    (stored_state, stored_settled_line, stored_target_line; all NULL when no line has settled). Nothing is written.
 -- 2. The installation: the stored id of horsies_installation must be p_installation_id. Another id, or no row,
 --    returns OTHER_INSTALLATION with the stored id in found_installation_id (NULL when the table holds no row).
 --    Nothing is written.
@@ -123,9 +124,9 @@ CREATE INDEX horsies_command_answers_expiry_idx
 --   transaction of the key do not wait for it. horsies_send_in sets no timeout: the caller's own lock_timeout and
 --   statement_timeout apply.
 -- Returns one row: outcome (ENQUEUED, KEY_REPLAYED, REFUSED_KEY_CONFLICT, REFUSED_RETENTION_CLASS_NOT_REGISTERED,
---   RELEASE_LINE_ADVANCED, RELEASE_LINE_NOT_YET_ADVANCED, OTHER_INSTALLATION), holder_task_id (KEY_REPLAYED,
+--   RELEASE_LINE_NEWER, RELEASE_LINE_SUPERSEDED, RELEASE_LINE_NOT_YET_ADVANCED, OTHER_INSTALLATION), holder_task_id (KEY_REPLAYED,
 --   REFUSED_KEY_CONFLICT), class_key (REFUSED_RETENTION_CLASS_NOT_REGISTERED), found_installation_id
---   (OTHER_INSTALLATION), stored_state, stored_settled_line, stored_target_line (the two line answers). Every column
+--   (OTHER_INSTALLATION), stored_state, stored_settled_line, stored_target_line (the three line answers). Every column
 --   that its outcome does not name is NULL.
 -- Snapshot: steps 2 to 5 read in the snapshot of the caller's statement. Under READ COMMITTED it is taken at the start
 --   of the statement. Under REPEATABLE READ or SERIALIZABLE it is the snapshot of the caller's transaction: an
@@ -187,8 +188,10 @@ BEGIN
     IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
         SELECT r.* INTO v_line FROM horsies_release_line r WHERE r.only_row;
         RETURN QUERY SELECT
-            CASE v_fence
-                WHEN 'LINE_ADVANCED' THEN 'RELEASE_LINE_ADVANCED'
+            CASE
+                WHEN v_fence = 'LINE_ADVANCED' AND v_line.state = 'MIGRATING'
+                     AND v_line.settled_line = p_release_line THEN 'RELEASE_LINE_SUPERSEDED'
+                WHEN v_fence = 'LINE_ADVANCED' THEN 'RELEASE_LINE_NEWER'
                 ELSE 'RELEASE_LINE_NOT_YET_ADVANCED'
             END::text,
             NULL::uuid, NULL::text, NULL::uuid,

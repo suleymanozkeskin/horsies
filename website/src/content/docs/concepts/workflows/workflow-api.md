@@ -73,7 +73,8 @@ Returned by `.start()`, `.start_async()`, `start_workflow()`, and `start_workflo
 | `WorkflowStartCommandConflict` | `WORKFLOW_COMMAND_CONFLICT` | – | `False` | Nothing written |
 | `WorkflowStartEnqueueFailed` | `ENQUEUE_FAILED` | `cause: BaseException` | The core's classification of the cause | Rolled back, or the commit outcome is unknown |
 | `WorkflowStartAsyncContext` | `ASYNC_CONTEXT` | – | `False` | Nothing written |
-| `WorkflowStartReleaseLineAdvanced` | `RELEASE_LINE_ADVANCED` | `stored`, `own_line` | `False` | Nothing written |
+| `WorkflowStartReleaseLineNewer` | `RELEASE_LINE_NEWER` | `stored`, `own_line` | `False` | Nothing written |
+| `WorkflowStartReleaseLineSuperseded` | `RELEASE_LINE_SUPERSEDED` | `own_line`, `to_line` | `False` | Nothing written |
 | `WorkflowStartReleaseLineNotYetAdvanced` | `RELEASE_LINE_NOT_YET_ADVANCED` | `stored`, `own_line` | `True` | Nothing written |
 
 `NoCause()` means that a check refused the input without a Python exception. Match on `cause` before `raise ... from`.
@@ -89,7 +90,8 @@ Returned by `.start()`, `.start_async()`, `start_workflow()`, and `start_workflo
 | `WORKFLOW_COMMAND_CONFLICT` | No | The workflow id holds a workflow of the same name that another start command started, or a sub-workflow; nothing was written. Send the same start command, or use another id. See [Start a Workflow Once per Entity](/horsies/guides/start-workflow-once/) |
 | `ENQUEUE_FAILED` | Maybe | Schema init or the start transaction failed with a database or driver error. Any other exception in the start transaction is a defect and propagates |
 | `ASYNC_CONTEXT` | No | Sync `spec.start()` / `resend_start()` was called on a thread that runs an event loop; nothing was written. Call `await spec.resend_start_async(err)` to complete the start with the error's id |
-| `RELEASE_LINE_ADVANCED` | No | The database admits a newer release line than this build's: the advance migrations run, or the database settled past this build. Nothing was written. A build of the database's line starts it. `stored` is the stored line as text; `own_line` is this build's line |
+| `RELEASE_LINE_NEWER` | No | The database is at a release line above this build's. Nothing was written. A build of the database's line starts it. `stored` is the stored line as text; `own_line` is this build's line |
+| `RELEASE_LINE_SUPERSEDED` | No | An advance away from this build's line is migrating. Nothing was written. Run a build of the target line. `own_line` is this build's line; `to_line` is the target line |
 | `RELEASE_LINE_NOT_YET_ADVANCED` | Yes | The database does not admit this build's release line yet: it is at an older line, or the advance to this line has not settled. Nothing was written. `resend_start` succeeds after the advance settles |
 
 `WorkflowStartResendable` is `WorkflowStartEnqueueFailed | WorkflowStartAsyncContext | WorkflowStartReleaseLineNotYetAdvanced`. It is the parameter type of `.resend_start()` and `.resend_start_async()`; another variant is a type error, and at run time it fails an assertion that names the variant. The resend methods start the workflow again with the error's `workflow_id`. An error of another workflow returns `WorkflowStartValidationFailed`.

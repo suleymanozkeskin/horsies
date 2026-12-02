@@ -108,7 +108,7 @@ from horsies.core.telemetry.attempt_span import (
 )
 from horsies.core.types.result import Err, Ok, Result
 from horsies.core.worker.child_inbox import NoFrameYet, ParentFrameInbox
-from horsies.core.worker.claim_lease import RunCount
+from horsies.core.worker.run_lease import RunCount
 from horsies.core.worker.child_main import (
     BAD_PARENT_FRAME_EXIT_CODE,
     bounded_end,
@@ -569,7 +569,7 @@ class SeatLoop:
     Build it on the running task loop. ``seats`` is the most runs at once.
     ``executor_threads`` is the size of the default executor of the loop.
     ``read_rss`` reads the RSS of the child for each result frame. Each run
-    counts in ``runs`` for the claim lease from the take of its frame until
+    counts in ``runs`` for the run lease from the take of its frame until
     its seat is freed, before its end is queued.
     ``install_marks`` sets the task factory and the default executor that
     mark the work of each run: call it once, before the start hooks, and
@@ -1565,7 +1565,7 @@ def serve_shared(
     (bounded as for an isolated child), the writer drains, bounded by
     ``WRITER_CLOSE_TIMEOUT_S``, and ``exit_after_stop`` ends the process.
     The sync boot read ``init`` (``child_main.boot_app``); it is not read
-    again. The runs that hold a seat count in ``runs`` for the claim lease.
+    again. The runs that hold a seat count in ``runs`` for the run lease.
     """
     _ = init
     writer = FrameWriter(

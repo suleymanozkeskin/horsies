@@ -313,20 +313,32 @@ fn the_checks_of_the_read_row_end_the_rerun_with_nothing_written() {
 
 #[test]
 fn the_fence_and_the_installation_answers_of_the_read_stop_the_rerun() {
-    let advanced = answer_read([
-        StatementValue::Text("RELEASE_LINE_ADVANCED".to_owned()),
+    let newer = answer_read([
+        StatementValue::Text("RELEASE_LINE_NEWER".to_owned()),
         StatementValue::Null(CallerType::Uuid),
         StatementValue::Text("SETTLED".to_owned()),
         StatementValue::Int4(RELEASE_LINE.as_sql() + 1),
         StatementValue::Null(CallerType::Int4),
     ]);
     assert!(
+        matches!(decide(&newer), Err(RerunInStop::ReleaseLineNewer { .. })),
+        "{:?}",
+        decide(&newer)
+    );
+    let superseded = answer_read([
+        StatementValue::Text("RELEASE_LINE_SUPERSEDED".to_owned()),
+        StatementValue::Null(CallerType::Uuid),
+        StatementValue::Text("MIGRATING".to_owned()),
+        StatementValue::Int4(RELEASE_LINE.as_sql()),
+        StatementValue::Int4(RELEASE_LINE.as_sql() + 1),
+    ]);
+    assert!(
         matches!(
-            decide(&advanced),
-            Err(RerunInStop::ReleaseLineAdvanced { .. })
+            decide(&superseded),
+            Err(RerunInStop::ReleaseLineSuperseded { .. })
         ),
         "{:?}",
-        decide(&advanced)
+        decide(&superseded)
     );
     let not_yet = answer_read([
         StatementValue::Text("RELEASE_LINE_NOT_YET_ADVANCED".to_owned()),
@@ -482,7 +494,7 @@ fn each_answer_of_the_refusal_maps_onto_its_result() {
 fn the_fence_answers_of_a_write_stop_the_rerun() {
     let write = enqueue_write();
     let row = CallerRow::new(vec![
-        StatementValue::Text("RELEASE_LINE_ADVANCED".to_owned()),
+        StatementValue::Text("RELEASE_LINE_NEWER".to_owned()),
         StatementValue::Null(CallerType::Uuid),
         StatementValue::Null(CallerType::Text),
         StatementValue::Null(CallerType::Uuid),
@@ -493,10 +505,27 @@ fn the_fence_answers_of_a_write_stop_the_rerun() {
     assert!(
         matches!(
             write.answer(&row),
-            Err(RerunInStop::ReleaseLineAdvanced { .. })
+            Err(RerunInStop::ReleaseLineNewer { .. })
         ),
         "{:?}",
         write.answer(&row)
+    );
+    let superseded = CallerRow::new(vec![
+        StatementValue::Text("RELEASE_LINE_SUPERSEDED".to_owned()),
+        StatementValue::Null(CallerType::Uuid),
+        StatementValue::Null(CallerType::Text),
+        StatementValue::Null(CallerType::Uuid),
+        StatementValue::Text("MIGRATING".to_owned()),
+        StatementValue::Int4(RELEASE_LINE.as_sql()),
+        StatementValue::Int4(RELEASE_LINE.as_sql() + 1),
+    ]);
+    assert!(
+        matches!(
+            write.answer(&superseded),
+            Err(RerunInStop::ReleaseLineSuperseded { .. })
+        ),
+        "{:?}",
+        write.answer(&superseded)
     );
     let other = CallerRow::new(vec![
         StatementValue::Text("OTHER_INSTALLATION".to_owned()),
@@ -557,14 +586,24 @@ fn each_error_states_its_transaction_after_its_retry_and_its_code() {
             RerunInErrorCode::ValidationFailed,
         ),
         (
-            Error::ReleaseLineAdvanced {
+            Error::ReleaseLineNewer {
                 stored: line,
                 own_line: RELEASE_LINE,
                 seen: LineAdvanceSeen::FenceAnswered,
             },
             CallerTransactionAfter::UsableNothingWritten,
             SendInRetry::Never,
-            RerunInErrorCode::ReleaseLineAdvanced,
+            RerunInErrorCode::ReleaseLineNewer,
+        ),
+        (
+            Error::ReleaseLineSuperseded {
+                own_line: RELEASE_LINE,
+                to_line: ReleaseLine::from_stored(RELEASE_LINE.as_sql() + 1).expect("a line"),
+                seen: LineAdvanceSeen::FenceAnswered,
+            },
+            CallerTransactionAfter::UsableNothingWritten,
+            SendInRetry::Never,
+            RerunInErrorCode::ReleaseLineSuperseded,
         ),
         (
             Error::ReleaseLineNotYetAdvanced {
@@ -638,7 +677,7 @@ fn each_error_states_its_transaction_after_its_retry_and_its_code() {
             RerunInErrorCode::TaskNotRegistered,
         ),
         (
-            Error::ReleaseLineAdvanced {
+            Error::ReleaseLineNewer {
                 stored: line,
                 own_line: RELEASE_LINE,
                 seen: LineAdvanceSeen::MissingFunction {
@@ -647,7 +686,7 @@ fn each_error_states_its_transaction_after_its_retry_and_its_code() {
             },
             CallerTransactionAfter::Aborted,
             SendInRetry::Never,
-            RerunInErrorCode::ReleaseLineAdvanced,
+            RerunInErrorCode::ReleaseLineNewer,
         ),
         (
             Error::HorsiesSchemaMissing {

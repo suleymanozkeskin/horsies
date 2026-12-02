@@ -33,8 +33,9 @@ from horsies._catalog.workflow_start_errors import (
     WorkflowStartCoreError as WorkflowStartCoreError,
     WorkflowStartEnqueueFailed as WorkflowStartEnqueueFailed,
     WorkflowStartIdConflict as WorkflowStartIdConflict,
-    WorkflowStartReleaseLineAdvanced as WorkflowStartReleaseLineAdvanced,
+    WorkflowStartReleaseLineNewer as WorkflowStartReleaseLineNewer,
     WorkflowStartReleaseLineNotYetAdvanced as WorkflowStartReleaseLineNotYetAdvanced,
+    WorkflowStartReleaseLineSuperseded as WorkflowStartReleaseLineSuperseded,
     WorkflowStartValidationFailed as WorkflowStartValidationFailed,
 )
 from horsies.core.types.error_detail import NoCause

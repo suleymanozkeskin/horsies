@@ -605,8 +605,9 @@ mod tests {
         let text = render_error_module("task_send_errors", send);
         assert!(text.contains("__all__ = ['TaskSendPayload', 'TaskSendSuppressed', "));
         assert!(text.contains(
-            "'TaskSendIdempotencyKeyConflict', 'TaskSendReleaseLineAdvanced', \
-             'TaskSendReleaseLineNotYetAdvanced', 'TaskSendCoreError']\n"
+            "'TaskSendIdempotencyKeyConflict', 'TaskSendReleaseLineNewer', \
+             'TaskSendReleaseLineSuperseded', 'TaskSendReleaseLineNotYetAdvanced', \
+             'TaskSendCoreError']\n"
         ));
         assert!(text.contains("import uuid\nfrom dataclasses import dataclass, field\nfrom datetime import datetime\nfrom typing import ClassVar\n"));
         assert!(text.contains(

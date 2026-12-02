@@ -326,7 +326,8 @@ fn record_name(record: &SendInErrorRecord) -> &'static str {
     match record {
         SendInErrorRecord::KeyConflict(_) => "KeyConflict",
         SendInErrorRecord::ClassNotRegistered(_) => "ClassNotRegistered",
-        SendInErrorRecord::LineAdvanced(_) => "LineAdvanced",
+        SendInErrorRecord::LineNewer(_) => "LineNewer",
+        SendInErrorRecord::LineSuperseded(_) => "LineSuperseded",
         SendInErrorRecord::LineNotYetAdvanced(_) => "LineNotYetAdvanced",
         SendInErrorRecord::OtherInstallation(_) => "OtherInstallation",
         SendInErrorRecord::SchemaMissing(_) => "SchemaMissing",

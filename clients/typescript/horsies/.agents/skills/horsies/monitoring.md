@@ -691,7 +691,7 @@ usable, and a commit records every refusal but `retentionClassNotRegistered`.
 `validationFailed` (a command id that could not be minted, as for a send) and
 `seatRelayFull` has a `RerunInErrorCode`, `transactionAfter` and `retry`):
 `appDatabaseNotDeclared`, `transactionNotUsable`, `handleConnectFailed`,
-`releaseLineAdvanced`, `releaseLineNotYetAdvanced`,
+`releaseLineNewer`, `releaseLineSuperseded`, `releaseLineNotYetAdvanced`,
 `transactionOnOtherDatabase`, `refused`, `clientFamilyMismatch`,
 `unknownStoredFamily`, `idempotencyKeyRefused`, `retryCodeNotDeclared`,
 `taskNotRegistered`, `horsiesSchemaMissing`, `releaseLineNotRead`,

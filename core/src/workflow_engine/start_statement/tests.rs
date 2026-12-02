@@ -954,11 +954,11 @@ async fn a_start_that_meets_a_dropped_function_after_the_advance_is_release_line
 
 /// A start in either form while the advance migrates away from this
 /// build's line: the write fence refuses it (`HR001`), and the read after
-/// the refusal names the stored stage, `MIGRATING`. Not retryable; nothing
+/// the refusal names the target line of the advance. Not retryable; nothing
 /// was written.
 #[tokio::test]
-async fn a_start_while_the_advance_migrates_is_release_line_advanced_with_the_stored_stage() {
-    use crate::broker::release_line::{LineStage, StoredLine};
+async fn a_start_while_the_advance_migrates_is_release_line_advanced_with_the_target_line() {
+    use crate::broker::release_line::PastLine;
 
     let pool = crate::test_support::migrated_pool().await;
     let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
@@ -967,11 +967,10 @@ async fn a_start_while_the_advance_migrates_is_release_line_advanced_with_the_st
         .await
         .expect("the line admits the handle before the advance");
     crate::test_support::begin_advance_past_this_build(&pool).await;
-    let migrating = StoredLine::Stage(LineStage::Migrating {
-        from: RELEASE_LINE,
-        to: crate::broker::release_line::ReleaseLine::from_stored(RELEASE_LINE.as_sql() + 1)
+    let superseded = PastLine::Superseded {
+        to_line: crate::broker::release_line::ReleaseLine::from_stored(RELEASE_LINE.as_sql() + 1)
             .expect("the next line"),
-    });
+    };
 
     for (form, spec) in start_forms() {
         let refused = refused_start(&broker, &spec).await;
@@ -979,10 +978,10 @@ async fn a_start_while_the_advance_migrates_is_release_line_advanced_with_the_st
             matches!(
                 &refused,
                 WorkflowError::Broker(crate::broker::BrokerError::ReleaseLineAdvanced {
-                    stored,
+                    past,
                     own_line,
                     ..
-                }) if *stored == migrating && *own_line == RELEASE_LINE
+                }) if *past == superseded && *own_line == RELEASE_LINE
             ),
             "{form}: {refused:?}"
         );

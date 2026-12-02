@@ -61,9 +61,10 @@ from horsies import (
     RerunInputCorrupt,
     RerunInputUnavailable,
     RerunInRefused,
-    RerunInReleaseLineAdvanced,
+    RerunInReleaseLineNewer,
     RerunInReleaseLineNotRead,
     RerunInReleaseLineNotYetAdvanced,
+    RerunInReleaseLineSuperseded,
     RerunInRetryCodeNotDeclared,
     RerunInRowRefused,
     RerunInStatementFailed,
@@ -348,7 +349,8 @@ RERUN_IN_ERROR_CLASSES: Final[tuple[type, ...]] = (
     RerunInAppDatabaseNotDeclared,
     RerunInTransactionNotUsable,
     RerunInHandleConnectFailed,
-    RerunInReleaseLineAdvanced,
+    RerunInReleaseLineNewer,
+    RerunInReleaseLineSuperseded,
     RerunInReleaseLineNotYetAdvanced,
     RerunInTransactionOnOtherDatabase,
     RerunInRefused,
@@ -443,9 +445,19 @@ class FakeTaskRecord:
 
 
 @dataclasses.dataclass(frozen=True)
-class FakeLineAdvanced:
+class FakeLineNewer:
     stored: str
     own_line: int
+    missing_function_sql_state: str | None
+    message: str
+    transaction_after: str
+    retry: str
+
+
+@dataclasses.dataclass(frozen=True)
+class FakeLineSuperseded:
+    own_line: int
+    to_line: int
     missing_function_sql_state: str | None
     message: str
     transaction_after: str
@@ -639,7 +651,8 @@ RERUN_FLOW_RECORDS: Final[dict[str, type]] = {
     "RerunInTaskNotRegisteredRecord": FakeTaskRecord,
     "RerunInValidationFailedRecord": FakeValidationFailedRecord,
     "RerunInReadPrepared": FakeReadPrepared,
-    "SendInLineAdvanced": FakeLineAdvanced,
+    "SendInLineNewer": FakeLineNewer,
+    "SendInLineSuperseded": FakeLineSuperseded,
     "SendInLineNotYetAdvanced": FakeLineNotYetAdvanced,
     "SendInOtherInstallation": FakeOtherInstallation,
     "SendInSchemaMissing": FakeSchemaMissing,
@@ -764,17 +777,32 @@ def _error(record: object) -> Any:
 
 @pytest.mark.usefixtures("fake_records")
 class TestErrorMapping:
-    def test_each_record_has_its_class_with_the_core_state_and_retry_rule(self) -> None:
-        after = "USABLE_NOTHING_WRITTEN"
-        advanced = _error(FakeLineAdvanced("settled 3", 3, None, "text", "USABLE_NOTHING_WRITTEN", "NEVER"))
-        assert isinstance(advanced, RerunInReleaseLineAdvanced)
-        assert advanced.seen == rerun_flow.line_seen(None)
-        assert advanced.transaction_after is CallerTransactionAfter.USABLE_NOTHING_WRITTEN
+    def test_a_newer_line_keeps_stored_and_how_it_was_seen(self) -> None:
+        newer = _error(FakeLineNewer("settled 3", 3, None, "text", "USABLE_NOTHING_WRITTEN", "NEVER"))
+        assert isinstance(newer, RerunInReleaseLineNewer)
+        assert newer.stored == "settled 3"
+        assert newer.own_line == 3
+        assert newer.seen == rerun_flow.line_seen(None)
+        assert newer.transaction_after is CallerTransactionAfter.USABLE_NOTHING_WRITTEN
 
-        missing = _error(FakeLineAdvanced("settled 3", 3, "42883", "text", "ABORTED", "NEVER"))
-        assert isinstance(missing, RerunInReleaseLineAdvanced)
+        missing = _error(FakeLineNewer("settled 3", 3, "42883", "text", "ABORTED", "NEVER"))
+        assert isinstance(missing, RerunInReleaseLineNewer)
         assert missing.seen == rerun_flow.line_seen("42883")
 
+    def test_a_superseded_line_keeps_to_line_and_how_it_was_seen(self) -> None:
+        superseded = _error(FakeLineSuperseded(2, 3, None, "text", "USABLE_NOTHING_WRITTEN", "NEVER"))
+        assert isinstance(superseded, RerunInReleaseLineSuperseded)
+        assert superseded.own_line == 2
+        assert superseded.to_line == 3
+        assert superseded.seen == rerun_flow.line_seen(None)
+        assert superseded.transaction_after is CallerTransactionAfter.USABLE_NOTHING_WRITTEN
+
+        missing = _error(FakeLineSuperseded(2, 3, "42883", "text", "ABORTED", "NEVER"))
+        assert isinstance(missing, RerunInReleaseLineSuperseded)
+        assert missing.seen == rerun_flow.line_seen("42883")
+
+    def test_each_record_has_its_class_with_the_core_state_and_retry_rule(self) -> None:
+        after = "USABLE_NOTHING_WRITTEN"
         not_yet = _error(FakeLineNotYetAdvanced("target 4", 3, "text", after, "AFTER_LINE_SETTLES"))
         assert isinstance(not_yet, RerunInReleaseLineNotYetAdvanced)
         assert not_yet.retry is SendInRetry.AFTER_LINE_SETTLES

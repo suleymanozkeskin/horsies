@@ -870,7 +870,7 @@ async fn settled_line(pool: &PgPool) -> i32 {
 }
 
 /// While the advance migrations away from this build's line run, the fence
-/// of the read refuses with a row: `ReleaseLineAdvanced`, nothing written,
+/// of the read refuses with a row: `ReleaseLineSuperseded`, nothing written,
 /// and the transaction stays usable. The app's handle read its installation
 /// before the advance (a first rerun).
 #[tokio::test]
@@ -914,7 +914,7 @@ async fn an_advanced_line_is_refused_and_the_transaction_stays_usable() {
         .await
         .unwrap_err();
     assert!(
-        matches!(refused, RerunInError::ReleaseLineAdvanced { .. }),
+        matches!(refused, RerunInError::ReleaseLineSuperseded { .. }),
         "{refused:?}"
     );
     assert_eq!(

@@ -125,18 +125,36 @@ export function rawStartEnqueueFailed(workflowName: string, retryable: boolean):
 }
 
 /** The class of a start that the release line refused. */
-export type ReleaseLineStartClass = "WorkflowStartReleaseLineAdvanced" | "WorkflowStartReleaseLineNotYetAdvanced";
+export type ReleaseLineStartClass =
+  | "WorkflowStartReleaseLineNewer"
+  | "WorkflowStartReleaseLineSuperseded"
+  | "WorkflowStartReleaseLineNotYetAdvanced";
 
-/** A raw start error of `className`: the stored line `Settled(3)`, the line of this build 2. */
+/** A raw start error of `className`: the stored line `Settled(3)` (not for `Superseded`), the line of this build 2, and `to_line` 3 (`Superseded` only). */
 export function rawStartReleaseLineRefused(workflowName: string, className: ReleaseLineStartClass): RawCatalogError {
   return {
     class: className,
     slots: [
       ...startSlots(workflowName),
-      { name: "stored", value: { kind: "text", text: "Settled(3)" } },
-      { name: "own_line", value: { kind: "integer", value: 2n } },
+      ...releaseLineSlots(className),
     ],
   };
+}
+
+function releaseLineSlots(className: ReleaseLineStartClass): RawCatalogError["slots"] {
+  switch (className) {
+    case "WorkflowStartReleaseLineSuperseded":
+      return [
+        { name: "own_line", value: { kind: "integer", value: 2n } },
+        { name: "to_line", value: { kind: "integer", value: 3n } },
+      ];
+    case "WorkflowStartReleaseLineNewer":
+    case "WorkflowStartReleaseLineNotYetAdvanced":
+      return [
+        { name: "stored", value: { kind: "text", text: "Settled(3)" } },
+        { name: "own_line", value: { kind: "integer", value: 2n } },
+      ];
+  }
 }
 
 /** A raw `WorkflowStartIdConflict`. */

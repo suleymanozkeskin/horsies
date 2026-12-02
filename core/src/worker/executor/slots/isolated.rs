@@ -788,7 +788,7 @@ async fn run_one(
         spawner: shared.spawner.clone(),
         kill_mark: channel.kill_mark(),
         cancel_bell: bell.clone(),
-        claim_lease_line: channel.claim_lease_line(),
+        run_lease_line: channel.run_lease_line(),
     };
     let held = match shared.live.hold(task_id, frame.claimed_at, log, child) {
         Ok(held) => held,
@@ -820,7 +820,7 @@ async fn run_one(
     // ends no later than the window of the beat watchdog.
     let parent_frame = ParentFrame::Run {
         run: frame,
-        claim_lease: held.claim_lease(),
+        run_lease: held.run_lease(),
     };
     let sent = channel.send(&parent_frame).await;
     // The input is not kept once the frame is written.

@@ -39,9 +39,13 @@ export async function sendAndRead(): Promise<void> {
         // Nothing was written; `resend` takes it, and the resend succeeds after the advance of the line settles.
         void (await app.resend(sent.error));
         break;
-      case "RELEASE_LINE_ADVANCED":
+      case "RELEASE_LINE_NEWER":
         // Not retryable for this build: `resend` does not take it. A build of the database's line sends.
         console.warn(sent.error.stored, sent.error.ownLine);
+        break;
+      case "RELEASE_LINE_SUPERSEDED":
+        // Not retryable for this build: `resend` does not take it. A build of the target line sends.
+        console.warn(sent.error.toLine, sent.error.ownLine);
         break;
       case "SEAT_RELAY_FULL":
         // Only a send from a SHARED_THREAD body gives it; nothing was sent, so a new send is the retry.

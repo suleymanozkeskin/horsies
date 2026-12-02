@@ -106,28 +106,48 @@ fn a_missing_function_means_an_advance_only_past_the_build_line() {
     let cases = [
         (
             LineStage::Settled { line: line(3) },
-            MissingFunctionVerdict::LineAdvanced { stored: line(3) },
+            MissingFunctionVerdict::LineAdvanced {
+                past: PastLine::Newer {
+                    stored: LineStage::Settled { line: line(3) },
+                },
+            },
         ),
         (
             LineStage::AdvanceRequested {
                 from: line(3),
                 to: line(4),
             },
-            MissingFunctionVerdict::LineAdvanced { stored: line(3) },
+            MissingFunctionVerdict::LineAdvanced {
+                past: PastLine::Newer {
+                    stored: LineStage::AdvanceRequested {
+                        from: line(3),
+                        to: line(4),
+                    },
+                },
+            },
         ),
         (
             LineStage::Migrating {
                 from: line(3),
                 to: line(4),
             },
-            MissingFunctionVerdict::LineAdvanced { stored: line(3) },
+            MissingFunctionVerdict::LineAdvanced {
+                past: PastLine::Newer {
+                    stored: LineStage::Migrating {
+                        from: line(3),
+                        to: line(4),
+                    },
+                },
+            },
         ),
         (
             LineStage::Migrating {
                 from: line(2),
                 to: line(3),
             },
-            MissingFunctionVerdict::LineAdvanced { stored: line(3) },
+            MissingFunctionVerdict::LineAdvanced {
+                past: PastLine::Superseded { to_line: line(3) },
+            },
         ),
         (
             LineStage::Settled { line: line(2) },
@@ -223,15 +243,11 @@ async fn a_send_while_the_advance_migrates_away_from_this_line_is_release_line_a
     let refused = send(&broker).await.expect_err("the fence refuses the send");
 
     let next = line(RELEASE_LINE.as_sql() + 1);
-    let migrating = StoredLine::Stage(LineStage::Migrating {
-        from: RELEASE_LINE,
-        to: next,
-    });
     assert!(
         matches!(
             &refused,
-            BrokerError::ReleaseLineAdvanced { stored, own_line, .. }
-                if *stored == migrating && *own_line == RELEASE_LINE
+            BrokerError::ReleaseLineAdvanced { past, own_line, .. }
+                if *past == PastLine::Superseded { to_line: next } && *own_line == RELEASE_LINE
         ),
         "{refused:?}"
     );
@@ -300,17 +316,16 @@ async fn a_send_that_meets_a_dropped_function_after_the_advance_is_release_line_
 
     match &refused {
         BrokerError::ReleaseLineAdvanced {
-            stored,
+            past,
             own_line,
             cause,
         } => {
             assert_eq!(*own_line, RELEASE_LINE);
             assert_eq!(
-                *stored,
-                StoredLine::Stage(LineStage::Migrating {
-                    from: RELEASE_LINE,
-                    to: line(RELEASE_LINE.as_sql() + 1),
-                })
+                *past,
+                PastLine::Superseded {
+                    to_line: line(RELEASE_LINE.as_sql() + 1),
+                }
             );
             assert!(names_a_missing_object(cause), "{cause}");
         }
@@ -561,16 +576,24 @@ fn a_statement_that_was_not_sent_is_not_a_fence_refusal() {
 #[test]
 fn each_fence_refusal_names_the_stage_read_after_it() {
     let own = line(5);
-    for advanced in [
-        LineStage::Settled { line: line(6) },
-        LineStage::Migrating {
-            from: own,
-            to: line(7),
-        },
+    for (advanced, past) in [
+        (
+            LineStage::Settled { line: line(6) },
+            PastLine::Newer {
+                stored: LineStage::Settled { line: line(6) },
+            },
+        ),
+        (
+            LineStage::Migrating {
+                from: own,
+                to: line(7),
+            },
+            PastLine::Superseded { to_line: line(7) },
+        ),
     ] {
         assert_eq!(
             fence_verdict(FenceRefusal::LineAdvanced, advanced, own),
-            FenceVerdict::LineAdvanced,
+            FenceVerdict::LineAdvanced { past },
             "{advanced}"
         );
     }
@@ -677,10 +700,9 @@ async fn a_task_cancel_while_the_advance_migrates_is_release_line_advanced() {
     let pool = migrated_pool().await;
     begin_advance_past_this_build(&pool).await;
     let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
-    let migrating = StoredLine::Stage(LineStage::Migrating {
-        from: RELEASE_LINE,
-        to: line(RELEASE_LINE.as_sql() + 1),
-    });
+    let superseded = PastLine::Superseded {
+        to_line: line(RELEASE_LINE.as_sql() + 1),
+    };
 
     let refused = broker
         .cancel_task(Uuid::from_u128(0x5e3), true)
@@ -689,11 +711,9 @@ async fn a_task_cancel_while_the_advance_migrates_is_release_line_advanced() {
 
     match &refused {
         CancelTaskError::Broker(
-            error @ BrokerError::ReleaseLineAdvanced {
-                stored, own_line, ..
-            },
+            error @ BrokerError::ReleaseLineAdvanced { past, own_line, .. },
         ) => {
-            assert_eq!(*stored, migrating);
+            assert_eq!(*past, superseded);
             assert_eq!(*own_line, RELEASE_LINE);
             assert_eq!(fence_code(error).as_deref(), Some("HR001"), "{error}");
         }

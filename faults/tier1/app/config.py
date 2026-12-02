@@ -105,7 +105,7 @@ MAX_SETTLED_CLAIMS: Final = 1_000
 MAX_RELEASED_CLAIMS: Final = 1_000
 RECOVERY_BATCH_LIMIT: Final = 10_000
 LIVENESS_LOCK_LOST_EXIT_CODE: Final = 79
-CLAIM_LEASE_ENDED_EXIT_CODE: Final = 83
+RUN_LEASE_ENDED_EXIT_CODE: Final = 83
 ACCEPTED_PG_SCHEMES: Final[frozenset[str]] = frozenset({'postgresql', 'postgres'})
 WEB_POOL_TIMEOUT_FAST_S: Final = 5
 WEB_POOL_TIMEOUT_DEFAULT_S: Final = 30
@@ -118,10 +118,10 @@ RUNNER_BEAT_LANDING_ALLOWANCE_MS: Final = 2_000
 BEAT_RETRY_FIRST_DELAY_MS: Final = 250
 BEAT_RETRY_MAX_DELAY_MS: Final = 5_000
 FAIL_CLOSED_KILL_MARGIN_MS: Final = 500
-# Child claim-lease watch bounds mirroring core/src/worker/executor/child_host/claim_lease.rs.
+# Child run-lease watch bounds mirroring core/src/worker/executor/child_host/run_lease.rs.
 # Pinned against core/src in faults/tier1/tests_unit/test_rubric_and_invariants.py.
-CLAIM_LEASE_WATCH_TICK_MS: Final = 100
-CLAIM_LEASE_END_LOG_BOUND_MS: Final = 100
+RUN_LEASE_WATCH_TICK_MS: Final = 100
+RUN_LEASE_END_LOG_BOUND_MS: Final = 100
 MIGRATION_INSTALL_MAX_ATTEMPTS: Final = 5
 MIGRATION_LOCK_WAIT_FLOOR_MS: Final = 1
 MIGRATION_ONLINE_LOCK_VERSION: Final = 1014

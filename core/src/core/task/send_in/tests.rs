@@ -82,6 +82,10 @@ fn line(value: u16) -> ReleaseLine {
     ReleaseLine::from_stored(i32::from(value)).expect("a line")
 }
 
+fn line_after_build() -> ReleaseLine {
+    ReleaseLine::from_stored(RELEASE_LINE.as_sql() + 1).expect("a line")
+}
+
 fn answer(row: &CallerRow) -> Result<(), SendInRefusal> {
     send_in_answer(&statement(), row, INSTALLATION)
 }
@@ -221,7 +225,7 @@ fn a_retention_class_that_is_not_registered_is_refused_with_its_key() {
 fn each_line_answer_carries_the_stored_line() {
     assert_eq!(
         answer(&row(
-            "RELEASE_LINE_ADVANCED",
+            "RELEASE_LINE_NEWER",
             None,
             None,
             None,
@@ -229,8 +233,22 @@ fn each_line_answer_carries_the_stored_line() {
             Some(3),
             None
         )),
-        Err(SendInRefusal::ReleaseLineAdvanced {
+        Err(SendInRefusal::ReleaseLineNewer {
             stored: LineStage::Settled { line: line(3) }
+        })
+    );
+    assert_eq!(
+        answer(&row(
+            "RELEASE_LINE_SUPERSEDED",
+            None,
+            None,
+            None,
+            Some("MIGRATING"),
+            Some(RELEASE_LINE.as_sql()),
+            Some(RELEASE_LINE.as_sql() + 1)
+        )),
+        Err(SendInRefusal::ReleaseLineSuperseded {
+            to_line: line_after_build()
         })
     );
     assert_eq!(
@@ -332,7 +350,7 @@ fn a_row_outside_the_contract_is_refused() {
             None,
         ),
         row(
-            "RELEASE_LINE_ADVANCED",
+            "RELEASE_LINE_NEWER",
             Some(HOLDER),
             None,
             None,
@@ -341,7 +359,7 @@ fn a_row_outside_the_contract_is_refused() {
             None,
         ),
         row(
-            "RELEASE_LINE_ADVANCED",
+            "RELEASE_LINE_NEWER",
             None,
             None,
             None,
@@ -350,7 +368,7 @@ fn a_row_outside_the_contract_is_refused() {
             None,
         ),
         row(
-            "RELEASE_LINE_ADVANCED",
+            "RELEASE_LINE_NEWER",
             None,
             None,
             None,
@@ -404,17 +422,28 @@ fn a_row_outside_the_contract_is_refused() {
 /// Each answer of the row becomes its send error on the named database.
 #[test]
 fn each_refusal_becomes_its_send_error() {
-    let error: TaskSendInError<std::io::Error> = SendInRefusal::ReleaseLineAdvanced {
+    let error: TaskSendInError<std::io::Error> = SendInRefusal::ReleaseLineNewer {
         stored: LineStage::Settled { line: line(9) },
     }
     .into_error(database(), command_id());
     assert!(matches!(
         error,
-        TaskSendInError::ReleaseLineAdvanced {
+        TaskSendInError::ReleaseLineNewer {
             own_line: own,
             seen: LineAdvanceSeen::FenceAnswered,
             ..
         } if own == RELEASE_LINE
+    ));
+    let error: TaskSendInError<std::io::Error> =
+        SendInRefusal::ReleaseLineSuperseded { to_line: line(9) }
+            .into_error(database(), command_id());
+    assert!(matches!(
+        error,
+        TaskSendInError::ReleaseLineSuperseded {
+            own_line: own,
+            to_line,
+            seen: LineAdvanceSeen::FenceAnswered,
+        } if own == RELEASE_LINE && to_line == line(9)
     ));
     let error: TaskSendInError<std::io::Error> = SendInRefusal::OtherInstallation {
         expected: INSTALLATION,
@@ -671,7 +700,7 @@ fn each_error_states_the_transaction_after_it_and_its_retry_rule() {
             SendInRetry::Never,
         ),
         (
-            TaskSendInError::ReleaseLineAdvanced {
+            TaskSendInError::ReleaseLineNewer {
                 stored: stage,
                 own_line: RELEASE_LINE,
                 seen: LineAdvanceSeen::FenceAnswered,
@@ -680,9 +709,29 @@ fn each_error_states_the_transaction_after_it_and_its_retry_rule() {
             SendInRetry::Never,
         ),
         (
-            TaskSendInError::ReleaseLineAdvanced {
+            TaskSendInError::ReleaseLineNewer {
                 stored: stage,
                 own_line: RELEASE_LINE,
+                seen: LineAdvanceSeen::MissingFunction {
+                    sql_state: SqlStateCode::parse("42883").unwrap(),
+                },
+            },
+            Aborted,
+            SendInRetry::Never,
+        ),
+        (
+            TaskSendInError::ReleaseLineSuperseded {
+                own_line: RELEASE_LINE,
+                to_line: line_after_build(),
+                seen: LineAdvanceSeen::FenceAnswered,
+            },
+            UsableNothingWritten,
+            SendInRetry::Never,
+        ),
+        (
+            TaskSendInError::ReleaseLineSuperseded {
+                own_line: RELEASE_LINE,
+                to_line: line_after_build(),
                 seen: LineAdvanceSeen::MissingFunction {
                     sql_state: SqlStateCode::parse("42883").unwrap(),
                 },

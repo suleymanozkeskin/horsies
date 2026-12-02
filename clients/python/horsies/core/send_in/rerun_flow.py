@@ -67,9 +67,10 @@ from horsies._core import (
     RerunSourceLiveRecord,
     RuntimeStartFailed,
     SendInHandleFailed,
-    SendInLineAdvanced,
+    SendInLineNewer,
     SendInLineNotRead,
     SendInLineNotYetAdvanced,
+    SendInLineSuperseded,
     SendInOtherInstallation,
     SendInQueued,
     SendInRowRefused,
@@ -119,7 +120,8 @@ from horsies.core.send_in.rerun_types import (
     RerunInHandleConnectFailed,
     RerunInHorsiesSchemaMissing,
     RerunInIdempotencyKeyRefused,
-    RerunInReleaseLineAdvanced,
+    RerunInReleaseLineNewer,
+    RerunInReleaseLineSuperseded,
     RerunInReleaseLineNotRead,
     RerunInReleaseLineNotYetAdvanced,
     RerunInRefused,
@@ -380,15 +382,29 @@ def statement_error(
                 transaction_after=after,
                 retry=retry,
             )
-        case SendInLineAdvanced(
+        case SendInLineNewer(
             stored=stored,
             own_line=own_line,
             missing_function_sql_state=missing_function_sql_state,
             message=message,
         ):
-            return RerunInReleaseLineAdvanced(
+            return RerunInReleaseLineNewer(
                 stored=stored,
                 own_line=own_line,
+                seen=line_seen(missing_function_sql_state),
+                message=message,
+                transaction_after=after,
+                retry=retry,
+            )
+        case SendInLineSuperseded(
+            own_line=own_line,
+            to_line=to_line,
+            missing_function_sql_state=missing_function_sql_state,
+            message=message,
+        ):
+            return RerunInReleaseLineSuperseded(
+                own_line=own_line,
+                to_line=to_line,
                 seen=line_seen(missing_function_sql_state),
                 message=message,
                 transaction_after=after,
@@ -512,7 +528,8 @@ def _failure_error(
     match failure:
         case (
             RerunInRefusedRecord()
-            | SendInLineAdvanced()
+            | SendInLineNewer()
+            | SendInLineSuperseded()
             | SendInLineNotYetAdvanced()
             | SendInOtherInstallation()
             | RerunInClientFamilyMismatchRecord()

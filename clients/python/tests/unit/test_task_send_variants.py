@@ -35,8 +35,9 @@ from horsies.core.models.task_send_types import (
     TaskSendPayload,
     TaskSendPayloadMismatch,
     TaskSendPayloadTooLarge,
-    TaskSendReleaseLineAdvanced,
+    TaskSendReleaseLineNewer,
     TaskSendReleaseLineNotYetAdvanced,
+    TaskSendReleaseLineSuperseded,
     TaskSendResendable,
     TaskSendSuppressed,
     TaskSendValidationFailed,
@@ -89,12 +90,19 @@ def _every_variant() -> list[TaskSendError]:
             message=message,
             owner_task_id=OWNER_TASK_ID,
         ),
-        TaskSendReleaseLineAdvanced(
+        TaskSendReleaseLineNewer(
             task_id=TASK_ID,
             payload=payload,
             message=message,
             stored='release line 3',
             own_line=2,
+        ),
+        TaskSendReleaseLineSuperseded(
+            task_id=TASK_ID,
+            payload=payload,
+            message=message,
+            own_line=2,
+            to_line=3,
         ),
         TaskSendReleaseLineNotYetAdvanced(
             task_id=TASK_ID,

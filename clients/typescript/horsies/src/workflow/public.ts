@@ -64,8 +64,9 @@ export type {
   WorkflowStartCommandConflict,
   WorkflowStartEnqueueFailed,
   WorkflowStartIdConflict,
-  WorkflowStartReleaseLineAdvanced,
+  WorkflowStartReleaseLineNewer,
   WorkflowStartReleaseLineNotYetAdvanced,
+  WorkflowStartReleaseLineSuperseded,
   WorkflowStartValidationFailed,
 } from "../_catalog/workflow_start_errors.ts";
 

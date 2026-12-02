@@ -32,8 +32,9 @@ from horsies.core.workflows.start_types import (
     WorkflowStartCommandConflict,
     WorkflowStartEnqueueFailed,
     WorkflowStartIdConflict,
-    WorkflowStartReleaseLineAdvanced,
+    WorkflowStartReleaseLineNewer,
     WorkflowStartReleaseLineNotYetAdvanced,
+    WorkflowStartReleaseLineSuperseded,
     WorkflowStartResult,
     WorkflowStartValidationFailed,
 )
@@ -392,7 +393,8 @@ def _start_answer(
 
     A refused or failed start is the generated class that the core built
     (``WorkflowStartIdConflict``, ``WorkflowStartCommandConflict``,
-    ``WorkflowStartEnqueueFailed``, ``WorkflowStartReleaseLineAdvanced``,
+    ``WorkflowStartEnqueueFailed``, ``WorkflowStartReleaseLineNewer``,
+    ``WorkflowStartReleaseLineSuperseded``,
     ``WorkflowStartReleaseLineNotYetAdvanced``), returned
     as it is: its ``workflow_id`` is the canonical text of ``workflow_key``,
     and ``wf_id`` as given when the caller gave that text."""
@@ -410,7 +412,8 @@ def _start_answer(
             WorkflowStartIdConflict()
             | WorkflowStartCommandConflict()
             | WorkflowStartEnqueueFailed()
-            | WorkflowStartReleaseLineAdvanced()
+            | WorkflowStartReleaseLineNewer()
+            | WorkflowStartReleaseLineSuperseded()
             | WorkflowStartReleaseLineNotYetAdvanced()
         ):
             return Err(outcome)

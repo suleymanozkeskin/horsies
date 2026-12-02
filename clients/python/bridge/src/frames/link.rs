@@ -1,6 +1,6 @@
 //! The frame link of the Python child (`ChildFrameLink`): the core reads the
 //! parent's frames on a native thread (`horsies_core::start_host_frame_link`),
-//! records each claim lease at its receipt, counts the runs that the serve
+//! records each run lease at its receipt, counts the runs that the serve
 //! loops hold, and runs the lease watch, none of it under the GIL. Python
 //! takes the frames with `next_frame`, which waits with the GIL released.
 
@@ -17,7 +17,7 @@ use super::parent::{parent_frame_object, parent_refusal_object};
 use super::{refuse_by_fork_rule, FrameOverBoundRecord};
 
 /// The reader of the channel from the worker parent, on a native thread of
-/// the core, with the claim lease of the child.
+/// the core, with the run lease of the child.
 #[pyclass(module = "horsies._core", name = "ChildFrameLink", frozen)]
 pub struct ChildFrameLinkHandle {
     link: HostFrameLink,
@@ -55,7 +55,7 @@ impl ChildFrameLinkHandle {
     }
 
     /// The next parent frame, in the order of the channel: `InitFrame`,
-    /// `RunFrame`, `SharedRunFrame`, `CancelRunFrame`, `ClaimLeaseFrame`
+    /// `RunFrame`, `SharedRunFrame`, `CancelRunFrame`, `RunLeaseFrame`
     /// (only before the init frame and in the handler child), `EventsFrame`,
     /// `StopFrame`; `FrameOverBound`, `FrameRefused` or
     /// `ParentProtocolMismatch` when the next frame is refused. Waits with
@@ -96,7 +96,7 @@ impl ChildFrameLinkHandle {
         }
     }
 
-    /// A serve loop took a run: it counts for the claim lease until
+    /// A serve loop took a run: it counts for the run lease until
     /// `end_run`.
     fn begin_run(&self) {
         self.link.begin_run();
@@ -117,7 +117,7 @@ impl ChildFrameLinkHandle {
     }
 
     /// Start the lease watch on a native thread: it ends the process with
-    /// `CLAIM_LEASE_ENDED_EXIT_CODE` once the lease ended while a run is
+    /// `RUN_LEASE_ENDED_EXIT_CODE` once the lease ended while a run is
     /// held, after it wrote the cause to the standard error (at most 100 ms;
     /// a line that blocks is left). The exit runs no exit handler and flushes
     /// no Python buffer. Call it once, before the ready frame.
@@ -125,9 +125,7 @@ impl ChildFrameLinkHandle {
     /// Raises `OSError` when the OS refuses the thread.
     fn start_lease_watch(&self) -> PyResult<()> {
         self.link.start_lease_watch().map_err(|error| {
-            PyOSError::new_err(format!(
-                "cannot start the claim lease watch thread: {error}"
-            ))
+            PyOSError::new_err(format!("cannot start the run lease watch thread: {error}"))
         })
     }
 }

@@ -1885,7 +1885,7 @@ async fn a_rerun_that_meets_a_dropped_function_after_the_advance_is_release_line
         .expect_err("the send function is gone");
 
     let RerunError::ReleaseLineAdvanced {
-        stored,
+        past,
         own_line: own,
         cause,
     } = &refused
@@ -1893,7 +1893,13 @@ async fn a_rerun_that_meets_a_dropped_function_after_the_advance_is_release_line
         panic!("expected ReleaseLineAdvanced, got {refused:?}");
     };
     assert_eq!(*own, crate::broker::release_line::RELEASE_LINE);
-    assert_eq!(stored.as_sql(), own.as_sql() + 1);
+    assert_eq!(
+        *past,
+        crate::broker::release_line::PastLine::Superseded {
+            to_line: crate::broker::release_line::ReleaseLine::from_stored(own.as_sql() + 1)
+                .expect("the next line"),
+        }
+    );
     assert!(
         crate::broker::release_line::names_a_missing_object(cause),
         "{cause}"

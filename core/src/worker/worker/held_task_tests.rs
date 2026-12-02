@@ -2,8 +2,8 @@
 //!
 //! - The child is a bash script ([`child_holding_its_first_run`]): it
 //!   boots, reads the run frame, writes its pid file and answers nothing,
-//!   so the task stays held in the child. It takes the `claim_lease` frames
-//!   that renew the claim lease of the run and holds on.
+//!   so the task stays held in the child. It takes the `run_lease` frames
+//!   that renew the run lease of the run and holds on.
 //! - Once the pid file is there, the test writes the start of the attempt
 //!   as a child does (`horsies_start_attempt`): the row is RUNNING under the
 //!   worker's claim, and the runner heartbeats of the worker cover it. A
@@ -215,13 +215,13 @@ async fn start_as_the_child(pool: &TestPool, task_id: Uuid, pid_file: &Path) -> 
     child_pid(pid_file)
 }
 
-/// The `claim_lease` frames that the held child takes before the runner
+/// The `run_lease` frames that the held child takes before the runner
 /// beat test reads the row: the child took one renewal and held on to take
 /// the next. A child that ends at a renewal never takes a second one, so
 /// the test fails at its wait instead of in a race with the end write.
 const RENEWALS_HELD_THROUGH: usize = 2;
 
-/// Wait until the child of `pid_file` took `least` `claim_lease` frames
+/// Wait until the child of `pid_file` took `least` `run_lease` frames
 /// ([`held_run_lease_log`]). Returns the count it took.
 async fn lease_frames_taken(pid_file: &Path, least: usize) -> usize {
     let lease_log = held_run_lease_log(pid_file);
@@ -239,7 +239,7 @@ async fn lease_frames_taken(pid_file: &Path, least: usize) -> usize {
         }
     })
     .await
-    .expect("the child takes the claim lease frames of the covered beat passes")
+    .expect("the child takes the run lease frames of the covered beat passes")
 }
 
 /// The pid that the child wrote to `pid_file`.
@@ -253,7 +253,7 @@ fn child_pid(pid_file: &Path) -> i32 {
 
 /// The worker runs its runner heartbeats on the dispatches that its
 /// children hold. The RUNNING task that the child holds gets a runner beat
-/// of the worker, and the child gets the `claim_lease` frames of the
+/// of the worker, and the child gets the `run_lease` frames of the
 /// covered beat passes; the stop ends the run with no error. While the child
 /// holds the run, the worker writes no end of it: after the renewals the
 /// row is still RUNNING with no history row.
@@ -601,7 +601,7 @@ const SLOW_CLAIM_SECS: u32 = 2;
 /// A stop asked while the claim statement of a pass runs cuts the pass after
 /// that statement: the row it claimed reaches no child, and the stop returns
 /// it to PENDING before the run of the worker ends, with no wait for its
-/// claim lease. A trigger holds the claim of the row for
+/// run lease. A trigger holds the claim of the row for
 /// [`SLOW_CLAIM_SECS`] and counts it in a sequence (`nextval` is not rolled
 /// back), so the test asks the stop while the claim runs.
 #[tokio::test]

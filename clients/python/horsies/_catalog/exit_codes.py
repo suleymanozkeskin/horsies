@@ -21,7 +21,7 @@ __all__ = [
     'CORE_STOPPED_EXIT_CODE',
     'MEMORY_LIMIT_EXIT_CODE',
     'RELEASE_LINE_SUPERSEDED_EXIT_CODE',
-    'CLAIM_LEASE_ENDED_EXIT_CODE',
+    'RUN_LEASE_ENDED_EXIT_CODE',
     'CHILD_HOOK_FAILED_EXIT_CODE',
 ]
 
@@ -77,8 +77,8 @@ RELEASE_LINE_SUPERSEDED_EXIT_CODE: Final = 82
 restart with backoff); a build of the newer line replaces it.
 """
 
-CLAIM_LEASE_ENDED_EXIT_CODE: Final = 83
-"""A child: its claim lease ended while it held a run (the worker confirmed
+RUN_LEASE_ENDED_EXIT_CODE: Final = 83
+"""A child: its run lease ended while it held a run (the worker confirmed
 none of their claims within its fail-closed window); the child ended
 itself with every run it held.
 """

@@ -4,6 +4,7 @@
 mod field_checks;
 mod frame_steps;
 mod python_vectors;
+mod version_eight;
 mod version_five;
 mod version_four;
 mod version_seven;
@@ -399,7 +400,7 @@ fn the_ready_frame_names_the_protocol() {
             rss: rss(27.25),
         }),
         &framed(
-            r#"{"kind":"ready","protocol":7,"pid":4242,"rss_mb":27.25}"#,
+            r#"{"kind":"ready","protocol":8,"pid":4242,"rss_mb":27.25}"#,
             b"",
         ),
     );
@@ -418,7 +419,7 @@ fn the_init_frame_of_a_host_child() {
         }),
         &framed(
             concat!(
-                r#"{"kind":"init","protocol":7,"program":{"kind":"host"},"log_level":"info","#,
+                r#"{"kind":"init","protocol":8,"program":{"kind":"host"},"log_level":"info","#,
                 r#""database_url":"postgresql://u@h/db","#,
                 r#""connection":{"tcp_keepalives":{"kind":"on","idle_seconds":30,"#,
                 r#""interval_seconds":10,"probes":3},"tcp_user_timeout":{"kind":"after","#,
@@ -456,7 +457,7 @@ fn the_init_frame_of_a_python_child() {
         }),
         &framed(
             concat!(
-                r#"{"kind":"init","protocol":7,"program":{"kind":"python","#,
+                r#"{"kind":"init","protocol":8,"program":{"kind":"python","#,
                 r#""app_locator":"app:app","imports":["app.tasks"],"sys_path_roots":["/srv"],"#,
                 r#""parent_sys_path":["/srv","/usr/lib"],"parent_argv":["horsies","worker"]},"#,
                 r#""log_level":"warning","database_url":"postgresql://u@h/db","#,
@@ -497,7 +498,7 @@ fn shared_thread_init_bytes(recycle_above: Option<&str>) -> Vec<u8> {
     framed(
         &format!(
             concat!(
-                r#"{{"kind":"init","protocol":7,"program":{{"kind":"host"}},"log_level":"info","#,
+                r#"{{"kind":"init","protocol":8,"program":{{"kind":"host"}},"log_level":"info","#,
                 r#""database_url":"postgresql://u@h/db","#,
                 r#""connection":{{"tcp_keepalives":{{"kind":"on","idle_seconds":30,"#,
                 r#""interval_seconds":10,"probes":3}},"tcp_user_timeout":{{"kind":"after","#,
@@ -579,7 +580,7 @@ fn the_init_frame_carries_keepalives_off_and_transaction_mode() {
         &ParentFrame::Init(init_with(transaction_mode_connection())),
         &framed(
             concat!(
-                r#"{"kind":"init","protocol":7,"program":{"kind":"host"},"log_level":"info","#,
+                r#"{"kind":"init","protocol":8,"program":{"kind":"host"},"log_level":"info","#,
                 r#""database_url":"postgresql://u@pooler/db","#,
                 r#""connection":{"tcp_keepalives":{"kind":"off"},"#,
                 r#""tcp_user_timeout":{"kind":"system_default"},"#,
@@ -630,7 +631,7 @@ fn init_bytes_with_connection(connection: &str) -> Vec<u8> {
     framed(
         &format!(
             concat!(
-                r#"{{"kind":"init","protocol":7,"program":{{"kind":"host"}},"#,
+                r#"{{"kind":"init","protocol":8,"program":{{"kind":"host"}},"#,
                 r#""log_level":"info","database_url":"postgresql://u@h/db","#,
                 r#""connection":{},"process_name":"c","#,
                 r#""child_kind":{{"kind":"isolated","pool":{{"min_size":0,"max_size":1,"#,
@@ -676,7 +677,7 @@ fn a_keepalive_value_outside_its_bounds_is_refused() {
 fn an_init_frame_without_its_connection_settings_is_refused() {
     let init = framed(
         concat!(
-            r#"{"kind":"init","protocol":7,"program":{"kind":"host"},"log_level":"info","#,
+            r#"{"kind":"init","protocol":8,"program":{"kind":"host"},"log_level":"info","#,
             r#""database_url":"postgresql://u@h/db","process_name":"c","#,
             r#""child_kind":{"kind":"isolated","pool":{"min_size":0,"max_size":1,"#,
             r#""check":true},"task_send_pool":2}}"#,
@@ -748,7 +749,7 @@ fn the_isolated_run_frame_carries_the_input_as_its_body() {
                 trace: crate::events::RunTrace::NoCarrier,
                 input: TaskInputText::new(r#"{"a":1,"b":2}"#.to_owned()),
             },
-            claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+            run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
         },
         &framed(
             concat!(
@@ -757,7 +758,7 @@ fn the_isolated_run_frame_carries_the_input_as_its_body() {
                 r#""worker_id":"worker-1","#,
                 r#""claimed_at":"2026-11-16T09:30:00.123456Z","orphan_self_heal":true,"#,
                 r#""work":{"kind":"run"},"#,
-                r#""trace":{"kind":"no_carrier"},"claim_lease":{"kind":"not_enforced"}}"#,
+                r#""trace":{"kind":"no_carrier"},"run_lease":{"kind":"not_enforced"}}"#,
             ),
             br#"{"a":1,"b":2}"#,
         ),
@@ -783,7 +784,7 @@ fn the_isolated_run_frame_carries_a_refusal_of_stored_options() {
                 trace: crate::events::RunTrace::NoCarrier,
                 input: TaskInputText::new("null".to_owned()),
             },
-            claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+            run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
         },
         &framed(
             concat!(
@@ -793,7 +794,7 @@ fn the_isolated_run_frame_carries_a_refusal_of_stored_options() {
                 r#""claimed_at":"2026-11-16T09:30:00Z","orphan_self_heal":false,"#,
                 r#""work":{"kind":"refusal","#,
                 r#""refusal":{"kind":"value_invalid","reason":"timeout_ms is below 1000"}},"#,
-                r#""trace":{"kind":"no_carrier"},"claim_lease":{"kind":"not_enforced"}}"#,
+                r#""trace":{"kind":"no_carrier"},"run_lease":{"kind":"not_enforced"}}"#,
             ),
             b"null",
         ),
@@ -817,7 +818,7 @@ fn the_shared_run_frame_carries_the_seat_work() {
             trace: crate::events::RunTrace::NoCarrier,
             input: TaskInputText::new("{}".to_owned()),
         },
-        claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+        run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
     };
     let meta = |work: &str| {
         format!(
@@ -827,7 +828,7 @@ fn the_shared_run_frame_carries_the_seat_work() {
                 r#""task_name":"app.tasks.fetch","queue_name":"default","attempt":1,"max_retries":0,"#,
                 r#""worker_id":"worker-1","#,
                 r#""claimed_at":"2026-11-16T09:30:00Z","orphan_self_heal":false,"work":{},"#,
-                r#""trace":{{"kind":"no_carrier"}},"claim_lease":{{"kind":"not_enforced"}}}}"#,
+                r#""trace":{{"kind":"no_carrier"}},"run_lease":{{"kind":"not_enforced"}}}}"#,
             ),
             work
         )
@@ -1251,7 +1252,7 @@ fn the_claim_generation_round_trips_exactly() {
             trace: crate::events::RunTrace::NoCarrier,
             input: TaskInputText::new("{}".to_owned()),
         },
-        claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+        run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
     };
     let bytes = encode_parent_frame(&frame).unwrap().to_bytes();
     match decode_parent_bytes(&bytes).unwrap() {
@@ -1279,7 +1280,7 @@ fn the_orphan_self_heal_round_trips_in_both_run_frames() {
                 trace: crate::events::RunTrace::NoCarrier,
                 input: TaskInputText::new("{}".to_owned()),
             },
-            claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+            run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
         };
         let shared = ParentFrame::SharedRun {
             run: SharedRunFrame {
@@ -1298,7 +1299,7 @@ fn the_orphan_self_heal_round_trips_in_both_run_frames() {
                 trace: crate::events::RunTrace::NoCarrier,
                 input: TaskInputText::new("{}".to_owned()),
             },
-            claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+            run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
         };
         for frame in [run, shared] {
             let bytes = encode_parent_frame(&frame).unwrap().to_bytes();
@@ -1311,7 +1312,7 @@ fn the_orphan_self_heal_round_trips_in_both_run_frames() {
 #[test]
 fn a_run_frame_without_its_orphan_self_heal_is_refused() {
     let run = format!(
-        r#"{{"kind":"run","task_id":"{T1}","task_name":"t","queue_name":"default","attempt":1,"max_retries":0,"worker_id":"w","claimed_at":"2026-11-16T09:30:00Z","work":{{"kind":"run"}},"trace":{{"kind":"no_carrier"}},"claim_lease":{{"kind":"not_enforced"}}}}"#
+        r#"{{"kind":"run","task_id":"{T1}","task_name":"t","queue_name":"default","attempt":1,"max_retries":0,"worker_id":"w","claimed_at":"2026-11-16T09:30:00Z","work":{{"kind":"run"}},"trace":{{"kind":"no_carrier"}},"run_lease":{{"kind":"not_enforced"}}}}"#
     );
     assert_eq!(
         malformed_parent(&framed(&run, b"{}")),
@@ -1320,7 +1321,7 @@ fn a_run_frame_without_its_orphan_self_heal_is_refused() {
         },
     );
     let shared = format!(
-        r#"{{"kind":"shared_run","dispatch":1,"task_id":"{T1}","task_name":"t","queue_name":"default","attempt":1,"max_retries":0,"worker_id":"w","claimed_at":"2026-11-16T09:30:00Z","work":{{"kind":"thread_task","timeout_ms":5000}},"trace":{{"kind":"no_carrier"}},"claim_lease":{{"kind":"not_enforced"}}}}"#
+        r#"{{"kind":"shared_run","dispatch":1,"task_id":"{T1}","task_name":"t","queue_name":"default","attempt":1,"max_retries":0,"worker_id":"w","claimed_at":"2026-11-16T09:30:00Z","work":{{"kind":"thread_task","timeout_ms":5000}},"trace":{{"kind":"no_carrier"}},"run_lease":{{"kind":"not_enforced"}}}}"#
     );
     assert_eq!(
         malformed_parent(&framed(&shared, b"{}")),
@@ -1339,7 +1340,7 @@ fn a_claim_generation_with_an_offset_is_read() {
             r#""task_name":"t","queue_name":"default","attempt":1,"max_retries":0,"worker_id":"w","#,
             r#""claimed_at":"2026-11-16T09:30:00.123456+00:00","orphan_self_heal":false,"#,
             r#""work":{"kind":"run"},"#,
-            r#""trace":{"kind":"no_carrier"},"claim_lease":{"kind":"not_enforced"}}"#,
+            r#""trace":{"kind":"no_carrier"},"run_lease":{"kind":"not_enforced"}}"#,
         ),
         b"{}",
     );
@@ -1368,7 +1369,7 @@ fn an_unknown_kind_is_malformed() {
 fn the_program_kind_rust_is_an_unknown_kind() {
     let init = framed(
         concat!(
-            r#"{"kind":"init","protocol":7,"program":{"kind":"rust"},"log_level":"info","#,
+            r#"{"kind":"init","protocol":8,"program":{"kind":"rust"},"log_level":"info","#,
             r#""database_url":"postgresql://u@h/db","process_name":"c"}"#,
         ),
         b"",
@@ -1453,7 +1454,7 @@ fn a_body_on_a_frame_without_one_is_refused() {
 #[test]
 fn input_that_is_not_utf8_is_refused() {
     let meta = format!(
-        r#"{{"kind":"run","task_id":"{T1}","task_name":"t","queue_name":"default","attempt":1,"max_retries":0,"worker_id":"w","claimed_at":"2026-11-16T09:30:00Z","orphan_self_heal":false,"work":{{"kind":"run"}},"trace":{{"kind":"no_carrier"}},"claim_lease":{{"kind":"not_enforced"}}}}"#
+        r#"{{"kind":"run","task_id":"{T1}","task_name":"t","queue_name":"default","attempt":1,"max_retries":0,"worker_id":"w","claimed_at":"2026-11-16T09:30:00Z","orphan_self_heal":false,"work":{{"kind":"run"}},"trace":{{"kind":"no_carrier"}},"run_lease":{{"kind":"not_enforced"}}}}"#
     );
     assert_eq!(
         malformed_parent(&framed(&meta, &[0x7b, 0xff])),
@@ -1529,7 +1530,7 @@ fn a_stuck_report_names_live_work() {
 #[test]
 fn seat_work_outside_its_bounds_is_refused() {
     let meta = format!(
-        r#"{{"kind":"shared_run","dispatch":1,"task_id":"{T1}","task_name":"t","queue_name":"default","attempt":1,"max_retries":0,"worker_id":"w","claimed_at":"2026-11-16T09:30:00Z","orphan_self_heal":false,"work":{{"kind":"task","timeout_ms":999,"cancel_grace_ms":1000}},"trace":{{"kind":"no_carrier"}},"claim_lease":{{"kind":"not_enforced"}}}}"#
+        r#"{{"kind":"shared_run","dispatch":1,"task_id":"{T1}","task_name":"t","queue_name":"default","attempt":1,"max_retries":0,"worker_id":"w","claimed_at":"2026-11-16T09:30:00Z","orphan_self_heal":false,"work":{{"kind":"task","timeout_ms":999,"cancel_grace_ms":1000}},"trace":{{"kind":"no_carrier"}},"run_lease":{{"kind":"not_enforced"}}}}"#
     );
     assert_eq!(
         malformed_parent(&framed(&meta, b"{}")),
@@ -1542,7 +1543,7 @@ fn seat_work_outside_its_bounds_is_refused() {
 #[test]
 fn a_negative_or_fractional_number_is_refused() {
     let negative = framed(
-        r#"{"kind":"ready","protocol":7,"pid":-1,"rss_mb":null}"#,
+        r#"{"kind":"ready","protocol":8,"pid":-1,"rss_mb":null}"#,
         b"",
     );
     assert_eq!(
@@ -1552,7 +1553,7 @@ fn a_negative_or_fractional_number_is_refused() {
         },
     );
     let fraction = framed(
-        r#"{"kind":"ready","protocol":7,"pid":1.5,"rss_mb":null}"#,
+        r#"{"kind":"ready","protocol":8,"pid":1.5,"rss_mb":null}"#,
         b"",
     );
     assert_eq!(
@@ -1563,7 +1564,7 @@ fn a_negative_or_fractional_number_is_refused() {
         },
     );
     let negative_rss = framed(
-        r#"{"kind":"ready","protocol":7,"pid":1,"rss_mb":-1.0}"#,
+        r#"{"kind":"ready","protocol":8,"pid":1,"rss_mb":-1.0}"#,
         b"",
     );
     assert_eq!(

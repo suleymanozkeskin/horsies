@@ -14,7 +14,7 @@
 //!   (Python's child ends with `os._exit` after a flush of its output for
 //!   the same reason).
 //! - [`exit_after_within`]: an exit that must come within a short time
-//!   whatever the host's streams do (the claim lease of a child): the last
+//!   whatever the host's streams do (the run lease of a child): the last
 //!   words of the process, bounded, then `libc::_exit`, with no drain and no
 //!   flush.
 //!
@@ -26,7 +26,7 @@
 //! [`LATER_EXIT_WAIT`] for the first exit, then ends the process at once
 //! ([`exit_at_once`]) with the code of the first exit, so the exit code is
 //! the first one whichever thread ends the process. A later
-//! [`exit_after_within`] (the claim lease of a child) does not wait: it ends
+//! [`exit_after_within`] (the run lease of a child) does not wait: it ends
 //! the process at once, with the code of the first exit too.
 
 use std::fmt;

@@ -19,9 +19,9 @@ use chrono::{DateTime, Utc};
 use horsies::{
     task, AppConfig, AppDatabase, AppDatabases, AppTransaction, CallerTransaction,
     CallerTransactionAfter, CommandId, CommandReadError, CommandResult, DeclaredAppDatabase,
-    FoundInstallation, Horsies, IdempotencyKey, LineAdvanceSeen, LineStage, Queued, SendInRetry,
-    SqlStateCode, SqlStateOf, SqlxCaller, TaskError, TaskFunction, TaskSendApplied,
-    TaskSendInError, TaskSendOptions, TaskSendRefused, TokioPostgresCaller, WholeSeconds,
+    FoundInstallation, Horsies, IdempotencyKey, LineAdvanceSeen, Queued, SendInRetry, SqlStateCode,
+    SqlStateOf, SqlxCaller, TaskError, TaskFunction, TaskSendApplied, TaskSendInError,
+    TaskSendOptions, TaskSendRefused, TokioPostgresCaller, WholeSeconds,
 };
 use horsies_core::{CallerRow, CallerStatement, StatementValue};
 use sqlx::postgres::PgPoolOptions;
@@ -793,8 +793,8 @@ async fn begin_advance(pool: &PgPool) -> i32 {
 }
 
 /// While the advance migrations away from this build's line run, the fence
-/// of the statement refuses with a row: `ReleaseLineAdvanced` with the
-/// stored line, and the transaction stays usable.
+/// of the statement refuses with a row: `ReleaseLineSuperseded` with the
+/// target line, and the transaction stays usable.
 #[tokio::test]
 async fn an_advanced_line_is_refused_and_the_transaction_stays_usable() {
     let database = TestDatabase::create().await;
@@ -814,15 +814,15 @@ async fn an_advanced_line_is_refused_and_the_transaction_stays_usable() {
     .await
     .unwrap_err();
     match &refused {
-        TaskSendInError::ReleaseLineAdvanced {
-            stored: LineStage::Migrating { from, to },
+        TaskSendInError::ReleaseLineSuperseded {
+            own_line,
+            to_line,
             seen: LineAdvanceSeen::FenceAnswered,
-            ..
         } => {
-            assert_eq!(i32::from(from.get()), own);
-            assert_eq!(i32::from(to.get()), own + 1);
+            assert_eq!(i32::from(own_line.get()), own);
+            assert_eq!(i32::from(to_line.get()), own + 1);
         }
-        other => panic!("expected ReleaseLineAdvanced, got {other:?}"),
+        other => panic!("expected ReleaseLineSuperseded, got {other:?}"),
     }
     assert_eq!(
         refused.transaction_after(),

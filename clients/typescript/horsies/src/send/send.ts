@@ -108,7 +108,7 @@ export async function sendTask<O, E extends string>(
 
 /**
  * Send again the payload of an `ENQUEUE_FAILED` or `RELEASE_LINE_NOT_YET_ADVANCED` error, under the same task id, with
- * `REPEAT`. `IDEMPOTENCY_KEY_CONFLICT` and `RELEASE_LINE_ADVANCED` are not retryable: the type refuses them, and
+ * `REPEAT`. `IDEMPOTENCY_KEY_CONFLICT`, `RELEASE_LINE_NEWER` and `RELEASE_LINE_SUPERSEDED` are not retryable: the type refuses them, and
  * untyped code gets `VALIDATION_FAILED`.
  */
 export async function resend<O, E extends string>(

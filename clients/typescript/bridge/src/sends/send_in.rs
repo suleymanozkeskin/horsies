@@ -159,7 +159,8 @@ pub enum TaskSendInErrorCodeName {
     AppDatabaseNotDeclared,
     TransactionNotUsable,
     HandleConnectFailed,
-    ReleaseLineAdvanced,
+    ReleaseLineNewer,
+    ReleaseLineSuperseded,
     ReleaseLineNotYetAdvanced,
     TransactionOnOtherDatabase,
     Refused,
@@ -179,7 +180,8 @@ impl From<TaskSendInErrorCode> for TaskSendInErrorCodeName {
             TaskSendInErrorCode::AppDatabaseNotDeclared => Self::AppDatabaseNotDeclared,
             TaskSendInErrorCode::TransactionNotUsable => Self::TransactionNotUsable,
             TaskSendInErrorCode::HandleConnectFailed => Self::HandleConnectFailed,
-            TaskSendInErrorCode::ReleaseLineAdvanced => Self::ReleaseLineAdvanced,
+            TaskSendInErrorCode::ReleaseLineNewer => Self::ReleaseLineNewer,
+            TaskSendInErrorCode::ReleaseLineSuperseded => Self::ReleaseLineSuperseded,
             TaskSendInErrorCode::ReleaseLineNotYetAdvanced => Self::ReleaseLineNotYetAdvanced,
             TaskSendInErrorCode::TransactionOnOtherDatabase => Self::TransactionOnOtherDatabase,
             TaskSendInErrorCode::Refused => Self::Refused,
@@ -408,9 +410,14 @@ pub enum SendInErrorDetail {
     HandleConnectFailed {
         cause: CauseRecord,
     },
-    ReleaseLineAdvanced {
+    ReleaseLineNewer {
         stored: ReleaseLineStageRecord,
         own_line: u32,
+        seen: LineAdvanceSeenRecord,
+    },
+    ReleaseLineSuperseded {
+        own_line: u32,
+        to_line: u32,
         seen: LineAdvanceSeenRecord,
     },
     ReleaseLineNotYetAdvanced {
@@ -1085,13 +1092,22 @@ fn error_detail(error: TaskSendInError<KeptByCaller>) -> SendInErrorDetail {
         TaskSendInError::HandleConnectFailed(cause) => SendInErrorDetail::HandleConnectFailed {
             cause: CauseRecord::of(SEND_IN_SUBJECT, &cause),
         },
-        TaskSendInError::ReleaseLineAdvanced {
+        TaskSendInError::ReleaseLineNewer {
             stored,
             own_line: own,
             seen,
-        } => SendInErrorDetail::ReleaseLineAdvanced {
+        } => SendInErrorDetail::ReleaseLineNewer {
             stored: stored.into(),
             own_line: line_number(own),
+            seen: line_advance_seen(seen),
+        },
+        TaskSendInError::ReleaseLineSuperseded {
+            own_line: own,
+            to_line,
+            seen,
+        } => SendInErrorDetail::ReleaseLineSuperseded {
+            own_line: line_number(own),
+            to_line: line_number(to_line),
             seen: line_advance_seen(seen),
         },
         TaskSendInError::ReleaseLineNotYetAdvanced {

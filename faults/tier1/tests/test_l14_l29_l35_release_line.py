@@ -15,8 +15,9 @@ line and chain before a row uses it.
   ``M`` under load; ``horsies upgrade`` of ``M + 1`` with an ``Exclusive``
   migration. Older workers stop claiming within ``P_probe`` of the request,
   drain and exit 82 with their rows deleted; older producers send during the
-  drain and are refused with ``RELEASE_LINE_ADVANCED`` from ``MIGRATING`` on,
-  writing nothing; ``MIGRATING`` comes after a sample with every older lock
+  drain and are refused with ``RELEASE_LINE_SUPERSEDED`` (or
+  ``RELEASE_LINE_NEWER`` once the line settles) from ``MIGRATING`` on, writing
+  nothing; ``MIGRATING`` comes after a sample with every older lock
   free and a sample with no older worker backend; the command returns
   ``SETTLED``; a worker of ``M + 1`` completes every task once. "No 42883 in
   a worker log" is not exercised: the advance changes no function signature.
@@ -108,7 +109,8 @@ from horsies import (
     SameAsHorsiesDatabase,
     TaskEnqueued,
     TaskSendApplied,
-    TaskSendInReleaseLineAdvanced,
+    TaskSendInReleaseLineNewer,
+    TaskSendInReleaseLineSuperseded,
     TaskSendRefused,
 )
 
@@ -695,7 +697,7 @@ async def _run_handshake(fault_env: FaultEnv, spec: _HandshakeSpec) -> None:
     )
     invariant = (
         'Older workers stop claiming within P_probe of the request, drain, exit 82 with rows deleted; older '
-        'sends apply in the drain and are refused RELEASE_LINE_ADVANCED from MIGRATING on, writing nothing; '
+        'sends apply in the drain and are refused RELEASE_LINE_SUPERSEDED or RELEASE_LINE_NEWER from MIGRATING on, writing nothing; '
         'MIGRATING after a sample with every older lock free and one with no older worker backend; SETTLED; '
         'workers of M + 1 complete every task once'
     )
@@ -1993,7 +1995,10 @@ async def _send_in_call(
         case Ok(ok_value=Queued(command_id=queued_id)):
             sub.answer = SendInAnswer.QUEUED
             return queued_id
-        case Err(err_value=TaskSendInReleaseLineAdvanced(seen=seen) as err):
+        case (
+            Err(err_value=TaskSendInReleaseLineNewer(seen=seen) as err)
+            | Err(err_value=TaskSendInReleaseLineSuperseded(seen=seen) as err)
+        ):
             sub.answer = SendInAnswer.LINE_ADVANCED
             sub.fence_answered = isinstance(seen, FenceAnswered)
             sub.answer_code = err.code.value

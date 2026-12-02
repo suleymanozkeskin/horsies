@@ -274,7 +274,8 @@ match spec.start():
 | `WORKFLOW_COMMAND_CONFLICT` | No | The workflow id holds a workflow of the same name that another start command started, or a sub-workflow; nothing was written — send the same start command, or use another id |
 | `ENQUEUE_FAILED` | Maybe | Schema init or the start transaction failed with a database or driver error; any other exception in the start transaction propagates |
 | `ASYNC_CONTEXT` | No | Sync `spec.start()` / `resend_start()` called on a thread that runs an event loop; nothing was written — call `await spec.resend_start_async(err)` |
-| `RELEASE_LINE_ADVANCED` | No | The database admits a newer release line than this build's; nothing was written — a build of the database's line starts it |
+| `RELEASE_LINE_NEWER` | No | The database admits a newer release line than this build's; nothing was written — a build of the database's line starts it |
+| `RELEASE_LINE_SUPERSEDED` | No | An advance away from this build's line (`to_line`) is migrating; nothing was written — a build of the new line starts it |
 | `RELEASE_LINE_NOT_YET_ADVANCED` | Yes | The database does not admit this build's release line yet; nothing was written — `resend_start` succeeds after the advance settles |
 
 ### Retry

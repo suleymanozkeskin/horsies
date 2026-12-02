@@ -9,7 +9,7 @@
 //!   connection opens and the statements of the shared pool) can delay a
 //!   beat. The thread does not get more CPU than the other threads of the
 //!   process: a CPU limit that throttles the whole process delays the beats
-//!   too. The renewal of the claim leases stays on the runtime of the
+//!   too. The renewal of the run leases stays on the runtime of the
 //!   worker, which drives the sockets of the children, so the bound of each
 //!   frame write runs on the runtime that drives its socket. What the writer
 //!   hands to the runtime of the worker is bounded: the misses of the last
@@ -52,9 +52,9 @@
 //!   a healthy worker whose runs are held needs no read on the main pool to
 //!   stay covered: a starved main pool cannot fail it closed.
 //! - With `fail_stale_running` on, each child that holds a run has a claim
-//!   lease ([`ClaimLease`]): the run frame carries the first one
-//!   ([`HeldDispatch::claim_lease`]), and after each covered pass the
-//!   renewal sends each child that holds a run a `claim_lease` frame. The
+//!   lease ([`RunLease`]): the run frame carries the first one
+//!   ([`HeldDispatch::run_lease`]), and after each covered pass the
+//!   renewal sends each child that holds a run a `run_lease` frame. The
 //!   lease is the fail-closed window less the time since the coverage
 //!   start of the newest covered pass, so it ends when the watchdog would
 //!   fail closed. A child whose lease ends while it holds a run ends
@@ -99,10 +99,10 @@ use crate::db::{
     WorkDeadline,
 };
 use crate::process_exit::ProcessExit;
-use crate::worker::executor::protocol::{ClaimLease, ClaimLeaseMs, ProcessId, MAX_CLAIM_LEASE_MS};
+use crate::worker::executor::protocol::{ProcessId, RunLease, RunLeaseMs, MAX_RUN_LEASE_MS};
 use crate::worker::executor::slots::dispatch::AttemptLog;
 use crate::worker::executor::supervisor::{
-    ChildId, ClaimLeaseLine, KillOutcome, LeaseRenewal, SpawnerHandle, WorkerKillMark,
+    ChildId, KillOutcome, LeaseRenewal, RunLeaseLine, SpawnerHandle, WorkerKillMark,
     FRAME_WRITE_BOUND,
 };
 use crate::worker::liveness::{end_lock_lost, end_superseded, LivenessExitFacts, WatchDecision};
@@ -231,7 +231,7 @@ pub const BEAT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// The child process of the executor that runs a held dispatch: what the
 /// fail-closed watchdog needs to mark it and kill its session, the bell of
 /// the slot that serves it, which a stop of the dispatch rings, and the
-/// line on which the renewal sends its claim lease.
+/// line on which the renewal sends its run lease.
 #[derive(Clone)]
 pub struct HeldChild {
     pub id: ChildId,
@@ -239,7 +239,7 @@ pub struct HeldChild {
     pub spawner: SpawnerHandle,
     pub kill_mark: WorkerKillMark,
     pub cancel_bell: CancelBell,
-    pub claim_lease_line: ClaimLeaseLine,
+    pub run_lease_line: RunLeaseLine,
 }
 
 /// Wakes the slot of a held dispatch when a stop is routed to the dispatch.
@@ -326,7 +326,7 @@ enum RegistryState {
     Closed,
 }
 
-/// Whether the children of the held dispatches get a claim lease that ends.
+/// Whether the children of the held dispatches get a run lease that ends.
 #[derive(Clone)]
 enum LeaseRule {
     /// No fail-closed watchdog with stale running recovery watches this
@@ -342,13 +342,13 @@ enum LeaseRule {
 }
 
 impl LeaseRule {
-    /// The claim lease of this rule at `now`. Pure but for the read of the
+    /// The run lease of this rule at `now`. Pure but for the read of the
     /// coverage.
-    fn lease_at(&self, now: Instant) -> ClaimLease {
+    fn lease_at(&self, now: Instant) -> RunLease {
         match self {
-            Self::NotEnforced => ClaimLease::NotEnforced,
+            Self::NotEnforced => RunLease::NotEnforced,
             Self::Until { window, coverage } => {
-                claim_lease_until(*window, coverage.read().covered_at, now)
+                run_lease_until(*window, coverage.read().covered_at, now)
             }
         }
     }
@@ -357,23 +357,23 @@ impl LeaseRule {
 /// The lease that ends with the fail-closed window `window` counted from
 /// `covered_at`, seen at `now`: the window less the time since `covered_at`,
 /// in whole milliseconds rounded down, and 0 once the window passed. A
-/// window above [`MAX_CLAIM_LEASE_MS`] (no validated threshold gives one)
+/// window above [`MAX_RUN_LEASE_MS`] (no validated threshold gives one)
 /// gives that bound: a shorter lease ends the child earlier, never later.
 /// Pure.
-fn claim_lease_until(window: Duration, covered_at: Instant, now: Instant) -> ClaimLease {
+fn run_lease_until(window: Duration, covered_at: Instant, now: Instant) -> RunLease {
     let left = window.saturating_sub(now.saturating_duration_since(covered_at));
     let milliseconds = u64::try_from(left.as_millis())
         .unwrap_or(u64::MAX)
-        .min(MAX_CLAIM_LEASE_MS);
-    ClaimLease::Until {
-        remaining_ms: ClaimLeaseMs::new(milliseconds)
+        .min(MAX_RUN_LEASE_MS);
+    RunLease::Until {
+        remaining_ms: RunLeaseMs::new(milliseconds)
             .expect("the lease is cut to the bound of its type"),
     }
 }
 
 struct Registry {
     state: RegistryState,
-    /// The claim lease of the children of the held dispatches.
+    /// The run lease of the children of the held dispatches.
     lease_rule: LeaseRule,
     /// By ticket. A ticket is never reused, so the guard of an ended
     /// dispatch cannot remove a later dispatch of the same task.
@@ -690,15 +690,15 @@ impl LiveDispatches {
     /// From now on, the children of the held dispatches get the lease of
     /// the fail-closed window `window` counted from `coverage`: the run
     /// frames that the slots send carry it, and the renewal renews it.
-    fn enforce_claim_leases(&self, window: Duration, coverage: SharedCoverage) {
+    fn enforce_run_leases(&self, window: Duration, coverage: SharedCoverage) {
         self.lock().lease_rule = LeaseRule::Until { window, coverage };
     }
 
-    /// [`LiveDispatches::enforce_claim_leases`] with a coverage that starts
+    /// [`LiveDispatches::enforce_run_leases`] with a coverage that starts
     /// now, for slot tests that read the lease of the run frames.
     #[cfg(test)]
-    pub(crate) fn enforce_claim_leases_from_now(&self, window: Duration) {
-        self.enforce_claim_leases(window, SharedCoverage::new(Instant::now()));
+    pub(crate) fn enforce_run_leases_from_now(&self, window: Duration) {
+        self.enforce_run_leases(window, SharedCoverage::new(Instant::now()));
     }
 
     /// The children that hold a dispatch now, each once, in ticket order of
@@ -715,8 +715,8 @@ impl LiveDispatches {
         holders.into_values().collect()
     }
 
-    /// The claim lease of the run frames that the slots send now.
-    fn claim_lease_now(&self) -> ClaimLease {
+    /// The run lease of the run frames that the slots send now.
+    fn run_lease_now(&self) -> RunLease {
         let rule = self.lock().lease_rule.clone();
         rule.lease_at(Instant::now())
     }
@@ -731,11 +731,11 @@ impl LiveDispatches {
 }
 
 impl HeldDispatch {
-    /// The claim lease that the run frame of this dispatch carries,
+    /// The run lease that the run frame of this dispatch carries,
     /// computed now: the slot calls it right before it sends the frame, so
     /// the child holds a lease from the first moment it holds the run.
-    pub fn claim_lease(&self) -> ClaimLease {
-        self.live.claim_lease_now()
+    pub fn run_lease(&self) -> RunLease {
+        self.live.run_lease_now()
     }
 
     /// Take the stop that the router routed to this dispatch, once:
@@ -944,7 +944,7 @@ impl BeatCoverageView {
 
 /// The coverage that the writer and the cancel router record and the
 /// watchdog reads, the bell that each confirmed pass rings for the renewal
-/// of the claim leases, and the bell that the watchdog rings for a beat
+/// of the run leases, and the bell that the watchdog rings for a beat
 /// pass at once after a host suspend.
 #[derive(Clone)]
 struct SharedCoverage {
@@ -1289,7 +1289,7 @@ pub(crate) async fn sleeping_child(
         spawner: spawner.handle(),
         kill_mark: WorkerKillMark::default(),
         cancel_bell: CancelBell::default(),
-        claim_lease_line: ClaimLeaseLine::detached(),
+        run_lease_line: RunLeaseLine::detached(),
     };
     (spawned, child)
 }
@@ -1408,7 +1408,7 @@ impl Drop for AbortWriterOnDrop {
 ///
 /// The supervised task, per `stale_running`:
 /// - on: the task that awaits the writer ([`writer_thread_end`]), with the
-///   renewal of the claim leases beside it ([`renew_claim_leases`], each
+///   renewal of the run leases beside it ([`renew_run_leases`], each
 ///   frame write bounded by [`FRAME_WRITE_BOUND`]). The renewal runs on the
 ///   current runtime, the runtime of the worker, which drives the sockets of
 ///   the children: the bound of each write runs on the runtime that drives
@@ -1464,7 +1464,7 @@ pub fn launch_runner_beats(
 
 /// [`launch_runner_beats`] with the writer that `writer` builds on the
 /// coverage it shares with the watchdog, and with `renewal_write_bound` as
-/// the bound of each frame write of the renewal of the claim leases
+/// the bound of each frame write of the renewal of the run leases
 /// ([`FRAME_WRITE_BOUND`] in the worker).
 ///
 /// Errors: the OS refused the runtime or the thread of the writer, or the
@@ -1489,8 +1489,8 @@ where
     let renewal = match stale_running {
         StaleRunningRecovery::On { threshold } => {
             let window = fail_closed_window(threshold);
-            live.enforce_claim_leases(window, coverage.clone());
-            LeaseRenewalTask::Renew(renew_claim_leases(
+            live.enforce_run_leases(window, coverage.clone());
+            LeaseRenewalTask::Renew(renew_run_leases(
                 live.clone(),
                 coverage.clone(),
                 window,
@@ -1646,7 +1646,7 @@ async fn writer_thread_end(thread: WriterThread) {
     }
 }
 
-/// Whether the supervised task also renews the claim leases.
+/// Whether the supervised task also renews the run leases.
 enum LeaseRenewalTask<R> {
     /// Stale running recovery on: the renewal runs next to the wait for the
     /// end of the writer.
@@ -1675,8 +1675,8 @@ where
     }
 }
 
-/// The renewal of the claim leases: after each confirmed pass, send each
-/// child that holds a dispatch a `claim_lease` frame with the lease of the
+/// The renewal of the run leases: after each confirmed pass, send each
+/// child that holds a dispatch a `run_lease` frame with the lease of the
 /// window `window` counted from the newest coverage, the children at once,
 /// one task each. At most one renewal per child is in flight: a child whose
 /// renewal from an earlier pass still waits for its socket gets none for
@@ -1688,7 +1688,7 @@ where
 /// stall of that runtime holds the bound and the socket alike. Never ends;
 /// the supervised task drops it when the writer ends, which aborts the
 /// renewals in flight. A panic of a renewal is a panic of this future.
-async fn renew_claim_leases(
+async fn renew_run_leases(
     live: LiveDispatches,
     coverage: SharedCoverage,
     window: Duration,
@@ -1738,23 +1738,23 @@ async fn renew_child_lease(
     coverage: &SharedCoverage,
     write_bound: Duration,
 ) {
-    let lease_now = || claim_lease_until(window, coverage.read().covered_at, Instant::now());
-    match child.claim_lease_line.renew(lease_now, write_bound).await {
+    let lease_now = || run_lease_until(window, coverage.read().covered_at, Instant::now());
+    match child.run_lease_line.renew(lease_now, write_bound).await {
         LeaseRenewal::Sent | LeaseRenewal::ChildGone => {}
         LeaseRenewal::LineBusy => tracing::warn!(
             pid = child.pid.get(),
-            "the claim lease of a child was not renewed: its slot held the socket of the child \
+            "the run lease of a child was not renewed: its slot held the socket of the child \
              until the lease ended or for the frame write bound; the next covered pass renews it",
         ),
         LeaseRenewal::WriteFailed(kind) => tracing::debug!(
             pid = child.pid.get(),
             error = ?kind,
-            "the claim lease of a child was not renewed: its socket is closed ({kind:?})",
+            "the run lease of a child was not renewed: its socket is closed ({kind:?})",
         ),
         LeaseRenewal::WriteStalled => {
             tracing::error!(
                 pid = child.pid.get(),
-                "a child did not take its claim lease frame in time; killing it",
+                "a child did not take its run lease frame in time; killing it",
             );
             child.kill_mark.mark();
             match child.spawner.request_kill(child.id) {
@@ -1763,7 +1763,7 @@ async fn renew_child_lease(
                 Err(refused) => tracing::error!(
                     pid = child.pid.get(),
                     refused = ?refused,
-                    "cannot kill a child that did not take its claim lease frame",
+                    "cannot kill a child that did not take its run lease frame",
                 ),
             }
         }
@@ -2434,9 +2434,9 @@ fn watch_and_log(
 mod suspend;
 
 #[cfg(test)]
-mod claim_lease_tests;
-#[cfg(test)]
 mod fail_closed_tests;
+#[cfg(test)]
+mod run_lease_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2588,7 +2588,7 @@ mod tests {
             spawner: spawner.handle(),
             kill_mark: kill_mark.clone(),
             cancel_bell: CancelBell::default(),
-            claim_lease_line: ClaimLeaseLine::detached(),
+            run_lease_line: RunLeaseLine::detached(),
         };
         let live = LiveDispatches::default();
         let claimed_at = Utc::now();
