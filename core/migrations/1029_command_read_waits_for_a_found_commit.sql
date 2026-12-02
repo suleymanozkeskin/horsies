@@ -1,8 +1,8 @@
--- horsies schema migration 1030: a command read waits for synchronous replication only when it found a commit.
+-- horsies schema migration 1029: a command read waits for synchronous replication only when it found a commit.
 --
 -- The install applies this text after the migration before it in the chain (MIGRATION_SOURCES,
 -- core/src/broker/migrations.rs), in one READ COMMITTED transaction with its bookkeeping row. A database that applied
--- an older text of migration 1030 is refused by the checksum.
+-- an older text of migration 1029 is refused by the checksum.
 --
 -- Migration 1027 made each answer of horsies_command_result and horsies_rerun_command_result call
 -- horsies_commit_waits_for_replication before its first read. An answer NOT_RECORDED reports no commit: the read found

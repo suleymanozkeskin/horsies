@@ -1,8 +1,8 @@
--- horsies schema migration 1029: the count of the fires of a schedule slot that the database refused.
+-- horsies schema migration 1028: the count of the fires of a schedule slot that the database refused.
 --
 -- The install applies this text after the migration before it in the chain (MIGRATION_SOURCES,
 -- core/src/broker/migrations.rs), in one READ COMMITTED transaction with its bookkeeping row. A database that applied
--- an older text of migration 1029 is refused by the checksum.
+-- an older text of migration 1028 is refused by the checksum.
 --
 -- A fire of a schedule slot that the database refuses with a permanent error (for example a CHECK of the task row)
 -- stays due until it was refused three times. The scheduler counts each refusal in the row of the schedule, so every

@@ -6302,7 +6302,7 @@ fn function_names<'t>(text: &'t str, prefix: &str) -> Vec<&'t str> {
 /// schema, holds no transaction control, drops and alters nothing, builds
 /// no index and writes no row at the top level: it creates
 /// `horsies_commit_waits_for_replication` and replaces ten functions in
-/// place, each with its argument list and result. Migration 1029 follows it.
+/// place, each with its argument list and result. Migration 1028 follows it.
 #[test]
 fn the_commit_waits_for_replication_is_the_twenty_eighth_migration() {
     let chain = embedded_migrations();
@@ -6382,12 +6382,12 @@ fn the_commit_waits_for_replication_is_the_twenty_eighth_migration() {
     );
 }
 
-/// Migration 1029 is the twenty-ninth link of the chain: it publishes no
+/// Migration 1028 is the twenty-ninth link of the chain: it publishes no
 /// reader, declares no index step, admits no client family, locks no table
 /// beyond a catalog change (`Online`), and its checksum is SHA-384 of its
 /// file. Its text names no schema, holds no transaction control, builds no
 /// index and writes no row. It alters only `horsies_schedule_state`: two
-/// nullable columns with no default and no CHECK. Migration 1030 follows it.
+/// nullable columns with no default and no CHECK. Migration 1029 follows it.
 #[test]
 fn the_schedule_refused_fires_is_the_twenty_ninth_migration() {
     let chain = embedded_migrations();
@@ -6396,7 +6396,7 @@ fn the_schedule_refused_fires_is_the_twenty_ninth_migration() {
     let migration = &chain[position];
     assert_eq!(position, 28);
     assert_eq!(version, SCHEDULE_REFUSED_FIRES_MIGRATION_VERSION);
-    assert_eq!(migration.version, 1029);
+    assert_eq!(migration.version, 1028);
     assert_eq!(migration.description, "schedule refused fires");
     assert_eq!(migration.locking, MigrationLocking::Online);
     assert!(migration.admitted_families.is_empty());
@@ -6453,7 +6453,7 @@ fn the_schedule_refused_fires_is_the_twenty_ninth_migration() {
     );
 }
 
-/// Migration 1030 is the newest link of the chain: it publishes no reader,
+/// Migration 1029 is the newest link of the chain: it publishes no reader,
 /// declares no index step, admits no client family, locks no table
 /// (`Online`), and its checksum is SHA-384 of its file. Its text names no
 /// schema, holds no transaction control, creates, drops and alters nothing,
@@ -6476,7 +6476,7 @@ fn the_command_read_waits_for_a_found_commit_is_the_newest_migration() {
         version,
         COMMAND_READ_WAITS_FOR_A_FOUND_COMMIT_MIGRATION_VERSION
     );
-    assert_eq!(migration.version, 1030);
+    assert_eq!(migration.version, 1029);
     assert_eq!(
         migration.description,
         "command read waits for a found commit"
@@ -8715,8 +8715,8 @@ fn each_migration_declares_how_it_locks() {
             (1025, online),
             (1026, online),
             (1027, online),
+            (1028, online),
             (1029, online),
-            (1030, online),
         ]
     );
     assert_eq!(

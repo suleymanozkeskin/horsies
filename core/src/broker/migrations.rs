@@ -125,11 +125,11 @@
 //!   writes one WAL record, and the miss classifier, the admin cancel, the
 //!   node apply, the send, the task row insert, the two command reads, the
 //!   first line settle, the pause and the resume call it in those answers.
-//!   Version 1029 (`1029_schedule_refused_fires.sql`) adds the nullable
+//!   Version 1028 (`1028_schedule_refused_fires.sql`) adds the nullable
 //!   columns `refused_slot_at` and `refused_fires` to `horsies_schedule_state`:
 //!   the slot whose fires the database refused last, and how many fires of it
 //!   were refused.
-//!   Version 1030 (`1030_command_read_waits_for_a_found_commit.sql`) makes
+//!   Version 1029 (`1029_command_read_waits_for_a_found_commit.sql`) makes
 //!   the two command reads call it only in the answers that found a commit
 //!   (`ANSWER`, `TASK`): `NOT_RECORDED` takes no transaction id and writes
 //!   no WAL.
@@ -415,12 +415,12 @@ pub(crate) const CLAIM_LOCAL_TAKEN_MIGRATION_VERSION: i64 = 1026;
 pub(crate) const COMMIT_WAITS_FOR_REPLICATION_MIGRATION_VERSION: i64 = 1027;
 /// Version of the migration that adds the count of refused fires of a
 /// schedule slot to `horsies_schedule_state`
-/// (`core/migrations/1029_schedule_refused_fires.sql`).
-pub(crate) const SCHEDULE_REFUSED_FIRES_MIGRATION_VERSION: i64 = 1029;
+/// (`core/migrations/1028_schedule_refused_fires.sql`).
+pub(crate) const SCHEDULE_REFUSED_FIRES_MIGRATION_VERSION: i64 = 1028;
 /// Version of the migration that makes the command reads wait for
 /// synchronous replication only in the answers that found a commit
-/// (`core/migrations/1030_command_read_waits_for_a_found_commit.sql`).
-pub(crate) const COMMAND_READ_WAITS_FOR_A_FOUND_COMMIT_MIGRATION_VERSION: i64 = 1030;
+/// (`core/migrations/1029_command_read_waits_for_a_found_commit.sql`).
+pub(crate) const COMMAND_READ_WAITS_FOR_A_FOUND_COMMIT_MIGRATION_VERSION: i64 = 1029;
 
 /// The files of `core/migrations/`, one per migration after the baseline,
 /// in apply order: the version of the migration, the file name and the text.
@@ -565,13 +565,13 @@ pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 29] = [
     ),
     (
         SCHEDULE_REFUSED_FIRES_MIGRATION_VERSION,
-        "1029_schedule_refused_fires.sql",
-        include_str!("../../migrations/1029_schedule_refused_fires.sql"),
+        "1028_schedule_refused_fires.sql",
+        include_str!("../../migrations/1028_schedule_refused_fires.sql"),
     ),
     (
         COMMAND_READ_WAITS_FOR_A_FOUND_COMMIT_MIGRATION_VERSION,
-        "1030_command_read_waits_for_a_found_commit.sql",
-        include_str!("../../migrations/1030_command_read_waits_for_a_found_commit.sql"),
+        "1029_command_read_waits_for_a_found_commit.sql",
+        include_str!("../../migrations/1029_command_read_waits_for_a_found_commit.sql"),
     ),
 ];
 
@@ -1271,7 +1271,7 @@ const MIGRATION_SOURCES: [MigrationSource; 30] = [
         version: LATER_MIGRATION_FILES[27].0,
         description: "schedule refused fires",
         script: SqlScript::new(
-            "migration_1029_schedule_refused_fires",
+            "migration_1028_schedule_refused_fires",
             LATER_MIGRATION_FILES[27].2,
         ),
         admitted_families: &[],
@@ -1289,7 +1289,7 @@ const MIGRATION_SOURCES: [MigrationSource; 30] = [
         version: LATER_MIGRATION_FILES[28].0,
         description: "command read waits for a found commit",
         script: SqlScript::new(
-            "migration_1030_command_read_waits_for_a_found_commit",
+            "migration_1029_command_read_waits_for_a_found_commit",
             LATER_MIGRATION_FILES[28].2,
         ),
         admitted_families: &[],

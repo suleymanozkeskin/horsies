@@ -157,7 +157,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "commit-waits-command-read"
-file = "core/migrations/1030_command_read_waits_for_a_found_commit.sql"
+file = "core/migrations/1029_command_read_waits_for_a_found_commit.sql"
 find = '''
        OR EXISTS (SELECT 1 FROM horsies_task_provenance_staged(p_command_id)) THEN
         PERFORM horsies_commit_waits_for_replication();
@@ -549,7 +549,7 @@ expect = "fail"
 timeout_minutes = 45
 
 # A refused schedule slot stays due until its third refused fire; the count is kept in
-# horsies_schedule_state (migration 1029; agent/recovery-e-send-schedule).
+# horsies_schedule_state (migration 1028; agent/recovery-e-send-schedule).
 
 [[check]]
 id = "schedule-refused-verdict-moves-at-first-refusal"
@@ -578,13 +578,13 @@ command = 'cargo test -p horsies-core --lib -- worker::scheduler::service::tests
 expect = "fail"
 timeout_minutes = 45
 
-# A command read waits for synchronous replication only when it found a commit (migration 1030;
+# A command read waits for synchronous replication only when it found a commit (migration 1029;
 # agent/review-fixes-2834-2830). Each mutation moves one call of horsies_commit_waits_for_replication: back
 # before the first read (NOT_RECORDED takes a transaction id again), or out of one answer that found a commit.
 
 [[check]]
 id = "command-read-not-recorded-takes-no-xid"
-file = "core/migrations/1030_command_read_waits_for_a_found_commit.sql"
+file = "core/migrations/1029_command_read_waits_for_a_found_commit.sql"
 find = '''
         RAISE EXCEPTION 'horsies_command_result: the command id is required'
             USING ERRCODE = 'invalid_parameter_value';
@@ -603,7 +603,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "rerun-command-read-not-recorded-takes-no-xid"
-file = "core/migrations/1030_command_read_waits_for_a_found_commit.sql"
+file = "core/migrations/1029_command_read_waits_for_a_found_commit.sql"
 find = '''
         RAISE EXCEPTION 'horsies_rerun_command_result: the command id is required'
             USING ERRCODE = 'invalid_parameter_value';
@@ -622,7 +622,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "command-read-answer-waits"
-file = "core/migrations/1030_command_read_waits_for_a_found_commit.sql"
+file = "core/migrations/1029_command_read_waits_for_a_found_commit.sql"
 find = '''
         PERFORM horsies_commit_waits_for_replication();
         RETURN QUERY SELECT 'ANSWER'::text, v_answer.command_kind::text, v_answer.answer::text,
@@ -639,7 +639,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "rerun-command-read-answer-waits"
-file = "core/migrations/1030_command_read_waits_for_a_found_commit.sql"
+file = "core/migrations/1029_command_read_waits_for_a_found_commit.sql"
 find = '''
         PERFORM horsies_commit_waits_for_replication();
         RETURN QUERY SELECT 'ANSWER'::text, v_answer.command_kind::text, v_answer.answer::text,
@@ -656,7 +656,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "rerun-command-read-live-task-waits"
-file = "core/migrations/1030_command_read_waits_for_a_found_commit.sql"
+file = "core/migrations/1029_command_read_waits_for_a_found_commit.sql"
 find = '''
         PERFORM horsies_commit_waits_for_replication();
         RETURN QUERY SELECT 'TASK'::text, NULL::text, NULL::text, NULL::uuid, NULL::text, NULL::uuid, v_rerun_of,
@@ -671,7 +671,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "rerun-command-read-history-task-waits"
-file = "core/migrations/1030_command_read_waits_for_a_found_commit.sql"
+file = "core/migrations/1029_command_read_waits_for_a_found_commit.sql"
 find = '''
     IF FOUND AND v_detail.location = 'HISTORY' THEN
         PERFORM horsies_commit_waits_for_replication();

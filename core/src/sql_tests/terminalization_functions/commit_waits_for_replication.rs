@@ -1,6 +1,6 @@
 //! Each answer that reports an earlier commit commits with a wait for
 //! synchronous replication (migration 1027; the command reads from
-//! migration 1030).
+//! migration 1029).
 //!
 //! - PostgreSQL waits for the synchronous standbys at a commit only when the
 //!   transaction took a transaction id and wrote WAL before its commit

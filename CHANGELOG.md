@@ -65,12 +65,12 @@ and there is no migration contract between pre-1.0 versions.
   a pass plus 30 seconds. A step that has not ended by then still turns
   `/livez` to 503.
 - **A schedule slot that the database refuses stays due until its third
-  refused fire (Python, Rust, TypeScript; migration 1029).** When the
+  refused fire (Python, Rust, TypeScript; migration 1028).** When the
   database refused the fire of a schedule slot with a permanent error (for
   example a CHECK violation of the task row), the scheduler moved the
   schedule past the slot at the first refusal, and the slot was lost with no
   run recorded. Now the scheduler counts each refused fire of a slot in the
-  state row of the schedule: migration 1029 adds the nullable columns
+  state row of the schedule: migration 1028 adds the nullable columns
   `refused_slot_at` (the slot) and `refused_fires` (the count) to
   `horsies_schedule_state`. Every scheduler counts on the same row, and the
   count stays after a restart. The slot stays due and fires again at the
@@ -100,13 +100,13 @@ and there is no migration contract between pre-1.0 versions.
   the caller's transaction does not read the id again: it uses the new id
   after a send of the same process found it, or after a restart.
 - **Core: a command read that finds no answer and no task writes nothing
-  (migration 1030).** Migration 1027 made each answer of
+  (migration 1029).** Migration 1027 made each answer of
   `horsies_command_result` and `horsies_rerun_command_result` commit with a
   wait for synchronous replication, `NOT_RECORDED` included. That answer
   reports no commit, so it has nothing to wait for, yet each read of a
   command id that no source holds took a transaction id, wrote one WAL
   record and waited one round trip to the synchronous standby. Migration
-  1030 calls `horsies_commit_waits_for_replication()` only in the answers
+  1029 calls `horsies_commit_waits_for_replication()` only in the answers
   that found a commit (`ANSWER` and `TASK`), after the read that found it.
   `NOT_RECORDED` takes no transaction id and writes no WAL. Both functions
   keep their arguments and results, and stay `VOLATILE`.

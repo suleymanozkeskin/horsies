@@ -81,8 +81,8 @@ _MIGRATION_DESCRIPTIONS: Final[dict[int, str]] = {
     1025: 'advance self healing validate',
     1026: 'claim local taken',
     1027: 'commit waits for replication',
-    1029: 'schedule refused fires',
-    1030: 'command read waits for a found commit',
+    1028: 'schedule refused fires',
+    1029: 'command read waits for a found commit',
 }
 """The description that the bookkeeping row of each migration of the chain
 stores (``MIGRATION_SOURCES``, ``core/src/broker/migrations.rs``)."""
