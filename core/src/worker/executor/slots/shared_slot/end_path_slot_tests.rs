@@ -25,15 +25,18 @@ use super::{
 };
 use crate::broker::attempt_writes::RetryPlacement;
 use crate::worker::executor::protocol::{
-    encode_child_frame, CancelGraceMs, ChildAfterFrame, ChildFrame, DispatchNumber,
-    EndProgressFrame, EndWork, TaskTimeoutMs,
+    encode_child_frame, encode_parent_frame, CancelGraceMs, CancelRunCause, CancelTarget,
+    ChildAfterFrame, ChildFrame, DispatchNumber, EndProgressFrame, EndWork, ParentFrame,
+    TaskTimeoutMs,
 };
 use crate::worker::executor::slots::board::PoolBoard;
 use crate::worker::executor::slots::dispatch::{
     AttemptEnd, AttemptLog, CancelEnd, TimeoutCancel, TimeoutSeen,
 };
 use crate::worker::executor::slots::pool::Answer;
-use crate::worker::executor::slots::reception_hold::{ReceptionHold, RECEPTION_STALL};
+use crate::worker::executor::slots::reception_hold::{
+    ReceptionHold, RECEPTION_GAP, RECEPTION_STALL,
+};
 use crate::worker::executor::slots::scripted::{
     claimed_at, layout, shared_async_init, shared_config,
 };
@@ -94,6 +97,23 @@ fn echo_command() -> ChildCommand {
     }
 }
 
+/// A bash child for the cancel of a run in its end path. It writes back the
+/// first `echoed` bytes that the parent sends (the progress frame), reads
+/// and drops the next `dropped` bytes (the `cancel_run` frame), writes
+/// `answer` (the `cancel_fired` frame), and then writes back every byte.
+/// `dd` with a block of one byte reads exactly the count it is given from a
+/// socket.
+fn answering_command(echoed: usize, dropped: usize, answer: &[u8]) -> ChildCommand {
+    let octal: String = answer.iter().map(|byte| format!("\\{byte:03o}")).collect();
+    let script = format!(
+        r#"dd bs=1 count={echoed} <&"$0" >&"$0" 2>/dev/null; dd bs=1 count={dropped} <&"$0" >/dev/null 2>&1; printf '{octal}' >&"$0"; exec cat <&"$0" >&"$0""#
+    );
+    ChildCommand {
+        program: crate::test_support::SCRIPT_SHELL.into(),
+        args: vec!["-c".into(), script.into()],
+    }
+}
+
 /// The count of the last `end_progress` frame that the slot applied.
 fn end_work(report: &RunStopReport) -> Option<u64> {
     match report {
@@ -121,17 +141,23 @@ struct Slot {
 impl Slot {
     /// A generation of `seats` seats on an echo child, with no run.
     async fn start(seats: u64) -> Self {
+        Self::start_on(seats, echo_command()).await
+    }
+
+    /// A generation of `seats` seats on the child that `command` starts,
+    /// with no run.
+    async fn start_on(seats: u64, command: ChildCommand) -> Self {
         let spawner = Spawner::start().unwrap();
         let board = Arc::new(PoolBoard::new(layout(0, 1, 0)));
         let source: Arc<dyn ChildSource> = Arc::new(spawner.handle());
         let pool = SharedPoolShared::build(
-            shared_config(echo_command(), shared_async_init(seats)),
+            shared_config(command.clone(), shared_async_init(seats)),
             board,
             spawner.handle(),
             source,
             LiveDispatches::default(),
         );
-        let spawned = spawner.handle().spawn(echo_command()).await.unwrap();
+        let spawned = spawner.handle().spawn(command).await.unwrap();
         let channel = ChildChannel::attach(
             spawned,
             spawner.handle(),
@@ -239,6 +265,17 @@ impl Slot {
             )
         })
         .await;
+    }
+
+    /// Send the second half of `frame`, whose first half `send_half_of` sent,
+    /// and return when the reader has counted the frame.
+    async fn send_rest_of(&mut self, frame: &ChildFrame) {
+        let bytes = encode_child_frame(frame).unwrap().to_bytes();
+        let (_first, second) = bytes.split_at(bytes.len() / 2);
+        let wanted = self.generation.channel.reception().frames_done + 1;
+        self.generation.channel.send_raw(second).await.unwrap();
+        self.wait_for_reader(|slot| slot.generation.channel.reception().frames_done >= wanted)
+            .await;
     }
 
     /// Yield, with no sleep, until `ready` holds. The clock does not move
@@ -476,5 +513,209 @@ async fn a_progress_count_that_does_not_grow_ends_the_child_as_a_violation() {
     assert_eq!(end_work(&slot.report_of(1)), Some(10));
     let lost = slot.until_lost().await;
     assert_eq!(lost.cause, LossCause::ProtocolViolation);
+    slot.end_and_stop(lost).await;
+}
+
+/// The run `1` is in its end path with a cancel sent, and the child answers
+/// the cancel with `cancel_fired`. The frame goes through `serve_step`: the
+/// first backstop moves to the window from the time of the frame, later than
+/// the window from the cancel, and the child is not killed at the old due
+/// time.
+#[tokio::test]
+async fn a_cancel_fired_frame_after_a_cancel_in_the_end_path_moves_the_backstop_again() {
+    let progress_len = encode_child_frame(&progress(1, 50))
+        .unwrap()
+        .to_bytes()
+        .len();
+    let cancel_len = encode_parent_frame(&ParentFrame::CancelRun {
+        target: CancelTarget::Shared(run_ref(1)),
+        cause: CancelRunCause::Operator,
+    })
+    .unwrap()
+    .to_bytes()
+    .len();
+    let fired = encode_child_frame(&ChildFrame::CancelFired(run_ref(1)))
+        .unwrap()
+        .to_bytes();
+    let mut slot = Slot::start_on(1, answering_command(progress_len, cancel_len, &fired)).await;
+    let _held = slot.add_held_run(1);
+    let old_due = slot.due_of(1);
+    tokio::time::pause();
+
+    slot.send_frames(&[progress(1, 50)]).await;
+    slot.step_on().await;
+    assert_eq!(end_work(&slot.report_of(1)), Some(50));
+    advance_to(old_due - ms(200)).await;
+
+    let cancelled_at = Instant::now();
+    assert!(matches!(
+        slot.pool
+            .live
+            .request_stop(run_ref(1).task_id, claimed_at(), StopCause::OperatorCancel),
+        StopRouting::Routed { .. }
+    ));
+    slot.step_on().await;
+    assert!(matches!(
+        slot.report_of(1),
+        RunStopReport::CancelRequested { .. }
+    ));
+    assert_eq!(slot.due_of(1), cancelled_at + window());
+
+    // The child answers the cancel. The frame reaches the step of the slot.
+    slot.wait_for_reader(|slot| slot.generation.channel.reception().frames_done >= 2)
+        .await;
+    tokio::time::advance(ms(300)).await;
+    let fired_at = Instant::now();
+    slot.step_on().await;
+    assert!(matches!(
+        slot.report_of(1),
+        RunStopReport::CancelReported { .. }
+    ));
+    assert_eq!(slot.due_of(1), fired_at + window());
+
+    advance_to(old_due + ms(1)).await;
+    run_backstops(&mut slot.generation).await;
+    assert!(
+        slot.generation.kill == KillSent::NotSent,
+        "the old backstop time passed"
+    );
+
+    tokio::time::resume();
+    slot.dispose_and_stop().await;
+}
+
+/// A count that does not grow arrives after the frame that set the count
+/// was applied, so the inbox holds no frame to merge it with: the slot
+/// refuses it as out of turn, and the child is lost as a protocol
+/// violation.
+#[tokio::test]
+async fn a_progress_count_that_does_not_grow_is_refused_by_the_slot_as_out_of_turn() {
+    let mut slot = Slot::start(1).await;
+    let _answer = slot.add_run(1, Duration::ZERO);
+    slot.send_frames(&[progress(1, 10)]).await;
+    slot.step_on().await;
+    assert_eq!(end_work(&slot.report_of(1)), Some(10));
+
+    slot.send_frames(&[progress(1, 10)]).await;
+    let lost = match slot.step().await {
+        Flow::Lost(lost) => lost,
+        _ => panic!("the slot did not refuse the frame"),
+    };
+    assert_eq!(lost.cause, LossCause::ProtocolViolation);
+    assert_eq!(end_work(&slot.report_of(1)), Some(10));
+    slot.end_and_stop(lost).await;
+}
+
+/// A progress frame names a run that is not in flight: the slot refuses it
+/// as out of turn, and the child is lost as a protocol violation.
+#[tokio::test]
+async fn a_progress_frame_of_a_run_that_is_not_in_flight_is_refused_by_the_slot() {
+    let mut slot = Slot::start(1).await;
+    let _answer = slot.add_run(1, Duration::ZERO);
+    slot.send_frames(&[progress(2, 10)]).await;
+    let lost = match slot.step().await {
+        Flow::Lost(lost) => lost,
+        _ => panic!("the slot did not refuse the frame"),
+    };
+    assert_eq!(lost.cause, LossCause::ProtocolViolation);
+    assert_eq!(slot.report_of(1), RunStopReport::NotReported);
+    slot.end_and_stop(lost).await;
+}
+
+/// The run `1` has a due backstop and a frame of the run `2` is half read.
+/// The first check holds the backstop for the frame (H1). The rest of the
+/// frame arrives, and the next check, at the next check time of the hold,
+/// starts the gap (H6). Return the slot and the end of the gap.
+async fn slot_in_the_gap_after_a_frame() -> (Slot, Instant) {
+    let mut slot = Slot::start(2).await;
+    let _first = slot.add_run(1, Duration::ZERO);
+    let _second = slot.add_run(2, FAR_LATER);
+    tokio::time::pause();
+    advance_to(slot.due_of(1)).await;
+    let frame = progress(2, 7);
+    slot.send_half_of(&frame).await;
+    slot.step_on().await;
+    let next_check = match slot.backstop_of(1) {
+        Backstop::First {
+            hold: ReceptionHold::HeldForFrame { next_check, .. },
+            ..
+        } => next_check,
+        other => panic!("the backstop is not held for the frame: {other:?}"),
+    };
+    assert_eq!(next_check, Instant::now() + RECEPTION_GAP);
+
+    slot.send_rest_of(&frame).await;
+    slot.step_on().await;
+    assert_eq!(end_work(&slot.report_of(2)), Some(7));
+    advance_to(next_check).await;
+    slot.step_on().await;
+    let until = Instant::now() + RECEPTION_GAP;
+    (slot, until)
+}
+
+/// H6: the frame that held the backstop is complete. The backstop gets one
+/// gap from now, and the child is not killed.
+#[tokio::test]
+async fn the_end_of_the_held_frame_gives_a_due_backstop_one_gap() {
+    let (slot, until) = slot_in_the_gap_after_a_frame().await;
+    assert!(
+        matches!(
+            slot.backstop_of(1),
+            Backstop::First {
+                hold: ReceptionHold::HeldForGap { until: held_until },
+                ..
+            } if held_until == until
+        ),
+        "{:?}",
+        slot.backstop_of(1)
+    );
+    assert_eq!(slot.due_of(1), until);
+    assert!(slot.generation.kill == KillSent::NotSent);
+
+    tokio::time::resume();
+    slot.dispose_and_stop().await;
+}
+
+/// H7: before the end of the gap, a check of the backstop changes nothing:
+/// the backstop is held to the end of the gap, and the child is not killed.
+#[tokio::test]
+async fn a_due_backstop_in_its_gap_is_held_until_the_gap_ends() {
+    let (mut slot, until) = slot_in_the_gap_after_a_frame().await;
+    advance_to(until - ms(1)).await;
+    run_backstops(&mut slot.generation).await;
+    assert!(slot.generation.kill == KillSent::NotSent);
+    assert_eq!(
+        slot.due_of(1),
+        until,
+        "the hold waits for the end of the gap"
+    );
+    assert!(matches!(
+        slot.backstop_of(1),
+        Backstop::First {
+            hold: ReceptionHold::HeldForGap { .. },
+            ..
+        }
+    ));
+
+    tokio::time::resume();
+    slot.dispose_and_stop().await;
+}
+
+/// H8: at the end of the gap the hold is spent, whatever the channel shows.
+/// A frame of the run `2` is in reception again, and the child is killed.
+#[tokio::test]
+async fn a_due_backstop_whose_gap_ended_kills_the_child_though_a_frame_is_in_reception() {
+    let (mut slot, until) = slot_in_the_gap_after_a_frame().await;
+    advance_to(until - ms(500)).await;
+    slot.send_half_of(&progress(2, 8)).await;
+    advance_to(until).await;
+
+    tokio::time::resume();
+    let lost = slot.until_lost().await;
+    assert_eq!(
+        slot.generation.kill,
+        KillSent::Sent(KillReason::Backstop { run: run_ref(1) })
+    );
+    assert_eq!(lost.cause, LossCause::KilledByParent);
     slot.end_and_stop(lost).await;
 }

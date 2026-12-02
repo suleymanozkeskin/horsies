@@ -1076,3 +1076,70 @@ replace = '''            match new.work >= queued.work {'''
 command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_slot::end_path_slot_tests::a_progress_count_that_does_not_grow_ends_the_child_as_a_violation --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "slot-cancel-fired-does-not-rearm-the-backstop"
+file = "core/src/worker/executor/slots/shared_slot.rs"
+find = '''            rearm_first_backstop(generation, run, applied.rearm);'''
+replace = '''            let _ = applied.rearm;'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_slot::end_path_slot_tests::a_cancel_fired_frame_after_a_cancel_in_the_end_path_moves_the_backstop_again --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "slot-end-progress-out-of-turn-is-ignored"
+file = "core/src/worker/executor/slots/shared_slot.rs"
+find = '''        .note_end_progress(progress)
+        .map_err(BadFrame::OutOfTurn)?;'''
+replace = '''        .note_end_progress(progress)
+        .unwrap_or(FirstRearm::Unchanged);'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_slot::end_path_slot_tests::a_progress_count_that_does_not_grow_is_refused_by_the_slot_as_out_of_turn --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "slot-end-progress-unknown-run-is-ignored"
+file = "core/src/worker/executor/slots/shared_slot.rs"
+find = '''        .note_end_progress(progress)
+        .map_err(BadFrame::OutOfTurn)?;'''
+replace = '''        .note_end_progress(progress)
+        .unwrap_or(FirstRearm::Unchanged);'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_slot::end_path_slot_tests::a_progress_frame_of_a_run_that_is_not_in_flight_is_refused_by_the_slot --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "slot-hold-next-state-is-not-stored"
+file = "core/src/worker/executor/slots/shared_slot.rs"
+find = '''            hold.backstop = next;'''
+replace = '''            let _ = next;'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_slot::end_path_slot_tests::the_end_of_the_held_frame_gives_a_due_backstop_one_gap --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "slot-hold-gap-starts-at-the-check-not-after-it"
+file = "core/src/worker/executor/slots/reception_hold.rs"
+find = '''                until: now + RECEPTION_GAP,'''
+replace = '''                until: now,'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_slot::end_path_slot_tests::the_end_of_the_held_frame_gives_a_due_backstop_one_gap --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "slot-hold-gap-is-checked-at-the-due-time"
+file = "core/src/worker/executor/slots/reception_hold.rs"
+find = '''            Self::HeldForGap { until } => until,'''
+replace = '''            Self::HeldForGap { .. } => due,'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_slot::end_path_slot_tests::a_due_backstop_in_its_gap_is_held_until_the_gap_ends --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "slot-hold-gap-never-ends"
+file = "core/src/worker/executor/slots/reception_hold.rs"
+find = '''        (ReceptionHold::HeldForGap { .. }, _) => HoldVerdict::Spent,'''
+replace = '''        (ReceptionHold::HeldForGap { .. }, _) => HoldVerdict::Hold(hold),'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_slot::end_path_slot_tests::a_due_backstop_whose_gap_ended_kills_the_child_though_a_frame_is_in_reception --exact'
+expect = "fail"
+timeout_minutes = 45
