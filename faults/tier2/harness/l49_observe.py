@@ -1,8 +1,9 @@
-"""Observation helpers of fault row L49: span-ended event reads, per-worker scrape tracking, lifecycle,
-the parent memory log of each worker, and the record of each held end that was not stored once.
+"""Observation helpers of fault row L49: span-ended and attempt-ended event reads, per-worker scrape
+tracking, lifecycle, the parent memory log of each worker, the record of each held end that was not
+stored once, and the cut ends of ``L49-past-span``.
 
-Every function here is pure except ``read_span_ended_events`` and ``read_parent_memory_log`` (one
-file read each).
+Every function here is pure except ``read_span_ended_events``, ``read_attempt_ended_events`` and
+``read_parent_memory_log`` (one file read each).
 """
 
 from __future__ import annotations
@@ -26,6 +27,15 @@ from faults.tier2.app.l49_parent_memory import (
 from faults.tier2.harness.verdicts import (
     ChildRssSlope,
     HeapInUseNotCounted,
+    L49Bounds,
+    L49CutEnd,
+    L49CutEndRow,
+    L49CutEnds,
+    L49CutEndsRead,
+    L49CutWindow,
+    L49SpanEndedEvent,
+    L49SpanEventsNotRead,
+    L49SpanStartsNotRead,
     L49Drain,
     L49FinalSample,
     L49FinalSampleMissing,
@@ -41,6 +51,8 @@ from faults.tier2.harness.verdicts import (
     RssSlope,
     RssSlopeNotComputable,
     WorkerLifecycle,
+    l49_cut_end_outcome,
+    l49_cut_end_place,
 )
 from faults.tier2.harness.wire_tap import L49WorkerMetricsSnapshot, compute_ols_slope
 
@@ -163,6 +175,72 @@ class SpanEventsPoller:
                 return result
             case SpanEventsReadFailed():
                 return result
+
+
+@dataclass(frozen=True, slots=True)
+class AttemptEndedEvent:
+    """One ``AttemptEnded`` event that the worker app wrote for a tracked task; ``at_wall`` is
+    ``AttemptEnded.at`` in seconds since the Unix epoch."""
+
+    task_id: str
+    at_wall: float
+
+
+@dataclass(frozen=True, slots=True)
+class AttemptEndedRead:
+    """The events of the tracked tasks in the complete lines, in file order; ``partial_tail`` when
+    the last line has no newline yet."""
+
+    events: tuple[AttemptEndedEvent, ...]
+    partial_tail: bool
+
+
+@dataclass(frozen=True, slots=True)
+class AttemptEndedReadFailed:
+    """The event file is missing, unreadable, or holds a line that is not one event object."""
+
+    cause: str
+
+
+AttemptEndedReadResult = AttemptEndedRead | AttemptEndedReadFailed
+
+
+def parse_attempt_ended_events(text: str, task_ids: frozenset[str]) -> AttemptEndedReadResult:
+    """Parse the JSON-lines ``AttemptEnded`` file and keep the events of the ids in ``task_ids``. Pure.
+
+    Every complete line must be one JSON object with a string ``task_id``; the line of a tracked
+    task must also carry a number ``at_wall``. The text after the last newline is a line still
+    being written: it is reported, not parsed.
+    """
+    *complete, tail = text.split('\n')
+    matched: list[AttemptEndedEvent] = []
+    for number, line in enumerate(complete, start=1):
+        if not line.strip():
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError as exc:
+            return AttemptEndedReadFailed(cause=f'line {number}: {exc}')
+        fields = cast(dict[str, object], obj) if isinstance(obj, dict) else None
+        task_id = fields.get('task_id') if fields is not None else None
+        if fields is None or not isinstance(task_id, str):
+            return AttemptEndedReadFailed(cause=f'line {number}: not an object with a string task_id')
+        if task_id not in task_ids:
+            continue
+        at_wall = fields.get('at_wall')
+        if isinstance(at_wall, bool) or not isinstance(at_wall, (int, float)):
+            return AttemptEndedReadFailed(cause=f'line {number}: task {task_id} has no number at_wall')
+        matched.append(AttemptEndedEvent(task_id=task_id, at_wall=float(at_wall)))
+    return AttemptEndedRead(events=tuple(matched), partial_tail=bool(tail.strip()))
+
+
+def read_attempt_ended_events(path: Path, task_ids: frozenset[str]) -> AttemptEndedReadResult:
+    """Read and parse the ``AttemptEnded`` file. A missing file is a failure: the harness creates it at setup."""
+    try:
+        text = path.read_text(encoding='utf-8')
+    except (OSError, UnicodeDecodeError) as exc:
+        return AttemptEndedReadFailed(cause=f'{path}: {type(exc).__name__}: {exc}')
+    return parse_attempt_ended_events(text, task_ids)
 
 
 def worker_lifecycle(
@@ -598,7 +676,7 @@ def attempt_recorder(kind: str | None) -> AttemptRecorder:
 
 @dataclass(frozen=True, slots=True)
 class HeldEndRead:
-    """The final read of one held end of a short-outage variant.
+    """The final read of one held end of a short-outage variant or of ``L49-past-span``.
 
     ``status`` and ``error_code`` are the task row as read. ``stored_once``: the row is
     ``COMPLETED`` with one attempt and the exact result.
@@ -667,3 +745,119 @@ def lost_held_end_entry(lost: LostHeldEnd) -> dict[str, object]:
         'last_send': last_send_entry,
         'span_ended_event_host': event_host,
     }
+
+
+# ``recorded_by.kind`` of the phase record of an attempt that the worker or recovery recorded.
+RECORDED_BY_WORKER: Final = 'worker'
+RECORDED_BY_RECOVERY: Final = 'recovery'
+# The final task row of a cut end that recovery recorded as crashed.
+RECOVERED_STATUS: Final = 'FAILED'
+RECOVERED_ERROR_CODE: Final = 'WORKER_CRASHED'
+
+
+def cut_end_row(read: HeldEndRead) -> L49CutEndRow:
+    """Classify the final row of one cut end. Pure."""
+    match read.recorded_by:
+        case RecordedBy(kind=kind) if kind == RECORDED_BY_WORKER and read.stored_once:
+            return L49CutEndRow.STORED_ONCE_BY_WORKER
+        case RecordedBy(kind=kind) if (
+            kind == RECORDED_BY_RECOVERY
+            and read.status == RECOVERED_STATUS
+            and read.error_code == RECOVERED_ERROR_CODE
+            and read.attempts == 1
+        ):
+            return L49CutEndRow.RECOVERED_WORKER_CRASHED
+        case RecordedBy() | RecordedByNotCaptured():
+            return L49CutEndRow.OTHER
+
+
+def _span_event(task_id: str, last_events: Mapping[str, SpanEndedEvent]) -> L49SpanEndedEvent:
+    if task_id not in last_events:
+        return L49SpanEndedEvent.NOT_EMITTED
+    match last_events[task_id].last_send:
+        case SpanEndLastSend.ROW_UNCHANGED:
+            return L49SpanEndedEvent.ROW_UNCHANGED
+        case SpanEndLastSend.COMMIT_UNKNOWN:
+            return L49SpanEndedEvent.COMMIT_UNKNOWN
+
+
+def cut_ends(
+    reads: Sequence[HeldEndRead],
+    span_events: SpanEventsReadResult,
+    attempt_ended: AttemptEndedReadResult,
+) -> L49CutEndsRead:
+    """The cut ends of ``L49-past-span`` in the order of ``reads``, from the final reads. Pure.
+
+    Both event files must be read completely. The span start of a cut end is its earliest
+    ``AttemptEnded`` event: a later attempt of the task ends after it. A cut end with no
+    ``AttemptEnded`` event is a read failure, never a guess. The span-ended event of a cut end is
+    the last one of its task.
+    """
+    match span_events:
+        case SpanEventsReadFailed(cause=cause):
+            return L49SpanEventsNotRead(cause=cause)
+        case SpanEventsRead(partial_tail=True):
+            return L49SpanEventsNotRead(cause='span-ended events: partial last line at the final read')
+        case SpanEventsRead(events=events):
+            last_events: dict[str, SpanEndedEvent] = {event.task_id: event for event in events}
+    match attempt_ended:
+        case AttemptEndedReadFailed(cause=cause):
+            return L49SpanStartsNotRead(cause=cause)
+        case AttemptEndedRead(partial_tail=True):
+            return L49SpanStartsNotRead(cause='AttemptEnded events: partial last line at the final read')
+        case AttemptEndedRead(events=ended):
+            span_starts: dict[str, float] = {}
+            for event in ended:
+                span_starts[event.task_id] = min(event.at_wall, span_starts.get(event.task_id, event.at_wall))
+    missing = [read.task_id for read in reads if read.task_id not in span_starts]
+    if missing:
+        return L49SpanStartsNotRead(cause=f'no AttemptEnded event of {len(missing)} cut ends: {missing}')
+    return L49CutEnds(
+        ends=tuple(
+            L49CutEnd(
+                task_id=read.task_id,
+                service=read.service,
+                span_start_wall=span_starts[read.task_id],
+                span_event=_span_event(read.task_id, last_events),
+                row=cut_end_row(read),
+            )
+            for read in reads
+        ),
+    )
+
+
+def cut_end_entries(
+    ends: Sequence[L49CutEnd],
+    reads: Sequence[HeldEndRead],
+    window: L49CutWindow,
+    bounds: L49Bounds,
+) -> list[dict[str, object]]:
+    """The ``report.json`` entries of the cut ends: the facts, the place and the outcome of each. Pure.
+
+    ``ends`` come from ``cut_ends`` over ``reads``: one end per read, in the same order.
+    """
+    entries: list[dict[str, object]] = []
+    for end, read in zip(ends, reads, strict=True):
+        assert end.task_id == read.task_id, f'cut end {end.task_id} paired with read {read.task_id}'
+        match read.recorded_by:
+            case RecordedBy(kind=kind):
+                recorded_by = kind
+            case RecordedByNotCaptured():
+                recorded_by = RECORDED_BY_NOT_CAPTURED
+        entries.append(
+            {
+                'task_id': end.task_id,
+                'service': end.service,
+                'span_start_wall': end.span_start_wall,
+                'span_end_wall': end.span_start_wall + bounds.held_span_s,
+                'place': l49_cut_end_place(end, window, bounds).value,
+                'span_event': end.span_event.value,
+                'row': end.row.value,
+                'outcome': l49_cut_end_outcome(end).value,
+                'final_status': read.status,
+                'error_code': read.error_code,
+                'attempts': read.attempts,
+                'recorded_by': recorded_by,
+            },
+        )
+    return entries

@@ -389,8 +389,16 @@ discard without peering. `L49` runs 4 worker containers × 16 busy `SHARED_ASYNC
 through `pgbouncer-l49` and `l49-wire-tap` (a wire-level observer of the batch caps and of the
 oversized sends per worker), verifying byte-fill gate closure at 8 held ends, count-fill at 16 held
 ends, the memory bounds of each worker parent, no end given up at its span end in the short outages, above-budget
-single sends proven inside the outage, and a span cut of the main pool with `EndWriteSpanEnded`
-recovery. Not exercised by `L49`: `RECONNECT_RAMP` (16
+single sends proven inside the outage, and a span cut of the main pool past the span that judges
+each cut end by its own span. The span of a held end starts when the end reaches the worker (its
+`AttemptEnded` event, which the fault app writes to `_events/l49_attempt_ended.jsonl`) and lasts
+`held_span_s`. An end whose span ended before the repoint of `worker-pg` must emit
+`EndWriteSpanEnded` and be recovered `WORKER_CRASHED`; an end whose span ends at least
+`server_connect_timeout + server_login_retry + 2 x I + END_SEND_LONGEST_WAIT` after the repoint
+returned (`l49_past_span_return_allowance_s`: 11 s on `fast`, 69 s on `default-bounds`) must be
+stored once by the worker; an end between them may be either, or a `COMMIT_UNKNOWN` give-up whose
+last send committed. A cut end with no `AttemptEnded` event is INCONCLUSIVE
+`span_starts_not_read`, and a cut with no span ended in it is INCONCLUSIVE `no_span_ended_in_cut`. Not exercised by `L49`: `RECONNECT_RAMP` (16
 seats cannot reach the surge threshold of 64 waiting rows; the core test
 `worker::finalize_batch::tests::no_surge_flusher_starts_in_the_reconnect_ramp` pins it) and "no
 claim while the gate is closed" (no claim can succeed in the outage, and the gate opens with the
@@ -411,13 +419,20 @@ the bytes in use (with 4 MiB results glibc keeps freed blocks resident, so there
 diagnostics). On `fast` a parent without `mallinfo2`, or whose bytes in use grew by less than 0.9 x
 its peak held bytes when holding (a counter that does not see the held results), is INCONCLUSIVE
 `heap_in_use_not_proven`; no L49 entry lists a `fast_inconclusive_reasons`, so the group judge
-fails the job. The child RSS slope over the held count is diagnostics only: the child
+fails the job. The floor and the memory claims apply on `fast` only to a worker whose peak held
+bytes reach `L49_HEAP_IN_USE_FLOOR_MIN_HELD_BYTES` (1,802,800 B): the largest growth of the bytes
+in use beyond the held bytes, 180,280 B over 28 worker samples, divided by the floor margin 0.1.
+A count-fill worker holds at most 16 x 64 KiB, so count-fill on `fast` makes no memory claim and
+both series are diagnostics; the proof prints the claimed workers (`claimed=0/4`). The child RSS slope over the held count is diagnostics only: the child
 reads its RSS when it builds the frame of an end, while that result is still alive. A `fault_proof`
 that is RED names each failed claim with its worker (`worker-l49-3:span_ended`) or as
-`row:<claim>`; the wire audit counts the fused statements that the tap did not decode per cause
+`row:<claim>`, and in `L49-past-span` each failed cut end as `<task id>:<worker>:<place>:<outcome>`;
+the wire audit counts the fused statements that the tap did not decode per cause
 (`connection_ended`, `parameter_shape`). `report.json` records each held end that was not stored
 once or that its worker gave up at the span end (`lost_held_ends`: task id, worker, final row
-status, error code, attempts, `recorded_by`, and the `last_send` of its span-ended event), and the
+status, error code, attempts, `recorded_by`, and the `last_send` of its span-ended event), every
+cut end of `L49-past-span` (`cut_ends`: its span start and end, place, span-ended event, row and
+outcome) with the wall times of the cut (`cut_window`), and the
 `logs` folder keeps the timestamped logs of the 4 workers, PgBouncer and the wire tap of each
 sub-case (`l49-<case>_<service>_full.log`).
 `L19` steps the wall clock of `pg-faketime` (`libfaketime` with

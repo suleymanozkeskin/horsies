@@ -1090,3 +1090,70 @@ command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/
 expect = "fail"
 timeout_minutes = 45
 env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-past-span-judges-each-end-by-its-span"
+file = "faults/tier2/harness/verdicts.py"
+find = '''    if span_end_wall <= window.repoint_start_wall:
+'''
+replace = '''    if span_end_wall >= 0:
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "judges_each_end_by_its_own_span or cut_end_place_boundaries"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-past-span-open-after-the-return-is-stored"
+file = "faults/tier2/harness/verdicts.py"
+find = '''        case L49CutEndPlace.OPEN_AFTER_RETURN:
+            return outcome is L49CutEndOutcome.STORED_ONCE
+'''
+replace = '''        case L49CutEndPlace.OPEN_AFTER_RETURN:
+            return outcome is not L49CutEndOutcome.NEITHER
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "end_open_after_the_return_is_stored_once or cut_end_outcome_allowed_per_place"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-past-span-metric-counts-the-span-ended-events"
+file = "faults/tier2/harness/verdicts.py"
+find = '''            (L49PastSpanWorkerClaim.SPAN_ENDED_METRIC, final.span_ended_delta == span_ended),
+'''
+replace = '''            (L49PastSpanWorkerClaim.SPAN_ENDED_METRIC, True),
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "past_span_red_paths"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-past-span-missing-span-start-is-a-read-failure"
+file = "faults/tier2/harness/l49_observe.py"
+find = '''    if missing:
+        return L49SpanStartsNotRead(cause=f'no AttemptEnded event'''
+replace = '''    if not reads:
+        return L49SpanStartsNotRead(cause=f'no AttemptEnded event'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "cut_ends_read_failures_are_never_a_guess"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-fast-floor-only-from-the-minimum-held-bytes"
+file = "faults/tier2/harness/verdicts.py"
+find = '''            if peak_held_bytes >= L49_HEAP_IN_USE_FLOOR_MIN_HELD_BYTES:
+'''
+replace = '''            if peak_held_bytes >= 0:
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "fast_count_fill_makes_no_memory_claim or floor_applies_from_the_minimum or parent_memory_role_by_source"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }

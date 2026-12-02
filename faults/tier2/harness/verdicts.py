@@ -6,6 +6,7 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
+from fractions import Fraction
 from typing import Final, assert_never
 
 from faults.tier1.app.config import (
@@ -36,6 +37,8 @@ from faults.tier1.harness.verdicts import RecoveryEvidenceKind
 from faults.tier2.app.l49_profile import (
     L49_FLUSHER_BOUND,
     L49_PARENT_POOL_CONNECTIONS,
+    L49_PGBOUNCER_SERVER_CONNECT_TIMEOUT_S,
+    L49_PGBOUNCER_SERVER_LOGIN_RETRY_S,
     L49_SEATS_PER_WORKER,
     L49_SHARED_CHILDREN_PER_WORKER,
     L49_WORKER_COUNT,
@@ -178,6 +181,8 @@ class Tier2VerdictReason(str, Enum):
     WORKER_FINAL_SAMPLE_MISSING = 'worker_final_sample_missing'
     WORKER_DRAIN_SAMPLE_MISSING = 'worker_drain_sample_missing'
     SPAN_EVENTS_NOT_READ = 'span_events_not_read'
+    SPAN_STARTS_NOT_READ = 'span_starts_not_read'
+    NO_SPAN_ENDED_IN_CUT = 'no_span_ended_in_cut'
     OVERSIZED_SEND_NOT_PROVEN_IN_OUTAGE = 'oversized_send_not_proven_in_outage'
     PRODUCT_DEFECT = 'product_defect'
     ALL_CHECKS_PASSED = 'all_checks_passed'
@@ -3468,6 +3473,22 @@ L49_STATEMENTS_IN_FLIGHT: Final = (
 # least this share of its peak held bytes. Less growth means that the counter does not see the held
 # results (an allocator other than glibc malloc), and the memory claims are not proven.
 L49_HEAP_IN_USE_FLOOR_RATIO: Final = 0.9
+# Measured: the largest growth of the glibc bytes in use of a worker parent beyond its peak held
+# bytes at the holding point, over 28 worker samples (4 workers each of 3 fast bytes-fill, 1 fast
+# count-fill, 2 default-bounds bytes-fill and 1 default-bounds count-fill sub-cases on a 2 vCPU
+# host): 29,160 B to 180,280 B. Two default-bounds workers that held under 1 KiB grew 159,968 B
+# and 176,080 B. The parent allocates and frees these bytes (claim results, failed
+# sends, log lines) at times unrelated to the held ends, so the baseline reading can hold them as
+# well as the holding reading: the growth of a counter that sees the held results can fall short of
+# them by this much.
+L49_HEAP_IN_USE_NOISE_BYTES: Final = 180_280
+# The floor applies to a worker whose peak held bytes reach this: from there its margin
+# (1 - L49_HEAP_IN_USE_FLOOR_RATIO) x peak held bytes covers L49_HEAP_IN_USE_NOISE_BYTES. One fast
+# bytes-fill worker holds 8 results of 4,190,208 B; one count-fill worker at most 16 results of
+# 64 KiB (1,049,296 B with their envelopes), below it.
+L49_HEAP_IN_USE_FLOOR_MIN_HELD_BYTES: Final = math.ceil(
+    Fraction(L49_HEAP_IN_USE_NOISE_BYTES) / (1 - Fraction(str(L49_HEAP_IN_USE_FLOOR_RATIO))),
+)
 
 
 class L49Variant(str, Enum):
@@ -3489,6 +3510,31 @@ class ParentMemorySource(str, Enum):
 
     PROC_STATUS_VMRSS = 'proc_status_vmrss'
     GLIBC_HEAP_IN_USE = 'glibc_heap_in_use'
+
+
+class ParentMemoryRole(str, Enum):
+    """Whether the parent memory of one worker carries the memory claims of its variant."""
+
+    CLAIMED = 'claimed'
+    # The glibc bytes in use of a worker whose peak held bytes are below
+    # L49_HEAP_IN_USE_FLOOR_MIN_HELD_BYTES: the floor cannot tell a counter that sees the held results
+    # from one that does not, so both series are diagnostics and no memory claim applies.
+    DIAGNOSTICS_BELOW_FLOOR_MINIMUM = 'diagnostics_below_floor_minimum'
+
+
+def l49_parent_memory_role(source: ParentMemorySource, peak_held_bytes: int) -> ParentMemoryRole:
+    """The role of one worker's parent memory read from ``source``. Pure.
+
+    ``VmRSS`` sees every resident byte and always carries the claims. The glibc bytes in use carry
+    them only at a peak of at least ``L49_HEAP_IN_USE_FLOOR_MIN_HELD_BYTES`` held bytes.
+    """
+    match source:
+        case ParentMemorySource.PROC_STATUS_VMRSS:
+            return ParentMemoryRole.CLAIMED
+        case ParentMemorySource.GLIBC_HEAP_IN_USE:
+            if peak_held_bytes >= L49_HEAP_IN_USE_FLOOR_MIN_HELD_BYTES:
+                return ParentMemoryRole.CLAIMED
+            return ParentMemoryRole.DIAGNOSTICS_BELOW_FLOOR_MINIMUM
 
 
 @dataclass(frozen=True, slots=True)
@@ -3577,6 +3623,7 @@ class L49Bounds:
     short_outage_s: float
     past_span_outage_s: float
     past_span_session_restore_s: float
+    past_span_return_allowance_s: float
 
 
 def l49_held_landing_s(*, outage_s: float, held_span_s: float) -> float:
@@ -3588,6 +3635,21 @@ def l49_held_landing_s(*, outage_s: float, held_span_s: float) -> float:
     confirmed_s = outage_s + LIVENESS_PROBE_INTERVAL_MS / 1_000.0
     jitter_s = min(RECONNECT_JITTER_MS / 1_000.0, max(0.0, held_span_s - confirmed_s) / 2.0)
     return confirmed_s + jitter_s + L49_HELD_LANDING_MARGIN_S
+
+
+def l49_past_span_return_allowance_s(statement_bound_s: float) -> float:
+    """After the return of the main pool, the time within which a held end with its span open is stored. Pure.
+
+    PgBouncer is ready for client logins at most ``server_connect_timeout + server_login_retry``
+    after the return: its last failed server login started before the return, and it keeps the
+    error of that login for ``server_login_retry``. A send that started before then ends within
+    the statement bound I, the wait after a failed send is at most ``END_SEND_LONGEST_WAIT``, and
+    the next send gets the full I when the span is still open for I: one write fits I at peak
+    load (the deployment rule of I). So an end whose span ends at least this long after the return
+    must be stored; an end whose span ends before that may be given up.
+    """
+    pgbouncer_ready_s = L49_PGBOUNCER_SERVER_CONNECT_TIMEOUT_S + L49_PGBOUNCER_SERVER_LOGIN_RETRY_S
+    return pgbouncer_ready_s + 2 * statement_bound_s + END_SEND_LONGEST_WAIT_MS / 1_000.0
 
 
 def derive_l49_bounds(timing: ProfileTiming) -> L49Bounds:
@@ -3647,6 +3709,7 @@ def derive_l49_bounds(timing: ProfileTiming) -> L49Bounds:
         past_span_session_restore_s=(
             L49_SESSION_RESTORE_FAST_S if timing.name == 'fast' else L49_SESSION_RESTORE_DEFAULT_S
         ),
+        past_span_return_allowance_s=l49_past_span_return_allowance_s(statement_bound_s),
     )
 
 
@@ -3946,17 +4009,38 @@ def _heap_in_use_below_floor(worker: L49WorkerObservation) -> str | None:
     )
 
 
-def _parent_memory_gate(obs: L49ShortFailoverObservation) -> Tier2VerdictDecision | None:
-    """INCONCLUSIVE when the parent memory of a worker cannot carry the memory claims. Pure.
+def _worker_memory_role(obs: L49ShortFailoverObservation, worker: L49WorkerObservation) -> ParentMemoryRole:
+    """The role of the parent memory of one worker whose outage the evidence gate sampled. Pure."""
+    assert isinstance(worker.outage, L49OutageSamples), f'{worker.service}: the evidence gate passed an outage gap'
+    source = l49_parent_memory_bounds(obs.bounds, obs.variant).source
+    return l49_parent_memory_role(source, worker.outage.peak_held_bytes)
 
-    Per worker in worker order: the log not read or no baseline reading, then no ``mallinfo2``
-    (fast), then a claimed point with no reading. Then, on fast, the floor: the bytes in use must
-    have grown by at least ``L49_HEAP_IN_USE_FLOOR_RATIO`` x the peak held bytes when holding.
-    ``HEAP_IN_USE_NOT_PROVEN`` is in no ``fast_inconclusive_reasons`` of the manifest, so the group
-    judge fails the job: an allocator that hides the held results never passes.
+
+def _claimed_workers(obs: L49ShortFailoverObservation) -> list[L49WorkerObservation]:
+    """The workers whose parent memory carries the memory claims, in worker order. Pure."""
+    claimed: list[L49WorkerObservation] = []
+    for worker in obs.workers:
+        match _worker_memory_role(obs, worker):
+            case ParentMemoryRole.CLAIMED:
+                claimed.append(worker)
+            case ParentMemoryRole.DIAGNOSTICS_BELOW_FLOOR_MINIMUM:
+                pass
+    return claimed
+
+
+def _parent_memory_gate(obs: L49ShortFailoverObservation) -> Tier2VerdictDecision | None:
+    """INCONCLUSIVE when the parent memory of a claimed worker cannot carry the memory claims. Pure.
+
+    Only the workers whose memory role is ``CLAIMED``, in worker order: the log not read or no
+    baseline reading, then no ``mallinfo2`` (fast), then a claimed point with no reading. Then, on
+    fast, the floor: the bytes in use must have grown by at least ``L49_HEAP_IN_USE_FLOOR_RATIO`` x
+    the peak held bytes when holding. ``HEAP_IN_USE_NOT_PROVEN`` is in no
+    ``fast_inconclusive_reasons`` of the manifest, so the group judge fails the job: an allocator
+    that hides the held results never passes.
     """
     memory = l49_parent_memory_bounds(obs.bounds, obs.variant)
-    for worker in obs.workers:
+    claimed = _claimed_workers(obs)
+    for worker in claimed:
         match worker.parent_memory:
             case ParentMemoryNotSampled(cause=cause):
                 return Tier2VerdictDecision(
@@ -3980,7 +4064,7 @@ def _parent_memory_gate(obs: L49ShortFailoverObservation) -> Tier2VerdictDecisio
                     )
     match memory.source:
         case ParentMemorySource.GLIBC_HEAP_IN_USE:
-            for worker in obs.workers:
+            for worker in claimed:
                 below = _heap_in_use_below_floor(worker)
                 if below is not None:
                     return Tier2VerdictDecision(
@@ -4051,13 +4135,8 @@ def _short_worker_failed_claims(
     """The per-worker claims of the variant that one sampled worker did not meet, in claim order. Pure."""
     outage = worker.outage
     final = worker.final
-    memory = l49_parent_memory_bounds(obs.bounds, obs.variant)
-    points = worker.parent_memory
     assert isinstance(outage, L49OutageSamples), f'{worker.service}: the evidence gate passed an outage gap'
     assert isinstance(final, L49FinalSample), f'{worker.service}: the evidence gate passed a final gap'
-    assert isinstance(points, ParentMemoryPoints), f'{worker.service}: the evidence gate passed a memory gap'
-    assert isinstance(points.holding, ParentMemoryPoint), f'{worker.service}: the gate passed a holding gap'
-    assert isinstance(points.flush_peak, ParentMemoryPoint), f'{worker.service}: the gate passed a flush gap'
     match obs.variant:
         case L49Variant.BYTES_FILL:
             # The gate closes at 8 held ends: the free budget falls below one share.
@@ -4071,14 +4150,11 @@ def _short_worker_failed_claims(
         (L49WorkerClaim.FILL, fill_ok),
         (L49WorkerClaim.HELD_ENDS_CAP, outage.peak_held_ends <= obs.bounds.seats_per_worker),
         (L49WorkerClaim.HELD_BYTES_CAP, outage.peak_held_bytes <= obs.bounds.held_budget_bytes),
-        (L49WorkerClaim.HOLDING_MEMORY, points.holding.growth_bytes <= memory.holding_bound_bytes),
-        (L49WorkerClaim.FLUSH_MEMORY, points.flush_peak.growth_bytes <= memory.flush_bound_bytes),
     ]
-    match memory.post_drain:
-        case PostDrainBelowOneResult(bound_bytes=post_drain_bound):
-            assert isinstance(points.post_drain, ParentMemoryPoint), f'{worker.service}: the gate passed a post-drain gap'
-            checks.append((L49WorkerClaim.POST_DRAIN_MEMORY, points.post_drain.growth_bytes < post_drain_bound))
-        case PostDrainNotClaimed():
+    match _worker_memory_role(obs, worker):
+        case ParentMemoryRole.CLAIMED:
+            checks += _memory_claim_checks(obs, worker)
+        case ParentMemoryRole.DIAGNOSTICS_BELOW_FLOOR_MINIMUM:
             pass
     checks += [
         (L49WorkerClaim.DRAIN, outage.drain is L49Drain.DRAINED_WITHIN_SPAN),
@@ -4090,6 +4166,29 @@ def _short_worker_failed_claims(
         (L49WorkerClaim.QUEUE_FULL, final.queue_full_delta == 0),
     ]
     return [L49WorkerClaimFailed(service=worker.service, claim=claim) for claim, holds in checks if not holds]
+
+
+def _memory_claim_checks(
+    obs: L49ShortFailoverObservation,
+    worker: L49WorkerObservation,
+) -> list[tuple[L49WorkerClaim, bool]]:
+    """The memory claims of one worker whose parent memory carries them, in claim order. Pure."""
+    memory = l49_parent_memory_bounds(obs.bounds, obs.variant)
+    points = worker.parent_memory
+    assert isinstance(points, ParentMemoryPoints), f'{worker.service}: the memory gate passed a gap'
+    assert isinstance(points.holding, ParentMemoryPoint), f'{worker.service}: the gate passed a holding gap'
+    assert isinstance(points.flush_peak, ParentMemoryPoint), f'{worker.service}: the gate passed a flush gap'
+    checks = [
+        (L49WorkerClaim.HOLDING_MEMORY, points.holding.growth_bytes <= memory.holding_bound_bytes),
+        (L49WorkerClaim.FLUSH_MEMORY, points.flush_peak.growth_bytes <= memory.flush_bound_bytes),
+    ]
+    match memory.post_drain:
+        case PostDrainBelowOneResult(bound_bytes=post_drain_bound):
+            assert isinstance(points.post_drain, ParentMemoryPoint), f'{worker.service}: the gate passed a post-drain gap'
+            checks.append((L49WorkerClaim.POST_DRAIN_MEMORY, points.post_drain.growth_bytes < post_drain_bound))
+        case PostDrainNotClaimed():
+            pass
+    return checks
 
 
 def _short_row_failed_claims(obs: L49ShortFailoverObservation) -> list[L49RowClaimFailed]:
@@ -4128,6 +4227,16 @@ def _max_child_rss_slope(slopes: Sequence[ChildRssSlope]) -> str:
     return f'{max(values):.0f}' if values else 'not_computable'
 
 
+def _claimed_memory_text(source: ParentMemorySource, sampled: Sequence[L49OutageSamples], workers: int) -> str:
+    """The count of workers whose parent memory carries the memory claims, of all workers. Pure."""
+    claimed = sum(
+        1
+        for outage in sampled
+        if l49_parent_memory_role(source, outage.peak_held_bytes) is ParentMemoryRole.CLAIMED
+    )
+    return f'claimed={claimed}/{workers}'
+
+
 def _short_proof(obs: L49ShortFailoverObservation) -> str:
     sampled = [w.outage for w in obs.workers if isinstance(w.outage, L49OutageSamples)]
     memory = l49_parent_memory_bounds(obs.bounds, obs.variant)
@@ -4138,6 +4247,7 @@ def _short_proof(obs: L49ShortFailoverObservation) -> str:
         f'peak_held={max((s.peak_held_ends for s in sampled), default=0)}, '
         f'peak_bytes={max((s.peak_held_bytes for s in sampled), default=0)}/{obs.bounds.held_budget_bytes}, '
         f'parent_memory(source={memory.source.value},'
+        f'{_claimed_memory_text(memory.source, sampled, len(obs.workers))},'
         f'holding={_max_point_growth([p.holding for p in points])}/{memory.holding_bound_bytes},'
         f'flush_peak={_max_point_growth([p.flush_peak for p in points])}/{memory.flush_bound_bytes},'
         f'post_drain={_max_point_growth([p.post_drain for p in points])}{_post_drain_bound_text(memory.post_drain)}), '
@@ -4157,7 +4267,9 @@ def decide_l49_short_failover_verdict(obs: L49ShortFailoverObservation) -> Tier2
 
     Order: setup, harness error, the failover facts, the outage window (INCONCLUSIVE); a worker
     that did not stay up (RED, proven from ``docker inspect``); scrape, wire-tap and parent memory
-    gaps, and on fast the floor of the glibc bytes in use (INCONCLUSIVE); then the claims.
+    gaps, and on fast the floor of the glibc bytes in use (INCONCLUSIVE); then the claims. The
+    memory gaps, the floor and the memory claims apply to the workers whose memory role is
+    ``CLAIMED`` (``l49_parent_memory_role``); the memory of the other workers is diagnostics.
     """
     if obs.setup_failed:
         return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
@@ -4317,26 +4429,240 @@ def decide_l49_above_budget_verdict(obs: L49AboveBudgetObservation) -> Tier2Verd
 
 
 @dataclass(frozen=True, slots=True)
+class L49CutWindow:
+    """The wall times (``time.time()``; the containers share the clock of the host) of the main-pool cut.
+
+    ``cut_start_wall``: just before the primary is killed. ``repoint_start_wall``: just before
+    ``worker-pg`` is repointed to the standby. ``repoint_end_wall``: when that repoint returned.
+    """
+
+    cut_start_wall: float
+    repoint_start_wall: float
+    repoint_end_wall: float
+
+    @property
+    def outage_s(self) -> float:
+        """The cut of the main pool: from the cut start to the return of the repoint."""
+        return self.repoint_end_wall - self.cut_start_wall
+
+
+@dataclass(frozen=True, slots=True)
+class L49CutNotRepointed:
+    """The sub-case stopped before the repoint of ``worker-pg`` returned."""
+
+
+class L49SpanEndedEvent(str, Enum):
+    """The span-ended event of one cut end: none, or its ``last_send``."""
+
+    NOT_EMITTED = 'not_emitted'
+    ROW_UNCHANGED = 'row_unchanged'
+    COMMIT_UNKNOWN = 'commit_unknown'
+
+
+class L49CutEndRow(str, Enum):
+    """The final task row of one cut end."""
+
+    # COMPLETED with one attempt and the exact result, recorded by the worker.
+    STORED_ONCE_BY_WORKER = 'stored_once_by_worker'
+    # FAILED with WORKER_CRASHED and one attempt, recorded by recovery.
+    RECOVERED_WORKER_CRASHED = 'recovered_worker_crashed'
+    OTHER = 'other'
+
+
+@dataclass(frozen=True, slots=True)
+class L49CutEnd:
+    """One cut end: its worker, the wall time its span started (``AttemptEnded.at``: the worker
+    holds the end and starts its span when the end reaches it), its span-ended event and its row."""
+
+    task_id: str
+    service: str
+    span_start_wall: float
+    span_event: L49SpanEndedEvent
+    row: L49CutEndRow
+
+
+@dataclass(frozen=True, slots=True)
+class L49CutEnds:
+    """Every cut end, each with its span start."""
+
+    ends: tuple[L49CutEnd, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class L49SpanEventsNotRead:
+    """The span-ended events could not be read completely."""
+
+    cause: str
+
+
+@dataclass(frozen=True, slots=True)
+class L49SpanStartsNotRead:
+    """The ``AttemptEnded`` events could not be read completely, or a cut end has none."""
+
+    cause: str
+
+
+L49CutEndsRead = L49CutEnds | L49SpanEventsNotRead | L49SpanStartsNotRead
+
+
+class L49CutEndPlace(str, Enum):
+    """Where the span end of one cut end falls against the cut (``l49_cut_end_place``)."""
+
+    # At or before the repoint start: no send could reach the database in the span.
+    ENDED_IN_CUT = 'ended_in_cut'
+    # After the repoint start and before the return allowance: a send may be cut by the span end.
+    ENDS_AT_RETURN = 'ends_at_return'
+    # At or after the repoint return plus the return allowance: a send had the full statement bound.
+    OPEN_AFTER_RETURN = 'open_after_return'
+
+
+class L49CutEndOutcome(str, Enum):
+    """What happened to one cut end (``l49_cut_end_outcome``)."""
+
+    GIVEN_UP_AND_RECOVERED = 'given_up_and_recovered'
+    STORED_ONCE = 'stored_once'
+    # The worker gave the end up with its last send's commit unknown, and that send committed.
+    GIVEN_UP_COMMIT_LANDED = 'given_up_commit_landed'
+    NEITHER = 'neither'
+
+
+def l49_cut_end_place(end: L49CutEnd, window: L49CutWindow, bounds: L49Bounds) -> L49CutEndPlace:
+    """Place the span end of one cut end against the cut. Pure.
+
+    The span ends ``held_span_s`` after its start. ``AttemptEnded.at`` is read just after the span
+    starts, so the span end computed from it is never earlier than the real one.
+    """
+    span_end_wall = end.span_start_wall + bounds.held_span_s
+    if span_end_wall <= window.repoint_start_wall:
+        return L49CutEndPlace.ENDED_IN_CUT
+    if span_end_wall >= window.repoint_end_wall + bounds.past_span_return_allowance_s:
+        return L49CutEndPlace.OPEN_AFTER_RETURN
+    return L49CutEndPlace.ENDS_AT_RETURN
+
+
+def l49_cut_end_outcome(end: L49CutEnd) -> L49CutEndOutcome:
+    """The outcome of one cut end from its span-ended event and its final row. Pure.
+
+    A span-ended event with ``ROW_UNCHANGED`` says that no send reached the database: a stored row
+    then is ``NEITHER``. With ``COMMIT_UNKNOWN`` the last send may have committed: a stored row is
+    that commit.
+    """
+    match end.span_event:
+        case L49SpanEndedEvent.NOT_EMITTED:
+            match end.row:
+                case L49CutEndRow.STORED_ONCE_BY_WORKER:
+                    return L49CutEndOutcome.STORED_ONCE
+                case L49CutEndRow.RECOVERED_WORKER_CRASHED | L49CutEndRow.OTHER:
+                    return L49CutEndOutcome.NEITHER
+        case L49SpanEndedEvent.ROW_UNCHANGED:
+            match end.row:
+                case L49CutEndRow.RECOVERED_WORKER_CRASHED:
+                    return L49CutEndOutcome.GIVEN_UP_AND_RECOVERED
+                case L49CutEndRow.STORED_ONCE_BY_WORKER | L49CutEndRow.OTHER:
+                    return L49CutEndOutcome.NEITHER
+        case L49SpanEndedEvent.COMMIT_UNKNOWN:
+            match end.row:
+                case L49CutEndRow.RECOVERED_WORKER_CRASHED:
+                    return L49CutEndOutcome.GIVEN_UP_AND_RECOVERED
+                case L49CutEndRow.STORED_ONCE_BY_WORKER:
+                    return L49CutEndOutcome.GIVEN_UP_COMMIT_LANDED
+                case L49CutEndRow.OTHER:
+                    return L49CutEndOutcome.NEITHER
+
+
+def l49_cut_end_outcome_allowed(place: L49CutEndPlace, outcome: L49CutEndOutcome) -> bool:
+    """Whether the outcome of a cut end is the one its place requires. Pure.
+
+    Ended in the cut: given up and recovered. Open after the return: stored once. Ends at the
+    return: either, or a commit that landed after the give-up. ``NEITHER`` never.
+    """
+    match place:
+        case L49CutEndPlace.ENDED_IN_CUT:
+            return outcome is L49CutEndOutcome.GIVEN_UP_AND_RECOVERED
+        case L49CutEndPlace.OPEN_AFTER_RETURN:
+            return outcome is L49CutEndOutcome.STORED_ONCE
+        case L49CutEndPlace.ENDS_AT_RETURN:
+            return outcome is not L49CutEndOutcome.NEITHER
+
+
+@dataclass(frozen=True, slots=True)
 class L49PastSpanObservation:
     """Observables for ``L49-past-span``: a span cut of the main pool with the liveness lock held."""
 
     bounds: L49Bounds
     failover: L49FailoverFacts
-    actual_pgbouncer_outage_s: float | None
+    cut: L49CutWindow | L49CutNotRepointed
     expected_cut_tasks: int
     peak_held_ends_total: int
-    span_ended_events_count: int
-    span_events_read: bool
-    recovered_worker_crashed_by_recovery: int
-    single_attempt_count: int
+    cut_ends: L49CutEndsRead
     workers: tuple[L49WorkerEnd, ...]
     reaper_alive_zero_restarts: bool
     setup_failed: bool
     post_fault_error: str | None
 
 
+class L49PastSpanWorkerClaim(str, Enum):
+    """One per-worker claim of ``L49-past-span``; the proof names each failed one with its worker."""
+
+    # The span_ended counter rose by the cut ends of the worker that have a span-ended event.
+    SPAN_ENDED_METRIC = 'span_ended_metric'
+    FINAL_HELD_ENDS = 'final_held_ends'
+    FINAL_HELD_BYTES = 'final_held_bytes'
+    QUEUE_FULL = 'queue_full'
+
+
+def _span_ended(event: L49SpanEndedEvent) -> bool:
+    match event:
+        case L49SpanEndedEvent.ROW_UNCHANGED | L49SpanEndedEvent.COMMIT_UNKNOWN:
+            return True
+        case L49SpanEndedEvent.NOT_EMITTED:
+            return False
+
+
+def _past_span_failed_claims(
+    obs: L49PastSpanObservation,
+    judged: Sequence[tuple[L49CutEnd, L49CutEndPlace, L49CutEndOutcome]],
+) -> list[str]:
+    """Every failed claim: per cut end in harness order, per worker in worker order, then the reaper. Pure."""
+    failed = [
+        f'{end.task_id}:{end.service}:{place.value}:{outcome.value}'
+        for end, place, outcome in judged
+        if not l49_cut_end_outcome_allowed(place, outcome)
+    ]
+    for worker in obs.workers:
+        final = worker.final
+        assert isinstance(final, L49FinalSample), f'{worker.service}: the final gate passed a gap'
+        span_ended = sum(1 for end, _, _ in judged if end.service == worker.service and _span_ended(end.span_event))
+        checks = (
+            (L49PastSpanWorkerClaim.SPAN_ENDED_METRIC, final.span_ended_delta == span_ended),
+            (L49PastSpanWorkerClaim.FINAL_HELD_ENDS, final.held_ends == 0),
+            (L49PastSpanWorkerClaim.FINAL_HELD_BYTES, final.held_bytes == 0),
+            (L49PastSpanWorkerClaim.QUEUE_FULL, final.queue_full_delta == 0),
+        )
+        failed += [f'{worker.service}:{claim.value}' for claim, holds in checks if not holds]
+    if not obs.reaper_alive_zero_restarts:
+        failed.append('row:reaper_alive')
+    return failed
+
+
+def _place_outcome_counts(judged: Sequence[tuple[L49CutEnd, L49CutEndPlace, L49CutEndOutcome]]) -> str:
+    """Per place: the count of its ends and the count of each outcome among them. Pure."""
+    parts: list[str] = []
+    for place in L49CutEndPlace:
+        outcomes = [outcome for _, p, outcome in judged if p is place]
+        per_outcome = ','.join(f'{o.value}={outcomes.count(o)}' for o in L49CutEndOutcome if o in outcomes)
+        parts.append(f'{place.value}={len(outcomes)}({per_outcome})')
+    return ', '.join(parts)
+
+
 def decide_l49_past_span_verdict(obs: L49PastSpanObservation) -> Tier2VerdictDecision:
-    """Decide ``L49-past-span``. Pure."""
+    """Decide ``L49-past-span``. Pure.
+
+    Each cut end is judged by its own span (``l49_cut_end_place``, ``l49_cut_end_outcome_allowed``).
+    Order: setup, harness error, the worker count, the failover facts, the cut window, the held
+    ends (INCONCLUSIVE); a worker that did not stay up (RED); a missing final scrape, span-ended
+    events or span starts, and no span that ended in the cut (INCONCLUSIVE); then the claims.
+    """
     if obs.setup_failed:
         return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
     if obs.post_fault_error is not None:
@@ -4346,10 +4672,14 @@ def decide_l49_past_span_verdict(obs: L49PastSpanObservation) -> Tier2VerdictDec
     failover_gate = _failover_gate(obs.failover)
     if failover_gate is not None:
         return failover_gate
+    match obs.cut:
+        case L49CutNotRepointed():
+            return _inconclusive(Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS)
+        case L49CutWindow() as window:
+            pass
     if (
-        obs.actual_pgbouncer_outage_s is None
-        or obs.actual_pgbouncer_outage_s <= obs.bounds.held_span_s
-        or obs.actual_pgbouncer_outage_s > obs.bounds.past_span_outage_s + L49_PAST_SPAN_UPPER_SLACK_S
+        window.outage_s <= obs.bounds.held_span_s
+        or window.outage_s > obs.bounds.past_span_outage_s + L49_PAST_SPAN_UPPER_SLACK_S
     ):
         return _inconclusive(Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS)
     if obs.peak_held_ends_total < obs.expected_cut_tasks:
@@ -4358,11 +4688,11 @@ def decide_l49_past_span_verdict(obs: L49PastSpanObservation) -> Tier2VerdictDec
     finals = [w.final for w in obs.workers]
     sampled = [f for f in finals if isinstance(f, L49FinalSample)]
     proof = (
-        f'pgb_outage={obs.actual_pgbouncer_outage_s:.2f}s>span({obs.bounds.held_span_s:g}s), '
+        f'pgb_outage={window.outage_s:.2f}s>span({obs.bounds.held_span_s:g}s), '
+        f'repoint=[{window.repoint_start_wall - window.cut_start_wall:.2f}s,'
+        f'{window.outage_s:.2f}s], return_allowance={obs.bounds.past_span_return_allowance_s:g}s, '
         f'peak_held={obs.peak_held_ends_total}/{obs.expected_cut_tasks}, '
         f'span_ended_metric={sum(f.span_ended_delta for f in sampled)}, '
-        f'span_ended_events={obs.span_ended_events_count}, '
-        f'recovered_crashed={obs.recovered_worker_crashed_by_recovery}/{obs.expected_cut_tasks}, '
         f'queue_full={sum(f.queue_full_delta for f in sampled)}'
     )
     not_up = _workers_not_up([(w.service, w.lifecycle) for w in obs.workers])
@@ -4374,17 +4704,33 @@ def decide_l49_past_span_verdict(obs: L49PastSpanObservation) -> Tier2VerdictDec
         )
     if _any_final_missing(finals):
         return _inconclusive(Tier2VerdictReason.WORKER_FINAL_SAMPLE_MISSING)
-    if not obs.span_events_read:
-        return _inconclusive(Tier2VerdictReason.SPAN_EVENTS_NOT_READ)
+    match obs.cut_ends:
+        case L49SpanEventsNotRead(cause=cause):
+            return Tier2VerdictDecision(
+                Verdict.INCONCLUSIVE,
+                Tier2VerdictReason.SPAN_EVENTS_NOT_READ.value,
+                fault_proof=cause,
+            )
+        case L49SpanStartsNotRead(cause=cause):
+            return Tier2VerdictDecision(
+                Verdict.INCONCLUSIVE,
+                Tier2VerdictReason.SPAN_STARTS_NOT_READ.value,
+                fault_proof=cause,
+            )
+        case L49CutEnds(ends=ends):
+            pass
+    assert len(ends) == obs.expected_cut_tasks, f'{len(ends)} cut ends read, {obs.expected_cut_tasks} cut'
+    judged = [(end, l49_cut_end_place(end, window, obs.bounds), l49_cut_end_outcome(end)) for end in ends]
+    proof = f'{proof}, {_place_outcome_counts(judged)}'
+    if not any(place is L49CutEndPlace.ENDED_IN_CUT for _, place, _ in judged):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.NO_SPAN_ENDED_IN_CUT.value,
+            fault_proof=proof,
+        )
 
-    product_ok = (
-        sum(f.span_ended_delta for f in sampled) == obs.expected_cut_tasks
-        and obs.span_ended_events_count == obs.expected_cut_tasks
-        and obs.recovered_worker_crashed_by_recovery == obs.expected_cut_tasks
-        and obs.single_attempt_count == obs.expected_cut_tasks
-        and all(f.queue_full_delta == 0 and f.held_ends == 0 and f.held_bytes == 0 for f in sampled)
-        and obs.reaper_alive_zero_restarts
-    )
-    if product_ok:
+    failed = _past_span_failed_claims(obs, judged)
+    proof = f'{proof}, failed=[{", ".join(failed)}]'
+    if not failed:
         return Tier2VerdictDecision(Verdict.GREEN, Tier2VerdictReason.ALL_CHECKS_PASSED.value, fault_proof=proof)
     return Tier2VerdictDecision(Verdict.RED, Tier2VerdictReason.PRODUCT_DEFECT.value, fault_proof=proof)

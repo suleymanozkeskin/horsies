@@ -3,8 +3,9 @@
 Configures a single 16-seat ``SHARED_ASYNC`` worker profile (``fault-l49``) with an explicit
 parent pool of ``L49_PARENT_POOL_CONNECTIONS`` connections (flusher bound ``L49_FLUSHER_BOUND``:
 the steady flushers and the surge flushers) and transaction-mode PgBouncer split URLs, plus gated
-payload tasks and public ``AttemptRecorded`` telemetry capture. In the worker parent of an L49 worker
-service, it starts the parent memory sampler (``faults.tier2.app.l49_parent_memory``).
+payload tasks and public ``AttemptEnded`` and ``AttemptRecorded`` telemetry capture. In the worker
+parent of an L49 worker service, it starts the parent memory sampler
+(``faults.tier2.app.l49_parent_memory``).
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ from horsies import (
     WorkerProfile,
 )
 from horsies.telemetry import (
+    AttemptEnded,
     AttemptRecordCompleted,
     AttemptRecorded,
     AttemptRecordEndWriteSpanEnded,
@@ -53,6 +55,7 @@ SHARED_DIR: Final = Path(os.environ.get('FAULT_SHARED_DIR', '/fault-shared'))
 EVENTS_DIR_NAME: Final = '_events'
 L49_SPAN_ENDED_EVENTS_FILE: Final = 'l49_end_write_span_ended.jsonl'
 L49_COMPLETED_EVENTS_FILE: Final = 'l49_attempt_completed.jsonl'
+L49_ATTEMPT_ENDED_EVENTS_FILE: Final = 'l49_attempt_ended.jsonl'
 
 L49_GATE_POLL_S: Final = 0.05
 
@@ -115,6 +118,20 @@ app = build_l49_worker_app()
 
 if samples_parent_memory(os.environ):
     start_parent_memory_sampler(SHARED_DIR / EVENTS_DIR_NAME / l49_parent_memory_log_name(socket.gethostname()))
+
+
+@app.on_event(AttemptEnded)
+def record_l49_attempt_ended(event: AttemptEnded) -> None:
+    """Persist when each end reached the worker: a held end starts its end-write span there."""
+    _append_jsonl(
+        L49_ATTEMPT_ENDED_EVENTS_FILE,
+        {
+            'task_id': str(event.task_id),
+            'attempt': event.attempt,
+            'at_wall': event.at.timestamp(),
+            'worker_host': socket.gethostname(),
+        },
+    )
 
 
 @app.on_event(AttemptRecorded)

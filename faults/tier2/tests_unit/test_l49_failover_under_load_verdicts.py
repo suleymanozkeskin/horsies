@@ -46,6 +46,8 @@ from faults.tier2.app.l49_profile import (
     L49_PARENT_MEMORY_SAMPLER_ENV,
     L49_PARENT_POOL_CONNECTIONS,
     L49_PGBOUNCER_MAX_CLIENTS,
+    L49_PGBOUNCER_SERVER_CONNECT_TIMEOUT_S,
+    L49_PGBOUNCER_SERVER_LOGIN_RETRY_S,
     L49_SEATS_PER_WORKER,
     L49_WORKER_COUNT,
     l49_parent_memory_log_name,
@@ -53,6 +55,9 @@ from faults.tier2.app.l49_profile import (
 from faults.tier2.harness.l49_observe import (
     NO_SPAN_ENDED_EVENT,
     RECORDED_BY_NOT_CAPTURED,
+    AttemptEndedEvent,
+    AttemptEndedRead,
+    AttemptEndedReadFailed,
     HeapInUseReadings,
     HeldEndRead,
     L49WindowMarks,
@@ -75,23 +80,39 @@ from faults.tier2.harness.l49_observe import (
     WorkerSampleTracker,
     attempt_recorder,
     claimed_parent_memory,
+    cut_end_entries,
+    cut_end_row,
+    cut_ends,
     final_sample,
     lost_held_end_entry,
     lost_held_ends,
     memory_points,
     parent_memory_diag,
+    parse_attempt_ended_events,
     parse_parent_memory_log,
     parse_span_ended_events,
+    read_attempt_ended_events,
     read_span_ended_events,
     worker_lifecycle,
     worker_parent_pid,
 )
 from faults.tier2.harness.verdicts import (
     L49_BYTES_VARIANT_ENDS_PER_WORKER,
+    L49_ENVELOPE_HEADROOM_BYTES,
+    L49_HEAP_IN_USE_FLOOR_MIN_HELD_BYTES,
     L49_HEAP_IN_USE_FLOOR_RATIO,
+    L49_HEAP_IN_USE_NOISE_BYTES,
     L49_STATEMENTS_IN_FLIGHT,
     HeapInUseNotCounted,
     L49AboveBudgetObservation,
+    L49Bounds,
+    L49CutEnd,
+    L49CutEndOutcome,
+    L49CutEndPlace,
+    L49CutEndRow,
+    L49CutEnds,
+    L49CutNotRepointed,
+    L49CutWindow,
     L49Drain,
     L49FailoverFacts,
     L49FinalSample,
@@ -101,14 +122,19 @@ from faults.tier2.harness.verdicts import (
     L49OversizedEnd,
     L49PastSpanObservation,
     L49ShortFailoverObservation,
+    L49SpanEndedEvent,
+    L49SpanEventsNotRead,
+    L49SpanStartsNotRead,
     L49Variant,
     L49WorkerEnd,
     L49WorkerObservation,
     OversizedSendProof,
+    ParentMemoryAtPoint,
     ParentMemoryNotSampled,
     ParentMemoryPoint,
     ParentMemoryPointNotSampled,
     ParentMemoryPoints,
+    ParentMemoryRole,
     ParentMemorySource,
     PostDrainBelowOneResult,
     PostDrainNotClaimed,
@@ -121,8 +147,13 @@ from faults.tier2.harness.verdicts import (
     decide_l49_past_span_verdict,
     decide_l49_short_failover_verdict,
     derive_l49_bounds,
+    l49_cut_end_outcome,
+    l49_cut_end_outcome_allowed,
+    l49_cut_end_place,
     l49_held_landing_s,
     l49_parent_memory_bounds,
+    l49_parent_memory_role,
+    l49_past_span_return_allowance_s,
     l49_worker_memory_limit_bytes,
     prove_oversized_send,
 )
@@ -453,7 +484,7 @@ def test_short_failover_proof_names_the_parent_memory_points_bounds_and_source()
     peak = 8 * default.bytes_variant_payload_bytes
     assert res.fault_proof is not None
     assert (
-        f'parent_memory(source=proc_status_vmrss,holding={peak + 3 * MIB}/339738624,'
+        f'parent_memory(source=proc_status_vmrss,claimed=4/4,holding={peak + 3 * MIB}/339738624,'
         f'flush_peak={peak + 4 * MIB}/473956352,post_drain={MIB}<{default.bytes_variant_payload_bytes}), '
     ) in res.fault_proof
 
@@ -461,7 +492,7 @@ def test_short_failover_proof_names_the_parent_memory_points_bounds_and_source()
     peak = 8 * derive_l49_bounds(FAST_TIMING).bytes_variant_payload_bytes
     assert res.fault_proof is not None
     assert (
-        f'parent_memory(source=glibc_heap_in_use,holding={peak + 3 * MIB}/46137344,'
+        f'parent_memory(source=glibc_heap_in_use,claimed=4/4,holding={peak + 3 * MIB}/46137344,'
         f'flush_peak={peak + 4 * MIB}/{204 * MIB},post_drain={MIB}(not_claimed)), '
     ) in res.fault_proof
 
@@ -601,27 +632,101 @@ def test_short_failover_parent_memory_gaps_are_inconclusive_before_red(
     assert res.fault_proof == proof
 
 
+def _with_second_worker(obs: L49ShortFailoverObservation, *, holding: ParentMemoryAtPoint) -> L49ShortFailoverObservation:
+    second = obs.workers[1]
+    points = second.parent_memory
+    assert isinstance(points, ParentMemoryPoints)
+    changed = replace(second, parent_memory=replace(points, holding=holding))
+    return replace(obs, workers=(obs.workers[0], changed, *obs.workers[2:]))
+
+
+def _with_second_peak_held_bytes(obs: L49ShortFailoverObservation, peak_held_bytes: int) -> L49ShortFailoverObservation:
+    second = obs.workers[1]
+    outage = second.outage
+    assert isinstance(outage, L49OutageSamples)
+    changed = replace(second, outage=replace(outage, peak_held_bytes=peak_held_bytes))
+    return replace(obs, workers=(obs.workers[0], changed, *obs.workers[2:]))
+
+
 def test_short_failover_fast_heap_in_use_floor() -> None:
-    for variant in L49Variant:
-        obs = _clean_short_obs(variant=variant)
-        outage = obs.workers[1].outage
-        assert isinstance(outage, L49OutageSamples)
-        floor = L49_HEAP_IN_USE_FLOOR_RATIO * outage.peak_held_bytes
-        below = int(floor) - 1 if floor == int(floor) else int(floor)
-        second = obs.workers[1]
-        points = second.parent_memory
-        assert isinstance(points, ParentMemoryPoints)
-        at_floor = replace(second, parent_memory=replace(points, holding=_at(int(floor) + 1)))
-        res = decide_l49_short_failover_verdict(replace(obs, workers=(obs.workers[0], at_floor, *obs.workers[2:])))
-        assert res.verdict is Verdict.GREEN, variant
-        under = replace(second, parent_memory=replace(points, holding=_at(below)))
-        res = decide_l49_short_failover_verdict(
-            replace(obs, workers=(obs.workers[0], under, *obs.workers[2:]), held_tasks_completed_exact_once=0),
-        )
-        assert res.verdict is Verdict.INCONCLUSIVE, variant
-        assert res.reason == Tier2VerdictReason.HEAP_IN_USE_NOT_PROVEN.value
+    obs = _clean_short_obs(variant=L49Variant.BYTES_FILL)
+    outage = obs.workers[1].outage
+    assert isinstance(outage, L49OutageSamples)
+    floor = L49_HEAP_IN_USE_FLOOR_RATIO * outage.peak_held_bytes
+    below = int(floor) - 1 if floor == int(floor) else int(floor)
+    res = decide_l49_short_failover_verdict(_with_second_worker(obs, holding=_at(int(floor) + 1)))
+    assert res.verdict is Verdict.GREEN
+    res = decide_l49_short_failover_verdict(
+        replace(_with_second_worker(obs, holding=_at(below)), held_tasks_completed_exact_once=0),
+    )
+    assert res.verdict is Verdict.INCONCLUSIVE
+    assert res.reason == Tier2VerdictReason.HEAP_IN_USE_NOT_PROVEN.value
+    assert res.fault_proof is not None
+    assert res.fault_proof.startswith(f'worker-l49-2: glibc bytes in use grew {below} B when holding, below 0.9 x ')
+
+
+def test_heap_in_use_floor_minimum_derivation() -> None:
+    # The largest growth beyond the held bytes, over 28 worker samples, and the floor margin 1 - 0.9.
+    assert L49_HEAP_IN_USE_NOISE_BYTES == 180_280
+    assert L49_HEAP_IN_USE_FLOOR_MIN_HELD_BYTES == 1_802_800
+    assert (1 - L49_HEAP_IN_USE_FLOOR_RATIO) * L49_HEAP_IN_USE_FLOOR_MIN_HELD_BYTES >= L49_HEAP_IN_USE_NOISE_BYTES - 1e-6
+    fast = derive_l49_bounds(FAST_TIMING)
+    # A fast bytes-fill worker at fill holds 8 results: far above the minimum.
+    assert 8 * fast.bytes_variant_payload_bytes >= L49_HEAP_IN_USE_FLOOR_MIN_HELD_BYTES
+    # A count-fill worker holds at most 16 results of 64 KiB with their envelopes (1,049,296 B measured).
+    count_fill_most = L49_SEATS_PER_WORKER * (fast.count_variant_payload_bytes + L49_ENVELOPE_HEADROOM_BYTES)
+    assert count_fill_most < L49_HEAP_IN_USE_FLOOR_MIN_HELD_BYTES
+
+
+def test_parent_memory_role_by_source_and_peak_held_bytes() -> None:
+    minimum = L49_HEAP_IN_USE_FLOOR_MIN_HELD_BYTES
+    heap = ParentMemorySource.GLIBC_HEAP_IN_USE
+    vmrss = ParentMemorySource.PROC_STATUS_VMRSS
+    assert l49_parent_memory_role(heap, minimum) is ParentMemoryRole.CLAIMED
+    assert l49_parent_memory_role(heap, minimum - 1) is ParentMemoryRole.DIAGNOSTICS_BELOW_FLOOR_MINIMUM
+    assert l49_parent_memory_role(heap, 0) is ParentMemoryRole.DIAGNOSTICS_BELOW_FLOOR_MINIMUM
+    assert l49_parent_memory_role(vmrss, 0) is ParentMemoryRole.CLAIMED
+    assert l49_parent_memory_role(vmrss, minimum - 1) is ParentMemoryRole.CLAIMED
+
+
+def test_fast_count_fill_makes_no_memory_claim() -> None:
+    # Held bytes below the minimum: the floor and the memory claims do not apply; both series are diagnostics.
+    obs = _clean_short_obs(variant=L49Variant.COUNT_FILL)
+    outage = obs.workers[1].outage
+    assert isinstance(outage, L49OutageSamples)
+    under_floor = int(L49_HEAP_IN_USE_FLOOR_RATIO * outage.peak_held_bytes) - 1
+    for mutated in (
+        _with_second_worker(obs, holding=_at(under_floor)),
+        _with_second_worker(obs, holding=_at(-500_000)),
+        _with_second_worker(obs, holding=_at(46_137_344 + 1)),
+        _with_second_worker(obs, holding=ParentMemoryPointNotSampled()),
+        _with_worker0(obs, parent_memory=HeapInUseNotCounted(cause='AttributeError: mallinfo2')),
+        _with_worker0(obs, parent_memory=ParentMemoryNotSampled(cause='log missing')),
+    ):
+        res = decide_l49_short_failover_verdict(mutated)
+        assert res.verdict is Verdict.GREEN
         assert res.fault_proof is not None
-        assert res.fault_proof.startswith(f'worker-l49-2: glibc bytes in use grew {below} B when holding, below 0.9 x ')
+        assert 'parent_memory(source=glibc_heap_in_use,claimed=0/4,' in res.fault_proof
+        assert res.fault_proof.endswith('failed=[]')
+
+
+def test_fast_floor_applies_from_the_minimum_held_bytes() -> None:
+    # One worker at the minimum is claimed (floored); one byte below it is diagnostics.
+    obs = _with_second_worker(_clean_short_obs(variant=L49Variant.COUNT_FILL), holding=_at(0))
+    minimum = L49_HEAP_IN_USE_FLOOR_MIN_HELD_BYTES
+    res = decide_l49_short_failover_verdict(_with_second_peak_held_bytes(obs, minimum))
+    assert res.verdict is Verdict.INCONCLUSIVE
+    assert res.reason == Tier2VerdictReason.HEAP_IN_USE_NOT_PROVEN.value
+    res = decide_l49_short_failover_verdict(_with_second_peak_held_bytes(obs, minimum - 1))
+    assert res.verdict is Verdict.GREEN
+    assert res.fault_proof is not None and 'claimed=0/4,' in res.fault_proof
+    # The claimed worker carries the memory claims: its holding growth above the bound fails it.
+    holding_bound = l49_parent_memory_bounds(obs.bounds, L49Variant.COUNT_FILL).holding_bound_bytes
+    over_bound = _with_second_worker(_with_second_peak_held_bytes(obs, minimum), holding=_at(holding_bound + 1))
+    res = decide_l49_short_failover_verdict(over_bound)
+    assert res.verdict is Verdict.RED
+    assert res.fault_proof is not None and 'claimed=1/4,' in res.fault_proof
+    assert res.fault_proof.endswith('failed=[worker-l49-2:holding_memory]')
 
 
 def test_short_failover_default_bounds_vmrss_has_no_floor() -> None:
@@ -875,34 +980,297 @@ def test_prove_oversized_send_paths() -> None:
 # L49-past-span decider
 # --------------------------------------------------------------------------- #
 
+CUT_START_WALL = 1_000.0
+REPOINT_DURATION_S = 0.2
+ENDS_PER_WORKER = L49_BYTES_VARIANT_ENDS_PER_WORKER
+
+
+def _past_bounds(profile: str) -> L49Bounds:
+    return derive_l49_bounds(FAST_TIMING if profile == 'fast' else DEFAULT_TIMING)
+
+
+def _window_with_outage(outage_s: float) -> L49CutWindow:
+    return L49CutWindow(
+        cut_start_wall=CUT_START_WALL,
+        repoint_start_wall=CUT_START_WALL + outage_s - REPOINT_DURATION_S,
+        repoint_end_wall=CUT_START_WALL + outage_s,
+    )
+
+
+def _window(bounds: L49Bounds) -> L49CutWindow:
+    return _window_with_outage(bounds.past_span_outage_s + REPOINT_DURATION_S)
+
+
+def _end(
+    index: int,
+    bounds: L49Bounds,
+    *,
+    span_end_wall: float,
+    event: L49SpanEndedEvent = L49SpanEndedEvent.ROW_UNCHANGED,
+    row: L49CutEndRow = L49CutEndRow.RECOVERED_WORKER_CRASHED,
+) -> L49CutEnd:
+    return L49CutEnd(
+        task_id=f'task-{index:02d}',
+        service=L49_SERVICES[index // ENDS_PER_WORKER],
+        span_start_wall=span_end_wall - bounds.held_span_s,
+        span_event=event,
+        row=row,
+    )
+
+
+def _in_cut(index: int, bounds: L49Bounds) -> L49CutEnd:
+    return _end(index, bounds, span_end_wall=_window(bounds).repoint_start_wall - 1.0)
+
+
+def _at_return(index: int, bounds: L49Bounds, *, stored: bool) -> L49CutEnd:
+    span_end_wall = _window(bounds).repoint_end_wall + 4.2
+    if stored:
+        return _end(
+            index,
+            bounds,
+            span_end_wall=span_end_wall,
+            event=L49SpanEndedEvent.NOT_EMITTED,
+            row=L49CutEndRow.STORED_ONCE_BY_WORKER,
+        )
+    return _end(index, bounds, span_end_wall=span_end_wall)
+
+
+def _open_after_return(index: int, bounds: L49Bounds) -> L49CutEnd:
+    return _end(
+        index,
+        bounds,
+        span_end_wall=_window(bounds).repoint_end_wall + bounds.past_span_return_allowance_s + 1.0,
+        event=L49SpanEndedEvent.NOT_EMITTED,
+        row=L49CutEndRow.STORED_ONCE_BY_WORKER,
+    )
+
+
+def _with_ends(obs: L49PastSpanObservation, ends: list[L49CutEnd]) -> L49PastSpanObservation:
+    """The observation with these cut ends; each worker's span_ended counter counts its ends with a span-ended event."""
+    workers = tuple(
+        replace(
+            worker,
+            final=_final(
+                span_ended_delta=sum(
+                    1 for e in ends if e.service == worker.service and e.span_event is not L49SpanEndedEvent.NOT_EMITTED
+                ),
+            ),
+        )
+        for worker in obs.workers
+    )
+    return replace(obs, cut_ends=L49CutEnds(ends=tuple(ends)), workers=workers)
+
 
 def _clean_past_span_obs(*, profile: str = 'fast') -> L49PastSpanObservation:
-    bounds = derive_l49_bounds(FAST_TIMING if profile == 'fast' else DEFAULT_TIMING)
-    total = L49_WORKER_COUNT * L49_BYTES_VARIANT_ENDS_PER_WORKER
-    return L49PastSpanObservation(
+    bounds = _past_bounds(profile)
+    total = L49_WORKER_COUNT * ENDS_PER_WORKER
+    obs = L49PastSpanObservation(
         bounds=bounds,
         failover=_failover(),
-        actual_pgbouncer_outage_s=bounds.past_span_outage_s + 0.2,
+        cut=_window(bounds),
         expected_cut_tasks=total,
         peak_held_ends_total=total,
-        span_ended_events_count=total,
-        span_events_read=True,
-        recovered_worker_crashed_by_recovery=total,
-        single_attempt_count=total,
-        workers=tuple(
-            L49WorkerEnd(service=svc, lifecycle=WorkerLifecycle.STAYED_UP, final=_final(span_ended_delta=8))
-            for svc in L49_SERVICES
-        ),
+        cut_ends=L49CutEnds(ends=()),
+        workers=tuple(L49WorkerEnd(service=svc, lifecycle=WorkerLifecycle.STAYED_UP, final=_final()) for svc in L49_SERVICES),
         reaper_alive_zero_restarts=True,
         setup_failed=False,
         post_fault_error=None,
     )
+    return _with_ends(obs, [_in_cut(i, bounds) for i in range(total)])
+
+
+def _band_layout(profile: str) -> L49PastSpanObservation:
+    """20 spans ended in the cut and given up; 12 end just after the return: 6 given up, 6 stored."""
+    obs = _clean_past_span_obs(profile=profile)
+    bounds = obs.bounds
+    ends = [
+        *(_in_cut(i, bounds) for i in range(20)),
+        *(_at_return(i, bounds, stored=i % 2 == 0) for i in range(20, 32)),
+    ]
+    return _with_ends(obs, ends)
+
+
+def _set_end(obs: L49PastSpanObservation, index: int, end: L49CutEnd) -> L49PastSpanObservation:
+    assert isinstance(obs.cut_ends, L49CutEnds)
+    ends = list(obs.cut_ends.ends)
+    ends[index] = end
+    return _with_ends(obs, ends)
+
+
+def test_past_span_return_allowance_derivation() -> None:
+    # PgBouncer ready (server_connect_timeout 3 + server_login_retry 1), a send in flight (I), the
+    # longest wait (5), one send (I).
+    assert l49_past_span_return_allowance_s(1.0) == 3 + 1 + 1 + 5 + 1
+    assert derive_l49_bounds(FAST_TIMING).past_span_return_allowance_s == 11.0
+    assert derive_l49_bounds(DEFAULT_TIMING).past_span_return_allowance_s == 69.0
+    assert cfg.END_SEND_LONGEST_WAIT_MS == 5_000
+
+
+def test_pgbouncer_login_mirrors_match_the_l49_config() -> None:
+    parser = configparser.ConfigParser()
+    parser.read(REPO_ROOT / 'faults' / 'tier2' / 'pgbouncer' / 'pgbouncer-l49.ini', encoding='utf-8')
+    assert parser.getint('pgbouncer', 'server_connect_timeout') == L49_PGBOUNCER_SERVER_CONNECT_TIMEOUT_S
+    assert parser.getint('pgbouncer', 'server_login_retry') == L49_PGBOUNCER_SERVER_LOGIN_RETRY_S
+
+
+def test_cut_end_place_boundaries() -> None:
+    for profile in ('fast', 'default-bounds'):
+        bounds = _past_bounds(profile)
+        window = _window(bounds)
+        landing = window.repoint_end_wall + bounds.past_span_return_allowance_s
+        cases = [
+            (window.repoint_start_wall, L49CutEndPlace.ENDED_IN_CUT),
+            (window.repoint_start_wall + 0.001, L49CutEndPlace.ENDS_AT_RETURN),
+            (window.repoint_end_wall, L49CutEndPlace.ENDS_AT_RETURN),
+            (landing - 0.001, L49CutEndPlace.ENDS_AT_RETURN),
+            (landing, L49CutEndPlace.OPEN_AFTER_RETURN),
+        ]
+        for span_end_wall, place in cases:
+            assert l49_cut_end_place(_end(0, bounds, span_end_wall=span_end_wall), window, bounds) is place, (
+                profile,
+                span_end_wall,
+            )
+
+
+_CUT_END_OUTCOME_CASES: list[tuple[L49SpanEndedEvent, L49CutEndRow, L49CutEndOutcome]] = [
+    (L49SpanEndedEvent.NOT_EMITTED, L49CutEndRow.STORED_ONCE_BY_WORKER, L49CutEndOutcome.STORED_ONCE),
+    (L49SpanEndedEvent.NOT_EMITTED, L49CutEndRow.RECOVERED_WORKER_CRASHED, L49CutEndOutcome.NEITHER),
+    (L49SpanEndedEvent.NOT_EMITTED, L49CutEndRow.OTHER, L49CutEndOutcome.NEITHER),
+    (L49SpanEndedEvent.ROW_UNCHANGED, L49CutEndRow.STORED_ONCE_BY_WORKER, L49CutEndOutcome.NEITHER),
+    (L49SpanEndedEvent.ROW_UNCHANGED, L49CutEndRow.RECOVERED_WORKER_CRASHED, L49CutEndOutcome.GIVEN_UP_AND_RECOVERED),
+    (L49SpanEndedEvent.ROW_UNCHANGED, L49CutEndRow.OTHER, L49CutEndOutcome.NEITHER),
+    (L49SpanEndedEvent.COMMIT_UNKNOWN, L49CutEndRow.STORED_ONCE_BY_WORKER, L49CutEndOutcome.GIVEN_UP_COMMIT_LANDED),
+    (L49SpanEndedEvent.COMMIT_UNKNOWN, L49CutEndRow.RECOVERED_WORKER_CRASHED, L49CutEndOutcome.GIVEN_UP_AND_RECOVERED),
+    (L49SpanEndedEvent.COMMIT_UNKNOWN, L49CutEndRow.OTHER, L49CutEndOutcome.NEITHER),
+]
+
+
+@pytest.mark.parametrize(('event', 'row', 'outcome'), _CUT_END_OUTCOME_CASES)
+def test_cut_end_outcome(event: L49SpanEndedEvent, row: L49CutEndRow, outcome: L49CutEndOutcome) -> None:
+    end = _end(0, _past_bounds('fast'), span_end_wall=0.0, event=event, row=row)
+    assert l49_cut_end_outcome(end) is outcome
+
+
+def test_cut_end_outcome_allowed_per_place() -> None:
+    allowed = {
+        L49CutEndPlace.ENDED_IN_CUT: {L49CutEndOutcome.GIVEN_UP_AND_RECOVERED},
+        L49CutEndPlace.ENDS_AT_RETURN: {
+            L49CutEndOutcome.GIVEN_UP_AND_RECOVERED,
+            L49CutEndOutcome.STORED_ONCE,
+            L49CutEndOutcome.GIVEN_UP_COMMIT_LANDED,
+        },
+        L49CutEndPlace.OPEN_AFTER_RETURN: {L49CutEndOutcome.STORED_ONCE},
+    }
+    for place in L49CutEndPlace:
+        for outcome in L49CutEndOutcome:
+            assert l49_cut_end_outcome_allowed(place, outcome) is (outcome in allowed[place]), (place, outcome)
 
 
 def test_past_span_green_and_setup_failed() -> None:
     for profile in ('fast', 'default-bounds'):
-        assert decide_l49_past_span_verdict(_clean_past_span_obs(profile=profile)).verdict is Verdict.GREEN
+        res = decide_l49_past_span_verdict(_clean_past_span_obs(profile=profile))
+        assert res.verdict is Verdict.GREEN, profile
+        assert res.fault_proof is not None
+        assert 'ended_in_cut=32(given_up_and_recovered=32), ends_at_return=0(), open_after_return=0()' in res.fault_proof
+        assert res.fault_proof.endswith('failed=[]')
     assert decide_l49_past_span_verdict(replace(_clean_past_span_obs(), setup_failed=True)).verdict is Verdict.SETUP_FAILED
+
+
+def test_past_span_judges_each_end_by_its_own_span() -> None:
+    # 20 spans ended in the cut; 12 end 4.2 s after the return: given up or stored, both hold.
+    for profile in ('fast', 'default-bounds'):
+        res = decide_l49_past_span_verdict(_band_layout(profile))
+        assert res.verdict is Verdict.GREEN, profile
+        assert res.fault_proof is not None
+        assert (
+            'ended_in_cut=20(given_up_and_recovered=20), '
+            'ends_at_return=12(given_up_and_recovered=6,stored_once=6), open_after_return=0()'
+        ) in res.fault_proof
+
+
+def test_past_span_end_open_after_the_return_is_stored_once() -> None:
+    obs = _clean_past_span_obs(profile='default-bounds')
+    stored = _set_end(obs, 31, _open_after_return(31, obs.bounds))
+    res = decide_l49_past_span_verdict(stored)
+    assert res.verdict is Verdict.GREEN
+    assert res.fault_proof is not None and 'open_after_return=1(stored_once=1)' in res.fault_proof
+    open_end = _open_after_return(31, obs.bounds)
+    given_up = _set_end(
+        obs,
+        31,
+        replace(open_end, span_event=L49SpanEndedEvent.ROW_UNCHANGED, row=L49CutEndRow.RECOVERED_WORKER_CRASHED),
+    )
+    res = decide_l49_past_span_verdict(given_up)
+    assert res.verdict is Verdict.RED
+    assert res.fault_proof is not None
+    assert res.fault_proof.endswith('failed=[task-31:worker-l49-4:open_after_return:given_up_and_recovered]')
+
+
+def test_past_span_commit_landed_after_the_give_up_holds_only_at_the_return() -> None:
+    obs = _band_layout('default-bounds')
+    landed = replace(
+        _at_return(21, obs.bounds, stored=True),
+        span_event=L49SpanEndedEvent.COMMIT_UNKNOWN,
+    )
+    res = decide_l49_past_span_verdict(_set_end(obs, 21, landed))
+    assert res.verdict is Verdict.GREEN
+    assert res.fault_proof is not None and 'given_up_commit_landed=1' in res.fault_proof
+    in_cut = replace(landed, span_start_wall=_in_cut(21, obs.bounds).span_start_wall)
+    res = decide_l49_past_span_verdict(_set_end(obs, 21, in_cut))
+    assert res.verdict is Verdict.RED
+    assert res.fault_proof is not None
+    assert res.fault_proof.endswith('failed=[task-21:worker-l49-3:ended_in_cut:given_up_commit_landed]')
+
+
+def _set_final(obs: L49PastSpanObservation, index: int, **overrides: Any) -> L49PastSpanObservation:
+    worker = obs.workers[index]
+    final = worker.final
+    assert isinstance(final, L49FinalSample)
+    changed = replace(worker, final=replace(final, **overrides))
+    return replace(obs, workers=(*obs.workers[:index], changed, *obs.workers[index + 1 :]))
+
+
+_PAST_SPAN_RED_PATHS_CASES: list[tuple[PastMutation, str]] = [
+    (
+        lambda o: _set_end(o, 0, replace(_in_cut(0, o.bounds), span_event=L49SpanEndedEvent.NOT_EMITTED, row=L49CutEndRow.STORED_ONCE_BY_WORKER)),
+        'task-00:worker-l49-1:ended_in_cut:stored_once',
+    ),
+    (
+        lambda o: _set_end(o, 9, replace(_in_cut(9, o.bounds), row=L49CutEndRow.OTHER)),
+        'task-09:worker-l49-2:ended_in_cut:neither',
+    ),
+    (
+        lambda o: _set_end(o, 24, replace(_at_return(24, o.bounds, stored=True), row=L49CutEndRow.OTHER)),
+        'task-24:worker-l49-4:ends_at_return:neither',
+    ),
+    (
+        lambda o: _set_end(o, 25, replace(_at_return(25, o.bounds, stored=False), row=L49CutEndRow.STORED_ONCE_BY_WORKER)),
+        'task-25:worker-l49-4:ends_at_return:neither',
+    ),
+    (lambda o: _set_final(o, 0, span_ended_delta=7), 'worker-l49-1:span_ended_metric'),
+    (lambda o: _set_final(o, 3, span_ended_delta=5), 'worker-l49-4:span_ended_metric'),
+    (lambda o: _set_final(o, 0, held_ends=1), 'worker-l49-1:final_held_ends'),
+    (lambda o: _set_final(o, 1, held_bytes=1), 'worker-l49-2:final_held_bytes'),
+    (lambda o: _set_final(o, 2, queue_full_delta=1), 'worker-l49-3:queue_full'),
+    (lambda o: replace(o, reaper_alive_zero_restarts=False), 'row:reaper_alive'),
+]
+
+
+@pytest.mark.parametrize(('mutate', 'failed'), _PAST_SPAN_RED_PATHS_CASES)
+def test_past_span_red_paths(mutate: PastMutation, failed: str) -> None:
+    res = decide_l49_past_span_verdict(mutate(_band_layout('default-bounds')))
+    assert res.verdict is Verdict.RED
+    assert res.reason == Tier2VerdictReason.PRODUCT_DEFECT.value
+    assert res.fault_proof is not None
+    assert res.fault_proof.endswith(f'failed=[{failed}]')
+
+
+def test_past_span_worker_not_up_is_red() -> None:
+    obs = _clean_past_span_obs()
+    obs = replace(obs, workers=(replace(obs.workers[0], lifecycle=WorkerLifecycle.EXITED_OR_RESTARTED), *obs.workers[1:]))
+    res = decide_l49_past_span_verdict(obs)
+    assert res.verdict is Verdict.RED
+    assert res.fault_proof is not None and res.fault_proof.startswith("workers not up: ['worker-l49-1=exited_or_restarted']")
 
 
 _PAST_SPAN_INCONCLUSIVE_PATHS_CASES: list[tuple[PastMutation, Tier2VerdictReason]] = [
@@ -912,39 +1280,34 @@ _PAST_SPAN_INCONCLUSIVE_PATHS_CASES: list[tuple[PastMutation, Tier2VerdictReason
     (lambda o: replace(o, failover=replace(o.failover, primary_killed_fenced=False)), Tier2VerdictReason.PRIMARY_FENCE_BROKEN),
     (lambda o: replace(o, failover=replace(o.failover, standby_promoted_new_timeline=False)), Tier2VerdictReason.STANDBY_PROMOTION_NOT_PROVEN),
     (lambda o: replace(o, failover=replace(o.failover, proxies_repointed_verified=False)), Tier2VerdictReason.PROXY_TRANSITION_NOT_PROVEN),
-    (lambda o: replace(o, actual_pgbouncer_outage_s=None), Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS),
-    (lambda o: replace(o, actual_pgbouncer_outage_s=o.bounds.held_span_s), Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS),
-    (lambda o: replace(o, actual_pgbouncer_outage_s=200.0), Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS),
+    (lambda o: replace(o, cut=L49CutNotRepointed()), Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS),
+    (lambda o: replace(o, cut=_window_with_outage(o.bounds.held_span_s)), Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS),
+    (lambda o: replace(o, cut=_window_with_outage(200.0)), Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS),
     (lambda o: replace(o, peak_held_ends_total=10), Tier2VerdictReason.HELD_ENDS_NOT_PROVEN),
     (lambda o: replace(o, workers=(replace(o.workers[0], final=L49FinalSampleMissing(scrape_failures=3)), *o.workers[1:])), Tier2VerdictReason.WORKER_FINAL_SAMPLE_MISSING),
-    (lambda o: replace(o, span_events_read=False), Tier2VerdictReason.SPAN_EVENTS_NOT_READ),
+    (lambda o: replace(o, cut_ends=L49SpanEventsNotRead(cause='x')), Tier2VerdictReason.SPAN_EVENTS_NOT_READ),
+    (lambda o: replace(o, cut_ends=L49SpanStartsNotRead(cause='x')), Tier2VerdictReason.SPAN_STARTS_NOT_READ),
+    (
+        lambda o: _with_ends(o, [_at_return(i, o.bounds, stored=False) for i in range(32)]),
+        Tier2VerdictReason.NO_SPAN_ENDED_IN_CUT,
+    ),
 ]
 
 
 @pytest.mark.parametrize(('mutate', 'reason'), _PAST_SPAN_INCONCLUSIVE_PATHS_CASES)
 def test_past_span_inconclusive_paths(mutate: PastMutation, reason: Tier2VerdictReason) -> None:
-    res = decide_l49_past_span_verdict(mutate(replace(_clean_past_span_obs(), recovered_worker_crashed_by_recovery=0)))
+    # Each gate also carries a product violation: INCONCLUSIVE is checked first.
+    res = decide_l49_past_span_verdict(mutate(replace(_clean_past_span_obs(), reaper_alive_zero_restarts=False)))
     assert res.verdict is Verdict.INCONCLUSIVE
     assert res.reason == reason.value
 
 
-_PAST_SPAN_RED_PATHS_CASES: list[PastMutation] = [
-    lambda o: replace(o, workers=(replace(o.workers[0], lifecycle=WorkerLifecycle.EXITED_OR_RESTARTED), *o.workers[1:])),
-    lambda o: replace(o, workers=(replace(o.workers[0], final=_final(span_ended_delta=7)), *o.workers[1:])),
-    lambda o: replace(o, workers=(replace(o.workers[0], final=_final(span_ended_delta=8, held_ends=1)), *o.workers[1:])),
-    lambda o: replace(o, workers=(replace(o.workers[0], final=_final(span_ended_delta=8, queue_full_delta=1)), *o.workers[1:])),
-    lambda o: replace(o, span_ended_events_count=31),
-    lambda o: replace(o, recovered_worker_crashed_by_recovery=31),
-    lambda o: replace(o, single_attempt_count=31),
-    lambda o: replace(o, reaper_alive_zero_restarts=False),
-]
-
-
-@pytest.mark.parametrize('mutate', _PAST_SPAN_RED_PATHS_CASES)
-def test_past_span_red_paths(mutate: PastMutation) -> None:
-    res = decide_l49_past_span_verdict(mutate(_clean_past_span_obs()))
-    assert res.verdict is Verdict.RED
-    assert res.fault_proof
+def test_past_span_read_failures_carry_their_cause() -> None:
+    obs = _clean_past_span_obs()
+    res = decide_l49_past_span_verdict(replace(obs, cut_ends=L49SpanStartsNotRead(cause='no AttemptEnded event of 1 cut ends')))
+    assert res.fault_proof == 'no AttemptEnded event of 1 cut ends'
+    res = decide_l49_past_span_verdict(replace(obs, cut_ends=L49SpanEventsNotRead(cause='partial last line')))
+    assert res.fault_proof == 'partial last line'
 
 
 # --------------------------------------------------------------------------- #
@@ -1072,6 +1435,160 @@ def test_lost_held_end_entry_names_row_recorder_and_last_send() -> None:
     assert entry['last_send'] == NO_SPAN_ENDED_EVENT
     assert entry['recorded_by'] == RECORDED_BY_NOT_CAPTURED
     assert entry['span_ended_event_host'] is None
+
+
+def _ended_line(task_id: str, at_wall: Any = 1_000.5) -> str:
+    return json.dumps({'task_id': task_id, 'attempt': 1, 'at_wall': at_wall, 'worker_host': 'w1'})
+
+
+def test_parse_attempt_ended_events_paths() -> None:
+    ids = frozenset({'a', 'b'})
+    full = f'{_ended_line("a")}\n{{"task_id": "z"}}\n\n{_ended_line("b", 7)}\n'
+    assert parse_attempt_ended_events(full, ids) == AttemptEndedRead(
+        events=(AttemptEndedEvent(task_id='a', at_wall=1_000.5), AttemptEndedEvent(task_id='b', at_wall=7.0)),
+        partial_tail=False,
+    )
+    assert parse_attempt_ended_events('', ids) == AttemptEndedRead(events=(), partial_tail=False)
+    partial = f'{_ended_line("a")}\n{{"task_id": "b'
+    assert parse_attempt_ended_events(partial, ids) == AttemptEndedRead(
+        events=(AttemptEndedEvent(task_id='a', at_wall=1_000.5),),
+        partial_tail=True,
+    )
+    for bad in (
+        '{"task_id": \n',
+        '[1, 2]\n',
+        '{"task_id": 7}\n',
+        '{"task_id": "a"}\n',
+        f'{_ended_line("a", "1000.5")}\n',
+        f'{_ended_line("a", True)}\n',
+    ):
+        assert isinstance(parse_attempt_ended_events(bad, ids), AttemptEndedReadFailed), bad
+
+
+def test_attempt_ended_file_read(tmp_path: Path) -> None:
+    path = tmp_path / 'ended.jsonl'
+    ids = frozenset({'a'})
+    assert isinstance(read_attempt_ended_events(path, ids), AttemptEndedReadFailed)
+    path.write_text(f'{_ended_line("a")}\n', encoding='utf-8')
+    assert read_attempt_ended_events(path, ids) == AttemptEndedRead(
+        events=(AttemptEndedEvent(task_id='a', at_wall=1_000.5),),
+        partial_tail=False,
+    )
+
+
+def _recovered_read(task_id: str, **overrides: Any) -> HeldEndRead:
+    base = _held_read(
+        task_id,
+        stored_once=False,
+        status='FAILED',
+        error_code='WORKER_CRASHED',
+        recorded_by=RecordedBy(kind='recovery'),
+    )
+    return replace(base, **overrides)
+
+
+@pytest.mark.parametrize(
+    ('read', 'row'),
+    [
+        (_held_read('t'), L49CutEndRow.STORED_ONCE_BY_WORKER),
+        (_held_read('t', recorded_by=RecordedBy(kind='recovery')), L49CutEndRow.OTHER),
+        (_held_read('t', stored_once=False), L49CutEndRow.OTHER),
+        (_recovered_read('t'), L49CutEndRow.RECOVERED_WORKER_CRASHED),
+        (_recovered_read('t', attempts=2), L49CutEndRow.OTHER),
+        (_recovered_read('t', error_code='WORKER_RESOLUTION_ERROR'), L49CutEndRow.OTHER),
+        (_recovered_read('t', status='PENDING'), L49CutEndRow.OTHER),
+        (_recovered_read('t', recorded_by=RecordedBy(kind='worker')), L49CutEndRow.OTHER),
+        (_held_read('t', recorded_by=RecordedByNotCaptured()), L49CutEndRow.OTHER),
+    ],
+)
+def test_cut_end_row(read: HeldEndRead, row: L49CutEndRow) -> None:
+    assert cut_end_row(read) is row
+
+
+def _span_events_of(*events: SpanEndedEvent) -> SpanEventsRead:
+    return SpanEventsRead(events=events, partial_tail=False)
+
+
+def test_cut_ends_join_the_reads_with_their_events() -> None:
+    reads = [_held_read('t1'), _recovered_read('t2')]
+    first = SpanEndedEvent(task_id='t2', last_send=SpanEndLastSend.ROW_UNCHANGED, worker_host='w2')
+    last = replace(first, last_send=SpanEndLastSend.COMMIT_UNKNOWN)
+    ended = AttemptEndedRead(
+        events=(
+            AttemptEndedEvent(task_id='t2', at_wall=30.0),
+            AttemptEndedEvent(task_id='t1', at_wall=12.0),
+            # A later attempt of t2 ends after its first: the span start is the earliest.
+            AttemptEndedEvent(task_id='t2', at_wall=20.0),
+        ),
+        partial_tail=False,
+    )
+    assert cut_ends(reads, _span_events_of(first, last), ended) == L49CutEnds(
+        ends=(
+            L49CutEnd(
+                task_id='t1',
+                service='worker-l49-2',
+                span_start_wall=12.0,
+                span_event=L49SpanEndedEvent.NOT_EMITTED,
+                row=L49CutEndRow.STORED_ONCE_BY_WORKER,
+            ),
+            L49CutEnd(
+                task_id='t2',
+                service='worker-l49-2',
+                span_start_wall=20.0,
+                span_event=L49SpanEndedEvent.COMMIT_UNKNOWN,
+                row=L49CutEndRow.RECOVERED_WORKER_CRASHED,
+            ),
+        ),
+    )
+
+
+def test_cut_ends_read_failures_are_never_a_guess() -> None:
+    reads = [_held_read('t1'), _held_read('t2')]
+    both = AttemptEndedRead(
+        events=(AttemptEndedEvent(task_id='t1', at_wall=1.0), AttemptEndedEvent(task_id='t2', at_wall=2.0)),
+        partial_tail=False,
+    )
+    assert cut_ends(reads, SpanEventsReadFailed(cause='gone'), both) == L49SpanEventsNotRead(cause='gone')
+    partial_events = SpanEventsRead(events=(), partial_tail=True)
+    assert isinstance(cut_ends(reads, partial_events, both), L49SpanEventsNotRead)
+    no_events = _span_events_of()
+    assert cut_ends(reads, no_events, AttemptEndedReadFailed(cause='gone')) == L49SpanStartsNotRead(cause='gone')
+    assert isinstance(cut_ends(reads, no_events, replace(both, partial_tail=True)), L49SpanStartsNotRead)
+    only_t1 = AttemptEndedRead(events=both.events[:1], partial_tail=False)
+    assert cut_ends(reads, no_events, only_t1) == L49SpanStartsNotRead(
+        cause="no AttemptEnded event of 1 cut ends: ['t2']",
+    )
+
+
+def test_cut_end_entries_name_place_outcome_and_row() -> None:
+    bounds = derive_l49_bounds(FAST_TIMING)
+    window = L49CutWindow(cut_start_wall=1_000.0, repoint_start_wall=1_032.0, repoint_end_wall=1_032.2)
+    reads = [_recovered_read('t1')]
+    end = L49CutEnd(
+        task_id='t1',
+        service='worker-l49-2',
+        span_start_wall=1_003.0,
+        span_event=L49SpanEndedEvent.ROW_UNCHANGED,
+        row=L49CutEndRow.RECOVERED_WORKER_CRASHED,
+    )
+    assert cut_end_entries([end], reads, window, bounds) == [
+        {
+            'task_id': 't1',
+            'service': 'worker-l49-2',
+            'span_start_wall': 1_003.0,
+            'span_end_wall': 1_028.0,
+            'place': 'ended_in_cut',
+            'span_event': 'row_unchanged',
+            'row': 'recovered_worker_crashed',
+            'outcome': 'given_up_and_recovered',
+            'final_status': 'FAILED',
+            'error_code': 'WORKER_CRASHED',
+            'attempts': 1,
+            'recorded_by': 'recovery',
+        },
+    ]
+    with pytest.raises(AssertionError):
+        cut_end_entries([end], [_held_read('t9')], window, bounds)
 
 
 def _state(*, running: bool, started_at: str = 't0', restart_count: int = 0) -> ContainerState:
