@@ -148,6 +148,26 @@ mod holds {
         QueueCapHold::new(caps(&[("capped", 1)])).hold(row("t1", "free"), ExecutionClass::Isolated);
     }
 
+    /// Each held row takes a slot or a seat of the budget that its class
+    /// routes to, for the claim; a hold with no row takes none.
+    #[test]
+    fn each_held_row_takes_a_slot_or_seat_of_its_budget() {
+        let mut hold = hold(&[("capped", 9)], vec![capped("t1"), capped("t2")]);
+        hold.hold(capped("t3"), ExecutionClass::SharedThread);
+        assert_eq!(
+            hold.held_per_budget(),
+            TakenPerBudget {
+                isolated: 2,
+                shared_async: 0,
+                shared_thread: 1,
+            }
+        );
+        assert_eq!(
+            QueueCapHold::new(caps(&[("capped", 1)])).held_per_budget(),
+            TakenPerBudget::default()
+        );
+    }
+
     /// A pass with no held row sends no statement.
     #[test]
     fn no_held_row_needs_no_check() {

@@ -2832,3 +2832,274 @@ command = "cargo test -p horsies-test-worker --test child_model -- a_crash_in_th
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_ostart_rs_" }
+
+# The claim counts the children and seats that are taken on the worker and never takes a task that a child of the
+# worker runs or may still run (agent/claim-budget-local-capacity).
+
+[[check]]
+id = "claim-budget-isolated-busy-task"
+file = "core/src/worker/executor/slots/pool.rs"
+find = "        let _first = queue.busy.insert(ticket, run.frame.task_id);"
+replace = "        let _first = ticket;"
+command = "cargo test -p horsies-core --lib -- worker::executor::slots::local_taken_tests::an_isolated_slot_stays_taken_until_its_slot_ended_the_run_and_its_stop"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "claim-budget-isolated-busy-ends-with-the-run"
+file = "core/src/worker/executor/slots/isolated.rs"
+find = '''                    AfterTask::ServeOn => {
+                        // The child reported the end of the task and serves
+                        // on: no code of the task runs on it any more.
+                        drop(busy);
+                    }'''
+replace = '''                    AfterTask::ServeOn => {
+                        std::mem::forget(busy);
+                    }'''
+command = "cargo test -p horsies-core --lib -- worker::executor::slots::local_taken_tests::an_isolated_slot_stays_taken_until_its_slot_ended_the_run_and_its_stop"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "claim-budget-kill-keeps-the-task-live"
+file = "core/src/worker/executor/slots/pool.rs"
+find = "            live_task_ids: queue.busy.values().copied().collect(),"
+replace = "            live_task_ids: Vec::new(),"
+command = "cargo test -p horsies-core --lib -- worker::executor::slots::local_taken_tests::a_killed_run_stays_live_until_its_childs_exit_is_seen"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "claim-budget-retire-keeps-the-task-live"
+file = "core/src/worker/executor/slots/isolated.rs"
+find = '''                break (
+                    ChildLeaves::Retired(ReplaceReason::LeftoverWork),
+                    LeavingTask::Task(busy),
+                );'''
+replace = '''                drop(busy);
+                break (
+                    ChildLeaves::Retired(ReplaceReason::LeftoverWork),
+                    LeavingTask::NoTask,
+                );'''
+command = "cargo test -p horsies-core --lib -- worker::executor::slots::local_taken_tests::a_stopped_run_that_left_work_stays_live_until_the_retired_child_exits"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "claim-budget-unseen-exit-keeps-the-task-live"
+file = "core/src/worker/executor/slots/pool.rs"
+find = "                tokio::spawn(hold_until_exit(self, exit, stop));"
+replace = "                drop((self, exit, stop));"
+command = "cargo test -p horsies-core --lib -- worker::executor::slots::local_taken_tests::a_run_whose_childs_exit_is_not_seen_stays_live_until_it_is_seen"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "claim-budget-lost-child-released-after-disposal"
+file = "core/src/worker/executor/slots/isolated.rs"
+find = '''                defects.note(finished);
+                shared.board.set(index, SlotPhase::Retiring);
+                let exit = channel.exit_watch();
+                let _ = channel.dispose_lost().await;
+                busy.release_after_exit(exit);'''
+replace = '''                defects.note(finished);
+                shared.board.set(index, SlotPhase::Retiring);
+                drop(busy);
+                let _ = channel.dispose_lost().await;'''
+command = "cargo test -p horsies-core --lib -- worker::executor::slots::local_taken_tests::a_run_whose_childs_exit_is_not_seen_stays_live_until_it_is_seen"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "claim-budget-shared-waiting-tasks"
+file = "core/src/worker/executor/slots/shared.rs"
+find = "            .fold(self.queue.len(), usize::saturating_add);"
+replace = "            .fold(0, usize::saturating_add);"
+command = "cargo test -p horsies-core --lib -- worker::executor::slots::local_taken_tests::each_run_on_a_seat_and_each_task_that_waits_takes_a_seat"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "claim-budget-closing-child-runs-taken"
+file = "core/src/worker/executor/slots/shared.rs"
+find = '''        let taken = self
+            .loads
+            .iter()
+            .map(|load| load.runs)'''
+replace = '''        let taken = self
+            .loads
+            .iter()
+            .filter(|load| load.accepting == Accepting::Open)
+            .map(|load| load.runs)'''
+command = "cargo test -p horsies-core --lib -- worker::executor::slots::local_taken_tests::the_run_of_a_closing_shared_child_stays_taken"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "claim-budget-shared-runs-live-until-exit"
+file = "core/src/worker/executor/slots/shared_slot.rs"
+find = "    pool.release_after_exit(local, task_ids, exit);"
+replace = "    pool.release_after_exit(local, Vec::new(), exit);"
+command = "cargo test -p horsies-core --lib -- worker::executor::slots::local_taken_tests::the_runs_of_a_killed_shared_child_stay_live_until_its_exit_is_seen"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "claim-budget-stopped-run-is-live"
+file = "core/src/worker/runner_beats.rs"
+find = ".filter(|dispatch| seen.insert(dispatch.task_id))"
+replace = ".filter(|dispatch| dispatch.stop == StopMark::NotRequested && seen.insert(dispatch.task_id))"
+command = "cargo test -p horsies-core --lib -- worker::runner_beats::tests::the_live_tasks_name_each_held_task_once_with_its_stop"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "claim-budget-children-isolated-taken"
+file = "core/src/worker/children.rs"
+find = "            isolated: isolated.taken,"
+replace = "            isolated: 0,"
+command = "cargo test -p horsies-core --lib -- worker::executor::slots::worker_children_tests::the_local_taken_counts_the_children_and_seats_that_tasks_take"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "claim-budget-children-held-rows"
+file = "core/src/worker/children.rs"
+find = "        .and(held_rows);"
+replace = ";"
+command = "cargo test -p horsies-core --lib -- worker::executor::slots::worker_children_tests::the_local_taken_counts_the_children_and_seats_that_tasks_take"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "claim-budget-held-rows-per-budget"
+file = "core/src/worker/queue_cap_hold.rs"
+find = "            .map(|held| TakenPerBudget::one_of(held.budget))"
+replace = "            .map(|_held| TakenPerBudget::one_of(ExecutionClass::Isolated))"
+command = "cargo test -p horsies-core --lib -- worker::queue_cap_hold::tests::holds::each_held_row_takes_a_slot_or_seat_of_its_budget"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "claim-budget-pass-sends-local-taken"
+file = "core/src/worker/worker.rs"
+find = '''            children.local_taken(hold.held_per_budget()),
+'''
+replace = '''            LocalTaken::none(),
+'''
+command = "cargo test -p horsies-core --lib -- worker::worker::tests::each_claim_pass_sends_what_is_taken_at_its_start"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "claim-budget-local-taken-encoded"
+file = "core/src/broker/claims.rs"
+find = ".map(|class| (class.as_str().to_owned(), self.taken.of(*class).into()))"
+replace = ".map(|class| (class.as_str().to_owned(), 0_u32.into()))"
+command = "cargo test -p horsies-core --lib -- broker::claims::tests::the_local_use_encodes_one_count_per_budget_of_the_pass broker::lifecycle_tests::local_taken_claims::after_a_recovery_the_slots_of_runs_that_go_on_stay_taken"
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_cb_1_" }
+
+[[check]]
+id = "claim-budget-live-tasks-sent"
+file = "core/src/broker/claims.rs"
+find = "        .value(&request.local_taken.live_task_ids)"
+replace = "        .value(&Vec::<Uuid>::new())"
+command = "cargo test -p horsies-core --lib -- broker::lifecycle_tests::local_taken_claims::a_next_attempt_waits_until_the_earlier_attempt_left_the_worker"
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_cb_2_" }
+
+[[check]]
+id = "claim-budget-sql-budget-taken"
+file = "core/migrations/1026_claim_local_taken.sql"
+find = '''                       - GREATEST(COALESCE((v_budget_counts ->> b.budget_class)::int, 0),
+                                  COALESCE(((p_local_taken -> b.budget_class)::numeric)::int, 0)))'''
+replace = '''                       - COALESCE((v_budget_counts ->> b.budget_class)::int, 0))'''
+command = "cargo test -p horsies-core --lib -- sql_tests::baseline_lifecycle_functions::single_session_cases"
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_cb_3_" }
+
+[[check]]
+id = "claim-budget-sql-worker-taken"
+file = "core/migrations/1026_claim_local_taken.sql"
+find = "GREATEST(v_my_in_flight, v_local_taken)"
+replace = "v_my_in_flight"
+command = "cargo test -p horsies-core --lib -- sql_tests::baseline_lifecycle_functions::single_session_cases"
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_cb_4_" }
+
+[[check]]
+id = "claim-budget-sql-plan-skips-live"
+file = "core/migrations/1026_claim_local_taken.sql"
+find = '''                   AND t.id NOT IN (SELECT s.id FROM unnest(p_live_task_ids) AS s(id))
+                 ORDER BY t.priority ASC, t.enqueued_at ASC, t.id ASC
+                 LIMIT s.head)
+                UNION ALL'''
+replace = '''                 ORDER BY t.priority ASC, t.enqueued_at ASC, t.id ASC
+                 LIMIT s.head)
+                UNION ALL'''
+command = "cargo test -p horsies-core --lib -- sql_tests::baseline_lifecycle_functions::single_session_cases broker::lifecycle_tests::local_taken_claims::a_next_attempt_waits_until_the_earlier_attempt_left_the_worker"
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_cb_5_" }
+
+[[check]]
+id = "claim-budget-sql-plan-expired-skips-live"
+file = "core/migrations/1026_claim_local_taken.sql"
+find = '''                   AND t.id NOT IN (SELECT s.id FROM unnest(p_live_task_ids) AS s(id))
+                 ORDER BY t.priority ASC, t.enqueued_at ASC, t.id ASC
+                 LIMIT s.head)
+            ) m'''
+replace = '''                 ORDER BY t.priority ASC, t.enqueued_at ASC, t.id ASC
+                 LIMIT s.head)
+            ) m'''
+command = "cargo test -p horsies-core --lib -- sql_tests::baseline_lifecycle_functions::single_session_cases"
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_cb_6_" }
+
+[[check]]
+id = "claim-budget-sql-take-skips-live"
+file = "core/migrations/1026_claim_local_taken.sql"
+find = '''              AND t.id NOT IN (SELECT s.id FROM unnest(p_live_task_ids) AS s(id))
+            ORDER BY t.priority ASC, t.enqueued_at ASC, t.id ASC
+            FOR UPDATE SKIP LOCKED
+            LIMIT p.take
+        ) l
+        WHERE p.arm = 'PENDING'
+'''
+replace = '''            ORDER BY t.priority ASC, t.enqueued_at ASC, t.id ASC
+            FOR UPDATE SKIP LOCKED
+            LIMIT p.take
+        ) l
+        WHERE p.arm = 'PENDING'
+'''
+command = "cargo test -p horsies-core --lib -- sql_tests::baseline_lifecycle_functions::single_session_cases broker::lifecycle_tests::local_taken_claims::a_next_attempt_waits_until_the_earlier_attempt_left_the_worker"
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_cb_7_" }
+
+[[check]]
+id = "claim-budget-sql-take-expired-skips-live"
+file = "core/migrations/1026_claim_local_taken.sql"
+find = '''              AND t.id NOT IN (SELECT s.id FROM unnest(p_live_task_ids) AS s(id))
+            ORDER BY t.priority ASC, t.enqueued_at ASC, t.id ASC
+            FOR UPDATE SKIP LOCKED
+            LIMIT p.take
+        ) l
+        WHERE p.arm = 'EXPIRED'
+'''
+replace = '''            ORDER BY t.priority ASC, t.enqueued_at ASC, t.id ASC
+            FOR UPDATE SKIP LOCKED
+            LIMIT p.take
+        ) l
+        WHERE p.arm = 'EXPIRED'
+'''
+command = "cargo test -p horsies-core --lib -- sql_tests::baseline_lifecycle_functions::single_session_cases"
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_cb_8_" }

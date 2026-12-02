@@ -15,6 +15,7 @@ mod finalize_batch_rows;
 mod finalize_status_guard;
 mod fresh_schema_rules;
 mod lifecycle_regressions;
+mod local_taken_claims;
 mod one_statement_writes;
 mod soft_cap_start_check;
 mod stale_recovery_functions;

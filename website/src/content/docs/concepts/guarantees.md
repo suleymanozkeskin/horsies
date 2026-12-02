@@ -191,6 +191,8 @@ When a claim is lost and the worker runs, the worker stops the body. The old bod
 
 In every case the writes of the old body to horsies tables are refused, and its unfenced writes to other systems happen. Guard them with the fencing token. See [A Lost Claim Stops Its Run](/horsies/workers/heartbeats-recovery/#a-lost-claim-stops-its-run).
 
+While the old body runs, a new attempt of its task runs only on another worker. A worker claims no row of a task while a child of that worker runs it or may still run it (until the child reported the end, or its exit is seen), and it counts that child or seat as taken. See [Budgets per Execution Class](/horsies/workers/concurrency/#budgets-per-execution-class).
+
 ### A Kill During the End Can Repeat an External Write
 
 A held end lives in the memory of the worker process only. A kill of the process (`SIGKILL`, an out-of-memory kill, a supervisor kill after the stop grace) or an exit with code 79 loses it. Row `L2` kills the worker during the end commit, after the task wrote to an external store. Recovery ends the attempt with one history record. With `WORKER_CRASHED` in `retry_for`, the body runs again. An unfenced external write then happens twice. Delivery of the effects of a task is at least once. Key each external write, or fence it with the token. The limit is stated at [What a Process Death Loses](/horsies/workers/heartbeats-recovery/#what-a-process-death-loses).

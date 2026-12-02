@@ -151,6 +151,7 @@ fn claim_request(names: &Names, budget: u32, prefetch_buffer: u32, cap: u32) -> 
         claim_lease_ms: NonZeroU32::new(60_000).expect("a lease above 0"),
         lock_keys: Vec::new(),
         skipped_task_names: crate::broker::claims::SkippedTaskNames::none(),
+        local_taken: crate::broker::claims::LocalTaken::none(),
     }
 }
 

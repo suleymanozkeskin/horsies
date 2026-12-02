@@ -179,7 +179,7 @@ CREATE FUNCTION lr_claim(p_worker text, p_queue text) RETURNS text LANGUAGE sql 
     SELECT string_agg(c.id::text, ',') FROM horsies_claim(
         p_worker, jsonb_build_array(p_queue), '{}'::jsonb, '{}'::jsonb, FALSE,
         '{"ISOLATED": 1}'::jsonb, '{"ISOLATED": "ISOLATED"}'::jsonb,
-        0, 1, 1, NULL, 60000, '[]'::jsonb, ARRAY[]::text[]
+        0, 1, 1, NULL, 60000, '[]'::jsonb, ARRAY[]::text[], '{}'::jsonb, ARRAY[]::uuid[]
     ) AS c WHERE c.row_kind = 'CLAIMED'
 $$;
 

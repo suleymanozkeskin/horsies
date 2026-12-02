@@ -276,6 +276,7 @@ Result:
 - Effects of the body outside horsies that no [fencing token](/horsies/concepts/fencing-token/) guards go on until the stop ends the body. For an `ISOLATED` task with a declared grace, that is up to `cancel_grace_ms` after the cancel, next to the new attempt. For a `SHARED_THREAD` task, it is up to its `timeout_ms`.
 - Between the loss and the cancel, the body runs on for the time stated above.
 - A run whose result reached the worker before the stop reached the body is written as without a stop. The fence answers that the claim is not held, and nothing is stored.
+- Until the child of the stopped run can no longer run it (the child reported the end and takes its next task, or its exit is seen), its child or seat counts as taken in the claims of the worker, and the worker claims no row of its task. The next attempt runs on another worker, or on this worker after that. See [Budgets per Execution Class](/horsies/workers/concurrency/#budgets-per-execution-class).
 
 The stop needs a worker that runs. For a worker that cannot act, see [The Claim Lease of a Child](#the-claim-lease-of-a-child).
 
