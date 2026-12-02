@@ -25,7 +25,7 @@ use crate::worker::executor::protocol::{
     encode_parent_frame, CancelRunCause, ChildAfterFrame, ChildFrame, DispatchNumber, FrameReader,
     LoopCulprit, ParentFrame, RefusalReason, RssReading, RunEnd, RunRef, SeatEnd,
     SharedResultFrame, StoredOptionsRefusal, BAD_PARENT_FRAME_EXIT_CODE, LOOP_BLOCK_LIMIT,
-    PARENT_GONE_EXIT_CODE,
+    MAX_BODY_BYTES, PARENT_GONE_EXIT_CODE,
 };
 
 /// The polls of a wait for a seat to free its run, and the time between two.
@@ -125,6 +125,28 @@ fn a_value_that_is_not_json_is_a_serialization_error() {
     match parsed {
         TaskResult::Err(error) => {
             assert_eq!(error.error_code.to_string(), "WORKER_SERIALIZATION_ERROR");
+        }
+        TaskResult::Ok(_) => panic!("expected an error envelope"),
+    }
+}
+
+/// A result above `MAX_BODY_BYTES` ends `WORKER_SERIALIZATION_ERROR` with
+/// `result_bytes_above` in its data, not a worker failure. The bytes are
+/// zeros that nothing reads: the length decides before the text is read.
+#[test]
+fn a_result_above_the_frame_bound_is_a_serialization_error_with_result_bytes_above() {
+    let above = usize::try_from(MAX_BODY_BYTES).expect("the bound fits the address space") + 1;
+    let envelope = envelope_of(result_end(TaskResult::Ok(vec![0_u8; above])));
+    let parsed: TaskResult<serde_json::Value> = serde_json::from_str(&envelope).unwrap();
+    match parsed {
+        TaskResult::Err(error) => {
+            assert_eq!(error.error_code.to_string(), "WORKER_SERIALIZATION_ERROR");
+            let data = error.data.expect("the error names the bound");
+            let data: serde_json::Value = data.decode().expect("the data is JSON");
+            assert_eq!(
+                data,
+                serde_json::json!({ "result_bytes_above": MAX_BODY_BYTES })
+            );
         }
         TaskResult::Ok(_) => panic!("expected an error envelope"),
     }

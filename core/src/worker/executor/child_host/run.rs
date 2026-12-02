@@ -551,10 +551,35 @@ pub(super) fn prepare(app: &ChildApp, task_name: &str, input: &TaskInputText) ->
     }
 }
 
+/// Whether `bytes` of text are above the bound of a frame body.
+fn exceeds_body_bound(bytes: usize) -> bool {
+    u64::try_from(bytes).unwrap_or(u64::MAX) > MAX_BODY_BYTES
+}
+
+/// The end of a run whose result is above the bound of a frame body:
+/// `WORKER_SERIALIZATION_ERROR`. `data` holds `result_bytes_above`, the bound
+/// that the result is above: a lower bound of its size, not its size. Pure.
+fn result_over_bound_end() -> RunEnd {
+    let mut error = TaskError::built_in(
+        OperationalCode::WorkerSerializationError,
+        format!("the result is above the {MAX_BODY_BYTES} byte bound of a frame body"),
+    );
+    error.data = Some(JsonText::of_engine_value(
+        &serde_json::json!({ "result_bytes_above": MAX_BODY_BYTES }),
+    ));
+    error_envelope(error)
+}
+
 /// The end of a body's result: the envelope. An ok value that is not JSON
 /// is `WORKER_SERIALIZATION_ERROR` (the child checks its own result before
-/// it sends it); an envelope over the frame body bound is a worker failure.
+/// it sends it). A result, or an envelope, above the frame body bound is
+/// `WORKER_SERIALIZATION_ERROR` with `result_bytes_above` in its data: an ok
+/// value above the bound is refused before it is read.
 pub(super) fn result_end(result: TaskResult<Vec<u8>>) -> RunEnd {
+    match &result {
+        TaskResult::Ok(bytes) if exceeds_body_bound(bytes.len()) => return result_over_bound_end(),
+        TaskResult::Ok(_) | TaskResult::Err(_) => {}
+    }
     let end = match result {
         TaskResult::Ok(bytes) => match serde_json::from_slice::<&RawValue>(&bytes) {
             Ok(raw) => match serde_json::to_string(&TaskResult::Ok(raw)) {
@@ -576,11 +601,7 @@ pub(super) fn result_end(result: TaskResult<Vec<u8>>) -> RunEnd {
         RunEnd::StoppedBeforeRunning(_) | RunEnd::WorkerFailure(_) => None,
     };
     match envelope_bytes {
-        Some(bytes) if u64::try_from(bytes).unwrap_or(u64::MAX) > MAX_BODY_BYTES => {
-            RunEnd::WorkerFailure(FailureDetail::cut(&format!(
-                "the result envelope has {bytes} bytes; the frame bound is {MAX_BODY_BYTES}"
-            )))
-        }
+        Some(bytes) if exceeds_body_bound(bytes) => result_over_bound_end(),
         Some(_) | None => end,
     }
 }

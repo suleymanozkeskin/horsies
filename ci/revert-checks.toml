@@ -1294,11 +1294,34 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+id = "slot-end-progress-frame-not-applied"
+file = "core/src/worker/executor/slots/shared_slot.rs"
+find = '''        ChildFrame::EndProgress(progress) => on_end_progress(generation, &progress),'''
+replace = '''        ChildFrame::EndProgress(progress) => match false {
+            true => on_end_progress(generation, &progress),
+            false => Ok(()),
+        },'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_slot::end_path_slot_tests::an_end_path_whose_work_grows_keeps_its_seat_and_a_stopped_end_path_is_killed --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
 id = "end-path-work-count-stays-at-the-bound"
 file = "core/src/worker/executor/child_host/run_work.rs"
 find = '''                    Some(count.saturating_add(work).min(END_WORK_BOUND))'''
 replace = '''                    Some(count.saturating_add(work))'''
 command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_latch_tests::the_work_count_stays_at_the_bound --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "slot-backstops-not-run-on-expiry"
+file = "core/src/worker/executor/slots/shared_slot.rs"
+find = '''            run_backstops(generation).await;
+            Flow::Continue'''
+replace = '''            let _ = run_backstops;
+            Flow::Continue'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_slot::end_path_slot_tests::an_end_path_whose_work_grows_keeps_its_seat_and_a_stopped_end_path_is_killed --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -1312,11 +1335,36 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+id = "slot-backstop-ignores-the-reception-of-the-channel"
+file = "core/src/worker/executor/slots/shared_slot.rs"
+find = '''    let reception = generation.channel.reception();'''
+replace = '''    let reception = crate::worker::executor::supervisor::Reception {
+        frames_done: 0,
+        state: crate::worker::executor::supervisor::ReceptionState::Idle {
+            last_frame_end: now - std::time::Duration::from_secs(60),
+        },
+    };'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_slot::end_path_slot_tests::a_frame_of_another_seat_in_reception_holds_a_due_backstop_until_it_stalls --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
 id = "end-path-writer-frame-removes-the-progress-entry"
 file = "core/src/worker/executor/child_host/frame_writer.rs"
 find = '''                let _stale = self.progress.remove(&dispatch);'''
 replace = '''                let _stale = dispatch;'''
 command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::frame_writer_tests::a_result_of_a_run_removes_its_progress_entry --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "slot-cancel-in-end-path-does-not-rearm-the-backstop"
+file = "core/src/worker/executor/slots/shared_slot.rs"
+find = '''            CancelSend::SendAfterEndPath { run, rearm } => {
+                rearm_first_backstop(generation, run, rearm);'''
+replace = '''            CancelSend::SendAfterEndPath { run, rearm } => {
+                let _ = rearm;'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_slot::end_path_slot_tests::a_cancel_during_the_end_path_with_16_seats_does_not_kill_the_child_at_once --exact'
 expect = "fail"
 timeout_minutes = 45
 
@@ -1349,3 +1397,85 @@ command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_URL = "postgresql://postgres@127.0.0.1:55433/postgres", HORSIES_TEST_DATABASE_PREFIX = "horsies_test_childend_" }
+
+[[check]]
+id = "slot-count-that-does-not-grow-is-merged-not-refused"
+file = "core/src/worker/executor/supervisor/channel.rs"
+find = '''            match new.work > queued.work {'''
+replace = '''            match new.work >= queued.work {'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_slot::end_path_slot_tests::a_progress_count_that_does_not_grow_ends_the_child_as_a_violation --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-signal-latch-does-not-enter-the-end-path"
+file = "core/src/worker/executor/child_host/run_work.rs"
+find = '''SIGNAL_END_PATH,
+            Ordering::AcqRel,'''
+replace = '''SIGNAL_NOT_FIRED,
+            Ordering::AcqRel,'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_seat_tests::a_deadline_after_the_return_of_an_async_body_keeps_the_result --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_URL = "postgresql://postgres@127.0.0.1:55433/postgres", HORSIES_TEST_DATABASE_PREFIX = "horsies_test_childend_" }
+
+[[check]]
+id = "end-path-latch-lost-body-encodes-after-the-deadline"
+file = "core/src/worker/executor/child_host/run_work.rs"
+find = '''SignalState::Fired { cause } => EndPathEntry::AlreadyStopped { cause },'''
+replace = '''SignalState::Fired { .. } => EndPathEntry::Latched,'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_seat_tests::an_async_body_that_the_deadline_beat_to_the_latch_does_not_encode --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_URL = "postgresql://postgres@127.0.0.1:55433/postgres", HORSIES_TEST_DATABASE_PREFIX = "horsies_test_childend_" }
+
+[[check]]
+id = "end-path-thread-cancel-reports-before-the-end-path-stops"
+file = "core/src/worker/executor/child_host/seats.rs"
+find = '''            // that: the seat thread sends it after its end path stopped.
+            let _fired = seat.signal.fire(cancel_cause_of(cause));'''
+replace = '''            // that: the seat thread sends it after its end path stopped.
+            let _fired = seat.signal.fire(cancel_cause_of(cause));
+            context.writer.send(ChildFrame::CancelFired(target)).await;'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_seat_tests::a_lost_claim_in_a_thread_end_path_reports_after_the_end_path_stopped --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_URL = "postgresql://postgres@127.0.0.1:55433/postgres", HORSIES_TEST_DATABASE_PREFIX = "horsies_test_childend_" }
+
+[[check]]
+id = "end-path-progress-ignores-the-stop"
+file = "core/src/worker/executor/child_host/end_path.rs"
+find = '''            SignalState::EndPath => self.sender.report(writer, self.signal.end_work()),
+            SignalState::NotFired | SignalState::Fired { .. } => ProgressReport::NotInEndPath,'''
+replace = '''            SignalState::EndPath | SignalState::Fired { .. } => self.sender.report(writer, self.signal.end_work()),
+            SignalState::NotFired => ProgressReport::NotInEndPath,'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_latch_tests::progress_follows_its_rules_for_a_thousand_random_runs --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-progress-entry-counts-in-the-lane-bound"
+file = "core/src/worker/executor/child_host/frame_writer.rs"
+find = '''match self.progress.contains_key(&dispatch) || self.progress.len() < self.bound {'''
+replace = '''match !self.lanes_full() && (self.progress.contains_key(&dispatch) || self.progress.len() < self.bound) {'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::frame_writer_tests::a_progress_entry_is_set_at_once_while_the_writer_is_held_and_the_lanes_are_full --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-writer-control-frames-share-the-body-lane"
+file = "core/src/worker/executor/child_host/frame_writer.rs"
+find = '''match self.body_holds_frame_of(run) {'''
+replace = '''match self.body_holds_frame_of(run) || true {'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::frame_writer_tests::progress_and_control_frames_are_written_before_the_next_body_frame --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-result-over-the-bound-is-read-first"
+file = "core/src/worker/executor/child_host/run.rs"
+find = '''TaskResult::Ok(bytes) if exceeds_body_bound(bytes.len())'''
+replace = '''TaskResult::Ok(bytes) if exceeds_body_bound(bytes.len()) && bytes.is_empty()'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::tests::a_result_above_the_frame_bound_is_a_serialization_error_with_result_bytes_above --exact'
+expect = "fail"
+timeout_minutes = 45

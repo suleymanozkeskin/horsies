@@ -452,11 +452,13 @@ describe("the end path on the span stack of the core", () => {
     assert.equal(model.charged, 0);
   });
 
-  test("a conversion that runs for 6 s in the end path is charged", () => {
+  test("a conversion that runs for 6 s in the end path is charged at each call", () => {
     const model = new SpanModel();
     const marks = loopMarksOf(model);
+    let conversionCalls = 0;
 
     const kind = conversionKind(INT_KIND, (stored) => ok(stored), (value) => {
+      conversionCalls += 1;
       model.busy(6000);
 
       return ok(value);
@@ -464,7 +466,9 @@ describe("the end path on the span stack of the core", () => {
 
     marks.endPath(() => encodeWithReadBack(kind, 4));
     assert.equal(model.depth, 0);
-    assert.equal(model.charged, 6000);
+    // The read-back encodes the value, decodes it, and encodes the read value again.
+    assert.equal(conversionCalls, 2);
+    assert.equal(model.charged, 6000 * conversionCalls);
     assert.ok(model.charged >= LOOP_BLOCK_LIMIT_MS);
   });
 

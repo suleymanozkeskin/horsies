@@ -232,6 +232,57 @@ async fn progress_and_control_frames_are_written_before_the_next_body_frame() {
     assert_eq!(queued.count(), 0);
 }
 
+/// Seats 2 to 9 stop runs: each queues three control frames. Child-wide frames
+/// fill the lanes to the bound while the writer is held in a large frame of
+/// seat 1. Seats 10 to 16 then set progress entries, more often than the
+/// bound of the lanes allows frames: every set returns at once, although the
+/// lanes are full, and a frame of the lanes waits. When the frame ends, the
+/// entries come first, then the control frames, then the body lane, and no
+/// frame is lost.
+#[tokio::test]
+async fn a_progress_entry_is_set_at_once_while_the_writer_is_held_and_the_lanes_are_full() {
+    const STOPPING_SEATS: u64 = 9;
+    let (writer, mut queued) = FrameWriter::without_thread(SEATS_BOUND);
+    writer.send(result_of(1)).await;
+    let (_large, held) = queued.take_held().await;
+    for seat in 2..=STOPPING_SEATS {
+        writer.send(ChildFrame::DeadlineFired(run(seat))).await;
+        writer.send(ChildFrame::CancelFired(run(seat))).await;
+        writer.send(ChildFrame::SecondCancel(run(seat))).await;
+    }
+    let control_frames = 3 * usize::try_from(STOPPING_SEATS - 1).expect("a small count");
+    for _ in control_frames..SEATS_BOUND {
+        writer.send(child_wide_frame()).await;
+    }
+    assert_eq!(queued.lane_count(), SEATS_BOUND);
+    for count in 1..=SETS_PER_SEAT {
+        for seat in (STOPPING_SEATS + 1)..=SEATS {
+            assert_eq!(writer.set_progress(progress(seat, count)), ProgressSet::Set);
+        }
+    }
+    let waits = tokio::time::timeout(Duration::ZERO, writer.send(ChildFrame::CancelFired(run(2))));
+    assert!(
+        waits.await.is_err(),
+        "a frame waits while the lanes are full"
+    );
+    drop(held);
+    for seat in (STOPPING_SEATS + 1)..=SEATS {
+        assert_eq!(
+            queued.take().await,
+            ChildFrame::EndProgress(progress(seat, SETS_PER_SEAT))
+        );
+    }
+    for seat in 2..=STOPPING_SEATS {
+        assert_eq!(queued.take().await, ChildFrame::DeadlineFired(run(seat)));
+        assert_eq!(queued.take().await, ChildFrame::CancelFired(run(seat)));
+        assert_eq!(queued.take().await, ChildFrame::SecondCancel(run(seat)));
+    }
+    for _ in control_frames..SEATS_BOUND {
+        assert_eq!(queued.take().await, child_wide_frame());
+    }
+    assert_eq!(queued.count(), 0);
+}
+
 /// The frames of a run keep their order across the lanes: a `cancel_fired`
 /// that follows the `deadline_fired` of its run goes after it.
 #[tokio::test]
