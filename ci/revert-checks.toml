@@ -236,3 +236,49 @@ replace = '    let written = text.len() as libc::ssize_t;'
 command = 'cargo test -p horsies-core --lib -- worker::executor::supervisor::spawner::preload::tests::a_forked_child_holds_the_raised_oom_score_of_the_preload_process --exact'
 expect = "fail"
 timeout_minutes = 45
+
+
+# The L35 open drain transaction's hold: the poll decision, the hold-end gate, the tries check
+# while the fence lock is held, and the reason that names a MIGRATING not read
+# (fault/l35-observation).
+
+[[check]]
+id = "l35-open-hold-waiter-first"
+file = "faults/tier1/harness/release_line_verdicts.py"
+find = '''    if waiters >= 1:
+        return OpenHoldEnd.WAITER_SEEN
+'''
+replace = ''
+command = 'uv run --project clients/python python -m pytest -c clients/python/pyproject.toml --rootdir . "faults/tier1/tests_unit/test_release_line_rows.py::test_open_hold_step_of_each_poll" -q'
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "l35-open-hold-end-gate"
+file = "faults/tier1/harness/release_line_verdicts.py"
+find = '    if sub.hold_end is not OpenHoldEnd.WAITER_SEEN:'
+replace = '    if sub.hold_end is OpenHoldEnd.NOT_HELD:'
+command = 'uv run --project clients/python python -m pytest -c clients/python/pyproject.toml --rootdir . "faults/tier1/tests_unit/test_release_line_rows.py::test_l35_verdict_paths" -q'
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "l35-open-hold-tries-before-migrating"
+file = "faults/tier1/tests/release_line_support.py"
+find = '        self._check(tries, migrating_read=False)'
+replace = '        self._check(tries, migrating_read=True)'
+command = 'uv run --project clients/python python -m pytest -c clients/python/pyproject.toml --rootdir . "faults/tier1/tests_unit/test_release_line_rows.py::test_install_hold_before_migrating_admits_no_try" -q'
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "l35-migrating-not-read-reason"
+file = "faults/tier1/harness/release_line_verdicts.py"
+find = "f'MIGRATING was not read; the command {command}'"
+replace = "'stage or send not observed'"
+command = 'uv run --project clients/python python -m pytest -c clients/python/pyproject.toml --rootdir . "faults/tier1/tests_unit/test_release_line_rows.py::test_l35_migrating_not_read_names_the_command_end" -q'
+expect = "fail"
+timeout_minutes = 45
