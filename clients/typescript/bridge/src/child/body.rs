@@ -28,6 +28,11 @@
 //! - `bodyReturned` is the latch of an async run's end path, and
 //!   `endPathWork` adds the work of one slice of it to the run's count and
 //!   reads the run's stop. Both answer a blocking run with `notAnAsyncRun`.
+//! - `appendResultPiece` copies one piece of the result text (at most one
+//!   slice of bytes) into the run's result blocks, which the core holds;
+//!   `settleBodyBlocks` ends the run with them. A piece that would pass the
+//!   bound of a frame body is kept out, and the run ends with the core's
+//!   over-bound error: the addon names no task and writes no error text.
 //! - `registerSpawn` adds a piece of host-held work to an async run
 //!   (`runtime.spawn`) and `endSpawn` ends it. A round's stop request of a
 //!   piece is posted as `stopWork`. The run's work place (its handle) stays
@@ -50,11 +55,12 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use horsies_core::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, RawTaskResult};
-use horsies_core::frame_protocol::{MAX_BODY_BYTES, MAX_SEATS_PER_SHARED_ASYNC_CHILD};
+use horsies_core::core::task::{ResultBlocks, ResultOverBound};
+use horsies_core::frame_protocol::MAX_SEATS_PER_SHARED_ASYNC_CHILD;
 use horsies_core::{
     current_run, run_cancel_signal, run_cancel_state, run_task_attempt, CancelCause, EndPathEntry,
     EndPathStep, HostWork, HostWorkRefused, RunCancelSignal, RunCancelState, RunHandle,
-    TaskAttempt, TaskResult, WorkStopCause, HOST_LOOP_TURN_TICK, MAX_RUN_WORK,
+    TaskAttempt, WorkStopCause, HOST_LOOP_TURN_TICK, MAX_RUN_WORK,
 };
 use napi::bindgen_prelude::{BigInt, Function};
 use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
@@ -397,6 +403,18 @@ struct WorkEntry {
 }
 
 static RUNS: LazyLock<Mutex<HashMap<u64, RunEntry>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// The result text of an async run whose end path writes it in pieces.
+enum ResultOutput {
+    /// The pieces so far, in blocks.
+    Writing(ResultBlocks),
+    /// A piece passed the bound of a frame body; nothing is kept.
+    OverBound(ResultOverBound),
+}
+
+/// The result text of the async runs that are in their end path, by run key.
+static OUTPUTS: LazyLock<Mutex<HashMap<u64, ResultOutput>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 static WORKS: LazyLock<Mutex<HashMap<u64, WorkEntry>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -753,6 +771,8 @@ pub enum BodySettle {
 /// work ends and the result goes. The work place of an async run stays
 /// while a spawned piece is alive.
 fn settle(run_key: u64, result: RawTaskResult) -> BodySettle {
+    // What was written in pieces and was not settled with is dropped.
+    let _unused_output = lock(&OUTPUTS).remove(&run_key);
     let entry = lock(&RUNS).remove(&run_key);
     match entry {
         Some(entry) => {
@@ -774,7 +794,10 @@ fn settle(run_key: u64, result: RawTaskResult) -> BodySettle {
 pub fn settle_body_value(run_key: BigInt, json: String) -> Envelope<BodySettle> {
     sync_call("settle_body_value", || {
         match u64_of_bigint("runKey", &run_key) {
-            Ok(run_key) => Envelope::Value(settle(run_key, TaskResult::Ok(json.into_bytes()))),
+            Ok(run_key) => Envelope::Value(settle(
+                run_key,
+                RawTaskResult::Ok(ResultBlocks::from_vec(json.into_bytes())),
+            )),
             Err(refusal) => Envelope::Thrown(refusal.into()),
         }
     })
@@ -790,7 +813,9 @@ pub fn settle_body_value(run_key: BigInt, json: String) -> Envelope<BodySettle> 
 pub fn settle_body_error(run_key: BigInt, error: &TaskErrorRecord) -> Envelope<BodySettle> {
     sync_call("settle_body_error", || {
         match u64_of_bigint("runKey", &run_key) {
-            Ok(run_key) => Envelope::Value(settle(run_key, TaskResult::Err(error.error().clone()))),
+            Ok(run_key) => {
+                Envelope::Value(settle(run_key, RawTaskResult::Err(error.error().clone())))
+            }
             Err(refusal) => Envelope::Thrown(refusal.into()),
         }
     })
@@ -864,15 +889,6 @@ fn end_path_run(run_key: u64) -> EndPathRun {
     }
 }
 
-/// The most bytes of text that the result of a run may have, as a `u32`: the
-/// bound of a frame body. A bound that does not fit is a defect of the
-/// protocol numbers.
-fn result_bytes_bound() -> u32 {
-    u32::try_from(MAX_BODY_BYTES).unwrap_or_else(|_| {
-        panic!("the frame body bound {MAX_BODY_BYTES} does not fit the end-path answer")
-    })
-}
-
 /// How the latch of the end path of a run answered.
 #[napi(
     discriminant = "kind",
@@ -882,9 +898,8 @@ fn result_bytes_bound() -> u32 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BodyReturnedRecord {
     /// The body returned first. The deadline no longer applies; an operator
-    /// cancel or a lost claim still stops the end path. The result text
-    /// may have `result_bytes_bound` bytes at most.
-    Latched { result_bytes_bound: u32 },
+    /// cancel or a lost claim still stops the end path.
+    Latched,
     /// A stop came first, with `cause`. Its frame is queued; the end path
     /// does not run and what the body returned is dropped.
     AlreadyStopped { cause: CancelCauseName },
@@ -908,9 +923,7 @@ pub fn body_returned(run_key: BigInt) -> Envelope<BodyReturnedRecord> {
         match u64_of_bigint("runKey", &run_key) {
             Ok(run_key) => Envelope::Value(match end_path_run(run_key) {
                 EndPathRun::Async(handle) => match handle.enter_end_path() {
-                    EndPathEntry::Latched => BodyReturnedRecord::Latched {
-                        result_bytes_bound: result_bytes_bound(),
-                    },
+                    EndPathEntry::Latched => BodyReturnedRecord::Latched,
                     EndPathEntry::AlreadyStopped { cause } => BodyReturnedRecord::AlreadyStopped {
                         cause: CancelCauseName::of(cause),
                     },
@@ -964,6 +977,94 @@ pub fn end_path_work(run_key: BigInt, work: u32) -> Envelope<EndPathStepRecord> 
                 EndPathRun::Blocking => EndPathStepRecord::NotAnAsyncRun,
                 EndPathRun::Unknown => EndPathStepRecord::UnknownRun,
             }),
+            Err(refusal) => Envelope::Thrown(refusal.into()),
+        }
+    })
+}
+
+/// What the append of one piece of result text found.
+#[napi(string_enum = "camelCase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResultAppend {
+    /// The piece is in the run's result blocks.
+    Appended,
+    /// The result text passed the bound of a frame body. The piece and what
+    /// was written before it are dropped; the caller writes no more and
+    /// settles the run with `settleBodyBlocks`, which ends it with the core's
+    /// over-bound error.
+    OverBound,
+    /// The run is a blocking run: its result does not go through this call.
+    NotAnAsyncRun,
+    /// No run waits under the key: it was settled before.
+    UnknownRun,
+}
+
+/// Append `text` to `output`: into its blocks, or nothing once the bound was
+/// passed. Effects: `output`.
+fn append_to(output: &mut ResultOutput, text: &str) -> ResultAppend {
+    let over = match output {
+        ResultOutput::Writing(blocks) => blocks.append(text.as_bytes()).err(),
+        ResultOutput::OverBound(over) => Some(*over),
+    };
+    match over {
+        None => ResultAppend::Appended,
+        Some(over) => {
+            *output = ResultOutput::OverBound(over);
+            ResultAppend::OverBound
+        }
+    }
+}
+
+/// The result of the run `run_key` from its written pieces: the blocks, or
+/// the over-bound ending. A run that wrote no piece has empty blocks, which
+/// the core refuses as text that is not JSON. Removes the run's output.
+fn written_result(run_key: u64) -> RawTaskResult {
+    match lock(&OUTPUTS).remove(&run_key) {
+        Some(ResultOutput::Writing(blocks)) => RawTaskResult::Ok(blocks),
+        Some(ResultOutput::OverBound(over)) => RawTaskResult::OverBound(over),
+        None => RawTaskResult::Ok(ResultBlocks::new()),
+    }
+}
+
+/// One piece of the result text of the async run `runKey`, of at most one
+/// slice of bytes: it goes into the run's result blocks with one copy.
+/// Effects: the run's result blocks.
+#[napi(ts_return_type = "NativeEnvelope<ResultAppend>")]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "napi-rs passes the arguments of a JavaScript call by value"
+)]
+pub fn append_result_piece(run_key: BigInt, text: String) -> Envelope<ResultAppend> {
+    sync_call("append_result_piece", || {
+        match u64_of_bigint("runKey", &run_key) {
+            Ok(run_key) => Envelope::Value(match end_path_run(run_key) {
+                EndPathRun::Async(_handle) => {
+                    let mut outputs = lock(&OUTPUTS);
+                    let output = outputs
+                        .entry(run_key)
+                        .or_insert_with(|| ResultOutput::Writing(ResultBlocks::new()));
+                    append_to(output, &text)
+                }
+                EndPathRun::Blocking => ResultAppend::NotAnAsyncRun,
+                EndPathRun::Unknown => ResultAppend::UnknownRun,
+            }),
+            Err(refusal) => Envelope::Thrown(refusal.into()),
+        }
+    })
+}
+
+/// The body of the run `runKey` returned, and its value reads back: its
+/// stored text is in the run's result blocks (`appendResultPiece`). The
+/// body's host-held work ends.
+#[napi(ts_return_type = "NativeEnvelope<BodySettle>")]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "napi-rs passes the arguments of a JavaScript call by value"
+)]
+pub fn settle_body_blocks(run_key: BigInt) -> Envelope<BodySettle> {
+    sync_call("settle_body_blocks", || {
+        match u64_of_bigint("runKey", &run_key) {
+            Ok(run_key) => Envelope::Value(settle(run_key, written_result(run_key))),
             Err(refusal) => Envelope::Thrown(refusal.into()),
         }
     })
@@ -1258,7 +1359,10 @@ mod tests {
     #[test]
     fn a_settle_of_a_key_with_no_run_is_unknown() {
         assert_eq!(
-            settle(next_key(), TaskResult::Ok(b"null".to_vec())),
+            settle(
+                next_key(),
+                RawTaskResult::Ok(ResultBlocks::from_vec(b"null".to_vec()))
+            ),
             BodySettle::UnknownRun
         );
     }
@@ -1275,15 +1379,71 @@ mod tests {
             },
         );
         assert_eq!(
-            settle(run_key, TaskResult::Ok(b"7".to_vec())),
+            settle(
+                run_key,
+                RawTaskResult::Ok(ResultBlocks::from_vec(b"7".to_vec()))
+            ),
             BodySettle::Settled
         );
-        assert!(matches!(settled.recv(), Ok(TaskResult::Ok(bytes)) if bytes == b"7"));
+        match settled.recv() {
+            Ok(RawTaskResult::Ok(blocks)) => assert_eq!(blocks.into_vec(), b"7"),
+            other => panic!("expected the blocks of the settle, got {other:?}"),
+        }
         assert!(!lock(&RUNS).contains_key(&run_key));
         assert!(matches!(
             registration(run_key, "late"),
             Registration::Refused(SpawnRegistration::RunEnded)
         ));
+    }
+
+    /// The pieces of a result go into the blocks in order, and the run ends
+    /// with the blocks.
+    #[test]
+    fn the_pieces_of_a_result_end_the_run_as_its_blocks() {
+        let mut output = ResultOutput::Writing(ResultBlocks::new());
+        assert_eq!(append_to(&mut output, "[1,"), ResultAppend::Appended);
+        assert_eq!(append_to(&mut output, "2]"), ResultAppend::Appended);
+        let run_key = next_key();
+        let _no_earlier_output = lock(&OUTPUTS).insert(run_key, output);
+        match written_result(run_key) {
+            RawTaskResult::Ok(blocks) => assert_eq!(blocks.into_vec(), b"[1,2]"),
+            other => panic!("expected the blocks of the pieces, got {other:?}"),
+        }
+        assert!(!lock(&OUTPUTS).contains_key(&run_key));
+    }
+
+    /// A piece that passes the bound is refused, what was written before it
+    /// is dropped, and the run ends with the over-bound outcome.
+    #[test]
+    fn a_piece_past_the_bound_ends_the_run_over_bound() {
+        let mut output = ResultOutput::Writing(ResultBlocks::with_bound(4));
+        assert_eq!(append_to(&mut output, "[1,"), ResultAppend::Appended);
+        assert_eq!(append_to(&mut output, "2,3]"), ResultAppend::OverBound);
+        assert_eq!(append_to(&mut output, "]"), ResultAppend::OverBound);
+        let run_key = next_key();
+        let _no_earlier_output = lock(&OUTPUTS).insert(run_key, output);
+        assert!(matches!(
+            written_result(run_key),
+            RawTaskResult::OverBound(_)
+        ));
+    }
+
+    /// A settle that is not the blocks drops what was written in pieces.
+    #[test]
+    fn a_settle_of_another_kind_drops_the_written_pieces() {
+        let run_key = next_key();
+        let _no_earlier_output = lock(&OUTPUTS).insert(
+            run_key,
+            ResultOutput::Writing(ResultBlocks::from_vec(b"[1]".to_vec())),
+        );
+        assert_eq!(
+            settle(
+                run_key,
+                RawTaskResult::Ok(ResultBlocks::from_vec(b"2".to_vec()))
+            ),
+            BodySettle::UnknownRun
+        );
+        assert!(!lock(&OUTPUTS).contains_key(&run_key));
     }
 
     #[test]

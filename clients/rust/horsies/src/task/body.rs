@@ -17,9 +17,8 @@ use std::any::TypeId;
 use std::collections::BTreeMap;
 
 use horsies_core::core::codec::{check_json_bytes, object_members, MAX_JSON_DEPTH};
-use horsies_core::core::task::RawTaskResult;
-use horsies_core::frame_protocol::MAX_BODY_BYTES;
-use horsies_core::{OperationalCode, TaskErrorKind, TaskResult};
+use horsies_core::core::task::{RawTaskResult, ResultBlocks};
+use horsies_core::{OperationalCode, TaskErrorKind};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -392,8 +391,8 @@ where
     T: Serialize + DeserializeOwned,
 {
     let mut steps = end_path::NoRunSteps;
-    match end_path::encode_read_back_in_blocks(value, &mut steps, MAX_BODY_BYTES) {
-        Ok(bytes) => TaskResult::Ok(bytes),
+    match end_path::encode_read_back_in_blocks(value, &mut steps, ResultBlocks::new()) {
+        Ok(blocks) => RawTaskResult::Ok(blocks),
         Err(failure) => end_path::failure_result::<T>(failure),
     }
 }
@@ -408,10 +407,14 @@ where
     T: Serialize + DeserializeOwned,
 {
     let mut steps = end_path::NoRunSteps;
-    match end_path::encode_read_back_in_blocks(value, &mut steps, u64::MAX) {
-        Ok(bytes) => Ok(bytes),
+    match end_path::encode_read_back_in_blocks(
+        value,
+        &mut steps,
+        ResultBlocks::with_bound(usize::MAX),
+    ) {
+        Ok(blocks) => Ok(blocks.into_vec()),
         Err(end_path::EndFailure::Refused(text)) => Err(text),
-        Err(end_path::EndFailure::OverBound) => {
+        Err(end_path::EndFailure::OverBound(_)) => {
             Err("the encoded value is above the size bound".to_owned())
         }
         Err(end_path::EndFailure::Stopped { cause }) => {
@@ -586,31 +589,6 @@ pub(super) fn serialization_error<V>(message: String) -> StoredTaskError {
     }
 }
 
-/// `WORKER_SERIALIZATION_ERROR` for a result of type `V` whose text passed
-/// [`MAX_BODY_BYTES`]. The encode stops at the bound, so the size of the
-/// whole result is not known: `data` holds `expected_type` and
-/// `result_bytes_above`, the bound that the result is above.
-pub(super) fn over_bound_error<V>() -> StoredTaskError {
-    let message = format!(
-        "result of type {} is above the {MAX_BODY_BYTES} byte bound",
-        std::any::type_name::<V>()
-    );
-    let data = serde_json::json!({
-        "expected_type": std::any::type_name::<V>(),
-        "result_bytes_above": MAX_BODY_BYTES,
-    });
-    StoredTaskError {
-        exception: None,
-        error_code: horsies_core::TaskErrorCode::from(OperationalCode::WorkerSerializationError),
-        data: Some(
-            horsies_core::JsonText::of(&data)
-                .expect("an object of a text and a number writes as strict JSON"),
-        ),
-        message: Some(message),
-        kind: TaskErrorKind::Plain,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -618,7 +596,18 @@ mod tests {
     use serde::{Deserialize, Serialize};
     use serde_json::json;
 
+    use horsies_core::TaskResult;
+
     use super::*;
+
+    /// `body_result` with the bytes of an ok result in a `Vec`.
+    fn body_result<T, E>(returned: Result<T, TaskError<E>>) -> TaskResult<Vec<u8>>
+    where
+        T: Serialize + DeserializeOwned,
+        E: CustomErrorCode,
+    {
+        end_path::plain_result(super::body_result(returned))
+    }
 
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     struct Order {

@@ -9,6 +9,7 @@ import type {
   ChildPost,
   ChildServeEnd,
   EndPathStepRecord,
+  ResultAppend,
   RunCancelStateRecord,
   SpawnEnd,
   SpawnRegistration,
@@ -109,7 +110,7 @@ export class FakeChildNative implements ChildNative {
   }
 
   /** The answer of the latch of each `bodyReturned`. */
-  latch: BodyReturnedRecord = { kind: "latched", resultBytesBound: 1_073_741_823 };
+  latch: BodyReturnedRecord = { kind: "latched" };
   /** The answer of each `endPathWork`. */
   step: EndPathStepRecord = { kind: "continue" };
   /** The work of each `endPathWork` call, in order. */
@@ -126,6 +127,38 @@ export class FakeChildNative implements ChildNative {
     this.works.push(work);
 
     return this.step;
+  }
+
+  /** The answer of each `appendResultPiece`. */
+  append: ResultAppend = "appended";
+  /** The run key and text of each `appendResultPiece` call, in order. */
+  readonly appended: Array<[bigint, string]> = [];
+  /** The run key of each `settleBodyBlocks` call, in order. */
+  readonly blocksSettled: bigint[] = [];
+
+  appendResultPiece(runKey: bigint, text: string): ResultAppend {
+    this.calls.push("appendResultPiece");
+    this.appended.push([runKey, text]);
+
+    return this.append;
+  }
+
+  /**
+   * The core's blocks of the run, as its text: the pieces of the run, joined. The settle records it as the text of a
+   * value, as `settleBodyValue` does, so a test reads the text of a run in one place.
+   */
+  settleBodyBlocks(runKey: bigint): BodySettle {
+    this.blocksSettled.push(runKey);
+
+    const text = this.appended
+      .filter(([key]) => key === runKey)
+      .map(([, piece]) => piece)
+      .join("");
+
+    this.values.push([runKey, text]);
+    this.onSettleValue(text);
+
+    return this.settle;
   }
 
   runCancelStateOf(): RunCancelStateRecord {

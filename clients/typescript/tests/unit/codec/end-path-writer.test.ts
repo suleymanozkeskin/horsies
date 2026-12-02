@@ -6,7 +6,7 @@ import { describe, test } from "node:test";
 
 import { END_SLICE_BYTES, END_SLICE_UNIT_WEIGHT, END_SLICE_VALUES } from "../../../horsies/src/codec/end-path-bounds.ts";
 import { readBackOf } from "../../../horsies/src/codec/end-path-plan.ts";
-import { ResultPieces, splitPieces } from "../../../horsies/src/codec/end-path-pieces.ts";
+import { splitPieces } from "../../../horsies/src/codec/end-path-pieces.ts";
 import { walkResult, type Walked } from "../../../horsies/src/codec/end-path-writer.ts";
 import { jsonTextCheckedByCore } from "../../../horsies/src/codec/json-text.ts";
 import { readTree, readTreeInSlices } from "../../../horsies/src/codec/number-text.ts";
@@ -299,14 +299,6 @@ describe("long strings and large units go in pieces", () => {
     const pieces = splitPieces("a".repeat(2 * END_SLICE_BYTES + 1));
 
     assert.deepEqual(pieces.map((piece) => piece.length), [END_SLICE_BYTES, END_SLICE_BYTES, 1]);
-  });
-
-  test("ResultPieces: an append past the bound keeps nothing and answers overBound", () => {
-    const pieces = new ResultPieces(10);
-
-    assert.equal(pieces.append("12345").kind, "kept");
-    assert.equal(pieces.append("123456").kind, "overBound");
-    assert.equal(pieces.bytes, 5);
   });
 
   test("a unit of more than END_SLICE_BYTES is read back in slices that add work, with the same text", () => {

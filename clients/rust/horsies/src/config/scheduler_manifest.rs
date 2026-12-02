@@ -198,10 +198,11 @@ mod tests {
     use std::time::Duration;
 
     use horsies_core::core::task::fn_trait::{BlockingTaskFn, RawTaskResult, TaskMetadata};
+    use horsies_core::core::task::ResultBlocks;
     use horsies_core::scheduler_manifest::{
         ScheduleActivation, ScheduleSendManifest, ScheduleTaskOptions,
     };
-    use horsies_core::{Execution, TaskOptions, TaskResult};
+    use horsies_core::{Execution, TaskOptions};
     use serde_json::json;
 
     use super::*;
@@ -212,7 +213,7 @@ mod tests {
 
     impl BlockingTaskFn for EchoTask {
         fn execute(&self, input: &[u8]) -> RawTaskResult {
-            TaskResult::Ok(input.to_vec())
+            RawTaskResult::Ok(ResultBlocks::from_vec(input.to_vec()))
         }
     }
 

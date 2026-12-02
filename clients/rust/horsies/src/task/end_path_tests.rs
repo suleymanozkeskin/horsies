@@ -14,10 +14,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use horsies_core::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn};
+use horsies_core::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, RawTaskResult};
 use horsies_core::{RegisteredTask, TaskResult};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use super::end_path::plain_result;
 use crate::{AppConfig, Horsies, TaskError};
 
 /// The time that one `Serialize` call of a probe value sleeps.
@@ -164,8 +165,8 @@ fn ticks_during_encode(id: usize) -> u64 {
     PROBES[id].during_encode.load(Ordering::Acquire)
 }
 
-fn assert_one(result: TaskResult<Vec<u8>>) {
-    match result {
+fn assert_one(result: RawTaskResult) {
+    match plain_result(result) {
         TaskResult::Ok(bytes) => assert_eq!(bytes, b"1"),
         TaskResult::Err(error) => panic!("the task failed: {error}"),
     }
@@ -258,7 +259,7 @@ async fn an_async_task_fn_polled_on_a_current_thread_runtime_returns_its_result(
     let RegisteredTask::Async { task, .. } = crate::async_task_fn!(add, Pair) else {
         panic!("async_task_fn! built a blocking task");
     };
-    match task.execute(&pair_input()).await {
+    match plain_result(task.execute(&pair_input()).await) {
         TaskResult::Ok(bytes) => assert_eq!(bytes, b"3"),
         TaskResult::Err(error) => panic!("the task failed: {error}"),
     }
@@ -271,7 +272,7 @@ async fn an_async_task_attribute_polled_on_a_current_thread_runtime_returns_its_
         plain_async_attribute::register(app).map(|_function| ())
     }));
     let input = serde_json::to_vec(&plain_async_attribute::Input { a: 4 }).unwrap();
-    match task.execute(&input).await {
+    match plain_result(task.execute(&input).await) {
         TaskResult::Ok(bytes) => assert_eq!(bytes, b"4"),
         TaskResult::Err(error) => panic!("the task failed: {error}"),
     }

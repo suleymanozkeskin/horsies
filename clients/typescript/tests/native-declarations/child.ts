@@ -22,6 +22,7 @@ import type {
   ChildServeEnd,
   ChildTaskEntry,
   EndPathStepRecord,
+  ResultAppend,
   MemoryLimitRecord,
   RunCancelStateRecord,
   SpawnEnd,
@@ -38,6 +39,8 @@ export const childArgumentsMatches: SameFunction<typeof Generated.childArguments
 export const serveChildMatches: SameFunction<typeof Generated.serveChild, ChildAddon["serveChild"]> = true;
 export const settleValueMatches: SameFunction<typeof Generated.settleBodyValue, ChildAddon["settleBodyValue"]> = true;
 export const settleErrorMatches: SameFunction<typeof Generated.settleBodyError, ChildAddon["settleBodyError"]> = true;
+export const settleBlocksMatches: SameFunction<typeof Generated.settleBodyBlocks, ChildAddon["settleBodyBlocks"]> = true;
+export const appendPieceMatches: SameFunction<typeof Generated.appendResultPiece, ChildAddon["appendResultPiece"]> = true;
 export const cancelStateMatches: SameFunction<typeof Generated.runCancelStateOf, ChildAddon["runCancelStateOf"]> = true;
 export const bodyReturnedMatches: SameFunction<typeof Generated.bodyReturned, ChildAddon["bodyReturned"]> = true;
 export const endPathWorkMatches: SameFunction<typeof Generated.endPathWork, ChildAddon["endPathWork"]> = true;
@@ -68,6 +71,7 @@ export const settleMatches: Mutual<Generated.BodySettle, BodySettle> = true;
 export const cancelStateRecordMatches: Mutual<Generated.RunCancelStateRecord, RunCancelStateRecord> = true;
 export const registrationMatches: Mutual<Generated.SpawnRegistration, SpawnRegistration> = true;
 export const spawnEndMatches: Mutual<Generated.SpawnEnd, SpawnEnd> = true;
+export const resultAppendMatches: Mutual<Generated.ResultAppend, ResultAppend> = true;
 export const formMatches: Mutual<Generated.BodyForm, BodyForm> = true;
 export const factsModeMatches: Mutual<Generated.BodyFactsMode, BodyFactsMode> = true;
 export const contextUseMatches: Mutual<Generated.TaskContextUse, TaskContextUse> = true;

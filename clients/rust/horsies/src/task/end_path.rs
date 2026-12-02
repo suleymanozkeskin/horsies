@@ -30,17 +30,13 @@ use horsies_core::core::codec::{
     check_json_reader_with, to_json_writer_strict, to_json_writer_user_value, ReaderCheckError,
     TextRule, UserValueEncodeError,
 };
-use horsies_core::core::task::RawTaskResult;
-use horsies_core::frame_protocol::MAX_BODY_BYTES;
-use horsies_core::{
-    CancelCause, EndPathEntry, EndPathRefused, EndPathStep, OutcomeCode, TaskResult,
-};
+use horsies_core::core::task::{RawTaskResult, ResultBlocks, ResultOverBound};
+use horsies_core::{CancelCause, EndPathEntry, EndPathRefused, EndPathStep, OutcomeCode};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
 use super::body::{
-    decode_with, over_bound_error, serialization_error, value_free_encode_text, DecodeFailure,
-    StoredTaskError,
+    decode_with, serialization_error, value_free_encode_text, DecodeFailure, StoredTaskError,
 };
 use super::custom_code::CustomErrorCode;
 use super::error::TaskError;
@@ -153,7 +149,7 @@ where
 {
     match returned {
         Ok(value) => encode(&value, path),
-        Err(error) => TaskResult::Err(error.into_stored()),
+        Err(error) => RawTaskResult::Err(error.into_stored()),
     }
 }
 
@@ -175,7 +171,7 @@ fn stopped_result(cause: CancelCause) -> RawTaskResult {
             "the claim of the run was lost; the result was not encoded",
         ),
     };
-    TaskResult::Err(StoredTaskError::built_in(code, message))
+    RawTaskResult::Err(StoredTaskError::built_in(code, message))
 }
 
 /// Adds the work of the passes of one end path to its run and reads its
@@ -226,9 +222,10 @@ pub(crate) enum EndFailure {
     /// The value does not encode, breaks a rule of a stored value, or does
     /// not read back as its type. The text names no value.
     Refused(String),
-    /// The text of the value passed [`MAX_BODY_BYTES`]. The encode stopped
-    /// there; the size of the whole value is not known.
-    OverBound,
+    /// The text of the value passed the bound of its blocks. The encode
+    /// stopped there; the size of the whole value is not known. The core
+    /// writes the error of the run from the outcome.
+    OverBound(ResultOverBound),
     /// An operator cancel or a lost claim ended the end path.
     Stopped { cause: CancelCause },
 }
@@ -236,11 +233,11 @@ pub(crate) enum EndFailure {
 /// The result of a failed encode of a value of type `T`.
 pub(crate) fn failure_result<T>(failure: EndFailure) -> RawTaskResult {
     match failure {
-        EndFailure::Refused(text) => TaskResult::Err(serialization_error::<T>(format!(
+        EndFailure::Refused(text) => RawTaskResult::Err(serialization_error::<T>(format!(
             "task returned a value of type {}: {text}",
             std::any::type_name::<T>()
         ))),
-        EndFailure::OverBound => TaskResult::Err(over_bound_error::<T>()),
+        EndFailure::OverBound(over) => RawTaskResult::OverBound(over),
         EndFailure::Stopped { cause } => stopped_result(cause),
     }
 }
@@ -316,8 +313,10 @@ pub trait EncodePlainOutput {
 
 impl<T: PlainOutput> EncodePlainOutput for OutputProbe<'_, T> {
     fn encode_end(&self, path: EndPath) -> RawTaskResult {
-        match with_steps(path, |steps| encode_plain(self.0, steps, MAX_BODY_BYTES)) {
-            Ok(bytes) => TaskResult::Ok(bytes),
+        match with_steps(path, |steps| {
+            encode_plain(self.0, steps, ResultBlocks::new())
+        }) {
+            Ok(blocks) => RawTaskResult::Ok(blocks),
             Err(failure) => failure_result::<T>(failure),
         }
     }
@@ -332,11 +331,22 @@ pub trait EncodeReadBackOutput {
 impl<T: Serialize + DeserializeOwned> EncodeReadBackOutput for &OutputProbe<'_, T> {
     fn encode_end(&self, path: EndPath) -> RawTaskResult {
         match with_steps(path, |steps| {
-            encode_read_back_in_blocks(self.0, steps, MAX_BODY_BYTES)
+            encode_read_back_in_blocks(self.0, steps, ResultBlocks::new())
         }) {
-            Ok(bytes) => TaskResult::Ok(bytes),
+            Ok(blocks) => RawTaskResult::Ok(blocks),
             Err(failure) => failure_result::<T>(failure),
         }
+    }
+}
+
+/// The result of a test body as the bytes or the error that it holds. An
+/// over-bound outcome is a test failure: no test body writes that much.
+#[cfg(test)]
+pub(crate) fn plain_result(result: RawTaskResult) -> horsies_core::TaskResult<Vec<u8>> {
+    match result {
+        RawTaskResult::Ok(blocks) => horsies_core::TaskResult::Ok(blocks.into_vec()),
+        RawTaskResult::OverBound(over) => panic!("the result was over the bound: {over}"),
+        RawTaskResult::Err(error) => horsies_core::TaskResult::Err(error),
     }
 }
 
@@ -344,25 +354,24 @@ impl<T: Serialize + DeserializeOwned> EncodeReadBackOutput for &OutputProbe<'_, 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WriteEnd {
     Stopped { cause: CancelCause },
-    OverBound,
+    OverBound(ResultOverBound),
 }
 
-/// The first encode of a value: the bytes go into one buffer, up to `bound`
-/// bytes, and each write adds its bytes to the work of the run and reads its
-/// stop. A write that passes the bound or meets a stop fails and writes no
-/// more.
+/// The first encode of a value: the bytes go into result blocks, up to the
+/// bound of the blocks, and each write adds its bytes to the work of the run
+/// and reads its stop. A write that passes the bound or meets a stop fails
+/// and writes no more. No buffer doubles: a full block is never written
+/// again.
 pub(crate) struct OutputWriter<'s> {
-    bytes: Vec<u8>,
-    bound: u64,
+    blocks: ResultBlocks,
     steps: &'s mut dyn EndPathSteps,
     end: Option<WriteEnd>,
 }
 
 impl<'s> OutputWriter<'s> {
-    pub(crate) fn new(steps: &'s mut dyn EndPathSteps, bound: u64) -> Self {
+    pub(crate) fn new(steps: &'s mut dyn EndPathSteps, blocks: ResultBlocks) -> Self {
         Self {
-            bytes: Vec::new(),
-            bound,
+            blocks,
             steps,
             end: None,
         }
@@ -373,8 +382,8 @@ impl<'s> OutputWriter<'s> {
         self.end
     }
 
-    fn into_bytes(self) -> Vec<u8> {
-        self.bytes
+    fn into_blocks(self) -> ResultBlocks {
+        self.blocks
     }
 }
 
@@ -383,13 +392,11 @@ impl Write for OutputWriter<'_> {
         if self.end.is_some() {
             return Err(io::Error::other("the output writer has ended"));
         }
-        let written = u64::try_from(self.bytes.len()).unwrap_or(u64::MAX);
         let added = u64::try_from(buffer.len()).unwrap_or(u64::MAX);
-        if written.saturating_add(added) > self.bound {
-            self.end = Some(WriteEnd::OverBound);
+        if let Err(over) = self.blocks.append(buffer) {
+            self.end = Some(WriteEnd::OverBound(over));
             return Err(io::Error::other("the result is above the bound"));
         }
-        self.bytes.extend_from_slice(buffer);
         match self.steps.step(added) {
             EndPathStep::Continue => Ok(buffer.len()),
             EndPathStep::Stopped { cause } => {
@@ -411,22 +418,59 @@ enum CompareEnd {
     Differs,
 }
 
+/// A position in the bytes of result blocks, read in order.
+struct BlockCursor<'a> {
+    blocks: &'a ResultBlocks,
+    block: usize,
+    at: usize,
+}
+
+impl<'a> BlockCursor<'a> {
+    fn new(blocks: &'a ResultBlocks) -> Self {
+        Self {
+            blocks,
+            block: 0,
+            at: 0,
+        }
+    }
+
+    /// The next at most `most` bytes of the block at the position, and the
+    /// position moves past them. Empty at the end of the last block.
+    fn take(&mut self, most: usize) -> &'a [u8] {
+        while let Some(block) = self.blocks.block(self.block) {
+            let rest = &block[self.at..];
+            if rest.is_empty() {
+                self.block += 1;
+                self.at = 0;
+                continue;
+            }
+            let (taken, _later) = rest.split_at(rest.len().min(most));
+            self.at += taken.len();
+            return taken;
+        }
+        &[]
+    }
+
+    /// Whether every byte was taken.
+    fn is_at_end(&mut self) -> bool {
+        self.take(1).is_empty()
+    }
+}
+
 /// The second encode of a value: each byte is compared with the text of the
 /// first encode, and nothing is kept. A byte that differs, or a write past
 /// the end of the first text, fails the write. Each write adds its bytes to
 /// the work of the run and reads its stop.
 pub(crate) struct ComparingWriter<'a, 's> {
-    expected: &'a [u8],
-    at: usize,
+    expected: BlockCursor<'a>,
     steps: &'s mut dyn EndPathSteps,
     end: Option<CompareEnd>,
 }
 
 impl<'a, 's> ComparingWriter<'a, 's> {
-    pub(crate) fn new(expected: &'a [u8], steps: &'s mut dyn EndPathSteps) -> Self {
+    pub(crate) fn new(expected: &'a ResultBlocks, steps: &'s mut dyn EndPathSteps) -> Self {
         Self {
-            expected,
-            at: 0,
+            expected: BlockCursor::new(expected),
             steps,
             end: None,
         }
@@ -437,8 +481,8 @@ impl<'a, 's> ComparingWriter<'a, 's> {
     }
 
     /// Whether every byte of the first text was written, and nothing else.
-    fn matched_all(&self) -> bool {
-        self.end.is_none() && self.at == self.expected.len()
+    fn matched_all(&mut self) -> bool {
+        self.end.is_none() && self.expected.is_at_end()
     }
 }
 
@@ -447,14 +491,16 @@ impl Write for ComparingWriter<'_, '_> {
         if self.end.is_some() {
             return Err(io::Error::other("the comparing writer has ended"));
         }
-        let next = self
-            .expected
-            .get(self.at..self.at.saturating_add(buffer.len()));
-        if next != Some(buffer) {
-            self.end = Some(CompareEnd::Differs);
-            return Err(io::Error::other("the second encode differs from the first"));
+        let mut rest = buffer;
+        while !rest.is_empty() {
+            let expected = self.expected.take(rest.len());
+            let (now, later) = rest.split_at(expected.len());
+            if expected.is_empty() || now != expected {
+                self.end = Some(CompareEnd::Differs);
+                return Err(io::Error::other("the second encode differs from the first"));
+            }
+            rest = later;
         }
-        self.at += buffer.len();
         let added = u64::try_from(buffer.len()).unwrap_or(u64::MAX);
         match self.steps.step(added) {
             EndPathStep::Continue => Ok(buffer.len()),
@@ -475,15 +521,15 @@ impl Write for ComparingWriter<'_, '_> {
 /// and each read adds its bytes to the work of the run and reads its stop. A
 /// read that meets a stop fails, and the reader reads no more.
 pub(crate) struct EndPathReader<'a, 's> {
-    bytes: &'a [u8],
+    bytes: BlockCursor<'a>,
     steps: &'s mut dyn EndPathSteps,
     stopped: Option<CancelCause>,
 }
 
 impl<'a, 's> EndPathReader<'a, 's> {
-    pub(crate) fn new(bytes: &'a [u8], steps: &'s mut dyn EndPathSteps) -> Self {
+    pub(crate) fn new(bytes: &'a ResultBlocks, steps: &'s mut dyn EndPathSteps) -> Self {
         Self {
-            bytes,
+            bytes: BlockCursor::new(bytes),
             steps,
             stopped: None,
         }
@@ -500,13 +546,12 @@ impl Read for EndPathReader<'_, '_> {
         if self.stopped.is_some() {
             return Err(io::Error::other("the end path was stopped"));
         }
-        let count = buffer.len().min(READ_BLOCK_BYTES).min(self.bytes.len());
+        let block = self.bytes.take(buffer.len().min(READ_BLOCK_BYTES));
+        let count = block.len();
         if count == 0 {
             return Ok(0);
         }
-        let (block, rest) = self.bytes.split_at(count);
         buffer[..count].copy_from_slice(block);
-        self.bytes = rest;
         let added = u64::try_from(count).unwrap_or(u64::MAX);
         match self.steps.step(added) {
             EndPathStep::Continue => Ok(count),
@@ -529,11 +574,11 @@ impl Read for EndPathReader<'_, '_> {
 pub(crate) fn encode_plain<T: PlainOutput>(
     value: &T,
     steps: &mut dyn EndPathSteps,
-    bound: u64,
-) -> Result<Vec<u8>, EndFailure> {
-    let mut writer = OutputWriter::new(steps, bound);
+    output: ResultBlocks,
+) -> Result<ResultBlocks, EndFailure> {
+    let mut writer = OutputWriter::new(steps, output);
     match to_json_writer_user_value(value, &mut writer) {
-        Ok(()) => Ok(writer.into_bytes()),
+        Ok(()) => Ok(writer.into_blocks()),
         Err(UserValueEncodeError::Rule(rule)) => Err(EndFailure::Refused(format!(
             "it breaks a rule of a stored value: {rule}"
         ))),
@@ -550,7 +595,7 @@ pub(crate) fn encode_plain<T: PlainOutput>(
 fn write_failure(end: Option<WriteEnd>, what: &str, error: &serde_json::Error) -> EndFailure {
     match end {
         Some(WriteEnd::Stopped { cause }) => EndFailure::Stopped { cause },
-        Some(WriteEnd::OverBound) => EndFailure::OverBound,
+        Some(WriteEnd::OverBound(over)) => EndFailure::OverBound(over),
         None => EndFailure::Refused(format!("{what}: {}", value_free_encode_text(error))),
     }
 }
@@ -570,21 +615,21 @@ pub(crate) fn decode_passes_on_this_thread() -> u64 {
 
 /// The text of a value that reads back as its type: the first encode, the
 /// rules of a stored value over its text, the decode with `T`, and the second
-/// encode compared byte for byte with the first. The text goes into one
-/// buffer, and the three passes after the first read or compare it in blocks:
-/// no second copy of the text exists.
+/// encode compared byte for byte with the first. The text goes into `output`
+/// (result blocks), and the three passes after the first read or compare it
+/// block by block: no second copy of the text exists.
 ///
 /// Errors: [`EndFailure`]; `Refused` has the texts of the return check of a
 /// body. Effects: the work and the stop of the run, through `steps`.
 pub(crate) fn encode_read_back_in_blocks<T>(
     value: &T,
     steps: &mut dyn EndPathSteps,
-    bound: u64,
-) -> Result<Vec<u8>, EndFailure>
+    output: ResultBlocks,
+) -> Result<ResultBlocks, EndFailure>
 where
     T: Serialize + DeserializeOwned,
 {
-    let first = encode_first(value, steps, bound)?;
+    let first = encode_first(value, steps, output)?;
     check_rules_in_blocks(&first, steps)?;
     #[cfg(test)]
     DECODE_PASSES.with(|passes| passes.set(passes.get() + 1));
@@ -593,7 +638,7 @@ where
     Ok(first)
 }
 
-/// The first encode of a value: one buffer, up to `bound` bytes, with the
+/// The first encode of a value: into `output`, up to its bound, with the
 /// work and the stop of each write.
 ///
 /// Errors: [`EndFailure`]. Effects: the work and the stop of the run, through
@@ -601,11 +646,11 @@ where
 pub(crate) fn encode_first<T: Serialize + ?Sized>(
     value: &T,
     steps: &mut dyn EndPathSteps,
-    bound: u64,
-) -> Result<Vec<u8>, EndFailure> {
-    let mut writer = OutputWriter::new(steps, bound);
+    output: ResultBlocks,
+) -> Result<ResultBlocks, EndFailure> {
+    let mut writer = OutputWriter::new(steps, output);
     match to_json_writer_strict(value, &mut writer) {
-        Ok(()) => Ok(writer.into_bytes()),
+        Ok(()) => Ok(writer.into_blocks()),
         Err(error) => Err(write_failure(
             writer.end(),
             "it does not encode as JSON",
@@ -615,7 +660,10 @@ pub(crate) fn encode_first<T: Serialize + ?Sized>(
 }
 
 /// The rules of a stored value over `first`, read in blocks.
-fn check_rules_in_blocks(first: &[u8], steps: &mut dyn EndPathSteps) -> Result<(), EndFailure> {
+fn check_rules_in_blocks(
+    first: &ResultBlocks,
+    steps: &mut dyn EndPathSteps,
+) -> Result<(), EndFailure> {
     let mut reader = EndPathReader::new(first, steps);
     let checked = check_json_reader_with(&mut reader, TextRule::UserValue);
     if let Some(cause) = reader.stopped() {
@@ -634,7 +682,7 @@ fn check_rules_in_blocks(first: &[u8], steps: &mut dyn EndPathSteps) -> Result<(
 
 /// `first` decoded as `T`, read in blocks.
 fn decode_in_blocks<T: DeserializeOwned>(
-    first: &[u8],
+    first: &ResultBlocks,
     steps: &mut dyn EndPathSteps,
 ) -> Result<T, EndFailure> {
     let mut reader = EndPathReader::new(first, steps);
@@ -656,7 +704,7 @@ const READ_BACK_DIFFERS: &str = "it does not read back as its type: the value re
 /// `decoded` written again, compared with `first` as it is written.
 fn compare_encode_in_blocks<T: Serialize>(
     decoded: &T,
-    first: &[u8],
+    first: &ResultBlocks,
     steps: &mut dyn EndPathSteps,
 ) -> Result<(), EndFailure> {
     let mut writer = ComparingWriter::new(first, steps);

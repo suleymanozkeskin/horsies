@@ -2,7 +2,7 @@
 // stop request of spawned work, and the start hook runner, which the core calls with the index of each start hook.
 //
 // - `runBody`: find the implementation, enter the run in the run table, run the body through the adapter, then settle
-//   the run: `settleBodyValue` with the stored text, or `settleBodyError` with the core's task error. An `err` code
+//   the run: `settleBodyValue` with the stored text, `settleBodyBlocks` when the pieces of the text went to the core as the walk wrote them, or `settleBodyError` with the core's task error. An `err` code
 //   that the core refuses is stored as `RETURN_TYPE_MISMATCH` (`refusedCodeParts`).
 // - `cancelRun` and `stopWork` abort the signals of the run table; `cancelRun` also reaches the body observation of the
 //   run (its `cancelled`), so the observer can end the run's span at the core's decision.
@@ -51,6 +51,7 @@ export const CHILD_KIND_HOOK_NAME = "horsies: the kind of the child";
 export interface ServeNative extends RunNative, EndPathNative {
   settleBodyValue(runKey: bigint, json: string): BodySettle;
   settleBodyError(runKey: bigint, error: NativeTaskError): BodySettle;
+  settleBodyBlocks(runKey: bigint): BodySettle;
   buildTaskError(parts: TaskErrorParts): TaskErrorBuild;
 }
 
@@ -238,6 +239,11 @@ export function settleRun(serve: ChildServe, runKey: bigint, taskName: string, o
       case "value":
         // The copy of the stored text into the core is work of the library: the loop watch does not charge it.
         settledOnce(serve.marks.endPath(() => serve.native.settleBodyValue(runKey, outcome.json)));
+
+        return;
+      case "blocks":
+        // The text is in the run's blocks in the core already: the settle copies nothing.
+        settledOnce(serve.native.settleBodyBlocks(runKey));
 
         return;
       case "error":

@@ -6,8 +6,9 @@
 //! `run::refusal_end`.
 
 use super::run::{refusal_end, result_end};
+use crate::core::task::fn_trait::RawTaskResult;
 use crate::core::task::result::{read_task_result_text, TaskResultText};
-use crate::core::TaskResult;
+use crate::core::task::ResultBlocks;
 use crate::events::AttemptStart;
 use crate::stored_form_vectors::error_data::{vector, ErrorVector};
 use crate::stored_form_vectors::result_envelope::form;
@@ -23,9 +24,11 @@ fn the_child_host_writes_each_envelope_text() {
     for vector in form().vectors {
         let name = vector.name.as_str();
         let body_result = match &vector.err {
-            Some(notation) => TaskResult::Err(task_error_of(name, notation, None)),
+            Some(notation) => RawTaskResult::Err(task_error_of(name, notation, None)),
             None => match read_task_result_text(&vector.text) {
-                Ok(TaskResultText::Ok(raw)) => TaskResult::Ok(raw.get().as_bytes().to_vec()),
+                Ok(TaskResultText::Ok(raw)) => {
+                    RawTaskResult::Ok(ResultBlocks::from_vec(raw.get().as_bytes().to_vec()))
+                }
                 other => panic!("{name}: Python's ok envelope does not read: {other:?}"),
             },
         };
@@ -68,9 +71,11 @@ fn the_frame_bytes_from_blocks_equal_the_bytes_from_the_stored_text() {
     for vector in form().vectors {
         let name = vector.name.as_str();
         let body_result = match &vector.err {
-            Some(notation) => TaskResult::Err(task_error_of(name, notation, None)),
+            Some(notation) => RawTaskResult::Err(task_error_of(name, notation, None)),
             None => match read_task_result_text(&vector.text) {
-                Ok(TaskResultText::Ok(raw)) => TaskResult::Ok(raw.get().as_bytes().to_vec()),
+                Ok(TaskResultText::Ok(raw)) => {
+                    RawTaskResult::Ok(ResultBlocks::from_vec(raw.get().as_bytes().to_vec()))
+                }
                 other => panic!("{name}: Python's ok envelope does not read: {other:?}"),
             },
         };

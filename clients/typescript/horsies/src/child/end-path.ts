@@ -4,24 +4,23 @@
 // 1. The latch (`EndPathPort.latch`): the core decides in one step between the return and a stop that came first. A
 //    stop that came first (`alreadyStopped`) means no walk: what the body returned is dropped, as today.
 // 2. Each slice is one call of the walker, inside one end-path bracket of the loop marks, closed before the loop turns
-//    (a bracket that is open at a turn ends the child as a defect). After the slice: its text goes to the pieces of the
-//    result (a result over the bound stops here), and its work goes to the core with one `endPathWork` call, which
-//    also reads the run's stop. Then the loop turns once (`EndPathPort.turn`), and the next slice starts.
-// 3. A stop (an operator cancel, a lost claim) ends the walk at the next slice: nothing more is written, and the
-//    pieces are dropped.
+//    (a bracket that is open at a turn ends the child as a defect). After the slice: its text goes to the result
+//    blocks of the core in pieces of at most `END_SLICE_BYTES` bytes, one copy for each piece, in the same bracket
+//    (a result over the bound of a frame body stops here: the core keeps nothing and ends the run with its own error),
+//    and its work goes to the core with one `endPathWork` call, which also reads the run's stop. Then the loop turns
+//    once (`EndPathPort.turn`), and the next slice starts.
+// 3. A stop (an operator cancel, a lost claim) ends the walk at the next slice: nothing more is written, and the run
+//    settles with another outcome, which drops the pieces.
 //
-// The pieces of the result stay in this child until the core takes text in pieces; `walkInSlices` joins them for the
-// settle call of today. The walk, the bound and the work count do not depend on that.
+// The text of the result is never joined in JavaScript: the pieces are the only copies of it that this child makes.
 //
 // A run whose end path does not go through the core's latch (a blocking run on the main thread, a test run, a seat
 // isolate) uses the `whole` host: one bracket around the whole encode and read-back, as before.
 
-import type { JsonText } from "../codec/json-text.ts";
-import { writtenTextOf } from "../codec/writer.ts";
-import { ResultPieces } from "../codec/end-path-pieces.ts";
-import { SliceBuffer } from "../codec/slice-buffer.ts";
+import { splitPieces } from "../codec/end-path-pieces.ts";
+import { SliceBuffer, type TakenSlice } from "../codec/slice-buffer.ts";
 import { walkResult, type WalkRefused } from "../codec/end-path-writer.ts";
-import type { BodyReturnedRecord, EndPathStepRecord } from "../native/child/addon.ts";
+import type { BodyReturnedRecord, EndPathStepRecord, ResultAppend } from "../native/child/addon.ts";
 import type { Kind } from "../wire/kinds.ts";
 import { ClientDefect } from "../thrown-errors.ts";
 import type { LoopMarks } from "./run-table.ts";
@@ -29,8 +28,8 @@ import type { CancelCause } from "./runtime.ts";
 
 /** The answer of the latch, as the adapter uses it. */
 export type EndPathLatch =
-  /** The body returned first; the result text has `resultBytesBound` bytes at most. */
-  | { readonly kind: "latched"; readonly resultBytesBound: number }
+  /** The body returned first. */
+  | { readonly kind: "latched" }
   /** A stop came first with `cause`: no walk. */
   | { readonly kind: "alreadyStopped"; readonly cause: CancelCause }
   /** The run's end path does not go through the latch of the core: the `whole` host handles it. */
@@ -39,9 +38,14 @@ export type EndPathLatch =
 /** What one slice of work found. */
 export type EndPathProgress = { readonly kind: "continue" } | { readonly kind: "stopped"; readonly cause: CancelCause };
 
-/** The calls that the sliced end path makes: the latch, the work of a slice, and the turn of the loop. */
+/** What the append of one piece of the result text found. */
+export type EndPathAppend = { readonly kind: "appended" } | { readonly kind: "overBound" };
+
+/** The calls that the sliced end path makes: the latch, a piece of the result text, the work of a slice, and the turn. */
 export interface EndPathPort {
   latch(): EndPathLatch;
+  /** Append one piece of the result text, of at most `END_SLICE_BYTES` bytes, to the run's result blocks. */
+  append(piece: string): EndPathAppend;
   work(units: number): EndPathProgress;
   turn(): Promise<void>;
 }
@@ -58,6 +62,7 @@ export const WHOLE_END_PATH: EndPathHost = Object.freeze({ kind: "whole" });
 export interface EndPathNative {
   bodyReturned(runKey: bigint): BodyReturnedRecord;
   endPathWork(runKey: bigint, work: number): EndPathStepRecord;
+  appendResultPiece(runKey: bigint, text: string): ResultAppend;
 }
 
 /** One turn of the loop: a macrotask. */
@@ -74,7 +79,7 @@ export function addonEndPathPort(native: EndPathNative, runKey: bigint, turn: ()
 
       switch (answer.kind) {
         case "latched":
-          return { kind: "latched", resultBytesBound: answer.resultBytesBound };
+          return { kind: "latched" };
         case "alreadyStopped":
           return { kind: "alreadyStopped", cause: answer.cause };
         case "notAnAsyncRun":
@@ -85,6 +90,24 @@ export function addonEndPathPort(native: EndPathNative, runKey: bigint, turn: ()
           const unexpected: never = answer;
 
           throw new TypeError(`bodyReturned: an answer outside its type: ${String(unexpected)}`);
+        }
+      }
+    },
+    append: (piece) => {
+      const answer = native.appendResultPiece(runKey, piece);
+
+      switch (answer) {
+        case "appended":
+          return { kind: "appended" };
+        case "overBound":
+          return { kind: "overBound" };
+        case "notAnAsyncRun":
+        case "unknownRun":
+          throw new ClientDefect({ subject: "appendResultPiece", rule: `the core answers ${answer} to a piece of a latched end path` });
+        default: {
+          const unexpected: never = answer;
+
+          throw new TypeError(`appendResultPiece: an answer outside its type: ${String(unexpected)}`);
         }
       }
     },
@@ -110,9 +133,12 @@ export function addonEndPathPort(native: EndPathNative, runKey: bigint, turn: ()
   };
 }
 
-/** How the walk of a result in slices ended. */
+/**
+ * How the walk of a result in slices ended. After `written` and after `overBound` the run settles with its result
+ * blocks (`settleBodyBlocks`): the core holds the text, or the over-bound ending of it.
+ */
 export type SlicedEnd =
-  | { readonly kind: "written"; readonly text: JsonText }
+  | { readonly kind: "written" }
   | { readonly kind: "refused"; readonly refused: WalkRefused }
   | { readonly kind: "overBound" }
   | { readonly kind: "stopped"; readonly cause: CancelCause };
@@ -123,8 +149,6 @@ export type SlicedWalk = {
   readonly port: EndPathPort;
   readonly kind: Kind;
   readonly value: unknown;
-  /** The most bytes of text that the result may have. */
-  readonly bound: number;
 };
 
 /**
@@ -134,34 +158,63 @@ export type SlicedWalk = {
  */
 export async function walkInSlices(walk: SlicedWalk): Promise<SlicedEnd> {
   const buffer = new SliceBuffer();
-  const pieces = new ResultPieces(walk.bound);
   const steps = walkResult(walk.kind, walk.value, buffer);
 
   for (;;) {
-    // One bracket per slice: it closes when `next` returns, before the loop turns.
-    const step = walk.marks.endPath(() => steps.next());
-    const slice = buffer.take();
+    // One bracket per slice: the step of the walker and the copy of its text into the core. It closes before the loop
+    // turns.
+    const done = walk.marks.endPath(() => sliceDone(walk.port, steps, buffer));
 
-    if (step.done && !step.value.ok) {
-      walk.port.work(slice.work);
+    if (done.step.done && !done.step.value.ok) {
+      walk.port.work(done.slice.work);
 
-      return { kind: "refused", refused: step.value.error };
+      return { kind: "refused", refused: done.step.value.error };
     }
 
-    if (slice.text.length > 0 && pieces.append(slice.text).kind === "overBound") {
+    if (done.append.kind === "overBound") {
       return { kind: "overBound" };
     }
 
-    const progress = walk.port.work(slice.work);
+    const progress = walk.port.work(done.slice.work);
 
     if (progress.kind === "stopped") {
       return { kind: "stopped", cause: progress.cause };
     }
 
-    if (step.done) {
-      return { kind: "written", text: writtenTextOf(pieces.pieces) };
+    if (done.step.done) {
+      return { kind: "written" };
     }
 
     await walk.port.turn();
   }
+}
+
+/** The result of one slice of the walk: the step of the walker, its text and work, and the copy of the text. */
+type SliceDone = {
+  readonly step: ReturnType<ReturnType<typeof walkResult>["next"]>;
+  readonly slice: TakenSlice;
+  readonly append: EndPathAppend;
+};
+
+/**
+ * Run one step of the walker, take the slice that it wrote, and append the slice's text to the result blocks of the
+ * core in pieces of at most `END_SLICE_BYTES` bytes with no surrogate pair cut. A refused walk appends nothing. Stops at
+ * the first piece that the core keeps out. Effects: the buffer; the run's result blocks.
+ */
+function sliceDone(port: EndPathPort, steps: ReturnType<typeof walkResult>, buffer: SliceBuffer): SliceDone {
+  const step = steps.next();
+  const slice = buffer.take();
+  const refused = step.done === true && !step.value.ok;
+
+  if (refused || slice.text.length === 0) {
+    return { step, slice, append: { kind: "appended" } };
+  }
+
+  for (const piece of splitPieces(slice.text)) {
+    if (port.append(piece).kind === "overBound") {
+      return { step, slice, append: { kind: "overBound" } };
+    }
+  }
+
+  return { step, slice, append: { kind: "appended" } };
 }

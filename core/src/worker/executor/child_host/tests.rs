@@ -18,7 +18,9 @@ use super::seats::{
 };
 use super::*;
 use crate::core::task::error::{OperationalCode, TaskError};
+use crate::core::task::fn_trait::RawTaskResult;
 use crate::core::task::result::TaskResult;
+use crate::core::task::ResultBlocks;
 use crate::events::AttemptStart;
 use crate::process_exit::{ExitDrain, ProcessExit};
 use crate::test_support::allocator::{
@@ -118,7 +120,7 @@ fn envelope_of(end: RunEnd) -> String {
 fn a_value_becomes_the_ok_envelope_with_its_text_kept() {
     let envelope = envelope_of(result_end(
         RESULT_TASK_NAME,
-        TaskResult::Ok(br#"{"b":1,"a":2}"#.to_vec()),
+        RawTaskResult::Ok(ResultBlocks::from_vec(br#"{"b":1,"a":2}"#.to_vec())),
     ));
     // The form of Python 0.7.0 `dumps_json(encode_task_result(..))`.
     assert_eq!(
@@ -131,7 +133,7 @@ fn a_value_becomes_the_ok_envelope_with_its_text_kept() {
 fn a_value_that_is_not_json_is_a_serialization_error() {
     let envelope = envelope_of(result_end(
         RESULT_TASK_NAME,
-        TaskResult::Ok(b"{not json".to_vec()),
+        RawTaskResult::Ok(ResultBlocks::from_vec(b"{not json".to_vec())),
     ));
     let parsed: TaskResult<serde_json::Value> = serde_json::from_str(&envelope).unwrap();
     match parsed {
@@ -157,7 +159,10 @@ fn result_end_copies_no_byte_of_the_result() {
     let before = held_bytes_of_this_thread();
     start_peak_of_this_thread();
 
-    let end = result_end(RESULT_TASK_NAME, TaskResult::Ok(returned));
+    let end = result_end(
+        RESULT_TASK_NAME,
+        RawTaskResult::Ok(ResultBlocks::from_vec(returned)),
+    );
 
     let peak = peak_bytes_of_this_thread() - before;
     let kept = held_bytes_of_this_thread() - before;
@@ -184,7 +189,9 @@ fn result_end_copies_no_byte_of_the_result() {
 fn the_white_space_around_a_returned_value_is_not_in_its_envelope() {
     let envelope = envelope_of(result_end(
         RESULT_TASK_NAME,
-        TaskResult::Ok(b" \n\t{\"b\": 1, \"a\": 2}\r\n ".to_vec()),
+        RawTaskResult::Ok(ResultBlocks::from_vec(
+            b" \n\t{\"b\": 1, \"a\": 2}\r\n ".to_vec(),
+        )),
     ));
     assert_eq!(
         envelope,
@@ -200,7 +207,7 @@ fn a_result_above_the_frame_bound_is_a_serialization_error_with_result_bytes_abo
     let above = usize::try_from(MAX_BODY_BYTES).expect("the bound fits the address space") + 1;
     let envelope = envelope_of(result_end(
         RESULT_TASK_NAME,
-        TaskResult::Ok(vec![0_u8; above]),
+        RawTaskResult::Ok(ResultBlocks::from_vec(vec![0_u8; above])),
     ));
     let parsed: TaskResult<serde_json::Value> = serde_json::from_str(&envelope).unwrap();
     match parsed {
@@ -220,10 +227,39 @@ fn a_result_above_the_frame_bound_is_a_serialization_error_with_result_bytes_abo
     }
 }
 
+/// A body that ended its output at the bound ([`RawTaskResult::OverBound`])
+/// ends the run with the same error as a result that is read to be above it:
+/// the task name comes from the host.
+#[test]
+fn an_over_bound_outcome_is_a_serialization_error_with_the_task_name_of_the_host() {
+    let mut output = ResultBlocks::with_bound(4);
+    let over = output.append(b"12345").unwrap_err();
+    let envelope = envelope_of(result_end(RESULT_TASK_NAME, RawTaskResult::OverBound(over)));
+    let parsed: TaskResult<serde_json::Value> = serde_json::from_str(&envelope).unwrap();
+    match parsed {
+        TaskResult::Err(error) => {
+            assert_eq!(error.error_code.to_string(), "WORKER_SERIALIZATION_ERROR");
+            let data: serde_json::Value = error
+                .data
+                .expect("the error names the bound")
+                .decode()
+                .unwrap();
+            assert_eq!(
+                data,
+                serde_json::json!({
+                    "task_name": RESULT_TASK_NAME,
+                    "result_bytes_above": MAX_BODY_BYTES,
+                })
+            );
+        }
+        TaskResult::Ok(_) => panic!("expected an error envelope"),
+    }
+}
+
 #[test]
 fn a_task_error_becomes_the_error_envelope() {
     let error = TaskError::built_in(OperationalCode::TaskException, "boom");
-    let envelope = envelope_of(result_end(RESULT_TASK_NAME, TaskResult::Err(error)));
+    let envelope = envelope_of(result_end(RESULT_TASK_NAME, RawTaskResult::Err(error)));
     assert!(
         envelope.starts_with(r#"{"__h_task_result__":true,"ok":null,"err":{"#),
         "{envelope}"

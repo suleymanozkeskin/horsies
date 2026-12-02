@@ -67,7 +67,7 @@ macro_rules! async_task_fn {
                             $crate::__horsies_end_output!(),
                         ),
                         ::std::result::Result::Err(refused) => {
-                            $crate::__private::TaskResult::Err(refused)
+                            $crate::__private::RawTaskResult::Err(refused)
                         }
                     }
                 })
@@ -115,7 +115,7 @@ macro_rules! blocking_task_fn {
                         $crate::__horsies_end_output!(),
                     ),
                     ::std::result::Result::Err(refused) => {
-                        $crate::__private::TaskResult::Err(refused)
+                        $crate::__private::RawTaskResult::Err(refused)
                     }
                 }
             }
@@ -177,7 +177,7 @@ mod tests {
         let RegisteredTask::Async { task, metadata } = crate::async_task_fn!(add, AddInput) else {
             panic!("async_task_fn! built a blocking task");
         };
-        match task.execute(&input(2, 3)).await {
+        match crate::task::end_path::plain_result(task.execute(&input(2, 3)).await) {
             TaskResult::Ok(bytes) => assert_eq!(bytes, b"5"),
             TaskResult::Err(error) => panic!("the task failed: {error}"),
         }
@@ -191,7 +191,7 @@ mod tests {
         else {
             panic!("blocking_task_fn! built an async task");
         };
-        match task.execute(&input(2, 3)) {
+        match crate::task::end_path::plain_result(task.execute(&input(2, 3))) {
             TaskResult::Ok(bytes) => assert_eq!(bytes, b"6"),
             TaskResult::Err(error) => panic!("the task failed: {error}"),
         }
@@ -205,7 +205,7 @@ mod tests {
         let RegisteredTask::Async { task, .. } = task else {
             panic!("async_task_fn! built a blocking task");
         };
-        match task.execute(br#"{"a": 1}"#).await {
+        match crate::task::end_path::plain_result(task.execute(br#"{"a": 1}"#).await) {
             TaskResult::Ok(_) => panic!("the body ran with an input of another type"),
             TaskResult::Err(error) => assert_eq!(error.error_code, worker_serialization_error()),
         }

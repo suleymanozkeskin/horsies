@@ -46,7 +46,7 @@ use crate::core::registry::task::TaskRegistry;
 use crate::core::task::fn_trait::{
     AsyncTaskFn, BlockingTaskFn, RawTaskResult, RegisteredTask, TaskMetadata,
 };
-use crate::core::task::result::TaskResult;
+use crate::core::task::ResultBlocks;
 use crate::events::{AttemptNumber, AttemptStart, QueueName, RunTrace};
 use crate::process_exit::ProcessExit;
 use crate::test_support::migrated_pool;
@@ -134,7 +134,7 @@ impl BodyLog {
 }
 
 pub(super) fn returns_one() -> RawTaskResult {
-    TaskResult::Ok(b"1".to_vec())
+    RawTaskResult::Ok(ResultBlocks::from_vec(b"1".to_vec()))
 }
 
 /// An async body that waits for the cancel signal of its run, notes its

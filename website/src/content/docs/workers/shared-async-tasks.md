@@ -133,6 +133,8 @@ Each code retries only when `retry_for` names it: a neighbour is not retried for
 
 The block limit is 7.4 times the longest common burst of CPU work measured on one call: 674 ms for a backtracking `re.findall` over 10 MB of text. A full garbage collection of about one million objects took 258 ms, and `json.loads` of 10 MB took 118 ms. During a block no timer of the loop runs, so each deadline in the child can be late by up to the block limit. The encode of a returned result does not count toward the block limit. It runs on the loop, so it can also delay each deadline in the child: by about 5.6 ns per result byte on an idle CPU, more under load, plus a cost per value. For large results, use `ISOLATED`.
 
+A TypeScript child writes the result in slices. A deadline in the child is late by at most one slice, or by one value of a large unit, and the loop turns between two slices. The text of the result goes to the core in pieces of at most 1 MiB as the slices are written, and the child never joins it into one string. See [Rules of `SHARED_ASYNC`](/horsies/typescript/tasks/defining-tasks/#execution-class).
+
 ## Rules for Task Authors
 
 **Let `CancelledError` propagate.** The deadline and an operator cancel both send it. Catch it only to clean up, then raise it again. A task that catches its cancel to go on working needs the second cancel, and closes its child. A task that ignores every cancel is stuck: its child is killed when every task left in it is stuck. `anyio` shielded scopes (`CancelScope(shield=True)`) protect only against cancels of other `anyio` scopes, not against `Task.cancel()`: the cancel of the worker can cut such a section.
@@ -141,7 +143,7 @@ The block limit is 7.4 times the longest common burst of CPU work measured on on
 
 **Open long-lived clients in the start hook.** A client that a task opens on first use carries the mark of that task: its background work counts as the work of that task. The child cancels that work `cancel_grace_ms` after the task returns and is replaced, so each task that opens the client costs one child restart (see [A Return That Leaves Work](#a-return-that-leaves-work)). Open it in `on_shared_async_child_start` (see [Keep a client for the life of the child](#keep-a-client-for-the-life-of-the-child)).
 
-**Do not block the event loop.** A call that blocks it, such as `time.sleep()`, a sync HTTP or database client, or long CPU work, stops every task of the child for that time. A block of 5 seconds kills the child. The encode of the returned result is horsies' work and does not count toward the block limit, whatever its size.
+**Do not block the event loop.** A call that blocks it, such as `time.sleep()`, a sync HTTP or database client, or long CPU work, stops every task of the child for that time. A block of 5 seconds kills the child. The encode of the returned result is horsies' work and does not count toward the block limit, whatever its size. In a TypeScript child, a `conversion`, a `checked` rule or a default function of the result kind is task code: its time counts, also while it runs inside the encode.
 
 The Python example is in [Things to Avoid](/horsies/tasks/defining-tasks/#things-to-avoid) of Defining Tasks.
 

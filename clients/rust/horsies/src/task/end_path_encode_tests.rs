@@ -11,13 +11,15 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use horsies_core::core::task::{RawTaskResult, ResultBlocks, ResultOverBound};
 use horsies_core::events::{AttemptNumber, MaxRetries};
 use horsies_core::{
     CancelCause, EndPathStep, OutcomeCode, TaskResult, TestRunCancel, TestRunFacts,
 };
 use serde::{Deserialize, Serialize, Serializer};
 
-use super::body::{encode_output, StoredTaskError};
+use super::body::encode_output;
+use super::end_path::plain_result;
 use super::end_path::{
     async_end_path, blocking_end_path, decode_passes_on_this_thread, encode_first, encode_plain,
     encode_read_back_in_blocks, EncodePlainOutput, EncodeReadBackOutput, EndFailure, EndPath,
@@ -67,7 +69,10 @@ fn serialization_code() -> horsies_core::TaskErrorCode {
     horsies_core::TaskErrorCode::from(horsies_core::OperationalCode::WorkerSerializationError)
 }
 
-const BOUND: u64 = horsies_core::frame_protocol::MAX_BODY_BYTES;
+/// The bytes of an encode, in one `Vec`.
+fn bytes_of(encoded: Result<ResultBlocks, EndFailure>) -> Result<Vec<u8>, EndFailure> {
+    encoded.map(ResultBlocks::into_vec)
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Row {
@@ -266,7 +271,7 @@ mod selection {
         }));
         let input = serde_json::to_vec(&plain_attribute::Input { a: 4 }).unwrap();
         let before = decode_passes_on_this_thread();
-        match plain.execute(&input).await {
+        match plain_result(plain.execute(&input).await) {
             TaskResult::Ok(bytes) => assert_eq!(bytes, b"[4]"),
             TaskResult::Err(error) => panic!("the task failed: {error}"),
         }
@@ -322,7 +327,7 @@ mod selection {
                 dropped: 2,
             }),
         ] {
-            match result {
+            match plain_result(result) {
                 TaskResult::Ok(_) => panic!("a value that does not read back was encoded"),
                 TaskResult::Err(error) => assert_eq!(error.error_code, serialization_code()),
             }
@@ -336,7 +341,11 @@ mod rules_while_writing {
     fn plain_text<T: super::super::end_path::PlainOutput>(
         value: &T,
     ) -> Result<Vec<u8>, EndFailure> {
-        encode_plain(value, &mut ScriptedSteps::counting(), BOUND)
+        bytes_of(encode_plain(
+            value,
+            &mut ScriptedSteps::counting(),
+            ResultBlocks::new(),
+        ))
     }
 
     #[test]
@@ -373,7 +382,9 @@ mod rules_while_writing {
         let value = vec![Some(1.5_f64), None, Some(1e16), Some(-0.0)];
         let plain = plain_text(&value).unwrap();
         let read_back =
-            encode_read_back_in_blocks(&value, &mut ScriptedSteps::counting(), BOUND).unwrap();
+            encode_read_back_in_blocks(&value, &mut ScriptedSteps::counting(), ResultBlocks::new())
+                .unwrap()
+                .into_vec();
         assert_eq!(plain, read_back);
         assert_eq!(plain, b"[1.5,null,1e+16,-0.0]");
     }
@@ -412,8 +423,11 @@ mod bound_and_work {
             seen: &seen,
         };
         let mut steps = ScriptedSteps::counting();
-        let outcome = encode_first(&value, &mut steps, 100);
-        assert_eq!(outcome, Err(EndFailure::OverBound));
+        let outcome = encode_first(&value, &mut steps, ResultBlocks::with_bound(100));
+        assert!(
+            matches!(outcome, Err(EndFailure::OverBound(_))),
+            "{outcome:?}"
+        );
         // Each element is `1,`: two bytes.
         assert!(
             seen.load(Ordering::Relaxed) <= 100,
@@ -423,12 +437,14 @@ mod bound_and_work {
         assert!(steps.work <= 100);
     }
 
+    /// An encode that ended at the bound is the over-bound outcome of the
+    /// result, with no error text and no task name: the core writes the error.
     #[test]
-    fn the_over_bound_error_is_a_serialization_error_with_the_bound() {
-        let error: StoredTaskError = super::super::body::over_bound_error::<Vec<u8>>();
-        assert_eq!(error.error_code, serialization_code());
-        let data: serde_json::Value = error.data.as_ref().unwrap().decode().unwrap();
-        assert_eq!(data["result_bytes_above"], BOUND);
+    fn an_encode_ended_at_the_bound_is_the_over_bound_outcome() {
+        let mut blocks = ResultBlocks::with_bound(2);
+        let over: ResultOverBound = blocks.append(b"123").unwrap_err();
+        let result = super::super::end_path::failure_result::<Vec<u8>>(EndFailure::OverBound(over));
+        assert!(matches!(result, RawTaskResult::OverBound(ended) if ended == over));
     }
 
     /// A `Serialize` that computes and writes nothing adds no work: the
@@ -448,7 +464,7 @@ mod bound_and_work {
         }
 
         let mut steps = ScriptedSteps::counting();
-        let text = encode_first(&Spins, &mut steps, BOUND).unwrap();
+        let text = encode_first(&Spins, &mut steps, ResultBlocks::new()).unwrap();
         // The work is the bytes written (one), not the million turns of the
         // loop before them.
         assert_eq!(steps.work, u64::try_from(text.len()).unwrap());
@@ -466,12 +482,12 @@ mod bound_and_work {
             seen: &seen,
         };
         let mut counting = ScriptedSteps::counting();
-        let all = encode_first(&value, &mut counting, BOUND).unwrap();
+        let all = encode_first(&value, &mut counting, ResultBlocks::new()).unwrap();
         assert!(counting.calls >= u64::try_from(all.len()).unwrap() / 2);
 
         seen.store(0, Ordering::Relaxed);
         let mut stopping = ScriptedSteps::stopping_at(5);
-        let outcome = encode_first(&value, &mut stopping, BOUND);
+        let outcome = bytes_of(encode_first(&value, &mut stopping, ResultBlocks::new()));
         assert_eq!(
             outcome,
             Err(EndFailure::Stopped {
@@ -490,7 +506,7 @@ mod bound_and_work {
     fn each_pass_of_a_read_back_adds_the_length_of_the_text() {
         let value = rows(200_000);
         let mut steps = ScriptedSteps::counting();
-        let text = encode_read_back_in_blocks(&value, &mut steps, BOUND).unwrap();
+        let text = encode_read_back_in_blocks(&value, &mut steps, ResultBlocks::new()).unwrap();
         let length = u64::try_from(text.len()).unwrap();
         // The encode, the rule check, the decode and the compare.
         assert_eq!(steps.work, 4 * length);
@@ -506,14 +522,18 @@ mod bound_and_work {
             count: 1,
         };
         let mut counting = ScriptedSteps::counting();
-        let text = encode_read_back_in_blocks(&value, &mut counting, BOUND).unwrap();
+        let text = encode_read_back_in_blocks(&value, &mut counting, ResultBlocks::new()).unwrap();
         let length = u64::try_from(text.len()).unwrap();
         let block = u64::try_from(READ_BLOCK_BYTES).unwrap();
         for pass in 0..4_u64 {
             let stop_at = pass * length + 1;
             let mut steps = ScriptedSteps::stopping_at(stop_at);
             let before = decode_passes_on_this_thread();
-            let outcome = encode_read_back_in_blocks(&value, &mut steps, BOUND);
+            let outcome = bytes_of(encode_read_back_in_blocks(
+                &value,
+                &mut steps,
+                ResultBlocks::new(),
+            ));
             assert_eq!(
                 outcome,
                 Err(EndFailure::Stopped {
@@ -582,7 +602,7 @@ mod latch {
                 },
             )
             .await;
-            match result {
+            match plain_result(result) {
                 TaskResult::Err(error) => assert_eq!(error.error_code, cancelled_code()),
                 TaskResult::Ok(_) => panic!("a stopped run encoded its result"),
             }
@@ -597,7 +617,7 @@ mod latch {
                     })
                 },
             );
-            assert!(matches!(result, TaskResult::Err(_)));
+            assert!(matches!(plain_result(result), TaskResult::Err(_)));
             assert_eq!(ENCODES.load(Ordering::Relaxed), before, "{cause:?}");
         }
     }
@@ -612,14 +632,14 @@ mod latch {
             })
         })
         .await;
-        assert!(matches!(result, TaskResult::Ok(ref bytes) if bytes == b"7"));
+        assert!(matches!(plain_result(result), TaskResult::Ok(ref bytes) if bytes == b"7"));
         let result =
             horsies_core::with_test_blocking_run_scope(facts(TestRunCancel::NotRequested), || {
                 blocking_end_path::<_, Infallible, _>(Ok(7_u8), |value, path| {
                     (&OutputProbe::new(value)).encode_end(path)
                 })
             });
-        assert!(matches!(result, TaskResult::Ok(ref bytes) if bytes == b"7"));
+        assert!(matches!(plain_result(result), TaskResult::Ok(ref bytes) if bytes == b"7"));
     }
 
     /// A returned error is the stored error, whether the latch answered or
@@ -636,9 +656,50 @@ mod latch {
             )
         })
         .await;
-        match result {
+        match plain_result(result) {
             TaskResult::Err(error) => assert_eq!(error.message.as_deref(), Some("failed")),
             TaskResult::Ok(_) => panic!("an error was encoded as a value"),
         }
+    }
+}
+
+mod memory {
+    use super::*;
+    use crate::test_allocator::{
+        held_bytes_of_this_thread, peak_bytes_of_this_thread, start_peak_of_this_thread,
+    };
+
+    /// The slack of the bookkeeping that the encode keeps besides its text.
+    const BOOKKEEPING_BYTES: isize = 64 * 1024;
+
+    /// A plain 64 MiB string is written into result blocks: the peak and the
+    /// bytes kept are the text and one block more than the value, not the
+    /// doubling of one buffer. The value (`V`) is built before the reading.
+    #[test]
+    fn a_64_mib_string_peaks_at_its_text_and_one_block() {
+        const TEXT_BYTES: usize = 64 << 20;
+        let value = "a".repeat(TEXT_BYTES);
+        let text_bytes = isize::try_from(TEXT_BYTES + 2).unwrap();
+        let before = held_bytes_of_this_thread();
+        start_peak_of_this_thread();
+
+        let result = (&OutputProbe::new(&value)).encode_end(EndPath::without_run());
+
+        let peak = peak_bytes_of_this_thread() - before;
+        let kept = held_bytes_of_this_thread() - before;
+        let RawTaskResult::Ok(blocks) = result else {
+            panic!("a 64 MiB string was not written: {result:?}");
+        };
+        assert_eq!(blocks.len(), TEXT_BYTES + 2);
+        let block = isize::try_from(blocks.block(0).unwrap().len()).unwrap();
+        assert!(blocks.block_count() > 1);
+        assert!(
+            peak <= text_bytes + block + BOOKKEEPING_BYTES,
+            "the peak was {peak} bytes for a text of {text_bytes} bytes and blocks of {block} bytes"
+        );
+        assert!(
+            kept <= text_bytes + block + BOOKKEEPING_BYTES,
+            "{kept} bytes were kept for a text of {text_bytes} bytes and blocks of {block} bytes"
+        );
     }
 }

@@ -5673,10 +5673,10 @@ mod tests {
         ) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
             Box::pin(async move {
                 match (self.0)(()).await {
-                    Ok(value) => TaskResult::Ok(
+                    Ok(value) => RawTaskResult::Ok(crate::core::task::ResultBlocks::from_vec(
                         serde_json::to_vec(&value).expect("a text value encodes as JSON"),
-                    ),
-                    Err(error) => TaskResult::Err(error),
+                    )),
+                    Err(error) => RawTaskResult::Err(error),
                 }
             })
         }
@@ -5704,7 +5704,11 @@ mod tests {
             &self,
             _args: &[u8],
         ) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
-            Box::pin(async { TaskResult::Ok(b"not-json".to_vec()) })
+            Box::pin(async {
+                RawTaskResult::Ok(crate::core::task::ResultBlocks::from_vec(
+                    b"not-json".to_vec(),
+                ))
+            })
         }
     }
 
