@@ -4143,6 +4143,16 @@ def encode_preload_frame(frame: PreloadReadyFrame | ChildForkedFrame | ForkFaile
     """Encode a preload frame: its bytes. Pure."""
 
 
+def write_child_frame(fd: int, frame: ReadyFrame | BootFailedFrame | ResultFrame | BodyReturnedFrame | LeftWorkEndedFrame | LeftWorkStuckFrame | SharedResultFrame | DeadlineFiredFrame | SecondCancelFrame | CancelFiredFrame | RunCancelledFrame | RunStuckFrame | LeftoverCancelFrame | LeftoverStuckFrame | LoopBlockedFrame | HandlerStatsFrame) -> Literal['WRITTEN', 'PARENT_GONE'] | FrameTooLarge:
+    """Write a child frame to the descriptor fd of the channel to the worker parent, with the GIL
+    released: 'WRITTEN', 'PARENT_GONE' when a write failed, or FrameTooLarge when the frame is
+    over a bound of the header (nothing is written then). fd must be an open, blocking
+    descriptor that the caller keeps open; the call never closes it. The text of a result is
+    written from the str that holds it: no copy of it is made. Raises ValueError for a negative
+    fd.
+    """
+
+
 def migration_sql_files() -> list[tuple[int, str, str]]:
     """Every SQL file of the migration chain as (migration version, file name, text), in run
     order. Starts nothing.

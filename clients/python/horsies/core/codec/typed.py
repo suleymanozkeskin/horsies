@@ -25,6 +25,7 @@ from typing import Any, Final, Literal, Union, assert_never, cast, get_args, get
 from pydantic import BaseModel, TypeAdapter, ValidationError
 from pydantic_core import PydanticSerializationError, to_json
 
+from horsies.core.codec.excluded_spans import NO_EXCLUDED_SPANS, ExcludedSpans
 from horsies.core.codec.json_io import dumps_json
 from horsies.core.codec.json_value import (
     MAX_JSON_DEPTH,
@@ -69,6 +70,7 @@ __all__ = [
     'encode_value',
     'lone_surrogate_text',
     'reportable_error',
+    'runs_user_code',
     'validate_omitted_default',
     'validate_task_result_envelope',
 ]
@@ -251,12 +253,39 @@ def _validated_and_dumped(
     value: object,
     expected_type: TypeAnnotation,
     location: tuple[str, ...],
+    spans: ExcludedSpans = NO_EXCLUDED_SPANS,
 ) -> tuple[object, Json]:
-    """The steps of `encode_value`. Returns the validated value and its wire form."""
-    _apply_json_value_fence(value, expected_type)
+    """The steps of `encode_value`. Returns the validated value and its wire form.
+
+    The validation and the dump can run task code (a validator, a
+    serializer). The fence and the scans are walks of horsies: they run
+    inside `spans.excluded()`, so the loop watchdog of a shared async child
+    does not charge them to the task."""
+    with spans.excluded():
+        _apply_json_value_fence(value, expected_type)
     adapter = _get_adapter(expected_type)
     validated = _validate_input(adapter, value, location)
     dumped_json = cast(Json, _dump(adapter, validated, 'json', location))
+    with spans.excluded():
+        _scan_dumped_wire(adapter, validated, dumped_json, expected_type, location)
+    return validated, dumped_json
+
+
+def _scan_dumped_wire(
+    adapter: TypeAdapter[Any],
+    validated: object,
+    dumped_json: Json,
+    expected_type: TypeAnnotation,
+    location: tuple[str, ...],
+) -> None:
+    """The scans of the wire form of a value: no non-finite float and no lone
+    surrogate (`_scan_wire_json`), and no reserved key. A second dump (mode
+    'python') runs only when a key holds U+FFFD, as `encode_value` says.
+
+    Raises:
+        StrictJsonError: as `encode_value`.
+        ValueValidationError: when the second dump fails, as `encode_value`.
+    """
     if _scan_wire_json(dumped_json, location):
         _ = _scan_wire_json(
             _dump(adapter, validated, 'python', location), location,
@@ -269,7 +298,6 @@ def _validated_and_dumped(
         _scan_task_error_user_fields(dumped_json)
     else:
         _scan_reserved_keys(dumped_json)
-    return validated, dumped_json
 
 
 @dataclass(frozen=True, slots=True)
@@ -318,6 +346,7 @@ def encode_and_read_back(
     expected_type: TypeAnnotation,
     *,
     location: tuple[str, ...] = (),
+    spans: ExcludedSpans = NO_EXCLUDED_SPANS,
 ) -> Result[ReadBack, ReadBackRefusal]:
     """Encode a value and prove that a reader gets it back.
 
@@ -329,17 +358,21 @@ def encode_and_read_back(
         value: The value at a boundary.
         expected_type: The declared type.
         location: Written in front of each failing location in the refusal text.
+        spans: The brackets of the work of horsies that no task code runs in
+            (`_validated_and_dumped`, `decode_value`).
 
     Returns:
         Ok with both forms, or Err with the refusal. The text holds no input
         value.
     """
     try:
-        validated, encoded = _validated_and_dumped(value, expected_type, location)
+        validated, encoded = _validated_and_dumped(
+            value, expected_type, location, spans,
+        )
     except (StrictJsonError, ValueValidationError) as refusal:
         return Err(EncodeRefused(refusal))
     try:
-        decoded = decode_value(encoded, expected_type, location=location)
+        decoded = decode_value(encoded, expected_type, location=location, spans=spans)
     except (StrictJsonError, ValueValidationError) as refusal:
         return Err(ReadBackRefused(refusal))
     if _holds_record(expected_type):
@@ -354,6 +387,7 @@ def encode_or_raise_on_refusal(
     expected_type: TypeAnnotation,
     *,
     location: tuple[str, ...] = (),
+    spans: ExcludedSpans = NO_EXCLUDED_SPANS,
 ) -> Json:
     """`encode_and_read_back` for a caller that catches the codec errors.
 
@@ -362,7 +396,7 @@ def encode_or_raise_on_refusal(
         ValueValidationError: as `encode_value`, or when a reader cannot get the
             value back.
     """
-    match encode_and_read_back(value, expected_type, location=location):
+    match encode_and_read_back(value, expected_type, location=location, spans=spans):
         case Ok(ok_value=read_back):
             return read_back.encoded
         case Err(err_value=refusal):
@@ -428,6 +462,120 @@ def _schema_holds_record(expected_type: TypeAnnotation) -> bool:
             return True
         stack.extend(
             value for key, value in node.items() if key not in SCHEMA_VALUE_KEYS
+        )
+    return False
+
+
+_runs_user_code_cache: dict[Any, bool] = {}
+
+LIBRARY_ONLY_SCHEMA_TYPES: Final = frozenset({
+    'none',
+    'bool',
+    'int',
+    'float',
+    'str',
+    'bytes',
+    'decimal',
+    'date',
+    'datetime',
+    'time',
+    'timedelta',
+    'uuid',
+    'url',
+    'multi-host-url',
+    'list',
+    'tuple',
+    'set',
+    'frozenset',
+    'dict',
+    'literal',
+    'nullable',
+    'union',
+    'tagged-union',
+    'definitions',
+    'definition-ref',
+    'model',
+    'model-fields',
+    'model-field',
+    'dataclass',
+    'dataclass-args',
+    'dataclass-field',
+    'default',
+})
+"""The node types of a core schema whose validation and dump run no task
+code. This is an allow list on purpose: a node type that is not on it (a
+function node, `any`, `is-instance`, `custom-error`, `chain`, an enum, which
+can define `_missing_`, a type that pydantic adds later) counts as task
+code, so a new type costs only the exclusion of its time, never a missed
+validator."""
+
+USER_CODE_NODE_KEYS: Final = frozenset({
+    'serialization',
+    'computed_fields',
+    'post_init',
+    'custom_init',
+    'default_factory',
+})
+"""A node with one of these keys set (`serialization`: a serializer of a field or
+a type; `post_init`, `custom_init`: a hook of the class; `default_factory`)
+runs task code, whatever its type."""
+
+
+def runs_user_code(expected_type: TypeAnnotation) -> bool:
+    """Whether the validation or the dump of a value of this type can run
+    task code: a validator or a serializer, a computed field, a hook of a
+    class, a default factory, or a node type that the library does not know.
+
+    Fails closed: it reads the core schema, and anything that is not on
+    `LIBRARY_ONLY_SCHEMA_TYPES` with no key of `USER_CODE_NODE_KEYS` set
+    counts as task code. A caller uses it to charge the time of the
+    validation to the task only when the task can have caused it. It reads
+    the core schema once per type.
+    """
+    try:
+        cached = _runs_user_code_cache.get(expected_type)
+    except TypeError:
+        return _schema_runs_user_code(expected_type)
+    if cached is None:
+        cached = _schema_runs_user_code(expected_type)
+        _runs_user_code_cache[expected_type] = cached
+    return cached
+
+
+def _node_runs_user_code(node: dict[str, object]) -> bool:
+    """Whether one schema node, a dict with a `type` text, runs task code."""
+    node_type = node['type']
+    if node_type not in LIBRARY_ONLY_SCHEMA_TYPES:
+        return True
+    if any(node.get(key) for key in USER_CODE_NODE_KEYS):
+        return True
+    return node_type == 'tagged-union' and not isinstance(
+        node.get('discriminator'), (str, list),
+    )
+
+
+def _schema_runs_user_code(expected_type: TypeAnnotation) -> bool:
+    """`runs_user_code` for one type, from its core schema."""
+    schema: object = _get_adapter(expected_type).core_schema
+    seen: set[int] = set()
+    stack: list[object] = [schema]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, (list, tuple)):
+            stack.extend(cast('list[object]', item))
+            continue
+        if not isinstance(item, dict):
+            continue
+        node = cast('dict[str, object]', item)
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        if isinstance(node.get('type'), str) and _node_runs_user_code(node):
+            return True
+        stack.extend(
+            value
+            for key, value in node.items()
+            if key not in SCHEMA_VALUE_KEYS
         )
     return False
 
@@ -570,6 +718,7 @@ def decode_value(
     expected_type: TypeAnnotation,
     *,
     location: tuple[str, ...] = (),
+    spans: ExcludedSpans = NO_EXCLUDED_SPANS,
 ) -> object:
     """Decode a JSON-shaped value into a typed Python value.
 
@@ -589,6 +738,10 @@ def decode_value(
         expected_type: The declared type.
         location: Written in front of each failing location in the
             refusal text, for example the kwarg name.
+        spans: The brackets of the walks and the text of horsies in the
+            decode, which no task code runs in: the reserved-key scan and the
+            JSON text of `json_value`. The validation itself can run a
+            validator, so it stays outside them.
 
     Returns:
         The decoded Python value.
@@ -599,18 +752,20 @@ def decode_value(
         ValueValidationError: when `json_value` doesn't satisfy
             `expected_type`. The text holds no input value.
     """
-    if _is_task_error_type(expected_type):
-        _scan_task_error_user_fields(json_value)
-    else:
-        _scan_reserved_keys(json_value)
+    with spans.excluded():
+        if _is_task_error_type(expected_type):
+            _scan_task_error_user_fields(json_value)
+        else:
+            _scan_reserved_keys(json_value)
     adapter = _get_adapter(expected_type)
-    return _validate_wire(adapter, json_value, location)
+    return _validate_wire(adapter, json_value, location, spans)
 
 
 def _validate_wire(
     adapter: TypeAdapter[Any],
     value: Json,
     location: tuple[str, ...],
+    spans: ExcludedSpans = NO_EXCLUDED_SPANS,
 ) -> object:
     """Read a wire value in strict mode.
 
@@ -618,7 +773,8 @@ def _validate_wire(
     int. Python strict mode refuses both, so the value goes through its text.
 
     A value too deep for pydantic's dump goes to `dumps_json`, which names the
-    cause.
+    cause. The text of the value is built inside `spans.excluded()`; the
+    validation of the text is not.
 
     Raises:
         StrictJsonError: on a lone surrogate.
@@ -626,18 +782,8 @@ def _validate_wire(
             nested deeper than `MAX_TYPED_JSON_DEPTH`. The text holds no input
             value.
     """
-    try:
-        text = to_json(value)
-    except PydanticSerializationError:
-        text = None
-    if text is None:
-        match dumps_json(value):
-            case Err(err_value=error):
-                raise StrictJsonError(_with_location(str(error), location))
-            case Ok(ok_value=written):
-                text = written
-            case _ as unreachable:
-                assert_never(unreachable)
+    with spans.excluded():
+        text = _wire_text(value, location)
     failure: StrictJsonError | ValueValidationError
     try:
         try:
@@ -656,6 +802,26 @@ def _validate_wire(
             lone_surrogate_text('a validation error', location),
         )
     raise failure
+
+
+def _wire_text(value: Json, location: tuple[str, ...]) -> str | bytes:
+    """The JSON text of a wire value, with `to_json`, or with `dumps_json`
+    when the value is too deep for it.
+
+    Raises:
+        StrictJsonError: `dumps_json` refuses the value.
+    """
+    try:
+        return to_json(value)
+    except PydanticSerializationError:
+        pass
+    match dumps_json(value):
+        case Err(err_value=error):
+            raise StrictJsonError(_with_location(str(error), location))
+        case Ok(ok_value=written):
+            return written
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 def _validate_input(
@@ -840,11 +1006,16 @@ def encode_task_result(
 def encode_returned_result(
     result: Result[Any, TaskError],
     ok_type: TypeAnnotation,
+    *,
+    spans: ExcludedSpans = NO_EXCLUDED_SPANS,
 ) -> dict[str, Json]:
     """Encode the return of a task body, and prove the ok value reads back.
 
     `encode_task_result` serves every other write, of a value that the library
     built or read. This one is the boundary for a value that task code built.
+
+    `spans` brackets the walks of horsies in the encode of an ok value
+    (`encode_and_read_back`). An error outcome has no bracket.
 
     Raises:
         StrictJsonError: as `encode_value`.
@@ -857,7 +1028,7 @@ def encode_returned_result(
         case Ok(ok_value=value):
             return {
                 _TASK_RESULT_ENVELOPE_KEY: True,
-                'ok': encode_or_raise_on_refusal(value, ok_type),
+                'ok': encode_or_raise_on_refusal(value, ok_type, spans=spans),
                 'err': None,
             }
 

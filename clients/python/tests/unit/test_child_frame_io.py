@@ -1,15 +1,19 @@
 """Frame reads and writes of a worker child on its socket to the parent: the
 reader of the version-2 child (``child_main.ParentFrameReader`` on
-``core.FrameReader``) and its frame writes (``_send_child_frame``)."""
+``core.FrameReader``) and its frame writes (``_send_child_frame``, and
+``write_child_frame``, which the writer thread of a shared child uses)."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import socket
 import struct
+import threading
+import tracemalloc
 import uuid
-from typing import Final, cast
+from typing import Final, NoReturn, cast
 
 import pytest
 
@@ -20,17 +24,22 @@ from horsies.core.worker.child_frames import (
     ParentFrame,
     ReadyFrame,
     ResultFrame,
+    RssMb,
     RssUnreadable,
+    SharedResultFrame,
     StartReported,
     encode_child_frame,
 )
 from horsies.core.worker.child_main import (
     BAD_PARENT_FRAME_EXIT_CODE,
     READ_CHUNK_BYTES,
+    PARENT_GONE_EXIT_CODE,
     ParentFrameReader,
     _send_child_frame,  # pyright: ignore[reportPrivateUsage]
+    write_child_frame,
 )
 from horsies.core.worker.run_return import ResultEnvelope
+from horsies.core.worker.shared_child import FrameWriter
 from tests.fixtures.core_frames import framed, run_meta
 from tests.fixtures.run_return import STARTED_AT
 
@@ -254,3 +263,158 @@ def test_a_large_child_frame_is_one_write() -> None:
 
     assert scripted.writes == [encode_child_frame(frame)]
     assert len(scripted.writes[0]) > READ_CHUNK_BYTES * 2
+
+
+class _Exited(Exception):
+    def __init__(self, code: int) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+def _read_until_eof(peer: socket.socket, received: list[bytes]) -> threading.Thread:
+    """A thread that appends what ``peer`` receives to ``received`` until the
+    end of the stream."""
+
+    def read() -> None:
+        while True:
+            part = peer.recv(1 << 20)
+            if not part:
+                return
+            received.append(part)
+
+    thread = threading.Thread(target=read, name='test-peer-reader')
+    thread.start()
+    return thread
+
+
+@pytest.mark.parametrize('chars', [0, 1, 3 * (1 << 20)])
+def test_write_child_frame_writes_the_bytes_that_encode_child_frame_gives(
+    chars: int,
+) -> None:
+    """A result frame whose body is larger than the socket buffer, and one
+    with an empty body, arrive byte for byte as ``encode_child_frame``
+    gives them."""
+    frame = SharedResultFrame(
+        dispatch=3,
+        task_id=_task_id(3),
+        end=ResultEnvelope('x' * chars),
+        started=StartReported(STARTED_AT),
+        rss=RssMb(1.0),
+    )
+    expected = encode_child_frame(frame)
+    here, there = socket.socketpair()
+    received: list[bytes] = []
+    reader = _read_until_eof(there, received)
+    try:
+        write_child_frame(here, frame)
+        here.shutdown(socket.SHUT_WR)
+        reader.join()
+    finally:
+        here.close()
+        there.close()
+
+    assert b''.join(received) == expected
+
+
+def test_write_child_frame_ends_the_child_when_the_parent_is_gone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def exit_now(code: int) -> NoReturn:
+        raise _Exited(code)
+
+    monkeypatch.setattr(child_main.os, '_exit', exit_now)
+    here, there = socket.socketpair()
+    there.close()
+    try:
+        with pytest.raises(_Exited) as exited:
+            write_child_frame(here, ReadyFrame(pid=1, rss=RssUnreadable()))
+    finally:
+        here.close()
+
+    assert exited.value.code == PARENT_GONE_EXIT_CODE
+
+
+LARGE_RESULT_BYTES: Final = 64 * (1 << 20)
+"""The size of the result of the test of the writer."""
+
+TICK_S: Final = 0.010
+"""The pause of the loop thread between two ticks."""
+
+MAX_TICK_GAP_S: Final = 0.050
+"""The longest gap between two ticks while the writer writes. A writer that
+holds the GIL for a copy of the result stalls the loop thread for that
+copy."""
+
+MAX_PYTHON_COPY_BYTES: Final = 4 * (1 << 20)
+"""The most traced bytes above the reading before the write that the write
+may reach: the objects of the frame. One copy of the result is 16 times
+this."""
+
+
+def test_the_writer_holds_neither_the_gil_nor_a_copy_of_a_large_result() -> None:
+    """The writer thread writes a frame whose result has
+    ``LARGE_RESULT_BYTES`` bytes to a socket pair, while the loop thread ticks
+    every ``TICK_S``. The largest gap between two ticks stays under
+    ``MAX_TICK_GAP_S``, and ``tracemalloc`` sees no Python copy of the
+    envelope: no ``bytes`` of the encoded result and no encoded text."""
+    text = 'x' * LARGE_RESULT_BYTES
+    frame = SharedResultFrame(
+        dispatch=1,
+        task_id=_task_id(1),
+        end=ResultEnvelope(text),
+        started=StartReported(STARTED_AT),
+        rss=RssMb(1.0),
+    )
+    parent_end, child_end = socket.socketpair()
+    writer = FrameWriter(lambda sent: write_child_frame(child_end, sent), capacity=2)
+    received_bytes = 0
+    parent_read = threading.Event()
+    buffer = bytearray(1 << 20)
+
+    def drain() -> None:
+        nonlocal received_bytes
+        while True:
+            count = parent_end.recv_into(buffer)
+            if count == 0:
+                parent_read.set()
+                return
+            received_bytes += count
+
+    drainer = threading.Thread(target=drain, name='test-parent-drain')
+
+    async def tick_until_read() -> float:
+        loop = asyncio.get_running_loop()
+        ticks = [loop.time()]
+        while not parent_read.is_set():
+            await asyncio.sleep(TICK_S)
+            ticks.append(loop.time())
+        return max(later - earlier for earlier, later in zip(ticks, ticks[1:]))
+
+    def finish_writes() -> None:
+        writer.close(60.0)
+        child_end.shutdown(socket.SHUT_WR)
+
+    tracing = tracemalloc.is_tracing()
+    if not tracing:
+        tracemalloc.start()
+    try:
+        assert writer.start().is_ok()
+        drainer.start()
+        baseline = tracemalloc.get_traced_memory()[0]
+        tracemalloc.reset_peak()
+        writer.send_result('task', frame)
+        closer = threading.Thread(target=finish_writes, name='test-writer-close')
+        closer.start()
+        largest_gap = asyncio.run(tick_until_read())
+        closer.join()
+        drainer.join()
+        peak_above = tracemalloc.get_traced_memory()[1] - baseline
+    finally:
+        parent_end.close()
+        child_end.close()
+        if not tracing:
+            tracemalloc.stop()
+
+    assert received_bytes > LARGE_RESULT_BYTES
+    assert largest_gap < MAX_TICK_GAP_S, largest_gap
+    assert peak_above < MAX_PYTHON_COPY_BYTES, peak_above

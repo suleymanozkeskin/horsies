@@ -69,11 +69,16 @@ that the child does not run, is ignored: the worker writes nothing for that
 end (the row is in history). A run that an operator cancelled writes no
 finalizing marker.
 
-A ``LoopWatchdog`` thread reports a loop that has not turned for the block
-limit (``LoopBlockedFrame``); the parent kills the child at once.
+A ``LoopWatchdog`` thread reports a loop that task code has held for the block
+limit without a turn (``LoopBlockedFrame``); the parent kills the child at
+once. The encode of the result of a run, after its body returned, is work of
+horsies: the watchdog does not charge it to the task, except the time of a
+validator or a serializer of the result type (``encoded_body_end``). The
+encode still holds the loop for its whole time.
 
 No frame write blocks the loop. The loop hands each frame to a writer thread
-through a bounded queue, and that thread encodes and writes it. Each run
+through a bounded queue, and that thread writes it with the GIL released,
+from the text that the frame holds (``write_child_frame``). Each run
 gives at most ``FRAMES_PER_SEAT`` frames, and the parent sends a run only to
 a seat that it saw free, so the queue holds at most that many frames per
 seat, and ``FRAMES_PER_CHILD`` more.
@@ -98,6 +103,7 @@ from enum import Enum
 from typing import Any, Final, NoReturn, Protocol, assert_never
 
 from horsies import _core as core
+from horsies.core.codec.excluded_spans import NO_EXCLUDED_SPANS, ExcludedSpans
 from horsies.core.logging import get_logger
 from horsies.core.models.boot_failure import ThreadStartRefused
 from horsies.core.telemetry.attempt_span import (
@@ -115,7 +121,7 @@ from horsies.core.worker.child_main import (
     bounded_envelope,
     end_shared_child_after_frame,
     _read_rss,
-    _send_child_frame,
+    write_child_frame,
     exit_after_stop,
     fail_boot,
     flush_output,
@@ -230,6 +236,7 @@ class StartedSeats(Protocol):
         frame: core.SharedRunFrame,
         body_end: Callable[[], BodyEndOrder],
         cancel: RunCancel,
+        spans: ExcludedSpans,
     ) -> SeatReturn:
         """Run the task of ``frame`` on a seat, up to its result. Writes no
         finalizing marker. ``body_end`` gives, when the steps of the run
@@ -238,6 +245,8 @@ class StartedSeats(Protocol):
         run marks its body with it (``RunCancel.begin_body``,
         ``RunCancel.end_body``), skips the body after an operator cancel
         that came first (``RunCancelled``), and its runtime reads its cell.
+        ``spans`` brackets the work of horsies on the result that the loop
+        watchdog does not charge to the task (``LoopWatchdog.excluded``).
 
         A cancel of the calling task ends the run: the cancel propagates, or
         the run returns, whichever the task body does. Any other exception
@@ -346,10 +355,13 @@ class FrameWriter:
     """Writes child frames from a thread of its own, in the order they are sent.
 
     ``send`` and ``send_result`` put a frame in a queue of ``capacity``
-    frames and return at once. The thread bounds each result, then encodes
-    and writes each frame with ``write``, so no encode of a large result runs
-    on the loop. A full queue is a defect of the caller: the process ends at
-    once. A failed write ends the process in ``write`` (the parent is gone).
+    frames and return at once. The thread bounds each result, then writes
+    each frame with ``write`` (in a child, ``write_child_frame``: the core
+    encodes the head of the frame and writes it and the result text with the
+    GIL released, and the frame is not copied), so no write of a large
+    result holds the loop or the GIL. The encode of the result itself runs
+    before the frame is queued, on the loop (``encoded_body_end``). A full
+    queue is a defect of the caller: the process ends at once. A failed write ends the process in ``write`` (the parent is gone).
     Once a result frame of a run that met the stopped core of the child is
     written, the thread ends the process (``end_shared_child_after_frame``): the
     worker has the release of a refused start, or the result of a body that
@@ -579,7 +591,9 @@ class SeatLoop:
     ``executor_threads`` is the size of the default executor of the loop.
     ``read_rss`` reads the RSS of the child for each result frame. Each run
     counts in ``runs`` for the run lease from the take of its frame until
-    its seat is freed, before its end is queued.
+    its seat is freed, before its end is queued. ``spans`` is given to each
+    run, to bracket the work of horsies on its result for the loop
+    watchdog.
     ``install_marks`` sets the task factory and the default executor that
     mark the work of each run: call it once, before the start hooks, and
     ``keep_marks_after_hooks`` once after them.
@@ -592,9 +606,11 @@ class SeatLoop:
         writer: FrameWriter,
         read_rss: Callable[[], RssReading],
         runs: RunCount,
+        spans: ExcludedSpans = NO_EXCLUDED_SPANS,
     ) -> None:
         self._capacity = seats
         self._runs = runs
+        self._spans = spans
         self._writer = writer
         self._read_rss = read_rss
         self._loop = asyncio.get_running_loop()
@@ -690,7 +706,12 @@ class SeatLoop:
         _ = context.run(RUN_MARK.set, mark)
         cancel = RunCancel()
         task = self._loop.create_task(
-            started.run(frame, functools.partial(self._body_end, frame.dispatch), cancel),
+            started.run(
+                frame,
+                functools.partial(self._body_end, frame.dispatch),
+                cancel,
+                self._spans,
+            ),
             name=f'horsies-seat-{frame.dispatch}',
             context=context,
         )
@@ -1521,6 +1542,13 @@ def _wake_from_thread(loop: asyncio.AbstractEventLoop, arrived: asyncio.Event) -
         return
 
 
+def _end_child_over_span_defect(message: str) -> NoReturn:
+    """End the process: the code that brackets the work of horsies on a
+    result broke its rule (``LoopWatchdog.excluded``). A defect of the
+    child."""
+    _exit_for_defect(message, CHILD_DEFECT_EXIT_CODE)
+
+
 async def _live(
     sock: socket.socket,
     work: ParentFrameInbox,
@@ -1535,7 +1563,14 @@ async def _live(
     watchdog. The runs that hold a seat count in ``runs`` for the claim
     lease.
     Runs on the task loop for the whole life of the child."""
-    seat_loop = SeatLoop(kind.seats, kind.executor_threads, writer, _read_rss, runs)
+    watchdog = LoopWatchdog(
+        asyncio.get_running_loop(),
+        writer.send,
+        end_child=_end_child_over_span_defect,
+    )
+    seat_loop = SeatLoop(
+        kind.seats, kind.executor_threads, writer, _read_rss, runs, watchdog,
+    )
     seat_loop.install_marks()
     match await program.start():
         case Ok(started):
@@ -1544,7 +1579,6 @@ async def _live(
             fail_boot(sock, failed)
     seat_loop.keep_marks_after_hooks()
     gc.collect()
-    watchdog = LoopWatchdog(asyncio.get_running_loop(), writer.send)
     match watchdog.start():
         case Ok():
             pass
@@ -1580,7 +1614,7 @@ def serve_shared(
     """
     _ = init
     writer = FrameWriter(
-        functools.partial(_send_child_frame, sock),
+        functools.partial(write_child_frame, sock),
         capacity=FRAMES_PER_SEAT * kind.seats + FRAMES_PER_CHILD,
     )
     match writer.start():

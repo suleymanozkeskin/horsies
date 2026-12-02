@@ -131,7 +131,7 @@ The thread names a task only when that task held the loop for the whole block. O
 
 Each code retries only when `retry_for` names it: a neighbour is not retried for free, because its side effects may already have happened. When the loop runs code of no task (a callback, or work of a start hook), or when no one task held it for the whole block, no task is named: each task before its deadline takes the crash path. C code that holds the GIL stops the watching thread as well, so the thread takes no reading during the call. When the call returns while its task still holds the loop, the thread runs again and usually reports the block at once, with that task named, before the timer of the worker above. When other threads of the child want the GIL as well, the report can come with no task named, or not at all. A call that has not returned by that timer gives no report: the timer ends the child, and no new task is named. A task that the child already reported stuck still retries in an isolated child.
 
-The block limit is 7.4 times the longest common burst of CPU work measured on one call: 674 ms for a backtracking `re.findall` over 10 MB of text. A full garbage collection of about one million objects took 258 ms, and `json.loads` of 10 MB took 118 ms. During a block no timer of the loop runs, so each deadline in the child can be late by up to the block limit.
+The block limit is 7.4 times the longest common burst of CPU work measured on one call: 674 ms for a backtracking `re.findall` over 10 MB of text. A full garbage collection of about one million objects took 258 ms, and `json.loads` of 10 MB took 118 ms. During a block no timer of the loop runs, so each deadline in the child can be late by up to the block limit. The encode of a returned result does not count toward the block limit. It runs on the loop, so it can also delay each deadline in the child: by about 5.6 ns per result byte on an idle CPU, more under load, plus a cost per value. For large results, use `ISOLATED`.
 
 ## Rules for Task Authors
 
@@ -141,7 +141,7 @@ The block limit is 7.4 times the longest common burst of CPU work measured on on
 
 **Open long-lived clients in the start hook.** A client that a task opens on first use carries the mark of that task: its background work counts as the work of that task. The child cancels that work `cancel_grace_ms` after the task returns and is replaced, so each task that opens the client costs one child restart (see [A Return That Leaves Work](#a-return-that-leaves-work)). Open it in `on_shared_async_child_start` (see [Keep a client for the life of the child](#keep-a-client-for-the-life-of-the-child)).
 
-**Do not block the event loop.** A call that blocks it, such as `time.sleep()`, a sync HTTP or database client, or long CPU work, stops every task of the child for that time. A block of 5 seconds kills the child.
+**Do not block the event loop.** A call that blocks it, such as `time.sleep()`, a sync HTTP or database client, or long CPU work, stops every task of the child for that time. A block of 5 seconds kills the child. The encode of the returned result is horsies' work and does not count toward the block limit, whatever its size.
 
 The Python example is in [Things to Avoid](/horsies/tasks/defining-tasks/#things-to-avoid) of Defining Tasks.
 

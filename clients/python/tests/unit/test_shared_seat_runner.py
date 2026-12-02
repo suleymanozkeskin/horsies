@@ -26,6 +26,7 @@ from pydantic import SecretStr
 from horsies.core.models.outage_tolerance import OutageTolerance
 import horsies._core as core
 from horsies.core.app import Horsies
+from horsies.core.codec.excluded_spans import ExcludedSpans
 from horsies.core.codec.json_io import loads_json
 from horsies.core.codec.typed import decode_task_result
 from horsies.core.models.app import AppConfig
@@ -608,8 +609,9 @@ class _RealSeatRunner:
         frame: core.SharedRunFrame,
         body_end: Callable[[], BodyEndOrder],
         cancel: RunCancel,
+        spans: ExcludedSpans,
     ) -> SeatReturn:
-        return await shared_runner.run_seat_task(frame, body_end, cancel)
+        return await shared_runner.run_seat_task(frame, body_end, cancel, spans)
 
     async def mark_finalizing(self, frame: core.SharedRunFrame) -> MarkerEnd:
         return await shared_runner.mark_seat_finalizing(frame)

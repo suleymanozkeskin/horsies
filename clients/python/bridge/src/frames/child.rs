@@ -10,13 +10,14 @@
 //! handler name is the key of its counts, so it is refused, never cut.
 
 use std::num::NonZeroU64;
+use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use horsies_core::events::AttemptStart;
 use horsies_core::frame_protocol::{
     BlockedWhere, BodyEnd, BodyReturnedFrame, BootDetail, BootErrorName, BootFailedFrame,
     CancelledBody, CancelledLoop, ChildAfterFrame, ChildFrame, DispatchNumber, FailureDetail,
-    HandlerCounts, HandlerCountsList, HandlerName, HandlerStatsFrame, LeftWorkEnd,
+    HandlerCounts, HandlerCountsList, HandlerName, HandlerStatsFrame, HeldEnvelope, LeftWorkEnd,
     LeftWorkEndedFrame, LeftWorkStuckFrame, LeftoverCancelFrame, LeftoverName, LeftoverStuckFrame,
     LoopBlockedFrame, LoopCulprit, LoopHoldsTasks, NoLeftWork, ProcessId, ReadyFrame,
     ReportedBootCause, ResultEnvelopeText, ResultFrame, RssMb, RssReading, RunCancelledFrame,
@@ -165,10 +166,40 @@ impl TaskResult {
     }
 }
 
+/// The text of a result envelope, held in the Python `str` of the task
+/// result: the frame copies no byte of it.
+struct HeldPythonText {
+    /// Keeps the `str`, and so the bytes below, alive.
+    _owner: Py<PyString>,
+    text: *const str,
+}
+
+// SAFETY: `text` points into the buffer of `_owner`, an immutable `str`
+// object: its inline ASCII data, or its UTF-8 cache, which `to_str` made
+// and which lives as long as the object. `_owner` is held, so the buffer
+// outlives every read. Nothing writes the buffer, so it is shared across
+// threads like any `&str`. Releasing the reference of `_owner` without the
+// GIL is deferred by PyO3 until a thread holds the GIL.
+unsafe impl Send for HeldPythonText {}
+unsafe impl Sync for HeldPythonText {}
+
+impl HeldEnvelope for HeldPythonText {
+    fn as_str(&self) -> &str {
+        // SAFETY: see the impls of `Send` and `Sync` above.
+        unsafe { &*self.text }
+    }
+}
+
 impl TaskResult {
+    /// The envelope as a frame value, with no copy of its text. A `str`
+    /// that UTF-8 cannot encode (a lone surrogate) raises `UnicodeEncodeError`.
     fn envelope_text(&self, py: Python<'_>) -> PyResult<ResultEnvelopeText> {
-        let text = self.envelope.bind(py).to_str()?;
-        Ok(ResultEnvelopeText::new(text.to_owned()))
+        let owner = self.envelope.clone_ref(py);
+        let text: *const str = owner.bind(py).to_str()?;
+        Ok(ResultEnvelopeText::held(Arc::new(HeldPythonText {
+            _owner: owner,
+            text,
+        })))
     }
 }
 

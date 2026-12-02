@@ -51,6 +51,7 @@ from horsies.core.task_runtime import (
     TaskRuntime,
     run_task_runtime,
 )
+from horsies.core.codec.excluded_spans import NO_EXCLUDED_SPANS, ExcludedSpans
 from horsies.core.codec.json_io import (
     loads_json,
     dumps_json,
@@ -58,9 +59,11 @@ from horsies.core.codec.json_io import (
 )
 from horsies.core.codec.error_payload import serialize_error_payload
 from horsies.core.codec.typed import (
+    Json,
     conform_to_target,
     decode_task_result,
     encode_returned_result,
+    runs_user_code,
 )
 from horsies.core.codec.validation_errors import ValueValidationError, exception_text
 
@@ -1164,6 +1167,7 @@ def encoded_body_end(
     task_name: str,
     task: Any,
     out: Result[Any, TaskError],
+    spans: ExcludedSpans = NO_EXCLUDED_SPANS,
 ) -> EncodedResult | BodyInterrupted:
     """The end of a body whose task call returned ``out``.
 
@@ -1171,12 +1175,14 @@ def encoded_body_end(
     body; its task error holds ``CoreStopped`` or ``ForkedAfterCoreStart``
     as its exception. Any other outcome is encoded for the frame
     (``_encode_task_outcome``), and an exception of the encode propagates.
+    ``spans`` brackets the work of horsies in that encode that no task code
+    runs in; only a run on a shared async seat watches its loop.
     """
     match out:
         case Err(err_value=TaskError(exception=CoreStopped() | ForkedAfterCoreStart() as refusal)):
             return BodyInterrupted(refusal)
         case _:
-            return _encode_task_outcome(task_name, task, out)
+            return _encode_task_outcome(task_name, task, out, spans)
 
 
 def set_running_or_end_child(
@@ -1768,13 +1774,17 @@ def _encode_task_outcome(
     task_name: str,
     task: Any,
     out: Result[Any, TaskError],
+    spans: ExcludedSpans,
 ) -> EncodedResult:
     """Encode the result of a task call for the frame, against the declared
     ok type of the task, and read the ok value back with that type
     (``encode_returned_result``): the worker stores the envelope as it is. A
     value that does not fit, or that does not read back, ends the run with
     ``WORKER_SERIALIZATION_ERROR``. The outcome is that of ``out``, or of
-    that failure. An exception propagates. No I/O."""
+    that failure. An exception propagates. No I/O.
+
+    ``spans`` marks the time that is not task code (``_returned_envelope``,
+    and the JSON text of the envelope)."""
     # Strict-serde phase 5: result encoding routes through
     # ``encode_task_result(result, ok_type)`` so the wire envelope
     # uses ``__h_task_result__`` and the ok-slot is encoded against
@@ -1791,7 +1801,7 @@ def _encode_task_outcome(
         )
 
     try:
-        envelope = encode_returned_result(out, ok_type)
+        envelope = _returned_envelope(out, ok_type, spans)
     except (StrictJsonError, ValueValidationError) as exc:
         return _serialization_error_response(
             task_name,
@@ -1800,10 +1810,41 @@ def _encode_task_outcome(
                 f'{exc}'
             ),
         )
-    ser = dumps_json(envelope)
+    with spans.excluded():
+        ser = dumps_json(envelope)
     if is_err(ser):
         return _serialization_error_response(task_name, ser.err_value)
     return EncodedResult(ResultEnvelope(ser.ok_value), result_outcome_of(out))
+
+
+def _returned_envelope(
+    out: Result[Any, TaskError],
+    ok_type: Any,
+    spans: ExcludedSpans,
+) -> dict[str, Json]:
+    """The result envelope of ``out`` as a JSON-shaped value
+    (``encode_returned_result``).
+
+    An ok value of a type that runs no task code (``runs_user_code``) is
+    horsies' work from start to end, and the whole encode is one excluded
+    span. An ok value of any other type is bracketed inside the encode: the
+    validation and the dump can run a validator or a serializer, so they
+    stay measured. An error outcome is not bracketed.
+
+    Raises:
+        StrictJsonError: as ``encode_returned_result``.
+        ValueValidationError: as ``encode_returned_result``.
+    """
+    match out:
+        case Ok() if not runs_user_code(ok_type):
+            with spans.excluded():
+                return encode_returned_result(out, ok_type)
+        case Ok():
+            return encode_returned_result(out, ok_type, spans=spans)
+        case Err():
+            return encode_returned_result(out, ok_type)
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 def shared_attempt_subject(

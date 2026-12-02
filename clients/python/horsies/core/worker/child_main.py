@@ -103,6 +103,7 @@ from horsies.core.worker.child_frames import (
     StartNotReported,
     StartReported,
     boot_failed_frame,
+    core_child_frame,
     encode_child_frame,
     run_trace_of,
 )
@@ -392,31 +393,57 @@ def start_native_parent_frames(sock: socket.socket) -> NativeParentFrames:
     return NativeParentFrames(link)
 
 
+def _end_child_over_bound(frame: ChildFrame, too_large: core.FrameTooLarge) -> NoReturn:
+    """End the process: ``frame`` is over a bound of the header. That is a
+    defect of the child: every body is bounded before (``bounded_end``), and
+    every text is cut by the core."""
+    logger.critical(
+        'The child built a %s frame whose %s has %s bytes, over the bound of %s',
+        type(frame).__name__,
+        too_large.part,
+        too_large.bytes,
+        too_large.bound,
+    )
+    flush_output()
+    os._exit(CHILD_DEFECT_EXIT_CODE)
+
+
 def _send_child_frame(sock: socket.socket, frame: ChildFrame) -> None:
     """Write one frame in one write. A failed write means the parent is
-    gone. A frame over a bound of the header is a defect of the child: every
-    body is bounded before (``bounded_end``), and every text is cut by the
-    core."""
+    gone. A frame over a bound of the header is a defect of the child
+    (``_end_child_over_bound``)."""
     match encode_child_frame(frame):
         case bytes() as encoded:
             pass
-        case core.FrameTooLarge(part=part, bytes=size, bound=bound):
-            logger.critical(
-                'The child built a %s frame whose %s has %s bytes, over the bound '
-                'of %s',
-                type(frame).__name__,
-                part,
-                size,
-                bound,
-            )
-            flush_output()
-            os._exit(CHILD_DEFECT_EXIT_CODE)
+        case core.FrameTooLarge() as too_large:
+            _end_child_over_bound(frame, too_large)
         case _ as unreachable:
             assert_never(unreachable)
     try:
         sock.sendall(encoded)
     except OSError:
         os._exit(PARENT_GONE_EXIT_CODE)
+
+
+def write_child_frame(sock: socket.socket, frame: ChildFrame) -> None:
+    """Write one frame with the GIL released, from the text that the frame
+    holds: the result text of a frame is not copied, in Python or in the
+    core, and no ``bytes`` of the frame is built. The writer thread of a
+    shared child writes every frame through this function. A failed write
+    means the parent is gone; a frame over a bound of the header is a defect
+    of the child (``_end_child_over_bound``).
+
+    ``sock`` is a blocking socket (``settimeout(None)``) that only the
+    calling thread writes to."""
+    match core.write_child_frame(sock.fileno(), core_child_frame(frame)):
+        case 'WRITTEN':
+            return
+        case 'PARENT_GONE':
+            os._exit(PARENT_GONE_EXIT_CODE)
+        case core.FrameTooLarge() as too_large:
+            _end_child_over_bound(frame, too_large)
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 def _forward_next_frame(
@@ -604,8 +631,11 @@ def bounded_text(text: str, limit: int) -> str:
 def bounded_envelope(task_name: str, result: ResultEnvelope) -> ResultEnvelope:
     """Make a result envelope safe to frame: an envelope too large to ever
     be stored (over ``MAX_BODY_BYTES``) becomes ``WORKER_SERIALIZATION_ERROR``.
-    Logs that case."""
-    size = len(result.text.encode('utf-8'))
+    Logs that case. An ASCII text has one byte per character, so its size
+    is its length and nothing is copied; any other text is encoded once to
+    count its bytes."""
+    text = result.text
+    size = len(text) if text.isascii() else len(text.encode('utf-8'))
     if size <= MAX_BODY_BYTES:
         return result
     message = (

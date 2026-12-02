@@ -4580,6 +4580,12 @@ const FUNCTIONS: &[StubFunction] = &[
         doc: "Encode a preload frame: its bytes. Pure.",
     },
     StubFunction {
+        name: "write_child_frame",
+        parameters: &[positional("fd", "int"), positional("frame", "ReadyFrame | BootFailedFrame | ResultFrame | BodyReturnedFrame | LeftWorkEndedFrame | LeftWorkStuckFrame | SharedResultFrame | DeadlineFiredFrame | SecondCancelFrame | CancelFiredFrame | RunCancelledFrame | RunStuckFrame | LeftoverCancelFrame | LeftoverStuckFrame | LoopBlockedFrame | HandlerStatsFrame")],
+        returns: TypeText::Plain("Literal['WRITTEN', 'PARENT_GONE'] | FrameTooLarge"),
+        doc: "Write a child frame to the descriptor fd of the channel to the worker parent, with the GIL\nreleased: 'WRITTEN', 'PARENT_GONE' when a write failed, or FrameTooLarge when the frame is\nover a bound of the header (nothing is written then). fd must be an open, blocking\ndescriptor that the caller keeps open; the call never closes it. The text of a result is\nwritten from the str that holds it: no copy of it is made. Raises ValueError for a negative\nfd.",
+    },
+    StubFunction {
         name: "migration_sql_files",
         parameters: &[],
         returns: TypeText::Plain("list[tuple[int, str, str]]"),

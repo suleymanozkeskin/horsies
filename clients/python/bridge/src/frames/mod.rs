@@ -29,11 +29,15 @@ mod preload;
 
 pub use parent::InitFrameRecord;
 
+use std::fs::File;
+use std::io::{self, ErrorKind, IoSlice, Write};
+use std::mem::ManuallyDrop;
+use std::os::fd::{FromRawFd, RawFd};
 use std::sync::{Mutex, PoisonError};
 
 use horsies_core::frame_protocol::{
     decode_parent_frame as core_decode_parent_frame, encode_child_frame as core_encode_child_frame,
-    encode_preload_frame as core_encode_preload_frame, EncodedFrame, FrameEncodeError,
+    encode_preload_frame as core_encode_preload_frame, ChildFrame, EncodedFrame, FrameEncodeError,
     FrameOverBound, FrameReader, ParentFrame, ParentFrameRefusal, BAD_ARGUMENTS_EXIT_CODE,
     BAD_PARENT_FRAME_EXIT_CODE, BOOT_FAILED_EXIT_CODE, CHILD_HOOK_FAILED_EXIT_CODE,
     CORE_STOPPED_EXIT_CODE, MAX_BODY_BYTES, MAX_EVENT_HANDLERS, MAX_HANDLER_NAME_CHARS,
@@ -41,6 +45,7 @@ use horsies_core::frame_protocol::{
     PROTOCOL_VERSION, REPARENT_FAILED_EXIT_CODE, RUN_LEASE_ENDED_EXIT_CODE, SPAWN_REQUEST_BYTE,
     STOPPED_WITH_EXECUTOR_THREADS_EXIT_CODE,
 };
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use pyo3::IntoPyObjectExt;
@@ -200,6 +205,80 @@ fn encode_child_frame(py: Python<'_>, frame: ChildFrameArgument<'_>) -> PyResult
     })
 }
 
+/// What one write of a child frame ended with.
+enum FrameWrite {
+    Written,
+    /// A write failed: the worker closed its end of the channel, or the
+    /// channel is broken.
+    ParentGone,
+    TooLarge(FrameEncodeError),
+}
+
+/// Write `head` and then `body` to `sink` in as few writes as the sink
+/// takes, so a small frame goes out in one write. Bounded by the byte count
+/// of the two parts: each pass writes at least one byte or ends.
+fn write_parts(mut sink: impl Write, head: &[u8], body: &[u8]) -> io::Result<()> {
+    let mut parts = [IoSlice::new(head), IoSlice::new(body)];
+    let mut remaining: &mut [IoSlice<'_>] = &mut parts;
+    IoSlice::advance_slices(&mut remaining, 0);
+    while !remaining.is_empty() {
+        match sink.write_vectored(remaining) {
+            Ok(0) => return Err(ErrorKind::WriteZero.into()),
+            Ok(written) => IoSlice::advance_slices(&mut remaining, written),
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+/// Encode `frame` and write it to the open blocking descriptor `fd`. The
+/// body is written from the memory that the frame holds: it is not copied.
+fn write_frame(fd: RawFd, frame: &ChildFrame) -> FrameWrite {
+    let encoded = match core_encode_child_frame(frame) {
+        Ok(encoded) => encoded,
+        Err(error) => return FrameWrite::TooLarge(error),
+    };
+    // SAFETY: the caller passes the descriptor of a socket that it keeps
+    // open for the whole call. `ManuallyDrop` leaves the descriptor open:
+    // this call only writes to it.
+    let channel = ManuallyDrop::new(unsafe { File::from_raw_fd(fd) });
+    match write_parts(&*channel, encoded.head(), encoded.body()) {
+        Ok(()) => FrameWrite::Written,
+        Err(_) => FrameWrite::ParentGone,
+    }
+}
+
+/// Write a child frame to the descriptor `fd` of the channel to the worker
+/// parent, with the GIL released: `'WRITTEN'`; `'PARENT_GONE'` when a write
+/// failed; `FrameTooLarge` when its metadata or its result is over a bound
+/// of the header (nothing is written then). `fd` must be an open, blocking
+/// descriptor that the caller keeps open for the call; the call writes to it
+/// and never closes it. The text of a result is written from the `str` that
+/// holds it: no copy of it is made, in Python or in Rust.
+///
+/// Raises `ValueError` for a negative `fd`. Not atomic across threads: one
+/// thread writes to a channel at a time (the frame writer).
+#[pyfunction]
+fn write_child_frame(
+    py: Python<'_>,
+    fd: i32,
+    frame: ChildFrameArgument<'_>,
+) -> PyResult<Py<PyAny>> {
+    refuse_by_fork_rule()?;
+    if fd < 0 {
+        return Err(PyValueError::new_err(format!(
+            "fd must be an open descriptor number, at least 0, got {fd}"
+        )));
+    }
+    let written = frame.with_frame(|frame| py.detach(|| write_frame(fd, frame)));
+    match written {
+        FrameWrite::Written => "WRITTEN".into_py_any(py),
+        FrameWrite::ParentGone => "PARENT_GONE".into_py_any(py),
+        FrameWrite::TooLarge(error) => FrameTooLarge::of(error).into_py_any(py),
+    }
+}
+
 /// Encode a preload frame: its bytes. A preload frame has no body and its
 /// reason is cut to its bound, so it is always under the bounds. Pure.
 #[pyfunction]
@@ -311,6 +390,7 @@ pub fn add_frames(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(protocol_numbers, module)?)?;
     module.add_function(wrap_pyfunction!(decode_parent_frame, module)?)?;
     module.add_function(wrap_pyfunction!(encode_child_frame, module)?)?;
+    module.add_function(wrap_pyfunction!(write_child_frame, module)?)?;
     module.add_function(wrap_pyfunction!(encode_preload_frame, module)?)?;
     Ok(())
 }
