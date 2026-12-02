@@ -183,6 +183,8 @@ With `OutageTolerance.tolerate(...)`, the worker holds the end in memory and sen
 - The end-write span is the smaller of the regain bound of the worker and `finalizing_stale_threshold_ms`. It starts when the worker reads the end. See [Database Outage Tolerance](/horsies/configuration/app-config/#database-outage-tolerance).
 - The wait between two sends is 0.5 s after the first failed send. It doubles after each failed send, up to 5 s. When the worker confirms its liveness lock again after a loss, the wait ends at once.
 - Each send has a deadline: the smaller of `runner_heartbeat_interval_ms` and the time left in the span.
+- Set `runner_heartbeat_interval_ms` long enough for the database to write one task result at peak load. The worker cancels a send at its deadline, and the database loses its work on that send. With a shorter interval, each send of a large result can be cancelled, and the end can reach the end of its span with no send applied.
+- The worker writes the results of several plain tasks in one statement: up to 64 results and 8 MiB. When the worker cancels such a statement at its deadline, it writes each of its results alone at once. Each later send of these results in their spans is also a statement of one result. So the interval must hold the write of one result, not of a full statement.
 - A held end counts as a held task for the [liveness lock](#worker-liveness-lock). With `fail_stale_running=True`, a worker that holds only ends and cannot confirm its lock for its regain bound exits with code 79, so no send comes after the span of an end.
 - The runner heartbeats, the stop of a lost claim and the fail-closed kill of children do not read held ends.
 

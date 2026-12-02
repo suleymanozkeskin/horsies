@@ -419,6 +419,29 @@ def _send_child_frame(sock: socket.socket, frame: ChildFrame) -> None:
         os._exit(PARENT_GONE_EXIT_CODE)
 
 
+def _forward_next_frame(
+    reader: ParentFrames,
+    work: ParentFrameInbox,
+) -> None:
+    """Read one parent frame and hand it to ``work``.
+
+    The frame is a local of this function only, so the control thread keeps
+    no run frame while it waits for the next one."""
+    match reader.next_frame():
+        case core.InitFrame():
+            _exit_bad_parent_frame('Parent sent a second init frame')
+        case core.EventsFrame():
+            _exit_bad_parent_frame('Parent sent an events frame to a task child')
+        case core.CancelRunFrame() as frame:
+            work.put_cancel(frame)
+        case core.RunLeaseFrame():
+            _exit_bad_parent_frame('A run lease frame reached the serve loop of a task child')
+        case core.RunFrame() | core.SharedRunFrame() | core.StopFrame() as frame:
+            work.put(frame)
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 def _read_parent_frames(
     reader: ParentFrames,
     work: ParentFrameInbox,
@@ -431,19 +454,7 @@ def _read_parent_frames(
     with the bad-frame code."""
     try:
         while True:
-            match reader.next_frame():
-                case core.InitFrame():
-                    _exit_bad_parent_frame('Parent sent a second init frame')
-                case core.EventsFrame():
-                    _exit_bad_parent_frame('Parent sent an events frame to a task child')
-                case core.CancelRunFrame() as frame:
-                    work.put_cancel(frame)
-                case core.RunLeaseFrame():
-                    _exit_bad_parent_frame('A run lease frame reached the serve loop of a task child')
-                case core.RunFrame() | core.SharedRunFrame() | core.StopFrame() as frame:
-                    work.put(frame)
-                case _ as unreachable:
-                    assert_never(unreachable)
+            _forward_next_frame(reader, work)
     except (EOFError, OSError):
         os._exit(PARENT_GONE_EXIT_CODE)
     except Exception:
@@ -1381,31 +1392,53 @@ def _serve_isolated(
     _send_child_frame(sock, ReadyFrame(pid=os.getpid(), rss=_read_rss()))
     after_run = _AfterRun.SERVES
     while True:
-        match work.get():
-            case core.RunFrame() as frame:
-                _refuse_run_on_a_child_to_retire(after_run, frame)
-                # The run counts for the run lease until its report is sent.
-                held.begin_run()
-                cancel = runs.begin(frame.task_id)
-                returned = _run_or_exit(runners.run_task, frame, init, task_loop, cancel)
-                after_run = _report_run(
-                    sock,
-                    frame,
-                    returned,
-                    task_loop,
-                    runners.mark_finalizing,
-                )
-                runs.end()
-                held.end_run()
-            case core.CancelRunFrame():
-                # Cancels go to the route, never to the queue, once it is set.
-                _exit_bad_parent_frame('A cancel frame reached the queue of an isolated child')
-            case core.SharedRunFrame():
-                _exit_bad_parent_frame('Parent sent a shared run frame to an isolated child')
-            case core.StopFrame():
-                exit_after_stop(task_loop.close())
-            case _ as unreachable:
-                assert_never(unreachable)
+        after_run = _serve_next_frame(sock, init, work, task_loop, runners, runs, held, after_run)
+
+
+def _serve_next_frame(
+    sock: socket.socket,
+    init: core.InitFrame,
+    work: ParentFrameInbox,
+    task_loop: TaskLoop,
+    runners: TaskRunners,
+    runs: IsolatedRuns,
+    held: RunCount,
+    after_run: _AfterRun,
+) -> _AfterRun:
+    """Wait for the next frame of the parent and serve it. Returns whether
+    the child may take another task after it.
+
+    The frame, the return of the run and the cancel of the run are locals
+    of this function, so none of them stays referenced while the child waits
+    for the next frame: a result that was reported is freed. A stop frame
+    ends the process.
+    """
+    match work.get():
+        case core.RunFrame() as frame:
+            _refuse_run_on_a_child_to_retire(after_run, frame)
+            # The run counts for the run lease until its report is sent.
+            held.begin_run()
+            cancel = runs.begin(frame.task_id)
+            returned = _run_or_exit(runners.run_task, frame, init, task_loop, cancel)
+            reported = _report_run(
+                sock,
+                frame,
+                returned,
+                task_loop,
+                runners.mark_finalizing,
+            )
+            runs.end()
+            held.end_run()
+            return reported
+        case core.CancelRunFrame():
+            # Cancels go to the route, never to the queue, once it is set.
+            _exit_bad_parent_frame('A cancel frame reached the queue of an isolated child')
+        case core.SharedRunFrame():
+            _exit_bad_parent_frame('Parent sent a shared run frame to an isolated child')
+        case core.StopFrame():
+            exit_after_stop(task_loop.close())
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 def restore_parent_state(init: core.InitFrame) -> None:

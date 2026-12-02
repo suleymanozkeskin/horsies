@@ -48,7 +48,66 @@ and there is no migration contract between pre-1.0 versions.
   versions refuse each other. The setting `claim_lease_ms` is unchanged:
   it sets the claim lease of a claimed row that has not started, a
   different lease from the run lease of a child.
+- **Core: a pooled connection that carried more than 8 MiB is closed when
+  it goes back to its pool.** The database driver keeps the buffers of a
+  connection at their largest size until the connection closes: after a
+  statement of `S` bytes, the connection kept about `2 x S` until
+  `pool_recycle` (1800 s by default), also when the statement committed and
+  no result was held. Now a connection on which one statement sent more than
+  8 MiB of parameters (the bytes that the driver encodes for the values), or
+  read a row of more than 8 MiB, leaves its pool when its checkout ends: the
+  pool takes it out, ends its client and its driver task at once, and a later
+  checkout opens a new connection. A row read before an error counts. Inside
+  a transaction, every later statement and the commit or rollback run as
+  before; the connection leaves when its checkout ends. A payload of exactly
+  8 MiB, and a result of many rows of at most 8 MiB each, keep the
+  connection; such a connection keeps up to 2 x 8 MiB until it closes. A
+  connection that a failure discards, or whose statement was dropped before
+  its end, now also leaves its pool at once with its buffers; before, it
+  waited in the pool until a checkout replaced it. The finalize batcher caps
+  a batched plain-success write by the bytes that its statement encodes (the
+  results with the ids and the framing of each row), not by the sum of the
+  results, so a batch of several rows never encodes more than 8 MiB and
+  keeps its connection: 63 results of 128 KiB, or 7 of 1 MiB, share one
+  statement, where 64 and 8 did before. New worker counter
+  `horsies.db.pool.oversized_evictions`, read at each worker snapshot: the
+  connections that the worker parent's pools closed for their size. A
+  connection that a failure discards is not counted. The pools of producers,
+  of task children and of the runner heartbeat close such connections the
+  same way, and no metric counts them.
+- **Core: the read of a reported result holds at most two copies of the
+  result at one time.** The worker writes the stored envelope of a success
+  value into a buffer of its exact length, drops the envelope that the child
+  reported, and then makes the shared copy that the end keeps. The strict
+  JSON check no longer copies the string values of a text; it keeps only the
+  text of the object keys. Before, the check copied each string value into a
+  buffer that grew while it was read, the envelope buffer grew to about two
+  times the result while the value was written, and the shared copy was made
+  while the reported envelope was still in memory: the read of a result of
+  `S` bytes held up to `4 x S`, now `2 x S`. The stored bytes do not change.
 
+- **Core: a held end sends again inside the last seconds of its span.** A held end is sent again within its end-write span. Before, the wait after a failed send was the backoff (up to 5 s) capped at the time left in the span: with a backoff at or above the time left, the end slept to the span end and gave up with no further send, even when the database returned during that sleep. Now, with at least 1 s left after a failed send, the wait is at most half of the time left, so a send follows inside the span. With less than 1 s left the end still waits to the span end, and a confirmation of the liveness lock after a loss still wakes it. A database that never answers gets at most 5 sends in the last 10 s, each with a statement deadline inside the span. Waits while 10 s or more of the span is left are unchanged.
+
+- **Core: the waits between the sends of a held end start again after the
+  liveness lock is confirmed after a loss.** A held end is sent again within
+  its end-write span. The wait between two sends starts at 0.5 s and doubles
+  up to 5 s. Before, the count of failed sends of the outage carried over
+  past the confirmation of the liveness lock after the loss: a send that
+  failed after the database answered again (for example, a batch statement
+  cancelled at its deadline, `runner_heartbeat_interval_ms`, on a database
+  host short of CPU) waited 5 s, and no later confirmation cut that wait.
+  With a span of 21 s, an outage of 15 s, the confirmation at 15.5 s and the
+  first send after it cancelled at 16.5 s, the wait passed the span end: the
+  end ended `EndWriteSpanEnded`, and recovery recorded the attempt
+  `WORKER_CRASHED`. Now each confirmation of the liveness lock after a loss
+  starts the waits again: the wait after the next failed send of each held
+  end is 0.5 s, and it doubles from there. This holds for an end that the
+  confirmation woke in its wait and for an end that was in a send at the
+  confirmation. An end listens for the confirmation from before it reads
+  the record of the last one, so a confirmation that lands just before a
+  wait starts wakes that wait. In the example, the next send starts at
+  17 s. With no confirmation during the sends of an end, the waits are
+  unchanged. The deadline of each send is unchanged.
 - **Release line: a recorded failed migration of an advance is its own
   refusal, `RELEASE_LINE_MIGRATION_FAILED` (core, Python, Rust, TypeScript).
   Breaking: a match over these errors has one more class.** While the stored
@@ -182,6 +241,16 @@ and there is no migration contract between pre-1.0 versions.
   `DATABASE_UNAVAILABLE` at that step, with the failure of the
   `ROLLBACK`. The settle that runs alone takes the same deadline.
 
+- **Python: an idle task child frees the last result it wrote and the last
+  run frame it took, in the isolated, the shared async and the shared thread
+  mode.** The writer thread of a shared child (async or thread) kept the last
+  result frame that it wrote until the frame of the next result, and the
+  loop of an isolated child kept the return of its last run until the next
+  run, so an idle child held its last result in memory, at its full size.
+  The serve loop of each mode, and the control thread that reads the parent
+  frames, also kept the last run frame that they took until the next one.
+  Each now drops the result after its write and the run frame after its run.
+
 - **Core: a first operation that meets an install in progress waits for
   it.** A first install holds the install lock from migration 1000, which
   creates `horsies_migrations`, to the transaction of its last migration,
@@ -296,6 +365,26 @@ and there is no migration contract between pre-1.0 versions.
   highest successful version is above the expected one, and answers
   `MISMATCH`. `OBSERVE_ONLY` and `ASSUME_INITIALIZED` read no bookkeeping
   row and do not change.
+- **Core: the rows of a batch cancelled at its end-write deadline are sent
+  alone afterwards.** The worker writes the plain successes of several tasks
+  in one statement, up to 64 rows and 8 MiB of results. Each send of a task
+  end has a deadline: `runner_heartbeat_interval_ms`, cut to the time left in
+  the end-write span. When the worker cancels a statement of more than one
+  row at that deadline (the server answers `57014` to the cancel request of
+  the worker), it writes each row alone at once, as before. Now each later
+  send of each of these rows within its end-write span is also a statement of
+  that row alone. Before, a later send put the rows in one statement again,
+  and on a database that needed more than the deadline to write that
+  statement, every send of the end started with a statement that was
+  cancelled. A refusal, a `57014` that the worker did not ask for (for
+  example a role-level `statement_timeout`), a statement that was not sent,
+  an unknown outcome, and a cancelled statement of one row keep the batching
+  of their rows. Rows of other ends batch as before. The deadline is
+  unchanged. The docs state the precondition of the end path:
+  `runner_heartbeat_interval_ms` must be long enough for the database to
+  write one task result at peak load; with a shorter interval, each send of a
+  large result can be cancelled until the end-write span ends.
+
 - **An older build of a release line starts beside the newer migrations of
   its line (Python, Rust, TypeScript).** A release that keeps the release
   line may add `Online` migrations. A process of an older build of the same

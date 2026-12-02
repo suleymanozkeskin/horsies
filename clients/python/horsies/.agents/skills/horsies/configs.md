@@ -870,6 +870,8 @@ never held up by a stalled consumer.
 
 The 2x factor ensures a task can miss one full heartbeat cycle without being incorrectly marked stale.
 
+`runner_heartbeat_interval_ms` is also the deadline of each send of a task end. Set it long enough for the database to write one task result at peak load. With a shorter interval, each send of a large result can be cancelled until the end-write span ends; the reaper then ends the attempt with `WORKER_CRASHED`. A statement of several plain successes that the worker cancels at this deadline is written result by result, at once and on each later send.
+
 ### What the reaper does
 
 Runs on `check_interval_ms` cadence:

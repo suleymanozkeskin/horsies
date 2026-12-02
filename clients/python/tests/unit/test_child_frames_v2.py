@@ -104,11 +104,15 @@ from tests.fixtures.core_frames import (
     handler_kind,
     init_frame,
     init_meta,
+    isolated_cancel_frame,
     pool,
+    references_of_a_frame_nobody_else_holds,
+    references_to,
     refusal,
     run_frame,
     run_meta,
     shared_async_kind,
+    shared_cancel_frame,
     shared_run_frame,
     shared_run_meta,
     shared_thread_kind,
@@ -1423,7 +1427,7 @@ class TestVersionThreeParentFrames:
         match _parent(init_meta(protocol=2)):
             case core.ParentProtocolMismatch(received=received, expected=expected):
                 assert received == 2
-                assert expected == 7
+                assert expected == core.protocol_numbers().protocol_version
             case other:
                 pytest.fail(f'a version-2 init frame is a mismatch, got {other!r}')
 
@@ -1433,7 +1437,7 @@ class TestVersionThreeParentFrames:
         match _parent(init_meta(protocol=3)):
             case core.ParentProtocolMismatch(received=received, expected=expected):
                 assert received == 3
-                assert expected == 7
+                assert expected == core.protocol_numbers().protocol_version
             case other:
                 pytest.fail(f'a version-3 init frame is a mismatch, got {other!r}')
 
@@ -1462,3 +1466,71 @@ class TestATaskChildRefusesHandlerFrames:
         with pytest.raises(_Exited) as exited:
             child_main._read_parent_frames(reader, ParentFrameInbox())
         assert exited.value.code == child_main.BAD_PARENT_FRAME_EXIT_CODE
+
+
+class _IdleAfterFrames:
+    """A parent frame reader that gives its frames once, then waits until
+    ``release`` is set and reports that the parent closed the socket. It
+    keeps no frame it gave."""
+
+    def __init__(self, frames: list[object]) -> None:
+        self._frames = frames
+        self.idle = threading.Event()
+        self.release = threading.Event()
+
+    def next_frame(self) -> object:
+        if self._frames:
+            return self._frames.pop(0)
+        self.idle.set()
+        assert self.release.wait(FRAME_WAIT_S), 'the test did not release the reader'
+        raise EOFError
+
+
+FRAME_WAIT_S: Final = 10.0
+"""The longest wait of the control thread test for the thread to go idle."""
+
+
+class TestTheControlThreadKeepsNoFrame:
+    """The control thread of a task child keeps no frame it handed over."""
+
+    def test_an_idle_control_thread_holds_none_of_the_frames_it_read(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """An isolated run frame, a shared run frame and two cancel frames go
+        through ``_read_parent_frames`` into the inbox and out of it. Once
+        the thread waits for the next frame, each has only the reference of
+        the list of the test (``references_of_a_frame_nobody_else_holds``)."""
+        exit_codes: list[int] = []
+        monkeypatch.setattr(child_main.os, '_exit', exit_codes.append)
+        task_id = uuid.UUID(int=7)
+        frames: list[object] = [
+            run_frame(task_id=task_id),
+            shared_run_frame(
+                dispatch=1,
+                task_id=task_id,
+                task_name='task',
+                work=thread_work(1000),
+                orphan_self_heal=True,
+            ),
+            isolated_cancel_frame(task_id=task_id),
+            shared_cancel_frame(dispatch=1, task_id=task_id),
+        ]
+        reader = _IdleAfterFrames(list(frames))
+        inbox = ParentFrameInbox()
+        control = threading.Thread(
+            target=child_main._read_parent_frames,
+            args=(reader, inbox),
+        )
+        control.start()
+        try:
+            for _ in frames:
+                _ = type(inbox.get())
+            assert reader.idle.wait(FRAME_WAIT_S), 'the control thread did not go idle'
+            counts = [references_to(frames, index) for index in range(len(frames))]
+        finally:
+            reader.release.set()
+            control.join(FRAME_WAIT_S)
+
+        assert counts == [references_of_a_frame_nobody_else_holds()] * len(frames)
+        assert exit_codes == [child_main.PARENT_GONE_EXIT_CODE]

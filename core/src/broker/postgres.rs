@@ -1867,6 +1867,13 @@ impl PostgresBroker {
         Ok(self.core.pools_for_write()?)
     }
 
+    /// The connections that the core pools of the broker took out for a
+    /// payload above the limit (a statement that sent, or a row that it
+    /// read, more than 8 MiB), since the broker was built. Opens no pool.
+    pub(crate) fn oversized_evictions(&self) -> u64 {
+        self.core.oversized_evictions()
+    }
+
     /// The open core pools, for a read of a client handle that runs on the
     /// main core pool ([`crate::broker::lifecycle_operations`]). A close does
     /// not wait for it. An `Idle` handle opens its pools first.

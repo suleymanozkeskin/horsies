@@ -230,6 +230,37 @@ fn read_text(text: &str, rule: TextRule) -> Result<TextShape, StrictJsonError> {
     }
 }
 
+/// Where the read of a string puts its characters: an object key keeps its
+/// unescaped text, for the comparison of the keys; a string value keeps
+/// nothing, so the check of a large string holds no copy of it.
+trait StringCharacters {
+    /// One byte of the string as it is written (not a byte of an escape).
+    fn written_byte(&mut self, byte: u8);
+    /// The character that one escape names.
+    fn escaped(&mut self, character: char);
+}
+
+/// The unescaped text of an object key, as UTF-8 bytes.
+impl StringCharacters for Vec<u8> {
+    fn written_byte(&mut self, byte: u8) {
+        self.push(byte);
+    }
+
+    fn escaped(&mut self, character: char) {
+        let mut buffer = [0u8; 4];
+        self.extend_from_slice(character.encode_utf8(&mut buffer).as_bytes());
+    }
+}
+
+/// The characters of a string value: checked, then not kept.
+struct UnkeptCharacters;
+
+impl StringCharacters for UnkeptCharacters {
+    fn written_byte(&mut self, _byte: u8) {}
+
+    fn escaped(&mut self, _character: char) {}
+}
+
 struct Reader<'a> {
     bytes: &'a [u8],
     pos: usize,
@@ -275,7 +306,7 @@ impl Reader<'_> {
             None => Err(self.syntax(SyntaxReason::UnexpectedEnd)),
             Some(b'{') => self.object(depth + 1),
             Some(b'[') => self.array(depth + 1),
-            Some(b'"') => self.string().map(|_key| ()),
+            Some(b'"') => self.string(&mut UnkeptCharacters),
             Some(b't') => self.literal(b"true"),
             Some(b'f') => self.literal(b"false"),
             Some(b'n') => self.literal(b"null"),
@@ -324,7 +355,7 @@ impl Reader<'_> {
                 None => return Err(self.syntax(SyntaxReason::UnexpectedEnd)),
                 Some(_) => return Err(self.syntax(SyntaxReason::UnexpectedCharacter)),
             }
-            let key = self.string()?;
+            let key = self.key()?;
             let engine_written = is_engine_key(&key);
             if self.rule == TextRule::UserValue && engine_written {
                 return Err(StrictJsonError::EngineKey { offset: key_offset });
@@ -390,32 +421,12 @@ impl Reader<'_> {
         }
     }
 
-    /// A string at the current `"`; returns its unescaped text (object keys
+    /// An object key at the current `"`; returns its unescaped text (keys
     /// compare by it).
-    fn string(&mut self) -> Result<String, StrictJsonError> {
+    fn key(&mut self) -> Result<String, StrictJsonError> {
         let start = self.pos;
-        self.pos += 1; // '"'
         let mut text: Vec<u8> = Vec::new();
-        loop {
-            match self.peek() {
-                None => return Err(self.syntax(SyntaxReason::UnexpectedEnd)),
-                Some(b'"') => {
-                    self.pos += 1;
-                    break;
-                }
-                Some(b'\\') => {
-                    self.pos += 1;
-                    self.escape(start, &mut text)?;
-                }
-                Some(byte) if byte < 0x20 => {
-                    return Err(self.syntax(SyntaxReason::ControlCharacterInString))
-                }
-                Some(byte) => {
-                    text.push(byte);
-                    self.pos += 1;
-                }
-            }
-        }
+        self.string(&mut text)?;
         // The raw bytes come from a `&str` and the escapes push whole
         // characters, so the text is UTF-8.
         String::from_utf8(text).map_err(|_| StrictJsonError::Syntax {
@@ -424,8 +435,35 @@ impl Reader<'_> {
         })
     }
 
-    /// One escape after its `\`; pushes the character it names.
-    fn escape(&mut self, string_start: usize, text: &mut Vec<u8>) -> Result<(), StrictJsonError> {
+    /// A string at the current `"`. Each character goes to `characters`.
+    fn string(&mut self, characters: &mut impl StringCharacters) -> Result<(), StrictJsonError> {
+        let start = self.pos;
+        self.pos += 1; // '"'
+        loop {
+            match self.peek() {
+                None => return Err(self.syntax(SyntaxReason::UnexpectedEnd)),
+                Some(b'"') => {
+                    self.pos += 1;
+                    return Ok(());
+                }
+                Some(b'\\') => {
+                    self.pos += 1;
+                    let character = self.escape(start)?;
+                    characters.escaped(character);
+                }
+                Some(byte) if byte < 0x20 => {
+                    return Err(self.syntax(SyntaxReason::ControlCharacterInString))
+                }
+                Some(byte) => {
+                    characters.written_byte(byte);
+                    self.pos += 1;
+                }
+            }
+        }
+    }
+
+    /// One escape after its `\`; returns the character it names.
+    fn escape(&mut self, string_start: usize) -> Result<char, StrictJsonError> {
         let simple = match self.peek() {
             None => return Err(self.syntax(SyntaxReason::UnexpectedEnd)),
             Some(b'"') => Some('"'),
@@ -440,13 +478,10 @@ impl Reader<'_> {
             Some(_) => return Err(self.syntax(SyntaxReason::InvalidEscape)),
         };
         self.pos += 1;
-        let character = match simple {
-            Some(character) => character,
-            None => self.unicode_escape(string_start)?,
-        };
-        let mut buffer = [0u8; 4];
-        text.extend_from_slice(character.encode_utf8(&mut buffer).as_bytes());
-        Ok(())
+        match simple {
+            Some(character) => Ok(character),
+            None => self.unicode_escape(string_start),
+        }
     }
 
     /// The character of a `\uXXXX` escape (after the `u`), joining a
@@ -849,5 +884,40 @@ mod tests {
         assert_eq!(check_json_bytes("{\"k\":\"\u{e9}\"}".as_bytes()), Ok(()));
         // UTF-16 with a byte order mark is not the declared codec.
         assert!(check_json_bytes(&[0xff, 0xfe, b'1', 0]).is_err());
+    }
+
+    /// The bytes of the string value of [`a_string_value_is_checked_without_a_copy`]:
+    /// 1 MiB.
+    const STRING_VALUE_BYTES: usize = 1024 * 1024;
+
+    /// The most heap bytes that the check of a text may hold at one time
+    /// above the text: the key set of an object and the text of its keys.
+    const CHECK_OVERHEAD_BOUND_BYTES: isize = 4 * 1024;
+
+    /// The check keeps the text of each object key and no copy of a string
+    /// value. The peak of the thread's heap count during the check stays
+    /// within [`CHECK_OVERHEAD_BOUND_BYTES`] for a value of 1 MiB, with and
+    /// without escapes.
+    #[test]
+    fn a_string_value_is_checked_without_a_copy() {
+        use crate::test_support::allocator::{
+            held_bytes_of_this_thread, peak_bytes_of_this_thread, start_peak_of_this_thread,
+        };
+        let plain = "x".repeat(STRING_VALUE_BYTES);
+        let escape = "\\u00e9";
+        let escaped = escape.repeat(STRING_VALUE_BYTES / escape.len());
+        for value in [plain, escaped] {
+            let text = format!("{{\"key\":\"{value}\"}}");
+            let before = held_bytes_of_this_thread();
+            start_peak_of_this_thread();
+            assert_eq!(check_json_text(&text), Ok(()));
+            let peak = peak_bytes_of_this_thread() - before;
+            assert!(
+                peak <= CHECK_OVERHEAD_BOUND_BYTES,
+                "the check of a string value of {} bytes held up to {peak} bytes at one time; \
+                 the bound is {CHECK_OVERHEAD_BOUND_BYTES} bytes",
+                value.len(),
+            );
+        }
     }
 }

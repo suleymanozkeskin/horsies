@@ -36,7 +36,7 @@
 
 use std::future::Future;
 use std::num::NonZeroU32;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::value::RawValue;
@@ -69,7 +69,7 @@ use crate::events::{AttemptStart, LostClaimEnd};
 use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::end_write_span::{
     send_within_span, EndHold, EndHolding, EndSend, FailedSends, SendAgain, StageOutcome,
-    StageSends, StageStart,
+    StageSends, StageStart, WaitEnd,
 };
 use crate::worker::execution::{
     end_write_deadline, persist_failed_attempt, persist_refused_start, persist_undecodable_result,
@@ -82,7 +82,8 @@ use crate::worker::executor::protocol::{
 };
 use crate::worker::finalize_batch::statement::WorkerPoolSuccessWrite;
 use crate::worker::finalize_batch::{
-    BatchWriteError, FinalizeBatcher, PlainSuccess, RowAnswer, RowNotWritten,
+    BatchWriteError, FinalizeBatcher, PlainSuccess, RowAnswer, RowBatching, RowNotWritten,
+    SuccessBatchWrite,
 };
 use crate::worker::retry::{admit_retry, RetryAdmission};
 use crate::worker::unstarted_reclaim::{reclaim_delay, ReclaimWakes};
@@ -741,15 +742,53 @@ pub fn timeout_recovery_writes(
 }
 
 /// The stored form of a success value (`TaskResult::Ok`), with the value
-/// text kept byte for byte, as one shared string. Pure.
+/// text kept byte for byte, in a buffer of its own length. Pure.
 ///
-/// Errors: the diagnosis of a value that is not JSON; the caller fails the
-/// task with `WORKER_SERIALIZATION_ERROR`.
-fn ok_envelope(value: &str) -> Result<Arc<str>, String> {
+/// The envelope is written two times: to [`WrittenBytes`] for its length,
+/// then into a buffer of that length. A buffer that grows while the value
+/// is written can reach two times the length of the envelope.
+///
+/// Errors: the diagnosis of a value that is not JSON, or of an envelope that
+/// does not write; the caller fails the task with
+/// `WORKER_SERIALIZATION_ERROR`.
+fn ok_envelope(value: &str) -> Result<String, String> {
     let raw = serde_json::from_str::<&RawValue>(value).map_err(|error| error.to_string())?;
-    serde_json::to_string(&TaskResult::Ok(raw))
-        .map(Arc::from)
-        .map_err(|error| error.to_string())
+    let envelope = TaskResult::Ok(raw);
+    let mut length = WrittenBytes::default();
+    serde_json::to_writer(&mut length, &envelope).map_err(|error| error.to_string())?;
+    let mut stored = Vec::with_capacity(length.count());
+    serde_json::to_writer(&mut stored, &envelope).map_err(|error| error.to_string())?;
+    String::from_utf8(stored).map_err(|error| error.to_string())
+}
+
+/// A writer that keeps only the count of the bytes written to it: the
+/// length of a text before the buffer of the text is made.
+#[derive(Debug, Default)]
+struct WrittenBytes(usize);
+
+impl WrittenBytes {
+    fn count(&self) -> usize {
+        self.0
+    }
+}
+
+impl std::io::Write for WrittenBytes {
+    /// Adds the length of `bytes` to the count. Errors: `OutOfMemory` when
+    /// the count would pass `usize::MAX`; the count does not change.
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.checked_add(bytes.len()).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::OutOfMemory,
+                "the written text is longer than usize::MAX bytes",
+            )
+        })?;
+        Ok(bytes.len())
+    }
+
+    /// Nothing is buffered. Never fails.
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// A finalize batcher for an outcome writer under test: a worker pool of 5
@@ -857,7 +896,7 @@ fn plain_success_end(
             | TerminalizationOutcome::SourceStateConflict { .. }
             | TerminalizationOutcome::TaskAbsent { .. },
         ) => Ok(FinalizeOutcome::Refused),
-        Err(RowNotWritten::WriteFailed(error)) => Err(FinalizeError {
+        Err(RowNotWritten::WriteFailed { error, .. }) => Err(FinalizeError {
             stage: FinalizeStage::Phase1Persist,
             task_id,
             message: format!("the batched success write failed: {error}"),
@@ -886,6 +925,42 @@ fn plain_success_end(
                 failure: WriteFailure::Refused,
             })
         }
+    }
+}
+
+/// The batching of the plain-success sends of one stage of an end
+/// ([`RowBatching`]): batchable at the start of the stage; the answer of
+/// each send sets it for the next send ([`RowBatching::after_answer`]). A
+/// plain success has one stage, so it holds for the sends of the end. The
+/// sends of a stage run one at a time, so no send waits for its lock.
+pub(super) struct StageBatching(Mutex<RowBatching>);
+
+impl StageBatching {
+    /// The batching at the start of a stage: batchable.
+    pub(super) fn batchable() -> StageBatching {
+        StageBatching(Mutex::new(RowBatching::Batchable))
+    }
+
+    /// Send `row`, whose send ends by `span_end`, through `successes` with
+    /// the batching that the earlier sends of the stage left, and keep the
+    /// batching that its answer leaves for the next send. Returns the
+    /// answer of the row.
+    pub(super) async fn send<W: SuccessBatchWrite>(
+        &self,
+        successes: &FinalizeBatcher<W>,
+        row: PlainSuccess,
+        span_end: Instant,
+    ) -> RowAnswer {
+        let batching = *self.lock();
+        let answer = successes.complete(row, span_end, batching).await;
+        *self.lock() = batching.after_answer(&answer);
+        answer
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, RowBatching> {
+        self.0
+            .lock()
+            .expect("no critical section of the stage batching panics, so its lock is not poisoned")
     }
 }
 
@@ -1075,10 +1150,15 @@ fn read_result(
         Ok(TaskResultText::Err(error)) => EnvelopeRead::TaskError(error),
         Err(refused) => EnvelopeRead::Unreadable(refused.to_string()),
     };
-    // The reported envelope of a success drops here: the stored envelope is
-    // the one copy that the end keeps.
     let (read, write) = match read {
-        EnvelopeRead::Value(envelope) => (ResultRead::Value, ReadWrite::Success { envelope }),
+        EnvelopeRead::Value(stored) => {
+            // The reported envelope drops before the stored envelope becomes
+            // its shared copy, so the read holds at most two copies of the
+            // result at a time. The shared copy is the one that the end keeps.
+            drop(envelope);
+            let envelope = Arc::<str>::from(stored);
+            (ResultRead::Value, ReadWrite::Success { envelope })
+        }
         EnvelopeRead::ValueNotStorable(diagnosis) => {
             (ResultRead::Value, ReadWrite::Undecodable { diagnosis })
         }
@@ -1096,8 +1176,9 @@ fn read_result(
 
 /// How a result envelope reads, holding no borrow of the envelope.
 enum EnvelopeRead {
-    /// The stored envelope of a success, with the value text byte for byte.
-    Value(Arc<str>),
+    /// The stored envelope of a success, with the value text byte for byte,
+    /// in a buffer of its own length ([`ok_envelope`]).
+    Value(String),
     /// A success value whose stored envelope does not build: the attempt
     /// fails with `WORKER_SERIALIZATION_ERROR`.
     ValueNotStorable(String),
@@ -1114,7 +1195,12 @@ enum EnvelopeRead {
 /// outcome writes (`finalize_batch::stop::drain_then_close`). Each end that
 /// the writer writes is held in the held ends of `holding` from its read to
 /// the end of its write.
-pub struct OutcomeWriter {
+///
+/// `W` writes each batch of the finalize batcher: the batched success
+/// statement on the worker pool, or a scripted write in a test.
+pub struct OutcomeWriter<
+    W: crate::worker::finalize_batch::SuccessBatchWrite = WorkerPoolSuccessWrite,
+> {
     broker: Arc<PostgresBroker>,
     /// The worker process, recorded on the attempt row of a start refused
     /// while its row is still CLAIMED.
@@ -1123,7 +1209,7 @@ pub struct OutcomeWriter {
     child_specs: Arc<dyn ChildSpecSource>,
     worker_id: String,
     payload_policy: PayloadPolicy,
-    successes: FinalizeBatcher<WorkerPoolSuccessWrite>,
+    successes: FinalizeBatcher<W>,
     /// The held ends, the span of a held end and the bound of the one send
     /// of an end that is not held.
     holding: EndHolding,
@@ -1146,13 +1232,13 @@ struct StageWrites<'a> {
     placement: AttemptPlacement,
 }
 
-impl OutcomeWriter {
+impl<W: crate::worker::finalize_batch::SuccessBatchWrite> OutcomeWriter<W> {
     pub(crate) fn new(
         broker: Arc<PostgresBroker>,
         child_specs: Arc<dyn ChildSpecSource>,
         worker_id: String,
         payload_policy: PayloadPolicy,
-        successes: FinalizeBatcher<WorkerPoolSuccessWrite>,
+        successes: FinalizeBatcher<W>,
         holding: EndHolding,
         holder: ClaimHolder,
     ) -> Self {
@@ -1405,6 +1491,7 @@ impl OutcomeWriter {
         claimed_row: ClaimedRowRule,
         placement: AttemptPlacement,
         send: EndSend,
+        batching: &StageBatching,
     ) -> Result<PhaseOneOutcome, FinalizeError> {
         let workflow = task.kind.is_workflow_task();
         let span_end = Instant::now() + send.span_left;
@@ -1424,7 +1511,7 @@ impl OutcomeWriter {
                         .await
                     }
                     false => {
-                        self.complete_plain_success(task, envelope, placement, span_end)
+                        self.complete_plain_success(task, envelope, placement, span_end, batching)
                             .await
                     }
                 };
@@ -1476,10 +1563,11 @@ impl OutcomeWriter {
     }
 
     /// The success of a plain task: its row, with the shared `envelope`,
-    /// joins the next batch of the finalize batcher, whose statement ends by
-    /// `span_end`. Returns after the statement of the row's batch returned.
-    /// A plain success owes no phase 2: its capacity wake commits with the
-    /// row.
+    /// joins the next batch of the finalize batcher by the batching that the
+    /// earlier sends of its stage left (`batching`), and the statement that
+    /// carries it ends by `span_end`. Returns after the statement of the
+    /// row's batch returned. A plain success owes no phase 2: its capacity
+    /// wake commits with the row.
     ///
     /// Errors: a [`FinalizeError`] of phase 1, with what the batch write
     /// left ([`WriteFailure`]): an unknown outcome, and a reply after a
@@ -1497,10 +1585,11 @@ impl OutcomeWriter {
         envelope: &Arc<str>,
         placement: AttemptPlacement,
         span_end: Instant,
+        batching: &StageBatching,
     ) -> Result<FinalizeOutcome, FinalizeError> {
-        let answer = self
-            .successes
-            .complete(
+        let answer = batching
+            .send(
+                &self.successes,
                 PlainSuccess {
                     task_id: task.task_id,
                     claimed_at: task.claimed_at,
@@ -1573,7 +1662,8 @@ impl OutcomeWriter {
     /// Send one stage of `writes` within the span of `hold`
     /// ([`send_within_span`]): `writes.first`, then `writes.retry` after each
     /// error that may clear. Each send again is counted under its stage and
-    /// logged.
+    /// logged. The plain-success sends of the stage share one
+    /// [`StageBatching`].
     ///
     /// The send is boxed: its future holds every writer of phase 1, and
     /// `settle` builds this future at several call sites. Inline, a debug
@@ -1586,29 +1676,50 @@ impl OutcomeWriter {
         start: StageStart,
         sends: StageSends,
     ) -> StageOutcome<PhaseOneOutcome> {
+        let batching = StageBatching::batchable();
         let send = |send: EndSend| {
             let write = match send.number {
                 0 => writes.first,
                 _ => writes.retry,
             };
-            Box::pin(self.write_once(task, write, writes.claimed_row, writes.placement, send))
+            Box::pin(self.write_once(
+                task,
+                write,
+                writes.claimed_row,
+                writes.placement,
+                send,
+                &batching,
+            ))
         };
         let send_again = |again: SendAgain<'_>| {
             self.telemetry.finalize_retried(writes.stage);
             let error = again.error;
             let retry = again.sends;
             let wait = again.wait.as_secs_f64();
-            tracing::warn!(
-                task_id = %task.task_id,
-                attempt = task.retry.attempt().get(),
-                trace_id = task.trace_id.log_field(),
-                stage = ?writes.stage,
-                retry,
-                error = %error,
-                "Finalize retry scheduled for task {} stage={} ({retry}) in {wait:.1}s: {error}",
-                task.task_id,
-                writes.stage.log_name(),
-            );
+            match again.wait_end {
+                WaitEnd::BeforeSpanEnd => tracing::warn!(
+                    task_id = %task.task_id,
+                    attempt = task.retry.attempt().get(),
+                    trace_id = task.trace_id.log_field(),
+                    stage = ?writes.stage,
+                    retry,
+                    error = %error,
+                    "Finalize retry scheduled for task {} stage={} ({retry}) in {wait:.1}s: {error}",
+                    task.task_id,
+                    writes.stage.log_name(),
+                ),
+                WaitEnd::AtSpanEnd => tracing::warn!(
+                    task_id = %task.task_id,
+                    attempt = task.retry.attempt().get(),
+                    trace_id = task.trace_id.log_field(),
+                    stage = ?writes.stage,
+                    retry,
+                    error = %error,
+                    "Finalize waits {wait:.1}s to the span end of task {} stage={} ({retry}); no timed retry follows, a lock regain can still wake it: {error}",
+                    task.task_id,
+                    writes.stage.log_name(),
+                ),
+            }
         };
         send_within_span(hold, start, sends, self.holding.ends(), send, send_again).await
     }
@@ -1832,17 +1943,30 @@ impl OutcomeWriter {
             let error = again.error;
             let retry = again.sends;
             let wait = again.wait.as_secs_f64();
-            tracing::warn!(
-                task_id = %task.task_id,
-                attempt = task.retry.attempt().get(),
-                trace_id = task.trace_id.log_field(),
-                stage = ?stage,
-                retry,
-                error = %error,
-                "Finalize retry scheduled for task {} stage={} ({retry}) in {wait:.1}s: {error}",
-                task.task_id,
-                stage.log_name(),
-            );
+            match again.wait_end {
+                WaitEnd::BeforeSpanEnd => tracing::warn!(
+                    task_id = %task.task_id,
+                    attempt = task.retry.attempt().get(),
+                    trace_id = task.trace_id.log_field(),
+                    stage = ?stage,
+                    retry,
+                    error = %error,
+                    "Finalize retry scheduled for task {} stage={} ({retry}) in {wait:.1}s: {error}",
+                    task.task_id,
+                    stage.log_name(),
+                ),
+                WaitEnd::AtSpanEnd => tracing::warn!(
+                    task_id = %task.task_id,
+                    attempt = task.retry.attempt().get(),
+                    trace_id = task.trace_id.log_field(),
+                    stage = ?stage,
+                    retry,
+                    error = %error,
+                    "Finalize waits {wait:.1}s to the span end of task {} stage={} ({retry}); no timed retry follows, a lock regain can still wake it: {error}",
+                    task.task_id,
+                    stage.log_name(),
+                ),
+            }
         };
         let outcome = send_within_span(
             &hold,
@@ -2030,7 +2154,7 @@ impl OutcomeWriter {
     }
 }
 
-impl EndWrites for OutcomeWriter {
+impl<W: crate::worker::finalize_batch::SuccessBatchWrite> EndWrites for OutcomeWriter<W> {
     type Read = ReadEnd;
 
     fn read_end(&self, task: &ClaimedTask, end: AttemptEnd) -> ReadEnd {
@@ -2053,3 +2177,5 @@ impl EndWrites for OutcomeWriter {
 
 #[cfg(test)]
 mod plain_success_end_tests;
+#[cfg(test)]
+mod stored_envelope_tests;

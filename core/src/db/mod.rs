@@ -25,6 +25,10 @@
 //! 7. A [`PartitionDdl`] (a leaf detach, built only from checked
 //!    [`SqlIdentifier`]s) runs in autocommit with
 //!    [`PooledConnection::run_partition_ddl`].
+//! 8. A connection on which one statement sent more than 8 MiB of
+//!    parameters, or read a row of more than 8 MiB, leaves its pool when its
+//!    [`PooledConnection`] drops, so the driver's buffers do not stay at that
+//!    size on a pooled connection (`payload`).
 //!
 //! The listener ([`Listener`]) holds one dedicated connection on the session
 //! URL for every LISTEN of the process. A lock session ([`LockSession`])
@@ -37,6 +41,7 @@ mod environment;
 mod failure;
 mod listener;
 mod notice;
+mod payload;
 mod pool;
 mod pooling_check;
 mod server_writes;
@@ -77,6 +82,7 @@ pub use listener::{
     WakeEvent, WakeSubscription, DEFAULT_PAYLOAD_QUEUE_CAPACITY, MAX_CHANNEL_NAME_BYTES,
     MAX_SUBSCRIPTIONS,
 };
+pub(crate) use payload::OversizedEvictions;
 pub(crate) use pool::LoopWork;
 #[cfg(test)]
 pub(crate) use pool::SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL;

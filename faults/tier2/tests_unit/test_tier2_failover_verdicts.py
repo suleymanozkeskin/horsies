@@ -22,6 +22,14 @@ from faults.tier1.harness.docker_ctl import ContainerState
 from faults.tier1.harness.invariants import HarnessCheckError
 from faults.tier1.harness.report import BaselineReporter, RowRecord, Verdict
 from faults.tier1.harness.verdicts import RecoveryEvidenceKind
+from faults.tier2.harness.held_ends import (
+    HeldEndsBelowExpected,
+    HeldEndsNotSampled,
+    HeldEndsSample,
+    HeldEndsWaitNotRun,
+    HeldEndsWaitResult,
+    summarize_held_ends_during_outage,
+)
 from faults.tier2.harness.replication import (
     REQUIRED_SYNC_STANDBY_NAMES,
     ReplicaStatus,
@@ -156,9 +164,13 @@ def _clean_l24_obs() -> L24Observation:
         proxies_disabled_during_outage=True,
         reaper_proxies_repointed_verified=True,
         worker_proxies_repointed_verified=True,
-        metrics_scraped_during_outage=True,
-        held_ends_observed_during_outage=3,
-        expected_total_held_ends_during_outage=3,
+        held_ends_during_outage=summarize_held_ends_during_outage(
+            HeldEndsWaitResult(
+                samples=(HeldEndsSample(started_s=1.2, worker_held_ends=1, reaper_held_ends=2),),
+                failures=(),
+            ),
+            expected=3,
+        ),
         reaper_min_probe_window_s=35.0,
         reaper_probe_window_s=46.2,
         reaper_unheld_owners_track_enabled=True,
@@ -500,6 +512,31 @@ def test_l24_green_and_setup_failed_across_all_three_cells() -> None:
         assert pf.reason == Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value
 
 
+def test_l24_no_loss_accepts_reaper_held_ends_and_rejects_unproven() -> None:
+    clean = _clean_l24_obs()
+    reaper_held = replace(
+        clean,
+        held_ends_during_outage=summarize_held_ends_during_outage(
+            HeldEndsWaitResult(
+                samples=(HeldEndsSample(started_s=0.8, worker_held_ends=0, reaper_held_ends=3),),
+                failures=(),
+            ),
+            expected=3,
+        ),
+    )
+    green = decide_l24_no_loss_verdict(reaper_held)
+    assert green.verdict is Verdict.GREEN
+    assert green.reason == Tier2VerdictReason.ALL_CHECKS_PASSED.value
+    assert green.fault_proof is not None
+    assert 'held_ends=reached(3(worker=0,reaper=3)@0.8s>=3,samples=1)' in green.fault_proof
+
+    not_sampled = decide_l24_no_loss_verdict(
+        replace(clean, held_ends_during_outage=HeldEndsNotSampled(failed_scrapes=3)),
+    )
+    assert not_sampled.verdict is Verdict.INCONCLUSIVE
+    assert not_sampled.reason == Tier2VerdictReason.HELD_ENDS_NOT_PROVEN.value
+
+
 @pytest.mark.parametrize(
     ('case_name', 'overrides'),
     [
@@ -523,8 +560,19 @@ def test_l24_green_and_setup_failed_across_all_three_cells() -> None:
         ('proxies_not_disabled', {'proxies_disabled_during_outage': False}),
         ('reaper_repoint_not_verified', {'reaper_proxies_repointed_verified': False}),
         ('worker_repoint_not_verified', {'worker_proxies_repointed_verified': False}),
-        ('metrics_not_scraped', {'metrics_scraped_during_outage': False}),
-        ('held_ends_short', {'held_ends_observed_during_outage': 2}),
+        ('metrics_not_scraped', {'held_ends_during_outage': HeldEndsNotSampled(failed_scrapes=2)}),
+        ('held_ends_wait_not_run', {'held_ends_during_outage': HeldEndsWaitNotRun()}),
+        (
+            'held_ends_short',
+            {
+                'held_ends_during_outage': HeldEndsBelowExpected(
+                    peak=HeldEndsSample(started_s=2.5, worker_held_ends=1, reaper_held_ends=1),
+                    expected=3,
+                    samples=4,
+                    failed_scrapes=0,
+                ),
+            },
+        ),
         ('outage_none', {'actual_outage_s': None}),
         ('outage_too_short', {'actual_outage_s': 10.0}),
         ('outage_past_tolerance', {'actual_outage_s': 61.0}),
