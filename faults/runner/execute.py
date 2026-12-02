@@ -724,6 +724,12 @@ def _split_harness_entries_by_tier(
     return tier1, tier2
 
 
+TIER2_BUILD_TIMEOUT_S: Final = 600
+TIER2_UP_TIMEOUT_S: Final = 180
+TIER2_CREATE_TIMEOUT_S: Final = 120
+TIER2_DOWN_TIMEOUT_S: Final = 120
+
+
 def _run_tier2_harness_rows_batch(
     repo_root: Path,
     entries: Sequence[ManifestEntry],
@@ -755,6 +761,8 @@ def _run_tier2_harness_rows_batch(
     base_cmd = ['docker', 'compose', '-f', str(compose_file)]
     started = time.monotonic()
     setup_error: str | None = None
+    runner_error: str | None = None
+    teardown_error: str | None = None
     try:
         dist_dir = repo_root / 'faults' / 'tier1' / 'dist'
         if dist_dir.is_dir() and any(dist_dir.glob('horsies-*.whl')):
@@ -764,7 +772,7 @@ def _run_tier2_harness_rows_batch(
                 env=compose_env,
                 capture_output=True,
                 text=True,
-                timeout=600,
+                timeout=TIER2_BUILD_TIMEOUT_S,
                 check=False,
             )
             if build.returncode != 0:
@@ -777,7 +785,7 @@ def _run_tier2_harness_rows_batch(
                 env=compose_env,
                 capture_output=True,
                 text=True,
-                timeout=180,
+                timeout=TIER2_UP_TIMEOUT_S,
                 check=False,
             )
             if up.returncode != 0:
@@ -790,7 +798,7 @@ def _run_tier2_harness_rows_batch(
                 env=compose_env,
                 capture_output=True,
                 text=True,
-                timeout=120,
+                timeout=TIER2_CREATE_TIMEOUT_S,
                 check=False,
             )
             if create.returncode != 0:
@@ -829,6 +837,11 @@ def _run_tier2_harness_rows_batch(
                 data = json.loads(report_json.read_text(encoding='utf-8'))
                 if isinstance(data, dict):
                     outcomes.update(parse_harness_report_rows(data))
+                if run_proc.returncode != 0:
+                    runner_error = (
+                        f'tier2 harness runner exited {run_proc.returncode}: '
+                        f'{_tail(run_proc.stdout + run_proc.stderr)}'
+                    )
             elif run_proc.returncode != 0:
                 setup_error = (
                     f'tier2 harness runner exited {run_proc.returncode} with no report.json: '
@@ -837,21 +850,41 @@ def _run_tier2_harness_rows_batch(
     except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
         setup_error = f'tier2 harness execution error: {exc}'
     finally:
-        subprocess.run(
-            [*base_cmd, 'down', '-v', '--remove-orphans'],
-            cwd=str(repo_root),
-            env=compose_env,
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
-        )
+        try:
+            down = subprocess.run(
+                [*base_cmd, 'down', '-v', '--remove-orphans'],
+                cwd=str(repo_root),
+                env=compose_env,
+                capture_output=True,
+                text=True,
+                timeout=TIER2_DOWN_TIMEOUT_S,
+                check=False,
+            )
+            if down.returncode != 0:
+                teardown_error = (
+                    f'tier2 compose down exited {down.returncode}: '
+                    f'{_tail(down.stdout + down.stderr)}'
+                )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            teardown_error = f'tier2 compose down error: {exc}'
 
     elapsed = round(time.monotonic() - started, 3)
     for row_id in unique_rows:
         if row_id not in outcomes:
-            reason = setup_error or 'row produced no record in tier2 harness report.json'
+            reason = setup_error or runner_error or 'row produced no record in tier2 harness report.json'
             outcomes[row_id] = (Verdict.SETUP_FAILED, elapsed, reason, None)
+        else:
+            verdict, dur, summary, doc_ref = outcomes[row_id]
+            extra_notes = [msg for msg in (runner_error, teardown_error) if msg]
+            if extra_notes:
+                combined = f'{summary} | {"; ".join(extra_notes)}'
+                # Do not silently pass a GREEN row when pytest/teardown exited non-zero.
+                next_verdict = (
+                    Verdict.INCONCLUSIVE
+                    if (verdict is Verdict.GREEN and runner_error is not None)
+                    else verdict
+                )
+                outcomes[row_id] = (next_verdict, dur, combined, doc_ref)
     return outcomes
 
 

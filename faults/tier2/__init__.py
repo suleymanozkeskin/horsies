@@ -1,1 +1,1 @@
-"""Tier 2 fault harness package (multi-node PostgreSQL, replication, pooler, clock faults)."""
+"""Multi-node synchronous PostgreSQL replication and failover fault harness package."""

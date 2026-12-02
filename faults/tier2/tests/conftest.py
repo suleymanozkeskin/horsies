@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import http.client
 import json
 import os
 import shutil
@@ -14,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Final
 
+import psycopg
 import pytest
 import pytest_asyncio
 
@@ -47,6 +49,7 @@ from faults.tier2.harness.replication import (
     SYNC_STANDBY_APP_NAME,
     SyncReplicationSnapshot,
     WorkerLivenessRow,
+    fetch_app_backend_pids,
     fetch_worker_liveness_rows,
     liveness_by_worker_id,
     wait_sync_standby_ready,
@@ -54,6 +57,7 @@ from faults.tier2.harness.replication import (
 
 PRIMARY_UPSTREAM: Final = 'pg-primary:5432'
 STANDBY_UPSTREAM: Final = 'pg-standby:5432'
+TIER2_REPORT_TITLE: Final = 'Tier 2 Fault Harness Run Report'
 
 TIER2_PROXY_SPECS: Final[tuple[tuple[str, str], ...]] = (
     ('worker-pg', '0.0.0.0:15432'),
@@ -64,6 +68,13 @@ TIER2_PROXY_SPECS: Final[tuple[tuple[str, str], ...]] = (
     ('reaper-session-pg', '0.0.0.0:15438'),
 )
 TIER2_PROXY_LISTEN_BY_NAME: Final[dict[str, str]] = dict(TIER2_PROXY_SPECS)
+
+TIER2_WORKER_CLIENT_APP_NAMES: Final[tuple[str, ...]] = (
+    'fault_worker',
+    'fault_worker_session',
+    'fault_reaper',
+    'fault_reaper_session',
+)
 
 REINIT_PRIMARY_MARKER: Final = '.tier2_reinit_primary'
 REINIT_STANDBY_MARKER: Final = '.tier2_reinit_standby'
@@ -84,10 +95,26 @@ SYNC_READY_TIMEOUT_S: Final = 60.0
 TOXIPROXY_READY_TIMEOUT_S: Final = 30.0
 LIVENESS_LOCK_READY_TIMEOUT_S: Final = 30.0
 LIVENESS_POLL_S: Final = 0.2
+LEFTOVER_BACKENDS_WAIT_S: Final = 5.0
+LEFTOVER_BACKENDS_POLL_S: Final = 0.1
 READY_CLOCK_SKEW_S: Final = 1.0
 DIAGNOSTIC_LOG_TAIL_LINES: Final = 400
 SETUP_LOG_TAIL_LINES: Final = 120
 HOOK_REASON_MAX_CHARS: Final = 240
+
+CLEANUP_OPERATIONAL_ERRORS: Final[tuple[type[BaseException], ...]] = (
+    OSError,
+    http.client.HTTPException,
+    TimeoutError,
+    RuntimeError,
+    psycopg.Error,
+    json.JSONDecodeError,
+)
+LIVENESS_POLL_ERRORS: Final[tuple[type[BaseException], ...]] = (
+    psycopg.Error,
+    OSError,
+    TimeoutError,
+)
 
 
 def _write_atomic_marker(path: Path, text: str = '1') -> None:
@@ -119,6 +146,7 @@ class Tier2FaultEnv:
     worker_exits: list[WorkerExitObservation] = field(default_factory=list)
     recorded_finish_stamps: set[tuple[str, str]] = field(default_factory=set)
     keyed_send_checks: list[KeyedSendCheck] = field(default_factory=list)
+    teardown_errors: list[str] = field(default_factory=list)
     cluster_needs_reinit: bool = False
 
     def mark_fault_injected(self, label: str = '') -> None:
@@ -181,20 +209,46 @@ class Tier2FaultEnv:
         *,
         upstream: str,
         enabled: bool = True,
-    ) -> None:
-        """Repoint each named proxy to ``upstream`` (closing active TCP sessions) and set ``enabled``."""
+    ) -> bool:
+        """Repoint each named proxy to ``upstream`` and verify read-back of ``upstream`` and ``enabled``."""
+        all_verified = True
         for name in proxy_names:
             listen = TIER2_PROXY_LISTEN_BY_NAME[name]
             self.toxiproxy.repoint_proxy(name, listen=listen, upstream=upstream, enabled=enabled)
+            readback = self.toxiproxy.get_proxy(name)
+            if (
+                str(readback.get('upstream', '')) != upstream
+                or bool(readback.get('enabled', not enabled)) is not enabled
+            ):
+                all_verified = False
+        return all_verified
 
-    def repoint_all_to_primary(self) -> None:
-        """Reset Toxiproxy and route every Tier 2 proxy back to ``pg-primary:5432``."""
+    def repoint_all_to_primary(self) -> bool:
+        """Reset Toxiproxy, route every Tier 2 proxy back to ``pg-primary:5432``, and verify read-back."""
         self.toxiproxy.reset_all()
-        self.repoint_proxies(
+        return self.repoint_proxies(
             tuple(TIER2_PROXY_LISTEN_BY_NAME.keys()),
             upstream=PRIMARY_UPSTREAM,
             enabled=True,
         )
+
+    def wait_worker_backends_gone(
+        self,
+        *,
+        db_url: str | None = None,
+        app_names: Sequence[str] = TIER2_WORKER_CLIENT_APP_NAMES,
+        timeout_s: float = LEFTOVER_BACKENDS_WAIT_S,
+        poll_s: float = LEFTOVER_BACKENDS_POLL_S,
+    ) -> list[tuple[int, str]]:
+        """Wait until no worker/reaper backends remain on ``db_url``; return any leftovers."""
+        target = db_url or self.active_direct_db_url
+        deadline = time.monotonic() + timeout_s
+        leftovers: list[tuple[int, str]] = []
+        while True:
+            leftovers = fetch_app_backend_pids(target, app_names=app_names)
+            if not leftovers or time.monotonic() >= deadline:
+                return leftovers
+            time.sleep(poll_s)
 
     async def install_schema_fresh(self) -> None:
         """Install Horsies schema on a freshly initialized primary using a fresh broker handle."""
@@ -207,7 +261,8 @@ class Tier2FaultEnv:
         broker = fresh_app.get_broker()
         try:
             schema = await broker.ensure_schema_initialized()
-            assert is_ok(schema), f'Failed to initialize Horsies schema on primary: {schema}'
+            if not is_ok(schema):
+                raise RuntimeError(f'Failed to initialize Horsies schema on primary: {schema}')
         finally:
             await broker.close_async()
         ensure_external_tables(self.primary_direct_db_url)
@@ -217,7 +272,8 @@ class Tier2FaultEnv:
         for svc in ('worker', 'reaper', 'pg-standby', 'pg-primary'):
             self.docker.ensure_stopped(svc)
 
-        self.repoint_all_to_primary()
+        if not self.repoint_all_to_primary():
+            raise RuntimeError('Toxiproxy read-back failed after repointing all proxies to primary')
         _write_atomic_marker(self.shared_dir / REINIT_PRIMARY_MARKER)
         _write_atomic_marker(self.shared_dir / REINIT_STANDBY_MARKER)
 
@@ -353,7 +409,7 @@ class Tier2FaultEnv:
                 row = rows.get(worker_id)
                 if row is not None and row.lock_held and row.generation >= min_generation:
                     return row
-            except Exception:
+            except LIVENESS_POLL_ERRORS:
                 pass
             await asyncio.sleep(LIVENESS_POLL_S)
         raise TimeoutError(
@@ -448,8 +504,8 @@ class Tier2FaultEnv:
         for svc in services:
             try:
                 text = self.docker.diagnostic_logs(svc, tail=DIAGNOSTIC_LOG_TAIL_LINES)
-            except Exception as exc:
-                text = f'<log capture error for {svc}: {exc}>'
+            except CLEANUP_OPERATIONAL_ERRORS as exc:
+                text = f'<log capture error for {svc}: {type(exc).__name__}: {exc}>'
             self.reporter.write_log(f'{row_id.lower()}_{svc}.log', text)
 
     def _collect_final_worker_exits(
@@ -490,16 +546,20 @@ class Tier2FaultEnv:
             ),
         )
 
-    async def verify_and_record(
+    async def verify_and_record_many(
         self,
-        record: RowRecord,
+        records: Sequence[RowRecord],
         *,
+        log_prefix: str,
         expected_task_ids: Sequence[str] | None = None,
         expected_workflow_ids: Sequence[str] | None = None,
         reaper_settle_s: float = 0.0,
         final_exit_expectation: ExitExpectation = ExitExpectation.CLEAN_OR_FAIL_CLOSED,
         extra_violations: Sequence[str] = (),
     ) -> InvariantReport:
+        """Run shared invariants once and record every per-cell ``RowRecord`` from a failover test."""
+        if not records:
+            raise ValueError('verify_and_record_many requires at least one RowRecord')
         self._collect_final_worker_exits(default_expectation=final_exit_expectation)
         try:
             inv = await check_all_invariants(
@@ -512,34 +572,61 @@ class Tier2FaultEnv:
                 reaper_settle_s=reaper_settle_s,
             )
         except HarnessCheckError as exc:
-            record.verdict = Verdict.SETUP_FAILED
-            record.invariants_ok = False
-            record.invariant_violations = [f'HARNESS CHECK ERROR: {exc}']
-            record.summary = f'{record.summary} | HARNESS CHECK ERROR: {exc}'
-            self.capture_logs(record.row)
-            self.reporter.record(record)
+            err_verdict = Verdict.INCONCLUSIVE if self.fault_injected else Verdict.SETUP_FAILED
+            self.capture_logs(log_prefix)
+            for rec in records:
+                rec.verdict = err_verdict
+                rec.invariants_ok = False
+                rec.invariant_violations = [f'HARNESS CHECK ERROR: {exc}']
+                rec.summary = f'{rec.summary} | HARNESS CHECK ERROR: {exc}'
+                self.reporter.record(rec)
             raise
 
         if extra_violations:
             inv.violations.extend(extra_violations)
 
-        record.invariants_ok = inv.ok
-        record.invariant_violations = list(inv.violations)
-        if not inv.ok:
-            if record.verdict in PROOF_REQUIRED_VERDICTS and (record.fault_proof or '').strip():
-                record.verdict = Verdict.RED
-            record.summary = f'{record.summary} | INVARIANT VIOLATIONS: {"; ".join(inv.violations)}'
+        self.capture_logs(log_prefix)
+        for rec in records:
+            rec.invariants_ok = inv.ok
+            rec.invariant_violations = list(inv.violations)
+            if not inv.ok:
+                if rec.verdict in PROOF_REQUIRED_VERDICTS and (rec.fault_proof or '').strip():
+                    rec.verdict = Verdict.RED
+                rec.summary = f'{rec.summary} | INVARIANT VIOLATIONS: {"; ".join(inv.violations)}'
+            self.reporter.record(rec)
 
-        self.capture_logs(record.row)
-        self.reporter.record(record)
-
-        assert inv.ok, f'{record.row} violated shared invariants: {inv.violations}'
+        assert inv.ok, f'{log_prefix} violated shared invariants: {inv.violations}'
         if self.assert_all_green:
-            assert record.verdict is Verdict.GREEN, (
-                f'{record.row} verdict is {record.verdict.value} under FAULT_ASSERT_ALL_GREEN=1: '
-                f'{record.summary}'
+            non_green = [
+                f'{rec.row}={rec.verdict.value} ({rec.summary})'
+                for rec in records
+                if rec.verdict is not Verdict.GREEN
+            ]
+            assert not non_green, (
+                f'{log_prefix} non-GREEN verdicts under FAULT_ASSERT_ALL_GREEN=1: '
+                f'{"; ".join(non_green)}'
             )
         return inv
+
+    async def verify_and_record(
+        self,
+        record: RowRecord,
+        *,
+        expected_task_ids: Sequence[str] | None = None,
+        expected_workflow_ids: Sequence[str] | None = None,
+        reaper_settle_s: float = 0.0,
+        final_exit_expectation: ExitExpectation = ExitExpectation.CLEAN_OR_FAIL_CLOSED,
+        extra_violations: Sequence[str] = (),
+    ) -> InvariantReport:
+        return await self.verify_and_record_many(
+            (record,),
+            log_prefix=record.row,
+            expected_task_ids=expected_task_ids,
+            expected_workflow_ids=expected_workflow_ids,
+            reaper_settle_s=reaper_settle_s,
+            final_exit_expectation=final_exit_expectation,
+            extra_violations=extra_violations,
+        )
 
 
 _ACTIVE_ENV: Tier2FaultEnv | None = None
@@ -584,20 +671,21 @@ def record_pytest_outcome(
     env.capture_logs(row_id)
     if when == 'call' and env.fault_injected:
         label = env.fault_injection_label or item_name
+        # Never emit a proof-less RED from an unhandled post-injection exception; record INCONCLUSIVE with cause.
         env.reporter.record(
             RowRecord(
                 row=row_id,
                 fault=label,
-                invariant='Post-fault recovery / completion check failed',
+                invariant='Unhandled post-injection failure (no product-defect proof recorded)',
                 clients='Python',
-                precondition='Fault injected successfully; product recovery failed',
-                verdict=Verdict.RED,
+                precondition='Fault injection began; test exited abnormally before verdict decision',
+                verdict=Verdict.INCONCLUSIVE,
                 calibrated=False,
-                summary=f'POST-FAULT FAILURE ({label}): {reason[:HOOK_REASON_MAX_CHARS]}',
+                summary=f'INCONCLUSIVE (unhandled post-fault exception in {label}): {reason[:HOOK_REASON_MAX_CHARS]}',
                 duration_s=round(duration_s, 2),
                 invariants_ok=False,
-                fault_proof=f'fault_injected:{label}',
-                invariant_violations=[f'POST-FAULT FAILURE: {reason[:HOOK_REASON_MAX_CHARS]}'],
+                fault_proof=None,
+                invariant_violations=[f'UNHANDLED POST-FAULT EXCEPTION: {reason[:HOOK_REASON_MAX_CHARS]}'],
             ),
         )
     else:
@@ -642,6 +730,24 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> 
         )
 
 
+def teardown_tier2_session(env: Tier2FaultEnv) -> list[str]:
+    """Stop services, restore/verify proxies back to primary, flush reports, and return any cleanup errors."""
+    errors: list[str] = []
+    for svc in ('worker', 'reaper'):
+        try:
+            env.docker.ensure_stopped(svc)
+        except CLEANUP_OPERATIONAL_ERRORS as exc:
+            errors.append(f'session stop {svc}: {type(exc).__name__}: {exc}')
+    try:
+        if not env.repoint_all_to_primary():
+            errors.append('session repoint_all_to_primary: Toxiproxy read-back mismatch')
+    except CLEANUP_OPERATIONAL_ERRORS as exc:
+        errors.append(f'session repoint_all_to_primary: {type(exc).__name__}: {exc}')
+    env.teardown_errors.extend(errors)
+    env.reporter.flush()
+    return errors
+
+
 @pytest_asyncio.fixture(scope='session', loop_scope='session')
 async def tier2_env() -> AsyncGenerator[Tier2FaultEnv, None]:
     primary_direct_db_url = os.environ['FAULT_PRIMARY_DIRECT_DB_URL']
@@ -661,6 +767,7 @@ async def tier2_env() -> AsyncGenerator[Tier2FaultEnv, None]:
         out_dir=report_dir,
         profile=timing.name,
         liveness_bounds_note=timing.liveness_bounds_note(),
+        report_title=TIER2_REPORT_TITLE,
     )
 
     toxiproxy.wait_ready(timeout_s=TOXIPROXY_READY_TIMEOUT_S)
@@ -673,13 +780,15 @@ async def tier2_env() -> AsyncGenerator[Tier2FaultEnv, None]:
     )
 
     check_report = instance.app.check(live=False)
-    assert not check_report.refusals, (
-        f'App failed static check(live=False):\n{check_report.format_diagnostic()}'
-    )
+    if check_report.refusals:
+        raise RuntimeError(
+            f'App failed static check(live=False):\n{check_report.format_diagnostic()}',
+        )
 
     broker = instance.app.get_broker()
     schema = await broker.ensure_schema_initialized()
-    assert is_ok(schema), f'Failed to initialize Horsies schema: {schema}'
+    if not is_ok(schema):
+        raise RuntimeError(f'Failed to initialize Horsies schema: {schema}')
     ensure_external_tables(primary_direct_db_url)
 
     global _ACTIVE_ENV
@@ -702,16 +811,9 @@ async def tier2_env() -> AsyncGenerator[Tier2FaultEnv, None]:
         yield env
     finally:
         _ACTIVE_ENV = None
-        for svc in ('worker', 'reaper'):
-            try:
-                docker.ensure_stopped(svc)
-            except Exception:
-                pass
-        try:
-            env.repoint_all_to_primary()
-        except Exception:
-            pass
-        reporter.flush()
+        session_errors = teardown_tier2_session(env)
+        if session_errors:
+            raise RuntimeError(f'Tier 2 session teardown cleanup errors: {session_errors}')
 
 
 @pytest_asyncio.fixture(autouse=True, loop_scope='session')
@@ -736,7 +838,8 @@ async def reset_between_tier2_tests(tier2_env: Tier2FaultEnv) -> AsyncGenerator[
     if tier2_env.cluster_needs_reinit:
         await tier2_env.reset_replication_cluster()
     else:
-        tier2_env.repoint_all_to_primary()
+        if not tier2_env.repoint_all_to_primary():
+            raise RuntimeError('Toxiproxy read-back failed after repointing all proxies to primary')
         tier2_env.active_direct_db_url = tier2_env.primary_direct_db_url
         wait_sync_standby_ready(
             tier2_env.primary_direct_db_url,
@@ -746,9 +849,13 @@ async def reset_between_tier2_tests(tier2_env: Tier2FaultEnv) -> AsyncGenerator[
 
     yield
 
+    post_errors: list[str] = []
     for svc in ('worker', 'reaper'):
         try:
             tier2_env.docker.ensure_stopped(svc)
-        except Exception:
-            pass
+        except CLEANUP_OPERATIONAL_ERRORS as exc:
+            post_errors.append(f'reset stop {svc}: {type(exc).__name__}: {exc}')
     tier2_env.cluster_needs_reinit = True
+    if post_errors:
+        tier2_env.teardown_errors.extend(post_errors)
+        raise RuntimeError(f'Tier 2 per-test teardown cleanup errors: {post_errors}')

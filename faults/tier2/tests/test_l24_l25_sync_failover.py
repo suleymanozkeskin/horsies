@@ -1,32 +1,37 @@
 """Tier 2 Fault Rows L24 and L25: synchronous PostgreSQL failover below tolerance and past regain bound.
 
-- ``L24`` (``owner-gone-rule/failover``, ``sync-replication-no-loss/short-failover``,
-  ``liveness-after-failover/regain``): ``SIGKILL`` the synchronous primary (staying dead/fenced),
-  promote the streaming synchronous standby (``fsync=on``, ``synchronous_commit=on``,
-  ``synchronous_standby_names='FIRST 1 (pg_standby)'``), hold client proxies disabled for
-  ``6s`` (``fast``) / ``45s`` (``default-bounds``) — strictly below declared ``T`` (``8s`` / ``60s``)
-  — then repoint all proxies to the promoted standby. Proves zero lost commits (pre-failover send,
-  keyed send replay, completed task, completed workflow), held ends committed once after failover,
-  in-flight diamond workflow phase-2 advancement on the new primary, zero exit 77/79, zero
-  ``OWNER_GONE`` recovery, and both ``worker`` and ``reaper`` regaining their liveness locks with
-  strictly newer generations within ``RB``.
-- ``L25`` (``sync-replication-no-loss/long-failover``, ``liveness-after-failover/past-bound``):
-  ``SIGKILL`` the synchronous primary (fenced), promote the synchronous standby, reconnect ``reaper``
-  and producer to the promoted standby while keeping ``worker`` partitioned past ``RB``
-  (``35s`` ``fast`` / ``120s`` ``default-bounds``) while ``worker`` holds ONLY finished ends
-  (zero running child bodies). Strictly proves:
-  (a) ``worker`` exits ``79`` (``LIVENESS_LOCK_LOST_EXIT_CODE``) within
-      ``[RB - LIVENESS_PROBE_INTERVAL - margin, RB + WATCH_INTERVAL + margin]``;
-  (b) peer ``reaper`` recovers both held-end tasks via ``OWNER_GONE`` strictly AFTER worker exit
-      ``79`` on the promoted standby's single PostgreSQL clock and strictly AFTER ``RB + 15s``,
-      never before;
-  (c) zero pre-failover commits lost on the promoted standby.
+Per-cell manifest rows produced by this module:
+- ``L24-no-loss`` (``sync-replication-no-loss/short-failover``): pairs an async control
+  (``synchronous_standby_names=''`` with latency toxic ``D=2.5s`` on ``pg-repl`` losing all 4
+  commit kinds) against synchronous failover (same ``D=2.5s`` toxic, sequential 4-kind commit
+  burst where every kind individually waits ``>= 2.0s`` for synchronous standby flush, final
+  commit acknowledged inside ``[t_kill - D, t_kill]``, ``pg_stat_replication`` verified right
+  before ``SIGKILL``) and proves zero commit loss plus held ends & phase-2 stored once.
+- ``L24-regain`` (``liveness-after-failover/regain``): proves worker and reaper survive and
+  regain strictly newer liveness generations within ``RB`` across an outage in ``(O + margin, T)``.
+  On ``fast`` (``T=8s <= O=17s``), reports ``INCONCLUSIVE`` when healthy because ``T`` cannot
+  separate from ``O``.
+- ``L24-owner-gone`` (``owner-gone-rule/failover``): repoints ``reaper`` + producer first while
+  keeping ``worker`` partitioned past ``check_interval + margin`` (and inside ``(O + margin, T)``
+  on ``default-bounds``), proves ``public.horsies_unheld_worker_owners`` executed on the promoted
+  standby (``delta >= 1`` from a verified zero baseline with zero prior clients), and confirms
+  zero ``OWNER_GONE`` recovery and worker liveness regain with a newer generation.
+- ``L25-no-loss`` (``sync-replication-no-loss/long-failover``): paired async control + latency-D
+  sync commit burst (plain send, keyed send, task end, workflow advance) across a long failover
+  past ``exit_upper_bound_s``.
+- ``L25-past-bound`` (``liveness-after-failover/past-bound``): proves worker holding only ended
+  bodies exits ``79`` inside derived ``[exit_lower_bound_s, exit_upper_bound_s]`` and peer
+  reaper recovers via ``OWNER_GONE`` strictly after worker exit ``79`` and strictly after
+  ``pg_promoted_epoch + owner_gone_span`` on the promoted standby's single PostgreSQL clock.
 """
 
 from __future__ import annotations
 
 import asyncio
+import http.client
+import json
 import time
+from dataclasses import dataclass
 from typing import Any, Final, assert_never
 from uuid import UUID
 
@@ -45,6 +50,7 @@ from horsies import (
     TaskError,
     TaskHandle,
     TaskNode,
+    WorkflowHandle,
     WorkflowSpec,
     is_ok,
 )
@@ -58,16 +64,15 @@ from horsies.monitoring import (
 )
 
 from faults.tier1.app import instance
-from faults.tier1.app.config import (
-    LIVENESS_PROBE_INTERVAL_MS,
-    LIVENESS_WATCH_INTERVAL_MS,
-)
 from faults.tier1.app.instance import (
+    ATTEMPT_COMPLETED_EVENTS_FILE,
+    EVENTS_DIR_NAME,
     app,
     fault_echo,
     fault_l21_regain_finalize,
     fault_l36_wf_join,
     fault_l36_wf_step_isolated,
+    fault_l36_wf_step_shared_async,
 )
 from faults.tier1.harness.db import fetch_pg_clock_epoch
 from faults.tier1.harness.docker_ctl import ContainerState
@@ -99,22 +104,51 @@ from faults.tier1.harness.verdicts import (
     parse_owner_gone_lock_free_epoch,
 )
 from faults.tier2.harness.replication import (
+    PUBLIC_SCHEMA_NAME,
+    REQUIRED_SYNC_STANDBY_NAMES,
     SYNC_STANDBY_APP_NAME,
+    fetch_app_backend_pids,
     fetch_node_role_and_timeline,
+    fetch_schema_plpgsql_function_calls,
     fetch_sync_replication_snapshot,
     fetch_worker_liveness_rows,
+    find_replica_status,
+    has_non_heartbeat_sync_rep_waiters,
+    is_async_primary_ready,
+    is_standby_flushed_past_lsn,
     is_synchronous_primary_ready,
     liveness_by_worker_id,
     promote_standby,
+    set_primary_synchronous_standby_names,
+    wait_async_standby_ready,
 )
 from faults.tier2.harness.verdicts import (
+    ASYNC_MAX_ACK_WAIT_S,
+    L24_TOLERANCE_MARGIN_S,
+    SYNC_MIN_ACK_WAIT_S,
+    SYNC_REPL_LATENCY_MS,
+    SYNC_REPL_LATENCY_S,
+    AsyncControlObservation,
     L24Observation,
     L25Observation,
-    decide_l24_verdict,
-    decide_l25_verdict,
+    L25TerminalOrder,
+    SyncCommitBurstObservation,
+    classify_l25_terminal_order,
+    decide_l24_no_loss_verdict,
+    decide_l24_owner_gone_verdict,
+    decide_l24_regain_verdict,
+    decide_l25_no_loss_verdict,
+    decide_l25_past_bound_verdict,
+    derive_l24_outage_window,
+    derive_l25_outage_window,
+    evaluate_l25_owner_gone_bounds,
+    is_primary_fence_intact,
+    is_task_completed_before_restore,
 )
 from faults.tier2.tests.conftest import (
+    CLEANUP_OPERATIONAL_ERRORS,
     STANDBY_UPSTREAM,
+    TIER2_WORKER_CLIENT_APP_NAMES,
     Tier2FaultEnv,
 )
 
@@ -126,21 +160,18 @@ ALL_PROXIES: Final[tuple[str, ...]] = (
     'reaper-pg',
     'reaper-session-pg',
 )
-CLIENT_PROXIES: Final[tuple[str, ...]] = (
-    'worker-pg',
-    'producer-pg',
-    'worker-session-pg',
-    'reaper-pg',
-    'reaper-session-pg',
-)
 WORKER_PROXIES: Final[tuple[str, ...]] = ('worker-pg', 'worker-session-pg')
+PRODUCER_PROXIES: Final[tuple[str, ...]] = ('producer-pg',)
 REAPER_AND_PRODUCER_PROXIES: Final[tuple[str, ...]] = (
     'reaper-pg',
     'reaper-session-pg',
     'producer-pg',
 )
 
-DB_CLOCK_SKEW_S: Final = 0.5
+REPL_PROXY_NAME: Final = 'pg-repl'
+REPL_LATENCY_TOXIC_NAME: Final = 'tier2_repl_latency'
+UNHELD_OWNERS_FUNC_NAME: Final = 'horsies_unheld_worker_owners'
+
 PRIMARY_KILL_WAIT_S: Final = 15.0
 STANDBY_PROMOTE_WAIT_S: Final = 30
 MARKER_READY_TIMEOUT_S: Final = 45.0
@@ -149,6 +180,14 @@ HELD_ENDS_WAIT_TIMEOUT_S: Final = 15.0
 HELD_ENDS_POLL_S: Final = 0.05
 METRICS_SCRAPE_TIMEOUT_S: Final = 1.0
 RESULT_WAIT_SLICE_MAX_MS: Final = 5_000
+PRE_FAILOVER_TASK_TIMEOUT_S: Final = 30.0
+PRE_FAILOVER_WORKFLOW_TIMEOUT_S: Final = 45.0
+WORKFLOW_RESULT_WAIT_MS: Final = 10_000
+FOLLOWUP_HEALTHCHECK_TIMEOUT_S: Final = 30.0
+POST_SWITCH_READ_TIMEOUT_S: Final = 15.0
+POST_PROMOTE_BURST_DRAIN_TIMEOUT_S: Final = 20.0
+BURST_COMMIT_TIMEOUT_S: Final = 45.0
+BURST_POLL_S: Final = 0.02
 TERMINAL_WAIT_MIN_S: Final = 60.0
 TERMINAL_WAIT_MARGIN_S: Final = 30.0
 WORKFLOW_POLL_S: Final = 0.25
@@ -157,42 +196,99 @@ HOLD_TIMEOUT_MIN_S: Final = 90.0
 HOLD_TIMEOUT_MARGIN_S: Final = 45.0
 ZERO_SECONDS_S: Final = 0.0
 
-# L24 short synchronous failover constants (below T: fast 6s < 8s, default-bounds 45s < 60s).
 L24_HELD_TASK_COUNT: Final = 2
 L24_TOTAL_HELD_ENDS: Final = L24_HELD_TASK_COUNT + 1  # +1 for inflight workflow step_a
 L24_DIAMOND_NODE_COUNT: Final = 4
-L24_OUTAGE_FAST_S: Final = 6.0
-L24_OUTAGE_DEFAULT_S: Final = 45.0
-L24_OUTAGE_LOWER_SLACK_S: Final = 0.25
+L24_BURST_WF_NODE_COUNT: Final = 2
 L24_OUTAGE_POLL_S: Final = 0.2
 L24_REGAIN_WAIT_EXTRA_S: Final = 15.0
+L24_REAPER_PROBE_STATS_POLL_S: Final = 0.5
 
-# L25 long synchronous failover constants (past RB: fast 35s > 25s, default-bounds 120s > 95s).
 L25_HELD_TASK_COUNT: Final = 2
 L25_TASK_NAME: Final = 'fault_l21_regain_finalize'
-L25_OUTAGE_FAST_S: Final = 35.0
-L25_OUTAGE_DEFAULT_S: Final = 120.0
-L25_LIVENESS_PROBE_INTERVAL_S: Final = LIVENESS_PROBE_INTERVAL_MS / 1_000.0
-L25_LIVENESS_WATCH_INTERVAL_S: Final = LIVENESS_WATCH_INTERVAL_MS / 1_000.0
-L25_EARLY_EXIT_MARGIN_S: Final = 1.0
-L25_EXIT_POLL_LAG_BOUND_S: Final = 1.0
-L25_EXIT_UPPER_MARGIN_S: Final = 1.5
 L25_EXIT_POLL_S: Final = 0.25
-L25_EXIT_WAIT_EXTRA_S: Final = 15.0
 L25_RECOVERY_EXTRA_S: Final = 25.0
-L25_OWNER_GONE_SPAN_TOLERANCE_S: Final = 1.0
 
 _OPERATIONAL_ERRORS: Final[tuple[type[BaseException], ...]] = (
     MonitoringReadError,
     TimeoutError,
     psycopg.Error,
     OSError,
+    http.client.HTTPException,
     RuntimeError,
+    json.JSONDecodeError,
 )
+_METRICS_SCRAPE_ERRORS: Final[tuple[type[BaseException], ...]] = (
+    OSError,
+    http.client.HTTPException,
+    TimeoutError,
+    ValueError,
+)
+_STATS_PROBE_ERRORS: Final[tuple[type[BaseException], ...]] = (
+    psycopg.Error,
+    OSError,
+    TimeoutError,
+)
+
+CLOCK_DOCUMENTATION: Final[dict[str, tuple[str, ...]]] = {
+    'runner_monotonic': (
+        'actual_outage_s',
+        'actual_worker_outage_s',
+        'liveness_regain_elapsed_s',
+        'time_to_worker_exit_s',
+        'reaper_probe_window_s',
+        'sync_burst.*_ack_wait_s',
+        'sync_burst.*_before_kill_s',
+        'async_control.*_ack_wait_s',
+    ),
+    'postgres_server_clock': (
+        'pg_promoted_epoch',
+        'pg_pre_restore_epoch',
+        'pg_last_alive_epoch',
+        'pg_worker_exit_epoch',
+        'task.started_at',
+        'task.terminal_at',
+        'owner_gone.liveness_lock_free_since',
+    ),
+}
 
 
 class _PreFaultSetupError(RuntimeError):
     """Raised when Tier 2 setup fails before fault injection."""
+
+
+@dataclass(slots=True)
+class _BurstStagedHandles:
+    """Pre-staged tasks/workflow and burst-committed handles for the latency-D commit burst."""
+
+    sync_end_handle: TaskHandle[Any, Any]
+    sync_end_tid: str
+    sync_end_gate: str
+    sync_wf_handle: WorkflowHandle[str]
+    sync_wf_uuid: UUID
+    sync_wf_id: str
+    sync_wf_gate: str
+    burst_plain_handle: TaskHandle[Any, Any] | None = None
+    burst_plain_tid: str = ''
+    burst_plain_label: str = ''
+    burst_keyed_handle: TaskHandle[Any, Any] | None = None
+    burst_keyed_tid: str = ''
+    burst_keyed_key: str = ''
+    burst_keyed_label: str = ''
+
+
+@dataclass(frozen=True, slots=True)
+class _BurstAckTimestamps:
+    """Monotonic ack durations and ack instants for the 4 parallel commit kinds."""
+
+    plain_wait_s: float
+    keyed_wait_s: float
+    end_wait_s: float
+    wf_wait_s: float
+    plain_ack_mono: float
+    keyed_ack_mono: float
+    end_ack_mono: float
+    wf_ack_mono: float
 
 
 def _extract_error_code_str(err: TaskError[Any]) -> str:
@@ -203,7 +299,7 @@ def _extract_error_code_str(err: TaskError[Any]) -> str:
 def _scrape_held_ends(client: WorkerMetricsClient) -> tuple[bool, int]:
     try:
         return True, parse_held_ends(client.get_metrics_text())
-    except Exception:
+    except _METRICS_SCRAPE_ERRORS:
         return False, 0
 
 
@@ -215,8 +311,21 @@ def _scrape_held_and_ended_bodies(
     try:
         text = client.get_metrics_text()
         return True, parse_held_ends(text), parse_task_run_duration_count(text, task_name=task_name)
-    except Exception:
+    except _METRICS_SCRAPE_ERRORS:
         return False, 0, 0
+
+
+def _read_unheld_owners_calls_safe(db_url: str) -> tuple[bool, int, str | None]:
+    """Read schema-qualified ``public.horsies_unheld_worker_owners`` calls without crashing on DB errors."""
+    try:
+        enabled, calls = fetch_schema_plpgsql_function_calls(
+            db_url,
+            funcname=UNHELD_OWNERS_FUNC_NAME,
+            schemaname=PUBLIC_SCHEMA_NAME,
+        )
+        return enabled, calls, None
+    except _STATS_PROBE_ERRORS as exc:
+        return False, 0, f'{type(exc).__name__}: {exc}'
 
 
 async def _wait_held_ends_count(
@@ -268,6 +377,44 @@ async def _wait_held_ends_and_bodies(
         await asyncio.sleep(HELD_ENDS_POLL_S)
 
 
+async def _read_task_detail_retry(
+    task_id: UUID,
+    *,
+    timeout_s: float = POST_SWITCH_READ_TIMEOUT_S,
+) -> TaskDetail | None:
+    """Retry transient ``MonitoringReadError(DATABASE_OPERATION_FAILED)`` while pool cycles after proxy switch."""
+    deadline = time.monotonic() + timeout_s
+    while True:
+        try:
+            return await read_task_detail(instance.app, task_id)
+        except MonitoringReadError as exc:
+            if (
+                exc.kind is not MonitoringReadErrorKind.DATABASE_OPERATION_FAILED
+                or time.monotonic() >= deadline
+            ):
+                raise
+            await asyncio.sleep(TRANSIENT_READ_RETRY_S)
+
+
+async def _read_workflow_detail_retry(
+    workflow_id: UUID,
+    *,
+    timeout_s: float = POST_SWITCH_READ_TIMEOUT_S,
+) -> WorkflowRunDetail | None:
+    """Retry transient ``MonitoringReadError(DATABASE_OPERATION_FAILED)`` while pool cycles after proxy switch."""
+    deadline = time.monotonic() + timeout_s
+    while True:
+        try:
+            return await read_workflow_detail(instance.app, workflow_id)
+        except MonitoringReadError as exc:
+            if (
+                exc.kind is not MonitoringReadErrorKind.DATABASE_OPERATION_FAILED
+                or time.monotonic() >= deadline
+            ):
+                raise
+            await asyncio.sleep(TRANSIENT_READ_RETRY_S)
+
+
 async def _wait_task_read_bounded(
     handle: TaskHandle[Any, Any],
     *,
@@ -279,7 +426,7 @@ async def _wait_task_read_bounded(
     while True:
         remaining_s = deadline - time.monotonic()
         if remaining_s <= ZERO_SECONDS_S:
-            detail = await read_task_detail(instance.app, handle.task_id)
+            detail = await _read_task_detail_retry(handle.task_id)
             if detail is not None and detail.task_row.status in TERMINAL_TASK_STATUSES:
                 return last_read, detail, False
             return last_read, detail, True
@@ -288,10 +435,10 @@ async def _wait_task_read_bounded(
         last_read = read
         match read:
             case Ok():
-                detail = await read_task_detail(instance.app, handle.task_id)
+                detail = await _read_task_detail_retry(handle.task_id)
                 return read, detail, False
             case Err(err_value=ReadWaitTimeout()):
-                detail = await read_task_detail(instance.app, handle.task_id)
+                detail = await _read_task_detail_retry(handle.task_id)
                 if detail is not None and detail.task_row.status in TERMINAL_TASK_STATUSES:
                     return read, detail, False
             case Err(err_value=ReadDatabaseError()):
@@ -299,7 +446,7 @@ async def _wait_task_read_bounded(
                     min(TRANSIENT_READ_RETRY_S, max(ZERO_SECONDS_S, deadline - time.monotonic())),
                 )
             case Err():
-                detail = await read_task_detail(instance.app, handle.task_id)
+                detail = await _read_task_detail_retry(handle.task_id)
                 if detail is not None and detail.task_row.status in TERMINAL_TASK_STATUSES:
                     return read, detail, False
                 return read, detail, True
@@ -366,6 +513,74 @@ def _build_tier2_diamond_workflow(
     )
 
 
+def _attempt_completed_event_seen(tier2_env: Tier2FaultEnv, task_id: str) -> bool:
+    """Return True iff the worker has emitted ``AttemptRecordCompleted`` for ``task_id`` after PG commit ack."""
+    events_path = tier2_env.shared_dir / EVENTS_DIR_NAME / ATTEMPT_COMPLETED_EVENTS_FILE
+    if not events_path.is_file():
+        return False
+    try:
+        text = events_path.read_text(encoding='utf-8')
+    except OSError:
+        return False
+    for line in text.splitlines():
+        if not line:
+            continue
+        try:
+            payload = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(payload, dict) and payload.get('task_id') == task_id:
+            return True
+    return False
+
+
+def _build_tier2_burst_workflow(
+    *,
+    run_id: str,
+    wf_label: str,
+    step_b_gate: str,
+    hold_timeout_s: float,
+) -> WorkflowSpec[str]:
+    """2-node shared-async workflow (step_a completes in setup -> step_b gated) for workflow-advance commit proof.
+
+    Completing ``step_b`` during the latency-D burst commits ``horsies_workflow_node_finish``
+    (transitioning ``sync_wf`` from ``RUNNING`` to ``COMPLETED``) without spawning any additional
+    child task that could enter ``worker`` during the failover outage.
+    """
+    node_a = TaskNode(
+        function=fault_l36_wf_step_shared_async,
+        kwargs={
+            'run_id': run_id,
+            'wf_label': wf_label,
+            'step': 'A',
+            'gate_name': '',
+            'sleep_ms': 0,
+            'hold_timeout_s': hold_timeout_s,
+        },
+        node_id='step_a',
+    )
+    node_b = TaskNode(
+        function=fault_l36_wf_step_shared_async,
+        kwargs={
+            'run_id': run_id,
+            'wf_label': wf_label,
+            'step': 'B',
+            'gate_name': step_b_gate,
+            'sleep_ms': 0,
+            'hold_timeout_s': hold_timeout_s,
+        },
+        waits_for=[node_a],
+        node_id='step_b',
+    )
+    return app.workflow(
+        name=f'fault_tier2_burst_{wf_label}',
+        nodes=[node_a, node_b],
+        on_error=OnError.FAIL,
+        output=node_b,
+        definition_key=f'fault_tier2_burst.{wf_label}.v1',
+    )
+
+
 async def _read_workflow_node_detail(
     workflow_id: str,
     node_index: int,
@@ -397,7 +612,7 @@ async def _wait_workflow_terminal(
     deadline = time.monotonic() + timeout_s
     last_detail: WorkflowRunDetail | None = None
     while time.monotonic() < deadline:
-        detail = await read_workflow_detail(instance.app, workflow_id)
+        detail = await _read_workflow_detail_retry(workflow_id)
         last_detail = detail
         if detail is not None and detail.run.status in TERMINAL_WORKFLOW_STATUSES:
             return detail
@@ -405,8 +620,223 @@ async def _wait_workflow_terminal(
     return last_detail
 
 
-async def _kill_and_fence_primary(tier2_env: Tier2FaultEnv) -> bool:
-    """Send ``SIGKILL`` to ``pg-primary`` and wait for exit so the old primary is fenced."""
+async def _install_repl_latency_proven(
+    tier2_env: Tier2FaultEnv,
+    *,
+    latency_ms: int,
+) -> bool:
+    """Install downstream latency toxic of ``latency_ms`` (jitter=0) on ``pg-repl`` and verify read-back."""
+    await asyncio.to_thread(tier2_env.toxiproxy.clear_toxics, REPL_PROXY_NAME)
+    await asyncio.to_thread(
+        tier2_env.toxiproxy.add_toxic,
+        REPL_PROXY_NAME,
+        name=REPL_LATENCY_TOXIC_NAME,
+        toxic_type='latency',
+        stream='downstream',
+        attributes={'latency': latency_ms, 'jitter': 0},
+    )
+    proxy = await asyncio.to_thread(tier2_env.toxiproxy.get_proxy, REPL_PROXY_NAME)
+    toxics = proxy.get('toxics', [])
+    if not isinstance(toxics, list):
+        return False
+    return any(
+        isinstance(t, dict)
+        and t.get('name') == REPL_LATENCY_TOXIC_NAME
+        and t.get('type') == 'latency'
+        and t.get('stream') == 'downstream'
+        and isinstance(t.get('attributes'), dict)
+        and t['attributes'].get('latency') == latency_ms
+        and t['attributes'].get('jitter') == 0
+        for t in toxics
+    )
+
+
+async def _stage_burst_workload(
+    tier2_env: Tier2FaultEnv,
+    *,
+    run_id: str,
+    prefix: str,
+    hold_timeout_s: float,
+    expected_task_ids: list[str] | None = None,
+    expected_workflow_ids: list[str] | None = None,
+) -> _BurstStagedHandles:
+    """Stage gated shared-async ``sync_end_task`` and 2-node ``sync_wf`` ready to commit on gate release."""
+    end_label = f'{prefix}_end_{run_id[-6:]}'
+    end_gate = f'{prefix}_end_go'
+    sent_end = await fault_l36_wf_step_shared_async.send_async(
+        run_id=run_id,
+        wf_label=end_label,
+        step='END',
+        gate_name=end_gate,
+        sleep_ms=0,
+        hold_timeout_s=hold_timeout_s,
+    )
+    if not is_ok(sent_end):
+        raise _PreFaultSetupError(f'{prefix} burst sync_end send failed: {sent_end}')
+    end_handle = sent_end.ok_value
+    end_tid = str(end_handle.task_id)
+    if expected_task_ids is not None:
+        expected_task_ids.append(end_tid)
+
+    wf_label = f'{prefix}_wf_{run_id[-6:]}'
+    wf_gate = f'{prefix}_wf_go'
+    wf_spec = _build_tier2_burst_workflow(
+        run_id=run_id,
+        wf_label=wf_label,
+        step_b_gate=wf_gate,
+        hold_timeout_s=hold_timeout_s,
+    )
+    wf_res = await wf_spec.start_async()
+    if not is_ok(wf_res):
+        raise _PreFaultSetupError(f'{prefix} burst sync_wf start failed: {wf_res}')
+    wf_handle = wf_res.ok_value
+    wf_uuid = wf_handle.workflow_id
+    wf_id = str(wf_uuid)
+    if expected_workflow_ids is not None:
+        expected_workflow_ids.append(wf_id)
+
+    await tier2_env.wait_marker_async(
+        run_id,
+        f'{end_label}_END_ready.json',
+        timeout_s=MARKER_READY_TIMEOUT_S,
+    )
+    await tier2_env.wait_marker_async(
+        run_id,
+        f'{wf_label}_B_ready.json',
+        timeout_s=MARKER_READY_TIMEOUT_S,
+    )
+    staged_wf = await read_workflow_detail(instance.app, wf_uuid)
+    if (
+        staged_wf is None
+        or staged_wf.run.status != 'RUNNING'
+        or len(staged_wf.nodes) < L24_BURST_WF_NODE_COUNT
+        or staged_wf.nodes[0].node_status != 'COMPLETED'
+    ):
+        raise _PreFaultSetupError(f'{prefix} burst sync_wf ({wf_id}) not staged at step_b: {staged_wf}')
+    return _BurstStagedHandles(
+        sync_end_handle=end_handle,
+        sync_end_tid=end_tid,
+        sync_end_gate=end_gate,
+        sync_wf_handle=wf_handle,
+        sync_wf_uuid=wf_uuid,
+        sync_wf_id=wf_id,
+        sync_wf_gate=wf_gate,
+    )
+
+
+async def _execute_commit_burst(
+    tier2_env: Tier2FaultEnv,
+    *,
+    run_id: str,
+    prefix: str,
+    staged: _BurstStagedHandles,
+    expected_task_ids: list[str] | None = None,
+    register_keyed: bool = False,
+) -> _BurstAckTimestamps:
+    """Commit all 4 claimed kinds sequentially while ``pg-repl`` latency toxic D is active.
+
+    Running sequentially avoids PostgreSQL ``PreCommit_Notify`` lock contention between kinds so
+    each individual wait measures that commit kind's own synchronous replication wait, and every
+    commit waits for its writer's true commit acknowledgement (after ``SyncRepWaitForLSN``, not
+    merely primary visibility after ``ProcArrayEndTransaction``).
+    """
+    plain_label = f'{prefix}_burst_plain:{run_id}'
+    keyed_key = f'{prefix}_burst_key_{run_id}'
+    keyed_label = f'{prefix}_burst_keyed:{run_id}'
+    staged.burst_plain_label = plain_label
+    staged.burst_keyed_key = keyed_key
+    staged.burst_keyed_label = keyed_label
+
+    async def _do_plain_send() -> tuple[float, float]:
+        t0 = time.monotonic()
+        res = await fault_echo.send_async(label=plain_label)
+        t_ack = time.monotonic()
+        if not is_ok(res):
+            raise RuntimeError(f'{prefix} burst plain_send failed: {res}')
+        staged.burst_plain_handle = res.ok_value
+        staged.burst_plain_tid = str(res.ok_value.task_id)
+        if expected_task_ids is not None:
+            expected_task_ids.append(staged.burst_plain_tid)
+        return round(t_ack - t0, 3), t_ack
+
+    async def _do_keyed_send() -> tuple[float, float]:
+        t0 = time.monotonic()
+        res = await fault_echo.with_options(idempotency_key=keyed_key).send_async(label=keyed_label)
+        t_ack = time.monotonic()
+        if not is_ok(res):
+            raise RuntimeError(f'{prefix} burst keyed_send failed: {res}')
+        staged.burst_keyed_handle = res.ok_value
+        staged.burst_keyed_tid = str(res.ok_value.task_id)
+        if expected_task_ids is not None:
+            expected_task_ids.append(staged.burst_keyed_tid)
+        if register_keyed:
+            async def _replay_probe() -> str:
+                rep = await fault_echo.with_options(idempotency_key=keyed_key).send_async(
+                    label=keyed_label,
+                )
+                if not is_ok(rep):
+                    raise RuntimeError(f'Keyed burst replay probe failed for {keyed_key!r}: {rep}')
+                return str(rep.ok_value.task_id)
+
+            tier2_env.register_keyed_send(
+                keyed_key,
+                [staged.burst_keyed_tid],
+                replay_probe=_replay_probe,
+            )
+        return round(t_ack - t0, 3), t_ack
+
+    async def _do_task_end() -> tuple[float, float]:
+        t0 = time.monotonic()
+        tier2_env.write_gate(run_id, staged.sync_end_gate)
+        deadline = t0 + BURST_COMMIT_TIMEOUT_S
+        while time.monotonic() < deadline:
+            if _attempt_completed_event_seen(tier2_env, staged.sync_end_tid):
+                t_ack = time.monotonic()
+                return round(t_ack - t0, 3), t_ack
+            await asyncio.sleep(BURST_POLL_S)
+        raise TimeoutError(
+            f'{prefix} burst sync_end_task ({staged.sync_end_tid}) did not emit AttemptRecordCompleted '
+            f'within {BURST_COMMIT_TIMEOUT_S}s',
+        )
+
+    async def _do_wf_advance() -> tuple[float, float]:
+        t0 = time.monotonic()
+        tier2_env.write_gate(run_id, staged.sync_wf_gate)
+        deadline = t0 + BURST_COMMIT_TIMEOUT_S
+        while time.monotonic() < deadline:
+            detail = await read_workflow_detail(instance.app, staged.sync_wf_uuid)
+            if detail is not None and detail.run.status == 'COMPLETED':
+                still_in_sync_rep = await asyncio.to_thread(
+                    has_non_heartbeat_sync_rep_waiters,
+                    tier2_env.primary_direct_db_url,
+                )
+                if not still_in_sync_rep:
+                    t_ack = time.monotonic()
+                    return round(t_ack - t0, 3), t_ack
+            await asyncio.sleep(BURST_POLL_S)
+        raise TimeoutError(
+            f'{prefix} burst sync_wf ({staged.sync_wf_id}) did not commit workflow COMPLETED within '
+            f'{BURST_COMMIT_TIMEOUT_S}s',
+        )
+
+    plain_wait_s, plain_ack_mono = await _do_plain_send()
+    keyed_wait_s, keyed_ack_mono = await _do_keyed_send()
+    end_wait_s, end_ack_mono = await _do_task_end()
+    wf_wait_s, wf_ack_mono = await _do_wf_advance()
+    return _BurstAckTimestamps(
+        plain_wait_s=plain_wait_s,
+        keyed_wait_s=keyed_wait_s,
+        end_wait_s=end_wait_s,
+        wf_wait_s=wf_wait_s,
+        plain_ack_mono=plain_ack_mono,
+        keyed_ack_mono=keyed_ack_mono,
+        end_ack_mono=end_ack_mono,
+        wf_ack_mono=wf_ack_mono,
+    )
+
+
+async def _kill_and_fence_primary(tier2_env: Tier2FaultEnv) -> tuple[bool, ContainerState | None]:
+    """Send ``SIGKILL`` to ``pg-primary`` and return ``(exited_fenced, exit_state)``."""
     await asyncio.to_thread(
         tier2_env.docker.kill,
         'pg-primary',
@@ -418,7 +848,7 @@ async def _kill_and_fence_primary(tier2_env: Tier2FaultEnv) -> bool:
         'pg-primary',
         timeout_s=PRIMARY_KILL_WAIT_S,
     )
-    return exited is not None and not exited.running
+    return (exited is not None and not exited.running), exited
 
 
 async def _disable_proxies(
@@ -465,7 +895,10 @@ async def _run_pre_failover_committed_echo(
     handle = sent.ok_value
     tid = str(handle.task_id)
     expected_task_ids.append(tid)
-    read, detail, timed_out = await _wait_task_read_bounded(handle, timeout_s=30.0)
+    read, detail, timed_out = await _wait_task_read_bounded(
+        handle,
+        timeout_s=PRE_FAILOVER_TASK_TIMEOUT_S,
+    )
     if (
         timed_out
         or detail is None
@@ -486,38 +919,235 @@ async def _run_pre_failover_committed_echo(
     return handle, tid
 
 
+async def _run_async_replication_control(
+    tier2_env: Tier2FaultEnv,
+    *,
+    run_id: str,
+    hold_timeout_s: float,
+) -> AsyncControlObservation:
+    """Paired async control (``synchronous_standby_names=''``, same latency toxic D=4s on ``pg-repl``).
+
+    Proves that under asynchronous replication with the identical latency toxic D and identical
+    commit-then-SIGKILL sequence, all 4 commit kinds return fast (< ASYNC_MAX_ACK_WAIT_S) and are
+    lost on the promoted standby — separating sync replication from a caught-up async standby.
+    """
+    control_error: str | None = None
+    async_primary_verified = False
+    repl_latency_toxic_verified = False
+    plain_wait_s: float | None = None
+    keyed_wait_s: float | None = None
+    end_wait_s: float | None = None
+    wf_wait_s: float | None = None
+    all_commits_within_d_of_kill = False
+    primary_killed_fenced = False
+    standby_promoted_new_timeline = False
+    lost_plain_send = False
+    lost_keyed_send = False
+    lost_task_end = False
+    lost_wf_advance = False
+    staged: _BurstStagedHandles | None = None
+
+    try:
+        await asyncio.to_thread(
+            set_primary_synchronous_standby_names,
+            tier2_env.primary_direct_db_url,
+            value='',
+        )
+        async_snap = await asyncio.to_thread(
+            wait_async_standby_ready,
+            tier2_env.primary_direct_db_url,
+            standby_app_name=SYNC_STANDBY_APP_NAME,
+        )
+        async_primary_verified = is_async_primary_ready(
+            async_snap,
+            standby_app_name=SYNC_STANDBY_APP_NAME,
+        )
+        pre_tl = async_snap.timeline_id
+
+        await tier2_env.start_worker_ready()
+        staged = await _stage_burst_workload(
+            tier2_env,
+            run_id=run_id,
+            prefix='async_ctrl',
+            hold_timeout_s=hold_timeout_s,
+        )
+        repl_latency_toxic_verified = await _install_repl_latency_proven(
+            tier2_env,
+            latency_ms=SYNC_REPL_LATENCY_MS,
+        )
+        acks = await _execute_commit_burst(
+            tier2_env,
+            run_id=run_id,
+            prefix='async_ctrl',
+            staged=staged,
+        )
+        plain_wait_s = acks.plain_wait_s
+        keyed_wait_s = acks.keyed_wait_s
+        end_wait_s = acks.end_wait_s
+        wf_wait_s = acks.wf_wait_s
+
+        t_kill_mono = time.monotonic()
+        primary_killed_fenced, _ = await _kill_and_fence_primary(tier2_env)
+        await _disable_proxies(tier2_env, ALL_PROXIES)
+        all_commits_within_d_of_kill = all(
+            0.0 <= (t_kill_mono - ack_t) < SYNC_REPL_LATENCY_S
+            for ack_t in (
+                acks.plain_ack_mono,
+                acks.keyed_ack_mono,
+                acks.end_ack_mono,
+                acks.wf_ack_mono,
+            )
+        )
+
+        promoted_ok, new_tl = await asyncio.to_thread(
+            promote_standby,
+            tier2_env.standby_direct_db_url,
+            wait_seconds=STANDBY_PROMOTE_WAIT_S,
+        )
+        post_in_rec, post_tl = await asyncio.to_thread(
+            fetch_node_role_and_timeline,
+            tier2_env.standby_direct_db_url,
+        )
+        standby_promoted_new_timeline = promoted_ok and not post_in_rec and new_tl > pre_tl and post_tl > pre_tl
+
+        prod_repointed = await asyncio.to_thread(
+            tier2_env.repoint_proxies,
+            PRODUCER_PROXIES,
+            upstream=STANDBY_UPSTREAM,
+            enabled=True,
+        )
+        if not prod_repointed:
+            raise RuntimeError('Async control producer-pg repoint read-back failed')
+
+        assert staged.burst_plain_handle is not None and staged.burst_keyed_handle is not None
+        plain_after = await _read_task_detail_retry(staged.burst_plain_handle.task_id)
+        keyed_after = await _read_task_detail_retry(staged.burst_keyed_handle.task_id)
+        end_after = await _read_task_detail_retry(staged.sync_end_handle.task_id)
+        wf_after = await _read_workflow_detail_retry(staged.sync_wf_uuid)
+
+        lost_plain_send = plain_after is None
+        lost_keyed_send = keyed_after is None
+        lost_task_end = end_after is None or end_after.task_row.status != 'COMPLETED'
+        lost_wf_advance = wf_after is None or wf_after.run.status != 'COMPLETED'
+    except (_PreFaultSetupError, *_OPERATIONAL_ERRORS) as exc:
+        control_error = f'{type(exc).__name__}: {exc}'
+    finally:
+        if not primary_killed_fenced:
+            try:
+                await asyncio.to_thread(tier2_env.toxiproxy.clear_toxics, REPL_PROXY_NAME)
+            except CLEANUP_OPERATIONAL_ERRORS:
+                pass
+        if staged is not None:
+            for gate in (staged.sync_end_gate, staged.sync_wf_gate):
+                try:
+                    tier2_env.write_gate(run_id, gate)
+                except OSError:
+                    pass
+        try:
+            await asyncio.to_thread(tier2_env.docker.ensure_stopped, 'worker')
+        except CLEANUP_OPERATIONAL_ERRORS:
+            pass
+
+    return AsyncControlObservation(
+        control_executed=True,
+        control_error=control_error,
+        async_primary_verified=async_primary_verified,
+        repl_latency_toxic_verified=repl_latency_toxic_verified,
+        max_async_ack_wait_s=ASYNC_MAX_ACK_WAIT_S,
+        plain_send_ack_wait_s=plain_wait_s,
+        keyed_send_ack_wait_s=keyed_wait_s,
+        task_end_ack_wait_s=end_wait_s,
+        wf_advance_ack_wait_s=wf_wait_s,
+        all_commits_within_d_of_kill=all_commits_within_d_of_kill,
+        primary_killed_fenced=primary_killed_fenced,
+        standby_promoted_new_timeline=standby_promoted_new_timeline,
+        lost_plain_send=lost_plain_send,
+        lost_keyed_send=lost_keyed_send,
+        lost_task_end=lost_task_end,
+        lost_wf_advance=lost_wf_advance,
+    )
+
+
+async def _verify_sync_burst_survived(
+    staged: _BurstStagedHandles,
+    *,
+    wait_timeout_s: float,
+) -> tuple[bool, bool, bool, bool]:
+    """Verify all 4 latency-D burst commits survived on the promoted synchronous standby."""
+    assert staged.burst_plain_handle is not None and staged.burst_keyed_handle is not None
+    plain_read, plain_detail, plain_to = await _wait_task_read_bounded(
+        staged.burst_plain_handle,
+        timeout_s=wait_timeout_s,
+    )
+    plain_survived = (
+        not plain_to
+        and plain_detail is not None
+        and plain_detail.task_row.status == 'COMPLETED'
+        and len(plain_detail.attempts) == 1
+        and isinstance(plain_read, Ok)
+        and isinstance(plain_read.ok_value, Succeeded)
+        and plain_read.ok_value.value == staged.burst_plain_label
+    )
+
+    keyed_read, keyed_detail, keyed_to = await _wait_task_read_bounded(
+        staged.burst_keyed_handle,
+        timeout_s=wait_timeout_s,
+    )
+    keyed_replay_ok, _ = await _verify_keyed_send_replay(
+        key=staged.burst_keyed_key,
+        label=staged.burst_keyed_label,
+        expected_task_id=staged.burst_keyed_tid,
+    )
+    keyed_survived = (
+        not keyed_to
+        and keyed_replay_ok
+        and keyed_detail is not None
+        and keyed_detail.task_row.status == 'COMPLETED'
+        and len(keyed_detail.attempts) == 1
+        and isinstance(keyed_read, Ok)
+        and isinstance(keyed_read.ok_value, Succeeded)
+        and keyed_read.ok_value.value == staged.burst_keyed_label
+    )
+
+    end_detail = await _read_task_detail_retry(staged.sync_end_handle.task_id)
+    end_survived = (
+        end_detail is not None
+        and end_detail.task_row.status == 'COMPLETED'
+        and len(end_detail.attempts) == 1
+    )
+
+    wf_detail = await _wait_workflow_terminal(staged.sync_wf_uuid, timeout_s=wait_timeout_s)
+    wf_survived = (
+        wf_detail is not None
+        and wf_detail.run.status == 'COMPLETED'
+        and len(wf_detail.nodes) == L24_BURST_WF_NODE_COUNT
+        and all(n.node_status == 'COMPLETED' for n in wf_detail.nodes)
+    )
+    if wf_survived and wf_detail is not None:
+        for wf_node in wf_detail.nodes:
+            nd = await _read_workflow_node_detail(staged.sync_wf_id, wf_node.node_index)
+            if nd is None or len(nd.attempts) != 1:
+                wf_survived = False
+                break
+    return plain_survived, keyed_survived, end_survived, wf_survived
+
+
 # --------------------------------------------------------------------------- #
-# L24: Synchronous failover shorter than declared tolerance
+# L24: Synchronous failover shorter than declared tolerance (3 per-cell rows)
 # --------------------------------------------------------------------------- #
 
 
-@pytest.mark.fault_row('L24')
+@pytest.mark.fault_row('L24-no-loss')
+@pytest.mark.fault_row('L24-regain')
+@pytest.mark.fault_row('L24-owner-gone')
 @pytest.mark.asyncio(loop_scope='session')
 async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> None:
-    """Fault Row L24 (``owner-gone-rule/failover``, ``sync-replication-no-loss/short-failover``, ``liveness-after-failover/regain``)."""
+    """L24 per-cell rows: ``L24-no-loss``, ``L24-regain``, ``L24-owner-gone``."""
     started = time.monotonic()
     timing = tier2_env.timing
     is_default_bounds = timing.name == 'default-bounds'
-    nominal_outage_s = L24_OUTAGE_DEFAULT_S if is_default_bounds else L24_OUTAGE_FAST_S
-    outage_tolerance_s = timing.outage_tolerance_s
-    regain_bound_s = timing.liveness_regain_bound_s
-    outage_lower_bound_s = nominal_outage_s - L24_OUTAGE_LOWER_SLACK_S
-    hold_timeout_s = max(HOLD_TIMEOUT_MIN_S, nominal_outage_s + HOLD_TIMEOUT_MARGIN_S)
-
-    fault_label = (
-        f'SIGKILL synchronous primary (fenced), promote pg_standby, switch proxies after '
-        f'{nominal_outage_s:g}s (< T={outage_tolerance_s:g}s)'
-    )
-    invariant_label = (
-        'Zero lost pre-failover commits (send, keyed replay, task end, workflow), held ends '
-        'stored once on promoted standby, in-flight workflow phase-2 completes once per node, '
-        'no exit 77/79, no OWNER_GONE recovery, worker & reaper regain liveness with new generations'
-    )
-    precondition_label = (
-        f'PostgreSQL 16 sync streaming (fsync=on, synchronous_commit=on, '
-        f'synchronous_standby_names=FIRST 1 ({SYNC_STANDBY_APP_NAME})); profile={timing.name} '
-        f'(T={outage_tolerance_s:g}s, RB={regain_bound_s:g}s)'
-    )
+    window = derive_l24_outage_window(timing)
+    hold_timeout_s = max(HOLD_TIMEOUT_MIN_S, window.nominal_outage_s + HOLD_TIMEOUT_MARGIN_S)
 
     run_id = tier2_env.new_run_id('l24')
     case_id = 'l24_short_failover'
@@ -529,7 +1159,15 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
         timeout_s=METRICS_SCRAPE_TIMEOUT_S,
     )
 
-    tier2_env.clear_fault_injected()
+    # 0. Paired async control on fresh timeline-1 cluster, then re-initialize fresh sync cluster.
+    async_ctrl = await _run_async_replication_control(
+        tier2_env,
+        run_id=f'{run_id}_async',
+        hold_timeout_s=hold_timeout_s,
+    )
+    tier2_env.reset_fault_state()
+    await tier2_env.reset_replication_cluster()
+
     setup_error: str | None = None
     post_fault_error: str | None = None
 
@@ -557,6 +1195,7 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
     inflight_wf_uuid: UUID | None = None
     inflight_wf_id = ''
     inflight_wf_label = f'l24_live_{run_id[-6:]}'
+    burst_staged: _BurstStagedHandles | None = None
 
     pre_completed_task_ok = False
     pre_keyed_send_ok = False
@@ -566,17 +1205,41 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
     held_handles: list[TaskHandle[Any, Any]] = []
     expected_held_payloads: dict[str, str] = {}
 
+    repl_latency_toxic_verified = False
+    burst_acks: _BurstAckTimestamps | None = None
+    plain_before_kill_s: float | None = None
+    keyed_before_kill_s: float | None = None
+    end_before_kill_s: float | None = None
+    wf_before_kill_s: float | None = None
+    pre_kill_sync_ready = False
+    pre_kill_standby_flushed_to_primary = False
+    pre_kill_flush_lsn: str | None = None
+    pre_kill_primary_flush_lsn: str | None = None
+    burst_plain_survived = False
+    burst_keyed_survived = False
+    burst_end_survived = False
+    burst_wf_survived = False
+
     primary_killed_fenced = False
+    primary_kill_state: ContainerState | None = None
     primary_remained_fenced = False
     standby_promoted = False
     post_standby_in_recovery = True
     post_standby_timeline = 0
     proxies_disabled_during_outage = False
-    proxies_repointed_to_standby = False
+    reaper_proxies_repointed_verified = False
+    worker_proxies_repointed_verified = False
     metrics_scraped_during_outage = False
     held_ends_observed_during_outage = 0
     actual_outage_s: float | None = None
     pg_pre_restore_epoch: float | None = None
+
+    reaper_probe_window_s: float | None = None
+    reaper_unheld_owners_track_enabled = False
+    reaper_unheld_owners_baseline_zero = False
+    reaper_unheld_owners_baseline_clients_zero = False
+    reaper_unheld_owners_calls_delta = 0
+    reaper_unheld_owners_stats_error: str | None = None
 
     worker_stayed_running = False
     worker_restart_delta = 0
@@ -659,14 +1322,17 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
             pre_wf_uuid = pre_wf_res.ok_value.workflow_id
             pre_wf_id = str(pre_wf_uuid)
             expected_workflow_ids.append(pre_wf_id)
-            pre_wf_detail = await _wait_workflow_terminal(pre_wf_uuid, timeout_s=45.0)
+            pre_wf_detail = await _wait_workflow_terminal(
+                pre_wf_uuid,
+                timeout_s=PRE_FAILOVER_WORKFLOW_TIMEOUT_S,
+            )
             if pre_wf_detail is None or pre_wf_detail.run.status != 'COMPLETED':
                 raise _PreFaultSetupError(
                     f'pre-failover workflow {pre_wf_id} did not complete: {pre_wf_detail}',
                 )
             pre_completed_workflow_ok = True
 
-            # 3. Enqueue 2 ISOLATED held-end tasks + start gated in-flight diamond workflow on worker.
+            # 3. Enqueue 2 ISOLATED held-end tasks + gated diamond workflow + burst shared-async tasks.
             for idx in range(L24_HELD_TASK_COUNT):
                 sent = await fault_l21_regain_finalize.send_async(
                     run_id=run_id,
@@ -708,7 +1374,16 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
             )
             step_a_tid = UUID(str(step_a_marker['task_id']))
 
-            # Prove all 3 attempts started on primary before fault.
+            burst_staged = await _stage_burst_workload(
+                tier2_env,
+                run_id=run_id,
+                prefix='l24',
+                hold_timeout_s=hold_timeout_s,
+                expected_task_ids=expected_task_ids,
+                expected_workflow_ids=expected_workflow_ids,
+            )
+
+            # Prove all 3 held-end attempts started on primary before fault.
             pg_before_fault = await asyncio.to_thread(
                 fetch_pg_clock_epoch,
                 tier2_env.primary_direct_db_url,
@@ -727,7 +1402,7 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
             held_tasks_started_before_fault = all(ep < pg_before_fault for ep in held_starts)
             inflight_wf_step_a_started_before_fault = step_a_start < pg_before_fault
 
-            # 4. Now start peer reaper (with zero PENDING tasks left) and record liveness generations.
+            # 4. Start peer reaper (with zero PENDING tasks left) and record liveness generations.
             reaper_id = await tier2_env.start_reaper_ready()
             reaper_restart_base = (await asyncio.to_thread(tier2_env.docker.inspect, 'reaper')).restart_count
 
@@ -744,22 +1419,66 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
             pre_reaper_lock_held = r_row.lock_held
             pre_worker_generation = w_row.generation
             pre_reaper_generation = r_row.generation
-        except AssertionError:
-            raise
-        except (_PreFaultSetupError, MonitoringReadError, Exception) as exc:
+        except (_PreFaultSetupError, *_OPERATIONAL_ERRORS) as exc:
             setup_error = f'{type(exc).__name__}: {exc}'
 
         if setup_error is None:
-            # 5. Inject synchronous failover: SIGKILL primary, disable all proxies, hold < T.
-            t_outage_start_mono = time.monotonic()
-            primary_killed_fenced = await _kill_and_fence_primary(tier2_env)
-            proxies_disabled_during_outage = await _disable_proxies(tier2_env, ALL_PROXIES)
+            # 5. Mark fault injected BEFORE installing latency toxic D / killing primary.
             tier2_env.mark_fault_injected(
-                f'L24 sync failover ({nominal_outage_s:g}s < T={outage_tolerance_s:g}s)',
+                f'L24 sync failover (nominal={window.nominal_outage_s:g}s, '
+                f'O={window.regain_overhead_s:g}s, T={window.outage_tolerance_s:g}s)',
             )
-
             try:
-                # Release all 3 task bodies into HeldEnds while DB is unreachable.
+                assert burst_staged is not None
+                pre_burst_snap = await asyncio.to_thread(
+                    fetch_sync_replication_snapshot,
+                    tier2_env.primary_direct_db_url,
+                )
+                repl_latency_toxic_verified = await _install_repl_latency_proven(
+                    tier2_env,
+                    latency_ms=SYNC_REPL_LATENCY_MS,
+                )
+                burst_acks = await _execute_commit_burst(
+                    tier2_env,
+                    run_id=run_id,
+                    prefix='l24',
+                    staged=burst_staged,
+                    expected_task_ids=expected_task_ids,
+                    register_keyed=True,
+                )
+
+                # Read pg_stat_replication right before SIGKILL with exact standby name & flush LSN.
+                pre_kill_snap = await asyncio.to_thread(
+                    fetch_sync_replication_snapshot,
+                    tier2_env.primary_direct_db_url,
+                )
+                pre_kill_sync_ready = is_synchronous_primary_ready(
+                    pre_kill_snap,
+                    standby_app_name=SYNC_STANDBY_APP_NAME,
+                    expected_sync_standby_names=REQUIRED_SYNC_STANDBY_NAMES,
+                )
+                pre_kill_standby_flushed_to_primary = is_standby_flushed_past_lsn(
+                    pre_kill_snap,
+                    min_lsn=pre_burst_snap.current_wal_flush_lsn,
+                    standby_app_name=SYNC_STANDBY_APP_NAME,
+                )
+                pre_kill_replica = find_replica_status(
+                    pre_kill_snap,
+                    standby_app_name=SYNC_STANDBY_APP_NAME,
+                )
+                pre_kill_flush_lsn = pre_kill_replica.flush_lsn if pre_kill_replica is not None else None
+                pre_kill_primary_flush_lsn = pre_kill_snap.current_wal_flush_lsn
+
+                # Immediately SIGKILL primary and disable all proxies (inside < D of all 4 burst acks).
+                t_outage_start_mono = time.monotonic()
+                primary_killed_fenced, primary_kill_state = await _kill_and_fence_primary(tier2_env)
+                plain_before_kill_s = round(t_outage_start_mono - burst_acks.plain_ack_mono, 3)
+                keyed_before_kill_s = round(t_outage_start_mono - burst_acks.keyed_ack_mono, 3)
+                end_before_kill_s = round(t_outage_start_mono - burst_acks.end_ack_mono, 3)
+                wf_before_kill_s = round(t_outage_start_mono - burst_acks.wf_ack_mono, 3)
+                proxies_disabled_during_outage = await _disable_proxies(tier2_env, ALL_PROXIES)
+
+                # Release all 3 held-end bodies while DB is unreachable.
                 tier2_env.write_gate(run_id, f'{case_id}_go')
                 tier2_env.write_gate(run_id, f'{case_id}_wf_go')
                 for idx in range(L24_HELD_TASK_COUNT):
@@ -781,7 +1500,7 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
                     )
                 )
 
-                # Promote synchronous standby directly while client proxies stay closed.
+                # Promote synchronous standby without forcing CHECKPOINT.
                 promoted_ok, new_tl = await asyncio.to_thread(
                     promote_standby,
                     tier2_env.standby_direct_db_url,
@@ -791,13 +1510,66 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
                     fetch_node_role_and_timeline,
                     tier2_env.standby_direct_db_url,
                 )
-                standby_promoted = promoted_ok and not post_standby_in_recovery and new_tl > pre_primary_timeline
+                standby_promoted = (
+                    promoted_ok
+                    and not post_standby_in_recovery
+                    and new_tl > pre_primary_timeline
+                    and post_standby_timeline > pre_primary_timeline
+                )
                 tier2_env.active_direct_db_url = tier2_env.standby_direct_db_url
 
-                # Hold remainder of short failover outage window and monitor worker/reaper survival.
+                # Verify zero worker/reaper clients and zero baseline calls on promoted standby
+                # BEFORE repointing reaper + producer proxies first while keeping worker cut.
+                pre_reaper_clients = await asyncio.to_thread(
+                    fetch_app_backend_pids,
+                    tier2_env.standby_direct_db_url,
+                    app_names=TIER2_WORKER_CLIENT_APP_NAMES,
+                )
+                reaper_unheld_owners_baseline_clients_zero = len(pre_reaper_clients) == 0
+                en_base, calls_before, err_base = await asyncio.to_thread(
+                    _read_unheld_owners_calls_safe,
+                    tier2_env.standby_direct_db_url,
+                )
+                reaper_unheld_owners_track_enabled = en_base
+                reaper_unheld_owners_baseline_zero = err_base is None and calls_before == 0
+                if err_base is not None:
+                    reaper_unheld_owners_stats_error = f'baseline: {err_base}'
+
+                reaper_proxies_repointed_verified = await asyncio.to_thread(
+                    tier2_env.repoint_proxies,
+                    REAPER_AND_PRODUCER_PROXIES,
+                    upstream=STANDBY_UPSTREAM,
+                    enabled=True,
+                )
+
+                assert pre_worker_generation is not None and pre_reaper_generation is not None
+                regain_wait_s = window.regain_bound_s + L24_REGAIN_WAIT_EXTRA_S
+                try:
+                    r_after_row = await tier2_env.wait_worker_liveness_held(
+                        reaper_id,
+                        db_url=tier2_env.standby_direct_db_url,
+                        min_generation=pre_reaper_generation + 1,
+                        timeout_s=regain_wait_s,
+                    )
+                    post_reaper_generation = r_after_row.generation
+                    reaper_regained_new_generation = (
+                        r_after_row.lock_held and r_after_row.generation > pre_reaper_generation
+                    )
+                except TimeoutError:
+                    reaper_regained_new_generation = False
+                t_reaper_regained_mono = time.monotonic()
+
+                # Hold worker proxies cut across the derived outage window while reaper probes unheld owners.
                 worker_stayed_running = True
                 reaper_stayed_running = True
-                restore_target = t_outage_start_mono + nominal_outage_s
+                nominal_restore_target = t_outage_start_mono + window.nominal_outage_s
+                max_restore_target = (
+                    t_outage_start_mono + window.outage_tolerance_s - L24_TOLERANCE_MARGIN_S
+                    if window.tolerance_separable
+                    else nominal_restore_target
+                )
+                last_stats_poll_mono = 0.0
+                calls_during_cut = calls_before
                 while True:
                     w_st = await asyncio.to_thread(tier2_env.docker.inspect, 'worker')
                     r_st = await asyncio.to_thread(tier2_env.docker.inspect, 'reaper')
@@ -805,29 +1577,56 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
                         worker_stayed_running = False
                     if not r_st.running:
                         reaper_stayed_running = False
-                    remaining = restore_target - time.monotonic()
+
+                    now_mono = time.monotonic()
+                    if now_mono - last_stats_poll_mono >= L24_REAPER_PROBE_STATS_POLL_S:
+                        last_stats_poll_mono = now_mono
+                        en_now, calls_now, err_now = await asyncio.to_thread(
+                            _read_unheld_owners_calls_safe,
+                            tier2_env.standby_direct_db_url,
+                        )
+                        if err_now is not None and reaper_unheld_owners_stats_error is None:
+                            reaper_unheld_owners_stats_error = f'poll: {err_now}'
+                        elif err_now is None:
+                            reaper_unheld_owners_track_enabled = reaper_unheld_owners_track_enabled and en_now
+                            calls_during_cut = max(calls_during_cut, calls_now)
+
+                    if now_mono >= nominal_restore_target:
+                        if not window.tolerance_separable or (calls_during_cut - calls_before) >= 1:
+                            break
+                        if now_mono >= max_restore_target:
+                            break
+                    remaining = max_restore_target - now_mono
                     if remaining <= ZERO_SECONDS_S:
                         break
                     await asyncio.sleep(min(L24_OUTAGE_POLL_S, remaining))
+
+                # Final unheld-owners sample right BEFORE repointing worker proxies.
+                en_end, calls_end, err_end = await asyncio.to_thread(
+                    _read_unheld_owners_calls_safe,
+                    tier2_env.standby_direct_db_url,
+                )
+                if err_end is not None and reaper_unheld_owners_stats_error is None:
+                    reaper_unheld_owners_stats_error = f'before_worker_restore: {err_end}'
+                elif err_end is None:
+                    reaper_unheld_owners_track_enabled = reaper_unheld_owners_track_enabled and en_end
+                    calls_during_cut = max(calls_during_cut, calls_end)
+                reaper_unheld_owners_calls_delta = calls_during_cut - calls_before
+                reaper_probe_window_s = round(time.monotonic() - t_reaper_regained_mono, 3)
 
                 pg_pre_restore_epoch = await asyncio.to_thread(
                     fetch_pg_clock_epoch,
                     tier2_env.standby_direct_db_url,
                 )
-
-                # Switch all client proxies to promoted pg-standby.
-                await asyncio.to_thread(
+                worker_proxies_repointed_verified = await asyncio.to_thread(
                     tier2_env.repoint_proxies,
-                    CLIENT_PROXIES,
+                    WORKER_PROXIES,
                     upstream=STANDBY_UPSTREAM,
                     enabled=True,
                 )
-                proxies_repointed_to_standby = True
                 actual_outage_s = round(time.monotonic() - t_outage_start_mono, 3)
 
-                # 6. Wait for both worker and reaper to regain liveness locks with new generations.
-                regain_wait_s = regain_bound_s + L24_REGAIN_WAIT_EXTRA_S
-                assert pre_worker_generation is not None and pre_reaper_generation is not None
+                # 6. Wait for worker to regain its liveness lock with a strictly newer generation.
                 try:
                     w_after_row = await tier2_env.wait_worker_liveness_held(
                         worker_id,
@@ -842,26 +1641,23 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
                 except TimeoutError:
                     worker_regained_new_generation = False
 
-                try:
-                    r_after_row = await tier2_env.wait_worker_liveness_held(
-                        reaper_id,
-                        db_url=tier2_env.standby_direct_db_url,
-                        min_generation=pre_reaper_generation + 1,
-                        timeout_s=regain_wait_s,
-                    )
-                    post_reaper_generation = r_after_row.generation
-                    reaper_regained_new_generation = (
-                        r_after_row.lock_held and r_after_row.generation > pre_reaper_generation
-                    )
-                except TimeoutError:
-                    reaper_regained_new_generation = False
-
                 if worker_regained_new_generation and reaper_regained_new_generation:
                     liveness_regain_elapsed_s = round(time.monotonic() - t_outage_start_mono, 3)
 
-                # 7. Verify pre-failover commits survived on promoted standby.
+                # 7. Verify all 4 latency-D burst commits + pre-failover commits survived on promoted standby.
+                terminal_wait_s = max(TERMINAL_WAIT_MIN_S, timing.check_interval_s + TERMINAL_WAIT_MARGIN_S)
+                (
+                    burst_plain_survived,
+                    burst_keyed_survived,
+                    burst_end_survived,
+                    burst_wf_survived,
+                ) = await _verify_sync_burst_survived(
+                    burst_staged,
+                    wait_timeout_s=terminal_wait_s,
+                )
+
                 assert pre_echo_handle is not None and pre_keyed_handle is not None
-                pre_echo_after = await read_task_detail(instance.app, pre_echo_handle.task_id)
+                pre_echo_after = await _read_task_detail_retry(pre_echo_handle.task_id)
                 pre_completed_task_preserved = (
                     pre_echo_after is not None
                     and pre_echo_after.task_row.status == 'COMPLETED'
@@ -872,7 +1668,7 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
                     label=pre_keyed_label,
                     expected_task_id=pre_keyed_tid,
                 )
-                pre_keyed_detail = await read_task_detail(instance.app, pre_keyed_handle.task_id)
+                pre_keyed_detail = await _read_task_detail_retry(pre_keyed_handle.task_id)
                 pre_keyed_send_preserved = (
                     pre_keyed_replayed_ok
                     and pre_keyed_detail is not None
@@ -880,7 +1676,7 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
                     and len(pre_keyed_detail.attempts) == 1
                 )
                 assert pre_wf_uuid is not None and inflight_wf_uuid is not None
-                pre_wf_after = await read_workflow_detail(instance.app, pre_wf_uuid)
+                pre_wf_after = await _read_workflow_detail_retry(pre_wf_uuid)
                 pre_completed_workflow_preserved = (
                     pre_wf_after is not None
                     and pre_wf_after.run.status == 'COMPLETED'
@@ -888,7 +1684,6 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
                 )
 
                 # 8. Verify both held-end tasks commit once after restore on promoted standby.
-                terminal_wait_s = max(TERMINAL_WAIT_MIN_S, timing.check_interval_s + TERMINAL_WAIT_MARGIN_S)
                 for handle in held_handles:
                     tid = str(handle.task_id)
                     expected_val = expected_held_payloads[tid]
@@ -917,7 +1712,10 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
                     term_epoch = task_terminal_epoch(detail)
                     if term_epoch is None:
                         terminal_epochs_proven = False
-                    elif pg_pre_restore_epoch is not None and term_epoch < (pg_pre_restore_epoch - DB_CLOCK_SKEW_S):
+                    elif pg_pre_restore_epoch is not None and is_task_completed_before_restore(
+                        term_epoch,
+                        pg_pre_restore_epoch,
+                    ):
                         held_tasks_completed_before_restore_count += 1
 
                 # 9. Verify in-flight diamond workflow completes phase-2 on promoted standby with 1 attempt per node.
@@ -937,7 +1735,7 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
                         if node_detail is None or len(node_detail.attempts) != 1:
                             inflight_wf_duplicate_node_runs += 1
                     expected_join = f'{inflight_wf_label}:joined:{inflight_wf_label}:B+{inflight_wf_label}:C'
-                    wf_result = await inflight_wf_res.ok_value.get_async(wait_ms=10_000)
+                    wf_result = await inflight_wf_res.ok_value.get_async(wait_ms=WORKFLOW_RESULT_WAIT_MS)
                     inflight_wf_join_output_exact = (
                         is_ok(wf_result)
                         and isinstance(wf_result.ok_value, Succeeded)
@@ -946,15 +1744,15 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
 
                 # 10. Verify fresh post-failover task succeeds on promoted standby.
                 try:
-                    hc_tid = await tier2_env.wait_healthcheck(timeout_s=30.0)
+                    hc_tid = await tier2_env.wait_healthcheck(timeout_s=FOLLOWUP_HEALTHCHECK_TIMEOUT_S)
                     expected_task_ids.append(hc_tid)
                     followup_healthcheck_ok = True
                 except TimeoutError:
                     followup_healthcheck_ok = False
 
-                # 11. Final container checks (old primary fenced, worker & reaper still running).
+                # 11. Final container checks (old primary fence intact, worker & reaper still running).
                 primary_after = await asyncio.to_thread(tier2_env.docker.inspect, 'pg-primary')
-                primary_remained_fenced = not primary_after.running
+                primary_remained_fenced = is_primary_fence_intact(primary_kill_state, primary_after)
                 worker_after = await asyncio.to_thread(tier2_env.docker.inspect, 'worker')
                 reaper_after = await asyncio.to_thread(tier2_env.docker.inspect, 'reaper')
                 worker_stayed_running = worker_stayed_running and worker_after.running
@@ -964,8 +1762,19 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
             except _OPERATIONAL_ERRORS as exc:
                 post_fault_error = f'{type(exc).__name__}: {exc}'
     finally:
-        tier2_env.write_gate(run_id, f'{case_id}_go')
-        tier2_env.write_gate(run_id, f'{case_id}_wf_go')
+        if not primary_killed_fenced:
+            try:
+                await asyncio.to_thread(tier2_env.toxiproxy.clear_toxics, REPL_PROXY_NAME)
+            except CLEANUP_OPERATIONAL_ERRORS as exc:
+                cleanup_errors.append(f'L24 clear pg-repl toxics: {type(exc).__name__}: {exc}')
+        gates_to_release = [f'{case_id}_go', f'{case_id}_wf_go']
+        if burst_staged is not None:
+            gates_to_release.extend([burst_staged.sync_end_gate, burst_staged.sync_wf_gate])
+        for gate in gates_to_release:
+            try:
+                tier2_env.write_gate(run_id, gate)
+            except OSError as exc:
+                cleanup_errors.append(f'L24 gate {gate}: {type(exc).__name__}: {exc}')
         for svc in ('reaper', 'worker'):
             try:
                 await asyncio.to_thread(
@@ -974,14 +1783,44 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
                     running_expectation=ExitExpectation.CLEAN_STOP,
                     spontaneous_expectation=ExitExpectation.CLEAN_OR_FAIL_CLOSED,
                 )
-            except Exception as exc:
+            except CLEANUP_OPERATIONAL_ERRORS as exc:
                 cleanup_errors.append(f'L24 stop {svc}: {type(exc).__name__}: {exc}')
+        try:
+            leftovers = await asyncio.to_thread(tier2_env.wait_worker_backends_gone)
+            if leftovers:
+                cleanup_errors.append(f'L24 leftover worker/reaper backends: {leftovers}')
+        except CLEANUP_OPERATIONAL_ERRORS as exc:
+            cleanup_errors.append(f'L24 leftover backend check: {type(exc).__name__}: {exc}')
 
+    sync_burst = SyncCommitBurstObservation(
+        repl_latency_toxic_ms=SYNC_REPL_LATENCY_MS,
+        repl_latency_toxic_verified=repl_latency_toxic_verified,
+        min_sync_ack_wait_s=SYNC_MIN_ACK_WAIT_S,
+        plain_send_ack_wait_s=burst_acks.plain_wait_s if burst_acks is not None else None,
+        keyed_send_ack_wait_s=burst_acks.keyed_wait_s if burst_acks is not None else None,
+        task_end_ack_wait_s=burst_acks.end_wait_s if burst_acks is not None else None,
+        wf_advance_ack_wait_s=burst_acks.wf_wait_s if burst_acks is not None else None,
+        plain_send_before_kill_s=plain_before_kill_s,
+        keyed_send_before_kill_s=keyed_before_kill_s,
+        task_end_before_kill_s=end_before_kill_s,
+        wf_advance_before_kill_s=wf_before_kill_s,
+        pre_kill_sync_ready=pre_kill_sync_ready,
+        pre_kill_standby_flushed_to_primary=pre_kill_standby_flushed_to_primary,
+        pre_kill_flush_lsn=pre_kill_flush_lsn,
+        pre_kill_primary_flush_lsn=pre_kill_primary_flush_lsn,
+        plain_send_survived=burst_plain_survived,
+        keyed_send_survived=burst_keyed_survived,
+        task_end_survived=burst_end_survived,
+        wf_advance_survived=burst_wf_survived,
+    )
     obs = L24Observation(
         expected_held_tasks=L24_HELD_TASK_COUNT,
-        outage_tolerance_s=outage_tolerance_s,
-        outage_lower_bound_s=outage_lower_bound_s,
-        regain_bound_s=regain_bound_s,
+        regain_overhead_s=window.regain_overhead_s,
+        outage_tolerance_s=window.outage_tolerance_s,
+        outage_lower_bound_s=window.outage_lower_bound_s,
+        outage_upper_bound_s=window.outage_upper_bound_s,
+        regain_bound_s=window.regain_bound_s,
+        tolerance_separable=window.tolerance_separable,
         actual_outage_s=actual_outage_s,
         pre_sync_primary_ready=pre_sync_primary_ready,
         pre_primary_timeline=pre_primary_timeline,
@@ -995,16 +1834,26 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
         pre_completed_workflow_ok=pre_completed_workflow_ok,
         held_tasks_started_before_fault=held_tasks_started_before_fault,
         inflight_wf_step_a_started_before_fault=inflight_wf_step_a_started_before_fault,
+        sync_burst=sync_burst,
+        async_control=async_ctrl,
         primary_killed_fenced=primary_killed_fenced,
         primary_remained_fenced=primary_remained_fenced,
         standby_promoted=standby_promoted,
         post_standby_in_recovery=post_standby_in_recovery,
         post_standby_timeline=post_standby_timeline,
         proxies_disabled_during_outage=proxies_disabled_during_outage,
-        proxies_repointed_to_standby=proxies_repointed_to_standby,
+        reaper_proxies_repointed_verified=reaper_proxies_repointed_verified,
+        worker_proxies_repointed_verified=worker_proxies_repointed_verified,
         metrics_scraped_during_outage=metrics_scraped_during_outage,
         held_ends_observed_during_outage=held_ends_observed_during_outage,
         expected_total_held_ends_during_outage=L24_TOTAL_HELD_ENDS,
+        reaper_min_probe_window_s=window.reaper_min_probe_window_s,
+        reaper_probe_window_s=reaper_probe_window_s,
+        reaper_unheld_owners_track_enabled=reaper_unheld_owners_track_enabled,
+        reaper_unheld_owners_baseline_zero=reaper_unheld_owners_baseline_zero,
+        reaper_unheld_owners_baseline_clients_zero=reaper_unheld_owners_baseline_clients_zero,
+        reaper_unheld_owners_calls_delta=reaper_unheld_owners_calls_delta,
+        reaper_unheld_owners_stats_error=reaper_unheld_owners_stats_error,
         worker_stayed_running=worker_stayed_running,
         worker_restart_count=worker_restart_delta,
         reaper_stayed_running=reaper_stayed_running,
@@ -1033,135 +1882,254 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
         setup_failed=setup_error is not None,
         post_fault_error=post_fault_error,
     )
-    decision = decide_l24_verdict(obs)
 
-    if setup_error is not None:
-        summary = f'SETUP_FAILED: {setup_error}'
-    elif post_fault_error is not None:
-        summary = f'INCONCLUSIVE (post-fault harness error): {post_fault_error}'
-    else:
-        summary = (
-            f'timeline={pre_primary_timeline}->{post_standby_timeline} '
-            f'fenced={primary_remained_fenced} outage={actual_outage_s}s(<T={outage_tolerance_s:g}s) '
-            f'held={held_ends_observed_during_outage}/{L24_TOTAL_HELD_ENDS} '
-            f'worker_gen={pre_worker_generation}->{post_worker_generation} '
-            f'reaper_gen={pre_reaper_generation}->{post_reaper_generation} '
-            f'regain={liveness_regain_elapsed_s}s(<=RB={regain_bound_s:g}s) '
-            f'pre_preserved=({pre_completed_task_preserved},{pre_keyed_send_preserved},{pre_completed_workflow_preserved}) '
+    dec_no_loss = decide_l24_no_loss_verdict(obs)
+    dec_regain = decide_l24_regain_verdict(obs)
+    dec_owner_gone = decide_l24_owner_gone_verdict(obs)
+
+    duration_s = round(time.monotonic() - started, 2)
+    precondition_label = (
+        f'Linux Docker host (Docker socket); PostgreSQL 16 sync streaming '
+        f'(fsync=on, synchronous_commit=on, synchronous_standby_names={REQUIRED_SYNC_STANDBY_NAMES!r}, '
+        f'track_functions=pl); profile={timing.name} '
+        f'(O={window.regain_overhead_s:g}s, T={window.outage_tolerance_s:g}s, '
+        f'RB={window.regain_bound_s:g}s, check_interval={timing.check_interval_s:g}s)'
+    )
+    shared_metrics: dict[str, Any] = {
+        'profile': timing.name,
+        'clocks': CLOCK_DOCUMENTATION,
+        'setup_error': setup_error,
+        'post_fault_error': post_fault_error,
+        'pre_primary_timeline': pre_primary_timeline,
+        'post_standby_timeline': post_standby_timeline,
+        'primary_remained_fenced': primary_remained_fenced,
+        'actual_outage_s': actual_outage_s,
+        'regain_overhead_s': window.regain_overhead_s,
+        'outage_tolerance_s': window.outage_tolerance_s,
+        'regain_bound_s': window.regain_bound_s,
+        'tolerance_separable': window.tolerance_separable,
+        'held_ends_observed_during_outage': held_ends_observed_during_outage,
+        'pre_worker_generation': pre_worker_generation,
+        'post_worker_generation': post_worker_generation,
+        'pre_reaper_generation': pre_reaper_generation,
+        'post_reaper_generation': post_reaper_generation,
+        'liveness_regain_elapsed_s': liveness_regain_elapsed_s,
+        'reaper_probe_window_s': reaper_probe_window_s,
+        'reaper_min_probe_window_s': window.reaper_min_probe_window_s,
+        'reaper_unheld_owners_calls_delta': reaper_unheld_owners_calls_delta,
+        'reaper_unheld_owners_stats_error': reaper_unheld_owners_stats_error,
+        'sync_burst': {
+            'repl_latency_toxic_ms': SYNC_REPL_LATENCY_MS,
+            'repl_latency_toxic_verified': repl_latency_toxic_verified,
+            'ack_waits_s': {
+                'plain_send': sync_burst.plain_send_ack_wait_s,
+                'keyed_send': sync_burst.keyed_send_ack_wait_s,
+                'task_end': sync_burst.task_end_ack_wait_s,
+                'wf_advance': sync_burst.wf_advance_ack_wait_s,
+            },
+            'before_kill_s': {
+                'plain_send': plain_before_kill_s,
+                'keyed_send': keyed_before_kill_s,
+                'task_end': end_before_kill_s,
+                'wf_advance': wf_before_kill_s,
+            },
+            'pre_kill_sync_ready': pre_kill_sync_ready,
+            'pre_kill_standby_flushed_to_primary': pre_kill_standby_flushed_to_primary,
+            'pre_kill_flush_lsn': pre_kill_flush_lsn,
+            'pre_kill_primary_flush_lsn': pre_kill_primary_flush_lsn,
+            'survived': {
+                'plain_send': burst_plain_survived,
+                'keyed_send': burst_keyed_survived,
+                'task_end': burst_end_survived,
+                'wf_advance': burst_wf_survived,
+            },
+        },
+        'async_control': {
+            'control_error': async_ctrl.control_error,
+            'async_primary_verified': async_ctrl.async_primary_verified,
+            'repl_latency_toxic_verified': async_ctrl.repl_latency_toxic_verified,
+            'ack_waits_s': {
+                'plain_send': async_ctrl.plain_send_ack_wait_s,
+                'keyed_send': async_ctrl.keyed_send_ack_wait_s,
+                'task_end': async_ctrl.task_end_ack_wait_s,
+                'wf_advance': async_ctrl.wf_advance_ack_wait_s,
+            },
+            'all_commits_within_d_of_kill': async_ctrl.all_commits_within_d_of_kill,
+            'lost': {
+                'plain_send': async_ctrl.lost_plain_send,
+                'keyed_send': async_ctrl.lost_keyed_send,
+                'task_end': async_ctrl.lost_task_end,
+                'wf_advance': async_ctrl.lost_wf_advance,
+            },
+        },
+        'cleanup_errors': cleanup_errors,
+    }
+
+    cleanup_suffix = f'; cleanup_errors={cleanup_errors}' if cleanup_errors else ''
+    err_prefix = (
+        f'SETUP_FAILED: {setup_error}'
+        if setup_error is not None
+        else (f'INCONCLUSIVE (post-fault error): {post_fault_error}' if post_fault_error is not None else None)
+    )
+
+    no_loss_summary = (
+        f'{err_prefix} [reason={dec_no_loss.reason}]{cleanup_suffix}'
+        if err_prefix is not None
+        else (
+            f'timeline={pre_primary_timeline}->{post_standby_timeline} fenced={primary_remained_fenced} '
+            f'repl_D={SYNC_REPL_LATENCY_MS}ms sync_waits=({sync_burst.plain_send_ack_wait_s},'
+            f'{sync_burst.keyed_send_ack_wait_s},{sync_burst.task_end_ack_wait_s},'
+            f'{sync_burst.wf_advance_ack_wait_s})s async_lost=({async_ctrl.lost_plain_send},'
+            f'{async_ctrl.lost_keyed_send},{async_ctrl.lost_task_end},{async_ctrl.lost_wf_advance}) '
+            f'survived=({burst_plain_survived},{burst_keyed_survived},{burst_end_survived},{burst_wf_survived}) '
             f'held_ok={held_tasks_completed_count}/{L24_HELD_TASK_COUNT} '
             f'wf_ok={inflight_wf_completed}({inflight_wf_completed_nodes}/{L24_DIAMOND_NODE_COUNT},dup={inflight_wf_duplicate_node_runs}) '
-            f'hc={followup_healthcheck_ok}'
+            f'[reason={dec_no_loss.reason}]{cleanup_suffix}'
         )
-    if cleanup_errors:
-        summary = f'{summary}; cleanup_errors={cleanup_errors}'
+    )
+    regain_summary = (
+        f'{err_prefix} [reason={dec_regain.reason}]{cleanup_suffix}'
+        if err_prefix is not None
+        else (
+            f'timeline={pre_primary_timeline}->{post_standby_timeline} '
+            f'outage={actual_outage_s}s(O={window.regain_overhead_s:g}s,T={window.outage_tolerance_s:g}s,sep={window.tolerance_separable}) '
+            f'worker_gen={pre_worker_generation}->{post_worker_generation} '
+            f'reaper_gen={pre_reaper_generation}->{post_reaper_generation} '
+            f'regain={liveness_regain_elapsed_s}s(<=RB={window.regain_bound_s:g}s) hc={followup_healthcheck_ok} '
+            f'[reason={dec_regain.reason}]{cleanup_suffix}'
+        )
+    )
+    owner_gone_summary = (
+        f'{err_prefix} [reason={dec_owner_gone.reason}]{cleanup_suffix}'
+        if err_prefix is not None
+        else (
+            f'timeline={pre_primary_timeline}->{post_standby_timeline} '
+            f'outage={actual_outage_s}s(O={window.regain_overhead_s:g}s,T={window.outage_tolerance_s:g}s,sep={window.tolerance_separable}) '
+            f'reaper_probe={reaper_probe_window_s}s(>={window.reaper_min_probe_window_s:g}s) '
+            f'unheld_owners_delta={reaper_unheld_owners_calls_delta} owner_gone={held_tasks_owner_gone_count} '
+            f'worker_gen={pre_worker_generation}->{post_worker_generation} '
+            f'[reason={dec_owner_gone.reason}]{cleanup_suffix}'
+        )
+    )
 
-    record = RowRecord(
-        row='L24',
-        fault=fault_label,
-        invariant=invariant_label,
+    rec_no_loss = RowRecord(
+        row='L24-no-loss',
+        fault=(
+            f'SIGKILL sync primary (fenced) within D={SYNC_REPL_LATENCY_S:g}s of sequential 4-kind '
+            f'commit burst (plain send, keyed send, task end, workflow advance) under pg-repl '
+            f'latency toxic D + paired async control (synchronous_standby_names="")'
+        ),
+        invariant=(
+            f'Zero lost sync commits across failover (each of 4 kinds waits >= {SYNC_MIN_ACK_WAIT_S:g}s '
+            f'and survives; paired async control acks < {ASYNC_MAX_ACK_WAIT_S:g}s and loses 4/4); '
+            f'held ends and in-flight diamond workflow commit once on promoted standby after restore'
+        ),
         clients='Python',
         precondition=precondition_label,
-        verdict=decision.verdict,
+        verdict=dec_no_loss.verdict,
         calibrated=is_default_bounds,
-        summary=summary,
-        duration_s=round(time.monotonic() - started, 2),
+        summary=no_loss_summary,
+        duration_s=duration_s,
         invariants_ok=True,
-        fault_proof=decision.fault_proof,
-        doc_limit_ref=decision.doc_limit_ref,
-        metrics={
-            'profile': timing.name,
-            'setup_error': setup_error,
-            'post_fault_error': post_fault_error,
-            'pre_primary_timeline': pre_primary_timeline,
-            'post_standby_timeline': post_standby_timeline,
-            'primary_remained_fenced': primary_remained_fenced,
-            'actual_outage_s': actual_outage_s,
-            'outage_tolerance_s': outage_tolerance_s,
-            'regain_bound_s': regain_bound_s,
-            'held_ends_observed_during_outage': held_ends_observed_during_outage,
-            'pre_worker_generation': pre_worker_generation,
-            'post_worker_generation': post_worker_generation,
-            'pre_reaper_generation': pre_reaper_generation,
-            'post_reaper_generation': post_reaper_generation,
-            'liveness_regain_elapsed_s': liveness_regain_elapsed_s,
-            'worker_stayed_running': worker_stayed_running,
-            'reaper_stayed_running': reaper_stayed_running,
-            'pre_completed_task_preserved': pre_completed_task_preserved,
-            'pre_keyed_send_preserved': pre_keyed_send_preserved,
-            'pre_completed_workflow_preserved': pre_completed_workflow_preserved,
-            'held_tasks_completed_count': held_tasks_completed_count,
-            'held_tasks_owner_gone_count': held_tasks_owner_gone_count,
-            'inflight_wf_completed': inflight_wf_completed,
-            'inflight_wf_completed_nodes': inflight_wf_completed_nodes,
-            'inflight_wf_duplicate_node_runs': inflight_wf_duplicate_node_runs,
-            'inflight_wf_join_output_exact': inflight_wf_join_output_exact,
-            'followup_healthcheck_ok': followup_healthcheck_ok,
-            'cleanup_errors': cleanup_errors,
-        },
+        fault_proof=dec_no_loss.fault_proof,
+        doc_limit_ref=dec_no_loss.doc_limit_ref,
+        metrics={**shared_metrics, 'verdict_reason': dec_no_loss.reason},
     )
-    await tier2_env.verify_and_record(
-        record,
+    rec_regain = RowRecord(
+        row='L24-regain',
+        fault=(
+            f'SIGKILL sync primary (fenced), promote pg_standby, switch worker proxies after '
+            f'derived {window.nominal_outage_s:g}s (O={window.regain_overhead_s:g}s, T={window.outage_tolerance_s:g}s)'
+        ),
+        invariant=(
+            'Worker and reaper survive without restart and regain liveness locks with strictly '
+            'greater generations within derived RB; fast profile reports INCONCLUSIVE when healthy '
+            'because T <= O'
+        ),
+        clients='Python',
+        precondition=precondition_label,
+        verdict=dec_regain.verdict,
+        calibrated=is_default_bounds,
+        summary=regain_summary,
+        duration_s=duration_s,
+        invariants_ok=True,
+        fault_proof=dec_regain.fault_proof,
+        doc_limit_ref=dec_regain.doc_limit_ref,
+        metrics={**shared_metrics, 'verdict_reason': dec_regain.reason},
+    )
+    rec_owner_gone = RowRecord(
+        row='L24-owner-gone',
+        fault=(
+            f'SIGKILL sync primary (fenced), promote pg_standby, repoint reaper first and hold '
+            f'worker cut for derived {window.nominal_outage_s:g}s (> check_interval={timing.check_interval_s:g}s)'
+        ),
+        invariant=(
+            'Reaper runs public.horsies_unheld_worker_owners (delta >= 1 on promoted standby) while '
+            'worker is cut yet triggers zero OWNER_GONE recovery; worker regains with a newer '
+            'generation; fast profile reports INCONCLUSIVE when healthy because T <= O'
+        ),
+        clients='Python',
+        precondition=precondition_label,
+        verdict=dec_owner_gone.verdict,
+        calibrated=is_default_bounds,
+        summary=owner_gone_summary,
+        duration_s=duration_s,
+        invariants_ok=True,
+        fault_proof=dec_owner_gone.fault_proof,
+        doc_limit_ref=dec_owner_gone.doc_limit_ref,
+        metrics={**shared_metrics, 'verdict_reason': dec_owner_gone.reason},
+    )
+
+    await tier2_env.verify_and_record_many(
+        (rec_no_loss, rec_regain, rec_owner_gone),
+        log_prefix='L24',
         expected_task_ids=expected_task_ids,
         expected_workflow_ids=expected_workflow_ids,
         final_exit_expectation=ExitExpectation.CLEAN_STOP,
     )
     if cleanup_errors:
-        pytest.fail(f'L24 cleanup errors beside verdict {record.verdict.value}: {cleanup_errors}')
+        pytest.fail(
+            f'L24 cleanup errors beside verdicts '
+            f'({rec_no_loss.verdict.value}, {rec_regain.verdict.value}, {rec_owner_gone.verdict.value}): '
+            f'{cleanup_errors}',
+        )
 
 
 # --------------------------------------------------------------------------- #
-# L25: Synchronous failover longer than derived liveness regain bound
+# L25: Synchronous failover longer than derived liveness regain bound (2 rows)
 # --------------------------------------------------------------------------- #
 
 
-@pytest.mark.fault_row('L25')
+@pytest.mark.fault_row('L25-no-loss')
+@pytest.mark.fault_row('L25-past-bound')
 @pytest.mark.asyncio(loop_scope='session')
 async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> None:
-    """Fault Row L25 (``sync-replication-no-loss/long-failover``, ``liveness-after-failover/past-bound``)."""
+    """L25 per-cell rows: ``L25-no-loss``, ``L25-past-bound``."""
     started = time.monotonic()
     timing = tier2_env.timing
     is_default_bounds = timing.name == 'default-bounds'
-    nominal_outage_s = L25_OUTAGE_DEFAULT_S if is_default_bounds else L25_OUTAGE_FAST_S
-    regain_bound_s = timing.liveness_regain_bound_s
-    owner_gone_span_s = timing.owner_gone_span_s
-    exit_lower_bound_s = round(
-        max(0.0, regain_bound_s - L25_LIVENESS_PROBE_INTERVAL_S - L25_EARLY_EXIT_MARGIN_S),
-        2,
-    )
-    exit_upper_bound_s = round(
-        regain_bound_s
-        + L25_LIVENESS_WATCH_INTERVAL_S
-        + L25_EXIT_POLL_LAG_BOUND_S
-        + L25_EXIT_UPPER_MARGIN_S,
-        2,
-    )
-    exit_wait_cutoff_s = max(nominal_outage_s, regain_bound_s + L25_EXIT_WAIT_EXTRA_S)
-    hold_timeout_s = max(HOLD_TIMEOUT_MIN_S, nominal_outage_s + HOLD_TIMEOUT_MARGIN_S)
-
-    fault_label = (
-        f'SIGKILL synchronous primary (fenced), promote pg_standby, partition worker for '
-        f'{nominal_outage_s:g}s (> RB={regain_bound_s:g}s) with {L25_HELD_TASK_COUNT} ISOLATED held ends only'
-    )
-    invariant_label = (
-        'Worker exits 79 within RB; peer reaper recovers tasks via OWNER_GONE strictly after '
-        'worker exit 79 and after RB + 15s (never before); zero pre-failover commits lost'
-    )
-    precondition_label = (
-        f'PostgreSQL 16 sync streaming (fsync=on, synchronous_commit=on, '
-        f'synchronous_standby_names=FIRST 1 ({SYNC_STANDBY_APP_NAME})); profile={timing.name} '
-        f'(RB={regain_bound_s:g}s, owner_gone_span={owner_gone_span_s:g}s)'
-    )
+    window = derive_l25_outage_window(timing)
+    hold_timeout_s = max(HOLD_TIMEOUT_MIN_S, window.nominal_outage_s + HOLD_TIMEOUT_MARGIN_S)
 
     run_id = tier2_env.new_run_id('l25')
     case_id = 'l25_long_failover'
     expected_task_ids: list[str] = []
+    expected_workflow_ids: list[str] = []
     cleanup_errors: list[str] = []
     metrics_client = WorkerMetricsClient(
         tier2_env.worker_metrics_url,
         timeout_s=METRICS_SCRAPE_TIMEOUT_S,
     )
 
-    tier2_env.clear_fault_injected()
+    # 0. Paired async control on fresh timeline-1 cluster, then re-initialize fresh sync cluster.
+    async_ctrl = await _run_async_replication_control(
+        tier2_env,
+        run_id=f'{run_id}_async',
+        hold_timeout_s=hold_timeout_s,
+    )
+    tier2_env.reset_fault_state()
+    await tier2_env.reset_replication_cluster()
+
     setup_error: str | None = None
     post_fault_error: str | None = None
 
@@ -1183,20 +2151,44 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
     pre_keyed_tid = ''
     pre_keyed_key = f'l25_key_{run_id}'
     pre_keyed_label = f'l25_pre_keyed:{run_id}'
+    pre_wf_uuid: UUID | None = None
+    pre_wf_id = ''
+    pre_wf_label = f'l25_pre_{run_id[-6:]}'
+    burst_staged: _BurstStagedHandles | None = None
     pre_completed_task_ok = False
     pre_keyed_send_ok = False
+    pre_completed_workflow_ok = False
 
     held_handles: list[TaskHandle[Any, Any]] = []
     held_task_ids: list[str] = []
     held_tasks_started_before_fault = False
     returning_markers_match_sent = False
 
+    repl_latency_toxic_verified = False
+    burst_acks: _BurstAckTimestamps | None = None
+    plain_before_kill_s: float | None = None
+    keyed_before_kill_s: float | None = None
+    end_before_kill_s: float | None = None
+    wf_before_kill_s: float | None = None
+    pre_kill_sync_ready = False
+    pre_kill_standby_flushed_to_primary = False
+    pre_kill_flush_lsn: str | None = None
+    pre_kill_primary_flush_lsn: str | None = None
+    burst_plain_survived = False
+    burst_keyed_survived = False
+    burst_end_survived = False
+    burst_wf_survived = False
+
     primary_killed_fenced = False
+    primary_kill_state: ContainerState | None = None
     primary_remained_fenced = False
     standby_promoted = False
     post_standby_in_recovery = True
     post_standby_timeline = 0
+    pg_promoted_epoch: float | None = None
     worker_proxies_disabled_during_outage = False
+    reaper_proxies_repointed_verified = False
+    worker_proxies_repointed_verified = False
     reaper_repointed_and_regained_lock = False
     post_reaper_generation: int | None = None
     metrics_scraped_before_exit = False
@@ -1226,14 +2218,17 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
     recovery_recorded_tasks_count = 0
     owner_gone_evidence_count = 0
     owner_gone_lock_free_epochs_parsed_count = 0
+    owner_gone_lock_free_after_promotion_count = 0
     owner_gone_not_eligible_before_exit_count = 0
     owner_gone_terminal_after_span_count = 0
+    owner_gone_terminal_after_promotion_span_count = 0
     beat_age_evidence_count = 0
     evidence_kinds: list[RecoveryEvidenceKind] = []
     task_summaries: list[dict[str, Any]] = []
 
     pre_completed_task_preserved = False
     pre_keyed_send_preserved = False
+    pre_completed_workflow_preserved = False
     reaper_running_after = False
     reaper_restart_delta = 0
 
@@ -1259,7 +2254,7 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
                     f'Sync replication not ready: primary={primary_snap}, standby_in_recovery={standby_in_rec}',
                 )
 
-            # 2. Start worker alone first, commit pre-failover echo + keyed send.
+            # 2. Start worker alone first, commit pre-failover echo + keyed send + completed workflow.
             worker_id = await tier2_env.start_worker_ready()
             worker_restart_base = (await asyncio.to_thread(tier2_env.docker.inspect, 'worker')).restart_count
 
@@ -1279,7 +2274,29 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
             )
             pre_keyed_send_ok = True
 
-            # 3. Enqueue 2 ISOLATED held-end tasks on worker (the ONLY live tasks at fault).
+            pre_wf_spec = _build_tier2_diamond_workflow(
+                run_id=run_id,
+                wf_label=pre_wf_label,
+                step_a_gate='',
+                hold_timeout_s=hold_timeout_s,
+            )
+            pre_wf_res = await pre_wf_spec.start_async()
+            if not is_ok(pre_wf_res):
+                raise _PreFaultSetupError(f'pre-failover workflow start failed: {pre_wf_res}')
+            pre_wf_uuid = pre_wf_res.ok_value.workflow_id
+            pre_wf_id = str(pre_wf_uuid)
+            expected_workflow_ids.append(pre_wf_id)
+            pre_wf_detail = await _wait_workflow_terminal(
+                pre_wf_uuid,
+                timeout_s=PRE_FAILOVER_WORKFLOW_TIMEOUT_S,
+            )
+            if pre_wf_detail is None or pre_wf_detail.run.status != 'COMPLETED':
+                raise _PreFaultSetupError(
+                    f'pre-failover workflow {pre_wf_id} did not complete: {pre_wf_detail}',
+                )
+            pre_completed_workflow_ok = True
+
+            # 3. Enqueue 2 ISOLATED held-end tasks on worker + stage burst shared-async tasks.
             for idx in range(L25_HELD_TASK_COUNT):
                 sent = await fault_l21_regain_finalize.send_async(
                     run_id=run_id,
@@ -1301,6 +2318,15 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
                     f'{case_id}_{idx:02d}_ready.json',
                     timeout_s=MARKER_READY_TIMEOUT_S,
                 )
+
+            burst_staged = await _stage_burst_workload(
+                tier2_env,
+                run_id=run_id,
+                prefix='l25',
+                hold_timeout_s=hold_timeout_s,
+                expected_task_ids=expected_task_ids,
+                expected_workflow_ids=expected_workflow_ids,
+            )
 
             pg_before_fault = await asyncio.to_thread(
                 fetch_pg_clock_epoch,
@@ -1335,22 +2361,63 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
             pre_reaper_lock_held = r_row.lock_held
             pre_worker_generation = w_row.generation
             pre_reaper_generation = r_row.generation
-        except AssertionError:
-            raise
-        except (_PreFaultSetupError, MonitoringReadError, Exception) as exc:
+        except (_PreFaultSetupError, *_OPERATIONAL_ERRORS) as exc:
             setup_error = f'{type(exc).__name__}: {exc}'
 
         if setup_error is None:
-            # 5. Inject long synchronous failover: SIGKILL primary, disable all proxies.
-            t_outage_start_mono = time.monotonic()
-            t_outage_start_wall = time.time()
-            primary_killed_fenced = await _kill_and_fence_primary(tier2_env)
-            worker_proxies_disabled_during_outage = await _disable_proxies(tier2_env, ALL_PROXIES)
+            # 5. Mark fault injected BEFORE installing latency toxic D / killing primary.
             tier2_env.mark_fault_injected(
-                f'L25 sync failover > RB={regain_bound_s:g}s (held ends only)',
+                f'L25 sync failover > exit_upper={window.exit_upper_bound_s:g}s (held ends only)',
             )
-
             try:
+                assert burst_staged is not None
+                pre_burst_snap = await asyncio.to_thread(
+                    fetch_sync_replication_snapshot,
+                    tier2_env.primary_direct_db_url,
+                )
+                repl_latency_toxic_verified = await _install_repl_latency_proven(
+                    tier2_env,
+                    latency_ms=SYNC_REPL_LATENCY_MS,
+                )
+                burst_acks = await _execute_commit_burst(
+                    tier2_env,
+                    run_id=run_id,
+                    prefix='l25',
+                    staged=burst_staged,
+                    expected_task_ids=expected_task_ids,
+                    register_keyed=True,
+                )
+
+                pre_kill_snap = await asyncio.to_thread(
+                    fetch_sync_replication_snapshot,
+                    tier2_env.primary_direct_db_url,
+                )
+                pre_kill_sync_ready = is_synchronous_primary_ready(
+                    pre_kill_snap,
+                    standby_app_name=SYNC_STANDBY_APP_NAME,
+                    expected_sync_standby_names=REQUIRED_SYNC_STANDBY_NAMES,
+                )
+                pre_kill_standby_flushed_to_primary = is_standby_flushed_past_lsn(
+                    pre_kill_snap,
+                    min_lsn=pre_burst_snap.current_wal_flush_lsn,
+                    standby_app_name=SYNC_STANDBY_APP_NAME,
+                )
+                pre_kill_replica = find_replica_status(
+                    pre_kill_snap,
+                    standby_app_name=SYNC_STANDBY_APP_NAME,
+                )
+                pre_kill_flush_lsn = pre_kill_replica.flush_lsn if pre_kill_replica is not None else None
+                pre_kill_primary_flush_lsn = pre_kill_snap.current_wal_flush_lsn
+
+                t_outage_start_mono = time.monotonic()
+                t_outage_start_wall = time.time()
+                primary_killed_fenced, primary_kill_state = await _kill_and_fence_primary(tier2_env)
+                plain_before_kill_s = round(t_outage_start_mono - burst_acks.plain_ack_mono, 3)
+                keyed_before_kill_s = round(t_outage_start_mono - burst_acks.keyed_ack_mono, 3)
+                end_before_kill_s = round(t_outage_start_mono - burst_acks.end_ack_mono, 3)
+                wf_before_kill_s = round(t_outage_start_mono - burst_acks.wf_ack_mono, 3)
+                worker_proxies_disabled_during_outage = await _disable_proxies(tier2_env, ALL_PROXIES)
+
                 # Immediately release task bodies so ONLY held ends remain in worker (isolates exit 79).
                 tier2_env.write_gate(run_id, f'{case_id}_go')
                 returning_markers: list[dict[str, Any]] = []
@@ -1376,7 +2443,8 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
                     timeout_s=HELD_ENDS_WAIT_TIMEOUT_S,
                 )
 
-                # Promote synchronous standby and reconnect ONLY reaper + producer to pg-standby.
+                # Promote synchronous standby without forcing CHECKPOINT and capture
+                # independent promotion epoch on PostgreSQL's clock BEFORE repointing reaper.
                 promoted_ok, new_tl = await asyncio.to_thread(
                     promote_standby,
                     tier2_env.standby_direct_db_url,
@@ -1386,24 +2454,33 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
                     fetch_node_role_and_timeline,
                     tier2_env.standby_direct_db_url,
                 )
-                standby_promoted = promoted_ok and not post_standby_in_recovery and new_tl > pre_primary_timeline
+                standby_promoted = (
+                    promoted_ok
+                    and not post_standby_in_recovery
+                    and new_tl > pre_primary_timeline
+                    and post_standby_timeline > pre_primary_timeline
+                )
+                pg_promoted_epoch = await asyncio.to_thread(
+                    fetch_pg_clock_epoch,
+                    tier2_env.standby_direct_db_url,
+                )
                 tier2_env.active_direct_db_url = tier2_env.standby_direct_db_url
 
-                await asyncio.to_thread(
+                reaper_proxies_repointed_verified = await asyncio.to_thread(
                     tier2_env.repoint_proxies,
                     REAPER_AND_PRODUCER_PROXIES,
                     upstream=STANDBY_UPSTREAM,
                     enabled=True,
                 )
 
-                # Wait for reaper to regain its own liveness lock on promoted standby.
+                # Wait for reaper to regain its liveness lock on promoted standby.
                 assert pre_reaper_generation is not None
                 try:
                     r_after_row = await tier2_env.wait_worker_liveness_held(
                         reaper_id,
                         db_url=tier2_env.standby_direct_db_url,
                         min_generation=pre_reaper_generation + 1,
-                        timeout_s=regain_bound_s,
+                        timeout_s=window.regain_bound_s,
                     )
                     post_reaper_generation = r_after_row.generation
                     reaper_repointed_and_regained_lock = (
@@ -1412,11 +2489,26 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
                 except TimeoutError:
                     reaper_repointed_and_regained_lock = False
 
+                # Let reaper drain the burst PENDING tasks (plain_send, keyed_send, sync_wf.step_b)
+                # so live_tasks_at_fault reflects strictly the 2 partitioned held-end tasks.
+                (
+                    burst_plain_survived,
+                    burst_keyed_survived,
+                    burst_end_survived,
+                    burst_wf_survived,
+                ) = await _verify_sync_burst_survived(
+                    burst_staged,
+                    wait_timeout_s=POST_PROMOTE_BURST_DRAIN_TIMEOUT_S,
+                )
                 live_tasks_at_fault = await count_live_tasks(instance.app)
 
-                # Poll worker exit and ensure peer reaper never recovers early while worker is alive.
-                cutoff_mono = t_outage_start_mono + exit_wait_cutoff_s
+                # Read PostgreSQL clock BEFORE docker.inspect('worker'), keeping it only when running=True.
+                cutoff_mono = t_outage_start_mono + window.exit_wait_cutoff_s
                 while True:
+                    sample_pg_epoch = await asyncio.to_thread(
+                        fetch_pg_clock_epoch,
+                        tier2_env.standby_direct_db_url,
+                    )
                     st = await asyncio.to_thread(tier2_env.docker.inspect, 'worker')
                     if not st.running:
                         worker_exited_during_fault = True
@@ -1431,13 +2523,10 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
                             docker_exit_elapsed_s = round(docker_finished - t_outage_start_wall, 3)
                         break
 
-                    pg_last_alive_epoch = await asyncio.to_thread(
-                        fetch_pg_clock_epoch,
-                        tier2_env.standby_direct_db_url,
-                    )
+                    pg_last_alive_epoch = sample_pg_epoch
                     if not peer_recovered_while_worker_alive:
                         for handle in held_handles:
-                            detail = await read_task_detail(instance.app, handle.task_id)
+                            detail = await _read_task_detail_retry(handle.task_id)
                             if detail is not None and detail.task_row.status in TERMINAL_TASK_STATUSES:
                                 peer_recovered_while_worker_alive = True
                                 break
@@ -1447,12 +2536,12 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
                         break
                     await asyncio.sleep(min(L25_EXIT_POLL_S, remaining))
 
-                # Keep worker proxies disabled until full nominal_outage_s has elapsed, then switch to standby.
-                remaining_outage = (t_outage_start_mono + nominal_outage_s) - time.monotonic()
+                # Keep worker proxies disabled until full derived nominal_outage_s (>= exit_upper_bound_s).
+                remaining_outage = (t_outage_start_mono + window.nominal_outage_s) - time.monotonic()
                 if remaining_outage > ZERO_SECONDS_S:
                     await asyncio.sleep(remaining_outage)
                 actual_worker_outage_s = round(time.monotonic() - t_outage_start_mono, 2)
-                await asyncio.to_thread(
+                worker_proxies_repointed_verified = await asyncio.to_thread(
                     tier2_env.repoint_proxies,
                     WORKER_PROXIES,
                     upstream=STANDBY_UPSTREAM,
@@ -1475,7 +2564,7 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
 
                 # 6. Wait for peer reaper OWNER_GONE recovery on promoted standby.
                 recovery_wait_s = (
-                    max(owner_gone_span_s, timing.running_stale_s)
+                    max(window.owner_gone_span_s, timing.running_stale_s)
                     + timing.check_interval_s
                     + L25_RECOVERY_EXTRA_S
                 )
@@ -1501,12 +2590,20 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
                     if term_epoch is None:
                         terminal_epochs_proven = False
                     elif pg_worker_exit_epoch is not None:
-                        if pg_last_alive_epoch is not None and term_epoch <= pg_last_alive_epoch:
-                            recovered_before_exit_count += 1
-                        elif term_epoch > pg_worker_exit_epoch:
-                            recovered_after_exit_count += 1
-                        else:
-                            recovered_in_ambiguous_exit_slice_count += 1
+                        order = classify_l25_terminal_order(
+                            term_epoch,
+                            pg_last_alive_epoch=pg_last_alive_epoch,
+                            pg_worker_exit_epoch=pg_worker_exit_epoch,
+                        )
+                        match order:
+                            case L25TerminalOrder.BEFORE_EXIT:
+                                recovered_before_exit_count += 1
+                            case L25TerminalOrder.AFTER_EXIT:
+                                recovered_after_exit_count += 1
+                            case L25TerminalOrder.AMBIGUOUS_EXIT_SLICE:
+                                recovered_in_ambiguous_exit_slice_count += 1
+                            case _ as unreachable:
+                                assert_never(unreachable)
 
                     error_code: str | None = detail.task_row.error_code
                     error_data: dict[str, Any] | None = None
@@ -1527,18 +2624,34 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
 
                     lock_free_epoch: float | None = None
                     lock_free_to_terminal_s: float | None = None
+                    promoted_to_terminal_s: float | None = None
                     if evidence is RecoveryEvidenceKind.OWNER_GONE:
                         owner_gone_evidence_count += 1
                         lock_free_epoch = parse_owner_gone_lock_free_epoch(error_data)
                         if lock_free_epoch is not None:
                             owner_gone_lock_free_epochs_parsed_count += 1
-                            eligible_epoch = lock_free_epoch + owner_gone_span_s
-                            if pg_worker_exit_epoch is not None and eligible_epoch > pg_worker_exit_epoch:
-                                owner_gone_not_eligible_before_exit_count += 1
-                            if term_epoch is not None:
+                            if (
+                                term_epoch is not None
+                                and pg_promoted_epoch is not None
+                                and pg_worker_exit_epoch is not None
+                            ):
+                                bounds = evaluate_l25_owner_gone_bounds(
+                                    lock_free_epoch=lock_free_epoch,
+                                    term_epoch=term_epoch,
+                                    pg_promoted_epoch=pg_promoted_epoch,
+                                    pg_worker_exit_epoch=pg_worker_exit_epoch,
+                                    owner_gone_span_s=window.owner_gone_span_s,
+                                )
                                 lock_free_to_terminal_s = round(term_epoch - lock_free_epoch, 3)
-                                if term_epoch >= (eligible_epoch - L25_OWNER_GONE_SPAN_TOLERANCE_S):
+                                promoted_to_terminal_s = round(term_epoch - pg_promoted_epoch, 3)
+                                if bounds.lock_free_after_promotion:
+                                    owner_gone_lock_free_after_promotion_count += 1
+                                if bounds.eligible_after_exit:
+                                    owner_gone_not_eligible_before_exit_count += 1
+                                if bounds.terminal_after_lock_free_span:
                                     owner_gone_terminal_after_span_count += 1
+                                if bounds.terminal_after_promotion_span:
+                                    owner_gone_terminal_after_promotion_span_count += 1
                     elif evidence is RecoveryEvidenceKind.BEAT_AGE:
                         beat_age_evidence_count += 1
 
@@ -1556,12 +2669,13 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
                                 else None
                             ),
                             'lock_free_to_terminal_s': lock_free_to_terminal_s,
+                            'promoted_to_terminal_s': promoted_to_terminal_s,
                         },
                     )
 
                 # 7. Verify pre-failover commits survived on promoted standby.
-                assert pre_echo_handle is not None and pre_keyed_handle is not None
-                pre_echo_after = await read_task_detail(instance.app, pre_echo_handle.task_id)
+                assert pre_echo_handle is not None and pre_keyed_handle is not None and pre_wf_uuid is not None
+                pre_echo_after = await _read_task_detail_retry(pre_echo_handle.task_id)
                 pre_completed_task_preserved = (
                     pre_echo_after is not None
                     and pre_echo_after.task_row.status == 'COMPLETED'
@@ -1572,24 +2686,42 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
                     label=pre_keyed_label,
                     expected_task_id=pre_keyed_tid,
                 )
-                pre_keyed_detail = await read_task_detail(instance.app, pre_keyed_handle.task_id)
+                pre_keyed_detail = await _read_task_detail_retry(pre_keyed_handle.task_id)
                 pre_keyed_send_preserved = (
                     pre_keyed_replayed_ok
                     and pre_keyed_detail is not None
                     and pre_keyed_detail.task_row.status == 'COMPLETED'
                     and len(pre_keyed_detail.attempts) == 1
                 )
+                pre_wf_after = await _read_workflow_detail_retry(pre_wf_uuid)
+                pre_completed_workflow_preserved = (
+                    pre_wf_after is not None
+                    and pre_wf_after.run.status == 'COMPLETED'
+                    and len(pre_wf_after.nodes) == L24_DIAMOND_NODE_COUNT
+                )
 
                 # 8. Final container checks.
                 primary_after = await asyncio.to_thread(tier2_env.docker.inspect, 'pg-primary')
-                primary_remained_fenced = not primary_after.running
+                primary_remained_fenced = is_primary_fence_intact(primary_kill_state, primary_after)
                 reaper_after = await asyncio.to_thread(tier2_env.docker.inspect, 'reaper')
                 reaper_running_after = reaper_after.running
                 reaper_restart_delta = reaper_after.restart_count - reaper_restart_base
             except _OPERATIONAL_ERRORS as exc:
                 post_fault_error = f'{type(exc).__name__}: {exc}'
     finally:
-        tier2_env.write_gate(run_id, f'{case_id}_go')
+        if not primary_killed_fenced:
+            try:
+                await asyncio.to_thread(tier2_env.toxiproxy.clear_toxics, REPL_PROXY_NAME)
+            except CLEANUP_OPERATIONAL_ERRORS as exc:
+                cleanup_errors.append(f'L25 clear pg-repl toxics: {type(exc).__name__}: {exc}')
+        gates_to_release = [f'{case_id}_go']
+        if burst_staged is not None:
+            gates_to_release.extend([burst_staged.sync_end_gate, burst_staged.sync_wf_gate])
+        for gate in gates_to_release:
+            try:
+                tier2_env.write_gate(run_id, gate)
+            except OSError as exc:
+                cleanup_errors.append(f'L25 gate {gate}: {type(exc).__name__}: {exc}')
         for svc, spont in (
             ('reaper', ExitExpectation.CLEAN_STOP),
             (
@@ -1606,15 +2738,42 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
                     running_expectation=ExitExpectation.CLEAN_STOP,
                     spontaneous_expectation=spont,
                 )
-            except Exception as exc:
+            except CLEANUP_OPERATIONAL_ERRORS as exc:
                 cleanup_errors.append(f'L25 stop {svc}: {type(exc).__name__}: {exc}')
+        try:
+            leftovers = await asyncio.to_thread(tier2_env.wait_worker_backends_gone)
+            if leftovers:
+                cleanup_errors.append(f'L25 leftover worker/reaper backends: {leftovers}')
+        except CLEANUP_OPERATIONAL_ERRORS as exc:
+            cleanup_errors.append(f'L25 leftover backend check: {type(exc).__name__}: {exc}')
 
+    sync_burst = SyncCommitBurstObservation(
+        repl_latency_toxic_ms=SYNC_REPL_LATENCY_MS,
+        repl_latency_toxic_verified=repl_latency_toxic_verified,
+        min_sync_ack_wait_s=SYNC_MIN_ACK_WAIT_S,
+        plain_send_ack_wait_s=burst_acks.plain_wait_s if burst_acks is not None else None,
+        keyed_send_ack_wait_s=burst_acks.keyed_wait_s if burst_acks is not None else None,
+        task_end_ack_wait_s=burst_acks.end_wait_s if burst_acks is not None else None,
+        wf_advance_ack_wait_s=burst_acks.wf_wait_s if burst_acks is not None else None,
+        plain_send_before_kill_s=plain_before_kill_s,
+        keyed_send_before_kill_s=keyed_before_kill_s,
+        task_end_before_kill_s=end_before_kill_s,
+        wf_advance_before_kill_s=wf_before_kill_s,
+        pre_kill_sync_ready=pre_kill_sync_ready,
+        pre_kill_standby_flushed_to_primary=pre_kill_standby_flushed_to_primary,
+        pre_kill_flush_lsn=pre_kill_flush_lsn,
+        pre_kill_primary_flush_lsn=pre_kill_primary_flush_lsn,
+        plain_send_survived=burst_plain_survived,
+        keyed_send_survived=burst_keyed_survived,
+        task_end_survived=burst_end_survived,
+        wf_advance_survived=burst_wf_survived,
+    )
     obs = L25Observation(
         expected_held_tasks=L25_HELD_TASK_COUNT,
-        regain_bound_s=regain_bound_s,
-        owner_gone_span_s=owner_gone_span_s,
-        exit_lower_bound_s=exit_lower_bound_s,
-        exit_upper_bound_s=exit_upper_bound_s,
+        regain_bound_s=window.regain_bound_s,
+        owner_gone_span_s=window.owner_gone_span_s,
+        exit_lower_bound_s=window.exit_lower_bound_s,
+        exit_upper_bound_s=window.exit_upper_bound_s,
         actual_worker_outage_s=actual_worker_outage_s,
         pre_sync_primary_ready=pre_sync_primary_ready,
         pre_primary_timeline=pre_primary_timeline,
@@ -1625,14 +2784,20 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
         pre_reaper_generation=pre_reaper_generation,
         pre_completed_task_ok=pre_completed_task_ok,
         pre_keyed_send_ok=pre_keyed_send_ok,
+        pre_completed_workflow_ok=pre_completed_workflow_ok,
         held_tasks_started_before_fault=held_tasks_started_before_fault,
         returning_markers_match_sent=returning_markers_match_sent,
+        sync_burst=sync_burst,
+        async_control=async_ctrl,
         primary_killed_fenced=primary_killed_fenced,
         primary_remained_fenced=primary_remained_fenced,
         standby_promoted=standby_promoted,
         post_standby_in_recovery=post_standby_in_recovery,
         post_standby_timeline=post_standby_timeline,
+        pg_promoted_epoch=pg_promoted_epoch,
         worker_proxies_disabled_during_outage=worker_proxies_disabled_during_outage,
+        reaper_proxies_repointed_verified=reaper_proxies_repointed_verified,
+        worker_proxies_repointed_verified=worker_proxies_repointed_verified,
         reaper_repointed_and_regained_lock=reaper_repointed_and_regained_lock,
         post_reaper_generation=post_reaper_generation,
         metrics_scraped_before_exit=metrics_scraped_before_exit,
@@ -1656,84 +2821,198 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
         recovery_recorded_tasks_count=recovery_recorded_tasks_count,
         owner_gone_evidence_count=owner_gone_evidence_count,
         owner_gone_lock_free_epochs_parsed_count=owner_gone_lock_free_epochs_parsed_count,
+        owner_gone_lock_free_after_promotion_count=owner_gone_lock_free_after_promotion_count,
         owner_gone_not_eligible_before_exit_count=owner_gone_not_eligible_before_exit_count,
         owner_gone_terminal_after_span_count=owner_gone_terminal_after_span_count,
+        owner_gone_terminal_after_promotion_span_count=owner_gone_terminal_after_promotion_span_count,
         beat_age_evidence_count=beat_age_evidence_count,
         evidence_kinds=tuple(evidence_kinds),
         pre_completed_task_preserved=pre_completed_task_preserved,
         pre_keyed_send_preserved=pre_keyed_send_preserved,
+        pre_completed_workflow_preserved=pre_completed_workflow_preserved,
         reaper_running_after=reaper_running_after,
         reaper_restart_count=reaper_restart_delta,
         setup_failed=setup_error is not None,
         post_fault_error=post_fault_error,
     )
-    decision = decide_l25_verdict(obs)
 
-    if setup_error is not None:
-        summary = f'SETUP_FAILED: {setup_error}'
-    elif post_fault_error is not None:
-        summary = f'INCONCLUSIVE (post-fault harness error): {post_fault_error}'
-    else:
-        summary = (
+    dec_no_loss = decide_l25_no_loss_verdict(obs)
+    dec_past_bound = decide_l25_past_bound_verdict(obs)
+
+    duration_s = round(time.monotonic() - started, 2)
+    precondition_label = (
+        f'Linux Docker host (Docker socket); PostgreSQL 16 sync streaming '
+        f'(fsync=on, synchronous_commit=on, synchronous_standby_names={REQUIRED_SYNC_STANDBY_NAMES!r}); '
+        f'profile={timing.name} (RB={window.regain_bound_s:g}s, '
+        f'owner_gone_span={window.owner_gone_span_s:g}s, '
+        f'exit_bounds=[{window.exit_lower_bound_s:g},{window.exit_upper_bound_s:g}]s)'
+    )
+    shared_metrics: dict[str, Any] = {
+        'profile': timing.name,
+        'clocks': CLOCK_DOCUMENTATION,
+        'setup_error': setup_error,
+        'post_fault_error': post_fault_error,
+        'pre_primary_timeline': pre_primary_timeline,
+        'post_standby_timeline': post_standby_timeline,
+        'pg_promoted_epoch': pg_promoted_epoch,
+        'primary_remained_fenced': primary_remained_fenced,
+        'actual_worker_outage_s': actual_worker_outage_s,
+        'regain_bound_s': window.regain_bound_s,
+        'owner_gone_span_s': window.owner_gone_span_s,
+        'exit_lower_bound_s': window.exit_lower_bound_s,
+        'exit_upper_bound_s': window.exit_upper_bound_s,
+        'worker_exit_code': worker_exit_code,
+        'time_to_worker_exit_s': time_to_worker_exit_s,
+        'docker_exit_elapsed_s': docker_exit_elapsed_s,
+        'pre_reaper_generation': pre_reaper_generation,
+        'post_reaper_generation': post_reaper_generation,
+        'owner_gone_evidence_count': owner_gone_evidence_count,
+        'owner_gone_lock_free_after_promotion_count': owner_gone_lock_free_after_promotion_count,
+        'owner_gone_terminal_after_span_count': owner_gone_terminal_after_span_count,
+        'owner_gone_terminal_after_promotion_span_count': owner_gone_terminal_after_promotion_span_count,
+        'recovered_after_exit_count': recovered_after_exit_count,
+        'recovered_before_exit_count': recovered_before_exit_count,
+        'recovered_in_ambiguous_exit_slice_count': recovered_in_ambiguous_exit_slice_count,
+        'beat_age_evidence_count': beat_age_evidence_count,
+        'tasks': task_summaries,
+        'sync_burst': {
+            'repl_latency_toxic_ms': SYNC_REPL_LATENCY_MS,
+            'repl_latency_toxic_verified': repl_latency_toxic_verified,
+            'ack_waits_s': {
+                'plain_send': sync_burst.plain_send_ack_wait_s,
+                'keyed_send': sync_burst.keyed_send_ack_wait_s,
+                'task_end': sync_burst.task_end_ack_wait_s,
+                'wf_advance': sync_burst.wf_advance_ack_wait_s,
+            },
+            'before_kill_s': {
+                'plain_send': plain_before_kill_s,
+                'keyed_send': keyed_before_kill_s,
+                'task_end': end_before_kill_s,
+                'wf_advance': wf_before_kill_s,
+            },
+            'pre_kill_sync_ready': pre_kill_sync_ready,
+            'pre_kill_standby_flushed_to_primary': pre_kill_standby_flushed_to_primary,
+            'pre_kill_flush_lsn': pre_kill_flush_lsn,
+            'pre_kill_primary_flush_lsn': pre_kill_primary_flush_lsn,
+            'survived': {
+                'plain_send': burst_plain_survived,
+                'keyed_send': burst_keyed_survived,
+                'task_end': burst_end_survived,
+                'wf_advance': burst_wf_survived,
+            },
+        },
+        'async_control': {
+            'control_error': async_ctrl.control_error,
+            'async_primary_verified': async_ctrl.async_primary_verified,
+            'repl_latency_toxic_verified': async_ctrl.repl_latency_toxic_verified,
+            'ack_waits_s': {
+                'plain_send': async_ctrl.plain_send_ack_wait_s,
+                'keyed_send': async_ctrl.keyed_send_ack_wait_s,
+                'task_end': async_ctrl.task_end_ack_wait_s,
+                'wf_advance': async_ctrl.wf_advance_ack_wait_s,
+            },
+            'all_commits_within_d_of_kill': async_ctrl.all_commits_within_d_of_kill,
+            'lost': {
+                'plain_send': async_ctrl.lost_plain_send,
+                'keyed_send': async_ctrl.lost_keyed_send,
+                'task_end': async_ctrl.lost_task_end,
+                'wf_advance': async_ctrl.lost_wf_advance,
+            },
+        },
+        'cleanup_errors': cleanup_errors,
+    }
+
+    cleanup_suffix = f'; cleanup_errors={cleanup_errors}' if cleanup_errors else ''
+    err_prefix = (
+        f'SETUP_FAILED: {setup_error}'
+        if setup_error is not None
+        else (f'INCONCLUSIVE (post-fault error): {post_fault_error}' if post_fault_error is not None else None)
+    )
+
+    no_loss_summary = (
+        f'{err_prefix} [reason={dec_no_loss.reason}]{cleanup_suffix}'
+        if err_prefix is not None
+        else (
+            f'timeline={pre_primary_timeline}->{post_standby_timeline} fenced={primary_remained_fenced} '
+            f'repl_D={SYNC_REPL_LATENCY_MS}ms sync_waits=({sync_burst.plain_send_ack_wait_s},'
+            f'{sync_burst.keyed_send_ack_wait_s},{sync_burst.task_end_ack_wait_s},'
+            f'{sync_burst.wf_advance_ack_wait_s})s async_lost=({async_ctrl.lost_plain_send},'
+            f'{async_ctrl.lost_keyed_send},{async_ctrl.lost_task_end},{async_ctrl.lost_wf_advance}) '
+            f'survived=({burst_plain_survived},{burst_keyed_survived},{burst_end_survived},{burst_wf_survived}) '
+            f'pre_preserved=({pre_completed_task_preserved},{pre_keyed_send_preserved},{pre_completed_workflow_preserved}) '
+            f'[reason={dec_no_loss.reason}]{cleanup_suffix}'
+        )
+    )
+    past_bound_summary = (
+        f'{err_prefix} [reason={dec_past_bound.reason}]{cleanup_suffix}'
+        if err_prefix is not None
+        else (
             f'timeline={pre_primary_timeline}->{post_standby_timeline} '
-            f'fenced={primary_remained_fenced} outage={actual_worker_outage_s}s(>RB={regain_bound_s:g}s) '
+            f'outage={actual_worker_outage_s}s(>=exit_upper={window.exit_upper_bound_s:g}s) '
             f'held_only={held_ends_before_exit}/{live_tasks_at_fault} '
             f'exit={worker_exit_code}@{time_to_worker_exit_s}s '
-            f'(bound=[{exit_lower_bound_s:g},{exit_upper_bound_s:g}]s) '
+            f'(bound=[{window.exit_lower_bound_s:g},{window.exit_upper_bound_s:g}]s) '
             f'reaper_gen={pre_reaper_generation}->{post_reaper_generation} '
             f'owner_gone={owner_gone_evidence_count}/{L25_HELD_TASK_COUNT} '
-            f'(after_exit={recovered_after_exit_count}, after_span={owner_gone_terminal_after_span_count}, '
-            f'beat_age={beat_age_evidence_count}) '
-            f'pre_preserved=({pre_completed_task_preserved},{pre_keyed_send_preserved})'
+            f'(after_exit={recovered_after_exit_count}, after_prom_span={owner_gone_terminal_after_promotion_span_count}, '
+            f'beat_age={beat_age_evidence_count}) [reason={dec_past_bound.reason}]{cleanup_suffix}'
         )
-    if cleanup_errors:
-        summary = f'{summary}; cleanup_errors={cleanup_errors}'
+    )
 
-    record = RowRecord(
-        row='L25',
-        fault=fault_label,
-        invariant=invariant_label,
+    rec_no_loss = RowRecord(
+        row='L25-no-loss',
+        fault=(
+            f'SIGKILL sync primary (fenced) within D={SYNC_REPL_LATENCY_S:g}s of sequential 4-kind '
+            f'commit burst (plain send, keyed send, task end, workflow advance) + long worker '
+            f'partition ({window.nominal_outage_s:g}s >= exit_upper={window.exit_upper_bound_s:g}s) '
+            f'+ paired async control'
+        ),
+        invariant=(
+            f'Zero lost sync commits across long failover (each of 4 kinds waits >= '
+            f'{SYNC_MIN_ACK_WAIT_S:g}s and survives; paired async control acks < '
+            f'{ASYNC_MAX_ACK_WAIT_S:g}s and loses 4/4); pre-failover workflow/tasks preserved and '
+            f'partitioned held-end tasks accounted for with 1 attempt each'
+        ),
         clients='Python',
         precondition=precondition_label,
-        verdict=decision.verdict,
+        verdict=dec_no_loss.verdict,
         calibrated=is_default_bounds,
-        summary=summary,
-        duration_s=round(time.monotonic() - started, 2),
+        summary=no_loss_summary,
+        duration_s=duration_s,
         invariants_ok=True,
-        fault_proof=decision.fault_proof,
-        doc_limit_ref=decision.doc_limit_ref,
-        metrics={
-            'profile': timing.name,
-            'setup_error': setup_error,
-            'post_fault_error': post_fault_error,
-            'pre_primary_timeline': pre_primary_timeline,
-            'post_standby_timeline': post_standby_timeline,
-            'primary_remained_fenced': primary_remained_fenced,
-            'actual_worker_outage_s': actual_worker_outage_s,
-            'regain_bound_s': regain_bound_s,
-            'owner_gone_span_s': owner_gone_span_s,
-            'exit_lower_bound_s': exit_lower_bound_s,
-            'exit_upper_bound_s': exit_upper_bound_s,
-            'worker_exit_code': worker_exit_code,
-            'time_to_worker_exit_s': time_to_worker_exit_s,
-            'docker_exit_elapsed_s': docker_exit_elapsed_s,
-            'pre_reaper_generation': pre_reaper_generation,
-            'post_reaper_generation': post_reaper_generation,
-            'owner_gone_evidence_count': owner_gone_evidence_count,
-            'owner_gone_terminal_after_span_count': owner_gone_terminal_after_span_count,
-            'recovered_after_exit_count': recovered_after_exit_count,
-            'recovered_before_exit_count': recovered_before_exit_count,
-            'recovered_in_ambiguous_exit_slice_count': recovered_in_ambiguous_exit_slice_count,
-            'beat_age_evidence_count': beat_age_evidence_count,
-            'pre_completed_task_preserved': pre_completed_task_preserved,
-            'pre_keyed_send_preserved': pre_keyed_send_preserved,
-            'tasks': task_summaries,
-            'cleanup_errors': cleanup_errors,
-        },
+        fault_proof=dec_no_loss.fault_proof,
+        doc_limit_ref=dec_no_loss.doc_limit_ref,
+        metrics={**shared_metrics, 'verdict_reason': dec_no_loss.reason},
     )
-    await tier2_env.verify_and_record(
-        record,
+    rec_past_bound = RowRecord(
+        row='L25-past-bound',
+        fault=(
+            f'SIGKILL sync primary (fenced), promote pg_standby, partition worker for derived '
+            f'{window.nominal_outage_s:g}s (>= exit_upper={window.exit_upper_bound_s:g}s) with '
+            f'{L25_HELD_TASK_COUNT} ISOLATED held ends only'
+        ),
+        invariant=(
+            'Worker exits 79 within derived [exit_lower, exit_upper]; repointed peer reaper '
+            'recovers both tasks as FAILED/WORKER_CRASHED via OWNER_GONE (1 attempt, recorded by '
+            'recovery) strictly after worker exit 79 and after pg_promoted_epoch + owner_gone_span'
+        ),
+        clients='Python',
+        precondition=precondition_label,
+        verdict=dec_past_bound.verdict,
+        calibrated=is_default_bounds,
+        summary=past_bound_summary,
+        duration_s=duration_s,
+        invariants_ok=True,
+        fault_proof=dec_past_bound.fault_proof,
+        doc_limit_ref=dec_past_bound.doc_limit_ref,
+        metrics={**shared_metrics, 'verdict_reason': dec_past_bound.reason},
+    )
+
+    await tier2_env.verify_and_record_many(
+        (rec_no_loss, rec_past_bound),
+        log_prefix='L25',
         expected_task_ids=expected_task_ids,
+        expected_workflow_ids=expected_workflow_ids,
         final_exit_expectation=(
             ExitExpectation.CLEAN_OR_FAIL_CLOSED
             if setup_error is not None or post_fault_error is not None
@@ -1741,4 +3020,7 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
         ),
     )
     if cleanup_errors:
-        pytest.fail(f'L25 cleanup errors beside verdict {record.verdict.value}: {cleanup_errors}')
+        pytest.fail(
+            f'L25 cleanup errors beside verdicts '
+            f'({rec_no_loss.verdict.value}, {rec_past_bound.verdict.value}): {cleanup_errors}',
+        )

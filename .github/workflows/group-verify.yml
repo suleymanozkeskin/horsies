@@ -69,6 +69,16 @@ jobs:
           ref: ${{ inputs.ref }}
           persist-credentials: false
 
+      - name: Validate Tier 2 dispatch inputs
+        env:
+          ONLY_FAULT_TIER2: ${{ inputs.only_fault_tier2 && '1' || '0' }}
+          FAULT_TIER2_ROWS: ${{ inputs.fault_tier2_rows || '' }}
+        run: |
+          if [ "${ONLY_FAULT_TIER2}" = "1" ] && [ -z "${FAULT_TIER2_ROWS}" ]; then
+            echo "ERROR: only_fault_tier2=true requires a non-empty fault_tier2_rows input"
+            exit 1
+          fi
+
       - name: Read the commit of the ref
         id: sha
         env:
@@ -502,7 +512,7 @@ jobs:
   # and crossclient jobs install it (tests.yml python-wheel).
   python-wheel:
     needs: resolve
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
       contents: read
@@ -1172,14 +1182,15 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # Optional multi-node Tier 2 fault suite (synchronous replication, failover,
-  # pooler). Runs only when `fault_tier2_rows` is non-empty so standard
-  # group-verify runs incur zero overhead. Uses the dev wheel from python-wheel.
+  # Optional multi-node synchronous replication and failover fault suite.
+  # Runs only when `fault_tier2_rows` is non-empty so standard group-verify runs
+  # incur zero overhead. Uses the dev wheel from python-wheel (pinned ubuntu-24.04
+  # to match the container glibc 2.39).
   fault-tier2:
     needs: [resolve, python-wheel]
     if: ${{ inputs.fault_tier2_rows != '' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:
@@ -1213,8 +1224,10 @@ jobs:
 
       - name: Run Tier 2 harness unit tests
         run: |
-          docker compose -f faults/tier2/compose.yaml run --rm runner \
-            python -m pytest -c /workspace/faults/tier2/pytest.ini -v --tb=short /workspace/faults/tier2/tests_unit
+          docker compose -f faults/tier2/compose.yaml run --rm --no-deps runner \
+            python -m pytest -c /workspace/faults/tier2/pytest.ini -v --tb=short \
+            /workspace/faults/tier2/tests_unit \
+            /workspace/faults/tests_unit/test_fault_runner.py -k "not test_cli_refuses_execution_without_opt_in"
 
       - name: Run Tier 2 fault suite
         env:

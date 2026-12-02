@@ -1,12 +1,14 @@
-# Tier 2 fault harness Compose topology (synchronous replication, failover, optional pooler).
+# Multi-node synchronous replication and failover fault harness Compose topology.
 #
 # Rules:
 # - Private Compose bridge network only. ZERO host port bindings anywhere.
-# - Primary runs PostgreSQL 16 with fsync=on, synchronous_commit=on, and
-#   synchronous_standby_names='FIRST 1 (pg_standby)' (deployment-topology.md:68-76).
+# - Primary runs PostgreSQL 16 with fsync=on, synchronous_commit=on,
+#   track_functions=pl, and synchronous_standby_names='FIRST 1 (pg_standby)'
+#   (deployment-topology.md:68-76).
 # - Standby replicates through Toxiproxy (pg-repl -> pg-primary:5432) and runs
-#   with synchronous_standby_names='' so promotion accepts durable commits while
-#   the old primary stays killed and fenced.
+#   with synchronous_standby_names='' and track_functions=pl so promotion accepts
+#   durable commits while the old primary stays killed and fenced, and
+#   pg_stat_user_functions tracks public.horsies_unheld_worker_owners calls.
 # - Worker and reaper connect exclusively through Toxiproxy and use restart: "no"
 #   so fail-closed exit codes (77, 79) remain inspectable by the test runner.
 
@@ -43,6 +45,8 @@ services:
       - -c
       - wal_keep_size=128MB
       - -c
+      - track_functions=pl
+      - -c
       - log_min_messages=warning
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U horsies -d horsies_faults"]
@@ -58,7 +62,7 @@ services:
       - fault_net
 
   toxiproxy:
-    image: ghcr.io/shopify/toxiproxy:2.12.0
+    image: ghcr.io/shopify/toxiproxy:2.12.0@sha256:9378ed52a28bc50edc1350f936f518f31fa95f0d15917d6eb40b8e376d1a214e
     command:
       - -host=0.0.0.0
       - -port=8474
@@ -101,6 +105,8 @@ services:
       - -c
       - hot_standby=on
       - -c
+      - track_functions=pl
+      - -c
       - log_min_messages=warning
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U horsies -d horsies_faults"]
@@ -116,24 +122,6 @@ services:
       - pg_standby_data:/var/lib/postgresql/data
       - fault_shared:/fault-shared
       - ./postgres/standby-entrypoint.sh:/etc/tier2-postgres/standby-entrypoint.sh:ro
-    networks:
-      - fault_net
-
-  pgbouncer:
-    profiles: ["pooler"]
-    image: docker.io/edoburu/pgbouncer:v1.24.1-p1@sha256:027f7d14132166813b442ae6be1c6ed7327085e40287979fac5d8b463df13ce3
-    restart: "no"
-    depends_on:
-      toxiproxy:
-        condition: service_started
-    volumes:
-      - ./pgbouncer/pgbouncer.ini:/etc/pgbouncer/pgbouncer.ini:ro
-      - ./pgbouncer/userlist.txt:/etc/pgbouncer/userlist.txt:ro
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 6432 -U horsies -d horsies_faults"]
-      interval: 2s
-      timeout: 3s
-      retries: 30
     networks:
       - fault_net
 
