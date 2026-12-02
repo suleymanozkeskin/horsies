@@ -6,9 +6,10 @@ Every function here is pure except ``read_span_ended_events`` (one file read).
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import cast
+from typing import Final, cast
 
 from faults.tier1.harness.docker_ctl import ContainerState
 from faults.tier2.harness.verdicts import (
@@ -18,6 +19,9 @@ from faults.tier2.harness.verdicts import (
     L49FinalSampleMissing,
     L49OutageNotSampled,
     L49OutageSamples,
+    ParentRssAtPoint,
+    ParentRssPoint,
+    ParentRssPointNotSampled,
     RssSlope,
     RssSlopeNotComputable,
     WorkerLifecycle,
@@ -120,29 +124,105 @@ def worker_lifecycle(
     return WorkerLifecycle.EXITED_OR_RESTARTED
 
 
+# A process RSS line of ``/proc/<pid>/status``: ``VmRSS:  123456 kB``.
+PROC_STATUS_VMRSS_KEY: Final = 'VmRSS:'
+PROC_STATUS_KIB_UNIT: Final = 'kB'
+BYTES_PER_KIB: Final = 1_024
+# PID 1 of a worker container is docker-init (``init: true``); the worker parent is never it.
+INIT_PID: Final = 1
+
+
+@dataclass(frozen=True, slots=True)
+class ParentRssRead:
+    """One reading of the parent process RSS of a worker."""
+
+    rss_bytes: int
+
+
+@dataclass(frozen=True, slots=True)
+class ParentRssReadFailed:
+    """The reading failed: the scrape (gauge source), or the exec or the parse (``VmRSS`` source)."""
+
+    cause: str
+
+
+ParentRssReading = ParentRssRead | ParentRssReadFailed
+
+
+def parent_rss_from_gauge(snap: L49WorkerMetricsSnapshot | None) -> ParentRssReading:
+    """The parent RSS gauge of one scrape; a failed scrape is a failed reading. Pure."""
+    if snap is None:
+        return ParentRssReadFailed(cause='metrics scrape failed')
+    return ParentRssRead(rss_bytes=snap.parent_rss_bytes)
+
+
+def parse_proc_status_vmrss(text: str) -> ParentRssReading:
+    """Parse the ``VmRSS`` line of a ``/proc/<pid>/status`` text into bytes. Pure.
+
+    A text without the line (a kernel thread, a zombie), or a line in another shape, is a failed
+    reading.
+    """
+    for line in text.splitlines():
+        if not line.startswith(PROC_STATUS_VMRSS_KEY):
+            continue
+        fields = line[len(PROC_STATUS_VMRSS_KEY):].split()
+        if len(fields) != 2 or fields[1] != PROC_STATUS_KIB_UNIT or not fields[0].isdigit():
+            return ParentRssReadFailed(cause=f'VmRSS line not "<n> kB": {line!r}')
+        return ParentRssRead(rss_bytes=int(fields[0]) * BYTES_PER_KIB)
+    return ParentRssReadFailed(cause='no VmRSS line in /proc/<pid>/status')
+
+
+@dataclass(frozen=True, slots=True)
+class WorkerParentPid:
+    """The one parent PID that every started task of a worker reported."""
+
+    pid: int
+
+
+@dataclass(frozen=True, slots=True)
+class WorkerParentPidNotProven:
+    """The started tasks of a worker reported no parent PID, several, or the init process."""
+
+    reported: tuple[int, ...]
+
+
+def worker_parent_pid(reported_parent_pids: Sequence[int]) -> WorkerParentPid | WorkerParentPidNotProven:
+    """The worker parent PID from the parent PIDs that its started tasks reported. Pure.
+
+    Every child of a worker is a direct child of its parent process, so the reports must agree on
+    one PID other than ``INIT_PID``.
+    """
+    distinct = tuple(sorted(set(reported_parent_pids)))
+    if len(distinct) != 1 or distinct[0] <= INIT_PID:
+        return WorkerParentPidNotProven(reported=distinct)
+    return WorkerParentPid(pid=distinct[0])
+
+
 @dataclass(slots=True)
 class WorkerSampleTracker:
-    """Accumulates the scrapes of one worker in a short-outage variant.
+    """Accumulates the scrapes and the parent RSS readings of one worker in a short-outage variant.
 
-    ``record_outage`` takes the scrapes from the fault start to the repoint, ``record_flush`` the
-    scrapes from the repoint to the end of the flush window. ``None`` is a failed scrape.
+    ``record_outage`` takes the samples from the fault start to the repoint, ``record_flush`` the
+    samples from the repoint to the end of the flush window. ``None`` is a failed scrape.
+    ``parent_rss_baseline_bytes`` comes from the same source as the readings.
     """
 
     service: str
     baseline: L49WorkerMetricsSnapshot
+    parent_rss_baseline_bytes: int
     count: int = 0
     failures: int = 0
     peak_held_ends: int = 0
     peak_held_bytes: int = 0
-    peak_parent_rss: int = 0
     rss_points: list[tuple[int, int]] = field(default_factory=list[tuple[int, int]])
+    outage_parent_rss: list[int] = field(default_factory=list[int])
+    flush_parent_rss: list[int] = field(default_factory=list[int])
+    outage_parent_rss_failures: int = 0
+    flush_parent_rss_failures: int = 0
     drained: bool = False
     last_flush_scrape_ok: bool = False
 
-    def __post_init__(self) -> None:
-        self.peak_parent_rss = self.baseline.parent_rss_bytes
-
-    def record_outage(self, snap: L49WorkerMetricsSnapshot | None) -> None:
+    def _record_scrape(self, snap: L49WorkerMetricsSnapshot | None) -> None:
         if snap is None:
             self.failures += 1
             return
@@ -150,13 +230,45 @@ class WorkerSampleTracker:
         self.rss_points.append((snap.held_ends, snap.children_rss_bytes))
         self.peak_held_ends = max(self.peak_held_ends, snap.held_ends)
         self.peak_held_bytes = max(self.peak_held_bytes, snap.held_bytes)
-        self.peak_parent_rss = max(self.peak_parent_rss, snap.parent_rss_bytes)
 
-    def record_flush(self, snap: L49WorkerMetricsSnapshot | None) -> None:
-        self.record_outage(snap)
+    def record_outage(self, snap: L49WorkerMetricsSnapshot | None, parent_rss: ParentRssReading) -> None:
+        self._record_scrape(snap)
+        match parent_rss:
+            case ParentRssRead(rss_bytes=rss_bytes):
+                self.outage_parent_rss.append(rss_bytes)
+            case ParentRssReadFailed():
+                self.outage_parent_rss_failures += 1
+
+    def record_flush(self, snap: L49WorkerMetricsSnapshot | None, parent_rss: ParentRssReading) -> None:
+        self._record_scrape(snap)
+        match parent_rss:
+            case ParentRssRead(rss_bytes=rss_bytes):
+                self.flush_parent_rss.append(rss_bytes)
+            case ParentRssReadFailed():
+                self.flush_parent_rss_failures += 1
         self.last_flush_scrape_ok = snap is not None
         if snap is not None and snap.held_ends == 0 and snap.held_bytes == 0:
             self.drained = True
+
+    def _parent_rss_point(self, rss_bytes: int) -> ParentRssPoint:
+        return ParentRssPoint(rss_bytes=rss_bytes, growth_bytes=rss_bytes - self.parent_rss_baseline_bytes)
+
+    def parent_rss_holding(self) -> ParentRssAtPoint:
+        """The last parent RSS reading before the repoint."""
+        if not self.outage_parent_rss:
+            return ParentRssPointNotSampled(read_failures=self.outage_parent_rss_failures)
+        return self._parent_rss_point(self.outage_parent_rss[-1])
+
+    def parent_rss_flush_peak(self) -> ParentRssAtPoint:
+        """The peak parent RSS reading from the repoint to the end of the flush window."""
+        if not self.flush_parent_rss:
+            return ParentRssPointNotSampled(read_failures=self.flush_parent_rss_failures)
+        return self._parent_rss_point(max(self.flush_parent_rss))
+
+    def parent_rss_growth(self) -> int:
+        """The peak of every parent RSS reading over the baseline; 0 when no reading is above it."""
+        peak = max([self.parent_rss_baseline_bytes, *self.outage_parent_rss, *self.flush_parent_rss])
+        return peak - self.parent_rss_baseline_bytes
 
     def child_rss_slope(self) -> ChildRssSlope:
         slope = compute_ols_slope(
@@ -181,7 +293,9 @@ class WorkerSampleTracker:
             count=self.count,
             peak_held_ends=self.peak_held_ends,
             peak_held_bytes=self.peak_held_bytes,
-            parent_rss_growth_bytes=max(0, self.peak_parent_rss - self.baseline.parent_rss_bytes),
+            parent_rss_growth_bytes=self.parent_rss_growth(),
+            parent_rss_holding=self.parent_rss_holding(),
+            parent_rss_flush_peak=self.parent_rss_flush_peak(),
             child_rss_slope=self.child_rss_slope(),
             drain=self.drain(),
         )

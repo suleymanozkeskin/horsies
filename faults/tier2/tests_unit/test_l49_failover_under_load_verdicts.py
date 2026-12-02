@@ -31,14 +31,21 @@ from faults.tier2.app.l49_profile import (
     L49_WORKER_COUNT,
 )
 from faults.tier2.harness.l49_observe import (
+    ParentRssRead,
+    ParentRssReadFailed,
     SpanEventsPoller,
     SpanEventsRead,
     SpanEventsReadFailed,
+    WorkerParentPid,
+    WorkerParentPidNotProven,
     WorkerSampleTracker,
     final_sample,
+    parent_rss_from_gauge,
+    parse_proc_status_vmrss,
     parse_span_ended_events,
     read_span_ended_events,
     worker_lifecycle,
+    worker_parent_pid,
 )
 from faults.tier2.harness.verdicts import (
     L49_BYTES_VARIANT_ENDS_PER_WORKER,
@@ -56,6 +63,9 @@ from faults.tier2.harness.verdicts import (
     L49WorkerEnd,
     L49WorkerObservation,
     OversizedSendProof,
+    ParentRssPoint,
+    ParentRssPointNotSampled,
+    ParentRssSource,
     RssSlope,
     RssSlopeNotComputable,
     Tier2VerdictReason,
@@ -75,6 +85,7 @@ from faults.tier2.harness.wire_tap import (
     BindDecoded,
     BindNotDecoded,
     BindNotDecodedCause,
+    BindNotDecodedCounts,
     FusedWriteEvent,
     L49WorkerMetricsSnapshot,
     PgBouncerPoolAbsent,
@@ -86,6 +97,7 @@ from faults.tier2.harness.wire_tap import (
     event_to_wire,
     audit_fused_batches,
     compute_ols_slope,
+    count_not_decoded,
     count_sends_above,
     parse_l49_worker_metrics,
     parse_pg_array_dim,
@@ -189,6 +201,7 @@ def test_derive_l49_bounds_both_profiles() -> None:
     assert fast.held_budget_bytes - 8 * fast.bytes_variant_payload_bytes < fast.share_bytes
     assert fast.above_budget_payload_bytes == 40 * MIB
     assert fast.parent_rss_growth_bound_bytes == (32 + 4 + 40) * MIB
+    assert fast.parent_rss_source is ParentRssSource.WORKER_GAUGE
     assert fast.statement_bound_s == 1.0
     assert fast.single_send_end_bound_s == 11.0
     assert fast.short_outage_s == 15.0
@@ -199,6 +212,7 @@ def test_derive_l49_bounds_both_profiles() -> None:
     assert default.share_bytes == 16 * MIB
     assert default.above_budget_payload_bytes == 300 * MIB
     assert default.parent_rss_growth_bound_bytes == (256 + 4 + 40) * MIB
+    assert default.parent_rss_source is ParentRssSource.PROC_STATUS_VMRSS
     assert default.statement_bound_s == 30.0
     assert default.single_send_end_bound_s == 40.0
     assert default.short_outage_s == 80.0
@@ -267,6 +281,8 @@ def _clean_workers(*, profile: str = 'fast', variant: L49Variant = L49Variant.BY
                 peak_held_ends=ends,
                 peak_held_bytes=peak_bytes,
                 parent_rss_growth_bytes=peak_bytes + 4 * MIB,
+                parent_rss_holding=ParentRssPoint(rss_bytes=peak_bytes + 200 * MIB, growth_bytes=peak_bytes + 3 * MIB),
+                parent_rss_flush_peak=ParentRssPoint(rss_bytes=peak_bytes + 201 * MIB, growth_bytes=peak_bytes + 4 * MIB),
                 child_rss_slope=RssSlope(bytes_per_end=64_000.0),
                 drain=L49Drain.DRAINED_WITHIN_SPAN,
             ),
@@ -313,7 +329,19 @@ def test_short_failover_green_for_both_profiles_and_variants() -> None:
             res = decide_l49_short_failover_verdict(_clean_short_obs(profile=profile, variant=variant))
             assert res.verdict is Verdict.GREEN, (profile, variant)
             assert res.reason == Tier2VerdictReason.ALL_CHECKS_PASSED.value
-            assert res.fault_proof
+            assert res.fault_proof is not None
+            assert res.fault_proof.endswith('failed=[]')
+            assert 'remaining_completed=True' in res.fault_proof
+            assert 'child_rss_slope=64000/1048576' in res.fault_proof
+
+
+def test_short_failover_proof_names_the_parent_rss_points_and_source() -> None:
+    res = decide_l49_short_failover_verdict(_clean_short_obs(profile='default-bounds'))
+    peak = 8 * derive_l49_bounds(DEFAULT_TIMING).bytes_variant_payload_bytes
+    assert res.fault_proof is not None
+    assert (
+        f'(source=proc_status_vmrss,holding={peak + 3 * MIB},flush_peak={peak + 4 * MIB})'
+    ) in res.fault_proof
 
 
 def test_short_failover_setup_failed_wins() -> None:
@@ -340,6 +368,8 @@ _SHORT_FAILOVER_INCONCLUSIVE_BEFORE_RED_CASES: list[tuple[ShortMutation, Tier2Ve
     (lambda o: replace(o, wire_tap=replace(o.wire_tap, events_dropped=1)), Tier2VerdictReason.WIRE_TAP_NOT_PROVEN),
     (lambda o: replace(o, wire_tap=replace(o.wire_tap, unexpected_errors=1)), Tier2VerdictReason.WIRE_TAP_NOT_PROVEN),
     (lambda o: _with_outage0(o, child_rss_slope=RssSlopeNotComputable(samples=1)), Tier2VerdictReason.RSS_SAMPLE_NOT_PROVEN),
+    (lambda o: _with_outage0(o, parent_rss_holding=ParentRssPointNotSampled(read_failures=4)), Tier2VerdictReason.RSS_SAMPLE_NOT_PROVEN),
+    (lambda o: _with_outage0(o, parent_rss_flush_peak=ParentRssPointNotSampled(read_failures=4)), Tier2VerdictReason.RSS_SAMPLE_NOT_PROVEN),
 ]
 
 
@@ -367,30 +397,52 @@ def test_short_failover_worker_not_up_is_red_before_sample_gaps(lifecycle: Worke
     assert res.fault_proof is not None and f'worker-l49-1={lifecycle.value}' in res.fault_proof
 
 
-_SHORT_FAILOVER_BYTES_FILL_RED_PATHS_CASES: list[ShortMutation] = [
-    lambda o: replace(o, wire_tap=replace(o.wire_tap, violating_batches=1)),
-    lambda o: replace(o, held_tasks_completed_exact_once=31),
-    lambda o: replace(o, held_tasks_worker_recorded=31),
-    lambda o: replace(o, all_remaining_tasks_completed=False),
-    lambda o: _with_outage0(o, peak_held_ends=17),
-    lambda o: _with_outage0(o, peak_held_ends=7),
-    lambda o: _with_outage0(o, peak_held_bytes=33 * MIB),
-    lambda o: _with_outage0(o, peak_held_bytes=29 * MIB),
-    lambda o: _with_outage0(o, parent_rss_growth_bytes=90 * MIB),
-    lambda o: _with_outage0(o, child_rss_slope=RssSlope(bytes_per_end=2_000_000.0)),
-    lambda o: _with_outage0(o, drain=L49Drain.HELD_AT_SPAN_END),
-    lambda o: _with_worker0(o, final=_final(held_ends=1)),
-    lambda o: _with_worker0(o, final=_final(held_bytes=1)),
-    lambda o: _with_worker0(o, final=_final(queue_full_delta=1)),
+_SHORT_FAILOVER_BYTES_FILL_RED_PATHS_CASES: list[tuple[ShortMutation, str]] = [
+    (lambda o: replace(o, wire_tap=replace(o.wire_tap, violating_batches=1)), 'row:batch_caps'),
+    (lambda o: replace(o, held_tasks_completed_exact_once=31), 'row:held_stored_once'),
+    (lambda o: replace(o, held_tasks_worker_recorded=31), 'row:held_worker_recorded'),
+    (lambda o: replace(o, all_remaining_tasks_completed=False), 'row:remaining_completed'),
+    (lambda o: _with_outage0(o, peak_held_ends=17), 'worker-l49-1:held_ends_cap'),
+    (lambda o: _with_outage0(o, peak_held_ends=7), 'worker-l49-1:fill'),
+    (lambda o: _with_outage0(o, peak_held_bytes=33 * MIB), 'worker-l49-1:held_bytes_cap'),
+    (lambda o: _with_outage0(o, peak_held_bytes=29 * MIB), 'worker-l49-1:fill'),
+    (lambda o: _with_outage0(o, parent_rss_growth_bytes=90 * MIB), 'worker-l49-1:parent_rss_growth'),
+    (lambda o: _with_outage0(o, child_rss_slope=RssSlope(bytes_per_end=2_000_000.0)), 'worker-l49-1:child_rss_slope'),
+    (lambda o: _with_outage0(o, drain=L49Drain.HELD_AT_SPAN_END), 'worker-l49-1:drain'),
+    (lambda o: _with_worker0(o, final=_final(held_ends=1)), 'worker-l49-1:final_held_ends'),
+    (lambda o: _with_worker0(o, final=_final(held_bytes=1)), 'worker-l49-1:final_held_bytes'),
+    (lambda o: _with_worker0(o, final=_final(queue_full_delta=1)), 'worker-l49-1:queue_full'),
 ]
 
 
-@pytest.mark.parametrize('mutate', _SHORT_FAILOVER_BYTES_FILL_RED_PATHS_CASES)
-def test_short_failover_bytes_fill_red_paths(mutate: ShortMutation) -> None:
+@pytest.mark.parametrize(('mutate', 'failed_claim'), _SHORT_FAILOVER_BYTES_FILL_RED_PATHS_CASES)
+def test_short_failover_bytes_fill_red_paths(mutate: ShortMutation, failed_claim: str) -> None:
     res = decide_l49_short_failover_verdict(mutate(_clean_short_obs()))
     assert res.verdict is Verdict.RED
     assert res.reason == Tier2VerdictReason.PRODUCT_DEFECT.value
-    assert res.fault_proof
+    assert res.fault_proof is not None
+    # The proof names the one failed claim and its worker.
+    assert res.fault_proof.endswith(f'failed=[{failed_claim}]')
+
+
+def test_short_failover_proof_names_every_failed_claim_with_its_worker() -> None:
+    obs = _clean_short_obs(profile='default-bounds')
+    third = obs.workers[2]
+    assert isinstance(third.outage, L49OutageSamples)
+    slow = replace(third.outage, child_rss_slope=RssSlope(bytes_per_end=34_492_872.0), drain=L49Drain.HELD_AT_SPAN_END)
+    obs = replace(
+        obs,
+        workers=(*obs.workers[:2], replace(third, outage=slow), *obs.workers[3:]),
+        all_remaining_tasks_completed=False,
+    )
+    res = decide_l49_short_failover_verdict(obs)
+    assert res.verdict is Verdict.RED
+    assert res.fault_proof is not None
+    assert res.fault_proof.endswith(
+        'failed=[worker-l49-3:child_rss_slope, worker-l49-3:drain, row:remaining_completed]',
+    )
+    assert 'child_rss_slope=34492872/1048576' in res.fault_proof
+    assert 'remaining_completed=False' in res.fault_proof
 
 
 def test_short_failover_count_fill_needs_sixteen_held_ends() -> None:
@@ -691,29 +743,41 @@ def _snap(*, held_ends: int, held_bytes: int, parent: int = 100, children: int =
     )
 
 
+def _gauge_tracker(base: L49WorkerMetricsSnapshot) -> WorkerSampleTracker:
+    return WorkerSampleTracker(service='w', baseline=base, parent_rss_baseline_bytes=base.parent_rss_bytes)
+
+
+def _outage(tracker: WorkerSampleTracker, snap: L49WorkerMetricsSnapshot | None) -> None:
+    tracker.record_outage(snap, parent_rss_from_gauge(snap))
+
+
+def _flush(tracker: WorkerSampleTracker, snap: L49WorkerMetricsSnapshot | None) -> None:
+    tracker.record_flush(snap, parent_rss_from_gauge(snap))
+
+
 def test_worker_sample_tracker_paths() -> None:
     base = _snap(held_ends=0, held_bytes=0)
-    nothing = WorkerSampleTracker(service='w', baseline=base)
-    nothing.record_outage(None)
+    nothing = _gauge_tracker(base)
+    _outage(nothing, None)
     assert nothing.outage() == L49OutageNotSampled(scrape_failures=1)
 
-    tracker = WorkerSampleTracker(service='w', baseline=base)
-    tracker.record_outage(_snap(held_ends=2, held_bytes=20, parent=150, children=52))
-    tracker.record_outage(_snap(held_ends=4, held_bytes=40, parent=180, children=54))
-    tracker.record_flush(_snap(held_ends=1, held_bytes=10))
+    tracker = _gauge_tracker(base)
+    _outage(tracker, _snap(held_ends=2, held_bytes=20, parent=150, children=52))
+    _outage(tracker, _snap(held_ends=4, held_bytes=40, parent=180, children=54))
+    _flush(tracker, _snap(held_ends=1, held_bytes=10))
     outage = tracker.outage()
     assert isinstance(outage, L49OutageSamples)
     assert (outage.peak_held_ends, outage.peak_held_bytes, outage.parent_rss_growth_bytes) == (4, 40, 80)
     assert outage.drain is L49Drain.HELD_AT_SPAN_END
-    tracker.record_flush(None)
+    _flush(tracker, None)
     assert tracker.drain() is L49Drain.NOT_SAMPLED_AT_SPAN_END
-    tracker.record_flush(_snap(held_ends=0, held_bytes=0))
+    _flush(tracker, _snap(held_ends=0, held_bytes=0))
     assert tracker.drain() is L49Drain.DRAINED_WITHIN_SPAN
     assert isinstance(tracker.child_rss_slope(), RssSlope)
 
-    flat = WorkerSampleTracker(service='w', baseline=base)
-    flat.record_outage(_snap(held_ends=3, held_bytes=30))
-    flat.record_outage(_snap(held_ends=3, held_bytes=30))
+    flat = _gauge_tracker(base)
+    _outage(flat, _snap(held_ends=3, held_bytes=30))
+    _outage(flat, _snap(held_ends=3, held_bytes=30))
     assert flat.child_rss_slope() == RssSlopeNotComputable(samples=2)
 
     assert final_sample(base, None, scrape_failures=3) == L49FinalSampleMissing(scrape_failures=3)
@@ -724,6 +788,56 @@ def test_worker_sample_tracker_paths() -> None:
         span_ended_delta=0,
         queue_full_delta=0,
     )
+
+
+def test_worker_sample_tracker_parent_rss_points_come_from_their_windows() -> None:
+    base = _snap(held_ends=0, held_bytes=0, parent=100)
+    tracker = _gauge_tracker(base)
+    # Outage window: the peak (190) is not the holding point; the last reading before the repoint is.
+    _outage(tracker, _snap(held_ends=2, held_bytes=20, parent=150))
+    _outage(tracker, _snap(held_ends=8, held_bytes=80, parent=190))
+    _outage(tracker, _snap(held_ends=8, held_bytes=80, parent=170))
+    _outage(tracker, None)
+    # Flush window: its own peak, below the outage peak.
+    _flush(tracker, _snap(held_ends=4, held_bytes=40, parent=185))
+    _flush(tracker, _snap(held_ends=0, held_bytes=0, parent=160))
+    outage = tracker.outage()
+    assert isinstance(outage, L49OutageSamples)
+    assert outage.parent_rss_holding == ParentRssPoint(rss_bytes=170, growth_bytes=70)
+    assert outage.parent_rss_flush_peak == ParentRssPoint(rss_bytes=185, growth_bytes=85)
+    assert outage.parent_rss_growth_bytes == 90
+    assert (tracker.outage_parent_rss_failures, tracker.flush_parent_rss_failures) == (1, 0)
+
+
+def test_worker_sample_tracker_parent_rss_reads_apart_from_the_scrapes() -> None:
+    # The VmRSS source: the baseline and the readings come from /proc, not from the gauge.
+    base = _snap(held_ends=0, held_bytes=0, parent=100)
+    tracker = WorkerSampleTracker(service='w', baseline=base, parent_rss_baseline_bytes=1_000)
+    tracker.record_outage(_snap(held_ends=8, held_bytes=80, parent=999_999), ParentRssReadFailed(cause='exec'))
+    tracker.record_flush(_snap(held_ends=0, held_bytes=0, parent=999_999), ParentRssRead(rss_bytes=900))
+    outage = tracker.outage()
+    assert isinstance(outage, L49OutageSamples)
+    assert outage.parent_rss_holding == ParentRssPointNotSampled(read_failures=1)
+    assert outage.parent_rss_flush_peak == ParentRssPoint(rss_bytes=900, growth_bytes=-100)
+    assert outage.parent_rss_growth_bytes == 0
+    assert outage.drain is L49Drain.DRAINED_WITHIN_SPAN
+
+
+def test_parse_proc_status_vmrss_paths() -> None:
+    status = 'Name:\tpython\nVmPeak:\t  900000 kB\nVmRSS:\t  123456 kB\nThreads:\t40\n'
+    assert parse_proc_status_vmrss(status) == ParentRssRead(rss_bytes=123_456 * 1_024)
+    assert isinstance(parse_proc_status_vmrss('Name:\tkthreadd\nThreads:\t1\n'), ParentRssReadFailed)
+    assert isinstance(parse_proc_status_vmrss('VmRSS:\t  12 MB\n'), ParentRssReadFailed)
+    assert isinstance(parse_proc_status_vmrss('VmRSS:\t  x kB\n'), ParentRssReadFailed)
+    assert isinstance(parent_rss_from_gauge(None), ParentRssReadFailed)
+    assert parent_rss_from_gauge(_snap(held_ends=0, held_bytes=0, parent=77)) == ParentRssRead(rss_bytes=77)
+
+
+def test_worker_parent_pid_paths() -> None:
+    assert worker_parent_pid([7, 7, 7]) == WorkerParentPid(pid=7)
+    assert worker_parent_pid([7, 8]) == WorkerParentPidNotProven(reported=(7, 8))
+    assert worker_parent_pid([1, 1]) == WorkerParentPidNotProven(reported=(1,))
+    assert worker_parent_pid([]) == WorkerParentPidNotProven(reported=())
 
 
 # --------------------------------------------------------------------------- #
@@ -751,6 +865,7 @@ def test_audit_fused_batches_caps() -> None:
     )
     audit = audit_fused_batches(ok)
     assert (audit.total_statements, audit.decoded_statements, audit.violating_batch_count) == (3, 2, 0)
+    assert audit.not_decoded == BindNotDecodedCounts(connection_ended=1, parameter_shape=0)
     assert (audit.max_rows, audit.max_single_row_bytes, audit.max_multi_row_bytes) == (64, 32 * MIB, 4 * MIB)
     bad = (
         _event(content=BindDecoded(rows=2, envelope_bytes=cfg.FUSED_BATCH_MAX_BYTES + 1, worker_id='w')),
@@ -758,6 +873,20 @@ def test_audit_fused_batches_caps() -> None:
         _event(content=BindDecoded(rows=0, envelope_bytes=0, worker_id='w')),
     )
     assert audit_fused_batches(bad).violating_batch_count == 3
+
+
+def test_audit_counts_the_statements_not_decoded_per_cause() -> None:
+    events = (
+        _event(),
+        _event(content=BindNotDecoded(cause=BindNotDecodedCause.CONNECTION_ENDED), end=StatementEnd.CONNECTION_CLOSED),
+        _event(content=BindNotDecoded(cause=BindNotDecodedCause.CONNECTION_ENDED), end=StatementEnd.CONNECTION_CLOSED),
+        _event(content=BindNotDecoded(cause=BindNotDecodedCause.PARAMETER_SHAPE)),
+    )
+    counts = BindNotDecodedCounts(connection_ended=2, parameter_shape=1)
+    assert count_not_decoded(events) == counts
+    audit = audit_fused_batches(events)
+    assert (audit.total_statements, audit.decoded_statements, audit.not_decoded) == (4, 1, counts)
+    assert count_not_decoded(()) == BindNotDecodedCounts(connection_ended=0, parameter_shape=0)
 
 
 def test_count_sends_above_counts_bind_headers_per_application() -> None:

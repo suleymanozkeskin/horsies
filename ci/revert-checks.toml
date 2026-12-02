@@ -403,3 +403,51 @@ command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/
 expect = "fail"
 timeout_minutes = 45
 env = { PYTHONPATH = "." }
+
+
+# ---- L49: the proof names each failed claim; the parent RSS points; undecoded statements per cause ----
+
+[[check]]
+id = "l49-failed-claim-names-its-worker"
+file = "faults/tier2/harness/verdicts.py"
+find = "            return f'{service}:{claim.value}'\n"
+replace = "            return claim.value\n"
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "bytes_fill_red_paths or proof_names_every_failed_claim"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-parent-rss-holding-is-the-last-reading-before-the-repoint"
+file = "faults/tier2/harness/l49_observe.py"
+find = "        return self._parent_rss_point(self.outage_parent_rss[-1])\n"
+replace = "        return self._parent_rss_point(max(self.outage_parent_rss))\n"
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "parent_rss_points_come_from_their_windows"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-parent-rss-point-not-sampled-inconclusive"
+file = "faults/tier2/harness/verdicts.py"
+find = '''            or isinstance(w.outage.parent_rss_holding, ParentRssPointNotSampled)
+            or isinstance(w.outage.parent_rss_flush_peak, ParentRssPointNotSampled)
+'''
+replace = ''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "inconclusive_before_red"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-wire-audit-counts-not-decoded-per-cause"
+file = "faults/tier2/harness/wire_tap.py"
+find = "                        connection_ended += 1\n"
+replace = "                        parameter_shape += 1\n"
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "not_decoded_per_cause"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }

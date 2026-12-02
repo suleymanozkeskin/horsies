@@ -175,6 +175,7 @@ async def fault_l49_payload(
             'gate_name': gate_name,
             'attempt': runtime.attempt.value,
             'pid': os.getpid(),
+            'ppid': os.getppid(),
             'worker_host': socket.gethostname(),
             'ts_wall': time.time(),
         },

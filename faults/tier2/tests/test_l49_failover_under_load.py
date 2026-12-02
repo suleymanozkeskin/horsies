@@ -45,9 +45,10 @@ import http.client
 import json
 import time
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, cast
 from uuid import UUID
 
 import psycopg
@@ -55,7 +56,7 @@ import pytest
 
 from horsies import Execution, Horsies, Ok, Result, Succeeded, TaskError, TaskRuntime, is_ok
 
-from faults.tier1.harness.docker_ctl import ContainerState
+from faults.tier1.harness.docker_ctl import DOCKER_PROBE_ERRORS, ContainerState
 from faults.tier1.harness.invariants import ExitExpectation
 from faults.tier1.harness.metrics import WorkerMetricsClient
 from faults.tier1.harness.public_api import (
@@ -78,12 +79,20 @@ from faults.tier2.app.l49_worker_instance import (
     build_l49_worker_app,
 )
 from faults.tier2.harness.l49_observe import (
+    ParentRssRead,
+    ParentRssReadFailed,
+    ParentRssReading,
     SpanEventsPoller,
     SpanEventsRead,
     SpanEventsReadFailed,
+    WorkerParentPid,
+    WorkerParentPidNotProven,
     WorkerSampleTracker,
     final_sample,
+    parent_rss_from_gauge,
+    parse_proc_status_vmrss,
     worker_lifecycle,
+    worker_parent_pid,
 )
 from faults.tier2.harness.replication import (
     REQUIRED_SYNC_STANDBY_NAMES,
@@ -105,6 +114,7 @@ from faults.tier2.harness.verdicts import (
     L49WorkerEnd,
     L49WorkerObservation,
     OversizedSendProof,
+    ParentRssSource,
     WireTapSummary,
     WorkerLifecycle,
     decide_l49_above_budget_verdict,
@@ -169,6 +179,7 @@ WARMUP_TASK_TIMEOUT_S: Final = 30.0
 SEATS_FILL_TIMEOUT_S: Final = 60.0
 SEATS_FILL_POLL_S: Final = 0.1
 METRICS_TIMEOUT_S: Final = 2.0
+PARENT_RSS_READ_TIMEOUT_S: Final = 2.0
 FINAL_SCRAPE_ATTEMPTS: Final = 3
 SAMPLE_POLL_S: Final = 0.2
 FLUSH_POLL_S: Final = 0.1
@@ -259,6 +270,110 @@ def _scrape_worker_metrics(svc: str) -> L49WorkerMetricsSnapshot | None:
         return parse_l49_worker_metrics(client.get_metrics_text())
     except _SCRAPE_ERRORS:
         return None
+
+
+@dataclass(frozen=True, slots=True)
+class _GaugeParentRss:
+    """The parent RSS of each sample is the worker's own gauge in its scrape."""
+
+
+@dataclass(frozen=True, slots=True)
+class _ProcParentRss:
+    """The parent RSS of each sample is ``VmRSS`` of ``/proc/<pid>/status`` in the worker container."""
+
+    pid: int
+
+
+_ParentRssReader = _GaugeParentRss | _ProcParentRss
+
+
+def _read_parent_vmrss(tier2_env: Tier2FaultEnv, svc: str, pid: int) -> ParentRssReading:
+    """One ``docker exec`` read of ``/proc/<pid>/status`` in the worker container."""
+    try:
+        exit_code, stdout, stderr = tier2_env.docker.exec_run_split(
+            svc,
+            ['cat', f'/proc/{pid}/status'],
+            timeout=PARENT_RSS_READ_TIMEOUT_S,
+        )
+    except DOCKER_PROBE_ERRORS as exc:
+        return ParentRssReadFailed(cause=f'{svc}: docker exec: {type(exc).__name__}: {exc}')
+    if exit_code != 0:
+        return ParentRssReadFailed(cause=f'{svc}: cat /proc/{pid}/status exited {exit_code}: {stderr.strip()}')
+    return parse_proc_status_vmrss(stdout)
+
+
+async def _sample_worker(
+    tier2_env: Tier2FaultEnv,
+    svc: str,
+    reader: _ParentRssReader,
+) -> tuple[L49WorkerMetricsSnapshot | None, ParentRssReading]:
+    """One scrape of the worker and one parent RSS reading from the source of its reader."""
+    snap = await asyncio.to_thread(_scrape_worker_metrics, svc)
+    match reader:
+        case _GaugeParentRss():
+            return snap, parent_rss_from_gauge(snap)
+        case _ProcParentRss(pid=pid):
+            return snap, await asyncio.to_thread(_read_parent_vmrss, tier2_env, svc, pid)
+
+
+async def _sample_workers(
+    tier2_env: Tier2FaultEnv,
+    readers: dict[str, _ParentRssReader],
+) -> list[tuple[str, tuple[L49WorkerMetricsSnapshot | None, ParentRssReading]]]:
+    """One sample of every worker, the workers at once."""
+    samples = await asyncio.gather(*(_sample_worker(tier2_env, svc, readers[svc]) for svc in L49_WORKER_SERVICES))
+    return list(zip(L49_WORKER_SERVICES, samples, strict=True))
+
+
+def _reported_parent_pids(tier2_env: Tier2FaultEnv, run_id: str, items: list[tuple[UUID, str, str]]) -> list[int]:
+    """The ``ppid`` of the started marker of each task; a marker without an integer ``ppid`` is a setup error."""
+    reported: list[int] = []
+    for _, case_id, _ in items:
+        data = json.loads(tier2_env.marker_path(run_id, f'{case_id}_started.json').read_text(encoding='utf-8'))
+        ppid = cast(dict[str, object], data).get('ppid') if isinstance(data, dict) else None
+        if not isinstance(ppid, int):
+            raise _PreFaultSetupError(f'{case_id}: started marker has no integer ppid')
+        reported.append(ppid)
+    return reported
+
+
+def _parent_rss_readers(
+    tier2_env: Tier2FaultEnv,
+    source: ParentRssSource,
+    run_id: str,
+    by_svc: dict[str, list[tuple[UUID, str, str]]],
+) -> dict[str, _ParentRssReader]:
+    """The parent RSS reader of each worker; the ``VmRSS`` source needs one parent PID per worker."""
+    readers: dict[str, _ParentRssReader] = {}
+    for svc in L49_WORKER_SERVICES:
+        match source:
+            case ParentRssSource.WORKER_GAUGE:
+                readers[svc] = _GaugeParentRss()
+            case ParentRssSource.PROC_STATUS_VMRSS:
+                match worker_parent_pid(_reported_parent_pids(tier2_env, run_id, by_svc[svc])):
+                    case WorkerParentPid(pid=pid):
+                        readers[svc] = _ProcParentRss(pid=pid)
+                    case WorkerParentPidNotProven(reported=reported):
+                        raise _PreFaultSetupError(f'{svc}: started tasks reported parent PIDs {list(reported)}')
+    return readers
+
+
+async def _parent_rss_baseline(
+    tier2_env: Tier2FaultEnv,
+    svc: str,
+    reader: _ParentRssReader,
+    baseline: L49WorkerMetricsSnapshot,
+) -> int:
+    """The parent RSS baseline from the source of the reader; a failed read is a setup error."""
+    match reader:
+        case _GaugeParentRss():
+            return baseline.parent_rss_bytes
+        case _ProcParentRss(pid=pid):
+            match await asyncio.to_thread(_read_parent_vmrss, tier2_env, svc, pid):
+                case ParentRssRead(rss_bytes=rss_bytes):
+                    return rss_bytes
+                case ParentRssReadFailed(cause=cause):
+                    raise _PreFaultSetupError(f'parent RSS baseline: {cause}')
 
 
 async def _final_scrape(svc: str) -> tuple[L49WorkerMetricsSnapshot | None, int]:
@@ -512,6 +627,10 @@ def _wire_tap_diag(tap_events: WireTapEvents) -> dict[str, Any]:
     return {
         'total_statements': audit.total_statements,
         'decoded_statements': audit.decoded_statements,
+        'not_decoded': {
+            'connection_ended': audit.not_decoded.connection_ended,
+            'parameter_shape': audit.not_decoded.parameter_shape,
+        },
         'total_rows': audit.total_rows,
         'max_rows': audit.max_rows,
         'max_multi_row_bytes': audit.max_multi_row_bytes,
@@ -636,14 +755,25 @@ async def _run_short_failover_variant(
                 snap = await asyncio.to_thread(_scrape_worker_metrics, svc)
                 if snap is not None:
                     baselines[svc] = snap
+            readers = _parent_rss_readers(tier2_env, bounds.parent_rss_source, run_id, by_svc)
+            parent_rss_baselines: dict[str, int] = {}
+            for svc in L49_WORKER_SERVICES:
+                parent_rss_baselines[svc] = await _parent_rss_baseline(tier2_env, svc, readers[svc], baselines[svc])
         except _OPERATIONAL_ERRORS as exc:
             raise _PreFaultSetupError(f'{type(exc).__name__}: {exc}') from exc
 
-        trackers = {svc: WorkerSampleTracker(service=svc, baseline=baselines[svc]) for svc in L49_WORKER_SERVICES}
+        trackers = {
+            svc: WorkerSampleTracker(
+                service=svc,
+                baseline=baselines[svc],
+                parent_rss_baseline_bytes=parent_rss_baselines[svc],
+            )
+            for svc in L49_WORKER_SERVICES
+        }
 
         async def _sample_outage() -> None:
-            for svc in L49_WORKER_SERVICES:
-                trackers[svc].record_outage(await asyncio.to_thread(_scrape_worker_metrics, svc))
+            for svc, (snap, parent_rss) in await _sample_workers(tier2_env, readers):
+                trackers[svc].record_outage(snap, parent_rss)
 
         wire_tap = WireTapClient(L49_WIRE_TAP_CONTROL_URL)
         await asyncio.to_thread(wire_tap.reset)
@@ -712,8 +842,8 @@ async def _run_short_failover_variant(
         flush_peak_maxwait_s = 0.0
         flush_pool_read_errors = 0
         while time.monotonic() < flush_deadline:
-            for svc in L49_WORKER_SERVICES:
-                trackers[svc].record_flush(await asyncio.to_thread(_scrape_worker_metrics, svc))
+            for svc, (snap, parent_rss) in await _sample_workers(tier2_env, readers):
+                trackers[svc].record_flush(snap, parent_rss)
             match await asyncio.to_thread(_read_pool_stats):
                 case PgBouncerPoolStats(cl_waiting=cl_waiting, maxwait_s=maxwait_s):
                     flush_peak_waiting = max(flush_peak_waiting, cl_waiting)
@@ -774,7 +904,16 @@ async def _run_short_failover_variant(
                     final=final_sample(baselines[svc], final_snap, scrape_failures=final_failures),
                 ),
             )
-            sample_diag[svc] = {'samples': trackers[svc].count, 'scrape_failures': trackers[svc].failures}
+            sample_diag[svc] = {
+                'samples': trackers[svc].count,
+                'scrape_failures': trackers[svc].failures,
+                'parent_rss_reader': repr(readers[svc]),
+                'parent_rss_baseline_bytes': trackers[svc].parent_rss_baseline_bytes,
+                'parent_rss_read_failures': {
+                    'outage': trackers[svc].outage_parent_rss_failures,
+                    'flush': trackers[svc].flush_parent_rss_failures,
+                },
+            }
 
         primary_end_state = await asyncio.to_thread(tier2_env.docker.inspect, 'pg-primary')
         primary_remained_fenced = is_primary_fence_intact(primary_kill_state, primary_end_state)
@@ -835,6 +974,7 @@ async def _run_short_failover_variant(
             'variant': variant.value,
             'actual_outage_s': actual_outage_s,
             'worker_memory_limit_bytes': memory_limit_bytes,
+            'parent_rss_source': bounds.parent_rss_source.value,
             'pgbouncer_pools': pool_diag,
             'wire_audit': wire_audit_diag,
             'scrapes': sample_diag,

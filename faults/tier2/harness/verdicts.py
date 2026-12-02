@@ -1705,6 +1705,18 @@ class L49Variant(str, Enum):
     COUNT_FILL = 'count-fill'
 
 
+class ParentRssSource(str, Enum):
+    """Where the row reads the RSS of a worker's parent process.
+
+    The worker's parent gauge changes once per snapshot interval, and in the outage its write waits
+    up to one runner heartbeat interval: at most once per 2 s on fast, once per 60 s on
+    default-bounds. On default-bounds the row reads ``VmRSS`` of ``/proc/<pid>/status`` instead.
+    """
+
+    WORKER_GAUGE = 'worker_gauge'
+    PROC_STATUS_VMRSS = 'proc_status_vmrss'
+
+
 @dataclass(frozen=True, slots=True)
 class L49Bounds:
     """Profile-derived budgets, payloads, RSS bounds, send bounds and outage windows for L49."""
@@ -1718,6 +1730,7 @@ class L49Bounds:
     count_variant_payload_bytes: int
     above_budget_payload_bytes: int
     parent_rss_growth_bound_bytes: int
+    parent_rss_source: ParentRssSource
     child_rss_slope_bound_bytes: int
     statement_bound_s: float
     single_send_end_bound_s: float
@@ -1780,6 +1793,9 @@ def derive_l49_bounds(timing: ProfileTiming) -> L49Bounds:
         count_variant_payload_bytes=L49_COUNT_VARIANT_PAYLOAD_BYTES,
         above_budget_payload_bytes=above_payload,
         parent_rss_growth_bound_bytes=parent_rss_bound,
+        parent_rss_source=(
+            ParentRssSource.WORKER_GAUGE if timing.name == 'fast' else ParentRssSource.PROC_STATUS_VMRSS
+        ),
         child_rss_slope_bound_bytes=L49_CHILD_RSS_SLOPE_BOUND_BYTES,
         statement_bound_s=statement_bound_s,
         single_send_end_bound_s=single_send_span_s + WORST_END_AFTER_DEADLINE_MS / 1_000.0,
@@ -1826,6 +1842,24 @@ class RssSlopeNotComputable:
 ChildRssSlope = RssSlope | RssSlopeNotComputable
 
 
+@dataclass(frozen=True, slots=True)
+class ParentRssPoint:
+    """The parent RSS at one named point of a sub-case and its growth over the baseline (negative below it)."""
+
+    rss_bytes: int
+    growth_bytes: int
+
+
+@dataclass(frozen=True, slots=True)
+class ParentRssPointNotSampled:
+    """No parent RSS reading succeeded in the window of the point."""
+
+    read_failures: int
+
+
+ParentRssAtPoint = ParentRssPoint | ParentRssPointNotSampled
+
+
 class L49Drain(str, Enum):
     """Whether one worker's held count was seen at 0 after the repoint, within the span."""
 
@@ -1836,12 +1870,20 @@ class L49Drain(str, Enum):
 
 @dataclass(frozen=True, slots=True)
 class L49OutageSamples:
-    """The successful scrapes of one worker from the fault start to the end of the flush window."""
+    """The successful scrapes of one worker from the fault start to the end of the flush window.
+
+    ``parent_rss_growth_bytes`` is the peak of every parent RSS reading over the baseline (0 when
+    no reading is above it). ``parent_rss_holding`` is the last reading before the repoint, with
+    every held end held; ``parent_rss_flush_peak`` is the peak reading from the repoint to the end
+    of the flush window.
+    """
 
     count: int
     peak_held_ends: int
     peak_held_bytes: int
     parent_rss_growth_bytes: int
+    parent_rss_holding: ParentRssAtPoint
+    parent_rss_flush_peak: ParentRssAtPoint
     child_rss_slope: ChildRssSlope
     drain: L49Drain
 
@@ -1978,22 +2020,78 @@ def _short_evidence_gate(obs: L49ShortFailoverObservation) -> Tier2VerdictDecisi
     if obs.wire_tap.decoded_statements < 1 or not _wire_tap_complete(obs.wire_tap):
         return _inconclusive(Tier2VerdictReason.WIRE_TAP_NOT_PROVEN)
     if any(
-        isinstance(w.outage, L49OutageSamples) and isinstance(w.outage.child_rss_slope, RssSlopeNotComputable)
+        isinstance(w.outage, L49OutageSamples)
+        and (
+            isinstance(w.outage.child_rss_slope, RssSlopeNotComputable)
+            or isinstance(w.outage.parent_rss_holding, ParentRssPointNotSampled)
+            or isinstance(w.outage.parent_rss_flush_peak, ParentRssPointNotSampled)
+        )
         for w in obs.workers
     ):
         return _inconclusive(Tier2VerdictReason.RSS_SAMPLE_NOT_PROVEN)
     return None
 
 
-def _short_worker_holds(obs: L49ShortFailoverObservation, worker: L49WorkerObservation) -> bool:
-    """Whether one sampled worker meets every per-worker claim of the variant. Pure."""
+class L49WorkerClaim(str, Enum):
+    """One per-worker claim of a short-outage variant; the proof names each failed one with its worker."""
+
+    FILL = 'fill'
+    HELD_ENDS_CAP = 'held_ends_cap'
+    HELD_BYTES_CAP = 'held_bytes_cap'
+    PARENT_RSS_GROWTH = 'parent_rss_growth'
+    CHILD_RSS_SLOPE = 'child_rss_slope'
+    DRAIN = 'drain'
+    FINAL_HELD_ENDS = 'final_held_ends'
+    FINAL_HELD_BYTES = 'final_held_bytes'
+    QUEUE_FULL = 'queue_full'
+
+
+class L49RowClaim(str, Enum):
+    """One claim of a short-outage variant over all workers; the proof names each failed one."""
+
+    BATCH_CAPS = 'batch_caps'
+    HELD_STORED_ONCE = 'held_stored_once'
+    HELD_WORKER_RECORDED = 'held_worker_recorded'
+    REMAINING_COMPLETED = 'remaining_completed'
+
+
+@dataclass(frozen=True, slots=True)
+class L49WorkerClaimFailed:
+    """One per-worker claim that one worker did not meet."""
+
+    service: str
+    claim: L49WorkerClaim
+
+
+@dataclass(frozen=True, slots=True)
+class L49RowClaimFailed:
+    """One claim over all workers that the sub-case did not meet."""
+
+    claim: L49RowClaim
+
+
+L49FailedClaim = L49WorkerClaimFailed | L49RowClaimFailed
+
+
+def _failed_claim_label(failed: L49FailedClaim) -> str:
+    match failed:
+        case L49WorkerClaimFailed(service=service, claim=claim):
+            return f'{service}:{claim.value}'
+        case L49RowClaimFailed(claim=claim):
+            return f'row:{claim.value}'
+
+
+def _short_worker_failed_claims(
+    obs: L49ShortFailoverObservation,
+    worker: L49WorkerObservation,
+) -> list[L49WorkerClaimFailed]:
+    """The per-worker claims of the variant that one sampled worker did not meet, in claim order. Pure."""
     outage = worker.outage
     final = worker.final
     slope = outage.child_rss_slope if isinstance(outage, L49OutageSamples) else None
     assert isinstance(outage, L49OutageSamples), f'{worker.service}: the evidence gate passed an outage gap'
     assert isinstance(final, L49FinalSample), f'{worker.service}: the evidence gate passed a final gap'
     assert isinstance(slope, RssSlope), f'{worker.service}: the evidence gate passed an RSS gap'
-    slope_ok = slope.bytes_per_end <= obs.bounds.child_rss_slope_bound_bytes
     match obs.variant:
         case L49Variant.BYTES_FILL:
             # The gate closes at 8 held ends: the free budget falls below one share.
@@ -2003,17 +2101,48 @@ def _short_worker_holds(obs: L49ShortFailoverObservation, worker: L49WorkerObser
             )
         case L49Variant.COUNT_FILL:
             fill_ok = outage.peak_held_ends >= obs.bounds.seats_per_worker
-    return (
-        fill_ok
-        and slope_ok
-        and outage.peak_held_ends <= obs.bounds.seats_per_worker
-        and outage.peak_held_bytes <= obs.bounds.held_budget_bytes
-        and outage.parent_rss_growth_bytes <= obs.bounds.parent_rss_growth_bound_bytes
-        and outage.drain is L49Drain.DRAINED_WITHIN_SPAN
-        and final.held_ends == 0
-        and final.held_bytes == 0
-        and final.queue_full_delta == 0
+    checks = (
+        (L49WorkerClaim.FILL, fill_ok),
+        (L49WorkerClaim.HELD_ENDS_CAP, outage.peak_held_ends <= obs.bounds.seats_per_worker),
+        (L49WorkerClaim.HELD_BYTES_CAP, outage.peak_held_bytes <= obs.bounds.held_budget_bytes),
+        (
+            L49WorkerClaim.PARENT_RSS_GROWTH,
+            outage.parent_rss_growth_bytes <= obs.bounds.parent_rss_growth_bound_bytes,
+        ),
+        (L49WorkerClaim.CHILD_RSS_SLOPE, slope.bytes_per_end <= obs.bounds.child_rss_slope_bound_bytes),
+        (L49WorkerClaim.DRAIN, outage.drain is L49Drain.DRAINED_WITHIN_SPAN),
+        (L49WorkerClaim.FINAL_HELD_ENDS, final.held_ends == 0),
+        (L49WorkerClaim.FINAL_HELD_BYTES, final.held_bytes == 0),
+        (L49WorkerClaim.QUEUE_FULL, final.queue_full_delta == 0),
     )
+    return [L49WorkerClaimFailed(service=worker.service, claim=claim) for claim, holds in checks if not holds]
+
+
+def _short_row_failed_claims(obs: L49ShortFailoverObservation) -> list[L49RowClaimFailed]:
+    """The claims over all workers that the sub-case did not meet, in claim order. Pure."""
+    checks = (
+        (L49RowClaim.BATCH_CAPS, obs.wire_tap.violating_batches == 0),
+        (L49RowClaim.HELD_STORED_ONCE, obs.held_tasks_completed_exact_once == obs.expected_held_tasks),
+        (L49RowClaim.HELD_WORKER_RECORDED, obs.held_tasks_worker_recorded == obs.expected_held_tasks),
+        (L49RowClaim.REMAINING_COMPLETED, obs.all_remaining_tasks_completed),
+    )
+    return [L49RowClaimFailed(claim=claim) for claim, holds in checks if not holds]
+
+
+def _short_failed_claims(obs: L49ShortFailoverObservation) -> tuple[L49FailedClaim, ...]:
+    """Every failed claim of a sub-case whose evidence gates passed: per worker in worker order, then the row's. Pure."""
+    per_worker = [failed for w in obs.workers for failed in _short_worker_failed_claims(obs, w)]
+    return (*per_worker, *_short_row_failed_claims(obs))
+
+
+def _max_parent_rss_point_growth(points: Sequence[ParentRssAtPoint]) -> str:
+    growths = [point.growth_bytes for point in points if isinstance(point, ParentRssPoint)]
+    return str(max(growths)) if growths else 'not_sampled'
+
+
+def _max_child_rss_slope(slopes: Sequence[ChildRssSlope]) -> str:
+    values = [slope.bytes_per_end for slope in slopes if isinstance(slope, RssSlope)]
+    return f'{max(values):.0f}' if values else 'not_computable'
 
 
 def _short_proof(obs: L49ShortFailoverObservation) -> str:
@@ -2024,12 +2153,18 @@ def _short_proof(obs: L49ShortFailoverObservation) -> str:
         f'peak_held={max((s.peak_held_ends for s in sampled), default=0)}, '
         f'peak_bytes={max((s.peak_held_bytes for s in sampled), default=0)}/{obs.bounds.held_budget_bytes}, '
         f'parent_rss_growth={max((s.parent_rss_growth_bytes for s in sampled), default=0)}'
-        f'/{obs.bounds.parent_rss_growth_bound_bytes}, '
+        f'/{obs.bounds.parent_rss_growth_bound_bytes}'
+        f'(source={obs.bounds.parent_rss_source.value},'
+        f'holding={_max_parent_rss_point_growth([s.parent_rss_holding for s in sampled])},'
+        f'flush_peak={_max_parent_rss_point_growth([s.parent_rss_flush_peak for s in sampled])}), '
+        f'child_rss_slope={_max_child_rss_slope([s.child_rss_slope for s in sampled])}'
+        f'/{obs.bounds.child_rss_slope_bound_bytes}, '
         f'drains={[s.drain.value for s in sampled]}, '
         f'wire_stmts={obs.wire_tap.statements}(decoded={obs.wire_tap.decoded_statements},'
         f'bad_batches={obs.wire_tap.violating_batches}), '
         f'held_ok={obs.held_tasks_completed_exact_once}/{obs.expected_held_tasks}, '
-        f'worker_recorded={obs.held_tasks_worker_recorded}/{obs.expected_held_tasks}'
+        f'worker_recorded={obs.held_tasks_worker_recorded}/{obs.expected_held_tasks}, '
+        f'remaining_completed={obs.all_remaining_tasks_completed}'
     )
 
 
@@ -2068,14 +2203,9 @@ def decide_l49_short_failover_verdict(obs: L49ShortFailoverObservation) -> Tier2
     if evidence_gate is not None:
         return evidence_gate
 
-    proof = _short_proof(obs)
-    workers_ok = all(_short_worker_holds(obs, w) for w in obs.workers)
-    durability_ok = (
-        obs.held_tasks_completed_exact_once == obs.expected_held_tasks
-        and obs.held_tasks_worker_recorded == obs.expected_held_tasks
-        and obs.all_remaining_tasks_completed
-    )
-    if workers_ok and obs.wire_tap.violating_batches == 0 and durability_ok:
+    failed = _short_failed_claims(obs)
+    proof = f'{_short_proof(obs)}, failed=[{", ".join(_failed_claim_label(f) for f in failed)}]'
+    if not failed:
         return Tier2VerdictDecision(Verdict.GREEN, Tier2VerdictReason.ALL_CHECKS_PASSED.value, fault_proof=proof)
     return Tier2VerdictDecision(Verdict.RED, Tier2VerdictReason.PRODUCT_DEFECT.value, fault_proof=proof)
 

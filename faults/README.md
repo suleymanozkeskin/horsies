@@ -394,7 +394,14 @@ seats cannot reach the surge threshold of 64 waiting rows; the core test
 claim while the gate is closed" (no claim can succeed in the outage, and the gate opens with the
 first batch after the repoint). PgBouncer `maxwait < I` holds by configuration: `default_pool_size`
 44 equals the workers' most client connections (4 × (parent pool 8 + runner heartbeat pool 1 +
-child pool 2)); `SHOW POOLS` is recorded as diagnostics.
+child pool 2)); `SHOW POOLS` is recorded as diagnostics. The short-outage cases record the parent
+RSS of each worker at two points: when holding (the last sample before the repoint) and at the peak
+of the flush window. On `fast` the row reads the worker's own parent RSS gauge; on `default-bounds`
+it reads `VmRSS` of `/proc/<pid>/status` of the worker parent process through `docker exec` (the
+PID that every started task reports as its parent), because there the gauge changes at most once
+per 60 s in the outage. A `fault_proof` that is RED names each failed claim with its worker
+(`worker-l49-3:child_rss_slope`) or as `row:<claim>`; the wire audit counts the fused statements
+that the tap did not decode per cause (`connection_ended`, `parameter_shape`).
 
 ## Unified Dispatcher (`faults/run`)
 

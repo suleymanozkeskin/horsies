@@ -126,11 +126,20 @@ class WireTapEvents:
 
 
 @dataclass(frozen=True, slots=True)
+class BindNotDecodedCounts:
+    """The fused statements whose ``Bind`` the tap did not decode, one count per ``BindNotDecodedCause``."""
+
+    connection_ended: int
+    parameter_shape: int
+
+
+@dataclass(frozen=True, slots=True)
 class FusedBatchAudit:
     """Pure audit of the batch caps of the decoded ``horsies_complete_tasks_fused`` statements."""
 
     total_statements: int
     decoded_statements: int
+    not_decoded: BindNotDecodedCounts
     total_rows: int
     max_rows: int
     max_multi_row_bytes: int
@@ -138,11 +147,29 @@ class FusedBatchAudit:
     violating_batch_count: int
 
 
+def count_not_decoded(events: Sequence[FusedWriteEvent]) -> BindNotDecodedCounts:
+    """Count the fused statements whose ``Bind`` was not decoded, per cause. Pure."""
+    connection_ended = 0
+    parameter_shape = 0
+    for ev in events:
+        match ev.content:
+            case BindDecoded():
+                pass
+            case BindNotDecoded(cause=cause):
+                match cause:
+                    case BindNotDecodedCause.CONNECTION_ENDED:
+                        connection_ended += 1
+                    case BindNotDecodedCause.PARAMETER_SHAPE:
+                        parameter_shape += 1
+    return BindNotDecodedCounts(connection_ended=connection_ended, parameter_shape=parameter_shape)
+
+
 def audit_fused_batches(events: Sequence[FusedWriteEvent]) -> FusedBatchAudit:
     """Check every decoded fused statement against ``FUSED_BATCH_MAX_ROWS`` and ``FUSED_BATCH_MAX_BYTES``. Pure.
 
     A statement of one row may carry any size; a statement of more rows carries at most
-    ``FUSED_BATCH_MAX_BYTES`` of envelopes.
+    ``FUSED_BATCH_MAX_BYTES`` of envelopes. The statements that were not decoded are counted per
+    cause.
     """
     decoded = [ev.content for ev in events if isinstance(ev.content, BindDecoded)]
     single_row = [c.envelope_bytes for c in decoded if c.rows == 1]
@@ -155,6 +182,7 @@ def audit_fused_batches(events: Sequence[FusedWriteEvent]) -> FusedBatchAudit:
     return FusedBatchAudit(
         total_statements=len(events),
         decoded_statements=len(decoded),
+        not_decoded=count_not_decoded(events),
         total_rows=sum(c.rows for c in decoded),
         max_rows=max((c.rows for c in decoded), default=0),
         max_multi_row_bytes=max(multi_row, default=0),
