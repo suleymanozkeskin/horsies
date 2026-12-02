@@ -603,8 +603,10 @@ pub(crate) enum CancelOutcome {
 ///
 /// Errors: [`WorkflowError::Broker`] when the statement failed (nothing of it
 /// committed, or its outcome is unknown: `OutcomeUnknown`;
-/// `ReleaseLineAdvanced` when the database admits a newer release line or an
-/// advance dropped the function that this build calls;
+/// `ReleaseLineNewer` when the database admits a newer release line,
+/// `ReleaseLineSuperseded` when an advance away from this build's line
+/// migrates (also when the advance dropped the function that this build
+/// calls);
 /// `ReleaseLineNotYetAdvanced` when it admits an older one or the advance
 /// migrations run; `HR001` or `55H02` when the line read failed); [`WorkflowError::StepContract`] for a
 /// row outside the function's contract. Does not check the client family;
@@ -856,11 +858,12 @@ pub(crate) async fn run_alone(
 /// (`HR001`, `55H02`), or that the server refused because it names a missing
 /// function or table, reads the stored release line once, before the same
 /// deadline as the write ([`classify_producer_failure`]):
-/// [`BrokerError::ReleaseLineAdvanced`] when the database moved past this
-/// build's line, [`BrokerError::ReleaseLineNotYetAdvanced`] when it does not
+/// [`BrokerError::ReleaseLineNewer`] or [`BrokerError::ReleaseLineSuperseded`]
+/// when the database moved past this build's line, [`BrokerError::ReleaseLineNotYetAdvanced`] when it does not
 /// admit this build's line yet.
 ///
-/// Errors: as [`run_alone`], [`BrokerError::ReleaseLineAdvanced`] and
+/// Errors: as [`run_alone`], [`BrokerError::ReleaseLineNewer`],
+/// [`BrokerError::ReleaseLineSuperseded`] and
 /// [`BrokerError::ReleaseLineNotYetAdvanced`].
 pub(crate) async fn run_producer_write_alone(
     broker: &PostgresBroker,
@@ -945,11 +948,13 @@ pub(crate) async fn run_in_transaction<D: StepDisposition>(
 /// fence refused (`HR001`, `55H02`), or that the server refused because it
 /// names a missing function or table, reads the stored release line once,
 /// before the same deadline as the unit, after the transaction was discarded
-/// ([`classify_producer_failure`]): [`BrokerError::ReleaseLineAdvanced`] or
+/// ([`classify_producer_failure`]): [`BrokerError::ReleaseLineNewer`],
+/// [`BrokerError::ReleaseLineSuperseded`] or
 /// [`BrokerError::ReleaseLineNotYetAdvanced`].
 ///
-/// Errors: as [`run_in_transaction`], [`BrokerError::ReleaseLineAdvanced`]
-/// and [`BrokerError::ReleaseLineNotYetAdvanced`].
+/// Errors: as [`run_in_transaction`], [`BrokerError::ReleaseLineNewer`],
+/// [`BrokerError::ReleaseLineSuperseded`] and
+/// [`BrokerError::ReleaseLineNotYetAdvanced`].
 pub(crate) async fn run_producer_write_in_transaction<D: StepDisposition>(
     broker: &PostgresBroker,
     statement: &BoundStatement<'_>,

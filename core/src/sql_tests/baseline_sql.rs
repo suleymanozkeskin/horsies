@@ -359,7 +359,9 @@ const LATER_MIGRATION_OBJECTS: [MigrationObjects; LATER_MIGRATION_FILES.len()] =
         added_functions: &[
             "horsies_release_line_advance_key",
             "horsies_release_line_fence_answer",
+            "horsies_release_line_fence_stage",
             "horsies_release_line_fence_admitting",
+            "horsies_release_line_fence_migrating",
             "horsies_release_line_fence",
             "horsies_release_line_admit_write",
             "horsies_release_line_state",

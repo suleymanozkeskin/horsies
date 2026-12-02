@@ -50,6 +50,7 @@ from horsies._core import (
     RerunCommandRecord,
     RerunInClientFamilyMismatchRecord,
     RerunInIdempotencyKeyRefusedRecord,
+    RerunInLineMigrationFailed,
     RerunInReadPrepared,
     RerunInRefusedRecord,
     RerunInRetryCodeNotDeclaredRecord,
@@ -120,6 +121,7 @@ from horsies.core.send_in.rerun_types import (
     RerunInHandleConnectFailed,
     RerunInHorsiesSchemaMissing,
     RerunInIdempotencyKeyRefused,
+    RerunInReleaseLineMigrationFailed,
     RerunInReleaseLineNewer,
     RerunInReleaseLineSuperseded,
     RerunInReleaseLineNotRead,
@@ -418,6 +420,19 @@ def statement_error(
                 transaction_after=after,
                 retry=retry,
             )
+        case RerunInLineMigrationFailed():
+            return RerunInReleaseLineMigrationFailed(
+                from_line=record.from_line,
+                to_line=record.to_line,
+                own_line=record.own_line,
+                version=record.version,
+                sqlstate=record.sqlstate,
+                failure=record.failure,
+                failed_at=record.failed_at,
+                message=record.message,
+                transaction_after=after,
+                retry=retry,
+            )
         case SendInOtherInstallation(
             database=database, expected=expected, found=found, message=message,
         ):
@@ -531,6 +546,7 @@ def _failure_error(
             | SendInLineNewer()
             | SendInLineSuperseded()
             | SendInLineNotYetAdvanced()
+            | RerunInLineMigrationFailed()
             | SendInOtherInstallation()
             | RerunInClientFamilyMismatchRecord()
             | RerunInUnknownStoredFamilyRecord()

@@ -293,7 +293,8 @@ pub fn app_failure(error: RerunError) -> AppRerunFailure {
         RerunError::Statement(failure) => statement_failed(message, &failure),
         // The cause is the refusal of a missing function (class 42): not
         // transient, and the message names both lines.
-        RerunError::ReleaseLineAdvanced { cause, .. } => statement_failed(message, &cause),
+        RerunError::ReleaseLineNewer { cause, .. }
+        | RerunError::ReleaseLineSuperseded { cause, .. } => statement_failed(message, &cause),
         RerunError::PoolSettings(settings) => AppRerunFailure::ConnectFailed {
             cause: CauseRecord::of(RERUN_SUBJECT, &BrokerError::PoolSettings(settings)),
             message,

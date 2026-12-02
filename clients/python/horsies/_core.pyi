@@ -212,13 +212,13 @@ class CoreHandle:
         """
     def recheck_send_in_async(self, prepared: SendInPrepared, found: uuid.UUID | None) -> asyncio.Future[SendInPrepared | SendInRefusalStands | SendInHandleFailed]:
         """The awaitable form of the method above."""
-    def send_in_failure(self, database: DeclaredAppDatabase, sql_state: str | None, *, connection_lost: bool) -> SendInKeyConflict | SendInClassNotRegistered | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInOtherInstallation | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused:
+    def send_in_failure(self, database: DeclaredAppDatabase, sql_state: str | None, *, connection_lost: bool) -> SendInKeyConflict | SendInClassNotRegistered | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInLineMigrationFailed | SendInOtherInstallation | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused:
         """The send error of a send statement that the caller's driver failed on database, with the
         SQLSTATE that the driver gave (None: it gave none); connection_lost is true when the driver
         reports its connection gone after the error. A missing function or table reads the stored
         release line once on the handle. Reads only.
         """
-    def send_in_failure_async(self, database: DeclaredAppDatabase, sql_state: str | None, *, connection_lost: bool) -> asyncio.Future[SendInKeyConflict | SendInClassNotRegistered | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInOtherInstallation | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused]:
+    def send_in_failure_async(self, database: DeclaredAppDatabase, sql_state: str | None, *, connection_lost: bool) -> asyncio.Future[SendInKeyConflict | SendInClassNotRegistered | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInLineMigrationFailed | SendInOtherInstallation | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused]:
         """The awaitable form of the method above."""
     def task_send_command_result(self, command_id: uuid.UUID) -> CommandEnqueuedRecord | CommandKeyReplayedRecord | CommandKeyConflictRecord | CommandClassNotRegisteredRecord | CommandPendingRecord | CommandNotRecordedRecord | CommandReadHandleFailedRecord | CommandReadFailedRecord | CommandAnswerUnreadableRecord:
         """The answer of the task send command_id (a UUIDv7): one read on the handle. Reads only;
@@ -233,13 +233,13 @@ class CoreHandle:
         """
     def prepare_rerun_in_async(self, command: RerunCommandRecord, policy: RerunPolicyRecord) -> asyncio.Future[RerunInReadPrepared | RerunInValidationFailedRecord | SendInHandleFailed]:
         """The awaitable form of the method above."""
-    def rerun_in_failure(self, database: DeclaredAppDatabase, sql_state: str | None, *, connection_lost: bool) -> RerunInRefusedRecord | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused:
+    def rerun_in_failure(self, database: DeclaredAppDatabase, sql_state: str | None, *, connection_lost: bool) -> RerunInRefusedRecord | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | RerunInLineMigrationFailed | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused:
         """The rerun error of a rerun statement that the caller's driver failed on database, with
         the SQLSTATE that the driver gave (None: it gave none); connection_lost is true when the
         driver reports its connection gone after the error. A missing function or table reads the
         stored release line once on the handle. Reads only.
         """
-    def rerun_in_failure_async(self, database: DeclaredAppDatabase, sql_state: str | None, *, connection_lost: bool) -> asyncio.Future[RerunInRefusedRecord | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused]:
+    def rerun_in_failure_async(self, database: DeclaredAppDatabase, sql_state: str | None, *, connection_lost: bool) -> asyncio.Future[RerunInRefusedRecord | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | RerunInLineMigrationFailed | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused]:
         """The awaitable form of the method above."""
     def rerun_command_result(self, command_id: uuid.UUID) -> RerunCommandEnqueuedRecord | RerunCommandKeyReplayedRecord | RerunSourceLiveRecord | RerunSourceAbsentRecord | RerunSourceCorruptRecord | RerunNotEligibleRecord | RerunInputUnavailableRecord | RerunInputCorruptRecord | RerunKeyConflictRecord | RerunClassNotRegisteredRecord | CommandPendingRecord | CommandNotRecordedRecord | CommandReadHandleFailedRecord | CommandReadFailedRecord | CommandAnswerUnreadableRecord:
         """The answer of the rerun command command_id (a UUIDv7): one read on the handle. Reads
@@ -3243,6 +3243,64 @@ class SendInLineNotYetAdvanced:
 
 
 @final
+class SendInLineMigrationFailed:
+    """An advance (from_line to to_line) from a line below this build's release line (own_line)
+    stopped: the stored line records a migration of it that failed for good. The server refused
+    schema migration version with the SQLSTATE sqlstate and the text failure; failed_at is the
+    time of the record, in UTC, as text. Nothing written.
+    """
+    @property
+    def from_line(self) -> int: ...
+    @property
+    def to_line(self) -> int: ...
+    @property
+    def own_line(self) -> int: ...
+    @property
+    def version(self) -> int: ...
+    @property
+    def sqlstate(self) -> str: ...
+    @property
+    def failure(self) -> str: ...
+    @property
+    def failed_at(self) -> str: ...
+    @property
+    def message(self) -> str: ...
+    @property
+    def transaction_after(self) -> Literal['UNCHANGED', 'USABLE_NOTHING_WRITTEN', 'USABLE_ANSWER_WRITTEN', 'ABORTED', 'MAY_HAVE_WRITTEN']: ...
+    @property
+    def retry(self) -> Literal['NEVER', 'USE_ASYNC_FORM', 'WHEN_CAUSE_CLEARS', 'AFTER_LINE_SETTLES', 'IN_NEW_TRANSACTION', 'WHOLE_TRANSACTION', 'DRIVER_RULE']: ...
+
+
+@final
+class RerunInLineMigrationFailed:
+    """An advance (from_line to to_line) from a line below this build's release line (own_line)
+    stopped: the stored line records a migration of it that failed for good. The server refused
+    schema migration version with the SQLSTATE sqlstate and the text failure; failed_at is the
+    time of the record, in UTC, as text. Nothing written.
+    """
+    @property
+    def from_line(self) -> int: ...
+    @property
+    def to_line(self) -> int: ...
+    @property
+    def own_line(self) -> int: ...
+    @property
+    def version(self) -> int: ...
+    @property
+    def sqlstate(self) -> str: ...
+    @property
+    def failure(self) -> str: ...
+    @property
+    def failed_at(self) -> str: ...
+    @property
+    def message(self) -> str: ...
+    @property
+    def transaction_after(self) -> Literal['UNCHANGED', 'USABLE_NOTHING_WRITTEN', 'USABLE_ANSWER_WRITTEN', 'ABORTED', 'MAY_HAVE_WRITTEN']: ...
+    @property
+    def retry(self) -> Literal['NEVER', 'USE_ASYNC_FORM', 'WHEN_CAUSE_CLEARS', 'AFTER_LINE_SETTLES', 'IN_NEW_TRANSACTION', 'WHOLE_TRANSACTION', 'DRIVER_RULE']: ...
+
+
+@final
 class SendInOtherInstallation:
     """The statement ran on a horsies database of another installation than the app's handle
     (expected); found is the id that the database holds, or None when it holds no row.
@@ -4059,7 +4117,7 @@ class WorkerFailed:
     subject and the cause; exit_code is the core's exit code of the end.
     """
     @property
-    def cause(self) -> Literal['SERVICE_LOOP_DIED', 'RUNNER_HEARTBEAT_LOST', 'POOL_FAILED', 'BASELINE_OVER_LIMIT', 'CLAIM_FAILED', 'RELEASE_LINE_NOT_YET_ADVANCED']: ...
+    def cause(self) -> Literal['SERVICE_LOOP_DIED', 'RUNNER_HEARTBEAT_LOST', 'POOL_FAILED', 'BASELINE_OVER_LIMIT', 'CLAIM_FAILED', 'RELEASE_LINE_NOT_YET_ADVANCED', 'RELEASE_LINE_MIGRATION_FAILED']: ...
     @property
     def message(self) -> str: ...
     @property
@@ -4244,14 +4302,14 @@ def key_horizon_text(horizon_micros: int) -> str:
     """
 
 
-def decode_send_in(prepared: SendInPrepared, row: tuple[object, ...], database: DeclaredAppDatabase) -> SendInQueued | SendInKeyConflict | SendInClassNotRegistered | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInOtherInstallation | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused:
+def decode_send_in(prepared: SendInPrepared, row: tuple[object, ...], database: DeclaredAppDatabase) -> SendInQueued | SendInKeyConflict | SendInClassNotRegistered | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInLineMigrationFailed | SendInOtherInstallation | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused:
     """The answer of the row of a send in the caller's transaction (a tuple in column order):
     SendInQueued, or the record of the refusal. Pure. A row that does not fit the statement's
     columns raises CoreDefect.
     """
 
 
-def decide_rerun_in(read: RerunInReadPrepared, row: tuple[object, ...], database: DeclaredAppDatabase, *, registered_task_codes: dict[str, tuple[str, ...]], sent_at: datetime.datetime) -> RerunInWritePrepared | RerunInRefusedRecord | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused:
+def decide_rerun_in(read: RerunInReadPrepared, row: tuple[object, ...], database: DeclaredAppDatabase, *, registered_task_codes: dict[str, tuple[str, ...]], sent_at: datetime.datetime) -> RerunInWritePrepared | RerunInRefusedRecord | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | RerunInLineMigrationFailed | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused:
     """Decide the rerun from the row of its first statement (a tuple in column order): the
     second statement, or the record of the error that ends the rerun. registered_task_codes
     maps the name of each task that the calling app registers to the custom codes that it
@@ -4261,7 +4319,7 @@ def decide_rerun_in(read: RerunInReadPrepared, row: tuple[object, ...], database
     """
 
 
-def decode_rerun_in(write: RerunInWritePrepared, row: tuple[object, ...], database: DeclaredAppDatabase) -> SendInQueued | RerunInRefusedRecord | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused:
+def decode_rerun_in(write: RerunInWritePrepared, row: tuple[object, ...], database: DeclaredAppDatabase) -> SendInQueued | RerunInRefusedRecord | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | RerunInLineMigrationFailed | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused:
     """The answer of the row of the second statement of a rerun (a tuple in column order):
     SendInQueued, or the record of the refusal. Pure. A row that does not fit the statement's
     columns raises CoreDefect.

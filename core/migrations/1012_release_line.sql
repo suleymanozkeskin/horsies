@@ -11,11 +11,14 @@
 --
 -- Changes:
 -- - horsies_release_line: new table, at most one row: the settled line, and the advance in progress (requested or
---   migrating). This migration writes no row: the install writes the first row, SETTLED at the line of its own
---   build, in the transaction of the last migration that it applies (horsies_settle_first_line). Until then the fence
---   admits no line.
--- - horsies_release_line_advance_key, horsies_release_line_fence_answer, horsies_release_line_fence,
---   horsies_release_line_fence_admitting, horsies_release_line_admit_write, horsies_release_line_state,
+--   migrating). The table also holds the record of a refused advance migration (migration_failed_at,
+--   migration_failed_version, migration_failed_sqlstate, migration_failure; all NULL until a failure is recorded).
+--   This migration writes no row: the install writes the first row, SETTLED at the line of its own build, in the
+--   transaction of the last migration that it applies (horsies_settle_first_line). Until then the fence admits no
+--   line.
+-- - horsies_release_line_advance_key, horsies_release_line_fence_answer, horsies_release_line_fence_stage,
+--   horsies_release_line_fence, horsies_release_line_fence_admitting, horsies_release_line_fence_migrating,
+--   horsies_release_line_admit_write, horsies_release_line_state,
 --   horsies_release_line_stage, horsies_settle_first_line, horsies_request_line_advance,
 --   horsies_live_workers_below_line, horsies_begin_line_migration, horsies_settle_line_advance,
 --   horsies_withdraw_line_advance, horsies_end_worker_liveness: new.
@@ -52,6 +55,9 @@
 --   migrating_at are set.
 -- requested_by is the run identity of the advance request (host, process id, start time): at most 512 characters
 -- (declared: a host name of at most 253 characters, a process id and a timestamp fit with room).
+-- migration_failed_*: the last advance migration that the server refused with a permanent error, in MIGRATING: when,
+-- its version, its SQLSTATE (five characters) and the error text (1 to 1024 characters). All four or none (the CHECK
+-- horsies_release_line_failure_record).
 CREATE TABLE horsies_release_line (
     only_row boolean NOT NULL,
     state text NOT NULL,
@@ -61,6 +67,10 @@ CREATE TABLE horsies_release_line (
     requested_at timestamp with time zone,
     requested_by text,
     migrating_at timestamp with time zone,
+    migration_failed_at timestamp with time zone,
+    migration_failed_version bigint,
+    migration_failed_sqlstate text,
+    migration_failure text,
     CONSTRAINT horsies_release_line_pkey PRIMARY KEY (only_row),
     CONSTRAINT horsies_release_line_only_row CHECK (only_row),
     CONSTRAINT horsies_release_line_state_known CHECK (state IN ('SETTLED', 'ADVANCE_REQUESTED', 'MIGRATING')),
@@ -70,6 +80,13 @@ CREATE TABLE horsies_release_line (
     ),
     CONSTRAINT horsies_release_line_requested_by_length CHECK (
         requested_by IS NULL OR char_length(requested_by) BETWEEN 1 AND 512
+    ),
+    CONSTRAINT horsies_release_line_failure_record CHECK (
+        num_nulls(migration_failed_at, migration_failed_version, migration_failed_sqlstate, migration_failure) IN (0, 4)
+        AND (migration_failed_at IS NULL OR state = 'MIGRATING')
+        AND (migration_failed_version IS NULL OR migration_failed_version >= 1000)
+        AND (migration_failed_sqlstate IS NULL OR migration_failed_sqlstate ~ '^[0-9A-Z]{5}$')
+        AND (migration_failure IS NULL OR char_length(migration_failure) BETWEEN 1 AND 1024)
     ),
     CONSTRAINT horsies_release_line_shape CHECK (
         CASE state
@@ -94,10 +111,11 @@ CREATE FUNCTION horsies_release_line_advance_key() RETURNS bigint
 -- horsies_release_line_fence_answer: internal. The answer of the write fence for p_line; only
 -- horsies_release_line_fence calls it.
 --
--- Guarantee: the body holds the admitted line as a constant. Only three functions replace the body, each in the
--- transaction that writes its state and under ACCESS EXCLUSIVE on horsies_release_line: horsies_settle_first_line and
--- horsies_settle_line_advance (one line admitted, through horsies_release_line_fence_admitting) and
--- horsies_begin_line_migration (no line admitted). This text is the body before the first settle, when the table
+-- Guarantee: the body holds the admitted line as a constant. Only two functions replace the body, together with the
+-- body of horsies_release_line_fence_stage, each in the transaction of a transition that writes its state and under
+-- ACCESS EXCLUSIVE on horsies_release_line: horsies_release_line_fence_admitting (one line admitted;
+-- horsies_settle_first_line and horsies_settle_line_advance call it) and horsies_release_line_fence_migrating (no line
+-- admitted; horsies_begin_line_migration calls it). This text is the body before the first settle, when the table
 -- holds no row: no line is admitted, and every line answers LINE_NOT_YET_ADVANCED (no line has settled, so every
 -- writer's line is newer than the database).
 -- Arguments: p_line, checked by horsies_release_line_fence.
@@ -110,12 +128,42 @@ BEGIN
 END
 $$;
 
+-- horsies_release_line_fence_stage: the stage of the release line that the current body of
+-- horsies_release_line_fence_answer was built from: state, settled_line, target_line.
+--
+-- Guarantee:
+-- - The body holds the stage as constants. horsies_release_line_fence_admitting and
+--   horsies_release_line_fence_migrating replace it together with the body of horsies_release_line_fence_answer, in
+--   one transaction under ACCESS EXCLUSIVE on horsies_release_line. A transaction that called horsies_release_line_fence
+--   holds ACCESS SHARE on horsies_release_line, so neither body changes until it ends, and this function answers the
+--   stage of the answer that the fence gave it. It reads no row: the answer holds also in a REPEATABLE READ or
+--   SERIALIZABLE transaction whose snapshot is older than the last transition, where the row of the table is the row
+--   of that older snapshot.
+-- - SETTLED at the admitted line (target_line NULL), or MIGRATING from the settled line to the target line. The
+--   stage ADVANCE_REQUESTED does not change the fence, so it is never answered: a request answers SETTLED at the line
+--   that its writers keep.
+-- - This text is the body before the first settle: no row (no line has settled).
+-- Arguments: none. Call it after horsies_release_line_fence in the same transaction.
+-- Locks: none.
+CREATE FUNCTION horsies_release_line_fence_stage()
+RETURNS TABLE(state text, settled_line integer, target_line integer)
+    LANGUAGE plpgsql VOLATILE
+    AS $$
+BEGIN
+    RETURN;
+END
+$$;
+
 -- horsies_release_line_fence_admitting: internal. Replaces the body of horsies_release_line_fence_answer so that it
--- admits p_line: p_line answers ADMITTED, a lower line LINE_ADVANCED, a higher line LINE_NOT_YET_ADVANCED. Only
--- horsies_settle_first_line and horsies_settle_line_advance call it, after they took ACCESS EXCLUSIVE on
--- horsies_release_line and in the transaction that writes the settled line.
+-- admits p_line: p_line answers ADMITTED, a lower line LINE_ADVANCED, a higher line LINE_NOT_YET_ADVANCED; and the body
+-- of horsies_release_line_fence_stage so that it answers SETTLED at p_line. Only horsies_settle_first_line and
+-- horsies_settle_line_advance call it, in the transaction that writes the settled line. It takes ACCESS EXCLUSIVE on
+-- horsies_release_line itself (a no-op for those callers, which hold it), so no fence caller reads the two bodies
+-- of two different moments.
 -- Arguments: p_line 1..65535 (else 22023).
--- Locks: the function row of horsies_release_line_fence_answer in the catalog. It does not commit.
+-- Locks: ACCESS EXCLUSIVE on horsies_release_line until the transaction ends (it waits behind every open fence
+--   caller; the caller's lock_timeout applies), and the function rows of horsies_release_line_fence_answer and
+--   horsies_release_line_fence_stage in the catalog. It does not commit.
 CREATE FUNCTION horsies_release_line_fence_admitting(p_line integer) RETURNS void
     LANGUAGE plpgsql
     AS $$
@@ -124,6 +172,7 @@ BEGIN
         RAISE EXCEPTION 'horsies_release_line_fence_admitting: the release line must be 1 to 65535, got %', p_line
             USING ERRCODE = 'invalid_parameter_value';
     END IF;
+    LOCK TABLE horsies_release_line IN ACCESS EXCLUSIVE MODE;
     EXECUTE format(
         $body$CREATE OR REPLACE FUNCTION horsies_release_line_fence_answer(p_line integer) RETURNS text
     LANGUAGE plpgsql VOLATILE
@@ -141,6 +190,70 @@ $answer$
 $body$,
         p_line
     );
+    EXECUTE format(
+        $body$CREATE OR REPLACE FUNCTION horsies_release_line_fence_stage()
+RETURNS TABLE(state text, settled_line integer, target_line integer)
+    LANGUAGE plpgsql VOLATILE
+    AS $stage$
+BEGIN
+    RETURN QUERY SELECT 'SETTLED'::text, %1$s::integer, NULL::integer;
+END
+$stage$
+$body$,
+        p_line
+    );
+END
+$$;
+
+-- horsies_release_line_fence_migrating: internal. Replaces the body of horsies_release_line_fence_answer so that it
+-- admits no line: a line up to p_from_line answers LINE_ADVANCED, a higher line LINE_NOT_YET_ADVANCED; and the body of
+-- horsies_release_line_fence_stage so that it answers MIGRATING from p_from_line to p_to_line. Only
+-- horsies_begin_line_migration calls it, in the transaction that writes MIGRATING. It takes ACCESS EXCLUSIVE on
+-- horsies_release_line itself (a no-op for that caller, which holds it), so no fence caller reads the two bodies of
+-- two different moments.
+-- Arguments: p_from_line and p_to_line 1..65535 with p_to_line above p_from_line (else 22023).
+-- Locks: ACCESS EXCLUSIVE on horsies_release_line until the transaction ends (it waits behind every open fence
+--   caller; the caller's lock_timeout applies), and the function rows of horsies_release_line_fence_answer and
+--   horsies_release_line_fence_stage in the catalog. It does not commit.
+CREATE FUNCTION horsies_release_line_fence_migrating(p_from_line integer, p_to_line integer) RETURNS void
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    IF p_from_line IS NULL OR p_to_line IS NULL OR p_from_line < 1 OR p_to_line > 65535
+        OR p_to_line <= p_from_line THEN
+        RAISE EXCEPTION 'horsies_release_line_fence_migrating: the lines must be 1 to 65535 with the target above the source, got % and %',
+            p_from_line, p_to_line
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    LOCK TABLE horsies_release_line IN ACCESS EXCLUSIVE MODE;
+    EXECUTE format(
+        $body$CREATE OR REPLACE FUNCTION horsies_release_line_fence_answer(p_line integer) RETURNS text
+    LANGUAGE plpgsql VOLATILE
+    AS $answer$
+BEGIN
+    IF p_line <= %1$s THEN
+        RETURN 'LINE_ADVANCED';
+    ELSE
+        RETURN 'LINE_NOT_YET_ADVANCED';
+    END IF;
+END
+$answer$
+$body$,
+        p_from_line
+    );
+    EXECUTE format(
+        $body$CREATE OR REPLACE FUNCTION horsies_release_line_fence_stage()
+RETURNS TABLE(state text, settled_line integer, target_line integer)
+    LANGUAGE plpgsql VOLATILE
+    AS $stage$
+BEGIN
+    RETURN QUERY SELECT 'MIGRATING'::text, %1$s::integer, %2$s::integer;
+END
+$stage$
+$body$,
+        p_from_line,
+        p_to_line
+    );
 END
 $$;
 
@@ -157,7 +270,8 @@ $$;
 --   keeps it until it ends, and every function that replaces the answer (horsies_settle_first_line,
 --   horsies_begin_line_migration, horsies_settle_line_advance) takes ACCESS EXCLUSIVE on horsies_release_line first,
 --   so no replacement commits while a transaction that called the fence is open: no transaction reads two answers.
--- - It reads no row: the line row is read from the snapshot of the caller, which can be older than a transition.
+-- - It reads no row: the line row is read from the snapshot of the caller, which can be older than a transition. A
+--   caller that needs the stage of the answer reads horsies_release_line_fence_stage after this call.
 -- Arguments: p_line 1..65535 (else 22023).
 -- Locks: ACCESS SHARE on horsies_release_line until the caller's transaction ends. It waits behind a replacement of
 --   the answer that holds or waits for ACCESS EXCLUSIVE, at most the lock_timeout of that replacement.
@@ -384,7 +498,9 @@ $$;
 -- - ADVANCE_REQUESTED to p_to_line, and no session of this database holds the liveness lock of a worker whose
 --   recorded line is below p_to_line or not recorded: writes MIGRATING (migrating_at = statement_timestamp()) and
 --   replaces the body of horsies_release_line_fence_answer so that it admits no line: a line up to the settled line
---   answers LINE_ADVANCED, a higher line LINE_NOT_YET_ADVANCED. Answers MIGRATING. State and body commit together.
+--   answers LINE_ADVANCED, a higher line LINE_NOT_YET_ADVANCED (horsies_release_line_fence_migrating, which also makes
+--   horsies_release_line_fence_stage answer MIGRATING from the settled line to p_to_line). Answers MIGRATING. State and
+--   bodies commit together.
 -- - ADVANCE_REQUESTED to p_to_line, and such a worker holds its lock: answers WORKERS_LIVE; changes nothing. The
 --   check runs after the ACCESS EXCLUSIVE lock below is granted, on a snapshot taken after it: a take
 --   (horsies_take_worker_liveness) holds ACCESS SHARE on horsies_release_line until its transaction ends, so every
@@ -450,21 +566,7 @@ BEGIN
         RETURN 'WORKERS_LIVE';
     END IF;
     UPDATE horsies_release_line r SET state = 'MIGRATING', migrating_at = statement_timestamp() WHERE r.only_row;
-    EXECUTE format(
-        $body$CREATE OR REPLACE FUNCTION horsies_release_line_fence_answer(p_line integer) RETURNS text
-    LANGUAGE plpgsql VOLATILE
-    AS $answer$
-BEGIN
-    IF p_line <= %s THEN
-        RETURN 'LINE_ADVANCED';
-    ELSE
-        RETURN 'LINE_NOT_YET_ADVANCED';
-    END IF;
-END
-$answer$
-$body$,
-        v_line.settled_line
-    );
+    PERFORM horsies_release_line_fence_migrating(v_line.settled_line, p_to_line);
     RETURN 'MIGRATING';
 END
 $$;
@@ -474,7 +576,8 @@ $$;
 -- Guarantee:
 -- - MIGRATING to p_to_line: writes SETTLED at p_to_line (settled_at = statement_timestamp(); target_line,
 --   requested_at, requested_by and migrating_at NULL) and replaces the body of horsies_release_line_fence_answer so
---   that it admits p_to_line (horsies_release_line_fence_admitting). Answers SETTLED. The caller runs it in the
+--   that it admits p_to_line, and the body of horsies_release_line_fence_stage so that it answers SETTLED at p_to_line
+--   (horsies_release_line_fence_admitting). Answers SETTLED. The caller runs it in the
 --   transaction of the last advance migration, so the settled line, the fence and the schema of the line commit
 --   together.
 -- - MIGRATING to another line: answers OTHER_TARGET; changes nothing.

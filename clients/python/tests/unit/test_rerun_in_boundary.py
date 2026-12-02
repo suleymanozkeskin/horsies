@@ -61,6 +61,7 @@ from horsies import (
     RerunInputCorrupt,
     RerunInputUnavailable,
     RerunInRefused,
+    RerunInReleaseLineMigrationFailed,
     RerunInReleaseLineNewer,
     RerunInReleaseLineNotRead,
     RerunInReleaseLineNotYetAdvanced,
@@ -352,6 +353,7 @@ RERUN_IN_ERROR_CLASSES: Final[tuple[type, ...]] = (
     RerunInReleaseLineNewer,
     RerunInReleaseLineSuperseded,
     RerunInReleaseLineNotYetAdvanced,
+    RerunInReleaseLineMigrationFailed,
     RerunInTransactionOnOtherDatabase,
     RerunInRefused,
     RerunInClientFamilyMismatch,
@@ -468,6 +470,20 @@ class FakeLineSuperseded:
 class FakeLineNotYetAdvanced:
     stored: str
     own_line: int
+    message: str
+    transaction_after: str
+    retry: str
+
+
+@dataclasses.dataclass(frozen=True)
+class FakeLineMigrationFailed:
+    from_line: int
+    to_line: int
+    own_line: int
+    version: int
+    sqlstate: str
+    failure: str
+    failed_at: str
     message: str
     transaction_after: str
     retry: str
@@ -654,6 +670,8 @@ RERUN_FLOW_RECORDS: Final[dict[str, type]] = {
     "SendInLineNewer": FakeLineNewer,
     "SendInLineSuperseded": FakeLineSuperseded,
     "SendInLineNotYetAdvanced": FakeLineNotYetAdvanced,
+    "SendInLineMigrationFailed": FakeLineMigrationFailed,
+    "RerunInLineMigrationFailed": FakeLineMigrationFailed,
     "SendInOtherInstallation": FakeOtherInstallation,
     "SendInSchemaMissing": FakeSchemaMissing,
     "SendInLineNotRead": FakeLineNotRead,
@@ -900,6 +918,41 @@ def _broker(task_send: object, rerun: object) -> tuple[_FakeBroker, PostgresBrok
 
 def _no_handle(task_id: UUID) -> Any:
     raise AssertionError(f"no handle is built here ({task_id})")
+
+
+LINE_FAILED_AT: Final = "2026-12-02 08:30:00 UTC"
+LINE_FAILURE_REFUSED: Final = FakeLineNotYetAdvanced(
+    "migrating 2 -> 3", 3, "not yet", "USABLE_NOTHING_WRITTEN", "AFTER_LINE_SETTLES",
+)
+LINE_FAILURE_RECORDED: Final = FakeLineMigrationFailed(
+    2, 3, 3, 1024, "23505", "a test refusal", LINE_FAILED_AT,
+    "the advance failed", "USABLE_NOTHING_WRITTEN", "NEVER",
+)
+
+
+def _assert_migration_failed(error: object) -> None:
+    assert isinstance(error, RerunInReleaseLineMigrationFailed)
+    assert (error.from_line, error.to_line, error.own_line) == (2, 3, 3)
+    assert error.version == 1024
+    assert error.sqlstate == "23505"
+    assert error.failure == "a test refusal"
+    assert error.failed_at == LINE_FAILED_AT
+    assert error.message == "the advance failed"
+    assert error.transaction_after is CallerTransactionAfter.USABLE_NOTHING_WRITTEN
+    assert error.retry is SendInRetry.NEVER
+
+
+@pytest.mark.usefixtures("fake_records")
+class TestLineMigrationFailed:
+    def test_a_row_that_records_a_failed_migration_gives_its_class(self) -> None:
+        _assert_migration_failed(
+            rerun_flow.statement_error(cast(Any, LINE_FAILURE_RECORDED), None)
+        )
+
+    def test_a_refusal_with_no_record_keeps_the_not_yet_advanced_class(self) -> None:
+        error = rerun_flow.statement_error(cast(Any, LINE_FAILURE_REFUSED), None)
+        assert isinstance(error, RerunInReleaseLineNotYetAdvanced)
+        assert error.retry is SendInRetry.AFTER_LINE_SETTLES
 
 
 @pytest.mark.usefixtures("fake_records")

@@ -7,7 +7,7 @@
 --
 -- Changes:
 -- - horsies_release_line_advance_records: VALIDATE CONSTRAINT. Every stored row satisfies it (migration 1024 checks
---   each new or changed row, and a row from before it holds NULL in the five new columns), so the validation cannot
+--   each new or changed row, and a row from before it holds NULL in the new column), so the validation cannot
 --   fail.
 --
 -- The migration writes no row and changes no function.

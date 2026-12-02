@@ -81,8 +81,9 @@ impl PostgresBroker {
     /// - `DATABASE_OPERATION_FAILED`: the client family check refused the handle, or
     ///   the statement failed; retryable by the core's rule. A lost reply may
     ///   have committed. The release line refuses the write before any other
-    ///   check: `ReleaseLineAdvanced` when the database admits a newer line
-    ///   (`HR001`) or an advance dropped the function this build calls,
+    ///   check: `ReleaseLineNewer` when the database admits a newer line,
+    ///   `ReleaseLineSuperseded` when an advance away from this build's line
+    ///   migrates (`HR001`, or a function that the advance dropped),
     ///   `ReleaseLineNotYetAdvanced` when it admits an older line or the
     ///   advance migrations run (`55H02`); a fence refusal whose line read
     ///   failed stays the statement's cause; nothing was written.
@@ -124,7 +125,8 @@ impl PostgresBroker {
     /// - `DATABASE_OPERATION_FAILED`: the client family check, a statement, or a
     ///   child build that `source` did not run; nothing committed, or the
     ///   `COMMIT` reply was lost. The release line refusal of
-    ///   [`PostgresBroker::pause_workflow`] (`ReleaseLineAdvanced`,
+    ///   [`PostgresBroker::pause_workflow`] (`ReleaseLineNewer`,
+    ///   `ReleaseLineSuperseded`,
     ///   `ReleaseLineNotYetAdvanced`, or `HR001`/`55H02` when the line read
     ///   failed): nothing committed.
     /// - `STORED_DATA_INVALID`: an owed child met a value that does not

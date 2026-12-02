@@ -612,7 +612,8 @@ impl DatabaseOperationError {
             | BrokerError::Statement(_)
             | BrokerError::PoolSettings(_)
             | BrokerError::RowDecode(_)
-            | BrokerError::ReleaseLineAdvanced { .. }
+            | BrokerError::ReleaseLineNewer { .. }
+            | BrokerError::ReleaseLineSuperseded { .. }
             | BrokerError::ReleaseLineNotYetAdvanced { .. }
             | BrokerError::ReleaseLineChanged
             | BrokerError::ProcessRuntime(_) => Self::schema_init_failed(error),
@@ -817,7 +818,8 @@ impl DatabaseOperationError {
             | BrokerError::RowDecode(_)
             | BrokerError::ReleaseLineChanged
             | BrokerError::ProcessRuntime(_) => Self::enqueue_failed(task_name, error),
-            BrokerError::ReleaseLineAdvanced { .. }
+            BrokerError::ReleaseLineNewer { .. }
+            | BrokerError::ReleaseLineSuperseded { .. }
             | BrokerError::ReleaseLine(_)
             | BrokerError::ReleaseLineNotYetAdvanced { .. }
             | BrokerError::ReleaseLineMigrationFailed(_) => {
@@ -1488,9 +1490,9 @@ mod tests {
         ));
         let missing_function = DatabaseOperationError::enqueue_error(
             "task",
-            BrokerError::ReleaseLineAdvanced {
-                past: PastLine::Superseded { to_line: line(4) },
+            BrokerError::ReleaseLineSuperseded {
                 own_line: line(3),
+                to_line: line(4),
                 cause: Box::new(crate::db::StatementFailure::NotSent {
                     statement: "horsies_enqueue_task",
                     cause: crate::db::NotSentCause::ConnectionClosed,
@@ -1674,9 +1676,9 @@ mod tests {
                 true,
             ),
             (
-                BrokerError::ReleaseLineAdvanced {
-                    past: PastLine::Superseded { to_line: line(4) },
+                BrokerError::ReleaseLineSuperseded {
                     own_line: line(3),
+                    to_line: line(4),
                     cause: fence_failure(),
                 },
                 false,

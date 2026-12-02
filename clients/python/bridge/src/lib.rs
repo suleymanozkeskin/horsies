@@ -377,6 +377,8 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<operations::send_in::SendInLineNewer>()?;
     module.add_class::<operations::send_in::SendInLineSuperseded>()?;
     module.add_class::<operations::send_in::SendInLineNotYetAdvanced>()?;
+    module.add_class::<operations::send_in::SendInLineMigrationFailed>()?;
+    module.add_class::<operations::rerun_in::RerunInLineMigrationFailed>()?;
     module.add_class::<operations::send_in::SendInOtherInstallation>()?;
     module.add_class::<operations::send_in::SendInSchemaMissing>()?;
     module.add_class::<operations::send_in::SendInLineNotRead>()?;

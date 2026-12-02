@@ -173,6 +173,7 @@ Answer rows: one row per recorded refusal and per key replay, about 200 bytes pl
 | `ReleaseLineNewer { stored, own_line, seen }` | The database is at a release line above this build's | Usable, nothing written (`seen: FenceAnswered`); aborted (`seen: MissingFunction`) |
 | `ReleaseLineSuperseded { own_line, to_line, seen }` | An advance away from this build's line is migrating | Usable, nothing written (`seen: FenceAnswered`); aborted (`seen: MissingFunction`) |
 | `ReleaseLineNotYetAdvanced { stored, own_line }` | The database does not admit this build's line yet. Retry after the line settles | Usable, nothing written |
+| `ReleaseLineMigrationFailed { failed }` | An advance from a line below this build's line migrates, and the stored line records a migration of it that failed for good. The statement of the rerun returns the record with its refusal, in the caller's snapshot, so the call reads nothing more. Not retryable: fix the cause, then run `horsies upgrade` with a build of the target line | Usable, nothing written |
 | `TransactionOnOtherDatabase { database, expected, found }` | The transaction runs on a horsies database of another installation | Usable, nothing written |
 | `Refused { command_id, refusal }` | The statements refused the rerun (`RerunRefused`) | Usable; the answer is written, except for `RetentionClassNotRegistered` |
 | `ClientFamilyMismatch { stored, own }` | The database records another client family, or none | Usable, nothing written |

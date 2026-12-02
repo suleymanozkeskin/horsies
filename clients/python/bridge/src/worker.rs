@@ -450,7 +450,7 @@ mod tests {
     }
 
     /// A stop exits 0; a failure after the start exits 1, the line that
-    /// moved back included.
+    /// moved back and the recorded failure of the advance to it included.
     #[test]
     fn a_stop_and_a_failure_carry_the_core_exit_code() {
         match outcome_of(WorkerRunEnd::Stopped) {
@@ -466,6 +466,19 @@ mod tests {
         }) {
             RunOutcome::Failed(failed) => {
                 assert_eq!(failed.cause, "RELEASE_LINE_NOT_YET_ADVANCED");
+                assert_eq!(failed.exit_code, 1);
+            }
+            RunOutcome::Stopped(_)
+            | RunOutcome::BootFailed(_)
+            | RunOutcome::Superseded(_)
+            | RunOutcome::Interrupted(_) => panic!("a failure is WorkerFailed"),
+        }
+        match outcome_of(WorkerRunEnd::Failed {
+            cause: WorkerFailCause::ReleaseLineMigrationFailed,
+            message: "the advance migration failed".to_owned(),
+        }) {
+            RunOutcome::Failed(failed) => {
+                assert_eq!(failed.cause, "RELEASE_LINE_MIGRATION_FAILED");
                 assert_eq!(failed.exit_code, 1);
             }
             RunOutcome::Stopped(_)

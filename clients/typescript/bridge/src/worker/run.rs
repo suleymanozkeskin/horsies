@@ -419,6 +419,7 @@ pub enum WorkerFailCauseName {
     BaselineOverLimit,
     ClaimFailed,
     ReleaseLineNotYetAdvanced,
+    ReleaseLineMigrationFailed,
 }
 
 /// Why a running worker was superseded, as the core names it.
@@ -449,6 +450,7 @@ impl WorkerFailCauseName {
             WorkerFailCause::BaselineOverLimit => Self::BaselineOverLimit,
             WorkerFailCause::ClaimFailed => Self::ClaimFailed,
             WorkerFailCause::ReleaseLineNotYetAdvanced => Self::ReleaseLineNotYetAdvanced,
+            WorkerFailCause::ReleaseLineMigrationFailed => Self::ReleaseLineMigrationFailed,
         }
     }
 }

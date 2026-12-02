@@ -692,11 +692,18 @@ usable, and a commit records every refusal but `retentionClassNotRegistered`.
 `seatRelayFull` has a `RerunInErrorCode`, `transactionAfter` and `retry`):
 `appDatabaseNotDeclared`, `transactionNotUsable`, `handleConnectFailed`,
 `releaseLineNewer`, `releaseLineSuperseded`, `releaseLineNotYetAdvanced`,
-`transactionOnOtherDatabase`, `refused`, `clientFamilyMismatch`,
+`releaseLineMigrationFailed`, `transactionOnOtherDatabase`, `refused`, `clientFamilyMismatch`,
 `unknownStoredFamily`, `idempotencyKeyRefused`, `retryCodeNotDeclared`,
 `taskNotRegistered`, `horsiesSchemaMissing`, `releaseLineNotRead`,
 `statementFailed`, `rowRefused`. Commit only when `transactionAfter` is
 `UNCHANGED`, `USABLE_NOTHING_WRITTEN` or `USABLE_ANSWER_WRITTEN`.
+
+`releaseLineMigrationFailed` (`RELEASE_LINE_MIGRATION_FAILED`) replaces
+`releaseLineNotYetAdvanced` when the stored line records an advance migration
+that failed for good. It has `fromLine`, `toLine`, `ownLine`, `version`
+(`bigint`), `sqlstate`, `failure` and `failedAt`. Nothing was written, and
+`retry` is `NEVER`: fix the cause, then run `horsies upgrade` with a build of
+`toLine`.
 
 - In a `SHARED_THREAD` body the rerun goes through the seat relay; the
   caller's transaction stays in the isolate.

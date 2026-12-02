@@ -796,7 +796,9 @@ async fn rerun_with_audit(
 - `RerunInError<E, RerunCommandId>`: `AppDatabaseNotDeclared`,
   `HandleConnectFailed`, `ValidationFailed` (the command id could not be
   minted), `ReleaseLineNewer`,
-  `ReleaseLineSuperseded`, `ReleaseLineNotYetAdvanced`, `TransactionOnOtherDatabase`, `Refused {
+  `ReleaseLineSuperseded`, `ReleaseLineNotYetAdvanced`, `ReleaseLineMigrationFailed { failed }`
+  (an advance from a line below this build's line recorded a failed
+  migration; the refusing statement answers it; not retryable), `TransactionOnOtherDatabase`, `Refused {
   command_id, refusal }` (returned at the call; the transaction is usable),
   `ClientFamilyMismatch`, `UnknownStoredFamily`, `IdempotencyKeyRefused`,
   `RetryCodeNotDeclared`, `TaskNotRegistered`, `HorsiesSchemaMissing`,

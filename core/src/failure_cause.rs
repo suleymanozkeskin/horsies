@@ -272,7 +272,8 @@ impl BrokerError {
             | Self::InstallLock(_)
             | Self::InvalidClaimArgument(_)
             | Self::PoolSettings(_)
-            | Self::ReleaseLineAdvanced { .. }
+            | Self::ReleaseLineNewer { .. }
+            | Self::ReleaseLineSuperseded { .. }
             | Self::ReleaseLine(_)
             | Self::ReleaseLineChanged
             | Self::ReleaseLineNotYetAdvanced { .. }

@@ -1042,7 +1042,7 @@ pub(crate) async fn refused_with_record_on_pool(
 /// the line `own` of the refused process, when the stored line migrates and
 /// `from` is below `own`. A process of `from` is superseded and a process
 /// below it is refused as newer, so neither reads a record. Pure.
-fn migrating_advance_of(
+pub(crate) fn migrating_advance_of(
     refusal: &ReleaseLineRefusal,
 ) -> Option<(ReleaseLine, ReleaseLine, ReleaseLine)> {
     match refusal {

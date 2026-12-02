@@ -91,6 +91,17 @@ export type SendInErrorDetail =
       readonly seen: LineAdvanceSeenRecord;
     }
   | { readonly kind: "releaseLineNotYetAdvanced"; readonly stored: ReleaseLineStageRecord; readonly ownLine: number }
+  /** An advance from a line below this build's line stopped: the stored line records a migration of it that failed for good. `failedAt` is the core's text of a UTC instant. */
+  | {
+      readonly kind: "releaseLineMigrationFailed";
+      readonly fromLine: number;
+      readonly toLine: number;
+      readonly ownLine: number;
+      readonly version: bigint;
+      readonly sqlstate: string;
+      readonly failure: string;
+      readonly failedAt: string;
+    }
   | {
       readonly kind: "transactionOnOtherDatabase";
       readonly database: string;

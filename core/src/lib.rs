@@ -89,11 +89,11 @@ pub use crate::broker::{
     WorkerStateSnapshot, WorkflowRow, WorkflowTaskRow, MIGRATIONS_TABLE, WORKER_PING_CHANNEL,
 };
 pub use crate::broker::{PoolProfile, PoolSettingsError, RowDecodeError};
-// The release line of a build and of a database (`BrokerError::ReleaseLineAdvanced`,
-// `BrokerError::ReleaseLine`).
+// The release line of a build and of a database (`BrokerError::ReleaseLineNewer`,
+// `BrokerError::ReleaseLineSuperseded`, `BrokerError::ReleaseLine`).
 pub use crate::broker::release_line::{
     upgrade_connect_failed_report, upgrade_report, withdraw_report, AdvanceRequester, AdvanceState,
-    AdvanceWithdrawn, LineStage, LivenessLock, PastLine, ReleaseLine, ReleaseLineMigrationFailed,
+    AdvanceWithdrawn, LineStage, LivenessLock, ReleaseLine, ReleaseLineMigrationFailed,
     ReleaseLineRefusal, StoredLine, UpgradeCancel, UpgradeError, UpgradeOutcome, UpgradeReport,
     WaitedRecord, WaitedWorker, WithdrawError, WorkerListReach, RELEASE_LINE,
 };

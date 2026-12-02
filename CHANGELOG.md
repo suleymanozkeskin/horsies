@@ -126,8 +126,13 @@ and there is no migration contract between pre-1.0 versions.
   are removed. Rust variants `ReleaseLineNewer` and `ReleaseLineSuperseded`
   on `TaskSendError`, `TaskSendInError`, `RerunInError`,
   `WorkflowStartError` and `DatabaseOperationError`. TypeScript error kinds
-  `releaseLineNewer` and `releaseLineSuperseded`. Breaking: an exhaustive
-  `match` or `switch` on these types needs the new arms.
+  `releaseLineNewer` and `releaseLineSuperseded`. In the core crate
+  (`horsies-core`), the variant `ReleaseLineAdvanced` of `BrokerError`,
+  `RerunError`, `ScheduleFireError` and `CallerStatementFailure` is split
+  the same way: `ReleaseLineNewer` carries `stored` (the stored stage) and
+  `own_line`, and `ReleaseLineSuperseded` carries `own_line` and `to_line`;
+  the field `past` is removed. Breaking: an exhaustive `match` or `switch`
+  on these types needs the new arms.
 
 - **Breaking: the lease of a child that holds a run is the run lease
   (Python, Rust, TypeScript).** The names change: `ClaimLease` is
@@ -230,8 +235,40 @@ and there is no migration contract between pre-1.0 versions.
   `WorkerBootCause::ReleaseLineMigrationFailed`; in the core,
   `BrokerError::ReleaseLineMigrationFailed` and the struct
   `ReleaseLineMigrationFailed`. A send or a rerun in the caller's
-  transaction and the line watch of a running worker do not change: they
-  stay `RELEASE_LINE_NOT_YET_ADVANCED`.
+  transaction that the write fence refuses as not yet advanced, while an
+  advance from a line below this build's line migrates, returns the record
+  in the same statement and the same snapshot as the stage: `horsies_send_in`,
+  `horsies_rerun_in_read`, `horsies_rerun_in` and `horsies_rerun_in_refusal`
+  have the four new columns `migration_failed_at`, `migration_failed_version`,
+  `migration_failed_sqlstate` and `migration_failure`. The call reads
+  nothing more, opens no second connection and takes no second lock, and
+  gives `RELEASE_LINE_MIGRATION_FAILED`; the statement wrote nothing, and
+  the transaction stays usable. New classes: `TaskSendInReleaseLineMigrationFailed`
+  and `RerunInReleaseLineMigrationFailed` (Python), the TypeScript kind
+  `releaseLineMigrationFailed` of the send-in and rerun-in errors, and the
+  Rust variants `ReleaseLineMigrationFailed` of `TaskSendInError` and
+  `RerunInError`, with the code `RELEASE_LINE_MIGRATION_FAILED` in
+  `TaskSendInErrorCode` and `RerunInErrorCode`. The line watch of a running
+  worker that reads its line as not yet advanced reads the record too: the
+  worker drains and fails with the new cause `RELEASE_LINE_MIGRATION_FAILED`
+  (`WorkerFailCause::ReleaseLineMigrationFailed`), exit 1.
+
+- **Release line: a refusal of a send or a rerun in the caller's
+  transaction names the stage that the write fence answered from (core).**
+  `horsies_send_in`, `horsies_rerun_in_read`, `horsies_rerun_in` and
+  `horsies_rerun_in_refusal` read the stored line from the snapshot of the
+  caller's transaction. In a `REPEATABLE READ` or `SERIALIZABLE`
+  transaction whose snapshot is older than a transition, the refusal named
+  the stage before the transition: for example the refusal of the fence
+  for a migrating advance named the stage `ADVANCE_REQUESTED`. Now each
+  function reads the stage from `horsies_release_line_fence_stage()`, whose
+  body the transitions replace together with the body of the fence, under
+  ACCESS EXCLUSIVE on `horsies_release_line`. The new internal function
+  `horsies_release_line_fence_migrating(p_from_line, p_to_line)` builds both
+  bodies for a migrating advance; `horsies_begin_line_migration` calls it.
+  Migrations 1012, 1019, 1021 and 1024 change in place. A refusal of
+  `RELEASE_LINE_NEWER` whose stage is not above the line of this build is
+  refused as a row that does not fit the statement.
 - **Observability: a run stopped for a lost claim has its own replace
   reason and span end (core, Python, Rust, TypeScript).** When a worker
   loses the claim of a running attempt, it stops the run. The replace of
@@ -804,9 +841,11 @@ and there is no migration contract between pre-1.0 versions.
   `migration_failed_sqlstate`, `migration_failure`); while it is recorded,
   no worker tries the advance again (the start is refused as
   `RELEASE_LINE_MIGRATION_FAILED`, exit 1), `horsies upgrade` still tries it,
-  and its settle clears the record. Migration 1024 adds the five columns,
-  the CHECK `horsies_release_line_advance_records` (`NOT VALID`) and the
-  functions `horsies_release_line_records`,
+  and its settle clears the record. Migration 1012 creates the four failure columns with
+  the table `horsies_release_line`, with the CHECK
+  `horsies_release_line_failure_record`. Migration 1024 adds the column
+  `holder_free_seen_at`, the CHECK `horsies_release_line_advance_records`
+  (`NOT VALID`) and the functions `horsies_release_line_records`,
   `horsies_withdraw_abandoned_line_advance` and
   `horsies_record_line_migration_failure`, and replaces
   `horsies_request_line_advance`, `horsies_begin_line_migration`,
