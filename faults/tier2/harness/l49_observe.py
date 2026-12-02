@@ -1,7 +1,8 @@
 """Observation helpers of fault row L49: span-ended event reads, per-worker scrape tracking, lifecycle,
-and the record of each held end that was not stored once.
+the parent memory log of each worker, and the record of each held end that was not stored once.
 
-Every function here is pure except ``read_span_ended_events`` (one file read).
+Every function here is pure except ``read_span_ended_events`` and ``read_parent_memory_log`` (one
+file read each).
 """
 
 from __future__ import annotations
@@ -15,16 +16,28 @@ from pathlib import Path
 from typing import Final, cast
 
 from faults.tier1.harness.docker_ctl import ContainerState
+from faults.tier2.app.l49_parent_memory import (
+    HEAP_COUNTER_MALLINFO2,
+    HEAP_COUNTER_UNAVAILABLE,
+    LINE_KIND_SAMPLE,
+    LINE_KIND_START,
+    LINE_KIND_STOPPED,
+)
 from faults.tier2.harness.verdicts import (
     ChildRssSlope,
+    HeapInUseNotCounted,
     L49Drain,
     L49FinalSample,
     L49FinalSampleMissing,
     L49OutageNotSampled,
     L49OutageSamples,
-    ParentRssAtPoint,
-    ParentRssPoint,
-    ParentRssPointNotSampled,
+    L49ParentMemory,
+    ParentMemoryAtPoint,
+    ParentMemoryNotSampled,
+    ParentMemoryPoint,
+    ParentMemoryPointNotSampled,
+    ParentMemoryPoints,
+    ParentMemorySource,
     RssSlope,
     RssSlopeNotComputable,
     WorkerLifecycle,
@@ -166,52 +179,8 @@ def worker_lifecycle(
     return WorkerLifecycle.EXITED_OR_RESTARTED
 
 
-# A process RSS line of ``/proc/<pid>/status``: ``VmRSS:  123456 kB``.
-PROC_STATUS_VMRSS_KEY: Final = 'VmRSS:'
-PROC_STATUS_KIB_UNIT: Final = 'kB'
-BYTES_PER_KIB: Final = 1_024
 # PID 1 of a worker container is docker-init (``init: true``); the worker parent is never it.
 INIT_PID: Final = 1
-
-
-@dataclass(frozen=True, slots=True)
-class ParentRssRead:
-    """One reading of the parent process RSS of a worker."""
-
-    rss_bytes: int
-
-
-@dataclass(frozen=True, slots=True)
-class ParentRssReadFailed:
-    """The reading failed: the scrape (gauge source), or the exec or the parse (``VmRSS`` source)."""
-
-    cause: str
-
-
-ParentRssReading = ParentRssRead | ParentRssReadFailed
-
-
-def parent_rss_from_gauge(snap: L49WorkerMetricsSnapshot | None) -> ParentRssReading:
-    """The parent RSS gauge of one scrape; a failed scrape is a failed reading. Pure."""
-    if snap is None:
-        return ParentRssReadFailed(cause='metrics scrape failed')
-    return ParentRssRead(rss_bytes=snap.parent_rss_bytes)
-
-
-def parse_proc_status_vmrss(text: str) -> ParentRssReading:
-    """Parse the ``VmRSS`` line of a ``/proc/<pid>/status`` text into bytes. Pure.
-
-    A text without the line (a kernel thread, a zombie), or a line in another shape, is a failed
-    reading.
-    """
-    for line in text.splitlines():
-        if not line.startswith(PROC_STATUS_VMRSS_KEY):
-            continue
-        fields = line[len(PROC_STATUS_VMRSS_KEY):].split()
-        if len(fields) != 2 or fields[1] != PROC_STATUS_KIB_UNIT or not fields[0].isdigit():
-            return ParentRssReadFailed(cause=f'VmRSS line not "<n> kB": {line!r}')
-        return ParentRssRead(rss_bytes=int(fields[0]) * BYTES_PER_KIB)
-    return ParentRssReadFailed(cause='no VmRSS line in /proc/<pid>/status')
 
 
 @dataclass(frozen=True, slots=True)
@@ -242,25 +211,19 @@ def worker_parent_pid(reported_parent_pids: Sequence[int]) -> WorkerParentPid | 
 
 @dataclass(slots=True)
 class WorkerSampleTracker:
-    """Accumulates the scrapes and the parent RSS readings of one worker in a short-outage variant.
+    """Accumulates the scrapes of one worker in a short-outage variant.
 
-    ``record_outage`` takes the samples from the fault start to the repoint, ``record_flush`` the
-    samples from the repoint to the end of the flush window. ``None`` is a failed scrape.
-    ``parent_rss_baseline_bytes`` comes from the same source as the readings.
+    ``record_outage`` takes the scrapes from the fault start to the repoint, ``record_flush`` the
+    scrapes from the repoint to the end of the flush window. ``None`` is a failed scrape.
     """
 
     service: str
     baseline: L49WorkerMetricsSnapshot
-    parent_rss_baseline_bytes: int
     count: int = 0
     failures: int = 0
     peak_held_ends: int = 0
     peak_held_bytes: int = 0
     rss_points: list[tuple[int, int]] = field(default_factory=list[tuple[int, int]])
-    outage_parent_rss: list[int] = field(default_factory=list[int])
-    flush_parent_rss: list[int] = field(default_factory=list[int])
-    outage_parent_rss_failures: int = 0
-    flush_parent_rss_failures: int = 0
     drained: bool = False
     last_flush_scrape_ok: bool = False
 
@@ -273,44 +236,14 @@ class WorkerSampleTracker:
         self.peak_held_ends = max(self.peak_held_ends, snap.held_ends)
         self.peak_held_bytes = max(self.peak_held_bytes, snap.held_bytes)
 
-    def record_outage(self, snap: L49WorkerMetricsSnapshot | None, parent_rss: ParentRssReading) -> None:
+    def record_outage(self, snap: L49WorkerMetricsSnapshot | None) -> None:
         self._record_scrape(snap)
-        match parent_rss:
-            case ParentRssRead(rss_bytes=rss_bytes):
-                self.outage_parent_rss.append(rss_bytes)
-            case ParentRssReadFailed():
-                self.outage_parent_rss_failures += 1
 
-    def record_flush(self, snap: L49WorkerMetricsSnapshot | None, parent_rss: ParentRssReading) -> None:
+    def record_flush(self, snap: L49WorkerMetricsSnapshot | None) -> None:
         self._record_scrape(snap)
-        match parent_rss:
-            case ParentRssRead(rss_bytes=rss_bytes):
-                self.flush_parent_rss.append(rss_bytes)
-            case ParentRssReadFailed():
-                self.flush_parent_rss_failures += 1
         self.last_flush_scrape_ok = snap is not None
         if snap is not None and snap.held_ends == 0 and snap.held_bytes == 0:
             self.drained = True
-
-    def _parent_rss_point(self, rss_bytes: int) -> ParentRssPoint:
-        return ParentRssPoint(rss_bytes=rss_bytes, growth_bytes=rss_bytes - self.parent_rss_baseline_bytes)
-
-    def parent_rss_holding(self) -> ParentRssAtPoint:
-        """The last parent RSS reading before the repoint."""
-        if not self.outage_parent_rss:
-            return ParentRssPointNotSampled(read_failures=self.outage_parent_rss_failures)
-        return self._parent_rss_point(self.outage_parent_rss[-1])
-
-    def parent_rss_flush_peak(self) -> ParentRssAtPoint:
-        """The peak parent RSS reading from the repoint to the end of the flush window."""
-        if not self.flush_parent_rss:
-            return ParentRssPointNotSampled(read_failures=self.flush_parent_rss_failures)
-        return self._parent_rss_point(max(self.flush_parent_rss))
-
-    def parent_rss_growth(self) -> int:
-        """The peak of every parent RSS reading over the baseline; 0 when no reading is above it."""
-        peak = max([self.parent_rss_baseline_bytes, *self.outage_parent_rss, *self.flush_parent_rss])
-        return peak - self.parent_rss_baseline_bytes
 
     def child_rss_slope(self) -> ChildRssSlope:
         slope = compute_ols_slope(
@@ -335,12 +268,292 @@ class WorkerSampleTracker:
             count=self.count,
             peak_held_ends=self.peak_held_ends,
             peak_held_bytes=self.peak_held_bytes,
-            parent_rss_growth_bytes=self.parent_rss_growth(),
-            parent_rss_holding=self.parent_rss_holding(),
-            parent_rss_flush_peak=self.parent_rss_flush_peak(),
             child_rss_slope=self.child_rss_slope(),
             drain=self.drain(),
         )
+
+
+@dataclass(frozen=True, slots=True)
+class MemoryReading:
+    """One reading of the worker parent: the wall time of its sample and its bytes."""
+
+    ts_wall: float
+    value_bytes: int
+
+
+@dataclass(frozen=True, slots=True)
+class HeapInUseReadings:
+    """The glibc bytes in use of each sample: the sampler counted them with ``mallinfo2``."""
+
+    readings: tuple[MemoryReading, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class SamplerRunning:
+    """The sampler wrote no stop line in the read."""
+
+
+@dataclass(frozen=True, slots=True)
+class SamplerStopped:
+    """The sampler stopped: its own ``VmRSS`` could not be read, or it reached its sample limit."""
+
+    cause: str
+
+
+@dataclass(frozen=True, slots=True)
+class ParentMemoryLog:
+    """The readings of one worker parent since the start mark of the sub-case, in wall-time order."""
+
+    pid: int
+    vmrss: tuple[MemoryReading, ...]
+    heap_in_use: HeapInUseReadings | HeapInUseNotCounted
+    sampler: SamplerRunning | SamplerStopped
+
+
+@dataclass(frozen=True, slots=True)
+class ParentMemoryLogReadFailed:
+    """The log is missing or unreadable, holds a line of another shape, or holds no sampler start of
+    the worker parent since the start mark."""
+
+    cause: str
+
+
+ParentMemoryLogRead = ParentMemoryLog | ParentMemoryLogReadFailed
+
+
+@dataclass(frozen=True, slots=True)
+class _LogLine:
+    kind: str
+    ts_wall: float
+    fields: dict[str, object]
+
+
+def _log_line(line: str) -> _LogLine | str:
+    """One complete line: an object with a string ``kind``, an integer ``pid`` and a number
+    ``ts_wall``; else the cause. ``pid`` is returned in ``fields``. Pure."""
+    try:
+        obj = json.loads(line)
+    except json.JSONDecodeError as exc:
+        return f'not JSON: {exc}'
+    fields = cast(dict[str, object], obj) if isinstance(obj, dict) else None
+    if fields is None:
+        return 'not an object'
+    kind = fields.get('kind')
+    pid = fields.get('pid')
+    ts_wall = fields.get('ts_wall')
+    if not isinstance(kind, str) or not isinstance(pid, int) or not isinstance(ts_wall, (int, float)):
+        return 'no string kind, integer pid and number ts_wall'
+    return _LogLine(kind=kind, ts_wall=float(ts_wall), fields=fields)
+
+
+def _start_counter(fields: dict[str, object]) -> HeapInUseReadings | HeapInUseNotCounted | str:
+    """The heap counter of a start line: readings to fill, not counted, or the cause of a bad line. Pure."""
+    match fields.get('heap_counter'), fields.get('cause'):
+        case (str() as counter, _) if counter == HEAP_COUNTER_MALLINFO2:
+            return HeapInUseReadings(readings=())
+        case (str() as counter, str() as cause) if counter == HEAP_COUNTER_UNAVAILABLE:
+            return HeapInUseNotCounted(cause=cause)
+        case _:
+            return f'start line without a heap_counter of {[HEAP_COUNTER_MALLINFO2, HEAP_COUNTER_UNAVAILABLE]}'
+
+
+def parse_parent_memory_log(text: str, *, pid: int, since_wall: float) -> ParentMemoryLogRead:
+    """Parse the memory log of one worker container; keep the lines of ``pid`` from ``since_wall`` on. Pure.
+
+    Every complete line must be an object with a string ``kind``, an integer ``pid`` and a number
+    ``ts_wall``. The kept lines must start with one start line; a sample line carries an integer
+    ``vmrss_bytes``, and an integer ``heap_in_use_bytes`` exactly when the start line names
+    ``mallinfo2``. The text after the last newline is a line still being written: it is not read.
+    """
+    *complete, _tail = text.split('\n')
+    counter: HeapInUseReadings | HeapInUseNotCounted | None = None
+    vmrss: list[MemoryReading] = []
+    heap: list[MemoryReading] = []
+    sampler: SamplerRunning | SamplerStopped = SamplerRunning()
+    for number, raw in enumerate(complete, start=1):
+        if not raw.strip():
+            continue
+        line = _log_line(raw)
+        if isinstance(line, str):
+            return ParentMemoryLogReadFailed(cause=f'line {number}: {line}')
+        if line.fields['pid'] != pid or line.ts_wall < since_wall:
+            continue
+        match line.kind, counter:
+            case (kind, None) if kind == LINE_KIND_START:
+                start = _start_counter(line.fields)
+                if isinstance(start, str):
+                    return ParentMemoryLogReadFailed(cause=f'line {number}: {start}')
+                counter = start
+            case (kind, _) if kind == LINE_KIND_START:
+                return ParentMemoryLogReadFailed(cause=f'line {number}: a second sampler start of pid {pid}')
+            case (_, None):
+                return ParentMemoryLogReadFailed(cause=f'line {number}: a {line.kind} line before the start line')
+            case (kind, _) if kind == LINE_KIND_STOPPED:
+                sampler = SamplerStopped(cause=str(line.fields.get('cause')))
+            case (kind, HeapInUseReadings()) if kind == LINE_KIND_SAMPLE:
+                rss = line.fields.get('vmrss_bytes')
+                in_use = line.fields.get('heap_in_use_bytes')
+                if not isinstance(rss, int) or not isinstance(in_use, int):
+                    return ParentMemoryLogReadFailed(cause=f'line {number}: sample without integer vmrss_bytes and heap_in_use_bytes')
+                vmrss.append(MemoryReading(ts_wall=line.ts_wall, value_bytes=rss))
+                heap.append(MemoryReading(ts_wall=line.ts_wall, value_bytes=in_use))
+            case (kind, HeapInUseNotCounted()) if kind == LINE_KIND_SAMPLE:
+                rss = line.fields.get('vmrss_bytes')
+                if not isinstance(rss, int) or 'heap_in_use_bytes' in line.fields:
+                    return ParentMemoryLogReadFailed(cause=f'line {number}: sample without integer vmrss_bytes, or with heap bytes the start line did not count')
+                vmrss.append(MemoryReading(ts_wall=line.ts_wall, value_bytes=rss))
+            case _:
+                return ParentMemoryLogReadFailed(cause=f'line {number}: unknown kind {line.kind!r}')
+    match counter:
+        case None:
+            return ParentMemoryLogReadFailed(cause=f'no sampler start of pid {pid} since {since_wall}')
+        case HeapInUseReadings():
+            heap_in_use: HeapInUseReadings | HeapInUseNotCounted = HeapInUseReadings(
+                readings=tuple(sorted(heap, key=_by_wall_time)),
+            )
+        case HeapInUseNotCounted():
+            heap_in_use = counter
+    return ParentMemoryLog(
+        pid=pid,
+        vmrss=tuple(sorted(vmrss, key=_by_wall_time)),
+        heap_in_use=heap_in_use,
+        sampler=sampler,
+    )
+
+
+def _by_wall_time(reading: MemoryReading) -> float:
+    return reading.ts_wall
+
+
+def read_parent_memory_log(path: Path, *, pid: int, since_wall: float) -> ParentMemoryLogRead:
+    """Read and parse the memory log of one worker container."""
+    try:
+        text = path.read_text(encoding='utf-8')
+    except (OSError, UnicodeDecodeError) as exc:
+        return ParentMemoryLogReadFailed(cause=f'{path}: {type(exc).__name__}: {exc}')
+    return parse_parent_memory_log(text, pid=pid, since_wall=since_wall)
+
+
+@dataclass(frozen=True, slots=True)
+class L49WindowMarks:
+    """The wall times (``time.time()``; the containers share the clock of the host) that cut the parent
+    memory readings of one short-outage sub-case into its points.
+
+    ``baseline_wall``: every seat busy, no end held. ``repoint_wall``: just before the worker
+    proxies are repointed. ``flush_end_wall``: the end of the flush window. ``post_drain_wall``:
+    every held end and every remaining task completed.
+    """
+
+    baseline_wall: float
+    repoint_wall: float
+    flush_end_wall: float
+    post_drain_wall: float
+
+
+def _point(reading: MemoryReading, baseline_bytes: int) -> ParentMemoryPoint:
+    return ParentMemoryPoint(value_bytes=reading.value_bytes, growth_bytes=reading.value_bytes - baseline_bytes)
+
+
+def memory_points(readings: Sequence[MemoryReading], marks: L49WindowMarks) -> ParentMemoryPoints | ParentMemoryNotSampled:
+    """The baseline and the named points of one series of readings in wall-time order. Pure.
+
+    Baseline: the last reading at or before ``baseline_wall``. Holding: the last reading after the
+    baseline mark and before ``repoint_wall``. Flush peak: the largest reading from ``repoint_wall``
+    to ``flush_end_wall``. Post drain: the first reading at or after ``post_drain_wall``.
+    """
+    before_baseline = [r for r in readings if r.ts_wall <= marks.baseline_wall]
+    if not before_baseline:
+        return ParentMemoryNotSampled(cause='no reading of the worker parent before the baseline mark')
+    baseline_bytes = before_baseline[-1].value_bytes
+    holding = [r for r in readings if marks.baseline_wall < r.ts_wall < marks.repoint_wall]
+    flush = [r for r in readings if marks.repoint_wall <= r.ts_wall <= marks.flush_end_wall]
+    after_drain = [r for r in readings if r.ts_wall >= marks.post_drain_wall]
+    holding_point: ParentMemoryAtPoint = (
+        _point(holding[-1], baseline_bytes) if holding else ParentMemoryPointNotSampled()
+    )
+    flush_point: ParentMemoryAtPoint = (
+        _point(max(flush, key=_by_value), baseline_bytes) if flush else ParentMemoryPointNotSampled()
+    )
+    post_drain_point: ParentMemoryAtPoint = (
+        _point(after_drain[0], baseline_bytes) if after_drain else ParentMemoryPointNotSampled()
+    )
+    return ParentMemoryPoints(
+        baseline_bytes=baseline_bytes,
+        holding=holding_point,
+        flush_peak=flush_point,
+        post_drain=post_drain_point,
+    )
+
+
+def _by_value(reading: MemoryReading) -> int:
+    return reading.value_bytes
+
+
+def claimed_parent_memory(
+    log: ParentMemoryLogRead,
+    source: ParentMemorySource,
+    marks: L49WindowMarks,
+) -> L49ParentMemory:
+    """The parent memory that the claims of the profile read: ``VmRSS`` or the glibc bytes in use. Pure."""
+    match log:
+        case ParentMemoryLogReadFailed(cause=cause):
+            return ParentMemoryNotSampled(cause=cause)
+        case ParentMemoryLog(vmrss=vmrss, heap_in_use=heap_in_use):
+            match source:
+                case ParentMemorySource.PROC_STATUS_VMRSS:
+                    return memory_points(vmrss, marks)
+                case ParentMemorySource.GLIBC_HEAP_IN_USE:
+                    match heap_in_use:
+                        case HeapInUseReadings(readings=readings):
+                            return memory_points(readings, marks)
+                        case HeapInUseNotCounted():
+                            return heap_in_use
+
+
+def _points_diag(points: ParentMemoryPoints | ParentMemoryNotSampled | HeapInUseNotCounted) -> dict[str, object]:
+    match points:
+        case ParentMemoryPoints(baseline_bytes=baseline_bytes):
+            return {
+                'baseline_bytes': baseline_bytes,
+                **{
+                    name: (point.growth_bytes if isinstance(point, ParentMemoryPoint) else 'not_sampled')
+                    for name, point in (
+                        ('holding_growth', points.holding),
+                        ('flush_peak_growth', points.flush_peak),
+                        ('post_drain_growth', points.post_drain),
+                    )
+                },
+            }
+        case ParentMemoryNotSampled(cause=cause):
+            return {'not_sampled': cause}
+        case HeapInUseNotCounted(cause=cause):
+            return {'not_counted': cause}
+
+
+def parent_memory_diag(log: ParentMemoryLogRead, marks: L49WindowMarks) -> dict[str, object]:
+    """The ``report.json`` entry of one worker's parent memory: both series at every point. Pure."""
+    match log:
+        case ParentMemoryLogReadFailed(cause=cause):
+            return {'read': 'failed', 'cause': cause}
+        case ParentMemoryLog(pid=pid, vmrss=vmrss, heap_in_use=heap_in_use, sampler=sampler):
+            match heap_in_use:
+                case HeapInUseReadings(readings=readings):
+                    heap_diag = _points_diag(memory_points(readings, marks))
+                case HeapInUseNotCounted():
+                    heap_diag = _points_diag(heap_in_use)
+            match sampler:
+                case SamplerRunning():
+                    sampler_diag = 'running'
+                case SamplerStopped(cause=stop_cause):
+                    sampler_diag = f'stopped: {stop_cause}'
+            return {
+                'read': 'ok',
+                'pid': pid,
+                'samples': len(vmrss),
+                'sampler': sampler_diag,
+                'vmrss': _points_diag(memory_points(vmrss, marks)),
+                'glibc_heap_in_use': heap_diag,
+            }
 
 
 def final_sample(

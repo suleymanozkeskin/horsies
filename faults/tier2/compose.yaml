@@ -222,6 +222,7 @@ services:
       FAULT_SESSION_DB_URL: postgresql://horsies:horsies@toxiproxy:15434/horsies_faults?application_name=fault_l49_w1_session
       FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_l49_w1_direct
       FAULT_SHARED_DIR: /fault-shared
+      FAULT_L49_PARENT_MEMORY_SAMPLER: "1"
     volumes:
       - fault_shared:/fault-shared
     command:
@@ -246,6 +247,7 @@ services:
       FAULT_SESSION_DB_URL: postgresql://horsies:horsies@toxiproxy:15434/horsies_faults?application_name=fault_l49_w2_session
       FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_l49_w2_direct
       FAULT_SHARED_DIR: /fault-shared
+      FAULT_L49_PARENT_MEMORY_SAMPLER: "1"
     volumes:
       - fault_shared:/fault-shared
     command:
@@ -270,6 +272,7 @@ services:
       FAULT_SESSION_DB_URL: postgresql://horsies:horsies@toxiproxy:15434/horsies_faults?application_name=fault_l49_w3_session
       FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_l49_w3_direct
       FAULT_SHARED_DIR: /fault-shared
+      FAULT_L49_PARENT_MEMORY_SAMPLER: "1"
     volumes:
       - fault_shared:/fault-shared
     command:
@@ -294,6 +297,7 @@ services:
       FAULT_SESSION_DB_URL: postgresql://horsies:horsies@toxiproxy:15434/horsies_faults?application_name=fault_l49_w4_session
       FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_l49_w4_direct
       FAULT_SHARED_DIR: /fault-shared
+      FAULT_L49_PARENT_MEMORY_SAMPLER: "1"
     volumes:
       - fault_shared:/fault-shared
     command:

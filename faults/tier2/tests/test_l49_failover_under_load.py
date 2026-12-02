@@ -2,14 +2,16 @@
 
 Covers four independent sub-case rows under ``task-end-survives-outage/failover-under-load``:
 1. ``L49-bytes-fill`` (variant a): 4 MiB (fast) / 32 MiB (default) results; bytes fill first;
-   the claim gate closes at 8 held ends per worker (free budget below one share); parent RSS
-   growth <= M + 16 x 256 KiB + flusher bound x 8 MiB; fused batches <= 64 rows and <= 8 MiB
-   (except one row); queue_full == 0; held count back to 0; no end given up at its span end
+   the claim gate closes at 8 held ends per worker (free budget below one share); the memory of
+   each worker parent within its holding, flush and post-drain bounds (``VmRSS`` on
+   default-bounds, glibc bytes in use on fast; ``derive_l49_parent_memory_bounds``); fused
+   batches <= 64 rows and <= 8 MiB (except one row); queue_full == 0; held count back to 0; no
+   end given up at its span end
    (``horsies_finalize_span_ended_total`` unchanged per worker); each held result stored once by
    the worker. The child RSS slope over the held count is diagnostics only: the child reads its
    RSS when it builds the frame of an end, while that result is alive.
 2. ``L49-count-fill`` (variant b): 64 KiB results; the count fills first (16 held ends per
-   worker); the same RSS, batch cap, queue_full, span-end and durability claims.
+   worker); the same parent memory, batch cap, queue_full, span-end and durability claims.
 3. ``L49-above-budget`` (variant c): 40 MiB (fast) / 300 MiB (default) results (> M) with all 64
    seats busy (1 oversized + 15 small per worker). Each oversized end's single send is proven
    to end inside the outage (its span-ended event, or its ``unheld_ends`` count seen at least
@@ -47,7 +49,6 @@ import http.client
 import json
 import time
 from collections import defaultdict
-from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Final, cast
@@ -58,7 +59,7 @@ import pytest
 
 from horsies import Execution, Horsies, Ok, Result, Succeeded, TaskError, TaskRuntime, is_ok
 
-from faults.tier1.harness.docker_ctl import DOCKER_PROBE_ERRORS, ContainerState
+from faults.tier1.harness.docker_ctl import ContainerState
 from faults.tier1.harness.invariants import ExitExpectation
 from faults.tier1.harness.metrics import WorkerMetricsClient
 from faults.tier1.harness.public_api import (
@@ -71,9 +72,11 @@ from faults.tier1.harness.verdicts import attempt_recorded_by_kind
 from faults.tier2.app.l49_profile import (
     L49_DEFAULT_HOLD_TIMEOUT_S,
     L49_ECHO_TASK_TIMEOUT_MS,
+    L49_PARENT_MEMORY_LOG_PREFIX,
     L49_PAYLOAD_TASK_TIMEOUT_MS,
     L49_SEATS_PER_WORKER,
     L49_WORKER_COUNT,
+    l49_parent_memory_log_name,
 )
 from faults.tier2.app.l49_worker_instance import (
     EVENTS_DIR_NAME,
@@ -82,9 +85,10 @@ from faults.tier2.app.l49_worker_instance import (
 )
 from faults.tier2.harness.l49_observe import (
     HeldEndRead,
-    ParentRssRead,
-    ParentRssReadFailed,
-    ParentRssReading,
+    L49WindowMarks,
+    ParentMemoryLog,
+    ParentMemoryLogRead,
+    ParentMemoryLogReadFailed,
     SpanEventsPoller,
     SpanEventsRead,
     SpanEventsReadFailed,
@@ -92,11 +96,12 @@ from faults.tier2.harness.l49_observe import (
     WorkerParentPidNotProven,
     WorkerSampleTracker,
     attempt_recorder,
+    claimed_parent_memory,
     final_sample,
     lost_held_end_entry,
     lost_held_ends,
-    parent_rss_from_gauge,
-    parse_proc_status_vmrss,
+    parent_memory_diag,
+    read_parent_memory_log,
     read_span_ended_events,
     worker_lifecycle,
     worker_parent_pid,
@@ -112,7 +117,6 @@ from faults.tier2.harness.replication import (
 from faults.tier2.harness.verdicts import (
     L49_BYTES_VARIANT_ENDS_PER_WORKER,
     L49AboveBudgetObservation,
-    L49Bounds,
     L49FailoverFacts,
     L49OversizedEnd,
     L49PastSpanObservation,
@@ -121,7 +125,6 @@ from faults.tier2.harness.verdicts import (
     L49WorkerEnd,
     L49WorkerObservation,
     OversizedSendProof,
-    ParentRssSource,
     WireTapSummary,
     WorkerLifecycle,
     decide_l49_above_budget_verdict,
@@ -129,6 +132,8 @@ from faults.tier2.harness.verdicts import (
     decide_l49_short_failover_verdict,
     derive_l49_bounds,
     is_primary_fence_intact,
+    l49_parent_memory_bounds,
+    l49_variant_shape,
     l49_worker_memory_limit_bytes,
     prove_oversized_send,
 )
@@ -186,7 +191,9 @@ WARMUP_TASK_TIMEOUT_S: Final = 30.0
 SEATS_FILL_TIMEOUT_S: Final = 60.0
 SEATS_FILL_POLL_S: Final = 0.1
 METRICS_TIMEOUT_S: Final = 2.0
-PARENT_RSS_READ_TIMEOUT_S: Final = 2.0
+# After the post-drain mark, the wait for a reading of every worker parent: 20 sample intervals.
+PARENT_MEMORY_POST_DRAIN_WAIT_S: Final = 2.0
+PARENT_MEMORY_POLL_S: Final = 0.1
 FINAL_SCRAPE_ATTEMPTS: Final = 3
 SAMPLE_POLL_S: Final = 0.2
 FLUSH_POLL_S: Final = 0.1
@@ -279,57 +286,10 @@ def _scrape_worker_metrics(svc: str) -> L49WorkerMetricsSnapshot | None:
         return None
 
 
-@dataclass(frozen=True, slots=True)
-class _GaugeParentRss:
-    """The parent RSS of each sample is the worker's own gauge in its scrape."""
-
-
-@dataclass(frozen=True, slots=True)
-class _ProcParentRss:
-    """The parent RSS of each sample is ``VmRSS`` of ``/proc/<pid>/status`` in the worker container."""
-
-    pid: int
-
-
-_ParentRssReader = _GaugeParentRss | _ProcParentRss
-
-
-def _read_parent_vmrss(tier2_env: Tier2FaultEnv, svc: str, pid: int) -> ParentRssReading:
-    """One ``docker exec`` read of ``/proc/<pid>/status`` in the worker container."""
-    try:
-        exit_code, stdout, stderr = tier2_env.docker.exec_run_split(
-            svc,
-            ['cat', f'/proc/{pid}/status'],
-            timeout=PARENT_RSS_READ_TIMEOUT_S,
-        )
-    except DOCKER_PROBE_ERRORS as exc:
-        return ParentRssReadFailed(cause=f'{svc}: docker exec: {type(exc).__name__}: {exc}')
-    if exit_code != 0:
-        return ParentRssReadFailed(cause=f'{svc}: cat /proc/{pid}/status exited {exit_code}: {stderr.strip()}')
-    return parse_proc_status_vmrss(stdout)
-
-
-async def _sample_worker(
-    tier2_env: Tier2FaultEnv,
-    svc: str,
-    reader: _ParentRssReader,
-) -> tuple[L49WorkerMetricsSnapshot | None, ParentRssReading]:
-    """One scrape of the worker and one parent RSS reading from the source of its reader."""
-    snap = await asyncio.to_thread(_scrape_worker_metrics, svc)
-    match reader:
-        case _GaugeParentRss():
-            return snap, parent_rss_from_gauge(snap)
-        case _ProcParentRss(pid=pid):
-            return snap, await asyncio.to_thread(_read_parent_vmrss, tier2_env, svc, pid)
-
-
-async def _sample_workers(
-    tier2_env: Tier2FaultEnv,
-    readers: dict[str, _ParentRssReader],
-) -> list[tuple[str, tuple[L49WorkerMetricsSnapshot | None, ParentRssReading]]]:
-    """One sample of every worker, the workers at once."""
-    samples = await asyncio.gather(*(_sample_worker(tier2_env, svc, readers[svc]) for svc in L49_WORKER_SERVICES))
-    return list(zip(L49_WORKER_SERVICES, samples, strict=True))
+async def _sample_workers() -> list[tuple[str, L49WorkerMetricsSnapshot | None]]:
+    """One scrape of every worker, the workers at once."""
+    snaps = await asyncio.gather(*(asyncio.to_thread(_scrape_worker_metrics, svc) for svc in L49_WORKER_SERVICES))
+    return list(zip(L49_WORKER_SERVICES, snaps, strict=True))
 
 
 def _reported_parent_pids(tier2_env: Tier2FaultEnv, run_id: str, items: list[tuple[UUID, str, str]]) -> list[int]:
@@ -344,43 +304,80 @@ def _reported_parent_pids(tier2_env: Tier2FaultEnv, run_id: str, items: list[tup
     return reported
 
 
-def _parent_rss_readers(
+def _worker_parent_pids(
     tier2_env: Tier2FaultEnv,
-    source: ParentRssSource,
     run_id: str,
     by_svc: dict[str, list[tuple[UUID, str, str]]],
-) -> dict[str, _ParentRssReader]:
-    """The parent RSS reader of each worker; the ``VmRSS`` source needs one parent PID per worker."""
-    readers: dict[str, _ParentRssReader] = {}
+) -> dict[str, int]:
+    """The parent PID of each worker from the started markers of its tasks; no single PID is a setup error."""
+    pids: dict[str, int] = {}
     for svc in L49_WORKER_SERVICES:
-        match source:
-            case ParentRssSource.WORKER_GAUGE:
-                readers[svc] = _GaugeParentRss()
-            case ParentRssSource.PROC_STATUS_VMRSS:
-                match worker_parent_pid(_reported_parent_pids(tier2_env, run_id, by_svc[svc])):
-                    case WorkerParentPid(pid=pid):
-                        readers[svc] = _ProcParentRss(pid=pid)
-                    case WorkerParentPidNotProven(reported=reported):
-                        raise _PreFaultSetupError(f'{svc}: started tasks reported parent PIDs {list(reported)}')
-    return readers
+        match worker_parent_pid(_reported_parent_pids(tier2_env, run_id, by_svc[svc])):
+            case WorkerParentPid(pid=pid):
+                pids[svc] = pid
+            case WorkerParentPidNotProven(reported=reported):
+                raise _PreFaultSetupError(f'{svc}: started tasks reported parent PIDs {list(reported)}')
+    return pids
 
 
-async def _parent_rss_baseline(
+def _parent_memory_log_path(tier2_env: Tier2FaultEnv, hostname: str) -> Path:
+    return tier2_env.shared_dir / EVENTS_DIR_NAME / l49_parent_memory_log_name(hostname)
+
+
+def _parent_memory_logs(tier2_env: Tier2FaultEnv) -> list[Path]:
+    return sorted((tier2_env.shared_dir / EVENTS_DIR_NAME).glob(f'{L49_PARENT_MEMORY_LOG_PREFIX}*.jsonl'))
+
+
+def _clear_parent_memory_logs(tier2_env: Tier2FaultEnv) -> None:
+    """Remove the parent memory logs of earlier sub-cases; the workers are stopped. A failure is a setup error."""
+    for path in _parent_memory_logs(tier2_env):
+        try:
+            path.unlink()
+        except OSError as exc:
+            raise _PreFaultSetupError(f'remove {path}: {type(exc).__name__}: {exc}') from exc
+
+
+def _read_parent_memory_logs(
     tier2_env: Tier2FaultEnv,
-    svc: str,
-    reader: _ParentRssReader,
-    baseline: L49WorkerMetricsSnapshot,
-) -> int:
-    """The parent RSS baseline from the source of the reader; a failed read is a setup error."""
-    match reader:
-        case _GaugeParentRss():
-            return baseline.parent_rss_bytes
-        case _ProcParentRss(pid=pid):
-            match await asyncio.to_thread(_read_parent_vmrss, tier2_env, svc, pid):
-                case ParentRssRead(rss_bytes=rss_bytes):
-                    return rss_bytes
-                case ParentRssReadFailed(cause=cause):
-                    raise _PreFaultSetupError(f'parent RSS baseline: {cause}')
+    worker_states: dict[str, ContainerState],
+    parent_pids: dict[str, int],
+    since_wall: float,
+) -> dict[str, ParentMemoryLogRead]:
+    return {
+        svc: read_parent_memory_log(
+            _parent_memory_log_path(tier2_env, worker_states[svc].hostname),
+            pid=parent_pids[svc],
+            since_wall=since_wall,
+        )
+        for svc in L49_WORKER_SERVICES
+    }
+
+
+def _has_reading_after(log: ParentMemoryLogRead, mark_wall: float) -> bool:
+    match log:
+        case ParentMemoryLog(vmrss=vmrss):
+            return any(reading.ts_wall >= mark_wall for reading in vmrss)
+        case ParentMemoryLogReadFailed():
+            return False
+
+
+async def _wait_parent_memory_after(
+    tier2_env: Tier2FaultEnv,
+    worker_states: dict[str, ContainerState],
+    parent_pids: dict[str, int],
+    *,
+    since_wall: float,
+    mark_wall: float,
+) -> dict[str, ParentMemoryLogRead]:
+    """Read the memory logs until each has a reading at or after ``mark_wall``, at most
+    ``PARENT_MEMORY_POST_DRAIN_WAIT_S``; returns the last read (a log without one gives a point
+    that is not sampled)."""
+    deadline = time.monotonic() + PARENT_MEMORY_POST_DRAIN_WAIT_S
+    while True:
+        logs = await asyncio.to_thread(_read_parent_memory_logs, tier2_env, worker_states, parent_pids, since_wall)
+        if all(_has_reading_after(log, mark_wall) for log in logs.values()) or time.monotonic() >= deadline:
+            return logs
+        await asyncio.sleep(PARENT_MEMORY_POLL_S)
 
 
 async def _final_scrape(svc: str) -> tuple[L49WorkerMetricsSnapshot | None, int]:
@@ -429,7 +426,8 @@ def _lost_held_ends_diag(tier2_env: Tier2FaultEnv, reads: list[HeldEndRead]) -> 
 
 async def _keep_l49_logs(tier2_env: Tier2FaultEnv, row_id: str, since_epoch: int) -> list[str]:
     """Write the timestamped logs of the L49 workers, PgBouncer and the wire tap since the start of
-    the sub-case to the report's ``logs`` folder (kept as job artifacts). Returns the failed reads."""
+    the sub-case, and the parent memory log of each worker, to the report's ``logs`` folder (kept
+    as job artifacts). Returns the failed reads."""
     errors: list[str] = []
     for svc in (*L49_WORKER_SERVICES, *L49_INFRA_SERVICES):
         try:
@@ -444,6 +442,13 @@ async def _keep_l49_logs(tier2_env: Tier2FaultEnv, row_id: str, since_epoch: int
             errors.append(f'logs of {svc}: {type(exc).__name__}: {exc}')
             continue
         tier2_env.reporter.write_log(f'{row_id.lower()}_{svc}_full.log', text)
+    for path in _parent_memory_logs(tier2_env):
+        try:
+            text = await asyncio.to_thread(path.read_text, encoding='utf-8')
+        except (OSError, UnicodeDecodeError) as exc:
+            errors.append(f'{path.name}: {type(exc).__name__}: {exc}')
+            continue
+        tier2_env.reporter.write_log(f'{row_id.lower()}_{path.name}', text)
     return errors
 
 
@@ -466,13 +471,17 @@ async def _start_l49_stack(
     start_reaper: bool,
     memory_limit_bytes: int,
 ) -> tuple[Horsies, Any, Any, dict[str, ContainerState], dict[str, L49WorkerMetricsSnapshot]]:
-    """Reset the sync cluster, start PgBouncer + wire tap + 4 L49 workers under a memory limit."""
+    """Reset the sync cluster, start PgBouncer + wire tap + 4 L49 workers under a memory limit.
+
+    The parent memory logs of earlier sub-cases are removed before the workers start.
+    """
     for svc in (*L49_WORKER_SERVICES, *L49_INFRA_SERVICES, 'worker', 'reaper'):
         await asyncio.to_thread(tier2_env.docker.ensure_stopped, svc)
 
     tier2_env.reset_fault_state()
     await tier2_env.reset_replication_cluster()
     tier2_env.cluster_needs_reinit = True
+    _clear_parent_memory_logs(tier2_env)
 
     events_path = _span_events_path(tier2_env)
     events_path.parent.mkdir(parents=True, exist_ok=True)
@@ -703,15 +712,6 @@ async def _cut_and_promote(
     return primary_killed_fenced, primary_kill_state, promoted and not standby_in_rec and post_timeline > pre_timeline
 
 
-def _variant_shape(variant: L49Variant, bounds: L49Bounds) -> tuple[int, int]:
-    """The payload bytes and the held ends per worker of a short-outage variant."""
-    match variant:
-        case L49Variant.BYTES_FILL:
-            return bounds.bytes_variant_payload_bytes, L49_BYTES_VARIANT_ENDS_PER_WORKER
-        case L49Variant.COUNT_FILL:
-            return bounds.count_variant_payload_bytes, L49_SEATS_PER_WORKER
-
-
 async def _run_short_failover_variant(
     tier2_env: Tier2FaultEnv,
     *,
@@ -725,7 +725,8 @@ async def _run_short_failover_variant(
     bounds = derive_l49_bounds(timing)
     run_id = tier2_env.new_run_id(f'l49_{variant.value.replace("-", "_")}')
     hold_timeout_s = max(HOLD_TIMEOUT_MIN_S, bounds.held_span_s + HOLD_TIMEOUT_EXTRA_S)
-    payload_bytes, ends_per_worker = _variant_shape(variant, bounds)
+    payload_bytes, ends_per_worker = l49_variant_shape(bounds, variant)
+    memory = l49_parent_memory_bounds(bounds, variant)
     memory_limit_bytes = l49_worker_memory_limit_bytes(
         bounds,
         payload_bytes=payload_bytes,
@@ -763,6 +764,7 @@ async def _run_short_failover_variant(
 
     try:
         try:
+            memory_since_wall = time.time()
             prod_app, prod_echo, prod_payload, worker_states, baselines = await _start_l49_stack(
                 tier2_env,
                 start_reaper=False,
@@ -799,25 +801,16 @@ async def _run_short_failover_variant(
                 snap = await asyncio.to_thread(_scrape_worker_metrics, svc)
                 if snap is not None:
                     baselines[svc] = snap
-            readers = _parent_rss_readers(tier2_env, bounds.parent_rss_source, run_id, by_svc)
-            parent_rss_baselines: dict[str, int] = {}
-            for svc in L49_WORKER_SERVICES:
-                parent_rss_baselines[svc] = await _parent_rss_baseline(tier2_env, svc, readers[svc], baselines[svc])
+            parent_pids = _worker_parent_pids(tier2_env, run_id, by_svc)
+            baseline_wall = time.time()
         except _OPERATIONAL_ERRORS as exc:
             raise _PreFaultSetupError(f'{type(exc).__name__}: {exc}') from exc
 
-        trackers = {
-            svc: WorkerSampleTracker(
-                service=svc,
-                baseline=baselines[svc],
-                parent_rss_baseline_bytes=parent_rss_baselines[svc],
-            )
-            for svc in L49_WORKER_SERVICES
-        }
+        trackers = {svc: WorkerSampleTracker(service=svc, baseline=baselines[svc]) for svc in L49_WORKER_SERVICES}
 
         async def _sample_outage() -> None:
-            for svc, (snap, parent_rss) in await _sample_workers(tier2_env, readers):
-                trackers[svc].record_outage(snap, parent_rss)
+            for svc, snap in await _sample_workers():
+                trackers[svc].record_outage(snap)
 
         wire_tap = WireTapClient(L49_WIRE_TAP_CONTROL_URL)
         await asyncio.to_thread(wire_tap.reset)
@@ -872,6 +865,7 @@ async def _run_short_failover_variant(
             await _sample_outage()
             await asyncio.sleep(SAMPLE_POLL_S)
 
+        repoint_wall = time.time()
         worker_repointed = await asyncio.to_thread(
             tier2_env.repoint_proxies,
             WORKER_PROXIES,
@@ -889,8 +883,8 @@ async def _run_short_failover_variant(
         flush_peak_maxwait_s = 0.0
         flush_pool_read_errors = 0
         while time.monotonic() < flush_deadline:
-            for svc, (snap, parent_rss) in await _sample_workers(tier2_env, readers):
-                trackers[svc].record_flush(snap, parent_rss)
+            for svc, snap in await _sample_workers():
+                trackers[svc].record_flush(snap)
             match await asyncio.to_thread(_read_pool_stats):
                 case PgBouncerPoolStats(cl_waiting=cl_waiting, maxwait_s=maxwait_s):
                     flush_peak_waiting = max(flush_peak_waiting, cl_waiting)
@@ -902,6 +896,7 @@ async def _run_short_failover_variant(
             if all(t.drained for t in trackers.values()):
                 break
             await asyncio.sleep(FLUSH_POLL_S)
+        flush_end_wall = time.time()
         pool_diag['flush_window'] = {
             'peak_cl_waiting': flush_peak_waiting,
             'peak_maxwait_s': flush_peak_maxwait_s,
@@ -952,6 +947,22 @@ async def _run_short_failover_variant(
                 rem_ok = False
         all_remaining_completed = rem_ok
 
+        # Post drain: every held end and every remaining task completed; a connection that carried
+        # more than FUSED_BATCH_MAX_BYTES has left the pool.
+        marks = L49WindowMarks(
+            baseline_wall=baseline_wall,
+            repoint_wall=repoint_wall,
+            flush_end_wall=flush_end_wall,
+            post_drain_wall=time.time(),
+        )
+        memory_logs = await _wait_parent_memory_after(
+            tier2_env,
+            worker_states,
+            parent_pids,
+            since_wall=memory_since_wall,
+            mark_wall=marks.post_drain_wall,
+        )
+
         tap_events = await asyncio.to_thread(wire_tap.fetch_events)
         wire_tap_summary = _wire_tap_summary(tap_events)
         wire_audit_diag = _wire_tap_diag(tap_events)
@@ -964,17 +975,14 @@ async def _run_short_failover_variant(
                     lifecycle=await _lifecycle(tier2_env, svc, worker_states[svc]),
                     outage=trackers[svc].outage(),
                     final=final_sample(baselines[svc], final_snap, scrape_failures=final_failures),
+                    parent_memory=claimed_parent_memory(memory_logs[svc], memory.source, marks),
                 ),
             )
             sample_diag[svc] = {
                 'samples': trackers[svc].count,
                 'scrape_failures': trackers[svc].failures,
-                'parent_rss_reader': repr(readers[svc]),
-                'parent_rss_baseline_bytes': trackers[svc].parent_rss_baseline_bytes,
-                'parent_rss_read_failures': {
-                    'outage': trackers[svc].outage_parent_rss_failures,
-                    'flush': trackers[svc].flush_parent_rss_failures,
-                },
+                'parent_pid': parent_pids[svc],
+                'parent_memory': parent_memory_diag(memory_logs[svc], marks),
             }
 
         primary_end_state = await asyncio.to_thread(tier2_env.docker.inspect, 'pg-primary')
@@ -1016,7 +1024,8 @@ async def _run_short_failover_variant(
         fault=f'Sync failover under load through PgBouncer (4x16 seats, {variant.value})',
         invariant=(
             'Held count <= 16 and held bytes <= M per worker; bytes-fill: the gate closes at 8 held ends; '
-            'parent RSS growth within the declared bound; fused batch <= 64 rows / 8 MiB except one row; '
+            'parent memory within its holding, flush and post-drain bounds (VmRSS on default-bounds, glibc '
+            'bytes in use on fast); fused batch <= 64 rows / 8 MiB except one row; '
             'queue_full == 0; held count back to 0; no end given up at its span end; held results stored '
             'once by the worker. Child RSS slope: diagnostics only. '
             f'Not exercised: {"; ".join(CLAIMS_NOT_EXERCISED)}. '
@@ -1038,7 +1047,13 @@ async def _run_short_failover_variant(
             'variant': variant.value,
             'actual_outage_s': actual_outage_s,
             'worker_memory_limit_bytes': memory_limit_bytes,
-            'parent_rss_source': bounds.parent_rss_source.value,
+            'parent_memory_source': memory.source.value,
+            'parent_memory_bounds': {
+                'result_bytes': memory.result_bytes,
+                'holding_bytes': memory.holding_bound_bytes,
+                'flush_bytes': memory.flush_bound_bytes,
+                'post_drain': repr(memory.post_drain),
+            },
             'pgbouncer_pools': pool_diag,
             'wire_audit': wire_audit_diag,
             'scrapes': sample_diag,

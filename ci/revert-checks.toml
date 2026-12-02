@@ -960,7 +960,7 @@ timeout_minutes = 45
 env = { PYTHONPATH = "." }
 
 
-# ---- L49: the proof names each failed claim; the parent RSS points; undecoded statements per cause ----
+# ---- L49: the proof names each failed claim; the parent memory claims; undecoded statements per cause ----
 
 [[check]]
 id = "l49-failed-claim-names-its-worker"
@@ -974,24 +974,108 @@ env = { PYTHONPATH = "." }
 
 
 [[check]]
-id = "l49-parent-rss-holding-is-the-last-reading-before-the-repoint"
+id = "l49-parent-memory-holding-is-the-last-reading-before-the-repoint"
 file = "faults/tier2/harness/l49_observe.py"
-find = "        return self._parent_rss_point(self.outage_parent_rss[-1])\n"
-replace = "        return self._parent_rss_point(max(self.outage_parent_rss))\n"
-command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "parent_rss_points_come_from_their_windows"'
+find = '''_point(holding[-1], baseline_bytes) if holding else ParentMemoryPointNotSampled()'''
+replace = '''_point(max(holding, key=_by_value), baseline_bytes) if holding else ParentMemoryPointNotSampled()'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "memory_points_cut_the_readings_at_the_marks"'
 expect = "fail"
 timeout_minutes = 45
 env = { PYTHONPATH = "." }
 
 
 [[check]]
-id = "l49-parent-rss-point-not-sampled-inconclusive"
+id = "l49-parent-memory-point-not-sampled-inconclusive"
 file = "faults/tier2/harness/verdicts.py"
-find = '''            or isinstance(w.outage.parent_rss_holding, ParentRssPointNotSampled)
-            or isinstance(w.outage.parent_rss_flush_peak, ParentRssPointNotSampled)
+find = '''                missing = _memory_points_missing(points, memory.post_drain)
 '''
-replace = ''
-command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "inconclusive_before_red"'
+replace = '''                missing: list[str] = []
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "parent_memory_gaps_are_inconclusive_before_red"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-no-mallinfo2-inconclusive"
+file = "faults/tier2/harness/verdicts.py"
+find = '''            case HeapInUseNotCounted(cause=cause):
+                return Tier2VerdictDecision(
+                    Verdict.INCONCLUSIVE,
+                    Tier2VerdictReason.HEAP_IN_USE_NOT_PROVEN.value,
+                    fault_proof=f'{worker.service}: no mallinfo2: {cause}',
+                )
+'''
+replace = '''            case HeapInUseNotCounted():
+                pass
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "parent_memory_gaps_are_inconclusive_before_red"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-fast-never-claims-vmrss-without-mallinfo2"
+file = "faults/tier2/harness/l49_observe.py"
+find = '''                        case HeapInUseNotCounted():
+                            return heap_in_use
+'''
+replace = '''                        case HeapInUseNotCounted():
+                            return memory_points(vmrss, marks)
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "claimed_parent_memory_reads_the_source_of_the_profile"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-heap-in-use-floor-inconclusive"
+file = "faults/tier2/harness/verdicts.py"
+find = '''    if holding.growth_bytes >= floor_bytes:
+'''
+replace = '''    if floor_bytes >= 0:
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "fast_heap_in_use_floor"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-post-drain-memory-claim"
+file = "faults/tier2/harness/verdicts.py"
+find = '''            checks.append((L49WorkerClaim.POST_DRAIN_MEMORY, points.post_drain.growth_bytes < post_drain_bound))
+'''
+replace = '''            checks.append((L49WorkerClaim.POST_DRAIN_MEMORY, points.post_drain.growth_bytes <= post_drain_bound))
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "default_bytes_fill_memory_claims"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-flush-bound-keeps-the-pooled-buffers"
+file = "faults/tier2/harness/verdicts.py"
+find = '''    pooled_bytes = 0 if leaves_pool else L49_PARENT_POOL_CONNECTIONS * L49_DRIVER_COPIES_PER_STATEMENT * FUSED_BATCH_MAX_BYTES
+'''
+replace = '''    pooled_bytes = 0
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "parent_memory_bounds_both_profiles_and_variants"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-sampler-only-in-the-worker-parent"
+file = "faults/tier2/app/l49_parent_memory.py"
+find = ''' and environ.get(HORSIES_CHILD_PROCESS_ENV) != ENV_FLAG_ON'''
+replace = ''''''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "samples_parent_memory_only_in_the_worker_parent"'
 expect = "fail"
 timeout_minutes = 45
 env = { PYTHONPATH = "." }

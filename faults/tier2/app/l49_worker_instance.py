@@ -3,7 +3,8 @@
 Configures a single 16-seat ``SHARED_ASYNC`` worker profile (``fault-l49``) with an explicit
 parent pool of ``L49_PARENT_POOL_CONNECTIONS`` connections (flusher bound ``L49_FLUSHER_BOUND``:
 the steady flushers and the surge flushers) and transaction-mode PgBouncer split URLs, plus gated
-payload tasks and public ``AttemptRecorded`` telemetry capture.
+payload tasks and public ``AttemptRecorded`` telemetry capture. In the worker parent of an L49 worker
+service, it starts the parent memory sampler (``faults.tier2.app.l49_parent_memory``).
 """
 
 from __future__ import annotations
@@ -43,7 +44,10 @@ from faults.tier2.app.l49_profile import (
     L49_PARENT_POOL_CONNECTIONS,
     L49_PAYLOAD_TASK_TIMEOUT_MS,
     L49_SEATS_PER_WORKER,
+    L49_SHARED_CHILDREN_PER_WORKER,
+    l49_parent_memory_log_name,
 )
+from faults.tier2.app.l49_parent_memory import samples_parent_memory, start_parent_memory_sampler
 
 SHARED_DIR: Final = Path(os.environ.get('FAULT_SHARED_DIR', '/fault-shared'))
 EVENTS_DIR_NAME: Final = '_events'
@@ -92,7 +96,7 @@ def build_l49_worker_app(
         pgbouncer_transaction_mode=use_pgb,
     )
     l49_profile = WorkerProfile(
-        shared_async=SharedAsyncChildren(count=1, seats=L49_SEATS_PER_WORKER),
+        shared_async=SharedAsyncChildren(count=L49_SHARED_CHILDREN_PER_WORKER, seats=L49_SEATS_PER_WORKER),
         pool=ParentPool(max_size=PoolSize(connections=L49_PARENT_POOL_CONNECTIONS)),
         drain_timeout=timedelta(seconds=timing.drain_timeout_s),
         preload=ChildPreload.LIBRARY,
@@ -108,6 +112,9 @@ def build_l49_worker_app(
 
 
 app = build_l49_worker_app()
+
+if samples_parent_memory(os.environ):
+    start_parent_memory_sampler(SHARED_DIR / EVENTS_DIR_NAME / l49_parent_memory_log_name(socket.gethostname()))
 
 
 @app.on_event(AttemptRecorded)

@@ -5,10 +5,13 @@ from __future__ import annotations
 import asyncio
 import configparser
 import importlib.util
+import io
+import json
 import re
 import struct
 import sys
 import time
+import tomllib
 from dataclasses import replace
 from pathlib import Path
 from collections.abc import Callable
@@ -22,22 +25,42 @@ from faults.tier1.app import config as cfg
 from faults.tier1.app.config import load_profile_timing
 from faults.tier1.harness.docker_ctl import ContainerState
 from faults.tier1.harness.report import Verdict
+from faults.tier2.app.l49_parent_memory import (
+    HORSIES_CHILD_PROCESS_ENV,
+    MallInfo2,
+    Mallinfo2Counter,
+    Mallinfo2Unavailable,
+    VmRssRead,
+    VmRssReadFailed,
+    load_mallinfo2,
+    parse_proc_status_vmrss,
+    run_parent_memory_sampler,
+    sample_line,
+    samples_parent_memory,
+    start_line,
+    stopped_line,
+)
 from faults.tier2.app.l49_profile import (
     L49_CHILD_POOL_CONNECTIONS,
     L49_FLUSHER_BOUND,
+    L49_PARENT_MEMORY_SAMPLER_ENV,
     L49_PARENT_POOL_CONNECTIONS,
     L49_PGBOUNCER_MAX_CLIENTS,
     L49_SEATS_PER_WORKER,
     L49_WORKER_COUNT,
+    l49_parent_memory_log_name,
 )
 from faults.tier2.harness.l49_observe import (
     NO_SPAN_ENDED_EVENT,
     RECORDED_BY_NOT_CAPTURED,
+    HeapInUseReadings,
     HeldEndRead,
+    L49WindowMarks,
     LostHeldEnd,
+    MemoryReading,
     NoSpanEndedEvent,
-    ParentRssRead,
-    ParentRssReadFailed,
+    ParentMemoryLog,
+    ParentMemoryLogReadFailed,
     RecordedBy,
     RecordedByNotCaptured,
     SpanEndedEvent,
@@ -45,15 +68,19 @@ from faults.tier2.harness.l49_observe import (
     SpanEventsPoller,
     SpanEventsRead,
     SpanEventsReadFailed,
+    SamplerRunning,
+    SamplerStopped,
     WorkerParentPid,
     WorkerParentPidNotProven,
     WorkerSampleTracker,
     attempt_recorder,
+    claimed_parent_memory,
     final_sample,
     lost_held_end_entry,
     lost_held_ends,
-    parent_rss_from_gauge,
-    parse_proc_status_vmrss,
+    memory_points,
+    parent_memory_diag,
+    parse_parent_memory_log,
     parse_span_ended_events,
     read_span_ended_events,
     worker_lifecycle,
@@ -61,6 +88,9 @@ from faults.tier2.harness.l49_observe import (
 )
 from faults.tier2.harness.verdicts import (
     L49_BYTES_VARIANT_ENDS_PER_WORKER,
+    L49_HEAP_IN_USE_FLOOR_RATIO,
+    L49_STATEMENTS_IN_FLIGHT,
+    HeapInUseNotCounted,
     L49AboveBudgetObservation,
     L49Drain,
     L49FailoverFacts,
@@ -75,9 +105,13 @@ from faults.tier2.harness.verdicts import (
     L49WorkerEnd,
     L49WorkerObservation,
     OversizedSendProof,
-    ParentRssPoint,
-    ParentRssPointNotSampled,
-    ParentRssSource,
+    ParentMemoryNotSampled,
+    ParentMemoryPoint,
+    ParentMemoryPointNotSampled,
+    ParentMemoryPoints,
+    ParentMemorySource,
+    PostDrainBelowOneResult,
+    PostDrainNotClaimed,
     RssSlope,
     RssSlopeNotComputable,
     Tier2VerdictReason,
@@ -88,6 +122,7 @@ from faults.tier2.harness.verdicts import (
     decide_l49_short_failover_verdict,
     derive_l49_bounds,
     l49_held_landing_s,
+    l49_parent_memory_bounds,
     l49_worker_memory_limit_bytes,
     prove_oversized_send,
 )
@@ -212,8 +247,6 @@ def test_derive_l49_bounds_both_profiles() -> None:
     assert fast.bytes_variant_gate_close_ends == 8
     assert fast.held_budget_bytes - 8 * fast.bytes_variant_payload_bytes < fast.share_bytes
     assert fast.above_budget_payload_bytes == 40 * MIB
-    assert fast.parent_rss_growth_bound_bytes == (32 + 4 + 40) * MIB
-    assert fast.parent_rss_source is ParentRssSource.WORKER_GAUGE
     assert fast.statement_bound_s == 1.0
     assert fast.single_send_end_bound_s == 11.0
     assert fast.short_outage_s == 15.0
@@ -223,12 +256,46 @@ def test_derive_l49_bounds_both_profiles() -> None:
     assert default.held_budget_bytes == 256 * MIB
     assert default.share_bytes == 16 * MIB
     assert default.above_budget_payload_bytes == 300 * MIB
-    assert default.parent_rss_growth_bound_bytes == (256 + 4 + 40) * MIB
-    assert default.parent_rss_source is ParentRssSource.PROC_STATUS_VMRSS
     assert default.statement_bound_s == 30.0
     assert default.single_send_end_bound_s == 40.0
     assert default.short_outage_s == 80.0
     assert default.short_outage_s < default.held_span_s < default.past_span_outage_s
+
+
+COUNT_RESULT_BYTES = 64 * 1024 + 4_096
+
+
+def test_parent_memory_bounds_both_profiles_and_variants() -> None:
+    # M + H x 256 KiB + R x 2 x S; flush: + F x 2 x max(8 MiB, S) + P x 2 x 8 MiB while S fits a batch.
+    assert L49_STATEMENTS_IN_FLIGHT == cfg.FINALIZE_BATCH_FLUSHERS == 2
+    assert (L49_SEATS_PER_WORKER, L49_PARENT_POOL_CONNECTIONS) == (16, 8)
+    fast = derive_l49_bounds(FAST_TIMING)
+    fast_bytes = l49_parent_memory_bounds(fast, L49Variant.BYTES_FILL)
+    assert fast_bytes == fast.bytes_fill_parent_memory
+    assert fast_bytes.source is ParentMemorySource.GLIBC_HEAP_IN_USE
+    assert fast_bytes.result_bytes == 4 * MIB
+    assert fast_bytes.holding_bound_bytes == (32 + 4 + 1 * 2 * 4) * MIB == 46_137_344
+    assert fast_bytes.flush_bound_bytes == (44 + 2 * 2 * 8 + 8 * 2 * 8) * MIB
+    assert fast_bytes.post_drain == PostDrainNotClaimed()
+    fast_count = l49_parent_memory_bounds(fast, L49Variant.COUNT_FILL)
+    assert fast_count.source is ParentMemorySource.GLIBC_HEAP_IN_USE
+    assert fast_count.holding_bound_bytes == (32 + 4) * MIB + 2 * COUNT_RESULT_BYTES
+    assert fast_count.flush_bound_bytes == fast_count.holding_bound_bytes + (2 * 2 * 8 + 8 * 2 * 8) * MIB
+    assert fast_count.post_drain == PostDrainNotClaimed()
+
+    default = derive_l49_bounds(DEFAULT_TIMING)
+    default_bytes = l49_parent_memory_bounds(default, L49Variant.BYTES_FILL)
+    assert default_bytes.source is ParentMemorySource.PROC_STATUS_VMRSS
+    assert default_bytes.result_bytes == 32 * MIB
+    assert default_bytes.holding_bound_bytes == (256 + 4 + 1 * 2 * 32) * MIB == 339_738_624
+    # Each 32 MiB result goes alone in a statement whose connection leaves the pool: no pool term.
+    assert default_bytes.flush_bound_bytes == (324 + 2 * 2 * 32) * MIB == 473_956_352
+    assert default_bytes.post_drain == PostDrainBelowOneResult(bound_bytes=default.bytes_variant_payload_bytes)
+    assert default.bytes_variant_payload_bytes == 32 * MIB - 4_096
+    default_count = l49_parent_memory_bounds(default, L49Variant.COUNT_FILL)
+    assert default_count.holding_bound_bytes == (256 + 4) * MIB + 2 * COUNT_RESULT_BYTES
+    assert default_count.flush_bound_bytes == default_count.holding_bound_bytes + (2 * 2 * 8 + 8 * 2 * 8) * MIB
+    assert default_count.post_drain == PostDrainNotClaimed()
 
 
 def test_held_landing_keeps_the_short_outage_inside_the_span() -> None:
@@ -241,16 +308,17 @@ def test_held_landing_keeps_the_short_outage_inside_the_span() -> None:
 def test_worker_memory_limit_derivation() -> None:
     fast = derive_l49_bounds(FAST_TIMING)
     default = derive_l49_bounds(DEFAULT_TIMING)
+    # The parent term is the larger flush bound: bytes-fill on both profiles.
     assert l49_worker_memory_limit_bytes(
         fast,
         payload_bytes=fast.bytes_variant_payload_bytes,
         results_per_worker=8,
-    ) == 512 * MIB + fast.parent_rss_growth_bound_bytes + 5 * 8 * fast.bytes_variant_payload_bytes
+    ) == (512 + 204) * MIB + 5 * 8 * fast.bytes_variant_payload_bytes
     assert l49_worker_memory_limit_bytes(
         default,
         payload_bytes=default.above_budget_payload_bytes,
         results_per_worker=1,
-    ) == (512 + 300 + 1500) * MIB
+    ) == (512 + 452 + 1500) * MIB
 
 
 # --------------------------------------------------------------------------- #
@@ -277,6 +345,22 @@ def _final(**overrides: Any) -> L49FinalSample:
     return replace(base, **overrides)
 
 
+BASELINE_PARENT_BYTES = 200 * MIB
+
+
+def _at(growth_bytes: int) -> ParentMemoryPoint:
+    return ParentMemoryPoint(value_bytes=BASELINE_PARENT_BYTES + growth_bytes, growth_bytes=growth_bytes)
+
+
+def _clean_points(peak_bytes: int) -> ParentMemoryPoints:
+    return ParentMemoryPoints(
+        baseline_bytes=BASELINE_PARENT_BYTES,
+        holding=_at(peak_bytes + 3 * MIB),
+        flush_peak=_at(peak_bytes + 4 * MIB),
+        post_drain=_at(1 * MIB),
+    )
+
+
 def _clean_workers(*, profile: str = 'fast', variant: L49Variant = L49Variant.BYTES_FILL) -> tuple[L49WorkerObservation, ...]:
     bounds = derive_l49_bounds(FAST_TIMING if profile == 'fast' else DEFAULT_TIMING)
     match variant:
@@ -292,13 +376,11 @@ def _clean_workers(*, profile: str = 'fast', variant: L49Variant = L49Variant.BY
                 count=40,
                 peak_held_ends=ends,
                 peak_held_bytes=peak_bytes,
-                parent_rss_growth_bytes=peak_bytes + 4 * MIB,
-                parent_rss_holding=ParentRssPoint(rss_bytes=peak_bytes + 200 * MIB, growth_bytes=peak_bytes + 3 * MIB),
-                parent_rss_flush_peak=ParentRssPoint(rss_bytes=peak_bytes + 201 * MIB, growth_bytes=peak_bytes + 4 * MIB),
                 child_rss_slope=RssSlope(bytes_per_end=64_000.0),
                 drain=L49Drain.DRAINED_WITHIN_SPAN,
             ),
             final=_final(),
+            parent_memory=_clean_points(peak_bytes),
         )
         for svc in L49_SERVICES
     )
@@ -335,6 +417,12 @@ def _with_outage0(obs: L49ShortFailoverObservation, **overrides: Any) -> L49Shor
     return _with_worker0(obs, outage=replace(outage, **overrides))
 
 
+def _with_points0(obs: L49ShortFailoverObservation, **overrides: Any) -> L49ShortFailoverObservation:
+    points = obs.workers[0].parent_memory
+    assert isinstance(points, ParentMemoryPoints)
+    return _with_worker0(obs, parent_memory=replace(points, **overrides))
+
+
 def _with_every_child_rss_slope(
     obs: L49ShortFailoverObservation,
     slope: RssSlope | RssSlopeNotComputable,
@@ -359,12 +447,22 @@ def test_short_failover_green_for_both_profiles_and_variants() -> None:
             assert 'span_ended=[0, 0, 0, 0], ' in res.fault_proof
 
 
-def test_short_failover_proof_names_the_parent_rss_points_and_source() -> None:
+def test_short_failover_proof_names_the_parent_memory_points_bounds_and_source() -> None:
+    default = derive_l49_bounds(DEFAULT_TIMING)
     res = decide_l49_short_failover_verdict(_clean_short_obs(profile='default-bounds'))
-    peak = 8 * derive_l49_bounds(DEFAULT_TIMING).bytes_variant_payload_bytes
+    peak = 8 * default.bytes_variant_payload_bytes
     assert res.fault_proof is not None
     assert (
-        f'(source=proc_status_vmrss,holding={peak + 3 * MIB},flush_peak={peak + 4 * MIB})'
+        f'parent_memory(source=proc_status_vmrss,holding={peak + 3 * MIB}/339738624,'
+        f'flush_peak={peak + 4 * MIB}/473956352,post_drain={MIB}<{default.bytes_variant_payload_bytes}), '
+    ) in res.fault_proof
+
+    res = decide_l49_short_failover_verdict(_clean_short_obs(profile='fast'))
+    peak = 8 * derive_l49_bounds(FAST_TIMING).bytes_variant_payload_bytes
+    assert res.fault_proof is not None
+    assert (
+        f'parent_memory(source=glibc_heap_in_use,holding={peak + 3 * MIB}/46137344,'
+        f'flush_peak={peak + 4 * MIB}/{204 * MIB},post_drain={MIB}(not_claimed)), '
     ) in res.fault_proof
 
 
@@ -391,8 +489,6 @@ _SHORT_FAILOVER_INCONCLUSIVE_BEFORE_RED_CASES: list[tuple[ShortMutation, Tier2Ve
     (lambda o: replace(o, wire_tap=replace(o.wire_tap, decoded_statements=0)), Tier2VerdictReason.WIRE_TAP_NOT_PROVEN),
     (lambda o: replace(o, wire_tap=replace(o.wire_tap, events_dropped=1)), Tier2VerdictReason.WIRE_TAP_NOT_PROVEN),
     (lambda o: replace(o, wire_tap=replace(o.wire_tap, unexpected_errors=1)), Tier2VerdictReason.WIRE_TAP_NOT_PROVEN),
-    (lambda o: _with_outage0(o, parent_rss_holding=ParentRssPointNotSampled(read_failures=4)), Tier2VerdictReason.RSS_SAMPLE_NOT_PROVEN),
-    (lambda o: _with_outage0(o, parent_rss_flush_peak=ParentRssPointNotSampled(read_failures=4)), Tier2VerdictReason.RSS_SAMPLE_NOT_PROVEN),
 ]
 
 
@@ -429,7 +525,8 @@ _SHORT_FAILOVER_BYTES_FILL_RED_PATHS_CASES: list[tuple[ShortMutation, str]] = [
     (lambda o: _with_outage0(o, peak_held_ends=7), 'worker-l49-1:fill'),
     (lambda o: _with_outage0(o, peak_held_bytes=33 * MIB), 'worker-l49-1:held_bytes_cap'),
     (lambda o: _with_outage0(o, peak_held_bytes=29 * MIB), 'worker-l49-1:fill'),
-    (lambda o: _with_outage0(o, parent_rss_growth_bytes=90 * MIB), 'worker-l49-1:parent_rss_growth'),
+    (lambda o: _with_points0(o, holding=_at(46_137_344 + 1)), 'worker-l49-1:holding_memory'),
+    (lambda o: _with_points0(o, flush_peak=_at(204 * MIB + 1)), 'worker-l49-1:flush_memory'),
     (lambda o: _with_outage0(o, drain=L49Drain.HELD_AT_SPAN_END), 'worker-l49-1:drain'),
     # An end given up at its span end also drains the held count: only this claim sees it.
     (lambda o: _with_worker0(o, final=_final(span_ended_delta=3)), 'worker-l49-1:span_ended'),
@@ -447,6 +544,135 @@ def test_short_failover_bytes_fill_red_paths(mutate: ShortMutation, failed_claim
     assert res.fault_proof is not None
     # The proof names the one failed claim and its worker.
     assert res.fault_proof.endswith(f'failed=[{failed_claim}]')
+
+
+_PARENT_MEMORY_INCONCLUSIVE_CASES: list[tuple[str, ShortMutation, Tier2VerdictReason, str]] = [
+    (
+        'fast',
+        lambda o: _with_worker0(o, parent_memory=ParentMemoryNotSampled(cause='no sampler start of pid 7')),
+        Tier2VerdictReason.PARENT_MEMORY_SAMPLE_NOT_PROVEN,
+        'worker-l49-1: no sampler start of pid 7',
+    ),
+    (
+        'default-bounds',
+        lambda o: _with_worker0(o, parent_memory=ParentMemoryNotSampled(cause='log missing')),
+        Tier2VerdictReason.PARENT_MEMORY_SAMPLE_NOT_PROVEN,
+        'worker-l49-1: log missing',
+    ),
+    (
+        'fast',
+        lambda o: _with_worker0(o, parent_memory=HeapInUseNotCounted(cause='AttributeError: mallinfo2')),
+        Tier2VerdictReason.HEAP_IN_USE_NOT_PROVEN,
+        'worker-l49-1: no mallinfo2: AttributeError: mallinfo2',
+    ),
+    (
+        'fast',
+        lambda o: _with_points0(o, holding=ParentMemoryPointNotSampled()),
+        Tier2VerdictReason.PARENT_MEMORY_SAMPLE_NOT_PROVEN,
+        "worker-l49-1: no glibc_heap_in_use reading at ['holding']",
+    ),
+    (
+        'default-bounds',
+        lambda o: _with_points0(o, flush_peak=ParentMemoryPointNotSampled()),
+        Tier2VerdictReason.PARENT_MEMORY_SAMPLE_NOT_PROVEN,
+        "worker-l49-1: no proc_status_vmrss reading at ['flush_peak']",
+    ),
+    (
+        'default-bounds',
+        lambda o: _with_points0(o, post_drain=ParentMemoryPointNotSampled()),
+        Tier2VerdictReason.PARENT_MEMORY_SAMPLE_NOT_PROVEN,
+        "worker-l49-1: no proc_status_vmrss reading at ['post_drain']",
+    ),
+]
+
+
+@pytest.mark.parametrize(('profile', 'mutate', 'reason', 'proof'), _PARENT_MEMORY_INCONCLUSIVE_CASES)
+def test_short_failover_parent_memory_gaps_are_inconclusive_before_red(
+    profile: str,
+    mutate: ShortMutation,
+    reason: Tier2VerdictReason,
+    proof: str,
+) -> None:
+    # The gate also carries a product violation: INCONCLUSIVE is checked first.
+    obs = mutate(replace(_clean_short_obs(profile=profile), wire_tap=replace(_clean_tap(), violating_batches=2)))
+    res = decide_l49_short_failover_verdict(obs)
+    assert res.verdict is Verdict.INCONCLUSIVE
+    assert res.reason == reason.value
+    assert res.fault_proof == proof
+
+
+def test_short_failover_fast_heap_in_use_floor() -> None:
+    for variant in L49Variant:
+        obs = _clean_short_obs(variant=variant)
+        outage = obs.workers[1].outage
+        assert isinstance(outage, L49OutageSamples)
+        floor = L49_HEAP_IN_USE_FLOOR_RATIO * outage.peak_held_bytes
+        below = int(floor) - 1 if floor == int(floor) else int(floor)
+        second = obs.workers[1]
+        points = second.parent_memory
+        assert isinstance(points, ParentMemoryPoints)
+        at_floor = replace(second, parent_memory=replace(points, holding=_at(int(floor) + 1)))
+        res = decide_l49_short_failover_verdict(replace(obs, workers=(obs.workers[0], at_floor, *obs.workers[2:])))
+        assert res.verdict is Verdict.GREEN, variant
+        under = replace(second, parent_memory=replace(points, holding=_at(below)))
+        res = decide_l49_short_failover_verdict(
+            replace(obs, workers=(obs.workers[0], under, *obs.workers[2:]), held_tasks_completed_exact_once=0),
+        )
+        assert res.verdict is Verdict.INCONCLUSIVE, variant
+        assert res.reason == Tier2VerdictReason.HEAP_IN_USE_NOT_PROVEN.value
+        assert res.fault_proof is not None
+        assert res.fault_proof.startswith(f'worker-l49-2: glibc bytes in use grew {below} B when holding, below 0.9 x ')
+
+
+def test_short_failover_default_bounds_vmrss_has_no_floor() -> None:
+    # VmRSS keeps what the allocator keeps: a growth below the held bytes proves nothing either way.
+    obs = _with_points0(_clean_short_obs(profile='default-bounds'), holding=_at(0))
+    assert decide_l49_short_failover_verdict(obs).verdict is Verdict.GREEN
+
+
+def test_heap_in_use_not_proven_is_a_failing_inconclusive_for_the_group_judge() -> None:
+    # No L49 entry declares fast_inconclusive_reasons: the judge fails any INCONCLUSIVE of the row.
+    manifest = tomllib.loads((REPO_ROOT / 'faults' / 'manifest.toml').read_text(encoding='utf-8'))
+    entries = [e for e in manifest['entry'] if str(e['id']).startswith('L49-')]
+    assert len(entries) == 4
+    for entry in entries:
+        assert 'fast_inconclusive_reasons' not in entry, entry['id']
+
+
+_SHORT_FAILOVER_DEFAULT_BYTES_FILL_MEMORY_CASES: list[tuple[ShortMutation, str]] = [
+    (lambda o: _with_points0(o, holding=_at(339_738_624 + 1)), 'failed=[worker-l49-1:holding_memory]'),
+    (lambda o: _with_points0(o, holding=_at(339_738_624)), 'failed=[]'),
+    (lambda o: _with_points0(o, flush_peak=_at(473_956_352 + 1)), 'failed=[worker-l49-1:flush_memory]'),
+    (lambda o: _with_points0(o, flush_peak=_at(473_956_352)), 'failed=[]'),
+    # The post-drain claim is strict: one result payload left resident fails it.
+    (lambda o: _with_points0(o, post_drain=_at(32 * MIB - 4_096)), 'failed=[worker-l49-1:post_drain_memory]'),
+    (lambda o: _with_points0(o, post_drain=_at(32 * MIB - 4_096 - 1)), 'failed=[]'),
+]
+
+
+@pytest.mark.parametrize(('mutate', 'failed'), _SHORT_FAILOVER_DEFAULT_BYTES_FILL_MEMORY_CASES)
+def test_short_failover_default_bytes_fill_memory_claims(mutate: ShortMutation, failed: str) -> None:
+    res = decide_l49_short_failover_verdict(mutate(_clean_short_obs(profile='default-bounds')))
+    assert res.verdict is (Verdict.GREEN if failed == 'failed=[]' else Verdict.RED)
+    assert res.fault_proof is not None and res.fault_proof.endswith(failed)
+
+
+def test_short_failover_fast_memory_claims_at_their_bounds() -> None:
+    obs = _clean_short_obs()
+    at_bounds = _with_points0(obs, holding=_at(46_137_344), flush_peak=_at(204 * MIB))
+    assert decide_l49_short_failover_verdict(at_bounds).verdict is Verdict.GREEN
+    # Results of 4 MiB stay in the pooled connections' buffers: no post-drain claim on fast.
+    for variant in L49Variant:
+        for post_drain in (_at(500 * MIB), ParentMemoryPointNotSampled()):
+            res = decide_l49_short_failover_verdict(_with_points0(_clean_short_obs(variant=variant), post_drain=post_drain))
+            assert res.verdict is Verdict.GREEN, (variant, post_drain)
+
+
+def test_short_failover_count_fill_has_no_post_drain_claim_on_default_bounds() -> None:
+    obs = _with_points0(_clean_short_obs(profile='default-bounds', variant=L49Variant.COUNT_FILL), post_drain=_at(500 * MIB))
+    res = decide_l49_short_failover_verdict(obs)
+    assert res.verdict is Verdict.GREEN
+    assert res.fault_proof is not None and 'post_drain=524288000(not_claimed)), ' in res.fault_proof
 
 
 def test_short_failover_proof_names_every_failed_claim_with_its_worker() -> None:
@@ -888,41 +1114,29 @@ def _snap(*, held_ends: int, held_bytes: int, parent: int = 100, children: int =
     )
 
 
-def _gauge_tracker(base: L49WorkerMetricsSnapshot) -> WorkerSampleTracker:
-    return WorkerSampleTracker(service='w', baseline=base, parent_rss_baseline_bytes=base.parent_rss_bytes)
-
-
-def _outage(tracker: WorkerSampleTracker, snap: L49WorkerMetricsSnapshot | None) -> None:
-    tracker.record_outage(snap, parent_rss_from_gauge(snap))
-
-
-def _flush(tracker: WorkerSampleTracker, snap: L49WorkerMetricsSnapshot | None) -> None:
-    tracker.record_flush(snap, parent_rss_from_gauge(snap))
-
-
 def test_worker_sample_tracker_paths() -> None:
     base = _snap(held_ends=0, held_bytes=0)
-    nothing = _gauge_tracker(base)
-    _outage(nothing, None)
+    nothing = WorkerSampleTracker(service='w', baseline=base)
+    nothing.record_outage(None)
     assert nothing.outage() == L49OutageNotSampled(scrape_failures=1)
 
-    tracker = _gauge_tracker(base)
-    _outage(tracker, _snap(held_ends=2, held_bytes=20, parent=150, children=52))
-    _outage(tracker, _snap(held_ends=4, held_bytes=40, parent=180, children=54))
-    _flush(tracker, _snap(held_ends=1, held_bytes=10))
+    tracker = WorkerSampleTracker(service='w', baseline=base)
+    tracker.record_outage(_snap(held_ends=2, held_bytes=20, parent=150, children=52))
+    tracker.record_outage(_snap(held_ends=4, held_bytes=40, parent=180, children=54))
+    tracker.record_flush(_snap(held_ends=1, held_bytes=10))
     outage = tracker.outage()
     assert isinstance(outage, L49OutageSamples)
-    assert (outage.peak_held_ends, outage.peak_held_bytes, outage.parent_rss_growth_bytes) == (4, 40, 80)
+    assert (outage.peak_held_ends, outage.peak_held_bytes) == (4, 40)
     assert outage.drain is L49Drain.HELD_AT_SPAN_END
-    _flush(tracker, None)
+    tracker.record_flush(None)
     assert tracker.drain() is L49Drain.NOT_SAMPLED_AT_SPAN_END
-    _flush(tracker, _snap(held_ends=0, held_bytes=0))
+    tracker.record_flush(_snap(held_ends=0, held_bytes=0))
     assert tracker.drain() is L49Drain.DRAINED_WITHIN_SPAN
     assert isinstance(tracker.child_rss_slope(), RssSlope)
 
-    flat = _gauge_tracker(base)
-    _outage(flat, _snap(held_ends=3, held_bytes=30))
-    _outage(flat, _snap(held_ends=3, held_bytes=30))
+    flat = WorkerSampleTracker(service='w', baseline=base)
+    flat.record_outage(_snap(held_ends=3, held_bytes=30))
+    flat.record_outage(_snap(held_ends=3, held_bytes=30))
     assert flat.child_rss_slope() == RssSlopeNotComputable(samples=2)
 
     assert final_sample(base, None, scrape_failures=3) == L49FinalSampleMissing(scrape_failures=3)
@@ -935,47 +1149,235 @@ def test_worker_sample_tracker_paths() -> None:
     )
 
 
-def test_worker_sample_tracker_parent_rss_points_come_from_their_windows() -> None:
-    base = _snap(held_ends=0, held_bytes=0, parent=100)
-    tracker = _gauge_tracker(base)
-    # Outage window: the peak (190) is not the holding point; the last reading before the repoint is.
-    _outage(tracker, _snap(held_ends=2, held_bytes=20, parent=150))
-    _outage(tracker, _snap(held_ends=8, held_bytes=80, parent=190))
-    _outage(tracker, _snap(held_ends=8, held_bytes=80, parent=170))
-    _outage(tracker, None)
-    # Flush window: its own peak, below the outage peak.
-    _flush(tracker, _snap(held_ends=4, held_bytes=40, parent=185))
-    _flush(tracker, _snap(held_ends=0, held_bytes=0, parent=160))
-    outage = tracker.outage()
-    assert isinstance(outage, L49OutageSamples)
-    assert outage.parent_rss_holding == ParentRssPoint(rss_bytes=170, growth_bytes=70)
-    assert outage.parent_rss_flush_peak == ParentRssPoint(rss_bytes=185, growth_bytes=85)
-    assert outage.parent_rss_growth_bytes == 90
-    assert (tracker.outage_parent_rss_failures, tracker.flush_parent_rss_failures) == (1, 0)
-
-
-def test_worker_sample_tracker_parent_rss_reads_apart_from_the_scrapes() -> None:
-    # The VmRSS source: the baseline and the readings come from /proc, not from the gauge.
-    base = _snap(held_ends=0, held_bytes=0, parent=100)
-    tracker = WorkerSampleTracker(service='w', baseline=base, parent_rss_baseline_bytes=1_000)
-    tracker.record_outage(_snap(held_ends=8, held_bytes=80, parent=999_999), ParentRssReadFailed(cause='exec'))
-    tracker.record_flush(_snap(held_ends=0, held_bytes=0, parent=999_999), ParentRssRead(rss_bytes=900))
-    outage = tracker.outage()
-    assert isinstance(outage, L49OutageSamples)
-    assert outage.parent_rss_holding == ParentRssPointNotSampled(read_failures=1)
-    assert outage.parent_rss_flush_peak == ParentRssPoint(rss_bytes=900, growth_bytes=-100)
-    assert outage.parent_rss_growth_bytes == 0
-    assert outage.drain is L49Drain.DRAINED_WITHIN_SPAN
+# --------------------------------------------------------------------------- #
+# Parent memory: the sampler of the worker parent and its log
+# --------------------------------------------------------------------------- #
 
 
 def test_parse_proc_status_vmrss_paths() -> None:
     status = 'Name:\tpython\nVmPeak:\t  900000 kB\nVmRSS:\t  123456 kB\nThreads:\t40\n'
-    assert parse_proc_status_vmrss(status) == ParentRssRead(rss_bytes=123_456 * 1_024)
-    assert isinstance(parse_proc_status_vmrss('Name:\tkthreadd\nThreads:\t1\n'), ParentRssReadFailed)
-    assert isinstance(parse_proc_status_vmrss('VmRSS:\t  12 MB\n'), ParentRssReadFailed)
-    assert isinstance(parse_proc_status_vmrss('VmRSS:\t  x kB\n'), ParentRssReadFailed)
-    assert isinstance(parent_rss_from_gauge(None), ParentRssReadFailed)
-    assert parent_rss_from_gauge(_snap(held_ends=0, held_bytes=0, parent=77)) == ParentRssRead(rss_bytes=77)
+    assert parse_proc_status_vmrss(status) == VmRssRead(rss_bytes=123_456 * 1_024)
+    assert isinstance(parse_proc_status_vmrss('Name:\tkthreadd\nThreads:\t1\n'), VmRssReadFailed)
+    assert isinstance(parse_proc_status_vmrss('VmRSS:\t  12 MB\n'), VmRssReadFailed)
+    assert isinstance(parse_proc_status_vmrss('VmRSS:\t  x kB\n'), VmRssReadFailed)
+
+
+def test_samples_parent_memory_only_in_the_worker_parent() -> None:
+    assert samples_parent_memory({L49_PARENT_MEMORY_SAMPLER_ENV: '1'}) is True
+    # A horsies child (task, handler or preload) inherits the variable and marks itself first.
+    assert samples_parent_memory({L49_PARENT_MEMORY_SAMPLER_ENV: '1', HORSIES_CHILD_PROCESS_ENV: '1'}) is False
+    # The harness, the producer and the other services do not set the variable.
+    assert samples_parent_memory({}) is False
+    assert samples_parent_memory({L49_PARENT_MEMORY_SAMPLER_ENV: '0'}) is False
+
+
+def test_l49_worker_services_start_the_sampler() -> None:
+    compose_text = (REPO_ROOT / 'faults' / 'tier2' / 'compose.yaml').read_text(encoding='utf-8')
+    assert compose_text.count(f'{L49_PARENT_MEMORY_SAMPLER_ENV}: "1"') == L49_WORKER_COUNT
+    assert l49_parent_memory_log_name('abc123') == 'l49_parent_memory_abc123.jsonl'
+
+
+def _fake_mallinfo2(uordblks: int, hblkhd: int) -> Callable[[], MallInfo2]:
+    def call() -> MallInfo2:
+        info = MallInfo2()
+        info.uordblks = uordblks
+        info.hblkhd = hblkhd
+        info.arena = 999_999
+        return info
+
+    return call
+
+
+def test_mallinfo2_counter_sums_the_blocks_in_use() -> None:
+    counter = Mallinfo2Counter(function=_fake_mallinfo2(uordblks=1_000, hblkhd=4_000))
+    assert counter.heap_in_use_bytes() == 5_000
+    # On the platform of this run: glibc has mallinfo2; another C library has none.
+    match load_mallinfo2():
+        case Mallinfo2Counter() as loaded:
+            assert loaded.heap_in_use_bytes() > 0
+        case Mallinfo2Unavailable(cause=cause):
+            assert cause
+
+
+def test_sampler_line_builders() -> None:
+    counter = Mallinfo2Counter(function=_fake_mallinfo2(uordblks=10, hblkhd=20))
+    missing = Mallinfo2Unavailable(cause='AttributeError: mallinfo2')
+    assert start_line(pid=7, ts_wall=1.5, counter=counter) == {
+        'kind': 'start', 'pid': 7, 'ts_wall': 1.5, 'heap_counter': 'mallinfo2',
+    }
+    assert start_line(pid=7, ts_wall=1.5, counter=missing) == {
+        'kind': 'start', 'pid': 7, 'ts_wall': 1.5, 'heap_counter': 'unavailable', 'cause': 'AttributeError: mallinfo2',
+    }
+    assert sample_line(pid=7, ts_wall=2.0, vmrss_bytes=4_096, counter=counter) == {
+        'kind': 'sample', 'pid': 7, 'ts_wall': 2.0, 'vmrss_bytes': 4_096, 'heap_in_use_bytes': 30,
+    }
+    assert sample_line(pid=7, ts_wall=2.0, vmrss_bytes=4_096, counter=missing) == {
+        'kind': 'sample', 'pid': 7, 'ts_wall': 2.0, 'vmrss_bytes': 4_096,
+    }
+    assert stopped_line(pid=7, ts_wall=3.0, cause='x') == {'kind': 'stopped', 'pid': 7, 'ts_wall': 3.0, 'cause': 'x'}
+
+
+def _run_sampler(counter: Mallinfo2Counter | Mallinfo2Unavailable, sample_limit: int) -> list[dict[str, Any]]:
+    log = io.StringIO()
+    run_parent_memory_sampler(log, counter=counter, interval_s=0.0, sample_limit=sample_limit)
+    return [json.loads(line) for line in log.getvalue().splitlines()]
+
+
+@pytest.mark.skipif(not Path('/proc/self/status').is_file(), reason='the sampler reads /proc/self/status (Linux)')
+def test_run_parent_memory_sampler_writes_a_bounded_log_the_parser_reads() -> None:
+    counter = Mallinfo2Counter(function=_fake_mallinfo2(uordblks=10, hblkhd=20))
+    lines = _run_sampler(counter, sample_limit=3)
+    assert [line['kind'] for line in lines] == ['start', 'sample', 'sample', 'sample', 'stopped']
+    assert lines[-1]['cause'] == 'sample limit 3 reached'
+    assert all(line['heap_in_use_bytes'] == 30 and line['vmrss_bytes'] > 0 for line in lines[1:4])
+    text = ''.join(json.dumps(line) + '\n' for line in lines)
+    log = parse_parent_memory_log(text, pid=lines[0]['pid'], since_wall=0.0)
+    assert isinstance(log, ParentMemoryLog)
+    assert isinstance(log.heap_in_use, HeapInUseReadings)
+    assert [r.value_bytes for r in log.heap_in_use.readings] == [30, 30, 30]
+    assert len(log.vmrss) == 3
+    assert log.sampler == SamplerStopped(cause='sample limit 3 reached')
+
+    unavailable = _run_sampler(Mallinfo2Unavailable(cause='no symbol'), sample_limit=1)
+    assert 'heap_in_use_bytes' not in unavailable[1]
+    log = parse_parent_memory_log(
+        ''.join(json.dumps(line) + '\n' for line in unavailable), pid=unavailable[0]['pid'], since_wall=0.0,
+    )
+    assert isinstance(log, ParentMemoryLog)
+    assert log.heap_in_use == HeapInUseNotCounted(cause='no symbol')
+
+
+def _line(**fields: Any) -> str:
+    return json.dumps(fields) + '\n'
+
+
+def _log_text(*, pid: int = 7) -> str:
+    return (
+        _line(kind='start', pid=99, ts_wall=0.5, heap_counter='mallinfo2')
+        + _line(kind='sample', pid=99, ts_wall=0.6, vmrss_bytes=1, heap_in_use_bytes=1)
+        + _line(kind='start', pid=pid, ts_wall=1.0, heap_counter='mallinfo2')
+        + _line(kind='sample', pid=pid, ts_wall=1.1, vmrss_bytes=1_000, heap_in_use_bytes=100)
+        + _line(kind='sample', pid=pid, ts_wall=2.1, vmrss_bytes=1_500, heap_in_use_bytes=600)
+        + _line(kind='sample', pid=pid, ts_wall=2.9, vmrss_bytes=1_400, heap_in_use_bytes=500)
+        + _line(kind='sample', pid=pid, ts_wall=3.1, vmrss_bytes=1_900, heap_in_use_bytes=450)
+        + _line(kind='sample', pid=pid, ts_wall=3.5, vmrss_bytes=1_700, heap_in_use_bytes=700)
+        + _line(kind='sample', pid=pid, ts_wall=4.5, vmrss_bytes=1_600, heap_in_use_bytes=200)
+        + _line(kind='sample', pid=pid, ts_wall=5.2, vmrss_bytes=1_100, heap_in_use_bytes=120)
+        + _line(kind='sample', pid=pid, ts_wall=5.3, vmrss_bytes=9_999, heap_in_use_bytes=9_999)
+        + '{"kind": "sample", "pid": 7, "ts_w'
+    )
+
+
+MARKS = L49WindowMarks(baseline_wall=1.5, repoint_wall=3.0, flush_end_wall=4.0, post_drain_wall=5.0)
+
+
+def test_parse_parent_memory_log_keeps_the_worker_parent_since_the_mark() -> None:
+    log = parse_parent_memory_log(_log_text(), pid=7, since_wall=0.9)
+    assert isinstance(log, ParentMemoryLog)
+    assert log.pid == 7
+    # The other PID (an earlier process) and the unfinished last line are not read.
+    assert [r.value_bytes for r in log.vmrss] == [1_000, 1_500, 1_400, 1_900, 1_700, 1_600, 1_100, 9_999]
+    assert isinstance(log.heap_in_use, HeapInUseReadings)
+    assert log.heap_in_use.readings[0] == MemoryReading(ts_wall=1.1, value_bytes=100)
+    assert log.sampler == SamplerRunning()
+
+
+_BAD_LOGS: list[tuple[str, str]] = [
+    ('', 'no sampler start of pid 7'),
+    ('not json\n', 'line 1: not JSON'),
+    ('[1]\n', 'line 1: not an object'),
+    (_line(kind='start', pid='7', ts_wall=1.0), 'line 1: no string kind'),
+    (_line(kind='sample', pid=7, ts_wall=1.0, vmrss_bytes=1), 'line 1: a sample line before the start line'),
+    (_line(kind='start', pid=7, ts_wall=1.0), 'line 1: start line without a heap_counter'),
+    (
+        _line(kind='start', pid=7, ts_wall=1.0, heap_counter='mallinfo2') + _line(kind='start', pid=7, ts_wall=1.1, heap_counter='mallinfo2'),
+        'line 2: a second sampler start of pid 7',
+    ),
+    (
+        _line(kind='start', pid=7, ts_wall=1.0, heap_counter='mallinfo2') + _line(kind='sample', pid=7, ts_wall=1.1, vmrss_bytes=1),
+        'line 2: sample without integer vmrss_bytes and heap_in_use_bytes',
+    ),
+    (
+        _line(kind='start', pid=7, ts_wall=1.0, heap_counter='unavailable', cause='x')
+        + _line(kind='sample', pid=7, ts_wall=1.1, vmrss_bytes=1, heap_in_use_bytes=1),
+        'line 2: sample without integer vmrss_bytes, or with heap bytes',
+    ),
+    (
+        _line(kind='start', pid=7, ts_wall=1.0, heap_counter='mallinfo2') + _line(kind='other', pid=7, ts_wall=1.1),
+        "line 2: unknown kind 'other'",
+    ),
+]
+
+
+@pytest.mark.parametrize(('text', 'cause'), _BAD_LOGS)
+def test_parse_parent_memory_log_rejects_other_shapes(text: str, cause: str) -> None:
+    log = parse_parent_memory_log(text, pid=7, since_wall=0.0)
+    assert isinstance(log, ParentMemoryLogReadFailed)
+    assert log.cause.startswith(cause), log.cause
+
+
+def test_memory_points_cut_the_readings_at_the_marks() -> None:
+    log = parse_parent_memory_log(_log_text(), pid=7, since_wall=0.9)
+    assert isinstance(log, ParentMemoryLog)
+    # Baseline 1_000 (1.1); holding: the last reading before the repoint (2.9), not the peak (2.1);
+    # flush peak: the largest in [3.0, 4.0]; post drain: the first reading at or after 5.0.
+    assert memory_points(log.vmrss, MARKS) == ParentMemoryPoints(
+        baseline_bytes=1_000,
+        holding=ParentMemoryPoint(value_bytes=1_400, growth_bytes=400),
+        flush_peak=ParentMemoryPoint(value_bytes=1_900, growth_bytes=900),
+        post_drain=ParentMemoryPoint(value_bytes=1_100, growth_bytes=100),
+    )
+    assert memory_points(log.vmrss, replace(MARKS, baseline_wall=1.0)) == ParentMemoryNotSampled(
+        cause='no reading of the worker parent before the baseline mark',
+    )
+    gaps = memory_points(log.vmrss[:1], MARKS)
+    assert gaps == ParentMemoryPoints(
+        baseline_bytes=1_000,
+        holding=ParentMemoryPointNotSampled(),
+        flush_peak=ParentMemoryPointNotSampled(),
+        post_drain=ParentMemoryPointNotSampled(),
+    )
+
+
+def test_claimed_parent_memory_reads_the_source_of_the_profile() -> None:
+    log = parse_parent_memory_log(_log_text(), pid=7, since_wall=0.9)
+    vmrss = claimed_parent_memory(log, ParentMemorySource.PROC_STATUS_VMRSS, MARKS)
+    heap = claimed_parent_memory(log, ParentMemorySource.GLIBC_HEAP_IN_USE, MARKS)
+    assert isinstance(vmrss, ParentMemoryPoints) and vmrss.baseline_bytes == 1_000
+    assert heap == ParentMemoryPoints(
+        baseline_bytes=100,
+        holding=ParentMemoryPoint(value_bytes=500, growth_bytes=400),
+        flush_peak=ParentMemoryPoint(value_bytes=700, growth_bytes=600),
+        post_drain=ParentMemoryPoint(value_bytes=120, growth_bytes=20),
+    )
+    failed = ParentMemoryLogReadFailed(cause='missing')
+    assert claimed_parent_memory(failed, ParentMemorySource.PROC_STATUS_VMRSS, MARKS) == ParentMemoryNotSampled(cause='missing')
+    unavailable = parse_parent_memory_log(
+        _line(kind='start', pid=7, ts_wall=1.0, heap_counter='unavailable', cause='no symbol')
+        + _line(kind='sample', pid=7, ts_wall=1.1, vmrss_bytes=10),
+        pid=7,
+        since_wall=0.0,
+    )
+    assert claimed_parent_memory(unavailable, ParentMemorySource.GLIBC_HEAP_IN_USE, MARKS) == HeapInUseNotCounted(
+        cause='no symbol',
+    )
+    assert isinstance(claimed_parent_memory(unavailable, ParentMemorySource.PROC_STATUS_VMRSS, MARKS), ParentMemoryPoints)
+
+
+def test_parent_memory_diag_names_both_series() -> None:
+    log = parse_parent_memory_log(_log_text(), pid=7, since_wall=0.9)
+    diag = parent_memory_diag(log, MARKS)
+    assert diag == {
+        'read': 'ok',
+        'pid': 7,
+        'samples': 8,
+        'sampler': 'running',
+        'vmrss': {'baseline_bytes': 1_000, 'holding_growth': 400, 'flush_peak_growth': 900, 'post_drain_growth': 100},
+        'glibc_heap_in_use': {
+            'baseline_bytes': 100, 'holding_growth': 400, 'flush_peak_growth': 600, 'post_drain_growth': 20,
+        },
+    }
+    assert parent_memory_diag(ParentMemoryLogReadFailed(cause='x'), MARKS) == {'read': 'failed', 'cause': 'x'}
 
 
 def test_worker_parent_pid_paths() -> None:
@@ -1348,6 +1750,10 @@ def test_l49_compose_manifest_plan_and_readme_contracts() -> None:
                 assert plan_entry.tier is gv_mod.FaultTier.TIER2
                 assert plan_entry.targets == ('faults/tier2/tests/test_l49_failover_under_load.py',)
                 assert set(plan_entry.rows) == expected_ids
+                # Every INCONCLUSIVE of the row fails the job on both profiles.
+                for row_id in expected_ids:
+                    judge = plan_entry.row_judges.get(row_id, gv_mod.UNDECLARED_ROW_JUDGE)
+                    assert isinstance(judge.provable_on, gv_mod.AnyProfile), row_id
         finally:
             sys.modules.pop(mod_name, None)
 

@@ -121,10 +121,10 @@ line is after `MIGRATING`.
 ## Black-Box Rules
 
 - Fault rows drive public APIs (`TaskHandle`, `WorkflowHandle`, `Horsies`, `horsies.monitoring`) and real processes.
-- Fault-trigger proof and per-row verdict counting use public APIs and external observables only (`horsies.monitoring`, `TaskHandle` / `WorkflowHandle`, worker `--metrics-listen` `/livez` / `/readyz` / `/metrics`, `pg_stat_activity`, `pg_locks`, Toxiproxy proxy state, container exit codes, `/proc/<pid>/status`, and external marker/fenced tables).
+- Fault-trigger proof and per-row verdict counting use public APIs and external observables only (`horsies.monitoring`, `TaskHandle` / `WorkflowHandle`, worker `--metrics-listen` `/livez` / `/readyz` / `/metrics`, `pg_stat_activity`, `pg_locks`, Toxiproxy proxy state, container exit codes, `/proc/<pid>/status`, the glibc `mallinfo2()` counters that the fault app samples in its own worker parent (`L49`), and external marker/fenced tables).
 - No verdict reads internal log strings. Container logs (`DockerCtl.diagnostic_logs`) are captured strictly as diagnostic artifacts under `out/logs/` and startup error messages.
 - No custom white-box decoders of internal binary/JSON columns: attempt history and task/workflow state are read via `horsies.monitoring`.
-- **Single-host clock assumption:** Wall-clock comparisons between worker task markers (`ts_wall`) / PostgreSQL timestamps (`attempt.started_at`, `completed_at`, `failed_at`) and runner timestamps (`L1-refuse`, `L1-blackhole`, `L1-pause`, `L1-modes`, `L7`, `L16`, `L17`, `L38`) assume all containers share one Docker host kernel clock (`CLOCK_REALTIME`).
+- **Single-host clock assumption:** Wall-clock comparisons between worker task markers (`ts_wall`) / PostgreSQL timestamps (`attempt.started_at`, `completed_at`, `failed_at`) and runner timestamps (`L1-refuse`, `L1-blackhole`, `L1-pause`, `L1-modes`, `L7`, `L16`, `L17`, `L38`), and the parent memory samples (`ts_wall`) against the window marks of the `L49` harness, assume all containers share one Docker host kernel clock (`CLOCK_REALTIME`).
 - **L39 reaper-interval observability bound:** With `pool_size >= 2`, the reaper's advisory gate (`run_under_gate`) skips intervals as `GatedPass::Unavailable` when PostgreSQL refuses connections and does not increment `horsies_recovery_pass_failures_total`. L39 therefore proves elapsed reaper check intervals via wall-clock outage duration, zero worker DB backends, and live worker `/livez`, rather than a per-pass failure counter. In both `fast` (`30s > 25s`) and `default-bounds` (`900s > 95s`), L39's outage also exceeds `liveness_regain_bound_s`, and L39 requires zero fail-closed restarts after restore.
 
 ## Permitted Direct Database Reads
@@ -388,7 +388,7 @@ discard under peering vs `OutcomeUnknown` (`CoreConnectionError`) within `P + E`
 discard without peering. `L49` runs 4 worker containers × 16 busy `SHARED_ASYNC` seats
 through `pgbouncer-l49` and `l49-wire-tap` (a wire-level observer of the batch caps and of the
 oversized sends per worker), verifying byte-fill gate closure at 8 held ends, count-fill at 16 held
-ends, the parent RSS bound, no end given up at its span end in the short outages, above-budget
+ends, the memory bounds of each worker parent, no end given up at its span end in the short outages, above-budget
 single sends proven inside the outage, and a span cut of the main pool with `EndWriteSpanEnded`
 recovery. Not exercised by `L49`: `RECONNECT_RAMP` (16
 seats cannot reach the surge threshold of 64 waiting rows; the core test
@@ -396,12 +396,22 @@ seats cannot reach the surge threshold of 64 waiting rows; the core test
 claim while the gate is closed" (no claim can succeed in the outage, and the gate opens with the
 first batch after the repoint). PgBouncer `maxwait < I` holds by configuration: `default_pool_size`
 44 equals the workers' most client connections (4 × (parent pool 8 + runner heartbeat pool 1 +
-child pool 2)); `SHOW POOLS` is recorded as diagnostics. The short-outage cases record the parent
-RSS of each worker at two points: when holding (the last sample before the repoint) and at the peak
-of the flush window. On `fast` the row reads the worker's own parent RSS gauge; on `default-bounds`
-it reads `VmRSS` of `/proc/<pid>/status` of the worker parent process through `docker exec` (the
-PID that every started task reports as its parent), because there the gauge changes at most once
-per 60 s in the outage. The child RSS slope over the held count is diagnostics only: the child
+child pool 2)); `SHOW POOLS` is recorded as diagnostics. A sampler thread of the fault app in each
+worker parent (`tier2/app/l49_parent_memory.py`; never in a horsies child) writes `VmRSS` of
+`/proc/self/status` and the glibc bytes in use (`uordblks + hblkhd` of `mallinfo2()`) every 0.1 s
+to `_events/l49_parent_memory_<hostname>.jsonl`; the harness keeps the lines of the PID that every
+started task reports as its parent. The short-outage cases claim the growth of the worker parent
+over its baseline (every seat busy, no end held) at three points: when holding (the last sample
+before the repoint) `<= M + 16 x 256 KiB + R x 2 x S`, at the peak of the flush window `<=` that
+`+ F x 2 x max(8 MiB, S) + P x 2 x 8 MiB` (the pool term only while each result fits a batch of
+8 MiB), and, for results above 8 MiB (bytes-fill on `default-bounds`), after the drain `< one
+result`; `S` = one result envelope, `R` = 1 child link, `F` = 2 flushers, `P` = 8 parent pool
+connections (`derive_l49_parent_memory_bounds`). `default-bounds` claims `VmRSS`; `fast` claims
+the bytes in use (with 4 MiB results glibc keeps freed blocks resident, so there `VmRSS` is
+diagnostics). On `fast` a parent without `mallinfo2`, or whose bytes in use grew by less than 0.9 x
+its peak held bytes when holding (a counter that does not see the held results), is INCONCLUSIVE
+`heap_in_use_not_proven`; no L49 entry lists a `fast_inconclusive_reasons`, so the group judge
+fails the job. The child RSS slope over the held count is diagnostics only: the child
 reads its RSS when it builds the frame of an end, while that result is still alive. A `fault_proof`
 that is RED names each failed claim with its worker (`worker-l49-3:span_ended`) or as
 `row:<claim>`; the wire audit counts the fused statements that the tap did not decode per cause
