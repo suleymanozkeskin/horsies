@@ -515,3 +515,351 @@ find = '''pub const EVENT_CONTRACT_VERSION: u32 = 15;'''
 replace = '''pub const EVENT_CONTRACT_VERSION: u32 = 14;'''
 command = '''cargo test -p horsies-core --lib -- events::tests::the_contract_is_the_snapshot_of_its_version --exact'''
 expect = "fail"
+
+# ---- L49: the wire tap closes both sides; INCONCLUSIVE before RED for the fault and the scrapes ----
+
+[[check]]
+id = "l49-wire-tap-closes-both-sides"
+file = "faults/tier2/harness/wire_tap.py"
+find = '''        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for w in writers:
+            w.close()
+'''
+replace = '''        await asyncio.wait(tasks, return_when=asyncio.ALL_COMPLETED)
+    finally:
+        pass
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "pg_wire_tap_streams_fused_bind or pg_wire_tap_closes_client or pg_wire_tap_records_a_bind"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-oversized-send-after-repoint-inconclusive"
+file = "faults/tier2/harness/verdicts.py"
+find = '''    if any(end.send_proof is OversizedSendProof.NOT_PROVEN for end in obs.oversized_ends):
+        return _inconclusive(Tier2VerdictReason.OVERSIZED_SEND_NOT_PROVEN_IN_OUTAGE)
+'''
+replace = ''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "send_after_the_repoint_is_inconclusive_not_red"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-missing-outage-sample-inconclusive"
+file = "faults/tier2/harness/verdicts.py"
+find = '''    if any(isinstance(w.outage, L49OutageNotSampled) for w in obs.workers):
+        return _inconclusive(Tier2VerdictReason.WORKER_OUTAGE_SAMPLE_MISSING)
+'''
+replace = ''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "inconclusive_before_red"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+# ---- L49: the proof names each failed claim; the parent memory claims; undecoded statements per cause ----
+
+[[check]]
+id = "l49-failed-claim-names-its-worker"
+file = "faults/tier2/harness/verdicts.py"
+find = "            return f'{service}:{claim.value}'\n"
+replace = "            return claim.value\n"
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "bytes_fill_red_paths or proof_names_every_failed_claim"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-parent-memory-holding-is-the-last-reading-before-the-repoint"
+file = "faults/tier2/harness/l49_observe.py"
+find = '''_point(holding[-1], baseline_bytes) if holding else ParentMemoryPointNotSampled()'''
+replace = '''_point(max(holding, key=_by_value), baseline_bytes) if holding else ParentMemoryPointNotSampled()'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "memory_points_cut_the_readings_at_the_marks"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-parent-memory-point-not-sampled-inconclusive"
+file = "faults/tier2/harness/verdicts.py"
+find = '''                missing = _memory_points_missing(points, memory.post_drain)
+'''
+replace = '''                missing: list[str] = []
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "parent_memory_gaps_are_inconclusive_before_red"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-no-mallinfo2-inconclusive"
+file = "faults/tier2/harness/verdicts.py"
+find = '''            case HeapInUseNotCounted(cause=cause):
+                return Tier2VerdictDecision(
+                    Verdict.INCONCLUSIVE,
+                    Tier2VerdictReason.HEAP_IN_USE_NOT_PROVEN.value,
+                    fault_proof=f'{worker.service}: no mallinfo2: {cause}',
+                )
+'''
+replace = '''            case HeapInUseNotCounted():
+                pass
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "parent_memory_gaps_are_inconclusive_before_red"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-fast-never-claims-vmrss-without-mallinfo2"
+file = "faults/tier2/harness/l49_observe.py"
+find = '''                        case HeapInUseNotCounted():
+                            return heap_in_use
+'''
+replace = '''                        case HeapInUseNotCounted():
+                            return memory_points(vmrss, marks)
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "claimed_parent_memory_reads_the_source_of_the_profile"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-heap-in-use-floor-inconclusive"
+file = "faults/tier2/harness/verdicts.py"
+find = '''    if holding.growth_bytes >= floor_bytes:
+'''
+replace = '''    if floor_bytes >= 0:
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "fast_heap_in_use_floor"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-post-drain-memory-claim"
+file = "faults/tier2/harness/verdicts.py"
+find = '''            checks.append((L49WorkerClaim.POST_DRAIN_MEMORY, points.post_drain.growth_bytes < post_drain_bound))
+'''
+replace = '''            checks.append((L49WorkerClaim.POST_DRAIN_MEMORY, points.post_drain.growth_bytes <= post_drain_bound))
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "default_bytes_fill_memory_claims"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-flush-bound-keeps-the-pooled-buffers"
+file = "faults/tier2/harness/verdicts.py"
+find = '''    pooled_bytes = 0 if leaves_pool else L49_PARENT_POOL_CONNECTIONS * L49_DRIVER_COPIES_PER_STATEMENT * FUSED_BATCH_MAX_BYTES
+'''
+replace = '''    pooled_bytes = 0
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "parent_memory_bounds_both_profiles_and_variants"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-sampler-only-in-the-worker-parent"
+file = "faults/tier2/app/l49_parent_memory.py"
+find = ''' and environ.get(HORSIES_CHILD_PROCESS_ENV) != ENV_FLAG_ON'''
+replace = ''''''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "samples_parent_memory_only_in_the_worker_parent"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-wire-audit-counts-not-decoded-per-cause"
+file = "faults/tier2/harness/wire_tap.py"
+find = "                        connection_ended += 1\n"
+replace = "                        parameter_shape += 1\n"
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "not_decoded_per_cause"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-past-span-judges-each-end-by-its-span"
+file = "faults/tier2/harness/verdicts.py"
+find = '''    if span_end_wall <= window.repoint_start_wall:
+'''
+replace = '''    if span_end_wall >= 0:
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "judges_each_end_by_its_own_span or cut_end_place_boundaries"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-past-span-open-after-the-return-is-stored"
+file = "faults/tier2/harness/verdicts.py"
+find = '''        case L49CutEndPlace.OPEN_AFTER_RETURN:
+            return outcome is L49CutEndOutcome.STORED_ONCE
+'''
+replace = '''        case L49CutEndPlace.OPEN_AFTER_RETURN:
+            return outcome is not L49CutEndOutcome.NEITHER
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "end_open_after_the_return_is_stored_once or cut_end_outcome_allowed_per_place"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-past-span-metric-counts-the-span-ended-events"
+file = "faults/tier2/harness/verdicts.py"
+find = '''            (L49PastSpanWorkerClaim.SPAN_ENDED_METRIC, final.span_ended_delta == span_ended),
+'''
+replace = '''            (L49PastSpanWorkerClaim.SPAN_ENDED_METRIC, True),
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "past_span_red_paths"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-past-span-missing-span-start-is-a-read-failure"
+file = "faults/tier2/harness/l49_observe.py"
+find = '''    if missing:
+        return L49SpanStartsNotRead(cause=f'no AttemptEnded event'''
+replace = '''    if not reads:
+        return L49SpanStartsNotRead(cause=f'no AttemptEnded event'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "cut_ends_read_failures_are_never_a_guess"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-past-span-no-span-open-after-the-return-is-inconclusive"
+file = "faults/tier2/harness/verdicts.py"
+find = '''    if not any(place is L49CutEndPlace.OPEN_AFTER_RETURN for _, place, _ in judged):
+'''
+replace = '''    if False:
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "no_span_open_after_the_return_is_inconclusive or past_span_inconclusive_paths"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-past-span-releases-the-cut-ends-in-two-waves"
+file = "faults/tier2/harness/verdicts.py"
+find = '''L49_PAST_SPAN_WAVE_ONE_ENDS_PER_WORKER: Final = L49_BYTES_VARIANT_ENDS_PER_WORKER // 2
+'''
+replace = '''L49_PAST_SPAN_WAVE_ONE_ENDS_PER_WORKER: Final = L49_BYTES_VARIANT_ENDS_PER_WORKER
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "waves_split_each_worker_in_half"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-past-span-allowance-uses-the-half-of-the-span-left"
+file = "faults/tier2/harness/verdicts.py"
+find = '''    return min(statement_bound_s + longest_wait_s, 2 * statement_bound_s)
+'''
+replace = '''    return statement_bound_s + longest_wait_s
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "past_span_return_allowance_derivation"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-past-span-reads-by-the-beat-bound"
+file = "faults/tier2/harness/verdicts.py"
+find = '''    return timing.fail_closed_window_s - interval_s - retry_s - L49_PGBOUNCER_SERVER_CONNECT_TIMEOUT_S
+'''
+replace = '''    return timing.fail_closed_window_s
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "past_span_layout_derivation_both_profiles"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-past-span-names-the-cut-ends-not-read"
+file = "faults/tier2/harness/l49_observe.py"
+find = '''    not_read = tuple(task_id for task_id in task_ids if task_id not in seen)
+'''
+replace = '''    not_read = ()
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "cut_ends_read_state_names_the_ends_not_read"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-fast-floor-only-from-the-minimum-held-bytes"
+file = "faults/tier2/harness/verdicts.py"
+find = '''            if peak_held_bytes >= L49_HEAP_IN_USE_FLOOR_MIN_HELD_BYTES:
+'''
+replace = '''            if peak_held_bytes >= 0:
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "fast_count_fill_makes_no_memory_claim or floor_applies_from_the_minimum or parent_memory_role_by_source"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-past-span-beat-bound-includes-the-connect-timeout"
+file = "faults/tier2/harness/verdicts.py"
+find = '''    return timing.fail_closed_window_s - interval_s - retry_s - L49_PGBOUNCER_SERVER_CONNECT_TIMEOUT_S
+'''
+replace = '''    return timing.fail_closed_window_s - interval_s - retry_s
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "past_span_beat_bound_subtracts_the_pgbouncer_connect_timeout"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-past-span-wave-two-waits-for-the-repoint"
+file = "faults/tier2/harness/verdicts.py"
+find = '''    wave_two_release_s = read_budget_s + return_allowance_s + repoint_bound_s
+'''
+replace = '''    wave_two_release_s = read_budget_s + return_allowance_s
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "past_span_layout_derivation_both_profiles or past_span_layout_places_each_wave or past_span_repoint_bound_places_wave_two"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-past-span-repoint-bound-is-checked"
+file = "faults/tier2/harness/verdicts.py"
+find = '''        return self.repoint_duration_s <= L49_REPOINT_BOUND_S
+'''
+replace = '''        return True
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "past_span_repoint_over_the_bound_is_flagged"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
