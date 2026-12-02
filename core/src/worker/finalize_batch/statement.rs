@@ -19,7 +19,9 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
-use super::{BatchOutcomes, BatchWriteError, SpanEnd, SuccessBatch, SuccessBatchWrite};
+use super::{
+    BatchFailure, BatchOutcomes, BatchWriteError, SpanEnd, SuccessBatch, SuccessBatchWrite,
+};
 use crate::broker::core_rows::{column, RowDecodeError, StatementLog};
 use crate::broker::terminalization::log_terminalization_outcome;
 use crate::broker::PostgresBroker;
@@ -82,6 +84,22 @@ pub(crate) async fn complete_plain_successes(
     batch: &SuccessBatch,
     deadline: WorkDeadline,
 ) -> Result<BatchOutcomes, BatchWriteError> {
+    write_plain_successes(pool, log, worker_id, batch, deadline)
+        .await
+        .map_err(BatchFailure::into_error)
+}
+
+/// [`complete_plain_successes`], with the failure as the finalize batcher
+/// reads it: a statement that the core cancelled at its end-write deadline
+/// is [`BatchFailure::CancelledAtDeadline`]; every other error is
+/// [`BatchFailure::Failed`].
+pub(crate) async fn write_plain_successes(
+    pool: &CorePool,
+    log: StatementLog,
+    worker_id: &str,
+    batch: &SuccessBatch,
+    deadline: WorkDeadline,
+) -> Result<BatchOutcomes, BatchFailure> {
     let task_ids: Vec<Uuid> = batch.rows().iter().map(|row| row.task_id).collect();
     let claimed_ats: Vec<chrono::DateTime<chrono::Utc>> =
         batch.rows().iter().map(|row| row.claimed_at).collect();
@@ -110,12 +128,13 @@ pub(crate) async fn complete_plain_successes(
     let rows = pool
         .query(CheckoutClass::Batch, &bound, deadline)
         .await
-        .map_err(|failure| BatchWriteError::from(&failure))?;
-    let outcomes = outcomes_in_input_order(&rows, batch.rows().len())?;
+        .map_err(|failure| BatchFailure::of_statement(&failure))?;
+    let outcomes =
+        outcomes_in_input_order(&rows, batch.rows().len()).map_err(BatchFailure::Failed)?;
     for outcome in &outcomes {
         log_terminalization_outcome("horsies_complete_tasks_fused", outcome);
     }
-    BatchOutcomes::for_batch(batch, outcomes)
+    BatchOutcomes::for_batch(batch, outcomes).map_err(BatchFailure::Failed)
 }
 
 /// Decode every row and put it at its position. Pure.
@@ -221,26 +240,25 @@ impl SuccessBatchWrite for WorkerPoolSuccessWrite {
     /// The deadline is the end-write deadline of the worker pool with the
     /// time left to `span_end` (none left: the statement is not sent).
     ///
-    /// Errors: as [`complete_plain_successes`]; the core pools that cannot
-    /// be built are [`BatchWriteError::NotSent`], with nothing sent.
+    /// Errors: as [`write_plain_successes`]; the core pools that cannot be
+    /// built are [`BatchWriteError::NotSent`], with nothing sent.
     async fn write(
         &self,
         batch: &SuccessBatch,
         span_end: SpanEnd,
-    ) -> Result<BatchOutcomes, BatchWriteError> {
-        let (open, _write) =
-            self.broker
-                .core_pools_for_write()
-                .map_err(|error| BatchWriteError::NotSent {
-                    transience: match error.is_retryable() {
-                        true => Transience::Transient,
-                        false => Transience::Permanent,
-                    },
-                    detail: error.to_string(),
-                    cause: error.failure_cause(),
-                })?;
+    ) -> Result<BatchOutcomes, BatchFailure> {
+        let (open, _write) = self.broker.core_pools_for_write().map_err(|error| {
+            BatchFailure::Failed(BatchWriteError::NotSent {
+                transience: match error.is_retryable() {
+                    true => Transience::Transient,
+                    false => Transience::Permanent,
+                },
+                detail: error.to_string(),
+                cause: error.failure_cause(),
+            })
+        })?;
         let span_left = span_end.saturating_duration_since(tokio::time::Instant::now());
-        complete_plain_successes(
+        write_plain_successes(
             open.main(),
             self.broker.statement_log(),
             &self.worker_id,

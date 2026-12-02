@@ -87,10 +87,13 @@ fn a_failed_batch_statement_keeps_its_failure() {
     let task_id = Uuid::new_v4();
     let error = failure_of(plain_success_end(
         task_id,
-        Err(RowNotWritten::WriteFailed(BatchWriteError::CommitUnknown {
-            detail: "the reply was lost".to_owned(),
-            cause: FailureCause::Connection,
-        })),
+        Err(RowNotWritten::WriteFailed {
+            error: BatchWriteError::CommitUnknown {
+                detail: "the reply was lost".to_owned(),
+                cause: FailureCause::Connection,
+            },
+            next_send: RowBatching::Batchable,
+        }),
         &WorkerTelemetry::Off,
     ));
     assert_eq!(error.task_id, task_id);
@@ -163,12 +166,13 @@ const HELD_SPAN: Duration = Duration::from_secs(4);
 /// at the end-write deadline), so the core read the reply as an unknown
 /// outcome (`UnknownOutcomeCause::ReplicationWaitCancelled`).
 fn replication_wait_cancelled() -> RowAnswer {
-    Err(RowNotWritten::WriteFailed(BatchWriteError::from(
-        &crate::db::StatementFailure::OutcomeUnknown {
+    Err(RowNotWritten::WriteFailed {
+        error: BatchWriteError::from(&crate::db::StatementFailure::OutcomeUnknown {
             statement: "complete_plain_successes",
             cause: crate::db::UnknownOutcomeCause::ReplicationWaitCancelled,
-        },
-    )))
+        }),
+        next_send: RowBatching::Batchable,
+    })
 }
 
 /// The answer of a send that finds its own committed end. Migration 1027
@@ -279,4 +283,150 @@ async fn an_end_whose_every_replication_wait_is_cancelled_ends_its_span_unknown(
         })
     ));
     assert!(sends >= 2, "{sends} sends");
+}
+
+/// The statement bound `I` of the batcher of the stage batching test.
+const STAGE_STATEMENT_BOUND: Duration = Duration::from_secs(1);
+
+/// A batch write whose first `cancelled` statements the core cancelled at
+/// their end-write deadline; every later statement applies its rows. It
+/// notes the task ids of each statement.
+struct CancelledThenApplied {
+    cancelled: usize,
+    statements: Arc<Mutex<Vec<Vec<Uuid>>>>,
+}
+
+impl SuccessBatchWrite for CancelledThenApplied {
+    async fn write(
+        &self,
+        batch: &crate::worker::finalize_batch::SuccessBatch,
+        _span_end: crate::worker::finalize_batch::SpanEnd,
+    ) -> Result<
+        crate::worker::finalize_batch::BatchOutcomes,
+        crate::worker::finalize_batch::BatchFailure,
+    > {
+        use crate::worker::finalize_batch::{BatchFailure, BatchOutcomes, DeadlineCancel};
+        let index = {
+            let mut statements = self
+                .statements
+                .lock()
+                .expect("the statements lock is not poisoned");
+            statements.push(batch.rows().iter().map(|row| row.task_id).collect());
+            statements.len() - 1
+        };
+        match index < self.cancelled {
+            true => Err(BatchFailure::CancelledAtDeadline(DeadlineCancel {
+                transience: Transience::Transient,
+                detail: "cancelled after the bound of 1s: canceling statement due to user request"
+                    .to_owned(),
+                server_error: crate::failure_cause::ServerErrorFacts::new(
+                    tokio_postgres::error::SqlState::QUERY_CANCELED,
+                    "canceling statement due to user request".to_owned(),
+                ),
+            })),
+            false => BatchOutcomes::for_batch(
+                batch,
+                batch
+                    .rows()
+                    .iter()
+                    .map(|row| applied(row.task_id))
+                    .collect(),
+            )
+            .map_err(BatchFailure::Failed),
+        }
+    }
+}
+
+/// The sends of one held plain success of `task_id` within the span of
+/// `hold`, as the outcome writer sends them: one [`StageBatching`] for the
+/// stage, each answer read by [`plain_success_end`].
+async fn plain_success_stage(
+    hold: &EndHold,
+    ends: &crate::worker::held_ends::HeldEnds,
+    batcher: &FinalizeBatcher<CancelledThenApplied>,
+    task_id: Uuid,
+) -> StageOutcome<FinalizeOutcome> {
+    let batching = StageBatching::batchable();
+    send_within_span(
+        hold,
+        StageStart::First,
+        StageSends::WithinSpan,
+        ends,
+        |send: EndSend| {
+            let row = PlainSuccess {
+                task_id,
+                claimed_at: Utc::now(),
+                result_json: r#"{"__type":"ok","value":1}"#.into(),
+                placement: AttemptPlacement::NotObserved,
+            };
+            let span_end = Instant::now() + send.span_left;
+            let batching = &batching;
+            async move {
+                let answer = batching.send(batcher, row, span_end).await;
+                plain_success_end(task_id, answer, &WorkerTelemetry::Off)
+            }
+        },
+        |_again: SendAgain<'_>| {},
+    )
+    .await
+}
+
+/// Two held plain successes whose first sends share one statement, which
+/// the core cancels at its end-write deadline; the write of each row alone
+/// that follows is cancelled too. The stage batching of each end then keeps
+/// `AloneAfterDeadline`: the next sends of the two ends, at the same
+/// instant, are two statements of one row each, and both ends are written.
+#[tokio::test(start_paused = true)]
+async fn the_sends_of_an_end_after_a_deadline_cancel_of_its_batch_go_alone() {
+    use crate::db::{PoolSizing, Reserve, WORKER_RESERVED_CONNECTIONS};
+    use crate::worker::end_write_span::{HeldSpan, SingleSendSpan};
+    use crate::worker::finalize_batch::FlusherBound;
+    let statements = Arc::new(Mutex::new(Vec::new()));
+    let one_flusher = PoolSizing::new(4, Reserve::KeepFree(WORKER_RESERVED_CONNECTIONS))
+        .expect("a pool of 4 keeps a batch connection");
+    let batcher = FinalizeBatcher::new(
+        CancelledThenApplied {
+            cancelled: 3,
+            statements: Arc::clone(&statements),
+        },
+        STAGE_STATEMENT_BOUND,
+        NonZeroUsize::new(QUEUE_BOUND).expect("the queue bound is not zero"),
+        FlusherBound::of_worker_pool(&one_flusher).expect("a pool of 4 leaves a flusher"),
+    );
+    let ends = crate::worker::held_ends::test_held_ends();
+    let holding = EndHolding::new(
+        ends.clone(),
+        HeldSpan::of_config(HELD_SPAN, HELD_SPAN),
+        SingleSendSpan::of_config(STAGE_STATEMENT_BOUND, HELD_SPAN),
+    );
+    let task_ids = [Uuid::new_v4(), Uuid::new_v4()];
+    let stages: Vec<tokio::task::JoinHandle<StageOutcome<FinalizeOutcome>>> = task_ids
+        .iter()
+        .map(|task_id| {
+            let hold = holding.hold(ByteSize::from_bytes(1), &WorkerTelemetry::Off);
+            let (ends, batcher, task_id) = (ends.clone(), batcher.clone(), *task_id);
+            tokio::spawn(async move { plain_success_stage(&hold, &ends, &batcher, task_id).await })
+        })
+        .collect();
+
+    for stage in stages {
+        let outcome = stage.await.expect("the stage task ends without a panic");
+        assert!(matches!(
+            outcome,
+            StageOutcome::Applied(FinalizeOutcome::Finalized)
+        ));
+    }
+    let [first, second] = task_ids;
+    assert_eq!(
+        *statements
+            .lock()
+            .expect("the statements lock is not poisoned"),
+        vec![
+            vec![first, second],
+            vec![first],
+            vec![second],
+            vec![first],
+            vec![second],
+        ]
+    );
 }

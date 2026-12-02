@@ -36,7 +36,7 @@
 
 use std::future::Future;
 use std::num::NonZeroU32;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::value::RawValue;
@@ -82,7 +82,8 @@ use crate::worker::executor::protocol::{
 };
 use crate::worker::finalize_batch::statement::WorkerPoolSuccessWrite;
 use crate::worker::finalize_batch::{
-    BatchWriteError, FinalizeBatcher, PlainSuccess, RowAnswer, RowNotWritten,
+    BatchWriteError, FinalizeBatcher, PlainSuccess, RowAnswer, RowBatching, RowNotWritten,
+    SuccessBatchWrite,
 };
 use crate::worker::retry::{admit_retry, RetryAdmission};
 use crate::worker::unstarted_reclaim::{reclaim_delay, ReclaimWakes};
@@ -857,7 +858,7 @@ fn plain_success_end(
             | TerminalizationOutcome::SourceStateConflict { .. }
             | TerminalizationOutcome::TaskAbsent { .. },
         ) => Ok(FinalizeOutcome::Refused),
-        Err(RowNotWritten::WriteFailed(error)) => Err(FinalizeError {
+        Err(RowNotWritten::WriteFailed { error, .. }) => Err(FinalizeError {
             stage: FinalizeStage::Phase1Persist,
             task_id,
             message: format!("the batched success write failed: {error}"),
@@ -886,6 +887,42 @@ fn plain_success_end(
                 failure: WriteFailure::Refused,
             })
         }
+    }
+}
+
+/// The batching of the plain-success sends of one stage of an end
+/// ([`RowBatching`]): batchable at the start of the stage; the answer of
+/// each send sets it for the next send ([`RowBatching::after_answer`]). A
+/// plain success has one stage, so it holds for the sends of the end. The
+/// sends of a stage run one at a time, so no send waits for its lock.
+pub(super) struct StageBatching(Mutex<RowBatching>);
+
+impl StageBatching {
+    /// The batching at the start of a stage: batchable.
+    pub(super) fn batchable() -> StageBatching {
+        StageBatching(Mutex::new(RowBatching::Batchable))
+    }
+
+    /// Send `row`, whose send ends by `span_end`, through `successes` with
+    /// the batching that the earlier sends of the stage left, and keep the
+    /// batching that its answer leaves for the next send. Returns the
+    /// answer of the row.
+    pub(super) async fn send<W: SuccessBatchWrite>(
+        &self,
+        successes: &FinalizeBatcher<W>,
+        row: PlainSuccess,
+        span_end: Instant,
+    ) -> RowAnswer {
+        let batching = *self.lock();
+        let answer = successes.complete(row, span_end, batching).await;
+        *self.lock() = batching.after_answer(&answer);
+        answer
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, RowBatching> {
+        self.0
+            .lock()
+            .expect("no critical section of the stage batching panics, so its lock is not poisoned")
     }
 }
 
@@ -1405,6 +1442,7 @@ impl OutcomeWriter {
         claimed_row: ClaimedRowRule,
         placement: AttemptPlacement,
         send: EndSend,
+        batching: &StageBatching,
     ) -> Result<PhaseOneOutcome, FinalizeError> {
         let workflow = task.kind.is_workflow_task();
         let span_end = Instant::now() + send.span_left;
@@ -1424,7 +1462,7 @@ impl OutcomeWriter {
                         .await
                     }
                     false => {
-                        self.complete_plain_success(task, envelope, placement, span_end)
+                        self.complete_plain_success(task, envelope, placement, span_end, batching)
                             .await
                     }
                 };
@@ -1476,10 +1514,11 @@ impl OutcomeWriter {
     }
 
     /// The success of a plain task: its row, with the shared `envelope`,
-    /// joins the next batch of the finalize batcher, whose statement ends by
-    /// `span_end`. Returns after the statement of the row's batch returned.
-    /// A plain success owes no phase 2: its capacity wake commits with the
-    /// row.
+    /// joins the next batch of the finalize batcher by the batching that the
+    /// earlier sends of its stage left (`batching`), and the statement that
+    /// carries it ends by `span_end`. Returns after the statement of the
+    /// row's batch returned. A plain success owes no phase 2: its capacity
+    /// wake commits with the row.
     ///
     /// Errors: a [`FinalizeError`] of phase 1, with what the batch write
     /// left ([`WriteFailure`]): an unknown outcome, and a reply after a
@@ -1497,10 +1536,11 @@ impl OutcomeWriter {
         envelope: &Arc<str>,
         placement: AttemptPlacement,
         span_end: Instant,
+        batching: &StageBatching,
     ) -> Result<FinalizeOutcome, FinalizeError> {
-        let answer = self
-            .successes
-            .complete(
+        let answer = batching
+            .send(
+                &self.successes,
                 PlainSuccess {
                     task_id: task.task_id,
                     claimed_at: task.claimed_at,
@@ -1573,7 +1613,8 @@ impl OutcomeWriter {
     /// Send one stage of `writes` within the span of `hold`
     /// ([`send_within_span`]): `writes.first`, then `writes.retry` after each
     /// error that may clear. Each send again is counted under its stage and
-    /// logged.
+    /// logged. The plain-success sends of the stage share one
+    /// [`StageBatching`].
     ///
     /// The send is boxed: its future holds every writer of phase 1, and
     /// `settle` builds this future at several call sites. Inline, a debug
@@ -1586,12 +1627,20 @@ impl OutcomeWriter {
         start: StageStart,
         sends: StageSends,
     ) -> StageOutcome<PhaseOneOutcome> {
+        let batching = StageBatching::batchable();
         let send = |send: EndSend| {
             let write = match send.number {
                 0 => writes.first,
                 _ => writes.retry,
             };
-            Box::pin(self.write_once(task, write, writes.claimed_row, writes.placement, send))
+            Box::pin(self.write_once(
+                task,
+                write,
+                writes.claimed_row,
+                writes.placement,
+                send,
+                &batching,
+            ))
         };
         let send_again = |again: SendAgain<'_>| {
             self.telemetry.finalize_retried(writes.stage);

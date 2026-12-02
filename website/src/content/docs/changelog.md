@@ -224,6 +224,26 @@ there is no migration contract between pre-1.0 versions.
   highest successful version is above the expected one, and answers
   `MISMATCH`. `OBSERVE_ONLY` and `ASSUME_INITIALIZED` read no bookkeeping
   row and do not change.
+- **Core: the rows of a batch cancelled at its end-write deadline are sent
+  alone afterwards.** The worker writes the plain successes of several tasks
+  in one statement, up to 64 rows and 8 MiB of results. Each send of a task
+  end has a deadline: `runner_heartbeat_interval_ms`, cut to the time left in
+  the end-write span. When the worker cancels a statement of more than one
+  row at that deadline (the server answers `57014` to the cancel request of
+  the worker), it writes each row alone at once, as before. Now each later
+  send of each of these rows within its end-write span is also a statement of
+  that row alone. Before, a later send put the rows in one statement again,
+  and on a database that needed more than the deadline to write that
+  statement, every send of the end started with a statement that was
+  cancelled. A refusal, a `57014` that the worker did not ask for (for
+  example a role-level `statement_timeout`), a statement that was not sent,
+  an unknown outcome, and a cancelled statement of one row keep the batching
+  of their rows. Rows of other ends batch as before. The deadline is
+  unchanged. The docs state the precondition of the end path:
+  `runner_heartbeat_interval_ms` must be long enough for the database to
+  write one task result at peak load; with a shorter interval, each send of a
+  large result can be cancelled until the end-write span ends.
+
 - **An older build of a release line starts beside the newer migrations of
   its line (Python, Rust, TypeScript).** A release that keeps the release
   line may add `Online` migrations. A process of an older build of the same

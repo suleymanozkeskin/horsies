@@ -111,6 +111,8 @@ Set each deadline longer than the round trip of a commit to the standby under lo
 | The other writes of a worker: the claim pass, the start of an attempt, the writes of the reaper | One runner heartbeat interval | `runner_heartbeat_interval_ms` |
 | A send, a command read and the other writes of an app handle | The caller-work deadline | `pool_timeout_seconds` |
 
+The deadline of a task end also bounds the write of its result. Set `runner_heartbeat_interval_ms` longer than the time that the database takes to write one task result at peak load. With a shorter interval, each send of a large result can be cancelled before it commits, and the end can reach the end of its end-write span. The worker writes the results of several plain tasks in one statement. When the worker cancels such a statement at its deadline, it sends each of these results alone, at once and on each later send. See [Held Ends](/horsies/workers/heartbeats-recovery/#held-ends).
+
 When the round trip is longer than the deadline, each send of a task end is cancelled in its wait. The worker holds the end and sends it again until one send commits with the wait complete, or until the end-write span ends. At the end of the span, the worker drops the result as in [A Result Is Lost When the Outage Outlasts the End-Write Span](/horsies/concepts/guarantees/#a-result-is-lost-when-the-outage-outlasts-the-end-write-span): the end is on the primary only, and a failover before the standby has it leaves the task `RUNNING` for the reaper. An end that the worker does not hold (`OutageTolerance.none()`, or a result larger than the free part of `held_results_budget`) gets one send, so one cancelled wait ends its span.
 
 ### Replication Preconditions

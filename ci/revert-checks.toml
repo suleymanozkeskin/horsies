@@ -1,1 +1,14 @@
 # Revert checks of integration/group-9 (every check of the group). Format: ci/README.md.
+
+# ---- Finalize batcher: the rows of a batch cancelled at its end-write deadline are sent alone afterwards ----
+# The mutation keeps the batching of the rows of a statement of several rows that the core cancelled at its
+# end-write deadline: their later sends join a batch again.
+
+[[check]]
+id = "batch-rows-alone-after-deadline-cancel"
+file = "core/src/worker/finalize_batch.rs"
+find = '        (BatchFailure::CancelledAtDeadline(_), _) => LaterSends::Alone,'
+replace = '        (BatchFailure::CancelledAtDeadline(_), _) => LaterSends::KeepBatching,'
+command = 'cargo test -p horsies-core --lib -- worker::finalize_batch::tests::a_batch_cancelled_at_its_deadline_sends_each_row_alone_afterwards worker::executor::slots::outcome::plain_success_end_tests::the_sends_of_an_end_after_a_deadline_cancel_of_its_batch_go_alone'
+expect = "fail"
+timeout_minutes = 45
