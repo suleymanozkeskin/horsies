@@ -1408,3 +1408,6 @@ mod replace_reason_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod end_path_slot_tests;
