@@ -14,10 +14,15 @@
 //! each compound sub-serializer, and every nested value is re-wrapped via
 //! [`Wrap`], so the check applies at any depth.
 
+use std::cell::RefCell;
+use std::io::Write;
+
 use serde::ser::{
     self, Serialize, SerializeMap, SerializeSeq, SerializeStruct, SerializeStructVariant,
     SerializeTuple, SerializeTupleStruct, SerializeTupleVariant, Serializer,
 };
+
+use super::user_value::{is_engine_key, MAX_VALUE_JSON_DEPTH};
 
 /// Serialize `value` to JSON bytes, rejecting any non-finite float.
 ///
@@ -27,9 +32,51 @@ pub fn to_json_bytes_strict<T: Serialize + ?Sized>(
     value: &T,
 ) -> Result<Vec<u8>, serde_json::Error> {
     let mut buf = Vec::with_capacity(128);
-    let mut ser = serde_json::Serializer::with_formatter(&mut buf, PythonFloats);
-    value.serialize(RejectNonFinite(&mut ser))?;
+    to_json_writer_strict(value, &mut buf)?;
     Ok(buf)
+}
+
+/// Write `value` as JSON to `writer`, rejecting any non-finite float: the
+/// text of [`to_json_bytes_strict`], with no buffer of its own. A failed write
+/// is the error; the bytes written before it stay written.
+pub fn to_json_writer_strict<W: Write, T: Serialize + ?Sized>(
+    value: &T,
+    writer: &mut W,
+) -> Result<(), serde_json::Error> {
+    let mut ser = serde_json::Serializer::with_formatter(writer, PythonFloats);
+    value.serialize(RejectNonFinite(&mut ser, Checks::NonFinite))
+}
+
+/// Write `value` as JSON to `writer`, rejecting any non-finite float and
+/// checking the rules of a user value while it writes: at most
+/// [`MAX_VALUE_JSON_DEPTH`] levels of arrays and objects, and no key that only
+/// the engine writes (a map key, a field name, a variant name). The text is
+/// that of [`to_json_bytes_strict`]. serde_json is built with
+/// `unbounded_depth`, so the depth count is the only bound on a nested value.
+///
+/// The writer does not see a value that breaks a rule past the byte where
+/// the value broke it: the encode stops there. Bytes written before stay
+/// written.
+///
+/// Errors: [`UserValueEncodeError::Rule`] for the first rule broken, with the
+/// writer's bytes up to it; [`UserValueEncodeError::Encode`] for any other
+/// failure, among them a failed write of `writer`.
+pub fn to_json_writer_user_value<W: Write, T: Serialize + ?Sized>(
+    value: &T,
+    writer: &mut W,
+) -> Result<(), UserValueEncodeError> {
+    let refused = RefusalSlot::new(None);
+    let checks = Checks::UserValue(UserValueChecks {
+        open_levels: 0,
+        refused: &refused,
+    });
+    let mut ser = serde_json::Serializer::with_formatter(writer, PythonFloats);
+    let outcome = value.serialize(RejectNonFinite(&mut ser, checks));
+    match (refused.take(), outcome) {
+        (Some(rule), _) => Err(UserValueEncodeError::Rule(rule)),
+        (None, Err(error)) => Err(UserValueEncodeError::Encode(error)),
+        (None, Ok(())) => Ok(()),
+    }
 }
 
 /// serde_json's compact formatter, except for floats: a finite float is
@@ -153,7 +200,294 @@ fn push_scientific(text: &mut String, digits: &str, exponent: i32) {
 pub fn to_json_value_strict<T: Serialize + ?Sized>(
     value: &T,
 ) -> Result<serde_json::Value, serde_json::Error> {
-    value.serialize(RejectNonFinite(serde_json::value::Serializer))
+    value.serialize(RejectNonFinite(
+        serde_json::value::Serializer,
+        Checks::NonFinite,
+    ))
+}
+
+/// Why the encode of a user value stopped.
+#[derive(Debug, thiserror::Error)]
+pub enum UserValueEncodeError {
+    /// The value breaks a rule of a stored value.
+    #[error(transparent)]
+    Rule(#[from] ValueRuleRefused),
+    /// The encode failed: a non-finite float, a key that is not text, a
+    /// `Serialize` implementation that refused, or a failed write.
+    #[error(transparent)]
+    Encode(#[from] serde_json::Error),
+}
+
+/// The rule of a user value that an encode refused. The texts are those of
+/// [`super::strict_read::StrictJsonError`] for the same rule, without a byte
+/// offset: the encode does not know where in the text the value stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ValueRuleRefused {
+    /// More than [`MAX_VALUE_JSON_DEPTH`] levels of arrays and objects.
+    #[error("JSON text is nested deeper than {limit} levels")]
+    TooDeep { limit: usize },
+    /// An object key that only the engine writes.
+    #[error("JSON object holds a reserved engine key")]
+    EngineKey,
+}
+
+/// The first rule that an encode refused. The serializer adapter reports a
+/// refusal to `serde` as a message; this slot keeps the refusal itself, so
+/// that the caller of the encode gets the closed type.
+type RefusalSlot = RefCell<Option<ValueRuleRefused>>;
+
+/// What an encode checks while it writes.
+#[derive(Clone, Copy)]
+enum Checks<'c> {
+    /// Non-finite floats only.
+    NonFinite,
+    /// The rules of a user value too: at most [`MAX_VALUE_JSON_DEPTH`]
+    /// levels, and no key that only the engine writes.
+    UserValue(UserValueChecks<'c>),
+}
+
+#[derive(Clone, Copy)]
+struct UserValueChecks<'c> {
+    /// The arrays and objects that are open around the value being written.
+    open_levels: usize,
+    refused: &'c RefusalSlot,
+}
+
+impl<'c> Checks<'c> {
+    /// The checks for the elements of a container that opens `levels` levels
+    /// of arrays and objects (a variant writes `{"Name": ...}`: one more
+    /// level than its value).
+    fn opened<E: ser::Error>(self, levels: usize) -> Result<Checks<'c>, E> {
+        match self {
+            Self::NonFinite => Ok(self),
+            Self::UserValue(user) => {
+                let open_levels = user.open_levels + levels;
+                match open_levels > MAX_VALUE_JSON_DEPTH {
+                    true => Err(user.refuse(ValueRuleRefused::TooDeep {
+                        limit: MAX_VALUE_JSON_DEPTH,
+                    })),
+                    false => Ok(Self::UserValue(UserValueChecks {
+                        open_levels,
+                        ..user
+                    })),
+                }
+            }
+        }
+    }
+
+    /// Check an object key that is known as text.
+    fn key<E: ser::Error>(self, key: &str) -> Result<(), E> {
+        match self {
+            Self::NonFinite => Ok(()),
+            Self::UserValue(user) => match is_engine_key(key) {
+                true => Err(user.refuse(ValueRuleRefused::EngineKey)),
+                false => Ok(()),
+            },
+        }
+    }
+
+    /// Check an object key that a `Serialize` implementation writes. A key
+    /// that is not text is left to the serializer, which refuses it.
+    fn written_key<E: ser::Error, K: ?Sized + Serialize>(self, key: &K) -> Result<(), E> {
+        match self {
+            Self::NonFinite => Ok(()),
+            Self::UserValue(user) => match key.serialize(EngineKeyProbe) {
+                Ok(()) | Err(ProbeStop::NotText) => Ok(()),
+                Err(ProbeStop::EngineKey) => Err(user.refuse(ValueRuleRefused::EngineKey)),
+            },
+        }
+    }
+}
+
+impl UserValueChecks<'_> {
+    /// Keep the first refusal and give `serde` its message.
+    fn refuse<E: ser::Error>(&self, refusal: ValueRuleRefused) -> E {
+        let mut slot = self.refused.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(refusal);
+        }
+        E::custom(refusal)
+    }
+}
+
+/// Why the probe of a key stopped.
+#[derive(Debug)]
+enum ProbeStop {
+    /// The key is text that only the engine writes.
+    EngineKey,
+    /// The key is not text (or the probe does not read its kind).
+    NotText,
+}
+
+impl std::fmt::Display for ProbeStop {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::EngineKey => formatter.write_str("an engine key"),
+            Self::NotText => formatter.write_str("a key that is not text"),
+        }
+    }
+}
+
+impl std::error::Error for ProbeStop {}
+
+impl ser::Error for ProbeStop {
+    fn custom<T: std::fmt::Display>(_message: T) -> Self {
+        Self::NotText
+    }
+}
+
+/// A serializer that reads the text of a map key and writes nothing: it
+/// stops with [`ProbeStop::EngineKey`] for a key that only the engine
+/// writes. A key that is not text is [`ProbeStop::NotText`] or `Ok`: the
+/// real serializer refuses it.
+struct EngineKeyProbe;
+
+impl EngineKeyProbe {
+    fn text(text: &str) -> Result<(), ProbeStop> {
+        match is_engine_key(text) {
+            true => Err(ProbeStop::EngineKey),
+            false => Ok(()),
+        }
+    }
+}
+
+macro_rules! probe_not_text {
+    ($($method:ident($argument:ty);)*) => {
+        $(
+            fn $method(self, _value: $argument) -> Result<(), ProbeStop> {
+                Ok(())
+            }
+        )*
+    };
+}
+
+impl Serializer for EngineKeyProbe {
+    type Ok = ();
+    type Error = ProbeStop;
+    type SerializeSeq = ser::Impossible<(), ProbeStop>;
+    type SerializeTuple = ser::Impossible<(), ProbeStop>;
+    type SerializeTupleStruct = ser::Impossible<(), ProbeStop>;
+    type SerializeTupleVariant = ser::Impossible<(), ProbeStop>;
+    type SerializeMap = ser::Impossible<(), ProbeStop>;
+    type SerializeStruct = ser::Impossible<(), ProbeStop>;
+    type SerializeStructVariant = ser::Impossible<(), ProbeStop>;
+
+    probe_not_text! {
+        serialize_bool(bool);
+        serialize_i8(i8);
+        serialize_i16(i16);
+        serialize_i32(i32);
+        serialize_i64(i64);
+        serialize_i128(i128);
+        serialize_u8(u8);
+        serialize_u16(u16);
+        serialize_u32(u32);
+        serialize_u64(u64);
+        serialize_u128(u128);
+        serialize_f32(f32);
+        serialize_f64(f64);
+        serialize_char(char);
+        serialize_bytes(&[u8]);
+    }
+
+    fn serialize_str(self, value: &str) -> Result<(), ProbeStop> {
+        Self::text(value)
+    }
+
+    fn collect_str<T: ?Sized + std::fmt::Display>(self, value: &T) -> Result<(), ProbeStop> {
+        Self::text(&value.to_string())
+    }
+
+    fn serialize_none(self) -> Result<(), ProbeStop> {
+        Err(ProbeStop::NotText)
+    }
+
+    fn serialize_some<T: ?Sized + Serialize>(self, _value: &T) -> Result<(), ProbeStop> {
+        Err(ProbeStop::NotText)
+    }
+
+    fn serialize_unit(self) -> Result<(), ProbeStop> {
+        Err(ProbeStop::NotText)
+    }
+
+    fn serialize_unit_struct(self, _name: &'static str) -> Result<(), ProbeStop> {
+        Err(ProbeStop::NotText)
+    }
+
+    fn serialize_unit_variant(
+        self,
+        _name: &'static str,
+        _variant_index: u32,
+        variant: &'static str,
+    ) -> Result<(), ProbeStop> {
+        Self::text(variant)
+    }
+
+    fn serialize_newtype_struct<T: ?Sized + Serialize>(
+        self,
+        _name: &'static str,
+        value: &T,
+    ) -> Result<(), ProbeStop> {
+        value.serialize(self)
+    }
+
+    fn serialize_newtype_variant<T: ?Sized + Serialize>(
+        self,
+        _name: &'static str,
+        _variant_index: u32,
+        _variant: &'static str,
+        _value: &T,
+    ) -> Result<(), ProbeStop> {
+        Err(ProbeStop::NotText)
+    }
+
+    fn serialize_seq(self, _len: Option<usize>) -> Result<Self::SerializeSeq, ProbeStop> {
+        Err(ProbeStop::NotText)
+    }
+
+    fn serialize_tuple(self, _len: usize) -> Result<Self::SerializeTuple, ProbeStop> {
+        Err(ProbeStop::NotText)
+    }
+
+    fn serialize_tuple_struct(
+        self,
+        _name: &'static str,
+        _len: usize,
+    ) -> Result<Self::SerializeTupleStruct, ProbeStop> {
+        Err(ProbeStop::NotText)
+    }
+
+    fn serialize_tuple_variant(
+        self,
+        _name: &'static str,
+        _variant_index: u32,
+        _variant: &'static str,
+        _len: usize,
+    ) -> Result<Self::SerializeTupleVariant, ProbeStop> {
+        Err(ProbeStop::NotText)
+    }
+
+    fn serialize_map(self, _len: Option<usize>) -> Result<Self::SerializeMap, ProbeStop> {
+        Err(ProbeStop::NotText)
+    }
+
+    fn serialize_struct(
+        self,
+        _name: &'static str,
+        _len: usize,
+    ) -> Result<Self::SerializeStruct, ProbeStop> {
+        Err(ProbeStop::NotText)
+    }
+
+    fn serialize_struct_variant(
+        self,
+        _name: &'static str,
+        _variant_index: u32,
+        _variant: &'static str,
+        _len: usize,
+    ) -> Result<Self::SerializeStructVariant, ProbeStop> {
+        Err(ProbeStop::NotText)
+    }
 }
 
 fn non_finite_error<E: ser::Error>(kind: &str, repr: &str) -> E {
@@ -162,30 +496,30 @@ fn non_finite_error<E: ser::Error>(kind: &str, repr: &str) -> E {
     ))
 }
 
-/// A transparent serializer that rejects non-finite floats and forwards
-/// everything else to `S`.
-struct RejectNonFinite<S>(S);
+/// A transparent serializer that rejects non-finite floats, checks the
+/// rules in its [`Checks`], and forwards everything else to `S`.
+struct RejectNonFinite<'c, S>(S, Checks<'c>);
 
 /// Wraps a value so it is (re)serialized through [`RejectNonFinite`], carrying
-/// the float check into nested elements/fields/keys/values.
-struct Wrap<'a, T: ?Sized>(&'a T);
+/// the checks into nested elements/fields/keys/values.
+struct Wrap<'a, 'c, T: ?Sized>(&'a T, Checks<'c>);
 
-impl<T: ?Sized + Serialize> Serialize for Wrap<'_, T> {
+impl<T: ?Sized + Serialize> Serialize for Wrap<'_, '_, T> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.0.serialize(RejectNonFinite(serializer))
+        self.0.serialize(RejectNonFinite(serializer, self.1))
     }
 }
 
-impl<S: Serializer> Serializer for RejectNonFinite<S> {
+impl<'c, S: Serializer> Serializer for RejectNonFinite<'c, S> {
     type Ok = S::Ok;
     type Error = S::Error;
-    type SerializeSeq = RejectNonFinite<S::SerializeSeq>;
-    type SerializeTuple = RejectNonFinite<S::SerializeTuple>;
-    type SerializeTupleStruct = RejectNonFinite<S::SerializeTupleStruct>;
-    type SerializeTupleVariant = RejectNonFinite<S::SerializeTupleVariant>;
-    type SerializeMap = RejectNonFinite<S::SerializeMap>;
-    type SerializeStruct = RejectNonFinite<S::SerializeStruct>;
-    type SerializeStructVariant = RejectNonFinite<S::SerializeStructVariant>;
+    type SerializeSeq = RejectNonFinite<'c, S::SerializeSeq>;
+    type SerializeTuple = RejectNonFinite<'c, S::SerializeTuple>;
+    type SerializeTupleStruct = RejectNonFinite<'c, S::SerializeTupleStruct>;
+    type SerializeTupleVariant = RejectNonFinite<'c, S::SerializeTupleVariant>;
+    type SerializeMap = RejectNonFinite<'c, S::SerializeMap>;
+    type SerializeStruct = RejectNonFinite<'c, S::SerializeStruct>;
+    type SerializeStructVariant = RejectNonFinite<'c, S::SerializeStructVariant>;
 
     fn serialize_f32(self, v: f32) -> Result<Self::Ok, Self::Error> {
         if v.is_finite() {
@@ -250,7 +584,7 @@ impl<S: Serializer> Serializer for RejectNonFinite<S> {
     }
 
     fn serialize_some<T: ?Sized + Serialize>(self, value: &T) -> Result<Self::Ok, Self::Error> {
-        self.0.serialize_some(&Wrap(value))
+        self.0.serialize_some(&Wrap(value, self.1))
     }
 
     fn serialize_unit(self) -> Result<Self::Ok, Self::Error> {
@@ -273,7 +607,7 @@ impl<S: Serializer> Serializer for RejectNonFinite<S> {
         name: &'static str,
         value: &T,
     ) -> Result<Self::Ok, Self::Error> {
-        self.0.serialize_newtype_struct(name, &Wrap(value))
+        self.0.serialize_newtype_struct(name, &Wrap(value, self.1))
     }
 
     fn serialize_newtype_variant<T: ?Sized + Serialize>(
@@ -283,22 +617,31 @@ impl<S: Serializer> Serializer for RejectNonFinite<S> {
         variant: &'static str,
         value: &T,
     ) -> Result<Self::Ok, Self::Error> {
+        // The variant writes `{"Name": value}`: one object around the value.
+        self.1.key::<Self::Error>(variant)?;
+        let inside = self.1.opened::<Self::Error>(1)?;
         self.0
-            .serialize_newtype_variant(name, variant_index, variant, &Wrap(value))
+            .serialize_newtype_variant(name, variant_index, variant, &Wrap(value, inside))
     }
 
     fn serialize_seq(self, len: Option<usize>) -> Result<Self::SerializeSeq, Self::Error> {
-        Ok(RejectNonFinite(self.0.serialize_seq(len)?))
+        let inside = self.1.opened::<Self::Error>(1)?;
+        Ok(RejectNonFinite(self.0.serialize_seq(len)?, inside))
     }
     fn serialize_tuple(self, len: usize) -> Result<Self::SerializeTuple, Self::Error> {
-        Ok(RejectNonFinite(self.0.serialize_tuple(len)?))
+        let inside = self.1.opened::<Self::Error>(1)?;
+        Ok(RejectNonFinite(self.0.serialize_tuple(len)?, inside))
     }
     fn serialize_tuple_struct(
         self,
         name: &'static str,
         len: usize,
     ) -> Result<Self::SerializeTupleStruct, Self::Error> {
-        Ok(RejectNonFinite(self.0.serialize_tuple_struct(name, len)?))
+        let inside = self.1.opened::<Self::Error>(1)?;
+        Ok(RejectNonFinite(
+            self.0.serialize_tuple_struct(name, len)?,
+            inside,
+        ))
     }
     fn serialize_tuple_variant(
         self,
@@ -307,22 +650,26 @@ impl<S: Serializer> Serializer for RejectNonFinite<S> {
         variant: &'static str,
         len: usize,
     ) -> Result<Self::SerializeTupleVariant, Self::Error> {
-        Ok(RejectNonFinite(self.0.serialize_tuple_variant(
-            name,
-            variant_index,
-            variant,
-            len,
-        )?))
+        // The variant writes `{"Name": [...]}`: an object, then an array.
+        self.1.key::<Self::Error>(variant)?;
+        let inside = self.1.opened::<Self::Error>(2)?;
+        Ok(RejectNonFinite(
+            self.0
+                .serialize_tuple_variant(name, variant_index, variant, len)?,
+            inside,
+        ))
     }
     fn serialize_map(self, len: Option<usize>) -> Result<Self::SerializeMap, Self::Error> {
-        Ok(RejectNonFinite(self.0.serialize_map(len)?))
+        let inside = self.1.opened::<Self::Error>(1)?;
+        Ok(RejectNonFinite(self.0.serialize_map(len)?, inside))
     }
     fn serialize_struct(
         self,
         name: &'static str,
         len: usize,
     ) -> Result<Self::SerializeStruct, Self::Error> {
-        Ok(RejectNonFinite(self.0.serialize_struct(name, len)?))
+        let inside = self.1.opened::<Self::Error>(1)?;
+        Ok(RejectNonFinite(self.0.serialize_struct(name, len)?, inside))
     }
     fn serialize_struct_variant(
         self,
@@ -331,12 +678,14 @@ impl<S: Serializer> Serializer for RejectNonFinite<S> {
         variant: &'static str,
         len: usize,
     ) -> Result<Self::SerializeStructVariant, Self::Error> {
-        Ok(RejectNonFinite(self.0.serialize_struct_variant(
-            name,
-            variant_index,
-            variant,
-            len,
-        )?))
+        // The variant writes `{"Name": {...}}`: two objects.
+        self.1.key::<Self::Error>(variant)?;
+        let inside = self.1.opened::<Self::Error>(2)?;
+        Ok(RejectNonFinite(
+            self.0
+                .serialize_struct_variant(name, variant_index, variant, len)?,
+            inside,
+        ))
     }
 
     fn collect_str<T: ?Sized + std::fmt::Display>(
@@ -351,72 +700,75 @@ impl<S: Serializer> Serializer for RejectNonFinite<S> {
     }
 }
 
-impl<S: SerializeSeq> SerializeSeq for RejectNonFinite<S> {
+impl<S: SerializeSeq> SerializeSeq for RejectNonFinite<'_, S> {
     type Ok = S::Ok;
     type Error = S::Error;
     fn serialize_element<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Self::Error> {
-        self.0.serialize_element(&Wrap(value))
+        self.0.serialize_element(&Wrap(value, self.1))
     }
     fn end(self) -> Result<Self::Ok, Self::Error> {
         self.0.end()
     }
 }
 
-impl<S: SerializeTuple> SerializeTuple for RejectNonFinite<S> {
+impl<S: SerializeTuple> SerializeTuple for RejectNonFinite<'_, S> {
     type Ok = S::Ok;
     type Error = S::Error;
     fn serialize_element<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Self::Error> {
-        self.0.serialize_element(&Wrap(value))
+        self.0.serialize_element(&Wrap(value, self.1))
     }
     fn end(self) -> Result<Self::Ok, Self::Error> {
         self.0.end()
     }
 }
 
-impl<S: SerializeTupleStruct> SerializeTupleStruct for RejectNonFinite<S> {
+impl<S: SerializeTupleStruct> SerializeTupleStruct for RejectNonFinite<'_, S> {
     type Ok = S::Ok;
     type Error = S::Error;
     fn serialize_field<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Self::Error> {
-        self.0.serialize_field(&Wrap(value))
+        self.0.serialize_field(&Wrap(value, self.1))
     }
     fn end(self) -> Result<Self::Ok, Self::Error> {
         self.0.end()
     }
 }
 
-impl<S: SerializeTupleVariant> SerializeTupleVariant for RejectNonFinite<S> {
+impl<S: SerializeTupleVariant> SerializeTupleVariant for RejectNonFinite<'_, S> {
     type Ok = S::Ok;
     type Error = S::Error;
     fn serialize_field<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Self::Error> {
-        self.0.serialize_field(&Wrap(value))
+        self.0.serialize_field(&Wrap(value, self.1))
     }
     fn end(self) -> Result<Self::Ok, Self::Error> {
         self.0.end()
     }
 }
 
-impl<S: SerializeMap> SerializeMap for RejectNonFinite<S> {
+impl<S: SerializeMap> SerializeMap for RejectNonFinite<'_, S> {
     type Ok = S::Ok;
     type Error = S::Error;
     fn serialize_key<T: ?Sized + Serialize>(&mut self, key: &T) -> Result<(), Self::Error> {
-        self.0.serialize_key(&Wrap(key))
+        self.1.written_key::<Self::Error, _>(key)?;
+        self.0.serialize_key(&Wrap(key, self.1))
     }
     fn serialize_value<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Self::Error> {
-        self.0.serialize_value(&Wrap(value))
+        self.0.serialize_value(&Wrap(value, self.1))
     }
     fn serialize_entry<K: ?Sized + Serialize, V: ?Sized + Serialize>(
         &mut self,
         key: &K,
         value: &V,
     ) -> Result<(), Self::Error> {
-        self.0.serialize_entry(&Wrap(key), &Wrap(value))
+        self.1.written_key::<Self::Error, _>(key)?;
+        self.0
+            .serialize_entry(&Wrap(key, self.1), &Wrap(value, self.1))
     }
     fn end(self) -> Result<Self::Ok, Self::Error> {
         self.0.end()
     }
 }
 
-impl<S: SerializeStruct> SerializeStruct for RejectNonFinite<S> {
+impl<S: SerializeStruct> SerializeStruct for RejectNonFinite<'_, S> {
     type Ok = S::Ok;
     type Error = S::Error;
     fn serialize_field<T: ?Sized + Serialize>(
@@ -424,7 +776,8 @@ impl<S: SerializeStruct> SerializeStruct for RejectNonFinite<S> {
         key: &'static str,
         value: &T,
     ) -> Result<(), Self::Error> {
-        self.0.serialize_field(key, &Wrap(value))
+        self.1.key::<Self::Error>(key)?;
+        self.0.serialize_field(key, &Wrap(value, self.1))
     }
     fn skip_field(&mut self, key: &'static str) -> Result<(), Self::Error> {
         self.0.skip_field(key)
@@ -434,7 +787,7 @@ impl<S: SerializeStruct> SerializeStruct for RejectNonFinite<S> {
     }
 }
 
-impl<S: SerializeStructVariant> SerializeStructVariant for RejectNonFinite<S> {
+impl<S: SerializeStructVariant> SerializeStructVariant for RejectNonFinite<'_, S> {
     type Ok = S::Ok;
     type Error = S::Error;
     fn serialize_field<T: ?Sized + Serialize>(
@@ -442,7 +795,8 @@ impl<S: SerializeStructVariant> SerializeStructVariant for RejectNonFinite<S> {
         key: &'static str,
         value: &T,
     ) -> Result<(), Self::Error> {
-        self.0.serialize_field(key, &Wrap(value))
+        self.1.key::<Self::Error>(key)?;
+        self.0.serialize_field(key, &Wrap(value, self.1))
     }
     fn skip_field(&mut self, key: &'static str) -> Result<(), Self::Error> {
         self.0.skip_field(key)
@@ -665,5 +1019,178 @@ mod tests {
             to_json_bytes_strict(&s).unwrap(),
             serde_json::to_vec(&s).unwrap()
         );
+    }
+
+    /// The rules of a user value, checked while the value is written.
+    mod user_value_rules {
+        use std::collections::BTreeMap;
+
+        use serde::Serialize;
+
+        use super::super::{
+            to_json_bytes_strict, to_json_writer_user_value, UserValueEncodeError, ValueRuleRefused,
+        };
+        use crate::core::codec::{
+            check_json_bytes_with, StrictJsonError, TextRule, MAX_VALUE_JSON_DEPTH,
+        };
+
+        fn nested(levels: usize) -> serde_json::Value {
+            let mut value = serde_json::json!([1]);
+            for _ in 1..levels {
+                value = serde_json::Value::Array(vec![value]);
+            }
+            value
+        }
+
+        fn encoded<T: Serialize>(value: &T) -> Result<Vec<u8>, UserValueEncodeError> {
+            let mut bytes = Vec::new();
+            to_json_writer_user_value(value, &mut bytes)?;
+            Ok(bytes)
+        }
+
+        /// A value at the depth bound is written; one level deeper is the
+        /// refusal, with the bytes before it written.
+        #[test]
+        fn the_depth_bound_is_the_bound_of_a_user_value() {
+            let at_bound = encoded(&nested(MAX_VALUE_JSON_DEPTH)).expect("the bound is allowed");
+            assert_eq!(
+                at_bound,
+                to_json_bytes_strict(&nested(MAX_VALUE_JSON_DEPTH)).unwrap()
+            );
+            match encoded(&nested(MAX_VALUE_JSON_DEPTH + 1)) {
+                Err(UserValueEncodeError::Rule(ValueRuleRefused::TooDeep { limit })) => {
+                    assert_eq!(limit, MAX_VALUE_JSON_DEPTH);
+                }
+                other => panic!("the level past the bound was not refused: {other:?}"),
+            }
+        }
+
+        #[test]
+        fn an_engine_key_is_refused_in_a_map_a_struct_and_a_variant() {
+            #[derive(Serialize)]
+            #[allow(non_snake_case, dead_code)]
+            struct Holds {
+                __h_task_result__: u8,
+            }
+
+            #[derive(Serialize)]
+            #[allow(non_snake_case, non_camel_case_types, dead_code)]
+            enum Named {
+                __horsies_variant(u8),
+                Tuple(u8, u8),
+                Struct { __builtin_task_code__: u8 },
+            }
+
+            let by_map: BTreeMap<String, u8> = BTreeMap::from([("__h_x".to_owned(), 1)]);
+            let inside_array = serde_json::json!([{ "ok": [{ "__builtin_task_code__": 1 }] }]);
+            let results = [
+                encoded(&by_map),
+                encoded(&Holds {
+                    __h_task_result__: 1,
+                }),
+                encoded(&Named::__horsies_variant(1)),
+                encoded(&Named::Struct {
+                    __builtin_task_code__: 1,
+                }),
+                encoded(&inside_array),
+            ];
+            for result in results {
+                assert!(
+                    matches!(
+                        result,
+                        Err(UserValueEncodeError::Rule(ValueRuleRefused::EngineKey))
+                    ),
+                    "{result:?}"
+                );
+            }
+            // A value that holds the key text, and a key that only starts like
+            // one, are not engine keys.
+            assert!(encoded(&serde_json::json!({ "note": "__h_task_result__" })).is_ok());
+            assert!(encoded(&serde_json::json!({ "_h_x": 1, "h__": 2 })).is_ok());
+            assert!(encoded(&Named::Tuple(1, 2)).is_ok());
+        }
+
+        /// A key that is not text is the serializer's refusal, not a rule.
+        #[test]
+        fn a_key_that_is_not_text_is_left_to_the_serializer() {
+            let by_number: BTreeMap<(u8, u8), u8> = BTreeMap::from([((1, 2), 3)]);
+            assert!(matches!(
+                encoded(&by_number),
+                Err(UserValueEncodeError::Encode(_))
+            ));
+            let by_integer: BTreeMap<u8, u8> = BTreeMap::from([(1, 3)]);
+            assert_eq!(encoded(&by_integer).unwrap(), br#"{"1":3}"#);
+        }
+
+        /// The levels that the text of a value has are the levels that the
+        /// encode counts: a variant writes one object around its value, a
+        /// tuple or struct variant two.
+        #[test]
+        fn the_levels_counted_while_writing_are_the_levels_of_the_text() {
+            #[derive(Serialize)]
+            enum Chain {
+                End,
+                Newtype(Box<Chain>),
+                Tuple(u8, Box<Chain>),
+                Struct { next: Box<Chain> },
+            }
+
+            fn chain(links: usize, link: fn(Box<Chain>) -> Chain) -> Chain {
+                (0..links).fold(Chain::End, |inner, _| link(Box::new(inner)))
+            }
+
+            let makers: [fn(Box<Chain>) -> Chain; 3] = [
+                Chain::Newtype,
+                |inner| Chain::Tuple(0, inner),
+                |inner| Chain::Struct { next: inner },
+            ];
+            for make in makers {
+                for links in [10, 49, 50, 51, 66, 67, 68, 99, 100, 101, 150, 201] {
+                    let value = chain(links, make);
+                    let text = to_json_bytes_strict(&value).unwrap();
+                    let by_text = check_json_bytes_with(&text, TextRule::UserValue);
+                    let by_encode = encoded(&value);
+                    match (by_text, by_encode) {
+                        (Ok(()), Ok(_)) => {}
+                        (
+                            Err(StrictJsonError::TooDeep { limit }),
+                            Err(UserValueEncodeError::Rule(ValueRuleRefused::TooDeep {
+                                limit: encode_limit,
+                            })),
+                        ) => assert_eq!(limit, encode_limit),
+                        (by_text, by_encode) => panic!(
+                            "{links} links: the check of the text gave {by_text:?}, the encode \
+                             gave {by_encode:?}"
+                        ),
+                    }
+                }
+            }
+        }
+
+        /// A failed write is the error of the encode, not a rule.
+        #[test]
+        fn a_failed_write_is_an_encode_error() {
+            struct FailsAfter(usize);
+
+            impl std::io::Write for FailsAfter {
+                fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+                    match self.0.checked_sub(buffer.len()) {
+                        Some(left) => {
+                            self.0 = left;
+                            Ok(buffer.len())
+                        }
+                        None => Err(std::io::Error::other("the sink is full")),
+                    }
+                }
+
+                fn flush(&mut self) -> std::io::Result<()> {
+                    Ok(())
+                }
+            }
+
+            let mut sink = FailsAfter(3);
+            let outcome = to_json_writer_user_value(&vec![1_u32; 10], &mut sink);
+            assert!(matches!(outcome, Err(UserValueEncodeError::Encode(_))));
+        }
     }
 }

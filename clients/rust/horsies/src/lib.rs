@@ -91,8 +91,11 @@ pub(crate) const TEST_KEY_HORIZON: KeyHorizon = match KeyHorizon::from_days(1) {
 #[doc(hidden)]
 pub mod __private {
     pub use crate::task::body::{
-        async_end_path, blocking_end_path, body_result, check_input, decode_input,
-        decode_unit_input, StoredTaskError,
+        body_result, check_input, decode_input, decode_unit_input, StoredTaskError,
+    };
+    pub use crate::task::end_path::{
+        async_end_path, blocking_end_path, EncodePlainOutput, EncodeReadBackOutput, EndPath,
+        OutputProbe, PlainOutput,
     };
     pub use horsies_core::core::task::fn_trait::TaskMetadata;
     pub use horsies_core::core::task::{AsyncTaskFn, BlockingTaskFn, RawTaskResult};
