@@ -35,6 +35,46 @@ and there is no migration contract between pre-1.0 versions.
   on the loop and can delay a deadline in the child; for large results, use
   `ISOLATED`.
 
+- **Breaking: the Python codec refuses six more values and types at the
+  boundary (Python).** Each refusal replaces a result that was wrong, or
+  that depended on the value and not on the type.
+  - A dataclass field with `init=False` and a default is refused at
+    registration, as an argument type and as a return type. The write carries
+    the field, and the read builds the dataclass without it, so a reader got
+    the default. A field with `init=False` and no default, set in
+    `__post_init__`, is not written and stays accepted.
+  - A dataclass or model value whose read-back differs from the written value
+    in any field is refused with `FieldsLost`, and the text names the class
+    and the field. The comparison reaches every field of every record, models
+    included, through nesting. It finds a changed class, a `bool` that becomes
+    an `int`, a tuple that becomes a list, and a field that the reader does
+    not set. This covers a `__post_init__` or a `model_post_init` that changes
+    a field. A validator that gives the same value when it runs again, such as
+    lowercasing or stripping, still passes.
+  - A model or dataclass config with `ser_json_temporal='seconds'` or
+    `ser_json_temporal='milliseconds'` is refused at registration when the
+    type holds a `datetime`, `date` or `time` that the setting reaches, and the
+    text names the setting. These settings write a number, and the strict read
+    refuses a number there, so every return of the type failed. A nested model
+    keeps its own config; a nested plain dataclass takes the config of its
+    parent. A config with the setting and no such field registers.
+  - A `computed_field` of a model or of a pydantic dataclass is checked at
+    registration like a field. A computed field that returns `bytes` is
+    refused, where before the result depended on whether the bytes were
+    UTF-8. A computed field typed `JsonValue` goes through the `JsonValue`
+    check at a send or a return.
+  - The `JsonValue` check at a send or a return reads every dataclass field
+    that the wire carries. A field with a leading `_` was skipped, so `bytes`,
+    `Decimal` and `tuple` passed in it. They are refused now, as in any other
+    field.
+  - A read-back refusal of an invalid JSON text names the parse error, for
+    example `number out of range` for an `int` of 4,301 digits. The text
+    `nested deeper than 200 levels` appears only for a value nested deeper
+    than 200 levels.
+  - The adapter cache keeps the order of the members of a union, so `A | B`
+    and `B | A` have separate adapters. No registered task reached this
+    path.
+
 - **Breaking: `RELEASE_LINE_ADVANCED` is removed; every call gives
   `RELEASE_LINE_NEWER` or `RELEASE_LINE_SUPERSEDED` (Python, Rust,
   TypeScript).** A send, a workflow start, a send in the caller's
