@@ -12,6 +12,24 @@
 //! options (queue, retry, timeout, execution class) with
 //! `RegisteredTask::with_task_options`.
 
+/// The encode of a returned value, for `async_end_path` and
+/// `blocking_end_path`. The expansion names the type of the value only
+/// through method resolution: a [`PlainOutput`](crate::__private::PlainOutput)
+/// type takes the plain encode, any other type the read-back encode. Not API.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __horsies_end_output {
+    () => {
+        |__horsies_value, __horsies_end_path| {
+            // Each expansion uses one of the two traits: the other one is the
+            // trait that the type does not take.
+            #[allow(unused_imports)]
+            use $crate::__private::{EncodePlainOutput as _, EncodeReadBackOutput as _};
+            (&$crate::__private::OutputProbe::new(__horsies_value)).encode_end(__horsies_end_path)
+        }
+    };
+}
+
 /// A `RegisteredTask` that runs the async function `$function` with an input
 /// of type `$input`.
 ///
@@ -44,9 +62,10 @@ macro_rules! async_task_fn {
                 let input = input.to_vec();
                 ::std::boxed::Box::pin(async move {
                     match $crate::__private::decode_input::<$input>(&input) {
-                        ::std::result::Result::Ok(decoded) => {
-                            $crate::__private::async_end_path($function(decoded).await)
-                        }
+                        ::std::result::Result::Ok(decoded) => $crate::__private::async_end_path(
+                            $function(decoded).await,
+                            $crate::__horsies_end_output!(),
+                        ),
                         ::std::result::Result::Err(refused) => {
                             $crate::__private::TaskResult::Err(refused)
                         }
@@ -91,9 +110,10 @@ macro_rules! blocking_task_fn {
         impl $crate::__private::BlockingTaskFn for __HorsiesBlockingBody {
             fn execute(&self, input: &[u8]) -> $crate::__private::RawTaskResult {
                 match $crate::__private::decode_input::<$input>(input) {
-                    ::std::result::Result::Ok(decoded) => {
-                        $crate::__private::blocking_end_path($function(decoded))
-                    }
+                    ::std::result::Result::Ok(decoded) => $crate::__private::blocking_end_path(
+                        $function(decoded),
+                        $crate::__horsies_end_output!(),
+                    ),
                     ::std::result::Result::Err(refused) => {
                         $crate::__private::TaskResult::Err(refused)
                     }

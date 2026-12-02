@@ -91,7 +91,7 @@ A value cannot be stored when:
 | Event | Stored error |
 |-------|--------------|
 | The input does not decode with the task's input type | `WORKER_SERIALIZATION_ERROR`. The stored error names the type, the field path and the kind of failure; a part of the message that comes from the input is written as `<input>` |
-| The returned value does not read back with the output type | `WORKER_SERIALIZATION_ERROR`. The child encodes the value, decodes the text with `T`, encodes it again, and stores the result only when the two texts are equal |
+| The returned value does not read back with the output type | `WORKER_SERIALIZATION_ERROR`. The child encodes the value, decodes the text with `T`, encodes it again, and stores the result only when the two texts are equal. A plain output type (`bool`, the integers up to 64 bits, `f32`, `f64`, `String`, `()`, `serde_json::Value`, and `Option`, `Vec`, `Box` and `BTreeMap<String, _>` of these) is encoded once and not read back; its rules are checked while it is written |
 
 The other built-in codes (timeouts, crashes, cancels, expiry) are on the [Errors Reference](/horsies/tasks/errors/).
 

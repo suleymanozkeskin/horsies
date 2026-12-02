@@ -16,17 +16,16 @@
 use std::any::TypeId;
 use std::collections::BTreeMap;
 
-use horsies_core::core::codec::{
-    check_json_bytes, check_json_bytes_with, object_members, to_json_bytes_strict, TextRule,
-    MAX_JSON_DEPTH,
-};
+use horsies_core::core::codec::{check_json_bytes, object_members, MAX_JSON_DEPTH};
 use horsies_core::core::task::RawTaskResult;
+use horsies_core::frame_protocol::MAX_BODY_BYTES;
 use horsies_core::{OperationalCode, TaskErrorKind, TaskResult};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 use super::custom_code::CustomErrorCode;
+use super::end_path::{self, EndPath};
 use super::error::TaskError;
 
 /// Written in place of a part of a decode message that comes from the input
@@ -370,46 +369,16 @@ pub(crate) fn decode_unit(input: &[u8]) -> Result<(), DecodeFailure> {
 ///   `WORKER_SERIALIZATION_ERROR`.
 /// - `Err(error)`: the stored form of `error`.
 ///
-/// Pure.
+/// A direct call: no latch, no run to count work in. The end path of a run is
+/// `async_end_path` and `blocking_end_path` (`end_path`). Pure.
 pub fn body_result<T, E>(returned: Result<T, TaskError<E>>) -> RawTaskResult
 where
     T: Serialize + DeserializeOwned,
     E: CustomErrorCode,
 {
-    match returned {
-        Ok(value) => encode_output(&value),
-        Err(error) => TaskResult::Err(error.into_stored()),
-    }
-}
-
-/// The stored value of what an async task body returned: [`body_result`]
-/// as the end path of the run. The encode and its read-back run off the
-/// runtime worker and outside the poll watch (`horsies_core::in_end_path`):
-/// the other runs, timers and deadlines of the child do not wait for them,
-/// and a large result is no `loop_blocked`. On a current-thread runtime
-/// (a test) it runs in place.
-///
-/// Pure apart from the end-path wrapper.
-pub fn async_end_path<T, E>(returned: Result<T, TaskError<E>>) -> RawTaskResult
-where
-    T: Serialize + DeserializeOwned,
-    E: CustomErrorCode,
-{
-    horsies_core::in_end_path(|| body_result(returned))
-}
-
-/// The stored value of what a blocking task body returned. A blocking body
-/// runs on a thread of its own, which no other run waits for, so the result
-/// is [`body_result`] on that thread: no `block_in_place`, and no poll to
-/// mark.
-///
-/// Pure.
-pub fn blocking_end_path<T, E>(returned: Result<T, TaskError<E>>) -> RawTaskResult
-where
-    T: Serialize + DeserializeOwned,
-    E: CustomErrorCode,
-{
-    body_result(returned)
+    end_path::end_result(returned, EndPath::without_run(), |value, _path| {
+        encode_output(value)
+    })
 }
 
 /// The encoded return value: encode `value`, check the rules of a user value
@@ -417,51 +386,37 @@ where
 /// decoded value again and compare the bytes (Python
 /// `encode_returned_result`). Any difference is `WORKER_SERIALIZATION_ERROR`:
 /// the reader of the result would get another value than the body returned.
-/// Pure.
+/// A direct call: no run, no stop. Pure.
 pub(crate) fn encode_output<T>(value: &T) -> RawTaskResult
 where
     T: Serialize + DeserializeOwned,
 {
-    match encode_read_back(value) {
+    let mut steps = end_path::NoRunSteps;
+    match end_path::encode_read_back_in_blocks(value, &mut steps, MAX_BODY_BYTES) {
         Ok(bytes) => TaskResult::Ok(bytes),
-        Err(text) => TaskResult::Err(serialization_error::<T>(format!(
-            "task returned a value of type {}: {text}",
-            std::any::type_name::<T>()
-        ))),
+        Err(failure) => end_path::failure_result::<T>(failure),
     }
 }
 
 /// The bytes of `value` when they read back as `T` to the same bytes, else
 /// the value-free cause: the strict encode, the rules of a user value, the
 /// decode with `T`, the second encode and the compare. The return check of
-/// a body and the input check of a send share it. Pure.
+/// a body and the input check of a send share it. No bound on the size, no
+/// run. Pure.
 pub(crate) fn encode_read_back<T>(value: &T) -> Result<Vec<u8>, String>
 where
     T: Serialize + DeserializeOwned,
 {
-    let first = to_json_bytes_strict(value).map_err(|error| {
-        format!(
-            "it does not encode as JSON: {}",
-            value_free_encode_text(&error)
-        )
-    })?;
-    check_json_bytes_with(&first, TextRule::UserValue)
-        .map_err(|refused| format!("it breaks a rule of a stored value: {refused}"))?;
-    let decoded = decode_checked::<T>(&first)
-        .map_err(|failure| format!("it does not read back as its type: {failure}"))?;
-    let second = to_json_bytes_strict(&decoded).map_err(|error| {
-        format!(
-            "the value read back does not encode as JSON: {}",
-            value_free_encode_text(&error)
-        )
-    })?;
-    match first == second {
-        true => Ok(first),
-        false => Err(
-            "it does not read back as its type: the value read back encodes to other JSON \
-             (a field that serde writes and does not read, or reads in another form)"
-                .to_owned(),
-        ),
+    let mut steps = end_path::NoRunSteps;
+    match end_path::encode_read_back_in_blocks(value, &mut steps, u64::MAX) {
+        Ok(bytes) => Ok(bytes),
+        Err(end_path::EndFailure::Refused(text)) => Err(text),
+        Err(end_path::EndFailure::OverBound) => {
+            Err("the encoded value is above the size bound".to_owned())
+        }
+        Err(end_path::EndFailure::Stopped { cause }) => {
+            Err(format!("the encode was stopped: {cause:?}"))
+        }
     }
 }
 
@@ -508,7 +463,19 @@ impl std::fmt::Display for DecodeFailure {
 /// bounded and serde_json's own recursion limit is off (as the core's
 /// `from_json_bytes`). Pure.
 pub(crate) fn decode_checked<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, DecodeFailure> {
-    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
+    decode_with(serde_json::Deserializer::from_slice(bytes))
+}
+
+/// Decode the text that `deserializer` reads, as [`decode_checked`] does. The
+/// text passed a strict read rule, so its depth is bounded and serde_json's
+/// own recursion limit is off. Pure apart from the reads of `deserializer`.
+pub(crate) fn decode_with<'de, R, T>(
+    mut deserializer: serde_json::Deserializer<R>,
+) -> Result<T, DecodeFailure>
+where
+    R: serde_json::de::Read<'de>,
+    T: DeserializeOwned,
+{
     deserializer.disable_recursion_limit();
     let decoded: Result<T, _> = serde_path_to_error::deserialize(&mut deserializer);
     let value = decoded.map_err(|error| DecodeFailure {
@@ -597,7 +564,7 @@ fn message_without_position(error: &serde_json::Error) -> String {
 
 /// `WORKER_SERIALIZATION_ERROR` for a value of type `V`, with the
 /// value-free `message` as the message and as `data.validation_error`.
-fn serialization_error<V>(message: String) -> StoredTaskError {
+pub(super) fn serialization_error<V>(message: String) -> StoredTaskError {
     let mut data = serde_json::Map::new();
     let _previous = data.insert(
         "expected_type".to_owned(),
@@ -613,6 +580,31 @@ fn serialization_error<V>(message: String) -> StoredTaskError {
         data: Some(
             horsies_core::JsonText::of(&serde_json::Value::Object(data))
                 .expect("an object of two text members writes as strict JSON"),
+        ),
+        message: Some(message),
+        kind: TaskErrorKind::Plain,
+    }
+}
+
+/// `WORKER_SERIALIZATION_ERROR` for a result of type `V` whose text passed
+/// [`MAX_BODY_BYTES`]. The encode stops at the bound, so the size of the
+/// whole result is not known: `data` holds `expected_type` and
+/// `result_bytes_above`, the bound that the result is above.
+pub(super) fn over_bound_error<V>() -> StoredTaskError {
+    let message = format!(
+        "result of type {} is above the {MAX_BODY_BYTES} byte bound",
+        std::any::type_name::<V>()
+    );
+    let data = serde_json::json!({
+        "expected_type": std::any::type_name::<V>(),
+        "result_bytes_above": MAX_BODY_BYTES,
+    });
+    StoredTaskError {
+        exception: None,
+        error_code: horsies_core::TaskErrorCode::from(OperationalCode::WorkerSerializationError),
+        data: Some(
+            horsies_core::JsonText::of(&data)
+                .expect("an object of a text and a number writes as strict JSON"),
         ),
         message: Some(message),
         kind: TaskErrorKind::Plain,
