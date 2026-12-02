@@ -1710,6 +1710,7 @@ class L19ScheduleSlotObservation:
     latest_pending_or_active_rows: int
     latest_post_jump_slots: int
     latest_missed_gap_slots: int
+    gap_window_measured: bool
     latest_last_run_advanced_past_jump: bool
     catchup_total_rows: int
     catchup_duplicate_slots: int
@@ -1731,7 +1732,9 @@ def decide_l19_schedule_slot_verdict(obs: L19ScheduleSlotObservation) -> Tier2Ve
     latest-only rows inside the skipped gap (``latest_missed_gap_slots > 0``), or leaves
     ``FAILED``/aborted scheduled tasks returns ``RED`` with run counts and ``last_run_at``
     epochs in ``fault_proof``. Rows still ``PENDING``/active after the derived drain bound
-    with zero product defects yield ``INCONCLUSIVE`` (``schedule_drain_timed_out``).
+    with zero product defects yield ``INCONCLUSIVE`` (``schedule_drain_timed_out``). A jump
+    bracket too loose to name a gap window (``gap_window_measured`` False) yields
+    ``INCONCLUSIVE`` (``clock_jump_not_proven``).
     """
     if obs.setup_failed:
         return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
@@ -1748,7 +1751,7 @@ def decide_l19_schedule_slot_verdict(obs: L19ScheduleSlotObservation) -> Tier2Ve
             Verdict.INCONCLUSIVE,
             Tier2VerdictReason.SCHEDULE_PRECONDITION_NOT_MET.value,
         )
-    if not _is_l19_clock_jump_proven(obs.jump, obs.bounds):
+    if not _is_l19_clock_jump_proven(obs.jump, obs.bounds) or not obs.gap_window_measured:
         return Tier2VerdictDecision(
             Verdict.INCONCLUSIVE,
             Tier2VerdictReason.CLOCK_JUMP_NOT_PROVEN.value,

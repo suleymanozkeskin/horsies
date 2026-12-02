@@ -303,6 +303,56 @@ def analyze_schedule_slots(
 
 
 @dataclass(frozen=True, slots=True)
+class ClockJumpBracket:
+    """The two PostgreSQL clock reads around one forward jump, the jump size and the slot interval.
+
+    ``pre_epoch`` is read before the offset write (old clock). ``post_epoch`` is read after the
+    write (jumped clock). The old clock at the write, ``w``, satisfies
+    ``pre_epoch <= w <= post_epoch - offset_s``.
+    """
+
+    pre_epoch: float
+    post_epoch: float
+    offset_s: int
+    interval_s: int
+
+
+@dataclass(frozen=True, slots=True)
+class GapWindow:
+    """Open interval ``(start_epoch, end_epoch)`` that holds only rows from the skipped gap."""
+
+    start_epoch: float
+    end_epoch: float
+
+
+@dataclass(frozen=True, slots=True)
+class GapWindowUnmeasured:
+    """The bracket is too loose to name any slot as skipped: no gap row can be proven."""
+
+
+def gap_window(bracket: ClockJumpBracket) -> GapWindow | GapWindowUnmeasured:
+    """Return the slot-time interval inside the skipped gap for every allowed ``w``. Pure.
+
+    A latest-only fire sets ``sent_at`` to the latest grid slot at or before the fire time, so
+    a slot can lag its fire time by up to ``interval_s``:
+
+    - a fire on the old clock has ``sent_at <= w <= post_epoch - offset_s``;
+    - a fire on the jumped clock has a slot at or after ``pre_epoch + offset_s - interval_s``.
+
+    The window therefore starts at ``post_epoch - offset_s + interval_s`` and ends at
+    ``pre_epoch + offset_s - interval_s``. An empty or reversed bracket gives
+    ``GapWindowUnmeasured``.
+    """
+    if bracket.post_epoch < bracket.pre_epoch:
+        return GapWindowUnmeasured()
+    start_epoch = bracket.post_epoch - bracket.offset_s + bracket.interval_s
+    end_epoch = bracket.pre_epoch + bracket.offset_s - bracket.interval_s
+    if end_epoch <= start_epoch:
+        return GapWindowUnmeasured()
+    return GapWindow(start_epoch=start_epoch, end_epoch=end_epoch)
+
+
+@dataclass(frozen=True, slots=True)
 class PostJumpSlotCounts:
     """Rows of each L19 schedule whose ``sent_at`` is at or after the post-jump floor."""
 

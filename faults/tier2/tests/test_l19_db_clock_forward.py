@@ -83,6 +83,9 @@ from faults.tier2.harness.faketime import (
     L19_SCHEDULE_INTERVAL_S,
     REINIT_FAKETIME_MARKER,
     ChildGoneTracker,
+    ClockJumpBracket,
+    GapWindow,
+    GapWindowUnmeasured,
     PostJumpSlotCounts,
     PostJumpSlotsReached,
     PostJumpSlotsTimedOut,
@@ -96,6 +99,7 @@ from faults.tier2.harness.faketime import (
     fetch_pg_clock_epoch,
     fetch_pg_postmaster_start_time,
     fetch_schedule_slot_rows,
+    gap_window,
     scrape_recovery_totals,
     task_attempt_finished_epoch,
     wait_pg_clock_jump,
@@ -253,7 +257,6 @@ async def _wait_schedules_runs(
     *,
     min_latest_runs: int,
     min_catchup_runs: int,
-    min_last_run_epoch: float | None = None,
     timeout_s: float = PRE_SCHED_TIMEOUT_S,
 ) -> ScheduleRunWaitResult:
     """Poll public ``list_schedules`` without raising ``TimeoutError`` on stalled schedules."""
@@ -289,13 +292,7 @@ async def _wait_schedules_runs(
                 and latest_runs >= min_latest_runs
                 and catchup_runs >= min_catchup_runs
             )
-            epochs_ok = min_last_run_epoch is None or (
-                latest_epoch is not None
-                and catchup_epoch is not None
-                and latest_epoch >= min_last_run_epoch
-                and catchup_epoch >= min_last_run_epoch
-            )
-            if counts_ok and epochs_ok:
+            if counts_ok:
                 return ScheduleRunWaitResult(
                     timed_out=False,
                     read_succeeded=True,
@@ -480,6 +477,9 @@ async def test_l19_db_clock_forward(tier2_env: Tier2FaultEnv) -> None:
     first_jump_pg_before: float | None = None
     first_jump_pg_after: float | None = None
     pg_post_jump_epoch: float | None = None
+    gap_window_measured = False
+    gap_start_epoch: float | None = None
+    gap_end_epoch: float | None = None
 
     pre_tasks_running_and_beating = False
     pre_all_pids_distinct_running = False
@@ -1140,16 +1140,24 @@ async def test_l19_db_clock_forward(tier2_env: Tier2FaultEnv) -> None:
                     if pg_post_jump_epoch is not None
                     else None
                 )
-                gap_start_epoch = (
-                    first_jump_pg_before + L19_SCHEDULE_INTERVAL_S
-                    if first_jump_pg_before is not None
-                    else None
-                )
-                gap_end_epoch = (
-                    first_jump_pg_after - L19_SCHEDULE_INTERVAL_S
-                    if first_jump_pg_after is not None
-                    else None
-                )
+                if first_jump_pg_before is not None and first_jump_pg_after is not None:
+                    gap = gap_window(
+                        ClockJumpBracket(
+                            pre_epoch=first_jump_pg_before,
+                            post_epoch=first_jump_pg_after,
+                            offset_s=bounds.step_jump_s,
+                            interval_s=L19_SCHEDULE_INTERVAL_S,
+                        ),
+                    )
+                else:
+                    gap = GapWindowUnmeasured()
+                match gap:
+                    case GapWindow(start_epoch=gap_start_epoch, end_epoch=gap_end_epoch):
+                        gap_window_measured = True
+                    case GapWindowUnmeasured():
+                        gap_window_measured = False
+                    case _:
+                        assert_never(gap)
 
                 # The cells run only after the jump recorded pg_post_jump_epoch.
                 assert post_jump_floor is not None, 'schedule-slot cell ran without a post-jump clock read'
@@ -1361,6 +1369,7 @@ async def test_l19_db_clock_forward(tier2_env: Tier2FaultEnv) -> None:
         latest_pending_or_active_rows=latest_audit.pending_or_active_rows,
         latest_post_jump_slots=latest_audit.post_jump_slots,
         latest_missed_gap_slots=latest_audit.missed_gap_slots,
+        gap_window_measured=gap_window_measured,
         latest_last_run_advanced_past_jump=latest_last_run_advanced_past_jump,
         catchup_total_rows=catchup_audit.total_rows,
         catchup_duplicate_slots=catchup_audit.duplicate_slot_timestamps,

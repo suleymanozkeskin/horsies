@@ -40,6 +40,9 @@ from faults.tier2.app.l19_scheduler_instance import (
 from faults.tier2.harness.faketime import (
     L19_SCHEDULE_INTERVAL_S,
     ChildGoneTracker,
+    ClockJumpBracket,
+    GapWindow,
+    GapWindowUnmeasured,
     PostJumpSlotCounts,
     PostJumpSlotsReached,
     PostJumpSlotsTimedOut,
@@ -51,6 +54,7 @@ from faults.tier2.harness.faketime import (
     analyze_schedule_slots,
     count_post_jump_slots,
     format_faketime_offset_seconds,
+    gap_window,
     scrape_recovery_totals,
     task_attempt_finished_epoch,
     write_faketime_offset,
@@ -169,6 +173,7 @@ def _clean_schedule_obs(*, profile: str = 'fast') -> L19ScheduleSlotObservation:
         latest_pending_or_active_rows=0,
         latest_post_jump_slots=3,
         latest_missed_gap_slots=0,
+        gap_window_measured=True,
         latest_last_run_advanced_past_jump=True,
         catchup_total_rows=20,
         catchup_duplicate_slots=0,
@@ -545,6 +550,65 @@ def test_faketime_helpers_and_slot_audit(tmp_path: Path) -> None:
     assert audit.non_completed_rows == 2
     assert audit.post_jump_slots == 2
     assert audit.missed_gap_slots == 1
+
+
+def _gap_bracket() -> ClockJumpBracket:
+    """A 90 s jump read 10 ms apart: ``pre`` on the old clock, ``post`` on the jumped clock."""
+    jump_s = 90
+    pre = datetime(2026, 12, 2, 13, 7, 51, tzinfo=timezone.utc).timestamp()
+    return ClockJumpBracket(
+        pre_epoch=pre,
+        post_epoch=pre + jump_s + 0.01,
+        offset_s=jump_s,
+        interval_s=L19_SCHEDULE_INTERVAL_S,
+    )
+
+
+def _count_gap_rows(bracket: ClockJumpBracket, *sent_at_offsets_s: float) -> int:
+    window = gap_window(bracket)
+    assert isinstance(window, GapWindow)
+    rows = tuple(
+        ScheduleSlotRow(
+            f'slot-{i}',
+            datetime.fromtimestamp(bracket.pre_epoch + offset_s, tz=timezone.utc),
+            'COMPLETED',
+            True,
+        )
+        for i, offset_s in enumerate(sent_at_offsets_s)
+    )
+    return analyze_schedule_slots(
+        rows,
+        gap_start_epoch=window.start_epoch,
+        gap_end_epoch=window.end_epoch,
+    ).missed_gap_slots
+
+
+def test_gap_window_excludes_a_legitimate_latest_only_slot_that_lags_the_jumped_clock() -> None:
+    # On the grid in (pre + offset - I, post - I): the first fire after the write can carry this slot.
+    lagging_slot_s = 90 - L19_SCHEDULE_INTERVAL_S + 0.005
+    assert _count_gap_rows(_gap_bracket(), lagging_slot_s) == 0
+
+
+def test_gap_window_excludes_fires_next_to_the_clock_reads() -> None:
+    assert _count_gap_rows(_gap_bracket(), 0.002, 0.004, 90.002) == 0
+
+
+def test_gap_window_counts_a_slot_in_the_middle_of_the_gap() -> None:
+    assert _count_gap_rows(_gap_bracket(), 45.0) == 1
+
+
+def test_gap_window_is_unmeasured_when_the_bracket_is_too_loose() -> None:
+    pre = _gap_bracket().pre_epoch
+    short_jump = ClockJumpBracket(pre_epoch=pre, post_epoch=pre + 10.01, offset_s=10, interval_s=L19_SCHEDULE_INTERVAL_S)
+    reversed_reads = ClockJumpBracket(pre_epoch=pre, post_epoch=pre - 1.0, offset_s=90, interval_s=L19_SCHEDULE_INTERVAL_S)
+    assert gap_window(short_jump) == GapWindowUnmeasured()
+    assert gap_window(reversed_reads) == GapWindowUnmeasured()
+
+
+def test_schedule_slot_verdict_is_inconclusive_when_the_gap_window_is_unmeasured() -> None:
+    decision = decide_l19_schedule_slot_verdict(replace(_clean_schedule_obs(), gap_window_measured=False))
+    assert decision.verdict is Verdict.INCONCLUSIVE
+    assert decision.reason == Tier2VerdictReason.CLOCK_JUMP_NOT_PROVEN.value
 
 
 def _slot_rows(prefix: str, slots: list[datetime]) -> tuple[ScheduleSlotRow, ...]:

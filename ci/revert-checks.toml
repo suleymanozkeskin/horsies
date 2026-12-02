@@ -373,3 +373,11 @@ find = '            if last_counts.reached(L19_SCHEDULE_MIN_POST_JUMP_SLOTS):'
 replace = '            if last_counts.latest + last_counts.catchup > 0:'
 command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier2/tests_unit/test_l19_db_clock_forward_verdicts.py::test_post_jump_slot_wait_returns_timed_out_with_counts -q'
 expect = "fail"
+
+[[check]]
+id = "l19-gap-window-ends-before-the-lagging-slot"
+file = "faults/tier2/harness/faketime.py"
+find = '    end_epoch = bracket.pre_epoch + bracket.offset_s - bracket.interval_s'
+replace = '    end_epoch = bracket.post_epoch - bracket.interval_s'
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier2/tests_unit/test_l19_db_clock_forward_verdicts.py::test_gap_window_excludes_a_legitimate_latest_only_slot_that_lags_the_jumped_clock -q'
+expect = "fail"
