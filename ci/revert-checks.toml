@@ -576,7 +576,7 @@ env = { PYTHONPATH = "." }
 
 
 [[check]]
-id = "l49-parent-memory-holding-is-the-last-reading-before-the-repoint"
+id = "l49-parent-memory-is-the-last-reading-before-the-repoint"
 file = "faults/tier2/harness/l49_observe.py"
 find = '''_point(holding[-1], baseline_bytes) if holding else ParentMemoryPointNotSampled()'''
 replace = '''_point(max(holding, key=_by_value), baseline_bytes) if holding else ParentMemoryPointNotSampled()'''

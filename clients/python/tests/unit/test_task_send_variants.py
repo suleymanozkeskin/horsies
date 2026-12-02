@@ -291,8 +291,8 @@ class TestEnqueueFailedCause:
 class TestResendRefusesOtherVariants:
     """A caller without a type checker can pass a refused variant."""
 
-    def test_the_fixture_has_six_refused_variants(self) -> None:
-        assert len(_refused_variants()) == 6
+    def test_the_fixture_has_eight_refused_variants(self) -> None:
+        assert len(_refused_variants()) == 8
 
     @pytest.mark.parametrize(
         'error', _refused_variants(), ids=lambda error: type(error).__name__,
