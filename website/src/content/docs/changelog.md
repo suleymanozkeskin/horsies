@@ -13,6 +13,24 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
+- **A first install that stops before migration 1012 commits no longer needs
+  `horsies upgrade` (Python, Rust, TypeScript).** A first install into an
+  empty database ran each migration in its own transaction. A first install
+  that stopped between migrations 1000 and 1012 (the process died, its
+  connection was cut, or a statement failed) left the bookkeeping table
+  `horsies_migrations` without the release line table. Every later process
+  read it as a schema of a build before the release line and was refused
+  with `RELEASE_LINE_NOT_YET_ADVANCED`, and only `horsies upgrade`
+  completed it. Now the first transaction of a first install runs
+  migrations 1000 through 1012, each with its bookkeeping row. A stop
+  before that transaction commits leaves the database empty; a stop after
+  it leaves the release line table with no row. In both cases the next
+  process whose schema mode installs completes the install at its first
+  operation. A database with the bookkeeping table and no release line
+  table is a database of a build before the release line (or of a first
+  upgrade from one that stopped), and it is refused as before. An install
+  into a database that holds migrations runs each pending migration in its
+  own transaction, as before.
 - **Core: a first operation that meets an install in progress waits for
   it.** A first install holds the install lock from migration 1000, which
   creates `horsies_migrations`, to the transaction of its last migration,

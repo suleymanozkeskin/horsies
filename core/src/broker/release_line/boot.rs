@@ -11,8 +11,10 @@
 //!   (`horsies_release_line_state()`), applies the decision, and runs the
 //!   judgement of a worker. A reading with no settled line that refuses the
 //!   process is not final ([`reading_before_lock`]): a first install that
-//!   holds the install lock creates the migration bookkeeping table with its
-//!   first migration and settles the line only with its last. The check then
+//!   holds the install lock commits the migration bookkeeping table and the
+//!   release line table with its first transaction (migrations 1000 through
+//!   1012) and settles the line only with its last migration; an upgrade
+//!   from a schema before the release line holds it too. The check then
 //!   reads the line again under the install lock in share mode, in one
 //!   transaction ([`read_line_under_install_lock`]), which waits while an
 //!   install holds the lock, and that reading decides. The wait is at most
@@ -132,7 +134,10 @@ pub(crate) enum LineReading {
     NoSchema,
     /// The database has no `horsies_release_line_state` and has the
     /// migration bookkeeping table: a horsies schema of a chain before the
-    /// release line. Only `horsies upgrade` installs into it.
+    /// release line. Only `horsies upgrade` installs into it. A first install
+    /// of a build with the release line does not leave it: its first
+    /// transaction runs migrations 1000 through 1012
+    /// (`crate::broker::migrations::chain_transactions`).
     SchemaBeforeLine,
     /// The table holds no row: an install stopped after the migration that
     /// created it and before its last migration.
@@ -465,12 +470,14 @@ fn newer(stored: LineStage, own: ReleaseLine) -> StageVerdict {
 enum ReadingBeforeLock {
     /// The verdict of the reading ([`line_verdict`]) decides.
     Decides,
-    /// No line has settled, and the verdict refuses the process. A first
-    /// install can hold the install lock in its chain: the chain creates the
-    /// migration bookkeeping table with its first migration, the release line
-    /// table with migration 1012, and settles the line only in the
-    /// transaction of its last migration. The check reads the line again under
-    /// the install lock in share mode, and that reading decides.
+    /// No line has settled, and the verdict refuses the process. An install
+    /// can hold the install lock in its chain: a first install commits the
+    /// migration bookkeeping table and the release line table with its first
+    /// transaction (migrations 1000 through 1012), and settles the line only
+    /// in the transaction of its last migration; an upgrade from a schema
+    /// before the release line runs its migrations under the lock. The check
+    /// reads the line again under the install lock in share mode, and that
+    /// reading decides.
     ReadAgainUnderLock,
 }
 

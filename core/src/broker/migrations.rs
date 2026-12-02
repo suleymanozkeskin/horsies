@@ -166,7 +166,12 @@
 //!    (another installer may have finished during the wait), and act until
 //!    the state is current or refused:
 //!    - each pending migration runs in its own READ COMMITTED transaction
-//!      with its bookkeeping row; the transaction of migration 1000 also
+//!      with its bookkeeping row, except on an empty database: there one
+//!      transaction runs migrations 1000 through 1012, each with its
+//!      bookkeeping row ([`chain_transactions`]). So a first install that
+//!      stops leaves an empty database, or the release line table, and never
+//!      a horsies schema without it: only a build before the release line
+//!      leaves that. After the text of migration 1000 its transaction also
 //!      publishes the history readers (`horsies_publish_history_readers`),
 //!      and the transaction of the first migration that admits this
 //!      client's family also writes this client's family row when the
@@ -221,6 +226,7 @@
 //! line is a defect of the release: the install panics before the
 //! migration runs ([`ExclusiveAdmission::ReleaseDefect`]).
 
+use std::ops::Range;
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -718,6 +724,93 @@ fn line_settle_at(chain: &[EmbeddedMigration], position: usize, settle: ChainSet
         }
     }
 }
+
+/// The first transaction of an apply of the chain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FirstTransaction {
+    /// The apply starts at migration 1000 (position 0), so the database has
+    /// no bookkeeping table: a first install. Its first transaction runs the
+    /// positions `0..end`, migrations 1000 through 1012, which creates the
+    /// release line table. A first install that stops leaves an empty
+    /// database, or the release line table, and never a horsies schema
+    /// without it: the stored state of a build before the release line,
+    /// which only `horsies upgrade` installs into.
+    ThroughReleaseLine { end: usize },
+    /// The apply starts after migration 1000, or the chain does not hold
+    /// migration 1012 (the chain of a build before the release line): each
+    /// migration runs in a transaction of its own.
+    OneMigration,
+}
+
+/// The [`FirstTransaction`] of an apply of `chain` from position `first`.
+/// Pure.
+fn first_transaction(chain: &[EmbeddedMigration], first: usize) -> FirstTransaction {
+    let creating = chain
+        .iter()
+        .position(|migration| migration.version == RELEASE_LINE_MIGRATION_VERSION);
+    match (first, creating) {
+        (0, Some(creating)) => FirstTransaction::ThroughReleaseLine { end: creating + 1 },
+        (_, Some(_) | None) => FirstTransaction::OneMigration,
+    }
+}
+
+/// The transactions of an apply of `chain` from position `first`, in
+/// order: one range of chain positions per transaction. The first is
+/// [`first_transaction`]; each later migration runs in a transaction of its
+/// own. No range when `first` is at or after the end of `chain`. Pure.
+///
+/// # Panics
+///
+/// When a migration of a transaction that runs more than one migration
+/// declares index steps: they run outside a transaction, before and after
+/// the transaction of their migration. The migrations of the embedded chain
+/// through 1012 declare none (the assertion after this function).
+fn chain_transactions(chain: &[EmbeddedMigration], first: usize) -> Vec<Range<usize>> {
+    match first_transaction(chain, first) {
+        FirstTransaction::ThroughReleaseLine { end } => {
+            let shared = &chain[..end];
+            assert!(
+                shared.iter().all(declares_no_index_step),
+                "a migration of the first transaction of a first install (migrations 1000 \
+                 through 1012) declares index steps, which run outside a transaction",
+            );
+            std::iter::once(0..end)
+                .chain(one_migration_each(end, chain.len()))
+                .collect()
+        }
+        FirstTransaction::OneMigration => one_migration_each(first, chain.len()).collect(),
+    }
+}
+
+/// One transaction for each position from `from` up to `to` (not
+/// included). Pure.
+fn one_migration_each(from: usize, to: usize) -> impl Iterator<Item = Range<usize>> {
+    (from..to).map(|position| position..position + 1)
+}
+
+/// Whether `migration` declares no exact and no retired index. Pure.
+fn declares_no_index_step(migration: &EmbeddedMigration) -> bool {
+    migration.exact_indexes.is_empty() && migration.retired_indexes.is_empty()
+}
+
+/// Whether the migrations of [`MIGRATION_SOURCES`] from 1000 through 1012
+/// declare no index step, and 1012 is in the chain: the first transaction
+/// of a first install runs them ([`FirstTransaction::ThroughReleaseLine`]).
+const fn first_install_declares_no_index_step() -> bool {
+    let mut position = 0;
+    while position < MIGRATION_SOURCES.len() {
+        let source = &MIGRATION_SOURCES[position];
+        let steps = !source.exact_indexes.is_empty() || !source.retired_indexes.is_empty();
+        match (steps, source.version == RELEASE_LINE_MIGRATION_VERSION) {
+            (true, _) => return false,
+            (false, true) => return true,
+            (false, false) => position += 1,
+        }
+    }
+    false
+}
+
+const _: () = assert!(first_install_declares_no_index_step());
 
 /// Whether the transaction of a migration publishes the history readers
 /// (`horsies_publish_history_readers`, baseline `0008`) after its text.
@@ -2207,9 +2300,12 @@ pub enum SchemaInstallError {
     /// A statement of the transaction of migration `version` failed: its
     /// text, a statement that the install runs in the same transaction (the
     /// reader publication, the bookkeeping row, the family row, the line
-    /// row) or its `COMMIT`. The migration rolled back, except after
+    /// row) or its `COMMIT`. The transaction rolled back, except after
     /// `OutcomeUnknown` at `COMMIT`; the migrations before it stay
-    /// committed. Retryable when `failure` is. A lock wait met in the
+    /// committed. On an empty database one transaction runs migrations 1000
+    /// through 1012: a failure in it leaves the database empty, and
+    /// `version` names the migration whose statement failed (1012 for its
+    /// `COMMIT`). Retryable when `failure` is. A lock wait met in the
     /// transaction is [`SchemaInstallError::LockWaitExhausted`] after the last
     /// run, and a failure of the index steps outside the transaction is
     /// [`SchemaInstallError::Statement`].
@@ -2221,8 +2317,8 @@ pub enum SchemaInstallError {
     /// The transaction of migration `version` met its lock wait (SQLSTATE
     /// 55P03) on each of the [`INSTALL_MAX_ATTEMPTS`] runs of the install;
     /// `lock_wait` is the wait of the last run and `failure` its refusal,
-    /// which names the statement. That migration rolled back each time; the
-    /// migrations before it stay committed. Retryable: the session that
+    /// which names the statement. Its transaction rolled back each time; the
+    /// transactions before it stay committed. Retryable: the session that
     /// holds the lock ends its transaction.
     #[error(
         "schema migration {version} waited for a lock longer than its lock wait of {} ms on \
@@ -3366,8 +3462,10 @@ async fn claim_in(
 /// the steps of the module documentation.
 ///
 /// Writes only under the install lock; each migration commits with its
-/// bookkeeping row, and the first migration that admits this client's
-/// family also with this client's family row ([`family_row_at`]). Does not
+/// bookkeeping row (on an empty database, migrations 1000 through 1012 in
+/// one transaction: [`chain_transactions`]), and the first migration that
+/// admits this client's family also with this client's family row
+/// ([`family_row_at`]). Does not
 /// check the family before the writes of other operations
 /// (`PostgresBroker::ensure_client_family_for_write` does).
 ///
@@ -3385,7 +3483,8 @@ async fn claim_in(
 ///   state read, the lock, the index steps).
 /// - `InMigration`: a statement of the transaction of migration `version`
 ///   failed, a deadlock on the last run included. Migrations committed
-///   before the failure stay. On a database with no family row, a failure
+///   before the failure stay; on an empty database a failure at or before
+///   migration 1012 leaves it empty. On a database with no family row, a failure
 ///   before the migration that admits this client's family commits leaves
 ///   none; the next install, of any client family, applies the rest of the
 ///   chain and writes its own row.
@@ -4028,27 +4127,34 @@ fn applied_migration(
 }
 
 /// Applies the migrations of `chain` from index `first` on, in order
-/// (Python 0.7.0 `_run_schema_upgrade`). For each migration:
-/// 1. for an `Exclusive` migration after migration 1012, the check of the
-///    stored release line ([`admit_exclusive`]);
-/// 2. its exact indexes, outside a transaction ([`install_exact_indexes`]);
-/// 3. its transaction with its lock wait and its bookkeeping row, for the
-///    first migration of `chain` that admits `own` this client's family row
-///    ([`apply_migration`], [`family_row_at`]), and for the last migration of
-///    `chain` the release line row of `settle`: the first row, settled at
-///    [`RELEASE_LINE`], or the settle of the advance ([`line_settle_at`]);
-/// 4. after that commit, the retired indexes of every migration of `chain`
-///    up to it, outside a transaction ([`remove_retired_indexes`]). A
-///    removal that a failure stopped runs again with the next migration that
-///    an install applies.
+/// (Python 0.7.0 `_run_schema_upgrade`), in the transactions of
+/// [`chain_transactions`]: on an empty database (`first` is 0) one
+/// transaction runs migrations 1000 through 1012, and each later migration
+/// runs in a transaction of its own. For each transaction:
+/// 1. for each of its migrations, in order: for an `Exclusive` migration
+///    after migration 1012, the check of the stored release line
+///    ([`admit_exclusive`]); its exact indexes, outside a transaction
+///    ([`install_exact_indexes`]; a transaction of more than one migration
+///    holds none);
+/// 2. the transaction, with the lock wait and the bookkeeping row of each
+///    of its migrations, for the first migration of `chain` that admits
+///    `own` this client's family row ([`apply_transaction`],
+///    [`family_row_at`]), and for the last migration of `chain` the release
+///    line row of `settle`: the first row, settled at [`RELEASE_LINE`], or
+///    the settle of the advance ([`line_settle_at`]);
+/// 3. after that commit, the retired indexes of every migration of `chain`
+///    up to its last migration, outside a transaction
+///    ([`remove_retired_indexes`]). A removal that a failure stopped runs
+///    again with the next migration that an install applies.
 ///
-/// Errors: the first error of a step; the migrations before it stay
-/// committed. A failure in step 2 or 3 leaves the bookkeeping row of the
-/// migration unwritten, so the next install applies it again: an exact
-/// index that matches is kept, and the build and claim indexes that the
-/// failure left are dropped. A failure before the transaction of the
-/// migration that admits `own` commits writes no family row. A transaction
-/// that met its lock wait is [`RunFailure::LockWaitMet`].
+/// Errors: the first error of a step; the transactions before it stay
+/// committed. A failure in step 1 or 2 leaves the bookkeeping rows of the
+/// migrations of the transaction unwritten, so the next install applies
+/// them again: on an empty database the next install starts from migration
+/// 1000. An exact index that matches is kept, and the build and claim
+/// indexes that the failure left are dropped. A failure before the
+/// transaction of the migration that admits `own` commits writes no family
+/// row. A transaction that met its lock wait is [`RunFailure::LockWaitMet`].
 ///
 /// # Panics
 ///
@@ -4062,25 +4168,46 @@ async fn apply_chain(
     settle: ChainSettle,
     log: StatementLog,
 ) -> Result<(), RunFailure> {
-    for (position, migration) in chain.iter().enumerate().skip(first) {
-        tracing::info!(
-            version = migration.version,
-            description = migration.description,
-            "installing schema migration",
-        );
-        admit_exclusive(connection, lock, chain, position, RELEASE_LINE, log).await?;
-        install_exact_indexes(connection, lock, migration, log).await?;
-        let plan = TransactionPlan {
-            rows: TransactionRows {
-                family: family_row_at(chain, position, own),
-                line: line_settle_at(chain, position, settle),
-            },
-            liveness: liveness_shape_at(chain, position),
-        };
-        apply_migration(connection, lock, migration, plan, log).await?;
-        remove_retired_indexes(connection, lock, &chain[..=position], log).await?;
+    for positions in chain_transactions(chain, first) {
+        for position in positions.clone() {
+            let migration = &chain[position];
+            tracing::info!(
+                version = migration.version,
+                description = migration.description,
+                "installing schema migration",
+            );
+            admit_exclusive(connection, lock, chain, position, RELEASE_LINE, log).await?;
+            install_exact_indexes(connection, lock, migration, log).await?;
+        }
+        let applied = ChainApply { chain, own, settle };
+        apply_transaction(connection, lock, applied, positions.clone(), log).await?;
+        remove_retired_indexes(connection, lock, &chain[..positions.end], log).await?;
     }
     Ok(())
+}
+
+/// What an apply of the chain writes besides the text of each migration:
+/// the chain, the family of the installing client, and the settle of the
+/// release line in the transaction of the last migration of `chain`.
+#[derive(Clone, Copy)]
+struct ChainApply<'a> {
+    chain: &'a [EmbeddedMigration],
+    own: ClientFamily,
+    settle: ChainSettle,
+}
+
+impl ChainApply<'_> {
+    /// What the transaction reads and writes besides the text of the
+    /// migration at `position` of the chain. Pure.
+    fn plan_at(&self, position: usize) -> TransactionPlan {
+        TransactionPlan {
+            rows: TransactionRows {
+                family: family_row_at(self.chain, position, self.own),
+                line: line_settle_at(self.chain, position, self.settle),
+            },
+            liveness: liveness_shape_at(self.chain, position),
+        }
+    }
 }
 
 /// Checks that the migration at `position` of `chain` may run: an `Online`
@@ -4146,63 +4273,114 @@ struct TransactionPlan {
     liveness: LivenessShape,
 }
 
-/// Runs one migration in one READ COMMITTED transaction (Python
-/// `install_baseline`): its lock wait ([`set_lock_wait`]), its text, then
-/// for migration 1000 the publication of the history readers, then its
-/// bookkeeping row, then, for `FamilyRow::Written`, the family row when the
-/// table has none, then, for `LineSettle::FirstLine`, the first release line
-/// row, for `LineSettle::Advance` the settle of the advance. READ COMMITTED
-/// is named, not taken from the server default, because
-/// the publication refuses any other isolation. On a failure nothing of the
-/// migration stays; the failure is returned, as
+/// Runs the migrations at `positions` of the chain of `applied` in one READ
+/// COMMITTED transaction (Python `install_baseline`), each in order
+/// ([`migration_in_transaction`]), and one `COMMIT`. READ COMMITTED is
+/// named, not taken from the server default, because the publication of the
+/// history readers refuses any other isolation. On a failure nothing of the
+/// transaction stays; the failure is returned with the version of the
+/// migration whose statement failed (the first migration of `positions` for
+/// the `BEGIN`, the last for the `COMMIT`), as
 /// [`RunFailure::LockWaitMet`] when a statement after the lock wait met it.
-async fn apply_migration(
+///
+/// # Panics
+///
+/// When `positions` is empty: [`chain_transactions`] makes no empty range.
+async fn apply_transaction(
     connection: &mut PooledConnection,
     lock: &InstallLockHeld,
-    migration: &EmbeddedMigration,
-    plan: TransactionPlan,
+    applied: ChainApply<'_>,
+    positions: Range<usize>,
     log: StatementLog,
 ) -> Result<(), RunFailure> {
-    let deadline = lock.step_deadline();
+    let migrations = &applied.chain[positions.clone()];
+    let (Some(opening), Some(closing)) = (migrations.first(), migrations.last()) else {
+        panic!("a migration transaction runs at least one migration: positions {positions:?}");
+    };
     let mut transaction = match connection
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin(IsolationLevel::ReadCommitted, lock.step_deadline())
         .await
     {
         Ok(transaction) => transaction,
-        Err(failure) => return Err(in_migration(failure.into(), migration.version)),
+        Err(failure) => return Err(in_migration(failure.into(), opening.version)),
     };
-    let ran = match set_lock_wait(
-        &mut transaction,
-        lock,
-        migration,
-        plan.liveness,
-        log,
-        deadline,
-    )
-    .await
-    {
-        Ok(lock_wait) => migration_statements(&mut transaction, lock, migration, plan.rows, log)
-            .await
-            .map_err(|error| lock_wait_met(error, migration, lock_wait)),
-        Err(error) => Err(RunFailure::Install(error)),
-    };
-    let ended = match ran {
-        // The bookkeeping after the migration text and the COMMIT share one
-        // deadline.
+    let ran = transaction_statements(&mut transaction, lock, applied, positions, log).await;
+    match ran {
+        // The bookkeeping after the text of the last migration and the
+        // COMMIT share one deadline.
         Ok(bookkeeping) => transaction
             .commit(bookkeeping)
             .await
-            .map_err(RunFailure::from),
+            .map_err(|failure| in_migration(failure.into(), closing.version)),
         Err(failure) => {
             // The failure is the answer. A failed ROLLBACK discards the
             // connection, and the server rolls the transaction back when the
-            // socket closes. The failure may come from the migration text,
+            // socket closes. The failure may come from a migration text,
             // which ran with no deadline: the rollback is a new step.
             let _rolled_back: RollbackOutcome = transaction.rollback(lock.step_deadline()).await;
             Err(failure)
         }
+    }
+}
+
+/// The migrations at `positions` (not empty) in `transaction`, in order
+/// ([`migration_in_transaction`]). Returns the deadline of the bookkeeping
+/// of the last one, which the `COMMIT` shares.
+///
+/// Errors: the failure of the first migration that fails; the caller rolls
+/// the transaction back.
+async fn transaction_statements(
+    transaction: &mut Transaction<'_>,
+    lock: &InstallLockHeld,
+    applied: ChainApply<'_>,
+    positions: Range<usize>,
+    log: StatementLog,
+) -> Result<WorkDeadline, RunFailure> {
+    let mut bookkeeping =
+        migration_in_transaction(transaction, lock, applied, positions.start, log).await?;
+    for position in positions.start + 1..positions.end {
+        bookkeeping = migration_in_transaction(transaction, lock, applied, position, log).await?;
+    }
+    Ok(bookkeeping)
+}
+
+/// Runs the migration at `position` of the chain of `applied` in
+/// `transaction`: its lock wait within a step deadline of its own
+/// ([`set_lock_wait`]), its text, then for migration 1000 the publication of
+/// the history readers, then its bookkeeping row, then, for
+/// `FamilyRow::Written`, the family row when the table has none, then, for
+/// `LineSettle::FirstLine`, the first release line row, for
+/// `LineSettle::Advance` the settle of the advance
+/// ([`migration_statements`]). Returns the deadline of its bookkeeping.
+///
+/// Errors: the failure of a statement, with the version of this migration
+/// ([`in_migration`]), as [`RunFailure::LockWaitMet`] when a statement
+/// after the lock wait met it ([`lock_wait_met`]).
+async fn migration_in_transaction(
+    transaction: &mut Transaction<'_>,
+    lock: &InstallLockHeld,
+    applied: ChainApply<'_>,
+    position: usize,
+    log: StatementLog,
+) -> Result<WorkDeadline, RunFailure> {
+    let migration = &applied.chain[position];
+    let plan = applied.plan_at(position);
+    let lock_wait = set_lock_wait(
+        transaction,
+        lock,
+        migration,
+        plan.liveness,
+        log,
+        lock.step_deadline(),
+    )
+    .await;
+    let ran = match lock_wait {
+        Ok(lock_wait) => migration_statements(transaction, lock, migration, plan.rows, log)
+            .await
+            .map_err(|error| lock_wait_met(error, migration, lock_wait)),
+        Err(error) => Err(RunFailure::Install(error)),
     };
-    ended.map_err(|failure| in_migration(failure, migration.version))
+    ran.map_err(|failure| in_migration(failure, migration.version))
 }
 
 /// The failure of the transaction of migration `version`: a statement
@@ -4581,7 +4759,7 @@ async fn complete_install(
             );
         }
         Err(failure) => {
-            // The failure is the answer, as in `apply_migration`.
+            // The failure is the answer, as in `apply_transaction`.
             let _rolled_back: RollbackOutcome = transaction.rollback(deadline).await;
             return Err(failure);
         }

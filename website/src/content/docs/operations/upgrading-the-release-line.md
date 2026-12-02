@@ -247,6 +247,19 @@ While a worker of an earlier build is live, the command ends `WORKERS_WITHOUT_RE
 
 Later changes of the line need only the steps of [Deploy Order](#deploy-order).
 
+## A First Install That Stops
+
+A first install is the install into an empty database: the first start of a process whose schema mode installs (`MIGRATE_AND_VALIDATE`), or `horsies upgrade` on an empty database. It runs migrations 1000 through 1012 in one transaction. Migration 1012 creates the release line table.
+
+| Where the first install stops | What stays | What happens next |
+| ----------------------------- | ---------- | ----------------- |
+| Before that transaction commits: the process dies, its connection is cut, or a statement fails | Nothing. The database is empty | The next process whose schema mode installs installs the chain and settles the line of its build |
+| After that transaction, before the last migration | The migrations up to the stop, and the release line table with no row | The next process whose schema mode installs applies the rest of the chain and settles the line of its build |
+
+No command is needed in either case. A process that does not install (`OBSERVE_ONLY`, `ASSUME_INITIALIZED`) does not complete the install: it starts after an installing process settled the line.
+
+A first install never leaves the bookkeeping table `horsies_migrations` without the release line table. A database in that state is a database of a build before the release line, or one whose first upgrade from such a build stopped. Only `horsies upgrade` installs into it: see [The First Upgrade](#the-first-upgrade).
+
 ## Things to Avoid
 
 **Don't run `horsies upgrade` with the old build.** The command settles the line of its own build. An old build that meets a newer database ends `RELEASE_LINE_NEWER`.
