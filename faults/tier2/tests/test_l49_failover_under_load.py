@@ -38,11 +38,11 @@ from faults.tier1.harness.invariants import ExitExpectation
 from faults.tier1.harness.metrics import WorkerMetricsClient
 from faults.tier1.harness.public_api import (
     MonitoringReadError,
-    attempt_recorded_by_kind,
     wait_task_detail,
     wait_worker_state_published,
 )
 from faults.tier1.harness.report import RowRecord
+from faults.tier1.harness.verdicts import attempt_recorded_by_kind
 from faults.tier2.app.l49_worker_instance import (
     EVENTS_DIR_NAME,
     L49_SEATS_PER_WORKER,
@@ -613,7 +613,7 @@ async def _run_short_failover_variant(
                 held_completed_exact += 1
             if (
                 len(detail.attempts) == 1
-                and attempt_recorded_by_kind(detail.attempts[0]) == 'worker'
+                and attempt_recorded_by_kind(detail.attempts[0].phases) == 'worker'
             ):
                 held_worker_recorded += 1
 
@@ -925,7 +925,7 @@ async def test_l49_above_budget(tier2_env: Tier2FaultEnv) -> None:
                 detail.task_row.status == 'FAILED'
                 and detail.task_row.error_code == 'WORKER_CRASHED'
                 and len(detail.attempts) == 1
-                and attempt_recorded_by_kind(detail.attempts[0]) == 'recovery'
+                and attempt_recorded_by_kind(detail.attempts[0].phases) == 'recovery'
             ):
                 oversized_recovered_crashed += 1
             if len(detail.attempts) == 1:
@@ -1194,7 +1194,7 @@ async def test_l49_past_span(tier2_env: Tier2FaultEnv) -> None:
                 detail.task_row.status == 'FAILED'
                 and detail.task_row.error_code == 'WORKER_CRASHED'
                 and len(detail.attempts) == 1
-                and attempt_recorded_by_kind(detail.attempts[0]) == 'recovery'
+                and attempt_recorded_by_kind(detail.attempts[0].phases) == 'recovery'
             ):
                 recovered_crashed += 1
             if len(detail.attempts) == 1:
