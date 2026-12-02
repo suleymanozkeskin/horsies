@@ -275,7 +275,12 @@ find = '''        ) if to == own => panic!(
              and the line is still MIGRATING: the transaction of the last migration did not \
              settle the advance"
         ),'''
-replace = '''        ) if to == own => Ok(settled),'''
+replace = '''        ) if to == own => match port.settle_alone(own).await.map_err(MigrateError::Step)? {
+            AdvanceSettle::Settled => Ok(()),
+            AdvanceSettle::NotMigrating | AdvanceSettle::OtherTarget => {
+                Err(MigrateError::LineChanged)
+            }
+        },'''
 command = '''cargo test -p horsies-core --lib -- broker::release_line::upgrade::tests::an_install_that_applied_migrations_and_left_migrating_is_a_defect'''
 expect = "fail"
 timeout_minutes = 45
@@ -2703,6 +2708,16 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
+id = "g5-heal-14-live-holder-read-not-judged"
+file = "core/src/broker/release_line/boot.rs"
+find = '''            } => LineVerdict::JudgeHeld { to },'''
+replace = '''            } => LineVerdict::Refuse(ReleaseLineRefusal::Superseded { own_line: own, to }),'''
+command = 'cargo test -p horsies-core --lib -- broker::release_line::boot::tests::a_holder_that_comes_back_clears_the_abandonment_record broker::release_line::boot::tests::a_read_with_a_live_holder_is_judged_and_the_judgement_decides'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_g5heal_14_" }
+
+[[check]]
 id = "g5-order-07-later-exit-uses-its-own-code"
 file = "core/src/process_exit.rs"
 find = '''            ExitTurn::AlreadyEnding { first_code } => wait_for_first_exit(first_code),'''
@@ -2799,7 +2814,7 @@ replace = '''        RetryAdmission::RetriesSpent => RetryRequest::RetryAfter {
 command = "cd clients/python && uv run pytest tests/e2e/test_child_isolation.py -k a_crash_in_the_middle_of_a_body_gives_one_attempt_and_one_start -q"
 expect = "fail"
 timeout_minutes = 45
-env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_one_start_py_" }
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_ostart_py_" }
 
 [[check]]
 id = "one-start-rust-retried-after-crash"
@@ -2816,4 +2831,4 @@ replace = '''        RetryAdmission::RetriesSpent => RetryRequest::RetryAfter {
 command = "cargo test -p horsies-test-worker --test child_model -- a_crash_in_the_middle_of_a_body_gives_one_attempt_and_one_start"
 expect = "fail"
 timeout_minutes = 45
-env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_one_start_rs_" }
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_ostart_rs_" }
