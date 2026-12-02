@@ -251,7 +251,7 @@ def evaluate_l25_owner_gone_bounds(
 
 @dataclass(frozen=True, slots=True)
 class SyncCommitBurstObservation:
-    """Observables for the latency-D synchronous commit burst right before ``SIGKILL``."""
+    """Observables for the latency-D synchronous commit proofs right before fenced ``SIGKILL``."""
 
     repl_latency_toxic_ms: int
     repl_latency_toxic_verified: bool
@@ -272,6 +272,7 @@ class SyncCommitBurstObservation:
     keyed_send_survived: bool
     task_end_survived: bool
     wf_advance_survived: bool
+    all_sync_kills_fenced_and_promoted: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -297,16 +298,21 @@ class AsyncControlObservation:
 
 
 def _is_sync_burst_proven(burst: SyncCommitBurstObservation) -> bool:
-    """Return True iff every burst commit waited >= min_sync_ack_wait_s and SIGKILL hit within D of the last ack.
+    """Return True iff every claimed commit kind waited >= min_sync_ack_wait_s and was killed strictly inside [0, D).
 
-    PostgreSQL's ``PreCommit_Notify`` holds the global notify commit lock across ``SyncRepWaitForLSN``,
-    so four ``pg_notify``-bearing commits run sequentially under latency ``D`` necessarily span ``>= 4 * D``
-    in wall time while each individual commit proves its own ``>= D`` synchronous wait and the final
-    commit is killed strictly inside ``[t_kill - D, t_kill]``. Pure.
+    Every kind (plain_send, keyed_send, task_end, wf_advance) must independently satisfy:
+    - ``pg-repl`` latency toxic ``D`` active and verified,
+    - synchronous primary ready and standby flushed before its fenced ``SIGKILL``,
+    - every per-kind kill fenced ``pg-primary`` and promoted ``pg-standby`` to a new timeline,
+    - commit ack wait ``>= min_sync_ack_wait_s``,
+    - ``0.0 <= before_kill_s < D`` (so an async standby with latency ``D`` loses that commit).
+    Pure.
     """
     if not burst.repl_latency_toxic_verified or burst.repl_latency_toxic_ms <= 0:
         return False
     if not burst.pre_kill_sync_ready or not burst.pre_kill_standby_flushed_to_primary:
+        return False
+    if not burst.all_sync_kills_fenced_and_promoted:
         return False
     d_s = burst.repl_latency_toxic_ms / 1_000.0
     ack_waits = (
@@ -323,10 +329,7 @@ def _is_sync_burst_proven(burst: SyncCommitBurstObservation) -> bool:
         burst.task_end_before_kill_s,
         burst.wf_advance_before_kill_s,
     )
-    if any(b is None or b < 0.0 for b in before_kills):
-        return False
-    valid_before_kills = [b for b in before_kills if b is not None]
-    return min(valid_before_kills) < d_s
+    return all(b is not None and 0.0 <= b < d_s for b in before_kills)
 
 
 def _is_async_control_proven(ctrl: AsyncControlObservation) -> bool:
@@ -364,6 +367,8 @@ def _format_sync_burst_proof(
         f'repl_D={burst.repl_latency_toxic_ms}ms,'
         f'sync_waits=({burst.plain_send_ack_wait_s},{burst.keyed_send_ack_wait_s},'
         f'{burst.task_end_ack_wait_s},{burst.wf_advance_ack_wait_s})s,'
+        f'sync_before_kill=({burst.plain_send_before_kill_s},{burst.keyed_send_before_kill_s},'
+        f'{burst.task_end_before_kill_s},{burst.wf_advance_before_kill_s})s,'
         f'pre_kill_standby_lsn={burst.pre_kill_flush_lsn},primary_lsn={burst.pre_kill_primary_flush_lsn},'
         f'async_ctrl_lost=4/4(waits={ctrl.plain_send_ack_wait_s},{ctrl.keyed_send_ack_wait_s},'
         f'{ctrl.task_end_ack_wait_s},{ctrl.wf_advance_ack_wait_s}s)'

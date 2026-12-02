@@ -3,10 +3,11 @@
 Per-cell manifest rows produced by this module:
 - ``L24-no-loss`` (``sync-replication-no-loss/short-failover``): pairs an async control
   (``synchronous_standby_names=''`` with latency toxic ``D=2.5s`` on ``pg-repl`` losing all 4
-  commit kinds) against synchronous failover (same ``D=2.5s`` toxic, sequential 4-kind commit
-  burst where every kind individually waits ``>= 2.0s`` for synchronous standby flush, final
-  commit acknowledged inside ``[t_kill - D, t_kill]``, ``pg_stat_replication`` verified right
-  before ``SIGKILL``) and proves zero commit loss plus held ends & phase-2 stored once.
+  commit kinds) against synchronous failover (same ``D=2.5s`` toxic, where every claimed commit
+  kind — plain send, keyed send, task end, workflow advance — independently waits ``>= 2.0s`` for
+  synchronous standby flush and is hit by a fenced ``SIGKILL`` strictly inside ``[0, D)`` of its
+  own ack, with ``pg_stat_replication`` verified right before each ``SIGKILL``) and proves zero
+  commit loss plus held ends & phase-2 stored once.
 - ``L24-regain`` (``liveness-after-failover/regain``): proves worker and reaper survive and
   regain strictly newer liveness generations within ``RB`` across an outage in ``(O + margin, T)``.
   On ``fast`` (``T=8s <= O=17s``), reports ``INCONCLUSIVE`` when healthy because ``T`` cannot
@@ -32,7 +33,7 @@ import http.client
 import json
 import time
 from dataclasses import dataclass
-from typing import Any, Final, assert_never
+from typing import Any, Final, Literal, assert_never
 from uuid import UUID
 
 import psycopg
@@ -278,7 +279,7 @@ class _BurstStagedHandles:
 
 @dataclass(frozen=True, slots=True)
 class _BurstAckTimestamps:
-    """Monotonic ack durations and ack instants for the 4 parallel commit kinds."""
+    """Monotonic ack durations and ack instants for the 4 commit kinds in the async control."""
 
     plain_wait_s: float
     keyed_wait_s: float
@@ -288,6 +289,41 @@ class _BurstAckTimestamps:
     keyed_ack_mono: float
     end_ack_mono: float
     wf_ack_mono: float
+
+
+@dataclass(frozen=True, slots=True)
+class _WfAdvanceStaged:
+    """Pre-staged 2-node shared-async workflow (step_a completed, step_b gated) for wf_advance proof."""
+
+    sync_wf_handle: WorkflowHandle[str]
+    sync_wf_uuid: UUID
+    sync_wf_id: str
+    sync_wf_gate: str
+
+
+@dataclass(frozen=True, slots=True)
+class _SingleKindSyncProbeOutcome:
+    """Independent latency-D sync commit + fenced SIGKILL + promotion proof for one commit kind."""
+
+    kind: Literal['plain_send', 'keyed_send', 'task_end']
+    error: str | None
+    repl_latency_toxic_verified: bool
+    ack_wait_s: float | None
+    before_kill_s: float | None
+    pre_kill_sync_ready: bool
+    pre_kill_standby_flushed_to_primary: bool
+    primary_killed_fenced: bool
+    standby_promoted_new_timeline: bool
+    survived: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _PreFailoverSyncProbes:
+    """Per-kind sync-kill proofs for plain_send, keyed_send, and task_end before main failover."""
+
+    plain_send: _SingleKindSyncProbeOutcome
+    keyed_send: _SingleKindSyncProbeOutcome
+    task_end: _SingleKindSyncProbeOutcome
 
 
 def _extract_error_code_str(err: TaskError[Any]) -> str:
@@ -1094,54 +1130,106 @@ async def _run_async_replication_control(
     )
 
 
-async def _verify_sync_burst_survived(
-    staged: _BurstStagedHandles,
+async def _stage_wf_advance_workload(
+    tier2_env: Tier2FaultEnv,
+    *,
+    run_id: str,
+    prefix: str,
+    hold_timeout_s: float,
+    expected_workflow_ids: list[str] | None = None,
+) -> _WfAdvanceStaged:
+    """Stage the 2-node shared-async workflow (step_a completed, step_b gated) for ``wf_advance`` proof."""
+    wf_label = f'{prefix}_wf_{run_id[-6:]}'
+    wf_gate = f'{prefix}_wf_go'
+    wf_spec = _build_tier2_burst_workflow(
+        run_id=run_id,
+        wf_label=wf_label,
+        step_b_gate=wf_gate,
+        hold_timeout_s=hold_timeout_s,
+    )
+    wf_res = await wf_spec.start_async()
+    if not is_ok(wf_res):
+        raise _PreFaultSetupError(f'{prefix} burst sync_wf start failed: {wf_res}')
+    wf_handle = wf_res.ok_value
+    wf_uuid = wf_handle.workflow_id
+    wf_id = str(wf_uuid)
+    if expected_workflow_ids is not None:
+        expected_workflow_ids.append(wf_id)
+
+    await tier2_env.wait_marker_async(
+        run_id,
+        f'{wf_label}_B_ready.json',
+        timeout_s=MARKER_READY_TIMEOUT_S,
+    )
+    staged_wf = await read_workflow_detail(instance.app, wf_uuid)
+    if (
+        staged_wf is None
+        or staged_wf.run.status != 'RUNNING'
+        or len(staged_wf.nodes) < L24_BURST_WF_NODE_COUNT
+        or staged_wf.nodes[0].node_status != 'COMPLETED'
+    ):
+        raise _PreFaultSetupError(f'{prefix} burst sync_wf ({wf_id}) not staged at step_b: {staged_wf}')
+    return _WfAdvanceStaged(
+        sync_wf_handle=wf_handle,
+        sync_wf_uuid=wf_uuid,
+        sync_wf_id=wf_id,
+        sync_wf_gate=wf_gate,
+    )
+
+
+async def _execute_wf_advance_sync_commit(
+    tier2_env: Tier2FaultEnv,
+    *,
+    run_id: str,
+    prefix: str,
+    staged: _WfAdvanceStaged,
+) -> tuple[float, float]:
+    """Release ``step_b`` under latency-D sync replication and wait for standby flush of its commit LSN."""
+    t0 = time.monotonic()
+    tier2_env.write_gate(run_id, staged.sync_wf_gate)
+    deadline = t0 + BURST_COMMIT_TIMEOUT_S
+    wf_commit_lsn: str | None = None
+    while time.monotonic() < deadline:
+        if wf_commit_lsn is None:
+            detail = await read_workflow_detail(instance.app, staged.sync_wf_uuid)
+            if detail is not None and detail.run.status == 'COMPLETED':
+                snap = await asyncio.to_thread(
+                    fetch_sync_replication_snapshot,
+                    tier2_env.primary_direct_db_url,
+                )
+                wf_commit_lsn = snap.current_wal_flush_lsn
+                if is_standby_flushed_past_lsn(
+                    snap,
+                    min_lsn=wf_commit_lsn,
+                    standby_app_name=SYNC_STANDBY_APP_NAME,
+                ):
+                    t_ack = time.monotonic()
+                    return round(t_ack - t0, 3), t_ack
+        else:
+            snap = await asyncio.to_thread(
+                fetch_sync_replication_snapshot,
+                tier2_env.primary_direct_db_url,
+            )
+            if is_standby_flushed_past_lsn(
+                snap,
+                min_lsn=wf_commit_lsn,
+                standby_app_name=SYNC_STANDBY_APP_NAME,
+            ):
+                t_ack = time.monotonic()
+                return round(t_ack - t0, 3), t_ack
+        await asyncio.sleep(BURST_POLL_S)
+    raise TimeoutError(
+        f'{prefix} burst sync_wf ({staged.sync_wf_id}) did not commit workflow COMPLETED within '
+        f'{BURST_COMMIT_TIMEOUT_S}s',
+    )
+
+
+async def _verify_wf_advance_survived(
+    staged: _WfAdvanceStaged,
     *,
     wait_timeout_s: float,
-) -> tuple[bool, bool, bool, bool]:
-    """Verify all 4 latency-D burst commits survived on the promoted synchronous standby."""
-    assert staged.burst_plain_handle is not None and staged.burst_keyed_handle is not None
-    plain_read, plain_detail, plain_to = await _wait_task_read_bounded(
-        staged.burst_plain_handle,
-        timeout_s=wait_timeout_s,
-    )
-    plain_survived = (
-        not plain_to
-        and plain_detail is not None
-        and plain_detail.task_row.status == 'COMPLETED'
-        and len(plain_detail.attempts) == 1
-        and isinstance(plain_read, Ok)
-        and isinstance(plain_read.ok_value, Succeeded)
-        and plain_read.ok_value.value == staged.burst_plain_label
-    )
-
-    keyed_read, keyed_detail, keyed_to = await _wait_task_read_bounded(
-        staged.burst_keyed_handle,
-        timeout_s=wait_timeout_s,
-    )
-    keyed_replay_ok, _ = await _verify_keyed_send_replay(
-        key=staged.burst_keyed_key,
-        label=staged.burst_keyed_label,
-        expected_task_id=staged.burst_keyed_tid,
-    )
-    keyed_survived = (
-        not keyed_to
-        and keyed_replay_ok
-        and keyed_detail is not None
-        and keyed_detail.task_row.status == 'COMPLETED'
-        and len(keyed_detail.attempts) == 1
-        and isinstance(keyed_read, Ok)
-        and isinstance(keyed_read.ok_value, Succeeded)
-        and keyed_read.ok_value.value == staged.burst_keyed_label
-    )
-
-    end_detail = await _read_task_detail_retry(staged.sync_end_handle.task_id)
-    end_survived = (
-        end_detail is not None
-        and end_detail.task_row.status == 'COMPLETED'
-        and len(end_detail.attempts) == 1
-    )
-
+) -> bool:
+    """Verify the latency-D ``wf_advance`` commit survived on the promoted synchronous standby."""
     wf_detail = await _wait_workflow_terminal(staged.sync_wf_uuid, timeout_s=wait_timeout_s)
     wf_survived = (
         wf_detail is not None
@@ -1153,9 +1241,285 @@ async def _verify_sync_burst_survived(
         for wf_node in wf_detail.nodes:
             nd = await _read_workflow_node_detail(staged.sync_wf_id, wf_node.node_index)
             if nd is None or len(nd.attempts) != 1:
-                wf_survived = False
-                break
-    return plain_survived, keyed_survived, end_survived, wf_survived
+                return False
+    return wf_survived
+
+
+async def _run_single_kind_sync_probe(
+    tier2_env: Tier2FaultEnv,
+    *,
+    run_id: str,
+    prefix: str,
+    kind: Literal['plain_send', 'keyed_send', 'task_end'],
+    hold_timeout_s: float,
+) -> _SingleKindSyncProbeOutcome:
+    """Prove one commit kind waits >= D under sync replication and survives a fenced SIGKILL inside [0, D).
+
+    Because every Horsies write kind invokes ``pg_notify`` inside its committing transaction,
+    PostgreSQL 16's ``PreCommit_Notify`` holds ``LockSharedObject(DatabaseRelationId, 0, AccessExclusiveLock)``
+    across ``SyncRepWaitForLSN`` and strictly serializes concurrent notifying commits by ``D`` each.
+    Giving each kind its own latency-``D`` commit followed immediately by fenced ``SIGKILL`` proves
+    ``0 <= before_kill_s < D`` independently for every claimed kind.
+    """
+    error: str | None = None
+    repl_latency_toxic_verified = False
+    ack_wait_s: float | None = None
+    before_kill_s: float | None = None
+    pre_kill_sync_ready = False
+    pre_kill_standby_flushed_to_primary = False
+    primary_killed_fenced = False
+    standby_promoted_new_timeline = False
+    survived = False
+    end_gate: str | None = None
+
+    try:
+        pre_snap = await asyncio.to_thread(
+            fetch_sync_replication_snapshot,
+            tier2_env.primary_direct_db_url,
+        )
+        if not is_synchronous_primary_ready(
+            pre_snap,
+            standby_app_name=SYNC_STANDBY_APP_NAME,
+            expected_sync_standby_names=REQUIRED_SYNC_STANDBY_NAMES,
+        ):
+            raise _PreFaultSetupError(f'{prefix} {kind} probe sync primary not ready: {pre_snap}')
+        pre_tl = pre_snap.timeline_id
+
+        # Warm the runner's broker pool on the freshly reset primary before installing latency D.
+        await _read_task_detail_retry(UUID(int=0))
+
+        handle: TaskHandle[Any, Any] | None = None
+        expected_label = f'{prefix}_{kind}:{run_id}'
+        keyed_key = f'{prefix}_{kind}_key_{run_id}'
+
+        if kind == 'task_end':
+            await tier2_env.start_worker_ready()
+            end_label = f'{prefix}_end_{run_id[-6:]}'
+            end_gate = f'{prefix}_end_go'
+            sent_end = await fault_l36_wf_step_shared_async.send_async(
+                run_id=run_id,
+                wf_label=end_label,
+                step='END',
+                gate_name=end_gate,
+                sleep_ms=0,
+                hold_timeout_s=hold_timeout_s,
+            )
+            if not is_ok(sent_end):
+                raise _PreFaultSetupError(f'{prefix} {kind} probe stage send failed: {sent_end}')
+            handle = sent_end.ok_value
+            await tier2_env.wait_marker_async(
+                run_id,
+                f'{end_label}_END_ready.json',
+                timeout_s=MARKER_READY_TIMEOUT_S,
+            )
+
+        pre_commit_snap = await asyncio.to_thread(
+            fetch_sync_replication_snapshot,
+            tier2_env.primary_direct_db_url,
+        )
+        repl_latency_toxic_verified = await _install_repl_latency_proven(
+            tier2_env,
+            latency_ms=SYNC_REPL_LATENCY_MS,
+        )
+
+        t0 = time.monotonic()
+        if kind == 'plain_send':
+            res = await fault_echo.send_async(label=expected_label)
+            t_ack = time.monotonic()
+            if not is_ok(res):
+                raise RuntimeError(f'{prefix} plain_send probe failed: {res}')
+            handle = res.ok_value
+            ack_wait_s = round(t_ack - t0, 3)
+        elif kind == 'keyed_send':
+            res = await fault_echo.with_options(idempotency_key=keyed_key).send_async(
+                label=expected_label,
+            )
+            t_ack = time.monotonic()
+            if not is_ok(res):
+                raise RuntimeError(f'{prefix} keyed_send probe failed: {res}')
+            handle = res.ok_value
+            ack_wait_s = round(t_ack - t0, 3)
+        elif kind == 'task_end':
+            assert handle is not None and end_gate is not None
+            end_tid = str(handle.task_id)
+            tier2_env.write_gate(run_id, end_gate)
+            deadline = t0 + BURST_COMMIT_TIMEOUT_S
+            t_ack = 0.0
+            while time.monotonic() < deadline:
+                if _attempt_completed_event_seen(tier2_env, end_tid):
+                    t_ack = time.monotonic()
+                    break
+                await asyncio.sleep(BURST_POLL_S)
+            if t_ack <= 0.0:
+                raise TimeoutError(
+                    f'{prefix} task_end probe ({end_tid}) did not emit AttemptRecordCompleted '
+                    f'within {BURST_COMMIT_TIMEOUT_S}s',
+                )
+            ack_wait_s = round(t_ack - t0, 3)
+        else:
+            assert_never(kind)
+
+        pre_kill_snap = await asyncio.to_thread(
+            fetch_sync_replication_snapshot,
+            tier2_env.primary_direct_db_url,
+        )
+        pre_kill_sync_ready = is_synchronous_primary_ready(
+            pre_kill_snap,
+            standby_app_name=SYNC_STANDBY_APP_NAME,
+            expected_sync_standby_names=REQUIRED_SYNC_STANDBY_NAMES,
+        )
+        pre_kill_standby_flushed_to_primary = is_standby_flushed_past_lsn(
+            pre_kill_snap,
+            min_lsn=pre_commit_snap.current_wal_flush_lsn,
+            standby_app_name=SYNC_STANDBY_APP_NAME,
+        )
+
+        await _disable_proxies(tier2_env, ALL_PROXIES)
+        t_kill_mono = time.monotonic()
+        primary_killed_fenced, _ = await _kill_and_fence_primary(tier2_env)
+        before_kill_s = round(t_kill_mono - t_ack, 3)
+
+        promoted_ok, new_tl = await asyncio.to_thread(
+            promote_standby,
+            tier2_env.standby_direct_db_url,
+            wait_seconds=STANDBY_PROMOTE_WAIT_S,
+        )
+        post_in_rec, post_tl = await asyncio.to_thread(
+            fetch_node_role_and_timeline,
+            tier2_env.standby_direct_db_url,
+        )
+        standby_promoted_new_timeline = (
+            promoted_ok and not post_in_rec and new_tl > pre_tl and post_tl > pre_tl
+        )
+        tier2_env.active_direct_db_url = tier2_env.standby_direct_db_url
+
+        assert handle is not None
+        if kind in ('plain_send', 'keyed_send'):
+            repointed = await asyncio.to_thread(
+                tier2_env.repoint_proxies,
+                PRODUCER_PROXIES + WORKER_PROXIES,
+                upstream=STANDBY_UPSTREAM,
+                enabled=True,
+            )
+            if not repointed:
+                raise RuntimeError(f'{prefix} {kind} probe proxy repoint failed')
+            present_before_worker = await _read_task_detail_retry(handle.task_id)
+            if present_before_worker is None:
+                survived = False
+            else:
+                await tier2_env.start_worker_ready()
+                read, detail, timed_out = await _wait_task_read_bounded(
+                    handle,
+                    timeout_s=PRE_FAILOVER_TASK_TIMEOUT_S,
+                )
+                base_ok = (
+                    not timed_out
+                    and detail is not None
+                    and detail.task_row.status == 'COMPLETED'
+                    and len(detail.attempts) == 1
+                    and isinstance(read, Ok)
+                    and isinstance(read.ok_value, Succeeded)
+                    and read.ok_value.value == expected_label
+                )
+                if kind == 'keyed_send':
+                    replay_ok, _ = await _verify_keyed_send_replay(
+                        key=keyed_key,
+                        label=expected_label,
+                        expected_task_id=str(handle.task_id),
+                    )
+                    survived = base_ok and replay_ok
+                else:
+                    survived = base_ok
+        else:
+            repointed = await asyncio.to_thread(
+                tier2_env.repoint_proxies,
+                PRODUCER_PROXIES,
+                upstream=STANDBY_UPSTREAM,
+                enabled=True,
+            )
+            if not repointed:
+                raise RuntimeError(f'{prefix} task_end probe producer-pg repoint failed')
+            end_detail = await _read_task_detail_retry(handle.task_id)
+            survived = (
+                end_detail is not None
+                and end_detail.task_row.status == 'COMPLETED'
+                and len(end_detail.attempts) == 1
+            )
+    except (_PreFaultSetupError, *_OPERATIONAL_ERRORS) as exc:
+        error = f'{type(exc).__name__}: {exc}'
+    finally:
+        if not primary_killed_fenced:
+            try:
+                await asyncio.to_thread(tier2_env.toxiproxy.clear_toxics, REPL_PROXY_NAME)
+            except CLEANUP_OPERATIONAL_ERRORS:
+                pass
+        if end_gate is not None:
+            try:
+                tier2_env.write_gate(run_id, end_gate)
+            except OSError:
+                pass
+        try:
+            await asyncio.to_thread(tier2_env.docker.ensure_stopped, 'worker')
+        except CLEANUP_OPERATIONAL_ERRORS:
+            pass
+
+    return _SingleKindSyncProbeOutcome(
+        kind=kind,
+        error=error,
+        repl_latency_toxic_verified=repl_latency_toxic_verified,
+        ack_wait_s=ack_wait_s,
+        before_kill_s=before_kill_s,
+        pre_kill_sync_ready=pre_kill_sync_ready,
+        pre_kill_standby_flushed_to_primary=pre_kill_standby_flushed_to_primary,
+        primary_killed_fenced=primary_killed_fenced,
+        standby_promoted_new_timeline=standby_promoted_new_timeline,
+        survived=survived,
+    )
+
+
+async def _run_pre_failover_sync_kind_probes(
+    tier2_env: Tier2FaultEnv,
+    *,
+    run_id: str,
+    prefix: str,
+    hold_timeout_s: float,
+) -> _PreFailoverSyncProbes:
+    """Run independent per-kind latency-D sync-kill proofs for plain_send, keyed_send, and task_end."""
+    plain_probe = await _run_single_kind_sync_probe(
+        tier2_env,
+        run_id=f'{run_id}_plain',
+        prefix=f'{prefix}_plain',
+        kind='plain_send',
+        hold_timeout_s=hold_timeout_s,
+    )
+    tier2_env.reset_fault_state()
+    await tier2_env.reset_replication_cluster()
+
+    keyed_probe = await _run_single_kind_sync_probe(
+        tier2_env,
+        run_id=f'{run_id}_keyed',
+        prefix=f'{prefix}_keyed',
+        kind='keyed_send',
+        hold_timeout_s=hold_timeout_s,
+    )
+    tier2_env.reset_fault_state()
+    await tier2_env.reset_replication_cluster()
+
+    end_probe = await _run_single_kind_sync_probe(
+        tier2_env,
+        run_id=f'{run_id}_end',
+        prefix=f'{prefix}_end',
+        kind='task_end',
+        hold_timeout_s=hold_timeout_s,
+    )
+    tier2_env.reset_fault_state()
+    await tier2_env.reset_replication_cluster()
+
+    return _PreFailoverSyncProbes(
+        plain_send=plain_probe,
+        keyed_send=keyed_probe,
+        task_end=end_probe,
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -1185,7 +1549,8 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
         timeout_s=METRICS_SCRAPE_TIMEOUT_S,
     )
 
-    # 0. Paired async control on fresh timeline-1 cluster, then re-initialize fresh sync cluster.
+    # 0. Paired async control on fresh timeline-1 cluster, then independent per-kind sync-kill
+    #    probes (plain_send, keyed_send, task_end), leaving a fresh sync cluster for main failover.
     async_ctrl = await _run_async_replication_control(
         tier2_env,
         run_id=f'{run_id}_async',
@@ -1193,6 +1558,13 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
     )
     tier2_env.reset_fault_state()
     await tier2_env.reset_replication_cluster()
+
+    sync_probes = await _run_pre_failover_sync_kind_probes(
+        tier2_env,
+        run_id=f'{run_id}_sync',
+        prefix='l24',
+        hold_timeout_s=hold_timeout_s,
+    )
 
     setup_error: str | None = None
     post_fault_error: str | None = None
@@ -1221,7 +1593,7 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
     inflight_wf_uuid: UUID | None = None
     inflight_wf_id = ''
     inflight_wf_label = f'l24_live_{run_id[-6:]}'
-    burst_staged: _BurstStagedHandles | None = None
+    wf_staged: _WfAdvanceStaged | None = None
 
     pre_completed_task_ok = False
     pre_keyed_send_ok = False
@@ -1231,19 +1603,13 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
     held_handles: list[TaskHandle[Any, Any]] = []
     expected_held_payloads: dict[str, str] = {}
 
-    repl_latency_toxic_verified = False
-    burst_acks: _BurstAckTimestamps | None = None
-    plain_before_kill_s: float | None = None
-    keyed_before_kill_s: float | None = None
-    end_before_kill_s: float | None = None
+    wf_repl_latency_toxic_verified = False
+    wf_ack_wait_s: float | None = None
     wf_before_kill_s: float | None = None
-    pre_kill_sync_ready = False
-    pre_kill_standby_flushed_to_primary = False
+    wf_pre_kill_sync_ready = False
+    wf_pre_kill_standby_flushed_to_primary = False
     pre_kill_flush_lsn: str | None = None
     pre_kill_primary_flush_lsn: str | None = None
-    burst_plain_survived = False
-    burst_keyed_survived = False
-    burst_end_survived = False
     burst_wf_survived = False
 
     primary_killed_fenced = False
@@ -1400,12 +1766,11 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
             )
             step_a_tid = UUID(str(step_a_marker['task_id']))
 
-            burst_staged = await _stage_burst_workload(
+            wf_staged = await _stage_wf_advance_workload(
                 tier2_env,
                 run_id=run_id,
                 prefix='l24',
                 hold_timeout_s=hold_timeout_s,
-                expected_task_ids=expected_task_ids,
                 expected_workflow_ids=expected_workflow_ids,
             )
 
@@ -1455,23 +1820,20 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
                 f'O={window.regain_overhead_s:g}s, T={window.outage_tolerance_s:g}s)',
             )
             try:
-                assert burst_staged is not None
+                assert wf_staged is not None
                 pre_burst_snap = await asyncio.to_thread(
                     fetch_sync_replication_snapshot,
                     tier2_env.primary_direct_db_url,
                 )
-                repl_latency_toxic_verified = await _install_repl_latency_proven(
+                wf_repl_latency_toxic_verified = await _install_repl_latency_proven(
                     tier2_env,
                     latency_ms=SYNC_REPL_LATENCY_MS,
                 )
-                burst_acks = await _execute_commit_burst(
+                wf_ack_wait_s, wf_ack_mono = await _execute_wf_advance_sync_commit(
                     tier2_env,
                     run_id=run_id,
                     prefix='l24',
-                    staged=burst_staged,
-                    wait_for_sync_flush=True,
-                    expected_task_ids=expected_task_ids,
-                    register_keyed=True,
+                    staged=wf_staged,
                 )
 
                 # Read pg_stat_replication right before SIGKILL with exact standby name & flush LSN.
@@ -1479,12 +1841,12 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
                     fetch_sync_replication_snapshot,
                     tier2_env.primary_direct_db_url,
                 )
-                pre_kill_sync_ready = is_synchronous_primary_ready(
+                wf_pre_kill_sync_ready = is_synchronous_primary_ready(
                     pre_kill_snap,
                     standby_app_name=SYNC_STANDBY_APP_NAME,
                     expected_sync_standby_names=REQUIRED_SYNC_STANDBY_NAMES,
                 )
-                pre_kill_standby_flushed_to_primary = is_standby_flushed_past_lsn(
+                wf_pre_kill_standby_flushed_to_primary = is_standby_flushed_past_lsn(
                     pre_kill_snap,
                     min_lsn=pre_burst_snap.current_wal_flush_lsn,
                     standby_app_name=SYNC_STANDBY_APP_NAME,
@@ -1498,15 +1860,12 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
 
                 # Disable all proxies while pg-primary is still reachable (~15 ms) so no racing
                 # worker/reaper reconnect wedges Toxiproxy proxy.stop() in net.Dial to a dead IP,
-                # then immediately SIGKILL primary (still well inside < D of the final burst ack).
+                # then immediately SIGKILL primary strictly inside [0, D) of wf_advance ack.
                 t_outage_start_mono = time.monotonic()
                 proxies_disabled_during_outage = await _disable_proxies(tier2_env, ALL_PROXIES)
                 t_kill_mono = time.monotonic()
                 primary_killed_fenced, primary_kill_state = await _kill_and_fence_primary(tier2_env)
-                plain_before_kill_s = round(t_kill_mono - burst_acks.plain_ack_mono, 3)
-                keyed_before_kill_s = round(t_kill_mono - burst_acks.keyed_ack_mono, 3)
-                end_before_kill_s = round(t_kill_mono - burst_acks.end_ack_mono, 3)
-                wf_before_kill_s = round(t_kill_mono - burst_acks.wf_ack_mono, 3)
+                wf_before_kill_s = round(t_kill_mono - wf_ack_mono, 3)
 
                 # Release all 3 held-end bodies while DB is unreachable.
                 tier2_env.write_gate(run_id, f'{case_id}_go')
@@ -1674,15 +2033,10 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
                 if worker_regained_new_generation and reaper_regained_new_generation:
                     liveness_regain_elapsed_s = round(time.monotonic() - t_outage_start_mono, 3)
 
-                # 7. Verify all 4 latency-D burst commits + pre-failover commits survived on promoted standby.
+                # 7. Verify the latency-D wf_advance commit + pre-failover commits survived on promoted standby.
                 terminal_wait_s = max(TERMINAL_WAIT_MIN_S, timing.check_interval_s + TERMINAL_WAIT_MARGIN_S)
-                (
-                    burst_plain_survived,
-                    burst_keyed_survived,
-                    burst_end_survived,
-                    burst_wf_survived,
-                ) = await _verify_sync_burst_survived(
-                    burst_staged,
+                burst_wf_survived = await _verify_wf_advance_survived(
+                    wf_staged,
                     wait_timeout_s=terminal_wait_s,
                 )
 
@@ -1798,8 +2152,8 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
             except CLEANUP_OPERATIONAL_ERRORS as exc:
                 cleanup_errors.append(f'L24 clear pg-repl toxics: {type(exc).__name__}: {exc}')
         gates_to_release = [f'{case_id}_go', f'{case_id}_wf_go']
-        if burst_staged is not None:
-            gates_to_release.extend([burst_staged.sync_end_gate, burst_staged.sync_wf_gate])
+        if wf_staged is not None:
+            gates_to_release.append(wf_staged.sync_wf_gate)
         for gate in gates_to_release:
             try:
                 tier2_env.write_gate(run_id, gate)
@@ -1823,26 +2177,56 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
             except CLEANUP_OPERATIONAL_ERRORS as exc:
                 cleanup_errors.append(f'L24 leftover backend check: {type(exc).__name__}: {exc}')
 
+    all_repl_toxic_verified = (
+        sync_probes.plain_send.repl_latency_toxic_verified
+        and sync_probes.keyed_send.repl_latency_toxic_verified
+        and sync_probes.task_end.repl_latency_toxic_verified
+        and wf_repl_latency_toxic_verified
+    )
+    all_pre_kill_sync_ready = (
+        sync_probes.plain_send.pre_kill_sync_ready
+        and sync_probes.keyed_send.pre_kill_sync_ready
+        and sync_probes.task_end.pre_kill_sync_ready
+        and wf_pre_kill_sync_ready
+    )
+    all_pre_kill_flushed = (
+        sync_probes.plain_send.pre_kill_standby_flushed_to_primary
+        and sync_probes.keyed_send.pre_kill_standby_flushed_to_primary
+        and sync_probes.task_end.pre_kill_standby_flushed_to_primary
+        and wf_pre_kill_standby_flushed_to_primary
+    )
+    all_sync_kills_fenced_and_promoted = (
+        sync_probes.plain_send.error is None
+        and sync_probes.plain_send.primary_killed_fenced
+        and sync_probes.plain_send.standby_promoted_new_timeline
+        and sync_probes.keyed_send.error is None
+        and sync_probes.keyed_send.primary_killed_fenced
+        and sync_probes.keyed_send.standby_promoted_new_timeline
+        and sync_probes.task_end.error is None
+        and sync_probes.task_end.primary_killed_fenced
+        and sync_probes.task_end.standby_promoted_new_timeline
+    )
     sync_burst = SyncCommitBurstObservation(
         repl_latency_toxic_ms=SYNC_REPL_LATENCY_MS,
-        repl_latency_toxic_verified=repl_latency_toxic_verified,
+        repl_latency_toxic_verified=all_repl_toxic_verified,
         min_sync_ack_wait_s=SYNC_MIN_ACK_WAIT_S,
-        plain_send_ack_wait_s=burst_acks.plain_wait_s if burst_acks is not None else None,
-        keyed_send_ack_wait_s=burst_acks.keyed_wait_s if burst_acks is not None else None,
-        task_end_ack_wait_s=burst_acks.end_wait_s if burst_acks is not None else None,
-        wf_advance_ack_wait_s=burst_acks.wf_wait_s if burst_acks is not None else None,
-        plain_send_before_kill_s=plain_before_kill_s,
-        keyed_send_before_kill_s=keyed_before_kill_s,
-        task_end_before_kill_s=end_before_kill_s,
+        plain_send_ack_wait_s=sync_probes.plain_send.ack_wait_s,
+        keyed_send_ack_wait_s=sync_probes.keyed_send.ack_wait_s,
+        task_end_ack_wait_s=sync_probes.task_end.ack_wait_s,
+        wf_advance_ack_wait_s=wf_ack_wait_s,
+        plain_send_before_kill_s=sync_probes.plain_send.before_kill_s,
+        keyed_send_before_kill_s=sync_probes.keyed_send.before_kill_s,
+        task_end_before_kill_s=sync_probes.task_end.before_kill_s,
         wf_advance_before_kill_s=wf_before_kill_s,
-        pre_kill_sync_ready=pre_kill_sync_ready,
-        pre_kill_standby_flushed_to_primary=pre_kill_standby_flushed_to_primary,
+        pre_kill_sync_ready=all_pre_kill_sync_ready,
+        pre_kill_standby_flushed_to_primary=all_pre_kill_flushed,
         pre_kill_flush_lsn=pre_kill_flush_lsn,
         pre_kill_primary_flush_lsn=pre_kill_primary_flush_lsn,
-        plain_send_survived=burst_plain_survived,
-        keyed_send_survived=burst_keyed_survived,
-        task_end_survived=burst_end_survived,
+        plain_send_survived=sync_probes.plain_send.survived,
+        keyed_send_survived=sync_probes.keyed_send.survived,
+        task_end_survived=sync_probes.task_end.survived,
         wf_advance_survived=burst_wf_survived,
+        all_sync_kills_fenced_and_promoted=all_sync_kills_fenced_and_promoted,
     )
     obs = L24Observation(
         expected_held_tasks=L24_HELD_TASK_COUNT,
@@ -1951,7 +2335,13 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
         'reaper_unheld_owners_stats_error': reaper_unheld_owners_stats_error,
         'sync_burst': {
             'repl_latency_toxic_ms': SYNC_REPL_LATENCY_MS,
-            'repl_latency_toxic_verified': repl_latency_toxic_verified,
+            'repl_latency_toxic_verified': sync_burst.repl_latency_toxic_verified,
+            'all_sync_kills_fenced_and_promoted': sync_burst.all_sync_kills_fenced_and_promoted,
+            'probe_errors': {
+                'plain_send': sync_probes.plain_send.error,
+                'keyed_send': sync_probes.keyed_send.error,
+                'task_end': sync_probes.task_end.error,
+            },
             'ack_waits_s': {
                 'plain_send': sync_burst.plain_send_ack_wait_s,
                 'keyed_send': sync_burst.keyed_send_ack_wait_s,
@@ -1959,20 +2349,20 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
                 'wf_advance': sync_burst.wf_advance_ack_wait_s,
             },
             'before_kill_s': {
-                'plain_send': plain_before_kill_s,
-                'keyed_send': keyed_before_kill_s,
-                'task_end': end_before_kill_s,
-                'wf_advance': wf_before_kill_s,
+                'plain_send': sync_burst.plain_send_before_kill_s,
+                'keyed_send': sync_burst.keyed_send_before_kill_s,
+                'task_end': sync_burst.task_end_before_kill_s,
+                'wf_advance': sync_burst.wf_advance_before_kill_s,
             },
-            'pre_kill_sync_ready': pre_kill_sync_ready,
-            'pre_kill_standby_flushed_to_primary': pre_kill_standby_flushed_to_primary,
+            'pre_kill_sync_ready': sync_burst.pre_kill_sync_ready,
+            'pre_kill_standby_flushed_to_primary': sync_burst.pre_kill_standby_flushed_to_primary,
             'pre_kill_flush_lsn': pre_kill_flush_lsn,
             'pre_kill_primary_flush_lsn': pre_kill_primary_flush_lsn,
             'survived': {
-                'plain_send': burst_plain_survived,
-                'keyed_send': burst_keyed_survived,
-                'task_end': burst_end_survived,
-                'wf_advance': burst_wf_survived,
+                'plain_send': sync_burst.plain_send_survived,
+                'keyed_send': sync_burst.keyed_send_survived,
+                'task_end': sync_burst.task_end_survived,
+                'wf_advance': sync_burst.wf_advance_survived,
             },
         },
         'async_control': {
@@ -2012,7 +2402,10 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
             f'{sync_burst.keyed_send_ack_wait_s},{sync_burst.task_end_ack_wait_s},'
             f'{sync_burst.wf_advance_ack_wait_s})s async_lost=({async_ctrl.lost_plain_send},'
             f'{async_ctrl.lost_keyed_send},{async_ctrl.lost_task_end},{async_ctrl.lost_wf_advance}) '
-            f'survived=({burst_plain_survived},{burst_keyed_survived},{burst_end_survived},{burst_wf_survived}) '
+            f'before_kill=({sync_burst.plain_send_before_kill_s},{sync_burst.keyed_send_before_kill_s},'
+            f'{sync_burst.task_end_before_kill_s},{sync_burst.wf_advance_before_kill_s})s '
+            f'survived=({sync_burst.plain_send_survived},{sync_burst.keyed_send_survived},'
+            f'{sync_burst.task_end_survived},{sync_burst.wf_advance_survived}) '
             f'held_ok={held_tasks_completed_count}/{L24_HELD_TASK_COUNT} '
             f'wf_ok={inflight_wf_completed}({inflight_wf_completed_nodes}/{L24_DIAMOND_NODE_COUNT},dup={inflight_wf_duplicate_node_runs}) '
             f'[reason={dec_no_loss.reason}]{cleanup_suffix}'
@@ -2046,8 +2439,8 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
     rec_no_loss = RowRecord(
         row='L24-no-loss',
         fault=(
-            f'SIGKILL sync primary (fenced) within D={SYNC_REPL_LATENCY_S:g}s of sequential 4-kind '
-            f'commit burst (plain send, keyed send, task end, workflow advance) under pg-repl '
+            f'SIGKILL sync primary (fenced) strictly within D={SYNC_REPL_LATENCY_S:g}s of every '
+            f'claimed commit kind (plain send, keyed send, task end, workflow advance) under pg-repl '
             f'latency toxic D + paired async control (synchronous_standby_names="")'
         ),
         invariant=(
@@ -2163,7 +2556,8 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
         timeout_s=METRICS_SCRAPE_TIMEOUT_S,
     )
 
-    # 0. Paired async control on fresh timeline-1 cluster, then re-initialize fresh sync cluster.
+    # 0. Paired async control on fresh timeline-1 cluster, then independent per-kind sync-kill
+    #    probes (plain_send, keyed_send, task_end), leaving a fresh sync cluster for main failover.
     async_ctrl = await _run_async_replication_control(
         tier2_env,
         run_id=f'{run_id}_async',
@@ -2171,6 +2565,13 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
     )
     tier2_env.reset_fault_state()
     await tier2_env.reset_replication_cluster()
+
+    sync_probes = await _run_pre_failover_sync_kind_probes(
+        tier2_env,
+        run_id=f'{run_id}_sync',
+        prefix='l25',
+        hold_timeout_s=hold_timeout_s,
+    )
 
     setup_error: str | None = None
     post_fault_error: str | None = None
@@ -2196,7 +2597,7 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
     pre_wf_uuid: UUID | None = None
     pre_wf_id = ''
     pre_wf_label = f'l25_pre_{run_id[-6:]}'
-    burst_staged: _BurstStagedHandles | None = None
+    wf_staged: _WfAdvanceStaged | None = None
     pre_completed_task_ok = False
     pre_keyed_send_ok = False
     pre_completed_workflow_ok = False
@@ -2206,19 +2607,13 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
     held_tasks_started_before_fault = False
     returning_markers_match_sent = False
 
-    repl_latency_toxic_verified = False
-    burst_acks: _BurstAckTimestamps | None = None
-    plain_before_kill_s: float | None = None
-    keyed_before_kill_s: float | None = None
-    end_before_kill_s: float | None = None
+    wf_repl_latency_toxic_verified = False
+    wf_ack_wait_s: float | None = None
     wf_before_kill_s: float | None = None
-    pre_kill_sync_ready = False
-    pre_kill_standby_flushed_to_primary = False
+    wf_pre_kill_sync_ready = False
+    wf_pre_kill_standby_flushed_to_primary = False
     pre_kill_flush_lsn: str | None = None
     pre_kill_primary_flush_lsn: str | None = None
-    burst_plain_survived = False
-    burst_keyed_survived = False
-    burst_end_survived = False
     burst_wf_survived = False
 
     primary_killed_fenced = False
@@ -2361,12 +2756,11 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
                     timeout_s=MARKER_READY_TIMEOUT_S,
                 )
 
-            burst_staged = await _stage_burst_workload(
+            wf_staged = await _stage_wf_advance_workload(
                 tier2_env,
                 run_id=run_id,
                 prefix='l25',
                 hold_timeout_s=hold_timeout_s,
-                expected_task_ids=expected_task_ids,
                 expected_workflow_ids=expected_workflow_ids,
             )
 
@@ -2412,35 +2806,32 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
                 f'L25 sync failover > exit_upper={window.exit_upper_bound_s:g}s (held ends only)',
             )
             try:
-                assert burst_staged is not None
+                assert wf_staged is not None
                 pre_burst_snap = await asyncio.to_thread(
                     fetch_sync_replication_snapshot,
                     tier2_env.primary_direct_db_url,
                 )
-                repl_latency_toxic_verified = await _install_repl_latency_proven(
+                wf_repl_latency_toxic_verified = await _install_repl_latency_proven(
                     tier2_env,
                     latency_ms=SYNC_REPL_LATENCY_MS,
                 )
-                burst_acks = await _execute_commit_burst(
+                wf_ack_wait_s, wf_ack_mono = await _execute_wf_advance_sync_commit(
                     tier2_env,
                     run_id=run_id,
                     prefix='l25',
-                    staged=burst_staged,
-                    wait_for_sync_flush=True,
-                    expected_task_ids=expected_task_ids,
-                    register_keyed=True,
+                    staged=wf_staged,
                 )
 
                 pre_kill_snap = await asyncio.to_thread(
                     fetch_sync_replication_snapshot,
                     tier2_env.primary_direct_db_url,
                 )
-                pre_kill_sync_ready = is_synchronous_primary_ready(
+                wf_pre_kill_sync_ready = is_synchronous_primary_ready(
                     pre_kill_snap,
                     standby_app_name=SYNC_STANDBY_APP_NAME,
                     expected_sync_standby_names=REQUIRED_SYNC_STANDBY_NAMES,
                 )
-                pre_kill_standby_flushed_to_primary = is_standby_flushed_past_lsn(
+                wf_pre_kill_standby_flushed_to_primary = is_standby_flushed_past_lsn(
                     pre_kill_snap,
                     min_lsn=pre_burst_snap.current_wal_flush_lsn,
                     standby_app_name=SYNC_STANDBY_APP_NAME,
@@ -2454,16 +2845,13 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
 
                 # Disable all proxies while pg-primary is still reachable (~15 ms) so no racing
                 # worker/reaper reconnect wedges Toxiproxy proxy.stop() in net.Dial to a dead IP,
-                # then immediately SIGKILL primary (still well inside < D of the final burst ack).
+                # then immediately SIGKILL primary strictly inside [0, D) of wf_advance ack.
                 t_outage_start_mono = time.monotonic()
                 t_outage_start_wall = time.time()
                 worker_proxies_disabled_during_outage = await _disable_proxies(tier2_env, ALL_PROXIES)
                 t_kill_mono = time.monotonic()
                 primary_killed_fenced, primary_kill_state = await _kill_and_fence_primary(tier2_env)
-                plain_before_kill_s = round(t_kill_mono - burst_acks.plain_ack_mono, 3)
-                keyed_before_kill_s = round(t_kill_mono - burst_acks.keyed_ack_mono, 3)
-                end_before_kill_s = round(t_kill_mono - burst_acks.end_ack_mono, 3)
-                wf_before_kill_s = round(t_kill_mono - burst_acks.wf_ack_mono, 3)
+                wf_before_kill_s = round(t_kill_mono - wf_ack_mono, 3)
 
                 # Immediately release task bodies so ONLY held ends remain in worker (isolates exit 79).
                 tier2_env.write_gate(run_id, f'{case_id}_go')
@@ -2536,15 +2924,10 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
                 except TimeoutError:
                     reaper_repointed_and_regained_lock = False
 
-                # Let reaper drain the burst PENDING tasks (plain_send, keyed_send, sync_wf.step_b)
-                # so live_tasks_at_fault reflects strictly the 2 partitioned held-end tasks.
-                (
-                    burst_plain_survived,
-                    burst_keyed_survived,
-                    burst_end_survived,
-                    burst_wf_survived,
-                ) = await _verify_sync_burst_survived(
-                    burst_staged,
+                # Verify wf_advance survived on promoted standby; live_tasks_at_fault reflects
+                # strictly the 2 partitioned held-end tasks.
+                burst_wf_survived = await _verify_wf_advance_survived(
+                    wf_staged,
                     wait_timeout_s=POST_PROMOTE_BURST_DRAIN_TIMEOUT_S,
                 )
                 live_tasks_at_fault = await count_live_tasks(instance.app)
@@ -2762,8 +3145,8 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
             except CLEANUP_OPERATIONAL_ERRORS as exc:
                 cleanup_errors.append(f'L25 clear pg-repl toxics: {type(exc).__name__}: {exc}')
         gates_to_release = [f'{case_id}_go']
-        if burst_staged is not None:
-            gates_to_release.extend([burst_staged.sync_end_gate, burst_staged.sync_wf_gate])
+        if wf_staged is not None:
+            gates_to_release.append(wf_staged.sync_wf_gate)
         for gate in gates_to_release:
             try:
                 tier2_env.write_gate(run_id, gate)
@@ -2795,26 +3178,56 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
             except CLEANUP_OPERATIONAL_ERRORS as exc:
                 cleanup_errors.append(f'L25 leftover backend check: {type(exc).__name__}: {exc}')
 
+    all_repl_toxic_verified = (
+        sync_probes.plain_send.repl_latency_toxic_verified
+        and sync_probes.keyed_send.repl_latency_toxic_verified
+        and sync_probes.task_end.repl_latency_toxic_verified
+        and wf_repl_latency_toxic_verified
+    )
+    all_pre_kill_sync_ready = (
+        sync_probes.plain_send.pre_kill_sync_ready
+        and sync_probes.keyed_send.pre_kill_sync_ready
+        and sync_probes.task_end.pre_kill_sync_ready
+        and wf_pre_kill_sync_ready
+    )
+    all_pre_kill_flushed = (
+        sync_probes.plain_send.pre_kill_standby_flushed_to_primary
+        and sync_probes.keyed_send.pre_kill_standby_flushed_to_primary
+        and sync_probes.task_end.pre_kill_standby_flushed_to_primary
+        and wf_pre_kill_standby_flushed_to_primary
+    )
+    all_sync_kills_fenced_and_promoted = (
+        sync_probes.plain_send.error is None
+        and sync_probes.plain_send.primary_killed_fenced
+        and sync_probes.plain_send.standby_promoted_new_timeline
+        and sync_probes.keyed_send.error is None
+        and sync_probes.keyed_send.primary_killed_fenced
+        and sync_probes.keyed_send.standby_promoted_new_timeline
+        and sync_probes.task_end.error is None
+        and sync_probes.task_end.primary_killed_fenced
+        and sync_probes.task_end.standby_promoted_new_timeline
+    )
     sync_burst = SyncCommitBurstObservation(
         repl_latency_toxic_ms=SYNC_REPL_LATENCY_MS,
-        repl_latency_toxic_verified=repl_latency_toxic_verified,
+        repl_latency_toxic_verified=all_repl_toxic_verified,
         min_sync_ack_wait_s=SYNC_MIN_ACK_WAIT_S,
-        plain_send_ack_wait_s=burst_acks.plain_wait_s if burst_acks is not None else None,
-        keyed_send_ack_wait_s=burst_acks.keyed_wait_s if burst_acks is not None else None,
-        task_end_ack_wait_s=burst_acks.end_wait_s if burst_acks is not None else None,
-        wf_advance_ack_wait_s=burst_acks.wf_wait_s if burst_acks is not None else None,
-        plain_send_before_kill_s=plain_before_kill_s,
-        keyed_send_before_kill_s=keyed_before_kill_s,
-        task_end_before_kill_s=end_before_kill_s,
+        plain_send_ack_wait_s=sync_probes.plain_send.ack_wait_s,
+        keyed_send_ack_wait_s=sync_probes.keyed_send.ack_wait_s,
+        task_end_ack_wait_s=sync_probes.task_end.ack_wait_s,
+        wf_advance_ack_wait_s=wf_ack_wait_s,
+        plain_send_before_kill_s=sync_probes.plain_send.before_kill_s,
+        keyed_send_before_kill_s=sync_probes.keyed_send.before_kill_s,
+        task_end_before_kill_s=sync_probes.task_end.before_kill_s,
         wf_advance_before_kill_s=wf_before_kill_s,
-        pre_kill_sync_ready=pre_kill_sync_ready,
-        pre_kill_standby_flushed_to_primary=pre_kill_standby_flushed_to_primary,
+        pre_kill_sync_ready=all_pre_kill_sync_ready,
+        pre_kill_standby_flushed_to_primary=all_pre_kill_flushed,
         pre_kill_flush_lsn=pre_kill_flush_lsn,
         pre_kill_primary_flush_lsn=pre_kill_primary_flush_lsn,
-        plain_send_survived=burst_plain_survived,
-        keyed_send_survived=burst_keyed_survived,
-        task_end_survived=burst_end_survived,
+        plain_send_survived=sync_probes.plain_send.survived,
+        keyed_send_survived=sync_probes.keyed_send.survived,
+        task_end_survived=sync_probes.task_end.survived,
         wf_advance_survived=burst_wf_survived,
+        all_sync_kills_fenced_and_promoted=all_sync_kills_fenced_and_promoted,
     )
     obs = L25Observation(
         expected_held_tasks=L25_HELD_TASK_COUNT,
@@ -2925,7 +3338,13 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
         'tasks': task_summaries,
         'sync_burst': {
             'repl_latency_toxic_ms': SYNC_REPL_LATENCY_MS,
-            'repl_latency_toxic_verified': repl_latency_toxic_verified,
+            'repl_latency_toxic_verified': sync_burst.repl_latency_toxic_verified,
+            'all_sync_kills_fenced_and_promoted': sync_burst.all_sync_kills_fenced_and_promoted,
+            'probe_errors': {
+                'plain_send': sync_probes.plain_send.error,
+                'keyed_send': sync_probes.keyed_send.error,
+                'task_end': sync_probes.task_end.error,
+            },
             'ack_waits_s': {
                 'plain_send': sync_burst.plain_send_ack_wait_s,
                 'keyed_send': sync_burst.keyed_send_ack_wait_s,
@@ -2933,20 +3352,20 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
                 'wf_advance': sync_burst.wf_advance_ack_wait_s,
             },
             'before_kill_s': {
-                'plain_send': plain_before_kill_s,
-                'keyed_send': keyed_before_kill_s,
-                'task_end': end_before_kill_s,
-                'wf_advance': wf_before_kill_s,
+                'plain_send': sync_burst.plain_send_before_kill_s,
+                'keyed_send': sync_burst.keyed_send_before_kill_s,
+                'task_end': sync_burst.task_end_before_kill_s,
+                'wf_advance': sync_burst.wf_advance_before_kill_s,
             },
-            'pre_kill_sync_ready': pre_kill_sync_ready,
-            'pre_kill_standby_flushed_to_primary': pre_kill_standby_flushed_to_primary,
+            'pre_kill_sync_ready': sync_burst.pre_kill_sync_ready,
+            'pre_kill_standby_flushed_to_primary': sync_burst.pre_kill_standby_flushed_to_primary,
             'pre_kill_flush_lsn': pre_kill_flush_lsn,
             'pre_kill_primary_flush_lsn': pre_kill_primary_flush_lsn,
             'survived': {
-                'plain_send': burst_plain_survived,
-                'keyed_send': burst_keyed_survived,
-                'task_end': burst_end_survived,
-                'wf_advance': burst_wf_survived,
+                'plain_send': sync_burst.plain_send_survived,
+                'keyed_send': sync_burst.keyed_send_survived,
+                'task_end': sync_burst.task_end_survived,
+                'wf_advance': sync_burst.wf_advance_survived,
             },
         },
         'async_control': {
@@ -2986,7 +3405,10 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
             f'{sync_burst.keyed_send_ack_wait_s},{sync_burst.task_end_ack_wait_s},'
             f'{sync_burst.wf_advance_ack_wait_s})s async_lost=({async_ctrl.lost_plain_send},'
             f'{async_ctrl.lost_keyed_send},{async_ctrl.lost_task_end},{async_ctrl.lost_wf_advance}) '
-            f'survived=({burst_plain_survived},{burst_keyed_survived},{burst_end_survived},{burst_wf_survived}) '
+            f'before_kill=({sync_burst.plain_send_before_kill_s},{sync_burst.keyed_send_before_kill_s},'
+            f'{sync_burst.task_end_before_kill_s},{sync_burst.wf_advance_before_kill_s})s '
+            f'survived=({sync_burst.plain_send_survived},{sync_burst.keyed_send_survived},'
+            f'{sync_burst.task_end_survived},{sync_burst.wf_advance_survived}) '
             f'pre_preserved=({pre_completed_task_preserved},{pre_keyed_send_preserved},{pre_completed_workflow_preserved}) '
             f'[reason={dec_no_loss.reason}]{cleanup_suffix}'
         )
@@ -3010,8 +3432,8 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
     rec_no_loss = RowRecord(
         row='L25-no-loss',
         fault=(
-            f'SIGKILL sync primary (fenced) within D={SYNC_REPL_LATENCY_S:g}s of sequential 4-kind '
-            f'commit burst (plain send, keyed send, task end, workflow advance) + long worker '
+            f'SIGKILL sync primary (fenced) strictly within D={SYNC_REPL_LATENCY_S:g}s of every '
+            f'claimed commit kind (plain send, keyed send, task end, workflow advance) + long worker '
             f'partition ({window.nominal_outage_s:g}s >= exit_upper={window.exit_upper_bound_s:g}s) '
             f'+ paired async control'
         ),

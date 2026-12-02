@@ -81,12 +81,12 @@ def _clean_sync_burst() -> SyncCommitBurstObservation:
         min_sync_ack_wait_s=SYNC_MIN_ACK_WAIT_S,
         plain_send_ack_wait_s=2.55,
         keyed_send_ack_wait_s=2.54,
-        task_end_ack_wait_s=5.08,
-        wf_advance_ack_wait_s=7.61,
-        plain_send_before_kill_s=15.3,
-        keyed_send_before_kill_s=12.7,
-        task_end_before_kill_s=7.6,
-        wf_advance_before_kill_s=0.12,
+        task_end_ack_wait_s=2.58,
+        wf_advance_ack_wait_s=2.61,
+        plain_send_before_kill_s=0.04,
+        keyed_send_before_kill_s=0.04,
+        task_end_before_kill_s=0.05,
+        wf_advance_before_kill_s=0.06,
         pre_kill_sync_ready=True,
         pre_kill_standby_flushed_to_primary=True,
         pre_kill_flush_lsn='0/4000500',
@@ -95,6 +95,7 @@ def _clean_sync_burst() -> SyncCommitBurstObservation:
         keyed_send_survived=True,
         task_end_survived=True,
         wf_advance_survived=True,
+        all_sync_kills_fenced_and_promoted=True,
     )
 
 
@@ -502,8 +503,24 @@ def test_l24_green_and_setup_failed_across_all_three_cells() -> None:
             {'sync_burst': replace(_clean_sync_burst(), plain_send_ack_wait_s=0.2)},
         ),
         (
-            'sync_burst_outside_d_of_kill',
+            'sync_burst_plain_outside_d_of_kill',
+            {'sync_burst': replace(_clean_sync_burst(), plain_send_before_kill_s=2.5)},
+        ),
+        (
+            'sync_burst_keyed_outside_d_of_kill',
+            {'sync_burst': replace(_clean_sync_burst(), keyed_send_before_kill_s=2.51)},
+        ),
+        (
+            'sync_burst_task_end_outside_d_of_kill',
+            {'sync_burst': replace(_clean_sync_burst(), task_end_before_kill_s=3.0)},
+        ),
+        (
+            'sync_burst_wf_outside_d_of_kill',
             {'sync_burst': replace(_clean_sync_burst(), wf_advance_before_kill_s=3.0)},
+        ),
+        (
+            'sync_burst_probe_not_fenced_or_promoted',
+            {'sync_burst': replace(_clean_sync_burst(), all_sync_kills_fenced_and_promoted=False)},
         ),
         (
             'sync_burst_commit_after_kill',
@@ -760,12 +777,32 @@ def test_decide_l25_no_loss_inconclusive_and_red_paths() -> None:
         {'primary_remained_fenced': False},
         {'actual_worker_outage_s': 96.0},
         {'sync_burst': replace(_clean_sync_burst(), repl_latency_toxic_verified=False)},
+        {'sync_burst': replace(_clean_sync_burst(), plain_send_before_kill_s=2.5)},
+        {'sync_burst': replace(_clean_sync_burst(), keyed_send_before_kill_s=2.6)},
+        {'sync_burst': replace(_clean_sync_burst(), task_end_before_kill_s=3.0)},
+        {'sync_burst': replace(_clean_sync_burst(), wf_advance_before_kill_s=2.5)},
+        {'sync_burst': replace(_clean_sync_burst(), task_end_before_kill_s=None)},
+        {'sync_burst': replace(_clean_sync_burst(), all_sync_kills_fenced_and_promoted=False)},
         {'async_control': replace(_clean_async_control(), lost_plain_send=False)},
     ):
         res = decide_l25_no_loss_verdict(
             replace(clean, pre_completed_task_preserved=False, **overrides),
         )
         assert res.verdict is Verdict.INCONCLUSIVE, overrides
+        assert res.fault_proof is None
+
+    # Every single kind acked >= D before kill -> INCONCLUSIVE (never GREEN) on L24 & L25.
+    for field_name in (
+        'plain_send_before_kill_s',
+        'keyed_send_before_kill_s',
+        'task_end_before_kill_s',
+        'wf_advance_before_kill_s',
+    ):
+        stale_burst = replace(_clean_sync_burst(), **{field_name: 2.5})
+        l24_res = decide_l24_no_loss_verdict(replace(_clean_l24_obs(), sync_burst=stale_burst))
+        l25_res = decide_l25_no_loss_verdict(replace(clean, sync_burst=stale_burst))
+        assert l24_res.verdict is Verdict.INCONCLUSIVE and l24_res.reason == Tier2VerdictReason.SYNC_BURST_NOT_PROVEN.value
+        assert l25_res.verdict is Verdict.INCONCLUSIVE and l25_res.reason == Tier2VerdictReason.SYNC_BURST_NOT_PROVEN.value
 
     # RED paths for L25-no-loss.
     for overrides in (
@@ -1049,9 +1086,15 @@ def test_tier2_compose_workflow_manifest_and_readme_contracts() -> None:
     tier2_entries = [e for e in loaded.value.entries if e.id in expected_ids]
     assert {e.id for e in tier2_entries} == expected_ids
     assert len(tier2_entries) == 5
+    default_bounds_only = {'L24-regain', 'L24-owner-gone'}
     for entry in tier2_entries:
         assert entry.runner is RunnerKind.HARNESS_ROW
-        assert entry.requires == (Requirement.DOCKER_TIER2,)
+        expected_requires = (
+            (Requirement.DOCKER_TIER2, Requirement.PROFILE_DEFAULT_BOUNDS)
+            if entry.id in default_bounds_only
+            else (Requirement.DOCKER_TIER2,)
+        )
+        assert entry.requires == expected_requires
 
     markers = _extract_fault_row_markers(REPO_ROOT)
     for row_id in expected_ids:

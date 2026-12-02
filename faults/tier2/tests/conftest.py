@@ -271,7 +271,7 @@ class Tier2FaultEnv:
         )
         broker = fresh_app.get_broker()
         try:
-            schema = await broker.ensure_schema_initialized()
+            schema = await fresh_app.install_schema_async()
             if not is_ok(schema):
                 raise RuntimeError(f'Failed to initialize Horsies schema on primary: {schema}')
         finally:
@@ -798,8 +798,7 @@ async def tier2_env() -> AsyncGenerator[Tier2FaultEnv, None]:
             f'App failed static check(live=False):\n{check_report.format_diagnostic()}',
         )
 
-    broker = instance.app.get_broker()
-    schema = await broker.ensure_schema_initialized()
+    schema = await instance.app.install_schema_async()
     if not is_ok(schema):
         raise RuntimeError(f'Failed to initialize Horsies schema: {schema}')
     ensure_external_tables(primary_direct_db_url)
