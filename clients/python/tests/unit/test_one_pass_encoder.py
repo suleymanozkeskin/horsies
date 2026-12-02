@@ -1,0 +1,1157 @@
+"""The one-pass encoder of the ok value of a result (``core.encode_ok_value``).
+
+Every value the encoder writes has the stored text of the Python codec
+(``encode_returned_result`` then ``dumps_json``). Every value the Python codec
+refuses is refused by the encoder (``WalkRefused`` or ``UnitRaised``), and the
+run ends with ``WORKER_SERIALIZATION_ERROR`` and a text that names the first
+position that fails. The encoder runs no other path on a refused value.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import datetime
+import decimal
+import enum
+import json
+import random
+import socket
+import threading
+import tracemalloc
+import uuid
+from collections import namedtuple
+from types import SimpleNamespace
+from typing import Annotated, Any, Final, Literal, Optional, Union
+
+import pytest
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Discriminator,
+    Field,
+    Tag,
+    ValidationInfo,
+    field_serializer,
+    field_validator,
+    model_validator,
+)
+
+from horsies import _core as core
+from horsies.core.codec import encode_plan as encode_plan_module
+from horsies.core.codec import typed
+from horsies.core.codec.encode_plan import (
+    EncodePlanCompiled,
+    NoEncodePlan,
+    compile_encode_plan,
+    encode_plan_of,
+)
+from horsies.core.codec.excluded_spans import NO_EXCLUDED_SPANS
+from horsies.core.codec.json_io import dumps_json
+from horsies.core.codec.json_value import JsonValue
+from horsies.core.types.result import Ok
+from horsies.core.worker import child_runner
+from horsies.core.worker.child_frames import (
+    MAX_BODY_BYTES,
+    RssMb,
+    SharedResultFrame,
+    StartReported,
+    encode_child_frame,
+)
+from horsies.core.worker.child_main import write_child_frame
+from horsies.core.worker.run_return import ResultEnvelope
+from tests.fixtures.run_return import STARTED_AT
+
+pytestmark = [
+    pytest.mark.unit,
+    pytest.mark.filterwarnings('ignore::UserWarning'),
+]
+
+SEED: Final = 20261202
+BLOCK_BYTES: Final = 1 << 20
+"""The bytes of one full block of the encoder output."""
+
+ENVELOPE_HEAD: Final = '{"__h_task_result__":true,"ok":'
+ENVELOPE_TAIL: Final = ',"err":null}'
+SERIALIZATION_ERROR: Final = 'WORKER_SERIALIZATION_ERROR'
+
+
+class Row(BaseModel):
+    a: str
+    b: int = 3
+    c: float
+    d: Optional[str] = None
+
+
+class SubRow(Row):
+    extra: int = 1
+
+
+class Stamped(BaseModel):
+    ts: datetime.datetime
+    rows: list[Row]
+
+
+class StampedBlob(BaseModel):
+    ts: datetime.datetime
+    blob: str
+
+
+@dataclasses.dataclass
+class Plain:
+    x: int
+    _hidden: str = 'a'
+
+
+@dataclasses.dataclass(slots=True)
+class Slotted:
+    x: int
+    y: Optional[float] = None
+
+
+@dataclasses.dataclass(slots=True)
+class SlottedWithProperty:
+    x: int
+    y: int = 0
+
+
+SLOTTED_PROPERTY_READS: list[int] = []
+"""The reads of the property that replaces a slot of ``SlottedWithProperty``."""
+
+
+def _read_x(self: SlottedWithProperty) -> int:
+    SLOTTED_PROPERTY_READS.append(1)
+    return 99
+
+
+@dataclasses.dataclass
+class WithHiddenJson:
+    _v: JsonValue
+
+
+@dataclasses.dataclass
+class EngineKey:
+    __h_task_result__: int
+
+
+class Alpha(BaseModel):
+    kind: Literal['a']
+    v: int
+
+
+class Beta(BaseModel):
+    kind: Literal['b']
+    w: str
+
+
+class Holder(BaseModel):
+    item: Annotated[Union[Alpha, Beta], Field(discriminator='kind')]
+
+
+class RowsA(BaseModel):
+    kind: Literal['a']
+    rows: list[Row]
+
+
+class RowsB(BaseModel):
+    kind: Literal['b']
+    names: list[str]
+
+
+class RowUnion(BaseModel):
+    item: Annotated[Union[RowsA, RowsB], Field(discriminator='kind')]
+
+
+def _pick(value: Any) -> str:
+    return value.kind if hasattr(value, 'kind') else value['kind']
+
+
+class CallableUnion(BaseModel):
+    item: Annotated[
+        Union[Annotated[Alpha, Tag('a')], Annotated[Beta, Tag('b')]],
+        Discriminator(_pick),
+    ]
+
+
+class Color(enum.Enum):
+    red = 1
+
+
+class WithEnum(BaseModel):
+    color: Color
+
+
+class Hooked(BaseModel):
+    a: int
+
+    @field_validator('a')
+    @classmethod
+    def keep(cls, value: int) -> int:
+        return value
+
+
+class Sibling(BaseModel):
+    kind: str
+    a: int
+
+    @field_validator('a')
+    @classmethod
+    def positive_for_x(cls, value: int, info: ValidationInfo) -> int:
+        if (info.data or {}).get('kind') == 'x' and value < 0:
+            raise ValueError('negative for x')
+        return value
+
+
+class Excluded(BaseModel):
+    a: int
+    b: int = Field(default=0, exclude=True)
+
+
+class Serialized(BaseModel):
+    a: int
+
+    @field_serializer('a')
+    def keep_a(self, value: int) -> int:
+        return value
+
+
+class Modeled(BaseModel):
+    a: int
+
+    @model_validator(mode='after')
+    def keep(self) -> 'Modeled':
+        return self
+
+
+class Aliased(BaseModel):
+    a: int = Field(alias='b')
+
+
+class PostInit(BaseModel):
+    a: int
+
+    def model_post_init(self, __context: Any) -> None:
+        return None
+
+
+@dataclasses.dataclass
+class DataclassPostInit:
+    x: int
+
+    def __post_init__(self) -> None:
+        return None
+
+
+@dataclasses.dataclass
+class NoInit:
+    x: int
+    y: int = dataclasses.field(default=1, init=False)
+
+
+class Stripped(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    a: str
+
+
+class Tree(BaseModel):
+    v: int
+    kids: list['Tree'] = []
+
+
+Tree.model_rebuild()
+
+
+class Str2(str):
+    pass
+
+
+class Int2(int):
+    pass
+
+
+class Float2(float):
+    pass
+
+
+class List2(list):  # type: ignore[type-arg]
+    pass
+
+
+class Dict2(dict):  # type: ignore[type-arg]
+    pass
+
+
+Tuple2 = namedtuple('Tuple2', 'a b')
+
+
+class Number(enum.IntEnum):
+    one = 1
+
+
+FLOATS: Final = [
+    0.0, -0.0, 1.0, 0.1, 1e-5, 1e22, 1e16, 5e-324, 2.2250738585072014e-308,
+    1.7976931348623157e308, 0.0001, 9.999999999999999e-05, 1000000000000000.0,
+    -1.5e-7, float('nan'), float('inf'), -float('inf'),
+]
+INTS: Final = [
+    0, -1, 2**63 - 1, 2**63, -(2**63), -(2**63) - 1, 2**64 - 1, 2**64,
+    10**4299, -(10**4299), 10**4300,
+]
+STRINGS: Final = [
+    '', 'a', 'é', '€', '😀', '\x7f', ' ', ' ', '\x00', '\x1f',
+    '"\\', 'a\nb\tc', '\ud800', 'x\udfffy',
+]
+
+
+def today(value: Any, ok_type: Any) -> tuple[str, str]:
+    """The outcome of the Python codec: its text, or its refusal class."""
+    try:
+        envelope = typed.encode_returned_result(Ok(value), ok_type)
+    except Exception as exc:
+        return ('refused', type(exc).__name__)
+    written = dumps_json(envelope)
+    if written.is_ok():
+        return ('text', written.ok_value)
+    return ('refused', 'dumps_json')
+
+
+def plan_of(ok_type: Any) -> core.EncodePlan:
+    compiled = encode_plan_of(ok_type)
+    assert isinstance(compiled, EncodePlanCompiled), compiled
+    return compiled.plan
+
+
+def written_of(value: Any, ok_type: Any) -> Any:
+    """What ``encode_ok_value`` gives for ``value``: ``EncodedText``,
+    ``WalkRefused``, ``UnitRaised`` or ``ResultOverBound``."""
+    return core.encode_ok_value(plan_of(ok_type), value, NO_EXCLUDED_SPANS)
+
+
+def text_of(written: Any) -> str:
+    assert isinstance(written, core.EncodedText), f'{written!r}'
+    return written.decoded_text()
+
+
+def ran_pydantic(written: Any) -> bool:
+    """Whether a codec of the plan ran on the value: it wrote through a unit
+    (``unit_calls``), or a unit raised."""
+    match written:
+        case core.EncodedText():
+            return written.unit_calls > 0
+        case core.UnitRaised():
+            return True
+        case _:
+            return False
+
+
+def outcome_of(ok_type: Any, value: Any) -> tuple[str, str, str]:
+    """The result of the run for an ok ``value``: ``('text', text, '')``;
+    ``('error', code, message)`` for a refusal; ``('raised', name, '')`` for an
+    exception that is not a refusal of the codec."""
+    task = SimpleNamespace(task_ok_type=ok_type)
+    try:
+        encoded = child_runner._encode_task_outcome(  # pyright: ignore[reportPrivateUsage]
+            'task', task, Ok(value), NO_EXCLUDED_SPANS,
+        )
+    except Exception as exc:
+        return ('raised', type(exc).__name__, '')
+    text = encoded.envelope.text
+    if isinstance(text, core.EncodedText):
+        return ('text', text.decoded_text(), '')
+    err = json.loads(text)['err']
+    if err is None:
+        return ('text', text, '')
+    code = err['error_code']['__builtin_task_code__']
+    return ('error', code, err['message'])
+
+
+def assert_same_as_today(value: Any, ok_type: Any) -> None:
+    """The run gives the text of the Python codec, or refuses a value that the
+    Python codec refuses."""
+    if isinstance(encode_plan_of(ok_type), NoEncodePlan):
+        return
+    old = today(value, ok_type)
+    new = outcome_of(ok_type, value)
+    match old:
+        case ('text', text):
+            assert new == ('text', text, ''), f'{ok_type!r} {value!r:.120}'
+        case ('refused', _):
+            assert new[0] in ('error', 'raised'), f'{ok_type!r} {value!r:.120} {new}'
+            if new[0] == 'error':
+                assert new[1] == SERIALIZATION_ERROR
+
+
+def corpus() -> list[tuple[Any, Any]]:
+    now = datetime.datetime(2020, 1, 2, 3, 4, 5, 6, tzinfo=datetime.timezone.utc)
+    cases: list[tuple[Any, Any]] = [
+        (bool, True), (int, True), (float, 1), (float, True), (str, 'x'),
+        (type(None), None), (Optional[str], None),
+        (tuple[int, str], (1, 'a')), (tuple[int, str], (1,)),
+        (tuple[int, ...], (1, 2, 3)), (tuple[int, ...], [1, 2]),
+        (list[int], (1, 2)), (list[int], [True]), (list[float], [1, 2.5]),
+        (dict[str, float], {'a': 1}), (dict[int, int], {1: 2}),
+        (Literal[1, 2], 1), (Literal[1, 2], True), (Literal['a'], 'b'),
+        (Row, Row(a='x', c=1.5)), (Row, Row.model_construct(a='x', c=1)),
+        (Row, Row.model_construct(a=1, c=1.0)), (Row, Row.model_construct(a='x')),
+        (Row, SubRow(a='x', c=1.0)), (list[Row], [SubRow(a='x', c=1.0)]),
+        (Row, {'a': 'x', 'c': 1.0}), (list[Row], [Row(a='x', c=1.5)] * 3),
+        (Stamped, Stamped(ts=now, rows=[Row(a='é', c=2.0)])),
+        (Stamped, Stamped.model_construct(ts='2020-01-01T00:00:00', rows=[])),
+        (list[datetime.datetime], [now, now]),
+        (Plain, Plain(x=1)), (Plain, Plain(x=1, _hidden='z')),
+        (Slotted, Slotted(x=1)), (Slotted, Slotted(x=1, y=1)),
+        (Holder, Holder(item=Alpha(kind='a', v=1))),
+        (Holder, Holder(item=Beta(kind='b', w='s'))),
+        (Holder, Holder.model_construct(item=Alpha.model_construct(kind='b', v=1))),
+        (WithEnum, WithEnum(color=Color.red)),
+        (Hooked, Hooked(a=1)), (Hooked, Hooked.model_construct(a='s')),
+        (JsonValue, {'a': [1, 2.5, None, True, 'x', {'b': {}}]}),
+        (dict[str, JsonValue], {'a': b'x'}), (dict[str, JsonValue], {'a': (1,)}),
+        (dict[str, int], {'__h_a': 1}), (dict[str, int], {'__horsies_a': 1}),
+        (dict[str, int], {'__builtin_task_code__': 1}),
+    ]
+    for number in FLOATS:
+        cases += [(float, number), (list[float], [number, 1.0]), (float | int, number)]
+    for number in INTS:
+        cases += [(int, number), (list[int], [number]), (int | str, number)]
+    for text in STRINGS:
+        cases += [
+            (str, text), (list[str], [text]), (dict[str, int], {text: 1}),
+            (Row, Row(a=text, b=1, c=1.0)),
+        ]
+    return cases
+
+
+# ---- 1. The text of the Python codec ----
+
+
+CORPUS: Final = corpus()
+
+
+@pytest.mark.parametrize(
+    ('ok_type', 'value'), CORPUS, ids=[f'case{index}' for index in range(len(CORPUS))],
+)
+def test_text_is_the_text_of_the_python_codec(ok_type: Any, value: Any) -> None:
+    assert_same_as_today(value, ok_type)
+
+
+@pytest.mark.parametrize(
+    ('number', 'text'),
+    [
+        (1e-05, '1e-05'),
+        (1e16, '1e+16'),
+        (5e-324, '5e-324'),
+        (-0.0, '-0.0'),
+        (1.7976931348623157e308, '1.7976931348623157e+308'),
+        (0.0001, '0.0001'),
+        (1000000000000000.0, '1000000000000000.0'),
+        (123.0, '123.0'),
+    ],
+)
+def test_float_text_vectors_are_the_text_of_the_python_codec(
+    number: float, text: str,
+) -> None:
+    written = text_of(written_of(number, float))
+
+    assert written == f'{ENVELOPE_HEAD}{text}{ENVELOPE_TAIL}'
+    assert today(number, float) == ('text', written)
+
+
+# ---- 2 and 3. Generated values, the same as the Python codec ----
+
+
+def nested_lists(depth: int) -> Any:
+    value: Any = 1
+    for _ in range(depth):
+        value = [value]
+    return value
+
+
+@pytest.mark.parametrize('depth', [1, 50, 199, 200, 201, 202, 250, 400])
+def test_nested_containers_at_the_depth_bound(depth: int) -> None:
+    assert_same_as_today(nested_lists(depth), JsonValue)
+
+
+@pytest.mark.parametrize('depth', [1, 50, 98, 99, 100, 101, 150])
+def test_nested_records_at_the_depth_bound(depth: int) -> None:
+    value = Tree(v=1)
+    for _ in range(depth):
+        value = Tree(v=1, kids=[value])
+    assert_same_as_today(value, Tree)
+
+
+def random_json(rng: random.Random, depth: int = 0) -> Any:
+    kind = rng.randrange(8 if depth < 4 else 5)
+    match kind:
+        case 0:
+            return None
+        case 1:
+            return rng.choice([True, False])
+        case 2:
+            return rng.choice(INTS)
+        case 3:
+            return rng.choice(FLOATS)
+        case 4:
+            return rng.choice(STRINGS + ['k'])
+        case 5:
+            return [random_json(rng, depth + 1) for _ in range(rng.randrange(4))]
+        case 6:
+            return {
+                rng.choice(STRINGS + ['k1', 'k2']): random_json(rng, depth + 1)
+                for _ in range(rng.randrange(4))
+            }
+        case _:
+            return rng.random()
+
+
+def test_generated_json_values_have_the_text_of_the_python_codec() -> None:
+    rng = random.Random(SEED)
+    for _ in range(2000):
+        assert_same_as_today(random_json(rng), JsonValue)
+
+
+def test_generated_record_lists_have_the_text_of_the_python_codec() -> None:
+    rng = random.Random(SEED + 1)
+    for _ in range(300):
+        rows = [
+            Row.model_construct(
+                a=rng.choice(STRINGS), b=rng.choice([1, 2**70]),
+                c=rng.choice(FLOATS), d=rng.choice([None, 'x']),
+            )
+            for _ in range(rng.randrange(5))
+        ]
+        assert_same_as_today(rows, list[Row])
+
+
+def test_generated_tagged_unions_have_the_text_of_the_python_codec() -> None:
+    rng = random.Random(SEED + 2)
+    for _ in range(300):
+        tag = rng.choice(['a', 'b', 'c'])
+        branch = rng.choice([
+            Alpha.model_construct(kind=tag, v=rng.choice(INTS)),
+            Beta.model_construct(kind=tag, w=rng.choice(STRINGS)),
+        ])
+        assert_same_as_today(Holder.model_construct(item=branch), Holder)
+
+
+# ---- 4. A direct node writes an exact value and skips pydantic ----
+
+
+EXACT_VALUES: Final[list[tuple[Any, Any]]] = [
+    (bool, True), (int, 5), (float, 1.5), (str, 's'), (type(None), None),
+    (list[int], [1, 2]), (tuple[int, str], (1, 'a')), (tuple[int, ...], (1, 2)),
+    (dict[str, int], {'a': 1}), (Optional[int], None), (Optional[int], 3),
+    (Literal['a', 'b'], 'a'), (Literal[1, 2], 2), (Literal[True], True),
+    (int | str, 3), (float | int, 1.5), (Row, Row(a='x', c=1.5)),
+    (list[Row], [Row(a='x', c=1.5)]),
+]
+
+OTHER_TYPES: Final[list[tuple[Any, Any]]] = [
+    (str, Str2('s')), (int, Int2(5)), (float, Float2(1.5)), (list[int], List2([1])),
+    (dict[str, int], Dict2(a=1)), (tuple[int, str], Tuple2(1, 'a')),
+    (float, 1), (int, True), (Literal['a'], Str2('a')), (Row, SubRow(a='x', c=1.0)),
+    (list[Row], [SubRow(a='x', c=1.0)]),
+]
+
+
+@pytest.mark.parametrize(('ok_type', 'value'), EXACT_VALUES)
+def test_an_exact_value_skips_pydantic(ok_type: Any, value: Any) -> None:
+    written = written_of(value, ok_type)
+
+    assert isinstance(written, core.EncodedText), f'{written!r}'
+    assert written.unit_calls == 0
+    assert written.decoded_text() == today(value, ok_type)[1]
+
+
+@pytest.mark.parametrize(('ok_type', 'value'), OTHER_TYPES)
+def test_a_subclass_or_a_wrong_type_goes_to_pydantic(ok_type: Any, value: Any) -> None:
+    written = written_of(value, ok_type)
+
+    assert ran_pydantic(written), f'{written!r}'
+    assert_same_as_today(value, ok_type)
+
+
+# ---- 5. A unit node keeps the read-back ----
+
+
+UNIT_VALUES: Final[list[tuple[str, Any, Any]]] = [
+    ('exclude', list[Excluded], [Excluded(a=1, b=5)]),
+    ('field_serializer', list[Serialized], [Serialized(a=1)]),
+    ('field_validator', list[Hooked], [Hooked(a=1)]),
+    ('field_validator_reads_a_sibling', list[Sibling], [Sibling.model_construct(kind='x', a=-1)]),
+    ('model_validator', list[Modeled], [Modeled(a=1)]),
+    ('alias', list[Aliased], [Aliased(b=1)]),
+    ('model_post_init', list[PostInit], [PostInit(a=1)]),
+    ('dataclass_post_init', list[DataclassPostInit], [DataclassPostInit(x=1)]),
+    ('init_false', list[NoInit], [NoInit(x=1)]),
+    ('config_key_outside_the_allowlist', list[Stripped], [Stripped(a=' x ')]),
+    ('returned_subclass', list[Row], [SubRow(a='x', c=1.0)]),
+    ('decimal', list[decimal.Decimal], [decimal.Decimal('1.50')]),
+    ('datetime', list[datetime.datetime], [datetime.datetime(2020, 1, 2, tzinfo=datetime.timezone.utc)]),
+    ('uuid', list[uuid.UUID], [uuid.UUID(int=7)]),
+    ('enum', list[Color], [Color.red]),
+]
+
+
+@pytest.mark.parametrize(
+    ('ok_type', 'value'),
+    [(ok_type, value) for _, ok_type, value in UNIT_VALUES],
+    ids=[name for name, _, _ in UNIT_VALUES],
+)
+def test_a_unit_node_keeps_the_read_back(ok_type: Any, value: Any) -> None:
+    written = written_of(value, ok_type)
+
+    assert ran_pydantic(written), f'{written!r}'
+    assert_same_as_today(value, ok_type)
+
+
+def test_a_field_validator_that_reads_a_sibling_still_refuses_a_bad_value() -> None:
+    sibling = Sibling.model_construct(kind='x', a=-1)
+
+    outcome = outcome_of(list[Sibling], [sibling])
+
+    assert outcome[:2] == ('error', SERIALIZATION_ERROR)
+
+
+# ---- 6. A walkable record with a long string and a datetime ----
+
+
+def test_a_record_with_a_long_string_and_a_datetime_serializes_the_datetime_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dumps: list[str] = []
+    original = encode_plan_module._dump  # pyright: ignore[reportPrivateUsage]
+
+    def counted(adapter: Any, value: Any, mode: Any, location: Any) -> Any:
+        dumps.append(mode)
+        return original(adapter, value, mode, location)
+
+    monkeypatch.setattr(encode_plan_module, '_dump', counted)
+    stamp = datetime.datetime(2020, 1, 2, 3, 4, 5, tzinfo=datetime.timezone.utc)
+    blob = 'x' * (32 << 20)
+    record = StampedBlob(ts=stamp, blob=blob)
+
+    written = written_of(record, StampedBlob)
+
+    assert isinstance(written, core.EncodedText)
+    assert written.unit_calls == 1, 'the datetime is the one unit'
+    assert dumps == ['json'], 'the datetime is serialized once, and the string is not'
+    text = written.decoded_text()
+    assert text.startswith(f'{ENVELOPE_HEAD}{{"ts":"2020-01-02T03:04:05Z","blob":"xxxx')
+    assert text.endswith(f'xxxx"}}{ENVELOPE_TAIL}')
+    assert len(text) == len(ENVELOPE_HEAD) + len('{"ts":"2020-01-02T03:04:05Z","blob":""}') + len(blob) + len(ENVELOPE_TAIL)
+
+
+# ---- 7. Unions ----
+
+
+@pytest.mark.parametrize(
+    ('ok_type', 'value', 'text'),
+    [
+        (float | int, 1, '1'),
+        (float | int, 1.0, '1.0'),
+        (int | float, 1, '1'),
+        (int | float, 1.0, '1.0'),
+        (int | str | None, 'x', '"x"'),
+        (int | str | None, None, 'null'),
+        (bool | int, True, 'true'),
+    ],
+)
+def test_scalar_unions_are_direct(ok_type: Any, value: Any, text: str) -> None:
+    written = written_of(value, ok_type)
+
+    assert isinstance(written, core.EncodedText)
+    assert written.unit_calls == 0
+    assert written.decoded_text() == f'{ENVELOPE_HEAD}{text}{ENVELOPE_TAIL}'
+    assert today(value, ok_type)[1] == written.decoded_text()
+
+
+# ---- 8. JsonValue positions use the fence ----
+
+
+@pytest.mark.parametrize(
+    ('value', 'text'),
+    [
+        ({'a': Number.one}, '{"a":1}'),
+        ({'a': Int2(7)}, '{"a":7}'),
+        ({'a': Int2(2**70)}, '{"a":1180591620717411303424}'),
+        ({'a': Float2(1.5)}, '{"a":1.5}'),
+        ({'a': Str2('s')}, '{"a":"s"}'),
+        ([Str2('k')], '["k"]'),
+    ],
+)
+def test_json_value_positions_write_a_subclass_as_its_base_value(
+    value: Any, text: str,
+) -> None:
+    written = written_of(value, JsonValue)
+
+    assert text_of(written) == f'{ENVELOPE_HEAD}{text}{ENVELOPE_TAIL}'
+    assert today(value, JsonValue) == ('text', text_of(written))
+
+
+@pytest.mark.parametrize(
+    'refused', [b'ab', decimal.Decimal('1.5'), (1, 2), {1, 2}],
+    ids=['bytes', 'decimal', 'tuple', 'set'],
+)
+def test_json_value_positions_refuse_a_value_that_is_not_json(refused: Any) -> None:
+    written = written_of({'a': refused}, JsonValue)
+
+    assert isinstance(written, core.WalkRefused)
+    assert written.reason == 'NOT_JSON_NATIVE'
+    assert written.position == "$['a']"
+    assert today({'a': refused}, JsonValue)[0] == 'refused'
+
+
+@pytest.mark.parametrize('refused', [b'ab', decimal.Decimal('1.5')], ids=['bytes', 'decimal'])
+def test_a_dataclass_field_named_with_an_underscore_applies_the_fence(
+    refused: Any,
+) -> None:
+    written = written_of(WithHiddenJson(_v=refused), WithHiddenJson)
+
+    assert isinstance(written, core.WalkRefused)
+    assert written.reason == 'NOT_JSON_NATIVE'
+    assert written.position == '$._v'
+    assert today(WithHiddenJson(_v=refused), WithHiddenJson)[0] == 'refused'
+    ok = written_of(WithHiddenJson(_v={'k': [1]}), WithHiddenJson)
+    assert text_of(ok) == f'{ENVELOPE_HEAD}{{"_v":{{"k":[1]}}}}{ENVELOPE_TAIL}'
+
+
+# ---- 9. Depth ----
+
+
+def test_depth_200_is_written_and_depth_201_is_refused_with_the_depth_text() -> None:
+    accepted = outcome_of(JsonValue, nested_lists(200))
+    refused = outcome_of(JsonValue, nested_lists(201))
+
+    assert accepted[0] == 'text'
+    assert refused[:2] == ('error', SERIALIZATION_ERROR)
+    assert 'nested deeper than 200 levels' in refused[2]
+
+
+def test_a_recursive_position_refuses_depth_201_with_the_depth_text() -> None:
+    value = Tree(v=1)
+    for _ in range(101):
+        value = Tree(v=1, kids=[value])
+
+    refused = outcome_of(Tree, value)
+
+    assert refused[:2] == ('error', SERIALIZATION_ERROR)
+    assert 'nested deeper than 200 levels' in refused[2]
+
+
+# ---- 10. Engine keys ----
+
+
+@pytest.mark.parametrize(
+    'value',
+    [
+        {'__h_a': 1},
+        {'a': [{'__horsies_x': 1}]},
+        {'a': {'b': {'__builtin_task_code__': 1}}},
+    ],
+)
+def test_engine_keys_are_refused_at_every_depth(value: Any) -> None:
+    written = written_of(value, JsonValue)
+
+    assert isinstance(written, core.WalkRefused)
+    assert written.reason == 'RESERVED_KEY'
+    assert today(value, JsonValue)[0] == 'refused'
+    refused = outcome_of(JsonValue, value)
+    assert refused[:2] == ('error', SERIALIZATION_ERROR)
+    assert 'reserved namespace' in refused[2]
+
+
+def test_a_dataclass_field_named_as_an_engine_key_refuses_every_value() -> None:
+    value = [EngineKey(1)]
+
+    assert ran_pydantic(written_of(value, list[EngineKey])), 'the record is a unit'
+    assert today(value, list[EngineKey])[0] == 'refused'
+    assert outcome_of(list[EngineKey], value)[:2] == ('error', SERIALIZATION_ERROR)
+
+
+# ---- 11. The entry read ----
+
+
+ENTRY_HOOK_CALLS: list[int] = []
+ENTRY_HOOK_DICT: dict[str, Any] = {}
+
+
+class Echo(BaseModel):
+    a: int
+
+    @field_serializer('a')
+    def dump_a(self, value: int) -> int:
+        if not ENTRY_HOOK_CALLS:
+            ENTRY_HOOK_CALLS.append(1)
+            keys = list(ENTRY_HOOK_DICT)
+            for key in keys:
+                del ENTRY_HOOK_DICT[key]
+            for number in range(2000):
+                ENTRY_HOOK_DICT[f'grow{number}'] = Echo(a=-1)
+            for number in range(2000):
+                del ENTRY_HOOK_DICT[f'grow{number}']
+            for key in reversed(keys):
+                ENTRY_HOOK_DICT[key] = Echo(a=-1)
+        return value
+
+
+def test_a_hook_that_resizes_the_dict_between_the_read_and_the_walk_changes_nothing() -> None:
+    ENTRY_HOOK_CALLS.clear()
+    ENTRY_HOOK_DICT.clear()
+    ENTRY_HOOK_DICT.update({f'k{number}': Echo(a=number) for number in range(5)})
+
+    written = written_of(ENTRY_HOOK_DICT, dict[str, Echo])
+
+    assert ENTRY_HOOK_CALLS == [1], 'the hook ran'
+    expected = ','.join(f'"k{number}":{{"a":{number}}}' for number in range(5))
+    assert text_of(written) == f'{ENVELOPE_HEAD}{{{expected}}}{ENVELOPE_TAIL}'
+
+
+# ---- 12. Memory ----
+
+
+def test_a_64_mib_result_holds_python_memory_of_one_block() -> None:
+    """The encode makes no Python copy of the text: ``tracemalloc`` sees at
+    most a few blocks. The Rust heap (the blocks, which total the text and one
+    block) is gated by ``encode::tests::a_64_mib_result_peaks_at_the_text_and_one_block``."""
+    text = 'x' * (64 << 20)
+    plan = plan_of(str)
+    tracemalloc.start()
+    try:
+        before = tracemalloc.get_traced_memory()[0]
+        tracemalloc.reset_peak()
+        written = core.encode_ok_value(plan, text, NO_EXCLUDED_SPANS)
+        peak = tracemalloc.get_traced_memory()[1] - before
+    finally:
+        tracemalloc.stop()
+
+    assert isinstance(written, core.EncodedText)
+    assert written.byte_count == len(ENVELOPE_HEAD) + 1 + len(text) + 1 + len(ENVELOPE_TAIL)
+    assert written.block_count == -(-written.byte_count // BLOCK_BYTES)
+    assert peak < 4 * BLOCK_BYTES, f'the encode held {peak} Python bytes'
+
+
+# ---- 13. The bound of a frame body ----
+
+
+def test_a_result_over_the_bound_stops_the_walk() -> None:
+    big = 'x' * (MAX_BODY_BYTES + 1)
+    assert isinstance(written_of(big, str), core.ResultOverBound)
+
+
+def test_a_result_at_the_bound_is_written() -> None:
+    head = len('{"__h_task_result__":true,"ok":"') + len('","err":null}')
+    text = 'x' * (MAX_BODY_BYTES - head)
+
+    written = written_of(text, str)
+
+    assert isinstance(written, core.EncodedText)
+    assert written.byte_count == MAX_BODY_BYTES
+
+
+def test_the_over_bound_response_names_the_bound() -> None:
+    response = child_runner._result_over_bound_response('t')  # pyright: ignore[reportPrivateUsage]
+
+    assert isinstance(response.envelope.text, str)
+    assert f'"result_bytes_above":{MAX_BODY_BYTES}' in response.envelope.text
+    assert SERIALIZATION_ERROR in response.envelope.text
+
+
+# ---- 14. Tagged unions ----
+
+
+def test_a_tagged_union_with_a_million_rows_is_walked_without_pydantic() -> None:
+    row = Row.model_construct(a='x', b=1, c=1.5, d=None)
+    value = RowUnion.model_construct(
+        item=RowsA.model_construct(kind='a', rows=[row] * 1_000_000),
+    )
+
+    written = written_of(value, RowUnion)
+
+    assert isinstance(written, core.EncodedText)
+    assert written.unit_calls == 0, 'pydantic was not called for the rows'
+    one_row = '{"a":"x","b":1,"c":1.5,"d":null}'
+    assert written.byte_count == len(
+        f'{ENVELOPE_HEAD}{{"item":{{"kind":"a","rows":[]}}}}{ENVELOPE_TAIL}',
+    ) + 1_000_000 * len(one_row) + 999_999
+
+
+def test_a_tagged_union_gives_the_text_of_the_python_codec() -> None:
+    value = RowUnion(item=RowsA(kind='a', rows=[Row(a='x', c=1.5)] * 3))
+    written = written_of(value, RowUnion)
+
+    assert isinstance(written, core.EncodedText)
+    assert written.unit_calls == 0
+    assert written.decoded_text() == today(value, RowUnion)[1]
+
+
+def test_an_instance_with_a_wrong_tag_is_a_unit_and_is_refused() -> None:
+    wrong = Holder.model_construct(item=Alpha.model_construct(kind='b', v=1))
+
+    written = written_of(wrong, Holder)
+
+    assert ran_pydantic(written), f'{written!r}'
+    assert today(wrong, Holder)[0] == 'refused'
+    assert outcome_of(Holder, wrong)[:2] == ('error', SERIALIZATION_ERROR)
+
+
+def test_a_tagged_union_with_a_callable_discriminator_is_a_unit() -> None:
+    value = CallableUnion(item=Alpha(kind='a', v=1))
+
+    written = written_of(value, CallableUnion)
+
+    assert isinstance(written, core.EncodedText)
+    assert written.unit_calls == 1
+    assert written.decoded_text() == today(value, CallableUnion)[1]
+
+
+# ---- 15. A union shape that registration refuses ----
+
+
+@pytest.mark.parametrize(
+    ('ok_type', 'value'),
+    [
+        (list[Alpha | Beta], [Alpha(kind='a', v=1)]),
+        (list[Row | dict[str, int]], [{'a': 1}]),
+        (list[Literal['a'] | str], ['a', 'b']),
+        (list[list[int] | tuple[int, ...]], [[1], (2,)]),
+        (list[int | datetime.datetime], [1, datetime.datetime(2020, 1, 2, tzinfo=datetime.timezone.utc)]),
+        (list[int | decimal.Decimal], [1, decimal.Decimal('1.5')]),
+    ],
+)
+def test_a_union_shape_that_registration_refuses_is_a_unit(
+    ok_type: Any, value: Any,
+) -> None:
+    compiled = compile_encode_plan(ok_type)
+
+    assert isinstance(compiled, EncodePlanCompiled), 'the plan compiler does not assert'
+    written = core.encode_ok_value(compiled.plan, value, NO_EXCLUDED_SPANS)
+    assert ran_pydantic(written), f'{written!r}'
+    assert_same_as_today(value, ok_type)
+
+
+# ---- 16. Records that miss a field, and slotted records ----
+
+
+def test_a_record_with_a_missing_required_field_is_refused_with_the_field_named() -> None:
+    row = Row.model_construct(a='x')
+
+    refused = outcome_of(list[Row], [row])
+
+    assert refused[:2] == ('error', SERIALIZATION_ERROR)
+    assert '$[0].c' in refused[2]
+
+
+def test_a_record_after_del_of_a_field_is_refused_not_raised() -> None:
+    row = Row(a='x', c=1.5)
+    del row.c
+
+    refused = outcome_of(list[Row], [row])
+
+    assert refused[:2] == ('error', SERIALIZATION_ERROR)
+    assert '$[0].c' in refused[2]
+
+
+def test_a_slotted_dataclass_is_walked() -> None:
+    value = [Slotted(x=1), Slotted(x=2, y=1.5)]
+
+    written = written_of(value, list[Slotted])
+
+    assert isinstance(written, core.EncodedText)
+    assert written.unit_calls == 0
+    assert written.decoded_text() == today(value, list[Slotted])[1]
+
+
+def test_a_slotted_dataclass_after_del_of_a_slot_is_refused_not_raised() -> None:
+    record = Slotted(x=1)
+    del record.x
+
+    refused = outcome_of(list[Slotted], [record])
+
+    assert refused[:2] == ('error', SERIALIZATION_ERROR)
+    assert '$[0].x' in refused[2]
+
+
+def test_a_slotted_class_with_a_property_named_as_a_field_is_a_unit() -> None:
+    """The plan reads a slot as the class gives it. A class that has a
+    property where a slot was is a unit: the walk does not run the property,
+    and the result is the answer of pydantic, which is the answer of the
+    earlier path."""
+    record = SlottedWithProperty(x=1)
+    original = SlottedWithProperty.__dict__['x']
+    SlottedWithProperty.x = property(_read_x)  # type: ignore[assignment, method-assign]
+    SLOTTED_PROPERTY_READS.clear()
+    try:
+        written = written_of([record], list[SlottedWithProperty])
+        expected = today([record], list[SlottedWithProperty])
+    finally:
+        SlottedWithProperty.x = original  # type: ignore[assignment, method-assign]
+
+    assert ran_pydantic(written), f'{written!r}'
+    assert expected[0] == 'refused'
+    assert not isinstance(written, core.EncodedText)
+
+
+# ---- 17. Long strings and entry vectors ----
+
+
+def test_a_non_ascii_string_of_16_mib_keeps_no_utf8_copy_of_the_whole_string() -> None:
+    text = 'é' * (8 << 20)
+    plan = plan_of(str)
+    tracemalloc.start()
+    try:
+        before = tracemalloc.get_traced_memory()[0]
+        tracemalloc.reset_peak()
+        written = core.encode_ok_value(plan, text, NO_EXCLUDED_SPANS)
+        peak = tracemalloc.get_traced_memory()[1] - before
+    finally:
+        tracemalloc.stop()
+
+    assert isinstance(written, core.EncodedText)
+    assert written.byte_count == len(ENVELOPE_HEAD) + 2 + 2 * len(text) + len(ENVELOPE_TAIL)
+    assert peak < 4 * BLOCK_BYTES, (
+        f'the peak was {peak} Python bytes; a UTF-8 copy of the whole string is '
+        f'{2 * len(text)} bytes'
+    )
+
+
+# ---- The refusal text and the absence of a replay ----
+
+
+def test_a_refusal_names_the_first_position_that_fails() -> None:
+    rows = [Row(a='x', c=1.5), Row(a='y', c=2.5), Row.model_construct(a='z', b=1, c=float('nan'))]
+
+    refused = outcome_of(list[Row], rows)
+
+    assert refused[:2] == ('error', SERIALIZATION_ERROR)
+    assert refused[2].startswith("encode_task_result failed for 'task': result value at $[2].c: ")
+    assert 'non-RFC-8259 float' in refused[2]
+
+
+def test_a_refusal_names_a_dict_key_by_its_first_characters() -> None:
+    key = 'k' * 100
+
+    refused = outcome_of(dict[str, JsonValue], {key: [1, b'x']})
+
+    assert refused[:2] == ('error', SERIALIZATION_ERROR)
+    assert f"$['{'k' * 40}'][1]" in refused[2]
+    assert key not in refused[2]
+
+
+def test_a_unit_that_raises_is_named_by_its_position() -> None:
+    wrong = Holder.model_construct(item=Alpha.model_construct(kind='b', v=1))
+
+    refused = outcome_of(list[Holder], [wrong])
+
+    assert refused[:2] == ('error', SERIALIZATION_ERROR)
+    assert 'result value at $[0].item: ' in refused[2]
+
+
+SERIALIZER_CALLS: list[int] = []
+
+
+class Counting(BaseModel):
+    a: float
+
+    @field_serializer('a')
+    def count(self, value: float) -> float:
+        SERIALIZER_CALLS.append(1)
+        return value
+
+
+class Wrap(BaseModel):
+    first: Counting
+    bad: float
+
+
+def test_a_refused_value_does_not_run_the_earlier_path() -> None:
+    """The earlier path (``encode_returned_result``) dumps the whole value, so
+    it runs the serializer of a record again. A refusal of the walk is the
+    answer: the task code of a value runs once."""
+    SERIALIZER_CALLS.clear()
+    value = Wrap.model_construct(first=Counting(a=1.0), bad=float('nan'))
+
+    refused = outcome_of(Wrap, value)
+
+    assert refused[:2] == ('error', SERIALIZATION_ERROR)
+    assert len(SERIALIZER_CALLS) == 1, f'the serializer ran {len(SERIALIZER_CALLS)} times'
+
+
+def test_a_type_with_no_plan_keeps_the_earlier_path() -> None:
+    assert isinstance(encode_plan_of(decimal.Decimal), NoEncodePlan)
+    assert outcome_of(decimal.Decimal, decimal.Decimal('1.5'))[0] == 'text'
+
+
+# ---- Other guards ----
+
+
+def test_a_lone_surrogate_is_refused_not_written() -> None:
+    written = written_of('\ud800', str)
+
+    assert isinstance(written, core.WalkRefused)
+    assert written.reason == 'LONE_SURROGATE'
+    assert written.position == '$'
+
+
+def test_a_wrong_tag_is_not_written_by_the_walk() -> None:
+    wrong = Holder.model_construct(item=Alpha.model_construct(kind='b', v=1))
+
+    assert not isinstance(written_of(wrong, Holder), core.EncodedText)
+
+
+def test_the_task_result_frame_takes_an_encoded_text() -> None:
+    written = written_of(7, int)
+    assert isinstance(written, core.EncodedText)
+
+    core.TaskResult(envelope=written)
+
+    with pytest.raises(TypeError):
+        core.TaskResult(envelope=7)  # pyright: ignore[reportArgumentType]
+
+
+@pytest.mark.parametrize('extra_bytes', [0, 1, 3 * BLOCK_BYTES])
+def test_a_frame_from_blocks_is_written_with_the_bytes_of_a_frame_from_a_str(
+    extra_bytes: int,
+) -> None:
+    """The blocks go to the channel in order, with no join. The text holds a
+    character of two bytes that a block edge cuts in two."""
+    text = 'a' + 'é' * ((3 * BLOCK_BYTES + extra_bytes) // 2)
+    written = written_of(text, str)
+    assert isinstance(written, core.EncodedText)
+    assert written.block_count >= 3
+    blocks_frame = SharedResultFrame(
+        dispatch=3,
+        task_id=uuid.UUID(int=3),
+        end=ResultEnvelope(written),
+        started=StartReported(STARTED_AT),
+        rss=RssMb(1.0),
+    )
+    text_frame = SharedResultFrame(
+        dispatch=3,
+        task_id=uuid.UUID(int=3),
+        end=ResultEnvelope(written.decoded_text()),
+        started=StartReported(STARTED_AT),
+        rss=RssMb(1.0),
+    )
+    expected = encode_child_frame(text_frame)
+    here, there = socket.socketpair()
+    received: list[bytes] = []
+
+    def read() -> None:
+        while True:
+            part = there.recv(1 << 20)
+            if not part:
+                return
+            received.append(part)
+
+    reader = threading.Thread(target=read, name='test-peer-reader')
+    reader.start()
+    try:
+        write_child_frame(here, blocks_frame)
+        here.shutdown(socket.SHUT_WR)
+        reader.join()
+    finally:
+        here.close()
+        there.close()
+
+    assert b''.join(received) == expected
+    assert encode_child_frame(blocks_frame) == expected

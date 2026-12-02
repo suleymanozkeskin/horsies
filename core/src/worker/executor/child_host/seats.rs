@@ -506,7 +506,9 @@ pub(super) async fn run_isolated(
                 );
                 let result = isolated_body(scope, &facts.task_name, *task, input, body).await;
                 match scope.cancel_state() {
-                    SignalState::NotFired | SignalState::EndPath => result_end(result),
+                    SignalState::NotFired | SignalState::EndPath => {
+                        result_end(&facts.task_name, result)
+                    }
                     SignalState::Fired {
                         cause: CancelCause::Operator | CancelCause::ClaimLost,
                     } => {
@@ -1246,7 +1248,7 @@ async fn async_body(
                         open.close(&BodyOutcome::of_result(&result));
                         // The scan and the copy of the result run off the runtime
                         // worker: no other run, timer or deadline waits for them.
-                        let end = in_end_path(|| result_end(result));
+                        let end = in_end_path(|| result_end(&facts.task_name, result));
                         after_return(context, run_ref, &scope, end, grace, started_at).await
                     }
                     SignalState::Fired { cause: CancelCause::Operator } => {
@@ -2115,6 +2117,8 @@ fn thread_body(seat: &ThreadSeat, body: &ThreadBody<'_>) -> (SeatEnd, Marker) {
         tokio::time::sleep(Duration::from_millis(timeout.get())).await;
         match timer_gate.fire_deadline() {
             DeadlineFire::Won => {
+                #[cfg(test)]
+                super::deadline_hold::pause(run_ref.task_id).await;
                 // The frame goes out first: a body that returns once it
                 // reads the deadline ends after it.
                 writer.send(ChildFrame::DeadlineFired(run_ref)).await;
@@ -2155,10 +2159,17 @@ fn thread_body(seat: &ThreadSeat, body: &ThreadBody<'_>) -> (SeatEnd, Marker) {
         GateEnd::Returned => {
             timer.abort();
             open.close(&BodyOutcome::of_result(&result));
-            (SeatEnd::Finished(result_end(result)), Marker::Write)
+            (
+                SeatEnd::Finished(result_end(&facts.task_name, result)),
+                Marker::Write,
+            )
         }
         // The deadline came first: what the body returned is dropped.
         GateEnd::DeadlineFired => {
+            // The deadline task won the gate; its `deadline_fired` frame may
+            // not be queued yet. The end of the run goes after it: wait for
+            // the task to end.
+            let _timer_ended = runtime.block_on(timer);
             open.close(&BodyOutcome::TimedOut);
             (SeatEnd::TimedOut, Marker::Write)
         }

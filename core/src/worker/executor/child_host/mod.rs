@@ -69,6 +69,7 @@ mod host_link_queue;
 mod link;
 mod panic;
 mod producer;
+mod result_blocks;
 mod role;
 mod rss;
 mod run;
@@ -78,6 +79,8 @@ mod seats;
 
 #[cfg(test)]
 mod cancel_tests;
+#[cfg(test)]
+mod deadline_hold;
 #[cfg(test)]
 mod end_path_latch_tests;
 #[cfg(test)]
@@ -94,6 +97,8 @@ mod handler_tests;
 mod host_link_tests;
 #[cfg(test)]
 pub(crate) mod in_process;
+#[cfg(test)]
+mod result_blocks_tests;
 #[cfg(test)]
 mod run_lease_tests;
 #[cfg(test)]

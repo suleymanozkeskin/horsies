@@ -76,6 +76,8 @@ pub(super) enum ProgressReport {
     SlotsFull,
     /// The run is not in its end path (a stop ended it): nothing was set.
     NotInEndPath,
+    /// The writer of the child ended: nothing was set.
+    WriterGone,
 }
 
 /// Sets the progress entries of one run. It sets an entry only with a larger
@@ -119,6 +121,7 @@ impl ProgressSender {
                 );
                 ProgressReport::SlotsFull
             }
+            ProgressSet::WriterGone => ProgressReport::WriterGone,
         }
     }
 }
@@ -283,7 +286,15 @@ async fn report_until_stopped(
             // A stop, or a dropped sender, ends the ticker.
             _stopped = &mut stopped => return,
             _tick_time = ticks.tick() => {
-                let _report = sender.report(&writer, signal.end_work());
+                // The gate of a thread run latches the end path, not its
+                // signal: the signal is not fired until a stop reaches it,
+                // and no progress frame follows a stop.
+                match signal.state() {
+                    SignalState::NotFired | SignalState::EndPath => {
+                        let _report = sender.report(&writer, signal.end_work());
+                    }
+                    SignalState::Fired { .. } => return,
+                }
             }
         }
     }

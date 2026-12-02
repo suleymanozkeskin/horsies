@@ -38,6 +38,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 import horsies._core as core
+from horsies.core.codec.excluded_spans import NO_EXCLUDED_SPANS
 from horsies.core.models.tasks import TaskError
 from horsies.core.types.result import Err, Ok, Result
 from horsies.core.worker import child_main, child_runner, shared_child, shared_lifecycle
@@ -339,7 +340,7 @@ class TestTheEndOfABody:
             ended = child_runner.encoded_body_end('task', task, out)
 
         assert ended == encoded
-        encode.assert_called_once_with('task', task, out)
+        encode.assert_called_once_with('task', task, out, NO_EXCLUDED_SPANS)
 
     def test_an_interrupted_body_ends_the_child_with_no_report(
         self,

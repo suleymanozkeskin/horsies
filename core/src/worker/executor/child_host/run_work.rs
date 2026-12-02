@@ -500,6 +500,24 @@ pub struct RunCancelSignal {
     shared: Arc<CancelShared>,
 }
 
+/// The state that a stored signal value stands for.
+fn signal_state_of(stored: u8) -> SignalState {
+    match stored {
+        SIGNAL_NOT_FIRED => SignalState::NotFired,
+        SIGNAL_END_PATH => SignalState::EndPath,
+        SIGNAL_DEADLINE => SignalState::Fired {
+            cause: CancelCause::Deadline,
+        },
+        SIGNAL_OPERATOR => SignalState::Fired {
+            cause: CancelCause::Operator,
+        },
+        SIGNAL_CLAIM_LOST => SignalState::Fired {
+            cause: CancelCause::ClaimLost,
+        },
+        other => unreachable!("a cancel signal holds the unknown state {other}"),
+    }
+}
+
 impl RunCancelSignal {
     /// A signal that has not fired, for one run.
     pub(super) fn new() -> Self {
@@ -524,20 +542,7 @@ impl RunCancelSignal {
 
     /// Whether the signal fired, and its cause. Pure read.
     pub(super) fn state(&self) -> SignalState {
-        match self.shared.state.load(Ordering::Acquire) {
-            SIGNAL_NOT_FIRED => SignalState::NotFired,
-            SIGNAL_END_PATH => SignalState::EndPath,
-            SIGNAL_DEADLINE => SignalState::Fired {
-                cause: CancelCause::Deadline,
-            },
-            SIGNAL_OPERATOR => SignalState::Fired {
-                cause: CancelCause::Operator,
-            },
-            SIGNAL_CLAIM_LOST => SignalState::Fired {
-                cause: CancelCause::ClaimLost,
-            },
-            other => unreachable!("a cancel signal holds the unknown state {other}"),
-        }
+        signal_state_of(self.shared.state.load(Ordering::Acquire))
     }
 
     /// The first cause of the signal, once it fires; at once when it fired
@@ -596,6 +601,7 @@ impl RunCancelSignal {
         match (changed, cause) {
             (Ok(_), _) => {
                 self.shared.woken.notify_waiters();
+                self.shared.end_path_entered.notify_waiters();
                 Fire::Won
             }
             (Err(SIGNAL_END_PATH), CancelCause::Deadline) => Fire::EndPath,
@@ -620,7 +626,7 @@ impl RunCancelSignal {
                 self.shared.end_path_entered.notify_waiters();
                 EndPathEntry::Latched
             }
-            Err(_) => match self.state() {
+            Err(actual) => match signal_state_of(actual) {
                 SignalState::NotFired | SignalState::EndPath => EndPathEntry::Latched,
                 SignalState::Fired { cause } => EndPathEntry::AlreadyStopped { cause },
             },

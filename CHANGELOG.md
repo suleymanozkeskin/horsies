@@ -24,10 +24,10 @@ and there is no migration contract between pre-1.0 versions.
 - **Rust and TypeScript: a result above the frame body bound ends
   `WORKER_SERIALIZATION_ERROR`.** A result above `MAX_BODY_BYTES` (1 GiB
   less one byte) ended as a worker failure. Now the task ends with
-  `WORKER_SERIALIZATION_ERROR`, and its error data holds `result_bytes_above`,
-  the bound that the result is above. The value is a lower bound of the size
-  of the result, not its size. A result above the bound is refused before it
-  is read.
+  `WORKER_SERIALIZATION_ERROR`, and its error data holds `task_name` and
+  `result_bytes_above`, the bound that the result is above. The value is a
+  lower bound of the size of the result, not its size. A result above the
+  bound is refused before it is read.
 
 - **Rust: the encode of a returned result no longer holds a runtime thread
   of a shared async child.** After an async body returned, the child
@@ -41,8 +41,11 @@ and there is no migration contract between pre-1.0 versions.
   not time the poll in which the result is encoded. The rest of that poll
   is timed again. A body that is polled on a current-thread runtime (a unit
   test) runs the encode in place. Blocking bodies are unchanged: they run
-  on a thread of their own. The stored text and the deadline rule are
-  unchanged: the deadline still covers the encode.
+  on a thread of their own. The result envelope is no longer built as one
+  text: the frame carries the bytes that the body returned as one block,
+  between the envelope prefix and suffix, and the frame writer writes the
+  blocks in order with no copy of the result. The stored text and the
+  deadline rule are unchanged: the deadline still covers the encode.
 
 - **TypeScript: the encode of a returned result no longer counts toward
   the block limit of a shared async child.** After a body returned, the
@@ -81,6 +84,85 @@ and there is no migration contract between pre-1.0 versions.
   (the wait ends when no byte arrives for 10 s). A worker and a child of
   different protocol versions refuse each other. The child side that sends
   `end_progress` is not part of this change.
+- **Python: a task result is encoded in one pass in the core.** The
+  worker walks the returned value by a plan that it builds once from the
+  declared ok type, and writes the JSON text of the result in one step. The
+  text is byte for byte the text of the earlier path, and a value that the
+  earlier path refuses is refused with the same error class and code. The
+  text of the refusal names the first position that fails, for example
+  `$[2].c`. A type with no plan uses the earlier path. A refusal of the walk
+  is the answer: the walk does not run the earlier path again, so the task
+  code of a value runs once. The output stays in blocks of at most 1 MiB,
+  and the frame writer writes the blocks in order with `writev`, with no
+  join. A result that passes `MAX_BODY_BYTES` stops the walk early and ends
+  with `WORKER_SERIALIZATION_ERROR`; the error data holds
+  `result_bytes_above`, the bound that the result is above. The walk reads
+  each dict and each record whole before it writes, so a task that changes
+  its own result while it is encoded cannot make the walk write a key twice.
+
+- **Python: the end of a shared async task no longer counts toward the
+  loop block limit, and the writer thread writes a result frame without
+  the GIL.** The watchdog of a shared async child charged the time that
+  horsies spends on a returned result (the validation read-back, the scans
+  of the dump, `to_json` and the JSON text) to the task, so a large result
+  could end the child as `TASK_BLOCKED_LOOP`. Now that time is excluded, and
+  the time of a validator or serializer of the result type, which is task
+  code, still counts. `blocked_ms` is the time charged to task code. The
+  child writes a result frame from the text that the frame holds, with the
+  GIL released and with no copy of an ASCII result text in Python or in the core. The
+  loop watchdog keeps the run mark of a sampled task, not the task, so a
+  result is freed once its frame is written (#2868). The encode still runs
+  on the loop and can delay a deadline in the child; for large results, use
+  `ISOLATED`.
+
+- **Breaking: the Python codec refuses six more values and types at the
+  boundary (Python).** Each refusal replaces a result that was wrong, or
+  that depended on the value and not on the type.
+  - A dataclass field with `init=False` and a default is refused at
+    registration, as an argument type and as a return type. The write carries
+    the field, and the read builds the dataclass without it, so a reader got
+    the default. A field with `init=False` and no default, set in
+    `__post_init__`, is not written and stays accepted.
+  - A dataclass or model value whose read-back differs from the written value
+    in any field is refused with `FieldsLost`, and the text names the class
+    and the field. The comparison reaches every field of every record, models
+    included, through nesting. It finds a changed class, a `bool` that becomes
+    an `int`, a tuple that becomes a list, and a field that the reader does
+    not set. This covers a `__post_init__` or a `model_post_init` that changes
+    a field. A validator that gives the same value when it runs again, such as
+    lowercasing or stripping, still passes.
+    A value of a model that the declared type reads as another model class is
+    refused, also at the top of the value. A `Decimal` NaN compares equal to
+    the same NaN, and a signalling NaN gives a result and not an arithmetic
+    error.
+  - A model or dataclass config with `ser_json_temporal='seconds'` or
+    `ser_json_temporal='milliseconds'` is refused at registration when the
+    type holds a `datetime`, `date` or `time` that the setting reaches, and the
+    text names the setting. These settings write a number, and the strict read
+    refuses a number there, so every return of the type failed. A nested model
+    keeps its own config; a nested plain dataclass takes the config of its
+    parent. A config with the setting and no such field registers.
+  - A `computed_field` of a model or of a pydantic dataclass is checked at
+    registration like a field. A computed field that returns `bytes` is
+    refused, where before the result depended on whether the bytes were
+    UTF-8. A computed field typed `JsonValue` goes through the `JsonValue`
+    check at a send or a return.
+    A model or pydantic dataclass with `defer_build=True`, and a computed
+    field on a `functools.cached_property`, are checked the same way. A
+    property whose type cannot hold a `JsonValue` runs once at a send or a
+    return, not twice.
+  - The `JsonValue` check at a send or a return reads every dataclass field
+    that the wire carries. A field with a leading `_` was skipped, so `bytes`,
+    `Decimal` and `tuple` passed in it. They are refused now, as in any other
+    field.
+  - A read-back refusal of an invalid JSON text names the parse error, for
+    example `number out of range` for an `int` of 4,301 digits. The text
+    `nested deeper than 200 levels` appears only for a value nested deeper
+    than 200 levels.
+  - The adapter cache keeps the order of the members of a union, so `A | B`
+    and `B | A` have separate adapters. No registered task reached this
+    path.
+
 - **Breaking: `RELEASE_LINE_ADVANCED` is removed; every call gives
   `RELEASE_LINE_NEWER` or `RELEASE_LINE_SUPERSEDED` (Python, Rust,
   TypeScript).** A send, a workflow start, a send in the caller's

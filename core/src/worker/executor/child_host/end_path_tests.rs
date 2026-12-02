@@ -180,7 +180,7 @@ async fn the_timer_of_another_run_fires_during_the_end_of_a_64_mib_result() {
         in_end_path(|| {
             let mut ends = 0_u32;
             while ends < MOST_ENDS && !end_fired.load(Ordering::Acquire) {
-                let end = result_end(TaskResult::Ok(result_json.clone()));
+                let end = result_end("app.tasks.work", TaskResult::Ok(result_json.clone()));
                 assert!(matches!(end, RunEnd::Result(_)), "{end:?}");
                 ends += 1;
             }

@@ -160,8 +160,8 @@ pub use exit_codes::{
     RUN_LEASE_ENDED_EXIT_CODE, STOPPED_WITH_EXECUTOR_THREADS_EXIT_CODE,
 };
 pub use header::{
-    parse_header, EncodedFrame, FrameEncodeError, FrameOverBound, FrameSizes, HEADER_BYTES,
-    MAX_BODY_BYTES, MAX_META_BYTES, MIN_META_BYTES,
+    parse_header, BodySlices, EncodedFrame, FrameBody, FrameEncodeError, FrameOverBound,
+    FrameSizes, HEADER_BYTES, MAX_BODY_BYTES, MAX_META_BYTES, MIN_META_BYTES,
 };
 pub use metadata::{ExpectedType, MalformedFrame, ProtocolMismatch, ReceivedProtocol};
 pub use parent_frames::{
@@ -185,9 +185,9 @@ pub use timing::{
 pub use values::MemoryLimit;
 pub use values::{
     BlockedWhere, BootDetail, BootErrorName, BoundedCount, BoundedText, DispatchNumber,
-    FailureDetail, HandlerName, LeftoverName, LoopHoldsTasks, NameCountMismatch, PreloadReason,
-    ProcessId, RefusalReason, ResultEnvelopeText, RssMb, RssReading, StuckWork, StuckWorkInvalid,
-    TaskInputText, TextOverBound,
+    EnvelopeBlocks, FailureDetail, HandlerName, HeldEnvelope, LeftoverName, LoopHoldsTasks,
+    NameCountMismatch, PreloadReason, ProcessId, RefusalReason, ResultEnvelopeText, RssMb,
+    RssReading, StuckWork, StuckWorkInvalid, TaskInputText, TextOverBound,
 };
 
 /// The version of the frame content. `init` and `ready` carry it; a child

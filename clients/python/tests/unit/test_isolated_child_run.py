@@ -640,6 +640,36 @@ class TestBounds:
             'result_bytes': len(text.encode('utf-8')),
         }
 
+    def test_an_ascii_result_is_counted_by_its_length(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(child_main, 'MAX_BODY_BYTES', 10)
+        at_the_bound = ResultEnvelope('x' * 10)
+
+        assert child_main.bounded_envelope('app.tasks.t', at_the_bound) is at_the_bound
+        over = child_main.bounded_envelope('app.tasks.t', ResultEnvelope('x' * 11))
+        assert json.loads(over.text)['err']['data'] == {
+            'task_name': 'app.tasks.t',
+            'result_bytes': 11,
+        }
+
+    def test_a_result_with_other_than_ascii_text_is_counted_in_bytes(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Five characters of two bytes are 10 bytes, at the bound; six are
+        12 bytes, over it, though 6 characters are under it."""
+        monkeypatch.setattr(child_main, 'MAX_BODY_BYTES', 10)
+        at_the_bound = ResultEnvelope('\u00e9' * 5)
+
+        assert child_main.bounded_envelope('app.tasks.t', at_the_bound) is at_the_bound
+        over = child_main.bounded_envelope(
+            'app.tasks.t', ResultEnvelope('\u00e9' * 6)
+        )
+        assert json.loads(over.text)['err']['data'] == {
+            'task_name': 'app.tasks.t',
+            'result_bytes': 12,
+        }
+
 
 IDLE_RUNS: Final = 4
 """The runs of a test of the idle child."""

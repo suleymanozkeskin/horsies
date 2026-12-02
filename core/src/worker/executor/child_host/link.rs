@@ -12,7 +12,7 @@
 //! that went on could overlap a retry of the same task. Both threads end
 //! the process through the [`ProcessExit`] of the child app.
 
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::os::unix::net::UnixStream;
 use std::thread;
 
@@ -31,8 +31,6 @@ use crate::worker::executor::protocol::{
 };
 
 const CONTROL_THREAD_NAME: &str = "horsies-child-control";
-/// A frame with a body up to this size goes to the socket in one write.
-const JOINED_WRITE_BODY_BYTES: usize = 1 << 16;
 
 /// Why a blocking frame read ended without a frame.
 #[derive(Debug)]
@@ -67,16 +65,10 @@ pub(super) fn read_frame<R: Read>(
 
 /// Write one child frame. A frame that cannot be encoded is a defect of the
 /// child host, which bounds every result body before it builds the frame.
-pub(super) fn write_frame(mut socket: &UnixStream, frame: &ChildFrame) -> io::Result<()> {
+pub(super) fn write_frame(socket: &UnixStream, frame: &ChildFrame) -> io::Result<()> {
     let encoded =
         encode_child_frame(frame).expect("the child host bounds every frame before it is sent");
-    match encoded.body().len() <= JOINED_WRITE_BODY_BYTES {
-        true => socket.write_all(&encoded.to_bytes()),
-        false => match socket.write_all(encoded.head()) {
-            Ok(()) => socket.write_all(encoded.body()),
-            Err(error) => Err(error),
-        },
-    }
+    encoded.write_to(socket)
 }
 
 /// What the control thread does with the run lease of a frame.

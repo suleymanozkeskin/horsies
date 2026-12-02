@@ -4,8 +4,7 @@
 //! step as the end path of a client does; the cancel tests of the child host
 //! hold the other seat paths.
 //!
-//! The test database comes from `HORSIES_TEST_DATABASE_URL`
-//! (`postgresql://postgres@127.0.0.1:55433/postgres`) with the prefix
+//! The test database comes from `HORSIES_TEST_DATABASE_URL`, with the prefix
 //! `HORSIES_TEST_DATABASE_PREFIX` = `horsies_test_childend_`.
 //!
 //! A test never waits for a time to pass: the body holds at a point until
@@ -27,6 +26,7 @@ use super::cancel_tests::{
     shared_run_frame, thread_work, until_the_frames_are_handled, ChildFrames, FRAME_READ_PAUSE,
     LONG_GRACE_MS, SHORT_TIMEOUT_MS,
 };
+use super::deadline_hold;
 use super::end_path::{EndPathEntry, EndPathStep};
 use super::run_work::{end_path_step, enter_end_path, run_cancel_signal, CancelCause};
 use super::seats::{serve_shared_async, serve_shared_thread, PollWatch, TaskServeEnd};
@@ -229,6 +229,10 @@ impl BlockingTaskFn for ThreadWorksInItsEndPath {
     }
 }
 
+/// The pause between two blocks of work of a body that waits for its stop: it
+/// keeps the log of its steps small.
+const STEP_PAUSE: std::time::Duration = std::time::Duration::from_millis(1);
+
 /// A blocking body that enters the end path, takes blocks of work until one
 /// finds the stop of its run, and then waits for the test: its end path has
 /// stopped, and the seat thread sends nothing before the body returns.
@@ -242,7 +246,7 @@ impl BlockingTaskFn for ThreadSeesTheStopInItsEndPath {
         let _entry = self.log.enter();
         loop {
             match self.log.step() {
-                EndPathStep::Continue => std::thread::yield_now(),
+                EndPathStep::Continue => std::thread::sleep(STEP_PAUSE),
                 EndPathStep::Stopped { .. } => break,
             }
         }
@@ -576,6 +580,43 @@ async fn a_thread_body_that_the_deadline_beat_to_the_latch_does_not_encode() {
         }]
     );
     assert_eq!(log.encodes(), 0);
+}
+
+/// Latch lost, thread, deadline, with `deadline_fired` not queued yet: the
+/// deadline task won the gate and waits at a hold before its frame. The body
+/// returns and its latch answers `AlreadyStopped`. The end of the run waits
+/// for the deadline task, so `deadline_fired` is the first frame and the end
+/// follows it. The hold is a hook, not a race: the end is not read before the
+/// pause that lets a seat thread that does not wait send it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_run_whose_deadline_frame_is_not_queued_yet_ends_after_that_frame() {
+    let log = EndPathLog::default();
+    let (release, release_receiver) = thread_release();
+    let task = blocking_task(ThreadHoldsBeforeTheLatch {
+        log: log.clone(),
+        release: release_receiver,
+    });
+    with_seat(
+        task,
+        SeatKind::Thread,
+        SHORT_TIMEOUT_MS,
+        |mut seat| async move {
+            let hold = deadline_hold::install(seat.run.task_id);
+            hold.reached.notified().await;
+            release.send(()).expect("the body waits for the release");
+            tokio::time::sleep(FRAME_READ_PAUSE).await;
+            hold.release.notify_one();
+            assert_eq!(seat.child.next().await, ChildFrame::DeadlineFired(seat.run));
+            ended_with(seat.child.next().await, seat.run, SeatEnd::TimedOut);
+        },
+    )
+    .await;
+    assert_eq!(
+        log.entries(),
+        vec![EndPathEntry::AlreadyStopped {
+            cause: CancelCause::Deadline
+        }]
+    );
 }
 
 /// Latch lost, thread, operator cancel.

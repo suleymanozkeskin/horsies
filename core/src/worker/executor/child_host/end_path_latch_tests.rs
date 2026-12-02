@@ -534,6 +534,7 @@ async fn check_one_random_run(number: u64, random: RandomRun) {
                 assert_eq!(queued.count(), 0, "run {number}, interval {interval}");
             }
             ProgressReport::SlotsFull => panic!("the slot of one run is never full"),
+            ProgressReport::WriterGone => panic!("the writer of the test does not end"),
         }
         if random.stop_after == Some(interval) {
             assert_eq!(signal.fire(CancelCause::Operator), Fire::Won);
@@ -588,4 +589,54 @@ async fn the_ticker_of_a_thread_run_sets_entries_until_it_is_stopped() {
     tokio::time::advance(END_PROGRESS_INTERVAL * 3).await;
     tokio::task::yield_now().await;
     assert_eq!(queued.count(), 0);
+}
+
+/// A stop that reaches the end path of a thread run ends the ticker at once:
+/// no entry is set at a later tick, although the seat thread did not stop
+/// the ticker yet.
+#[tokio::test(start_paused = true)]
+async fn the_ticker_of_a_thread_run_sets_no_entry_after_a_stop_reached_the_end_path() {
+    let (writer, queued) = FrameWriter::without_thread(LANES_BOUND);
+    let signal = RunCancelSignal::new();
+    let ticker = std::sync::Arc::new(ProgressTicker::new(
+        tokio::runtime::Handle::current(),
+        writer.clone(),
+        run(1),
+        signal.clone(),
+    ));
+    assert_eq!(signal.end_path_step(2), EndPathStep::Continue);
+    ticker.start();
+    tokio::task::yield_now().await;
+    assert_eq!(signal.fire(CancelCause::Operator), Fire::Won);
+    tokio::task::yield_now().await;
+    assert_eq!(
+        signal.end_path_step(3),
+        EndPathStep::Stopped {
+            cause: CancelCause::Operator
+        }
+    );
+
+    tokio::time::advance(END_PROGRESS_INTERVAL * 3).await;
+    tokio::task::yield_now().await;
+
+    assert_eq!(queued.count(), 0);
+}
+
+/// A stop wakes the wait for the end path or a stop: a fire from the not
+/// fired state completes it.
+#[tokio::test]
+async fn a_stop_that_fires_a_signal_not_yet_in_its_end_path_wakes_the_wait_for_the_entry() {
+    let signal = RunCancelSignal::new();
+    let waiting = {
+        let signal = signal.clone();
+        tokio::spawn(async move { signal.end_path_entered_or_fired().await })
+    };
+    tokio::task::yield_now().await;
+
+    assert_eq!(signal.fire(CancelCause::Operator), Fire::Won);
+
+    timeout(Duration::from_secs(5), waiting)
+        .await
+        .expect("the wait ends after the fire")
+        .expect("the waiting task ends");
 }

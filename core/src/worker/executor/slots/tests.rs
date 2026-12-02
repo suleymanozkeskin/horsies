@@ -877,7 +877,7 @@ fn a_reported_task_error_keeps_its_envelope_and_retries_by_policy() {
         envelope.clone(),
         crate::core::lifecycle::AttemptPlacement::NotObserved,
     );
-    assert_eq!(write.result_json, envelope.as_str());
+    assert_eq!(write.result_json, envelope.to_text());
     assert_eq!(write.error_code.as_deref(), Some("TASK_EXCEPTION"));
     assert_eq!(write.retry, RetryRequest::NoRetry);
 }

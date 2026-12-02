@@ -298,7 +298,7 @@ async fn a_held_result_keeps_one_copy_from_its_read_to_its_commit() {
     let no_end = held_bytes_of_this_thread();
 
     let envelope = reported_envelope(RESULT_VALUE_BYTES);
-    let reported_bytes = isize::try_from(envelope.as_str().len()).expect("fits an isize");
+    let reported_bytes = isize::try_from(envelope.byte_len()).expect("fits an isize");
     let with_report = held_bytes_of_this_thread() - no_end;
     assert!(
         with_report >= reported_bytes,

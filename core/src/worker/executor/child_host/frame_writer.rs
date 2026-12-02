@@ -224,6 +224,10 @@ impl WriterState {
     }
 
     fn set_progress(&mut self, progress: EndProgressFrame) -> ProgressSet {
+        match self.life {
+            WriterLife::WriterEnded => return ProgressSet::WriterGone,
+            WriterLife::Open | WriterLife::SendersGone => {}
+        }
         let dispatch = progress.run.dispatch;
         match self.progress.contains_key(&dispatch) || self.progress.len() < self.bound {
             true => {
@@ -266,6 +270,8 @@ pub(super) enum ProgressSet {
     /// run: nothing was set. A correct child never gets here: a run holds
     /// one seat.
     SlotsFull,
+    /// The writer ended: nothing was set, and nothing will be written.
+    WriterGone,
 }
 
 /// How a flush of the frame writer ended.

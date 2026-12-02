@@ -21,6 +21,7 @@ from collections.abc import Callable, Coroutine
 from typing import Any, assert_never
 
 from horsies import _core as core
+from horsies.core.codec.excluded_spans import NO_EXCLUDED_SPANS, ExcludedSpans
 from horsies.core.logging import get_logger
 from horsies.core.models.boot_failure import (
     ChildPoolSetupFailed,
@@ -82,13 +83,15 @@ class PostgresSeats:
         frame: core.SharedRunFrame,
         body_end: Callable[[], BodyEndOrder],
         cancel: RunCancel,
+        spans: ExcludedSpans,
     ) -> SeatReturn:
         """Run the task of ``frame``. The same steps and outcomes as
         ``child_runner.run_isolated_task`` but the marker, through the core
         handle of the child. ``body_end`` orders the deadline and the end
         of the steps for the attempt span; ``cancel`` is the cancel of the
-        run."""
-        return await run_seat_task(frame, body_end, cancel)
+        run; ``spans`` brackets the work of horsies on its result that the
+        loop watchdog does not charge to the task."""
+        return await run_seat_task(frame, body_end, cancel, spans)
 
     async def mark_finalizing(self, frame: core.SharedRunFrame) -> MarkerEnd:
         """Write the finalizing marker of the run of ``frame``
@@ -223,6 +226,7 @@ async def run_seat_task(
     frame: core.SharedRunFrame,
     body_end: Callable[[], BodyEndOrder],
     cancel: RunCancel,
+    spans: ExcludedSpans = NO_EXCLUDED_SPANS,
 ) -> SeatReturn:
     """Run one task on a seat, up to its result.
 
@@ -240,6 +244,9 @@ async def run_seat_task(
     ``RunCancel.end_body``): the seat loop gives an operator cancel to the
     seat task only while the body may run. An operator cancel that came
     before the body skips it: ``RunCancelled`` with ``NOT_STARTED``.
+
+    ``spans`` brackets the work of horsies on the result of the task (its
+    encode) that no task code runs in, for the loop watchdog.
     """
     logger.info(f'Starting task execution: {frame.task_name} ({frame.task_id})')
     ownership_result = await confirm_until_not_resumed(
@@ -266,7 +273,7 @@ async def run_seat_task(
             pass
         case _ as unreachable:
             assert_never(unreachable)
-    ran = await _run_after_running(frame, started.workflow, body_end, cancel)
+    ran = await _run_after_running(frame, started.workflow, body_end, cancel, spans)
     cancel.end_body()
     return set_running_or_end_child(str(frame.task_id), started, ran)
 
@@ -276,6 +283,7 @@ async def _run_after_running(
     workflow: RunWorkflow,
     body_end: Callable[[], BodyEndOrder],
     cancel: RunCancel,
+    spans: ExcludedSpans,
 ) -> ResultEnvelope | BodyInterrupted:
     """The steps of a run after its RUNNING update (``_seat_steps``), inside
     the span and the log context of its attempt, whose start gave the
@@ -286,7 +294,7 @@ async def _run_after_running(
     the span with the timeout, the end that the seat loop reports."""
     return await run_in_attempt_span_async(
         shared_attempt_subject(frame, Execution.SHARED_ASYNC, workflow),
-        lambda: _seat_steps(frame, cancel),
+        lambda: _seat_steps(frame, cancel, spans),
         body_end,
     )
 
@@ -294,6 +302,7 @@ async def _run_after_running(
 async def _seat_steps(
     frame: core.SharedRunFrame,
     cancel: RunCancel,
+    spans: ExcludedSpans = NO_EXCLUDED_SPANS,
 ) -> EncodedResult | BodyInterrupted:
     """The steps of a run after its RUNNING update, as in
     ``_run_task_entry``.
@@ -339,7 +348,7 @@ async def _seat_steps(
             task._map_exception,
         )
         logger.info(f'Task execution completed: {frame.task_name} ({frame.task_id})')
-        return encoded_body_end(frame.task_name, task, out)
+        return encoded_body_end(frame.task_name, task, out, spans)
     except BaseException as e:
         return _task_exception_response(frame.task_name, e)
 

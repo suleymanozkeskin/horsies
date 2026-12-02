@@ -3,7 +3,7 @@
 //! Parent frames come as wire bytes, pinned by the core's protocol tests;
 //! child and preload frames are checked by the core's decoders.
 
-use std::ffi::CStr;
+use std::ffi::{CStr, CString};
 
 use chrono::{TimeZone, Utc};
 use horsies_core::events::AttemptStart;
@@ -237,7 +237,7 @@ fn an_init_frame_of_version_three_is_a_named_mismatch() {
 assert isinstance(refused, core.ParentProtocolMismatch), refused
 assert refused.received == 3
 assert refused.expected == core.protocol_numbers().protocol_version
-assert refused.expected == 7
+assert refused.expected == 8
 ",
             &[("meta", meta), ("body", body)],
         )
@@ -558,7 +558,7 @@ assert isinstance(encoded, bytes), encoded
         ChildFrame::Result(result) => {
             assert_eq!(result.task_id.to_string(), TASK_ID);
             assert!(
-                matches!(&result.end, RunEnd::Result(envelope) if envelope.as_str() == r#"{"ok":true}"#)
+                matches!(&result.end, RunEnd::Result(envelope) if envelope.to_text() == r#"{"ok":true}"#)
             );
             assert!(matches!(result.rss, RssReading::Mb(rss) if rss.get() == 31.5));
             assert_eq!(result.task_loop, NoLeftWork::NoTaskLoop);
@@ -1077,11 +1077,11 @@ const MEMORY_TEST_HELPERS: &CStr = c"import sys
 task_id = uuid.UUID('0190f2d8-7c1e-7a3b-9f00-000000000001')
 started_at = datetime.datetime(2026, 11, 17, 10, 0, 1, tzinfo=datetime.UTC)
 
-def result_frame(chars):
+def result_frame(chars, char='x'):
     return core.SharedResultFrame(
         dispatch=3,
         task_id=task_id,
-        end=core.TaskResult(envelope='x' * chars),
+        end=core.TaskResult(envelope=char * chars),
         started_at=started_at,
         rss_mb=12.0,
         child='SERVES_ON',
@@ -1098,13 +1098,14 @@ def encode_and_drop(chars):
 ";
 
 /// The encode of a child frame keeps nothing of its payload once it
-/// returns. The heap count of the test thread (`test_allocator`) sees the
-/// Rust copy of the envelope that a frame class holds, and comes back within
-/// `ENCODER_HELD_BOUND_BYTES` after `PAYLOAD_ENCODES` encodes of a frame
-/// with a `PAYLOAD_CHARS` character envelope, each dropped after its encode.
-/// A buffer, a frame or a payload that the encode path kept after its
-/// return would stay in that count; bytes that it kept for Python would
-/// fail the reference count check of `encode_and_drop`.
+/// returns, and a frame class holds no copy of it. The heap count of the
+/// test thread (`test_allocator`) stays within `ENCODER_HELD_BOUND_BYTES`
+/// when a frame with a `PAYLOAD_CHARS` character envelope is built (the
+/// frame holds the Python `str`, not a copy), and after `PAYLOAD_ENCODES`
+/// encodes of such a frame, each dropped after its encode. A buffer, a
+/// frame or a payload that the encode path kept after its return would stay
+/// in that count; bytes that it kept for Python would fail the reference
+/// count check of `encode_and_drop`.
 #[cfg(not(target_env = "musl"))]
 #[test]
 fn the_child_frame_encoder_keeps_no_payload_once_it_returns() {
@@ -1128,9 +1129,10 @@ fn the_child_frame_encoder_keeps_no_payload_once_it_returns() {
         let frame = result_frame.call1((PAYLOAD_CHARS,))?;
         let held_by_frame = held_bytes_of_this_thread() - before_frame;
         assert!(
-            held_by_frame >= payload_bytes - ENCODER_HELD_BOUND_BYTES,
-            "a frame class holds its envelope on the Rust heap, but the count of \
-             the thread rose by {held_by_frame} bytes for a {PAYLOAD_CHARS} byte envelope"
+            held_by_frame <= ENCODER_HELD_BOUND_BYTES,
+            "a frame class holds the `str` of its envelope and copies nothing, but the \
+             count of the thread rose by {held_by_frame} bytes for a {payload_bytes} \
+             byte envelope; the bound is {ENCODER_HELD_BOUND_BYTES} bytes"
         );
         drop(frame);
 
@@ -1152,4 +1154,192 @@ fn the_child_frame_encoder_keeps_no_payload_once_it_returns() {
         Ok::<(), PyErr>(())
     })
     .expect("the frames build and encode");
+}
+
+/// The result frame and the channel of the write tests: `channel` is a
+/// socket pair, `result_frame(chars)` a result frame with an envelope of
+/// `chars` characters, `read_all(peer, count)` reads `count` bytes from the
+/// peer on a thread of its own, so a write that fills the socket buffer
+/// goes on.
+const WRITE_TEST_HELPERS: &str = "import socket, threading
+task_id = uuid.UUID('0190f2d8-7c1e-7a3b-9f00-000000000001')
+started_at = datetime.datetime(2026, 11, 17, 10, 0, 1, tzinfo=datetime.UTC)
+
+def result_frame(chars, char='x'):
+    return core.SharedResultFrame(
+        dispatch=3,
+        task_id=task_id,
+        end=core.TaskResult(envelope=char * chars),
+        started_at=started_at,
+        rss_mb=12.0,
+        child='SERVES_ON',
+    )
+
+def read_all(peer, count):
+    received = []
+    def read():
+        left = count
+        while left:
+            part = peer.recv(min(left, 1 << 20))
+            if not part:
+                break
+            received.append(part)
+            left -= len(part)
+    thread = threading.Thread(target=read)
+    thread.start()
+    return thread, received
+";
+
+/// `body` after `WRITE_TEST_HELPERS`.
+fn with_write_helpers(body: &str) -> CString {
+    CString::new(format!("{WRITE_TEST_HELPERS}{body}")).expect("the test code holds no NUL")
+}
+
+/// `write_child_frame` puts the bytes of `encode_child_frame` on the
+/// channel, for a frame whose body is larger than the socket buffer and for
+/// a frame with no body.
+#[test]
+fn write_child_frame_writes_the_bytes_that_encode_child_frame_gives() {
+    Python::initialize();
+    Python::attach(|py| {
+        run_python(
+            py,
+            &with_write_helpers(
+                "for chars in (0, 1, 3 * 1024 * 1024):
+    frame = result_frame(chars)
+    expected = core.encode_child_frame(frame)
+    here, there = socket.socketpair()
+    thread, received = read_all(there, len(expected))
+    outcome = core.write_child_frame(here.fileno(), frame)
+    thread.join()
+    assert outcome == 'WRITTEN', outcome
+    assert b''.join(received) == expected, chars
+    here.close()
+    there.close()
+ready = core.ReadyFrame(pid=4321, rss_mb=25.0)
+here, there = socket.socketpair()
+assert core.write_child_frame(here.fileno(), ready) == 'WRITTEN'
+assert there.recv(4096) == core.encode_child_frame(ready)
+",
+            ),
+            &[],
+        )
+        .map(drop)
+    })
+    .expect("every frame arrives as encoded");
+}
+
+/// A channel whose other end is closed gives `'PARENT_GONE'`, and a
+/// negative descriptor number raises `ValueError`.
+#[test]
+fn write_child_frame_reports_a_closed_channel_and_refuses_a_negative_descriptor() {
+    Python::initialize();
+    Python::attach(|py| {
+        run_python(
+            py,
+            &with_write_helpers(
+                "here, there = socket.socketpair()
+there.close()
+frame = result_frame(1024)
+assert core.write_child_frame(here.fileno(), frame) == 'PARENT_GONE'
+try:
+    core.write_child_frame(-1, frame)
+except ValueError as refused:
+    assert 'fd must be' in str(refused), refused
+else:
+    raise AssertionError('a negative descriptor must raise ValueError')
+",
+            ),
+            &[],
+        )
+        .map(drop)
+    })
+    .expect("the closed channel and the bad descriptor are reported");
+}
+
+/// A result text with characters of one, two, three and four UTF-8 bytes,
+/// and with a NUL, is written byte for byte as `encode_child_frame` gives it.
+/// A text with a lone surrogate cannot be framed: the frame raises
+/// `UnicodeEncodeError` where it is built.
+#[test]
+fn write_child_frame_writes_a_text_that_is_not_ascii_byte_for_byte() {
+    Python::initialize();
+    Python::attach(|py| {
+        run_python(
+            py,
+            &with_write_helpers(
+                "for char in ('\\u00e9', '\\u20ac', '\\U0001F600', '\\x00'):
+    frame = result_frame(1024 * 1024, char)
+    expected = core.encode_child_frame(frame)
+    here, there = socket.socketpair()
+    thread, received = read_all(there, len(expected))
+    outcome = core.write_child_frame(here.fileno(), frame)
+    thread.join()
+    assert outcome == 'WRITTEN', (char, outcome)
+    assert b''.join(received) == expected, char
+    here.close()
+    there.close()
+try:
+    result_frame(4, '\\ud800')
+except UnicodeEncodeError:
+    pass
+else:
+    raise AssertionError('a lone surrogate must not frame')
+",
+            ),
+            &[],
+        )
+        .map(drop)
+    })
+    .expect("every text arrives as encoded");
+}
+
+/// A descriptor that is not blocking, with a frame larger than the buffer
+/// of the socket and nobody reading, gives `'CHANNEL_NOT_BLOCKING'`: it is
+/// not `'PARENT_GONE'`.
+#[test]
+fn write_child_frame_reports_a_channel_that_is_not_blocking() {
+    Python::initialize();
+    Python::attach(|py| {
+        run_python(
+            py,
+            &with_write_helpers(
+                "here, there = socket.socketpair()
+here.setblocking(False)
+outcome = core.write_child_frame(here.fileno(), result_frame(8 * 1024 * 1024))
+assert outcome == 'CHANNEL_NOT_BLOCKING', outcome
+",
+            ),
+            &[],
+        )
+        .map(drop)
+    })
+    .expect("a descriptor that is not blocking is named");
+}
+
+/// A write that fails for a reason other than a closed channel (here
+/// `EBADF`, a descriptor open for reading only) gives `FrameWriteFailed`
+/// with its `errno`.
+#[test]
+fn write_child_frame_reports_the_errno_of_any_other_failed_write() {
+    Python::initialize();
+    Python::attach(|py| {
+        run_python(
+            py,
+            &with_write_helpers(
+                "import errno, os
+fd = os.open('/dev/null', os.O_RDONLY)
+try:
+    outcome = core.write_child_frame(fd, result_frame(16))
+finally:
+    os.close(fd)
+assert isinstance(outcome, core.FrameWriteFailed), outcome
+assert outcome.errno == errno.EBADF, outcome.errno
+",
+            ),
+            &[],
+        )
+        .map(drop)
+    })
+    .expect("the errno of the failed write is reported");
 }

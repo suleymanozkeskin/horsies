@@ -36,7 +36,7 @@
 //!   flag: `exec`, and the start answers why.
 
 use std::fmt;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
@@ -884,8 +884,7 @@ fn send_init(socket: &mut UnixStream, init: &InitFrame) -> io::Result<()> {
     let frame = ParentFrame::Init(init.clone());
     let encoded = encode_parent_frame(&frame)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
-    socket.write_all(encoded.head())?;
-    socket.write_all(encoded.body())
+    encoded.write_to(socket)
 }
 
 /// Whether this host can run the preload path: Linux, a pidfd, and the

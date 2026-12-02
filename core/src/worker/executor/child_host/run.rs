@@ -7,7 +7,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use serde_json::value::RawValue;
 use tracing::instrument::Instrumented;
 use tracing::Instrument;
 use uuid::Uuid;
@@ -17,6 +16,7 @@ use super::host::ChildApp;
 use super::host_core::CORE_STOPPED_FLUSH_BOUND;
 use super::link::{Flushed, FrameWriter};
 use super::panic::{catch_body_panic, panic_error, CatchPanic};
+use super::result_blocks::{ResultBlocks, ResultOverBound};
 use super::role::as_blocking_body;
 use super::run_lease::HeldRuns;
 use super::run_work::{in_blocking_run, RunCancelSignal};
@@ -557,51 +557,60 @@ fn exceeds_body_bound(bytes: usize) -> bool {
 }
 
 /// The end of a run whose result is above the bound of a frame body:
-/// `WORKER_SERIALIZATION_ERROR`. `data` holds `result_bytes_above`, the bound
-/// that the result is above: a lower bound of its size, not its size. Pure.
-fn result_over_bound_end() -> RunEnd {
+/// `WORKER_SERIALIZATION_ERROR`. `data` holds the `task_name` and
+/// `result_bytes_above`, the bound that the result is above: a lower bound of
+/// its size, not its size. Pure.
+fn result_over_bound_end(task_name: &str, over: ResultOverBound) -> RunEnd {
     let mut error = TaskError::built_in(
         OperationalCode::WorkerSerializationError,
         format!("the result is above the {MAX_BODY_BYTES} byte bound of a frame body"),
     );
-    error.data = Some(JsonText::of_engine_value(
-        &serde_json::json!({ "result_bytes_above": MAX_BODY_BYTES }),
-    ));
+    error.data = Some(JsonText::of_engine_value(&serde_json::json!({
+        "task_name": task_name,
+        "result_bytes_above": over.bytes_above,
+    })));
     error_envelope(error)
 }
 
-/// The end of a body's result: the envelope. An ok value that is not JSON
-/// is `WORKER_SERIALIZATION_ERROR` (the child checks its own result before
-/// it sends it). A result, or an envelope, above the frame body bound is
-/// `WORKER_SERIALIZATION_ERROR` with `result_bytes_above` in its data: an ok
-/// value above the bound is refused before it is read.
-pub(super) fn result_end(result: TaskResult<Vec<u8>>) -> RunEnd {
-    match &result {
-        TaskResult::Ok(bytes) if exceeds_body_bound(bytes.len()) => return result_over_bound_end(),
-        TaskResult::Ok(_) | TaskResult::Err(_) => {}
+/// The end of a body's ok value: the envelope in blocks. A value that is not
+/// JSON is `WORKER_SERIALIZATION_ERROR`; one above the bound of a frame body
+/// is `WORKER_SERIALIZATION_ERROR` with the bound, and is refused before it
+/// is read.
+fn ok_value_end(task_name: &str, output: ResultBlocks) -> RunEnd {
+    if let Err(over) = output.refuse_above_bound() {
+        return result_over_bound_end(task_name, over);
     }
+    match output.check_json() {
+        Ok(()) => RunEnd::Result(ResultEnvelopeText::held(Arc::new(
+            output.into_ok_envelope(),
+        ))),
+        Err(error) => error_envelope(TaskError::built_in(
+            OperationalCode::WorkerSerializationError,
+            format!("failed to parse task result JSON: {error}"),
+        )),
+    }
+}
+
+/// The end of a body's result of task `task_name`: the envelope. An ok value
+/// that is not JSON is `WORKER_SERIALIZATION_ERROR` (the child checks its own
+/// result before it sends it). A result, or an envelope, above the frame body
+/// bound is `WORKER_SERIALIZATION_ERROR` with `task_name` and
+/// `result_bytes_above` in its data: an ok value above the bound is refused
+/// before it is read. An ok value is not copied: the envelope holds the
+/// bytes that the body returned as blocks.
+pub(super) fn result_end(task_name: &str, result: TaskResult<Vec<u8>>) -> RunEnd {
     let end = match result {
-        TaskResult::Ok(bytes) => match serde_json::from_slice::<&RawValue>(&bytes) {
-            Ok(raw) => match serde_json::to_string(&TaskResult::Ok(raw)) {
-                Ok(text) => RunEnd::Result(ResultEnvelopeText::new(text)),
-                Err(error) => error_envelope(TaskError::built_in(
-                    OperationalCode::WorkerSerializationError,
-                    format!("failed to encode the result envelope: {error}"),
-                )),
-            },
-            Err(error) => error_envelope(TaskError::built_in(
-                OperationalCode::WorkerSerializationError,
-                format!("failed to parse task result JSON: {error}"),
-            )),
-        },
+        TaskResult::Ok(bytes) => ok_value_end(task_name, ResultBlocks::from_vec(bytes)),
         TaskResult::Err(error) => error_envelope(error),
     };
     let envelope_bytes = match &end {
-        RunEnd::Result(envelope) => Some(envelope.as_str().len()),
+        RunEnd::Result(envelope) => Some(envelope.byte_len()),
         RunEnd::StoppedBeforeRunning(_) | RunEnd::WorkerFailure(_) => None,
     };
     match envelope_bytes {
-        Some(bytes) if exceeds_body_bound(bytes) => result_over_bound_end(),
+        Some(bytes) if exceeds_body_bound(bytes) => {
+            result_over_bound_end(task_name, ResultOverBound::OF_FRAME_BODY)
+        }
         Some(_) | None => end,
     }
 }

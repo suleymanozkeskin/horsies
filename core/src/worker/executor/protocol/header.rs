@@ -1,8 +1,12 @@
 //! The frame header and the encoded form of a frame.
 
+use std::io::{self, IoSlice, Write};
+
 use serde::Serialize;
 
 use crate::core::codec::to_json_bytes;
+
+use super::values::ResultEnvelopeText;
 
 /// The header: the metadata length (`u32`) and the body length (`u64`),
 /// big-endian (Python `struct.Struct('>IQ')`).
@@ -79,12 +83,91 @@ pub enum FrameEncodeError {
     BodyOverBound { bytes: usize },
 }
 
+/// The body of a frame, borrowed from where it lives. A body is one slice
+/// of bytes, or the blocks of a result envelope; no body is copied into a
+/// buffer of its own.
+#[derive(Debug, Clone, Copy)]
+pub enum FrameBody<'body> {
+    Bytes(&'body [u8]),
+    Envelope(&'body ResultEnvelopeText),
+}
+
+impl<'body> From<&'body [u8]> for FrameBody<'body> {
+    fn from(bytes: &'body [u8]) -> Self {
+        Self::Bytes(bytes)
+    }
+}
+
+impl<'body> From<&'body ResultEnvelopeText> for FrameBody<'body> {
+    fn from(envelope: &'body ResultEnvelopeText) -> Self {
+        Self::Envelope(envelope)
+    }
+}
+
+/// The slices of a frame body, in order. A body of no byte gives none.
+pub struct BodySlices<'body> {
+    body: FrameBody<'body>,
+    next: usize,
+}
+
+impl<'body> Iterator for BodySlices<'body> {
+    type Item = &'body [u8];
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            let slice = match self.body {
+                FrameBody::Bytes(bytes) => (self.next == 0).then_some(bytes),
+                FrameBody::Envelope(envelope) => envelope.block(self.next),
+            }?;
+            self.next += 1;
+            if !slice.is_empty() {
+                return Some(slice);
+            }
+        }
+    }
+}
+
+impl<'body> FrameBody<'body> {
+    /// The length of the body in bytes.
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Bytes(bytes) => bytes.len(),
+            Self::Envelope(envelope) => envelope.byte_len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The slices of the body, in order.
+    pub fn slices(&self) -> BodySlices<'body> {
+        BodySlices {
+            body: *self,
+            next: 0,
+        }
+    }
+}
+
+impl PartialEq for FrameBody<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.len() == other.len()
+            && self
+                .slices()
+                .flatten()
+                .zip(other.slices().flatten())
+                .all(|(left, right)| left == right)
+    }
+}
+
+impl Eq for FrameBody<'_> {}
+
 /// The header and the metadata of a frame, and its body apart from them, so
 /// a large body is not copied.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EncodedFrame<'body> {
     head: Vec<u8>,
-    body: &'body [u8],
+    body: FrameBody<'body>,
 }
 
 impl<'body> EncodedFrame<'body> {
@@ -93,17 +176,49 @@ impl<'body> EncodedFrame<'body> {
         &self.head
     }
 
-    /// The body.
-    pub fn body(&self) -> &'body [u8] {
-        self.body
+    /// The length of the body in bytes.
+    pub fn body_len(&self) -> usize {
+        self.body.len()
+    }
+
+    /// The slices of the body, in order.
+    pub fn body_slices(&self) -> BodySlices<'body> {
+        self.body.slices()
     }
 
     /// The whole frame in one buffer: a copy of the body.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(self.head.len() + self.body.len());
         bytes.extend_from_slice(&self.head);
-        bytes.extend_from_slice(self.body);
+        for slice in self.body.slices() {
+            bytes.extend_from_slice(slice);
+        }
         bytes
+    }
+
+    /// Write the head and then every slice of the body to `sink`, with
+    /// vectored writes: a frame goes out in as few writes as the sink takes,
+    /// and no byte of the body is copied. A partial write continues where it
+    /// stopped. Bounded by the byte count of the frame: each pass writes at
+    /// least one byte or ends.
+    ///
+    /// Errors are those of the sink; a sink that takes no byte gives
+    /// `WriteZero`. After an error, part of the frame may have been written.
+    pub fn write_to(&self, mut sink: impl Write) -> io::Result<()> {
+        let mut parts: Vec<IoSlice<'_>> = Vec::with_capacity(1 + self.body.slices().count());
+        parts.push(IoSlice::new(&self.head));
+        parts.extend(self.body.slices().map(IoSlice::new));
+        let mut remaining: &mut [IoSlice<'_>] = &mut parts;
+        IoSlice::advance_slices(&mut remaining, 0);
+        while !remaining.is_empty() {
+            match sink.write_vectored(remaining) {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(written) => IoSlice::advance_slices(&mut remaining, written),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
     }
 }
 
@@ -114,8 +229,9 @@ impl<'body> EncodedFrame<'body> {
 /// defect of this module and panics with its cause.
 pub(super) fn pack<'body, M: Serialize>(
     meta: &M,
-    body: &'body [u8],
+    body: impl Into<FrameBody<'body>>,
 ) -> Result<EncodedFrame<'body>, FrameEncodeError> {
+    let body: FrameBody<'body> = body.into();
     let meta_bytes = to_json_bytes(meta)
         .expect("frame metadata holds only JSON-native values, so its encoding cannot fail");
     let meta_len = match u32::try_from(meta_bytes.len()) {

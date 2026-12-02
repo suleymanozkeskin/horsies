@@ -31,6 +31,7 @@ from typing import Any, Final, Literal, NoReturn, assert_never
 import pytest
 
 from horsies import _core as core
+from horsies.core.codec.excluded_spans import ExcludedSpans
 from horsies.core.models.tasks import MIN_CANCEL_GRACE_MS, MIN_TASK_TIMEOUT_MS
 from horsies.core.telemetry.attempt_span import (
     BodyEndOrder,
@@ -39,7 +40,8 @@ from horsies.core.telemetry.attempt_span import (
     ParentStopFirst,
 )
 from horsies.core.types.result import Ok, Result
-from horsies.core.worker import child_main, run_mark, shared_child
+from horsies.core.worker import child_main, loop_watchdog, run_mark, shared_child
+from horsies.core.worker.loop_watchdog import LoopWatchdog
 from horsies.core.worker.child_main import end_shared_child_after_frame
 from horsies.core.worker.child_inbox import ParentFrameInbox
 from horsies.core.worker.child_frames import (
@@ -181,6 +183,7 @@ class _ScriptedSeats:
         frame: core.SharedRunFrame,
         body_end: Callable[[], BodyEndOrder],
         cancel: RunCancel,
+        spans: ExcludedSpans,
     ) -> SeatReturn:
         """A task named in ``starts`` awaits that start write first. The
         body begins with ``cancel`` as the real runner does, and a cancel
@@ -2442,7 +2445,7 @@ class TestAWrittenResultIsFreed:
         with a result of ``RESULT_CHARS`` characters. Each end takes the
         real way to the parent: ``SeatLoop._send_end`` queues it on a
         ``FrameWriter``, whose thread bounds the result and writes it with
-        ``_send_child_frame`` (the core encodes it) to a socket pair. A
+        ``write_child_frame`` (the core encodes it) to a socket pair. A
         thread of the test reads the parent end and counts the frames.
 
         A small run comes first, so the one-time allocations of the path
@@ -2464,7 +2467,7 @@ class TestAWrittenResultIsFreed:
         parent_end, child_end = socket.socketpair()
         reader = _ParentReader(parent_end)
         writer = FrameWriter(
-            functools.partial(child_main._send_child_frame, child_end),
+            functools.partial(child_main.write_child_frame, child_end),
             capacity=FRAMES_PER_SEAT + FRAMES_PER_CHILD,
         )
         readings: list[int] = []
@@ -2512,6 +2515,108 @@ class TestAWrittenResultIsFreed:
         assert reader.broken == []
         assert exits == []
         assert seats.started == list(range(1, RESULTS_AT_SECOND_READING + 2))
+
+
+BLOCKING_RESULTS: Final = 3
+"""The runs of the test of the watched loop, each with a large result."""
+
+BLOCK_BEYOND_SAMPLE_S: Final = 0.5
+"""How long a run of that test holds the loop: past the point at which the
+watchdog samples the task that runs (``CULPRIT_SAMPLE_AFTER_MS``), far below
+the block limit."""
+
+
+class TestAResultIsFreedAfterTheLoopWasWatched:
+    """The loop watchdog keeps no reference to a task that it sampled."""
+
+    def test_a_run_that_held_the_loop_past_the_sample_point_leaves_no_copy(
+        self,
+        exits: list[tuple[str, int]],
+    ) -> None:
+        """Each of ``BLOCKING_RESULTS`` runs holds the loop for
+        ``BLOCK_BEYOND_SAMPLE_S`` and returns a result of ``RESULT_CHARS``
+        characters, with a started watchdog on the loop. The watchdog samples
+        the task of each run. Once the frame of a result is read, the traced
+        bytes come back within ``HELD_BOUND_BYTES`` of the reading before the
+        first large run, with no ``gc.collect()``: a finished task that the
+        watchdog kept would hold its result until the next block."""
+        assert BLOCK_BEYOND_SAMPLE_S * 1000 > loop_watchdog.CULPRIT_SAMPLE_AFTER_MS
+        assert BLOCK_BEYOND_SAMPLE_S * 1000 < loop_watchdog.LOOP_BLOCK_LIMIT_MS
+
+        async def blocking_large_result() -> str:
+            time.sleep(BLOCK_BEYOND_SAMPLE_S)
+            return 'x' * RESULT_CHARS
+
+        async def small_result() -> str:
+            return 'small'
+
+        seats = _ScriptedSeats(
+            {'large': blocking_large_result, 'small': small_result},
+        )
+        inbox = ParentFrameInbox()
+        parent_end, child_end = socket.socketpair()
+        reader = _ParentReader(parent_end)
+        writer = FrameWriter(
+            functools.partial(child_main.write_child_frame, child_end),
+            capacity=FRAMES_PER_SEAT + FRAMES_PER_CHILD,
+        )
+        readings: list[int] = []
+        reports: list[ChildFrame] = []
+
+        def end_child(message: str) -> NoReturn:
+            raise AssertionError(message)
+
+        async def scenario() -> None:
+            watchdog = LoopWatchdog(
+                asyncio.get_running_loop(),
+                reports.append,
+                end_child=end_child,
+            )
+            assert watchdog.start().is_ok()
+            seat_loop = SeatLoop(
+                1, EXECUTOR_THREADS, writer, _rss, CountedRuns(), watchdog,
+            )
+            seat_loop.install_marks()
+            serving = asyncio.ensure_future(seat_loop.serve(inbox, seats))
+            inbox.put(_frame(1, 'small'))
+            await _until_result_frames(reader, 1)
+            gc.disable()
+            baseline = tracemalloc.get_traced_memory()[0]
+            for written in range(1, BLOCKING_RESULTS + 1):
+                inbox.put(_frame(1 + written, 'large'))
+                await _until_result_frames(reader, 1 + written)
+                readings.append(await _held_once_written(baseline))
+            inbox.put(stop_frame())
+            await asyncio.wait_for(serving, RUN_TIMEOUT_S)
+            watchdog.stop()
+
+        tracing = tracemalloc.is_tracing()
+        collecting = gc.isenabled()
+        if not tracing:
+            tracemalloc.start()
+        try:
+            assert writer.start().is_ok()
+            reader.start()
+            try:
+                asyncio.run(scenario())
+            finally:
+                try:
+                    writer.close(RUN_TIMEOUT_S)
+                    child_end.shutdown(socket.SHUT_WR)
+                    reader.join(RUN_TIMEOUT_S)
+                finally:
+                    parent_end.close()
+                    child_end.close()
+        finally:
+            if collecting:
+                gc.enable()
+            if not tracing:
+                tracemalloc.stop()
+
+        assert len(readings) == BLOCKING_RESULTS, readings
+        assert reader.broken == []
+        assert exits == []
+        assert reports == []
 
 
 class TestARunFrameIsFreedOnceTaken:

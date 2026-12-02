@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from typing import Final, assert_never
 
 from horsies.core.worker.run_return import (
+    EncodedText,
     CoreStoppedBeforeStart,
     NotInWorkflow,
     ResultEnvelope,
@@ -41,12 +42,23 @@ type WireResult = tuple[bool, str, str | None]
 envelope, and the reason of a stop."""
 
 
+def text_of_envelope(text: str | EncodedText) -> str:
+    """The text of an envelope that the core holds in blocks, or as it is."""
+    match text:
+        case str():
+            return text
+        case EncodedText():
+            return text.decoded_text()
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 def envelope_of(returned: RunReturn) -> str:
     """The result envelope of a run that set its row RUNNING. A stop before
     running fails the test."""
     match returned:
         case SetRunning(result=ResultEnvelope(text=text)):
-            return text
+            return text_of_envelope(text)
         case StoppedBeforeRunning(reason=reason):
             raise AssertionError(f'the run stopped before running: {reason}')
         case CoreStoppedBeforeStart(stopped=stopped):
@@ -96,7 +108,7 @@ def wire_of(returned: RunReturn) -> WireResult:
     ``(False, '', reason)`` for a stop before it."""
     match returned:
         case SetRunning(result=ResultEnvelope(text=text)):
-            return (True, text, None)
+            return (True, text_of_envelope(text), None)
         case StoppedBeforeRunning(reason=reason):
             return (False, '', _version_one_reason(reason))
         case CoreStoppedBeforeStart():

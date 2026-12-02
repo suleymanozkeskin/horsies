@@ -41,6 +41,7 @@ mod catalog_errors;
 mod child_handle;
 mod child_spec;
 mod core_failures;
+mod encode;
 mod errors;
 mod fleet_metrics;
 mod frames;
@@ -590,6 +591,7 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<RetriedUpTo>()?;
     module.add_class::<AttemptCount>()?;
     frames::add_frames(module)?;
+    encode::add_encode(module)?;
     errors::add_errors(module)?;
     core_failures::add_failure_classes(module)?;
     Ok(())

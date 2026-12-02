@@ -196,36 +196,38 @@ async fn a_control_frame_of_a_run_with_a_frame_in_write_follows_the_body_lane() 
     assert_eq!(queued.take().await, ChildFrame::CancelFired(run(1)));
 }
 
-/// The writer is held in a large frame of seat 1. Seats 2 to 16 set progress
-/// entries, more often than the bound of the lanes allows frames, and queue
-/// control frames: every send returns at once and nothing is lost. When the
-/// frame ends, the progress entries and the control frames are written
-/// before the next frame of the body lane.
+/// The writer is held in a large frame of seat 1. Seats 9 to 16 set progress
+/// entries, more often than the bound of the lanes allows frames, and seats
+/// 2 to 8 queue control frames: every send returns at once and nothing is
+/// lost. When the frame ends, the progress entries and the control frames are
+/// written before the next frame of the body lane. (A frame of a run removes
+/// the progress entry of that run, so the two groups of seats are apart.)
 #[tokio::test]
 async fn progress_and_control_frames_are_written_before_the_next_body_frame() {
+    const CONTROL_SEATS: u64 = 8;
     let (writer, mut queued) = FrameWriter::without_thread(SEATS_BOUND);
     writer.send(result_of(1)).await;
     let (_large, held) = queued.take_held().await;
     writer.send(result_of(17)).await;
     for count in 1..=SETS_PER_SEAT {
-        for seat in 2..=SEATS {
+        for seat in (CONTROL_SEATS + 1)..=SEATS {
             assert_eq!(writer.set_progress(progress(seat, count)), ProgressSet::Set);
         }
     }
-    for seat in 2..=SEATS {
+    for seat in 2..=CONTROL_SEATS {
         writer.send(ChildFrame::SecondCancel(run(seat))).await;
     }
     drop(held);
-    // The slot first, one entry for each seat with its last count, in the
-    // order of the dispatch number ...
-    for seat in 2..=SEATS {
+    // The slot first, one entry for each progress seat with its last count,
+    // in the order of the dispatch number ...
+    for seat in (CONTROL_SEATS + 1)..=SEATS {
         assert_eq!(
             queued.take().await,
             ChildFrame::EndProgress(progress(seat, SETS_PER_SEAT))
         );
     }
-    // ... then the control frames of the seats, then the body lane.
-    for seat in 2..=SEATS {
+    // ... then the control frames of the other seats, then the body lane.
+    for seat in 2..=CONTROL_SEATS {
         assert_eq!(queued.take().await, ChildFrame::SecondCancel(run(seat)));
     }
     assert_eq!(queued.take().await, result_of(17));

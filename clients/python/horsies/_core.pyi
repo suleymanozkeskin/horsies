@@ -3711,6 +3711,70 @@ class FrameTooLarge:
 
 
 @final
+class EncodePlan:
+    """The plan of one declared ok type, built by build_encode_plan: what the encoder writes
+    at each position of a result.
+    """
+
+
+@final
+class EncodedText:
+    """The JSON text of a result envelope that the encoder wrote, held in the extension as
+    blocks. Python holds no str of it: the frame writer writes the blocks in order, and nothing
+    joins them.
+    """
+    @property
+    def unit_calls(self) -> int: ...
+    @property
+    def byte_count(self) -> int: ...
+    @property
+    def block_count(self) -> int: ...
+    def decoded_text(self) -> str:
+        """The text as a str: a copy of every block. For tests and logs."""
+
+
+@final
+class WalkRefused:
+    """The encoder did not write the value. The caller refuses the result with the position
+    and the reason; the encoder ran no other path on the value.
+    """
+    @property
+    def reason(self) -> Literal['TOO_DEEP', 'NON_FINITE_FLOAT', 'LONE_SURROGATE', 'RESERVED_KEY', 'INTEGER_DIGITS', 'NOT_JSON_NATIVE', 'MISSING_FIELD', 'CHANGED_WHILE_WALKED', 'NO_CODEC']: ...
+    @property
+    def position(self) -> str: ...
+
+
+@final
+class UnitRaised:
+    """A codec of the plan raised while it ran one position (pydantic, with the checks of the
+    Python codec). error is the exception as it was raised; position is the path to the value,
+    as in WalkRefused.
+    """
+    @property
+    def error(self) -> BaseException: ...
+    @property
+    def position(self) -> str: ...
+
+
+@final
+class ResultOverBound:
+    """The result is over the bound of a frame body. The encoder stopped when it passed the
+    bound, so the size of the whole result is not known.
+    """
+    @property
+    def bytes_above(self) -> int: ...
+
+
+@final
+class FrameWriteFailed:
+    """A write of a child frame that failed with an error of the operating system that no other
+    outcome of write_child_frame names. Part of the frame may have reached the channel.
+    """
+    @property
+    def errno(self) -> int: ...
+
+
+@final
 class ProtocolNumbers:
     """The protocol version, the exit codes of a child, the spawn request byte, and the bounds
     that a child applies before it builds a frame: the names of a report of left work, the
@@ -3793,7 +3857,7 @@ class ChildFrameLink:
 @final
 class TaskResult:
     """The task produced a result envelope: a value or a task error."""
-    def __init__(self, *, envelope: str) -> None: ...
+    def __init__(self, *, envelope: str | EncodedText) -> None: ...
 
 
 @final
@@ -4141,6 +4205,36 @@ def encode_child_frame(frame: ReadyFrame | BootFailedFrame | ResultFrame | BodyR
 
 def encode_preload_frame(frame: PreloadReadyFrame | ChildForkedFrame | ForkFailedFrame | PreloadRefusedFrame) -> bytes:
     """Encode a preload frame: its bytes. Pure."""
+
+
+def write_child_frame(fd: int, frame: ReadyFrame | BootFailedFrame | ResultFrame | BodyReturnedFrame | LeftWorkEndedFrame | LeftWorkStuckFrame | SharedResultFrame | DeadlineFiredFrame | SecondCancelFrame | CancelFiredFrame | RunCancelledFrame | RunStuckFrame | LeftoverCancelFrame | LeftoverStuckFrame | LoopBlockedFrame | HandlerStatsFrame) -> Literal['WRITTEN', 'PARENT_GONE', 'CHANNEL_NOT_BLOCKING'] | FrameWriteFailed | FrameTooLarge:
+    """Write a child frame to the descriptor fd of the channel to the worker parent, with the GIL
+    released: 'WRITTEN'; 'PARENT_GONE' when the worker closed its end (broken pipe, reset
+    connection, zero write); 'CHANNEL_NOT_BLOCKING' when the write found no room, so fd is
+    not blocking (a defect of the caller); FrameWriteFailed with the errno of any other failed
+    write; or FrameTooLarge when the frame is over a bound of the header (nothing is written
+    then). A failed write may have written part of the frame. fd must be an open, blocking
+    descriptor that the caller keeps open; the call never closes it. The text of a result is
+    written from the memory that holds it, with no copy: the blocks of an EncodedText, or the
+    str of the task (an ASCII str is read in place, any other str has one UTF-8 copy that the
+    str keeps). Raises ValueError for a negative fd.
+    """
+
+
+def build_encode_plan(description: list[tuple[str, tuple[object, ...], object | None]], root: int) -> EncodePlan:
+    """Build the plan of a declared ok type from its description: a list of (kind, args,
+    codec) nodes and the index of the root. Raises ValueError for a description that does not
+    fit.
+    """
+
+
+def encode_ok_value(plan: EncodePlan, value: object, spans: object) -> EncodedText | WalkRefused | UnitRaised | ResultOverBound:
+    """Write the result envelope of the ok value by the plan, in one pass: EncodedText,
+    WalkRefused when the value is not written, UnitRaised when a codec of the plan raised, or
+    ResultOverBound when the text passes the bound of a frame body. Raises what a call of the
+    walk itself raises, not what a codec raises. spans is the ExcludedSpans of the run: the walk
+    keeps its span open and shuts it around a codec that can run task code.
+    """
 
 
 def migration_sql_files() -> list[tuple[int, str, str]]:

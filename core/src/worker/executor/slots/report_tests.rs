@@ -258,7 +258,7 @@ fn a_task_error_keeps_its_own_code_payload_and_message() {
     );
 
     assert_eq!(write.error_code.as_deref(), Some("MY_OWN_CODE"));
-    assert_eq!(write.result_json, envelope.as_str());
+    assert_eq!(write.result_json, envelope.to_text());
     assert_eq!(write.failed_reason, None);
     assert_eq!(
         write.attempt,

@@ -14,17 +14,36 @@ that lands in phases 3-6.
 from __future__ import annotations
 
 import dataclasses
+import functools
 import math
 import re
 import types
 from collections import deque
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Any, Final, Literal, Union, assert_never, cast, get_args, get_origin
+from decimal import Decimal
+from typing import (
+    Any,
+    Final,
+    Literal,
+    Union,
+    assert_never,
+    cast,
+    get_args,
+    get_origin,
+    get_type_hints,
+)
 
 from pydantic import BaseModel, TypeAdapter, ValidationError
-from pydantic_core import PydanticSerializationError, to_json
+from pydantic.fields import ComputedFieldInfo
+from pydantic_core import (
+    ErrorDetails,
+    PydanticSerializationError,
+    PydanticUndefined,
+    to_json,
+)
 
+from horsies.core.codec.excluded_spans import NO_EXCLUDED_SPANS, ExcludedSpans
 from horsies.core.codec.json_io import dumps_json
 from horsies.core.codec.json_value import (
     MAX_JSON_DEPTH,
@@ -57,7 +76,9 @@ __all__ = [
     'ReadBackRefusal',
     'ValueValidationError',
     'check_json_value_positions',
+    'computed_field_types',
     'conform_to_target',
+    'dataclass_wire_fields',
     'decode_task_error',
     'decode_task_result',
     'decode_value',
@@ -69,6 +90,7 @@ __all__ = [
     'encode_value',
     'lone_surrogate_text',
     'reportable_error',
+    'runs_user_code',
     'validate_omitted_default',
     'validate_task_result_envelope',
 ]
@@ -158,21 +180,53 @@ limit. `_dump` compares all of each text: any other
 
 _adapter_cache: dict[Any, TypeAdapter[Any]] = {}
 
+MAX_ADAPTER_KEY_DEPTH: Final = 64
+"""The deepest annotation nesting that the adapter cache key records. A deeper
+annotation gets an adapter that is not cached."""
+
+
+def _member_order(annotation: object, depth: int) -> tuple[object, ...] | None:
+    """The members of an annotation in declared order, at every depth.
+
+    Equal unions such as `A | B` and `B | A` have equal hashes, so a key made of
+    the annotation alone gives both the same adapter. The order tells them apart.
+
+    Returns:
+        The nested member tuple, or None when the annotation is nested deeper
+        than `MAX_ADAPTER_KEY_DEPTH`.
+    """
+    if depth > MAX_ADAPTER_KEY_DEPTH:
+        return None
+    members: list[object] = []
+    for member in get_args(annotation):
+        nested = _member_order(member, depth + 1)
+        if nested is None:
+            return None
+        members.append((member, nested))
+    return tuple(members)
+
 
 def _get_adapter(expected_type: TypeAnnotation) -> TypeAdapter[Any]:
     """Look up or construct a `TypeAdapter` for `expected_type`.
 
-    Caches by identity. Unhashable annotations skip the cache.
+    The cache key is the annotation together with the order of its members at
+    every depth, so `A | B` and `B | A` have separate adapters. The cache holds
+    one adapter per declared annotation. An annotation that is not hashable, or
+    nested deeper than `MAX_ADAPTER_KEY_DEPTH`, skips the cache.
     """
+    key = _member_order(expected_type, 0)
+    if key is None:
+        return TypeAdapter(expected_type)
+    cache_key = (expected_type, key)
     try:
-        cached = _adapter_cache.get(expected_type)
+        cached = _adapter_cache.get(cache_key)
         if cached is not None:
             return cached
     except TypeError:
         return TypeAdapter(expected_type)
     adapter: TypeAdapter[Any] = TypeAdapter(expected_type)
     try:
-        _adapter_cache[expected_type] = adapter
+        _adapter_cache[cache_key] = adapter
     except TypeError:
         pass
     return adapter
@@ -251,25 +305,57 @@ def _validated_and_dumped(
     value: object,
     expected_type: TypeAnnotation,
     location: tuple[str, ...],
+    spans: ExcludedSpans = NO_EXCLUDED_SPANS,
 ) -> tuple[object, Json]:
-    """The steps of `encode_value`. Returns the validated value and its wire form."""
-    _apply_json_value_fence(value, expected_type)
+    """The steps of `encode_value`. Returns the validated value and its wire form.
+
+    The validation and the dump can run task code (a validator, a
+    serializer). The fence and the scans are walks of horsies: they run
+    inside `spans.excluded()`, so the loop watchdog of a shared async child
+    does not charge them to the task."""
+    with spans.excluded():
+        _apply_json_value_fence(value, expected_type)
     adapter = _get_adapter(expected_type)
     validated = _validate_input(adapter, value, location)
     dumped_json = cast(Json, _dump(adapter, validated, 'json', location))
-    if _scan_wire_json(dumped_json, location):
-        _ = _scan_wire_json(
-            _dump(adapter, validated, 'python', location), location,
-        )
-    if _is_task_error_type(expected_type):
-        # TaskError's own `code` field legitimately emits
-        # `{"__builtin_task_code__": "..."}` for built-in codes.
-        # Path-aware allowance: scan only the user-controlled fields
-        # (`data`, `exception`, `message`) and skip `code`.
-        _scan_task_error_user_fields(dumped_json)
-    else:
-        _scan_reserved_keys(dumped_json)
+    _scan_dumped_wire(adapter, validated, dumped_json, expected_type, location, spans)
     return validated, dumped_json
+
+
+def _scan_dumped_wire(
+    adapter: TypeAdapter[Any],
+    validated: object,
+    dumped_json: Json,
+    expected_type: TypeAnnotation,
+    location: tuple[str, ...],
+    spans: ExcludedSpans,
+) -> None:
+    """The scans of the wire form of a value: no non-finite float and no lone
+    surrogate (`_scan_wire_json`), and no reserved key. A second dump (mode
+    'python') runs only when a key holds U+FFFD, as `encode_value` says.
+
+    Each scan runs inside `spans.excluded()`. The second dump can run task
+    code (a serializer), so it runs outside a span.
+
+    Raises:
+        StrictJsonError: as `encode_value`.
+        ValueValidationError: when the second dump fails, as `encode_value`.
+    """
+    with spans.excluded():
+        key_holds_replacement = _scan_wire_json(dumped_json, location)
+    if key_holds_replacement:
+        dumped_python = _dump(adapter, validated, 'python', location)
+        with spans.excluded():
+            _ = _scan_wire_json(dumped_python, location)
+    with spans.excluded():
+        if _is_task_error_type(expected_type):
+            # TaskError's own `code` field legitimately emits
+            # `{"__builtin_task_code__": "..."}` for built-in codes.
+            # Path-aware allowance: scan only the user-controlled fields
+            # (`data`, `exception`, `message`) and skip `code`.
+            _scan_task_error_user_fields(dumped_json)
+        else:
+            _scan_reserved_keys(dumped_json)
 
 
 @dataclass(frozen=True, slots=True)
@@ -318,6 +404,7 @@ def encode_and_read_back(
     expected_type: TypeAnnotation,
     *,
     location: tuple[str, ...] = (),
+    spans: ExcludedSpans = NO_EXCLUDED_SPANS,
 ) -> Result[ReadBack, ReadBackRefusal]:
     """Encode a value and prove that a reader gets it back.
 
@@ -329,17 +416,21 @@ def encode_and_read_back(
         value: The value at a boundary.
         expected_type: The declared type.
         location: Written in front of each failing location in the refusal text.
+        spans: The brackets of the work of horsies that no task code runs in
+            (`_validated_and_dumped`, `decode_value`).
 
     Returns:
         Ok with both forms, or Err with the refusal. The text holds no input
         value.
     """
     try:
-        validated, encoded = _validated_and_dumped(value, expected_type, location)
+        validated, encoded = _validated_and_dumped(
+            value, expected_type, location, spans,
+        )
     except (StrictJsonError, ValueValidationError) as refusal:
         return Err(EncodeRefused(refusal))
     try:
-        decoded = decode_value(encoded, expected_type, location=location)
+        decoded = decode_value(encoded, expected_type, location=location, spans=spans)
     except (StrictJsonError, ValueValidationError) as refusal:
         return Err(ReadBackRefused(refusal))
     if _holds_record(expected_type):
@@ -354,6 +445,7 @@ def encode_or_raise_on_refusal(
     expected_type: TypeAnnotation,
     *,
     location: tuple[str, ...] = (),
+    spans: ExcludedSpans = NO_EXCLUDED_SPANS,
 ) -> Json:
     """`encode_and_read_back` for a caller that catches the codec errors.
 
@@ -362,7 +454,7 @@ def encode_or_raise_on_refusal(
         ValueValidationError: as `encode_value`, or when a reader cannot get the
             value back.
     """
-    match encode_and_read_back(value, expected_type, location=location):
+    match encode_and_read_back(value, expected_type, location=location, spans=spans):
         case Ok(ok_value=read_back):
             return read_back.encoded
         case Err(err_value=refusal):
@@ -432,6 +524,120 @@ def _schema_holds_record(expected_type: TypeAnnotation) -> bool:
     return False
 
 
+_runs_user_code_cache: dict[Any, bool] = {}
+
+LIBRARY_ONLY_SCHEMA_TYPES: Final = frozenset({
+    'none',
+    'bool',
+    'int',
+    'float',
+    'str',
+    'bytes',
+    'decimal',
+    'date',
+    'datetime',
+    'time',
+    'timedelta',
+    'uuid',
+    'url',
+    'multi-host-url',
+    'list',
+    'tuple',
+    'set',
+    'frozenset',
+    'dict',
+    'literal',
+    'nullable',
+    'union',
+    'tagged-union',
+    'definitions',
+    'definition-ref',
+    'model',
+    'model-fields',
+    'model-field',
+    'dataclass',
+    'dataclass-args',
+    'dataclass-field',
+    'default',
+})
+"""The node types of a core schema whose validation and dump run no task
+code. This is an allow list on purpose: a node type that is not on it (a
+function node, `any`, `is-instance`, `custom-error`, `chain`, an enum, which
+can define `_missing_`, a type that pydantic adds later) counts as task
+code, so a new type costs only the exclusion of its time, never a missed
+validator."""
+
+USER_CODE_NODE_KEYS: Final = frozenset({
+    'serialization',
+    'computed_fields',
+    'post_init',
+    'custom_init',
+    'default_factory',
+})
+"""A node with one of these keys set (`serialization`: a serializer of a field or
+a type; `post_init`, `custom_init`: a hook of the class; `default_factory`)
+runs task code, whatever its type."""
+
+
+def runs_user_code(expected_type: TypeAnnotation) -> bool:
+    """Whether the validation or the dump of a value of this type can run
+    task code: a validator or a serializer, a computed field, a hook of a
+    class, a default factory, or a node type that the library does not know.
+
+    Fails closed: it reads the core schema, and anything that is not on
+    `LIBRARY_ONLY_SCHEMA_TYPES` with no key of `USER_CODE_NODE_KEYS` set
+    counts as task code. A caller uses it to charge the time of the
+    validation to the task only when the task can have caused it. It reads
+    the core schema once per type.
+    """
+    try:
+        cached = _runs_user_code_cache.get(expected_type)
+    except TypeError:
+        return _schema_runs_user_code(expected_type)
+    if cached is None:
+        cached = _schema_runs_user_code(expected_type)
+        _runs_user_code_cache[expected_type] = cached
+    return cached
+
+
+def _node_runs_user_code(node: dict[str, object]) -> bool:
+    """Whether one schema node, a dict with a `type` text, runs task code."""
+    node_type = node['type']
+    if node_type not in LIBRARY_ONLY_SCHEMA_TYPES:
+        return True
+    if any(node.get(key) for key in USER_CODE_NODE_KEYS):
+        return True
+    return node_type == 'tagged-union' and not isinstance(
+        node.get('discriminator'), (str, list),
+    )
+
+
+def _schema_runs_user_code(expected_type: TypeAnnotation) -> bool:
+    """`runs_user_code` for one type, from its core schema."""
+    schema: object = _get_adapter(expected_type).core_schema
+    seen: set[int] = set()
+    stack: list[object] = [schema]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, (list, tuple)):
+            stack.extend(cast('list[object]', item))
+            continue
+        if not isinstance(item, dict):
+            continue
+        node = cast('dict[str, object]', item)
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        if isinstance(node.get('type'), str) and _node_runs_user_code(node):
+            return True
+        stack.extend(
+            value
+            for key, value in node.items()
+            if key not in SCHEMA_VALUE_KEYS
+        )
+    return False
+
+
 def _is_record(value: object) -> bool:
     return isinstance(value, BaseModel) or (
         dataclasses.is_dataclass(value) and not isinstance(value, type)
@@ -448,13 +654,25 @@ def _field_names(record: object) -> set[str]:
     }
 
 
-def _lost_field(held: object, read: object, depth: int) -> str | None:
+def _lost_field(
+    held: object,
+    read: object,
+    depth: int,
+    *,
+    compared_field: str | None = None,
+) -> str | None:
     """Walk a value and its read-back together. Return what the read-back lost.
 
     The read-back holds the declared class at every position, so this reads no
     annotation, and unions, generics and deep trees need no code. A model also
     finds a field that did not come from the wire and whose value changed: that is
     an excluded field, or a serializer that drops a field.
+
+    Below a field of a record (a model or a dataclass), `compared_field` names that
+    field, and the written value and the read value must be equal at every leaf,
+    container length and dict key. This finds a field that the constructor does
+    not take (`init=False`), a `__post_init__` or a validator that changes a
+    field, and a field that the serializer changes.
 
     `read` was built from a JSON value, so the walk ends. The bound states that.
 
@@ -463,39 +681,122 @@ def _lost_field(held: object, read: object, depth: int) -> str | None:
     """
     assert depth <= MAX_JSON_DEPTH, 'read-back nested deeper than the JSON bound'
     if _is_record(held) and _is_record(read):
-        extra = _field_names(held) - _field_names(read)
-        if extra:
-            return (
-                f'{type(held).__name__} holds fields that the declared type '
-                f'{type(read).__name__} does not carry: {sorted(extra)}'
-            )
-        if isinstance(read, BaseModel):
-            for name in set(type(read).model_fields) - read.model_fields_set:
-                if getattr(held, name, None) != getattr(read, name):
-                    return f'{type(read).__name__}.{name} is not written, so a reader loses it'
-        for name in _field_names(read):
-            if hasattr(held, name):
-                lost = _lost_field(getattr(held, name), getattr(read, name), depth + 1)
-                if lost is not None:
-                    return lost
-        return None
+        return _lost_record_field(held, read, depth, compared_field=compared_field)
     if isinstance(held, (list, tuple)) and isinstance(read, (list, tuple)):
-        for held_item, read_item in zip(
-            cast('list[object]', held), cast('list[object]', read),
-        ):
-            lost = _lost_field(held_item, read_item, depth + 1)
+        held_items = cast('list[object]', held)
+        read_items = cast('list[object]', read)
+        if compared_field is not None and type(held_items) is not type(read_items):
+            return f'{compared_field} changed its type at the read-back'
+        if compared_field is not None and len(held_items) != len(read_items):
+            return f'{compared_field} changed its length at the read-back'
+        for held_item, read_item in zip(held_items, read_items):
+            lost = _lost_field(
+                held_item, read_item, depth + 1, compared_field=compared_field,
+            )
             if lost is not None:
                 return lost
         return None
     if isinstance(held, dict) and isinstance(read, dict):
         held_dict = cast('dict[object, object]', held)
         read_dict = cast('dict[object, object]', read)
+        if compared_field is not None and held_dict.keys() != read_dict.keys():
+            return f'{compared_field} changed its keys at the read-back'
         for key, held_item in held_dict.items():
             if key in read_dict:
-                lost = _lost_field(held_item, read_dict[key], depth + 1)
+                lost = _lost_field(
+                    held_item, read_dict[key], depth + 1, compared_field=compared_field,
+                )
                 if lost is not None:
                     return lost
+        return None
+    if compared_field is not None and _leaves_differ(held, read):
+        return f'{compared_field} differs at the read-back'
     return None
+
+
+def _leaves_differ(held: object, read: object) -> bool:
+    """True when two leaves are not the same value.
+
+    A `bool` and an `int` differ. `Decimal` NaN values compare by kind: a quiet
+    NaN equals a quiet NaN, a signalling NaN equals a signalling NaN, and no NaN
+    equals a number. `!=` is true for two quiet NaN values and raises for a
+    signalling NaN, so a NaN is not compared with `!=`.
+    """
+    if isinstance(held, bool) != isinstance(read, bool):
+        return True
+    held_nan = isinstance(held, Decimal) and held.is_nan()
+    read_nan = isinstance(read, Decimal) and read.is_nan()
+    if held_nan or read_nan:
+        if not (held_nan and read_nan):
+            return True
+        return cast(Decimal, held).is_snan() != cast(Decimal, read).is_snan()
+    return bool(held != read)
+
+
+def _lost_record_field(
+    held: object,
+    read: object,
+    depth: int,
+    *,
+    compared_field: str | None = None,
+) -> str | None:
+    """`_lost_field` for two records: a model or a dataclass.
+
+    `compared_field` is the name of the field that holds these records, or None
+    for the top record of the value. A record below a field keeps that name, with
+    its own field name added, so the comparison reaches every leaf. The read-back
+    holds the declared class, so a written class that is not a subclass of it
+    was changed.
+
+    Returns:
+        The class and the field that lost data, or None.
+    """
+    if not issubclass(type(held), type(read)):
+        if compared_field is None:
+            return (
+                f'{type(held).__name__} changed its class to '
+                f'{type(read).__name__} at the read-back'
+            )
+        return f'{compared_field} changed its class at the read-back'
+    extra = _field_names(held) - _field_names(read)
+    if extra:
+        return (
+            f'{type(held).__name__} holds fields that the declared type '
+            f'{type(read).__name__} does not carry: {sorted(extra)}'
+        )
+    if isinstance(read, BaseModel):
+        for name in set(type(read).model_fields) - read.model_fields_set:
+            if _leaves_differ(getattr(held, name, None), getattr(read, name)):
+                return f'{type(read).__name__}.{name} is not written, so a reader loses it'
+    class_name = type(read).__name__
+    for name in _field_names(read):
+        if hasattr(held, name) and not hasattr(read, name):
+            return f'{class_name}.{name} is not set at the read-back'
+        if hasattr(held, name):
+            lost = _lost_field(
+                getattr(held, name),
+                getattr(read, name),
+                depth + 1,
+                compared_field=_compared_field_name(class_name, name, compared_field),
+            )
+            if lost is not None:
+                return lost
+    return None
+
+
+def _compared_field_name(
+    class_name: str,
+    field_name: str,
+    enclosing: str | None,
+) -> str:
+    """The name that a field is compared under.
+
+    A top record names its own field. A record below a field keeps the name of the
+    field above it, with its own field name added.
+    """
+    if enclosing is None:
+        return f'{class_name}.{field_name}'
+    return f'{enclosing}.{field_name}'
 
 
 def check_json_value_positions(
@@ -570,6 +871,7 @@ def decode_value(
     expected_type: TypeAnnotation,
     *,
     location: tuple[str, ...] = (),
+    spans: ExcludedSpans = NO_EXCLUDED_SPANS,
 ) -> object:
     """Decode a JSON-shaped value into a typed Python value.
 
@@ -589,6 +891,10 @@ def decode_value(
         expected_type: The declared type.
         location: Written in front of each failing location in the
             refusal text, for example the kwarg name.
+        spans: The brackets of the walks and the text of horsies in the
+            decode, which no task code runs in: the reserved-key scan and the
+            JSON text of `json_value`. The validation itself can run a
+            validator, so it stays outside them.
 
     Returns:
         The decoded Python value.
@@ -599,18 +905,60 @@ def decode_value(
         ValueValidationError: when `json_value` doesn't satisfy
             `expected_type`. The text holds no input value.
     """
-    if _is_task_error_type(expected_type):
-        _scan_task_error_user_fields(json_value)
-    else:
-        _scan_reserved_keys(json_value)
+    with spans.excluded():
+        if _is_task_error_type(expected_type):
+            _scan_task_error_user_fields(json_value)
+        else:
+            _scan_reserved_keys(json_value)
     adapter = _get_adapter(expected_type)
-    return _validate_wire(adapter, json_value, location)
+    return _validate_wire(adapter, json_value, location, spans)
+
+
+def _nests_deeper_than(value: object, limit: int) -> bool:
+    """Whether lists and dicts in `value` nest deeper than `limit` levels.
+
+    Iterative, so a deep value does not use the Python stack. It reads the value,
+    not the parser text: the parser gives no code for its depth limit.
+    """
+    stack: list[tuple[object, int]] = [(value, 0)]
+    while stack:
+        item, depth = stack.pop()
+        if isinstance(item, list):
+            children = cast('list[object]', item)
+        elif isinstance(item, dict):
+            children = list(cast('dict[object, object]', item).values())
+        else:
+            continue
+        if depth + 1 > limit:
+            return True
+        stack.extend((child, depth + 1) for child in children)
+    return False
+
+
+def _json_invalid_text(first_error: ErrorDetails, value: Json) -> str:
+    """The refusal text of a `json_invalid` error of the read-back.
+
+    The depth text is for a value nested deeper than `MAX_TYPED_JSON_DEPTH`: the
+    parser stops there, and the value shows it. Any other parse error gives the
+    parser's own text, for example a number out of range. The text holds no input
+    value: the parser names a position, not a value.
+    """
+    if _nests_deeper_than(value, MAX_TYPED_JSON_DEPTH):
+        return f'value is nested deeper than {MAX_TYPED_JSON_DEPTH} levels'
+    context = first_error.get('ctx')
+    parse_error = context.get('error') if context is not None else None
+    match parse_error:
+        case str():
+            return f'value is not valid JSON: {parse_error}'
+        case _:
+            return 'value is not valid JSON'
 
 
 def _validate_wire(
     adapter: TypeAdapter[Any],
     value: Json,
     location: tuple[str, ...],
+    spans: ExcludedSpans = NO_EXCLUDED_SPANS,
 ) -> object:
     """Read a wire value in strict mode.
 
@@ -618,7 +966,8 @@ def _validate_wire(
     int. Python strict mode refuses both, so the value goes through its text.
 
     A value too deep for pydantic's dump goes to `dumps_json`, which names the
-    cause.
+    cause. The text of the value is built inside `spans.excluded()`; the
+    validation of the text is not.
 
     Raises:
         StrictJsonError: on a lone surrogate.
@@ -626,29 +975,17 @@ def _validate_wire(
             nested deeper than `MAX_TYPED_JSON_DEPTH`. The text holds no input
             value.
     """
-    try:
-        text = to_json(value)
-    except PydanticSerializationError:
-        text = None
-    if text is None:
-        match dumps_json(value):
-            case Err(err_value=error):
-                raise StrictJsonError(_with_location(str(error), location))
-            case Ok(ok_value=written):
-                text = written
-            case _ as unreachable:
-                assert_never(unreachable)
+    with spans.excluded():
+        text = _wire_text(value, location)
     failure: StrictJsonError | ValueValidationError
     try:
         try:
             return adapter.validate_json(text, strict=True)
         except ValidationError as error:
+            first_error = error.errors(include_url=False, include_input=False)[0]
             failure = ValueValidationError(
-                _with_location(
-                    f'value is nested deeper than {MAX_TYPED_JSON_DEPTH} levels',
-                    location,
-                )
-                if error.errors()[0]['type'] == 'json_invalid'
+                _with_location(_json_invalid_text(first_error, value), location)
+                if first_error['type'] == 'json_invalid'
                 else validation_summary(error, location),
             )
     except UnicodeEncodeError:
@@ -656,6 +993,26 @@ def _validate_wire(
             lone_surrogate_text('a validation error', location),
         )
     raise failure
+
+
+def _wire_text(value: Json, location: tuple[str, ...]) -> str | bytes:
+    """The JSON text of a wire value, with `to_json`, or with `dumps_json`
+    when the value is too deep for it.
+
+    Raises:
+        StrictJsonError: `dumps_json` refuses the value.
+    """
+    try:
+        return to_json(value)
+    except PydanticSerializationError:
+        pass
+    match dumps_json(value):
+        case Err(err_value=error):
+            raise StrictJsonError(_with_location(str(error), location))
+        case Ok(ok_value=written):
+            return written
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 def _validate_input(
@@ -840,11 +1197,16 @@ def encode_task_result(
 def encode_returned_result(
     result: Result[Any, TaskError],
     ok_type: TypeAnnotation,
+    *,
+    spans: ExcludedSpans = NO_EXCLUDED_SPANS,
 ) -> dict[str, Json]:
     """Encode the return of a task body, and prove the ok value reads back.
 
     `encode_task_result` serves every other write, of a value that the library
     built or read. This one is the boundary for a value that task code built.
+
+    `spans` brackets the walks of horsies in the encode of an ok value
+    (`encode_and_read_back`). An error outcome has no bracket.
 
     Raises:
         StrictJsonError: as `encode_value`.
@@ -857,7 +1219,7 @@ def encode_returned_result(
         case Ok(ok_value=value):
             return {
                 _TASK_RESULT_ENVELOPE_KEY: True,
-                'ok': encode_or_raise_on_refusal(value, ok_type),
+                'ok': encode_or_raise_on_refusal(value, ok_type, spans=spans),
                 'err': None,
             }
 
@@ -1450,6 +1812,7 @@ def _apply_json_value_fence(
                 field_type,
                 next_visited,
             )
+        _fence_computed_fields(value, expected_type, next_visited)
         return
 
     # Parameterized BaseModel generic that didn't get caught above (e.g.
@@ -1480,6 +1843,7 @@ def _apply_json_value_fence(
                 field_type,
                 next_visited,
             )
+        _fence_computed_fields(value, target, next_visited)
         return
 
     # Dataclass — walk fields. Forward refs / generic substitutions in
@@ -1503,8 +1867,9 @@ def _apply_json_value_fence(
             # concrete error if the field is genuinely malformed.
             return
         next_visited = visited | {expected_type}
+        wire_names = {field.name for field in dataclass_wire_fields(expected_type)}
         for field_name, field_type in hints.items():
-            if field_name.startswith('_'):
+            if field_name not in wire_names:
                 continue
             if not hasattr(value, field_name):
                 continue
@@ -1513,7 +1878,131 @@ def _apply_json_value_fence(
                 field_type,
                 next_visited,
             )
+        _fence_computed_fields(value, expected_type, next_visited)
         return
+
+
+def dataclass_wire_fields(
+    dataclass_type: type,
+) -> tuple[dataclasses.Field[Any], ...]:
+    """The fields of a dataclass that the wire carries.
+
+    The wire carries every `dataclasses.fields` entry, whatever its name. A name
+    with a leading `_` is a real field. `fields` leaves out `ClassVar`, `KW_ONLY`
+    and `InitVar`, which the wire does not carry.
+
+    The registration walk and the `JsonValue` fence both read this one set, so a
+    field name never changes which types a field accepts.
+    """
+    return dataclasses.fields(dataclass_type)
+
+
+def _computed_return_type(info: ComputedFieldInfo) -> object:
+    """The return type of one `computed_field`.
+
+    Pydantic holds `PydanticUndefined` as the return type until the schema is
+    built (`defer_build=True`, an unresolved forward reference). The annotation
+    of the wrapped callable gives it then. The callable is `fget` of a
+    `property`, `func` of a `functools.cached_property`, or the wrapped object.
+
+    Raises:
+        NameError: the return annotation names a type that does not exist.
+        TypeError: the return annotation is not a type form.
+    """
+    if info.return_type is not PydanticUndefined:
+        return info.return_type
+    wrapped = info.wrapped_property
+    match wrapped:
+        case property():
+            function: object = wrapped.fget
+        case functools.cached_property():
+            function = wrapped.func
+        case _:
+            function = wrapped
+    if function is None or not callable(function):
+        return Any
+    hints = get_type_hints(function, include_extras=True)
+    return hints.get('return', Any)
+
+
+def computed_field_types(record_type: type[Any]) -> dict[str, object]:
+    """The return type of each `computed_field` of a model or a pydantic dataclass.
+
+    A computed field is written on the wire and never read back, so its type
+    decides what the dump can hold. A stdlib dataclass has none. A record whose
+    schema is not built yet gives the same types as a built one.
+
+    Raises:
+        NameError: the return annotation names a type that does not exist.
+        TypeError: the return annotation is not a type form.
+    """
+    if issubclass(record_type, BaseModel):
+        return {
+            name: _computed_return_type(info)
+            for name, info in record_type.model_computed_fields.items()
+        }
+    decorators = getattr(record_type, '__pydantic_decorators__', None)
+    if decorators is None:
+        return {}
+    return {
+        name: _computed_return_type(decorator.info)
+        for name, decorator in decorators.computed_fields.items()
+    }
+
+
+MAX_FENCE_TYPE_DEPTH: Final = 32
+"""Bound of the walk in `_can_hold_json_value` over a type annotation."""
+
+
+def _can_hold_json_value(annotation: object, depth: int = 0) -> bool:
+    """True when a value of this type can hold a `JsonValue` position.
+
+    The fence reads a value only when this is true, so a property of a plain type
+    (`int`, `str`, `bytes`) runs once, in the dump. A record, a bare `Any` or a
+    walk deeper than `MAX_FENCE_TYPE_DEPTH` counts as able to hold one: reading
+    the value is the safe side.
+    """
+    if annotation is JsonValue:
+        return True
+    if depth >= MAX_FENCE_TYPE_DEPTH:
+        return True
+    if annotation is Any:
+        return True
+    if isinstance(annotation, type) and not get_args(annotation):
+        return issubclass(annotation, BaseModel) or dataclasses.is_dataclass(annotation)
+    if get_origin(annotation) is Literal:
+        return False
+    args = get_args(annotation)
+    if not args:
+        return True
+    if hasattr(annotation, '__metadata__'):
+        return _can_hold_json_value(args[0], depth + 1)
+    return any(
+        _can_hold_json_value(arg, depth + 1)
+        for arg in args
+        if arg is not Ellipsis and arg is not type(None)
+    )
+
+
+def _fence_computed_fields(
+    value: object,
+    record_type: type,
+    visited: frozenset[type],
+) -> None:
+    """Run the fence on each computed field of `value` that can hold a `JsonValue`.
+
+    The dump reads the property too, so such a property runs once more here. A
+    property of a type that cannot hold one runs only in the dump.
+    """
+    try:
+        field_types = computed_field_types(record_type)
+    except (NameError, TypeError):
+        # Same policy as the field walk of a dataclass: registration accepted
+        # the type, and the dump surfaces a concrete error for a bad annotation.
+        return
+    for name, field_type in field_types.items():
+        if _can_hold_json_value(field_type):
+            _apply_json_value_fence(getattr(value, name), field_type, visited)
 
 
 def _dataclass_hints(dc: type) -> dict[str, object]:
@@ -1522,8 +2011,6 @@ def _dataclass_hints(dc: type) -> dict[str, object]:
     Pulled out so the fence walker can swallow forward-ref resolution
     errors without losing structured type-hint extraction.
     """
-    from typing import get_type_hints  # local: avoid module import cycle
-
     return get_type_hints(dc, include_extras=True)
 
 
