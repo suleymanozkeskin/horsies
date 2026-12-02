@@ -402,11 +402,14 @@ be either, or a `COMMIT_UNKNOWN` give-up whose last send committed. A
 `server_login_retry`), plus the span left that gives the next send the full I under the wait
 `min(backoff, left / 2)`, `min(I + END_SEND_LONGEST_WAIT, 2 x I)`: 13 s on `fast`, 46 s on
 `default-bounds`. Each worker's 8 cut ends are released in two waves (`derive_l49_past_span_layout`,
-times after the cut start): 4 at the cut and 4 at `R + A`, with the read budget
-`R = (min(held_span_s, B) - A) / 2` and the beat read bound
-`B = fail_closed_window - I - min(BEAT_RETRY_MAX_DELAY, I)`; the cut lasts `held_span_s + R`. On
-`fast`: R 5 s, wave two at 18 s, cut 30 s, B 23 s; on `default-bounds`: R 24.5 s, wave two at
-70.5 s, cut 119.5 s, B 115 s. A cut end with no `AttemptEnded` event is INCONCLUSIVE
+times after the cut start): 4 at the cut and 4 at `R + A + D`, with the read budget
+`R = (min(held_span_s, B) - A - D) / 2`, the beat read bound
+`B = fail_closed_window - I - min(BEAT_RETRY_MAX_DELAY, I) - server_connect_timeout` (a beat pass
+that started before the last task finished can still write, and the write waits at most
+`server_connect_timeout` for PgBouncer) and the repoint bound `D = L49_REPOINT_BOUND_S` (1 s; the
+run is INCONCLUSIVE when the repoint of `worker-pg` takes longer); the cut lasts `held_span_s + R`.
+On `fast`: R 3 s, wave two at 17 s, cut 28 s, B 20 s; on `default-bounds`: R 24 s, wave two at
+71 s, cut 119 s, B 112 s. A cut end with no `AttemptEnded` event is INCONCLUSIVE
 `span_starts_not_read`, and one not read by B is INCONCLUSIVE `post_fault_harness_error` (its
 worker may fail closed). A cut with no span ended in it is INCONCLUSIVE `no_span_ended_in_cut`;
 a cut with no span open after the return is INCONCLUSIVE `no_span_open_after_return`. Not exercised by `L49`: `RECONNECT_RAMP` (16

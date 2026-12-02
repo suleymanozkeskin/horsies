@@ -1188,7 +1188,7 @@ env = { PYTHONPATH = "." }
 [[check]]
 id = "l49-past-span-reads-by-the-beat-bound"
 file = "faults/tier2/harness/verdicts.py"
-find = '''    return timing.fail_closed_window_s - interval_s - retry_s
+find = '''    return timing.fail_closed_window_s - interval_s - retry_s - L49_PGBOUNCER_SERVER_CONNECT_TIMEOUT_S
 '''
 replace = '''    return timing.fail_closed_window_s
 '''
@@ -1219,6 +1219,45 @@ find = '''            if peak_held_bytes >= L49_HEAP_IN_USE_FLOOR_MIN_HELD_BYTES
 replace = '''            if peak_held_bytes >= 0:
 '''
 command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "fast_count_fill_makes_no_memory_claim or floor_applies_from_the_minimum or parent_memory_role_by_source"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-past-span-beat-bound-includes-the-connect-timeout"
+file = "faults/tier2/harness/verdicts.py"
+find = '''    return timing.fail_closed_window_s - interval_s - retry_s - L49_PGBOUNCER_SERVER_CONNECT_TIMEOUT_S
+'''
+replace = '''    return timing.fail_closed_window_s - interval_s - retry_s
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "past_span_beat_bound_subtracts_the_pgbouncer_connect_timeout"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-past-span-wave-two-waits-for-the-repoint"
+file = "faults/tier2/harness/verdicts.py"
+find = '''    wave_two_release_s = read_budget_s + return_allowance_s + repoint_bound_s
+'''
+replace = '''    wave_two_release_s = read_budget_s + return_allowance_s
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "past_span_layout_derivation_both_profiles or past_span_layout_places_each_wave or past_span_repoint_bound_places_wave_two"'
+expect = "fail"
+timeout_minutes = 45
+env = { PYTHONPATH = "." }
+
+
+[[check]]
+id = "l49-past-span-repoint-bound-is-checked"
+file = "faults/tier2/harness/verdicts.py"
+find = '''        return self.repoint_duration_s <= L49_REPOINT_BOUND_S
+'''
+replace = '''        return True
+'''
+command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/tier2/tests_unit/test_l49_failover_under_load_verdicts.py -k "past_span_repoint_over_the_bound_is_flagged"'
 expect = "fail"
 timeout_minutes = 45
 env = { PYTHONPATH = "." }

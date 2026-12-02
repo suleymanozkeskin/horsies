@@ -23,8 +23,8 @@ Covers four independent sub-case rows under ``task-end-survives-outage/failover-
    ``session_restore_s`` (6 s fast / 20 s default); only ``worker-pg`` (PgBouncer) stays cut past
    ``held_span_s``. Each worker's 8 cut ends are released in two waves
    (``derive_l49_past_span_layout``): 4 at the cut, so their spans end in the cut, and 4 at
-   ``wave_two_release_s`` (18 s fast / 70.5 s default), so their spans are open the return
-   allowance after the return (30 s fast / 119.5 s default). Each cut end is judged by its own
+   ``wave_two_release_s`` (17 s fast / 71 s default), so their spans are open the return
+   allowance after the return (28 s fast / 119 s default). Each cut end is judged by its own
    span: given up and recovered ``WORKER_CRASHED``, stored once, or either in the band between.
    ``horsies_finalize_span_ended_total`` matches, held count returns to 0, workers stay up. A cut
    end not read by the beat read bound is INCONCLUSIVE. This is not the full failover past the
@@ -130,6 +130,7 @@ from faults.tier2.harness.replication import (
 )
 from faults.tier2.harness.verdicts import (
     L49_BYTES_VARIANT_ENDS_PER_WORKER,
+    L49_REPOINT_BOUND_S,
     L49AboveBudgetObservation,
     L49CutEnds,
     L49CutEndsRead,
@@ -1673,6 +1674,11 @@ async def test_l49_past_span(tier2_env: Tier2FaultEnv) -> None:
         )
         cut = window
         proxies_repointed_verified = session_rep and pgb_rep
+        if not window.repoint_within_bound:
+            raise _L49ObservationError(
+                f'repoint of worker-pg took {window.repoint_duration_s:.2f}s, over L49_REPOINT_BOUND_S='
+                f'{L49_REPOINT_BOUND_S:g}s: wave two is not placed after it',
+            )
 
         rec_timeout_s = max(
             TASK_COMPLETE_TIMEOUT_S,

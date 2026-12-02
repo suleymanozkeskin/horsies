@@ -153,6 +153,7 @@ from faults.tier2.harness.verdicts import (
     decide_l49_short_failover_verdict,
     derive_l49_bounds,
     derive_l49_past_span_layout,
+    L49_REPOINT_BOUND_S,
     l49_beat_read_bound_s,
     l49_cut_end_outcome,
     l49_cut_end_outcome_allowed,
@@ -1129,34 +1130,35 @@ def test_past_span_return_allowance_derivation() -> None:
 
 def test_past_span_layout_derivation_both_profiles() -> None:
     fast = derive_l49_past_span_layout(FAST_TIMING)
-    # The beat read bound: fail_closed_window 25 - I 1 - min(5, I) 1.
+    # The beat read bound: fail_closed_window 25 - I 1 - min(5, I) 1 - server_connect_timeout 3.
+    # The read budget: (20 read by - A 13 - D 1) / 2.
     assert (FAST_TIMING.fail_closed_window_s, FAST_TIMING.runner_heartbeat_s, FAST_TIMING.held_span_s) == (25.0, 1.0, 25.0)
-    assert l49_beat_read_bound_s(FAST_TIMING) == 23.0
-    assert fast.beat_read_bound_s == 23.0
-    assert fast.wave_two_read_by_s == 23.0
-    assert fast.read_budget_s == 5.0
-    assert fast.wave_two_release_s == 18.0
-    assert fast.outage_s == 30.0
+    assert l49_beat_read_bound_s(FAST_TIMING) == 20.0
+    assert fast.beat_read_bound_s == 20.0
+    assert fast.wave_two_read_by_s == 20.0
+    assert fast.read_budget_s == 3.0
+    assert fast.wave_two_release_s == 17.0
+    assert fast.outage_s == 28.0
     assert fast.session_restore_s == 6.0
 
     default = derive_l49_past_span_layout(DEFAULT_TIMING)
-    # fail_closed_window 150 - I 30 - min(5, I) 5; the held span 95 binds the wave-two reads.
+    # fail_closed_window 150 - I 30 - min(5, I) 5 - C 3; the held span 95 binds the wave-two reads.
     assert (DEFAULT_TIMING.fail_closed_window_s, DEFAULT_TIMING.runner_heartbeat_s, DEFAULT_TIMING.held_span_s) == (
         150.0,
         30.0,
         95.0,
     )
-    assert default.beat_read_bound_s == 115.0
+    assert default.beat_read_bound_s == 112.0
     assert default.wave_two_read_by_s == 95.0
-    assert default.read_budget_s == 24.5
-    assert default.wave_two_release_s == 70.5
-    assert default.outage_s == 119.5
+    assert default.read_budget_s == 24.0
+    assert default.wave_two_release_s == 71.0
+    assert default.outage_s == 119.0
     assert default.session_restore_s == 20.0
 
 
 def test_past_span_layout_places_each_wave() -> None:
     # A wave-one end read at the end of the read budget ends in the cut; a wave-two end read at its
-    # release plus the repoint duration is open after the return; wave two is read by the beat bound
+    # release is open after the return; wave two is read by the beat bound
     # and by the held span, so every cut end is held at one time.
     for profile in ('fast', 'default-bounds'):
         bounds = _past_bounds(profile)
@@ -1164,16 +1166,51 @@ def test_past_span_layout_places_each_wave() -> None:
         window = _window(bounds)
         assert window.repoint_start_wall == CUT_START_WALL + layout.outage_s
         assert layout.outage_s == bounds.held_span_s + layout.read_budget_s
-        assert layout.wave_two_release_s == layout.read_budget_s + layout.return_allowance_s
+        assert layout.wave_two_release_s == layout.read_budget_s + layout.return_allowance_s + L49_REPOINT_BOUND_S
         wave_one_read = CUT_START_WALL + layout.read_budget_s - 0.001
         wave_one = _end(0, bounds, span_end_wall=wave_one_read + bounds.held_span_s)
         assert l49_cut_end_place(wave_one, window, bounds) is L49CutEndPlace.ENDED_IN_CUT, profile
-        wave_two_read = CUT_START_WALL + layout.wave_two_release_s + REPOINT_DURATION_S + 0.001
+        wave_two_read = CUT_START_WALL + layout.wave_two_release_s + 0.001
         wave_two = _end(4, bounds, span_end_wall=wave_two_read + bounds.held_span_s)
         assert l49_cut_end_place(wave_two, window, bounds) is L49CutEndPlace.OPEN_AFTER_RETURN, profile
         assert layout.wave_two_release_s + layout.read_budget_s == layout.wave_two_read_by_s
         assert layout.wave_two_read_by_s <= min(layout.beat_read_bound_s, bounds.held_span_s)
         assert layout.session_restore_s < layout.wave_two_release_s
+
+
+def test_past_span_beat_bound_subtracts_the_pgbouncer_connect_timeout() -> None:
+    # A beat pass that started before the last task finished can still write; with no server that
+    # write waits server_connect_timeout.
+    for timing in (FAST_TIMING, DEFAULT_TIMING):
+        without_connect = (
+            timing.fail_closed_window_s
+            - timing.runner_heartbeat_s
+            - min(cfg.BEAT_RETRY_MAX_DELAY_MS / 1_000.0, timing.runner_heartbeat_s)
+        )
+        assert l49_beat_read_bound_s(timing) == without_connect - L49_PGBOUNCER_SERVER_CONNECT_TIMEOUT_S
+
+
+def test_past_span_repoint_bound_places_wave_two_after_any_bounded_repoint() -> None:
+    # The repoint starts at the outage and returns at most D later; a wave-two end read at its
+    # release (no read delay) must still end at least A after the return.
+    for profile in ('fast', 'default-bounds'):
+        bounds = _past_bounds(profile)
+        layout = bounds.past_span
+        for repoint_s in (0.0, L49_REPOINT_BOUND_S):
+            start = CUT_START_WALL + layout.outage_s
+            window = L49CutWindow(cut_start_wall=CUT_START_WALL, repoint_start_wall=start, repoint_end_wall=start + repoint_s)
+            assert window.repoint_within_bound
+            at_release = CUT_START_WALL + layout.wave_two_release_s + bounds.held_span_s
+            place = l49_cut_end_place(_end(4, bounds, span_end_wall=at_release), window, bounds)
+            assert place is L49CutEndPlace.OPEN_AFTER_RETURN, (profile, repoint_s)
+
+
+def test_past_span_repoint_over_the_bound_is_flagged() -> None:
+    start = CUT_START_WALL + 30.0
+    at_bound = L49CutWindow(cut_start_wall=CUT_START_WALL, repoint_start_wall=start, repoint_end_wall=start + L49_REPOINT_BOUND_S)
+    over = L49CutWindow(cut_start_wall=CUT_START_WALL, repoint_start_wall=start, repoint_end_wall=start + L49_REPOINT_BOUND_S + 0.01)
+    assert at_bound.repoint_within_bound
+    assert not over.repoint_within_bound
 
 
 def test_past_span_layout_rejects_infeasible_constants(monkeypatch: pytest.MonkeyPatch) -> None:

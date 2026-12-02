@@ -3450,6 +3450,10 @@ L49_PAST_SPAN_UPPER_SLACK_S: Final = 25.0
 # L49-past-span releases the 8 cut ends of each worker in two waves: the first 4 right after the
 # cut, the other 4 at L49PastSpanLayout.wave_two_release_s.
 L49_PAST_SPAN_WAVE_ONE_ENDS_PER_WORKER: Final = L49_BYTES_VARIANT_ENDS_PER_WORKER // 2
+# The longest the repoint of ``worker-pg`` takes: one Toxiproxy delete, create and two read-backs on
+# the loopback of the harness host (0.1 s measured on the lab). The run is INCONCLUSIVE when it takes
+# longer (``L49CutWindow.repoint_within_bound``), so the layout can place wave two after it.
+L49_REPOINT_BOUND_S: Final = 1.0
 L49_SESSION_RESTORE_FAST_S: Final = 6.0
 L49_SESSION_RESTORE_DEFAULT_S: Final = 20.0
 L49_OUTAGE_LOWER_SLACK_S: Final = 0.5
@@ -3705,13 +3709,16 @@ def l49_beat_read_bound_s(timing: ProfileTiming) -> float:
     A running dispatch keeps the beat registry of its worker non-empty, and in the cut no beat
     lands. The worker fails closed ``fail_closed_window`` after its last landed beat, which landed
     less than one beat interval I before the cut. A beat pass with an empty registry confirms the
-    coverage without a write, and failed passes repeat after ``min(BEAT_RETRY_MAX_DELAY, I)``. So
-    the last read of a worker must come by ``fail_closed_window - I - min(BEAT_RETRY_MAX_DELAY,
-    I)``: fast 25 - 1 - 1 = 23 s, default-bounds 150 - 30 - 5 = 115 s.
+    coverage without a write, and failed passes repeat after ``min(BEAT_RETRY_MAX_DELAY, I)``. The
+    registry is checked only at the start of a pass, so a pass that started before the last task
+    finished can still write: through PgBouncer, with no server, that write waits at most
+    ``server_connect_timeout`` (C). So the last read of a worker must come by
+    ``fail_closed_window - I - min(BEAT_RETRY_MAX_DELAY, I) - C``: fast 25 - 1 - 1 - 3 = 20 s,
+    default-bounds 150 - 30 - 5 - 3 = 112 s.
     """
     interval_s = timing.runner_heartbeat_s
     retry_s = min(BEAT_RETRY_MAX_DELAY_MS / 1_000.0, interval_s)
-    return timing.fail_closed_window_s - interval_s - retry_s
+    return timing.fail_closed_window_s - interval_s - retry_s - L49_PGBOUNCER_SERVER_CONNECT_TIMEOUT_S
 
 
 def derive_l49_past_span_layout(timing: ProfileTiming) -> L49PastSpanLayout:
@@ -3722,14 +3729,16 @@ def derive_l49_past_span_layout(timing: ProfileTiming) -> L49PastSpanLayout:
     - Wave two must be read by ``min(H, l49_beat_read_bound_s)``. The beat bound keeps the
       workers up. H keeps every cut end held at one time: a wave-one end read at ``t >= 0`` is
       held until ``t + H``.
-    - Read budget ``R = (wave_two_read_by - A) / 2``. Wave one is released at the cut and read by
-      R, so its spans end by ``H + R``, the outage: ``ended_in_cut``.
-    - Wave two is released at ``R + A``, so its spans end after ``H + R + A``, the outage plus A:
-      ``open_after_return``. It is read by ``R + A + R = wave_two_read_by``.
+    - Read budget ``R = (wave_two_read_by - A - D) / 2``, with D ``L49_REPOINT_BOUND_S``. Wave one
+      is released at the cut and read by R, so its spans end by ``H + R``, the outage:
+      ``ended_in_cut``.
+    - Wave two is released at ``R + A + D``, so its spans end after ``H + R + A + D``. The repoint
+      returns by the outage plus D, so they end at least A after it: ``open_after_return``. Wave
+      two is read by ``R + A + D + R = wave_two_read_by``.
     - The liveness session, the reaper and the producer return before the wave-two release.
 
-    fast: A 13, read by 23, R 5, release 18, outage 30. default-bounds: A 46, read by 95, R 24.5,
-    release 70.5, outage 119.5.
+    fast: A 13, D 1, read by 20, R 3, release 17, outage 28. default-bounds: A 46, D 1, read by
+    95, R 24, release 71, outage 119.
 
     Raises ``ValueError`` when the constants leave no read budget, put the session return at or
     after the wave-two release, or make I shorter than ``END_SEND_FIRST_WAIT`` (then the half
@@ -3742,10 +3751,14 @@ def derive_l49_past_span_layout(timing: ProfileTiming) -> L49PastSpanLayout:
     return_allowance_s = l49_past_span_return_allowance_s(statement_bound_s)
     beat_read_bound_s = l49_beat_read_bound_s(timing)
     wave_two_read_by_s = min(timing.held_span_s, beat_read_bound_s)
-    read_budget_s = (wave_two_read_by_s - return_allowance_s) / 2
+    repoint_bound_s = L49_REPOINT_BOUND_S
+    read_budget_s = (wave_two_read_by_s - return_allowance_s - repoint_bound_s) / 2
     if read_budget_s <= 0:
-        raise ValueError(f'wave two read by {wave_two_read_by_s}s leaves no read budget after A={return_allowance_s}s')
-    wave_two_release_s = read_budget_s + return_allowance_s
+        raise ValueError(
+            f'wave two read by {wave_two_read_by_s}s leaves no read budget after A={return_allowance_s}s '
+            f'and D={repoint_bound_s}s',
+        )
+    wave_two_release_s = read_budget_s + return_allowance_s + repoint_bound_s
     session_restore_s = L49_SESSION_RESTORE_FAST_S if timing.name == 'fast' else L49_SESSION_RESTORE_DEFAULT_S
     if session_restore_s >= wave_two_release_s:
         raise ValueError(f'session restore at {session_restore_s}s is not before the wave-two release at {wave_two_release_s}s')
@@ -4558,6 +4571,16 @@ class L49CutWindow:
     def outage_s(self) -> float:
         """The cut of the main pool: from the cut start to the return of the repoint."""
         return self.repoint_end_wall - self.cut_start_wall
+
+    @property
+    def repoint_duration_s(self) -> float:
+        """The time the repoint of ``worker-pg`` took."""
+        return self.repoint_end_wall - self.repoint_start_wall
+
+    @property
+    def repoint_within_bound(self) -> bool:
+        """Whether the repoint took at most ``L49_REPOINT_BOUND_S``, the D that places wave two."""
+        return self.repoint_duration_s <= L49_REPOINT_BOUND_S
 
 
 @dataclass(frozen=True, slots=True)
