@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import cast
 
 from faults.tier1.harness.docker_ctl import ContainerState
 from faults.tier2.harness.verdicts import (
@@ -57,10 +58,11 @@ def parse_span_ended_events(text: str, task_ids: frozenset[str]) -> SpanEventsRe
             obj = json.loads(line)
         except json.JSONDecodeError as exc:
             return SpanEventsReadFailed(cause=f'line {number}: {exc}')
-        if not isinstance(obj, dict) or not isinstance(obj.get('task_id'), str):
+        task_id = cast(dict[str, object], obj).get('task_id') if isinstance(obj, dict) else None
+        if not isinstance(task_id, str):
             return SpanEventsReadFailed(cause=f'line {number}: not an object with a string task_id')
-        if obj['task_id'] in task_ids:
-            matched.add(obj['task_id'])
+        if task_id in task_ids:
+            matched.add(task_id)
     return SpanEventsRead(task_ids=frozenset(matched), partial_tail=bool(tail.strip()))
 
 
@@ -84,12 +86,10 @@ class SpanEventsPoller:
     def poll(self) -> SpanEventsReadResult:
         result = read_span_ended_events(self.path, self.task_ids)
         match result:
-            case SpanEventsRead(partial_tail=True):
-                if self._partial_last_poll:
+            case SpanEventsRead(partial_tail=partial_tail):
+                if partial_tail and self._partial_last_poll:
                     return SpanEventsReadFailed(cause=f'{self.path}: partial last line on two polls in a row')
-                self._partial_last_poll = True
-            case SpanEventsRead(partial_tail=False):
-                self._partial_last_poll = False
+                self._partial_last_poll = partial_tail
             case SpanEventsReadFailed():
                 pass
         return result
@@ -98,9 +98,11 @@ class SpanEventsPoller:
         """The final read: it must be complete."""
         result = read_span_ended_events(self.path, self.task_ids)
         match result:
-            case SpanEventsRead(partial_tail=True):
-                return SpanEventsReadFailed(cause=f'{self.path}: partial last line at the final read')
-            case SpanEventsRead() | SpanEventsReadFailed():
+            case SpanEventsRead(partial_tail=partial_tail):
+                if partial_tail:
+                    return SpanEventsReadFailed(cause=f'{self.path}: partial last line at the final read')
+                return result
+            case SpanEventsReadFailed():
                 return result
 
 
@@ -133,7 +135,7 @@ class WorkerSampleTracker:
     peak_held_ends: int = 0
     peak_held_bytes: int = 0
     peak_parent_rss: int = 0
-    rss_points: list[tuple[int, int]] = field(default_factory=list)
+    rss_points: list[tuple[int, int]] = field(default_factory=list[tuple[int, int]])
     drained: bool = False
     last_flush_scrape_ok: bool = False
 

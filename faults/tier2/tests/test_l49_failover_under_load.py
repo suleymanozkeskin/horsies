@@ -1059,7 +1059,7 @@ async def test_l49_above_budget(tier2_env: Tier2FaultEnv) -> None:
             case SpanEventsRead(task_ids=final_ids):
                 span_events_read = True
             case SpanEventsReadFailed():
-                final_ids = frozenset()
+                final_ids = frozenset[str]()
 
         tap_events = await asyncio.to_thread(wire_tap.fetch_events)
         wire_tap_summary = _wire_tap_summary(tap_events)

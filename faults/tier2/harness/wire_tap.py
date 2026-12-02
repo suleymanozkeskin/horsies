@@ -20,13 +20,12 @@ import http.client
 import json
 import struct
 import time
-import urllib.error
 import urllib.request
 from collections import deque
 from collections.abc import Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Final
+from typing import Any, Final, cast
 
 import psycopg
 
@@ -481,8 +480,8 @@ class _ConnectionStatements:
     conn_id: int
     application_name: str
     sink: _EventSink
-    group: list[_OpenStatement] = field(default_factory=list)
-    syncs: deque[list[_OpenStatement]] = field(default_factory=deque)
+    group: list[_OpenStatement] = field(default_factory=list[_OpenStatement])
+    syncs: deque[list[_OpenStatement]] = field(default_factory=deque[list[_OpenStatement]])
 
     def open_bind(self, bind_body_bytes: int) -> _OpenStatement:
         statement = _OpenStatement(bind_body_bytes=bind_body_bytes, start_mono=time.monotonic())
@@ -528,10 +527,10 @@ class _ConnectionStatements:
 class _EventSink:
     """The recorded events and unexpected relay errors, each bounded; the rest are counted."""
 
-    events: list[FusedWriteEvent] = field(default_factory=list)
+    events: list[FusedWriteEvent] = field(default_factory=list[FusedWriteEvent])
     dropped: int = 0
     unexpected_errors: int = 0
-    unexpected_error_samples: list[str] = field(default_factory=list)
+    unexpected_error_samples: list[str] = field(default_factory=list[str])
 
     def record(self, event: FusedWriteEvent) -> None:
         if len(self.events) >= MAX_RECORDED_EVENTS:
@@ -757,7 +756,7 @@ class PgWireTapServer:
             'unexpected_errors': self.sink.unexpected_errors,
             'unexpected_error_samples': list(self.sink.unexpected_error_samples),
             'control_errors': self.control_errors,
-            'events': [_event_to_wire(ev) for ev in self.sink.events],
+            'events': [event_to_wire(ev) for ev in self.sink.events],
         }
 
     async def _handle_control_client(
@@ -903,7 +902,7 @@ async def _relay_server_messages(
             statements.note_ready_for_query()
 
 
-def _event_to_wire(ev: FusedWriteEvent) -> dict[str, Any]:
+def event_to_wire(ev: FusedWriteEvent) -> dict[str, Any]:
     match ev.content:
         case BindDecoded(rows=rows, envelope_bytes=envelope_bytes, worker_id=worker_id):
             content: dict[str, Any] = {
@@ -994,7 +993,7 @@ class WireTapClient:
             data = json.loads(resp.read().decode('utf-8'))
         if not isinstance(data, dict):
             raise WireTapReadError(f'l49-wire-tap {path} answered {type(data).__name__}, not an object')
-        return data
+        return cast(dict[str, Any], data)
 
     def wait_ready(self, *, timeout_s: float) -> None:
         """Poll ``/health`` until it answers. Raises ``TimeoutError`` with the last error at ``timeout_s``."""

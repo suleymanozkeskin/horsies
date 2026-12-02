@@ -11,6 +11,7 @@ import sys
 import time
 from dataclasses import replace
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -82,7 +83,7 @@ from faults.tier2.harness.wire_tap import (
     StatementEnd,
     TapStopped,
     WireTapReadError,
-    _event_to_wire,
+    event_to_wire,
     audit_fused_batches,
     compute_ols_slope,
     count_sends_above,
@@ -94,6 +95,9 @@ from faults.tier2.harness.wire_tap import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
+ShortMutation = Callable[[L49ShortFailoverObservation], L49ShortFailoverObservation]
+AboveMutation = Callable[[L49AboveBudgetObservation], L49AboveBudgetObservation]
+PastMutation = Callable[[L49PastSpanObservation], L49PastSpanObservation]
 CORE_SRC = REPO_ROOT / 'core' / 'src'
 FAST_TIMING = load_profile_timing('fast')
 DEFAULT_TIMING = load_profile_timing('default-bounds')
@@ -317,30 +321,30 @@ def test_short_failover_setup_failed_wins() -> None:
     assert res.verdict is Verdict.SETUP_FAILED
 
 
-@pytest.mark.parametrize(
-    ('mutate', 'reason'),
-    [
-        (lambda o: replace(o, post_fault_error='err'), Tier2VerdictReason.POST_FAULT_HARNESS_ERROR),
-        (lambda o: replace(o, failover=replace(o.failover, pre_sync_primary_ready=False)), Tier2VerdictReason.SYNC_PRECONDITION_NOT_MET),
-        (lambda o: replace(o, all_64_seats_occupied_pre_fault=False), Tier2VerdictReason.WORKER_LOAD_NOT_PROVEN),
-        (lambda o: replace(o, workers=o.workers[:3]), Tier2VerdictReason.WORKER_LOAD_NOT_PROVEN),
-        (lambda o: replace(o, failover=replace(o.failover, primary_killed_fenced=False)), Tier2VerdictReason.PRIMARY_FENCE_BROKEN),
-        (lambda o: replace(o, failover=replace(o.failover, primary_remained_fenced=False)), Tier2VerdictReason.PRIMARY_FENCE_BROKEN),
-        (lambda o: replace(o, failover=replace(o.failover, standby_promoted_new_timeline=False)), Tier2VerdictReason.STANDBY_PROMOTION_NOT_PROVEN),
-        (lambda o: replace(o, failover=replace(o.failover, proxies_repointed_verified=False)), Tier2VerdictReason.PROXY_TRANSITION_NOT_PROVEN),
-        (lambda o: replace(o, actual_outage_s=None), Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS),
-        (lambda o: replace(o, actual_outage_s=2.0), Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS),
-        (lambda o: replace(o, actual_outage_s=o.bounds.held_span_s), Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS),
-        (lambda o: _with_worker0(o, outage=L49OutageNotSampled(scrape_failures=70)), Tier2VerdictReason.WORKER_OUTAGE_SAMPLE_MISSING),
-        (lambda o: _with_worker0(o, final=L49FinalSampleMissing(scrape_failures=3)), Tier2VerdictReason.WORKER_FINAL_SAMPLE_MISSING),
-        (lambda o: _with_outage0(o, drain=L49Drain.NOT_SAMPLED_AT_SPAN_END), Tier2VerdictReason.WORKER_DRAIN_SAMPLE_MISSING),
-        (lambda o: replace(o, wire_tap=replace(o.wire_tap, decoded_statements=0)), Tier2VerdictReason.WIRE_TAP_NOT_PROVEN),
-        (lambda o: replace(o, wire_tap=replace(o.wire_tap, events_dropped=1)), Tier2VerdictReason.WIRE_TAP_NOT_PROVEN),
-        (lambda o: replace(o, wire_tap=replace(o.wire_tap, unexpected_errors=1)), Tier2VerdictReason.WIRE_TAP_NOT_PROVEN),
-        (lambda o: _with_outage0(o, child_rss_slope=RssSlopeNotComputable(samples=1)), Tier2VerdictReason.RSS_SAMPLE_NOT_PROVEN),
-    ],
-)
-def test_short_failover_inconclusive_before_red(mutate: Any, reason: Tier2VerdictReason) -> None:
+_SHORT_FAILOVER_INCONCLUSIVE_BEFORE_RED_CASES: list[tuple[ShortMutation, Tier2VerdictReason]] = [
+    (lambda o: replace(o, post_fault_error='err'), Tier2VerdictReason.POST_FAULT_HARNESS_ERROR),
+    (lambda o: replace(o, failover=replace(o.failover, pre_sync_primary_ready=False)), Tier2VerdictReason.SYNC_PRECONDITION_NOT_MET),
+    (lambda o: replace(o, all_64_seats_occupied_pre_fault=False), Tier2VerdictReason.WORKER_LOAD_NOT_PROVEN),
+    (lambda o: replace(o, workers=o.workers[:3]), Tier2VerdictReason.WORKER_LOAD_NOT_PROVEN),
+    (lambda o: replace(o, failover=replace(o.failover, primary_killed_fenced=False)), Tier2VerdictReason.PRIMARY_FENCE_BROKEN),
+    (lambda o: replace(o, failover=replace(o.failover, primary_remained_fenced=False)), Tier2VerdictReason.PRIMARY_FENCE_BROKEN),
+    (lambda o: replace(o, failover=replace(o.failover, standby_promoted_new_timeline=False)), Tier2VerdictReason.STANDBY_PROMOTION_NOT_PROVEN),
+    (lambda o: replace(o, failover=replace(o.failover, proxies_repointed_verified=False)), Tier2VerdictReason.PROXY_TRANSITION_NOT_PROVEN),
+    (lambda o: replace(o, actual_outage_s=None), Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS),
+    (lambda o: replace(o, actual_outage_s=2.0), Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS),
+    (lambda o: replace(o, actual_outage_s=o.bounds.held_span_s), Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS),
+    (lambda o: _with_worker0(o, outage=L49OutageNotSampled(scrape_failures=70)), Tier2VerdictReason.WORKER_OUTAGE_SAMPLE_MISSING),
+    (lambda o: _with_worker0(o, final=L49FinalSampleMissing(scrape_failures=3)), Tier2VerdictReason.WORKER_FINAL_SAMPLE_MISSING),
+    (lambda o: _with_outage0(o, drain=L49Drain.NOT_SAMPLED_AT_SPAN_END), Tier2VerdictReason.WORKER_DRAIN_SAMPLE_MISSING),
+    (lambda o: replace(o, wire_tap=replace(o.wire_tap, decoded_statements=0)), Tier2VerdictReason.WIRE_TAP_NOT_PROVEN),
+    (lambda o: replace(o, wire_tap=replace(o.wire_tap, events_dropped=1)), Tier2VerdictReason.WIRE_TAP_NOT_PROVEN),
+    (lambda o: replace(o, wire_tap=replace(o.wire_tap, unexpected_errors=1)), Tier2VerdictReason.WIRE_TAP_NOT_PROVEN),
+    (lambda o: _with_outage0(o, child_rss_slope=RssSlopeNotComputable(samples=1)), Tier2VerdictReason.RSS_SAMPLE_NOT_PROVEN),
+]
+
+
+@pytest.mark.parametrize(('mutate', 'reason'), _SHORT_FAILOVER_INCONCLUSIVE_BEFORE_RED_CASES)
+def test_short_failover_inconclusive_before_red(mutate: ShortMutation, reason: Tier2VerdictReason) -> None:
     # Each gate also carries a product violation: INCONCLUSIVE is checked first.
     obs = mutate(replace(_clean_short_obs(), wire_tap=replace(_clean_tap(), violating_batches=2)))
     res = decide_l49_short_failover_verdict(obs)
@@ -363,26 +367,26 @@ def test_short_failover_worker_not_up_is_red_before_sample_gaps(lifecycle: Worke
     assert res.fault_proof is not None and f'worker-l49-1={lifecycle.value}' in res.fault_proof
 
 
-@pytest.mark.parametrize(
-    'mutate',
-    [
-        lambda o: replace(o, wire_tap=replace(o.wire_tap, violating_batches=1)),
-        lambda o: replace(o, held_tasks_completed_exact_once=31),
-        lambda o: replace(o, held_tasks_worker_recorded=31),
-        lambda o: replace(o, all_remaining_tasks_completed=False),
-        lambda o: _with_outage0(o, peak_held_ends=17),
-        lambda o: _with_outage0(o, peak_held_ends=7),
-        lambda o: _with_outage0(o, peak_held_bytes=33 * MIB),
-        lambda o: _with_outage0(o, peak_held_bytes=29 * MIB),
-        lambda o: _with_outage0(o, parent_rss_growth_bytes=90 * MIB),
-        lambda o: _with_outage0(o, child_rss_slope=RssSlope(bytes_per_end=2_000_000.0)),
-        lambda o: _with_outage0(o, drain=L49Drain.HELD_AT_SPAN_END),
-        lambda o: _with_worker0(o, final=_final(held_ends=1)),
-        lambda o: _with_worker0(o, final=_final(held_bytes=1)),
-        lambda o: _with_worker0(o, final=_final(queue_full_delta=1)),
-    ],
-)
-def test_short_failover_bytes_fill_red_paths(mutate: Any) -> None:
+_SHORT_FAILOVER_BYTES_FILL_RED_PATHS_CASES: list[ShortMutation] = [
+    lambda o: replace(o, wire_tap=replace(o.wire_tap, violating_batches=1)),
+    lambda o: replace(o, held_tasks_completed_exact_once=31),
+    lambda o: replace(o, held_tasks_worker_recorded=31),
+    lambda o: replace(o, all_remaining_tasks_completed=False),
+    lambda o: _with_outage0(o, peak_held_ends=17),
+    lambda o: _with_outage0(o, peak_held_ends=7),
+    lambda o: _with_outage0(o, peak_held_bytes=33 * MIB),
+    lambda o: _with_outage0(o, peak_held_bytes=29 * MIB),
+    lambda o: _with_outage0(o, parent_rss_growth_bytes=90 * MIB),
+    lambda o: _with_outage0(o, child_rss_slope=RssSlope(bytes_per_end=2_000_000.0)),
+    lambda o: _with_outage0(o, drain=L49Drain.HELD_AT_SPAN_END),
+    lambda o: _with_worker0(o, final=_final(held_ends=1)),
+    lambda o: _with_worker0(o, final=_final(held_bytes=1)),
+    lambda o: _with_worker0(o, final=_final(queue_full_delta=1)),
+]
+
+
+@pytest.mark.parametrize('mutate', _SHORT_FAILOVER_BYTES_FILL_RED_PATHS_CASES)
+def test_short_failover_bytes_fill_red_paths(mutate: ShortMutation) -> None:
     res = decide_l49_short_failover_verdict(mutate(_clean_short_obs()))
     assert res.verdict is Verdict.RED
     assert res.reason == Tier2VerdictReason.PRODUCT_DEFECT.value
@@ -464,45 +468,45 @@ def test_above_budget_send_after_the_repoint_is_inconclusive_not_red() -> None:
     assert res.reason == Tier2VerdictReason.OVERSIZED_SEND_NOT_PROVEN_IN_OUTAGE.value
 
 
-@pytest.mark.parametrize(
-    ('mutate', 'reason'),
-    [
-        (lambda o: replace(o, post_fault_error='err'), Tier2VerdictReason.POST_FAULT_HARNESS_ERROR),
-        (lambda o: replace(o, failover=replace(o.failover, pre_sync_primary_ready=False)), Tier2VerdictReason.SYNC_PRECONDITION_NOT_MET),
-        (lambda o: replace(o, all_64_seats_occupied_pre_fault=False), Tier2VerdictReason.WORKER_LOAD_NOT_PROVEN),
-        (lambda o: replace(o, oversized_ends=o.oversized_ends[:3]), Tier2VerdictReason.WORKER_LOAD_NOT_PROVEN),
-        (lambda o: replace(o, workers=o.workers[:3]), Tier2VerdictReason.WORKER_LOAD_NOT_PROVEN),
-        (lambda o: replace(o, failover=replace(o.failover, primary_remained_fenced=False)), Tier2VerdictReason.PRIMARY_FENCE_BROKEN),
-        (lambda o: replace(o, failover=replace(o.failover, standby_promoted_new_timeline=False)), Tier2VerdictReason.STANDBY_PROMOTION_NOT_PROVEN),
-        (lambda o: replace(o, failover=replace(o.failover, proxies_repointed_verified=False)), Tier2VerdictReason.PROXY_TRANSITION_NOT_PROVEN),
-        (lambda o: replace(o, workers=(replace(o.workers[0], final=L49FinalSampleMissing(scrape_failures=3)), *o.workers[1:])), Tier2VerdictReason.WORKER_FINAL_SAMPLE_MISSING),
-        (lambda o: replace(o, span_events_read=False), Tier2VerdictReason.SPAN_EVENTS_NOT_READ),
-        (lambda o: replace(o, wire_tap=replace(o.wire_tap, events_dropped=3)), Tier2VerdictReason.WIRE_TAP_NOT_PROVEN),
-    ],
-)
-def test_above_budget_inconclusive_paths(mutate: Any, reason: Tier2VerdictReason) -> None:
+_ABOVE_BUDGET_INCONCLUSIVE_PATHS_CASES: list[tuple[AboveMutation, Tier2VerdictReason]] = [
+    (lambda o: replace(o, post_fault_error='err'), Tier2VerdictReason.POST_FAULT_HARNESS_ERROR),
+    (lambda o: replace(o, failover=replace(o.failover, pre_sync_primary_ready=False)), Tier2VerdictReason.SYNC_PRECONDITION_NOT_MET),
+    (lambda o: replace(o, all_64_seats_occupied_pre_fault=False), Tier2VerdictReason.WORKER_LOAD_NOT_PROVEN),
+    (lambda o: replace(o, oversized_ends=o.oversized_ends[:3]), Tier2VerdictReason.WORKER_LOAD_NOT_PROVEN),
+    (lambda o: replace(o, workers=o.workers[:3]), Tier2VerdictReason.WORKER_LOAD_NOT_PROVEN),
+    (lambda o: replace(o, failover=replace(o.failover, primary_remained_fenced=False)), Tier2VerdictReason.PRIMARY_FENCE_BROKEN),
+    (lambda o: replace(o, failover=replace(o.failover, standby_promoted_new_timeline=False)), Tier2VerdictReason.STANDBY_PROMOTION_NOT_PROVEN),
+    (lambda o: replace(o, failover=replace(o.failover, proxies_repointed_verified=False)), Tier2VerdictReason.PROXY_TRANSITION_NOT_PROVEN),
+    (lambda o: replace(o, workers=(replace(o.workers[0], final=L49FinalSampleMissing(scrape_failures=3)), *o.workers[1:])), Tier2VerdictReason.WORKER_FINAL_SAMPLE_MISSING),
+    (lambda o: replace(o, span_events_read=False), Tier2VerdictReason.SPAN_EVENTS_NOT_READ),
+    (lambda o: replace(o, wire_tap=replace(o.wire_tap, events_dropped=3)), Tier2VerdictReason.WIRE_TAP_NOT_PROVEN),
+]
+
+
+@pytest.mark.parametrize(('mutate', 'reason'), _ABOVE_BUDGET_INCONCLUSIVE_PATHS_CASES)
+def test_above_budget_inconclusive_paths(mutate: AboveMutation, reason: Tier2VerdictReason) -> None:
     obs = mutate(replace(_clean_above_obs(), wire_tap=replace(_clean_tap(), violating_batches=1)))
     res = decide_l49_above_budget_verdict(obs)
     assert res.verdict is Verdict.INCONCLUSIVE
     assert res.reason == reason.value
 
 
-@pytest.mark.parametrize(
-    'mutate',
-    [
-        lambda o: replace(o, workers=(replace(o.workers[0], lifecycle=WorkerLifecycle.OOM_KILLED, final=L49FinalSampleMissing(scrape_failures=3)), *o.workers[1:])),
-        lambda o: replace(o, workers=_worker_ends(unheld_ends_delta=0)),
-        lambda o: replace(o, workers=_worker_ends(queue_full_delta=1)),
-        lambda o: replace(o, workers=_worker_ends(held_ends=1)),
-        lambda o: replace(o, oversized_ends=_oversized(span_ended_event=False)),
-        lambda o: replace(o, oversized_ends=_oversized(recovered_worker_crashed=False)),
-        lambda o: replace(o, oversized_ends=_oversized(single_attempt=False)),
-        lambda o: replace(o, oversized_ends=_oversized(sends_on_wire=2)),
-        lambda o: replace(o, wire_tap=replace(o.wire_tap, violating_batches=1)),
-        lambda o: replace(o, reaper_alive_zero_restarts=False),
-    ],
-)
-def test_above_budget_red_paths(mutate: Any) -> None:
+_ABOVE_BUDGET_RED_PATHS_CASES: list[AboveMutation] = [
+    lambda o: replace(o, workers=(replace(o.workers[0], lifecycle=WorkerLifecycle.OOM_KILLED, final=L49FinalSampleMissing(scrape_failures=3)), *o.workers[1:])),
+    lambda o: replace(o, workers=_worker_ends(unheld_ends_delta=0)),
+    lambda o: replace(o, workers=_worker_ends(queue_full_delta=1)),
+    lambda o: replace(o, workers=_worker_ends(held_ends=1)),
+    lambda o: replace(o, oversized_ends=_oversized(span_ended_event=False)),
+    lambda o: replace(o, oversized_ends=_oversized(recovered_worker_crashed=False)),
+    lambda o: replace(o, oversized_ends=_oversized(single_attempt=False)),
+    lambda o: replace(o, oversized_ends=_oversized(sends_on_wire=2)),
+    lambda o: replace(o, wire_tap=replace(o.wire_tap, violating_batches=1)),
+    lambda o: replace(o, reaper_alive_zero_restarts=False),
+]
+
+
+@pytest.mark.parametrize('mutate', _ABOVE_BUDGET_RED_PATHS_CASES)
+def test_above_budget_red_paths(mutate: AboveMutation) -> None:
     res = decide_l49_above_budget_verdict(mutate(_clean_above_obs()))
     assert res.verdict is Verdict.RED
     assert res.fault_proof
@@ -570,43 +574,43 @@ def test_past_span_green_and_setup_failed() -> None:
     assert decide_l49_past_span_verdict(replace(_clean_past_span_obs(), setup_failed=True)).verdict is Verdict.SETUP_FAILED
 
 
-@pytest.mark.parametrize(
-    ('mutate', 'reason'),
-    [
-        (lambda o: replace(o, post_fault_error='err'), Tier2VerdictReason.POST_FAULT_HARNESS_ERROR),
-        (lambda o: replace(o, workers=o.workers[:3]), Tier2VerdictReason.WORKER_LOAD_NOT_PROVEN),
-        (lambda o: replace(o, failover=replace(o.failover, pre_sync_primary_ready=False)), Tier2VerdictReason.SYNC_PRECONDITION_NOT_MET),
-        (lambda o: replace(o, failover=replace(o.failover, primary_killed_fenced=False)), Tier2VerdictReason.PRIMARY_FENCE_BROKEN),
-        (lambda o: replace(o, failover=replace(o.failover, standby_promoted_new_timeline=False)), Tier2VerdictReason.STANDBY_PROMOTION_NOT_PROVEN),
-        (lambda o: replace(o, failover=replace(o.failover, proxies_repointed_verified=False)), Tier2VerdictReason.PROXY_TRANSITION_NOT_PROVEN),
-        (lambda o: replace(o, actual_pgbouncer_outage_s=None), Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS),
-        (lambda o: replace(o, actual_pgbouncer_outage_s=o.bounds.held_span_s), Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS),
-        (lambda o: replace(o, actual_pgbouncer_outage_s=200.0), Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS),
-        (lambda o: replace(o, peak_held_ends_total=10), Tier2VerdictReason.HELD_ENDS_NOT_PROVEN),
-        (lambda o: replace(o, workers=(replace(o.workers[0], final=L49FinalSampleMissing(scrape_failures=3)), *o.workers[1:])), Tier2VerdictReason.WORKER_FINAL_SAMPLE_MISSING),
-        (lambda o: replace(o, span_events_read=False), Tier2VerdictReason.SPAN_EVENTS_NOT_READ),
-    ],
-)
-def test_past_span_inconclusive_paths(mutate: Any, reason: Tier2VerdictReason) -> None:
+_PAST_SPAN_INCONCLUSIVE_PATHS_CASES: list[tuple[PastMutation, Tier2VerdictReason]] = [
+    (lambda o: replace(o, post_fault_error='err'), Tier2VerdictReason.POST_FAULT_HARNESS_ERROR),
+    (lambda o: replace(o, workers=o.workers[:3]), Tier2VerdictReason.WORKER_LOAD_NOT_PROVEN),
+    (lambda o: replace(o, failover=replace(o.failover, pre_sync_primary_ready=False)), Tier2VerdictReason.SYNC_PRECONDITION_NOT_MET),
+    (lambda o: replace(o, failover=replace(o.failover, primary_killed_fenced=False)), Tier2VerdictReason.PRIMARY_FENCE_BROKEN),
+    (lambda o: replace(o, failover=replace(o.failover, standby_promoted_new_timeline=False)), Tier2VerdictReason.STANDBY_PROMOTION_NOT_PROVEN),
+    (lambda o: replace(o, failover=replace(o.failover, proxies_repointed_verified=False)), Tier2VerdictReason.PROXY_TRANSITION_NOT_PROVEN),
+    (lambda o: replace(o, actual_pgbouncer_outage_s=None), Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS),
+    (lambda o: replace(o, actual_pgbouncer_outage_s=o.bounds.held_span_s), Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS),
+    (lambda o: replace(o, actual_pgbouncer_outage_s=200.0), Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS),
+    (lambda o: replace(o, peak_held_ends_total=10), Tier2VerdictReason.HELD_ENDS_NOT_PROVEN),
+    (lambda o: replace(o, workers=(replace(o.workers[0], final=L49FinalSampleMissing(scrape_failures=3)), *o.workers[1:])), Tier2VerdictReason.WORKER_FINAL_SAMPLE_MISSING),
+    (lambda o: replace(o, span_events_read=False), Tier2VerdictReason.SPAN_EVENTS_NOT_READ),
+]
+
+
+@pytest.mark.parametrize(('mutate', 'reason'), _PAST_SPAN_INCONCLUSIVE_PATHS_CASES)
+def test_past_span_inconclusive_paths(mutate: PastMutation, reason: Tier2VerdictReason) -> None:
     res = decide_l49_past_span_verdict(mutate(replace(_clean_past_span_obs(), recovered_worker_crashed_by_recovery=0)))
     assert res.verdict is Verdict.INCONCLUSIVE
     assert res.reason == reason.value
 
 
-@pytest.mark.parametrize(
-    'mutate',
-    [
-        lambda o: replace(o, workers=(replace(o.workers[0], lifecycle=WorkerLifecycle.EXITED_OR_RESTARTED), *o.workers[1:])),
-        lambda o: replace(o, workers=(replace(o.workers[0], final=_final(span_ended_delta=7)), *o.workers[1:])),
-        lambda o: replace(o, workers=(replace(o.workers[0], final=_final(span_ended_delta=8, held_ends=1)), *o.workers[1:])),
-        lambda o: replace(o, workers=(replace(o.workers[0], final=_final(span_ended_delta=8, queue_full_delta=1)), *o.workers[1:])),
-        lambda o: replace(o, span_ended_events_count=31),
-        lambda o: replace(o, recovered_worker_crashed_by_recovery=31),
-        lambda o: replace(o, single_attempt_count=31),
-        lambda o: replace(o, reaper_alive_zero_restarts=False),
-    ],
-)
-def test_past_span_red_paths(mutate: Any) -> None:
+_PAST_SPAN_RED_PATHS_CASES: list[PastMutation] = [
+    lambda o: replace(o, workers=(replace(o.workers[0], lifecycle=WorkerLifecycle.EXITED_OR_RESTARTED), *o.workers[1:])),
+    lambda o: replace(o, workers=(replace(o.workers[0], final=_final(span_ended_delta=7)), *o.workers[1:])),
+    lambda o: replace(o, workers=(replace(o.workers[0], final=_final(span_ended_delta=8, held_ends=1)), *o.workers[1:])),
+    lambda o: replace(o, workers=(replace(o.workers[0], final=_final(span_ended_delta=8, queue_full_delta=1)), *o.workers[1:])),
+    lambda o: replace(o, span_ended_events_count=31),
+    lambda o: replace(o, recovered_worker_crashed_by_recovery=31),
+    lambda o: replace(o, single_attempt_count=31),
+    lambda o: replace(o, reaper_alive_zero_restarts=False),
+]
+
+
+@pytest.mark.parametrize('mutate', _PAST_SPAN_RED_PATHS_CASES)
+def test_past_span_red_paths(mutate: PastMutation) -> None:
     res = decide_l49_past_span_verdict(mutate(_clean_past_span_obs()))
     assert res.verdict is Verdict.RED
     assert res.fault_proof
@@ -772,7 +776,7 @@ def test_wire_events_payload_round_trip_and_refusal() -> None:
         _event(content=BindNotDecoded(cause=BindNotDecodedCause.PARAMETER_SHAPE), end=StatementEnd.CONNECTION_CLOSED),
     )
     payload = {
-        'events': [_event_to_wire(ev) for ev in events],
+        'events': [event_to_wire(ev) for ev in events],
         'events_dropped': 0,
         'unexpected_errors': 1,
         'unexpected_error_samples': ['conn 1: struct.error: x'],
@@ -783,7 +787,7 @@ def test_wire_events_payload_round_trip_and_refusal() -> None:
     with pytest.raises(WireTapReadError):
         parse_wire_tap_events({'events': [{'conn_id': 1}], 'events_dropped': 0})
     with pytest.raises(WireTapReadError):
-        parse_wire_tap_events({**payload, 'events': [{**_event_to_wire(events[0]), 'content': {'kind': 'other'}}]})
+        parse_wire_tap_events({**payload, 'events': [{**event_to_wire(events[0]), 'content': {'kind': 'other'}}]})
 
 
 def test_show_pools_parser_paths() -> None:
