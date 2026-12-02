@@ -1,19 +1,35 @@
 """Tier 2 Fault Row L26: frozen old primary (``docker pause``, TCP alive) during failover.
 
-Proves ``sync-replication-no-loss/frozen-old-primary``:
+Proves ``sync-replication-no-loss/frozen-old-primary`` (calibrated on ``default-bounds``):
 - ``pg-primary`` is frozen with ``docker pause`` while client proxies remain enabled and TCP
   sockets remain alive (no RST/EOF from the old primary).
-- A pre-warmed single-connection (``pool_size=1, max_overflow=0``) producer handle sends a write
-  onto its open TCP socket to the frozen old primary and terminates strictly within
-  ``[deadline - 0.25s, deadline + CANCELLED_WRITE_END + 2s]`` with a retryable error (never
-  hanging, never returning success), discarding the dead frozen connection.
-- ``pg-standby`` is promoted to timeline 2 while ``pg-primary`` stays paused throughout the row.
-- After proxies repoint to the promoted standby, the exact same single-connection producer handle
-  opens a fresh connection to the new primary and its task completes on timeline 2.
-- All pre-failover synchronous commits (plain task, keyed send + replay, completed workflow) are
-  preserved on timeline 2, all held ends (2 tasks + 1 in-flight workflow) complete once with exact
-  results, and both ``worker`` and ``reaper`` survive with 0 restarts and regain liveness locks
-  with strictly newer generations within ``RB``.
+- Statement-deadline termination and dead-connection discard are proven on an isolated
+  single-connection (``pool_size=1, max_overflow=0, pool_pre_ping=False``) producer probe
+  pointing at ``producer-pg`` before repoint (worker statements in flight at the pause are
+  not separated from the proxy repoint on ``fast``, where the repoint at 6 s precedes their
+  ``I + E = 11 s`` bound):
+  1. Probe 1 sends onto the pre-warmed open TCP socket to frozen ``pg-primary`` and ends
+     strictly within ``[P - 0.25s, P + WORST_END_AFTER_DEADLINE + 2s]`` with a retryable
+     typed error (``CoreServerError(57014)`` refusal after cancel or ``CoreConnectionError``
+     ``OutcomeUnknown``), never hanging and never succeeding.
+  2. Probe 2 sends immediately on the exact same handle while ``producer-pg`` STILL points at
+     paused ``pg-primary``: because Probe 1 discarded the dead connection, Probe 2 opens a
+     new connection whose startup times out near ``P`` (strictly within
+     ``[P - 0.25s, P + CANCEL_GRACE - 1.5s]``), separating connection discard from a kept
+     dead connection (which with ``pool_pre_ping=False`` would hang past ``P + CANCEL_GRACE``)
+     before any Toxiproxy repoint occurs.
+- ``pg-standby`` is promoted to timeline 2 while ``pg-primary`` stays paused throughout the row
+  until cleanup.
+- After proxies repoint to the promoted standby, the exact same single-connection producer
+  handle reaches the new primary and its task completes on timeline 2.
+- All pre-failover synchronous commits (plain task, keyed send + replay, completed workflow)
+  are preserved on timeline 2, all held ends (2 tasks + 1 in-flight workflow) complete once
+  with exact results (proven held during the pause on ``default-bounds``; on ``fast``,
+  ``outage_tolerance=8s <= FINALIZING_MARKER_BOUND=10s``, so the row still detects any
+  product defect as ``RED`` and reports ``INCONCLUSIVE`` with
+  ``profile_cannot_prove_held_ends_below_tolerance`` when healthy), and both ``worker`` and
+  ``reaper`` survive with 0 restarts and regain liveness locks with strictly newer generations
+  within ``RB``.
 """
 
 from __future__ import annotations
@@ -22,13 +38,28 @@ import asyncio
 import http.client
 import json
 import time
+from dataclasses import dataclass
 from typing import Any, Final
 from uuid import UUID
 
 import psycopg
 import pytest
 
-from horsies import Err, Horsies, Ok, OnError, Result, Succeeded, TaskError, TaskHandle, TaskNode, WorkflowHandle, WorkflowSpec, is_ok
+from horsies import (
+    Err,
+    Horsies,
+    Ok,
+    OnError,
+    Result,
+    Succeeded,
+    TaskError,
+    TaskHandle,
+    TaskNode,
+    TaskSendEnqueueFailed,
+    WorkflowHandle,
+    WorkflowSpec,
+    is_ok,
+)
 
 from faults.tier1.app.config import build_app_config
 from faults.tier1.app.instance import (
@@ -61,6 +92,8 @@ from faults.tier2.harness.verdicts import (
     L26_TOTAL_HELD_ENDS,
     L26_WF_NODE_COUNT,
     L26FrozenPrimaryObservation,
+    L26FrozenStmtOutcomeKind,
+    classify_l26_send_error,
     decide_l26_frozen_primary_verdict,
     derive_l26_frozen_primary_bounds,
 )
@@ -117,6 +150,7 @@ L26_CLOCK_DOCUMENTATION: Final[dict[str, tuple[str, ...]]] = {
     'runner_monotonic': (
         'actual_worker_outage_s',
         'frozen_stmt_elapsed_s',
+        'discard_probe_elapsed_s',
         'liveness_regain_elapsed_s',
     ),
     'postgres_server_clock': (
@@ -128,6 +162,18 @@ L26_CLOCK_DOCUMENTATION: Final[dict[str, tuple[str, ...]]] = {
 
 class _PreFaultSetupError(RuntimeError):
     """Raised when L26 setup fails before fault injection."""
+
+
+@dataclass(frozen=True, slots=True)
+class _FrozenProbeOutcome:
+    """Closed outcome of one frozen-primary producer probe send."""
+
+    elapsed_s: float
+    timed_out: bool
+    succeeded: bool
+    failed_retryable: bool
+    outcome_kind: L26FrozenStmtOutcomeKind | None
+    cause_class: str | None
 
 
 def _l26_probe_echo_fn(*, label: str) -> Result[str, TaskError]:
@@ -290,11 +336,21 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
     actual_worker_outage_s: float | None = None
 
     frozen_stmt_elapsed_s: float | None = None
+    frozen_stmt_timed_out = False
     frozen_stmt_succeeded = False
     frozen_stmt_failed_retryable = False
+    frozen_stmt_outcome_kind: L26FrozenStmtOutcomeKind | None = None
+    frozen_stmt_cause_class: str | None = None
+    discard_probe_elapsed_s: float | None = None
+    discard_probe_timed_out = False
+    discard_probe_succeeded = False
+    discard_probe_failed_retryable = False
+    discard_probe_outcome_kind: L26FrozenStmtOutcomeKind | None = None
+    discard_probe_cause_class: str | None = None
     post_repoint_same_handle_send_ok = False
     post_repoint_task_completed = False
     post_repoint_task_exact = False
+    probe_task: asyncio.Task[tuple[_FrozenProbeOutcome, _FrozenProbeOutcome | None]] | None = None
 
     pre_completed_task_preserved = False
     pre_keyed_send_preserved = False
@@ -442,11 +498,15 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
             )
             inflight_wf_started_before_fault = True
 
-            # 5. Build and warm a single-connection (pool_size=1, max_overflow=0) producer handle
-            #    over producer-pg so it holds one established TCP socket to pg-primary before pause.
+            # 5. Build and warm a single-connection (pool_size=1, max_overflow=0,
+            #    pool_pre_ping=False) producer handle over producer-pg so it holds one
+            #    established TCP socket with cached prepared enqueue_task before pause,
+            #    and so Probe 2 cleanly separates connection discard from reuse without
+            #    idle-ping interference.
             probe_cfg = build_app_config(
                 db_url=tier2_env.producer_proxy_db_url,
                 session_db_url=tier2_env.producer_proxy_db_url,
+                pool_pre_ping=False,
                 pool_size=1,
                 max_overflow=0,
                 pool_timeout_seconds=bounds.probe_pool_timeout_s,
@@ -456,8 +516,22 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
             probe_schema = await probe_app.install_schema_async()
             if not is_ok(probe_schema):
                 raise _PreFaultSetupError(f'probe_app install_schema_async failed: {probe_schema}')
-            # Execute one read on the single pooled connection to establish the TCP socket.
-            await read_task_detail(probe_app, pre_completed_handle.task_id)
+            # Send and complete one warmup task on the single pooled connection to establish
+            # the TCP socket and cache the prepared enqueue_task statement before pause.
+            warmup_send = await probe_echo.send_async(label=f'l26_warmup_{run_id[-6:]}')
+            if not is_ok(warmup_send):
+                raise _PreFaultSetupError(f'probe_app warmup send failed: {warmup_send}')
+            warmup_handle = warmup_send.ok_value
+            expected_task_ids.append(str(warmup_handle.task_id))
+            _, warmup_detail = await wait_task_handle_detail(
+                app,
+                warmup_handle,
+                timeout_s=PRE_FAILOVER_TASK_TIMEOUT_S,
+            )
+            if warmup_detail.task_row.status != 'COMPLETED':
+                raise _PreFaultSetupError(
+                    f'probe_app warmup task did not complete: status={warmup_detail.task_row.status!r}',
+                )
 
             # 6. Confirm standby WAL flush matches primary right before freezing pg-primary.
             pre_standby_flushed_to_primary = await asyncio.to_thread(
@@ -494,19 +568,70 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
                     tier2_env.write_gate(run_id, gate)
                 tier2_env.write_gate(run_id, inflight_wf_gate)
 
-                # Launch one statement on the single-connection probe handle while producer-pg
-                # STILL points at frozen pg-primary, measuring exact termination time.
-                async def _run_frozen_probe() -> tuple[float, bool, bool]:
+                # Launch Probe 1 (statement on warm frozen socket -> deadline + E) followed
+                # immediately by Probe 2 (pre-repoint discard proof on the exact same handle
+                # with pool_pre_ping=False -> reconnect times out near P) while producer-pg
+                # STILL points at paused pg-primary.
+                probe_safety_s = bounds.stmt_max_elapsed_s + PROBE_SAFETY_EXTRA_S
+
+                async def _run_single_probe(label: str) -> _FrozenProbeOutcome:
                     t0 = time.monotonic()
-                    res = await probe_echo.send_async(label=f'l26_frozen_{run_id[-6:]}')
+                    send_task = asyncio.create_task(probe_echo.send_async(label=label))
+                    try:
+                        res = await asyncio.wait_for(send_task, timeout=probe_safety_s)
+                    except TimeoutError:
+                        send_task.cancel()
+                        await asyncio.gather(send_task, return_exceptions=True)
+                        return _FrozenProbeOutcome(
+                            elapsed_s=round(time.monotonic() - t0, 3),
+                            timed_out=True,
+                            succeeded=False,
+                            failed_retryable=False,
+                            outcome_kind=None,
+                            cause_class='TimeoutError',
+                        )
                     elapsed = round(time.monotonic() - t0, 3)
                     match res:
-                        case Ok():
-                            return elapsed, True, False
+                        case Ok(ok_value=handle):
+                            expected_task_ids.append(str(handle.task_id))
+                            return _FrozenProbeOutcome(
+                                elapsed_s=elapsed,
+                                timed_out=False,
+                                succeeded=True,
+                                failed_retryable=False,
+                                outcome_kind=None,
+                                cause_class=None,
+                            )
                         case Err(err_value=send_err):
-                            return elapsed, False, bool(getattr(send_err, 'retryable', False))
+                            if isinstance(send_err, TaskSendEnqueueFailed):
+                                cls = classify_l26_send_error(
+                                    is_enqueue_failed=True,
+                                    retryable=send_err.retryable,
+                                    cause=send_err.cause,
+                                )
+                            else:
+                                cls = classify_l26_send_error(
+                                    is_enqueue_failed=False,
+                                    retryable=False,
+                                    cause=send_err,
+                                )
+                            return _FrozenProbeOutcome(
+                                elapsed_s=elapsed,
+                                timed_out=False,
+                                succeeded=False,
+                                failed_retryable=cls.retryable,
+                                outcome_kind=cls.kind,
+                                cause_class=cls.cause_class,
+                            )
 
-                probe_task = asyncio.create_task(_run_frozen_probe())
+                async def _run_frozen_probes() -> tuple[_FrozenProbeOutcome, _FrozenProbeOutcome | None]:
+                    first = await _run_single_probe(f'l26_frozen_{run_id[-6:]}')
+                    if first.timed_out or first.succeeded:
+                        return first, None
+                    second = await _run_single_probe(f'l26_discard_{run_id[-6:]}')
+                    return first, second
+
+                probe_task = asyncio.create_task(_run_frozen_probes())
 
                 # Promote pg-standby to timeline 2 while pg-primary stays paused.
                 promoted_ok, new_tl = await asyncio.to_thread(
@@ -543,7 +668,7 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
                     await asyncio.sleep(min(OUTAGE_POLL_S, rem))
 
                 # Repoint worker & reaper proxies to promoted pg-standby (leave producer-pg on
-                # frozen pg-primary until the in-flight probe statement finishes cleanly).
+                # frozen pg-primary until both Probe 1 and Probe 2 finish cleanly).
                 worker_repointed = await asyncio.to_thread(
                     tier2_env.repoint_proxies,
                     WORKER_AND_REAPER_PROXIES,
@@ -552,25 +677,24 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
                 )
                 actual_worker_outage_s = round(time.monotonic() - t_pause_mono, 3)
 
-                # Wait for the in-flight frozen-primary probe statement to terminate on its own
-                # (bounded by a generous safety timeout so a product hang becomes RED, not hung CI).
-                probe_safety_s = bounds.stmt_max_elapsed_s + PROBE_SAFETY_EXTRA_S
-                try:
-                    (
-                        frozen_stmt_elapsed_s,
-                        frozen_stmt_succeeded,
-                        frozen_stmt_failed_retryable,
-                    ) = await asyncio.wait_for(probe_task, timeout=probe_safety_s)
-                except TimeoutError:
-                    probe_task.cancel()
-                    await asyncio.gather(probe_task, return_exceptions=True)
-                    frozen_stmt_elapsed_s = round(probe_safety_s, 3)
-                    frozen_stmt_succeeded = False
-                    frozen_stmt_failed_retryable = False
+                # Wait for Probe 1 and Probe 2 to complete on producer-pg before repointing it.
+                probe1_out, probe2_out = await probe_task
+                frozen_stmt_elapsed_s = probe1_out.elapsed_s
+                frozen_stmt_timed_out = probe1_out.timed_out
+                frozen_stmt_succeeded = probe1_out.succeeded
+                frozen_stmt_failed_retryable = probe1_out.failed_retryable
+                frozen_stmt_outcome_kind = probe1_out.outcome_kind
+                frozen_stmt_cause_class = probe1_out.cause_class
+                if probe2_out is not None:
+                    discard_probe_elapsed_s = probe2_out.elapsed_s
+                    discard_probe_timed_out = probe2_out.timed_out
+                    discard_probe_succeeded = probe2_out.succeeded
+                    discard_probe_failed_retryable = probe2_out.failed_retryable
+                    discard_probe_outcome_kind = probe2_out.outcome_kind
+                    discard_probe_cause_class = probe2_out.cause_class
 
                 # Now repoint producer-pg to promoted pg-standby and send immediately on the
-                # EXACT SAME single-connection probe_app handle (proves dead connection discarded
-                # and new connection reaches the new primary on timeline 2).
+                # EXACT SAME single-connection probe_app handle (reaches new primary on timeline 2).
                 prod_repointed = await asyncio.to_thread(
                     tier2_env.repoint_proxies,
                     PRODUCER_PROXIES,
@@ -579,24 +703,8 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
                 )
                 proxies_repointed_verified = worker_repointed and prod_repointed
 
-                post_send = await probe_echo.send_async(label=post_repoint_label)
-                if is_ok(post_send):
-                    post_repoint_same_handle_send_ok = True
-                    post_handle = post_send.ok_value
-                    expected_task_ids.append(str(post_handle.task_id))
-                    post_read, post_detail = await wait_task_handle_detail(
-                        app,
-                        post_handle,
-                        timeout_s=PRE_FAILOVER_TASK_TIMEOUT_S,
-                    )
-                    post_repoint_task_completed = post_detail.task_row.status == 'COMPLETED'
-                    post_repoint_task_exact = (
-                        isinstance(post_read, Ok)
-                        and isinstance(post_read.ok_value, Succeeded)
-                        and post_read.ok_value.value == post_repoint_label
-                    )
-
-                # Verify worker & reaper regain liveness locks with strictly newer generations.
+                # Verify worker & reaper regain liveness locks with strictly newer generations
+                # before waiting on post-repoint task execution.
                 regain_timeout_s = bounds.regain_bound_s + REGAIN_WAIT_EXTRA_S
                 w_post = await tier2_env.wait_worker_liveness_held(
                     worker_id,
@@ -615,6 +723,23 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
                 post_reaper_lock_held = r_post.lock_held
                 post_worker_generation = w_post.generation
                 post_reaper_generation = r_post.generation
+
+                post_send = await probe_echo.send_async(label=post_repoint_label)
+                if is_ok(post_send):
+                    post_repoint_same_handle_send_ok = True
+                    post_handle = post_send.ok_value
+                    expected_task_ids.append(str(post_handle.task_id))
+                    post_read, post_detail = await wait_task_handle_detail(
+                        app,
+                        post_handle,
+                        timeout_s=PRE_FAILOVER_TASK_TIMEOUT_S,
+                    )
+                    post_repoint_task_completed = post_detail.task_row.status == 'COMPLETED'
+                    post_repoint_task_exact = (
+                        isinstance(post_read, Ok)
+                        and isinstance(post_read.ok_value, Succeeded)
+                        and post_read.ok_value.value == post_repoint_label
+                    )
 
                 # Verify pre-failover durable commits survived on promoted standby.
                 p_plain = await _read_task_detail_retry(app, pre_completed_handle.task_id)
@@ -690,6 +815,9 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
             except _OPERATIONAL_ERRORS as exc:
                 post_fault_error = f'{type(exc).__name__}: {exc}'
     finally:
+        if probe_task is not None and not probe_task.done():
+            probe_task.cancel()
+            await asyncio.gather(probe_task, return_exceptions=True)
         for gate in (*held_gates.values(), inflight_wf_gate):
             try:
                 tier2_env.write_gate(run_id, gate)
@@ -746,14 +874,28 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
         metrics_scraped_during_pause=metrics_scraped_during_pause,
         held_ends_observed_during_pause=held_ends_observed_during_pause,
         expected_held_ends=L26_TOTAL_HELD_ENDS,
+        held_ends_reachable_below_tolerance=bounds.held_ends_reachable_below_tolerance,
         actual_worker_outage_s=actual_worker_outage_s,
         target_worker_outage_s=bounds.target_worker_outage_s,
+        outage_lower_bound_s=bounds.outage_lower_bound_s,
+        outage_upper_bound_s=bounds.outage_upper_bound_s,
         regain_bound_s=bounds.regain_bound_s,
         stmt_min_elapsed_s=bounds.stmt_min_elapsed_s,
         stmt_max_elapsed_s=bounds.stmt_max_elapsed_s,
         frozen_stmt_elapsed_s=frozen_stmt_elapsed_s,
+        frozen_stmt_timed_out=frozen_stmt_timed_out,
         frozen_stmt_succeeded=frozen_stmt_succeeded,
         frozen_stmt_failed_retryable=frozen_stmt_failed_retryable,
+        frozen_stmt_outcome_kind=frozen_stmt_outcome_kind,
+        frozen_stmt_cause_class=frozen_stmt_cause_class,
+        discard_probe_min_elapsed_s=bounds.discard_probe_min_elapsed_s,
+        discard_probe_max_elapsed_s=bounds.discard_probe_max_elapsed_s,
+        discard_probe_elapsed_s=discard_probe_elapsed_s,
+        discard_probe_timed_out=discard_probe_timed_out,
+        discard_probe_succeeded=discard_probe_succeeded,
+        discard_probe_failed_retryable=discard_probe_failed_retryable,
+        discard_probe_outcome_kind=discard_probe_outcome_kind,
+        discard_probe_cause_class=discard_probe_cause_class,
         post_repoint_same_handle_send_ok=post_repoint_same_handle_send_ok,
         post_repoint_task_completed=post_repoint_task_completed,
         post_repoint_task_exact=post_repoint_task_exact,
@@ -785,8 +927,11 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
     precondition_label = (
         f'Linux Docker host (Docker socket); PostgreSQL 16 sync streaming '
         f'(fsync=on, synchronous_commit=on, synchronous_standby_names={REQUIRED_SYNC_STANDBY_NAMES!r}); '
-        f'profile={timing.name} (worker_outage={bounds.target_worker_outage_s:g}s < RB={bounds.regain_bound_s:g}s, '
-        f'probe_timeout={bounds.probe_pool_timeout_s}s, stmt_bound=[{bounds.stmt_min_elapsed_s:g},{bounds.stmt_max_elapsed_s:g}]s)'
+        f'profile={timing.name} (worker_outage={bounds.target_worker_outage_s:g}s < T={bounds.outage_upper_bound_s:g}s, '
+        f'RB={bounds.regain_bound_s:g}s, probe_timeout={bounds.probe_pool_timeout_s}s, '
+        f'stmt_bound=[{bounds.stmt_min_elapsed_s:g},{bounds.stmt_max_elapsed_s:g}]s, '
+        f'discard_bound=[{bounds.discard_probe_min_elapsed_s:g},{bounds.discard_probe_max_elapsed_s:g}]s, '
+        f'held_ends_reachable={bounds.held_ends_reachable_below_tolerance})'
     )
     cleanup_suffix = f'; cleanup_errors={cleanup_errors}' if cleanup_errors else ''
     err_prefix = (
@@ -794,17 +939,22 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
         if setup_error is not None
         else (f'INCONCLUSIVE (post-fault error): {post_fault_error}' if post_fault_error is not None else None)
     )
+    p1_kind_label = frozen_stmt_outcome_kind.value if frozen_stmt_outcome_kind is not None else 'none'
+    p2_kind_label = discard_probe_outcome_kind.value if discard_probe_outcome_kind is not None else 'none'
     summary = (
         f'{err_prefix} [reason={decision.reason}]{cleanup_suffix}'
         if err_prefix is not None
         else (
             f'paused={primary_remained_paused} timeline={pre_primary_timeline}->{post_standby_timeline} '
-            f'outage={actual_worker_outage_s}s frozen_stmt={frozen_stmt_elapsed_s}s'
-            f'(retry_err={frozen_stmt_failed_retryable},ok={frozen_stmt_succeeded}) '
+            f'outage={actual_worker_outage_s}s(<T={bounds.outage_upper_bound_s:g}s) '
+            f'frozen_stmt={frozen_stmt_elapsed_s}s(to={frozen_stmt_timed_out},outcome={p1_kind_label},'
+            f'cause={frozen_stmt_cause_class},retry_err={frozen_stmt_failed_retryable},ok={frozen_stmt_succeeded}) '
+            f'discard_probe={discard_probe_elapsed_s}s(to={discard_probe_timed_out},outcome={p2_kind_label},'
+            f'cause={discard_probe_cause_class},retry_err={discard_probe_failed_retryable},ok={discard_probe_succeeded}) '
             f'same_handle_post=(send={post_repoint_same_handle_send_ok},done={post_repoint_task_completed},'
             f'exact={post_repoint_task_exact}) pre_ok=({pre_completed_task_preserved},'
             f'{pre_keyed_send_preserved},{pre_completed_workflow_preserved}) '
-            f'held={held_tasks_completed_count}/{L26_HELD_TASK_COUNT} '
+            f'held={held_tasks_completed_count}/{L26_HELD_TASK_COUNT}(pause_gauge={held_ends_observed_during_pause}) '
             f'wf={inflight_wf_completed}({inflight_wf_completed_nodes}/{L26_WF_NODE_COUNT},'
             f'dup={inflight_wf_duplicate_node_runs}) '
             f'worker_gen={pre_worker_generation}->{post_worker_generation} '
@@ -816,12 +966,14 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
         row='L26',
         fault=(
             f'docker pause pg-primary (TCP alive; worker_outage={bounds.target_worker_outage_s:g}s), '
-            f'promote pg-standby while pg-primary stays paused, then repoint proxies'
+            f'promote pg-standby while pg-primary stays paused until cleanup, then repoint proxies'
         ),
         invariant=(
-            'In-flight statement on frozen old primary ends within deadline + E and discards dead '
-            'connection; same handle reaches promoted new primary; zero lost commits, held ends and '
-            'workflow complete once, worker & reaper regain within RB with 0 restarts'
+            'Isolated single-connection producer probe on frozen old primary ends within deadline + E '
+            'and discards dead connection before repoint (worker statements in flight at pause are not '
+            'separated from proxy repoint on fast); same handle reaches promoted new primary; zero lost '
+            'commits, held ends and workflow complete once (held during pause proven on default-bounds), '
+            'worker & reaper regain within RB with 0 restarts'
         ),
         clients='Python',
         precondition=precondition_label,
@@ -840,9 +992,23 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
             'probe_pool_timeout_s': bounds.probe_pool_timeout_s,
             'stmt_min_elapsed_s': bounds.stmt_min_elapsed_s,
             'stmt_max_elapsed_s': bounds.stmt_max_elapsed_s,
+            'discard_probe_min_elapsed_s': bounds.discard_probe_min_elapsed_s,
+            'discard_probe_max_elapsed_s': bounds.discard_probe_max_elapsed_s,
+            'outage_lower_bound_s': bounds.outage_lower_bound_s,
+            'outage_upper_bound_s': bounds.outage_upper_bound_s,
+            'held_ends_reachable_below_tolerance': bounds.held_ends_reachable_below_tolerance,
             'frozen_stmt_elapsed_s': frozen_stmt_elapsed_s,
+            'frozen_stmt_timed_out': frozen_stmt_timed_out,
             'frozen_stmt_succeeded': frozen_stmt_succeeded,
             'frozen_stmt_failed_retryable': frozen_stmt_failed_retryable,
+            'frozen_stmt_outcome_kind': p1_kind_label,
+            'frozen_stmt_cause_class': frozen_stmt_cause_class,
+            'discard_probe_elapsed_s': discard_probe_elapsed_s,
+            'discard_probe_timed_out': discard_probe_timed_out,
+            'discard_probe_succeeded': discard_probe_succeeded,
+            'discard_probe_failed_retryable': discard_probe_failed_retryable,
+            'discard_probe_outcome_kind': p2_kind_label,
+            'discard_probe_cause_class': discard_probe_cause_class,
             'post_repoint_same_handle_send_ok': post_repoint_same_handle_send_ok,
             'post_repoint_task_completed': post_repoint_task_completed,
             'post_repoint_task_exact': post_repoint_task_exact,

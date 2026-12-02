@@ -7,9 +7,13 @@ from enum import Enum
 from typing import Final
 
 from faults.tier1.app.config import (
+    CANCEL_GRACE_MS,
+    FINALIZING_MARKER_BOUND_MS,
+    FINALIZING_MARKER_END_MS,
     LIVENESS_LOCK_LOST_EXIT_CODE,
     LIVENESS_PROBE_INTERVAL_MS,
     LIVENESS_WATCH_INTERVAL_MS,
+    WORST_END_AFTER_DEADLINE_MS,
     ProfileTiming,
 )
 from faults.tier1.harness.docker_ctl import ContainerState
@@ -67,13 +71,18 @@ DEADLINE_BELOW_RTT_EXTRA_MS: Final = 2_500
 DEADLINE_BELOW_RTT_OBSERVE_EXTRA_S: Final = 1.1
 
 # Named product & harness bounds for L26 (frozen old primary via docker pause, TCP kept alive).
-# CANCELLED_WRITE_END = CANCEL_REQUEST_BOUND (5 s) + CANCEL_GRACE (5 s) = 10 s
-# (core/src/broker/child_writes.rs / core/src/db/deadline.rs).
-L26_CANCELLED_WRITE_END_S: Final = 10.0
+# All product constants are derived from faults.tier1.app.config (pinned against core/src).
+L26_CANCEL_GRACE_S: Final = CANCEL_GRACE_MS / 1_000.0
+L26_CANCELLED_WRITE_END_S: Final = WORST_END_AFTER_DEADLINE_MS / 1_000.0
+L26_FINALIZING_MARKER_BOUND_S: Final = FINALIZING_MARKER_BOUND_MS / 1_000.0
+L26_FINALIZING_MARKER_END_S: Final = FINALIZING_MARKER_END_MS / 1_000.0
 L26_PROBE_TIMEOUT_MIN_S: Final = 1
 L26_PROBE_TIMEOUT_CAP_S: Final = 5
 L26_STMT_LOWER_SLACK_S: Final = 0.25
 L26_STMT_UPPER_SLACK_S: Final = 2.0
+# Margin below P + CANCEL_GRACE separating a discarded connection (reconnect times out near P)
+# from a kept dead connection (statement hits P + cancel + CANCEL_GRACE >= P + 5 s).
+L26_DISCARD_PROBE_GRACE_MARGIN_S: Final = 1.5
 L26_HELD_TASK_COUNT: Final = 2
 L26_WF_NODE_COUNT: Final = 2
 L26_TOTAL_HELD_ENDS: Final = L26_HELD_TASK_COUNT + 1  # 2 held tasks + 1 workflow step_b end
@@ -96,7 +105,10 @@ class Tier2VerdictReason(str, Enum):
     OUTAGE_WINDOW_NOT_IN_BOUNDS = 'outage_window_not_in_bounds'
     REAPER_UNHELD_PROBE_NOT_PROVEN = 'reaper_unheld_probe_not_proven'
     EXIT_OR_TERMINAL_CLOCK_NOT_PROVEN = 'exit_or_terminal_clock_not_proven'
+    FROZEN_SOCKET_NOT_PROVEN = 'frozen_socket_not_proven'
+    FROZEN_SOCKET_PROBE_SUCCEEDED = 'frozen_socket_probe_succeeded'
     PROFILE_CANNOT_SEPARATE_TOLERANCE_FROM_OVERHEAD = 'profile_cannot_separate_tolerance_from_overhead'
+    PROFILE_CANNOT_PROVE_HELD_ENDS_BELOW_TOLERANCE = 'profile_cannot_prove_held_ends_below_tolerance'
     PRODUCT_DEFECT = 'product_defect'
     ALL_CHECKS_PASSED = 'all_checks_passed'
 
@@ -1302,6 +1314,73 @@ def decide_l24_deadline_below_rtt_verdict(
 # --------------------------------------------------------------------------- #
 
 
+class L26FrozenStmtOutcomeKind(str, Enum):
+    """Typed core outcome classification for an L26 frozen-primary probe send error."""
+
+    REFUSED_AFTER_CANCEL = 'refused_after_cancel'
+    OUTCOME_UNKNOWN = 'outcome_unknown'
+    OTHER_SERVER_ERROR = 'other_server_error'
+    OTHER_ENQUEUE_ERROR = 'other_enqueue_error'
+    OTHER_SEND_ERROR = 'other_send_error'
+
+
+@dataclass(frozen=True, slots=True)
+class L26SendErrorClassification:
+    """Closed typed classification of an L26 send error cause."""
+
+    kind: L26FrozenStmtOutcomeKind
+    retryable: bool
+    cause_class: str
+    cause_sqlstate: str | None = None
+
+
+def classify_l26_send_error(
+    *,
+    is_enqueue_failed: bool,
+    retryable: bool,
+    cause: object,
+) -> L26SendErrorClassification:
+    """Classify an L26 probe send error using typed ``horsies`` core causes. Pure.
+
+    Separates refusal after cancel (``CoreServerError`` with SQLSTATE ``57014``) from
+    ``OutcomeUnknown`` / no-reply / connect timeout (``CoreConnectionError``) without
+    reading error text or falling back to ``getattr``.
+    """
+    from horsies import CoreConnectionError, CoreServerError
+
+    cause_class = type(cause).__name__
+    if not is_enqueue_failed:
+        return L26SendErrorClassification(
+            kind=L26FrozenStmtOutcomeKind.OTHER_SEND_ERROR,
+            retryable=False,
+            cause_class=cause_class,
+        )
+    if isinstance(cause, CoreServerError):
+        sqlstate = str(cause.sqlstate)
+        kind = (
+            L26FrozenStmtOutcomeKind.REFUSED_AFTER_CANCEL
+            if sqlstate == '57014'
+            else L26FrozenStmtOutcomeKind.OTHER_SERVER_ERROR
+        )
+        return L26SendErrorClassification(
+            kind=kind,
+            retryable=retryable,
+            cause_class=cause_class,
+            cause_sqlstate=sqlstate,
+        )
+    if isinstance(cause, CoreConnectionError):
+        return L26SendErrorClassification(
+            kind=L26FrozenStmtOutcomeKind.OUTCOME_UNKNOWN,
+            retryable=retryable,
+            cause_class=cause_class,
+        )
+    return L26SendErrorClassification(
+        kind=L26FrozenStmtOutcomeKind.OTHER_ENQUEUE_ERROR,
+        retryable=retryable,
+        cause_class=cause_class,
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class L26FrozenPrimaryBounds:
     """Profile-derived bounds for L26 (frozen old primary with live TCP sockets)."""
@@ -1309,12 +1388,33 @@ class L26FrozenPrimaryBounds:
     probe_pool_timeout_s: int
     stmt_min_elapsed_s: float
     stmt_max_elapsed_s: float
+    discard_probe_min_elapsed_s: float
+    discard_probe_max_elapsed_s: float
     target_worker_outage_s: float
+    outage_lower_bound_s: float
+    outage_upper_bound_s: float
     regain_bound_s: float
+    finalizing_marker_bound_s: float
+    finalizing_marker_end_s: float
+    held_ends_reachable_below_tolerance: bool
 
 
 def derive_l26_frozen_primary_bounds(timing: ProfileTiming) -> L26FrozenPrimaryBounds:
-    """Derive L26 statement-termination and outage bounds from ``ProfileTiming``. Pure."""
+    """Derive L26 statement-termination, discard-separation, and outage bounds. Pure.
+
+    ``probe_pool_timeout_s`` (``P``) follows ``timing.runner_heartbeat_interval_ms // 1000``
+    clamped to ``[L26_PROBE_TIMEOUT_MIN_S, L26_PROBE_TIMEOUT_CAP_S]`` (1 s on ``fast``,
+    5 s on ``default-bounds``): tracking ``I`` keeps the probe deadline aligned with the
+    profile's statement-deadline scale while capping at 5 s so both sequential frozen-primary
+    probes (deadline + ``E``, then pre-repoint discard check near ``P``) finish comfortably
+    inside the failover window.
+
+    On ``fast``, ``outage_tolerance`` (8 s) is at or below both ``FINALIZING_MARKER_BOUND``
+    (10 s) and ``regain_overhead`` (17 s), so held ends cannot reach the parent during the
+    pause within ``T`` (``held_ends_reachable_below_tolerance=False``). On ``default-bounds``,
+    ``nominal_outage_s`` (47.5 s) exceeds ``FINALIZING_MARKER_END`` (20 s) and stays below
+    ``T`` (60 s), so held ends are proven during the pause.
+    """
     probe_pool_timeout_s = min(
         L26_PROBE_TIMEOUT_CAP_S,
         max(L26_PROBE_TIMEOUT_MIN_S, timing.runner_heartbeat_interval_ms // 1_000),
@@ -1324,13 +1424,30 @@ def derive_l26_frozen_primary_bounds(timing: ProfileTiming) -> L26FrozenPrimaryB
         probe_pool_timeout_s + L26_CANCELLED_WRITE_END_S + L26_STMT_UPPER_SLACK_S,
         3,
     )
+    discard_probe_min_elapsed_s = stmt_min_elapsed_s
+    discard_probe_max_elapsed_s = round(
+        probe_pool_timeout_s + L26_CANCEL_GRACE_S - L26_DISCARD_PROBE_GRACE_MARGIN_S,
+        3,
+    )
     outage = derive_l24_outage_window(timing)
+    held_ends_reachable = (
+        outage.tolerance_separable
+        and outage.nominal_outage_s > L26_FINALIZING_MARKER_END_S
+        and outage.outage_upper_bound_s > L26_FINALIZING_MARKER_END_S
+    )
     return L26FrozenPrimaryBounds(
         probe_pool_timeout_s=probe_pool_timeout_s,
         stmt_min_elapsed_s=stmt_min_elapsed_s,
         stmt_max_elapsed_s=stmt_max_elapsed_s,
+        discard_probe_min_elapsed_s=discard_probe_min_elapsed_s,
+        discard_probe_max_elapsed_s=discard_probe_max_elapsed_s,
         target_worker_outage_s=outage.nominal_outage_s,
+        outage_lower_bound_s=outage.outage_lower_bound_s,
+        outage_upper_bound_s=outage.outage_upper_bound_s,
         regain_bound_s=outage.regain_bound_s,
+        finalizing_marker_bound_s=L26_FINALIZING_MARKER_BOUND_S,
+        finalizing_marker_end_s=L26_FINALIZING_MARKER_END_S,
+        held_ends_reachable_below_tolerance=held_ends_reachable,
     )
 
 
@@ -1360,14 +1477,28 @@ class L26FrozenPrimaryObservation:
     metrics_scraped_during_pause: bool
     held_ends_observed_during_pause: int
     expected_held_ends: int
+    held_ends_reachable_below_tolerance: bool
     actual_worker_outage_s: float | None
     target_worker_outage_s: float
+    outage_lower_bound_s: float
+    outage_upper_bound_s: float
     regain_bound_s: float
     stmt_min_elapsed_s: float
     stmt_max_elapsed_s: float
     frozen_stmt_elapsed_s: float | None
+    frozen_stmt_timed_out: bool
     frozen_stmt_succeeded: bool
     frozen_stmt_failed_retryable: bool
+    frozen_stmt_outcome_kind: L26FrozenStmtOutcomeKind | None
+    frozen_stmt_cause_class: str | None
+    discard_probe_min_elapsed_s: float
+    discard_probe_max_elapsed_s: float
+    discard_probe_elapsed_s: float | None
+    discard_probe_timed_out: bool
+    discard_probe_succeeded: bool
+    discard_probe_failed_retryable: bool
+    discard_probe_outcome_kind: L26FrozenStmtOutcomeKind | None
+    discard_probe_cause_class: str | None
     post_repoint_same_handle_send_ok: bool
     post_repoint_task_completed: bool
     post_repoint_task_exact: bool
@@ -1397,11 +1528,23 @@ class L26FrozenPrimaryObservation:
 def decide_l26_frozen_primary_verdict(obs: L26FrozenPrimaryObservation) -> Tier2VerdictDecision:
     """Decide ``L26`` verdict (``docker pause`` old primary with live TCP -> promote standby). Pure.
 
-    INCONCLUSIVE precedes RED for every harness/fault-injection precondition (including if the
-    frozen-primary probe returned earlier than ``stmt_min_elapsed_s``, which indicates TCP did not
-    stay frozen). RED if the probe statement outlived ``deadline + E`` or succeeded, if the same
-    handle failed to reach the promoted standby after repoint, if any pre-failover or held commit
-    was lost, or if worker/reaper failed to regain within ``RB`` with zero restarts.
+    INCONCLUSIVE precedes RED for every harness/fault-injection precondition, including:
+    - either frozen-primary probe succeeding while ``producer-pg`` points at the paused primary
+      (``FROZEN_SOCKET_PROBE_SUCCEEDED``);
+    - either frozen-primary probe returning earlier than ``P - 0.25 s`` without hanging
+      (``FROZEN_SOCKET_NOT_PROVEN``);
+    - worker outage outside ``[outage_lower_bound_s, T)`` (``OUTAGE_WINDOW_NOT_IN_BOUNDS``).
+
+    RED if Probe 1 hung past the safety timeout or outlived ``P + E + 2 s`` or returned a
+    non-retryable/unrecognized error, if Probe 2 (sent before repoint on the same handle with
+    ``pool_pre_ping=False``) hung or exceeded ``P + CANCEL_GRACE - 1.5 s`` (proving the dead
+    connection was kept instead of discarded), if the same handle failed to reach the promoted
+    standby after repoint, if any pre-failover or held commit was lost, or if worker/reaper
+    failed to regain within ``RB`` with zero restarts.
+
+    When all product checks pass on ``fast`` (``held_ends_reachable_below_tolerance=False``),
+    returns ``INCONCLUSIVE`` with ``PROFILE_CANNOT_PROVE_HELD_ENDS_BELOW_TOLERANCE`` (while
+    still returning ``RED`` for any product defect observed on ``fast``).
     """
     if obs.setup_failed:
         return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
@@ -1451,7 +1594,7 @@ def decide_l26_frozen_primary_verdict(obs: L26FrozenPrimaryObservation) -> Tier2
             Verdict.INCONCLUSIVE,
             Tier2VerdictReason.PROXY_TRANSITION_NOT_PROVEN.value,
         )
-    if (
+    if obs.held_ends_reachable_below_tolerance and (
         not obs.metrics_scraped_during_pause
         or obs.held_ends_observed_during_pause < obs.expected_held_ends
     ):
@@ -1461,31 +1604,63 @@ def decide_l26_frozen_primary_verdict(obs: L26FrozenPrimaryObservation) -> Tier2
         )
     if (
         obs.actual_worker_outage_s is None
-        or obs.actual_worker_outage_s < obs.target_worker_outage_s - L24_OUTAGE_LOWER_SLACK_S
-        or obs.actual_worker_outage_s >= obs.regain_bound_s
+        or obs.actual_worker_outage_s < obs.outage_lower_bound_s
+        or obs.actual_worker_outage_s >= obs.outage_upper_bound_s
     ):
         return Tier2VerdictDecision(
             Verdict.INCONCLUSIVE,
             Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS.value,
         )
-    # If the probe returned before stmt_min_elapsed_s without succeeding, TCP did not stay open/frozen.
+    if obs.frozen_stmt_succeeded or obs.discard_probe_succeeded:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.FROZEN_SOCKET_PROBE_SUCCEEDED.value,
+        )
+    # If Probe 1 returned before stmt_min_elapsed_s without hanging, TCP did not stay open/frozen.
+    if not obs.frozen_stmt_timed_out and (
+        obs.frozen_stmt_elapsed_s is None
+        or obs.frozen_stmt_elapsed_s < obs.stmt_min_elapsed_s
+    ):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.FROZEN_SOCKET_NOT_PROVEN.value,
+        )
+    # If Probe 1 completed without hanging and Probe 2 returned before discard_probe_min_elapsed_s
+    # without hanging, TCP did not stay frozen during the pre-repoint discard probe.
     if (
-        not obs.frozen_stmt_succeeded
+        not obs.frozen_stmt_timed_out
+        and not obs.discard_probe_timed_out
         and (
-            obs.frozen_stmt_elapsed_s is None
-            or obs.frozen_stmt_elapsed_s < obs.stmt_min_elapsed_s
+            obs.discard_probe_elapsed_s is None
+            or obs.discard_probe_elapsed_s < obs.discard_probe_min_elapsed_s
         )
     ):
         return Tier2VerdictDecision(
             Verdict.INCONCLUSIVE,
-            Tier2VerdictReason.SYNC_BURST_NOT_PROVEN.value,
+            Tier2VerdictReason.FROZEN_SOCKET_NOT_PROVEN.value,
         )
 
+    probe1_kind = (
+        obs.frozen_stmt_outcome_kind.value
+        if obs.frozen_stmt_outcome_kind is not None
+        else 'none'
+    )
+    probe2_kind = (
+        obs.discard_probe_outcome_kind.value
+        if obs.discard_probe_outcome_kind is not None
+        else 'none'
+    )
     proof = (
         f'primary_paused=True, timeline={obs.pre_primary_timeline}->{obs.post_standby_timeline}, '
-        f'worker_outage={obs.actual_worker_outage_s:.2f}s(<RB={obs.regain_bound_s:g}s), '
-        f'frozen_stmt={obs.frozen_stmt_elapsed_s}s(bound=[{obs.stmt_min_elapsed_s:g},{obs.stmt_max_elapsed_s:g}]s,'
-        f'retryable_err={obs.frozen_stmt_failed_retryable}), '
+        f'worker_outage={obs.actual_worker_outage_s:.2f}s(<T={obs.outage_upper_bound_s:g}s), '
+        f'frozen_stmt={obs.frozen_stmt_elapsed_s}s(bound=[{obs.stmt_min_elapsed_s:g},'
+        f'{obs.stmt_max_elapsed_s:g}]s,timed_out={obs.frozen_stmt_timed_out},'
+        f'outcome={probe1_kind},cause={obs.frozen_stmt_cause_class},'
+        f'retryable={obs.frozen_stmt_failed_retryable}), '
+        f'discard_probe={obs.discard_probe_elapsed_s}s(bound=[{obs.discard_probe_min_elapsed_s:g},'
+        f'{obs.discard_probe_max_elapsed_s:g}]s,timed_out={obs.discard_probe_timed_out},'
+        f'outcome={probe2_kind},cause={obs.discard_probe_cause_class},'
+        f'retryable={obs.discard_probe_failed_retryable}), '
         f'same_handle_new_primary=(send={obs.post_repoint_same_handle_send_ok},'
         f'done={obs.post_repoint_task_completed},exact={obs.post_repoint_task_exact}), '
         f'held={obs.held_tasks_completed_count}/{obs.expected_held_tasks}, '
@@ -1495,11 +1670,25 @@ def decide_l26_frozen_primary_verdict(obs: L26FrozenPrimaryObservation) -> Tier2
         f'reaper_gen={obs.pre_reaper_generation}->{obs.post_reaper_generation}'
     )
 
+    valid_outcomes = (
+        L26FrozenStmtOutcomeKind.REFUSED_AFTER_CANCEL,
+        L26FrozenStmtOutcomeKind.OUTCOME_UNKNOWN,
+    )
     frozen_stmt_ok = (
-        not obs.frozen_stmt_succeeded
+        not obs.frozen_stmt_timed_out
+        and not obs.frozen_stmt_succeeded
         and obs.frozen_stmt_failed_retryable
+        and obs.frozen_stmt_outcome_kind in valid_outcomes
         and obs.frozen_stmt_elapsed_s is not None
         and obs.stmt_min_elapsed_s <= obs.frozen_stmt_elapsed_s <= obs.stmt_max_elapsed_s
+    )
+    discard_probe_ok = (
+        not obs.discard_probe_timed_out
+        and not obs.discard_probe_succeeded
+        and obs.discard_probe_failed_retryable
+        and obs.discard_probe_outcome_kind in valid_outcomes
+        and obs.discard_probe_elapsed_s is not None
+        and obs.discard_probe_min_elapsed_s <= obs.discard_probe_elapsed_s <= obs.discard_probe_max_elapsed_s
     )
     new_primary_ok = (
         obs.post_repoint_same_handle_send_ok
@@ -1533,14 +1722,19 @@ def decide_l26_frozen_primary_verdict(obs: L26FrozenPrimaryObservation) -> Tier2
         and obs.liveness_regain_elapsed_s is not None
         and obs.liveness_regain_elapsed_s <= obs.regain_bound_s
     )
-    if frozen_stmt_ok and new_primary_ok and durable_ok and liveness_ok:
+    if not (frozen_stmt_ok and discard_probe_ok and new_primary_ok and durable_ok and liveness_ok):
         return Tier2VerdictDecision(
-            Verdict.GREEN,
-            Tier2VerdictReason.ALL_CHECKS_PASSED.value,
+            Verdict.RED,
+            Tier2VerdictReason.PRODUCT_DEFECT.value,
             fault_proof=proof,
         )
+    if not obs.held_ends_reachable_below_tolerance:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PROFILE_CANNOT_PROVE_HELD_ENDS_BELOW_TOLERANCE.value,
+        )
     return Tier2VerdictDecision(
-        Verdict.RED,
-        Tier2VerdictReason.PRODUCT_DEFECT.value,
+        Verdict.GREEN,
+        Tier2VerdictReason.ALL_CHECKS_PASSED.value,
         fault_proof=proof,
     )

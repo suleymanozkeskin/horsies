@@ -1,4 +1,4 @@
-"""Unit tests for L26 frozen-old-primary verdict decider, bound derivation, and manifest contracts."""
+"""Unit tests for L26 frozen-old-primary verdict decider, bound derivation, error classifier, and manifest contracts."""
 
 from __future__ import annotations
 
@@ -10,17 +10,31 @@ from typing import Any
 
 import pytest
 
+from horsies import CoreConnectionError, CoreServerError
+
 from faults.runner.manifest import load_manifest
 from faults.runner.model import Ok, Requirement, RunnerKind
 from faults.runner.resolve import _extract_fault_row_markers
-from faults.tier1.app.config import load_profile_timing
+from faults.tier1.app.config import (
+    CANCEL_GRACE_MS,
+    FINALIZING_MARKER_BOUND_MS,
+    FINALIZING_MARKER_END_MS,
+    WORST_END_AFTER_DEADLINE_MS,
+    load_profile_timing,
+)
 from faults.tier1.harness.report import Verdict
 from faults.tier2.harness.verdicts import (
+    L26_CANCEL_GRACE_S,
+    L26_CANCELLED_WRITE_END_S,
+    L26_FINALIZING_MARKER_BOUND_S,
+    L26_FINALIZING_MARKER_END_S,
     L26_HELD_TASK_COUNT,
     L26_TOTAL_HELD_ENDS,
     L26_WF_NODE_COUNT,
     L26FrozenPrimaryObservation,
+    L26FrozenStmtOutcomeKind,
     Tier2VerdictReason,
+    classify_l26_send_error,
     decide_l26_frozen_primary_verdict,
     derive_l26_frozen_primary_bounds,
 )
@@ -28,7 +42,10 @@ from faults.tier2.harness.verdicts import (
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
-def _clean_l26_obs() -> L26FrozenPrimaryObservation:
+def _clean_l26_obs(*, profile: str = 'default-bounds') -> L26FrozenPrimaryObservation:
+    timing = load_profile_timing(profile)
+    bounds = derive_l26_frozen_primary_bounds(timing)
+    is_default = profile == 'default-bounds'
     return L26FrozenPrimaryObservation(
         setup_failed=False,
         post_fault_error=None,
@@ -50,16 +67,30 @@ def _clean_l26_obs() -> L26FrozenPrimaryObservation:
         post_standby_timeline=2,
         proxies_repointed_verified=True,
         metrics_scraped_during_pause=True,
-        held_ends_observed_during_pause=L26_TOTAL_HELD_ENDS,
+        held_ends_observed_during_pause=L26_TOTAL_HELD_ENDS if is_default else 0,
         expected_held_ends=L26_TOTAL_HELD_ENDS,
-        actual_worker_outage_s=6.05,
-        target_worker_outage_s=6.0,
-        regain_bound_s=25.0,
-        stmt_min_elapsed_s=0.75,
-        stmt_max_elapsed_s=13.0,
-        frozen_stmt_elapsed_s=6.12,
+        held_ends_reachable_below_tolerance=bounds.held_ends_reachable_below_tolerance,
+        actual_worker_outage_s=bounds.target_worker_outage_s + 0.05,
+        target_worker_outage_s=bounds.target_worker_outage_s,
+        outage_lower_bound_s=bounds.outage_lower_bound_s,
+        outage_upper_bound_s=bounds.outage_upper_bound_s,
+        regain_bound_s=bounds.regain_bound_s,
+        stmt_min_elapsed_s=bounds.stmt_min_elapsed_s,
+        stmt_max_elapsed_s=bounds.stmt_max_elapsed_s,
+        frozen_stmt_elapsed_s=bounds.probe_pool_timeout_s + 6.1,
+        frozen_stmt_timed_out=False,
         frozen_stmt_succeeded=False,
         frozen_stmt_failed_retryable=True,
+        frozen_stmt_outcome_kind=L26FrozenStmtOutcomeKind.OUTCOME_UNKNOWN,
+        frozen_stmt_cause_class='CoreConnectionError',
+        discard_probe_min_elapsed_s=bounds.discard_probe_min_elapsed_s,
+        discard_probe_max_elapsed_s=bounds.discard_probe_max_elapsed_s,
+        discard_probe_elapsed_s=bounds.probe_pool_timeout_s + 0.05,
+        discard_probe_timed_out=False,
+        discard_probe_succeeded=False,
+        discard_probe_failed_retryable=True,
+        discard_probe_outcome_kind=L26FrozenStmtOutcomeKind.OUTCOME_UNKNOWN,
+        discard_probe_cause_class='CoreConnectionError',
         post_repoint_same_handle_send_ok=True,
         post_repoint_task_completed=True,
         post_repoint_task_exact=True,
@@ -83,8 +114,15 @@ def _clean_l26_obs() -> L26FrozenPrimaryObservation:
         post_reaper_lock_held=True,
         post_worker_generation=35,
         post_reaper_generation=34,
-        liveness_regain_elapsed_s=7.2,
+        liveness_regain_elapsed_s=bounds.target_worker_outage_s + 2.0,
     )
+
+
+def test_l26_constants_derived_from_core_pinned_config() -> None:
+    assert L26_CANCEL_GRACE_S == CANCEL_GRACE_MS / 1_000.0
+    assert L26_CANCELLED_WRITE_END_S == WORST_END_AFTER_DEADLINE_MS / 1_000.0
+    assert L26_FINALIZING_MARKER_BOUND_S == FINALIZING_MARKER_BOUND_MS / 1_000.0
+    assert L26_FINALIZING_MARKER_END_S == FINALIZING_MARKER_END_MS / 1_000.0
 
 
 def test_derive_l26_frozen_primary_bounds_both_profiles() -> None:
@@ -92,22 +130,107 @@ def test_derive_l26_frozen_primary_bounds_both_profiles() -> None:
     assert fast.probe_pool_timeout_s == 1
     assert fast.stmt_min_elapsed_s == 0.75
     assert fast.stmt_max_elapsed_s == 13.0
+    assert fast.discard_probe_min_elapsed_s == 0.75
+    assert fast.discard_probe_max_elapsed_s == 4.5
     assert fast.target_worker_outage_s == 6.0
+    assert fast.outage_lower_bound_s == 5.75
+    assert fast.outage_upper_bound_s == 8.0
     assert fast.regain_bound_s == 25.0
+    assert fast.held_ends_reachable_below_tolerance is False
 
     default = derive_l26_frozen_primary_bounds(load_profile_timing('default-bounds'))
     assert default.probe_pool_timeout_s == 5
     assert default.stmt_min_elapsed_s == 4.75
     assert default.stmt_max_elapsed_s == 17.0
+    assert default.discard_probe_min_elapsed_s == 4.75
+    assert default.discard_probe_max_elapsed_s == 8.5
     assert default.target_worker_outage_s == 47.5
+    assert default.outage_lower_bound_s == 40.0
+    assert default.outage_upper_bound_s == 60.0
     assert default.regain_bound_s == 95.0
+    assert default.held_ends_reachable_below_tolerance is True
 
 
-def test_decide_l26_green_and_setup_failed() -> None:
-    green = decide_l26_frozen_primary_verdict(_clean_l26_obs())
+def test_classify_l26_send_error_uses_typed_core_causes() -> None:
+    c_57014 = classify_l26_send_error(
+        is_enqueue_failed=True,
+        retryable=True,
+        cause=CoreServerError(
+            'enqueue_task',
+            '57014',
+            'canceling statement due to user request',
+            True,
+        ),
+    )
+    assert c_57014.kind is L26FrozenStmtOutcomeKind.REFUSED_AFTER_CANCEL
+    assert c_57014.retryable is True
+    assert c_57014.cause_class == 'CoreServerError'
+    assert c_57014.cause_sqlstate == '57014'
+
+    c_other_sql = classify_l26_send_error(
+        is_enqueue_failed=True,
+        retryable=True,
+        cause=CoreServerError('enqueue_task', '55P03', 'lock not available', True),
+    )
+    assert c_other_sql.kind is L26FrozenStmtOutcomeKind.OTHER_SERVER_ERROR
+    assert c_other_sql.cause_sqlstate == '55P03'
+
+    c_conn = classify_l26_send_error(
+        is_enqueue_failed=True,
+        retryable=True,
+        cause=CoreConnectionError('enqueue_task', 'no reply within bound', True),
+    )
+    assert c_conn.kind is L26FrozenStmtOutcomeKind.OUTCOME_UNKNOWN
+    assert c_conn.retryable is True
+    assert c_conn.cause_class == 'CoreConnectionError'
+    assert c_conn.cause_sqlstate is None
+
+    c_other_enq = classify_l26_send_error(
+        is_enqueue_failed=True,
+        retryable=False,
+        cause=RuntimeError('unexpected'),
+    )
+    assert c_other_enq.kind is L26FrozenStmtOutcomeKind.OTHER_ENQUEUE_ERROR
+
+    c_other_send = classify_l26_send_error(
+        is_enqueue_failed=False,
+        retryable=False,
+        cause=ValueError('validation'),
+    )
+    assert c_other_send.kind is L26FrozenStmtOutcomeKind.OTHER_SEND_ERROR
+
+
+def test_decide_l26_green_fast_inconclusive_and_setup_failed() -> None:
+    green = decide_l26_frozen_primary_verdict(_clean_l26_obs(profile='default-bounds'))
     assert green.verdict is Verdict.GREEN
     assert green.reason == Tier2VerdictReason.ALL_CHECKS_PASSED.value
     assert green.fault_proof is not None and 'primary_paused=True' in green.fault_proof
+    assert 'discard_probe=' in green.fault_proof
+    assert 'outcome=outcome_unknown' in green.fault_proof
+
+    # Refusal after cancel (57014) is also a valid bounded outcome for Probe 1.
+    refused = decide_l26_frozen_primary_verdict(
+        replace(
+            _clean_l26_obs(profile='default-bounds'),
+            frozen_stmt_outcome_kind=L26FrozenStmtOutcomeKind.REFUSED_AFTER_CANCEL,
+            frozen_stmt_cause_class='CoreServerError',
+        ),
+    )
+    assert refused.verdict is Verdict.GREEN
+
+    # Clean fast run reports INCONCLUSIVE with structured reason (held ends unreachable inside T=8s).
+    fast_clean = decide_l26_frozen_primary_verdict(_clean_l26_obs(profile='fast'))
+    assert fast_clean.verdict is Verdict.INCONCLUSIVE
+    assert fast_clean.reason == Tier2VerdictReason.PROFILE_CANNOT_PROVE_HELD_ENDS_BELOW_TOLERANCE.value
+    assert fast_clean.fault_proof is None
+
+    # A real product defect on fast STILL yields RED (not masked by fast INCONCLUSIVE).
+    fast_red = decide_l26_frozen_primary_verdict(
+        replace(_clean_l26_obs(profile='fast'), discard_probe_elapsed_s=6.2),
+    )
+    assert fast_red.verdict is Verdict.RED
+    assert fast_red.reason == Tier2VerdictReason.PRODUCT_DEFECT.value
+    assert fast_red.fault_proof is not None
 
     sf = decide_l26_frozen_primary_verdict(replace(_clean_l26_obs(), setup_failed=True))
     assert sf.verdict is Verdict.SETUP_FAILED
@@ -132,10 +255,14 @@ def test_decide_l26_green_and_setup_failed() -> None:
         ('metrics_not_scraped', {'metrics_scraped_during_pause': False}, Tier2VerdictReason.HELD_ENDS_NOT_PROVEN),
         ('held_ends_low', {'held_ends_observed_during_pause': 2}, Tier2VerdictReason.HELD_ENDS_NOT_PROVEN),
         ('outage_none', {'actual_worker_outage_s': None}, Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS),
-        ('outage_too_short', {'actual_worker_outage_s': 4.0}, Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS),
-        ('outage_past_rb', {'actual_worker_outage_s': 25.0}, Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS),
-        ('probe_failed_too_early', {'frozen_stmt_elapsed_s': 0.2}, Tier2VerdictReason.SYNC_BURST_NOT_PROVEN),
-        ('probe_elapsed_none', {'frozen_stmt_elapsed_s': None}, Tier2VerdictReason.SYNC_BURST_NOT_PROVEN),
+        ('outage_too_short', {'actual_worker_outage_s': 39.0}, Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS),
+        ('outage_at_tolerance_T', {'actual_worker_outage_s': 60.0}, Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS),
+        ('probe1_succeeded_while_paused', {'frozen_stmt_succeeded': True, 'frozen_stmt_failed_retryable': False}, Tier2VerdictReason.FROZEN_SOCKET_PROBE_SUCCEEDED),
+        ('probe2_succeeded_while_paused', {'discard_probe_succeeded': True, 'discard_probe_failed_retryable': False}, Tier2VerdictReason.FROZEN_SOCKET_PROBE_SUCCEEDED),
+        ('probe1_failed_too_early', {'frozen_stmt_elapsed_s': 0.2}, Tier2VerdictReason.FROZEN_SOCKET_NOT_PROVEN),
+        ('probe1_elapsed_none', {'frozen_stmt_elapsed_s': None}, Tier2VerdictReason.FROZEN_SOCKET_NOT_PROVEN),
+        ('probe2_failed_too_early', {'discard_probe_elapsed_s': 0.2}, Tier2VerdictReason.FROZEN_SOCKET_NOT_PROVEN),
+        ('probe2_elapsed_none', {'discard_probe_elapsed_s': None}, Tier2VerdictReason.FROZEN_SOCKET_NOT_PROVEN),
     ],
 )
 def test_decide_l26_inconclusive_before_red(
@@ -143,19 +270,32 @@ def test_decide_l26_inconclusive_before_red(
     overrides: dict[str, Any],
     expected_reason: Tier2VerdictReason,
 ) -> None:
-    obs = replace(_clean_l26_obs(), pre_completed_task_preserved=False, **overrides)
+    obs = replace(_clean_l26_obs(profile='default-bounds'), pre_completed_task_preserved=False, **overrides)
     out = decide_l26_frozen_primary_verdict(obs)
     assert out.verdict is Verdict.INCONCLUSIVE, case_name
-    assert out.reason == expected_reason.value
+    assert out.reason == expected_reason.value, case_name
     assert out.fault_proof is None
+
+
+def test_outage_upper_bound_is_tolerance_not_regain_bound() -> None:
+    # On fast, T = 8.0 s while RB = 25.0 s: an outage of 9.0 s (< RB, >= T) MUST be INCONCLUSIVE.
+    obs = replace(_clean_l26_obs(profile='fast'), actual_worker_outage_s=9.0)
+    out = decide_l26_frozen_primary_verdict(obs)
+    assert out.verdict is Verdict.INCONCLUSIVE
+    assert out.reason == Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS.value
 
 
 @pytest.mark.parametrize(
     ('case_name', 'overrides'),
     [
-        ('frozen_stmt_succeeded', {'frozen_stmt_succeeded': True, 'frozen_stmt_failed_retryable': False}),
-        ('frozen_stmt_non_retryable', {'frozen_stmt_failed_retryable': False}),
-        ('frozen_stmt_past_bound', {'frozen_stmt_elapsed_s': 13.5}),
+        ('probe1_hung_past_safety', {'frozen_stmt_timed_out': True, 'frozen_stmt_elapsed_s': 27.0, 'frozen_stmt_failed_retryable': False, 'frozen_stmt_outcome_kind': None, 'discard_probe_elapsed_s': None}),
+        ('probe1_non_retryable', {'frozen_stmt_failed_retryable': False}),
+        ('probe1_wrong_outcome_kind', {'frozen_stmt_outcome_kind': L26FrozenStmtOutcomeKind.OTHER_SERVER_ERROR}),
+        ('probe1_past_bound', {'frozen_stmt_elapsed_s': 17.5}),
+        ('probe2_hung_past_safety', {'discard_probe_timed_out': True, 'discard_probe_elapsed_s': 27.0, 'discard_probe_failed_retryable': False, 'discard_probe_outcome_kind': None}),
+        ('probe2_kept_dead_conn_past_threshold', {'discard_probe_elapsed_s': 10.2}),
+        ('probe2_non_retryable', {'discard_probe_failed_retryable': False}),
+        ('probe2_wrong_outcome_kind', {'discard_probe_outcome_kind': L26FrozenStmtOutcomeKind.OTHER_SEND_ERROR}),
         ('post_send_failed', {'post_repoint_same_handle_send_ok': False}),
         ('post_task_incomplete', {'post_repoint_task_completed': False}),
         ('post_task_wrong_value', {'post_repoint_task_exact': False}),
@@ -176,13 +316,13 @@ def test_decide_l26_inconclusive_before_red(
         ('reaper_restarted', {'reaper_restart_count': 1}),
         ('worker_gen_not_newer', {'post_worker_generation': 1}),
         ('reaper_gen_not_newer', {'post_reaper_generation': 2}),
-        ('regain_past_rb', {'liveness_regain_elapsed_s': 25.5}),
+        ('regain_past_rb', {'liveness_regain_elapsed_s': 95.5}),
     ],
 )
 def test_decide_l26_red_paths(case_name: str, overrides: dict[str, Any]) -> None:
-    out = decide_l26_frozen_primary_verdict(replace(_clean_l26_obs(), **overrides))
+    out = decide_l26_frozen_primary_verdict(replace(_clean_l26_obs(profile='default-bounds'), **overrides))
     assert out.verdict is Verdict.RED, case_name
-    assert out.reason == Tier2VerdictReason.PRODUCT_DEFECT.value
+    assert out.reason == Tier2VerdictReason.PRODUCT_DEFECT.value, case_name
     assert out.fault_proof is not None
 
 
@@ -194,7 +334,7 @@ def test_l26_manifest_markers_and_fault_plan_contract() -> None:
     entry = entries[0]
     assert entry.cell == 'sync-replication-no-loss/frozen-old-primary'
     assert entry.runner is RunnerKind.HARNESS_ROW
-    assert entry.requires == (Requirement.DOCKER_TIER2,)
+    assert entry.requires == (Requirement.DOCKER_TIER2, Requirement.PROFILE_DEFAULT_BOUNDS)
 
     markers = _extract_fault_row_markers(REPO_ROOT)
     assert 'L26' in markers
@@ -203,26 +343,26 @@ def test_l26_manifest_markers_and_fault_plan_contract() -> None:
     assert 'L26' in readme_text
 
     script_path = REPO_ROOT / '.github' / 'scripts' / 'group_verify.py'
-    if script_path.is_file():
-        mod_name = '_group_verify_l26_contract'
-        spec = importlib.util.spec_from_file_location(mod_name, script_path)
-        assert spec is not None and spec.loader is not None
-        gv_mod = importlib.util.module_from_spec(spec)
-        sys.modules[mod_name] = gv_mod
-        try:
-            spec.loader.exec_module(gv_mod)
-            planned = gv_mod.plan_fault_rows(
-                REPO_ROOT,
-                'L26',
-                gv_mod.FaultProfileChoice.BOTH,
-            )
-            assert isinstance(planned, gv_mod.Ok), planned
-            planned_entries = planned.value.entries
-            assert len(planned_entries) == 2
-            for item in planned_entries:
-                assert item.tier is gv_mod.FaultTier.TIER2
-                assert item.targets == ('faults/tier2/tests/test_l26_frozen_old_primary.py',)
-                assert item.rows == ('L26',)
-                assert item.default_bounds_rows == ()
-        finally:
-            sys.modules.pop(mod_name, None)
+    assert script_path.is_file(), f'missing expected planner script: {script_path}'
+    mod_name = '_group_verify_l26_contract'
+    spec = importlib.util.spec_from_file_location(mod_name, script_path)
+    assert spec is not None and spec.loader is not None
+    gv_mod = importlib.util.module_from_spec(spec)
+    sys.modules[mod_name] = gv_mod
+    try:
+        spec.loader.exec_module(gv_mod)
+        planned = gv_mod.plan_fault_rows(
+            REPO_ROOT,
+            'L26',
+            gv_mod.FaultProfileChoice.BOTH,
+        )
+        assert isinstance(planned, gv_mod.Ok), planned
+        planned_entries = planned.value.entries
+        assert len(planned_entries) == 2
+        for item in planned_entries:
+            assert item.tier is gv_mod.FaultTier.TIER2
+            assert item.targets == ('faults/tier2/tests/test_l26_frozen_old_primary.py',)
+            assert item.rows == ('L26',)
+            assert item.default_bounds_rows == ('L26',)
+    finally:
+        sys.modules.pop(mod_name, None)

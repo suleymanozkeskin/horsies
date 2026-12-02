@@ -9346,3 +9346,25 @@ def test_l06_counter_type_after_container_stop() -> None:
     assert _oom_kill_counter(0, container_stopped=True) == OomKillCounterNotReadAfterStop()
     assert _oom_kill_counter(2, container_stopped=True) == OomKillCounterRead(delta=2)
     assert _oom_kill_counter(0, container_stopped=False) == OomKillCounterRead(delta=0)
+
+
+def test_finalizing_marker_bound_pinned_to_core() -> None:
+    """Pin FINALIZING_MARKER_BOUND_MS / FINALIZING_MARKER_END_MS against core/src/broker/child_writes.rs."""
+    from faults.tier1.app.config import (
+        FINALIZING_MARKER_BOUND_MS,
+        FINALIZING_MARKER_END_MS,
+        FINALIZING_MARKER_END_S,
+        WORST_END_AFTER_DEADLINE_MS,
+    )
+
+    child_writes_rs = (
+        Path(__file__).resolve().parents[3] / 'core' / 'src' / 'broker' / 'child_writes.rs'
+    ).read_text(encoding='utf-8')
+    marker_match = re.search(
+        r'pub const FINALIZING_MARKER_BOUND:\s*Duration\s*=\s*Duration::from_secs\((\d+)\)',
+        child_writes_rs,
+    )
+    assert marker_match is not None, 'FINALIZING_MARKER_BOUND not found in core/src/broker/child_writes.rs'
+    assert int(marker_match.group(1)) * 1_000 == FINALIZING_MARKER_BOUND_MS
+    assert FINALIZING_MARKER_END_MS == FINALIZING_MARKER_BOUND_MS + WORST_END_AFTER_DEADLINE_MS
+    assert FINALIZING_MARKER_END_S == FINALIZING_MARKER_END_MS / 1_000.0
