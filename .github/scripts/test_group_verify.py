@@ -278,3 +278,187 @@ def test_an_unknown_job_result_is_refused() -> None:
             assert "'neutral'" in cause
         case Ok():
             pytest.fail('the result was accepted')
+
+
+# ---------------------------------------------------------------- the fault planner
+
+
+def _make_fault_repo(tmp_path: Path) -> Path:
+    tier1_dir = tmp_path / 'faults' / 'tier1' / 'tests'
+    tier2_dir = tmp_path / 'faults' / 'tier2' / 'tests'
+    tier1_dir.mkdir(parents=True)
+    tier2_dir.mkdir(parents=True)
+
+    (tier1_dir / 'test_l01_outage.py').write_text(
+        'import pytest\n'
+        '@pytest.mark.fault_row("L1-refuse")\n'
+        'async def test_l01_refuse(): pass\n'
+        '@pytest.mark.fault_row("L1-lock")\n'
+        'async def test_l01_lock(): pass\n',
+        encoding='utf-8',
+    )
+    (tier1_dir / 'test_l10_poison.py').write_text(
+        'import pytest\n'
+        '@pytest.mark.fault_row("L10")\n'
+        'async def test_l10_poison(): pass\n',
+        encoding='utf-8',
+    )
+    (tier1_dir / 'test_l15_web.py').write_text(
+        'import pytest\n'
+        '@pytest.mark.fault_row("L15-python-cold")\n'
+        'async def test_l15_python_cold(): pass\n'
+        '@pytest.mark.fault_row("L15-rust-cold")\n'
+        'async def test_l15_rust_cold(): pass\n'
+        '@pytest.mark.fault_row("L15-ts-cold")\n'
+        'async def test_l15_ts_cold(): pass\n',
+        encoding='utf-8',
+    )
+    (tier2_dir / 'test_l24_l25_failover.py').write_text(
+        'import pytest\n'
+        '@pytest.mark.fault_row("L24-no-loss", "L24-regain")\n'
+        'async def test_l24_short(): pass\n'
+        '@pytest.mark.fault_row("L25-no-loss", "L25-past-bound")\n'
+        'async def test_l25_long(): pass\n',
+        encoding='utf-8',
+    )
+    (tmp_path / 'faults' / 'manifest.toml').write_text(
+        '[[entry]]\nid = "L1-refuse"\nclient = "python"\n'
+        '[[entry]]\nid = "L1-lock"\nclient = "python"\n'
+        '[[entry]]\nid = "L10"\nclient = "python"\n'
+        '[[entry]]\nid = "L15-python-cold"\nclient = "python"\n'
+        '[[entry]]\nid = "L15-rust-cold"\nclient = "rust"\n'
+        '[[entry]]\nid = "L15-ts-cold"\nclient = "typescript"\n'
+        '[[entry]]\nid = "L24-no-loss"\nclient = "python"\n'
+        '[[entry]]\nid = "L25-no-loss"\nclient = "python"\n',
+        encoding='utf-8',
+    )
+    return tmp_path
+
+
+def test_fault_plan_resolves_all_tiers_and_client_requirements(tmp_path: Path) -> None:
+    repo = _make_fault_repo(tmp_path)
+    res = group_verify.plan_fault_rows(repo, 'all')
+    assert isinstance(res, Ok), res
+    plan = res.value
+    assert [e.id for e in plan.entries] == [
+        'tier1-l01-outage',
+        'tier1-l10-poison',
+        'tier1-l15-web',
+        'tier2-l24-l25-failover',
+    ]
+    assert plan.has_tier1 is True
+    assert plan.has_tier2 is True
+    assert plan.needs_rust_worker is True
+    assert plan.needs_ts_addon is True
+    by_id = {e.id: e for e in plan.entries}
+    assert by_id['tier1-l01-outage'].targets == ('faults/tier1/tests/test_l01_outage.py',)
+    assert by_id['tier1-l01-outage'].needs_rust is False
+    assert by_id['tier1-l15-web'].needs_rust is True
+    assert by_id['tier1-l15-web'].needs_ts is True
+
+
+def test_fault_plan_row_number_boundary_excludes_l10_and_isolates_node_ids(
+    tmp_path: Path,
+) -> None:
+    repo = _make_fault_repo(tmp_path)
+
+    # "l1" must match L1-* only, never L10 or L15.
+    res_l1 = group_verify.plan_fault_rows(repo, 'l1')
+    assert isinstance(res_l1, Ok), res_l1
+    assert [e.id for e in res_l1.value.entries] == ['tier1-l01-outage']
+    assert res_l1.value.entries[0].targets == ('faults/tier1/tests/test_l01_outage.py',)
+
+    # Exact marker + tier2 selector narrows to exact node IDs and skips Rust/TS builds.
+    res_narrow = group_verify.plan_fault_rows(repo, 'L1-lock, l24')
+    assert isinstance(res_narrow, Ok), res_narrow
+    by_id = {e.id: e for e in res_narrow.value.entries}
+    assert set(by_id) == {'tier1-l01-outage', 'tier2-l24-l25-failover'}
+    assert by_id['tier1-l01-outage'].targets == (
+        'faults/tier1/tests/test_l01_outage.py::test_l01_lock',
+    )
+    assert by_id['tier2-l24-l25-failover'].targets == (
+        'faults/tier2/tests/test_l24_l25_failover.py::test_l24_short',
+    )
+    assert res_narrow.value.needs_rust_worker is False
+    assert res_narrow.value.needs_ts_addon is False
+
+    # Selecting only L15-rust-cold requires Rust worker only, not TS addon.
+    res_rust = group_verify.plan_fault_rows(repo, 'L15-rust-cold')
+    assert isinstance(res_rust, Ok), res_rust
+    assert res_rust.value.needs_rust_worker is True
+    assert res_rust.value.needs_ts_addon is False
+
+
+def test_fault_plan_empty_unknown_and_github_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _make_fault_repo(tmp_path)
+    empty = group_verify.plan_fault_rows(repo, '   ')
+    assert empty == Ok(group_verify.FaultPlan(entries=()))
+
+    unknown = group_verify.plan_fault_rows(repo, 'l999')
+    assert isinstance(unknown, Err)
+    assert 'matched no fault test' in unknown.error
+
+    out = tmp_path / 'gh_output'
+    monkeypatch.setenv('GITHUB_OUTPUT', str(out))
+    assert group_verify.command_fault_plan(repo, 'l24 or l25') == 0
+    lines = dict(line.split('=', 1) for line in out.read_text(encoding='utf-8').splitlines())
+    assert lines['count'] == '1'
+    assert lines['has_tier1'] == 'false'
+    assert lines['has_tier2'] == 'true'
+    assert lines['needs_rust_worker'] == 'false'
+    assert lines['needs_ts_addon'] == 'false'
+    assert json.loads(lines['ids']) == ['tier2-l24-l25-failover']
+
+
+def test_summary_aggregates_fault_reports_and_missing_jobs(tmp_path: Path) -> None:
+    art_dir = tmp_path / 'artifacts'
+    tier2_artifact_dir = art_dir / 'group-verify-fault-tier2-l24-l25'
+    tier2_artifact_dir.mkdir(parents=True)
+    (tier2_artifact_dir / 'report.json').write_text(
+        json.dumps(
+            {
+                'profile': 'default-bounds',
+                'rows': [
+                    {
+                        'row': 'L24-no-loss',
+                        'verdict': 'GREEN',
+                        'calibrated': True,
+                        'duration_s': 96.8,
+                        'invariants_ok': True,
+                        'summary': 'ok|clean',
+                    },
+                    {
+                        'row': 'L24-regain',
+                        'verdict': 'INCONCLUSIVE',
+                        'calibrated': False,
+                        'duration_s': 48.3,
+                        'invariants_ok': True,
+                        'summary': 'T<=O',
+                    },
+                ],
+            }
+        ),
+        encoding='utf-8',
+    )
+
+    rows, missing = group_verify.read_fault_reports(
+        art_dir, ['tier2-l24-l25', 'tier1-l18-peer']
+    )
+    assert len(rows) == 2
+    assert missing == ['tier1-l18-peer']
+
+    text = group_verify.render_summary(
+        {'fault-plan': JobResult.SUCCESS, 'fault': JobResult.FAILURE},
+        {},
+        {},
+        'program/durable-execution',
+        'deadbeef',
+        fault_rows=rows,
+        missing_fault_jobs=missing,
+    )
+    assert '## Fault rows (2)' in text
+    assert '| `tier2-l24-l25` | `L24-no-loss` | `default-bounds` | **GREEN** | yes | 96.8s | ok | ok/clean |' in text
+    assert '| `tier1-l18-peer` | `-` | `-` | **NO_RESULT** | no | - | FAIL |' in text
+    assert 'Non-GREEN fault rows: `L24-regain (INCONCLUSIVE)`, `tier1-l18-peer (NO_RESULT)`' in text

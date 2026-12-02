@@ -16,9 +16,28 @@ on:
         description: The branch, tag or commit to verify (for example integration/group-5)
         type: string
         required: true
+      fault_rows:
+        description: Optional fault row selector across Tier 1 and Tier 2 (e.g. "all", "tier1", "tier2", "l01,l05", "l24 or l25", "L1-lock"); leave empty to skip faults
+        type: string
+        default: ''
+      fault_profile:
+        description: Timing profile for the fault suite (fast or default-bounds)
+        type: choice
+        default: fast
+        options:
+          - fast
+          - default-bounds
+      fault_assert_all_green:
+        description: Fail fault jobs if any row verdict is not GREEN
+        type: boolean
+        default: false
+      only_faults:
+        description: Skip standard suites and revert checks (run resolve, fault-plan, required build artifacts, fault-unit, fault, and summary only)
+        type: boolean
+        default: false
 
 concurrency:
-  group: group-verify-${{ inputs.ref }}
+  group: group-verify-${{ inputs.ref }}-${{ inputs.only_faults && 'faults-only' || 'full' }}-${{ inputs.fault_rows != '' && inputs.fault_profile || 'std' }}
   cancel-in-progress: true
 
 permissions: {}
@@ -50,6 +69,16 @@ jobs:
           ref: ${{ inputs.ref }}
           persist-credentials: false
 
+      - name: Validate fault dispatch inputs
+        env:
+          ONLY_FAULTS: ${{ inputs.only_faults && '1' || '0' }}
+          FAULT_ROWS: ${{ inputs.fault_rows || '' }}
+        run: |
+          if [ "${ONLY_FAULTS}" = "1" ] && [ -z "${FAULT_ROWS}" ]; then
+            echo "::error::only_faults=true requires a non-empty fault_rows input"
+            exit 1
+          fi
+
       - name: Read the commit of the ref
         id: sha
         env:
@@ -59,12 +88,54 @@ jobs:
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "$TESTED_REF is $sha"
 
+  # Resolves `fault_rows` across faults/tier1/tests and faults/tier2/tests into
+  # parallel per-file matrix jobs. Skipped with zero overhead when fault_rows is empty.
+  fault-plan:
+    needs: resolve
+    if: ${{ inputs.fault_rows != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      ids: ${{ steps.plan.outputs.ids }}
+      count: ${{ steps.plan.outputs.count }}
+      has_tier1: ${{ steps.plan.outputs.has_tier1 }}
+      has_tier2: ${{ steps.plan.outputs.has_tier2 }}
+      needs_rust_worker: ${{ steps.plan.outputs.needs_rust_worker }}
+      needs_ts_addon: ${{ steps.plan.outputs.needs_ts_addon }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          path: tested
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: workflow-scripts
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Plan the fault jobs
+        id: plan
+        env:
+          FAULT_ROWS: ${{ inputs.fault_rows }}
+        run: python workflow-scripts/.github/scripts/group_verify.py fault-plan --repository tested --rows "$FAULT_ROWS"
+
   # rustfmt, the workspace check, clippy with -D warnings, the Rust code
   # blocks of the docs, the feature checks of the client (tests.yml `rust`),
   # both codegen drift checks and the contract check with the tests of its
   # tool. The runner is Linux, so the Linux-only code of the core is built.
   static-checks:
     needs: resolve
+    if: ${{ !inputs.only_faults }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -209,6 +280,7 @@ jobs:
   # both generators, on PostgreSQL 16.
   rust-core:
     needs: resolve
+    if: ${{ !inputs.only_faults }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
@@ -332,6 +404,7 @@ jobs:
   # (trybuild), and the client with default and with every feature.
   rust-client:
     needs: resolve
+    if: ${{ !inputs.only_faults }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
@@ -417,6 +490,7 @@ jobs:
   # support and queue_mismatch), on PostgreSQL 16 (tests-full.yml rust-e2e).
   rust-e2e:
     needs: resolve
+    if: ${{ !inputs.only_faults }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -475,11 +549,18 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # One dev wheel of horsies with horsies._core for Linux x86_64. The python
-  # and crossclient jobs install it (tests.yml python-wheel).
+  # One dev wheel of horsies with horsies._core for Linux x86_64. The python,
+  # crossclient, fault-unit, and fault jobs install it (pinned ubuntu-24.04 to
+  # match glibc 2.39 in the fault harness container image).
   python-wheel:
-    needs: resolve
-    runs-on: ubuntu-latest
+    needs: [resolve, fault-plan]
+    if: >-
+      ${{
+        !cancelled()
+        && needs.resolve.result == 'success'
+        && needs.fault-plan.result != 'failure'
+      }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
       contents: read
@@ -540,6 +621,7 @@ jobs:
   # and an integration branch carries changes not yet signed.
   python:
     needs: [resolve, python-wheel]
+    if: ${{ !inputs.only_faults }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -643,6 +725,7 @@ jobs:
   # compiler lane.
   typescript-unit:
     needs: resolve
+    if: ${{ !inputs.only_faults }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -680,10 +763,20 @@ jobs:
           retention-days: 14
 
   # The dev addon of the TypeScript client for linux-x64-gnu and the check of
-  # its generated declarations. typescript-native and crossclient download it.
+  # its generated declarations. typescript-native, crossclient, and TypeScript
+  # fault jobs download it (pinned ubuntu-24.04 for glibc 2.39 compatibility).
   typescript-addon:
-    needs: resolve
-    runs-on: ubuntu-latest
+    needs: [resolve, fault-plan]
+    if: >-
+      ${{
+        !cancelled()
+        && needs.resolve.result == 'success'
+        && (
+          (!inputs.only_faults && needs.fault-plan.result != 'failure')
+          || (needs.fault-plan.result == 'success' && needs.fault-plan.outputs.needs_ts_addon == 'true')
+        )
+      }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
       contents: read
@@ -753,6 +846,7 @@ jobs:
   # typescript-addon).
   typescript-native:
     needs: [resolve, typescript-addon]
+    if: ${{ !inputs.only_faults }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -841,6 +935,7 @@ jobs:
   # Node and Bun with the dev addon), on PostgreSQL 16.
   crossclient:
     needs: [resolve, python-wheel, typescript-addon]
+    if: ${{ !inputs.only_faults }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -955,6 +1050,7 @@ jobs:
   # starts with `metric-reference.mjs --check` (deploy-docs.yml docs-build).
   docs-website:
     needs: resolve
+    if: ${{ !inputs.only_faults }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -1012,6 +1108,7 @@ jobs:
   # and skips the revert checks; the suites do not wait for it.
   revert-plan:
     needs: resolve
+    if: ${{ !inputs.only_faults }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -1043,7 +1140,7 @@ jobs:
   revert:
     name: revert (${{ matrix.id }})
     needs: [resolve, revert-plan]
-    if: ${{ needs.revert-plan.outputs.count != '0' }}
+    if: ${{ !inputs.only_faults && needs.revert-plan.outputs.count != '0' }}
     runs-on: ubuntu-latest
     timeout-minutes: 150
     permissions:
@@ -1142,11 +1239,271 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # One table of every job and every revert check, in the run summary and
-  # in the artifact group-verify-summary.
+  # Rust fault worker binary (debug, matching python-wheel --profile dev).
+  # Built only when fault-plan selects at least one Rust fault row.
+  rust-fault-worker:
+    needs: [resolve, fault-plan]
+    if: ${{ needs.fault-plan.outputs.needs_rust_worker == 'true' }}
+    # Pinned to ubuntu-24.04 so the binary links against glibc 2.39 matching ubuntu:24.04.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Restore Cargo builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: faults/tier1/clients/rust
+          save-if: false
+
+      - name: Build the Rust fault worker binary (debug)
+        run: cargo build --manifest-path faults/tier1/clients/rust/Cargo.toml --locked --bin horsies-fault-rust
+
+      - name: Upload the Rust fault worker binary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: horsies-fault-rust-worker
+          path: faults/tier1/clients/rust/target/debug/horsies-fault-rust
+          if-no-files-found: error
+          retention-days: 7
+
+  # Fault harness & runner unit tests (runs once per fault dispatch, in parallel
+  # with the live Docker fault matrix jobs).
+  fault-unit:
+    needs: [resolve, fault-plan, python-wheel]
+    if: >-
+      ${{
+        !cancelled()
+        && needs.fault-plan.result == 'success'
+        && needs.fault-plan.outputs.count != '0'
+        && needs.python-wheel.result == 'success'
+      }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+
+      - name: Download the dev wheel
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: horsies-dev-wheel
+          path: faults/tier1/dist
+
+      - name: Build the fault harness Python image
+        run: docker build -f faults/tier1/Dockerfile -t horsies-fault-unit:local faults
+
+      - name: Run fault harness, runner, and group-verify unit tests
+        env:
+          HAS_TIER1: ${{ needs.fault-plan.outputs.has_tier1 }}
+          HAS_TIER2: ${{ needs.fault-plan.outputs.has_tier2 }}
+        run: |
+          set -euo pipefail
+          paths=(/workspace/faults/tests_unit/test_fault_runner.py)
+          if [ -f .github/scripts/test_group_verify.py ]; then
+            paths+=(/workspace/.github/scripts/test_group_verify.py)
+          fi
+          if [ "${HAS_TIER1}" = "true" ] && [ -d faults/tier1/tests_unit ]; then
+            paths+=(/workspace/faults/tier1/tests_unit)
+          fi
+          if [ "${HAS_TIER2}" = "true" ] && [ -d faults/tier2/tests_unit ]; then
+            paths+=(/workspace/faults/tier2/tests_unit)
+          fi
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/workspace:ro" \
+            -w /workspace \
+            -e PYTHONPATH=/workspace:/workspace/.github/scripts \
+            horsies-fault-unit:local \
+            python -m pytest -o cache_dir=/tmp/pytest_cache -v --tb=short -k "not test_cli_refuses_execution_without_opt_in" "${paths[@]}"
+
+  # Parallel fault-injection matrix across both Tier 1 and Tier 2 rows.
+  # Runs only when `fault_rows` is non-empty so standard group-verify runs
+  # incur zero overhead.
+  fault:
+    name: fault (${{ matrix.id }})
+    needs: [resolve, fault-plan, python-wheel, rust-fault-worker, typescript-addon]
+    if: >-
+      ${{
+        !cancelled()
+        && needs.fault-plan.result == 'success'
+        && needs.fault-plan.outputs.count != '0'
+        && needs.python-wheel.result == 'success'
+        && (needs.fault-plan.outputs.needs_rust_worker != 'true' || needs.rust-fault-worker.result == 'success')
+        && (needs.fault-plan.outputs.needs_ts_addon != 'true' || needs.typescript-addon.result == 'success')
+      }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 16
+      matrix: ${{ fromJSON(needs.fault-plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+
+      - name: Download the dev wheel
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: horsies-dev-wheel
+          path: faults/tier1/dist
+
+      - name: Download the Rust fault worker binary
+        if: ${{ matrix.needs_rust }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: horsies-fault-rust-worker
+          path: faults/tier1/dist/rust
+
+      - name: Download the TypeScript native dev addon
+        if: ${{ matrix.needs_ts }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: typescript-dev-addon
+          path: faults/tier1/dist/ts
+
+      - name: Guard zero host port bindings in Compose
+        env:
+          FAULT_TIER: ${{ matrix.tier }}
+        run: |
+          if grep -Eq '^\s*ports\s*:' "faults/${FAULT_TIER}/compose.yaml"; then
+            echo "ERROR: faults/${FAULT_TIER}/compose.yaml must not declare host port bindings"
+            exit 1
+          fi
+
+      - name: Prepare output directory and start fault Compose stack
+        env:
+          FAULT_TIER: ${{ matrix.tier }}
+          FAULT_PROFILE: ${{ inputs.fault_profile || 'fast' }}
+          NEEDS_RUST: ${{ matrix.needs_rust && 'true' || 'false' }}
+          NEEDS_TS: ${{ matrix.needs_ts && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          compose_file="faults/${FAULT_TIER}/compose.yaml"
+          mkdir -p "faults/${FAULT_TIER}/out/logs"
+          chmod -R 0777 "faults/${FAULT_TIER}/out"
+
+          if [ "${FAULT_TIER}" = "tier2" ]; then
+            docker compose -f "${compose_file}" build worker
+            docker compose -f "${compose_file}" up -d pg-primary toxiproxy pg-standby
+            docker compose -f "${compose_file}" create worker reaper
+          else
+            build_svcs=(worker)
+            if [ "${NEEDS_RUST}" = "true" ]; then
+              chmod +x faults/tier1/dist/rust/horsies-fault-rust
+              build_svcs+=(worker-rust)
+            fi
+            if [ "${NEEDS_TS}" = "true" ]; then
+              build_svcs+=(worker-ts)
+            fi
+            docker compose -f "${compose_file}" build "${build_svcs[@]}"
+            docker compose -f "${compose_file}" up -d postgres toxiproxy
+
+            create_svcs=()
+            while IFS= read -r svc; do
+              case "${svc}" in
+                postgres|toxiproxy|runner) continue ;;
+                *-rust) [ "${NEEDS_RUST}" = "true" ] || continue ;;
+                *-ts) [ "${NEEDS_TS}" = "true" ] || continue ;;
+              esac
+              create_svcs+=("${svc}")
+            done < <(docker compose -f "${compose_file}" config --services)
+            if [ "${#create_svcs[@]}" -gt 0 ]; then
+              docker compose -f "${compose_file}" create "${create_svcs[@]}"
+            fi
+          fi
+
+      - name: Run fault row(s)
+        env:
+          FAULT_TIER: ${{ matrix.tier }}
+          FAULT_TARGETS: ${{ matrix.targets }}
+          FAULT_PROFILE: ${{ inputs.fault_profile || 'fast' }}
+          FAULT_ASSERT_ALL_GREEN: ${{ inputs.fault_assert_all_green && '1' || '0' }}
+          FAULT_CI_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          FAULT_GIT_SHA: ${{ needs.resolve.outputs.sha }}
+        run: |
+          set -euo pipefail
+          compose_file="faults/${FAULT_TIER}/compose.yaml"
+          read -ra rel_targets <<< "${FAULT_TARGETS}"
+          cmd=(
+            python -m pytest
+            -c "/workspace/faults/${FAULT_TIER}/pytest.ini"
+            -v --tb=short
+          )
+          for target in "${rel_targets[@]}"; do
+            cmd+=("/workspace/${target}")
+          done
+          docker compose -f "${compose_file}" run --rm runner "${cmd[@]}"
+
+      - name: Publish fault matrix to job summary
+        if: always()
+        env:
+          FAULT_TIER: ${{ matrix.tier }}
+        run: |
+          if [ -f "faults/${FAULT_TIER}/out/report.md" ]; then
+            cat "faults/${FAULT_TIER}/out/report.md" >> "$GITHUB_STEP_SUMMARY"
+            echo "--- report.md ---"
+            cat "faults/${FAULT_TIER}/out/report.md"
+          fi
+          if [ -f "faults/${FAULT_TIER}/out/report.json" ]; then
+            echo "--- report.json ---"
+            cat "faults/${FAULT_TIER}/out/report.json"
+          fi
+
+      - name: Capture infrastructure logs on failure
+        if: failure()
+        env:
+          FAULT_TIER: ${{ matrix.tier }}
+        run: |
+          compose_file="faults/${FAULT_TIER}/compose.yaml"
+          mkdir -p "faults/${FAULT_TIER}/out/logs"
+          while IFS= read -r svc; do
+            [ "${svc}" = "runner" ] && continue
+            docker compose -f "${compose_file}" logs --tail=200 "${svc}" > "faults/${FAULT_TIER}/out/logs/${svc}_final.log" 2>&1 || true
+            if [ -s "faults/${FAULT_TIER}/out/logs/${svc}_final.log" ]; then
+              echo "=== ${svc} logs (tail 100) ==="
+              tail -n 100 "faults/${FAULT_TIER}/out/logs/${svc}_final.log" || true
+            fi
+          done < <(docker compose -f "${compose_file}" config --services)
+
+      - name: Upload fault report and logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: group-verify-fault-${{ matrix.id }}
+          path: faults/${{ matrix.tier }}/out/**
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Tear down fault Compose stack
+        if: always()
+        env:
+          FAULT_TIER: ${{ matrix.tier }}
+        run: docker compose -f "faults/${FAULT_TIER}/compose.yaml" down -v --remove-orphans
+
+  # One table of every job, every revert check, and every fault row, in the
+  # run summary and in the artifact group-verify-summary.
   summary:
     needs:
       - resolve
+      - fault-plan
       - static-checks
       - rust-core
       - rust-client
@@ -1160,6 +1517,9 @@ jobs:
       - docs-website
       - revert-plan
       - revert
+      - rust-fault-worker
+      - fault-unit
+      - fault
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -1168,14 +1528,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.resolve.outputs.sha || inputs.ref }}
+          ref: ${{ github.sha }}
+          sparse-checkout: .github/scripts
           persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
 
-      - name: Download the logs and the revert results
+      - name: Download the logs, revert results, and fault reports
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: group-verify-*
@@ -1185,6 +1546,7 @@ jobs:
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
           PLANNED_IDS: ${{ needs.revert-plan.outputs.ids }}
+          PLANNED_FAULT_IDS: ${{ needs.fault-plan.outputs.ids }}
           TESTED_REF: ${{ inputs.ref }}
           TESTED_SHA: ${{ needs.resolve.outputs.sha }}
         run: |

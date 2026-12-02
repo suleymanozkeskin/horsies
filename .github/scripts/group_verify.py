@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The revert checks and the result summary of .github/workflows/group-verify.yml.
+"""The revert checks, fault-suite planner, and result summary of .github/workflows/group-verify.yml.
 
     group_verify.py plan --file <checks.toml>
         Reads and checks the revert-check file. Writes `ids` (a JSON list) and
@@ -7,10 +7,16 @@
     group_verify.py run --file <checks.toml> --id <id> --out <dir>
         Runs one revert check (below). Writes <dir>/result.json, baseline.log
         and mutated.log. Exit 0 only for the outcome CAUGHT.
+    group_verify.py fault-plan --rows <selector> [--repository <dir>]
+        Resolves a fault selector (`all`, `tier1`, `tier2`, or comma/`or`-separated
+        row IDs / test names) across faults/tier1/tests and faults/tier2/tests.
+        Writes `matrix`, `ids`, `count`, `has_tier1`, `has_tier2`,
+        `needs_rust_worker`, and `needs_ts_addon` to $GITHUB_OUTPUT.
     group_verify.py summary --artifacts <dir> --out <file>
-        Reads NEEDS_JSON (the `needs` context) and PLANNED_IDS (the JSON list
-        of the plan), the step tables and the revert results under <dir>.
-        Writes a Markdown table of every job and every revert check to <file>.
+        Reads NEEDS_JSON (the `needs` context), PLANNED_IDS, and optional
+        PLANNED_FAULT_IDS, the step tables, revert results, and fault reports
+        under <dir>. Writes a Markdown table of every job, revert check, and
+        fault row to <file>.
 
 One revert check: the mutation (`find` -> `replace`, literal) must match its
 file exactly once. The command runs on the unchanged tree and must pass (the
@@ -25,6 +31,7 @@ The script needs Python 3.11 or newer (tomllib) and no other package.
 from __future__ import annotations
 
 import argparse
+import ast
 import enum
 import json
 import os
@@ -62,6 +69,15 @@ CARGO_COMPILE_FAILURE_MARKER = 'error: could not compile `'
 EXPECT_FAIL = 'fail'
 # The job of the workflow that plans the revert checks.
 PLAN_JOB = 'revert-plan'
+FAULT_PLAN_JOB = 'fault-plan'
+FAULT_TIER_DIRS: tuple[tuple[str, str], ...] = (
+    ('tier1', 'faults/tier1/tests'),
+    ('tier2', 'faults/tier2/tests'),
+)
+FAULT_ROW_NUM_PATTERN = re.compile(r'^l0*(\d+)([a-z])?$', re.IGNORECASE)
+FAULT_SLUG_CLEAN_PATTERN = re.compile(r'[^a-z0-9-]+')
+FAULT_SELECTOR_SPLIT_PATTERN = re.compile(r'(?:,|\s+\bor\b\s+)', re.IGNORECASE)
+MAX_FAULT_JOBS = 256
 ENTRY_KEYS = frozenset(
     {'id', 'file', 'find', 'replace', 'command', 'expect', 'timeout_minutes', 'env'}
 )
@@ -561,6 +577,329 @@ def _group_end() -> None:
     print('::endgroup::', flush=True)
 
 
+# ---------------------------------------------------------------- the fault planner
+
+
+@dataclass(frozen=True)
+class FaultTestFunction:
+    """One pytest test function discovered under faults/tier{1,2}/tests/."""
+
+    tier: str
+    rel_path: str
+    file_stem: str
+    func_name: str
+    markers: tuple[str, ...]
+
+    @property
+    def node_id(self) -> str:
+        return f'{self.rel_path}::{self.func_name}'
+
+
+@dataclass(frozen=True)
+class FaultMatrixEntry:
+    """One parallel fault matrix job planned for .github/workflows/group-verify.yml."""
+
+    id: str
+    tier: str
+    targets: tuple[str, ...]
+    needs_rust: bool
+    needs_ts: bool
+
+    def to_matrix_dict(self) -> dict[str, Any]:
+        return {
+            'id': self.id,
+            'tier': self.tier,
+            'targets': ' '.join(self.targets),
+            'needs_rust': self.needs_rust,
+            'needs_ts': self.needs_ts,
+        }
+
+
+@dataclass(frozen=True)
+class FaultPlan:
+    """Complete resolved fault-suite matrix plan."""
+
+    entries: tuple[FaultMatrixEntry, ...]
+
+    @property
+    def ids(self) -> list[str]:
+        return [entry.id for entry in self.entries]
+
+    @property
+    def has_tier1(self) -> bool:
+        return any(entry.tier == 'tier1' for entry in self.entries)
+
+    @property
+    def has_tier2(self) -> bool:
+        return any(entry.tier == 'tier2' for entry in self.entries)
+
+    @property
+    def needs_rust_worker(self) -> bool:
+        return any(entry.needs_rust for entry in self.entries)
+
+    @property
+    def needs_ts_addon(self) -> bool:
+        return any(entry.needs_ts for entry in self.entries)
+
+
+@dataclass(frozen=True)
+class FaultRowRecord:
+    """One fault row read from a group-verify-fault-*/report.json artifact."""
+
+    job_id: str
+    row: str
+    profile: str
+    verdict: str
+    calibrated: bool
+    duration_s: float
+    invariants_ok: bool
+    summary: str
+
+
+def _extract_fault_row_markers_from_decorators(
+    decorators: Sequence[ast.expr],
+) -> tuple[str, ...]:
+    """Extract string arguments from ``@pytest.mark.fault_row(...)`` decorators."""
+    markers: list[str] = []
+    for dec in decorators:
+        if not isinstance(dec, ast.Call):
+            continue
+        func = dec.func
+        if isinstance(func, ast.Attribute) and func.attr == 'fault_row':
+            for arg in dec.args:
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                    markers.append(arg.value)
+    return tuple(markers)
+
+
+def discover_fault_tests(repository: Path) -> list[FaultTestFunction]:
+    """Discover every pytest function across faults/tier1/tests and faults/tier2/tests."""
+    found: list[FaultTestFunction] = []
+    for tier, rel_dir in FAULT_TIER_DIRS:
+        tests_dir = repository / rel_dir
+        if not tests_dir.is_dir():
+            continue
+        for test_file in sorted(tests_dir.glob('test_*.py')):
+            tree = ast.parse(
+                test_file.read_text(encoding='utf-8'), filename=str(test_file)
+            )
+            rel_path = test_file.relative_to(repository).as_posix()
+            for node in tree.body:
+                if isinstance(
+                    node, (ast.FunctionDef, ast.AsyncFunctionDef)
+                ) and node.name.startswith('test_'):
+                    found.append(
+                        FaultTestFunction(
+                            tier=tier,
+                            rel_path=rel_path,
+                            file_stem=test_file.stem,
+                            func_name=node.name,
+                            markers=_extract_fault_row_markers_from_decorators(
+                                node.decorator_list
+                            ),
+                        )
+                    )
+    return found
+
+
+def load_manifest_client_map(repository: Path) -> dict[str, str]:
+    """Read ``faults/manifest.toml`` and map lowercase row ID -> client name."""
+    manifest_path = repository / 'faults' / 'manifest.toml'
+    if not manifest_path.is_file():
+        return {}
+    doc = tomllib.loads(manifest_path.read_text(encoding='utf-8'))
+    raw_entries = doc.get('entry', [])
+    if not isinstance(raw_entries, list):
+        return {}
+    clients: dict[str, str] = {}
+    for entry in raw_entries:
+        if not isinstance(entry, dict):
+            continue
+        row_id = entry.get('id')
+        client = entry.get('client')
+        if isinstance(row_id, str) and isinstance(client, str):
+            clients[row_id.lower()] = client.lower()
+    return clients
+
+
+def _marker_matches_row_num(marker: str, num: str, suffix: str) -> bool:
+    """Return True if ``marker`` begins with ``L<num><suffix>`` at a boundary."""
+    m = re.match(r'^l0*(\d+)([a-z])?(?:-|$)', marker, re.IGNORECASE)
+    if m is None:
+        return False
+    m_num = str(int(m.group(1)))
+    m_suffix = (m.group(2) or '').lower()
+    return m_num == num and m_suffix == suffix
+
+
+def _func_matches_row_num(func_name: str, num: str, suffix: str) -> bool:
+    """Return True if ``func_name`` starts with ``test_l0*<num><suffix>(_|end)``."""
+    pattern = rf'^test_l0*{re.escape(num)}{re.escape(suffix)}(?:_|$)'
+    return re.match(pattern, func_name, re.IGNORECASE) is not None
+
+
+def _token_matches_test(token: str, test: FaultTestFunction) -> bool:
+    low = token.strip().lower()
+    if low.endswith('.py'):
+        low = low[:-3]
+    if low == 'all':
+        return True
+    if low in ('tier1', 'tier2'):
+        return test.tier == low
+    num_match = FAULT_ROW_NUM_PATTERN.fullmatch(low)
+    if num_match is not None:
+        num = str(int(num_match.group(1)))
+        suffix = (num_match.group(2) or '').lower()
+        if any(_marker_matches_row_num(m, num, suffix) for m in test.markers):
+            return True
+        if _func_matches_row_num(test.func_name, num, suffix):
+            return True
+        return False
+    for marker in test.markers:
+        m_low = marker.lower()
+        if m_low == low or m_low.startswith(f'{low}-'):
+            return True
+    under = low.replace('-', '_')
+    if under in test.func_name.lower() or under in test.file_stem.lower():
+        return True
+    if low in test.rel_path.lower():
+        return True
+    return False
+
+
+def _slug_for_fault_file(tier: str, file_stem: str) -> str:
+    body = file_stem.removeprefix('test_').replace('_', '-').lower()
+    slug = FAULT_SLUG_CLEAN_PATTERN.sub('-', f'{tier}-{body}').strip('-')
+    return slug[:63]
+
+
+def _client_requirements(
+    tests: Sequence[FaultTestFunction],
+    client_by_row: Mapping[str, str],
+) -> tuple[bool, bool]:
+    needs_rust = False
+    needs_ts = False
+    for test in tests:
+        for marker in test.markers:
+            low = marker.lower()
+            client = client_by_row.get(low)
+            if client == 'rust' or '-rust-' in low or low.endswith('-rust'):
+                needs_rust = True
+            if (
+                client == 'typescript'
+                or '-ts-' in low
+                or low.endswith('-ts')
+                or '-typescript-' in low
+            ):
+                needs_ts = True
+    return needs_rust, needs_ts
+
+
+def plan_fault_rows(
+    repository: Path,
+    rows_selector: str,
+) -> Result[FaultPlan, str]:
+    """Resolve ``rows_selector`` into parallel per-file ``FaultMatrixEntry`` items."""
+    raw = rows_selector.strip()
+    if not raw:
+        return Ok(FaultPlan(entries=()))
+    tokens = [
+        tok.strip()
+        for tok in FAULT_SELECTOR_SPLIT_PATTERN.split(raw)
+        if tok.strip()
+    ]
+    if not tokens:
+        return Ok(FaultPlan(entries=()))
+    all_tests = discover_fault_tests(repository)
+    if not all_tests:
+        return Err('no fault test files discovered under faults/tier1/tests or faults/tier2/tests')
+    client_by_row = load_manifest_client_map(repository)
+
+    matched_node_ids: set[str] = set()
+    for token in tokens:
+        token_hits = [test for test in all_tests if _token_matches_test(token, test)]
+        if not token_hits:
+            return Err(f'fault selector {token!r} matched no fault test')
+        for hit in token_hits:
+            matched_node_ids.add(hit.node_id)
+
+    by_file: dict[tuple[str, str], list[FaultTestFunction]] = {}
+    all_by_file: dict[tuple[str, str], list[FaultTestFunction]] = {}
+    for test in all_tests:
+        key = (test.tier, test.rel_path)
+        all_by_file.setdefault(key, []).append(test)
+        if test.node_id in matched_node_ids:
+            by_file.setdefault(key, []).append(test)
+
+    entries: list[FaultMatrixEntry] = []
+    seen_ids: set[str] = set()
+    for (tier, rel_path), matched_tests in by_file.items():
+        all_in_file = all_by_file[(tier, rel_path)]
+        file_stem = matched_tests[0].file_stem
+        entry_id = _slug_for_fault_file(tier, file_stem)
+        if entry_id in seen_ids:
+            return Err(f'duplicate fault matrix id {entry_id!r}')
+        seen_ids.add(entry_id)
+        if len(matched_tests) == len(all_in_file):
+            targets: tuple[str, ...] = (rel_path,)
+        else:
+            targets = tuple(t.node_id for t in matched_tests)
+        needs_rust, needs_ts = _client_requirements(matched_tests, client_by_row)
+        entries.append(
+            FaultMatrixEntry(
+                id=entry_id,
+                tier=tier,
+                targets=targets,
+                needs_rust=needs_rust,
+                needs_ts=needs_ts,
+            )
+        )
+    if len(entries) > MAX_FAULT_JOBS:
+        return Err(f'{len(entries)} fault jobs planned; the bound is {MAX_FAULT_JOBS}')
+    return Ok(FaultPlan(entries=tuple(entries)))
+
+
+def read_fault_reports(
+    artifacts: Path,
+    planned_fault_ids: Sequence[str],
+) -> tuple[list[FaultRowRecord], list[str]]:
+    """Read every ``group-verify-fault-*/report.json`` artifact and list missing job IDs."""
+    rows: list[FaultRowRecord] = []
+    seen_jobs: set[str] = set()
+    for report_file in sorted(artifacts.glob('group-verify-fault-*/report.json')):
+        job_dir = report_file.parent.name
+        job_id = job_dir.removeprefix('group-verify-fault-')
+        seen_jobs.add(job_id)
+        try:
+            payload: Any = json.loads(report_file.read_text(encoding='utf-8'))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        profile = str(payload.get('profile', ''))
+        raw_rows = payload.get('rows', [])
+        if not isinstance(raw_rows, list):
+            continue
+        for item in raw_rows:
+            if not isinstance(item, dict):
+                continue
+            rows.append(
+                FaultRowRecord(
+                    job_id=job_id,
+                    row=str(item.get('row', '')),
+                    profile=profile,
+                    verdict=str(item.get('verdict', 'UNKNOWN')),
+                    calibrated=bool(item.get('calibrated', False)),
+                    duration_s=float(item.get('duration_s', 0.0)),
+                    invariants_ok=bool(item.get('invariants_ok', False)),
+                    summary=str(item.get('summary', '')),
+                )
+            )
+    rows.sort(key=lambda r: (r.job_id, r.row))
+    missing = [job_id for job_id in planned_fault_ids if job_id not in seen_jobs]
+    return rows, missing
+
+
 # ---------------------------------------------------------------- the summary
 
 
@@ -640,6 +979,9 @@ def render_summary(
     checks: Mapping[str, CheckResult | None],
     ref: str,
     sha: str,
+    *,
+    fault_rows: Sequence[FaultRowRecord] = (),
+    missing_fault_jobs: Sequence[str] = (),
 ) -> str:
     """The Markdown summary of the run. `checks` holds the planned checks; it
     is empty when the plan lists none and when the plan job did not succeed."""
@@ -667,27 +1009,55 @@ def render_summary(
                 lines.append(
                     f'The job {PLAN_JOB} ended {plan_result.value}: no revert check ran.'
                 )
-        return '\n'.join(lines) + '\n'
-    lines += ['| Id | Outcome | Verdict | Detail |', '|---|---|---|---|']
-    failing: list[str] = []
-    for identifier, result in checks.items():
-        match result:
-            case None:
-                failing.append(identifier)
-                lines.append(
-                    f'| `{identifier}` | NO_RESULT | fail | the job wrote no result (cancelled or timed out) |'
-                )
-            case CheckResult(outcome=outcome, detail=detail):
-                verdict = 'pass' if outcome is Outcome.CAUGHT else 'fail'
-                if outcome is not Outcome.CAUGHT:
+    else:
+        lines += ['| Id | Outcome | Verdict | Detail |', '|---|---|---|---|']
+        failing: list[str] = []
+        for identifier, result in checks.items():
+            match result:
+                case None:
                     failing.append(identifier)
-                lines.append(
-                    f'| `{identifier}` | {outcome.value} | {verdict} | {detail.replace("|", "/")} |'
-                )
-    lines += [
-        '',
-        f'Failing revert ids: {", ".join(f"`{i}`" for i in failing) if failing else "none"}',
-    ]
+                    lines.append(
+                        f'| `{identifier}` | NO_RESULT | fail | the job wrote no result (cancelled or timed out) |'
+                    )
+                case CheckResult(outcome=outcome, detail=detail):
+                    verdict = 'pass' if outcome is Outcome.CAUGHT else 'fail'
+                    if outcome is not Outcome.CAUGHT:
+                        failing.append(identifier)
+                    lines.append(
+                        f'| `{identifier}` | {outcome.value} | {verdict} | {detail.replace("|", "/")} |'
+                    )
+        lines += [
+            '',
+            f'Failing revert ids: {", ".join(f"`{i}`" for i in failing) if failing else "none"}',
+        ]
+    if fault_rows or missing_fault_jobs:
+        lines += [
+            '',
+            f'## Fault rows ({len(fault_rows)})',
+            '',
+            '| Job | Row | Profile | Verdict | Calibrated | Duration | Invariants | Summary |',
+            '|---|---|---|---|---|---|---|---|',
+        ]
+        non_green: list[str] = []
+        for rec in fault_rows:
+            if rec.verdict != 'GREEN':
+                non_green.append(f'{rec.row} ({rec.verdict})')
+            cal = 'yes' if rec.calibrated else 'no'
+            inv = 'ok' if rec.invariants_ok else 'FAIL'
+            safe_summary = rec.summary.replace('|', '/').replace('\n', ' ')
+            lines.append(
+                f'| `{rec.job_id}` | `{rec.row}` | `{rec.profile}` | **{rec.verdict}** '
+                f'| {cal} | {rec.duration_s:.1f}s | {inv} | {safe_summary} |'
+            )
+        for job_id in missing_fault_jobs:
+            non_green.append(f'{job_id} (NO_RESULT)')
+            lines.append(
+                f'| `{job_id}` | `-` | `-` | **NO_RESULT** | no | - | FAIL | the job wrote no report.json (cancelled or timed out) |'
+            )
+        lines += [
+            '',
+            f'Non-GREEN fault rows: {", ".join(f"`{x}`" for x in non_green) if non_green else "none"}',
+        ]
     return '\n'.join(lines) + '\n'
 
 
@@ -748,6 +1118,32 @@ def command_run(
     return 0
 
 
+def command_fault_plan(repository: Path, rows_selector: str) -> int:
+    match plan_fault_rows(repository, rows_selector):
+        case Err(error=cause):
+            print(f'::error::fault-plan: {cause}', flush=True)
+            return 1
+        case Ok(value=plan):
+            matrix_payload = {'include': [e.to_matrix_dict() for e in plan.entries]}
+            _write_github_output(
+                {
+                    'matrix': json.dumps(matrix_payload),
+                    'ids': json.dumps(plan.ids),
+                    'count': str(len(plan.entries)),
+                    'has_tier1': 'true' if plan.has_tier1 else 'false',
+                    'has_tier2': 'true' if plan.has_tier2 else 'false',
+                    'needs_rust_worker': 'true' if plan.needs_rust_worker else 'false',
+                    'needs_ts_addon': 'true' if plan.needs_ts_addon else 'false',
+                }
+            )
+            print(
+                f'{len(plan.entries)} fault jobs planned '
+                f'(tier1={plan.has_tier1}, tier2={plan.has_tier2}, '
+                f'rust={plan.needs_rust_worker}, ts={plan.needs_ts_addon}): {plan.ids}'
+            )
+            return 0
+
+
 def command_summary(artifacts: Path, out_file: Path) -> int:
     match read_job_results(os.environ.get('NEEDS_JSON', '')):
         case Err(error=cause):
@@ -759,12 +1155,21 @@ def command_summary(artifacts: Path, out_file: Path) -> int:
     planned_ids = (
         [str(identifier) for identifier in planned] if isinstance(planned, list) else []
     )
+    planned_fault_raw: Any = json.loads(os.environ.get('PLANNED_FAULT_IDS') or '[]')
+    planned_fault_ids = (
+        [str(identifier) for identifier in planned_fault_raw]
+        if isinstance(planned_fault_raw, list)
+        else []
+    )
+    fault_rows, missing_fault_jobs = read_fault_reports(artifacts, planned_fault_ids)
     text = render_summary(
         jobs,
         read_step_records(artifacts),
         read_check_results(artifacts, planned_ids),
         os.environ.get('TESTED_REF', ''),
         os.environ.get('TESTED_SHA', ''),
+        fault_rows=fault_rows,
+        missing_fault_jobs=missing_fault_jobs,
     )
     out_file.write_text(text, encoding='utf-8')
     step_summary = os.environ.get('GITHUB_STEP_SUMMARY')
@@ -796,6 +1201,9 @@ def main(arguments: Sequence[str]) -> int:
     run.add_argument('--id', required=True)
     run.add_argument('--out', type=Path, required=True)
     run.add_argument('--repository', type=Path, default=Path.cwd())
+    fault_plan = commands.add_parser('fault-plan')
+    fault_plan.add_argument('--rows', required=True)
+    fault_plan.add_argument('--repository', type=Path, default=Path.cwd())
     summary = commands.add_parser('summary')
     summary.add_argument('--artifacts', type=Path, required=True)
     summary.add_argument('--out', type=Path, required=True)
@@ -807,6 +1215,8 @@ def main(arguments: Sequence[str]) -> int:
             return command_run(
                 parsed.repository.resolve(), parsed.file, parsed.id, parsed.out
             )
+        case 'fault-plan':
+            return command_fault_plan(parsed.repository.resolve(), parsed.rows)
         case 'summary':
             return command_summary(parsed.artifacts, parsed.out)
         case other:

@@ -42,10 +42,31 @@ gh run download <run-id> --name group-verify-summary
 | `crossclient` | the harness unit tests, the dual-run snapshot tests, and the parity runs of Python, Rust and TypeScript; PostgreSQL 16 |
 | `docs-website` | the contrast gate, the link-check tests and `bun run build` (includes `metric-reference.mjs --check`) |
 | `revert-plan`, `revert` | the revert checks (below) |
-| `summary` | one table of every job, its failed steps, and every revert check |
+| `fault-plan`, `rust-fault-worker`, `fault-unit`, `fault` | optional parallel fault-injection matrix across Tier 1 and Tier 2 (`fault_rows`, skipped with zero overhead when empty) |
+| `summary` | one table of every job, its failed steps, every revert check, and every fault row |
 
 A check step that fails does not stop the other check steps of its job.
 Each job uploads its step logs as the artifact `group-verify-<job>`.
+
+## Fault suite dispatch
+
+Pass `fault_rows` to run Tier 1 and/or Tier 2 fault rows in parallel (`max-parallel: 16`)
+against the resolved commit on `ubuntu-24.04`:
+
+```sh
+gh workflow run group-verify.yml --ref program/durable-execution \
+  -f ref=program/durable-execution \
+  -f fault_rows=all \
+  -f fault_profile=default-bounds \
+  -f fault_assert_all_green=true \
+  -f only_faults=true
+```
+
+- `fault_rows`: empty by default (skips all fault jobs with zero overhead). Accepts `all`, `tier1`, `tier2`, or comma/`or`-separated row IDs / prefixes / test names (for example `l01,l05`, `l24 or l25`, `L1-lock,L18-immediate`). `fault-plan` resolves each token against `faults/tier1/tests/` and `faults/tier2/tests/`, emits one parallel matrix job per matched test file, and builds `rust-fault-worker` / `typescript-addon` only when selected rows require Rust or TypeScript containers.
+- `fault_profile`: `fast` (default) or `default-bounds`.
+- `fault_assert_all_green`: fail a fault job if any recorded row verdict is not `GREEN`.
+- `only_faults`: skip all standard suites and revert checks (requires a non-empty `fault_rows`).
+- Every fault job uploads `group-verify-fault-<id>` (`report.json`, `report.md`, `logs/`), and `summary` renders one combined fault-row table alongside the job and revert tables.
 
 ## Revert checks: `ci/revert-checks.toml`
 
