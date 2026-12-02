@@ -628,6 +628,185 @@ async fn ends_woken_by_one_lock_confirmation_spread_their_sends_over_the_jitter(
     );
 }
 
+/// The span of the tests of the waits after a confirmation of the liveness
+/// lock after a loss: an outage of 15 s fits it with 6 s left.
+const REGAIN_SPAN: Duration = Duration::from_secs(21);
+
+/// A held end of `ends` with the span [`REGAIN_SPAN`], read now.
+fn held_for_regain_span(ends: &HeldEnds) -> EndHold {
+    EndHolding::new(
+        ends.clone(),
+        HeldSpan::of_config(REGAIN_SPAN, REGAIN_SPAN),
+        SingleSendSpan::of_config(SINGLE_SEND_BOUND, SINGLE_SEND_BOUND),
+    )
+    .hold(ByteSize::from_bytes(1), &WorkerTelemetry::Off)
+}
+
+/// Confirm the liveness lock of `ends` again after a loss, `at` from now.
+fn regain_lock_at(ends: &HeldEnds, at: Duration) -> tokio::task::JoinHandle<()> {
+    let ends = ends.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(at).await;
+        ends.note_lock_regained();
+    })
+}
+
+/// One scripted send: how long it takes, then its answer.
+type TimedAnswer = (Duration, Result<u32, FinalizeError>);
+
+/// A send that fails at once and leaves the row unchanged.
+fn fails_at_once() -> TimedAnswer {
+    (Duration::ZERO, Err(error(WriteFailure::RowUnchanged)))
+}
+
+/// Run one first stage of `hold` whose send `number` takes and answers
+/// `script(number)`. Returns the outcome and the start of each send from
+/// the start of the stage.
+async fn run_timed_stage(
+    hold: &EndHold,
+    ends: &HeldEnds,
+    script: impl Fn(u32) -> TimedAnswer,
+) -> (StageOutcome<u32>, Vec<Duration>) {
+    let started = Instant::now();
+    let starts = Mutex::new(Vec::new());
+    let outcome = send_within_span(
+        hold,
+        StageStart::First,
+        StageSends::WithinSpan,
+        ends,
+        |send: EndSend| {
+            starts
+                .lock()
+                .expect("the starts lock is not poisoned")
+                .push(started.elapsed());
+            let (takes, answer) = script(send.number);
+            async move {
+                tokio::time::sleep(takes).await;
+                answer
+            }
+        },
+        |_again: SendAgain<'_>| {},
+    )
+    .await;
+    let starts = starts
+        .into_inner()
+        .expect("the starts lock is not poisoned");
+    (outcome, starts)
+}
+
+/// The starts of the six sends of an outage of 15 s: each fails at once,
+/// and the waits grow 0.5 s, 1 s, 2 s, 4 s, then 5 s.
+fn outage_starts() -> Vec<Duration> {
+    [0, 500, 1_500, 3_500, 7_500, 12_500]
+        .into_iter()
+        .map(Duration::from_millis)
+        .collect()
+}
+
+/// A send that fails after a confirmation of the liveness lock after a
+/// loss waits the first wait, not the wait that the outage grew to. Span
+/// 21 s; the six sends of the outage fail at once, until 15 s; the lock is
+/// confirmed at 15.5 s and wakes the end (jitter 0); its send takes 1 s
+/// and fails at 16.5 s; the next send starts 0.5 s later, at 17 s, and
+/// applies. With the wait of the outage (5 s) no send starts before the
+/// span ends at 21 s.
+#[tokio::test(start_paused = true)]
+async fn a_send_that_fails_after_a_regain_waits_the_first_wait() {
+    let ends = ends_with_jitter(2, 0.0);
+    let hold = held_for_regain_span(&ends);
+    let regain_at = Duration::from_millis(15_500);
+    let regain = regain_lock_at(&ends, regain_at);
+    let (outcome, starts) = run_timed_stage(&hold, &ends, |number| match number {
+        0..=5 => fails_at_once(),
+        6 => (SECOND, Err(error(WriteFailure::RowUnchanged))),
+        _ => (Duration::ZERO, Ok(number)),
+    })
+    .await;
+    regain.await.expect("the regain ends");
+
+    let mut expected = outage_starts();
+    expected.push(regain_at);
+    expected.push(regain_at + SECOND + END_SEND_FIRST_WAIT);
+    assert_eq!(starts, expected);
+    assert_eq!(
+        expected.last().copied(),
+        Some(Duration::from_millis(17_000))
+    );
+    assert!(matches!(outcome, StageOutcome::Applied(7)), "{outcome:?}");
+}
+
+/// An end that is in a send at a confirmation of the liveness lock after a
+/// loss waits the first wait after that send fails: the confirmation wakes
+/// no wait, and the send that fails after it is the first failed send
+/// since. Span 21 s; the sends at 0 to 7.5 s fail at once; the send at
+/// 12.5 s takes 3 s and fails at 15.5 s; the lock is confirmed at 14 s,
+/// inside that send; the next send starts 0.5 s after the failure, at 16 s
+/// (with the wait of the outage, at 20.5 s), and applies.
+#[tokio::test(start_paused = true)]
+async fn an_end_in_a_send_at_the_regain_waits_the_first_wait() {
+    let ends = ends_with_jitter(2, 0.0);
+    let hold = held_for_regain_span(&ends);
+    let regain = regain_lock_at(&ends, Duration::from_secs(14));
+    let in_send_takes = 3 * SECOND;
+    let (outcome, starts) = run_timed_stage(&hold, &ends, |number| match number {
+        0..=4 => fails_at_once(),
+        5 => (in_send_takes, Err(error(WriteFailure::RowUnchanged))),
+        _ => (Duration::ZERO, Ok(number)),
+    })
+    .await;
+    regain.await.expect("the regain ends");
+
+    let mut expected = outage_starts();
+    let in_send_started = *expected.last().expect("the outage has sends");
+    expected.push(in_send_started + in_send_takes + END_SEND_FIRST_WAIT);
+    assert_eq!(starts, expected);
+    assert_eq!(
+        expected.last().copied(),
+        Some(Duration::from_millis(16_000))
+    );
+    assert!(matches!(outcome, StageOutcome::Applied(6)), "{outcome:?}");
+}
+
+/// The sends of one held end of `ends` whose every send fails at once,
+/// with no confirmation of the liveness lock after a loss during them: the
+/// waits grow to 5 s and stay there, and the span ends with the row
+/// unchanged after the seventh send (at 17.5 s).
+async fn assert_the_waits_of_an_outage_grow(ends: &HeldEnds) {
+    let hold = held_for_regain_span(ends);
+    let started = Instant::now();
+    let (outcome, starts) = run_timed_stage(&hold, ends, |_| fails_at_once()).await;
+    let mut expected = outage_starts();
+    expected.push(Duration::from_millis(17_500));
+    assert_eq!(starts, expected);
+    assert!(
+        matches!(
+            outcome,
+            StageOutcome::SpanEnded(FailedSends {
+                left: SpanEndState::RowUnchanged,
+                sends: 7,
+                ..
+            })
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(started.elapsed(), REGAIN_SPAN);
+}
+
+/// With no confirmation of the liveness lock after a loss during the sends
+/// of an end, the waits grow as before: 0.5 s, 1 s, 2 s, 4 s, then 5 s each
+/// until the span ends. A confirmation of an earlier loss, before the end
+/// was read, does not start them again.
+#[tokio::test(start_paused = true)]
+async fn without_a_regain_the_waits_of_an_outage_keep_growing() {
+    let never_regained = ends_with_jitter(2, 0.0);
+    assert_the_waits_of_an_outage_grow(&never_regained).await;
+
+    let regained_before_the_read = ends_with_jitter(2, 0.0);
+    regained_before_the_read.note_lock_regained();
+    tokio::time::advance(SECOND).await;
+    assert_the_waits_of_an_outage_grow(&regained_before_the_read).await;
+}
+
 /// One envelope per end across its sends: every send of the stage gets the
 /// one shared envelope that the read built, and no send copies it.
 #[tokio::test(start_paused = true)]

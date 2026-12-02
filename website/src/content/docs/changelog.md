@@ -13,6 +13,25 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
+- **Core: the waits between the sends of a held end start again after the
+  liveness lock is confirmed after a loss.** A held end is sent again within
+  its end-write span. The wait between two sends starts at 0.5 s and doubles
+  up to 5 s. Before, the count of failed sends of the outage carried over
+  past the confirmation of the liveness lock after the loss: a send that
+  failed after the database answered again (for example, a batch statement
+  cancelled at its deadline, `runner_heartbeat_interval_ms`, on a database
+  host short of CPU) waited 5 s, and no later confirmation cut that wait.
+  With a span of 21 s, an outage of 15 s, the confirmation at 15.5 s and the
+  first send after it cancelled at 16.5 s, the wait passed the span end: the
+  end ended `EndWriteSpanEnded`, and recovery recorded the attempt
+  `WORKER_CRASHED`. Now each confirmation of the liveness lock after a loss
+  starts the waits again: the wait after the next failed send of each held
+  end is 0.5 s, and it doubles from there. This holds for an end that the
+  confirmation woke in its wait and for an end that was in a send at the
+  confirmation. In the example, the next send starts at 17 s. With no
+  confirmation during the sends of an end, the waits are unchanged. The
+  deadline of each send is unchanged.
+
 - **Core: a first operation that meets an install in progress waits for
   it.** A first install holds the install lock from migration 1000, which
   creates `horsies_migrations`, to the transaction of its last migration,

@@ -30,8 +30,10 @@
 //! - So the liveness watchdog sees the attempt held at every moment from its
 //!   dispatch to the end of its write, held or not.
 //! - A confirmation of the liveness lock after a loss wakes the ends that
-//!   wait between two sends ([`HeldEnds::lock_regained`]), and starts the
-//!   reconnect ramp of the finalize batcher: both read one [`LockRegains`].
+//!   wait between two sends ([`HeldEnds::lock_regained`]), starts their
+//!   waits between sends again ([`HeldEnds::last_lock_regain`]), and starts
+//!   the reconnect ramp of the finalize batcher: all read one
+//!   [`LockRegains`].
 //! - Each change of the held count and bytes sets the gauges
 //!   `horsies.finalize.held_ends` and `horsies.finalize.held_bytes`, inside
 //!   the same critical section, so the gauges hold the last state.
@@ -43,7 +45,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use crate::core::config::{ByteSize, HeldResultsBudget, ResolvedHeldResults, WorkerProfile};
 use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::liveness::{LockHold, LockHoldView};
-use crate::worker::reconnect_flush::{JitterFraction, LockRegains};
+use crate::worker::reconnect_flush::{JitterFraction, LastRegain, LockRegains};
 
 #[cfg(test)]
 mod tests;
@@ -378,6 +380,12 @@ impl HeldEnds {
     /// Complete at the next [`HeldEnds::note_lock_regained`] after this call.
     pub(crate) async fn lock_regained(&self) {
         self.0.regains.regained().await;
+    }
+
+    /// The last confirmation of the liveness lock after a loss, as the
+    /// shared [`LockRegains`] records it now. Never waits.
+    pub(crate) fn last_lock_regain(&self) -> LastRegain {
+        self.0.regains.last()
     }
 
     /// The fraction of the reconnect jitter of an end that a lock

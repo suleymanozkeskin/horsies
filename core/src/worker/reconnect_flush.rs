@@ -15,7 +15,9 @@
 //!   cut. After the ramp a surge flusher starts again by the flush rule of
 //!   the batcher (at a submit that leaves a full batch waiting).
 //! - The record of the last confirmation ([`LockRegains`]) is shared: the
-//!   held ends write it, the finalize batcher reads it.
+//!   held ends write it; the finalize batcher reads it for the ramp, and the
+//!   send loop of each held end reads it to start its waits between sends
+//!   again after a confirmation.
 
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -100,9 +102,11 @@ pub(crate) enum SurgeFlushers {
     HeldInRamp,
 }
 
-/// The last confirmation of the liveness lock after a loss.
+/// The last confirmation of the liveness lock after a loss. The record
+/// changes only at a new confirmation ([`LockRegains::note`]), to a later
+/// instant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LastRegain {
+pub(crate) enum LastRegain {
     /// The lock was not lost and confirmed again since the worker started.
     NotRegained,
     /// The lock was confirmed again after a loss at this instant.
@@ -162,7 +166,8 @@ impl LockRegains {
         }
     }
 
-    fn last(&self) -> LastRegain {
+    /// The last confirmation after a loss, as recorded now.
+    pub(crate) fn last(&self) -> LastRegain {
         // A poisoned lock means a panic while the value was held; the value
         // is still a valid instant, so it is used as it is.
         *self.0.last.lock().unwrap_or_else(PoisonError::into_inner)

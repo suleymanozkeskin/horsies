@@ -357,3 +357,20 @@ command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_read
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rbackoff_" }
+
+
+# ---- End-write span: the waits between sends start again after a lock confirmation that follows a loss ----
+# The mutation keeps the count of failed sends across the confirmation: a send that fails after it
+# waits the wait of the outage again (5 s), for an end woken in its wait and for an end in a send.
+
+[[check]]
+id = "end-send-waits-start-again-after-regain"
+file = "core/src/worker/end_write_span.rs"
+find = '            false => FailedSinceRegain { regain, sends: 1 },'
+replace = '''            false => FailedSinceRegain {
+                regain,
+                sends: self.sends.saturating_add(1),
+            },'''
+command = 'cargo test -p horsies-core --lib -- worker::end_write_span::tests::a_send_that_fails_after_a_regain_waits_the_first_wait worker::end_write_span::tests::an_end_in_a_send_at_the_regain_waits_the_first_wait'
+expect = "fail"
+timeout_minutes = 45
