@@ -742,15 +742,53 @@ pub fn timeout_recovery_writes(
 }
 
 /// The stored form of a success value (`TaskResult::Ok`), with the value
-/// text kept byte for byte, as one shared string. Pure.
+/// text kept byte for byte, in a buffer of its own length. Pure.
 ///
-/// Errors: the diagnosis of a value that is not JSON; the caller fails the
-/// task with `WORKER_SERIALIZATION_ERROR`.
-fn ok_envelope(value: &str) -> Result<Arc<str>, String> {
+/// The envelope is written two times: to [`WrittenBytes`] for its length,
+/// then into a buffer of that length. A buffer that grows while the value
+/// is written can reach two times the length of the envelope.
+///
+/// Errors: the diagnosis of a value that is not JSON, or of an envelope that
+/// does not write; the caller fails the task with
+/// `WORKER_SERIALIZATION_ERROR`.
+fn ok_envelope(value: &str) -> Result<String, String> {
     let raw = serde_json::from_str::<&RawValue>(value).map_err(|error| error.to_string())?;
-    serde_json::to_string(&TaskResult::Ok(raw))
-        .map(Arc::from)
-        .map_err(|error| error.to_string())
+    let envelope = TaskResult::Ok(raw);
+    let mut length = WrittenBytes::default();
+    serde_json::to_writer(&mut length, &envelope).map_err(|error| error.to_string())?;
+    let mut stored = Vec::with_capacity(length.count());
+    serde_json::to_writer(&mut stored, &envelope).map_err(|error| error.to_string())?;
+    String::from_utf8(stored).map_err(|error| error.to_string())
+}
+
+/// A writer that keeps only the count of the bytes written to it: the
+/// length of a text before the buffer of the text is made.
+#[derive(Debug, Default)]
+struct WrittenBytes(usize);
+
+impl WrittenBytes {
+    fn count(&self) -> usize {
+        self.0
+    }
+}
+
+impl std::io::Write for WrittenBytes {
+    /// Adds the length of `bytes` to the count. Errors: `OutOfMemory` when
+    /// the count would pass `usize::MAX`; the count does not change.
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.checked_add(bytes.len()).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::OutOfMemory,
+                "the written text is longer than usize::MAX bytes",
+            )
+        })?;
+        Ok(bytes.len())
+    }
+
+    /// Nothing is buffered. Never fails.
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// A finalize batcher for an outcome writer under test: a worker pool of 5
@@ -1112,10 +1150,15 @@ fn read_result(
         Ok(TaskResultText::Err(error)) => EnvelopeRead::TaskError(error),
         Err(refused) => EnvelopeRead::Unreadable(refused.to_string()),
     };
-    // The reported envelope of a success drops here: the stored envelope is
-    // the one copy that the end keeps.
     let (read, write) = match read {
-        EnvelopeRead::Value(envelope) => (ResultRead::Value, ReadWrite::Success { envelope }),
+        EnvelopeRead::Value(stored) => {
+            // The reported envelope drops before the stored envelope becomes
+            // its shared copy, so the read holds at most two copies of the
+            // result at a time. The shared copy is the one that the end keeps.
+            drop(envelope);
+            let envelope = Arc::<str>::from(stored);
+            (ResultRead::Value, ReadWrite::Success { envelope })
+        }
         EnvelopeRead::ValueNotStorable(diagnosis) => {
             (ResultRead::Value, ReadWrite::Undecodable { diagnosis })
         }
@@ -1133,8 +1176,9 @@ fn read_result(
 
 /// How a result envelope reads, holding no borrow of the envelope.
 enum EnvelopeRead {
-    /// The stored envelope of a success, with the value text byte for byte.
-    Value(Arc<str>),
+    /// The stored envelope of a success, with the value text byte for byte,
+    /// in a buffer of its own length ([`ok_envelope`]).
+    Value(String),
     /// A success value whose stored envelope does not build: the attempt
     /// fails with `WORKER_SERIALIZATION_ERROR`.
     ValueNotStorable(String),
@@ -1151,7 +1195,12 @@ enum EnvelopeRead {
 /// outcome writes (`finalize_batch::stop::drain_then_close`). Each end that
 /// the writer writes is held in the held ends of `holding` from its read to
 /// the end of its write.
-pub struct OutcomeWriter {
+///
+/// `W` writes each batch of the finalize batcher: the batched success
+/// statement on the worker pool, or a scripted write in a test.
+pub struct OutcomeWriter<
+    W: crate::worker::finalize_batch::SuccessBatchWrite = WorkerPoolSuccessWrite,
+> {
     broker: Arc<PostgresBroker>,
     /// The worker process, recorded on the attempt row of a start refused
     /// while its row is still CLAIMED.
@@ -1160,7 +1209,7 @@ pub struct OutcomeWriter {
     child_specs: Arc<dyn ChildSpecSource>,
     worker_id: String,
     payload_policy: PayloadPolicy,
-    successes: FinalizeBatcher<WorkerPoolSuccessWrite>,
+    successes: FinalizeBatcher<W>,
     /// The held ends, the span of a held end and the bound of the one send
     /// of an end that is not held.
     holding: EndHolding,
@@ -1183,13 +1232,13 @@ struct StageWrites<'a> {
     placement: AttemptPlacement,
 }
 
-impl OutcomeWriter {
+impl<W: crate::worker::finalize_batch::SuccessBatchWrite> OutcomeWriter<W> {
     pub(crate) fn new(
         broker: Arc<PostgresBroker>,
         child_specs: Arc<dyn ChildSpecSource>,
         worker_id: String,
         payload_policy: PayloadPolicy,
-        successes: FinalizeBatcher<WorkerPoolSuccessWrite>,
+        successes: FinalizeBatcher<W>,
         holding: EndHolding,
         holder: ClaimHolder,
     ) -> Self {
@@ -2079,7 +2128,7 @@ impl OutcomeWriter {
     }
 }
 
-impl EndWrites for OutcomeWriter {
+impl<W: crate::worker::finalize_batch::SuccessBatchWrite> EndWrites for OutcomeWriter<W> {
     type Read = ReadEnd;
 
     fn read_end(&self, task: &ClaimedTask, end: AttemptEnd) -> ReadEnd {
@@ -2102,3 +2151,5 @@ impl EndWrites for OutcomeWriter {
 
 #[cfg(test)]
 mod plain_success_end_tests;
+#[cfg(test)]
+mod stored_envelope_tests;
