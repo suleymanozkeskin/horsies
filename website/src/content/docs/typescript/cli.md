@@ -197,10 +197,11 @@ The report is one line: `horsies upgrade: <OUTCOME>: <text>`. The text names wha
 - `POOL_SETTINGS_REFUSED`: the pools of the handle did not open, and the run writes nothing. Fix the pool settings.
 - `LINE_TABLE_LOCK_WAIT_EXHAUSTED`: the step that writes `MIGRATING` met its lock wait on the release line table 3 times. The advance request stays.
 
-Every report from the drain names two ways out:
+Every report from the drain names three ways out:
 
 - Run `upgrade` again. A rerun continues from the stored state: it continues the drain of an advance request, or installs the rest of the chain after `MIGRATING`.
-- Start one worker of the older line. It withdraws the advance request.
+- Run `upgrade --withdraw`. It withdraws an advance request that no running `upgrade` holds, at once. See [Withdraw](#withdraw).
+- Start one worker of the older line. After a grace of 10 minutes with no holder, it withdraws the advance request.
 
 ### `web`
 
@@ -313,10 +314,11 @@ Start the worker again with a wait, as after every other exit code. See [Supervi
 
 A start of a newer build before the advance settles (`RELEASE_LINE_NOT_YET_ADVANCED`) exits 1: run `horsies upgrade` with that build, and the same build starts after the settle.
 
-When the `horsies upgrade` run dies during the drain, the advance request stays and no session holds the advance. The older workers have exited with 82. Two ways out:
+When the `horsies upgrade` run dies during the drain, the advance request stays and no session holds the advance. The older workers have exited with 82. Three ways out:
 
 - Run `upgrade` with the newer build again. It continues the drain.
-- Let a worker of the older line start. A worker of the older line that finds an advance request that no run holds withdraws it, and the fleet runs on at the older line. A supervisor that restarts after 82 does this by itself.
+- Run `upgrade --withdraw`. It withdraws the request at once, and the fleet runs on at the older line.
+- Let a worker of the older line start. A worker that finds an advance request that no run holds starts a grace of 10 minutes, counted from the first such read. In that time it exits 82. After the grace it withdraws the request, and the fleet runs on at the older line. A supervisor that restarts after 82 with a wait does this by itself.
 
 ## Supervisor
 

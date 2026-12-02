@@ -372,6 +372,57 @@ async def list_task_summaries_by_name(
     return collected
 
 
+async def read_task_summary(
+    app: Horsies,
+    *,
+    task_id: UUID,
+    task_name: str,
+) -> TaskSummary | None:
+    """Read one task's public ``TaskSummary`` (including ``worker_id`` in ``CLAIMED`` state) via ``list_tasks``."""
+    match resolve_monitoring_window(since=None, until=None):
+        case MonitoringWindow() as window:
+            pass
+        case WindowRefused(reason=reason):
+            raise RuntimeError(f'Default monitoring window refused: {reason}')
+    match TaskPage.parse(0, TASK_LIST_PAGE_LIMIT):
+        case Ok(ok_value=page):
+            pass
+        case Err(err_value=refused):
+            raise RuntimeError(f'TaskPage(0, {TASK_LIST_PAGE_LIMIT}) refused: {refused.reason}')
+    result = await list_tasks(
+        app,
+        window=window,
+        statuses=[],
+        task_names=[task_name],
+        queues=[],
+        workers=[],
+        error_codes=[],
+        error_categories=[],
+        retried_only=False,
+        sort_field='enqueued_at',
+        sort_direction=SortDirection.ASCENDING,
+        page=page,
+    )
+    match result:
+        case Ok(ok_value=task_page):
+            for row in task_page.rows:
+                if row.task_id == task_id:
+                    return row
+            return None
+        case Err(err_value=MonitoringQueryDatabaseOperationFailed() as err):
+            raise MonitoringReadError(
+                MonitoringReadErrorKind.DATABASE_OPERATION_FAILED,
+                f'list_tasks({task_name!r}) database failure: {err.message}',
+            )
+        case Err(err_value=MonitoringQueryHistoryContractViolation() as err):
+            raise MonitoringReadError(
+                MonitoringReadErrorKind.HISTORY_CONTRACT_VIOLATION,
+                f'list_tasks({task_name!r}) history contract violation: {err.message}',
+            )
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 async def count_live_tasks(app: Horsies) -> int:
     """Return total live (``PENDING``/``CLAIMED``/``RUNNING``) task count via public ``list_tasks``."""
     match resolve_monitoring_window(since=None, until=None):

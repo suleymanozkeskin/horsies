@@ -50,7 +50,7 @@ RELEASE_LINE_INCOMPATIBLE = 'RELEASE_LINE_INCOMPATIBLE'
 stored release line does not admit the writes of this build (an advance moved
 the database past it, or does not admit it yet). The core's handler gives it."""
 
-EXPECTED_SCHEMA_VERSION: Final = 1025
+EXPECTED_SCHEMA_VERSION: Final = 1026
 """The schema version this build writes through: the version of the
 newest migration of the chain (``MIGRATION_SOURCES``,
 ``core/src/broker/migrations.rs``). The core answers an

@@ -1451,6 +1451,7 @@ pub(super) fn claim_request(queue: &str) -> crate::broker::claims::ClaimPassRequ
         claim_lease_ms: std::num::NonZeroU32::new(60_000).expect("positive lease"),
         lock_keys: Vec::new(),
         skipped_task_names: crate::broker::claims::SkippedTaskNames::none(),
+        local_taken: crate::broker::claims::LocalTaken::none(),
     }
 }
 

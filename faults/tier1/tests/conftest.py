@@ -75,6 +75,8 @@ HOOK_REASON_MAX_CHARS: Final = 240
 OPTIONAL_CLIENT_SERVICES: Final[tuple[str, ...]] = (
     'worker-direct',
     'worker-oom',
+    'worker-l18-owner',
+    'worker-l18-peer',
     'client-direct',
     'worker-rust',
     'reaper-rust',

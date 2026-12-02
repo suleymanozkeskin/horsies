@@ -13,6 +13,35 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
+- **Core: a claim counts the children and seats that are taken on the
+  worker, and never takes a task that a child of the worker runs or may
+  still run (migration 1026).** A claim budget was taken by the count of the
+  worker's RUNNING and live CLAIMED rows of its classes. When stale recovery
+  or another worker moved the row of a run whose body still ran, that count
+  dropped while the child or seat stayed busy: a worker with 2 `ISOLATED`
+  slots running 2 recovered tasks claimed 2 more rows, which stayed CLAIMED
+  with no free slot until their claim lease ended, while an idle worker had
+  room for them. A budget is now taken by the greater of that count and the
+  children or seats of the budget that are taken on the worker: a busy
+  isolated child, a run on a seat of a shared child (closing or not), a task
+  that waits for a child or a seat, a row that waits for the start check of
+  its queue cap, and a child that left its slot with a task until its exit
+  is seen. The worker is taken by the greater of its rows in flight and the
+  sum. A claim pass also takes no row of a task that a child of the worker
+  runs or may still run: during the grace of its stop, while the code that
+  it left on its loop runs, and until the exit of a killed or lost child is
+  seen. So the next attempt of a recovered task never starts on the worker
+  that may still run the earlier one; another worker takes it.
+  `horsies_claim` takes `p_local_taken` (one count per budget, integers of
+  0 to 2147483647) and `p_live_task_ids` (at most 1287168 ids, the most
+  seats of one worker profile); `horsies_claim_plan` and
+  `horsies_claim_candidates` take `p_live_task_ids` and leave the ids out
+  through one hashed lookup per statement. `ClaimPassRequest` of
+  `horsies-core` gains the field `local_taken` (`LocalTaken`;
+  `LocalTaken::none()` for a caller that runs no task), a breaking change
+  for code that builds the request. The claim pass of the Python binding
+  sends `LocalTaken::none()`.
+
 - **One schema install call (Python, Rust, TypeScript). Breaking: the Rust
   database ping no longer installs the schema,
   `PostgresBroker.ensure_schema_initialized` is removed, and two new error

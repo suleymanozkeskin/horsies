@@ -159,7 +159,7 @@ const SESSION_KEY_RESERVATIONS_SQL: &str = "SELECT count(*) FROM horsies_key_res
 
 const CLAIM_SQL: &str = r#"SELECT row_kind, short_by FROM horsies_claim(
     'w1', '["q_skip"]'::jsonb, '{}'::jsonb, '{}'::jsonb, FALSE, '{"ISOLATED": 1}'::jsonb,
-    '{"ISOLATED": "ISOLATED"}'::jsonb, 0, 1, 1, NULL, 60000, '[]'::jsonb, ARRAY[]::text[])"#;
+    '{"ISOLATED": "ISOLATED"}'::jsonb, 0, 1, 1, NULL, 60000, '[]'::jsonb, ARRAY[]::text[], '{}'::jsonb, ARRAY[]::uuid[])"#;
 
 const WAKE_SEND_SQL: &str = "SELECT * FROM horsies_enqueue_task(
     $1::uuid, 'lc.task', 'q_wake', 100, '{}', NULL, 'ISOLATED', 'forever', TRUE, 3, NULL, now(), 'NOW', NULL,

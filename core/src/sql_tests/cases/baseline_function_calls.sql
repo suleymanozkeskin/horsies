@@ -89,7 +89,7 @@ SELECT expect_value(
     (SELECT string_agg(row_kind || ':' || input, ',') FROM horsies_claim(
         'w1', '["default"]'::jsonb, '{}'::jsonb, '{}'::jsonb, FALSE,
         '{"ISOLATED": 1}'::jsonb, '{"ISOLATED": "ISOLATED"}'::jsonb,
-        0, 1, 1, NULL, 60000, '[]'::jsonb, ARRAY[]::text[]
+        0, 1, 1, NULL, 60000, '[]'::jsonb, ARRAY[]::text[], '{}'::jsonb, ARRAY[]::uuid[]
     )),
     'CLAIMED:{"x":1}'
 );
