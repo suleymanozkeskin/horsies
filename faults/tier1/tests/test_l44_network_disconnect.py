@@ -114,9 +114,12 @@ from faults.tier1.harness.silent_socket_probe import (
 )
 from faults.tier1.harness.verdicts import (
     L44_HARNESS_KILL_EXIT_CODE,
+    Attempt1EndRecord,
     L44Observation,
     L44SocketObservation,
     L44SubcaseObservation,
+    attempt1_record_fields,
+    classify_attempt1_end_record,
     decide_l44_net_cut_verdict,
     decide_l44_silent_peer_verdict,
     decide_l44_socket_verdict,
@@ -268,7 +271,7 @@ def _make_failed_subcase_obs(
         child_gone_db_s=None,
         attempt2_start_db_s=None,
         stop_before_start_min_margin_s=STOP_BEFORE_START_MIN_MARGIN_S,
-        attempt1_recovered_as_crashed=False,
+        attempt1_end_record=Attempt1EndRecord.MISSING,
         child_stopped_after_fault_s=None,
         child_kill_upper_bound_s=child_kill_upper_bound_s,
         reaper_running_after_fault=False,
@@ -767,13 +770,8 @@ async def _run_l44_subcase(
 
     attempt1 = next((a for a in attempts_list if a.attempt == 1), None)
     attempt2 = next((a for a in attempts_list if a.attempt == 2), None)
-    attempt1_recovered_as_crashed = (
-        attempt1 is not None
-        and attempt1.outcome == 'FAILED'
-        and attempt1.error_code == 'WORKER_CRASHED'
-        and getattr(attempt1.phases, 'kind', None) == 'captured'
-        and getattr(getattr(attempt1.phases, 'recorded_by', None), 'kind', None) == 'recovery'
-    )
+    attempt1_fields = attempt1_record_fields(attempt1)
+    attempt1_end_record = classify_attempt1_end_record(attempt1_fields)
 
     attempt1_finished_db_s = (
         attempt1.finished_at.timestamp()
@@ -837,7 +835,7 @@ async def _run_l44_subcase(
         'attempt2_start_db_s': attempt2_start_db_s,
         'stop_to_attempt2_start_s': stop_to_attempt2_start_s,
         'stop_before_start_min_margin_s': STOP_BEFORE_START_MIN_MARGIN_S,
-        'attempt1_recovered_as_crashed': attempt1_recovered_as_crashed,
+        'attempt1_end_record': attempt1_end_record.value,
         'child_stopped_after_fault_s': child_stopped_after_fault_s,
         'child_kill_upper_bound_s': child_kill_upper_bound_s,
         'worker_exited_during_fault': worker_exited_during_fault,
@@ -880,7 +878,7 @@ async def _run_l44_subcase(
         child_gone_db_s=child_gone_db_s,
         attempt2_start_db_s=attempt2_start_db_s,
         stop_before_start_min_margin_s=STOP_BEFORE_START_MIN_MARGIN_S,
-        attempt1_recovered_as_crashed=attempt1_recovered_as_crashed,
+        attempt1_end_record=attempt1_end_record,
         child_stopped_after_fault_s=child_stopped_after_fault_s,
         child_kill_upper_bound_s=child_kill_upper_bound_s,
         reaper_running_after_fault=reaper_running_after_fault,
