@@ -102,6 +102,7 @@ jobs:
       count: ${{ steps.plan.outputs.count }}
       needs_rust_worker: ${{ steps.plan.outputs.needs_rust_worker }}
       needs_ts_addon: ${{ steps.plan.outputs.needs_ts_addon }}
+      needs_release_line_wheels: ${{ steps.plan.outputs.needs_release_line_wheels }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1297,6 +1298,66 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # The release-line rows (L14, L29-L35) run other builds beside the build under test: the
+  # fault-harness variant dev wheels and horsies 0.8.2 (faults/tier1/horsies-0.8.2-requirements.txt,
+  # installed by the image from the repository). A variant needs both compile-time inputs of
+  # core/src/fault_harness_build.rs: --cfg horsies_fault_harness and HORSIES_FAULT_HARNESS_BUILD
+  # (the variable alone fails to compile, and so does a build without debug assertions). The three
+  # variants build in sequence in one target dir; cargo rebuilds horsies-core when the variable
+  # changes. --strip keeps the image small. Built only when fault-plan selects the release-line file.
+  release-line-wheels:
+    needs: [resolve, fault-plan]
+    if: >-
+      ${{
+        !cancelled()
+        && needs.fault-plan.result == 'success'
+        && needs.fault-plan.outputs.needs_release_line_wheels == 'true'
+      }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      RUSTFLAGS: --cfg horsies_fault_harness
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Cache Cargo builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: release-line-wheels
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+
+      - name: Build the release-line variant dev wheels
+        env:
+          MATURIN_PEP517_ARGS: --profile dev --strip
+        run: |
+          set -euo pipefail
+          for variant in next-line next-line-exclusive-migration same-line-online-migration; do
+            HORSIES_FAULT_HARNESS_BUILD="${variant}" \
+              uv build clients/python --wheel --python 3.13 --out-dir "dist/release-line/${variant}"
+          done
+
+      - name: Upload the release-line variant dev wheels
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: horsies-fault-release-line-wheels
+          path: dist/release-line
+          if-no-files-found: error
+          retention-days: 7
+
   # The fault-harness and runner unit tests, a pytest collection of every fault
   # row module (imports each module and conftest; needs no Docker and no
   # database), and `faults/run --resolve-only`, against the dev wheel. Runs on
@@ -1461,7 +1522,7 @@ jobs:
   # of rows plus about 2 min of image build.
   fault:
     name: fault (${{ matrix.profile }}, ${{ matrix.id }})
-    needs: [resolve, fault-plan, python-wheel, rust-fault-worker, typescript-addon]
+    needs: [resolve, fault-plan, python-wheel, rust-fault-worker, typescript-addon, release-line-wheels]
     if: >-
       ${{
         !cancelled()
@@ -1470,6 +1531,7 @@ jobs:
         && needs.python-wheel.result == 'success'
         && (needs.fault-plan.outputs.needs_rust_worker != 'true' || needs.rust-fault-worker.result == 'success')
         && (needs.fault-plan.outputs.needs_ts_addon != 'true' || needs.typescript-addon.result == 'success')
+        && (needs.fault-plan.outputs.needs_release_line_wheels != 'true' || needs.release-line-wheels.result == 'success')
       }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -1516,6 +1578,13 @@ jobs:
         with:
           name: typescript-dev-addon
           path: faults/tier1/dist/ts
+
+      - name: Download the release-line variant dev wheels
+        if: ${{ matrix.needs_release_line }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: horsies-fault-release-line-wheels
+          path: faults/tier1/dist/release-line
 
       - name: Refuse host port bindings in the Compose file
         env:
@@ -1664,6 +1733,7 @@ jobs:
       - revert-plan
       - revert
       - rust-fault-worker
+      - release-line-wheels
       - fault-unit
       - fault
     if: always()

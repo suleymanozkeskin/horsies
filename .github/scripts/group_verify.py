@@ -14,7 +14,8 @@
         test function names, test file names or paths) across
         faults/tier1/tests and faults/tier2/tests, into one matrix job per
         selected file and profile. Writes `matrix`, `count`,
-        `needs_rust_worker` and `needs_ts_addon` to $GITHUB_OUTPUT. Exit 1 when
+        `needs_rust_worker`, `needs_ts_addon` and `needs_release_line_wheels`
+        to $GITHUB_OUTPUT. Exit 1 when
         the selector holds no token or a token selects no test.
     group_verify.py fault-judge --report <report.json> --key <key> --profile <profile>
             --sha <sha> --rows <rows> --default-bounds-rows <rows>
@@ -673,6 +674,10 @@ class FaultTestFunction:
         return f'{self.rel_path}::{self.func_name}'
 
 
+# The file whose rows need the fault-harness variant dev wheels and horsies 0.8.2.
+RELEASE_LINE_FAULT_FILE = 'faults/tier1/tests/test_l14_l29_l35_release_line.py'
+
+
 @dataclass(frozen=True)
 class FaultMatrixEntry:
     """One job of the `fault` matrix: the selected tests of one file, on one profile.
@@ -691,6 +696,12 @@ class FaultMatrixEntry:
     needs_ts: bool
 
     @property
+    def needs_release_line(self) -> bool:
+        """True when a target is in the release-line file, which runs the variant
+        dev wheels and horsies 0.8.2 beside the build under test."""
+        return any(target.split('::', 1)[0] == RELEASE_LINE_FAULT_FILE for target in self.targets)
+
+    @property
     def key(self) -> str:
         """The name part of the job's artifact, group-verify-fault-<key>."""
         return f'{self.profile.value}-{self.id}'
@@ -706,6 +717,7 @@ class FaultMatrixEntry:
             'default_bounds_rows': ' '.join(self.default_bounds_rows),
             'needs_rust': self.needs_rust,
             'needs_ts': self.needs_ts,
+            'needs_release_line': self.needs_release_line,
         }
 
 
@@ -724,6 +736,10 @@ class FaultPlan:
     @property
     def needs_ts_addon(self) -> bool:
         return any(entry.needs_ts for entry in self.entries)
+
+    @property
+    def needs_release_line_wheels(self) -> bool:
+        return any(entry.needs_release_line for entry in self.entries)
 
 
 @dataclass(frozen=True)
@@ -1684,6 +1700,7 @@ def required_jobs(scope: RunScope, planned_revert_ids: Sequence[str]) -> tuple[s
                 ('fault-plan', 'fault')
                 + (('rust-fault-worker',) if any(e.needs_rust for e in entries) else ())
                 + (('typescript-addon',) if any(e.needs_ts for e in entries) else ())
+                + (('release-line-wheels',) if any(e.needs_release_line for e in entries) else ())
             )
     return tuple(dict.fromkeys(ALWAYS_REQUIRED_JOBS + suites + faults))
 
@@ -1941,6 +1958,7 @@ def command_fault_plan(
             'count': str(len(plan.entries)),
             'needs_rust_worker': 'true' if plan.needs_rust_worker else 'false',
             'needs_ts_addon': 'true' if plan.needs_ts_addon else 'false',
+            'needs_release_line_wheels': 'true' if plan.needs_release_line_wheels else 'false',
         }
     )
     if plan.unlisted_rows:
@@ -1951,7 +1969,7 @@ def command_fault_plan(
         )
     print(
         f'{len(plan.entries)} fault jobs planned (rust={plan.needs_rust_worker}, '
-        f'ts={plan.needs_ts_addon}):'
+        f'ts={plan.needs_ts_addon}, release-line={plan.needs_release_line_wheels}):'
     )
     for entry in plan.entries:
         print(f'  {entry.key}: {" ".join(entry.rows)}')
