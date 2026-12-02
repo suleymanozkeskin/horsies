@@ -495,6 +495,7 @@ async fn boot_reply(
             | ChildFrame::RunStuck(_)
             | ChildFrame::LeftoverCancel(_)
             | ChildFrame::LeftoverStuck(_)
+            | ChildFrame::EndProgress(_)
             | ChildFrame::LoopBlocked(_)
             | ChildFrame::HandlerStats(_),
         ) => {

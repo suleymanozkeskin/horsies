@@ -16,6 +16,8 @@
 //! - [`shared_stop`] and [`seat_runs`]: the rules of shared children: the
 //!   stop report of each run, the verdict of each run at a kill, the
 //!   backstops, placement and recycle.
+//! - [`reception_hold`]: the hold of a due backstop for the frames that the
+//!   child is writing.
 
 pub mod board;
 pub(crate) mod booting;
@@ -25,6 +27,7 @@ pub mod dispatch;
 pub mod isolated;
 pub mod outcome;
 pub mod pool;
+pub mod reception_hold;
 pub mod replacement;
 pub mod route;
 pub mod seat_runs;
@@ -47,6 +50,8 @@ mod claim_lost_stop_tests;
 mod claim_plan_tests;
 #[cfg(test)]
 mod end_hold_tests;
+#[cfg(test)]
+mod end_progress_tests;
 #[cfg(test)]
 mod exit_not_seen_tests;
 #[cfg(test)]

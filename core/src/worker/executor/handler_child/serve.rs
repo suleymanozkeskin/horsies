@@ -159,6 +159,7 @@ fn frame_step(
             | ChildFrame::RunStuck(_)
             | ChildFrame::LeftoverCancel(_)
             | ChildFrame::LeftoverStuck(_)
+            | ChildFrame::EndProgress(_)
             | ChildFrame::LoopBlocked(_),
         ) => {
             tracing::error!(

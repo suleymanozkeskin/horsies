@@ -326,7 +326,7 @@ def init_meta(
     imports: tuple[str, ...] = (),
     log_level: str = 'info',
     database_url: str = 'postgresql://user:secret@127.0.0.1:1/none',
-    protocol: int = 8,
+    protocol: int = core.protocol_numbers().protocol_version,
     parent_sys_path: tuple[str, ...] = (),
 ) -> dict[str, object]:
     """The metadata of an init frame of a Python child. A child replaces its
