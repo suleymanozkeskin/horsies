@@ -1670,9 +1670,8 @@ def decide_l28_unpeered_verdict(obs: L28UnpeeredObservation) -> Tier2VerdictDeci
 # L49: failover under load through PgBouncer (4 workers x 16 busy seats)
 # --------------------------------------------------------------------------- #
 
-# Declared by the row definition: the overhead of one held end and the child RSS slope bound.
+# Declared by the row definition: the overhead of one held end.
 L49_PER_END_OVERHEAD_BYTES: Final = 256 * 1024
-L49_CHILD_RSS_SLOPE_BOUND_BYTES: Final = 1 * 1024 * 1024
 L49_BYTES_VARIANT_ENDS_PER_WORKER: Final = 8
 # Leaves 8 x (M/8 - 4 KiB) <= M with the free budget below one share.
 L49_ENVELOPE_HEADROOM_BYTES: Final = 4_096
@@ -1731,7 +1730,6 @@ class L49Bounds:
     above_budget_payload_bytes: int
     parent_rss_growth_bound_bytes: int
     parent_rss_source: ParentRssSource
-    child_rss_slope_bound_bytes: int
     statement_bound_s: float
     single_send_end_bound_s: float
     held_span_s: float
@@ -1796,7 +1794,6 @@ def derive_l49_bounds(timing: ProfileTiming) -> L49Bounds:
         parent_rss_source=(
             ParentRssSource.WORKER_GAUGE if timing.name == 'fast' else ParentRssSource.PROC_STATUS_VMRSS
         ),
-        child_rss_slope_bound_bytes=L49_CHILD_RSS_SLOPE_BOUND_BYTES,
         statement_bound_s=statement_bound_s,
         single_send_end_bound_s=single_send_span_s + WORST_END_AFTER_DEADLINE_MS / 1_000.0,
         held_span_s=held_span_s,
@@ -1827,7 +1824,13 @@ class WorkerLifecycle(str, Enum):
 
 @dataclass(frozen=True, slots=True)
 class RssSlope:
-    """Least-squares slope of child RSS over the held count, in bytes per held end."""
+    """Least-squares slope of child RSS over the held count, in bytes per held end.
+
+    Diagnostics only, never a verdict input. The child reads its RSS when it builds the frame of
+    an end, while that result is still alive, and the gauge keeps the last reading until the next
+    result frame: the slope cannot show what the child keeps after the hand-off. The Python client
+    suite proves that a shared async child keeps no copy of a written result.
+    """
 
     bytes_per_end: float
 
@@ -1875,7 +1878,7 @@ class L49OutageSamples:
     ``parent_rss_growth_bytes`` is the peak of every parent RSS reading over the baseline (0 when
     no reading is above it). ``parent_rss_holding`` is the last reading before the repoint, with
     every held end held; ``parent_rss_flush_peak`` is the peak reading from the repoint to the end
-    of the flush window.
+    of the flush window. ``child_rss_slope`` is diagnostics (``RssSlope``).
     """
 
     count: int
@@ -2007,7 +2010,7 @@ class L49ShortFailoverObservation:
 
 
 def _short_evidence_gate(obs: L49ShortFailoverObservation) -> Tier2VerdictDecision | None:
-    """INCONCLUSIVE when a scrape, the wire tap or the RSS samples cannot carry the claims. Pure."""
+    """INCONCLUSIVE when a scrape, the wire tap or the parent RSS points cannot carry the claims. Pure."""
     if any(isinstance(w.outage, L49OutageNotSampled) for w in obs.workers):
         return _inconclusive(Tier2VerdictReason.WORKER_OUTAGE_SAMPLE_MISSING)
     if _any_final_missing([w.final for w in obs.workers]):
@@ -2022,8 +2025,7 @@ def _short_evidence_gate(obs: L49ShortFailoverObservation) -> Tier2VerdictDecisi
     if any(
         isinstance(w.outage, L49OutageSamples)
         and (
-            isinstance(w.outage.child_rss_slope, RssSlopeNotComputable)
-            or isinstance(w.outage.parent_rss_holding, ParentRssPointNotSampled)
+            isinstance(w.outage.parent_rss_holding, ParentRssPointNotSampled)
             or isinstance(w.outage.parent_rss_flush_peak, ParentRssPointNotSampled)
         )
         for w in obs.workers
@@ -2039,8 +2041,8 @@ class L49WorkerClaim(str, Enum):
     HELD_ENDS_CAP = 'held_ends_cap'
     HELD_BYTES_CAP = 'held_bytes_cap'
     PARENT_RSS_GROWTH = 'parent_rss_growth'
-    CHILD_RSS_SLOPE = 'child_rss_slope'
     DRAIN = 'drain'
+    SPAN_ENDED = 'span_ended'
     FINAL_HELD_ENDS = 'final_held_ends'
     FINAL_HELD_BYTES = 'final_held_bytes'
     QUEUE_FULL = 'queue_full'
@@ -2088,10 +2090,8 @@ def _short_worker_failed_claims(
     """The per-worker claims of the variant that one sampled worker did not meet, in claim order. Pure."""
     outage = worker.outage
     final = worker.final
-    slope = outage.child_rss_slope if isinstance(outage, L49OutageSamples) else None
     assert isinstance(outage, L49OutageSamples), f'{worker.service}: the evidence gate passed an outage gap'
     assert isinstance(final, L49FinalSample), f'{worker.service}: the evidence gate passed a final gap'
-    assert isinstance(slope, RssSlope), f'{worker.service}: the evidence gate passed an RSS gap'
     match obs.variant:
         case L49Variant.BYTES_FILL:
             # The gate closes at 8 held ends: the free budget falls below one share.
@@ -2109,8 +2109,10 @@ def _short_worker_failed_claims(
             L49WorkerClaim.PARENT_RSS_GROWTH,
             outage.parent_rss_growth_bytes <= obs.bounds.parent_rss_growth_bound_bytes,
         ),
-        (L49WorkerClaim.CHILD_RSS_SLOPE, slope.bytes_per_end <= obs.bounds.child_rss_slope_bound_bytes),
         (L49WorkerClaim.DRAIN, outage.drain is L49Drain.DRAINED_WITHIN_SPAN),
+        # The outage is shorter than the span: no end may be given up at its span end. A given-up
+        # end also lowers the held count to 0, so the drain claim alone does not see it.
+        (L49WorkerClaim.SPAN_ENDED, final.span_ended_delta == 0),
         (L49WorkerClaim.FINAL_HELD_ENDS, final.held_ends == 0),
         (L49WorkerClaim.FINAL_HELD_BYTES, final.held_bytes == 0),
         (L49WorkerClaim.QUEUE_FULL, final.queue_full_delta == 0),
@@ -2157,9 +2159,9 @@ def _short_proof(obs: L49ShortFailoverObservation) -> str:
         f'(source={obs.bounds.parent_rss_source.value},'
         f'holding={_max_parent_rss_point_growth([s.parent_rss_holding for s in sampled])},'
         f'flush_peak={_max_parent_rss_point_growth([s.parent_rss_flush_peak for s in sampled])}), '
-        f'child_rss_slope={_max_child_rss_slope([s.child_rss_slope for s in sampled])}'
-        f'/{obs.bounds.child_rss_slope_bound_bytes}, '
+        f'child_rss_slope_diagnostics={_max_child_rss_slope([s.child_rss_slope for s in sampled])}, '
         f'drains={[s.drain.value for s in sampled]}, '
+        f'span_ended={[w.final.span_ended_delta for w in obs.workers if isinstance(w.final, L49FinalSample)]}, '
         f'wire_stmts={obs.wire_tap.statements}(decoded={obs.wire_tap.decoded_statements},'
         f'bad_batches={obs.wire_tap.violating_batches}), '
         f'held_ok={obs.held_tasks_completed_exact_once}/{obs.expected_held_tasks}, '

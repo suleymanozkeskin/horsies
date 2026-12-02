@@ -3,11 +3,13 @@
 Covers four independent sub-case rows under ``task-end-survives-outage/failover-under-load``:
 1. ``L49-bytes-fill`` (variant a): 4 MiB (fast) / 32 MiB (default) results; bytes fill first;
    the claim gate closes at 8 held ends per worker (free budget below one share); parent RSS
-   growth <= M + 16 x 256 KiB + flusher bound x 8 MiB; child RSS slope <= 1 MiB per held end;
-   fused batches <= 64 rows and <= 8 MiB (except one row); queue_full == 0; held count back to 0;
-   each held result stored once by the worker.
+   growth <= M + 16 x 256 KiB + flusher bound x 8 MiB; fused batches <= 64 rows and <= 8 MiB
+   (except one row); queue_full == 0; held count back to 0; no end given up at its span end
+   (``horsies_finalize_span_ended_total`` unchanged per worker); each held result stored once by
+   the worker. The child RSS slope over the held count is diagnostics only: the child reads its
+   RSS when it builds the frame of an end, while that result is alive.
 2. ``L49-count-fill`` (variant b): 64 KiB results; the count fills first (16 held ends per
-   worker); the same RSS, batch cap, queue_full and durability claims.
+   worker); the same RSS, batch cap, queue_full, span-end and durability claims.
 3. ``L49-above-budget`` (variant c): 40 MiB (fast) / 300 MiB (default) results (> M) with all 64
    seats busy (1 oversized + 15 small per worker). Each oversized end's single send is proven
    to end inside the outage (its span-ended event, or its ``unheld_ends`` count seen at least
@@ -79,6 +81,7 @@ from faults.tier2.app.l49_worker_instance import (
     build_l49_worker_app,
 )
 from faults.tier2.harness.l49_observe import (
+    HeldEndRead,
     ParentRssRead,
     ParentRssReadFailed,
     ParentRssReading,
@@ -88,9 +91,13 @@ from faults.tier2.harness.l49_observe import (
     WorkerParentPid,
     WorkerParentPidNotProven,
     WorkerSampleTracker,
+    attempt_recorder,
     final_sample,
+    lost_held_end_entry,
+    lost_held_ends,
     parent_rss_from_gauge,
     parse_proc_status_vmrss,
+    read_span_ended_events,
     worker_lifecycle,
     worker_parent_pid,
 )
@@ -407,6 +414,39 @@ def _span_ended_ids(poller: SpanEventsPoller) -> frozenset[str]:
             raise _L49ObservationError(f'span-ended events: {cause}')
 
 
+def _lost_held_ends_diag(tier2_env: Tier2FaultEnv, reads: list[HeldEndRead]) -> dict[str, Any]:
+    """The ``report.json`` entry of the held ends that were not stored once or that their worker gave
+    up at the span end, each with its span-ended event. Diagnostics: a failed read is recorded, not
+    a verdict input (the per-worker ``span_ended`` claim reads the counter)."""
+    match read_span_ended_events(_span_events_path(tier2_env), frozenset(read.task_id for read in reads)):
+        case SpanEventsRead(partial_tail=True):
+            return {'read': 'failed', 'cause': 'partial last line at the final read'}
+        case SpanEventsRead(events=events):
+            return {'read': 'ok', 'ends': [lost_held_end_entry(lost) for lost in lost_held_ends(reads, events)]}
+        case SpanEventsReadFailed(cause=cause):
+            return {'read': 'failed', 'cause': cause}
+
+
+async def _keep_l49_logs(tier2_env: Tier2FaultEnv, row_id: str, since_epoch: int) -> list[str]:
+    """Write the timestamped logs of the L49 workers, PgBouncer and the wire tap since the start of
+    the sub-case to the report's ``logs`` folder (kept as job artifacts). Returns the failed reads."""
+    errors: list[str] = []
+    for svc in (*L49_WORKER_SERVICES, *L49_INFRA_SERVICES):
+        try:
+            text = await asyncio.to_thread(
+                tier2_env.docker.diagnostic_logs,
+                svc,
+                tail='all',
+                since=since_epoch,
+                timestamps=True,
+            )
+        except CLEANUP_OPERATIONAL_ERRORS as exc:
+            errors.append(f'logs of {svc}: {type(exc).__name__}: {exc}')
+            continue
+        tier2_env.reporter.write_log(f'{row_id.lower()}_{svc}_full.log', text)
+    return errors
+
+
 async def _kill_and_fence_primary(tier2_env: Tier2FaultEnv) -> tuple[bool, Any]:
     await asyncio.to_thread(tier2_env.docker.kill, 'pg-primary', signal_name='SIGKILL')
     state = await asyncio.to_thread(
@@ -680,6 +720,7 @@ async def _run_short_failover_variant(
 ) -> None:
     """Shared execution engine for ``L49-bytes-fill`` (a) and ``L49-count-fill`` (b)."""
     started = time.monotonic()
+    started_epoch = int(time.time())
     timing = tier2_env.timing
     bounds = derive_l49_bounds(timing)
     run_id = tier2_env.new_run_id(f'l49_{variant.value.replace("-", "_")}')
@@ -716,6 +757,9 @@ async def _run_short_failover_variant(
     wire_audit_diag: dict[str, Any] = {}
     pool_diag: dict[str, Any] = {}
     sample_diag: dict[str, Any] = {}
+    held_reads: list[HeldEndRead] = []
+    lost_ends_diag: dict[str, Any] = {'read': 'not_reached'}
+    log_errors: list[str] = []
 
     try:
         try:
@@ -794,12 +838,15 @@ async def _run_short_failover_variant(
 
         held_targets: list[tuple[UUID, str, str]] = []
         remaining_targets: list[tuple[UUID, str, str]] = []
+        held_service: dict[UUID, str] = {}
         for svc in L49_WORKER_SERVICES:
             items = by_svc[svc]
             held_targets.extend(items[:ends_per_worker])
             remaining_targets.extend(items[ends_per_worker:])
+            held_service.update((tid, svc) for tid, _, _ in items[:ends_per_worker])
 
-        # Release the held targets in L49_RELEASE_WAVES waves so the RSS slope has several held counts.
+        # Release the held targets in L49_RELEASE_WAVES waves, so the child RSS slope (diagnostics)
+        # has several held counts.
         await _sample_outage()
         wave_size = max(1, ends_per_worker // L49_RELEASE_WAVES)
         for wave_start in range(0, ends_per_worker, wave_size):
@@ -867,7 +914,7 @@ async def _run_short_failover_variant(
         for tid, case_id, _ in held_targets:
             detail = await wait_task_detail(prod_app, tid, timeout_s=TASK_COMPLETE_TIMEOUT_S)
             res = await prod_app.get_result_async(tid, wait_ms=RESULT_WAIT_MS)
-            if (
+            stored_once = (
                 detail.task_row.status == 'COMPLETED'
                 and len(detail.attempts) == 1
                 and is_ok(res)
@@ -875,13 +922,28 @@ async def _run_short_failover_variant(
                 and isinstance(res.ok_value.value, str)
                 and len(res.ok_value.value) == payload_bytes
                 and res.ok_value.value.startswith(f'{case_id}:')
-            ):
+            )
+            if stored_once:
                 held_completed_exact += 1
             if (
                 len(detail.attempts) == 1
                 and attempt_recorded_by_kind(detail.attempts[0].phases) == 'worker'
             ):
                 held_worker_recorded += 1
+            held_reads.append(
+                HeldEndRead(
+                    task_id=str(tid),
+                    service=held_service[tid],
+                    status=detail.task_row.status,
+                    error_code=detail.task_row.error_code,
+                    attempts=len(detail.attempts),
+                    recorded_by=attempt_recorder(
+                        attempt_recorded_by_kind(detail.attempts[-1].phases) if detail.attempts else None,
+                    ),
+                    stored_once=stored_once,
+                ),
+            )
+        lost_ends_diag = _lost_held_ends_diag(tier2_env, held_reads)
 
         rem_ok = True
         for tid in [t for t, _, _ in remaining_targets] + probe_task_ids:
@@ -924,6 +986,7 @@ async def _run_short_failover_variant(
         post_fault_error = f'{type(exc).__name__}: {exc}'
     finally:
         cleanup_errors = await _cleanup_l49_stack(tier2_env, prod_app, run_id, all_gates)
+        log_errors = await _keep_l49_logs(tier2_env, row_id, started_epoch)
 
     obs = L49ShortFailoverObservation(
         variant=variant,
@@ -953,8 +1016,9 @@ async def _run_short_failover_variant(
         fault=f'Sync failover under load through PgBouncer (4x16 seats, {variant.value})',
         invariant=(
             'Held count <= 16 and held bytes <= M per worker; bytes-fill: the gate closes at 8 held ends; '
-            'parent RSS growth and child RSS slope within declared bounds; fused batch <= 64 rows / 8 MiB '
-            'except one row; queue_full == 0; held count back to 0; held results stored once by the worker. '
+            'parent RSS growth within the declared bound; fused batch <= 64 rows / 8 MiB except one row; '
+            'queue_full == 0; held count back to 0; no end given up at its span end; held results stored '
+            'once by the worker. Child RSS slope: diagnostics only. '
             f'Not exercised: {"; ".join(CLAIMS_NOT_EXERCISED)}. '
             f'Holds by configuration: {"; ".join(CLAIMS_BY_CONFIGURATION)}'
         ),
@@ -979,9 +1043,11 @@ async def _run_short_failover_variant(
             'wire_audit': wire_audit_diag,
             'scrapes': sample_diag,
             'workers': [repr(w) for w in worker_observations],
+            'lost_held_ends': lost_ends_diag,
             'claims_not_exercised': list(CLAIMS_NOT_EXERCISED),
             'claims_by_configuration': list(CLAIMS_BY_CONFIGURATION),
             'cleanup_errors': cleanup_errors,
+            'log_errors': log_errors,
             'decision_reason': decision.reason,
         },
     )
@@ -1018,6 +1084,7 @@ async def test_l49_count_fill(tier2_env: Tier2FaultEnv) -> None:
 async def test_l49_above_budget(tier2_env: Tier2FaultEnv) -> None:
     """L49 variant (c): 40 MiB (fast) / 300 MiB (default) above M — one send in the outage, then recovery."""
     started = time.monotonic()
+    started_epoch = int(time.time())
     timing = tier2_env.timing
     bounds = derive_l49_bounds(timing)
     run_id = tier2_env.new_run_id('l49_above_budget')
@@ -1240,6 +1307,7 @@ async def test_l49_above_budget(tier2_env: Tier2FaultEnv) -> None:
         post_fault_error = f'{type(exc).__name__}: {exc}'
     finally:
         cleanup_errors = await _cleanup_l49_stack(tier2_env, prod_app, run_id, all_gates)
+        log_errors = await _keep_l49_logs(tier2_env, 'L49-above-budget', started_epoch)
 
     obs = L49AboveBudgetObservation(
         bounds=bounds,
@@ -1286,6 +1354,7 @@ async def test_l49_above_budget(tier2_env: Tier2FaultEnv) -> None:
             'oversized_ends': [repr(e) for e in oversized_ends],
             'workers': [repr(w) for w in worker_ends],
             'cleanup_errors': cleanup_errors,
+            'log_errors': log_errors,
             'decision_reason': decision.reason,
         },
     )
@@ -1308,6 +1377,7 @@ async def test_l49_above_budget(tier2_env: Tier2FaultEnv) -> None:
 async def test_l49_past_span(tier2_env: Tier2FaultEnv) -> None:
     """L49 span cut of the main pool past held_span_s with the liveness lock held -> EndWriteSpanEnded + recovery."""
     started = time.monotonic()
+    started_epoch = int(time.time())
     timing = tier2_env.timing
     bounds = derive_l49_bounds(timing)
     run_id = tier2_env.new_run_id('l49_past_span')
@@ -1495,6 +1565,7 @@ async def test_l49_past_span(tier2_env: Tier2FaultEnv) -> None:
         post_fault_error = f'{type(exc).__name__}: {exc}'
     finally:
         cleanup_errors = await _cleanup_l49_stack(tier2_env, prod_app, run_id, all_gates)
+        log_errors = await _keep_l49_logs(tier2_env, 'L49-past-span', started_epoch)
 
     obs = L49PastSpanObservation(
         bounds=bounds,
@@ -1551,6 +1622,7 @@ async def test_l49_past_span(tier2_env: Tier2FaultEnv) -> None:
             'recovered_crashed': recovered_crashed,
             'workers': [repr(w) for w in worker_ends],
             'cleanup_errors': cleanup_errors,
+            'log_errors': log_errors,
             'decision_reason': decision.reason,
         },
     )

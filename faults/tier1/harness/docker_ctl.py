@@ -499,13 +499,19 @@ class DockerCtl:
         *,
         tail: int | str = 300,
         since: int | None = None,
+        timestamps: bool = False,
     ) -> str:
         """Fetch container logs for failure-artifact capture only (never for verdicts)."""
-        """Fetch stdout+stderr logs for ``service``, demultiplexing Docker frames."""
+        """Fetch stdout+stderr logs for ``service``, demultiplexing Docker frames.
+
+        ``timestamps`` prefixes each line with its RFC 3339 time, as ``docker logs -t``.
+        """
         cid = self.find_service(service)
         params: dict[str, str] = {'stdout': '1', 'stderr': '1', 'tail': str(tail)}
         if since is not None:
             params['since'] = str(since)
+        if timestamps:
+            params['timestamps'] = '1'
         qs = urllib.parse.urlencode(params)
         status, raw = self._raw_request(
             'GET',

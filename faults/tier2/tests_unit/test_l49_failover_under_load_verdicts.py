@@ -31,15 +31,27 @@ from faults.tier2.app.l49_profile import (
     L49_WORKER_COUNT,
 )
 from faults.tier2.harness.l49_observe import (
+    NO_SPAN_ENDED_EVENT,
+    RECORDED_BY_NOT_CAPTURED,
+    HeldEndRead,
+    LostHeldEnd,
+    NoSpanEndedEvent,
     ParentRssRead,
     ParentRssReadFailed,
+    RecordedBy,
+    RecordedByNotCaptured,
+    SpanEndedEvent,
+    SpanEndLastSend,
     SpanEventsPoller,
     SpanEventsRead,
     SpanEventsReadFailed,
     WorkerParentPid,
     WorkerParentPidNotProven,
     WorkerSampleTracker,
+    attempt_recorder,
     final_sample,
+    lost_held_end_entry,
+    lost_held_ends,
     parent_rss_from_gauge,
     parse_proc_status_vmrss,
     parse_span_ended_events,
@@ -332,7 +344,8 @@ def test_short_failover_green_for_both_profiles_and_variants() -> None:
             assert res.fault_proof is not None
             assert res.fault_proof.endswith('failed=[]')
             assert 'remaining_completed=True' in res.fault_proof
-            assert 'child_rss_slope=64000/1048576' in res.fault_proof
+            assert 'child_rss_slope_diagnostics=64000, ' in res.fault_proof
+            assert 'span_ended=[0, 0, 0, 0], ' in res.fault_proof
 
 
 def test_short_failover_proof_names_the_parent_rss_points_and_source() -> None:
@@ -367,7 +380,6 @@ _SHORT_FAILOVER_INCONCLUSIVE_BEFORE_RED_CASES: list[tuple[ShortMutation, Tier2Ve
     (lambda o: replace(o, wire_tap=replace(o.wire_tap, decoded_statements=0)), Tier2VerdictReason.WIRE_TAP_NOT_PROVEN),
     (lambda o: replace(o, wire_tap=replace(o.wire_tap, events_dropped=1)), Tier2VerdictReason.WIRE_TAP_NOT_PROVEN),
     (lambda o: replace(o, wire_tap=replace(o.wire_tap, unexpected_errors=1)), Tier2VerdictReason.WIRE_TAP_NOT_PROVEN),
-    (lambda o: _with_outage0(o, child_rss_slope=RssSlopeNotComputable(samples=1)), Tier2VerdictReason.RSS_SAMPLE_NOT_PROVEN),
     (lambda o: _with_outage0(o, parent_rss_holding=ParentRssPointNotSampled(read_failures=4)), Tier2VerdictReason.RSS_SAMPLE_NOT_PROVEN),
     (lambda o: _with_outage0(o, parent_rss_flush_peak=ParentRssPointNotSampled(read_failures=4)), Tier2VerdictReason.RSS_SAMPLE_NOT_PROVEN),
 ]
@@ -407,8 +419,9 @@ _SHORT_FAILOVER_BYTES_FILL_RED_PATHS_CASES: list[tuple[ShortMutation, str]] = [
     (lambda o: _with_outage0(o, peak_held_bytes=33 * MIB), 'worker-l49-1:held_bytes_cap'),
     (lambda o: _with_outage0(o, peak_held_bytes=29 * MIB), 'worker-l49-1:fill'),
     (lambda o: _with_outage0(o, parent_rss_growth_bytes=90 * MIB), 'worker-l49-1:parent_rss_growth'),
-    (lambda o: _with_outage0(o, child_rss_slope=RssSlope(bytes_per_end=2_000_000.0)), 'worker-l49-1:child_rss_slope'),
     (lambda o: _with_outage0(o, drain=L49Drain.HELD_AT_SPAN_END), 'worker-l49-1:drain'),
+    # An end given up at its span end also drains the held count: only this claim sees it.
+    (lambda o: _with_worker0(o, final=_final(span_ended_delta=3)), 'worker-l49-1:span_ended'),
     (lambda o: _with_worker0(o, final=_final(held_ends=1)), 'worker-l49-1:final_held_ends'),
     (lambda o: _with_worker0(o, final=_final(held_bytes=1)), 'worker-l49-1:final_held_bytes'),
     (lambda o: _with_worker0(o, final=_final(queue_full_delta=1)), 'worker-l49-1:queue_full'),
@@ -432,17 +445,46 @@ def test_short_failover_proof_names_every_failed_claim_with_its_worker() -> None
     slow = replace(third.outage, child_rss_slope=RssSlope(bytes_per_end=34_492_872.0), drain=L49Drain.HELD_AT_SPAN_END)
     obs = replace(
         obs,
-        workers=(*obs.workers[:2], replace(third, outage=slow), *obs.workers[3:]),
+        workers=(*obs.workers[:2], replace(third, outage=slow, final=_final(span_ended_delta=2)), *obs.workers[3:]),
         all_remaining_tasks_completed=False,
     )
     res = decide_l49_short_failover_verdict(obs)
     assert res.verdict is Verdict.RED
     assert res.fault_proof is not None
     assert res.fault_proof.endswith(
-        'failed=[worker-l49-3:child_rss_slope, worker-l49-3:drain, row:remaining_completed]',
+        'failed=[worker-l49-3:drain, worker-l49-3:span_ended, row:remaining_completed]',
     )
-    assert 'child_rss_slope=34492872/1048576' in res.fault_proof
+    assert 'child_rss_slope_diagnostics=34492872, ' in res.fault_proof
+    assert 'span_ended=[0, 0, 2, 0], ' in res.fault_proof
     assert 'remaining_completed=False' in res.fault_proof
+
+
+@pytest.mark.parametrize(
+    'slope',
+    [RssSlope(bytes_per_end=40_082_615.0), RssSlope(bytes_per_end=-222_252.0), RssSlopeNotComputable(samples=1)],
+)
+def test_short_failover_child_rss_slope_is_diagnostics_only(slope: RssSlope | RssSlopeNotComputable) -> None:
+    # The child reads its RSS while the result of the end is alive: the slope is printed, never judged.
+    for variant in L49Variant:
+        res = decide_l49_short_failover_verdict(_with_outage0(_clean_short_obs(variant=variant), child_rss_slope=slope))
+        assert res.verdict is Verdict.GREEN, (variant, slope)
+        assert res.fault_proof is not None
+        printed = f'{slope.bytes_per_end:.0f}' if isinstance(slope, RssSlope) else 'not_computable'
+        assert f'child_rss_slope_diagnostics={printed}, ' in res.fault_proof
+        assert res.fault_proof.endswith('failed=[]')
+
+
+def test_short_failover_span_ended_claim_for_both_variants() -> None:
+    # The signature of a given-up end: the worker drained (held count 0) and stayed up, the counter rose.
+    for variant in L49Variant:
+        obs = _clean_short_obs(variant=variant)
+        fourth = obs.workers[3]
+        obs = replace(obs, workers=(*obs.workers[:3], replace(fourth, final=_final(span_ended_delta=1))))
+        res = decide_l49_short_failover_verdict(obs)
+        assert res.verdict is Verdict.RED, variant
+        assert res.reason == Tier2VerdictReason.PRODUCT_DEFECT.value
+        assert res.fault_proof is not None
+        assert res.fault_proof.endswith('failed=[worker-l49-4:span_ended]')
 
 
 def test_short_failover_count_fill_needs_sixteen_held_ends() -> None:
@@ -673,34 +715,126 @@ def test_past_span_red_paths(mutate: PastMutation) -> None:
 # --------------------------------------------------------------------------- #
 
 
+def _span_line(task_id: str, *, last_send: str = 'ROW_UNCHANGED', host: str = 'w1') -> str:
+    return f'{{"task_id": "{task_id}", "last_send": "{last_send}", "worker_host": "{host}", "attempt": 1}}'
+
+
 def test_parse_span_ended_events_paths() -> None:
     ids = frozenset({'a', 'b'})
-    full = '{"task_id": "a"}\n{"task_id": "z"}\n\n'
-    assert parse_span_ended_events(full, ids) == SpanEventsRead(task_ids=frozenset({'a'}), partial_tail=False)
-    assert parse_span_ended_events('', ids) == SpanEventsRead(task_ids=frozenset(), partial_tail=False)
-    partial = '{"task_id": "a"}\n{"task_id": "b'
-    assert parse_span_ended_events(partial, ids) == SpanEventsRead(task_ids=frozenset({'a'}), partial_tail=True)
-    assert isinstance(parse_span_ended_events('{"task_id": \n{"task_id": "a"}\n', ids), SpanEventsReadFailed)
+    event_a = SpanEndedEvent(task_id='a', last_send=SpanEndLastSend.ROW_UNCHANGED, worker_host='w1')
+    # A task that is not tracked needs only its task id.
+    full = f'{_span_line("a")}\n{{"task_id": "z"}}\n\n'
+    assert parse_span_ended_events(full, ids) == SpanEventsRead(events=(event_a,), partial_tail=False)
+    assert parse_span_ended_events(full, ids).task_ids == frozenset({'a'})  # type: ignore[union-attr]
+    assert parse_span_ended_events('', ids) == SpanEventsRead(events=(), partial_tail=False)
+    partial = f'{_span_line("a")}\n{{"task_id": "b'
+    assert parse_span_ended_events(partial, ids) == SpanEventsRead(events=(event_a,), partial_tail=True)
+    unknown = f'{_span_line("b", last_send="COMMIT_UNKNOWN", host="w2")}\n'
+    assert parse_span_ended_events(unknown, ids) == SpanEventsRead(
+        events=(SpanEndedEvent(task_id='b', last_send=SpanEndLastSend.COMMIT_UNKNOWN, worker_host='w2'),),
+        partial_tail=False,
+    )
+    assert isinstance(parse_span_ended_events(f'{{"task_id": \n{_span_line("a")}\n', ids), SpanEventsReadFailed)
     assert isinstance(parse_span_ended_events('[1, 2]\n', ids), SpanEventsReadFailed)
     assert isinstance(parse_span_ended_events('{"task_id": 7}\n', ids), SpanEventsReadFailed)
+    # A tracked task must carry a known last_send and a string worker_host.
+    assert isinstance(parse_span_ended_events('{"task_id": "a"}\n', ids), SpanEventsReadFailed)
+    assert isinstance(parse_span_ended_events(f'{_span_line("a", last_send="APPLIED")}\n', ids), SpanEventsReadFailed)
+    no_host = '{"task_id": "a", "last_send": "ROW_UNCHANGED", "worker_host": 3}\n'
+    assert isinstance(parse_span_ended_events(no_host, ids), SpanEventsReadFailed)
 
 
 def test_span_events_file_reads_and_poller(tmp_path: Path) -> None:
     path = tmp_path / 'events.jsonl'
     ids = frozenset({'a'})
+    event_a = SpanEndedEvent(task_id='a', last_send=SpanEndLastSend.ROW_UNCHANGED, worker_host='w1')
     assert isinstance(read_span_ended_events(path, ids), SpanEventsReadFailed)
 
-    path.write_text('{"task_id": "a"}\n{"task_id": "b', encoding='utf-8')
+    path.write_text(f'{_span_line("a")}\n{{"task_id": "b', encoding='utf-8')
     poller = SpanEventsPoller(path=path, task_ids=ids)
     first = poller.poll()
-    assert first == SpanEventsRead(task_ids=ids, partial_tail=True)
+    assert first == SpanEventsRead(events=(event_a,), partial_tail=True)
     assert isinstance(poller.poll(), SpanEventsReadFailed)
     assert isinstance(poller.final(), SpanEventsReadFailed)
 
-    path.write_text('{"task_id": "a"}\n{"task_id": "b"}\n', encoding='utf-8')
+    path.write_text(f'{_span_line("a")}\n{_span_line("b")}\n', encoding='utf-8')
     complete = SpanEventsPoller(path=path, task_ids=ids)
-    assert complete.poll() == SpanEventsRead(task_ids=ids, partial_tail=False)
-    assert complete.final() == SpanEventsRead(task_ids=ids, partial_tail=False)
+    assert complete.poll() == SpanEventsRead(events=(event_a,), partial_tail=False)
+    assert complete.final() == SpanEventsRead(events=(event_a,), partial_tail=False)
+    match complete.final():
+        case SpanEventsRead(task_ids=task_ids):
+            assert task_ids == ids
+        case SpanEventsReadFailed():
+            pytest.fail('a complete file reads')
+
+
+def _held_read(task_id: str, *, stored_once: bool = True, **overrides: Any) -> HeldEndRead:
+    base = HeldEndRead(
+        task_id=task_id,
+        service='worker-l49-2',
+        status='COMPLETED',
+        error_code=None,
+        attempts=1,
+        recorded_by=RecordedBy(kind='worker'),
+        stored_once=stored_once,
+    )
+    return replace(base, **overrides)
+
+
+def test_attempt_recorder_paths() -> None:
+    assert attempt_recorder('recovery') == RecordedBy(kind='recovery')
+    assert attempt_recorder(None) == RecordedByNotCaptured()
+
+
+def test_lost_held_ends_keep_the_ends_not_stored_once_or_given_up() -> None:
+    given_up = _held_read(
+        't2',
+        stored_once=False,
+        status='FAILED',
+        error_code='WORKER_CRASHED',
+        recorded_by=RecordedBy(kind='recovery'),
+    )
+    no_event = _held_read('t3', stored_once=False, attempts=2, recorded_by=RecordedByNotCaptured())
+    # Stored once, yet given up: an end whose last send committed with a lost answer.
+    stored_with_event = _held_read('t4')
+    reads = [_held_read('t1'), given_up, no_event, stored_with_event]
+    first = SpanEndedEvent(task_id='t2', last_send=SpanEndLastSend.ROW_UNCHANGED, worker_host='w2')
+    last = replace(first, last_send=SpanEndLastSend.COMMIT_UNKNOWN)
+    t4_event = SpanEndedEvent(task_id='t4', last_send=SpanEndLastSend.COMMIT_UNKNOWN, worker_host='w2')
+    lost = lost_held_ends(reads, [first, t4_event, last])
+    assert lost == (
+        LostHeldEnd(read=given_up, span_end=last),
+        LostHeldEnd(read=no_event, span_end=NoSpanEndedEvent()),
+        LostHeldEnd(read=stored_with_event, span_end=t4_event),
+    )
+    assert lost_held_ends([_held_read('t1')], []) == ()
+
+
+def test_lost_held_end_entry_names_row_recorder_and_last_send() -> None:
+    given_up = _held_read(
+        't2',
+        stored_once=False,
+        status='FAILED',
+        error_code='WORKER_CRASHED',
+        recorded_by=RecordedBy(kind='recovery'),
+    )
+    event = SpanEndedEvent(task_id='t2', last_send=SpanEndLastSend.COMMIT_UNKNOWN, worker_host='w2')
+    assert lost_held_end_entry(LostHeldEnd(read=given_up, span_end=event)) == {
+        'task_id': 't2',
+        'service': 'worker-l49-2',
+        'final_status': 'FAILED',
+        'error_code': 'WORKER_CRASHED',
+        'attempts': 1,
+        'recorded_by': 'recovery',
+        'stored_once': False,
+        'last_send': 'COMMIT_UNKNOWN',
+        'span_ended_event_host': 'w2',
+    }
+    no_event = _held_read('t3', stored_once=False, recorded_by=RecordedByNotCaptured())
+    entry = lost_held_end_entry(LostHeldEnd(read=no_event, span_end=NoSpanEndedEvent()))
+    assert entry['last_send'] == NO_SPAN_ENDED_EVENT
+    assert entry['recorded_by'] == RECORDED_BY_NOT_CAPTURED
+    assert entry['span_ended_event_host'] is None
 
 
 def _state(*, running: bool, started_at: str = 't0', restart_count: int = 0) -> ContainerState:

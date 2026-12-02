@@ -1,4 +1,5 @@
-"""Observation helpers of fault row L49: span-ended event reads, per-worker scrape tracking, lifecycle.
+"""Observation helpers of fault row L49: span-ended event reads, per-worker scrape tracking, lifecycle,
+and the record of each held end that was not stored once.
 
 Every function here is pure except ``read_span_ended_events`` (one file read).
 """
@@ -7,7 +8,9 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass, field
+from enum import Enum
 from pathlib import Path
 from typing import Final, cast
 
@@ -29,12 +32,33 @@ from faults.tier2.harness.verdicts import (
 from faults.tier2.harness.wire_tap import L49WorkerMetricsSnapshot, compute_ols_slope
 
 
+class SpanEndLastSend(str, Enum):
+    """What the sends of an end left when its span ended (``AttemptRecordEndWriteSpanEnded.last_send``)."""
+
+    ROW_UNCHANGED = 'ROW_UNCHANGED'
+    COMMIT_UNKNOWN = 'COMMIT_UNKNOWN'
+
+
+@dataclass(frozen=True, slots=True)
+class SpanEndedEvent:
+    """One span-ended event that the worker app wrote for a tracked task."""
+
+    task_id: str
+    last_send: SpanEndLastSend
+    worker_host: str
+
+
 @dataclass(frozen=True, slots=True)
 class SpanEventsRead:
-    """The task ids of the complete event lines; ``partial_tail`` when the last line has no newline yet."""
+    """The events of the tracked tasks in the complete lines, in file order; ``partial_tail`` when
+    the last line has no newline yet."""
 
-    task_ids: frozenset[str]
+    events: tuple[SpanEndedEvent, ...]
     partial_tail: bool
+
+    @property
+    def task_ids(self) -> frozenset[str]:
+        return frozenset(event.task_id for event in self.events)
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,14 +71,24 @@ class SpanEventsReadFailed:
 SpanEventsReadResult = SpanEventsRead | SpanEventsReadFailed
 
 
-def parse_span_ended_events(text: str, task_ids: frozenset[str]) -> SpanEventsReadResult:
-    """Parse the JSON-lines event file and keep the ids in ``task_ids``. Pure.
+def _span_ended_event(fields: dict[str, object], task_id: str) -> SpanEndedEvent | None:
+    """The event of a tracked task; ``None`` when ``last_send`` or ``worker_host`` has another shape. Pure."""
+    last_send = fields.get('last_send')
+    worker_host = fields.get('worker_host')
+    if not isinstance(worker_host, str) or last_send not in {member.value for member in SpanEndLastSend}:
+        return None
+    return SpanEndedEvent(task_id=task_id, last_send=SpanEndLastSend(last_send), worker_host=worker_host)
 
-    Every complete line must be one JSON object with a string ``task_id``. The text after the
-    last newline is a line still being written: it is reported, not parsed.
+
+def parse_span_ended_events(text: str, task_ids: frozenset[str]) -> SpanEventsReadResult:
+    """Parse the JSON-lines event file and keep the events of the ids in ``task_ids``. Pure.
+
+    Every complete line must be one JSON object with a string ``task_id``; the line of a tracked
+    task must also carry a ``last_send`` of ``SpanEndLastSend`` and a string ``worker_host``. The
+    text after the last newline is a line still being written: it is reported, not parsed.
     """
     *complete, tail = text.split('\n')
-    matched: set[str] = set()
+    matched: list[SpanEndedEvent] = []
     for number, line in enumerate(complete, start=1):
         if not line.strip():
             continue
@@ -62,12 +96,20 @@ def parse_span_ended_events(text: str, task_ids: frozenset[str]) -> SpanEventsRe
             obj = json.loads(line)
         except json.JSONDecodeError as exc:
             return SpanEventsReadFailed(cause=f'line {number}: {exc}')
-        task_id = cast(dict[str, object], obj).get('task_id') if isinstance(obj, dict) else None
-        if not isinstance(task_id, str):
+        fields = cast(dict[str, object], obj) if isinstance(obj, dict) else None
+        task_id = fields.get('task_id') if fields is not None else None
+        if fields is None or not isinstance(task_id, str):
             return SpanEventsReadFailed(cause=f'line {number}: not an object with a string task_id')
-        if task_id in task_ids:
-            matched.add(task_id)
-    return SpanEventsRead(task_ids=frozenset(matched), partial_tail=bool(tail.strip()))
+        if task_id not in task_ids:
+            continue
+        event = _span_ended_event(fields, task_id)
+        if event is None:
+            return SpanEventsReadFailed(
+                cause=f'line {number}: task {task_id} has no last_send of {[m.value for m in SpanEndLastSend]} '
+                'or no string worker_host',
+            )
+        matched.append(event)
+    return SpanEventsRead(events=tuple(matched), partial_tail=bool(tail.strip()))
 
 
 def read_span_ended_events(path: Path, task_ids: frozenset[str]) -> SpanEventsReadResult:
@@ -317,3 +359,98 @@ def final_sample(
         span_ended_delta=snap.span_ended_total - baseline.span_ended_total,
         queue_full_delta=snap.queue_full_total - baseline.queue_full_total,
     )
+
+
+@dataclass(frozen=True, slots=True)
+class RecordedBy:
+    """``recorded_by.kind`` of the phase record of the last attempt (``worker``, ``recovery``, ``cancel``)."""
+
+    kind: str
+
+
+@dataclass(frozen=True, slots=True)
+class RecordedByNotCaptured:
+    """The last attempt has no captured phase record, or the task has no attempt."""
+
+
+AttemptRecorder = RecordedBy | RecordedByNotCaptured
+
+
+def attempt_recorder(kind: str | None) -> AttemptRecorder:
+    """The recorder of an attempt from ``attempt_recorded_by_kind`` (``None``: not captured). Pure."""
+    if kind is None:
+        return RecordedByNotCaptured()
+    return RecordedBy(kind=kind)
+
+
+@dataclass(frozen=True, slots=True)
+class HeldEndRead:
+    """The final read of one held end of a short-outage variant.
+
+    ``status`` and ``error_code`` are the task row as read. ``stored_once``: the row is
+    ``COMPLETED`` with one attempt and the exact result.
+    """
+
+    task_id: str
+    service: str
+    status: str
+    error_code: str | None
+    attempts: int
+    recorded_by: AttemptRecorder
+    stored_once: bool
+
+
+@dataclass(frozen=True, slots=True)
+class NoSpanEndedEvent:
+    """The worker app wrote no span-ended event for the end."""
+
+
+@dataclass(frozen=True, slots=True)
+class LostHeldEnd:
+    """A held end that was not stored once, or that its worker gave up at its span end."""
+
+    read: HeldEndRead
+    span_end: SpanEndedEvent | NoSpanEndedEvent
+
+
+def lost_held_ends(reads: Sequence[HeldEndRead], events: Sequence[SpanEndedEvent]) -> tuple[LostHeldEnd, ...]:
+    """The lost held ends in the order of ``reads``, each with the last span-ended event of its task. Pure."""
+    last_event: Mapping[str, SpanEndedEvent] = {event.task_id: event for event in events}
+    return tuple(
+        LostHeldEnd(read=read, span_end=last_event.get(read.task_id, NoSpanEndedEvent()))
+        for read in reads
+        if not read.stored_once or read.task_id in last_event
+    )
+
+
+# The ``last_send`` value of the report entry of an end with no span-ended event.
+NO_SPAN_ENDED_EVENT: Final = 'no_span_ended_event'
+# The ``recorded_by`` value of the report entry of an attempt with no captured phase record.
+RECORDED_BY_NOT_CAPTURED: Final = 'not_captured'
+
+
+def lost_held_end_entry(lost: LostHeldEnd) -> dict[str, object]:
+    """The ``report.json`` entry of one lost held end. Pure."""
+    match lost.read.recorded_by:
+        case RecordedBy(kind=kind):
+            recorded_by = kind
+        case RecordedByNotCaptured():
+            recorded_by = RECORDED_BY_NOT_CAPTURED
+    match lost.span_end:
+        case SpanEndedEvent(last_send=last_send, worker_host=worker_host):
+            last_send_entry = last_send.value
+            event_host: str | None = worker_host
+        case NoSpanEndedEvent():
+            last_send_entry = NO_SPAN_ENDED_EVENT
+            event_host = None
+    return {
+        'task_id': lost.read.task_id,
+        'service': lost.read.service,
+        'final_status': lost.read.status,
+        'error_code': lost.read.error_code,
+        'attempts': lost.read.attempts,
+        'recorded_by': recorded_by,
+        'stored_once': lost.read.stored_once,
+        'last_send': last_send_entry,
+        'span_ended_event_host': event_host,
+    }

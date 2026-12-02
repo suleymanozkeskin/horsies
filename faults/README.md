@@ -387,8 +387,9 @@ discard under peering vs `OutcomeUnknown` (`CoreConnectionError`) within `P + E`
 discard without peering. `L49` runs 4 worker containers × 16 busy `SHARED_ASYNC` seats
 through `pgbouncer-l49` and `l49-wire-tap` (a wire-level observer of the batch caps and of the
 oversized sends per worker), verifying byte-fill gate closure at 8 held ends, count-fill at 16 held
-ends, parent/child RSS bounds, above-budget single sends proven inside the outage, and a span cut
-of the main pool with `EndWriteSpanEnded` recovery. Not exercised by `L49`: `RECONNECT_RAMP` (16
+ends, the parent RSS bound, no end given up at its span end in the short outages, above-budget
+single sends proven inside the outage, and a span cut of the main pool with `EndWriteSpanEnded`
+recovery. Not exercised by `L49`: `RECONNECT_RAMP` (16
 seats cannot reach the surge threshold of 64 waiting rows; the core test
 `worker::finalize_batch::tests::no_surge_flusher_starts_in_the_reconnect_ramp` pins it) and "no
 claim while the gate is closed" (no claim can succeed in the outage, and the gate opens with the
@@ -399,9 +400,15 @@ RSS of each worker at two points: when holding (the last sample before the repoi
 of the flush window. On `fast` the row reads the worker's own parent RSS gauge; on `default-bounds`
 it reads `VmRSS` of `/proc/<pid>/status` of the worker parent process through `docker exec` (the
 PID that every started task reports as its parent), because there the gauge changes at most once
-per 60 s in the outage. A `fault_proof` that is RED names each failed claim with its worker
-(`worker-l49-3:child_rss_slope`) or as `row:<claim>`; the wire audit counts the fused statements
-that the tap did not decode per cause (`connection_ended`, `parameter_shape`).
+per 60 s in the outage. The child RSS slope over the held count is diagnostics only: the child
+reads its RSS when it builds the frame of an end, while that result is still alive. A `fault_proof`
+that is RED names each failed claim with its worker (`worker-l49-3:span_ended`) or as
+`row:<claim>`; the wire audit counts the fused statements that the tap did not decode per cause
+(`connection_ended`, `parameter_shape`). `report.json` records each held end that was not stored
+once or that its worker gave up at the span end (`lost_held_ends`: task id, worker, final row
+status, error code, attempts, `recorded_by`, and the `last_send` of its span-ended event), and the
+`logs` folder keeps the timestamped logs of the 4 workers, PgBouncer and the wire tap of each
+sub-case (`l49-<case>_<service>_full.log`).
 
 ## Unified Dispatcher (`faults/run`)
 
