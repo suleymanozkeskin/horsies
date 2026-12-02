@@ -433,6 +433,24 @@ pub(crate) struct SnapshotSource {
     /// every resource read is unreadable.
     sys: Option<System>,
     sys_pid: Pid,
+    /// The pool evictions of the broker that earlier snapshots recorded.
+    evictions_recorded: EvictionsRecorded,
+}
+
+/// The connections of the broker's pools that left their pool for a payload
+/// above the limit and that the snapshots recorded so far. The broker's
+/// tally only grows, so each snapshot records the evictions since the last.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct EvictionsRecorded(u64);
+
+impl EvictionsRecorded {
+    /// The evictions of the tally `total` that no snapshot recorded yet,
+    /// now recorded.
+    fn take_new(&mut self, total: u64) -> u64 {
+        let new = total.saturating_sub(self.0);
+        self.0 = self.0.max(total);
+        new
+    }
 }
 
 /// What one snapshot reads from the slot board and the process. Its columns
@@ -497,7 +515,16 @@ impl SnapshotSource {
             telemetry,
             sys,
             sys_pid,
+            evictions_recorded: EvictionsRecorded::default(),
         }
+    }
+
+    /// Give the telemetry the connections that the broker's pools took out
+    /// for a payload above the limit since the last snapshot: `total` is the
+    /// broker's tally.
+    fn record_pool_evictions(&mut self, total: u64) {
+        let new = self.evictions_recorded.take_new(total);
+        self.telemetry.pool_evictions_read(new);
     }
 
     /// Read the slot board and the process once, for the columns and the
@@ -714,7 +741,9 @@ pub(crate) async fn write_snapshot(
 /// state of the metrics endpoint and of the handler child (`telemetry`).
 /// Each snapshot sets the worker gauges of `telemetry` from the values it
 /// writes ([`write_snapshot`]); a tick with no pool sets none, so the gauges
-/// keep the values of the last snapshot.
+/// keep the values of the last snapshot. Each tick, with or without a pool,
+/// first adds the pool evictions of `broker` since the last tick to
+/// `horsies.db.pool.oversized_evictions`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_worker_state_loop(
     broker: Arc<PostgresBroker>,
@@ -756,6 +785,7 @@ pub(crate) fn spawn_worker_state_loop(
         // (Python `_worker_state_heartbeat_loop`: write, then wait), so the
         // fleet check sees a starting worker at once.
         while !cancel.is_cancelled() {
+            source.record_pool_evictions(broker.oversized_evictions());
             let written = match broker.core_pools_for_write() {
                 Ok((open, _write)) => {
                     write_snapshot(open.main(), broker.statement_log(), &mut source).await
@@ -790,6 +820,18 @@ pub(crate) fn spawn_worker_state_loop(
 mod tests {
 
     use super::*;
+
+    /// Each snapshot records the evictions of the broker's tally that no
+    /// earlier snapshot recorded, so each eviction counts once.
+    #[test]
+    fn each_snapshot_records_the_evictions_since_the_last() {
+        let mut recorded = EvictionsRecorded::default();
+        assert_eq!(recorded.take_new(0), 0);
+        assert_eq!(recorded.take_new(1), 1);
+        assert_eq!(recorded.take_new(1), 0);
+        assert_eq!(recorded.take_new(4), 3);
+        assert_eq!(recorded, EvictionsRecorded(4));
+    }
     use crate::test_support::sql::{self, TestPool};
     use crate::worker::children::SeatsPerChild;
     use crate::worker::executor::slots::{ChildLayout, PoolBoard, SlotService};

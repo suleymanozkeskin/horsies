@@ -36,9 +36,9 @@ use tokio_util::task::{task_tracker::TaskTrackerToken, TaskTracker};
 use crate::core::PostgresConfig;
 use crate::db::{
     parse_connection_url, ConnectPlan, ConnectPlanError, ConnectPurpose, ConnectionAge,
-    ConnectionEnvironment, CorePool, EnvironmentError, IdlePing, KeptOpen, LoopWork, PoolPlan,
-    PoolRole, PoolSizing, PoolSizingError, Reserve, SocketSettings, StatementProtocol, UrlError,
-    DEFAULT_IDLE_PING_AFTER, WORKER_RESERVED_CONNECTIONS,
+    ConnectionEnvironment, CorePool, EnvironmentError, IdlePing, KeptOpen, LoopWork,
+    OversizedEvictions, PoolPlan, PoolRole, PoolSizing, PoolSizingError, Reserve, SocketSettings,
+    StatementProtocol, UrlError, DEFAULT_IDLE_PING_AFTER, WORKER_RESERVED_CONNECTIONS,
 };
 use crate::manifest::PoolRecycle;
 
@@ -138,14 +138,21 @@ impl BrokerPools {
         profile: PoolProfile,
         environment: &ConnectionEnvironment,
     ) -> Result<BrokerPools, PoolSettingsError> {
-        BrokerPools::open_with_loops(config, profile, LoopWork::NoLoops, environment)
+        BrokerPools::open_with_loops(
+            config,
+            profile,
+            LoopWork::NoLoops,
+            environment,
+            &Arc::new(OversizedEvictions::default()),
+        )
     }
 
     /// As [`BrokerPools::open_with_environment`]; every pool of a
     /// [`PoolProfile::Worker`] carries `loops`, the main pool and a separate
     /// session pool alike, so the worker parent's units get the same
     /// deadline on either URL. The pools of the other profiles carry
-    /// [`LoopWork::NoLoops`].
+    /// [`LoopWork::NoLoops`]. Every pool counts its connections that leave
+    /// it for a payload above the limit in `evictions`.
     ///
     /// Errors: [`PoolSettingsError`]; nothing was built.
     pub(crate) fn open_with_loops(
@@ -153,6 +160,7 @@ impl BrokerPools {
         profile: PoolProfile,
         loops: LoopWork,
         environment: &ConnectionEnvironment,
+        evictions: &Arc<OversizedEvictions>,
     ) -> Result<BrokerPools, PoolSettingsError> {
         let socket = config.socket_settings();
         let main_shape = main_pool_shape(profile);
@@ -173,7 +181,8 @@ impl BrokerPools {
             &socket,
             purpose,
         )?
-        .with_loop_work(loop_work);
+        .with_loop_work(loop_work)
+        .counting_evictions_in(Arc::clone(evictions));
         let session_url = config.effective_session_database_url();
         let session = match session_url == config.database_url {
             true => SessionPool::SameAsMain,
@@ -194,7 +203,8 @@ impl BrokerPools {
                     &socket,
                     purpose,
                 )?
-                .with_loop_work(loop_work);
+                .with_loop_work(loop_work)
+                .counting_evictions_in(Arc::clone(evictions));
                 SessionPool::Separate { pool }
             }
         };
@@ -279,6 +289,10 @@ pub(crate) struct CoreHandle {
     profile: PoolProfile,
     loops: LoopWork,
     environment: ConnectionEnvironment,
+    /// The tally of the connections that the pools of the handle took out
+    /// for a payload above the limit: every pool that the handle opens, a
+    /// reopen included, counts in it.
+    evictions: Arc<OversizedEvictions>,
     state: Mutex<HandleState>,
 }
 
@@ -316,12 +330,14 @@ impl CoreHandle {
         loops: LoopWork,
         environment: ConnectionEnvironment,
     ) -> Result<CoreHandle, PoolSettingsError> {
-        let pools = BrokerPools::open_with_loops(config, profile, loops, &environment)?;
+        let evictions = Arc::new(OversizedEvictions::default());
+        let pools = BrokerPools::open_with_loops(config, profile, loops, &environment, &evictions)?;
         Ok(CoreHandle {
             config: config.clone(),
             profile,
             loops,
             environment,
+            evictions,
             state: Mutex::new(HandleState::Open(Arc::new(OpenPools {
                 pools,
                 writes: TaskTracker::new(),
@@ -348,6 +364,12 @@ impl CoreHandle {
     /// The pool profile of the handle's process.
     pub(crate) fn profile(&self) -> PoolProfile {
         self.profile
+    }
+
+    /// The connections that the pools of the handle took out for a payload
+    /// above the limit, since the handle was built. Opens nothing.
+    pub(crate) fn oversized_evictions(&self) -> u64 {
+        self.evictions.total()
     }
 
     /// The open pools, for a read. An `Idle` handle builds its pools first
@@ -386,6 +408,7 @@ impl CoreHandle {
                     self.profile,
                     self.loops,
                     &self.environment,
+                    &self.evictions,
                 )?;
                 let open = Arc::new(OpenPools {
                     pools,
@@ -985,6 +1008,7 @@ mod tests {
                 profile,
                 loops,
                 &ConnectionEnvironment::isolated(),
+                &Arc::new(OversizedEvictions::default()),
             )
             .expect("pools build without I/O");
             assert_eq!(pools.session_work().role(), PoolRole::Session);

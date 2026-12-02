@@ -14,6 +14,7 @@
 //! | [`WorkerTelemetry::parent_rss_read`] | `horsies.worker.memory.rss{process="parent"}` | `memory_usage_mb` |
 //! | [`WorkerTelemetry::children_rss_read`] | `horsies.worker.memory.rss{process="children"}` | `children_memory_mb`; the unreadable children in `telemetry` (`children_rss`) |
 //! | [`WorkerTelemetry::held_rows_read`] | `horsies.worker.seats.in_use{execution}` | `class_capacity`; one statement with `tasks_running`, `tasks_claimed` |
+//! | [`WorkerTelemetry::pool_evictions_read`] | `horsies.db.pool.oversized_evictions` | none: the tally of the broker's pools, read before the statements |
 //!
 //! - The seats, the down slots and the seats in use have one series per
 //!   class, 0 included.
@@ -69,6 +70,18 @@ impl WorkerTelemetry {
         match self {
             Self::Off => {}
             Self::On(on) => on.held_rows_read(in_use),
+        }
+    }
+
+    /// A snapshot read the tally of the broker's pools: `since_last` more
+    /// connections left their pool for a payload above the limit since the
+    /// last snapshot.
+    pub(crate) fn pool_evictions_read(&self, since_last: u64) {
+        match self {
+            Self::Off => {}
+            Self::On(on) => {
+                let _recorded = on.metrics.pool_oversized_evictions.add((), since_last);
+            }
         }
     }
 }

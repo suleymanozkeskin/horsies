@@ -357,3 +357,13 @@ command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_read
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rbackoff_" }
+
+[[check]]
+id = "pool-evicts-oversized-connection"
+file = "core/src/db/payload.rs"
+find = '                PayloadFit::EvictOnReturn(OversizedPayload { statement, payload })'
+replace = '                PayloadFit::WithinLimit'
+command = 'cargo test -p horsies-core --lib -- db::pool::eviction_tests::'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_poolevict_" }

@@ -13,6 +13,24 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
+- **Core: a pooled connection that carried more than 8 MiB is closed when
+  it goes back to its pool.** The database driver keeps the buffers of a
+  connection at their largest size until the connection closes: after a
+  statement of `S` bytes, the connection kept about `2 x S` until
+  `pool_recycle` (1800 s by default), also when the statement committed and
+  no result was held. Now a connection on which one statement sent more than
+  8 MiB of parameters (the bytes that the driver encodes for the values), or
+  read a row of more than 8 MiB, leaves its pool when its checkout ends: the
+  pool takes it out, ends its client and its driver task at once, and a later
+  checkout opens a new connection. Inside a transaction, every later
+  statement and the commit or rollback run as before; the connection leaves
+  when its checkout ends. A payload of exactly 8 MiB, and a result of many
+  rows of at most 8 MiB each, keep the connection; such a connection keeps up
+  to 2 x 8 MiB until it closes. New worker counter
+  `horsies.db.pool.oversized_evictions`, read at each worker snapshot: the
+  connections that the worker's pools closed for their size. A connection
+  that a failure discards is not counted.
+
 - **Core: a first operation that meets an install in progress waits for
   it.** A first install holds the install lock from migration 1000, which
   creates `horsies_migrations`, to the transaction of its last migration,
