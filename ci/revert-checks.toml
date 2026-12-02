@@ -23,7 +23,7 @@ find = '''                    AfterTask::ServeOn => {
 replace = '''                    AfterTask::ServeOn => {
                         std::mem::forget(busy);
                     }'''
-command = "cargo test -p horsies-core --lib -- worker::executor::slots::local_taken_tests::an_isolated_slot_stays_taken_until_its_slot_ended_the_run_and_its_stop"
+command = "cargo test -p horsies-core --lib -- worker::executor::slots::local_taken_tests::a_run_that_ended_on_a_child_that_serves_on_frees_its_slot"
 expect = "fail"
 timeout_minutes = 45
 
@@ -172,7 +172,7 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_cb_1_" }
 id = "claim-budget-live-tasks-sent"
 file = "core/src/broker/claims.rs"
 find = "        .value(&request.local_taken.live_task_ids)"
-replace = "        .value(&Vec::<Uuid>::new())"
+replace = "        .value({ static NO_LIVE_TASK_IDS: Vec<Uuid> = Vec::new(); &NO_LIVE_TASK_IDS })"
 command = "cargo test -p horsies-core --lib -- broker::lifecycle_tests::local_taken_claims::a_next_attempt_waits_until_the_earlier_attempt_left_the_worker"
 expect = "fail"
 timeout_minutes = 45
