@@ -586,6 +586,10 @@ Failures stay with one task:
 - A timeout kills that child and the subprocesses in its session. A subprocess
   that calls `setsid` leaves the session and is not killed.
 - A crash or an out-of-memory kill recovers that task only. Other tasks continue.
+  On Linux each child sets its own `oom_score_adj` to 1000, so the kernel kills a
+  child before the worker. The supervisor must keep the other processes alive
+  after one kill: systemd `OOMPolicy=continue`; Kubernetes on cgroup v2 kubelet
+  `singleProcessOOMKill: true`. Without it, one kill stops the whole unit or pod.
 - The worker's death stops each child at once. A subprocess that a task started
   keeps running, because the child cannot act after a SIGKILL.
 - SIGTERM to every process (Heroku, systemd `KillMode=control-group`) does not
