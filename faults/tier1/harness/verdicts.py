@@ -92,6 +92,71 @@ CLAIM_LEASE_ENDED_EXIT_CODE: Final = 83
 SIGKILL_EXIT_CODE: Final = 137
 
 
+class Attempt1EndRecord(str, Enum):
+    """Closed classification of how attempt 1 of a killed task was ended."""
+
+    CRASH_BY_RECOVERY = 'crash_by_recovery'
+    CRASH_BY_WORKER = 'crash_by_worker'
+    OTHER = 'other'
+    MISSING = 'missing'
+
+
+@dataclass(frozen=True, slots=True)
+class Attempt1RecordFields:
+    """Public monitoring fields of attempt 1. `None` marks a field the read model does not carry."""
+
+    outcome: str | None
+    error_code: str | None
+    phases_kind: str | None
+    recorded_by_kind: str | None
+
+
+ATTEMPT1_CRASH_OUTCOME: Final = 'FAILED'
+ATTEMPT1_CRASH_ERROR_CODE: Final = 'WORKER_CRASHED'
+ATTEMPT1_CAPTURED_PHASES_KIND: Final = 'captured'
+ATTEMPT1_CRASH_RECORD_BY_WRITER: Final[Mapping[str, Attempt1EndRecord]] = {
+    'recovery': Attempt1EndRecord.CRASH_BY_RECOVERY,
+    'worker': Attempt1EndRecord.CRASH_BY_WORKER,
+}
+
+
+def attempt1_record_fields(attempt: object | None) -> Attempt1RecordFields | None:
+    """Read the public monitoring fields of an attempt row. `None` in, `None` out."""
+    if attempt is None:
+        return None
+    phases = getattr(attempt, 'phases', None)
+    return Attempt1RecordFields(
+        outcome=getattr(attempt, 'outcome', None),
+        error_code=getattr(attempt, 'error_code', None),
+        phases_kind=getattr(phases, 'kind', None),
+        recorded_by_kind=getattr(getattr(phases, 'recorded_by', None), 'kind', None),
+    )
+
+
+def classify_attempt1_end_record(fields: Attempt1RecordFields | None) -> Attempt1EndRecord:
+    """Classify the attempt-1 row. Pure. `None` means no attempt-1 row exists."""
+    if fields is None:
+        return Attempt1EndRecord.MISSING
+    is_captured_crash = (
+        fields.outcome == ATTEMPT1_CRASH_OUTCOME
+        and fields.error_code == ATTEMPT1_CRASH_ERROR_CODE
+        and fields.phases_kind == ATTEMPT1_CAPTURED_PHASES_KIND
+    )
+    if not is_captured_crash:
+        return Attempt1EndRecord.OTHER
+    if fields.recorded_by_kind is None:
+        return Attempt1EndRecord.OTHER
+    return ATTEMPT1_CRASH_RECORD_BY_WRITER.get(fields.recorded_by_kind, Attempt1EndRecord.OTHER)
+
+
+L40_ACCEPTED_ATTEMPT1_RECORDS: Final[frozenset[Attempt1EndRecord]] = frozenset(
+    {Attempt1EndRecord.CRASH_BY_RECOVERY, Attempt1EndRecord.CRASH_BY_WORKER}
+)
+L44_ACCEPTED_ATTEMPT1_RECORDS: Final[frozenset[Attempt1EndRecord]] = frozenset(
+    {Attempt1EndRecord.CRASH_BY_RECOVERY}
+)
+
+
 @dataclass(frozen=True, slots=True)
 class VerdictDecision:
     verdict: Verdict
@@ -1991,7 +2056,7 @@ class L40PastWObservation:
     release_db_s: float | None
     attempt2_start_db_s: float | None
     stop_before_start_min_margin_s: float
-    attempt1_recovered_as_crashed: bool
+    attempt1_end_record: Attempt1EndRecord
     child_stopped_after_fault_s: float | None
     child_kill_upper_bound_s: float
     worker_exited_during_fault: bool
@@ -2102,6 +2167,7 @@ def _evaluate_l40_past_w(p: L40PastWObservation | None) -> tuple[Verdict, str | 
         f'worker_backends=0,hold={p.hold_duration_s}s,'
         f'child_state={p.child_state_during_fault.value},'
         f'child_stop=+{p.child_stopped_after_fault_s}s,'
+        f'attempt1_record={p.attempt1_end_record.value},'
         f'gone_before_release={gone_before_release_margin_s}s,'
         f'stop_to_a2_start={stop_before_start_gap_s}s,'
         f'exit={p.worker_exit_code}@{p.worker_exit_after_fault_s}s'
@@ -2121,7 +2187,7 @@ def _evaluate_l40_past_w(p: L40PastWObservation | None) -> tuple[Verdict, str | 
     )
     child_killed_in_bounds = (
         child_gone_proven
-        and p.attempt1_recovered_as_crashed
+        and p.attempt1_end_record in L40_ACCEPTED_ATTEMPT1_RECORDS
         and p.child_stopped_after_fault_s is not None
         and early_exit_floor_s <= p.child_stopped_after_fault_s <= p.child_kill_upper_bound_s
     )
@@ -2213,7 +2279,7 @@ class L44SubcaseObservation:
     child_gone_db_s: float | None
     attempt2_start_db_s: float | None
     stop_before_start_min_margin_s: float
-    attempt1_recovered_as_crashed: bool
+    attempt1_end_record: Attempt1EndRecord
     child_stopped_after_fault_s: float | None
     child_kill_upper_bound_s: float
     reaper_running_after_fault: bool
@@ -2315,7 +2381,7 @@ def decide_l44_net_cut_verdict(obs: L44Observation) -> VerdictDecision:
         child_killed_in_bounds = (
             child_gone_proven
             and sub.child_gone_before_reconnect
-            and sub.attempt1_recovered_as_crashed
+            and sub.attempt1_end_record in L44_ACCEPTED_ATTEMPT1_RECORDS
             and sub.child_stopped_after_fault_s is not None
             and 0.0 <= sub.child_stopped_after_fault_s <= sub.child_kill_upper_bound_s
         )
@@ -2392,7 +2458,7 @@ def decide_l44_silent_peer_verdict(obs: L44Observation) -> VerdictDecision:
             sub.recovered
             and sub.recovered_status == 'COMPLETED'
             and sub.attempts == (1, 2)
-            and sub.attempt1_recovered_as_crashed
+            and sub.attempt1_end_record in L44_ACCEPTED_ATTEMPT1_RECORDS
             and sub.time_to_recovery_s is not None
         ):
             return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)

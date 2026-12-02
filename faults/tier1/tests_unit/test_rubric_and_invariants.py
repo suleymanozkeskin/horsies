@@ -46,6 +46,10 @@ from faults.tier1.harness.report import (
     validate_row_record,
 )
 from faults.tier1.harness.verdicts import (
+    Attempt1EndRecord,
+    Attempt1RecordFields,
+    attempt1_record_fields,
+    classify_attempt1_end_record,
     L2_DOC_LIMIT_REF,
     L4_FAIL_CLOSED_DOC_REF,
     L5_DOC_LIMIT_REF,
@@ -3397,7 +3401,7 @@ def _sample_l40_base() -> tuple[Any, Any]:
         release_db_s=1024.5,
         attempt2_start_db_s=1052.0,
         stop_before_start_min_margin_s=0.5,
-        attempt1_recovered_as_crashed=True,
+        attempt1_end_record=Attempt1EndRecord.CRASH_BY_RECOVERY,
         child_stopped_after_fault_s=23.0,
         child_kill_upper_bound_s=40.0,
         worker_exited_during_fault=True,
@@ -3454,7 +3458,12 @@ def _sample_l40_base() -> tuple[Any, Any]:
         ('past_post_release_failed', {}, {'post_release_send_succeeded': False}, False, Verdict.RED),
         ('past_child_still_running', {}, {'child_state_during_fault': ChildProcState.RUNNING}, False, Verdict.RED),
         ('past_child_stop_over_bound', {}, {'child_stopped_after_fault_s': 45.0}, False, Verdict.RED),
-        ('past_attempt1_not_crashed', {}, {'attempt1_recovered_as_crashed': False}, False, Verdict.RED),
+        ('past_attempt1_crash_by_recovery', {}, {'attempt1_end_record': Attempt1EndRecord.CRASH_BY_RECOVERY}, False, Verdict.GREEN),
+        ('past_attempt1_crash_by_worker_fast_retry', {}, {'attempt1_end_record': Attempt1EndRecord.CRASH_BY_WORKER, 'attempt2_start_db_s': 1023.0 + 2.98}, False, Verdict.GREEN),
+        ('past_attempt1_crash_by_worker_overlap', {}, {'attempt1_end_record': Attempt1EndRecord.CRASH_BY_WORKER, 'attempt2_start_db_s': 1023.0 + 0.2}, False, Verdict.RED),
+        ('past_attempt1_other_error_code', {}, {'attempt1_end_record': Attempt1EndRecord.OTHER}, False, Verdict.RED),
+        ('past_attempt1_by_cancel', {}, {'attempt1_end_record': Attempt1EndRecord.OTHER}, False, Verdict.RED),
+        ('past_attempt1_missing', {}, {'attempt1_end_record': Attempt1EndRecord.MISSING}, False, Verdict.RED),
         ('past_child_gone_after_release', {}, {'child_gone_db_s': 1025.0, 'release_db_s': 1024.5}, False, Verdict.RED),
         ('past_overlap_margin_violated', {}, {'attempt2_start_db_s': 1023.2}, False, Verdict.RED),
         ('past_child_gone_missing', {}, {'child_gone_db_s': None}, False, Verdict.RED),
@@ -3588,7 +3597,7 @@ def _make_l44_base_subcases() -> tuple[Any, Any]:
         child_gone_db_s=1_024.5,
         attempt2_start_db_s=1_051.5,
         stop_before_start_min_margin_s=0.5,
-        attempt1_recovered_as_crashed=True,
+        attempt1_end_record=Attempt1EndRecord.CRASH_BY_RECOVERY,
         child_stopped_after_fault_s=24.5,
         child_kill_upper_bound_s=40.0,
         reaper_running_after_fault=True,
@@ -3874,7 +3883,8 @@ def test_docker_ctl_network_helpers(monkeypatch: pytest.MonkeyPatch) -> None:
         (lambda off, on: (off, replace(on, child_state_during_fault=ChildProcState.PROBE_FAILED)), Verdict.INCONCLUSIVE),
         (lambda off, on: (replace(off, child_state_during_fault=ChildProcState.RUNNING), on), Verdict.RED),
         (lambda off, on: (replace(off, child_gone_before_reconnect=False), on), Verdict.RED),
-        (lambda off, on: (replace(off, attempt1_recovered_as_crashed=False), on), Verdict.RED),
+        (lambda off, on: (replace(off, attempt1_end_record=Attempt1EndRecord.OTHER), on), Verdict.RED),
+        (lambda off, on: (replace(off, attempt1_end_record=Attempt1EndRecord.CRASH_BY_WORKER), on), Verdict.RED),
         (lambda off, on: (replace(off, child_stopped_after_fault_s=45.0), on), Verdict.RED),
         (lambda off, on: (replace(off, child_stopped_after_fault_s=-0.5), on), Verdict.RED),
         (lambda off, on: (replace(off, attempt2_start_db_s=1_024.7), on), Verdict.RED),
@@ -3912,7 +3922,8 @@ def test_docker_ctl_network_helpers(monkeypatch: pytest.MonkeyPatch) -> None:
         'child_probe_failed',
         'child_still_running',
         'child_not_gone_before_reconnect',
-        'attempt1_not_recovered_as_crashed',
+        'attempt1_other_record',
+        'attempt1_crash_by_worker_is_red_for_l44',
         'child_stop_over_bound',
         'child_stop_negative',
         'stop_gap_below_margin',
@@ -3959,7 +3970,7 @@ def test_decide_l44_net_cut_verdict(mutator: Any, expected: Verdict) -> None:
         (lambda off, on: (replace(off, recovered=False), on), False, Verdict.RED, None),
         (lambda off, on: (replace(off, recovered_status='FAILED'), on), False, Verdict.RED, None),
         (lambda off, on: (replace(off, attempts=(1,)), on), False, Verdict.RED, None),
-        (lambda off, on: (replace(off, attempt1_recovered_as_crashed=False), on), False, Verdict.RED, None),
+        (lambda off, on: (replace(off, attempt1_end_record=Attempt1EndRecord.OTHER), on), False, Verdict.RED, None),
         (lambda off, on: (replace(off, time_to_recovery_s=40.0), on), False, Verdict.RED, None),
         (lambda off, on: (replace(off, time_to_recovery_s=65.0), on), False, Verdict.RED, None),
         (lambda off, on: (off, on), False, Verdict.INCONCLUSIVE, None),
@@ -8852,3 +8863,229 @@ def test_l47_l48_manifest_markers_and_helpers() -> None:
     ok_errs: list[str] = []
     _restore_producer_proxy_checked(clean_env, ok_errs, label='l47')  # type: ignore[arg-type]
     assert ok_errs == []
+
+
+_CRASH_FIELDS = Attempt1RecordFields(
+    outcome='FAILED',
+    error_code='WORKER_CRASHED',
+    phases_kind='captured',
+    recorded_by_kind='recovery',
+)
+
+
+@pytest.mark.parametrize(
+    ('case_id', 'fields', 'expected'),
+    [
+        ('by_recovery', _CRASH_FIELDS, Attempt1EndRecord.CRASH_BY_RECOVERY),
+        ('by_worker', replace(_CRASH_FIELDS, recorded_by_kind='worker'), Attempt1EndRecord.CRASH_BY_WORKER),
+        ('other_error_code', replace(_CRASH_FIELDS, error_code='TASK_TIMEOUT'), Attempt1EndRecord.OTHER),
+        ('other_outcome', replace(_CRASH_FIELDS, outcome='CANCELLED'), Attempt1EndRecord.OTHER),
+        ('other_phases_kind', replace(_CRASH_FIELDS, phases_kind='absent'), Attempt1EndRecord.OTHER),
+        ('other_writer_cancel', replace(_CRASH_FIELDS, recorded_by_kind='cancel'), Attempt1EndRecord.OTHER),
+        ('no_writer', replace(_CRASH_FIELDS, recorded_by_kind=None), Attempt1EndRecord.OTHER),
+        ('missing_row', None, Attempt1EndRecord.MISSING),
+    ],
+    ids=lambda val: val if isinstance(val, str) else '',
+)
+def test_classify_attempt1_end_record(
+    case_id: str,
+    fields: Attempt1RecordFields | None,
+    expected: Attempt1EndRecord,
+) -> None:
+    assert classify_attempt1_end_record(fields) is expected
+
+
+def test_attempt1_record_fields_reads_the_public_attributes() -> None:
+    class _Writer:
+        kind = 'worker'
+
+    class _Phases:
+        kind = 'captured'
+        recorded_by = _Writer()
+
+    class _Attempt:
+        outcome = 'FAILED'
+        error_code = 'WORKER_CRASHED'
+        phases = _Phases()
+
+    fields = attempt1_record_fields(_Attempt())
+    assert fields == Attempt1RecordFields('FAILED', 'WORKER_CRASHED', 'captured', 'worker')
+    assert attempt1_record_fields(None) is None
+
+
+def test_l44_accepts_only_the_recovery_record() -> None:
+    from faults.tier1.harness.verdicts import L44_ACCEPTED_ATTEMPT1_RECORDS
+
+    assert L44_ACCEPTED_ATTEMPT1_RECORDS == frozenset({Attempt1EndRecord.CRASH_BY_RECOVERY})
+
+
+class _FakeProbeClient:
+    """Scripted /livez and /readyz answers. The last readyz answer repeats."""
+
+    def __init__(self, readyz_answers: list[Any], livez_status: int = 200) -> None:
+        self._readyz_answers = readyz_answers
+        self._livez_status = livez_status
+        self.readyz_calls = 0
+
+    def get_livez(self) -> Any:
+        from faults.tier1.harness.metrics import WorkerProbeResponse
+
+        return WorkerProbeResponse(status=self._livez_status, body='ok\n')
+
+    def get_readyz(self) -> Any:
+        index = min(self.readyz_calls, len(self._readyz_answers) - 1)
+        self.readyz_calls += 1
+        return self._readyz_answers[index]
+
+
+class _FakeClock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+def _readyz(status: int, body: str) -> Any:
+    from faults.tier1.harness.metrics import WorkerProbeResponse
+
+    return WorkerProbeResponse(status=status, body=body)
+
+
+_L6_STARTS = _readyz(503, 'not ready: the worker starts\n')
+
+
+def _run_l6_poll(
+    client: _FakeProbeClient,
+    *,
+    timeout_s: float = 2.0,
+    post_oom: bool = False,
+) -> tuple[Any, _FakeClock]:
+    from faults.tier1.tests.test_l06_child_oom import (
+        L6_POST_OOM_WAIT_BODIES,
+        L6_STARTUP_WAIT_BODIES,
+        _poll_livez_and_readyz,
+    )
+
+    clock = _FakeClock()
+    result = _poll_livez_and_readyz(
+        client,  # type: ignore[arg-type]
+        timeout_s=timeout_s,
+        wait_bodies=L6_POST_OOM_WAIT_BODIES if post_oom else L6_STARTUP_WAIT_BODIES,
+        poll_s=0.5,
+        sleep=clock.sleep,
+        monotonic=clock.monotonic,
+    )
+    return result, clock
+
+
+def test_l6_poll_ready_after_two_starting_answers() -> None:
+    from faults.tier1.tests.test_l06_child_oom import ReadyPollOutcome
+
+    client = _FakeProbeClient([_L6_STARTS, _L6_STARTS, _readyz(200, 'ready\n')])
+    result, _ = _run_l6_poll(client)
+    assert result.outcome is ReadyPollOutcome.READY
+    assert client.readyz_calls == 3
+
+
+def test_l6_poll_starting_until_bound_is_a_bound_outcome() -> None:
+    from faults.tier1.tests.test_l06_child_oom import ReadyPollOutcome
+
+    client = _FakeProbeClient([_L6_STARTS])
+    result, clock = _run_l6_poll(client, timeout_s=2.0)
+    assert result.outcome is ReadyPollOutcome.WAITING_AT_BOUND
+    assert result.body == 'not ready: the worker starts\n'
+    assert clock.now >= 2.0
+
+
+def test_l6_poll_other_503_body_fails_at_once() -> None:
+    from faults.tier1.tests.test_l06_child_oom import ReadyPollOutcome
+
+    client = _FakeProbeClient([_readyz(503, 'not ready: no child serves\n')])
+    result, clock = _run_l6_poll(client)
+    assert result.outcome is ReadyPollOutcome.NOT_READY
+    assert result.body == 'not ready: no child serves\n'
+    assert client.readyz_calls == 1
+    assert clock.now == 0.0
+
+
+_L6_NO_CHILD = _readyz(503, 'not ready: no child serves\n')
+
+
+def test_l6_post_oom_poll_waits_through_no_child_serves_then_ready() -> None:
+    from faults.tier1.tests.test_l06_child_oom import ReadyPollOutcome
+
+    client = _FakeProbeClient([_L6_NO_CHILD, _L6_NO_CHILD, _readyz(200, 'ready\n')])
+    result, _ = _run_l6_poll(client, post_oom=True)
+    assert result.outcome is ReadyPollOutcome.READY
+    assert client.readyz_calls == 3
+
+
+def test_l6_post_oom_poll_no_child_serves_until_the_bound() -> None:
+    from faults.tier1.tests.test_l06_child_oom import ReadyPollOutcome
+
+    result, clock = _run_l6_poll(_FakeProbeClient([_L6_NO_CHILD]), post_oom=True)
+    assert result.outcome is ReadyPollOutcome.WAITING_AT_BOUND
+    assert result.body == 'not ready: no child serves\n'
+    assert clock.now >= 2.0
+
+
+def test_l6_post_oom_poll_other_503_body_fails_at_once() -> None:
+    from faults.tier1.tests.test_l06_child_oom import ReadyPollOutcome
+
+    client = _FakeProbeClient([_readyz(503, 'not ready: the pools of the worker failed\n')])
+    result, _ = _run_l6_poll(client, post_oom=True)
+    assert result.outcome is ReadyPollOutcome.NOT_READY
+    assert client.readyz_calls == 1
+
+
+def test_l6_startup_poll_does_not_wait_through_no_child_serves() -> None:
+    from faults.tier1.tests.test_l06_child_oom import ReadyPollOutcome
+
+    result, _ = _run_l6_poll(_FakeProbeClient([_L6_NO_CHILD]))
+    assert result.outcome is ReadyPollOutcome.NOT_READY
+
+
+def test_l6_poll_livez_not_ok_fails_at_once() -> None:
+    from faults.tier1.tests.test_l06_child_oom import ReadyPollOutcome
+
+    client = _FakeProbeClient([_L6_STARTS], livez_status=503)
+    result, _ = _run_l6_poll(client)
+    assert result.outcome is ReadyPollOutcome.LIVEZ_NOT_OK
+    assert client.readyz_calls == 0
+
+
+def test_l6_poll_transport_error_is_probe_failed() -> None:
+    from faults.tier1.tests.test_l06_child_oom import ReadyPollOutcome
+
+    class _Broken(_FakeProbeClient):
+        def get_readyz(self) -> Any:
+            raise OSError('refused')
+
+    result, _ = _run_l6_poll(_Broken([_L6_STARTS]))
+    assert result.outcome is ReadyPollOutcome.PROBE_FAILED
+    assert 'refused' in (result.error or '')
+
+
+@pytest.mark.parametrize(
+    ('outcome_name', 'expected'),
+    [
+        ('READY', 'OK'),
+        ('WAITING_AT_BOUND', 'NOT_OK_STATUS'),
+        ('NOT_READY', 'NOT_OK_STATUS'),
+        ('LIVEZ_NOT_OK', 'NOT_OK_STATUS'),
+        ('PROBE_FAILED', 'PROBE_FAILED'),
+    ],
+)
+def test_l6_ready_poll_maps_to_probe_outcome(outcome_name: str, expected: str) -> None:
+    from faults.tier1.tests.test_l06_child_oom import (
+        ReadyPollOutcome,
+        ReadyPollResult,
+        _ready_poll_as_probe_result,
+    )
+
+    result = _ready_poll_as_probe_result(ReadyPollResult(ReadyPollOutcome[outcome_name]))
+    assert result.outcome.value == expected

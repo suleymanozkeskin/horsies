@@ -22,11 +22,14 @@ Two independent ``@pytest.mark.fault_row`` tests each emit their own ``RowRecord
 from __future__ import annotations
 
 import asyncio
+import functools
 import http.client
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Final
+from enum import Enum
+from typing import Any, Final, assert_never
 
 import psycopg
 import pytest
@@ -69,7 +72,11 @@ from faults.tier1.harness.docker_ctl import (
     ContainerMemoryLimits,
 )
 from faults.tier1.harness.invariants import ExitExpectation
-from faults.tier1.harness.metrics import WorkerMetricsClient, parse_children_replaced
+from faults.tier1.harness.metrics import (
+    WorkerMetricsClient,
+    WorkerProbeResponse,
+    parse_children_replaced,
+)
 from faults.tier1.harness.public_api import (
     MIN_WAIT_SLICE_MS,
     TERMINAL_TASK_STATUSES,
@@ -131,6 +138,16 @@ L6_MIN_LIVEZ_SAMPLES_FLOOR: Final = 2
 L6_METRICS_TIMEOUT_S: Final = 1.5
 L6_METRICS_READY_TIMEOUT_S: Final = 10.0
 L6_METRICS_READY_POLL_S: Final = 0.2
+L6_READYZ_POLL_S: Final = 0.2
+L6_STARTUP_READYZ_TIMEOUT_S: Final = 30.0
+L6_POST_OOM_READYZ_TIMEOUT_S: Final = 15.0
+L6_READYZ_STARTING_BODY: Final = 'not ready: the worker starts'
+L6_READYZ_NO_CHILD_BODY: Final = 'not ready: no child serves'
+L6_STARTUP_WAIT_BODIES: Final[frozenset[str]] = frozenset({L6_READYZ_STARTING_BODY})
+L6_POST_OOM_WAIT_BODIES: Final[frozenset[str]] = frozenset(
+    {L6_READYZ_STARTING_BODY, L6_READYZ_NO_CHILD_BODY},
+)
+L6_HTTP_UNAVAILABLE: Final = 503
 L6_CHILD_REPLACE_WAIT_S: Final = 10.0
 L6_CHILD_REPLACE_POLL_S: Final = 0.2
 L6_SIBLING_COMPLETE_TIMEOUT_S: Final = 30.0
@@ -326,16 +343,85 @@ def _probe_livez(metrics_client: WorkerMetricsClient) -> HttpProbeResult:
     return HttpProbeResult(outcome=HttpProbeOutcome.NOT_OK_STATUS, status_code=status)
 
 
-def _probe_livez_and_readyz(metrics_client: WorkerMetricsClient) -> HttpProbeResult:
-    try:
-        livez_status = metrics_client.get_livez().status
-        readyz_status = metrics_client.get_readyz().status
-    except _L6_PROBE_ERRORS:
-        return HttpProbeResult(outcome=HttpProbeOutcome.PROBE_FAILED)
-    if livez_status == L6_HTTP_OK and readyz_status == L6_HTTP_OK:
-        return HttpProbeResult(outcome=HttpProbeOutcome.OK, status_code=L6_HTTP_OK)
-    bad = livez_status if livez_status != L6_HTTP_OK else readyz_status
-    return HttpProbeResult(outcome=HttpProbeOutcome.NOT_OK_STATUS, status_code=bad)
+class ReadyPollOutcome(str, Enum):
+    """Closed result of polling /livez and /readyz until the worker is ready."""
+
+    READY = 'READY'
+    WAITING_AT_BOUND = 'WAITING_AT_BOUND'
+    NOT_READY = 'NOT_READY'
+    LIVEZ_NOT_OK = 'LIVEZ_NOT_OK'
+    PROBE_FAILED = 'PROBE_FAILED'
+
+
+@dataclass(frozen=True, slots=True)
+class ReadyPollResult:
+    outcome: ReadyPollOutcome
+    status_code: int | None = None
+    body: str | None = None
+    error: str | None = None
+
+
+def _is_waiting_answer(response: WorkerProbeResponse, wait_bodies: frozenset[str]) -> bool:
+    return response.status == L6_HTTP_UNAVAILABLE and response.body.strip() in wait_bodies
+
+
+def _poll_livez_and_readyz(
+    metrics_client: WorkerMetricsClient,
+    *,
+    timeout_s: float,
+    wait_bodies: frozenset[str],
+    poll_s: float = L6_READYZ_POLL_S,
+    sleep: Callable[[float], None] = time.sleep,
+    monotonic: Callable[[], float] = time.monotonic,
+) -> ReadyPollResult:
+    """Probe until both answer 200. Keep polling only while /readyz answers 503 with a body of `wait_bodies`."""
+    deadline = monotonic() + timeout_s
+    while True:
+        try:
+            livez = metrics_client.get_livez()
+            if livez.status != L6_HTTP_OK:
+                return ReadyPollResult(
+                    ReadyPollOutcome.LIVEZ_NOT_OK, status_code=livez.status, body=livez.body,
+                )
+            readyz = metrics_client.get_readyz()
+        except _L6_PROBE_ERRORS as exc:
+            return ReadyPollResult(ReadyPollOutcome.PROBE_FAILED, error=repr(exc))
+        if readyz.status == L6_HTTP_OK:
+            return ReadyPollResult(ReadyPollOutcome.READY, status_code=readyz.status)
+        if not _is_waiting_answer(readyz, wait_bodies):
+            return ReadyPollResult(
+                ReadyPollOutcome.NOT_READY, status_code=readyz.status, body=readyz.body,
+            )
+        if monotonic() >= deadline:
+            return ReadyPollResult(
+                ReadyPollOutcome.WAITING_AT_BOUND, status_code=readyz.status, body=readyz.body,
+            )
+        sleep(poll_s)
+
+
+def _describe_ready_poll(result: ReadyPollResult, *, timeout_s: float) -> str:
+    return (
+        f'{result.outcome.value} (status={result.status_code}, '
+        f'body={result.body!r}, error={result.error}, bound={timeout_s}s)'
+    )
+
+
+def _ready_poll_as_probe_result(result: ReadyPollResult) -> HttpProbeResult:
+    match result.outcome:
+        case ReadyPollOutcome.READY:
+            return HttpProbeResult(outcome=HttpProbeOutcome.OK, status_code=result.status_code)
+        case ReadyPollOutcome.PROBE_FAILED:
+            return HttpProbeResult(outcome=HttpProbeOutcome.PROBE_FAILED)
+        case (
+            ReadyPollOutcome.WAITING_AT_BOUND
+            | ReadyPollOutcome.NOT_READY
+            | ReadyPollOutcome.LIVEZ_NOT_OK
+        ):
+            return HttpProbeResult(
+                outcome=HttpProbeOutcome.NOT_OK_STATUS, status_code=result.status_code,
+            )
+        case _:
+            assert_never(result.outcome)
 
 
 async def _wait_metrics_text_ready(
@@ -433,11 +519,18 @@ async def _start_worker_oom_ready(
         timeout_s=DEFAULT_SERVICE_CONNECT_TIMEOUT_S,
     )
     await _wait_metrics_text_ready(metrics_client)
-    probe = await asyncio.to_thread(_probe_livez_and_readyz, metrics_client)
-    if probe.outcome is not HttpProbeOutcome.OK:
+    poll = await asyncio.to_thread(
+        functools.partial(
+            _poll_livez_and_readyz,
+            metrics_client,
+            timeout_s=L6_STARTUP_READYZ_TIMEOUT_S,
+            wait_bodies=L6_STARTUP_WAIT_BODIES,
+        ),
+    )
+    if poll.outcome is not ReadyPollOutcome.READY:
         raise _PreFaultSetupError(
-            f'{L6_SERVICE} /livez or /readyz unhealthy at startup '
-            f'({probe.outcome.value}, status={probe.status_code})',
+            f'{L6_SERVICE} /livez or /readyz unhealthy at startup: '
+            f'{_describe_ready_poll(poll, timeout_s=L6_STARTUP_READYZ_TIMEOUT_S)}',
         )
 
 
@@ -733,8 +826,15 @@ async def _collect_post_oom_worker_health(
     if running_after:
         if worker_parent_pid >= MIN_NON_INIT_PID:
             parent_proc = fault_env.docker.sample_proc_state(L6_SERVICE, worker_parent_pid)
-        probe = await asyncio.to_thread(_probe_livez_and_readyz, metrics_client)
-        health_after = probe.outcome
+        poll = await asyncio.to_thread(
+            functools.partial(
+                _poll_livez_and_readyz,
+                metrics_client,
+                timeout_s=L6_POST_OOM_READYZ_TIMEOUT_S,
+                wait_bodies=L6_POST_OOM_WAIT_BODIES,
+            ),
+        )
+        health_after = _ready_poll_as_probe_result(poll).outcome
     return _PostOomWorkerHealth(
         worker_running_after=running_after,
         worker_container_pid_unchanged=pid_unchanged,
