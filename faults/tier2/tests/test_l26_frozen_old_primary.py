@@ -24,7 +24,10 @@ Proves ``sync-replication-no-loss/frozen-old-primary`` (calibrated on ``default-
   handle reaches the new primary and its task completes on timeline 2.
 - All pre-failover synchronous commits (plain task, keyed send + replay, completed workflow)
   are preserved on timeline 2, all held ends (2 tasks + 1 in-flight workflow) complete once
-  with exact results (proven held during the pause on ``default-bounds``; on ``fast``,
+  with exact results (proven held during the pause on ``default-bounds``: every read of
+  ``horsies_finalize_held_ends`` summed over the ``worker`` and ``reaper`` containers, both of
+  which serve the held runs' queue, reads 3 from ``FINALIZING_MARKER_END`` + slack after the
+  gates to the repoint; on ``fast``,
   ``outage_tolerance=8s <= FINALIZING_MARKER_BOUND=10s``, so the row still detects any
   product defect as ``RED`` and reports ``INCONCLUSIVE`` with
   ``profile_cannot_prove_held_ends_below_tolerance`` when healthy), and both ``worker`` and
@@ -104,9 +107,15 @@ from faults.tier2.harness.verdicts import (
     L26_WF_NODE_COUNT,
     L26FrozenPrimaryObservation,
     L26FrozenStmtOutcomeKind,
+    L26HeldEndsDuringPause,
+    L26HeldEndsGatesNotWritten,
+    L26HeldEndsSample,
     classify_l26_send_error,
     decide_l26_frozen_primary_verdict,
     derive_l26_frozen_primary_bounds,
+    derive_l26_held_ends_due_s,
+    describe_l26_held_ends_during_pause,
+    summarize_l26_held_ends_during_pause,
 )
 from faults.tier2.tests.conftest import (
     CLEANUP_OPERATIONAL_ERRORS,
@@ -150,11 +159,13 @@ _OPERATIONAL_ERRORS: Final[tuple[type[BaseException], ...]] = (
     RuntimeError,
     json.JSONDecodeError,
 )
+# RuntimeError: WorkerMetricsClient.get_metrics_text raises it for a non-200 answer.
 _METRICS_SCRAPE_ERRORS: Final[tuple[type[BaseException], ...]] = (
     OSError,
     http.client.HTTPException,
     TimeoutError,
     ValueError,
+    RuntimeError,
 )
 
 L26_CLOCK_DOCUMENTATION: Final[dict[str, tuple[str, ...]]] = {
@@ -191,11 +202,58 @@ def _l26_probe_echo_fn(*, label: str) -> Result[str, TaskError]:
     return Ok(label)
 
 
-def _scrape_held_ends(client: WorkerMetricsClient) -> tuple[bool, int]:
+@dataclass(frozen=True, slots=True)
+class HeldEndsScrapeFailed:
+    """A ``/metrics`` read of one container that did not answer 200 or did not parse."""
+
+    endpoint: str
+    cause: str
+
+
+def _read_held_ends(client: WorkerMetricsClient, *, endpoint: str) -> int | HeldEndsScrapeFailed:
+    """``horsies_finalize_held_ends`` of one container, or the failure of its read. I/O."""
     try:
-        return True, parse_held_ends(client.get_metrics_text())
-    except _METRICS_SCRAPE_ERRORS:
-        return False, 0
+        return parse_held_ends(client.get_metrics_text())
+    except _METRICS_SCRAPE_ERRORS as exc:
+        return HeldEndsScrapeFailed(endpoint=endpoint, cause=f'{type(exc).__name__}: {exc}')
+
+
+def scrape_held_ends_sample(
+    worker_client: WorkerMetricsClient,
+    reaper_client: WorkerMetricsClient,
+    *,
+    started_s: float,
+) -> L26HeldEndsSample | HeldEndsScrapeFailed:
+    """Read the held ends of the ``worker`` and the ``reaper`` container. I/O.
+
+    Both containers run ``horsies worker`` on the queue of the held runs, so either may claim
+    one and hold its end. A failed read of either container is returned as the failure, never
+    as a partial sum.
+    """
+    worker = _read_held_ends(worker_client, endpoint='worker')
+    if isinstance(worker, HeldEndsScrapeFailed):
+        return worker
+    reaper = _read_held_ends(reaper_client, endpoint='reaper')
+    if isinstance(reaper, HeldEndsScrapeFailed):
+        return reaper
+    return L26HeldEndsSample(
+        started_s=started_s,
+        worker_held_ends=worker,
+        reaper_held_ends=reaper,
+    )
+
+
+def _held_end_changes(samples: list[L26HeldEndsSample]) -> list[tuple[float, int, int]]:
+    """``(started_s, worker, reaper)`` of the first sample and of each sample whose pair of
+    values differs from the previous sample. Pure."""
+    changes: list[tuple[float, int, int]] = []
+    previous: tuple[int, int] | None = None
+    for sample in samples:
+        pair = (sample.worker_held_ends, sample.reaper_held_ends)
+        if pair != previous:
+            changes.append((sample.started_s, *pair))
+            previous = pair
+    return changes
 
 
 def _build_l26_workflow(
@@ -385,8 +443,12 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
     expected_task_ids: list[str] = []
     expected_workflow_ids: list[str] = []
     cleanup_errors: list[str] = []
-    metrics_client = WorkerMetricsClient(
+    worker_metrics_client = WorkerMetricsClient(
         tier2_env.worker_metrics_url,
+        timeout_s=METRICS_SCRAPE_TIMEOUT_S,
+    )
+    reaper_metrics_client = WorkerMetricsClient(
+        tier2_env.reaper_metrics_url,
         timeout_s=METRICS_SCRAPE_TIMEOUT_S,
     )
 
@@ -423,8 +485,11 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
     standby_promoted_new_timeline = False
     post_standby_timeline = 0
     proxies_repointed_verified = False
-    metrics_scraped_during_pause = False
-    held_ends_observed_during_pause = 0
+    gates_written_s: float | None = None
+    held_ends_due_s: float | None = None
+    held_end_samples: list[L26HeldEndsSample] = []
+    held_end_scrape_failures = 0
+    last_held_end_scrape_failure: str | None = None
     actual_worker_outage_s: float | None = None
 
     frozen_stmt_elapsed_s: float | None = None
@@ -659,6 +724,8 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
                 for gate in held_gates.values():
                     tier2_env.write_gate(run_id, gate)
                 tier2_env.write_gate(run_id, inflight_wf_gate)
+                gates_written_s = round(time.monotonic() - t_pause_mono, 3)
+                held_ends_due_s = derive_l26_held_ends_due_s(bounds, gates_written_s=gates_written_s)
 
                 # Launch Probe 1 (statement on warm frozen socket -> deadline + E) followed
                 # immediately by Probe 2 (pre-repoint discard proof on the exact same handle
@@ -744,16 +811,24 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
                 tier2_env.active_direct_db_url = tier2_env.standby_direct_db_url
 
                 # Hold worker/reaper proxies on frozen pg-primary for target_worker_outage_s while
-                # scraping held_ends on worker /metrics.
+                # reading the held ends of both containers (each serves the held runs' queue).
+                # Every sample is taken before the repoint below.
                 repoint_worker_at = t_pause_mono + bounds.target_worker_outage_s
                 while True:
-                    ok_m, held_now = await asyncio.to_thread(_scrape_held_ends, metrics_client)
-                    if ok_m:
-                        metrics_scraped_during_pause = True
-                        held_ends_observed_during_pause = max(
-                            held_ends_observed_during_pause,
-                            held_now,
-                        )
+                    held_read = await asyncio.to_thread(
+                        scrape_held_ends_sample,
+                        worker_metrics_client,
+                        reaper_metrics_client,
+                        started_s=round(time.monotonic() - t_pause_mono, 3),
+                    )
+                    match held_read:
+                        case L26HeldEndsSample():
+                            held_end_samples.append(held_read)
+                        case HeldEndsScrapeFailed():
+                            held_end_scrape_failures += 1
+                            last_held_end_scrape_failure = f'{held_read.endpoint}: {held_read.cause}'
+                        case _ as unreachable:
+                            assert_never(unreachable)
                     rem = repoint_worker_at - time.monotonic()
                     if rem <= ZERO_SECONDS_S:
                         break
@@ -948,6 +1023,17 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
             except CLEANUP_OPERATIONAL_ERRORS as exc:
                 cleanup_errors.append(f'L26 leftover backend check: {type(exc).__name__}: {exc}')
 
+    held_ends_during_pause: L26HeldEndsDuringPause = (
+        L26HeldEndsGatesNotWritten()
+        if held_ends_due_s is None
+        else summarize_l26_held_ends_during_pause(
+            held_end_samples,
+            failed_scrapes=held_end_scrape_failures,
+            due_s=held_ends_due_s,
+            expected=L26_TOTAL_HELD_ENDS,
+        )
+    )
+    held_ends_label = describe_l26_held_ends_during_pause(held_ends_during_pause)
     obs = L26FrozenPrimaryObservation(
         setup_failed=setup_error is not None,
         post_fault_error=post_fault_error,
@@ -968,9 +1054,7 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
         pre_primary_timeline=pre_primary_timeline,
         post_standby_timeline=post_standby_timeline,
         proxies_repointed_verified=proxies_repointed_verified,
-        metrics_scraped_during_pause=metrics_scraped_during_pause,
-        held_ends_observed_during_pause=held_ends_observed_during_pause,
-        expected_held_ends=L26_TOTAL_HELD_ENDS,
+        held_ends_during_pause=held_ends_during_pause,
         held_ends_reachable_below_tolerance=bounds.held_ends_reachable_below_tolerance,
         actual_worker_outage_s=actual_worker_outage_s,
         target_worker_outage_s=bounds.target_worker_outage_s,
@@ -1028,6 +1112,7 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
         f'RB={bounds.regain_bound_s:g}s, probe_timeout={bounds.probe_pool_timeout_s}s, '
         f'stmt_bound=[{bounds.stmt_min_elapsed_s:g},{bounds.stmt_max_elapsed_s:g}]s, '
         f'discard_bound=[{bounds.discard_probe_min_elapsed_s:g},{bounds.discard_probe_max_elapsed_s:g}]s, '
+        f'held_ends_due=gates+{bounds.held_ends_due_after_gates_s:g}s, '
         f'held_ends_reachable={bounds.held_ends_reachable_below_tolerance})'
     )
     cleanup_suffix = f'; cleanup_errors={cleanup_errors}' if cleanup_errors else ''
@@ -1051,7 +1136,7 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
             f'same_handle_post=(send={post_repoint_same_handle_send_ok},done={post_repoint_task_completed},'
             f'exact={post_repoint_task_exact}) pre_ok=({pre_completed_task_preserved},'
             f'{pre_keyed_send_preserved},{pre_completed_workflow_preserved}) '
-            f'held={held_tasks_completed_count}/{L26_HELD_TASK_COUNT}(pause_gauge={held_ends_observed_during_pause}) '
+            f'held={held_tasks_completed_count}/{L26_HELD_TASK_COUNT} held_ends_in_pause={held_ends_label} '
             f'wf={inflight_wf_completed}({inflight_wf_completed_nodes}/{L26_WF_NODE_COUNT},'
             f'dup={inflight_wf_duplicate_node_runs}) '
             f'worker_gen={pre_worker_generation}->{post_worker_generation} '
@@ -1114,7 +1199,15 @@ async def test_l26_frozen_old_primary_failover(tier2_env: Tier2FaultEnv) -> None
             'pre_primary_timeline': pre_primary_timeline,
             'post_standby_timeline': post_standby_timeline,
             'actual_worker_outage_s': actual_worker_outage_s,
-            'held_ends_observed_during_pause': held_ends_observed_during_pause,
+            'gates_written_s': gates_written_s,
+            'held_ends_due_s': held_ends_due_s,
+            'held_ends_due_after_gates_s': bounds.held_ends_due_after_gates_s,
+            'held_ends_sample_before_s': bounds.held_ends_sample_before_s,
+            'held_ends_during_pause': held_ends_label,
+            'held_end_samples': len(held_end_samples),
+            'held_end_changes': _held_end_changes(held_end_samples),
+            'held_end_scrape_failures': held_end_scrape_failures,
+            'last_held_end_scrape_failure': last_held_end_scrape_failure,
             'pre_worker_generation': pre_worker_generation,
             'post_worker_generation': post_worker_generation,
             'pre_reaper_generation': pre_reaper_generation,

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
-from typing import Final
+from typing import Final, assert_never
 
 from faults.tier1.app.config import (
     CANCEL_GRACE_MS,
@@ -83,6 +84,10 @@ L26_STMT_UPPER_SLACK_S: Final = 2.0
 # Margin below P + CANCEL_GRACE separating a discarded connection (reconnect times out near P)
 # from a kept dead connection (statement hits P + cancel + CANCEL_GRACE >= P + 5 s).
 L26_DISCARD_PROBE_GRACE_MARGIN_S: Final = 1.5
+# Time from the end of the finalizing marker to the parent's read of the end (the read reserves
+# the end in the held ends), plus the gate poll and the returning-marker file write before the
+# marker: in-process steps; 2 s absorbs CPU contention on a 2-vCPU host.
+L26_HELD_END_REPORT_SLACK_S: Final = 2.0
 L26_HELD_TASK_COUNT: Final = 2
 L26_WF_NODE_COUNT: Final = 2
 L26_TOTAL_HELD_ENDS: Final = L26_HELD_TASK_COUNT + 1  # 2 held tasks + 1 workflow step_b end
@@ -1396,6 +1401,8 @@ class L26FrozenPrimaryBounds:
     regain_bound_s: float
     finalizing_marker_bound_s: float
     finalizing_marker_end_s: float
+    held_ends_due_after_gates_s: float
+    held_ends_sample_before_s: float
     held_ends_reachable_below_tolerance: bool
 
 
@@ -1409,11 +1416,23 @@ def derive_l26_frozen_primary_bounds(timing: ProfileTiming) -> L26FrozenPrimaryB
     probes (deadline + ``E``, then pre-repoint discard check near ``P``) finish comfortably
     inside the failover window.
 
-    On ``fast``, ``outage_tolerance`` (8 s) is at or below both ``FINALIZING_MARKER_BOUND``
-    (10 s) and ``regain_overhead`` (17 s), so held ends cannot reach the parent during the
-    pause within ``T`` (``held_ends_reachable_below_tolerance=False``). On ``default-bounds``,
-    ``nominal_outage_s`` (47.5 s) exceeds ``FINALIZING_MARKER_END`` (20 s) and stays below
-    ``T`` (60 s), so held ends are proven during the pause.
+    Held-end sample window, measured from the pause on the runner's monotonic clock:
+    - ``held_ends_due_after_gates_s`` = ``FINALIZING_MARKER_END`` (20 s: the longest finalizing
+      marker written through the core, ``FINALIZING_MARKER_BOUND`` plus the cancel request and
+      its grace, ``core/src/broker/child_writes.rs``) + ``L26_HELD_END_REPORT_SLACK_S``. A
+      ``SHARED_ASYNC`` body released by its gate writes the marker on the frozen primary; the
+      seat stops waiting for it at ``FINALIZING_MARKER_TIMEOUT_S`` (10 s, within the core
+      bound), the run reports its end, and the parent's read of the end reserves it in the
+      held ends. The gauge
+      ``horsies_finalize_held_ends`` is set in the same critical section as the reservation and
+      ``/metrics`` renders the registry at each scrape, so a scrape that starts at or after
+      ``gates_written + held_ends_due_after_gates_s`` reads every held end.
+    - ``held_ends_sample_before_s`` = ``target_worker_outage_s``: the worker and reaper proxies
+      move to the promoted standby at this time, after which the ends may be stored.
+
+    On ``fast``, the repoint (6 s) comes before the due time (22 s), so held ends cannot be
+    read during the pause within ``T`` (``held_ends_reachable_below_tolerance=False``). On
+    ``default-bounds``, due (22 s) < repoint (47.5 s) < ``T`` (60 s).
     """
     probe_pool_timeout_s = min(
         L26_PROBE_TIMEOUT_CAP_S,
@@ -1430,10 +1449,15 @@ def derive_l26_frozen_primary_bounds(timing: ProfileTiming) -> L26FrozenPrimaryB
         3,
     )
     outage = derive_l24_outage_window(timing)
+    held_ends_due_after_gates_s = round(
+        L26_FINALIZING_MARKER_END_S + L26_HELD_END_REPORT_SLACK_S,
+        3,
+    )
+    held_ends_sample_before_s = outage.nominal_outage_s
+    # A separable outage window keeps nominal_outage_s below T (derive_l24_outage_window).
     held_ends_reachable = (
         outage.tolerance_separable
-        and outage.nominal_outage_s > L26_FINALIZING_MARKER_END_S
-        and outage.outage_upper_bound_s > L26_FINALIZING_MARKER_END_S
+        and held_ends_due_after_gates_s < held_ends_sample_before_s
     )
     return L26FrozenPrimaryBounds(
         probe_pool_timeout_s=probe_pool_timeout_s,
@@ -1447,8 +1471,162 @@ def derive_l26_frozen_primary_bounds(timing: ProfileTiming) -> L26FrozenPrimaryB
         regain_bound_s=outage.regain_bound_s,
         finalizing_marker_bound_s=L26_FINALIZING_MARKER_BOUND_S,
         finalizing_marker_end_s=L26_FINALIZING_MARKER_END_S,
+        held_ends_due_after_gates_s=held_ends_due_after_gates_s,
+        held_ends_sample_before_s=held_ends_sample_before_s,
         held_ends_reachable_below_tolerance=held_ends_reachable,
     )
+
+
+def derive_l26_held_ends_due_s(
+    bounds: L26FrozenPrimaryBounds,
+    *,
+    gates_written_s: float,
+) -> float:
+    """Seconds after the pause from which every held end reads held, for a run whose gates were
+    written ``gates_written_s`` after the pause (``held_ends_due_after_gates_s`` later). Pure."""
+    return round(gates_written_s + bounds.held_ends_due_after_gates_s, 3)
+
+
+@dataclass(frozen=True, slots=True)
+class L26HeldEndsSample:
+    """One read of ``horsies_finalize_held_ends`` on the ``worker`` and on the ``reaper``
+    container, started ``started_s`` after the pause (runner monotonic clock).
+
+    Both containers run ``horsies worker`` on the row's queue, so either may claim a held run
+    and hold its end. A sample holds both reads; a failed read of either is no sample.
+    """
+
+    started_s: float
+    worker_held_ends: int
+    reaper_held_ends: int
+
+    @property
+    def total(self) -> int:
+        """The held ends of both containers."""
+        return self.worker_held_ends + self.reaper_held_ends
+
+
+@dataclass(frozen=True, slots=True)
+class L26HeldEndsGatesNotWritten:
+    """The run ended before the gates of the held runs were written: no end was due."""
+
+
+@dataclass(frozen=True, slots=True)
+class L26HeldEndsNotSampledAfterDue:
+    """No sample started between the due time and the repoint of the worker and reaper proxies."""
+
+    due_s: float
+    samples_before_due: int
+    failed_scrapes: int
+
+
+@dataclass(frozen=True, slots=True)
+class L26HeldEndsBelowExpected:
+    """The first sample after the due time that read fewer held ends than expected."""
+
+    sample: L26HeldEndsSample
+    expected: int
+    due_s: float
+
+
+@dataclass(frozen=True, slots=True)
+class L26HeldEndsHeldThroughPause:
+    """Every sample from the due time to the repoint read at least the expected held ends."""
+
+    first: L26HeldEndsSample
+    last: L26HeldEndsSample
+    samples_after_due: int
+    least_total: int
+    due_s: float
+
+
+L26HeldEndsDuringPause = (
+    L26HeldEndsGatesNotWritten
+    | L26HeldEndsNotSampledAfterDue
+    | L26HeldEndsBelowExpected
+    | L26HeldEndsHeldThroughPause
+)
+
+
+def summarize_l26_held_ends_during_pause(
+    samples: Sequence[L26HeldEndsSample],
+    *,
+    failed_scrapes: int,
+    due_s: float,
+    expected: int,
+) -> L26HeldEndsDuringPause:
+    """Fold the samples of the pause into one held-ends outcome. Pure.
+
+    ``samples`` are in time order, all taken before the repoint of the worker and reaper proxies.
+    Only samples that started at or after ``due_s`` count: before it, an end may still be in its
+    finalizing marker. Returns ``L26HeldEndsBelowExpected`` for the first counted sample below
+    ``expected``, ``L26HeldEndsNotSampledAfterDue`` when no sample counts, else
+    ``L26HeldEndsHeldThroughPause``.
+    """
+    after_due = tuple(sample for sample in samples if sample.started_s >= due_s)
+    if not after_due:
+        return L26HeldEndsNotSampledAfterDue(
+            due_s=due_s,
+            samples_before_due=len(samples),
+            failed_scrapes=failed_scrapes,
+        )
+    for sample in after_due:
+        if sample.total < expected:
+            return L26HeldEndsBelowExpected(sample=sample, expected=expected, due_s=due_s)
+    return L26HeldEndsHeldThroughPause(
+        first=after_due[0],
+        last=after_due[-1],
+        samples_after_due=len(after_due),
+        least_total=min(sample.total for sample in after_due),
+        due_s=due_s,
+    )
+
+
+def _describe_l26_held_end_sample(sample: L26HeldEndsSample) -> str:
+    return (
+        f'{sample.total}(worker={sample.worker_held_ends},reaper={sample.reaper_held_ends})'
+        f'@{sample.started_s:g}s'
+    )
+
+
+def describe_l26_held_ends_during_pause(evidence: L26HeldEndsDuringPause) -> str:
+    """One-line proof text of a held-ends outcome. Pure."""
+    match evidence:
+        case L26HeldEndsGatesNotWritten():
+            return 'gates_not_written'
+        case L26HeldEndsNotSampledAfterDue():
+            return (
+                f'not_sampled_after_due(due={evidence.due_s:g}s,'
+                f'before_due={evidence.samples_before_due},failed={evidence.failed_scrapes})'
+            )
+        case L26HeldEndsBelowExpected():
+            return (
+                f'below_expected({_describe_l26_held_end_sample(evidence.sample)}'
+                f'<{evidence.expected},due={evidence.due_s:g}s)'
+            )
+        case L26HeldEndsHeldThroughPause():
+            return (
+                f'held_through_pause(first={_describe_l26_held_end_sample(evidence.first)},'
+                f'last={_describe_l26_held_end_sample(evidence.last)},'
+                f'samples={evidence.samples_after_due},least={evidence.least_total},'
+                f'due={evidence.due_s:g}s)'
+            )
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def _l26_held_ends_proven(evidence: L26HeldEndsDuringPause) -> bool:
+    match evidence:
+        case L26HeldEndsHeldThroughPause():
+            return True
+        case L26HeldEndsBelowExpected():
+            return False
+        case L26HeldEndsNotSampledAfterDue():
+            return False
+        case L26HeldEndsGatesNotWritten():
+            return False
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1474,9 +1652,7 @@ class L26FrozenPrimaryObservation:
     pre_primary_timeline: int
     post_standby_timeline: int
     proxies_repointed_verified: bool
-    metrics_scraped_during_pause: bool
-    held_ends_observed_during_pause: int
-    expected_held_ends: int
+    held_ends_during_pause: L26HeldEndsDuringPause
     held_ends_reachable_below_tolerance: bool
     actual_worker_outage_s: float | None
     target_worker_outage_s: float
@@ -1533,7 +1709,10 @@ def decide_l26_frozen_primary_verdict(obs: L26FrozenPrimaryObservation) -> Tier2
       (``FROZEN_SOCKET_PROBE_SUCCEEDED``);
     - either frozen-primary probe returning earlier than ``P - 0.25 s`` without hanging
       (``FROZEN_SOCKET_NOT_PROVEN``);
-    - worker outage outside ``[outage_lower_bound_s, T)`` (``OUTAGE_WINDOW_NOT_IN_BOUNDS``).
+    - worker outage outside ``[outage_lower_bound_s, T)`` (``OUTAGE_WINDOW_NOT_IN_BOUNDS``);
+    - on a profile that can read held ends in the pause, no ``L26HeldEndsHeldThroughPause``
+      (worker + reaper held ends below the expected count, or no sample, between the due time
+      and the repoint) (``HELD_ENDS_NOT_PROVEN``).
 
     RED if Probe 1 hung past the safety timeout or outlived ``P + E + 2 s`` or returned a
     non-retryable/unrecognized error, if Probe 2 (sent before repoint on the same handle with
@@ -1594,9 +1773,8 @@ def decide_l26_frozen_primary_verdict(obs: L26FrozenPrimaryObservation) -> Tier2
             Verdict.INCONCLUSIVE,
             Tier2VerdictReason.PROXY_TRANSITION_NOT_PROVEN.value,
         )
-    if obs.held_ends_reachable_below_tolerance and (
-        not obs.metrics_scraped_during_pause
-        or obs.held_ends_observed_during_pause < obs.expected_held_ends
+    if obs.held_ends_reachable_below_tolerance and not _l26_held_ends_proven(
+        obs.held_ends_during_pause,
     ):
         return Tier2VerdictDecision(
             Verdict.INCONCLUSIVE,
@@ -1664,6 +1842,7 @@ def decide_l26_frozen_primary_verdict(obs: L26FrozenPrimaryObservation) -> Tier2
         f'same_handle_new_primary=(send={obs.post_repoint_same_handle_send_ok},'
         f'done={obs.post_repoint_task_completed},exact={obs.post_repoint_task_exact}), '
         f'held={obs.held_tasks_completed_count}/{obs.expected_held_tasks}, '
+        f'held_ends_in_pause={describe_l26_held_ends_during_pause(obs.held_ends_during_pause)}, '
         f'wf={obs.inflight_wf_completed}({obs.inflight_wf_completed_nodes}/{L26_WF_NODE_COUNT},'
         f'dup={obs.inflight_wf_duplicate_node_runs}), '
         f'worker_gen={obs.pre_worker_generation}->{obs.post_worker_generation}, '
