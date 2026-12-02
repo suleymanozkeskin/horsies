@@ -743,24 +743,63 @@ class L33Observation:
     held_task: TaskEnd | None
 
 
-def _l33_gate(obs: L33Observation) -> VerdictDecision | None:
-    """The verdicts that no claim of L33 decides: setup, harness, the hold,
+class L33Gate(str, Enum):
+    """A fact that no claim of L33 decides, which closes the gate before the claims."""
+
+    SETUP_FAILED = 'setup_failed'
+    HARNESS_ERROR = 'harness_error'
+    INSTALL_LOCK_HOLD_VIOLATED = 'install_lock_hold_violated'
+    SESSION_NOT_KILLED_IN_DRAIN = 'session_not_killed_in_drain'
+    REGAIN_BOUND_NOT_READ = 'regain_bound_not_read'
+
+
+@dataclass(frozen=True, slots=True)
+class L33GateClosed:
+    """The gate closed on ``gate``: its verdict and the sentence that names the cause."""
+
+    gate: L33Gate
+    verdict: Verdict
+    sentence: str
+
+
+@dataclass(frozen=True, slots=True)
+class L33GateOpen:
+    """The session was killed in the drain with the lock held, and the recorded regain bound was read."""
+
+
+class L33Exit79Reason(str, Enum):
+    """The reason of an ``L33-exit-79`` verdict after an open gate (``metrics.verdict_reason``).
+    A closed gate gives its ``L33Gate`` value."""
+
+    NO_EXIT_79 = 'no_exit_79'
+    EXIT_79_OUTSIDE_REGAIN_BOUND = 'exit_79_outside_regain_bound'
+    EXIT_79_WITHIN_REGAIN_BOUND = 'exit_79_within_regain_bound'
+    NOT_SUPERSEDED_AT_DRAIN_TIMEOUT = 'not_superseded_at_drain_timeout'
+    DRAIN_TIMEOUT_ENDS_DRAIN_BEFORE_REGAIN_BOUND = 'drain_timeout_ends_drain_before_regain_bound'
+
+
+def _l33_gate(obs: L33Observation) -> L33GateClosed | L33GateOpen:
+    """The facts that no claim of L33 decides: setup, harness, the hold,
     the kill in the drain with the lock held, the recorded regain bound."""
     if obs.setup_error is not None:
-        return _decision(Verdict.SETUP_FAILED, None, f'setup: {obs.setup_error}')
+        return L33GateClosed(L33Gate.SETUP_FAILED, Verdict.SETUP_FAILED, f'setup: {obs.setup_error}')
     if obs.post_fault_error is not None:
-        return _decision(Verdict.INCONCLUSIVE, None, f'harness: {obs.post_fault_error}')
+        return L33GateClosed(L33Gate.HARNESS_ERROR, Verdict.INCONCLUSIVE, f'harness: {obs.post_fault_error}')
     if obs.install_hold_violation is not None:
-        return _decision(Verdict.INCONCLUSIVE, None, f'install lock hold: {obs.install_hold_violation}')
-    if not obs.killed_during_drain or obs.kill_at is None or obs.draining_at_kill is not True:
-        return _decision(
+        return L33GateClosed(
+            L33Gate.INSTALL_LOCK_HOLD_VIOLATED,
             Verdict.INCONCLUSIVE,
-            None,
+            f'install lock hold: {obs.install_hold_violation}',
+        )
+    if not obs.killed_during_drain or obs.kill_at is None or obs.draining_at_kill is not True:
+        return L33GateClosed(
+            L33Gate.SESSION_NOT_KILLED_IN_DRAIN,
+            Verdict.INCONCLUSIVE,
             'session not killed in the drain (liveness row draining) with the lock held',
         )
     if obs.recorded_regain_bound_ms is None:
-        return _decision(Verdict.INCONCLUSIVE, None, 'recorded regain bound not read')
-    return None
+        return L33GateClosed(L33Gate.REGAIN_BOUND_NOT_READ, Verdict.INCONCLUSIVE, 'recorded regain bound not read')
+    return L33GateOpen()
 
 
 def _l33_proof(obs: L33Observation, span_s: float) -> str:
@@ -781,9 +820,11 @@ def decide_l33_owner_gone_wait_verdict(obs: L33Observation) -> VerdictDecision:
     the advance wait or came earlier than the owner-gone span after the kill
     or later than the span plus the observation slack, or the held task did
     not end ``WORKER_CRASHED`` once. Pure."""
-    gate = _l33_gate(obs)
-    if gate is not None:
-        return gate
+    match _l33_gate(obs):
+        case L33GateClosed(verdict=verdict, sentence=sentence):
+            return _decision(verdict, None, sentence)
+        case L33GateOpen():
+            pass
     assert obs.kill_at is not None and obs.recorded_regain_bound_ms is not None
     span_s = obs.recorded_regain_bound_ms / 1_000.0 + obs.owner_gone_margin_s
     proof = _l33_proof(obs, span_s)
@@ -807,29 +848,32 @@ def decide_l33_exit_79_verdict(obs: L33Observation) -> VerdictDecision:
     """L33-exit-79 (``default-bounds``). RED when the worker did not exit 79
     within its regain bound after the kill. On a profile whose drain timeout
     ends the drain before the regain bound, INCONCLUSIVE when it ends 82 (exit
-    79 cannot happen there), RED otherwise. Pure."""
-    gate = _l33_gate(obs)
-    if gate is not None:
-        return gate
+    79 cannot happen there), RED otherwise. The reason is a code
+    (``L33Gate`` or ``L33Exit79Reason`` value) that the fault judge reads. Pure."""
+    match _l33_gate(obs):
+        case L33GateClosed(gate=gate, verdict=verdict):
+            return _decision(verdict, None, gate.value)
+        case L33GateOpen():
+            pass
     assert obs.kill_at is not None and obs.recorded_regain_bound_ms is not None
     proof = _l33_proof(obs, obs.recorded_regain_bound_ms / 1_000.0 + obs.owner_gone_margin_s)
     match obs.expected_exit:
         case DrainLossExit.LIVENESS_LOST:
             if obs.older_exit_code != LIVENESS_LOCK_LOST_EXIT_CODE or obs.older_exited_at is None:
-                return _decision(Verdict.RED, proof, 'older worker did not exit 79')
+                return _decision(Verdict.RED, proof, L33Exit79Reason.NO_EXIT_79.value)
             since_kill = obs.older_exited_at - obs.kill_at
             lower = obs.regain_bound_s - obs.probe_interval_s - obs.exit_margin_s
             upper = obs.regain_bound_s + obs.exit_margin_s
             if not lower <= since_kill <= upper:
-                return _decision(Verdict.RED, proof, 'exit 79 outside the regain bound')
-            return _decision(Verdict.GREEN, proof, 'exit 79 within RB after the session loss in the drain')
+                return _decision(Verdict.RED, proof, L33Exit79Reason.EXIT_79_OUTSIDE_REGAIN_BOUND.value)
+            return _decision(Verdict.GREEN, proof, L33Exit79Reason.EXIT_79_WITHIN_REGAIN_BOUND.value)
         case DrainLossExit.DRAIN_ENDS_FIRST:
             if obs.older_exit_code != SUPERSEDED_EXIT_CODE:
-                return _decision(Verdict.RED, proof, 'older worker did not end superseded at its drain timeout')
+                return _decision(Verdict.RED, proof, L33Exit79Reason.NOT_SUPERSEDED_AT_DRAIN_TIMEOUT.value)
             return _decision(
                 Verdict.INCONCLUSIVE,
                 proof,
-                'drain timeout ends the drain before the regain bound; exit 79 not reachable on this profile',
+                L33Exit79Reason.DRAIN_TIMEOUT_ENDS_DRAIN_BEFORE_REGAIN_BOUND.value,
             )
         case _ as unreachable:
             assert_never(unreachable)

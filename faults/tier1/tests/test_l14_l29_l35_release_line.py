@@ -1917,10 +1917,11 @@ async def test_l33_older_worker_loses_its_session_in_the_drain(fault_env: FaultE
         precondition=precondition, decision=decide_l33_owner_gone_wait_verdict(obs), started=started,
         cleanup_errors=cleanup_errors, metrics=metrics,
     )
+    exit_79_decision = decide_l33_exit_79_verdict(obs)
     exit_79 = _record(
         fault_env, row='L33-exit-79', fault=fault, invariant=invariants['L33-exit-79'],
-        precondition=precondition, decision=decide_l33_exit_79_verdict(obs), started=started,
-        cleanup_errors=cleanup_errors, metrics=metrics,
+        precondition=precondition, decision=exit_79_decision, started=started,
+        cleanup_errors=cleanup_errors, metrics={**metrics, 'verdict_reason': exit_79_decision.reason},
     )
     _finish(
         fault_env,

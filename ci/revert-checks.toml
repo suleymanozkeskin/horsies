@@ -435,3 +435,106 @@ replace = '        Ok(adj) if adj > CHILD_OOM_SCORE_ADJ => {'
 command = 'cargo test -p horsies-core --lib -- worker::executor::supervisor::spawner::oom_score::tests::a_worker_value_above_the_limit_weakens_the_children --exact'
 expect = "fail"
 timeout_minutes = 45
+
+
+# The fault judge: a fast INCONCLUSIVE passes only with a verdict reason that the
+# default-bounds row declares; AMBER passes only on a row that allows it, with its
+# limit (fault/judge-tightened).
+
+[[check]]
+id = "fault-judge-inconclusive-needs-declared-reason"
+file = ".github/scripts/group_verify.py"
+find = '                case ReasonRecorded(reason=text) if text in declared:'
+replace = '                case ReasonRecorded():'
+command = '''uvx --with pyyaml pytest .github/scripts/test_group_verify.py -q -k 'test_the_judge_gives_one_outcome_per_verdict or test_the_fault_judge_command_exits_by_the_judgement' '''
+expect = "fail"
+timeout_minutes = 10
+
+
+[[check]]
+id = "fault-judge-amber-needs-the-row-allowance"
+file = ".github/scripts/group_verify.py"
+find = '''        case AmberRefused():
+            return RowOutcome.AMBER_NOT_ALLOWED'''
+replace = '''        case AmberRefused():
+            return RowOutcome.AMBER'''
+command = '''uvx --with pyyaml pytest .github/scripts/test_group_verify.py -q -k 'test_the_judge_gives_one_outcome_per_verdict or test_the_judge_names_the_reason_and_the_limit_it_fails' '''
+expect = "fail"
+timeout_minutes = 10
+
+
+[[check]]
+id = "fault-judge-amber-cites-the-allowed-limit"
+file = ".github/scripts/group_verify.py"
+find = '                case DocLimitCited(doc_limit_ref=doc_limit_ref) if doc_limit_ref == allowed:'
+replace = '                case DocLimitCited():'
+command = '''uvx --with pyyaml pytest .github/scripts/test_group_verify.py -q -k 'test_the_judge_gives_one_outcome_per_verdict or test_the_fault_judge_command_exits_by_the_judgement' '''
+expect = "fail"
+timeout_minutes = 10
+
+
+[[check]]
+id = "fault-plan-default-bounds-row-needs-reasons"
+file = ".github/scripts/group_verify.py"
+find = '''        if requires_default_bounds:
+            return Err('''
+replace = '''        if False:
+            return Err('''
+command = '''uvx --with pyyaml pytest .github/scripts/test_group_verify.py -q -k 'test_fault_plan_refuses_a_malformed_judge_policy' '''
+expect = "fail"
+timeout_minutes = 10
+
+
+[[check]]
+id = "fault-manifest-default-bounds-row-needs-reasons"
+file = "faults/runner/manifest.py"
+find = '''        if declares:
+            return Err('''
+replace = '''        if False:
+            return Err('''
+command = '''PYTHONPATH="$PWD" uvx pytest faults/tests_unit/test_fault_runner.py -q -k 'test_manifest_schema_rejects_a_malformed_judge_policy' '''
+expect = "fail"
+timeout_minutes = 10
+
+
+# The verdict reasons that the fault judge reads, and the long L1-refuse sub-case
+# scaled per profile (fault/judge-tightened).
+
+[[check]]
+id = "l1-row-reason-operational-first"
+file = "faults/tier1/harness/verdicts.py"
+find = '    return (operational or reasons)[0]'
+replace = '    return reasons[0]'
+command = '''PYTHONPATH="$PWD" uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier1/tests_unit/test_rubric_and_invariants.py -q -k 'test_l01_verdict_reasons' '''
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "l22-row-reason-operational-first"
+file = "faults/tier1/harness/verdicts.py"
+find = '            reason=(operational or reasons)[0].value,'
+replace = '            reason=reasons[0].value,'
+command = '''PYTHONPATH="$PWD" uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier1/tests_unit/test_rubric_and_invariants.py -q -k 'test_l22_verdict_reasons' '''
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "l33-exit-79-profile-limit-reason-code"
+file = "faults/tier1/harness/release_line_verdicts.py"
+find = '                L33Exit79Reason.DRAIN_TIMEOUT_ENDS_DRAIN_BEFORE_REGAIN_BOUND.value,'
+replace = "                'drain timeout ends the drain before the regain bound',"
+command = '''PYTHONPATH="$PWD" uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier1/tests_unit/test_release_line_rows.py -q -k 'test_l33_exit_79_verdict_paths' '''
+expect = "fail"
+timeout_minutes = 45
+
+
+[[check]]
+id = "l1-refuse-long-outage-per-profile"
+file = "faults/tier1/tests/test_l01_db_outage_at_finalize.py"
+find = '        timing.outage_tolerance_s - OUTAGE_TOLERANCE_MARGIN_S - REFUSE_LONG_TOLERANCE_HEADROOM_S,'
+replace = '        REFUSE_LONG_CALIBRATED_OUTAGE_S,'
+command = '''PYTHONPATH="$PWD" uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier1/tests_unit/test_rubric_and_invariants.py -q -k 'test_l01_refuse_long_outage_is_scaled_per_profile_and_proves_on_fast' '''
+expect = "fail"
+timeout_minutes = 45

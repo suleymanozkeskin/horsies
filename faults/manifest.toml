@@ -147,12 +147,9 @@ guarantee = "task-end-survives-outage"
 client = "python"
 runner = "harness-row"
 id = "L1-refuse"
-# Requires default-bounds: the 30 s sub-case outlasts the fast outage tolerance
-# (8 s) and fail-closed window (25 s), so on fast the worker fails closed
-# and the row can only be INCONCLUSIVE.
-requires = ["docker-toxiproxy", "profile=default-bounds"]
+requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Active DB refusal at ISOLATED finalize (2s control below old 3.5s span; 5s and 30s prove survival inside 60s tolerance); calibrated under default-bounds"
+note = "Active DB refusal at ISOLATED finalize (2s control below old 3.5s span; 5s and a long refusal prove survival inside the declared tolerance: 30s of 60s on default-bounds, 6s of 8s on fast); calibrated under default-bounds"
 
 [[entry]]
 cell = "task-end-survives-outage/modes"
@@ -170,10 +167,11 @@ guarantee = "task-end-survives-outage"
 client = "python"
 runner = "harness-row"
 id = "L1-blackhole"
-# Requires default-bounds: the 30 s sub-case outlasts the fast outage tolerance
-# (8 s) and fail-closed window (25 s), so on fast the worker fails closed
-# and the row can only be INCONCLUSIVE.
+# Requires default-bounds: the 30 s sub-case (20 s child finalizing marker
+# bound + 10 s held end) outlasts the fast outage tolerance (8 s); on fast
+# the row is INCONCLUSIVE with this verdict reason.
 requires = ["docker-toxiproxy", "profile=default-bounds"]
+fast_inconclusive_reasons = ["outage_exceeds_profile_tolerance"]
 kind = "ROW"
 note = "Silent network blackhole (30s = 20s child finalizing marker bound + 10s parent held-end window) at ISOLATED finalize; calibrated under default-bounds"
 
@@ -183,10 +181,11 @@ guarantee = "task-end-survives-outage"
 client = "python"
 runner = "harness-row"
 id = "L1-pause"
-# Requires default-bounds: the 30 s sub-case outlasts the fast outage tolerance
-# (8 s) and fail-closed window (25 s), so on fast the worker fails closed
-# and the row can only be INCONCLUSIVE.
+# Requires default-bounds: the 30 s sub-case (20 s child finalizing marker
+# bound + 10 s held end) outlasts the fast outage tolerance (8 s); on fast
+# the row is INCONCLUSIVE with this verdict reason.
 requires = ["docker-toxiproxy", "profile=default-bounds"]
+fast_inconclusive_reasons = ["outage_exceeds_profile_tolerance"]
 kind = "ROW"
 note = "Frozen PostgreSQL server via docker pause (30s = 20s child finalizing marker bound + 10s parent held-end window; worker connects through Toxiproxy in this stack) at ISOLATED finalize; proves finalize survival only (statement-deadline check is separate); calibrated under default-bounds"
 
@@ -247,6 +246,9 @@ client = "python"
 runner = "harness-row"
 id = "L2"
 requires = ["docker-toxiproxy"]
+# AMBER passes: the documented limit of a process death in its finalize.
+amber_allowed = true
+doc_limit_ref = "website/src/content/docs/workers/heartbeats-recovery.md#what-a-process-death-loses"
 kind = "ROW"
 
 [[entry]]
@@ -256,6 +258,9 @@ client = "rust"
 runner = "harness-row"
 id = "L37-rust-L2"
 requires = ["docker-toxiproxy"]
+# AMBER passes: the documented limit of a process death in its finalize.
+amber_allowed = true
+doc_limit_ref = "website/src/content/docs/workers/heartbeats-recovery.md#what-a-process-death-loses"
 kind = "ROW"
 
 [[entry]]
@@ -265,6 +270,9 @@ client = "typescript"
 runner = "harness-row"
 id = "L37-ts-L2"
 requires = ["docker-toxiproxy"]
+# AMBER passes: the documented limit of a process death in its finalize.
+amber_allowed = true
+doc_limit_ref = "website/src/content/docs/workers/heartbeats-recovery.md#what-a-process-death-loses"
 kind = "ROW"
 
 [[entry]]
@@ -708,9 +716,10 @@ client = "python"
 runner = "harness-row"
 id = "L7"
 # Requires default-bounds: on fast W - I = 24 s <= RB = 25 s, so the exit 79
-# of the regain bound cannot be told from the fail-closed exit and the row
-# can only be INCONCLUSIVE.
+# of the regain bound cannot be told from the fail-closed exit; a passing
+# run on fast is INCONCLUSIVE with this verdict reason.
 requires = ["docker-toxiproxy", "profile=default-bounds"]
+fast_inconclusive_reasons = ["profile_does_not_isolate_exit_79"]
 kind = "ROW"
 note = "Shared L7 row verdict (single row covers both blackhole and frozen_server sub-cases; any failing sub-case colors all L7 cells): blackhole past regain bound on default-bounds (W=fail_closed_window=150s, I=runner_heartbeat=30s, RB=regain_bound=95s; observed exit 79 within derived RB, child killed in bounds, zero overlap; fast can never be GREEN and reports INCONCLUSIVE when passing because W=25s, I=1s, RB=25s give W-I=24s <= RB=25s)"
 
@@ -720,10 +729,7 @@ guarantee = "no-overlapping-attempts"
 client = "python"
 runner = "harness-row"
 id = "L17"
-# Requires default-bounds: the cell claims the lock past the default-bounds
-# fail-closed window (W = 150 s); the fast lock is the suite cell
-# worker-fails-closed/lock-fast.
-requires = ["docker-toxiproxy", "profile=default-bounds"]
+requires = ["docker-toxiproxy"]
 kind = "ROW (CALIBRATION)"
 
 [[entry]]
@@ -978,9 +984,10 @@ runner = "harness-row"
 id = "L44-silent-peer"
 # Requires default-bounds: the claim compares recovery with server
 # keepalives on and off; on fast the owner-gone span (40 s) ends recovery
-# first, so the comparison is not exercised and the row can only be
-# INCONCLUSIVE.
+# first, so the comparison is not exercised; a passing run on fast is
+# INCONCLUSIVE with this verdict reason.
 requires = ["docker-toxiproxy", "profile=default-bounds"]
+fast_inconclusive_reasons = ["profile_cannot_compare_keepalive_recovery"]
 kind = "ROW"
 note = "Direct worker docker network disconnect; server keepalive off (4.5-5.5 min stale fallback) vs on (earlier lock release and recovery)"
 
@@ -1013,9 +1020,10 @@ client = "python"
 runner = "harness-row"
 id = "L7"
 # Requires default-bounds: on fast W - I = 24 s <= RB = 25 s, so the exit 79
-# of the regain bound cannot be told from the fail-closed exit and the row
-# can only be INCONCLUSIVE.
+# of the regain bound cannot be told from the fail-closed exit; a passing
+# run on fast is INCONCLUSIVE with this verdict reason.
 requires = ["docker-toxiproxy", "profile=default-bounds"]
+fast_inconclusive_reasons = ["profile_does_not_isolate_exit_79"]
 kind = "ROW (CALIBRATION)"
 note = "Shared L7 row verdict (single row covers both blackhole and frozen_server sub-cases; any failing sub-case colors all L7 cells): blackhole past regain bound on default-bounds (W=fail_closed_window=150s, I=runner_heartbeat=30s, RB=regain_bound=95s; observed exit 79 within derived RB=95s, child killed in bounds, zero overlap; fast can never be GREEN and reports INCONCLUSIVE when passing because W=25s, I=1s, RB=25s give W-I=24s <= RB=25s)"
 
@@ -1025,10 +1033,7 @@ guarantee = "worker-fails-closed"
 client = "python"
 runner = "harness-row"
 id = "L17"
-# Requires default-bounds: the cell claims the lock past the default-bounds
-# fail-closed window (W = 150 s); the fast lock is the suite cell
-# worker-fails-closed/lock-fast.
-requires = ["docker-toxiproxy", "profile=default-bounds"]
+requires = ["docker-toxiproxy"]
 kind = "ROW (CALIBRATION)"
 
 [[entry]]
@@ -1048,9 +1053,10 @@ client = "python"
 runner = "harness-row"
 id = "L7"
 # Requires default-bounds: on fast W - I = 24 s <= RB = 25 s, so the exit 79
-# of the regain bound cannot be told from the fail-closed exit and the row
-# can only be INCONCLUSIVE.
+# of the regain bound cannot be told from the fail-closed exit; a passing
+# run on fast is INCONCLUSIVE with this verdict reason.
 requires = ["docker-toxiproxy", "profile=default-bounds"]
+fast_inconclusive_reasons = ["profile_does_not_isolate_exit_79"]
 kind = "ROW"
 note = "Shared L7 row verdict (single row covers both blackhole and frozen_server sub-cases; any failing sub-case colors all L7 cells): docker pause postgres past regain bound on default-bounds (W=fail_closed_window=150s, I=runner_heartbeat=30s, RB=regain_bound=95s; observed exit 79 within derived RB=95s, before W=150s; states the observed exit without claiming exit-code precedence if both RB and W breach; fast can never be GREEN and reports INCONCLUSIVE when passing because W=25s, I=1s, RB=25s give W-I=24s <= RB=25s); proves child killed in bounds, idle reaper survives, and recovery completes with zero overlap"
 
@@ -1091,9 +1097,10 @@ client = "python"
 runner = "harness-row"
 id = "L22"
 # Requires default-bounds: the claim needs O < fault < T; on fast
-# T = 8 s <= O = 17 s, so no fault length fits and the row can only be
-# INCONCLUSIVE.
+# T = 8 s <= O = 17 s, so no fault length fits; a passing run on fast is
+# INCONCLUSIVE with this verdict reason.
 requires = ["docker-toxiproxy", "profile=default-bounds"]
+fast_inconclusive_reasons = ["profile_cannot_separate_tolerance_from_overhead"]
 kind = "ROW"
 note = "ACCESS EXCLUSIVE lock on horsies_tasks and docker pause postgres with O < fault < T (< RB) (calibrated at default-bounds 45s vs O=35s, T=60s, RB=95s; fast T=8s <= O=17s reports INCONCLUSIVE when passing and RED on real defects): no fail-closed stop, beats cancel within [I-0.25s, I+E] and resume after fault"
 
@@ -1185,8 +1192,11 @@ guarantee = "owner-gone-rule"
 client = "python"
 runner = "harness-row"
 id = "L24-owner-gone"
-# Requires default-bounds: the claim needs O < outage < T; on fast T = 8 s <= O = 17 s, so no outage length fits and the row can only be INCONCLUSIVE.
+# Requires default-bounds: the claim needs O < outage < T; on fast
+# T = 8 s <= O = 17 s, so no outage length fits; a healthy run on fast is
+# INCONCLUSIVE with this verdict reason.
 requires = ["docker-tier2", "profile=default-bounds"]
+fast_inconclusive_reasons = ["profile_cannot_separate_tolerance_from_overhead"]
 kind = "ROW"
 note = "Linux Docker host (Docker socket); sync PG16 failover below tolerance with reaper repointed first: proves public.horsies_unheld_worker_owners call delta >= 1 while worker is cut, zero OWNER_GONE recovery, and worker regain with newer generation on default-bounds (O=35s < outage < T=60s; fast reports INCONCLUSIVE when healthy because T=8s <= O=17s)"
 
@@ -1207,9 +1217,10 @@ client = "python"
 runner = "harness-row"
 id = "L33-exit-79"
 # Requires default-bounds: on fast the drain timeout (10 s) ends the drain
-# before the regain bound (25 s), so the worker ends 82 at its drain timeout,
-# exit 79 cannot happen, and the row can only be INCONCLUSIVE.
+# before the regain bound (25 s), so the worker ends 82 at its drain timeout
+# and exit 79 cannot happen; the row is INCONCLUSIVE with this verdict reason.
 requires = ["docker-toxiproxy", "profile=default-bounds"]
+fast_inconclusive_reasons = ["drain_timeout_ends_drain_before_regain_bound"]
 kind = "ROW"
 note = "The run of L33-owner-gone-wait: the worker whose lock session was terminated in its drain exits 79 within its regain bound after the kill"
 
@@ -3204,8 +3215,11 @@ guarantee = "liveness-after-failover"
 client = "python"
 runner = "harness-row"
 id = "L24-regain"
-# Requires default-bounds: the claim needs O < outage < T; on fast T = 8 s <= O = 17 s, so no outage length fits and the row can only be INCONCLUSIVE.
+# Requires default-bounds: the claim needs O < outage < T; on fast
+# T = 8 s <= O = 17 s, so no outage length fits; a healthy run on fast is
+# INCONCLUSIVE with this verdict reason.
 requires = ["docker-tier2", "profile=default-bounds"]
+fast_inconclusive_reasons = ["profile_cannot_separate_tolerance_from_overhead"]
 kind = "ROW"
 note = "Linux Docker host (Docker socket); sync PG16 failover below tolerance: proves worker and reaper survive with 0 restarts and regain liveness locks with strictly newer generations within derived RB on default-bounds (O=35s < outage < T=60s; fast reports INCONCLUSIVE when healthy because T=8s <= O=17s)"
 

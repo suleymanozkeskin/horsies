@@ -6,9 +6,11 @@ under ``task-end-survives-outage`` so no cell colors another:
 
 - ``L1-refuse`` (``task-end-survives-outage/refuse``): Toxiproxy ``enabled=False`` on
   ``worker-pg`` and ``worker-session-pg`` for ``ISOLATED`` tasks across 2s (control below
-  the old 3.5s retry span), 5s, and 30s (proving survival past the old 3.5s span inside
-  the 60s declared tolerance); proves both ``fault_worker`` and ``fault_worker_session``
-  backends connected before outage, dropped to 0 after disable, and still 0 before restore.
+  the old 3.5s retry span), 5s, and a long refusal (``refuse_long_outage_s``: 30s inside
+  the 60s declared tolerance on ``default-bounds``, 6s inside the 8s tolerance on ``fast``)
+  proving survival past the old 3.5s span; proves both ``fault_worker`` and
+  ``fault_worker_session`` backends connected before outage, dropped to 0 after disable,
+  and still 0 before restore.
 - ``L1-blackhole`` (``task-end-survives-outage/blackhole``): Toxiproxy ``timeout=0`` silent
   packet drop on ``worker-pg`` and ``worker-session-pg`` for ``ISOLATED`` (30s = 20s child
   ``FINALIZING_MARKER_END`` + 10s parent held-end window); proves both ``fault_worker`` and
@@ -156,6 +158,15 @@ OUTAGE_POLL_INTERVAL_S: Final = 0.25
 OUTAGE_EFFECTIVE_TOLERANCE_S: Final = 0.25
 OUTAGE_NOMINAL_OVERFLOW_MAX_S: Final = 5.0
 OUTAGE_TOLERANCE_MARGIN_S: Final = 1.0
+# The long refuse sub-case: its calibrated outage on default-bounds, shortened on a profile
+# whose declared tolerance cannot hold it with OUTAGE_TOLERANCE_MARGIN_S (the verdict margin)
+# and REFUSE_LONG_TOLERANCE_HEADROOM_S.
+REFUSE_LONG_CALIBRATED_OUTAGE_S: Final = 30.0
+# Covers the refusal before the task's return marker and the overshoot of the outage poll
+# past its deadline, which the worker sees as outage on top of the sub-case outage.
+REFUSE_LONG_TOLERANCE_HEADROOM_S: Final = 1.0
+REFUSE_CONTROL_OUTAGE_S: Final = 2.0
+REFUSE_PAST_OLD_SPAN_OUTAGE_S: Final = 5.0
 DB_CLOCK_SKEW_S: Final = 0.5
 DB_FLUSH_MARGIN_S: Final = 5.0
 METRICS_SCRAPE_TIMEOUT_S: Final = 1.0
@@ -280,11 +291,34 @@ class _CollectedTaskOutcomes:
     never_terminal_statuses: dict[str, str]
 
 
-L1_REFUSE_SUBCASES: Final[tuple[L1SubcaseSpec, ...]] = (
-    L1SubcaseSpec('refuse_2s', L1FaultMode.REFUSE, TaskExecutionKind.ISOLATED, 2.0),
-    L1SubcaseSpec('refuse_5s', L1FaultMode.REFUSE, TaskExecutionKind.ISOLATED, 5.0),
-    L1SubcaseSpec('refuse_30s', L1FaultMode.REFUSE, TaskExecutionKind.ISOLATED, 30.0),
-)
+def refuse_long_outage_s(timing: ProfileTiming) -> float:
+    """The outage of the long refuse sub-case on ``timing``: the calibrated 30 s, or the
+    declared tolerance less the verdict margin and the headroom when that is shorter. Pure."""
+    return min(
+        REFUSE_LONG_CALIBRATED_OUTAGE_S,
+        timing.outage_tolerance_s - OUTAGE_TOLERANCE_MARGIN_S - REFUSE_LONG_TOLERANCE_HEADROOM_S,
+    )
+
+
+def l1_refuse_subcases(timing: ProfileTiming) -> tuple[L1SubcaseSpec, ...]:
+    """The ``L1-refuse`` sub-cases on ``timing``: the 2 s control, 5 s, and the long refusal. Pure."""
+    long_s = refuse_long_outage_s(timing)
+    return (
+        L1SubcaseSpec(
+            f'refuse_{REFUSE_CONTROL_OUTAGE_S:g}s',
+            L1FaultMode.REFUSE,
+            TaskExecutionKind.ISOLATED,
+            REFUSE_CONTROL_OUTAGE_S,
+        ),
+        L1SubcaseSpec(
+            f'refuse_{REFUSE_PAST_OLD_SPAN_OUTAGE_S:g}s',
+            L1FaultMode.REFUSE,
+            TaskExecutionKind.ISOLATED,
+            REFUSE_PAST_OLD_SPAN_OUTAGE_S,
+        ),
+        L1SubcaseSpec(f'refuse_{long_s:g}s', L1FaultMode.REFUSE, TaskExecutionKind.ISOLATED, long_s),
+    )
+
 
 L1_BLACKHOLE_SUBCASES: Final[tuple[L1SubcaseSpec, ...]] = (
     L1SubcaseSpec('blackhole_30s', L1FaultMode.BLACKHOLE, TaskExecutionKind.ISOLATED, SILENT_OUTAGE_S),
@@ -335,12 +369,6 @@ L1_MODES_SUBCASES: Final[tuple[L1SubcaseSpec, ...]] = (
     ),
 )
 
-L1_SUBCASES: Final[tuple[L1SubcaseSpec, ...]] = (
-    *L1_REFUSE_SUBCASES,
-    *L1_BLACKHOLE_SUBCASES,
-    *L1_PAUSE_SUBCASES,
-    *L1_MODES_SUBCASES,
-)
 
 
 def _db_flush_upper_bound_s(env: FaultEnv, *, fault_mode: L1FaultMode) -> float:
@@ -1384,15 +1412,17 @@ async def _execute_l1_row(
         cleanup_errors=cleanup_errors,
     )
 
-    subcase_verdicts = {
+    subcase_decisions = {
         obs.case_id: _evaluate_l01_subcase(
             obs,
             is_default_bounds=is_default_bounds,
             fail_closed_window_s=timing.fail_closed_window_s,
             outage_tolerance_s=outage_tolerance_s,
-        )[0].value
+        )
         for obs in sub_obs
     }
+    subcase_verdicts = {case_id: d.verdict.value for case_id, d in subcase_decisions.items()}
+    subcase_reasons = {case_id: d.reason.value for case_id, d in subcase_decisions.items()}
     decision = decide_l01_verdict(
         L1Observation(
             is_default_bounds=is_default_bounds,
@@ -1427,11 +1457,13 @@ async def _execute_l1_row(
         doc_limit_ref=decision.doc_limit_ref,
         metrics={
             'profile': timing.name,
+            'verdict_reason': decision.reason,
             'outage_tolerance_s': outage_tolerance_s,
             'fail_closed_window_s': timing.fail_closed_window_s,
             'old_retry_span_s': OLD_RETRY_SPAN_S,
             'fast_fail_closed_confounded': not is_default_bounds,
             'subcase_verdicts': subcase_verdicts,
+            'subcase_reasons': subcase_reasons,
             'cleanup_errors': cleanup_errors,
             'cases': cases,
         },
@@ -1447,17 +1479,20 @@ async def _execute_l1_row(
 @pytest.mark.fault_row('L1-refuse')
 @pytest.mark.asyncio(loop_scope='session')
 async def test_l01_refuse_at_finalize(fault_env: FaultEnv) -> None:
-    """Fault Row L1-refuse (task-end-survives-outage/refuse): 2s control, 5s, and 30s refuse."""
+    """Fault Row L1-refuse (task-end-survives-outage/refuse): 2s control, 5s, and the long refusal."""
+    timing = fault_env.timing
+    long_s = refuse_long_outage_s(timing)
     await _execute_l1_row(
         fault_env,
         row_id='L1-refuse',
-        specs=L1_REFUSE_SUBCASES,
+        specs=l1_refuse_subcases(timing),
         fault_label=(
             'Active DB connection refusal (Toxiproxy enabled=False) at ISOLATED finalize '
-            '(2s control below old 3.5s span; 5s and 30s past old span inside 60s tolerance)'
+            f'(2s control below old 3.5s span; 5s and {long_s:g}s past old span inside '
+            f'{timing.outage_tolerance_s:g}s tolerance)'
         ),
         invariant_label=(
-            'ISOLATED task results match expected values and survive 2s, 5s, and 30s DB refusal '
+            f'ISOLATED task results match expected values and survive 2s, 5s, and {long_s:g}s DB refusal '
             'within outage tolerance with zero worker restarts, 1 attempt per task, and 1 terminal history row'
         ),
     )

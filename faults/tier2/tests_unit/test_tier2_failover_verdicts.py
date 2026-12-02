@@ -1324,7 +1324,13 @@ def test_tier2_compose_workflow_manifest_and_readme_contracts() -> None:
                     'L25-no-loss',
                     'L25-past-bound',
                 }
-                assert set(entry.default_bounds_rows) == {'L24-owner-gone', 'L24-regain'}
+                profile_limit = gv_mod.DefaultBoundsOnly(
+                    frozenset({Tier2VerdictReason.PROFILE_CANNOT_SEPARATE_TOLERANCE_FROM_OVERHEAD.value}),
+                )
+                assert entry.row_judges == {
+                    'L24-regain': gv_mod.RowJudgePolicy(profile_limit, gv_mod.AmberRefused()),
+                    'L24-owner-gone': gv_mod.RowJudgePolicy(profile_limit, gv_mod.AmberRefused()),
+                }
         finally:
             sys.modules.pop(mod_name, None)
 
@@ -1368,3 +1374,16 @@ def test_tier2_compose_workflow_manifest_and_readme_contracts() -> None:
     assert 'read_sync_replication_snapshot' not in readme_text
     assert 'replacement worker resumes cleanly' not in readme_text
     assert 'fresh `reaper`' not in readme_text
+
+
+def test_l24_default_bounds_rows_declare_the_profile_limit_reason_of_their_verdicts() -> None:
+    import tomllib
+
+    document = tomllib.loads((REPO_ROOT / 'faults' / 'manifest.toml').read_text(encoding='utf-8'))
+    declared = {
+        entry['id']: entry.get('fast_inconclusive_reasons')
+        for entry in document['entry']
+        if entry['id'] in ('L24-regain', 'L24-owner-gone')
+    }
+    profile_limit = Tier2VerdictReason.PROFILE_CANNOT_SEPARATE_TOLERANCE_FROM_OVERHEAD.value
+    assert declared == {'L24-regain': [profile_limit], 'L24-owner-gone': [profile_limit]}

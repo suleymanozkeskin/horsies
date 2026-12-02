@@ -43,6 +43,8 @@ from faults.tier1.harness.release_line_verdicts import (
     L31Observation,
     L32MigratingObservation,
     L32WaitObservation,
+    L33Exit79Reason,
+    L33Gate,
     L33Observation,
     L34Observation,
     L35Kind,
@@ -878,23 +880,59 @@ def test_l33_owner_gone_wait_verdict_paths(changes: dict[str, object], verdict: 
     assert decide_l33_owner_gone_wait_verdict(_l33(**changes)).verdict is verdict
 
 
+_L33_GATE_REASONS: list[L33Gate] = [
+    L33Gate.SETUP_FAILED,
+    L33Gate.HARNESS_ERROR,
+    L33Gate.INSTALL_LOCK_HOLD_VIOLATED,
+    L33Gate.SESSION_NOT_KILLED_IN_DRAIN,
+    L33Gate.SESSION_NOT_KILLED_IN_DRAIN,
+    L33Gate.SESSION_NOT_KILLED_IN_DRAIN,
+    L33Gate.SESSION_NOT_KILLED_IN_DRAIN,
+    L33Gate.REGAIN_BOUND_NOT_READ,
+]
+
+
 @pytest.mark.parametrize(
-    ('changes', 'verdict'),
+    ('changes', 'verdict', 'reason'),
     [
-        ({}, Verdict.GREEN),
-        *_L33_GATES,
-        ({'expected_exit': DrainLossExit.DRAIN_ENDS_FIRST, 'older_exit_code': 82}, Verdict.INCONCLUSIVE),
-        ({'expected_exit': DrainLossExit.DRAIN_ENDS_FIRST, 'older_exit_code': 1}, Verdict.RED),
-        ({'older_exit_code': 82}, Verdict.RED),
-        ({'older_exited_at': None}, Verdict.RED),
-        ({'older_exited_at': 1050.0}, Verdict.RED),
-        ({'older_exited_at': 1100.0}, Verdict.RED),
+        ({}, Verdict.GREEN, L33Exit79Reason.EXIT_79_WITHIN_REGAIN_BOUND),
+        *[
+            (changes, verdict, gate)
+            for (changes, verdict), gate in zip(_L33_GATES, _L33_GATE_REASONS, strict=True)
+        ],
+        (
+            {'expected_exit': DrainLossExit.DRAIN_ENDS_FIRST, 'older_exit_code': 82},
+            Verdict.INCONCLUSIVE,
+            L33Exit79Reason.DRAIN_TIMEOUT_ENDS_DRAIN_BEFORE_REGAIN_BOUND,
+        ),
+        (
+            {'expected_exit': DrainLossExit.DRAIN_ENDS_FIRST, 'older_exit_code': 1},
+            Verdict.RED,
+            L33Exit79Reason.NOT_SUPERSEDED_AT_DRAIN_TIMEOUT,
+        ),
+        ({'older_exit_code': 82}, Verdict.RED, L33Exit79Reason.NO_EXIT_79),
+        ({'older_exited_at': None}, Verdict.RED, L33Exit79Reason.NO_EXIT_79),
+        ({'older_exited_at': 1050.0}, Verdict.RED, L33Exit79Reason.EXIT_79_OUTSIDE_REGAIN_BOUND),
+        ({'older_exited_at': 1100.0}, Verdict.RED, L33Exit79Reason.EXIT_79_OUTSIDE_REGAIN_BOUND),
         # The exit claim does not depend on the advance.
-        ({'upgrade_settled': False, 'migrating_at': None}, Verdict.GREEN),
+        (
+            {'upgrade_settled': False, 'migrating_at': None},
+            Verdict.GREEN,
+            L33Exit79Reason.EXIT_79_WITHIN_REGAIN_BOUND,
+        ),
     ],
 )
-def test_l33_exit_79_verdict_paths(changes: dict[str, object], verdict: Verdict) -> None:
-    assert decide_l33_exit_79_verdict(_l33(**changes)).verdict is verdict
+def test_l33_exit_79_verdict_paths(
+    changes: dict[str, object], verdict: Verdict, reason: L33Gate | L33Exit79Reason
+) -> None:
+    decision = decide_l33_exit_79_verdict(_l33(**changes))
+    assert decision.verdict is verdict
+    assert decision.reason == reason.value
+
+
+def test_l33_owner_gone_wait_keeps_its_gate_sentence() -> None:
+    decision = decide_l33_owner_gone_wait_verdict(_l33(post_fault_error='boom'))
+    assert (decision.verdict, decision.reason) == (Verdict.INCONCLUSIVE, 'harness: boom')
 
 
 # ---- L29 ----
