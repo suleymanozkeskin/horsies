@@ -15,6 +15,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Final, assert_never
 
+from faults.tier1.app.config import ProfileTiming
 from faults.tier1.harness.db import PostgresProbeResult
 from faults.tier1.harness.docker_ctl import ChildProcState
 from faults.tier1.harness.report import Verdict
@@ -1851,6 +1852,57 @@ class L39BObservation:
     worker_crashed_attempts: int
     max_attempts: int
     worker_running_after: bool
+
+
+# Margin on top of the claimer heartbeat interval and the connect timeout: the heartbeat can
+# be a tick late, and the reconnect needs one round trip after the connect.
+L39B_RECONNECT_MARGIN_S: Final = 5.0
+
+
+class L39BProbeStart(str, Enum):
+    """How the connected probe window of L39B began (or why it did not)."""
+
+    STARTED = 'STARTED'
+    MAIN_POOL_NOT_SEEN = 'MAIN_POOL_NOT_SEEN'
+    WORKER_EXITED = 'WORKER_EXITED'
+
+
+def l39b_main_pool_wait_s(timing: ProfileTiming) -> float:
+    """Wait for the worker's first main-pool backend after ``worker-pg`` is restored. Pure.
+
+    While the claim gate is closed the claim loop opens no connection. The claimer heartbeat
+    (``claimer_heartbeat_interval_ms``) is the periodic main-pool user that brings the first
+    statement; a reconnect may take one connect timeout. So the wait is
+    ``claimer_heartbeat_interval + effective_connect_timeout + L39B_RECONNECT_MARGIN_S``.
+    """
+    return (
+        timing.claimer_heartbeat_interval_ms / 1000.0
+        + timing.effective_connect_timeout_s
+        + L39B_RECONNECT_MARGIN_S
+    )
+
+
+def l39b_probe_start_summary(
+    start: L39BProbeStart,
+    *,
+    main_pool_wait_s: float,
+    worker_exit_code: int | None,
+) -> str:
+    """Name the probe-start gate for the row summary. Pure."""
+    match start:
+        case L39BProbeStart.STARTED:
+            return 'probe_start=STARTED'
+        case L39BProbeStart.MAIN_POOL_NOT_SEEN:
+            return (
+                f'probe_start=MAIN_POOL_NOT_SEEN (no fault_worker backend within '
+                f'{main_pool_wait_s:g}s after worker-pg was restored; probe window not run)'
+            )
+        case L39BProbeStart.WORKER_EXITED:
+            return (
+                f'probe_start=WORKER_EXITED (exit={worker_exit_code} before the probe window)'
+            )
+        case _:
+            assert_never(start)
 
 
 def decide_l39b_verdict(obs: L39BObservation) -> VerdictDecision:

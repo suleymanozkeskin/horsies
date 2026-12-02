@@ -48,6 +48,7 @@ from faults.tier1.harness.l36_helpers import (
     TASK_RESET_TOXICITY,
     WORKFLOW_RESET_TOXICITY,
     PreFaultMarkerTimeout,
+    WorkflowResetBoundError,
     run_task_end_burst,
     run_workflow_phase2_burst,
 )
@@ -77,8 +78,9 @@ async def test_l36_finalize_and_phase2_reply_reset(fault_env: FaultEnv) -> None:
     )
     precondition_label = (
         'Idempotent finalize/phase-2 retries survive downstream reply TCP RST within core '
-        'retry bounds (PHASE1_MAX_RETRIES=3, PHASE2_MAX_RETRIES=5, 0.5s..15s backoff in '
-        'core/src/worker/execution.rs:168-174)'
+        'retry bounds (phase-1 sends repeat within the held span, 0.5s doubled to 5s, in '
+        'core/src/worker/end_write_span.rs; PHASE2_MAX_RETRIES=5, 0.5s..15s backoff in '
+        'core/src/worker/execution.rs)'
     )
 
     burst_metrics: list[dict[str, Any]] = []
@@ -99,6 +101,18 @@ async def test_l36_finalize_and_phase2_reply_reset(fault_env: FaultEnv) -> None:
             fault_env,
         )
         expected_task_ids.extend(wf_tids)
+    except WorkflowResetBoundError as exc:
+        fault_env.record_setup_failed(
+            row='L36',
+            fault=fault_label,
+            invariant=invariant_label,
+            clients='Python',
+            precondition=precondition_label,
+            reason=str(exc),
+            duration_s=time.monotonic() - started,
+            metrics={'task_bursts': burst_metrics, 'workflow_burst': wf_metrics},
+        )
+        return
     except PreFaultMarkerTimeout as exc:
         fault_env.record_not_exercised(
             row='L36',
