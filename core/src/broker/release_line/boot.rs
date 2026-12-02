@@ -116,7 +116,10 @@ pub(crate) enum LineReading {
     NoSchema,
     /// The database has no `horsies_release_line_state` and has the
     /// migration bookkeeping table: a horsies schema of a chain before the
-    /// release line. Only `horsies upgrade` installs into it.
+    /// release line. Only `horsies upgrade` installs into it. A first install
+    /// of a build with the release line does not leave it: its first
+    /// transaction runs migrations 1000 through 1012
+    /// (`crate::broker::migrations::chain_transactions`).
     SchemaBeforeLine,
     /// The table holds no row: an install stopped after the migration that
     /// created it and before its last migration.

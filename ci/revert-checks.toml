@@ -236,3 +236,39 @@ replace = '    let written = text.len() as libc::ssize_t;'
 command = 'cargo test -p horsies-core --lib -- worker::executor::supervisor::spawner::preload::tests::a_forked_child_holds_the_raised_oom_score_of_the_preload_process --exact'
 expect = "fail"
 timeout_minutes = 45
+
+
+# A first install runs migrations 1000 through 1012 in one transaction (agent/stopped-first-install-heals).
+# The first mutation makes a first install run each migration in its own transaction again: a stop
+# then commits the migrations before it, and the next install is refused as a schema before the line.
+
+[[check]]
+id = "first-install-one-transaction-through-1012"
+file = "core/src/broker/migrations.rs"
+find = '        (0, Some(creating)) => FirstTransaction::ThroughReleaseLine { end: creating + 1 },'
+replace = '        (0, Some(_creating)) => FirstTransaction::OneMigration,'
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_first_install_that_stops_before_migration_1012_commits_leaves_an_empty_database broker::migrations::tests::a_first_install_ended_inside_its_first_transaction_is_completed_by_the_next_install broker::migrations::tests::a_first_install_runs_migrations_1000_through_1012_in_one_transaction'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_firstinst_" }
+
+
+# The second mutation lets an installing process continue on a schema before the release line: the
+# test of the released schemas (0.8.0, 0.8.1, 0.8.2) must see the refusal.
+
+[[check]]
+id = "pre-line-schema-still-refuses-installers"
+file = "core/src/broker/release_line/boot.rs"
+find = '''        LineReading::SchemaBeforeLine => {
+            return StageVerdict::Refuse(ReleaseLineRefusal::NotYetAdvanced {
+                stored: StoredLine::SchemaBeforeLine,
+                own_line: own,
+            });
+        }'''
+replace = '''        LineReading::SchemaBeforeLine => {
+            return not_settled_verdict(StoredLine::SchemaBeforeLine, own, mode);
+        }'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_database_of_a_release_before_the_line_still_refuses_an_installing_broker'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_preline_" }

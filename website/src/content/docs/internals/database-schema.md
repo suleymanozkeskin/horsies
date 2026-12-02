@@ -8,7 +8,8 @@ tags: [internals, database, schema, PostgreSQL, task-history]
 
 ## Schema Creation
 
-The schema is a chain of migrations. Each migration runs in its own transaction, with its bookkeeping row:
+The schema is a chain of migrations. Each migration runs in its own transaction, with its bookkeeping row. A first
+install into an empty database runs migrations 1000 through 1012 in one transaction (step 2 below):
 
 | Version | Files | Holds |
 | ------- | ----- | ----- |
@@ -59,21 +60,27 @@ enqueue, result wait, task info read, workflow start or scheduler start):
 
 1. It reads the state of the current schema, with no lock.
 2. A database with no `horsies_` table: it takes the schema advisory lock on a direct connection to the
-   session URL, reads the state again, and runs migration 1000 with its bookkeeping row in
-   `horsies_migrations` and the row `PYTHON` in `horsies_client_family`, in one transaction. The same
-   transaction publishes the history readers (`horsies_task_lookup_staged`, `horsies_task_provenance_staged`,
-   `horsies_task_detail_staged`, `horsies_task_result_staged`, `horsies_task_history_duplicate_staged`) from the
-   leaf catalog. Then it runs each later migration in its own transaction, with its bookkeeping row. The family
-   row is written in the transaction of the first migration whose `CHECK` `horsies_client_family_family_known`
-   admits the value: migration 1000 for `PYTHON` and `RUST`, migration 1006 for `TYPESCRIPT`. A `TYPESCRIPT`
-   install writes its row in the transaction of migration 1006, after the text of the migration.
+   session URL, reads the state again, and runs migrations 1000 through 1012 in one transaction, each with its
+   bookkeeping row in `horsies_migrations`. After migration 1000, the same transaction writes the row `PYTHON`
+   in `horsies_client_family` and publishes the history readers (`horsies_task_lookup_staged`,
+   `horsies_task_provenance_staged`, `horsies_task_detail_staged`, `horsies_task_result_staged`,
+   `horsies_task_history_duplicate_staged`) from the leaf catalog. Then it runs each later migration in its own
+   transaction, with its bookkeeping row. The family row is written after the text of the first migration whose
+   `CHECK` `horsies_client_family_family_known` admits the value: migration 1000 for `PYTHON` and `RUST`,
+   migration 1006 for `TYPESCRIPT`. A first install that stops before its first transaction commits (the process
+   dies, its connection is cut, or a statement fails) leaves the database empty. A first install that stops after
+   it leaves the release line table with no row (see [horsies_release_line](#horsies_release_line)). In both cases
+   the next process whose schema mode installs completes the install by itself. A first install never leaves
+   the bookkeeping table without the release line table: that state is a schema of a build before the release
+   line, and only `horsies upgrade` installs into it.
 3. A database that holds the whole chain with this build's checksums, the `PYTHON` family row and every
    history reader: nothing to do, no lock. A database that holds the start of the chain gets the rest of the
-   chain under the lock, each migration in its own transaction. A `PYTHON` or `RUST` install that stops after
-   migration 1000 commits leaves the database to the family that started it: the install of another family is
-   refused. A `TYPESCRIPT` install that stops before migration 1006 commits leaves no family row. No handle writes
-   into a database with no family row; the next install, of any client family, applies the rest of the chain and
-   records its own family. A database that holds the whole chain with no family row or a missing reader (removed
+   chain under the lock, each migration in its own transaction. An install that stopped after its first
+   transaction leaves the database to the family that started it: the install of another family is refused. A
+   database of a build before the release line whose install stopped before the migration that admits a family
+   (a `TYPESCRIPT` install of 0.8.2 that stopped before migration 1006) has no family row. No handle writes into
+   a database with no family row; the next `horsies upgrade`, of any client family, applies the rest of the chain
+   and records its own family. A database that holds the whole chain with no family row or a missing reader (removed
    out of band, or an install that stopped before the publication): it takes the lock, publishes the readers and
    writes the family row.
 4. A database whose bookkeeping records versions above this build's chain: it reads the stored release line.
@@ -550,7 +557,9 @@ that a live or graced worker names, not once per worker.
 The release line of the database: the number of the cluster contract that it admits. One row. Migration 1012 writes
 no row: the install writes it, settled at the line of the installing build, in the transaction of the last migration
 that it applies. A database whose install stopped between migration 1012 and the end of the chain holds no row, and
-the fence admits no line, until the next install ends the chain.
+the fence admits no line, until the next install ends the chain. The next process whose schema mode installs does
+that at its first operation. A first install commits migration 1012 in one transaction with migrations 1000 to
+1011, so it never stops with the bookkeeping table and no release line table.
 
 | Column | Type | Description |
 | ------ | ---- | ----------- |

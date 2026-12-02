@@ -4120,6 +4120,87 @@ fn only_the_last_migration_of_a_chain_from_1012_on_settles_the_line() {
     }
 }
 
+// ---- The transactions of an apply ----
+
+/// One transaction for each position from `from` up to `to` (not included).
+fn one_transaction_each(from: usize, to: usize) -> Vec<std::ops::Range<usize>> {
+    (from..to).map(|position| position..position + 1).collect()
+}
+
+/// A first install (an apply from position 0, migration 1000) runs
+/// migrations 1000 through 1012 in its first transaction, and each later
+/// migration in a transaction of its own.
+#[test]
+fn a_first_install_runs_migrations_1000_through_1012_in_one_transaction() {
+    let chain = embedded_migrations();
+    let end = release_line_position() + 1;
+    assert_eq!(chain[0].version, BASELINE_MIGRATION_VERSION);
+    assert_eq!(chain[end - 1].version, RELEASE_LINE_MIGRATION_VERSION);
+    assert_eq!(
+        first_transaction(chain, 0),
+        FirstTransaction::ThroughReleaseLine { end }
+    );
+
+    let mut expected = vec![0..end];
+    expected.extend(one_transaction_each(end, chain.len()));
+    assert_eq!(chain_transactions(chain, 0), expected);
+}
+
+/// An apply that starts after migration 1000 (the database holds the
+/// bookkeeping table) runs each migration in a transaction of its own, from
+/// every start; from the end of the chain it runs none.
+#[test]
+fn an_apply_after_migration_1000_runs_each_migration_in_its_own_transaction() {
+    let chain = embedded_migrations();
+    for first in 1..=chain.len() {
+        assert_eq!(
+            first_transaction(chain, first),
+            FirstTransaction::OneMigration,
+            "from {first}"
+        );
+        assert_eq!(
+            chain_transactions(chain, first),
+            one_transaction_each(first, chain.len()),
+            "from {first}"
+        );
+    }
+}
+
+/// The chain of a build before the release line ends before migration
+/// 1012: it runs each migration in a transaction of its own, also from
+/// migration 1000.
+#[test]
+fn a_chain_before_the_release_line_runs_each_migration_in_its_own_transaction() {
+    let chain = &embedded_migrations()[..release_line_position()];
+    assert_eq!(first_transaction(chain, 0), FirstTransaction::OneMigration);
+    assert_eq!(
+        chain_transactions(chain, 0),
+        one_transaction_each(0, chain.len())
+    );
+}
+
+/// A migration of the first transaction of a first install that declares
+/// index steps stops the apply before any statement: its index steps run
+/// outside a transaction. The embedded chain holds none (a compile-time
+/// assertion).
+#[test]
+#[should_panic(expected = "declares index steps")]
+fn an_index_step_in_the_first_transaction_of_a_first_install_panics() {
+    let mut chain = step_chain(STEP_SCRIPT);
+    chain.push(EmbeddedMigration {
+        version: RELEASE_LINE_MIGRATION_VERSION,
+        description: "release line",
+        script: SqlScript::new("test_release_line", "SELECT 1"),
+        admitted_families: &[],
+        readers: ReaderPublication::NotPublished,
+        locking: MigrationLocking::Online,
+        exact_indexes: &[],
+        retired_indexes: &[],
+        checksum: [2; CHECKSUM_BYTES],
+    });
+    let _transactions = chain_transactions(&chain, 0);
+}
+
 /// The stored release line: state and settled line.
 async fn stored_release_line(database: &MigrationTestDatabase) -> (String, i32) {
     let row = database
@@ -7534,22 +7615,6 @@ async fn stop_failing_the_migration(database: &MigrationTestDatabase) {
         .await;
 }
 
-/// Asserts that `refused` is the refusal of an install at the first
-/// operation into a schema before the release line (a chain that stopped
-/// before migration 1012).
-fn assert_refused_as_a_schema_before_the_line(refused: &Result<(), SchemaInstallError>) {
-    assert!(
-        matches!(
-            refused,
-            Err(SchemaInstallError::ReleaseLine(ReleaseLineRefusal::NotYetAdvanced {
-                stored: crate::broker::release_line::StoredLine::SchemaBeforeLine,
-                own_line: own,
-            })) if *own == RELEASE_LINE
-        ),
-        "{refused:?}"
-    );
-}
-
 /// Asserts that `stopped` is the refusal of the text of the migration at
 /// `position`, by [`fail_the_migration_at`].
 fn assert_stopped_at(stopped: Result<(), SchemaInstallError>, position: usize) {
@@ -7566,24 +7631,112 @@ fn assert_stopped_at(stopped: Result<(), SchemaInstallError>, position: usize) {
     }
 }
 
-/// A Python or a Rust install into an empty database that stops after
-/// migration 1000 commits keeps the family row that migration 1000 wrote: the
-/// database belongs to the family that started the install. The install of
-/// each other family is refused before any write. The chain stopped before
-/// migration 1012, so the database is a schema before the release line: the
-/// next install at the first operation of the same family is refused with
-/// `NotYetAdvanced`, and the install of `horsies upgrade` of that family
-/// applies the rest of the chain.
+/// The position of migration `version` in the embedded chain.
+fn position_of_version(version: i64) -> usize {
+    embedded_migrations()
+        .iter()
+        .position(|migration| migration.version == version)
+        .unwrap_or_else(|| panic!("migration {version} is a link of the chain"))
+}
+
+/// Asserts that `database` holds no `horsies_` table, as the install reads
+/// it ([`DatabaseState::Empty`]): no bookkeeping, no family row, no release
+/// line table.
+async fn assert_empty(database: &MigrationTestDatabase, case: &str) {
+    let state = database.read_embedded_state().await;
+    assert!(
+        matches!(state, Ok(DatabaseState::Empty)),
+        "{case}: {state:?}"
+    );
+}
+
+/// Runs the first operation of a second installing process on `database`:
+/// a broker of this build in `MigrateAndValidate` mode, of the Rust family.
+/// Asserts that it is admitted, and that the database then holds the whole
+/// chain, this build's line settled, and the family row `RUST`.
+async fn assert_the_next_install_completes_the_chain(database: &MigrationTestDatabase, case: &str) {
+    let broker = crate::broker::PostgresBroker::from_test_url(database.url(), ClientFamily::Rust);
+    let installed = broker.ensure_schema_initialized().await;
+    broker.close().await;
+    installed.unwrap_or_else(|error| panic!("{case}: the next installing process: {error}"));
+    assert_eq!(
+        bookkeeping_rows(database).await,
+        chain_rows(embedded_migrations().len()),
+        "{case}"
+    );
+    assert_eq!(
+        stored_release_line(database).await,
+        ("SETTLED".to_owned(), RELEASE_LINE.as_sql()),
+        "{case}"
+    );
+    assert_eq!(
+        family_row(database).await.as_deref(),
+        Some("RUST"),
+        "{case}"
+    );
+}
+
+/// A first install into an empty database that stops inside its first
+/// transaction (migrations 1000 through 1012) commits nothing: the database
+/// stays empty, with no bookkeeping table and no family row, so it never
+/// reads as a schema before the release line. The next installing process,
+/// of any client family, installs the chain at its first operation and
+/// settles this build's line. The stops: a Python install at migration
+/// 1001, a TypeScript install at migration 1006 (the one that admits its
+/// family), and a Rust install at migrations 1010 and 1011 (which no
+/// release before the release line applies) and 1012 (which creates the
+/// release line table).
 #[tokio::test]
-async fn a_python_or_rust_install_that_stops_after_migration_1000_keeps_its_family() {
+async fn a_first_install_that_stops_before_migration_1012_commits_leaves_an_empty_database() {
+    let stops = [
+        (ClientFamily::Python, 1),
+        (
+            ClientFamily::TypeScript,
+            admitting_position(ClientFamily::TypeScript),
+        ),
+        (
+            ClientFamily::Rust,
+            position_of_version(TERMINALIZATION_MISS_CLAIM_GENERATION_MIGRATION_VERSION),
+        ),
+        (ClientFamily::Rust, run_claim_states_position()),
+        (ClientFamily::Rust, release_line_position()),
+    ];
+    for (family, position) in stops {
+        let case = format!(
+            "{family:?} stopped at migration {}",
+            embedded_migrations()[position].version
+        );
+        let database = MigrationTestDatabase::create().await;
+        fail_the_migration_at(&database, position).await;
+
+        let stopped = database.install(family, InstallLockPlan::fleet()).await;
+
+        assert_stopped_at(stopped, position);
+        assert_empty(&database, &case).await;
+        stop_failing_the_migration(&database).await;
+        assert_the_next_install_completes_the_chain(&database, &case).await;
+        database.drop().await;
+    }
+}
+
+/// A Python or a Rust first install that stops after its first transaction
+/// committed (at migration 1013, after the release line table exists, with
+/// no row) keeps the family row that the first transaction wrote: the
+/// database belongs to the family that started the install, and the
+/// install of each other family is refused before any write. The next
+/// install at the first operation of the same family applies the rest of
+/// the chain and settles this build's line.
+#[tokio::test]
+async fn a_python_or_rust_install_that_stops_after_its_first_transaction_keeps_its_family() {
+    let position = installation_position();
     for stored in [ClientFamily::Python, ClientFamily::Rust] {
         let database = MigrationTestDatabase::create().await;
-        fail_the_migration_at(&database, 1).await;
+        fail_the_migration_at(&database, position).await;
 
         let stopped = database.install(stored, InstallLockPlan::fleet()).await;
 
-        assert_stopped_at(stopped, 1);
-        assert_eq!(bookkeeping_rows(&database).await, chain_rows(1));
+        assert_stopped_at(stopped, position);
+        assert_eq!(bookkeeping_rows(&database).await, chain_rows(position));
         assert_eq!(
             family_row(&database).await.as_deref(),
             Some(stored.as_str())
@@ -7591,13 +7744,9 @@ async fn a_python_or_rust_install_that_stops_after_migration_1000_keeps_its_fami
 
         stop_failing_the_migration(&database).await;
         assert_each_other_family_is_refused(&database, stored).await;
-        assert_eq!(bookkeeping_rows(&database).await, chain_rows(1));
-        assert_refused_as_a_schema_before_the_line(
-            &database.install(stored, InstallLockPlan::fleet()).await,
-        );
-        assert_eq!(bookkeeping_rows(&database).await, chain_rows(1));
+        assert_eq!(bookkeeping_rows(&database).await, chain_rows(position));
         database
-            .upgrade_install(stored, InstallLockPlan::fleet())
+            .install(stored, InstallLockPlan::fleet())
             .await
             .unwrap_or_else(|error| panic!("{stored:?} completes its install: {error}"));
         assert_eq!(
@@ -7608,50 +7757,225 @@ async fn a_python_or_rust_install_that_stops_after_migration_1000_keeps_its_fami
             family_row(&database).await.as_deref(),
             Some(stored.as_str())
         );
+        assert_eq!(
+            stored_release_line(&database).await,
+            ("SETTLED".to_owned(), RELEASE_LINE.as_sql())
+        );
         database.drop().await;
     }
 }
 
-/// A TypeScript install into an empty database that stops before migration
-/// 1006 commits keeps the migrations before it and writes no family row. No
-/// handle writes into a database with no family row, so the next install of
-/// `horsies upgrade`, of any client family, applies the rest of the chain and
-/// records its own family: a Rust upgrade applies migration 1006, then writes
-/// its row after the chain (`CompleteInstall`). The chain stopped before
-/// migration 1012, so an install at the first operation is refused with
-/// `NotYetAdvanced` and applies nothing.
-#[tokio::test]
-async fn a_typescript_install_that_stops_before_migration_1006_records_no_family() {
-    let database = MigrationTestDatabase::create().await;
-    let admitting = admitting_position(ClientFamily::TypeScript);
-    fail_the_migration_at(&database, admitting).await;
+/// The longest a test waits for a first install to reach the migration that
+/// [`stall_the_migration_at`] holds, and the longest that the hold lasts
+/// before the trigger fails the migration.
+const INSTALL_STALL_WAIT: Duration = Duration::from_secs(60);
 
-    let stopped = database
-        .install(ClientFamily::TypeScript, InstallLockPlan::fleet())
-        .await;
+/// The start of the query that sends the text of the migration at
+/// `position` of the embedded chain: the setting of a schema change
+/// ([`SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL`]) and the first line of the text
+/// (`-- horsies schema migration <version>: ...`).
+fn migration_query_start(position: usize) -> String {
+    let first_line = embedded_migrations()[position]
+        .script
+        .sql()
+        .lines()
+        .next()
+        .expect("the text of a migration has a first line");
+    format!("{SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL}\n{first_line}")
+}
 
-    assert_stopped_at(stopped, admitting);
-    assert_eq!(bookkeeping_rows(&database).await, chain_rows(admitting));
-    assert_eq!(family_row(&database).await, None);
-
-    stop_failing_the_migration(&database).await;
-    assert_refused_as_a_schema_before_the_line(
-        &database
-            .install(ClientFamily::Rust, InstallLockPlan::fleet())
-            .await,
-    );
-    assert_eq!(bookkeeping_rows(&database).await, chain_rows(admitting));
+/// Holds the install of the migration at `position` of the embedded chain
+/// at its first DDL command, through an event trigger, as a process that
+/// stops there: the trigger counts the hold in the sequence
+/// `install_stall_reached` (`nextval` is not transactional, so the test
+/// sees it at once), then sleeps for [`INSTALL_STALL_WAIT`] and fails the
+/// migration. The test ends the session of the install first
+/// ([`end_the_stalled_install`]). The objects are not `horsies_` objects,
+/// so the install does not classify them.
+async fn stall_the_migration_at(database: &MigrationTestDatabase, position: usize) {
     database
-        .upgrade_install(ClientFamily::Rust, InstallLockPlan::fleet())
-        .await
-        .expect("the next upgrade applies the rest of the chain");
+        .execute("CREATE SEQUENCE install_stall_reached")
+        .await;
+    database
+        .execute(&format!(
+            "CREATE FUNCTION install_stall_probe() RETURNS event_trigger
+             LANGUAGE plpgsql AS $$
+             BEGIN
+                 IF starts_with(current_query(), {query_start}) THEN
+                     PERFORM nextval('install_stall_reached');
+                     PERFORM pg_sleep({stall_seconds});
+                     RAISE EXCEPTION 'the stalled install was not ended';
+                 END IF;
+             END
+             $$",
+            query_start = sql_literal(&migration_query_start(position)),
+            stall_seconds = INSTALL_STALL_WAIT.as_secs(),
+        ))
+        .await;
+    database
+        .execute(
+            "CREATE EVENT TRIGGER install_stall_probe ON ddl_command_start
+             EXECUTE FUNCTION install_stall_probe()",
+        )
+        .await;
+}
 
-    assert_eq!(
-        bookkeeping_rows(&database).await,
-        chain_rows(embedded_migrations().len())
-    );
-    assert_eq!(family_row(&database).await.as_deref(), Some("RUST"));
+/// Waits until the install reached the hold of [`stall_the_migration_at`].
+/// Panics with the outcome of `install` when it ends first.
+async fn wait_until_the_install_stalls(
+    database: &MigrationTestDatabase,
+    install: &mut tokio::task::JoinHandle<Result<(), BrokerError>>,
+) {
+    let until = tokio::time::Instant::now() + INSTALL_STALL_WAIT;
+    loop {
+        if install.is_finished() {
+            let ended = install.await.expect("the first install task joins");
+            panic!("the first install ended before it reached its stall: {ended:?}");
+        }
+        let reached: bool = database
+            .client()
+            .query_one("SELECT is_called FROM install_stall_reached", &[])
+            .await
+            .expect("read the stall sequence")
+            .get(0);
+        if reached {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < until,
+            "the install never reached its stall"
+        );
+        sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// Ends the session of the install held at the migration at `position`
+/// with `pg_terminate_backend`, as a process that dies or a cut connection
+/// ends it, and waits until the server ended it: the server rolls the open
+/// transaction back and frees the session's locks. Exactly one session
+/// runs that migration.
+async fn end_the_stalled_install(database: &MigrationTestDatabase, position: usize) {
+    let stalled: i32 = database
+        .client()
+        .query_one(
+            "SELECT pid FROM pg_stat_activity
+             WHERE datname = current_database()
+               AND pid <> pg_backend_pid()
+               AND starts_with(query, $1)",
+            &[&migration_query_start(position)],
+        )
+        .await
+        .expect("one session runs the stalled migration")
+        .get(0);
+    let wait_ms = i64::try_from(INSTALL_STALL_WAIT.as_millis()).expect("the wait fits i64");
+    let ended: bool = database
+        .client()
+        .query_one("SELECT pg_terminate_backend($1, $2)", &[&stalled, &wait_ms])
+        .await
+        .expect("end the session of the stalled install")
+        .get(0);
+    assert!(ended, "the session of the stalled install did not end");
+}
+
+/// Removes the event trigger, its function and the sequence of
+/// [`stall_the_migration_at`].
+async fn stop_stalling(database: &MigrationTestDatabase) {
+    database
+        .execute(
+            "DROP EVENT TRIGGER install_stall_probe;
+             DROP FUNCTION install_stall_probe();
+             DROP SEQUENCE install_stall_reached;",
+        )
+        .await;
+}
+
+/// A first install whose session ends inside its first transaction: it is
+/// held at the first DDL command of migration 1012, after migrations 1000
+/// to 1011 ran. While it is held, no other session sees the bookkeeping
+/// table or the release line table. When its session ends, the server rolls
+/// the whole transaction back: the database is empty and the install lock
+/// is free. A second installing process installs the chain at its first
+/// operation and settles this build's line.
+#[tokio::test]
+async fn a_first_install_ended_inside_its_first_transaction_is_completed_by_the_next_install() {
+    let database = MigrationTestDatabase::create().await;
+    let position = release_line_position();
+    stall_the_migration_at(&database, position).await;
+    let first_broker =
+        crate::broker::PostgresBroker::from_test_url(database.url(), ClientFamily::Rust);
+    let mut first = tokio::spawn(async move {
+        let installed = first_broker.ensure_schema_initialized().await;
+        first_broker.close().await;
+        installed
+    });
+
+    wait_until_the_install_stalls(&database, &mut first).await;
+    assert!(!relation_exists(&database, MIGRATIONS_TABLE).await);
+    assert!(!relation_exists(&database, "horsies_release_line").await);
+    end_the_stalled_install(&database, position).await;
+    let ended = tokio::time::timeout(INSTALL_STALL_WAIT, first)
+        .await
+        .expect("the first install ends with its session")
+        .expect("the first install task joins");
+
+    assert!(ended.is_err(), "the first install: {ended:?}");
+    assert_empty(&database, "after the end of the first install's session").await;
+    let lock_free = database.hold_lock(install_lock_key()).await;
+    drop(lock_free);
+    stop_stalling(&database).await;
+    assert_the_next_install_completes_the_chain(&database, "after a stalled first install").await;
     database.drop().await;
+}
+
+/// The newest migration of each release before the release line: 0.8.0
+/// (the baseline alone), 0.8.1 and 0.8.2.
+const RELEASES_BEFORE_THE_LINE: [(&str, i64); 3] = [
+    ("0.8.0", BASELINE_MIGRATION_VERSION),
+    ("0.8.1", TYPESCRIPT_CLIENT_FAMILY_MIGRATION_VERSION),
+    ("0.8.2", OUTPUTLESS_PLAIN_RESULT_MIGRATION_VERSION),
+];
+
+/// A database that a release before the release line installed (its chain,
+/// each migration in a transaction of its own, the family row `RUST`, no
+/// release line table) is still a schema before the release line: the
+/// first operation of an installing broker of this build is refused with
+/// `NotYetAdvanced`, and nothing changes. Only `horsies upgrade` installs
+/// into it.
+#[tokio::test]
+async fn a_database_of_a_release_before_the_line_still_refuses_an_installing_broker() {
+    for (release, newest) in RELEASES_BEFORE_THE_LINE {
+        let database = MigrationTestDatabase::create().await;
+        let count = position_of_version(newest) + 1;
+        database
+            .install_first_migrations(ClientFamily::Rust, count)
+            .await;
+        let broker =
+            crate::broker::PostgresBroker::from_test_url(database.url(), ClientFamily::Rust);
+
+        let refused = broker.ensure_schema_initialized().await;
+        broker.close().await;
+
+        assert!(
+            matches!(
+                &refused,
+                Err(BrokerError::ReleaseLine(ReleaseLineRefusal::NotYetAdvanced {
+                    stored: crate::broker::release_line::StoredLine::SchemaBeforeLine,
+                    own_line: own,
+                })) if *own == RELEASE_LINE
+            ),
+            "{release}: {refused:?}"
+        );
+        assert_eq!(
+            bookkeeping_rows(&database).await,
+            chain_rows(count),
+            "{release}"
+        );
+        assert!(
+            !relation_exists(&database, "horsies_release_line").await,
+            "{release}"
+        );
+        database.drop().await;
+    }
 }
 
 /// The family row commits in the transaction of the migration that admits
