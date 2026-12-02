@@ -6,6 +6,8 @@
 
 pub(crate) mod body;
 mod custom_code;
+#[cfg(test)]
+mod end_path_tests;
 mod error;
 mod macros;
 mod runtime;

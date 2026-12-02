@@ -470,7 +470,7 @@ fn registered_task(
                     #runtime_clone
                     ::std::boxed::Box::pin(async move {
                         #decode
-                        ::horsies::__private::body_result(#call.await)
+                        ::horsies::__private::async_end_path(#call.await)
                     })
                 }
 
@@ -491,7 +491,7 @@ fn registered_task(
                 fn execute(&self, input: &[u8]) -> ::horsies::__private::RawTaskResult {
                     #runtime_clone
                     #decode
-                    ::horsies::__private::body_result(#call)
+                    ::horsies::__private::blocking_end_path(#call)
                 }
 
                 #validate
