@@ -33,11 +33,15 @@ from faults.tier1.harness.release_line import (
     row_database_name,
 )
 from faults.tier1.harness.release_line_verdicts import (
+    CommandExited,
+    CommandNotStarted,
+    CommandRunning,
     DrainLossExit,
     HandshakeObservation,
     InstallAdmitted,
     InstallNotRun,
     InstallRefused,
+    KeepHolding,
     L29Observation,
     L29OlderBuildObservation,
     L31Observation,
@@ -50,6 +54,7 @@ from faults.tier1.harness.release_line_verdicts import (
     L35Kind,
     L35SharedObservation,
     L35SubcaseObservation,
+    OpenHoldEnd,
     SendInAnswer,
     SendOutcome,
     SendRecord,
@@ -69,7 +74,9 @@ from faults.tier1.harness.release_line_verdicts import (
     decide_l33_owner_gone_wait_verdict,
     decide_l34_verdict,
     decide_l35_subcase,
+    describe_command_end,
     drain_loss_exit,
+    open_hold_step,
     sends_summary,
 )
 from faults.tier1.harness.report import Verdict
@@ -645,6 +652,7 @@ def _shared(**changes: object) -> L35SharedObservation:
         migrating_at=20.0,
         migrating_observed_at=21.0,
         upgrade_settled=True,
+        command_end=CommandExited(returncode=0, outcome='SETTLED'),
         unexpected_listed_task_ids=(),
     )
     return replace(base, **changes)  # type: ignore[arg-type]
@@ -664,7 +672,7 @@ def _sub(kind: L35Kind, **changes: object) -> L35SubcaseObservation:
         fence_answered=not drain,
         committed_after=True,
         commit_started_at=19.5 if kind is L35Kind.DRAIN_OPEN_ACROSS_MIGRATING else 11.6,
-        migrating_waited_behind=kind is L35Kind.DRAIN_OPEN_ACROSS_MIGRATING,
+        hold_end=OpenHoldEnd.WAITER_SEEN if kind is L35Kind.DRAIN_OPEN_ACROSS_MIGRATING else OpenHoldEnd.NOT_HELD,
         task_completed_once=drain,
     )
     return replace(base, **changes)  # type: ignore[arg-type]
@@ -682,6 +690,8 @@ def _sub(kind: L35Kind, **changes: object) -> L35SubcaseObservation:
         (L35Kind.DRAIN_READ_COMMITTED, {'install_hold_violation': 'x'}, {}, Verdict.INCONCLUSIVE),
         (L35Kind.DRAIN_READ_COMMITTED, {}, {'error': 'OperationalError: x'}, Verdict.INCONCLUSIVE),
         (L35Kind.MIGRATING_READ_COMMITTED, {'migrating_observed_at': None}, {}, Verdict.INCONCLUSIVE),
+        (L35Kind.MIGRATING_READ_COMMITTED, {'migrating_at': None}, {}, Verdict.INCONCLUSIVE),
+        (L35Kind.DRAIN_READ_COMMITTED, {'requested_at': None}, {}, Verdict.INCONCLUSIVE),
         (L35Kind.MIGRATING_READ_COMMITTED, {}, {'ran': False}, Verdict.INCONCLUSIVE),
         (L35Kind.MIGRATING_READ_COMMITTED, {'upgrade_settled': False}, {}, Verdict.INCONCLUSIVE),
         (L35Kind.DRAIN_READ_COMMITTED, {}, {'send_ended_at': 20.5}, Verdict.INCONCLUSIVE),
@@ -694,7 +704,9 @@ def _sub(kind: L35Kind, **changes: object) -> L35SubcaseObservation:
         # after it is the expected order; a commit after the first read of MIGRATING (21.0) is not.
         (L35Kind.DRAIN_OPEN_ACROSS_MIGRATING, {}, {'commit_started_at': 20.5}, Verdict.GREEN),
         (L35Kind.DRAIN_OPEN_ACROSS_MIGRATING, {}, {'commit_started_at': 21.5}, Verdict.RED),
-        (L35Kind.DRAIN_OPEN_ACROSS_MIGRATING, {}, {'migrating_waited_behind': False}, Verdict.INCONCLUSIVE),
+        (L35Kind.DRAIN_OPEN_ACROSS_MIGRATING, {}, {'hold_end': OpenHoldEnd.COMMAND_ENDED}, Verdict.INCONCLUSIVE),
+        (L35Kind.DRAIN_OPEN_ACROSS_MIGRATING, {}, {'hold_end': OpenHoldEnd.DEADLINE}, Verdict.INCONCLUSIVE),
+        (L35Kind.DRAIN_OPEN_ACROSS_MIGRATING, {}, {'hold_end': OpenHoldEnd.NOT_HELD}, Verdict.INCONCLUSIVE),
         (L35Kind.DRAIN_OPEN_ACROSS_MIGRATING, {}, {'task_completed_once': False}, Verdict.RED),
         (L35Kind.MIGRATING_READ_COMMITTED, {}, {'send_started_at': 20.5}, Verdict.INCONCLUSIVE),
         (L35Kind.MIGRATING_REPEATABLE_READ, {}, {'snapshot_at': 20.5}, Verdict.INCONCLUSIVE),
@@ -712,6 +724,119 @@ def test_l35_verdict_paths(
     verdict: Verdict,
 ) -> None:
     assert decide_l35_subcase(_shared(**shared), _sub(kind, **sub)).verdict is verdict
+
+
+def test_l35_migrating_not_read_names_the_command_end() -> None:
+    # The command's MIGRATING write met its lock wait behind a drain transaction that the row
+    # kept open, and the command then ended DATABASE_UNAVAILABLE: no sub-case saw MIGRATING, and
+    # the two sends after MIGRATING never ran.
+    shared = _shared(
+        migrating_at=None,
+        migrating_observed_at=None,
+        upgrade_settled=False,
+        command_end=CommandExited(returncode=1, outcome='DATABASE_UNAVAILABLE'),
+    )
+    for kind in L35Kind:
+        sub = _sub(kind)
+        if kind in {L35Kind.MIGRATING_READ_COMMITTED, L35Kind.MIGRATING_REPEATABLE_READ}:
+            sub = _sub(kind, ran=False, send_started_at=None, send_ended_at=None, answer=None)
+        decision = decide_l35_subcase(shared, sub)
+        assert decision.verdict is Verdict.INCONCLUSIVE
+        assert decision.reason == 'MIGRATING was not read; the command exited 1 with DATABASE_UNAVAILABLE'
+
+
+def test_l35_reasons_name_the_missing_observation() -> None:
+    no_request = decide_l35_subcase(
+        _shared(requested_at=None, command_end=CommandRunning()), _sub(L35Kind.DRAIN_READ_COMMITTED),
+    )
+    assert no_request.reason == 'the advance request was not read; the command still running'
+    not_run = decide_l35_subcase(_shared(), _sub(L35Kind.MIGRATING_READ_COMMITTED, ran=False))
+    assert not_run.reason == 'the send of migrating-read-committed did not run'
+    not_waited = decide_l35_subcase(
+        _shared(), _sub(L35Kind.DRAIN_OPEN_ACROSS_MIGRATING, hold_end=OpenHoldEnd.COMMAND_ENDED),
+    )
+    assert not_waited.reason == (
+        'the MIGRATING write was not seen waiting for the open transaction (hold ended: command-ended)'
+    )
+
+
+def test_describe_command_end_of_each_end() -> None:
+    assert describe_command_end(CommandExited(returncode=0, outcome='SETTLED')) == 'exited 0 with SETTLED'
+    assert describe_command_end(CommandExited(returncode=1, outcome=None)) == 'exited 1 with no report line'
+    assert describe_command_end(CommandRunning()) == 'still running'
+    assert describe_command_end(CommandNotStarted()) == 'not started'
+
+
+@pytest.mark.parametrize(
+    ('waiters', 'command_running', 'now', 'step'),
+    [
+        # A waiter ends the hold first: the transaction must commit before the command's lock
+        # wait does, even when the command ended or the deadline passed in the same poll.
+        (1, True, 5.0, OpenHoldEnd.WAITER_SEEN),
+        (1, False, 15.0, OpenHoldEnd.WAITER_SEEN),
+        (0, False, 5.0, OpenHoldEnd.COMMAND_ENDED),
+        (0, False, 15.0, OpenHoldEnd.COMMAND_ENDED),
+        (0, True, 10.0, OpenHoldEnd.DEADLINE),
+        (0, True, 15.0, OpenHoldEnd.DEADLINE),
+        (0, True, 9.9, KeepHolding()),
+    ],
+)
+def test_open_hold_step_of_each_poll(
+    waiters: int,
+    command_running: bool,
+    now: float,
+    step: OpenHoldEnd | KeepHolding,
+) -> None:
+    assert open_hold_step(waiters=waiters, command_running=command_running, now=now, deadline=10.0) == step
+
+
+def test_install_hold_before_migrating_admits_no_try() -> None:
+    from faults.tier1.tests.release_line_support import InstallHold
+
+    clean = InstallHold(command_label='rl_l35_up')
+    clean.check_before_migrating(())
+    assert clean.violation is None
+
+    command = InstallHold(command_label='rl_l35_up')
+    command.check_before_migrating(('rl_l35_up_session',))
+    assert command.violation == 'the command tried the install lock before MIGRATING was read'
+
+    other = InstallHold(command_label='rl_l35_up')
+    other.check_before_migrating(('rl_l35_n1_session',))
+    assert other.violation == "'rl_l35_n1_session' tried the install lock that the harness held"
+    assert other.tries_seen == {'rl_l35_n1_session'}
+
+
+def _newest_function_definition(function: str) -> str:
+    """The text of the newest migration's definition of ``function``, up to
+    the end of its body."""
+    marker = f'FUNCTION {function}('
+    definitions: list[str] = []
+    for path in sorted((REPO_ROOT / 'core' / 'migrations').glob('*.sql')):
+        text = path.read_text(encoding='utf-8')
+        start = text.rfind(marker)
+        if start >= 0:
+            definitions.append(text[start : text.index('$$;', start)])
+    assert definitions, f'no migration defines {function}'
+    return definitions[-1]
+
+
+def test_l35_hold_premise_pinned_to_core() -> None:
+    # The hold sees the MIGRATING write as a relation lock waiter on horsies_release_line, and
+    # its open transaction is what that write waits for: the fence holds ACCESS SHARE, the
+    # MIGRATING step asks for ACCESS EXCLUSIVE first, with lock_timeout = the caller work bound.
+    fence = _newest_function_definition('horsies_release_line_fence')
+    assert 'LOCK TABLE horsies_release_line IN ACCESS SHARE MODE;' in fence
+    begin = _newest_function_definition('horsies_begin_line_migration')
+    lock = begin.index('LOCK TABLE horsies_release_line IN ACCESS EXCLUSIVE MODE;')
+    assert 'horsies_release_line r' not in begin[:lock], 'the lock comes before every read of the line'
+    upgrade_rs = (CORE_SRC / 'broker' / 'release_line' / 'upgrade' / 'database.rs').read_text(encoding='utf-8')
+    assert 'let setting = exclusive_lock_wait(self.pool.caller_work_bound()).setting();' in upgrade_rs
+    migrations_rs = (CORE_SRC / 'broker' / 'migrations.rs').read_text(encoding='utf-8')
+    assert (
+        'pub(crate) fn exclusive_lock_wait(caller_work_bound: Duration) -> MigrationLockWait {\n'
+        '    MigrationLockWait::within_bounds(caller_work_bound)\n}'
+    ) in migrations_rs
 
 
 def test_l35_an_error_of_one_subcase_leaves_its_siblings() -> None:
