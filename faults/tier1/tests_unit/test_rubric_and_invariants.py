@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -9551,9 +9552,8 @@ def test_l22_verdict_reasons(
     assert (decision.verdict, decision.reason) == (verdict, reason)
 
 
-@pytest.mark.parametrize(
-    ('mutator', 'expect_faster', 'verdict', 'reason'),
-    [
+_L44Mutator = Callable[[Any, Any], tuple[Any, ...]]
+_L44_REASON_CASES: list[tuple[_L44Mutator, bool, Verdict, str]] = [
         (lambda off, on: (), True, Verdict.NOT_EXERCISED, 'no_subcases'),
         (lambda off, on: (replace(off, setup_failed=True), on), True, Verdict.SETUP_FAILED, 'setup_failed'),
         (lambda off, on: (off,), True, Verdict.INCONCLUSIVE, 'subcases_not_paired'),
@@ -9595,10 +9595,12 @@ def test_l22_verdict_reasons(
             Verdict.GREEN,
             'all_subcases_passed',
         ),
-    ],
-)
+]
+
+
+@pytest.mark.parametrize(('mutator', 'expect_faster', 'verdict', 'reason'), _L44_REASON_CASES)
 def test_l44_silent_peer_verdict_reasons(
-    mutator: Any, expect_faster: bool, verdict: Verdict, reason: str,
+    mutator: _L44Mutator, expect_faster: bool, verdict: Verdict, reason: str,
 ) -> None:
     from faults.tier1.harness.verdicts import L44Observation, decide_l44_silent_peer_verdict
 
