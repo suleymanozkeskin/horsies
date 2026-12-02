@@ -3766,6 +3766,38 @@ class ResultOverBound:
 
 
 @final
+class EncodeYielded:
+    """A walk that gave the thread back with more to write. work is the count of the walk so far:
+    the values that it begun, the bytes that it wrote and the bytes that its codecs read back. It
+    grows at every step.
+    """
+    @property
+    def work(self) -> int: ...
+
+
+@final
+class EncodeRun:
+    """The walk of one result, in steps. step writes until its budget is spent and then gives
+    the thread back, so the caller runs other work between two steps. The walk keeps the value
+    and what it has not written yet. After step gave a result other than EncodeYielded, or
+    raised, the walk is over: release drops what it still holds.
+    """
+    def __init__(self, plan: EncodePlan, value: object, spans: object) -> None: ...
+    @property
+    def work(self) -> int: ...
+    def step(self, values: int, bytes: int, unit_weight: int) -> EncodeYielded | EncodedText | WalkRefused | UnitRaised | ResultOverBound:
+        """Write until values credits or bytes bytes are spent, or the result is whole. A value
+        costs one credit, and a position that goes to a codec costs unit_weight more. Raises what a
+        call of the walk itself raises (not what a codec raises), and RuntimeError for a step after
+        the walk was over.
+        """
+    def release(self, values: int) -> bool:
+        """Drop at most values of the entries that the walk still holds. True when it holds
+        nothing. Call it after the walk is over and its result is not used.
+        """
+
+
+@final
 class FrameWriteFailed:
     """A write of a child frame that failed with an error of the operating system that no other
     outcome of write_child_frame names. Part of the frame may have reached the channel.
@@ -3812,6 +3844,10 @@ class ProtocolNumbers:
     def max_event_handlers(self) -> int: ...
     @property
     def max_handler_name_chars(self) -> int: ...
+    @property
+    def end_progress_interval_ms(self) -> int: ...
+    @property
+    def end_work_bound(self) -> int: ...
 
 
 @final
@@ -4009,6 +4045,14 @@ class LeftoverStuckFrame:
 
 
 @final
+class EndProgressFrame:
+    """The body of a run returned before its deadline, and its end path still works: work is the
+    count of that end path so far, from 0 to the end_work_bound of protocol_numbers.
+    """
+    def __init__(self, *, dispatch: int, task_id: uuid.UUID, work: int) -> None: ...
+
+
+@final
 class LoopBlockedFrame:
     """The event loop of a shared async child has not turned for blocked_ms. The location
     is cut to its bound.
@@ -4197,7 +4241,7 @@ def decode_parent_frame(meta: bytes, body: bytes) -> InitFrame | RunFrame | Shar
     """Decode one parent frame from its metadata and its body. Pure."""
 
 
-def encode_child_frame(frame: ReadyFrame | BootFailedFrame | ResultFrame | BodyReturnedFrame | LeftWorkEndedFrame | LeftWorkStuckFrame | SharedResultFrame | DeadlineFiredFrame | SecondCancelFrame | CancelFiredFrame | RunCancelledFrame | RunStuckFrame | LeftoverCancelFrame | LeftoverStuckFrame | LoopBlockedFrame | HandlerStatsFrame) -> bytes | FrameTooLarge:
+def encode_child_frame(frame: ReadyFrame | BootFailedFrame | ResultFrame | BodyReturnedFrame | LeftWorkEndedFrame | LeftWorkStuckFrame | SharedResultFrame | DeadlineFiredFrame | SecondCancelFrame | CancelFiredFrame | RunCancelledFrame | RunStuckFrame | LeftoverCancelFrame | LeftoverStuckFrame | EndProgressFrame | LoopBlockedFrame | HandlerStatsFrame) -> bytes | FrameTooLarge:
     """Encode a child frame: its bytes, or FrameTooLarge when it is over a bound of the
     header. Pure.
     """
@@ -4207,7 +4251,7 @@ def encode_preload_frame(frame: PreloadReadyFrame | ChildForkedFrame | ForkFaile
     """Encode a preload frame: its bytes. Pure."""
 
 
-def write_child_frame(fd: int, frame: ReadyFrame | BootFailedFrame | ResultFrame | BodyReturnedFrame | LeftWorkEndedFrame | LeftWorkStuckFrame | SharedResultFrame | DeadlineFiredFrame | SecondCancelFrame | CancelFiredFrame | RunCancelledFrame | RunStuckFrame | LeftoverCancelFrame | LeftoverStuckFrame | LoopBlockedFrame | HandlerStatsFrame) -> Literal['WRITTEN', 'PARENT_GONE', 'CHANNEL_NOT_BLOCKING'] | FrameWriteFailed | FrameTooLarge:
+def write_child_frame(fd: int, frame: ReadyFrame | BootFailedFrame | ResultFrame | BodyReturnedFrame | LeftWorkEndedFrame | LeftWorkStuckFrame | SharedResultFrame | DeadlineFiredFrame | SecondCancelFrame | CancelFiredFrame | RunCancelledFrame | RunStuckFrame | LeftoverCancelFrame | LeftoverStuckFrame | EndProgressFrame | LoopBlockedFrame | HandlerStatsFrame) -> Literal['WRITTEN', 'PARENT_GONE', 'CHANNEL_NOT_BLOCKING'] | FrameWriteFailed | FrameTooLarge:
     """Write a child frame to the descriptor fd of the channel to the worker parent, with the GIL
     released: 'WRITTEN'; 'PARENT_GONE' when the worker closed its end (broken pipe, reset
     connection, zero write); 'CHANNEL_NOT_BLOCKING' when the write found no room, so fd is

@@ -46,6 +46,7 @@ from horsies.core.worker import child_main, child_runner, shared_child, shared_r
 from horsies.core.worker.child_inbox import ParentFrameInbox
 from horsies.core.worker.child_frames import (
     ChildFrame,
+    EndProgressFrame,
     RssMb,
     SeatEnd,
     SeatTimedOut,
@@ -53,6 +54,7 @@ from horsies.core.worker.child_frames import (
 )
 from horsies import CancelCause, CancelRequested, RunCancelState, TaskRuntime
 from horsies.core.worker.child_frames import CancelFiredFrame, SeatCancelled, StartReported
+from horsies.core.worker.end_path import EndPath, NoEndPath
 from horsies.core.worker.run_cancel import RunCancel
 from horsies.core.worker.run_return import (
     CancelledBody,
@@ -341,6 +343,12 @@ class _RecordingWriter:
     def send_result(self, task_name: str, frame: FrameWithResult) -> None:
         self.frames.append(frame)
 
+    def set_progress(self, frame: EndProgressFrame) -> None:
+        _ = frame
+
+    def clear_progress(self, dispatch: int) -> None:
+        _ = dispatch
+
     def results(self) -> list[SharedResultFrame]:
         return [frame for frame in self.frames if isinstance(frame, SharedResultFrame)]
 
@@ -610,8 +618,9 @@ class _RealSeatRunner:
         body_end: Callable[[], BodyEndOrder],
         cancel: RunCancel,
         spans: ExcludedSpans,
+        end_path: EndPath | NoEndPath,
     ) -> SeatReturn:
-        return await shared_runner.run_seat_task(frame, body_end, cancel, spans)
+        return await shared_runner.run_seat_task(frame, body_end, cancel, spans, end_path)
 
     async def mark_finalizing(self, frame: core.SharedRunFrame) -> MarkerEnd:
         return await shared_runner.mark_seat_finalizing(frame)

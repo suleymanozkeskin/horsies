@@ -885,15 +885,15 @@ expect = "fail"
 [[check]]
 id = "encoder-no-reserved-key-check"
 file = "clients/python/bridge/src/encode/walk.rs"
-find = '''        if is_reserved_key(key)? {'''
-replace = '''        if false {'''
+find = '''    if is_reserved_key(key)? {'''
+replace = '''    if false {'''
 command = '''uv run --no-sync maturin develop -q -m clients/python/bridge/Cargo.toml && uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . clients/python/tests/unit/test_one_pass_encoder.py -k "python_codec" -q'''
 expect = "fail"
 
 [[check]]
 id = "encoder-tagged-union-without-tag-check"
 file = "clients/python/bridge/src/encode/walk.rs"
-find = '''            Some(tag) => literal_matches(&choice.tags, tag)?,'''
+find = '''            Some(tag) => literal_matches(&choice.tags, tag.bind(self.py))?,'''
 replace = '''            Some(_) => true,'''
 command = '''uv run --no-sync maturin develop -q -m clients/python/bridge/Cargo.toml && uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . clients/python/tests/unit/test_one_pass_encoder.py -k "python_codec" -q'''
 expect = "fail"
@@ -909,8 +909,8 @@ expect = "fail"
 [[check]]
 id = "encoder-utf8-copy-of-whole-string"
 file = "clients/python/bridge/src/encode/walk.rs"
-find = '''        let whole = length <= WIDE_CHUNK_CHARS || text.call_method0("isascii")?.extract()?;'''
-replace = '''        let whole = true;'''
+find = '''    let whole = length <= WIDE_CHUNK_CHARS || text.call_method0("isascii")?.extract()?;'''
+replace = '''    let whole = true;'''
 command = '''uv run --no-sync maturin develop -q -m clients/python/bridge/Cargo.toml && uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . clients/python/tests/unit/test_one_pass_encoder.py -k "keeps_no_utf8_copy" -q'''
 expect = "fail"
 
@@ -1446,6 +1446,158 @@ expect = "fail"
 timeout_minutes = 45
 env = { PYTHONPATH = "." }
 
+[[check]]
+id = "encoder-entry-vector-grows"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''    let mut entries = Vec::with_capacity(dict.len());'''
+replace = '''    let mut entries = Vec::new();'''
+command = '''cargo test -p horsies-python --lib -- the_entry_vector_of_a_dict_of_a_million_entries_is_one_allocation'''
+expect = "fail"
+
+[[check]]
+id = "encoder-block-grows-by-doubling"
+file = "clients/python/bridge/src/encode/blocks.rs"
+find = '''            let target = needed.next_power_of_two().min(BLOCK_BYTES);'''
+replace = '''            let target = needed.next_power_of_two();'''
+command = '''cargo test -p horsies-python --lib -- a_64_mib_result_peaks_at_the_text_and_one_block'''
+expect = "fail"
+
+[[check]]
+id = "encoder-float-text-not-python-repr"
+file = "clients/python/bridge/src/encode/text.rs"
+find = '''    match to_json_bytes_strict(&value) {'''
+replace = '''    match Ok::<_, ()>(format!("{value}").into_bytes()) {'''
+command = '''uv run --no-sync maturin develop -q -m clients/python/bridge/Cargo.toml && uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . clients/python/tests/unit/test_one_pass_encoder.py -k "float_text_vectors" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-json-value-exact-int-only"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''        if value.is_instance_of::<PyInt>() {'''
+replace = '''        if value.is_exact_instance_of::<PyInt>() {'''
+command = '''uv run --no-sync maturin develop -q -m clients/python/bridge/Cargo.toml && uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . clients/python/tests/unit/test_one_pass_encoder.py -k "json_value_positions_write_a_subclass" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-text-accepts-a-str-subclass"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''            Kind::Text => match value.cast_exact::<PyString>() {'''
+replace = '''            Kind::Text => match value.cast::<PyString>() {'''
+command = '''uv run --no-sync maturin develop -q -m clients/python/bridge/Cargo.toml && uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . clients/python/tests/unit/test_one_pass_encoder.py -k "subclass_or_a_wrong_type_goes_to_pydantic" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-validator-reads-a-sibling-walked"
+file = "clients/python/horsies/core/codec/encode_plan.py"
+find = '''                if node_type.startswith('function-'):
+                    return False'''
+replace = '''                if False:
+                    return False'''
+command = '''uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . clients/python/tests/unit/test_one_pass_encoder.py -k "unit_node_keeps_the_read_back or reads_a_sibling" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-unknown-union-shape-asserts"
+file = "clients/python/horsies/core/codec/encode_plan.py"
+find = '''                or member_type in names
+            ):
+                return self._unit(schema, under_record)'''
+replace = '''                or member_type in names
+            ):
+                raise AssertionError('union shape')'''
+command = '''uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . clients/python/tests/unit/test_one_pass_encoder.py -k "union_shape_that_registration_refuses" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-slotted-property-walked"
+file = "clients/python/horsies/core/codec/encode_plan.py"
+find = '''                if type(attribute) is not types.MemberDescriptorType:
+                    return False'''
+replace = '''                if False:
+                    return False'''
+command = '''uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . clients/python/tests/unit/test_one_pass_encoder.py -k "slotted_class_with_a_property" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-frame-writes-only-the-first-block"
+file = "core/src/worker/executor/protocol/header.rs"
+find = '''        parts.extend(self.body.slices().map(IoSlice::new));'''
+replace = '''        parts.extend(self.body.slices().take(1).map(IoSlice::new));'''
+command = '''cargo test -p horsies-core --lib -- held_blocks'''
+expect = "fail"
+
+[[check]]
+id = "encoder-byte-length-of-the-first-block-only"
+file = "core/src/worker/executor/protocol/values.rs"
+find = '''        self.blocks().map(<[u8]>::len).sum()'''
+replace = '''        self.blocks().take(1).map(<[u8]>::len).sum()'''
+command = '''cargo test -p horsies-core --lib -- held_blocks'''
+expect = "fail"
+
+[[check]]
+id = "encoder-refusal-replays-the-earlier-path"
+file = "clients/python/horsies/core/worker/child_runner.py"
+find = '''            return _encode_refused_response(task_name, walk_refusal_text(written))'''
+replace = '''            return NoOnePassPlan()'''
+command = '''uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . clients/python/tests/unit/test_one_pass_encoder.py -k "refused_value_does_not_run_the_earlier_path" -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-record-class-compared-at-the-top-record"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''    if not issubclass(type(held), type(read)):'''
+replace = '''    if compared_field is not None and not issubclass(type(held), type(read)):'''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestTopRecordClassCompared -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-serializer-node-kind-is-a-string"
+file = "clients/python/horsies/core/codec/wire_shape.py"
+find = '''    if not isinstance(kind, str) or kind not in _TEMPORAL_KINDS:'''
+replace = '''    if kind not in _TEMPORAL_KINDS:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_wire_shape.py::TestValidShapes::test_no_refusal tests/unit/test_signature_check.py::TestRecursiveFieldWalk::test_taskerror_walk_skipped tests/unit/test_signature_check.py::TestWireShapesNoValueCanCross::test_serializer_setting_found_in_a_model_with_a_field_named_type -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-computed-return-type-from-the-annotation"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''    if info.return_type is not PydanticUndefined:'''
+replace = '''    if True:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_signature_check.py::TestWireShapesNoValueCanCross -k deferred tests/unit/test_strict_codec.py::TestDeferredBuildFenced -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-computed-return-type-of-a-cached-property"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''            function = wrapped.func'''
+replace = '''            function = wrapped.fget'''
+command = '''cd clients/python && uv run pytest tests/unit/test_signature_check.py::TestWireShapesNoValueCanCross -k deferred_dataclass_cached tests/unit/test_strict_codec.py::TestDeferredBuildFenced -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-fence-skips-a-computed-field-of-a-plain-type"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''        if _can_hold_json_value(field_type):'''
+replace = '''        if True:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestComputedFieldRunsOnce tests/unit/test_strict_codec.py::TestDeferredBuildFenced::test_a_deferred_model_property_of_a_plain_type_runs_once -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-fence-reads-a-computed-field-that-can-hold-json"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''        if _can_hold_json_value(field_type):'''
+replace = '''        if False:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestFenceReadsComputedFields tests/unit/test_strict_codec.py::TestDeferredBuildFenced -q'''
+expect = "fail"
+
+[[check]]
+id = "codec-nan-decimal-compared-by-kind"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''    if held_nan or read_nan:'''
+replace = '''    if False:'''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestNanDecimalsCompared -q'''
+expect = "fail"
+
 # ---- End-path progress frame, reception hold, protocol version 9 ----
 
 [[check]]
@@ -1861,156 +2013,206 @@ command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::tes
 expect = "fail"
 timeout_minutes = 45
 [[check]]
-id = "encoder-entry-vector-grows"
+id = "slot-cancel-fired-does-not-rearm-the-backstop"
+file = "core/src/worker/executor/slots/shared_slot.rs"
+find = '''            rearm_first_backstop(generation, run, applied.rearm);'''
+replace = '''            let _ = applied.rearm;'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_slot::end_path_slot_tests::a_cancel_fired_frame_after_a_cancel_in_the_end_path_moves_the_backstop_again --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "slot-end-progress-out-of-turn-is-ignored"
+file = "core/src/worker/executor/slots/shared_slot.rs"
+find = '''        .note_end_progress(progress)
+        .map_err(BadFrame::OutOfTurn)?;'''
+replace = '''        .note_end_progress(progress)
+        .unwrap_or(FirstRearm::Unchanged);'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_slot::end_path_slot_tests::a_progress_count_that_does_not_grow_is_refused_by_the_slot_as_out_of_turn --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "slot-end-progress-unknown-run-is-ignored"
+file = "core/src/worker/executor/slots/shared_slot.rs"
+find = '''        .note_end_progress(progress)
+        .map_err(BadFrame::OutOfTurn)?;'''
+replace = '''        .note_end_progress(progress)
+        .unwrap_or(FirstRearm::Unchanged);'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_slot::end_path_slot_tests::a_progress_frame_of_a_run_that_is_not_in_flight_is_refused_by_the_slot --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "slot-hold-next-state-is-not-stored"
+file = "core/src/worker/executor/slots/shared_slot.rs"
+find = '''            hold.backstop = next;'''
+replace = '''            let _ = next;'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_slot::end_path_slot_tests::the_end_of_the_held_frame_gives_a_due_backstop_one_gap --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "slot-hold-gap-starts-at-the-check-not-after-it"
+file = "core/src/worker/executor/slots/reception_hold.rs"
+find = '''                until: now + RECEPTION_GAP,'''
+replace = '''                until: now,'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_slot::end_path_slot_tests::the_end_of_the_held_frame_gives_a_due_backstop_one_gap --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "slot-hold-gap-is-checked-at-the-due-time"
+file = "core/src/worker/executor/slots/reception_hold.rs"
+find = '''            Self::HeldForGap { until } => until,'''
+replace = '''            Self::HeldForGap { .. } => due,'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_slot::end_path_slot_tests::a_due_backstop_in_its_gap_is_held_until_the_gap_ends --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "slot-hold-gap-never-ends"
+file = "core/src/worker/executor/slots/reception_hold.rs"
+find = '''        (ReceptionHold::HeldForGap { .. }, _) => HoldVerdict::Spent,'''
+replace = '''        (ReceptionHold::HeldForGap { .. }, _) => HoldVerdict::Hold(hold),'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_slot::end_path_slot_tests::a_due_backstop_whose_gap_ended_kills_the_child_though_a_frame_is_in_reception --exact'
+expect = "fail"
+timeout_minutes = 45
+
+# ---- Python end path in slices: the latch, the stop rule, the progress and the writer lanes ----
+[[check]]
+id = "end-path-no-yield-between-slices"
+file = "clients/python/horsies/core/worker/end_path.py"
+find = '''        await asyncio.sleep(0)
+'''
+replace = '''        pass
+'''
+command = "cd clients/python && uv run pytest tests/unit/test_end_path.py::TestTheSlices::test_n_plain_values_yield_one_slice_per_budget_and_a_task_runs_between_slices tests/unit/test_end_path.py::TestADeadlineDuringTheEncode::test_another_runs_deadline_goes_out_within_one_slice -q"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-no-latch-state"
+file = "clients/python/horsies/core/worker/shared_child.py"
+find = '''        seat = self._seats[dispatch]
+        assert seat.stop is _Stop.BEFORE_DEADLINE, (
+            f'run {dispatch} latched at step {seat.stop}'
+        )
+        _cancel_timer(seat)
+        seat.stop = _Stop.END_PATH
+'''
+replace = '''        return
+'''
+command = "cd clients/python && uv run pytest tests/unit/test_end_path.py::TestADeadlineDuringTheEncode::test_the_own_deadline_during_the_encode_keeps_the_result_and_writes_no_marker -q"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-stops-ignored-in-the-end-path"
+file = "clients/python/horsies/core/worker/end_path.py"
+find = '''        match end_path.stop():
+'''
+replace = '''        match NotStopped():
+'''
+command = "cd clients/python && uv run pytest tests/unit/test_end_path.py::TestAnOperatorCancelDuringTheEncode::test_the_report_goes_out_at_once_and_the_walk_stops_at_the_next_slice tests/unit/test_end_path.py::TestAStopOfAThreadRunDuringTheEncode::test_a_lost_claim_reports_after_the_walk_stopped_then_the_cancelled_end -q"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-thread-cancel-fired-at-once"
+file = "clients/python/horsies/core/worker/thread_child.py"
+find = '''                run.state = _EndPathStopped(cause=cause)
+                self._writer.clear_progress(run.frame.dispatch)
+'''
+replace = '''                run.state = _EndPathStopped(cause=cause)
+                self._writer.clear_progress(run.frame.dispatch)
+                self._send_cancel_fired(run)
+'''
+command = "cd clients/python && uv run pytest tests/unit/test_end_path.py::TestAStopOfAThreadRunDuringTheEncode::test_a_lost_claim_reports_after_the_walk_stopped_then_the_cancelled_end -q"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-no-list-length-check"
 file = "clients/python/bridge/src/encode/walk.rs"
-find = '''    let mut entries = Vec::with_capacity(dict.len());'''
-replace = '''    let mut entries = Vec::new();'''
-command = '''cargo test -p horsies-python --lib -- the_entry_vector_of_a_dict_of_a_million_entries_is_one_allocation'''
+find = '''                if list.len() != *count {
+'''
+replace = '''                if false {
+'''
+command = '''uv run --no-sync maturin develop -q -m clients/python/bridge/Cargo.toml && uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . clients/python/tests/unit/test_end_path.py::TestALeftoverTaskThatChangesTheResult::test_an_appended_element_between_slices_is_a_serialization_error -q'''
 expect = "fail"
+timeout_minutes = 45
 
 [[check]]
-id = "encoder-block-grows-by-doubling"
-file = "clients/python/bridge/src/encode/blocks.rs"
-find = '''            let target = needed.next_power_of_two().min(BLOCK_BYTES);'''
-replace = '''            let target = needed.next_power_of_two();'''
-command = '''cargo test -p horsies-python --lib -- a_64_mib_result_peaks_at_the_text_and_one_block'''
-expect = "fail"
-
-[[check]]
-id = "encoder-float-text-not-python-repr"
-file = "clients/python/bridge/src/encode/text.rs"
-find = '''    match to_json_bytes_strict(&value) {'''
-replace = '''    match Ok::<_, ()>(format!("{value}").into_bytes()) {'''
-command = '''uv run --no-sync maturin develop -q -m clients/python/bridge/Cargo.toml && uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . clients/python/tests/unit/test_one_pass_encoder.py -k "float_text_vectors" -q'''
-expect = "fail"
-
-[[check]]
-id = "encoder-json-value-exact-int-only"
-file = "clients/python/bridge/src/encode/walk.rs"
-find = '''        if value.is_instance_of::<PyInt>() {'''
-replace = '''        if value.is_exact_instance_of::<PyInt>() {'''
-command = '''uv run --no-sync maturin develop -q -m clients/python/bridge/Cargo.toml && uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . clients/python/tests/unit/test_one_pass_encoder.py -k "json_value_positions_write_a_subclass" -q'''
-expect = "fail"
-
-[[check]]
-id = "encoder-text-accepts-a-str-subclass"
-file = "clients/python/bridge/src/encode/walk.rs"
-find = '''            Kind::Text => match value.cast_exact::<PyString>() {'''
-replace = '''            Kind::Text => match value.cast::<PyString>() {'''
-command = '''uv run --no-sync maturin develop -q -m clients/python/bridge/Cargo.toml && uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . clients/python/tests/unit/test_one_pass_encoder.py -k "subclass_or_a_wrong_type_goes_to_pydantic" -q'''
-expect = "fail"
-
-[[check]]
-id = "encoder-validator-reads-a-sibling-walked"
+id = "end-path-unit-weight-is-one"
 file = "clients/python/horsies/core/codec/encode_plan.py"
-find = '''                if node_type.startswith('function-'):
-                    return False'''
-replace = '''                if False:
-                    return False'''
-command = '''uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . clients/python/tests/unit/test_one_pass_encoder.py -k "unit_node_keeps_the_read_back or reads_a_sibling" -q'''
+find = '''END_SLICE_UNIT_WEIGHT: Final = 50
+'''
+replace = '''END_SLICE_UNIT_WEIGHT: Final = 1
+'''
+command = "cd clients/python && uv run pytest tests/unit/test_end_path.py::TestUnits::test_units_cost_their_weight_so_a_list_of_records_yields_every_budget_over_the_weight -q"
 expect = "fail"
+timeout_minutes = 45
 
 [[check]]
-id = "encoder-unknown-union-shape-asserts"
-file = "clients/python/horsies/core/codec/encode_plan.py"
-find = '''                or member_type in names
-            ):
-                return self._unit(schema, under_record)'''
-replace = '''                or member_type in names
-            ):
-                raise AssertionError('union shape')'''
-command = '''uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . clients/python/tests/unit/test_one_pass_encoder.py -k "union_shape_that_registration_refuses" -q'''
+id = "end-path-body-end-read-before-the-encode"
+file = "clients/python/horsies/core/worker/shared_runner.py"
+find = '''        lambda: _seat_steps(frame, cancel, spans, end_path),
+        body_end,
+'''
+replace = '''        lambda: _seat_steps(frame, cancel, spans, end_path),
+        (lambda order: lambda: order)(body_end()),
+'''
+command = "cd clients/python && uv run pytest tests/unit/test_end_path.py::TestTheSpanOfTheEndPath::test_an_operator_cancel_during_the_encode_ends_the_span_with_the_cancel tests/unit/test_end_path.py::TestTheSpanOfTheEndPath::test_a_lost_claim_during_the_encode_ends_the_span_with_the_lost_claim -q"
 expect = "fail"
+timeout_minutes = 45
 
 [[check]]
-id = "encoder-slotted-property-walked"
-file = "clients/python/horsies/core/codec/encode_plan.py"
-find = '''                if type(attribute) is not types.MemberDescriptorType:
-                    return False'''
-replace = '''                if False:
-                    return False'''
-command = '''uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . clients/python/tests/unit/test_one_pass_encoder.py -k "slotted_class_with_a_property" -q'''
+id = "end-path-no-already-stopped-answer"
+file = "clients/python/horsies/core/worker/run_cancel.py"
+find = '''                case CancelRequested(cause=cause):
+                    return AlreadyStopped(cause=cause)
+'''
+replace = '''                case CancelRequested():
+                    self._phase = BodyPhase.END_PATH
+                    return Latched()
+'''
+command = "cd clients/python && uv run pytest tests/unit/test_end_path.py::TestTheLatchLost::test_a_body_that_catches_the_cancel_of_its_deadline_and_returns_is_not_encoded tests/unit/test_end_path.py::TestTheLatchLost::test_the_latch_answers_by_what_came_first -q"
 expect = "fail"
+timeout_minutes = 45
 
 [[check]]
-id = "encoder-frame-writes-only-the-first-block"
-file = "core/src/worker/executor/protocol/header.rs"
-find = '''        parts.extend(self.body.slices().map(IoSlice::new));'''
-replace = '''        parts.extend(self.body.slices().take(1).map(IoSlice::new));'''
-command = '''cargo test -p horsies-core --lib -- held_blocks'''
+id = "end-path-body-ended-is-the-latch"
+file = "clients/python/horsies/core/worker/thread_child.py"
+find = '''                            run.state = _EndPath()
+'''
+replace = '''                            run.state = _BodyEnded()
+'''
+command = "cd clients/python && uv run pytest tests/unit/test_end_path.py::TestAStopOfAThreadRunDuringTheEncode::test_a_stop_in_the_end_path_is_not_lost -q"
 expect = "fail"
+timeout_minutes = 45
 
 [[check]]
-id = "encoder-byte-length-of-the-first-block-only"
-file = "core/src/worker/executor/protocol/values.rs"
-find = '''        self.blocks().map(<[u8]>::len).sum()'''
-replace = '''        self.blocks().take(1).map(<[u8]>::len).sum()'''
-command = '''cargo test -p horsies-core --lib -- held_blocks'''
+id = "end-path-progress-through-the-queue"
+file = "clients/python/horsies/core/worker/shared_child.py"
+find = '''            self._progress[frame.dispatch] = frame
+'''
+replace = '''            self._body.append(frame)
+'''
+command = "cd clients/python && uv run pytest tests/unit/test_end_path.py::TestTheProgress::test_the_slot_holds_one_entry_per_run_and_a_later_frame_clears_it tests/unit/test_end_path.py::TestTheWriterLanes::test_a_writer_held_in_one_frame_takes_every_progress_entry_and_control_frame_without_waiting -q"
 expect = "fail"
+timeout_minutes = 45
 
 [[check]]
-id = "encoder-refusal-replays-the-earlier-path"
-file = "clients/python/horsies/core/worker/child_runner.py"
-find = '''            return _encode_refused_response(task_name, walk_refusal_text(written))'''
-replace = '''            return NoOnePassPlan()'''
-command = '''uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . clients/python/tests/unit/test_one_pass_encoder.py -k "refused_value_does_not_run_the_earlier_path" -q'''
+id = "end-path-writer-has-one-lane"
+file = "clients/python/horsies/core/worker/shared_child.py"
+find = '''            return _Lane.CONTROL
+'''
+replace = '''            return _Lane.BODY
+'''
+command = "cd clients/python && uv run pytest tests/unit/test_end_path.py::TestTheWriterLanes::test_a_writer_held_in_one_frame_takes_every_progress_entry_and_control_frame_without_waiting -q"
 expect = "fail"
-
-[[check]]
-id = "codec-record-class-compared-at-the-top-record"
-file = "clients/python/horsies/core/codec/typed.py"
-find = '''    if not issubclass(type(held), type(read)):'''
-replace = '''    if compared_field is not None and not issubclass(type(held), type(read)):'''
-command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestTopRecordClassCompared -q'''
-expect = "fail"
-
-[[check]]
-id = "codec-serializer-node-kind-is-a-string"
-file = "clients/python/horsies/core/codec/wire_shape.py"
-find = '''    if not isinstance(kind, str) or kind not in _TEMPORAL_KINDS:'''
-replace = '''    if kind not in _TEMPORAL_KINDS:'''
-command = '''cd clients/python && uv run pytest tests/unit/test_wire_shape.py::TestValidShapes::test_no_refusal tests/unit/test_signature_check.py::TestRecursiveFieldWalk::test_taskerror_walk_skipped tests/unit/test_signature_check.py::TestWireShapesNoValueCanCross::test_serializer_setting_found_in_a_model_with_a_field_named_type -q'''
-expect = "fail"
-
-[[check]]
-id = "codec-computed-return-type-from-the-annotation"
-file = "clients/python/horsies/core/codec/typed.py"
-find = '''    if info.return_type is not PydanticUndefined:'''
-replace = '''    if True:'''
-command = '''cd clients/python && uv run pytest tests/unit/test_signature_check.py::TestWireShapesNoValueCanCross -k deferred tests/unit/test_strict_codec.py::TestDeferredBuildFenced -q'''
-expect = "fail"
-
-[[check]]
-id = "codec-computed-return-type-of-a-cached-property"
-file = "clients/python/horsies/core/codec/typed.py"
-find = '''            function = wrapped.func'''
-replace = '''            function = wrapped.fget'''
-command = '''cd clients/python && uv run pytest tests/unit/test_signature_check.py::TestWireShapesNoValueCanCross -k deferred_dataclass_cached tests/unit/test_strict_codec.py::TestDeferredBuildFenced -q'''
-expect = "fail"
-
-[[check]]
-id = "codec-fence-skips-a-computed-field-of-a-plain-type"
-file = "clients/python/horsies/core/codec/typed.py"
-find = '''        if _can_hold_json_value(field_type):'''
-replace = '''        if True:'''
-command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestComputedFieldRunsOnce tests/unit/test_strict_codec.py::TestDeferredBuildFenced::test_a_deferred_model_property_of_a_plain_type_runs_once -q'''
-expect = "fail"
-
-[[check]]
-id = "codec-fence-reads-a-computed-field-that-can-hold-json"
-file = "clients/python/horsies/core/codec/typed.py"
-find = '''        if _can_hold_json_value(field_type):'''
-replace = '''        if False:'''
-command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestFenceReadsComputedFields tests/unit/test_strict_codec.py::TestDeferredBuildFenced -q'''
-expect = "fail"
-
-[[check]]
-id = "codec-nan-decimal-compared-by-kind"
-file = "clients/python/horsies/core/codec/typed.py"
-find = '''    if held_nan or read_nan:'''
-replace = '''    if False:'''
-command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestNanDecimalsCompared -q'''
-expect = "fail"
+timeout_minutes = 45
 
 [[check]]
 id = "end-path-result-end-builds-one-text"
