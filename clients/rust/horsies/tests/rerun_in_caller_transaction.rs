@@ -1418,8 +1418,8 @@ async fn record_a_failed_advance_to_this_line(pool: &PgPool, writer: &str) -> i3
 }
 
 /// While the advance to this build's line migrates and the line records a
-/// failed migration of it, the fence refuses the read as not yet advanced,
-/// and the rerun reads the record once on the app's handle:
+/// failed migration of it, the fence refuses the read as not yet advanced
+/// and the row of the statement carries the record:
 /// `ReleaseLineMigrationFailed` with the record, not retryable, nothing
 /// written, and the transaction stays usable.
 #[tokio::test]

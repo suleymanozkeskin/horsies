@@ -46,7 +46,7 @@ use horsies_core::core::config::app_databases::AppDatabaseName;
 use horsies_core::handle::CoreConnection;
 use horsies_core::{
     rerun_command_result, rerun_in_read, BrokerError, ClientFamily, CommandIdInvalid,
-    CommandReadError, CommandResult, PostgresBroker, RerunInRead, RerunInWrite,
+    CommandReadError, CommandResult, PostgresBroker, RerunInWrite,
 };
 
 use crate::config::declared_codes;
@@ -132,11 +132,7 @@ pub fn parse_rerun_command_id(text: &str) -> Result<RerunCommandId, CommandIdInv
 ///
 /// Errors: [`RerunInError`]. Each error states the transaction after it
 /// ([`RerunInError::transaction_after`]) and its retry rule
-/// ([`RerunInError::retry`]). A refusal as not yet advanced while the
-/// advance to this build's line migrates reads the failure record of the
-/// advance once on the app's handle: a recorded failed migration is
-/// [`RerunInError::ReleaseLineMigrationFailed`]. A refusal
-/// ([`RerunInError::Refused`]) carries
+/// ([`RerunInError::retry`]). A refusal ([`RerunInError::Refused`]) carries
 /// the [`RerunCommandId`], for [`Horsies::command_result`] after the
 /// caller's commit, and leaves the transaction usable. `AsyncContext` and
 /// `TransactionNotUsable` do not occur here: the adapter types prove an
@@ -193,49 +189,16 @@ async fn rerun_command_in<C: CallerTransaction>(
         .await
         .map_err(RerunInError::HandleConnectFailed)?;
     let read = rerun_in_read(command, policy, command_id, installation);
-    let statements = RerunStatements {
-        app,
-        broker: &broker,
-        database,
-        command_id,
-    };
-    match statements.run(caller, &read).await {
-        Ok(command_id) => Ok(command_id),
-        Err(error) => Err(broker.rerun_in_error_with_line_record(error).await),
-    }
-}
-
-/// The statements of one rerun in the caller's transaction on `database`,
-/// with the app `app`, the app's handle `broker` and the minted command id
-/// `command_id`.
-struct RerunStatements<'a> {
-    app: &'a Horsies,
-    broker: &'a PostgresBroker,
-    database: AppDatabaseName,
-    command_id: horsies_core::CommandId,
-}
-
-impl RerunStatements<'_> {
-    /// Run `read` on `caller`, decide the write from its row, and run the
-    /// write: the command id when the rerun is queued.
-    ///
-    /// Errors: the refusal of a row, or the classified driver error.
-    async fn run<C: CallerTransaction>(
-        &self,
-        caller: &mut C,
-        read: &RerunInRead,
-    ) -> Result<horsies_core::CommandId, RerunInError<C::Error>> {
-        let row = run(self.broker, &mut *caller, &self.database, read.statement()).await?;
-        let write = read
-            .decide(
-                &row,
-                &self.app.registered_task_codes(),
-                ClientFamily::Rust,
-                Utc::now(),
-            )
-            .map_err(|stop| stop.into_error(self.database.clone(), self.command_id))?;
-        answer_of(self.broker, caller, self.database.clone(), &write).await
-    }
+    let row = run(&broker, &mut *caller, &database, read.statement()).await?;
+    let write = read
+        .decide(
+            &row,
+            &app.registered_task_codes(),
+            ClientFamily::Rust,
+            Utc::now(),
+        )
+        .map_err(|stop| stop.into_error(database.clone(), command_id))?;
+    answer_of(&broker, caller, database, &write).await
 }
 
 /// Run `write` on `caller` and read its answer: the command id when the

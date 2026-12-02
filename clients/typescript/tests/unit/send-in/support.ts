@@ -17,7 +17,6 @@ import type {
   ReleaseLineStageRecord,
   SendInAnswerRecord,
   SendInErrorRecord,
-  SendInLineRecord,
   SendInPreparation,
   SendInRecheckRecord,
   SqlStateRecord,
@@ -28,7 +27,6 @@ import type {
   RerunInDecision,
   RerunInErrorRecord,
   RerunInFacts,
-  RerunInLineRecord,
   RerunInPreparation,
 } from "../../../horsies/src/native/sends/rerun-in.ts";
 import type { TraceArgument } from "../../../horsies/src/native/values/records.ts";
@@ -141,7 +139,6 @@ export type RerunScript = {
   readonly answer?: RerunInAnswerRecord | { readonly kind: "throw"; readonly cause: Error };
   readonly failure?: RerunInFailureRead;
   /** The answer of the line record read; `refusalStands` when left out. */
-  readonly lineRecord?: RerunInLineRecord;
   readonly read?: RerunCommandRead | SeatRelayFullOutcome;
 };
 
@@ -157,7 +154,6 @@ export type CoreScript = {
   readonly recheck?: SendInRecheckRecord;
   readonly failure?: SendInFailureRead;
   /** The answer of the line record read; `refusalStands` when left out. */
-  readonly lineRecord?: SendInLineRecord;
   readonly read?: CommandRead | SeatRelayFullOutcome;
   readonly rerun?: RerunScript;
 };
@@ -168,7 +164,6 @@ export type RerunCalls = {
   readonly decides: RerunInReadRow[];
   readonly answers: RerunInWriteRow[];
   readonly failures: { readonly database: string; readonly sqlState: SqlStateRecord }[];
-  readonly lineRecords: ReleaseLineStageRecord[];
   readonly reads: string[];
 };
 
@@ -179,7 +174,6 @@ export type CoreCalls = {
   readonly answers: SendInRow[];
   readonly rechecks: SendInRecheckArgs[];
   readonly failures: { readonly database: string; readonly sqlState: SqlStateRecord }[];
-  readonly lineRecords: ReleaseLineStageRecord[];
   readonly reads: string[];
   readonly rerun: RerunCalls;
 };
@@ -221,11 +215,6 @@ function fakeOperations(script: CoreScript, calls: CoreCalls): SendInOperations 
 
       return script.failure ?? statementFailedRead(database, sqlState);
     },
-    lineRecord: async (stored) => {
-      calls.lineRecords.push(stored);
-
-      return script.lineRecord ?? { kind: "refusalStands" };
-    },
     end: () => {
       calls.lifecycle.push("end");
     },
@@ -261,11 +250,6 @@ function fakeRerunOperations(script: RerunScript, calls: CoreCalls): RerunInOper
 
       return script.failure ?? rerunStatementFailedRead(database, sqlState);
     },
-    lineRecord: async (stored) => {
-      calls.rerun.lineRecords.push(stored);
-
-      return script.lineRecord ?? { kind: "refusalStands" };
-    },
     end: () => {
       calls.lifecycle.push("end");
     },
@@ -280,9 +264,8 @@ export function fakeSendInCore(script: CoreScript = {}): { readonly core: SendIn
     answers: [],
     rechecks: [],
     failures: [],
-    lineRecords: [],
     reads: [],
-    rerun: { prepares: [], decides: [], answers: [], failures: [], lineRecords: [], reads: [] },
+    rerun: { prepares: [], decides: [], answers: [], failures: [], reads: [] },
   };
 
   const send = fakeOperations(script, calls);
@@ -324,13 +307,11 @@ export function fakeAddonCalls(): SendInAddonCalls {
     answer: async () => QUEUED,
     recheck: async () => ({ kind: "refusalStands" }),
     failure: async (database, sqlState) => statementFailedRead(database, sqlState),
-    lineRecord: async () => ({ kind: "refusalStands" }),
     commandResult: async () => ({ kind: "read", result: { kind: "commandNotRecorded" } }),
     rerunPrepare: async () => PREPARED_RERUN,
     rerunDecide: async () => RERUN_WRITE,
     rerunAnswer: async () => RERUN_QUEUED,
     rerunFailure: async (database, sqlState) => rerunStatementFailedRead(database, sqlState),
-    rerunLineRecord: async () => ({ kind: "refusalStands" }),
     rerunCommandResult: async () => ({ kind: "read", result: { kind: "commandNotRecorded" } }),
   };
 }

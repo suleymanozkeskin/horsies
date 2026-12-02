@@ -28,10 +28,9 @@ use horsies_core::catalog::CodeEnum;
 use horsies_core::{
     classify_send_in_failure, rerun_in_read, BrokerError, CallerTransactionAfter, ClientFamily,
     CommandId, CommandReadError, CommandReadHandleError, CommandResult, DeclaredAppDatabase,
-    FoundInstallation, NotYetAdvancedRecord, RecordedFamily, ReleaseLineMigrationFailed,
-    RerunApplied, RerunCommand, RerunEnqueuePolicy, RerunInError, RerunInRead, RerunInStop,
-    RerunInWrite, RerunRefused, SendInFailure, SendInHandleError, SendInRetry, SqlStateCode,
-    SqlStateOf, RELEASE_LINE,
+    FoundInstallation, RecordedFamily, ReleaseLineMigrationFailed, RerunApplied, RerunCommand,
+    RerunEnqueuePolicy, RerunInError, RerunInRead, RerunInStop, RerunInWrite, RerunRefused,
+    SendInFailure, SendInHandleError, SendInRetry, SqlStateCode, SqlStateOf,
 };
 use pyo3::prelude::*;
 use pyo3::types::PyTuple;
@@ -408,9 +407,9 @@ pub struct RerunInTaskNotRegisteredRecord {
     pub retry: &'static str,
 }
 
-/// The advance to this build's release line (`to_line`, from `from_line`)
-/// stopped: the stored line records a migration of it that failed for
-/// good. The server refused schema migration `version` with the SQLSTATE
+/// An advance (`from_line` to `to_line`) from a line below this build's
+/// release line (`own_line`) stopped: the stored line records a migration of
+/// it that failed for good. The server refused schema migration `version` with the SQLSTATE
 /// `sqlstate` and the text `failure`; `failed_at` is the time of the record,
 /// in UTC, as text. Nothing written.
 #[pyclass(module = "horsies._core", frozen, get_all)]
@@ -426,67 +425,6 @@ pub struct RerunInLineMigrationFailed {
     pub message: String,
     pub transaction_after: &'static str,
     pub retry: &'static str,
-}
-
-/// What `CoreHandle.rerun_in_line_record` gives.
-pub enum RerunInLineRecordOutcome {
-    /// No failed migration of the advance is on record, or the read of the
-    /// record failed: the refusal as not yet advanced stands.
-    RefusalStands(SendInLineNotYetAdvanced),
-    /// The stored line records a migration of the advance that failed for
-    /// good.
-    MigrationFailed(RerunInLineMigrationFailed),
-}
-
-impl<'py> IntoPyObject<'py> for RerunInLineRecordOutcome {
-    type Target = PyAny;
-    type Output = Bound<'py, PyAny>;
-    type Error = PyErr;
-
-    fn into_pyobject(self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        match self {
-            Self::RefusalStands(record) => record.into_bound_py_any(py),
-            Self::MigrationFailed(record) => record.into_bound_py_any(py),
-        }
-    }
-}
-
-/// After the statement of a rerun answered `record`, the refusal as not yet
-/// advanced, read the failure record of the advance on the app's handle
-/// (`PostgresBroker::not_yet_advanced_record`). Reads only; writes nothing in
-/// the caller's transaction. A failed read gives the refusal back.
-pub async fn rerun_in_line_record_operation(
-    connection: BrokerConnection,
-    record: SendInLineNotYetAdvanced,
-) -> RerunInLineRecordOutcome {
-    let broker = match connection.broker().await {
-        Ok(broker) => broker,
-        Err(error) => {
-            tracing::warn!(
-                error = %error,
-                "the failure record of the advance was not read: the broker could not connect; \
-                 the refusal as not yet advanced stands"
-            );
-            return RerunInLineRecordOutcome::RefusalStands(record);
-        }
-    };
-    match broker
-        .not_yet_advanced_record(record.stage, RELEASE_LINE)
-        .await
-    {
-        NotYetAdvancedRecord::RefusalStands => RerunInLineRecordOutcome::RefusalStands(record),
-        NotYetAdvancedRecord::MigrationFailed(failed) => {
-            match rerun_error_record(RerunInError::ReleaseLineMigrationFailed { failed }) {
-                RerunInErrorRecord::LineMigrationFailed(failed_record) => {
-                    RerunInLineRecordOutcome::MigrationFailed(failed_record)
-                }
-                other => panic!(
-                    "the error record of a failed migration is another record: {:?}",
-                    std::mem::discriminant(&other)
-                ),
-            }
-        }
-    }
 }
 
 /// A failure of the rerun in the caller's transaction that the core names
@@ -591,7 +529,6 @@ pub fn rerun_error_record(error: BridgeRerunError) -> RerunInErrorRecord {
             message,
             transaction_after,
             retry,
-            stage: stored,
         }),
         RerunInError::ReleaseLineMigrationFailed { failed } => {
             let ReleaseLineMigrationFailed {

@@ -39,10 +39,12 @@
 
 use std::fmt;
 
+use chrono::{DateTime, Utc};
 use uuid::{Uuid, Version};
 
 use crate::broker::installation::{InstallationId, InstallationQueryFailure};
 use crate::broker::pools::PoolSettingsError;
+use crate::broker::release_line::upgrade::MigrationFailure;
 use crate::broker::release_line::{
     missing_function_verdict, LineStage, MissingFunctionVerdict, PastLine, ReleaseLine,
     ReleaseLineMigrationFailed, RELEASE_LINE,
@@ -394,8 +396,8 @@ pub enum TaskSendInErrorCode {
     ReleaseLineSuperseded,
     /// The database does not admit this build's release line yet.
     ReleaseLineNotYetAdvanced,
-    /// The advance to this build's release line stopped: the stored line
-    /// records a migration of the advance that failed for good.
+    /// An advance from a line below this build's release line stopped: the
+    /// stored line records a migration of the advance that failed for good.
     ReleaseLineMigrationFailed,
     /// The statement ran on a horsies database of another installation.
     TransactionOnOtherDatabase,
@@ -482,15 +484,14 @@ pub enum TaskSendInError<E, I = CommandId> {
         stored: LineStage,
         own_line: ReleaseLine,
     },
-    /// The advance to this build's release line migrates, and the stored
-    /// line records a migration of the advance that failed for good
+    /// An advance from a line below this build's line migrates, and the
+    /// stored line records a migration of the advance that failed for good
     /// (`failed`: the lines of the advance, the migration, its SQLSTATE and
     /// text, and the time of the record). The statement wrote nothing. The
     /// same send is refused again until an operator fixes the cause and runs
-    /// `horsies upgrade` with a build of the target line. A statement that
-    /// the line refused as not yet advanced ends here after one read of the
-    /// failure record on the app's handle
-    /// ([`crate::PostgresBroker::send_in_error_with_line_record`]).
+    /// `horsies upgrade` with a build of the target line. The statement
+    /// answers the record with the refusal, from the snapshot of the
+    /// caller's statement: no other read runs.
     #[error("{failed}")]
     ReleaseLineMigrationFailed {
         failed: Box<ReleaseLineMigrationFailed>,
@@ -866,23 +867,6 @@ impl<E> From<CallerStatementFailure<E>> for TaskSendInError<E> {
     }
 }
 
-/// What the stored line records for a statement in the caller's
-/// transaction that the line refused as not yet advanced
-/// ([`crate::PostgresBroker::not_yet_advanced_record`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum NotYetAdvancedRecord {
-    /// The refusal as not yet advanced stands: the stored line does not
-    /// migrate from a line below this build's line, the line records no
-    /// failed migration of the advance, or the read of the record failed
-    /// (logged). The refusal is true in each case; its retry rule holds.
-    RefusalStands,
-    /// The advance migrates, and the line records a migration of it that
-    /// failed for good: the refusal is
-    /// [`TaskSendInError::ReleaseLineMigrationFailed`] (a send) or
-    /// [`crate::RerunInError::ReleaseLineMigrationFailed`] (a rerun).
-    MigrationFailed(Box<ReleaseLineMigrationFailed>),
-}
-
 /// Why the stored release line could not be read after the statement met a
 /// missing function or table.
 #[derive(Debug, thiserror::Error)]
@@ -1005,7 +989,8 @@ pub fn classify_send_in_failure(sql_state: SqlStateOf) -> SendInFailure {
 pub(crate) static SEND_IN: TypedStatement = TypedStatement::new(
     "send_in",
     "SELECT outcome, holder_task_id, class_key, found_installation_id, stored_state, \
-            stored_settled_line, stored_target_line \
+            stored_settled_line, stored_target_line, migration_failed_at, \
+            migration_failed_version, migration_failed_sqlstate, migration_failure \
      FROM horsies_send_in(\
      $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, \
      $17::bigint::integer, $18, $19, $20, $21, $22, $23::bigint * interval '1 microsecond', \
@@ -1041,7 +1026,7 @@ pub(crate) static SEND_IN: TypedStatement = TypedStatement::new(
 );
 
 /// The columns of [`SEND_IN`], in the order of its row.
-pub(crate) static SEND_IN_COLUMNS: [CallerColumn; 7] = [
+pub(crate) static SEND_IN_COLUMNS: [CallerColumn; 11] = [
     CallerColumn {
         name: "outcome",
         value_type: CallerType::Text,
@@ -1070,6 +1055,22 @@ pub(crate) static SEND_IN_COLUMNS: [CallerColumn; 7] = [
         name: "stored_target_line",
         value_type: CallerType::Int4,
     },
+    CallerColumn {
+        name: "migration_failed_at",
+        value_type: CallerType::Timestamptz,
+    },
+    CallerColumn {
+        name: "migration_failed_version",
+        value_type: CallerType::Int8,
+    },
+    CallerColumn {
+        name: "migration_failed_sqlstate",
+        value_type: CallerType::Text,
+    },
+    CallerColumn {
+        name: "migration_failure",
+        value_type: CallerType::Text,
+    },
 ];
 
 /// What the row of [`SEND_IN`] answered when the send is not queued.
@@ -1086,6 +1087,11 @@ pub enum SendInRefusal {
     ReleaseLineSuperseded { to_line: ReleaseLine },
     /// `RELEASE_LINE_NOT_YET_ADVANCED`, with the stored line of the row.
     ReleaseLineNotYetAdvanced { stored: LineStage },
+    /// `RELEASE_LINE_NOT_YET_ADVANCED` whose row also records the failed
+    /// migration of the advance that it names.
+    ReleaseLineMigrationFailed {
+        failed: Box<ReleaseLineMigrationFailed>,
+    },
     /// `OTHER_INSTALLATION`: the database holds `found`, not `expected`.
     OtherInstallation {
         expected: InstallationId,
@@ -1126,6 +1132,9 @@ impl SendInRefusal {
                     own_line: RELEASE_LINE,
                 }
             }
+            Self::ReleaseLineMigrationFailed { failed } => {
+                TaskSendInError::ReleaseLineMigrationFailed { failed }
+            }
             Self::OtherInstallation { expected, found } => {
                 TaskSendInError::TransactionOnOtherDatabase {
                     database,
@@ -1147,6 +1156,7 @@ struct SendInRow<'r> {
     stored_state: &'r StatementValue,
     stored_settled_line: &'r StatementValue,
     stored_target_line: &'r StatementValue,
+    failure: LineFailureColumns<'r>,
 }
 
 impl<'r> SendInRow<'r> {
@@ -1159,6 +1169,7 @@ impl<'r> SendInRow<'r> {
             stored_state: row.value(statement, "stored_state")?,
             stored_settled_line: row.value(statement, "stored_settled_line")?,
             stored_target_line: row.value(statement, "stored_target_line")?,
+            failure: LineFailureColumns::read(statement, row)?,
         })
     }
 
@@ -1210,6 +1221,12 @@ pub fn send_in_answer(
     let StatementValue::Text(outcome) = row.outcome else {
         return Err(refused("the row has no outcome".to_owned()));
     };
+    if outcome != "RELEASE_LINE_NOT_YET_ADVANCED" && !row.failure.is_absent() {
+        return Err(refused(format!(
+            "outcome {outcome:?} with a recorded migration failure, which only \
+             RELEASE_LINE_NOT_YET_ADVANCED carries"
+        )));
+    }
     let shape = (
         row.holder_task_id,
         row.class_key,
@@ -1266,9 +1283,18 @@ pub fn send_in_answer(
         (
             "RELEASE_LINE_NOT_YET_ADVANCED",
             (StatementValue::Null(_), StatementValue::Null(_), StatementValue::Null(_), _),
-        ) => Err(SendInRefusal::ReleaseLineNotYetAdvanced {
-            stored: row.stored_line().map_err(refused)?,
-        }),
+        ) => {
+            let stored = row.stored_line().map_err(refused)?;
+            let recorded = row.failure.recorded().map_err(refused)?;
+            match not_yet_advanced_answer(stored, recorded).map_err(refused)? {
+                NotYetAdvancedAnswer::Stands { stored } => {
+                    Err(SendInRefusal::ReleaseLineNotYetAdvanced { stored })
+                }
+                NotYetAdvancedAnswer::MigrationFailed(failed) => {
+                    Err(SendInRefusal::ReleaseLineMigrationFailed { failed })
+                }
+            }
+        }
         ("OTHER_INSTALLATION", (StatementValue::Null(_), StatementValue::Null(_), found, true)) => {
             other_installation(expected, found)
         }
@@ -1294,6 +1320,140 @@ pub(crate) fn newer_line(stored: LineStage) -> Result<LineStage, String> {
         | MissingFunctionVerdict::NotAdvanced => Err(format!(
             "RELEASE_LINE_NEWER with the stored line {stored}, not a line above release line \
              {RELEASE_LINE}"
+        )),
+    }
+}
+
+/// The stored line of the answer `RELEASE_LINE_NOT_YET_ADVANCED`: `stored`
+/// when this build's line is not admitted yet by it (no line settled, a
+/// settled line below this build's line, or an advance that migrates from a
+/// line below it), else the detail of a row that contradicts its outcome.
+/// The stage never holds a request: a request does not change the fence.
+/// Pure.
+pub(crate) fn not_yet_line(stored: LineStage) -> Result<LineStage, String> {
+    match stored {
+        LineStage::NotSettled => Ok(stored),
+        LineStage::Settled { line } if line < RELEASE_LINE => Ok(stored),
+        LineStage::Migrating { from, .. } if from < RELEASE_LINE => Ok(stored),
+        LineStage::Settled { .. }
+        | LineStage::AdvanceRequested { .. }
+        | LineStage::Migrating { .. } => Err(format!(
+            "RELEASE_LINE_NOT_YET_ADVANCED with the stored line {stored}, which does not wait \
+             for an advance to release line {RELEASE_LINE}"
+        )),
+    }
+}
+
+/// The failure columns of a line answer: the migration failure that the
+/// row of the release line records, as the answering statement read it in
+/// its own snapshot.
+pub(crate) struct LineFailureColumns<'r> {
+    failed_at: &'r StatementValue,
+    version: &'r StatementValue,
+    sqlstate: &'r StatementValue,
+    failure: &'r StatementValue,
+}
+
+/// A recorded failed advance migration, as the columns of a line answer
+/// hold it.
+pub(crate) struct RecordedLineFailure {
+    failed_at: DateTime<Utc>,
+    failure: MigrationFailure,
+}
+
+impl<'r> LineFailureColumns<'r> {
+    /// The four columns of `row`.
+    ///
+    /// Errors: a column that the statement does not select.
+    pub(crate) fn read(
+        statement: &CallerStatement,
+        row: &'r CallerRow,
+    ) -> Result<Self, CallerRowRefused> {
+        Ok(Self {
+            failed_at: row.value(statement, "migration_failed_at")?,
+            version: row.value(statement, "migration_failed_version")?,
+            sqlstate: row.value(statement, "migration_failed_sqlstate")?,
+            failure: row.value(statement, "migration_failure")?,
+        })
+    }
+
+    /// Whether all four columns are NULL.
+    pub(crate) fn is_absent(&self) -> bool {
+        [self.failed_at, self.version, self.sqlstate, self.failure]
+            .iter()
+            .all(|value| matches!(value, StatementValue::Null(_)))
+    }
+
+    /// The recorded failure of the columns: `None` when all four are NULL.
+    /// Pure.
+    ///
+    /// Errors: some columns NULL and some not (the table records all or
+    /// none), a SQLSTATE that is not five digits or uppercase letters, or a
+    /// column of another type.
+    pub(crate) fn recorded(&self) -> Result<Option<RecordedLineFailure>, String> {
+        match (self.failed_at, self.version, self.sqlstate, self.failure) {
+            (
+                StatementValue::Null(_),
+                StatementValue::Null(_),
+                StatementValue::Null(_),
+                StatementValue::Null(_),
+            ) => Ok(None),
+            (
+                StatementValue::Timestamptz(failed_at),
+                StatementValue::Int8(version),
+                StatementValue::Text(sqlstate),
+                StatementValue::Text(failure),
+            ) => {
+                let sqlstate = SqlStateCode::parse(sqlstate).map_err(|refused| {
+                    format!("migration_failed_sqlstate {sqlstate:?} is not a SQLSTATE: {refused}")
+                })?;
+                Ok(Some(RecordedLineFailure {
+                    failed_at: *failed_at,
+                    failure: MigrationFailure::of_stored(*version, sqlstate, failure.clone()),
+                }))
+            }
+            _ => Err("a partly recorded or mistyped migration failure in the row".to_owned()),
+        }
+    }
+}
+
+/// What the answer `RELEASE_LINE_NOT_YET_ADVANCED` of a statement in the
+/// caller's transaction says.
+pub(crate) enum NotYetAdvancedAnswer {
+    /// The refusal stands: the line is not admitted yet, and the row records
+    /// no failed advance.
+    Stands { stored: LineStage },
+    /// The advance that migrates from a line below this build's line
+    /// stopped on a recorded failed migration.
+    MigrationFailed(Box<ReleaseLineMigrationFailed>),
+}
+
+/// The answer `RELEASE_LINE_NOT_YET_ADVANCED` with the stored line `stored`
+/// and the failure `recorded` of its row. Pure.
+///
+/// Errors: the detail of a row that contradicts its outcome: a stored line
+/// that does not wait for an advance to this build's line
+/// ([`not_yet_line`]), or a recorded failure at a stage that is not an
+/// advance from a line below this build's line.
+pub(crate) fn not_yet_advanced_answer(
+    stored: LineStage,
+    recorded: Option<RecordedLineFailure>,
+) -> Result<NotYetAdvancedAnswer, String> {
+    let stored = not_yet_line(stored)?;
+    match (recorded, stored) {
+        (None, _) => Ok(NotYetAdvancedAnswer::Stands { stored }),
+        (Some(recorded), LineStage::Migrating { from, to }) => Ok(
+            NotYetAdvancedAnswer::MigrationFailed(Box::new(ReleaseLineMigrationFailed::of_record(
+                from,
+                to,
+                RELEASE_LINE,
+                recorded.failed_at,
+                &recorded.failure,
+            ))),
+        ),
+        (Some(_), other) => Err(format!(
+            "RELEASE_LINE_NOT_YET_ADVANCED records a failed migration at the stored line \
+             {other}, which is not an advance from a line below release line {RELEASE_LINE}"
         )),
     }
 }

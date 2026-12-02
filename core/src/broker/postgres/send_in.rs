@@ -9,21 +9,21 @@ use uuid::Uuid;
 use crate::broker::core_rows::{column, RowDecodeError};
 use crate::broker::installation::{InstallationId, RecordedInstallation};
 use crate::broker::release_line::{
-    missing_function_verdict, read_line_stage, LineCheckError, LineStage, MissingFunctionVerdict,
-    PastLine, ReleaseLine, ReleaseLineRefusal, StageReadError, StoredLine, RELEASE_LINE,
+    missing_function_verdict, read_line_stage, MissingFunctionVerdict, PastLine, StageReadError,
+    RELEASE_LINE,
 };
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::rerun::caller::{
     CallerRow, CallerStatement, CallerType, SqlStateOf, StatementValue,
 };
 use crate::core::history::rerun::rerun_in::{
-    rerun_command_result, RecordedRerunCommand, RerunApplied, RerunInError, RerunRefused,
+    rerun_command_result, RecordedRerunCommand, RerunApplied, RerunRefused,
 };
 use crate::core::task::send_in::{
     classify_send_in_failure, send_in_answer, task_send_result, CallerStatementFailure, CommandId,
     CommandIdInvalid, CommandReadError, CommandReadHandleError, CommandResult, LineAdvanceSeen,
-    LineReadFailure, NotYetAdvancedRecord, RecordedCommand, SendInFailure, SendInHandleError,
-    SendInRefusal, TaskSendApplied, TaskSendInError, TaskSendRefused, SEND_IN, SEND_IN_COLUMNS,
+    LineReadFailure, RecordedCommand, SendInFailure, SendInHandleError, SendInRefusal,
+    TaskSendApplied, TaskSendInError, TaskSendRefused, SEND_IN, SEND_IN_COLUMNS,
 };
 use crate::db::{CheckoutClass, ParameterType, Row, TypedStatement};
 
@@ -386,125 +386,6 @@ impl PostgresBroker {
                 sql_state: missing,
                 cause: line_read_failure(read),
             },
-        }
-    }
-
-    /// What the stored line records for a statement in the caller's
-    /// transaction of line `own_line` that the line refused as not yet
-    /// advanced at the stage `stored` (the stage of the refusal): when
-    /// `stored` migrates from a line below `own_line`, one read of the
-    /// failure record of that advance on the session-work pool of the app's
-    /// handle, within its caller deadline
-    /// ([`PostgresBroker::refused_with_record`]). A recorded failure is
-    /// [`NotYetAdvancedRecord::MigrationFailed`]; every other stage, no
-    /// record, a read that fails and pools that cannot open (logged) are
-    /// [`NotYetAdvancedRecord::RefusalStands`]. Reads only; never touches the
-    /// caller's transaction.
-    pub async fn not_yet_advanced_record(
-        &self,
-        stored: LineStage,
-        own_line: ReleaseLine,
-    ) -> NotYetAdvancedRecord {
-        let refusal = ReleaseLineRefusal::NotYetAdvanced {
-            stored: StoredLine::Stage(stored),
-            own_line,
-        };
-        match self.refused_with_record(refusal).await {
-            LineCheckError::MigrationFailed(failed) => {
-                NotYetAdvancedRecord::MigrationFailed(failed)
-            }
-            LineCheckError::Refused(_)
-            | LineCheckError::Changed
-            | LineCheckError::InstallLock { .. }
-            | LineCheckError::Statement(_)
-            | LineCheckError::RowDecode(_) => NotYetAdvancedRecord::RefusalStands,
-        }
-    }
-
-    /// The send error `error` with the failure record of the advance that a
-    /// refusal as not yet advanced names ([`Self::not_yet_advanced_record`]):
-    /// [`TaskSendInError::ReleaseLineNotYetAdvanced`] whose stage migrates to
-    /// this build's line from a line below it, with a recorded failed
-    /// migration of that advance, is
-    /// [`TaskSendInError::ReleaseLineMigrationFailed`]. Every other error is
-    /// returned as it is, with no read. The statement wrote nothing in
-    /// either case. Reads only; never touches the caller's transaction.
-    pub async fn send_in_error_with_line_record<E, I>(
-        &self,
-        error: TaskSendInError<E, I>,
-    ) -> TaskSendInError<E, I> {
-        match error {
-            TaskSendInError::ReleaseLineNotYetAdvanced { stored, own_line } => {
-                match self.not_yet_advanced_record(stored, own_line).await {
-                    NotYetAdvancedRecord::RefusalStands => {
-                        TaskSendInError::ReleaseLineNotYetAdvanced { stored, own_line }
-                    }
-                    NotYetAdvancedRecord::MigrationFailed(failed) => {
-                        TaskSendInError::ReleaseLineMigrationFailed { failed }
-                    }
-                }
-            }
-            other @ (TaskSendInError::Suppressed
-            | TaskSendInError::AsyncContext
-            | TaskSendInError::ValidationFailed { .. }
-            | TaskSendInError::PayloadTooLarge { .. }
-            | TaskSendInError::AppDatabaseNotDeclared(_)
-            | TaskSendInError::TransactionNotUsable { .. }
-            | TaskSendInError::HandleConnectFailed(_)
-            | TaskSendInError::ReleaseLineNewer { .. }
-            | TaskSendInError::ReleaseLineSuperseded { .. }
-            | TaskSendInError::ReleaseLineMigrationFailed { .. }
-            | TaskSendInError::TransactionOnOtherDatabase { .. }
-            | TaskSendInError::Refused { .. }
-            | TaskSendInError::HorsiesSchemaMissing { .. }
-            | TaskSendInError::ReleaseLineNotRead { .. }
-            | TaskSendInError::StatementFailed { .. }
-            | TaskSendInError::RowRefused { .. }) => other,
-        }
-    }
-
-    /// The rerun error `error` with the failure record of the advance that a
-    /// refusal as not yet advanced names, as
-    /// [`Self::send_in_error_with_line_record`]:
-    /// [`RerunInError::ReleaseLineNotYetAdvanced`] with a recorded failed
-    /// migration of the advance to this build's line is
-    /// [`RerunInError::ReleaseLineMigrationFailed`]. Every other error is
-    /// returned as it is, with no read. Reads only; never touches the
-    /// caller's transaction.
-    pub async fn rerun_in_error_with_line_record<E, I>(
-        &self,
-        error: RerunInError<E, I>,
-    ) -> RerunInError<E, I> {
-        match error {
-            RerunInError::ReleaseLineNotYetAdvanced { stored, own_line } => {
-                match self.not_yet_advanced_record(stored, own_line).await {
-                    NotYetAdvancedRecord::RefusalStands => {
-                        RerunInError::ReleaseLineNotYetAdvanced { stored, own_line }
-                    }
-                    NotYetAdvancedRecord::MigrationFailed(failed) => {
-                        RerunInError::ReleaseLineMigrationFailed { failed }
-                    }
-                }
-            }
-            other @ (RerunInError::AsyncContext
-            | RerunInError::AppDatabaseNotDeclared(_)
-            | RerunInError::TransactionNotUsable { .. }
-            | RerunInError::HandleConnectFailed(_)
-            | RerunInError::ValidationFailed { .. }
-            | RerunInError::ReleaseLineNewer { .. }
-            | RerunInError::ReleaseLineSuperseded { .. }
-            | RerunInError::ReleaseLineMigrationFailed { .. }
-            | RerunInError::TransactionOnOtherDatabase { .. }
-            | RerunInError::Refused { .. }
-            | RerunInError::ClientFamilyMismatch { .. }
-            | RerunInError::UnknownStoredFamily(_)
-            | RerunInError::IdempotencyKeyRefused(_)
-            | RerunInError::RetryCodeNotDeclared { .. }
-            | RerunInError::TaskNotRegistered { .. }
-            | RerunInError::HorsiesSchemaMissing { .. }
-            | RerunInError::ReleaseLineNotRead { .. }
-            | RerunInError::StatementFailed { .. }
-            | RerunInError::RowRefused { .. }) => other,
         }
     }
 

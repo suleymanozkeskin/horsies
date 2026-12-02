@@ -58,11 +58,9 @@ function sendInLane(kind: Extract<SeatRequest, { readonly area: "sendIn" }>["ope
     case "answer":
     case "recheck":
     case "failure":
-    case "lineRecord":
     case "rerunDecide":
     case "rerunAnswer":
     case "rerunFailure":
-    case "rerunLineRecord":
       return "followsAdmission";
     default:
       return unreachable(kind, "sendInLane");

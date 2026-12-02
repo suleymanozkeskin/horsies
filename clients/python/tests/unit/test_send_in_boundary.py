@@ -5,10 +5,8 @@ the config and of the manifest, and the answers of a command id text.
 
 from __future__ import annotations
 
-import asyncio
 import dataclasses
 from datetime import timedelta
-from types import SimpleNamespace
 from typing import Any, Final, cast
 
 import psycopg
@@ -57,13 +55,9 @@ from horsies.core.models.app import AppConfig
 from horsies.core.models.app_database import app_databases_manifest
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.outage_tolerance import OutageTolerance
-from horsies.core.types.result import Err
-from horsies._core import TooManyPendingCalls
 from horsies.core.send_in import flow
 from horsies.core.send_in.connection import (
     SqlAlchemyReading,
-    StatementDriverFailed,
-    StatementRow,
     blocking_reason,
     driver_sql_state,
     psycopg_reason,
@@ -368,55 +362,12 @@ LINE_FAILED: Final = FakeLineMigrationFailed(
 )
 
 
-def _line_broker(line_answer: object) -> Any:
-    '''A broker that classifies every statement failure as the refusal as not
-    yet advanced, and whose read of the failure record gives `line_answer`.'''
-
-    async def failure_async(*_args: object, **_kwargs: object) -> object:
-        return LINE_REFUSED
-
-    async def line_record_async(_record: object) -> object:
-        return line_answer
-
-    return SimpleNamespace(
-        send_in_failure=lambda *_args, **_kwargs: LINE_REFUSED,
-        send_in_failure_async=failure_async,
-        send_in_line_record=lambda _record: line_answer,
-        send_in_line_record_async=line_record_async,
-    )
-
-
 @pytest.fixture
 def fake_line_records(monkeypatch: pytest.MonkeyPatch) -> None:
     '''Replace the line records of the core in `flow` by dataclasses of the
-    same fields, and the statement runs by a failed driver call.'''
+    same fields.'''
     monkeypatch.setattr(flow, "SendInLineNotYetAdvanced", FakeLineNotYetAdvanced)
     monkeypatch.setattr(flow, "SendInLineMigrationFailed", FakeLineMigrationFailed)
-    failed = StatementDriverFailed(
-        error=RuntimeError("refused"), sql_state="P0001", connection_lost=False,
-    )
-
-    async def run_async(*_args: object) -> StatementDriverFailed:
-        return failed
-
-    monkeypatch.setattr(flow, "run_blocking", lambda *_args: failed)
-    monkeypatch.setattr(flow, "run_async", run_async)
-
-
-def _statement_blocking(broker: Any) -> Any:
-    return flow._statement_blocking(
-        broker, cast(Any, None), cast(Any, SimpleNamespace(statement="s")),
-        cast(Any, SimpleNamespace(name="core")), cast(Any, None),
-    )
-
-
-def _statement_async(broker: Any) -> Any:
-    return asyncio.run(
-        flow._statement_async(
-            broker, cast(Any, None), cast(Any, SimpleNamespace(statement="s")),
-            cast(Any, SimpleNamespace(name="core")), cast(Any, None),
-        )
-    )
 
 
 def _assert_migration_failed(error: object) -> None:
@@ -432,35 +383,11 @@ def _assert_migration_failed(error: object) -> None:
 
 
 @pytest.mark.usefixtures("fake_line_records")
-class TestLineRecord:
-    def test_a_recorded_failed_migration_gives_its_class(self) -> None:
-        for result in (
-            _statement_blocking(_line_broker(LINE_FAILED)),
-            _statement_async(_line_broker(LINE_FAILED)),
-        ):
-            assert isinstance(result, Err)
-            _assert_migration_failed(result.err_value)
+class TestLineMigrationFailed:
+    def test_a_row_that_records_a_failed_migration_gives_its_class(self) -> None:
+        _assert_migration_failed(flow.statement_error(cast(Any, LINE_FAILED), None, cast(Any, None)))
 
-    def test_a_refusal_that_stands_keeps_the_not_yet_advanced_class(self) -> None:
-        for result in (
-            _statement_blocking(_line_broker(LINE_REFUSED)),
-            _statement_async(_line_broker(LINE_REFUSED)),
-        ):
-            assert isinstance(result, Err)
-            assert isinstance(result.err_value, TaskSendInReleaseLineNotYetAdvanced)
-            assert result.err_value.retry is SendInRetry.AFTER_LINE_SETTLES
-
-    def test_a_refused_call_of_the_record_read_is_a_handle_failure(self) -> None:
-        refusal = TooManyPendingCalls("CoreHandle.send_in_line_record", 65_536)
-        result = _statement_blocking(_line_broker(refusal))
-        assert isinstance(result, Err)
-        assert isinstance(result.err_value, TaskSendInHandleConnectFailed)
-
-    def test_the_row_of_a_refused_statement_reads_the_record_too(
-        self, monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        monkeypatch.setattr(flow, "run_blocking", lambda *_args: StatementRow(values=()))
-        monkeypatch.setattr(flow, "decode_send_in", lambda *_args: LINE_REFUSED)
-        result = _statement_blocking(_line_broker(LINE_FAILED))
-        assert isinstance(result, Err)
-        _assert_migration_failed(result.err_value)
+    def test_a_refusal_with_no_record_keeps_the_not_yet_advanced_class(self) -> None:
+        error = flow.statement_error(cast(Any, LINE_REFUSED), None, cast(Any, None))
+        assert isinstance(error, TaskSendInReleaseLineNotYetAdvanced)
+        assert error.retry is SendInRetry.AFTER_LINE_SETTLES

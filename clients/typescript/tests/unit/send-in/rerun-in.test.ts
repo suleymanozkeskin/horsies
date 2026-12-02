@@ -277,19 +277,7 @@ describe("the errors of the decision on the first row", () => {
     });
   }
 
-  test("RELEASE_LINE_NOT_YET_ADVANCED reads the failure record once, with the stored stage; no record: the refusal stands", async () => {
-    const stored = { kind: "migrating", from: 1, to: 2 } as const;
-    const error = rerunErrorRecord({ kind: "releaseLineNotYetAdvanced", stored, ownLine: 2 }, "USABLE_NOTHING_WRITTEN", "AFTER_LINE_SETTLES");
-    const { context, calls } = harness({ decide: { kind: "failed", error }, lineRecord: { kind: "refusalStands" } });
-    const outcome = await rerunOn(context, sequencedTransaction().transaction);
-
-    assert.ok(!outcome.ok && outcome.error.kind === "releaseLineNotYetAdvanced", JSON.stringify(outcome));
-    assert.deepEqual(calls.rerun.lineRecords, [stored]);
-  });
-
-  test("RELEASE_LINE_NOT_YET_ADVANCED with a recorded failed migration is RELEASE_LINE_MIGRATION_FAILED, nothing written, never retried", async () => {
-    const stored = { kind: "migrating", from: 1, to: 2 } as const;
-    const notYet = rerunErrorRecord({ kind: "releaseLineNotYetAdvanced", stored, ownLine: 2 }, "USABLE_NOTHING_WRITTEN", "AFTER_LINE_SETTLES");
+  test("a row that records a failed migration of the advance is RELEASE_LINE_MIGRATION_FAILED, nothing written, never retried", async () => {
     const failed = rerunErrorRecord(
       {
         kind: "releaseLineMigrationFailed",
@@ -305,7 +293,7 @@ describe("the errors of the decision on the first row", () => {
       "NEVER",
     );
 
-    const { context, calls } = harness({ decide: { kind: "failed", error: notYet }, lineRecord: { kind: "failed", error: failed } });
+    const { context } = harness({ decide: { kind: "failed", error: failed } });
     const outcome = await rerunOn(context, sequencedTransaction().transaction);
 
     assert.ok(!outcome.ok);
@@ -323,8 +311,6 @@ describe("the errors of the decision on the first row", () => {
       failure: "duplicate key value",
       failedAt: "2026-12-02 08:30:00 UTC",
     });
-
-    assert.deepEqual(calls.rerun.lineRecords, [stored]);
   });
 
   test("the read of another installation keeps its facts", async () => {

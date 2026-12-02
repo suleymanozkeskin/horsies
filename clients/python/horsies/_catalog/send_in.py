@@ -148,7 +148,9 @@ class TaskSendInErrorCode(StrEnum):
     """The database does not admit this build's release line yet."""
 
     RELEASE_LINE_MIGRATION_FAILED = 'RELEASE_LINE_MIGRATION_FAILED'
-    """The advance to this build's release line stopped: the stored line records a migration of the advance that failed for good."""
+    """An advance from a line below this build's release line stopped: the
+    stored line records a migration of the advance that failed for good.
+    """
 
     TRANSACTION_ON_OTHER_DATABASE = 'TRANSACTION_ON_OTHER_DATABASE'
     """The statement ran on a horsies database of another installation."""
@@ -232,7 +234,9 @@ class RerunInErrorCode(StrEnum):
     """The database does not admit this build's release line yet."""
 
     RELEASE_LINE_MIGRATION_FAILED = 'RELEASE_LINE_MIGRATION_FAILED'
-    """The advance to this build's release line stopped: the stored line records a migration of the advance that failed for good."""
+    """An advance from a line below this build's release line stopped: the
+    stored line records a migration of the advance that failed for good.
+    """
 
     TRANSACTION_ON_OTHER_DATABASE = 'TRANSACTION_ON_OTHER_DATABASE'
     """The statements ran on a horsies database of another installation."""

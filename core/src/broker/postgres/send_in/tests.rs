@@ -613,27 +613,19 @@ fn a_command_row_outside_the_contract_is_refused() {
     assert!(refused.to_string().contains("command_result"), "{refused}");
 }
 
-/// The send of a statement that the line refused as not yet advanced while
-/// the advance to this build's line migrates, as its row gives it: the
-/// statement runs in a transaction of the core's own driver, which then
-/// commits (the refusal wrote nothing).
-async fn send_refused_while_the_advance_migrates(
+/// One send that the fence refuses, run in `transaction` of the core's own
+/// driver, as its send error. The statement wrote nothing.
+async fn refused_send_in(
     fixture: &Fixture,
+    transaction: &mut crate::db::Transaction<'_>,
 ) -> TaskSendInError<&'static str> {
-    crate::test_support::migrating_to_this_build_behind_the_fence(&fixture.pool).await;
     let send = checked("{}", SendKey::Unkeyed, EnqueueRetention::Forever)
         .send_in_statement(fixture.installation)
         .unwrap();
-    let mut connection = fixture.core.checkout(CheckoutClass::Batch).await.unwrap();
-    let mut transaction = connection
-        .begin(IsolationLevel::ServerDefault, test_deadline())
-        .await
-        .unwrap();
-    let refusal = send_in(&mut transaction, &send)
+    let refusal = send_in(transaction, &send)
         .await
         .unwrap()
         .expect_err("the fence refuses the send");
-    transaction.commit(test_deadline()).await.unwrap();
     assert_eq!(
         written(&fixture.pool, send.command_id().as_uuid()).await,
         (0, 0, 0)
@@ -641,22 +633,33 @@ async fn send_refused_while_the_advance_migrates(
     refusal.into_error(core_database(), send.command_id())
 }
 
+/// The error of one send that the line refuses, in a transaction of the
+/// core's own driver that commits afterwards (the refusal wrote nothing).
+async fn refused_send_in_a_committed_transaction(
+    fixture: &Fixture,
+) -> TaskSendInError<&'static str> {
+    let mut connection = fixture.core.checkout(CheckoutClass::Batch).await.unwrap();
+    let mut transaction = connection
+        .begin(IsolationLevel::ServerDefault, test_deadline())
+        .await
+        .unwrap();
+    let error = refused_send_in(fixture, &mut transaction).await;
+    transaction.commit(test_deadline()).await.unwrap();
+    error
+}
+
 /// A send refused as not yet advanced while the advance to this build's
 /// line migrates, and the line records a failed migration of the advance:
-/// one read of the record on the handle makes it
-/// `ReleaseLineMigrationFailed` with the record. Not retryable; the
-/// statement wrote nothing and the transaction stays usable.
+/// the row of the statement carries the record, so the error is
+/// `ReleaseLineMigrationFailed` with it, with no other read. Not
+/// retryable; the statement wrote nothing and the transaction stays usable.
 #[tokio::test]
 async fn a_send_refused_as_not_yet_advanced_names_a_recorded_failure_of_the_advance() {
     let fixture = fixture().await;
-    let refused = send_refused_while_the_advance_migrates(&fixture).await;
-    assert!(
-        matches!(refused, TaskSendInError::ReleaseLineNotYetAdvanced { .. }),
-        "{refused}"
-    );
+    crate::test_support::migrating_to_this_build_behind_the_fence(&fixture.pool).await;
     crate::test_support::record_the_refused_migration(&fixture.pool).await;
 
-    let error = fixture.broker.send_in_error_with_line_record(refused).await;
+    let error = refused_send_in_a_committed_transaction(&fixture).await;
 
     match &error {
         TaskSendInError::ReleaseLineMigrationFailed { failed } => {
@@ -683,9 +686,9 @@ async fn a_send_refused_as_not_yet_advanced_names_a_recorded_failure_of_the_adva
 #[tokio::test]
 async fn a_send_refused_as_not_yet_advanced_with_no_record_stays_not_yet_advanced() {
     let fixture = fixture().await;
-    let refused = send_refused_while_the_advance_migrates(&fixture).await;
+    crate::test_support::migrating_to_this_build_behind_the_fence(&fixture.pool).await;
 
-    let error = fixture.broker.send_in_error_with_line_record(refused).await;
+    let error = refused_send_in_a_committed_transaction(&fixture).await;
 
     assert!(
         matches!(error, TaskSendInError::ReleaseLineNotYetAdvanced { .. }),
@@ -694,63 +697,114 @@ async fn a_send_refused_as_not_yet_advanced_with_no_record_stays_not_yet_advance
     assert_eq!(error.retry(), crate::SendInRetry::AfterLineSettles);
 }
 
-/// A rerun refused as not yet advanced while the advance to this build's
-/// line migrates, and the line records a failed migration of the advance:
-/// `ReleaseLineMigrationFailed` with the record. Not retryable.
+/// A recorded failure of an advance that does not migrate from a line below
+/// this build's line is not named by a refusal: the advance away from this
+/// build's line is `ReleaseLineSuperseded`, with no failure.
 #[tokio::test]
-async fn a_rerun_refused_as_not_yet_advanced_names_a_recorded_failure_of_the_advance() {
+async fn a_refusal_of_an_advance_away_from_this_line_names_no_failure() {
     let fixture = fixture().await;
-    crate::test_support::migrating_to_this_build_behind_the_fence(&fixture.pool).await;
-    crate::test_support::record_the_refused_migration(&fixture.pool).await;
-    let from = crate::ReleaseLine::from_stored(RELEASE_LINE.as_sql() - 1).unwrap();
-    let refused: RerunInError<&'static str> = RerunInError::ReleaseLineNotYetAdvanced {
-        stored: LineStage::Migrating {
-            from,
-            to: RELEASE_LINE,
-        },
-        own_line: RELEASE_LINE,
-    };
+    begin_advance_past_this_build(&fixture.pool).await;
+    let record: String = sql::query_scalar(
+        "SELECT horsies_record_line_migration_failure($1, 1024, '23505', 'a test refusal')",
+    )
+    .bind(RELEASE_LINE.as_sql() + 1)
+    .fetch_one(&fixture.pool)
+    .await
+    .unwrap();
+    assert_eq!(record, "RECORDED");
 
-    let error = fixture
-        .broker
-        .rerun_in_error_with_line_record(refused)
-        .await;
+    let error = refused_send_in_a_committed_transaction(&fixture).await;
 
-    match &error {
-        RerunInError::ReleaseLineMigrationFailed { failed } => {
-            assert_eq!(failed.from, from);
-            assert_eq!(failed.to, RELEASE_LINE);
-            assert_eq!(failed.version, 1024);
-        }
-        other => panic!("expected ReleaseLineMigrationFailed, got {other}"),
-    }
-    assert_eq!(
-        error.code(),
-        crate::RerunInErrorCode::ReleaseLineMigrationFailed
+    assert!(
+        matches!(error, TaskSendInError::ReleaseLineSuperseded { .. }),
+        "{error}"
     );
-    assert_eq!(
-        error.transaction_after(),
-        CallerTransactionAfter::UsableNothingWritten
-    );
-    assert_eq!(error.retry(), crate::SendInRetry::Never);
 }
 
-/// A refusal as not yet advanced whose stage is not an advance to this
-/// build's line from below it reads no record, even when the line records
-/// a failure: the refusal stands.
+/// The longest wait of a test for the settle to queue its lock request.
+const SETTLE_QUEUE_POLLS: u32 = 400;
+
+/// The pause between two reads of `pg_locks`.
+const SETTLE_QUEUE_POLL_PAUSE: std::time::Duration = std::time::Duration::from_millis(25);
+
+/// The `lock_timeout` of the settle of the test below: far above the bound
+/// of the refusal, so a refusal that waited for the settle fails the bound
+/// and not the settle.
+const SETTLE_LOCK_WAIT: &str = "SET LOCAL lock_timeout = '60s'";
+
+/// The most that the refusal of the test below may take while the settle
+/// waits.
+const REFUSAL_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Waits until a session waits for `ACCESS EXCLUSIVE` on
+/// `horsies_release_line`.
+async fn wait_until_a_settle_is_queued(pool: &TestPool) {
+    for _poll in 0..SETTLE_QUEUE_POLLS {
+        let waiting: i64 = sql::query_scalar(
+            "SELECT count(*) FROM pg_locks l JOIN pg_class c ON c.oid = l.relation \
+             WHERE c.relname = 'horsies_release_line' AND l.mode = 'AccessExclusiveLock' \
+             AND NOT l.granted",
+        )
+        .fetch_one(pool)
+        .await
+        .expect("read the lock queue");
+        if waiting > 0 {
+            return;
+        }
+        tokio::time::sleep(SETTLE_QUEUE_POLL_PAUSE).await;
+    }
+    panic!("the settle did not queue its lock request");
+}
+
+/// The caller's transaction holds the fence lock (`ACCESS SHARE` on
+/// `horsies_release_line`) from its first statement to its end. While a
+/// settle of the advance waits for that end (`ACCESS EXCLUSIVE`), a further
+/// statement of the same transaction that the line refuses as not yet
+/// advanced returns its error with the recorded failure at once: the answer
+/// is in the row of the statement, and no second connection reads the
+/// record behind the queued settle. After the caller commits, the settle
+/// finishes.
 #[tokio::test]
-async fn a_refusal_whose_stage_is_not_an_advance_to_this_line_reads_no_record() {
+async fn a_refusal_returns_while_a_settle_waits_for_the_open_transaction() {
     let fixture = fixture().await;
     crate::test_support::migrating_to_this_build_behind_the_fence(&fixture.pool).await;
     crate::test_support::record_the_refused_migration(&fixture.pool).await;
-    let settled_below = LineStage::Settled {
-        line: crate::ReleaseLine::from_stored(RELEASE_LINE.as_sql() - 1).unwrap(),
-    };
+    let mut connection = fixture.core.checkout(CheckoutClass::Batch).await.unwrap();
+    let mut transaction = connection
+        .begin(IsolationLevel::ServerDefault, test_deadline())
+        .await
+        .unwrap();
+    let first = refused_send_in(&fixture, &mut transaction).await;
+    assert!(
+        matches!(first, TaskSendInError::ReleaseLineMigrationFailed { .. }),
+        "{first}"
+    );
 
-    let record = fixture
-        .broker
-        .not_yet_advanced_record(settled_below, RELEASE_LINE)
-        .await;
+    let settle_pool = fixture.pool.clone();
+    let settle = tokio::spawn(async move {
+        let mut settling = settle_pool.begin().await.expect("begin the settle");
+        let _bounded = sql::query(SETTLE_LOCK_WAIT)
+            .execute(&mut settling)
+            .await
+            .expect("bound the lock wait of the settle");
+        let answer: String = sql::query_scalar("SELECT horsies_settle_line_advance($1)")
+            .bind(RELEASE_LINE.as_sql())
+            .fetch_one(&mut settling)
+            .await
+            .expect("settle the advance");
+        settling.commit().await.expect("commit the settle");
+        answer
+    });
+    wait_until_a_settle_is_queued(&fixture.pool).await;
 
-    assert_eq!(record, NotYetAdvancedRecord::RefusalStands);
+    let second = tokio::time::timeout(REFUSAL_BOUND, refused_send_in(&fixture, &mut transaction))
+        .await
+        .expect("the refusal returns while the settle waits");
+    assert!(
+        matches!(second, TaskSendInError::ReleaseLineMigrationFailed { .. }),
+        "{second}"
+    );
+
+    transaction.commit(test_deadline()).await.unwrap();
+    assert_eq!(settle.await.expect("the settle task ends"), "SETTLED");
 }

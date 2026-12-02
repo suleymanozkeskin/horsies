@@ -382,6 +382,73 @@ async fn an_advance_request_of_the_worker_s_line_ends_its_run_superseded() {
     std::fs::remove_dir_all(&dir).expect("remove the test folder");
 }
 
+/// A worker whose line watch meets its own line as not yet advanced while
+/// the advance to that line migrates from the line before it, and whose
+/// stored line records a failed migration of that advance, ends its run
+/// through `serve` with `ReleaseLineMigrationFailed`: a failed run with the
+/// cause `RELEASE_LINE_MIGRATION_FAILED` and exit 1.
+#[tokio::test]
+#[serial_test::serial(timing)]
+async fn a_recorded_failed_advance_to_the_worker_s_line_ends_its_run_with_migration_failed() {
+    use crate::broker::release_line::RELEASE_LINE;
+    use crate::broker::BrokerError;
+
+    let (database, pool) = database().await;
+    let dir = test_dir("migration-failed-run");
+    let pid_file = dir.join("child.pid");
+    let config = config_with_fast_beats(database.url());
+    let worker = worker_holding_one_task(config, &pid_file, SHORT_DRAIN_SECS).await;
+    let worker_id = worker.worker_id().to_owned();
+    let run = tokio::spawn(async move { worker.run().await });
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let rows: i64 = sql::query_scalar(
+                "SELECT count(*) FROM horsies_worker_liveness WHERE worker_id = $1",
+            )
+            .bind(&worker_id)
+            .fetch_one(&pool)
+            .await
+            .expect("read the liveness row of the worker");
+            if rows == 1 {
+                break;
+            }
+            tokio::time::sleep(POLL).await;
+        }
+    })
+    .await
+    .expect("the worker takes its liveness lock");
+
+    crate::test_support::migrating_to_this_build_behind_the_fence(&pool).await;
+    crate::test_support::record_the_refused_migration(&pool).await;
+    let ended = tokio::time::timeout(STOP_BOUND, run)
+        .await
+        .expect("the worker stops within the bound")
+        .expect("the worker task joins");
+
+    match &ended {
+        Err(WorkerError::Broker(BrokerError::ReleaseLineMigrationFailed(failed))) => {
+            assert_eq!(failed.to, RELEASE_LINE);
+            assert_eq!(failed.version, 1024);
+        }
+        other => panic!("expected the recorded failure, got {other:?}"),
+    }
+    let end = run_end_of(ended, RunPhase::Serving);
+    assert!(
+        matches!(
+            &end,
+            WorkerRunEnd::Failed {
+                cause: WorkerFailCause::ReleaseLineMigrationFailed,
+                ..
+            }
+        ),
+        "{end:?}"
+    );
+    assert_eq!(end.exit().code(), 1);
+    pool.close().await;
+    database.drop().await;
+    std::fs::remove_dir_all(&dir).expect("remove the test folder");
+}
+
 /// A trigger refuses every runner beat of the worker, so no beat lands for
 /// the RUNNING task that the child holds. Past the fail-closed window the
 /// watchdog kills the child and stops the worker: the run ends with

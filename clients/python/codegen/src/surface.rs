@@ -464,12 +464,6 @@ const SEND_IN_RECHECK_PARAMETERS: &[StubParameter] = &[
     positional("prepared", "SendInPrepared"),
     positional("found", "uuid.UUID | None"),
 ];
-/// The outcome of `CoreHandle.send_in_line_record`.
-const SEND_IN_LINE_RECORD_OUTCOME: &str = "SendInLineNotYetAdvanced | SendInLineMigrationFailed";
-/// The outcome of `CoreHandle.rerun_in_line_record`.
-const RERUN_IN_LINE_RECORD_OUTCOME: &str = "SendInLineNotYetAdvanced | RerunInLineMigrationFailed";
-const LINE_RECORD_PARAMETERS: &[StubParameter] =
-    &[positional("record", "SendInLineNotYetAdvanced")];
 const SEND_IN_ANSWER: &str = "SendInQueued | SendInKeyConflict | SendInClassNotRegistered | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInLineMigrationFailed | SendInOtherInstallation | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused";
 const SEND_IN_FAILURE_OUTCOME: &str = "SendInKeyConflict | SendInClassNotRegistered | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInLineMigrationFailed | SendInOtherInstallation | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused";
 const SEND_IN_FAILURE_PARAMETERS: &[StubParameter] = &[
@@ -810,30 +804,6 @@ const CORE_HANDLE_METHODS: &[StubFunction] = &[
         name: "recheck_send_in_async",
         parameters: SEND_IN_RECHECK_PARAMETERS,
         returns: TypeText::FutureOf(SEND_IN_RECHECK_OUTCOME),
-        doc: "The awaitable form of the method above.",
-    },
-    StubFunction {
-        name: "send_in_line_record",
-        parameters: LINE_RECORD_PARAMETERS,
-        returns: TypeText::Plain(SEND_IN_LINE_RECORD_OUTCOME),
-        doc: "After the statement answered record, the refusal as not yet advanced, read the failure\nrecord of the advance on the app's handle: SendInLineMigrationFailed when the stored line records a\nmigration of it that failed for good, else record again. Reads only; nothing is written\nin the caller's transaction.",
-    },
-    StubFunction {
-        name: "send_in_line_record_async",
-        parameters: LINE_RECORD_PARAMETERS,
-        returns: TypeText::FutureOf(SEND_IN_LINE_RECORD_OUTCOME),
-        doc: "The awaitable form of the method above.",
-    },
-    StubFunction {
-        name: "rerun_in_line_record",
-        parameters: LINE_RECORD_PARAMETERS,
-        returns: TypeText::Plain(RERUN_IN_LINE_RECORD_OUTCOME),
-        doc: "After the statement answered record, the refusal as not yet advanced, read the failure\nrecord of the advance on the app's handle: RerunInLineMigrationFailed when the stored line records a\nmigration of it that failed for good, else record again. Reads only; nothing is written\nin the caller's transaction.",
-    },
-    StubFunction {
-        name: "rerun_in_line_record_async",
-        parameters: LINE_RECORD_PARAMETERS,
-        returns: TypeText::FutureOf(RERUN_IN_LINE_RECORD_OUTCOME),
         doc: "The awaitable form of the method above.",
     },
     StubFunction {
@@ -3794,14 +3764,14 @@ const HISTORY_CLASSES: &[StubClass] = &[
     },
     StubClass {
         name: "SendInLineMigrationFailed",
-        doc: "The advance to this build's release line (to_line, from from_line) stopped: the stored\nline records a migration of it that failed for good. The server refused schema migration\nversion with the SQLSTATE sqlstate and the text failure; failed_at is the time of the\nrecord, in UTC, as text. Nothing written.",
+        doc: "An advance (from_line to to_line) from a line below this build's release line (own_line)\nstopped: the stored line records a migration of it that failed for good. The server refused\nschema migration version with the SQLSTATE sqlstate and the text failure; failed_at is the\ntime of the record, in UTC, as text. Nothing written.",
         constructor: Constructor::NoConstructor,
         properties: &[property("from_line", "int"), property("to_line", "int"), property("own_line", "int"), property("version", "int"), property("sqlstate", "str"), property("failure", "str"), property("failed_at", "str"), MESSAGE_PROPERTY, TRANSACTION_AFTER_PROPERTY, RETRY_PROPERTY],
         methods: &[],
     },
     StubClass {
         name: "RerunInLineMigrationFailed",
-        doc: "The advance to this build's release line (to_line, from from_line) stopped: the stored\nline records a migration of it that failed for good. The server refused schema migration\nversion with the SQLSTATE sqlstate and the text failure; failed_at is the time of the\nrecord, in UTC, as text. Nothing written.",
+        doc: "An advance (from_line to to_line) from a line below this build's release line (own_line)\nstopped: the stored line records a migration of it that failed for good. The server refused\nschema migration version with the SQLSTATE sqlstate and the text failure; failed_at is the\ntime of the record, in UTC, as text. Nothing written.",
         constructor: Constructor::NoConstructor,
         properties: &[property("from_line", "int"), property("to_line", "int"), property("own_line", "int"), property("version", "int"), property("sqlstate", "str"), property("failure", "str"), property("failed_at", "str"), MESSAGE_PROPERTY, TRANSACTION_AFTER_PROPERTY, RETRY_PROPERTY],
         methods: &[],

@@ -17,9 +17,6 @@
 //!   (`RerunInWrite::answer`).
 //! - `rerunInFailure`: the error of a driver failure of either statement,
 //!   by its SQLSTATE (`PostgresBroker::caller_statement_failure`).
-//! - `rerunInLineRecord`: after a statement was refused as
-//!   `RELEASE_LINE_NOT_YET_ADVANCED`, the read of the failure record of the
-//!   advance (`PostgresBroker::not_yet_advanced_record`). Reads only.
 //! - `rerunCommandResult`: the answer of a rerun command by its command id
 //!   (`PostgresBroker::rerun_command_answer`). Reads only.
 //!
@@ -43,9 +40,9 @@ use chrono::{DateTime, Utc};
 use horsies_core::core::config::app_databases::AppDatabaseName;
 use horsies_core::{
     rerun_in_read, ClientFamily, CommandId, CommandReadError, CommandReadHandleError,
-    CommandResult, InputDisposition, InstallationId, LineStage, NotYetAdvancedRecord,
-    RegisteredTaskCodes, RerunApplied, RerunInError, RerunInErrorCode, RerunInRead, RerunInWrite,
-    RerunRefused, SqlStateOf, TaskSendError, RELEASE_LINE,
+    CommandResult, InputDisposition, InstallationId, RegisteredTaskCodes, RerunApplied,
+    RerunInError, RerunInErrorCode, RerunInRead, RerunInWrite, RerunRefused, SqlStateOf,
+    TaskSendError,
 };
 use napi::bindgen_prelude::{BigInt, Object};
 use napi::Env;
@@ -337,8 +334,8 @@ pub enum RerunInErrorDetail {
         stored: ReleaseLineStageRecord,
         own_line: u32,
     },
-    /// The advance to this build's line stopped: the stored line records a
-    /// migration of the advance that failed for good. `version` is the
+    /// An advance from a line below this build's line stopped: the stored
+    /// line records a migration of the advance that failed for good. `version` is the
     /// migration, `failed_at` the recorded instant as the core's text of a
     /// UTC instant.
     ReleaseLineMigrationFailed {
@@ -463,23 +460,6 @@ pub enum RerunInAnswerRecord {
     Failed {
         error: RerunInErrorRecord,
     },
-}
-
-/// What the failure record of the advance adds to a refusal as
-/// `RELEASE_LINE_NOT_YET_ADVANCED`.
-#[napi(
-    discriminant = "kind",
-    discriminant_case = "camelCase",
-    object_from_js = false
-)]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum RerunInLineRecord {
-    /// No failed migration is recorded, or the read of the record failed:
-    /// the refusal as `RELEASE_LINE_NOT_YET_ADVANCED` stands.
-    RefusalStands,
-    /// The stored line records a migration of the advance that failed for
-    /// good: `error` is `RELEASE_LINE_MIGRATION_FAILED`.
-    Failed { error: RerunInErrorRecord },
 }
 
 /// The answer of a rerun command, as the database records it.
@@ -874,57 +854,6 @@ async fn failure_operation(
         Err(error) => panic!(
             "the prepare of the rerun connected this handle, and a handle keeps its connected broker: {error}"
         ),
-    }
-}
-
-/// The read of the failure record of the advance, after a statement of the
-/// rerun was refused as `RELEASE_LINE_NOT_YET_ADVANCED` at the stage
-/// `stored`. In a task child through the child host's producer handle, else
-/// through `handle`. One read on the app's handle, only when `stored`
-/// migrates from a line below this build's line. Never touches the caller's
-/// transaction. A stored line outside 1 to 65535 resolves with
-/// `CLIENT_DEFECT`.
-#[napi(ts_return_type = "Promise<NativeEnvelope<RerunInLineRecord>>")]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "napi-rs passes the arguments of a JavaScript call by value"
-)]
-pub fn rerun_in_line_record<'env>(
-    env: &'env Env,
-    handle: &CoreHandle,
-    stored: ReleaseLineStageRecord,
-) -> napi::Result<Object<'env>> {
-    let producer = ProducerHandle::of_process(handle);
-    let checked = guarded_start(RERUN_IN_SUBJECT, || {
-        stored.stage().map_err(NativeThrown::from)
-    });
-    match checked {
-        Err(thrown) => thrown_now::<RerunInLineRecord>(env, thrown),
-        Ok(stage) => spawn_operation(env, RERUN_IN_SUBJECT, CallKind::Read, move |_core| {
-            line_record_operation(producer, stage)
-        }),
-    }
-}
-
-/// The record read on the core runtime. A handle whose broker does not
-/// connect reads no record: the refusal stands, and the cause is logged.
-async fn line_record_operation(producer: ProducerHandle, stored: LineStage) -> RerunInLineRecord {
-    let broker = match producer.lazy_handle().broker().await {
-        Ok(broker) => broker,
-        Err(error) => {
-            tracing::warn!(
-                error = %error,
-                "the failure record of the advance was not read: the broker could not connect; \
-                 the refusal as not yet advanced stands"
-            );
-            return RerunInLineRecord::RefusalStands;
-        }
-    };
-    match broker.not_yet_advanced_record(stored, RELEASE_LINE).await {
-        NotYetAdvancedRecord::RefusalStands => RerunInLineRecord::RefusalStands,
-        NotYetAdvancedRecord::MigrationFailed(failed) => RerunInLineRecord::Failed {
-            error: error_record(BridgeRerunError::ReleaseLineMigrationFailed { failed }),
-        },
     }
 }
 

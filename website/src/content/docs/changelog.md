@@ -143,8 +143,13 @@ there is no migration contract between pre-1.0 versions.
   `WorkerBootCause::ReleaseLineMigrationFailed`; in the core,
   `BrokerError::ReleaseLineMigrationFailed` and the struct
   `ReleaseLineMigrationFailed`. A send or a rerun in the caller's
-  transaction that the write fence refuses as not yet advanced reads the
-  record once on the app's handle, never in the caller's transaction, and
+  transaction that the write fence refuses as not yet advanced, while an
+  advance from a line below this build's line migrates, returns the record
+  in the same statement and the same snapshot as the stage: `horsies_send_in`,
+  `horsies_rerun_in_read`, `horsies_rerun_in` and `horsies_rerun_in_refusal`
+  have the four new columns `migration_failed_at`, `migration_failed_version`,
+  `migration_failed_sqlstate` and `migration_failure`. The call reads
+  nothing more, opens no second connection and takes no second lock, and
   gives `RELEASE_LINE_MIGRATION_FAILED`; the statement wrote nothing, and
   the transaction stays usable. New classes: `TaskSendInReleaseLineMigrationFailed`
   and `RerunInReleaseLineMigrationFailed` (Python), the TypeScript kind

@@ -521,8 +521,10 @@ expect = "fail"
 [[check]]
 id = "rlf-send-in-reads-the-stage-of-the-fence"
 file = "core/migrations/1019_send_in.sql"
-find = '''        FROM horsies_release_line_fence_stage() f;'''
-replace = '''        FROM horsies_release_line_stage() f;'''
+find = '''        FROM horsies_release_line_fence_stage() f
+        LEFT JOIN horsies_release_line r'''
+replace = '''        FROM horsies_release_line_stage() f
+        LEFT JOIN horsies_release_line r'''
 command = '''cargo test -p horsies-core --lib -- sql_tests::release_line_sql::a_send_in_whose_snapshot_is_older_than_a_transition_answers_the_stage_of_the_fence --exact'''
 expect = "fail"
 timeout_minutes = 45
@@ -536,15 +538,29 @@ BEGIN
     -- 1. The write fence, before any other check.
     v_fence := horsies_release_line_fence(p_release_line);
     IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
-        SELECT f.state, f.settled_line, f.target_line INTO v_stage_state, v_stage_settled, v_stage_target
-        FROM horsies_release_line_fence_stage() f;'''
+        SELECT f.state, f.settled_line, f.target_line,
+            r.migration_failed_at, r.migration_failed_version, r.migration_failed_sqlstate, r.migration_failure
+        INTO v_stage_state, v_stage_settled, v_stage_target,
+            v_failed_at, v_failed_version, v_failed_sqlstate, v_failure
+        FROM horsies_release_line_fence_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING' AND f.settled_line < p_release_line
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND r.settled_line = f.settled_line AND r.target_line = f.target_line;'''
 replace = '''    v_stored_installation uuid;
 BEGIN
     -- 1. The write fence, before any other check.
     v_fence := horsies_release_line_fence(p_release_line);
     IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
-        SELECT f.state, f.settled_line, f.target_line INTO v_stage_state, v_stage_settled, v_stage_target
-        FROM horsies_release_line_stage() f;'''
+        SELECT f.state, f.settled_line, f.target_line,
+            r.migration_failed_at, r.migration_failed_version, r.migration_failed_sqlstate, r.migration_failure
+        INTO v_stage_state, v_stage_settled, v_stage_target,
+            v_failed_at, v_failed_version, v_failed_sqlstate, v_failure
+        FROM horsies_release_line_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING' AND f.settled_line < p_release_line
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND r.settled_line = f.settled_line AND r.target_line = f.target_line;'''
 command = '''cargo test -p horsies-core --lib -- sql_tests::release_line_sql::a_rerun_in_read_whose_snapshot_is_older_than_a_transition_answers_the_stage_of_the_fence --exact'''
 expect = "fail"
 timeout_minutes = 45
@@ -558,15 +574,29 @@ BEGIN
     -- 1. The write fence, before any other check.
     v_fence := horsies_release_line_fence(p_release_line);
     IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
-        SELECT f.state, f.settled_line, f.target_line INTO v_stage_state, v_stage_settled, v_stage_target
-        FROM horsies_release_line_fence_stage() f;'''
+        SELECT f.state, f.settled_line, f.target_line,
+            r.migration_failed_at, r.migration_failed_version, r.migration_failed_sqlstate, r.migration_failure
+        INTO v_stage_state, v_stage_settled, v_stage_target,
+            v_failed_at, v_failed_version, v_failed_sqlstate, v_failure
+        FROM horsies_release_line_fence_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING' AND f.settled_line < p_release_line
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND r.settled_line = f.settled_line AND r.target_line = f.target_line;'''
 replace = '''    v_send_task_id uuid;
 BEGIN
     -- 1. The write fence, before any other check.
     v_fence := horsies_release_line_fence(p_release_line);
     IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
-        SELECT f.state, f.settled_line, f.target_line INTO v_stage_state, v_stage_settled, v_stage_target
-        FROM horsies_release_line_stage() f;'''
+        SELECT f.state, f.settled_line, f.target_line,
+            r.migration_failed_at, r.migration_failed_version, r.migration_failed_sqlstate, r.migration_failure
+        INTO v_stage_state, v_stage_settled, v_stage_target,
+            v_failed_at, v_failed_version, v_failed_sqlstate, v_failure
+        FROM horsies_release_line_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING' AND f.settled_line < p_release_line
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND r.settled_line = f.settled_line AND r.target_line = f.target_line;'''
 command = '''cargo test -p horsies-core --lib -- sql_tests::release_line_sql::a_rerun_in_whose_snapshot_is_older_than_a_transition_answers_the_stage_of_the_fence --exact'''
 expect = "fail"
 timeout_minutes = 45
@@ -580,15 +610,29 @@ BEGIN
     -- 1. The write fence, before any other check.
     v_fence := horsies_release_line_fence(p_release_line);
     IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
-        SELECT f.state, f.settled_line, f.target_line INTO v_stage_state, v_stage_settled, v_stage_target
-        FROM horsies_release_line_fence_stage() f;'''
+        SELECT f.state, f.settled_line, f.target_line,
+            r.migration_failed_at, r.migration_failed_version, r.migration_failed_sqlstate, r.migration_failure
+        INTO v_stage_state, v_stage_settled, v_stage_target,
+            v_failed_at, v_failed_version, v_failed_sqlstate, v_failure
+        FROM horsies_release_line_fence_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING' AND f.settled_line < p_release_line
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND r.settled_line = f.settled_line AND r.target_line = f.target_line;'''
 replace = '''    v_expires_at timestamptz;
 BEGIN
     -- 1. The write fence, before any other check.
     v_fence := horsies_release_line_fence(p_release_line);
     IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
-        SELECT f.state, f.settled_line, f.target_line INTO v_stage_state, v_stage_settled, v_stage_target
-        FROM horsies_release_line_stage() f;'''
+        SELECT f.state, f.settled_line, f.target_line,
+            r.migration_failed_at, r.migration_failed_version, r.migration_failed_sqlstate, r.migration_failure
+        INTO v_stage_state, v_stage_settled, v_stage_target,
+            v_failed_at, v_failed_version, v_failed_sqlstate, v_failure
+        FROM horsies_release_line_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING' AND f.settled_line < p_release_line
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND r.settled_line = f.settled_line AND r.target_line = f.target_line;'''
 command = '''cargo test -p horsies-core --lib -- sql_tests::release_line_sql::a_rerun_in_refusal_whose_snapshot_is_older_than_a_transition_answers_the_stage_of_the_fence --exact'''
 expect = "fail"
 timeout_minutes = 45
@@ -635,42 +679,6 @@ command = '''cargo test -p horsies-core --lib -- core::history::rerun::rerun_in:
 expect = "fail"
 
 [[check]]
-id = "rlf-send-in-not-yet-advanced-reads-the-record"
-file = "core/src/broker/postgres/send_in.rs"
-find = '''                        TaskSendInError::ReleaseLineMigrationFailed { failed }'''
-replace = '''                        TaskSendInError::ReleaseLineNotYetAdvanced { stored, own_line }'''
-command = '''cargo test -p horsies-core --lib -- broker::postgres::send_in::tests::a_send_refused_as_not_yet_advanced_names_a_recorded_failure_of_the_advance --exact'''
-expect = "fail"
-env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rlf_" }
-
-[[check]]
-id = "rlf-rerun-in-not-yet-advanced-reads-the-record"
-file = "core/src/broker/postgres/send_in.rs"
-find = '''                        RerunInError::ReleaseLineMigrationFailed { failed }'''
-replace = '''                        RerunInError::ReleaseLineNotYetAdvanced { stored, own_line }'''
-command = '''cargo test -p horsies-core --lib -- broker::postgres::send_in::tests::a_rerun_refused_as_not_yet_advanced_names_a_recorded_failure_of_the_advance --exact'''
-expect = "fail"
-env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rlf_" }
-
-[[check]]
-id = "rlf-rust-send-in-reads-the-record"
-file = "clients/rust/horsies/src/send/send_in.rs"
-find = '''            Err(error) => Err(broker.send_in_error_with_line_record(error).await),'''
-replace = '''            Err(error) => Err(error),'''
-command = '''cargo test -p horsies --features tokio-postgres,sqlx --test send_in_caller_transaction -- a_recorded_failure_of_the_advance_to_this_line_is_release_line_migration_failed --exact'''
-expect = "fail"
-env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rlf_" }
-
-[[check]]
-id = "rlf-rust-rerun-in-reads-the-record"
-file = "clients/rust/horsies/src/rerun/mod.rs"
-find = '''        Err(error) => Err(broker.rerun_in_error_with_line_record(error).await),'''
-replace = '''        Err(error) => Err(error),'''
-command = '''cargo test -p horsies --features tokio-postgres,sqlx --test rerun_in_caller_transaction -- a_recorded_failure_of_the_advance_to_this_line_is_release_line_migration_failed --exact'''
-expect = "fail"
-env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rlf_" }
-
-[[check]]
 id = "rlf-line-watch-reads-the-record"
 file = "core/src/worker/worker.rs"
 find = '''        ))) => match broker.refused_with_record(refusal).await {'''
@@ -695,56 +703,6 @@ replace = '''                Err(failed) => WorkerError::LivenessLock(failed),''
 command = '''cargo test -p horsies-core --lib -- worker::worker::start_tests::a_liveness_start_refused_while_a_recorded_failure_stops_the_advance_names_the_failure --exact'''
 expect = "fail"
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rlf_" }
-
-[[check]]
-id = "rlf-typescript-send-in-reads-the-record"
-file = "clients/typescript/horsies/src/send-in/send-in.ts"
-find = '''      return sendInErrorOf(line.error, driverError, readForm);'''
-replace = '''      return sendInErrorOf(record, driverError, readForm);'''
-command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/send-in/send-in.test.ts -t "RELEASE_LINE_NOT_YET_ADVANCED with a recorded failed migration is RELEASE_LINE_MIGRATION_FAILED, nothing written, never retried"'''
-expect = "fail"
-
-[[check]]
-id = "rlf-typescript-rerun-in-reads-the-record"
-file = "clients/typescript/horsies/src/rerun/rerun-in.ts"
-find = '''      return rerunInErrorOf(line.error, driverError);'''
-replace = '''      return rerunInErrorOf(record, driverError);'''
-command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/send-in/rerun-in.test.ts -t "RELEASE_LINE_NOT_YET_ADVANCED with a recorded failed migration is RELEASE_LINE_MIGRATION_FAILED, nothing written, never retried"'''
-expect = "fail"
-
-[[check]]
-id = "rlf-python-send-in-failure-reads-the-record"
-file = "clients/python/horsies/core/send_in/flow.py"
-find = '''                        _line_recorded(broker.send_in_line_record(failure), answers),'''
-replace = '''                        _failure_error(failure, answer, database, answers),'''
-command = '''cd clients/python && uv run pytest tests/unit/test_send_in_boundary.py::TestLineRecord::test_a_recorded_failed_migration_gives_its_class -q'''
-expect = "fail"
-
-[[check]]
-id = "rlf-python-send-in-row-reads-the-record"
-file = "clients/python/horsies/core/send_in/flow.py"
-find = '''                        _line_recorded(broker.send_in_line_record(decoded), answers),'''
-replace = '''                        statement_error(decoded, None, answers),'''
-command = '''cd clients/python && uv run pytest tests/unit/test_send_in_boundary.py::TestLineRecord::test_the_row_of_a_refused_statement_reads_the_record_too -q'''
-expect = "fail"
-
-[[check]]
-id = "rlf-python-rerun-in-row-reads-the-record"
-file = "clients/python/horsies/core/send_in/rerun_flow.py"
-find = '''            return _line_recorded(broker.rerun_in_line_record(error))'''
-replace = '''            return statement_error(error, None)'''
-command = '''cd clients/python && uv run pytest tests/unit/test_rerun_in_boundary.py::TestLineRecord::test_the_refusal_of_a_decided_row_reads_the_record_too -q'''
-expect = "fail"
-
-[[check]]
-id = "rlf-python-rerun-in-failure-reads-the-record"
-file = "clients/python/horsies/core/send_in/rerun_flow.py"
-find = '''            return _line_recorded(broker.rerun_in_line_record(failure))'''
-replace = '''            return _failure_error(failure, answer, database)'''
-command = '''cd clients/python && uv run pytest tests/unit/test_rerun_in_boundary.py::TestLineRecord::test_a_recorded_failed_migration_gives_its_class_blocking -q'''
-expect = "fail"
-
-# ---- L49: the wire tap closes both sides; INCONCLUSIVE before RED for the fault and the scrapes ----
 
 [[check]]
 id = "l49-wire-tap-closes-both-sides"
@@ -1091,3 +1049,199 @@ command = 'uv run pytest -c clients/python/pyproject.toml --rootdir . -q faults/
 expect = "fail"
 timeout_minutes = 45
 env = { PYTHONPATH = "." }
+
+[[check]]
+id = "rlf-send-in-line-failure-needs-its-record-row"
+file = "core/migrations/1019_send_in.sql"
+find = '''        FROM horsies_release_line_fence_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING' AND f.settled_line < p_release_line
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND r.settled_line = f.settled_line AND r.target_line = f.target_line;'''
+replace = '''        FROM horsies_release_line_fence_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING' AND f.settled_line < p_release_line
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND FALSE;'''
+command = '''cargo test -p horsies-core --lib -- sql_tests::release_line_sql::a_send_in_refused_as_not_yet_advanced_carries_the_failure_record_of_its_snapshot --exact'''
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rlf_" }
+
+[[check]]
+id = "rlf-send-in-line-failure-only-below-own-line"
+file = "core/migrations/1019_send_in.sql"
+find = '''        FROM horsies_release_line_fence_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING' AND f.settled_line < p_release_line
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND r.settled_line = f.settled_line AND r.target_line = f.target_line;'''
+replace = '''        FROM horsies_release_line_fence_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING'
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND r.settled_line = f.settled_line AND r.target_line = f.target_line;'''
+command = '''cargo test -p horsies-core --lib -- broker::postgres::send_in::tests::a_refusal_of_an_advance_away_from_this_line_names_no_failure --exact'''
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rlf_" }
+
+[[check]]
+id = "rlf-rerun-in-read-line-failure-needs-its-record-row"
+file = "core/migrations/1021_rerun_in.sql"
+find = '''    v_stored_installation uuid;
+BEGIN
+    -- 1. The write fence, before any other check.
+    v_fence := horsies_release_line_fence(p_release_line);
+    IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
+        SELECT f.state, f.settled_line, f.target_line,
+            r.migration_failed_at, r.migration_failed_version, r.migration_failed_sqlstate, r.migration_failure
+        INTO v_stage_state, v_stage_settled, v_stage_target,
+            v_failed_at, v_failed_version, v_failed_sqlstate, v_failure
+        FROM horsies_release_line_fence_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING' AND f.settled_line < p_release_line
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND r.settled_line = f.settled_line AND r.target_line = f.target_line;'''
+replace = '''    v_stored_installation uuid;
+BEGIN
+    -- 1. The write fence, before any other check.
+    v_fence := horsies_release_line_fence(p_release_line);
+    IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
+        SELECT f.state, f.settled_line, f.target_line,
+            r.migration_failed_at, r.migration_failed_version, r.migration_failed_sqlstate, r.migration_failure
+        INTO v_stage_state, v_stage_settled, v_stage_target,
+            v_failed_at, v_failed_version, v_failed_sqlstate, v_failure
+        FROM horsies_release_line_fence_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING' AND f.settled_line < p_release_line
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND FALSE;'''
+command = '''cargo test -p horsies-core --lib -- sql_tests::release_line_sql::a_rerun_in_read_refused_as_not_yet_advanced_carries_the_failure_record_of_its_snapshot --exact'''
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rlf_" }
+
+[[check]]
+id = "rlf-rerun-in-line-failure-needs-its-record-row"
+file = "core/migrations/1021_rerun_in.sql"
+find = '''    v_send_task_id uuid;
+BEGIN
+    -- 1. The write fence, before any other check.
+    v_fence := horsies_release_line_fence(p_release_line);
+    IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
+        SELECT f.state, f.settled_line, f.target_line,
+            r.migration_failed_at, r.migration_failed_version, r.migration_failed_sqlstate, r.migration_failure
+        INTO v_stage_state, v_stage_settled, v_stage_target,
+            v_failed_at, v_failed_version, v_failed_sqlstate, v_failure
+        FROM horsies_release_line_fence_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING' AND f.settled_line < p_release_line
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND r.settled_line = f.settled_line AND r.target_line = f.target_line;'''
+replace = '''    v_send_task_id uuid;
+BEGIN
+    -- 1. The write fence, before any other check.
+    v_fence := horsies_release_line_fence(p_release_line);
+    IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
+        SELECT f.state, f.settled_line, f.target_line,
+            r.migration_failed_at, r.migration_failed_version, r.migration_failed_sqlstate, r.migration_failure
+        INTO v_stage_state, v_stage_settled, v_stage_target,
+            v_failed_at, v_failed_version, v_failed_sqlstate, v_failure
+        FROM horsies_release_line_fence_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING' AND f.settled_line < p_release_line
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND FALSE;'''
+command = '''cargo test -p horsies-core --lib -- sql_tests::release_line_sql::a_rerun_in_refused_as_not_yet_advanced_carries_the_failure_record_of_its_snapshot --exact'''
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rlf_" }
+
+[[check]]
+id = "rlf-rerun-in-refusal-line-failure-needs-its-record-row"
+file = "core/migrations/1021_rerun_in.sql"
+find = '''    v_expires_at timestamptz;
+BEGIN
+    -- 1. The write fence, before any other check.
+    v_fence := horsies_release_line_fence(p_release_line);
+    IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
+        SELECT f.state, f.settled_line, f.target_line,
+            r.migration_failed_at, r.migration_failed_version, r.migration_failed_sqlstate, r.migration_failure
+        INTO v_stage_state, v_stage_settled, v_stage_target,
+            v_failed_at, v_failed_version, v_failed_sqlstate, v_failure
+        FROM horsies_release_line_fence_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING' AND f.settled_line < p_release_line
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND r.settled_line = f.settled_line AND r.target_line = f.target_line;'''
+replace = '''    v_expires_at timestamptz;
+BEGIN
+    -- 1. The write fence, before any other check.
+    v_fence := horsies_release_line_fence(p_release_line);
+    IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
+        SELECT f.state, f.settled_line, f.target_line,
+            r.migration_failed_at, r.migration_failed_version, r.migration_failed_sqlstate, r.migration_failure
+        INTO v_stage_state, v_stage_settled, v_stage_target,
+            v_failed_at, v_failed_version, v_failed_sqlstate, v_failure
+        FROM horsies_release_line_fence_stage() f
+        LEFT JOIN horsies_release_line r
+            ON f.state = 'MIGRATING' AND f.settled_line < p_release_line
+            AND r.only_row AND r.state = 'MIGRATING'
+            AND FALSE;'''
+command = '''cargo test -p horsies-core --lib -- sql_tests::release_line_sql::a_rerun_in_refusal_refused_as_not_yet_advanced_carries_the_failure_record_of_its_snapshot --exact'''
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rlf_" }
+
+[[check]]
+id = "rlf-not-yet-advanced-stage-below-own-send-in"
+file = "core/src/core/task/send_in.rs"
+find = '''    let stored = not_yet_line(stored)?;'''
+replace = '''    let stored = stored;'''
+command = '''cargo test -p horsies-core --lib -- core::task::send_in::tests::a_not_yet_advanced_answer_whose_stage_is_not_below_this_build_is_row_refused --exact'''
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rlf_" }
+
+[[check]]
+id = "rlf-not-yet-advanced-stage-below-own-rerun-in"
+file = "core/src/core/task/send_in.rs"
+find = '''    let stored = not_yet_line(stored)?;'''
+replace = '''    let stored = stored;'''
+command = '''cargo test -p horsies-core --lib -- core::history::rerun::rerun_in::tests::a_not_yet_advanced_answer_whose_stage_is_not_below_this_build_is_row_refused --exact'''
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rlf_" }
+
+[[check]]
+id = "rlf-serve-reads-the-record"
+file = "core/src/worker/worker.rs"
+find = '''        serve_end_with_record(&self.broker, ended).await'''
+replace = '''        ended'''
+command = '''cargo test -p horsies-core --lib -- worker::worker::held_task_tests::a_recorded_failed_advance_to_the_worker_s_line_ends_its_run_with_migration_failed --exact'''
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rlf_" }
+
+[[check]]
+id = "rlf-fence-admitting-replaces-the-stage-body"
+file = "core/migrations/1012_release_line.sql"
+find = '''    EXECUTE format(
+        $body$CREATE OR REPLACE FUNCTION horsies_release_line_fence_stage()
+RETURNS TABLE(state text, settled_line integer, target_line integer)
+    LANGUAGE plpgsql VOLATILE
+    AS $stage$
+BEGIN
+    RETURN QUERY SELECT 'SETTLED'::text, %1$s::integer, NULL::integer;
+END
+$stage$
+$body$,
+        p_line
+    );
+'''
+replace = ''''''
+command = '''cargo test -p horsies-core --lib -- sql_tests::release_line_sql::a_send_in_whose_snapshot_is_older_than_a_transition_answers_the_stage_of_the_fence --exact'''
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rlf_" }

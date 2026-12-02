@@ -31,9 +31,9 @@ use horsies_core::{
     classify_send_in_failure, AppDatabaseLocation, AppDatabases, BrokerError,
     CallerTransactionAfter, CommandId, CommandIdInvalid, CommandReadError, CommandReadHandleError,
     CommandResult, DeclaredAppDatabase, FoundInstallation, InstallationId, InstallationRecheck,
-    LineAdvanceSeen, LineStage, NotYetAdvancedRecord, ReleaseLineMigrationFailed, SendInFailure,
-    SendInHandleError, SendInRefusal, SendInRetry, SendInStatement, SendKind, SqlStateCode,
-    SqlStateOf, TaskSendApplied, TaskSendInError, TaskSendRefused, RELEASE_LINE,
+    LineAdvanceSeen, ReleaseLineMigrationFailed, SendInFailure, SendInHandleError, SendInRefusal,
+    SendInRetry, SendInStatement, SendKind, SqlStateCode, SqlStateOf, TaskSendApplied,
+    TaskSendInError, TaskSendRefused,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -344,67 +344,6 @@ pub async fn recheck_send_in_operation(
     SendInRecheckOutcome::SendAgain(SendInPrepared { prepared, command })
 }
 
-/// What `CoreHandle.send_in_line_record` gives.
-pub enum SendInLineRecordOutcome {
-    /// No failed migration of the advance is on record, or the read of the
-    /// record failed: the refusal as not yet advanced stands.
-    RefusalStands(SendInLineNotYetAdvanced),
-    /// The stored line records a migration of the advance that failed for
-    /// good.
-    MigrationFailed(SendInLineMigrationFailed),
-}
-
-impl<'py> IntoPyObject<'py> for SendInLineRecordOutcome {
-    type Target = PyAny;
-    type Output = Bound<'py, PyAny>;
-    type Error = PyErr;
-
-    fn into_pyobject(self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        match self {
-            Self::RefusalStands(record) => record.into_bound_py_any(py),
-            Self::MigrationFailed(record) => record.into_bound_py_any(py),
-        }
-    }
-}
-
-/// After the statement of a send answered `record`, the refusal as not yet
-/// advanced, read the failure record of the advance on the app's handle
-/// (`PostgresBroker::not_yet_advanced_record`). Reads only; writes nothing in
-/// the caller's transaction. A failed read gives the refusal back.
-pub async fn send_in_line_record_operation(
-    connection: BrokerConnection,
-    record: SendInLineNotYetAdvanced,
-) -> SendInLineRecordOutcome {
-    let broker = match connection.broker().await {
-        Ok(broker) => broker,
-        Err(error) => {
-            tracing::warn!(
-                error = %error,
-                "the failure record of the advance was not read: the broker could not connect; \
-                 the refusal as not yet advanced stands"
-            );
-            return SendInLineRecordOutcome::RefusalStands(record);
-        }
-    };
-    match broker
-        .not_yet_advanced_record(record.stage, RELEASE_LINE)
-        .await
-    {
-        NotYetAdvancedRecord::RefusalStands => SendInLineRecordOutcome::RefusalStands(record),
-        NotYetAdvancedRecord::MigrationFailed(failed) => {
-            match error_record(TaskSendInError::ReleaseLineMigrationFailed { failed }) {
-                SendInErrorRecord::LineMigrationFailed(failed_record) => {
-                    SendInLineRecordOutcome::MigrationFailed(failed_record)
-                }
-                other => panic!(
-                    "the error record of a failed migration is another record: {:?}",
-                    std::mem::discriminant(&other)
-                ),
-            }
-        }
-    }
-}
-
 /// The send is queued: its command id. The caller's commit makes it final.
 #[pyclass(module = "horsies._core", frozen, get_all)]
 #[derive(Clone, Debug)]
@@ -468,28 +407,20 @@ pub struct SendInLineSuperseded {
 }
 
 /// The database does not admit this build's release line (`own_line`)
-/// yet; `stored` is the stored line as text. Nothing written. `stage` is
-/// the stored line as the core types it; it has no Python attribute, and
-/// `CoreHandle.send_in_line_record` reads it.
-#[pyclass(module = "horsies._core", frozen)]
+/// yet; `stored` is the stored line as text. Nothing written.
+#[pyclass(module = "horsies._core", frozen, get_all)]
 #[derive(Clone, Debug)]
 pub struct SendInLineNotYetAdvanced {
-    #[pyo3(get)]
     pub stored: String,
-    #[pyo3(get)]
     pub own_line: u16,
-    #[pyo3(get)]
     pub message: String,
-    #[pyo3(get)]
     pub transaction_after: &'static str,
-    #[pyo3(get)]
     pub retry: &'static str,
-    pub stage: LineStage,
 }
 
-/// The advance to this build's release line (`to_line`, from `from_line`)
-/// stopped: the stored line records a migration of it that failed for
-/// good. The server refused schema migration `version` with the SQLSTATE
+/// An advance (`from_line` to `to_line`) from a line below this build's
+/// release line (`own_line`) stopped: the stored line records a migration of
+/// it that failed for good. The server refused schema migration `version` with the SQLSTATE
 /// `sqlstate` and the text `failure`; `failed_at` is the time of the record,
 /// in UTC, as text. Nothing written.
 #[pyclass(module = "horsies._core", frozen, get_all)]
@@ -717,7 +648,6 @@ pub fn error_record(error: BridgeSendInError) -> SendInErrorRecord {
             message,
             transaction_after,
             retry,
-            stage: stored,
         }),
         TaskSendInError::ReleaseLineMigrationFailed { failed } => {
             let ReleaseLineMigrationFailed {

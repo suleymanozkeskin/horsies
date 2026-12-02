@@ -76,13 +76,6 @@ pub(crate) use upgrade::{upgrade_settle_under_install_lock, InstallLineVerdict};
 pub struct ReleaseLine(NonZeroU16);
 
 impl ReleaseLine {
-    /// The line `line`. Every `NonZeroU16` is a line, so this never fails;
-    /// a client bridge checks its own number into a `NonZeroU16` at its
-    /// boundary. Pure.
-    pub const fn new(line: NonZeroU16) -> Self {
-        Self(line)
-    }
-
     /// The value of the line.
     pub const fn get(self) -> u16 {
         self.0.get()
@@ -248,7 +241,7 @@ impl fmt::Display for LineStage {
 /// write that the write fence refuses as older (`HR001`), each with the
 /// facts of its refusal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PastLine {
+pub(crate) enum PastLine {
     /// The database is at a line above this build's (`RELEASE_LINE_NEWER`):
     /// `stored` is the stage that the read found.
     Newer { stored: LineStage },

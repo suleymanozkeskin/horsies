@@ -91,7 +91,7 @@ export interface RerunInReleaseLineNotYetAdvanced
 }
 
 /**
- * The advance to this build's line (`ownLine`), from `fromLine` to `toLine`, stopped: the stored line records a
+ * An advance (`fromLine` to `toLine`) from a line below this build's line (`ownLine`) stopped: the stored line records a
  * migration of the advance (`version`) that failed for good, with the SQLSTATE `sqlstate`, the text `failure` and the
  * instant `failedAt`. No worker tries the advance again. The statements wrote nothing.
  */

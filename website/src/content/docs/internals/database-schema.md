@@ -596,7 +596,7 @@ EXCLUSIVE on this table. They replace the body of `horsies_release_line_fence_st
 (`horsies_release_line_fence_admitting` for a settled line, `horsies_release_line_fence_migrating` for a migrating
 advance), so that a refusal of `horsies_send_in`, `horsies_rerun_in_read`, `horsies_rerun_in` and
 `horsies_rerun_in_refusal` names the stage that the fence answered from, also in a `REPEATABLE READ` transaction whose
-snapshot is older than the transition. `horsies_begin_line_migration` answers `WORKERS_LIVE` and changes nothing while a worker
+snapshot is older than the transition. `horsies_release_line_fence_admitting` and `horsies_release_line_fence_migrating` take ACCESS EXCLUSIVE on this table themselves, so a call outside the first settle and the two transitions cannot replace the body without the lock. The same four functions return the columns `migration_failed_at`, `migration_failed_version`, `migration_failed_sqlstate` and `migration_failure` of the stored row on a refusal as `NOT_YET_ADVANCED`, read in the same statement as the stage; they are filled only when the stage is `MIGRATING` from a line below the line of the caller and the row belongs to that stage. `horsies_begin_line_migration` answers `WORKERS_LIVE` and changes nothing while a worker
 whose recorded line is below the target (or not recorded) holds its liveness lock; it runs only in a `READ COMMITTED`
 transaction, and it and `horsies_settle_line_advance` refuse `lock_timeout = 0` (SQLSTATE `25000`): while a
 transition waits for its lock, every fence call waits behind it.

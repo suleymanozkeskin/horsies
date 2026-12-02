@@ -212,22 +212,6 @@ class CoreHandle:
         """
     def recheck_send_in_async(self, prepared: SendInPrepared, found: uuid.UUID | None) -> asyncio.Future[SendInPrepared | SendInRefusalStands | SendInHandleFailed]:
         """The awaitable form of the method above."""
-    def send_in_line_record(self, record: SendInLineNotYetAdvanced) -> SendInLineNotYetAdvanced | SendInLineMigrationFailed:
-        """After the statement answered record, the refusal as not yet advanced, read the failure
-        record of the advance on the app's handle: SendInLineMigrationFailed when the stored line records a
-        migration of it that failed for good, else record again. Reads only; nothing is written
-        in the caller's transaction.
-        """
-    def send_in_line_record_async(self, record: SendInLineNotYetAdvanced) -> asyncio.Future[SendInLineNotYetAdvanced | SendInLineMigrationFailed]:
-        """The awaitable form of the method above."""
-    def rerun_in_line_record(self, record: SendInLineNotYetAdvanced) -> SendInLineNotYetAdvanced | RerunInLineMigrationFailed:
-        """After the statement answered record, the refusal as not yet advanced, read the failure
-        record of the advance on the app's handle: RerunInLineMigrationFailed when the stored line records a
-        migration of it that failed for good, else record again. Reads only; nothing is written
-        in the caller's transaction.
-        """
-    def rerun_in_line_record_async(self, record: SendInLineNotYetAdvanced) -> asyncio.Future[SendInLineNotYetAdvanced | RerunInLineMigrationFailed]:
-        """The awaitable form of the method above."""
     def send_in_failure(self, database: DeclaredAppDatabase, sql_state: str | None, *, connection_lost: bool) -> SendInKeyConflict | SendInClassNotRegistered | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInLineMigrationFailed | SendInOtherInstallation | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused:
         """The send error of a send statement that the caller's driver failed on database, with the
         SQLSTATE that the driver gave (None: it gave none); connection_lost is true when the driver
@@ -3260,10 +3244,10 @@ class SendInLineNotYetAdvanced:
 
 @final
 class SendInLineMigrationFailed:
-    """The advance to this build's release line (to_line, from from_line) stopped: the stored
-    line records a migration of it that failed for good. The server refused schema migration
-    version with the SQLSTATE sqlstate and the text failure; failed_at is the time of the
-    record, in UTC, as text. Nothing written.
+    """An advance (from_line to to_line) from a line below this build's release line (own_line)
+    stopped: the stored line records a migration of it that failed for good. The server refused
+    schema migration version with the SQLSTATE sqlstate and the text failure; failed_at is the
+    time of the record, in UTC, as text. Nothing written.
     """
     @property
     def from_line(self) -> int: ...
@@ -3289,10 +3273,10 @@ class SendInLineMigrationFailed:
 
 @final
 class RerunInLineMigrationFailed:
-    """The advance to this build's release line (to_line, from from_line) stopped: the stored
-    line records a migration of it that failed for good. The server refused schema migration
-    version with the SQLSTATE sqlstate and the text failure; failed_at is the time of the
-    record, in UTC, as text. Nothing written.
+    """An advance (from_line to to_line) from a line below this build's release line (own_line)
+    stopped: the stored line records a migration of it that failed for good. The server refused
+    schema migration version with the SQLSTATE sqlstate and the text failure; failed_at is the
+    time of the record, in UTC, as text. Nothing written.
     """
     @property
     def from_line(self) -> int: ...

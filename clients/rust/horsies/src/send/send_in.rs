@@ -13,10 +13,7 @@
 //!   it ([`TaskSendInError::transaction_after`]) and its retry rule
 //!   ([`TaskSendInError::retry`]). After an installation reset, the send
 //!   runs its statement once more on the new id (see
-//!   [`TaskFunction::send_in_with_options`]). A refusal as not yet advanced
-//!   while the advance to this build's line migrates reads the failure
-//!   record of the advance once on the app's handle: a recorded failed
-//!   migration is [`TaskSendInError::ReleaseLineMigrationFailed`].
+//!   [`TaskFunction::send_in_with_options`]).
 //! - The answer of a command is read after the caller's commit. Before the
 //!   commit, and after a rollback, it is [`CommandResult::NotRecorded`].
 //! - In this build an app database is the horsies database itself
@@ -478,9 +475,7 @@ where
     /// `transaction`, after the checks of [`Self::prepare`] (the order of
     /// [`Self::send_in_with_options`]): the command id of the queued send.
     /// A statement that finds another installation id runs once more after
-    /// the handle's recheck ([`send_after_other_installation`]). A refusal
-    /// as not yet advanced reads the failure record of the advance once on
-    /// the handle ([`PostgresBroker::send_in_error_with_line_record`]).
+    /// the handle's recheck ([`send_after_other_installation`]).
     ///
     /// Errors: [`TaskSendInError`] with the core's command id.
     async fn send_prepared<C: CallerTransaction>(
@@ -502,9 +497,20 @@ where
             .map_err(TaskSendInError::HandleConnectFailed)?;
         let statement = statement_on(&checked, installation);
         let caller = &mut *transaction.caller;
-        match send_statement(&broker, &checked, caller, database, &statement).await {
-            Ok(command_id) => Ok(command_id),
-            Err(error) => Err(broker.send_in_error_with_line_record(error).await),
+        match run_statement(&broker, caller, database.clone(), &statement).await? {
+            RowAnswer::Queued(command_id) => Ok(command_id),
+            RowAnswer::Refused(SendInRefusal::OtherInstallation { expected, found }) => {
+                let sent = SentOnOtherInstallation {
+                    database,
+                    statement: &statement,
+                    expected,
+                    found,
+                };
+                send_after_other_installation(&broker, &checked, caller, sent).await
+            }
+            RowAnswer::Refused(refusal) => {
+                Err(refusal.into_error(database, statement.command_id()))
+            }
         }
     }
 
@@ -616,35 +622,6 @@ fn statement_on(checked: &CheckedSend<'_>, installation: InstallationId) -> Send
         .unwrap_or_else(|refused| {
             panic!("the task id of a checked send is a UUIDv7, and this one is refused: {refused}")
         })
-}
-
-/// Run `statement`, the statement of the checked send `checked`, on
-/// `caller`, the caller's transaction on `database`, and give its answer. A
-/// statement that finds another installation id runs once more after the
-/// handle's recheck ([`send_after_other_installation`]).
-///
-/// Errors: [`TaskSendInError`] with the core's command id, as the row or
-/// the classified driver error gives it.
-async fn send_statement<C: CallerTransaction>(
-    broker: &PostgresBroker,
-    checked: &CheckedSend<'_>,
-    caller: &mut C,
-    database: AppDatabaseName,
-    statement: &SendInStatement,
-) -> Result<horsies_core::CommandId, TaskSendInError<C::Error>> {
-    match run_statement(broker, caller, database.clone(), statement).await? {
-        RowAnswer::Queued(command_id) => Ok(command_id),
-        RowAnswer::Refused(SendInRefusal::OtherInstallation { expected, found }) => {
-            let sent = SentOnOtherInstallation {
-                database,
-                statement,
-                expected,
-                found,
-            };
-            send_after_other_installation(broker, checked, caller, sent).await
-        }
-        RowAnswer::Refused(refusal) => Err(refusal.into_error(database, statement.command_id())),
-    }
 }
 
 /// The answer of the one row of a send statement.

@@ -1452,9 +1452,9 @@ impl PostgresBroker {
 
     /// The error of `refusal`, which a process met outside the check at the
     /// first operation (the take of the liveness lock, the line watch of a
-    /// running worker, a statement in the caller's transaction): a refusal
-    /// as not yet advanced whose stored line migrates from a line below the
-    /// refused line reads the failure record once on the session-work pool
+    /// running worker): a refusal as not yet advanced whose stored line
+    /// migrates from a line below the refused line reads the failure record
+    /// once on the session-work pool
     /// ([`refused_with_record_on_pool`]); a recorded failure is
     /// [`LineCheckError::MigrationFailed`]. No record, a read that fails and
     /// pools that cannot open (logged) keep the refusal. Every other refusal

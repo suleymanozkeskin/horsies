@@ -29,9 +29,6 @@ import {
   sendInAnswer,
   type SendInErrorRecord,
   sendInFailure,
-  type SendInLineRecord,
-  sendInLineRecord,
-  type ReleaseLineStageRecord,
   type SendInPreparation,
   type SendInRecheckRecord,
   sendInRecheck,
@@ -47,8 +44,6 @@ import {
   type RerunInDecision,
   type RerunInErrorRecord,
   rerunInFailure,
-  type RerunInLineRecord,
-  rerunInLineRecord,
   type RerunInPreparation,
   type RerunInValues,
 } from "../native/sends/rerun-in.ts";
@@ -86,7 +81,6 @@ export interface SendInOperations {
   answer(row: SendInRow): Promise<SendInAnswerRecord>;
   recheck(row: SendInRecheckArgs): Promise<SendInRecheckRecord>;
   failure(database: string, sqlState: SqlStateRecord): Promise<SendInFailureRead>;
-  lineRecord(stored: ReleaseLineStageRecord): Promise<SendInLineRecord>;
   end(): void;
 }
 
@@ -125,7 +119,6 @@ export interface RerunInOperations {
   decide(row: RerunInReadRow): Promise<RerunInDecision>;
   answer(row: RerunInWriteRow): Promise<RerunInAnswerRecord>;
   failure(database: string, sqlState: SqlStateRecord): Promise<RerunInFailureRead>;
-  lineRecord(stored: ReleaseLineStageRecord): Promise<RerunInLineRecord>;
   end(): void;
 }
 
@@ -146,13 +139,11 @@ export interface SendInAddonCalls {
   answer(row: SendInRow): Promise<SendInAnswerRecord>;
   recheck(row: SendInRecheckArgs): Promise<SendInRecheckRecord>;
   failure(database: string, sqlState: SqlStateRecord): Promise<SendInFailureRead>;
-  lineRecord(stored: ReleaseLineStageRecord): Promise<SendInLineRecord>;
   commandResult(commandId: string): Promise<CommandRead>;
   rerunPrepare(request: RerunInRequest): Promise<RerunInPreparation>;
   rerunDecide(row: RerunInReadRow): Promise<RerunInDecision>;
   rerunAnswer(row: RerunInWriteRow): Promise<RerunInAnswerRecord>;
   rerunFailure(database: string, sqlState: SqlStateRecord): Promise<RerunInFailureRead>;
-  rerunLineRecord(stored: ReleaseLineStageRecord): Promise<RerunInLineRecord>;
   rerunCommandResult(commandId: string): Promise<RerunCommandRead>;
 }
 
@@ -162,13 +153,11 @@ export type SendInSeatOperation =
   | { readonly kind: "answer"; readonly row: SendInRow }
   | { readonly kind: "recheck"; readonly row: SendInRecheckArgs }
   | { readonly kind: "failure"; readonly database: string; readonly sqlState: SqlStateRecord }
-  | { readonly kind: "lineRecord"; readonly stored: ReleaseLineStageRecord }
   | { readonly kind: "commandResult"; readonly commandId: string }
   | { readonly kind: "rerunPrepare"; readonly request: RerunInRequest }
   | { readonly kind: "rerunDecide"; readonly row: RerunInReadRow }
   | { readonly kind: "rerunAnswer"; readonly row: RerunInWriteRow }
   | { readonly kind: "rerunFailure"; readonly database: string; readonly sqlState: SqlStateRecord }
-  | { readonly kind: "rerunLineRecord"; readonly stored: ReleaseLineStageRecord }
   | { readonly kind: "rerunCommandResult"; readonly commandId: string };
 
 /** The answer to a `SendInSeatOperation`, of the same `kind`. */
@@ -177,13 +166,11 @@ export type SendInSeatReply =
   | { readonly kind: "answer"; readonly answer: SendInAnswerRecord }
   | { readonly kind: "recheck"; readonly rechecked: SendInRecheckRecord }
   | { readonly kind: "failure"; readonly failed: SendInFailureRead }
-  | { readonly kind: "lineRecord"; readonly record: SendInLineRecord }
   | { readonly kind: "commandResult"; readonly read: CommandRead }
   | { readonly kind: "rerunPrepare"; readonly prepared: RerunInPreparation }
   | { readonly kind: "rerunDecide"; readonly decision: RerunInDecision }
   | { readonly kind: "rerunAnswer"; readonly answer: RerunInAnswerRecord }
   | { readonly kind: "rerunFailure"; readonly failed: RerunInFailureRead }
-  | { readonly kind: "rerunLineRecord"; readonly record: RerunInLineRecord }
   | { readonly kind: "rerunCommandResult"; readonly read: RerunCommandRead };
 
 declare module "../app/core-access.ts" {
@@ -223,7 +210,6 @@ export function addonSendInCalls(handle: CoreHandle): SendInAddonCalls {
       kind: "failed",
       error: await sendInFailure(handle, database, sqlState),
     }),
-    lineRecord: async (stored: ReleaseLineStageRecord) => sendInLineRecord(handle, stored),
     commandResult: async (commandId: string) => commandResult(handle, commandId),
     rerunPrepare: async (request: RerunInRequest) => prepareRerunIn(handle, request.command, request.policy, request.database),
     rerunDecide: async (row: RerunInReadRow) => decideRerunIn(row.values, row.readRow),
@@ -232,7 +218,6 @@ export function addonSendInCalls(handle: CoreHandle): SendInAddonCalls {
       kind: "failed",
       error: await rerunInFailure(handle, database, sqlState),
     }),
-    rerunLineRecord: async (stored: ReleaseLineStageRecord) => rerunInLineRecord(handle, stored),
     rerunCommandResult: async (commandId: string) => rerunCommandResult(handle, commandId),
   });
 }
@@ -244,7 +229,6 @@ export function mainThreadSendInCore(calls: SendInAddonCalls): SendInCore {
     answer: calls.answer,
     recheck: calls.recheck,
     failure: calls.failure,
-    lineRecord: calls.lineRecord,
     end: () => undefined,
   });
 
@@ -253,7 +237,6 @@ export function mainThreadSendInCore(calls: SendInAddonCalls): SendInCore {
     decide: calls.rerunDecide,
     answer: calls.rerunAnswer,
     failure: calls.rerunFailure,
-    lineRecord: calls.rerunLineRecord,
     end: () => undefined,
   });
 
@@ -332,11 +315,6 @@ function admittedRerun(relay: SeatRelay, admission: RelayAdmission): RerunInOper
 
       return reply.kind === "rerunFailure" ? reply.failed : otherReply(reply, "rerunFailure");
     },
-    lineRecord: async (stored: ReleaseLineStageRecord) => {
-      const reply = await admission.followUp("sendIn", { kind: "rerunLineRecord", stored });
-
-      return reply.kind === "rerunLineRecord" ? reply.record : otherReply(reply, "rerunLineRecord");
-    },
     end: () => {
       admission.end();
     },
@@ -365,11 +343,6 @@ function admittedSend(relay: SeatRelay, admission: RelayAdmission): SendInOperat
       const reply = await admission.followUp("sendIn", { kind: "failure", database, sqlState });
 
       return reply.kind === "failure" ? reply.failed : otherReply(reply, "failure");
-    },
-    lineRecord: async (stored: ReleaseLineStageRecord) => {
-      const reply = await admission.followUp("sendIn", { kind: "lineRecord", stored });
-
-      return reply.kind === "lineRecord" ? reply.record : otherReply(reply, "lineRecord");
     },
     end: () => {
       admission.end();
@@ -412,8 +385,6 @@ export async function serveSendInSeatOperation(calls: SendInAddonCalls, operatio
       return { kind: "recheck", rechecked: await calls.recheck(operation.row) };
     case "failure":
       return { kind: "failure", failed: await calls.failure(operation.database, operation.sqlState) };
-    case "lineRecord":
-      return { kind: "lineRecord", record: await calls.lineRecord(operation.stored) };
     case "commandResult":
       return { kind: "commandResult", read: await calls.commandResult(operation.commandId) };
     case "rerunPrepare":
@@ -424,8 +395,6 @@ export async function serveSendInSeatOperation(calls: SendInAddonCalls, operatio
       return { kind: "rerunAnswer", answer: await calls.rerunAnswer(operation.row) };
     case "rerunFailure":
       return { kind: "rerunFailure", failed: await calls.rerunFailure(operation.database, operation.sqlState) };
-    case "rerunLineRecord":
-      return { kind: "rerunLineRecord", record: await calls.rerunLineRecord(operation.stored) };
     case "rerunCommandResult":
       return { kind: "rerunCommandResult", read: await calls.rerunCommandResult(operation.commandId) };
     default:

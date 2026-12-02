@@ -217,32 +217,7 @@ describe("a send whose statement the core answers", () => {
     assert.equal(error.kind === "releaseLineNotYetAdvanced" ? error.retry : "", "AFTER_LINE_SETTLES");
   });
 
-  test("RELEASE_LINE_NOT_YET_ADVANCED reads the failure record once, with the stored stage; no record: the refusal stands", async () => {
-    const stored = { kind: "migrating", from: 1, to: 2 } as const;
-    const record = errorRecord(
-      { kind: "releaseLineNotYetAdvanced", stored, ownLine: 2 },
-      "USABLE_NOTHING_WRITTEN",
-      "AFTER_LINE_SETTLES",
-    );
-
-    const { sent, calls } = await sendIn({
-      script: { answer: { kind: "record", record: { kind: "failed", error: record } }, lineRecord: { kind: "refusalStands" } },
-    });
-    const error = errorOf(sent);
-
-    assert.deepEqual(calls.lineRecords, [stored]);
-    assert.equal(error.kind, "releaseLineNotYetAdvanced");
-    assert.equal(error.code, "RELEASE_LINE_NOT_YET_ADVANCED");
-  });
-
-  test("RELEASE_LINE_NOT_YET_ADVANCED with a recorded failed migration is RELEASE_LINE_MIGRATION_FAILED, nothing written, never retried", async () => {
-    const stored = { kind: "migrating", from: 1, to: 2 } as const;
-    const notYet = errorRecord(
-      { kind: "releaseLineNotYetAdvanced", stored, ownLine: 2 },
-      "USABLE_NOTHING_WRITTEN",
-      "AFTER_LINE_SETTLES",
-    );
-
+  test("a row that records a failed migration of the advance is RELEASE_LINE_MIGRATION_FAILED, nothing written, never retried", async () => {
     const failed = errorRecord(
       {
         kind: "releaseLineMigrationFailed",
@@ -258,12 +233,7 @@ describe("a send whose statement the core answers", () => {
       "NEVER",
     );
 
-    const { sent, calls } = await sendIn({
-      script: {
-        answer: { kind: "record", record: { kind: "failed", error: notYet } },
-        lineRecord: { kind: "failed", error: failed },
-      },
-    });
+    const { sent } = await sendIn({ script: { answer: { kind: "record", record: { kind: "failed", error: failed } } } });
 
     assert.deepEqual(errorOf(sent), {
       kind: "releaseLineMigrationFailed",
@@ -279,15 +249,6 @@ describe("a send whose statement the core answers", () => {
       failure: "duplicate key value",
       failedAt: "2026-12-02 08:30:00 UTC",
     });
-
-    assert.deepEqual(calls.lineRecords, [stored]);
-  });
-
-  test("an error that is not RELEASE_LINE_NOT_YET_ADVANCED reads no failure record", async () => {
-    const record = errorRecord({ kind: "rowRefused", database: "core", detail: "d" }, "MAY_HAVE_WRITTEN", "NEVER");
-    const { calls } = await sendIn({ script: { answer: { kind: "record", record: { kind: "failed", error: record } } } });
-
-    assert.deepEqual(calls.lineRecords, []);
   });
 
   test("OTHER_INSTALLATION is TRANSACTION_ON_OTHER_DATABASE with the expected and the found id", async () => {

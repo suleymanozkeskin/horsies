@@ -216,6 +216,137 @@ async fn a_rerun_in_refusal_whose_snapshot_is_older_than_a_transition_answers_th
     .await;
 }
 
+/// The line answer of `function` called with the release line `line` and
+/// every other argument NULL: `outcome:failure`, where `failure` is `-` when
+/// the four failure columns are NULL, else
+/// `version:sqlstate:text` of the recorded failure.
+fn failure_answer_sql(function: &CallerTransactionFunction, line: i32) -> String {
+    let nulls = vec!["NULL"; function.arguments_after_the_line].join(", ");
+    format!(
+        "SELECT a.outcome || ':' || CASE WHEN num_nonnulls(a.migration_failed_at, \
+         a.migration_failed_version, a.migration_failed_sqlstate, a.migration_failure) = 4 \
+         THEN a.migration_failed_version || ':' || a.migration_failed_sqlstate || ':' || \
+         a.migration_failure \
+         WHEN num_nonnulls(a.migration_failed_at, a.migration_failed_version, \
+         a.migration_failed_sqlstate, a.migration_failure) = 0 THEN '-' ELSE 'PARTIAL' END \
+         FROM {}({line}, {nulls}) a",
+        function.name,
+    )
+}
+
+/// Records a refused migration of the advance to the next line.
+fn record_failure_sql() -> String {
+    format!(
+        "SELECT horsies_record_line_migration_failure({}, 1024, '23505', 'a test refusal')",
+        own_line() + 1
+    )
+}
+
+/// A function of the caller's transaction that the fence refuses as not yet
+/// advanced answers the failure columns of the release line in the same
+/// statement as the stage, from the snapshot of that statement.
+///
+/// - While the advance away from this build's line migrates, a caller of
+///   the next line is refused as not yet advanced: no record, no failure
+///   columns.
+/// - A REPEATABLE READ transaction whose snapshot is older than the record
+///   reads no failure (the row of its snapshot holds none): the refusal
+///   stands.
+/// - A READ COMMITTED call after the record reads the four failure columns.
+/// - A caller of this build's line (the advance runs away from it) is
+///   refused as superseded: no failure columns, although the record exists.
+async fn a_refusal_as_not_yet_advanced_carries_the_failure_record_of_its_snapshot(
+    function: CallerTransactionFunction,
+) {
+    let database = BaselineDatabase::create(&[]).await;
+    let (caller, operator) = (database.session().await, database.session().await);
+    operator
+        .run_script("a bounded lock wait", TRANSITION_LOCK_WAIT_SQL)
+        .await;
+    assert_eq!(text_of(&operator, &request_sql()).await, "REQUESTED");
+    assert_eq!(text_of(&operator, &begin_sql()).await, "MIGRATING");
+    let next = own_line() + 1;
+    let not_yet = failure_answer_sql(&function, next);
+    let superseded = failure_answer_sql(&function, own_line());
+    let name = function.name;
+
+    assert_eq!(
+        text_of(&caller, &not_yet).await,
+        "RELEASE_LINE_NOT_YET_ADVANCED:-",
+        "{name}: no record"
+    );
+
+    caller
+        .run_script(
+            "an old snapshot",
+            "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1;",
+        )
+        .await;
+    assert_eq!(text_of(&operator, &record_failure_sql()).await, "RECORDED");
+    assert_eq!(
+        text_of(&caller, &not_yet).await,
+        "RELEASE_LINE_NOT_YET_ADVANCED:-",
+        "{name}: a snapshot older than the record"
+    );
+    caller.run_script("ROLLBACK", "ROLLBACK").await;
+
+    assert_eq!(
+        text_of(&caller, &not_yet).await,
+        "RELEASE_LINE_NOT_YET_ADVANCED:1024:23505:a test refusal",
+        "{name}: a new statement after the record"
+    );
+    assert_eq!(
+        text_of(&caller, &superseded).await,
+        "RELEASE_LINE_SUPERSEDED:-",
+        "{name}: a caller of the line that the advance leaves"
+    );
+}
+
+#[tokio::test]
+async fn a_send_in_refused_as_not_yet_advanced_carries_the_failure_record_of_its_snapshot() {
+    a_refusal_as_not_yet_advanced_carries_the_failure_record_of_its_snapshot(
+        CallerTransactionFunction {
+            name: "horsies_send_in",
+            arguments_after_the_line: 25,
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_rerun_in_read_refused_as_not_yet_advanced_carries_the_failure_record_of_its_snapshot() {
+    a_refusal_as_not_yet_advanced_carries_the_failure_record_of_its_snapshot(
+        CallerTransactionFunction {
+            name: "horsies_rerun_in_read",
+            arguments_after_the_line: 3,
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_rerun_in_refused_as_not_yet_advanced_carries_the_failure_record_of_its_snapshot() {
+    a_refusal_as_not_yet_advanced_carries_the_failure_record_of_its_snapshot(
+        CallerTransactionFunction {
+            name: "horsies_rerun_in",
+            arguments_after_the_line: 24,
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_rerun_in_refusal_refused_as_not_yet_advanced_carries_the_failure_record_of_its_snapshot()
+{
+    a_refusal_as_not_yet_advanced_carries_the_failure_record_of_its_snapshot(
+        CallerTransactionFunction {
+            name: "horsies_rerun_in_refusal",
+            arguments_after_the_line: 6,
+        },
+    )
+    .await;
+}
+
 /// A failed case raises with its label, which fails this test with the case
 /// in the error. The case file records its own first line.
 #[tokio::test]

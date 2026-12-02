@@ -93,7 +93,7 @@ pub use crate::broker::{PoolProfile, PoolSettingsError, RowDecodeError};
 // `BrokerError::ReleaseLineSuperseded`, `BrokerError::ReleaseLine`).
 pub use crate::broker::release_line::{
     upgrade_connect_failed_report, upgrade_report, withdraw_report, AdvanceRequester, AdvanceState,
-    AdvanceWithdrawn, LineStage, LivenessLock, PastLine, ReleaseLine, ReleaseLineMigrationFailed,
+    AdvanceWithdrawn, LineStage, LivenessLock, ReleaseLine, ReleaseLineMigrationFailed,
     ReleaseLineRefusal, StoredLine, UpgradeCancel, UpgradeError, UpgradeOutcome, UpgradeReport,
     WaitedRecord, WaitedWorker, WithdrawError, WorkerListReach, RELEASE_LINE,
 };
@@ -325,8 +325,8 @@ pub use crate::core::history::rerun::{
 pub use crate::core::task::send_in::{
     classify_send_in_failure, statement_retry, CallerStatementFailure, CallerTransactionAfter,
     CommandId, CommandIdInvalid, CommandReadError, CommandReadErrorCode, CommandReadHandleError,
-    CommandResult, FoundInstallation, LineAdvanceSeen, LineReadFailure, NotYetAdvancedRecord,
-    SendInFailure, SendInHandleError, SendInRefusal, SendInRetry, TaskSendApplied, TaskSendInError,
+    CommandResult, FoundInstallation, LineAdvanceSeen, LineReadFailure, SendInFailure,
+    SendInHandleError, SendInRefusal, SendInRetry, TaskSendApplied, TaskSendInError,
     TaskSendInErrorCode, TaskSendRefused, TransactionNotUsableReason,
 };
 // One core statement in a transaction that the caller owns: the Rust

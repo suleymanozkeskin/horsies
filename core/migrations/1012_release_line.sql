@@ -141,11 +141,13 @@ $$;
 -- horsies_release_line_fence_admitting: internal. Replaces the body of horsies_release_line_fence_answer so that it
 -- admits p_line: p_line answers ADMITTED, a lower line LINE_ADVANCED, a higher line LINE_NOT_YET_ADVANCED; and the body
 -- of horsies_release_line_fence_stage so that it answers SETTLED at p_line. Only horsies_settle_first_line and
--- horsies_settle_line_advance call it, after they took ACCESS EXCLUSIVE on horsies_release_line and in the transaction
--- that writes the settled line.
+-- horsies_settle_line_advance call it, in the transaction that writes the settled line. It takes ACCESS EXCLUSIVE on
+-- horsies_release_line itself (a no-op for those callers, which hold it), so no fence caller reads the two bodies
+-- of two different moments.
 -- Arguments: p_line 1..65535 (else 22023).
--- Locks: the function rows of horsies_release_line_fence_answer and horsies_release_line_fence_stage in the catalog.
---   It does not commit.
+-- Locks: ACCESS EXCLUSIVE on horsies_release_line until the transaction ends (it waits behind every open fence
+--   caller; the caller's lock_timeout applies), and the function rows of horsies_release_line_fence_answer and
+--   horsies_release_line_fence_stage in the catalog. It does not commit.
 CREATE FUNCTION horsies_release_line_fence_admitting(p_line integer) RETURNS void
     LANGUAGE plpgsql
     AS $$
@@ -154,6 +156,7 @@ BEGIN
         RAISE EXCEPTION 'horsies_release_line_fence_admitting: the release line must be 1 to 65535, got %', p_line
             USING ERRCODE = 'invalid_parameter_value';
     END IF;
+    LOCK TABLE horsies_release_line IN ACCESS EXCLUSIVE MODE;
     EXECUTE format(
         $body$CREATE OR REPLACE FUNCTION horsies_release_line_fence_answer(p_line integer) RETURNS text
     LANGUAGE plpgsql VOLATILE
@@ -189,11 +192,13 @@ $$;
 -- horsies_release_line_fence_migrating: internal. Replaces the body of horsies_release_line_fence_answer so that it
 -- admits no line: a line up to p_from_line answers LINE_ADVANCED, a higher line LINE_NOT_YET_ADVANCED; and the body of
 -- horsies_release_line_fence_stage so that it answers MIGRATING from p_from_line to p_to_line. Only
--- horsies_begin_line_migration calls it, after it took ACCESS EXCLUSIVE on horsies_release_line and in the transaction
--- that writes MIGRATING.
+-- horsies_begin_line_migration calls it, in the transaction that writes MIGRATING. It takes ACCESS EXCLUSIVE on
+-- horsies_release_line itself (a no-op for that caller, which holds it), so no fence caller reads the two bodies of
+-- two different moments.
 -- Arguments: p_from_line and p_to_line 1..65535 with p_to_line above p_from_line (else 22023).
--- Locks: the function rows of horsies_release_line_fence_answer and horsies_release_line_fence_stage in the catalog.
---   It does not commit.
+-- Locks: ACCESS EXCLUSIVE on horsies_release_line until the transaction ends (it waits behind every open fence
+--   caller; the caller's lock_timeout applies), and the function rows of horsies_release_line_fence_answer and
+--   horsies_release_line_fence_stage in the catalog. It does not commit.
 CREATE FUNCTION horsies_release_line_fence_migrating(p_from_line integer, p_to_line integer) RETURNS void
     LANGUAGE plpgsql
     AS $$
@@ -204,6 +209,7 @@ BEGIN
             p_from_line, p_to_line
             USING ERRCODE = 'invalid_parameter_value';
     END IF;
+    LOCK TABLE horsies_release_line IN ACCESS EXCLUSIVE MODE;
     EXECUTE format(
         $body$CREATE OR REPLACE FUNCTION horsies_release_line_fence_answer(p_line integer) RETURNS text
     LANGUAGE plpgsql VOLATILE

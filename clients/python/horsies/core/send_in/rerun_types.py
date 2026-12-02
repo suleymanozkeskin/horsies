@@ -319,9 +319,9 @@ class RerunInReleaseLineNotYetAdvanced:
 
 @dataclass(frozen=True, slots=True)
 class RerunInReleaseLineMigrationFailed:
-    """The advance to this build's release line (`to_line`, from `from_line`)
-    stopped because a migration of it failed for good. The statement wrote
-    nothing. The server refused schema migration `version` with the SQLSTATE
+    """An advance (`from_line` to `to_line`) from a line below this build's
+    release line (`own_line`) stopped because a migration of it failed for
+    good. The statement wrote nothing. The server refused schema migration `version` with the SQLSTATE
     `sqlstate` and the text `failure`; `failed_at` is the time of the record,
     in UTC, as text. The same rerun is refused again until an operator fixes
     the cause and runs `horsies upgrade` with a build of `to_line`."""

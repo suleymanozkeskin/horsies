@@ -22,9 +22,6 @@
 //!   (`PostgresBroker::recheck_installation`). On a reset it gives the same
 //!   send built on the id that the handle keeps now; the package runs it once
 //!   more in the caller's transaction.
-//! - `sendInLineRecord`: after the statement was refused as
-//!   `RELEASE_LINE_NOT_YET_ADVANCED`, the read of the failure record of the
-//!   advance (`PostgresBroker::not_yet_advanced_record`). Reads only.
 //! - `commandResult`: the answer of a task send by its command id
 //!   (`PostgresBroker::task_send_command_result`). Reads only.
 //! - `checkAppDatabases`: the core's rule of the app database names of an
@@ -53,9 +50,9 @@ use horsies_core::handle::CoreConnection as LazyHandle;
 use horsies_core::{
     AppDatabases, CallerTransactionAfter, CommandId, CommandReadError, CommandReadErrorCode,
     CommandReadHandleError, CommandResult, FailureCause, FoundInstallation, InstallationId,
-    InstallationRecheck, LineAdvanceSeen, LineReadFailure, LineStage, NotYetAdvancedRecord,
-    ReleaseLine, SendInHandleError, SendInRetry, SendInStatement, SqlStateCode, SqlStateOf,
-    TaskSendApplied, TaskSendInError, TaskSendInErrorCode, TaskSendRefused, RELEASE_LINE,
+    InstallationRecheck, LineAdvanceSeen, LineReadFailure, LineStage, ReleaseLine,
+    SendInHandleError, SendInRetry, SendInStatement, SqlStateCode, SqlStateOf, TaskSendApplied,
+    TaskSendInError, TaskSendInErrorCode, TaskSendRefused,
 };
 use napi::bindgen_prelude::{BigInt, Object};
 use napi::Env;
@@ -220,9 +217,12 @@ impl From<CommandReadErrorCode> for CommandReadErrorCodeName {
     }
 }
 
-/// A stored release line stage (the core's `LineStage`). The package gives
-/// it back to `sendInLineRecord` and `rerunInLineRecord`.
-#[napi(discriminant = "kind", discriminant_case = "camelCase")]
+/// A stored release line stage (the core's `LineStage`).
+#[napi(
+    discriminant = "kind",
+    discriminant_case = "camelCase",
+    object_from_js = false
+)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReleaseLineStageRecord {
     NotSettled,
@@ -248,37 +248,6 @@ impl From<LineStage> for ReleaseLineStageRecord {
             },
         }
     }
-}
-
-impl ReleaseLineStageRecord {
-    /// The core's stage. A line outside 1 to 65535 is refused: the package
-    /// took the record from an error of this module. Pure.
-    pub(crate) fn stage(&self) -> Result<LineStage, BoundaryRefusal> {
-        match self {
-            Self::NotSettled => Ok(LineStage::NotSettled),
-            Self::Settled { line } => Ok(LineStage::Settled {
-                line: release_line_of("stored.line", *line)?,
-            }),
-            Self::AdvanceRequested { from, to } => Ok(LineStage::AdvanceRequested {
-                from: release_line_of("stored.from", *from)?,
-                to: release_line_of("stored.to", *to)?,
-            }),
-            Self::Migrating { from, to } => Ok(LineStage::Migrating {
-                from: release_line_of("stored.from", *from)?,
-                to: release_line_of("stored.to", *to)?,
-            }),
-        }
-    }
-}
-
-/// The release line of `number`. A number outside 1 to 65535 is refused.
-/// Pure.
-fn release_line_of(subject: &str, number: u32) -> Result<ReleaseLine, BoundaryRefusal> {
-    u16::try_from(number)
-        .ok()
-        .and_then(std::num::NonZeroU16::new)
-        .map(ReleaseLine::new)
-        .ok_or_else(|| BoundaryRefusal::new(subject, "a release line, 1 to 65535"))
 }
 
 /// The number of a release line. Pure.
@@ -457,8 +426,8 @@ pub enum SendInErrorDetail {
         stored: ReleaseLineStageRecord,
         own_line: u32,
     },
-    /// The advance to this build's line stopped: the stored line records a
-    /// migration of the advance that failed for good. `version` is the
+    /// An advance from a line below this build's line stopped: the stored
+    /// line records a migration of the advance that failed for good. `version` is the
     /// migration, `failed_at` the recorded instant as the core's text of a
     /// UTC instant.
     ReleaseLineMigrationFailed {
@@ -574,23 +543,6 @@ pub enum SendInRecheckRecord {
     RefusalStands,
     /// The second read of the handle's id failed (`HANDLE_CONNECT_FAILED`);
     /// the first statement wrote nothing.
-    Failed { error: SendInErrorRecord },
-}
-
-/// What the failure record of the advance adds to a refusal as
-/// `RELEASE_LINE_NOT_YET_ADVANCED`.
-#[napi(
-    discriminant = "kind",
-    discriminant_case = "camelCase",
-    object_from_js = false
-)]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SendInLineRecord {
-    /// No failed migration is recorded, or the read of the record failed:
-    /// the refusal as `RELEASE_LINE_NOT_YET_ADVANCED` stands.
-    RefusalStands,
-    /// The stored line records a migration of the advance that failed for
-    /// good: `error` is `RELEASE_LINE_MIGRATION_FAILED`.
     Failed { error: SendInErrorRecord },
 }
 
@@ -952,58 +904,6 @@ fn send_again_record(
     SendInRecheckRecord::SendAgain {
         statement: statement_record(statement.statement()),
         installation_id: text_of_uuid(installation.as_uuid()),
-    }
-}
-
-/// The read of the failure record of the advance, after the statement was
-/// refused as `RELEASE_LINE_NOT_YET_ADVANCED` at the stage `stored`. In a
-/// task child through the child host's producer handle, else through
-/// `handle`. One read on the app's handle, only when `stored` migrates from
-/// a line below this build's line. Never touches the caller's transaction.
-/// A stored line outside 1 to 65535 resolves with `CLIENT_DEFECT`.
-#[napi(ts_return_type = "Promise<NativeEnvelope<SendInLineRecord>>")]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "napi-rs passes the arguments of a JavaScript call by value"
-)]
-pub fn send_in_line_record<'env>(
-    env: &'env Env,
-    handle: &CoreHandle,
-    stored: ReleaseLineStageRecord,
-) -> napi::Result<Object<'env>> {
-    let producer = ProducerHandle::of_process(handle);
-    let checked = guarded_start(SEND_IN_SUBJECT, || {
-        stored.stage().map_err(NativeThrown::from)
-    });
-    match checked {
-        Err(thrown) => thrown_now::<SendInLineRecord>(env, thrown),
-        Ok(stage) => spawn_operation(env, SEND_IN_SUBJECT, CallKind::Read, move |_core| {
-            line_record_operation(producer, stage)
-        }),
-    }
-}
-
-/// The record read on the core runtime. A handle whose broker does not
-/// connect reads no record: the refusal stands, and the cause is logged.
-async fn line_record_operation(producer: ProducerHandle, stored: LineStage) -> SendInLineRecord {
-    let broker = match producer.lazy_handle().broker().await {
-        Ok(broker) => broker,
-        Err(error) => {
-            tracing::warn!(
-                error = %error,
-                "the failure record of the advance was not read: the broker could not connect; \
-                 the refusal as not yet advanced stands"
-            );
-            return SendInLineRecord::RefusalStands;
-        }
-    };
-    match broker.not_yet_advanced_record(stored, RELEASE_LINE).await {
-        NotYetAdvancedRecord::RefusalStands => SendInLineRecord::RefusalStands,
-        NotYetAdvancedRecord::MigrationFailed(failed) => SendInLineRecord::Failed {
-            error: error_record(
-                TaskSendInError::<KeptByCaller>::ReleaseLineMigrationFailed { failed },
-            ),
-        },
     }
 }
 

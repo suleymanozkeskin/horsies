@@ -41,6 +41,34 @@ fn sent_at() -> DateTime<Utc> {
     DateTime::from_timestamp(1_790_000_000, 0).expect("an instant")
 }
 
+/// The four failure columns of a line answer, all NULL.
+fn no_failure() -> [StatementValue; 4] {
+    [
+        StatementValue::Null(CallerType::Timestamptz),
+        StatementValue::Null(CallerType::Int8),
+        StatementValue::Null(CallerType::Text),
+        StatementValue::Null(CallerType::Text),
+    ]
+}
+
+/// The four failure columns of a recorded failed advance migration.
+fn recorded_failure() -> [StatementValue; 4] {
+    [
+        StatementValue::Timestamptz(sent_at()),
+        StatementValue::Int8(1024),
+        StatementValue::Text("23505".to_owned()),
+        StatementValue::Text("a test refusal".to_owned()),
+    ]
+}
+
+/// A write row of seven values (outcome, subject, class key, found
+/// installation, the three line columns) with the failure columns `failure`.
+fn write_columns(seven: Vec<StatementValue>, failure: [StatementValue; 4]) -> CallerRow {
+    let mut values = seven;
+    values.extend(failure);
+    CallerRow::new(values)
+}
+
 fn read() -> RerunInRead {
     rerun_in_read(&command(), &policy(), command_id(), installation())
 }
@@ -116,14 +144,24 @@ fn source_read(source: Vec<StatementValue>) -> CallerRow {
         StatementValue::Null(CallerType::Int4),
         StatementValue::Null(CallerType::Int4),
     ];
+    values.extend(no_failure());
     values.extend(source);
     CallerRow::new(values)
 }
 
 /// A read row of the fence or the installation check: the answer columns
-/// given, every source column NULL.
+/// given, no recorded failure, every source column NULL.
 fn answer_read(answer: [StatementValue; 5]) -> CallerRow {
+    answer_read_with_failure(answer, no_failure())
+}
+
+/// [`answer_read`] with the failure columns `failure`.
+fn answer_read_with_failure(
+    answer: [StatementValue; 5],
+    failure: [StatementValue; 4],
+) -> CallerRow {
     let mut values = Vec::from(answer);
+    values.extend(failure);
     values.extend(
         RERUN_READ_COLUMNS
             .iter()
@@ -144,17 +182,20 @@ fn decide(row: &CallerRow) -> Result<RerunInWrite, RerunInStop> {
 /// A write row: outcome, subject, class key, found installation, then the
 /// three line columns NULL.
 fn write_row(outcome: &str, subject: Option<Uuid>, class_key: Option<&str>) -> CallerRow {
-    CallerRow::new(vec![
-        StatementValue::Text(outcome.to_owned()),
-        subject.map_or(StatementValue::Null(CallerType::Uuid), StatementValue::Uuid),
-        class_key.map_or(StatementValue::Null(CallerType::Text), |key| {
-            StatementValue::Text(key.to_owned())
-        }),
-        StatementValue::Null(CallerType::Uuid),
-        StatementValue::Null(CallerType::Text),
-        StatementValue::Null(CallerType::Int4),
-        StatementValue::Null(CallerType::Int4),
-    ])
+    write_columns(
+        vec![
+            StatementValue::Text(outcome.to_owned()),
+            subject.map_or(StatementValue::Null(CallerType::Uuid), StatementValue::Uuid),
+            class_key.map_or(StatementValue::Null(CallerType::Text), |key| {
+                StatementValue::Text(key.to_owned())
+            }),
+            StatementValue::Null(CallerType::Uuid),
+            StatementValue::Null(CallerType::Text),
+            StatementValue::Null(CallerType::Int4),
+            StatementValue::Null(CallerType::Int4),
+        ],
+        no_failure(),
+    )
 }
 
 fn enqueue_write() -> RerunInWrite {
@@ -344,7 +385,7 @@ fn the_fence_and_the_installation_answers_of_the_read_stop_the_rerun() {
         StatementValue::Text("RELEASE_LINE_NOT_YET_ADVANCED".to_owned()),
         StatementValue::Null(CallerType::Uuid),
         StatementValue::Text("SETTLED".to_owned()),
-        StatementValue::Int4(RELEASE_LINE.as_sql()),
+        StatementValue::Int4(RELEASE_LINE.as_sql() - 1),
         StatementValue::Null(CallerType::Int4),
     ]);
     assert!(
@@ -407,15 +448,18 @@ fn a_newer_line_answer_whose_stage_is_not_above_this_build_is_row_refused() {
             "{state}: {:?}",
             decide(&read_row)
         );
-        let write_row = CallerRow::new(vec![
-            StatementValue::Text("RELEASE_LINE_NEWER".to_owned()),
-            StatementValue::Null(CallerType::Uuid),
-            StatementValue::Null(CallerType::Text),
-            StatementValue::Null(CallerType::Uuid),
-            StatementValue::Text(state.to_owned()),
-            StatementValue::Int4(own),
-            target,
-        ]);
+        let write_row = write_columns(
+            vec![
+                StatementValue::Text("RELEASE_LINE_NEWER".to_owned()),
+                StatementValue::Null(CallerType::Uuid),
+                StatementValue::Null(CallerType::Text),
+                StatementValue::Null(CallerType::Uuid),
+                StatementValue::Text(state.to_owned()),
+                StatementValue::Int4(own),
+                target,
+            ],
+            no_failure(),
+        );
         let write = enqueue_write();
         assert!(
             matches!(
@@ -424,6 +468,172 @@ fn a_newer_line_answer_whose_stage_is_not_above_this_build_is_row_refused() {
             ),
             "{state}: {:?}",
             write.answer(&write_row)
+        );
+    }
+}
+
+/// The stage `MIGRATING` from the line below this build's line to this
+/// build's line, as the columns of a line answer.
+fn advance_to_this_build() -> [StatementValue; 3] {
+    [
+        StatementValue::Text("MIGRATING".to_owned()),
+        StatementValue::Int4(RELEASE_LINE.as_sql() - 1),
+        StatementValue::Int4(RELEASE_LINE.as_sql()),
+    ]
+}
+
+/// A read row `RELEASE_LINE_NOT_YET_ADVANCED` at `stage` with `failure`.
+fn not_yet_read(stage: [StatementValue; 3], failure: [StatementValue; 4]) -> CallerRow {
+    let [state, settled, target] = stage;
+    answer_read_with_failure(
+        [
+            StatementValue::Text("RELEASE_LINE_NOT_YET_ADVANCED".to_owned()),
+            StatementValue::Null(CallerType::Uuid),
+            state,
+            settled,
+            target,
+        ],
+        failure,
+    )
+}
+
+/// A write row `RELEASE_LINE_NOT_YET_ADVANCED` at `stage` with `failure`.
+fn not_yet_write(stage: [StatementValue; 3], failure: [StatementValue; 4]) -> CallerRow {
+    let [state, settled, target] = stage;
+    write_columns(
+        vec![
+            StatementValue::Text("RELEASE_LINE_NOT_YET_ADVANCED".to_owned()),
+            StatementValue::Null(CallerType::Uuid),
+            StatementValue::Null(CallerType::Text),
+            StatementValue::Null(CallerType::Uuid),
+            state,
+            settled,
+            target,
+        ],
+        failure,
+    )
+}
+
+/// A `RELEASE_LINE_NOT_YET_ADVANCED` row of the advance to this build's
+/// line that records a failed migration is the recorded failure: the lines
+/// of the advance, the migration and its text, in the read row and in the
+/// write row.
+#[test]
+fn a_not_yet_advanced_row_with_a_recorded_failure_is_release_line_migration_failed() {
+    let own = RELEASE_LINE;
+    let from = crate::ReleaseLine::from_stored(own.as_sql() - 1).expect("a line");
+    let stop_of_read = decide(&not_yet_read(advance_to_this_build(), recorded_failure()))
+        .expect_err("the advance stopped");
+    let stop_of_write = enqueue_write()
+        .answer(&not_yet_write(advance_to_this_build(), recorded_failure()))
+        .expect_err("the advance stopped");
+    for stop in [stop_of_read, stop_of_write] {
+        match stop {
+            RerunInStop::ReleaseLineMigrationFailed { failed } => {
+                assert_eq!((failed.from, failed.to, failed.own_line), (from, own, own));
+                assert_eq!(failed.version, 1024);
+                assert_eq!(failed.sqlstate.as_str(), "23505");
+                assert_eq!(failed.failure, "a test refusal");
+                assert_eq!(failed.failed_at, sent_at());
+            }
+            other => panic!("expected ReleaseLineMigrationFailed, got {other:?}"),
+        }
+    }
+}
+
+/// With no recorded failure the same stage stays the refusal as not yet
+/// advanced.
+#[test]
+fn a_not_yet_advanced_row_with_no_recorded_failure_stays_not_yet_advanced() {
+    let stop = decide(&not_yet_read(advance_to_this_build(), no_failure()))
+        .expect_err("the line is not admitted yet");
+    assert!(
+        matches!(stop, RerunInStop::ReleaseLineNotYetAdvanced { .. }),
+        "{stop:?}"
+    );
+}
+
+/// `RELEASE_LINE_NOT_YET_ADVANCED` whose stage is not a line below this
+/// build's line (or an advance from one) contradicts its outcome, as
+/// `RELEASE_LINE_NEWER` does for a stage that is not above it.
+#[test]
+fn a_not_yet_advanced_answer_whose_stage_is_not_below_this_build_is_row_refused() {
+    let own = RELEASE_LINE.as_sql();
+    let stages = [
+        [
+            StatementValue::Text("SETTLED".to_owned()),
+            StatementValue::Int4(own),
+            StatementValue::Null(CallerType::Int4),
+        ],
+        [
+            StatementValue::Text("SETTLED".to_owned()),
+            StatementValue::Int4(own + 1),
+            StatementValue::Null(CallerType::Int4),
+        ],
+        [
+            StatementValue::Text("MIGRATING".to_owned()),
+            StatementValue::Int4(own),
+            StatementValue::Int4(own + 1),
+        ],
+        [
+            StatementValue::Text("ADVANCE_REQUESTED".to_owned()),
+            StatementValue::Int4(own - 1),
+            StatementValue::Int4(own),
+        ],
+    ];
+    for stage in stages {
+        let read_row = not_yet_read(stage.clone(), no_failure());
+        assert!(
+            matches!(decide(&read_row), Err(RerunInStop::RowRefused { .. })),
+            "{stage:?}: {:?}",
+            decide(&read_row)
+        );
+        let write_row = not_yet_write(stage.clone(), no_failure());
+        let write = enqueue_write();
+        assert!(
+            matches!(
+                write.answer(&write_row),
+                Err(RerunInStop::RowRefused { .. })
+            ),
+            "{stage:?}: {:?}",
+            write.answer(&write_row)
+        );
+    }
+}
+
+/// A recorded failure on any other outcome, at a stage that is not the
+/// advance from a line below this build's line, or recorded in part, is
+/// outside the function's contract.
+#[test]
+fn a_recorded_failure_outside_its_outcome_and_stage_is_row_refused() {
+    let own = RELEASE_LINE.as_sql();
+    let settled_below = [
+        StatementValue::Text("SETTLED".to_owned()),
+        StatementValue::Int4(own - 1),
+        StatementValue::Null(CallerType::Int4),
+    ];
+    let mut partial = recorded_failure();
+    partial[3] = StatementValue::Null(CallerType::Text);
+    let newer = answer_read_with_failure(
+        [
+            StatementValue::Text("RELEASE_LINE_NEWER".to_owned()),
+            StatementValue::Null(CallerType::Uuid),
+            StatementValue::Text("SETTLED".to_owned()),
+            StatementValue::Int4(own + 1),
+            StatementValue::Null(CallerType::Int4),
+        ],
+        recorded_failure(),
+    );
+    let rows = [
+        not_yet_read(settled_below, recorded_failure()),
+        not_yet_read(advance_to_this_build(), partial),
+        newer,
+    ];
+    for row in rows {
+        assert!(
+            matches!(decide(&row), Err(RerunInStop::RowRefused { .. })),
+            "{:?}",
+            decide(&row)
         );
     }
 }
@@ -536,15 +746,18 @@ fn each_answer_of_the_refusal_maps_onto_its_result() {
 #[test]
 fn the_fence_answers_of_a_write_stop_the_rerun() {
     let write = enqueue_write();
-    let row = CallerRow::new(vec![
-        StatementValue::Text("RELEASE_LINE_NEWER".to_owned()),
-        StatementValue::Null(CallerType::Uuid),
-        StatementValue::Null(CallerType::Text),
-        StatementValue::Null(CallerType::Uuid),
-        StatementValue::Text("SETTLED".to_owned()),
-        StatementValue::Int4(RELEASE_LINE.as_sql() + 1),
-        StatementValue::Null(CallerType::Int4),
-    ]);
+    let row = write_columns(
+        vec![
+            StatementValue::Text("RELEASE_LINE_NEWER".to_owned()),
+            StatementValue::Null(CallerType::Uuid),
+            StatementValue::Null(CallerType::Text),
+            StatementValue::Null(CallerType::Uuid),
+            StatementValue::Text("SETTLED".to_owned()),
+            StatementValue::Int4(RELEASE_LINE.as_sql() + 1),
+            StatementValue::Null(CallerType::Int4),
+        ],
+        no_failure(),
+    );
     assert!(
         matches!(
             write.answer(&row),
@@ -553,15 +766,18 @@ fn the_fence_answers_of_a_write_stop_the_rerun() {
         "{:?}",
         write.answer(&row)
     );
-    let superseded = CallerRow::new(vec![
-        StatementValue::Text("RELEASE_LINE_SUPERSEDED".to_owned()),
-        StatementValue::Null(CallerType::Uuid),
-        StatementValue::Null(CallerType::Text),
-        StatementValue::Null(CallerType::Uuid),
-        StatementValue::Text("MIGRATING".to_owned()),
-        StatementValue::Int4(RELEASE_LINE.as_sql()),
-        StatementValue::Int4(RELEASE_LINE.as_sql() + 1),
-    ]);
+    let superseded = write_columns(
+        vec![
+            StatementValue::Text("RELEASE_LINE_SUPERSEDED".to_owned()),
+            StatementValue::Null(CallerType::Uuid),
+            StatementValue::Null(CallerType::Text),
+            StatementValue::Null(CallerType::Uuid),
+            StatementValue::Text("MIGRATING".to_owned()),
+            StatementValue::Int4(RELEASE_LINE.as_sql()),
+            StatementValue::Int4(RELEASE_LINE.as_sql() + 1),
+        ],
+        no_failure(),
+    );
     assert!(
         matches!(
             write.answer(&superseded),
@@ -570,15 +786,18 @@ fn the_fence_answers_of_a_write_stop_the_rerun() {
         "{:?}",
         write.answer(&superseded)
     );
-    let other = CallerRow::new(vec![
-        StatementValue::Text("OTHER_INSTALLATION".to_owned()),
-        StatementValue::Null(CallerType::Uuid),
-        StatementValue::Null(CallerType::Text),
-        StatementValue::Uuid(OTHER_INSTALLATION),
-        StatementValue::Null(CallerType::Text),
-        StatementValue::Null(CallerType::Int4),
-        StatementValue::Null(CallerType::Int4),
-    ]);
+    let other = write_columns(
+        vec![
+            StatementValue::Text("OTHER_INSTALLATION".to_owned()),
+            StatementValue::Null(CallerType::Uuid),
+            StatementValue::Null(CallerType::Text),
+            StatementValue::Uuid(OTHER_INSTALLATION),
+            StatementValue::Null(CallerType::Text),
+            StatementValue::Null(CallerType::Int4),
+            StatementValue::Null(CallerType::Int4),
+        ],
+        no_failure(),
+    );
     assert!(
         matches!(
             refusal_write().answer(&other),
