@@ -4,7 +4,8 @@
 //! The function takes one input value and returns
 //! `Result<T, TaskError<E>>`. The registered task decodes the input with
 //! `decode_input`, runs the function, and stores what it returned with
-//! `body_result`: the same adapters as the `#[horsies::task]` attribute.
+//! `async_end_path` (async function) or `blocking_end_path` (blocking
+//! function): the same adapters as the `#[horsies::task]` attribute.
 //! The task records `module_path!()` of the call site, the `module` of the
 //! exception record of a panic, and declares the codes of `E`
 //! (`CustomErrorCode::CODES`), which the registration checks. Attach the
@@ -44,7 +45,7 @@ macro_rules! async_task_fn {
                 ::std::boxed::Box::pin(async move {
                     match $crate::__private::decode_input::<$input>(&input) {
                         ::std::result::Result::Ok(decoded) => {
-                            $crate::__private::body_result($function(decoded).await)
+                            $crate::__private::async_end_path($function(decoded).await)
                         }
                         ::std::result::Result::Err(refused) => {
                             $crate::__private::TaskResult::Err(refused)
@@ -91,7 +92,7 @@ macro_rules! blocking_task_fn {
             fn execute(&self, input: &[u8]) -> $crate::__private::RawTaskResult {
                 match $crate::__private::decode_input::<$input>(input) {
                     ::std::result::Result::Ok(decoded) => {
-                        $crate::__private::body_result($function(decoded))
+                        $crate::__private::blocking_end_path($function(decoded))
                     }
                     ::std::result::Result::Err(refused) => {
                         $crate::__private::TaskResult::Err(refused)

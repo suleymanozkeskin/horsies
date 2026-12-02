@@ -20,7 +20,10 @@
 //!   writes no marker. A body, or work it started with `spawn_in_run`,
 //!   that holds a runtime thread for 5 s in one poll is reported with
 //!   `loop_blocked` and its run as the culprit, and the parent kills the
-//!   child. A host loop that has not turned for 5 s is reported the same
+//!   child. The encode of a result that a body
+//!   returned, and the envelope of that result, are not held polls: they run
+//!   under `block_in_place` (`in_end_path`) and no runtime worker waits for
+//!   them. A host loop that has not turned for 5 s is reported the same
 //!   way (`event_loop`).
 //! - Shared thread: up to `seats` blocking bodies at once, each on a seat
 //!   thread. A thread cannot be stopped: at the deadline `deadline_fired` is
@@ -93,8 +96,8 @@ use super::run::{
     start_attempt, HostContext, Prepared, RunFacts, Started,
 };
 use super::run_work::{
-    left_report, millis_since, stuck_report, Alive, CancelCause, Fire, PollsNow, RoundsEnd,
-    RunCancelSignal, RunPolls, RunScope, SignalState, WorkWait, ISOLATED_LEFTOVER_GRACE,
+    in_end_path, left_report, millis_since, stuck_report, Alive, CancelCause, Fire, PollsNow,
+    RoundsEnd, RunCancelSignal, RunPolls, RunScope, SignalState, WorkWait, ISOLATED_LEFTOVER_GRACE,
 };
 use crate::core::task::error::{OperationalCode, TaskError};
 use crate::core::task::fn_trait::{AsyncTaskFn, RawTaskResult, RegisteredTask, TaskModule};
@@ -1215,7 +1218,9 @@ async fn async_body(
             match scope.cancel_state() {
                 SignalState::NotFired => {
                     open.close(&BodyOutcome::of_result(&result));
-                    let end = result_end(result);
+                    // The scan and the copy of the result run off the runtime
+                    // worker: no other run, timer or deadline waits for them.
+                    let end = in_end_path(|| result_end(result));
                     after_return(context, run_ref, &scope, end, grace, started_at).await
                 }
                 SignalState::Fired { cause: CancelCause::Operator } => {
@@ -1475,8 +1480,14 @@ impl PollWatch {
     /// progress past the limit, each run reported once. The location is the
     /// task name for the body, the work's name for work.
     pub(super) fn blocked_reports(&self) -> Vec<ChildFrame> {
+        self.blocked_reports_after(LOOP_BLOCK_LIMIT)
+    }
+
+    /// [`Self::blocked_reports`] with `block_limit` in place of the limit of
+    /// the protocol (the seam of the tests).
+    pub(super) fn blocked_reports_after(&self, block_limit: Duration) -> Vec<ChildFrame> {
         let now = millis_since(self.epoch).saturating_add(1);
-        let limit = u64::try_from(LOOP_BLOCK_LIMIT.as_millis()).unwrap_or(u64::MAX);
+        let limit = u64::try_from(block_limit.as_millis()).unwrap_or(u64::MAX);
         let mut runs = lock_runs(&self.runs);
         let mut frames = Vec::new();
         for watched in runs.values_mut() {

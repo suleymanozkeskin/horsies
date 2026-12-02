@@ -550,6 +550,123 @@ replace = '''    cache_key = expected_type'''
 command = '''cd clients/python && uv run pytest tests/unit/test_typed_codec.py::TestAdapterCache -q'''
 expect = "fail"
 
+# ---- Rust child: the end path of a returned result runs off the runtime worker and outside the poll watch ----
+# Each mutation removes one part of the end path: the hand-over of the worker, the poll mark, the flavor guard,
+# the seat's call, or one of the four macro calls.
+
+[[check]]
+id = "end-path-hands-over-the-worker"
+file = "core/src/worker/executor/child_host/run_work.rs"
+find = '                tokio::task::block_in_place(work)'
+replace = '                work()'
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_tests::a_timer_of_another_task_fires_on_time_while_a_body_is_in_its_end_path --exact && cargo test -p horsies --lib -- task::end_path_tests::the_encode_of_an_async_task_fn_runs_off_the_runtime_worker task::end_path_tests::the_encode_of_an_async_task_attribute_runs_off_the_runtime_worker'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-poll-is-not-timed"
+file = "core/src/worker/executor/child_host/run_work.rs"
+find = '            Some(poll) => poll.started.store(NO_POLL_IN_PROGRESS, Ordering::Release),'
+replace = '            Some(_poll) => {}'
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_tests::the_poll_of_a_body_in_its_end_path_is_not_reported_as_blocked --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-poll-is-timed-again-after"
+file = "core/src/worker/executor/child_host/run_work.rs"
+find = '                    .store(poll_start_value(poll.epoch), Ordering::Release);'
+replace = '                    .store(NO_POLL_IN_PROGRESS, Ordering::Release);'
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_tests::the_poll_is_timed_again_after_the_end_path --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-flavor-guard"
+file = "core/src/worker/executor/child_host/run_work.rs"
+find = '            _ => work(),'
+replace = '            _ => tokio::task::block_in_place(work),'
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_tests::the_end_path_runs_in_place_on_a_current_thread_runtime --exact && cargo test -p horsies --lib -- task::end_path_tests::an_async_task_fn_polled_on_a_current_thread_runtime_returns_its_result task::end_path_tests::an_async_task_attribute_polled_on_a_current_thread_runtime_returns_its_result'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-seat-envelope-off-the-worker"
+file = "core/src/worker/executor/child_host/seats.rs"
+find = '                    let end = in_end_path(|| result_end(result));'
+replace = '                    let end = result_end(result);'
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_tests::the_seat_of_a_shared_async_run_ends_the_returned_result_in_the_end_path --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_endpath_" }
+
+[[check]]
+id = "end-path-nested-keeps-the-poll-out-of-sight"
+file = "core/src/worker/executor/child_host/run_work.rs"
+find = '        let marked = CURRENT_POLL.with(|slot| slot.borrow_mut().take());'
+replace = '        let marked = CURRENT_POLL.with(|slot| slot.borrow().clone());'
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_tests::a_nested_end_path_does_not_time_the_poll_while_the_outer_one_runs --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-poll-is-cleared-on-unwind"
+file = "core/src/worker/executor/child_host/run_work.rs"
+find = '        self.started.store(NO_POLL_IN_PROGRESS, Ordering::Release);'
+replace = '        let _kept = &self.started;'
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_tests::a_body_that_panics_in_its_end_path_leaves_no_poll_in_progress --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-attribute-async-call"
+file = "clients/rust/macros/src/codegen.rs"
+find = '::horsies::__private::async_end_path(#call.await)'
+replace = '::horsies::__private::body_result(#call.await)'
+command = 'cargo test -p horsies --lib -- task::end_path_tests::the_encode_of_an_async_task_attribute_runs_off_the_runtime_worker --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-macro-async-call"
+file = "clients/rust/horsies/src/task/macros.rs"
+find = '$crate::__private::async_end_path($function(decoded).await)'
+replace = '$crate::__private::body_result($function(decoded).await)'
+command = 'cargo test -p horsies --lib -- task::end_path_tests::the_encode_of_an_async_task_fn_runs_off_the_runtime_worker --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-blocking-body-keeps-its-thread"
+file = "clients/rust/horsies/src/task/body.rs"
+find = '''{
+    body_result(returned)
+}'''
+replace = '''{
+    horsies_core::in_end_path(|| body_result(returned))
+}'''
+command = 'cargo test -p horsies --lib -- task::end_path_tests::the_encode_of_a_blocking_task_fn_does_not_hand_over_the_worker task::end_path_tests::the_encode_of_a_blocking_task_attribute_does_not_hand_over_the_worker'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-attribute-blocking-call"
+file = "clients/rust/macros/src/codegen.rs"
+find = '::horsies::__private::blocking_end_path(#call)'
+replace = '::horsies::__private::async_end_path(#call)'
+command = 'cargo test -p horsies --lib -- task::end_path_tests::the_encode_of_a_blocking_task_attribute_does_not_hand_over_the_worker --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-macro-blocking-call"
+file = "clients/rust/horsies/src/task/macros.rs"
+find = '$crate::__private::blocking_end_path($function(decoded))'
+replace = '$crate::__private::async_end_path($function(decoded))'
+command = 'cargo test -p horsies --lib -- task::end_path_tests::the_encode_of_a_blocking_task_fn_does_not_hand_over_the_worker --exact'
+expect = "fail"
+timeout_minutes = 45
+
 [[check]]
 id = "migration-failed-check-reads-the-failure-record"
 file = "core/src/broker/release_line/boot.rs"

@@ -182,6 +182,8 @@ When the body does not stop:
 - `isolated`: the body runs until it returns, or until its `timeout_ms` kill. With `cancel_grace_ms` on the task, the worker kills the child `cancel_grace_ms` after an operator cancel. After a lost claim the worker kills the child `cancel_grace_ms` after the cancel, or at once when the task declares no grace.
 - `shared_thread`: the body runs until it returns. After a lost claim the child takes no new task, and the worker kills it when no task in it has time left: at the latest at the `timeout_ms` of the tasks it holds.
 
+The encode of the value that an async body returns runs after the body returned. It is not task code: in a `shared_async` run it runs off the runtime worker thread, and the block limit of the child does not count it. The deadline still covers it.
+
 A blocking body reads `is_cancelled()` or `cancel_state()` between the steps of its work; `cancelled()` is a future, so it has no use there. Outside a run (a direct call in a test) `cancelled()` never completes, `is_cancelled()` is `false` and `cancel_state()` is `NotInARun`. The rules of each task status are on [Action Semantics](/horsies/monitoring/action-semantics/#cancelling-a-running-task), and the timeout behaviour is on [Shared Async Tasks](/horsies/workers/shared-async-tasks/#the-timeout).
 
 ```rust

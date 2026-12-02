@@ -6,7 +6,9 @@ use std::time::Duration;
 
 /// A loop that has not turned, or a runtime thread held in one poll, for
 /// this long is blocked: the child reports it, and the parent kills the
-/// child (Python `LOOP_BLOCK_LIMIT_MS`).
+/// child (Python `LOOP_BLOCK_LIMIT_MS`). A Rust child does not time the
+/// poll in which a body's result is encoded: that work is horsies' own, and
+/// runs under `block_in_place` (`in_end_path`).
 pub const LOOP_BLOCK_LIMIT: Duration = Duration::from_millis(5_000);
 
 /// After `second_cancel` or `leftover_cancel`, the wait before the stuck

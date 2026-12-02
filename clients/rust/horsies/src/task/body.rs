@@ -382,6 +382,36 @@ where
     }
 }
 
+/// The stored value of what an async task body returned: [`body_result`]
+/// as the end path of the run. The encode and its read-back run off the
+/// runtime worker and outside the poll watch (`horsies_core::in_end_path`):
+/// the other runs, timers and deadlines of the child do not wait for them,
+/// and a large result is no `loop_blocked`. On a current-thread runtime
+/// (a test) it runs in place.
+///
+/// Pure apart from the end-path wrapper.
+pub fn async_end_path<T, E>(returned: Result<T, TaskError<E>>) -> RawTaskResult
+where
+    T: Serialize + DeserializeOwned,
+    E: CustomErrorCode,
+{
+    horsies_core::in_end_path(|| body_result(returned))
+}
+
+/// The stored value of what a blocking task body returned. A blocking body
+/// runs on a thread of its own, which no other run waits for, so the result
+/// is [`body_result`] on that thread: no `block_in_place`, and no poll to
+/// mark.
+///
+/// Pure.
+pub fn blocking_end_path<T, E>(returned: Result<T, TaskError<E>>) -> RawTaskResult
+where
+    T: Serialize + DeserializeOwned,
+    E: CustomErrorCode,
+{
+    body_result(returned)
+}
+
 /// The encoded return value: encode `value`, check the rules of a user value
 /// (at most 200 levels, no engine key), decode the text as `T`, encode the
 /// decoded value again and compare the bytes (Python

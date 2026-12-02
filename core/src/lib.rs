@@ -181,9 +181,9 @@ pub use crate::worker::finalize_batch::{
 // host that reads the parent's frames itself (the Python child) reads them
 // through `start_host_frame_link`, which keeps the run lease native.
 pub use crate::worker::executor::child_host::{
-    child_command, child_handle_setup, child_mode, child_producer, current_run, process_role,
-    run_cancel_signal, run_cancel_state, run_child_host, run_fencing_token, run_task_attempt,
-    spawn_in_run, start_host_frame_link, thread_role, wait_inside_task_message,
+    child_command, child_handle_setup, child_mode, child_producer, current_run, in_end_path,
+    process_role, run_cancel_signal, run_cancel_state, run_child_host, run_fencing_token,
+    run_task_attempt, spawn_in_run, start_host_frame_link, thread_role, wait_inside_task_message,
     with_test_blocking_run_scope, with_test_run_scope, BodyCarrier, BodyOutcome, BodyRun,
     BodyRunKey, BodyScope, BodySpans, CancelCause, ChildApp, ChildArgs, ChildArgsError,
     ChildHandleSetup, ChildHookFailure, ChildHostExit, ChildLogSetup, ChildMode, ChildProducer,
