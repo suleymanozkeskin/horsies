@@ -128,7 +128,7 @@ def wait_pgbouncer_ready(
     while time.monotonic() < deadline:
         try:
             return fetch_pgbouncer_admin_snapshot(host, port, timeout_s=3.0)
-        except Exception as exc:
+        except (psycopg.Error, OSError) as exc:
             last_err = exc
             time.sleep(poll_s)
     raise TimeoutError(f'PgBouncer {host}:{port} did not become ready within {timeout_s}s: {last_err}')

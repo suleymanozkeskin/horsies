@@ -1,26 +1,23 @@
 """Tier 2 Fault Row L28: statement cancel through PgBouncer transaction mode, with and without peering.
 
-Proves ``pooler-support/cancel``:
-- Runs two transaction-mode PgBouncer pairs against PostgreSQL through a deterministic wire-level
-  ``PgBouncerCancelRouter`` that routes 100% of startup/query connections to peer 1 and 100% of
-  PostgreSQL ``CancelRequest`` packets (``len=16, code=80877102``) to peer 2.
-- Verifies public PgBouncer ``SHOW CONFIG`` / ``SHOW PEERS`` preconditions on all four instances
-  (``pool_mode=transaction``, ``peer_id=1/2`` + ``peers=(1, 2)`` for peered; ``peer_id=0`` +
-  ``peers=()`` for unpeered).
-- Sub-case A (with peering): holds ``LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE MODE`` so a send
-  from a pre-warmed ``pool_size=1, max_overflow=0`` client crosses deadline ``P``. Proves the
-  blocked waiter appears in ``pg_locks``, ``CancelRequest`` routes to peer 2, peer 2 forwards to
-  peer 1, the waiter clears from ``pg_locks`` while the table lock is still held, the send returns
-  retryable SQLSTATE ``57014`` (``CancelledAfterBound``) strictly within
-  ``[P - 0.25s, P + CANCEL_GRACE - 1.0s]``, zero rows committed, and the next send on the exact
-  same client succeeds on a fresh connection without being cancelled.
-- Sub-case B (without peering): repeats against the unpeered pair. Proves the blocked waiter
-  appears in ``pg_locks``, ``CancelRequest`` routes to unpeered peer 2 and is dropped (waiter
-  persists in ``pg_locks`` after cancel), the client abandons strictly within
-  ``[P + CANCEL_GRACE - 0.25s, P + CANCELLED_WRITE_END + 2.0s]`` with retryable
-  ``OutcomeUnknown`` (``NoReplyWithinBound``), discards the timed-out connection (proven by
-  ``query_connections_opened`` incrementing on the ``pool_size=1, max_overflow=0`` follow-up), and
-  the next send on the exact same client succeeds cleanly.
+Proves ``pooler-support/cancel`` as two independent row verdicts so neither sub-case colors the other:
+- ``L28-peered``: runs two transaction-mode PgBouncer v1.24.1 instances with ``[peers]`` configured
+  (``pgbouncer-peer-1`` / ``pgbouncer-peer-2``, proven via ``SHOW CONFIG`` / ``SHOW PEERS``) behind a
+  deterministic wire-level ``PgBouncerCancelRouter`` routing 100% of query connections to peer 1 and
+  100% of ``CancelRequest`` packets to peer 2. Holds ``LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE
+  MODE``, verifies the blocked send reuses the warmed connection (``blocked_send_new_connections == 0``),
+  routes ``CancelRequest`` to peer 2, clears the backend waiter from ``pg_locks`` while the table lock
+  is still held, ends strictly within ``[P - 0.25s, P + CANCEL_GRACE - 1.0s]`` with retryable
+  ``TaskSendEnqueueFailed`` backed by ``CoreServerError(sqlstate='57014')``, commits zero rows for the
+  cancelled task, and discards the connection (``followup_new_connections >= 1`` on the same
+  ``pool_size=1, max_overflow=0`` client, preventing a late cancel from affecting the follow-up).
+- ``L28-unpeered``: repeats against two unpeered transaction-mode PgBouncer v1.24.1 instances
+  (``pgbouncer-nopeer-1`` / ``pgbouncer-nopeer-2``, ``peer_id=0`` and empty ``SHOW PEERS``). Verifies
+  warm connection reuse (``blocked_send_new_connections == 0``), cross-peer cancel routing to unpeered
+  peer 2, persistence of the ``pg_locks`` waiter after cancel, abandonment strictly within
+  ``[P + CANCEL_GRACE - 0.25s, P + WORST_END_AFTER_DEADLINE + 2.0s]`` with retryable
+  ``TaskSendEnqueueFailed`` backed by ``CoreConnectionError`` (``OutcomeUnknown``), and connection
+  discard (``followup_new_connections >= 1``) with clean follow-up completion.
 """
 
 from __future__ import annotations
@@ -52,25 +49,24 @@ from faults.tier2.harness.pgbouncer import (
     wait_pgbouncer_ready,
 )
 from faults.tier2.harness.verdicts import (
-    L28CancelBounds,
-    L28Observation,
     L28PeeredObservation,
+    L28SendErrorKind,
     L28UnpeeredObservation,
-    classify_l28_send_error_message,
-    decide_l28_verdict,
+    classify_l28_send_error,
+    decide_l28_peered_verdict,
+    decide_l28_unpeered_verdict,
     derive_l28_cancel_bounds,
 )
 from faults.tier2.tests.conftest import (
     CLEANUP_OPERATIONAL_ERRORS,
+    TIER2_WORKER_CLIENT_APP_NAMES,
     Tier2FaultEnv,
 )
 
-PGBOUNCER_SERVICES: Final[tuple[str, ...]] = (
-    'pgbouncer-peer-1',
-    'pgbouncer-peer-2',
-    'pgbouncer-nopeer-1',
-    'pgbouncer-nopeer-2',
-)
+PEERED_SERVICES: Final[tuple[str, ...]] = ('pgbouncer-peer-1', 'pgbouncer-peer-2')
+UNPEERED_SERVICES: Final[tuple[str, ...]] = ('pgbouncer-nopeer-1', 'pgbouncer-nopeer-2')
+PEERED_PROBE_APP_NAME: Final = 'l28_peered_probe'
+UNPEERED_PROBE_APP_NAME: Final = 'l28_unpeered_probe'
 PGBOUNCER_PORT: Final = 6432
 PGBOUNCER_READY_TIMEOUT_S: Final = 30.0
 LOCK_WAITER_POLL_S: Final = 0.05
@@ -95,12 +91,8 @@ _OPERATIONAL_ERRORS: Final[tuple[type[BaseException], ...]] = (
 
 L28_CLOCK_DOCUMENTATION: Final[dict[str, tuple[str, ...]]] = {
     'runner_monotonic': (
-        'peered_elapsed_s',
-        'unpeered_elapsed_s',
-    ),
-    'postgres_server_clock': (
-        'task.started_at',
-        'task.terminal_at',
+        'duration_s',
+        'elapsed_s',
     ),
 }
 
@@ -121,7 +113,12 @@ def _acquire_tasks_exclusive_lock(db_url: str) -> psycopg.Connection[Any]:
     return conn
 
 
-def _release_lock_connection(conn: psycopg.Connection[Any] | None) -> None:
+def _release_lock_connection(
+    conn: psycopg.Connection[Any] | None,
+    cleanup_errors: list[str],
+    *,
+    label: str,
+) -> None:
     if conn is None:
         return
     try:
@@ -129,8 +126,8 @@ def _release_lock_connection(conn: psycopg.Connection[Any] | None) -> None:
             conn.rollback()
         finally:
             conn.close()
-    except psycopg.Error:
-        pass
+    except psycopg.Error as exc:
+        cleanup_errors.append(f'{label}: release lock connection: {type(exc).__name__}: {exc}')
 
 
 def _count_tasks_lock_waiters(db_url: str) -> int:
@@ -274,343 +271,59 @@ async def _read_task_detail_retry(task_id: UUID) -> Any:
             await asyncio.sleep(READ_RETRY_SLEEP_S)
 
 
-async def _run_peered_subcase(
-    *,
+async def _cleanup_pgbouncer_and_backends(
     tier2_env: Tier2FaultEnv,
-    bounds: L28CancelBounds,
-    run_id: str,
-    peer1_snap: PgBouncerAdminSnapshot,
-    peer2_snap: PgBouncerAdminSnapshot,
-) -> tuple[
-    L28PeeredObservation,
-    list[tuple[UUID, str]],
-    dict[str, Any],
-]:
-    """Exercise cross-peer cancel forwarding through ``pgbouncer-peer-1`` + ``pgbouncer-peer-2``."""
-    cfg_verified = _verify_peered_snapshots(peer1_snap, peer2_snap)
-    router = PgBouncerCancelRouter(
-        query_host='pgbouncer-peer-1',
-        query_port=PGBOUNCER_PORT,
-        cancel_host='pgbouncer-peer-2',
-        cancel_port=PGBOUNCER_PORT,
-    )
-    probe_app: Horsies | None = None
-    lock_conn: psycopg.Connection[Any] | None = None
-    committed_tasks: list[tuple[UUID, str]] = []
-
-    warmup_send_ok = False
-    lock_waiter_observed = False
-    lock_waiter_cleared_while_locked = False
-    send_returned_error = False
-    error_retryable = False
-    error_is_57014 = False
-    elapsed_s: float | None = None
-    committed_rows_for_cancelled_task = -1
-    followup_send_ok = False
-    query_conns_delta = 0
-    error_message_sample = ''
-    cancelled_task_id: UUID | None = None
-    conns_after_warmup = 0
+    *,
+    services: tuple[str, ...],
+    probe_app_name: str,
+    cleanup_errors: list[str],
+    label: str,
+) -> None:
+    """Stop PgBouncer services, stop worker, and assert zero leftover probe/worker backends."""
+    for svc in services:
+        try:
+            await asyncio.to_thread(tier2_env.docker.ensure_stopped, svc)
+            state = await asyncio.to_thread(tier2_env.docker.inspect, svc)
+            if state.running:
+                cleanup_errors.append(f'{label}: {svc} remained running after cleanup stop')
+        except CLEANUP_OPERATIONAL_ERRORS as exc:
+            cleanup_errors.append(f'{label}: stop {svc}: {type(exc).__name__}: {exc}')
 
     try:
-        router_port = await router.start()
-        probe_app, probe_echo = _build_pgbouncer_probe_app(
-            router_port=router_port,
-            session_db_url=tier2_env.producer_proxy_db_url,
-            pool_timeout_seconds=bounds.send_deadline_s,
-            application_name='l28_peered_probe',
+        await asyncio.to_thread(
+            tier2_env.stop_service_recorded,
+            'worker',
+            running_expectation=ExitExpectation.CLEAN_STOP,
+            spontaneous_expectation=ExitExpectation.CLEAN_OR_FAIL_CLOSED,
         )
-
-        # Warm up the single pooled connection (pool_size=1, max_overflow=0) before locking.
-        warmup_label = f'{run_id}_peered_warmup'
-        warmup_res = await probe_echo.send_async(label=warmup_label)
-        if is_ok(warmup_res):
-            warmup_send_ok = True
-            committed_tasks.append((warmup_res.ok_value.task_id, warmup_label))
-        conns_after_warmup = router.query_connections_opened
-
-        # Acquire ACCESS EXCLUSIVE on horsies_tasks, then send a blocked write through peer 1.
-        lock_conn = await asyncio.to_thread(
-            _acquire_tasks_exclusive_lock,
-            tier2_env.primary_direct_db_url,
-        )
-        t0 = time.monotonic()
-        send_task = asyncio.create_task(
-            probe_echo.send_async(label=f'{run_id}_peered_cancelled'),
-        )
-        lock_waiter_observed = await _wait_lock_waiter_present(
-            tier2_env.primary_direct_db_url,
-            send_task,
-        )
-        send_result = await asyncio.wait_for(
-            send_task,
-            timeout=bounds.unpeered_upper_s + SEND_SAFETY_EXTRA_S,
-        )
-        elapsed_s = round(time.monotonic() - t0, 3)
-
-        # While the table lock is STILL held, verify the cancelled backend cleared from pg_locks.
-        lock_waiter_cleared_while_locked = await _wait_lock_waiters_cleared(
-            tier2_env.primary_direct_db_url,
-        )
-
-        # Release the table lock before post-cancel checks and follow-up send.
-        await asyncio.to_thread(_release_lock_connection, lock_conn)
-        lock_conn = None
-
-        if isinstance(send_result, Err):
-            send_returned_error = True
-            err_val = send_result.err_value
-            if isinstance(err_val, TaskSendEnqueueFailed):
-                error_retryable = bool(err_val.retryable)
-                error_message_sample = err_val.message
-                cancelled_task_id = err_val.task_id
-                error_is_57014, _ = classify_l28_send_error_message(err_val.message)
-        elif is_ok(send_result):
-            cancelled_task_id = send_result.ok_value.task_id
-            committed_tasks.append((send_result.ok_value.task_id, f'{run_id}_peered_cancelled'))
-
-        # Verify zero rows committed for the cancelled task.
-        if cancelled_task_id is not None:
-            sql_count = await asyncio.to_thread(
-                _count_task_rows_by_id,
-                tier2_env.primary_direct_db_url,
-                cancelled_task_id,
-            )
-            detail = await _read_task_detail_retry(cancelled_task_id)
-            committed_rows_for_cancelled_task = max(sql_count, 1 if detail is not None else 0)
-        else:
-            committed_rows_for_cancelled_task = 0
-
-        # Send a follow-up task on the exact same client: must succeed and not be cancelled.
-        followup_label = f'{run_id}_peered_followup'
-        followup_res = await probe_echo.send_async(label=followup_label)
-        if is_ok(followup_res):
-            followup_send_ok = True
-            committed_tasks.append((followup_res.ok_value.task_id, followup_label))
-        query_conns_delta = router.query_connections_opened - conns_after_warmup
-
-        obs = L28PeeredObservation(
-            pgbouncer_config_verified=cfg_verified,
-            warmup_send_ok=warmup_send_ok,
-            lock_waiter_observed=lock_waiter_observed,
-            cancel_packets_routed_to_peer2=router.cancel_packets_routed_to_peer2,
-            lock_waiter_cleared_while_locked=lock_waiter_cleared_while_locked,
-            send_returned_error=send_returned_error,
-            error_retryable=error_retryable,
-            error_is_57014_cancelled_after_bound=error_is_57014,
-            elapsed_s=elapsed_s,
-            committed_rows_for_cancelled_task=committed_rows_for_cancelled_task,
-            followup_send_ok=followup_send_ok,
-            followup_task_completed_ok=False,
-            query_connections_opened_delta=query_conns_delta,
-        )
-        diag = {
-            'peer1': {
-                'pool_mode': peer1_snap.pool_mode,
-                'peer_id': peer1_snap.peer_id,
-                'peer_ids': list(peer1_snap.peer_ids),
-            },
-            'peer2': {
-                'pool_mode': peer2_snap.pool_mode,
-                'peer_id': peer2_snap.peer_id,
-                'peer_ids': list(peer2_snap.peer_ids),
-            },
-            'conns_after_warmup': conns_after_warmup,
-            'query_connections_opened': router.query_connections_opened,
-            'query_connections_opened_delta': query_conns_delta,
-            'cancel_packets_routed_to_peer2': router.cancel_packets_routed_to_peer2,
-            'elapsed_s': elapsed_s,
-            'lock_waiter_observed': lock_waiter_observed,
-            'lock_waiter_cleared_while_locked': lock_waiter_cleared_while_locked,
-            'error_retryable': error_retryable,
-            'error_is_57014': error_is_57014,
-            'committed_rows_for_cancelled_task': committed_rows_for_cancelled_task,
-            'followup_send_ok': followup_send_ok,
-            'error_message_sample': error_message_sample[:240],
-        }
-        return obs, committed_tasks, diag
-    finally:
-        await asyncio.to_thread(_release_lock_connection, lock_conn)
-        if probe_app is not None:
-            try:
-                await probe_app.get_broker().close_async()
-            except Exception:
-                pass
-        await router.stop()
-
-
-async def _run_unpeered_subcase(
-    *,
-    tier2_env: Tier2FaultEnv,
-    bounds: L28CancelBounds,
-    run_id: str,
-    nopeer1_snap: PgBouncerAdminSnapshot,
-    nopeer2_snap: PgBouncerAdminSnapshot,
-) -> tuple[
-    L28UnpeeredObservation,
-    list[tuple[UUID, str]],
-    UUID | None,
-    dict[str, Any],
-]:
-    """Exercise unpeered two-PgBouncer cancel drop -> OutcomeUnknown + connection discard."""
-    cfg_verified = _verify_unpeered_snapshots(nopeer1_snap, nopeer2_snap)
-    router = PgBouncerCancelRouter(
-        query_host='pgbouncer-nopeer-1',
-        query_port=PGBOUNCER_PORT,
-        cancel_host='pgbouncer-nopeer-2',
-        cancel_port=PGBOUNCER_PORT,
-    )
-    probe_app: Horsies | None = None
-    lock_conn: psycopg.Connection[Any] | None = None
-    committed_tasks: list[tuple[UUID, str]] = []
-
-    warmup_send_ok = False
-    lock_waiter_observed = False
-    lock_waiter_persisted_after_cancel = False
-    send_returned_error = False
-    error_retryable = False
-    error_is_outcome_unknown = False
-    elapsed_s: float | None = None
-    followup_send_ok = False
-    query_conns_delta = 0
-    error_message_sample = ''
-    unknown_task_id: UUID | None = None
-    conns_after_warmup = 0
+    except CLEANUP_OPERATIONAL_ERRORS as exc:
+        cleanup_errors.append(f'{label}: stop worker: {type(exc).__name__}: {exc}')
 
     try:
-        router_port = await router.start()
-        probe_app, probe_echo = _build_pgbouncer_probe_app(
-            router_port=router_port,
-            session_db_url=tier2_env.producer_proxy_db_url,
-            pool_timeout_seconds=bounds.send_deadline_s,
-            application_name='l28_unpeered_probe',
+        leftovers = await asyncio.to_thread(
+            tier2_env.wait_worker_backends_gone,
+            db_url=tier2_env.primary_direct_db_url,
+            app_names=(*TIER2_WORKER_CLIENT_APP_NAMES, probe_app_name),
         )
-
-        # Warm up the single pooled connection (pool_size=1, max_overflow=0) before locking.
-        warmup_label = f'{run_id}_unpeered_warmup'
-        warmup_res = await probe_echo.send_async(label=warmup_label)
-        if is_ok(warmup_res):
-            warmup_send_ok = True
-            committed_tasks.append((warmup_res.ok_value.task_id, warmup_label))
-        conns_after_warmup = router.query_connections_opened
-
-        # Acquire ACCESS EXCLUSIVE on horsies_tasks, then send a blocked write through nopeer 1.
-        lock_conn = await asyncio.to_thread(
-            _acquire_tasks_exclusive_lock,
-            tier2_env.primary_direct_db_url,
-        )
-        t0 = time.monotonic()
-        send_task = asyncio.create_task(
-            probe_echo.send_async(label=f'{run_id}_unpeered_unknown'),
-        )
-        lock_waiter_observed = await _wait_lock_waiter_present(
-            tier2_env.primary_direct_db_url,
-            send_task,
-        )
-
-        # Wait until CancelRequest is routed to unpeered peer 2, then confirm the PG waiter persists.
-        cancel_deadline = time.monotonic() + bounds.unpeered_upper_s + SEND_SAFETY_EXTRA_S
-        while time.monotonic() < cancel_deadline and not send_task.done():
-            if router.cancel_packets_routed_to_peer2 >= 1:
-                await asyncio.sleep(UNPEERED_CANCEL_SETTLE_S)
-                if not send_task.done():
-                    waiters = await asyncio.to_thread(
-                        _count_tasks_lock_waiters,
-                        tier2_env.primary_direct_db_url,
-                    )
-                    lock_waiter_persisted_after_cancel = waiters >= 1
-                break
-            await asyncio.sleep(LOCK_WAITER_POLL_S)
-
-        send_result = await asyncio.wait_for(
-            send_task,
-            timeout=bounds.unpeered_upper_s + SEND_SAFETY_EXTRA_S,
-        )
-        elapsed_s = round(time.monotonic() - t0, 3)
-
-        # Release the table lock and give any orphaned backend a brief settle window.
-        await asyncio.to_thread(_release_lock_connection, lock_conn)
-        lock_conn = None
-        await asyncio.sleep(ORPHAN_SETTLE_S)
-
-        if isinstance(send_result, Err):
-            send_returned_error = True
-            err_val = send_result.err_value
-            if isinstance(err_val, TaskSendEnqueueFailed):
-                error_retryable = bool(err_val.retryable)
-                error_message_sample = err_val.message
-                unknown_task_id = err_val.task_id
-                _, error_is_outcome_unknown = classify_l28_send_error_message(err_val.message)
-        elif is_ok(send_result):
-            unknown_task_id = send_result.ok_value.task_id
-            committed_tasks.append((send_result.ok_value.task_id, f'{run_id}_unpeered_unknown'))
-
-        # Send a follow-up task on the exact same pool_size=1, max_overflow=0 client:
-        # must discard the timed-out connection (opening a new TCP connection through router) and succeed.
-        followup_label = f'{run_id}_unpeered_followup'
-        followup_res = await probe_echo.send_async(label=followup_label)
-        if is_ok(followup_res):
-            followup_send_ok = True
-            committed_tasks.append((followup_res.ok_value.task_id, followup_label))
-        query_conns_delta = router.query_connections_opened - conns_after_warmup
-
-        obs = L28UnpeeredObservation(
-            pgbouncer_config_verified=cfg_verified,
-            warmup_send_ok=warmup_send_ok,
-            lock_waiter_observed=lock_waiter_observed,
-            cancel_packets_routed_to_peer2=router.cancel_packets_routed_to_peer2,
-            lock_waiter_persisted_after_cancel=lock_waiter_persisted_after_cancel,
-            send_returned_error=send_returned_error,
-            error_retryable=error_retryable,
-            error_is_outcome_unknown_no_reply=error_is_outcome_unknown,
-            elapsed_s=elapsed_s,
-            followup_send_ok=followup_send_ok,
-            followup_task_completed_ok=False,
-            query_connections_opened_delta=query_conns_delta,
-        )
-        diag = {
-            'nopeer1': {
-                'pool_mode': nopeer1_snap.pool_mode,
-                'peer_id': nopeer1_snap.peer_id,
-                'peer_ids': list(nopeer1_snap.peer_ids),
-            },
-            'nopeer2': {
-                'pool_mode': nopeer2_snap.pool_mode,
-                'peer_id': nopeer2_snap.peer_id,
-                'peer_ids': list(nopeer2_snap.peer_ids),
-            },
-            'conns_after_warmup': conns_after_warmup,
-            'query_connections_opened': router.query_connections_opened,
-            'query_connections_opened_delta': query_conns_delta,
-            'cancel_packets_routed_to_peer2': router.cancel_packets_routed_to_peer2,
-            'elapsed_s': elapsed_s,
-            'lock_waiter_observed': lock_waiter_observed,
-            'lock_waiter_persisted_after_cancel': lock_waiter_persisted_after_cancel,
-            'error_retryable': error_retryable,
-            'error_is_outcome_unknown': error_is_outcome_unknown,
-            'followup_send_ok': followup_send_ok,
-            'unknown_task_id': str(unknown_task_id) if unknown_task_id is not None else None,
-            'error_message_sample': error_message_sample[:240],
-        }
-        return obs, committed_tasks, unknown_task_id, diag
-    finally:
-        await asyncio.to_thread(_release_lock_connection, lock_conn)
-        if probe_app is not None:
-            try:
-                await probe_app.get_broker().close_async()
-            except Exception:
-                pass
-        await router.stop()
+        if leftovers:
+            cleanup_errors.append(f'{label}: leftover probe/worker backends on primary: {leftovers}')
+    except CLEANUP_OPERATIONAL_ERRORS as exc:
+        cleanup_errors.append(f'{label}: leftover backend check: {type(exc).__name__}: {exc}')
 
 
-@pytest.mark.fault_row('L28')
+# --------------------------------------------------------------------------- #
+# L28-peered (pooler-support/cancel with PgBouncer peering)
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.fault_row('L28-peered')
 @pytest.mark.asyncio(loop_scope='session')
-async def test_l28_pgbouncer_cancel(tier2_env: Tier2FaultEnv) -> None:
-    """L28: statement cancel through two PgBouncer transaction-mode processes with and without peering."""
+async def test_l28_pgbouncer_cancel_peered(tier2_env: Tier2FaultEnv) -> None:
+    """L28-peered: cross-peer PgBouncer cancel -> 57014, 0 rows committed, connection discarded."""
     started = time.monotonic()
     timing = tier2_env.timing
     bounds = derive_l28_cancel_bounds(timing)
-    run_id = tier2_env.new_run_id('l28')
+    run_id = tier2_env.new_run_id('l28_peered')
 
     tier2_env.reset_fault_state()
     if tier2_env.cluster_needs_reinit:
@@ -620,45 +333,45 @@ async def test_l28_pgbouncer_cancel(tier2_env: Tier2FaultEnv) -> None:
     post_fault_error: str | None = None
     cleanup_errors: list[str] = []
 
-    peered_obs = L28PeeredObservation(
-        pgbouncer_config_verified=False,
-        warmup_send_ok=False,
-        lock_waiter_observed=False,
-        cancel_packets_routed_to_peer2=0,
-        lock_waiter_cleared_while_locked=False,
-        send_returned_error=False,
-        error_retryable=False,
-        error_is_57014_cancelled_after_bound=False,
-        elapsed_s=None,
-        committed_rows_for_cancelled_task=-1,
-        followup_send_ok=False,
-        followup_task_completed_ok=False,
-        query_connections_opened_delta=0,
-    )
-    unpeered_obs = L28UnpeeredObservation(
-        pgbouncer_config_verified=False,
-        warmup_send_ok=False,
-        lock_waiter_observed=False,
-        cancel_packets_routed_to_peer2=0,
-        lock_waiter_persisted_after_cancel=False,
-        send_returned_error=False,
-        error_retryable=False,
-        error_is_outcome_unknown_no_reply=False,
-        elapsed_s=None,
-        followup_send_ok=False,
-        followup_task_completed_ok=False,
-        query_connections_opened_delta=0,
-    )
-    peered_diag: dict[str, Any] = {}
-    unpeered_diag: dict[str, Any] = {}
+    cfg_verified = False
+    warmup_send_ok = False
+    lock_waiter_observed = False
+    blocked_send_new_connections = -1
+    cancel_packets_routed = 0
+    lock_waiter_cleared_while_locked = False
+    send_timed_out_past_safety = False
+    send_returned_error = False
+    error_retryable = False
+    send_error_kind = L28SendErrorKind.NOT_AN_ERROR
+    cause_class: str | None = None
+    cause_sqlstate: str | None = None
+    elapsed_s: float | None = None
+    committed_rows_for_cancelled_task = -1
+    followup_send_ok = False
+    followup_task_completed_ok = False
+    followup_new_connections = 0
     worker_alive_zero_restarts = False
     all_committed_tasks_drained = False
+
+    peer1_snap: PgBouncerAdminSnapshot | None = None
+    peer2_snap: PgBouncerAdminSnapshot | None = None
+    committed_tasks: list[tuple[UUID, str]] = []
     expected_task_ids: list[str] = []
-    unpeered_orphan_committed = False
+    conns_after_warmup = 0
+    conns_during_blocked = 0
+    error_message_sample = ''
+
+    router = PgBouncerCancelRouter(
+        query_host='pgbouncer-peer-1',
+        query_port=PGBOUNCER_PORT,
+        cancel_host='pgbouncer-peer-2',
+        cancel_port=PGBOUNCER_PORT,
+    )
+    probe_app: Horsies | None = None
+    lock_conn: psycopg.Connection[Any] | None = None
 
     try:
         try:
-            # Stop worker & reaper so only the PgBouncer probe touches horsies_tasks during LOCK TABLE.
             for svc in ('worker', 'reaper'):
                 tier2_env.stop_service_recorded(
                     svc,
@@ -667,8 +380,7 @@ async def test_l28_pgbouncer_cancel(tier2_env: Tier2FaultEnv) -> None:
                 )
             tier2_env.reset_fault_state()
 
-            # Start all 4 PgBouncer services fresh and verify SHOW CONFIG + SHOW PEERS.
-            for svc in PGBOUNCER_SERVICES:
+            for svc in PEERED_SERVICES:
                 await asyncio.to_thread(tier2_env.docker.ensure_running_fresh, svc)
 
             peer1_snap = await asyncio.to_thread(
@@ -683,6 +395,345 @@ async def test_l28_pgbouncer_cancel(tier2_env: Tier2FaultEnv) -> None:
                 PGBOUNCER_PORT,
                 timeout_s=PGBOUNCER_READY_TIMEOUT_S,
             )
+            cfg_verified = _verify_peered_snapshots(peer1_snap, peer2_snap)
+
+            router_port = await router.start()
+            probe_app, probe_echo = _build_pgbouncer_probe_app(
+                router_port=router_port,
+                session_db_url=tier2_env.producer_proxy_db_url,
+                pool_timeout_seconds=bounds.send_deadline_s,
+                application_name=PEERED_PROBE_APP_NAME,
+            )
+
+            warmup_label = f'{run_id}_warmup'
+            warmup_res = await probe_echo.send_async(label=warmup_label)
+            if is_ok(warmup_res):
+                warmup_send_ok = True
+                committed_tasks.append((warmup_res.ok_value.task_id, warmup_label))
+            conns_after_warmup = router.query_connections_opened
+        except _OPERATIONAL_ERRORS as exc:
+            raise _PreFaultSetupError(f'{type(exc).__name__}: {exc}') from exc
+
+        tier2_env.mark_fault_injected('L28-peered cross-peer PgBouncer cancel under ACCESS EXCLUSIVE lock')
+
+        lock_conn = await asyncio.to_thread(
+            _acquire_tasks_exclusive_lock,
+            tier2_env.primary_direct_db_url,
+        )
+        t0 = time.monotonic()
+        send_task = asyncio.create_task(
+            probe_echo.send_async(label=f'{run_id}_cancelled'),
+        )
+        lock_waiter_observed = await _wait_lock_waiter_present(
+            tier2_env.primary_direct_db_url,
+            send_task,
+        )
+        # Reuse gate: the blocked send must reuse the single warmed pooled connection (0 new conns).
+        conns_during_blocked = router.query_connections_opened
+        blocked_send_new_connections = conns_during_blocked - conns_after_warmup
+
+        send_result: Any = None
+        try:
+            send_result = await asyncio.wait_for(
+                send_task,
+                timeout=bounds.unpeered_upper_s + SEND_SAFETY_EXTRA_S,
+            )
+            elapsed_s = round(time.monotonic() - t0, 3)
+        except TimeoutError:
+            send_timed_out_past_safety = True
+            elapsed_s = round(time.monotonic() - t0, 3)
+            send_task.cancel()
+            await asyncio.gather(send_task, return_exceptions=True)
+
+        cancel_packets_routed = router.cancel_packets_routed_to_peer2
+
+        # While the table lock is STILL held, verify the cancelled backend cleared from pg_locks.
+        if not send_timed_out_past_safety:
+            lock_waiter_cleared_while_locked = await _wait_lock_waiters_cleared(
+                tier2_env.primary_direct_db_url,
+            )
+
+        await asyncio.to_thread(
+            _release_lock_connection,
+            lock_conn,
+            cleanup_errors,
+            label='L28-peered',
+        )
+        lock_conn = None
+
+        cancelled_task_id: UUID | None = None
+        if not send_timed_out_past_safety:
+            if isinstance(send_result, Err):
+                send_returned_error = True
+                err_val = send_result.err_value
+                if isinstance(err_val, TaskSendEnqueueFailed):
+                    error_message_sample = err_val.message
+                    cancelled_task_id = err_val.task_id
+                    classified = classify_l28_send_error(
+                        is_enqueue_failed=True,
+                        retryable=bool(err_val.retryable),
+                        cause=err_val.cause,
+                    )
+                else:
+                    classified = classify_l28_send_error(
+                        is_enqueue_failed=False,
+                        retryable=False,
+                        cause=err_val,
+                    )
+                send_error_kind = classified.kind
+                error_retryable = classified.retryable
+                cause_class = classified.cause_class
+                cause_sqlstate = classified.cause_sqlstate
+            elif is_ok(send_result):
+                cancelled_task_id = send_result.ok_value.task_id
+                committed_tasks.append((send_result.ok_value.task_id, f'{run_id}_cancelled'))
+
+            if cancelled_task_id is not None:
+                sql_count = await asyncio.to_thread(
+                    _count_task_rows_by_id,
+                    tier2_env.primary_direct_db_url,
+                    cancelled_task_id,
+                )
+                detail = await _read_task_detail_retry(cancelled_task_id)
+                committed_rows_for_cancelled_task = max(sql_count, 1 if detail is not None else 0)
+            else:
+                committed_rows_for_cancelled_task = 0
+
+            # Follow-up send on the exact same pool_size=1 client must open a fresh connection (discard proof).
+            followup_label = f'{run_id}_followup'
+            followup_res = await probe_echo.send_async(label=followup_label)
+            if is_ok(followup_res):
+                followup_send_ok = True
+                committed_tasks.append((followup_res.ok_value.task_id, followup_label))
+            followup_new_connections = router.query_connections_opened - conns_during_blocked
+
+            await tier2_env.start_worker_ready()
+            all_done = True
+            for task_id, label in committed_tasks:
+                expected_task_ids.append(str(task_id))
+                ok = await _wait_task_completed_exact(task_id, label)
+                if not ok:
+                    all_done = False
+                if label == followup_label:
+                    followup_task_completed_ok = ok
+            worker_state = await asyncio.to_thread(tier2_env.docker.inspect, 'worker')
+            worker_alive_zero_restarts = worker_state.running and worker_state.restart_count == 0
+            all_committed_tasks_drained = all_done
+    except _PreFaultSetupError as exc:
+        setup_failed = True
+        post_fault_error = f'setup: {exc}'
+    except _OPERATIONAL_ERRORS as exc:
+        post_fault_error = f'{type(exc).__name__}: {exc}'
+    finally:
+        await asyncio.to_thread(
+            _release_lock_connection,
+            lock_conn,
+            cleanup_errors,
+            label='L28-peered finally',
+        )
+        if probe_app is not None:
+            try:
+                await probe_app.get_broker().close_async()
+            except CLEANUP_OPERATIONAL_ERRORS as exc:
+                cleanup_errors.append(f'L28-peered close probe_app: {type(exc).__name__}: {exc}')
+        await router.stop()
+        await _cleanup_pgbouncer_and_backends(
+            tier2_env,
+            services=PEERED_SERVICES,
+            probe_app_name=PEERED_PROBE_APP_NAME,
+            cleanup_errors=cleanup_errors,
+            label='L28-peered',
+        )
+
+    obs = L28PeeredObservation(
+        bounds=bounds,
+        setup_failed=setup_failed,
+        post_fault_error=post_fault_error,
+        pgbouncer_config_verified=cfg_verified,
+        warmup_send_ok=warmup_send_ok,
+        lock_waiter_observed=lock_waiter_observed,
+        blocked_send_new_connections=blocked_send_new_connections,
+        cancel_packets_routed_to_peer2=cancel_packets_routed,
+        lock_waiter_cleared_while_locked=lock_waiter_cleared_while_locked,
+        send_timed_out_past_safety=send_timed_out_past_safety,
+        send_returned_error=send_returned_error,
+        error_retryable=error_retryable,
+        send_error_kind=send_error_kind,
+        cause_class=cause_class,
+        cause_sqlstate=cause_sqlstate,
+        elapsed_s=elapsed_s,
+        committed_rows_for_cancelled_task=committed_rows_for_cancelled_task,
+        followup_send_ok=followup_send_ok,
+        followup_task_completed_ok=followup_task_completed_ok,
+        followup_new_connections=followup_new_connections,
+        worker_alive_zero_restarts=worker_alive_zero_restarts,
+        all_committed_tasks_drained=all_committed_tasks_drained,
+    )
+    decision = decide_l28_peered_verdict(obs)
+
+    duration_s = round(time.monotonic() - started, 2)
+    summary = (
+        f'{decision.verdict.value} ({decision.reason}): P={bounds.send_deadline_s}s '
+        f'reused={blocked_send_new_connections == 0} cancel_peer2={cancel_packets_routed} '
+        f'cleared={lock_waiter_cleared_while_locked} hung={send_timed_out_past_safety} '
+        f'elapsed={elapsed_s}s kind={send_error_kind.value} sqlstate={cause_sqlstate} '
+        f'committed={committed_rows_for_cancelled_task} followup_new_conns={followup_new_connections}'
+    )
+    if post_fault_error:
+        summary = f'{summary} | error={post_fault_error}'
+    if cleanup_errors:
+        summary = f'{summary} | cleanup_errors={"; ".join(cleanup_errors)}'
+
+    record = RowRecord(
+        row='L28-peered',
+        fault='Statement cancel through two peered PgBouncer transaction-mode processes (CancelRequest routed to peer 2)',
+        invariant=(
+            'With peering: retryable CoreServerError(sqlstate=57014) within [P - 0.25s, P + CANCEL_GRACE - 1s], '
+            'pg_locks waiter cleared while locked, 0 rows committed, warm-connection reuse followed by discard '
+            'after cancel (preventing any late cancel from affecting the next statement on that client)'
+        ),
+        clients='Python',
+        precondition=(
+            f'Linux Docker host (Docker socket); PgBouncer v1.24.1 transaction mode with [peers] '
+            f'(peer_id=1/2, peers=(1,2)), split URLs, deterministic CancelRequest router; '
+            f'profile={timing.name} (P={bounds.send_deadline_s}s)'
+        ),
+        verdict=decision.verdict,
+        calibrated=(timing.name == 'default-bounds'),
+        summary=summary,
+        duration_s=duration_s,
+        invariants_ok=True,
+        fault_proof=decision.fault_proof,
+        metrics={
+            'profile': timing.name,
+            'clocks': {k: list(v) for k, v in L28_CLOCK_DOCUMENTATION.items()},
+            'bounds': {
+                'send_deadline_s': bounds.send_deadline_s,
+                'cancel_request_bound_s': bounds.cancel_request_bound_s,
+                'cancel_grace_s': bounds.cancel_grace_s,
+                'cancelled_write_end_s': bounds.cancelled_write_end_s,
+                'peered_lower_s': bounds.peered_lower_s,
+                'peered_upper_s': bounds.peered_upper_s,
+            },
+            'peer1': (
+                {'pool_mode': peer1_snap.pool_mode, 'peer_id': peer1_snap.peer_id, 'peer_ids': list(peer1_snap.peer_ids)}
+                if peer1_snap is not None
+                else None
+            ),
+            'peer2': (
+                {'pool_mode': peer2_snap.pool_mode, 'peer_id': peer2_snap.peer_id, 'peer_ids': list(peer2_snap.peer_ids)}
+                if peer2_snap is not None
+                else None
+            ),
+            'conns_after_warmup': conns_after_warmup,
+            'conns_during_blocked': conns_during_blocked,
+            'blocked_send_new_connections': blocked_send_new_connections,
+            'followup_new_connections': followup_new_connections,
+            'cancel_packets_routed_to_peer2': cancel_packets_routed,
+            'lock_waiter_observed': lock_waiter_observed,
+            'lock_waiter_cleared_while_locked': lock_waiter_cleared_while_locked,
+            'send_timed_out_past_safety': send_timed_out_past_safety,
+            'elapsed_s': elapsed_s,
+            'send_error_kind': send_error_kind.value,
+            'cause_class': cause_class,
+            'cause_sqlstate': cause_sqlstate,
+            'error_retryable': error_retryable,
+            'committed_rows_for_cancelled_task': committed_rows_for_cancelled_task,
+            'followup_send_ok': followup_send_ok,
+            'followup_task_completed_ok': followup_task_completed_ok,
+            'worker_alive_zero_restarts': worker_alive_zero_restarts,
+            'all_committed_tasks_drained': all_committed_tasks_drained,
+            'error_message_sample': error_message_sample[:240],
+            'decision_reason': decision.reason,
+            'cleanup_errors': cleanup_errors,
+        },
+    )
+
+    if setup_failed:
+        tier2_env.capture_logs('L28-peered')
+        tier2_env.reporter.record(record)
+    else:
+        await tier2_env.verify_and_record(
+            record,
+            expected_task_ids=expected_task_ids,
+            final_exit_expectation=ExitExpectation.CLEAN_STOP,
+        )
+    if cleanup_errors:
+        pytest.fail(f'L28-peered cleanup errors beside verdict {record.verdict.value}: {cleanup_errors}')
+
+
+# --------------------------------------------------------------------------- #
+# L28-unpeered (pooler-support/cancel without PgBouncer peering)
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.fault_row('L28-unpeered')
+@pytest.mark.asyncio(loop_scope='session')
+async def test_l28_pgbouncer_cancel_unpeered(tier2_env: Tier2FaultEnv) -> None:
+    """L28-unpeered: unpeered PgBouncer cancel drop -> OutcomeUnknown within P + E and discard."""
+    started = time.monotonic()
+    timing = tier2_env.timing
+    bounds = derive_l28_cancel_bounds(timing)
+    run_id = tier2_env.new_run_id('l28_unpeered')
+
+    tier2_env.reset_fault_state()
+    if tier2_env.cluster_needs_reinit:
+        await tier2_env.reset_replication_cluster()
+
+    setup_failed = False
+    post_fault_error: str | None = None
+    cleanup_errors: list[str] = []
+
+    cfg_verified = False
+    warmup_send_ok = False
+    lock_waiter_observed = False
+    blocked_send_new_connections = -1
+    cancel_packets_routed = 0
+    lock_waiter_persisted_after_cancel = False
+    send_timed_out_past_safety = False
+    send_returned_error = False
+    error_retryable = False
+    send_error_kind = L28SendErrorKind.NOT_AN_ERROR
+    cause_class: str | None = None
+    cause_sqlstate: str | None = None
+    elapsed_s: float | None = None
+    followup_send_ok = False
+    followup_task_completed_ok = False
+    followup_new_connections = 0
+    worker_alive_zero_restarts = False
+    all_committed_tasks_drained = False
+    unpeered_orphan_committed = False
+
+    nopeer1_snap: PgBouncerAdminSnapshot | None = None
+    nopeer2_snap: PgBouncerAdminSnapshot | None = None
+    committed_tasks: list[tuple[UUID, str]] = []
+    expected_task_ids: list[str] = []
+    conns_after_warmup = 0
+    conns_during_blocked = 0
+    error_message_sample = ''
+
+    router = PgBouncerCancelRouter(
+        query_host='pgbouncer-nopeer-1',
+        query_port=PGBOUNCER_PORT,
+        cancel_host='pgbouncer-nopeer-2',
+        cancel_port=PGBOUNCER_PORT,
+    )
+    probe_app: Horsies | None = None
+    lock_conn: psycopg.Connection[Any] | None = None
+
+    try:
+        try:
+            for svc in ('worker', 'reaper'):
+                tier2_env.stop_service_recorded(
+                    svc,
+                    running_expectation=ExitExpectation.CLEAN_STOP,
+                    spontaneous_expectation=ExitExpectation.CLEAN_OR_FAIL_CLOSED,
+                )
+            tier2_env.reset_fault_state()
+
+            for svc in UNPEERED_SERVICES:
+                await asyncio.to_thread(tier2_env.docker.ensure_running_fresh, svc)
+
             nopeer1_snap = await asyncio.to_thread(
                 wait_pgbouncer_ready,
                 'pgbouncer-nopeer-1',
@@ -695,136 +746,201 @@ async def test_l28_pgbouncer_cancel(tier2_env: Tier2FaultEnv) -> None:
                 PGBOUNCER_PORT,
                 timeout_s=PGBOUNCER_READY_TIMEOUT_S,
             )
+            cfg_verified = _verify_unpeered_snapshots(nopeer1_snap, nopeer2_snap)
+
+            router_port = await router.start()
+            probe_app, probe_echo = _build_pgbouncer_probe_app(
+                router_port=router_port,
+                session_db_url=tier2_env.producer_proxy_db_url,
+                pool_timeout_seconds=bounds.send_deadline_s,
+                application_name=UNPEERED_PROBE_APP_NAME,
+            )
+
+            warmup_label = f'{run_id}_warmup'
+            warmup_res = await probe_echo.send_async(label=warmup_label)
+            if is_ok(warmup_res):
+                warmup_send_ok = True
+                committed_tasks.append((warmup_res.ok_value.task_id, warmup_label))
+            conns_after_warmup = router.query_connections_opened
         except _OPERATIONAL_ERRORS as exc:
             raise _PreFaultSetupError(f'{type(exc).__name__}: {exc}') from exc
 
-        tier2_env.mark_fault_injected('L28 PgBouncer cancel with and without peering')
+        tier2_env.mark_fault_injected('L28-unpeered unpeered PgBouncer cancel drop under ACCESS EXCLUSIVE lock')
 
-        peered_raw, peered_tasks, peered_diag = await _run_peered_subcase(
-            tier2_env=tier2_env,
-            bounds=bounds,
-            run_id=run_id,
-            peer1_snap=peer1_snap,
-            peer2_snap=peer2_snap,
+        lock_conn = await asyncio.to_thread(
+            _acquire_tasks_exclusive_lock,
+            tier2_env.primary_direct_db_url,
         )
-        unpeered_raw, unpeered_tasks, unknown_task_id, unpeered_diag = await _run_unpeered_subcase(
-            tier2_env=tier2_env,
-            bounds=bounds,
-            run_id=run_id,
-            nopeer1_snap=nopeer1_snap,
-            nopeer2_snap=nopeer2_snap,
+        t0 = time.monotonic()
+        send_task = asyncio.create_task(
+            probe_echo.send_async(label=f'{run_id}_unknown'),
         )
+        lock_waiter_observed = await _wait_lock_waiter_present(
+            tier2_env.primary_direct_db_url,
+            send_task,
+        )
+        # Reuse gate: the blocked send must reuse the single warmed pooled connection (0 new conns).
+        conns_during_blocked = router.query_connections_opened
+        blocked_send_new_connections = conns_during_blocked - conns_after_warmup
 
-        # Start worker to execute and drain every committed task cleanly (INV-1..INV-8).
-        await tier2_env.start_worker_ready()
+        # Wait until CancelRequest routes to unpeered peer 2, then confirm the PG waiter persists.
+        cancel_deadline = time.monotonic() + bounds.unpeered_upper_s + SEND_SAFETY_EXTRA_S
+        while time.monotonic() < cancel_deadline and not send_task.done():
+            if router.cancel_packets_routed_to_peer2 >= 1:
+                await asyncio.sleep(UNPEERED_CANCEL_SETTLE_S)
+                if not send_task.done():
+                    waiters = await asyncio.to_thread(
+                        _count_tasks_lock_waiters,
+                        tier2_env.primary_direct_db_url,
+                    )
+                    lock_waiter_persisted_after_cancel = waiters >= 1
+                break
+            await asyncio.sleep(LOCK_WAITER_POLL_S)
 
-        peered_followup_done = False
-        unpeered_followup_done = False
-        all_done = True
+        send_result: Any = None
+        remaining_safety = max(0.1, (t0 + bounds.unpeered_upper_s + SEND_SAFETY_EXTRA_S) - time.monotonic())
+        try:
+            send_result = await asyncio.wait_for(send_task, timeout=remaining_safety)
+            elapsed_s = round(time.monotonic() - t0, 3)
+        except TimeoutError:
+            send_timed_out_past_safety = True
+            elapsed_s = round(time.monotonic() - t0, 3)
+            send_task.cancel()
+            await asyncio.gather(send_task, return_exceptions=True)
 
-        for task_id, label in peered_tasks:
-            expected_task_ids.append(str(task_id))
-            ok = await _wait_task_completed_exact(task_id, label)
-            if not ok:
-                all_done = False
-            if label == f'{run_id}_peered_followup':
-                peered_followup_done = ok
+        cancel_packets_routed = router.cancel_packets_routed_to_peer2
 
-        for task_id, label in unpeered_tasks:
-            expected_task_ids.append(str(task_id))
-            ok = await _wait_task_completed_exact(task_id, label)
-            if not ok:
-                all_done = False
-            if label == f'{run_id}_unpeered_followup':
-                unpeered_followup_done = ok
+        await asyncio.to_thread(
+            _release_lock_connection,
+            lock_conn,
+            cleanup_errors,
+            label='L28-unpeered',
+        )
+        lock_conn = None
+        await asyncio.sleep(ORPHAN_SETTLE_S)
 
-        # If the unpeered OutcomeUnknown query happened to commit after lock release, wait for it too.
-        if unknown_task_id is not None and str(unknown_task_id) not in expected_task_ids:
-            detail = await _read_task_detail_retry(unknown_task_id)
-            if detail is not None:
-                unpeered_orphan_committed = True
-                expected_task_ids.append(str(unknown_task_id))
-                orphan_deadline = time.monotonic() + TASK_COMPLETE_TIMEOUT_S
-                while (
-                    detail is not None
-                    and detail.task_row.status != 'COMPLETED'
-                    and time.monotonic() < orphan_deadline
-                ):
-                    await asyncio.sleep(READ_RETRY_SLEEP_S)
-                    detail = await _read_task_detail_retry(unknown_task_id)
-                if detail is None or detail.task_row.status != 'COMPLETED':
+        unknown_task_id: UUID | None = None
+        if not send_timed_out_past_safety:
+            if isinstance(send_result, Err):
+                send_returned_error = True
+                err_val = send_result.err_value
+                if isinstance(err_val, TaskSendEnqueueFailed):
+                    error_message_sample = err_val.message
+                    unknown_task_id = err_val.task_id
+                    classified = classify_l28_send_error(
+                        is_enqueue_failed=True,
+                        retryable=bool(err_val.retryable),
+                        cause=err_val.cause,
+                    )
+                else:
+                    classified = classify_l28_send_error(
+                        is_enqueue_failed=False,
+                        retryable=False,
+                        cause=err_val,
+                    )
+                send_error_kind = classified.kind
+                error_retryable = classified.retryable
+                cause_class = classified.cause_class
+                cause_sqlstate = classified.cause_sqlstate
+            elif is_ok(send_result):
+                unknown_task_id = send_result.ok_value.task_id
+                committed_tasks.append((send_result.ok_value.task_id, f'{run_id}_unknown'))
+
+            # Follow-up on the exact same pool_size=1 client must discard & open a fresh TCP connection.
+            followup_label = f'{run_id}_followup'
+            followup_res = await probe_echo.send_async(label=followup_label)
+            if is_ok(followup_res):
+                followup_send_ok = True
+                committed_tasks.append((followup_res.ok_value.task_id, followup_label))
+            followup_new_connections = router.query_connections_opened - conns_during_blocked
+
+            await tier2_env.start_worker_ready()
+            all_done = True
+            for task_id, label in committed_tasks:
+                expected_task_ids.append(str(task_id))
+                ok = await _wait_task_completed_exact(task_id, label)
+                if not ok:
                     all_done = False
+                if label == followup_label:
+                    followup_task_completed_ok = ok
 
-        worker_state = await asyncio.to_thread(tier2_env.docker.inspect, 'worker')
-        worker_alive_zero_restarts = worker_state.running and worker_state.restart_count == 0
-        all_committed_tasks_drained = all_done
+            if unknown_task_id is not None and str(unknown_task_id) not in expected_task_ids:
+                detail = await _read_task_detail_retry(unknown_task_id)
+                if detail is not None:
+                    unpeered_orphan_committed = True
+                    expected_task_ids.append(str(unknown_task_id))
+                    orphan_deadline = time.monotonic() + TASK_COMPLETE_TIMEOUT_S
+                    while (
+                        detail is not None
+                        and detail.task_row.status != 'COMPLETED'
+                        and time.monotonic() < orphan_deadline
+                    ):
+                        await asyncio.sleep(READ_RETRY_SLEEP_S)
+                        detail = await _read_task_detail_retry(unknown_task_id)
+                    if detail is None or detail.task_row.status != 'COMPLETED':
+                        all_done = False
 
-        peered_obs = L28PeeredObservation(
-            pgbouncer_config_verified=peered_raw.pgbouncer_config_verified,
-            warmup_send_ok=peered_raw.warmup_send_ok,
-            lock_waiter_observed=peered_raw.lock_waiter_observed,
-            cancel_packets_routed_to_peer2=peered_raw.cancel_packets_routed_to_peer2,
-            lock_waiter_cleared_while_locked=peered_raw.lock_waiter_cleared_while_locked,
-            send_returned_error=peered_raw.send_returned_error,
-            error_retryable=peered_raw.error_retryable,
-            error_is_57014_cancelled_after_bound=peered_raw.error_is_57014_cancelled_after_bound,
-            elapsed_s=peered_raw.elapsed_s,
-            committed_rows_for_cancelled_task=peered_raw.committed_rows_for_cancelled_task,
-            followup_send_ok=peered_raw.followup_send_ok,
-            followup_task_completed_ok=peered_followup_done,
-            query_connections_opened_delta=peered_raw.query_connections_opened_delta,
-        )
-        unpeered_obs = L28UnpeeredObservation(
-            pgbouncer_config_verified=unpeered_raw.pgbouncer_config_verified,
-            warmup_send_ok=unpeered_raw.warmup_send_ok,
-            lock_waiter_observed=unpeered_raw.lock_waiter_observed,
-            cancel_packets_routed_to_peer2=unpeered_raw.cancel_packets_routed_to_peer2,
-            lock_waiter_persisted_after_cancel=unpeered_raw.lock_waiter_persisted_after_cancel,
-            send_returned_error=unpeered_raw.send_returned_error,
-            error_retryable=unpeered_raw.error_retryable,
-            error_is_outcome_unknown_no_reply=unpeered_raw.error_is_outcome_unknown_no_reply,
-            elapsed_s=unpeered_raw.elapsed_s,
-            followup_send_ok=unpeered_raw.followup_send_ok,
-            followup_task_completed_ok=unpeered_followup_done,
-            query_connections_opened_delta=unpeered_raw.query_connections_opened_delta,
-        )
+            worker_state = await asyncio.to_thread(tier2_env.docker.inspect, 'worker')
+            worker_alive_zero_restarts = worker_state.running and worker_state.restart_count == 0
+            all_committed_tasks_drained = all_done
     except _PreFaultSetupError as exc:
         setup_failed = True
         post_fault_error = f'setup: {exc}'
     except _OPERATIONAL_ERRORS as exc:
         post_fault_error = f'{type(exc).__name__}: {exc}'
     finally:
-        for svc in PGBOUNCER_SERVICES:
+        await asyncio.to_thread(
+            _release_lock_connection,
+            lock_conn,
+            cleanup_errors,
+            label='L28-unpeered finally',
+        )
+        if probe_app is not None:
             try:
-                await asyncio.to_thread(tier2_env.docker.ensure_stopped, svc)
-                state = await asyncio.to_thread(tier2_env.docker.inspect, svc)
-                if state.running:
-                    cleanup_errors.append(f'{svc} remained running after cleanup stop')
+                await probe_app.get_broker().close_async()
             except CLEANUP_OPERATIONAL_ERRORS as exc:
-                cleanup_errors.append(f'stop {svc}: {type(exc).__name__}: {exc}')
+                cleanup_errors.append(f'L28-unpeered close probe_app: {type(exc).__name__}: {exc}')
+        await router.stop()
+        await _cleanup_pgbouncer_and_backends(
+            tier2_env,
+            services=UNPEERED_SERVICES,
+            probe_app_name=UNPEERED_PROBE_APP_NAME,
+            cleanup_errors=cleanup_errors,
+            label='L28-unpeered',
+        )
 
-    obs = L28Observation(
+    obs = L28UnpeeredObservation(
         bounds=bounds,
-        peered=peered_obs,
-        unpeered=unpeered_obs,
-        worker_alive_zero_restarts=worker_alive_zero_restarts,
-        all_committed_tasks_drained=all_committed_tasks_drained,
         setup_failed=setup_failed,
         post_fault_error=post_fault_error,
+        pgbouncer_config_verified=cfg_verified,
+        warmup_send_ok=warmup_send_ok,
+        lock_waiter_observed=lock_waiter_observed,
+        blocked_send_new_connections=blocked_send_new_connections,
+        cancel_packets_routed_to_peer2=cancel_packets_routed,
+        lock_waiter_persisted_after_cancel=lock_waiter_persisted_after_cancel,
+        send_timed_out_past_safety=send_timed_out_past_safety,
+        send_returned_error=send_returned_error,
+        error_retryable=error_retryable,
+        send_error_kind=send_error_kind,
+        cause_class=cause_class,
+        cause_sqlstate=cause_sqlstate,
+        elapsed_s=elapsed_s,
+        followup_send_ok=followup_send_ok,
+        followup_task_completed_ok=followup_task_completed_ok,
+        followup_new_connections=followup_new_connections,
+        worker_alive_zero_restarts=worker_alive_zero_restarts,
+        all_committed_tasks_drained=all_committed_tasks_drained,
     )
-    decision = decide_l28_verdict(obs)
+    decision = decide_l28_unpeered_verdict(obs)
 
     duration_s = round(time.monotonic() - started, 2)
     summary = (
-        f'{decision.verdict.value} ({decision.reason}): '
-        f'P={bounds.send_deadline_s}s; '
-        f'peered(elapsed={peered_obs.elapsed_s}s,57014={peered_obs.error_is_57014_cancelled_after_bound},'
-        f'cleared={peered_obs.lock_waiter_cleared_while_locked},'
-        f'committed={peered_obs.committed_rows_for_cancelled_task},'
-        f'conn_delta={peered_obs.query_connections_opened_delta}); '
-        f'unpeered(elapsed={unpeered_obs.elapsed_s}s,unknown={unpeered_obs.error_is_outcome_unknown_no_reply},'
-        f'persisted={unpeered_obs.lock_waiter_persisted_after_cancel},'
-        f'conn_delta={unpeered_obs.query_connections_opened_delta})'
+        f'{decision.verdict.value} ({decision.reason}): P={bounds.send_deadline_s}s '
+        f'reused={blocked_send_new_connections == 0} cancel_peer2={cancel_packets_routed} '
+        f'persisted={lock_waiter_persisted_after_cancel} hung={send_timed_out_past_safety} '
+        f'elapsed={elapsed_s}s kind={send_error_kind.value} cause={cause_class} '
+        f'followup_new_conns={followup_new_connections}'
     )
     if post_fault_error:
         summary = f'{summary} | error={post_fault_error}'
@@ -832,14 +948,19 @@ async def test_l28_pgbouncer_cancel(tier2_env: Tier2FaultEnv) -> None:
         summary = f'{summary} | cleanup_errors={"; ".join(cleanup_errors)}'
 
     record = RowRecord(
-        row='L28',
-        fault='Statement cancel through PgBouncer transaction mode (two processes, peered vs unpeered)',
+        row='L28-unpeered',
+        fault='Statement cancel through two unpeered PgBouncer transaction-mode processes (CancelRequest dropped at peer 2)',
         invariant=(
-            'With peering: 57014, nothing committed, next statement not cancelled; '
-            'without peering: OutcomeUnknown by P + E, connection discarded'
+            'Without peering: waiter persists after cross-peer cancel, retryable CoreConnectionError '
+            '(OutcomeUnknown) within [P + CANCEL_GRACE - 0.25s, P + WORST_END_AFTER_DEADLINE + 2s], '
+            'warm-connection reuse followed by connection discard on follow-up'
         ),
         clients='Python',
-        precondition='PgBouncer v1.24.1 transaction mode split URLs; deterministic CancelRequest router',
+        precondition=(
+            f'Linux Docker host (Docker socket); PgBouncer v1.24.1 transaction mode without peering '
+            f'(peer_id=0, peers=()), split URLs, deterministic CancelRequest router; '
+            f'profile={timing.name} (P={bounds.send_deadline_s}s)'
+        ),
         verdict=decision.verdict,
         calibrated=(timing.name == 'default-bounds'),
         summary=summary,
@@ -848,35 +969,57 @@ async def test_l28_pgbouncer_cancel(tier2_env: Tier2FaultEnv) -> None:
         fault_proof=decision.fault_proof,
         metrics={
             'profile': timing.name,
+            'clocks': {k: list(v) for k, v in L28_CLOCK_DOCUMENTATION.items()},
             'bounds': {
                 'send_deadline_s': bounds.send_deadline_s,
                 'cancel_request_bound_s': bounds.cancel_request_bound_s,
                 'cancel_grace_s': bounds.cancel_grace_s,
                 'cancelled_write_end_s': bounds.cancelled_write_end_s,
-                'peered_lower_s': bounds.peered_lower_s,
-                'peered_upper_s': bounds.peered_upper_s,
                 'unpeered_lower_s': bounds.unpeered_lower_s,
                 'unpeered_upper_s': bounds.unpeered_upper_s,
             },
-            'peered': peered_diag,
-            'unpeered': unpeered_diag,
+            'nopeer1': (
+                {'pool_mode': nopeer1_snap.pool_mode, 'peer_id': nopeer1_snap.peer_id, 'peer_ids': list(nopeer1_snap.peer_ids)}
+                if nopeer1_snap is not None
+                else None
+            ),
+            'nopeer2': (
+                {'pool_mode': nopeer2_snap.pool_mode, 'peer_id': nopeer2_snap.peer_id, 'peer_ids': list(nopeer2_snap.peer_ids)}
+                if nopeer2_snap is not None
+                else None
+            ),
+            'conns_after_warmup': conns_after_warmup,
+            'conns_during_blocked': conns_during_blocked,
+            'blocked_send_new_connections': blocked_send_new_connections,
+            'followup_new_connections': followup_new_connections,
+            'cancel_packets_routed_to_peer2': cancel_packets_routed,
+            'lock_waiter_observed': lock_waiter_observed,
+            'lock_waiter_persisted_after_cancel': lock_waiter_persisted_after_cancel,
+            'send_timed_out_past_safety': send_timed_out_past_safety,
+            'elapsed_s': elapsed_s,
+            'send_error_kind': send_error_kind.value,
+            'cause_class': cause_class,
+            'cause_sqlstate': cause_sqlstate,
+            'error_retryable': error_retryable,
+            'followup_send_ok': followup_send_ok,
+            'followup_task_completed_ok': followup_task_completed_ok,
             'unpeered_orphan_committed': unpeered_orphan_committed,
             'worker_alive_zero_restarts': worker_alive_zero_restarts,
             'all_committed_tasks_drained': all_committed_tasks_drained,
-            'clocks': {k: list(v) for k, v in L28_CLOCK_DOCUMENTATION.items()},
-            'cleanup_errors': cleanup_errors,
+            'error_message_sample': error_message_sample[:240],
             'decision_reason': decision.reason,
+            'cleanup_errors': cleanup_errors,
         },
     )
 
     if setup_failed:
+        tier2_env.capture_logs('L28-unpeered')
         tier2_env.reporter.record(record)
-        pytest.fail(f'L28 SETUP_FAILED: {summary}')
-
-    await tier2_env.verify_and_record(
-        record,
-        expected_task_ids=expected_task_ids,
-        extra_violations=cleanup_errors,
-    )
-    if post_fault_error is not None:
-        pytest.fail(f'L28 INCONCLUSIVE ({decision.reason}): {post_fault_error}')
+    else:
+        await tier2_env.verify_and_record(
+            record,
+            expected_task_ids=expected_task_ids,
+            final_exit_expectation=ExitExpectation.CLEAN_STOP,
+        )
+    if cleanup_errors:
+        pytest.fail(f'L28-unpeered cleanup errors beside verdict {record.verdict.value}: {cleanup_errors}')

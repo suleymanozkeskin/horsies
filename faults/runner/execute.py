@@ -794,8 +794,8 @@ def _run_tier2_harness_rows_batch(
                 setup_error = f'tier2 compose up failed: {_tail(up.stdout + up.stderr)}'
 
         if setup_error is None:
-            create = subprocess.run(
-                [*base_cmd, 'create', 'worker', 'reaper'],
+            svc_list = subprocess.run(
+                [*base_cmd, 'config', '--services'],
                 cwd=str(repo_root),
                 env=compose_env,
                 capture_output=True,
@@ -803,8 +803,32 @@ def _run_tier2_harness_rows_batch(
                 timeout=TIER2_CREATE_TIMEOUT_S,
                 check=False,
             )
-            if create.returncode != 0:
-                setup_error = f'tier2 compose create failed: {_tail(create.stdout + create.stderr)}'
+            if svc_list.returncode != 0:
+                setup_error = (
+                    f'tier2 compose config --services failed: '
+                    f'{_tail(svc_list.stdout + svc_list.stderr)}'
+                )
+            else:
+                core_tier2_services = frozenset({'pg-primary', 'toxiproxy', 'pg-standby', 'runner'})
+                create_services = [
+                    svc.strip()
+                    for svc in svc_list.stdout.splitlines()
+                    if svc.strip() and svc.strip() not in core_tier2_services
+                ]
+                if create_services:
+                    create = subprocess.run(
+                        [*base_cmd, 'create', *create_services],
+                        cwd=str(repo_root),
+                        env=compose_env,
+                        capture_output=True,
+                        text=True,
+                        timeout=TIER2_CREATE_TIMEOUT_S,
+                        check=False,
+                    )
+                    if create.returncode != 0:
+                        setup_error = (
+                            f'tier2 compose create failed: {_tail(create.stdout + create.stderr)}'
+                        )
 
         if setup_error is None:
             run_cmd = [

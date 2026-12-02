@@ -144,7 +144,9 @@ Every remaining direct SQL query in `faults/tier1/` and `faults/tier2/` is liste
 | `harness/invariants.py` | `check_all_invariants` / `check_client_db_invariants` (INV-1) | `horsies_tasks`, `horsies_task_history` | Persisted task outcome uniqueness check (the database's own terminal record is the outcome users rely on) |
 | `harness/invariants.py` | `check_all_invariants` / `check_client_db_invariants` (INV-3) | `fault_fenced_committed`, `fault_fenced_state` | External fenced-store double-write check |
 | `harness/invariants.py` | `check_all_invariants` (INV-4) | `horsies_workflows`, `horsies_workflow_tasks`, `horsies_workflow_phase2_pending`, `horsies_workflow_recovery_failures` | Persisted workflow terminalization and pending/failure cleanup check |
-| `tier2/harness/replication.py` | `fetch_sync_replication_snapshot`, `wait_sync_standby_ready`, `wait_async_standby_ready`, `set_primary_synchronous_standby_names`, `fetch_node_role_and_timeline`, `promote_standby`, `fetch_worker_liveness_rows`, `fetch_schema_plpgsql_function_calls`, `fetch_app_backend_pids`, `has_non_heartbeat_sync_rep_waiters`, `has_sync_rep_waiter_matching` | `pg_stat_replication`, `pg_current_wal_flush_lsn()`, `pg_walfile_name(pg_current_wal_lsn())`, `pg_control_checkpoint()`, `pg_is_in_recovery()`, `pg_promote(true, 30)`, `pg_locks`, `horsies_worker_liveness`, `pg_stat_user_functions`, `pg_stat_activity` | Multi-node synchronous vs asynchronous replication readiness, standby promotion, WAL-file timeline advancement proof, advisory liveness lock generation verification, schema-qualified `public.horsies_unheld_worker_owners` read count, `SyncRep` commit wait/completion proof (`L24-deadline-below-rtt`, `L24-*`, `L25-*`), and leftover backend cleanup (`L24-*`, `L25-*`) |
+| `tier2/harness/replication.py` | `fetch_sync_replication_snapshot`, `wait_sync_standby_ready`, `wait_async_standby_ready`, `set_primary_synchronous_standby_names`, `fetch_node_role_and_timeline`, `promote_standby`, `fetch_worker_liveness_rows`, `fetch_schema_plpgsql_function_calls`, `fetch_app_backend_pids`, `has_non_heartbeat_sync_rep_waiters`, `has_sync_rep_waiter_matching` | `pg_stat_replication`, `pg_current_wal_flush_lsn()`, `pg_walfile_name(pg_current_wal_lsn())`, `pg_control_checkpoint()`, `pg_is_in_recovery()`, `pg_promote(true, 30)`, `pg_locks`, `horsies_worker_liveness`, `pg_stat_user_functions`, `pg_stat_activity` | Multi-node synchronous vs asynchronous replication readiness, standby promotion, WAL-file timeline advancement proof, advisory liveness lock generation verification, schema-qualified `public.horsies_unheld_worker_owners` read count, `SyncRep` commit wait/completion proof (`L24-deadline-below-rtt`, `L24-*`, `L25-*`), and leftover backend cleanup (`L24-*`, `L25-*`, `L28-*`) |
+| `tier2/harness/pgbouncer.py` | `fetch_pgbouncer_admin_snapshot`, `wait_pgbouncer_ready` | PgBouncer admin console (`SHOW CONFIG`, `SHOW PEERS`) | Source-level verification of `pool_mode=transaction`, `peer_id`, and `[peers]` membership across peered and unpeered PgBouncer instances (`L28-peered`, `L28-unpeered`) |
+| `tier2/tests/test_l28_pgbouncer_cancel.py` | `_acquire_tasks_exclusive_lock`, `_count_tasks_lock_waiters`, `_count_task_rows_by_id` | `LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE MODE`, `pg_locks` / `pg_stat_activity`, `SELECT count(*) FROM horsies_tasks WHERE id = %s` | Fault injection holding an exclusive lock on `horsies_tasks`, server-level proof that the blocked send enters and clears/persists in `pg_locks`, and zero-row-committed confirmation after lock release (`L28-peered`, `L28-unpeered`) |
 | `harness/release_line.py` | `create_row_database`, `drop_row_database`, `row_database_exists` | `pg_database` (`CREATE DATABASE` / `DROP DATABASE ... WITH (FORCE)`) | Release-line rows: the database of one row run, created empty and dropped (and checked gone) in cleanup |
 | `harness/release_line.py` | `read_line` | `horsies_release_line` | Release-line rows: the stored line, its stage and its PostgreSQL-clock times (`requested_at`, `migrating_at`, `settled_at`, `holder_free_seen_at`); the row is cleared at the settle, so polls record each stage as they see it |
 | `harness/release_line.py` | `read_migration_versions`, `read_migration_installed_on`, `read_migration_presence`, `read_table_constraint_names`, `read_table_column_names` | `horsies_migrations`, `pg_constraint`, `pg_attribute` | Release-line rows: the chain a build installed (build identity probe, `L14` `L29` `L30` `L32` migrations), the start of `L29`'s `Online` migration (`installed_on`) and the first read that finds it (an upper bound of its commit), the variant's constraint or column |
@@ -368,15 +370,17 @@ Artifacts written to `faults/tier1/out/`:
 - `logs/` — per-row `worker` and `reaper` container diagnostic logs
 
 The multi-node Tier 2 suite (`L24-no-loss`, `L24-deadline-below-rtt`, `L24-regain`,
-`L24-owner-gone`, `L25-no-loss`, `L25-past-bound`, `L28`) requires a Linux Docker host with access to the Docker socket and runs on GitHub
+`L24-owner-gone`, `L25-no-loss`, `L25-past-bound`, `L28-peered`, `L28-unpeered`) requires a Linux Docker host with access to the Docker socket and runs on GitHub
 Actions `ubuntu-24.04` via the unified `fault-plan` / `fault` job in `.github/workflows/group-verify.yml`
 whenever the `fault_rows` dispatch input selects Tier 2 rows (e.g. `fault_rows="tier2"` or
 `"L28"`, with `fault_profile` in `fast` / `default-bounds` / `both`). Artifacts are written to
-`faults/tier2/out/` (`report.json`, `report.md`, `logs/`). `L28` (`pooler-support/cancel`) runs two
-digest-pinned PgBouncer v1.24.1 transaction-mode pairs (`pgbouncer-peer-1/2` with `[peers]`,
-`pgbouncer-nopeer-1/2` without peering) behind `PgBouncerCancelRouter` (routing queries to peer 1
-and `CancelRequest` packets to peer 2), proving SQLSTATE `57014` with zero committed rows and clean
-follow-up under peering vs `OutcomeUnknown` within `P + E` and connection discard without peering.
+`faults/tier2/out/` (`report.json`, `report.md`, `logs/`). `L28-peered` and `L28-unpeered`
+(`pooler-support/cancel`) run two digest-pinned PgBouncer v1.24.1 transaction-mode pairs
+(`pgbouncer-peer-1/2` with `[peers]`, `pgbouncer-nopeer-1/2` without peering) behind
+`PgBouncerCancelRouter` (routing queries to peer 1 and `CancelRequest` packets to peer 2), proving
+warm-connection reuse, SQLSTATE `57014` (`CoreServerError`) with zero committed rows and connection
+discard under peering vs `OutcomeUnknown` (`CoreConnectionError`) within `P + E` and connection
+discard without peering.
 
 ## Unified Dispatcher (`faults/run`)
 
