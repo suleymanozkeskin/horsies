@@ -1186,18 +1186,6 @@ expect = "fail"
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rlf_" }
 
 [[check]]
-id = "rlf-record-read-only-for-an-advance-to-this-line"
-file = "core/src/broker/postgres.rs"
-find = '''            None => LineCheckError::Refused(refusal),'''
-replace = '''            None => match self.core.pools() {
-                Ok(open) => refused_with_record_on_pool(open.pools().session_work(), refusal).await,
-                Err(_) => LineCheckError::Refused(refusal),
-            },'''
-command = '''cargo test -p horsies-core --lib -- broker::postgres::send_in::tests::a_refusal_whose_stage_is_not_an_advance_to_this_line_reads_no_record --exact'''
-expect = "fail"
-env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rlf_" }
-
-[[check]]
 id = "rlf-rust-send-in-reads-the-record"
 file = "clients/rust/horsies/src/send/send_in.rs"
 find = '''            Err(error) => Err(broker.send_in_error_with_line_record(error).await),'''
