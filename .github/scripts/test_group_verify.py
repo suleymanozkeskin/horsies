@@ -9,6 +9,7 @@ build runs.
 from __future__ import annotations
 
 import json
+import re
 from datetime import timedelta
 from pathlib import Path
 
@@ -462,3 +463,40 @@ def test_summary_aggregates_fault_reports_and_missing_jobs(tmp_path: Path) -> No
     assert '| `tier2-l24-l25` | `L24-no-loss` | `default-bounds` | **GREEN** | yes | 96.8s | ok | ok/clean |' in text
     assert '| `tier1-l18-peer` | `-` | `-` | **NO_RESULT** | no | - | FAIL |' in text
     assert 'Non-GREEN fault rows: `L24-regain (INCONCLUSIVE)`, `tier1-l18-peer (NO_RESULT)`' in text
+
+
+def test_group_verify_workflow_runs_fault_unit_and_resolve_only_on_every_group_run() -> None:
+    workflow_path = Path(__file__).resolve().parents[1] / 'workflows' / 'group-verify.yml'
+    text = workflow_path.read_text(encoding='utf-8')
+
+    fault_unit_match = re.search(
+        r'^  fault-unit:\n(?P<body>(?:^(?:    .*|)\n)+)',
+        text,
+        flags=re.MULTILINE,
+    )
+    assert fault_unit_match is not None, 'fault-unit job missing from group-verify.yml'
+    fault_unit_body = fault_unit_match.group('body')
+
+    # Runs on every group run (not gated on fault_rows or fault-plan success).
+    assert "needs.resolve.result == 'success'" in fault_unit_body
+    assert "needs.fault-plan.result != 'failure'" in fault_unit_body
+    assert "needs.python-wheel.result == 'success'" in fault_unit_body
+    assert "needs.fault-plan.result == 'success'" not in fault_unit_body
+    assert "inputs.fault_rows != ''" not in fault_unit_body
+
+    # Runs both fault-harness unit tests and `faults/run --resolve-only` via group-verify-step.sh.
+    assert 'faults/tests_unit' in fault_unit_body
+    assert 'faults/tier1/tests_unit' in fault_unit_body
+    assert 'faults/tier2/tests_unit' in fault_unit_body
+    assert 'group-verify-step.sh fault-unit-tests' in fault_unit_body
+    assert 'group-verify-step.sh fault-resolve uv run --no-sync python faults/run --resolve-only' in fault_unit_body
+    assert 'name: group-verify-${{ github.job }}' in fault_unit_body
+
+    # Live Docker fault matrix remains opt-in via fault_rows.
+    fault_plan_match = re.search(
+        r'^  fault-plan:\n(?P<body>(?:^(?:    .*|)\n)+)',
+        text,
+        flags=re.MULTILINE,
+    )
+    assert fault_plan_match is not None
+    assert "if: ${{ inputs.fault_rows != '' }}" in fault_plan_match.group('body')

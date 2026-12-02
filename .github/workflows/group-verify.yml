@@ -1277,19 +1277,20 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Fault harness & runner unit tests (runs once per fault dispatch, in parallel
-  # with the live Docker fault matrix jobs).
+  # Fault-harness unit tests and proof-manifest resolution (`faults/run --resolve-only`).
+  # Runs on every group-verify dispatch (both standard group runs and faults-only runs)
+  # against the built dev wheel so client API removals or manifest drift fail before merge.
   fault-unit:
     needs: [resolve, fault-plan, python-wheel]
     if: >-
       ${{
         !cancelled()
-        && needs.fault-plan.result == 'success'
-        && needs.fault-plan.outputs.count != '0'
+        && needs.resolve.result == 'success'
+        && needs.fault-plan.result != 'failure'
         && needs.python-wheel.result == 'success'
       }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:
@@ -1298,37 +1299,88 @@ jobs:
           ref: ${{ needs.resolve.outputs.sha }}
           persist-credentials: false
 
+      - name: Put the step script on PATH
+        run: echo "$GITHUB_WORKSPACE/.github/scripts" >> "$GITHUB_PATH"
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Restore Cargo builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: rust
+          save-if: false
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+
       - name: Download the dev wheel
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: horsies-dev-wheel
-          path: faults/tier1/dist
+          path: dist
 
-      - name: Build the fault harness Python image
-        run: docker build -f faults/tier1/Dockerfile -t horsies-fault-unit:local faults
+      # Same wheel install sequence as the `python` job so pytest and
+      # `faults/run --resolve-only` import the tested commit's Python API.
+      - name: Install dependencies and the dev wheel
+        run: |
+          uv sync --dev --no-install-project
+          uv pip install --python clients/python/.venv --no-deps dist/horsies-*.whl
+          unzip -o -j dist/horsies-*.whl 'horsies/_core*.so' -d clients/python/horsies
 
-      - name: Run fault harness, runner, and group-verify unit tests
+      - name: Setup complete
+        id: ready
+        run: echo "setup complete"
+
+      - name: Run fault-harness and runner unit tests
+        id: fault-unit-tests
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
-          HAS_TIER1: ${{ needs.fault-plan.outputs.has_tier1 }}
-          HAS_TIER2: ${{ needs.fault-plan.outputs.has_tier2 }}
+          PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/.github/scripts
         run: |
           set -euo pipefail
-          paths=(/workspace/faults/tests_unit/test_fault_runner.py)
+          paths=()
+          if [ -d faults/tests_unit ]; then
+            paths+=(faults/tests_unit)
+          fi
+          if [ -d faults/tier1/tests_unit ]; then
+            paths+=(faults/tier1/tests_unit)
+          fi
+          if [ -d faults/tier2/tests_unit ]; then
+            paths+=(faults/tier2/tests_unit)
+          fi
           if [ -f .github/scripts/test_group_verify.py ]; then
-            paths+=(/workspace/.github/scripts/test_group_verify.py)
+            paths+=(.github/scripts/test_group_verify.py)
           fi
-          if [ "${HAS_TIER1}" = "true" ] && [ -d faults/tier1/tests_unit ]; then
-            paths+=(/workspace/faults/tier1/tests_unit)
+          if [ "${#paths[@]}" -eq 0 ]; then
+            echo "No fault unit test directories present in this ref."
+            exit 0
           fi
-          if [ "${HAS_TIER2}" = "true" ] && [ -d faults/tier2/tests_unit ]; then
-            paths+=(/workspace/faults/tier2/tests_unit)
+          group-verify-step.sh fault-unit-tests uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . -v --tb=short "${paths[@]}"
+
+      - name: Resolve every proof manifest entry
+        id: fault-resolve
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          if [ ! -f faults/run ]; then
+            echo "faults/run not present in this ref."
+            exit 0
           fi
-          docker run --rm \
-            -v "$GITHUB_WORKSPACE:/workspace:ro" \
-            -w /workspace \
-            -e PYTHONPATH=/workspace:/workspace/.github/scripts \
-            horsies-fault-unit:local \
-            python -m pytest -o cache_dir=/tmp/pytest_cache -v --tb=short -k "not test_cli_refuses_execution_without_opt_in" "${paths[@]}"
+          group-verify-step.sh fault-resolve uv run --no-sync python faults/run --resolve-only
+
+      - name: Upload the logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: group-verify-${{ github.job }}
+          path: ${{ runner.temp }}/group-verify
+          if-no-files-found: ignore
+          retention-days: 14
 
   # Parallel fault-injection matrix across both Tier 1 and Tier 2 rows.
   # Runs only when `fault_rows` is non-empty so standard group-verify runs

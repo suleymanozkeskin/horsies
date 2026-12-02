@@ -42,7 +42,8 @@ gh run download <run-id> --name group-verify-summary
 | `crossclient` | the harness unit tests, the dual-run snapshot tests, and the parity runs of Python, Rust and TypeScript; PostgreSQL 16 |
 | `docs-website` | the contrast gate, the link-check tests and `bun run build` (includes `metric-reference.mjs --check`) |
 | `revert-plan`, `revert` | the revert checks (below) |
-| `fault-plan`, `rust-fault-worker`, `fault-unit`, `fault` | optional parallel fault-injection matrix across Tier 1 and Tier 2 (`fault_rows`, skipped with zero overhead when empty) |
+| `fault-unit` | fault-harness and runner unit tests (`faults/tests_unit/`, `faults/tier1/tests_unit/`, optional `faults/tier2/tests_unit/`, `.github/scripts/test_group_verify.py`) and `faults/run --resolve-only` against the built dev wheel (runs on every group run) |
+| `fault-plan`, `rust-fault-worker`, `fault` | optional parallel fault-injection matrix across Tier 1 and Tier 2 (`fault_rows`, skipped with zero overhead when empty) |
 | `summary` | one table of every job, its failed steps, every revert check, and every fault row |
 
 A check step that fails does not stop the other check steps of its job.
@@ -62,7 +63,7 @@ gh workflow run group-verify.yml --ref program/durable-execution \
   -f only_faults=true
 ```
 
-- `fault_rows`: empty by default (skips all fault jobs with zero overhead). Accepts `all`, `tier1`, `tier2`, or comma/`or`-separated row IDs / prefixes / test names (for example `l01,l05`, `l24 or l25`, `L1-lock,L18-immediate`). `fault-plan` resolves each token against `faults/tier1/tests/` and `faults/tier2/tests/`, emits one parallel matrix job per matched test file, and builds `rust-fault-worker` / `typescript-addon` only when selected rows require Rust or TypeScript containers.
+- `fault_rows`: empty by default (skips `fault-plan`, `rust-fault-worker`, and live Docker `fault` jobs with zero overhead; `fault-unit` still runs on every group run). Accepts `all`, `tier1`, `tier2`, or comma/`or`-separated row IDs / prefixes / test names (for example `l01,l05`, `l24 or l25`, `L1-lock,L18-immediate`). `fault-plan` resolves each token against `faults/tier1/tests/` and `faults/tier2/tests/`, emits one parallel matrix job per matched test file, and builds `rust-fault-worker` / `typescript-addon` only when selected rows require Rust or TypeScript containers.
 - `fault_profile`: `fast` (default) or `default-bounds`.
 - `fault_assert_all_green`: fail a fault job if any recorded row verdict is not `GREEN`.
 - `only_faults`: skip all standard suites and revert checks (requires a non-empty `fault_rows`).
