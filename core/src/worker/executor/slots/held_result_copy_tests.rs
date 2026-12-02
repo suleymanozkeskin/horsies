@@ -35,8 +35,8 @@ use crate::worker::end_write_span::{
 };
 use crate::worker::executor::protocol::ResultEnvelopeText;
 use crate::worker::finalize_batch::{
-    BatchOutcomes, BatchWriteError, FinalizeBatcher, FlusherBound, SpanEnd, SuccessBatch,
-    SuccessBatchWrite,
+    BatchFailure, BatchOutcomes, BatchWriteError, FinalizeBatcher, FlusherBound, SpanEnd,
+    SuccessBatch, SuccessBatchWrite,
 };
 use crate::worker::held_ends::test_held_ends_with;
 use crate::worker::reconnect_flush::{JitterFraction, LockRegains};
@@ -122,17 +122,21 @@ struct ScriptedSends {
 }
 
 impl SuccessBatchWrite for ScriptedSends {
+    fn worker_id_bytes(&self) -> ByteSize {
+        ByteSize::from_bytes(u64::try_from(WORKER.len()).expect("a worker id length fits u64"))
+    }
+
     async fn write(
         &self,
         batch: &SuccessBatch,
         _span_end: SpanEnd,
-    ) -> Result<BatchOutcomes, BatchWriteError> {
+    ) -> Result<BatchOutcomes, BatchFailure> {
         let reading = held_bytes_of_this_thread();
         let measured_send = match batch.rows() {
             [row] if row.task_id == self.measured => Some(self.readings.note(reading)),
             _ => None,
         };
-        match measured_send {
+        let written = match measured_send {
             Some(1) => Err(BatchWriteError::NotSent {
                 transience: Transience::Transient,
                 detail: "the database is down".to_owned(),
@@ -144,7 +148,8 @@ impl SuccessBatchWrite for ScriptedSends {
             }),
             Some(_) => answer_every_row(batch, TerminalOutcome::FoundCommitted),
             None => answer_every_row(batch, TerminalOutcome::Applied),
-        }
+        };
+        written.map_err(BatchFailure::Failed)
     }
 }
 

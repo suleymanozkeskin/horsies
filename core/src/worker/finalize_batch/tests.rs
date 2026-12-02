@@ -2262,9 +2262,9 @@ async fn batchable_rows_behind_an_alone_row_still_batch() {
         queued(1, row("b1")),
         queued(2, row("b2")),
     ]);
-    let taken = take_rows(&mut queue, now, STATEMENT_BOUND);
+    let taken = take_rows(&mut queue, now, STATEMENT_BOUND, TEST_WORKER_ID_BYTES);
     assert_eq!(task_ids_of(&taken), tasks(&["alone"]));
-    let taken = take_rows(&mut queue, now, STATEMENT_BOUND);
+    let taken = take_rows(&mut queue, now, STATEMENT_BOUND, TEST_WORKER_ID_BYTES);
     assert_eq!(task_ids_of(&taken), tasks(&["b1", "b2"]));
     assert!(queue.is_empty());
 
@@ -2273,7 +2273,7 @@ async fn batchable_rows_behind_an_alone_row_still_batch() {
         alone(1, "alone"),
         queued(2, row("b2")),
     ]);
-    let taken = take_rows(&mut queue, now, STATEMENT_BOUND);
+    let taken = take_rows(&mut queue, now, STATEMENT_BOUND, TEST_WORKER_ID_BYTES);
     assert_eq!(task_ids_of(&taken), tasks(&["b1", "b2"]));
     assert_eq!(queued_task_ids(&queue), tasks(&["alone"]));
 }

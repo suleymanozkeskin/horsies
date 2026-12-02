@@ -297,6 +297,10 @@ struct CancelledThenApplied {
 }
 
 impl SuccessBatchWrite for CancelledThenApplied {
+    fn worker_id_bytes(&self) -> ByteSize {
+        ByteSize::from_bytes(36)
+    }
+
     async fn write(
         &self,
         batch: &crate::worker::finalize_batch::SuccessBatch,
