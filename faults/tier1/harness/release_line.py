@@ -49,8 +49,15 @@ MAINTENANCE_DATABASE: Final = 'postgres'
 PROCESS_STOP_TIMEOUT_S: Final = 30.0
 PROCESS_KILL_WAIT_S: Final = 10.0
 UPGRADE_REPORT_PREFIX: Final = 'horsies upgrade: '
-UPGRADE_REPORT_RE: Final = re.compile(r'^horsies upgrade: (?P<outcome>[A-Z][A-Z_]*): ')
+# The report line of ``horsies upgrade`` (``website/src/content/docs/cli.md``):
+# ``horsies upgrade: <OUTCOME>: <text>``.
+UPGRADE_REPORT_RE: Final = re.compile(r'^horsies upgrade: (?P<outcome>[A-Z][A-Z_]*): (?P<text>.*)$')
+# The line of a refused worker start (``website/src/content/docs/migrations/migration-to-0-8-0.md``):
+# ``Worker start failed (<CAUSE>): <message>``.
+WORKER_START_FAILED_RE: Final = re.compile(r'Worker start failed \((?P<cause>[A-Z][A-Z_]*)\)')
 OUTPUT_TAIL_CHARS: Final = 4_000
+# The exit code of the verifier when its own logic failed (a defect of the harness, never a verdict).
+VERIFIER_DEFECT_EXIT_CODE: Final = 3
 
 
 class LineBuild(str, Enum):
@@ -285,15 +292,42 @@ def read_task_row_counts(db_url: str, *, task_ids: Sequence[str]) -> list[tuple[
     return counts
 
 
-def read_liveness_at(db_url: str) -> tuple[float, tuple[LivenessRow, ...]]:
-    """The PostgreSQL clock just before one read of the liveness rows, and the
-    rows: a lock seen held was held at a time no earlier than that clock.
+def read_migration_presence(db_url: str, *, version: int) -> tuple[float, bool]:
+    """The PostgreSQL clock of one read and whether ``horsies_migrations``
+    holds ``version`` at it. The clock is read after the statement snapshot,
+    so a row found was committed no later than the clock.
 
     Raises:
         psycopg.Error: connect or read failed.
     """
-    clock = pg_clock_epoch(db_url)
-    return clock, read_liveness(db_url)
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        row = conn.execute(
+            """
+            SELECT EXISTS (SELECT 1 FROM horsies_migrations WHERE version = %s),
+                   EXTRACT(EPOCH FROM clock_timestamp())
+            """,
+            (version,),
+        ).fetchone()
+        if row is None:
+            raise RuntimeError('the read of horsies_migrations returned no row')
+        return float(row[1]), bool(row[0])
+
+
+def read_table_column_names(db_url: str, *, table: str) -> frozenset[str]:
+    """The column names of ``table`` (``pg_attribute``, dropped columns excluded).
+
+    Raises:
+        psycopg.Error: connect or read failed.
+    """
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        rows = conn.execute(
+            """
+            SELECT a.attname FROM pg_attribute a
+            WHERE a.attrelid = to_regclass(%s) AND a.attnum > 0 AND NOT a.attisdropped
+            """,
+            (table,),
+        ).fetchall()
+        return frozenset(str(r[0]) for r in rows)
 
 
 def read_table_constraint_names(db_url: str, *, table: str) -> frozenset[str]:
@@ -315,13 +349,28 @@ def read_table_constraint_names(db_url: str, *, table: str) -> frozenset[str]:
 
 @dataclass(frozen=True, slots=True)
 class LivenessRow:
-    """One ``horsies_worker_liveness`` row and whether its advisory lock is granted."""
+    """One ``horsies_worker_liveness`` row and whether its advisory lock is
+    granted. ``draining`` is the drain flag of the row (``None`` on a schema
+    without the column)."""
 
     worker_id: str
     release_line: int | None
     regain_bound_ms: int | None
+    draining: bool | None
     lock_held: bool
     holder_application_name: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class LivenessSample:
+    """One read of the liveness rows between two PostgreSQL clock reads on its
+    connection: a lock seen held was held at a time no earlier than
+    ``read_from``; a lock seen free was free at a time no later than
+    ``read_to``."""
+
+    read_from: float
+    read_to: float
+    rows: tuple[LivenessRow, ...]
 
 
 def read_liveness(db_url: str) -> tuple[LivenessRow, ...]:
@@ -334,14 +383,39 @@ def read_liveness(db_url: str) -> tuple[LivenessRow, ...]:
         psycopg.Error: connect or read failed.
     """
     with psycopg.connect(db_url, autocommit=True) as conn:
-        exists = conn.execute("SELECT to_regclass('horsies_worker_liveness') IS NOT NULL").fetchone()
-        if exists is None or not bool(exists[0]):
-            return ()
-        rows = conn.execute(
+        return _read_liveness_on(conn)
+
+
+def read_liveness_sample(db_url: str) -> LivenessSample:
+    """One read of the liveness rows between two clock reads on one connection.
+
+    Raises:
+        psycopg.Error: connect or read failed.
+    """
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        read_from = _clock_on(conn)
+        rows = _read_liveness_on(conn)
+        read_to = _clock_on(conn)
+        return LivenessSample(read_from=read_from, read_to=read_to, rows=rows)
+
+
+def _clock_on(conn: psycopg.Connection[Any]) -> float:
+    row = conn.execute('SELECT EXTRACT(EPOCH FROM clock_timestamp())').fetchone()
+    if row is None:
+        raise RuntimeError('clock_timestamp() returned no row')
+    return float(row[0])
+
+
+def _read_liveness_on(conn: psycopg.Connection[Any]) -> tuple[LivenessRow, ...]:
+    exists = conn.execute("SELECT to_regclass('horsies_worker_liveness') IS NOT NULL").fetchone()
+    if exists is None or not bool(exists[0]):
+        return ()
+    rows = conn.execute(
             """
             SELECT wl.worker_id,
                    (to_jsonb(wl) ->> 'release_line')::integer,
                    (to_jsonb(wl) ->> 'regain_bound_ms')::bigint,
+                   (to_jsonb(wl) ->> 'draining')::boolean,
                    held.application_name
             FROM horsies_worker_liveness wl
             LEFT JOIN LATERAL (
@@ -358,17 +432,18 @@ def read_liveness(db_url: str) -> tuple[LivenessRow, ...]:
             ) held ON TRUE
             ORDER BY wl.worker_id
             """,
-        ).fetchall()
-        return tuple(
-            LivenessRow(
-                worker_id=str(r[0]),
-                release_line=None if r[1] is None else int(r[1]),
-                regain_bound_ms=None if r[2] is None else int(r[2]),
-                lock_held=r[3] is not None,
-                holder_application_name=None if r[3] is None else str(r[3]),
-            )
-            for r in rows
+    ).fetchall()
+    return tuple(
+        LivenessRow(
+            worker_id=str(r[0]),
+            release_line=None if r[1] is None else int(r[1]),
+            regain_bound_ms=None if r[2] is None else int(r[2]),
+            draining=None if r[3] is None else bool(r[3]),
+            lock_held=r[4] is not None,
+            holder_application_name=None if r[4] is None else str(r[4]),
         )
+        for r in rows
+    )
 
 
 def advisory_lock_holder_pids(db_url: str, *, application_name: str) -> frozenset[int]:
@@ -423,8 +498,8 @@ def terminate_backend(db_url: str, *, pid: int) -> tuple[bool, float]:
         return bool(row[1]), float(row[0])
 
 
-def table_lock_waiters(db_url: str, *, table: str, application_name: str) -> int:
-    """How many backends of ``application_name`` wait (not granted) for a lock on ``table``.
+def table_lock_waiters(db_url: str, *, table: str, application_names: Sequence[str]) -> int:
+    """How many backends of ``application_names`` wait (not granted) for a lock on ``table``.
 
     Raises:
         psycopg.Error: connect or read failed.
@@ -434,11 +509,70 @@ def table_lock_waiters(db_url: str, *, table: str, application_name: str) -> int
             """
             SELECT COUNT(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
             WHERE l.locktype = 'relation' AND l.granted IS FALSE
-              AND l.relation = to_regclass(%s) AND a.application_name = %s
+              AND l.relation = to_regclass(%s) AND a.application_name = ANY(%s)
             """,
-            (table, application_name),
+            (table, list(application_names)),
         ).fetchone()
         return 0 if row is None else int(row[0])
+
+
+def advisory_lock_waiters(db_url: str, *, key: int) -> tuple[str, ...]:
+    """The application names of the backends of this database that wait (not
+    granted) for the session advisory lock ``key`` (one bigint key: ``classid``
+    holds its high 32 bits, ``objid`` its low 32 bits, ``objsubid`` 1).
+
+    Raises:
+        psycopg.Error: connect or read failed.
+    """
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        rows = conn.execute(
+            """
+            SELECT a.application_name FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+            WHERE l.locktype = 'advisory' AND l.granted IS FALSE AND l.objsubid = 1
+              AND l.database = (SELECT d.oid FROM pg_database d WHERE d.datname = current_database())
+              AND ((l.classid::bigint << 32) | l.objid::bigint) = %s
+            ORDER BY a.application_name
+            """,
+            (key,),
+        ).fetchall()
+        return tuple(str(r[0]) for r in rows)
+
+
+@dataclass(frozen=True, slots=True)
+class BackendSample:
+    """The application names of the backends that match a set of prefixes,
+    read between two PostgreSQL clock reads on one connection."""
+
+    read_from: float
+    read_to: float
+    application_names: tuple[str, ...]
+
+
+def read_backends_with_prefixes(db_url: str, *, prefixes: Sequence[str]) -> BackendSample:
+    """The backends of this database whose application name starts with one of
+    ``prefixes`` (the reading session excluded).
+
+    Raises:
+        psycopg.Error: connect or read failed.
+    """
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        read_from = _clock_on(conn)
+        rows = conn.execute(
+            """
+            SELECT a.application_name FROM pg_stat_activity a
+            WHERE a.datname = current_database() AND a.pid <> pg_backend_pid()
+              AND EXISTS (SELECT 1 FROM unnest(%s::text[]) AS p(prefix)
+                          WHERE starts_with(a.application_name, p.prefix))
+            ORDER BY a.application_name
+            """,
+            (list(prefixes),),
+        ).fetchall()
+        read_to = _clock_on(conn)
+        return BackendSample(
+            read_from=read_from,
+            read_to=read_to,
+            application_names=tuple(str(r[0]) for r in rows),
+        )
 
 
 def pg_clock_epoch(db_url: str) -> float:
@@ -457,15 +591,41 @@ def pg_clock_epoch(db_url: str) -> float:
 # ---- The upgrade report ----
 
 
-def parse_upgrade_outcome(output: str) -> str | None:
-    """The outcome name of the last ``horsies upgrade: <OUTCOME>: ...`` report
-    line of ``output`` (the CLI prints it last on stdout or stderr); ``None``
-    when no line has the form. Pure."""
-    found: str | None = None
+@dataclass(frozen=True, slots=True)
+class UpgradeReport:
+    """The report line of ``horsies upgrade``: its outcome name and its text."""
+
+    outcome: str
+    text: str
+
+
+def parse_upgrade_report(output: str) -> UpgradeReport | None:
+    """The last ``horsies upgrade: <OUTCOME>: <text>`` report line of
+    ``output`` (the CLI prints it last on stdout or stderr); ``None`` when no
+    line has the form. Pure."""
+    found: UpgradeReport | None = None
     for line in output.splitlines():
         match = UPGRADE_REPORT_RE.match(line.strip())
         if match is not None:
-            found = match.group('outcome')
+            found = UpgradeReport(outcome=match.group('outcome'), text=match.group('text'))
+    return found
+
+
+def parse_upgrade_outcome(output: str) -> str | None:
+    """The outcome name of the last report line of ``output``. Pure."""
+    report = parse_upgrade_report(output)
+    return None if report is None else report.outcome
+
+
+def parse_worker_start_cause(output: str) -> str | None:
+    """The cause of the last ``Worker start failed (<CAUSE>)`` line of
+    ``output`` (the documented line of a refused worker start); ``None`` when
+    no line has the form. Pure."""
+    found: str | None = None
+    for line in output.splitlines():
+        match = WORKER_START_FAILED_RE.search(line)
+        if match is not None:
+            found = match.group('cause')
     return found
 
 
@@ -716,7 +876,10 @@ class VerifyRequest:
 
 @dataclass(frozen=True, slots=True)
 class VerifiedTask:
-    """One task as the public monitoring read gives it."""
+    """One task as the public monitoring read gives it: ``claimed_at`` is the
+    claim of its last attempt (``AttemptPhasesCapturedInfo.claimed_at``),
+    ``worker_id`` the claiming worker (``TaskSummary.worker_id``); PostgreSQL
+    clock times."""
 
     task_id: str
     found: bool
@@ -726,6 +889,8 @@ class VerifiedTask:
     first_started_at: float | None
     terminal_at: float | None
     result_value: str | None
+    claimed_at: float | None
+    worker_id: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -751,6 +916,8 @@ class VerifyReport:
                         'first_started_at': t.first_started_at,
                         'terminal_at': t.terminal_at,
                         'result_value': t.result_value,
+                        'claimed_at': t.claimed_at,
+                        'worker_id': t.worker_id,
                     }
                     for t in self.tasks
                 ],
@@ -774,6 +941,8 @@ class VerifyReport:
                     first_started_at=None if t['first_started_at'] is None else float(t['first_started_at']),
                     terminal_at=None if t['terminal_at'] is None else float(t['terminal_at']),
                     result_value=None if t['result_value'] is None else str(t['result_value']),
+                    claimed_at=None if t['claimed_at'] is None else float(t['claimed_at']),
+                    worker_id=None if t['worker_id'] is None else str(t['worker_id']),
                 )
                 for t in raw['tasks']
             ),
@@ -783,6 +952,12 @@ class VerifyReport:
 
 
 VERIFY_TIMEOUT_MARGIN_S: Final = 120.0
+
+
+class VerifierDefect(Exception):
+    """The verifier's own logic failed (exit ``VERIFIER_DEFECT_EXIT_CODE``): a
+    defect of the harness. Not an operational error, so no row turns it into a
+    verdict; it fails the test loud."""
 
 
 async def run_verifier(
@@ -796,8 +971,8 @@ async def run_verifier(
     return its report.
 
     Raises:
-        RuntimeError: the verifier did not end, ended with no report, or its
-            report does not decode.
+        RuntimeError: the verifier did not end, or ended with no report.
+        VerifierDefect: the verifier's own logic failed.
     """
     log_dir.mkdir(parents=True, exist_ok=True)
     request_path = log_dir / f'{label}.request.json'
@@ -816,6 +991,8 @@ async def run_verifier(
     if code is None:
         await proc.stop()
         raise RuntimeError(f'{label}: verifier did not end: {proc.output_tail()}')
+    if code == VERIFIER_DEFECT_EXIT_CODE:
+        raise VerifierDefect(f'{label}: the verifier failed in its own logic: {proc.output_tail()}')
     if not report_path.is_file():
         raise RuntimeError(f'{label}: verifier exited {code} with no report: {proc.output_tail()}')
     return VerifyReport.from_json(report_path.read_text(encoding='utf-8'))

@@ -7,6 +7,7 @@ import hashlib
 from dataclasses import replace
 from pathlib import Path
 
+import psycopg
 import pytest
 
 from faults.tier1.harness.invariants import (
@@ -15,22 +16,30 @@ from faults.tier1.harness.invariants import (
     check_worker_exits,
 )
 from faults.tier1.harness.release_line import (
+    VERIFIER_DEFECT_EXIT_CODE,
     LineBuild,
     LineRowAbsent,
     LineTableAbsent,
     StoredLine,
+    UpgradeReport,
     VerifiedTask,
     VerifyReport,
     VerifyRequest,
     build_venv,
     database_url,
     parse_upgrade_outcome,
+    parse_upgrade_report,
+    parse_worker_start_cause,
     row_database_name,
 )
 from faults.tier1.harness.release_line_verdicts import (
     DrainLossExit,
     HandshakeObservation,
+    InstallAdmitted,
+    InstallNotRun,
+    InstallRefused,
     L29Observation,
+    L29OlderBuildObservation,
     L31Observation,
     L32MigratingObservation,
     L32WaitObservation,
@@ -46,13 +55,16 @@ from faults.tier1.harness.release_line_verdicts import (
     TaskEnd,
     classify_send_window,
     completed_once,
+    completed_once_by,
     crashed_once,
     decide_handshake_verdict,
+    decide_l29_older_build_verdict,
     decide_l29_verdict,
     decide_l31_verdict,
     decide_l32_migrating_verdict,
     decide_l32_wait_verdict,
-    decide_l33_verdict,
+    decide_l33_exit_79_verdict,
+    decide_l33_owner_gone_wait_verdict,
     decide_l34_verdict,
     decide_l35_subcase,
     drain_loss_exit,
@@ -74,6 +86,8 @@ def _task(task_id: str = 't1', **changes: object) -> TaskEnd:
         first_started_at=100.0,
         result_value='rl_ok:a',
         expected_value='rl_ok:a',
+        claimed_at=99.5,
+        worker_id='w-new',
     )
     return replace(base, **changes)  # type: ignore[arg-type]
 
@@ -102,6 +116,8 @@ def test_task_end_predicates() -> None:
     assert not completed_once(_task(attempts=2))
     assert not completed_once(_task(result_value='other'))
     assert not completed_once(_task(found=False))
+    assert completed_once_by(_task(), 'w-new')
+    assert not completed_once_by(_task(), 'w-old')
     assert crashed_once(_task(status='FAILED', error_code='WORKER_CRASHED', result_value=None))
     assert not crashed_once(_task(status='FAILED', error_code='TIMEOUT'))
 
@@ -117,15 +133,34 @@ def test_sends_summary_counts_every_outcome() -> None:
 # ---- Helpers ----
 
 
-def test_upgrade_outcome_is_the_last_report_line() -> None:
+def test_upgrade_report_is_the_last_report_line() -> None:
     text = (
         'INFO waiting\n'
         'horsies upgrade: ADVANCE_IN_PROGRESS: another run holds it\n'
-        'horsies upgrade: SETTLED: release line 3, settled from 2\n'
+        'horsies upgrade: WORKERS_WITHOUT_RELEASE_LINE: workers w-1 (host-a) run a build\n'
+        'INFO worker w-2 is named in a log line only\n'
     )
-    assert parse_upgrade_outcome(text) == 'SETTLED'
-    assert parse_upgrade_outcome('no report here') is None
+    assert parse_upgrade_report(text) == UpgradeReport(
+        outcome='WORKERS_WITHOUT_RELEASE_LINE',
+        text='workers w-1 (host-a) run a build',
+    )
+    assert parse_upgrade_outcome(text) == 'WORKERS_WITHOUT_RELEASE_LINE'
+    assert parse_upgrade_report('no report here') is None
     assert parse_upgrade_outcome('horsies upgrade: lowercase: x') is None
+
+
+def test_worker_start_cause_is_the_last_documented_line() -> None:
+    text = (
+        '[03:23:49] [worker]      [INFO]    worker child processes ready: 4/4\n'
+        '[03:23:50] [worker]      [ERROR]   Worker start failed (SCHEMA_REFUSED): database schema version '
+        '1026 is newer than this build supports (1025)\n'
+    )
+    assert parse_worker_start_cause(text) == 'SCHEMA_REFUSED'
+    assert parse_worker_start_cause('Worker start failed (RELEASE_LINE_NOT_YET_ADVANCED): x') == (
+        'RELEASE_LINE_NOT_YET_ADVANCED'
+    )
+    assert parse_worker_start_cause('Worker failed (LIVENESS_LOST): x') is None
+    assert parse_worker_start_cause('exit 1') is None
 
 
 def test_database_url_replaces_the_database_and_the_application_name() -> None:
@@ -157,11 +192,41 @@ def test_verify_messages_round_trip() -> None:
     assert VerifyRequest.from_json(request.to_json()) == request
     report = VerifyReport(
         invariant_violations=('v',),
-        tasks=(VerifiedTask('a', True, 'COMPLETED', None, 1, 1.5, 2.5, 'rl_ok:x'),),
+        tasks=(VerifiedTask('a', True, 'COMPLETED', None, 1, 1.5, 2.5, 'rl_ok:x', 1.25, 'w-1'),),
         listed_task_ids=('a',),
         error=None,
     )
     assert VerifyReport.from_json(report.to_json()) == report
+
+
+def test_verifier_writes_operational_errors_and_exits_on_its_own_defects(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from faults.tier1.harness import release_line_verify as verify
+
+    request_path = tmp_path / 'request.json'
+    report_path = tmp_path / 'report.json'
+    request_path.write_text(
+        VerifyRequest(db_url='u', profile_name='fast', task_ids=(), task_name='n', wait_terminal_s=1.0).to_json(),
+        encoding='utf-8',
+    )
+
+    async def _operational(_request: VerifyRequest) -> VerifyReport:
+        raise psycopg.OperationalError('connection refused')
+
+    monkeypatch.setattr(verify, '_verify', _operational)
+    assert verify.main(['verify', str(request_path), str(report_path)]) == 1
+    written = VerifyReport.from_json(report_path.read_text(encoding='utf-8'))
+    assert written.error is not None and written.error.startswith('OperationalError')
+
+    async def _defect(_request: VerifyRequest) -> VerifyReport:
+        raise KeyError('status')
+
+    report_path.unlink()
+    monkeypatch.setattr(verify, '_verify', _defect)
+    assert verify.main(['verify', str(request_path), str(report_path)]) == VERIFIER_DEFECT_EXIT_CODE
+    assert not report_path.exists()
 
 
 def test_superseded_and_boot_refused_exit_expectations() -> None:
@@ -183,19 +248,22 @@ def test_superseded_and_boot_refused_exit_expectations() -> None:
 def test_identity_rules_of_each_build() -> None:
     from faults.tier1.tests.release_line_support import BuildIdentity, identity_mismatch
 
-    base = BuildIdentity(line=2, migrations=(1000, 1025), task_constraints=frozenset())
-    ok_next = BuildIdentity(line=3, migrations=(1000, 1025), task_constraints=frozenset())
+    base = BuildIdentity(line=2, migrations=(1000, 1025), task_constraints=frozenset(), task_columns=frozenset({'id'}))
+    ok_next = replace(base, line=3)
     assert identity_mismatch(LineBuild.NEXT_LINE, under_test=base, found=ok_next) is None
     assert identity_mismatch(LineBuild.NEXT_LINE, under_test=base, found=base) is not None
-    exclusive = BuildIdentity(
-        line=3, migrations=(1000, 1025, 1026), task_constraints=frozenset({'horsies_fault_harness_exclusive'}),
+    exclusive = replace(
+        base, line=3, migrations=(1000, 1025, 1026),
+        task_constraints=frozenset({'horsies_fault_harness_exclusive'}),
     )
     assert identity_mismatch(LineBuild.NEXT_LINE_EXCLUSIVE_MIGRATION, under_test=base, found=exclusive) is None
     assert identity_mismatch(LineBuild.NEXT_LINE_EXCLUSIVE_MIGRATION, under_test=base, found=ok_next) is not None
-    online = BuildIdentity(
-        line=2, migrations=(1000, 1025, 1026), task_constraints=frozenset({'horsies_fault_harness_online'}),
+    online = replace(
+        base, migrations=(1000, 1025, 1026), task_columns=frozenset({'id', 'horsies_fault_harness_note'}),
     )
     assert identity_mismatch(LineBuild.SAME_LINE_ONLINE_MIGRATION, under_test=base, found=online) is None
+    no_column = replace(online, task_columns=frozenset({'id'}))
+    assert identity_mismatch(LineBuild.SAME_LINE_ONLINE_MIGRATION, under_test=base, found=no_column) is not None
     assert identity_mismatch(LineBuild.SAME_LINE_ONLINE_MIGRATION, under_test=base, found=exclusive) is not None
 
 
@@ -224,6 +292,40 @@ def test_line_timeline_records_each_stage_once() -> None:
     assert stored_state(None) == ('NOT_READ', None, None)
 
 
+def test_install_hold_admits_only_the_command_at_migrating() -> None:
+    from faults.tier1.tests.release_line_support import InstallHold, command_session_names
+
+    assert command_session_names('rl_l14_up') == ('rl_l14_up', 'rl_l14_up_session', 'rl_l14_up_direct')
+    migrating = StoredLine('MIGRATING', 2, 3, 1.0, 6.0, 9.0, None, 9.5)
+    requested = StoredLine('ADVANCE_REQUESTED', 2, 3, 1.0, 6.0, None, None, 6.5)
+
+    clean = InstallHold(command_label='rl_l14_up')
+    clean.check((), requested)
+    clean.check(('rl_l14_up_session',), migrating)
+    assert clean.violation is None
+    assert clean.waiters_seen == {'rl_l14_up_session'}
+
+    early = InstallHold(command_label='rl_l14_up')
+    early.check(('rl_l14_up',), requested)
+    assert early.violation == 'the command waited on the install lock before MIGRATING was read'
+
+    other = InstallHold(command_label='rl_l32b_up1')
+    other.check(('rl_l32b_b1_session',), migrating)
+    assert other.violation is not None and 'rl_l32b_b1_session' in other.violation
+    other.check(('rl_l32b_up1',), requested)
+    assert 'rl_l32b_b1_session' in (other.violation or ''), 'the first violation is kept'
+
+
+def test_refusal_allowance_is_one_connect_one_statement_and_the_process_end() -> None:
+    from faults.tier1.app.config import load_profile_timing
+    from faults.tier1.tests.release_line_support import PROCESS_END_ALLOWANCE_S, refusal_allowance_s
+
+    timing = load_profile_timing('fast')
+    assert refusal_allowance_s(timing, caller_work_bound_s=30.0) == (
+        timing.effective_connect_timeout_s + 30.0 + PROCESS_END_ALLOWANCE_S
+    )
+
+
 # ---- Mirrored product constants ----
 
 
@@ -237,7 +339,7 @@ def test_release_line_constants_pinned_to_core() -> None:
         in migrations_rs
     )
     assert f'ADD CONSTRAINT {support.FAULT_EXCLUSIVE_CONSTRAINT} CHECK (id IS NOT NULL);' in migrations_rs
-    assert f'ADD CONSTRAINT {support.FAULT_ONLINE_CONSTRAINT} CHECK (id IS NOT NULL) NOT VALID;' in migrations_rs
+    assert f'"ALTER TABLE horsies_tasks ADD COLUMN {support.FAULT_ONLINE_COLUMN} text;\\n"' in migrations_rs
     boot_rs = (CORE_SRC / 'broker' / 'release_line' / 'boot.rs').read_text(encoding='utf-8')
     assert (
         'pub(crate) const ADVANCE_ABANDONMENT_GRACE: Duration = '
@@ -254,6 +356,7 @@ def test_release_line_constants_pinned_to_core() -> None:
         LineBuild.SAME_LINE_ONLINE_MIGRATION,
     ):
         assert f'b"{build.value}"' in variants_rs
+    assert '#[cfg(horsies_fault_harness)]' in variants_rs
 
 
 def test_install_lock_key_is_the_digest_of_the_name() -> None:
@@ -274,9 +377,11 @@ def _l34(**changes: object) -> L34Observation:
         newer_line=3,
         older_lock_held_at_start=True,
         line_settled_at_older_before=True,
+        control_start_to_lock_s=1.5,
+        refusal_allowance_s=36.0,
         newer_exit_code=1,
-        newer_runtime_s=4.0,
-        refusal_bound_s=51.0,
+        newer_runtime_s=1.7,
+        newer_cause='RELEASE_LINE_NOT_YET_ADVANCED',
         newer_took_lock=False,
         line_unchanged_after=True,
         older_running_after=True,
@@ -294,10 +399,13 @@ def _l34(**changes: object) -> L34Observation:
         ({'post_fault_error': 'x'}, Verdict.INCONCLUSIVE),
         ({'older_lock_held_at_start': False}, Verdict.INCONCLUSIVE),
         ({'line_settled_at_older_before': False}, Verdict.INCONCLUSIVE),
+        ({'control_start_to_lock_s': None}, Verdict.INCONCLUSIVE),
         ({'tasks_after_sent': 0}, Verdict.INCONCLUSIVE),
         ({'newer_exit_code': None}, Verdict.RED),
         ({'newer_exit_code': 82}, Verdict.RED),
-        ({'newer_runtime_s': 60.0}, Verdict.RED),
+        ({'newer_cause': 'SCHEMA_REFUSED'}, Verdict.RED),
+        ({'newer_cause': None}, Verdict.RED),
+        ({'newer_runtime_s': 45.0}, Verdict.RED),
         ({'newer_took_lock': True}, Verdict.RED),
         ({'line_unchanged_after': False}, Verdict.RED),
         ({'older_running_after': False}, Verdict.RED),
@@ -308,6 +416,11 @@ def test_l34_verdict_paths(changes: dict[str, object], verdict: Verdict) -> None
     decision = decide_l34_verdict(_l34(**changes))
     assert decision.verdict is verdict
     assert (decision.fault_proof is not None) == (verdict in {Verdict.GREEN, Verdict.RED})
+
+
+def test_l34_bound_is_the_control_plus_the_allowance() -> None:
+    assert decide_l34_verdict(_l34(newer_runtime_s=37.5)).verdict is Verdict.GREEN
+    assert decide_l34_verdict(_l34(newer_runtime_s=37.6)).verdict is Verdict.RED
 
 
 # ---- L14 / L30 ----
@@ -322,13 +435,18 @@ def _handshake(**changes: object) -> HandshakeObservation:
     base = HandshakeObservation(
         setup_error=None,
         post_fault_error=None,
+        install_hold_violation=None,
+        producer_error=None,
         expects_migration=True,
-        older_worker_count=2,
+        older_worker_ids=('w-old-1', 'w-old-2'),
         older_held_at_request=2,
         requested_at=10.0,
+        migrating_at=20.0,
         drain_end_at=20.0,
         post_drain_observed_at=21.0,
         last_older_lock_held_at=18.0,
+        first_all_free_at=18.5,
+        first_no_older_backend_at=19.0,
         older_exit_codes=(82, 82),
         older_rows_left=0,
         upgrade_exit_code=0,
@@ -340,10 +458,14 @@ def _handshake(**changes: object) -> HandshakeObservation:
         fault_migration_version=1026,
         fault_constraint_present=True,
         sends=sends,
-        tasks=(_task('d1', first_started_at=11.5), _task('d2', first_started_at=40.0)),
+        tasks=(
+            _task('d1', first_started_at=11.5, claimed_at=11.2, worker_id='w-old-1'),
+            _task('d2', first_started_at=40.0, claimed_at=39.8, worker_id='w-new'),
+        ),
         listed_task_ids=('d1', 'd2'),
         newer_worker_started_at=30.0,
-        stop_claim_bound_s=8.0,
+        probe_interval_s=5.0,
+        stop_claim_allowance_s=1.0,
         min_after_migrating_sends=3,
     )
     return replace(base, **changes)  # type: ignore[arg-type]
@@ -359,14 +481,23 @@ def _handshake(**changes: object) -> HandshakeObservation:
         ),
         ({'setup_error': 'x'}, Verdict.SETUP_FAILED),
         ({'post_fault_error': 'x'}, Verdict.INCONCLUSIVE),
+        ({'install_hold_violation': "'x' waited on the install lock"}, Verdict.INCONCLUSIVE),
         ({'post_drain_observed_at': None}, Verdict.INCONCLUSIVE),
         ({'drain_end_at': None}, Verdict.INCONCLUSIVE),
         ({'older_held_at_request': 1}, Verdict.INCONCLUSIVE),
         ({'sends': ()}, Verdict.INCONCLUSIVE),
         ({'min_after_migrating_sends': 9}, Verdict.INCONCLUSIVE),
         ({'newer_worker_started_at': None}, Verdict.INCONCLUSIVE),
-        ({'tasks': (_task('d1', first_started_at=11.5), _task('d2', first_started_at=15.0))}, Verdict.INCONCLUSIVE),
-        ({'last_older_lock_held_at': 20.5}, Verdict.RED),
+        (
+            {
+                'tasks': (
+                    _task('d1', first_started_at=11.5, claimed_at=11.2, worker_id='w-old-1'),
+                    _task('d2', first_started_at=15.0, claimed_at=14.8, worker_id='w-old-2'),
+                ),
+            },
+            Verdict.INCONCLUSIVE,
+        ),
+        ({'producer_error': 'TypeError: boom'}, Verdict.RED),
         ({'older_exit_codes': (82, 1)}, Verdict.RED),
         ({'older_rows_left': 1}, Verdict.RED),
         ({'upgrade_outcome': 'OLDER_LINE_WORKERS_LIVE'}, Verdict.RED),
@@ -374,16 +505,25 @@ def _handshake(**changes: object) -> HandshakeObservation:
         ({'migrations_after': (1000, 1025)}, Verdict.RED),
         ({'fault_constraint_present': False}, Verdict.RED),
         ({'listed_task_ids': ('d1', 'd2', 'r0')}, Verdict.RED),
-        ({'tasks': (_task('d1', first_started_at=11.5), _task('d2', first_started_at=40.0, attempts=2))}, Verdict.RED),
         (
             {
                 'tasks': (
-                    _task('d1', first_started_at=11.5),
-                    _task('d2', first_started_at=40.0),
-                    _task('d3', first_started_at=25.0),
+                    _task('d1', first_started_at=11.5, claimed_at=11.2, worker_id='w-old-1'),
+                    _task('d2', first_started_at=40.0, attempts=2),
                 ),
             },
             Verdict.RED,
+        ),
+        ({'first_no_older_backend_at': None}, Verdict.INCONCLUSIVE),
+        ({'first_no_older_backend_at': 19.99}, Verdict.INCONCLUSIVE),
+        (
+            {
+                'tasks': (
+                    _task('d1', first_started_at=11.5, claimed_at=None, worker_id='w-old-1'),
+                    _task('d2', first_started_at=40.0),
+                ),
+            },
+            Verdict.INCONCLUSIVE,
         ),
     ],
 )
@@ -405,6 +545,88 @@ def test_handshake_refused_drain_send_and_applied_late_send_are_red() -> None:
     assert decide_handshake_verdict(_handshake(sends=applied_late)).verdict is Verdict.RED
 
 
+def test_handshake_lock_proof_needs_a_free_sample_before_migrating() -> None:
+    # No MIGRATING read: the last read with the request at 20.00 bounds MIGRATING from below;
+    # a lock seen held at 20.05 (released at 20.06, the command settles at 20.08) is not held
+    # after MIGRATING, and no sample saw every lock free before it: INCONCLUSIVE, never RED.
+    no_fault = _handshake(
+        migrating_at=None,
+        drain_end_at=20.0,
+        post_drain_observed_at=21.0,
+        last_older_lock_held_at=20.05,
+        first_all_free_at=None,
+        first_no_older_backend_at=19.0,
+    )
+    decision = decide_handshake_verdict(no_fault)
+    assert decision.verdict is Verdict.INCONCLUSIVE
+    assert decision.reason == 'no sample with every older lock free before MIGRATING'
+    # A free sample before the lower bound of MIGRATING (after the last held one) proves it.
+    proven = replace(no_fault, last_older_lock_held_at=19.0, first_all_free_at=19.5)
+    assert decide_handshake_verdict(proven).verdict is Verdict.GREEN
+    # A free sample after the lower bound does not.
+    late_free = replace(no_fault, last_older_lock_held_at=19.9, first_all_free_at=20.0)
+    assert decide_handshake_verdict(late_free).verdict is Verdict.INCONCLUSIVE
+
+
+def test_handshake_lock_held_after_migrating_is_red() -> None:
+    # MIGRATING read: a lock seen held at or after its stored write.
+    assert decide_handshake_verdict(_handshake(last_older_lock_held_at=20.0)).verdict is Verdict.RED
+    # No MIGRATING read: a lock seen held at or after the first read of the new line.
+    no_read = _handshake(migrating_at=None, drain_end_at=20.0, post_drain_observed_at=21.0)
+    assert decide_handshake_verdict(replace(no_read, last_older_lock_held_at=21.0)).verdict is Verdict.RED
+    assert decide_handshake_verdict(no_read).verdict is Verdict.GREEN
+    # A lock seen held after a sample with every older lock free: taken again after the request.
+    again = decide_handshake_verdict(replace(no_read, last_older_lock_held_at=19.5))
+    assert again.verdict is Verdict.RED
+    assert again.reason == 'an older lock was held again after every older lock was free'
+
+
+def test_handshake_product_failures_that_remove_a_stage_are_red() -> None:
+    # The older workers never drain: the command ends OLDER_LINE_WORKERS_LIVE, no MIGRATING,
+    # the harness stop gives exits 0 and two rows stay.
+    never_drained = _handshake(
+        migrating_at=None,
+        drain_end_at=None,
+        post_drain_observed_at=None,
+        upgrade_exit_code=1,
+        upgrade_outcome='OLDER_LINE_WORKERS_LIVE',
+        older_exit_codes=(0, 0),
+        older_rows_left=2,
+        settled_line_after=None,
+        migrations_after=(1000, 1025),
+        tasks=(),
+        listed_task_ids=(),
+        newer_worker_started_at=None,
+    )
+    decision = decide_handshake_verdict(never_drained)
+    assert decision.verdict is Verdict.RED
+    assert decision.reason == 'horsies upgrade did not return SETTLED'
+    assert decision.fault_proof is not None
+    # A send after MIGRATING raises: the producer stops; too few sends after MIGRATING.
+    raised = _handshake(
+        producer_error='ValueError: payload',
+        sends=(_send('drain', 11.0, 12.0, SendOutcome.APPLIED, 'd1'),),
+    )
+    decision = decide_handshake_verdict(raised)
+    assert decision.verdict is Verdict.RED
+    assert decision.reason == 'an older-line send raised: ValueError: payload'
+
+
+def test_handshake_older_claims_past_the_probe_are_red() -> None:
+    # Bound: requested_at 10 + P_probe 5 + allowance 1 = 16.
+    within = _task('d1', first_started_at=16.5, claimed_at=16.0, worker_id='w-old-1')
+    late = _task('d1', first_started_at=16.5, claimed_at=16.1, worker_id='w-old-1')
+    newer = _task('d2', first_started_at=40.0, claimed_at=39.8, worker_id='w-new')
+    assert decide_handshake_verdict(_handshake(tasks=(within, newer))).verdict is Verdict.GREEN
+    decision = decide_handshake_verdict(_handshake(tasks=(late, newer)))
+    assert decision.verdict is Verdict.RED
+    assert decision.reason == 'an older worker claimed a task past P_probe after the request'
+    # A late claim by a worker of the new line is not an older claim.
+    assert decide_handshake_verdict(
+        _handshake(tasks=(replace(late, worker_id='w-new'), newer)),
+    ).verdict is Verdict.GREEN
+
+
 # ---- L35 ----
 
 
@@ -412,6 +634,7 @@ def _shared(**changes: object) -> L35SharedObservation:
     base = L35SharedObservation(
         setup_error=None,
         post_fault_error=None,
+        install_hold_violation=None,
         requested_at=10.0,
         migrating_at=20.0,
         migrating_observed_at=21.0,
@@ -422,9 +645,10 @@ def _shared(**changes: object) -> L35SharedObservation:
 
 
 def _sub(kind: L35Kind, **changes: object) -> L35SubcaseObservation:
-    drain = kind is L35Kind.DRAIN_READ_COMMITTED
+    drain = kind in {L35Kind.DRAIN_READ_COMMITTED, L35Kind.DRAIN_OPEN_ACROSS_MIGRATING}
     base = L35SubcaseObservation(
         kind=kind,
+        error=None,
         ran=True,
         send_started_at=11.0 if drain else 22.0,
         send_ended_at=11.5 if drain else 22.5,
@@ -433,6 +657,8 @@ def _sub(kind: L35Kind, **changes: object) -> L35SubcaseObservation:
         answer_code=None,
         fence_answered=not drain,
         committed_after=True,
+        commit_started_at=19.5 if kind is L35Kind.DRAIN_OPEN_ACROSS_MIGRATING else 11.6,
+        migrating_waited_behind=kind is L35Kind.DRAIN_OPEN_ACROSS_MIGRATING,
         task_completed_once=drain,
     )
     return replace(base, **changes)  # type: ignore[arg-type]
@@ -442,16 +668,25 @@ def _sub(kind: L35Kind, **changes: object) -> L35SubcaseObservation:
     ('kind', 'shared', 'sub', 'verdict'),
     [
         (L35Kind.DRAIN_READ_COMMITTED, {}, {}, Verdict.GREEN),
+        (L35Kind.DRAIN_OPEN_ACROSS_MIGRATING, {}, {}, Verdict.GREEN),
         (L35Kind.MIGRATING_READ_COMMITTED, {}, {}, Verdict.GREEN),
         (L35Kind.MIGRATING_REPEATABLE_READ, {}, {}, Verdict.GREEN),
         (L35Kind.DRAIN_READ_COMMITTED, {'setup_error': 'x'}, {}, Verdict.SETUP_FAILED),
         (L35Kind.DRAIN_READ_COMMITTED, {'post_fault_error': 'x'}, {}, Verdict.INCONCLUSIVE),
+        (L35Kind.DRAIN_READ_COMMITTED, {'install_hold_violation': 'x'}, {}, Verdict.INCONCLUSIVE),
+        (L35Kind.DRAIN_READ_COMMITTED, {}, {'error': 'OperationalError: x'}, Verdict.INCONCLUSIVE),
         (L35Kind.MIGRATING_READ_COMMITTED, {'migrating_observed_at': None}, {}, Verdict.INCONCLUSIVE),
         (L35Kind.MIGRATING_READ_COMMITTED, {}, {'ran': False}, Verdict.INCONCLUSIVE),
         (L35Kind.MIGRATING_READ_COMMITTED, {'upgrade_settled': False}, {}, Verdict.INCONCLUSIVE),
         (L35Kind.DRAIN_READ_COMMITTED, {}, {'send_ended_at': 20.5}, Verdict.INCONCLUSIVE),
         (L35Kind.DRAIN_READ_COMMITTED, {}, {'answer': SendInAnswer.LINE_ADVANCED}, Verdict.RED),
         (L35Kind.DRAIN_READ_COMMITTED, {}, {'task_completed_once': False}, Verdict.RED),
+        (L35Kind.DRAIN_OPEN_ACROSS_MIGRATING, {}, {'send_ended_at': 20.5}, Verdict.INCONCLUSIVE),
+        (L35Kind.DRAIN_OPEN_ACROSS_MIGRATING, {}, {'answer': SendInAnswer.OTHER}, Verdict.RED),
+        (L35Kind.DRAIN_OPEN_ACROSS_MIGRATING, {}, {'committed_after': False}, Verdict.RED),
+        (L35Kind.DRAIN_OPEN_ACROSS_MIGRATING, {}, {'commit_started_at': 20.5}, Verdict.RED),
+        (L35Kind.DRAIN_OPEN_ACROSS_MIGRATING, {}, {'migrating_waited_behind': False}, Verdict.INCONCLUSIVE),
+        (L35Kind.DRAIN_OPEN_ACROSS_MIGRATING, {}, {'task_completed_once': False}, Verdict.RED),
         (L35Kind.MIGRATING_READ_COMMITTED, {}, {'send_started_at': 20.5}, Verdict.INCONCLUSIVE),
         (L35Kind.MIGRATING_REPEATABLE_READ, {}, {'snapshot_at': 20.5}, Verdict.INCONCLUSIVE),
         (L35Kind.MIGRATING_REPEATABLE_READ, {}, {'snapshot_at': None}, Verdict.INCONCLUSIVE),
@@ -468,6 +703,14 @@ def test_l35_verdict_paths(
     verdict: Verdict,
 ) -> None:
     assert decide_l35_subcase(_shared(**shared), _sub(kind, **sub)).verdict is verdict
+
+
+def test_l35_an_error_of_one_subcase_leaves_its_siblings() -> None:
+    shared = _shared()
+    failed = _sub(L35Kind.MIGRATING_READ_COMMITTED, error='OperationalError: reset')
+    assert decide_l35_subcase(shared, failed).verdict is Verdict.INCONCLUSIVE
+    for kind in (L35Kind.DRAIN_READ_COMMITTED, L35Kind.MIGRATING_REPEATABLE_READ):
+        assert decide_l35_subcase(shared, _sub(kind)).verdict is Verdict.GREEN
 
 
 # ---- L32 ----
@@ -525,6 +768,7 @@ def _l32_migrating(**changes: object) -> L32MigratingObservation:
     base = L32MigratingObservation(
         setup_error=None,
         post_fault_error=None,
+        install_hold_violation=None,
         migrating_observed_before_kill=True,
         killed_backends_gone=True,
         line_migrating_after_kill=True,
@@ -546,6 +790,7 @@ def _l32_migrating(**changes: object) -> L32MigratingObservation:
         ({}, Verdict.GREEN),
         ({'setup_error': 'x'}, Verdict.SETUP_FAILED),
         ({'post_fault_error': 'x'}, Verdict.INCONCLUSIVE),
+        ({'install_hold_violation': "'rl_l32b_b1_session' waited"}, Verdict.INCONCLUSIVE),
         ({'migrating_observed_before_kill': False}, Verdict.INCONCLUSIVE),
         ({'killed_backends_gone': False}, Verdict.INCONCLUSIVE),
         ({'line_migrating_after_kill': False}, Verdict.RED),
@@ -573,7 +818,9 @@ def _l33(**changes: object) -> L33Observation:
     base = L33Observation(
         setup_error=None,
         post_fault_error=None,
+        install_hold_violation=None,
         killed_during_drain=True,
+        draining_at_kill=True,
         kill_at=1000.0,
         regained_after_kill=False,
         expected_exit=DrainLossExit.LIVENESS_LOST,
@@ -592,32 +839,55 @@ def _l33(**changes: object) -> L33Observation:
     return replace(base, **changes)  # type: ignore[arg-type]
 
 
+_L33_GATES: list[tuple[dict[str, object], Verdict]] = [
+    ({'setup_error': 'x'}, Verdict.SETUP_FAILED),
+    ({'post_fault_error': 'x'}, Verdict.INCONCLUSIVE),
+    ({'install_hold_violation': 'x'}, Verdict.INCONCLUSIVE),
+    ({'killed_during_drain': False}, Verdict.INCONCLUSIVE),
+    ({'draining_at_kill': False}, Verdict.INCONCLUSIVE),
+    ({'draining_at_kill': None}, Verdict.INCONCLUSIVE),
+    ({'kill_at': None}, Verdict.INCONCLUSIVE),
+    ({'recorded_regain_bound_ms': None}, Verdict.INCONCLUSIVE),
+]
+
+
 @pytest.mark.parametrize(
     ('changes', 'verdict'),
     [
         ({}, Verdict.GREEN),
-        ({'setup_error': 'x'}, Verdict.SETUP_FAILED),
-        ({'post_fault_error': 'x'}, Verdict.INCONCLUSIVE),
-        ({'killed_during_drain': False}, Verdict.INCONCLUSIVE),
-        ({'recorded_regain_bound_ms': None}, Verdict.INCONCLUSIVE),
-        ({'migrating_at': None}, Verdict.INCONCLUSIVE),
-        (
-            {'expected_exit': DrainLossExit.DRAIN_ENDS_FIRST, 'older_exit_code': 82},
-            Verdict.INCONCLUSIVE,
-        ),
-        ({'expected_exit': DrainLossExit.DRAIN_ENDS_FIRST, 'older_exit_code': 1}, Verdict.RED),
+        *_L33_GATES,
+        # The owner-gone wait holds on fast too: the drain timeout ends the drain with 82.
+        ({'expected_exit': DrainLossExit.DRAIN_ENDS_FIRST, 'older_exit_code': 82}, Verdict.GREEN),
         ({'regained_after_kill': True}, Verdict.RED),
+        ({'upgrade_settled': False}, Verdict.RED),
+        ({'migrating_at': None}, Verdict.RED),
         ({'migrating_at': 1100.0}, Verdict.RED),
         ({'migrating_at': 1200.0}, Verdict.RED),
-        ({'upgrade_settled': False}, Verdict.RED),
         ({'held_task': None}, Verdict.RED),
-        ({'older_exit_code': 82}, Verdict.RED),
-        ({'older_exited_at': 1050.0}, Verdict.RED),
-        ({'older_exited_at': 1100.0}, Verdict.RED),
+        ({'older_exit_code': 82}, Verdict.GREEN),
     ],
 )
-def test_l33_verdict_paths(changes: dict[str, object], verdict: Verdict) -> None:
-    assert decide_l33_verdict(_l33(**changes)).verdict is verdict
+def test_l33_owner_gone_wait_verdict_paths(changes: dict[str, object], verdict: Verdict) -> None:
+    assert decide_l33_owner_gone_wait_verdict(_l33(**changes)).verdict is verdict
+
+
+@pytest.mark.parametrize(
+    ('changes', 'verdict'),
+    [
+        ({}, Verdict.GREEN),
+        *_L33_GATES,
+        ({'expected_exit': DrainLossExit.DRAIN_ENDS_FIRST, 'older_exit_code': 82}, Verdict.INCONCLUSIVE),
+        ({'expected_exit': DrainLossExit.DRAIN_ENDS_FIRST, 'older_exit_code': 1}, Verdict.RED),
+        ({'older_exit_code': 82}, Verdict.RED),
+        ({'older_exited_at': None}, Verdict.RED),
+        ({'older_exited_at': 1050.0}, Verdict.RED),
+        ({'older_exited_at': 1100.0}, Verdict.RED),
+        # The exit claim does not depend on the advance.
+        ({'upgrade_settled': False, 'migrating_at': None}, Verdict.GREEN),
+    ],
+)
+def test_l33_exit_79_verdict_paths(changes: dict[str, object], verdict: Verdict) -> None:
+    assert decide_l33_exit_79_verdict(_l33(**changes)).verdict is verdict
 
 
 # ---- L29 ----
@@ -627,18 +897,22 @@ def _l29(**changes: object) -> L29Observation:
     base = L29Observation(
         setup_error=None,
         post_fault_error=None,
-        older_worker_count=2,
+        older_worker_ids=('w-x1', 'w-x2'),
         older_held_before_migration=2,
         older_held_after_migration=2,
-        migration_applied_at=50.0,
+        migration_installed_on=50.0,
+        migration_seen_at=50.4,
         newer_took_lock=True,
         older_exits_before_stop=(None, None),
         newer_exit_before_stop=None,
         stop_exit_codes=(0, 0, 0),
         line_unchanged=True,
-        tasks_started_before_migration=3,
-        tasks_started_after_migration=3,
-        tasks=(_task(),),
+        tasks=(
+            _task('a', first_started_at=40.0, worker_id='w-x1'),
+            _task('b', first_started_at=55.0, worker_id='w-x1'),
+            _task('c', first_started_at=56.0, worker_id='w-x2'),
+            _task('d', first_started_at=57.0, worker_id='w-y1'),
+        ),
     )
     return replace(base, **changes)  # type: ignore[arg-type]
 
@@ -650,19 +924,149 @@ def _l29(**changes: object) -> L29Observation:
         ({'setup_error': 'x'}, Verdict.SETUP_FAILED),
         ({'post_fault_error': 'x'}, Verdict.INCONCLUSIVE),
         ({'older_held_before_migration': 1}, Verdict.INCONCLUSIVE),
-        ({'tasks_started_after_migration': 0}, Verdict.INCONCLUSIVE),
+        ({'older_worker_ids': ()}, Verdict.INCONCLUSIVE),
+        (
+            {
+                'tasks': (
+                    _task('b', first_started_at=55.0, worker_id='w-x1'),
+                    _task('c', first_started_at=56.0, worker_id='w-x2'),
+                ),
+            },
+            Verdict.INCONCLUSIVE,
+        ),
         ({'newer_took_lock': False}, Verdict.RED),
-        ({'migration_applied_at': None}, Verdict.RED),
+        ({'migration_installed_on': None}, Verdict.RED),
+        ({'migration_seen_at': None}, Verdict.RED),
         ({'newer_exit_before_stop': 1}, Verdict.RED),
         ({'older_held_after_migration': 1}, Verdict.RED),
         ({'older_exits_before_stop': (79, None)}, Verdict.RED),
         ({'stop_exit_codes': (0, 1, 0)}, Verdict.RED),
         ({'line_unchanged': False}, Verdict.RED),
-        ({'tasks': (_task(attempts=2),)}, Verdict.RED),
+        (
+            {
+                'tasks': (
+                    _task('a', first_started_at=40.0, worker_id='w-x1'),
+                    _task('b', first_started_at=55.0, worker_id='w-x1', attempts=2),
+                    _task('c', first_started_at=56.0, worker_id='w-x2'),
+                ),
+            },
+            Verdict.RED,
+        ),
     ],
 )
 def test_l29_verdict_paths(changes: dict[str, object], verdict: Verdict) -> None:
     assert decide_l29_verdict(_l29(**changes)).verdict is verdict
+
+
+def test_l29_each_older_worker_must_start_a_task_after_the_commit() -> None:
+    # Every task after the migration ran on the same-line build: an older worker did not continue.
+    only_newer = _l29(
+        tasks=(
+            _task('a', first_started_at=40.0, worker_id='w-x1'),
+            _task('d', first_started_at=57.0, worker_id='w-y1'),
+        ),
+    )
+    decision = decide_l29_verdict(only_newer)
+    assert decision.verdict is Verdict.RED
+    assert decision.reason == "older workers started no task after the migration: ['w-x1', 'w-x2']"
+    # "After" is the first read of the bookkeeping row, not installed_on: a start between them
+    # does not count.
+    between = _l29(
+        tasks=(
+            _task('a', first_started_at=40.0, worker_id='w-x1'),
+            _task('b', first_started_at=50.2, worker_id='w-x1'),
+            _task('c', first_started_at=56.0, worker_id='w-x2'),
+        ),
+    )
+    assert decide_l29_verdict(between).verdict is Verdict.RED
+
+
+def _l29_older(**changes: object) -> L29OlderBuildObservation:
+    base = L29OlderBuildObservation(
+        setup_error=None,
+        post_fault_error=None,
+        control_held_before_migration=True,
+        migration_seen_at=50.4,
+        x3_started_at=80.0,
+        line_settled_own_at_start=True,
+        x3_took_lock=True,
+        x3_exit_before_stop=None,
+        x3_start_cause=None,
+        x3_worker_id='w-x3',
+        install=InstallAdmitted(),
+        upgrade_exit_code=0,
+        upgrade_outcome='ALREADY_SETTLED',
+        sends=tuple(_send(f's{i}', 90.0 + i, 90.1 + i, SendOutcome.APPLIED, f't{i}') for i in range(6)),
+        min_sends=6,
+        tasks=tuple(_task(f't{i}', worker_id='w-x3') for i in range(6)),
+        chain_unchanged_by_older_build=True,
+        line_unchanged_by_older_build=True,
+        x3_stop_exit=0,
+    )
+    return replace(base, **changes)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ('changes', 'verdict'),
+    [
+        ({}, Verdict.GREEN),
+        ({'setup_error': 'x'}, Verdict.SETUP_FAILED),
+        ({'post_fault_error': 'x'}, Verdict.INCONCLUSIVE),
+        ({'control_held_before_migration': False}, Verdict.INCONCLUSIVE),
+        ({'migration_seen_at': None}, Verdict.INCONCLUSIVE),
+        ({'x3_started_at': None}, Verdict.INCONCLUSIVE),
+        ({'x3_started_at': 50.42}, Verdict.INCONCLUSIVE),
+        ({'line_settled_own_at_start': False}, Verdict.INCONCLUSIVE),
+        ({'x3_exit_before_stop': 1, 'x3_start_cause': 'SCHEMA_REFUSED'}, Verdict.RED),
+        ({'x3_exit_before_stop': 0}, Verdict.RED),
+        ({'x3_took_lock': False}, Verdict.RED),
+        ({'x3_worker_id': None}, Verdict.RED),
+        ({'install': InstallRefused(error='DatabaseOperationFailed: schema newer')}, Verdict.RED),
+        ({'install': InstallNotRun()}, Verdict.INCONCLUSIVE),
+        ({'sends': ()}, Verdict.RED),
+        (
+            {
+                'sends': (
+                    *(_send(f's{i}', 90.0 + i, 90.1 + i, SendOutcome.APPLIED, f't{i}') for i in range(5)),
+                    _send('s5', 95.0, 95.1, SendOutcome.REFUSED_OTHER, None),
+                ),
+            },
+            Verdict.RED,
+        ),
+        ({'tasks': tuple(_task(f't{i}', worker_id='w-x1') for i in range(6))}, Verdict.RED),
+        ({'tasks': tuple(_task(f't{i}', worker_id='w-x3') for i in range(5))}, Verdict.RED),
+        ({'chain_unchanged_by_older_build': False}, Verdict.RED),
+        ({'line_unchanged_by_older_build': False}, Verdict.RED),
+        ({'x3_stop_exit': 1}, Verdict.RED),
+        ({'x3_stop_exit': None}, Verdict.RED),
+        ({'upgrade_outcome': 'MIGRATION_FAILED', 'upgrade_exit_code': 1}, Verdict.RED),
+        ({'upgrade_exit_code': None}, Verdict.RED),
+    ],
+)
+def test_l29_older_build_verdict_paths(changes: dict[str, object], verdict: Verdict) -> None:
+    decision = decide_l29_older_build_verdict(_l29_older(**changes))
+    assert decision.verdict is verdict
+    assert (decision.fault_proof is not None) == (verdict in {Verdict.GREEN, Verdict.RED})
+
+
+def test_l29_older_build_red_today_names_the_cause() -> None:
+    # The program today: the fresh worker of the older build exits 1 with SCHEMA_REFUSED and no
+    # lock; its install is refused; no send runs.
+    today = _l29_older(
+        x3_took_lock=False,
+        x3_exit_before_stop=1,
+        x3_start_cause='SCHEMA_REFUSED',
+        x3_worker_id=None,
+        install=InstallRefused(error='DatabaseOperationFailed: SCHEMA_INIT_FAILED'),
+        upgrade_exit_code=1,
+        upgrade_outcome='MIGRATION_FAILED',
+        sends=(),
+        tasks=(),
+        x3_stop_exit=None,
+    )
+    decision = decide_l29_older_build_verdict(today)
+    assert decision.verdict is Verdict.RED
+    assert decision.reason == 'the fresh worker exited 1 before its stop (cause SCHEMA_REFUSED)'
 
 
 # ---- L31 ----
@@ -677,12 +1081,14 @@ def _l31(**changes: object) -> L31Observation:
         probe_before_ok=True,
         upgrade_exit_code=1,
         upgrade_outcome='WORKERS_WITHOUT_RELEASE_LINE',
-        upgrade_report='horsies upgrade: WORKERS_WITHOUT_RELEASE_LINE: workers w-1 run a build',
+        upgrade_report_text='workers w-1 (host-a) run a build without the release line',
         migrations_unchanged=True,
         line_table_absent_after=True,
+        control_start_to_lock_s=1.5,
+        refusal_allowance_s=36.0,
         new_worker_exit=1,
-        new_worker_runtime_s=3.0,
-        refusal_bound_s=51.0,
+        new_worker_runtime_s=1.6,
+        new_worker_cause='RELEASE_LINE_NOT_YET_ADVANCED',
         new_worker_took_lock=False,
         probe_after_ok=True,
     )
@@ -698,15 +1104,24 @@ def _l31(**changes: object) -> L31Observation:
         ({'legacy_worker_ids': ()}, Verdict.INCONCLUSIVE),
         ({'schema_before_line': False}, Verdict.INCONCLUSIVE),
         ({'probe_before_ok': False}, Verdict.INCONCLUSIVE),
+        ({'control_start_to_lock_s': None}, Verdict.INCONCLUSIVE),
         ({'upgrade_outcome': 'FIRST_LINE_SETTLED', 'upgrade_exit_code': 0}, Verdict.RED),
-        ({'upgrade_report': 'horsies upgrade: WORKERS_WITHOUT_RELEASE_LINE: workers ?'}, Verdict.RED),
+        ({'upgrade_report_text': 'workers ?'}, Verdict.RED),
+        ({'upgrade_report_text': None}, Verdict.RED),
         ({'migrations_unchanged': False}, Verdict.RED),
         ({'line_table_absent_after': False}, Verdict.RED),
         ({'new_worker_exit': 82}, Verdict.RED),
-        ({'new_worker_runtime_s': 99.0}, Verdict.RED),
+        ({'new_worker_cause': 'SCHEMA_REFUSED'}, Verdict.RED),
+        ({'new_worker_runtime_s': 45.0}, Verdict.RED),
         ({'new_worker_took_lock': True}, Verdict.RED),
         ({'probe_after_ok': False}, Verdict.RED),
     ],
 )
 def test_l31_verdict_paths(changes: dict[str, object], verdict: Verdict) -> None:
     assert decide_l31_verdict(_l31(**changes)).verdict is verdict
+
+
+def test_l31_names_the_invariants_it_runs() -> None:
+    decision = decide_l31_verdict(_l31())
+    assert decision.fault_proof is not None
+    assert 'invariants run: INV-1 for the 0.8.2 probe tasks and INV-5' in decision.fault_proof

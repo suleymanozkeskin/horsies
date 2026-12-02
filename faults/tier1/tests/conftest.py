@@ -682,8 +682,19 @@ class FaultEnv:
         then enforce the gates."""
         if not records:
             raise ValueError('record_with_invariants requires at least one RowRecord')
-        self.capture_logs(records[0].row)
-        for rec in records:
+        self.record_each_with_invariants([(rec, inv) for rec in records])
+
+    def record_each_with_invariants(
+        self,
+        pairs: Sequence[tuple[RowRecord, InvariantReport]],
+    ) -> None:
+        """Record each row verdict against its own invariant report (sub-cases
+        whose invariants differ, so that one never colors another), then enforce
+        the gates once every record is written."""
+        if not pairs:
+            raise ValueError('record_each_with_invariants requires at least one RowRecord')
+        self.capture_logs(pairs[0][0].row)
+        for rec, inv in pairs:
             rec.invariants_ok = inv.ok
             rec.invariant_violations = list(inv.violations)
             if not inv.ok:
@@ -694,8 +705,10 @@ class FaultEnv:
                 rec.summary = f'{rec.summary} | INVARIANT VIOLATIONS: {"; ".join(inv.violations)}'
             self.reporter.record(rec)
 
-        row_names = ', '.join(rec.row for rec in records)
-        assert inv.ok, f'{row_names} violated shared invariants: {inv.violations}'
+        failed = [(rec.row, inv.violations) for rec, inv in pairs if not inv.ok]
+        row_names = ', '.join(row for row, _violations in failed)
+        assert not failed, f'{row_names} violated shared invariants: {failed}'
+        records = [rec for rec, _inv in pairs]
         if self.assert_all_green:
             non_green = [rec for rec in records if rec.verdict is not Verdict.GREEN]
             assert not non_green, (

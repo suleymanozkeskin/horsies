@@ -28,20 +28,22 @@ RUN uv venv --python 3.13 /opt/venv \
 # The release-line rows (L14, L29-L35) run other builds beside the build under test, one venv
 # each under /opt/release-line/<build>: the fault harness build variants
 # (dist/release-line/<variant>/, core/src/fault_harness_build.rs), and horsies 0.8.2, the last
-# release before the release line (pinned with hashes). A variant without a wheel gets no venv;
-# the rows that need it report NOT_EXERCISED.
+# release before the release line (pinned with hashes). Each variant venv installs its wheel
+# under a freeze of /opt/venv as constraints, so every dependency has the version of the build
+# under test. A variant without a wheel gets no venv; the rows that need it report NOT_EXERCISED.
 RUN set -eu; \
+    uv pip freeze --python /opt/venv/bin/python | grep -v '^horsies' > /tmp/venv-constraints.txt; \
     for dir in /tmp/wheelhouse/release-line/*/; do \
         [ -d "$dir" ] || continue; \
         name="$(basename "$dir")"; \
         uv venv --python 3.13 "/opt/release-line/$name"; \
         uv pip install --python "/opt/release-line/$name/bin/python" \
-            "$dir"horsies-*.whl "psycopg[binary]>=3.3.7"; \
+            --constraint /tmp/venv-constraints.txt "$dir"horsies-*.whl "psycopg[binary]"; \
     done; \
     uv venv --python 3.13 /opt/release-line/v0-8-2; \
     uv pip install --python /opt/release-line/v0-8-2/bin/python --require-hashes \
         -r /tmp/horsies-0.8.2-requirements.txt; \
-    rm -rf /tmp/wheelhouse /tmp/horsies-0.8.2-requirements.txt
+    rm -rf /tmp/wheelhouse /tmp/horsies-0.8.2-requirements.txt /tmp/venv-constraints.txt
 
 WORKDIR /workspace
 COPY . /workspace/faults

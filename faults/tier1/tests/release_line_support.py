@@ -19,6 +19,7 @@ import psycopg
 
 from horsies import (
     AppDatabase,
+    Err,
     Horsies,
     Ok,
     Succeeded,
@@ -51,6 +52,7 @@ from faults.tier1.harness.release_line import (
     VerifyReport,
     VerifyRequest,
     WORKER_APP_LOCATOR,
+    advisory_lock_waiters,
     build_present,
     create_row_database,
     drop_row_database,
@@ -58,6 +60,7 @@ from faults.tier1.harness.release_line import (
     read_line,
     read_liveness,
     read_migration_versions,
+    read_table_column_names,
     read_table_constraint_names,
     row_database_exists,
     row_database_name,
@@ -66,6 +69,8 @@ from faults.tier1.harness.release_line import (
     spawn_worker,
 )
 from faults.tier1.harness.release_line_verdicts import (
+    InstallAdmitted,
+    InstallRefused,
     SendOutcome,
     SendRecord,
     TaskEnd,
@@ -79,8 +84,9 @@ INSTALL_LOCK_NAME: Final = 'horsies:schema:v1'
 INSTALL_LOCK_WAIT_S: Final = 300.0
 ADVANCE_ABANDONMENT_GRACE_S: Final = 600.0
 FAULT_EXCLUSIVE_CONSTRAINT: Final = 'horsies_fault_harness_exclusive'
-FAULT_ONLINE_CONSTRAINT: Final = 'horsies_fault_harness_online'
+FAULT_ONLINE_COLUMN: Final = 'horsies_fault_harness_note'
 TASKS_TABLE: Final = 'horsies_tasks'
+RELEASE_LINE_TABLE: Final = 'horsies_release_line'
 
 # Harness bounds of the release-line rows.
 WORKER_PROFILE: Final = 'fault-reaper'
@@ -89,9 +95,10 @@ SEND_INTERVAL_S: Final = 0.2
 MAX_SENDS: Final = 2_000
 MONITOR_POLL_S: Final = 0.1
 LOCK_HELD_TIMEOUT_S: Final = 60.0
-# Interpreter start, app import and process end of one CLI process: the part of a refused
-# start that is not one connect and one statement.
-PROCESS_START_ALLOWANCE_S: Final = 20.0
+# The end of a refused worker start after its refusal: its children stop and the interpreter
+# exits. The start before the refusal (interpreter, import, children) is bounded by the
+# start-to-lock time of a worker of the same build in the same row.
+PROCESS_END_ALLOWANCE_S: Final = 5.0
 INSTALL_HOLD_MARGIN_S: Final = 60.0
 # The default pool_timeout_seconds (core/src/core/config/broker.rs): the caller work bound P
 # of every process of the rows (the harness sets no pool timeout for them).
@@ -108,10 +115,11 @@ def install_lock_key() -> int:
     return int.from_bytes(digest[:8], 'big', signed=True)
 
 
-def refusal_bound_s(timing: ProfileTiming, *, caller_work_bound_s: float) -> float:
-    """The bound of a start refused at once: the process allowance, one connect
-    and one statement within the caller work bound. Pure."""
-    return PROCESS_START_ALLOWANCE_S + timing.effective_connect_timeout_s + caller_work_bound_s
+def refusal_allowance_s(timing: ProfileTiming, *, caller_work_bound_s: float) -> float:
+    """What a start refused at once adds to the start-to-lock time of a worker
+    of the same build: one connect, one statement within the caller work bound,
+    and the end of the process. Pure."""
+    return timing.effective_connect_timeout_s + caller_work_bound_s + PROCESS_END_ALLOWANCE_S
 
 
 # ---- The identity of each build ----
@@ -119,12 +127,13 @@ def refusal_bound_s(timing: ProfileTiming, *, caller_work_bound_s: float) -> flo
 
 @dataclass(frozen=True, slots=True)
 class BuildIdentity:
-    """What a build installs on an empty database: its line, its chain and the
-    constraints of ``horsies_tasks``."""
+    """What a build installs on an empty database: its line, its chain, and the
+    constraints and columns of ``horsies_tasks``."""
 
     line: int
     migrations: tuple[int, ...]
     task_constraints: frozenset[str]
+    task_columns: frozenset[str]
 
 
 def identity_mismatch(
@@ -158,8 +167,8 @@ def identity_mismatch(
                 return f'line {found.line}, expected {under_test.line}'
             if found.migrations != (*under_test.migrations, next_version):
                 return f'chain does not end with the one appended migration {next_version}'
-            if FAULT_ONLINE_CONSTRAINT not in found.task_constraints:
-                return f'no {FAULT_ONLINE_CONSTRAINT} on {TASKS_TABLE}'
+            if FAULT_ONLINE_COLUMN not in found.task_columns:
+                return f'no column {FAULT_ONLINE_COLUMN} on {TASKS_TABLE}'
             return None
         case _ as unreachable:
             assert_never(unreachable)
@@ -203,6 +212,7 @@ async def probe_build_identity(env: FaultEnv, build: LineBuild) -> BuildIdentity
             line=line,
             migrations=read_migration_versions(database.url('fault_rl_identity')),
             task_constraints=read_table_constraint_names(database.url('fault_rl_identity'), table=TASKS_TABLE),
+            task_columns=read_table_column_names(database.url('fault_rl_identity'), table=TASKS_TABLE),
         )
     finally:
         drop_row_database(database)
@@ -298,13 +308,15 @@ class RowRun:
                 WorkerExitObservation(service=proc.label, exit_code=proc.returncode, expectation=expectation),
             )
 
-    async def producer(
+    def producer_app(
         self,
+        application_name: str,
         *,
         app_databases: dict[str, AppDatabase] | None = None,
     ) -> tuple[Horsies, ReleaseLineTasks]:
-        """An app of the build under test on the row database, its schema installed."""
-        url = self.url(f'{self.tag}_producer')
+        """An app of the build under test (the runner's) on the row database,
+        not installed and not connected."""
+        url = self.url(application_name)
         app = Horsies(
             build_app_config(
                 db_url=url,
@@ -315,11 +327,27 @@ class RowRun:
             ),
         )
         self.apps.append(app)
-        tasks = register_release_line_tasks(app)
-        install = await app.install_schema_async()
-        if not is_ok(install):
-            raise RuntimeError(f'{self.tag}: producer install_schema_async refused: {install.err_value!r}')
-        return app, tasks
+        return app, register_release_line_tasks(app)
+
+    async def producer(
+        self,
+        *,
+        app_databases: dict[str, AppDatabase] | None = None,
+    ) -> tuple[Horsies, ReleaseLineTasks]:
+        """An app of the build under test on the row database, its schema installed.
+
+        Raises:
+            RuntimeError: the install was refused (a setup failure of a row).
+        """
+        app, tasks = self.producer_app(f'{self.tag}_producer', app_databases=app_databases)
+        answer = await install_answer(app)
+        match answer:
+            case InstallAdmitted():
+                return app, tasks
+            case InstallRefused(error=error):
+                raise RuntimeError(f'{self.tag}: producer install_schema_async refused: {error}')
+            case _ as unreachable:
+                assert_never(unreachable)
 
     def hold_install_lock(self) -> float:
         """Take the install lock on a session of the harness; returns the
@@ -375,6 +403,17 @@ class RowRun:
         return errors
 
 
+async def install_answer(app: Horsies) -> InstallAdmitted | InstallRefused:
+    """``install_schema_async`` of ``app`` as data: admitted, or refused with
+    the error variant and its text."""
+    install = await app.install_schema_async()
+    match install:
+        case Ok():
+            return InstallAdmitted()
+        case Err(err_value=err):
+            return InstallRefused(error=f'{type(err).__name__}: {err}')
+
+
 async def open_row(env: FaultEnv, tag: str) -> RowRun:
     """A row run on a new empty database with the harness tables.
 
@@ -390,6 +429,30 @@ async def open_row(env: FaultEnv, tag: str) -> RowRun:
 # ---- Waits on public data ----
 
 
+async def wait_lock_held_s(
+    run: RowRun,
+    proc: LineProcess,
+    *,
+    timeout_s: float = LOCK_HELD_TIMEOUT_S,
+    session_name: str | None = None,
+) -> float | None:
+    """Seconds from the start of the worker ``proc`` to the first read that saw
+    its session hold the lock of a liveness row (runner monotonic clock), or
+    ``None`` when that did not happen within ``timeout_s`` or the worker
+    exited. The session is ``<label>_session`` unless ``session_name`` names
+    another (the 0.8.2 app holds its lock on its main URL)."""
+    session_name = f'{proc.label}_session' if session_name is None else session_name
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if not proc.running:
+            return None
+        rows = await asyncio.to_thread(read_liveness, run.observer_url)
+        if any(row.holder_application_name == session_name for row in rows):
+            return time.monotonic() - proc.started_monotonic
+        await asyncio.sleep(MONITOR_POLL_S)
+    return None
+
+
 async def wait_lock_held(
     run: RowRun,
     proc: LineProcess,
@@ -397,20 +460,18 @@ async def wait_lock_held(
     timeout_s: float = LOCK_HELD_TIMEOUT_S,
     session_name: str | None = None,
 ) -> bool:
-    """Whether the worker ``proc`` holds its liveness lock (its session holds
-    the lock of a liveness row) within ``timeout_s``; ``False`` when it exits.
-    The session is ``<label>_session`` unless ``session_name`` names another
-    (the 0.8.2 app holds its lock on its main URL)."""
-    session_name = f'{proc.label}_session' if session_name is None else session_name
-    deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
-        if not proc.running:
-            return False
-        rows = await asyncio.to_thread(read_liveness, run.observer_url)
-        if any(row.holder_application_name == session_name for row in rows):
-            return True
-        await asyncio.sleep(MONITOR_POLL_S)
-    return False
+    """Whether the worker ``proc`` holds its liveness lock within ``timeout_s``."""
+    seconds = await wait_lock_held_s(run, proc, timeout_s=timeout_s, session_name=session_name)
+    return seconds is not None
+
+
+def worker_id_of(run: RowRun, label: str) -> str | None:
+    """The worker id of the liveness row whose lock the worker ``label`` holds."""
+    session_name = f'{label}_session'
+    for row in read_liveness(run.observer_url):
+        if row.holder_application_name == session_name:
+            return row.worker_id
+    return None
 
 
 def lock_held_by(run: RowRun, label: str) -> bool:
@@ -574,6 +635,115 @@ class LineTimeline:
                 pass
 
 
+# ---- The install lock hold of a row ----
+
+
+def command_session_names(label: str) -> tuple[str, ...]:
+    """The application names of the sessions of a ``horsies upgrade`` run
+    started with ``label`` (``worker_env``: main, session and direct URL). Pure."""
+    return (label, f'{label}_session', f'{label}_direct')
+
+
+@dataclass(slots=True)
+class InstallHold:
+    """The hold of the install lock by a harness session: taken after the
+    request is read, released after ``MIGRATING`` is read (plus a hold of named
+    length), so that step 5 of ``horsies upgrade`` waits for it and
+    ``MIGRATING`` is read on the PostgreSQL clock.
+
+    Every poll while it is held reads the waiters on the install lock before
+    the stored line (``check``): the only waiter may be a session of the
+    command, and only while the line is ``MIGRATING``. Anything else is the
+    hold changing what the row observes: ``violation`` names it, and the row
+    is INCONCLUSIVE."""
+
+    command_label: str
+    taken_at: float | None = None
+    released_at: float | None = None
+    waiters_seen: set[str] = field(default_factory=set[str])
+    violation: str | None = None
+
+    @property
+    def held(self) -> bool:
+        return self.taken_at is not None and self.released_at is None
+
+    def take(self, run: RowRun) -> None:
+        """Take the hold once.
+
+        Raises:
+            RuntimeError: another session holds the install lock.
+            psycopg.Error: connect or statement failed.
+        """
+        if self.taken_at is None:
+            self.taken_at = run.hold_install_lock()
+
+    def release(self, run: RowRun) -> None:
+        """Release the hold once (no effect before it is taken).
+
+        Raises:
+            psycopg.Error: the unlock failed.
+        """
+        if self.held:
+            run.release_install_lock()
+            self.released_at = time.time()
+
+    def read_waiters(self, run: RowRun) -> tuple[str, ...]:
+        """The application names that wait on the install lock, or none when the
+        hold is not held.
+
+        Raises:
+            psycopg.Error: connect or read failed.
+        """
+        if not self.held:
+            return ()
+        return advisory_lock_waiters(run.observer_url, key=install_lock_key())
+
+    def check(self, waiters: Sequence[str], read_after: LineRead) -> None:
+        """Record ``waiters`` (read before ``read_after``) and the first violation."""
+        commands = command_session_names(self.command_label)
+        for name in waiters:
+            self.waiters_seen.add(name)
+            if self.violation is not None:
+                continue
+            if name not in commands:
+                self.violation = f'{name!r} waited on the install lock that the harness held'
+            elif stored_state(read_after)[0] != 'MIGRATING':
+                self.violation = 'the command waited on the install lock before MIGRATING was read'
+
+    def metrics(self) -> dict[str, Any]:
+        return {
+            'install_hold_taken_at': self.taken_at,
+            'install_hold_released_at': self.released_at,
+            'install_lock_waiters_seen': sorted(self.waiters_seen),
+            'install_hold_violation': self.violation,
+        }
+
+
+async def poll_line(
+    run: RowRun,
+    timeline: LineTimeline,
+    *,
+    older_line: int,
+    hold: InstallHold | None,
+) -> LineRead:
+    """One poll of the stored line: the install lock waiters first (while the
+    hold is held), then the line; the timeline records the stage; the hold is
+    taken at the first read of the request.
+
+    Raises:
+        psycopg.Error: a read failed.
+        RuntimeError: the hold could not be taken.
+    """
+    waiters = () if hold is None else await asyncio.to_thread(hold.read_waiters, run)
+    read = await asyncio.to_thread(read_line, run.observer_url)
+    timeline.observe(read, older_line=older_line)
+    if hold is not None:
+        hold.check(waiters, read)
+        if timeline.requested_observed_at is not None:
+            hold.take(run)
+    return read
+
+
 def stored_state(read: LineRead | None) -> tuple[str, int | None, int | None]:
     """``(state, settled_line, target_line)`` of a read; absent table or row as names. Pure."""
     match read:
@@ -629,6 +799,8 @@ def task_ends(report: VerifyReport, labels: dict[str, str]) -> tuple[TaskEnd, ..
                     first_started_at=None,
                     result_value=None,
                     expected_value=expected_work_result(label),
+                    claimed_at=None,
+                    worker_id=None,
                 ),
             )
             continue
@@ -642,6 +814,8 @@ def task_ends(report: VerifyReport, labels: dict[str, str]) -> tuple[TaskEnd, ..
                 first_started_at=verified.first_started_at,
                 result_value=verified.result_value,
                 expected_value=expected_work_result(label),
+                claimed_at=verified.claimed_at,
+                worker_id=verified.worker_id,
             ),
         )
     return tuple(ends)
