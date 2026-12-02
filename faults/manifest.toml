@@ -241,6 +241,46 @@ kind = "ROW"
 note = "Planned fault row L27 (gha host) not built yet"
 
 [[entry]]
+cell = "task-end-survives-outage/failover-under-load"
+guarantee = "task-end-survives-outage"
+client = "python"
+runner = "harness-row"
+id = "L49-bytes-fill"
+requires = ["docker-tier2"]
+kind = "ROW"
+note = "Sync failover under load through PgBouncer (4 workers x 16 busy seats, 4 MiB fast / 32 MiB default): bytes fill first, claim gate closes at 8 held ends, parent RSS and child RSS slope within declared bounds, fused batches <= 64 rows / 8 MiB, RECONNECT_RAMP <= 2 flushers/worker, PgBouncer SHOW POOLS maxwait < I, queue_full == 0, every result stored once"
+
+[[entry]]
+cell = "task-end-survives-outage/failover-under-load"
+guarantee = "task-end-survives-outage"
+client = "python"
+runner = "harness-row"
+id = "L49-count-fill"
+requires = ["docker-tier2"]
+kind = "ROW"
+note = "Sync failover under load through PgBouncer (4 workers x 16 busy seats, 64 KiB): count fills first at 16 held ends per worker; parent RSS, child RSS slope, fused batch caps, RECONNECT_RAMP <= 2 flushers/worker, PgBouncer SHOW POOLS maxwait < I, queue_full == 0, and single-commit durability hold"
+
+[[entry]]
+cell = "task-end-survives-outage/failover-under-load"
+guarantee = "task-end-survives-outage"
+client = "python"
+runner = "harness-row"
+id = "L49-above-budget"
+requires = ["docker-tier2"]
+kind = "ROW"
+note = "Sync failover under load through PgBouncer (4 workers x 16 busy seats, 40 MiB fast / 300 MiB default > M): oversized results bypass HeldEnds (unheld_ends_total matches), attempt one send at once, emit AttemptRecordEndWriteSpanEnded on failure, and recover WORKER_CRASHED by recovery"
+
+[[entry]]
+cell = "task-end-survives-outage/failover-under-load"
+guarantee = "task-end-survives-outage"
+client = "python"
+runner = "harness-row"
+id = "L49-past-span"
+requires = ["docker-tier2"]
+kind = "ROW"
+note = "Repeat of L49 byte-fill variant with PgBouncer cut longer than held_span_s while session liveness fails over cleanly: cut held ends emit AttemptRecordEndWriteSpanEnded, horsies_finalize_span_ended_total matches, held_ends returns to 0, workers stay up with 0 restarts, and recovery writes WORKER_CRASHED"
+
+[[entry]]
 cell = "task-end-survives-outage/kill-in-finalize"
 guarantee = "task-end-survives-outage"
 client = "python"

@@ -1270,7 +1270,7 @@ def test_tier2_compose_workflow_manifest_and_readme_contracts() -> None:
     assert 'synchronous_commit=on' in compose_text
     assert compose_text.count('- track_functions=pl') == 2
     assert 'ghcr.io/shopify/toxiproxy:2.12.0@sha256:' in compose_text
-    assert 'pgbouncer:' not in compose_text
+    assert 'docker.io/edoburu/pgbouncer:v1.24.1-p1@sha256:' in compose_text
     assert 'pg_isready -h 127.0.0.1 -p 5432' in compose_text
 
     primary_init_text = (REPO_ROOT / 'faults' / 'tier2' / 'postgres' / 'primary-init.sh').read_text(
@@ -1307,7 +1307,10 @@ def test_tier2_compose_workflow_manifest_and_readme_contracts() -> None:
                 gv_mod.FaultProfileChoice.BOTH,
             )
             assert isinstance(planned, gv_mod.Ok), planned
-            entries = planned.value.entries
+            entries = [
+                e for e in planned.value.entries
+                if e.targets == ('faults/tier2/tests/test_l24_l25_sync_failover.py',)
+            ]
             assert len(entries) == 2
             assert {e.profile for e in entries} == {
                 gv_mod.FaultProfile.FAST,

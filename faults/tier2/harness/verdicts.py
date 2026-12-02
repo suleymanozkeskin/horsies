@@ -1,4 +1,4 @@
-"""Pure verdict decision functions and bound derivations for Tier 2 failover rows (L24, L25)."""
+"""Pure verdict decision functions and bound derivations for Tier 2 rows (L24, L25, L49)."""
 
 from __future__ import annotations
 
@@ -85,6 +85,10 @@ class Tier2VerdictReason(str, Enum):
     REAPER_UNHELD_PROBE_NOT_PROVEN = 'reaper_unheld_probe_not_proven'
     EXIT_OR_TERMINAL_CLOCK_NOT_PROVEN = 'exit_or_terminal_clock_not_proven'
     PROFILE_CANNOT_SEPARATE_TOLERANCE_FROM_OVERHEAD = 'profile_cannot_separate_tolerance_from_overhead'
+    WIRE_TAP_NOT_PROVEN = 'wire_tap_not_proven'
+    PGBOUNCER_POOL_STATS_NOT_PROVEN = 'pgbouncer_pool_stats_not_proven'
+    WORKER_LOAD_NOT_PROVEN = 'worker_load_not_proven'
+    RSS_SAMPLE_NOT_PROVEN = 'rss_sample_not_proven'
     PRODUCT_DEFECT = 'product_defect'
     ALL_CHECKS_PASSED = 'all_checks_passed'
 
@@ -1273,6 +1277,475 @@ def decide_l24_deadline_below_rtt_verdict(
         and obs.ack_after_promotion
     )
     if post_ok:
+        return Tier2VerdictDecision(
+            Verdict.GREEN,
+            Tier2VerdictReason.ALL_CHECKS_PASSED.value,
+            fault_proof=proof,
+        )
+    return Tier2VerdictDecision(
+        Verdict.RED,
+        Tier2VerdictReason.PRODUCT_DEFECT.value,
+        fault_proof=proof,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# L49: failover under load through PgBouncer (4 workers x 16 busy seats)
+# --------------------------------------------------------------------------- #
+
+L49_WORKER_COUNT: Final = 4
+L49_SEATS_PER_WORKER: Final = 16
+L49_PARENT_POOL_SIZE: Final = 8
+L49_FLUSHER_BOUND: Final = L49_PARENT_POOL_SIZE - 1 - 2  # pool - claim(1) - reserve(2) = 5
+L49_STEADY_FLUSHERS: Final = 2
+L49_RECONNECT_RAMP_S: Final = 5.0
+L49_FUSED_BATCH_MAX_ROWS: Final = 64
+L49_FUSED_BATCH_MAX_BYTES: Final = 8 * 1024 * 1024  # 8 MiB
+L49_PER_END_OVERHEAD_BYTES: Final = 256 * 1024  # 256 KiB declared overhead per end
+L49_CHILD_RSS_SLOPE_BOUND_BYTES: Final = 1 * 1024 * 1024  # 1 MiB declared max slope per held end
+L49_BYTES_VARIANT_ENDS_PER_WORKER: Final = 8
+L49_ENVELOPE_HEADROOM_BYTES: Final = 4_096  # leaves 8 x (M/8 - 4 KiB) <= M with free < share
+L49_COUNT_VARIANT_PAYLOAD_BYTES: Final = 64 * 1024  # 64 KiB
+L49_ABOVE_BUDGET_FAST_BYTES: Final = 40 * 1024 * 1024  # 40 MiB (> 32 MiB M)
+L49_ABOVE_BUDGET_DEFAULT_BYTES: Final = 300 * 1024 * 1024  # 300 MiB (> 256 MiB M)
+L49_FAST_SHORT_OUTAGE_S: Final = 15.0  # < RB (25s) - probe_interval (5s) - 5s headroom across 4 workers
+L49_DEFAULT_SHORT_OUTAGE_S: Final = 80.0  # < RB (95s) - probe_interval (5s) - 10s headroom
+L49_PAST_SPAN_EXTRA_S: Final = 7.0
+L49_PAST_SPAN_UPPER_SLACK_S: Final = 25.0
+L49_SESSION_RESTORE_FAST_S: Final = 6.0
+L49_SESSION_RESTORE_DEFAULT_S: Final = 20.0
+L49_OUTAGE_LOWER_SLACK_S: Final = 0.5
+
+
+@dataclass(frozen=True, slots=True)
+class L49Bounds:
+    """Profile-derived budgets, payloads, RSS bounds, and outage windows for L49."""
+
+    held_budget_bytes: int
+    share_bytes: int
+    seats_per_worker: int
+    flusher_bound: int
+    bytes_variant_payload_bytes: int
+    bytes_variant_gate_close_ends: int
+    count_variant_payload_bytes: int
+    above_budget_payload_bytes: int
+    parent_rss_growth_bound_bytes: int
+    child_rss_slope_bound_bytes: int
+    pgbouncer_maxwait_upper_s: float
+    held_span_s: float
+    short_outage_s: float
+    past_span_outage_s: float
+    past_span_session_restore_s: float
+
+
+def derive_l49_bounds(timing: ProfileTiming) -> L49Bounds:
+    """Derive all L49 payload sizes, RSS caps, and outage windows strictly from profile constants. Pure."""
+    budget_bytes = timing.held_results_budget_mib * 1024 * 1024
+    share_bytes = budget_bytes // L49_SEATS_PER_WORKER
+    bytes_payload = (budget_bytes // L49_BYTES_VARIANT_ENDS_PER_WORKER) - L49_ENVELOPE_HEADROOM_BYTES
+    # Check 8 ends fit inside M and close the claim gate (M - 8 * payload < share).
+    free_after_8 = budget_bytes - (L49_BYTES_VARIANT_ENDS_PER_WORKER * bytes_payload)
+    if free_after_8 < 0 or free_after_8 >= share_bytes:
+        raise ValueError(
+            f'L49 bytes payload={bytes_payload} leaves free_after_8={free_after_8} not in [0, {share_bytes})',
+        )
+    above_payload = (
+        L49_ABOVE_BUDGET_FAST_BYTES if timing.name == 'fast' else L49_ABOVE_BUDGET_DEFAULT_BYTES
+    )
+    if above_payload <= budget_bytes:
+        raise ValueError(
+            f'L49 above_payload={above_payload} must exceed budget_bytes={budget_bytes}',
+        )
+    parent_rss_bound = (
+        budget_bytes
+        + L49_SEATS_PER_WORKER * L49_PER_END_OVERHEAD_BYTES
+        + L49_FLUSHER_BOUND * L49_FUSED_BATCH_MAX_BYTES
+    )
+    held_span_s = timing.held_span_s
+    short_outage_s = L49_FAST_SHORT_OUTAGE_S if timing.name == 'fast' else L49_DEFAULT_SHORT_OUTAGE_S
+    if short_outage_s >= held_span_s:
+        raise ValueError(f'short_outage_s={short_outage_s} must stay below held_span_s={held_span_s}')
+    past_span_outage_s = round(held_span_s + L49_PAST_SPAN_EXTRA_S, 2)
+    session_restore_s = (
+        L49_SESSION_RESTORE_FAST_S if timing.name == 'fast' else L49_SESSION_RESTORE_DEFAULT_S
+    )
+    return L49Bounds(
+        held_budget_bytes=budget_bytes,
+        share_bytes=share_bytes,
+        seats_per_worker=L49_SEATS_PER_WORKER,
+        flusher_bound=L49_FLUSHER_BOUND,
+        bytes_variant_payload_bytes=bytes_payload,
+        bytes_variant_gate_close_ends=L49_BYTES_VARIANT_ENDS_PER_WORKER,
+        count_variant_payload_bytes=L49_COUNT_VARIANT_PAYLOAD_BYTES,
+        above_budget_payload_bytes=above_payload,
+        parent_rss_growth_bound_bytes=parent_rss_bound,
+        child_rss_slope_bound_bytes=L49_CHILD_RSS_SLOPE_BOUND_BYTES,
+        pgbouncer_maxwait_upper_s=timing.runner_heartbeat_s,
+        held_span_s=held_span_s,
+        short_outage_s=short_outage_s,
+        past_span_outage_s=past_span_outage_s,
+        past_span_session_restore_s=session_restore_s,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class L49WorkerSummary:
+    """Per-worker public observables collected across one L49 variant."""
+
+    service: str
+    peak_held_ends: int
+    peak_held_bytes: int
+    final_held_ends: int
+    final_held_bytes: int
+    unheld_ends_delta: int
+    span_ended_delta: int
+    queue_full_delta: int
+    parent_rss_growth_bytes: int
+    child_rss_slope_bytes_per_end: float | None
+    stayed_running_zero_restarts: bool
+    gate_closed_no_claim_verified: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class L49ShortFailoverObservation:
+    """Observables for ``L49-bytes-fill`` (variant a) and ``L49-count-fill`` (variant b)."""
+
+    variant: str  # 'bytes-fill' or 'count-fill'
+    bounds: L49Bounds
+    pre_sync_primary_ready: bool
+    primary_killed_fenced: bool
+    primary_remained_fenced: bool
+    standby_promoted_new_timeline: bool
+    proxies_repointed_verified: bool
+    all_64_seats_occupied_pre_fault: bool
+    actual_outage_s: float | None
+
+    # Wire-tap & PgBouncer SHOW POOLS observations
+    wire_tap_statements_observed: int
+    wire_tap_violating_batches: int
+    wire_tap_ramp_violating_workers: tuple[str, ...]
+    pgbouncer_pool_stats_sampled: bool
+    pgbouncer_peak_maxwait_s: float | None
+
+    # Per-worker observations (4 workers)
+    workers: tuple[L49WorkerSummary, ...]
+
+    # Result durability & flush timing
+    expected_held_tasks: int
+    held_tasks_completed_exact_once: int
+    held_tasks_worker_recorded: int
+    held_drained_within_span: bool
+    all_remaining_tasks_completed: bool
+
+    setup_failed: bool
+    post_fault_error: str | None
+
+
+def decide_l49_short_failover_verdict(obs: L49ShortFailoverObservation) -> Tier2VerdictDecision:
+    """Decide ``L49-bytes-fill`` or ``L49-count-fill`` verdict. Pure."""
+    if obs.setup_failed:
+        return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
+    if obs.post_fault_error is not None:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value,
+        )
+    if not obs.pre_sync_primary_ready:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.SYNC_PRECONDITION_NOT_MET.value,
+        )
+    if not obs.all_64_seats_occupied_pre_fault or len(obs.workers) != L49_WORKER_COUNT:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.WORKER_LOAD_NOT_PROVEN.value,
+        )
+    if not obs.primary_killed_fenced or not obs.primary_remained_fenced:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PRIMARY_FENCE_BROKEN.value,
+        )
+    if not obs.standby_promoted_new_timeline:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.STANDBY_PROMOTION_NOT_PROVEN.value,
+        )
+    if not obs.proxies_repointed_verified:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PROXY_TRANSITION_NOT_PROVEN.value,
+        )
+    if (
+        obs.actual_outage_s is None
+        or obs.actual_outage_s < obs.bounds.short_outage_s - L49_OUTAGE_LOWER_SLACK_S
+        or obs.actual_outage_s >= obs.bounds.held_span_s
+    ):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS.value,
+        )
+    if obs.wire_tap_statements_observed < 1:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.WIRE_TAP_NOT_PROVEN.value,
+        )
+    if not obs.pgbouncer_pool_stats_sampled or obs.pgbouncer_peak_maxwait_s is None:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PGBOUNCER_POOL_STATS_NOT_PROVEN.value,
+        )
+    if any(w.child_rss_slope_bytes_per_end is None for w in obs.workers):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.RSS_SAMPLE_NOT_PROVEN.value,
+        )
+
+    max_peak_ends = max(w.peak_held_ends for w in obs.workers)
+    max_peak_bytes = max(w.peak_held_bytes for w in obs.workers)
+    max_parent_rss = max(w.parent_rss_growth_bytes for w in obs.workers)
+    proof = (
+        f'variant={obs.variant}, outage={obs.actual_outage_s:.2f}s<span({obs.bounds.held_span_s:g}s), '
+        f'workers=4x16, peak_held={max_peak_ends}, peak_bytes={max_peak_bytes}/{obs.bounds.held_budget_bytes}, '
+        f'parent_rss_growth={max_parent_rss}/{obs.bounds.parent_rss_growth_bound_bytes}, '
+        f'wire_stmts={obs.wire_tap_statements_observed}(bad_batches={obs.wire_tap_violating_batches},'
+        f'ramp_bad={len(obs.wire_tap_ramp_violating_workers)}), '
+        f'pgb_maxwait={obs.pgbouncer_peak_maxwait_s}s<{obs.bounds.pgbouncer_maxwait_upper_s:g}s, '
+        f'held_ok={obs.held_tasks_completed_exact_once}/{obs.expected_held_tasks}'
+    )
+
+    workers_ok = True
+    for w in obs.workers:
+        expected_peak_ends = (
+            obs.bounds.bytes_variant_gate_close_ends
+            if obs.variant == 'bytes-fill'
+            else obs.bounds.seats_per_worker
+        )
+        slope_ok = (
+            w.child_rss_slope_bytes_per_end is not None
+            and w.child_rss_slope_bytes_per_end <= obs.bounds.child_rss_slope_bound_bytes
+        )
+        gate_ok = w.gate_closed_no_claim_verified if obs.variant == 'bytes-fill' else True
+        if not (
+            w.stayed_running_zero_restarts
+            and 1 <= w.peak_held_ends <= obs.bounds.seats_per_worker
+            and w.peak_held_ends >= expected_peak_ends
+            and w.peak_held_bytes <= obs.bounds.held_budget_bytes
+            and w.final_held_ends == 0
+            and w.final_held_bytes == 0
+            and w.queue_full_delta == 0
+            and w.parent_rss_growth_bytes <= obs.bounds.parent_rss_growth_bound_bytes
+            and slope_ok
+            and gate_ok
+        ):
+            workers_ok = False
+            break
+
+    wire_and_pool_ok = (
+        obs.wire_tap_violating_batches == 0
+        and len(obs.wire_tap_ramp_violating_workers) == 0
+        and obs.pgbouncer_peak_maxwait_s < obs.bounds.pgbouncer_maxwait_upper_s
+    )
+    durability_ok = (
+        obs.held_tasks_completed_exact_once == obs.expected_held_tasks
+        and obs.held_tasks_worker_recorded == obs.expected_held_tasks
+        and obs.held_drained_within_span
+        and obs.all_remaining_tasks_completed
+    )
+
+    if workers_ok and wire_and_pool_ok and durability_ok:
+        return Tier2VerdictDecision(
+            Verdict.GREEN,
+            Tier2VerdictReason.ALL_CHECKS_PASSED.value,
+            fault_proof=proof,
+        )
+    return Tier2VerdictDecision(
+        Verdict.RED,
+        Tier2VerdictReason.PRODUCT_DEFECT.value,
+        fault_proof=proof,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class L49AboveBudgetObservation:
+    """Observables for ``L49-above-budget`` (variant c: payload > M, single send, EndWriteSpanEnded)."""
+
+    bounds: L49Bounds
+    pre_sync_primary_ready: bool
+    primary_killed_fenced: bool
+    primary_remained_fenced: bool
+    standby_promoted_new_timeline: bool
+    proxies_repointed_verified: bool
+    all_64_seats_occupied_pre_fault: bool
+    expected_oversized_tasks: int
+    total_unheld_ends_delta: int
+    total_queue_full_delta: int
+    oversized_span_ended_events: int
+    oversized_worker_crashed_by_recovery: int
+    oversized_single_attempt_count: int
+    wire_tap_violating_batches: int
+    workers_all_alive_zero_restarts: bool
+    workers_final_held_zero: bool
+    reaper_alive_zero_restarts: bool
+    setup_failed: bool
+    post_fault_error: str | None
+
+
+def decide_l49_above_budget_verdict(obs: L49AboveBudgetObservation) -> Tier2VerdictDecision:
+    """Decide ``L49-above-budget`` verdict. Pure."""
+    if obs.setup_failed:
+        return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
+    if obs.post_fault_error is not None:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value,
+        )
+    if not obs.pre_sync_primary_ready:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.SYNC_PRECONDITION_NOT_MET.value,
+        )
+    if not obs.all_64_seats_occupied_pre_fault or obs.expected_oversized_tasks < 1:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.WORKER_LOAD_NOT_PROVEN.value,
+        )
+    if not obs.primary_killed_fenced or not obs.primary_remained_fenced:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PRIMARY_FENCE_BROKEN.value,
+        )
+    if not obs.standby_promoted_new_timeline:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.STANDBY_PROMOTION_NOT_PROVEN.value,
+        )
+    if not obs.proxies_repointed_verified:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PROXY_TRANSITION_NOT_PROVEN.value,
+        )
+
+    proof = (
+        f'payload={obs.bounds.above_budget_payload_bytes}>M({obs.bounds.held_budget_bytes}), '
+        f'unheld_delta={obs.total_unheld_ends_delta}/{obs.expected_oversized_tasks}, '
+        f'span_ended_events={obs.oversized_span_ended_events}, '
+        f'recovered_crashed={obs.oversized_worker_crashed_by_recovery}/{obs.expected_oversized_tasks}, '
+        f'queue_full={obs.total_queue_full_delta}, bad_batches={obs.wire_tap_violating_batches}'
+    )
+
+    product_ok = (
+        obs.total_unheld_ends_delta == obs.expected_oversized_tasks
+        and obs.oversized_span_ended_events == obs.expected_oversized_tasks
+        and obs.oversized_worker_crashed_by_recovery == obs.expected_oversized_tasks
+        and obs.oversized_single_attempt_count == obs.expected_oversized_tasks
+        and obs.total_queue_full_delta == 0
+        and obs.wire_tap_violating_batches == 0
+        and obs.workers_all_alive_zero_restarts
+        and obs.workers_final_held_zero
+        and obs.reaper_alive_zero_restarts
+    )
+    if product_ok:
+        return Tier2VerdictDecision(
+            Verdict.GREEN,
+            Tier2VerdictReason.ALL_CHECKS_PASSED.value,
+            fault_proof=proof,
+        )
+    return Tier2VerdictDecision(
+        Verdict.RED,
+        Tier2VerdictReason.PRODUCT_DEFECT.value,
+        fault_proof=proof,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class L49PastSpanObservation:
+    """Observables for ``L49-past-span`` (repeat of variant a with PgBouncer cut longer than span)."""
+
+    bounds: L49Bounds
+    pre_sync_primary_ready: bool
+    primary_killed_fenced: bool
+    primary_remained_fenced: bool
+    standby_promoted_new_timeline: bool
+    proxies_repointed_verified: bool
+    actual_pgbouncer_outage_s: float | None
+    expected_cut_tasks: int
+    peak_held_ends_total: int
+    total_span_ended_metric_delta: int
+    span_ended_events_count: int
+    recovered_worker_crashed_by_recovery: int
+    single_attempt_count: int
+    total_queue_full_delta: int
+    workers_all_alive_zero_restarts: bool
+    workers_final_held_zero: bool
+    reaper_alive_zero_restarts: bool
+    setup_failed: bool
+    post_fault_error: str | None
+
+
+def decide_l49_past_span_verdict(obs: L49PastSpanObservation) -> Tier2VerdictDecision:
+    """Decide ``L49-past-span`` verdict. Pure."""
+    if obs.setup_failed:
+        return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
+    if obs.post_fault_error is not None:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value,
+        )
+    if not obs.pre_sync_primary_ready:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.SYNC_PRECONDITION_NOT_MET.value,
+        )
+    if not obs.primary_killed_fenced or not obs.primary_remained_fenced:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PRIMARY_FENCE_BROKEN.value,
+        )
+    if not obs.standby_promoted_new_timeline:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.STANDBY_PROMOTION_NOT_PROVEN.value,
+        )
+    if not obs.proxies_repointed_verified:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PROXY_TRANSITION_NOT_PROVEN.value,
+        )
+    if (
+        obs.actual_pgbouncer_outage_s is None
+        or obs.actual_pgbouncer_outage_s <= obs.bounds.held_span_s
+        or obs.actual_pgbouncer_outage_s > obs.bounds.past_span_outage_s + L49_PAST_SPAN_UPPER_SLACK_S
+    ):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS.value,
+        )
+    if obs.peak_held_ends_total < obs.expected_cut_tasks:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.HELD_ENDS_NOT_PROVEN.value,
+        )
+
+    proof = (
+        f'pgb_outage={obs.actual_pgbouncer_outage_s:.2f}s>span({obs.bounds.held_span_s:g}s), '
+        f'peak_held={obs.peak_held_ends_total}/{obs.expected_cut_tasks}, '
+        f'span_ended_metric={obs.total_span_ended_metric_delta}, '
+        f'span_ended_events={obs.span_ended_events_count}, '
+        f'recovered_crashed={obs.recovered_worker_crashed_by_recovery}/{obs.expected_cut_tasks}, '
+        f'queue_full={obs.total_queue_full_delta}'
+    )
+
+    product_ok = (
+        obs.total_span_ended_metric_delta == obs.expected_cut_tasks
+        and obs.span_ended_events_count == obs.expected_cut_tasks
+        and obs.recovered_worker_crashed_by_recovery == obs.expected_cut_tasks
+        and obs.single_attempt_count == obs.expected_cut_tasks
+        and obs.total_queue_full_delta == 0
+        and obs.workers_all_alive_zero_restarts
+        and obs.workers_final_held_zero
+        and obs.reaper_alive_zero_restarts
+    )
+    if product_ok:
         return Tier2VerdictDecision(
             Verdict.GREEN,
             Tier2VerdictReason.ALL_CHECKS_PASSED.value,

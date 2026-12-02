@@ -1615,7 +1615,16 @@ jobs:
           if [ "${FAULT_TIER}" = "tier2" ]; then
             docker compose -f "${compose_file}" build worker
             docker compose -f "${compose_file}" up -d pg-primary toxiproxy pg-standby
-            docker compose -f "${compose_file}" create worker reaper
+            create_services=()
+            while IFS= read -r service; do
+              case "${service}" in
+                pg-primary|toxiproxy|pg-standby|runner) continue ;;
+              esac
+              create_services+=("${service}")
+            done < <(docker compose -f "${compose_file}" config --services)
+            if [ "${#create_services[@]}" -gt 0 ]; then
+              docker compose -f "${compose_file}" create "${create_services[@]}"
+            fi
           else
             build_services=(worker)
             if [ "${NEEDS_RUST}" = "true" ]; then
