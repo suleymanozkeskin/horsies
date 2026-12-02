@@ -26,18 +26,6 @@
       "model": "AnyNode"
     },
     {
-      "path": "StateEntry",
-      "form": "readonly [StateKey<unknown>, unknown]",
-      "role": "Constraint: every state entry (the state of TaskRuntime.forTest)",
-      "model": "StateEntry"
-    },
-    {
-      "path": "CheckedState",
-      "form": "S[K] extends readonly [StateKey<infer T>, unknown] ? ... : ...",
-      "role": "Match position (the state of TaskRuntime.forTest)",
-      "model": "CheckedState"
-    },
-    {
       "path": "NodeCode",
       "form": "N extends NodeRef<unknown, infer E, string> ? E : never",
       "role": "Match position",

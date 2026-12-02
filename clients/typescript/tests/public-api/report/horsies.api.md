@@ -57,6 +57,7 @@ export type AnyWorkflowContract = WorkflowContract<ParameterSchemas, BuildReturn
 export type AppConfigInput = QueueConfigInput & {
     readonly database: DatabaseConfigInput;
     readonly databaseOutageTolerance: OutageTolerance;
+    readonly idempotencyKeyHorizon: Temporal.Duration;
     readonly clusterWideCap?: ClusterCapSetting;
     readonly claim?: ClaimMode;
     readonly maxClaimRenewAgeMs?: number;
@@ -69,7 +70,26 @@ export type AppConfigInput = QueueConfigInput & {
     readonly tracing?: TracingConfigInput;
     readonly schemaMode?: SchemaMode;
     readonly logFormat?: LogFormat;
+    readonly appDatabases?: Readonly<Record<string, AppDatabase>>;
 };
+
+// @public
+export type AppDatabase = {
+    readonly [appDatabaseBrand]: "AppDatabase";
+};
+
+// @public
+export const AppDatabase: {
+    readonly sameAsHorsiesDatabase: () => AppDatabase;
+};
+
+// @public
+export interface AppTransaction {
+    // (undocumented)
+    readonly database: string;
+    // (undocumented)
+    readonly transaction: CallerTransaction;
+}
 
 // @public (undocumented)
 export interface AttemptClaimsCountedInfo {
@@ -291,7 +311,7 @@ export interface AttemptPlacementPlacedInfo {
 }
 
 // @public (undocumented)
-export type AttemptRecord = AttemptRecordCompleted | AttemptRecordFailed | AttemptRecordRetryScheduled | AttemptRecordClaimReleased | AttemptRecordNothingOwed | AttemptRecordNotHeld | AttemptRecordRecordedByCancel | AttemptRecordLeftToRecovery | AttemptRecordRetriesExhausted | AttemptRecordWriteFailed;
+export type AttemptRecord = AttemptRecordCompleted | AttemptRecordFailed | AttemptRecordRetryScheduled | AttemptRecordClaimReleased | AttemptRecordNothingOwed | AttemptRecordNotHeld | AttemptRecordRecordedByCancel | AttemptRecordLeftToRecovery | AttemptRecordEndWriteSpanEnded | AttemptRecordWriteFailed;
 
 // @public (undocumented)
 export interface AttemptRecordClaimReleased {
@@ -351,6 +371,14 @@ export interface AttemptRecordedByWorkerInfo {
 }
 
 // @public (undocumented)
+export interface AttemptRecordEndWriteSpanEnded {
+    // (undocumented)
+    readonly kind: "endWriteSpanEnded";
+    // (undocumented)
+    readonly lastSend: SpanEndState;
+}
+
+// @public (undocumented)
 export interface AttemptRecordFailed {
     // (undocumented)
     readonly kind: "failed";
@@ -378,12 +406,6 @@ export interface AttemptRecordNothingOwed {
 export interface AttemptRecordRecordedByCancel {
     // (undocumented)
     readonly kind: "recordedByCancel";
-}
-
-// @public (undocumented)
-export interface AttemptRecordRetriesExhausted {
-    // (undocumented)
-    readonly kind: "retriesExhausted";
 }
 
 // @public (undocumented)
@@ -538,7 +560,7 @@ export interface BuildReturnWithoutOutput extends BuildReturn {
 }
 
 // @public
-export const BUILT_IN_TASK_CODES: readonly ["UNHANDLED_EXCEPTION", "TASK_EXCEPTION", "WORKER_CRASHED", "DATABASE_ERROR", "WORKER_RESOLUTION_ERROR", "WORKER_SERIALIZATION_ERROR", "RESULT_DESERIALIZATION_ERROR", "WORKFLOW_ENQUEUE_FAILED", "SUBWORKFLOW_LOAD_FAILED", "WORKFLOW_RECOVERY_LIMIT_REACHED", "SUBWORKFLOW_DEPTH_LIMIT_REACHED", "TASK_BLOCKED_LOOP", "NEIGHBOUR_BLOCKED_LOOP", "WORKFLOW_START_INCOMPLETE", "RETURN_TYPE_MISMATCH", "WORKFLOW_CONTEXT_MISSING_ID", "NODE_NOT_IN_CONTEXT", "NO_TYPE_AVAILABLE", "WAIT_TIMEOUT", "TASK_NOT_FOUND", "WORKFLOW_NOT_FOUND", "NODE_NOT_FOUND", "RESULT_NOT_AVAILABLE", "RESULT_NOT_READY", "ASYNC_CONTEXT", "INVALID_INPUT", "WAIT_INSIDE_TASK", "UNKNOWN_CUSTOM_CODE", "TASK_CANCELLED", "TASK_EXPIRED", "TASK_TIMEOUT", "WORKFLOW_PAUSED", "WORKFLOW_EXPIRED", "WORKFLOW_FAILED", "WORKFLOW_CANCELLED", "UPSTREAM_SKIPPED", "SUB_WORKFLOW_FAILED", "WORKFLOW_SUCCESS_CASE_NOT_MET", "WORKFLOW_OUTPUT_SKIPPED"];
+export const BUILT_IN_TASK_CODES: readonly ["UNHANDLED_EXCEPTION", "TASK_EXCEPTION", "WORKER_CRASHED", "DATABASE_ERROR", "WORKER_RESOLUTION_ERROR", "WORKER_SERIALIZATION_ERROR", "RESULT_DESERIALIZATION_ERROR", "WORKFLOW_ENQUEUE_FAILED", "SUBWORKFLOW_LOAD_FAILED", "WORKFLOW_RECOVERY_LIMIT_REACHED", "SUBWORKFLOW_DEPTH_LIMIT_REACHED", "TASK_BLOCKED_LOOP", "NEIGHBOUR_BLOCKED_LOOP", "WORKFLOW_START_INCOMPLETE", "START_REFUSED", "RETURN_TYPE_MISMATCH", "WORKFLOW_CONTEXT_MISSING_ID", "NODE_NOT_IN_CONTEXT", "NO_TYPE_AVAILABLE", "WAIT_TIMEOUT", "TASK_NOT_FOUND", "WORKFLOW_NOT_FOUND", "NODE_NOT_FOUND", "RESULT_NOT_AVAILABLE", "RESULT_NOT_READY", "ASYNC_CONTEXT", "INVALID_INPUT", "WAIT_INSIDE_TASK", "UNKNOWN_CUSTOM_CODE", "TASK_CANCELLED", "TASK_EXPIRED", "TASK_TIMEOUT", "WORKFLOW_PAUSED", "WORKFLOW_EXPIRED", "WORKFLOW_FAILED", "WORKFLOW_CANCELLED", "UPSTREAM_SKIPPED", "SUB_WORKFLOW_FAILED", "WORKFLOW_SUCCESS_CASE_NOT_MET", "WORKFLOW_OUTPUT_SKIPPED"];
 
 // @public (undocumented)
 export type BuiltInTaskCode = OperationalCode | ContractCode | RetrievalCode | OutcomeCode;
@@ -574,12 +596,15 @@ export type CallerConnectionState = {
 } | {
     readonly kind: "unrecognized";
     readonly status: string;
+} | {
+    readonly kind: "notATransaction";
 };
 
 // @public
 export type CallerQueryFailure = {
     readonly kind: "driverFailed";
     readonly driverError: Error;
+    readonly sqlState: SqlStateOf;
 } | {
     readonly kind: "noOpenTransaction";
     readonly state: CallerConnectionState;
@@ -591,9 +616,6 @@ export type CallerQueryFailure = {
     readonly kind: "rowRefused";
     readonly detail: string;
 };
-
-// @public
-export type CallerRerunError = RerunDriverFailed | RerunNoOpenTransaction | RerunResultNotText | RerunRequestRefused | RerunStepRefused;
 
 // @public
 export interface CallerRow {
@@ -614,6 +636,18 @@ export interface CallerTransaction {
     // (undocumented)
     queryOne(statement: CallerStatement): Promise<Result<CallerRow, CallerQueryFailure>>;
 }
+
+// @public (undocumented)
+export const CallerTransactionAfter: {
+    readonly UNCHANGED: "UNCHANGED";
+    readonly USABLE_NOTHING_WRITTEN: "USABLE_NOTHING_WRITTEN";
+    readonly USABLE_ANSWER_WRITTEN: "USABLE_ANSWER_WRITTEN";
+    readonly ABORTED: "ABORTED";
+    readonly MAY_HAVE_WRITTEN: "MAY_HAVE_WRITTEN";
+};
+
+// @public (undocumented)
+export type CallerTransactionAfter = (typeof CallerTransactionAfter)[keyof typeof CallerTransactionAfter];
 
 // @public
 export type CallerType = "bool" | "int2" | "int4" | "int8" | "text" | "bytea" | "uuid" | "timestamptz";
@@ -776,6 +810,10 @@ export type ClearableBootCause = {
     readonly errno: ShortageErrno;
 } | {
     readonly kind: "threadStartRefused";
+} | {
+    readonly kind: "childPoolSetupFailed";
+} | {
+    readonly kind: "notReadyInTime";
 };
 
 // @public
@@ -802,6 +840,16 @@ export class ClientDefect extends CoreDefect {
     readonly subject: string;
 }
 
+// @public (undocumented)
+export const ClientFamily: {
+    readonly PYTHON: "PYTHON";
+    readonly RUST: "RUST";
+    readonly TYPESCRIPT: "TYPESCRIPT";
+};
+
+// @public (undocumented)
+export type ClientFamily = (typeof ClientFamily)[keyof typeof ClientFamily];
+
 // @public
 export type ClusterCapSetting = {
     readonly kind: "clusterCap";
@@ -812,6 +860,113 @@ export type ClusterCapSetting = {
 
 // @public
 export type CodecRefused = EncodeRefused | DecodeRefused | ReadBackRefused | ReadBackChanged;
+
+// @public
+export interface CommandAnswerUnreadable extends CommandReadErrorFields<"answerUnreadable", typeof CommandReadErrorCode.ANSWER_UNREADABLE> {
+    // (undocumented)
+    readonly commandId: string;
+    // (undocumented)
+    readonly detail: string;
+}
+
+// @public
+export interface CommandApplied<A> {
+    // (undocumented)
+    readonly answer: A;
+    // (undocumented)
+    readonly kind: "commandApplied";
+}
+
+// @public
+export interface CommandId<A, R> {
+    // (undocumented)
+    readonly [commandTypes]: CommandTypes<A, R>;
+    readonly text: string;
+    toString(): string;
+}
+
+// @public
+export type CommandIdInvalid =
+/** The text does not read as a UUID. */
+    {
+    readonly kind: "notAUuid";
+}
+/** The text reads as a UUID, and it is not the canonical text: lower-case, hyphenated, 36 characters. */
+| {
+    readonly kind: "notCanonical";
+}
+/** The UUID is not of version 7. */
+| {
+    readonly kind: "notVersion7";
+    readonly version: number;
+};
+
+// @public
+export interface CommandNotRecorded {
+    // (undocumented)
+    readonly kind: "commandNotRecorded";
+}
+
+// @public
+export interface CommandPending {
+    // (undocumented)
+    readonly kind: "commandPending";
+}
+
+// @public
+export type CommandReadError = CommandReadHandleConnectFailed | CommandReadFailed | CommandAnswerUnreadable | SeatRelayFull;
+
+// @public (undocumented)
+export const CommandReadErrorCode: {
+    readonly ASYNC_CONTEXT: "ASYNC_CONTEXT";
+    readonly HANDLE_CONNECT_FAILED: "HANDLE_CONNECT_FAILED";
+    readonly READ_FAILED: "READ_FAILED";
+    readonly ANSWER_UNREADABLE: "ANSWER_UNREADABLE";
+};
+
+// @public (undocumented)
+export type CommandReadErrorCode = (typeof CommandReadErrorCode)[keyof typeof CommandReadErrorCode];
+
+// @public
+export interface CommandReadErrorFields<K extends string, C extends CommandReadErrorCode> {
+    // (undocumented)
+    readonly code: C;
+    // (undocumented)
+    readonly kind: K;
+    // (undocumented)
+    readonly message: string;
+    // (undocumented)
+    readonly retry: SendInRetry;
+}
+
+// @public
+export interface CommandReadFailed extends CommandReadErrorFields<"readFailed", typeof CommandReadErrorCode.READ_FAILED> {
+    // (undocumented)
+    readonly cause: CoreFailure;
+}
+
+// @public
+export interface CommandReadHandleConnectFailed extends CommandReadErrorFields<"handleConnectFailed", typeof CommandReadErrorCode.HANDLE_CONNECT_FAILED> {
+    // (undocumented)
+    readonly cause: CoreFailure;
+}
+
+// @public
+export interface CommandRefused<R> {
+    // (undocumented)
+    readonly kind: "commandRefused";
+    // (undocumented)
+    readonly refusal: R;
+}
+
+// @public
+export type CommandResult<A, R> = CommandApplied<A> | CommandRefused<R> | CommandPending | CommandNotRecorded;
+
+// @public
+export type CommandTypes<A, R> = {
+    readonly applied: A;
+    readonly refused: R;
+};
 
 // @public
 export function configureLogging(options: LoggingOptions): void;
@@ -1135,6 +1290,10 @@ export const DatabaseErrorCode: {
     readonly INVALID_INPUT: "INVALID_INPUT";
     readonly LISTENER_DISABLED: "LISTENER_DISABLED";
     readonly WAIT_INSIDE_TASK: "WAIT_INSIDE_TASK";
+    readonly RELEASE_LINE_NOT_YET_ADVANCED: "RELEASE_LINE_NOT_YET_ADVANCED";
+    readonly RELEASE_LINE_NEWER: "RELEASE_LINE_NEWER";
+    readonly RELEASE_LINE_SUPERSEDED: "RELEASE_LINE_SUPERSEDED";
+    readonly RELEASE_LINE_MIGRATION_FAILED: "RELEASE_LINE_MIGRATION_FAILED";
 };
 
 // @public (undocumented)
@@ -1206,6 +1365,80 @@ export interface DatabaseOperationFailedCodeKind {
 export interface DatabasePing {
     // (undocumented)
     readonly latencyMs: number;
+}
+
+// @public (undocumented)
+export interface DatabaseReleaseLineMigrationFailed {
+    // (undocumented)
+    readonly code: "RELEASE_LINE_MIGRATION_FAILED";
+    // (undocumented)
+    readonly failedAt: string;
+    // (undocumented)
+    readonly failure: string;
+    // (undocumented)
+    readonly fromLine: number;
+    // (undocumented)
+    readonly kind: "releaseLineMigrationFailed";
+    // (undocumented)
+    readonly message: string;
+    // (undocumented)
+    readonly ownLine: number;
+    // (undocumented)
+    readonly retryable: false;
+    // (undocumented)
+    readonly sqlstate: string;
+    // (undocumented)
+    readonly toLine: number;
+    // (undocumented)
+    readonly version: bigint;
+}
+
+// @public (undocumented)
+export interface DatabaseReleaseLineNewer {
+    // (undocumented)
+    readonly code: "RELEASE_LINE_NEWER";
+    // (undocumented)
+    readonly kind: "releaseLineNewer";
+    // (undocumented)
+    readonly message: string;
+    // (undocumented)
+    readonly ownLine: number;
+    // (undocumented)
+    readonly retryable: false;
+    // (undocumented)
+    readonly stored: string;
+}
+
+// @public (undocumented)
+export interface DatabaseReleaseLineNotYetAdvanced {
+    // (undocumented)
+    readonly code: "RELEASE_LINE_NOT_YET_ADVANCED";
+    // (undocumented)
+    readonly kind: "releaseLineNotYetAdvanced";
+    // (undocumented)
+    readonly message: string;
+    // (undocumented)
+    readonly ownLine: number;
+    // (undocumented)
+    readonly retryable: true;
+    // (undocumented)
+    readonly stored: string;
+}
+
+// @public (undocumented)
+export interface DatabaseReleaseLineSuperseded {
+    // (undocumented)
+    readonly code: "RELEASE_LINE_SUPERSEDED";
+    // (undocumented)
+    readonly kind: "releaseLineSuperseded";
+    // (undocumented)
+    readonly message: string;
+    // (undocumented)
+    readonly ownLine: number;
+    // (undocumented)
+    readonly retryable: false;
+    // (undocumented)
+    readonly toLine: number;
 }
 
 // @public
@@ -1586,6 +1819,14 @@ export class ForkedAfterCoreStart extends CoreError {
 }
 
 // @public
+export type FoundInstallation = {
+    readonly kind: "recorded";
+    readonly installationId: string;
+} | {
+    readonly kind: "notRecorded";
+};
+
+// @public
 export interface GetOptions {
     readonly waitMs?: number;
 }
@@ -1668,20 +1909,25 @@ export interface HistoryContractError {
 
 // @public
 export class Horsies {
+    commandResult<A, R>(commandId: CommandId<A, R>): Promise<Result<CommandResult<A, R>, CommandReadError>>;
     static create(config: HorsiesConfig): Result<Horsies, ValidationReport>;
     implement<P extends ParameterSchemas, O extends OutputSchema, E extends string, X extends Execution, C extends ContextUse>(contract: TaskContract<P, O, E, X, C>, body: NoInfer<BodyFor<P, O, E, X, C>>, options?: ImplementOptions<NoInfer<E>>): Implementation<P, O, E, X, C>;
+    installSchema(): Promise<Result<SchemaInstall, InstallSchemaError>>;
     readonly monitoring: Monitoring;
     onChildStart(hook: ChildStartHook): void;
     onEvent<T extends EventTypeName>(eventType: T, options: EventHandlerOptions, handler: NoInfer<EventHandler<T>>): void;
     onHandlerChildStart(hook: HandlerChildStartHook): void;
+    parseCommandId<P extends ParameterSchemas, O extends OutputSchema, E extends string, X extends Execution>(contract: TaskContract<P, O, E, X>, text: string): Result<CommandId<TaskSendApplied<SchemaValue<O>, E>, TaskSendRefused>, CommandIdInvalid>;
+    parseRerunCommandId(text: string): Result<RerunCommandId, CommandIdInvalid>;
     pingDatabase(): Promise<Result<DatabasePing, PingDatabaseError>>;
     pingWorkers(options?: PingWorkersOptions): Promise<Result<readonly WorkerPong[], PingWorkersError>>;
     provide<T>(factory: ProviderFactory<T>): StateKey<Awaited<T>>;
     rerunTask(command: RerunCommand, policy: RerunEnqueuePolicy): Promise<Result<RerunOutcome, RerunError>>;
-    rerunTaskIn(transaction: CallerTransaction, command: RerunCommand, policy: RerunEnqueuePolicy): Promise<Result<RerunOutcome, CallerRerunError>>;
+    rerunTaskIn(transaction: AppTransaction, command: RerunCommand, policy: RerunEnqueuePolicy): Promise<Result<Queued<RerunApplied, RerunRefused>, RerunInError>>;
     resend<O, E extends string>(error: RetryableSendError<O, E>): Promise<Result<TaskHandle<O, E>, TaskSendError<O, E>>>;
-    resendStart<R extends BuildReturn>(error: StartEnqueueFailed<R>): Promise<Result<WorkflowHandle<R>, WorkflowStartError<R>>>;
+    resendStart<R extends BuildReturn>(error: RetryableStartError<R>): Promise<Result<WorkflowHandle<R>, WorkflowStartError<R>>>;
     send<P extends ParameterSchemas, O extends OutputSchema, E extends string, X extends Execution>(contract: TaskContract<P, O, E, X>, input: NoInfer<SendableInput<P>>, options?: TaskSendOptions): Promise<Result<TaskHandle<SchemaValue<O>, E>, TaskSendError<SchemaValue<O>, E>>>;
+    sendIn<P extends ParameterSchemas, O extends OutputSchema, E extends string, X extends Execution>(transaction: AppTransaction, contract: TaskContract<P, O, E, X>, input: NoInfer<SendableInput<P>>, options?: TaskSendOptions): Promise<Result<Queued<TaskSendApplied<SchemaValue<O>, E>, TaskSendRefused>, TaskSendInError>>;
     start<P extends ParameterSchemas, R extends BuildReturn>(workflow: WorkflowContract<P, R>, parameters: NoInfer<SendableInput<P>>, options?: StartOptions): Promise<Result<WorkflowHandle<R>, WorkflowStartError<R>>>;
     taskHandle<P extends ParameterSchemas, O extends OutputSchema, E extends string, X extends Execution>(contract: TaskContract<P, O, E, X>, taskId: TaskId): TaskHandle<SchemaValue<O>, E>;
     workflowHandle<P extends ParameterSchemas, R extends BuildReturn>(workflow: WorkflowContract<P, R>, workflowId: WorkflowId): WorkflowHandleById<R>;
@@ -1787,6 +2033,10 @@ export const HorsiesErrorCode: {
     readonly WINDOW_BELOW_REGAIN_FLOOR: "HRS-229";
     readonly OUTAGE_TOLERANCE_INVALID: "HRS-230";
     readonly HELD_RESULTS_BUDGET_WITHOUT_TOLERANCE: "HRS-231";
+    readonly CHECK_INSTALLATION_READ_FAILED: "HRS-232";
+    readonly KEY_HORIZON_INVALID: "HRS-233";
+    readonly KEY_HORIZON_ABOVE_RETENTION: "HRS-234";
+    readonly CONFIG_INVALID_APP_DATABASES: "HRS-235";
     readonly TASK_NOT_REGISTERED: "HRS-300";
     readonly TASK_DUPLICATE_NAME: "HRS-301";
     readonly WORKFLOW_UNREGISTERED_TASK: "HRS-302";
@@ -1813,6 +2063,12 @@ export type HoursRetention = {
 };
 
 // @public
+export interface IdempotencyKey {
+    readonly horizon: Temporal.Duration;
+    readonly key: string;
+}
+
+// @public
 export type IdRefused = {
     readonly kind: "notCanonicalUuid";
     readonly detail: string;
@@ -1831,6 +2087,19 @@ export interface Implementation<P extends ParameterSchemas, O extends OutputSche
 export interface ImplementOptions<E extends string> {
     readonly exceptionMapper?: readonly ExceptionMapping<E>[];
 }
+
+// @public (undocumented)
+export const InputDisposition: {
+    readonly OVER_BOUND: "OVER_BOUND";
+    readonly DECLINED_BY_POLICY: "DECLINED_BY_POLICY";
+    readonly NEVER_ELIGIBLE: "NEVER_ELIGIBLE";
+};
+
+// @public (undocumented)
+export type InputDisposition = (typeof InputDisposition)[keyof typeof InputDisposition];
+
+// @public
+export type InstallSchemaError = DatabaseReleaseLineNotYetAdvanced | DatabaseReleaseLineNewer | DatabaseReleaseLineSuperseded | DatabaseReleaseLineMigrationFailed | DatabaseOperationFailed<"SCHEMA_INIT_FAILED"> | SeatRelayFull;
 
 // @public
 export const INTENT_HEADER = "X-Horsies-Intent";
@@ -1920,6 +2189,34 @@ export type LastBeat = {
 
 // @public
 export type LeftOutBySender<S> = S extends AnyWire ? (PresenceOf<S> extends "required" ? false : true) : false;
+
+// @public
+export type LineAdvanceSeen =
+/** The write fence of the statement answered; the statement wrote nothing. */
+    {
+    readonly kind: "fenceAnswered";
+}
+/** The statement met a missing function or table, and the stored line shows the advance. */
+| {
+    readonly kind: "missingFunction";
+    readonly sqlState: string;
+};
+
+// @public
+export type LineStage = {
+    readonly kind: "notSettled";
+} | {
+    readonly kind: "settled";
+    readonly line: number;
+} | {
+    readonly kind: "advanceRequested";
+    readonly from: number;
+    readonly to: number;
+} | {
+    readonly kind: "migrating";
+    readonly from: number;
+    readonly to: number;
+};
 
 // @public
 export type LiteralMember = string | number | boolean | null;
@@ -2466,6 +2763,7 @@ export const OperationalCode: {
     readonly TASK_BLOCKED_LOOP: "TASK_BLOCKED_LOOP";
     readonly NEIGHBOUR_BLOCKED_LOOP: "NEIGHBOUR_BLOCKED_LOOP";
     readonly WORKFLOW_START_INCOMPLETE: "WORKFLOW_START_INCOMPLETE";
+    readonly START_REFUSED: "START_REFUSED";
 };
 
 // @public (undocumented)
@@ -2725,6 +3023,12 @@ export type QueueConfigInput = {
 };
 
 // @public
+export interface Queued<A, R> {
+    // (undocumented)
+    readonly commandId: CommandId<A, R>;
+}
+
+// @public
 export type QueueRetention = {
     readonly kind: "days";
     readonly days: number;
@@ -2880,14 +3184,23 @@ export type RecoveryConfigSnapshot = {
 // @public
 export type RefusalCode = HorsiesErrorCode;
 
-// @public (undocumented)
-export type ReleaseReason = "POOL_STOPPING" | "POOL_FAILED" | "QUEUE_FULL" | "NO_CHILD_OF_ITS_KIND" | "RUNNER_BEATS_FAILED_CLOSED" | "HELD_FOR_QUEUE_CAP" | "WORKFLOW_NOT_RUNNABLE" | "RETURNED_AS_ISOLATED";
+// @public
+export type RefusedCommandId = CommandId<never, TaskSendRefused>;
+
+// @public
+export type RefusedRerunCommandId = CommandId<never, RerunRefused>;
 
 // @public (undocumented)
-export type ReplaceReason = "CHILD_DIED" | "CHANNEL_LOST" | "PROTOCOL_VIOLATION" | "PROTOCOL_MISMATCH" | "KILLED_BY_PARENT" | "SLOT_DEFECT" | "SPAWNER_STOPPED" | "TASK_COUNT" | "MEMORY_LIMIT" | "SECOND_CANCEL" | "LOOP_BLOCKED" | "LEFTOVER_WORK" | "AT_DEADLINE" | "CORE_STOPPED";
+export type ReleaseReason = "POOL_STOPPING" | "POOL_FAILED" | "QUEUE_FULL" | "NO_CHILD_OF_ITS_KIND" | "RUNNER_BEATS_FAILED_CLOSED" | "HELD_FOR_QUEUE_CAP" | "WORKFLOW_NOT_RUNNABLE" | "RETURNED_AS_ISOLATED" | "REGISTERED_ELSEWHERE";
+
+// @public (undocumented)
+export type ReplaceReason = "CHILD_DIED" | "CHANNEL_LOST" | "PROTOCOL_VIOLATION" | "PROTOCOL_MISMATCH" | "KILLED_BY_PARENT" | "SLOT_DEFECT" | "SPAWNER_STOPPED" | "TASK_COUNT" | "MEMORY_LIMIT" | "SECOND_CANCEL" | "LOOP_BLOCKED" | "LEFTOVER_WORK" | "AT_DEADLINE" | "CORE_STOPPED" | "CLAIM_LOST";
 
 // @public
 export type RequiredWire = Wire<unknown, unknown, "required", "value">;
+
+// @public
+export type RerunApplied = RerunEnqueued | RerunKeyReplay;
 
 // @public
 export interface RerunClassNotRegistered {
@@ -2904,7 +3217,7 @@ export interface RerunClassNotRegistered {
 }
 
 // @public
-export type RerunClientFamily = "PYTHON" | "RUST" | "TYPESCRIPT";
+export type RerunClientFamily = ClientFamily;
 
 // @public
 export interface RerunClientFamilyMismatch {
@@ -2926,6 +3239,9 @@ export interface RerunCommand {
     readonly idempotencyKey?: string;
     readonly sourceTaskId: TaskId;
 }
+
+// @public
+export type RerunCommandId = CommandId<RerunApplied, RerunRefused>;
 
 // @public
 export interface RerunConnectFailed {
@@ -2962,19 +3278,6 @@ export type RerunDeadline = {
 };
 
 // @public
-export interface RerunDriverFailed {
-    // (undocumented)
-    readonly code: typeof RerunErrorCode.DRIVER_FAILED;
-    // (undocumented)
-    readonly driverError: Error;
-    // (undocumented)
-    readonly kind: "driverFailed";
-    // (undocumented)
-    readonly message: string;
-    readonly statement: string;
-}
-
-// @public
 export interface RerunEnqueued {
     // (undocumented)
     readonly kind: "enqueued";
@@ -3006,7 +3309,7 @@ export const RerunErrorCode: {
     readonly INVALID_POLICY: "INVALID_POLICY";
     readonly CLASS_NOT_REGISTERED: "CLASS_NOT_REGISTERED";
     readonly IDEMPOTENCY_KEY_REFUSED: "IDEMPOTENCY_KEY_REFUSED";
-    readonly ID_MINT_REFUSED: "ID_MINT_REFUSED";
+    readonly VALIDATION_FAILED: "VALIDATION_FAILED";
     readonly CLIENT_FAMILY_MISMATCH: "CLIENT_FAMILY_MISMATCH";
     readonly UNKNOWN_STORED_FAMILY: "UNKNOWN_STORED_FAMILY";
     readonly CONTRACT_VIOLATION: "CONTRACT_VIOLATION";
@@ -3047,16 +3350,77 @@ export interface RerunIdempotencyKeyRefused {
 }
 
 // @public
-export interface RerunIdMintRefused {
+export interface RerunInAppDatabaseNotDeclared extends RerunInErrorFields<"appDatabaseNotDeclared", typeof RerunInErrorCode.APP_DATABASE_NOT_DECLARED> {
     // (undocumented)
-    readonly code: typeof RerunErrorCode.ID_MINT_REFUSED;
+    readonly database: string;
+    readonly declared: readonly string[];
+}
+
+// @public
+export interface RerunInClientFamilyMismatch extends RerunInErrorFields<"clientFamilyMismatch", typeof RerunInErrorCode.CLIENT_FAMILY_MISMATCH> {
     // (undocumented)
-    readonly kind: "idMintRefused";
+    readonly stored: RerunStoredFamily;
+}
+
+// @public
+export type RerunInError = RerunInvalidCommand | RerunInvalidPolicy | TaskSendValidationFailed | SeatRelayFull | RerunInAppDatabaseNotDeclared | RerunInTransactionNotUsable | RerunInHandleConnectFailed | RerunInReleaseLineNewer | RerunInReleaseLineSuperseded | RerunInReleaseLineNotYetAdvanced | RerunInTransactionOnOtherDatabase | RerunInRefused | RerunInClientFamilyMismatch | RerunInUnknownStoredFamily | RerunInIdempotencyKeyRefused | RerunInRetryCodeNotDeclared | RerunInTaskNotRegistered | RerunInHorsiesSchemaMissing | RerunInReleaseLineNotRead | RerunInStatementFailed | RerunInRowRefused;
+
+// @public (undocumented)
+export const RerunInErrorCode: {
+    readonly ASYNC_CONTEXT: "ASYNC_CONTEXT";
+    readonly VALIDATION_FAILED: "VALIDATION_FAILED";
+    readonly APP_DATABASE_NOT_DECLARED: "APP_DATABASE_NOT_DECLARED";
+    readonly TRANSACTION_NOT_USABLE: "TRANSACTION_NOT_USABLE";
+    readonly HANDLE_CONNECT_FAILED: "HANDLE_CONNECT_FAILED";
+    readonly RELEASE_LINE_NEWER: "RELEASE_LINE_NEWER";
+    readonly RELEASE_LINE_SUPERSEDED: "RELEASE_LINE_SUPERSEDED";
+    readonly RELEASE_LINE_NOT_YET_ADVANCED: "RELEASE_LINE_NOT_YET_ADVANCED";
+    readonly TRANSACTION_ON_OTHER_DATABASE: "TRANSACTION_ON_OTHER_DATABASE";
+    readonly REFUSED: "REFUSED";
+    readonly CLIENT_FAMILY_MISMATCH: "CLIENT_FAMILY_MISMATCH";
+    readonly UNKNOWN_STORED_FAMILY: "UNKNOWN_STORED_FAMILY";
+    readonly IDEMPOTENCY_KEY_REFUSED: "IDEMPOTENCY_KEY_REFUSED";
+    readonly RETRY_CODE_NOT_DECLARED: "RETRY_CODE_NOT_DECLARED";
+    readonly TASK_NOT_REGISTERED: "TASK_NOT_REGISTERED";
+    readonly HORSIES_SCHEMA_MISSING: "HORSIES_SCHEMA_MISSING";
+    readonly RELEASE_LINE_NOT_READ: "RELEASE_LINE_NOT_READ";
+    readonly STATEMENT_FAILED: "STATEMENT_FAILED";
+    readonly ROW_REFUSED: "ROW_REFUSED";
+};
+
+// @public (undocumented)
+export type RerunInErrorCode = (typeof RerunInErrorCode)[keyof typeof RerunInErrorCode];
+
+// @public
+export interface RerunInErrorFields<K extends string, C extends RerunInErrorCode> {
+    // (undocumented)
+    readonly code: C;
+    // (undocumented)
+    readonly kind: K;
     // (undocumented)
     readonly message: string;
     // (undocumented)
-    readonly retryable: false;
+    readonly retry: SendInRetry;
+    // (undocumented)
+    readonly transactionAfter: CallerTransactionAfter;
 }
+
+// @public
+export interface RerunInHandleConnectFailed extends RerunInErrorFields<"handleConnectFailed", typeof RerunInErrorCode.HANDLE_CONNECT_FAILED> {
+    // (undocumented)
+    readonly cause: CoreFailure;
+}
+
+// @public
+export interface RerunInHorsiesSchemaMissing extends RerunInErrorFields<"horsiesSchemaMissing", typeof RerunInErrorCode.HORSIES_SCHEMA_MISSING> {
+    // (undocumented)
+    readonly database: string;
+    // (undocumented)
+    readonly sqlState: string;
+}
+
+// @public
+export type RerunInIdempotencyKeyRefused = RerunInErrorFields<"idempotencyKeyRefused", typeof RerunInErrorCode.IDEMPOTENCY_KEY_REFUSED>;
 
 // @public
 export type RerunInputChoice = "keep" | "drop";
@@ -3068,7 +3432,7 @@ export interface RerunInputCorrupt {
     // (undocumented)
     readonly kind: "inputCorrupt";
     // (undocumented)
-    readonly taskId: TaskId;
+    readonly sourceTaskId: TaskId;
 }
 
 // @public
@@ -3081,7 +3445,108 @@ export interface RerunInputUnavailable {
     // (undocumented)
     readonly kind: "inputUnavailable";
     // (undocumented)
-    readonly taskId: TaskId;
+    readonly sourceTaskId: TaskId;
+}
+
+// @public
+export interface RerunInRefused extends RerunInErrorFields<"refused", typeof RerunInErrorCode.REFUSED> {
+    readonly commandId: RefusedRerunCommandId;
+    // (undocumented)
+    readonly refusal: RerunRefused;
+}
+
+// @public
+export interface RerunInReleaseLineNewer extends RerunInErrorFields<"releaseLineNewer", typeof RerunInErrorCode.RELEASE_LINE_NEWER> {
+    // (undocumented)
+    readonly ownLine: number;
+    // (undocumented)
+    readonly seen: LineAdvanceSeen;
+    // (undocumented)
+    readonly stored: LineStage;
+}
+
+// @public
+export interface RerunInReleaseLineNotRead extends RerunInErrorFields<"releaseLineNotRead", typeof RerunInErrorCode.RELEASE_LINE_NOT_READ> {
+    // (undocumented)
+    readonly cause: CoreFailure;
+    // (undocumented)
+    readonly database: string;
+    // (undocumented)
+    readonly sqlState: string;
+}
+
+// @public
+export interface RerunInReleaseLineNotYetAdvanced extends RerunInErrorFields<"releaseLineNotYetAdvanced", typeof RerunInErrorCode.RELEASE_LINE_NOT_YET_ADVANCED> {
+    // (undocumented)
+    readonly ownLine: number;
+    // (undocumented)
+    readonly stored: LineStage;
+}
+
+// @public
+export interface RerunInReleaseLineSuperseded extends RerunInErrorFields<"releaseLineSuperseded", typeof RerunInErrorCode.RELEASE_LINE_SUPERSEDED> {
+    // (undocumented)
+    readonly ownLine: number;
+    // (undocumented)
+    readonly seen: LineAdvanceSeen;
+    // (undocumented)
+    readonly toLine: number;
+}
+
+// @public
+export interface RerunInRetryCodeNotDeclared extends RerunInErrorFields<"retryCodeNotDeclared", typeof RerunInErrorCode.RETRY_CODE_NOT_DECLARED> {
+    // (undocumented)
+    readonly retryCode: string;
+    // (undocumented)
+    readonly taskName: string;
+}
+
+// @public
+export interface RerunInRowRefused extends RerunInErrorFields<"rowRefused", typeof RerunInErrorCode.ROW_REFUSED> {
+    // (undocumented)
+    readonly database: string;
+    // (undocumented)
+    readonly detail: string;
+}
+
+// @public
+export interface RerunInStatementFailed extends RerunInErrorFields<"statementFailed", typeof RerunInErrorCode.STATEMENT_FAILED> {
+    // (undocumented)
+    readonly database: string;
+    // (undocumented)
+    readonly driverError: Error;
+    // (undocumented)
+    readonly sqlState: SqlStateOf;
+}
+
+// @public
+export interface RerunInTaskNotRegistered extends RerunInErrorFields<"taskNotRegistered", typeof RerunInErrorCode.TASK_NOT_REGISTERED> {
+    // (undocumented)
+    readonly taskName: string;
+}
+
+// @public
+export interface RerunInTransactionNotUsable extends RerunInErrorFields<"transactionNotUsable", typeof RerunInErrorCode.TRANSACTION_NOT_USABLE> {
+    // (undocumented)
+    readonly database: string;
+    // (undocumented)
+    readonly reason: TransactionNotUsableReason;
+}
+
+// @public
+export interface RerunInTransactionOnOtherDatabase extends RerunInErrorFields<"transactionOnOtherDatabase", typeof RerunInErrorCode.TRANSACTION_ON_OTHER_DATABASE> {
+    // (undocumented)
+    readonly database: string;
+    // (undocumented)
+    readonly expectedInstallationId: string;
+    // (undocumented)
+    readonly found: FoundInstallation;
+}
+
+// @public
+export interface RerunInUnknownStoredFamily extends RerunInErrorFields<"unknownStoredFamily", typeof RerunInErrorCode.UNKNOWN_STORED_FAMILY> {
+    // (undocumented)
+    readonly stored: string;
 }
 
 // @public
@@ -3114,7 +3579,7 @@ export interface RerunKeyConflict {
     readonly kind: "keyConflict";
     readonly ownerTaskId: TaskId;
     // (undocumented)
-    readonly taskId: TaskId;
+    readonly sourceTaskId: TaskId;
 }
 
 // @public
@@ -3126,28 +3591,13 @@ export interface RerunKeyReplay {
 }
 
 // @public
-export interface RerunNoOpenTransaction {
-    // (undocumented)
-    readonly code: typeof RerunErrorCode.NO_OPEN_TRANSACTION;
-    // (undocumented)
-    readonly kind: "noOpenTransaction";
-    // (undocumented)
-    readonly message: string;
-    // (undocumented)
-    readonly retryable: false;
-    // (undocumented)
-    readonly state: CallerConnectionState;
-    readonly statement: string;
-}
-
-// @public
 export interface RerunNotEligible {
     // (undocumented)
     readonly kind: "notEligible";
     // (undocumented)
     readonly reason: RerunNotEligibleReason;
     // (undocumented)
-    readonly taskId: TaskId;
+    readonly sourceTaskId: TaskId;
 }
 
 // @public
@@ -3157,22 +3607,57 @@ export type RerunNotEligibleReason = "COMPLETED_SOURCE" | "WORKFLOW_TASK";
 export type RerunOutcome = RerunEnqueued | RerunSourceLive | RerunSourceAbsent | RerunSourceCorrupt | RerunNotEligible | RerunInputUnavailable | RerunInputCorrupt | RerunKeyConflict | RerunKeyReplay;
 
 // @public
-export type RerunRequestRefused = RerunInvalidCommand | RerunInvalidPolicy;
+export type RerunRefused =
+/** The source is live: its own lifecycle owns its retry. A rerun of the same source can succeed after it ends. */
+    {
+    readonly kind: "sourceLive";
+    readonly sourceTaskId: TaskId;
+}
+/** No live or history record has the source id. `reason` says whether retention can explain it. */
+| {
+    readonly kind: "sourceAbsent";
+    readonly sourceTaskId: TaskId;
+    readonly reason: TaskAbsenceReason;
+}
+/** The history row of the source does not decode. */
+| {
+    readonly kind: "sourceCorrupt";
+    readonly sourceTaskId: TaskId;
+    readonly detail: string;
+}
+/** The source is a workflow task, or it completed. */
+| {
+    readonly kind: "notEligible";
+    readonly sourceTaskId: TaskId;
+    readonly reason: RerunNotEligibleReason;
+}
+/** The source stores no input. `disposition` is the stored reason. */
+| {
+    readonly kind: "inputUnavailable";
+    readonly sourceTaskId: TaskId;
+    readonly disposition: InputDisposition;
+}
+/** The stored input or its options fail their checks. */
+| {
+    readonly kind: "inputCorrupt";
+    readonly sourceTaskId: TaskId;
+    readonly detail: string;
+}
+/** The idempotency key holds the task `ownerTaskId` with another command, the source's own included. */
+| {
+    readonly kind: "keyConflict";
+    readonly sourceTaskId: TaskId;
+    readonly ownerTaskId: TaskId;
+}
+/** The database has no retention class `classKey` in the snapshot of the statement: register the class first. */
+| {
+    readonly kind: "retentionClassNotRegistered";
+    readonly sourceTaskId: TaskId;
+    readonly classKey: string;
+};
 
 // @public
-export interface RerunResultNotText {
-    // (undocumented)
-    readonly code: typeof RerunErrorCode.RESULT_NOT_TEXT;
-    readonly column: string;
-    readonly format: string;
-    // (undocumented)
-    readonly kind: "resultNotText";
-    // (undocumented)
-    readonly message: string;
-    // (undocumented)
-    readonly retryable: false;
-    readonly statement: string;
-}
+export type RerunRequestRefused = RerunInvalidCommand | RerunInvalidPolicy;
 
 // @public
 export type RerunRetention = {
@@ -3205,7 +3690,7 @@ export interface RerunSourceAbsent {
     // (undocumented)
     readonly reason: TaskAbsenceReason;
     // (undocumented)
-    readonly taskId: TaskId;
+    readonly sourceTaskId: TaskId;
 }
 
 // @public
@@ -3215,7 +3700,7 @@ export interface RerunSourceCorrupt {
     // (undocumented)
     readonly kind: "sourceCorrupt";
     // (undocumented)
-    readonly taskId: TaskId;
+    readonly sourceTaskId: TaskId;
 }
 
 // @public
@@ -3223,7 +3708,7 @@ export interface RerunSourceLive {
     // (undocumented)
     readonly kind: "sourceLive";
     // (undocumented)
-    readonly taskId: TaskId;
+    readonly sourceTaskId: TaskId;
 }
 
 // @public
@@ -3246,7 +3731,7 @@ export interface RerunStatementFailed {
 export type RerunStatementOutcome = "notCommitted" | "unknown";
 
 // @public
-export type RerunStepRefused = RerunClassNotRegistered | RerunIdempotencyKeyRefused | RerunIdMintRefused | RerunClientFamilyMismatch | RerunUnknownStoredFamily | RerunRetryCodeNotDeclared | RerunTaskNotRegistered | RerunContractViolation;
+export type RerunStepRefused = RerunClassNotRegistered | RerunIdempotencyKeyRefused | RerunValidationFailed | RerunClientFamilyMismatch | RerunUnknownStoredFamily | RerunRetryCodeNotDeclared | RerunTaskNotRegistered | RerunContractViolation;
 
 // @public
 export type RerunStoredFamily = {
@@ -3282,6 +3767,18 @@ export interface RerunUnknownStoredFamily {
     readonly retryable: false;
     // (undocumented)
     readonly stored: string;
+}
+
+// @public
+export interface RerunValidationFailed {
+    // (undocumented)
+    readonly code: typeof RerunErrorCode.VALIDATION_FAILED;
+    // (undocumented)
+    readonly kind: "validationFailed";
+    // (undocumented)
+    readonly message: string;
+    // (undocumented)
+    readonly retryable: false;
 }
 
 // @public
@@ -3364,7 +3861,10 @@ export const RetrievalCode: {
 export type RetrievalCode = (typeof RetrievalCode)[keyof typeof RetrievalCode];
 
 // @public
-export type RetryableSendError<O, E extends string> = WithSentTypes<TaskSendEnqueueFailed, O, E>;
+export type RetryableSendError<O, E extends string> = WithSentTypes<TaskSendEnqueueFailed | TaskSendReleaseLineNotYetAdvanced, O, E>;
+
+// @public
+export type RetryableStartError<R extends BuildReturn> = StartEnqueueFailed<R> | StartReleaseLineNotYetAdvanced<R>;
 
 // @public
 export type RetryAttempts = {
@@ -3569,6 +4069,23 @@ export interface ScheduleStateInfo {
     readonly updatedAt: Temporal.Instant;
 }
 
+// @public
+export type SchemaInstall = SchemaInstalled | SchemaInstallNotRun;
+
+// @public
+export interface SchemaInstalled {
+    // (undocumented)
+    readonly kind: "installed";
+    // (undocumented)
+    readonly version: bigint;
+}
+
+// @public
+export interface SchemaInstallNotRun {
+    // (undocumented)
+    readonly kind: "notRun";
+}
+
 // @public (undocumented)
 export type SchemaMode = "MIGRATE_AND_VALIDATE" | "OBSERVE_ONLY" | "ASSUME_INITIALIZED";
 
@@ -3745,10 +4262,38 @@ export type SendableInput<P extends ParameterSchemas> = HasRequiredUpstreamOutco
 export type SenderMayLeaveOut<P> = P extends AnyWire ? PresenceOf<P> extends "required" ? false : true : P extends ZodOptionalIn ? true : false;
 
 // @public
-export type SendFailure = TaskSendSuppressed | TaskSendValidationFailed | TaskSendEnqueueFailed | TaskSendPayloadMismatch | TaskSendPayloadTooLarge | TaskSendIdempotencyKeyConflict | SeatRelayFull;
+export type SendFailure = TaskSendSuppressed | TaskSendValidationFailed | TaskSendEnqueueFailed | TaskSendPayloadMismatch | TaskSendPayloadTooLarge | TaskSendIdempotencyKeyConflict | TaskSendReleaseLineNewer | TaskSendReleaseLineSuperseded | TaskSendReleaseLineNotYetAdvanced | TaskSendReleaseLineMigrationFailed | SeatRelayFull;
+
+// @public
+export interface SendInErrorFields<K extends string, C extends TaskSendInErrorCode> {
+    // (undocumented)
+    readonly code: C;
+    // (undocumented)
+    readonly kind: K;
+    // (undocumented)
+    readonly message: string;
+    // (undocumented)
+    readonly retry: SendInRetry;
+    // (undocumented)
+    readonly transactionAfter: CallerTransactionAfter;
+}
 
 // @public
 export type SendInput<P extends ParameterSchemas> = keyof PlainParameters<P> extends never ? EmptyObject : ParametersSent<PlainParameters<P>>;
+
+// @public (undocumented)
+export const SendInRetry: {
+    readonly NEVER: "NEVER";
+    readonly USE_ASYNC_FORM: "USE_ASYNC_FORM";
+    readonly WHEN_CAUSE_CLEARS: "WHEN_CAUSE_CLEARS";
+    readonly AFTER_LINE_SETTLES: "AFTER_LINE_SETTLES";
+    readonly IN_NEW_TRANSACTION: "IN_NEW_TRANSACTION";
+    readonly WHOLE_TRANSACTION: "WHOLE_TRANSACTION";
+    readonly DRIVER_RULE: "DRIVER_RULE";
+};
+
+// @public (undocumented)
+export type SendInRetry = (typeof SendInRetry)[keyof typeof SendInRetry];
 
 // @public
 export type SendRetention = {
@@ -3854,7 +4399,19 @@ export interface SlotDown {
 }
 
 // @public (undocumented)
-export type SlotDownCause = SlotDownCauseResourceShortage | SlotDownCauseThreadStartRefused;
+export type SlotDownCause = SlotDownCauseResourceShortage | SlotDownCauseThreadStartRefused | SlotDownCauseChildPoolSetupFailed | SlotDownCauseNotReadyInTime;
+
+// @public (undocumented)
+export interface SlotDownCauseChildPoolSetupFailed {
+    // (undocumented)
+    readonly kind: "childPoolSetupFailed";
+}
+
+// @public (undocumented)
+export interface SlotDownCauseNotReadyInTime {
+    // (undocumented)
+    readonly kind: "notReadyInTime";
+}
 
 // @public (undocumented)
 export interface SlotDownCauseResourceShortage {
@@ -3901,6 +4458,9 @@ export type SnapshotProfile = {
 // @public
 export type SortDirection = "ascending" | "descending";
 
+// @public (undocumented)
+export type SpanEndState = "ROW_UNCHANGED" | "COMMIT_UNKNOWN";
+
 // @public
 export type SpanIds = {
     readonly kind: "spanIds";
@@ -3917,6 +4477,20 @@ export type SpawnRefused = {
 } | {
     readonly kind: "tooMuchWork";
     readonly bound: number;
+};
+
+// @public
+export type SqlStateOf = {
+    readonly kind: "database";
+    readonly code: string;
+} | {
+    readonly kind: "databaseCodeAbsent";
+} | {
+    readonly kind: "databaseCodeMalformed";
+} | {
+    readonly kind: "connectionLost";
+} | {
+    readonly kind: "notADatabaseError";
 };
 
 // @public
@@ -3966,6 +4540,11 @@ export interface StartOptions {
 }
 
 // @public
+export type StartReleaseLineNotYetAdvanced<R extends BuildReturn> = WorkflowStartReleaseLineNotYetAdvanced & {
+    readonly [startTypes]?: R;
+};
+
+// @public
 export type StateAfter = "noChange" | "outcomeUnknown";
 
 // @public
@@ -3986,7 +4565,7 @@ export interface StatusCount {
 }
 
 // @public (undocumented)
-export type StopReason = "CLAIM_LOST" | "OWNERSHIP_UNCONFIRMED" | "WORKFLOW_STOPPED" | "TASK_EXPIRED" | "NODE_NOT_LINKED" | "ORPHAN_CANCELLED";
+export type StopReason = "CLAIM_LOST" | "OWNERSHIP_UNCONFIRMED" | "START_REFUSED" | "WORKFLOW_STOPPED" | "TASK_EXPIRED" | "NODE_NOT_LINKED" | "ORPHAN_CANCELLED";
 
 // @public
 export interface StoredWorkflowContext {
@@ -4305,6 +4884,7 @@ export interface TaskContract<P extends ParameterSchemas, O extends OutputSchema
 export interface TaskDefinition<P extends ParameterSchemas, O extends OutputSchema, E extends string, X extends Execution, C extends boolean = boolean> {
     readonly errorCodes?: string extends E ? readonly [WidenedCodes, ...WidenedCodes[]] : readonly [CustomCode<E>, ...CustomCode<E>[]];
     readonly execution?: X;
+    readonly idempotencyKeyHorizon?: Temporal.Duration;
     readonly input: P;
     readonly name: string;
     // (undocumented)
@@ -4346,6 +4926,14 @@ export type TaskDetailRead = {
     readonly taskId: TaskId;
     readonly reason: TaskAbsenceReason;
 };
+
+// @public
+export interface TaskEnqueued<O, E extends string> {
+    // (undocumented)
+    readonly handle: TaskHandle<O, E>;
+    // (undocumented)
+    readonly kind: "taskEnqueued";
+}
 
 // @public
 export type TaskError<E extends string = string> = {
@@ -4453,6 +5041,22 @@ export interface TaskInfo {
 }
 
 // @public
+export interface TaskKeyConflict {
+    // (undocumented)
+    readonly holderTaskId: TaskId;
+    // (undocumented)
+    readonly kind: "taskKeyConflict";
+}
+
+// @public
+export interface TaskKeyReplayed<O, E extends string> {
+    // (undocumented)
+    readonly handle: TaskHandle<O, E>;
+    // (undocumented)
+    readonly kind: "taskKeyReplayed";
+}
+
+// @public
 export type TaskLimit = {
     readonly kind: "taskLimit";
     readonly tasks: number;
@@ -4515,6 +5119,14 @@ export interface TaskRecovered {
     readonly taskId: string;
     // (undocumented)
     readonly taskName: string;
+}
+
+// @public
+export interface TaskRetentionClassNotRegistered {
+    // (undocumented)
+    readonly classKey: string;
+    // (undocumented)
+    readonly kind: "taskRetentionClassNotRegistered";
 }
 
 // @public (undocumented)
@@ -4590,6 +5202,9 @@ export interface TaskScheduleOptions<C> {
     readonly timezone?: string;
 }
 
+// @public
+export type TaskSendApplied<O, E extends string> = TaskEnqueued<O, E> | TaskKeyReplayed<O, E>;
+
 // @public (undocumented)
 export interface TaskSendEnqueueFailed {
     // (undocumented)
@@ -4609,7 +5224,7 @@ export interface TaskSendEnqueueFailed {
 }
 
 // @public
-export type TaskSendError<O, E extends string> = TaskSendSuppressed | TaskSendValidationFailed | TaskSendPayloadMismatch | TaskSendPayloadTooLarge | TaskSendIdempotencyKeyConflict | SeatRelayFull | RetryableSendError<O, E>;
+export type TaskSendError<O, E extends string> = TaskSendSuppressed | TaskSendValidationFailed | TaskSendPayloadMismatch | TaskSendPayloadTooLarge | TaskSendIdempotencyKeyConflict | TaskSendReleaseLineMigrationFailed | TaskSendReleaseLineNewer | TaskSendReleaseLineSuperseded | SeatRelayFull | RetryableSendError<O, E>;
 
 // @public (undocumented)
 export interface TaskSendIdempotencyKeyConflict {
@@ -4630,10 +5245,138 @@ export interface TaskSendIdempotencyKeyConflict {
 }
 
 // @public
+export interface TaskSendInAppDatabaseNotDeclared extends SendInErrorFields<"appDatabaseNotDeclared", typeof TaskSendInErrorCode.APP_DATABASE_NOT_DECLARED> {
+    // (undocumented)
+    readonly database: string;
+    readonly declared: readonly string[];
+}
+
+// @public
+export type TaskSendInError = TaskSendSuppressed | TaskSendValidationFailed | TaskSendPayloadTooLarge | SeatRelayFull | TaskSendInAppDatabaseNotDeclared | TaskSendInTransactionNotUsable | TaskSendInHandleConnectFailed | TaskSendInReleaseLineNewer | TaskSendInReleaseLineSuperseded | TaskSendInReleaseLineNotYetAdvanced | TaskSendInTransactionOnOtherDatabase | TaskSendInRefused | TaskSendInHorsiesSchemaMissing | TaskSendInReleaseLineNotRead | TaskSendInStatementFailed | TaskSendInRowRefused;
+
+// @public (undocumented)
+export const TaskSendInErrorCode: {
+    readonly SEND_SUPPRESSED: "SEND_SUPPRESSED";
+    readonly ASYNC_CONTEXT: "ASYNC_CONTEXT";
+    readonly VALIDATION_FAILED: "VALIDATION_FAILED";
+    readonly PAYLOAD_TOO_LARGE: "PAYLOAD_TOO_LARGE";
+    readonly APP_DATABASE_NOT_DECLARED: "APP_DATABASE_NOT_DECLARED";
+    readonly TRANSACTION_NOT_USABLE: "TRANSACTION_NOT_USABLE";
+    readonly HANDLE_CONNECT_FAILED: "HANDLE_CONNECT_FAILED";
+    readonly RELEASE_LINE_NEWER: "RELEASE_LINE_NEWER";
+    readonly RELEASE_LINE_SUPERSEDED: "RELEASE_LINE_SUPERSEDED";
+    readonly RELEASE_LINE_NOT_YET_ADVANCED: "RELEASE_LINE_NOT_YET_ADVANCED";
+    readonly TRANSACTION_ON_OTHER_DATABASE: "TRANSACTION_ON_OTHER_DATABASE";
+    readonly REFUSED: "REFUSED";
+    readonly HORSIES_SCHEMA_MISSING: "HORSIES_SCHEMA_MISSING";
+    readonly RELEASE_LINE_NOT_READ: "RELEASE_LINE_NOT_READ";
+    readonly STATEMENT_FAILED: "STATEMENT_FAILED";
+    readonly ROW_REFUSED: "ROW_REFUSED";
+};
+
+// @public (undocumented)
+export type TaskSendInErrorCode = (typeof TaskSendInErrorCode)[keyof typeof TaskSendInErrorCode];
+
+// @public
+export interface TaskSendInHandleConnectFailed extends SendInErrorFields<"handleConnectFailed", typeof TaskSendInErrorCode.HANDLE_CONNECT_FAILED> {
+    // (undocumented)
+    readonly cause: CoreFailure;
+}
+
+// @public
+export interface TaskSendInHorsiesSchemaMissing extends SendInErrorFields<"horsiesSchemaMissing", typeof TaskSendInErrorCode.HORSIES_SCHEMA_MISSING> {
+    // (undocumented)
+    readonly database: string;
+    // (undocumented)
+    readonly sqlState: string;
+}
+
+// @public
+export interface TaskSendInRefused extends SendInErrorFields<"refused", typeof TaskSendInErrorCode.REFUSED> {
+    readonly commandId: RefusedCommandId;
+    // (undocumented)
+    readonly refusal: TaskSendRefused;
+}
+
+// @public
+export interface TaskSendInReleaseLineNewer extends SendInErrorFields<"releaseLineNewer", typeof TaskSendInErrorCode.RELEASE_LINE_NEWER> {
+    // (undocumented)
+    readonly ownLine: number;
+    // (undocumented)
+    readonly seen: LineAdvanceSeen;
+    // (undocumented)
+    readonly stored: LineStage;
+}
+
+// @public
+export interface TaskSendInReleaseLineNotRead extends SendInErrorFields<"releaseLineNotRead", typeof TaskSendInErrorCode.RELEASE_LINE_NOT_READ> {
+    // (undocumented)
+    readonly cause: CoreFailure;
+    // (undocumented)
+    readonly database: string;
+    // (undocumented)
+    readonly sqlState: string;
+}
+
+// @public
+export interface TaskSendInReleaseLineNotYetAdvanced extends SendInErrorFields<"releaseLineNotYetAdvanced", typeof TaskSendInErrorCode.RELEASE_LINE_NOT_YET_ADVANCED> {
+    // (undocumented)
+    readonly ownLine: number;
+    // (undocumented)
+    readonly stored: LineStage;
+}
+
+// @public
+export interface TaskSendInReleaseLineSuperseded extends SendInErrorFields<"releaseLineSuperseded", typeof TaskSendInErrorCode.RELEASE_LINE_SUPERSEDED> {
+    // (undocumented)
+    readonly ownLine: number;
+    // (undocumented)
+    readonly seen: LineAdvanceSeen;
+    // (undocumented)
+    readonly toLine: number;
+}
+
+// @public
+export interface TaskSendInRowRefused extends SendInErrorFields<"rowRefused", typeof TaskSendInErrorCode.ROW_REFUSED> {
+    // (undocumented)
+    readonly database: string;
+    // (undocumented)
+    readonly detail: string;
+}
+
+// @public
+export interface TaskSendInStatementFailed extends SendInErrorFields<"statementFailed", typeof TaskSendInErrorCode.STATEMENT_FAILED> {
+    // (undocumented)
+    readonly database: string;
+    // (undocumented)
+    readonly driverError: Error;
+    // (undocumented)
+    readonly sqlState: SqlStateOf;
+}
+
+// @public
+export interface TaskSendInTransactionNotUsable extends SendInErrorFields<"transactionNotUsable", typeof TaskSendInErrorCode.TRANSACTION_NOT_USABLE> {
+    // (undocumented)
+    readonly database: string;
+    // (undocumented)
+    readonly reason: TransactionNotUsableReason;
+}
+
+// @public
+export interface TaskSendInTransactionOnOtherDatabase extends SendInErrorFields<"transactionOnOtherDatabase", typeof TaskSendInErrorCode.TRANSACTION_ON_OTHER_DATABASE> {
+    // (undocumented)
+    readonly database: string;
+    // (undocumented)
+    readonly expectedInstallationId: string;
+    // (undocumented)
+    readonly found: FoundInstallation;
+}
+
+// @public
 export interface TaskSendOptions {
     readonly delaySeconds?: number;
     readonly goodUntil?: Temporal.Instant;
-    readonly idempotencyKey?: string;
+    readonly idempotencyKey?: string | IdempotencyKey;
     readonly retention?: SendRetention;
 }
 
@@ -4645,6 +5388,8 @@ export interface TaskSendPayload {
     readonly goodUntil: Temporal.Instant | null;
     // (undocumented)
     readonly idempotencyKey: string | null;
+    // (undocumented)
+    readonly idempotencyKeyHorizonMicros: number | null;
     // (undocumented)
     readonly inputJson: string | null;
     // (undocumented)
@@ -4687,6 +5432,99 @@ export interface TaskSendPayloadTooLarge {
     readonly message: string;
     // (undocumented)
     readonly sizeBytes: bigint;
+}
+
+// @public
+export type TaskSendRefused = TaskKeyConflict | TaskRetentionClassNotRegistered;
+
+// @public (undocumented)
+export interface TaskSendReleaseLineMigrationFailed {
+    // (undocumented)
+    readonly code: "RELEASE_LINE_MIGRATION_FAILED";
+    // (undocumented)
+    readonly failedAt: string;
+    // (undocumented)
+    readonly failure: string;
+    // (undocumented)
+    readonly fromLine: number;
+    // (undocumented)
+    readonly kind: "releaseLineMigrationFailed";
+    // (undocumented)
+    readonly message: string;
+    // (undocumented)
+    readonly ownLine: number;
+    // (undocumented)
+    readonly payload: TaskSendPayload;
+    // (undocumented)
+    readonly retryable: false;
+    // (undocumented)
+    readonly sqlstate: string;
+    // (undocumented)
+    readonly taskId: string;
+    // (undocumented)
+    readonly toLine: number;
+    // (undocumented)
+    readonly version: bigint;
+}
+
+// @public (undocumented)
+export interface TaskSendReleaseLineNewer {
+    // (undocumented)
+    readonly code: "RELEASE_LINE_NEWER";
+    // (undocumented)
+    readonly kind: "releaseLineNewer";
+    // (undocumented)
+    readonly message: string;
+    // (undocumented)
+    readonly ownLine: number;
+    // (undocumented)
+    readonly payload: TaskSendPayload;
+    // (undocumented)
+    readonly retryable: false;
+    // (undocumented)
+    readonly stored: string;
+    // (undocumented)
+    readonly taskId: string;
+}
+
+// @public (undocumented)
+export interface TaskSendReleaseLineNotYetAdvanced {
+    // (undocumented)
+    readonly code: "RELEASE_LINE_NOT_YET_ADVANCED";
+    // (undocumented)
+    readonly kind: "releaseLineNotYetAdvanced";
+    // (undocumented)
+    readonly message: string;
+    // (undocumented)
+    readonly ownLine: number;
+    // (undocumented)
+    readonly payload: TaskSendPayload;
+    // (undocumented)
+    readonly retryable: true;
+    // (undocumented)
+    readonly stored: string;
+    // (undocumented)
+    readonly taskId: string;
+}
+
+// @public (undocumented)
+export interface TaskSendReleaseLineSuperseded {
+    // (undocumented)
+    readonly code: "RELEASE_LINE_SUPERSEDED";
+    // (undocumented)
+    readonly kind: "releaseLineSuperseded";
+    // (undocumented)
+    readonly message: string;
+    // (undocumented)
+    readonly ownLine: number;
+    // (undocumented)
+    readonly payload: TaskSendPayload;
+    // (undocumented)
+    readonly retryable: false;
+    // (undocumented)
+    readonly taskId: string;
+    // (undocumented)
+    readonly toLine: number;
 }
 
 // @public (undocumented)
@@ -4961,6 +5799,20 @@ export type TracingConfigInput = {
     readonly parentage?: AttemptParentage;
     readonly workerEndedSpans?: WorkerEndedSpans;
 };
+
+// @public (undocumented)
+export const TransactionNotUsableReason: {
+    readonly NO_OPEN_TRANSACTION: "NO_OPEN_TRANSACTION";
+    readonly FAILED_TRANSACTION: "FAILED_TRANSACTION";
+    readonly AUTOCOMMIT: "AUTOCOMMIT";
+    readonly AUTOCOMMIT_NOT_READABLE: "AUTOCOMMIT_NOT_READABLE";
+    readonly NOT_CONNECTED: "NOT_CONNECTED";
+    readonly NOT_POSTGRESQL: "NOT_POSTGRESQL";
+    readonly RESULT_NOT_TEXT: "RESULT_NOT_TEXT";
+};
+
+// @public (undocumented)
+export type TransactionNotUsableReason = (typeof TransactionNotUsableReason)[keyof typeof TransactionNotUsableReason];
 
 // @public
 export function trustedHeader(headerName: string, options: TrustedHeaderOptions): Result<MonitoringAuthorizationPolicy, TrustedHeaderRefused>;
@@ -5620,7 +6472,7 @@ export interface WorkflowStartEnqueueFailed {
 }
 
 // @public
-export type WorkflowStartError<R extends BuildReturn> = WorkflowStartValidationFailed | WorkflowStartIdConflict | WorkflowStartCommandConflict | StartEnqueueFailed<R> | SeatRelayFull;
+export type WorkflowStartError<R extends BuildReturn> = WorkflowStartValidationFailed | WorkflowStartIdConflict | WorkflowStartCommandConflict | WorkflowStartReleaseLineMigrationFailed | WorkflowStartReleaseLineNewer | WorkflowStartReleaseLineSuperseded | RetryableStartError<R> | SeatRelayFull;
 
 // @public (undocumented)
 export interface WorkflowStartIdConflict {
@@ -5634,6 +6486,96 @@ export interface WorkflowStartIdConflict {
     readonly message: string;
     // (undocumented)
     readonly retryable: false;
+    // (undocumented)
+    readonly workflowId: string;
+    // (undocumented)
+    readonly workflowName: string;
+}
+
+// @public (undocumented)
+export interface WorkflowStartReleaseLineMigrationFailed {
+    // (undocumented)
+    readonly code: "RELEASE_LINE_MIGRATION_FAILED";
+    // (undocumented)
+    readonly failedAt: string;
+    // (undocumented)
+    readonly failure: string;
+    // (undocumented)
+    readonly fromLine: number;
+    // (undocumented)
+    readonly kind: "releaseLineMigrationFailed";
+    // (undocumented)
+    readonly message: string;
+    // (undocumented)
+    readonly ownLine: number;
+    // (undocumented)
+    readonly retryable: false;
+    // (undocumented)
+    readonly sqlstate: string;
+    // (undocumented)
+    readonly toLine: number;
+    // (undocumented)
+    readonly version: bigint;
+    // (undocumented)
+    readonly workflowId: string;
+    // (undocumented)
+    readonly workflowName: string;
+}
+
+// @public (undocumented)
+export interface WorkflowStartReleaseLineNewer {
+    // (undocumented)
+    readonly code: "RELEASE_LINE_NEWER";
+    // (undocumented)
+    readonly kind: "releaseLineNewer";
+    // (undocumented)
+    readonly message: string;
+    // (undocumented)
+    readonly ownLine: number;
+    // (undocumented)
+    readonly retryable: false;
+    // (undocumented)
+    readonly stored: string;
+    // (undocumented)
+    readonly workflowId: string;
+    // (undocumented)
+    readonly workflowName: string;
+}
+
+// @public (undocumented)
+export interface WorkflowStartReleaseLineNotYetAdvanced {
+    // (undocumented)
+    readonly code: "RELEASE_LINE_NOT_YET_ADVANCED";
+    // (undocumented)
+    readonly kind: "releaseLineNotYetAdvanced";
+    // (undocumented)
+    readonly message: string;
+    // (undocumented)
+    readonly ownLine: number;
+    // (undocumented)
+    readonly retryable: true;
+    // (undocumented)
+    readonly stored: string;
+    // (undocumented)
+    readonly workflowId: string;
+    // (undocumented)
+    readonly workflowName: string;
+}
+
+// @public (undocumented)
+export interface WorkflowStartReleaseLineSuperseded {
+    // (undocumented)
+    readonly code: "RELEASE_LINE_SUPERSEDED";
+    // (undocumented)
+    readonly kind: "releaseLineSuperseded";
+    // (undocumented)
+    readonly message: string;
+    // (undocumented)
+    readonly ownLine: number;
+    // (undocumented)
+    readonly retryable: false;
+    // (undocumented)
+    readonly toLine: number;
     // (undocumented)
     readonly workflowId: string;
     // (undocumented)
