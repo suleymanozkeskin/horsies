@@ -367,14 +367,17 @@ Artifacts written to `faults/tier1/out/`:
 - `report.md` — Markdown run matrix table
 - `logs/` — per-row `worker` and `reaper` container diagnostic logs
 
-The multi-node failover suite (`L24-no-loss`, `L24-deadline-below-rtt`, `L24-regain`,
-`L24-owner-gone`, `L25-no-loss`, `L25-past-bound`) requires a Linux Docker host with access to the Docker socket and runs on GitHub
-Actions `ubuntu-24.04` via the optional `fault-tier2` job in `.github/workflows/group-verify.yml`
-whenever the `fault_tier2_rows` dispatch input is non-empty (e.g. `fault_tier2_rows="l24 or l25"` or
-`"all"`, with `fault_tier2_profile` in `fast` / `default-bounds`, `fault_tier2_assert_all_green`,
-and optional `only_fault_tier2=true` to run only `resolve`, `python-wheel`, `fault-tier2`, and
-`summary`). Standard `group-verify.yml` runs leave `fault_tier2_rows` empty and skip the job with
-zero overhead. Artifacts are written to `faults/tier2/out/` (`report.json`, `report.md`, `logs/`).
+The multi-node Tier 2 suite (`L24-no-loss`, `L24-deadline-below-rtt`, `L24-regain`,
+`L24-owner-gone`, `L25-no-loss`, `L25-past-bound`, `L19-claim-loss`, `L19-db-forward`,
+`L19-schedule-slot`) requires a Linux Docker host with access to the Docker socket and runs on GitHub
+Actions `ubuntu-24.04` via the unified `fault-plan` / `fault` job in `.github/workflows/group-verify.yml`
+whenever `fault_rows` selects Tier 2 rows (e.g. `fault_rows="tier2"` or
+`"L19-claim-loss,L19-db-forward,L19-schedule-slot"`, with `fault_profile` in `fast` /
+`default-bounds` / `both`). Artifacts are written to `faults/tier2/out/` (`report.json`,
+`report.md`, `logs/`). `L19` steps the wall clock of `pg-faketime` (`libfaketime` with
+`FAKETIME_DONT_FAKE_MONOTONIC=1`, `FAKETIME_NO_CACHE=1`) forward past `running_stale_threshold_ms`
+under 4-seat `ISOLATED` load and two recurring 5-second schedules, verifying lost-claim child stop
+bounds, worker/reaper survival without false fail-closed, and schedule slot uniqueness.
 
 ## Unified Dispatcher (`faults/run`)
 

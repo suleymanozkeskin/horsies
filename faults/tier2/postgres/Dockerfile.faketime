@@ -1,0 +1,10 @@
+# Digest-pinned PostgreSQL 16 with libfaketime for Tier 2 DB clock-jump fault rows (L19).
+FROM docker.io/library/postgres:16@sha256:da8cf245a60506e50a0a8cbb0f39c559ca622d92490605b67fcadc74ca1ea8e4
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libfaketime \
+    && rm -rf /var/lib/apt/lists/* \
+    && FAKETIME_LIB="$(find /usr/lib -name 'libfaketimeMT.so.1' -print -quit)" \
+    && if [ -z "${FAKETIME_LIB}" ]; then FAKETIME_LIB="$(find /usr/lib -name 'libfaketime.so.1' -print -quit)"; fi \
+    && test -n "${FAKETIME_LIB}" \
+    && ln -sf "${FAKETIME_LIB}" /usr/local/lib/libfaketime.so.1

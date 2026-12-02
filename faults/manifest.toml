@@ -760,11 +760,11 @@ note = "Linux Docker Compose direct-DB LOCK TABLE horsies_heartbeats IN EXCLUSIV
 cell = "no-overlapping-attempts/db-clock-forward"
 guarantee = "no-overlapping-attempts"
 client = "python"
-runner = "missing"
-id = "L19"
-requires = ["docker-toxiproxy"]
+runner = "harness-row"
+id = "L19-claim-loss"
+requires = ["docker-tier2"]
 kind = "ROW"
-note = "Planned fault row L19 (gha host) not built yet"
+note = "libfaketime steps PostgreSQL wall clock forward past running_stale_threshold_ms (monotonic untouched) while 4 ISOLATED seats are busy: proves stale recovery (running_failed + running_retried), owner detects ClaimLost and stops lost bodies (KillAtOnce + 2 s KillAfterGrace) within derived detection/grace/overlap bounds using real /proc GONE sampling, zero attempt-1 external writes, and attempt-2 fenced completion"
 
 [[entry]]
 cell = "no-overlapping-attempts/suspend"
@@ -1729,11 +1729,11 @@ note = "Planned fault row L8 (gha host) not built yet"
 cell = "db-clock/db-forward"
 guarantee = "db-clock"
 client = "python"
-runner = "missing"
-id = "L19"
-requires = ["docker-toxiproxy"]
+runner = "harness-row"
+id = "L19-db-forward"
+requires = ["docker-tier2"]
 kind = "ROW"
-note = "Planned fault row L19 (gha host) not built yet"
+note = "libfaketime steps PostgreSQL wall clock forward past running_stale_threshold_ms without Postgres restart: proves worker and reaper stay running with 0 restarts and HTTP 200 /livez + /readyz (monotonic watchdogs unaffected) and follow-up work executes cleanly on the stepped DB clock"
 
 [[entry]]
 cell = "db-clock/db-backward"
@@ -3028,11 +3028,11 @@ note = "Missing suite proof planned in core:worker/scheduler/service/tests/fire_
 cell = "schedule-slot-once/clock"
 guarantee = "schedule-slot-once"
 client = "python"
-runner = "missing"
-id = "L19"
-requires = ["docker-toxiproxy"]
+runner = "harness-row"
+id = "L19-schedule-slot"
+requires = ["docker-tier2"]
 kind = "ROW"
-note = "Planned fault row L19 (gha host) not built yet"
+note = "libfaketime steps PostgreSQL wall clock forward across active latest-only and catch-up 5 s interval schedules: proves >= 2 pre-jump and >= 2 post-jump slots per schedule, zero duplicate slot timestamps or task IDs across live + history, deterministic horsies_schedule_slot_task_id match, latest-only backlog skip, and full task completion"
 
 # === schedule-catch-up ===
 
