@@ -16,6 +16,7 @@ RUN npm --prefix /workspace/faults/tier1/clients/typescript ci --omit=dev --no-a
 
 COPY tier1/clients/typescript/app.ts /workspace/faults/tier1/clients/typescript/app.ts
 COPY tier1/clients/typescript/main.ts /workspace/faults/tier1/clients/typescript/main.ts
+COPY tier1/clients/typescript/caller-tx.ts /workspace/faults/tier1/clients/typescript/caller-tx.ts
 COPY tier1/dist/ts/horsies.linux-x64-gnu.node /opt/horsies/horsies.linux-x64-gnu.node
 
 ENV HORSIES_NATIVE_ADDON_PATH=/opt/horsies/horsies.linux-x64-gnu.node

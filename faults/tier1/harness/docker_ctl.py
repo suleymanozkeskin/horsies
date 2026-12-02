@@ -405,6 +405,18 @@ class DockerCtl:
             restart_count=int(info.get('RestartCount', 0)),
         )
 
+    def service_ip_addresses(self, service: str) -> frozenset[str]:
+        """The IP addresses of ``service`` on its Docker networks (``NetworkSettings.Networks``).
+        Empty when the container has no network address."""
+        cid = self.find_service(service)
+        info = self._request_json('GET', f'/containers/{cid}/json')
+        networks = info.get('NetworkSettings', {}).get('Networks') or {}
+        return frozenset(
+            str(network['IPAddress'])
+            for network in networks.values()
+            if isinstance(network, dict) and network.get('IPAddress')
+        )
+
     def container_env(self, service: str) -> dict[str, str]:
         """Return the ``Config.Env`` mapping for ``service``."""
         cid = self.find_service(service)

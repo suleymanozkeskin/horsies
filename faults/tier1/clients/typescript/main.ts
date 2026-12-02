@@ -6,6 +6,7 @@ import { isMainThread } from "node:worker_threads";
 import pg from "pg";
 import postgres from "postgres";
 
+import type { CallerTransaction } from "../../../../clients/typescript/horsies/src/caller/caller.ts";
 import { pgTransaction } from "../../../../clients/typescript/horsies/src/caller/pg.ts";
 import {
   postgresTransaction,
@@ -45,6 +46,19 @@ import {
   waitForGate,
   writeMarker,
 } from "./app.ts";
+import {
+  connectError,
+  type OrderInsert,
+  parseOrderInsert,
+  parseTxDriver,
+  parseTxGate,
+  phaseError,
+  sendPhaseError,
+  type TxDriver,
+  type TxGate,
+  type TxOutcome,
+  type TxPhaseError,
+} from "./caller-tx.ts";
 
 if (isMainThread) {
   void requireDevAddon();
@@ -55,28 +69,55 @@ const HEALTHCHECK_WAIT_SLICE_MS = 5_000;
 const HEALTHCHECK_WAIT_MIN_MS = 500;
 const HEALTHCHECK_POLL_MS = 250;
 const GATED_SEND_WAIT_S = 30;
-const TX_COMMIT_GATE_WAIT_S = 45;
 const APP_DB_NAME = "core";
-const RERUN_RETENTION_DAYS = 30;
-const RERUN_RESERVATION_HOURS = 24;
-const LIST_TASKS_PAGE_LIMIT = 200;
-const PG_CONNECTION_SQLSTATE_PREFIX = "08";
 const WAIT_TASKS_POLL_MS = 100;
 const WORKER_STATE_POLL_MS = 200;
 
-const TRANSPORT_ERROR_CODES = new Set([
-  "ECONNRESET",
-  "EPIPE",
-  "ECONNREFUSED",
-  "ETIMEDOUT",
-  "ECONNABORTED",
-  "ENETUNREACH",
-  "EHOSTUNREACH",
-  "CONNECTION_ENDED",
-  "CONNECTION_CLOSED",
-  "CONNECTION_DESTROYED",
-  "CONNECT_TIMEOUT",
-]);
+// ---------------------------------------------------------------------------
+// Caller-transaction rows (L47, L48): one caller transaction per ctl run
+// ---------------------------------------------------------------------------
+
+/** The page size and the page bound of `list-task-ids`; one more page fails closed. */
+const LIST_TASKS_PAGE_LIMIT = 200;
+const LIST_TASK_IDS_MAX_PAGES = 50;
+/**
+ * The rerun policy of every client's caller-transaction rows: a 30-day retention class, the input kept, a 24-hour
+ * reservation window.
+ */
+const RERUN_RETENTION_DAYS = 30;
+const RERUN_RESERVATION_HOURS = 24;
+
+const INSERT_ORDER_SQL = "INSERT INTO fault_send_in_orders (order_key) VALUES ($1)";
+const INSERT_ORDER_IF_ABSENT_SQL =
+  "INSERT INTO fault_send_in_orders (order_key) VALUES ($1) ON CONFLICT (order_key) DO NOTHING";
+
+type SendInContract = typeof faultL47SendInEcho | typeof faultL48SendInEcho;
+type TxAction =
+  | { readonly kind: "sendIn"; readonly contract: SendInContract; readonly idemKey: string; readonly label: string }
+  | { readonly kind: "rerunIn"; readonly command: RerunCommand; readonly policy: RerunEnqueuePolicy };
+
+interface TxRequest {
+  readonly driver: TxDriver;
+  readonly dbUrl: string;
+  readonly appName: string;
+  readonly order: OrderInsert;
+  readonly gate: TxGate;
+  readonly action: TxAction;
+}
+
+type Settled<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly cause: unknown };
+type SendStep = { readonly ok: true; readonly commandId: string } | { readonly ok: false; readonly error: TxPhaseError };
+
+/** A throw that ends a `postgres.js` transaction body after its outcome is recorded; `sql.begin` rolls back. */
+class TxBodyEnded extends Error {}
+
+async function settle<T>(promise: Promise<T>): Promise<Settled<T>> {
+  try {
+    return { ok: true, value: await promise };
+  } catch (cause) {
+    return { ok: false, cause };
+  }
+}
 
 function withApplicationName(rawUrl: string, appName: string): string {
   const parsed = new URL(rawUrl);
@@ -84,419 +125,383 @@ function withApplicationName(rawUrl: string, appName: string): string {
   return parsed.toString();
 }
 
-function insertOrderSql(onConflictDoNothing: boolean): string {
-  return onConflictDoNothing
-    ? "INSERT INTO fault_send_in_orders (order_key) VALUES ($1) ON CONFLICT (order_key) DO NOTHING"
-    : "INSERT INTO fault_send_in_orders (order_key) VALUES ($1)";
-}
-
-function isPgConnectionCommitError(err: unknown): boolean {
-  if (typeof err !== "object" || err === null) {
-    return false;
-  }
-  const rec = err as Record<string, unknown>;
-  const code = typeof rec["code"] === "string" ? rec["code"] : null;
-  if (code !== null) {
-    // Reject PostgreSQL SQL-level errors (e.g. 23505, 42601, 22P02); accept 08* and transport codes.
-    if (/^[0-9A-Z]{5}$/.test(code)) {
-      return code.startsWith(PG_CONNECTION_SQLSTATE_PREFIX);
-    }
-    if (TRANSPORT_ERROR_CODES.has(code)) {
-      return true;
-    }
-  }
-  const msg = (typeof rec["message"] === "string" ? rec["message"] : String(err)).toLowerCase();
-  return (
-    msg.includes("connection terminated") ||
-    msg.includes("connection ended") ||
-    msg.includes("connection closed") ||
-    msg.includes("connection reset") ||
-    msg.includes("socket") ||
-    msg.includes("econnreset") ||
-    msg.includes("epipe") ||
-    msg.includes("broken pipe") ||
-    msg.includes("write after end")
-  );
-}
-
-function errorClassName(err: unknown): string {
-  if (err instanceof Error) {
-    const code = (err as { readonly code?: unknown }).code;
-    return typeof code === "string" ? `${err.name}(${code})` : err.name;
-  }
-  return typeof err;
-}
-
-function serializeSendCommandResult(
-  res: CommandResult<TaskSendApplied<string, never>, TaskSendRefused>,
-): Record<string, unknown> {
-  if (res.kind === "commandNotRecorded") {
-    return { parsed: true, kind: "not_recorded", task_id: null };
-  }
-  if (res.kind === "commandPending") {
-    return { parsed: true, kind: "pending", task_id: null };
-  }
-  if (res.kind === "commandApplied") {
-    if (res.answer.kind === "taskEnqueued") {
-      return { parsed: true, kind: "enqueued", task_id: res.answer.handle.taskId };
-    }
-    return { parsed: true, kind: "key_replayed", task_id: res.answer.handle.taskId };
-  }
-  return {
-    parsed: true,
-    kind: "refused",
-    task_id: null,
-    detail: JSON.stringify(res.refusal),
-  };
-}
-
-function serializeRerunCommandResult(
-  res: CommandResult<RerunApplied, RerunRefused>,
-): Record<string, unknown> {
-  if (res.kind === "commandNotRecorded") {
-    return {
-      parsed: true,
-      kind: "not_recorded",
-      task_id: null,
-      source_task_id: null,
-      rerun_root_task_id: null,
-    };
-  }
-  if (res.kind === "commandPending") {
-    return {
-      parsed: true,
-      kind: "pending",
-      task_id: null,
-      source_task_id: null,
-      rerun_root_task_id: null,
-    };
-  }
-  if (res.kind === "commandApplied") {
-    if (res.answer.kind === "enqueued") {
-      return {
-        parsed: true,
-        kind: "rerun_enqueued",
-        task_id: res.answer.newTaskId,
-        source_task_id: res.answer.sourceTaskId,
-        rerun_root_task_id: res.answer.rerunRootTaskId,
-      };
-    }
-    return {
-      parsed: true,
-      kind: "rerun_key_replayed",
-      task_id: res.answer.existingTaskId,
-      source_task_id: null,
-      rerun_root_task_id: null,
-    };
-  }
-  return {
-    parsed: true,
-    kind: "refused",
-    task_id: null,
-    source_task_id: null,
-    rerun_root_task_id: null,
-    detail: JSON.stringify(res.refusal),
-  };
-}
-
-interface SendInTxParams {
-  readonly driver: string;
-  readonly proxyDbUrl: string;
-  readonly appName: string;
-  readonly taskKind: string;
-  readonly orderKey: string;
-  readonly onConflictDoNothing: boolean;
-  readonly idemKey: string;
-  readonly label: string;
-  readonly runId: string;
-  readonly readyMarker: string;
-  readonly commitGate: string;
-}
-
-async function runSendInTx(app: Horsies, p: SendInTxParams): Promise<Record<string, unknown>> {
-  const connUrl = withApplicationName(p.proxyDbUrl, p.appName);
-  const contract =
-    p.taskKind === "l47"
-      ? faultL47SendInEcho
-      : p.taskKind === "l48_send_in"
-        ? faultL48SendInEcho
-        : null;
-  if (contract === null) {
-    throw new Error(`unknown task_kind ${JSON.stringify(p.taskKind)}`);
-  }
-
-  if (p.driver === "pg") {
-    const client = new pg.Client({ connectionString: connUrl });
-    client.on("error", () => undefined);
-    await client.connect();
-    let txEntered = false;
-    let commitAttempted = false;
-    try {
-      await client.query("BEGIN");
-      txEntered = true;
-      if (p.orderKey !== "-") {
-        await client.query(insertOrderSql(p.onConflictDoNothing), [p.orderKey]);
-      }
+async function runTxAction(app: Horsies, transaction: CallerTransaction, action: TxAction): Promise<SendStep> {
+  switch (action.kind) {
+    case "sendIn": {
       const queued = await app.sendIn(
-        { transaction: pgTransaction(client), database: APP_DB_NAME },
-        contract,
-        { label: p.label },
-        { idempotencyKey: p.idemKey },
+        { transaction, database: APP_DB_NAME },
+        action.contract,
+        { label: action.label },
+        { idempotencyKey: action.idemKey },
       );
-      if (!queued.ok) {
-        throw new Error(`pg sendIn failed: ${JSON.stringify(queued.error)}`);
-      }
-      const cmdText = queued.value.commandId.text;
-      if (p.readyMarker !== "-") {
-        writeMarker(p.runId, p.readyMarker, { queued: true, command_id: cmdText });
-      }
-      if (p.commitGate !== "-") {
-        const released = await waitForGate(p.runId, p.commitGate, TX_COMMIT_GATE_WAIT_S);
-        if (!released) {
-          throw new Error(`pg send-in-tx timed out waiting for commit gate ${p.commitGate}`);
-        }
-      }
-      commitAttempted = true;
-      try {
-        await client.query("COMMIT");
-      } catch (err) {
-        return {
-          queued: true,
-          command_id: cmdText,
-          committed: false,
-          commit_error_class: errorClassName(err),
-          commit_connection_error: isPgConnectionCommitError(err),
-          commit_error_detail: err instanceof Error ? err.message : String(err),
-        };
-      }
-      return {
-        queued: true,
-        command_id: cmdText,
-        committed: true,
-        commit_error_class: null,
-        commit_connection_error: false,
-        commit_error_detail: null,
-      };
-    } finally {
-      if (txEntered && !commitAttempted) {
-        await client.query("ROLLBACK").catch(() => undefined);
-      }
-      await client.end().catch(() => undefined);
+      return queued.ok ? { ok: true, commandId: queued.value.commandId.text } : { ok: false, error: sendPhaseError(queued.error) };
+    }
+    case "rerunIn": {
+      const queued = await app.rerunTaskIn({ transaction, database: APP_DB_NAME }, action.command, action.policy);
+      return queued.ok ? { ok: true, commandId: queued.value.commandId.text } : { ok: false, error: sendPhaseError(queued.error) };
     }
   }
+}
 
-  if (p.driver === "postgres-js") {
-    const sql = postgres(connUrl, {
-      max: 1,
-      onnotice: () => undefined,
-      connection: { application_name: p.appName },
-    });
-    let cmdText = "";
-    let bodyDone = false;
-    try {
-      await sql.begin(async (txSql) => {
-        if (p.orderKey !== "-") {
-          await txSql.unsafe(insertOrderSql(p.onConflictDoNothing), [p.orderKey]);
-        }
-        const callerTx = postgresTransaction(
-          txSql as unknown as PostgresTransactionSql<unknown>,
-        );
-        const queued = await app.sendIn(
-          { transaction: callerTx, database: APP_DB_NAME },
-          contract,
-          { label: p.label },
-          { idempotencyKey: p.idemKey },
-        );
-        if (!queued.ok) {
-          throw new Error(`postgres-js sendIn failed: ${JSON.stringify(queued.error)}`);
-        }
-        cmdText = queued.value.commandId.text;
-        if (p.readyMarker !== "-") {
-          writeMarker(p.runId, p.readyMarker, { queued: true, command_id: cmdText });
-        }
-        if (p.commitGate !== "-") {
-          const released = await waitForGate(p.runId, p.commitGate, TX_COMMIT_GATE_WAIT_S);
-          if (!released) {
-            throw new Error(`postgres-js send-in-tx timed out waiting for commit gate ${p.commitGate}`);
-          }
-        }
-        bodyDone = true;
-      });
-      return {
-        queued: true,
-        command_id: cmdText,
-        committed: true,
-        commit_error_class: null,
-        commit_connection_error: false,
-        commit_error_detail: null,
-      };
-    } catch (err) {
-      if (!bodyDone) {
-        throw err;
-      }
-      return {
-        queued: true,
-        command_id: cmdText,
-        committed: false,
-        commit_error_class: errorClassName(err),
-        commit_connection_error: isPgConnectionCommitError(err),
-        commit_error_detail: err instanceof Error ? err.message : String(err),
-      };
-    } finally {
-      await sql.end({ timeout: 0 }).catch(() => undefined);
+/** After a queued send: write the ready marker and wait for the commit gate. Throws when the marker write fails. */
+async function holdAtGate(gate: TxGate, commandId: string): Promise<"released" | "notReleased"> {
+  switch (gate.kind) {
+    case "ungated":
+      return "released";
+    case "gated": {
+      writeMarker(gate.runId, gate.readyMarker, { command_id: commandId });
+      return (await waitForGate(gate.runId, gate.commitGate, gate.waitS)) ? "released" : "notReleased";
     }
   }
-
-  throw new Error(`unsupported ts send-in driver ${JSON.stringify(p.driver)}`);
 }
 
-interface RerunInTxParams {
-  readonly driver: string;
-  readonly proxyDbUrl: string;
-  readonly appName: string;
-  readonly sourceTaskId: TaskId;
-  readonly orderKey: string;
-  readonly onConflictDoNothing: boolean;
-  readonly idemKey: string;
-  readonly runId: string;
-  readonly readyMarker: string;
-  readonly commitGate: string;
+function insertOrderSql(order: OrderInsert & { readonly kind: "insert" }): string {
+  switch (order.onConflict) {
+    case "fail":
+      return INSERT_ORDER_SQL;
+    case "doNothing":
+      return INSERT_ORDER_IF_ABSENT_SQL;
+  }
 }
 
-async function runRerunInTx(app: Horsies, p: RerunInTxParams): Promise<Record<string, unknown>> {
-  const connUrl = withApplicationName(p.proxyDbUrl, p.appName);
-  const command: RerunCommand = {
-    sourceTaskId: p.sourceTaskId,
-    goodUntil: { kind: "none" },
-    idempotencyKey: p.idemKey,
-  };
-  const policy: RerunEnqueuePolicy = {
+/** One caller transaction on one `pg` client. Every phase error becomes a `TxOutcome`; `end()` rolls back. */
+async function runPgTx(app: Horsies, request: TxRequest): Promise<TxOutcome> {
+  const client = new pg.Client({ connectionString: withApplicationName(request.dbUrl, request.appName) });
+  // The socket error of the fault reaches the pending query; without a listener it would end the process.
+  client.on("error", () => undefined);
+  try {
+    const connected = await settle(client.connect());
+    if (!connected.ok) {
+      return { outcome: "not_opened", error: connectError(connected.cause) };
+    }
+    return await runPgTxOn(app, client, request);
+  } finally {
+    await client.end().catch(() => undefined);
+  }
+}
+
+async function runPgTxOn(app: Horsies, client: pg.Client, request: TxRequest): Promise<TxOutcome> {
+  const begun = await settle(client.query("BEGIN"));
+  if (!begun.ok) {
+    return { outcome: "not_opened", error: phaseError("pg", "begin", begun.cause) };
+  }
+  if (request.order.kind === "insert") {
+    const inserted = await settle(client.query(insertOrderSql(request.order), [request.order.orderKey]));
+    if (!inserted.ok) {
+      return { outcome: "not_opened", error: phaseError("pg", "insert", inserted.cause) };
+    }
+  }
+  const sent = await runTxAction(app, pgTransaction(client), request.action);
+  if (!sent.ok) {
+    return { outcome: "send_not_queued", error: sent.error };
+  }
+  if ((await holdAtGate(request.gate, sent.commandId)) === "notReleased") {
+    return { outcome: "gate_not_released", command_id: sent.commandId };
+  }
+  const committed = await settle(client.query("COMMIT"));
+  return committed.ok
+    ? { outcome: "committed", command_id: sent.commandId }
+    : { outcome: "commit_failed", command_id: sent.commandId, error: phaseError("pg", "commit", committed.cause) };
+}
+
+/**
+ * What a `postgres.js` transaction body reached before `sql.begin` settled: not entered, ended with an outcome, threw
+ * (a defect, or a failed marker write: the ctl fails), or ready for `COMMIT`.
+ */
+type PostgresBodyStage =
+  | { readonly stage: "notEntered" }
+  | { readonly stage: "ended"; readonly outcome: TxOutcome }
+  | { readonly stage: "threw"; readonly cause: unknown }
+  | { readonly stage: "commit"; readonly commandId: string };
+
+/**
+ * One caller transaction on a `postgres.js` pool of one connection, by the rules of `runPgTx`. `postgres.js` opens its
+ * connection on `BEGIN` and sends `COMMIT` after the body returns, so a rejection of `sql.begin` is placed by the stage
+ * that the body reached: none (connect or `BEGIN`), ended with an outcome, or `COMMIT`.
+ */
+async function runPostgresTx(app: Horsies, request: TxRequest): Promise<TxOutcome> {
+  const sql = postgres(withApplicationName(request.dbUrl, request.appName), {
+    max: 1,
+    onnotice: () => undefined,
+    connection: { application_name: request.appName },
+  });
+  let reached: PostgresBodyStage = { stage: "notEntered" };
+  try {
+    const settled = await settle(
+      sql.begin(async (txSql) => {
+        try {
+          reached = await runPostgresBody(app, txSql as unknown as PostgresTransactionSql<unknown>, request);
+        } catch (cause) {
+          reached = { stage: "threw", cause };
+          throw cause;
+        }
+        if (reached.stage === "ended") {
+          throw new TxBodyEnded(reached.outcome.outcome);
+        }
+      }),
+    );
+    return postgresOutcome(reached, settled);
+  } finally {
+    await sql.end({ timeout: 0 }).catch(() => undefined);
+  }
+}
+
+async function runPostgresBody(
+  app: Horsies,
+  txSql: PostgresTransactionSql<unknown>,
+  request: TxRequest,
+): Promise<PostgresBodyStage> {
+  if (request.order.kind === "insert") {
+    const inserted = await settle(Promise.resolve(txSql.unsafe(insertOrderSql(request.order), [request.order.orderKey])));
+    if (!inserted.ok) {
+      return { stage: "ended", outcome: { outcome: "not_opened", error: phaseError("postgres-js", "insert", inserted.cause) } };
+    }
+  }
+  const sent = await runTxAction(app, postgresTransaction(txSql), request.action);
+  if (!sent.ok) {
+    return { stage: "ended", outcome: { outcome: "send_not_queued", error: sent.error } };
+  }
+  if ((await holdAtGate(request.gate, sent.commandId)) === "notReleased") {
+    return { stage: "ended", outcome: { outcome: "gate_not_released", command_id: sent.commandId } };
+  }
+  return { stage: "commit", commandId: sent.commandId };
+}
+
+function postgresOutcome(reached: PostgresBodyStage, settled: Settled<unknown>): TxOutcome {
+  switch (reached.stage) {
+    case "notEntered":
+      return settled.ok
+        ? unreachableOutcome("postgres.js committed a transaction whose body never ran")
+        : { outcome: "not_opened", error: phaseError("postgres-js", "begin", settled.cause) };
+    case "ended":
+      return reached.outcome;
+    case "threw":
+      throw reached.cause;
+    case "commit":
+      return settled.ok
+        ? { outcome: "committed", command_id: reached.commandId }
+        : {
+            outcome: "commit_failed",
+            command_id: reached.commandId,
+            error: phaseError("postgres-js", "commit", settled.cause),
+          };
+  }
+}
+
+function unreachableOutcome(message: string): never {
+  throw new Error(`defect: ${message}`);
+}
+
+async function runCallerTx(app: Horsies, request: TxRequest): Promise<TxOutcome> {
+  switch (request.driver) {
+    case "pg":
+      return runPgTx(app, request);
+    case "postgres-js":
+      return runPostgresTx(app, request);
+  }
+}
+
+function parseSendInContract(raw: string): SendInContract {
+  switch (raw) {
+    case "l47":
+      return faultL47SendInEcho;
+    case "l48_send_in":
+      return faultL48SendInEcho;
+    default:
+      throw new Error(`unknown send-in task kind ${JSON.stringify(raw)}`);
+  }
+}
+
+function rerunPolicy(): RerunEnqueuePolicy {
+  return {
     retention: { kind: "period", days: RERUN_RETENTION_DAYS },
     retainRerunInput: "keep",
     reservationWindow: Temporal.Duration.from({ hours: RERUN_RESERVATION_HOURS }),
   };
+}
 
-  if (p.driver === "pg") {
-    const client = new pg.Client({ connectionString: connUrl });
-    client.on("error", () => undefined);
-    await client.connect();
-    let txEntered = false;
-    let commitAttempted = false;
-    try {
-      await client.query("BEGIN");
-      txEntered = true;
-      if (p.orderKey !== "-") {
-        await client.query(insertOrderSql(p.onConflictDoNothing), [p.orderKey]);
+/**
+ * `send-in-tx <driver> <db_url> <app_name> <task_kind> <order_key|-> <on_conflict_do_nothing> <idempotency_key>
+ * <label> <run_id> <ready_marker|-> <commit_gate|-> <gate_wait_s|->`.
+ */
+function parseSendInTx(args: readonly string[]): TxRequest {
+  if (args.length !== 12) {
+    throw new Error(`send-in-tx takes 12 arguments, got ${args.length}`);
+  }
+  const [driver, dbUrl, appName, taskKind, orderKey, onConflict, idemKey, label, runId, marker, gate, wait] =
+    args as readonly [string, string, string, string, string, string, string, string, string, string, string, string];
+  return {
+    driver: parseTxDriver(driver),
+    dbUrl,
+    appName,
+    order: parseOrderInsert(orderKey, onConflict),
+    gate: parseTxGate(runId, marker, gate, wait),
+    action: { kind: "sendIn", contract: parseSendInContract(taskKind), idemKey, label },
+  };
+}
+
+/**
+ * `rerun-in-tx <driver> <db_url> <app_name> <source_task_id> <order_key|-> <on_conflict_do_nothing> <idempotency_key>
+ * <run_id> <ready_marker|-> <commit_gate|-> <gate_wait_s|->`.
+ */
+function parseRerunInTx(args: readonly string[]): TxRequest {
+  if (args.length !== 11) {
+    throw new Error(`rerun-in-tx takes 11 arguments, got ${args.length}`);
+  }
+  const [driver, dbUrl, appName, sourceRaw, orderKey, onConflict, idemKey, runId, marker, gate, wait] =
+    args as readonly [string, string, string, string, string, string, string, string, string, string, string];
+  const source = TaskId.parse(sourceRaw);
+  if (!source.ok) {
+    throw new Error(`bad source_task_id ${JSON.stringify(sourceRaw)}`);
+  }
+  const command: RerunCommand = { sourceTaskId: source.value, goodUntil: { kind: "none" }, idempotencyKey: idemKey };
+  return {
+    driver: parseTxDriver(driver),
+    dbUrl,
+    appName,
+    order: parseOrderInsert(orderKey, onConflict),
+    gate: parseTxGate(runId, marker, gate, wait),
+    action: { kind: "rerunIn", command, policy: rerunPolicy() },
+  };
+}
+
+type CommandReadReply =
+  | { readonly kind: "not_parsed" }
+  | { readonly kind: "not_recorded" }
+  | { readonly kind: "pending" }
+  | { readonly kind: "task_enqueued"; readonly task_id: string }
+  | { readonly kind: "task_key_replayed"; readonly task_id: string }
+  | {
+      readonly kind: "rerun_enqueued";
+      readonly task_id: string;
+      readonly source_task_id: string;
+      readonly rerun_root_task_id: string;
+    }
+  | { readonly kind: "rerun_key_replayed"; readonly task_id: string }
+  | { readonly kind: "refused"; readonly detail: string };
+
+function sendCommandRead(res: CommandResult<TaskSendApplied<string, never>, TaskSendRefused>): CommandReadReply {
+  switch (res.kind) {
+    case "commandNotRecorded":
+      return { kind: "not_recorded" };
+    case "commandPending":
+      return { kind: "pending" };
+    case "commandRefused":
+      return { kind: "refused", detail: JSON.stringify(res.refusal) };
+    case "commandApplied":
+      switch (res.answer.kind) {
+        case "taskEnqueued":
+          return { kind: "task_enqueued", task_id: res.answer.handle.taskId };
+        case "taskKeyReplayed":
+          return { kind: "task_key_replayed", task_id: res.answer.handle.taskId };
       }
-      const queued = await app.rerunTaskIn(
-        { transaction: pgTransaction(client), database: APP_DB_NAME },
-        command,
-        policy,
-      );
-      if (!queued.ok) {
-        throw new Error(`pg rerunTaskIn failed: ${JSON.stringify(queued.error)}`);
+  }
+}
+
+function rerunCommandRead(res: CommandResult<RerunApplied, RerunRefused>): CommandReadReply {
+  switch (res.kind) {
+    case "commandNotRecorded":
+      return { kind: "not_recorded" };
+    case "commandPending":
+      return { kind: "pending" };
+    case "commandRefused":
+      return { kind: "refused", detail: JSON.stringify(res.refusal) };
+    case "commandApplied":
+      switch (res.answer.kind) {
+        case "enqueued":
+          return {
+            kind: "rerun_enqueued",
+            task_id: res.answer.newTaskId,
+            source_task_id: res.answer.sourceTaskId,
+            rerun_root_task_id: res.answer.rerunRootTaskId,
+          };
+        case "keyReplay":
+          return { kind: "rerun_key_replayed", task_id: res.answer.existingTaskId };
       }
-      const cmdText = queued.value.commandId.text;
-      if (p.readyMarker !== "-") {
-        writeMarker(p.runId, p.readyMarker, { queued: true, command_id: cmdText });
+  }
+}
+
+async function readCommand(app: Horsies, cmdKind: string, cmdText: string): Promise<CommandReadReply> {
+  switch (cmdKind) {
+    case "l47":
+    case "l48_send_in": {
+      const parsed = app.parseCommandId(parseSendInContract(cmdKind), cmdText);
+      if (!parsed.ok) {
+        return { kind: "not_parsed" };
       }
-      if (p.commitGate !== "-") {
-        const released = await waitForGate(p.runId, p.commitGate, TX_COMMIT_GATE_WAIT_S);
-        if (!released) {
-          throw new Error(`pg rerun-in-tx timed out waiting for commit gate ${p.commitGate}`);
-        }
+      const res = await app.commandResult(parsed.value);
+      if (!res.ok) {
+        throw new Error(`commandResult(${cmdKind}) failed: ${JSON.stringify(res.error)}`);
       }
-      commitAttempted = true;
-      try {
-        await client.query("COMMIT");
-      } catch (err) {
-        return {
-          queued: true,
-          command_id: cmdText,
-          committed: false,
-          commit_error_class: errorClassName(err),
-          commit_connection_error: isPgConnectionCommitError(err),
-          commit_error_detail: err instanceof Error ? err.message : String(err),
-        };
+      return sendCommandRead(res.value);
+    }
+    case "l48_rerun": {
+      const parsed = app.parseRerunCommandId(cmdText);
+      if (!parsed.ok) {
+        return { kind: "not_parsed" };
       }
-      return {
-        queued: true,
-        command_id: cmdText,
-        committed: true,
-        commit_error_class: null,
-        commit_connection_error: false,
-        commit_error_detail: null,
-      };
-    } finally {
-      if (txEntered && !commitAttempted) {
-        await client.query("ROLLBACK").catch(() => undefined);
+      const res = await app.commandResult(parsed.value);
+      if (!res.ok) {
+        throw new Error(`commandResult(l48_rerun) failed: ${JSON.stringify(res.error)}`);
       }
-      await client.end().catch(() => undefined);
+      return rerunCommandRead(res.value);
+    }
+    default:
+      throw new Error(`unknown cmd_kind ${JSON.stringify(cmdKind)}`);
+  }
+}
+
+type ResultReadReply =
+  | { readonly kind: "succeeded"; readonly value: string }
+  | { readonly kind: "failed"; readonly error_code: string }
+  | { readonly kind: "read_error"; readonly detail: string };
+
+function resultContract(taskKind: string): SendInContract | typeof faultL48RerunSource {
+  switch (taskKind) {
+    case "l47":
+    case "l48_send_in":
+      return parseSendInContract(taskKind);
+    case "l48_rerun":
+      return faultL48RerunSource;
+    default:
+      throw new Error(`unknown task_kind ${JSON.stringify(taskKind)}`);
+  }
+}
+
+async function readTaskResult(app: Horsies, taskKind: string, rawId: string, waitRaw: string): Promise<ResultReadReply> {
+  const parsedTid = TaskId.parse(rawId);
+  if (!parsedTid.ok) {
+    throw new Error(`bad task_id ${JSON.stringify(rawId)}`);
+  }
+  const waitMs = parseFiniteNumber(waitRaw, "wait_ms");
+  if (!Number.isSafeInteger(waitMs) || waitMs <= 0) {
+    throw new Error(`wait_ms ${JSON.stringify(waitRaw)} must be a positive whole number`);
+  }
+  const read = await app.taskHandle(resultContract(taskKind), parsedTid.value).get({ waitMs });
+  if (!read.ok) {
+    return { kind: "read_error", detail: JSON.stringify(read.error) };
+  }
+  return read.value.kind === "succeeded"
+    ? { kind: "succeeded", value: read.value.value }
+    : { kind: "failed", error_code: read.value.error.code };
+}
+
+/** The ids of every task named `taskName`, page by page, at most `LIST_TASK_IDS_MAX_PAGES` pages. */
+async function listTaskIds(app: Horsies, taskName: string): Promise<string[]> {
+  const ids: string[] = [];
+  let offset = 0;
+  for (let page = 0; page < LIST_TASK_IDS_MAX_PAGES; page += 1) {
+    const read = await app.monitoring.listTasks({ taskNames: [taskName], offset, limit: LIST_TASKS_PAGE_LIMIT });
+    if (!read.ok) {
+      throw new Error(`listTasks(${taskName}) failed: ${JSON.stringify(read.error)}`);
+    }
+    ids.push(...read.value.rows.map((row) => row.taskId));
+    offset += read.value.rows.length;
+    if (read.value.rows.length === 0 || offset >= read.value.total) {
+      return ids;
     }
   }
-
-  if (p.driver === "postgres-js") {
-    const sql = postgres(connUrl, {
-      max: 1,
-      onnotice: () => undefined,
-      connection: { application_name: p.appName },
-    });
-    let cmdText = "";
-    let bodyDone = false;
-    try {
-      await sql.begin(async (txSql) => {
-        if (p.orderKey !== "-") {
-          await txSql.unsafe(insertOrderSql(p.onConflictDoNothing), [p.orderKey]);
-        }
-        const callerTx = postgresTransaction(
-          txSql as unknown as PostgresTransactionSql<unknown>,
-        );
-        const queued = await app.rerunTaskIn(
-          { transaction: callerTx, database: APP_DB_NAME },
-          command,
-          policy,
-        );
-        if (!queued.ok) {
-          throw new Error(`postgres-js rerunTaskIn failed: ${JSON.stringify(queued.error)}`);
-        }
-        cmdText = queued.value.commandId.text;
-        if (p.readyMarker !== "-") {
-          writeMarker(p.runId, p.readyMarker, { queued: true, command_id: cmdText });
-        }
-        if (p.commitGate !== "-") {
-          const released = await waitForGate(p.runId, p.commitGate, TX_COMMIT_GATE_WAIT_S);
-          if (!released) {
-            throw new Error(`postgres-js rerun-in-tx timed out waiting for commit gate ${p.commitGate}`);
-          }
-        }
-        bodyDone = true;
-      });
-      return {
-        queued: true,
-        command_id: cmdText,
-        committed: true,
-        commit_error_class: null,
-        commit_connection_error: false,
-        commit_error_detail: null,
-      };
-    } catch (err) {
-      if (!bodyDone) {
-        throw err;
-      }
-      return {
-        queued: true,
-        command_id: cmdText,
-        committed: false,
-        commit_error_class: errorClassName(err),
-        commit_connection_error: isPgConnectionCommitError(err),
-        commit_error_detail: err instanceof Error ? err.message : String(err),
-      };
-    } finally {
-      await sql.end({ timeout: 0 }).catch(() => undefined);
-    }
-  }
-
-  throw new Error(`unsupported ts rerun-in driver ${JSON.stringify(p.driver)}`);
+  throw new Error(`list-task-ids ${taskName}: more than ${LIST_TASK_IDS_MAX_PAGES} pages of ${LIST_TASKS_PAGE_LIMIT}`);
 }
 
 function parseBool(raw: string, label: string): boolean {
@@ -778,27 +783,7 @@ async function runCtl(app: Horsies, args: readonly string[]): Promise<unknown> {
   }
 
   if (cmd === "list-task-ids" && args.length === 2) {
-    const taskName = args[1]!;
-    const ids: string[] = [];
-    let offset = 0;
-    for (;;) {
-      const page = await app.monitoring.listTasks({
-        taskNames: [taskName],
-        offset,
-        limit: LIST_TASKS_PAGE_LIMIT,
-      });
-      if (!page.ok) {
-        throw new Error(`listTasks(${taskName}) failed: ${JSON.stringify(page.error)}`);
-      }
-      for (const row of page.value.rows) {
-        ids.push(row.taskId);
-      }
-      offset += page.value.rows.length;
-      if (page.value.rows.length === 0 || offset >= page.value.total) {
-        break;
-      }
-    }
-    return { task_ids: ids };
+    return { task_ids: await listTaskIds(app, args[1]!) };
   }
 
   if (cmd === "send-l48-rerun-source" && args.length === 4) {
@@ -817,16 +802,7 @@ async function runCtl(app: Horsies, args: readonly string[]): Promise<unknown> {
     const taskKind = args[1]!;
     const idemKey = args[2]!;
     const label = args[3]!;
-    const contract =
-      taskKind === "l47"
-        ? faultL47SendInEcho
-        : taskKind === "l48_send_in"
-          ? faultL48SendInEcho
-          : null;
-    if (contract === null) {
-      throw new Error(`unknown task_kind ${JSON.stringify(taskKind)}`);
-    }
-    const sent = await app.send(contract, { label }, { idempotencyKey: idemKey });
+    const sent = await app.send(parseSendInContract(taskKind), { label }, { idempotencyKey: idemKey });
     if (!sent.ok) {
       throw new Error(`send-echo-keyed failed: ${JSON.stringify(sent.error)}`);
     }
@@ -834,100 +810,19 @@ async function runCtl(app: Horsies, args: readonly string[]): Promise<unknown> {
   }
 
   if (cmd === "task-result" && args.length === 4) {
-    const taskKind = args[1]!;
-    const parsedTid = TaskId.parse(args[2]!);
-    if (!parsedTid.ok) {
-      throw new Error(`bad task_id ${JSON.stringify(args[2])}`);
-    }
-    const waitMs = Math.max(100, Math.trunc(parseFiniteNumber(args[3]!, "wait_ms")));
-    const contract =
-      taskKind === "l47"
-        ? faultL47SendInEcho
-        : taskKind === "l48_send_in"
-          ? faultL48SendInEcho
-          : taskKind === "l48_rerun"
-            ? faultL48RerunSource
-            : null;
-    if (contract === null) {
-      throw new Error(`unknown task_kind ${JSON.stringify(taskKind)}`);
-    }
-    const read = await app.taskHandle(contract, parsedTid.value).get({ waitMs });
-    if (!read.ok) {
-      return {
-        ok: false,
-        kind: "read_error",
-        value: null,
-        error_code: JSON.stringify(read.error),
-      };
-    }
-    if (read.value.kind === "succeeded") {
-      return { ok: true, kind: "succeeded", value: read.value.value, error_code: null };
-    }
-    return { ok: true, kind: "failed", value: null, error_code: read.value.error.code };
+    return readTaskResult(app, args[1]!, args[2]!, args[3]!);
   }
 
   if (cmd === "command-result" && args.length === 3) {
-    const cmdKind = args[1]!;
-    const cmdText = args[2]!;
-    if (cmdKind === "l47" || cmdKind === "l48_send_in") {
-      const contract = cmdKind === "l47" ? faultL47SendInEcho : faultL48SendInEcho;
-      const parsed = app.parseCommandId(contract, cmdText);
-      if (!parsed.ok) {
-        return { parsed: false };
-      }
-      const res = await app.commandResult(parsed.value);
-      if (!res.ok) {
-        throw new Error(`commandResult(${cmdKind}) failed: ${JSON.stringify(res.error)}`);
-      }
-      return serializeSendCommandResult(res.value);
-    }
-    if (cmdKind === "l48_rerun") {
-      const parsed = app.parseRerunCommandId(cmdText);
-      if (!parsed.ok) {
-        return { parsed: false };
-      }
-      const res = await app.commandResult(parsed.value);
-      if (!res.ok) {
-        throw new Error(`commandResult(l48_rerun) failed: ${JSON.stringify(res.error)}`);
-      }
-      return serializeRerunCommandResult(res.value);
-    }
-    throw new Error(`unknown cmd_kind ${JSON.stringify(cmdKind)}`);
+    return readCommand(app, args[1]!, args[2]!);
   }
 
-  if (cmd === "send-in-tx" && args.length === 12) {
-    return runSendInTx(app, {
-      driver: args[1]!,
-      proxyDbUrl: args[2]!,
-      appName: args[3]!,
-      taskKind: args[4]!,
-      orderKey: args[5]!,
-      onConflictDoNothing: parseBool(args[6]!, "on_conflict_do_nothing"),
-      idemKey: args[7]!,
-      label: args[8]!,
-      runId: args[9]!,
-      readyMarker: args[10]!,
-      commitGate: args[11]!,
-    });
+  if (cmd === "send-in-tx") {
+    return runCallerTx(app, parseSendInTx(args.slice(1)));
   }
 
-  if (cmd === "rerun-in-tx" && args.length === 11) {
-    const parsedSource = TaskId.parse(args[4]!);
-    if (!parsedSource.ok) {
-      throw new Error(`bad source_task_id ${JSON.stringify(args[4])}`);
-    }
-    return runRerunInTx(app, {
-      driver: args[1]!,
-      proxyDbUrl: args[2]!,
-      appName: args[3]!,
-      sourceTaskId: parsedSource.value,
-      orderKey: args[5]!,
-      onConflictDoNothing: parseBool(args[6]!, "on_conflict_do_nothing"),
-      idemKey: args[7]!,
-      runId: args[8]!,
-      readyMarker: args[9]!,
-      commitGate: args[10]!,
-    });
+  if (cmd === "rerun-in-tx") {
+    return runCallerTx(app, parseRerunInTx(args.slice(1)));
   }
 
   throw new Error(`unknown ctl args: ${JSON.stringify(args)}`);
