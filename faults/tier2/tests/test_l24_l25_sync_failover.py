@@ -113,7 +113,6 @@ from faults.tier2.harness.replication import (
     fetch_sync_replication_snapshot,
     fetch_worker_liveness_rows,
     find_replica_status,
-    has_non_heartbeat_sync_rep_waiters,
     is_async_primary_ready,
     is_standby_flushed_past_lsn,
     is_synchronous_primary_ready,
@@ -730,6 +729,7 @@ async def _execute_commit_burst(
     run_id: str,
     prefix: str,
     staged: _BurstStagedHandles,
+    wait_for_sync_flush: bool,
     expected_task_ids: list[str] | None = None,
     register_keyed: bool = False,
 ) -> _BurstAckTimestamps:
@@ -803,14 +803,36 @@ async def _execute_commit_burst(
         t0 = time.monotonic()
         tier2_env.write_gate(run_id, staged.sync_wf_gate)
         deadline = t0 + BURST_COMMIT_TIMEOUT_S
+        wf_commit_lsn: str | None = None
         while time.monotonic() < deadline:
-            detail = await read_workflow_detail(instance.app, staged.sync_wf_uuid)
-            if detail is not None and detail.run.status == 'COMPLETED':
-                still_in_sync_rep = await asyncio.to_thread(
-                    has_non_heartbeat_sync_rep_waiters,
+            if wf_commit_lsn is None:
+                detail = await read_workflow_detail(instance.app, staged.sync_wf_uuid)
+                if detail is not None and detail.run.status == 'COMPLETED':
+                    if not wait_for_sync_flush:
+                        t_ack = time.monotonic()
+                        return round(t_ack - t0, 3), t_ack
+                    snap = await asyncio.to_thread(
+                        fetch_sync_replication_snapshot,
+                        tier2_env.primary_direct_db_url,
+                    )
+                    wf_commit_lsn = snap.current_wal_flush_lsn
+                    if is_standby_flushed_past_lsn(
+                        snap,
+                        min_lsn=wf_commit_lsn,
+                        standby_app_name=SYNC_STANDBY_APP_NAME,
+                    ):
+                        t_ack = time.monotonic()
+                        return round(t_ack - t0, 3), t_ack
+            else:
+                snap = await asyncio.to_thread(
+                    fetch_sync_replication_snapshot,
                     tier2_env.primary_direct_db_url,
                 )
-                if not still_in_sync_rep:
+                if is_standby_flushed_past_lsn(
+                    snap,
+                    min_lsn=wf_commit_lsn,
+                    standby_app_name=SYNC_STANDBY_APP_NAME,
+                ):
                     t_ack = time.monotonic()
                     return round(t_ack - t0, 3), t_ack
             await asyncio.sleep(BURST_POLL_S)
@@ -980,15 +1002,19 @@ async def _run_async_replication_control(
             run_id=run_id,
             prefix='async_ctrl',
             staged=staged,
+            wait_for_sync_flush=False,
         )
         plain_wait_s = acks.plain_wait_s
         keyed_wait_s = acks.keyed_wait_s
         end_wait_s = acks.end_wait_s
         wf_wait_s = acks.wf_wait_s
 
+        # Disable all proxies while pg-primary is still reachable (~15 ms) so no racing
+        # client reconnect wedges Toxiproxy proxy.stop() in net.Dial to a dead container IP,
+        # then immediately SIGKILL pg-primary (still well within D = 2.5 s).
+        await _disable_proxies(tier2_env, ALL_PROXIES)
         t_kill_mono = time.monotonic()
         primary_killed_fenced, _ = await _kill_and_fence_primary(tier2_env)
-        await _disable_proxies(tier2_env, ALL_PROXIES)
         all_commits_within_d_of_kill = all(
             0.0 <= (t_kill_mono - ack_t) < SYNC_REPL_LATENCY_S
             for ack_t in (
@@ -1443,6 +1469,7 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
                     run_id=run_id,
                     prefix='l24',
                     staged=burst_staged,
+                    wait_for_sync_flush=True,
                     expected_task_ids=expected_task_ids,
                     register_keyed=True,
                 )
@@ -1469,14 +1496,17 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
                 pre_kill_flush_lsn = pre_kill_replica.flush_lsn if pre_kill_replica is not None else None
                 pre_kill_primary_flush_lsn = pre_kill_snap.current_wal_flush_lsn
 
-                # Immediately SIGKILL primary and disable all proxies (inside < D of all 4 burst acks).
+                # Disable all proxies while pg-primary is still reachable (~15 ms) so no racing
+                # worker/reaper reconnect wedges Toxiproxy proxy.stop() in net.Dial to a dead IP,
+                # then immediately SIGKILL primary (still well inside < D of the final burst ack).
                 t_outage_start_mono = time.monotonic()
-                primary_killed_fenced, primary_kill_state = await _kill_and_fence_primary(tier2_env)
-                plain_before_kill_s = round(t_outage_start_mono - burst_acks.plain_ack_mono, 3)
-                keyed_before_kill_s = round(t_outage_start_mono - burst_acks.keyed_ack_mono, 3)
-                end_before_kill_s = round(t_outage_start_mono - burst_acks.end_ack_mono, 3)
-                wf_before_kill_s = round(t_outage_start_mono - burst_acks.wf_ack_mono, 3)
                 proxies_disabled_during_outage = await _disable_proxies(tier2_env, ALL_PROXIES)
+                t_kill_mono = time.monotonic()
+                primary_killed_fenced, primary_kill_state = await _kill_and_fence_primary(tier2_env)
+                plain_before_kill_s = round(t_kill_mono - burst_acks.plain_ack_mono, 3)
+                keyed_before_kill_s = round(t_kill_mono - burst_acks.keyed_ack_mono, 3)
+                end_before_kill_s = round(t_kill_mono - burst_acks.end_ack_mono, 3)
+                wf_before_kill_s = round(t_kill_mono - burst_acks.wf_ack_mono, 3)
 
                 # Release all 3 held-end bodies while DB is unreachable.
                 tier2_env.write_gate(run_id, f'{case_id}_go')
@@ -1785,12 +1815,13 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
                 )
             except CLEANUP_OPERATIONAL_ERRORS as exc:
                 cleanup_errors.append(f'L24 stop {svc}: {type(exc).__name__}: {exc}')
-        try:
-            leftovers = await asyncio.to_thread(tier2_env.wait_worker_backends_gone)
-            if leftovers:
-                cleanup_errors.append(f'L24 leftover worker/reaper backends: {leftovers}')
-        except CLEANUP_OPERATIONAL_ERRORS as exc:
-            cleanup_errors.append(f'L24 leftover backend check: {type(exc).__name__}: {exc}')
+        if not (primary_killed_fenced and not standby_promoted):
+            try:
+                leftovers = await asyncio.to_thread(tier2_env.wait_worker_backends_gone)
+                if leftovers:
+                    cleanup_errors.append(f'L24 leftover worker/reaper backends: {leftovers}')
+            except CLEANUP_OPERATIONAL_ERRORS as exc:
+                cleanup_errors.append(f'L24 leftover backend check: {type(exc).__name__}: {exc}')
 
     sync_burst = SyncCommitBurstObservation(
         repl_latency_toxic_ms=SYNC_REPL_LATENCY_MS,
@@ -2080,13 +2111,24 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
         metrics={**shared_metrics, 'verdict_reason': dec_owner_gone.reason},
     )
 
-    await tier2_env.verify_and_record_many(
-        (rec_no_loss, rec_regain, rec_owner_gone),
-        log_prefix='L24',
-        expected_task_ids=expected_task_ids,
-        expected_workflow_ids=expected_workflow_ids,
-        final_exit_expectation=ExitExpectation.CLEAN_STOP,
-    )
+    if primary_killed_fenced and not standby_promoted:
+        tier2_env.capture_logs('L24')
+        for rec in (rec_no_loss, rec_regain, rec_owner_gone):
+            rec.invariants_ok = False
+            tier2_env.reporter.record(rec)
+        if tier2_env.assert_all_green:
+            pytest.fail(
+                f'L24 aborted before standby promotion: post_fault_error={post_fault_error!r}, '
+                f'cleanup_errors={cleanup_errors}',
+            )
+    else:
+        await tier2_env.verify_and_record_many(
+            (rec_no_loss, rec_regain, rec_owner_gone),
+            log_prefix='L24',
+            expected_task_ids=expected_task_ids,
+            expected_workflow_ids=expected_workflow_ids,
+            final_exit_expectation=ExitExpectation.CLEAN_STOP,
+        )
     if cleanup_errors:
         pytest.fail(
             f'L24 cleanup errors beside verdicts '
@@ -2384,6 +2426,7 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
                     run_id=run_id,
                     prefix='l25',
                     staged=burst_staged,
+                    wait_for_sync_flush=True,
                     expected_task_ids=expected_task_ids,
                     register_keyed=True,
                 )
@@ -2409,14 +2452,18 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
                 pre_kill_flush_lsn = pre_kill_replica.flush_lsn if pre_kill_replica is not None else None
                 pre_kill_primary_flush_lsn = pre_kill_snap.current_wal_flush_lsn
 
+                # Disable all proxies while pg-primary is still reachable (~15 ms) so no racing
+                # worker/reaper reconnect wedges Toxiproxy proxy.stop() in net.Dial to a dead IP,
+                # then immediately SIGKILL primary (still well inside < D of the final burst ack).
                 t_outage_start_mono = time.monotonic()
                 t_outage_start_wall = time.time()
-                primary_killed_fenced, primary_kill_state = await _kill_and_fence_primary(tier2_env)
-                plain_before_kill_s = round(t_outage_start_mono - burst_acks.plain_ack_mono, 3)
-                keyed_before_kill_s = round(t_outage_start_mono - burst_acks.keyed_ack_mono, 3)
-                end_before_kill_s = round(t_outage_start_mono - burst_acks.end_ack_mono, 3)
-                wf_before_kill_s = round(t_outage_start_mono - burst_acks.wf_ack_mono, 3)
                 worker_proxies_disabled_during_outage = await _disable_proxies(tier2_env, ALL_PROXIES)
+                t_kill_mono = time.monotonic()
+                primary_killed_fenced, primary_kill_state = await _kill_and_fence_primary(tier2_env)
+                plain_before_kill_s = round(t_kill_mono - burst_acks.plain_ack_mono, 3)
+                keyed_before_kill_s = round(t_kill_mono - burst_acks.keyed_ack_mono, 3)
+                end_before_kill_s = round(t_kill_mono - burst_acks.end_ack_mono, 3)
+                wf_before_kill_s = round(t_kill_mono - burst_acks.wf_ack_mono, 3)
 
                 # Immediately release task bodies so ONLY held ends remain in worker (isolates exit 79).
                 tier2_env.write_gate(run_id, f'{case_id}_go')
@@ -2740,12 +2787,13 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
                 )
             except CLEANUP_OPERATIONAL_ERRORS as exc:
                 cleanup_errors.append(f'L25 stop {svc}: {type(exc).__name__}: {exc}')
-        try:
-            leftovers = await asyncio.to_thread(tier2_env.wait_worker_backends_gone)
-            if leftovers:
-                cleanup_errors.append(f'L25 leftover worker/reaper backends: {leftovers}')
-        except CLEANUP_OPERATIONAL_ERRORS as exc:
-            cleanup_errors.append(f'L25 leftover backend check: {type(exc).__name__}: {exc}')
+        if not (primary_killed_fenced and not standby_promoted):
+            try:
+                leftovers = await asyncio.to_thread(tier2_env.wait_worker_backends_gone)
+                if leftovers:
+                    cleanup_errors.append(f'L25 leftover worker/reaper backends: {leftovers}')
+            except CLEANUP_OPERATIONAL_ERRORS as exc:
+                cleanup_errors.append(f'L25 leftover backend check: {type(exc).__name__}: {exc}')
 
     sync_burst = SyncCommitBurstObservation(
         repl_latency_toxic_ms=SYNC_REPL_LATENCY_MS,
@@ -3008,17 +3056,28 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
         metrics={**shared_metrics, 'verdict_reason': dec_past_bound.reason},
     )
 
-    await tier2_env.verify_and_record_many(
-        (rec_no_loss, rec_past_bound),
-        log_prefix='L25',
-        expected_task_ids=expected_task_ids,
-        expected_workflow_ids=expected_workflow_ids,
-        final_exit_expectation=(
-            ExitExpectation.CLEAN_OR_FAIL_CLOSED
-            if setup_error is not None or post_fault_error is not None
-            else ExitExpectation.FAIL_CLOSED
-        ),
-    )
+    if primary_killed_fenced and not standby_promoted:
+        tier2_env.capture_logs('L25')
+        for rec in (rec_no_loss, rec_past_bound):
+            rec.invariants_ok = False
+            tier2_env.reporter.record(rec)
+        if tier2_env.assert_all_green:
+            pytest.fail(
+                f'L25 aborted before standby promotion: post_fault_error={post_fault_error!r}, '
+                f'cleanup_errors={cleanup_errors}',
+            )
+    else:
+        await tier2_env.verify_and_record_many(
+            (rec_no_loss, rec_past_bound),
+            log_prefix='L25',
+            expected_task_ids=expected_task_ids,
+            expected_workflow_ids=expected_workflow_ids,
+            final_exit_expectation=(
+                ExitExpectation.CLEAN_OR_FAIL_CLOSED
+                if setup_error is not None or post_fault_error is not None
+                else ExitExpectation.FAIL_CLOSED
+            ),
+        )
     if cleanup_errors:
         pytest.fail(
             f'L25 cleanup errors beside verdicts '

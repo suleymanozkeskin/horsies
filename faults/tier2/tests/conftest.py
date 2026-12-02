@@ -223,6 +223,17 @@ class Tier2FaultEnv:
                 all_verified = False
         return all_verified
 
+    def reset_toxiproxy_fresh(self) -> None:
+        """Restart ``toxiproxy`` cleanly from ``toxiproxy.json``.
+
+        Toxiproxy 2.12.0 ``RemoveToxic`` (invoked by ``POST /reset``) blocks 5 s per buffered
+        packet on a dead ``latency`` link when ``pg-primary`` was ``SIGKILL``'d and ``pg-repl``
+        disabled with in-flight WAL bytes. Restarting the stateless container drops every dead
+        link cleanly before ``repoint_all_to_primary()``.
+        """
+        self.docker.ensure_running_fresh('toxiproxy')
+        self.toxiproxy.wait_ready(timeout_s=TOXIPROXY_READY_TIMEOUT_S)
+
     def repoint_all_to_primary(self) -> bool:
         """Reset Toxiproxy, route every Tier 2 proxy back to ``pg-primary:5432``, and verify read-back."""
         self.toxiproxy.reset_all()
@@ -272,6 +283,7 @@ class Tier2FaultEnv:
         for svc in ('worker', 'reaper', 'pg-standby', 'pg-primary'):
             self.docker.ensure_stopped(svc)
 
+        self.reset_toxiproxy_fresh()
         if not self.repoint_all_to_primary():
             raise RuntimeError('Toxiproxy read-back failed after repointing all proxies to primary')
         _write_atomic_marker(self.shared_dir / REINIT_PRIMARY_MARKER)
@@ -571,14 +583,14 @@ class Tier2FaultEnv:
                 keyed_send_checks=self.keyed_send_checks,
                 reaper_settle_s=reaper_settle_s,
             )
-        except HarnessCheckError as exc:
+        except (HarnessCheckError, psycopg.Error, OSError) as exc:
             err_verdict = Verdict.INCONCLUSIVE if self.fault_injected else Verdict.SETUP_FAILED
             self.capture_logs(log_prefix)
             for rec in records:
                 rec.verdict = err_verdict
                 rec.invariants_ok = False
-                rec.invariant_violations = [f'HARNESS CHECK ERROR: {exc}']
-                rec.summary = f'{rec.summary} | HARNESS CHECK ERROR: {exc}'
+                rec.invariant_violations = [f'HARNESS CHECK ERROR: {type(exc).__name__}: {exc}']
+                rec.summary = f'{rec.summary} | HARNESS CHECK ERROR: {type(exc).__name__}: {exc}'
                 self.reporter.record(rec)
             raise
 
@@ -739,6 +751,7 @@ def teardown_tier2_session(env: Tier2FaultEnv) -> list[str]:
         except CLEANUP_OPERATIONAL_ERRORS as exc:
             errors.append(f'session stop {svc}: {type(exc).__name__}: {exc}')
     try:
+        env.reset_toxiproxy_fresh()
         if not env.repoint_all_to_primary():
             errors.append('session repoint_all_to_primary: Toxiproxy read-back mismatch')
     except CLEANUP_OPERATIONAL_ERRORS as exc:

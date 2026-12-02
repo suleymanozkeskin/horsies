@@ -871,12 +871,16 @@ def test_repoint_readback_hook_inconclusive_harness_check_error_and_session_tear
     class _FakeDocker:
         def __init__(self, fail_stop: bool = False) -> None:
             self.stopped: list[str] = []
+            self.restarted: list[str] = []
             self._fail_stop = fail_stop
 
         def ensure_stopped(self, svc: str) -> None:
             if self._fail_stop and svc == 'worker':
                 raise RuntimeError('docker stop timeout')
             self.stopped.append(svc)
+
+        def ensure_running_fresh(self, svc: str) -> None:
+            self.restarted.append(svc)
 
         def inspect(self, svc: str) -> ContainerState:
             return ContainerState(
@@ -891,8 +895,15 @@ def test_repoint_readback_hook_inconclusive_harness_check_error_and_session_tear
         def __init__(self, mismatch_upstream: bool = False) -> None:
             self._mismatch = mismatch_upstream
             self.proxies: dict[str, dict[str, object]] = {}
+            self.ready_checks = 0
+            self.reset_calls = 0
+
+        def wait_ready(self, *, timeout_s: float = 30.0) -> str:
+            self.ready_checks += 1
+            return '2.12.0'
 
         def reset_all(self) -> None:
+            self.reset_calls += 1
             return None
 
         def repoint_proxy(self, name: str, *, listen: str, upstream: str, enabled: bool = True) -> dict[str, object]:
@@ -992,8 +1003,11 @@ def test_repoint_readback_hook_inconclusive_harness_check_error_and_session_tear
         asyncio.run(env.verify_and_record_many((rec_pre,), log_prefix='L25'))
     assert rec_pre.verdict is Verdict.SETUP_FAILED
 
-    # Session teardown flushes via reporter.flush() and reports operational errors cleanly.
+    # Session teardown restarts toxiproxy fresh before repointing, flushes via reporter.flush(),
+    # and reports operational errors cleanly.
     assert teardown_tier2_session(env) == []
+    assert env.docker.restarted == ['toxiproxy']  # type: ignore[attr-defined]
+    assert env.toxiproxy.ready_checks == 1  # type: ignore[attr-defined]
     env_err = replace(env, docker=_FakeDocker(fail_stop=True), teardown_errors=[])  # type: ignore[arg-type]
     errs = teardown_tier2_session(env_err)
     assert len(errs) == 1 and 'session stop worker' in errs[0]
