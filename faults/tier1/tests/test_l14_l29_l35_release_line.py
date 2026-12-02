@@ -156,10 +156,15 @@ from faults.tier1.harness.release_line import (
     worker_env,
 )
 from faults.tier1.harness.release_line_verdicts import (
+    CommandEnd,
+    CommandExited,
+    CommandNotStarted,
+    CommandRunning,
     DrainLossExit,
     HandshakeObservation,
     InstallAnswer,
     InstallNotRun,
+    KeepHolding,
     L29Observation,
     L29OlderBuildObservation,
     L31Observation,
@@ -170,6 +175,7 @@ from faults.tier1.harness.release_line_verdicts import (
     L35Kind,
     L35SharedObservation,
     L35SubcaseObservation,
+    OpenHoldEnd,
     SendInAnswer,
     SendOutcome,
     SendRecord,
@@ -184,7 +190,9 @@ from faults.tier1.harness.release_line_verdicts import (
     decide_l33_owner_gone_wait_verdict,
     decide_l34_verdict,
     decide_l35_subcase,
+    describe_command_end,
     drain_loss_exit,
+    open_hold_step,
     send_timeline,
     sends_summary,
 )
@@ -1958,7 +1966,7 @@ class _SendInRun:
     fence_answered: bool = False
     committed: bool = False
     commit_started_at: float | None = None
-    migrating_waited_behind: bool = False
+    hold_end: OpenHoldEnd = OpenHoldEnd.NOT_HELD
     task_id: str | None = None
     label: str = ''
 
@@ -2032,6 +2040,44 @@ async def _send_in(
     await _commit_send_in(app, conn, sub, command_id)
 
 
+async def _hold_until_migrating_waits(
+    run: RowRun,
+    *,
+    hold: InstallHold,
+    upgrade: LineProcess,
+    deadline: float,
+) -> OpenHoldEnd:
+    """Poll until a session of the command waits for a lock on
+    ``horsies_release_line`` (the ``MIGRATING`` write), the command ends, or
+    ``deadline`` (``open_hold_step``), while a queued drain transaction of the
+    row stays open.
+
+    Each poll reads ``pg_locks`` and ``pg_stat_activity`` only, never
+    ``horsies_release_line``: the open transaction holds the fence lock
+    (ACCESS SHARE) that the ``MIGRATING`` write (ACCESS EXCLUSIVE) waits for,
+    and a read of the table queues behind that waiting request. Such a read
+    would wait for the row's own commit until the command's lock wait (the
+    caller work bound) ends, and ``MIGRATING`` would not be written.
+
+    Raises:
+        psycopg.Error: a read failed.
+    """
+    commands = command_session_names(upgrade.label)
+    while True:
+        waiters = await asyncio.to_thread(
+            table_lock_waiters, run.observer_url, table=RELEASE_LINE_TABLE, application_names=commands,
+        )
+        hold.check_before_migrating(await asyncio.to_thread(hold.read_tries, run))
+        step = open_hold_step(
+            waiters=waiters, command_running=upgrade.running, now=time.monotonic(), deadline=deadline,
+        )
+        match step:
+            case KeepHolding():
+                await asyncio.sleep(MONITOR_POLL_S)
+            case OpenHoldEnd() as end:
+                return end
+
+
 async def _send_in_open_across(
     run: RowRun,
     app: Horsies,
@@ -2039,28 +2085,33 @@ async def _send_in_open_across(
     sub: _SendInRun,
     *,
     hold: InstallHold,
-    timeline: LineTimeline,
-    older_line: int,
     upgrade: LineProcess,
     deadline: float,
 ) -> None:
-    """``send_in`` in the drain and keep the transaction open until the
-    command's session waits for a lock on ``horsies_release_line`` (the
-    ``MIGRATING`` write), or until the command ends or ``deadline``; then
-    commit."""
+    """``send_in`` in the drain; when it is queued, keep the transaction open
+    until the hold ends (``_hold_until_migrating_waits``); then commit. A send
+    that is not queued holds no fence lock and commits at once."""
     async with await psycopg.AsyncConnection.connect(run.url(f'{run.tag}_rc_open')) as conn:
         command_id = await _send_in_call(tasks, conn, sub, order_key=f'{run.tag}-rc-open')
-        commands = command_session_names(upgrade.label)
-        while time.monotonic() < deadline and upgrade.running and timeline.migrating_observed_at is None:
-            waiters = await asyncio.to_thread(
-                table_lock_waiters, run.observer_url, table=RELEASE_LINE_TABLE, application_names=commands,
-            )
-            if waiters >= 1:
-                sub.migrating_waited_behind = True
-                break
-            _ = await poll_line(run, timeline, older_line=older_line, hold=hold)
-            await asyncio.sleep(MONITOR_POLL_S)
+        match sub.answer:
+            case SendInAnswer.QUEUED:
+                sub.hold_end = await _hold_until_migrating_waits(run, hold=hold, upgrade=upgrade, deadline=deadline)
+            case SendInAnswer.LINE_ADVANCED | SendInAnswer.OTHER | None:
+                sub.hold_end = OpenHoldEnd.NOT_HELD
         await _commit_send_in(app, conn, sub, command_id)
+
+
+def _command_end(upgrade: LineProcess | None) -> CommandEnd:
+    """How ``horsies upgrade`` ended when the row decides."""
+    match upgrade:
+        case None:
+            return CommandNotStarted()
+        case LineProcess() as process:
+            match process.returncode:
+                case None:
+                    return CommandRunning()
+                case int() as code:
+                    return CommandExited(returncode=code, outcome=upgrade_outcome(process))
 
 
 @pytest.mark.fault_row('L35-drain-read-committed')
@@ -2140,8 +2191,7 @@ async def test_l35_send_in_across_the_advance(fault_env: FaultEnv) -> None:
                 open_across = subs[L35Kind.DRAIN_OPEN_ACROSS_MIGRATING]
                 try:
                     await _send_in_open_across(
-                        run, app, tasks, open_across, hold=hold, timeline=timeline, older_line=older_line,
-                        upgrade=upgrade, deadline=deadline,
+                        run, app, tasks, open_across, hold=hold, upgrade=upgrade, deadline=deadline,
                     )
                 except _OPERATIONAL_ERRORS as exc:
                     open_across.error = _err(exc)
@@ -2195,6 +2245,7 @@ async def test_l35_send_in_across_the_advance(fault_env: FaultEnv) -> None:
         migrating_at=timeline.migrating_at,
         migrating_observed_at=timeline.migrating_observed_at,
         upgrade_settled=upgrade_settled,
+        command_end=_command_end(upgrade),
         unexpected_listed_task_ids=(
             () if report is None else tuple(t for t in report.listed_task_ids if t not in task_labels)
         ),
@@ -2218,7 +2269,7 @@ async def test_l35_send_in_across_the_advance(fault_env: FaultEnv) -> None:
                 fence_answered=sub.fence_answered,
                 committed_after=sub.committed,
                 commit_started_at=sub.commit_started_at,
-                migrating_waited_behind=sub.migrating_waited_behind,
+                hold_end=sub.hold_end,
                 task_completed_once=end is not None and completed_once(end),
             ),
         )
@@ -2233,12 +2284,13 @@ async def test_l35_send_in_across_the_advance(fault_env: FaultEnv) -> None:
                 'fence_answered': sub.fence_answered,
                 'committed': sub.committed,
                 'commit_started_at': sub.commit_started_at,
-                'migrating_waited_behind': sub.migrating_waited_behind,
+                'hold_end': sub.hold_end.value,
                 'snapshot_at': sub.snapshot_at,
                 'send_started_at': sub.started_at,
                 'requested_at': timeline.requested_at,
                 'migrating_at': timeline.migrating_at,
                 'migrating_observed_at': timeline.migrating_observed_at,
+                'command_end': describe_command_end(shared.command_end),
                 **hold.metrics(),
                 'subcase_error': sub.error,
                 'setup_error': setup_error,

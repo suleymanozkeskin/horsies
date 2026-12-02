@@ -434,6 +434,77 @@ class SendInAnswer(str, Enum):
     OTHER = 'OTHER'
 
 
+class OpenHoldEnd(str, Enum):
+    """How the row ended the hold of the open drain transaction
+    (``DRAIN_OPEN_ACROSS_MIGRATING``) before its commit."""
+
+    # Not held: another sub-case, or a drain send that was not queued (its
+    # transaction holds no fence lock for MIGRATING to wait for).
+    NOT_HELD = 'not-held'
+    # A session of the command waited for a lock on horsies_release_line.
+    WAITER_SEEN = 'waiter-seen'
+    # The command exited first.
+    COMMAND_ENDED = 'command-ended'
+    # The advance deadline of the row passed first.
+    DEADLINE = 'deadline'
+
+
+@dataclass(frozen=True, slots=True)
+class KeepHolding:
+    """One poll of the hold found no end: the transaction stays open."""
+
+
+def open_hold_step(*, waiters: int, command_running: bool, now: float, deadline: float) -> OpenHoldEnd | KeepHolding:
+    """One poll of the hold of a queued drain transaction: ``waiters`` sessions
+    of the command wait for a lock on ``horsies_release_line``. A waiter ends
+    the hold before the other ends, because the transaction must commit
+    before the command's lock wait does. Pure."""
+    if waiters >= 1:
+        return OpenHoldEnd.WAITER_SEEN
+    if not command_running:
+        return OpenHoldEnd.COMMAND_ENDED
+    if now >= deadline:
+        return OpenHoldEnd.DEADLINE
+    return KeepHolding()
+
+
+@dataclass(frozen=True, slots=True)
+class CommandExited:
+    """``horsies upgrade`` exited: its exit code and the outcome name of its
+    report line (``None``: it printed no report line)."""
+
+    returncode: int
+    outcome: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class CommandRunning:
+    """``horsies upgrade`` had not exited when the row decided."""
+
+
+@dataclass(frozen=True, slots=True)
+class CommandNotStarted:
+    """``horsies upgrade`` was not started: a step before it failed."""
+
+
+type CommandEnd = CommandExited | CommandRunning | CommandNotStarted
+
+
+def describe_command_end(end: CommandEnd) -> str:
+    """The command's end in a verdict reason. Pure."""
+    match end:
+        case CommandExited(returncode=code, outcome=None):
+            return f'exited {code} with no report line'
+        case CommandExited(returncode=code, outcome=outcome):
+            return f'exited {code} with {outcome}'
+        case CommandRunning():
+            return 'still running'
+        case CommandNotStarted():
+            return 'not started'
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 @dataclass(frozen=True, slots=True)
 class L35SharedObservation:
     """The shared steps of the L35 sub-cases: the advance and the verifier."""
@@ -445,6 +516,7 @@ class L35SharedObservation:
     migrating_at: float | None
     migrating_observed_at: float | None
     upgrade_settled: bool
+    command_end: CommandEnd
     unexpected_listed_task_ids: tuple[str, ...]
 
 
@@ -452,9 +524,8 @@ class L35SharedObservation:
 class L35SubcaseObservation:
     """One sub-case: ``error`` is an operational error of its own steps;
     ``commit_started_at`` (runner clock) the start of its commit;
-    ``migrating_waited_behind`` whether the command's session was seen waiting
-    for a lock on ``horsies_release_line`` while this transaction was open
-    (``DRAIN_OPEN_ACROSS_MIGRATING`` only)."""
+    ``hold_end`` how the hold of the open transaction ended
+    (``DRAIN_OPEN_ACROSS_MIGRATING`` only; ``NOT_HELD`` for the others)."""
 
     kind: L35Kind
     error: str | None
@@ -467,7 +538,7 @@ class L35SubcaseObservation:
     fence_answered: bool
     committed_after: bool
     commit_started_at: float | None
-    migrating_waited_behind: bool
+    hold_end: OpenHoldEnd
     task_completed_once: bool
 
 
@@ -499,8 +570,12 @@ def _l35_open_across(shared: L35SharedObservation, sub: L35SubcaseObservation, p
     assert shared.migrating_observed_at is not None
     if shared.migrating_observed_at + CLOCK_TOLERANCE_S < sub.commit_started_at:
         return _decision(Verdict.RED, proof, 'MIGRATING committed while the drain transaction was open')
-    if not sub.migrating_waited_behind:
-        return _decision(Verdict.INCONCLUSIVE, None, 'the MIGRATING write was not seen waiting for the open transaction')
+    if sub.hold_end is not OpenHoldEnd.WAITER_SEEN:
+        return _decision(
+            Verdict.INCONCLUSIVE,
+            None,
+            f'the MIGRATING write was not seen waiting for the open transaction (hold ended: {sub.hold_end.value})',
+        )
     if not sub.task_completed_once:
         return _decision(Verdict.RED, proof, 'drain send_in task did not complete once')
     return _decision(Verdict.GREEN, proof, 'MIGRATING waited for the open drain transaction; its task completed once')
@@ -508,14 +583,15 @@ def _l35_open_across(shared: L35SharedObservation, sub: L35SubcaseObservation, p
 
 def decide_l35_subcase(shared: L35SharedObservation, sub: L35SubcaseObservation) -> VerdictDecision:
     """One L35 sub-case. INCONCLUSIVE when a shared or an own step failed,
-    the send did not fall in its window (inside the drain, or after
-    ``MIGRATING`` was read as committed, with a snapshot taken before
-    ``MIGRATING`` for repeatable read), the advance did not settle, or (open
-    across ``MIGRATING``) the wait of ``MIGRATING`` was not seen; RED when a
-    drain send was not applied and completed once, ``MIGRATING`` committed
-    while a drain transaction was open, or a send after ``MIGRATING`` was not
-    refused as advanced by the fence with the caller transaction still able
-    to commit and no task left. Pure."""
+    the request or ``MIGRATING`` was not read (the reason names the
+    command's end), the send did not run or did not fall in its window
+    (inside the drain, or after ``MIGRATING`` was read as committed, with a
+    snapshot taken before ``MIGRATING`` for repeatable read), the advance did
+    not settle, or (open across ``MIGRATING``) the wait of ``MIGRATING`` was
+    not seen; RED when a drain send was not applied and completed once,
+    ``MIGRATING`` committed while a drain transaction was open, or a send
+    after ``MIGRATING`` was not refused as advanced by the fence with the
+    caller transaction still able to commit and no task left. Pure."""
     if shared.setup_error is not None:
         return _decision(Verdict.SETUP_FAILED, None, f'setup: {shared.setup_error}')
     if shared.post_fault_error is not None:
@@ -524,15 +600,13 @@ def decide_l35_subcase(shared: L35SharedObservation, sub: L35SubcaseObservation)
         return _decision(Verdict.INCONCLUSIVE, None, f'install lock hold: {shared.install_hold_violation}')
     if sub.error is not None:
         return _decision(Verdict.INCONCLUSIVE, None, f'harness ({sub.kind.value}): {sub.error}')
-    if (
-        not sub.ran
-        or shared.requested_at is None
-        or shared.migrating_at is None
-        or shared.migrating_observed_at is None
-        or sub.send_started_at is None
-        or sub.send_ended_at is None
-    ):
-        return _decision(Verdict.INCONCLUSIVE, None, 'stage or send not observed')
+    command = describe_command_end(shared.command_end)
+    if shared.requested_at is None:
+        return _decision(Verdict.INCONCLUSIVE, None, f'the advance request was not read; the command {command}')
+    if shared.migrating_at is None or shared.migrating_observed_at is None:
+        return _decision(Verdict.INCONCLUSIVE, None, f'MIGRATING was not read; the command {command}')
+    if not sub.ran or sub.send_started_at is None or sub.send_ended_at is None:
+        return _decision(Verdict.INCONCLUSIVE, None, f'the send of {sub.kind.value} did not run')
     if not shared.upgrade_settled:
         return _decision(Verdict.INCONCLUSIVE, None, 'the advance did not settle; nothing verified after it')
     proof = (
@@ -541,7 +615,7 @@ def decide_l35_subcase(shared: L35SharedObservation, sub: L35SubcaseObservation)
         f'(observed {shared.migrating_observed_at:.3f}), snapshot_at={sub.snapshot_at}, '
         f'answer={None if sub.answer is None else sub.answer.value}/{sub.answer_code}, '
         f'fence={sub.fence_answered}, commit={sub.committed_after}@{sub.commit_started_at}, '
-        f'migrating_waited_behind={sub.migrating_waited_behind}; old-format rows not exercised'
+        f'hold_end={sub.hold_end.value}; old-format rows not exercised'
     )
     match sub.kind:
         case L35Kind.DRAIN_READ_COMMITTED:
