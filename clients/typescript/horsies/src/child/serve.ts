@@ -40,6 +40,7 @@ import { attemptFromCore } from "./attempt.ts";
 import { maxRetriesFromCore } from "./retry-budget.ts";
 import { refusedCodeParts, runBody, type StoredBodyOutcome } from "./body.ts";
 import type { BodyObservation, BodyObserver } from "./body-observer.ts";
+import { addonEndPathPort, type EndPathNative, loopTurn } from "./end-path.ts";
 import type { LoopMarks, RunNative, RunTable } from "./run-table.ts";
 import type { StateValues } from "./state.ts";
 
@@ -47,7 +48,7 @@ import type { StateValues } from "./state.ts";
 export const CHILD_KIND_HOOK_NAME = "horsies: the kind of the child";
 
 /** The calls of the addon that the post dispatcher makes. */
-export interface ServeNative extends RunNative {
+export interface ServeNative extends RunNative, EndPathNative {
   settleBodyValue(runKey: bigint, json: string): BodySettle;
   settleBodyError(runKey: bigint, error: NativeTaskError): BodySettle;
   buildTaskError(parts: TaskErrorParts): TaskErrorBuild;
@@ -150,6 +151,7 @@ function startRun(serve: ChildServe, observations: RunObservations, post: RunBod
     mark: { taskId, taskName: post.taskName, attempt },
     marks: serve.marks,
     observation: adapterObservation,
+    endPath: { kind: "sliced", port: addonEndPathPort(serve.native, post.runKey, loopTurn) },
   }).then(
     (outcome) => {
       settledObservation(observations, post);

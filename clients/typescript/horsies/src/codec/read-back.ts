@@ -53,19 +53,19 @@ function readBack(
   const worker = decode(written.value, "worker");
 
   if (!worker.ok) {
-    return err(refused(worker.error));
+    return err(readBackRefused(worker.error));
   }
 
   const stored = decode(written.value, "stored");
 
   if (!stored.ok) {
-    return err(refused(stored.error));
+    return err(readBackRefused(stored.error));
   }
 
   const again = encodeAgain(stored.value);
 
   if (!again.ok) {
-    return err(changed(`the read value does not write again: ${refusalText(again.error)}`));
+    return err(readBackChanged(`the read value does not write again: ${refusalText(again.error)}`));
   }
 
   if (again.value === written.value) {
@@ -74,24 +74,26 @@ function readBack(
 
   const offset = firstDifference(written.value, again.value);
 
-  return err(changed(`the read value writes another text; first difference at offset ${offset}`));
+  return err(readBackChanged(`the read value writes another text; first difference at offset ${offset}`));
 }
 
-function refused(cause: DecodeRefused): ReadBackRefused {
+/** The refusal of a read-back whose decode refused the text at `path`. Pure. */
+export function readBackRefused(cause: DecodeRefused, path: string = ROOT_PATH): ReadBackRefused {
   return Object.freeze({
     kind: "readBackRefused",
-    path: ROOT_PATH,
+    path,
     detail: `the worker cannot read what the sender wrote: ${refusalText(cause)}`,
     cause,
   });
 }
 
-function changed(detail: string): ReadBackChanged {
-  return Object.freeze({ kind: "readBackChanged", path: ROOT_PATH, detail });
+/** The refusal of a read-back whose second text differs, at `path`. Pure. */
+export function readBackChanged(detail: string, path: string = ROOT_PATH): ReadBackChanged {
+  return Object.freeze({ kind: "readBackChanged", path, detail });
 }
 
 /** The offset of the first character that differs between two texts. Pure. */
-function firstDifference(first: string, second: string): number {
+export function firstDifference(first: string, second: string): number {
   const shorter = Math.min(first.length, second.length);
 
   for (let index = 0; index < shorter; index += 1) {

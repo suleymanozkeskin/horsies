@@ -68,9 +68,10 @@ import {
 } from "./values.ts";
 
 /** The text that one call builds. Never shared between calls. */
-type Sink = { text: string };
+export type Sink = { text: string };
 
-type Written = Result<true, EncodeRefused>;
+/** The outcome of one write: the text is in the sink, or the first refusal. */
+export type Written = Result<true, EncodeRefused>;
 
 const WRITTEN: Written = Object.freeze(ok<true>(true));
 
@@ -100,6 +101,14 @@ export function encodeParameters(parameters: ObjectKind, value: unknown): Result
   return written.ok ? ok(writtenJsonText(sink.text)) : written;
 }
 
+/**
+ * The text that the writer built in `texts`, joined, as a `JsonText`. The sliced walker calls it for the text of a
+ * unit that `writeValue` wrote, and for the pieces of a result that it wrote. Pure.
+ */
+export function writtenTextOf(texts: readonly string[]): JsonText {
+  return writtenJsonText(texts.join(""));
+}
+
 function refuse(kind: EncodeRefusalKind, path: string, detail: string): Written {
   return err(encodeRefused(kind, path, detail));
 }
@@ -122,7 +131,11 @@ type TimeKind = Extract<
   { readonly node: "instant" | "offsetDateTime" | "plainDateTime" | "plainDate" | "plainTime" }
 >;
 
-function writeValue(kind: Kind, value: unknown, path: string, depth: number, sink: Sink): Written {
+/**
+ * Write `value` under `kind` at `path` and `depth` into `sink`, whole: one call. The sliced walker gives it the
+ * values that it does not walk (its units and its scalars). Effects: the sink.
+ */
+export function writeValue(kind: Kind, value: unknown, path: string, depth: number, sink: Sink): Written {
   if (value === undefined) {
     return refuse("ExplicitUndefined", path, "undefined is not a stored value; leave the key out");
   }
@@ -360,14 +373,14 @@ function writeChecked(kind: CheckedKind, value: unknown, path: string, depth: nu
 }
 
 /** The refusal of a value that is not the container that `expected` names. */
-function notContainer(value: unknown, path: string, expected: string): Written {
+export function notContainer(value: unknown, path: string, expected: string): Written {
   return isObjectLike(value) && !isArray(value) && !isPlainObject(value)
     ? refuse("NotJsonNative", path, "not data: a Date, Map, Set, function, class instance or symbol key")
     : refuse("WrongType", path, `expected ${expected}`);
 }
 
 /** The depth of the arrays and objects inside a container at `depth`, or `TooDeep`. */
-function enter(depth: number, path: string): Result<number, EncodeRefused> {
+export function enter(depth: number, path: string): Result<number, EncodeRefused> {
   const level = depth + 1;
 
   return level > MAX_VALUE_JSON_DEPTH
@@ -424,7 +437,7 @@ function writeTuple(kind: TupleKind, value: unknown, path: string, depth: number
 }
 
 /** A record key: a well-formed string that no engine writes. */
-function writeKey(key: string, path: string, sink: Sink): Written {
+export function writeKey(key: string, path: string, sink: Sink): Written {
   if (isEngineKey(key)) {
     return refuse("EngineKey", path, "a key that only the engine writes");
   }
