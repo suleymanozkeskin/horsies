@@ -47,6 +47,17 @@
 //! `I` from its read (the one send of an end that is not held) join a batch
 //! when a flusher takes it within the slack of its read.
 //!
+//! Each row also comes with its [`RowBatching`]. When the statement of a
+//! batch of several rows is cancelled at its end-write deadline
+//! ([`BatchFailure::CancelledAtDeadline`]), each of its rows is written
+//! alone at once, and the answer of each row that failed names
+//! [`RowBatching::AloneAfterDeadline`] for its next send. A row with that
+//! batching is written alone, as a short row is, and never joins a batch
+//! again: a statement of one row carries fewer bytes than the batch that
+//! met the deadline, so it is less work for the server. Every other
+//! failure, and a cancel of a statement of one row, keeps the batching of
+//! its rows.
+//!
 //! The queue holds at most `max_queued_rows` rows. A submit on a full queue
 //! is answered at once with [`RowNotWritten::QueueFull`]: the row is not
 //! sent and does not change.
@@ -66,7 +77,7 @@ use uuid::Uuid;
 use crate::core::config::child_sizing::{FINALIZE_BATCH_FLUSHERS, PARENT_POOL_CLAIM_CONNECTIONS};
 use crate::core::config::ByteSize;
 use crate::core::lifecycle::{AttemptPlacement, TerminalizationOutcome};
-use crate::db::{PoolSizing, StatementFailure, Transience, WORST_END_AFTER_DEADLINE};
+use crate::db::{PoolSizing, RefusalCause, StatementFailure, Transience, WORST_END_AFTER_DEADLINE};
 use crate::failure_cause::{FailureCause, ServerErrorFacts};
 use crate::worker::reconnect_flush::{LockRegains, SurgeFlushers};
 
@@ -233,6 +244,71 @@ impl From<&StatementFailure> for BatchWriteError {
     }
 }
 
+/// A failed write of one batch, as the batcher reads it: whether the
+/// statement was cancelled at its end-write deadline, and the error that
+/// each row of the batch gets ([`BatchFailure::into_error`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BatchFailure {
+    /// The statement ran past its end-write deadline: the core sent a
+    /// cancel request and the server answered `query_canceled` (57014)
+    /// ([`RefusalCause::CancelledAfterBound`]). Nothing of the statement
+    /// committed.
+    CancelledAtDeadline(DeadlineCancel),
+    /// Every other failure, a `query_canceled` that the core did not ask
+    /// for included (a role-level `statement_timeout`, an operator cancel).
+    Failed(BatchWriteError),
+}
+
+/// The refusal of a statement that the core cancelled at its end-write
+/// deadline: the fields of its [`BatchWriteError::Refused`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeadlineCancel {
+    pub transience: Transience,
+    pub detail: String,
+    pub server_error: ServerErrorFacts,
+}
+
+impl BatchFailure {
+    /// The failure of a batch whose statement failed with `failure`. Pure.
+    pub fn of_statement(failure: &StatementFailure) -> BatchFailure {
+        match failure {
+            StatementFailure::StatementRefused {
+                cause: cause @ RefusalCause::CancelledAfterBound { .. },
+                ..
+            } => BatchFailure::CancelledAtDeadline(DeadlineCancel {
+                transience: failure.transience(),
+                detail: failure.to_string(),
+                server_error: ServerErrorFacts::of(cause.server_error()),
+            }),
+            StatementFailure::StatementRefused {
+                cause: RefusalCause::Server(_),
+                ..
+            }
+            | StatementFailure::NotSent { .. }
+            | StatementFailure::OutcomeUnknown { .. } => {
+                BatchFailure::Failed(BatchWriteError::from(failure))
+            }
+        }
+    }
+
+    /// The error that each row of the batch gets: a cancel at the deadline
+    /// is a refusal.
+    pub fn into_error(self) -> BatchWriteError {
+        match self {
+            BatchFailure::CancelledAtDeadline(DeadlineCancel {
+                transience,
+                detail,
+                server_error,
+            }) => BatchWriteError::Refused {
+                transience,
+                detail,
+                server_error,
+            },
+            BatchFailure::Failed(error) => error,
+        }
+    }
+}
+
 /// One outcome per row of a batch, in input order: the outcome at a
 /// position is the outcome of the task at that position. Only
 /// [`BatchOutcomes::for_batch`] builds it.
@@ -286,25 +362,91 @@ pub trait SuccessBatchWrite: Send + Sync + 'static {
     /// with the end-write deadline of `span_end`, the earliest span end of
     /// its rows.
     ///
-    /// Outcomes: `Ok` with one outcome per row; `Err` with the error of the
-    /// statement, which every row of the batch gets.
+    /// Outcomes: `Ok` with one outcome per row; `Err` with the failure of
+    /// the statement, whose error every row of the batch gets.
     fn write(
         &self,
         batch: &SuccessBatch,
         span_end: SpanEnd,
-    ) -> impl Future<Output = Result<BatchOutcomes, BatchWriteError>> + Send;
+    ) -> impl Future<Output = Result<BatchOutcomes, BatchFailure>> + Send;
 }
 
 /// The answer for one row: the outcome of its task, or why it has none.
 pub type RowAnswer = Result<TerminalizationOutcome, RowNotWritten>;
 
+/// How a row joins a statement. The writer of an end keeps it across the
+/// sends of the end and gives it with each submit
+/// ([`FinalizeBatcher::submit`]); the answer of a failed write names it for
+/// the next send ([`RowNotWritten::WriteFailed`], [`RowBatching::after_answer`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowBatching {
+    /// The row joins a batch of other rows by the take rule.
+    Batchable,
+    /// A statement of several rows that carried the row was cancelled at
+    /// its end-write deadline: each later send of the row is a statement of
+    /// its own, for the rest of its span.
+    AloneAfterDeadline,
+}
+
+impl RowBatching {
+    /// The batching of the next send of a row after `answer` of a send with
+    /// this batching: a failed write names it; every other answer keeps it.
+    /// Pure.
+    pub fn after_answer(self, answer: &RowAnswer) -> RowBatching {
+        match answer {
+            Err(RowNotWritten::WriteFailed { next_send, .. }) => *next_send,
+            Ok(_)
+            | Err(
+                RowNotWritten::StatementCancelledAtStop
+                | RowNotWritten::NotSentAtStop
+                | RowNotWritten::SpanEndedInQueue
+                | RowNotWritten::QueueFull { .. },
+            ) => self,
+        }
+    }
+
+    /// The batching of the later sends of a row with this batching, after
+    /// a failed statement that carried it left `later`. Pure.
+    fn after_failure(self, later: LaterSends) -> RowBatching {
+        match later {
+            LaterSends::KeepBatching => self,
+            LaterSends::Alone => RowBatching::AloneAfterDeadline,
+        }
+    }
+}
+
+/// What a failed statement leaves for the later sends of its rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LaterSends {
+    /// Each row keeps its batching.
+    KeepBatching,
+    /// Each row is sent alone for the rest of its span.
+    Alone,
+}
+
+/// A statement of several rows that was cancelled at its end-write
+/// deadline sends each of its rows alone afterwards. Every other failure,
+/// and a statement of one row, keeps the batching of its rows. Pure.
+fn later_sends(failure: &BatchFailure, rows: usize) -> LaterSends {
+    match (failure, rows) {
+        (BatchFailure::CancelledAtDeadline(_), 0 | 1) | (BatchFailure::Failed(_), _) => {
+            LaterSends::KeepBatching
+        }
+        (BatchFailure::CancelledAtDeadline(_), _) => LaterSends::Alone,
+    }
+}
+
 /// Why a row has no outcome of its own.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RowNotWritten {
-    /// The statement of the row's batch failed; the error says whether the
-    /// row changed.
-    #[error(transparent)]
-    WriteFailed(BatchWriteError),
+    /// The statement of the row's batch failed; `error` says whether the
+    /// row changed, and `next_send` how the next send of the row joins a
+    /// statement.
+    #[error("{error}")]
+    WriteFailed {
+        error: BatchWriteError,
+        next_send: RowBatching,
+    },
     /// The worker stop cancelled the flushers at the close timeout while
     /// the statement of the row ran: its commit is unknown.
     #[error("the worker stop cancelled the statement of the row; its commit is unknown")]
@@ -444,6 +586,15 @@ struct QueuedRow {
     key: RowKey,
     row: PlainSuccess,
     span_end: SpanEnd,
+    batching: RowBatching,
+}
+
+/// One send of a row as a submit gives it, before the queue gives it its
+/// key.
+struct SubmittedRow {
+    row: PlainSuccess,
+    span_end: SpanEnd,
+    batching: RowBatching,
 }
 
 /// Why a submit is not queued.
@@ -525,19 +676,34 @@ enum NextRow {
 
 /// The rule of [`take_rows`] for the next queued row. Pure.
 ///
-/// The first row is always taken: alone when its span left is short. A
-/// later row stays queued when its span left is short or when the batch
-/// holds its task id; a later row that would take the batch above
+/// The first row is always taken: alone when its span left is short or
+/// when its batching is [`RowBatching::AloneAfterDeadline`]. A later row
+/// stays queued when its span left is short, when its batching is alone, or
+/// when the batch holds its task id; so a batchable row behind such a row
+/// still joins the batch. A later row that would take the batch above
 /// [`FUSED_BATCH_MAX_BYTES`] ends the batch. So a first row larger than the
 /// cap is written alone.
-fn next_row(first: bool, left: SpanLeft, repeated: bool, fit: ByteFit) -> NextRow {
-    match (first, left, repeated, fit) {
-        (true, SpanLeft::Short, _, _) => NextRow::TakeAlone,
-        (true, SpanLeft::Full, _, _) | (false, SpanLeft::Full, false, ByteFit::WithinCap) => {
+fn next_row(
+    first: bool,
+    left: SpanLeft,
+    batching: RowBatching,
+    repeated: bool,
+    fit: ByteFit,
+) -> NextRow {
+    match (first, left, batching, repeated, fit) {
+        (true, SpanLeft::Short, _, _, _) | (true, _, RowBatching::AloneAfterDeadline, _, _) => {
+            NextRow::TakeAlone
+        }
+        (true, SpanLeft::Full, RowBatching::Batchable, _, _)
+        | (false, SpanLeft::Full, RowBatching::Batchable, false, ByteFit::WithinCap) => {
             NextRow::Take
         }
-        (false, SpanLeft::Short, _, _) | (false, SpanLeft::Full, true, _) => NextRow::LeaveQueued,
-        (false, SpanLeft::Full, false, ByteFit::AboveCap) => NextRow::EndBatch,
+        (false, SpanLeft::Short, _, _, _)
+        | (false, _, RowBatching::AloneAfterDeadline, _, _)
+        | (false, SpanLeft::Full, RowBatching::Batchable, true, _) => NextRow::LeaveQueued,
+        (false, SpanLeft::Full, RowBatching::Batchable, false, ByteFit::AboveCap) => {
+            NextRow::EndBatch
+        }
     }
 }
 
@@ -562,6 +728,7 @@ fn take_rows(
         let rule = next_row(
             taken.is_empty(),
             span_left_at(queued.span_end, now, statement_bound),
+            queued.batching,
             task_ids.contains(&queued.row.task_id),
             byte_fit(taken_bytes, bytes),
         );
@@ -673,13 +840,12 @@ struct State {
 }
 
 impl State {
-    /// Queue `row` and say which flusher the flush rule starts, if any. The
-    /// count of that role is raised here, in the same critical section. A
-    /// surge flusher starts only when `surge` allows it.
+    /// Queue `submitted` and say which flusher the flush rule starts, if
+    /// any. The count of that role is raised here, in the same critical
+    /// section. A surge flusher starts only when `surge` allows it.
     fn admit(
         &mut self,
-        row: PlainSuccess,
-        span_end: SpanEnd,
+        submitted: SubmittedRow,
         answer: oneshot::Sender<RowAnswer>,
         max_queued_rows: NonZeroUsize,
         bounds: FlusherBounds,
@@ -694,7 +860,17 @@ impl State {
         }
         let key = RowKey(self.next_key);
         self.next_key = self.next_key.wrapping_add(1);
-        self.queue.push_back(QueuedRow { key, row, span_end });
+        let SubmittedRow {
+            row,
+            span_end,
+            batching,
+        } = submitted;
+        self.queue.push_back(QueuedRow {
+            key,
+            row,
+            span_end,
+            batching,
+        });
         let _absent = self.answers.insert(key, answer);
         let role = match (
             self.running.steady < bounds.steady,
@@ -736,9 +912,11 @@ impl State {
     /// ([`State::answer_span_ended`]).
     ///
     /// The oldest row decides the batch: a row with less than
-    /// `statement_bound` of its span left ([`SpanLeft::Short`]) is taken
-    /// alone; else the batch takes the rows with at least that much left,
-    /// and the short rows stay queued, first in line. A row whose task id
+    /// `statement_bound` of its span left ([`SpanLeft::Short`]), or a row
+    /// sent alone after a deadline cancel
+    /// ([`RowBatching::AloneAfterDeadline`]), is taken alone; else the batch
+    /// takes the batchable rows with at least that much left, and the other
+    /// rows stay queued, first in line. A row whose task id
     /// the batch already holds stays queued, first in line, for the next
     /// batch. A row that would take the batch above
     /// [`FUSED_BATCH_MAX_BYTES`] ends the batch and stays first in line. A
@@ -837,11 +1015,14 @@ impl<W: SuccessBatchWrite> Shared<W> {
     /// When the server refuses a batch of several rows, one row can be the
     /// cause: each row is then written alone, once, and gets the answer of
     /// its own write. A failure that is not about one row (not sent, an
-    /// unknown outcome, a broken contract) is the answer of every row.
+    /// unknown outcome, a broken contract) is the answer of every row. A
+    /// failed answer names the batching of the row's next send: after a
+    /// cancel at the end-write deadline of a batch of several rows, each row
+    /// is sent alone for the rest of its span ([`later_sends`]).
     async fn write_and_answer(&self, fused: &FusedBatch) {
         let rows = fused.rows();
         let batch = batch_of(fused);
-        let error = match self.write.write(&batch, earliest_span_end(rows)).await {
+        let failure = match self.write.write(&batch, earliest_span_end(rows)).await {
             Ok(outcomes) => {
                 tracing::debug!(rows = rows.len(), "the finalize batch wrote its rows");
                 for (queued, outcome) in rows.iter().zip(outcomes.into_outcomes()) {
@@ -849,36 +1030,39 @@ impl<W: SuccessBatchWrite> Shared<W> {
                 }
                 return;
             }
-            Err(error) => error,
+            Err(failure) => failure,
         };
-        match after_failure(&error, rows.len()) {
+        let later = later_sends(&failure, rows.len());
+        let error = failure.into_error();
+        let after = after_failure(&error, rows.len());
+        log_failed_batch(after, later, &error, rows.len());
+        match after {
             AfterFailure::WriteEachAlone => {
-                tracing::warn!(
-                    rows = rows.len(),
-                    %error,
-                    "Finalize batch of {} rows refused ({error}); writing each row alone",
-                    rows.len(),
-                );
                 for queued in rows {
-                    let answer = self.write_alone(queued).await;
+                    let answer = self
+                        .write_alone(queued, queued.batching.after_failure(later))
+                        .await;
                     self.answer(queued.key, answer);
                 }
             }
             AfterFailure::AnswerEveryRow => {
-                tracing::error!(
-                    rows = rows.len(),
-                    %error,
-                    "the finalize batch write failed: {error}; every row of it gets the error",
-                );
                 for queued in rows {
-                    self.answer(queued.key, Err(RowNotWritten::WriteFailed(error.clone())));
+                    self.answer(
+                        queued.key,
+                        Err(RowNotWritten::WriteFailed {
+                            error: error.clone(),
+                            next_send: queued.batching.after_failure(later),
+                        }),
+                    );
                 }
             }
         }
     }
 
-    /// Write one row as a batch of one.
-    async fn write_alone(&self, queued: &QueuedRow) -> RowAnswer {
+    /// Write one row as a batch of one. A failed write answers `next_send`
+    /// as the batching of the row's next send: a statement of one row keeps
+    /// the batching of its row.
+    async fn write_alone(&self, queued: &QueuedRow, next_send: RowBatching) -> RowAnswer {
         let batch = SuccessBatch::new(vec![queued.row.clone()])
             .expect("one row is a batch inside its bound");
         match self.write.write(&batch, queued.span_end).await {
@@ -887,15 +1071,48 @@ impl<W: SuccessBatchWrite> Shared<W> {
                 .into_iter()
                 .next()
                 .expect("BatchOutcomes holds one outcome per row of its batch")),
-            Err(error) => Err(RowNotWritten::WriteFailed(error)),
+            Err(failure) => Err(RowNotWritten::WriteFailed {
+                error: failure.into_error(),
+                next_send,
+            }),
         }
     }
 }
 
 /// What follows a failed batch write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AfterFailure {
     WriteEachAlone,
     AnswerEveryRow,
+}
+
+/// Log a failed write of a batch of `rows` rows that `after` and `later`
+/// follow.
+fn log_failed_batch(after: AfterFailure, later: LaterSends, error: &BatchWriteError, rows: usize) {
+    match (after, later) {
+        (AfterFailure::WriteEachAlone, LaterSends::KeepBatching) => {
+            tracing::warn!(
+                rows,
+                %error,
+                "Finalize batch of {rows} rows refused ({error}); writing each row alone",
+            );
+        }
+        (AfterFailure::WriteEachAlone, LaterSends::Alone) => {
+            tracing::warn!(
+                rows,
+                %error,
+                "Finalize batch of {rows} rows cancelled at its end-write deadline ({error}); \
+                 writing each row alone, now and on each later send within its span",
+            );
+        }
+        (AfterFailure::AnswerEveryRow, LaterSends::KeepBatching | LaterSends::Alone) => {
+            tracing::error!(
+                rows,
+                %error,
+                "the finalize batch write failed: {error}; every row of it gets the error",
+            );
+        }
+    }
 }
 
 /// A refused batch of several rows is split; any other failure is the
@@ -1132,9 +1349,9 @@ impl<W: SuccessBatchWrite> FinalizeBatcher<W> {
         self.shared.lock_state().running
     }
 
-    /// Queue `row`, whose send ends by `span_end`, and start the flusher
-    /// that the flush rule asks for. Returns at once; the row is queued when
-    /// this returns.
+    /// Queue `row`, whose send ends by `span_end` and joins a statement by
+    /// `batching`, and start the flusher that the flush rule asks for.
+    /// Returns at once; the row is queued when this returns.
     ///
     /// Must run inside a tokio runtime: a flusher is a task.
     ///
@@ -1143,15 +1360,23 @@ impl<W: SuccessBatchWrite> FinalizeBatcher<W> {
     ///
     /// Panics (a defect of the caller): the batcher is closed. Also raises
     /// the panic of a flusher that ended with one.
-    pub fn submit(&self, row: PlainSuccess, span_end: SpanEnd) -> PendingRow {
+    pub fn submit(
+        &self,
+        row: PlainSuccess,
+        span_end: SpanEnd,
+        batching: RowBatching,
+    ) -> PendingRow {
         let task_id = row.task_id;
         let (sender, receiver) = oneshot::channel();
         let surge = self.shared.surge_flushers_now();
         let (admitted, flusher_panic) = {
             let mut state = self.shared.lock_state();
             let admitted = state.admit(
-                row,
-                span_end,
+                SubmittedRow {
+                    row,
+                    span_end,
+                    batching,
+                },
                 sender,
                 self.shared.max_queued_rows,
                 self.shared.bounds,
@@ -1180,10 +1405,16 @@ impl<W: SuccessBatchWrite> FinalizeBatcher<W> {
         }
     }
 
-    /// Queue `row`, whose send ends by `span_end`, and wait for its answer
-    /// ([`FinalizeBatcher::submit`], then [`PendingRow::answer`]).
-    pub async fn complete(&self, row: PlainSuccess, span_end: SpanEnd) -> RowAnswer {
-        self.submit(row, span_end).answer().await
+    /// Queue `row`, whose send ends by `span_end` and joins a statement by
+    /// `batching`, and wait for its answer ([`FinalizeBatcher::submit`],
+    /// then [`PendingRow::answer`]).
+    pub async fn complete(
+        &self,
+        row: PlainSuccess,
+        span_end: SpanEnd,
+        batching: RowBatching,
+    ) -> RowAnswer {
+        self.submit(row, span_end, batching).answer().await
     }
 
     /// Refuse new rows, and wait up to `timeout` for the flushers to write

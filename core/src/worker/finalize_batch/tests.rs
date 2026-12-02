@@ -221,12 +221,16 @@ impl Record {
 
 type Script = Box<dyn Fn(&SuccessBatch) -> Result<BatchOutcomes, BatchWriteError> + Send + Sync>;
 
+/// A script that can also answer a cancel at the end-write deadline.
+type FailureScript =
+    Box<dyn Fn(&SuccessBatch) -> Result<BatchOutcomes, BatchFailure> + Send + Sync>;
+
 /// A batch write that records each batch, waits at its gate, and answers
 /// with its script. It holds one connection from its start to its answer.
 struct ScriptedWrite {
     record: Arc<Record>,
     gate: Arc<Gate>,
-    script: Script,
+    script: FailureScript,
 }
 
 impl SuccessBatchWrite for ScriptedWrite {
@@ -234,7 +238,7 @@ impl SuccessBatchWrite for ScriptedWrite {
         &self,
         batch: &SuccessBatch,
         _span_end: SpanEnd,
-    ) -> Result<BatchOutcomes, BatchWriteError> {
+    ) -> Result<BatchOutcomes, BatchFailure> {
         self.record.begin(batch);
         self.gate.pass().await;
         self.record.end();
@@ -252,6 +256,22 @@ struct Harness {
 fn harness_with(
     gate: Arc<Gate>,
     script: Script,
+    max_queued_rows: NonZeroUsize,
+    flushers: FlusherBound,
+) -> Harness {
+    harness_answering(
+        gate,
+        Box::new(move |batch| script(batch).map_err(BatchFailure::Failed)),
+        max_queued_rows,
+        flushers,
+    )
+}
+
+/// [`harness_with`], with a script that can answer a cancel at the
+/// end-write deadline.
+fn harness_answering(
+    gate: Arc<Gate>,
+    script: FailureScript,
     max_queued_rows: NonZeroUsize,
     flushers: FlusherBound,
 ) -> Harness {
@@ -287,7 +307,11 @@ async fn settle() {
 
 /// Submit `name` and wait for its answer in a task of its own.
 fn call(batcher: &FinalizeBatcher<ScriptedWrite>, name: &str) -> JoinHandle<RowAnswer> {
-    tokio::spawn(batcher.submit(row(name), far_span_end()).answer())
+    tokio::spawn(
+        batcher
+            .submit(row(name), far_span_end(), RowBatching::Batchable)
+            .answer(),
+    )
 }
 
 fn calls(batcher: &FinalizeBatcher<ScriptedWrite>, names: &[String]) -> Vec<JoinHandle<RowAnswer>> {
@@ -357,7 +381,9 @@ async fn a_lone_row_is_written_at_once() {
 
     let answer = tokio::time::timeout(
         OUTER_BOUND,
-        harness.batcher.complete(row("a"), far_span_end()),
+        harness
+            .batcher
+            .complete(row("a"), far_span_end(), RowBatching::Batchable),
     )
     .await
     .expect("the answer came within the outer bound");
@@ -526,7 +552,10 @@ async fn a_refused_batch_writes_each_row_alone_once() {
     assert_eq!(ok_task_id(&answers[0]), task("a"));
     assert_eq!(ok_task_id(&answers[2]), task("b"));
     match &answers[1] {
-        Err(RowNotWritten::WriteFailed(error @ BatchWriteError::Refused { .. })) => {
+        Err(RowNotWritten::WriteFailed {
+            error: error @ BatchWriteError::Refused { .. },
+            next_send: RowBatching::Batchable,
+        }) => {
             assert_eq!(error.transience(), Transience::Permanent);
         }
         other => panic!("expected the refusal of the row alone, got {other:?}"),
@@ -542,10 +571,19 @@ async fn a_refused_row_of_one_is_not_written_again() {
         steady_only(),
     );
 
-    let answer = harness.batcher.complete(row("a"), far_span_end()).await;
+    let answer = harness
+        .batcher
+        .complete(row("a"), far_span_end(), RowBatching::Batchable)
+        .await;
 
     assert_eq!(harness.record.batches(), vec![tasks(&["a"])]);
-    assert_eq!(answer, Err(RowNotWritten::WriteFailed(refused())));
+    assert_eq!(
+        answer,
+        Err(RowNotWritten::WriteFailed {
+            error: refused(),
+            next_send: RowBatching::Batchable,
+        })
+    );
 }
 
 #[tokio::test]
@@ -570,7 +608,10 @@ async fn a_failure_of_the_connection_answers_every_row_without_a_split() {
             vec![tasks(&["a", "b", "c"])],
             "{error}"
         );
-        let expected = Err(RowNotWritten::WriteFailed(error.clone()));
+        let expected = Err(RowNotWritten::WriteFailed {
+            error: error.clone(),
+            next_send: RowBatching::Batchable,
+        });
         assert_eq!(
             answers,
             vec![expected.clone(), expected.clone(), expected],
@@ -637,15 +678,19 @@ async fn a_defect_of_the_write_is_raised_to_every_row() {
     let harness = harness_with(Gate::opened(), script, QUEUE_BOUND, steady_only());
 
     let answers = answers_of(calls(&harness.batcher, &["a".to_owned(), "b".to_owned()])).await;
-    let later = harness.batcher.complete(row("c"), far_span_end()).await;
+    let later = harness
+        .batcher
+        .complete(row("c"), far_span_end(), RowBatching::Batchable)
+        .await;
 
     for answer in &answers {
         assert!(
             matches!(
                 answer,
-                Err(RowNotWritten::WriteFailed(
-                    BatchWriteError::ContractBroken { .. }
-                ))
+                Err(RowNotWritten::WriteFailed {
+                    error: BatchWriteError::ContractBroken { .. },
+                    next_send: RowBatching::Batchable,
+                })
             ),
             "{answer:?}"
         );
@@ -697,7 +742,9 @@ async fn a_submit_on_a_full_queue_is_answered_queue_full_and_not_sent() {
     let second = call(&harness.batcher, "b");
 
     // The three submit with no yield, before a flusher takes a row.
-    let third = harness.batcher.submit(row("c"), far_span_end());
+    let third = harness
+        .batcher
+        .submit(row("c"), far_span_end(), RowBatching::Batchable);
 
     assert_eq!(
         third.answer().await,
@@ -786,7 +833,9 @@ async fn a_closed_batcher_refuses_rows() {
     );
     assert_eq!(harness.batcher.state(), BatcherState::Closed);
     let refused = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        harness.batcher.submit(row("a"), far_span_end())
+        harness
+            .batcher
+            .submit(row("a"), far_span_end(), RowBatching::Batchable)
     }));
     let payload = match refused {
         Ok(_pending) => panic!("a closed batcher took a row"),
@@ -967,13 +1016,17 @@ async fn a_surge_flusher_leaves_a_partial_batch_to_the_steady_flushers() {
     let mut handles = Vec::new();
     for name in ["a", "b"] {
         handles.push(tokio::spawn(
-            batcher.submit(row(name), far_span_end()).answer(),
+            batcher
+                .submit(row(name), far_span_end(), RowBatching::Batchable)
+                .answer(),
         ));
         settle().await;
     }
     for name in numbered("w", FUSED_BATCH_MAX_ROWS + 10) {
         handles.push(tokio::spawn(
-            batcher.submit(row(&name), far_span_end()).answer(),
+            batcher
+                .submit(row(&name), far_span_end(), RowBatching::Batchable)
+                .answer(),
         ));
     }
     settle().await;
@@ -1029,12 +1082,12 @@ impl SuccessBatchWrite for PerWriteGatedWrite {
         &self,
         batch: &SuccessBatch,
         _span_end: SpanEnd,
-    ) -> Result<BatchOutcomes, BatchWriteError> {
+    ) -> Result<BatchOutcomes, BatchFailure> {
         self.record.begin(batch);
         let gate = self.gates.next();
         gate.pass().await;
         self.record.end();
-        all_applied(batch)
+        all_applied(batch).map_err(BatchFailure::Failed)
     }
 }
 
@@ -1122,7 +1175,10 @@ async fn a_flusher_holds_no_connection_after_its_batch() {
         steady_only(),
     );
     for name in ["a", "b", "c", "d", "e"] {
-        let _answer = harness.batcher.complete(row(name), far_span_end()).await;
+        let _answer = harness
+            .batcher
+            .complete(row(name), far_span_end(), RowBatching::Batchable)
+            .await;
         settle().await;
         assert_eq!(harness.record.out(), 0);
         assert_eq!(
@@ -1148,7 +1204,10 @@ async fn a_flusher_holds_no_connection_after_its_batch() {
 async fn a_bound_of_one_writes_on_one_connection_at_a_time() {
     let harness = open_harness(bound(1));
     for name in ["a", "b", "c"] {
-        let _answer = harness.batcher.complete(row(name), far_span_end()).await;
+        let _answer = harness
+            .batcher
+            .complete(row(name), far_span_end(), RowBatching::Batchable)
+            .await;
     }
 
     assert_eq!(harness.record.batches().len(), 3);
@@ -1170,7 +1229,10 @@ async fn an_idle_batcher_holds_no_connection() {
         RunningFlushers::default()
     );
     assert_eq!(harness.record.out(), 0);
-    let _answer = harness.batcher.complete(row("a"), far_span_end()).await;
+    let _answer = harness
+        .batcher
+        .complete(row("a"), far_span_end(), RowBatching::Batchable)
+        .await;
     settle().await;
 
     assert_eq!(
@@ -1195,7 +1257,11 @@ async fn stop_closes_the_finalize_batcher_after_the_outcome_write_drain() {
     let harness = gated_harness(steady_only());
     let mut writes: JoinSet<RowAnswer> = JoinSet::new();
     let writer = harness.batcher.clone();
-    let _abort = writes.spawn(async move { writer.complete(row("a"), far_span_end()).await });
+    let _abort = writes.spawn(async move {
+        writer
+            .complete(row("a"), far_span_end(), RowBatching::Batchable)
+            .await
+    });
     settle().await;
     assert_eq!(harness.record.batches(), vec![tasks(&["a"])]);
     let gate = Arc::clone(&harness.gate);
@@ -1252,7 +1318,11 @@ async fn stop_reports_the_rows_of_a_close_that_timed_out() {
     let mut writes: JoinSet<RowAnswer> = JoinSet::new();
     for name in ["a", "b", "c"] {
         let writer = harness.batcher.clone();
-        let _abort = writes.spawn(async move { writer.complete(row(name), far_span_end()).await });
+        let _abort = writes.spawn(async move {
+            writer
+                .complete(row(name), far_span_end(), RowBatching::Batchable)
+                .await
+        });
         settle().await;
     }
 
@@ -1296,7 +1366,7 @@ impl SuccessBatchWrite for DeadlineWrite {
         &self,
         batch: &SuccessBatch,
         span_end: SpanEnd,
-    ) -> Result<BatchOutcomes, BatchWriteError> {
+    ) -> Result<BatchOutcomes, BatchFailure> {
         self.statements
             .lock()
             .expect("the statements lock is not poisoned")
@@ -1305,10 +1375,10 @@ impl SuccessBatchWrite for DeadlineWrite {
                 span_end,
             ));
         if span_end <= tokio::time::Instant::now() {
-            return Err(not_sent());
+            return Err(BatchFailure::Failed(not_sent()));
         }
         self.gate.pass().await;
-        all_applied(batch)
+        all_applied(batch).map_err(BatchFailure::Failed)
     }
 }
 
@@ -1346,12 +1416,24 @@ async fn a_row_whose_span_ended_in_the_queue_does_not_cut_the_send_of_another_ro
     let gate = Gate::shut();
     let (batcher, statements) = deadline_batcher(&gate);
     let now = tokio::time::Instant::now();
-    let busy = tokio::spawn(batcher.submit(row("busy"), now + FAR_SPAN).answer());
+    let busy = tokio::spawn(
+        batcher
+            .submit(row("busy"), now + FAR_SPAN, RowBatching::Batchable)
+            .answer(),
+    );
     settle().await;
     let held_end = now + Duration::from_secs(3);
-    let held = tokio::spawn(batcher.submit(row("held"), held_end).answer());
+    let held = tokio::spawn(
+        batcher
+            .submit(row("held"), held_end, RowBatching::Batchable)
+            .answer(),
+    );
     let single_send_end = now + FAR_SPAN;
-    let single_send = tokio::spawn(batcher.submit(row("single-send"), single_send_end).answer());
+    let single_send = tokio::spawn(
+        batcher
+            .submit(row("single-send"), single_send_end, RowBatching::Batchable)
+            .answer(),
+    );
     settle().await;
 
     tokio::time::advance(Duration::from_secs(4)).await;
@@ -1385,15 +1467,31 @@ async fn a_row_with_less_than_the_statement_bound_left_is_written_alone() {
     let gate = Gate::shut();
     let (batcher, statements) = deadline_batcher(&gate);
     let now = tokio::time::Instant::now();
-    let busy = tokio::spawn(batcher.submit(row("busy"), now + FAR_SPAN).answer());
+    let busy = tokio::spawn(
+        batcher
+            .submit(row("busy"), now + FAR_SPAN, RowBatching::Batchable)
+            .answer(),
+    );
     settle().await;
     let first_end = now + FAR_SPAN / 2;
     let short_end = now + STATEMENT_BOUND / 3;
     let last_end = now + FAR_SPAN / 4;
     let answers = [
-        tokio::spawn(batcher.submit(row("first"), first_end).answer()),
-        tokio::spawn(batcher.submit(row("short"), short_end).answer()),
-        tokio::spawn(batcher.submit(row("last"), last_end).answer()),
+        tokio::spawn(
+            batcher
+                .submit(row("first"), first_end, RowBatching::Batchable)
+                .answer(),
+        ),
+        tokio::spawn(
+            batcher
+                .submit(row("short"), short_end, RowBatching::Batchable)
+                .answer(),
+        ),
+        tokio::spawn(
+            batcher
+                .submit(row("last"), last_end, RowBatching::Batchable)
+                .answer(),
+        ),
     ];
     settle().await;
     gate.open();
@@ -1440,6 +1538,7 @@ fn queued(key: u64, row: PlainSuccess) -> QueuedRow {
         key: RowKey(key),
         row,
         span_end: far_span_end(),
+        batching: RowBatching::Batchable,
     }
 }
 
@@ -1594,7 +1693,11 @@ async fn the_batcher_writes_batches_within_the_byte_cap() {
             tokio::spawn(
                 harness
                     .batcher
-                    .submit(row_of_bytes(name, MIB), far_span_end())
+                    .submit(
+                        row_of_bytes(name, MIB),
+                        far_span_end(),
+                        RowBatching::Batchable,
+                    )
                     .answer(),
             )
         })
@@ -1610,7 +1713,14 @@ async fn the_batcher_writes_batches_within_the_byte_cap() {
         row("small-2"),
     ]
     .into_iter()
-    .map(|row| tokio::spawn(harness.batcher.submit(row, far_span_end()).answer()))
+    .map(|row| {
+        tokio::spawn(
+            harness
+                .batcher
+                .submit(row, far_span_end(), RowBatching::Batchable)
+                .answer(),
+        )
+    })
     .collect();
     let answers = answers_of(handles).await;
     assert!(answers.iter().all(Result::is_ok), "{answers:?}");
@@ -1675,13 +1785,17 @@ async fn a_running_surge_flusher_takes_no_batch_in_the_reconnect_ramp() {
     let mut handles = Vec::new();
     for name in ["a", "b"] {
         handles.push(tokio::spawn(
-            batcher.submit(row(name), far_span_end()).answer(),
+            batcher
+                .submit(row(name), far_span_end(), RowBatching::Batchable)
+                .answer(),
         ));
         settle().await;
     }
     for name in numbered("w", 2 * FUSED_BATCH_MAX_ROWS) {
         handles.push(tokio::spawn(
-            batcher.submit(row(&name), far_span_end()).answer(),
+            batcher
+                .submit(row(&name), far_span_end(), RowBatching::Batchable)
+                .answer(),
         ));
     }
     settle().await;
@@ -1741,7 +1855,12 @@ async fn rows_with_a_span_of_the_statement_bound_from_their_submit_batch_togethe
         .into_iter()
         .map(|name| {
             let span_end = tokio::time::Instant::now() + STATEMENT_BOUND;
-            tokio::spawn(harness.batcher.submit(row(name), span_end).answer())
+            tokio::spawn(
+                harness
+                    .batcher
+                    .submit(row(name), span_end, RowBatching::Batchable)
+                    .answer(),
+            )
         })
         .collect();
     settle().await;
@@ -1754,4 +1873,298 @@ async fn rows_with_a_span_of_the_statement_bound_from_their_submit_batch_togethe
         harness.record.batches(),
         vec![tasks(&["busy"]), tasks(&["u1", "u2"])]
     );
+}
+
+// ---------------------------------------------------------------------------
+// The batching of the later sends after a cancel at the end-write deadline
+// ---------------------------------------------------------------------------
+
+/// The failure of a statement that the core cancelled at its end-write
+/// deadline, as `BatchFailure::of_statement` reads it.
+fn deadline_cancel() -> BatchFailure {
+    BatchFailure::CancelledAtDeadline(DeadlineCancel {
+        transience: Transience::Transient,
+        detail: "statement `complete_plain_successes` was refused: cancelled after the bound of \
+                 1s: ERROR: canceling statement due to user request"
+            .to_owned(),
+        server_error: crate::failure_cause::ServerErrorFacts::new(
+            tokio_postgres::error::SqlState::QUERY_CANCELED,
+            "canceling statement due to user request".to_owned(),
+        ),
+    })
+}
+
+/// A `query_canceled` that the core did not ask for (a role-level
+/// `statement_timeout`): a refusal like any other.
+fn server_query_canceled() -> BatchWriteError {
+    BatchWriteError::Refused {
+        transience: Transience::Transient,
+        detail: "statement `complete_plain_successes` was refused: canceling statement due to \
+                 statement timeout"
+            .to_owned(),
+        server_error: crate::failure_cause::ServerErrorFacts::new(
+            tokio_postgres::error::SqlState::QUERY_CANCELED,
+            "canceling statement due to statement timeout".to_owned(),
+        ),
+    }
+}
+
+/// A refusal that may clear: a deadlock.
+fn deadlock() -> BatchWriteError {
+    BatchWriteError::Refused {
+        transience: Transience::Transient,
+        detail: "statement `complete_plain_successes` was refused: deadlock detected".to_owned(),
+        server_error: crate::failure_cause::ServerErrorFacts::new(
+            tokio_postgres::error::SqlState::T_R_DEADLOCK_DETECTED,
+            "deadlock detected".to_owned(),
+        ),
+    }
+}
+
+/// A script that answers `down(batch)` until `up` is set, then applies
+/// every row.
+fn until_up(
+    up: &Arc<std::sync::atomic::AtomicBool>,
+    down: impl Fn(&SuccessBatch) -> BatchFailure + Send + Sync + 'static,
+) -> FailureScript {
+    let up = Arc::clone(up);
+    Box::new(move |batch| match up.load(Ordering::SeqCst) {
+        false => Err(down(batch)),
+        true => all_applied(batch).map_err(BatchFailure::Failed),
+    })
+}
+
+/// Submit `name` with `batching` and wait for its answer in a task of its
+/// own.
+fn call_with(
+    batcher: &FinalizeBatcher<ScriptedWrite>,
+    name: &str,
+    batching: RowBatching,
+) -> JoinHandle<RowAnswer> {
+    tokio::spawn(batcher.submit(row(name), far_span_end(), batching).answer())
+}
+
+/// The batching that each answer leaves for the next send of its row, from
+/// `before`.
+fn next_sends(answers: &[RowAnswer], before: RowBatching) -> Vec<RowBatching> {
+    answers
+        .iter()
+        .map(|answer| before.after_answer(answer))
+        .collect()
+}
+
+/// A statement of two rows cancelled at its end-write deadline: each row is
+/// written alone at once, and each alone write is cancelled too (a loaded
+/// server). The answer of each row names `AloneAfterDeadline`. The next
+/// sends of both rows, submitted together, are two statements of one row
+/// each, and they apply.
+#[tokio::test]
+async fn a_batch_cancelled_at_its_deadline_sends_each_row_alone_afterwards() {
+    let up = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let script = until_up(&up, |_batch| deadline_cancel());
+    let harness = harness_answering(Gate::opened(), script, QUEUE_BOUND, bound(1));
+    let names = ["a".to_owned(), "b".to_owned()];
+
+    let first = answers_of(calls(&harness.batcher, &names)).await;
+    let next = next_sends(&first, RowBatching::Batchable);
+    assert_eq!(next, vec![RowBatching::AloneAfterDeadline; 2], "{first:?}");
+    up.store(true, Ordering::SeqCst);
+    let again = answers_of(
+        names
+            .iter()
+            .zip(&next)
+            .map(|(name, batching)| call_with(&harness.batcher, name, *batching))
+            .collect(),
+    )
+    .await;
+
+    assert!(again.iter().all(Result::is_ok), "{again:?}");
+    assert_eq!(
+        harness.record.batches(),
+        vec![
+            tasks(&["a", "b"]),
+            tasks(&["a"]),
+            tasks(&["b"]),
+            tasks(&["a"]),
+            tasks(&["b"]),
+        ]
+    );
+}
+
+/// A statement of two rows that fails with another error keeps both rows
+/// batchable: a refusal that may clear (each row is written alone once, as
+/// before), a `query_canceled` that the core did not ask for, a statement
+/// that was not sent, and an unknown outcome. The next sends of both rows
+/// form one statement again.
+#[tokio::test]
+async fn a_batch_that_fails_with_another_error_keeps_its_rows_batchable() {
+    for error in [
+        deadlock(),
+        server_query_canceled(),
+        not_sent(),
+        commit_unknown(),
+    ] {
+        let up = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let failed = error.clone();
+        let script = until_up(&up, move |_batch| BatchFailure::Failed(failed.clone()));
+        let harness = harness_answering(Gate::opened(), script, QUEUE_BOUND, bound(1));
+        let names = ["a".to_owned(), "b".to_owned()];
+
+        let first = answers_of(calls(&harness.batcher, &names)).await;
+        let next = next_sends(&first, RowBatching::Batchable);
+        assert_eq!(next, vec![RowBatching::Batchable; 2], "{error}: {first:?}");
+        up.store(true, Ordering::SeqCst);
+        let again = answers_of(
+            names
+                .iter()
+                .zip(&next)
+                .map(|(name, batching)| call_with(&harness.batcher, name, *batching))
+                .collect(),
+        )
+        .await;
+
+        assert!(again.iter().all(Result::is_ok), "{error}: {again:?}");
+        let batches = harness.record.batches();
+        assert_eq!(batches.first(), Some(&tasks(&["a", "b"])), "{error}");
+        assert_eq!(batches.last(), Some(&tasks(&["a", "b"])), "{error}");
+    }
+}
+
+/// A statement of one row cancelled at its end-write deadline keeps its row
+/// batchable: its answer is the refusal of the cancel, and the next send of
+/// the row joins a batch with another row.
+#[tokio::test]
+async fn a_single_row_cancelled_at_its_deadline_stays_batchable() {
+    let up = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let script = until_up(&up, |_batch| deadline_cancel());
+    let harness = harness_answering(Gate::opened(), script, QUEUE_BOUND, bound(1));
+
+    let first = harness
+        .batcher
+        .complete(row("a"), far_span_end(), RowBatching::Batchable)
+        .await;
+    match &first {
+        Err(RowNotWritten::WriteFailed {
+            error: error @ BatchWriteError::Refused { server_error, .. },
+            next_send: RowBatching::Batchable,
+        }) => {
+            assert_eq!(
+                server_error.sqlstate(),
+                &tokio_postgres::error::SqlState::QUERY_CANCELED
+            );
+            assert_eq!(error.transience(), Transience::Transient);
+        }
+        other => panic!("expected the refusal of the cancel, batchable, got {other:?}"),
+    }
+    up.store(true, Ordering::SeqCst);
+    let next = RowBatching::Batchable.after_answer(&first);
+    let again = answers_of(vec![
+        call_with(&harness.batcher, "a", next),
+        call_with(&harness.batcher, "c", RowBatching::Batchable),
+    ])
+    .await;
+
+    assert!(again.iter().all(Result::is_ok), "{again:?}");
+    assert_eq!(
+        harness.record.batches(),
+        vec![tasks(&["a"]), tasks(&["a", "c"])]
+    );
+}
+
+/// A row sent alone after a deadline cancel never joins a batch again: on
+/// each of three sends, with two batchable rows submitted after it, it is a
+/// statement of its own. A failed answer of its own statement (a cancel of
+/// a statement of one row) keeps it alone; the two batchable rows, whose
+/// statement was not sent, stay batchable and form one statement each time.
+#[tokio::test]
+async fn an_alone_row_never_fuses_again_within_its_span() {
+    let up = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let script = until_up(&up, |batch| match batch.rows().len() {
+        1 => deadline_cancel(),
+        _ => BatchFailure::Failed(not_sent()),
+    });
+    let harness = harness_answering(Gate::opened(), script, QUEUE_BOUND, bound(1));
+
+    let mut alone = RowBatching::AloneAfterDeadline;
+    for send in 0..3 {
+        if send == 2 {
+            up.store(true, Ordering::SeqCst);
+        }
+        let answers = answers_of(vec![
+            call_with(&harness.batcher, "alone", alone),
+            call_with(&harness.batcher, "b", RowBatching::Batchable),
+            call_with(&harness.batcher, "c", RowBatching::Batchable),
+        ])
+        .await;
+        alone = alone.after_answer(&answers[0]);
+        assert_eq!(alone, RowBatching::AloneAfterDeadline, "send {send}");
+        assert_eq!(
+            next_sends(&answers[1..], RowBatching::Batchable),
+            vec![RowBatching::Batchable; 2],
+            "send {send}"
+        );
+    }
+
+    let one_send = [tasks(&["alone"]), tasks(&["b", "c"])];
+    let three_sends: Vec<Vec<Uuid>> = (0..3).flat_map(|_| one_send.iter().cloned()).collect();
+    assert_eq!(harness.record.batches(), three_sends);
+}
+
+/// The take: a first row sent alone after a deadline cancel is taken alone,
+/// and the batchable rows behind it form the next batch. A row sent alone
+/// that is not first stays queued, first in line, and the batchable rows
+/// around it form one batch.
+#[tokio::test(start_paused = true)]
+async fn batchable_rows_behind_an_alone_row_still_batch() {
+    let alone = |key: u64, name: &str| QueuedRow {
+        batching: RowBatching::AloneAfterDeadline,
+        ..queued(key, row(name))
+    };
+    let now = tokio::time::Instant::now();
+
+    let mut queue = VecDeque::from(vec![
+        alone(0, "alone"),
+        queued(1, row("b1")),
+        queued(2, row("b2")),
+    ]);
+    let taken = take_rows(&mut queue, now, STATEMENT_BOUND);
+    assert_eq!(task_ids_of(&taken), tasks(&["alone"]));
+    let taken = take_rows(&mut queue, now, STATEMENT_BOUND);
+    assert_eq!(task_ids_of(&taken), tasks(&["b1", "b2"]));
+    assert!(queue.is_empty());
+
+    let mut queue = VecDeque::from(vec![
+        queued(0, row("b1")),
+        alone(1, "alone"),
+        queued(2, row("b2")),
+    ]);
+    let taken = take_rows(&mut queue, now, STATEMENT_BOUND);
+    assert_eq!(task_ids_of(&taken), tasks(&["b1", "b2"]));
+    assert_eq!(queued_task_ids(&queue), tasks(&["alone"]));
+}
+
+/// The batching of the next send follows the batching that a failed write
+/// names; every other answer keeps the batching of the send.
+#[test]
+fn the_batching_of_the_next_send_follows_a_failed_write_only() {
+    let batchings = [RowBatching::Batchable, RowBatching::AloneAfterDeadline];
+    for before in batchings {
+        for named in batchings {
+            let failed: RowAnswer = Err(RowNotWritten::WriteFailed {
+                error: not_sent(),
+                next_send: named,
+            });
+            assert_eq!(before.after_answer(&failed), named, "{before:?}");
+        }
+        let kept: [RowAnswer; 5] = [
+            Ok(applied(task("a"), 1)),
+            Err(RowNotWritten::SpanEndedInQueue),
+            Err(RowNotWritten::QueueFull { bound: QUEUE_BOUND }),
+            Err(RowNotWritten::StatementCancelledAtStop),
+            Err(RowNotWritten::NotSentAtStop),
+        ];
+        for answer in &kept {
+            assert_eq!(before.after_answer(answer), before, "{answer:?}");
+        }
+    }
 }

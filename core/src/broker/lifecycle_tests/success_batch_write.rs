@@ -13,8 +13,8 @@ use crate::broker::pools::{core_pool_for_test_url, worker_core_pool_for_test_url
 use crate::core::lifecycle::{TerminalizationKind, TerminalizationOutcome};
 use crate::db::{CheckoutClass, Transience, TypedStatement};
 use crate::test_support::sql::{self, TestConnection};
-use crate::worker::finalize_batch::statement::complete_plain_successes;
-use crate::worker::finalize_batch::{BatchWriteError, PlainSuccess, SuccessBatch};
+use crate::worker::finalize_batch::statement::{complete_plain_successes, write_plain_successes};
+use crate::worker::finalize_batch::{BatchFailure, BatchWriteError, PlainSuccess, SuccessBatch};
 
 /// Polls of a wait for the pool state: 100 polls of 20 ms.
 const POOL_WAIT_POLLS: u32 = 100;
@@ -135,6 +135,99 @@ static REFUSED_BATCH_ARGUMENTS: TypedStatement = TypedStatement::new(
     "SELECT * FROM horsies_complete_tasks_fused(NULL, NULL, NULL, NULL, TRUE, NULL, NULL)",
     &[],
 );
+
+static RAISE_QUERY_CANCELED: TypedStatement = TypedStatement::new(
+    "raise_query_canceled",
+    "DO $$ BEGIN RAISE EXCEPTION 'a statement timeout for the test' USING ERRCODE = '57014'; \
+     END $$",
+    &[],
+);
+
+/// The end-write deadline of the deadline cancel test: far below the lock
+/// wait of the statement, which the test ends only after the cancel.
+const SHORT_END_WRITE_DEADLINE: Duration = Duration::from_millis(300);
+
+/// A batch statement that runs past its end-write deadline (it waits on the
+/// advisory lock of one of its tasks, which the test holds) is cancelled by
+/// the core: the batcher reads it as a cancel at the deadline, whose error
+/// is a refusal that may clear, and nothing of it committed. A
+/// `query_canceled` that the server raises with no cancel request of the
+/// core (as a role-level `statement_timeout` does) is another failure.
+#[tokio::test]
+async fn a_batch_cancelled_at_its_end_write_deadline_is_read_as_a_deadline_cancel() {
+    let pool = pool().await;
+    let first = seed_task(&pool, &TaskSeed::running()).await;
+    let second = seed_task(&pool, &TaskSeed::running()).await;
+    let core = core_pool_for_test_url(pool.url());
+    let mut holder = TestConnection::connect(pool.url())
+        .await
+        .expect("connect the lock holder");
+    sql::query("SELECT pg_advisory_lock(hashtextextended($1::text, 731))")
+        .bind(second)
+        .execute(&mut holder)
+        .await
+        .expect("hold the advisory lock of one task");
+
+    let failure = write_plain_successes(
+        &core,
+        StatementLog::Off,
+        WORKER,
+        &batch_of(&[first, second]),
+        core.end_write_deadline_within(SHORT_END_WRITE_DEADLINE),
+    )
+    .await
+    .expect_err("the statement waits on the lock past its deadline");
+    sql::query("SELECT pg_advisory_unlock(hashtextextended($1::text, 731))")
+        .bind(second)
+        .execute(&mut holder)
+        .await
+        .expect("release the advisory lock");
+
+    match &failure {
+        BatchFailure::CancelledAtDeadline(cancel) => assert_eq!(
+            cancel.server_error.sqlstate(),
+            &tokio_postgres::error::SqlState::QUERY_CANCELED
+        ),
+        BatchFailure::Failed(error) => panic!("expected a cancel at the deadline, got {error:?}"),
+    }
+    let error = failure.into_error();
+    assert!(
+        matches!(error, BatchWriteError::Refused { .. }),
+        "{error:?}"
+    );
+    assert_eq!(error.transience(), Transience::Transient);
+    let outcomes = complete_plain_successes(
+        &core,
+        StatementLog::Off,
+        WORKER,
+        &batch_of(&[first, second]),
+        core.end_write_deadline(),
+    )
+    .await
+    .expect("the cancelled statement committed nothing, so both rows apply now")
+    .into_outcomes();
+    assert!(
+        outcomes
+            .iter()
+            .all(|outcome| matches!(outcome, TerminalizationOutcome::Applied { .. })),
+        "{outcomes:?}"
+    );
+
+    let raised = core
+        .query(
+            CheckoutClass::Batch,
+            &RAISE_QUERY_CANCELED.bind().finish(),
+            crate::test_support::test_deadline(),
+        )
+        .await
+        .expect_err("the server raises query_canceled");
+    let read = BatchFailure::of_statement(&raised);
+    assert!(
+        matches!(read, BatchFailure::Failed(BatchWriteError::Refused { .. })),
+        "{read:?}"
+    );
+    cleanup_tasks(&pool, &[first, second]).await;
+}
 
 /// The server half of Python `test_the_retryable_flag_follows_the_cause`: a
 /// deadlock refusal (40P01) is transient; the batch function's argument
