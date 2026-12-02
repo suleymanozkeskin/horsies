@@ -5442,18 +5442,16 @@ fn the_advance_self_healing_is_the_twenty_fifth_migration() {
     );
 }
 
-/// Migration 1025 is the newest link of the chain: it only validates the
-/// CHECK of migration 1024, in its own transaction (`Online`: SHARE UPDATE
-/// EXCLUSIVE). The file list of the harnesses ends with this file.
+/// Migration 1025 is the twenty-sixth link of the chain: it only validates
+/// the CHECK of migration 1024, in its own transaction (`Online`: SHARE
+/// UPDATE EXCLUSIVE). Migration 1026 follows it.
 #[test]
-fn the_advance_self_healing_validate_is_the_newest_migration() {
+fn the_advance_self_healing_validate_is_the_twenty_sixth_migration() {
     let chain = embedded_migrations();
-    let (version, name, text) = *LATER_MIGRATION_FILES
-        .last()
-        .expect("the chain has migrations after the baseline");
-    let migration = chain.last().expect("the chain is not empty");
-    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
-    assert_eq!(advance_self_healing_position(), chain.len() - 2);
+    let (version, name, text) = LATER_MIGRATION_FILES[24];
+    let position = advance_self_healing_position() + 1;
+    let migration = &chain[position];
+    assert_eq!(position, 25);
     assert_eq!(version, ADVANCE_SELF_HEALING_VALIDATE_MIGRATION_VERSION);
     assert_eq!(migration.version, 1025);
     assert_eq!(migration.description, "advance self healing validate");
@@ -5462,13 +5460,120 @@ fn the_advance_self_healing_validate_is_the_newest_migration() {
     assert_eq!(migration.readers, ReaderPublication::NotPublished);
     assert_eq!(migration.script.sql(), text);
     assert_eq!(
-        expected_schema_version(),
-        ADVANCE_SELF_HEALING_VALIDATE_MIGRATION_VERSION
-    );
-    assert_eq!(
         top_level_lines(text),
         ["ALTER TABLE horsies_release_line VALIDATE CONSTRAINT \
           horsies_release_line_advance_records;"]
+    );
+    let files = migration_sql_file_texts();
+    assert_eq!(
+        files[BASELINE_SQL_FILE_TEXTS.len() + 24],
+        (version, name, text)
+    );
+}
+
+/// Migration 1026 is the newest link of the chain: it publishes no reader,
+/// declares no index step, admits no client family, locks no table
+/// (`Online`), and its checksum is SHA-384 of its file. Its text names no
+/// schema, holds no transaction control, alters no table, builds no index
+/// and writes no row at the top level: it drops the three claim functions
+/// of migration 1020 and creates them again with the local taken count and
+/// the live task ids. The file list of the harnesses ends with this file.
+#[test]
+fn the_claim_local_taken_is_the_newest_migration() {
+    let chain = embedded_migrations();
+    let (version, name, text) = *LATER_MIGRATION_FILES
+        .last()
+        .expect("the chain has migrations after the baseline");
+    let migration = chain.last().expect("the chain is not empty");
+    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
+    assert_eq!(version, CLAIM_LOCAL_TAKEN_MIGRATION_VERSION);
+    assert_eq!(migration.version, 1026);
+    assert_eq!(migration.description, "claim local taken");
+    assert_eq!(migration.locking, MigrationLocking::Online);
+    assert!(migration.admitted_families.is_empty());
+    for own in [
+        ClientFamily::Python,
+        ClientFamily::Rust,
+        ClientFamily::TypeScript,
+    ] {
+        assert_eq!(
+            family_row_at(chain, chain.len() - 1, own),
+            FamilyRow::NotWritten
+        );
+    }
+    assert_eq!(migration.readers, ReaderPublication::NotPublished);
+    assert!(migration.exact_indexes.is_empty());
+    assert!(migration.retired_indexes.is_empty());
+    assert_eq!(migration.script.sql(), text);
+    assert_eq!(
+        migration.checksum.as_slice(),
+        Sha384::digest(text.as_bytes()).as_slice()
+    );
+    assert_eq!(
+        expected_schema_version(),
+        CLAIM_LOCAL_TAKEN_MIGRATION_VERSION
+    );
+    assert!(
+        !text.contains("public."),
+        "the migration names the public schema"
+    );
+    let top_level = top_level_lines(text);
+    for statement in &top_level {
+        let upper = statement.to_uppercase();
+        assert!(
+            !["BEGIN;", "COMMIT;", "ROLLBACK;", "START TRANSACTION;"].contains(&upper.as_str()),
+            "the migration holds transaction control: {statement}"
+        );
+        for refused in [
+            "CREATE INDEX",
+            "CREATE UNIQUE INDEX",
+            "CREATE TABLE",
+            "CREATE OR REPLACE",
+            "ALTER ",
+            "INSERT ",
+            "UPDATE ",
+            "DELETE ",
+        ] {
+            assert!(
+                !upper.starts_with(refused),
+                "the migration does more than replace the claim functions: {statement}"
+            );
+        }
+    }
+    let starting = |prefix: &str| {
+        top_level
+            .iter()
+            .filter(|line| line.starts_with(prefix))
+            .copied()
+            .collect::<Vec<&str>>()
+    };
+    assert_eq!(
+        starting("DROP "),
+        [
+            "DROP FUNCTION horsies_claim(text, jsonb, jsonb, jsonb, boolean, jsonb, jsonb, integer, \
+             integer, integer, integer, bigint, jsonb, text[]);",
+            "DROP FUNCTION horsies_claim_candidates(integer, jsonb, jsonb, jsonb, jsonb, jsonb, \
+             jsonb, integer, text, bigint, text[]);",
+            "DROP FUNCTION horsies_claim_plan(integer, jsonb, jsonb, jsonb, jsonb, jsonb, jsonb, \
+             integer, text[]);",
+        ]
+    );
+    let created: Vec<&str> = starting("CREATE FUNCTION ")
+        .iter()
+        .map(|line| {
+            line.trim_start_matches("CREATE FUNCTION ")
+                .split('(')
+                .next()
+                .expect("a function name before its argument list")
+        })
+        .collect();
+    assert_eq!(
+        created,
+        [
+            "horsies_claim_plan",
+            "horsies_claim_candidates",
+            "horsies_claim",
+        ]
     );
     let files = migration_sql_file_texts();
     assert_eq!(
@@ -7640,6 +7745,7 @@ fn each_migration_declares_how_it_locks() {
             (1023, online),
             (1024, online),
             (1025, online),
+            (1026, online),
         ]
     );
     assert_eq!(

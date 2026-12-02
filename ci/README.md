@@ -49,8 +49,11 @@ Each job uploads its step logs as the artifact `group-verify-<job>`.
 
 ## Revert checks: `ci/revert-checks.toml`
 
-The integration branch holds the file. Each `[[check]]` entry is one mutation
-and one command. The `revert` job runs one matrix job for each entry, with at
+The integration branch holds the file, with the entries of its group only.
+After a group merges, its entries move to `ci/revert-checks-merged.toml`,
+which no job reads. A GitHub Actions matrix runs at most 256 jobs, and the
+plan step refuses a file with more entries. Each `[[check]]` entry is one
+mutation and one command. The `revert` job runs one matrix job for each entry, with at
 most 8 at the same time:
 
 1. The `find` text must occur in `file` exactly once. Zero or two or more

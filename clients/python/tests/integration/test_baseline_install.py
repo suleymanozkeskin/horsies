@@ -79,6 +79,7 @@ _MIGRATION_DESCRIPTIONS: Final[dict[int, str]] = {
     1023: 'history leaf detached',
     1024: 'advance self healing',
     1025: 'advance self healing validate',
+    1026: 'claim local taken',
 }
 """The description that the bookkeeping row of each migration of the chain
 stores (``MIGRATION_SOURCES``, ``core/src/broker/migrations.rs``)."""

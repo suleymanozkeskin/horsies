@@ -19,9 +19,9 @@ use super::harness::{describe, BaselineDatabase};
 use crate::broker::migrations::{
     ADVANCE_SELF_HEALING_MIGRATION_VERSION, ADVANCE_SELF_HEALING_VALIDATE_MIGRATION_VERSION,
     ATTEMPT_CANCELLED_MIGRATION_VERSION, BASELINE_MIGRATION_VERSION,
-    CLAIM_GENERATION_BY_STATUS_MIGRATION_VERSION, HISTORY_LEAF_DETACHED_MIGRATION_VERSION,
-    INSTALLATION_MIGRATION_VERSION, KEY_HORIZON_MIGRATION_VERSION,
-    KEY_HORIZON_VALIDATE_MIGRATION_VERSION, LATER_MIGRATION_FILES,
+    CLAIM_GENERATION_BY_STATUS_MIGRATION_VERSION, CLAIM_LOCAL_TAKEN_MIGRATION_VERSION,
+    HISTORY_LEAF_DETACHED_MIGRATION_VERSION, INSTALLATION_MIGRATION_VERSION,
+    KEY_HORIZON_MIGRATION_VERSION, KEY_HORIZON_VALIDATE_MIGRATION_VERSION, LATER_MIGRATION_FILES,
     LIFECYCLE_RECORD_MIGRATION_VERSION, OUTPUTLESS_PLAIN_RESULT_MIGRATION_VERSION,
     RELEASE_LINE_MIGRATION_VERSION, RELEASE_UNSTARTED_ATTEMPT_MIGRATION_VERSION,
     RERUN_IN_MIGRATION_VERSION, RERUN_IN_VALIDATE_MIGRATION_VERSION,
@@ -500,6 +500,16 @@ const LATER_MIGRATION_OBJECTS: [MigrationObjects; LATER_MIGRATION_FILES.len()] =
     // The validation of the CHECK of migration 1024.
     MigrationObjects {
         version: ADVANCE_SELF_HEALING_VALIDATE_MIGRATION_VERSION,
+        added_tables: &[],
+        dropped_tables: &[],
+        added_functions: &[],
+        dropped_functions: &[],
+    },
+    // What is taken on the claiming worker, in the claim: horsies_claim,
+    // horsies_claim_plan and horsies_claim_candidates are dropped and
+    // created again under their names.
+    MigrationObjects {
+        version: CLAIM_LOCAL_TAKEN_MIGRATION_VERSION,
         added_tables: &[],
         dropped_tables: &[],
         added_functions: &[],

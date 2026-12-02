@@ -129,7 +129,7 @@ fn run_worker(app: Horsies) -> ExitCode {
 | `<binary> check [--live] [--log-level LEVEL]` | Checks the app without starting a service | [`horsies check`](/horsies/cli/#horsies-check) |
 | `<binary> metrics --metrics-listen HOST:PORT [--log-level LEVEL]` | Serves the fleet metrics of the app's database at `GET /metrics` | [`horsies metrics`](/horsies/cli/#horsies-metrics) |
 | `<binary> installation reset --current ID [--log-level LEVEL]` | Gives the app's database a new installation id when it stores `ID` | [`horsies installation reset`](/horsies/cli/#horsies-installation-reset) |
-| `<binary> upgrade [--log-level LEVEL]` | Advances the release line of the app's database to the line of this build | [`horsies upgrade`](/horsies/cli/#horsies-upgrade) |
+| `<binary> upgrade [--withdraw] [--log-level LEVEL]` | Advances the release line of the app's database to the line of this build | [`horsies upgrade`](/horsies/cli/#horsies-upgrade) |
 
 An unknown command, or no command, is an argument error: exit code 2.
 
@@ -218,11 +218,13 @@ A check that passes prints its text on stdout and exits with code 0. The text ho
 
 ```bash
 ./myapp upgrade
+./myapp upgrade --withdraw
 ./myapp upgrade --log-level debug
 ```
 
 | Option | Default | Description |
 |--------|---------|-------------|
+| `--withdraw` | off | Withdraw the advance request that no running `upgrade` holds, at once. See [`horsies upgrade`](/horsies/cli/#horsies-upgrade) for the outcomes |
 | `--log-level LEVEL` | `INFO` | See [Logs](#logs) |
 
 - Run it once for each release that changes the release line, before the workers of that build start. The workers of the older line drain and exit with code 82. The run waits for them, runs the migrations and settles the line. The steps, the outcomes and the deploy order are on [Upgrading the Release Line](/horsies/operations/upgrading-the-release-line/).

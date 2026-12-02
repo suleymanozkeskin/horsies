@@ -1,7 +1,7 @@
 ---
 title: Database Schema
 section: shared
-summary: PostgreSQL tables for live tasks, the task-history archive, workflows, heartbeats, worker states, and schedules (migration chain 1000 to 1025).
+summary: PostgreSQL tables for live tasks, the task-history archive, workflows, heartbeats, worker states, and schedules (migration chain 1000 to 1026).
 related: [../../configuration/broker-config]
 tags: [internals, database, schema, PostgreSQL, task-history]
 ---
@@ -38,6 +38,7 @@ The schema is a chain of migrations. Each migration runs in its own transaction,
 | 1023 | `core/migrations/1023_history_leaf_detached.sql` | The leaf check of a move to history: `horsies_require_history_leaf` also refuses a leaf that is detached from its class partition, or whose detach is pending, with `55H01` (history leaf missing, retryable) before the insert, in place of the `23514` of partition routing. The function is replaced in place; no row is written |
 | 1024 | `core/migrations/1024_advance_self_healing.sql` | An advance of the release line that recovers by itself: five nullable columns on `horsies_release_line` (`holder_free_seen_at`, the first read of a worker that found the advance request with no holder; `migration_failed_at`, `migration_failed_version`, `migration_failed_sqlstate` and `migration_failure`, the advance migration that the server refused with a permanent SQLSTATE) and the CHECK `horsies_release_line_advance_records` (added `NOT VALID`). `horsies_release_line_records` reads both records. `horsies_withdraw_abandoned_line_advance` records the first read with no holder (`FIRST_SEEN_ABANDONED`), answers `WITHIN_GRACE` until the grace passed from it, then withdraws (`WITHDRAWN`); a live holder clears the record (`HOLDER_LIVE`). `horsies_record_line_migration_failure` records a refused migration while the advance migrates. Replaced in place, same arguments and results: `horsies_request_line_advance` (a request again clears the first read), `horsies_begin_line_migration` and `horsies_withdraw_line_advance` (clear it), `horsies_settle_line_advance` (clears the failure record) |
 | 1025 | `core/migrations/1025_advance_self_healing_validate.sql` | Validates the CHECK `horsies_release_line_advance_records` of 1024, in its own transaction |
+| 1026 | `core/migrations/1026_claim_local_taken.sql` | What is taken on the claiming worker, in the claim: `horsies_claim` takes `p_local_taken`, the slots or seats of each budget that are taken on the worker, and counts a budget as taken by the greater of it and the worker's rows in flight; `horsies_claim`, `horsies_claim_plan` and `horsies_claim_candidates` take `p_live_task_ids`, the tasks that a child of the worker runs or may still run, whose rows the pass neither plans nor takes |
 
 The files of migration 1000:
 
