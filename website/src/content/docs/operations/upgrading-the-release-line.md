@@ -30,17 +30,19 @@ A release that keeps the line can add migrations. These migrations are `Online`:
 
 A process of an older build of the line starts on a database that holds these newer migrations, in every schema mode. For example, a pod of the old build restarts during a rolling deploy, before the rollout replaces it. With `MIGRATE_AND_VALIDATE`, the old build starts when both conditions are true:
 
-- The stored release line is settled at the line of the build.
+- The stored release line is the line of the build, and it does not migrate: it is settled at that line, or an advance from that line is requested (a drain).
 - The migrations up to the newest version of the build are its own chain, each recorded as succeeded with its checksum.
 
-`OBSERVE_ONLY` and `ASSUME_INITIALIZED` run no schema statement, so only the first condition applies.
+`OBSERVE_ONLY` and `ASSUME_INITIALIZED` run no schema statement, so only the release line decides.
 
-The old build does not apply, change or check the newer migrations. Its install applies no migration, and its `horsies upgrade` ends `ALREADY_SETTLED`. The web UI of the old build serves reads and refuses actions with `SCHEMA_INCOMPATIBLE`, because its schema verdict compares the newest version only. Roll out the web process of the newest build of the line.
+The old build does not apply, change or check the newer migrations. Its install applies no migration. On a settled line its `horsies upgrade` ends `ALREADY_SETTLED`. The web UI of the old build serves reads and actions, as the web UI of the newest build does.
+
+During a drain the release line decides first, as in [What Each Process Sees](#what-each-process-sees): a producer of the old build starts, and a worker of the old build exits 82 (`RELEASE_LINE_SUPERSEDED`) while `horsies upgrade` holds the advance.
 
 The old build is refused in these cases:
 
-- The stored line is another line. The first operation is refused at once with `RELEASE_LINE_NEWER` (a line above the build's) or `RELEASE_LINE_NOT_YET_ADVANCED` (a line below it).
-- No line is settled, or an advance is requested or migrating. The release line decides first, as in [What Each Process Sees](#what-each-process-sees). A process that it admits, for example a producer during a drain, is then refused by its schema install with `database schema version N is newer than this build supports (M)`.
+- The stored line is another line, or an advance migrates. The first operation is refused at once by the release line check: `RELEASE_LINE_NEWER` (a line above the build's), `RELEASE_LINE_NOT_YET_ADVANCED` (a line below it), or `RELEASE_LINE_SUPERSEDED` (an advance away from its line migrates).
+- No line is settled, or the migrations up to the newest version of the build are not its own chain. A process whose schema mode installs is refused by its schema install with `database schema version N is newer than this build supports (M)`.
 
 ## What an Advance Does
 

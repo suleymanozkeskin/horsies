@@ -1674,9 +1674,10 @@ impl PostgresBroker {
     /// pass; later calls are a no-op. A failure is not kept, so a later call
     /// runs the install again. The install ends only at this build's whole
     /// chain (an unknown schema is refused, and so is a newer one unless the
-    /// stored release line is settled at this build's line and the newer
-    /// migrations follow this build's chain: those belong to a later build
-    /// of the same line, and the install leaves them as they are), and it
+    /// stored release line is this build's line and does not migrate, and
+    /// the newer migrations follow this build's chain: those belong to a
+    /// later build of the same line, and the install leaves them as they
+    /// are), and it
     /// records or checks this handle's family, so writes of this handle need
     /// no second family read. Before any migration the install reads the
     /// stored release line once ([`check_line_at_first_operation`]). A

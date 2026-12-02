@@ -75,12 +75,12 @@ enqueue, result wait, task info read, workflow start or scheduler start):
    out of band, or an install that stopped before the publication): it takes the lock, publishes the readers and
    writes the family row.
 4. A database whose bookkeeping records versions above this build's chain: it reads the stored release line.
-   When the line is settled at this build's line, and the rows up to this build's newest version are the whole
-   chain with this build's checksums, the newer versions are migrations of a later build of the same line. A
-   migration that keeps the line is `Online` and keeps the contract of the line, so an older build of the line
-   starts beside it, as in step 3. The install does not apply, change or check the newer migrations. Under any
-   other stored line (no line, another line, an advance requested or migrating), the database is refused as a
-   newer version (step 5).
+   When the line is this build's line and does not migrate (`SETTLED` at it, or an advance requested from it),
+   and the rows up to this build's newest version are the whole chain with this build's checksums, the newer
+   versions are migrations of a later build of the same line. A migration that keeps the line is `Online` and
+   keeps the contract of the line, so an older build of the line starts beside it, as in step 3. The install does
+   not apply, change or check the newer migrations. Under any other stored line (no line, another line, an
+   advance from another line, or an advance that migrates), the database is refused as a newer version (step 5).
 5. Any other database is refused with `SCHEMA_INIT_FAILED`, and nothing is changed. The refusal names what the
    database holds: a horsies 0.x schema, `horsies_` tables with no bookkeeping, a newer version, a migration
    recorded as failed, a migration applied from another text (checksum), migration versions this build does not

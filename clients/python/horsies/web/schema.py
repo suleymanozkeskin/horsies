@@ -6,7 +6,9 @@ never change that database's structure. So instead of initializing anything,
 the app reads the stored schema version from the ``horsies_migrations``
 bookkeeping and adapts:
 
-* the versions agree — full functionality;
+* the versions agree, or the database holds this build's chain followed by
+  later migrations of this build's release line (the stored line is this
+  build's and does not migrate) — full functionality;
 * they disagree — reads are still served, because most of them keep working
   across a version step, but actions are refused server-side: writing through
   a contract this build does not share is how data gets corrupted;

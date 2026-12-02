@@ -123,14 +123,15 @@
 //!    no lock: one statement on an empty database, two otherwise, and a third
 //!    on a database that holds this build's chain (whether its history
 //!    readers exist). A bookkeeping whose newest version is above the chain
-//!    also gets a read of the stored release line, and, on a line settled at
-//!    this build's line, a read of the rows at or below this build's newest
-//!    version ([`state_above_chain`]).
+//!    also gets a read of the stored release line, and, on this build's own
+//!    line, a read of the rows at or below this build's newest version
+//!    ([`state_above_chain`]).
 //! 2. Decide. A database that holds this build's chain and this client's
 //!    family gets no lock and no write. So does a database that holds this
 //!    build's chain followed by later migrations while the stored release
-//!    line is settled at this build's line: they are migrations of a later
-//!    build of the same line ([`LaterMigrations::OfOwnLine`]), which keep its
+//!    line is this build's line and does not migrate (`SETTLED` at it, or
+//!    an advance requested from it): they are migrations of a later build
+//!    of the same line ([`LaterMigrations::OfOwnLine`]), which keep its
 //!    contract, and the install never applies, changes or checks them. A
 //!    database that this build does not know is refused with a
 //!    [`SchemaRefusal`] (later migrations under any other stored line with
@@ -1157,7 +1158,7 @@ const MIGRATION_SOURCES: [MigrationSource; 26] = [
 
 /// The most rows that one state read returns: `horsies_` table names, and
 /// bookkeeping rows (Python `CATALOG_NAME_LIMIT`).
-const CATALOG_ROW_LIMIT: i64 = 64;
+pub(crate) const CATALOG_ROW_LIMIT: i64 = 64;
 
 // A full read of CATALOG_ROW_LIMIT bookkeeping rows holds more rows than the
 // chain, so a truncated read is never taken for a start of the chain.
@@ -1516,10 +1517,11 @@ static READ_BOOKKEEPING: TypedStatement = TypedStatement::new(
 );
 
 /// The bookkeeping rows at or below version `$1` (the newest version of
-/// this build's chain), oldest first, at most `$2`. Read only when the
-/// bookkeeping records a version above the chain
-/// ([`Classification::AboveChain`]): the rows above it are not read.
-static READ_BOOKKEEPING_UP_TO: TypedStatement = TypedStatement::new(
+/// this build's chain), oldest first, at most `$2`
+/// ([`CATALOG_ROW_LIMIT`]). Read only when the bookkeeping records a
+/// version above the chain ([`Classification::AboveChain`], and the schema
+/// probe of the monitoring app): the rows above it are not read.
+pub(crate) static READ_BOOKKEEPING_UP_TO: TypedStatement = TypedStatement::new(
     "read_bookkeeping_up_to",
     "SELECT m.version, m.success, m.checksum
      FROM horsies_migrations m
@@ -1724,9 +1726,9 @@ enum Classification {
     /// history readers is read next ([`READ_READERS_PUBLISHED`]).
     ChainCurrent { family: RecordedFamily },
     /// The newest bookkeeping row, `stored`, is above the newest version of
-    /// this build's chain. The stored release line is read next, and on a
-    /// line settled at this build's line the rows at or below this build's
-    /// newest version ([`READ_BOOKKEEPING_UP_TO`]): they decide between
+    /// this build's chain. The stored release line is read next, and on this
+    /// build's own line the rows at or below this build's newest version
+    /// ([`READ_BOOKKEEPING_UP_TO`]): they decide between
     /// [`DatabaseState::Current`] with [`LaterMigrations::OfOwnLine`] and
     /// [`SchemaRefusal::SchemaNewer`] ([`state_above_chain`]).
     AboveChain { stored: i64, family: RecordedFamily },
@@ -1739,8 +1741,9 @@ pub(crate) enum LaterMigrations {
     /// chain.
     NotRecorded,
     /// The bookkeeping records versions above this build's chain, up to
-    /// `newest`, and the stored release line is settled at this build's
-    /// line: they are migrations of a later build of the same line. A
+    /// `newest`, and the stored release line is this build's line and does
+    /// not migrate ([`LaterMigrationsAdmission::OwnLine`]): they are
+    /// migrations of a later build of the same line. A
     /// migration that keeps the line is `Online`, and the contract check
     /// proves that two builds of one line share the contract, so this build
     /// runs beside them. The install does not apply, change or check them.
@@ -1750,13 +1753,15 @@ pub(crate) enum LaterMigrations {
 /// Whether the stored release line admits the migrations that a database
 /// records after this build's chain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LaterMigrationsAdmission {
-    /// The stored line is settled at this build's line: a later migration
-    /// belongs to a later build of this line.
-    SettledAtOwnLine,
-    /// Any other reading: no line table, no settled line, another settled
-    /// line, or an advance requested or migrating. The later migrations may
-    /// belong to another line.
+pub(crate) enum LaterMigrationsAdmission {
+    /// The stored line is this build's line and does not migrate: `SETTLED`
+    /// at it, or an advance requested from it (its writers are admitted
+    /// during the drain). A later migration belongs to a later build of
+    /// this line.
+    OwnLine,
+    /// Any other reading: no line table, no settled line, another line, an
+    /// advance requested from another line, or an advance migrating. The
+    /// later migrations may belong to another line.
     NotAdmitted,
 }
 
@@ -1807,14 +1812,14 @@ pub enum SchemaRefusal {
     UnknownHorsiesObjects { tables: Vec<String> },
     /// The bookkeeping holds a version above the newest of this build, and
     /// the database is not this build's chain with later migrations of its
-    /// own release line: the stored release line is not settled at this
-    /// build's line (no line table, no settled line, another line, or an
-    /// advance requested or migrating), or the rows at or below this
-    /// build's newest version are not its chain, each recorded as succeeded
-    /// with this build's checksum. A database settled at this build's line
-    /// whose rows are its chain followed by later versions admits this
-    /// build: the later versions are migrations of a later build of the
-    /// same line.
+    /// own release line: the stored release line is not this build's line,
+    /// or it migrates (no line table, no settled line, another line, an
+    /// advance from another line, or an advance migrating), or the rows at
+    /// or below this build's newest version are not its chain, each
+    /// recorded as succeeded with this build's checksum. A database at this
+    /// build's line (`SETTLED` at it, or an advance requested from it) whose
+    /// rows are its chain followed by later versions admits this build: the
+    /// later versions are migrations of a later build of the same line.
     #[error("database schema version {stored} is newer than this build supports ({own})")]
     SchemaNewer { stored: i64, own: i64 },
     /// The bookkeeping is not a start of this build's chain: it has no
@@ -2236,15 +2241,47 @@ fn holds_exactly_the_chain(applied: &[AppliedMigration], chain: &[EmbeddedMigrat
         && first_broken_row(applied, chain).is_none()
 }
 
+/// Whether `rows` of [`READ_BOOKKEEPING_UP_TO`] are exactly the embedded
+/// chain, each recorded as succeeded with this build's checksum: the test
+/// of the schema probe of the monitoring app, the same as the install's
+/// ([`state_above_chain`]). Pure.
+///
+/// Errors: a row that does not decode.
+#[cfg(feature = "web")]
+pub(crate) fn rows_hold_the_embedded_chain(rows: &[Row]) -> Result<bool, RowDecodeError> {
+    let applied = applied_migrations_up_to(rows)?;
+    Ok(holds_exactly_the_chain(&applied, embedded_migrations()))
+}
+
+/// The rows of [`READ_BOOKKEEPING_UP_TO`] as applied migrations, in the
+/// order of the read. Pure.
+///
+/// Errors: a row that does not decode.
+fn applied_migrations_up_to(rows: &[Row]) -> Result<Vec<AppliedMigration>, RowDecodeError> {
+    rows.iter()
+        .map(|row| applied_migration(row, &READ_BOOKKEEPING_UP_TO))
+        .collect()
+}
+
 /// Whether the stored line of `reading` admits the migrations that a
-/// database records after the chain of a build of line `own`: only a line
-/// settled at `own`. Pure.
-fn later_migrations_admission(reading: LineReading, own: ReleaseLine) -> LaterMigrationsAdmission {
+/// database records after the chain of a build of line `own`: only the line
+/// `own` that does not migrate, `SETTLED` at `own` or an advance requested
+/// from `own`, whatever the advance holder. A worker of `own` meets the
+/// drain in its release line check first, which refuses it or withdraws an
+/// abandoned request. Pure.
+pub(crate) fn later_migrations_admission(
+    reading: LineReading,
+    own: ReleaseLine,
+) -> LaterMigrationsAdmission {
     match reading {
         LineReading::Stored {
             stage: LineStage::Settled { line },
             ..
-        } if line == own => LaterMigrationsAdmission::SettledAtOwnLine,
+        } if line == own => LaterMigrationsAdmission::OwnLine,
+        LineReading::Stored {
+            stage: LineStage::AdvanceRequested { from, .. },
+            ..
+        } if from == own => LaterMigrationsAdmission::OwnLine,
         LineReading::Stored {
             stage:
                 LineStage::Settled { .. }
@@ -3024,10 +3061,10 @@ async fn claim_in(
 ///
 /// Errors ([`SchemaInstallError`]):
 /// - `Refused`, `OtherFamily`: nothing was changed; not retryable. A
-///   database settled at this build's release line that holds this build's
-///   chain followed by later migrations is not refused: the later
-///   migrations belong to a later build of the same line
-///   ([`LaterMigrations::OfOwnLine`]).
+///   database at this build's release line (`SETTLED` at it, or an advance
+///   requested from it) that holds this build's chain followed by later
+///   migrations is not refused: the later migrations belong to a later
+///   build of the same line ([`LaterMigrations::OfOwnLine`]).
 /// - `Lock(WaitBoundReached)`: another installer held the lock for the
 ///   whole wait; this call changed nothing; retryable.
 /// - `Lock(OwnershipLost)`: the install completed and the release found no
@@ -3489,9 +3526,9 @@ async fn read_state(
 /// The state of a database whose newest bookkeeping row, `stored`, is above
 /// the newest version of `chain`. On `connection`, before `deadline`:
 /// 1. one read of the stored release line ([`read_line_on`]);
-/// 2. when it is settled at this build's line ([`RELEASE_LINE`]), one read
-///    of the bookkeeping rows at or below the newest version of `chain`
-///    ([`READ_BOOKKEEPING_UP_TO`]);
+/// 2. when it is this build's line ([`RELEASE_LINE`]) and does not migrate
+///    ([`later_migrations_admission`]), one read of the bookkeeping rows at
+///    or below the newest version of `chain` ([`READ_BOOKKEEPING_UP_TO`]);
 /// 3. when they are exactly `chain`, each recorded as succeeded with this
 ///    build's checksum, one read of the history readers.
 ///
@@ -3519,7 +3556,7 @@ async fn state_above_chain(
         .await
         .map_err(line_read_failure)?;
     match later_migrations_admission(reading, RELEASE_LINE) {
-        LaterMigrationsAdmission::SettledAtOwnLine => {}
+        LaterMigrationsAdmission::OwnLine => {}
         LaterMigrationsAdmission::NotAdmitted => return Ok(newer),
     }
     let own_rows = read_bookkeeping_up_to(connection, log, own, deadline).await?;
@@ -3532,9 +3569,9 @@ async fn state_above_chain(
         own_version = own,
         stored_version = stored,
         "the database holds this build's migration chain (up to version {own}) and later \
-         migrations up to version {stored}, with release line {RELEASE_LINE} settled: they \
-         belong to a later build of this release line, and this build runs beside them without \
-         applying or checking them",
+         migrations up to version {stored}, at release line {RELEASE_LINE}: they belong to a \
+         later build of this release line, and this build runs beside them without applying or \
+         checking them",
     );
     Ok(DatabaseState::Current {
         family,
@@ -3553,19 +3590,19 @@ async fn read_bookkeeping_up_to(
     up_to: i64,
     deadline: WorkDeadline,
 ) -> Result<Vec<AppliedMigration>, SchemaInstallError> {
-    let statement = &READ_BOOKKEEPING_UP_TO;
     let limit = CATALOG_ROW_LIMIT;
     let rows = query_on(
         connection,
         log,
-        &statement.bind().value(&up_to).value(&limit).finish(),
+        &READ_BOOKKEEPING_UP_TO
+            .bind()
+            .value(&up_to)
+            .value(&limit)
+            .finish(),
         deadline,
     )
     .await?;
-    Ok(rows
-        .iter()
-        .map(|row| applied_migration(row, statement))
-        .collect::<Result<Vec<AppliedMigration>, RowDecodeError>>()?)
+    Ok(applied_migrations_up_to(&rows)?)
 }
 
 /// Reads whether every history reader exists ([`READ_READERS_PUBLISHED`]).

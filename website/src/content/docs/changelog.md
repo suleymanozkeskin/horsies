@@ -19,17 +19,20 @@ there is no migration contract between pre-1.0 versions.
   line that started after them was refused by its schema install ("database
   schema version N is newer than this build supports (M)"); a worker exited
   with `SCHEMA_REFUSED` and code 1. In a rolling deploy, a pod of the old
-  build that restarted before the rollout replaced it did not start. Now a
-  database whose stored release line is settled at the line of the build,
-  and whose migrations up to the newest version of the build are its own
-  chain, admits the build in every schema mode. The install does not apply,
-  change or check the newer migrations, and `horsies upgrade` of the old
-  build ends `ALREADY_SETTLED`.
-  With no settled line, or an advance requested or migrating, the newer
-  migrations are refused as before; a database at another line is refused
-  at once by the release line check (`RELEASE_LINE_NEWER`). The web UI of
-  the old build still refuses actions (`SCHEMA_INCOMPATIBLE`): its schema
-  verdict compares the newest version only.
+  build that restarted before the rollout replaced it did not start. The web
+  UI of the old build answered `MISMATCH` and refused its actions
+  (`SCHEMA_INCOMPATIBLE`). Now a database whose stored release line is the
+  line of the build and does not migrate (settled at it, or an advance from
+  it requested), and whose migrations up to the newest version of the build
+  are its own chain, admits the build in every schema mode. The install does
+  not apply, change or check the newer migrations, and `horsies upgrade` of
+  the old build on a settled line ends `ALREADY_SETTLED`. The web UI answers
+  `MATCH`, with the newer stored version in `schema_version`, and serves its
+  actions. During a drain the release line check still decides first: a
+  producer of the old build starts, a worker exits 82. With no settled line,
+  the newer migrations are refused as before; a database at another line,
+  or with an advance that migrates, is refused at once by the release line
+  check.
 
 - **One schema install call (Python, Rust, TypeScript). Breaking: the Rust
   database ping no longer installs the schema,

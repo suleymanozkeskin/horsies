@@ -64,9 +64,9 @@ pub enum SchemaInstall {
     /// The schema mode installs (`MigrateAndValidate`): the migrations of
     /// this build are applied and the coverage pass ran, so the database
     /// holds this build's chain up to `version`, this build's schema
-    /// version. On a database settled at this build's release line it may
-    /// also hold later migrations of a later build of that line, which the
-    /// install leaves as they are.
+    /// version. On a database at this build's release line (`SETTLED` at it,
+    /// or an advance requested from it) it may also hold later migrations of
+    /// a later build of that line, which the install leaves as they are.
     Installed { version: i64 },
     /// The schema mode runs no install (`ObserveOnly`, `AssumeInitialized`):
     /// no schema statement ran, and the stored release line admits this

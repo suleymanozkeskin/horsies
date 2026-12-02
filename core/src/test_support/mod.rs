@@ -117,17 +117,23 @@ pub(crate) async fn hold_the_advance(url: &str) -> tokio_postgres::Client {
 ///
 /// When a statement fails or answers another outcome: the test cannot run.
 pub(crate) async fn begin_advance_past_this_build(pool: &sql::TestPool) {
-    let own = crate::broker::release_line::RELEASE_LINE.as_sql();
-    let next = own + 1;
-    let requested: String = sql::query_scalar(
-        "SELECT outcome FROM horsies_request_line_advance($1, $2, 'release line test')",
-    )
-    .bind(own)
-    .bind(next)
-    .fetch_one(pool)
-    .await
-    .expect("request the advance past this build's line");
-    assert_eq!(requested, "REQUESTED");
+    let next = request_advance_past_this_build(pool).await;
+    begin_requested_advance(pool, next).await;
+}
+
+/// Starts the advance migrations of the requested advance to `to` on
+/// `pool` ([`request_advance_past_this_build`]): `MIGRATING`, in a
+/// transaction with a bounded lock wait. From then on the fence refuses
+/// every write of this build with `HR001`.
+///
+/// # Panics
+///
+/// When a statement fails or answers another outcome: the test cannot run.
+pub(crate) async fn begin_requested_advance(
+    pool: &sql::TestPool,
+    to: crate::broker::release_line::ReleaseLine,
+) {
+    let next = to.as_sql();
     let mut transaction = pool.begin().await.expect("begin the transition");
     let _bounded = sql::query(TRANSITION_LOCK_WAIT_SQL)
         .execute(&mut transaction)

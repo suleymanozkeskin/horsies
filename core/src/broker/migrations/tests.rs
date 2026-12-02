@@ -568,22 +568,31 @@ fn a_version_above_the_chain_is_read_against_the_stored_line() {
     );
 }
 
-/// Only a stored line settled at this build's line admits the migrations
-/// after its chain, whatever the advance holder; every other reading leaves
-/// them to the newer refusal.
+/// Only this build's own line that does not migrate admits the migrations
+/// after its chain: `SETTLED` at it, or an advance requested from it,
+/// whatever the advance holder; every other reading leaves them to the
+/// newer refusal.
 #[test]
-fn only_a_line_settled_at_the_build_s_line_admits_later_migrations() {
+fn only_the_build_s_own_line_that_does_not_migrate_admits_later_migrations() {
     use crate::broker::release_line::AdvanceHolder;
 
     let line = |value: i32| ReleaseLine::from_stored(value).expect("a release line");
     let (below, own, above) = (line(1), line(2), line(3));
     let stored = |stage: LineStage, holder: AdvanceHolder| LineReading::Stored { stage, holder };
     for holder in [AdvanceHolder::Live, AdvanceHolder::Abandoned] {
-        assert_eq!(
-            later_migrations_admission(stored(LineStage::Settled { line: own }, holder), own),
-            LaterMigrationsAdmission::SettledAtOwnLine,
-            "{holder:?}"
-        );
+        for stage in [
+            LineStage::Settled { line: own },
+            LineStage::AdvanceRequested {
+                from: own,
+                to: above,
+            },
+        ] {
+            assert_eq!(
+                later_migrations_admission(stored(stage, holder), own),
+                LaterMigrationsAdmission::OwnLine,
+                "{stage:?} with {holder:?}"
+            );
+        }
     }
     let readings = [
         LineReading::NoSchema,
@@ -592,13 +601,6 @@ fn only_a_line_settled_at_the_build_s_line_admits_later_migrations() {
         stored(LineStage::NotSettled, AdvanceHolder::Abandoned),
         stored(LineStage::Settled { line: below }, AdvanceHolder::Abandoned),
         stored(LineStage::Settled { line: above }, AdvanceHolder::Abandoned),
-        stored(
-            LineStage::AdvanceRequested {
-                from: own,
-                to: above,
-            },
-            AdvanceHolder::Live,
-        ),
         stored(
             LineStage::AdvanceRequested {
                 from: below,
@@ -1175,8 +1177,8 @@ async fn horsies_tables_with_no_bookkeeping_are_refused_unchanged() {
 }
 
 /// A version above the chain with no settled release line (the line table
-/// holds no row) is refused unchanged: only a line settled at this build's
-/// line admits migrations after its chain.
+/// holds no row) is refused unchanged: only this build's own line that does
+/// not migrate admits migrations after its chain.
 #[tokio::test]
 async fn a_newer_version_is_refused_unchanged() {
     let database = MigrationTestDatabase::create().await;
@@ -1395,6 +1397,114 @@ async fn a_build_of_the_settled_line_starts_beside_a_later_migration_of_its_line
         assert!(answered.is_ok(), "{mode:?} as {role:?}: {answered:?}");
     }
     assert_eq!(after, before);
+}
+
+/// A producer of this build starts beside a later migration of its line
+/// while an advance from its line is requested (a drain, with no holder):
+/// its first operation in every schema mode and its install are admitted,
+/// and nothing changes. A worker of the line meets the drain in its release
+/// line check first and is superseded. Once the advance migrates, the
+/// producer is refused at once by the line check (`RELEASE_LINE_SUPERSEDED`)
+/// and the install reads the later migration as newer.
+#[tokio::test]
+async fn a_producer_of_a_draining_line_starts_beside_a_later_migration_until_it_migrates() {
+    let database = MigrationTestDatabase::create_with_later_same_line_migration().await;
+    let own = expected_schema_version();
+    let pool = crate::test_support::sql::TestPoolOptions::new()
+        .max_connections(2)
+        .connect(database.url())
+        .await
+        .expect("connect a pool for the line transitions");
+    let next = crate::test_support::request_advance_past_this_build(&pool).await;
+    let before = later_migration_state(&database).await;
+
+    let draining_state = database.read_embedded_state().await;
+    let draining_install = database
+        .install_with(
+            ClientFamily::Rust,
+            test_lock(),
+            InstallLineRule::FirstOperation(LineRole::Other),
+        )
+        .await;
+    let mut draining_producers = Vec::new();
+    for mode in EVERY_SCHEMA_MODE {
+        let broker = broker_in_mode(&database, mode).await;
+        draining_producers.push((
+            mode,
+            broker.ensure_schema_initialized_as(LineRole::Other).await,
+        ));
+        broker.close().await;
+    }
+    let after_producers = later_migration_state(&database).await;
+    let worker = broker_in_mode(&database, crate::manifest::SchemaMode::MigrateAndValidate).await;
+    let draining_worker = worker.ensure_schema_initialized_as(LineRole::Worker).await;
+    worker.close().await;
+
+    crate::test_support::begin_requested_advance(&pool, next).await;
+    let migrating_state = database.read_embedded_state().await;
+    let migrating_install = database
+        .install_with(
+            ClientFamily::Rust,
+            test_lock(),
+            InstallLineRule::FirstOperation(LineRole::Other),
+        )
+        .await;
+    let mut migrating_producers = Vec::new();
+    for mode in EVERY_SCHEMA_MODE {
+        let broker = broker_in_mode(&database, mode).await;
+        migrating_producers.push((
+            mode,
+            broker.ensure_schema_initialized_as(LineRole::Other).await,
+        ));
+        broker.close().await;
+    }
+    pool.close().await;
+    database.drop().await;
+
+    assert_eq!(
+        draining_state.expect("read the state during the drain"),
+        DatabaseState::Current {
+            family: RUST,
+            readers: ReaderPresence::Published,
+            later: LaterMigrations::OfOwnLine { newest: own + 1 },
+        }
+    );
+    assert!(draining_install.is_ok(), "{draining_install:?}");
+    for (mode, answered) in draining_producers {
+        assert!(answered.is_ok(), "{mode:?}: {answered:?}");
+    }
+    assert_eq!(after_producers, before);
+    assert!(
+        matches!(
+            draining_worker,
+            Err(BrokerError::ReleaseLine(ReleaseLineRefusal::Superseded { own_line, to }))
+                if own_line == RELEASE_LINE && to == next
+        ),
+        "{draining_worker:?}"
+    );
+
+    let newer = SchemaRefusal::SchemaNewer {
+        stored: own + 1,
+        own,
+    };
+    assert_eq!(
+        migrating_state.expect("read the state while the advance migrates"),
+        DatabaseState::Unsupported(newer.clone())
+    );
+    match migrating_install {
+        Err(SchemaInstallError::Refused(refusal)) => assert_eq!(refusal, newer),
+        other => panic!("expected a newer-schema refusal, got {other:?}"),
+    }
+    for (mode, answered) in migrating_producers {
+        assert!(
+            matches!(
+                answered,
+                Err(BrokerError::ReleaseLine(ReleaseLineRefusal::Superseded { own_line, to }))
+                    if own_line == RELEASE_LINE && to == next
+            ),
+            "{mode:?}: {answered:?}"
+        );
+    }
 }
 
 /// The same database settled at another line (above this build's) refuses

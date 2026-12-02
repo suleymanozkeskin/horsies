@@ -10,9 +10,9 @@ class SchemaInstalled:
     """The schema mode installs (``MIGRATE_AND_VALIDATE``): the migrations of
     this build are applied and the coverage pass ran, so the database holds
     this build's chain up to ``version``, the schema version of this build.
-    On a database settled at this build's release line it may also hold
-    later migrations of a later build of that line, which the install leaves
-    as they are."""
+    On a database at this build's release line (settled at it, or an
+    advance requested from it) it may also hold later migrations of a later
+    build of that line, which the install leaves as they are."""
 
     version: int
 
