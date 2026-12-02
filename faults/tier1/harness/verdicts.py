@@ -199,6 +199,48 @@ class L16VerdictReason(str, Enum):
 # --------------------------------------------------------------------------- #
 
 
+class L1VerdictReason(str, Enum):
+    """Closed reason of every L1 sub-case and row verdict (``metrics.verdict_reason``)."""
+
+    NO_SUBCASES = 'no_subcases'
+    SETUP_FAILED = 'setup_failed'
+    OUTAGE_NOT_PROVEN = 'outage_not_proven'
+    MODE_NOT_PROVEN = 'mode_not_proven'
+    TASK_WINDOW_NOT_PROVEN = 'task_window_not_proven'
+    HELD_END_NOT_OBSERVED = 'held_end_not_observed'
+    OUTAGE_LENGTH_OUT_OF_BOUNDS = 'outage_length_out_of_bounds'
+    OUTAGE_EXCEEDS_PROFILE_TOLERANCE = 'outage_exceeds_profile_tolerance'
+    WORKER_KILLED_EXTERNALLY = 'worker_killed_externally'
+    OUTAGE_REACHES_PROFILE_FAIL_CLOSED_WINDOW = 'outage_reaches_profile_fail_closed_window'
+    PRODUCT_DEFECT = 'product_defect'
+    SUBCASE_PASSED = 'subcase_passed'
+    ALL_SUBCASES_PASSED = 'all_subcases_passed'
+
+
+# The INCONCLUSIVE reasons of a sub-case whose outage the profile cannot hold.
+# A row INCONCLUSIVE names an operational reason of a sibling sub-case before these.
+L1_PROFILE_LIMIT_REASONS: Final[frozenset[L1VerdictReason]] = frozenset(
+    {
+        L1VerdictReason.OUTAGE_EXCEEDS_PROFILE_TOLERANCE,
+        L1VerdictReason.OUTAGE_REACHES_PROFILE_FAIL_CLOSED_WINDOW,
+    },
+)
+
+
+@dataclass(frozen=True, slots=True)
+class L1SubcaseDecision:
+    """The verdict, its reason, and the proof fragment of one L1 sub-case."""
+
+    verdict: Verdict
+    reason: L1VerdictReason
+    proof: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class L1FaultWindowProven:
+    """Every observable that places the fault in the sub-case window was proven."""
+
+
 @dataclass(frozen=True, slots=True)
 class L1SubcaseObservation:
     case_id: str
@@ -289,71 +331,70 @@ def _l1_subcase_proof_label(case: L1SubcaseObservation) -> str:
     )
 
 
-def _evaluate_l01_subcase(
+def _l01_fault_window(
     case: L1SubcaseObservation,
     *,
-    is_default_bounds: bool,
-    fail_closed_window_s: float,
     outage_tolerance_s: float | None,
-) -> tuple[Verdict, str | None]:
-    """Evaluate one L1 sub-case independently: SETUP_FAILED, INCONCLUSIVE before RED, then GREEN/RED."""
-    if case.setup_failed:
-        return Verdict.SETUP_FAILED, None
-
+) -> L1FaultWindowProven | L1VerdictReason:
+    """The first unproven observable of the sub-case window, in the order the row checks them. Pure."""
     outage_proven = (
         case.outage_proven_initial
         and case.outage_proven_after_returning
         and case.outage_proven_before_restore
     )
-    if not outage_proven:
-        return Verdict.INCONCLUSIVE, None
-    if case.fault_mode is L1FaultMode.REFUSE and (
-        not case.pre_outage_backends_connected
-        or not case.refuse_backends_dropped_to_zero
-        or not case.refuse_backends_zero_before_restore
-    ):
-        return Verdict.INCONCLUSIVE, None
-    if case.fault_mode is L1FaultMode.BLACKHOLE and (
-        not case.pre_outage_backends_connected
-        or not case.blackhole_backends_present_before_restore
-    ):
-        return Verdict.INCONCLUSIVE, None
-    if case.fault_mode is L1FaultMode.PAUSE and (
-        case.pause_probe_initial is not PostgresProbeResult.NO_ANSWER_WITHIN_TIMEOUT
-        or case.pause_probe_before_unpause is not PostgresProbeResult.NO_ANSWER_WITHIN_TIMEOUT
-    ):
-        return Verdict.INCONCLUSIVE, None
+    match case.fault_mode:
+        case L1FaultMode.REFUSE:
+            mechanism_proven = (
+                case.pre_outage_backends_connected
+                and case.refuse_backends_dropped_to_zero
+                and case.refuse_backends_zero_before_restore
+            )
+        case L1FaultMode.BLACKHOLE:
+            mechanism_proven = (
+                case.pre_outage_backends_connected
+                and case.blackhole_backends_present_before_restore
+            )
+        case L1FaultMode.PAUSE:
+            mechanism_proven = (
+                case.pause_probe_initial is PostgresProbeResult.NO_ANSWER_WITHIN_TIMEOUT
+                and case.pause_probe_before_unpause is PostgresProbeResult.NO_ANSWER_WITHIN_TIMEOUT
+            )
+        case _ as unreachable:
+            assert_never(unreachable)
+    if not outage_proven or not mechanism_proven:
+        return L1VerdictReason.OUTAGE_NOT_PROVEN
     if not case.mode_proven or not case.marker_ids_match_sent:
-        return Verdict.INCONCLUSIVE, None
+        return L1VerdictReason.MODE_NOT_PROVEN
     if not case.started_before_fault_proven or not case.terminal_epoch_proven:
-        return Verdict.INCONCLUSIVE, None
+        return L1VerdictReason.TASK_WINDOW_NOT_PROVEN
     if not case.metrics_scraped or case.held_ends_max_during_outage < 1:
-        return Verdict.INCONCLUSIVE, None
+        return L1VerdictReason.HELD_END_NOT_OBSERVED
+    effective = case.effective_outage_after_last_return_s
     if (
-        case.effective_outage_after_last_return_s is None
-        or case.effective_outage_after_last_return_s
-        < (case.outage_s - case.outage_tolerance_s)
-        or case.effective_outage_after_last_return_s
-        > (case.outage_s + case.outage_overflow_tolerance_s)
+        effective is None
+        or effective < (case.outage_s - case.outage_tolerance_s)
+        or effective > (case.outage_s + case.outage_overflow_tolerance_s)
     ):
-        return Verdict.INCONCLUSIVE, None
+        return L1VerdictReason.OUTAGE_LENGTH_OUT_OF_BOUNDS
     if (
         outage_tolerance_s is not None
-        and (case.effective_outage_after_last_return_s + case.declared_tolerance_margin_s)
-        > outage_tolerance_s
+        and (effective + case.declared_tolerance_margin_s) > outage_tolerance_s
     ):
-        return Verdict.INCONCLUSIVE, None
+        return L1VerdictReason.OUTAGE_EXCEEDS_PROFILE_TOLERANCE
     if case.batch_size > 1 and case.returning_spread_ms > case.max_returning_spread_ms:
-        return Verdict.INCONCLUSIVE, None
+        return L1VerdictReason.TASK_WINDOW_NOT_PROVEN
     # Any task whose PostgreSQL completed_at preceded restore missed the outage window.
     # A task reaching FAILED during the outage is not a missed window and is evaluated below.
     if case.completed_during_outage:
-        return Verdict.INCONCLUSIVE, None
-    # External SIGKILL (137, e.g. OOM or harness kill) is not a product fail-closed/crash -> INCONCLUSIVE.
+        return L1VerdictReason.TASK_WINDOW_NOT_PROVEN
+    # External SIGKILL (137, e.g. OOM or harness kill) is not a product fail-closed/crash.
     if not case.worker_running_after and case.worker_exit_code == SIGKILL_EXIT_CODE:
-        return Verdict.INCONCLUSIVE, None
+        return L1VerdictReason.WORKER_KILLED_EXTERNALLY
+    return L1FaultWindowProven()
 
-    frag = _l1_subcase_proof_label(case)
+
+def _l01_subcase_succeeded(case: L1SubcaseObservation) -> bool:
+    """Every task completed once with its expected result, flushed in bound, worker alive. Pure."""
     attempts_ok = (
         (case.attempts_total is None or case.attempts_total == case.batch_size)
         and (
@@ -373,7 +414,7 @@ def _evaluate_l01_subcase(
         and case.max_db_flush_after_restore_s <= case.db_flush_upper_bound_s
     )
     worker_ok = case.worker_running_after and case.worker_restart_count == 0
-    succeeded = (
+    return (
         case.never_terminal_count == 0
         and case.status == 'COMPLETED'
         and case.completed_count == case.batch_size
@@ -382,8 +423,27 @@ def _evaluate_l01_subcase(
         and flush_ok
         and worker_ok
     )
-    if succeeded:
-        return Verdict.GREEN, frag
+
+
+def _evaluate_l01_subcase(
+    case: L1SubcaseObservation,
+    *,
+    is_default_bounds: bool,
+    fail_closed_window_s: float,
+    outage_tolerance_s: float | None,
+) -> L1SubcaseDecision:
+    """Evaluate one L1 sub-case independently: SETUP_FAILED, INCONCLUSIVE before RED, then GREEN/RED."""
+    if case.setup_failed:
+        return L1SubcaseDecision(Verdict.SETUP_FAILED, L1VerdictReason.SETUP_FAILED, None)
+    match _l01_fault_window(case, outage_tolerance_s=outage_tolerance_s):
+        case L1VerdictReason() as unproven:
+            return L1SubcaseDecision(Verdict.INCONCLUSIVE, unproven, None)
+        case L1FaultWindowProven():
+            pass
+
+    frag = _l1_subcase_proof_label(case)
+    if _l01_subcase_succeeded(case):
+        return L1SubcaseDecision(Verdict.GREEN, L1VerdictReason.SUBCASE_PASSED, frag)
 
     effective_window = (
         min(fail_closed_window_s, outage_tolerance_s)
@@ -391,8 +451,20 @@ def _evaluate_l01_subcase(
         else fail_closed_window_s
     )
     if is_default_bounds or case.outage_s < effective_window:
-        return Verdict.RED, frag
-    return Verdict.INCONCLUSIVE, frag
+        return L1SubcaseDecision(Verdict.RED, L1VerdictReason.PRODUCT_DEFECT, frag)
+    return L1SubcaseDecision(
+        Verdict.INCONCLUSIVE,
+        L1VerdictReason.OUTAGE_REACHES_PROFILE_FAIL_CLOSED_WINDOW,
+        frag,
+    )
+
+
+def _l01_inconclusive_reason(decisions: Sequence[L1SubcaseDecision]) -> L1VerdictReason:
+    """The reason of an INCONCLUSIVE row: the first operational reason of an
+    INCONCLUSIVE sub-case, else the first profile-limit reason. Pure."""
+    reasons = [d.reason for d in decisions if d.verdict is Verdict.INCONCLUSIVE]
+    operational = [r for r in reasons if r not in L1_PROFILE_LIMIT_REASONS]
+    return (operational or reasons)[0]
 
 
 def decide_l01_verdict(obs: L1Observation) -> VerdictDecision:
@@ -400,32 +472,41 @@ def decide_l01_verdict(obs: L1Observation) -> VerdictDecision:
 
     Evaluates each sub-case independently so a proven RED in one sub-case is never
     hidden by INCONCLUSIVE or SETUP_FAILED in a sibling sub-case. Cleanup errors are
-    reported beside the verdict rather than replacing it.
+    reported beside the verdict rather than replacing it. An INCONCLUSIVE row names
+    an operational sub-case reason before a profile-limit one (``L1_PROFILE_LIMIT_REASONS``).
     """
     if not obs.cases:
-        return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
+        return VerdictDecision(verdict=Verdict.NOT_EXERCISED, reason=L1VerdictReason.NO_SUBCASES.value)
 
-    verdicts: list[Verdict] = []
-    proof_parts: list[str] = []
-    for case in obs.cases:
-        v, frag = _evaluate_l01_subcase(
+    decisions = [
+        _evaluate_l01_subcase(
             case,
             is_default_bounds=obs.is_default_bounds,
             fail_closed_window_s=obs.fail_closed_window_s,
             outage_tolerance_s=obs.outage_tolerance_s,
         )
-        verdicts.append(v)
-        if frag is not None:
-            proof_parts.append(frag)
-
+        for case in obs.cases
+    ]
+    proof_parts = [d.proof for d in decisions if d.proof is not None]
     proof = 'outage_verified:' + ','.join(proof_parts) if proof_parts else None
+    verdicts = [d.verdict for d in decisions]
     if Verdict.RED in verdicts:
-        return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+        return VerdictDecision(
+            verdict=Verdict.RED, fault_proof=proof, reason=L1VerdictReason.PRODUCT_DEFECT.value,
+        )
     if Verdict.SETUP_FAILED in verdicts:
-        return VerdictDecision(verdict=Verdict.SETUP_FAILED, fault_proof=proof)
+        return VerdictDecision(
+            verdict=Verdict.SETUP_FAILED, fault_proof=proof, reason=L1VerdictReason.SETUP_FAILED.value,
+        )
     if Verdict.INCONCLUSIVE in verdicts:
-        return VerdictDecision(verdict=Verdict.INCONCLUSIVE, fault_proof=proof)
-    return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof)
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            fault_proof=proof,
+            reason=_l01_inconclusive_reason(decisions).value,
+        )
+    return VerdictDecision(
+        verdict=Verdict.GREEN, fault_proof=proof, reason=L1VerdictReason.ALL_SUBCASES_PASSED.value,
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -2482,6 +2563,52 @@ def decide_l44_net_cut_verdict(obs: L44Observation) -> VerdictDecision:
     return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof)
 
 
+class L44SilentPeerVerdictReason(str, Enum):
+    """Closed reason of every ``L44-silent-peer`` verdict (``metrics.verdict_reason``)."""
+
+    NO_SUBCASES = 'no_subcases'
+    SETUP_FAILED = 'setup_failed'
+    SUBCASES_NOT_PAIRED = 'subcases_not_paired'
+    FAULT_NOT_PROVEN = 'fault_not_proven'
+    LOCK_RELEASED_WITHOUT_KEEPALIVE = 'lock_released_without_keepalive'
+    LOCK_NOT_RELEASED_WITH_KEEPALIVE = 'lock_not_released_with_keepalive'
+    PRODUCT_DEFECT = 'product_defect'
+    PROFILE_CANNOT_COMPARE_KEEPALIVE_RECOVERY = 'profile_cannot_compare_keepalive_recovery'
+    RECOVERY_IN_DOCUMENTED_SLACK = 'recovery_in_documented_slack'
+    ALL_SUBCASES_PASSED = 'all_subcases_passed'
+
+
+@dataclass(frozen=True, slots=True)
+class L44SilentPeerFaultProven:
+    """The paired sub-cases and their faults and lock observations were proven."""
+
+
+def _l44_silent_peer_fault(obs: L44Observation) -> L44SilentPeerFaultProven | L44SilentPeerVerdictReason:
+    """The first unproven fact of the paired sub-cases. Pure."""
+    off_cases = [sub for sub in obs.subcases if not sub.server_keepalive_enabled]
+    on_cases = [sub for sub in obs.subcases if sub.server_keepalive_enabled]
+    if len(off_cases) != 1 or len(on_cases) != 1:
+        return L44SilentPeerVerdictReason.SUBCASES_NOT_PAIRED
+    for sub in obs.subcases:
+        if not (
+            sub.network_disconnected_proven
+            and sub.server_keepalive_config_proven
+            and sub.client_tcp_config_proven
+            and sub.advisory_lock_held_before_cut
+            and sub.reaper_running_after_fault
+        ):
+            return L44SilentPeerVerdictReason.FAULT_NOT_PROVEN
+        if not sub.server_keepalive_enabled and sub.server_lock_released_before_recovery:
+            return L44SilentPeerVerdictReason.LOCK_RELEASED_WITHOUT_KEEPALIVE
+        if sub.server_keepalive_enabled and (
+            not sub.server_lock_released_before_recovery
+            or sub.server_lock_release_s is None
+            or sub.server_lock_release_s > sub.server_lock_release_bound_s
+        ):
+            return L44SilentPeerVerdictReason.LOCK_NOT_RELEASED_WITH_KEEPALIVE
+    return L44SilentPeerFaultProven()
+
+
 def decide_l44_silent_peer_verdict(obs: L44Observation) -> VerdictDecision:
     """Decide ``L44-silent-peer`` (``crash-detected/silent-peer``). Pure.
 
@@ -2496,33 +2623,21 @@ def decide_l44_silent_peer_verdict(obs: L44Observation) -> VerdictDecision:
     clause).
     """
     if not obs.subcases:
-        return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
+        return VerdictDecision(
+            verdict=Verdict.NOT_EXERCISED, reason=L44SilentPeerVerdictReason.NO_SUBCASES.value,
+        )
     if any(sub.setup_failed for sub in obs.subcases):
-        return VerdictDecision(verdict=Verdict.SETUP_FAILED)
+        return VerdictDecision(
+            verdict=Verdict.SETUP_FAILED, reason=L44SilentPeerVerdictReason.SETUP_FAILED.value,
+        )
+    match _l44_silent_peer_fault(obs):
+        case L44SilentPeerVerdictReason() as unproven:
+            return VerdictDecision(verdict=Verdict.INCONCLUSIVE, reason=unproven.value)
+        case L44SilentPeerFaultProven():
+            pass
 
     off_cases = [sub for sub in obs.subcases if not sub.server_keepalive_enabled]
     on_cases = [sub for sub in obs.subcases if sub.server_keepalive_enabled]
-    if len(off_cases) != 1 or len(on_cases) != 1:
-        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
-
-    for sub in obs.subcases:
-        if not (
-            sub.network_disconnected_proven
-            and sub.server_keepalive_config_proven
-            and sub.client_tcp_config_proven
-            and sub.advisory_lock_held_before_cut
-            and sub.reaper_running_after_fault
-        ):
-            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
-        if not sub.server_keepalive_enabled and sub.server_lock_released_before_recovery:
-            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
-        if sub.server_keepalive_enabled and (
-            not sub.server_lock_released_before_recovery
-            or sub.server_lock_release_s is None
-            or sub.server_lock_release_s > sub.server_lock_release_bound_s
-        ):
-            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
-
     proof = ';'.join(_l44_subcase_proof_label(sub) for sub in obs.subcases)
     used_slack = False
 
@@ -2534,12 +2649,12 @@ def decide_l44_silent_peer_verdict(obs: L44Observation) -> VerdictDecision:
             and sub.attempt1_end_record in L44_ACCEPTED_ATTEMPT1_RECORDS
             and sub.time_to_recovery_s is not None
         ):
-            return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+            return _l44_silent_peer_red(proof)
         t_rec = sub.time_to_recovery_s
         slack_lo = max(0.0, sub.doc_recovery_lower_bound_s - sub.recovery_slack_lower_s)
         slack_hi = sub.doc_recovery_upper_bound_s + sub.recovery_slack_upper_s
         if not (slack_lo <= t_rec <= slack_hi):
-            return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+            return _l44_silent_peer_red(proof)
         if not (sub.doc_recovery_lower_bound_s <= t_rec <= sub.doc_recovery_upper_bound_s):
             used_slack = True
 
@@ -2548,12 +2663,16 @@ def decide_l44_silent_peer_verdict(obs: L44Observation) -> VerdictDecision:
     if not obs.expect_keepalive_on_faster_recovery:
         # Profile cannot exercise the ON-faster-than-OFF recovery clause because
         # owner_gone_span_s + server_lock_release_bound_s exceeds running_stale_s -> INCONCLUSIVE.
-        return VerdictDecision(verdict=Verdict.INCONCLUSIVE, fault_proof=proof)
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            fault_proof=proof,
+            reason=L44SilentPeerVerdictReason.PROFILE_CANNOT_COMPARE_KEEPALIVE_RECOVERY.value,
+        )
 
     assert keepalive_on.time_to_recovery_s is not None
     assert keepalive_off.time_to_recovery_s is not None
     if keepalive_on.time_to_recovery_s >= keepalive_off.time_to_recovery_s:
-        return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+        return _l44_silent_peer_red(proof)
 
     if used_slack:
         return VerdictDecision(
@@ -2561,8 +2680,19 @@ def decide_l44_silent_peer_verdict(obs: L44Observation) -> VerdictDecision:
             fault_proof=proof,
             doc_limit_ref=L44_DOC_LIMIT_REF,
             all_doc_limit_refs=(L44_DOC_LIMIT_REF,),
+            reason=L44SilentPeerVerdictReason.RECOVERY_IN_DOCUMENTED_SLACK.value,
         )
-    return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof)
+    return VerdictDecision(
+        verdict=Verdict.GREEN,
+        fault_proof=proof,
+        reason=L44SilentPeerVerdictReason.ALL_SUBCASES_PASSED.value,
+    )
+
+
+def _l44_silent_peer_red(proof: str) -> VerdictDecision:
+    return VerdictDecision(
+        verdict=Verdict.RED, fault_proof=proof, reason=L44SilentPeerVerdictReason.PRODUCT_DEFECT.value,
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -3236,6 +3366,35 @@ def analyze_cancelled_beat_waiters(
     )
 
 
+class L22VerdictReason(str, Enum):
+    """Closed reason of every L22 sub-case and row verdict (``metrics.verdict_reason``)."""
+
+    SETUP_FAILED = 'setup_failed'
+    POST_FAULT_HARNESS_ERROR = 'post_fault_harness_error'
+    FAULT_NOT_PROVEN = 'fault_not_proven'
+    FAULT_WINDOW_OUT_OF_BOUNDS = 'fault_window_out_of_bounds'
+    WORKER_KILLED_EXTERNALLY = 'worker_killed_externally'
+    REAPER_NOT_RUNNING = 'reaper_not_running'
+    PRODUCT_DEFECT = 'product_defect'
+    PROFILE_CANNOT_SEPARATE_TOLERANCE_FROM_OVERHEAD = 'profile_cannot_separate_tolerance_from_overhead'
+    SUBCASE_PASSED = 'subcase_passed'
+    ALL_SUBCASES_PASSED = 'all_subcases_passed'
+
+
+@dataclass(frozen=True, slots=True)
+class L22SubcaseDecision:
+    """The verdict, its reason, and the proof fragment of one L22 sub-case."""
+
+    verdict: Verdict
+    reason: L22VerdictReason
+    proof: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class L22FaultWindowProven:
+    """The fault of the sub-case was proven inside its window and declared bounds."""
+
+
 @dataclass(frozen=True, slots=True)
 class L22LockSubcaseObservation:
     """Observed facts for L22 ``db.lock`` sub-case (ACCESS EXCLUSIVE < tolerance)."""
@@ -3323,7 +3482,59 @@ class L22Observation:
     pause_post_fault_error: str | None = None
 
 
-def evaluate_l22_lock_subcase(obs: L22LockSubcaseObservation) -> tuple[Verdict, str | None]:
+def _l22_window(
+    *,
+    fault_proven: bool,
+    actual_s: float,
+    target_s: float,
+    duration_tolerance_s: float,
+    overflow_max_s: float,
+    declared_tolerance_margin_s: float,
+    outage_tolerance_s: float,
+    regain_bound_margin_s: float,
+    regain_bound_s: float,
+    worker_running_throughout: bool,
+    worker_exit_code: int | None,
+    reaper_running_after: bool,
+    reaper_restart_count: int,
+) -> L22FaultWindowProven | L22VerdictReason:
+    """The first unproven fact of an L22 sub-case window. Pure."""
+    if not fault_proven:
+        return L22VerdictReason.FAULT_NOT_PROVEN
+    if (
+        actual_s < (target_s - duration_tolerance_s)
+        or actual_s > (target_s + overflow_max_s)
+        or (actual_s + declared_tolerance_margin_s) > outage_tolerance_s
+        or (actual_s + regain_bound_margin_s) > regain_bound_s
+    ):
+        return L22VerdictReason.FAULT_WINDOW_OUT_OF_BOUNDS
+    if not worker_running_throughout and worker_exit_code == SIGKILL_EXIT_CODE:
+        return L22VerdictReason.WORKER_KILLED_EXTERNALLY
+    if not reaper_running_after or reaper_restart_count != 0:
+        return L22VerdictReason.REAPER_NOT_RUNNING
+    return L22FaultWindowProven()
+
+
+def _l22_after_window(
+    *,
+    ok: bool,
+    actual_s: float,
+    no_tolerance_regain_bound_s: float,
+    frag: str,
+) -> L22SubcaseDecision:
+    """RED on a failed claim, INCONCLUSIVE when the fault is not past ``O``, else GREEN. Pure."""
+    if not ok:
+        return L22SubcaseDecision(Verdict.RED, L22VerdictReason.PRODUCT_DEFECT, frag)
+    if actual_s <= no_tolerance_regain_bound_s:
+        return L22SubcaseDecision(
+            Verdict.INCONCLUSIVE,
+            L22VerdictReason.PROFILE_CANNOT_SEPARATE_TOLERANCE_FROM_OVERHEAD,
+            None,
+        )
+    return L22SubcaseDecision(Verdict.GREEN, L22VerdictReason.SUBCASE_PASSED, frag)
+
+
+def evaluate_l22_lock_subcase(obs: L22LockSubcaseObservation) -> L22SubcaseDecision:
     """Evaluate L22 ``db.lock`` sub-case independently: SETUP_FAILED, INCONCLUSIVE before RED, then RED or separation-gated GREEN. Pure.
 
     A passing run requires ``O < actual_lock_s < T (< RB)`` to separate tolerance ride-through
@@ -3332,23 +3543,34 @@ def evaluate_l22_lock_subcase(obs: L22LockSubcaseObservation) -> tuple[Verdict, 
     return ``INCONCLUSIVE`` rather than claiming ``GREEN``.
     """
     if obs.setup_failed:
-        return Verdict.SETUP_FAILED, None
+        return L22SubcaseDecision(Verdict.SETUP_FAILED, L22VerdictReason.SETUP_FAILED, None)
 
-    if (
-        not obs.lock_granted_proven
-        or not obs.worker_blocked_on_lock
-        or not obs.mode_proven
-        or obs.pre_fault_beats_count < obs.min_pre_fault_beats
-        or obs.beats_during_lock_count != 0
-        or obs.actual_lock_s < (obs.lock_target_s - obs.lock_duration_tolerance_s)
-        or obs.actual_lock_s > (obs.lock_target_s + obs.lock_overflow_max_s)
-        or (obs.actual_lock_s + obs.declared_tolerance_margin_s) > obs.outage_tolerance_s
-        or (obs.actual_lock_s + obs.regain_bound_margin_s) > obs.regain_bound_s
-        or (not obs.worker_running_throughout and obs.worker_exit_code == SIGKILL_EXIT_CODE)
-        or not obs.reaper_running_after
-        or obs.reaper_restart_count != 0
-    ):
-        return Verdict.INCONCLUSIVE, None
+    window = _l22_window(
+        fault_proven=(
+            obs.lock_granted_proven
+            and obs.worker_blocked_on_lock
+            and obs.mode_proven
+            and obs.pre_fault_beats_count >= obs.min_pre_fault_beats
+            and obs.beats_during_lock_count == 0
+        ),
+        actual_s=obs.actual_lock_s,
+        target_s=obs.lock_target_s,
+        duration_tolerance_s=obs.lock_duration_tolerance_s,
+        overflow_max_s=obs.lock_overflow_max_s,
+        declared_tolerance_margin_s=obs.declared_tolerance_margin_s,
+        outage_tolerance_s=obs.outage_tolerance_s,
+        regain_bound_margin_s=obs.regain_bound_margin_s,
+        regain_bound_s=obs.regain_bound_s,
+        worker_running_throughout=obs.worker_running_throughout,
+        worker_exit_code=obs.worker_exit_code,
+        reaper_running_after=obs.reaper_running_after,
+        reaper_restart_count=obs.reaper_restart_count,
+    )
+    match window:
+        case L22VerdictReason() as unproven:
+            return L22SubcaseDecision(Verdict.INCONCLUSIVE, unproven, None)
+        case L22FaultWindowProven():
+            pass
 
     frag = (
         f'db_lock({obs.actual_lock_s}s,O={obs.no_tolerance_regain_bound_s:g}s,'
@@ -3384,35 +3606,47 @@ def evaluate_l22_lock_subcase(obs: L22LockSubcaseObservation) -> tuple[Verdict, 
         and obs.task_result_matched
         and obs.task_attempts == 1
     )
-    if not ok:
-        return Verdict.RED, frag
-    if obs.actual_lock_s <= obs.no_tolerance_regain_bound_s:
-        return Verdict.INCONCLUSIVE, None
-    return Verdict.GREEN, frag
+    return _l22_after_window(
+        ok=ok,
+        actual_s=obs.actual_lock_s,
+        no_tolerance_regain_bound_s=obs.no_tolerance_regain_bound_s,
+        frag=frag,
+    )
 
 
-def evaluate_l22_pause_subcase(obs: L22PauseSubcaseObservation) -> tuple[Verdict, str | None]:
+def evaluate_l22_pause_subcase(obs: L22PauseSubcaseObservation) -> L22SubcaseDecision:
     """Evaluate L22 ``db.pause`` sub-case independently: SETUP_FAILED, INCONCLUSIVE before RED, then RED or separation-gated GREEN. Pure."""
     if obs.setup_failed:
-        return Verdict.SETUP_FAILED, None
+        return L22SubcaseDecision(Verdict.SETUP_FAILED, L22VerdictReason.SETUP_FAILED, None)
 
-    if (
-        not obs.paused_initial
-        or not obs.paused_before_unpause
-        or obs.probe_initial is not PostgresProbeResult.NO_ANSWER_WITHIN_TIMEOUT
-        or obs.probe_before_unpause is not PostgresProbeResult.NO_ANSWER_WITHIN_TIMEOUT
-        or not obs.mode_proven
-        or obs.pre_fault_beats_count < obs.min_pre_fault_beats
-        or obs.beats_during_pause_count != 0
-        or obs.actual_pause_s < (obs.pause_target_s - obs.pause_duration_tolerance_s)
-        or obs.actual_pause_s > (obs.pause_target_s + obs.pause_overflow_max_s)
-        or (obs.actual_pause_s + obs.declared_tolerance_margin_s) > obs.outage_tolerance_s
-        or (obs.actual_pause_s + obs.regain_bound_margin_s) > obs.regain_bound_s
-        or (not obs.worker_running_throughout and obs.worker_exit_code == SIGKILL_EXIT_CODE)
-        or not obs.reaper_running_after
-        or obs.reaper_restart_count != 0
-    ):
-        return Verdict.INCONCLUSIVE, None
+    window = _l22_window(
+        fault_proven=(
+            obs.paused_initial
+            and obs.paused_before_unpause
+            and obs.probe_initial is PostgresProbeResult.NO_ANSWER_WITHIN_TIMEOUT
+            and obs.probe_before_unpause is PostgresProbeResult.NO_ANSWER_WITHIN_TIMEOUT
+            and obs.mode_proven
+            and obs.pre_fault_beats_count >= obs.min_pre_fault_beats
+            and obs.beats_during_pause_count == 0
+        ),
+        actual_s=obs.actual_pause_s,
+        target_s=obs.pause_target_s,
+        duration_tolerance_s=obs.pause_duration_tolerance_s,
+        overflow_max_s=obs.pause_overflow_max_s,
+        declared_tolerance_margin_s=obs.declared_tolerance_margin_s,
+        outage_tolerance_s=obs.outage_tolerance_s,
+        regain_bound_margin_s=obs.regain_bound_margin_s,
+        regain_bound_s=obs.regain_bound_s,
+        worker_running_throughout=obs.worker_running_throughout,
+        worker_exit_code=obs.worker_exit_code,
+        reaper_running_after=obs.reaper_running_after,
+        reaper_restart_count=obs.reaper_restart_count,
+    )
+    match window:
+        case L22VerdictReason() as unproven:
+            return L22SubcaseDecision(Verdict.INCONCLUSIVE, unproven, None)
+        case L22FaultWindowProven():
+            pass
 
     frag = (
         f'db_pause({obs.actual_pause_s}s,O={obs.no_tolerance_regain_bound_s:g}s,'
@@ -3438,11 +3672,21 @@ def evaluate_l22_pause_subcase(obs: L22PauseSubcaseObservation) -> tuple[Verdict
         and obs.task_result_matched
         and obs.task_attempts == 1
     )
-    if not ok:
-        return Verdict.RED, frag
-    if obs.actual_pause_s <= obs.no_tolerance_regain_bound_s:
-        return Verdict.INCONCLUSIVE, None
-    return Verdict.GREEN, frag
+    return _l22_after_window(
+        ok=ok,
+        actual_s=obs.actual_pause_s,
+        no_tolerance_regain_bound_s=obs.no_tolerance_regain_bound_s,
+        frag=frag,
+    )
+
+
+def _l22_missing_subcase(post_fault_error: str | None) -> L22SubcaseDecision:
+    """A sub-case with no observation: INCONCLUSIVE after a post-fault harness error, else SETUP_FAILED. Pure."""
+    if post_fault_error is not None:
+        return L22SubcaseDecision(
+            Verdict.INCONCLUSIVE, L22VerdictReason.POST_FAULT_HARNESS_ERROR, None,
+        )
+    return L22SubcaseDecision(Verdict.SETUP_FAILED, L22VerdictReason.SETUP_FAILED, None)
 
 
 def decide_l22_verdict(obs: L22Observation) -> VerdictDecision:
@@ -3450,7 +3694,8 @@ def decide_l22_verdict(obs: L22Observation) -> VerdictDecision:
 
     Evaluates each sub-case independently so a proven RED in one sub-case is never
     hidden by INCONCLUSIVE or SETUP_FAILED in its sibling. Operational harness errors
-    after fault injection map to INCONCLUSIVE rather than SETUP_FAILED.
+    after fault injection map to INCONCLUSIVE rather than SETUP_FAILED. An INCONCLUSIVE
+    row names an operational sub-case reason before the profile limit.
     """
     if (
         obs.lock_case is None
@@ -3458,41 +3703,45 @@ def decide_l22_verdict(obs: L22Observation) -> VerdictDecision:
         and obs.lock_post_fault_error is None
         and obs.pause_post_fault_error is None
     ):
-        return VerdictDecision(verdict=Verdict.SETUP_FAILED)
+        return VerdictDecision(verdict=Verdict.SETUP_FAILED, reason=L22VerdictReason.SETUP_FAILED.value)
 
-    verdicts: list[Verdict] = []
-    proof_parts: list[str] = []
-
-    if obs.lock_case is None:
-        verdicts.append(
-            Verdict.INCONCLUSIVE if obs.lock_post_fault_error is not None else Verdict.SETUP_FAILED,
-        )
-    else:
-        v, frag = evaluate_l22_lock_subcase(obs.lock_case)
-        verdicts.append(v)
-        if frag is not None:
-            proof_parts.append(frag)
-
-    if obs.pause_case is None:
-        verdicts.append(
-            Verdict.INCONCLUSIVE
-            if obs.pause_post_fault_error is not None
-            else Verdict.SETUP_FAILED,
-        )
-    else:
-        v, frag = evaluate_l22_pause_subcase(obs.pause_case)
-        verdicts.append(v)
-        if frag is not None:
-            proof_parts.append(frag)
-
+    decisions = [
+        (
+            _l22_missing_subcase(obs.lock_post_fault_error)
+            if obs.lock_case is None
+            else evaluate_l22_lock_subcase(obs.lock_case)
+        ),
+        (
+            _l22_missing_subcase(obs.pause_post_fault_error)
+            if obs.pause_case is None
+            else evaluate_l22_pause_subcase(obs.pause_case)
+        ),
+    ]
+    proof_parts = [d.proof for d in decisions if d.proof is not None]
     proof = 'below_tolerance:' + ';'.join(proof_parts) if proof_parts else None
+    verdicts = [d.verdict for d in decisions]
     if Verdict.RED in verdicts:
-        return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+        return VerdictDecision(
+            verdict=Verdict.RED, fault_proof=proof, reason=L22VerdictReason.PRODUCT_DEFECT.value,
+        )
     if Verdict.SETUP_FAILED in verdicts:
-        return VerdictDecision(verdict=Verdict.SETUP_FAILED, fault_proof=proof)
+        return VerdictDecision(
+            verdict=Verdict.SETUP_FAILED, fault_proof=proof, reason=L22VerdictReason.SETUP_FAILED.value,
+        )
     if Verdict.INCONCLUSIVE in verdicts:
-        return VerdictDecision(verdict=Verdict.INCONCLUSIVE, fault_proof=proof)
-    return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof)
+        reasons = [d.reason for d in decisions if d.verdict is Verdict.INCONCLUSIVE]
+        operational = [
+            r for r in reasons
+            if r is not L22VerdictReason.PROFILE_CANNOT_SEPARATE_TOLERANCE_FROM_OVERHEAD
+        ]
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            fault_proof=proof,
+            reason=(operational or reasons)[0].value,
+        )
+    return VerdictDecision(
+        verdict=Verdict.GREEN, fault_proof=proof, reason=L22VerdictReason.ALL_SUBCASES_PASSED.value,
+    )
 
 
 # --------------------------------------------------------------------------- #

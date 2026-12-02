@@ -21,7 +21,11 @@ import group_verify
 import pytest
 import yaml
 from group_verify import (
+    AmberAllowed,
+    AmberRefused,
+    AnyProfile,
     CheckResult,
+    DefaultBoundsOnly,
     Err,
     FaultJobExpectation,
     FaultMatrixEntry,
@@ -39,6 +43,7 @@ from group_verify import (
     ReportProfileMismatch,
     ReportRejected,
     RevertCheck,
+    RowJudgePolicy,
     RowOutcome,
     RunScope,
     StepStatus,
@@ -314,24 +319,31 @@ FAST = FaultProfile.FAST
 DEFAULT_BOUNDS = FaultProfile.DEFAULT_BOUNDS
 SHA = 'a' * 40
 
-FAULT_MANIFEST = """
+DOC_LIMIT = 'website/src/content/docs/workers/heartbeats-recovery.md#limits'
+PROFILE_LIMIT = 'outage_exceeds_profile_tolerance'
+
+FAULT_MANIFEST = f"""
 [[entry]]
 id = "L1-refuse"
 client = "python"
 runner = "harness-row"
 requires = ["docker-toxiproxy", "profile=default-bounds"]
+fast_inconclusive_reasons = ["{PROFILE_LIMIT}"]
 
 [[entry]]
 id = "L1-refuse"
 client = "python"
 runner = "harness-row"
 requires = ["profile=default-bounds", "docker-toxiproxy"]
+fast_inconclusive_reasons = ["{PROFILE_LIMIT}"]
 
 [[entry]]
 id = "L1-lock"
 client = "python"
 runner = "harness-row"
 requires = ["docker-toxiproxy"]
+amber_allowed = true
+doc_limit_ref = "{DOC_LIMIT}"
 
 [[entry]]
 id = "L15-python-cold"
@@ -358,6 +370,7 @@ id = "L24-regain"
 client = "python"
 runner = "harness-row"
 requires = ["profile=default-bounds"]
+fast_inconclusive_reasons = ["profile_cannot_separate_tolerance_from_overhead", "fault_window_short"]
 
 [[entry]]
 id = "L25-no-loss"
@@ -444,11 +457,21 @@ def test_fault_plan_resolves_all_tiers_rows_and_workers(tmp_path: Path) -> None:
     assert outage.key == 'fast-tier1-l01-outage'
     assert outage.targets == ('faults/tier1/tests/test_l01_outage.py',)
     assert outage.rows == ('L1-refuse', 'L1-lock')
-    assert outage.default_bounds_rows == ('L1-refuse',)
+    assert outage.row_judges == {
+        'L1-refuse': RowJudgePolicy(DefaultBoundsOnly(frozenset({PROFILE_LIMIT})), AmberRefused()),
+        'L1-lock': RowJudgePolicy(AnyProfile(), AmberAllowed(DOC_LIMIT)),
+    }
     assert (outage.needs_rust, outage.needs_ts) == (False, False)
     assert (by_id['tier1-l15-web'].needs_rust, by_id['tier1-l15-web'].needs_ts) == (True, True)
     assert by_id['tier2-l24-l25-failover'].rows == ('L24-no-loss', 'L24-regain', 'L25-no-loss')
-    assert by_id['tier2-l24-l25-failover'].default_bounds_rows == ('L24-regain',)
+    assert by_id['tier2-l24-l25-failover'].row_judges == {
+        'L24-regain': RowJudgePolicy(
+            DefaultBoundsOnly(
+                frozenset({'profile_cannot_separate_tolerance_from_overhead', 'fault_window_short'})
+            ),
+            AmberRefused(),
+        )
+    }
     assert plan.unlisted_rows == ('L10',)
     assert plan.needs_rust_worker and plan.needs_ts_addon
 
@@ -528,10 +551,52 @@ def test_fault_plan_refuses_entries_of_one_row_that_disagree(tmp_path: Path) -> 
     (repo / 'faults' / 'manifest.toml').write_text(
         FAULT_MANIFEST
         + '[[entry]]\nid = "L1-lock"\nclient = "python"\nrunner = "harness-row"\n'
-        + 'requires = ["profile=default-bounds"]\n',
+        + 'requires = ["profile=default-bounds"]\nfast_inconclusive_reasons = ["x"]\n',
         encoding='utf-8',
     )
     assert 'an earlier entry of the same id' in _plan_error(repo, 'all')
+
+
+@pytest.mark.parametrize(
+    ('lines', 'cause_part'),
+    [
+        ('requires = ["profile=default-bounds"]', 'states no `fast_inconclusive_reasons`'),
+        ('fast_inconclusive_reasons = ["x"]', 'needs `requires` to hold profile=default-bounds'),
+        ('requires = ["profile=default-bounds"]\nfast_inconclusive_reasons = []', '0 fast INCONCLUSIVE reasons'),
+        ('requires = ["profile=default-bounds"]\nfast_inconclusive_reasons = "x"', 'must be a list'),
+        ('requires = ["profile=default-bounds"]\nfast_inconclusive_reasons = ["Not A Code"]', 'are not verdict reason codes'),
+        ('requires = ["profile=default-bounds"]\nfast_inconclusive_reasons = ["x", "x"]', 'listed twice'),
+        ('amber_allowed = true', 'needs `doc_limit_ref`'),
+        ('amber_allowed = true\ndoc_limit_ref = "no-anchor.md"', 'needs `doc_limit_ref`'),
+        (f'doc_limit_ref = "{DOC_LIMIT}"', 'needs `amber_allowed = true`'),
+        (f'amber_allowed = false\ndoc_limit_ref = "{DOC_LIMIT}"', 'needs `amber_allowed = true`'),
+        ('amber_allowed = "yes"', '`amber_allowed` must be a boolean'),
+    ],
+)
+def test_fault_plan_refuses_a_malformed_judge_policy(
+    tmp_path: Path, lines: str, cause_part: str
+) -> None:
+    repo = _make_fault_repo(tmp_path)
+    (repo / 'faults' / 'manifest.toml').write_text(
+        FAULT_MANIFEST
+        + f'[[entry]]\nid = "L10"\nclient = "python"\nrunner = "harness-row"\n{lines}\n',
+        encoding='utf-8',
+    )
+    cause = _plan_error(repo, 'all')
+    assert '(L10)' in cause and cause_part in cause, cause
+
+
+def test_fault_plan_gives_a_row_with_amber_allowed_false_the_undeclared_judge(
+    tmp_path: Path,
+) -> None:
+    repo = _make_fault_repo(tmp_path)
+    (repo / 'faults' / 'manifest.toml').write_text(
+        FAULT_MANIFEST
+        + '[[entry]]\nid = "L10"\nclient = "python"\nrunner = "harness-row"\namber_allowed = false\n',
+        encoding='utf-8',
+    )
+    (entry,) = _plan(repo, 'l10').entries
+    assert entry.row_judges == {}
 
 
 def test_fault_plan_refuses_a_test_file_that_does_not_parse(tmp_path: Path) -> None:
@@ -622,6 +687,13 @@ def test_the_fault_plan_command_writes_a_matrix_that_reads_back(
     assert group_verify.parse_fault_matrix(outputs['matrix']) == Ok(
         _plan(repo, 'l24 or l25', FaultProfileChoice.BOTH).entries
     )
+    out.write_text('', encoding='utf-8')
+    assert group_verify.command_fault_plan(repo, 'l1', FaultProfileChoice.FAST) == 0
+    outputs = dict(line.split('=', 1) for line in out.read_text(encoding='utf-8').splitlines())
+    (written,) = json.loads(outputs['matrix'])['include']
+    assert written['fast_inconclusive_reasons'] == f'L1-refuse={PROFILE_LIMIT}'
+    assert written['amber_limits'] == f'L1-lock={DOC_LIMIT}'
+    assert group_verify.parse_fault_matrix(outputs['matrix']) == Ok(_plan(repo, 'l1').entries)
 
 
 @pytest.mark.parametrize(
@@ -629,7 +701,28 @@ def test_the_fault_plan_command_writes_a_matrix_that_reads_back(
     [
         (('"profile": "fast"', '"profile": "slow"'), "'slow' is not a valid FaultProfile"),
         (('"rows": "L1-lock"', '"rows": ""'), '`rows` is empty'),
-        (('"default_bounds_rows": ""', '"default_bounds_rows": "L7"'), 'outside `rows`'),
+        (
+            ('"fast_inconclusive_reasons": ""', '"fast_inconclusive_reasons": "L7=x"'),
+            'not <row>=<value> of a row in `rows`',
+        ),
+        (
+            ('"fast_inconclusive_reasons": ""', '"fast_inconclusive_reasons": "L1-lock"'),
+            'not <row>=<value> of a row in `rows`',
+        ),
+        (
+            ('"fast_inconclusive_reasons": ""', '"fast_inconclusive_reasons": "L1-lock=Bad"'),
+            'is not a valid value',
+        ),
+        (
+            ('"fast_inconclusive_reasons": ""', '"fast_inconclusive_reasons": "L1-lock=x L1-lock=x"'),
+            'listed twice',
+        ),
+        (('"amber_limits": ""', '"amber_limits": "L1-lock=no-anchor"'), 'is not a valid value'),
+        (
+            ('"amber_limits": ""', f'"amber_limits": "L1-lock={DOC_LIMIT} L1-lock={DOC_LIMIT}"'),
+            'names the row',
+        ),
+        (('"amber_limits": "",', ''), 'wrong type'),
         (('"key": "fast-tier1-x"', '"key": "x"'), 'is not `<profile>-<id>`'),
         (('"needs_ts": false', '"needs_ts": "no"'), 'wrong type'),
     ],
@@ -645,7 +738,8 @@ def test_a_malformed_fault_matrix_is_refused(change: tuple[str, str], cause_part
                     'tier': 'tier1',
                     'targets': 'faults/tier1/tests/test_x.py',
                     'rows': 'L1-lock',
-                    'default_bounds_rows': '',
+                    'fast_inconclusive_reasons': '',
+                    'amber_limits': '',
                     'needs_rust': False,
                     'needs_ts': False,
                 }
@@ -667,6 +761,7 @@ def _row(
     verdict: str,
     *,
     invariants_ok: bool = True,
+    reason: str | None = None,
     **extra: Any,
 ) -> dict[str, Any]:
     record: dict[str, Any] = {
@@ -677,7 +772,8 @@ def _row(
         'invariants_ok': invariants_ok,
         'summary': f'{row} summary',
         'fault_proof': 'toxiproxy_refuse' if verdict in ('GREEN', 'AMBER', 'RED') else None,
-        'doc_limit_ref': 'workers/heartbeats-recovery.md#limits' if verdict == 'AMBER' else None,
+        'doc_limit_ref': DOC_LIMIT if verdict == 'AMBER' else None,
+        'metrics': {'profile': 'fast', 'verdict_reason': reason},
     }
     record.update(extra)
     return record
@@ -687,12 +783,16 @@ def _report(rows: list[dict[str, Any]], profile: str = 'fast', sha: str = SHA) -
     return json.dumps({'profile': profile, 'git_sha': sha, 'rows': rows})
 
 
+DEFAULT_BOUNDS_ROW = RowJudgePolicy(DefaultBoundsOnly(frozenset({PROFILE_LIMIT})), AmberRefused())
+AMBER_ROW = RowJudgePolicy(AnyProfile(), AmberAllowed(DOC_LIMIT))
+
+
 def _expect(
     rows: tuple[str, ...],
     profile: FaultProfile = FAST,
-    default_bounds_rows: frozenset[str] = frozenset(),
+    row_judges: Mapping[str, RowJudgePolicy] | None = None,
 ) -> FaultJobExpectation:
-    return FaultJobExpectation('fast-tier1-x', profile, SHA, rows, default_bounds_rows)
+    return FaultJobExpectation('fast-tier1-x', profile, SHA, rows, row_judges or {})
 
 
 def _judge(expectation: FaultJobExpectation, text: str) -> group_verify.FaultJobJudgement:
@@ -701,35 +801,57 @@ def _judge(expectation: FaultJobExpectation, text: str) -> group_verify.FaultJob
     )
 
 
+UNDECLARED = group_verify.UNDECLARED_ROW_JUDGE
+
+
 @pytest.mark.parametrize(
-    ('verdict', 'invariants_ok', 'profile', 'needs_default_bounds', 'outcome'),
+    ('verdict', 'invariants_ok', 'profile', 'judge', 'extra', 'outcome'),
     [
-        ('GREEN', True, FAST, False, RowOutcome.GREEN),
-        ('AMBER', True, FAST, False, RowOutcome.AMBER),
-        ('INCONCLUSIVE', True, FAST, True, RowOutcome.INCONCLUSIVE_NEEDS_DEFAULT_BOUNDS),
-        ('INCONCLUSIVE', True, FAST, False, RowOutcome.INCONCLUSIVE),
-        ('INCONCLUSIVE', True, DEFAULT_BOUNDS, True, RowOutcome.INCONCLUSIVE),
-        ('RED', True, FAST, False, RowOutcome.RED),
-        ('SETUP_FAILED', False, FAST, False, RowOutcome.SETUP_FAILED),
-        ('NOT_EXERCISED', True, DEFAULT_BOUNDS, True, RowOutcome.NOT_EXERCISED),
-        ('GREEN', False, FAST, False, RowOutcome.INVARIANTS_FAILED),
-        ('INCONCLUSIVE', False, FAST, True, RowOutcome.INVARIANTS_FAILED),
+        ('GREEN', True, FAST, UNDECLARED, {}, RowOutcome.GREEN),
+        ('AMBER', True, FAST, AMBER_ROW, {}, RowOutcome.AMBER),
+        ('AMBER', True, DEFAULT_BOUNDS, AMBER_ROW, {}, RowOutcome.AMBER),
+        ('AMBER', True, FAST, UNDECLARED, {}, RowOutcome.AMBER_NOT_ALLOWED),
+        ('AMBER', True, DEFAULT_BOUNDS, DEFAULT_BOUNDS_ROW, {}, RowOutcome.AMBER_NOT_ALLOWED),
+        (
+            'AMBER', True, FAST, AMBER_ROW,
+            {'doc_limit_ref': 'website/other.md#limits'}, RowOutcome.AMBER_LIMIT_MISMATCH,
+        ),
+        (
+            'INCONCLUSIVE', True, FAST, DEFAULT_BOUNDS_ROW,
+            {'reason': PROFILE_LIMIT}, RowOutcome.INCONCLUSIVE_NEEDS_DEFAULT_BOUNDS,
+        ),
+        (
+            'INCONCLUSIVE', True, FAST, DEFAULT_BOUNDS_ROW,
+            {'reason': 'fault_not_proven'}, RowOutcome.INCONCLUSIVE_UNDECLARED_REASON,
+        ),
+        ('INCONCLUSIVE', True, FAST, DEFAULT_BOUNDS_ROW, {}, RowOutcome.INCONCLUSIVE_UNDECLARED_REASON),
+        ('INCONCLUSIVE', True, FAST, UNDECLARED, {'reason': PROFILE_LIMIT}, RowOutcome.INCONCLUSIVE),
+        (
+            'INCONCLUSIVE', True, DEFAULT_BOUNDS, DEFAULT_BOUNDS_ROW,
+            {'reason': PROFILE_LIMIT}, RowOutcome.INCONCLUSIVE,
+        ),
+        ('RED', True, FAST, UNDECLARED, {}, RowOutcome.RED),
+        ('SETUP_FAILED', False, FAST, UNDECLARED, {}, RowOutcome.SETUP_FAILED),
+        ('NOT_EXERCISED', True, DEFAULT_BOUNDS, DEFAULT_BOUNDS_ROW, {}, RowOutcome.NOT_EXERCISED),
+        ('GREEN', False, FAST, UNDECLARED, {}, RowOutcome.INVARIANTS_FAILED),
+        ('AMBER', False, FAST, AMBER_ROW, {}, RowOutcome.INVARIANTS_FAILED),
+        (
+            'INCONCLUSIVE', False, FAST, DEFAULT_BOUNDS_ROW,
+            {'reason': PROFILE_LIMIT}, RowOutcome.INVARIANTS_FAILED,
+        ),
     ],
 )
 def test_the_judge_gives_one_outcome_per_verdict(
     verdict: str,
     invariants_ok: bool,
     profile: FaultProfile,
-    needs_default_bounds: bool,
+    judge: RowJudgePolicy,
+    extra: dict[str, Any],
     outcome: RowOutcome,
 ) -> None:
-    expectation = _expect(
-        ('L1-refuse',),
-        profile,
-        frozenset({'L1-refuse'}) if needs_default_bounds else frozenset(),
-    )
+    expectation = _expect(('L1-refuse',), profile, {'L1-refuse': judge})
     report = _report(
-        [_row('L1-refuse', verdict, invariants_ok=invariants_ok)], profile=profile.value
+        [_row('L1-refuse', verdict, invariants_ok=invariants_ok, **extra)], profile=profile.value
     )
     judgement = _judge(expectation, report)
     match judgement:
@@ -740,6 +862,50 @@ def test_the_judge_gives_one_outcome_per_verdict(
     assert (group_verify.fault_job_failures(judgement) == []) is group_verify.row_outcome_passes(
         outcome
     )
+
+
+def test_the_judge_names_the_reason_and_the_limit_it_fails() -> None:
+    judgement = _judge(
+        _expect(('L1-refuse', 'L2', 'L45'), FAST, {'L1-refuse': DEFAULT_BOUNDS_ROW}),
+        _report(
+            [
+                _row('L1-refuse', 'INCONCLUSIVE', reason='fault_not_proven'),
+                _row('L2', 'INCONCLUSIVE'),
+                _row('L45', 'AMBER'),
+            ]
+        ),
+    )
+    assert group_verify.fault_job_failures(judgement) == [
+        'L1-refuse: INCONCLUSIVE_UNDECLARED_REASON (verdict reason fault_not_proven)',
+        'L2: INCONCLUSIVE (no verdict reason recorded)',
+        f'L45: AMBER_NOT_ALLOWED (cites {DOC_LIMIT})',
+    ]
+    text = '\n'.join(group_verify.render_fault_judgements([judgement]))
+    assert '| **fail** (INCONCLUSIVE_UNDECLARED_REASON) (verdict reason fault_not_proven) |' in text
+
+
+def test_the_judge_reads_no_reason_from_a_null_verdict_reason() -> None:
+    match group_verify.parse_fault_report(_report([_row('L7', 'INCONCLUSIVE')]), 'report.json'):
+        case Ok(value=parsed):
+            assert parsed.rows[0].reason == group_verify.NoReasonRecorded()
+        case Err(error=error):
+            pytest.fail(f'the report was refused: {error}')
+
+
+def test_the_row_judges_read_back_from_their_wire_text() -> None:
+    rows = ('L1-refuse', 'L1-lock', 'L10')
+    judges = {
+        'L1-refuse': RowJudgePolicy(
+            DefaultBoundsOnly(frozenset({PROFILE_LIMIT, 'fault_window_short'})), AmberAllowed(DOC_LIMIT)
+        ),
+        'L1-lock': AMBER_ROW,
+    }
+    reasons, limits = group_verify.render_row_judges(rows, judges)
+    assert reasons == f'L1-refuse=fault_window_short L1-refuse={PROFILE_LIMIT}'
+    assert limits == f'L1-refuse={DOC_LIMIT} L1-lock={DOC_LIMIT}'
+    assert group_verify.parse_row_judges(rows, reasons, limits) == Ok(judges)
+    no_judges: dict[str, RowJudgePolicy] = {}
+    assert group_verify.parse_row_judges(rows, '', '') == Ok(no_judges)
 
 
 def test_the_judge_fails_an_expected_row_that_the_report_lacks() -> None:
@@ -793,6 +959,12 @@ def test_the_judge_rejects_a_missing_report(tmp_path: Path) -> None:
         (_report([_row('L2', 'AMBER', doc_limit_ref='')]), 'AMBER needs a non-empty `doc_limit_ref`'),
         (_report([_row('L1-lock', 'GREEN', duration_s=float('nan'))]), '`duration_s` must be a finite number'),
         (_report([_row('L1-lock', 'GREEN', calibrated='yes')]), '`calibrated` must be a boolean'),
+        (_report([_row('L1-lock', 'GREEN', metrics=None)]), '`metrics` must be an object'),
+        (
+            _report([_row('L1-lock', 'INCONCLUSIVE', metrics={'verdict_reason': 7})]),
+            '`metrics.verdict_reason` must be a string or null',
+        ),
+        (_report([_row('L1-lock', 'GREEN', doc_limit_ref=3)]), '`doc_limit_ref` must be a string or null'),
     ],
 )
 def test_the_judge_rejects_a_malformed_report(text: str, cause_part: str) -> None:
@@ -809,17 +981,24 @@ def test_the_fault_judge_command_exits_by_the_judgement(
     monkeypatch.delenv('GITHUB_STEP_SUMMARY', raising=False)
     report = tmp_path / 'report.json'
     report.write_text(
-        _report([_row('L1-refuse', 'INCONCLUSIVE'), _row('L1-lock', 'GREEN')]), encoding='utf-8'
+        _report(
+            [_row('L1-refuse', 'INCONCLUSIVE', reason=PROFILE_LIMIT), _row('L1-lock', 'AMBER')]
+        ),
+        encoding='utf-8',
     )
 
-    def judge(default_bounds_rows: str) -> int:
+    def judge(reasons: str, limits: str) -> int:
         return group_verify.command_fault_judge(
-            report, 'fast-tier1-x', FAST, SHA, 'L1-refuse L1-lock', default_bounds_rows
+            report, 'fast-tier1-x', FAST, SHA, 'L1-refuse L1-lock', reasons, limits
         )
 
-    assert judge('L1-refuse') == 0
-    assert judge('') == 1
-    assert judge('L7') == 1
+    declared_limit = f'L1-lock={DOC_LIMIT}'
+    assert judge(f'L1-refuse={PROFILE_LIMIT}', declared_limit) == 0
+    assert judge('L1-refuse=fault_not_proven', declared_limit) == 1
+    assert judge('', declared_limit) == 1
+    assert judge(f'L1-refuse={PROFILE_LIMIT}', '') == 1
+    assert judge(f'L1-refuse={PROFILE_LIMIT}', 'L1-lock=website/other.md#limits') == 1
+    assert judge(f'L7={PROFILE_LIMIT}', declared_limit) == 1
 
 
 # ---------------------------------------------------------------- the summary gate
@@ -832,7 +1011,7 @@ def _entry(profile: FaultProfile, rows: tuple[str, ...]) -> FaultMatrixEntry:
         tier=group_verify.FaultTier.TIER1,
         targets=('faults/tier1/tests/test_l01_outage.py',),
         rows=rows,
-        default_bounds_rows=(),
+        row_judges={},
         needs_rust=False,
         needs_ts=False,
     )
@@ -1201,6 +1380,10 @@ def test_the_fault_jobs_judge_reports_and_upload_them_per_profile() -> None:
     judge = steps['Judge the fault rows']
     assert judge['if'] == '${{ always() }}'
     assert 'group_verify.py fault-judge' in judge['run']
+    assert judge['env']['FAULT_FAST_INCONCLUSIVE_REASONS'] == '${{ matrix.fast_inconclusive_reasons }}'
+    assert judge['env']['FAULT_AMBER_LIMITS'] == '${{ matrix.amber_limits }}'
+    assert '--fast-inconclusive-reasons "$FAULT_FAST_INCONCLUSIVE_REASONS"' in judge['run']
+    assert '--amber-limits "$FAULT_AMBER_LIMITS"' in judge['run']
     upload = steps['Upload the fault report and logs']
     assert upload['with']['name'] == 'group-verify-fault-${{ matrix.key }}'
     workflow_text = WORKFLOW_PATH.read_text(encoding='utf-8')
@@ -1268,7 +1451,7 @@ def test_the_summary_requires_the_release_line_wheels_job_only_for_its_rows() ->
         tier=group_verify.FaultTier.TIER1,
         targets=(group_verify.RELEASE_LINE_FAULT_FILE,),
         rows=('L14',),
-        default_bounds_rows=(),
+        row_judges={},
         needs_rust=False,
         needs_ts=False,
     )

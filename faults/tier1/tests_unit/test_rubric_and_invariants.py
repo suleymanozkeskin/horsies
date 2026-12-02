@@ -9346,3 +9346,313 @@ def test_l06_counter_type_after_container_stop() -> None:
     assert _oom_kill_counter(0, container_stopped=True) == OomKillCounterNotReadAfterStop()
     assert _oom_kill_counter(2, container_stopped=True) == OomKillCounterRead(delta=2)
     assert _oom_kill_counter(0, container_stopped=False) == OomKillCounterRead(delta=0)
+
+
+# --------------------------------------------------------------------------- #
+# Verdict reasons that the fault judge reads (metrics.verdict_reason)
+# --------------------------------------------------------------------------- #
+
+
+def _l1_refuse_failed(outage_s: float) -> L1SubcaseObservation:
+    return _l1_case(
+        f'refuse_{outage_s:g}s',
+        L1FaultMode.REFUSE,
+        TaskExecutionKind.ISOLATED,
+        1,
+        outage_s,
+        completed_count=0,
+        status='FAILED',
+        error_code='WORKER_CRASHED',
+    )
+
+
+@pytest.mark.parametrize(
+    ('observation', 'verdict', 'reason'),
+    [
+        (L1Observation(True, 150.0, ()), Verdict.NOT_EXERCISED, 'no_subcases'),
+        (
+            L1Observation(True, 150.0, (replace(_l1_refuse_failed(5.0), setup_failed=True),)),
+            Verdict.SETUP_FAILED,
+            'setup_failed',
+        ),
+        (
+            L1Observation(True, 150.0, (replace(_l1_refuse_failed(5.0), outage_proven_initial=False),)),
+            Verdict.INCONCLUSIVE,
+            'outage_not_proven',
+        ),
+        (
+            L1Observation(True, 150.0, (replace(_l1_refuse_failed(5.0), refuse_backends_dropped_to_zero=False),)),
+            Verdict.INCONCLUSIVE,
+            'outage_not_proven',
+        ),
+        (
+            L1Observation(True, 150.0, (replace(_l1_refuse_failed(5.0), mode_proven=False),)),
+            Verdict.INCONCLUSIVE,
+            'mode_not_proven',
+        ),
+        (
+            L1Observation(True, 150.0, (replace(_l1_refuse_failed(5.0), started_before_fault_proven=False),)),
+            Verdict.INCONCLUSIVE,
+            'task_window_not_proven',
+        ),
+        (
+            L1Observation(True, 150.0, (replace(_l1_refuse_failed(5.0), metrics_scraped=False),)),
+            Verdict.INCONCLUSIVE,
+            'held_end_not_observed',
+        ),
+        (
+            L1Observation(
+                True, 150.0, (replace(_l1_refuse_failed(5.0), effective_outage_after_last_return_s=None),),
+            ),
+            Verdict.INCONCLUSIVE,
+            'outage_length_out_of_bounds',
+        ),
+        (
+            L1Observation(False, 25.0, (_l1_refuse_failed(30.0),), outage_tolerance_s=8.0),
+            Verdict.INCONCLUSIVE,
+            'outage_exceeds_profile_tolerance',
+        ),
+        (
+            L1Observation(True, 150.0, (replace(_l1_refuse_failed(5.0), completed_during_outage=True),)),
+            Verdict.INCONCLUSIVE,
+            'task_window_not_proven',
+        ),
+        (
+            L1Observation(
+                True,
+                150.0,
+                (replace(_l1_refuse_failed(5.0), worker_running_after=False, worker_exit_code=137),),
+            ),
+            Verdict.INCONCLUSIVE,
+            'worker_killed_externally',
+        ),
+        (
+            L1Observation(False, 4.0, (_l1_refuse_failed(5.0),)),
+            Verdict.INCONCLUSIVE,
+            'outage_reaches_profile_fail_closed_window',
+        ),
+        (L1Observation(True, 150.0, (_l1_refuse_failed(5.0),)), Verdict.RED, 'product_defect'),
+        (
+            L1Observation(
+                True,
+                150.0,
+                (_l1_case('refuse_5s', L1FaultMode.REFUSE, TaskExecutionKind.ISOLATED, 1, 5.0),),
+                outage_tolerance_s=60.0,
+            ),
+            Verdict.GREEN,
+            'all_subcases_passed',
+        ),
+        # An operational reason of one sub-case comes before the profile limit of another.
+        (
+            L1Observation(
+                False,
+                25.0,
+                (_l1_refuse_failed(30.0), replace(_l1_refuse_failed(5.0), mode_proven=False)),
+                outage_tolerance_s=8.0,
+            ),
+            Verdict.INCONCLUSIVE,
+            'mode_not_proven',
+        ),
+    ],
+)
+def test_l01_verdict_reasons(observation: L1Observation, verdict: Verdict, reason: str) -> None:
+    decision = decide_l01_verdict(observation)
+    assert (decision.verdict, decision.reason) == (verdict, reason)
+
+
+def test_l01_refuse_long_outage_is_scaled_per_profile_and_proves_on_fast() -> None:
+    from faults.tier1.app.config import DEFAULT_BOUNDS_TIMING, FAST_TIMING
+    from faults.tier1.tests.test_l01_db_outage_at_finalize import (
+        OLD_RETRY_SPAN_S,
+        OUTAGE_TOLERANCE_MARGIN_S,
+        REFUSE_PAST_OLD_SPAN_OUTAGE_S,
+        l1_refuse_subcases,
+        refuse_long_outage_s,
+    )
+
+    assert refuse_long_outage_s(DEFAULT_BOUNDS_TIMING) == 30.0
+    assert refuse_long_outage_s(FAST_TIMING) == 6.0
+    assert [s.case_id for s in l1_refuse_subcases(DEFAULT_BOUNDS_TIMING)] == [
+        'refuse_2s', 'refuse_5s', 'refuse_30s',
+    ]
+    assert [s.case_id for s in l1_refuse_subcases(FAST_TIMING)] == ['refuse_2s', 'refuse_5s', 'refuse_6s']
+    for timing in (FAST_TIMING, DEFAULT_BOUNDS_TIMING):
+        long_s = refuse_long_outage_s(timing)
+        assert long_s > max(OLD_RETRY_SPAN_S, REFUSE_PAST_OLD_SPAN_OUTAGE_S)
+        assert long_s + OUTAGE_TOLERANCE_MARGIN_S < timing.outage_tolerance_s
+        assert long_s < timing.fail_closed_window_s
+    # The fast long sub-case with its observed poll overshoot is inside the fast tolerance: GREEN.
+    fast_long = replace(
+        _l1_case('refuse_6s', L1FaultMode.REFUSE, TaskExecutionKind.ISOLATED, 1, 6.0),
+        effective_outage_after_last_return_s=6.1,
+    )
+    decision = decide_l01_verdict(
+        L1Observation(
+            False,
+            FAST_TIMING.fail_closed_window_s,
+            (fast_long,),
+            outage_tolerance_s=FAST_TIMING.outage_tolerance_s,
+        ),
+    )
+    assert (decision.verdict, decision.reason) == (Verdict.GREEN, 'all_subcases_passed')
+
+
+@pytest.mark.parametrize(
+    ('lock_patch', 'pause_patch', 'lock_error', 'verdict', 'reason'),
+    [
+        ({}, {}, None, Verdict.GREEN, 'all_subcases_passed'),
+        (None, {}, 'boom', Verdict.INCONCLUSIVE, 'post_fault_harness_error'),
+        (None, {}, None, Verdict.SETUP_FAILED, 'setup_failed'),
+        ({'lock_granted_proven': False}, {}, None, Verdict.INCONCLUSIVE, 'fault_not_proven'),
+        ({'actual_lock_s': 59.5}, {}, None, Verdict.INCONCLUSIVE, 'fault_window_out_of_bounds'),
+        (
+            {'worker_running_throughout': False, 'worker_exit_code': 137},
+            {},
+            None,
+            Verdict.INCONCLUSIVE,
+            'worker_killed_externally',
+        ),
+        ({'reaper_restart_count': 1}, {}, None, Verdict.INCONCLUSIVE, 'reaper_not_running'),
+        ({'task_status': 'FAILED'}, {}, None, Verdict.RED, 'product_defect'),
+        (
+            {'no_tolerance_regain_bound_s': 50.0},
+            {},
+            None,
+            Verdict.INCONCLUSIVE,
+            'profile_cannot_separate_tolerance_from_overhead',
+        ),
+        # An operational reason of one sub-case comes before the profile limit of the other.
+        (
+            {'no_tolerance_regain_bound_s': 50.0},
+            {'paused_initial': False},
+            None,
+            Verdict.INCONCLUSIVE,
+            'fault_not_proven',
+        ),
+    ],
+)
+def test_l22_verdict_reasons(
+    lock_patch: dict[str, Any] | None,
+    pause_patch: dict[str, Any],
+    lock_error: str | None,
+    verdict: Verdict,
+    reason: str,
+) -> None:
+    from faults.tier1.harness.verdicts import L22Observation, decide_l22_verdict
+
+    lock_ok, pause_ok = _sample_l22_base()
+    decision = decide_l22_verdict(
+        L22Observation(
+            lock_case=None if lock_patch is None else replace(lock_ok, **lock_patch),
+            pause_case=replace(pause_ok, **pause_patch),
+            lock_post_fault_error=lock_error,
+        ),
+    )
+    assert (decision.verdict, decision.reason) == (verdict, reason)
+
+
+@pytest.mark.parametrize(
+    ('mutator', 'expect_faster', 'verdict', 'reason'),
+    [
+        (lambda off, on: (), True, Verdict.NOT_EXERCISED, 'no_subcases'),
+        (lambda off, on: (replace(off, setup_failed=True), on), True, Verdict.SETUP_FAILED, 'setup_failed'),
+        (lambda off, on: (off,), True, Verdict.INCONCLUSIVE, 'subcases_not_paired'),
+        (
+            lambda off, on: (replace(off, network_disconnected_proven=False), on),
+            True,
+            Verdict.INCONCLUSIVE,
+            'fault_not_proven',
+        ),
+        (
+            lambda off, on: (replace(off, server_lock_released_before_recovery=True), on),
+            True,
+            Verdict.INCONCLUSIVE,
+            'lock_released_without_keepalive',
+        ),
+        (
+            lambda off, on: (off, replace(on, server_lock_released_before_recovery=False)),
+            True,
+            Verdict.INCONCLUSIVE,
+            'lock_not_released_with_keepalive',
+        ),
+        (lambda off, on: (replace(off, recovered=False), on), True, Verdict.RED, 'product_defect'),
+        (lambda off, on: (off, on), False, Verdict.INCONCLUSIVE, 'profile_cannot_compare_keepalive_recovery'),
+        (
+            lambda off, on: (
+                replace(off, time_to_recovery_s=305.0, doc_recovery_lower_bound_s=270.0, doc_recovery_upper_bound_s=330.0),
+                replace(on, time_to_recovery_s=140.0, doc_recovery_lower_bound_s=110.0, doc_recovery_upper_bound_s=139.0),
+            ),
+            True,
+            Verdict.AMBER,
+            'recovery_in_documented_slack',
+        ),
+        (
+            lambda off, on: (
+                replace(off, time_to_recovery_s=305.0, doc_recovery_lower_bound_s=270.0, doc_recovery_upper_bound_s=330.0),
+                replace(on, time_to_recovery_s=140.0, doc_recovery_lower_bound_s=110.0, doc_recovery_upper_bound_s=191.0),
+            ),
+            True,
+            Verdict.GREEN,
+            'all_subcases_passed',
+        ),
+    ],
+)
+def test_l44_silent_peer_verdict_reasons(
+    mutator: Any, expect_faster: bool, verdict: Verdict, reason: str,
+) -> None:
+    from faults.tier1.harness.verdicts import L44Observation, decide_l44_silent_peer_verdict
+
+    off_ok, on_ok = _make_l44_base_subcases()
+    decision = decide_l44_silent_peer_verdict(
+        L44Observation(subcases=mutator(off_ok, on_ok), expect_keepalive_on_faster_recovery=expect_faster),
+    )
+    assert (decision.verdict, decision.reason) == (verdict, reason)
+
+
+def _manifest_entries() -> list[dict[str, Any]]:
+    import tomllib
+
+    document = tomllib.loads((REPO_ROOT / 'faults' / 'manifest.toml').read_text(encoding='utf-8'))
+    return [e for e in document['entry'] if e['runner'] == 'harness-row']
+
+
+def test_manifest_fast_inconclusive_reasons_are_profile_limits_of_the_tier1_verdicts() -> None:
+    from faults.tier1.harness.release_line_verdicts import L33Exit79Reason
+    from faults.tier1.harness.verdicts import (
+        L1_PROFILE_LIMIT_REASONS,
+        L1VerdictReason,
+        L22VerdictReason,
+        L44SilentPeerVerdictReason,
+    )
+
+    assert L1VerdictReason.OUTAGE_EXCEEDS_PROFILE_TOLERANCE in L1_PROFILE_LIMIT_REASONS
+    expected = {
+        'L1-blackhole': {L1VerdictReason.OUTAGE_EXCEEDS_PROFILE_TOLERANCE.value},
+        'L1-pause': {L1VerdictReason.OUTAGE_EXCEEDS_PROFILE_TOLERANCE.value},
+        'L7': {L7VerdictReason.PROFILE_DOES_NOT_ISOLATE_EXIT_79.value},
+        'L22': {L22VerdictReason.PROFILE_CANNOT_SEPARATE_TOLERANCE_FROM_OVERHEAD.value},
+        'L33-exit-79': {L33Exit79Reason.DRAIN_TIMEOUT_ENDS_DRAIN_BEFORE_REGAIN_BOUND.value},
+        'L44-silent-peer': {L44SilentPeerVerdictReason.PROFILE_CANNOT_COMPARE_KEEPALIVE_RECOVERY.value},
+    }
+    declared: dict[str, set[str]] = {}
+    for entry in _manifest_entries():
+        if 'fast_inconclusive_reasons' in entry and entry['id'] not in ('L24-regain', 'L24-owner-gone'):
+            declared.setdefault(entry['id'], set()).update(entry['fast_inconclusive_reasons'])
+    assert declared == expected
+
+
+def test_manifest_amber_rows_cite_the_l2_limit_and_no_other_row_allows_amber() -> None:
+    amber = {
+        e['id']: e['doc_limit_ref'] for e in _manifest_entries() if e.get('amber_allowed') is True
+    }
+    assert amber == {'L2': L2_DOC_LIMIT_REF, 'L37-rust-L2': L2_DOC_LIMIT_REF, 'L37-ts-L2': L2_DOC_LIMIT_REF}
+    anchors = markdown_heading_anchors(
+        (REPO_ROOT / L2_DOC_LIMIT_REF.split('#', 1)[0]).read_text(encoding='utf-8'),
+    )
+    assert anchors.get(L2_DOC_LIMIT_REF.split('#', 1)[1]) is True
+
+
+def test_l1_refuse_and_l17_prove_on_every_profile() -> None:
+    for entry in _manifest_entries():
+        if entry['id'] in ('L1-refuse', 'L17'):
+            assert 'profile=default-bounds' not in entry['requires'], entry['id']

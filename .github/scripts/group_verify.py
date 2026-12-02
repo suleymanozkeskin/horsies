@@ -18,7 +18,8 @@
         to $GITHUB_OUTPUT. Exit 1 when
         the selector holds no token or a token selects no test.
     group_verify.py fault-judge --report <report.json> --key <key> --profile <profile>
-            --sha <sha> --rows <rows> --default-bounds-rows <rows>
+            --sha <sha> --rows <rows> --fast-inconclusive-reasons <row=reason ...>
+            --amber-limits <row=doc_limit_ref ...>
         Judges the report.json of one fault job (the fault judge, below).
         Exit 0 only when the job passes.
     group_verify.py summary --artifacts <dir> --out <file>
@@ -99,6 +100,17 @@ FAULT_SELECTOR_SPLIT_PATTERN = re.compile(r'(?:,|\s+\bor\b\s+)', re.IGNORECASE)
 # row that can prove its claim only on the default-bounds profile.
 HARNESS_ROW_RUNNER = 'harness-row'
 DEFAULT_BOUNDS_REQUIREMENT = 'profile=default-bounds'
+# faults/manifest.toml keys of the judge policy of a harness row: the verdict
+# reasons of an INCONCLUSIVE on fast that a default-bounds row declares, and
+# the documented limit of a row whose AMBER passes.
+FAST_INCONCLUSIVE_REASONS_KEY = 'fast_inconclusive_reasons'
+AMBER_ALLOWED_KEY = 'amber_allowed'
+DOC_LIMIT_REF_KEY = 'doc_limit_ref'
+MAX_FAST_INCONCLUSIVE_REASONS = 16
+# A verdict reason code: `metrics.verdict_reason` of a report row.
+VERDICT_REASON_PATTERN = re.compile(r'[a-z][a-z0-9_]{0,63}')
+# A documented limit: <path>#<heading anchor> (DOC_LIMIT_REF_RE of faults/tier1/harness/report.py).
+DOC_LIMIT_REF_PATTERN = re.compile(r'[^\s:#]+#[a-z0-9][a-z0-9_-]*')
 ENTRY_KEYS = frozenset(
     {'id', 'file', 'find', 'replace', 'command', 'expect', 'timeout_minutes', 'env'}
 )
@@ -637,12 +649,50 @@ class RowWorker(enum.Enum):
     TYPESCRIPT = 'typescript'
 
 
-class ProvableOn(enum.Enum):
-    """The profiles on which a row can prove its claim. DEFAULT_BOUNDS_ONLY is
-    the manifest requirement `profile=default-bounds`."""
+@dataclass(frozen=True)
+class AnyProfile:
+    """The row proves its claim on every profile: INCONCLUSIVE fails it."""
 
-    ANY_PROFILE = 'any-profile'
-    DEFAULT_BOUNDS_ONLY = 'default-bounds-only'
+
+@dataclass(frozen=True)
+class DefaultBoundsOnly:
+    """The manifest requirement `profile=default-bounds`: the row proves its
+    claim only on default-bounds. On fast, an INCONCLUSIVE whose recorded
+    verdict reason is one of `fast_inconclusive_reasons` passes; any other
+    INCONCLUSIVE fails. Never empty."""
+
+    fast_inconclusive_reasons: frozenset[str]
+
+
+type ProvableOn = AnyProfile | DefaultBoundsOnly
+
+
+@dataclass(frozen=True)
+class AmberRefused:
+    """AMBER fails the row: no documented limit of the row allows it."""
+
+
+@dataclass(frozen=True)
+class AmberAllowed:
+    """AMBER passes the row only when the report cites `doc_limit_ref`."""
+
+    doc_limit_ref: str
+
+
+type AmberPolicy = AmberRefused | AmberAllowed
+
+
+@dataclass(frozen=True)
+class RowJudgePolicy:
+    """How the judge reads the INCONCLUSIVE and AMBER verdicts of one row."""
+
+    provable_on: ProvableOn
+    amber: AmberPolicy
+
+
+# The judge policy of a row whose manifest entries declare no default-bounds
+# requirement and no AMBER limit: INCONCLUSIVE and AMBER fail it.
+UNDECLARED_ROW_JUDGE = RowJudgePolicy(AnyProfile(), AmberRefused())
 
 
 @dataclass(frozen=True)
@@ -650,12 +700,12 @@ class FaultRowPolicy:
     """The facts of one row id that its harness-row manifest entries state."""
 
     worker: RowWorker
-    provable_on: ProvableOn
+    judge: RowJudgePolicy
 
 
 # The policy of a fault_row marker that has no harness-row manifest entry (the
-# rows whose cells moved to the suites): the Python worker, any profile.
-UNLISTED_ROW_POLICY = FaultRowPolicy(RowWorker.PYTHON, ProvableOn.ANY_PROFILE)
+# rows whose cells moved to the suites): the Python worker, the undeclared judge.
+UNLISTED_ROW_POLICY = FaultRowPolicy(RowWorker.PYTHON, UNDECLARED_ROW_JUDGE)
 
 
 @dataclass(frozen=True)
@@ -683,15 +733,16 @@ class FaultMatrixEntry:
     """One job of the `fault` matrix: the selected tests of one file, on one profile.
 
     `rows` are the fault_row markers of the selected tests: the rows that the
-    job's report.json must hold. `default_bounds_rows` is the subset whose
-    manifest entries require `profile=default-bounds`."""
+    job's report.json must hold. `row_judges` holds the judge policy of each
+    row whose manifest entries declare one; every other row of `rows` has
+    UNDECLARED_ROW_JUDGE."""
 
     id: str
     profile: FaultProfile
     tier: FaultTier
     targets: tuple[str, ...]
     rows: tuple[str, ...]
-    default_bounds_rows: tuple[str, ...]
+    row_judges: Mapping[str, RowJudgePolicy]
     needs_rust: bool
     needs_ts: bool
 
@@ -707,6 +758,7 @@ class FaultMatrixEntry:
         return f'{self.profile.value}-{self.id}'
 
     def to_matrix_dict(self) -> dict[str, str | bool]:
+        fast_inconclusive_reasons, amber_limits = render_row_judges(self.rows, self.row_judges)
         return {
             'key': self.key,
             'id': self.id,
@@ -714,7 +766,8 @@ class FaultMatrixEntry:
             'tier': self.tier.value,
             'targets': ' '.join(self.targets),
             'rows': ' '.join(self.rows),
-            'default_bounds_rows': ' '.join(self.default_bounds_rows),
+            'fast_inconclusive_reasons': fast_inconclusive_reasons,
+            'amber_limits': amber_limits,
             'needs_rust': self.needs_rust,
             'needs_ts': self.needs_ts,
             'needs_release_line': self.needs_release_line,
@@ -954,22 +1007,11 @@ def parse_fault_row_policies(
         entry = cast(dict[str, Any], raw_entry)
         if entry.get('runner') != HARNESS_ROW_RUNNER:
             continue
-        row = entry.get('id')
-        client = entry.get('client')
-        raw_requires: Any = entry.get('requires', [])
-        if not isinstance(row, str) or not isinstance(client, str):
-            return Err(f'{subject} entry {position}: `id` and `client` must be strings')
-        if not isinstance(raw_requires, list):
-            return Err(f'{subject} entry {position} ({row}): `requires` must be a list of strings')
-        requires = cast(list[Any], raw_requires)
-        if not all(isinstance(item, str) for item in requires):
-            return Err(f'{subject} entry {position} ({row}): `requires` must be a list of strings')
-        policy = FaultRowPolicy(
-            _row_worker(client),
-            ProvableOn.DEFAULT_BOUNDS_ONLY
-            if DEFAULT_BOUNDS_REQUIREMENT in requires
-            else ProvableOn.ANY_PROFILE,
-        )
+        match _parse_row_policy(entry, f'{subject} entry {position}'):
+            case Err(error=cause):
+                return Err(cause)
+            case Ok(value=(row, policy)):
+                pass
         earlier = policies.get(row)
         if earlier is not None and earlier != policy:
             return Err(
@@ -977,6 +1019,97 @@ def parse_fault_row_policies(
             )
         policies[row] = policy
     return Ok(policies)
+
+
+def _parse_row_policy(
+    entry: Mapping[str, Any], context: str
+) -> Result[tuple[str, FaultRowPolicy], str]:
+    """The row id and policy of one harness-row entry. Pure."""
+    row = entry.get('id')
+    client = entry.get('client')
+    raw_requires: Any = entry.get('requires', [])
+    if not isinstance(row, str) or not isinstance(client, str):
+        return Err(f'{context}: `id` and `client` must be strings')
+    subject = f'{context} ({row})'
+    if not isinstance(raw_requires, list):
+        return Err(f'{subject}: `requires` must be a list of strings')
+    requires = cast(list[Any], raw_requires)
+    if not all(isinstance(item, str) for item in requires):
+        return Err(f'{subject}: `requires` must be a list of strings')
+    match _parse_provable_on(entry, DEFAULT_BOUNDS_REQUIREMENT in requires, subject):
+        case Err(error=cause):
+            return Err(cause)
+        case Ok(value=provable_on):
+            pass
+    match _parse_amber_policy(entry, subject):
+        case Err(error=cause):
+            return Err(cause)
+        case Ok(value=amber):
+            pass
+    return Ok((row, FaultRowPolicy(_row_worker(client), RowJudgePolicy(provable_on, amber))))
+
+
+def _parse_provable_on(
+    entry: Mapping[str, Any], requires_default_bounds: bool, subject: str
+) -> Result[ProvableOn, str]:
+    """`fast_inconclusive_reasons` is required with `profile=default-bounds`
+    and refused without it. Pure."""
+    raw_reasons: Any = entry.get(FAST_INCONCLUSIVE_REASONS_KEY)
+    if raw_reasons is None:
+        if requires_default_bounds:
+            return Err(
+                f'{subject}: requires {DEFAULT_BOUNDS_REQUIREMENT} and states no '
+                f'`{FAST_INCONCLUSIVE_REASONS_KEY}`'
+            )
+        return Ok(AnyProfile())
+    if not requires_default_bounds:
+        return Err(
+            f'{subject}: `{FAST_INCONCLUSIVE_REASONS_KEY}` needs `requires` to hold '
+            f'{DEFAULT_BOUNDS_REQUIREMENT}'
+        )
+    if not isinstance(raw_reasons, list):
+        return Err(f'{subject}: `{FAST_INCONCLUSIVE_REASONS_KEY}` must be a list of reason codes')
+    return _reason_set(cast(list[Any], raw_reasons), subject)
+
+
+def _reason_set(reasons: Sequence[Any], subject: str) -> Result[ProvableOn, str]:
+    """A non-empty set of verdict reason codes, each at most once. Pure."""
+    if not reasons or len(reasons) > MAX_FAST_INCONCLUSIVE_REASONS:
+        return Err(
+            f'{subject}: {len(reasons)} fast INCONCLUSIVE reasons; 1 to '
+            f'{MAX_FAST_INCONCLUSIVE_REASONS} are allowed'
+        )
+    texts = [reason for reason in reasons if isinstance(reason, str)]
+    invalid = [
+        reason for reason in reasons
+        if not isinstance(reason, str) or VERDICT_REASON_PATTERN.fullmatch(reason) is None
+    ]
+    if invalid:
+        return Err(f'{subject}: {invalid} are not verdict reason codes ([a-z][a-z0-9_]*)')
+    if len(set(texts)) != len(texts):
+        return Err(f'{subject}: a fast INCONCLUSIVE reason is listed twice: {texts}')
+    return Ok(DefaultBoundsOnly(frozenset(texts)))
+
+
+def _parse_amber_policy(entry: Mapping[str, Any], subject: str) -> Result[AmberPolicy, str]:
+    """`amber_allowed = true` needs `doc_limit_ref`; `doc_limit_ref` needs
+    `amber_allowed = true`. Pure."""
+    allowed: Any = entry.get(AMBER_ALLOWED_KEY, False)
+    doc_limit_ref: Any = entry.get(DOC_LIMIT_REF_KEY)
+    if not isinstance(allowed, bool):
+        return Err(f'{subject}: `{AMBER_ALLOWED_KEY}` must be a boolean')
+    match allowed:
+        case True:
+            if not isinstance(doc_limit_ref, str) or DOC_LIMIT_REF_PATTERN.fullmatch(doc_limit_ref) is None:
+                return Err(
+                    f'{subject}: `{AMBER_ALLOWED_KEY} = true` needs `{DOC_LIMIT_REF_KEY}` '
+                    f'as <path>#<heading anchor>, got {doc_limit_ref!r}'
+                )
+            return Ok(AmberAllowed(doc_limit_ref))
+        case False:
+            if doc_limit_ref is not None:
+                return Err(f'{subject}: `{DOC_LIMIT_REF_KEY}` needs `{AMBER_ALLOWED_KEY} = true`')
+            return Ok(AmberRefused())
 
 
 def _row_worker(client: str) -> RowWorker:
@@ -1069,11 +1202,11 @@ def plan_fault_rows(
                     if len(chosen) == len(tests)
                     else tuple(test.node_id for test in chosen),
                     rows=rows,
-                    default_bounds_rows=tuple(
-                        row
+                    row_judges={
+                        row: policy.judge
                         for row, policy in zip(rows, row_policies, strict=True)
-                        if policy.provable_on is ProvableOn.DEFAULT_BOUNDS_ONLY
-                    ),
+                        if policy.judge != UNDECLARED_ROW_JUDGE
+                    },
                     needs_rust=any(p.worker is RowWorker.RUST for p in row_policies),
                     needs_ts=any(p.worker is RowWorker.TYPESCRIPT for p in row_policies),
                 )
@@ -1114,7 +1247,10 @@ def _parse_matrix_entry(item: Any) -> Result[FaultMatrixEntry, str]:
     fields = cast(dict[str, Any], item)
     texts = {
         name: fields.get(name)
-        for name in ('key', 'id', 'profile', 'tier', 'targets', 'rows', 'default_bounds_rows')
+        for name in (
+            'key', 'id', 'profile', 'tier', 'targets', 'rows',
+            'fast_inconclusive_reasons', 'amber_limits',
+        )
     }
     flags = {name: fields.get(name) for name in ('needs_rust', 'needs_ts')}
     if not all(isinstance(value, str) for value in texts.values()) or not all(
@@ -1127,16 +1263,22 @@ def _parse_matrix_entry(item: Any) -> Result[FaultMatrixEntry, str]:
     except ValueError as error:
         return Err(str(error))
     rows = tuple(str(texts['rows']).split())
-    default_bounds_rows = tuple(str(texts['default_bounds_rows']).split())
-    if not rows or not set(default_bounds_rows) <= set(rows):
-        return Err('`rows` is empty, or `default_bounds_rows` names a row outside `rows`')
+    if not rows:
+        return Err('`rows` is empty')
+    match parse_row_judges(
+        rows, str(texts['fast_inconclusive_reasons']), str(texts['amber_limits'])
+    ):
+        case Err(error=cause):
+            return Err(cause)
+        case Ok(value=row_judges):
+            pass
     entry = FaultMatrixEntry(
         id=str(texts['id']),
         profile=profile,
         tier=tier,
         targets=tuple(str(texts['targets']).split()),
         rows=rows,
-        default_bounds_rows=default_bounds_rows,
+        row_judges=row_judges,
         needs_rust=bool(flags['needs_rust']),
         needs_ts=bool(flags['needs_ts']),
     )
@@ -1145,15 +1287,103 @@ def _parse_matrix_entry(item: Any) -> Result[FaultMatrixEntry, str]:
     return Ok(entry)
 
 
+# ------------------------------------------------- the judge policies on the wire
+#
+# The matrix and the fault-judge command carry the judge policy of each row in
+# two texts of space-separated tokens: `fast_inconclusive_reasons` holds one
+# `<row>=<reason>` token per declared reason of a default-bounds row, and
+# `amber_limits` one `<row>=<doc_limit_ref>` token per row whose AMBER passes.
+# A row with no token has UNDECLARED_ROW_JUDGE.
+
+
+def render_row_judges(
+    rows: Sequence[str], row_judges: Mapping[str, RowJudgePolicy]
+) -> tuple[str, str]:
+    """The `fast_inconclusive_reasons` and `amber_limits` texts of `rows`. Pure."""
+    reasons: list[str] = []
+    limits: list[str] = []
+    for row in rows:
+        judge = row_judges.get(row, UNDECLARED_ROW_JUDGE)
+        match judge.provable_on:
+            case DefaultBoundsOnly(fast_inconclusive_reasons=declared):
+                reasons.extend(f'{row}={reason}' for reason in sorted(declared))
+            case AnyProfile():
+                pass
+        match judge.amber:
+            case AmberAllowed(doc_limit_ref=doc_limit_ref):
+                limits.append(f'{row}={doc_limit_ref}')
+            case AmberRefused():
+                pass
+    return ' '.join(reasons), ' '.join(limits)
+
+
+def parse_row_judges(
+    rows: Sequence[str], fast_inconclusive_reasons: str, amber_limits: str
+) -> Result[dict[str, RowJudgePolicy], str]:
+    """Reads the two texts of render_row_judges back. Every token must name a
+    row of `rows`; a reason or a row's limit is refused when given twice. Pure."""
+    match _row_tokens(rows, fast_inconclusive_reasons, FAST_INCONCLUSIVE_REASONS_KEY, VERDICT_REASON_PATTERN):
+        case Err(error=cause):
+            return Err(cause)
+        case Ok(value=reason_tokens):
+            pass
+    match _row_tokens(rows, amber_limits, 'amber_limits', DOC_LIMIT_REF_PATTERN):
+        case Err(error=cause):
+            return Err(cause)
+        case Ok(value=limit_tokens):
+            pass
+    reasons: dict[str, list[str]] = {}
+    for row, reason in reason_tokens:
+        reasons.setdefault(row, []).append(reason)
+    limits: dict[str, str] = {}
+    for row, doc_limit_ref in limit_tokens:
+        if row in limits:
+            return Err(f'`amber_limits` names the row {row!r} twice')
+        limits[row] = doc_limit_ref
+    judges: dict[str, RowJudgePolicy] = {}
+    for row in rows:
+        provable_on: ProvableOn = AnyProfile()
+        if row in reasons:
+            match _reason_set(reasons[row], f'`{FAST_INCONCLUSIVE_REASONS_KEY}` of {row}'):
+                case Err(error=cause):
+                    return Err(cause)
+                case Ok(value=provable_on):
+                    pass
+        amber: AmberPolicy = AmberAllowed(limits[row]) if row in limits else AmberRefused()
+        judge = RowJudgePolicy(provable_on, amber)
+        if judge != UNDECLARED_ROW_JUDGE:
+            judges[row] = judge
+    return Ok(judges)
+
+
+def _row_tokens(
+    rows: Sequence[str], text: str, name: str, value_pattern: re.Pattern[str]
+) -> Result[list[tuple[str, str]], str]:
+    """The `<row>=<value>` tokens of `text`. Pure."""
+    planned = set(rows)
+    tokens: list[tuple[str, str]] = []
+    for token in text.split():
+        row, separator, value = token.partition('=')
+        if not separator or row not in planned:
+            return Err(f'`{name}` token {token!r} is not <row>=<value> of a row in `rows`')
+        if value_pattern.fullmatch(value) is None:
+            return Err(f'`{name}` token {token!r}: {value!r} is not a valid value')
+        tokens.append((row, value))
+    return Ok(tokens)
+
+
 # ---------------------------------------------------------------- the fault judge
 #
 # One fault job passes only when its report.json is from the requested profile
 # and commit, holds every expected row (the fault_row markers of the selected
 # tests) and no other row, and every row passes:
-#   GREEN, AMBER (a limit the cited docs state)        pass
-#   INCONCLUSIVE on fast, row requires default-bounds  pass
-#   RED, SETUP_FAILED, NOT_EXERCISED, INCONCLUSIVE     fail
-#   any passing verdict with invariants_ok false       fail
+#   GREEN                                                          pass
+#   AMBER, the row allows AMBER and the report cites its limit     pass
+#   INCONCLUSIVE on fast, the row requires default-bounds, and the
+#     report's verdict reason is one the row declares              pass
+#   AMBER or INCONCLUSIVE in any other case                        fail
+#   RED, SETUP_FAILED, NOT_EXERCISED                               fail
+#   any passing verdict with invariants_ok false                   fail
 
 
 class Verdict(enum.Enum):
@@ -1173,6 +1403,36 @@ PROOF_VERDICTS = frozenset({Verdict.GREEN, Verdict.AMBER, Verdict.RED})
 
 
 @dataclass(frozen=True)
+class ReasonRecorded:
+    """`metrics.verdict_reason` of the row: the reason code of its verdict."""
+
+    reason: str
+
+
+@dataclass(frozen=True)
+class NoReasonRecorded:
+    """The row records no `metrics.verdict_reason`."""
+
+
+type RecordedReason = ReasonRecorded | NoReasonRecorded
+
+
+@dataclass(frozen=True)
+class DocLimitCited:
+    """`doc_limit_ref` of the row: the documented limit it cites."""
+
+    doc_limit_ref: str
+
+
+@dataclass(frozen=True)
+class NoDocLimitCited:
+    """The row cites no documented limit."""
+
+
+type CitedDocLimit = DocLimitCited | NoDocLimitCited
+
+
+@dataclass(frozen=True)
 class FaultReportRow:
     """One row of report.json."""
 
@@ -1182,6 +1442,8 @@ class FaultReportRow:
     duration: timedelta
     invariants_ok: bool
     summary: str
+    reason: RecordedReason
+    doc_limit: CitedDocLimit
 
 
 @dataclass(frozen=True)
@@ -1222,7 +1484,17 @@ type ReportError = (
 
 
 class RowOutcome(enum.Enum):
-    """The judgement of one recorded row."""
+    """The judgement of one recorded row.
+
+    AMBER: the row allows AMBER and the report cites its documented limit.
+    INCONCLUSIVE_NEEDS_DEFAULT_BOUNDS: INCONCLUSIVE on fast with a verdict
+    reason that the default-bounds row declares.
+    AMBER_NOT_ALLOWED: AMBER on a row that allows no AMBER.
+    AMBER_LIMIT_MISMATCH: AMBER that cites another limit than the row allows.
+    INCONCLUSIVE_UNDECLARED_REASON: INCONCLUSIVE on fast on a default-bounds
+    row, with a verdict reason that the row does not declare, or none.
+    INCONCLUSIVE: INCONCLUSIVE on default-bounds, or on a row that proves on
+    every profile."""
 
     GREEN = 'GREEN'
     AMBER = 'AMBER'
@@ -1230,6 +1502,9 @@ class RowOutcome(enum.Enum):
     RED = 'RED'
     SETUP_FAILED = 'SETUP_FAILED'
     NOT_EXERCISED = 'NOT_EXERCISED'
+    AMBER_NOT_ALLOWED = 'AMBER_NOT_ALLOWED'
+    AMBER_LIMIT_MISMATCH = 'AMBER_LIMIT_MISMATCH'
+    INCONCLUSIVE_UNDECLARED_REASON = 'INCONCLUSIVE_UNDECLARED_REASON'
     INCONCLUSIVE = 'INCONCLUSIVE'
     INVARIANTS_FAILED = 'INVARIANTS_FAILED'
     UNEXPECTED_ROW = 'UNEXPECTED_ROW'
@@ -1247,6 +1522,9 @@ def row_outcome_passes(outcome: RowOutcome) -> bool:
             RowOutcome.RED
             | RowOutcome.SETUP_FAILED
             | RowOutcome.NOT_EXERCISED
+            | RowOutcome.AMBER_NOT_ALLOWED
+            | RowOutcome.AMBER_LIMIT_MISMATCH
+            | RowOutcome.INCONCLUSIVE_UNDECLARED_REASON
             | RowOutcome.INCONCLUSIVE
             | RowOutcome.INVARIANTS_FAILED
             | RowOutcome.UNEXPECTED_ROW
@@ -1278,13 +1556,11 @@ class FaultJobExpectation:
     profile: FaultProfile
     sha: str
     rows: tuple[str, ...]
-    default_bounds_rows: frozenset[str]
+    row_judges: Mapping[str, RowJudgePolicy]
 
     @classmethod
     def of_entry(cls, entry: FaultMatrixEntry, sha: str) -> FaultJobExpectation:
-        return cls(
-            entry.key, entry.profile, sha, entry.rows, frozenset(entry.default_bounds_rows)
-        )
+        return cls(entry.key, entry.profile, sha, entry.rows, entry.row_judges)
 
 
 @dataclass(frozen=True)
@@ -1303,23 +1579,23 @@ type FaultJobJudgement = ReportRejected | ReportJudged
 
 
 def judge_row(
-    record: FaultReportRow, profile: FaultProfile, provable_on: ProvableOn
+    record: FaultReportRow, profile: FaultProfile, judge: RowJudgePolicy
 ) -> RowOutcome:
     """The outcome of one recorded expected row. Pure."""
-    outcome = _verdict_outcome(record.verdict, profile, provable_on)
+    outcome = _verdict_outcome(record, profile, judge)
     if row_outcome_passes(outcome) and not record.invariants_ok:
         return RowOutcome.INVARIANTS_FAILED
     return outcome
 
 
 def _verdict_outcome(
-    verdict: Verdict, profile: FaultProfile, provable_on: ProvableOn
+    record: FaultReportRow, profile: FaultProfile, judge: RowJudgePolicy
 ) -> RowOutcome:
-    match verdict:
+    match record.verdict:
         case Verdict.GREEN:
             return RowOutcome.GREEN
         case Verdict.AMBER:
-            return RowOutcome.AMBER
+            return _amber_outcome(record.doc_limit, judge.amber)
         case Verdict.RED:
             return RowOutcome.RED
         case Verdict.SETUP_FAILED:
@@ -1327,12 +1603,38 @@ def _verdict_outcome(
         case Verdict.NOT_EXERCISED:
             return RowOutcome.NOT_EXERCISED
         case Verdict.INCONCLUSIVE:
-            if (
-                profile is FaultProfile.FAST
-                and provable_on is ProvableOn.DEFAULT_BOUNDS_ONLY
-            ):
-                return RowOutcome.INCONCLUSIVE_NEEDS_DEFAULT_BOUNDS
+            return _inconclusive_outcome(record.reason, profile, judge.provable_on)
+
+
+def _amber_outcome(cited: CitedDocLimit, amber: AmberPolicy) -> RowOutcome:
+    match amber:
+        case AmberRefused():
+            return RowOutcome.AMBER_NOT_ALLOWED
+        case AmberAllowed(doc_limit_ref=allowed):
+            match cited:
+                case DocLimitCited(doc_limit_ref=doc_limit_ref) if doc_limit_ref == allowed:
+                    return RowOutcome.AMBER
+                case DocLimitCited() | NoDocLimitCited():
+                    return RowOutcome.AMBER_LIMIT_MISMATCH
+
+
+def _inconclusive_outcome(
+    reason: RecordedReason, profile: FaultProfile, provable_on: ProvableOn
+) -> RowOutcome:
+    match profile:
+        case FaultProfile.DEFAULT_BOUNDS:
             return RowOutcome.INCONCLUSIVE
+        case FaultProfile.FAST:
+            pass
+    match provable_on:
+        case AnyProfile():
+            return RowOutcome.INCONCLUSIVE
+        case DefaultBoundsOnly(fast_inconclusive_reasons=declared):
+            match reason:
+                case ReasonRecorded(reason=text) if text in declared:
+                    return RowOutcome.INCONCLUSIVE_NEEDS_DEFAULT_BOUNDS
+                case ReasonRecorded() | NoReasonRecorded():
+                    return RowOutcome.INCONCLUSIVE_UNDECLARED_REASON
 
 
 def judge_fault_job(
@@ -1359,12 +1661,8 @@ def judge_fault_job(
         if record is None:
             judged.append(MissingRow(row))
             continue
-        provable_on = (
-            ProvableOn.DEFAULT_BOUNDS_ONLY
-            if row in expectation.default_bounds_rows
-            else ProvableOn.ANY_PROFILE
-        )
-        judged.append(JudgedRow(record, judge_row(record, expectation.profile, provable_on)))
+        judge = expectation.row_judges.get(row, UNDECLARED_ROW_JUDGE)
+        judged.append(JudgedRow(record, judge_row(record, expectation.profile, judge)))
     expected = set(expectation.rows)
     judged.extend(
         JudgedRow(record, RowOutcome.UNEXPECTED_ROW)
@@ -1387,8 +1685,29 @@ def fault_job_failures(judgement: FaultJobJudgement) -> list[str]:
                         failures.append(f'{row_id}: NO_RESULT (not in report.json)')
                     case JudgedRow(record=record, outcome=outcome):
                         if not row_outcome_passes(outcome):
-                            failures.append(f'{record.row}: {outcome.value}')
+                            failures.append(
+                                f'{record.row}: {outcome.value}{_recorded_detail(record)}'
+                            )
             return failures
+
+
+def _recorded_detail(record: FaultReportRow) -> str:
+    """The verdict reason of an INCONCLUSIVE row and the cited limit of an AMBER row."""
+    match record.verdict:
+        case Verdict.INCONCLUSIVE:
+            match record.reason:
+                case ReasonRecorded(reason=reason):
+                    return f' (verdict reason {reason})'
+                case NoReasonRecorded():
+                    return ' (no verdict reason recorded)'
+        case Verdict.AMBER:
+            match record.doc_limit:
+                case DocLimitCited(doc_limit_ref=doc_limit_ref):
+                    return f' (cites {doc_limit_ref})'
+                case NoDocLimitCited():
+                    return ' (cites no doc limit)'
+        case Verdict.GREEN | Verdict.RED | Verdict.SETUP_FAILED | Verdict.NOT_EXERCISED:
+            return ''
 
 
 def describe_report_error(error: ReportError) -> str:
@@ -1488,6 +1807,16 @@ def _parse_report_row(item: Any) -> Result[FaultReportRow, str]:
         return Err(f'{row}: {verdict.value} needs a non-empty `fault_proof`')
     if verdict is Verdict.AMBER and not (isinstance(doc_limit, str) and doc_limit.strip()):
         return Err(f'{row}: AMBER needs a non-empty `doc_limit_ref`')
+    match _cited_doc_limit(doc_limit):
+        case Err(error=cause):
+            return Err(f'{row}: {cause}')
+        case Ok(value=cited):
+            pass
+    match _recorded_reason(fields.get('metrics')):
+        case Err(error=cause):
+            return Err(f'{row}: {cause}')
+        case Ok(value=reason):
+            pass
     return Ok(
         FaultReportRow(
             row=row,
@@ -1496,8 +1825,37 @@ def _parse_report_row(item: Any) -> Result[FaultReportRow, str]:
             duration=timedelta(seconds=float(duration)),
             invariants_ok=bool(fields['invariants_ok']),
             summary=str(fields['summary']),
+            reason=reason,
+            doc_limit=cited,
         )
     )
+
+
+def _cited_doc_limit(doc_limit: Any) -> Result[CitedDocLimit, str]:
+    """`doc_limit_ref`: null or blank cites nothing. Pure."""
+    match doc_limit:
+        case None:
+            return Ok(NoDocLimitCited())
+        case str() if doc_limit.strip():
+            return Ok(DocLimitCited(doc_limit))
+        case str():
+            return Ok(NoDocLimitCited())
+        case _:
+            return Err('`doc_limit_ref` must be a string or null')
+
+
+def _recorded_reason(metrics: Any) -> Result[RecordedReason, str]:
+    """`metrics.verdict_reason`: absent or null records no reason. Pure."""
+    if not isinstance(metrics, dict):
+        return Err('`metrics` must be an object')
+    reason = cast(dict[str, Any], metrics).get('verdict_reason')
+    match reason:
+        case None:
+            return Ok(NoReasonRecorded())
+        case str():
+            return Ok(ReasonRecorded(reason))
+        case _:
+            return Err('`metrics.verdict_reason` must be a string or null')
 
 
 def render_fault_judgements(judgements: Sequence[FaultJobJudgement]) -> list[str]:
@@ -1535,9 +1893,10 @@ def _fault_job_lines(judgement: FaultJobJudgement) -> list[str]:
                         )
                     case JudgedRow(record=record, outcome=outcome):
                         verdict = 'pass' if row_outcome_passes(outcome) else '**fail**'
+                        detail = _table_text(_recorded_detail(record))
                         lines.append(
                             f'| `{key}` | `{record.row}` | **{record.verdict.value}** '
-                            f'| {verdict} ({outcome.value}) '
+                            f'| {verdict} ({outcome.value}){detail} '
                             f'| {"yes" if record.calibrated else "no"} '
                             f'| {record.duration.total_seconds():.1f}s '
                             f'| {"ok" if record.invariants_ok else "FAIL"} '
@@ -1982,18 +2341,21 @@ def command_fault_judge(
     profile: FaultProfile,
     sha: str,
     rows_text: str,
-    default_bounds_rows_text: str,
+    fast_inconclusive_reasons_text: str,
+    amber_limits_text: str,
 ) -> int:
     rows = tuple(rows_text.split())
-    default_bounds_rows = frozenset(default_bounds_rows_text.split())
-    if not rows or not default_bounds_rows <= set(rows):
-        print(
-            f'::error::fault-judge {key}: --rows is empty, or --default-bounds-rows names a row outside --rows',
-            flush=True,
-        )
+    if not rows:
+        print(f'::error::fault-judge {key}: --rows is empty', flush=True)
         return 1
+    match parse_row_judges(rows, fast_inconclusive_reasons_text, amber_limits_text):
+        case Err(error=cause):
+            print(f'::error::fault-judge {key}: {cause}', flush=True)
+            return 1
+        case Ok(value=row_judges):
+            pass
     judgement = judge_fault_job(
-        FaultJobExpectation(key, profile, sha, rows, default_bounds_rows),
+        FaultJobExpectation(key, profile, sha, rows, row_judges),
         read_fault_report(report),
     )
     text = '\n'.join(render_fault_judgements([judgement])) + '\n'
@@ -2095,7 +2457,8 @@ def main(arguments: Sequence[str]) -> int:
     )
     fault_judge.add_argument('--sha', required=True)
     fault_judge.add_argument('--rows', required=True)
-    fault_judge.add_argument('--default-bounds-rows', required=True)
+    fault_judge.add_argument('--fast-inconclusive-reasons', required=True)
+    fault_judge.add_argument('--amber-limits', required=True)
     summary = commands.add_parser('summary')
     summary.add_argument('--artifacts', type=Path, required=True)
     summary.add_argument('--out', type=Path, required=True)
@@ -2118,7 +2481,8 @@ def main(arguments: Sequence[str]) -> int:
                 parsed.profile,
                 parsed.sha,
                 parsed.rows,
-                parsed.default_bounds_rows,
+                parsed.fast_inconclusive_reasons,
+                parsed.amber_limits,
             )
         case 'summary':
             return command_summary(parsed.artifacts, parsed.out)
