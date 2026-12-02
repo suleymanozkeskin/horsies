@@ -1005,6 +1005,8 @@ _SCHEDULE_STATE: Final = TableRules(
         ('run_count', EXACT),
         ('config_hash', EXACT),
         ('updated_at', RUN_CLOCK),
+        ('refused_slot_at', ORDER),
+        ('refused_fires', EXACT),
     ),
     order_by=('schedule_name',),
     identity=('schedule_name',),

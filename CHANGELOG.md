@@ -8,6 +8,21 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+- **A schedule slot that the database refuses stays due until its third
+  refused fire (Python, Rust, TypeScript; migration 1029).** When the
+  database refused the fire of a schedule slot with a permanent error (for
+  example a CHECK violation of the task row), the scheduler moved the
+  schedule past the slot at the first refusal, and the slot was lost with no
+  run recorded. Now the scheduler counts each refused fire of a slot in the
+  state row of the schedule: migration 1029 adds the nullable columns
+  `refused_slot_at` (the slot) and `refused_fires` (the count) to
+  `horsies_schedule_state`. Every scheduler counts on the same row, and the
+  count stays after a restart. The slot stays due and fires again at the
+  next tick; at the third refused fire of the same slot the scheduler moves
+  the row past the slot and records no run, as before. A count belongs to
+  its slot: a refusal of a later slot starts again at 1. A refusal of the
+  release line, and a failure whose cause may clear, are not counted and
+  keep the schedule due.
 - **A send in the caller's transaction after an installation reset sends
   once more on the new id (Python, Rust, TypeScript).** A process keeps the
   installation id that its app's handle read. After `horsies installation

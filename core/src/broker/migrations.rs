@@ -125,6 +125,10 @@
 //!   writes one WAL record, and the miss classifier, the admin cancel, the
 //!   node apply, the send, the task row insert, the two command reads, the
 //!   first line settle, the pause and the resume call it in those answers.
+//!   Version 1029 (`1029_schedule_refused_fires.sql`) adds the nullable
+//!   columns `refused_slot_at` and `refused_fires` to `horsies_schedule_state`:
+//!   the slot whose fires the database refused last, and how many fires of it
+//!   were refused.
 //!
 //! The released text of a migration never changes: a database that applied
 //! another text of it is refused ([`SchemaRefusal::MigrationEdited`]), so a
@@ -395,13 +399,17 @@ pub(crate) const CLAIM_LOCAL_TAKEN_MIGRATION_VERSION: i64 = 1026;
 /// commit wait for synchronous replication at its own commit
 /// (`core/migrations/1027_commit_waits_for_replication.sql`).
 pub(crate) const COMMIT_WAITS_FOR_REPLICATION_MIGRATION_VERSION: i64 = 1027;
+/// Version of the migration that adds the count of refused fires of a
+/// schedule slot to `horsies_schedule_state`
+/// (`core/migrations/1029_schedule_refused_fires.sql`).
+pub(crate) const SCHEDULE_REFUSED_FIRES_MIGRATION_VERSION: i64 = 1029;
 
 /// The files of `core/migrations/`, one per migration after the baseline,
 /// in apply order: the version of the migration, the file name and the text.
 /// The core includes them by relative path and keeps no copy. A file added to
 /// the folder without a line here fails
 /// `later_migration_list_is_the_whole_folder`.
-pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 27] = [
+pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 28] = [
     (
         LIFECYCLE_RECORD_MIGRATION_VERSION,
         "1001_lifecycle_record.sql",
@@ -536,6 +544,11 @@ pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 27] = [
         COMMIT_WAITS_FOR_REPLICATION_MIGRATION_VERSION,
         "1027_commit_waits_for_replication.sql",
         include_str!("../../migrations/1027_commit_waits_for_replication.sql"),
+    ),
+    (
+        SCHEDULE_REFUSED_FIRES_MIGRATION_VERSION,
+        "1029_schedule_refused_fires.sql",
+        include_str!("../../migrations/1029_schedule_refused_fires.sql"),
     ),
 ];
 
@@ -751,7 +764,7 @@ struct MigrationSource {
 /// The embedded chain, in apply order: the baseline, then the migrations of
 /// [`LATER_MIGRATION_FILES`]. The Python client installs through the core,
 /// so both clients apply the same chain.
-const MIGRATION_SOURCES: [MigrationSource; 28] = [
+const MIGRATION_SOURCES: [MigrationSource; 29] = [
     // The baseline creates horsies_client_family with the CHECK
     // horsies_client_family_family_known: family IN ('PYTHON', 'RUST')
     // (baseline `0001_tables.sql`). Online: it runs on an empty database
@@ -1220,6 +1233,23 @@ const MIGRATION_SOURCES: [MigrationSource; 28] = [
         script: SqlScript::new(
             "migration_1027_commit_waits_for_replication",
             LATER_MIGRATION_FILES[26].2,
+        ),
+        admitted_families: &[],
+        readers: ReaderPublication::NotPublished,
+        locking: MigrationLocking::Online,
+        exact_indexes: &[],
+        retired_indexes: &[],
+    },
+    // The migration adds two nullable columns with no default and no CHECK
+    // to horsies_schedule_state; it builds no index, publishes no reader,
+    // writes no row and changes no function. Online: ADD COLUMN of a
+    // nullable column with no default is a catalog change with no scan.
+    MigrationSource {
+        version: LATER_MIGRATION_FILES[27].0,
+        description: "schedule refused fires",
+        script: SqlScript::new(
+            "migration_1029_schedule_refused_fires",
+            LATER_MIGRATION_FILES[27].2,
         ),
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,

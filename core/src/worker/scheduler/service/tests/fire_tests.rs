@@ -678,8 +678,9 @@ async fn one_tick_fires_every_due_schedule_of_its_due_read() {
 }
 
 /// Python `test_scheduler_service.py::TestCheckAndRunSchedules::test_check_schedule_error_does_not_block_others`:
-/// the database refuses the fire of the first due schedule; the tick moves
-/// that row past its slot with no run, and still fires the next schedule.
+/// the database refuses the fire of the first due schedule; the tick counts
+/// the refusal on that row (the slot stays due, no run) and still fires the
+/// next schedule. The third refused tick moves the row past its slot.
 #[tokio::test]
 async fn a_refused_fire_of_one_schedule_does_not_stop_the_fire_of_the_next() {
     let pool = test_pool().await;
@@ -694,10 +695,8 @@ async fn a_refused_fire_of_one_schedule_does_not_stop_the_fire_of_the_next() {
     state::test_rows::seed_state(&pool, &fired.name, slot).await;
     refuse_slot_rows(&pool, &refused.task_name).await;
 
-    let ticked = tick_on(&core, &schedules, &commands_for(&schedules)).await;
-    drop_slot_refusal(&pool).await;
-    core.close();
-
+    let commands = commands_for(&schedules);
+    let ticked = tick_on(&core, &schedules, &commands).await;
     ticked.expect("a refused fire does not fail the tick");
     let interval = chrono::Duration::seconds(i64::from(SCHEDULE_INTERVAL_SECONDS));
     let refused_row = state::test_rows::state_row(&pool, &refused.name)
@@ -707,9 +706,11 @@ async fn a_refused_fire_of_one_schedule_does_not_stop_the_fire_of_the_next() {
         (
             refused_row.next_run_at,
             refused_row.run_count,
-            refused_row.last_task_id
+            refused_row.last_task_id,
+            refused_row.refused_slot_at,
+            refused_row.refused_fires,
         ),
-        (refused_slot + interval, 0, None)
+        (refused_slot, 0, None, Some(refused_slot), Some(1))
     );
     assert_eq!(task_count(&pool, &refused.task_name).await, 0);
     let fired_row = state::test_rows::state_row(&pool, &fired.name)
@@ -720,15 +721,36 @@ async fn a_refused_fire_of_one_schedule_does_not_stop_the_fire_of_the_next() {
         (slot + interval, 1)
     );
     assert_eq!(task_count(&pool, &fired.task_name).await, 1);
+
+    for _ in 1..REFUSED_FIRES_BEFORE_SKIP {
+        let ticked = tick_on(&core, &schedules, &commands).await;
+        ticked.expect("a refused fire does not fail the tick");
+    }
+    drop_slot_refusal(&pool).await;
+    core.close();
+    let moved_row = state::test_rows::state_row(&pool, &refused.name)
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            moved_row.next_run_at,
+            moved_row.run_count,
+            moved_row.last_task_id,
+            moved_row.refused_fires,
+        ),
+        (refused_slot + interval, 0, None, Some(3))
+    );
+    assert_eq!(task_count(&pool, &refused.task_name).await, 0);
     for schedule in [refused, fired] {
         cleanup(&pool, &schedule.task_name, &schedule.name).await;
     }
 }
 
 /// Python `test_scheduler_service.py::TestCheckScheduleOutcomes::test_a_failed_move_past_a_refusal_is_logged_for_the_next_tick`:
-/// the database refuses the fire, and the fire of no slots that moves the
-/// row past the refused slot fails too. Both are logged; the row keeps its
-/// slot and records no run, and no task is written.
+/// the database refuses the fire for the third time, and the fire of no
+/// slots that moves the row past the refused slot fails too. Both are
+/// logged; the row keeps its slot and records no run, and no task is
+/// written. The refusal count stays at 3.
 #[tokio::test]
 async fn a_skip_that_fails_after_a_refused_fire_is_logged_and_leaves_the_row() {
     let pool = test_pool().await;
@@ -736,11 +758,16 @@ async fn a_skip_that_fails_after_a_refused_fire_is_logged_and_leaves_the_row() {
     let database_now = whole_second_database_time(&pool).await;
     let slot = database_now - chrono::Duration::seconds(1);
     state::test_rows::seed_state(&pool, &schedule.name, slot).await;
+    state::test_rows::seed_refusals(&pool, &schedule.name, slot, 2).await;
+    // The trigger refuses only a write that moves next_run_at: the fire and
+    // the skip fail, the record of the refusal (which keeps next_run_at)
+    // passes.
     let _created = sql::raw_sql(
         "CREATE FUNCTION test_fail_schedule_state() RETURNS trigger LANGUAGE plpgsql AS $$
          BEGIN RAISE EXCEPTION 'injected state write failure'; END $$;
          CREATE TRIGGER test_fail_schedule_state BEFORE UPDATE ON horsies_schedule_state
-             FOR EACH ROW EXECUTE FUNCTION test_fail_schedule_state();",
+             FOR EACH ROW WHEN (OLD.next_run_at IS DISTINCT FROM NEW.next_run_at)
+             EXECUTE FUNCTION test_fail_schedule_state();",
     )
     .execute(&pool)
     .await
@@ -774,7 +801,182 @@ async fn a_skip_that_fails_after_a_refused_fire_is_logged_and_leaves_the_row() {
     let row = state::test_rows::state_row(&pool, &schedule.name)
         .await
         .unwrap();
-    assert_eq!((row.next_run_at, row.run_count), (slot, 0));
+    assert_eq!(
+        (row.next_run_at, row.run_count, row.refused_slot_at, row.refused_fires),
+        (slot, 0, Some(slot), Some(3))
+    );
+    assert_eq!(task_count(&pool, &schedule.task_name).await, 0);
+    cleanup(&pool, &schedule.task_name, &schedule.name).await;
+}
+
+/// The refusal columns and the slot of the row of `schedule`.
+async fn refusal_of(
+    pool: &TestPool,
+    schedule: &TestSchedule,
+) -> (DateTime<Utc>, Option<DateTime<Utc>>, Option<i32>) {
+    let row = state::test_rows::state_row(pool, &schedule.name)
+        .await
+        .expect("the schedule has a state row");
+    (row.next_run_at, row.refused_slot_at, row.refused_fires)
+}
+
+/// The slot of the schedule moves one interval on.
+fn one_interval_after(slot: DateTime<Utc>) -> DateTime<Utc> {
+    slot + chrono::Duration::seconds(i64::from(SCHEDULE_INTERVAL_SECONDS))
+}
+
+/// A slot that the database refuses stays due and is counted at each tick;
+/// at the third refused fire the row moves past the slot with no run and no
+/// task.
+#[tokio::test]
+async fn a_refused_slot_stays_due_until_its_third_refusal_then_moves_past() {
+    let pool = test_pool().await;
+    let core = core_pool_of(&pool);
+    let schedule = own_schedule("refused_three");
+    let schedules = vec![schedule.clone()];
+    let commands = commands_for(&schedules);
+    let slot = whole_second_database_time(&pool).await - chrono::Duration::seconds(1);
+    state::test_rows::seed_state(&pool, &schedule.name, slot).await;
+    refuse_slot_rows(&pool, &schedule.task_name).await;
+
+    for expected_count in 1..REFUSED_FIRES_BEFORE_SKIP {
+        let ticked = tick_on(&core, &schedules, &commands).await;
+        ticked.expect("a refused fire does not fail the tick");
+        assert_eq!(
+            refusal_of(&pool, &schedule).await,
+            (slot, Some(slot), Some(i32::try_from(expected_count).unwrap())),
+        );
+        let row = state::test_rows::state_row(&pool, &schedule.name)
+            .await
+            .unwrap();
+        assert_eq!((row.run_count, row.last_task_id), (0, None));
+        assert_eq!(task_count(&pool, &schedule.task_name).await, 0);
+    }
+    let ticked = tick_on(&core, &schedules, &commands).await;
+    drop_slot_refusal(&pool).await;
+    core.close();
+
+    ticked.expect("a refused fire does not fail the tick");
+    let row = state::test_rows::state_row(&pool, &schedule.name)
+        .await
+        .unwrap();
+    assert_eq!(row.next_run_at, one_interval_after(slot));
+    assert_eq!((row.run_count, row.last_task_id), (0, None));
+    assert_eq!(
+        (row.refused_slot_at, row.refused_fires),
+        (Some(slot), Some(3))
+    );
+    assert_eq!(task_count(&pool, &schedule.task_name).await, 0);
+    cleanup(&pool, &schedule.task_name, &schedule.name).await;
+}
+
+/// The count is in the state row: a scheduler that ends keeps nothing in
+/// memory, and the scheduler that starts next continues the count.
+#[tokio::test]
+async fn the_refusal_count_survives_a_scheduler_restart() {
+    let pool = test_pool().await;
+    let schedule = own_schedule("refused_restart");
+    let schedules = vec![schedule.clone()];
+    let commands = commands_for(&schedules);
+    let slot = whole_second_database_time(&pool).await - chrono::Duration::seconds(1);
+    state::test_rows::seed_state(&pool, &schedule.name, slot).await;
+    refuse_slot_rows(&pool, &schedule.task_name).await;
+
+    let first = core_pool_of(&pool);
+    let ticked = tick_on(&first, &schedules, &commands).await;
+    first.close();
+    ticked.expect("a refused fire does not fail the tick");
+    assert_eq!(
+        refusal_of(&pool, &schedule).await,
+        (slot, Some(slot), Some(1))
+    );
+
+    let second = core_pool_of(&pool);
+    let ticked = tick_on(&second, &schedules, &commands).await;
+    ticked.expect("a refused fire does not fail the tick");
+    assert_eq!(
+        refusal_of(&pool, &schedule).await,
+        (slot, Some(slot), Some(2))
+    );
+    let ticked = tick_on(&second, &schedules, &commands).await;
+    drop_slot_refusal(&pool).await;
+    second.close();
+
+    ticked.expect("a refused fire does not fail the tick");
+    assert_eq!(
+        refusal_of(&pool, &schedule).await,
+        (one_interval_after(slot), Some(slot), Some(3))
+    );
+    assert_eq!(task_count(&pool, &schedule.task_name).await, 0);
+    cleanup(&pool, &schedule.task_name, &schedule.name).await;
+}
+
+/// Two schedulers on one database count their refusals of one slot in the
+/// same row: the second refusal is the count 2, and the row moves past the
+/// slot once.
+#[tokio::test]
+async fn two_schedulers_share_one_refusal_count() {
+    let pool = test_pool().await;
+    let schedule = own_schedule("refused_shared");
+    let schedules = vec![schedule.clone()];
+    let commands = commands_for(&schedules);
+    let slot = whole_second_database_time(&pool).await - chrono::Duration::seconds(1);
+    state::test_rows::seed_state(&pool, &schedule.name, slot).await;
+    refuse_slot_rows(&pool, &schedule.task_name).await;
+    let scheduler_a = core_pool_of(&pool);
+    let scheduler_b = core_pool_of(&pool);
+
+    let ticked = tick_on(&scheduler_a, &schedules, &commands).await;
+    ticked.expect("a refused fire does not fail the tick");
+    let ticked = tick_on(&scheduler_b, &schedules, &commands).await;
+    ticked.expect("a refused fire does not fail the tick");
+    assert_eq!(
+        refusal_of(&pool, &schedule).await,
+        (slot, Some(slot), Some(2))
+    );
+
+    let ticked = tick_on(&scheduler_a, &schedules, &commands).await;
+    ticked.expect("a refused fire does not fail the tick");
+    let moved = refusal_of(&pool, &schedule).await;
+    assert_eq!(moved, (one_interval_after(slot), Some(slot), Some(3)));
+    let ticked = tick_on(&scheduler_b, &schedules, &commands).await;
+    drop_slot_refusal(&pool).await;
+    scheduler_a.close();
+    scheduler_b.close();
+
+    ticked.expect("the tick of a row that is not due does nothing");
+    assert_eq!(refusal_of(&pool, &schedule).await, moved);
+    let row = state::test_rows::state_row(&pool, &schedule.name)
+        .await
+        .unwrap();
+    assert_eq!((row.run_count, row.last_task_id), (0, None));
+    assert_eq!(task_count(&pool, &schedule.task_name).await, 0);
+    cleanup(&pool, &schedule.task_name, &schedule.name).await;
+}
+
+/// A count belongs to its slot: a row that is due at a slot other than the
+/// last refused one starts again at 1.
+#[tokio::test]
+async fn a_refusal_of_another_slot_starts_the_count_again() {
+    let pool = test_pool().await;
+    let core = core_pool_of(&pool);
+    let schedule = own_schedule("refused_other_slot");
+    let schedules = vec![schedule.clone()];
+    let slot = whole_second_database_time(&pool).await - chrono::Duration::seconds(1);
+    let earlier_slot = slot - chrono::Duration::seconds(i64::from(SCHEDULE_INTERVAL_SECONDS));
+    state::test_rows::seed_state(&pool, &schedule.name, slot).await;
+    state::test_rows::seed_refusals(&pool, &schedule.name, earlier_slot, 2).await;
+    refuse_slot_rows(&pool, &schedule.task_name).await;
+
+    let ticked = tick_on(&core, &schedules, &commands_for(&schedules)).await;
+    drop_slot_refusal(&pool).await;
+    core.close();
+
+    ticked.expect("a refused fire does not fail the tick");
+    assert_eq!(
+        refusal_of(&pool, &schedule).await,
+        (slot, Some(slot), Some(1))
+    );
     assert_eq!(task_count(&pool, &schedule.task_name).await, 0);
     cleanup(&pool, &schedule.task_name, &schedule.name).await;
 }
