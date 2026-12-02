@@ -289,7 +289,9 @@ fn the_online_migration_of_the_same_line_fault_harness_variant_changes_no_contra
     let migrations = std::fs::read_to_string(root.join("core/src/broker/migrations.rs"))
         .expect("core/src/broker/migrations.rs");
     assert!(
-        migrations.contains("\"ALTER TABLE horsies_tasks ADD COLUMN horsies_fault_harness_note text;\\n\""),
+        migrations.contains(
+            "\"ALTER TABLE horsies_tasks ADD COLUMN horsies_fault_harness_note text;\\n\""
+        ),
         "FAULT_HARNESS_ONLINE_SQL is not the column of this test"
     );
     let text = std::fs::read_to_string(root.join("core/contract/contract.snapshot"))
