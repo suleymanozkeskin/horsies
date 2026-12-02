@@ -393,3 +393,76 @@ command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_data
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_preline_" }
+
+
+# A first horsies upgrade that stopped after migration 1010 or 1011 is completed by the next
+# installing process (agent/stopped-first-upgrade-heals). The first mutation refuses an installing
+# process on that schema, as on a schema of a release: the completion tests must fail.
+
+[[check]]
+id = "stopped-first-upgrade-admits-installers"
+file = "core/src/broker/release_line/boot.rs"
+find = '''        LineReading::FirstUpgradeStopped { .. } => {
+            return not_settled_verdict(StoredLine::SchemaBeforeLine, own, mode);
+        }'''
+replace = '''        LineReading::FirstUpgradeStopped { .. } => {
+            return StageVerdict::Refuse(ReleaseLineRefusal::NotYetAdvanced {
+                stored: StoredLine::SchemaBeforeLine,
+                own_line: own,
+            });
+        }'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_first_upgrade_from_0_8_2_stopped_after_1010_or_1011_is_completed_by_an_install broker::migrations::tests::a_stopped_first_upgrade_is_not_completed_beside_a_live_worker_before_the_line broker::release_line::boot::tests::a_stopped_first_upgrade_admits_an_install_and_refuses_every_other_process'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_sfuadmit_" }
+
+
+# The second mutation admits every process, also one that does not install: the observer test must
+# fail.
+
+[[check]]
+id = "stopped-first-upgrade-refuses-observers"
+file = "core/src/broker/release_line/boot.rs"
+find = '''        LineReading::FirstUpgradeStopped { .. } => {
+            return not_settled_verdict(StoredLine::SchemaBeforeLine, own, mode);
+        }'''
+replace = '''        LineReading::FirstUpgradeStopped { .. } => {
+            return StageVerdict::Current;
+        }'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_stopped_first_upgrade_refuses_a_process_that_does_not_install broker::release_line::boot::tests::a_stopped_first_upgrade_admits_an_install_and_refuses_every_other_process'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_sfuobs_" }
+
+
+# The third mutation moves the bound to the newest migration of 0.8.2 itself: a 0.8.2 database (and
+# an upgrade that stopped at 1010) would be completed by an installing process. The refusal tests
+# must fail.
+
+[[check]]
+id = "stopped-first-upgrade-bound-is-the-newest-release"
+file = "core/src/broker/migrations.rs"
+find = '        *version > NEWEST_MIGRATION_OF_A_RELEASE_BEFORE_THE_LINE'
+replace = '        *version >= NEWEST_MIGRATION_OF_A_RELEASE_BEFORE_THE_LINE'
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_database_of_a_release_before_the_line_still_refuses_an_installing_broker broker::migrations::tests::a_first_upgrade_that_stopped_before_1010_committed_still_refuses_an_install broker::migrations::tests::only_migrations_1010_and_1011_are_applied_by_no_release_before_the_line'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_sfubound_" }
+
+
+# The fourth mutation drops the read of the live workers of a build before the release line from
+# the completion: the test with a live 0.8.2 worker must fail.
+
+[[check]]
+id = "stopped-first-upgrade-reads-pre-line-workers"
+file = "core/src/broker/migrations.rs"
+find = '''        (InstallLineRule::FirstOperation(_), LineReading::FirstUpgradeStopped { newest }) => {
+            PreLineWorkerRead::StoppedFirstUpgrade { newest }
+        }'''
+replace = '''        (InstallLineRule::FirstOperation(_), LineReading::FirstUpgradeStopped { .. }) => {
+            PreLineWorkerRead::NotRead
+        }'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_stopped_first_upgrade_is_not_completed_beside_a_live_worker_before_the_line broker::migrations::tests::only_the_upgrade_and_the_completion_of_a_stopped_upgrade_read_the_pre_line_workers'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_sfuread_" }

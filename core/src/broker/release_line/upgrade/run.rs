@@ -285,7 +285,10 @@ async fn hold_for<P: UpgradePort>(
         (Holder::Held, _)
         | (
             Holder::NotTaken,
-            LineReading::NoSchema | LineReading::SchemaBeforeLine | LineReading::NotSettled,
+            LineReading::NoSchema
+            | LineReading::SchemaBeforeLine
+            | LineReading::FirstUpgradeStopped { .. }
+            | LineReading::NotSettled,
         ) => Ok(holder),
         (Holder::NotTaken, LineReading::Stored { .. }) => {
             let nothing = AdvanceState::NothingWritten;
@@ -379,6 +382,7 @@ async fn first_line<P: UpgradePort>(
         } if line == own => Ok(UpgradeOutcome::FirstLineSettled { line }),
         LineReading::NoSchema
         | LineReading::SchemaBeforeLine
+        | LineReading::FirstUpgradeStopped { .. }
         | LineReading::NotSettled
         | LineReading::Stored { .. } => Err(UpgradeError::LineChanged),
     }
@@ -561,6 +565,7 @@ async fn migrate<P: UpgradePort>(port: &mut P, own: ReleaseLine) -> Result<(), M
         (
             LineReading::NoSchema
             | LineReading::SchemaBeforeLine
+            | LineReading::FirstUpgradeStopped { .. }
             | LineReading::NotSettled
             | LineReading::Stored { .. },
             _,
@@ -642,6 +647,7 @@ pub(crate) async fn finish_advance<P: UpgradePort>(
         } if line == own => return Ok(FinishEnd::SettledBefore),
         LineReading::NoSchema
         | LineReading::SchemaBeforeLine
+        | LineReading::FirstUpgradeStopped { .. }
         | LineReading::NotSettled
         | LineReading::Stored { .. } => return Err(FinishError::LineChanged),
     }
@@ -716,6 +722,7 @@ pub(crate) async fn withdraw_advance<P: UpgradePort>(
         } => return Err(WithdrawError::MigrationStarted { from, to }),
         reading @ (LineReading::NoSchema
         | LineReading::SchemaBeforeLine
+        | LineReading::FirstUpgradeStopped { .. }
         | LineReading::NotSettled
         | LineReading::Stored { .. }) => {
             return Err(WithdrawError::NotRequested {

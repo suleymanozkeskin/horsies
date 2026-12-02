@@ -72,7 +72,11 @@ enqueue, result wait, task info read, workflow start or scheduler start):
    it leaves the release line table with no row (see [horsies_release_line](#horsies_release_line)). In both cases
    the next process whose schema mode installs completes the install by itself. A first install never leaves
    the bookkeeping table without the release line table: that state is a schema of a build before the release
-   line, and only `horsies upgrade` installs into it.
+   line, or of a first `horsies upgrade` from such a build that stopped, and only `horsies upgrade` installs into
+   it. One case is not: when the newest migration recorded as succeeded is 1010 or 1011, which no release before
+   the release line applies, the next process whose schema mode installs completes the chain under the lock and
+   settles its line, unless a worker of a build before the release line holds its liveness lock (see
+   [A First Upgrade That Stops](/horsies/operations/upgrading-the-release-line/#a-first-upgrade-that-stops)).
 3. A database that holds the whole chain with this build's checksums, the `PYTHON` family row and every
    history reader: nothing to do, no lock. A database that holds the start of the chain gets the rest of the
    chain under the lock, each migration in its own transaction. An install that stopped after its first
@@ -559,7 +563,9 @@ no row: the install writes it, settled at the line of the installing build, in t
 that it applies. A database whose install stopped between migration 1012 and the end of the chain holds no row, and
 the fence admits no line, until the next install ends the chain. The next process whose schema mode installs does
 that at its first operation. A first install commits migration 1012 in one transaction with migrations 1000 to
-1011, so it never stops with the bookkeeping table and no release line table.
+1011, so it never stops with the bookkeeping table and no release line table. A first `horsies upgrade` from a
+build before the release line runs each migration in its own transaction: a stop after migration 1010 or 1011
+leaves no table, and the next process whose schema mode installs completes the chain and writes the row.
 
 | Column | Type | Description |
 | ------ | ---- | ----------- |

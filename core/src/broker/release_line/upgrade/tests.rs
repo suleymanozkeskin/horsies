@@ -1184,6 +1184,10 @@ fn the_start_step_follows_every_stored_state() {
     for (reading, expected) in [
         (LineReading::NoSchema, StartStep::FirstLine),
         (LineReading::SchemaBeforeLine, StartStep::FirstLine),
+        (
+            LineReading::FirstUpgradeStopped { newest: 1010 },
+            StartStep::FirstLine,
+        ),
         (LineReading::NotSettled, StartStep::FirstLine),
         (settled(2), StartStep::SameLine),
         (settled(1), StartStep::Request { from: line(1) }),
@@ -1210,6 +1214,7 @@ fn the_upgrade_install_runs_on_no_line_its_own_line_and_its_own_migration_only()
     for reading in [
         LineReading::NoSchema,
         LineReading::SchemaBeforeLine,
+        LineReading::FirstUpgradeStopped { newest: 1011 },
         LineReading::NotSettled,
         settled(2),
     ] {

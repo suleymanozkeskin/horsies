@@ -1336,6 +1336,9 @@ impl PostgresBroker {
     /// mode, in one transaction, after any install that holds the lock), then
     /// run the embedded migrations that the database lacks, and record or
     /// check this handle's client family ([`crate::broker::migrations`]). A
+    /// first `horsies upgrade` that stopped after migration 1010 or 1011
+    /// (no release line table) is completed here, under the install lock,
+    /// when no worker of a build before the release line is live. A
     /// broker built with [`SchemaInitializationMode::ObserveOnly`] runs
     /// nothing.
     ///

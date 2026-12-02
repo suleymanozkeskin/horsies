@@ -443,6 +443,7 @@ pub(crate) async fn read_lineless_workers_on(
             (
                 true,
                 LineReading::SchemaBeforeLine
+                | LineReading::FirstUpgradeStopped { .. }
                 | LineReading::NotSettled
                 | LineReading::Stored { .. },
             )
