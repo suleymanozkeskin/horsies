@@ -76,7 +76,7 @@ def execution_mode_matches_marker(
             assert_never(unreachable)
 
 L2_DOC_LIMIT_REF: Final = (
-    'website/src/content/docs/workers/heartbeats-recovery.md#stale-running-recovery'
+    'website/src/content/docs/workers/heartbeats-recovery.md#what-a-process-death-loses'
 )
 L4_FAIL_CLOSED_DOC_REF: Final = (
     'website/src/content/docs/workers/worker-architecture.md#what-it-handles'

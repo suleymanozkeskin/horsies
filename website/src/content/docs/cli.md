@@ -301,8 +301,10 @@ horsies upgrade <module> [OPTIONS]
 
 | Option | Default | Description |
 | ------ | ------- | ----------- |
+| `--withdraw` | off | Withdraw the advance request that no running `upgrade` holds, at once. The database stays at its settled line, and the workers of the older line start again |
 | `--log-level LEVEL` | INFO | DEBUG, INFO, WARNING, ERROR, CRITICAL |
 
+- With `--withdraw` the outcome `WITHDRAWN` ends with exit code 0. `NOT_REQUESTED` (no request), `ADVANCE_IN_PROGRESS` (a running `upgrade` holds the request) and `MIGRATION_STARTED` (the migrations started, and are never withdrawn) end with exit code 1 and write nothing.
 - The command uses a handle of its own and does its own schema install. It starts, stops and kills no other process.
 - The report is one line: `horsies upgrade: <OUTCOME>: <text>`. The text names what stays in the database.
 - Exit code 0 with the report on stdout when the database is at the line of this build (`SETTLED`, `FIRST_LINE_SETTLED`, `ALREADY_SETTLED`). Exit code 1 with the report on stderr for every other outcome. Exit code 2 when the arguments do not parse.
@@ -499,7 +501,8 @@ A start of a newer build before the advance settles (`RELEASE_LINE_NOT_YET_ADVAN
 When the `horsies upgrade` run dies during the drain, the advance request stays and no session holds the advance. The older workers have exited with 82. Two ways out:
 
 - Run `horsies upgrade` with the newer build again. It continues the drain.
-- Let a worker of the older line start. A worker of the older line that finds an advance request that no run holds withdraws it, and the fleet runs on at the older line. A supervisor that restarts after 82 does this by itself.
+- Run `horsies upgrade --withdraw`. It withdraws the request at once, and the fleet runs on at the older line.
+- Let a worker of the older line start. A worker that reads a request with no holder starts a grace of 10 minutes, counted from the first such read. In that time it exits 82. After the grace it withdraws the request, and the fleet runs on at the older line. A supervisor that restarts after 82 with a wait does this by itself.
 
 ## Environment Variables
 

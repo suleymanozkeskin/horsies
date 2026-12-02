@@ -118,10 +118,10 @@ No other operation takes the caller's connection:
 | Handle connect failed | The app's handle could not connect, install the schema or read the installation id | Unchanged | `WHEN_CAUSE_CLEARS` or `NEVER` |
 | Horsies schema missing | `42883` or `42P01`: no horsies schema, an older schema, or a `search_path` that does not reach it | Aborted. Roll back | `NEVER` |
 | Release line not read | `42883` or `42P01`, and the read of the stored line failed | Aborted. Roll back | `WHEN_CAUSE_CLEARS` or `NEVER` |
-| Statement failed | The driver reported another error | Aborted. Roll back | `WHOLE_TRANSACTION` for class `40` and `08`, the shutdown states `57P01`, `57P02`, `57P03` and a lost connection. Else `DRIVER_RULE` |
+| Statement failed | The driver reported another error | Aborted. Roll back | `WHOLE_TRANSACTION` for class `40` and `08`, the shutdown states `57P01`, `57P02`, `57P03`, the server-state codes `25006`, `25P03` and `58030`, and a lost connection. Else `DRIVER_RULE` |
 | Row refused | The statement gave a row that does not fit the call | May have written. Roll back | `NEVER` |
 
-The retry rule is a field of each error. `SendInRetry` has seven values: `NEVER`, `USE_ASYNC_FORM`, `WHEN_CAUSE_CLEARS`, `AFTER_LINE_SETTLES`, `IN_NEW_TRANSACTION`, `WHOLE_TRANSACTION` and `DRIVER_RULE`. `WHOLE_TRANSACTION` means: roll back and run the whole transaction again. The full table is on the client pages.
+The retry rule is a field of each error. `SendInRetry` has seven values: `NEVER`, `USE_ASYNC_FORM`, `WHEN_CAUSE_CLEARS`, `AFTER_LINE_SETTLES`, `IN_NEW_TRANSACTION`, `WHOLE_TRANSACTION` and `DRIVER_RULE`. `WHOLE_TRANSACTION` means: roll back and run the whole transaction again. After `25006` (a server that takes no writes during a failover), close the connection first: a pool keeps it, and the retry must reach the horsies primary. A transaction that you opened `READ ONLY`, or one on a replica, meets `25006` at every retry. The full table is on the client pages.
 
 ### The Answer After the Commit
 
@@ -147,7 +147,7 @@ The retry rule is a field of each error. `SendInRetry` has seven values: `NEVER`
 
 One more rule follows from the snapshot. The statement reads the retention classes of the database in the snapshot of the caller. The schema install of the app's handle registers them, on its own connections. A class that the first install registers after the snapshot is not seen. The call is then refused with "retention class not registered".
 
-Install the schema on the app's handle before the first transaction that sends or reruns. The client pages give the call for each client. A first install inside a running caller transaction also waits for the locks that the transaction holds on horsies tables.
+Install the schema on the app's handle before the first transaction that sends or reruns: `app.install_schema_async()` (Python), `app.install_schema().await` (Rust), `await app.installSchema()` (TypeScript). A first install inside a running caller transaction also waits for the locks that the transaction holds on horsies tables.
 
 ### Locks, Time and Wake-up
 

@@ -190,7 +190,7 @@ Start the worker again after exit code 82, with a wait, as after every other exi
 | State of the database at the restart | What the restarted worker of the older build does |
 | ------------------------------------ | -------------------------------------------------- |
 | `horsies upgrade` runs and holds the advance | Exits 82 at once. It takes no lock and does not delay the advance |
-| The advance request has no holder (the command died) | Withdraws the request and runs. See [An Abandoned Drain](#an-abandoned-drain) |
+| The advance request has no holder (the command died) | Exits 82 until the abandonment grace has passed, then withdraws the request and runs. See [An Abandoned Drain](#an-abandoned-drain) |
 | The new line is settled | Exits 82 (`RELEASE_LINE_NEWER`) until the rollout replaces its image |
 
 Do not set `RestartPreventExitStatus=82` in systemd. A supervisor that does not start the worker again after 82 keeps the whole older fleet stopped when the command dies.
@@ -199,10 +199,13 @@ Do not set `RestartPreventExitStatus=82` in systemd. A supervisor that does not 
 
 The drain is abandoned when the `horsies upgrade` process dies after it wrote the request and before it wrote `MIGRATING`. Examples are a `SIGKILL`, a lost node and a pod eviction. The request stays in the database, and no session holds the advance. Every older worker has exited with 82.
 
-There are two ways out:
+There are three ways out:
 
 - Run `horsies upgrade` with the new build again. The run takes the advance, finds the request of its own line, and continues the drain.
-- Start a worker of the older line. A worker that finds an advance request that no run holds withdraws it. The database returns to the older line, and the fleet claims again. A supervisor that starts the worker again after 82 does this by itself.
+- Run `horsies upgrade --withdraw`. It withdraws the request at once. The database stays at the older line, and the fleet claims again.
+- Start a worker of the older line. A worker that reads a request with no holder notes the time of that first read (`holder_free_seen_at`). A read that finds a live holder clears the note. The worker withdraws the request when 10 minutes (`ADVANCE_ABANDONMENT_GRACE`) have passed from that time with no holder. Until then it exits 82. A supervisor that starts the worker again after 82 with a wait does this by itself.
+
+`--withdraw` refuses with `MIGRATION_STARTED` after the migrations of the advance started. Those are never withdrawn: run `horsies upgrade` again.
 
 An advance that died after `MIGRATING` has only the first way out. No worker of either line starts until a run installs the rest of the chain and settles. Run `horsies upgrade` again.
 
