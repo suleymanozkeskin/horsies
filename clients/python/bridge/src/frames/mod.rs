@@ -11,7 +11,7 @@
 //!   spawn request byte, so the Python side defines none of them.
 //!
 //! - `ChildFrameLink` reads the channel of a worker child on a native thread
-//!   of the core and keeps its claim lease there (`link`).
+//!   of the core and keeps its run lease there (`link`).
 //!
 //! Every other call is pure: no runtime starts, no thread, no connection. The calls
 //! that decode or encode check only the fork rule of every core call
@@ -36,9 +36,9 @@ use horsies_core::frame_protocol::{
     encode_preload_frame as core_encode_preload_frame, EncodedFrame, FrameEncodeError,
     FrameOverBound, FrameReader, ParentFrame, ParentFrameRefusal, BAD_ARGUMENTS_EXIT_CODE,
     BAD_PARENT_FRAME_EXIT_CODE, BOOT_FAILED_EXIT_CODE, CHILD_HOOK_FAILED_EXIT_CODE,
-    CLAIM_LEASE_ENDED_EXIT_CODE, CORE_STOPPED_EXIT_CODE, MAX_BODY_BYTES, MAX_EVENT_HANDLERS,
-    MAX_HANDLER_NAME_CHARS, MAX_LEFTOVER_TASK_NAMES, MAX_META_BYTES, PARENT_GONE_EXIT_CODE,
-    PROTOCOL_MISMATCH_EXIT_CODE, PROTOCOL_VERSION, REPARENT_FAILED_EXIT_CODE, SPAWN_REQUEST_BYTE,
+    CORE_STOPPED_EXIT_CODE, MAX_BODY_BYTES, MAX_EVENT_HANDLERS, MAX_HANDLER_NAME_CHARS,
+    MAX_LEFTOVER_TASK_NAMES, MAX_META_BYTES, PARENT_GONE_EXIT_CODE, PROTOCOL_MISMATCH_EXIT_CODE,
+    PROTOCOL_VERSION, REPARENT_FAILED_EXIT_CODE, RUN_LEASE_ENDED_EXIT_CODE, SPAWN_REQUEST_BYTE,
     STOPPED_WITH_EXECUTOR_THREADS_EXIT_CODE,
 };
 use pyo3::prelude::*;
@@ -70,9 +70,9 @@ pub struct ProtocolNumbers {
     /// The core of the child stopped, or the process is a fork of the
     /// child: the child ends itself with this code.
     core_stopped_exit_code: i32,
-    /// The claim lease of the child ended while it held a run: the child
+    /// The run lease of the child ended while it held a run: the child
     /// ends itself with this code.
-    claim_lease_ended_exit_code: i32,
+    run_lease_ended_exit_code: i32,
     child_hook_failed_exit_code: i32,
     spawn_request_byte: u8,
     /// A report of left work names `min(count, max_leftover_task_names)`
@@ -165,7 +165,7 @@ fn protocol_numbers() -> ProtocolNumbers {
         reparent_failed_exit_code: REPARENT_FAILED_EXIT_CODE,
         protocol_mismatch_exit_code: PROTOCOL_MISMATCH_EXIT_CODE,
         core_stopped_exit_code: CORE_STOPPED_EXIT_CODE,
-        claim_lease_ended_exit_code: CLAIM_LEASE_ENDED_EXIT_CODE,
+        run_lease_ended_exit_code: RUN_LEASE_ENDED_EXIT_CODE,
         child_hook_failed_exit_code: CHILD_HOOK_FAILED_EXIT_CODE,
         spawn_request_byte: SPAWN_REQUEST_BYTE,
         max_leftover_task_names: MAX_LEFTOVER_TASK_NAMES,
@@ -176,7 +176,7 @@ fn protocol_numbers() -> ProtocolNumbers {
 }
 
 /// Decode one parent frame from its metadata and its body: `InitFrame`,
-/// `RunFrame`, `SharedRunFrame`, `CancelRunFrame`, `ClaimLeaseFrame`,
+/// `RunFrame`, `SharedRunFrame`, `CancelRunFrame`, `RunLeaseFrame`,
 /// `EventsFrame`, `StopFrame`; `FrameRefused` for a malformed frame;
 /// `ParentProtocolMismatch` for an init frame of another protocol version.
 /// Pure.

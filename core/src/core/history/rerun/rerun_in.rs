@@ -30,7 +30,7 @@ use uuid::Uuid;
 
 use crate::broker::client_family::{ClientFamily, RecordedFamily, UnknownStoredFamily};
 use crate::broker::installation::InstallationId;
-use crate::broker::release_line::{LineStage, ReleaseLine, RELEASE_LINE};
+use crate::broker::release_line::{LineStage, PastLine, ReleaseLine, RELEASE_LINE};
 use crate::broker::BrokerRefusalCause;
 use crate::core::config::app_databases::{AppDatabaseName, AppDatabaseNotDeclared};
 use crate::core::history::identity::keys::IdempotencyKeyError;
@@ -424,7 +424,9 @@ pub enum RerunInErrorCode {
     /// The app's own handle could not give what the rerun needs.
     HandleConnectFailed,
     /// The database admits a newer release line than this build's.
-    ReleaseLineAdvanced,
+    ReleaseLineNewer,
+    /// An advance away from this build's release line runs.
+    ReleaseLineSuperseded,
     /// The database does not admit this build's release line yet.
     ReleaseLineNotYetAdvanced,
     /// The statements ran on a horsies database of another installation.
@@ -495,9 +497,20 @@ pub enum RerunInError<E, I = CommandId> {
     #[error(
         "the database admits {stored}; this build of release line {own_line} cannot write there"
     )]
-    ReleaseLineAdvanced {
+    ReleaseLineNewer {
         stored: LineStage,
         own_line: ReleaseLine,
+        seen: LineAdvanceSeen,
+    },
+    /// An advance away from this build's release line (`own_line`) runs:
+    /// `to_line` is the line of the advance.
+    #[error(
+        "an advance from release line {own_line} to {to_line} migrates; this build cannot write \
+         there"
+    )]
+    ReleaseLineSuperseded {
+        own_line: ReleaseLine,
+        to_line: ReleaseLine,
         seen: LineAdvanceSeen,
     },
     /// The database does not admit this build's line yet.
@@ -602,7 +615,8 @@ impl<E, I> RerunInError<E, I> {
             Self::TransactionNotUsable { .. } => RerunInErrorCode::TransactionNotUsable,
             Self::HandleConnectFailed(_) => RerunInErrorCode::HandleConnectFailed,
             Self::ValidationFailed { .. } => RerunInErrorCode::ValidationFailed,
-            Self::ReleaseLineAdvanced { .. } => RerunInErrorCode::ReleaseLineAdvanced,
+            Self::ReleaseLineNewer { .. } => RerunInErrorCode::ReleaseLineNewer,
+            Self::ReleaseLineSuperseded { .. } => RerunInErrorCode::ReleaseLineSuperseded,
             Self::ReleaseLineNotYetAdvanced { .. } => RerunInErrorCode::ReleaseLineNotYetAdvanced,
             Self::TransactionOnOtherDatabase { .. } => RerunInErrorCode::TransactionOnOtherDatabase,
             Self::Refused { .. } => RerunInErrorCode::Refused,
@@ -630,7 +644,11 @@ impl<E, I> RerunInError<E, I> {
             | Self::TransactionNotUsable { .. }
             | Self::HandleConnectFailed(_)
             | Self::ValidationFailed { .. } => CallerTransactionAfter::Unchanged,
-            Self::ReleaseLineAdvanced {
+            Self::ReleaseLineNewer {
+                seen: LineAdvanceSeen::FenceAnswered,
+                ..
+            }
+            | Self::ReleaseLineSuperseded {
                 seen: LineAdvanceSeen::FenceAnswered,
                 ..
             }
@@ -642,7 +660,11 @@ impl<E, I> RerunInError<E, I> {
             | Self::RetryCodeNotDeclared { .. }
             | Self::TaskNotRegistered { .. } => CallerTransactionAfter::UsableNothingWritten,
             Self::Refused { refusal, .. } => refusal.transaction_after(),
-            Self::ReleaseLineAdvanced {
+            Self::ReleaseLineNewer {
+                seen: LineAdvanceSeen::MissingFunction { .. },
+                ..
+            }
+            | Self::ReleaseLineSuperseded {
                 seen: LineAdvanceSeen::MissingFunction { .. },
                 ..
             }
@@ -665,7 +687,8 @@ impl<E, I> RerunInError<E, I> {
             Self::AppDatabaseNotDeclared(_)
             | Self::TransactionNotUsable { .. }
             | Self::ValidationFailed { .. }
-            | Self::ReleaseLineAdvanced { .. }
+            | Self::ReleaseLineNewer { .. }
+            | Self::ReleaseLineSuperseded { .. }
             | Self::TransactionOnOtherDatabase { .. }
             | Self::ClientFamilyMismatch { .. }
             | Self::UnknownStoredFamily(_)
@@ -698,13 +721,22 @@ impl<E, I> RerunInError<E, I> {
             Self::ValidationFailed { message, cause } => {
                 RerunInError::ValidationFailed { message, cause }
             }
-            Self::ReleaseLineAdvanced {
+            Self::ReleaseLineNewer {
                 stored,
                 own_line: own,
                 seen,
-            } => RerunInError::ReleaseLineAdvanced {
+            } => RerunInError::ReleaseLineNewer {
                 stored,
                 own_line: own,
+                seen,
+            },
+            Self::ReleaseLineSuperseded {
+                own_line: own,
+                to_line,
+                seen,
+            } => RerunInError::ReleaseLineSuperseded {
+                own_line: own,
+                to_line,
                 seen,
             },
             Self::ReleaseLineNotYetAdvanced {
@@ -770,12 +802,21 @@ impl<E> From<CallerStatementFailure<E>> for RerunInError<E> {
     fn from(failure: CallerStatementFailure<E>) -> Self {
         match failure {
             CallerStatementFailure::ReleaseLineAdvanced {
+                past: PastLine::Newer { stored },
+                own_line: own,
+                seen,
+            } => Self::ReleaseLineNewer {
                 stored,
                 own_line: own,
                 seen,
-            } => Self::ReleaseLineAdvanced {
-                stored,
+            },
+            CallerStatementFailure::ReleaseLineAdvanced {
+                past: PastLine::Superseded { to_line },
                 own_line: own,
+                seen,
+            } => Self::ReleaseLineSuperseded {
+                own_line: own,
+                to_line,
                 seen,
             },
             CallerStatementFailure::HorsiesSchemaMissing {
@@ -962,8 +1003,11 @@ const fn column(name: &'static str, value_type: CallerType) -> CallerColumn {
 pub enum RerunInStop {
     /// The statements refused the rerun.
     Refused(RerunRefused),
-    /// `RELEASE_LINE_ADVANCED`, with the stored line of the row.
-    ReleaseLineAdvanced { stored: LineStage },
+    /// `RELEASE_LINE_NEWER`, with the stored line of the row.
+    ReleaseLineNewer { stored: LineStage },
+    /// `RELEASE_LINE_SUPERSEDED`: the stored line of the row migrates from
+    /// this build's line to `to_line`.
+    ReleaseLineSuperseded { to_line: ReleaseLine },
     /// `RELEASE_LINE_NOT_YET_ADVANCED`, with the stored line of the row.
     ReleaseLineNotYetAdvanced { stored: LineStage },
     /// `OTHER_INSTALLATION`: the database holds `found`, not `expected`.
@@ -1008,9 +1052,14 @@ impl RerunInStop {
                 command_id,
                 refusal,
             },
-            Self::ReleaseLineAdvanced { stored } => RerunInError::ReleaseLineAdvanced {
+            Self::ReleaseLineNewer { stored } => RerunInError::ReleaseLineNewer {
                 stored,
                 own_line: RELEASE_LINE,
+                seen: LineAdvanceSeen::FenceAnswered,
+            },
+            Self::ReleaseLineSuperseded { to_line } => RerunInError::ReleaseLineSuperseded {
+                own_line: RELEASE_LINE,
+                to_line,
                 seen: LineAdvanceSeen::FenceAnswered,
             },
             Self::ReleaseLineNotYetAdvanced { stored } => RerunInError::ReleaseLineNotYetAdvanced {
@@ -1321,7 +1370,8 @@ impl RerunInWrite {
                 },
             )),
             (
-                outcome @ ("RELEASE_LINE_ADVANCED"
+                outcome @ ("RELEASE_LINE_NEWER"
+                | "RELEASE_LINE_SUPERSEDED"
                 | "RELEASE_LINE_NOT_YET_ADVANCED"
                 | "OTHER_INSTALLATION"),
                 _,
@@ -1407,8 +1457,18 @@ impl<'r> AnswerColumns<'r> {
     /// id that the statement carried. Pure.
     fn fence_or_installation(&self, outcome: &str, expected: InstallationId) -> RerunInStop {
         match (outcome, self.no_found_installation(), self.no_stored_line()) {
-            ("RELEASE_LINE_ADVANCED", true, _) => match self.stored_line() {
-                Ok(stored) => RerunInStop::ReleaseLineAdvanced { stored },
+            ("RELEASE_LINE_NEWER", true, _) => match self.stored_line() {
+                Ok(stored) => RerunInStop::ReleaseLineNewer { stored },
+                Err(refused) => refused,
+            },
+            ("RELEASE_LINE_SUPERSEDED", true, _) => match self.stored_line() {
+                Ok(LineStage::Migrating { from, to }) if from == RELEASE_LINE => {
+                    RerunInStop::ReleaseLineSuperseded { to_line: to }
+                }
+                Ok(other) => row_refused(format!(
+                    "RELEASE_LINE_SUPERSEDED with the stored line {other}, not a migration from \
+                     release line {RELEASE_LINE}"
+                )),
                 Err(refused) => refused,
             },
             ("RELEASE_LINE_NOT_YET_ADVANCED", true, _) => match self.stored_line() {

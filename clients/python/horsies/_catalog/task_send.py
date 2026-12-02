@@ -50,10 +50,16 @@ class TaskSendErrorCode(StrEnum):
     external storage) or raise the configured limit.
     """
 
-    RELEASE_LINE_ADVANCED = 'RELEASE_LINE_ADVANCED'
+    RELEASE_LINE_NEWER = 'RELEASE_LINE_NEWER'
     """The database admits a newer release line than this build's; nothing
     was written. Non-retryable for this build: a build of the database's
     line sends. The resend methods refuse it.
+    """
+
+    RELEASE_LINE_SUPERSEDED = 'RELEASE_LINE_SUPERSEDED'
+    """An advance away from this build's release line runs; nothing was
+    written. Non-retryable for this build: a build of the line of the
+    advance sends. The resend methods refuse it.
     """
 
     RELEASE_LINE_NOT_YET_ADVANCED = 'RELEASE_LINE_NOT_YET_ADVANCED'

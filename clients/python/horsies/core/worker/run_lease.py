@@ -1,16 +1,16 @@
-"""The claim lease of a task child (protocol version 6).
+"""The run lease of a task child (protocol version 6).
 
 The core keeps the lease on native threads of the child's frame link
 (``core.ChildFrameLink``, ``child_main.NativeParentFrames``):
 
 - The link thread reads the socket and records the lease of each run frame
-  and of each ``core.ClaimLeaseFrame`` at its receipt: the receipt plus its
+  and of each ``core.RunLeaseFrame`` at its receipt: the receipt plus its
   ``remaining_ms``, on the monotonic clock. A task child gets no
-  ``core.ClaimLeaseFrame``: the link keeps it.
+  ``core.RunLeaseFrame``: the link keeps it.
 - The watch thread (``core.ChildFrameLink.start_lease_watch``) reads the
   lease and the runs held every 100 ms. When the lease ended while the child
   holds a run, it writes the cause to the standard error and ends the
-  process with ``CLAIM_LEASE_ENDED_EXIT_CODE``. It waits for that line at
+  process with ``RUN_LEASE_ENDED_EXIT_CODE``. It waits for that line at
   most 100 ms (a full pipe that nobody reads cannot hold the exit), then
   ends the process at once, with no exit handler. A child with no run, a
   lease that is not enforced, and a child that has received no lease yet
@@ -40,8 +40,8 @@ from typing import Final, Protocol
 
 from horsies.core.worker.child_frames import PROTOCOL_NUMBERS
 
-CLAIM_LEASE_ENDED_EXIT_CODE: Final = PROTOCOL_NUMBERS.claim_lease_ended_exit_code
-"""The exit code of a child whose claim lease ended while it held a run."""
+RUN_LEASE_ENDED_EXIT_CODE: Final = PROTOCOL_NUMBERS.run_lease_ended_exit_code
+"""The exit code of a child whose run lease ended while it held a run."""
 
 
 class RunCount(Protocol):

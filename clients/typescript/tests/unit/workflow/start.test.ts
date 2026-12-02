@@ -188,9 +188,9 @@ describe("app.start", () => {
     assert.equal(core.starts.length, 1);
   });
 
-  test("each refusal of the release line is its start error, with the stored line and the own line", async () => {
+  test("each refusal of the release line with a stored line is its start error, with the stored line and the own line", async () => {
     const expected = [
-      ["WorkflowStartReleaseLineAdvanced", "releaseLineAdvanced", "RELEASE_LINE_ADVANCED", false],
+      ["WorkflowStartReleaseLineNewer", "releaseLineNewer", "RELEASE_LINE_NEWER", false],
       ["WorkflowStartReleaseLineNotYetAdvanced", "releaseLineNotYetAdvanced", "RELEASE_LINE_NOT_YET_ADVANCED", true],
     ] as const;
 
@@ -198,7 +198,7 @@ describe("app.start", () => {
       const core = fakeCore({ started: [{ kind: "failed", error: rawStartReleaseLineRefused("hello", className) }] });
       const started = await createWorkflowArea(contextOf(core)).start(hello, { who: "eu" });
 
-      assert(!started.ok && (started.error.kind === "releaseLineAdvanced" || started.error.kind === "releaseLineNotYetAdvanced"));
+      assert(!started.ok && (started.error.kind === "releaseLineNewer" || started.error.kind === "releaseLineNotYetAdvanced"));
       assert.deepEqual(
         [started.error.kind, started.error.code, started.error.retryable, started.error.workflowName, started.error.workflowId],
         [kind, code, retryable, "hello", WORKFLOW_ID],
@@ -206,6 +206,18 @@ describe("app.start", () => {
       assert.deepEqual([started.error.stored, started.error.ownLine], ["Settled(3)", 2]);
       assert.equal(core.starts.length, 1);
     }
+  });
+
+  test("a RELEASE_LINE_SUPERSEDED start error has the own line and the target line, and no stored line", async () => {
+    const core = fakeCore({ started: [{ kind: "failed", error: rawStartReleaseLineRefused("hello", "WorkflowStartReleaseLineSuperseded") }] });
+    const started = await createWorkflowArea(contextOf(core)).start(hello, { who: "eu" });
+
+    assert(!started.ok && started.error.kind === "releaseLineSuperseded");
+    assert.deepEqual(
+      [started.error.code, started.error.retryable, started.error.workflowName, started.error.workflowId, started.error.ownLine, started.error.toLine],
+      ["RELEASE_LINE_SUPERSEDED", false, "hello", WORKFLOW_ID, 2, 3],
+    );
+    assert.deepEqual(Object.keys(started.error).includes("stored"), false);
   });
 
   test("the start observer wraps the core's start and gives its carrier", async () => {
@@ -308,22 +320,27 @@ describe("app.resendStart", () => {
     ]);
   });
 
-  test("RELEASE_LINE_ADVANCED keeps no retry: resendStart gives VALIDATION_FAILED, and the core is not called again", async () => {
-    const core = fakeCore({
-      started: [{ kind: "failed", error: rawStartReleaseLineRefused("hello", "WorkflowStartReleaseLineAdvanced") }],
+  for (const [code, className] of [
+    ["RELEASE_LINE_NEWER", "WorkflowStartReleaseLineNewer"],
+    ["RELEASE_LINE_SUPERSEDED", "WorkflowStartReleaseLineSuperseded"],
+  ] as const) {
+    test(`${code} keeps no retry: resendStart gives VALIDATION_FAILED, and the core is not called again`, async () => {
+      const core = fakeCore({
+        started: [{ kind: "failed", error: rawStartReleaseLineRefused("hello", className) }],
+      });
+
+      const area = createWorkflowArea(contextOf(core));
+      const started = await area.start(hello, { who: "eu" });
+
+      assert(!started.ok && started.error.code === code);
+
+      // SAFETY: a JavaScript caller can pass an error that the type of resendStart refuses.
+      const retried = await area.resendStart(started.error as never);
+
+      assert(!retried.ok && retried.error.code === "VALIDATION_FAILED");
+      assert.equal(core.starts.length, 1);
     });
-
-    const area = createWorkflowArea(contextOf(core));
-    const started = await area.start(hello, { who: "eu" });
-
-    assert(!started.ok && started.error.code === "RELEASE_LINE_ADVANCED");
-
-    // SAFETY: a JavaScript caller can pass an error that the type of resendStart refuses.
-    const retried = await area.resendStart(started.error as never);
-
-    assert(!retried.ok && retried.error.code === "VALIDATION_FAILED");
-    assert.equal(core.starts.length, 1);
-  });
+  }
 
   test("an ENQUEUE_FAILED that no start of this process gave: VALIDATION_FAILED, and the core is not called", async () => {
     const core = fakeCore();

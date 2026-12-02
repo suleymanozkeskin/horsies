@@ -1012,16 +1012,60 @@ async fn refused_with_record<P: LineCheckPort>(
     port: &P,
     refusal: ReleaseLineRefusal,
 ) -> LineCheckError {
-    let (from, to, own) = match refusal {
+    match migrating_advance_of(&refusal) {
+        Some(advance) => {
+            let read = port.read_migration_failure().await;
+            refusal_after_record_read(refusal, advance, read)
+        }
+        None => LineCheckError::Refused(refusal),
+    }
+}
+
+/// [`refused_with_record`] for a refusal that a process met outside the
+/// check at the first operation (the install under the install lock, the
+/// take of the liveness lock, the finish of an abandoned advance), with the
+/// record read on `pool` before a new caller work deadline. Reads only.
+pub(crate) async fn refused_with_record_on_pool(
+    pool: &CorePool,
+    refusal: ReleaseLineRefusal,
+) -> LineCheckError {
+    match migrating_advance_of(&refusal) {
+        Some(advance) => {
+            let read = read_failure_record(pool, pool.caller_work_deadline()).await;
+            refusal_after_record_read(refusal, advance, read)
+        }
+        None => LineCheckError::Refused(refusal),
+    }
+}
+
+/// The advance that a refusal as not yet advanced names: `from`, `to` and
+/// the line `own` of the refused process, when the stored line migrates and
+/// `from` is below `own`. A process of `from` is superseded and a process
+/// below it is refused as newer, so neither reads a record. Pure.
+fn migrating_advance_of(
+    refusal: &ReleaseLineRefusal,
+) -> Option<(ReleaseLine, ReleaseLine, ReleaseLine)> {
+    match refusal {
         ReleaseLineRefusal::NotYetAdvanced {
             stored: StoredLine::Stage(LineStage::Migrating { from, to }),
             own_line,
-        } => (from, to, own_line),
+        } if from < own_line => Some((*from, *to, *own_line)),
         ReleaseLineRefusal::NotYetAdvanced { .. }
         | ReleaseLineRefusal::Newer { .. }
-        | ReleaseLineRefusal::Superseded { .. } => return LineCheckError::Refused(refusal),
-    };
-    match port.read_migration_failure().await {
+        | ReleaseLineRefusal::Superseded { .. } => None,
+    }
+}
+
+/// The error of `refusal` after the read `read` of the failure record of the
+/// advance `advance` (`from`, `to`, `own`): a recorded failure is
+/// [`LineCheckError::MigrationFailed`]; no record, or a read that failed
+/// (logged), keeps the refusal. Pure but for the log.
+fn refusal_after_record_read(
+    refusal: ReleaseLineRefusal,
+    (from, to, own): (ReleaseLine, ReleaseLine, ReleaseLine),
+    read: Result<MigrationFailureRecord, LineReadError>,
+) -> LineCheckError {
+    match read {
         Ok(MigrationFailureRecord::NotRecorded) => LineCheckError::Refused(refusal),
         Ok(MigrationFailureRecord::Recorded { failed_at, failure }) => {
             LineCheckError::MigrationFailed(Box::new(ReleaseLineMigrationFailed::of_record(

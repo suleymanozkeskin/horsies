@@ -2118,3 +2118,34 @@ async fn a_worker_with_a_session_pool_below_two_connections_does_not_finish_the_
         other => panic!("expected the refusal of a small pool, got {other:?}"),
     }
 }
+
+/// A worker whose session pool admits fewer batch checkouts than the finish
+/// needs reads the failure record before it is refused: a recorded failure
+/// of the advance is `ReleaseLineMigrationFailed`, as for a pool that
+/// admits the finish.
+#[tokio::test]
+async fn a_worker_with_a_small_session_pool_names_a_recorded_failure_of_the_advance() {
+    let pool = crate::test_support::migrated_pool().await;
+    crate::test_support::migrating_to_this_build_behind_the_fence(&pool).await;
+    crate::test_support::record_the_refused_migration(&pool).await;
+    let small = crate::broker::pools::session_core_pool_for_test_url(pool.url(), 1);
+    let from = line(crate::broker::release_line::RELEASE_LINE.as_sql() - 1);
+
+    let refused = super::database::finish_abandoned_advance(
+        &small,
+        crate::broker::client_family::ClientFamily::Rust,
+        crate::broker::core_rows::StatementLog::Off,
+        from,
+    )
+    .await;
+    small.close();
+
+    match refused {
+        Err(BrokerError::ReleaseLineMigrationFailed(failed)) => {
+            assert_eq!(failed.from, from);
+            assert_eq!(failed.to, crate::broker::release_line::RELEASE_LINE);
+            assert_eq!(failed.version, 1024);
+        }
+        other => panic!("expected the recorded failure, got {other:?}"),
+    }
+}

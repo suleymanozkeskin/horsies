@@ -23,7 +23,8 @@ from horsies import (
     Horsies,
     Ok,
     Succeeded,
-    TaskSendReleaseLineAdvanced,
+    TaskSendReleaseLineNewer,
+    TaskSendReleaseLineSuperseded,
     is_ok,
 )
 
@@ -524,7 +525,10 @@ async def send_work(tasks: ReleaseLineTasks, *, label: str, hold_ms: int) -> Sen
         )
     err = sent.err_value
     match err:
-        case TaskSendReleaseLineAdvanced(task_id=task_id):
+        case (
+            TaskSendReleaseLineNewer(task_id=task_id)
+            | TaskSendReleaseLineSuperseded(task_id=task_id)
+        ):
             return SendRecord(
                 label=label,
                 task_id=str(task_id),

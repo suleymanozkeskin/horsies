@@ -108,7 +108,7 @@ from horsies.core.telemetry.attempt_span import (
 )
 from horsies.core.types.result import Err, Ok, Result
 from horsies.core.worker.child_inbox import NoFrameYet, ParentFrameInbox
-from horsies.core.worker.claim_lease import RunCount
+from horsies.core.worker.run_lease import RunCount
 from horsies.core.worker.child_main import (
     BAD_PARENT_FRAME_EXIT_CODE,
     bounded_end,
@@ -162,7 +162,9 @@ from horsies.core.worker.run_cancel import (
     EndCancelled,
     EndNotCancelled,
     NoParentStop,
+    ParentStopCause,
     RunCancel,
+    parent_stop_by,
     parent_stop_cause,
 )
 from horsies.core.worker.child_runner import CHILD_HOOK_FAILURE_EXIT_CODE
@@ -570,7 +572,7 @@ class SeatLoop:
     Build it on the running task loop. ``seats`` is the most runs at once.
     ``executor_threads`` is the size of the default executor of the loop.
     ``read_rss`` reads the RSS of the child for each result frame. Each run
-    counts in ``runs`` for the claim lease from the take of its frame until
+    counts in ``runs`` for the run lease from the take of its frame until
     its seat is freed, before its end is queued.
     ``install_marks`` sets the task factory and the default executor that
     mark the work of each run: call it once, before the start hooks, and
@@ -757,12 +759,13 @@ class SeatLoop:
                     seat.stop,
                 )
                 return
-        match seat.cancel.request_stop(parent_stop_cause(frame.cause)):
+        cause = parent_stop_cause(frame.cause)
+        match seat.cancel.request_stop(cause):
             case CancelToBody():
                 seat.task.cancel()
-                self._signalled(dispatch, seat)
+                self._signalled(dispatch, seat, cause)
             case CancelAfterBody():
-                self._signalled(dispatch, seat)
+                self._signalled(dispatch, seat, cause)
             case CancelKept():
                 _cancel_timer(seat)
                 seat.stop = _Cancelled.SIGNALLED
@@ -776,14 +779,19 @@ class SeatLoop:
             case _ as unreachable:
                 assert_never(unreachable)
 
-    def _signalled(self, dispatch: int, seat: _Seat) -> None:
-        """The operator cancel reached the body of run ``dispatch``: report
+    def _signalled(self, dispatch: int, seat: _Seat, cause: ParentStopCause) -> None:
+        """The stop of ``cause`` reached the body of run ``dispatch``: report
         it, end the deadline, and start the cancel grace when the run has
         one."""
         _cancel_timer(seat)
         seat.stop = _Cancelled.SIGNALLED
         self._writer.send(CancelFiredFrame(dispatch=dispatch, task_id=seat.frame.task_id))
-        logger.info('Task %s (run %s) was cancelled by an operator', seat.frame.task_id, dispatch)
+        logger.info(
+            'Task %s (run %s) was cancelled %s',
+            seat.frame.task_id,
+            dispatch,
+            parent_stop_by(cause),
+        )
         match seat.deadline:
             case _DeadlineAt():
                 seat.timer = self._loop.call_later(
@@ -1581,7 +1589,7 @@ def serve_shared(
     (bounded as for an isolated child), the writer drains, bounded by
     ``WRITER_CLOSE_TIMEOUT_S``, and ``exit_after_stop`` ends the process.
     The sync boot read ``init`` (``child_main.boot_app``); it is not read
-    again. The runs that hold a seat count in ``runs`` for the claim lease.
+    again. The runs that hold a seat count in ``runs`` for the run lease.
     """
     _ = init
     writer = FrameWriter(

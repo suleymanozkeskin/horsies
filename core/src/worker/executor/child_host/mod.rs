@@ -28,10 +28,10 @@
 //! host runs each body inside the `tracing` span that it opens for the run
 //! ([`BodyScope`]).
 //!
-//! A task child holds the claim lease of its runs: the run frame brings the
+//! A task child holds the run lease of its runs: the run frame brings the
 //! first one, and the parent renews it after each covered beat pass. When it
 //! ends while the child holds a run, the child ends itself with exit code
-//! 83 ([`crate::frame_protocol::CLAIM_LEASE_ENDED_EXIT_CODE`]): no body runs
+//! 83 ([`crate::frame_protocol::RUN_LEASE_ENDED_EXIT_CODE`]): no body runs
 //! past the moment at which the reaper may recover its row, also when the
 //! parent is stopped. A host program that reads the parent's frames itself
 //! (the Python child) reads them through [`HostFrameLink`], which records the
@@ -53,7 +53,6 @@
 
 mod args;
 mod body_scope;
-mod claim_lease;
 mod ended_spans;
 mod event_loop;
 mod handle_setup;
@@ -69,13 +68,12 @@ mod producer;
 mod role;
 mod rss;
 mod run;
+mod run_lease;
 mod run_work;
 mod seats;
 
 #[cfg(test)]
 mod cancel_tests;
-#[cfg(test)]
-mod claim_lease_tests;
 #[cfg(test)]
 mod ended_spans_tests;
 #[cfg(test)]
@@ -84,6 +82,8 @@ mod handler_tests;
 mod host_link_tests;
 #[cfg(test)]
 pub(crate) mod in_process;
+#[cfg(test)]
+mod run_lease_tests;
 #[cfg(test)]
 mod start_node_tests;
 #[cfg(test)]

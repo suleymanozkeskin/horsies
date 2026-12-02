@@ -554,7 +554,8 @@ fn prepared_refusal<D>(refused: TaskSendError) -> TaskSendInError<D> {
         | TaskSendError::EnqueueFailed { .. }
         | TaskSendError::PayloadMismatch { .. }
         | TaskSendError::IdempotencyKeyConflict { .. }
-        | TaskSendError::ReleaseLineAdvanced { .. }
+        | TaskSendError::ReleaseLineNewer { .. }
+        | TaskSendError::ReleaseLineSuperseded { .. }
         | TaskSendError::ReleaseLineNotYetAdvanced { .. }
         | TaskSendError::ReleaseLineMigrationFailed { .. }) => panic!(
             "the check of a send before any statement refused with {}: a defect of the check",

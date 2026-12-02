@@ -75,7 +75,7 @@ async fn install_at_startup(app: &Horsies) -> Result<SchemaInstall, String> {
 - A success is kept for the app's handle: a later call runs nothing and gives the same answer. A failure is not kept: the next call, or the next send, runs the step again.
 - In a worker child the call runs on the child's producer handle, as a send does.
 - `app.ping_database()` is a probe: it connects the app's handle and runs one `SELECT 1`, with no schema statement.
-- A send and a workflow start give one variant, `ReleaseLineAdvanced` (`RELEASE_LINE_ADVANCED`), for the two states that this call gives as `ReleaseLineNewer` and `ReleaseLineSuperseded`. `ReleaseLineNotYetAdvanced` and `ReleaseLineMigrationFailed` are the same on every call. The table is on [Error Types](/horsies/tasks/error-types/).
+- `ReleaseLineNewer`, `ReleaseLineSuperseded` and `ReleaseLineNotYetAdvanced` are the same on every call: a send, a workflow start, a send or a rerun in your transaction, and the install. `ReleaseLineMigrationFailed` is given by a send, a workflow start and the install; a send or a rerun in your transaction gives `ReleaseLineNotYetAdvanced` while a failed migration is recorded. The table is on [Error Types](/horsies/tasks/error-types/).
 
 ## AppConfig
 

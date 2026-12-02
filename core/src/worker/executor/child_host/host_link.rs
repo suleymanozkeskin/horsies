@@ -1,20 +1,20 @@
 //! The frame link of a child whose host program reads the parent's frames
 //! itself: the Python child. A native thread reads the socket, records the
-//! claim lease of each run frame and of each `claim_lease` frame at its
+//! run lease of each run frame and of each `run_lease` frame at its
 //! receipt, and hands the frames to the host in order; the runs held and
-//! the lease watch are native too. So no step of the claim lease waits for
+//! the lease watch are native too. So no step of the run lease waits for
 //! the host's runtime: a Python body that holds the GIL cannot delay the
 //! receipt of a lease, the watch, or the exit.
 //!
 //! - Before the init frame, every frame is handed on. The init frame of a
-//!   task child makes the link keep `claim_lease` frames: it records them
+//!   task child makes the link keep `run_lease` frames: it records them
 //!   and hands them to no one. The init frame of the handler child makes it
 //!   hand every frame on: that child holds no run, and its host refuses a
 //!   lease frame.
 //! - The host counts the runs it holds ([`HostFrameLink::begin_run`],
 //!   [`HostFrameLink::end_run`]) and starts the watch once, before its
 //!   ready frame ([`HostFrameLink::start_lease_watch`]). The watch ends the
-//!   process with `CLAIM_LEASE_ENDED_EXIT_CODE` when the lease ended while
+//!   process with `RUN_LEASE_ENDED_EXIT_CODE` when the lease ended while
 //!   a run is held, and writes its cause to the standard error: the host's
 //!   log may need the runtime that a body holds. It waits for that line at
 //!   most 100 ms, then ends the process at once, with no exit handler.
@@ -36,9 +36,9 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::claim_lease::{start_lease_watch, ClaimLeaseClock, HeldRuns, LeaseEndLog};
 use super::host_link_queue::{LinkQueue, TakeTimedOut, Taken};
 use super::link::{frame_lease, FrameLease, ReadEnd};
+use super::run_lease::{start_lease_watch, HeldRuns, LeaseEndLog, RunLeaseClock};
 use crate::worker::executor::protocol::{
     decode_parent_frame, ChildKind, FrameOverBound, FrameReader, ParentFrame, ParentFrameRefusal,
     RawFrame, MAX_SEATS_PER_SHARED_ASYNC_CHILD,
@@ -68,7 +68,7 @@ pub(super) const HANDLER_LINK_FRAME_BOUND: usize = 1;
 /// What the link hands to the host, in the order of the socket.
 #[derive(Debug)]
 pub enum HostLinkItem {
-    /// A whole parent frame. A task child never gets a `claim_lease` frame
+    /// A whole parent frame. A task child never gets a `run_lease` frame
     /// after its init frame: the link recorded it. Boxed: a parent frame is
     /// much larger than the other variants.
     Frame(Box<ParentFrame>),
@@ -98,12 +98,12 @@ pub enum HostLinkEnd {
 #[error("no parent frame came within {0:?}")]
 pub struct NoItemWithin(pub Duration);
 
-/// What the link does with the claim lease of a frame.
+/// What the link does with the run lease of a frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LinkIntake {
     /// No init frame yet: every frame is handed on.
     BeforeInit,
-    /// A task child: leases are recorded; a `claim_lease` frame is not
+    /// A task child: leases are recorded; a `run_lease` frame is not
     /// handed on.
     Record,
     /// The handler child: every frame is handed on.
@@ -137,7 +137,7 @@ impl LinkIntake {
 /// the link thread end.
 pub struct HostFrameLink {
     items: Arc<LinkQueue<HostLinkItem>>,
-    clock: ClaimLeaseClock,
+    clock: RunLeaseClock,
     held: HeldRuns,
 }
 
@@ -160,7 +160,7 @@ impl Drop for PutterEnd {
 /// A count of runs that would go below zero: the host ended a run it never
 /// began.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("the host ended a run of the claim lease count while it held none")]
+#[error("the host ended a run of the run lease count while it held none")]
 pub struct NoRunHeld;
 
 /// Start the link on `socket`, the child's end of the channel from the
@@ -171,7 +171,7 @@ pub struct NoRunHeld;
 pub fn start_host_frame_link(socket: UnixStream) -> io::Result<HostFrameLink> {
     let items = Arc::new(LinkQueue::new(LinkIntake::BeforeInit.frame_bound()));
     let putter = PutterEnd(Arc::clone(&items));
-    let clock = ClaimLeaseClock::new();
+    let clock = RunLeaseClock::new();
     let recorder = clock.clone();
     let _reader = thread::Builder::new()
         .name(HOST_LINK_THREAD_NAME.to_owned())
@@ -187,7 +187,7 @@ pub fn start_host_frame_link(socket: UnixStream) -> io::Result<HostFrameLink> {
 /// lease in `clock` per the intake, and put it in the queue of `putter`
 /// (bounded per the intake), until the end of the socket, a refusal, or a
 /// host that dropped its link.
-fn read_into(socket: &UnixStream, clock: &ClaimLeaseClock, putter: &PutterEnd) {
+fn read_into(socket: &UnixStream, clock: &RunLeaseClock, putter: &PutterEnd) {
     let mut reader = FrameReader::new();
     let mut intake = LinkIntake::BeforeInit;
     loop {
@@ -270,7 +270,7 @@ fn wait_readable(socket: &UnixStream) -> Result<(), ReadEnd> {
 /// and give the frame when the host gets it. An init frame sets the intake.
 fn take_frame(
     intake: &mut LinkIntake,
-    clock: &ClaimLeaseClock,
+    clock: &RunLeaseClock,
     frame: ParentFrame,
     received_at: Instant,
 ) -> Option<ParentFrame> {
@@ -313,7 +313,7 @@ impl HostFrameLink {
         }
     }
 
-    /// The host took a run: it counts for the claim lease until
+    /// The host took a run: it counts for the run lease until
     /// [`HostFrameLink::end_run`].
     pub fn begin_run(&self) {
         let _held_before = self.held.counter().fetch_add(1, Ordering::AcqRel);
@@ -341,7 +341,7 @@ impl HostFrameLink {
 
     /// The lease that the link recorded last, for tests of the receipt.
     #[cfg(test)]
-    pub(super) fn lease_state(&self) -> super::claim_lease::LeaseState {
+    pub(super) fn lease_state(&self) -> super::run_lease::LeaseState {
         self.clock.read()
     }
 
@@ -352,7 +352,7 @@ impl HostFrameLink {
     }
 
     /// Start the lease watch: it ends the process with
-    /// `CLAIM_LEASE_ENDED_EXIT_CODE` once the lease ended while a run is
+    /// `RUN_LEASE_ENDED_EXIT_CODE` once the lease ended while a run is
     /// held, after it wrote the cause to the standard error (at most 100 ms;
     /// a line that blocks is left). The exit runs no exit handler and
     /// flushes no buffer. Call it once: each call starts one more watch.

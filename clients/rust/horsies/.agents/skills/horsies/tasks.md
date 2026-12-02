@@ -795,8 +795,8 @@ async fn rerun_with_audit(
   ends. Two reruns of one source without a key write two tasks.
 - `RerunInError<E, RerunCommandId>`: `AppDatabaseNotDeclared`,
   `HandleConnectFailed`, `ValidationFailed` (the command id could not be
-  minted), `ReleaseLineAdvanced`,
-  `ReleaseLineNotYetAdvanced`, `TransactionOnOtherDatabase`, `Refused {
+  minted), `ReleaseLineNewer`,
+  `ReleaseLineSuperseded`, `ReleaseLineNotYetAdvanced`, `TransactionOnOtherDatabase`, `Refused {
   command_id, refusal }` (returned at the call; the transaction is usable),
   `ClientFamilyMismatch`, `UnknownStoredFamily`, `IdempotencyKeyRefused`,
   `RetryCodeNotDeclared`, `TaskNotRegistered`, `HorsiesSchemaMissing`,

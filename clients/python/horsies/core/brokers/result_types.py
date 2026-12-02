@@ -74,7 +74,6 @@ from horsies._catalog.broker_errors import (
     DatabaseOperationFailed as DatabaseOperationFailed,
     DatabaseOperationFailedCode as DatabaseOperationFailedCode,
     DatabasePayloadMismatch as DatabasePayloadMismatch,
-    DatabaseReleaseLineAdvanced as DatabaseReleaseLineAdvanced,
     DatabaseReleaseLineMigrationFailed as DatabaseReleaseLineMigrationFailed,
     DatabaseReleaseLineNewer as DatabaseReleaseLineNewer,
     DatabaseReleaseLineNotYetAdvanced as DatabaseReleaseLineNotYetAdvanced,

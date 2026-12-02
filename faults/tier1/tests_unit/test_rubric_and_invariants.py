@@ -7205,7 +7205,7 @@ def test_l1_lock_l5_l7_manifest_entries_registered() -> None:
     assert 'observed exit 79' in l7_frozen['note']
 
 
-def test_decide_l05_claim_lease_phases_all_paths() -> None:
+def test_decide_l05_run_lease_phases_all_paths() -> None:
     def _clean_sub(
         case_id: str,
         mode: TaskExecutionKind,
@@ -7467,13 +7467,13 @@ def test_parse_proc_stat_sample_and_poll_preserves_first_gone(monkeypatch: pytes
     assert recs['b'].exit_elapsed_s is None
 
 
-def test_l5_claim_lease_constants_match_core_and_bounds() -> None:
+def test_l5_run_lease_constants_match_core_and_bounds() -> None:
     import re
 
     from faults.tier1.app.config import (
-        CLAIM_LEASE_END_LOG_BOUND_MS,
-        CLAIM_LEASE_ENDED_EXIT_CODE,
-        CLAIM_LEASE_WATCH_TICK_MS,
+        RUN_LEASE_END_LOG_BOUND_MS,
+        RUN_LEASE_ENDED_EXIT_CODE,
+        RUN_LEASE_WATCH_TICK_MS,
         DEFAULT_BOUNDS_TIMING,
         FAIL_CLOSED_KILL_MARGIN_MS,
         FAIL_CLOSED_WINDOW_DIVISOR,
@@ -7481,7 +7481,7 @@ def test_l5_claim_lease_constants_match_core_and_bounds() -> None:
         RUNNER_BEAT_LANDING_ALLOWANCE_MS,
     )
     from faults.tier1.harness.verdicts import (
-        CLAIM_LEASE_ENDED_EXIT_CODE as VERDICT_CLAIM_LEASE_CODE,
+        RUN_LEASE_ENDED_EXIT_CODE as VERDICT_RUN_LEASE_CODE,
     )
     from faults.tier1.tests.test_l05_worker_sigstop_zombie import (
         derive_l5_after_beats_bounds,
@@ -7492,8 +7492,8 @@ def test_l5_claim_lease_constants_match_core_and_bounds() -> None:
     )
 
     repo_root = Path(__file__).resolve().parents[3]
-    claim_lease_rs = (
-        repo_root / 'core' / 'src' / 'worker' / 'executor' / 'child_host' / 'claim_lease.rs'
+    run_lease_rs = (
+        repo_root / 'core' / 'src' / 'worker' / 'executor' / 'child_host' / 'run_lease.rs'
     ).read_text(encoding='utf-8')
     runner_beats_rs = (
         repo_root / 'core' / 'src' / 'worker' / 'runner_beats.rs'
@@ -7505,21 +7505,21 @@ def test_l5_claim_lease_constants_match_core_and_bounds() -> None:
         repo_root / 'core' / 'src' / 'worker' / 'executor' / 'protocol' / 'exit_codes.rs'
     ).read_text(encoding='utf-8')
 
-    tick_match = re.search(r'const LEASE_WATCH_TICK:\s*Duration\s*=\s*Duration::from_millis\((\d+)\)', claim_lease_rs)
-    log_match = re.search(r'const LEASE_END_LOG_BOUND:\s*Duration\s*=\s*Duration::from_millis\((\d+)\)', claim_lease_rs)
+    tick_match = re.search(r'const LEASE_WATCH_TICK:\s*Duration\s*=\s*Duration::from_millis\((\d+)\)', run_lease_rs)
+    log_match = re.search(r'const LEASE_END_LOG_BOUND:\s*Duration\s*=\s*Duration::from_millis\((\d+)\)', run_lease_rs)
     margin_match = re.search(r'const FAIL_CLOSED_KILL_MARGIN:\s*Duration\s*=\s*Duration::from_millis\((\d+)\)', runner_beats_rs)
     div_match = re.search(r'pub const FAIL_CLOSED_WINDOW_DIVISOR:\s*u64\s*=\s*(\d+);', recovery_rs)
     landing_match = re.search(r'pub const RUNNER_BEAT_LANDING_ALLOWANCE_MS:\s*u64\s*=\s*([\d_]+);', recovery_rs)
-    lease_code_match = re.search(r'pub const CLAIM_LEASE_ENDED_EXIT_CODE:\s*i32\s*=\s*(\d+);', exit_codes_rs)
+    lease_code_match = re.search(r'pub const RUN_LEASE_ENDED_EXIT_CODE:\s*i32\s*=\s*(\d+);', exit_codes_rs)
 
-    assert tick_match is not None and int(tick_match.group(1)) == CLAIM_LEASE_WATCH_TICK_MS
-    assert log_match is not None and int(log_match.group(1)) == CLAIM_LEASE_END_LOG_BOUND_MS
+    assert tick_match is not None and int(tick_match.group(1)) == RUN_LEASE_WATCH_TICK_MS
+    assert log_match is not None and int(log_match.group(1)) == RUN_LEASE_END_LOG_BOUND_MS
     assert margin_match is not None and int(margin_match.group(1)) == FAIL_CLOSED_KILL_MARGIN_MS
-    assert CLAIM_LEASE_WATCH_TICK_MS + CLAIM_LEASE_END_LOG_BOUND_MS <= FAIL_CLOSED_KILL_MARGIN_MS
+    assert RUN_LEASE_WATCH_TICK_MS + RUN_LEASE_END_LOG_BOUND_MS <= FAIL_CLOSED_KILL_MARGIN_MS
     assert div_match is not None and int(div_match.group(1)) == FAIL_CLOSED_WINDOW_DIVISOR
     assert landing_match is not None and int(landing_match.group(1).replace('_', '')) == RUNNER_BEAT_LANDING_ALLOWANCE_MS
-    assert lease_code_match is not None and int(lease_code_match.group(1)) == CLAIM_LEASE_ENDED_EXIT_CODE
-    assert VERDICT_CLAIM_LEASE_CODE == CLAIM_LEASE_ENDED_EXIT_CODE
+    assert lease_code_match is not None and int(lease_code_match.group(1)) == RUN_LEASE_ENDED_EXIT_CODE
+    assert VERDICT_RUN_LEASE_CODE == RUN_LEASE_ENDED_EXIT_CODE
 
     for timing in (FAST_TIMING, DEFAULT_BOUNDS_TIMING):
         upper = derive_l5_lease_exit_upper_bound_s(timing)

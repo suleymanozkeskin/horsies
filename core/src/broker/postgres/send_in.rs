@@ -358,9 +358,9 @@ impl PostgresBroker {
         let deadline = open.main().caller_work_deadline();
         match read_line_stage(open.main(), deadline).await {
             Ok(stage) => match missing_function_verdict(stage, RELEASE_LINE) {
-                MissingFunctionVerdict::LineAdvanced { .. } => {
+                MissingFunctionVerdict::LineAdvanced { past } => {
                     CallerStatementFailure::ReleaseLineAdvanced {
-                        stored: stage,
+                        past,
                         own_line: RELEASE_LINE,
                         seen: LineAdvanceSeen::MissingFunction { sql_state: missing },
                     }

@@ -9,7 +9,7 @@ use crate::broker::class_coverage::ClassReadRefused;
 use crate::broker::health::WorkerStateUnreadable;
 use crate::broker::process_listener::ListenError;
 use crate::broker::release_line::{
-    write_line_refusal, RefusedWriteLine, ReleaseLine, ReleaseLineMigrationFailed,
+    write_line_refusal, PastLine, RefusedWriteLine, ReleaseLine, ReleaseLineMigrationFailed,
     ReleaseLineRefusal, StoredLine, WriteLineRefusal,
 };
 use crate::broker::{BrokerError, EnqueueRefusal, EnqueueRefusalCause};
@@ -72,17 +72,14 @@ pub enum DatabaseErrorCode {
     /// A result wait was called in a process that runs task bodies. A wait
     /// there can hold the slot that the awaited task needs, so nothing ran.
     WaitInsideTask,
-    /// The database admits a newer release line than this build's; nothing
-    /// was written. Not retryable for this build.
-    ReleaseLineAdvanced,
     /// The database does not admit this build's release line yet; nothing
     /// was written. Retryable after the advance settles.
     ReleaseLineNotYetAdvanced,
-    /// The database is at a newer release line than this build's; the
-    /// schema install ran nothing. Not retryable for this build.
+    /// The database is at a newer release line than this build's; the call
+    /// ran nothing (a schema install, a write). Not retryable for this build.
     ReleaseLineNewer,
-    /// An advance away from this build's release line runs; the schema
-    /// install ran nothing. Not retryable for this build.
+    /// An advance away from this build's release line runs; the call ran
+    /// nothing (a schema install, a write). Not retryable for this build.
     ReleaseLineSuperseded,
     /// The stored release line migrates, and records a migration of the
     /// advance that failed for good; nothing was written. Not retryable
@@ -331,25 +328,6 @@ pub enum DatabaseOperationError {
         #[error_slot(slot_type = "Str", hidden)]
         message: String,
     },
-    /// The database admits a newer release line than this build's. Nothing was written.
-    ///
-    /// ``stored`` is the stored release line as text, as the read after the
-    /// refusal found it; ``own_line`` is the release line of this build. The
-    /// same call is refused again until a build of the database's line
-    /// replaces this one.
-    #[error_class(
-        class = "DatabaseReleaseLineAdvanced",
-        code = "ReleaseLineAdvanced",
-        never_retryable
-    )]
-    ReleaseLineAdvanced {
-        #[error_slot(slot_type = "Str", hidden)]
-        message: String,
-        #[error_slot(slot_type = "Str", display)]
-        stored: StoredLine,
-        #[error_slot(slot_type = "Int")]
-        own_line: ReleaseLine,
-    },
     /// The database does not admit this build's release line yet. Nothing was written.
     ///
     /// The database is at an older line, or the migrations of the advance to
@@ -369,7 +347,7 @@ pub enum DatabaseOperationError {
         #[error_slot(slot_type = "Int")]
         own_line: ReleaseLine,
     },
-    /// The database is at a newer release line than this build's. The schema install ran nothing.
+    /// The database is at a newer release line than this build's. The call ran nothing.
     ///
     /// ``stored`` is the stored release line as text, as the read found it;
     /// ``own_line`` is the release line of this build. The same call is
@@ -387,7 +365,7 @@ pub enum DatabaseOperationError {
         #[error_slot(slot_type = "Int")]
         own_line: ReleaseLine,
     },
-    /// An advance away from this build's release line runs. The schema install ran nothing.
+    /// An advance away from this build's release line runs. The call ran nothing.
     ///
     /// ``own_line`` is the release line of this build; ``to_line`` is the
     /// line of the advance. The same call is refused again: when the advance
@@ -466,7 +444,6 @@ impl DatabaseOperationError {
             | Self::AsyncContext { message }
             | Self::ListenerDisabled { message }
             | Self::WaitInsideTask { message }
-            | Self::ReleaseLineAdvanced { message, .. }
             | Self::ReleaseLineNotYetAdvanced { message, .. }
             | Self::ReleaseLineNewer { message, .. }
             | Self::ReleaseLineSuperseded { message, .. }
@@ -482,8 +459,7 @@ impl DatabaseOperationError {
                 *retryable
             }
             Self::ReleaseLineNotYetAdvanced { .. } => true,
-            Self::ReleaseLineAdvanced { .. }
-            | Self::ReleaseLineNewer { .. }
+            Self::ReleaseLineNewer { .. }
             | Self::ReleaseLineSuperseded { .. }
             | Self::ReleaseLineMigrationFailed { .. }
             | Self::PayloadMismatch { .. }
@@ -519,7 +495,6 @@ impl DatabaseOperationError {
             | Self::AsyncContext { .. }
             | Self::ListenerDisabled { .. }
             | Self::WaitInsideTask { .. }
-            | Self::ReleaseLineAdvanced { .. }
             | Self::ReleaseLineNotYetAdvanced { .. }
             | Self::ReleaseLineNewer { .. }
             | Self::ReleaseLineSuperseded { .. }
@@ -556,7 +531,6 @@ impl std::error::Error for DatabaseOperationError {
             | Self::AsyncContext { .. }
             | Self::ListenerDisabled { .. }
             | Self::WaitInsideTask { .. }
-            | Self::ReleaseLineAdvanced { .. }
             | Self::ReleaseLineNotYetAdvanced { .. }
             | Self::ReleaseLineNewer { .. }
             | Self::ReleaseLineSuperseded { .. }
@@ -796,8 +770,8 @@ impl DatabaseOperationError {
     ///   the broker found it by a data check.
     /// - The release line refused the write (the write fence, a function
     ///   that an advance dropped, or the check at the first operation):
-    ///   `RELEASE_LINE_ADVANCED` or `RELEASE_LINE_NOT_YET_ADVANCED`
-    ///   ([`Self::release_line_refused`]).
+    ///   `RELEASE_LINE_NEWER`, `RELEASE_LINE_SUPERSEDED` or
+    ///   `RELEASE_LINE_NOT_YET_ADVANCED` ([`Self::release_line_refused`]).
     /// - Every other error: [`Self::enqueue_failed`].
     pub fn enqueue_error(task_name: &str, error: BrokerError) -> Self {
         match error {
@@ -852,21 +826,31 @@ impl DatabaseOperationError {
         }
     }
 
-    /// `RELEASE_LINE_ADVANCED`, `RELEASE_LINE_NOT_YET_ADVANCED` or
-    /// `RELEASE_LINE_MIGRATION_FAILED` for the enqueue of `task_name` that
-    /// the release line refused with `error` ([`write_line_refusal`]): the
-    /// stored line as text (or the recorded failure), this build's line, and
-    /// the error's text. Another error is [`Self::enqueue_failed`]. Pure.
+    /// `RELEASE_LINE_NEWER`, `RELEASE_LINE_SUPERSEDED`,
+    /// `RELEASE_LINE_NOT_YET_ADVANCED` or `RELEASE_LINE_MIGRATION_FAILED` for
+    /// the enqueue of `task_name` that the release line refused with `error`
+    /// ([`write_line_refusal`]): the stored line as text (or the recorded
+    /// failure), this build's line, and the error's text. Another error is
+    /// [`Self::enqueue_failed`]. Pure.
     pub fn release_line_refused(task_name: &str, error: BrokerError) -> Self {
         let message = error.to_string();
         match write_line_refusal(&error) {
-            WriteLineRefusal::Refused(RefusedWriteLine::Advanced { stored, own_line }) => {
-                Self::ReleaseLineAdvanced {
-                    message,
-                    stored,
-                    own_line,
-                }
-            }
+            WriteLineRefusal::Refused(RefusedWriteLine::Advanced {
+                past: PastLine::Newer { stored },
+                own_line,
+            }) => Self::ReleaseLineNewer {
+                message,
+                stored: StoredLine::Stage(stored),
+                own_line,
+            },
+            WriteLineRefusal::Refused(RefusedWriteLine::Advanced {
+                past: PastLine::Superseded { to_line },
+                own_line,
+            }) => Self::ReleaseLineSuperseded {
+                message,
+                own_line,
+                to_line,
+            },
             WriteLineRefusal::Refused(RefusedWriteLine::NotYetAdvanced { stored, own_line }) => {
                 Self::ReleaseLineNotYetAdvanced {
                     message,
@@ -1453,7 +1437,6 @@ mod tests {
             DatabaseErrorCode::InvalidInput,
             DatabaseErrorCode::ListenerDisabled,
             DatabaseErrorCode::WaitInsideTask,
-            DatabaseErrorCode::ReleaseLineAdvanced,
             DatabaseErrorCode::ReleaseLineNotYetAdvanced,
             DatabaseErrorCode::ReleaseLineNewer,
             DatabaseErrorCode::ReleaseLineSuperseded,
@@ -1466,10 +1449,10 @@ mod tests {
         }
     }
 
-    /// An enqueue that the release line refused is `RELEASE_LINE_ADVANCED`
-    /// (never retryable) or `RELEASE_LINE_NOT_YET_ADVANCED` (retryable),
-    /// with the stored line as text and this build's line; the Python send
-    /// maps each to its send class.
+    /// An enqueue that the release line refused is `RELEASE_LINE_NEWER` or
+    /// `RELEASE_LINE_SUPERSEDED` (never retryable) or
+    /// `RELEASE_LINE_NOT_YET_ADVANCED` (retryable), with the line facts of
+    /// the refusal; the Python send maps each to its send class.
     #[test]
     fn a_release_line_refusal_of_an_enqueue_is_its_own_class() {
         use crate::broker::release_line::{LineStage, ReleaseLineRefusal};
@@ -1481,14 +1464,43 @@ mod tests {
                 own_line: line(3),
             }),
         );
-        assert_eq!(advanced.code(), DatabaseErrorCode::ReleaseLineAdvanced);
+        assert_eq!(advanced.code(), DatabaseErrorCode::ReleaseLineNewer);
         assert!(!advanced.retryable());
         assert!(matches!(
             &advanced,
-            DatabaseOperationError::ReleaseLineAdvanced { stored, own_line, .. }
+            DatabaseOperationError::ReleaseLineNewer { stored, own_line, .. }
                 if *stored == StoredLine::Stage(LineStage::Settled { line: line(4) })
                     && *own_line == line(3)
         ));
+        let superseded = DatabaseOperationError::enqueue_error(
+            "task",
+            BrokerError::ReleaseLine(ReleaseLineRefusal::Superseded {
+                own_line: line(3),
+                to: line(4),
+            }),
+        );
+        assert_eq!(superseded.code(), DatabaseErrorCode::ReleaseLineSuperseded);
+        assert!(!superseded.retryable());
+        assert!(matches!(
+            &superseded,
+            DatabaseOperationError::ReleaseLineSuperseded { own_line, to_line, .. }
+                if *own_line == line(3) && *to_line == line(4)
+        ));
+        let missing_function = DatabaseOperationError::enqueue_error(
+            "task",
+            BrokerError::ReleaseLineAdvanced {
+                past: PastLine::Superseded { to_line: line(4) },
+                own_line: line(3),
+                cause: Box::new(crate::db::StatementFailure::NotSent {
+                    statement: "horsies_enqueue_task",
+                    cause: crate::db::NotSentCause::ConnectionClosed,
+                }),
+            },
+        );
+        assert_eq!(
+            missing_function.code(),
+            DatabaseErrorCode::ReleaseLineSuperseded
+        );
         let not_yet = DatabaseOperationError::enqueue_error(
             "task",
             BrokerError::ReleaseLine(ReleaseLineRefusal::NotYetAdvanced {
@@ -1663,7 +1675,7 @@ mod tests {
             ),
             (
                 BrokerError::ReleaseLineAdvanced {
-                    stored: StoredLine::NoSchema,
+                    past: PastLine::Superseded { to_line: line(4) },
                     own_line: line(3),
                     cause: fence_failure(),
                 },

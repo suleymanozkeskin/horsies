@@ -66,15 +66,26 @@ export interface TaskSendIdempotencyKeyConflict {
   readonly ownerTaskId: string;
 }
 
-export interface TaskSendReleaseLineAdvanced {
-  readonly kind: "releaseLineAdvanced";
-  readonly code: "RELEASE_LINE_ADVANCED";
+export interface TaskSendReleaseLineNewer {
+  readonly kind: "releaseLineNewer";
+  readonly code: "RELEASE_LINE_NEWER";
   readonly retryable: false;
   readonly taskId: string;
   readonly payload: TaskSendPayload;
   readonly message: string;
   readonly stored: string;
   readonly ownLine: number;
+}
+
+export interface TaskSendReleaseLineSuperseded {
+  readonly kind: "releaseLineSuperseded";
+  readonly code: "RELEASE_LINE_SUPERSEDED";
+  readonly retryable: false;
+  readonly taskId: string;
+  readonly payload: TaskSendPayload;
+  readonly message: string;
+  readonly ownLine: number;
+  readonly toLine: number;
 }
 
 export interface TaskSendReleaseLineNotYetAdvanced {
@@ -111,7 +122,8 @@ export type TaskSendCoreError =
   | TaskSendPayloadMismatch
   | TaskSendPayloadTooLarge
   | TaskSendIdempotencyKeyConflict
-  | TaskSendReleaseLineAdvanced
+  | TaskSendReleaseLineNewer
+  | TaskSendReleaseLineSuperseded
   | TaskSendReleaseLineNotYetAdvanced
   | TaskSendReleaseLineMigrationFailed;
 
@@ -183,14 +195,25 @@ export interface NativeTaskSendIdempotencyKeyConflict {
   };
 }
 
-export interface NativeTaskSendReleaseLineAdvanced {
-  readonly class: "TaskSendReleaseLineAdvanced";
+export interface NativeTaskSendReleaseLineNewer {
+  readonly class: "TaskSendReleaseLineNewer";
   readonly slots: {
     readonly task_id: string;
     readonly payload: NativeTaskSendPayload;
     readonly message: string;
     readonly stored: string;
     readonly own_line: bigint;
+  };
+}
+
+export interface NativeTaskSendReleaseLineSuperseded {
+  readonly class: "TaskSendReleaseLineSuperseded";
+  readonly slots: {
+    readonly task_id: string;
+    readonly payload: NativeTaskSendPayload;
+    readonly message: string;
+    readonly own_line: bigint;
+    readonly to_line: bigint;
   };
 }
 
@@ -229,7 +252,8 @@ export type NativeTaskSendCoreError =
   | NativeTaskSendPayloadMismatch
   | NativeTaskSendPayloadTooLarge
   | NativeTaskSendIdempotencyKeyConflict
-  | NativeTaskSendReleaseLineAdvanced
+  | NativeTaskSendReleaseLineNewer
+  | NativeTaskSendReleaseLineSuperseded
   | NativeTaskSendReleaseLineNotYetAdvanced
   | NativeTaskSendReleaseLineMigrationFailed;
 
@@ -387,16 +411,36 @@ export function taskSendCoreErrorFromNative(raw: NativeTaskSendCoreError): TaskS
       );
     }
 
-    case "TaskSendReleaseLineAdvanced": {
-      const value: TaskSendReleaseLineAdvanced = {
-        kind: "releaseLineAdvanced",
-        code: "RELEASE_LINE_ADVANCED",
+    case "TaskSendReleaseLineNewer": {
+      const value: TaskSendReleaseLineNewer = {
+        kind: "releaseLineNewer",
+        code: "RELEASE_LINE_NEWER",
         retryable: false,
         taskId: raw.slots.task_id,
         payload: taskSendPayloadFromNative(raw.slots.payload),
         message: raw.slots.message,
         stored: raw.slots.stored,
         ownLine: releaseLineOfNative(raw.slots.own_line, "own_line"),
+      };
+
+      return Object.freeze(
+        Object.defineProperties(value, {
+          payload: { enumerable: false },
+          message: { enumerable: false },
+        }),
+      );
+    }
+
+    case "TaskSendReleaseLineSuperseded": {
+      const value: TaskSendReleaseLineSuperseded = {
+        kind: "releaseLineSuperseded",
+        code: "RELEASE_LINE_SUPERSEDED",
+        retryable: false,
+        taskId: raw.slots.task_id,
+        payload: taskSendPayloadFromNative(raw.slots.payload),
+        message: raw.slots.message,
+        ownLine: releaseLineOfNative(raw.slots.own_line, "own_line"),
+        toLine: releaseLineOfNative(raw.slots.to_line, "to_line"),
       };
 
       return Object.freeze(

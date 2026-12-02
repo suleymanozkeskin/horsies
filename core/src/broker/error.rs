@@ -285,13 +285,14 @@ pub enum BrokerError {
     /// the stored line that the read after the refusal found; `own_line` is
     /// this build's line. Nothing was written. Not retryable: this build
     /// cannot write into the database until it is replaced by a build of the
-    /// line.
+    /// line. `past` says whether the database is at a newer line or an
+    /// advance away from this build's line migrates.
     #[error(
-        "the database moved past release line {own_line}: it is at {stored}; this build cannot \
+        "the database moved past release line {own_line}: {past}; this build cannot \
          write here ({cause})"
     )]
     ReleaseLineAdvanced {
-        stored: crate::broker::release_line::StoredLine,
+        past: crate::broker::release_line::PastLine,
         own_line: crate::broker::release_line::ReleaseLine,
         /// The refused statement; boxed, so the line values beside it do not
         /// grow every value of this enum.

@@ -10,7 +10,7 @@ from typing import Literal, final
 from horsies._catalog.broker_errors import DatabaseCoreEnqueueError, DatabaseCoreSchemaInstallError, DatabaseInvalidInput, DatabaseInvalidJsonPayload, DatabaseListenerDisabled, DatabaseOperationFailed
 from horsies._catalog.monitoring_errors import MonitoringQueryCoreError, TaskActionCoreError
 from horsies._catalog.workflow_handle_errors import WorkflowHandleDatabaseOperationFailed, WorkflowHandleResumeRecoveryFailed, WorkflowHandleStoredDataInvalid
-from horsies._catalog.workflow_start_errors import WorkflowStartCommandConflict, WorkflowStartEnqueueFailed, WorkflowStartIdConflict, WorkflowStartReleaseLineAdvanced, WorkflowStartReleaseLineMigrationFailed, WorkflowStartReleaseLineNotYetAdvanced
+from horsies._catalog.workflow_start_errors import WorkflowStartCommandConflict, WorkflowStartEnqueueFailed, WorkflowStartIdConflict, WorkflowStartReleaseLineMigrationFailed, WorkflowStartReleaseLineNewer, WorkflowStartReleaseLineNotYetAdvanced, WorkflowStartReleaseLineSuperseded
 
 
 class CoreError(Exception):
@@ -212,13 +212,13 @@ class CoreHandle:
         """
     def recheck_send_in_async(self, prepared: SendInPrepared, found: uuid.UUID | None) -> asyncio.Future[SendInPrepared | SendInRefusalStands | SendInHandleFailed]:
         """The awaitable form of the method above."""
-    def send_in_failure(self, database: DeclaredAppDatabase, sql_state: str | None, *, connection_lost: bool) -> SendInKeyConflict | SendInClassNotRegistered | SendInLineAdvanced | SendInLineNotYetAdvanced | SendInOtherInstallation | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused:
+    def send_in_failure(self, database: DeclaredAppDatabase, sql_state: str | None, *, connection_lost: bool) -> SendInKeyConflict | SendInClassNotRegistered | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInOtherInstallation | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused:
         """The send error of a send statement that the caller's driver failed on database, with the
         SQLSTATE that the driver gave (None: it gave none); connection_lost is true when the driver
         reports its connection gone after the error. A missing function or table reads the stored
         release line once on the handle. Reads only.
         """
-    def send_in_failure_async(self, database: DeclaredAppDatabase, sql_state: str | None, *, connection_lost: bool) -> asyncio.Future[SendInKeyConflict | SendInClassNotRegistered | SendInLineAdvanced | SendInLineNotYetAdvanced | SendInOtherInstallation | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused]:
+    def send_in_failure_async(self, database: DeclaredAppDatabase, sql_state: str | None, *, connection_lost: bool) -> asyncio.Future[SendInKeyConflict | SendInClassNotRegistered | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInOtherInstallation | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused]:
         """The awaitable form of the method above."""
     def task_send_command_result(self, command_id: uuid.UUID) -> CommandEnqueuedRecord | CommandKeyReplayedRecord | CommandKeyConflictRecord | CommandClassNotRegisteredRecord | CommandPendingRecord | CommandNotRecordedRecord | CommandReadHandleFailedRecord | CommandReadFailedRecord | CommandAnswerUnreadableRecord:
         """The answer of the task send command_id (a UUIDv7): one read on the handle. Reads only;
@@ -233,13 +233,13 @@ class CoreHandle:
         """
     def prepare_rerun_in_async(self, command: RerunCommandRecord, policy: RerunPolicyRecord) -> asyncio.Future[RerunInReadPrepared | RerunInValidationFailedRecord | SendInHandleFailed]:
         """The awaitable form of the method above."""
-    def rerun_in_failure(self, database: DeclaredAppDatabase, sql_state: str | None, *, connection_lost: bool) -> RerunInRefusedRecord | SendInLineAdvanced | SendInLineNotYetAdvanced | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused:
+    def rerun_in_failure(self, database: DeclaredAppDatabase, sql_state: str | None, *, connection_lost: bool) -> RerunInRefusedRecord | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused:
         """The rerun error of a rerun statement that the caller's driver failed on database, with
         the SQLSTATE that the driver gave (None: it gave none); connection_lost is true when the
         driver reports its connection gone after the error. A missing function or table reads the
         stored release line once on the handle. Reads only.
         """
-    def rerun_in_failure_async(self, database: DeclaredAppDatabase, sql_state: str | None, *, connection_lost: bool) -> asyncio.Future[RerunInRefusedRecord | SendInLineAdvanced | SendInLineNotYetAdvanced | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused]:
+    def rerun_in_failure_async(self, database: DeclaredAppDatabase, sql_state: str | None, *, connection_lost: bool) -> asyncio.Future[RerunInRefusedRecord | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused]:
         """The awaitable form of the method above."""
     def rerun_command_result(self, command_id: uuid.UUID) -> RerunCommandEnqueuedRecord | RerunCommandKeyReplayedRecord | RerunSourceLiveRecord | RerunSourceAbsentRecord | RerunSourceCorruptRecord | RerunNotEligibleRecord | RerunInputUnavailableRecord | RerunInputCorruptRecord | RerunKeyConflictRecord | RerunClassNotRegisteredRecord | CommandPendingRecord | CommandNotRecordedRecord | CommandReadHandleFailedRecord | CommandReadFailedRecord | CommandAnswerUnreadableRecord:
         """The answer of the rerun command command_id (a UUIDv7): one read on the handle. Reads
@@ -300,13 +300,13 @@ class CoreHandle:
         on the callback thread for each sub-workflow child that an operation builds. A second
         registration raises RuntimeError. Starts nothing.
         """
-    def start_workflow(self, request: WorkflowStartRequest) -> WorkflowStarted | WorkflowExists | WorkflowStartIdConflict | WorkflowStartCommandConflict | WorkflowStartEnqueueFailed | WorkflowStartReleaseLineAdvanced | WorkflowStartReleaseLineNotYetAdvanced | WorkflowStartReleaseLineMigrationFailed:
+    def start_workflow(self, request: WorkflowStartRequest) -> WorkflowStarted | WorkflowExists | WorkflowStartIdConflict | WorkflowStartCommandConflict | WorkflowStartEnqueueFailed | WorkflowStartReleaseLineNewer | WorkflowStartReleaseLineSuperseded | WorkflowStartReleaseLineNotYetAdvanced | WorkflowStartReleaseLineMigrationFailed:
         """Start one workflow. Writes; a caller that leaves does not stop it. The children of its
         sub-workflow roots come from the child spec source. A build that raised (KeyboardInterrupt,
         SystemExit, or an Exception such as SerializationError) rolls the start back and raises it
         again. With no child spec source it raises RuntimeError.
         """
-    def start_workflow_async(self, request: WorkflowStartRequest) -> asyncio.Future[WorkflowStarted | WorkflowExists | WorkflowStartIdConflict | WorkflowStartCommandConflict | WorkflowStartEnqueueFailed | WorkflowStartReleaseLineAdvanced | WorkflowStartReleaseLineNotYetAdvanced | WorkflowStartReleaseLineMigrationFailed]:
+    def start_workflow_async(self, request: WorkflowStartRequest) -> asyncio.Future[WorkflowStarted | WorkflowExists | WorkflowStartIdConflict | WorkflowStartCommandConflict | WorkflowStartEnqueueFailed | WorkflowStartReleaseLineNewer | WorkflowStartReleaseLineSuperseded | WorkflowStartReleaseLineNotYetAdvanced | WorkflowStartReleaseLineMigrationFailed]:
         """The awaitable form of the method above."""
     def resume_workflow(self, workflow_id: uuid.UUID) -> WorkflowResumed | WorkflowNotPaused | WorkflowAbsent | WorkflowHandleDatabaseOperationFailed | WorkflowHandleStoredDataInvalid | WorkflowHandleResumeRecoveryFailed:
         """Resume one workflow tree. Writes; a caller that leaves does not stop it. The child starts
@@ -3186,7 +3186,7 @@ class SendInClassNotRegistered:
 
 
 @final
-class SendInLineAdvanced:
+class SendInLineNewer:
     """The database admits a newer release line than this build's (own_line); stored is the
     stored line as text. missing_function_sql_state is None when the write fence of the
     statement answered, else the SQLSTATE of the missing function or table.
@@ -3195,6 +3195,26 @@ class SendInLineAdvanced:
     def stored(self) -> str: ...
     @property
     def own_line(self) -> int: ...
+    @property
+    def missing_function_sql_state(self) -> str | None: ...
+    @property
+    def message(self) -> str: ...
+    @property
+    def transaction_after(self) -> Literal['UNCHANGED', 'USABLE_NOTHING_WRITTEN', 'USABLE_ANSWER_WRITTEN', 'ABORTED', 'MAY_HAVE_WRITTEN']: ...
+    @property
+    def retry(self) -> Literal['NEVER', 'USE_ASYNC_FORM', 'WHEN_CAUSE_CLEARS', 'AFTER_LINE_SETTLES', 'IN_NEW_TRANSACTION', 'WHOLE_TRANSACTION', 'DRIVER_RULE']: ...
+
+
+@final
+class SendInLineSuperseded:
+    """An advance away from this build's release line (own_line) runs; to_line is the line of
+    the advance. missing_function_sql_state is None when the write fence of the statement
+    answered, else the SQLSTATE of the missing function or table.
+    """
+    @property
+    def own_line(self) -> int: ...
+    @property
+    def to_line(self) -> int: ...
     @property
     def missing_function_sql_state(self) -> str | None: ...
     @property
@@ -3535,7 +3555,7 @@ class RunFrame:
     @property
     def input(self) -> str: ...
     @property
-    def claim_lease(self) -> ClaimLeaseUntil | Literal['NOT_ENFORCED']: ...
+    def run_lease(self) -> RunLeaseUntil | Literal['NOT_ENFORCED']: ...
 
 
 @final
@@ -3582,7 +3602,7 @@ class SharedRunFrame:
     @property
     def input(self) -> str: ...
     @property
-    def claim_lease(self) -> ClaimLeaseUntil | Literal['NOT_ENFORCED']: ...
+    def run_lease(self) -> RunLeaseUntil | Literal['NOT_ENFORCED']: ...
 
 
 @final
@@ -3616,22 +3636,22 @@ class CancelRunFrame:
 
 
 @final
-class ClaimLeaseUntil:
-    """A claim lease that ends remaining_ms after the child received its frame. When it
+class RunLeaseUntil:
+    """A run lease that ends remaining_ms after the child received its frame. When it
     ends while the child holds a run, the child ends its process with
-    CLAIM_LEASE_ENDED_EXIT_CODE; a child with no run ignores it.
+    RUN_LEASE_ENDED_EXIT_CODE; a child with no run ignores it.
     """
     @property
     def remaining_ms(self) -> int: ...
 
 
 @final
-class ClaimLeaseFrame:
-    """The renewed claim lease of every run that the child holds. The control thread of a
+class RunLeaseFrame:
+    """The renewed run lease of every run that the child holds. The control thread of a
     task child records it and hands it to no serve loop.
     """
     @property
-    def lease(self) -> ClaimLeaseUntil | Literal['NOT_ENFORCED']: ...
+    def lease(self) -> RunLeaseUntil | Literal['NOT_ENFORCED']: ...
 
 
 @final
@@ -3715,7 +3735,7 @@ class ProtocolNumbers:
     @property
     def core_stopped_exit_code(self) -> int: ...
     @property
-    def claim_lease_ended_exit_code(self) -> int: ...
+    def run_lease_ended_exit_code(self) -> int: ...
     @property
     def child_hook_failed_exit_code(self) -> int: ...
     @property
@@ -3736,7 +3756,7 @@ class FrameReader:
     reader.
     """
     def __init__(self) -> None: ...
-    def feed(self, data: bytes) -> list[InitFrame | RunFrame | SharedRunFrame | CancelRunFrame | ClaimLeaseFrame | EventsFrame | StopFrame] | FrameOverBound | FrameRefused | ParentProtocolMismatch:
+    def feed(self, data: bytes) -> list[InitFrame | RunFrame | SharedRunFrame | CancelRunFrame | RunLeaseFrame | EventsFrame | StopFrame] | FrameOverBound | FrameRefused | ParentProtocolMismatch:
         """Take the bytes that arrived and give the whole parent frames they complete, in
         order. A refusal means the channel cannot be read on.
         """
@@ -3745,27 +3765,27 @@ class FrameReader:
 @final
 class ChildFrameLink:
     """The reader of the channel from the worker parent, on a native thread of the core,
-    with the claim lease of the child: the lease of each frame is recorded at its receipt,
+    with the run lease of the child: the lease of each frame is recorded at its receipt,
     the runs held are counted, and the lease watch runs, none of it under the GIL. The
     constructor raises ValueError for a negative fd, and OSError when fd cannot be copied
     or the OS refuses the thread.
     """
     def __init__(self, fd: int) -> None: ...
-    def next_frame(self, timeout_s: float | None) -> InitFrame | RunFrame | SharedRunFrame | CancelRunFrame | ClaimLeaseFrame | EventsFrame | StopFrame | FrameOverBound | FrameRefused | ParentProtocolMismatch:
+    def next_frame(self, timeout_s: float | None) -> InitFrame | RunFrame | SharedRunFrame | CancelRunFrame | RunLeaseFrame | EventsFrame | StopFrame | FrameOverBound | FrameRefused | ParentProtocolMismatch:
         """The next parent frame, in the order of the channel, or the refusal of the next
         frame; waits with the GIL released, at most timeout_s seconds unless it is None. A
-        task child gets no ClaimLeaseFrame after its init frame. Raises EOFError at the end of
+        task child gets no RunLeaseFrame after its init frame. Raises EOFError at the end of
         the channel, TimeoutError when no frame came in time, OSError when a read failed.
         """
     def begin_run(self) -> None:
-        """A serve loop took a run: it counts for the claim lease until end_run."""
+        """A serve loop took a run: it counts for the run lease until end_run."""
     def end_run(self) -> None:
         """The run of an earlier begin_run ended. Raises RuntimeError when no run is held."""
     def runs_held(self) -> int:
         """The runs that the serve loops hold now."""
     def start_lease_watch(self) -> None:
         """Start the lease watch on a native thread: it ends the process with
-        CLAIM_LEASE_ENDED_EXIT_CODE once the lease ended while a run is held. Raises OSError
+        RUN_LEASE_ENDED_EXIT_CODE once the lease ended while a run is held. Raises OSError
         when the OS refuses the thread.
         """
 
@@ -4109,7 +4129,7 @@ def core_state() -> Literal['not_started', 'running', 'stopped', 'inherited']:
     """The state of the core in this process. Starts nothing."""
 
 
-def decode_parent_frame(meta: bytes, body: bytes) -> InitFrame | RunFrame | SharedRunFrame | CancelRunFrame | ClaimLeaseFrame | EventsFrame | StopFrame | FrameRefused | ParentProtocolMismatch:
+def decode_parent_frame(meta: bytes, body: bytes) -> InitFrame | RunFrame | SharedRunFrame | CancelRunFrame | RunLeaseFrame | EventsFrame | StopFrame | FrameRefused | ParentProtocolMismatch:
     """Decode one parent frame from its metadata and its body. Pure."""
 
 
@@ -4202,14 +4222,14 @@ def key_horizon_text(horizon_micros: int) -> str:
     """
 
 
-def decode_send_in(prepared: SendInPrepared, row: tuple[object, ...], database: DeclaredAppDatabase) -> SendInQueued | SendInKeyConflict | SendInClassNotRegistered | SendInLineAdvanced | SendInLineNotYetAdvanced | SendInOtherInstallation | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused:
+def decode_send_in(prepared: SendInPrepared, row: tuple[object, ...], database: DeclaredAppDatabase) -> SendInQueued | SendInKeyConflict | SendInClassNotRegistered | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInOtherInstallation | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused:
     """The answer of the row of a send in the caller's transaction (a tuple in column order):
     SendInQueued, or the record of the refusal. Pure. A row that does not fit the statement's
     columns raises CoreDefect.
     """
 
 
-def decide_rerun_in(read: RerunInReadPrepared, row: tuple[object, ...], database: DeclaredAppDatabase, *, registered_task_codes: dict[str, tuple[str, ...]], sent_at: datetime.datetime) -> RerunInWritePrepared | RerunInRefusedRecord | SendInLineAdvanced | SendInLineNotYetAdvanced | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused:
+def decide_rerun_in(read: RerunInReadPrepared, row: tuple[object, ...], database: DeclaredAppDatabase, *, registered_task_codes: dict[str, tuple[str, ...]], sent_at: datetime.datetime) -> RerunInWritePrepared | RerunInRefusedRecord | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused:
     """Decide the rerun from the row of its first statement (a tuple in column order): the
     second statement, or the record of the error that ends the rerun. registered_task_codes
     maps the name of each task that the calling app registers to the custom codes that it
@@ -4219,7 +4239,7 @@ def decide_rerun_in(read: RerunInReadPrepared, row: tuple[object, ...], database
     """
 
 
-def decode_rerun_in(write: RerunInWritePrepared, row: tuple[object, ...], database: DeclaredAppDatabase) -> SendInQueued | RerunInRefusedRecord | SendInLineAdvanced | SendInLineNotYetAdvanced | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused:
+def decode_rerun_in(write: RerunInWritePrepared, row: tuple[object, ...], database: DeclaredAppDatabase) -> SendInQueued | RerunInRefusedRecord | SendInLineNewer | SendInLineSuperseded | SendInLineNotYetAdvanced | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused:
     """The answer of the row of the second statement of a rerun (a tuple in column order):
     SendInQueued, or the record of the refusal. Pure. A row that does not fit the statement's
     columns raises CoreDefect.

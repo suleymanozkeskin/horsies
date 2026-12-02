@@ -7,7 +7,8 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::release_line::{
-    refused_write_line, RefusedWriteLine, ReleaseLine, ReleaseLineMigrationFailed, StoredLine,
+    refused_write_line, PastLine, RefusedWriteLine, ReleaseLine, ReleaseLineMigrationFailed,
+    StoredLine,
 };
 use crate::broker::{BrokerError, BrokerRefusalCause};
 use crate::core::config::EnqueueRetention;
@@ -52,7 +53,11 @@ pub enum TaskSendErrorCode {
     /// The database admits a newer release line than this build's; nothing
     /// was written. Non-retryable for this build: a build of the database's
     /// line sends. The resend methods refuse it.
-    ReleaseLineAdvanced,
+    ReleaseLineNewer,
+    /// An advance away from this build's release line runs; nothing was
+    /// written. Non-retryable for this build: a build of the line of the
+    /// advance sends. The resend methods refuse it.
+    ReleaseLineSuperseded,
     /// The database does not admit this build's release line yet (an older
     /// line, or the advance migrations run); nothing was written. Retryable:
     /// the send can succeed after the advance settles.
@@ -74,7 +79,8 @@ impl std::fmt::Display for TaskSendErrorCode {
             Self::PayloadMismatch => write!(f, "PAYLOAD_MISMATCH"),
             Self::IdempotencyKeyConflict => write!(f, "IDEMPOTENCY_KEY_CONFLICT"),
             Self::PayloadTooLarge => write!(f, "PAYLOAD_TOO_LARGE"),
-            Self::ReleaseLineAdvanced => write!(f, "RELEASE_LINE_ADVANCED"),
+            Self::ReleaseLineNewer => write!(f, "RELEASE_LINE_NEWER"),
+            Self::ReleaseLineSuperseded => write!(f, "RELEASE_LINE_SUPERSEDED"),
             Self::ReleaseLineNotYetAdvanced => write!(f, "RELEASE_LINE_NOT_YET_ADVANCED"),
             Self::ReleaseLineMigrationFailed => write!(f, "RELEASE_LINE_MIGRATION_FAILED"),
         }
@@ -321,11 +327,11 @@ pub enum TaskSendError {
     /// same send is refused again until a build of the database's line
     /// replaces this one. The resend methods refuse this error.
     #[error_class(
-        class = "TaskSendReleaseLineAdvanced",
-        code = "ReleaseLineAdvanced",
+        class = "TaskSendReleaseLineNewer",
+        code = "ReleaseLineNewer",
         never_retryable
     )]
-    ReleaseLineAdvanced {
+    ReleaseLineNewer {
         #[error_slot(slot_type = "Uuid")]
         task_id: Uuid,
         #[error_slot(slot_type = "TaskSendPayload", hidden)]
@@ -336,6 +342,29 @@ pub enum TaskSendError {
         stored: StoredLine,
         #[error_slot(slot_type = "Int")]
         own_line: ReleaseLine,
+    },
+    /// An advance away from this build's release line runs. Nothing was written.
+    ///
+    /// ``own_line`` is the release line of this build; ``to_line`` is the
+    /// line of the advance. The same send is refused again: when the advance
+    /// settles, the database is at ``to_line``. Run a build of ``to_line``.
+    /// The resend methods refuse this error.
+    #[error_class(
+        class = "TaskSendReleaseLineSuperseded",
+        code = "ReleaseLineSuperseded",
+        never_retryable
+    )]
+    ReleaseLineSuperseded {
+        #[error_slot(slot_type = "Uuid")]
+        task_id: Uuid,
+        #[error_slot(slot_type = "TaskSendPayload", hidden)]
+        payload: Box<TaskSendPayload>,
+        #[error_slot(slot_type = "Str", hidden)]
+        message: String,
+        #[error_slot(slot_type = "Int")]
+        own_line: ReleaseLine,
+        #[error_slot(slot_type = "Int")]
+        to_line: ReleaseLine,
     },
     /// The database does not admit this build's release line yet. Nothing was written.
     ///
@@ -423,7 +452,8 @@ impl TaskSendError {
             Self::EnqueueFailed { retryable, .. } => *retryable,
             Self::ReleaseLineNotYetAdvanced { .. } => true,
             Self::AsyncContext { .. }
-            | Self::ReleaseLineAdvanced { .. }
+            | Self::ReleaseLineNewer { .. }
+            | Self::ReleaseLineSuperseded { .. }
             | Self::ReleaseLineMigrationFailed { .. }
             | Self::IdempotencyKeyConflict { .. }
             | Self::Suppressed { .. }
@@ -443,7 +473,8 @@ impl TaskSendError {
             | Self::PayloadMismatch { message, .. }
             | Self::PayloadTooLarge { message, .. }
             | Self::IdempotencyKeyConflict { message, .. }
-            | Self::ReleaseLineAdvanced { message, .. }
+            | Self::ReleaseLineNewer { message, .. }
+            | Self::ReleaseLineSuperseded { message, .. }
             | Self::ReleaseLineNotYetAdvanced { message, .. }
             | Self::ReleaseLineMigrationFailed { message, .. } => message.as_str(),
         }
@@ -461,7 +492,8 @@ impl TaskSendError {
             | Self::PayloadMismatch { .. }
             | Self::PayloadTooLarge { .. }
             | Self::IdempotencyKeyConflict { .. }
-            | Self::ReleaseLineAdvanced { .. }
+            | Self::ReleaseLineNewer { .. }
+            | Self::ReleaseLineSuperseded { .. }
             | Self::ReleaseLineNotYetAdvanced { .. }
             | Self::ReleaseLineMigrationFailed { .. } => FailureCause::PreconditionFailed,
         }
@@ -474,7 +506,8 @@ impl TaskSendError {
             | Self::EnqueueFailed { task_id, .. }
             | Self::PayloadMismatch { task_id, .. }
             | Self::IdempotencyKeyConflict { task_id, .. }
-            | Self::ReleaseLineAdvanced { task_id, .. }
+            | Self::ReleaseLineNewer { task_id, .. }
+            | Self::ReleaseLineSuperseded { task_id, .. }
             | Self::ReleaseLineNotYetAdvanced { task_id, .. }
             | Self::ReleaseLineMigrationFailed { task_id, .. } => Some(*task_id),
             Self::Suppressed { .. }
@@ -513,7 +546,8 @@ impl TaskSendError {
             | Self::PayloadMismatch { .. }
             | Self::PayloadTooLarge { .. }
             | Self::IdempotencyKeyConflict { .. }
-            | Self::ReleaseLineAdvanced { .. }
+            | Self::ReleaseLineNewer { .. }
+            | Self::ReleaseLineSuperseded { .. }
             | Self::ReleaseLineMigrationFailed { .. } => None,
         }
     }
@@ -605,8 +639,9 @@ impl ExceptionCause for EnqueueFailureCause {
 ///   `PAYLOAD_MISMATCH`;
 /// - a key reserved by another task is `IDEMPOTENCY_KEY_CONFLICT`, naming
 ///   the owner;
-/// - a write that the release line refused is `RELEASE_LINE_ADVANCED` (the
-///   database moved past this build's line) or
+/// - a write that the release line refused is `RELEASE_LINE_NEWER` (the
+///   database is at a line above this build's), `RELEASE_LINE_SUPERSEDED`
+///   (an advance away from this build's line runs) or
 ///   `RELEASE_LINE_NOT_YET_ADVANCED` (it does not admit the line yet), with
 ///   the stored line that the refusal read, or
 ///   `RELEASE_LINE_MIGRATION_FAILED` (the stored line records a failed
@@ -634,14 +669,12 @@ pub fn send_error_from_enqueue(
             message,
             cause: BrokerRefusalCause::Check,
         },
-        BrokerError::ReleaseLineAdvanced {
-            stored, own_line, ..
-        } => release_line_send_error(
+        BrokerError::ReleaseLineAdvanced { past, own_line, .. } => release_line_send_error(
             task_id,
             payload,
             message,
             RefusedWriteLine::Advanced {
-                stored: *stored,
+                past: *past,
                 own_line: *own_line,
             },
         ),
@@ -725,12 +758,25 @@ fn release_line_send_error(
     refused: RefusedWriteLine,
 ) -> TaskSendError {
     match refused {
-        RefusedWriteLine::Advanced { stored, own_line } => TaskSendError::ReleaseLineAdvanced {
+        RefusedWriteLine::Advanced {
+            past: PastLine::Newer { stored },
+            own_line,
+        } => TaskSendError::ReleaseLineNewer {
             task_id,
             payload: Box::new(payload),
             message,
-            stored,
+            stored: StoredLine::Stage(stored),
             own_line,
+        },
+        RefusedWriteLine::Advanced {
+            past: PastLine::Superseded { to_line },
+            own_line,
+        } => TaskSendError::ReleaseLineSuperseded {
+            task_id,
+            payload: Box::new(payload),
+            message,
+            own_line,
+            to_line,
         },
         RefusedWriteLine::NotYetAdvanced { stored, own_line } => {
             TaskSendError::ReleaseLineNotYetAdvanced {
@@ -880,7 +926,15 @@ mod tests {
             payload: Box::new(sample_payload()),
             message: "blocking send on a runtime thread".to_owned(),
         };
-        let advanced = TaskSendError::ReleaseLineAdvanced {
+        let superseded = TaskSendError::ReleaseLineSuperseded {
+            task_id: Uuid::from_u128(6),
+            payload: Box::new(sample_payload()),
+            message: "an advance away from this line runs".to_owned(),
+            own_line: crate::RELEASE_LINE,
+            to_line: ReleaseLine::from_stored(crate::RELEASE_LINE.as_sql() + 1)
+                .expect("the next line is a release line"),
+        };
+        let advanced = TaskSendError::ReleaseLineNewer {
             task_id: Uuid::from_u128(4),
             payload: Box::new(sample_payload()),
             message: "the database admits a newer line".to_owned(),
@@ -933,6 +987,7 @@ mod tests {
                 (async_context.type_name(), &ErrorSlot::NeverRetryable),
                 (conflict.type_name(), &ErrorSlot::NeverRetryable),
                 (advanced.type_name(), &ErrorSlot::NeverRetryable),
+                (superseded.type_name(), &ErrorSlot::NeverRetryable),
                 (not_yet.type_name(), &ErrorSlot::AlwaysRetryable),
                 (migration_failed.type_name(), &ErrorSlot::NeverRetryable),
             ]
@@ -940,6 +995,7 @@ mod tests {
         assert!(!conflict.retryable());
         assert!(!async_context.retryable());
         assert!(!advanced.retryable());
+        assert!(!superseded.retryable());
         assert!(not_yet.retryable());
         assert!(!migration_failed.retryable());
     }
@@ -1674,35 +1730,32 @@ mod tests {
         }
     }
 
-    fn migrating(from: i32, to: i32) -> StoredLine {
-        StoredLine::Stage(crate::broker::release_line::LineStage::Migrating {
-            from: line(from),
-            to: line(to),
-        })
-    }
-
     fn settled(value: i32) -> StoredLine {
         StoredLine::Stage(crate::broker::release_line::LineStage::Settled { line: line(value) })
     }
 
-    /// Each release line refusal of a write is `RELEASE_LINE_ADVANCED`:
-    /// the fence or a dropped function after the line read, a newer
-    /// database at the first operation, and an advance away from this
-    /// build's line (which a producer meets only while it migrates). Never
-    /// retryable; the resend methods refuse it; it keeps the task id, the
-    /// stored line that the refusal read, and this build's line.
+    /// Each release line refusal of a write is `RELEASE_LINE_NEWER` or
+    /// `RELEASE_LINE_SUPERSEDED`: the fence or a dropped function after the
+    /// line read, a newer database at the first operation, and an advance
+    /// away from this build's line (which a producer meets only while it
+    /// migrates). Never retryable; the resend methods refuse it; it keeps
+    /// the task id and this build's line, and the stored line (newer) or
+    /// the target line (superseded).
     #[test]
-    fn a_write_that_the_database_moved_past_is_release_line_advanced() {
+    fn a_write_that_the_database_moved_past_is_newer_or_superseded() {
         use crate::broker::release_line::{LineStage, ReleaseLineRefusal};
         let own = line(2);
-        let cases = [
+        let fence_cause = || Box::new(statement_not_sent());
+        let newer_cases = [
             (
                 BrokerError::ReleaseLineAdvanced {
-                    stored: migrating(2, 3),
+                    past: PastLine::Newer {
+                        stored: LineStage::Settled { line: line(3) },
+                    },
                     own_line: own,
-                    cause: Box::new(statement_not_sent()),
+                    cause: fence_cause(),
                 },
-                migrating(2, 3),
+                settled(3),
             ),
             (
                 BrokerError::ReleaseLine(ReleaseLineRefusal::Newer {
@@ -1711,19 +1764,40 @@ mod tests {
                 }),
                 settled(3),
             ),
-            (
-                BrokerError::ReleaseLine(ReleaseLineRefusal::Superseded {
-                    own_line: own,
-                    to: line(3),
-                }),
-                migrating(2, 3),
-            ),
         ];
-        for (error, expected) in cases {
+        for (error, expected) in newer_cases {
+            let sent = send_error_from_enqueue(Uuid::from_u128(7), sample_payload(), &error);
+            assert_eq!(sent.code(), TaskSendErrorCode::ReleaseLineNewer, "{error}");
+            assert!(!sent.retryable(), "{error}");
+            assert!(sent.resend_target().is_none(), "{error}");
+            assert_eq!(sent.task_id(), Some(Uuid::from_u128(7)));
+            assert_eq!(sent.failure_cause(), FailureCause::PreconditionFailed);
+            match &sent {
+                TaskSendError::ReleaseLineNewer {
+                    stored, own_line, ..
+                } => {
+                    assert_eq!(*stored, expected);
+                    assert_eq!(*own_line, own);
+                }
+                other => panic!("expected ReleaseLineNewer, got {other:?}"),
+            }
+        }
+        let superseded_cases = [
+            BrokerError::ReleaseLineAdvanced {
+                past: PastLine::Superseded { to_line: line(3) },
+                own_line: own,
+                cause: fence_cause(),
+            },
+            BrokerError::ReleaseLine(ReleaseLineRefusal::Superseded {
+                own_line: own,
+                to: line(3),
+            }),
+        ];
+        for error in superseded_cases {
             let sent = send_error_from_enqueue(Uuid::from_u128(7), sample_payload(), &error);
             assert_eq!(
                 sent.code(),
-                TaskSendErrorCode::ReleaseLineAdvanced,
+                TaskSendErrorCode::ReleaseLineSuperseded,
                 "{error}"
             );
             assert!(!sent.retryable(), "{error}");
@@ -1731,13 +1805,13 @@ mod tests {
             assert_eq!(sent.task_id(), Some(Uuid::from_u128(7)));
             assert_eq!(sent.failure_cause(), FailureCause::PreconditionFailed);
             match &sent {
-                TaskSendError::ReleaseLineAdvanced {
-                    stored, own_line, ..
+                TaskSendError::ReleaseLineSuperseded {
+                    own_line, to_line, ..
                 } => {
-                    assert_eq!(*stored, expected);
                     assert_eq!(*own_line, own);
+                    assert_eq!(*to_line, line(3));
                 }
-                other => panic!("expected ReleaseLineAdvanced, got {other:?}"),
+                other => panic!("expected ReleaseLineSuperseded, got {other:?}"),
             }
         }
     }
@@ -1834,30 +1908,59 @@ mod tests {
         );
     }
 
-    /// The release line classes show the stored line as the text of its
-    /// stage (one form, `MIGRATING` included) and this build's line, and no
+    /// The newer class shows the stored line as the text of its stage (one
+    /// form, `MIGRATING` included) and this build's line; the superseded
+    /// class shows this build's line and the target line; neither has a
     /// `cause` slot.
     #[test]
-    fn the_release_line_classes_show_the_stored_stage_and_own_line() {
-        let sent = send_error_from_enqueue(
+    fn the_release_line_classes_show_their_line_facts() {
+        let newer = send_error_from_enqueue(
             Uuid::from_u128(9),
             sample_payload(),
             &BrokerError::ReleaseLineAdvanced {
-                stored: migrating(2, 3),
+                past: PastLine::Newer {
+                    stored: crate::broker::release_line::LineStage::Migrating {
+                        from: line(3),
+                        to: line(4),
+                    },
+                },
                 own_line: line(2),
                 cause: Box::new(statement_not_sent()),
             },
         );
-        let slots = sent.slot_values();
+        let slots = newer.slot_values();
         assert!(slots.iter().any(|slot| slot.name == "stored"
-            && slot.value == SlotData::Text("release line 2, migrating to 3".to_owned())));
+            && slot.value == SlotData::Text("release line 3, migrating to 4".to_owned())));
         assert!(slots
             .iter()
             .any(|slot| slot.name == "own_line" && slot.value == SlotData::Int(2)));
         assert!(slots.iter().all(|slot| slot.name != "cause"));
+        let superseded = send_error_from_enqueue(
+            Uuid::from_u128(9),
+            sample_payload(),
+            &BrokerError::ReleaseLineAdvanced {
+                past: PastLine::Superseded { to_line: line(3) },
+                own_line: line(2),
+                cause: Box::new(statement_not_sent()),
+            },
+        );
+        let slots = superseded.slot_values();
+        assert!(slots
+            .iter()
+            .any(|slot| slot.name == "own_line" && slot.value == SlotData::Int(2)));
+        assert!(slots
+            .iter()
+            .any(|slot| slot.name == "to_line" && slot.value == SlotData::Int(3)));
+        assert!(slots
+            .iter()
+            .all(|slot| slot.name != "cause" && slot.name != "stored"));
         assert_eq!(
-            TaskSendErrorCode::ReleaseLineAdvanced.to_string(),
-            "RELEASE_LINE_ADVANCED"
+            TaskSendErrorCode::ReleaseLineNewer.to_string(),
+            "RELEASE_LINE_NEWER"
+        );
+        assert_eq!(
+            TaskSendErrorCode::ReleaseLineSuperseded.to_string(),
+            "RELEASE_LINE_SUPERSEDED"
         );
         assert_eq!(
             TaskSendErrorCode::ReleaseLineNotYetAdvanced.to_string(),

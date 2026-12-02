@@ -162,9 +162,9 @@ describe("a send whose statement the core answers", () => {
     await assert.rejects(sendIn({ script: { answer: { kind: "record", record: { kind: "queued", commandId: other } } } }), TypeError);
   });
 
-  test("RELEASE_LINE_ADVANCED names the stored stage, this build's line, and the fence", async () => {
+  test("RELEASE_LINE_NEWER names the stored stage, this build's line, and the fence", async () => {
     const record = errorRecord(
-      { kind: "releaseLineAdvanced", stored: { kind: "migrating", from: 1, to: 2 }, ownLine: 1, seen: { kind: "fenceAnswered" } },
+      { kind: "releaseLineNewer", stored: { kind: "migrating", from: 1, to: 2 }, ownLine: 1, seen: { kind: "fenceAnswered" } },
       "USABLE_NOTHING_WRITTEN",
       "NEVER",
     );
@@ -172,13 +172,34 @@ describe("a send whose statement the core answers", () => {
     const error = errorOf((await sendIn({ script: { answer: { kind: "record", record: { kind: "failed", error: record } } } })).sent);
 
     assert.deepEqual(error, {
-      kind: "releaseLineAdvanced",
-      code: "RELEASE_LINE_ADVANCED",
+      kind: "releaseLineNewer",
+      code: "RELEASE_LINE_NEWER",
       message: record.message,
       transactionAfter: "USABLE_NOTHING_WRITTEN",
       retry: "NEVER",
       stored: { kind: "migrating", from: 1, to: 2 },
       ownLine: 1,
+      seen: { kind: "fenceAnswered" },
+    });
+  });
+
+  test("RELEASE_LINE_SUPERSEDED names this build's line, the target line, and the fence", async () => {
+    const record = errorRecord(
+      { kind: "releaseLineSuperseded", ownLine: 1, toLine: 2, seen: { kind: "fenceAnswered" } },
+      "USABLE_NOTHING_WRITTEN",
+      "NEVER",
+    );
+
+    const error = errorOf((await sendIn({ script: { answer: { kind: "record", record: { kind: "failed", error: record } } } })).sent);
+
+    assert.deepEqual(error, {
+      kind: "releaseLineSuperseded",
+      code: "RELEASE_LINE_SUPERSEDED",
+      message: record.message,
+      transactionAfter: "USABLE_NOTHING_WRITTEN",
+      retry: "NEVER",
+      ownLine: 1,
+      toLine: 2,
       seen: { kind: "fenceAnswered" },
     });
   });
@@ -405,7 +426,7 @@ describe("a statement that the caller's driver fails", () => {
     });
   });
 
-  test("a missing function after an advance is RELEASE_LINE_ADVANCED, seen through the missing function", async () => {
+  test("a missing function after an advance is RELEASE_LINE_NEWER, seen through the missing function", async () => {
     const answer: TransactionAnswer = {
       kind: "result",
       result: { ok: false, error: { kind: "driverFailed", driverError, sqlState: { kind: "database", code: "42883" } } },
@@ -413,7 +434,7 @@ describe("a statement that the caller's driver fails", () => {
 
     const record = errorRecord(
       {
-        kind: "releaseLineAdvanced",
+        kind: "releaseLineNewer",
         stored: { kind: "settled", line: 2 },
         ownLine: 1,
         seen: { kind: "missingFunction", sqlState: "42883" },
@@ -424,7 +445,7 @@ describe("a statement that the caller's driver fails", () => {
 
     const error = errorOf((await sendIn({ script: { failure: { kind: "failed", error: record } } }, answer)).sent);
 
-    assert.deepEqual(error.kind === "releaseLineAdvanced" ? error.seen : {}, { kind: "missingFunction", sqlState: "42883" });
+    assert.deepEqual(error.kind === "releaseLineNewer" ? error.seen : {}, { kind: "missingFunction", sqlState: "42883" });
   });
 
   test("a line read that fails after a missing function is RELEASE_LINE_NOT_READ with its cause", async () => {

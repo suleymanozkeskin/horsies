@@ -366,16 +366,22 @@ SELECT rin_expect('advance: requested',
     (SELECT outcome FROM horsies_request_line_advance(build_release_line(), build_release_line() + 1, 'rin test')),
     'REQUESTED');
 SELECT rin_expect('advance: migrating', horsies_begin_line_migration(build_release_line() + 1), 'MIGRATING');
+SELECT rin_expect('migrating: the read of the build line (the source of the advance) is superseded',
+    rin_read(build_release_line(), rin_installation(), rin_id(901), 'forever'),
+    'RELEASE_LINE_SUPERSEDED:-:MIGRATING:' || build_release_line() || ':' || (build_release_line() + 1) || ':-:-:-');
+SELECT rin_expect('migrating: the rerun of the build line is superseded and writes nothing',
+    rin_rerun(build_release_line(), rin_installation(), rin_id(902), 'forever', rin_id(900), 'k902', 'f902'),
+    'RELEASE_LINE_SUPERSEDED:-:-:-:MIGRATING:' || build_release_line() || ':' || (build_release_line() + 1));
 SELECT rin_expect('advance: settled', horsies_settle_line_advance(build_release_line() + 1), 'SETTLED');
 SELECT rin_expect('advanced: the read answers the advance before the installation',
     rin_read(build_release_line(), '00000000-0000-4000-8000-000000000001', rin_id(900), 'forever'),
-    'RELEASE_LINE_ADVANCED:-:SETTLED:' || (build_release_line() + 1) || ':-:-:-:-');
+    'RELEASE_LINE_NEWER:-:SETTLED:' || (build_release_line() + 1) || ':-:-:-:-');
 SELECT rin_expect('advanced: the rerun answers the advance and writes nothing',
     rin_rerun(build_release_line(), rin_installation(), rin_id(30), 'forever', rin_id(900), 'k30', 'f30'),
-    'RELEASE_LINE_ADVANCED:-:-:-:SETTLED:' || (build_release_line() + 1) || ':-');
+    'RELEASE_LINE_NEWER:-:-:-:SETTLED:' || (build_release_line() + 1) || ':-');
 SELECT rin_expect('advanced: the refusal answers the advance and writes nothing',
     rin_refuse(build_release_line(), rin_installation(), rin_id(31), 'forever', rin_id(900), 'SOURCE_LIVE', NULL),
-    'RELEASE_LINE_ADVANCED:-:-:-:SETTLED:' || (build_release_line() + 1) || ':-');
+    'RELEASE_LINE_NEWER:-:-:-:SETTLED:' || (build_release_line() + 1) || ':-');
 SELECT rin_expect('advanced: nothing written', rin_written(rin_id(30)) || '|' || rin_written(rin_id(31)),
     '0:0:0|0:0:0');
 SELECT rin_expect('advanced: the new line reruns',

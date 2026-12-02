@@ -5,7 +5,7 @@ import type { BuiltInTaskCode } from "./task_code.ts";
 import type { DecodeResult, WireJson } from "./wire_json.ts";
 
 /** The version of the event contract that this module reads. */
-export const EVENT_CONTRACT_VERSION = 14;
+export const EVENT_CONTRACT_VERSION = 15;
 
 export type StopReason =
   | "CLAIM_LOST"

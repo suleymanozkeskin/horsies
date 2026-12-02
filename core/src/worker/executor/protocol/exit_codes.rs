@@ -36,12 +36,12 @@ pub const CORE_STOPPED_EXIT_CODE: i32 = 80;
 /// not as a crash of the child. A run that the child held is lost with it:
 /// it takes the path of a lost child, as the retry policy of its task says.
 pub const MEMORY_LIMIT_EXIT_CODE: i32 = 81;
-/// The claim lease of the child ended while it held a run: the parent
+/// The run lease of the child ended while it held a run: the parent
 /// confirmed none of the claims of its runs within its fail-closed window
 /// (the parent stopped or stalled), so the reaper may soon recover their
 /// rows. The child ends itself with every run it holds. The worker writes
 /// the crash end of each run, as for any lost child; the fence decides.
-pub const CLAIM_LEASE_ENDED_EXIT_CODE: i32 = 83;
+pub const RUN_LEASE_ENDED_EXIT_CODE: i32 = 83;
 /// A start hook of the child failed or hung.
 pub const CHILD_HOOK_FAILED_EXIT_CODE: i32 = 173;
 
@@ -57,7 +57,7 @@ pub enum ChildExitCode {
     ProtocolMismatch,
     CoreStopped,
     MemoryLimit,
-    ClaimLeaseEnded,
+    RunLeaseEnded,
     ChildHookFailed,
 }
 
@@ -73,7 +73,7 @@ impl ChildExitCode {
         Self::ProtocolMismatch,
         Self::CoreStopped,
         Self::MemoryLimit,
-        Self::ClaimLeaseEnded,
+        Self::RunLeaseEnded,
         Self::ChildHookFailed,
     ];
 
@@ -88,7 +88,7 @@ impl ChildExitCode {
             Self::ProtocolMismatch => PROTOCOL_MISMATCH_EXIT_CODE,
             Self::CoreStopped => CORE_STOPPED_EXIT_CODE,
             Self::MemoryLimit => MEMORY_LIMIT_EXIT_CODE,
-            Self::ClaimLeaseEnded => CLAIM_LEASE_ENDED_EXIT_CODE,
+            Self::RunLeaseEnded => RUN_LEASE_ENDED_EXIT_CODE,
             Self::ChildHookFailed => CHILD_HOOK_FAILED_EXIT_CODE,
         }
     }

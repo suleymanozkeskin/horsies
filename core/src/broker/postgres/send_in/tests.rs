@@ -22,7 +22,7 @@ use crate::test_support::sql::{self, TestPool};
 use crate::test_support::{
     begin_advance_past_this_build, migrated_pool, test_deadline, TestDatabase,
 };
-use crate::{CallerTransactionAfter, LineStage};
+use crate::CallerTransactionAfter;
 
 /// The task of every send of these tests.
 const TASK_NAME: &str = "send_in.task";
@@ -481,12 +481,7 @@ async fn a_line_refusal_is_a_row_and_the_transaction_commits() {
     let next = crate::ReleaseLine::from_stored(own.as_sql() + 1).unwrap();
     assert_eq!(
         send_in(&mut transaction, &send).await.unwrap(),
-        Err(SendInRefusal::ReleaseLineAdvanced {
-            stored: LineStage::Migrating {
-                from: own,
-                to: next
-            }
-        })
+        Err(SendInRefusal::ReleaseLineSuperseded { to_line: next })
     );
     transaction.commit(test_deadline()).await.unwrap();
     assert_eq!(
@@ -498,7 +493,7 @@ async fn a_line_refusal_is_a_row_and_the_transaction_commits() {
 /// A database without `horsies_send_in` refuses the statement with
 /// `42883`: the handle reads the stored line and answers
 /// `HorsiesSchemaMissing` while the line is this build's, and
-/// `ReleaseLineAdvanced` once an advance away from it runs.
+/// `ReleaseLineSuperseded` once an advance away from it runs.
 #[tokio::test]
 async fn a_missing_function_is_schema_missing_until_the_line_advances() {
     let fixture = fixture().await;
@@ -545,11 +540,11 @@ async fn a_missing_function_is_schema_missing_until_the_line_advances() {
     assert!(
         matches!(
             error,
-            TaskSendInError::ReleaseLineAdvanced {
-                stored: LineStage::Migrating { from, to },
+            TaskSendInError::ReleaseLineSuperseded {
                 own_line: own,
+                to_line,
                 seen: LineAdvanceSeen::MissingFunction { sql_state },
-            } if from == RELEASE_LINE && to == next && own == RELEASE_LINE && sql_state == missing
+            } if to_line == next && own == RELEASE_LINE && sql_state == missing
         ),
         "{error}"
     );

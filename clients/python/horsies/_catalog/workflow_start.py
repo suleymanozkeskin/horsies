@@ -33,9 +33,14 @@ class WorkflowStartErrorCode(StrEnum):
     runtime; its wait would stall that loop, so nothing was written. `resend_start` accepts it.
     """
 
-    RELEASE_LINE_ADVANCED = 'RELEASE_LINE_ADVANCED'
+    RELEASE_LINE_NEWER = 'RELEASE_LINE_NEWER'
     """The database admits a newer release line than this build's; nothing was written.
     Not retryable for this build: a build of the database's line starts it.
+    """
+
+    RELEASE_LINE_SUPERSEDED = 'RELEASE_LINE_SUPERSEDED'
+    """An advance away from this build's release line runs; nothing was written.
+    Not retryable for this build: a build of the line of the advance starts it.
     """
 
     RELEASE_LINE_NOT_YET_ADVANCED = 'RELEASE_LINE_NOT_YET_ADVANCED'

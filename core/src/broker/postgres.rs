@@ -39,9 +39,9 @@ use crate::broker::health::{
 use crate::broker::history_reads::{read_history_detail, read_task_result, ResultReaderSeen};
 use crate::broker::release_line::{
     check_line_at_first_operation, classify_missing_function, classify_producer_failure,
-    AdvanceWithdrawn, LineAdmission, LineCheckMode, LineRole, LineStage, ProducerFailure,
-    ReleaseLineRefusal, StoredLine, UpgradeCancel, UpgradeError, UpgradeOutcome, WithdrawError,
-    RELEASE_LINE,
+    refused_with_record_on_pool, AdvanceWithdrawn, LineAdmission, LineCheckError, LineCheckMode,
+    LineRole, LineStage, ProducerFailure, ReleaseLineRefusal, StoredLine, UpgradeCancel,
+    UpgradeError, UpgradeOutcome, WithdrawError, RELEASE_LINE,
 };
 use crate::broker::result_types::{
     BrokerCheckCause, BrokerOperationSource, DatabaseOperationError, DatabaseResult, RawResultRead,
@@ -1430,7 +1430,7 @@ impl PostgresBroker {
         // The install reads the line again under the install lock, before
         // its first migration: another installer can settle its own line
         // while this one waits for the lock.
-        crate::broker::migrations::install_schema_on(
+        match crate::broker::migrations::install_schema_on(
             pool,
             self.client_family,
             crate::broker::migrations::InstallLineRule::FirstOperation(role),
@@ -1438,8 +1438,35 @@ impl PostgresBroker {
             self.statement_log,
         )
         .await
-        .map(|_ran: crate::broker::migrations::InstallRan| ())
-        .map_err(BrokerError::from)
+        {
+            Ok(_ran) => Ok(()),
+            // The read under the install lock refused the process: a
+            // recorded failure of the advance names the cause.
+            Err(crate::broker::migrations::SchemaInstallError::ReleaseLine(refusal)) => {
+                Err(refused_with_record_on_pool(pool, refusal).await.into())
+            }
+            Err(other) => Err(BrokerError::from(other)),
+        }
+    }
+
+    /// The error of `refusal`, which a process met outside the check at the
+    /// first operation (the take of the liveness lock): a refusal as not yet
+    /// advanced whose stored line migrates reads the failure record once on
+    /// the session-work pool ([`refused_with_record_on_pool`]); a recorded
+    /// failure is [`LineCheckError::MigrationFailed`]. No record, a read that
+    /// fails and pools that cannot open (logged) keep the refusal. Reads only.
+    pub(crate) async fn refused_with_record(&self, refusal: ReleaseLineRefusal) -> LineCheckError {
+        match self.core.pools() {
+            Ok(open) => refused_with_record_on_pool(open.pools().session_work(), refusal).await,
+            Err(cause) => {
+                tracing::warn!(
+                    %cause,
+                    "the pools did not open for the read of a failure record: {cause}; the \
+                     refusal stays as it is",
+                );
+                LineCheckError::Refused(refusal)
+            }
+        }
     }
 
     /// `horsies upgrade`: advance the release line of the database to this
@@ -2023,9 +2050,9 @@ impl PostgresBroker {
                 return Err(
                     match classify_missing_function(open.main(), failure, deadline).await {
                         ProducerFailure::Statement(failure) => RerunError::Statement(failure),
-                        ProducerFailure::LineAdvanced { stored, cause, .. } => {
+                        ProducerFailure::LineAdvanced { past, cause } => {
                             RerunError::ReleaseLineAdvanced {
-                                stored,
+                                past,
                                 own_line: RELEASE_LINE,
                                 cause,
                             }

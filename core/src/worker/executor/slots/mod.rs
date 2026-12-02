@@ -42,8 +42,6 @@ mod cancel_tests;
 #[cfg(test)]
 mod child_rss_tests;
 #[cfg(test)]
-mod claim_lease_tests;
-#[cfg(test)]
 mod claim_lost_stop_tests;
 #[cfg(test)]
 mod claim_plan_tests;
@@ -75,6 +73,8 @@ mod plain_success_tests;
 mod ready_wake_tests;
 #[cfg(test)]
 mod report_tests;
+#[cfg(test)]
+mod run_lease_tests;
 #[cfg(test)]
 pub(crate) mod scripted;
 #[cfg(test)]

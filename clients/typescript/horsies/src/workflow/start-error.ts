@@ -11,9 +11,10 @@ import {
   workflowStartCoreErrorFromNative,
   type WorkflowStartEnqueueFailed,
   type WorkflowStartIdConflict,
-  type WorkflowStartReleaseLineAdvanced,
   type WorkflowStartReleaseLineMigrationFailed,
+  type WorkflowStartReleaseLineNewer,
   type WorkflowStartReleaseLineNotYetAdvanced,
+  type WorkflowStartReleaseLineSuperseded,
   type WorkflowStartValidationFailed,
 } from "../_catalog/workflow_start_errors.ts";
 import type { RawCatalogError } from "../native/values/records.ts";
@@ -38,8 +39,9 @@ export type StartReleaseLineNotYetAdvanced<R extends BuildReturn> = WorkflowStar
 
 /**
  * A start error that `resendStart` takes: `ENQUEUE_FAILED` or `RELEASE_LINE_NOT_YET_ADVANCED`. It leaves out
- * `RELEASE_LINE_ADVANCED` (the database moved past the release line of this build, so a repeat never completes) and
- * `RELEASE_LINE_MIGRATION_FAILED` (a repeat is refused until an operator runs `upgrade` again).
+ * `RELEASE_LINE_NEWER` and `RELEASE_LINE_SUPERSEDED`: the database is past the release line of this build, or an
+ * advance away from it is migrating, so a repeat never completes. `RELEASE_LINE_MIGRATION_FAILED`: a repeat is
+ * refused until an operator runs `upgrade` again.
  */
 export type RetryableStartError<R extends BuildReturn> = StartEnqueueFailed<R> | StartReleaseLineNotYetAdvanced<R>;
 
@@ -51,8 +53,9 @@ export type WorkflowStartError<R extends BuildReturn> =
   | WorkflowStartValidationFailed
   | WorkflowStartIdConflict
   | WorkflowStartCommandConflict
-  | WorkflowStartReleaseLineAdvanced
   | WorkflowStartReleaseLineMigrationFailed
+  | WorkflowStartReleaseLineNewer
+  | WorkflowStartReleaseLineSuperseded
   | RetryableStartError<R>
   | SeatRelayFull;
 

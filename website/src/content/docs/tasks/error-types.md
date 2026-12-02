@@ -114,7 +114,7 @@ These methods return a subset of `DatabaseOperationError`, their only failures:
 
 They also require `send_kind` (`from horsies import SendKind`): `SendKind.FIRST` for the first send of a task id, `SendKind.REPEAT` for a resend. A repeat reads the task history first, so a resend of a task that finished answers with its task id, or `PAYLOAD_MISMATCH`, and the task does not run again. A first send does not read history.
 
-`DatabaseEnqueueError` is `DatabaseEnqueueFailed | DatabasePayloadMismatch | DatabaseIdempotencyKeyConflict | DatabaseInvalidTaskOptions | DatabaseInvalidInput | DatabaseReleaseLineAdvanced | DatabaseReleaseLineNotYetAdvanced | DatabaseReleaseLineMigrationFailed`. `DatabaseSchemaInstallError` is `DatabaseOperationFailed | DatabaseReleaseLineNewer | DatabaseReleaseLineNotYetAdvanced | DatabaseReleaseLineSuperseded | DatabaseReleaseLineMigrationFailed`; `SchemaInstall` is `SchemaInstalled | SchemaInstallNotRun` ([Install at Startup](/horsies/configuration/broker-config/#install-at-startup)). `DatabaseSyncCallError` is `DatabaseAsyncContext`: the failure that the sync form adds, where nothing ran. All are exported from `horsies`.
+`DatabaseEnqueueError` is `DatabaseEnqueueFailed | DatabasePayloadMismatch | DatabaseIdempotencyKeyConflict | DatabaseInvalidTaskOptions | DatabaseInvalidInput | DatabaseReleaseLineNewer | DatabaseReleaseLineSuperseded | DatabaseReleaseLineNotYetAdvanced | DatabaseReleaseLineMigrationFailed`. `DatabaseSchemaInstallError` is `DatabaseOperationFailed | DatabaseReleaseLineNewer | DatabaseReleaseLineNotYetAdvanced | DatabaseReleaseLineSuperseded | DatabaseReleaseLineMigrationFailed`; `SchemaInstall` is `SchemaInstalled | SchemaInstallNotRun` ([Install at Startup](/horsies/configuration/broker-config/#install-at-startup)). `DatabaseSyncCallError` is `DatabaseAsyncContext`: the failure that the sync form adds, where nothing ran. All are exported from `horsies`.
 
 ### Calls That Run on the Core
 
@@ -185,21 +185,20 @@ When the core ran the call and the call failed, `cause` is the core's class of t
 | `INVALID_TASK_OPTIONS` | `enqueue_async` received task options that are not valid JSON or not a JSON object, a `retry_policy` that does not validate as `RetryPolicy` (strict types, no unknown fields), an `execution` that is not an `Execution` value, or a `cancel_grace_ms` that does not fit the class (100 to 10,000 ms for `SHARED_ASYNC`; absent, null, or 100 to 10,000 ms for `ISOLATED`; absent or null for `SHARED_THREAD`), or a `SHARED_ASYNC` or `SHARED_THREAD` class with no `timeout_ms` (absent or null). The message names each failing field. Nothing was written | No |
 | `INVALID_INPUT` | An argument was refused before anything ran: a ping `wait_ms` that is not a positive `int`, a non-positive `MinResponsesAtLeast` or `WorkerHistoryLimitNewest` count, a `PingTargetWorker` whose `worker_id` is not a string, a stale `threshold_minutes` that is not an `int` from 0 to 525,600, both `enqueued_at` and `delay_seconds`, a future `sent_at` without either, a naive `sent_at`, `enqueued_at` or `good_until`, an `input_json` that does not parse, that repeats a key in an object, or that is not a JSON object or null, an empty task or queue name, a priority outside 1..100, a negative `delay_seconds`, an empty `retention_class_key`, or an idempotency key that is empty or over 255 bytes. Nothing was written | No |
 | `LISTENER_DISABLED` | The broker has the schema mode `SchemaMode.ASSUME_INITIALIZED` and has no listener, so `ping_workers` cannot run. Nothing ran | No |
-| `RELEASE_LINE_ADVANCED` | An enqueue that the release line refused: the database admits a newer line than this build's. Nothing was written. `stored` is the stored line as text; `own_line` is this build's line | No |
-| `RELEASE_LINE_NOT_YET_ADVANCED` | An enqueue or a schema install that the release line refused: the database does not admit this build's line yet. Nothing was written. The same call can succeed after the advance settles | Yes |
-| `RELEASE_LINE_NEWER` | A schema install that the release line refused: the database is at a newer line than this build's. Nothing was written. `stored` is the stored line as text; `own_line` is this build's line | No |
-| `RELEASE_LINE_SUPERSEDED` | A schema install that the release line refused: an advance away from this build's line runs. Nothing was written. `to_line` is the line of the advance | No |
-| `RELEASE_LINE_MIGRATION_FAILED` | An enqueue or a schema install that the release line refused: `horsies upgrade` recorded an advance migration that the server refused with a permanent SQLSTATE. Nothing was written. `from_line` and `to_line` are the lines of the advance; `own_line` is this build's line; `version` is the migration number; `sqlstate` has five characters; `failure` is the text of the server; `failed_at` is the time of the record (UTC, as text). Fix the cause that `version`, `sqlstate` and `failure` name, then run `horsies upgrade` with a build of `to_line`. The settle of that upgrade clears the record | No |
+| `RELEASE_LINE_NOT_YET_ADVANCED` | A call that the release line refused: the database does not admit this build's line yet. Nothing was written. The same call can succeed after the advance settles | Yes |
+| `RELEASE_LINE_NEWER` | A call that the release line refused: the database is at a line above this build's. Nothing was written. `stored` is the stored line as text; `own_line` is this build's line | No |
+| `RELEASE_LINE_SUPERSEDED` | A call that the release line refused: an advance away from this build's line is migrating. Nothing was written. `own_line` is this build's line; `to_line` is the target line | No |
+| `RELEASE_LINE_MIGRATION_FAILED` | A call that the release line refused: `horsies upgrade` recorded an advance migration that the server refused with a permanent SQLSTATE. Nothing was written. `from_line` and `to_line` are the lines of the advance; `own_line` is this build's line; `version` is the migration number; `sqlstate` has five characters; `failure` is the text of the server; `failed_at` is the time of the record (UTC, as text). Fix the cause that `version`, `sqlstate` and `failure` name, then run `horsies upgrade` with a build of `to_line`. The settle of that upgrade clears the record | No |
 | `WAIT_INSIDE_TASK` | A raw result read (`app.get_raw_result()`, `broker.get_raw_result_record()` or an `*_async` form) was called in a worker child, where task bodies run. Nothing ran. Compose the tasks with a workflow: see [Waiting for a Result Inside a Task](/horsies/concepts/result-handling/#waiting-for-a-result-inside-a-task) | No |
 
-**Release line codes by call.** A refusal of the stored release line has different codes on different calls:
+**Release line codes.** A refusal of the stored release line has the same code on every call (send, workflow start, send or rerun in a transaction, `broker.enqueue`, schema install, worker start):
 
-| State of the database | Send, workflow start, `broker.enqueue` | Schema install (`app.install_schema()`), worker start |
-| --------------------- | -------------------------------------- | ----------------------------------------------------- |
-| At a newer release line than this build's | `RELEASE_LINE_ADVANCED` | `RELEASE_LINE_NEWER` |
-| An advance away from this build's line runs | `RELEASE_LINE_ADVANCED` | `RELEASE_LINE_SUPERSEDED` |
-| Does not admit this build's line yet | `RELEASE_LINE_NOT_YET_ADVANCED` | `RELEASE_LINE_NOT_YET_ADVANCED` |
-| `horsies upgrade` recorded an advance migration that failed with a permanent SQLSTATE | `RELEASE_LINE_MIGRATION_FAILED` | `RELEASE_LINE_MIGRATION_FAILED` |
+| State of the database | Code |
+| --------------------- | ---- |
+| At a newer release line than this build's | `RELEASE_LINE_NEWER` |
+| An advance away from this build's line is migrating | `RELEASE_LINE_SUPERSEDED` |
+| Does not admit this build's line yet | `RELEASE_LINE_NOT_YET_ADVANCED` |
+| `horsies upgrade` recorded an advance migration that failed with a permanent SQLSTATE | `RELEASE_LINE_MIGRATION_FAILED` |
 
 ### DatabaseOperationError
 
@@ -219,7 +218,6 @@ When the core ran the call and the call failed, `cause` is the core's class of t
 | `DatabaseAsyncContext` | `ASYNC_CONTEXT` | – | `False` | Nothing ran |
 | `DatabaseListenerDisabled` | `LISTENER_DISABLED` | – | `False` | Nothing ran |
 | `DatabaseWaitInsideTask` | `WAIT_INSIDE_TASK` | – | `False` | Nothing ran |
-| `DatabaseReleaseLineAdvanced` | `RELEASE_LINE_ADVANCED` | `stored`, `own_line` | `False` | Nothing was written |
 | `DatabaseReleaseLineNotYetAdvanced` | `RELEASE_LINE_NOT_YET_ADVANCED` | `stored`, `own_line` | `True` | Nothing was written |
 | `DatabaseReleaseLineNewer` | `RELEASE_LINE_NEWER` | `stored`, `own_line` | `False` | Nothing was written |
 | `DatabaseReleaseLineSuperseded` | `RELEASE_LINE_SUPERSEDED` | `own_line`, `to_line` | `False` | Nothing was written |
@@ -278,7 +276,8 @@ Send errors are returned via `TaskSendResult[TaskHandle[T]]` from `.send()`, `.s
 | `TaskSendPayloadMismatch` | `PAYLOAD_MISMATCH` | `task_id`, `payload`, `message` |
 | `TaskSendPayloadTooLarge` | `PAYLOAD_TOO_LARGE` | `message`, `size_bytes`, `limit_bytes` |
 | `TaskSendIdempotencyKeyConflict` | `IDEMPOTENCY_KEY_CONFLICT` | `task_id`, `payload`, `message`, `owner_task_id`; `retryable` is `False` |
-| `TaskSendReleaseLineAdvanced` | `RELEASE_LINE_ADVANCED` | `task_id`, `payload`, `message`, `stored`, `own_line`; `retryable` is `False` |
+| `TaskSendReleaseLineNewer` | `RELEASE_LINE_NEWER` | `task_id`, `payload`, `message`, `stored`, `own_line`; `retryable` is `False` |
+| `TaskSendReleaseLineSuperseded` | `RELEASE_LINE_SUPERSEDED` | `task_id`, `payload`, `message`, `own_line`, `to_line`; `retryable` is `False` |
 | `TaskSendReleaseLineNotYetAdvanced` | `RELEASE_LINE_NOT_YET_ADVANCED` | `task_id`, `payload`, `message`, `stored`, `own_line`; `retryable` is `True` |
 | `TaskSendReleaseLineMigrationFailed` | `RELEASE_LINE_MIGRATION_FAILED` | `task_id`, `payload`, `message`, `from_line`, `to_line`, `own_line`, `version`, `sqlstate`, `failure`, `failed_at`; `retryable` is `False` |
 

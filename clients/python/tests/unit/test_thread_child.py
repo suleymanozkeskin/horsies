@@ -243,7 +243,7 @@ class TestRunTable:
         ]
         assert table.count() == 0
 
-    def test_a_run_counts_for_the_claim_lease_from_add_until_finish(self) -> None:
+    def test_a_run_counts_for_the_run_lease_from_add_until_finish(self) -> None:
         """The run counts from ``add`` until ``finish`` queued its end: an
         idle child holds no run, so the lease does not apply to it."""
         runs = CountedRuns()

@@ -2,10 +2,11 @@
 
 The core maps a refusal of the write fence (``HR001``, ``55H02``), a
 function that an advance dropped, and the check at the first operation to
-``DatabaseReleaseLineAdvanced``, ``DatabaseReleaseLineNotYetAdvanced`` or,
-when the stored line records a failed migration of the advance,
-``DatabaseReleaseLineMigrationFailed``; the send maps each to its
-``TaskSend`` class with the task id and payload of the send.
+``DatabaseReleaseLineNewer``, ``DatabaseReleaseLineSuperseded``,
+``DatabaseReleaseLineNotYetAdvanced`` or, when the stored line records a
+failed migration of the advance, ``DatabaseReleaseLineMigrationFailed``;
+the send maps each to its ``TaskSend`` class with the task id and payload of
+the send.
 """
 
 from __future__ import annotations
@@ -16,14 +17,16 @@ from uuid import UUID
 import pytest
 
 from horsies import (
-    DatabaseReleaseLineAdvanced,
     DatabaseReleaseLineMigrationFailed,
+    DatabaseReleaseLineNewer,
     DatabaseReleaseLineNotYetAdvanced,
+    DatabaseReleaseLineSuperseded,
     TaskSendErrorCode,
     TaskSendPayload,
-    TaskSendReleaseLineAdvanced,
     TaskSendReleaseLineMigrationFailed,
+    TaskSendReleaseLineNewer,
     TaskSendReleaseLineNotYetAdvanced,
+    TaskSendReleaseLineSuperseded,
 )
 from horsies.core.task_decorator import (
     _map_broker_err,  # pyright: ignore[reportPrivateUsage]
@@ -47,9 +50,9 @@ def _payload() -> TaskSendPayload:
     )
 
 
-def test_a_database_past_this_build_is_release_line_advanced() -> None:
+def test_a_database_past_this_build_is_release_line_newer() -> None:
     payload = _payload()
-    refused = DatabaseReleaseLineAdvanced(
+    refused = DatabaseReleaseLineNewer(
         message='the database advanced',
         stored='release line 3',
         own_line=2,
@@ -57,14 +60,39 @@ def test_a_database_past_this_build_is_release_line_advanced() -> None:
 
     sent = _map_broker_err(refused, TASK_ID, payload)
 
-    assert sent == TaskSendReleaseLineAdvanced(
+    assert sent == TaskSendReleaseLineNewer(
         task_id=TASK_ID,
         payload=payload,
         message='the database advanced',
         stored='release line 3',
         own_line=2,
     )
-    assert sent.code is TaskSendErrorCode.RELEASE_LINE_ADVANCED
+    assert isinstance(sent, TaskSendReleaseLineNewer)
+    assert sent.stored == 'release line 3'
+    assert sent.code is TaskSendErrorCode.RELEASE_LINE_NEWER
+    assert sent.retryable is False
+
+
+def test_an_advance_away_from_this_build_is_release_line_superseded() -> None:
+    payload = _payload()
+    refused = DatabaseReleaseLineSuperseded(
+        message='an advance is migrating',
+        own_line=2,
+        to_line=3,
+    )
+
+    sent = _map_broker_err(refused, TASK_ID, payload)
+
+    assert sent == TaskSendReleaseLineSuperseded(
+        task_id=TASK_ID,
+        payload=payload,
+        message='an advance is migrating',
+        own_line=2,
+        to_line=3,
+    )
+    assert isinstance(sent, TaskSendReleaseLineSuperseded)
+    assert sent.to_line == 3
+    assert sent.code is TaskSendErrorCode.RELEASE_LINE_SUPERSEDED
     assert sent.retryable is False
 
 

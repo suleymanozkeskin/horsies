@@ -42,8 +42,9 @@ use crate::broker::migrations::{
 };
 use crate::broker::release_line::boot::{WithdrawAnswer, WITHDRAW_LINE_ADVANCE};
 use crate::broker::release_line::{
-    names_a_missing_object, read_line_on, LineReadError, LineReading, LineStage, ReleaseLine,
-    ReleaseLineMigrationFailed, ReleaseLineRefusal, StoredLine, RELEASE_LINE,
+    names_a_missing_object, read_line_on, refused_with_record_on_pool, LineReadError, LineReading,
+    LineStage, ReleaseLine, ReleaseLineMigrationFailed, ReleaseLineRefusal, StoredLine,
+    RELEASE_LINE,
 };
 use crate::broker::BrokerError;
 use crate::db::{
@@ -237,11 +238,12 @@ async fn open_port<'a>(
 /// migrations of the line.
 ///
 /// Errors, as the worker start reads them:
-/// - a pool that admits fewer than [`UPGRADE_SESSIONS`] batch checkouts and
-///   a live holder: [`BrokerError::ReleaseLine`] with
-///   [`ReleaseLineRefusal::NotYetAdvanced`] (`MIGRATING` from `from`), each
-///   logged with its cause: run `horsies upgrade`, or wait for the session
-///   that holds the advance;
+/// - a pool that admits fewer than [`UPGRADE_SESSIONS`] batch checkouts: one
+///   read of the failure record, then [`BrokerError::ReleaseLine`] with
+///   [`ReleaseLineRefusal::NotYetAdvanced`] (`MIGRATING` from `from`) when
+///   no failure is recorded or the read fails, logged with its cause: run
+///   `horsies upgrade`, or wait for the session that holds the advance;
+/// - a live holder: the same refusal, with no read;
 /// - a recorded refused migration:
 ///   [`BrokerError::ReleaseLineMigrationFailed`], logged: fix the cause, then
 ///   run `horsies upgrade` with a build of this line;
@@ -257,12 +259,11 @@ pub(crate) async fn finish_abandoned_advance(
     from: ReleaseLine,
 ) -> Result<(), BrokerError> {
     let own = RELEASE_LINE;
-    let not_yet = || {
-        BrokerError::ReleaseLine(ReleaseLineRefusal::NotYetAdvanced {
-            stored: StoredLine::Stage(LineStage::Migrating { from, to: own }),
-            own_line: own,
-        })
+    let refusal = ReleaseLineRefusal::NotYetAdvanced {
+        stored: StoredLine::Stage(LineStage::Migrating { from, to: own }),
+        own_line: own,
     };
+    let not_yet = || BrokerError::ReleaseLine(refusal);
     if let Err(too_small) = sessions_admitted(pool.sizing().batch_limit()) {
         tracing::error!(
             from_line = %from,
@@ -270,7 +271,9 @@ pub(crate) async fn finish_abandoned_advance(
             "the advance from release line {from} to {own} migrates with no holder, and this \
              worker cannot finish it: {too_small}; run horsies upgrade",
         );
-        return Err(not_yet());
+        // A recorded failure of the advance names the cause: no worker
+        // finishes it, whatever its pool admits.
+        return Err(refused_with_record_on_pool(pool, refusal).await.into());
     }
     tracing::warn!(
         from_line = %from,

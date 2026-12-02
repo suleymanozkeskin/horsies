@@ -202,7 +202,7 @@ fn the_child_decoder_refuses_a_parent_frame() {
             input: TaskInputText::new("{}".to_owned()),
             trace: crate::events::RunTrace::NoCarrier,
         },
-        claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+        run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
     })
     .unwrap()
     .to_bytes();
@@ -633,7 +633,7 @@ fn every_boot_failed_field_is_checked() {
 #[test]
 fn a_number_that_is_not_finite_is_not_json() {
     let decoded = decode_child_frame(
-        br#"{"kind":"ready","protocol":7,"pid":1,"rss_mb":NaN}"#,
+        br#"{"kind":"ready","protocol":8,"pid":1,"rss_mb":NaN}"#,
         Vec::new(),
     );
     assert!(

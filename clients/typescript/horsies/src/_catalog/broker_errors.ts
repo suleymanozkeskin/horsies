@@ -96,15 +96,6 @@ export interface DatabaseWaitInsideTask {
   readonly message: string;
 }
 
-export interface DatabaseReleaseLineAdvanced {
-  readonly kind: "releaseLineAdvanced";
-  readonly code: "RELEASE_LINE_ADVANCED";
-  readonly retryable: false;
-  readonly message: string;
-  readonly stored: string;
-  readonly ownLine: number;
-}
-
 export interface DatabaseReleaseLineNotYetAdvanced {
   readonly kind: "releaseLineNotYetAdvanced";
   readonly code: "RELEASE_LINE_NOT_YET_ADVANCED";
@@ -156,7 +147,6 @@ export type DatabaseCoreError =
   | DatabaseInvalidInput
   | DatabaseListenerDisabled
   | DatabaseWaitInsideTask
-  | DatabaseReleaseLineAdvanced
   | DatabaseReleaseLineNotYetAdvanced
   | DatabaseReleaseLineNewer
   | DatabaseReleaseLineSuperseded
@@ -168,7 +158,8 @@ export type DatabaseCoreEnqueueError =
   | DatabaseIdempotencyKeyConflict
   | DatabaseInvalidTaskOptions
   | DatabaseInvalidInput
-  | DatabaseReleaseLineAdvanced
+  | DatabaseReleaseLineNewer
+  | DatabaseReleaseLineSuperseded
   | DatabaseReleaseLineNotYetAdvanced
   | DatabaseReleaseLineMigrationFailed;
 
@@ -251,15 +242,6 @@ export interface NativeDatabaseWaitInsideTask {
   };
 }
 
-export interface NativeDatabaseReleaseLineAdvanced {
-  readonly class: "DatabaseReleaseLineAdvanced";
-  readonly slots: {
-    readonly message: string;
-    readonly stored: string;
-    readonly own_line: bigint;
-  };
-}
-
 export interface NativeDatabaseReleaseLineNotYetAdvanced {
   readonly class: "DatabaseReleaseLineNotYetAdvanced";
   readonly slots: {
@@ -312,7 +294,6 @@ export type NativeDatabaseCoreError =
   | NativeDatabaseInvalidInput
   | NativeDatabaseListenerDisabled
   | NativeDatabaseWaitInsideTask
-  | NativeDatabaseReleaseLineAdvanced
   | NativeDatabaseReleaseLineNotYetAdvanced
   | NativeDatabaseReleaseLineNewer
   | NativeDatabaseReleaseLineSuperseded
@@ -629,23 +610,6 @@ export function databaseCoreErrorFromNative(raw: NativeDatabaseCoreError): Datab
         code: "WAIT_INSIDE_TASK",
         retryable: false,
         message: raw.slots.message,
-      };
-
-      return Object.freeze(
-        Object.defineProperties(value, {
-          message: { enumerable: false },
-        }),
-      );
-    }
-
-    case "DatabaseReleaseLineAdvanced": {
-      const value: DatabaseReleaseLineAdvanced = {
-        kind: "releaseLineAdvanced",
-        code: "RELEASE_LINE_ADVANCED",
-        retryable: false,
-        message: raw.slots.message,
-        stored: raw.slots.stored,
-        ownLine: releaseLineOfNative(raw.slots.own_line, "own_line"),
       };
 
       return Object.freeze(

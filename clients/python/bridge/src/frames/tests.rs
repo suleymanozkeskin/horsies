@@ -22,13 +22,13 @@ use super::add_frames;
 
 const TASK_ID: &str = "0190f2d8-7c1e-7a3b-9f00-000000000001";
 
-const RUN_META: &str = r#"{"kind":"run","task_id":"0190f2d8-7c1e-7a3b-9f00-000000000001","task_name":"app.add","queue_name":"default","attempt":1,"max_retries":3,"worker_id":"w-1","claimed_at":"2026-11-17T10:00:00.123456Z","orphan_self_heal":true,"work":{"kind":"run"},"trace":{"kind":"no_carrier"},"claim_lease":{"kind":"until","remaining_ms":25000}}"#;
+const RUN_META: &str = r#"{"kind":"run","task_id":"0190f2d8-7c1e-7a3b-9f00-000000000001","task_name":"app.add","queue_name":"default","attempt":1,"max_retries":3,"worker_id":"w-1","claimed_at":"2026-11-17T10:00:00.123456Z","orphan_self_heal":true,"work":{"kind":"run"},"trace":{"kind":"no_carrier"},"run_lease":{"kind":"until","remaining_ms":25000}}"#;
 
-const TRACED_RUN_META: &str = r#"{"kind":"run","task_id":"0190f2d8-7c1e-7a3b-9f00-000000000001","task_name":"app.add","queue_name":"default","attempt":1,"max_retries":3,"worker_id":"w-1","claimed_at":"2026-11-17T10:00:00Z","orphan_self_heal":false,"work":{"kind":"run"},"trace":{"kind":"carrier","text":"{\"traceparent\":\"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01\"}"},"claim_lease":{"kind":"not_enforced"}}"#;
+const TRACED_RUN_META: &str = r#"{"kind":"run","task_id":"0190f2d8-7c1e-7a3b-9f00-000000000001","task_name":"app.add","queue_name":"default","attempt":1,"max_retries":3,"worker_id":"w-1","claimed_at":"2026-11-17T10:00:00Z","orphan_self_heal":false,"work":{"kind":"run"},"trace":{"kind":"carrier","text":"{\"traceparent\":\"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01\"}"},"run_lease":{"kind":"not_enforced"}}"#;
 
-const REFUSED_RUN_META: &str = r#"{"kind":"run","task_id":"0190f2d8-7c1e-7a3b-9f00-000000000001","task_name":"app.add","queue_name":"default","attempt":1,"max_retries":3,"worker_id":"w-1","claimed_at":"2026-11-17T10:00:00Z","orphan_self_heal":false,"work":{"kind":"refusal","refusal":{"kind":"value_invalid","reason":"timeout_ms is -1"}},"trace":{"kind":"no_carrier"},"claim_lease":{"kind":"not_enforced"}}"#;
+const REFUSED_RUN_META: &str = r#"{"kind":"run","task_id":"0190f2d8-7c1e-7a3b-9f00-000000000001","task_name":"app.add","queue_name":"default","attempt":1,"max_retries":3,"worker_id":"w-1","claimed_at":"2026-11-17T10:00:00Z","orphan_self_heal":false,"work":{"kind":"refusal","refusal":{"kind":"value_invalid","reason":"timeout_ms is -1"}},"trace":{"kind":"no_carrier"},"run_lease":{"kind":"not_enforced"}}"#;
 
-const SHARED_RUN_META: &str = r#"{"kind":"shared_run","dispatch":7,"task_id":"0190f2d8-7c1e-7a3b-9f00-000000000001","task_name":"app.fetch","queue_name":"emails","attempt":2,"max_retries":3,"worker_id":"w-1","claimed_at":"2026-11-17T10:00:00Z","orphan_self_heal":false,"work":{"kind":"task","timeout_ms":5000,"cancel_grace_ms":250},"trace":{"kind":"no_carrier"},"claim_lease":{"kind":"not_enforced"}}"#;
+const SHARED_RUN_META: &str = r#"{"kind":"shared_run","dispatch":7,"task_id":"0190f2d8-7c1e-7a3b-9f00-000000000001","task_name":"app.fetch","queue_name":"emails","attempt":2,"max_retries":3,"worker_id":"w-1","claimed_at":"2026-11-17T10:00:00Z","orphan_self_heal":false,"work":{"kind":"task","timeout_ms":5000,"cancel_grace_ms":250},"trace":{"kind":"no_carrier"},"run_lease":{"kind":"not_enforced"}}"#;
 
 /// The fields of the init frame of a shared async child, after `kind` and
 /// `protocol`.
@@ -139,8 +139,8 @@ assert frame.orphan_self_heal is True
 assert frame.work == 'RUN'
 assert frame.trace == 'NO_CARRIER'
 assert frame.input == '{\"x\":1}'
-assert isinstance(frame.claim_lease, core.ClaimLeaseUntil), frame.claim_lease
-assert frame.claim_lease.remaining_ms == 25000
+assert isinstance(frame.run_lease, core.RunLeaseUntil), frame.run_lease
+assert frame.run_lease.remaining_ms == 25000
 ",
             &[("meta", meta), ("body", body)],
         )
@@ -285,17 +285,17 @@ assert [type(frame).__name__ for frame in frames] == ['CancelRunFrame', 'CancelR
     .expect("the checks pass");
 }
 
-/// A claim lease frame gives its lease; a run frame whose lease is not
+/// A run lease frame gives its lease; a run frame whose lease is not
 /// enforced gives `'NOT_ENFORCED'`.
 #[test]
-fn a_claim_lease_frame_gives_its_lease() {
+fn a_run_lease_frame_gives_its_lease() {
     Python::initialize();
     let until = framed(
-        r#"{"kind":"claim_lease","lease":{"kind":"until","remaining_ms":149250}}"#,
+        r#"{"kind":"run_lease","lease":{"kind":"until","remaining_ms":149250}}"#,
         b"",
     );
     let not_enforced = framed(
-        r#"{"kind":"claim_lease","lease":{"kind":"not_enforced"}}"#,
+        r#"{"kind":"run_lease","lease":{"kind":"not_enforced"}}"#,
         b"",
     );
     let shared = framed(SHARED_RUN_META, b"{}");
@@ -306,15 +306,15 @@ fn a_claim_lease_frame_gives_its_lease() {
         run_python(
             py,
             c"frame = core.decode_parent_frame(until_meta, until_body)
-assert isinstance(frame, core.ClaimLeaseFrame), frame
-assert isinstance(frame.lease, core.ClaimLeaseUntil), frame.lease
+assert isinstance(frame, core.RunLeaseFrame), frame
+assert isinstance(frame.lease, core.RunLeaseUntil), frame.lease
 assert frame.lease.remaining_ms == 149250
 frame = core.decode_parent_frame(not_enforced_meta, not_enforced_body)
-assert isinstance(frame, core.ClaimLeaseFrame), frame
+assert isinstance(frame, core.RunLeaseFrame), frame
 assert frame.lease == 'NOT_ENFORCED'
 shared = core.decode_parent_frame(shared_meta, shared_body)
-assert shared.claim_lease == 'NOT_ENFORCED'
-assert core.protocol_numbers().claim_lease_ended_exit_code == 83
+assert shared.run_lease == 'NOT_ENFORCED'
+assert core.protocol_numbers().run_lease_ended_exit_code == 83
 ",
             &[
                 ("until_meta", until_meta),

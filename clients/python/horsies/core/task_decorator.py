@@ -145,9 +145,10 @@ from horsies.core.brokers.result_types import (
     DatabaseInvalidTaskOptions,
     DatabaseNotAttached,
     DatabasePayloadMismatch,
-    DatabaseReleaseLineAdvanced,
     DatabaseReleaseLineMigrationFailed,
+    DatabaseReleaseLineNewer,
     DatabaseReleaseLineNotYetAdvanced,
+    DatabaseReleaseLineSuperseded,
     DatabaseResult,
     DatabaseSyncCallError,
 )
@@ -158,9 +159,10 @@ from horsies.core.models.task_send_types import (
     TaskSendPayload,
     TaskSendPayloadMismatch,
     TaskSendPayloadTooLarge,
-    TaskSendReleaseLineAdvanced,
     TaskSendReleaseLineMigrationFailed,
+    TaskSendReleaseLineNewer,
     TaskSendReleaseLineNotYetAdvanced,
+    TaskSendReleaseLineSuperseded,
     TaskSendResendable,
     TaskSendResult,
     TaskSendSuppressed,
@@ -310,7 +312,8 @@ type _BrokerSendError = (
     | TaskSendPayloadMismatch
     | TaskSendIdempotencyKeyConflict
     | TaskSendAsyncContext
-    | TaskSendReleaseLineAdvanced
+    | TaskSendReleaseLineNewer
+    | TaskSendReleaseLineSuperseded
     | TaskSendReleaseLineNotYetAdvanced
     | TaskSendReleaseLineMigrationFailed
 )
@@ -1263,17 +1266,29 @@ def _map_broker_err(
                 retryable=retryable,
                 cause=exception,
             )
-        case DatabaseReleaseLineAdvanced(
+        case DatabaseReleaseLineNewer(
             message=message,
             stored=stored,
             own_line=own_line,
         ):
-            return TaskSendReleaseLineAdvanced(
+            return TaskSendReleaseLineNewer(
                 task_id=task_id,
                 payload=payload,
                 message=message,
                 stored=stored,
                 own_line=own_line,
+            )
+        case DatabaseReleaseLineSuperseded(
+            message=message,
+            own_line=own_line,
+            to_line=to_line,
+        ):
+            return TaskSendReleaseLineSuperseded(
+                task_id=task_id,
+                payload=payload,
+                message=message,
+                own_line=own_line,
+                to_line=to_line,
             )
         case DatabaseReleaseLineNotYetAdvanced(
             message=message,

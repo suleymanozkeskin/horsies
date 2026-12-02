@@ -26,8 +26,10 @@ from horsies.core.workflows.start_types import (
     WorkflowStartError,
     WorkflowStartErrorCode,
     WorkflowStartIdConflict,
-    WorkflowStartReleaseLineAdvanced,
+    WorkflowStartReleaseLineMigrationFailed,
+    WorkflowStartReleaseLineNewer,
     WorkflowStartReleaseLineNotYetAdvanced,
+    WorkflowStartReleaseLineSuperseded,
     WorkflowStartResendable,
     WorkflowStartValidationFailed,
 )
@@ -55,11 +57,25 @@ def _every_variant(cause: BaseException) -> list[WorkflowStartError]:
             message=message, retryable=True, cause=cause, **ids,
         ),
         WorkflowStartAsyncContext(message=message, **ids),
-        WorkflowStartReleaseLineAdvanced(
+        WorkflowStartReleaseLineNewer(
             message=message, stored='release line 3', own_line=2, **ids,
+        ),
+        WorkflowStartReleaseLineSuperseded(
+            message=message, own_line=2, to_line=3, **ids,
         ),
         WorkflowStartReleaseLineNotYetAdvanced(
             message=message, stored='release line 2, settled', own_line=3, **ids,
+        ),
+        WorkflowStartReleaseLineMigrationFailed(
+            message=message,
+            from_line=2,
+            to_line=3,
+            own_line=3,
+            version=1031,
+            sqlstate='23505',
+            failure='duplicate key value',
+            failed_at='2026-12-02 08:30:00 UTC',
+            **ids,
         ),
     ]
 

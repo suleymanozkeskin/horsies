@@ -10,7 +10,7 @@ from typing import ClassVar, Literal
 from horsies._catalog.broker import DatabaseErrorCode
 from horsies._catalog.error_detail import NoCause
 
-__all__ = ['DatabaseOperationFailedCode', 'DatabaseOperationFailed', 'DatabaseEnqueueFailed', 'DatabasePayloadMismatch', 'DatabaseIdempotencyKeyConflict', 'DatabaseInvalidJsonPayload', 'DatabaseInvalidTaskOptions', 'DatabaseInvalidInput', 'DatabaseAsyncContext', 'DatabaseListenerDisabled', 'DatabaseWaitInsideTask', 'DatabaseReleaseLineAdvanced', 'DatabaseReleaseLineNotYetAdvanced', 'DatabaseReleaseLineNewer', 'DatabaseReleaseLineSuperseded', 'DatabaseReleaseLineMigrationFailed', 'DatabaseCoreError', 'DatabaseCoreEnqueueError', 'DatabaseCoreSchemaInstallError']
+__all__ = ['DatabaseOperationFailedCode', 'DatabaseOperationFailed', 'DatabaseEnqueueFailed', 'DatabasePayloadMismatch', 'DatabaseIdempotencyKeyConflict', 'DatabaseInvalidJsonPayload', 'DatabaseInvalidTaskOptions', 'DatabaseInvalidInput', 'DatabaseAsyncContext', 'DatabaseListenerDisabled', 'DatabaseWaitInsideTask', 'DatabaseReleaseLineNotYetAdvanced', 'DatabaseReleaseLineNewer', 'DatabaseReleaseLineSuperseded', 'DatabaseReleaseLineMigrationFailed', 'DatabaseCoreError', 'DatabaseCoreEnqueueError', 'DatabaseCoreSchemaInstallError']
 
 
 type DatabaseOperationFailedCode = Literal[
@@ -252,31 +252,6 @@ class DatabaseWaitInsideTask:
 
 
 @dataclass(slots=True, frozen=True)
-class DatabaseReleaseLineAdvanced:
-    """The database admits a newer release line than this build's. Nothing was written.
-
-    ``stored`` is the stored release line as text, as the read after the
-    refusal found it; ``own_line`` is the release line of this build. The
-    same call is refused again until a build of the database's line
-    replaces this one.
-    """
-
-    code: ClassVar[DatabaseErrorCode] = DatabaseErrorCode.RELEASE_LINE_ADVANCED
-    retryable: ClassVar[bool] = False
-    message: str = field(repr=False)
-    stored: str
-    own_line: int
-
-    def failure_cause(self) -> BaseException | NoCause:
-        """The exception of the cause, or ``NoCause()`` when no exception caused it.
-
-        Use it before ``raise ... from``, an ``exc_info=`` or an error tracker
-        call. It does not change the error.
-        """
-        return NoCause()
-
-
-@dataclass(slots=True, frozen=True)
 class DatabaseReleaseLineNotYetAdvanced:
     """The database does not admit this build's release line yet. Nothing was written.
 
@@ -303,7 +278,7 @@ class DatabaseReleaseLineNotYetAdvanced:
 
 @dataclass(slots=True, frozen=True)
 class DatabaseReleaseLineNewer:
-    """The database is at a newer release line than this build's. The schema install ran nothing.
+    """The database is at a newer release line than this build's. The call ran nothing.
 
     ``stored`` is the stored release line as text, as the read found it;
     ``own_line`` is the release line of this build. The same call is
@@ -327,7 +302,7 @@ class DatabaseReleaseLineNewer:
 
 @dataclass(slots=True, frozen=True)
 class DatabaseReleaseLineSuperseded:
-    """An advance away from this build's release line runs. The schema install ran nothing.
+    """An advance away from this build's release line runs. The call ran nothing.
 
     ``own_line`` is the release line of this build; ``to_line`` is the
     line of the advance. The same call is refused again: when the advance
@@ -394,7 +369,6 @@ type DatabaseCoreError = (
     | DatabaseAsyncContext
     | DatabaseListenerDisabled
     | DatabaseWaitInsideTask
-    | DatabaseReleaseLineAdvanced
     | DatabaseReleaseLineNotYetAdvanced
     | DatabaseReleaseLineNewer
     | DatabaseReleaseLineSuperseded
@@ -409,7 +383,8 @@ type DatabaseCoreEnqueueError = (
     | DatabaseIdempotencyKeyConflict
     | DatabaseInvalidTaskOptions
     | DatabaseInvalidInput
-    | DatabaseReleaseLineAdvanced
+    | DatabaseReleaseLineNewer
+    | DatabaseReleaseLineSuperseded
     | DatabaseReleaseLineNotYetAdvanced
     | DatabaseReleaseLineMigrationFailed
 )

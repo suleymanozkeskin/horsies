@@ -1,4 +1,4 @@
-//! The claim lease on the parent's side: the lease of a run frame, the rule
+//! The run lease on the parent's side: the lease of a run frame, the rule
 //! that the launch of the runner beats sets, and the renewal after each
 //! confirmed pass, read on the other end of a socket pair.
 
@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use super::*;
 use crate::worker::executor::protocol::{
-    decode_parent_frame, ClaimLease, ClaimLeaseMs, ParentFrame, HEADER_BYTES, MAX_CLAIM_LEASE_MS,
+    decode_parent_frame, ParentFrame, RunLease, RunLeaseMs, HEADER_BYTES, MAX_RUN_LEASE_MS,
 };
 use crate::worker::executor::supervisor::channel::KillMark;
 use crate::worker::executor::supervisor::{
@@ -53,17 +53,17 @@ const WORKER_STALL: Duration = STALL_WRITE_BOUND.saturating_mul(STALL_IN_WRITE_B
 /// How often the stall test looks whether a renewal holds the line.
 const LINE_POLL: Duration = Duration::from_millis(5);
 
-fn lease_ms(milliseconds: u64) -> ClaimLease {
-    ClaimLease::Until {
-        remaining_ms: ClaimLeaseMs::new(milliseconds).unwrap(),
+fn lease_ms(milliseconds: u64) -> RunLease {
+    RunLease::Until {
+        remaining_ms: RunLeaseMs::new(milliseconds).unwrap(),
     }
 }
 
 /// The milliseconds of an `Until` lease.
-fn remaining_ms(lease: ClaimLease) -> u64 {
+fn remaining_ms(lease: RunLease) -> u64 {
     match lease {
-        ClaimLease::Until { remaining_ms } => remaining_ms.get(),
-        ClaimLease::NotEnforced => panic!("expected an enforced lease, got NotEnforced"),
+        RunLease::Until { remaining_ms } => remaining_ms.get(),
+        RunLease::NotEnforced => panic!("expected an enforced lease, got NotEnforced"),
     }
 }
 
@@ -71,7 +71,7 @@ fn remaining_ms(lease: ClaimLease) -> u64 {
 fn the_lease_is_the_window_less_the_time_since_the_coverage() {
     let covered_at = Instant::now();
     assert_eq!(
-        claim_lease_until(
+        run_lease_until(
             WINDOW,
             covered_at,
             covered_at + Duration::from_millis(5_250)
@@ -79,7 +79,7 @@ fn the_lease_is_the_window_less_the_time_since_the_coverage() {
         lease_ms(19_750),
     );
     assert_eq!(
-        claim_lease_until(WINDOW, covered_at, covered_at),
+        run_lease_until(WINDOW, covered_at, covered_at),
         lease_ms(25_000)
     );
 }
@@ -90,7 +90,7 @@ fn the_lease_is_the_window_less_the_time_since_the_coverage() {
 fn the_lease_rounds_down_to_the_millisecond() {
     let covered_at = Instant::now();
     assert_eq!(
-        claim_lease_until(
+        run_lease_until(
             WINDOW,
             covered_at,
             covered_at + Duration::from_micros(1_500)
@@ -103,11 +103,11 @@ fn the_lease_rounds_down_to_the_millisecond() {
 fn a_window_that_passed_gives_a_lease_of_zero() {
     let covered_at = Instant::now();
     assert_eq!(
-        claim_lease_until(WINDOW, covered_at, covered_at + WINDOW),
+        run_lease_until(WINDOW, covered_at, covered_at + WINDOW),
         lease_ms(0)
     );
     assert_eq!(
-        claim_lease_until(WINDOW, covered_at, covered_at + WINDOW * 3),
+        run_lease_until(WINDOW, covered_at, covered_at + WINDOW * 3),
         lease_ms(0)
     );
 }
@@ -115,20 +115,20 @@ fn a_window_that_passed_gives_a_lease_of_zero() {
 #[test]
 fn a_window_above_the_bound_gives_the_bound() {
     let covered_at = Instant::now();
-    let window = Duration::from_millis(MAX_CLAIM_LEASE_MS) * 2;
+    let window = Duration::from_millis(MAX_RUN_LEASE_MS) * 2;
     assert_eq!(
-        claim_lease_until(window, covered_at, covered_at),
-        lease_ms(MAX_CLAIM_LEASE_MS),
+        run_lease_until(window, covered_at, covered_at),
+        lease_ms(MAX_RUN_LEASE_MS),
     );
 }
 
 /// A held child on a sleeping process whose lease line is `line`.
 async fn held_child_on(
     spawner: &Spawner,
-    line: ClaimLeaseLine,
+    line: RunLeaseLine,
 ) -> (crate::worker::executor::supervisor::SpawnedChild, HeldChild) {
     let (spawned, mut child) = sleeping_child(spawner).await;
-    child.claim_lease_line = line;
+    child.run_lease_line = line;
     (spawned, child)
 }
 
@@ -152,7 +152,7 @@ async fn read_parent_frame(stream: &mut tokio::net::UnixStream) -> ParentFrame {
             .expect("the header arrives");
         let meta_bytes = u32::from_be_bytes(header[0..4].try_into().unwrap()) as usize;
         let body_bytes = u64::from_be_bytes(header[4..12].try_into().unwrap());
-        assert_eq!(body_bytes, 0, "a claim_lease frame has no body");
+        assert_eq!(body_bytes, 0, "a run_lease frame has no body");
         let mut meta = vec![0_u8; meta_bytes];
         stream
             .read_exact(&mut meta)
@@ -186,7 +186,7 @@ async fn a_registry_that_no_watchdog_covers_gives_no_lease() {
             child,
         )
         .unwrap();
-    assert_eq!(held.claim_lease(), ClaimLease::NotEnforced);
+    assert_eq!(held.run_lease(), RunLease::NotEnforced);
     drop(held);
     end_child(spawner, spawned).await;
 }
@@ -200,7 +200,7 @@ async fn the_lease_of_a_run_frame_follows_the_coverage() {
     let live = LiveDispatches::default();
     let started = Instant::now();
     let coverage = SharedCoverage::new(started - Duration::from_secs(5));
-    live.enforce_claim_leases(WINDOW, coverage);
+    live.enforce_run_leases(WINDOW, coverage);
     let held = live
         .hold(
             Uuid::new_v4(),
@@ -209,7 +209,7 @@ async fn the_lease_of_a_run_frame_follows_the_coverage() {
             child,
         )
         .unwrap();
-    let lease = remaining_ms(held.claim_lease());
+    let lease = remaining_ms(held.run_lease());
     let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap();
     assert!(lease <= 20_000, "{lease}");
     assert!(lease >= 20_000 - elapsed - 1, "{lease} after {elapsed} ms");
@@ -252,11 +252,11 @@ async fn the_launch_enforces_the_lease_only_with_stale_running_recovery_on() {
                 child,
             )
             .unwrap();
-        match (held.claim_lease(), enforced) {
-            (ClaimLease::Until { remaining_ms }, true) => {
+        match (held.run_lease(), enforced) {
+            (RunLease::Until { remaining_ms }, true) => {
                 assert!(remaining_ms.get() <= 25_000, "{}", remaining_ms.get());
             }
-            (ClaimLease::NotEnforced, false) => {}
+            (RunLease::NotEnforced, false) => {}
             (lease, _) => panic!("{stale_running:?} gave {lease:?}"),
         }
         drop(held);
@@ -270,7 +270,7 @@ async fn the_launch_enforces_the_lease_only_with_stale_running_recovery_on() {
 }
 
 /// After a confirmed pass, the renewal sends each child that holds a
-/// dispatch one `claim_lease` frame with the lease of the new coverage; a
+/// dispatch one `run_lease` frame with the lease of the new coverage; a
 /// child that holds two dispatches gets one frame. With no confirmed pass,
 /// no frame comes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -278,10 +278,10 @@ async fn a_confirmed_pass_renews_the_lease_of_each_holding_child_once() {
     let spawner = Spawner::start().unwrap();
     let (ours, mut theirs) = tokio::net::UnixStream::pair().unwrap();
     let writer = test_shared_writer(ours);
-    let (spawned, child) = held_child_on(&spawner, ClaimLeaseLine::on(&writer)).await;
+    let (spawned, child) = held_child_on(&spawner, RunLeaseLine::on(&writer)).await;
     let live = LiveDispatches::default();
     let coverage = SharedCoverage::new(Instant::now() - Duration::from_secs(60));
-    live.enforce_claim_leases(WINDOW, coverage.clone());
+    live.enforce_run_leases(WINDOW, coverage.clone());
     let _first = live
         .hold(
             Uuid::new_v4(),
@@ -298,7 +298,7 @@ async fn a_confirmed_pass_renews_the_lease_of_each_holding_child_once() {
             child,
         )
         .unwrap();
-    let renewal = tokio::spawn(renew_claim_leases(
+    let renewal = tokio::spawn(renew_run_leases(
         live.clone(),
         coverage.clone(),
         WINDOW,
@@ -312,8 +312,8 @@ async fn a_confirmed_pass_renews_the_lease_of_each_holding_child_once() {
     let confirmed_at = Instant::now();
     coverage.record_confirmed(PassTimes::from_start(confirmed_at));
     let lease = match read_parent_frame(&mut theirs).await {
-        ParentFrame::ClaimLease(lease) => remaining_ms(lease),
-        other => panic!("expected a claim_lease frame, got {other:?}"),
+        ParentFrame::RunLease(lease) => remaining_ms(lease),
+        other => panic!("expected a run_lease frame, got {other:?}"),
     };
     let elapsed = u64::try_from(confirmed_at.elapsed().as_millis()).unwrap();
     assert!(
@@ -336,10 +336,10 @@ async fn a_stopped_dispatch_keeps_its_child_lease_renewed() {
     let spawner = Spawner::start().unwrap();
     let (ours, mut theirs) = tokio::net::UnixStream::pair().unwrap();
     let writer = test_shared_writer(ours);
-    let (spawned, child) = held_child_on(&spawner, ClaimLeaseLine::on(&writer)).await;
+    let (spawned, child) = held_child_on(&spawner, RunLeaseLine::on(&writer)).await;
     let live = LiveDispatches::default();
     let coverage = SharedCoverage::new(Instant::now());
-    live.enforce_claim_leases(WINDOW, coverage.clone());
+    live.enforce_run_leases(WINDOW, coverage.clone());
     let task_id = Uuid::new_v4();
     let claimed_at = Utc::now();
     let _held = live
@@ -349,7 +349,7 @@ async fn a_stopped_dispatch_keeps_its_child_lease_renewed() {
         live.request_stop(task_id, claimed_at, StopCause::OperatorCancel),
         StopRouting::Routed { .. }
     ));
-    let renewal = tokio::spawn(renew_claim_leases(
+    let renewal = tokio::spawn(renew_run_leases(
         live.clone(),
         coverage.clone(),
         WINDOW,
@@ -359,7 +359,7 @@ async fn a_stopped_dispatch_keeps_its_child_lease_renewed() {
     coverage.record_confirmed(PassTimes::from_start(Instant::now()));
     assert!(matches!(
         read_parent_frame(&mut theirs).await,
-        ParentFrame::ClaimLease(ClaimLease::Until { .. })
+        ParentFrame::RunLease(RunLease::Until { .. })
     ));
 
     renewal.abort();
@@ -372,10 +372,10 @@ async fn a_child_with_no_dispatch_gets_no_renewal() {
     let spawner = Spawner::start().unwrap();
     let (ours, mut theirs) = tokio::net::UnixStream::pair().unwrap();
     let writer = test_shared_writer(ours);
-    let (spawned, child) = held_child_on(&spawner, ClaimLeaseLine::on(&writer)).await;
+    let (spawned, child) = held_child_on(&spawner, RunLeaseLine::on(&writer)).await;
     let live = LiveDispatches::default();
     let coverage = SharedCoverage::new(Instant::now());
-    live.enforce_claim_leases(WINDOW, coverage.clone());
+    live.enforce_run_leases(WINDOW, coverage.clone());
     let held = live
         .hold(
             Uuid::new_v4(),
@@ -385,7 +385,7 @@ async fn a_child_with_no_dispatch_gets_no_renewal() {
         )
         .unwrap();
     drop(held);
-    let renewal = tokio::spawn(renew_claim_leases(
+    let renewal = tokio::spawn(renew_run_leases(
         live.clone(),
         coverage.clone(),
         WINDOW,
@@ -411,12 +411,12 @@ async fn a_child_whose_line_is_held_does_not_hold_back_the_renewal_of_another() 
     let (healthy_ours, mut healthy_theirs) = tokio::net::UnixStream::pair().unwrap();
     let healthy_writer = test_shared_writer(healthy_ours);
     let (stalled_spawned, stalled) =
-        held_child_on(&spawner, ClaimLeaseLine::on(&stalled_writer)).await;
+        held_child_on(&spawner, RunLeaseLine::on(&stalled_writer)).await;
     let (healthy_spawned, healthy) =
-        held_child_on(&spawner, ClaimLeaseLine::on(&healthy_writer)).await;
+        held_child_on(&spawner, RunLeaseLine::on(&healthy_writer)).await;
     let live = LiveDispatches::default();
     let coverage = SharedCoverage::new(Instant::now());
-    live.enforce_claim_leases(WINDOW, coverage.clone());
+    live.enforce_run_leases(WINDOW, coverage.clone());
     let _stalled_held = live
         .hold(
             Uuid::new_v4(),
@@ -435,7 +435,7 @@ async fn a_child_whose_line_is_held_does_not_hold_back_the_renewal_of_another() 
         .unwrap();
     // The slot of the stalled child holds its line: a frame it cannot write.
     let slot_hold = stalled_writer.lock().await;
-    let renewal = tokio::spawn(renew_claim_leases(
+    let renewal = tokio::spawn(renew_run_leases(
         live.clone(),
         coverage.clone(),
         WINDOW,
@@ -445,8 +445,8 @@ async fn a_child_whose_line_is_held_does_not_hold_back_the_renewal_of_another() 
     for pass in 0..PASSES {
         coverage.record_confirmed(PassTimes::from_start(Instant::now()));
         match read_parent_frame(&mut healthy_theirs).await {
-            ParentFrame::ClaimLease(ClaimLease::Until { .. }) => {}
-            other => panic!("pass {pass}: expected a claim_lease frame, got {other:?}"),
+            ParentFrame::RunLease(RunLease::Until { .. }) => {}
+            other => panic!("pass {pass}: expected a run_lease frame, got {other:?}"),
         }
         tokio::time::sleep(PASS_GAP).await;
     }
@@ -458,7 +458,7 @@ async fn a_child_whose_line_is_held_does_not_hold_back_the_renewal_of_another() 
     drop(slot_hold);
     assert!(matches!(
         read_parent_frame(&mut stalled_theirs).await,
-        ParentFrame::ClaimLease(ClaimLease::Until { .. })
+        ParentFrame::RunLease(RunLease::Until { .. })
     ));
     assert!(
         !any_byte_within_pause(&mut stalled_theirs).await,
@@ -501,12 +501,12 @@ async fn fill_socket(writer: &tokio::sync::Mutex<tokio::net::unix::OwnedWriteHal
 async fn a_renewal_behind_a_held_line_gives_the_lease_less_the_wait() {
     let (ours, mut theirs) = tokio::net::UnixStream::pair().unwrap();
     let writer = test_shared_writer(ours);
-    let line = ClaimLeaseLine::on(&writer);
+    let line = RunLeaseLine::on(&writer);
     let covered_at = Instant::now();
     let slot_hold = writer.lock().await;
     let renewal = tokio::spawn(async move {
         line.renew(
-            || claim_lease_until(WINDOW, covered_at, Instant::now()),
+            || run_lease_until(WINDOW, covered_at, Instant::now()),
             FRAME_WRITE_BOUND,
         )
         .await
@@ -520,8 +520,8 @@ async fn a_renewal_behind_a_held_line_gives_the_lease_less_the_wait() {
         .expect("the renewal task does not panic");
     assert_eq!(renewed, LeaseRenewal::Sent);
     let lease = match read_parent_frame(&mut theirs).await {
-        ParentFrame::ClaimLease(lease) => remaining_ms(lease),
-        other => panic!("expected a claim_lease frame, got {other:?}"),
+        ParentFrame::RunLease(lease) => remaining_ms(lease),
+        other => panic!("expected a run_lease frame, got {other:?}"),
     };
     let longest = u64::try_from((WINDOW - LINE_HOLD).as_millis()).unwrap();
     assert!(
@@ -537,14 +537,14 @@ async fn a_renewal_behind_a_held_line_gives_the_lease_less_the_wait() {
 async fn a_renewal_behind_a_line_held_past_the_lease_is_line_busy_and_writes_nothing() {
     let (ours, mut theirs) = tokio::net::UnixStream::pair().unwrap();
     let writer = test_shared_writer(ours);
-    let line = ClaimLeaseLine::on(&writer);
+    let line = RunLeaseLine::on(&writer);
     let covered_at = Instant::now() - (WINDOW - SHORT_LEASE_LEFT);
     let slot_hold = writer.lock().await;
 
     let renewed = tokio::time::timeout(
         RENEWAL_WAIT,
         line.renew(
-            || claim_lease_until(WINDOW, covered_at, Instant::now()),
+            || run_lease_until(WINDOW, covered_at, Instant::now()),
             FRAME_WRITE_BOUND,
         ),
     )
@@ -565,14 +565,14 @@ async fn a_renewal_whose_frame_is_not_written_in_time_kills_the_child() {
     let (ours, _theirs_never_read) = tokio::net::UnixStream::pair().unwrap();
     let writer = test_shared_writer(ours);
     fill_socket(&writer).await;
-    let (mut spawned, child) = held_child_on(&spawner, ClaimLeaseLine::on(&writer)).await;
+    let (mut spawned, child) = held_child_on(&spawner, RunLeaseLine::on(&writer)).await;
     let kill_mark = child.kill_mark.clone();
     let coverage = SharedCoverage::new(Instant::now());
 
     let stalled = child
-        .claim_lease_line
+        .run_lease_line
         .renew(
-            || claim_lease_until(WINDOW, coverage.read().covered_at, Instant::now()),
+            || run_lease_until(WINDOW, coverage.read().covered_at, Instant::now()),
             SHORT_WRITE_BOUND,
         )
         .await;
@@ -660,7 +660,7 @@ async fn a_renewal_on_a_full_socket_outlasts_a_stall_of_the_worker_runtime() {
     ours.set_nonblocking(true).unwrap();
     let filled = fill_std_socket(&mut ours);
     let writer = test_shared_writer(tokio::net::UnixStream::from_std(ours).unwrap());
-    let (spawned, child) = held_child_on(&spawner, ClaimLeaseLine::on(&writer)).await;
+    let (spawned, child) = held_child_on(&spawner, RunLeaseLine::on(&writer)).await;
     let kill_mark = child.kill_mark.clone();
     let live = LiveDispatches::default();
     let _held = live
@@ -712,7 +712,7 @@ async fn a_renewal_on_a_full_socket_outlasts_a_stall_of_the_worker_runtime() {
 
     assert_eq!(exit_after_stall, ExitState::Running);
     assert!(
-        matches!(frame, ParentFrame::ClaimLease(ClaimLease::Until { .. })),
+        matches!(frame, ParentFrame::RunLease(RunLease::Until { .. })),
         "{frame:?}"
     );
 }
@@ -725,13 +725,13 @@ async fn a_renewal_to_a_closed_socket_is_write_failed_and_kills_nothing() {
     let (ours, theirs) = tokio::net::UnixStream::pair().unwrap();
     drop(theirs);
     let writer = test_shared_writer(ours);
-    let (spawned, child) = held_child_on(&spawner, ClaimLeaseLine::on(&writer)).await;
+    let (spawned, child) = held_child_on(&spawner, RunLeaseLine::on(&writer)).await;
     let coverage = SharedCoverage::new(Instant::now());
 
     let renewed = child
-        .claim_lease_line
+        .run_lease_line
         .renew(
-            || claim_lease_until(WINDOW, coverage.read().covered_at, Instant::now()),
+            || run_lease_until(WINDOW, coverage.read().covered_at, Instant::now()),
             FRAME_WRITE_BOUND,
         )
         .await;
@@ -750,12 +750,12 @@ async fn a_renewal_to_a_closed_socket_is_write_failed_and_kills_nothing() {
 async fn a_renewal_after_the_channel_was_disposed_of_finds_the_child_gone() {
     let (ours, _theirs) = tokio::net::UnixStream::pair().unwrap();
     let writer = test_shared_writer(ours);
-    let line = ClaimLeaseLine::on(&writer);
+    let line = RunLeaseLine::on(&writer);
     drop(writer);
     let covered_at = Instant::now();
     assert_eq!(
         line.renew(
-            || claim_lease_until(WINDOW, covered_at, Instant::now()),
+            || run_lease_until(WINDOW, covered_at, Instant::now()),
             FRAME_WRITE_BOUND,
         )
         .await,

@@ -14,8 +14,8 @@ use uuid::Uuid;
 use crate::broker::core_rows::{column, StatementLog};
 use crate::broker::postgres::SendCommand;
 use crate::broker::release_line::{
-    classify_write_failure, ReleaseLine, ReleaseLineMigrationFailed, StoredLine, WriteFailure,
-    RELEASE_LINE,
+    classify_write_failure, PastLine, ReleaseLine, ReleaseLineMigrationFailed, StoredLine,
+    WriteFailure, RELEASE_LINE,
 };
 use crate::broker::{BrokerError, RowDecodeError};
 use crate::db::{
@@ -294,17 +294,17 @@ pub enum ScheduleFireError {
         cause: StatementFailure,
     },
     /// The release line refused the fire: the database moved past this
-    /// build's line (`stored` is the stored line that the read after the
-    /// refusal found). Nothing committed. The schedule stays due: a
+    /// build's line (`past` says how: a newer line, or an advance away from
+    /// this build's line that migrates). Nothing committed. The schedule stays due: a
     /// scheduler of the newer line fires it, and the line watch stops this
     /// worker.
     #[error(
-        "the fire of schedule '{schedule_name}' was refused: the database is at {stored}, past \
-         release line {own_line}; nothing committed: {cause}"
+        "the fire of schedule '{schedule_name}' was refused: the database moved past release \
+         line {own_line}: {past}; nothing committed: {cause}"
     )]
     ReleaseLineAdvanced {
         schedule_name: String,
-        stored: StoredLine,
+        past: PastLine,
         own_line: ReleaseLine,
         cause: StatementFailure,
     },
@@ -343,9 +343,9 @@ impl ScheduleFireError {
     fn of_write_failure(schedule_name: &str, failure: WriteFailure) -> Self {
         let schedule_name = schedule_name.to_owned();
         match failure {
-            WriteFailure::LineAdvanced { stored, cause } => Self::ReleaseLineAdvanced {
+            WriteFailure::LineAdvanced { past, cause } => Self::ReleaseLineAdvanced {
                 schedule_name,
-                stored,
+                past,
                 own_line: RELEASE_LINE,
                 cause,
             },

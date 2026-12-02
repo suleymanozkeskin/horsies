@@ -70,6 +70,18 @@ def parent_stop_cause(cause: Literal['OPERATOR', 'CLAIM_LOST']) -> ParentStopCau
             assert_never(unreachable)
 
 
+def parent_stop_by(cause: ParentStopCause) -> str:
+    """Who stopped a run, as the words of a log line: ``by an operator`` or
+    ``for a lost claim``. Pure."""
+    match cause:
+        case CancelCause.OPERATOR:
+            return 'by an operator'
+        case CancelCause.CLAIM_LOST:
+            return 'for a lost claim'
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 class BodyPhase(Enum):
     """Where one run is, for the delivery of an operator cancel."""
 

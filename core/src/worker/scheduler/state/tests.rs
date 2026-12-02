@@ -376,7 +376,7 @@ async fn a_slot_after_the_database_time_is_a_caller_defect() {
 /// committed: no task, and the row stays due.
 #[tokio::test]
 async fn a_fire_while_the_advance_migrates_is_release_line_advanced_and_writes_nothing() {
-    use crate::broker::release_line::{LineStage, ReleaseLine};
+    use crate::broker::release_line::{PastLine, ReleaseLine};
 
     let pool = crate::test_support::migrated_pool().await;
     let core = crate::broker::pools::core_pool_for_test_url(pool.url());
@@ -401,15 +401,14 @@ async fn a_fire_while_the_advance_migrates_is_release_line_advanced_and_writes_n
 
     let refused = fire_schedule(&core, StatementLog::Off, &fire).await;
 
-    let migrating = StoredLine::Stage(LineStage::Migrating {
-        from: RELEASE_LINE,
-        to: ReleaseLine::from_stored(RELEASE_LINE.as_sql() + 1).expect("the next line"),
-    });
+    let superseded = PastLine::Superseded {
+        to_line: ReleaseLine::from_stored(RELEASE_LINE.as_sql() + 1).expect("the next line"),
+    };
     assert!(
         matches!(
             &refused,
-            Err(ScheduleFireError::ReleaseLineAdvanced { stored, own_line, .. })
-                if *stored == migrating && *own_line == RELEASE_LINE
+            Err(ScheduleFireError::ReleaseLineAdvanced { past, own_line, .. })
+                if *past == superseded && *own_line == RELEASE_LINE
         ),
         "{refused:?}"
     );
@@ -421,7 +420,7 @@ async fn a_fire_while_the_advance_migrates_is_release_line_advanced_and_writes_n
 /// `OutcomeUnknown` (nothing committed).
 #[test]
 fn a_release_line_refusal_of_a_fire_is_its_own_variant() {
-    use crate::broker::release_line::LineStage;
+    use crate::broker::release_line::{LineStage, PastLine};
 
     let cause = || StatementFailure::NotSent {
         statement: "fire_schedule",
@@ -434,7 +433,9 @@ fn a_release_line_refusal_of_a_fire_is_its_own_variant() {
         ScheduleFireError::of_write_failure(
             "nightly",
             WriteFailure::LineAdvanced {
-                stored,
+                past: PastLine::Newer {
+                    stored: LineStage::Settled { line: RELEASE_LINE },
+                },
                 cause: cause(),
             },
         ),

@@ -317,7 +317,7 @@ class TestSeats:
             for frame in _results(writer)
         )
 
-    def test_a_run_counts_for_the_claim_lease_until_its_end_is_queued(self) -> None:
+    def test_a_run_counts_for_the_run_lease_until_its_end_is_queued(self) -> None:
         """The run counts from the take of its frame until its end is
         queued: an idle child holds no run, so the lease does not apply to
         it."""

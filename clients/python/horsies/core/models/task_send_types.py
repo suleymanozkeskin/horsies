@@ -25,9 +25,10 @@ from horsies._catalog.task_send_errors import (
     TaskSendPayload as TaskSendPayload,
     TaskSendPayloadMismatch as TaskSendPayloadMismatch,
     TaskSendPayloadTooLarge as TaskSendPayloadTooLarge,
-    TaskSendReleaseLineAdvanced as TaskSendReleaseLineAdvanced,
     TaskSendReleaseLineMigrationFailed as TaskSendReleaseLineMigrationFailed,
+    TaskSendReleaseLineNewer as TaskSendReleaseLineNewer,
     TaskSendReleaseLineNotYetAdvanced as TaskSendReleaseLineNotYetAdvanced,
+    TaskSendReleaseLineSuperseded as TaskSendReleaseLineSuperseded,
     TaskSendSuppressed as TaskSendSuppressed,
     TaskSendValidationFailed as TaskSendValidationFailed,
 )
@@ -44,7 +45,8 @@ type TaskSendResendable = (
 """The variants that the resend methods accept. Each carries its task id and payload.
 ``TaskSendReleaseLineNotYetAdvanced`` is sent again after the advance to this
 build's release line settles. ``TaskSendIdempotencyKeyConflict``,
-``TaskSendReleaseLineAdvanced`` and ``TaskSendReleaseLineMigrationFailed`` are
-not among them: a repeat of the same send does not complete any of them."""
+``TaskSendReleaseLineNewer``, ``TaskSendReleaseLineSuperseded`` and
+``TaskSendReleaseLineMigrationFailed`` are not among them: a repeat of the same
+send does not complete any of them."""
 
 type TaskSendResult[T] = Result[T, TaskSendError]

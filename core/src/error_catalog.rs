@@ -700,7 +700,8 @@ pub const ERROR_UNIONS: &[ErrorUnion] = &[
             "DatabaseIdempotencyKeyConflict",
             "DatabaseInvalidTaskOptions",
             "DatabaseInvalidInput",
-            "DatabaseReleaseLineAdvanced",
+            "DatabaseReleaseLineNewer",
+            "DatabaseReleaseLineSuperseded",
             "DatabaseReleaseLineNotYetAdvanced",
             "DatabaseReleaseLineMigrationFailed",
         ],
@@ -995,7 +996,8 @@ mod tests {
                 "TaskSendPayloadMismatch",
                 "TaskSendPayloadTooLarge",
                 "TaskSendIdempotencyKeyConflict",
-                "TaskSendReleaseLineAdvanced",
+                "TaskSendReleaseLineNewer",
+                "TaskSendReleaseLineSuperseded",
                 "TaskSendReleaseLineNotYetAdvanced",
                 "TaskSendReleaseLineMigrationFailed",
             ]
@@ -1783,11 +1785,6 @@ mod tests {
             DatabaseOperationError::WaitInsideTask {
                 message: "wait inside a task".to_owned(),
             },
-            DatabaseOperationError::ReleaseLineAdvanced {
-                message: "the database admits a newer line".to_owned(),
-                stored: newer_stored_line(),
-                own_line: crate::RELEASE_LINE,
-            },
             DatabaseOperationError::ReleaseLineNotYetAdvanced {
                 message: "the database does not admit this line yet".to_owned(),
                 stored: crate::broker::release_line::StoredLine::NoSchema,
@@ -2349,12 +2346,22 @@ mod tests {
                 message: "the key is held".to_owned(),
                 owner_task_id: TASK,
             },
-            TaskSendError::ReleaseLineAdvanced {
+            TaskSendError::ReleaseLineNewer {
                 task_id: TASK,
                 payload: payload(),
                 message: "the database admits a newer line".to_owned(),
                 stored: newer_stored_line(),
                 own_line: crate::RELEASE_LINE,
+            },
+            TaskSendError::ReleaseLineSuperseded {
+                task_id: TASK,
+                payload: payload(),
+                message: "an advance away from this line runs".to_owned(),
+                own_line: crate::RELEASE_LINE,
+                to_line: crate::broker::release_line::ReleaseLine::from_stored(
+                    crate::RELEASE_LINE.as_sql() + 1,
+                )
+                .expect("the next line is a release line"),
             },
             TaskSendError::ReleaseLineNotYetAdvanced {
                 task_id: TASK,
@@ -2409,12 +2416,22 @@ mod tests {
                 workflow_name: name(),
                 workflow_id: WORKFLOW,
             },
-            WorkflowStartError::ReleaseLineAdvanced {
+            WorkflowStartError::ReleaseLineNewer {
                 message: "the database admits a newer line".to_owned(),
                 workflow_name: name(),
                 workflow_id: WORKFLOW,
                 stored: newer_stored_line(),
                 own_line: crate::RELEASE_LINE,
+            },
+            WorkflowStartError::ReleaseLineSuperseded {
+                message: "an advance away from this line runs".to_owned(),
+                workflow_name: name(),
+                workflow_id: WORKFLOW,
+                own_line: crate::RELEASE_LINE,
+                to_line: crate::broker::release_line::ReleaseLine::from_stored(
+                    crate::RELEASE_LINE.as_sql() + 1,
+                )
+                .expect("the next line is a release line"),
             },
             WorkflowStartError::ReleaseLineNotYetAdvanced {
                 message: "the database does not admit this line yet".to_owned(),
@@ -2506,6 +2523,6 @@ mod tests {
                 checked += 1;
             }
         }
-        assert_eq!(checked, 34);
+        assert_eq!(checked, 35);
     }
 }

@@ -81,9 +81,15 @@ export type RerunInErrorDetail =
   | { readonly kind: "appDatabaseNotDeclared"; readonly database: string; readonly declared: string[] }
   | { readonly kind: "handleConnectFailed"; readonly cause: CauseRecord }
   | {
-      readonly kind: "releaseLineAdvanced";
+      readonly kind: "releaseLineNewer";
       readonly stored: ReleaseLineStageRecord;
       readonly ownLine: number;
+      readonly seen: LineAdvanceSeenRecord;
+    }
+  | {
+      readonly kind: "releaseLineSuperseded";
+      readonly ownLine: number;
+      readonly toLine: number;
       readonly seen: LineAdvanceSeenRecord;
     }
   | { readonly kind: "releaseLineNotYetAdvanced"; readonly stored: ReleaseLineStageRecord; readonly ownLine: number }

@@ -283,10 +283,10 @@ async fn dispatch_frames(
                 ParentFrame::Init(_)
                 | ParentFrame::Run { .. }
                 | ParentFrame::SharedRun { .. }
-                | ParentFrame::ClaimLease(_),
+                | ParentFrame::RunLease(_),
             ) => {
                 tracing::error!(
-                    "the handler child got an init, a run or a claim lease frame, which it does \
+                    "the handler child got an init, a run or a run lease frame, which it does \
                      not take; it exits",
                 );
                 return ServeEnd::BadParentFrame;

@@ -83,13 +83,13 @@ L4_FAIL_CLOSED_DOC_REF: Final = (
     'website/src/content/docs/workers/worker-architecture.md#what-it-handles'
 )
 L5_DOC_LIMIT_REF: Final = (
-    'website/src/content/docs/workers/heartbeats-recovery.md#the-claim-lease-of-a-child'
+    'website/src/content/docs/workers/heartbeats-recovery.md#the-run-lease-of-a-child'
 )
 
 FAIL_CLOSED_EXIT_CODES: Final[frozenset[int]] = frozenset({1, 77, 79})
 L17_ALLOWED_EXIT_CODES: Final[frozenset[int]] = frozenset({1, 77})
 LIVENESS_LOCK_LOST_EXIT_CODE: Final = 79
-CLAIM_LEASE_ENDED_EXIT_CODE: Final = 83
+RUN_LEASE_ENDED_EXIT_CODE: Final = 83
 SIGKILL_EXIT_CODE: Final = 137
 
 
@@ -777,7 +777,7 @@ def decide_l04_verdict(obs: L4Observation) -> VerdictDecision:
 
 
 class L5LeasePhase(str, Enum):
-    """Which child claim-lease phase L5 exercises (``UNSPECIFIED`` for legacy callers)."""
+    """Which child run-lease phase L5 exercises (``UNSPECIFIED`` for legacy callers)."""
 
     UNSPECIFIED = 'UNSPECIFIED'
     AFTER_BEATS = 'AFTER_BEATS'
@@ -978,7 +978,7 @@ def _l5_subcase_check(
             return False, False
         if sub.child_exit_term_signal is not None:
             return False, False
-        if sub.child_exit_code is not None and sub.child_exit_code != CLAIM_LEASE_ENDED_EXIT_CODE:
+        if sub.child_exit_code is not None and sub.child_exit_code != RUN_LEASE_ENDED_EXIT_CODE:
             return False, False
         if sub.child_exit_elapsed_s is None or not (lower <= sub.child_exit_elapsed_s <= upper):
             return False, False
@@ -1043,13 +1043,13 @@ def _l5_subcase_check(
 
 
 def decide_l05_verdict(obs: L5Observation) -> VerdictDecision:
-    """Decide L5 verdict across execution modes, claim-lease phase, and post-SIGCONT exit. Pure.
+    """Decide L5 verdict across execution modes, run-lease phase, and post-SIGCONT exit. Pure.
 
     All ``INCONCLUSIVE`` harness-proof checks across every subcase execute strictly
     before any ``RED`` decision. Under ``AFTER_BEATS`` / ``BEFORE_FIRST_BEAT``:
     - Closed ``ChildProcState`` distinguishes ``GONE`` from ``PROBE_FAILED`` / ``NOT_SAMPLED``.
     - Child lease exit must fall inside ``[lease_exit_lower_bound_s, lease_exit_upper_bound_s]``,
-      carry exit code ``83`` (``CLAIM_LEASE_ENDED_EXIT_CODE``) whenever readable from zombie
+      carry exit code ``83`` (``RUN_LEASE_ENDED_EXIT_CODE``) whenever readable from zombie
       ``/proc/<pid>/stat``, and precede attempt 2's PostgreSQL ``started_at`` by at least
       ``stop_before_attempt2_margin_s`` on PostgreSQL's single clock.
     - Post-``SIGCONT`` worker parent must exit strictly with ``79`` (not running,

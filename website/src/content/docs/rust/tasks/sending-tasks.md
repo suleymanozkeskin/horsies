@@ -130,7 +130,8 @@ The meaning of the key horizon and of retention is on [The Key Horizon](/horsies
 | `PayloadMismatch` | `PAYLOAD_MISMATCH` | `task_id`, `payload`, `message` | Refused |
 | `PayloadTooLarge` | `PAYLOAD_TOO_LARGE` | `message`, `size_bytes`, `limit_bytes` | Refused |
 | `IdempotencyKeyConflict` | `IDEMPOTENCY_KEY_CONFLICT` | `task_id`, `payload`, `message`, `owner_task_id` | Refused |
-| `ReleaseLineAdvanced` | `RELEASE_LINE_ADVANCED` | `task_id`, `payload`, `message`, `stored`, `own_line` | Refused |
+| `ReleaseLineNewer` | `RELEASE_LINE_NEWER` | `task_id`, `payload`, `message`, `stored`, `own_line` | Refused |
+| `ReleaseLineSuperseded` | `RELEASE_LINE_SUPERSEDED` | `task_id`, `payload`, `message`, `own_line`, `to_line` | Refused |
 | `ReleaseLineNotYetAdvanced` | `RELEASE_LINE_NOT_YET_ADVANCED` | `task_id`, `payload`, `message`, `stored`, `own_line` | Accepted |
 | `ReleaseLineMigrationFailed` | `RELEASE_LINE_MIGRATION_FAILED` | `task_id`, `payload`, `message`, `from_line`, `to_line`, `own_line`, `version`, `sqlstate`, `failure`, `failed_at` | Refused |
 

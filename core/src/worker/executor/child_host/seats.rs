@@ -256,7 +256,7 @@ pub(super) async fn serve_isolated(
                 }
                 | ParentFrame::Init(_)
                 | ParentFrame::SharedRun { .. }
-                | ParentFrame::ClaimLease(_)
+                | ParentFrame::RunLease(_)
                 | ParentFrame::Events(_),
             ) => return TaskServeEnd::BadParentFrame,
         }
@@ -307,7 +307,7 @@ async fn serve_isolated_run(
 ) -> AfterIsolatedRun {
     let task_id = run.task_id;
     let scope = RunScope::new(run.task_attempt());
-    // The run counts for the claim lease until it returned.
+    // The run counts for the run lease until it returned.
     let _held = context.held_runs.hold_one();
     let ran = run_isolated(context, run, &scope);
     tokio::pin!(ran);
@@ -943,7 +943,7 @@ pub(super) async fn serve_shared_async(
     frames: &mut mpsc::Receiver<ParentFrame>,
     seats: usize,
 ) -> TaskServeEnd {
-    // The seats in use are the runs that the claim lease watch reads.
+    // The seats in use are the runs that the run lease watch reads.
     let in_flight = context.held_runs.counter();
     let cancels: InFlightRuns<RunCancelSignal> = InFlightRuns::new();
     let core_stop = CoreStopWatch::new();
@@ -977,7 +977,7 @@ pub(super) async fn serve_shared_async(
                 }
                 | ParentFrame::Init(_)
                 | ParentFrame::Run { .. }
-                | ParentFrame::ClaimLease(_)
+                | ParentFrame::RunLease(_)
                 | ParentFrame::Events(_),
             ) => return TaskServeEnd::BadParentFrame,
         };
@@ -1543,7 +1543,7 @@ pub(super) async fn serve_shared_thread(
     frames: &mut mpsc::Receiver<ParentFrame>,
     seats: usize,
 ) -> TaskServeEnd {
-    // The seats in use are the runs that the claim lease watch reads.
+    // The seats in use are the runs that the run lease watch reads.
     let in_flight = context.held_runs.counter();
     let cancels: InFlightRuns<ThreadSeatCancel> = InFlightRuns::new();
     let runtime = tokio::runtime::Handle::current();
@@ -1572,7 +1572,7 @@ pub(super) async fn serve_shared_thread(
                 }
                 | ParentFrame::Init(_)
                 | ParentFrame::Run { .. }
-                | ParentFrame::ClaimLease(_)
+                | ParentFrame::RunLease(_)
                 | ParentFrame::Events(_),
             ) => return TaskServeEnd::BadParentFrame,
         };

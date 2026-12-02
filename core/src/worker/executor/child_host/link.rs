@@ -2,7 +2,7 @@
 //! that owns them, and the writer thread that sends every child frame in
 //! order.
 //!
-//! The control thread of a task child also records each claim lease when
+//! The control thread of a task child also records each run lease when
 //! it reads its frame ([`LeaseIntake`]): the receipt is the start of the
 //! lease, whatever the serve loop does.
 //!
@@ -19,11 +19,11 @@ use std::time::Instant;
 
 use tokio::sync::{mpsc, oneshot};
 
-use super::claim_lease::ClaimLeaseClock;
+use super::run_lease::RunLeaseClock;
 use crate::process_exit::ProcessExit;
 use crate::worker::executor::protocol::{
-    decode_parent_frame, encode_child_frame, ChildFrame, ClaimLease, FrameOverBound, FrameReader,
-    ParentFrame, RawFrame, BAD_PARENT_FRAME_EXIT_CODE, PARENT_GONE_EXIT_CODE,
+    decode_parent_frame, encode_child_frame, ChildFrame, FrameOverBound, FrameReader, ParentFrame,
+    RawFrame, RunLease, BAD_PARENT_FRAME_EXIT_CODE, PARENT_GONE_EXIT_CODE,
 };
 
 const CONTROL_THREAD_NAME: &str = "horsies-child-control";
@@ -76,34 +76,34 @@ pub(super) fn write_frame(mut socket: &UnixStream, frame: &ChildFrame) -> io::Re
     }
 }
 
-/// What the control thread does with the claim lease of a frame.
+/// What the control thread does with the run lease of a frame.
 #[derive(Clone)]
 pub(super) enum LeaseIntake {
     /// A task child: the lease of each run frame is recorded in the clock
-    /// before the run is handed on; a `claim_lease` frame is recorded and
+    /// before the run is handed on; a `run_lease` frame is recorded and
     /// not handed on.
-    Record(ClaimLeaseClock),
+    Record(RunLeaseClock),
     /// The handler child: it holds no run, so every frame is handed on and
     /// its serve loop refuses a lease frame.
     HandOnAll,
 }
 
-/// The claim lease that a parent frame carries.
+/// The run lease that a parent frame carries.
 pub(super) enum FrameLease {
     /// The first lease of a run, in its run frame.
-    OfRun(ClaimLease),
-    /// A `claim_lease` frame: the renewed lease.
-    Renewal(ClaimLease),
+    OfRun(RunLease),
+    /// A `run_lease` frame: the renewed lease.
+    Renewal(RunLease),
     NoLease,
 }
 
-/// The claim lease of `frame`. Pure.
+/// The run lease of `frame`. Pure.
 pub(super) fn frame_lease(frame: &ParentFrame) -> FrameLease {
     match frame {
-        ParentFrame::Run { claim_lease, .. } | ParentFrame::SharedRun { claim_lease, .. } => {
-            FrameLease::OfRun(*claim_lease)
+        ParentFrame::Run { run_lease, .. } | ParentFrame::SharedRun { run_lease, .. } => {
+            FrameLease::OfRun(*run_lease)
         }
-        ParentFrame::ClaimLease(lease) => FrameLease::Renewal(*lease),
+        ParentFrame::RunLease(lease) => FrameLease::Renewal(*lease),
         ParentFrame::Init(_)
         | ParentFrame::CancelRun { .. }
         | ParentFrame::Events(_)
@@ -119,7 +119,7 @@ enum AfterLease {
     Recorded,
 }
 
-/// Record the claim lease of `frame`, received at `received_at`, per
+/// Record the run lease of `frame`, received at `received_at`, per
 /// `intake`, and say whether the serve loop gets the frame.
 fn take_lease(intake: &LeaseIntake, frame: ParentFrame, received_at: Instant) -> AfterLease {
     match (intake, frame_lease(&frame)) {
@@ -138,7 +138,7 @@ fn take_lease(intake: &LeaseIntake, frame: ParentFrame, received_at: Instant) ->
 }
 
 /// Start the control thread: it reads the parent's frames, takes their
-/// claim leases per `lease`, and hands each other frame to the serve loop,
+/// run leases per `lease`, and hands each other frame to the serve loop,
 /// at most `bound` ahead. At EOF or a failed read it ends the process
 /// through `exit` with the parent-gone code; at a bad frame with the
 /// bad-frame code.

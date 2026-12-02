@@ -12,7 +12,8 @@
 //!   the class rule).
 //! - A write that the fence refused reads the stored line once, before the
 //!   deadline of the write ([`classify_producer_failure`]): `HR001` becomes
-//!   [`BrokerError::ReleaseLineAdvanced`] and `55H02`
+//!   [`BrokerError::ReleaseLineAdvanced`] (the database is at a newer line, or
+//!   an advance away from this build's line migrates: [`PastLine`]) and `55H02`
 //!   [`BrokerError::ReleaseLineNotYetAdvanced`], each with the stored line
 //!   that the read found. A `55H02` whose stored line migrates reads the
 //!   failure record of the line once more: a recorded failure becomes
@@ -51,8 +52,8 @@ use upgrade::MigrationFailureRecord;
 
 pub(crate) use boot::{
     check_line_at_first_operation, line_verdict_under_install_lock, read_line_in, read_line_on,
-    LineAdmission, LineCheckMode, LineReadError, LineReading, LineRole, LockedLineReadError,
-    LockedLineVerdict,
+    refused_with_record_on_pool, LineAdmission, LineCheckError, LineCheckMode, LineReadError,
+    LineReading, LineRole, LockedLineReadError, LockedLineVerdict,
 };
 // The holder of a stored reading, for the tests of the readers of the line:
 // the monitoring app and the schema install.
@@ -234,12 +235,37 @@ impl fmt::Display for LineStage {
     }
 }
 
+/// How the stored line moved past this build's line: the two causes of a
+/// write that the write fence refuses as older (`HR001`), each with the
+/// facts of its refusal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PastLine {
+    /// The database is at a line above this build's (`RELEASE_LINE_NEWER`):
+    /// `stored` is the stage that the read found.
+    Newer { stored: LineStage },
+    /// An advance away from this build's line migrates
+    /// (`RELEASE_LINE_SUPERSEDED`): `to_line` is the target of the advance.
+    Superseded { to_line: ReleaseLine },
+}
+
+impl fmt::Display for PastLine {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Newer { stored } => write!(formatter, "it is at {stored}"),
+            Self::Superseded { to_line } => {
+                write!(formatter, "an advance to release line {to_line} migrates")
+            }
+        }
+    }
+}
+
 /// What a missing producer function means for this build.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MissingFunctionVerdict {
-    /// The database moved past `own`: `stored` is the line it settled, or
-    /// the line it migrates to when it migrates from `own`.
-    LineAdvanced { stored: ReleaseLine },
+    /// The database moved past `own`: [`PastLine::Newer`] with the stored
+    /// stage when it settled a line above `own`, [`PastLine::Superseded`]
+    /// with the target when it migrates from `own`.
+    LineAdvanced { past: PastLine },
     /// The database did not move past `own`: the missing function has
     /// another cause, and the failure stays as it was.
     NotAdvanced,
@@ -249,9 +275,9 @@ pub(crate) enum MissingFunctionVerdict {
 /// function, from the stored stage. Pure.
 ///
 /// - A settled line above `own` (in any state): the line advanced past
-///   `own`; `stored` is the settled line.
-/// - `MIGRATING` from `own`: the advance away from `own` runs; `stored` is
-///   its target.
+///   `own`; the past is [`PastLine::Newer`] with `stage`.
+/// - `MIGRATING` from `own`: the advance away from `own` runs; the past is
+///   [`PastLine::Superseded`] with its target.
 /// - Every other stage (settled at or below `own`, a request from `own`,
 ///   an advance from a line below `own`): not advanced.
 pub(crate) fn missing_function_verdict(
@@ -265,11 +291,13 @@ pub(crate) fn missing_function_verdict(
         | LineStage::Migrating { from: settled, .. }
             if settled > own =>
         {
-            MissingFunctionVerdict::LineAdvanced { stored: settled }
+            MissingFunctionVerdict::LineAdvanced {
+                past: PastLine::Newer { stored: stage },
+            }
         }
-        LineStage::Migrating { from, to } if from == own => {
-            MissingFunctionVerdict::LineAdvanced { stored: to }
-        }
+        LineStage::Migrating { from, to } if from == own => MissingFunctionVerdict::LineAdvanced {
+            past: PastLine::Superseded { to_line: to },
+        },
         LineStage::Settled { .. }
         | LineStage::AdvanceRequested { .. }
         | LineStage::Migrating { .. } => MissingFunctionVerdict::NotAdvanced,
@@ -343,7 +371,7 @@ pub(crate) fn fence_failure_of(failure: &StatementFailure) -> FenceFailure {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FenceVerdict {
     /// The database moved past `own` ([`missing_function_verdict`]).
-    LineAdvanced,
+    LineAdvanced { past: PastLine },
     /// The database does not admit `own` yet.
     LineNotYetAdvanced,
     /// The stage read after an `HR001` does not show a line past `own` (the
@@ -365,7 +393,7 @@ pub(crate) fn fence_verdict(
 ) -> FenceVerdict {
     match refused {
         FenceRefusal::LineAdvanced => match missing_function_verdict(stage, own) {
-            MissingFunctionVerdict::LineAdvanced { .. } => FenceVerdict::LineAdvanced,
+            MissingFunctionVerdict::LineAdvanced { past } => FenceVerdict::LineAdvanced { past },
             MissingFunctionVerdict::NotAdvanced => FenceVerdict::StageDisagrees,
         },
         FenceRefusal::LineNotYetAdvanced => FenceVerdict::LineNotYetAdvanced,
@@ -456,12 +484,10 @@ pub(crate) enum ProducerFailure {
     /// The failure stays as the statement layer reported it.
     Statement(StatementFailure),
     /// The write met a missing function or table, and the database moved
-    /// past this build's line: `stored` is the line of
-    /// [`MissingFunctionVerdict::LineAdvanced`], and `stage` the stage that
-    /// the read found.
+    /// past this build's line: `past` is that of
+    /// [`MissingFunctionVerdict::LineAdvanced`].
     LineAdvanced {
-        stored: ReleaseLine,
-        stage: LineStage,
+        past: PastLine,
         cause: StatementFailure,
     },
 }
@@ -491,9 +517,8 @@ pub(crate) async fn classify_missing_function(
     }
     match read_line_stage(pool, deadline).await {
         Ok(stage) => match missing_function_verdict(stage, RELEASE_LINE) {
-            MissingFunctionVerdict::LineAdvanced { stored } => ProducerFailure::LineAdvanced {
-                stored,
-                stage,
+            MissingFunctionVerdict::LineAdvanced { past } => ProducerFailure::LineAdvanced {
+                past,
                 cause: failure,
             },
             MissingFunctionVerdict::NotAdvanced => ProducerFailure::Statement(failure),
@@ -515,10 +540,10 @@ pub(crate) async fn classify_missing_function(
 pub(crate) enum WriteFailure {
     /// The failure stays as the statement layer reported it.
     Statement(StatementFailure),
-    /// The database moved past this build's line; `stored` is the stage
-    /// that the read found.
+    /// The database moved past this build's line; `past` says how, from the
+    /// stage that the read found.
     LineAdvanced {
-        stored: StoredLine,
+        past: PastLine,
         cause: StatementFailure,
     },
     /// The database does not admit this build's line yet; `stored` is the
@@ -561,10 +586,9 @@ pub(crate) async fn classify_write_failure(
         }
         FenceFailure::NotFence => match classify_missing_function(pool, failure, deadline).await {
             ProducerFailure::Statement(failure) => WriteFailure::Statement(failure),
-            ProducerFailure::LineAdvanced { stage, cause, .. } => WriteFailure::LineAdvanced {
-                stored: StoredLine::Stage(stage),
-                cause,
-            },
+            ProducerFailure::LineAdvanced { past, cause } => {
+                WriteFailure::LineAdvanced { past, cause }
+            }
         },
     }
 }
@@ -580,8 +604,8 @@ pub(crate) async fn classify_producer_failure(
 ) -> BrokerError {
     match classify_write_failure(pool, failure, deadline).await {
         WriteFailure::Statement(failure) => BrokerError::Statement(failure),
-        WriteFailure::LineAdvanced { stored, cause } => BrokerError::ReleaseLineAdvanced {
-            stored,
+        WriteFailure::LineAdvanced { past, cause } => BrokerError::ReleaseLineAdvanced {
+            past,
             own_line: RELEASE_LINE,
             cause: Box::new(cause),
         },
@@ -621,8 +645,8 @@ async fn classify_fence_refusal(
         }
     };
     match fence_verdict(refused, stage, RELEASE_LINE) {
-        FenceVerdict::LineAdvanced => WriteFailure::LineAdvanced {
-            stored: StoredLine::Stage(stage),
+        FenceVerdict::LineAdvanced { past } => WriteFailure::LineAdvanced {
+            past,
             cause: failure,
         },
         FenceVerdict::LineNotYetAdvanced => {
@@ -645,12 +669,14 @@ async fn classify_fence_refusal(
 /// build that failed with `failure`, whose read found `stage`, on `pool`
 /// before `deadline`:
 ///
-/// - `MIGRATING` from `from` to `to`: one read of the failure record of the
-///   line ([`read_failure_record`]); a recorded failure is
+/// - `MIGRATING` from `from` to `to`, with `from` below this build's line:
+///   one read of the failure record of the line ([`read_failure_record`]); a
+///   recorded failure is
 ///   [`WriteFailure::LineMigrationFailed`] (logged with the refused
 ///   statement); no record, or a read that fails (logged), is
 ///   [`WriteFailure::LineNotYetAdvanced`].
-/// - Any other stage: [`WriteFailure::LineNotYetAdvanced`], with no read.
+/// - Any other stage, `MIGRATING` from this build's line or above included:
+///   [`WriteFailure::LineNotYetAdvanced`], with no read.
 async fn with_failure_record(
     pool: &CorePool,
     stage: LineStage,
@@ -662,8 +688,11 @@ async fn with_failure_record(
         cause,
     };
     let (from, to) = match stage {
-        LineStage::Migrating { from, to } => (from, to),
-        LineStage::NotSettled | LineStage::Settled { .. } | LineStage::AdvanceRequested { .. } => {
+        LineStage::Migrating { from, to } if from < RELEASE_LINE => (from, to),
+        LineStage::Migrating { .. }
+        | LineStage::NotSettled
+        | LineStage::Settled { .. }
+        | LineStage::AdvanceRequested { .. } => {
             return not_yet(failure);
         }
     };
@@ -704,10 +733,11 @@ async fn with_failure_record(
 /// this build's line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum RefusedWriteLine {
-    /// The database moved past `own_line` (`RELEASE_LINE_ADVANCED`): never
-    /// retryable for this build.
+    /// The database moved past `own_line` (`RELEASE_LINE_NEWER` or
+    /// `RELEASE_LINE_SUPERSEDED`, by `past`): never retryable for this
+    /// build.
     Advanced {
-        stored: StoredLine,
+        past: PastLine,
         own_line: ReleaseLine,
     },
     /// The database does not admit `own_line` yet
@@ -745,10 +775,8 @@ pub(crate) enum WriteLineRefusal {
 /// - Every other error: not a line refusal.
 pub(crate) fn write_line_refusal(error: &BrokerError) -> WriteLineRefusal {
     let refused = match error {
-        BrokerError::ReleaseLineAdvanced {
-            stored, own_line, ..
-        } => RefusedWriteLine::Advanced {
-            stored: *stored,
+        BrokerError::ReleaseLineAdvanced { past, own_line, .. } => RefusedWriteLine::Advanced {
+            past: *past,
             own_line: *own_line,
         },
         BrokerError::ReleaseLineNotYetAdvanced {
@@ -798,19 +826,16 @@ pub(crate) fn write_line_refusal(error: &BrokerError) -> WriteLineRefusal {
 /// A producer's check refuses `Superseded` only while the advance from its
 /// line migrates (`MIGRATING`): during `ADVANCE_REQUESTED` it admits
 /// producers, and a worker whose check refuses ends its start before any
-/// write. So the stored stage of that refusal is `Migrating { from: own,
-/// to }`.
+/// write. So the past of that refusal is [`PastLine::Superseded`] with the
+/// target of the advance.
 pub(crate) fn refused_write_line(refusal: &ReleaseLineRefusal) -> RefusedWriteLine {
     match refusal {
         ReleaseLineRefusal::Newer { stored, own_line } => RefusedWriteLine::Advanced {
-            stored: StoredLine::Stage(*stored),
+            past: PastLine::Newer { stored: *stored },
             own_line: *own_line,
         },
         ReleaseLineRefusal::Superseded { own_line, to } => RefusedWriteLine::Advanced {
-            stored: StoredLine::Stage(LineStage::Migrating {
-                from: *own_line,
-                to: *to,
-            }),
+            past: PastLine::Superseded { to_line: *to },
             own_line: *own_line,
         },
         ReleaseLineRefusal::NotYetAdvanced { stored, own_line } => {
