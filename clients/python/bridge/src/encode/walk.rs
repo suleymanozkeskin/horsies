@@ -53,14 +53,13 @@ pub(super) enum Segment {
     Field(String),
     /// A position of a list or a tuple.
     Index(usize),
-    /// A key of a dict: its first `MAX_SEGMENT_CHARS` characters, with
-    /// `CUT_MARKER` when it is longer.
+    /// A key of a dict: its first `MAX_SEGMENT_CHARS + 1` characters.
     Key(String),
 }
 
 /// The characters of one step of a position (a dict key or a field name)
-/// that the text of the position keeps. A longer step is cut and ends with
-/// `CUT_MARKER`.
+/// that the text of the position keeps, counted after the escapes of
+/// `escaped_character`. A longer step is cut and ends with `CUT_MARKER`.
 const MAX_SEGMENT_CHARS: usize = 40;
 
 /// The characters of the whole text of a position. A longer path drops its
@@ -111,17 +110,45 @@ impl Segment {
         match self {
             Self::Field(name) => format!(".{}", cut_to_segment(name)),
             Self::Index(index) => format!("[{index}]"),
-            Self::Key(key) => format!("['{key}']"),
+            Self::Key(key) => format!("['{}']", cut_to_segment(key)),
         }
     }
 }
 
-/// `text` cut to `MAX_SEGMENT_CHARS` characters, with `CUT_MARKER` when it
-/// was longer.
+/// `text` as a step of a position: control characters, `"`, `\` and `'`
+/// are written as JSON string escapes, and the result has at most
+/// `MAX_SEGMENT_CHARS` characters, counted after the escapes. A text that
+/// does not fit is cut at a whole character or escape and ends with
+/// `CUT_MARKER`.
 fn cut_to_segment(text: &str) -> String {
-    match text.char_indices().nth(MAX_SEGMENT_CHARS) {
-        Some((end, _)) => format!("{}{CUT_MARKER}", &text[..end]),
-        None => text.to_owned(),
+    let mut shown = String::new();
+    let mut shown_chars = 0;
+    for character in text.chars() {
+        let piece = escaped_character(character);
+        let piece_chars = piece.chars().count();
+        if shown_chars + piece_chars > MAX_SEGMENT_CHARS {
+            shown.push_str(CUT_MARKER);
+            return shown;
+        }
+        shown.push_str(&piece);
+        shown_chars += piece_chars;
+    }
+    shown
+}
+
+/// One character as it reads in a step of a position.
+fn escaped_character(character: char) -> String {
+    match character {
+        '"' => String::from("\\\""),
+        '\\' => String::from("\\\\"),
+        '\'' => String::from("\\u0027"),
+        '\n' => String::from("\\n"),
+        '\r' => String::from("\\r"),
+        '\t' => String::from("\\t"),
+        '\u{8}' => String::from("\\b"),
+        '\u{c}' => String::from("\\f"),
+        control if control.is_control() => format!("\\u{:04x}", u32::from(control)),
+        plain => String::from(plain),
     }
 }
 
@@ -300,12 +327,11 @@ pub(super) fn str_keyed_entries<'py>(
     Some(entries)
 }
 
-/// The first characters of a dict key, for a position, and `CUT_MARKER` when
-/// the key is longer. Only the head is converted, so a long key is not
-/// copied whole.
+/// The first `MAX_SEGMENT_CHARS + 1` characters of a dict key, for a
+/// position (one more than a step shows, so a longer key is known to be cut).
+/// Only the head is converted, so a long key is not copied whole.
 fn key_label(key: &Bound<'_, PyString>) -> String {
-    let key_length = key.len().unwrap_or(0);
-    let length = key_length.min(MAX_SEGMENT_CHARS);
+    let length = key.len().unwrap_or(0).min(MAX_SEGMENT_CHARS + 1);
     let Ok(count) = ssize(length) else {
         return String::new();
     };
@@ -315,13 +341,7 @@ fn key_label(key: &Bound<'_, PyString>) -> String {
     // SAFETY: `raw` is a new reference or null, as above.
     match unsafe { Bound::from_owned_ptr_or_err(key.py(), raw) } {
         Ok(head) => match head.cast_into::<PyString>() {
-            Ok(head) => {
-                let mut label = head.to_string_lossy().into_owned();
-                if key_length > MAX_SEGMENT_CHARS {
-                    label.push_str(CUT_MARKER);
-                }
-                label
-            }
+            Ok(head) => head.to_string_lossy().into_owned(),
             Err(_) => String::new(),
         },
         Err(_) => String::new(),
@@ -777,9 +797,10 @@ impl<'a, 'py> Walker<'a, 'py> {
         Ok(self.out.push_byte(b'}')?)
     }
 
-    /// A tagged union: the record of the class of the value, when its
-    /// discriminator holds a tag of that class. Any other value is the
-    /// codec's, so a wrong tag is refused as pydantic refuses it.
+    /// A tagged union: the record of the exact class of the value. Any other
+    /// value is the codec's. The tag is not read here: the node of the
+    /// discriminator field of the record is a `Literal` (the compile allows
+    /// no other), and it refuses a tag that is not its own.
     fn write_tagged(
         &mut self,
         index: usize,
@@ -801,14 +822,7 @@ impl<'a, 'py> Walker<'a, 'py> {
             return self.fallback(index, value, depth);
         };
         let fields = self.read_fields(record, value)?;
-        let tag_holds = match fields.get(choice.discriminator_field) {
-            Some(tag) => literal_matches(&choice.tags, tag)?,
-            None => false,
-        };
-        match tag_holds {
-            true => self.write_fields(record, &fields, depth),
-            false => self.fallback(index, value, depth),
-        }
+        self.write_fields(record, &fields, depth)
     }
 
     /// A value shaped like JSON: what a position of `JsonValue` holds, and

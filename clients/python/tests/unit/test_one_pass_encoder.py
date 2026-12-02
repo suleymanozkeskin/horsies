@@ -1045,7 +1045,7 @@ def test_a_unit_that_raises_is_named_by_its_position() -> None:
     refused = outcome_of(list[Holder], [wrong])
 
     assert refused[:2] == ('error', SERIALIZATION_ERROR)
-    assert 'result value at $[0].item: ' in refused[2]
+    assert 'result value at $[0].item.kind: ' in refused[2]
 
 
 SERIALIZER_CALLS: list[int] = []
@@ -1470,3 +1470,81 @@ def test_a_str_subclass_cannot_run_its_own_isascii_in_the_walk() -> None:
 
     assert text_of(written) == today(text, JsonValue)[1]
     assert IsAsciiSubclass.isascii_calls == []
+
+
+# ---- Round 3b: a record that repeats its own class, with a JsonValue field ----
+
+
+class RepeatingModel(BaseModel):
+    v: JsonValue
+    kid: Optional['RepeatingModel'] = None
+
+
+RepeatingModel.model_rebuild()
+
+
+@dataclasses.dataclass
+class RepeatingDataclass:
+    v: JsonValue
+    kid: Optional['RepeatingDataclass'] = None
+
+
+def repeating_chain(cls: Any, bad_level: int, bad: Any) -> Any:
+    """Three records of ``cls`` nested in each other; level 1 is the outer
+    one. The ``v`` of ``bad_level`` holds ``bad``, the others hold 1."""
+    node = None
+    for level in (3, 2, 1):
+        held = bad if level == bad_level else 1
+        node = (
+            cls.model_construct(v=held, kid=node)
+            if issubclass(cls, BaseModel)
+            else cls(v=held, kid=node)
+        )
+    return node
+
+
+REPEATING_BAD_VALUES: Final[dict[str, Any]] = {
+    'bytes': b'x',
+    'decimal': decimal.Decimal('1.5'),
+    'tuple': (1, 2),
+    'int_key': {1: 2},
+    'set': {1},
+}
+
+
+@pytest.mark.parametrize('bad_level', [1, 2, 3])
+@pytest.mark.parametrize('bad_name', list(REPEATING_BAD_VALUES))
+@pytest.mark.parametrize('cls', [RepeatingModel, RepeatingDataclass])
+def test_a_json_value_that_the_fence_refuses_is_refused_at_every_depth_of_a_repeating_record(
+    cls: Any, bad_name: str, bad_level: int,
+) -> None:
+    value = repeating_chain(cls, bad_level, REPEATING_BAD_VALUES[bad_name])
+
+    assert today(value, cls)[0] == 'refused'
+    refused = outcome_of(cls, value)
+    assert refused[:2] == ('error', SERIALIZATION_ERROR), refused
+    expected = '$' + '.kid' * (bad_level - 1) + '.v'
+    assert f'result value at {expected}: ' in refused[2], refused
+
+
+@pytest.mark.parametrize('cls', [RepeatingModel, RepeatingDataclass])
+def test_a_repeating_record_with_json_values_has_the_text_of_the_python_codec(
+    cls: Any,
+) -> None:
+    value = repeating_chain(cls, 0, None)
+
+    assert outcome_of(cls, value) == ('text', today(value, cls)[1], '')
+
+
+# ---- Round 3b: a key or a field name is escaped in the position text ----
+
+
+def test_a_key_in_a_position_is_escaped_and_counted_after_the_escapes() -> None:
+    awkward = 'a"b\\c\nd\x00e\'f'
+    escaped = written_of({awkward: b'x'}, JsonValue)
+    expanding = written_of({'\n' * 30: b'x'}, JsonValue)
+
+    assert isinstance(escaped, core.WalkRefused)
+    assert escaped.position == "$['a\\\"b\\\\c\\nd\\u0000e\\u0027f']"
+    assert isinstance(expanding, core.WalkRefused)
+    assert expanding.position == "$['" + '\\n' * 20 + CUT_MARKER + "']"

@@ -1332,17 +1332,26 @@ expect = "fail"
 [[check]]
 id = "encoder-field-name-without-a-segment-bound"
 file = "clients/python/bridge/src/encode/walk.rs"
-find = '''        Some((end, _)) => format!("{}{CUT_MARKER}", &text[..end]),'''
-replace = '''        Some(_) => text.to_owned(),'''
+find = '''        if shown_chars + piece_chars > MAX_SEGMENT_CHARS {'''
+replace = '''        if false {'''
 command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "field_name_over_the_segment_bound" -q'''
 expect = "fail"
 
 [[check]]
-id = "encoder-key-label-without-a-cut-marker"
+id = "encoder-segment-cut-without-the-marker"
 file = "clients/python/bridge/src/encode/walk.rs"
-find = '''                if key_length > MAX_SEGMENT_CHARS {'''
-replace = '''                if false {'''
-command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "key_over_the_segment_bound" -q'''
+find = '''            shown.push_str(CUT_MARKER);
+            return shown;'''
+replace = '''            return shown;'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "over_the_segment_bound_is_cut_with_the_marker" -q'''
+expect = "fail"
+
+[[check]]
+id = "encoder-segment-written-without-escapes"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''        let piece = escaped_character(character);'''
+replace = '''        let piece = String::from(character);'''
+command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "key_in_a_position_is_escaped" -q'''
 expect = "fail"
 
 [[check]]

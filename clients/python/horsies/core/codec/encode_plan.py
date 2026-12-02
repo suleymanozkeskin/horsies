@@ -758,25 +758,24 @@ class _Compiler:
                 return self._unit(schema, under_record)
             index = self.node(choice, under_record=under_record)
             tagged.setdefault(index, []).append(tag)
-        entries: list[tuple[object, int, tuple[object, ...]]] = []
+        entries: list[tuple[object, int]] = []
         for index, tags in tagged.items():
             entry = self._tagged_entry(index, discriminator, tags)
             if entry is None:
                 return self._unit(schema, under_record)
             entries.append(entry)
-        return self._direct(
-            'tagged', (discriminator, tuple(entries)), schema, under_record,
-        )
+        return self._direct('tagged', (tuple(entries),), schema, under_record)
 
     def _tagged_entry(
         self,
         index: int,
         discriminator: str,
         tags: list[object],
-    ) -> tuple[object, int, tuple[object, ...]] | None:
-        """The class, the record node and the tags of one choice, or None
-        when the choice is not a walkable record whose discriminator field
-        is a literal that holds each of its tags."""
+    ) -> tuple[object, int] | None:
+        """The class and the record node of one choice, or None when the
+        choice is not a walkable record whose discriminator field is a
+        literal node that holds a tag of the choice. The walk reads no tag:
+        that literal node refuses a tag that is not its own."""
         spec = self._nodes[index]
         if spec is None or spec[0] != 'record':
             return None
@@ -796,7 +795,7 @@ class _Compiler:
             )
             if not allowed:
                 return None
-            return (cls, index, allowed)
+            return (cls, index)
         return None
 
     def _record(self, schema: SchemaNode, under_record: bool) -> NodeSpec:

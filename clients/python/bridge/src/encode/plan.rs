@@ -52,20 +52,17 @@ pub(super) struct Record {
     pub(super) fields: Vec<Field>,
 }
 
-/// One class of a tagged union: its record, and the tags that choose it.
+/// One class of a tagged union and its record.
 pub(super) struct TaggedChoice {
     pub(super) class: Py<PyAny>,
     pub(super) record: usize,
-    /// The position of the discriminator among the fields of the record.
-    /// Set when the whole plan is built, since the record can come after
-    /// the tagged node in the list.
-    pub(super) discriminator_field: usize,
-    pub(super) tags: Vec<LiteralValue>,
 }
 
-/// A union of records that one field of each tells apart.
+/// A union of records that one field of each tells apart. The walk chooses
+/// the record by the exact class of the value. It does not read the tag: the
+/// node of the discriminator field (a `Literal`) refuses a tag that is not
+/// its own.
 pub(super) struct Tagged {
-    pub(super) discriminator: String,
     pub(super) choices: Vec<TaggedChoice>,
 }
 
@@ -179,24 +176,17 @@ fn record_of(py: Python<'_>, args: &Bound<'_, PyTuple>, count: usize) -> PyResul
     })
 }
 
-/// The classes of a tagged union. The position of the discriminator among
-/// the fields of each record is set by `resolve_discriminators`.
+/// The classes of a tagged union, each with the node of its record.
 fn tagged_of(args: &Bound<'_, PyTuple>, count: usize) -> PyResult<Tagged> {
-    let discriminator: String = args.get_item(0)?.extract()?;
     let mut choices = Vec::new();
-    for entry in args.get_item(1)?.try_iter()? {
+    for entry in args.get_item(0)?.try_iter()? {
         let entry = entry?.cast_into::<PyTuple>()?;
         choices.push(TaggedChoice {
             class: entry.get_item(0)?.unbind(),
             record: index_of(&entry.get_item(1)?, count)?,
-            discriminator_field: 0,
-            tags: literals_of(&entry.get_item(2)?)?,
         });
     }
-    Ok(Tagged {
-        discriminator,
-        choices,
-    })
+    Ok(Tagged { choices })
 }
 
 fn kind_of(py: Python<'_>, name: &str, args: &Bound<'_, PyTuple>, count: usize) -> PyResult<Kind> {
@@ -260,43 +250,6 @@ impl Plan {
                 codec: (!codec.is_none()).then(|| codec.unbind()),
             });
         }
-        resolve_discriminators(&mut nodes)?;
         Ok(Self { nodes, root })
     }
-}
-
-/// Set `discriminator_field` of each choice of each tagged node: the
-/// position of the discriminator among the fields of the record that the
-/// choice names.
-fn resolve_discriminators(nodes: &mut [Node]) -> PyResult<()> {
-    let mut positions: Vec<(usize, usize, usize)> = Vec::new();
-    for (index, node) in nodes.iter().enumerate() {
-        let Kind::Tagged(tagged) = &node.kind else {
-            continue;
-        };
-        for (choice_index, choice) in tagged.choices.iter().enumerate() {
-            let position = match nodes.get(choice.record).map(|record| &record.kind) {
-                Some(Kind::Record(held)) => held
-                    .fields
-                    .iter()
-                    .position(|field| field.name == tagged.discriminator),
-                Some(_) | None => None,
-            };
-            let position = position
-                .ok_or_else(|| malformed("a tagged choice names no discriminator field"))?;
-            positions.push((index, choice_index, position));
-        }
-    }
-    for (index, choice_index, position) in positions {
-        if let Some(Node {
-            kind: Kind::Tagged(tagged),
-            ..
-        }) = nodes.get_mut(index)
-        {
-            if let Some(choice) = tagged.choices.get_mut(choice_index) {
-                choice.discriminator_field = position;
-            }
-        }
-    }
-    Ok(())
 }
