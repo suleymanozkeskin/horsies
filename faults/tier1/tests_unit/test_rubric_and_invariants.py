@@ -1987,7 +1987,7 @@ def test_decide_l39b_verdict_all_outcomes() -> None:
         replace(base, readyz_lock_not_held_during_probe=False),
     ).verdict is Verdict.INCONCLUSIVE
 
-    # Expected RED until the claim-gate fix merges: claimed before regain + early exit 79.
+    # A task claimed before regain plus an early exit 79 is a decided RED.
     pre_fix_red = decide_l39b_verdict(
         replace(
             base,
@@ -9118,3 +9118,108 @@ def test_l6_ready_poll_maps_to_probe_outcome(outcome_name: str, expected: str) -
 
     result = _ready_poll_as_probe_result(ReadyPollResult(ReadyPollOutcome[outcome_name]))
     assert result.outcome.value == expected
+def test_l39b_main_pool_wait_covers_claimer_heartbeat() -> None:
+    from faults.tier1.app.config import DEFAULT_BOUNDS_TIMING, FAST_TIMING
+    from faults.tier1.harness.verdicts import L39B_RECONNECT_MARGIN_S, l39b_main_pool_wait_s
+
+    for timing in (FAST_TIMING, DEFAULT_BOUNDS_TIMING):
+        heartbeat_s = timing.claimer_heartbeat_interval_ms / 1000.0
+        wait_s = l39b_main_pool_wait_s(timing)
+        assert wait_s > heartbeat_s
+        assert wait_s == heartbeat_s + timing.effective_connect_timeout_s + L39B_RECONNECT_MARGIN_S
+    # The former 15 s literal was shorter than the default-bounds claimer heartbeat.
+    assert l39b_main_pool_wait_s(DEFAULT_BOUNDS_TIMING) > 30.0
+
+
+def test_l39b_probe_start_names_the_gate() -> None:
+    from faults.tier1.harness.verdicts import L39BProbeStart, l39b_probe_start_summary
+
+    started = l39b_probe_start_summary(
+        L39BProbeStart.STARTED,
+        main_pool_wait_s=45.0,
+        worker_exit_code=None,
+    )
+    assert started == 'probe_start=STARTED'
+    not_seen = l39b_probe_start_summary(
+        L39BProbeStart.MAIN_POOL_NOT_SEEN,
+        main_pool_wait_s=45.0,
+        worker_exit_code=None,
+    )
+    assert 'MAIN_POOL_NOT_SEEN' in not_seen and '45s' in not_seen and 'livez' not in not_seen
+    exited = l39b_probe_start_summary(
+        L39BProbeStart.WORKER_EXITED,
+        main_pool_wait_s=45.0,
+        worker_exit_code=79,
+    )
+    assert 'WORKER_EXITED' in exited and 'exit=79' in exited
+
+
+def test_end_send_wait_pinned_to_core() -> None:
+    import re
+    from pathlib import Path
+
+    from faults.tier1.app import config as cfg
+
+    repo_root = Path(__file__).resolve().parents[3]
+    rs = (repo_root / 'core' / 'src' / 'worker' / 'end_write_span.rs').read_text(encoding='utf-8')
+    assert (
+        f'pub(crate) const END_SEND_FIRST_WAIT: Duration = '
+        f'Duration::from_millis({cfg.END_SEND_FIRST_WAIT_MS});'
+    ) in rs
+    assert 'pub(crate) const END_SEND_LONGEST_WAIT: Duration = LIVENESS_PROBE_INTERVAL;' in rs
+    liveness_rs = (repo_root / 'core' / 'src' / 'worker' / 'liveness.rs').read_text(encoding='utf-8')
+    probe = re.search(
+        r'pub const LIVENESS_PROBE_INTERVAL: Duration = Duration::from_secs\((\d+)\);',
+        liveness_rs,
+    )
+    assert probe is not None
+    assert int(probe.group(1)) * 1_000 == cfg.END_SEND_LONGEST_WAIT_MS
+    assert tuple(cfg.end_send_wait_s(n) for n in range(1, 7)) == (0.5, 1.0, 2.0, 4.0, 5.0, 5.0)
+
+    exec_rs = (repo_root / 'core' / 'src' / 'worker' / 'execution.rs').read_text(encoding='utf-8')
+    assert f'const PHASE_RETRY_BASE_DELAY_S: f64 = {cfg.PHASE2_RETRY_BASE_DELAY_S};' in exec_rs
+    assert f'const PHASE_RETRY_MAX_DELAY_S: f64 = {cfg.PHASE2_RETRY_MAX_DELAY_S};' in exec_rs
+    assert tuple(cfg.phase2_retry_delay_s(n) for n in range(1, 4)) == (0.5, 1.0, 2.0)
+
+
+def test_l36_reset_bound_holds_a_fourth_send() -> None:
+    from faults.tier1.app.config import DEFAULT_BOUNDS_TIMING, FAST_TIMING, end_send_wait_s
+    from faults.tier1.harness.l36_helpers import (
+        WorkflowResetBoundError,
+        l36_workflow_reset_bound_s,
+    )
+
+    three_sends_s = sum(end_send_wait_s(n) for n in (1, 2, 3))
+    assert three_sends_s == 3.5
+    for timing in (FAST_TIMING, DEFAULT_BOUNDS_TIMING):
+        bound_s = l36_workflow_reset_bound_s(timing)
+        assert bound_s > three_sends_s
+        assert bound_s < min(timing.held_span_s, timing.fail_closed_window_s)
+
+    too_short = replace(FAST_TIMING, running_stale_threshold_ms=20_000)
+    with pytest.raises(WorkflowResetBoundError, match='fast'):
+        l36_workflow_reset_bound_s(too_short)
+
+
+def test_count_iso_workflows_overlapped_fourth_send() -> None:
+    from types import SimpleNamespace
+
+    from faults.tier1.app.config import DEFAULT_BOUNDS_TIMING
+    from faults.tier1.harness.l36_helpers import (
+        count_iso_workflows_overlapped,
+        l36_workflow_reset_bound_s,
+    )
+
+    inject = 1_000.0
+    wf = SimpleNamespace(
+        nodes=[
+            SimpleNamespace(
+                node_id='step_b',
+                node_index=1,
+                completed_at=datetime.fromtimestamp(inject + 3.6, tz=timezone.utc),
+            ),
+        ],
+    )
+    bound_s = l36_workflow_reset_bound_s(DEFAULT_BOUNDS_TIMING)
+    assert count_iso_workflows_overlapped([wf], start_wall=inject, end_wall=inject + bound_s) == 1  # type: ignore[arg-type]
+    assert count_iso_workflows_overlapped([wf], start_wall=inject, end_wall=inject + 3.5) == 0  # type: ignore[arg-type]

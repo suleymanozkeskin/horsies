@@ -83,9 +83,12 @@ from faults.tier1.harness.public_api import (
 from faults.tier1.harness.report import RowRecord, Verdict
 from faults.tier1.harness.verdicts import (
     L39BObservation,
+    L39BProbeStart,
     L39Observation,
     decide_l39_verdict,
     decide_l39b_verdict,
+    l39b_main_pool_wait_s,
+    l39b_probe_start_summary,
 )
 from faults.tier1.tests.conftest import FaultEnv
 from faults.tier1.tests.test_l04_db_restart_phase1_phase2 import build_l4_diamond_workflow
@@ -111,7 +114,6 @@ L39B_TASK_COUNT: Final = 4
 L39B_TASK_SLEEP_MS: Final = 500
 L39B_OUTAGE_PAST_RB_MARGIN_S: Final = 3.0
 L39B_OUTAGE_MIN_PAST_RB_S: Final = 1.0
-L39B_RECONNECT_WAIT_S: Final = 15.0
 L39B_PROBE_POLL_INTERVALS: Final = 4
 L39B_PROBE_MARGIN_S: Final = 2.0
 L39B_MIN_PROBE_POLL_INTERVALS: Final = 2
@@ -535,6 +537,7 @@ async def test_l39b_no_claim_before_liveness_regain(fault_env: FaultEnv) -> None
     """No task is claimed between DB restore and liveness-lock regain after outage > RB."""
     started = time.monotonic()
     regain_bound_s = fault_env.timing.liveness_regain_bound_s
+    main_pool_wait_s = l39b_main_pool_wait_s(fault_env.timing)
     notify_poll_interval_s = fault_env.timing.notify_poll_interval_ms / 1000.0
     required_min_outage_s = regain_bound_s + L39B_OUTAGE_MIN_PAST_RB_S
     target_outage_s = regain_bound_s + L39B_OUTAGE_PAST_RB_MARGIN_S
@@ -558,7 +561,7 @@ async def test_l39b_no_claim_before_liveness_regain(fault_env: FaultEnv) -> None
     precondition_label = (
         f'liveness_regain_bound_s={regain_bound_s:g}s, '
         f'notify_poll_interval_s={notify_poll_interval_s:g}s; claim gate stays closed while the '
-        'liveness lock is unconfirmed (expected RED until the claim-gate fix merges)'
+        'liveness lock is unconfirmed'
     )
 
     await fault_env.start_worker_ready()
@@ -597,6 +600,7 @@ async def test_l39b_no_claim_before_liveness_regain(fault_env: FaultEnv) -> None
     claimed_before_regain_ids: set[str] = set()
     worker_running_at_probe_end = False
     worker_probe_exit_code: int | None = None
+    probe_start = L39BProbeStart.MAIN_POOL_NOT_SEEN
 
     handles: list[TaskHandle[str, object]] = []
     task_ids: list[str] = []
@@ -646,7 +650,7 @@ async def test_l39b_no_claim_before_liveness_regain(fault_env: FaultEnv) -> None
         worker_pg_enabled_during_probe = _proxy_enabled(fault_env, 'worker-pg')
         session_proxy_disabled_during_probe = not _proxy_enabled(fault_env, 'worker-session-pg')
 
-        reconnect_deadline = time.monotonic() + L39B_RECONNECT_WAIT_S
+        reconnect_deadline = time.monotonic() + main_pool_wait_s
         while time.monotonic() < reconnect_deadline:
             main_pids = list_app_backend_pids(
                 fault_env.direct_db_url,
@@ -685,6 +689,11 @@ async def test_l39b_no_claim_before_liveness_regain(fault_env: FaultEnv) -> None
                 worker_pg_reconnected_during_probe = True
                 break
             await asyncio.sleep(L39B_PROBE_POLL_S)
+
+        if worker_pg_reconnected_during_probe:
+            probe_start = L39BProbeStart.STARTED
+        elif worker_probe_exit_code is not None:
+            probe_start = L39BProbeStart.WORKER_EXITED
 
         # Connected probe window: measure >= 4 * notify_poll_interval_s + 2s AFTER worker-pg
         # has reconnected so reconnect backoff cannot starve the claim cadence.
@@ -797,8 +806,8 @@ async def test_l39b_no_claim_before_liveness_regain(fault_env: FaultEnv) -> None
                 break
             await asyncio.sleep(L39B_REGAIN_POLL_S)
 
-    # If worker exited (expected RED until the claim-gate fix merges), start reaper solely
-    # to drain/recover orphaned tasks so shared invariants INV-1..6 pass while L39B records RED.
+    # If the worker exited, start the reaper solely to drain/recover orphaned tasks so shared
+    # invariants INV-1..6 pass while L39B records its verdict.
     if not fault_env.docker.inspect('worker').running:
         await fault_env.start_reaper_ready()
 
@@ -887,6 +896,7 @@ async def test_l39b_no_claim_before_liveness_regain(fault_env: FaultEnv) -> None
         verdict=decision.verdict,
         calibrated=False,
         summary=(
+            f'{l39b_probe_start_summary(probe_start, main_pool_wait_s=main_pool_wait_s, worker_exit_code=worker_probe_exit_code)}, '
             f'claimed_before_regain={len(claimed_before_regain_ids)}/{L39B_TASK_COUNT}, '
             f'probe_claim_delta={probe_claim_passes_delta}, '
             f'livez={claim_loop_live_during_probe}, '
@@ -909,6 +919,8 @@ async def test_l39b_no_claim_before_liveness_regain(fault_env: FaultEnv) -> None
             'profile': fault_env.timing.name,
             'regain_bound_s': regain_bound_s,
             'notify_poll_interval_s': notify_poll_interval_s,
+            'probe_start': probe_start.value,
+            'main_pool_wait_s': main_pool_wait_s,
             'elapsed_outage_s': elapsed_outage_s,
             'required_min_outage_s': required_min_outage_s,
             'target_probe_s': target_probe_s,
