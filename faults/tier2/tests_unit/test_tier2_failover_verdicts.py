@@ -912,6 +912,11 @@ def test_decide_l24_deadline_below_rtt_verdict_all_paths() -> None:
 
     # Pre-failover and failover-mechanics INCONCLUSIVE gates (even paired with ack_before_kill=True).
     for overrides, expected_reason in (
+        ({'post_fault_error': 'RuntimeError: broken pipe'}, Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value),
+        (
+            {'post_fault_error': 'RuntimeError: early failure', 'primary_killed_fenced': False},
+            Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value,
+        ),
         ({'pre_sync_primary_ready': False}, Tier2VerdictReason.SYNC_PRECONDITION_NOT_MET.value),
         ({'repl_latency_toxic_verified': False}, Tier2VerdictReason.SYNC_BURST_NOT_PROVEN.value),
         ({'repl_latency_ms': 1_000}, Tier2VerdictReason.SYNC_BURST_NOT_PROVEN.value),
@@ -919,7 +924,6 @@ def test_decide_l24_deadline_below_rtt_verdict_all_paths() -> None:
         ({'primary_killed_fenced': False}, Tier2VerdictReason.PRIMARY_FENCE_BROKEN.value),
         ({'primary_remained_fenced': False}, Tier2VerdictReason.PRIMARY_FENCE_BROKEN.value),
         ({'standby_promoted_new_timeline': False}, Tier2VerdictReason.STANDBY_PROMOTION_NOT_PROVEN.value),
-        ({'post_fault_error': 'RuntimeError: broken pipe'}, Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value),
     ):
         res = decide_l24_deadline_below_rtt_verdict(replace(clean, ack_before_kill=True, **overrides))
         assert res.verdict is Verdict.INCONCLUSIVE, overrides
@@ -1307,7 +1311,11 @@ def test_tier2_compose_workflow_manifest_and_readme_contracts() -> None:
                 gv_mod.FaultProfileChoice.BOTH,
             )
             assert isinstance(planned, gv_mod.Ok), planned
-            entries = planned.value.entries
+            entries = [
+                e
+                for e in planned.value.entries
+                if e.targets == ('faults/tier2/tests/test_l24_l25_sync_failover.py',)
+            ]
             assert len(entries) == 2
             assert {e.profile for e in entries} == {
                 gv_mod.FaultProfile.FAST,
@@ -1315,7 +1323,6 @@ def test_tier2_compose_workflow_manifest_and_readme_contracts() -> None:
             }
             for entry in entries:
                 assert entry.tier is gv_mod.FaultTier.TIER2
-                assert entry.targets == ('faults/tier2/tests/test_l24_l25_sync_failover.py',)
                 assert set(entry.rows) == {
                     'L24-no-loss',
                     'L24-deadline-below-rtt',

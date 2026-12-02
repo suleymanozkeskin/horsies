@@ -7824,6 +7824,9 @@ def test_l18_constants_roles_and_bounds_match_core() -> None:
         CANCEL_REQUEST_BOUND_MS,
         DEFAULT_BOUNDS_TIMING,
         FAST_TIMING,
+        FINALIZING_MARKER_BOUND_MS,
+        FINALIZING_MARKER_END_MS,
+        FINALIZING_MARKER_END_S,
         L18_CANCEL_GRACE_MS,
         RUN_CLAIM_STATES_CHECKOUT_WAIT_MS,
         RUN_CLAIM_STATES_STATEMENT_BOUND_MS,
@@ -7868,6 +7871,16 @@ def test_l18_constants_roles_and_bounds_match_core() -> None:
     assert req_match is not None and int(req_match.group(1)) * 1_000 == CANCEL_REQUEST_BOUND_MS
     assert grace_match is not None and int(grace_match.group(1)) * 1_000 == CANCEL_GRACE_MS
     assert WORST_END_AFTER_DEADLINE_MS == CANCEL_REQUEST_BOUND_MS + CANCEL_GRACE_MS
+    child_writes_rs = (
+        REPO_ROOT / 'core' / 'src' / 'broker' / 'child_writes.rs'
+    ).read_text(encoding='utf-8')
+    marker_match = re.search(
+        r'pub const FINALIZING_MARKER_BOUND:\s*Duration\s*=\s*Duration::from_secs\((\d+)\)',
+        child_writes_rs,
+    )
+    assert marker_match is not None and int(marker_match.group(1)) * 1_000 == FINALIZING_MARKER_BOUND_MS
+    assert FINALIZING_MARKER_END_MS == FINALIZING_MARKER_BOUND_MS + WORST_END_AFTER_DEADLINE_MS
+    assert FINALIZING_MARKER_END_S == FINALIZING_MARKER_END_MS / 1_000.0
     assert L18_CANCEL_GRACE_MS == 2_000
 
     # Every (profile, role) pair must pass Horsies static check(live=False) with zero refusals.

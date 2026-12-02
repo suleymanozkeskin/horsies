@@ -1,4 +1,4 @@
-"""Pure verdict decision functions and bound derivations for Tier 2 failover rows (L24, L25)."""
+"""Pure verdict decision functions and bound derivations for Tier 2 failover rows (L24, L25, L27)."""
 
 from __future__ import annotations
 
@@ -7,10 +7,14 @@ from enum import Enum
 from typing import Final
 
 from faults.tier1.app.config import (
+    END_SEND_LONGEST_WAIT_MS,
+    FINALIZING_MARKER_END_S,
     LIVENESS_LOCK_LOST_EXIT_CODE,
     LIVENESS_PROBE_INTERVAL_MS,
     LIVENESS_WATCH_INTERVAL_MS,
+    WORST_END_AFTER_DEADLINE_MS,
     ProfileTiming,
+    end_send_wait_s,
 )
 from faults.tier1.harness.docker_ctl import ContainerState
 from faults.tier1.harness.report import Verdict
@@ -66,6 +70,25 @@ ASYNC_MAX_ACK_WAIT_S: Final = round(SYNC_REPL_LATENCY_S * ASYNC_MAX_ACK_WAIT_RAT
 DEADLINE_BELOW_RTT_EXTRA_MS: Final = 2_500
 DEADLINE_BELOW_RTT_OBSERVE_EXTRA_S: Final = 1.1
 
+# Named harness parameters and margins for L27 (standby stopped at commit -> ReplicationWaitCancelled).
+# Core constants (end_send_wait_s, END_SEND_LONGEST_WAIT_MS, WORST_END_AFTER_DEADLINE_MS,
+# FINALIZING_MARKER_END_S, held_span_s, fail_closed_window_s, liveness_regain_bound_s) are imported
+# from faults/tier1/app/config.py where they are pinned against core/src.
+L27_END_TASK_COUNT: Final = 2
+L27_PRODUCER_SEND_COUNT: Final = 3
+L27_PRODUCER_POOL_TIMEOUT_S: Final = 1
+L27_PROBE_ENQUEUE_DELAY_S: Final = 3_600
+L27_WAITER_POLL_S: Final = 0.05
+L27_WAITER_CHECKOUT_ALLOWANCE_S: Final = 0.35
+L27_TASK_END_OBSERVE_SLACK_S: Final = 4.0
+L27_FAILOVER_OBSERVE_SLACK_S: Final = 1.0
+L27_STANDBY_RESTART_ALLOWANCE_S: Final = 10.0
+L27_SYNCREP_WAIT_MARGIN_S: Final = 15.0
+L27_STANDBY_RETURN_SETTLE_S: Final = 15.0
+L27_EVENT_DELIVERY_MARGIN_S: Final = 10.0
+L27_STUCK_WAITER_EXTENSION_MARGIN_S: Final = 0.5
+L27_FAILOVER_KILL_RESERVE_S: Final = 5.0
+
 
 class Tier2VerdictReason(str, Enum):
     """Closed reason vocabulary for Tier 2 failover row verdicts."""
@@ -79,8 +102,14 @@ class Tier2VerdictReason(str, Enum):
     ASYNC_CONTROL_NOT_PROVEN = 'async_control_not_proven'
     PRIMARY_FENCE_BROKEN = 'primary_fence_broken'
     STANDBY_PROMOTION_NOT_PROVEN = 'standby_promotion_not_proven'
+    STANDBY_LOSS_NOT_PROVEN = 'standby_loss_not_proven'
+    STANDBY_RETURN_NOT_PROVEN = 'standby_return_not_proven'
+    PRIMARY_LOCAL_COMMIT_NOT_PROVEN = 'primary_local_commit_not_proven'
     PROXY_TRANSITION_NOT_PROVEN = 'proxy_transition_not_proven'
     HELD_ENDS_NOT_PROVEN = 'held_ends_not_proven'
+    WAITER_SAMPLE_NOT_PROVEN = 'waiter_sample_not_proven'
+    EVENT_FILE_READ_FAILED = 'event_file_read_failed'
+    POST_FAULT_METRICS_NOT_PROVEN = 'post_fault_metrics_not_proven'
     OUTAGE_WINDOW_NOT_IN_BOUNDS = 'outage_window_not_in_bounds'
     REAPER_UNHELD_PROBE_NOT_PROVEN = 'reaper_unheld_probe_not_proven'
     EXIT_OR_TERMINAL_CLOCK_NOT_PROVEN = 'exit_or_terminal_clock_not_proven'
@@ -1184,6 +1213,11 @@ def decide_l24_deadline_below_rtt_verdict(
     """
     if obs.setup_failed:
         return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
+    if obs.post_fault_error is not None:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value,
+        )
     if not obs.pre_sync_primary_ready:
         return Tier2VerdictDecision(
             Verdict.INCONCLUSIVE,
@@ -1208,11 +1242,6 @@ def decide_l24_deadline_below_rtt_verdict(
         return Tier2VerdictDecision(
             Verdict.INCONCLUSIVE,
             Tier2VerdictReason.STANDBY_PROMOTION_NOT_PROVEN.value,
-        )
-    if obs.post_fault_error is not None:
-        return Tier2VerdictDecision(
-            Verdict.INCONCLUSIVE,
-            Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value,
         )
 
     repl_latency_s = obs.repl_latency_ms / 1_000.0
@@ -1273,6 +1302,565 @@ def decide_l24_deadline_below_rtt_verdict(
         and obs.ack_after_promotion
     )
     if post_ok:
+        return Tier2VerdictDecision(
+            Verdict.GREEN,
+            Tier2VerdictReason.ALL_CHECKS_PASSED.value,
+            fault_proof=proof,
+        )
+    return Tier2VerdictDecision(
+        Verdict.RED,
+        Tier2VerdictReason.PRODUCT_DEFECT.value,
+        fault_proof=proof,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# L27: synchronous standby stopped at commit (ReplicationWaitCancelled)
+# --------------------------------------------------------------------------- #
+
+
+@dataclass(frozen=True, slots=True)
+class L27StandbyLostBounds:
+    """Profile-derived observation, waiter-timing, and recovery bounds for L27."""
+
+    end_write_deadline_ms: int
+    end_write_deadline_s: float
+    worst_end_after_deadline_s: float
+    end_send_longest_wait_s: float
+    held_span_s: float
+    fail_closed_window_s: float
+    liveness_regain_bound_s: float
+    max_child_unbeat_span_s: float
+    waiter_poll_s: float
+    waiter_deadline_lower_tolerance_s: float
+    end_waiter_min_s: float
+    end_waiter_max_s: float
+    producer_deadline_s: float
+    producer_waiter_min_s: float
+    producer_waiter_max_s: float
+    min_span_headroom_s: float
+    task_end_observe_s: float
+    failover_end_observe_s: float
+    syncrep_wait_timeout_s: float
+    primary_local_commit_poll_timeout_s: float
+    terminal_wait_s: float
+    ack_poll_timeout_s: float
+    held_zero_wait_timeout_s: float
+    stuck_waiter_extension_cap_s: float
+
+
+def derive_l27_standby_lost_bounds(timing: ProfileTiming) -> L27StandbyLostBounds:
+    """Derive L27 standby-down, waiter-timing, and post-recovery bounds from ``ProfileTiming``. Pure."""
+    end_write_deadline_ms = timing.runner_heartbeat_interval_ms
+    end_write_deadline_s = timing.runner_heartbeat_s
+    worst_end_after_deadline_s = WORST_END_AFTER_DEADLINE_MS / 1_000.0
+    end_send_longest_wait_s = END_SEND_LONGEST_WAIT_MS / 1_000.0
+    held_span_s = timing.held_span_s
+    fail_closed_window_s = timing.fail_closed_window_s
+    liveness_regain_bound_s = timing.liveness_regain_bound_s
+    # Last successful runner beat may precede standby stop by up to one heartbeat interval I.
+    max_child_unbeat_span_s = round(fail_closed_window_s - end_write_deadline_s, 3)
+
+    waiter_poll_s = L27_WAITER_POLL_S
+    waiter_deadline_lower_tolerance_s = round(
+        L27_WAITER_POLL_S + L27_WAITER_CHECKOUT_ALLOWANCE_S,
+        3,
+    )
+    end_waiter_min_s = round(end_write_deadline_s - waiter_deadline_lower_tolerance_s, 3)
+    end_waiter_max_s = round(end_write_deadline_s + worst_end_after_deadline_s, 3)
+    producer_deadline_s = float(L27_PRODUCER_POOL_TIMEOUT_S)
+    producer_waiter_min_s = round(producer_deadline_s - waiter_deadline_lower_tolerance_s, 3)
+    producer_waiter_max_s = round(producer_deadline_s + worst_end_after_deadline_s, 3)
+    if end_waiter_min_s <= 0.0:
+        raise ValueError(
+            f'Profile {timing.name!r} end_waiter_min_s={end_waiter_min_s}s must be > 0',
+        )
+    if producer_waiter_min_s <= 0.0:
+        raise ValueError(
+            f'Profile {timing.name!r} producer_waiter_min_s={producer_waiter_min_s}s must be > 0',
+        )
+
+    # Two full end-write deadline cancellations + first/second retry waits + slack cover both the
+    # initial commit and at least one replay commit while leaving headroom for pg-standby restart.
+    first_wait_s = end_send_wait_s(1)
+    second_wait_s = end_send_wait_s(2)
+    task_end_observe_s = round(
+        2.0 * end_write_deadline_s
+        + first_wait_s
+        + second_wait_s
+        + L27_TASK_END_OBSERVE_SLACK_S,
+        3,
+    )
+    failover_end_observe_s = round(
+        end_write_deadline_s + first_wait_s + L27_FAILOVER_OBSERVE_SLACK_S,
+        3,
+    )
+    min_span_headroom_s = round(end_send_longest_wait_s + L27_STANDBY_RESTART_ALLOWANCE_S, 3)
+    max_safe_observe_s = round(held_span_s - min_span_headroom_s, 3)
+    if task_end_observe_s > max_safe_observe_s:
+        raise ValueError(
+            f'Profile {timing.name!r} task_end_observe_s={task_end_observe_s}s exceeds '
+            f'held_span_s - min_span_headroom_s = {max_safe_observe_s}s',
+        )
+    if failover_end_observe_s > max_safe_observe_s:
+        raise ValueError(
+            f'Profile {timing.name!r} failover_end_observe_s={failover_end_observe_s}s exceeds '
+            f'held_span_s - min_span_headroom_s = {max_safe_observe_s}s',
+        )
+    if max_child_unbeat_span_s <= 0.0:
+        raise ValueError(
+            f'Profile {timing.name!r} max_child_unbeat_span_s={max_child_unbeat_span_s}s must be > 0',
+        )
+
+    syncrep_wait_timeout_s = round(FINALIZING_MARKER_END_S + L27_SYNCREP_WAIT_MARGIN_S, 3)
+    primary_local_commit_poll_timeout_s = round(
+        end_write_deadline_s + worst_end_after_deadline_s + first_wait_s,
+        3,
+    )
+    terminal_wait_s = round(
+        end_write_deadline_s
+        + worst_end_after_deadline_s
+        + end_send_longest_wait_s
+        + L27_STANDBY_RETURN_SETTLE_S,
+        3,
+    )
+    ack_poll_timeout_s = round(end_send_longest_wait_s + L27_EVENT_DELIVERY_MARGIN_S, 3)
+    held_zero_wait_timeout_s = round(end_send_longest_wait_s + L27_EVENT_DELIVERY_MARGIN_S, 3)
+    stuck_waiter_extension_cap_s = round(
+        min(
+            end_waiter_max_s + L27_STUCK_WAITER_EXTENSION_MARGIN_S,
+            held_span_s - L27_FAILOVER_KILL_RESERVE_S,
+        ),
+        3,
+    )
+
+    return L27StandbyLostBounds(
+        end_write_deadline_ms=end_write_deadline_ms,
+        end_write_deadline_s=end_write_deadline_s,
+        worst_end_after_deadline_s=worst_end_after_deadline_s,
+        end_send_longest_wait_s=end_send_longest_wait_s,
+        held_span_s=held_span_s,
+        fail_closed_window_s=fail_closed_window_s,
+        liveness_regain_bound_s=liveness_regain_bound_s,
+        max_child_unbeat_span_s=max_child_unbeat_span_s,
+        waiter_poll_s=waiter_poll_s,
+        waiter_deadline_lower_tolerance_s=waiter_deadline_lower_tolerance_s,
+        end_waiter_min_s=end_waiter_min_s,
+        end_waiter_max_s=end_waiter_max_s,
+        producer_deadline_s=producer_deadline_s,
+        producer_waiter_min_s=producer_waiter_min_s,
+        producer_waiter_max_s=producer_waiter_max_s,
+        min_span_headroom_s=min_span_headroom_s,
+        task_end_observe_s=task_end_observe_s,
+        failover_end_observe_s=failover_end_observe_s,
+        syncrep_wait_timeout_s=syncrep_wait_timeout_s,
+        primary_local_commit_poll_timeout_s=primary_local_commit_poll_timeout_s,
+        terminal_wait_s=terminal_wait_s,
+        ack_poll_timeout_s=ack_poll_timeout_s,
+        held_zero_wait_timeout_s=held_zero_wait_timeout_s,
+        stuck_waiter_extension_cap_s=stuck_waiter_extension_cap_s,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class L27TaskEndObservation:
+    """Observed public state of ``L27-task-end`` (``task-end-survives-outage/standby-lost``)."""
+
+    setup_failed: bool
+    post_fault_error: str | None
+    pre_sync_primary_ready: bool
+    expected_tasks: int
+    end_write_deadline_ms: int
+    standby_stopped_proven: bool
+    syncrep_wait_observed: bool
+    standby_absent_during_observe: bool
+    waiter_sample_count: int
+    waiter_sample_failed: bool
+    cancelled_waiters_count: int
+    bounded_cancelled_waiters_count: int
+    waiters_ended_too_early_count: int
+    waiters_exceeded_deadline_plus_e_count: int
+    cancel_to_reply_samples_s: tuple[float, ...]
+    primary_locally_committed_count: int
+    end_window_metrics_scraped: bool
+    finalize_retries_delta: int
+    held_ends_while_stopped: int
+    span_ended_delta: int
+    event_read_failed_while_stopped: bool
+    ack_while_standby_stopped: int
+    standby_returned_sync: bool
+    child_unbeat_span_s: float | None
+    max_child_unbeat_span_s: float
+    held_outage_span_s: float | None
+    held_span_s: float
+    worker_alive_zero_restarts: bool
+    terminal_wait_timed_out_count: int
+    final_task_statuses: tuple[str, ...]
+    final_completed_count: int
+    final_exact_result_count: int
+    final_single_attempt_count: int
+    final_worker_recorded_count: int
+    event_read_failed_after_return: bool
+    ack_after_return_count: int
+    post_return_metrics_scraped: bool
+    held_ends_after_return: int | None
+
+
+def decide_l27_task_end_verdict(obs: L27TaskEndObservation) -> Tier2VerdictDecision:
+    """Decide ``L27-task-end`` verdict (standby stopped during ISOLATED end writes, then returns). Pure.
+
+    INCONCLUSIVE precedes RED whenever fault preconditions, server waiter samples, event reads,
+    end-of-window / post-return scrapes, or fault-size bounds did not hold. RED if any SyncRep
+    waiter violated ``[deadline - tolerance, deadline + E]``, per-task replay did not occur
+    (``retries_delta < 2 * expected_tasks``), any end was acknowledged while standby was absent,
+    or any task failed to store once with exact result after standby returned.
+    """
+    if obs.setup_failed:
+        return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
+    if obs.post_fault_error is not None:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value,
+        )
+    if not obs.pre_sync_primary_ready:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.SYNC_PRECONDITION_NOT_MET.value,
+        )
+    if not obs.standby_stopped_proven or not obs.standby_absent_during_observe:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.STANDBY_LOSS_NOT_PROVEN.value,
+        )
+    if obs.waiter_sample_count == 0 or obs.waiter_sample_failed:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.WAITER_SAMPLE_NOT_PROVEN.value,
+        )
+    if not obs.syncrep_wait_observed:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.SYNC_BURST_NOT_PROVEN.value,
+        )
+    if obs.event_read_failed_while_stopped or obs.event_read_failed_after_return:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.EVENT_FILE_READ_FAILED.value,
+        )
+    if obs.primary_locally_committed_count < obs.expected_tasks:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PRIMARY_LOCAL_COMMIT_NOT_PROVEN.value,
+        )
+    if not obs.end_window_metrics_scraped:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.HELD_ENDS_NOT_PROVEN.value,
+        )
+    if not obs.standby_returned_sync:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.STANDBY_RETURN_NOT_PROVEN.value,
+        )
+    if not obs.post_return_metrics_scraped or obs.held_ends_after_return is None:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.POST_FAULT_METRICS_NOT_PROVEN.value,
+        )
+    if (
+        obs.child_unbeat_span_s is None
+        or obs.child_unbeat_span_s < 0.0
+        or obs.child_unbeat_span_s >= obs.max_child_unbeat_span_s
+        or obs.held_outage_span_s is None
+        or obs.held_outage_span_s <= 0.0
+        or obs.held_outage_span_s >= obs.held_span_s
+    ):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS.value,
+        )
+
+    required_retries = 2 * obs.expected_tasks
+    proof = (
+        f'standby_stopped=True, syncrep_wait=True, '
+        f'waiters(samples={obs.waiter_sample_count},cancelled={obs.cancelled_waiters_count},'
+        f'bounded={obs.bounded_cancelled_waiters_count},early={obs.waiters_ended_too_early_count},'
+        f'over_deadline_plus_e={obs.waiters_exceeded_deadline_plus_e_count},'
+        f'c2r_s={list(obs.cancel_to_reply_samples_s)}), '
+        f'primary_local_commits={obs.primary_locally_committed_count}/{obs.expected_tasks}, '
+        f'deadline={obs.end_write_deadline_ms}ms, retries_delta={obs.finalize_retries_delta} '
+        f'(min={required_retries}), held_while_stopped={obs.held_ends_while_stopped}, '
+        f'ack_while_stopped={obs.ack_while_standby_stopped}, '
+        f'spans(child_unbeat={obs.child_unbeat_span_s}s<{obs.max_child_unbeat_span_s}s,'
+        f'held_outage={obs.held_outage_span_s}s<{obs.held_span_s}s), '
+        f'standby_returned=True, timed_out={obs.terminal_wait_timed_out_count}'
+        f'(statuses={list(obs.final_task_statuses)}), '
+        f'completed={obs.final_completed_count}/{obs.expected_tasks}, '
+        f'ack_after_return={obs.ack_after_return_count}/{obs.expected_tasks}, '
+        f'held_after={obs.held_ends_after_return}, worker_alive={obs.worker_alive_zero_restarts}'
+    )
+
+    product_ok = (
+        obs.waiters_exceeded_deadline_plus_e_count == 0
+        and obs.waiters_ended_too_early_count == 0
+        and obs.bounded_cancelled_waiters_count >= 2
+        and obs.finalize_retries_delta >= required_retries
+        and obs.ack_while_standby_stopped == 0
+        and obs.held_ends_while_stopped >= obs.expected_tasks
+        and obs.span_ended_delta == 0
+        and obs.worker_alive_zero_restarts
+        and obs.terminal_wait_timed_out_count == 0
+        and obs.final_completed_count == obs.expected_tasks
+        and obs.final_exact_result_count == obs.expected_tasks
+        and obs.final_single_attempt_count == obs.expected_tasks
+        and obs.final_worker_recorded_count == obs.expected_tasks
+        and obs.ack_after_return_count == obs.expected_tasks
+        and obs.held_ends_after_return == 0
+    )
+    if product_ok:
+        return Tier2VerdictDecision(
+            Verdict.GREEN,
+            Tier2VerdictReason.ALL_CHECKS_PASSED.value,
+            fault_proof=proof,
+        )
+    return Tier2VerdictDecision(
+        Verdict.RED,
+        Tier2VerdictReason.PRODUCT_DEFECT.value,
+        fault_proof=proof,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class L27StandbyLostObservation:
+    """Observed public state of ``L27-standby-lost`` (``sync-replication-no-loss/standby-lost``)."""
+
+    setup_failed: bool
+    post_fault_error: str | None
+    pre_sync_primary_ready: bool
+    expected_producer_sends: int
+    end_write_deadline_ms: int
+    standby_stopped_proven: bool
+    standby_absent_during_observe: bool
+    syncrep_wait_observed: bool
+    end_waiter_sample_count: int
+    end_waiter_sample_failed: bool
+    end_cancelled_waiters_count: int
+    end_bounded_cancelled_waiters_count: int
+    end_waiters_ended_too_early_count: int
+    end_waiters_exceeded_deadline_plus_e_count: int
+    end_cancel_to_reply_samples_s: tuple[float, ...]
+    producer_waiter_sample_count: int
+    producer_waiter_sample_failed: bool
+    producer_cancelled_waiters_count: int
+    producer_bounded_cancelled_waiters_count: int
+    producer_waiters_ended_too_early_count: int
+    producer_waiters_exceeded_deadline_plus_e_count: int
+    producer_cancel_to_reply_samples_s: tuple[float, ...]
+    producer_sends_attempted: int
+    producer_sends_succeeded: int
+    producer_sends_retryable_errors: int
+    producer_sends_non_retryable_errors: int
+    producer_sends_other_errors: int
+    producer_error_causes: tuple[str, ...]
+    producer_primary_committed_count: int
+    end_primary_committed_locally: bool
+    end_window_metrics_scraped: bool
+    finalize_retries_delta: int
+    held_ends_pre_kill: int
+    span_ended_delta: int
+    event_read_failed_pre_kill: bool
+    end_ack_before_kill: bool
+    primary_killed_fenced: bool
+    primary_remained_fenced: bool
+    standby_promoted_new_timeline: bool
+    pre_primary_timeline: int
+    post_standby_timeline: int
+    standby_had_unacked_send_count: int
+    pre_repoint_end_completed: bool
+    proxy_repoint_verified: bool
+    child_unbeat_span_s: float | None
+    max_child_unbeat_span_s: float
+    proxy_outage_s: float | None
+    liveness_regain_bound_s: float
+    end_held_total_s: float | None
+    held_span_s: float
+    worker_alive_zero_restarts: bool
+    terminal_wait_timed_out: bool
+    final_task_status: str
+    final_completed: bool
+    final_result_exact: bool
+    final_attempt_count: int
+    final_recorded_by_recovery: bool
+    event_read_failed_after_promotion: bool
+    end_ack_after_promotion: bool
+    post_promotion_metrics_scraped: bool
+    held_ends_after_promotion: int | None
+
+
+def decide_l27_standby_lost_verdict(obs: L27StandbyLostObservation) -> Tier2VerdictDecision:
+    """Decide ``L27-standby-lost`` verdict (standby stopped -> no commit acknowledged -> primary SIGKILL -> standby promoted). Pure.
+
+    INCONCLUSIVE precedes RED for every operational failure, missing sample, fault precondition,
+    and fault-size bound. RED if an acknowledged write is missing on the promoted standby, any
+    write returns success without the standby, any SyncRep waiter violates
+    ``[deadline - tolerance, deadline + E]``, or the held end fails to store once on timeline 2.
+    """
+    if obs.setup_failed:
+        return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
+    if obs.post_fault_error is not None:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value,
+        )
+    if not obs.pre_sync_primary_ready:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.SYNC_PRECONDITION_NOT_MET.value,
+        )
+    if not obs.standby_stopped_proven or not obs.standby_absent_during_observe:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.STANDBY_LOSS_NOT_PROVEN.value,
+        )
+    if not obs.primary_killed_fenced or not obs.primary_remained_fenced:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PRIMARY_FENCE_BROKEN.value,
+        )
+    if not obs.standby_promoted_new_timeline:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.STANDBY_PROMOTION_NOT_PROVEN.value,
+        )
+    if obs.event_read_failed_pre_kill or obs.event_read_failed_after_promotion:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.EVENT_FILE_READ_FAILED.value,
+        )
+
+    proof = (
+        f'standby_stopped=True, primary_fenced=True, '
+        f'timeline={obs.pre_primary_timeline}->{obs.post_standby_timeline}, '
+        f'producer_sends(local={obs.producer_primary_committed_count}/{obs.expected_producer_sends},'
+        f'ok={obs.producer_sends_succeeded},retryable={obs.producer_sends_retryable_errors},'
+        f'non_retryable={obs.producer_sends_non_retryable_errors},other={obs.producer_sends_other_errors},'
+        f'causes={list(obs.producer_error_causes)},'
+        f'waiters_bounded={obs.producer_bounded_cancelled_waiters_count}/{obs.producer_cancelled_waiters_count},'
+        f'waiters_over={obs.producer_waiters_exceeded_deadline_plus_e_count},'
+        f'c2r_s={list(obs.producer_cancel_to_reply_samples_s)},'
+        f'on_standby={obs.standby_had_unacked_send_count}), '
+        f'end(syncrep={obs.syncrep_wait_observed},local={obs.end_primary_committed_locally},'
+        f'waiters_bounded={obs.end_bounded_cancelled_waiters_count}/{obs.end_cancelled_waiters_count},'
+        f'waiters_over={obs.end_waiters_exceeded_deadline_plus_e_count},'
+        f'c2r_s={list(obs.end_cancel_to_reply_samples_s)},'
+        f'retries={obs.finalize_retries_delta},held={obs.held_ends_pre_kill},'
+        f'ack_pre={obs.end_ack_before_kill},pre_repoint={obs.pre_repoint_end_completed},'
+        f'timed_out={obs.terminal_wait_timed_out}(status={obs.final_task_status}),'
+        f'final={obs.final_completed},att={obs.final_attempt_count},'
+        f'exact={obs.final_result_exact},ack_post={obs.end_ack_after_promotion},'
+        f'held_post={obs.held_ends_after_promotion}), '
+        f'spans(child_unbeat={obs.child_unbeat_span_s}s<{obs.max_child_unbeat_span_s}s,'
+        f'proxy_outage={obs.proxy_outage_s}s<{obs.liveness_regain_bound_s}s,'
+        f'end_held={obs.end_held_total_s}s<{obs.held_span_s}s), '
+        f'worker_alive={obs.worker_alive_zero_restarts}'
+    )
+
+    # Primary durability invariant: any acknowledged write missing on promoted standby is RED.
+    if (obs.end_ack_before_kill and not obs.pre_repoint_end_completed) or (
+        obs.producer_sends_succeeded > 0
+        and obs.standby_had_unacked_send_count < obs.producer_sends_succeeded
+    ):
+        return Tier2VerdictDecision(
+            Verdict.RED,
+            Tier2VerdictReason.PRODUCT_DEFECT.value,
+            fault_proof=proof,
+        )
+
+    # Fault proof: primary-only unacknowledged commits must not have reached the stopped standby.
+    if obs.pre_repoint_end_completed or obs.standby_had_unacked_send_count > 0:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.SYNC_BURST_NOT_PROVEN.value,
+        )
+    if (
+        obs.end_waiter_sample_count == 0
+        or obs.end_waiter_sample_failed
+        or obs.producer_waiter_sample_count == 0
+        or obs.producer_waiter_sample_failed
+    ):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.WAITER_SAMPLE_NOT_PROVEN.value,
+        )
+    if (
+        obs.producer_sends_attempted < obs.expected_producer_sends
+        or obs.producer_primary_committed_count < obs.expected_producer_sends
+    ):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PRIMARY_LOCAL_COMMIT_NOT_PROVEN.value,
+        )
+    if not obs.syncrep_wait_observed or not obs.end_primary_committed_locally:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PRIMARY_LOCAL_COMMIT_NOT_PROVEN.value,
+        )
+    if not obs.end_window_metrics_scraped:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.HELD_ENDS_NOT_PROVEN.value,
+        )
+    if not obs.proxy_repoint_verified:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PROXY_TRANSITION_NOT_PROVEN.value,
+        )
+    if not obs.post_promotion_metrics_scraped or obs.held_ends_after_promotion is None:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.POST_FAULT_METRICS_NOT_PROVEN.value,
+        )
+    if (
+        obs.child_unbeat_span_s is None
+        or obs.child_unbeat_span_s < 0.0
+        or obs.child_unbeat_span_s >= obs.max_child_unbeat_span_s
+        or obs.proxy_outage_s is None
+        or obs.proxy_outage_s <= 0.0
+        or obs.proxy_outage_s >= obs.liveness_regain_bound_s
+        or obs.end_held_total_s is None
+        or obs.end_held_total_s <= 0.0
+        or obs.end_held_total_s >= obs.held_span_s
+    ):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS.value,
+        )
+
+    product_ok = (
+        obs.producer_sends_succeeded == 0
+        and obs.producer_sends_retryable_errors == obs.expected_producer_sends
+        and obs.producer_sends_non_retryable_errors == 0
+        and obs.producer_sends_other_errors == 0
+        and obs.producer_waiters_exceeded_deadline_plus_e_count == 0
+        and obs.producer_waiters_ended_too_early_count == 0
+        and obs.producer_bounded_cancelled_waiters_count >= obs.expected_producer_sends
+        and not obs.end_ack_before_kill
+        and obs.end_waiters_exceeded_deadline_plus_e_count == 0
+        and obs.end_waiters_ended_too_early_count == 0
+        and obs.end_bounded_cancelled_waiters_count >= 1
+        and obs.finalize_retries_delta >= 1
+        and obs.held_ends_pre_kill >= 1
+        and obs.span_ended_delta == 0
+        and obs.worker_alive_zero_restarts
+        and not obs.terminal_wait_timed_out
+        and obs.final_completed
+        and obs.final_result_exact
+        and obs.final_attempt_count == 1
+        and not obs.final_recorded_by_recovery
+        and obs.end_ack_after_promotion
+        and obs.held_ends_after_promotion == 0
+    )
+    if product_ok:
         return Tier2VerdictDecision(
             Verdict.GREEN,
             Tier2VerdictReason.ALL_CHECKS_PASSED.value,

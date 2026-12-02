@@ -75,6 +75,8 @@ from horsies.monitoring import TaskDetail
 
 from faults.tier1.app import instance
 from faults.tier1.app.config import (
+    FINALIZING_MARKER_BOUND_MS,
+    FINALIZING_MARKER_END_S,
     LIVENESS_PROBE_INTERVAL_MS,
     WORST_END_AFTER_DEADLINE_MS,
     ProfileTiming,
@@ -139,14 +141,13 @@ from faults.tier1.tests.conftest import (
 # Previous end-write retry span before EndWriteSpan; outages > OLD_RETRY_SPAN_S
 # prove the prior defect is fixed, while <= OLD_RETRY_SPAN_S (2s) are controls.
 OLD_RETRY_SPAN_S: Final = 3.5
-# Core child finalizing marker bounds (core/src/broker/child_writes.rs):
-# FINALIZING_MARKER_BOUND (10s) + CANCEL_REQUEST_BOUND (5s) + CANCEL_GRACE (5s) = 20s.
+# Core child finalizing marker bounds imported from faults/tier1/app/config.py
+# (pinned against core/src/broker/child_writes.rs in test_rubric_and_invariants.py).
 # Under silent blackhole / frozen server, the child waits inside mark_finalizing for up to
 # FINALIZING_MARKER_END_S before handing the result frame to the parent; adding
 # POST_MARKER_OUTAGE_S (10s) guarantees the parent holds and retries the end past OLD_RETRY_SPAN_S.
-FINALIZING_MARKER_BOUND_S: Final = 10.0
-CANCELLED_WRITE_END_S: Final = 10.0
-FINALIZING_MARKER_END_S: Final = FINALIZING_MARKER_BOUND_S + CANCELLED_WRITE_END_S
+FINALIZING_MARKER_BOUND_S: Final = FINALIZING_MARKER_BOUND_MS / 1_000.0
+CANCELLED_WRITE_END_S: Final = WORST_END_AFTER_DEADLINE_MS / 1_000.0
 POST_MARKER_OUTAGE_S: Final = 10.0
 SILENT_OUTAGE_S: Final = FINALIZING_MARKER_END_S + POST_MARKER_OUTAGE_S
 
