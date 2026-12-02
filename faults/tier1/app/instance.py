@@ -1888,4 +1888,35 @@ async def fault_l6_shared_async_echo(
     return Ok(label)
 
 
+@app.task(name='fault_l47_send_in_echo')
+def fault_l47_send_in_echo(*, label: str) -> Result[str, TaskError]:
+    """Echo task enqueued inside a caller transaction for L47."""
+    return Ok(f'l47_ok:{label}')
+
+
+@app.task(name='fault_l48_send_in_echo')
+def fault_l48_send_in_echo(*, label: str) -> Result[str, TaskError]:
+    """Echo task enqueued inside a caller transaction for L48-send-in."""
+    return Ok(f'l48_send_in_ok:{label}')
+
+
+@app.task(name='fault_l48_rerun_source')
+def fault_l48_rerun_source(
+    *,
+    run_id: str,
+    case_id: str,
+    label: str,
+) -> Result[str, TaskError]:
+    """Fail deterministically once (source task) and succeed on subsequent rerun (L48-rerun-in)."""
+    marker = SHARED_DIR / run_id / f'{case_id}_failed_once.marker'
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        fd = os.open(str(marker), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+    except FileExistsError:
+        return Ok(f'l48_rerun_ok:{label}')
+    with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+        handle.write(label)
+    return Err(TaskError(code='L48_SEED_FAILURE', message=f'seed failure for {label}'))
+
+
 app.discover_tasks(['faults.tier1.app.instance'])
