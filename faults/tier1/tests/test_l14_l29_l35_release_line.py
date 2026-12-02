@@ -53,8 +53,12 @@ build on an empty database and checks its line and chain before a row uses it.
 
 Windows: the harness holds the install lock (the session advisory lock of
 every installer) from before the request until it reads ``MIGRATING`` (plus a
-hold of named length), so the ``MIGRATING`` stage is read on the PostgreSQL
-clock; step 5 of ``horsies upgrade`` waits for it within ``INSTALL_LOCK_WAIT``.
+hold of named length). When the advance has a migration to apply, step 5 of
+``horsies upgrade`` waits for it within ``INSTALL_LOCK_WAIT``, so the
+``MIGRATING`` stage is read on the PostgreSQL clock. An advance with no
+migration (``L30``) settles without the lock: the drain then ends no earlier
+than the last read that still found the request, and sends after the first
+read of the new settled line are after ``MIGRATING``.
 
 Clocks: stored-line times, liveness reads, migration times and attempt starts
 are PostgreSQL clock reads; send times and process exits are the runner's
@@ -98,7 +102,6 @@ from faults.tier1.app.config import (
     REAPER_SHARED_THREAD_SEATS,
 )
 from faults.tier1.app.release_line_app import ReleaseLineTasks
-from faults.tier1.app.release_line_legacy import LEGACY_PROFILE
 from faults.tier1.harness.invariants import (
     ExitExpectation,
     InvariantReport,
@@ -108,6 +111,7 @@ from faults.tier1.harness.invariants import (
 from faults.tier1.harness.public_api import MonitoringReadError, read_task_detail
 from faults.tier1.harness.release_line import (
     LEGACY_APP_LOCATOR,
+    LEGACY_PROFILE,
     LineBuild,
     LineProcess,
     StoredLine,
@@ -149,6 +153,7 @@ from faults.tier1.harness.release_line_verdicts import (
     decide_l34_verdict,
     decide_l35_subcase,
     drain_loss_exit,
+    send_timeline,
     sends_summary,
 )
 from faults.tier1.harness.report import RowRecord
@@ -195,6 +200,8 @@ WARM_TIMEOUT_S: Final = 60.0
 OLDER_WORKER_COUNT: Final = 2
 HOLD_AFTER_MIGRATING_S: Final = 3.0
 MIN_AFTER_MIGRATING_SENDS: Final = 3
+AFTER_MIGRATING_SENDS: Final = 6
+AFTER_MIGRATING_WAIT_S: Final = 30.0
 # A started claim pass ends within one parent statement deadline (the runner beat interval I);
 # a claimed task starts in an idle child within this allowance.
 CLAIM_TO_START_ALLOWANCE_S: Final = 2.0
@@ -558,6 +565,21 @@ async def _watch_advance(
     return watch
 
 
+async def _sends_after(run: RowRun, producer: ProducerLoop, timeline: LineTimeline, *, older_line: int) -> None:
+    """Keep the producer running until ``AFTER_MIGRATING_SENDS`` sends started
+    after the first read of ``MIGRATING`` or of the new settled line (bounded)."""
+    deadline = time.monotonic() + AFTER_MIGRATING_WAIT_S
+    while time.monotonic() < deadline:
+        if timeline.post_drain_observed_at is None:
+            timeline.observe(await asyncio.to_thread(read_line, run.observer_url), older_line=older_line)
+        boundary = timeline.post_drain_observed_at
+        if boundary is not None and sum(1 for s in producer.sends if s.started_at > boundary) >= AFTER_MIGRATING_SENDS:
+            return
+        if producer.error is not None:
+            return
+        await asyncio.sleep(MONITOR_POLL_S)
+
+
 async def _run_handshake(fault_env: FaultEnv, *, row: str, build: LineBuild) -> None:
     started = time.monotonic()
     expects_migration = build is LineBuild.NEXT_LINE_EXCLUSIVE_MIGRATION
@@ -619,6 +641,7 @@ async def _run_handshake(fault_env: FaultEnv, *, row: str, build: LineBuild) -> 
                 )
                 if await upgrade.wait_exit(timeout_s=_advance_timeout_s(fault_env)) is None:
                     raise RuntimeError(f'{upgrade.label} did not end: {upgrade.output_tail()}')
+                await _sends_after(run, producer, watch.timeline, older_line=older_line)
                 await producer.stop()
                 stop_bound = fault_env.timing.lock_release_bound_ms(claim_budget=REAPER_PROFILE_SEATS) / 1_000.0
                 for proc in older:
@@ -660,8 +683,8 @@ async def _run_handshake(fault_env: FaultEnv, *, row: str, build: LineBuild) -> 
         older_worker_count=len(older),
         older_held_at_request=0 if watch is None else watch.older_held_at_request,
         requested_at=None if timeline is None else timeline.requested_at,
-        migrating_at=None if timeline is None else timeline.migrating_at,
-        migrating_observed_at=None if timeline is None else timeline.migrating_observed_at,
+        drain_end_at=None if timeline is None else timeline.drain_end_at,
+        post_drain_observed_at=None if timeline is None else timeline.post_drain_observed_at,
         last_older_lock_held_at=None if watch is None else watch.last_older_lock_held_at,
         older_exit_codes=tuple(e.exit_code for e in (run.exits if run else []) if e.service.startswith(f'{tag}_m')),
         older_rows_left=older_rows_left,
@@ -689,9 +712,12 @@ async def _run_handshake(fault_env: FaultEnv, *, row: str, build: LineBuild) -> 
             'older_line': older_line,
             'newer_line': newer_line,
             'sends': sends_summary(sends),
+            'send_timeline_from_request': send_timeline(sends, origin=obs.requested_at),
             'requested_at': obs.requested_at,
-            'migrating_at': obs.migrating_at,
-            'migrating_observed_at': obs.migrating_observed_at,
+            'migrating_at': None if timeline is None else timeline.migrating_at,
+            'migrating_observed_at': None if timeline is None else timeline.migrating_observed_at,
+            'drain_end_at': obs.drain_end_at,
+            'post_drain_observed_at': obs.post_drain_observed_at,
             'last_older_lock_held_at': obs.last_older_lock_held_at,
             'older_exit_codes': list(obs.older_exit_codes),
             'upgrade': f'{obs.upgrade_exit_code}/{obs.upgrade_outcome}',
@@ -1325,7 +1351,8 @@ async def test_l32_upgrade_killed_after_migrating(fault_env: FaultEnv) -> None:
 async def test_l33_older_worker_loses_its_session_in_the_drain(fault_env: FaultEnv) -> None:
     started = time.monotonic()
     row = 'L33'
-    build = LineBuild.NEXT_LINE
+    # A pending migration makes step 5 take the install lock, so MIGRATING is read while it is held.
+    build = LineBuild.NEXT_LINE_EXCLUSIVE_MIGRATION
     timing = fault_env.timing
     fault = 'pg_terminate_backend of an older worker lock session during its drain for an advance'
     invariant = (

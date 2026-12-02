@@ -40,7 +40,7 @@ operations** (blackholes use Toxiproxy `timeout=0`, not `iptables`).
 | L31 | Workers of horsies `0.8.2` (hash-pinned venv) live: `horsies upgrade` of the build under test returns `WORKERS_WITHOUT_RELEASE_LINE` naming them and migrates nothing; a worker of the build under test is refused at once with exit `1`; the `0.8.2` fleet keeps working | Python | No |
 | L32-killed-during-wait | `kill -9` of `horsies upgrade` in its drain wait (`next-line`): older workers restarted with backoff are refused with `82` inside the abandonment grace (`600 s` with no holder, from the recorded `holder_free_seen_at`), and the first restart after it withdraws the request and claims; no migration ran | Python | No |
 | L32-killed-after-migrating | `kill -9` of `horsies upgrade` after `MIGRATING` (`next-line-exclusive-migration`): an older worker is refused with `82`; a rerun continues the chain and returns `SETTLED` | Python | No |
-| L33 | `pg_terminate_backend` of an older worker's lock session in its drain (`owner-gone-rule/drain-session-loss`): no lock taken again; exit `79` within the regain bound; `MIGRATING` no earlier than the recorded owner-gone span after the kill and no later than the span plus `2 P_probe + P`; the held task ends `WORKER_CRASHED` once. `fast` reports `INCONCLUSIVE` when otherwise passing: its drain timeout ends the drain before the regain bound | Python | `default-bounds` |
+| L33 | `pg_terminate_backend` of an older worker's lock session in its drain for an advance to `next-line-exclusive-migration` (`owner-gone-rule/drain-session-loss`): no lock taken again; exit `79` within the regain bound; `MIGRATING` no earlier than the recorded owner-gone span after the kill and no later than the span plus `2 P_probe + P`; the held task ends `WORKER_CRASHED` once. `fast` reports `INCONCLUSIVE` when otherwise passing: its drain timeout ends the drain before the regain bound | Python | `default-bounds` |
 | L34 | A worker of `M + 1` (`next-line`) on a database settled at `M`: refused at once with exit `1` within the process allowance plus one connect and one statement; no request written; the older worker keeps working | Python | No |
 | L35-{drain-read-committed,migrating-read-committed,migrating-repeatable-read} | `send_in` of older-line producers across `horsies upgrade` (`next-line-exclusive-migration`) (`send-in/advance`): applied in the drain; after `MIGRATING` refused as advanced by the write fence (`FenceAnswered`), nothing written and the caller transaction commits, also in repeatable read with a snapshot taken in the drain | Python | No |
 | L36 | Downstream `reset_peer` on worker finalize bursts (`ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD`, 64-row batch) and multi-mode diamond workflow phase-2 replies | Python | No |
@@ -86,8 +86,11 @@ with workers, `horsies upgrade` and a verifier as child processes of the runner 
 with the venv of its build. After an advance the verifier runs with the build of the new line,
 because the database refuses the older line. To read the `MIGRATING` stage on the PostgreSQL
 clock, a row holds the install lock (the session advisory lock of every installer,
-`horsies:schema:v1`) from before the request until it reads `MIGRATING`; step 5 of
-`horsies upgrade` waits for it within `INSTALL_LOCK_WAIT` (300 s).
+`horsies:schema:v1`) from before the request until it reads `MIGRATING`. When the advance has a
+migration to apply, step 5 of `horsies upgrade` waits for it within `INSTALL_LOCK_WAIT` (300 s).
+An advance with no migration (`L30`) settles without the lock: its drain ends no earlier than the
+last read that still found the request, and a send after the first read of the new settled line
+is after `MIGRATING`.
 
 ## Black-Box Rules
 

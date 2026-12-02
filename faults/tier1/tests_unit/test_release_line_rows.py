@@ -86,7 +86,7 @@ def _send(label: str, started: float, ended: float, outcome: SendOutcome, task_i
 
 
 def test_send_windows_cover_each_boundary() -> None:
-    kwargs = {'requested_at': 10.0, 'migrating_at': 20.0, 'migrating_observed_at': 21.0}
+    kwargs = {'requested_at': 10.0, 'drain_end_at': 20.0, 'post_drain_observed_at': 21.0}
     assert classify_send_window(_send('a', 1.0, 2.0, SendOutcome.APPLIED, 'a'), **kwargs) is SendWindow.BEFORE_REQUEST
     assert classify_send_window(_send('b', 11.0, 12.0, SendOutcome.APPLIED, 'b'), **kwargs) is SendWindow.DRAIN
     assert (
@@ -213,6 +213,12 @@ def test_line_timeline_records_each_stage_once() -> None:
     assert timeline.holder_free_seen_at == 7.0
     assert (timeline.migrating_at, timeline.migrating_observed_at) == (9.0, 9.5)
     assert (timeline.settled_line, timeline.settled_observed_at) == (3, 10.5)
+    assert timeline.last_requested_observed_at == 7.5
+    assert (timeline.drain_end_at, timeline.post_drain_observed_at) == (9.0, 9.5)
+    no_migrating_read = LineTimeline()
+    no_migrating_read.observe(StoredLine('ADVANCE_REQUESTED', 2, 3, 1.0, 6.0, None, None, 6.5), older_line=2)
+    no_migrating_read.observe(StoredLine('SETTLED', 3, None, 10.0, None, None, None, 10.5), older_line=2)
+    assert (no_migrating_read.drain_end_at, no_migrating_read.post_drain_observed_at) == (6.5, 10.5)
     assert stored_state(LineTableAbsent(1.0)) == ('NO_TABLE', None, None)
     assert stored_state(LineRowAbsent(1.0)) == ('NO_ROW', None, None)
     assert stored_state(None) == ('NOT_READ', None, None)
@@ -320,8 +326,8 @@ def _handshake(**changes: object) -> HandshakeObservation:
         older_worker_count=2,
         older_held_at_request=2,
         requested_at=10.0,
-        migrating_at=20.0,
-        migrating_observed_at=21.0,
+        drain_end_at=20.0,
+        post_drain_observed_at=21.0,
         last_older_lock_held_at=18.0,
         older_exit_codes=(82, 82),
         older_rows_left=0,
@@ -353,7 +359,8 @@ def _handshake(**changes: object) -> HandshakeObservation:
         ),
         ({'setup_error': 'x'}, Verdict.SETUP_FAILED),
         ({'post_fault_error': 'x'}, Verdict.INCONCLUSIVE),
-        ({'migrating_observed_at': None}, Verdict.INCONCLUSIVE),
+        ({'post_drain_observed_at': None}, Verdict.INCONCLUSIVE),
+        ({'drain_end_at': None}, Verdict.INCONCLUSIVE),
         ({'older_held_at_request': 1}, Verdict.INCONCLUSIVE),
         ({'sends': ()}, Verdict.INCONCLUSIVE),
         ({'min_after_migrating_sends': 9}, Verdict.INCONCLUSIVE),

@@ -35,7 +35,8 @@ from horsies import (
     is_ok,
 )
 
-LEGACY_PROFILE: Final = 'rl-legacy'
+from faults.tier1.harness.release_line import LEGACY_PROFILE
+
 LEGACY_TASK_NAME: Final = 'fault_rl_legacy_echo'
 LEGACY_RESULT_PREFIX: Final = 'rl_legacy_ok:'
 LEGACY_WAIT_MS: Final = 30_000

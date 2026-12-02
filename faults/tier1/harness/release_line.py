@@ -39,6 +39,9 @@ UNDER_TEST_VENV: Final = Path('/opt/venv')
 RELEASE_LINE_VENV_ROOT: Final = Path('/opt/release-line')
 WORKER_APP_LOCATOR: Final = 'faults.tier1.app.release_line_app:app'
 LEGACY_APP_LOCATOR: Final = 'faults.tier1.app.release_line_legacy:app'
+# The worker profile of the 0.8.2 app (``faults/tier1/app/release_line_legacy.py``), which only
+# the 0.8.2 venv imports.
+LEGACY_PROFILE: Final = 'rl-legacy'
 VERIFIER_MODULE: Final = 'faults.tier1.harness.release_line_verify'
 ROW_DATABASE_PREFIX: Final = 'fault_rl_'
 ROW_DATABASE_NAME_MAX: Final = 63

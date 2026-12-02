@@ -1156,7 +1156,7 @@ runner = "harness-row"
 id = "L33"
 requires = ["docker-toxiproxy", "profile=default-bounds"]
 kind = "ROW"
-note = "pg_terminate_backend of an older worker lock session in its drain for horsies upgrade of the next line (fault harness build variant next-line): the worker cannot take its lock again, exits 79 within its regain bound, and MIGRATING comes no earlier than its owner-gone span after the kill and no later than the span plus the observation slack; the held task ends WORKER_CRASHED once. fast reports INCONCLUSIVE when otherwise passing: its drain timeout (10 s) ends the drain before the regain bound (25 s)"
+note = "pg_terminate_backend of an older worker lock session in its drain for horsies upgrade of the next line (fault harness build variant next-line-exclusive-migration): the worker cannot take its lock again, exits 79 within its regain bound, and MIGRATING comes no earlier than its owner-gone span after the kill and no later than the span plus the observation slack; the held task ends WORKER_CRASHED once. fast reports INCONCLUSIVE when otherwise passing: its drain timeout (10 s) ends the drain before the regain bound (25 s)"
 
 # === child-containment ===
 

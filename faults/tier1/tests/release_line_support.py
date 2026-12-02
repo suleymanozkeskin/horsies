@@ -518,12 +518,29 @@ class LineTimeline:
 
     requested_at: float | None = None
     requested_observed_at: float | None = None
+    last_requested_observed_at: float | None = None
     migrating_at: float | None = None
     migrating_observed_at: float | None = None
     settled_observed_at: float | None = None
     settled_line: int | None = None
     holder_free_seen_at: float | None = None
     last: LineRead | None = None
+
+    @property
+    def drain_end_at(self) -> float | None:
+        """The write of ``MIGRATING`` when a read found it, else the last read
+        that still found the request (``MIGRATING`` was written no earlier)."""
+        if self.migrating_at is not None:
+            return self.migrating_at
+        return self.last_requested_observed_at
+
+    @property
+    def post_drain_observed_at(self) -> float | None:
+        """The first read of ``MIGRATING`` or, when no read found it, of the new
+        settled line (``MIGRATING`` committed no later)."""
+        if self.migrating_observed_at is not None:
+            return self.migrating_observed_at
+        return self.settled_observed_at
 
     def observe(self, read: LineRead, *, older_line: int) -> None:
         self.last = read
@@ -532,6 +549,7 @@ class LineTimeline:
                 if self.requested_observed_at is None:
                     self.requested_observed_at = read.read_at
                     self.requested_at = requested_at
+                self.last_requested_observed_at = read.read_at
                 if read.holder_free_seen_at is not None:
                     self.holder_free_seen_at = read.holder_free_seen_at
             case StoredLine(state='MIGRATING', requested_at=requested_at, migrating_at=migrating_at):

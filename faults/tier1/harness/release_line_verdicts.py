@@ -70,20 +70,22 @@ def classify_send_window(
     send: SendRecord,
     *,
     requested_at: float,
-    migrating_at: float,
-    migrating_observed_at: float,
+    drain_end_at: float,
+    post_drain_observed_at: float,
 ) -> SendWindow:
     """The window of ``send``: before the request, inside the drain (started
-    after the request was written, ended before ``MIGRATING`` was written),
-    after ``MIGRATING`` was first read as committed, or across a boundary. Pure."""
+    after the request was written, ended before ``drain_end_at``: the write
+    of ``MIGRATING`` when it was read, else the last read that still found
+    the request), after the first read of ``MIGRATING`` or of the new settled
+    line (``post_drain_observed_at``), or across a boundary. Pure."""
     if send.ended_at <= requested_at - CLOCK_TOLERANCE_S:
         return SendWindow.BEFORE_REQUEST
     if (
         send.started_at >= requested_at + CLOCK_TOLERANCE_S
-        and send.ended_at <= migrating_at - CLOCK_TOLERANCE_S
+        and send.ended_at <= drain_end_at - CLOCK_TOLERANCE_S
     ):
         return SendWindow.DRAIN
-    if send.started_at >= migrating_observed_at + CLOCK_TOLERANCE_S:
+    if send.started_at >= post_drain_observed_at + CLOCK_TOLERANCE_S:
         return SendWindow.AFTER_MIGRATING
     return SendWindow.STRADDLING
 
@@ -191,8 +193,11 @@ class HandshakeObservation:
     older_worker_count: int
     older_held_at_request: int
     requested_at: float | None
-    migrating_at: float | None
-    migrating_observed_at: float | None
+    # The write of MIGRATING when a read found it, else the last read that still found the
+    # request: MIGRATING was written no earlier.
+    drain_end_at: float | None
+    # The first read of MIGRATING or of the new settled line: MIGRATING committed no later.
+    post_drain_observed_at: float | None
     last_older_lock_held_at: float | None
     older_exit_codes: tuple[int | None, ...]
     older_rows_left: int
@@ -236,8 +241,8 @@ def decide_handshake_verdict(obs: HandshakeObservation) -> VerdictDecision:
         return _decision(Verdict.SETUP_FAILED, None, f'setup: {obs.setup_error}')
     if obs.post_fault_error is not None:
         return _decision(Verdict.INCONCLUSIVE, None, f'harness: {obs.post_fault_error}')
-    if obs.requested_at is None or obs.migrating_at is None or obs.migrating_observed_at is None:
-        return _decision(Verdict.INCONCLUSIVE, None, 'ADVANCE_REQUESTED or MIGRATING not observed')
+    if obs.requested_at is None or obs.drain_end_at is None or obs.post_drain_observed_at is None:
+        return _decision(Verdict.INCONCLUSIVE, None, 'the request or the end of the drain not observed')
     if obs.older_held_at_request < obs.older_worker_count or obs.older_worker_count < 1:
         return _decision(Verdict.INCONCLUSIVE, None, 'an older worker did not hold its lock at the request')
     windows = [
@@ -246,8 +251,8 @@ def decide_handshake_verdict(obs: HandshakeObservation) -> VerdictDecision:
             classify_send_window(
                 send,
                 requested_at=obs.requested_at,
-                migrating_at=obs.migrating_at,
-                migrating_observed_at=obs.migrating_observed_at,
+                drain_end_at=obs.drain_end_at,
+                post_drain_observed_at=obs.post_drain_observed_at,
             ),
         )
         for send in obs.sends
@@ -269,8 +274,8 @@ def decide_handshake_verdict(obs: HandshakeObservation) -> VerdictDecision:
     if not waited:
         return _decision(Verdict.INCONCLUSIVE, None, 'no task waited through the drain')
     proof = (
-        f'requested_at={obs.requested_at:.3f}, migrating_at={obs.migrating_at:.3f} '
-        f'(observed {obs.migrating_observed_at:.3f}), last_older_lock={obs.last_older_lock_held_at}; '
+        f'requested_at={obs.requested_at:.3f}, drain_end_at={obs.drain_end_at:.3f}, '
+        f'post_drain_read={obs.post_drain_observed_at:.3f}, last_older_lock={obs.last_older_lock_held_at}; '
         f'drain_sends={len(drain)} applied={sum(s.outcome is SendOutcome.APPLIED for s in drain)}; '
         f'after_migrating_sends={len(after)}; waited_tasks={len(waited)}; '
         f'older_exits={list(obs.older_exit_codes)}; upgrade={obs.upgrade_exit_code}/{obs.upgrade_outcome}; '
@@ -289,8 +294,8 @@ def decide_handshake_verdict(obs: HandshakeObservation) -> VerdictDecision:
     listed = set(obs.listed_task_ids)
     if listed & refused_ids or not listed <= applied_ids:
         return _decision(Verdict.RED, proof, 'a refused send left a task')
-    if obs.last_older_lock_held_at is not None and obs.migrating_at <= obs.last_older_lock_held_at:
-        return _decision(Verdict.RED, proof, 'MIGRATING before the last older lock was free')
+    if obs.last_older_lock_held_at is not None and obs.drain_end_at <= obs.last_older_lock_held_at:
+        return _decision(Verdict.RED, proof, 'MIGRATING not proven after the last older lock was free')
     late = [
         task
         for task in obs.tasks
@@ -743,6 +748,22 @@ def decide_l31_verdict(obs: L31Observation) -> VerdictDecision:
     if not obs.probe_after_ok:
         return _decision(Verdict.RED, proof, 'the 0.8.2 fleet stopped working')
     return _decision(Verdict.GREEN, proof, 'refused naming the lineless workers; nothing migrated')
+
+
+SEND_TIMELINE_MAX: Final = 200
+
+
+def send_timeline(sends: Sequence[SendRecord], *, origin: float | None) -> list[tuple[float, float, str]]:
+    """``(start - origin, duration, outcome)`` of each send that started after
+    ``origin``, at most ``SEND_TIMELINE_MAX`` (a metric). Pure."""
+    if origin is None:
+        return []
+    timeline = [
+        (round(send.started_at - origin, 3), round(send.ended_at - send.started_at, 3), send.outcome.value)
+        for send in sends
+        if send.started_at >= origin
+    ]
+    return timeline[:SEND_TIMELINE_MAX]
 
 
 def sends_summary(sends: Sequence[SendRecord]) -> dict[str, int]:
