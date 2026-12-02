@@ -512,11 +512,11 @@ async def test_l34_newer_worker_before_the_settle(fault_env: FaultEnv) -> None:
             line_before_ok = stored_state(read_line(run.observer_url)) == ('SETTLED', older_line, None)
         except _OPERATIONAL_ERRORS as exc:
             setup_error = _err(exc)
-        if setup_error is None and run is not None and older is not None and tasks is not None:
+        if setup_error is None and run is not None and older is not None and tasks is not None and control_s is not None:
             try:
                 newer, newer_code, newer_took_lock = await _boot_and_watch(
                     run, 'rl_l34_n1', LineBuild.NEXT_LINE,
-                    timeout_s=(control_s or 0.0) + allowance_s + REFUSAL_WAIT_MARGIN_S,
+                    timeout_s=control_s + allowance_s + REFUSAL_WAIT_MARGIN_S,
                 )
                 fault_env.mark_fault_injected('worker of the next line started on a settled older line')
                 if newer_code is not None:
@@ -1117,6 +1117,8 @@ async def test_l29_release_that_keeps_the_line(fault_env: FaultEnv) -> None:
         newer_exit_before_stop=newer_exit_before_stop,
         stop_exit_codes=tuple(stop_codes),
         line_unchanged=line_unchanged,
+        producer_error=None if producer is None else producer.error,
+        sends=sends,
         tasks=() if report is None else task_ends(report, labels),
     )
     decision = decide_l29_verdict(obs)

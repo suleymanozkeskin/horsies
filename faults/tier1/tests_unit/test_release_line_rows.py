@@ -907,6 +907,8 @@ def _l29(**changes: object) -> L29Observation:
         newer_exit_before_stop=None,
         stop_exit_codes=(0, 0, 0),
         line_unchanged=True,
+        producer_error=None,
+        sends=(_send('s1', 40.0, 40.1, SendOutcome.APPLIED, 'a'), _send('s2', 55.0, 55.1, SendOutcome.APPLIED, 'b')),
         tasks=(
             _task('a', first_started_at=40.0, worker_id='w-x1'),
             _task('b', first_started_at=55.0, worker_id='w-x1'),
@@ -938,6 +940,8 @@ def _l29(**changes: object) -> L29Observation:
         ({'migration_installed_on': None}, Verdict.RED),
         ({'migration_seen_at': None}, Verdict.RED),
         ({'newer_exit_before_stop': 1}, Verdict.RED),
+        ({'producer_error': 'TypeError: x'}, Verdict.RED),
+        ({'sends': (_send('s1', 55.0, 55.1, SendOutcome.REFUSED_OTHER, None),)}, Verdict.RED),
         ({'older_held_after_migration': 1}, Verdict.RED),
         ({'older_exits_before_stop': (79, None)}, Verdict.RED),
         ({'stop_exit_codes': (0, 1, 0)}, Verdict.RED),

@@ -851,6 +851,8 @@ class L29Observation:
     newer_exit_before_stop: int | None
     stop_exit_codes: tuple[int, ...]
     line_unchanged: bool
+    producer_error: str | None
+    sends: tuple[SendRecord, ...]
     tasks: tuple[TaskEnd, ...]
 
 
@@ -870,10 +872,10 @@ def _older_workers_without_task_after(obs: L29Observation, seen_at: float) -> li
 def decide_l29_verdict(obs: L29Observation) -> VerdictDecision:
     """L29. INCONCLUSIVE when the older workers did not hold their locks
     before the ``Online`` migration or no task started before it; RED when the
-    build of the same line did not start with its migration recorded, an
-    older worker stopped, lost its lock or started no task after the
-    migration commit, a stop was not clean, the line changed, or a task did
-    not complete once. Pure."""
+    build of the same line did not start with its migration recorded, a send
+    of the build under test raised or was refused, an older worker stopped,
+    lost its lock or started no task after the migration commit, a stop was
+    not clean, the line changed, or a task did not complete once. Pure."""
     if obs.setup_error is not None:
         return _decision(Verdict.SETUP_FAILED, None, f'setup: {obs.setup_error}')
     if obs.post_fault_error is not None:
@@ -893,6 +895,7 @@ def decide_l29_verdict(obs: L29Observation) -> VerdictDecision:
         f'first seen {_optional(obs.migration_seen_at)} by the same-line build (lock={obs.newer_took_lock}); '
         f'older locks before/after={obs.older_held_before_migration}/{obs.older_held_after_migration} '
         f'of {older_count}; tasks started before={started_before} of {len(obs.tasks)}; '
+        f'sends={len(obs.sends)} refused={sum(1 for s in obs.sends if s.outcome is not SendOutcome.APPLIED)}; '
         f'stop exits={list(obs.stop_exit_codes)}'
     )
     if (
@@ -904,6 +907,10 @@ def decide_l29_verdict(obs: L29Observation) -> VerdictDecision:
         return _decision(Verdict.RED, proof, 'the build of the same line did not start with its migration')
     if started_before < 1:
         return _decision(Verdict.INCONCLUSIVE, proof, 'no task started before the migration')
+    if obs.producer_error is not None:
+        return _decision(Verdict.RED, proof, f'a send of the build under test raised: {obs.producer_error}')
+    if any(send.outcome is not SendOutcome.APPLIED for send in obs.sends):
+        return _decision(Verdict.RED, proof, 'a send of the build under test was refused')
     if obs.older_held_after_migration < older_count or any(
         code is not None for code in obs.older_exits_before_stop
     ):
