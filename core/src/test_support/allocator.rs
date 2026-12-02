@@ -7,6 +7,11 @@
 //! and a free takes its size off the count of the thread that frees it. A
 //! test that reads the count runs its work on its own thread (a tokio
 //! runtime of one thread), so the work allocates and frees there.
+//!
+//! Each thread also keeps the peak of its count since its last
+//! [`start_peak_of_this_thread`]: the most bytes that a step held at one
+//! time. A realloc counts the new block before it frees the old one: a block
+//! that moves is in memory two times while its bytes are copied.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -14,6 +19,9 @@ use std::cell::Cell;
 thread_local! {
     /// The bytes that this thread allocated and did not free.
     static HELD_BYTES: Cell<isize> = const { Cell::new(0) };
+    /// The highest value of [`HELD_BYTES`] since the last
+    /// [`start_peak_of_this_thread`] of this thread.
+    static PEAK_BYTES: Cell<isize> = const { Cell::new(0) };
 }
 
 /// The system allocator, with a count of the bytes that each thread holds.
@@ -28,10 +36,26 @@ pub(crate) fn held_bytes_of_this_thread() -> isize {
     HELD_BYTES.with(Cell::get)
 }
 
-/// Add `bytes` to the count of the calling thread. It neither allocates nor
-/// panics; a thread whose locals are gone keeps no count.
+/// Start the peak of the calling thread at its count now.
+pub(crate) fn start_peak_of_this_thread() {
+    PEAK_BYTES.with(|peak| peak.set(held_bytes_of_this_thread()));
+}
+
+/// The most heap bytes that the calling thread held at one time since its
+/// last [`start_peak_of_this_thread`].
+pub(crate) fn peak_bytes_of_this_thread() -> isize {
+    PEAK_BYTES.with(Cell::get)
+}
+
+/// Add `bytes` to the count of the calling thread, and raise its peak to the
+/// new count when the count is above it. It neither allocates nor panics; a
+/// thread whose locals are gone keeps no count.
 fn count_on_this_thread(bytes: isize) {
-    let _counted = HELD_BYTES.try_with(|held| held.set(held.get().wrapping_add(bytes)));
+    let _counted = HELD_BYTES.try_with(|held| {
+        let count = held.get().wrapping_add(bytes);
+        held.set(count);
+        let _peaked = PEAK_BYTES.try_with(|peak| peak.set(peak.get().max(count)));
+    });
 }
 
 /// `size` as a count. A `Layout` keeps its size at or below `isize::MAX`.
@@ -73,7 +97,9 @@ unsafe impl GlobalAlloc for CountingAllocator {
         // every block of this allocator comes from `System`.
         let moved = unsafe { System.realloc(pointer, layout, new_size) };
         if !moved.is_null() {
-            count_on_this_thread(signed(new_size).wrapping_sub(signed(layout.size())));
+            // The new block first: the peak counts both blocks of a move.
+            count_on_this_thread(signed(new_size));
+            count_on_this_thread(signed(layout.size()).wrapping_neg());
         }
         moved
     }

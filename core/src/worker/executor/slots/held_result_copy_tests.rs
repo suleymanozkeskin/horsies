@@ -1,5 +1,6 @@
 //! The bytes of a held result while the outcome writer holds it and sends
-//! its write, with no database: one live copy from the read to the commit.
+//! its write, with no database: one live copy from the read to the commit,
+//! and at most two copies at one time while the result is read.
 //!
 //! The heap count of the test thread (`test_support::allocator`) sees every
 //! heap byte that the read, the hold, the sends and the finalize batcher
@@ -26,7 +27,9 @@ use crate::core::lifecycle::{
 use crate::core::types::TaskStatus;
 use crate::db::{PoolSizing, Reserve, Transience, WORKER_RESERVED_CONNECTIONS};
 use crate::events::AttemptStart;
-use crate::test_support::allocator::held_bytes_of_this_thread;
+use crate::test_support::allocator::{
+    held_bytes_of_this_thread, peak_bytes_of_this_thread, start_peak_of_this_thread,
+};
 use crate::worker::end_write_span::{
     wait_after, EndHolding, HeldSpan, SingleSendSpan, END_SEND_FIRST_WAIT,
 };
@@ -47,6 +50,16 @@ const RESULT_VALUE_BYTES: usize = 4 * 1024 * 1024;
 /// channel, the boxed future of a send, the flusher task, the batch of one
 /// row).
 const END_OVERHEAD_BOUND_BYTES: isize = 64 * 1024;
+
+/// The most copies of the measured result that its read holds at one time:
+/// the reported envelope and the stored envelope while the stored envelope
+/// is built, then the stored envelope and its shared copy.
+const READ_COPIES_AT_ONCE: isize = 2;
+
+/// The most heap bytes above [`READ_COPIES_AT_ONCE`] copies of the stored
+/// envelope that the read may hold at its peak: the slots of the envelope
+/// read, the hold and the read end.
+const READ_OVERHEAD_BOUND_BYTES: isize = 64 * 1024;
 
 /// The most heap bytes above the reading before the end that may stay after
 /// its commit. The end keeps nothing; the bound covers what the batcher
@@ -248,6 +261,9 @@ fn count_of(bytes: u64) -> isize {
 ///   the stored envelope, and the end is held with its bytes; then the
 ///   thread holds the stored envelope and at most
 ///   [`END_OVERHEAD_BOUND_BYTES`] more;
+/// - the peak of the read: at most [`READ_COPIES_AT_ONCE`] copies of the
+///   stored envelope and [`READ_OVERHEAD_BOUND_BYTES`] more; at least the
+///   reported and the stored envelope, as a control of the peak count;
 /// - each send, read inside the batch write while the batch holds the row:
 ///   the same bound (send 1 not sent, send 2 with its reply lost, send 3
 ///   finds the commit of send 2);
@@ -285,10 +301,28 @@ async fn a_held_result_keeps_one_copy_from_its_read_to_its_commit() {
          {reported_bytes} bytes"
     );
 
+    start_peak_of_this_thread();
     let read = writer.read_end(&measured, reported(envelope));
+    let read_peak = peak_bytes_of_this_thread() - no_end;
     let (held_count, held_bytes) = writer.held_ends().held();
     assert_eq!(held_count, 1, "the read holds the end");
     let stored = count_of(held_bytes.size_bytes());
+    assert_eq!(
+        stored, reported_bytes,
+        "the reported envelope is in the stored form, so both have the bytes S"
+    );
+    assert!(
+        read_peak >= stored + reported_bytes,
+        "the peak of the read is {read_peak} bytes; the read holds the reported and the stored \
+         envelope at one time, {} bytes",
+        stored + reported_bytes,
+    );
+    assert!(
+        read_peak <= READ_COPIES_AT_ONCE * stored + READ_OVERHEAD_BOUND_BYTES,
+        "while the end was read the thread held up to {read_peak} bytes for a stored envelope \
+         of {stored} bytes; the bound is {} bytes",
+        READ_COPIES_AT_ONCE * stored + READ_OVERHEAD_BOUND_BYTES,
+    );
     let after_read = held_bytes_of_this_thread() - no_end;
     assert!(
         after_read >= stored,

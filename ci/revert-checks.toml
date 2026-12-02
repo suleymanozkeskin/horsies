@@ -916,7 +916,9 @@ expect = "fail"
 
 # ---- A held result keeps one live copy of its bytes from its read to its commit ----
 # The test counts the heap bytes of its thread while the outcome writer reads, holds and sends a
-# 4 MiB result through two failed sends and the wait of an outage, then the commit.
+# 4 MiB result through two failed sends and the wait of an outage, then the commit. The read
+# holds at most two copies of the result at one time (the peak of the thread's count), and the
+# strict JSON check keeps no copy of a string value.
 
 [[check]]
 id = "held-result-sends-share-the-read-envelope"
@@ -945,11 +947,41 @@ timeout_minutes = 45
 [[check]]
 id = "held-result-bytes-free-after-the-commit"
 file = "core/src/worker/executor/slots/outcome.rs"
-find = '        EnvelopeRead::Value(envelope) => (ResultRead::Value, ReadWrite::Success { envelope }),'
-replace = '''        EnvelopeRead::Value(envelope) => {
-            std::mem::forget(Arc::clone(&envelope));
-            (ResultRead::Value, ReadWrite::Success { envelope })
-        }'''
+find = '            let envelope = Arc::<str>::from(stored);'
+replace = '''            let envelope = Arc::<str>::from(stored);
+            std::mem::forget(Arc::clone(&envelope));'''
 command = 'cargo test -p horsies-core --lib --features web -- worker::executor::slots::held_result_copy_tests::a_held_result_keeps_one_copy_from_its_read_to_its_commit --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "held-result-read-builds-the-envelope-at-its-length"
+file = "core/src/worker/executor/slots/outcome.rs"
+find = '''    let envelope = TaskResult::Ok(raw);
+    let mut length = WrittenBytes::default();
+    serde_json::to_writer(&mut length, &envelope).map_err(|error| error.to_string())?;
+    let mut stored = Vec::with_capacity(length.count());
+    serde_json::to_writer(&mut stored, &envelope).map_err(|error| error.to_string())?;
+    String::from_utf8(stored).map_err(|error| error.to_string())'''
+replace = '''    serde_json::to_string(&TaskResult::Ok(raw)).map_err(|error| error.to_string())'''
+command = 'cargo test -p horsies-core --lib --features web -- worker::executor::slots::held_result_copy_tests::a_held_result_keeps_one_copy_from_its_read_to_its_commit --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "held-result-read-drops-the-report-first"
+file = "core/src/worker/executor/slots/outcome.rs"
+find = '            drop(envelope);'
+replace = ''
+command = 'cargo test -p horsies-core --lib --features web -- worker::executor::slots::held_result_copy_tests::a_held_result_keeps_one_copy_from_its_read_to_its_commit --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "strict-check-keeps-no-copy-of-a-string-value"
+file = "core/src/core/codec/strict_read.rs"
+find = '''            Some(b'"') => self.string(&mut UnkeptCharacters),'''
+replace = '''            Some(b'"') => self.key().map(|_key| ()),'''
+command = 'cargo test -p horsies-core --lib --features web -- core::codec::strict_read::tests::a_string_value_is_checked_without_a_copy --exact'
 expect = "fail"
 timeout_minutes = 45

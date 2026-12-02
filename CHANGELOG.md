@@ -8,6 +8,17 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+- **Core: the read of a reported result holds at most two copies of the
+  result at one time.** The worker writes the stored envelope of a success
+  value into a buffer of its exact length, drops the envelope that the child
+  reported, and then makes the shared copy that the end keeps. The strict
+  JSON check no longer copies the string values of a text; it keeps only the
+  text of the object keys. Before, the check copied each string value into a
+  buffer that grew while it was read, the envelope buffer grew to about two
+  times the result while the value was written, and the shared copy was made
+  while the reported envelope was still in memory: the read of a result of
+  `S` bytes held up to `4 x S`, now `2 x S`. The stored bytes do not change.
+
 - **A first `horsies upgrade` from 0.8.x that stops after migration 1010 or
   1011 is completed by the next installing process (Python, Rust,
   TypeScript).** The first upgrade from a build before the release line
