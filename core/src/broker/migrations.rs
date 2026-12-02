@@ -171,9 +171,14 @@
 //!      bookkeeping row ([`chain_transactions`]). So a first install that
 //!      stops leaves an empty database, or the release line table, and never
 //!      a horsies schema without it: only a build before the release line
-//!      leaves that. After the text of migration 1000 its transaction also
-//!      publishes the history readers (`horsies_publish_history_readers`),
-//!      and the transaction of the first migration that admits this
+//!      leaves that, or a first `horsies upgrade` from such a build that
+//!      stopped. A stop after migration 1010 or 1011 is the only one that
+//!      no release leaves ([`schema_end_before_the_line`]): the install of a
+//!      first operation completes it, as the upgrade would
+//!      ([`pre_line_worker_read`]). After the text of migration 1000 its
+//!      transaction also publishes the history readers
+//!      (`horsies_publish_history_readers`), and the transaction of the
+//!      first migration that admits this
 //!      client's family also writes this client's family row when the
 //!      database has none ([`family_row_at`]). The transaction of the last
 //!      migration that the install applies, when the release line table
@@ -363,6 +368,18 @@ pub(crate) const RUN_CLAIM_STATES_MIGRATION_VERSION: i64 = 1011;
 /// the release line of each live worker
 /// (`core/migrations/1012_release_line.sql`).
 pub(crate) const RELEASE_LINE_MIGRATION_VERSION: i64 = 1012;
+
+/// The newest migration of the newest release before the release line:
+/// migration 1009, horsies 0.8.2. Horsies 0.8.0 ends at migration 1000 and
+/// 0.8.1 at migration 1006. A release applies every migration of the chain
+/// up to its newest one, so a schema with no release line table whose newest
+/// migration is at or below this version can be a database of a release
+/// ([`schema_end_before_the_line`]).
+pub(crate) const NEWEST_MIGRATION_OF_A_RELEASE_BEFORE_THE_LINE: i64 =
+    OUTPUTLESS_PLAIN_RESULT_MIGRATION_VERSION;
+
+const _: () =
+    assert!(NEWEST_MIGRATION_OF_A_RELEASE_BEFORE_THE_LINE < RELEASE_LINE_MIGRATION_VERSION);
 
 /// Version of the migration that adds the installation id of the database
 /// and its reset (`core/migrations/1013_installation.sql`).
@@ -734,7 +751,7 @@ enum FirstTransaction {
     /// release line table. A first install that stops leaves an empty
     /// database, or the release line table, and never a horsies schema
     /// without it: the stored state of a build before the release line,
-    /// which only `horsies upgrade` installs into.
+    /// or of a first `horsies upgrade` from one that stopped.
     ThroughReleaseLine { end: usize },
     /// The apply starts after migration 1000, or the chain does not hold
     /// migration 1012 (the chain of a build before the release line): each
@@ -811,6 +828,55 @@ const fn first_install_declares_no_index_step() -> bool {
 }
 
 const _: () = assert!(first_install_declares_no_index_step());
+
+/// What the newest migration of a schema with the migration bookkeeping
+/// table and no release line table says about the install that left it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SchemaEndBeforeTheLine {
+    /// A release before the release line applies the migration, or this
+    /// build's chain does not hold it before migration 1012: a database of
+    /// a release, or one that no install of this build's chain explains.
+    /// Only `horsies upgrade` installs into it.
+    AReleaseApplies,
+    /// A migration of this build's chain after
+    /// [`NEWEST_MIGRATION_OF_A_RELEASE_BEFORE_THE_LINE`] and before migration
+    /// 1012 ([`migrations_only_a_chain_with_the_line_applies`]): no release
+    /// applies it. A first install of this build commits migrations 1000
+    /// through 1012 in one transaction ([`chain_transactions`]), so the
+    /// schema is a first `horsies upgrade` from a release before the release
+    /// line that stopped after this migration committed.
+    FirstUpgradeStopped,
+}
+
+/// The migrations of `chain` that no release before the release line
+/// applies and that run before the release line table exists: after
+/// [`NEWEST_MIGRATION_OF_A_RELEASE_BEFORE_THE_LINE`] and before
+/// [`RELEASE_LINE_MIGRATION_VERSION`], in chain order. Migrations 1010 and
+/// 1011 of the embedded chain. Pure.
+pub(crate) fn migrations_only_a_chain_with_the_line_applies(
+    chain: &[EmbeddedMigration],
+) -> impl Iterator<Item = i64> + '_ {
+    chain
+        .iter()
+        .map(|migration| migration.version)
+        .filter(|version| {
+            *version > NEWEST_MIGRATION_OF_A_RELEASE_BEFORE_THE_LINE
+                && *version < RELEASE_LINE_MIGRATION_VERSION
+        })
+}
+
+/// The [`SchemaEndBeforeTheLine`] of a schema with no release line table
+/// whose newest migration recorded as succeeded is `newest`, for this
+/// build's `chain`. Pure.
+pub(crate) fn schema_end_before_the_line(
+    chain: &[EmbeddedMigration],
+    newest: i64,
+) -> SchemaEndBeforeTheLine {
+    match migrations_only_a_chain_with_the_line_applies(chain).any(|version| version == newest) {
+        true => SchemaEndBeforeTheLine::FirstUpgradeStopped,
+        false => SchemaEndBeforeTheLine::AReleaseApplies,
+    }
+}
 
 /// Whether the transaction of a migration publishes the history readers
 /// (`horsies_publish_history_readers`, baseline `0008`) after its text.
@@ -2345,9 +2411,11 @@ pub enum SchemaInstallError {
     )]
     ReleaseLineChanged,
     /// The install of `horsies upgrade` into a database with no release
-    /// line (`stored`) found, under the install lock, workers of a build
-    /// before the release line that hold their liveness lock. Nothing was
-    /// changed. Retryable after they stop.
+    /// line (`stored`), or the install of a first operation that completes
+    /// a first upgrade that stopped before the release line table, found,
+    /// under the install lock, workers of a build before the release line
+    /// that hold their liveness lock. Nothing was changed. Retryable after
+    /// they stop.
     #[error(
         "schema install refused: the database is at {stored}, and workers of a build before the \
          release line are live: {}; nothing was written",
@@ -2488,10 +2556,18 @@ impl From<SchemaInstallError> for BrokerError {
             }
             SchemaInstallError::ReleaseLine(refusal) => BrokerError::ReleaseLine(refusal),
             SchemaInstallError::ReleaseLineChanged => BrokerError::ReleaseLineChanged,
-            // Only the install of `horsies upgrade` meets live workers of
-            // an earlier build; the database does not admit this build's
-            // line yet.
-            SchemaInstallError::PreLineWorkersLive { stored, .. } => {
+            // Only the install of `horsies upgrade` and the completion of a
+            // stopped first upgrade meet live workers of an earlier build;
+            // the database does not admit this build's line yet. The
+            // refusal has no field for the workers; they are logged here.
+            SchemaInstallError::PreLineWorkersLive {
+                stored, workers, ..
+            } => {
+                tracing::warn!(
+                    workers = %workers.join(", "),
+                    "workers of a build before the release line are live; the schema install \
+                     did not run",
+                );
                 BrokerError::ReleaseLine(ReleaseLineRefusal::NotYetAdvanced {
                     stored,
                     own_line: RELEASE_LINE,
@@ -2700,6 +2776,7 @@ pub(crate) fn later_migrations_admission(
         }
         | LineReading::NoSchema
         | LineReading::SchemaBeforeLine
+        | LineReading::FirstUpgradeStopped { .. }
         | LineReading::NotSettled => LaterMigrationsAdmission::NotAdmitted,
     }
 }
@@ -3494,6 +3571,12 @@ async fn claim_in(
 /// - `ReleaseLine`: the stored release line, read again under the install
 ///   lock before any migration, refuses a process of this build under
 ///   `rule`; nothing was changed; not retryable.
+/// - `PreLineWorkersLive`: the install continues into a database with no
+///   release line under [`InstallLineRule::Upgrade`], or into a first
+///   upgrade that stopped before the release line table
+///   ([`LineReading::FirstUpgradeStopped`]), and workers of a build before
+///   the release line hold their liveness lock; nothing was changed;
+///   retryable after they stop.
 /// - `ReleaseLineChanged`: that read found an abandoned advance request of
 ///   a worker's line that the check before the lock had not found, or,
 ///   under [`InstallLineRule::Upgrade`], a line that the upgrade does not
@@ -3831,11 +3914,15 @@ async fn install_under_lock(
 /// Reads the stored release line once on `connection`, which holds the
 /// install lock, before `deadline`, and applies the decision of `rule` for
 /// this build: for [`InstallLineRule::FirstOperation`] the decision of the
-/// first operation ([`line_verdict_under_install_lock`]: an empty database
-/// and a table with no row admit the install, a schema before the release
+/// first operation ([`line_verdict_under_install_lock`]: an empty database,
+/// a table with no row and a first `horsies upgrade` that stopped before
+/// the release line table admit the install, a schema before the release
 /// line refuses it); for [`InstallLineRule::Upgrade`] the upgrade's
-/// decision ([`upgrade_settle_under_install_lock`]). Returns the settle of
-/// the last migration. Writes nothing.
+/// decision ([`upgrade_settle_under_install_lock`]). An install that the
+/// decision admits into a database with no release line then reads the
+/// live workers of a build before the release line, by
+/// [`pre_line_worker_read`]. Returns the settle of the last migration.
+/// Writes nothing.
 ///
 /// The check before the lock ran on another connection, and this install
 /// may have waited for the lock since: another installer can have settled
@@ -3843,8 +3930,8 @@ async fn install_under_lock(
 /// this build's migrations to a database settled at that line.
 ///
 /// Errors: `ReleaseLine` and `ReleaseLineChanged` from the decision;
-/// `Statement` (every failure other than a missing function or table);
-/// `RowDecode`.
+/// `PreLineWorkersLive`; `Statement` (every failure other than a missing
+/// function or table); `RowDecode`.
 async fn check_line_under_lock(
     connection: &mut PooledConnection,
     rule: InstallLineRule,
@@ -3864,12 +3951,25 @@ async fn check_line_under_lock(
                 LockedLineVerdict::Changed => InstallLineVerdict::Changed,
             }
         }
-        InstallLineRule::Upgrade => {
-            let verdict = upgrade_settle_under_install_lock(reading, RELEASE_LINE);
-            check_no_pre_line_workers(connection, verdict, reading, log, deadline).await?;
-            verdict
-        }
+        InstallLineRule::Upgrade => upgrade_settle_under_install_lock(reading, RELEASE_LINE),
     };
+    match pre_line_worker_read(rule, verdict, reading) {
+        PreLineWorkerRead::NotRead => {}
+        PreLineWorkerRead::Upgrade => {
+            check_no_pre_line_workers(connection, reading, log, deadline).await?;
+        }
+        PreLineWorkerRead::StoppedFirstUpgrade { newest } => {
+            check_no_pre_line_workers(connection, reading, log, deadline).await?;
+            tracing::warn!(
+                newest_version = newest,
+                release_line = %RELEASE_LINE,
+                "the database has no release line table, and its newest migration {newest} is \
+                 one that no release before the release line applies: a first horsies upgrade \
+                 stopped after it; no worker of a build before the release line is live, and \
+                 this install completes the chain and settles release line {RELEASE_LINE}",
+            );
+        }
+    }
     match verdict {
         InstallLineVerdict::Continue(settle) => Ok(settle),
         InstallLineVerdict::Refuse(refusal) => Err(SchemaInstallError::ReleaseLine(refusal)),
@@ -3877,30 +3977,89 @@ async fn check_line_under_lock(
     }
 }
 
-/// For the install of `horsies upgrade` that continues into a database
-/// with no release line (`reading`), one read of the live workers on
-/// `connection`, which holds the install lock: a worker of an earlier build
-/// that started after the run's own read refuses the install. A pre-line
-/// worker that takes its lock after this read, before migration 1012
-/// commits, is not seen: the one-time stop of every older worker stays the
-/// documented rule. Reads only.
+/// Whether an install reads the live workers of a build before the release
+/// line under the install lock, before its first migration
+/// ([`check_no_pre_line_workers`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PreLineWorkerRead {
+    /// No read: the decision refused the install; the database has a stored
+    /// line; or the install of a first operation continues into an empty
+    /// database (it has no liveness table) or into a release line table
+    /// with no row.
+    NotRead,
+    /// The install of `horsies upgrade` continues into a database with no
+    /// release line: the read of its first-line path, again under the lock.
+    Upgrade,
+    /// The install of a first operation continues into a first `horsies
+    /// upgrade` that stopped after migration `newest` committed
+    /// ([`LineReading::FirstUpgradeStopped`]). It completes that upgrade
+    /// under the install lock, so it repeats the read of the upgrade's
+    /// install: the read of the line under the lock (done), this read, the
+    /// pending migrations, and the first line in the transaction of the last
+    /// one.
+    StoppedFirstUpgrade { newest: i64 },
+}
+
+/// The [`PreLineWorkerRead`] of an install by `rule` whose read under the
+/// install lock found `reading` and decided `verdict`. Pure.
+///
+/// The upgrade of a database with no release line has no drain: there is no
+/// line table to write a request into, and the workers of a build before the
+/// release line never watch for one. It refuses while such a worker holds
+/// its liveness lock (`WORKERS_WITHOUT_RELEASE_LINE`), and so does the
+/// completion of a stopped upgrade (`PreLineWorkersLive`). A worker of a
+/// release before the release line that starts on the stopped schema is
+/// refused by its own install before its first claim: the worker of each
+/// of those releases installs at its start (its broker is
+/// `MigrateAndValidate` in every schema mode of the app), and the install
+/// refuses a newest migration above its chain (1010 or 1011 above 1009, 1006
+/// or 1000: `SchemaNewer`). The read finds a worker of such a release that
+/// started before the stopped upgrade committed its first migration.
+fn pre_line_worker_read(
+    rule: InstallLineRule,
+    verdict: InstallLineVerdict,
+    reading: LineReading,
+) -> PreLineWorkerRead {
+    match verdict {
+        InstallLineVerdict::Continue(_) => {}
+        InstallLineVerdict::Refuse(_) | InstallLineVerdict::Changed => {
+            return PreLineWorkerRead::NotRead;
+        }
+    }
+    match (rule, reading) {
+        (_, LineReading::Stored { .. }) => PreLineWorkerRead::NotRead,
+        (
+            InstallLineRule::Upgrade,
+            LineReading::NoSchema
+            | LineReading::SchemaBeforeLine
+            | LineReading::FirstUpgradeStopped { .. }
+            | LineReading::NotSettled,
+        ) => PreLineWorkerRead::Upgrade,
+        (InstallLineRule::FirstOperation(_), LineReading::FirstUpgradeStopped { newest }) => {
+            PreLineWorkerRead::StoppedFirstUpgrade { newest }
+        }
+        (
+            InstallLineRule::FirstOperation(_),
+            LineReading::NoSchema | LineReading::SchemaBeforeLine | LineReading::NotSettled,
+        ) => PreLineWorkerRead::NotRead,
+    }
+}
+
+/// One read of the live workers on `connection`, which holds the install
+/// lock, for an install that continues into a database with no release
+/// line (`reading`; [`pre_line_worker_read`]): a worker of an earlier build
+/// that holds its liveness lock refuses the install. A pre-line worker that
+/// takes its lock after this read, before migration 1012 commits, is not
+/// seen: the one-time stop of every older worker stays the documented rule.
+/// Reads only.
 ///
 /// Errors: `PreLineWorkersLive`; `Statement`; `RowDecode`.
 async fn check_no_pre_line_workers(
     connection: &mut PooledConnection,
-    verdict: InstallLineVerdict,
     reading: LineReading,
     log: StatementLog,
     deadline: WorkDeadline,
 ) -> Result<(), SchemaInstallError> {
-    match (verdict, reading) {
-        (
-            InstallLineVerdict::Continue(_),
-            LineReading::NoSchema | LineReading::SchemaBeforeLine | LineReading::NotSettled,
-        ) => {}
-        (InstallLineVerdict::Continue(_), LineReading::Stored { .. })
-        | (InstallLineVerdict::Refuse(_) | InstallLineVerdict::Changed, _) => return Ok(()),
-    }
     let live = read_lineless_workers_on(connection, log, deadline, reading)
         .await
         .map_err(|failure| match failure {

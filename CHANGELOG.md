@@ -8,6 +8,28 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+- **A first `horsies upgrade` from 0.8.x that stops after migration 1010 or
+  1011 is completed by the next installing process (Python, Rust,
+  TypeScript).** The first upgrade from a build before the release line
+  runs each migration in its own transaction. A stop after migration 1010
+  or 1011 committed left no release line table and a newest migration that
+  no release applies. Every process of the new build read it as a schema of
+  a build before the release line and was refused with
+  `RELEASE_LINE_NOT_YET_ADVANCED`. The 0.8.x workers refuse the newer
+  schema at their start. So no worker ran until `horsies upgrade` ran
+  again. Now the next process whose schema mode installs
+  (`MIGRATE_AND_VALIDATE` at its first operation, or the install call)
+  completes the chain under the install lock and settles the line of its
+  build. It runs the steps of the install of `horsies upgrade` on a
+  database with no release line: the read of the stored line under the
+  lock, the read of the live workers of a build before the release line,
+  the pending migrations, and the settle in the transaction of the last
+  migration. A live worker of a build before the release line refuses it
+  with `RELEASE_LINE_NOT_YET_ADVANCED`, and nothing is written. A stop
+  whose newest migration is 1009 or lower looks like a database of a
+  release before the release line: it is still refused, and a rerun of
+  `horsies upgrade` completes it. A process that does not install is
+  refused as before.
 - **A first install that stops before migration 1012 commits no longer needs
   `horsies upgrade` (Python, Rust, TypeScript).** A first install into an
   empty database ran each migration in its own transaction. A first install
@@ -23,7 +45,8 @@ and there is no migration contract between pre-1.0 versions.
   process whose schema mode installs completes the install at its first
   operation. A database with the bookkeeping table and no release line
   table is a database of a build before the release line (or of a first
-  upgrade from one that stopped), and it is refused as before. An install
+  upgrade from one that stopped), and it is refused as before, except a
+  first upgrade that stopped after migration 1010 or 1011. An install
   into a database that holds migrations runs each pending migration in its
   own transaction, as before.
 - **Core: `horsies upgrade` tries the step that writes `MIGRATING` again

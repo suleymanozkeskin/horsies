@@ -1,7 +1,7 @@
 ---
 title: Upgrading the Release Line
 section: shared
-summary: How to deploy a release that changes the release line - the horsies upgrade command in the Python, Rust and TypeScript CLIs, the deploy order, a Kubernetes Job with retries, the one-time stop for the first upgrade, exit code 82 and its restart rule, and the two ways out of an abandoned drain.
+summary: How to deploy a release that changes the release line - the horsies upgrade command in the Python, Rust and TypeScript CLIs, the deploy order, a Kubernetes Job with retries, the one-time stop for the first upgrade and what a stopped first upgrade leaves, exit code 82 and its restart rule, and the two ways out of an abandoned drain.
 related: [deployment-topology, deploying-code-changes, ../workers/worker-architecture, ../workers/heartbeats-recovery, ../cli, ../rust/cli, ../typescript/cli, ../tasks/errors]
 tags: [operations, upgrade, release line, horsies upgrade, exit code 82, kubernetes job, deploy order, supervisor]
 ---
@@ -247,6 +247,22 @@ While a worker of an earlier build is live, the command ends `WORKERS_WITHOUT_RE
 
 Later changes of the line need only the steps of [Deploy Order](#deploy-order).
 
+### A First Upgrade That Stops
+
+The first upgrade runs each pending migration in a transaction of its own. When the command stops (the process dies, its connection is cut, or a migration fails), the migrations that committed stay. Where it stopped decides what comes next:
+
+| Newest migration that committed | Release line table | What happens next |
+| ------------------------------- | ------------------ | ----------------- |
+| 1009 or lower | No | No stored fact tells this database from a database of a release before the release line: 0.8.2 ends at migration 1009, 0.8.1 at 1006, 0.8.0 at 1000. Every process of the new build is refused with `RELEASE_LINE_NOT_YET_ADVANCED`. Run `horsies upgrade` again: it continues from the first pending migration |
+| 1010 or 1011 | No | No release applies these migrations, so only a stopped first upgrade leaves them. The next process whose schema mode installs (`MIGRATE_AND_VALIDATE`: its first operation, or the install call `install_schema` / `installSchema`) completes the chain under the install lock and settles the line of its build. No command is needed |
+| 1012 or later | Yes, with no row | The next process whose schema mode installs applies the rest of the chain and settles the line of its build. No command is needed |
+
+A process that completes a stopped upgrade does what the install step of `horsies upgrade` does on a database with no release line. Under the install lock, it reads the stored line again, reads the live workers of a build before the release line, runs the pending migrations, and settles the line in the transaction of the last one. The command has no drain for a database with no release line, so this process has none either.
+
+A worker of a build before the release line that holds its liveness lock stops the completion: the process is refused with `RELEASE_LINE_NOT_YET_ADVANCED`, and nothing is written. Stop that worker; the next start of a process of the new build completes the chain. A worker of 0.8.0, 0.8.1 or 0.8.2 that starts on the stopped database is refused at its start, before its first claim: its install finds a migration newer than its own chain (`database schema version N is newer than this build supports (M)`).
+
+A process that does not install (`OBSERVE_ONLY`, `ASSUME_INITIALIZED`) never completes a stopped upgrade. It is refused with `RELEASE_LINE_NOT_YET_ADVANCED` until a process that installs settles the line.
+
 ## A First Install That Stops
 
 A first install is the install into an empty database: the first start of a process whose schema mode installs (`MIGRATE_AND_VALIDATE`), or `horsies upgrade` on an empty database. It runs migrations 1000 through 1012 in one transaction. Migration 1012 creates the release line table.
@@ -258,7 +274,7 @@ A first install is the install into an empty database: the first start of a proc
 
 No command is needed in either case. A process that does not install (`OBSERVE_ONLY`, `ASSUME_INITIALIZED`) does not complete the install: it starts after an installing process settled the line.
 
-A first install never leaves the bookkeeping table `horsies_migrations` without the release line table. A database in that state is a database of a build before the release line, or one whose first upgrade from such a build stopped. Only `horsies upgrade` installs into it: see [The First Upgrade](#the-first-upgrade).
+A first install never leaves the bookkeeping table `horsies_migrations` without the release line table. A database in that state is a database of a build before the release line, or one whose first upgrade from such a build stopped. See [The First Upgrade](#the-first-upgrade) and [A First Upgrade That Stops](#a-first-upgrade-that-stops).
 
 ## Things to Avoid
 

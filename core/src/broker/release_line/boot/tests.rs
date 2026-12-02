@@ -1443,8 +1443,9 @@ async fn a_schema_before_the_release_line_refuses_an_install_on_a_database() {
     let client = database.connect().await;
     client
         .batch_execute(
-            "CREATE TABLE horsies_migrations (version bigint PRIMARY KEY);
-             INSERT INTO horsies_migrations VALUES (1000);",
+            "CREATE TABLE horsies_migrations \
+             (version bigint PRIMARY KEY, success boolean NOT NULL);
+             INSERT INTO horsies_migrations VALUES (1000, true);",
         )
         .await
         .expect("a bookkeeping table of a chain before the release line");
@@ -1488,9 +1489,96 @@ async fn a_schema_before_the_release_line_refuses_an_install_on_a_database() {
 #[test]
 fn the_reading_without_a_line_table_needs_its_one_row() {
     assert!(matches!(
-        reading_without_line_table(&[]),
+        ledger_presence_of_rows(&[]),
         Err(RowDecodeError::Shape { .. })
     ));
+    assert!(matches!(
+        reading_before_line_of_rows(&[]),
+        Err(RowDecodeError::Shape { .. })
+    ));
+}
+
+/// A database with no line table and no bookkeeping table needs no other
+/// read; with the bookkeeping table, its newest migration decides.
+#[test]
+fn a_database_with_no_line_table_reads_its_newest_migration_only_with_a_bookkeeping_table() {
+    assert_eq!(without_line_table(false), WithoutLineTable::NoSchema);
+    assert_eq!(
+        without_line_table(true),
+        WithoutLineTable::ReadNewestMigration
+    );
+}
+
+/// The newest migration recorded as succeeded of a schema with no line
+/// table: 1010 and 1011, which no release before the release line applies,
+/// are a stopped first upgrade; the newest migration of each release
+/// (1000, 1006, 1009), every other migration before 1012, a version this
+/// build does not ship (65, a horsies-rust 0.x ledger), a version at or
+/// after 1012, and no succeeded row are a schema before the release line.
+#[test]
+fn only_the_migrations_that_no_release_applies_read_as_a_stopped_first_upgrade() {
+    for newest in [1010, 1011] {
+        assert_eq!(
+            reading_before_line(Some(newest)),
+            LineReading::FirstUpgradeStopped { newest },
+            "{newest}"
+        );
+    }
+    for newest in [
+        65, 1000, 1001, 1005, 1006, 1007, 1008, 1009, 1012, 1013, 9999,
+    ] {
+        assert_eq!(
+            reading_before_line(Some(newest)),
+            LineReading::SchemaBeforeLine,
+            "{newest}"
+        );
+    }
+    assert_eq!(reading_before_line(None), LineReading::SchemaBeforeLine);
+}
+
+/// A stopped first upgrade admits a process that installs, in either role:
+/// its install completes the chain. A process that does not install is
+/// refused as on a schema before the release line, and its refusal names
+/// that stored state.
+#[test]
+fn a_stopped_first_upgrade_admits_an_install_and_refuses_every_other_process() {
+    let own = line(OWN);
+    let stopped = LineReading::FirstUpgradeStopped { newest: 1010 };
+    assert_eq!(stopped.stored_line(), StoredLine::SchemaBeforeLine);
+    for role in [LineRole::Worker, LineRole::Other] {
+        assert_eq!(
+            line_verdict(stopped, own, role, LineCheckMode::Install),
+            LineVerdict::Current,
+            "{role:?}"
+        );
+        assert_eq!(
+            line_verdict(stopped, own, role, LineCheckMode::NoInstall),
+            not_yet(StoredLine::SchemaBeforeLine),
+            "{role:?}"
+        );
+        assert_eq!(
+            reading_before_lock(stopped, own, role, LineCheckMode::Install),
+            ReadingBeforeLock::Decides,
+            "{role:?}"
+        );
+        assert_eq!(
+            reading_before_lock(stopped, own, role, LineCheckMode::NoInstall),
+            ReadingBeforeLock::ReadAgainUnderLock,
+            "{role:?}"
+        );
+        assert_eq!(
+            line_verdict_under_install_lock(stopped, own, role),
+            LockedLineVerdict::Continue,
+            "{role:?}"
+        );
+    }
+    assert_eq!(
+        producer_line_verdict(stopped, own, LineCheckMode::NoInstall),
+        ProducerLineVerdict::Refuse(ReleaseLineRefusal::NotYetAdvanced {
+            stored: StoredLine::SchemaBeforeLine,
+            own_line: own,
+        })
+    );
 }
 
 // ---------------------------------------------------------------------------

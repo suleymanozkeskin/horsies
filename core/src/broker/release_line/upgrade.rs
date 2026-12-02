@@ -592,7 +592,10 @@ pub(crate) enum StartRefusal {
 /// The decision of step 2 for `reading`, for a build of line `own`. Pure.
 pub(crate) fn start_step(reading: LineReading, own: ReleaseLine) -> StartStep {
     let stage = match reading {
-        LineReading::NoSchema | LineReading::SchemaBeforeLine | LineReading::NotSettled => {
+        LineReading::NoSchema
+        | LineReading::SchemaBeforeLine
+        | LineReading::FirstUpgradeStopped { .. }
+        | LineReading::NotSettled => {
             return StartStep::FirstLine;
         }
         LineReading::Stored { stage, .. } => stage,
@@ -644,7 +647,10 @@ pub(crate) fn upgrade_settle_under_install_lock(
     own: ReleaseLine,
 ) -> InstallLineVerdict {
     let stage = match reading {
-        LineReading::NoSchema | LineReading::SchemaBeforeLine | LineReading::NotSettled => {
+        LineReading::NoSchema
+        | LineReading::SchemaBeforeLine
+        | LineReading::FirstUpgradeStopped { .. }
+        | LineReading::NotSettled => {
             return InstallLineVerdict::Continue(ChainSettle::FirstLine(own));
         }
         LineReading::Stored { stage, .. } => stage,
