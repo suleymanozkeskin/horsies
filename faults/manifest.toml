@@ -234,11 +234,11 @@ note = "DB refusal longer than RB with only held ends: worker exits 79 within RB
 cell = "task-end-survives-outage/standby-lost"
 guarantee = "task-end-survives-outage"
 client = "python"
-runner = "missing"
-id = "L27"
-requires = ["docker-toxiproxy"]
+runner = "harness-row"
+id = "L27-task-end"
+requires = ["docker-tier2"]
 kind = "ROW"
-note = "Planned fault row L27 (gha host) not built yet"
+note = "Linux Docker host (Docker socket); stop synchronous PG16 standby while 2 ISOLATED tasks finalize: proves end writes cancel SyncRepWaitForLSN at end_write_deadline (local primary commits observed yet zero AttemptRecordCompleted emitted while standby is absent, retries_delta >= 2 across initial + replay, held_ends >= 2) and complete once with exact results after pg-standby returns with 0 worker restarts"
 
 [[entry]]
 cell = "task-end-survives-outage/kill-in-finalize"
@@ -3168,11 +3168,11 @@ note = "Planned fault row L26 (gha host) not built yet"
 cell = "sync-replication-no-loss/standby-lost"
 guarantee = "sync-replication-no-loss"
 client = "python"
-runner = "missing"
-id = "L27"
-requires = ["docker-toxiproxy"]
+runner = "harness-row"
+id = "L27-standby-lost"
+requires = ["docker-tier2"]
 kind = "ROW"
-note = "Planned fault row L27 (gha host) not built yet"
+note = "Linux Docker host (Docker socket); stop synchronous PG16 standby, run 3 short-deadline producer sends plus an ISOLATED worker end, then SIGKILL & fence pg-primary and promote pg-standby: proves 3/3 locally committed producer sends return retryable Err (0 Ok), worker emits 0 AttemptRecordCompleted before kill, unacknowledged primary-only rows are absent on promoted standby, and the surviving worker flushes its held end once on timeline 2 with 0 restarts"
 
 [[entry]]
 cell = "sync-replication-no-loss/under-load"
