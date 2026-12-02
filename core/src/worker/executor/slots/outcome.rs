@@ -1114,7 +1114,12 @@ enum EnvelopeRead {
 /// outcome writes (`finalize_batch::stop::drain_then_close`). Each end that
 /// the writer writes is held in the held ends of `holding` from its read to
 /// the end of its write.
-pub struct OutcomeWriter {
+///
+/// `W` writes each batch of the finalize batcher: the batched success
+/// statement on the worker pool, or a scripted write in a test.
+pub struct OutcomeWriter<
+    W: crate::worker::finalize_batch::SuccessBatchWrite = WorkerPoolSuccessWrite,
+> {
     broker: Arc<PostgresBroker>,
     /// The worker process, recorded on the attempt row of a start refused
     /// while its row is still CLAIMED.
@@ -1123,7 +1128,7 @@ pub struct OutcomeWriter {
     child_specs: Arc<dyn ChildSpecSource>,
     worker_id: String,
     payload_policy: PayloadPolicy,
-    successes: FinalizeBatcher<WorkerPoolSuccessWrite>,
+    successes: FinalizeBatcher<W>,
     /// The held ends, the span of a held end and the bound of the one send
     /// of an end that is not held.
     holding: EndHolding,
@@ -1146,13 +1151,13 @@ struct StageWrites<'a> {
     placement: AttemptPlacement,
 }
 
-impl OutcomeWriter {
+impl<W: crate::worker::finalize_batch::SuccessBatchWrite> OutcomeWriter<W> {
     pub(crate) fn new(
         broker: Arc<PostgresBroker>,
         child_specs: Arc<dyn ChildSpecSource>,
         worker_id: String,
         payload_policy: PayloadPolicy,
-        successes: FinalizeBatcher<WorkerPoolSuccessWrite>,
+        successes: FinalizeBatcher<W>,
         holding: EndHolding,
         holder: ClaimHolder,
     ) -> Self {
@@ -2030,7 +2035,7 @@ impl OutcomeWriter {
     }
 }
 
-impl EndWrites for OutcomeWriter {
+impl<W: crate::worker::finalize_batch::SuccessBatchWrite> EndWrites for OutcomeWriter<W> {
     type Read = ReadEnd;
 
     fn read_end(&self, task: &ClaimedTask, end: AttemptEnd) -> ReadEnd {

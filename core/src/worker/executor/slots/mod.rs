@@ -56,6 +56,8 @@ mod held_dispatch_tests;
 #[cfg(test)]
 mod held_exits;
 #[cfg(test)]
+mod held_result_copy_tests;
+#[cfg(test)]
 mod isolated_run_tests;
 #[cfg(test)]
 mod isolated_stop_tests;

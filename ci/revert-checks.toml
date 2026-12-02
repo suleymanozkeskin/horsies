@@ -913,3 +913,43 @@ find = '''if obs.held_ends_reachable_below_tolerance and not _l26_held_ends_prov
 replace = '''if False and not _l26_held_ends_proven('''
 command = '''uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier2/tests_unit/test_l26_frozen_primary_verdicts.py -k "inconclusive_before_red" -q'''
 expect = "fail"
+
+# ---- A held result keeps one live copy of its bytes from its read to its commit ----
+# The test counts the heap bytes of its thread while the outcome writer reads, holds and sends a
+# 4 MiB result through two failed sends and the wait of an outage, then the commit.
+
+[[check]]
+id = "held-result-sends-share-the-read-envelope"
+file = "core/src/worker/executor/slots/outcome.rs"
+find = '                    result_json: Arc::clone(envelope),'
+replace = '                    result_json: Arc::from(envelope.to_string()),'
+command = 'cargo test -p horsies-core --lib --features web -- worker::executor::slots::held_result_copy_tests::a_held_result_keeps_one_copy_from_its_read_to_its_commit --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "held-result-write-keeps-no-copy-while-held"
+file = "core/src/worker/executor/slots/outcome.rs"
+find = '''                let write = write.into_phase_one(task, &self.worker_id, placement);
+                self.phase_one(task, &write, ClaimedRowRule::Refuse, placement, hold.0)'''
+replace = '''                let write = write.into_phase_one(task, &self.worker_id, placement);
+                let _kept_copy: Option<String> = match &write {
+                    PhaseOneWrite::Success { envelope } => Some(envelope.to_string()),
+                    PhaseOneWrite::Undecodable { .. } | PhaseOneWrite::Failure(_) => None,
+                };
+                self.phase_one(task, &write, ClaimedRowRule::Refuse, placement, hold.0)'''
+command = 'cargo test -p horsies-core --lib --features web -- worker::executor::slots::held_result_copy_tests::a_held_result_keeps_one_copy_from_its_read_to_its_commit --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "held-result-bytes-free-after-the-commit"
+file = "core/src/worker/executor/slots/outcome.rs"
+find = '        EnvelopeRead::Value(envelope) => (ResultRead::Value, ReadWrite::Success { envelope }),'
+replace = '''        EnvelopeRead::Value(envelope) => {
+            std::mem::forget(Arc::clone(&envelope));
+            (ResultRead::Value, ReadWrite::Success { envelope })
+        }'''
+command = 'cargo test -p horsies-core --lib --features web -- worker::executor::slots::held_result_copy_tests::a_held_result_keeps_one_copy_from_its_read_to_its_commit --exact'
+expect = "fail"
+timeout_minutes = 45
