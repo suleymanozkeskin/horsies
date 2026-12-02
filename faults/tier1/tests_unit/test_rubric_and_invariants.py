@@ -8277,13 +8277,23 @@ def _readyz(status: int, body: str) -> Any:
 _L6_STARTS = _readyz(503, 'not ready: the worker starts\n')
 
 
-def _run_l6_poll(client: _FakeProbeClient, *, timeout_s: float = 2.0) -> tuple[Any, _FakeClock]:
-    from faults.tier1.tests.test_l06_child_oom import _poll_livez_and_readyz
+def _run_l6_poll(
+    client: _FakeProbeClient,
+    *,
+    timeout_s: float = 2.0,
+    post_oom: bool = False,
+) -> tuple[Any, _FakeClock]:
+    from faults.tier1.tests.test_l06_child_oom import (
+        L6_POST_OOM_WAIT_BODIES,
+        L6_STARTUP_WAIT_BODIES,
+        _poll_livez_and_readyz,
+    )
 
     clock = _FakeClock()
     result = _poll_livez_and_readyz(
         client,  # type: ignore[arg-type]
         timeout_s=timeout_s,
+        wait_bodies=L6_POST_OOM_WAIT_BODIES if post_oom else L6_STARTUP_WAIT_BODIES,
         poll_s=0.5,
         sleep=clock.sleep,
         monotonic=clock.monotonic,
@@ -8305,7 +8315,7 @@ def test_l6_poll_starting_until_bound_is_a_bound_outcome() -> None:
 
     client = _FakeProbeClient([_L6_STARTS])
     result, clock = _run_l6_poll(client, timeout_s=2.0)
-    assert result.outcome is ReadyPollOutcome.STARTING_AT_BOUND
+    assert result.outcome is ReadyPollOutcome.WAITING_AT_BOUND
     assert result.body == 'not ready: the worker starts\n'
     assert clock.now >= 2.0
 
@@ -8319,6 +8329,43 @@ def test_l6_poll_other_503_body_fails_at_once() -> None:
     assert result.body == 'not ready: no child serves\n'
     assert client.readyz_calls == 1
     assert clock.now == 0.0
+
+
+_L6_NO_CHILD = _readyz(503, 'not ready: no child serves\n')
+
+
+def test_l6_post_oom_poll_waits_through_no_child_serves_then_ready() -> None:
+    from faults.tier1.tests.test_l06_child_oom import ReadyPollOutcome
+
+    client = _FakeProbeClient([_L6_NO_CHILD, _L6_NO_CHILD, _readyz(200, 'ready\n')])
+    result, _ = _run_l6_poll(client, post_oom=True)
+    assert result.outcome is ReadyPollOutcome.READY
+    assert client.readyz_calls == 3
+
+
+def test_l6_post_oom_poll_no_child_serves_until_the_bound() -> None:
+    from faults.tier1.tests.test_l06_child_oom import ReadyPollOutcome
+
+    result, clock = _run_l6_poll(_FakeProbeClient([_L6_NO_CHILD]), post_oom=True)
+    assert result.outcome is ReadyPollOutcome.WAITING_AT_BOUND
+    assert result.body == 'not ready: no child serves\n'
+    assert clock.now >= 2.0
+
+
+def test_l6_post_oom_poll_other_503_body_fails_at_once() -> None:
+    from faults.tier1.tests.test_l06_child_oom import ReadyPollOutcome
+
+    client = _FakeProbeClient([_readyz(503, 'not ready: the pools of the worker failed\n')])
+    result, _ = _run_l6_poll(client, post_oom=True)
+    assert result.outcome is ReadyPollOutcome.NOT_READY
+    assert client.readyz_calls == 1
+
+
+def test_l6_startup_poll_does_not_wait_through_no_child_serves() -> None:
+    from faults.tier1.tests.test_l06_child_oom import ReadyPollOutcome
+
+    result, _ = _run_l6_poll(_FakeProbeClient([_L6_NO_CHILD]))
+    assert result.outcome is ReadyPollOutcome.NOT_READY
 
 
 def test_l6_poll_livez_not_ok_fails_at_once() -> None:
@@ -8346,7 +8393,7 @@ def test_l6_poll_transport_error_is_probe_failed() -> None:
     ('outcome_name', 'expected'),
     [
         ('READY', 'OK'),
-        ('STARTING_AT_BOUND', 'NOT_OK_STATUS'),
+        ('WAITING_AT_BOUND', 'NOT_OK_STATUS'),
         ('NOT_READY', 'NOT_OK_STATUS'),
         ('LIVEZ_NOT_OK', 'NOT_OK_STATUS'),
         ('PROBE_FAILED', 'PROBE_FAILED'),
