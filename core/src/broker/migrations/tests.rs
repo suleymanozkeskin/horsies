@@ -4968,21 +4968,20 @@ fn the_advance_self_healing_validate_is_the_twenty_sixth_migration() {
     );
 }
 
-/// Migration 1026 is the newest link of the chain: it publishes no reader,
-/// declares no index step, admits no client family, locks no table
+/// Migration 1026 is the twenty-seventh link of the chain: it publishes no
+/// reader, declares no index step, admits no client family, locks no table
 /// (`Online`), and its checksum is SHA-384 of its file. Its text names no
 /// schema, holds no transaction control, alters no table, builds no index
 /// and writes no row at the top level: it drops the three claim functions
 /// of migration 1020 and creates them again with the local taken count and
-/// the live task ids. The file list of the harnesses ends with this file.
+/// the live task ids. Migration 1027 follows it.
 #[test]
-fn the_claim_local_taken_is_the_newest_migration() {
+fn the_claim_local_taken_is_the_twenty_seventh_migration() {
     let chain = embedded_migrations();
-    let (version, name, text) = *LATER_MIGRATION_FILES
-        .last()
-        .expect("the chain has migrations after the baseline");
-    let migration = chain.last().expect("the chain is not empty");
-    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
+    let (version, name, text) = LATER_MIGRATION_FILES[25];
+    let position = advance_self_healing_position() + 2;
+    let migration = &chain[position];
+    assert_eq!(position, 26);
     assert_eq!(version, CLAIM_LOCAL_TAKEN_MIGRATION_VERSION);
     assert_eq!(migration.version, 1026);
     assert_eq!(migration.description, "claim local taken");
@@ -4993,10 +4992,7 @@ fn the_claim_local_taken_is_the_newest_migration() {
         ClientFamily::Rust,
         ClientFamily::TypeScript,
     ] {
-        assert_eq!(
-            family_row_at(chain, chain.len() - 1, own),
-            FamilyRow::NotWritten
-        );
+        assert_eq!(family_row_at(chain, position, own), FamilyRow::NotWritten);
     }
     assert_eq!(migration.readers, ReaderPublication::NotPublished);
     assert!(migration.exact_indexes.is_empty());
@@ -5005,10 +5001,6 @@ fn the_claim_local_taken_is_the_newest_migration() {
     assert_eq!(
         migration.checksum.as_slice(),
         Sha384::digest(text.as_bytes()).as_slice()
-    );
-    assert_eq!(
-        expected_schema_version(),
-        CLAIM_LOCAL_TAKEN_MIGRATION_VERSION
     );
     assert!(
         !text.contains("public."),
@@ -5070,6 +5062,116 @@ fn the_claim_local_taken_is_the_newest_migration() {
             "horsies_claim_plan",
             "horsies_claim_candidates",
             "horsies_claim",
+        ]
+    );
+    let files = migration_sql_file_texts();
+    assert_eq!(
+        files[BASELINE_SQL_FILE_TEXTS.len() + 25],
+        (version, name, text)
+    );
+}
+
+/// The function names of the top-level lines of `text` that start with
+/// `prefix`, in file order.
+fn function_names<'t>(text: &'t str, prefix: &str) -> Vec<&'t str> {
+    top_level_lines(text)
+        .into_iter()
+        .filter_map(|line| line.strip_prefix(prefix))
+        .map(|rest| {
+            rest.split('(')
+                .next()
+                .expect("a function name before its argument list")
+        })
+        .collect()
+}
+
+/// Migration 1027 is the newest link of the chain: it publishes no reader,
+/// declares no index step, admits no client family, locks no table
+/// (`Online`), and its checksum is SHA-384 of its file. Its text names no
+/// schema, holds no transaction control, drops and alters nothing, builds
+/// no index and writes no row at the top level: it creates
+/// `horsies_commit_waits_for_replication` and replaces ten functions in
+/// place, each with its argument list and result. The file list of the
+/// harnesses ends with this file.
+#[test]
+fn the_commit_waits_for_replication_is_the_newest_migration() {
+    let chain = embedded_migrations();
+    let (version, name, text) = *LATER_MIGRATION_FILES
+        .last()
+        .expect("the chain has migrations after the baseline");
+    let migration = chain.last().expect("the chain is not empty");
+    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
+    assert_eq!(chain.len() - 1, advance_self_healing_position() + 3);
+    assert_eq!(version, COMMIT_WAITS_FOR_REPLICATION_MIGRATION_VERSION);
+    assert_eq!(migration.version, 1027);
+    assert_eq!(migration.description, "commit waits for replication");
+    assert_eq!(migration.locking, MigrationLocking::Online);
+    assert!(migration.admitted_families.is_empty());
+    for own in [
+        ClientFamily::Python,
+        ClientFamily::Rust,
+        ClientFamily::TypeScript,
+    ] {
+        assert_eq!(
+            family_row_at(chain, chain.len() - 1, own),
+            FamilyRow::NotWritten
+        );
+    }
+    assert_eq!(migration.readers, ReaderPublication::NotPublished);
+    assert!(migration.exact_indexes.is_empty());
+    assert!(migration.retired_indexes.is_empty());
+    assert_eq!(migration.script.sql(), text);
+    assert_eq!(
+        migration.checksum.as_slice(),
+        Sha384::digest(text.as_bytes()).as_slice()
+    );
+    assert_eq!(
+        expected_schema_version(),
+        COMMIT_WAITS_FOR_REPLICATION_MIGRATION_VERSION
+    );
+    assert!(
+        !text.contains("public."),
+        "the migration names the public schema"
+    );
+    for statement in top_level_lines(text) {
+        let upper = statement.to_uppercase();
+        assert!(
+            !["BEGIN;", "COMMIT;", "ROLLBACK;", "START TRANSACTION;"].contains(&upper.as_str()),
+            "the migration holds transaction control: {statement}"
+        );
+        for refused in [
+            "CREATE INDEX",
+            "CREATE UNIQUE INDEX",
+            "CREATE TABLE",
+            "DROP ",
+            "ALTER ",
+            "INSERT ",
+            "UPDATE ",
+            "DELETE ",
+        ] {
+            assert!(
+                !upper.starts_with(refused),
+                "the migration does more than create and replace functions: {statement}"
+            );
+        }
+    }
+    assert_eq!(
+        function_names(text, "CREATE FUNCTION "),
+        ["horsies_commit_waits_for_replication"]
+    );
+    assert_eq!(
+        function_names(text, "CREATE OR REPLACE FUNCTION "),
+        [
+            "horsies_terminalization_miss",
+            "horsies_cancel_task",
+            "horsies_workflow_node_apply",
+            "horsies_enqueue_task",
+            "horsies_insert_task_rows",
+            "horsies_command_result",
+            "horsies_rerun_command_result",
+            "horsies_settle_first_line",
+            "horsies_workflow_pause",
+            "horsies_workflow_resume",
         ]
     );
     let files = migration_sql_file_texts();
@@ -7228,6 +7330,7 @@ fn each_migration_declares_how_it_locks() {
             (1024, online),
             (1025, online),
             (1026, online),
+            (1027, online),
         ]
     );
     assert_eq!(

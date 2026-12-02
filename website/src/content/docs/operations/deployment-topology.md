@@ -84,6 +84,22 @@ Horsies does not set `synchronous_commit`. The value of the server, the database
 
 With synchronous replication, each commit waits for one round trip to the standby. Each claim pass, attempt start and task end is a commit, so each of them takes this round trip. Put the standby near the primary. While no synchronous standby is connected, each commit waits.
 
+### Statement Deadlines Longer Than the Standby Round Trip
+
+Horsies cancels each statement at its deadline. A cancel request that reaches a commit while the commit waits for the standby ends the wait. The transaction is then committed on the primary only, and the server sends the warning `canceling wait for synchronous replication`. A failover before the standby has the transaction loses it. Horsies reads a reply after this warning as an unknown outcome, never as a confirmed commit, and sends the write again.
+
+A write that is sent again and finds its earlier commit (the task end is stored, the send is recorded, the command is answered) writes one WAL record and no row, so its commit waits for the standby too. WAL is one sequence: when that wait completes, the earlier commit is on the standby. The answer of the repeat confirms the earlier commit.
+
+Set each deadline longer than the round trip of a commit to the standby under load:
+
+| Write | Deadline | Setting |
+| ----- | -------- | ------- |
+| The end of a task, sent by a worker | One runner heartbeat interval, cut to the time left in the end-write span | `runner_heartbeat_interval_ms` |
+| The other writes of a worker: the claim pass, the start of an attempt, the writes of the reaper | One runner heartbeat interval | `runner_heartbeat_interval_ms` |
+| A send, a command read and the other writes of an app handle | The caller-work deadline | `pool_timeout_seconds` |
+
+When the round trip is longer than the deadline, each send of a task end is cancelled in its wait. The worker holds the end and sends it again until one send commits with the wait complete, or until the end-write span ends. At the end of the span, the worker drops the result as in [A Result Is Lost When the Outage Outlasts the End-Write Span](/horsies/concepts/guarantees/#a-result-is-lost-when-the-outage-outlasts-the-end-write-span): the end is on the primary only, and a failover before the standby has it leaves the task `RUNNING` for the reaper. An end that the worker does not hold (`OutageTolerance.none()`, or a result larger than the free part of `held_results_budget`) gets one send, so one cancelled wait ends its span.
+
 ### Replication Preconditions
 
 Each guarantee of [Guarantees](/horsies/concepts/guarantees/) that names "no lost commit" holds only when the databases that it touches keep each acknowledged commit through a failover. The precondition depends on where your application tables are.

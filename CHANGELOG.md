@@ -8,6 +8,34 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+- **Core: an answer that reports an earlier commit commits with a wait for
+  synchronous replication (migration 1027).** PostgreSQL waits for the
+  synchronous standbys at a commit only when the transaction took a
+  transaction id and wrote WAL. A write sent again after an unknown outcome
+  that found its own earlier commit wrote no row, so its commit returned at
+  once. With a synchronous standby whose round trip (2.5 s) is longer than
+  the end-write deadline (1 s), the deadline cancel ended the commit wait of
+  a task end (the server warns `canceling wait for synchronous replication`,
+  and the core reads that reply as `OutcomeUnknown`), the next send answered
+  `ALREADY_APPLIED` with no wait, and the worker recorded the end as written
+  and dropped the held result: a failover to the standby lost that end. The
+  new SQL function `horsies_commit_waits_for_replication()` writes one WAL
+  record, a transactional logical decoding message with the prefix
+  `horsies`, and each answer that reports an earlier commit and writes no
+  row calls it: the miss classifier of the terminal writes (each answer for
+  a task with no live row), the admin cancel, the workflow node finish with
+  no phase-2 record, a repeated send (found in history or at the task row
+  insert), the command reads `horsies_command_result` and
+  `horsies_rerun_command_result` (now `VOLATILE`), the settle of the first
+  release line, and the refusals of pause and resume. WAL is one sequence,
+  so the wait of that commit covers the earlier commit. A logical decoding
+  consumer that asks for messages receives one message per such answer.
+  Deployment Topology states the bound: each statement deadline
+  (`runner_heartbeat_interval_ms` for the end of a task) must be longer than
+  the round trip of a commit to the standby, or the worker holds the end and
+  sends it again until one send commits with the wait complete or the
+  end-write span ends.
+
 - **Core: a claim counts the children and seats that are taken on the
   worker, and never takes a task that a child of the worker runs or may
   still run (migration 1026).** A claim budget was taken by the count of the

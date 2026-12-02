@@ -119,6 +119,12 @@
 //!   that a child of the worker runs or may still run (`p_live_task_ids`),
 //!   whose rows `horsies_claim_plan` and `horsies_claim_candidates` neither
 //!   plan nor take.
+//!   Version 1027 (`1027_commit_waits_for_replication.sql`) makes each answer
+//!   that reports an earlier commit and writes no row commit with a wait for
+//!   synchronous replication: `horsies_commit_waits_for_replication` (new)
+//!   writes one WAL record, and the miss classifier, the admin cancel, the
+//!   node apply, the send, the task row insert, the two command reads, the
+//!   first line settle, the pause and the resume call it in those answers.
 //!
 //! The released text of a migration never changes: a database that applied
 //! another text of it is refused ([`SchemaRefusal::MigrationEdited`]), so a
@@ -374,13 +380,17 @@ pub(crate) const ADVANCE_SELF_HEALING_VALIDATE_MIGRATION_VERSION: i64 = 1025;
 /// taken on the claiming worker and its live tasks
 /// (`core/migrations/1026_claim_local_taken.sql`).
 pub(crate) const CLAIM_LOCAL_TAKEN_MIGRATION_VERSION: i64 = 1026;
+/// Version of the migration that makes each answer that reports an earlier
+/// commit wait for synchronous replication at its own commit
+/// (`core/migrations/1027_commit_waits_for_replication.sql`).
+pub(crate) const COMMIT_WAITS_FOR_REPLICATION_MIGRATION_VERSION: i64 = 1027;
 
 /// The files of `core/migrations/`, one per migration after the baseline,
 /// in apply order: the version of the migration, the file name and the text.
 /// The core includes them by relative path and keeps no copy. A file added to
 /// the folder without a line here fails
 /// `later_migration_list_is_the_whole_folder`.
-pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 26] = [
+pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 27] = [
     (
         LIFECYCLE_RECORD_MIGRATION_VERSION,
         "1001_lifecycle_record.sql",
@@ -510,6 +520,11 @@ pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 26] = [
         CLAIM_LOCAL_TAKEN_MIGRATION_VERSION,
         "1026_claim_local_taken.sql",
         include_str!("../../migrations/1026_claim_local_taken.sql"),
+    ),
+    (
+        COMMIT_WAITS_FOR_REPLICATION_MIGRATION_VERSION,
+        "1027_commit_waits_for_replication.sql",
+        include_str!("../../migrations/1027_commit_waits_for_replication.sql"),
     ),
 ];
 
@@ -718,7 +733,7 @@ struct MigrationSource {
 /// The embedded chain, in apply order: the baseline, then the migrations of
 /// [`LATER_MIGRATION_FILES`]. The Python client installs through the core,
 /// so both clients apply the same chain.
-const MIGRATION_SOURCES: [MigrationSource; 27] = [
+const MIGRATION_SOURCES: [MigrationSource; 28] = [
     // The baseline creates horsies_client_family with the CHECK
     // horsies_client_family_family_known: family IN ('PYTHON', 'RUST')
     // (baseline `0001_tables.sql`). Online: it runs on an empty database
@@ -1170,6 +1185,23 @@ const MIGRATION_SOURCES: [MigrationSource; 27] = [
         script: SqlScript::new(
             "migration_1026_claim_local_taken",
             LATER_MIGRATION_FILES[25].2,
+        ),
+        admitted_families: &[],
+        readers: ReaderPublication::NotPublished,
+        locking: MigrationLocking::Online,
+        exact_indexes: &[],
+        retired_indexes: &[],
+    },
+    // The migration changes no table, builds no index, publishes no reader
+    // and writes no row. It creates horsies_commit_waits_for_replication and
+    // replaces ten functions in place (CREATE OR REPLACE, same arguments and
+    // result). Online: a function replacement locks only catalog rows.
+    MigrationSource {
+        version: LATER_MIGRATION_FILES[26].0,
+        description: "commit waits for replication",
+        script: SqlScript::new(
+            "migration_1027_commit_waits_for_replication",
+            LATER_MIGRATION_FILES[26].2,
         ),
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,

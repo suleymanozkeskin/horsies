@@ -270,3 +270,98 @@ command = "cargo test -p horsies-core --lib -- sql_tests::baseline_lifecycle_fun
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_cb_8_" }
+
+# An answer that reports an earlier commit commits with a wait for synchronous replication (migration 1027;
+# agent/replay-waits-for-sync-replication).
+
+[[check]]
+id = "commit-waits-finalize-replay"
+file = "core/migrations/1027_commit_waits_for_replication.sql"
+find = '''
+        PERFORM horsies_commit_waits_for_replication();
+        SELECT p.* INTO v_provenance FROM horsies_task_provenance_staged(p_task_id) AS p;
+        IF NOT FOUND THEN
+            RETURN QUERY SELECT
+                p_task_id, NULL::bigint, 'TASK_ABSENT'::text,
+'''
+replace = '''
+        SELECT p.* INTO v_provenance FROM horsies_task_provenance_staged(p_task_id) AS p;
+        IF NOT FOUND THEN
+            RETURN QUERY SELECT
+                p_task_id, NULL::bigint, 'TASK_ABSENT'::text,
+'''
+command = "cargo test -p horsies-core --lib -- sql_tests::terminalization_functions::commit_waits_for_replication::a_success_batch_sent_again_commits_with_a_wait"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "commit-waits-helper-writes-wal"
+file = "core/migrations/1027_commit_waits_for_replication.sql"
+find = '''    PERFORM pg_logical_emit_message(true, 'horsies', ''::text);'''
+replace = "    PERFORM pg_current_xact_id();"
+command = "cargo test -p horsies-core --lib -- sql_tests::terminalization_functions::commit_waits_for_replication::the_helper_writes_one_wal_record_and_takes_the_transaction_id"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "commit-waits-node-finish-replay"
+file = "core/migrations/1027_commit_waits_for_replication.sql"
+find = '''
+        PERFORM horsies_commit_waits_for_replication();
+        SELECT n.workflow_id, n.task_index, n.status, w.status AS workflow_status INTO v_node
+'''
+replace = '''
+        SELECT n.workflow_id, n.task_index, n.status, w.status AS workflow_status INTO v_node
+'''
+command = "cargo test -p horsies-core --lib -- sql_tests::terminalization_functions::commit_waits_for_replication::a_node_finish_sent_again_commits_with_a_wait"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "commit-waits-send-repeat-live"
+file = "core/migrations/1027_commit_waits_for_replication.sql"
+find = '''
+    PERFORM horsies_commit_waits_for_replication();
+    SELECT array_agg(u.id ORDER BY u.id) INTO v_conflicts
+'''
+replace = '''
+    SELECT array_agg(u.id ORDER BY u.id) INTO v_conflicts
+'''
+command = "cargo test -p horsies-core --lib -- sql_tests::terminalization_functions::commit_waits_for_replication::a_send_repeated_while_its_task_is_live_commits_with_a_wait"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "commit-waits-command-read"
+file = "core/migrations/1027_commit_waits_for_replication.sql"
+find = '''
+    PERFORM horsies_commit_waits_for_replication();
+    SELECT a.* INTO v_answer
+    FROM horsies_command_answers a
+    WHERE a.command_id = p_command_id
+      AND (a.expires_at IS NULL OR a.expires_at > statement_timestamp());
+    IF FOUND THEN
+        RETURN QUERY SELECT 'ANSWER'::text, v_answer.command_kind::text, v_answer.answer::text,
+            v_answer.subject_task_id;
+'''
+replace = '''
+    SELECT a.* INTO v_answer
+    FROM horsies_command_answers a
+    WHERE a.command_id = p_command_id
+      AND (a.expires_at IS NULL OR a.expires_at > statement_timestamp());
+    IF FOUND THEN
+        RETURN QUERY SELECT 'ANSWER'::text, v_answer.command_kind::text, v_answer.answer::text,
+            v_answer.subject_task_id;
+'''
+command = "cargo test -p horsies-core --lib -- sql_tests::terminalization_functions::commit_waits_for_replication::a_command_read_commits_with_a_wait"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "commit-waits-unknown-commit-keeps-the-end-held"
+file = "core/src/worker/executor/slots/outcome.rs"
+find = "        BatchWriteError::CommitUnknown { .. } => WriteFailure::CommitUnknown,"
+replace = "        BatchWriteError::CommitUnknown { .. } => WriteFailure::Refused,"
+command = "cargo test -p horsies-core --lib -- worker::executor::slots::outcome::plain_success_end_tests::a_cancelled_replication_wait"
+expect = "fail"
+timeout_minutes = 45
