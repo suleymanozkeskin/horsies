@@ -4071,6 +4071,13 @@ const FRAME_CLASSES: &[StubClass] = &[
         methods: &[],
     },
     StubClass {
+        name: "FrameWriteFailed",
+        doc: "A write of a child frame that failed with an error of the operating system that no other\noutcome of write_child_frame names. Part of the frame may have reached the channel.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("errno", "int")],
+        methods: &[],
+    },
+    StubClass {
         name: "ProtocolNumbers",
         doc: "The protocol version, the exit codes of a child, the spawn request byte, and the bounds\nthat a child applies before it builds a frame: the names of a report of left work, the\nbytes of a body, the handlers of a handler child and the characters of a handler name.",
         constructor: Constructor::NoConstructor,
@@ -4578,6 +4585,12 @@ const FUNCTIONS: &[StubFunction] = &[
         parameters: &[positional("frame", "PreloadReadyFrame | ChildForkedFrame | ForkFailedFrame | PreloadRefusedFrame")],
         returns: TypeText::Plain("bytes"),
         doc: "Encode a preload frame: its bytes. Pure.",
+    },
+    StubFunction {
+        name: "write_child_frame",
+        parameters: &[positional("fd", "int"), positional("frame", "ReadyFrame | BootFailedFrame | ResultFrame | BodyReturnedFrame | LeftWorkEndedFrame | LeftWorkStuckFrame | SharedResultFrame | DeadlineFiredFrame | SecondCancelFrame | CancelFiredFrame | RunCancelledFrame | RunStuckFrame | LeftoverCancelFrame | LeftoverStuckFrame | LoopBlockedFrame | HandlerStatsFrame")],
+        returns: TypeText::Plain("Literal['WRITTEN', 'PARENT_GONE', 'CHANNEL_NOT_BLOCKING'] | FrameWriteFailed | FrameTooLarge"),
+        doc: "Write a child frame to the descriptor fd of the channel to the worker parent, with the GIL\nreleased: 'WRITTEN'; 'PARENT_GONE' when the worker closed its end (broken pipe, reset\nconnection, zero write); 'CHANNEL_NOT_BLOCKING' when the write found no room, so fd is\nnot blocking (a defect of the caller); FrameWriteFailed with the errno of any other failed\nwrite; or FrameTooLarge when the frame is over a bound of the header (nothing is written\nthen). A failed write may have written part of the frame. fd must be an open, blocking\ndescriptor that the caller keeps open; the call never closes it. The text of a result is\nwritten from the str that holds it: an ASCII text is not copied, any other text has one\nUTF-8 copy that the str keeps. Raises ValueError for a negative fd.",
     },
     StubFunction {
         name: "migration_sql_files",

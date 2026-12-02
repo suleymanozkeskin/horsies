@@ -2,6 +2,7 @@
 //! checked constructor, so a frame value is always inside its bound.
 
 use std::num::NonZeroU64;
+use std::sync::Arc;
 
 use serde::{Serialize, Serializer};
 
@@ -208,24 +209,74 @@ impl TaskInputText {
     }
 }
 
+/// Text that a frame holds without owning its bytes: the holder keeps them
+/// alive and unchanged for as long as the holder lives. The Python child
+/// holds the text of a result envelope in the `str` that its task built, so
+/// the frame writer copies nothing of it.
+///
+/// Drop locality: a holder that needs a lock (the GIL of Python) to release
+/// its text must be dropped by a thread that holds that lock. A frame that
+/// holds an `Arc` of the holder is therefore dropped on such a thread, and
+/// is not cloned to a thread that does not.
+pub trait HeldEnvelope: Send + Sync {
+    /// The text. The same bytes at every call.
+    fn as_str(&self) -> &str;
+}
+
+/// Where the text of a result envelope lives.
+#[derive(Clone)]
+enum EnvelopeStorage {
+    Owned(String),
+    Held(Arc<dyn HeldEnvelope>),
+}
+
 /// The result envelope of a task, as JSON text. The parent checks it against
 /// the strict core envelope before it is stored.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ResultEnvelopeText(String);
+#[derive(Clone)]
+pub struct ResultEnvelopeText(EnvelopeStorage);
 
 impl ResultEnvelopeText {
     pub fn new(text: String) -> Self {
-        Self(text)
+        Self(EnvelopeStorage::Owned(text))
+    }
+
+    /// The envelope whose text `holder` keeps. No byte of it is copied.
+    pub fn held(holder: Arc<dyn HeldEnvelope>) -> Self {
+        Self(EnvelopeStorage::Held(holder))
     }
 
     pub fn as_str(&self) -> &str {
-        &self.0
+        match &self.0 {
+            EnvelopeStorage::Owned(text) => text,
+            EnvelopeStorage::Held(holder) => holder.as_str(),
+        }
     }
 
+    /// The text as an owned `String`: a copy when a holder keeps the text.
     pub fn into_string(self) -> String {
-        self.0
+        match self.0 {
+            EnvelopeStorage::Owned(text) => text,
+            EnvelopeStorage::Held(holder) => holder.as_str().to_owned(),
+        }
     }
 }
+
+impl std::fmt::Debug for ResultEnvelopeText {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_tuple("ResultEnvelopeText")
+            .field(&self.as_str())
+            .finish()
+    }
+}
+
+impl PartialEq for ResultEnvelopeText {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl Eq for ResultEnvelopeText {}
 
 /// The names of a report do not match its count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]

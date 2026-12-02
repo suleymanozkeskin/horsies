@@ -3711,6 +3711,15 @@ class FrameTooLarge:
 
 
 @final
+class FrameWriteFailed:
+    """A write of a child frame that failed with an error of the operating system that no other
+    outcome of write_child_frame names. Part of the frame may have reached the channel.
+    """
+    @property
+    def errno(self) -> int: ...
+
+
+@final
 class ProtocolNumbers:
     """The protocol version, the exit codes of a child, the spawn request byte, and the bounds
     that a child applies before it builds a frame: the names of a report of left work, the
@@ -4141,6 +4150,19 @@ def encode_child_frame(frame: ReadyFrame | BootFailedFrame | ResultFrame | BodyR
 
 def encode_preload_frame(frame: PreloadReadyFrame | ChildForkedFrame | ForkFailedFrame | PreloadRefusedFrame) -> bytes:
     """Encode a preload frame: its bytes. Pure."""
+
+
+def write_child_frame(fd: int, frame: ReadyFrame | BootFailedFrame | ResultFrame | BodyReturnedFrame | LeftWorkEndedFrame | LeftWorkStuckFrame | SharedResultFrame | DeadlineFiredFrame | SecondCancelFrame | CancelFiredFrame | RunCancelledFrame | RunStuckFrame | LeftoverCancelFrame | LeftoverStuckFrame | LoopBlockedFrame | HandlerStatsFrame) -> Literal['WRITTEN', 'PARENT_GONE', 'CHANNEL_NOT_BLOCKING'] | FrameWriteFailed | FrameTooLarge:
+    """Write a child frame to the descriptor fd of the channel to the worker parent, with the GIL
+    released: 'WRITTEN'; 'PARENT_GONE' when the worker closed its end (broken pipe, reset
+    connection, zero write); 'CHANNEL_NOT_BLOCKING' when the write found no room, so fd is
+    not blocking (a defect of the caller); FrameWriteFailed with the errno of any other failed
+    write; or FrameTooLarge when the frame is over a bound of the header (nothing is written
+    then). A failed write may have written part of the frame. fd must be an open, blocking
+    descriptor that the caller keeps open; the call never closes it. The text of a result is
+    written from the str that holds it: an ASCII text is not copied, any other text has one
+    UTF-8 copy that the str keeps. Raises ValueError for a negative fd.
+    """
 
 
 def migration_sql_files() -> list[tuple[int, str, str]]:

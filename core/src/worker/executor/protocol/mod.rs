@@ -173,9 +173,9 @@ pub use timing::{ISOLATED_LEFTOVER_GRACE, LOOP_BLOCK_LIMIT, STUCK_REPORT_DELAY};
 pub use values::MemoryLimit;
 pub use values::{
     BlockedWhere, BootDetail, BootErrorName, BoundedCount, BoundedText, DispatchNumber,
-    FailureDetail, HandlerName, LeftoverName, LoopHoldsTasks, NameCountMismatch, PreloadReason,
-    ProcessId, RefusalReason, ResultEnvelopeText, RssMb, RssReading, StuckWork, StuckWorkInvalid,
-    TaskInputText, TextOverBound,
+    FailureDetail, HandlerName, HeldEnvelope, LeftoverName, LoopHoldsTasks, NameCountMismatch,
+    PreloadReason, ProcessId, RefusalReason, ResultEnvelopeText, RssMb, RssReading, StuckWork,
+    StuckWorkInvalid, TaskInputText, TextOverBound,
 };
 
 /// The version of the frame content. `init` and `ready` carry it; a child

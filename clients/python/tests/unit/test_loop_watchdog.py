@@ -13,8 +13,9 @@ import contextvars
 import ctypes
 import threading
 import time
-
 import uuid
+from collections.abc import Callable
+from typing import NoReturn
 
 import pytest
 
@@ -39,6 +40,23 @@ LIMIT_MS = 300
 WAIT_S = 5.0
 
 
+class _ChildEnded(Exception):
+    """Raised by the end of the child that the tests give a watchdog, as the
+    real one ends the process."""
+
+
+def _end_child(message: str) -> NoReturn:
+    raise _ChildEnded(message)
+
+
+def _watchdog(
+    loop: asyncio.AbstractEventLoop,
+    report: Callable[[LoopBlockedFrame], None],
+) -> LoopWatchdog:
+    """A watchdog on the real clock."""
+    return LoopWatchdog(loop, report, end_child=_end_child)
+
+
 @pytest.fixture(autouse=True)
 def short_block_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(loop_watchdog, 'LOOP_BLOCK_LIMIT_MS', LIMIT_MS)
@@ -60,7 +78,7 @@ def _watch(blocker_context: contextvars.Context | None) -> list[LoopBlockedFrame
 
     async def scenario() -> None:
         loop = asyncio.get_running_loop()
-        watchdog = LoopWatchdog(loop, report)
+        watchdog = _watchdog(loop, report)
         assert watchdog.start().is_ok()
 
         async def blocking_task() -> None:
@@ -114,7 +132,7 @@ def test_a_loop_that_turns_is_never_reported(monkeypatch: pytest.MonkeyPatch) ->
 
     async def scenario() -> None:
         loop = asyncio.get_running_loop()
-        watchdog = LoopWatchdog(loop, reports.append)
+        watchdog = _watchdog(loop, reports.append)
         assert watchdog.start().is_ok()
         deadline = time.monotonic() + 2.0
         while time.monotonic() < deadline:
@@ -157,7 +175,7 @@ def test_many_short_steps_in_one_turn_name_no_culprit(
 
     async def scenario() -> None:
         loop = asyncio.get_running_loop()
-        watchdog = LoopWatchdog(loop, reports.append)
+        watchdog = _watchdog(loop, reports.append)
         assert watchdog.start().is_ok()
         answer = asyncio.Event()
         runs = [
@@ -192,7 +210,7 @@ def test_a_call_that_holds_the_gil_and_returns_names_its_run() -> None:
 
     async def scenario() -> None:
         loop = asyncio.get_running_loop()
-        watchdog = LoopWatchdog(loop, report)
+        watchdog = _watchdog(loop, report)
         assert watchdog.start().is_ok()
         await asyncio.sleep(0.15)
         await loop.create_task(holds_the_gil(), context=_marked(7))
@@ -226,7 +244,7 @@ def test_samples_of_an_earlier_turn_do_not_count(
 
     async def scenario() -> None:
         loop = asyncio.get_running_loop()
-        watchdog = LoopWatchdog(loop, report)
+        watchdog = _watchdog(loop, report)
         assert watchdog.start().is_ok()
         await asyncio.sleep(0.15)
         await loop.create_task(hold(0.35), context=_marked(1))

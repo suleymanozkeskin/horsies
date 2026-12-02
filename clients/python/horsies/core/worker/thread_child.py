@@ -83,7 +83,7 @@ from horsies.core.worker.run_lease import RunCount
 from horsies.core.worker.child_main import (
     BAD_PARENT_FRAME_EXIT_CODE,
     _read_rss,
-    _send_child_frame,
+    write_child_frame,
     exit_after_stop,
     fail_boot,
 )
@@ -1001,7 +1001,7 @@ def serve_thread(
     """
     _ = init
     writer = FrameWriter(
-        functools.partial(_send_child_frame, sock),
+        functools.partial(write_child_frame, sock),
         capacity=FRAMES_PER_SEAT * seats + 1,
     )
     table = ThreadRunTable(seats, writer, runs=runs)

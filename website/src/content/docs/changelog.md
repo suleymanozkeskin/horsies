@@ -76,6 +76,21 @@ there is no migration contract between pre-1.0 versions.
   on a thread of their own. The stored text and the deadline rule are
   unchanged: the deadline still covers the encode.
 
+- **Python: the end of a shared async task no longer counts toward the
+  loop block limit, and the writer thread writes a result frame without
+  the GIL.** The watchdog of a shared async child charged the time that
+  horsies spends on a returned result (the validation read-back, the scans
+  of the dump, `to_json` and the JSON text) to the task, so a large result
+  could end the child as `TASK_BLOCKED_LOOP`. Now that time is excluded, and
+  the time of a validator or serializer of the result type, which is task
+  code, still counts. `blocked_ms` is the time charged to task code. The
+  child writes a result frame from the text that the frame holds, with the
+  GIL released and with no copy of an ASCII result text in Python or in the core. The
+  loop watchdog keeps the run mark of a sampled task, not the task, so a
+  result is freed once its frame is written (#2868). The encode still runs
+  on the loop and can delay a deadline in the child; for large results, use
+  `ISOLATED`.
+
 - **Breaking: `RELEASE_LINE_ADVANCED` is removed; every call gives
   `RELEASE_LINE_NEWER` or `RELEASE_LINE_SUPERSEDED` (Python, Rust,
   TypeScript).** A send, a workflow start, a send in the caller's
