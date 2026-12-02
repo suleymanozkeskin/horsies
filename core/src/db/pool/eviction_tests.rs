@@ -1,7 +1,9 @@
 //! The payload limit of a pooled connection, on a real pool: a connection
 //! that carried a payload above the limit leaves its pool when its guard
 //! drops (a new backend serves the next checkout), and one within the limit
-//! goes back to it (the same backend serves the next checkout).
+//! goes back to it (the same backend serves the next checkout). A discarded
+//! connection, a run dropped before its end included, leaves its pool at the
+//! drop of its guard.
 
 use super::*;
 use crate::db::{
@@ -18,6 +20,13 @@ const CHECKOUT_WAIT: Duration = Duration::from_secs(30);
 const BACKEND_EXIT_BOUND: Duration = Duration::from_secs(5);
 
 const BACKEND_EXIT_POLL: Duration = Duration::from_millis(20);
+
+/// How long a statement may take to reach the advisory lock that the test
+/// holds.
+const LOCK_WAIT_BOUND: Duration = Duration::from_secs(10);
+
+/// The advisory lock that the test holds while a statement waits on it.
+const HELD_LOCK_KEY: i64 = 731_866;
 
 /// The 4-byte length that a row holds before the bytes of each column.
 const COLUMN_LENGTH_BYTES: u64 = 4;
@@ -44,6 +53,24 @@ static READ_ROWS: TypedStatement = TypedStatement::new(
     "read_rows",
     "SELECT repeat('x', $1) FROM generate_series(1, $2)",
     &[ParameterType::Int4, ParameterType::Int4],
+);
+
+/// Waits on the advisory lock `$2` (as long as the test holds it), then
+/// reads the length of the text `$1`: the Bind of the text reaches the
+/// server before the wait.
+static SEND_TEXT_AFTER_LOCK: TypedStatement = TypedStatement::new(
+    "send_text_after_lock",
+    "SELECT octet_length($1) FROM pg_advisory_xact_lock($2)",
+    &[ParameterType::Text, ParameterType::Int8],
+);
+
+/// The first row is a text of `$1` bytes; the second fails with
+/// `division_by_zero` (22012), a refusal of statement scope.
+static READ_ROW_THEN_FAIL: TypedStatement = TypedStatement::new(
+    "read_row_then_fail",
+    "SELECT CASE WHEN n = 1 THEN repeat('x', $1) ELSE (1 / (n - 2))::text END \
+     FROM generate_series(1, 2) AS n",
+    &[ParameterType::Int4],
 );
 
 static INSERT_BODY: TypedStatement = TypedStatement::new(
@@ -152,6 +179,30 @@ async fn wait_until_backend_ended(database: &TestDatabase, pid: i32) {
         assert!(
             Instant::now() < bound,
             "backend {pid} still runs {BACKEND_EXIT_BOUND:?} after its connection left the pool",
+        );
+        tokio::time::sleep(BACKEND_EXIT_POLL).await;
+    }
+}
+
+/// Waits until backend `pid` waits on a lock.
+async fn wait_until_backend_waits_on_a_lock(database: &TestDatabase, pid: i32) {
+    let bound = Instant::now() + LOCK_WAIT_BOUND;
+    loop {
+        let waiting: i64 = database
+            .client()
+            .query_one(
+                "SELECT count(*) FROM pg_stat_activity WHERE pid = $1 AND wait_event_type = 'Lock'",
+                &[&pid],
+            )
+            .await
+            .expect("read the backends")
+            .get(0);
+        if waiting == 1 {
+            return;
+        }
+        assert!(
+            Instant::now() < bound,
+            "backend {pid} did not wait on the held lock within {LOCK_WAIT_BOUND:?}",
         );
         tokio::time::sleep(BACKEND_EXIT_POLL).await;
     }
@@ -350,24 +401,24 @@ async fn an_oversized_statement_in_a_transaction_commits_then_leaves_the_pool() 
     database.drop().await;
 }
 
-/// A connection that a failure discards after an oversized statement leaves
-/// the pool at once and is not counted: the failure, not the payload, ends
-/// it. A discarded connection within the limit waits in the pool for the
-/// next checkout to replace it, as before.
+/// A discarded connection leaves the pool at once, within the limit or
+/// after an oversized statement, and is not counted: the failure, not the
+/// payload, ends it.
 #[tokio::test]
-async fn a_discarded_oversized_connection_leaves_at_once_and_is_not_counted() {
+async fn a_discarded_connection_leaves_its_pool_at_once_and_is_not_counted() {
     let database = TestDatabase::create_empty().await;
     let pool = pool_on(&database, StatementProtocol::PreparedPerConnection);
 
     let mut within = checkout(&pool).await;
-    let _pid = backend_pid(&mut within, &pool).await;
+    let within_pid = backend_pid(&mut within, &pool).await;
     within.discard();
     drop(within);
     assert_eq!(
         pool.status().open,
-        1,
-        "a discarded connection waits in the pool"
+        0,
+        "the discarded connection within the limit left the pool"
     );
+    wait_until_backend_ended(&database, within_pid).await;
 
     let mut oversized = checkout(&pool).await;
     let pid = backend_pid(&mut oversized, &pool).await;
@@ -381,6 +432,98 @@ async fn a_discarded_oversized_connection_leaves_at_once_and_is_not_counted() {
     );
     wait_until_backend_ended(&database, pid).await;
     assert_eq!(pool.oversized_evictions(), 0);
+    pool.close();
+    database.drop().await;
+}
+
+/// A run dropped after the driver sent its Bind of one byte more than the
+/// limit (the server waits on a lock that the test holds): the connection
+/// is discarded and leaves the pool when its guard drops, with the buffers
+/// of that Bind. Nothing goes back to the idle queue; the next checkout
+/// gets a new backend. Not counted: the drop, not the payload, ends it.
+#[tokio::test]
+async fn a_run_dropped_after_an_oversized_bind_leaves_its_pool_at_once() {
+    let database = TestDatabase::create_empty().await;
+    let pool = pool_on(&database, StatementProtocol::PreparedPerConnection);
+    let mut connection = checkout(&pool).await;
+    let pid = backend_pid(&mut connection, &pool).await;
+    database
+        .client()
+        .execute("SELECT pg_advisory_lock($1)", &[&HELD_LOCK_KEY])
+        .await
+        .expect("hold the advisory lock");
+    let text = "x".repeat(usize::try_from(limit_bytes() + 1).expect("fits usize"));
+    let statement = SEND_TEXT_AFTER_LOCK
+        .bind()
+        .value(&text)
+        .value(&HELD_LOCK_KEY)
+        .finish();
+
+    let mut run = Box::pin(connection.query(&statement, pool.caller_work_deadline()));
+    tokio::select! {
+        ended = &mut run => panic!("the run ended while the test held its lock: {ended:?}"),
+        () = wait_until_backend_waits_on_a_lock(&database, pid) => {}
+    }
+    drop(run);
+    drop(connection);
+    assert_eq!(
+        pool.status().open,
+        0,
+        "the connection of the dropped run left the pool"
+    );
+
+    database
+        .client()
+        .execute("SELECT pg_advisory_unlock($1)", &[&HELD_LOCK_KEY])
+        .await
+        .expect("release the advisory lock");
+    wait_until_backend_ended(&database, pid).await;
+    let mut next = checkout(&pool).await;
+    assert_ne!(backend_pid(&mut next, &pool).await, pid);
+    assert_eq!(pool.oversized_evictions(), 0);
+    drop(next);
+    pool.close();
+    database.drop().await;
+}
+
+/// A row one byte above the limit, then a refusal of statement scope in the
+/// same result: the refusal keeps the connection usable, the row read
+/// before it counts, and the connection leaves the pool on return.
+#[tokio::test]
+async fn an_oversized_row_before_a_refusal_closes_its_connection_on_return() {
+    let database = TestDatabase::create_empty().await;
+    let pool = pool_on(&database, StatementProtocol::PreparedPerConnection);
+    let mut connection = checkout(&pool).await;
+    let pid = backend_pid(&mut connection, &pool).await;
+    let repeat = i32::try_from(limit_bytes() + 1 - COLUMN_LENGTH_BYTES).expect("fits int4");
+
+    let refused = connection
+        .query(
+            &READ_ROW_THEN_FAIL.bind().value(&repeat).finish(),
+            pool.caller_work_deadline(),
+        )
+        .await;
+    match refused {
+        Err(StatementFailure::StatementRefused {
+            cause: RefusalCause::Server(error),
+            ..
+        }) => assert_eq!(error.code(), &SqlState::DIVISION_BY_ZERO),
+        other => panic!("expected the refusal of the second row, got {other:?}"),
+    }
+    assert_eq!(
+        backend_pid(&mut connection, &pool).await,
+        pid,
+        "the refusal keeps the connection usable",
+    );
+    assert_evicted(
+        &database,
+        &pool,
+        connection,
+        pid,
+        "an oversized row before a refusal",
+    )
+    .await;
+    assert_eq!(pool.oversized_evictions(), 1);
     pool.close();
     database.drop().await;
 }

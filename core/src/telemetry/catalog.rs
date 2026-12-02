@@ -668,7 +668,7 @@ static POOL_OVERSIZED_EVICTIONS: MetricSpec = MetricSpec {
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
-    help: "Pooled database connections of the worker that were closed when they were given back, because a statement on them sent more than 8 MiB of parameters or read a row of more than 8 MiB.",
+    help: "Pooled database connections of the worker parent that were closed when they were given back, because a statement on them sent more than 8 MiB of parameters or read a row of more than 8 MiB.",
     labels: &[],
 };
 

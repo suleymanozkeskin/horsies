@@ -14,8 +14,9 @@
 //!   statement (`query_typed`, `execute_typed`). No named statement is ever
 //!   prepared in that mode.
 //! - Each run of a bound statement counts the bytes that the driver encodes
-//!   for its parameter values ([`ParameterBytes`]), for the payload limit
-//!   of a pooled connection (`super::payload`).
+//!   for its parameter values ([`ParameterBytes`]), and a run that reads rows
+//!   counts its largest row as each row arrives ([`LargestRow`]), for the
+//!   payload limit of a pooled connection (`super::payload`).
 
 use std::error::Error;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -23,8 +24,9 @@ use std::time::Duration;
 
 use bytes::BytesMut;
 use deadpool_postgres::ClientWrapper;
+use futures_core::Stream;
 use tokio_postgres::types::{Format, IsNull, ToSql, Type};
-use tokio_postgres::Row;
+use tokio_postgres::{Row, RowStream};
 
 use crate::core::ByteSize;
 
@@ -330,6 +332,44 @@ fn as_parameter<'v>(value: &'v MeteredValue<'_>) -> &'v (dyn ToSql + Sync) {
     value
 }
 
+/// The bytes of the largest row that one run read, each column with its
+/// 4-byte length (`Row::raw_size_bytes`). Each row counts when the driver
+/// hands it over, so a run that ended with an error after some rows keeps
+/// them: they passed through the driver's read buffer.
+#[derive(Debug, Default)]
+pub(crate) struct LargestRow(AtomicU64);
+
+impl LargestRow {
+    /// The bytes of the largest row read so far: zero when no row was read.
+    pub(crate) fn bytes(&self) -> ByteSize {
+        ByteSize::from_bytes(self.0.load(Ordering::Relaxed))
+    }
+
+    fn record(&self, row: &Row) {
+        let size = u64::try_from(row.raw_size_bytes()).unwrap_or(u64::MAX);
+        let _before = self.0.fetch_max(size, Ordering::Relaxed);
+    }
+}
+
+/// Reads every row of `rows`, oldest first, and adds each to `read` when
+/// the driver hands it over. The deadline of the run bounds the read in
+/// time; the server decides the count of rows, as for `Client::query`.
+///
+/// Errors: the driver error that ended the stream; the rows before it are
+/// in `read`, not in the result.
+async fn read_rows(rows: RowStream, read: &LargestRow) -> Result<Vec<Row>, tokio_postgres::Error> {
+    let mut rows = std::pin::pin!(rows);
+    let mut collected = Vec::new();
+    while let Some(row) = std::future::poll_fn(|context| rows.as_mut().poll_next(context))
+        .await
+        .transpose()?
+    {
+        read.record(&row);
+        collected.push(row);
+    }
+    Ok(collected)
+}
+
 /// A SQL text of one or more statements with no parameters, such as a
 /// migration. It is sent with the simple query protocol, in one `Query`
 /// message: nothing is prepared, so a script also passes PgBouncer
@@ -403,39 +443,40 @@ fn at(stage: Stage) -> impl Fn(tokio_postgres::Error) -> AttemptError {
 }
 
 /// Runs a statement and reads every row. The bytes that the driver encodes
-/// for the parameter values add to `sent`.
+/// for the parameter values add to `sent`, and each row that the driver
+/// hands over adds to `read` ([`read_rows`]).
 pub(crate) async fn query_rows(
     client: &ClientWrapper,
     protocol: StatementProtocol,
     statement: &BoundStatement<'_>,
     sent: &ParameterBytes,
+    read: &LargestRow,
 ) -> Result<Vec<Row>, AttemptError> {
     let sql = statement.statement().sql();
     let metered = statement.metered_values(sent);
-    match protocol {
-        StatementProtocol::UnnamedOnly => {
-            let typed: Vec<(&(dyn ToSql + Sync), Type)> = metered
-                .iter()
-                .map(as_parameter)
-                .zip(statement.postgres_types())
-                .collect();
-            client
-                .query_typed(sql, &typed)
-                .await
-                .map_err(at(Stage::Run))
-        }
+    let rows = match protocol {
+        StatementProtocol::UnnamedOnly => client
+            .query_typed_raw(
+                sql,
+                metered
+                    .iter()
+                    .map(as_parameter)
+                    .zip(statement.postgres_types()),
+            )
+            .await
+            .map_err(at(Stage::Run))?,
         StatementProtocol::PreparedPerConnection => {
             let prepared = client
                 .prepare_typed_cached(sql, &statement.postgres_types())
                 .await
                 .map_err(at(Stage::Prepare))?;
-            let values: Vec<&(dyn ToSql + Sync)> = metered.iter().map(as_parameter).collect();
             client
-                .query(&prepared, &values)
+                .query_raw(&prepared, metered.iter().map(as_parameter))
                 .await
-                .map_err(at(Stage::Run))
+                .map_err(at(Stage::Run))?
         }
-    }
+    };
+    read_rows(rows, read).await.map_err(at(Stage::Run))
 }
 
 /// Runs a statement and reads the count of affected rows. The bytes that the

@@ -3,8 +3,10 @@
 //! The outcome writer hands each plain success to [`FinalizeBatcher::submit`]
 //! and waits for the answer of its own row. The batcher writes the queued
 //! rows with one statement per batch: one round trip for up to
-//! [`FUSED_BATCH_MAX_ROWS`] rows and up to `FUSED_BATCH_MAX_BYTES` of
-//! result envelopes. A row larger than `FUSED_BATCH_MAX_BYTES` is written
+//! [`FUSED_BATCH_MAX_ROWS`] rows whose statement encodes up to
+//! `FUSED_BATCH_MAX_BYTES` of parameters: the result envelopes with the ids
+//! and the framing of each row (`statement::encoded_statement_bytes`). A row
+//! too large to share a statement within `FUSED_BATCH_MAX_BYTES` is written
 //! alone; the batcher never refuses it and never splits it.
 //!
 //! Flush rule, with no timer:
@@ -70,6 +72,8 @@ use crate::db::{PoolSizing, StatementFailure, Transience, WORST_END_AFTER_DEADLI
 use crate::failure_cause::{FailureCause, ServerErrorFacts};
 use crate::worker::reconnect_flush::{LockRegains, SurgeFlushers};
 
+#[cfg(test)]
+mod encoded_cap_tests;
 pub mod statement;
 pub mod stop;
 #[cfg(test)]
@@ -80,11 +84,15 @@ mod tests;
 /// bounds the locks and the server time of one statement.
 pub const FUSED_BATCH_MAX_ROWS: usize = 64;
 
-/// The most bytes of result envelopes that one batched plain-success
-/// statement carries, unless it carries one row: 8 MiB, 64 rows of 128 KiB,
-/// or 8 rows of the 1 MiB warn size of one result. Each statement in flight
-/// holds one copy of its rows, so the flushers hold at most the flusher
-/// bound times this, plus the rows larger than it, each written alone.
+/// The most bytes of parameters that one batched plain-success statement
+/// encodes, unless it carries one row: 8 MiB, the result envelopes with the
+/// ids and the framing of each row and the statement
+/// ([`statement::encoded_statement_bytes`]). So 63 rows of 128 KiB, or 7
+/// rows of the 1 MiB warn size of one result, share one statement. Each
+/// statement in flight holds one copy of its rows, so the flushers hold at
+/// most the flusher bound times this, plus the rows larger than it, each
+/// written alone. The payload limit of a pooled connection is the same
+/// size, so a batch of several rows never closes its connection.
 pub(crate) const FUSED_BATCH_MAX_BYTES: ByteSize = ByteSize::from_mebibytes(8);
 
 /// How long the worker stop lets the flushers write the queued rows before
@@ -485,13 +493,8 @@ fn span_left_at(span_end: SpanEnd, now: Instant, statement_bound: Duration) -> S
     }
 }
 
-/// The byte length of the result envelope of `row`: what its statement
-/// carries for it. Pure.
-fn envelope_bytes(row: &PlainSuccess) -> ByteSize {
-    ByteSize::from_bytes(u64::try_from(row.result_json.len()).unwrap_or(u64::MAX))
-}
-
-/// Whether one more row keeps a batch within [`FUSED_BATCH_MAX_BYTES`].
+/// Whether one more row keeps the statement of a batch within
+/// [`FUSED_BATCH_MAX_BYTES`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ByteFit {
     /// The batch with the row is at most the cap.
@@ -500,11 +503,12 @@ enum ByteFit {
     AboveCap,
 }
 
-/// Whether a batch of `taken` bytes keeps within [`FUSED_BATCH_MAX_BYTES`]
-/// with one more row of `row` bytes. Pure.
+/// Whether the statement of a batch whose rows encode `taken` bytes keeps
+/// within [`FUSED_BATCH_MAX_BYTES`] with one more row that encodes `row`
+/// bytes ([`statement::encoded_row_bytes`]). Pure.
 fn byte_fit(taken: ByteSize, row: ByteSize) -> ByteFit {
-    match taken.size_bytes().saturating_add(row.size_bytes()) <= FUSED_BATCH_MAX_BYTES.size_bytes()
-    {
+    let rows = ByteSize::from_bytes(taken.size_bytes().saturating_add(row.size_bytes()));
+    match statement::encoded_statement_bytes(rows) <= FUSED_BATCH_MAX_BYTES {
         true => ByteFit::WithinCap,
         false => ByteFit::AboveCap,
     }
@@ -558,7 +562,7 @@ fn take_rows(
         let Some(queued) = queue.pop_front() else {
             break;
         };
-        let bytes = envelope_bytes(&queued.row);
+        let bytes = statement::encoded_row_bytes(&queued.row);
         let rule = next_row(
             taken.is_empty(),
             span_left_at(queued.span_end, now, statement_bound),
@@ -605,8 +609,8 @@ enum FusedBatchDefect {
 }
 
 /// The rows that one flusher took for one statement: 1 to
-/// [`FUSED_BATCH_MAX_ROWS`] rows, and at most [`FUSED_BATCH_MAX_BYTES`] of
-/// result envelopes or exactly one row. Built only by
+/// [`FUSED_BATCH_MAX_ROWS`] rows whose statement encodes at most
+/// [`FUSED_BATCH_MAX_BYTES`], or exactly one row. Built only by
 /// [`FusedBatch::of_taken`].
 #[derive(Debug)]
 struct FusedBatch {
@@ -616,10 +620,12 @@ struct FusedBatch {
 impl FusedBatch {
     /// The shape check of [`FusedBatch`]. Pure.
     fn shape_of(rows: &[QueuedRow]) -> Result<(), FusedBatchDefect> {
-        let bytes = rows
+        let encoded_rows = rows
             .iter()
-            .map(|queued| envelope_bytes(&queued.row).size_bytes())
+            .map(|queued| statement::encoded_row_bytes(&queued.row).size_bytes())
             .fold(0_u64, u64::saturating_add);
+        let bytes =
+            statement::encoded_statement_bytes(ByteSize::from_bytes(encoded_rows)).size_bytes();
         match rows.len() {
             0 => Err(FusedBatchDefect::NoRow),
             1 => Ok(()),

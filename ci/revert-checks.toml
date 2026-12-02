@@ -367,3 +367,34 @@ command = 'cargo test -p horsies-core --lib -- db::pool::eviction_tests::'
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_poolevict_" }
+
+[[check]]
+id = "pool-closes-discarded-connection-at-once"
+file = "core/src/db/pool.rs"
+find = '''            (Disposition::Discard, PayloadFit::WithinLimit | PayloadFit::EvictOnReturn(_)) => {
+                close_out_of_pool(object);'''
+replace = '''            (Disposition::Discard, PayloadFit::WithinLimit | PayloadFit::EvictOnReturn(_)) => {
+                object.driver.abort();'''
+command = 'cargo test -p horsies-core --lib -- db::pool::eviction_tests::a_run_dropped_after_an_oversized_bind_leaves_its_pool_at_once --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_pooldrop_" }
+
+[[check]]
+id = "pool-counts-rows-before-a-refusal"
+file = "core/src/db/pool.rs"
+find = '        self.carried(name, Payload::ReadRow(read.bytes()));'
+replace = '        self.carried(name, Payload::ReadRow(match &outcome { BoundedOutcome::Completed(Ok(_)) | BoundedOutcome::CompletedAfterCancel { result: Ok(_), .. } => read.bytes(), _ => LargestRow::default().bytes() }));'
+command = 'cargo test -p horsies-core --lib -- db::pool::eviction_tests::an_oversized_row_before_a_refusal_closes_its_connection_on_return --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_poolrows_" }
+
+[[check]]
+id = "finalize-batch-encoded-cap"
+file = "core/src/worker/finalize_batch.rs"
+find = '        let bytes = statement::encoded_row_bytes(&queued.row);'
+replace = '        let bytes = ByteSize::from_bytes(u64::try_from(queued.row.result_json.len()).unwrap_or(u64::MAX));'
+command = 'cargo test -p horsies-core --lib -- worker::finalize_batch::tests::the_take_stops_at_the_byte_cap --exact'
+expect = "fail"
+timeout_minutes = 45

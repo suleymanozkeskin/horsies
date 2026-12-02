@@ -46,7 +46,6 @@ web = [
     "dep:async-stream",
     "dep:async-trait",
     "dep:axum",
-    "dep:futures-core",
     "dep:form_urlencoded",
     "dep:http",
     "dep:include_dir",
@@ -69,7 +68,6 @@ hyper-util = { version = "0.1", optional = true, features = ["tokio", "server", 
 # Method, StatusCode}`): axum re-exports the same types, and stays internal
 # to the router of the handler. `web::Bytes` comes from `bytes` below.
 http = { version = "1", optional = true }
-futures-core = { version = "0.3", optional = true }
 form_urlencoded = { version = "1", optional = true }
 include_dir = { version = "0.7", optional = true }
 mime_guess = { version = "2", optional = true }
@@ -100,6 +98,9 @@ deadpool-postgres = { version = "=0.14.2", default-features = false, features = 
 # the body type of the public `web` API (`web::Bytes`). tokio-postgres depends
 # on it already.
 bytes = "1"
+# The `Stream` trait of the driver's row stream (the row meter of src/db).
+# tokio-postgres depends on it already.
+futures-core = "0.3"
 tokio-postgres-rustls = "=0.14.0"
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rustls-native-certs = "=0.8.5"

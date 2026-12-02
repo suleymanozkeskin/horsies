@@ -15,7 +15,10 @@
 //!   the pool is built and opens new ones when the count falls below it.
 //! - Every pool refuses PgBouncer statement pooling at its first checkout
 //!   (`pooling_check`), the session pool included.
-//! - A connection that a failure discarded runs nothing more; a dropped open
+//! - A connection that a failure discarded runs nothing more, and leaves its
+//!   pool when its guard drops: the guard takes it out of the pool and ends
+//!   its client and its driver task at once. A run whose future was dropped
+//!   before its reply discards its connection too. A dropped open
 //!   transaction discards its connection (the server rolls the transaction
 //!   back when the socket closes). A refusal with `read_only_sql_transaction`
 //!   (25006) discards its connection too: its server takes no writes, and
@@ -68,12 +71,11 @@ use super::notice::{ConnectionNotices, NoticeSlot};
 use super::payload::{OversizedEvictions, OversizedPayload, Payload, PayloadFit, PAYLOAD_LIMIT};
 use super::pooling_check::{run_pooling_check, PoolingCheckPassed};
 use super::statement::{
-    execute_count, query_rows, run_command, AttemptError, BoundStatement, ParameterBytes,
-    SqlScript, Stage, StatementProtocol, CANCEL_GRACE, CANCEL_REQUEST_BOUND,
+    execute_count, query_rows, run_command, AttemptError, BoundStatement, LargestRow,
+    ParameterBytes, SqlScript, Stage, StatementProtocol, CANCEL_GRACE, CANCEL_REQUEST_BOUND,
 };
 use super::transaction::TransactionCommand;
 use crate::broker::migrations::proof::{InstallLockHeld, SchemaChange};
-use crate::core::ByteSize;
 use crate::process_runtime::spawn_on_process_runtime;
 
 /// PostgreSQL's upper limit of `max_connections`; no pool can be larger.
@@ -393,15 +395,15 @@ pub enum CheckoutClass {
     Reserved,
 }
 
-/// The lifecycle stage of a pooled connection, as the pool sees it.
+/// The lifecycle stage of a pooled connection, as the pool sees it. A
+/// discarded connection never goes back to its pool (`close_out_of_pool`),
+/// so the pool holds only these two.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ConnectionState {
     /// Created and not yet returned.
     New,
     /// Returned to the pool in a known state at this time.
     ReturnedAt(Instant),
-    /// Must not be handed out again; its driver task was aborted.
-    Discarded,
 }
 
 /// A pooled connection: the driver client with its statement cache, the
@@ -421,15 +423,12 @@ enum HandOut {
     AsIs,
     /// Ping it first; a failed ping replaces it.
     AfterPing,
-    /// Replace it: it was discarded after its last use.
-    Replace,
 }
 
 /// The step of a pooled connection in `state` under `idle_ping`, at `now`.
 /// Pure.
 fn hand_out(idle_ping: IdlePing, state: ConnectionState, now: Instant) -> HandOut {
     match (idle_ping, state) {
-        (_, ConnectionState::Discarded) => HandOut::Replace,
         (IdlePing::Off, ConnectionState::New | ConnectionState::ReturnedAt(_))
         | (IdlePing::AfterIdle(_), ConnectionState::New) => HandOut::AsIs,
         (IdlePing::AfterIdle(limit), ConnectionState::ReturnedAt(returned_at))
@@ -513,9 +512,6 @@ impl Manager for CoreManager {
             }
         }
         match hand_out(self.idle_ping, connection.state, Instant::now()) {
-            HandOut::Replace => Err(RecycleError::message(
-                "the connection was discarded after its last use",
-            )),
             HandOut::AsIs => Ok(()),
             HandOut::AfterPing => match connection.client.batch_execute(PING_SQL).await {
                 Ok(()) => Ok(()),
@@ -1185,8 +1181,9 @@ pub(crate) enum Disposition {
 }
 
 /// A checked-out connection. Dropping it returns the connection to its pool,
-/// discards it after a failure that left its state unknown, or takes it out
-/// of its pool after a payload above the limit.
+/// or takes it out of its pool and closes it: after a failure that left its
+/// state unknown, after a run that was dropped before its end, or after a
+/// payload above the limit.
 pub struct PooledConnection {
     /// The pooled connection: present from the checkout until the drop of
     /// the guard gives it back or takes it out of the pool.
@@ -1206,8 +1203,11 @@ pub struct PooledConnection {
 
 impl PooledConnection {
     /// Runs one statement and reads every row, within `deadline`. The
-    /// parameter bytes that it sent and its largest row count toward the
-    /// payload limit of the connection, whatever its outcome.
+    /// parameter bytes that it sent and the largest row that it read count
+    /// toward the payload limit of the connection, whatever its outcome: a
+    /// row read before an error counts. A caller that drops the run before
+    /// it ends leaves the connection discarded, so it leaves its pool at the
+    /// drop of the guard whatever it carried.
     pub async fn query(
         &mut self,
         statement: &BoundStatement<'_>,
@@ -1218,19 +1218,27 @@ impl PooledConnection {
         let bounding = self.bounding(name, deadline)?;
         self.start_run();
         let sent = ParameterBytes::default();
+        let read = LargestRow::default();
         let outcome = run_bounded(
-            query_rows(&self.pooled().client, self.protocol, statement, &sent),
+            query_rows(
+                &self.pooled().client,
+                self.protocol,
+                statement,
+                &sent,
+                &read,
+            ),
             bounding,
         )
         .await;
         self.carried(name, Payload::SentParameters(sent.encoded()));
-        self.carried(name, Payload::ReadRow(largest_row(&outcome)));
+        self.carried(name, Payload::ReadRow(read.bytes()));
         self.settle(name, outcome)
     }
 
     /// Runs one statement and reads the count of affected rows, within
     /// `deadline`. The parameter bytes that it sent count toward the payload
-    /// limit of the connection, whatever its outcome.
+    /// limit of the connection, whatever its outcome. A caller that drops
+    /// the run before it ends leaves the connection discarded.
     pub async fn execute(
         &mut self,
         statement: &BoundStatement<'_>,
@@ -1617,15 +1625,14 @@ fn session_after_refusal(code: &SqlState) -> SessionAfterRefusal {
     }
 }
 
-/// Back to the pool, discarded into it, or taken out of it, by the
-/// disposition of the last run and the fit of the checkout:
+/// Back to the pool or taken out of it, by the disposition of the last run
+/// and the fit of the checkout:
 ///
 /// | Disposition | Fit | Drop |
 /// |---|---|---|
 /// | `Reusable` | `WithinLimit` | back to the pool, with the check-in time |
-/// | `Discard` | `WithinLimit` | driver aborted; the next checkout that meets it replaces it |
 /// | `Reusable` | `EvictOnReturn` | out of the pool now ([`close_out_of_pool`]); counted |
-/// | `Discard` | `EvictOnReturn` | out of the pool now; not counted (the failure discarded it) |
+/// | `Discard` | either | out of the pool now; not counted (the failure, or the drop of a run before its end, discarded it) |
 impl Drop for PooledConnection {
     fn drop(&mut self) {
         let Some(mut object) = self.object.take() else {
@@ -1635,16 +1642,14 @@ impl Drop for PooledConnection {
             (Disposition::Reusable, PayloadFit::WithinLimit) => {
                 object.state = ConnectionState::ReturnedAt(Instant::now());
             }
-            (Disposition::Discard, PayloadFit::WithinLimit) => {
-                object.driver.abort();
-                object.state = ConnectionState::Discarded;
-            }
             (Disposition::Reusable, PayloadFit::EvictOnReturn(oversized)) => {
                 close_out_of_pool(object);
                 self.evictions.count_one();
                 log_eviction(self.plan.role, oversized);
             }
-            (Disposition::Discard, PayloadFit::EvictOnReturn(_)) => close_out_of_pool(object),
+            (Disposition::Discard, PayloadFit::WithinLimit | PayloadFit::EvictOnReturn(_)) => {
+                close_out_of_pool(object);
+            }
         }
     }
 }
@@ -1671,22 +1676,6 @@ fn log_eviction(role: PoolRole, oversized: OversizedPayload) {
         "a {role} pool connection closed on return: statement {statement} carried {payload}, \
          above the limit of {limit} bytes",
     );
-}
-
-/// The bytes of the largest row that a run read; none when it read no row
-/// or ended with no result. Pure.
-fn largest_row(outcome: &BoundedOutcome<Vec<Row>>) -> ByteSize {
-    let rows: &[Row] = match outcome {
-        BoundedOutcome::Completed(Ok(rows))
-        | BoundedOutcome::CompletedAfterCancel {
-            result: Ok(rows), ..
-        } => rows,
-        BoundedOutcome::Completed(Err(_))
-        | BoundedOutcome::CompletedAfterCancel { result: Err(_), .. }
-        | BoundedOutcome::Abandoned { .. } => &[],
-    };
-    let largest = rows.iter().map(Row::raw_size_bytes).max().unwrap_or(0);
-    ByteSize::from_bytes(u64::try_from(largest).unwrap_or(u64::MAX))
 }
 
 /// What a success reply of `statement` means, by the notice slot read after
@@ -2058,10 +2047,6 @@ mod tests {
             ),
             HandOut::AfterPing
         );
-        assert_eq!(
-            hand_out(IdlePing::EveryCheckout, ConnectionState::Discarded, at_once),
-            HandOut::Replace
-        );
     }
 
     #[test]
@@ -2089,10 +2074,6 @@ mod tests {
             hand_out(ping, ConnectionState::New, returned_at),
             HandOut::AsIs
         );
-        assert_eq!(
-            hand_out(ping, ConnectionState::Discarded, returned_at),
-            HandOut::Replace
-        );
     }
 
     #[test]
@@ -2110,10 +2091,6 @@ mod tests {
         assert_eq!(
             hand_out(IdlePing::Off, ConnectionState::New, later),
             HandOut::AsIs
-        );
-        assert_eq!(
-            hand_out(IdlePing::Off, ConnectionState::Discarded, later),
-            HandOut::Replace
         );
     }
 

@@ -21,9 +21,16 @@
 //! - sent: the bytes that the driver encodes for the parameter values of one
 //!   statement, all in one Bind message (`statement::ParameterBytes`);
 //! - read: the bytes of the largest row of one result
-//!   (`tokio_postgres::Row::raw_size_bytes`). The driver keeps an incomplete
-//!   message in its read buffer until the message is whole, so the buffer
-//!   grows to the largest row, not to the sum of the rows of a result.
+//!   (`tokio_postgres::Row::raw_size_bytes`), counted as each row arrives
+//!   (`statement::LargestRow`), so the rows read before an error count. The
+//!   driver keeps an incomplete message in its read buffer until the message
+//!   is whole, so the buffer grows to the largest row, not to the sum of the
+//!   rows of a result.
+//!
+//! Both counts reach the fit of the checkout when the run ends, whatever its
+//! outcome. A run whose future is dropped before it ends gives no count: it
+//! leaves its connection discarded, and a discarded connection leaves its
+//! pool when its guard drops, whatever it carried.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -110,8 +117,8 @@ impl PayloadFit {
 }
 
 /// The connections that left their pool on return for a payload above
-/// [`PAYLOAD_LIMIT`]. A connection that a failure discarded is not counted:
-/// it leaves its pool for the failure. One tally serves every pool of a core
+/// [`PAYLOAD_LIMIT`]. A discarded connection is not counted: a failure, or
+/// a run dropped before its end, takes it out of its pool. One tally serves every pool of a core
 /// handle, across a close and a reopen of its pools, so it only grows.
 #[derive(Debug, Default)]
 pub(crate) struct OversizedEvictions(AtomicU64);

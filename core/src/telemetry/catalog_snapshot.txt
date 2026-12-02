@@ -198,7 +198,7 @@ horsies.db.pool.oversized_evictions
   kind: counter
   unit: 1
   recorder: worker
-  help: Pooled database connections of the worker that were closed when they were given back, because a statement on them sent more than 8 MiB of parameters or read a row of more than 8 MiB.
+  help: Pooled database connections of the worker parent that were closed when they were given back, because a statement on them sent more than 8 MiB of parameters or read a row of more than 8 MiB.
 horsies.telemetry.events.dropped
   prometheus: horsies_telemetry_events_dropped_total
   kind: counter

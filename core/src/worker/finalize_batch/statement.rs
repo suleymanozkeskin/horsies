@@ -23,6 +23,7 @@ use super::{BatchOutcomes, BatchWriteError, SpanEnd, SuccessBatch, SuccessBatchW
 use crate::broker::core_rows::{column, RowDecodeError, StatementLog};
 use crate::broker::terminalization::log_terminalization_outcome;
 use crate::broker::PostgresBroker;
+use crate::core::config::ByteSize;
 use crate::core::lifecycle::outcomes::{decode_raw, RawOutcomeRow};
 use crate::core::lifecycle::TerminalizationOutcome;
 use crate::db::{
@@ -45,6 +46,68 @@ pub(crate) static COMPLETE_PLAIN_SUCCESSES: TypedStatement = TypedStatement::new
         ParameterType::Int8Array,
     ],
 );
+
+/// The header of a one-dimensional array in the binary format of
+/// PostgreSQL: the count of dimensions, the null flag, the element type, and
+/// the length and the lower bound of the dimension, 4 bytes each.
+const ARRAY_HEADER_BYTES: u64 = 20;
+
+/// The length that precedes each element of an array in the binary format.
+/// A NULL element is this length alone.
+const ELEMENT_LENGTH_BYTES: u64 = 4;
+
+/// The arrays of [`COMPLETE_PLAIN_SUCCESSES`], each with one element per
+/// row: the task ids, the claim generations, the result texts, the placement
+/// kinds and the slot waits.
+const ARRAYS: u64 = 5;
+
+/// A task id (`uuid`) in the binary format.
+const UUID_BYTES: u64 = 16;
+
+/// A claim generation (`timestamptz`) or a slot wait (`int8`) in the binary
+/// format.
+const EIGHT_BYTE_VALUE: u64 = 8;
+
+/// The worker id of a worker: the hyphenated text of the UUID that `Worker`
+/// draws for it. A longer worker id encodes that many more bytes in each
+/// statement than [`encoded_statement_bytes`] counts.
+const WORKER_ID_BYTES: u64 = uuid::fmt::Hyphenated::LENGTH as u64;
+
+/// The bytes that the driver encodes for the parameters of one statement of
+/// [`COMPLETE_PLAIN_SUCCESSES`] beside its rows: the header of each array
+/// and the worker id.
+const STATEMENT_FRAMING_BYTES: u64 = ARRAYS * ARRAY_HEADER_BYTES + WORKER_ID_BYTES;
+
+/// The bytes that the driver encodes for each row beside its result text,
+/// its placement kind and its slot wait: the length of each of its five
+/// elements, its task id and its claim generation.
+const ROW_FRAMING_BYTES: u64 = ARRAYS * ELEMENT_LENGTH_BYTES + UUID_BYTES + EIGHT_BYTE_VALUE;
+
+/// The bytes that the driver encodes for `row` in a statement of
+/// [`COMPLETE_PLAIN_SUCCESSES`]: one element in each array, each with its
+/// length. A `NOT_OBSERVED` placement sends a NULL slot wait. Pure.
+pub(crate) fn encoded_row_bytes(row: &super::PlainSuccess) -> ByteSize {
+    let result = u64::try_from(row.result_json.len()).unwrap_or(u64::MAX);
+    let kind = u64::try_from(row.placement.kind_sql().len()).unwrap_or(u64::MAX);
+    let slot_wait = match row.placement.slot_wait_us() {
+        Some(_) => EIGHT_BYTE_VALUE,
+        None => 0,
+    };
+    ByteSize::from_bytes(
+        ROW_FRAMING_BYTES
+            .saturating_add(result)
+            .saturating_add(kind)
+            .saturating_add(slot_wait),
+    )
+}
+
+/// The bytes that the driver encodes for the parameters of one statement of
+/// [`COMPLETE_PLAIN_SUCCESSES`] whose rows encode `rows` bytes in all
+/// ([`encoded_row_bytes`]), for a worker id of [`WORKER_ID_BYTES`]. The
+/// payload meter of the pooled connection counts the same bytes. Pure.
+pub(crate) fn encoded_statement_bytes(rows: ByteSize) -> ByteSize {
+    ByteSize::from_bytes(STATEMENT_FRAMING_BYTES.saturating_add(rows.size_bytes()))
+}
 
 /// The columns of each returned row, in the order of the function's result.
 const OUTCOME_COLUMNS: [&str; 10] = [

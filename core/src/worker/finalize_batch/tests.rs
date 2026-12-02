@@ -1425,6 +1425,22 @@ fn cap_bytes() -> usize {
     usize::try_from(FUSED_BATCH_MAX_BYTES.size_bytes()).expect("8 MiB fits usize")
 }
 
+/// The envelope lengths of `rows` test rows ([`row_of_bytes`]) whose
+/// statement encodes exactly the cap: the rows share what the cap leaves
+/// beside the framing of the statement, the first row takes the remainder,
+/// and each envelope is its share less the framing of its row.
+fn envelopes_at_the_cap(rows: usize) -> Vec<usize> {
+    let count = u64::try_from(rows).expect("fits u64");
+    let left = FUSED_BATCH_MAX_BYTES.size_bytes()
+        - statement::encoded_statement_bytes(ByteSize::from_bytes(0)).size_bytes();
+    let framing = statement::encoded_row_bytes(&row_of_bytes("framing", 0)).size_bytes();
+    let each = left / count;
+    std::iter::once(each + left % count)
+        .chain(std::iter::repeat_n(each, rows - 1))
+        .map(|share| usize::try_from(share - framing).expect("an envelope fits usize"))
+        .collect()
+}
+
 /// A test row named `name` whose result envelope is `bytes` long.
 fn row_of_bytes(name: &str, bytes: usize) -> PlainSuccess {
     PlainSuccess {
@@ -1476,19 +1492,77 @@ async fn the_take_stops_at_the_max_rows() {
     );
 }
 
-/// The take stops at the byte cap: eight rows of 1 MiB are exactly the cap
-/// and form one batch; the ninth stays queued, first in line.
+/// The take stops at the byte cap, as the statement encodes the rows: eight
+/// rows whose statement encodes exactly the cap form one batch, and the
+/// ninth stays queued, first in line. With one byte more in the first
+/// envelope, the eighth row stays queued.
 #[tokio::test(start_paused = true)]
 async fn the_take_stops_at_the_byte_cap() {
-    let rows_at_cap = cap_bytes() / MIB;
+    let rows_at_cap = 8;
+    let at_cap = envelopes_at_the_cap(rows_at_cap);
     let names = numbered("m", rows_at_cap + 1);
-    let mut queue = queue_of(names.iter().map(|name| row_of_bytes(name, MIB)).collect());
-
-    let taken = take_rows(&mut queue, tokio::time::Instant::now(), STATEMENT_BOUND);
-
     let all: Vec<Uuid> = names.iter().map(|name| task(name)).collect();
+    let rows_of = |lengths: &[usize]| -> Vec<PlainSuccess> {
+        names
+            .iter()
+            .zip(lengths)
+            .map(|(name, length)| row_of_bytes(name, *length))
+            .collect()
+    };
+
+    let lengths: Vec<usize> = at_cap.iter().copied().chain([MIB]).collect();
+    let mut queue = queue_of(rows_of(&lengths));
+    let taken = take_rows(&mut queue, tokio::time::Instant::now(), STATEMENT_BOUND);
     assert_eq!(task_ids_of(&taken), all[..rows_at_cap].to_vec());
     assert_eq!(queued_task_ids(&queue), all[rows_at_cap..].to_vec());
+
+    let mut above = at_cap;
+    above[0] += 1;
+    let mut queue = queue_of(rows_of(&above));
+    let taken = take_rows(&mut queue, tokio::time::Instant::now(), STATEMENT_BOUND);
+    assert_eq!(task_ids_of(&taken), all[..rows_at_cap - 1].to_vec());
+    assert_eq!(
+        queued_task_ids(&queue),
+        all[rows_at_cap - 1..rows_at_cap].to_vec()
+    );
+}
+
+/// 64 rows of 128 KiB and 8 rows of 1 MiB, queued together: each sums to
+/// the cap in envelopes, so with their ids and framing the take writes 63
+/// and 7 of them in one statement and the last row in the next. Each
+/// statement encodes at most the cap, so it keeps its connection
+/// (`encoded_cap_tests`).
+#[tokio::test(start_paused = true)]
+async fn the_take_writes_full_batches_within_the_cap() {
+    for (envelope, rows, sizes) in [
+        (128 * 1_024, FUSED_BATCH_MAX_ROWS, vec![63, 1]),
+        (MIB, 8, vec![7, 1]),
+    ] {
+        assert_eq!(envelope * rows, cap_bytes());
+        let names = numbered("full", rows);
+        let mut queue = queue_of(
+            names
+                .iter()
+                .map(|name| row_of_bytes(name, envelope))
+                .collect(),
+        );
+        let mut taken_sizes = Vec::new();
+        while !queue.is_empty() {
+            let taken = take_rows(&mut queue, tokio::time::Instant::now(), STATEMENT_BOUND);
+            let encoded_rows = taken
+                .iter()
+                .map(|queued| statement::encoded_row_bytes(&queued.row).size_bytes())
+                .sum::<u64>();
+            assert!(
+                statement::encoded_statement_bytes(ByteSize::from_bytes(encoded_rows))
+                    <= FUSED_BATCH_MAX_BYTES,
+                "{} rows of {envelope} bytes",
+                taken.len(),
+            );
+            taken_sizes.push(taken.len());
+        }
+        assert_eq!(taken_sizes, sizes, "rows of {envelope} bytes");
+    }
 }
 
 /// A row that would take the batch above the cap ends the batch and stays
@@ -1532,8 +1606,8 @@ async fn a_first_row_above_the_byte_cap_is_taken_alone() {
     assert_eq!(queued_task_ids(&queue), tasks(&["small-1", "small-2"]));
 }
 
-/// The shapes of a fused batch: 1 to 64 rows within the cap, or one row of
-/// any size; every other shape is a defect.
+/// The shapes of a fused batch: 1 to 64 rows whose statement encodes at
+/// most the cap, or one row of any size; every other shape is a defect.
 #[tokio::test(start_paused = true)]
 async fn a_fused_batch_holds_its_rows_within_the_cap_or_one_row() {
     let within = queue_of(
@@ -1546,6 +1620,12 @@ async fn a_fused_batch_holds_its_rows_within_the_cap_or_one_row() {
     assert_eq!(FusedBatch::shape_of(&within), Ok(()));
     let one_large = vec![queued(0, row_of_bytes("large", cap_bytes() + 1))];
     assert_eq!(FusedBatch::shape_of(&one_large), Ok(()));
+    let at_cap = envelopes_at_the_cap(2);
+    let two_at_cap = vec![
+        queued(0, row_of_bytes("a", at_cap[0])),
+        queued(1, row_of_bytes("b", at_cap[1])),
+    ];
+    assert_eq!(FusedBatch::shape_of(&two_at_cap), Ok(()));
 
     assert_eq!(FusedBatch::shape_of(&[]), Err(FusedBatchDefect::NoRow));
     let too_many: Vec<QueuedRow> = queue_of(
@@ -1563,8 +1643,8 @@ async fn a_fused_batch_holds_its_rows_within_the_cap_or_one_row() {
         })
     );
     let above_cap = vec![
-        queued(0, row_of_bytes("a", cap_bytes())),
-        queued(1, row_of_bytes("b", 1)),
+        queued(0, row_of_bytes("a", at_cap[0] + 1)),
+        queued(1, row_of_bytes("b", at_cap[1])),
     ];
     assert_eq!(
         FusedBatch::shape_of(&above_cap),
@@ -1582,8 +1662,9 @@ async fn a_fused_batch_holds_its_rows_within_the_cap_or_one_row() {
 }
 
 /// Through the batcher: ten rows of 1 MiB queued together are written as a
-/// batch of eight (the cap) and a batch of two; a row above the cap is
-/// written alone, whole, and the rows behind it form the next batch.
+/// batch of seven and a batch of three (eight rows of 1 MiB encode more than
+/// the cap with their ids and framing); a row above the cap is written
+/// alone, whole, and the rows behind it form the next batch.
 #[tokio::test]
 async fn the_batcher_writes_batches_within_the_byte_cap() {
     let harness = open_harness(steady_only());
@@ -1601,7 +1682,7 @@ async fn the_batcher_writes_batches_within_the_byte_cap() {
         .collect();
     let answers = answers_of(handles).await;
     assert!(answers.iter().all(Result::is_ok), "{answers:?}");
-    assert_eq!(harness.record.sizes(), vec![8, 2]);
+    assert_eq!(harness.record.sizes(), vec![7, 3]);
 
     let harness = open_harness(bound(1));
     let handles: Vec<JoinHandle<RowAnswer>> = [

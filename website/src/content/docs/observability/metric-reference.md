@@ -476,7 +476,7 @@ Resident memory of the worker parent, of the task children together, and of the 
 
 ### horsies.db.pool.oversized_evictions
 
-Pooled database connections of the worker that were closed when they were given back, because a statement on them sent more than 8 MiB of parameters or read a row of more than 8 MiB.
+Pooled database connections of the worker parent that were closed when they were given back, because a statement on them sent more than 8 MiB of parameters or read a row of more than 8 MiB.
 
 | Item | Value |
 | ---- | ----- |
