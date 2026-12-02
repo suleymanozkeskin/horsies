@@ -21,12 +21,14 @@ there is no migration contract between pre-1.0 versions.
     the field, and the read builds the dataclass without it, so a reader got
     the default. A field with `init=False` and no default, set in
     `__post_init__`, is not written and stays accepted.
-  - A dataclass value whose read-back differs from the written value in any
-    field is refused with `FieldsLost`, and the text names the class and the
-    field. The comparison reaches every field of a model below a dataclass
-    field, finds a changed class, a `bool` that becomes an `int`, a tuple that
-    becomes a list, and a field that the reader does not set. This covers a
-    `__post_init__` that changes a field.
+  - A dataclass or model value whose read-back differs from the written value
+    in any field is refused with `FieldsLost`, and the text names the class
+    and the field. The comparison reaches every field of every record, models
+    included, through nesting. It finds a changed class, a `bool` that becomes
+    an `int`, a tuple that becomes a list, and a field that the reader does
+    not set. This covers a `__post_init__` or a `model_post_init` that changes
+    a field. A validator that gives the same value when it runs again, such as
+    lowercasing or stripping, still passes.
   - A model or dataclass config with `ser_json_temporal='seconds'` or
     `ser_json_temporal='milliseconds'` is refused at registration when the
     type holds a `datetime`, `date` or `time` that the setting reaches, and the

@@ -457,6 +457,16 @@ command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py:
 expect = "fail"
 
 [[check]]
+id = "codec-model-value-compared-at-read-back"
+file = "clients/python/horsies/core/codec/typed.py"
+find = '''    if enclosing is None:
+        return f'{class_name}.{field_name}''''
+replace = '''    if enclosing is None:
+        return None'''
+command = '''cd clients/python && uv run pytest tests/unit/test_strict_codec.py::TestModelValuesCompared -q'''
+expect = "fail"
+
+[[check]]
 id = "codec-dataclass-field-missing-at-read-back-found"
 file = "clients/python/horsies/core/codec/typed.py"
 find = '''        if hasattr(held, name) and not hasattr(read, name):'''

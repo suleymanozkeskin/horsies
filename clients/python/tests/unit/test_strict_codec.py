@@ -27,6 +27,7 @@ from pydantic import (
     Field,
     PlainSerializer,
     computed_field,
+    field_validator,
     model_serializer,
 )
 
@@ -518,6 +519,27 @@ class Kept:
         self.label = self.label.strip()
 
 
+class DoubledModel(BaseModel):
+    size: int
+
+    def model_post_init(self, context: Any, /) -> None:
+        self.size = self.size * 2
+
+
+class KeptModel(BaseModel):
+    size: int
+    label: str = 'x'
+
+    @field_validator('label')
+    @classmethod
+    def strip(cls, value: str) -> str:
+        return value.strip().lower()
+
+
+class HoldsDoubledModel(BaseModel):
+    items: list[DoubledModel]
+
+
 @dataclasses.dataclass
 class OpenPayload:
     name: str
@@ -728,6 +750,32 @@ class TestDataclassValuesCompared:
         assert is_err(result)
         assert isinstance(result.err_value, FieldsLost)
         assert '62674' not in result.err_value.detail
+
+
+@pytest.mark.unit
+class TestModelValuesCompared:
+    def test_a_model_post_init_that_changes_a_field_is_found(self) -> None:
+        result = encode_and_read_back(DoubledModel(size=3), DoubledModel)
+
+        assert is_err(result)
+        assert isinstance(result.err_value, FieldsLost)
+        assert 'DoubledModel.size' in result.err_value.detail
+        assert '12' not in result.err_value.detail
+
+    def test_a_model_post_init_below_a_list_keeps_the_field_name(self) -> None:
+        value = HoldsDoubledModel(items=[DoubledModel(size=1)])
+
+        result = encode_and_read_back(value, HoldsDoubledModel)
+
+        assert is_err(result)
+        assert isinstance(result.err_value, FieldsLost)
+        assert 'HoldsDoubledModel.items.size' in result.err_value.detail
+
+    def test_a_validator_that_gives_the_same_value_again_is_accepted(self) -> None:
+        result = encode_and_read_back(KeptModel(size=3, label=' X '), KeptModel)
+
+        assert is_ok(result)
+        assert result.ok_value.decoded == KeptModel(size=3, label='x')
 
 
 @pytest.mark.unit

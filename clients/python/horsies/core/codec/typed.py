@@ -598,7 +598,7 @@ def _lost_record_field(
                 getattr(held, name),
                 getattr(read, name),
                 depth + 1,
-                compared_field=_compared_field_name(read, class_name, name, compared_field),
+                compared_field=_compared_field_name(class_name, name, compared_field),
             )
             if lost is not None:
                 return lost
@@ -606,20 +606,17 @@ def _lost_record_field(
 
 
 def _compared_field_name(
-    read: object,
     class_name: str,
     field_name: str,
     enclosing: str | None,
-) -> str | None:
-    """The name that a field is compared under, or None when it is not compared.
+) -> str:
+    """The name that a field is compared under.
 
-    A dataclass field starts the comparison and names itself. A model field keeps
-    the comparison of the dataclass above it, with its own name added.
+    A top record names its own field. A record below a field keeps the name of the
+    field above it, with its own field name added.
     """
-    if not isinstance(read, BaseModel):
-        return f'{class_name}.{field_name}'
     if enclosing is None:
-        return None
+        return f'{class_name}.{field_name}'
     return f'{enclosing}.{field_name}'
 
 
