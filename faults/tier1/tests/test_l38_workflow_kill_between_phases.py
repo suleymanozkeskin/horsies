@@ -8,10 +8,12 @@ Reuses the L4 four-node diamond workflow fixture (8 diamonds = 32 tasks):
    below both ``connect_timeout`` (3-RTT Postgres auth) and core's ``end_write``
    deadline so phase 1 commits in a single RTT while phase 2's multi-statement
    transaction is held in flight before reaching Postgres.
-4. Polls public ``horsies.monitoring`` APIs until at least one workflow has
+4. Polls public ``horsies.monitoring`` APIs, for at most ``held_wait_bound_s``, until at least one workflow has
    ``step_a``'s task row ``COMPLETED`` while its workflow node ``step_a`` is
    still in a non-terminal active state (``ENQUEUED`` or ``RUNNING``) and
-   dependents ``step_b``/``step_c`` are still ``PENDING``.
+   dependents ``step_b``/``step_c`` are still ``PENDING``. ``step_a`` sleeps at least
+   ``STEP_A_BASE_SLEEP_MS`` (staggered per workflow) so it is still running when the toxic lands. If the bound passes with no held end, the row records
+   INCONCLUSIVE naming the gate (``no_end_held_before_kill``).
 5. Disables ``worker-pg``, sends ``SIGKILL`` to ``worker`` (exit ``137``),
    clears the latency toxic and re-enables ``worker-pg``, verifies post-kill
    that at least one workflow remains between phases, then starts ``reaper``
@@ -39,6 +41,7 @@ from horsies import Succeeded, WorkflowHandle, is_ok
 from horsies.monitoring import TaskDetail, WorkflowRunDetail
 
 from faults.tier1.app import instance
+from faults.tier1.app.config import WORKER_ISOLATED_COUNT
 from faults.tier1.harness.db import fetch_phase2_pending_count
 from faults.tier1.harness.invariants import ExitExpectation
 from faults.tier1.harness.public_api import (
@@ -58,13 +61,30 @@ WARMUP_WORKFLOW_COUNT: Final = 2
 NODES_PER_DIAMOND: Final = 4
 STEP_SLEEP_MS: Final = 300
 RUNNING_TRIGGER_TIMEOUT_S: Final = 25.0
-BETWEEN_PHASES_TIMEOUT_S: Final = 20.0
+# Every ``step_a`` runs at least this long, so it is still running when the latency toxic is
+# installed (one RUNNING poll iteration plus one Toxiproxy API call after the first ``step_a`` is
+# seen RUNNING). A ``step_a`` that ends before the toxic lands has no held end to kill.
+STEP_A_BASE_SLEEP_MS: Final = 3_000
+# ``step_a`` number ``i`` runs ``i`` staggers longer. Under the toxic the worker's pool connection
+# is shared by every end write, claim and heartbeat; ends that arrive together miss the pool
+# checkout deadline and retry on the end-send schedule instead of committing phase 1. A stagger of
+# this many latencies lets the earliest end after the toxic lands commit phase 1 alone.
+STEP_A_STAGGER_LATENCIES: Final = 4
+# Core end-send waits (``core/src/worker/end_write_span.rs``): ``END_SEND_FIRST_WAIT`` doubled
+# per failed send. A phase-1 send that misses a window is repeated on this schedule.
+END_SEND_FIRST_WAIT_MS: Final = 500
+END_SEND_RETRIES_IN_BOUND: Final = 3
+# Phase 1 (task end write) commits in a single round trip once it has a connection.
+PHASE_1_ROUND_TRIPS: Final = 1
 POLL_INTERVAL_S: Final = 0.015
 LATENCY_MAX_MS: Final = 1_000
-LATENCY_MIN_MS: Final = 150
+LATENCY_MIN_MS: Final = 100
 LATENCY_HEARTBEAT_RATIO: Final = 0.25
-# Postgres startup + SCRAM auth takes 3 round trips; stay strictly below connect_timeout.
-LATENCY_CONNECT_TIMEOUT_RATIO: Final = 0.25
+# Postgres startup + SCRAM auth takes 3 round trips, each delayed by the upstream latency. A pooled
+# connection that is discarded under the toxic must reconnect inside connect_timeout, or every
+# later statement of the worker fails and no phase 1 commits. 3 round trips at this ratio use 30%
+# of connect_timeout.
+LATENCY_CONNECT_TIMEOUT_RATIO: Final = 0.1
 LATENCY_TOXIC_NAME: Final = 'l38_phase2_hold_lat'
 GRACE_TOLERANCE_S: Final = 0.05
 POST_KILL_SETTLE_S: Final = 0.2
@@ -73,6 +93,42 @@ WF_WAIT_MARGIN_S: Final = 45.0
 WF_REAPER_CYCLES: Final = 4
 REAPER_SETTLE_MARGIN_S: Final = 0.5
 BETWEEN_PHASES_STEP_A_NODE_STATUSES: Final[frozenset[str]] = frozenset({'ENQUEUED', 'RUNNING'})
+
+
+def step_a_sleep_ms_for(*, workflow_index: int, hold_latency_ms: int) -> int:
+    """Sleep of ``step_a`` in workflow ``workflow_index``: the base plus one stagger per index. Pure."""
+    return STEP_A_BASE_SLEEP_MS + workflow_index * STEP_A_STAGGER_LATENCIES * hold_latency_ms
+
+
+def end_send_retry_window_ms() -> int:
+    """Total of the first ``END_SEND_RETRIES_IN_BOUND`` end-send waits (500, 1000, 2000 ms). Pure."""
+    return sum(END_SEND_FIRST_WAIT_MS << n for n in range(END_SEND_RETRIES_IN_BOUND))
+
+
+def held_wait_bound_s(
+    *,
+    workflow_count: int,
+    worker_slots: int,
+    notify_poll_interval_ms: int,
+    hold_latency_ms: int,
+) -> float:
+    """Upper bound on the wait from toxic install to the first held end. Pure.
+
+    The ``workflow_count`` ``step_a`` tasks run in ``ceil(workflow_count / worker_slots)`` waves.
+    Worst case the last wave is claimed after one notify poll, the slowest ``step_a`` ends after
+    its own sleep, and its phase-1 send needs the first end-send retries and one latency.
+    """
+    waves = -(-workflow_count // worker_slots)
+    slowest_sleep_ms = step_a_sleep_ms_for(
+        workflow_index=workflow_count - 1,
+        hold_latency_ms=hold_latency_ms,
+    )
+    return (
+        notify_poll_interval_ms
+        + waves * slowest_sleep_ms
+        + end_send_retry_window_ms()
+        + PHASE_1_ROUND_TRIPS * hold_latency_ms
+    ) / 1_000.0
 
 
 def _verify_latency_toxic_active(env: FaultEnv, *, toxic_name: str) -> bool:
@@ -155,10 +211,27 @@ async def test_l38_workflow_kill_between_phases(fault_env: FaultEnv) -> None:
         assert wdetail.run.status == 'COMPLETED', wdetail.run.status
     warmup_wf_ids = [str(wh.workflow_id) for wh in warmup_handles]
 
+
+    hold_latency_ms = max(
+        LATENCY_MIN_MS,
+        min(
+            LATENCY_MAX_MS,
+            int(fault_env.timing.runner_heartbeat_interval_ms * LATENCY_HEARTBEAT_RATIO),
+            int(fault_env.timing.effective_connect_timeout_ms * LATENCY_CONNECT_TIMEOUT_RATIO),
+        ),
+    )
+
     handles: list[tuple[str, WorkflowHandle[str]]] = []
     workflow_uuids: list[UUID] = []
     for i in range(WORKFLOW_COUNT):
-        spec = build_l4_diamond_workflow(wf_label=f'l38_wf{i}', sleep_ms=STEP_SLEEP_MS)
+        spec = build_l4_diamond_workflow(
+            wf_label=f'l38_wf{i}',
+            sleep_ms=STEP_SLEEP_MS,
+            step_a_sleep_ms=step_a_sleep_ms_for(
+                workflow_index=i,
+                hold_latency_ms=hold_latency_ms,
+            ),
+        )
         res = await spec.start_async()
         assert is_ok(res), res
         handles.append((f'l38_wf{i}', res.ok_value))
@@ -203,15 +276,13 @@ async def test_l38_workflow_kill_between_phases(fault_env: FaultEnv) -> None:
         )
         return
 
-    latency_caps = [
-        LATENCY_MAX_MS,
-        int(fault_env.timing.runner_heartbeat_interval_ms * LATENCY_HEARTBEAT_RATIO),
-    ]
-    if fault_env.timing.connect_timeout_s is not None:
-        latency_caps.append(
-            int(fault_env.timing.connect_timeout_s * 1_000 * LATENCY_CONNECT_TIMEOUT_RATIO),
-        )
-    hold_latency_ms = max(LATENCY_MIN_MS, min(latency_caps))
+    hold_wait_bound_s = held_wait_bound_s(
+        workflow_count=WORKFLOW_COUNT,
+        worker_slots=WORKER_ISOLATED_COUNT,
+        notify_poll_interval_ms=fault_env.timing.notify_poll_interval_ms,
+        hold_latency_ms=hold_latency_ms,
+    )
+    hold_wait_elapsed_s = 0.0
     latency_toxic_proven = False
     pre_kill_held_wf_ids: list[str] = []
     pre_kill_phase2_pending_diag = 0
@@ -229,7 +300,8 @@ async def test_l38_workflow_kill_between_phases(fault_env: FaultEnv) -> None:
             fault_env,
             toxic_name=LATENCY_TOXIC_NAME,
         )
-        hold_deadline = time.monotonic() + BETWEEN_PHASES_TIMEOUT_S
+        hold_wait_started = time.monotonic()
+        hold_deadline = hold_wait_started + hold_wait_bound_s
         while time.monotonic() < hold_deadline:
             pre_kill_held_wf_ids = await _find_between_phases_workflows(
                 workflow_uuids,
@@ -242,6 +314,7 @@ async def test_l38_workflow_kill_between_phases(fault_env: FaultEnv) -> None:
                 )
                 break
             await asyncio.sleep(POLL_INTERVAL_S)
+        hold_wait_elapsed_s = time.monotonic() - hold_wait_started
 
         # Sever worker-pg BEFORE SIGKILL so Toxiproxy discards any phase-2 bytes buffered in
         # its upstream latency pipe instead of flushing them to Postgres when toxics clear.
@@ -404,6 +477,8 @@ async def test_l38_workflow_kill_between_phases(fault_env: FaultEnv) -> None:
             f'{completed_workflows}/{WORKFLOW_COUNT} workflows COMPLETED '
             f'(tasks={len(test_task_details)}/{expected_total_tasks}, '
             f'held_pre_kill={len(pre_kill_held_wf_ids)}, '
+            f'inconclusive_gate={decision.reason}, '
+            f'hold_wait_s={round(hold_wait_elapsed_s, 2)}/{round(hold_wait_bound_s, 2)}, '
             f'held_post_kill={len(post_kill_held_wf_ids)}, '
             f'worker_exit={worker_exit_code}, '
             f'grace_delays_s={observed_grace_delays_s}, '
@@ -418,6 +493,9 @@ async def test_l38_workflow_kill_between_phases(fault_env: FaultEnv) -> None:
             'profile': fault_env.timing.name,
             'hold_latency_ms': hold_latency_ms,
             'latency_toxic_proven': latency_toxic_proven,
+            'hold_wait_bound_s': round(hold_wait_bound_s, 3),
+            'hold_wait_elapsed_s': round(hold_wait_elapsed_s, 3),
+            'inconclusive_gate': decision.reason,
             'pre_kill_held_wf_ids': pre_kill_held_wf_ids,
             'post_kill_held_wf_ids': post_kill_held_wf_ids,
             'pre_kill_phase2_pending_diag': pre_kill_phase2_pending_diag,

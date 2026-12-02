@@ -203,8 +203,12 @@ impl CoreConnection {
     ///   checks the client family, and runs the coverage pass of the
     ///   handle's request. Writes. Answers [`SchemaInstall::Installed`].
     /// - `ObserveOnly`, `AssumeInitialized`: reads the stored release line
-    ///   once and runs no schema statement. Answers
-    ///   [`SchemaInstall::NotRun`].
+    ///   and runs no schema statement. Answers [`SchemaInstall::NotRun`].
+    ///
+    /// In every mode, a reading with no settled line that refuses this build
+    /// is read again under the install lock in share mode, after any install
+    /// that holds the lock: at most `INSTALL_LOCK_WAIT` (300 s) for
+    /// `MigrateAndValidate`, at most `pool_timeout_seconds` otherwise.
     ///
     /// It never advances the release line: only `horsies upgrade` does. The
     /// broker keeps a success, so a later call on the handle runs nothing

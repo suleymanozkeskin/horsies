@@ -1741,6 +1741,15 @@ def decide_l37_verdict(obs: L37Observation) -> VerdictDecision:
 # --------------------------------------------------------------------------- #
 
 
+class L38VerdictReason(str, Enum):
+    """Closed reason naming the gate of every L38 INCONCLUSIVE verdict."""
+
+    LATENCY_TOXIC_NOT_PROVEN = 'latency_toxic_not_proven'
+    WORKER_NOT_SIGKILLED = 'worker_not_sigkilled'
+    NO_END_HELD_BEFORE_KILL = 'no_end_held_before_kill'
+    HELD_END_NOT_PENDING_AFTER_KILL = 'held_end_not_pending_after_kill'
+
+
 @dataclass(frozen=True, slots=True)
 class L38Observation:
     workflow_count: int
@@ -1764,16 +1773,28 @@ def decide_l38_verdict(obs: L38Observation) -> VerdictDecision:
     if obs.workflow_count <= 0:
         return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
 
-    # Check fault proof BEFORE RED: missing latency hold, missing post-kill between-phases
-    # state, or non-SIGKILL exit -> INCONCLUSIVE.
-    fault_proven = (
-        obs.latency_toxic_proven
-        and obs.pre_kill_between_phases_count >= 1
-        and obs.post_kill_between_phases_count >= 1
-        and obs.worker_exit_code == SIGKILL_EXIT_CODE
-    )
-    if not fault_proven:
-        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+    # Check fault proof BEFORE RED: missing latency hold, non-SIGKILL exit, no end held before
+    # the kill, or no held end still pending after the kill -> INCONCLUSIVE naming the gate.
+    if not obs.latency_toxic_proven:
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=L38VerdictReason.LATENCY_TOXIC_NOT_PROVEN.value,
+        )
+    if obs.worker_exit_code != SIGKILL_EXIT_CODE:
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=L38VerdictReason.WORKER_NOT_SIGKILLED.value,
+        )
+    if obs.pre_kill_between_phases_count < 1:
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=L38VerdictReason.NO_END_HELD_BEFORE_KILL.value,
+        )
+    if obs.post_kill_between_phases_count < 1:
+        return VerdictDecision(
+            verdict=Verdict.INCONCLUSIVE,
+            reason=L38VerdictReason.HELD_END_NOT_PENDING_AFTER_KILL.value,
+        )
 
     proof = (
         f'latency_toxic=True,pre_kill_held={obs.pre_kill_between_phases_count},'

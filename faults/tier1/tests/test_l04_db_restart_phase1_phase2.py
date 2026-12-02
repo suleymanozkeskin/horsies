@@ -52,11 +52,19 @@ def build_l4_diamond_workflow(
     *,
     wf_label: str,
     sleep_ms: int = STEP_SLEEP_MS,
+    step_a_sleep_ms: int | None = None,
 ) -> WorkflowSpec[str]:
-    """Build a 4-node diamond DAG (A -> B, A -> C, B+C -> D)."""
+    """Build a 4-node diamond DAG (A -> B, A -> C, B+C -> D).
+
+    ``step_a_sleep_ms`` overrides the sleep of ``step_a`` only; ``None`` uses ``sleep_ms``.
+    """
     node_a = TaskNode(
         function=fault_l4_step,
-        kwargs={'wf_label': wf_label, 'step': 'A', 'sleep_ms': sleep_ms},
+        kwargs={
+            'wf_label': wf_label,
+            'step': 'A',
+            'sleep_ms': sleep_ms if step_a_sleep_ms is None else step_a_sleep_ms,
+        },
         node_id='step_a',
     )
     node_b = TaskNode(
