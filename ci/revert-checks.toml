@@ -1758,11 +1758,20 @@ expect = "fail"
 timeout_minutes = 45
 
 [[check]]
-id = "first-install-race-decide-before-lock"
+id = "first-install-race-decide-before-lock-unit"
 file = "core/src/broker/release_line/boot.rs"
 find = '                LineVerdict::Refuse(_) => ReadingBeforeLock::ReadAgainUnderLock,'
 replace = '                LineVerdict::Refuse(_) => ReadingBeforeLock::Decides,'
-command = '''cargo test -p horsies-core --lib -- broker::release_line::boot::tests::a_reading_with_no_settled_line_that_refuses_is_read_again_under_the_install_lock broker::release_line::boot::tests::a_reading_that_does_not_decide_is_read_again_under_the_install_lock broker::migrations::tests::an_installing_first_operation_during_a_first_install_waits_and_is_admitted broker::migrations::tests::an_observing_first_operation_during_a_first_install_waits_and_is_admitted'''
+command = '''cargo test -p horsies-core --lib -- broker::release_line::boot::tests::a_reading_with_no_settled_line_that_refuses_is_read_again_under_the_install_lock broker::release_line::boot::tests::a_reading_that_does_not_decide_is_read_again_under_the_install_lock'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "first-install-race-decide-before-lock-database"
+file = "core/src/broker/release_line/boot.rs"
+find = '                LineVerdict::Refuse(_) => ReadingBeforeLock::ReadAgainUnderLock,'
+replace = '                LineVerdict::Refuse(_) => ReadingBeforeLock::Decides,'
+command = '''cargo test -p horsies-core --lib -- broker::migrations::tests::an_installing_first_operation_during_a_first_install_waits_and_is_admitted broker::migrations::tests::an_observing_first_operation_during_a_first_install_waits_and_is_admitted'''
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_race_decide_" }
@@ -1770,9 +1779,19 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_race_decide_" }
 [[check]]
 id = "first-install-race-shared-try-never-waits"
 file = "core/src/broker/migrations.rs"
-find = '    "SELECT pg_try_advisory_lock_shared($1) AS acquired",'
+find = '    "SELECT pg_try_advisory_xact_lock_shared($1) AS acquired",'
 replace = '    "SELECT $1::bigint IS NOT NULL AS acquired",'
-command = '''cargo test -p horsies-core --lib -- broker::migrations::tests::an_installing_first_operation_during_a_first_install_waits_and_is_admitted broker::migrations::tests::an_observing_first_operation_during_a_first_install_waits_and_is_admitted'''
+command = '''cargo test -p horsies-core --lib -- broker::migrations::tests::a_read_under_the_install_lock_ends_at_its_wait_while_an_installer_holds_the_lock broker::migrations::tests::an_installing_first_operation_during_a_first_install_waits_and_is_admitted broker::migrations::tests::an_observing_first_operation_during_a_first_install_waits_and_is_admitted'''
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_race_shared_" }
+
+[[check]]
+id = "first-install-race-reader-excludes-readers"
+file = "core/src/broker/migrations.rs"
+find = '    "SELECT pg_try_advisory_xact_lock_shared($1) AS acquired",'
+replace = '    "SELECT pg_try_advisory_xact_lock($1) AS acquired",'
+command = '''cargo test -p horsies-core --lib -- broker::migrations::tests::two_readers_hold_the_install_lock_at_once_and_a_read_leaves_it_free'''
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_race_readers_" }

@@ -13,25 +13,32 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
-- **Core: a process that starts during the first install of a database is
-  admitted after the install.** A first install holds the install lock from
-  migration 1000, which creates `horsies_migrations`, to the transaction of
-  its last migration, which settles the release line. The release line check
-  at the first operation reads the line before the install lock. A reading
-  there that finds no settled line and refuses the process (the bookkeeping
-  table and no release line table; or, for an `ObserveOnly` or
-  `AssumeInitialized` handle, no settled line) no longer decides: the check
-  reads the line again under the install lock in share mode, and that
-  reading decides. The check waits while an install holds the lock, at most
-  `INSTALL_LOCK_WAIT` (300 s, the wait of an installer), and then fails with
-  `BrokerError::InstallLock` (`WaitBoundReached`, retryable). Processes that
-  start together on an empty database are now admitted when the first
-  install settles the line; before, a process that read the catalog during
-  the chain was refused with `RELEASE_LINE_NOT_YET_ADVANCED`. With no install
-  running, the lock is free at once and the refusals are as before: a schema
-  before the release line (`horsies upgrade` installs into it), and no
-  settled line for a handle that does not install. A stored stage still
-  refuses at once.
+- **Core: a first operation that meets an install in progress waits for
+  it.** A first install holds the install lock from migration 1000, which
+  creates `horsies_migrations`, to the transaction of its last migration,
+  which settles the release line. The release line check at the first
+  operation reads the line before the install lock. A reading there that
+  finds no settled line and refuses the process (the bookkeeping table and
+  no release line table; or, for an `ObserveOnly` or `AssumeInitialized`
+  handle, no settled line) no longer decides: the check reads the line again
+  in one transaction that holds the install lock in share mode
+  (`pg_try_advisory_xact_lock_shared`, one try every 25 ms), and that reading
+  decides. The check waits only while an install holds the lock, at most
+  `INSTALL_LOCK_WAIT` (300 s, the wait of an installer); then it fails with
+  `BrokerError::InstallLock` (`WaitBoundReached`, retryable). The lock lives
+  in that transaction only, so the read works through a pooler in
+  transaction mode and leaves no lock behind.
+  - Admitted: an installing process in every order (before, one that read
+    the catalog while another process ran its chain was refused with
+    `RELEASE_LINE_NOT_YET_ADVANCED`); a process that does not install and
+    reads while an install holds the lock (admitted when that install
+    settles the line).
+  - Still refused: a process that does not install and reads before any
+    install holds the lock (an empty database or no settled line); and,
+    when no install holds the lock, a schema before the release line (every
+    process; `horsies upgrade` installs into it) and a line table with no
+    row (a process that does not install).
+  - A stored stage still refuses at once.
 
 - **Breaking (TypeScript): a superseded worker run is an orderly end, not
   an error.** The run of `<entry> worker` returns `ok` with

@@ -383,7 +383,7 @@ impl ScriptedPort {
 }
 
 impl LineCheckPort for ScriptedPort {
-    async fn read(&self) -> Result<LineReading, LineCheckError> {
+    async fn read(&self) -> Result<LineReading, LineReadError> {
         let _counted = self
             .reads_made
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -391,7 +391,7 @@ impl LineCheckPort for ScriptedPort {
         Ok(next.expect("the check read past its script"))
     }
 
-    async fn read_under_install_lock(&self) -> Result<LineReading, LineCheckError> {
+    async fn read_under_install_lock(&self) -> Result<LineReading, LockedLineReadError> {
         let _counted = self
             .locked_reads_made
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -646,24 +646,15 @@ async fn check(
     let core = core_pool_for_test_url(pool.url());
     let checked = check_line_at_first_operation(
         &core,
-        fleet_lock_read(&core),
         own,
         role,
         mode,
-        core.caller_work_deadline(),
+        InstallLockPlan::fleet(),
+        StatementLog::Off,
     )
     .await;
     core.close();
     checked
-}
-
-/// The read under the install lock of every installer, on `core`.
-fn fleet_lock_read(core: &CorePool) -> InstallLockRead<'_> {
-    InstallLockRead {
-        pool: core,
-        lock: InstallLockPlan::fleet(),
-        log: StatementLog::Off,
-    }
 }
 
 fn refusal_of(checked: Result<(), LineCheckError>) -> ReleaseLineRefusal {
@@ -839,24 +830,23 @@ async fn a_build_of_another_line_is_refused_at_once_in_both_directions() {
 async fn a_database_with_no_line_table_admits_an_install_only() {
     let database = TestDatabase::create_empty().await;
     let core = core_pool_for_test_url(database.url());
-    let deadline = core.caller_work_deadline();
 
     let observed = check_line_at_first_operation(
         &core,
-        fleet_lock_read(&core),
         RELEASE_LINE,
         LineRole::Other,
         LineCheckMode::NoInstall,
-        deadline,
+        InstallLockPlan::fleet(),
+        StatementLog::Off,
     )
     .await;
     let installing = check_line_at_first_operation(
         &core,
-        fleet_lock_read(&core),
         RELEASE_LINE,
         LineRole::Worker,
         LineCheckMode::Install,
-        deadline,
+        InstallLockPlan::fleet(),
+        StatementLog::Off,
     )
     .await;
     core.close();
@@ -888,17 +878,16 @@ async fn a_schema_before_the_release_line_refuses_an_install_on_a_database() {
         .await
         .expect("a bookkeeping table of a chain before the release line");
     let core = core_pool_for_test_url(database.url());
-    let deadline = core.caller_work_deadline();
     let mut refusals = Vec::new();
     for mode in [LineCheckMode::Install, LineCheckMode::NoInstall] {
         refusals.push(refusal_of(
             check_line_at_first_operation(
                 &core,
-                fleet_lock_read(&core),
                 RELEASE_LINE,
                 LineRole::Worker,
                 mode,
-                deadline,
+                InstallLockPlan::fleet(),
+                StatementLog::Off,
             )
             .await,
         ));

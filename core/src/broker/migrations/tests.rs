@@ -142,6 +142,21 @@ impl MigrationTestDatabase {
         holder
     }
 
+    /// A session of its own that holds the advisory lock `key` in share
+    /// mode, in an open transaction, as a reader of the release line does:
+    /// until it ends the transaction or is dropped.
+    async fn hold_lock_shared_in_transaction(&self, key: i64) -> Client {
+        let holder = self.database.connect().await;
+        holder.batch_execute("BEGIN").await.expect("begin");
+        let held: bool = holder
+            .query_one("SELECT pg_try_advisory_xact_lock_shared($1)", &[&key])
+            .await
+            .expect("try the lock in share mode")
+            .get(0);
+        assert!(held, "the lock {key} is free of an exclusive holder");
+        holder
+    }
+
     async fn execute(&self, statement: &str) {
         self.client()
             .batch_execute(statement)
@@ -3913,9 +3928,12 @@ async fn open_the_install_gate(database: &MigrationTestDatabase) {
         .await;
 }
 
-/// Waits until a session of `database` other than this test's own last ran
-/// the try of the install lock in share mode: a release line check whose
+/// Waits until an idle session of `database` other than this test's own
+/// last ran the try of the install lock in share mode, or the `ROLLBACK`
+/// that ends a try that found an install: a release line check whose
 /// reading before the lock did not decide, which now waits for the lock.
+/// While the install is held, its own session is active in its migration,
+/// and no other session of the test ends a transaction with `ROLLBACK`.
 /// Panics with the outcome of `check` when it ends first.
 async fn wait_for_a_reader_at_the_lock(
     database: &MigrationTestDatabase,
@@ -3933,8 +3951,9 @@ async fn wait_for_a_reader_at_the_lock(
                 "SELECT count(*) FROM pg_stat_activity
                  WHERE datname = current_database()
                    AND pid <> pg_backend_pid()
-                   AND query = $1",
-                &[&TRY_INSTALL_LOCK_SHARED.sql()],
+                   AND state = 'idle'
+                   AND query IN ($1, 'ROLLBACK')",
+                &[&TRY_INSTALL_LOCK_SHARED_IN_TRANSACTION.sql()],
             )
             .await
             .expect("read the sessions")
@@ -4012,6 +4031,107 @@ async fn a_first_operation_during_a_first_install_is_admitted(second: SecondOper
         bookkeeping_rows(&database).await,
         chain_rows(embedded_migrations().len())
     );
+    database.drop().await;
+}
+
+/// Runs [`read_line_under_install_lock`] with `lock` on the session-work
+/// pool of a new core handle on `database`, and closes the handle.
+async fn read_under_lock(
+    database: &MigrationTestDatabase,
+    lock: InstallLockPlan,
+) -> Result<LineReading, LockedLineReadError> {
+    let handle = core_handle(database.url());
+    let open = handle
+        .pools()
+        .expect("the statement layer accepts the test URL");
+    let read =
+        read_line_under_install_lock(open.pools().session_work(), lock, StatementLog::Off).await;
+    drop(open);
+    let _closed = handle.close().await;
+    read
+}
+
+/// While an installer holds the install lock, the read under the lock in
+/// share mode tries until its wait bound and ends with `InstallLock`, with
+/// that bound: it reads nothing.
+#[tokio::test]
+async fn a_read_under_the_install_lock_ends_at_its_wait_while_an_installer_holds_the_lock() {
+    let database = MigrationTestDatabase::create().await;
+    let lock = test_lock();
+    let installer = database.hold_lock(lock.key).await;
+
+    let read = read_under_lock(&database, lock).await;
+
+    assert!(
+        matches!(read, Err(LockedLineReadError::InstallLock { waited }) if waited == lock.wait),
+        "{read:?}"
+    );
+    drop(installer);
+    database.drop().await;
+}
+
+/// A reader that holds the install lock in share mode keeps an installer
+/// out: the installer's take ends at its wait bound. After the reader's
+/// transaction ends, the installer takes the lock.
+#[tokio::test]
+async fn a_reader_in_share_mode_keeps_an_installer_from_the_install_lock() {
+    let database = MigrationTestDatabase::create().await;
+    let lock = test_lock();
+    let reader = database.hold_lock_shared_in_transaction(lock.key).await;
+    let handle = core_handle(database.url());
+    let open = handle
+        .pools()
+        .expect("the statement layer accepts the test URL");
+    let pool = open.pools().session_work();
+
+    match LockSession::acquire(pool, lock, StatementLog::Off).await {
+        Err(SchemaInstallError::Lock(InstallLockFailure::WaitBoundReached { waited })) => {
+            assert_eq!(waited, lock.wait);
+        }
+        Err(other) => panic!("expected the wait bound of the installer, got {other:?}"),
+        Ok(_session) => panic!("the installer took the lock while a reader held it"),
+    }
+    reader
+        .batch_execute("ROLLBACK")
+        .await
+        .expect("end the reader's transaction");
+    let session = LockSession::acquire(pool, lock, StatementLog::Off)
+        .await
+        .unwrap_or_else(|error| panic!("the installer takes the free lock: {error}"));
+    session
+        .release(lock.key, StatementLog::Off)
+        .await
+        .expect("release the install lock");
+
+    drop(open);
+    let _closed = handle.close().await;
+    drop(reader);
+    database.drop().await;
+}
+
+/// Two readers hold the install lock in share mode at once: the read under
+/// the lock reads while another reader holds it. The read frees the lock
+/// when its transaction ends: an installer then takes it at once.
+#[tokio::test]
+async fn two_readers_hold_the_install_lock_at_once_and_a_read_leaves_it_free() {
+    let database = MigrationTestDatabase::create().await;
+    let lock = test_lock();
+    let other_reader = database.hold_lock_shared_in_transaction(lock.key).await;
+
+    let read = read_under_lock(&database, lock).await;
+
+    assert!(matches!(read, Ok(LineReading::NoSchema)), "{read:?}");
+    other_reader
+        .batch_execute("ROLLBACK")
+        .await
+        .expect("end the other reader's transaction");
+    let free: bool = other_reader
+        .query_one("SELECT pg_try_advisory_lock($1)", &[&lock.key])
+        .await
+        .expect("try the lock in exclusive mode")
+        .get(0);
+    assert!(free, "the read left the install lock held");
+    drop(other_reader);
     database.drop().await;
 }
 

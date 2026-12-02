@@ -38,8 +38,8 @@ use crate::broker::health::{
 use crate::broker::history_reads::{read_history_detail, read_task_result, ResultReaderSeen};
 use crate::broker::release_line::{
     check_line_at_first_operation, classify_missing_function, classify_producer_failure,
-    InstallLockRead, LineCheckMode, LineRole, ProducerFailure, UpgradeCancel, UpgradeError,
-    UpgradeOutcome, RELEASE_LINE,
+    LineCheckMode, LineRole, ProducerFailure, UpgradeCancel, UpgradeError, UpgradeOutcome,
+    RELEASE_LINE,
 };
 use crate::broker::result_types::{
     BrokerCheckCause, BrokerOperationSource, DatabaseOperationError, DatabaseResult, RawResultRead,
@@ -1327,10 +1327,11 @@ impl PostgresBroker {
     /// Install the schema: read the stored release line and stop when it
     /// refuses this build ([`check_line_at_first_operation`]; a schema
     /// before the release line is read again under the install lock in share
-    /// mode, after any install that holds the lock), then run the embedded
-    /// migrations that the database lacks, and record or check this handle's
-    /// client family ([`crate::broker::migrations`]). A broker built with
-    /// [`SchemaInitializationMode::ObserveOnly`] runs nothing.
+    /// mode, in one transaction, after any install that holds the lock), then
+    /// run the embedded migrations that the database lacks, and record or
+    /// check this handle's client family ([`crate::broker::migrations`]). A
+    /// broker built with [`SchemaInitializationMode::ObserveOnly`] runs
+    /// nothing.
     ///
     /// Runs on the session-work core pool (the session pool, or the main
     /// pool when the URLs are equal). Bookkeeps in the horsies-owned
@@ -1363,11 +1364,11 @@ impl PostgresBroker {
         let pool = open.pools().session_work();
         check_line_at_first_operation(
             pool,
-            self.install_lock_read(&open),
             RELEASE_LINE,
             role,
             LineCheckMode::Install,
-            pool.caller_work_deadline(),
+            crate::broker::migrations::InstallLockPlan::fleet(),
+            self.statement_log,
         )
         .await?;
         // The install reads the line again under the install lock, before
@@ -1383,19 +1384,6 @@ impl PostgresBroker {
         .await
         .map(|_ran: crate::broker::migrations::InstallRan| ())
         .map_err(BrokerError::from)
-    }
-
-    /// Where the release line check of this handle reads the line again
-    /// under the install lock: the session-work pool of `open` (a session
-    /// advisory lock needs a connection that keeps its session), the lock of
-    /// every installer ([`crate::broker::migrations::InstallLockPlan::fleet`]),
-    /// and this handle's statement log.
-    fn install_lock_read<'a>(&self, open: &'a OpenPools) -> InstallLockRead<'a> {
-        InstallLockRead {
-            pool: open.pools().session_work(),
-            lock: crate::broker::migrations::InstallLockPlan::fleet(),
-            log: self.statement_log,
-        }
     }
 
     /// `horsies upgrade`: advance the release line of the database to this
@@ -1621,11 +1609,12 @@ impl PostgresBroker {
     /// [`SchemaInitializationMode::ObserveOnly`] runs no schema statement: its
     /// first call reads the stored release line, and a later call is a no-op
     /// after that read admitted the handle. A read that finds no settled line
-    /// is read again under the install lock in share mode, after any install
-    /// that holds the lock (at most
-    /// [`crate::broker::migrations::INSTALL_LOCK_WAIT`]), so a handle that
-    /// starts during the first install of the database is admitted when the
-    /// install settles the line.
+    /// is read again under the install lock in share mode, in one
+    /// transaction, after any install that holds the lock (at most
+    /// [`crate::broker::migrations::INSTALL_LOCK_WAIT`]): a handle whose read
+    /// meets a first install that holds the lock is admitted when that
+    /// install settles the line, and a handle that reads before any install
+    /// holds the lock is refused.
     ///
     /// Errors: as [`PostgresBroker::migrate`], and
     /// [`BrokerError::InstallCoverage`] when the pass had no outcome (the
@@ -1654,11 +1643,11 @@ impl PostgresBroker {
                         let pool = open.main();
                         check_line_at_first_operation(
                             pool,
-                            self.install_lock_read(&open),
                             RELEASE_LINE,
                             role,
                             LineCheckMode::NoInstall,
-                            pool.caller_work_deadline(),
+                            crate::broker::migrations::InstallLockPlan::fleet(),
+                            self.statement_log,
                         )
                         .await
                         .map_err(BrokerError::from)

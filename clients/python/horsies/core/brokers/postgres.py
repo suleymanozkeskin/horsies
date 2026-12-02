@@ -1395,9 +1395,12 @@ class PostgresBroker:
         worker start runs, so the history leaves of the current UTC day and
         of the lookahead exist before any terminal write, with or without a
         worker. Before any migration the core reads the stored release line
-        once and refuses a build that the line does not admit. A handle of
-        ``SchemaMode.OBSERVE_ONLY`` or ``ASSUME_INITIALIZED`` runs no schema
-        statement; it reads only the release line. After a success the
+        and refuses a build that the line does not admit; a reading with no
+        settled line that refuses the build is read once more under the
+        install lock in share mode, which waits only while an install holds
+        the lock. A handle of ``SchemaMode.OBSERVE_ONLY`` or
+        ``ASSUME_INITIALIZED`` runs no schema statement; it reads only the
+        release line. After a success the
         broker does not call the core again.
 
         Raises:
