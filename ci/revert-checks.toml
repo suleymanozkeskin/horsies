@@ -1283,3 +1283,69 @@ replace = '''const MAILBOX_FRAMES_PER_SEAT: usize = 4;'''
 command = 'cargo test -p horsies-core --lib -- worker::executor::supervisor::tests::the_mailbox_holds_five_frames_per_seat_and_two --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "end-path-latch-lost-answers-already-stopped"
+file = "core/src/worker/executor/child_host/run_work.rs"
+find = '''                SignalState::Fired { cause } => EndPathEntry::AlreadyStopped { cause },'''
+replace = '''                SignalState::Fired { .. } => EndPathEntry::Latched,'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_latch_tests::the_latch_of_a_signal_that_an_operator_cancel_fired_answers_already_stopped --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-work-count-stays-at-the-bound"
+file = "core/src/worker/executor/child_host/run_work.rs"
+find = '''                    Some(count.saturating_add(work).min(END_WORK_BOUND))'''
+replace = '''                    Some(count.saturating_add(work))'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_latch_tests::the_work_count_stays_at_the_bound --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-sender-sets-only-a-larger-count"
+file = "core/src/worker/executor/child_host/end_path.rs"
+find = '''            Some(last) if work <= last => return ProgressReport::NotLarger,'''
+replace = '''            Some(last) if work < last => return ProgressReport::NotLarger,'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_latch_tests::a_sender_sets_an_entry_only_with_a_larger_count --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-writer-frame-removes-the-progress-entry"
+file = "core/src/worker/executor/child_host/frame_writer.rs"
+find = '''                let _stale = self.progress.remove(&dispatch);'''
+replace = '''                let _stale = dispatch;'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::frame_writer_tests::a_result_of_a_run_removes_its_progress_entry --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-writer-control-follows-the-frame-in-write"
+file = "core/src/worker/executor/child_host/frame_writer.rs"
+find = '''        self.in_write == InWrite::BodyFrame(of) || self.body.iter().any(|queued| queued.of == of)'''
+replace = '''        self.body.iter().any(|queued| queued.of == of)'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::frame_writer_tests::a_control_frame_of_a_run_with_a_frame_in_write_follows_the_body_lane --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-thread-latch-starts-the-ticker"
+file = "core/src/worker/executor/child_host/end_path.rs"
+find = '''                self.ticker.start();
+                EndPathEntry::Latched'''
+replace = '''                EndPathEntry::Latched'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_seat_tests::a_deadline_after_the_return_of_a_thread_body_keeps_the_result --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_URL = "postgresql://postgres@127.0.0.1:55433/postgres", HORSIES_TEST_DATABASE_PREFIX = "horsies_test_childend_" }
+
+[[check]]
+id = "end-path-async-progress-reads-the-run-count"
+file = "core/src/worker/executor/child_host/end_path.rs"
+find = '''            SignalState::EndPath => self.sender.report(writer, self.signal.end_work()),'''
+replace = '''            SignalState::EndPath => ProgressReport::NotInEndPath,'''
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::end_path_seat_tests::a_deadline_after_the_return_of_an_async_body_keeps_the_result --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_URL = "postgresql://postgres@127.0.0.1:55433/postgres", HORSIES_TEST_DATABASE_PREFIX = "horsies_test_childend_" }

@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use chrono::Utc;
 use uuid::Uuid;
 
+use super::super::end_path::BlockingLatch;
 use super::super::in_process::run_isolated_in_process_scoped;
 use super::super::run::{run_blocking_body, RunFacts};
 use super::super::run_work::{CancelCause, RunCancelSignal, RunScope};
@@ -682,6 +683,7 @@ fn a_thread_seat_body_runs_inside_the_span_on_the_seat_thread() {
         &span,
         TaskAttempt::new(task_id, AttemptNumber::SMALLEST, MaxRetries::SMALLEST),
         RunCancelSignal::new(),
+        BlockingLatch::Signal,
     );
     assert!(matches!(result, TaskResult::Ok(_)));
     assert_eq!(seen(&seen_inside), vec![Some(span_number(&span))]);

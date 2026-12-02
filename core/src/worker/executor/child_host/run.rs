@@ -12,6 +12,7 @@ use tracing::instrument::Instrumented;
 use tracing::Instrument;
 use uuid::Uuid;
 
+use super::end_path::BlockingLatch;
 use super::host::ChildApp;
 use super::host_core::CORE_STOPPED_FLUSH_BOUND;
 use super::link::{Flushed, FrameWriter};
@@ -586,9 +587,10 @@ pub(super) fn result_end(result: TaskResult<Vec<u8>>) -> RunEnd {
 
 /// The body of blocking task `task_name` (defined in `module`) on the
 /// calling thread, inside `span` (the span of the run's body scope), with
-/// `attempt` as the attempt facts and `cancel` as the cancel signal of the
-/// thread while the body runs ([`in_blocking_run`]): the body reads
-/// `run_cancel_state` and `run_cancel_signal` there. A panic is
+/// `attempt` as the attempt facts, `cancel` as the cancel signal of the
+/// thread and `latch` as the latch of its end path while the body runs
+/// ([`in_blocking_run`]): the body reads `run_cancel_state` and
+/// `run_cancel_signal` there. A panic is
 /// `UNHANDLED_EXCEPTION` with its record ([`panic_error`]).
 pub(super) fn run_blocking_body(
     task: &Arc<dyn crate::core::task::fn_trait::BlockingTaskFn>,
@@ -598,8 +600,13 @@ pub(super) fn run_blocking_body(
     span: &tracing::Span,
     attempt: TaskAttempt,
     cancel: RunCancelSignal,
+    latch: BlockingLatch,
 ) -> TaskResult<Vec<u8>> {
-    let body = || in_blocking_run(attempt, cancel, || as_blocking_body(|| task.execute(input)));
+    let body = || {
+        in_blocking_run(attempt, cancel, latch, || {
+            as_blocking_body(|| task.execute(input))
+        })
+    };
     match span.in_scope(|| catch_body_panic(body)) {
         Ok(result) => result,
         Err(record) => TaskResult::Err(panic_error(task_name, module, record)),

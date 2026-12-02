@@ -1,0 +1,334 @@
+//! The end path of a run in a Rust child: the work of horsies after the
+//! body returned (encode, read-back, size check, frame write).
+//!
+//! Three things belong to it:
+//!
+//! - The latch ([`EndPathEntry`]). The body returns, and one atomic step
+//!   decides between the return and a stop that came first. A shared async
+//!   run, an isolated run and a test run latch on their cancel signal; a
+//!   shared thread run latches on the gate of its seat ([`BlockingLatch`]).
+//!   After the latch the deadline does nothing; an operator cancel or a lost
+//!   claim still stops the end path.
+//! - The work count and the stop check ([`EndPathStep`]). Each block of the
+//!   end path adds its work to the count of the run and reads the stop.
+//! - The progress reports. While the end path works, the child tells the
+//!   parent so with `end_progress` frames: one entry in the progress slot of
+//!   the frame writer for each run, set at most once per
+//!   [`END_PROGRESS_INTERVAL`] and only with a larger count than the entry
+//!   before ([`ProgressSender`]). A shared async run reports from its seat
+//!   task ([`AsyncProgress`]); a shared thread run from a ticker task that
+//!   the seat thread stops before it sends a later frame of the run
+//!   ([`ProgressTicker`]).
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use tokio::runtime::Handle;
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+use tokio::time::{interval_at, Instant, Interval, MissedTickBehavior};
+
+use super::frame_writer::{FrameWriter, ProgressSet};
+use super::run_work::{CancelCause, RunCancelSignal, SignalState};
+use super::seats::RunGate;
+use crate::worker::executor::protocol::{EndProgressFrame, EndWork, RunRef, END_PROGRESS_INTERVAL};
+
+/// The answer of the latch at the return of a body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndPathEntry {
+    /// The body returned first. The deadline no longer applies; a stop of
+    /// the parent still does.
+    Latched,
+    /// The deadline, an operator cancel or a lost claim came first, with
+    /// `cause`. Its frame is queued already. The end path does not run: no
+    /// encode, no progress.
+    AlreadyStopped { cause: CancelCause },
+}
+
+/// What one block of end-path work found when it added its work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndPathStep {
+    /// No stop: the end path goes on.
+    Continue,
+    /// An operator cancel or a lost claim ended the end path, with `cause`.
+    /// The caller writes no more and drops what it built.
+    Stopped { cause: CancelCause },
+}
+
+/// Why a latch or a work step was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum EndPathRefused {
+    /// The caller is not the body of a run in a Rust child (its async body,
+    /// or the thread of its blocking body), nor work that an async body
+    /// started with `spawn_in_run`.
+    #[error("the end path was entered outside the body of a task run in a child")]
+    NotInARun,
+}
+
+/// What a report of progress did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ProgressReport {
+    /// The entry of the run is set in the progress slot.
+    Set,
+    /// The count is not larger than the count of the last entry that this
+    /// sender set: nothing was set.
+    NotLarger,
+    /// The slot is full: nothing was set.
+    SlotsFull,
+    /// The run is not in its end path (a stop ended it): nothing was set.
+    NotInEndPath,
+}
+
+/// Sets the progress entries of one run. It sets an entry only with a larger
+/// count than its last entry, so the parent never sees a count that does not
+/// grow. The first entry may carry any count: it tells the parent that the
+/// body returned.
+pub(super) struct ProgressSender {
+    run: RunRef,
+    last_set: Option<EndWork>,
+}
+
+impl ProgressSender {
+    pub(super) fn new(run: RunRef) -> Self {
+        Self {
+            run,
+            last_set: None,
+        }
+    }
+
+    /// Set the entry of the run to `work` when it is the first entry or
+    /// larger than the last one. Effects: the progress slot of `writer`.
+    pub(super) fn report(&mut self, writer: &FrameWriter, work: EndWork) -> ProgressReport {
+        match self.last_set {
+            Some(last) if work <= last => return ProgressReport::NotLarger,
+            Some(_) | None => {}
+        }
+        match writer.set_progress(EndProgressFrame {
+            run: self.run,
+            work,
+        }) {
+            ProgressSet::Set => {
+                self.last_set = Some(work);
+                ProgressReport::Set
+            }
+            ProgressSet::SlotsFull => {
+                tracing::warn!(
+                    dispatch = self.run.dispatch.get(),
+                    task_id = %self.run.task_id,
+                    "the progress slot of the child writer is full; no progress report of the \
+                     end path of the run was set",
+                );
+                ProgressReport::SlotsFull
+            }
+        }
+    }
+}
+
+/// The progress reports of a shared async run, from its seat task: one more
+/// branch of its wait. Armed when the run enters its end path; one tick of
+/// [`END_PROGRESS_INTERVAL`] later, and each interval after, it reads the
+/// run's count.
+pub(super) struct AsyncProgress {
+    signal: RunCancelSignal,
+    sender: ProgressSender,
+    ticks: Interval,
+    armed: Armed,
+}
+
+/// Whether the ticks of an async run's progress run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Armed {
+    /// The run has not entered its end path.
+    WaitingForEntry,
+    /// The run entered its end path; the ticks run.
+    Ticking,
+}
+
+impl AsyncProgress {
+    pub(super) fn new(run: RunRef, signal: RunCancelSignal) -> Self {
+        let mut ticks = interval_at(
+            Instant::now() + END_PROGRESS_INTERVAL,
+            END_PROGRESS_INTERVAL,
+        );
+        ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        Self {
+            signal,
+            sender: ProgressSender::new(run),
+            ticks,
+            armed: Armed::WaitingForEntry,
+        }
+    }
+
+    /// Complete at the next tick of the end path. Before the run enters its
+    /// end path it waits for the entry (or for a stop, which also ends the
+    /// wait: [`Self::report`] then sets nothing); the first tick is one
+    /// interval after the entry. Cancel safe.
+    pub(super) async fn next_tick(&mut self) {
+        match self.armed {
+            Armed::Ticking => {}
+            Armed::WaitingForEntry => {
+                self.signal.end_path_entered_or_fired().await;
+                self.ticks.reset();
+                self.armed = Armed::Ticking;
+            }
+        }
+        let _tick_time = self.ticks.tick().await;
+    }
+
+    /// Set the entry of the run when it is in its end path and its count
+    /// grew. Effects: the progress slot of `writer`.
+    pub(super) fn report(&mut self, writer: &FrameWriter) -> ProgressReport {
+        match self.signal.state() {
+            SignalState::EndPath => self.sender.report(writer, self.signal.end_work()),
+            SignalState::NotFired | SignalState::Fired { .. } => ProgressReport::NotInEndPath,
+        }
+    }
+}
+
+/// The ticker of a shared thread run: a task on the child runtime that sets
+/// the run's progress entries. Started by the latch of the run
+/// ([`ThreadEndPath::enter`]), never before; the seat thread stops it and
+/// waits for its end before it sends any later frame of the run.
+pub(super) struct ProgressTicker {
+    runtime: Handle,
+    writer: FrameWriter,
+    run: RunRef,
+    signal: RunCancelSignal,
+    state: Mutex<TickerState>,
+}
+
+enum TickerState {
+    NotStarted,
+    Running(RunningTicker),
+    Stopped,
+}
+
+struct RunningTicker {
+    stop: oneshot::Sender<()>,
+    ended: JoinHandle<()>,
+}
+
+impl ProgressTicker {
+    pub(super) fn new(
+        runtime: Handle,
+        writer: FrameWriter,
+        run: RunRef,
+        signal: RunCancelSignal,
+    ) -> Self {
+        Self {
+            runtime,
+            writer,
+            run,
+            signal,
+            state: Mutex::new(TickerState::NotStarted),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, TickerState> {
+        // A poisoned lock means a panic while it was held; the state is a
+        // valid value.
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Start the ticker. A ticker that runs or ended already stays as it is.
+    pub(super) fn start(&self) {
+        let mut state = self.lock();
+        match &*state {
+            TickerState::NotStarted => {
+                let (stop, stopped) = oneshot::channel();
+                let ended = self.runtime.spawn(report_until_stopped(
+                    self.writer.clone(),
+                    self.run,
+                    self.signal.clone(),
+                    stopped,
+                ));
+                *state = TickerState::Running(RunningTicker { stop, ended });
+            }
+            TickerState::Running(_) | TickerState::Stopped => {}
+        }
+    }
+
+    /// Stop the ticker and wait until its task ended, so that no entry of
+    /// the run is set after this call returns. Call it on a thread that is
+    /// not a runtime thread. A ticker that never started stays stopped.
+    pub(super) fn stop_and_wait(&self) {
+        let before = std::mem::replace(&mut *self.lock(), TickerState::Stopped);
+        match before {
+            TickerState::Running(running) => {
+                // The task may have ended already; both outcomes mean it
+                // sets no more entries.
+                let _stop_sent = running.stop.send(());
+                let _ended = self.runtime.block_on(running.ended);
+            }
+            TickerState::NotStarted | TickerState::Stopped => {}
+        }
+    }
+}
+
+/// Set the run's progress entries at each interval until `stopped` gives.
+async fn report_until_stopped(
+    writer: FrameWriter,
+    run: RunRef,
+    signal: RunCancelSignal,
+    stopped: oneshot::Receiver<()>,
+) {
+    let mut sender = ProgressSender::new(run);
+    let mut ticks = interval_at(
+        Instant::now() + END_PROGRESS_INTERVAL,
+        END_PROGRESS_INTERVAL,
+    );
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    tokio::pin!(stopped);
+    loop {
+        tokio::select! {
+            // A stop, or a dropped sender, ends the ticker.
+            _stopped = &mut stopped => return,
+            _tick_time = ticks.tick() => {
+                let _report = sender.report(&writer, signal.end_work());
+            }
+        }
+    }
+}
+
+/// The latch of a shared thread run: the gate of its seat decides, and the
+/// first latched call starts the ticker of the run's progress entries.
+#[derive(Clone)]
+pub(super) struct ThreadEndPath {
+    gate: Arc<RunGate>,
+    ticker: Arc<ProgressTicker>,
+}
+
+impl ThreadEndPath {
+    pub(super) fn new(gate: Arc<RunGate>, ticker: Arc<ProgressTicker>) -> Self {
+        Self { gate, ticker }
+    }
+
+    fn enter(&self) -> EndPathEntry {
+        match self.gate.enter_end_path() {
+            EndPathEntry::Latched => {
+                self.ticker.start();
+                EndPathEntry::Latched
+            }
+            stopped @ EndPathEntry::AlreadyStopped { .. } => stopped,
+        }
+    }
+}
+
+/// The latch of the end path of a blocking body, read on its thread.
+#[derive(Clone)]
+pub(super) enum BlockingLatch {
+    /// A shared thread run: its gate decides.
+    Gate(ThreadEndPath),
+    /// A run with no gate (an isolated blocking run, a test run): its cancel
+    /// signal decides.
+    Signal,
+}
+
+impl BlockingLatch {
+    /// The latch of the run whose cancel signal is `cancel`.
+    pub(super) fn enter(&self, cancel: &RunCancelSignal) -> EndPathEntry {
+        match self {
+            Self::Gate(end_path) => end_path.enter(),
+            Self::Signal => cancel.enter_end_path(),
+        }
+    }
+}

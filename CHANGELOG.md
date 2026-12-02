@@ -8,6 +8,19 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+- **Rust: the end path of a run has one decision point and reports its
+  progress.** When a body returns, the child latches the run in one atomic
+  step. If the body returned first, the deadline no longer applies to the
+  run, and an operator cancel or a lost claim still stops the end path at its
+  next block. If the deadline, an operator cancel or a lost claim came first,
+  the end path does not encode and sends no progress. While the end path
+  works, the child sends at most one `end_progress` frame per second for each
+  run, only with a larger work count than the frame before. The frame writer
+  keeps a body lane, a control lane and a progress slot behind one lock: a
+  progress entry replaces the entry of its run, never waits, and never
+  follows a later frame of its run. New public names: `enter_end_path`,
+  `end_path_step`, `EndPathEntry`, `EndPathStep`, `EndPathRefused`.
+
 - **Rust: the encode of a returned result no longer holds a runtime thread
   of a shared async child.** After an async body returned, the child
   encoded the value, read it back, and wrapped it in the result envelope on

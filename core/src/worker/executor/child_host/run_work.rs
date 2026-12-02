@@ -71,13 +71,15 @@ use tokio::sync::Notify;
 use tokio::task::{AbortHandle, JoinHandle};
 use tokio::time::Instant;
 
+use super::end_path::{BlockingLatch, EndPathEntry, EndPathRefused, EndPathStep};
 use crate::core::task::fencing::{
     FencingToken, FencingTokenRefused, TaskAttempt, TaskAttemptRefused,
 };
 use crate::events::{AttemptNumber, MaxRetries};
 pub(super) use crate::worker::executor::protocol::ISOLATED_LEFTOVER_GRACE;
 use crate::worker::executor::protocol::{
-    BlockedWhere, LeftoverName, LoopHoldsTasks, StuckWork, MAX_LEFTOVER_TASK_NAMES,
+    BlockedWhere, EndWork, LeftoverName, LoopHoldsTasks, StuckWork, END_WORK_BOUND,
+    MAX_LEFTOVER_TASK_NAMES,
 };
 
 /// The most pieces of work one run holds alive at once.
@@ -103,6 +105,7 @@ enum BlockingRun {
     Run {
         attempt: TaskAttempt,
         cancel: RunCancelSignal,
+        latch: BlockingLatch,
     },
 }
 
@@ -112,12 +115,13 @@ thread_local! {
 }
 
 /// Run `body` with `token` as the fencing token and `cancel` as the cancel
-/// signal of the calling thread. The earlier value of the thread comes back
-/// when `body` ends, also when it panics. No borrow of the thread value is
-/// held while `body` runs.
+/// signal of the calling thread, and `latch` as the latch of its end path.
+/// The earlier value of the thread comes back when `body` ends, also when it
+/// panics. No borrow of the thread value is held while `body` runs.
 pub(super) fn in_blocking_run<R>(
     attempt: TaskAttempt,
     cancel: RunCancelSignal,
+    latch: BlockingLatch,
     body: impl FnOnce() -> R,
 ) -> R {
     struct Restore(Option<BlockingRun>);
@@ -128,7 +132,13 @@ pub(super) fn in_blocking_run<R>(
             }
         }
     }
-    let earlier = BLOCKING_RUN.with(|run| run.replace(BlockingRun::Run { attempt, cancel }));
+    let earlier = BLOCKING_RUN.with(|run| {
+        run.replace(BlockingRun::Run {
+            attempt,
+            cancel,
+            latch,
+        })
+    });
     let _restore = Restore(Some(earlier));
     body()
 }
@@ -254,7 +264,12 @@ pub async fn with_test_run_scope<F: Future>(facts: TestRunFacts, future: F) -> F
 /// ends, also when it panics.
 pub fn with_test_blocking_run_scope<R>(facts: TestRunFacts, body: impl FnOnce() -> R) -> R {
     let scope = facts.scope();
-    in_blocking_run(scope.task_attempt(), scope.cancel_signal(), body)
+    in_blocking_run(
+        scope.task_attempt(),
+        scope.cancel_signal(),
+        BlockingLatch::Signal,
+        body,
+    )
 }
 
 /// Why [`spawn_in_run`] started no work.
@@ -347,6 +362,54 @@ pub enum CancelCause {
     ClaimLost,
 }
 
+/// The body returned: ask whether the end path of the current run may run.
+/// The answer is one atomic step against the deadline and against a stop:
+///
+/// - [`EndPathEntry::Latched`]: the body returned first. The deadline does
+///   not apply from now on; a stop of the parent (an operator cancel, a
+///   lost claim) still does, and ends the end path at its next block
+///   ([`end_path_step`]).
+/// - [`EndPathEntry::AlreadyStopped`]: the deadline or a stop came first,
+///   and its frame is queued already. The end path must not run: no encode.
+///   The run takes the path of that stop, and what the body returned is
+///   dropped.
+///
+/// Reads the run of the async body, of the work it started with
+/// [`spawn_in_run`], or of the thread of a blocking body. Effects: for a
+/// shared thread run, the first latched call starts the progress reports
+/// of the end path. A second call of the same run answers `Latched` again.
+///
+/// Errors: [`EndPathRefused::NotInARun`]; nothing changed then.
+pub fn enter_end_path() -> Result<EndPathEntry, EndPathRefused> {
+    match RUN_SCOPE.try_with(RunScope::enter_end_path) {
+        Ok(entry) => Ok(entry),
+        Err(_outside_async_run) => match blocking_run() {
+            BlockingRun::Run { cancel, latch, .. } => Ok(latch.enter(&cancel)),
+            BlockingRun::NoRun => Err(EndPathRefused::NotInARun),
+        },
+    }
+}
+
+/// One block of end-path work is done: add `work` to the count of the
+/// current run, then read its stop. `work` counts the bytes and the values
+/// that the block handled; the run's count is at most
+/// `END_WORK_BOUND` of the worker protocol and a larger sum stays at the bound. A step
+/// that answers [`EndPathStep::Stopped`] ends the end path: the caller
+/// writes no more and drops what it built.
+///
+/// Reads the run as [`enter_end_path`] does. Effects: the count of the run.
+///
+/// Errors: [`EndPathRefused::NotInARun`]; nothing was added then.
+pub fn end_path_step(work: u64) -> Result<EndPathStep, EndPathRefused> {
+    match RUN_SCOPE.try_with(|scope| scope.end_path_step(work)) {
+        Ok(step) => Ok(step),
+        Err(_outside_async_run) => match blocking_run() {
+            BlockingRun::Run { cancel, .. } => Ok(cancel.end_path_step(work)),
+            BlockingRun::NoRun => Err(EndPathRefused::NotInARun),
+        },
+    }
+}
+
 /// The cancel state of the current run, as task code reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RunCancelState {
@@ -366,7 +429,7 @@ pub enum RunCancelState {
 pub fn run_cancel_state() -> RunCancelState {
     match run_cancel_signal() {
         Ok(signal) => match signal.state() {
-            SignalState::NotFired => RunCancelState::NotRequested,
+            SignalState::NotFired | SignalState::EndPath => RunCancelState::NotRequested,
             SignalState::Fired { cause } => RunCancelState::Requested { cause },
         },
         Err(RunSignalRefused::NotInARun) => RunCancelState::NotInARun,
@@ -381,12 +444,21 @@ const SIGNAL_DEADLINE: u8 = 1;
 const SIGNAL_OPERATOR: u8 = 2;
 /// The stored state of a signal fired at the loss of the claim.
 const SIGNAL_CLAIM_LOST: u8 = 3;
+/// The stored state of a signal of a run whose body returned before any
+/// stop: its end path runs. The signal has not fired.
+const SIGNAL_END_PATH: u8 = 4;
 
 /// Whether a cancel signal fired, and for which cause.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SignalState {
     NotFired,
-    Fired { cause: CancelCause },
+    /// The body returned before any stop and the end path runs
+    /// ([`RunCancelSignal::enter_end_path`]). The signal has not fired: the
+    /// deadline no longer applies, and a stop still fires it.
+    EndPath,
+    Fired {
+        cause: CancelCause,
+    },
 }
 
 /// What one fire of a signal did.
@@ -396,14 +468,23 @@ pub(super) enum Fire {
     Won,
     /// The signal had fired already; its cause stays the first one.
     AlreadyFired,
+    /// A deadline reached a run whose end path runs: the deadline does not
+    /// apply after the return, so nothing fired.
+    EndPath,
 }
 
 /// The state that every copy of one run's cancel signal shares.
 struct CancelShared {
-    /// [`SIGNAL_NOT_FIRED`], [`SIGNAL_DEADLINE`] or [`SIGNAL_OPERATOR`].
+    /// [`SIGNAL_NOT_FIRED`], [`SIGNAL_END_PATH`], [`SIGNAL_DEADLINE`],
+    /// [`SIGNAL_OPERATOR`] or [`SIGNAL_CLAIM_LOST`].
     state: AtomicU8,
     /// Woken once, when the signal fires.
     woken: Notify,
+    /// Woken once, when the run enters its end path.
+    end_path_entered: Notify,
+    /// The work of the end path of the run so far; at most
+    /// [`END_WORK_BOUND`].
+    end_work: AtomicU64,
 }
 
 /// The cancel signal of one run. It fires at most once, with the first
@@ -426,19 +507,26 @@ impl RunCancelSignal {
             shared: Arc::new(CancelShared {
                 state: AtomicU8::new(SIGNAL_NOT_FIRED),
                 woken: Notify::new(),
+                end_path_entered: Notify::new(),
+                end_work: AtomicU64::new(0),
             }),
         }
     }
 
-    /// Whether the signal fired, for any cause.
+    /// Whether the signal fired, for any cause. A run in its end path has
+    /// not fired it.
     pub fn is_cancelled(&self) -> bool {
-        self.shared.state.load(Ordering::Acquire) != SIGNAL_NOT_FIRED
+        !matches!(
+            self.shared.state.load(Ordering::Acquire),
+            SIGNAL_NOT_FIRED | SIGNAL_END_PATH
+        )
     }
 
     /// Whether the signal fired, and its cause. Pure read.
     pub(super) fn state(&self) -> SignalState {
         match self.shared.state.load(Ordering::Acquire) {
             SIGNAL_NOT_FIRED => SignalState::NotFired,
+            SIGNAL_END_PATH => SignalState::EndPath,
             SIGNAL_DEADLINE => SignalState::Fired {
                 cause: CancelCause::Deadline,
             },
@@ -463,7 +551,7 @@ impl RunCancelSignal {
             woken.as_mut().enable();
             match self.state() {
                 SignalState::Fired { cause } => return cause,
-                SignalState::NotFired => woken.await,
+                SignalState::NotFired | SignalState::EndPath => woken.await,
             }
         }
     }
@@ -484,25 +572,101 @@ impl RunCancelSignal {
     }
 
     /// Fire the signal with `cause` and wake every waiter. A later fire
-    /// changes nothing: the first cause stays.
+    /// changes nothing: the first cause stays. A deadline does not fire the
+    /// signal of a run in its end path ([`Fire::EndPath`]); a stop does.
     pub(super) fn fire(&self, cause: CancelCause) -> Fire {
         let stored = match cause {
             CancelCause::Deadline => SIGNAL_DEADLINE,
             CancelCause::Operator => SIGNAL_OPERATOR,
             CancelCause::ClaimLost => SIGNAL_CLAIM_LOST,
         };
-        match self.shared.state.compare_exchange(
-            SIGNAL_NOT_FIRED,
-            stored,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        ) {
-            Ok(_) => {
+        let changed =
+            self.shared
+                .state
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+                    match (cause, state) {
+                        (_, SIGNAL_NOT_FIRED) => Some(stored),
+                        (CancelCause::Operator | CancelCause::ClaimLost, SIGNAL_END_PATH) => {
+                            Some(stored)
+                        }
+                        // A deadline in the end path, or a signal fired already.
+                        (_, _) => None,
+                    }
+                });
+        match (changed, cause) {
+            (Ok(_), _) => {
                 self.shared.woken.notify_waiters();
                 Fire::Won
             }
-            Err(_) => Fire::AlreadyFired,
+            (Err(SIGNAL_END_PATH), CancelCause::Deadline) => Fire::EndPath,
+            (Err(_), _) => Fire::AlreadyFired,
         }
+    }
+
+    /// The body returned: the latch of a run whose signal is its latch (an
+    /// async run, an isolated run, a test run). The signal moves from not
+    /// fired to the end path in one step. A signal that fired already
+    /// answers with its cause: the end path does not run. A second call
+    /// answers [`EndPathEntry::Latched`] again.
+    pub(super) fn enter_end_path(&self) -> EndPathEntry {
+        let changed = self.shared.state.compare_exchange(
+            SIGNAL_NOT_FIRED,
+            SIGNAL_END_PATH,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+        match changed {
+            Ok(_) => {
+                self.shared.end_path_entered.notify_waiters();
+                EndPathEntry::Latched
+            }
+            Err(_) => match self.state() {
+                SignalState::NotFired | SignalState::EndPath => EndPathEntry::Latched,
+                SignalState::Fired { cause } => EndPathEntry::AlreadyStopped { cause },
+            },
+        }
+    }
+
+    /// Complete when the run is in its end path or its signal fired; at
+    /// once when either holds already.
+    pub(super) async fn end_path_entered_or_fired(&self) {
+        loop {
+            let woken = self.shared.end_path_entered.notified();
+            tokio::pin!(woken);
+            // Registered before the read, so an entry between the read and
+            // the wait still wakes it.
+            woken.as_mut().enable();
+            match self.state() {
+                SignalState::EndPath | SignalState::Fired { .. } => return,
+                SignalState::NotFired => woken.await,
+            }
+        }
+    }
+
+    /// Add `work` to the end-path work of the run, saturating at
+    /// [`END_WORK_BOUND`], then read the run's stop. The work bound makes a
+    /// count that does not grow impossible to exceed; a count at the bound
+    /// stays there.
+    pub(super) fn end_path_step(&self, work: u64) -> EndPathStep {
+        let _before =
+            self.shared
+                .end_work
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                    Some(count.saturating_add(work).min(END_WORK_BOUND))
+                });
+        match self.state() {
+            SignalState::Fired { cause } => EndPathStep::Stopped { cause },
+            SignalState::NotFired | SignalState::EndPath => EndPathStep::Continue,
+        }
+    }
+
+    /// The end-path work of the run so far. Pure read.
+    pub(super) fn end_work(&self) -> EndWork {
+        let count = self.shared.end_work.load(Ordering::Acquire);
+        // The count is kept at or under the bound by `end_path_step`.
+        EndWork::new(count).unwrap_or_else(|| {
+            unreachable!("the end-path work {count} is over the bound {END_WORK_BOUND}")
+        })
     }
 }
 
@@ -968,9 +1132,20 @@ impl RunScope {
     }
 
     /// Fire the run's cancel signal with `cause`: its body and its work see
-    /// it. A later fire keeps the first cause.
+    /// it. A later fire keeps the first cause. A deadline does not fire the
+    /// signal of a run in its end path.
     pub(super) fn fire_cancel(&self, cause: CancelCause) -> Fire {
         self.cancel.fire(cause)
+    }
+
+    /// The latch of the end path ([`enter_end_path`]) for this run.
+    fn enter_end_path(&self) -> EndPathEntry {
+        self.cancel.enter_end_path()
+    }
+
+    /// One block of end-path work ([`end_path_step`]) for this run.
+    fn end_path_step(&self, work: u64) -> EndPathStep {
+        self.cancel.end_path_step(work)
     }
 
     fn register(&self, name: &str) -> Result<u64, RunSpawnRefused> {
@@ -1112,7 +1287,7 @@ impl RunScope {
     /// fire stop the work that its body left. Pure read.
     fn stop_cause(&self) -> WorkStopCause {
         match self.cancel.state() {
-            SignalState::NotFired => WorkStopCause::LeftWork,
+            SignalState::NotFired | SignalState::EndPath => WorkStopCause::LeftWork,
             SignalState::Fired { cause } => WorkStopCause::RunCancelled { cause },
         }
     }
@@ -1355,6 +1530,18 @@ pub fn current_run() -> Result<RunHandle, RunHandleRefused> {
 }
 
 impl RunHandle {
+    /// The latch of the end path of the run ([`enter_end_path`]), for a host
+    /// that runs the end path outside the Rust runtime.
+    pub fn enter_end_path(&self) -> EndPathEntry {
+        self.scope.enter_end_path()
+    }
+
+    /// One block of end-path work of the run ([`end_path_step`]), for a host
+    /// that runs the end path outside the Rust runtime.
+    pub fn end_path_step(&self, work: u64) -> EndPathStep {
+        self.scope.end_path_step(work)
+    }
+
     /// Register a piece of work that the host runs outside the Rust runtime,
     /// named `name` in reports. It is alive in the run until the host ends
     /// it ([`HostWork::end`], or a drop of the returned value). A cancel
@@ -1842,19 +2029,21 @@ mod tests {
         let token = attempt.fencing_token();
         let signal = RunCancelSignal::new();
         assert_eq!(run_fencing_token(), Err(FencingTokenRefused::NotInARun));
-        let inside = in_blocking_run(attempt, signal.clone(), || {
+        let inside = in_blocking_run(attempt, signal.clone(), BlockingLatch::Signal, || {
             (run_fencing_token(), run_fencing_token())
         });
         assert_eq!(inside, (Ok(token), Ok(token)));
         assert_eq!(run_fencing_token(), Err(FencingTokenRefused::NotInARun));
-        let other_thread = in_blocking_run(attempt, signal.clone(), || {
+        let other_thread = in_blocking_run(attempt, signal.clone(), BlockingLatch::Signal, || {
             std::thread::spawn(run_fencing_token)
                 .join()
                 .expect("the thread ends")
         });
         assert_eq!(other_thread, Err(FencingTokenRefused::NotInARun));
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            in_blocking_run(attempt, signal.clone(), || panic!("body panic"));
+            in_blocking_run(attempt, signal.clone(), BlockingLatch::Signal, || {
+                panic!("body panic")
+            });
         }));
         assert!(panicked.is_err());
         assert_eq!(run_fencing_token(), Err(FencingTokenRefused::NotInARun));
@@ -1867,15 +2056,16 @@ mod tests {
     fn a_blocking_body_reads_an_operator_cancel_on_its_thread() {
         let signal = RunCancelSignal::new();
         assert_eq!(run_cancel_state(), RunCancelState::NotInARun);
-        let (before, after, other_thread) = in_blocking_run(test_token(), signal.clone(), || {
-            let before = run_cancel_state();
-            assert_eq!(signal.fire(CancelCause::Operator), Fire::Won);
-            let after = run_cancel_state();
-            let other_thread = std::thread::spawn(run_cancel_state)
-                .join()
-                .expect("the thread ends");
-            (before, after, other_thread)
-        });
+        let (before, after, other_thread) =
+            in_blocking_run(test_token(), signal.clone(), BlockingLatch::Signal, || {
+                let before = run_cancel_state();
+                assert_eq!(signal.fire(CancelCause::Operator), Fire::Won);
+                let after = run_cancel_state();
+                let other_thread = std::thread::spawn(run_cancel_state)
+                    .join()
+                    .expect("the thread ends");
+                (before, after, other_thread)
+            });
         assert_eq!(before, RunCancelState::NotRequested);
         assert_eq!(
             after,
@@ -1904,7 +2094,12 @@ mod tests {
             current_run(),
             Err(RunHandleRefused::NotInAnAsyncRun)
         ));
-        let on_blocking_thread = in_blocking_run(test_token(), RunCancelSignal::new(), current_run);
+        let on_blocking_thread = in_blocking_run(
+            test_token(),
+            RunCancelSignal::new(),
+            BlockingLatch::Signal,
+            current_run,
+        );
         assert!(matches!(
             on_blocking_thread,
             Err(RunHandleRefused::NotInAnAsyncRun)
@@ -2140,7 +2335,7 @@ mod tests {
     fn a_blocking_body_sees_a_fire_from_another_thread() {
         let signal = RunCancelSignal::new();
         let firer = signal.clone();
-        let seen = in_blocking_run(test_token(), signal, move || {
+        let seen = in_blocking_run(test_token(), signal, BlockingLatch::Signal, move || {
             let fired = std::thread::spawn(move || firer.fire(CancelCause::Deadline))
                 .join()
                 .expect("the thread ends");

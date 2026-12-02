@@ -55,8 +55,10 @@
 
 mod args;
 mod body_scope;
+mod end_path;
 mod ended_spans;
 mod event_loop;
+mod frame_writer;
 mod handle_setup;
 mod handler_host;
 mod handlers;
@@ -77,9 +79,15 @@ mod seats;
 #[cfg(test)]
 mod cancel_tests;
 #[cfg(test)]
+mod end_path_latch_tests;
+#[cfg(test)]
+mod end_path_seat_tests;
+#[cfg(test)]
 mod end_path_tests;
 #[cfg(test)]
 mod ended_spans_tests;
+#[cfg(test)]
+mod frame_writer_tests;
 #[cfg(test)]
 mod handler_tests;
 #[cfg(test)]
@@ -101,6 +109,7 @@ mod tests;
 
 pub use args::{child_mode, ChildArgs, ChildArgsError, ChildMode, CHILD_MODE_ARGUMENT};
 pub use body_scope::{BodyCarrier, BodyOutcome, BodyRun, BodyRunKey, BodyScope, BodySpans};
+pub use end_path::{EndPathEntry, EndPathRefused, EndPathStep};
 pub use ended_spans::{
     EndedAttempt, EndedSpanMaker, EndedSpanScope, EndedWorkflow, NODE_READER_STOP_BOUND,
     NODE_READ_QUEUE_SPANS,
@@ -126,9 +135,9 @@ pub use host_link::{
 pub use producer::{child_producer, ChildProducer};
 pub use role::{process_role, thread_role, wait_inside_task_message, ProcessRole, ThreadRole};
 pub use run_work::{
-    current_run, in_end_path, run_cancel_signal, run_cancel_state, run_fencing_token,
-    run_task_attempt, spawn_in_run, with_test_blocking_run_scope, with_test_run_scope, CancelCause,
-    HostStopState, HostWork, HostWorkRefused, RunCancelSignal, RunCancelState, RunHandle,
-    RunHandleRefused, RunSignalRefused, RunSpawnRefused, TestRunCancel, TestRunFacts,
-    WorkStopCause, MAX_RUN_WORK,
+    current_run, end_path_step, enter_end_path, in_end_path, run_cancel_signal, run_cancel_state,
+    run_fencing_token, run_task_attempt, spawn_in_run, with_test_blocking_run_scope,
+    with_test_run_scope, CancelCause, HostStopState, HostWork, HostWorkRefused, RunCancelSignal,
+    RunCancelState, RunHandle, RunHandleRefused, RunSignalRefused, RunSpawnRefused, TestRunCancel,
+    TestRunFacts, WorkStopCause, MAX_RUN_WORK,
 };

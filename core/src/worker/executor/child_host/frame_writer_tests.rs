@@ -1,0 +1,265 @@
+//! The frame writer of a child: the two lanes, the progress slot, the order
+//! rule and the bound. No test starts a writer thread: [`FrameWriter::without_thread`]
+//! keeps the frames in the lanes, and the test takes them in the order that
+//! the writer thread writes them.
+
+use std::time::Duration;
+
+use uuid::Uuid;
+
+use super::frame_writer::ProgressSet;
+use super::link::FrameWriter;
+use crate::events::AttemptStart;
+use crate::worker::executor::protocol::{
+    BlockedWhere, ChildAfterFrame, ChildFrame, DispatchNumber, EndProgressFrame, EndWork,
+    LoopBlockedFrame, LoopCulprit, RssReading, RunRef, SeatEnd, SharedResultFrame,
+};
+
+/// The bound of the lanes in the tests of the bound.
+const SMALL_BOUND: usize = 2;
+/// The seats of the test of the held writer, and the bound that
+/// `MailboxBound::for_seats` gives for them (4 frames per seat and 2).
+const SEATS: u64 = 16;
+const SEATS_BOUND: usize = 4 * (SEATS as usize) + 2;
+/// How often each seat sets its entry while the writer is held: more than
+/// the bound of the lanes allows frames.
+const SETS_PER_SEAT: u64 = 200;
+/// The longest a test waits for a send that must finish.
+const SEND_WAIT: Duration = Duration::from_secs(20);
+
+fn run(number: u64) -> RunRef {
+    RunRef {
+        dispatch: DispatchNumber::new(number).expect("a dispatch number"),
+        task_id: Uuid::from_u128(u128::from(number)),
+    }
+}
+
+fn work(count: u64) -> EndWork {
+    EndWork::new(count).expect("a count within the bound")
+}
+
+fn progress(number: u64, count: u64) -> EndProgressFrame {
+    EndProgressFrame {
+        run: run(number),
+        work: work(count),
+    }
+}
+
+fn progress_frame(number: u64, count: u64) -> ChildFrame {
+    ChildFrame::EndProgress(progress(number, count))
+}
+
+fn result_of(number: u64) -> ChildFrame {
+    ChildFrame::SharedResult(SharedResultFrame {
+        run: run(number),
+        end: SeatEnd::TimedOut,
+        started_at: AttemptStart::NotReported,
+        rss: RssReading::Unreadable,
+        child: ChildAfterFrame::ServesOn,
+    })
+}
+
+/// A frame of the whole child: it belongs to no run.
+fn child_wide_frame() -> ChildFrame {
+    ChildFrame::LoopBlocked(LoopBlockedFrame {
+        culprit: LoopCulprit::Unknown,
+        blocked_ms: 5_000,
+        location: BlockedWhere::cut("the event loop of the host program"),
+    })
+}
+
+/// A progress entry of a run replaces the entry that the run set before.
+#[tokio::test]
+async fn a_progress_entry_replaces_the_entry_of_its_run() {
+    let (writer, mut queued) = FrameWriter::without_thread(SMALL_BOUND);
+    assert_eq!(writer.set_progress(progress(1, 1)), ProgressSet::Set);
+    assert_eq!(writer.set_progress(progress(1, 5)), ProgressSet::Set);
+    assert_eq!(queued.count(), 1);
+    assert_eq!(queued.take().await, progress_frame(1, 5));
+}
+
+/// A frame of a run that goes to the control lane removes the progress entry
+/// of that run; the entry of another run stays.
+#[tokio::test]
+async fn a_control_frame_of_a_run_removes_its_progress_entry_and_no_other() {
+    let (writer, mut queued) = FrameWriter::without_thread(SEATS_BOUND);
+    assert_eq!(writer.set_progress(progress(1, 3)), ProgressSet::Set);
+    assert_eq!(writer.set_progress(progress(2, 4)), ProgressSet::Set);
+    writer.send(ChildFrame::CancelFired(run(1))).await;
+    assert_eq!(queued.count(), 2);
+    assert_eq!(queued.take().await, progress_frame(2, 4));
+    assert_eq!(queued.take().await, ChildFrame::CancelFired(run(1)));
+}
+
+/// A frame of a run that goes to the body lane removes the progress entry of
+/// that run: an entry never follows the result of its run.
+#[tokio::test]
+async fn a_result_of_a_run_removes_its_progress_entry() {
+    let (writer, mut queued) = FrameWriter::without_thread(SEATS_BOUND);
+    assert_eq!(writer.set_progress(progress(1, 3)), ProgressSet::Set);
+    writer.send(result_of(1)).await;
+    assert_eq!(queued.count(), 1);
+    assert_eq!(queued.take().await, result_of(1));
+}
+
+/// The slot holds one entry for each of `bound` runs. An entry of another
+/// run is refused when the slot is full; an entry of a run that has one
+/// replaces it.
+#[tokio::test]
+async fn the_progress_slot_refuses_a_new_run_when_it_holds_bound_runs() {
+    let (writer, queued) = FrameWriter::without_thread(SMALL_BOUND);
+    assert_eq!(writer.set_progress(progress(1, 1)), ProgressSet::Set);
+    assert_eq!(writer.set_progress(progress(2, 1)), ProgressSet::Set);
+    assert_eq!(writer.set_progress(progress(3, 1)), ProgressSet::SlotsFull);
+    assert_eq!(writer.set_progress(progress(1, 2)), ProgressSet::Set);
+    assert_eq!(queued.count(), 2);
+}
+
+/// Progress entries are outside the bound of the lanes: with the lanes full,
+/// a progress entry is set at once, and a frame waits.
+#[tokio::test]
+async fn a_progress_entry_is_set_with_the_lanes_full_and_a_frame_waits() {
+    let (writer, mut queued) = FrameWriter::without_thread(SMALL_BOUND);
+    writer.send(ChildFrame::CancelFired(run(1))).await;
+    writer.send(ChildFrame::CancelFired(run(2))).await;
+    assert_eq!(queued.lane_count(), SMALL_BOUND);
+    assert_eq!(writer.set_progress(progress(3, 1)), ProgressSet::Set);
+    let waits = tokio::time::timeout(Duration::ZERO, writer.send(ChildFrame::CancelFired(run(4))));
+    assert!(
+        waits.await.is_err(),
+        "the send waits while the lanes are full"
+    );
+    assert_eq!(queued.take().await, progress_frame(3, 1));
+}
+
+/// A sender in async code that waited for room queues its frame once a
+/// frame is taken.
+#[tokio::test]
+async fn a_waiting_send_is_queued_when_a_frame_is_taken() {
+    let (writer, mut queued) = FrameWriter::without_thread(1);
+    writer.send(ChildFrame::CancelFired(run(1))).await;
+    let waiting = {
+        let writer = writer.clone();
+        tokio::spawn(async move { writer.send(ChildFrame::CancelFired(run(2))).await })
+    };
+    assert_eq!(queued.take().await, ChildFrame::CancelFired(run(1)));
+    tokio::time::timeout(SEND_WAIT, waiting)
+        .await
+        .expect("the send is queued within the wait")
+        .expect("the sending task ends");
+    assert_eq!(queued.take().await, ChildFrame::CancelFired(run(2)));
+}
+
+/// A sender on a thread that is not a runtime thread waits for room too.
+#[tokio::test]
+async fn a_waiting_send_on_a_thread_is_queued_when_a_frame_is_taken() {
+    let (writer, mut queued) = FrameWriter::without_thread(1);
+    writer.send(ChildFrame::CancelFired(run(1))).await;
+    let sender = {
+        let writer = writer.clone();
+        std::thread::spawn(move || writer.send_blocking(ChildFrame::CancelFired(run(2))))
+    };
+    assert_eq!(queued.take().await, ChildFrame::CancelFired(run(1)));
+    let joined = tokio::task::spawn_blocking(move || sender.join())
+        .await
+        .expect("the join task ends");
+    joined.expect("the sending thread ends");
+    assert_eq!(queued.take().await, ChildFrame::CancelFired(run(2)));
+}
+
+/// A control frame of a run whose result is queued stays after that result,
+/// and a control frame of a run with no frame in the body lane goes before
+/// the frames of the body lane.
+#[tokio::test]
+async fn a_control_frame_stays_behind_the_queued_result_of_its_run() {
+    let (writer, mut queued) = FrameWriter::without_thread(SEATS_BOUND);
+    writer.send(result_of(1)).await;
+    writer.send(ChildFrame::CancelFired(run(1))).await;
+    writer.send(ChildFrame::CancelFired(run(2))).await;
+    assert_eq!(queued.take().await, ChildFrame::CancelFired(run(2)));
+    assert_eq!(queued.take().await, result_of(1));
+    assert_eq!(queued.take().await, ChildFrame::CancelFired(run(1)));
+}
+
+/// A control frame of a run with a frame in write goes to the body lane, so
+/// it follows the frames queued in the body lane before it.
+#[tokio::test]
+async fn a_control_frame_of_a_run_with_a_frame_in_write_follows_the_body_lane() {
+    let (writer, mut queued) = FrameWriter::without_thread(SEATS_BOUND);
+    writer.send(result_of(1)).await;
+    let (written, held) = queued.take_held().await;
+    assert_eq!(written, result_of(1));
+    writer.send(child_wide_frame()).await;
+    writer.send(ChildFrame::CancelFired(run(1))).await;
+    drop(held);
+    assert_eq!(queued.take().await, child_wide_frame());
+    assert_eq!(queued.take().await, ChildFrame::CancelFired(run(1)));
+}
+
+/// The writer is held in a large frame of seat 1. Seats 2 to 16 set progress
+/// entries, more often than the bound of the lanes allows frames, and queue
+/// control frames: every send returns at once and nothing is lost. When the
+/// frame ends, the progress entries and the control frames are written
+/// before the next frame of the body lane.
+#[tokio::test]
+async fn progress_and_control_frames_are_written_before_the_next_body_frame() {
+    let (writer, mut queued) = FrameWriter::without_thread(SEATS_BOUND);
+    writer.send(result_of(1)).await;
+    let (_large, held) = queued.take_held().await;
+    writer.send(result_of(17)).await;
+    for count in 1..=SETS_PER_SEAT {
+        for seat in 2..=SEATS {
+            assert_eq!(writer.set_progress(progress(seat, count)), ProgressSet::Set);
+        }
+    }
+    for seat in 2..=SEATS {
+        writer.send(ChildFrame::SecondCancel(run(seat))).await;
+    }
+    drop(held);
+    // The slot first, one entry for each seat with its last count, in the
+    // order of the dispatch number ...
+    for seat in 2..=SEATS {
+        assert_eq!(
+            queued.take().await,
+            ChildFrame::EndProgress(progress(seat, SETS_PER_SEAT))
+        );
+    }
+    // ... then the control frames of the seats, then the body lane.
+    for seat in 2..=SEATS {
+        assert_eq!(queued.take().await, ChildFrame::SecondCancel(run(seat)));
+    }
+    assert_eq!(queued.take().await, result_of(17));
+    assert_eq!(queued.count(), 0);
+}
+
+/// The frames of a run keep their order across the lanes: a `cancel_fired`
+/// that follows the `deadline_fired` of its run goes after it.
+#[tokio::test]
+async fn the_control_frames_of_a_run_keep_their_order() {
+    let (writer, mut queued) = FrameWriter::without_thread(SEATS_BOUND);
+    writer.send(ChildFrame::DeadlineFired(run(1))).await;
+    writer.send(ChildFrame::SecondCancel(run(1))).await;
+    assert_eq!(queued.take().await, ChildFrame::DeadlineFired(run(1)));
+    assert_eq!(queued.take().await, ChildFrame::SecondCancel(run(1)));
+}
+
+/// A frame of the whole child stays in the body lane in order with the
+/// results: a `loop_blocked` frame queued after a result is written after it.
+#[tokio::test]
+async fn a_frame_of_the_whole_child_stays_after_the_results_queued_before_it() {
+    let (writer, mut queued) = FrameWriter::without_thread(SEATS_BOUND);
+    writer.send(result_of(1)).await;
+    writer.send(child_wide_frame()).await;
+    assert_eq!(queued.take().await, result_of(1));
+    assert_eq!(queued.take().await, child_wide_frame());
+}
+
+/// An `end_progress` frame given to `send` takes the path of the slot: it
+/// never waits, and it is not counted in the bound.
+#[tokio::test]
+async fn an_end_progress_frame_sent_through_send_takes_the_slot() {
+    let (writer, queued) = FrameWriter::without_thread(1);
+    writer.send(progress_frame(1, 2)).await;
+    assert_eq!(queued.count(), 1);
+    assert_eq!(queued.lane_count(), 0);
+}

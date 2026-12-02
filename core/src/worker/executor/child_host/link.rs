@@ -1,6 +1,6 @@
 //! The child's side of its socket: blocking frame reads, the control thread
-//! that owns them, and the writer thread that sends every child frame in
-//! order.
+//! that owns them, and the write of one frame. The writer thread that sends
+//! every child frame is in `frame_writer`.
 //!
 //! The control thread of a task child also records each run lease when
 //! it reads its frame ([`LeaseIntake`]): the receipt is the start of the
@@ -15,9 +15,13 @@
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::thread;
+
+#[cfg(test)]
+pub(super) use super::frame_writer::QueuedFrames;
+pub(super) use super::frame_writer::{Flushed, FrameWriter};
 use std::time::Instant;
 
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 
 use super::run_lease::RunLeaseClock;
 use crate::process_exit::ProcessExit;
@@ -27,7 +31,6 @@ use crate::worker::executor::protocol::{
 };
 
 const CONTROL_THREAD_NAME: &str = "horsies-child-control";
-const WRITER_THREAD_NAME: &str = "horsies-child-writer";
 /// A frame with a body up to this size goes to the socket in one write.
 const JOINED_WRITE_BODY_BYTES: usize = 1 << 16;
 
@@ -184,113 +187,4 @@ pub(super) fn start_control_thread(
             }
         })?;
     Ok(receiver)
-}
-
-/// What the writer thread takes, in order.
-enum Outgoing {
-    /// A frame to write.
-    Frame(ChildFrame),
-    /// Answered when every frame queued before it is written.
-    Flush(oneshot::Sender<()>),
-}
-
-/// How a flush of the frame writer ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Flushed {
-    /// Every frame queued before the flush is written.
-    Written,
-    /// The writer thread is gone: it ended without the answer. The thread
-    /// exits the process when a write fails, so this is the end of the
-    /// process.
-    WriterGone,
-}
-
-/// The sender of child frames. One writer thread writes them in order; a
-/// failed write means the parent is gone, and the process ends through the
-/// writer's [`ProcessExit`] with the parent-gone code.
-#[derive(Clone)]
-pub(super) struct FrameWriter {
-    frames: mpsc::Sender<Outgoing>,
-}
-
-impl FrameWriter {
-    pub(super) fn start(socket: UnixStream, bound: usize, exit: ProcessExit) -> io::Result<Self> {
-        let (frames, mut receiver) = mpsc::channel::<Outgoing>(bound);
-        thread::Builder::new()
-            .name(WRITER_THREAD_NAME.to_owned())
-            .spawn(move || {
-                while let Some(outgoing) = receiver.blocking_recv() {
-                    match outgoing {
-                        Outgoing::Frame(frame) => {
-                            if write_frame(&socket, &frame).is_err() {
-                                exit.end(PARENT_GONE_EXIT_CODE);
-                            }
-                        }
-                        Outgoing::Flush(written) => {
-                            // The flush caller may have stopped waiting.
-                            let _answered = written.send(());
-                        }
-                    }
-                }
-            })?;
-        Ok(Self { frames })
-    }
-
-    /// Queue a frame from async code.
-    pub(super) async fn send(&self, frame: ChildFrame) {
-        // The receiver ends only with the writer thread, which exits the
-        // process when it fails; at a stop the frame is no longer needed.
-        let _ = self.frames.send(Outgoing::Frame(frame)).await;
-    }
-
-    /// Queue a frame from a thread that is not a runtime thread.
-    pub(super) fn send_blocking(&self, frame: ChildFrame) {
-        let _ = self.frames.blocking_send(Outgoing::Frame(frame));
-    }
-
-    /// Wait until every frame queued before this call is written. Not
-    /// bounded: the caller bounds the wait.
-    pub(super) async fn flush(&self) -> Flushed {
-        let (written, answer) = oneshot::channel();
-        match self.frames.send(Outgoing::Flush(written)).await {
-            Ok(()) => {}
-            Err(_writer_gone) => return Flushed::WriterGone,
-        }
-        match answer.await {
-            Ok(()) => Flushed::Written,
-            Err(_writer_gone) => Flushed::WriterGone,
-        }
-    }
-
-    /// A writer with no writer thread: its frames stay in the queue until
-    /// the test takes them from [`QueuedFrames`]. A send waits while `bound`
-    /// frames are queued.
-    #[cfg(test)]
-    pub(super) fn without_thread(bound: usize) -> (Self, QueuedFrames) {
-        let (frames, queued) = mpsc::channel(bound);
-        (Self { frames }, QueuedFrames { queued })
-    }
-}
-
-/// The queue of a [`FrameWriter`] with no writer thread.
-#[cfg(test)]
-pub(super) struct QueuedFrames {
-    queued: mpsc::Receiver<Outgoing>,
-}
-
-#[cfg(test)]
-impl QueuedFrames {
-    /// How many frames are queued now.
-    pub(super) fn count(&self) -> usize {
-        self.queued.len()
-    }
-
-    /// Take the next queued frame. A test of this queue sends no flush.
-    pub(super) async fn take(&mut self) -> ChildFrame {
-        match self.queued.recv().await {
-            Some(Outgoing::Frame(frame)) => frame,
-            Some(Outgoing::Flush(_)) => panic!("a test of the queued frames got a flush"),
-            None => panic!("every sender of the queued frames is gone"),
-        }
-    }
 }
