@@ -113,6 +113,13 @@ from faults.tier1.harness.verdicts import (
     parse_docker_rfc3339_epoch,
     parse_owner_gone_lock_free_epoch,
 )
+from faults.tier2.harness.held_ends import (
+    HeldEndsWaitResult,
+    describe_held_ends_during_outage,
+    held_end_changes,
+    summarize_held_ends_during_outage,
+    wait_held_ends_count,
+)
 from faults.tier2.harness.replication import (
     PUBLIC_SCHEMA_NAME,
     REQUIRED_SYNC_STANDBY_NAMES,
@@ -259,6 +266,7 @@ CLOCK_DOCUMENTATION: Final[dict[str, tuple[str, ...]]] = {
         'sync_burst.*_ack_wait_s',
         'sync_burst.*_before_kill_s',
         'async_control.*_ack_wait_s',
+        'held_end_changes[].started_s',
     ),
     'postgres_server_clock': (
         'pg_promoted_epoch',
@@ -350,13 +358,6 @@ def _extract_error_code_str(err: TaskError[Any]) -> str:
     return str(code.value) if hasattr(code, 'value') else str(code)
 
 
-def _scrape_held_ends(client: WorkerMetricsClient) -> tuple[bool, int]:
-    try:
-        return True, parse_held_ends(client.get_metrics_text())
-    except _METRICS_SCRAPE_ERRORS:
-        return False, 0
-
-
 def _scrape_held_and_ended_bodies(
     client: WorkerMetricsClient,
     *,
@@ -398,27 +399,6 @@ def _read_unheld_owners_calls_safe(db_url: str) -> tuple[bool, int, str | None]:
         return enabled, calls, None
     except _STATS_PROBE_ERRORS as exc:
         return False, 0, f'{type(exc).__name__}: {exc}'
-
-
-async def _wait_held_ends_count(
-    client: WorkerMetricsClient,
-    *,
-    expected: int,
-    timeout_s: float,
-) -> tuple[bool, int]:
-    deadline = time.monotonic() + timeout_s
-    scraped_any = False
-    max_seen = 0
-    while True:
-        ok, count = await asyncio.to_thread(_scrape_held_ends, client)
-        if ok:
-            scraped_any = True
-            max_seen = max(max_seen, count)
-            if count >= expected:
-                return True, max_seen
-        if time.monotonic() >= deadline:
-            return scraped_any, max_seen
-        await asyncio.sleep(HELD_ENDS_POLL_S)
 
 
 async def _wait_held_ends_and_bodies(
@@ -1601,8 +1581,12 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
     expected_task_ids: list[str] = []
     expected_workflow_ids: list[str] = []
     cleanup_errors: list[str] = []
-    metrics_client = WorkerMetricsClient(
+    worker_metrics_client = WorkerMetricsClient(
         tier2_env.worker_metrics_url,
+        timeout_s=METRICS_SCRAPE_TIMEOUT_S,
+    )
+    reaper_metrics_client = WorkerMetricsClient(
+        tier2_env.reaper_metrics_url,
         timeout_s=METRICS_SCRAPE_TIMEOUT_S,
     )
 
@@ -1680,8 +1664,7 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
     proxies_disabled_during_outage = False
     reaper_proxies_repointed_verified = False
     worker_proxies_repointed_verified = False
-    metrics_scraped_during_outage = False
-    held_ends_observed_during_outage = 0
+    held_ends_wait = HeldEndsWaitResult(samples=(), failed_scrapes=0, last_failure=None)
     actual_outage_s: float | None = None
     pg_pre_restore_epoch: float | None = None
 
@@ -1940,12 +1923,13 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
                     f'{inflight_wf_label}_A_returning.json',
                     timeout_s=MARKER_RETURNING_TIMEOUT_S,
                 )
-                metrics_scraped_during_outage, held_ends_observed_during_outage = (
-                    await _wait_held_ends_count(
-                        metrics_client,
-                        expected=L24_TOTAL_HELD_ENDS,
-                        timeout_s=HELD_ENDS_WAIT_TIMEOUT_S,
-                    )
+                held_ends_wait = await wait_held_ends_count(
+                    worker_metrics_client,
+                    reaper_metrics_client,
+                    outage_start_mono=t_outage_start_mono,
+                    expected=L24_TOTAL_HELD_ENDS,
+                    timeout_s=HELD_ENDS_WAIT_TIMEOUT_S,
+                    poll_s=HELD_ENDS_POLL_S,
                 )
 
                 # Promote synchronous standby without forcing CHECKPOINT.
@@ -2287,6 +2271,12 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
         wf_advance_survived=burst_wf_survived,
         all_sync_kills_fenced_and_promoted=all_sync_kills_fenced_and_promoted,
     )
+    held_ends_during_outage = summarize_held_ends_during_outage(
+        held_ends_wait.samples,
+        failed_scrapes=held_ends_wait.failed_scrapes,
+        expected=L24_TOTAL_HELD_ENDS,
+    )
+    held_ends_label = describe_held_ends_during_outage(held_ends_during_outage)
     obs = L24Observation(
         expected_held_tasks=L24_HELD_TASK_COUNT,
         regain_overhead_s=window.regain_overhead_s,
@@ -2318,9 +2308,7 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
         proxies_disabled_during_outage=proxies_disabled_during_outage,
         reaper_proxies_repointed_verified=reaper_proxies_repointed_verified,
         worker_proxies_repointed_verified=worker_proxies_repointed_verified,
-        metrics_scraped_during_outage=metrics_scraped_during_outage,
-        held_ends_observed_during_outage=held_ends_observed_during_outage,
-        expected_total_held_ends_during_outage=L24_TOTAL_HELD_ENDS,
+        held_ends_during_outage=held_ends_during_outage,
         reaper_min_probe_window_s=window.reaper_min_probe_window_s,
         reaper_probe_window_s=reaper_probe_window_s,
         reaper_unheld_owners_track_enabled=reaper_unheld_owners_track_enabled,
@@ -2382,7 +2370,11 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
         'outage_tolerance_s': window.outage_tolerance_s,
         'regain_bound_s': window.regain_bound_s,
         'tolerance_separable': window.tolerance_separable,
-        'held_ends_observed_during_outage': held_ends_observed_during_outage,
+        'held_ends_during_outage': held_ends_label,
+        'held_end_samples': len(held_ends_wait.samples),
+        'held_end_changes': held_end_changes(held_ends_wait.samples),
+        'held_end_scrape_failures': held_ends_wait.failed_scrapes,
+        'last_held_end_scrape_failure': held_ends_wait.last_failure,
         'pre_worker_generation': pre_worker_generation,
         'post_worker_generation': post_worker_generation,
         'pre_reaper_generation': pre_reaper_generation,
@@ -2469,6 +2461,7 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
             f'survived=({sync_burst.plain_send_survived},{sync_burst.keyed_send_survived},'
             f'{sync_burst.task_end_survived},{sync_burst.wf_advance_survived}) '
             f'held_ok={held_tasks_completed_count}/{L24_HELD_TASK_COUNT} '
+            f'held_ends={held_ends_label} '
             f'wf_ok={inflight_wf_completed}({inflight_wf_completed_nodes}/{L24_DIAMOND_NODE_COUNT},dup={inflight_wf_duplicate_node_runs}) '
             f'[reason={dec_no_loss.reason}]{cleanup_suffix}'
         )

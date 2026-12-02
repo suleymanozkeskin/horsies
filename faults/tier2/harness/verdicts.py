@@ -15,6 +15,11 @@ from faults.tier1.app.config import (
 from faults.tier1.harness.docker_ctl import ContainerState
 from faults.tier1.harness.report import Verdict
 from faults.tier1.harness.verdicts import RecoveryEvidenceKind
+from faults.tier2.harness.held_ends import (
+    HeldEndsDuringOutage,
+    describe_held_ends_during_outage,
+    held_ends_proven,
+)
 
 # Named margins for L24 outage derivation from profile O (regain_overhead_s), T (outage_tolerance_s),
 # and reaper check_interval_s.
@@ -495,9 +500,7 @@ class L24Observation:
     proxies_disabled_during_outage: bool
     reaper_proxies_repointed_verified: bool
     worker_proxies_repointed_verified: bool
-    metrics_scraped_during_outage: bool
-    held_ends_observed_during_outage: int
-    expected_total_held_ends_during_outage: int
+    held_ends_during_outage: HeldEndsDuringOutage
 
     # Reaper unheld-owner read proof while worker is still disconnected
     reaper_min_probe_window_s: float
@@ -621,10 +624,7 @@ def decide_l24_no_loss_verdict(obs: L24Observation) -> Tier2VerdictDecision:
             Verdict.INCONCLUSIVE,
             Tier2VerdictReason.ASYNC_CONTROL_NOT_PROVEN.value,
         )
-    if (
-        not obs.metrics_scraped_during_outage
-        or obs.held_ends_observed_during_outage < obs.expected_total_held_ends_during_outage
-    ):
+    if not held_ends_proven(obs.held_ends_during_outage):
         return Tier2VerdictDecision(
             Verdict.INCONCLUSIVE,
             Tier2VerdictReason.HELD_ENDS_NOT_PROVEN.value,
@@ -647,7 +647,7 @@ def decide_l24_no_loss_verdict(obs: L24Observation) -> Tier2VerdictDecision:
     proof = (
         f'primary_fenced=True, timeline={obs.pre_primary_timeline}->{obs.post_standby_timeline}, '
         f'outage={obs.actual_outage_s:.2f}s<T({obs.outage_tolerance_s:g}s), '
-        f'held_ends={obs.held_ends_observed_during_outage}/{obs.expected_total_held_ends_during_outage}, '
+        f'held_ends={describe_held_ends_during_outage(obs.held_ends_during_outage)}, '
         f'{_format_sync_burst_proof(obs.sync_burst, obs.async_control)}'
     )
 
