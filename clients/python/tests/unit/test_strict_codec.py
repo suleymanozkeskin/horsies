@@ -18,6 +18,7 @@ import uuid
 from typing import Annotated, Any, Literal, Optional, cast
 from unittest.mock import MagicMock, patch
 
+import pydantic.dataclasses
 import pytest
 from pydantic import (
     BaseModel,
@@ -523,6 +524,99 @@ class OpenPayload:
     _data: JsonValue = None
 
 
+class InnerCount(BaseModel):
+    count: int
+
+
+@dataclasses.dataclass
+class HoldsModel:
+    inner: InnerCount
+
+    def __post_init__(self) -> None:
+        self.inner = InnerCount(count=self.inner.count * 2)
+
+
+@dataclasses.dataclass
+class HoldsModelKept:
+    inner: InnerCount
+
+
+@dataclasses.dataclass
+class HoldsModelList:
+    inners: list[InnerCount]
+
+    def __post_init__(self) -> None:
+        self.inners = [InnerCount(count=item.count + 1) for item in self.inners]
+
+
+@dataclasses.dataclass
+class FlipsBool:
+    flag: int | bool
+
+    def __post_init__(self) -> None:
+        self.flag = 1 if self.flag is True else True
+
+
+@dataclasses.dataclass
+class HoldsSequence:
+    items: list[int] | tuple[int, ...]
+
+
+@dataclasses.dataclass
+class HoldsFloat:
+    ratio: float
+
+
+@dataclasses.dataclass
+class SetsLater:
+    first: int
+    later: int = dataclasses.field(init=False)
+
+
+@dataclasses.dataclass
+class DerivedTotal:
+    first: int
+    second: int
+    total: int = dataclasses.field(init=False)
+
+    def __post_init__(self) -> None:
+        self.total = self.first + self.second
+
+
+class CountedModel(BaseModel):
+    count: int
+
+
+class NamedModel(BaseModel):
+    count: int
+
+
+@dataclasses.dataclass
+class HoldsEither:
+    member: CountedModel | NamedModel
+
+
+class ComputedJson(BaseModel):
+    name: str
+    payload: object = None
+
+    @computed_field
+    @property
+    def extra(self) -> JsonValue:
+        return cast('JsonValue', self.payload)
+
+
+@pydantic.dataclasses.dataclass
+class ComputedJsonDataclass:
+    name: str
+    payload: object = None
+
+    @computed_field
+    @property
+    def extra(self) -> JsonValue:
+        return cast('JsonValue', self.payload)
+
+
 @pytest.mark.unit
 class TestDataclassValuesCompared:
     def test_a_field_that_the_constructor_does_not_take_is_found(self) -> None:
@@ -555,6 +649,79 @@ class TestDataclassValuesCompared:
         assert is_ok(result)
         assert result.ok_value.decoded == Kept(size=3, label='x')
 
+    def test_a_model_below_a_dataclass_field_is_compared(self) -> None:
+        result = encode_and_read_back(HoldsModel(inner=InnerCount(count=3)), HoldsModel)
+
+        assert is_err(result)
+        assert isinstance(result.err_value, FieldsLost)
+        assert 'HoldsModel.inner.count' in result.err_value.detail
+
+    def test_a_model_below_a_dataclass_field_that_is_kept_is_accepted(self) -> None:
+        result = encode_and_read_back(
+            HoldsModelKept(inner=InnerCount(count=3)), HoldsModelKept,
+        )
+
+        assert is_ok(result)
+        assert result.ok_value.decoded == HoldsModelKept(inner=InnerCount(count=3))
+
+    def test_models_in_a_list_below_a_dataclass_field_are_compared(self) -> None:
+        result = encode_and_read_back(
+            HoldsModelList(inners=[InnerCount(count=1)]), HoldsModelList,
+        )
+
+        assert is_err(result)
+        assert isinstance(result.err_value, FieldsLost)
+        assert 'HoldsModelList.inners.count' in result.err_value.detail
+
+    def test_a_bool_that_becomes_an_int_is_found(self) -> None:
+        result = encode_and_read_back(FlipsBool(flag=1), FlipsBool)
+
+        assert is_err(result)
+        assert isinstance(result.err_value, FieldsLost)
+        assert 'FlipsBool.flag' in result.err_value.detail
+
+    def test_a_tuple_that_becomes_a_list_is_found(self) -> None:
+        result = encode_and_read_back(HoldsSequence(items=(1, 2)), HoldsSequence)
+
+        assert is_err(result)
+        assert isinstance(result.err_value, FieldsLost)
+        assert 'HoldsSequence.items' in result.err_value.detail
+
+    def test_a_list_that_stays_a_list_is_accepted(self) -> None:
+        result = encode_and_read_back(HoldsSequence(items=[1, 2]), HoldsSequence)
+
+        assert is_ok(result)
+
+    def test_an_int_in_a_float_field_is_accepted(self) -> None:
+        result = encode_and_read_back(HoldsFloat(ratio=cast('float', 1)), HoldsFloat)
+
+        assert is_ok(result)
+
+    def test_a_model_of_another_class_with_the_same_fields_is_found(self) -> None:
+        result = encode_and_read_back(
+            HoldsEither(member=NamedModel(count=1)), HoldsEither,
+        )
+
+        assert is_err(result)
+        assert isinstance(result.err_value, FieldsLost)
+        assert 'HoldsEither.member' in result.err_value.detail
+
+    def test_a_field_that_the_reader_does_not_set_is_found(self) -> None:
+        value = SetsLater(first=1)
+        value.later = 7
+
+        result = encode_and_read_back(value, SetsLater)
+
+        assert is_err(result)
+        assert isinstance(result.err_value, FieldsLost)
+        assert 'SetsLater.later' in result.err_value.detail
+
+    def test_a_field_that_the_post_init_derives_is_accepted(self) -> None:
+        result = encode_and_read_back(DerivedTotal(first=2, second=3), DerivedTotal)
+
+        assert is_ok(result)
+        assert result.ok_value.decoded == DerivedTotal(first=2, second=3)
+
     def test_the_detail_holds_no_value(self) -> None:
         result = encode_and_read_back(Doubled(size=31337), Doubled)
 
@@ -579,6 +746,26 @@ class TestFenceReadsTheWireFields:
         result = encode_and_read_back(
             OpenPayload(name='a', _data={'k': [1, 'v']}), OpenPayload,
         )
+
+        assert is_ok(result)
+
+
+@pytest.mark.unit
+class TestFenceReadsComputedFields:
+    @pytest.mark.parametrize('kind', [ComputedJson, ComputedJsonDataclass])
+    @pytest.mark.parametrize('data', [b'xy', decimal.Decimal('1.1'), (1, 2)])
+    def test_a_computed_json_value_that_is_not_native_is_fenced(
+        self, kind: Any, data: object,
+    ) -> None:
+        result = encode_and_read_back(kind(name='a', payload=data), kind)
+
+        assert is_err(result)
+        assert isinstance(result.err_value, EncodeRefused)
+        assert isinstance(result.err_value.cause, StrictJsonError)
+
+    @pytest.mark.parametrize('kind', [ComputedJson, ComputedJsonDataclass])
+    def test_a_computed_json_value_that_is_native_is_accepted(self, kind: Any) -> None:
+        result = encode_and_read_back(kind(name='a', payload={'k': [1, 'v']}), kind)
 
         assert is_ok(result)
 

@@ -47,7 +47,7 @@ from horsies.core.codec.kwargs import (
     resolve_build_with_hints,
     runtime_parameter_of,
 )
-from horsies.core.codec.typed import dataclass_wire_fields
+from horsies.core.codec.typed import computed_field_types, dataclass_wire_fields
 from horsies.core.codec.wire_shape import (
     parameter_default_refusal,
     shape_refusals,
@@ -82,15 +82,6 @@ __all__ = [
 _DOCS_URL = 'https://suleymanozkeskin.github.io/horsies/internals/serialization/'
 
 _SCHEMA_HOOK = '__get_pydantic_core_schema__'
-
-_UNREADABLE_SERIALIZER_SETTINGS: dict[str, tuple[str, ...]] = {
-    'ser_json_temporal': ('seconds', 'milliseconds'),
-    'ser_json_timedelta': ('float',),
-}
-"""The serializer settings of a model or dataclass config, with the values that
-write a number for a date, a time or a duration. The strict read-back refuses a
-number at those positions, so no value of the type can come back. The default
-value of each setting, `'iso8601'`, writes the text that the read accepts."""
 
 INTERNAL_CODEC_TYPES: frozenset[type] = frozenset({
     NoWorkflowOutput,
@@ -1007,7 +998,6 @@ def _walk_model_fields(
     if model_cls in visited:
         return
     next_visited = visited | {model_cls}
-    _reject_unreadable_serializer_settings(model_cls, model_cls.model_config)
     for field_name, field_info in model_cls.model_fields.items():
         if field_name.startswith('_'):
             continue
@@ -1028,17 +1018,34 @@ def _walk_model_fields(
                 reason=f"in BaseModel field '{model_cls.__name__}.{field_name}': {err.rejection.reason}",
                 fix=err.rejection.fix,
             )) from None
-    for field_name, computed_info in model_cls.model_computed_fields.items():
+    _walk_computed_fields(model_cls, 'BaseModel', next_visited)
+
+
+def _walk_computed_fields(
+    record_type: type,
+    record_kind: str,
+    visited: frozenset[type],
+) -> None:
+    """Classify the return type of each `computed_field` of a model or a dataclass.
+
+    A computed field is written and never read back, so its return type decides
+    what the dump can hold. `JsonValue` stays allowed: the encode-time fence
+    checks the value.
+    """
+    for field_name, return_type in computed_field_types(record_type).items():
         try:
             _classify(
-                computed_info.return_type,
+                return_type,
                 json_value_allowed_position=True,
-                visited=next_visited,
+                visited=visited,
             )
         except _RejectedError as err:
             raise _RejectedError(_Rejection(
                 banned=err.rejection.banned,
-                reason=f"in BaseModel computed field '{model_cls.__name__}.{field_name}': {err.rejection.reason}",
+                reason=(
+                    f"in {record_kind} computed field "
+                    f"'{record_type.__name__}.{field_name}': {err.rejection.reason}"
+                ),
                 fix=err.rejection.fix,
             )) from None
 
@@ -1061,19 +1068,25 @@ def _walk_dataclass_fields(
     next_visited = visited | {dc}
     hints: dict[str, object] = get_type_hints(dc, include_extras=True)
     wire_fields = {field.name for field in dataclass_wire_fields(dc)}
-    _reject_unreadable_serializer_settings(
-        dc, getattr(dc, '__pydantic_config__', None),
-    )
     for field in dataclass_wire_fields(dc):
-        if not field.init:
+        has_default = (
+            field.default is not dataclasses.MISSING
+            or field.default_factory is not dataclasses.MISSING
+        )
+        if not field.init and has_default:
             raise _RejectedError(_Rejection(
-                banned=f'{dc.__name__}.{field.name} (init=False)',
+                banned=f'{dc.__name__}.{field.name} (init=False with a default)',
                 reason=(
-                    f"dataclass field '{dc.__name__}.{field.name}' has init=False, "
-                    'so it is written to the wire but the constructor of the reader '
-                    'does not take it, and the reader gets the default'
+                    f"dataclass field '{dc.__name__}.{field.name}' has init=False "
+                    'and a default, so it is written to the wire, and the '
+                    'constructor of the reader does not take it: the reader gets '
+                    'the default'
                 ),
-                fix='give the field to the constructor, or compute the value in a property',
+                fix=(
+                    'give the field to the constructor, compute the value in a '
+                    'property, or remove the default and set the field in '
+                    '__post_init__'
+                ),
             ))
     for field_name, field_type in hints.items():
         # A name with a leading `_` is a real wire field in a dataclass. `fields`
@@ -1094,32 +1107,7 @@ def _walk_dataclass_fields(
                 reason=f"in dataclass field '{dc.__name__}.{field_name}': {err.rejection.reason}",
                 fix=err.rejection.fix,
             )) from None
-
-
-def _reject_unreadable_serializer_settings(
-    owner: type,
-    config: object,
-) -> None:
-    """Refuse a config whose serializer writes a form that the read cannot read.
-
-    `config` is `model_config` of a model, or `__pydantic_config__` of a
-    dataclass. A missing config or a setting at its default passes.
-    """
-    if not isinstance(config, dict):
-        return
-    settings = cast('dict[str, object]', config)
-    for setting, refused_values in _UNREADABLE_SERIALIZER_SETTINGS.items():
-        value = settings.get(setting)
-        if isinstance(value, str) and value in refused_values:
-            raise _RejectedError(_Rejection(
-                banned=f"{owner.__name__} config {setting}='{value}'",
-                reason=(
-                    f"config setting '{setting}' writes a number for a date, a "
-                    'time or a duration, and the strict read refuses a number there, '
-                    'so no value of this type can be read back'
-                ),
-                fix=f"remove '{setting}' or set it to 'iso8601'",
-            ))
+    _walk_computed_fields(dc, 'dataclass', next_visited)
 
 
 # ---------------------------------------------------------------------------

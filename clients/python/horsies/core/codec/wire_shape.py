@@ -24,6 +24,7 @@ Public API:
 from __future__ import annotations
 
 import dataclasses
+import datetime
 import enum
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -66,6 +67,13 @@ _USER_FUNCTION_NODES: Final = frozenset({
 })
 
 
+_TEMPORAL_KINDS: Final = frozenset({'datetime', 'date', 'time'})
+"""Core schema nodes that `ser_json_temporal` writes as a number. `timedelta` is
+not on the allow list, so `ser_json_timedelta` cannot reach a wire value."""
+
+_NUMBER_TEMPORAL_SETTINGS: Final = frozenset({'seconds', 'milliseconds'})
+
+
 class ShapeRule(enum.Enum):
     """One rule of the definition check."""
 
@@ -80,6 +88,7 @@ class ShapeRule(enum.Enum):
     NO_TYPE = 'NO_TYPE'
     INVALID_DEFAULT = 'INVALID_DEFAULT'
     NO_SCHEMA = 'NO_SCHEMA'
+    UNREADABLE_SERIALIZER_SETTING = 'UNREADABLE_SERIALIZER_SETTING'
 
 
 @dataclass(frozen=True, slots=True)
@@ -208,6 +217,35 @@ def _container_refusals(
     return refusals
 
 
+def _serializer_setting_refusal(
+    node: Mapping[str, Any],
+    config: Mapping[str, Any],
+) -> ShapeRefusal | None:
+    """Refuse a date or time that the config writes as a number.
+
+    The strict read refuses a number at these nodes, so no value can come back.
+    `config` is the config of the nearest enclosing model or dataclass, as
+    pydantic put it on that node: a nested model carries its own config, a nested
+    plain dataclass carries the one of its parent.
+    """
+    kind = node.get('type')
+    if kind not in _TEMPORAL_KINDS:
+        return None
+    setting = config.get('ser_json_temporal')
+    if setting not in _NUMBER_TEMPORAL_SETTINGS:
+        return None
+    return ShapeRefusal(
+        rule=ShapeRule.UNREADABLE_SERIALIZER_SETTING,
+        subject=f"{kind} under config ser_json_temporal='{setting}'",
+        reason=(
+            f"config setting 'ser_json_temporal' writes a number for a {kind}, "
+            'and the strict read refuses a number there, so no value of this '
+            'type can be read back'
+        ),
+        fix=f"remove 'ser_json_temporal' or set it to 'iso8601', or keep the {kind} out of this type",
+    )
+
+
 def _node_refusal(node: Mapping[str, Any]) -> ShapeRefusal | None:
     """Apply the rules that one node decides alone."""
     match node.get('type'):
@@ -293,6 +331,9 @@ def _walk(schema: Mapping[str, Any], internal_types: frozenset[type]) -> _Schema
             refusal = _record_refusal(node, config)
             if refusal is not None:
                 refusals.append(refusal)
+        refusal = _serializer_setting_refusal(node, config)
+        if refusal is not None:
+            refusals.append(refusal)
         if kind in ('model-fields', 'dataclass-args'):
             refusals.extend(_container_refusals(node, config))
         if kind == 'default' and 'default' in node:
@@ -527,6 +568,10 @@ def _known_shapes() -> tuple[tuple[ShapeRule, object], ...]:
     class Plain(BaseModel):
         number: int = 0
 
+    class TemporalSeconds(BaseModel):
+        model_config = ConfigDict(ser_json_temporal='seconds')
+        moment: datetime.datetime
+
     class DictDefault(BaseModel):
         inner: Plain = cast('Plain', {'number': 1})
 
@@ -565,6 +610,7 @@ def _known_shapes() -> tuple[tuple[ShapeRule, object], ...]:
             Annotated[int, WrapValidator(lambda value, handler: handler(value))],
         ),
         (ShapeRule.NO_TYPE, Any),
+        (ShapeRule.UNREADABLE_SERIALIZER_SETTING, TemporalSeconds),
         (ShapeRule.INVALID_DEFAULT, WrongDefault),
         (ShapeRule.INVALID_DEFAULT, DictDefault),
     )

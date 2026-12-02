@@ -36,6 +36,7 @@ from typing import (
 )
 
 import pytest
+import pydantic.dataclasses
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -963,26 +964,81 @@ class _TemporalSeconds(BaseModel):
 
 class _TemporalMilliseconds(BaseModel):
     model_config = ConfigDict(ser_json_temporal='milliseconds')
-    ts: datetime.datetime
-
-
-class _TimedeltaFloat(BaseModel):
-    model_config = ConfigDict(ser_json_timedelta='float')
-    span: datetime.timedelta
+    day: datetime.date
 
 
 class _TemporalIso(BaseModel):
-    model_config = ConfigDict(
-        ser_json_temporal='iso8601', ser_json_timedelta='iso8601',
-    )
+    model_config = ConfigDict(ser_json_temporal='iso8601')
     ts: datetime.datetime
-    span: datetime.timedelta
+
+
+class _TemporalSecondsNoTemporalField(BaseModel):
+    model_config = ConfigDict(ser_json_temporal='seconds')
+    name: str
+    count: int
+
+
+class _TimedeltaFloatOnDatetime(BaseModel):
+    model_config = ConfigDict(ser_json_timedelta='float')
+    ts: datetime.datetime
+    day: datetime.date
+
+
+class _TemporalSecondsComputedDatetime(BaseModel):
+    model_config = ConfigDict(ser_json_temporal='seconds')
+    name: str
+
+    @computed_field
+    @property
+    def stamp(self) -> datetime.datetime:
+        return datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC)
+
+
+class _PlainDefaultConfigInner(BaseModel):
+    ts: datetime.datetime
+
+
+class _SecondsOuterWithOwnConfigInner(BaseModel):
+    model_config = ConfigDict(ser_json_temporal='seconds')
+    name: str
+    inner: _PlainDefaultConfigInner
+
+
+@dataclasses.dataclass
+class _PlainDataclassWithTs:
+    ts: datetime.datetime
+
+
+class _SecondsOuterWithPlainDataclass(BaseModel):
+    model_config = ConfigDict(ser_json_temporal='seconds')
+    inner: list[_PlainDataclassWithTs]
+
+
+class _SecondsOuterWithDictOfTimes(BaseModel):
+    model_config = ConfigDict(ser_json_temporal='seconds')
+    times: dict[str, datetime.time]
 
 
 @dataclasses.dataclass
 class _DataclassTemporalSeconds:
     __pydantic_config__ = ConfigDict(ser_json_temporal='seconds')
     ts: datetime.datetime
+
+
+@dataclasses.dataclass
+class _DataclassTemporalSecondsNoTemporalField:
+    __pydantic_config__ = ConfigDict(ser_json_temporal='seconds')
+    name: str
+
+
+@dataclasses.dataclass
+class _DerivedInitFalse:
+    first: int
+    second: int
+    total: int = dataclasses.field(init=False)
+
+    def __post_init__(self) -> None:
+        self.total = self.first + self.second
 
 
 class _ComputedBytes(BaseModel):
@@ -1001,6 +1057,36 @@ class _ComputedInt(BaseModel):
     @property
     def size(self) -> int:
         return len(self.name)
+
+
+@pydantic.dataclasses.dataclass
+class _PydanticComputedBytes:
+    name: str
+
+    @computed_field
+    @property
+    def raw(self) -> bytes:
+        return b'abc'
+
+
+@pydantic.dataclasses.dataclass
+class _PydanticComputedInt:
+    name: str
+
+    @computed_field
+    @property
+    def size(self) -> int:
+        return len(self.name)
+
+
+@pydantic.dataclasses.dataclass
+class _PydanticComputedJsonValue:
+    name: str
+
+    @computed_field
+    @property
+    def extra(self) -> JsonValue:
+        return {'k': 1}
 
 
 class TestWireShapesNoValueCanCross:
@@ -1023,20 +1109,40 @@ class TestWireShapesNoValueCanCross:
         [
             (_TemporalSeconds, 'ser_json_temporal'),
             (_TemporalMilliseconds, 'ser_json_temporal'),
-            (_TimedeltaFloat, 'ser_json_timedelta'),
             (_DataclassTemporalSeconds, 'ser_json_temporal'),
+            (_SecondsOuterWithPlainDataclass, 'ser_json_temporal'),
+            (_SecondsOuterWithDictOfTimes, 'ser_json_temporal'),
+            (list[_TemporalSeconds], 'ser_json_temporal'),
         ],
     )
     def test_serializer_setting_that_writes_a_number_rejected(
-        self, model: type, setting: str,
+        self, model: Any, setting: str,
     ) -> None:
         def f() -> None: ...
         f.__annotations__ = {'return': Result[model, TaskError]}
         with pytest.raises(SignatureValidationError, match=setting):
             _check(f)
 
-    def test_serializer_settings_at_their_default_accepted(self) -> None:
-        def f() -> Result[_TemporalIso, TaskError]: ...
+    @pytest.mark.parametrize(
+        'model',
+        [
+            _TemporalIso,
+            _TemporalSecondsNoTemporalField,
+            _TimedeltaFloatOnDatetime,
+            _TemporalSecondsComputedDatetime,
+            _SecondsOuterWithOwnConfigInner,
+            _DataclassTemporalSecondsNoTemporalField,
+        ],
+    )
+    def test_serializer_setting_without_a_field_that_it_changes_accepted(
+        self, model: Any,
+    ) -> None:
+        def f() -> None: ...
+        f.__annotations__ = {'return': Result[model, TaskError]}
+        _check(f)
+
+    def test_dataclass_init_false_without_a_default_accepted(self) -> None:
+        def f(*, m: _DerivedInitFalse) -> Result[_DerivedInitFalse, TaskError]: ...
         _check(f)
 
     def test_computed_field_returning_bytes_rejected(self) -> None:
@@ -1046,6 +1152,22 @@ class TestWireShapesNoValueCanCross:
             match="BaseModel computed field '_ComputedBytes.raw'",
         ):
             _check(f)
+
+    def test_pydantic_dataclass_computed_field_returning_bytes_rejected(self) -> None:
+        def f() -> Result[_PydanticComputedBytes, TaskError]: ...
+        with pytest.raises(
+            SignatureValidationError,
+            match="dataclass computed field '_PydanticComputedBytes.raw'",
+        ):
+            _check(f)
+
+    def test_pydantic_dataclass_computed_field_returning_int_accepted(self) -> None:
+        def f() -> Result[_PydanticComputedInt, TaskError]: ...
+        _check(f)
+
+    def test_pydantic_dataclass_computed_field_returning_json_value_accepted(self) -> None:
+        def f() -> Result[_PydanticComputedJsonValue, TaskError]: ...
+        _check(f)
 
     def test_computed_field_returning_int_accepted(self) -> None:
         def f() -> Result[_ComputedInt, TaskError]: ...
