@@ -390,10 +390,18 @@ async def open_row(env: FaultEnv, tag: str) -> RowRun:
 # ---- Waits on public data ----
 
 
-async def wait_lock_held(run: RowRun, proc: LineProcess, *, timeout_s: float = LOCK_HELD_TIMEOUT_S) -> bool:
+async def wait_lock_held(
+    run: RowRun,
+    proc: LineProcess,
+    *,
+    timeout_s: float = LOCK_HELD_TIMEOUT_S,
+    session_name: str | None = None,
+) -> bool:
     """Whether the worker ``proc`` holds its liveness lock (its session holds
-    the lock of a liveness row) within ``timeout_s``; ``False`` when it exits."""
-    session_name = f'{proc.label}_session'
+    the lock of a liveness row) within ``timeout_s``; ``False`` when it exits.
+    The session is ``<label>_session`` unless ``session_name`` names another
+    (the 0.8.2 app holds its lock on its main URL)."""
+    session_name = f'{proc.label}_session' if session_name is None else session_name
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         if not proc.running:

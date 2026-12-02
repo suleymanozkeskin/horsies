@@ -978,7 +978,8 @@ async def test_l31_workers_without_a_line(fault_env: FaultEnv) -> None:
                 f'{tag}_old1', LineBuild.BEFORE_LINE_0_8_2,
                 app_locator=LEGACY_APP_LOCATOR, worker_profile=LEGACY_PROFILE,
             )
-            if not await wait_lock_held(run, legacy):
+            # The 0.8.2 app declares no separate session URL: its lock session is its main URL.
+            if not await wait_lock_held(run, legacy, session_name=legacy.label):
                 raise _SetupError(f'0.8.2 worker did not take its lock: {legacy.output_tail()}')
             legacy_ids = tuple(r.worker_id for r in read_liveness(run.observer_url) if r.lock_held)
             migrations_before = read_migration_versions(run.observer_url)
