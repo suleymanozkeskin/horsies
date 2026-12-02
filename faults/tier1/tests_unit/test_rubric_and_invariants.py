@@ -76,6 +76,7 @@ from faults.tier1.harness.verdicts import (
     L36TaskBurstObservation,
     L36WorkflowBurstObservation,
     L38Observation,
+    L38VerdictReason,
     L39BObservation,
     L39Observation,
     TaskExecutionKind,
@@ -1663,21 +1664,32 @@ def test_decide_l38_verdict_all_outcomes() -> None:
     assert green.fault_proof is not None and 'post_kill_held=2' in green.fault_proof
 
     # Fault proof checked BEFORE RED: missing proof + bad outcome -> INCONCLUSIVE, never RED.
-    assert decide_l38_verdict(
+    toxic_missing = decide_l38_verdict(
         replace(base, latency_toxic_proven=False, completed_workflows=7, failed_task_count=1),
-    ).verdict is Verdict.INCONCLUSIVE
-    assert decide_l38_verdict(
+    )
+    assert toxic_missing.verdict is Verdict.INCONCLUSIVE
+    assert toxic_missing.reason == L38VerdictReason.LATENCY_TOXIC_NOT_PROVEN.value
+    nothing_held = decide_l38_verdict(
         replace(base, pre_kill_between_phases_count=0, completed_workflows=7),
-    ).verdict is Verdict.INCONCLUSIVE
-    assert decide_l38_verdict(
+    )
+    assert nothing_held.verdict is Verdict.INCONCLUSIVE
+    assert nothing_held.reason == L38VerdictReason.NO_END_HELD_BEFORE_KILL.value
+    lost_after_kill = decide_l38_verdict(
         replace(base, post_kill_between_phases_count=0, completed_workflows=7),
-    ).verdict is Verdict.INCONCLUSIVE
+    )
+    assert lost_after_kill.verdict is Verdict.INCONCLUSIVE
+    assert lost_after_kill.reason == L38VerdictReason.HELD_END_NOT_PENDING_AFTER_KILL.value
+    for bad_exit in (1, None):
+        not_killed = decide_l38_verdict(
+            replace(base, worker_exit_code=bad_exit, completed_workflows=7),
+        )
+        assert not_killed.verdict is Verdict.INCONCLUSIVE
+        assert not_killed.reason == L38VerdictReason.WORKER_NOT_SIGKILLED.value
+    # Several missing proofs: the earliest gate in the proof chain is named.
     assert decide_l38_verdict(
-        replace(base, worker_exit_code=1, completed_workflows=7),
-    ).verdict is Verdict.INCONCLUSIVE
-    assert decide_l38_verdict(
-        replace(base, worker_exit_code=None, completed_workflows=7),
-    ).verdict is Verdict.INCONCLUSIVE
+        replace(base, pre_kill_between_phases_count=0, worker_exit_code=1),
+    ).reason == L38VerdictReason.WORKER_NOT_SIGKILLED.value
+    assert green.reason is None
 
     # Proven between-phases kill + any product violation -> RED.
     assert decide_l38_verdict(replace(base, completed_workflows=7)).verdict is Verdict.RED
@@ -1692,6 +1704,65 @@ def test_decide_l38_verdict_all_outcomes() -> None:
         replace(base, held_dependents_enqueued_after_kill=False),
     ).verdict is Verdict.RED
     assert decide_l38_verdict(replace(base, reaper_running_after=False)).verdict is Verdict.RED
+
+
+def test_l38_step_a_sleeps_are_staggered_by_latency() -> None:
+    from faults.tier1.tests import test_l38_workflow_kill_between_phases as l38_mod
+
+    sleeps = [
+        l38_mod.step_a_sleep_ms_for(workflow_index=i, hold_latency_ms=250) for i in range(8)
+    ]
+    assert sleeps[0] == l38_mod.STEP_A_BASE_SLEEP_MS
+    assert sleeps[0] > l38_mod.STEP_SLEEP_MS
+    gaps = {b - a for a, b in zip(sleeps, sleeps[1:], strict=False)}
+    assert gaps == {l38_mod.STEP_A_STAGGER_LATENCIES * 250}
+    # A longer latency widens the stagger.
+    assert l38_mod.step_a_sleep_ms_for(workflow_index=1, hold_latency_ms=1_000) > sleeps[1]
+
+
+def test_l38_end_send_retry_window_matches_core_schedule() -> None:
+    from faults.tier1.tests import test_l38_workflow_kill_between_phases as l38_mod
+
+    # First waits of core END_SEND_FIRST_WAIT doubled per failed send: 0.5 + 1 + 2 s.
+    assert l38_mod.end_send_retry_window_ms() == 3_500
+
+
+def test_l38_held_wait_bound_covers_waves_and_end_send_retries() -> None:
+    from faults.tier1.tests import test_l38_workflow_kill_between_phases as l38_mod
+
+    base = {
+        'workflow_count': 8,
+        'worker_slots': 4,
+        'notify_poll_interval_ms': 1_000,
+        'hold_latency_ms': 250,
+    }
+    bound_s = l38_mod.held_wait_bound_s(**base)
+    slowest_ms = l38_mod.step_a_sleep_ms_for(workflow_index=7, hold_latency_ms=250)
+    # 1 s notify poll + 2 waves of the slowest step_a + 3.5 s end-send retries + 1 latency.
+    assert bound_s == pytest.approx((1_000 + 2 * slowest_ms + 3_500 + 250) / 1_000.0)
+    # More slots shorten the bound; every other input lengthens it.
+    assert l38_mod.held_wait_bound_s(**{**base, 'worker_slots': 8}) < bound_s
+    for name in ('workflow_count', 'notify_poll_interval_ms', 'hold_latency_ms'):
+        grown = l38_mod.held_wait_bound_s(**{**base, name: base[name] + 1_000})
+        assert grown > bound_s, name
+
+
+def test_l38_diamond_step_a_sleep_override_only_touches_step_a() -> None:
+    from faults.tier1.tests import test_l38_workflow_kill_between_phases as l38_mod
+
+    spec = l38_mod.build_l4_diamond_workflow(
+        wf_label='unit',
+        sleep_ms=l38_mod.STEP_SLEEP_MS,
+        step_a_sleep_ms=l38_mod.STEP_A_BASE_SLEEP_MS,
+    )
+    sleeps = {n.node_id: n.kwargs['sleep_ms'] for n in spec.nodes if n.node_id != 'step_d'}
+    assert sleeps == {
+        'step_a': l38_mod.STEP_A_BASE_SLEEP_MS,
+        'step_b': l38_mod.STEP_SLEEP_MS,
+        'step_c': l38_mod.STEP_SLEEP_MS,
+    }
+    default_spec = l38_mod.build_l4_diamond_workflow(wf_label='unit', sleep_ms=7)
+    assert {n.kwargs['sleep_ms'] for n in default_spec.nodes if n.node_id != 'step_d'} == {7}
 
 
 def test_l38_find_between_phases_workflows_requires_non_terminal_step_a(
