@@ -498,11 +498,11 @@ Start the worker again with a wait, as after every other exit code. See [Supervi
 
 A start of a newer build before the advance settles (`RELEASE_LINE_NOT_YET_ADVANCED`) exits 1: run `horsies upgrade` with that build, and the same build starts after the settle.
 
-When the `horsies upgrade` run dies during the drain, the advance request stays and no session holds the advance. The older workers have exited with 82. Two ways out:
+When the `horsies upgrade` run dies during the drain, the advance request stays and no session holds the advance. The older workers have exited with 82. Three ways out:
 
 - Run `horsies upgrade` with the newer build again. It continues the drain.
 - Run `horsies upgrade --withdraw`. It withdraws the request at once, and the fleet runs on at the older line.
-- Let a worker of the older line start. A worker that reads a request with no holder starts a grace of 10 minutes, counted from the first such read. In that time it exits 82. After the grace it withdraws the request, and the fleet runs on at the older line. A supervisor that restarts after 82 with a wait does this by itself.
+- Let a worker of the older line start. A worker that finds an advance request that no run holds starts a grace of 10 minutes, counted from the first such read. In that time it exits 82. After the grace it withdraws the request, and the fleet runs on at the older line. A supervisor that restarts after 82 with a wait does this by itself.
 
 ## Environment Variables
 
