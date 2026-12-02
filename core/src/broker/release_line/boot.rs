@@ -18,7 +18,9 @@
 //! A worker never writes an advance request. Its only writes to the line row
 //! are those of `horsies_withdraw_abandoned_line_advance`: the first time a
 //! read finds a request of its line with no holder (the advance holder lock
-//! that no session holds), and the withdraw of that request once
+//! that no session holds), the clear of that record when a read finds a
+//! live holder (so a span with a live holder never counts toward the
+//! grace), and the withdraw of that request once
 //! [`ADVANCE_ABANDONMENT_GRACE`] passed from that time with no holder, which
 //! returns the cluster to the line that is already settled. Until then the
 //! worker is refused as superseded, and its supervisor restarts it with
@@ -229,6 +231,11 @@ pub(crate) enum LineVerdict {
     /// records the first time it saw none, or withdraws it after the
     /// abandonment grace ([`ADVANCE_ABANDONMENT_GRACE`]).
     JudgeAbandoned { to: ReleaseLine },
+    /// The request to `to` of the worker's line has a live holder: the
+    /// worker's judgement clears the record of an earlier read with no
+    /// holder, and the worker is superseded (unless the holder ended
+    /// before the judgement: then it is judged as abandoned).
+    JudgeHeld { to: ReleaseLine },
     /// The advance from `from` to the worker's own line migrates with no
     /// holder: the installing worker finishes it.
     FinishAdvance { from: ReleaseLine },
@@ -292,9 +299,10 @@ pub(crate) enum ProducerLineVerdict {
 ///   process that does not install is refused as not yet advanced.
 /// - Settled at `own`: continue. Below `own`: not yet advanced. Above:
 ///   newer.
-/// - An advance from `own` requested: a worker is superseded while the
-///   holder is live, and judges the request when it is abandoned (it
-///   withdraws it after the abandonment grace); every other process
+/// - An advance from `own` requested: a worker judges the request. With a
+///   live holder the judgement clears the abandonment record and the
+///   worker is superseded; with no holder it records the first read or
+///   withdraws the request after the abandonment grace. Every other process
 ///   continues ([`producer_line_verdict`]).
 /// - An advance from `own` migrating: superseded, every role.
 /// - An advance from a line below `own` migrating to `own`: an installing
@@ -318,7 +326,7 @@ pub(crate) fn line_verdict(
             StageVerdict::OwnLineDraining {
                 to,
                 holder: AdvanceHolder::Live,
-            } => LineVerdict::Refuse(ReleaseLineRefusal::Superseded { own_line: own, to }),
+            } => LineVerdict::JudgeHeld { to },
             StageVerdict::OwnLineDraining {
                 to,
                 holder: AdvanceHolder::Abandoned,
@@ -589,8 +597,9 @@ impl LineCheckPort for PoolLineCheck<'_> {
 /// within `deadline` (one deadline for every statement of the check).
 ///
 /// Reads the line, at most [`LINE_CHECK_READS`] times. Writes only the
-/// judgement of an abandoned request by a worker
-/// ([`LineVerdict::JudgeAbandoned`]). Never waits for a change of the line.
+/// judgement of a request of a worker's line by that worker
+/// ([`LineVerdict::JudgeAbandoned`], [`LineVerdict::JudgeHeld`]). Never
+/// waits for a change of the line.
 /// Answers [`LineAdmission::FinishAdvance`] only to an installing worker;
 /// the caller then finishes the advance in place of its install.
 ///
@@ -614,8 +623,10 @@ pub(crate) async fn check_line_at_first_operation(
 /// - `Current` after a read: [`LineAdmission::Current`].
 /// - `FinishAdvance` after a read: [`LineAdmission::FinishAdvance`].
 /// - `Refuse` after a read: that refusal.
-/// - `JudgeAbandoned`: `WITHDRAWN` is [`LineAdmission::Current`];
-///   `HOLDER_LIVE`, `MIGRATION_STARTED`, `FIRST_SEEN_ABANDONED` and
+/// - `JudgeAbandoned` and `JudgeHeld` (one judgement, which reads the
+///   holder again under the row lock): `WITHDRAWN` is
+///   [`LineAdmission::Current`]; `HOLDER_LIVE` (it cleared the abandonment
+///   record), `MIGRATION_STARTED`, `FIRST_SEEN_ABANDONED` and
 ///   `WITHIN_GRACE` are [`ReleaseLineRefusal::Superseded`] (the two last
 ///   ones log when the request is withdrawn at the earliest);
 ///   `NOT_REQUESTED` reads again.
@@ -637,7 +648,7 @@ async fn run_line_check<P: LineCheckPort>(
                 return Ok(LineAdmission::FinishAdvance { from });
             }
             LineVerdict::Refuse(refusal) => return Err(LineCheckError::Refused(refusal)),
-            LineVerdict::JudgeAbandoned { to } => to,
+            LineVerdict::JudgeAbandoned { to } | LineVerdict::JudgeHeld { to } => to,
         };
         let superseded =
             LineCheckError::Refused(ReleaseLineRefusal::Superseded { own_line: own, to });
@@ -714,8 +725,9 @@ pub(crate) enum LockedLineVerdict {
 /// ([`line_verdict`] in [`LineCheckMode::Install`]). The check before the
 /// lock admitted the plain install, so an abandoned request of the worker's
 /// line or an advance to it that migrates with no holder here came after
-/// that read ([`LockedLineVerdict::Changed`]). Nothing is written under the
-/// lock. Pure.
+/// that read ([`LockedLineVerdict::Changed`]); a request of the worker's
+/// line with a live holder supersedes the worker. Nothing is written under
+/// the lock. Pure.
 pub(crate) fn line_verdict_under_install_lock(
     reading: LineReading,
     own: ReleaseLine,
@@ -724,6 +736,9 @@ pub(crate) fn line_verdict_under_install_lock(
     match line_verdict(reading, own, role, LineCheckMode::Install) {
         LineVerdict::Current => LockedLineVerdict::Continue,
         LineVerdict::Refuse(refusal) => LockedLineVerdict::Refuse(refusal),
+        LineVerdict::JudgeHeld { to } => {
+            LockedLineVerdict::Refuse(ReleaseLineRefusal::Superseded { own_line: own, to })
+        }
         LineVerdict::JudgeAbandoned { .. } | LineVerdict::FinishAdvance { .. } => {
             LockedLineVerdict::Changed
         }

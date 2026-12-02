@@ -121,11 +121,11 @@ fn stored_rows() -> Vec<(LineReading, LineVerdict, LineVerdict)> {
         ]);
     }
     // The drain of the build's own line: only a worker stops, and only a
-    // worker judges an abandoned request.
+    // worker judges the request, with a live holder and with none.
     rows.extend([
         (
             stored(requested_own, AdvanceHolder::Live),
-            superseded(3),
+            LineVerdict::JudgeHeld { to: line(3) },
             LineVerdict::Current,
         ),
         (
@@ -461,6 +461,17 @@ fn abandoned_request() -> LineReading {
     )
 }
 
+/// A request from the build line to line 3 that a live holder holds.
+fn held_request() -> LineReading {
+    stored(
+        LineStage::AdvanceRequested {
+            from: line(OWN),
+            to: line(3),
+        },
+        AdvanceHolder::Live,
+    )
+}
+
 /// The worker check of line 2 over `port`.
 async fn worker_check(port: &ScriptedPort) -> Result<LineAdmission, LineCheckError> {
     run_line_check(port, line(OWN), LineRole::Worker, LineCheckMode::Install).await
@@ -539,6 +550,36 @@ async fn a_request_held_or_within_the_grace_supersedes_the_worker() {
     }
 }
 
+/// A read that finds a live holder is judged too, so the judgement clears
+/// the abandonment record: `HOLDER_LIVE` supersedes the worker after one
+/// read and one judgement; a holder that ended before the judgement is
+/// judged as abandoned (here withdrawn after the grace: the worker starts).
+#[tokio::test]
+async fn a_read_with_a_live_holder_is_judged_and_the_judgement_decides() {
+    let held = ScriptedPort::new(vec![held_request()], vec![AbandonedAnswer::HolderLive]);
+
+    assert_eq!(
+        refusal_of(worker_check(&held).await),
+        ReleaseLineRefusal::Superseded {
+            own_line: line(OWN),
+            to: line(3),
+        }
+    );
+    assert_eq!(held.reads_made(), 1);
+    assert!(
+        held.judgements.lock().expect("the script lock").is_empty(),
+        "the held request is judged once"
+    );
+
+    let ended = ScriptedPort::new(vec![held_request()], vec![AbandonedAnswer::Withdrawn]);
+
+    assert_eq!(
+        worker_check(&ended).await.expect("the withdraw admits"),
+        LineAdmission::Current
+    );
+    assert_eq!(ended.reads_made(), 1);
+}
+
 /// A request withdrawn after the grace admits the worker after one read.
 #[tokio::test]
 async fn a_request_withdrawn_after_the_grace_admits_the_worker() {
@@ -615,6 +656,17 @@ fn the_read_under_the_install_lock_continues_refuses_or_names_a_change() {
     );
     assert_eq!(
         line_verdict_under_install_lock(abandoned_request(), own, LineRole::Other),
+        LockedLineVerdict::Continue
+    );
+    assert_eq!(
+        line_verdict_under_install_lock(held_request(), own, LineRole::Worker),
+        LockedLineVerdict::Refuse(ReleaseLineRefusal::Superseded {
+            own_line: own,
+            to: line(3),
+        })
+    );
+    assert_eq!(
+        line_verdict_under_install_lock(held_request(), own, LineRole::Other),
         LockedLineVerdict::Continue
     );
 }
