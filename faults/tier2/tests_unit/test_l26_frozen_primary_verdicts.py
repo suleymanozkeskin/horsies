@@ -579,7 +579,12 @@ def test_l26_manifest_markers_and_fault_plan_contract() -> None:
             assert item.tier is gv_mod.FaultTier.TIER2
             assert item.targets == ('faults/tier2/tests/test_l26_frozen_old_primary.py',)
             assert item.rows == ('L26',)
-            assert item.default_bounds_rows == ('L26',)
+            assert dict(item.row_judges) == {
+                'L26': gv_mod.RowJudgePolicy(
+                    gv_mod.DefaultBoundsOnly(frozenset({'profile_cannot_prove_held_ends_below_tolerance'})),
+                    gv_mod.AmberRefused(),
+                ),
+            }
     finally:
         sys.modules.pop(mod_name, None)
 

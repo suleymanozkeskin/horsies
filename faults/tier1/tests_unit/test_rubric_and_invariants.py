@@ -9780,7 +9780,9 @@ def test_manifest_fast_inconclusive_reasons_are_profile_limits_of_the_tier1_verd
     }
     declared: dict[str, set[str]] = {}
     for entry in _manifest_entries():
-        if 'fast_inconclusive_reasons' in entry and entry['id'] not in ('L24-regain', 'L24-owner-gone'):
+        # Tier 2 rows (docker-tier2) declare their reasons against their own verdicts and are
+        # checked in faults/tier2/tests_unit.
+        if 'fast_inconclusive_reasons' in entry and 'docker-tier2' not in entry.get('requires', []):
             declared.setdefault(entry['id'], set()).update(entry['fast_inconclusive_reasons'])
     assert declared == expected
 
