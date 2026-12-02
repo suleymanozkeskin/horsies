@@ -40,7 +40,8 @@ pub enum InstallOutcome {
     /// The catalog value of the core's `DatabaseOperationError`:
     /// `RELEASE_LINE_NOT_YET_ADVANCED`, `RELEASE_LINE_NEWER` or
     /// `RELEASE_LINE_SUPERSEDED` when the stored release line refused the
-    /// build, else `SCHEMA_INIT_FAILED`.
+    /// build, `RELEASE_LINE_MIGRATION_FAILED` when it records a failed
+    /// migration of the advance, else `SCHEMA_INIT_FAILED`.
     Failed { error: RawCatalogError },
 }
 
@@ -202,6 +203,19 @@ mod tests {
                     to_line: RELEASE_LINE,
                 },
                 "DatabaseReleaseLineSuperseded",
+            ),
+            (
+                DatabaseOperationError::ReleaseLineMigrationFailed {
+                    message: "migration failed".to_owned(),
+                    from_line: RELEASE_LINE,
+                    to_line: RELEASE_LINE,
+                    own_line: RELEASE_LINE,
+                    version: 1031,
+                    sqlstate: horsies_core::SqlStateCode::parse("23505").expect("a SQLSTATE"),
+                    failure: "duplicate key value".to_owned(),
+                    failed_at: chrono::DateTime::UNIX_EPOCH,
+                },
+                "DatabaseReleaseLineMigrationFailed",
             ),
             (
                 DatabaseOperationError::schema_init_failed(BrokerError::ConnectionFailed(

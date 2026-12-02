@@ -35,6 +35,7 @@ from horsies.core.models.task_send_types import (
     TaskSendPayload,
     TaskSendPayloadMismatch,
     TaskSendPayloadTooLarge,
+    TaskSendReleaseLineMigrationFailed,
     TaskSendReleaseLineNewer,
     TaskSendReleaseLineNotYetAdvanced,
     TaskSendReleaseLineSuperseded,
@@ -110,6 +111,18 @@ def _every_variant() -> list[TaskSendError]:
             message=message,
             stored='release line 2, settled',
             own_line=3,
+        ),
+        TaskSendReleaseLineMigrationFailed(
+            task_id=TASK_ID,
+            payload=payload,
+            message=message,
+            from_line=2,
+            to_line=3,
+            own_line=3,
+            version=1031,
+            sqlstate='23505',
+            failure='duplicate key value',
+            failed_at='2026-12-02 08:30:00 UTC',
         ),
     ]
 

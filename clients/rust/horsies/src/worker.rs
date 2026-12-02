@@ -606,7 +606,8 @@ isolated = { kind = "isolated_children", count = 2 }
     }
 
     /// A start refused by a newer or superseding line exits 82; a start
-    /// refused because the line is not advanced yet exits 1, as every other
+    /// refused because the line is not advanced yet, or because the line
+    /// records a failed migration of the advance, exits 1, as every other
     /// failed start.
     #[test]
     fn each_release_line_boot_cause_has_its_exit() {
@@ -614,6 +615,7 @@ isolated = { kind = "isolated_children", count = 2 }
             (WorkerBootCause::ReleaseLineNewer, 82),
             (WorkerBootCause::ReleaseLineSuperseded, 82),
             (WorkerBootCause::ReleaseLineNotYetAdvanced, 1),
+            (WorkerBootCause::ReleaseLineMigrationFailed, 1),
             (WorkerBootCause::SchemaRefused, 1),
         ] {
             let refused = outcome_of(WorkerRunEnd::BootFailed {

@@ -65,11 +65,14 @@ use crate::broker::migrations::{
     embedded_migrations, read_line_under_install_lock, schema_end_before_the_line, InstallLockPlan,
     SchemaEndBeforeTheLine,
 };
+use crate::broker::release_line::upgrade::database::read_failure_record;
+use crate::broker::release_line::upgrade::{MigrationFailure, MigrationFailureRecord};
 use crate::broker::release_line::{names_a_missing_object, LineStage, ReleaseLine};
 use crate::db::{
     CheckoutClass, CorePool, ParameterType, PooledConnection, Row, StatementFailure, Transaction,
     TypedStatement, WorkDeadline,
 };
+use crate::SqlStateCode;
 
 #[cfg(test)]
 mod tests;
@@ -264,6 +267,58 @@ pub enum ReleaseLineRefusal {
         own_line: ReleaseLine,
         to: ReleaseLine,
     },
+}
+
+/// A migration of the advance from `from` to `to`, which the stored line
+/// migrates, failed for good, and the stored line records the failure: the
+/// server refused migration `version` with SQLSTATE `sqlstate` and the text
+/// `failure` (at most 1024 characters), recorded at `failed_at` on the
+/// database clock. `own_line` is the line of the refused process. No line
+/// is admitted for writes, and no worker tries the advance again while the
+/// record stands. Nothing was written.
+///
+/// Not retryable: no automatic try ends it. The operator fixes the cause
+/// that the record names, then runs `horsies upgrade` with a build of
+/// release line `to`; the settle of that run clears the record, and the
+/// same call succeeds after it.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "release line {own_line} is not admitted: the advance from release line {from} to {to} \
+     stopped, because schema migration {version} was refused with SQLSTATE {sqlstate}: \
+     {failure} (recorded at {failed_at}); no worker tries the advance again; fix the cause, \
+     then run horsies upgrade with a build of release line {to}"
+)]
+pub struct ReleaseLineMigrationFailed {
+    pub from: ReleaseLine,
+    pub to: ReleaseLine,
+    pub own_line: ReleaseLine,
+    pub version: i64,
+    pub sqlstate: SqlStateCode,
+    pub failure: String,
+    pub failed_at: DateTime<Utc>,
+}
+
+impl ReleaseLineMigrationFailed {
+    /// The refusal of a process of line `own_line` by the advance from
+    /// `from` to `to`, whose failure `failure` the stored line recorded at
+    /// `failed_at`. Pure.
+    pub(crate) fn of_record(
+        from: ReleaseLine,
+        to: ReleaseLine,
+        own_line: ReleaseLine,
+        failed_at: DateTime<Utc>,
+        failure: &MigrationFailure,
+    ) -> Self {
+        Self {
+            from,
+            to,
+            own_line,
+            version: failure.version(),
+            sqlstate: failure.sqlstate(),
+            failure: failure.failure().to_owned(),
+            failed_at,
+        }
+    }
 }
 
 /// The decision of the check.
@@ -639,6 +694,11 @@ pub(crate) enum LineCheckError {
     /// The line refuses the process ([`ReleaseLineRefusal`]).
     #[error("{0}")]
     Refused(ReleaseLineRefusal),
+    /// The stored line migrates, and records a migration of the advance that
+    /// failed for good ([`ReleaseLineMigrationFailed`]): the refusal is not
+    /// retryable until an operator runs `horsies upgrade` again.
+    #[error("{0}")]
+    MigrationFailed(Box<ReleaseLineMigrationFailed>),
     /// The stored line changed while the check ran: each of the
     /// [`LINE_CHECK_READS`] reads found an abandoned request that its
     /// withdraw then did not find. Nothing was written. A later check reads
@@ -669,6 +729,7 @@ impl From<LineCheckError> for crate::broker::error::BrokerError {
     fn from(error: LineCheckError) -> Self {
         match error {
             LineCheckError::Refused(refusal) => Self::ReleaseLine(refusal),
+            LineCheckError::MigrationFailed(failed) => Self::ReleaseLineMigrationFailed(failed),
             LineCheckError::Changed => Self::ReleaseLineChanged,
             LineCheckError::InstallLock { waited } => {
                 Self::InstallLock(InstallLockFailure::WaitBoundReached { waited })
@@ -755,6 +816,13 @@ trait LineCheckPort {
     ///
     /// Errors: [`LineCheckError::Statement`], [`LineCheckError::RowDecode`].
     async fn withdraw_abandoned(&self, to: ReleaseLine) -> Result<AbandonedAnswer, LineCheckError>;
+
+    /// One read of the failure record of the stored line
+    /// (`horsies_release_line_records()`). A database with no such function
+    /// (before migration 1024) records no failure.
+    ///
+    /// Errors: [`LineReadError`].
+    async fn read_migration_failure(&self) -> Result<MigrationFailureRecord, LineReadError>;
 }
 
 /// The reads and the judgement on `pool`, and the install lock `lock` of the
@@ -779,6 +847,10 @@ impl LineCheckPort for PoolLineCheck<'_> {
 
     async fn withdraw_abandoned(&self, to: ReleaseLine) -> Result<AbandonedAnswer, LineCheckError> {
         withdraw_abandoned(self.pool, to, self.pool.caller_work_deadline()).await
+    }
+
+    async fn read_migration_failure(&self) -> Result<MigrationFailureRecord, LineReadError> {
+        read_failure_record(self.pool, self.pool.caller_work_deadline()).await
     }
 }
 
@@ -865,7 +937,9 @@ async fn deciding_reading<P: LineCheckPort>(
 ///
 /// - `Current` after a read: [`LineAdmission::Current`].
 /// - `FinishAdvance` after a read: [`LineAdmission::FinishAdvance`].
-/// - `Refuse` after a read: that refusal.
+/// - `Refuse` after a read: that refusal; a refusal as not yet advanced by
+///   an advance that migrates reads the failure record once
+///   ([`refused_with_record`]).
 /// - `JudgeAbandoned` and `JudgeHeld` (one judgement, which reads the
 ///   holder again under the row lock): `WITHDRAWN` is
 ///   [`LineAdmission::Current`]; `HOLDER_LIVE` (it cleared the abandonment
@@ -890,7 +964,7 @@ async fn run_line_check<P: LineCheckPort>(
             LineVerdict::FinishAdvance { from } => {
                 return Ok(LineAdmission::FinishAdvance { from });
             }
-            LineVerdict::Refuse(refusal) => return Err(LineCheckError::Refused(refusal)),
+            LineVerdict::Refuse(refusal) => return Err(refused_with_record(port, refusal).await),
             LineVerdict::JudgeAbandoned { to } | LineVerdict::JudgeHeld { to } => to,
         };
         let superseded =
@@ -922,6 +996,93 @@ async fn run_line_check<P: LineCheckPort>(
         }
     }
     Err(LineCheckError::Changed)
+}
+
+/// The error of a check that the line refused with `refusal`, over `port`.
+///
+/// - A refusal as not yet advanced whose stored line migrates (`MIGRATING`
+///   from `from` to `to`) reads the failure record of the line once: a
+///   recorded failure is [`LineCheckError::MigrationFailed`]; no record
+///   keeps the refusal.
+/// - Every other refusal: [`LineCheckError::Refused`], with no read.
+///
+/// A record read that fails keeps the refusal, and is logged: the refusal
+/// as not yet advanced is true either way. Reads only.
+async fn refused_with_record<P: LineCheckPort>(
+    port: &P,
+    refusal: ReleaseLineRefusal,
+) -> LineCheckError {
+    match migrating_advance_of(&refusal) {
+        Some(advance) => {
+            let read = port.read_migration_failure().await;
+            refusal_after_record_read(refusal, advance, read)
+        }
+        None => LineCheckError::Refused(refusal),
+    }
+}
+
+/// [`refused_with_record`] for a refusal that a process met outside the
+/// check at the first operation (the install under the install lock, the
+/// take of the liveness lock, the finish of an abandoned advance), with the
+/// record read on `pool` before a new caller work deadline. Reads only.
+pub(crate) async fn refused_with_record_on_pool(
+    pool: &CorePool,
+    refusal: ReleaseLineRefusal,
+) -> LineCheckError {
+    match migrating_advance_of(&refusal) {
+        Some(advance) => {
+            let read = read_failure_record(pool, pool.caller_work_deadline()).await;
+            refusal_after_record_read(refusal, advance, read)
+        }
+        None => LineCheckError::Refused(refusal),
+    }
+}
+
+/// The advance that a refusal as not yet advanced names: `from`, `to` and
+/// the line `own` of the refused process, when the stored line migrates and
+/// `from` is below `own`. A process of `from` is superseded and a process
+/// below it is refused as newer, so neither reads a record. Pure.
+fn migrating_advance_of(
+    refusal: &ReleaseLineRefusal,
+) -> Option<(ReleaseLine, ReleaseLine, ReleaseLine)> {
+    match refusal {
+        ReleaseLineRefusal::NotYetAdvanced {
+            stored: StoredLine::Stage(LineStage::Migrating { from, to }),
+            own_line,
+        } if from < own_line => Some((*from, *to, *own_line)),
+        ReleaseLineRefusal::NotYetAdvanced { .. }
+        | ReleaseLineRefusal::Newer { .. }
+        | ReleaseLineRefusal::Superseded { .. } => None,
+    }
+}
+
+/// The error of `refusal` after the read `read` of the failure record of the
+/// advance `advance` (`from`, `to`, `own`): a recorded failure is
+/// [`LineCheckError::MigrationFailed`]; no record, or a read that failed
+/// (logged), keeps the refusal. Pure but for the log.
+fn refusal_after_record_read(
+    refusal: ReleaseLineRefusal,
+    (from, to, own): (ReleaseLine, ReleaseLine, ReleaseLine),
+    read: Result<MigrationFailureRecord, LineReadError>,
+) -> LineCheckError {
+    match read {
+        Ok(MigrationFailureRecord::NotRecorded) => LineCheckError::Refused(refusal),
+        Ok(MigrationFailureRecord::Recorded { failed_at, failure }) => {
+            LineCheckError::MigrationFailed(Box::new(ReleaseLineMigrationFailed::of_record(
+                from, to, own, failed_at, &failure,
+            )))
+        }
+        Err(read) => {
+            tracing::warn!(
+                from_line = %from,
+                target_line = %to,
+                %read,
+                "the advance from release line {from} to {to} migrates, and the read of its \
+                 failure record failed: {read}; the refusal stays as not yet advanced",
+            );
+            LineCheckError::Refused(refusal)
+        }
+    }
 }
 
 /// Log a request of line `own` to `to` that has had no holder since

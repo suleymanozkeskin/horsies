@@ -68,6 +68,13 @@ class TaskSendErrorCode(StrEnum):
     the send can succeed after the advance settles.
     """
 
+    RELEASE_LINE_MIGRATION_FAILED = 'RELEASE_LINE_MIGRATION_FAILED'
+    """The stored release line migrates, and records a migration of the
+    advance that failed for good; nothing was written. Non-retryable
+    until an operator fixes the cause and runs `horsies upgrade` again.
+    The resend methods refuse it.
+    """
+
 
 class SeatRelayCode(StrEnum):
     """The failure code of a call that the seat relay of a seat isolate did not

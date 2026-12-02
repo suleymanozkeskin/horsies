@@ -53,7 +53,8 @@ pub use horsies_core::RetentionDays;
 /// `ReleaseLineNotYetAdvanced` (after the advance settles). It refuses
 /// `IdempotencyKeyConflict`: a repeat of the same send does not complete it;
 /// `ReleaseLineNewer` and `ReleaseLineSuperseded`: the database moved past
-/// this build's line.
+/// this build's line; and `ReleaseLineMigrationFailed`: a migration of the
+/// advance failed for good, until an operator runs `upgrade` again.
 pub use horsies_core::{
     BrokerRefusalCause, EnqueueFailureCause, TaskSendError, TaskSendErrorCode, TaskSendPayload,
 };

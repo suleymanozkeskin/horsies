@@ -368,3 +368,138 @@ find = '''            held: int | ExpositionRefused = 0'''
 replace = '''            held: int | ExpositionRefused = ExpositionRefused(cause='no sample')'''
 command = '''uv run pytest -c clients/python/pyproject.toml --rootdir . faults/tier2/tests_unit/test_held_ends.py -k "declared_gauge_without_sample_reads_zero" -q'''
 expect = "fail"
+
+[[check]]
+id = "migration-failed-check-reads-the-failure-record"
+file = "core/src/broker/release_line/boot.rs"
+find = '''LineVerdict::Refuse(refusal) => return Err(refused_with_record(port, refusal).await),'''
+replace = '''LineVerdict::Refuse(refusal) => return Err(LineCheckError::Refused(refusal)),'''
+command = '''cargo test -p horsies-core --lib -- broker::release_line::boot::tests::a_migrating_line_with_a_recorded_failure_refuses_with_the_failure --exact'''
+expect = "fail"
+
+[[check]]
+id = "migration-failed-fence-reads-the-failure-record"
+file = "core/src/broker/release_line.rs"
+find = '''with_failure_record(pool, stage, failure, deadline).await'''
+replace = '''WriteFailure::LineNotYetAdvanced { stored: StoredLine::Stage(stage), cause: failure }'''
+command = '''cargo test -p horsies-core --lib -- broker::release_line::tests::a_send_while_a_recorded_migration_failure_stops_the_advance_names_the_failure --exact'''
+expect = "fail"
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_d4ref_" }
+
+[[check]]
+id = "migration-failed-finish-names-the-record"
+file = "core/src/broker/release_line/upgrade/database.rs"
+find = '''            Err(BrokerError::ReleaseLineMigrationFailed(Box::new(
+                ReleaseLineMigrationFailed::of_record(from, own, own, failed_at, &failure),
+            )))'''
+replace = '''            Err(not_yet())'''
+command = '''cargo test -p horsies-core --lib -- broker::release_line::boot::tests::a_recorded_refused_migration_refuses_the_worker_and_writes_nothing --exact'''
+expect = "fail"
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_d4ref_" }
+
+[[check]]
+id = "migration-failed-is-its-own-boot-cause"
+file = "core/src/worker/run_end.rs"
+find = '''        WorkerError::Broker(BrokerError::ReleaseLineMigrationFailed(_)) => {
+            WorkerBootCause::ReleaseLineMigrationFailed
+        }'''
+replace = '''        WorkerError::Broker(BrokerError::ReleaseLineMigrationFailed(_)) => {
+            WorkerBootCause::DatabaseRefused
+        }'''
+command = '''cargo test -p horsies-core --lib -- worker::run_end::tests::a_recorded_migration_failure_at_the_start_is_its_own_boot_cause --exact'''
+expect = "fail"
+
+[[check]]
+id = "claim-lost-isolated-grace-kill-reason"
+file = "core/src/worker/executor/slots/isolated.rs"
+find = '''(Self::GraceEnd(_), StopCause::ClaimLost(_)) => ReplaceReason::ClaimLost,'''
+replace = '''(Self::GraceEnd(_), StopCause::ClaimLost(_)) => ReplaceReason::KilledByParent,'''
+command = '''cargo test -p horsies-core --lib -- worker::executor::slots::isolated::answer_tests::a_kill_at_the_grace_of_a_lost_claim_is_replaced_for_the_lost_claim --exact'''
+expect = "fail"
+
+[[check]]
+id = "claim-lost-shared-close-reason"
+file = "core/src/worker/executor/slots/shared_slot.rs"
+find = '''CloseReason::ClaimLost { .. } => ChildLeave::For(ReplaceReason::ClaimLost),'''
+replace = '''CloseReason::ClaimLost { .. } => ChildLeave::For(ReplaceReason::AtDeadline),'''
+command = '''cargo test -p horsies-core --lib -- worker::executor::slots::shared_slot::replace_reason_tests::each_close_reason_but_the_pool_stop_is_a_replacement --exact'''
+expect = "fail"
+
+[[check]]
+id = "claim-lost-body-end-of-the-signal"
+file = "core/src/worker/executor/child_host/body_scope.rs"
+find = '''CancelCause::ClaimLost => BodyOutcome::ClaimLost'''
+replace = '''CancelCause::ClaimLost => BodyOutcome::Cancelled'''
+command = '''cargo test -p horsies-core --lib -- worker::executor::child_host::body_scope::tests::the_end_of_a_stopped_body_is_the_first_cause_of_its_signal --exact'''
+expect = "fail"
+
+[[check]]
+id = "claim-lost-python-span-end"
+file = "clients/python/horsies/core/telemetry/attempt_span.py"
+find = '''        case CancelCause.CLAIM_LOST:
+            return RUN_CLAIM_LOST'''
+replace = '''        case CancelCause.CLAIM_LOST:
+            return RUN_CANCELLED_BY_OPERATOR'''
+command = '''cd clients/python && uv run pytest tests/unit/test_attempt_span.py::TestTheOrderAtTheEndOfTheSteps::test_a_lost_claim_that_came_first_ends_the_span_with_the_lost_claim -q'''
+expect = "fail"
+
+[[check]]
+id = "claim-lost-typescript-span-end"
+file = "clients/typescript/horsies/src/telemetry/attempt-span.ts"
+find = '''const CLAIM_LOST_ERROR_TYPE: StopReason = "CLAIM_LOST";'''
+replace = '''const CLAIM_LOST_ERROR_TYPE: StopReason = "OWNERSHIP_UNCONFIRMED";'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/telemetry/attempt/attempt-span.test.ts -t "SHARED_ASYNC: a lost claim ends the span with CLAIM_LOST"'''
+expect = "fail"
+
+[[check]]
+id = "migration-failed-fence-guards-the-line-of-the-advance"
+file = "core/src/broker/release_line.rs"
+find = '''        LineStage::Migrating { from, to } if from < RELEASE_LINE => (from, to),'''
+replace = '''        LineStage::Migrating { from, to } if true => (from, to),'''
+command = '''cargo test -p horsies-core --lib -- broker::release_line::tests::a_send_refused_while_an_advance_away_from_this_line_migrates_reads_no_record --exact'''
+expect = "fail"
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_d4ref_" }
+
+[[check]]
+id = "migration-failed-pool-read-guards-the-line-of-the-advance"
+file = "core/src/broker/release_line/boot.rs"
+find = '''        } if from < own_line => Some((*from, *to, *own_line)),'''
+replace = '''        } if true => Some((*from, *to, *own_line)),'''
+command = '''cargo test -p horsies-core --lib -- broker::release_line::tests::a_refusal_of_an_advance_from_this_line_reads_no_record --exact'''
+expect = "fail"
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_d4ref_" }
+
+[[check]]
+id = "migration-failed-install-under-lock-reads-the-record"
+file = "core/src/broker/postgres.rs"
+find = '''                Err(refused_with_record_on_pool(pool, refusal).await.into())'''
+replace = '''                Err(BrokerError::ReleaseLine(refusal))'''
+command = '''cargo test -p horsies-core --lib -- broker::release_line::tests::an_install_refused_under_the_install_lock_names_a_recorded_failure --exact'''
+expect = "fail"
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_d4ref_" }
+
+[[check]]
+id = "migration-failed-small-pool-finish-reads-the-record"
+file = "core/src/broker/release_line/upgrade/database.rs"
+find = '''        return Err(refused_with_record_on_pool(pool, refusal).await.into());'''
+replace = '''        return Err(not_yet());'''
+command = '''cargo test -p horsies-core --lib -- broker::release_line::upgrade::tests::a_worker_with_a_small_session_pool_names_a_recorded_failure_of_the_advance --exact'''
+expect = "fail"
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_d4ref_" }
+
+[[check]]
+id = "migration-failed-liveness-take-reads-the-record"
+file = "core/src/worker/worker.rs"
+find = '''            match broker.refused_with_record(line_refusal).await {'''
+replace = '''            match LineCheckError::Refused(line_refusal) {'''
+command = '''cargo test -p horsies-core --lib -- worker::worker::liveness_refusal_tests::a_refused_take_names_a_recorded_failure_of_the_advance --exact'''
+expect = "fail"
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_d4ref_" }
+
+[[check]]
+id = "claim-lost-event-contract-version"
+file = "core/src/events/mod.rs"
+find = '''pub const EVENT_CONTRACT_VERSION: u32 = 15;'''
+replace = '''pub const EVENT_CONTRACT_VERSION: u32 = 14;'''
+command = '''cargo test -p horsies-core --lib -- events::tests::the_contract_is_the_snapshot_of_its_version --exact'''
+expect = "fail"
