@@ -119,6 +119,12 @@
 //!   that a child of the worker runs or may still run (`p_live_task_ids`),
 //!   whose rows `horsies_claim_plan` and `horsies_claim_candidates` neither
 //!   plan nor take.
+//!   Version 1027 (`1027_commit_waits_for_replication.sql`) makes each answer
+//!   that reports an earlier commit and writes no row commit with a wait for
+//!   synchronous replication: `horsies_commit_waits_for_replication` (new)
+//!   writes one WAL record, and the miss classifier, the admin cancel, the
+//!   node apply, the send, the task row insert, the two command reads, the
+//!   first line settle, the pause and the resume call it in those answers.
 //!
 //! The released text of a migration never changes: a database that applied
 //! another text of it is refused ([`SchemaRefusal::MigrationEdited`]), so a
@@ -384,13 +390,17 @@ pub(crate) const ADVANCE_SELF_HEALING_VALIDATE_MIGRATION_VERSION: i64 = 1025;
 /// taken on the claiming worker and its live tasks
 /// (`core/migrations/1026_claim_local_taken.sql`).
 pub(crate) const CLAIM_LOCAL_TAKEN_MIGRATION_VERSION: i64 = 1026;
+/// Version of the migration that makes each answer that reports an earlier
+/// commit wait for synchronous replication at its own commit
+/// (`core/migrations/1027_commit_waits_for_replication.sql`).
+pub(crate) const COMMIT_WAITS_FOR_REPLICATION_MIGRATION_VERSION: i64 = 1027;
 
 /// The files of `core/migrations/`, one per migration after the baseline,
 /// in apply order: the version of the migration, the file name and the text.
 /// The core includes them by relative path and keeps no copy. A file added to
 /// the folder without a line here fails
 /// `later_migration_list_is_the_whole_folder`.
-pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 26] = [
+pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 27] = [
     (
         LIFECYCLE_RECORD_MIGRATION_VERSION,
         "1001_lifecycle_record.sql",
@@ -520,6 +530,11 @@ pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 26] = [
         CLAIM_LOCAL_TAKEN_MIGRATION_VERSION,
         "1026_claim_local_taken.sql",
         include_str!("../../migrations/1026_claim_local_taken.sql"),
+    ),
+    (
+        COMMIT_WAITS_FOR_REPLICATION_MIGRATION_VERSION,
+        "1027_commit_waits_for_replication.sql",
+        include_str!("../../migrations/1027_commit_waits_for_replication.sql"),
     ),
 ];
 
@@ -728,7 +743,7 @@ struct MigrationSource {
 /// The embedded chain, in apply order: the baseline, then the migrations of
 /// [`LATER_MIGRATION_FILES`]. The Python client installs through the core,
 /// so both clients apply the same chain.
-const MIGRATION_SOURCES: [MigrationSource; 27] = [
+const MIGRATION_SOURCES: [MigrationSource; 28] = [
     // The baseline creates horsies_client_family with the CHECK
     // horsies_client_family_family_known: family IN ('PYTHON', 'RUST')
     // (baseline `0001_tables.sql`). Online: it runs on an empty database
@@ -1187,6 +1202,23 @@ const MIGRATION_SOURCES: [MigrationSource; 27] = [
         exact_indexes: &[],
         retired_indexes: &[],
     },
+    // The migration changes no table, builds no index, publishes no reader
+    // and writes no row. It creates horsies_commit_waits_for_replication and
+    // replaces ten functions in place (CREATE OR REPLACE, same arguments and
+    // result). Online: a function replacement locks only catalog rows.
+    MigrationSource {
+        version: LATER_MIGRATION_FILES[26].0,
+        description: "commit waits for replication",
+        script: SqlScript::new(
+            "migration_1027_commit_waits_for_replication",
+            LATER_MIGRATION_FILES[26].2,
+        ),
+        admitted_families: &[],
+        readers: ReaderPublication::NotPublished,
+        locking: MigrationLocking::Online,
+        exact_indexes: &[],
+        retired_indexes: &[],
+    },
 ];
 
 /// The most rows that one state read returns: `horsies_` table names, and
@@ -1503,6 +1535,18 @@ impl InstallLockPlan {
 }
 
 // ---- Statements ----
+
+/// The confirmation of a ready install: `horsies_commit_waits_for_replication`
+/// (migration 1027) writes one WAL record and no row, so the commit of this
+/// statement waits for synchronous replication. WAL is one sequence: a reply
+/// with no replication-wait warning means that every earlier commit of the
+/// schema is on the synchronous standbys, also the commits of another
+/// process and the family row that `ON CONFLICT DO NOTHING` found.
+static CONFIRM_READY_INSTALL: TypedStatement = TypedStatement::new(
+    "confirm_ready_install",
+    "SELECT horsies_commit_waits_for_replication()",
+    &[],
+);
 
 /// The catalog facts of the current schema (Python `_CATALOG_SQL`): which
 /// bookkeeping tables exist, and the names of the `horsies_` tables, at most
@@ -3307,7 +3351,7 @@ async fn install_once(
 ) -> Result<(), RunFailure> {
     let state = read_state_unlocked(pool, chain, log).await?;
     match decide(&state, own) {
-        InstallAction::Ready => return Ok(()),
+        InstallAction::Ready => return Ok(confirm_ready_unlocked(pool, log).await?),
         InstallAction::Refuse(refusal) => return Err(SchemaInstallError::from(refusal).into()),
         InstallAction::ApplyFrom(_) | InstallAction::CompleteInstall => {}
     }
@@ -3346,6 +3390,42 @@ async fn read_state_unlocked(
     let deadline = pool.caller_work_deadline();
     let mut connection = checkout(pool, &READ_SCHEMA_CATALOG, deadline).await?;
     read_state(&mut connection, chain, log, deadline).await
+}
+
+/// Confirms a ready install ([`confirm_ready`]) on a connection that is
+/// returned to the pool after the statement.
+async fn confirm_ready_unlocked(
+    pool: &CorePool,
+    log: StatementLog,
+) -> Result<(), SchemaInstallError> {
+    let deadline = pool.caller_work_deadline();
+    let mut connection = checkout(pool, &CONFIRM_READY_INSTALL, deadline).await?;
+    confirm_ready(&mut connection, log, deadline).await
+}
+
+/// Confirms a ready install with [`CONFIRM_READY_INSTALL`] in autocommit on
+/// `connection`, within `deadline`. An install answers ready only after this
+/// commit: a ready answer read from commits that are on the primary only (a
+/// cancel request ended their wait for replication) is not durable until a
+/// commit of its own waits for the standbys.
+///
+/// Errors: [`SchemaInstallError::Statement`] with the failure of the
+/// statement. A reply after the server cancelled the wait for synchronous
+/// replication is `OutcomeUnknown`: the install is not confirmed, and the
+/// caller sends it again.
+async fn confirm_ready(
+    connection: &mut PooledConnection,
+    log: StatementLog,
+    deadline: WorkDeadline,
+) -> Result<(), SchemaInstallError> {
+    let _rows = query_on(
+        connection,
+        log,
+        &CONFIRM_READY_INSTALL.bind().finish(),
+        deadline,
+    )
+    .await?;
+    Ok(())
 }
 
 /// Checks out a session-work connection whose first statement is `first`,
@@ -3388,7 +3468,9 @@ async fn install_under_lock(
     let mut state = read_state(connection, chain, log, lock.step_deadline()).await?;
     for _action in 0..LOCKED_ACTION_BOUND {
         match decide(&state, own) {
-            InstallAction::Ready => return Ok(()),
+            InstallAction::Ready => {
+                return Ok(confirm_ready(connection, log, lock.step_deadline()).await?);
+            }
             InstallAction::Refuse(refusal) => return Err(SchemaInstallError::from(refusal).into()),
             InstallAction::ApplyFrom(first) => {
                 apply_chain(connection, lock, chain, first, own, settle, log).await?;
@@ -3403,7 +3485,7 @@ async fn install_under_lock(
         state = read_state(connection, chain, log, lock.step_deadline()).await?;
     }
     match decide(&state, own) {
-        InstallAction::Ready => Ok(()),
+        InstallAction::Ready => Ok(confirm_ready(connection, log, lock.step_deadline()).await?),
         InstallAction::Refuse(refusal) => Err(SchemaInstallError::from(refusal).into()),
         action @ (InstallAction::ApplyFrom(_) | InstallAction::CompleteInstall) => panic!(
             "the schema install still decides {action:?} for {state:?} after \

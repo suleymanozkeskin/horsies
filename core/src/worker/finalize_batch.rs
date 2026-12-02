@@ -182,7 +182,12 @@ pub enum BatchWriteError {
     },
     /// The statement was sent and its reply was lost: each row may have
     /// committed or not. A replay of a row finds it `AlreadyApplied` when it
-    /// committed.
+    /// committed. A success reply after the server cancelled the wait for
+    /// synchronous replication is this error too: the rows committed on the
+    /// primary and may not be on a standby. The commit of every replay answer
+    /// waits for synchronous replication (an `AlreadyApplied` row writes one
+    /// WAL record), so a replay answer with no such warning confirms the
+    /// earlier commit on the standbys.
     #[error("the plain-success batch has an unknown outcome: {detail}")]
     CommitUnknown { detail: String, cause: FailureCause },
     /// The statement returned rows that break its contract: a row that does

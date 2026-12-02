@@ -65,7 +65,10 @@ const OUTCOME_COLUMNS: [&str; 10] = [
 ///
 /// Outcomes: `Ok` with one outcome per row in input order. `Applied` rows
 /// committed with the statement; a refused row (`AlreadyApplied`,
-/// `LostClaim`, `SourceStateConflict`, `TaskAbsent`) wrote nothing.
+/// `LostClaim`, `SourceStateConflict`, `TaskAbsent`) wrote no row. Each
+/// answer writes WAL (the row, its row lock, or one WAL record of
+/// `horsies_commit_waits_for_replication`), so the commit of the statement
+/// waits for synchronous replication whatever the rows answer.
 ///
 /// Errors: [`BatchWriteError::NotSent`] and [`BatchWriteError::Refused`]
 /// (no row changed), [`BatchWriteError::CommitUnknown`] (the reply was

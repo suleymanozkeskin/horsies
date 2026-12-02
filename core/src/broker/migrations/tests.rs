@@ -44,8 +44,28 @@ impl MigrationTestDatabase {
         own: ClientFamily,
         lock: InstallLockPlan,
     ) -> Result<(), SchemaInstallError> {
-        self.install_with(own, lock, InstallLineRule::FirstOperation(LineRole::Other))
-            .await
+        self.install_with(
+            own,
+            lock,
+            InstallLineRule::FirstOperation(LineRole::Other),
+            StatementLog::Off,
+        )
+        .await
+    }
+
+    /// [`Self::install`] with every statement logged ([`StatementLog::Info`]).
+    async fn install_logged(
+        &self,
+        own: ClientFamily,
+        lock: InstallLockPlan,
+    ) -> Result<(), SchemaInstallError> {
+        self.install_with(
+            own,
+            lock,
+            InstallLineRule::FirstOperation(LineRole::Other),
+            StatementLog::Info,
+        )
+        .await
     }
 
     /// Runs the install of `horsies upgrade` for `own` with the fleet lock:
@@ -55,30 +75,26 @@ impl MigrationTestDatabase {
         own: ClientFamily,
         lock: InstallLockPlan,
     ) -> Result<(), SchemaInstallError> {
-        self.install_with(own, lock, InstallLineRule::Upgrade).await
+        self.install_with(own, lock, InstallLineRule::Upgrade, StatementLog::Off)
+            .await
     }
 
-    /// Runs the install for `own` with `lock` and `rule` through a new core
-    /// handle, and closes the handle.
+    /// Runs the install for `own` with `lock`, `rule` and `log` through a new
+    /// core handle, and closes the handle.
     async fn install_with(
         &self,
         own: ClientFamily,
         lock: InstallLockPlan,
         rule: InstallLineRule,
+        log: StatementLog,
     ) -> Result<(), SchemaInstallError> {
         let handle = core_handle(self.database.url());
         let open = handle
             .pools()
             .expect("the statement layer accepts the test URL");
-        let installed = install_schema_on(
-            open.pools().session_work(),
-            own,
-            rule,
-            lock,
-            StatementLog::Off,
-        )
-        .await
-        .map(|_ran: InstallRan| ());
+        let installed = install_schema_on(open.pools().session_work(), own, rule, lock, log)
+            .await
+            .map(|_ran: InstallRan| ());
         drop(open);
         let _closed = handle.close().await;
         installed
@@ -5471,21 +5487,20 @@ fn the_advance_self_healing_validate_is_the_twenty_sixth_migration() {
     );
 }
 
-/// Migration 1026 is the newest link of the chain: it publishes no reader,
-/// declares no index step, admits no client family, locks no table
+/// Migration 1026 is the twenty-seventh link of the chain: it publishes no
+/// reader, declares no index step, admits no client family, locks no table
 /// (`Online`), and its checksum is SHA-384 of its file. Its text names no
 /// schema, holds no transaction control, alters no table, builds no index
 /// and writes no row at the top level: it drops the three claim functions
 /// of migration 1020 and creates them again with the local taken count and
-/// the live task ids. The file list of the harnesses ends with this file.
+/// the live task ids. Migration 1027 follows it.
 #[test]
-fn the_claim_local_taken_is_the_newest_migration() {
+fn the_claim_local_taken_is_the_twenty_seventh_migration() {
     let chain = embedded_migrations();
-    let (version, name, text) = *LATER_MIGRATION_FILES
-        .last()
-        .expect("the chain has migrations after the baseline");
-    let migration = chain.last().expect("the chain is not empty");
-    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
+    let (version, name, text) = LATER_MIGRATION_FILES[25];
+    let position = advance_self_healing_position() + 2;
+    let migration = &chain[position];
+    assert_eq!(position, 26);
     assert_eq!(version, CLAIM_LOCAL_TAKEN_MIGRATION_VERSION);
     assert_eq!(migration.version, 1026);
     assert_eq!(migration.description, "claim local taken");
@@ -5496,10 +5511,7 @@ fn the_claim_local_taken_is_the_newest_migration() {
         ClientFamily::Rust,
         ClientFamily::TypeScript,
     ] {
-        assert_eq!(
-            family_row_at(chain, chain.len() - 1, own),
-            FamilyRow::NotWritten
-        );
+        assert_eq!(family_row_at(chain, position, own), FamilyRow::NotWritten);
     }
     assert_eq!(migration.readers, ReaderPublication::NotPublished);
     assert!(migration.exact_indexes.is_empty());
@@ -5508,10 +5520,6 @@ fn the_claim_local_taken_is_the_newest_migration() {
     assert_eq!(
         migration.checksum.as_slice(),
         Sha384::digest(text.as_bytes()).as_slice()
-    );
-    assert_eq!(
-        expected_schema_version(),
-        CLAIM_LOCAL_TAKEN_MIGRATION_VERSION
     );
     assert!(
         !text.contains("public."),
@@ -5573,6 +5581,116 @@ fn the_claim_local_taken_is_the_newest_migration() {
             "horsies_claim_plan",
             "horsies_claim_candidates",
             "horsies_claim",
+        ]
+    );
+    let files = migration_sql_file_texts();
+    assert_eq!(
+        files[BASELINE_SQL_FILE_TEXTS.len() + 25],
+        (version, name, text)
+    );
+}
+
+/// The function names of the top-level lines of `text` that start with
+/// `prefix`, in file order.
+fn function_names<'t>(text: &'t str, prefix: &str) -> Vec<&'t str> {
+    top_level_lines(text)
+        .into_iter()
+        .filter_map(|line| line.strip_prefix(prefix))
+        .map(|rest| {
+            rest.split('(')
+                .next()
+                .expect("a function name before its argument list")
+        })
+        .collect()
+}
+
+/// Migration 1027 is the newest link of the chain: it publishes no reader,
+/// declares no index step, admits no client family, locks no table
+/// (`Online`), and its checksum is SHA-384 of its file. Its text names no
+/// schema, holds no transaction control, drops and alters nothing, builds
+/// no index and writes no row at the top level: it creates
+/// `horsies_commit_waits_for_replication` and replaces ten functions in
+/// place, each with its argument list and result. The file list of the
+/// harnesses ends with this file.
+#[test]
+fn the_commit_waits_for_replication_is_the_newest_migration() {
+    let chain = embedded_migrations();
+    let (version, name, text) = *LATER_MIGRATION_FILES
+        .last()
+        .expect("the chain has migrations after the baseline");
+    let migration = chain.last().expect("the chain is not empty");
+    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
+    assert_eq!(chain.len() - 1, advance_self_healing_position() + 3);
+    assert_eq!(version, COMMIT_WAITS_FOR_REPLICATION_MIGRATION_VERSION);
+    assert_eq!(migration.version, 1027);
+    assert_eq!(migration.description, "commit waits for replication");
+    assert_eq!(migration.locking, MigrationLocking::Online);
+    assert!(migration.admitted_families.is_empty());
+    for own in [
+        ClientFamily::Python,
+        ClientFamily::Rust,
+        ClientFamily::TypeScript,
+    ] {
+        assert_eq!(
+            family_row_at(chain, chain.len() - 1, own),
+            FamilyRow::NotWritten
+        );
+    }
+    assert_eq!(migration.readers, ReaderPublication::NotPublished);
+    assert!(migration.exact_indexes.is_empty());
+    assert!(migration.retired_indexes.is_empty());
+    assert_eq!(migration.script.sql(), text);
+    assert_eq!(
+        migration.checksum.as_slice(),
+        Sha384::digest(text.as_bytes()).as_slice()
+    );
+    assert_eq!(
+        expected_schema_version(),
+        COMMIT_WAITS_FOR_REPLICATION_MIGRATION_VERSION
+    );
+    assert!(
+        !text.contains("public."),
+        "the migration names the public schema"
+    );
+    for statement in top_level_lines(text) {
+        let upper = statement.to_uppercase();
+        assert!(
+            !["BEGIN;", "COMMIT;", "ROLLBACK;", "START TRANSACTION;"].contains(&upper.as_str()),
+            "the migration holds transaction control: {statement}"
+        );
+        for refused in [
+            "CREATE INDEX",
+            "CREATE UNIQUE INDEX",
+            "CREATE TABLE",
+            "DROP ",
+            "ALTER ",
+            "INSERT ",
+            "UPDATE ",
+            "DELETE ",
+        ] {
+            assert!(
+                !upper.starts_with(refused),
+                "the migration does more than create and replace functions: {statement}"
+            );
+        }
+    }
+    assert_eq!(
+        function_names(text, "CREATE FUNCTION "),
+        ["horsies_commit_waits_for_replication"]
+    );
+    assert_eq!(
+        function_names(text, "CREATE OR REPLACE FUNCTION "),
+        [
+            "horsies_terminalization_miss",
+            "horsies_cancel_task",
+            "horsies_workflow_node_apply",
+            "horsies_enqueue_task",
+            "horsies_insert_task_rows",
+            "horsies_command_result",
+            "horsies_rerun_command_result",
+            "horsies_settle_first_line",
+            "horsies_workflow_pause",
+            "horsies_workflow_resume",
         ]
     );
     let files = migration_sql_file_texts();
@@ -7746,6 +7864,7 @@ fn each_migration_declares_how_it_locks() {
             (1024, online),
             (1025, online),
             (1026, online),
+            (1027, online),
         ]
     );
     assert_eq!(
@@ -9124,5 +9243,94 @@ async fn the_upgrade_install_into_a_schema_before_the_line_refuses_a_live_older_
         chain_rows(release_line_position())
     );
     drop(worker);
+    database.drop().await;
+}
+
+/// The names of the statements that `capture` saw logged
+/// ([`StatementLog::Info`], target `horsies.sql`), in order.
+fn logged_statements(capture: &crate::test_support::LogCapture) -> Vec<String> {
+    capture
+        .events()
+        .into_iter()
+        .filter(|event| event.target == "horsies.sql")
+        .filter_map(|event| event.field("statement").map(str::to_owned))
+        .collect()
+}
+
+/// The confirmation of a ready install takes a transaction id and writes
+/// WAL, so its commit waits for synchronous replication and covers every
+/// earlier commit of the schema.
+#[tokio::test]
+async fn the_ready_install_confirmation_commits_with_a_wait() {
+    let database = MigrationTestDatabase::create_installed().await;
+    let writes = crate::test_support::commit_waits::call_writes(
+        database.client(),
+        CONFIRM_READY_INSTALL.name(),
+        CONFIRM_READY_INSTALL.sql(),
+        &[],
+    )
+    .await;
+    assert_eq!(writes.rows.len(), 1);
+    assert!(
+        writes.commit_waits(),
+        "transaction id taken: {}, WAL records: {}",
+        writes.transaction_id_taken,
+        writes.wal_records,
+    );
+    database.drop().await;
+}
+
+/// An install that finds the schema ready with no lock (the family row
+/// recorded, every reader published) answers ready only after its
+/// confirmation: the read of the state, then the confirmation, and nothing
+/// after it.
+#[tokio::test]
+async fn a_ready_install_ends_with_its_confirmation() {
+    let database = MigrationTestDatabase::create_installed().await;
+    let capture = crate::test_support::LogCapture::new();
+    let guard = capture.set_default();
+    let installed = database
+        .install_logged(ClientFamily::Rust, test_lock())
+        .await;
+    drop(guard);
+    installed.expect("the install of a ready schema");
+    let statements = logged_statements(&capture);
+    assert_eq!(
+        statements.last().map(String::as_str),
+        Some(CONFIRM_READY_INSTALL.name()),
+        "{statements:?}"
+    );
+    assert_eq!(
+        statements
+            .iter()
+            .filter(|name| name.as_str() == CONFIRM_READY_INSTALL.name())
+            .count(),
+        1,
+        "{statements:?}"
+    );
+    database.drop().await;
+}
+
+/// The install of an empty database applies the chain under the install
+/// lock and answers ready after one confirmation.
+#[tokio::test]
+async fn a_first_install_confirms_the_ready_schema_once() {
+    let database = MigrationTestDatabase::create().await;
+    let capture = crate::test_support::LogCapture::new();
+    let guard = capture.set_default();
+    let installed = database
+        .install_logged(ClientFamily::Rust, test_lock())
+        .await;
+    drop(guard);
+    installed.expect("the first install");
+    let statements = logged_statements(&capture);
+    assert_eq!(
+        statements
+            .iter()
+            .filter(|name| name.as_str() == CONFIRM_READY_INSTALL.name())
+            .count(),
+        1,
+        "{statements:?}"
+    );
     database.drop().await;
 }

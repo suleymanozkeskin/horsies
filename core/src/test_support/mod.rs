@@ -6,6 +6,7 @@
 //! telemetry of a worker under test ([`telemetry`]).
 
 pub(crate) mod child_specs;
+pub(crate) mod commit_waits;
 mod database;
 pub(crate) mod history;
 mod log_capture;
