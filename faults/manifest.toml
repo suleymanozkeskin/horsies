@@ -437,11 +437,11 @@ note = "Planned fault row L46 (gha host) not built yet"
 cell = "crash-at-most-once/check-text"
 guarantee = "crash-at-most-once"
 client = "python"
-runner = "missing"
-id = "py-unit:"
+runner = "pytest"
+id = "clients/python/tests/unit/test_crash_rule.py::TestAppCrashRules::test_the_rules_follow_each_task_retry_policy_in_name_order"
 requires = []
-kind = "SUITE-GAP"
-note = "Missing suite proof planned in py-unit:"
+kind = "LINK"
+
 
 [[entry]]
 cell = "crash-at-most-once/check-text"
@@ -2249,11 +2249,78 @@ note = "Planned fault row L35 (gha host) not built yet"
 cell = "send-in/logic"
 guarantee = "send-in"
 client = "python"
-runner = "missing"
-id = "py-int:"
-requires = []
-kind = "SUITE-GAP"
-note = "Missing suite proof planned in py-int:"
+runner = "pytest"
+id = "clients/python/tests/integration/test_send_in_caller_transaction.py::test_a_committed_send_is_its_task"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "send-in/logic"
+guarantee = "send-in"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_send_in_caller_transaction.py::test_a_rolled_back_send_leaves_nothing"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "send-in/logic"
+guarantee = "send-in"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_send_in_caller_transaction.py::test_a_key_conflict_is_refused_at_the_call_and_the_transaction_commits"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "send-in/logic"
+guarantee = "send-in"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_send_in_caller_transaction.py::test_a_serialization_failure_retries_the_whole_transaction"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "send-in/logic"
+guarantee = "send-in"
+client = "rust"
+runner = "cargo"
+id = "horsies --exact a_rolled_back_send_leaves_nothing"
+cargo_target = "send_in_caller_transaction"
+cargo_features = ["sqlx", "tokio-postgres"]
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "send-in/logic"
+guarantee = "send-in"
+client = "rust"
+runner = "cargo"
+id = "horsies --exact a_repeatable_read_send_after_another_commit_of_its_key_retries_the_whole_transaction"
+cargo_target = "send_in_caller_transaction"
+cargo_features = ["sqlx", "tokio-postgres"]
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "send-in/logic"
+guarantee = "send-in"
+client = "typescript"
+runner = "ts-unit"
+id = "clients/typescript/tests/runtime/native/send-in-drivers.test.ts::pg: a rolled back send leaves no record, and its answer is commandNotRecorded"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
+
+[[entry]]
+cell = "send-in/logic"
+guarantee = "send-in"
+client = "typescript"
+runner = "ts-unit"
+id = "clients/typescript/tests/runtime/native/send-in-drivers.test.ts::pg: a committed send is Queued, and its answer is commandApplied taskEnqueued"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
+
 
 # === rerun-in-caller-tx ===
 
@@ -2293,11 +2360,20 @@ kind = "LINK"
 cell = "rerun-in-caller-tx/commit-rollback"
 guarantee = "rerun-in-caller-tx"
 client = "python"
-runner = "missing"
-id = "clients/python/tests/integration/test_task_history_rerun.py"
-requires = []
-kind = "SUITE-GAP"
-note = "Add commit-and-rollback caller transaction test in Python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_rerun_in_caller_transaction.py::test_a_committed_rerun_is_its_task_with_its_lineage"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "rerun-in-caller-tx/commit-rollback"
+guarantee = "rerun-in-caller-tx"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_rerun_in_caller_transaction.py::test_a_rolled_back_rerun_leaves_nothing"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
 
 [[entry]]
 cell = "rerun-in-caller-tx/typescript-db"
