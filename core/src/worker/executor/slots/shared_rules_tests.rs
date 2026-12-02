@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use super::dispatch::{AttemptEnd, BodyReturn, CancelEnd, LoopKillCode, TimeoutCancel};
 use super::pool::{MemoryLimit, TaskLimit};
+use super::reception_hold::ReceptionHold;
 use super::seat_runs::*;
 use super::shared_stop::*;
 use crate::broker::attempt_writes::RetryPlacement;
@@ -630,7 +631,12 @@ fn a_kill_past_deadlines_of_a_run_with_time_left_is_a_defect() {
 fn a_late_exit_after_the_first_backstop_is_a_timeout_or_a_crash() {
     let killed = seen(LossCause::KilledByParent);
     assert_eq!(
-        end_at_late_backstop_exit(thread_work(), run_ref(1), killed),
+        end_at_late_backstop_exit(
+            thread_work(),
+            run_ref(1),
+            &RunStopReport::NotReported,
+            killed
+        ),
         AttemptEnd::TimedOut {
             timeout: timeout(),
             retry: RetryPlacement::SameClass,
@@ -639,7 +645,12 @@ fn a_late_exit_after_the_first_backstop_is_a_timeout_or_a_crash() {
         }
     );
     assert!(matches!(
-        end_at_late_backstop_exit(RunWork::Refusal, run_ref(2), killed),
+        end_at_late_backstop_exit(
+            RunWork::Refusal,
+            run_ref(2),
+            &RunStopReport::NotReported,
+            killed
+        ),
         AttemptEnd::Crashed { .. }
     ));
 }
@@ -688,8 +699,14 @@ fn the_refusal_backstop_comes_after_the_refusal_writes() {
 #[test]
 fn a_backstop_kills_only_a_child_that_did_not_report_the_due_step() {
     let at = Instant::now();
-    let first = Backstop::First { at };
-    let stuck = Backstop::Stuck { at };
+    let first = Backstop::First {
+        at,
+        hold: ReceptionHold::NotHeld,
+    };
+    let stuck = Backstop::Stuck {
+        at,
+        hold: ReceptionHold::NotHeld,
+    };
     assert_eq!(
         backstop_step(first, async_work(), &RunStopReport::DeadlineReported),
         BackstopStep::KillChild
