@@ -76,6 +76,6 @@
   },
   "devDependencies": {
     "@opentelemetry/api": "1.10.0",
-    "zod": "4.1.13"
+    "zod": "4.6.7"
   }
 }
