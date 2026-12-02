@@ -4282,8 +4282,9 @@ fn a_first_install_runs_migrations_1000_through_1012_in_one_transaction() {
         FirstTransaction::ThroughReleaseLine { end }
     );
 
-    let mut expected = vec![0..end];
-    expected.extend(one_transaction_each(end, chain.len()));
+    let expected: Vec<std::ops::Range<usize>> = std::iter::once(0..end)
+        .chain(one_transaction_each(end, chain.len()))
+        .collect();
     assert_eq!(chain_transactions(chain, 0), expected);
 }
 
