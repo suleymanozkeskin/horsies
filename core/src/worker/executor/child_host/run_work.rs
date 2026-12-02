@@ -452,6 +452,22 @@ impl RunCancelSignal {
         }
     }
 
+    /// The first cause of the signal, once it fires; at once when it fired
+    /// already.
+    pub(super) async fn fired_cause(&self) -> CancelCause {
+        loop {
+            let woken = self.shared.woken.notified();
+            tokio::pin!(woken);
+            // Registered before the read, so a fire between the read and
+            // the wait still wakes it.
+            woken.as_mut().enable();
+            match self.state() {
+                SignalState::Fired { cause } => return cause,
+                SignalState::NotFired => woken.await,
+            }
+        }
+    }
+
     /// Complete when the signal fires; at once when it fired already.
     pub async fn cancelled(&self) {
         loop {

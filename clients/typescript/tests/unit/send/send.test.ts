@@ -141,6 +141,7 @@ function retryable(raw: Parameters<typeof sendErrorOfRaw>[0]): RetryableSendErro
       return error;
     case "RELEASE_LINE_NEWER":
     case "RELEASE_LINE_SUPERSEDED":
+    case "RELEASE_LINE_MIGRATION_FAILED":
     case "IDEMPOTENCY_KEY_CONFLICT":
     case "SEND_SUPPRESSED":
     case "VALIDATION_FAILED":

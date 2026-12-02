@@ -378,6 +378,7 @@ pub enum WorkerBootCauseName {
     ReleaseLineNewer,
     ReleaseLineSuperseded,
     ReleaseLineNotYetAdvanced,
+    ReleaseLineMigrationFailed,
 }
 
 impl WorkerBootCauseName {
@@ -402,6 +403,7 @@ impl WorkerBootCauseName {
             WorkerBootCause::ReleaseLineNewer => Self::ReleaseLineNewer,
             WorkerBootCause::ReleaseLineSuperseded => Self::ReleaseLineSuperseded,
             WorkerBootCause::ReleaseLineNotYetAdvanced => Self::ReleaseLineNotYetAdvanced,
+            WorkerBootCause::ReleaseLineMigrationFailed => Self::ReleaseLineMigrationFailed,
         }
     }
 }
@@ -893,6 +895,25 @@ mod tests {
                 cause: WorkerFailCauseName::RunnerHeartbeatLost,
                 message: "beats".to_owned(),
                 exit_code: failed_code,
+            }
+        );
+    }
+
+    /// A start that met a recorded migration failure of the advance keeps
+    /// its own cause and the core's exit code 1.
+    #[test]
+    fn a_recorded_migration_failure_at_the_start_keeps_its_cause_and_exit_1() {
+        let boot = WorkerRunEnd::BootFailed {
+            cause: WorkerBootCause::ReleaseLineMigrationFailed,
+            message: "migration 1031 refused".to_owned(),
+        };
+        assert_eq!(boot.exit().code(), 1);
+        assert_eq!(
+            WorkerRunEnded::of(boot),
+            WorkerRunEnded::BootFailed {
+                cause: WorkerBootCauseName::ReleaseLineMigrationFailed,
+                message: "migration 1031 refused".to_owned(),
+                exit_code: 1,
             }
         );
     }

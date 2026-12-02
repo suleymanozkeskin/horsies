@@ -5,8 +5,11 @@ use super::*;
 use crate::broker::enqueue_history_tests::migrated_pool;
 use crate::broker::{CancelTaskError, PostgresBroker, SendKind};
 use crate::core::config::retention::EnqueueRetention;
-use crate::test_support::begin_advance_past_this_build;
 use crate::test_support::sql;
+use crate::test_support::{
+    begin_advance_past_this_build, migrating_to_this_build_behind_the_fence,
+    record_the_refused_migration,
+};
 
 fn line(value: i32) -> ReleaseLine {
     ReleaseLine::from_stored(value).unwrap()
@@ -648,6 +651,334 @@ async fn settle_at_the_older_line(pool: &sql::TestPool) -> i32 {
     .await
     .expect("settle the database at the older line");
     older
+}
+
+/// A send that the fence refuses with `55H02` while the advance to this
+/// build's line migrates, and the line records a refused migration of the
+/// advance: the classification reads the record and the send is
+/// `ReleaseLineMigrationFailed` with the record. Not retryable; nothing is
+/// written.
+#[tokio::test]
+async fn a_send_while_a_recorded_migration_failure_stops_the_advance_names_the_failure() {
+    let pool = migrated_pool().await;
+    migrating_to_this_build_behind_the_fence(&pool).await;
+    let recorded: String = sql::query_scalar(
+        "SELECT horsies_record_line_migration_failure($1, 1024, '23505', 'a test refusal')",
+    )
+    .bind(RELEASE_LINE.as_sql())
+    .fetch_one(&pool)
+    .await
+    .expect("record a refused migration");
+    assert_eq!(recorded, "RECORDED");
+    let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
+
+    let refused = send(&broker).await.expect_err("the fence refuses the send");
+
+    assert!(
+        matches!(
+            &refused,
+            BrokerError::ReleaseLineMigrationFailed(failed)
+                if failed.from == line(RELEASE_LINE.as_sql() - 1)
+                    && failed.to == RELEASE_LINE
+                    && failed.own_line == RELEASE_LINE
+                    && failed.version == 1024
+                    && failed.sqlstate.as_str() == "23505"
+                    && failed.failure == "a test refusal"
+        ),
+        "{refused:?}"
+    );
+    assert!(!refused.is_retryable());
+    let rows: i64 = sql::query_scalar(
+        "SELECT count(*) FROM horsies_tasks WHERE task_name = 'release_line.send'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows, 0);
+}
+
+/// A `55H02` whose read finds an advance that migrates away from this
+/// build's line (the line moved on between the fence and the read) reads no
+/// failure record: a recorded failure of that advance is not the refusal of
+/// this build, which is `ReleaseLineNotYetAdvanced` with the migrating stage.
+#[tokio::test]
+async fn a_send_refused_while_an_advance_away_from_this_line_migrates_reads_no_record() {
+    let pool = migrated_pool().await;
+    let own = RELEASE_LINE.as_sql();
+    sql::raw_sql(&format!(
+        "UPDATE horsies_release_line \
+         SET state = 'MIGRATING', settled_line = {own}, target_line = {target}, \
+             requested_at = now(), requested_by = 'release line test', migrating_at = now();
+         CREATE OR REPLACE FUNCTION horsies_release_line_fence_answer(p_line integer) RETURNS text
+         LANGUAGE plpgsql VOLATILE AS $$
+         BEGIN
+             RETURN 'LINE_NOT_YET_ADVANCED';
+         END $$;",
+        target = own + 1,
+    ))
+    .execute(&pool)
+    .await
+    .expect("move the stored line to MIGRATING away from this build's line");
+    let recorded: String = sql::query_scalar(
+        "SELECT horsies_record_line_migration_failure($1, 1024, '23505', 'a test refusal')",
+    )
+    .bind(own + 1)
+    .fetch_one(&pool)
+    .await
+    .expect("record a refused migration");
+    assert_eq!(recorded, "RECORDED");
+    let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
+
+    let refused = send(&broker).await.expect_err("the fence refuses the send");
+
+    assert!(
+        matches!(
+            &refused,
+            BrokerError::ReleaseLineNotYetAdvanced {
+                stored: StoredLine::Stage(LineStage::Migrating { from, .. }),
+                own_line,
+                ..
+            } if *from == RELEASE_LINE && *own_line == RELEASE_LINE
+        ),
+        "{refused:?}"
+    );
+}
+
+/// The refusal of a process of this build while the advance from the line
+/// before it migrates to this build's line.
+fn not_yet_advanced_by_the_migrating_advance() -> ReleaseLineRefusal {
+    ReleaseLineRefusal::NotYetAdvanced {
+        stored: StoredLine::Stage(LineStage::Migrating {
+            from: line(RELEASE_LINE.as_sql() - 1),
+            to: RELEASE_LINE,
+        }),
+        own_line: RELEASE_LINE,
+    }
+}
+
+/// A refusal as not yet advanced that a process met outside the check at
+/// the first operation names the recorded failure of the advance that
+/// migrates: [`refused_with_record_on_pool`] reads the record once.
+#[tokio::test]
+async fn a_refusal_met_outside_the_check_names_a_recorded_failure() {
+    let pool = migrated_pool().await;
+    migrating_to_this_build_behind_the_fence(&pool).await;
+    record_the_refused_migration(&pool).await;
+    let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
+    let refusal = not_yet_advanced_by_the_migrating_advance();
+
+    let error = broker.refused_with_record(refusal).await;
+
+    assert!(
+        matches!(
+            &error,
+            LineCheckError::MigrationFailed(failed)
+                if failed.from == line(RELEASE_LINE.as_sql() - 1)
+                    && failed.to == RELEASE_LINE
+                    && failed.own_line == RELEASE_LINE
+                    && failed.version == 1024
+                    && failed.sqlstate.as_str() == "23505"
+                    && failed.failure == "a test refusal"
+        ),
+        "{error:?}"
+    );
+}
+
+/// With no recorded failure the refusal stays as it was.
+#[tokio::test]
+async fn a_refusal_met_outside_the_check_with_no_record_stays() {
+    let pool = migrated_pool().await;
+    migrating_to_this_build_behind_the_fence(&pool).await;
+    let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
+    let refusal = not_yet_advanced_by_the_migrating_advance();
+
+    let error = broker.refused_with_record(refusal).await;
+
+    assert!(
+        matches!(&error, LineCheckError::Refused(kept) if *kept == refusal),
+        "{error:?}"
+    );
+}
+
+/// A read of the record that fails keeps the refusal.
+#[tokio::test]
+async fn a_refusal_met_outside_the_check_whose_record_read_fails_stays() {
+    let pool = migrated_pool().await;
+    migrating_to_this_build_behind_the_fence(&pool).await;
+    make_the_record_read_fail(&pool).await;
+    let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
+    let refusal = not_yet_advanced_by_the_migrating_advance();
+
+    let error = broker.refused_with_record(refusal).await;
+
+    assert!(
+        matches!(&error, LineCheckError::Refused(kept) if *kept == refusal),
+        "{error:?}"
+    );
+}
+
+/// A refusal whose stored line does not migrate away from a line below this
+/// build's reads no record, even when the database records a failure.
+#[tokio::test]
+async fn a_refusal_of_an_advance_from_this_line_reads_no_record() {
+    let pool = migrated_pool().await;
+    migrating_to_this_build_behind_the_fence(&pool).await;
+    record_the_refused_migration(&pool).await;
+    let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
+    let refusal = ReleaseLineRefusal::NotYetAdvanced {
+        stored: StoredLine::Stage(LineStage::Migrating {
+            from: RELEASE_LINE,
+            to: line(RELEASE_LINE.as_sql() + 1),
+        }),
+        own_line: RELEASE_LINE,
+    };
+
+    let error = broker.refused_with_record(refusal).await;
+
+    assert!(
+        matches!(&error, LineCheckError::Refused(kept) if *kept == refusal),
+        "{error:?}"
+    );
+}
+
+/// Drops the ledger row of the newest migration on `pool`, so the install
+/// finds one pending migration and takes the install lock. The install under
+/// the lock reads the stored line before it applies that migration.
+async fn leave_the_newest_migration_pending(pool: &sql::TestPool) {
+    let dropped = sql::query(
+        "DELETE FROM horsies_migrations \
+         WHERE version = (SELECT max(version) FROM horsies_migrations)",
+    )
+    .execute(pool)
+    .await
+    .expect("drop the ledger row of the newest migration");
+    assert_eq!(dropped.rows_affected(), 1);
+}
+
+/// The install under the install lock, which refuses a process of this
+/// build while the advance to its line migrates, names the recorded failure
+/// of that advance. The admission is given: the check before the lock has
+/// run, and the advance began after it.
+#[tokio::test]
+async fn an_install_refused_under_the_install_lock_names_a_recorded_failure() {
+    let pool = migrated_pool().await;
+    migrating_to_this_build_behind_the_fence(&pool).await;
+    record_the_refused_migration(&pool).await;
+    leave_the_newest_migration_pending(&pool).await;
+    let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
+
+    let refused = broker
+        .install_after_admission(LineRole::Other, LineAdmission::Current)
+        .await
+        .expect_err("the install lock read refuses the process");
+
+    assert!(
+        matches!(
+            &refused,
+            BrokerError::ReleaseLineMigrationFailed(failed)
+                if failed.to == RELEASE_LINE && failed.version == 1024
+        ),
+        "{refused:?}"
+    );
+    assert!(!refused.is_retryable());
+}
+
+/// The same install with no recorded failure stays
+/// `ReleaseLineNotYetAdvanced`.
+#[tokio::test]
+async fn an_install_refused_under_the_install_lock_with_no_record_stays_not_yet_advanced() {
+    let pool = migrated_pool().await;
+    migrating_to_this_build_behind_the_fence(&pool).await;
+    leave_the_newest_migration_pending(&pool).await;
+    let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
+
+    let refused = broker
+        .install_after_admission(LineRole::Other, LineAdmission::Current)
+        .await
+        .expect_err("the install lock read refuses the process");
+
+    assert!(
+        matches!(
+            &refused,
+            BrokerError::ReleaseLine(ReleaseLineRefusal::NotYetAdvanced { .. })
+        ),
+        "{refused:?}"
+    );
+}
+
+/// Replaces `horsies_release_line_records()` by a function that raises, so
+/// a read of the failure record fails.
+async fn make_the_record_read_fail(pool: &sql::TestPool) {
+    sql::raw_sql(
+        "CREATE OR REPLACE FUNCTION horsies_release_line_records()
+         RETURNS TABLE(
+             holder_free_seen_at timestamp with time zone,
+             migration_failed_at timestamp with time zone,
+             migration_failed_version bigint,
+             migration_failed_sqlstate text,
+             migration_failure text
+         )
+         LANGUAGE plpgsql STABLE AS $$
+         BEGIN
+             RAISE EXCEPTION 'the records of the line are not readable in this test';
+         END $$;",
+    )
+    .execute(pool)
+    .await
+    .expect("make the read of the failure record fail");
+}
+
+/// The same refusal with no recorded failure stays
+/// `ReleaseLineNotYetAdvanced` with the migrating stage: retryable after
+/// the advance settles.
+#[tokio::test]
+async fn a_send_while_the_advance_to_this_line_migrates_with_no_record_is_not_yet_advanced() {
+    let pool = migrated_pool().await;
+    migrating_to_this_build_behind_the_fence(&pool).await;
+    let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
+
+    let refused = send(&broker).await.expect_err("the fence refuses the send");
+
+    let migrating = StoredLine::Stage(LineStage::Migrating {
+        from: line(RELEASE_LINE.as_sql() - 1),
+        to: RELEASE_LINE,
+    });
+    assert!(
+        matches!(
+            &refused,
+            BrokerError::ReleaseLineNotYetAdvanced { stored, own_line, .. }
+                if *stored == migrating && *own_line == RELEASE_LINE
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(fence_code(&refused).as_deref(), Some("55H02"), "{refused}");
+    assert!(refused.is_retryable());
+}
+
+/// A read of the failure record that fails (here the records function
+/// raises) keeps the refusal of a send as `ReleaseLineNotYetAdvanced` with
+/// the migrating stage: the refusal is true either way.
+#[tokio::test]
+async fn a_send_whose_failure_record_read_fails_stays_not_yet_advanced() {
+    let pool = migrated_pool().await;
+    migrating_to_this_build_behind_the_fence(&pool).await;
+    make_the_record_read_fail(&pool).await;
+    let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
+
+    let refused = send(&broker).await.expect_err("the fence refuses the send");
+
+    assert!(
+        matches!(
+            &refused,
+            BrokerError::ReleaseLineNotYetAdvanced {
+                stored: StoredLine::Stage(LineStage::Migrating { to, .. }),
+                own_line,
+                ..
+            } if *to == RELEASE_LINE && *own_line == RELEASE_LINE
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(fence_code(&refused).as_deref(), Some("55H02"), "{refused}");
 }
 
 /// An `HR001` of the fence whose line read fails (the deadline of the

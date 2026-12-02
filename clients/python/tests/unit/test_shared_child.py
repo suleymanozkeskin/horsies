@@ -26,7 +26,7 @@ import tracemalloc
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Final, NoReturn, assert_never
+from typing import Any, Final, Literal, NoReturn, assert_never
 
 import pytest
 
@@ -1062,9 +1062,11 @@ def _cancel_after_start(
     cancel_dispatch: int,
     ended: Callable[[_RecordingWriter], bool],
     starts: dict[str, Callable[[], Any]] | None = None,
+    cause: Literal['operator', 'claim_lost'] = 'operator',
 ) -> tuple[_RecordingWriter, _ScriptedSeats]:
     """Serve ``frames``; once run ``cancel_dispatch`` started, send its
-    operator cancel; serve until ``ended`` holds, then stop."""
+    stop for ``cause`` (an operator cancel by default); serve until
+    ``ended`` holds, then stop."""
     harness, writer, started = _seat_loop(len(frames), behaviors)
     started.starts = starts if starts is not None else {}
     inbox = ParentFrameInbox()
@@ -1075,7 +1077,13 @@ def _cancel_after_start(
             inbox.put(frame)
         await _until(lambda: cancel_dispatch in started.started)
         await asyncio.sleep(0.01)
-        inbox.put(shared_cancel_frame(dispatch=cancel_dispatch, task_id=_task_id(cancel_dispatch)))
+        inbox.put(
+            shared_cancel_frame(
+                dispatch=cancel_dispatch,
+                task_id=_task_id(cancel_dispatch),
+                cause=cause,
+            ),
+        )
         await _until(lambda: ended(writer))
         inbox.put(stop_frame())
         await asyncio.wait_for(serving, RUN_TIMEOUT_S)
@@ -1107,7 +1115,25 @@ class TestAnOperatorCancel:
         assert result.started == StartReported(STARTED_AT)
         assert started.cancel_states == {1: CancelRequested(cause=CancelCause.OPERATOR)}
         assert started.markers == []
-        assert started.orders == {1: ParentStopFirst()}
+        assert started.orders == {1: ParentStopFirst(cause=CancelCause.OPERATOR)}
+
+    def test_a_lost_claim_gives_the_span_its_own_cause(self) -> None:
+        async def hang() -> int:
+            await asyncio.Event().wait()
+            return 0
+
+        writer, started = _cancel_after_start(
+            {'hang': hang},
+            [_frame(1, 'hang', 60_000, GRACE_MS)],
+            1,
+            _results_of(1),
+            cause='claim_lost',
+        )
+
+        [result] = _results(writer)
+        assert result.end == SeatCancelled(body=CancelledBody.RAN)
+        assert started.cancel_states == {1: CancelRequested(cause=CancelCause.CLAIM_LOST)}
+        assert started.orders == {1: ParentStopFirst(cause=CancelCause.CLAIM_LOST)}
 
     def test_a_value_returned_after_the_cancel_is_dropped(self) -> None:
         async def returns_a_value() -> str:

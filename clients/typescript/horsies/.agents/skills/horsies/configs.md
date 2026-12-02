@@ -152,7 +152,8 @@ for example `https://suleymanozkeskin.github.io/horsies/configuration/broker-con
   (`InstallSchemaError`): `releaseLineNotYetAdvanced` (retryable; run
   `upgrade` with this build), `releaseLineNewer` and
   `releaseLineSuperseded` (`toLine`; not retryable; run a build of the
-  database's line), `schemaInitFailed` (`SCHEMA_INIT_FAILED`, every other
+  database's line), `releaseLineMigrationFailed` (not retryable; fix the cause that `version`, `sqlstate` and `failure` name, then run `horsies upgrade` with a build of `toLine`),
+  `schemaInitFailed` (`SCHEMA_INIT_FAILED`, every other
   failure), and `seatRelayFull` in a `SHARED_THREAD` body. It never
   advances the release line. `app.pingDatabase()` runs no schema
   statement.
@@ -626,7 +627,7 @@ bun app.ts check --live
 | Exit code | Meaning |
 |---|---|
 | 0 | Stopped at `SIGTERM` or `SIGINT` after the drain, the check passed, or `upgrade` ended with the database at this build's release line |
-| 1 | A refused check or profile, a failed start (`RELEASE_LINE_NOT_YET_ADVANCED` included), a failed run, an address that does not bind, an `upgrade` that did not settle this build's line, a command that threw |
+| 1 | A refused check or profile, a failed start (`RELEASE_LINE_NOT_YET_ADVANCED` and `RELEASE_LINE_MIGRATION_FAILED` included), a failed run, an address that does not bind, an `upgrade` that did not settle this build's line, a command that threw |
 | 2 | Arguments that do not parse, no command, an unknown command |
 | 77 | `worker`: the worker could not write runner heartbeats; the core ended the process (it fails closed) |
 | 79 | `worker`: the worker lost its liveness lock; the core ended the process (it fails closed) |
@@ -682,6 +683,7 @@ import {
   // Schema install
   type SchemaInstall, type SchemaInstalled, type SchemaInstallNotRun, type InstallSchemaError,
   type DatabaseReleaseLineNotYetAdvanced, type DatabaseReleaseLineNewer, type DatabaseReleaseLineSuperseded,
+  type DatabaseReleaseLineMigrationFailed,
   // Tracing
   currentTask, type TracingConfigInput, type AttemptParentage, type WorkerEndedSpans, type CurrentTask,
   type RunningTask, type NoRunningTask, type SpanIds, type NoSpanIds,

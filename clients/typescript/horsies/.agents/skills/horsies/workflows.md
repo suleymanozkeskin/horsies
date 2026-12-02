@@ -374,6 +374,7 @@ export async function runCheckout(app: Horsies, orderId: string): Promise<void> 
 
         break;
       case "releaseLineNotYetAdvanced":
+      case "releaseLineMigrationFailed":
       case "idConflict":
       case "commandConflict":
       case "validationFailed":
@@ -454,6 +455,7 @@ the caller's, or the one minted for it) and `retryable`.
 | `releaseLineNewer` | `RELEASE_LINE_NEWER` | `stored`, `ownLine` (`number`, 1 to 65535) | The database admits a newer release line than this build's (`ownLine`); `stored` is the stored line as text. Nothing was written. Not retryable: a build of the database's line starts it |
 | `releaseLineSuperseded` | `RELEASE_LINE_SUPERSEDED` | `ownLine`, `toLine` (`number`, 1 to 65535) | An advance away from this build's release line (`ownLine`) to `toLine` is migrating. Nothing was written. Not retryable: a build of the new line starts it |
 | `releaseLineNotYetAdvanced` | `RELEASE_LINE_NOT_YET_ADVANCED` | `stored`, `ownLine` (`number`, 1 to 65535) | The database does not admit this build's release line yet. Nothing was written. Retryable: `resendStart` succeeds after the advance settles |
+| `releaseLineMigrationFailed` | `RELEASE_LINE_MIGRATION_FAILED` | `fromLine`, `toLine`, `ownLine` (`number`, 1 to 65535), `version` (`bigint`), `sqlstate`, `failure`, `failedAt` | `horsies upgrade` recorded an advance migration that the server refused with a permanent SQLSTATE. Nothing was written. Not retryable: `resendStart` refuses it. Fix the cause that `version`, `sqlstate` and `failure` name, then run `horsies upgrade` with a build of `toLine` |
 
 `app.resendStart(error)` sends the same spec text, workflow id and sent
 instant again. It takes an `ENQUEUE_FAILED` or a

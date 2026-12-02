@@ -65,7 +65,8 @@ export type WorkerBootCauseName =
   | "LISTENER_REFUSED"
   | "RELEASE_LINE_NEWER"
   | "RELEASE_LINE_SUPERSEDED"
-  | "RELEASE_LINE_NOT_YET_ADVANCED";
+  | "RELEASE_LINE_NOT_YET_ADVANCED"
+  | "RELEASE_LINE_MIGRATION_FAILED";
 
 /** Why a worker that was ready failed, as the core names it. */
 export type WorkerFailCauseName =

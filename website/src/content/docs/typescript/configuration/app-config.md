@@ -404,6 +404,8 @@ function nextStep(error: InstallSchemaError): string {
   switch (error.kind) {
     case "releaseLineNotYetAdvanced":
       return "run `upgrade` with this build";
+    case "releaseLineMigrationFailed":
+      return "fix the failed migration, then run `upgrade` with a build of `toLine`";
     case "releaseLineNewer":
     case "releaseLineSuperseded":
       return "run a build of the database's release line";
@@ -440,6 +442,7 @@ async function installAtStartup(app: Horsies): Promise<void> {
 | `releaseLineNotYetAdvanced` (`RELEASE_LINE_NOT_YET_ADVANCED`; `stored`, `ownLine`) | The database does not admit this build's line yet: an older line, an advance to it that has not settled, or a schema from before the release line. In `"OBSERVE_ONLY"` and `"ASSUME_INITIALIZED"`, also a database with no horsies schema. Retryable | Nothing was written. Run `upgrade` with this build |
 | `releaseLineNewer` (`RELEASE_LINE_NEWER`; `stored`, `ownLine`) | The database is at a newer release line. Not retryable | Nothing was written. Run a build of the database's line |
 | `releaseLineSuperseded` (`RELEASE_LINE_SUPERSEDED`; `ownLine`, `toLine`) | An advance away from this build's line runs. Not retryable | Nothing was written. Run a build of `toLine` |
+| `releaseLineMigrationFailed` (`RELEASE_LINE_MIGRATION_FAILED`; `fromLine`, `toLine`, `ownLine` (`number`, 1 to 65535), `version` (`bigint`), `sqlstate`, `failure`, `failedAt`) | `horsies upgrade` recorded an advance migration that the server refused with a permanent SQLSTATE. Not retryable (`retryable: false`) | Nothing was written. Fix the cause that `version`, `sqlstate` and `failure` name, then run `horsies upgrade` with a build of `toLine`. |
 | `schemaInitFailed` (`SCHEMA_INIT_FAILED`; `cause`) | Every other failure: the database cannot be reached, the fleet schema lock did not come within its wait, the schema or the client family is refused. The retry rule is the cause's | Migrations that committed before the failure stay committed |
 | `seatRelayFull` (`SEAT_RELAY_FULL`) | In a `SHARED_THREAD` body: the seat relay held its bound. Retryable | Nothing was sent |
 

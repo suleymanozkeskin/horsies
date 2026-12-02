@@ -2815,6 +2815,11 @@ class Horsies:
         - ``DatabaseReleaseLineSuperseded``: an advance away from this
           build's line runs. Nothing was written. Not retryable: run a build
           of ``to_line``.
+        - ``DatabaseReleaseLineMigrationFailed``: a migration of the advance
+          from ``from_line`` to ``to_line`` failed for good, and the stored
+          line records it (``version``, ``sqlstate``, ``failure``,
+          ``failed_at``). Nothing was written. Not retryable: fix the cause,
+          then run ``horsies upgrade`` with a build of ``to_line``.
         - ``DatabaseOperationFailed`` with ``SCHEMA_INIT_FAILED``: every other
           failure, with the retry classification of its cause. Migrations
           that committed before the failure stay committed.

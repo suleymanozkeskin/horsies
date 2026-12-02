@@ -420,9 +420,11 @@ horsies web horsies.toml --host 0.0.0.0 --authorization trusted-header --enable-
 - A child exits after `run` returns: shut the tracer provider down after
   `run` so a batch processor exports the last spans.
 - Attempt status: OK for a value; ERROR with `error.type` for an error, a
-  panic (`UNHANDLED_EXCEPTION`) or a deadline that came first
-  (`TASK_TIMEOUT`). An isolated task that the worker kills at its timeout
-  has no ended span.
+  panic (`UNHANDLED_EXCEPTION`), a deadline that came first
+  (`TASK_TIMEOUT`), an operator cancel that came first (`TASK_CANCELLED`)
+  or a lost claim that came first (`CLAIM_LOST`; the worker writes no
+  outcome for that attempt). An isolated task that the worker kills at its
+  timeout has no ended span.
 - Producer metrics: `horsies.task.sent` (task, queue, result `ok` or the
   send error code), `horsies.task.send.duration` (queue).
 

@@ -31,7 +31,7 @@ Every histogram has the same 21 bucket upper bounds, in seconds: `0.005`, `0.01`
 
 ## Series Bounds
 
-A series exists from its first sample. The 26 worker metrics whose labels are all closed sets hold at most 169 series together. The other worker metrics have labels whose values the app declares, so the app decides their count:
+A series exists from its first sample. The 26 worker metrics whose labels are all closed sets hold at most 172 series together. The other worker metrics have labels whose values the app declares, so the app decides their count:
 
 - [`horsies.task.attempts`](#horsiestaskattempts): `task`, `queue`, `error_code`
 - [`horsies.task.attempts.end_not_known`](#horsiestaskattemptsend_not_known): `task`, `queue`
@@ -376,12 +376,12 @@ Child processes that ended and were replaced, by execution class and reason.
 | Prometheus name | `horsies_worker_children_replaced_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
-| Series | At most 42 |
+| Series | At most 45 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
 | `execution` / `horsies.child.execution` | `ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD` |
-| `reason` / `horsies.reason` | `child_died`, `channel_lost`, `protocol_violation`, `protocol_mismatch`, `killed_by_parent`, `slot_defect`, `spawner_stopped`, `task_count`, `memory_limit`, `second_cancel`, `loop_blocked`, `leftover_work`, `at_deadline`, `core_stopped` |
+| `reason` / `horsies.reason` | `child_died`, `channel_lost`, `protocol_violation`, `protocol_mismatch`, `killed_by_parent`, `slot_defect`, `spawner_stopped`, `task_count`, `memory_limit`, `second_cancel`, `loop_blocked`, `leftover_work`, `at_deadline`, `core_stopped`, `claim_lost` |
 
 ### horsies.worker.child.boot.duration
 
@@ -600,7 +600,7 @@ Sends of tasks from this producer, by result.
 | ------------------- | ------ |
 | `task` / `horsies.task.name` | the declared task names; any other value is `(unregistered)` |
 | `queue` / `horsies.queue` | the declared queue names; any other value is `(unknown)` |
-| `result` / `horsies.result` | `ok`, `SEND_SUPPRESSED`, `ASYNC_CONTEXT`, `VALIDATION_FAILED`, `ENQUEUE_FAILED`, `PAYLOAD_MISMATCH`, `IDEMPOTENCY_KEY_CONFLICT`, `PAYLOAD_TOO_LARGE`, `RELEASE_LINE_NEWER`, `RELEASE_LINE_SUPERSEDED`, `RELEASE_LINE_NOT_YET_ADVANCED` |
+| `result` / `horsies.result` | `ok`, `SEND_SUPPRESSED`, `ASYNC_CONTEXT`, `VALIDATION_FAILED`, `ENQUEUE_FAILED`, `PAYLOAD_MISMATCH`, `IDEMPOTENCY_KEY_CONFLICT`, `PAYLOAD_TOO_LARGE`, `RELEASE_LINE_NEWER`, `RELEASE_LINE_SUPERSEDED`, `RELEASE_LINE_NOT_YET_ADVANCED`, `RELEASE_LINE_MIGRATION_FAILED` |
 
 ### horsies.task.send.duration
 

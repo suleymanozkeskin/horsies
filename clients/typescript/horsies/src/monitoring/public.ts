@@ -206,6 +206,7 @@ export type {
   DatabaseOperationFailed,
   DatabaseOperationFailedCode,
   DatabaseOperationFailedCodeKind,
+  DatabaseReleaseLineMigrationFailed,
   DatabaseReleaseLineNewer,
   DatabaseReleaseLineNotYetAdvanced,
   DatabaseReleaseLineSuperseded,
