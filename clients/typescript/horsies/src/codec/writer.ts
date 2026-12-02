@@ -28,6 +28,7 @@ import { MAX_VALUE_JSON_DEPTH } from "../_catalog/codec_bounds.ts";
 import { checkView } from "./check-view.ts";
 import { issuesText } from "./conversion.ts";
 import { isEngineKey } from "./engine-keys.ts";
+import { measuredUserCode } from "./user-code.ts";
 import { type JsonText, writtenJsonText } from "./json-text.ts";
 import { jsonValueText } from "./json-value.ts";
 import { bigintText, floatText, type ScalarRefused, stringText } from "./scalar-text.ts";
@@ -324,7 +325,7 @@ function writeTagged(kind: TaggedUnionKind, value: unknown, path: string, depth:
 
 /** The stored value of a user-side conversion, written under its stored kind. */
 function writeConverted(kind: ConversionKind, value: unknown, path: string, depth: number, sink: Sink): Written {
-  const stored = kind.encode(value);
+  const stored = measuredUserCode(() => kind.encode(value));
 
   return stored.ok
     ? writeValue(kind.stored, stored.value, path, depth, sink)
@@ -351,7 +352,7 @@ function writeChecked(kind: CheckedKind, value: unknown, path: string, depth: nu
     return view;
   }
 
-  const checked = kind.check(view.value);
+  const checked = measuredUserCode(() => kind.check(view.value));
 
   return checked.ok
     ? append(sink, trial.text)

@@ -10,6 +10,7 @@
 
 import * as v8 from "node:v8";
 
+import { withUserCodeScope } from "../codec/user-code.ts";
 import type { LoopHolder, LoopMarks } from "./run-table.ts";
 import { runStore } from "./run-store.ts";
 
@@ -19,6 +20,10 @@ export const LOOP_TURN_TICK_MS = 100;
 /** The loop marks of the addon. */
 export interface LoopNative {
   loopTurned(): void;
+  endPathEnter(): void;
+  endPathLeave(): void;
+  userCodeEnter(): void;
+  userCodeLeave(): void;
   loopHold(taskId: string): void;
   loopRelease(): void;
 }
@@ -49,14 +54,48 @@ export function startTurns(native: LoopNative, timer: TurnTimer): () => void {
 /** The holder of no run. */
 const NO_RUN: LoopHolder = Object.freeze({ kind: "noRun" });
 
+/** Run `call` between `enter` and `leave` of the addon; `leave` runs when `call` throws too. */
+function bracketed<T>(enter: () => void, leave: () => void, call: () => T): T {
+  enter();
+
+  try {
+    return call();
+  } finally {
+    leave();
+  }
+}
+
 /**
  * The loop marks of the body adapter, of `runtime.spawn` and of the culprit method, on the addon. They keep the
- * holder in force, because the core's mark has no nesting: `restore` puts back the holder that a `hold` gave.
+ * holder in force, because the core's mark has no nesting: `restore` puts back the holder that a `hold` gave. The end
+ * path of a result and the user callbacks inside it are brackets of the core's span stack (`endPathEnter` ...
+ * `userCodeLeave`): they nest as calls nest.
  */
 export function loopMarksOf(native: LoopNative): LoopMarks {
   let current: LoopHolder = NO_RUN;
 
+  const measured = <T>(call: () => T): T =>
+    bracketed(
+      () => {
+        native.userCodeEnter();
+      },
+      () => {
+        native.userCodeLeave();
+      },
+      call,
+    );
+
   return {
+    endPath: <T>(work: () => T): T =>
+      bracketed(
+        () => {
+          native.endPathEnter();
+        },
+        () => {
+          native.endPathLeave();
+        },
+        () => withUserCodeScope({ measured }, work),
+      ),
     hold: (taskId) => {
       const before = current;
 

@@ -63,6 +63,26 @@ export function loopTurned(): void {
   nativeValue("loopTurned", () => childAddon().loopTurned());
 }
 
+/** The end path of a returned result starts: its time is not charged to the block until `endPathLeave`. */
+export function endPathEnter(): void {
+  nativeValue("endPathEnter", () => childAddon().endPathEnter());
+}
+
+/** The end path that `endPathEnter` started ends. */
+export function endPathLeave(): void {
+  nativeValue("endPathLeave", () => childAddon().endPathLeave());
+}
+
+/** A user callback starts: its time is charged until `userCodeLeave`, also inside an end path. */
+export function userCodeEnter(): void {
+  nativeValue("userCodeEnter", () => childAddon().userCodeEnter());
+}
+
+/** The user callback that `userCodeEnter` started ends. */
+export function userCodeLeave(): void {
+  nativeValue("userCodeLeave", () => childAddon().userCodeLeave());
+}
+
 /** The loop runs code of the run of task `taskId` now. */
 export function loopHold(taskId: string): void {
   nativeValue("loopHold", () => childAddon().loopHold(taskId));

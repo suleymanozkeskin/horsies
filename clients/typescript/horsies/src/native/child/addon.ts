@@ -204,6 +204,10 @@ export interface ChildAddon {
   registerSpawn(runKey: bigint, name: string): NativeEnvelope<SpawnRegistration>;
   endSpawn(workKey: bigint): NativeEnvelope<SpawnEnd>;
   loopTurned(): NativeEnvelope<undefined>;
+  endPathEnter(): NativeEnvelope<undefined>;
+  endPathLeave(): NativeEnvelope<undefined>;
+  userCodeEnter(): NativeEnvelope<undefined>;
+  userCodeLeave(): NativeEnvelope<undefined>;
   loopHold(taskId: string): NativeEnvelope<undefined>;
   loopRelease(): NativeEnvelope<undefined>;
   endAtMemoryLimit(boundMb: number, measuredMb: number): never;

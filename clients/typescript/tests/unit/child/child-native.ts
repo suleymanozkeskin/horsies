@@ -44,6 +44,8 @@ export class FakeChildNative implements ChildNative {
   arguments: ChildArgumentsCheck = { kind: "child" };
   refusedCodes: ReadonlySet<string> = new Set();
   settle: BodySettle = "settled";
+  /** Runs inside each `settleBodyValue`, with the stored text: a test moves its clock there. */
+  onSettleValue: (json: string) => void = () => undefined;
   readonly calls: string[] = [];
   readonly values: [bigint, string][] = [];
   readonly errors: [bigint, TaskErrorParts][] = [];
@@ -85,6 +87,7 @@ export class FakeChildNative implements ChildNative {
 
   settleBodyValue(runKey: bigint, json: string): BodySettle {
     this.values.push([runKey, json]);
+    this.onSettleValue(json);
 
     return this.settle;
   }
@@ -125,6 +128,22 @@ export class FakeChildNative implements ChildNative {
 
   loopRelease(): void {
     this.calls.push("loopRelease");
+  }
+
+  endPathEnter(): void {
+    this.calls.push("endPathEnter");
+  }
+
+  endPathLeave(): void {
+    this.calls.push("endPathLeave");
+  }
+
+  userCodeEnter(): void {
+    this.calls.push("userCodeEnter");
+  }
+
+  userCodeLeave(): void {
+    this.calls.push("userCodeLeave");
   }
 
   setPanicRule(rule: PanicRule): void {

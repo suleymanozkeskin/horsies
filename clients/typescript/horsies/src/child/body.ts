@@ -225,10 +225,22 @@ function cancelStateOf(start: BodyStart): CancelState {
   }
 }
 
-/** The outcome of a value that the body returned: `ok(value)`, `err(failure)`, or another value. */
+/**
+ * The outcome of a value that the body returned: `ok(value)`, `err(failure)`, or another value. The read of the
+ * returned object runs first and stays measured (a getter of the value is task code). The encode, the read-back and
+ * the codec of an error's data run in the end path: the loop watch does not charge their time to the task, except
+ * for the user callbacks of the result kind (`measuredUserCode`). The end path is synchronous and closes before the
+ * adapter yields.
+ */
 function returnedOutcome(run: BodyRun, body: BodyReturn): StoredBodyOutcome {
-  const taskName = run.mark.taskName;
   const result = resultOf(body);
+
+  return run.marks.endPath(() => outcomeOfResult(run, result));
+}
+
+/** The stored outcome of the read of a returned value. */
+function outcomeOfResult(run: BodyRun, result: ResultRead): StoredBodyOutcome {
+  const taskName = run.mark.taskName;
 
   switch (result.kind) {
     case "ok": {
@@ -244,7 +256,7 @@ function returnedOutcome(run: BodyRun, body: BodyReturn): StoredBodyOutcome {
     case "notAResult":
       return notAResult(taskName, result.actualType);
     default:
-      return unreachable(result, "returnedOutcome");
+      return unreachable(result, "outcomeOfResult");
   }
 }
 

@@ -136,6 +136,7 @@ Each seat isolate runs the app's entry file from its first line, as each child d
 - Each isolate has its own globals. An OpenTelemetry SDK that the entry file sets before `cli.run`, or that a provider sets, reaches each seat. See [Tracing Setup](/horsies/typescript/observability/tracing-setup/#shared-thread-seats).
 - A throw outside every run, or `process.exit` in a seat, ends that isolate. Its run ends `WORKER_CRASHED`, and a new isolate takes the seat. The retry policy of the task decides the retry.
 - The main thread does not watch the event loop of a seat. A blocked seat names no culprit.
+- The main thread copies the stored text of a result from the seat into the core. That copy does not count toward the block limit of the main thread.
 
 ## The Seat Relay
 

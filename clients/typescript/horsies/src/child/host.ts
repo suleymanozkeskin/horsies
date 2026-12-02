@@ -32,6 +32,8 @@ import { addonSettlement, settlingCallback, type CallbackSettlement } from "../n
 import { reportDefect } from "../native/call/defect.ts";
 import {
   childArguments,
+  endPathEnter,
+  endPathLeave,
   endSpawn,
   loopHold,
   loopRelease,
@@ -41,6 +43,8 @@ import {
   serveChild,
   settleBodyError,
   settleBodyValue,
+  userCodeEnter,
+  userCodeLeave,
 } from "../native/child/child.ts";
 import { setPanicRule } from "../native/process-core/process-core.ts";
 import { fillHandlerChild } from "../native/handler-child/handler-child.ts";
@@ -402,6 +406,10 @@ export function processChildNative(): ChildNative {
     registerSpawn,
     endSpawn,
     loopTurned,
+    endPathEnter,
+    endPathLeave,
+    userCodeEnter,
+    userCodeLeave,
     loopHold,
     loopRelease,
     buildTaskError,

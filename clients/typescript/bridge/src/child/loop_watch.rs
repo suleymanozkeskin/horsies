@@ -7,6 +7,12 @@
 //!   each body call and of each spawned work's start, and `loopRelease()`
 //!   after it. On Node the culprit method of the package also marks the run
 //!   at each continuation after an `await`.
+//! - The package brackets the end path of a returned result with
+//!   `endPathEnter()` and `endPathLeave()`: its time is not charged to the
+//!   block. A user callback inside it (a conversion, a check, a default
+//!   function) is bracketed with `userCodeEnter()` and `userCodeLeave()`: its
+//!   time is charged. A turn while a bracket is open, a leave with no enter,
+//!   and a leave of the other kind are `CLIENT_DEFECT`.
 //! - A shared async child watches the loop: when it has not turned for
 //!   `LOOP_BLOCK_LIMIT` (5 s), the child sends one `loop_blocked` frame and
 //!   the parent kills it. An isolated child and a handler child watch no
@@ -16,7 +22,7 @@
 
 use std::sync::{Arc, OnceLock};
 
-use horsies_core::HostLoop;
+use horsies_core::{HostLoop, LoopSpanDefect};
 use napi_derive::napi;
 
 use crate::call::guard::sync_call;
@@ -54,10 +60,63 @@ fn with_loop(subject: &'static str, mark: impl FnOnce(&HostLoop)) -> Envelope<()
     })
 }
 
-/// The loop of the JavaScript main thread turned now.
+/// `CLIENT_DEFECT` for a span call that the loop refused: the package's
+/// brackets are paired and synchronous.
+fn refused_span(subject: &'static str, defect: LoopSpanDefect) -> NativeThrown {
+    NativeThrown::ClientDefect {
+        subject: subject.to_owned(),
+        rule: defect.to_string(),
+    }
+}
+
+/// Run the span call `mark` on the loop of this process.
+fn with_span(
+    subject: &'static str,
+    mark: impl FnOnce(&HostLoop) -> Result<(), LoopSpanDefect>,
+) -> Envelope<()> {
+    sync_call(subject, || match HOST_LOOP.get() {
+        Some(host_loop) => match mark(host_loop) {
+            Ok(()) => Envelope::Value(()),
+            Err(defect) => Envelope::Thrown(refused_span(subject, defect)),
+        },
+        None => Envelope::Thrown(NativeThrown::ClientDefect {
+            subject: subject.to_owned(),
+            rule: "the loop marks start after the serve of the child".to_owned(),
+        }),
+    })
+}
+
+/// The loop of the JavaScript main thread turned now. A turn while an
+/// end-path or user-code bracket is open is `CLIENT_DEFECT`.
 #[napi(ts_return_type = "NativeEnvelope<undefined>")]
 pub fn loop_turned() -> Envelope<()> {
-    with_loop("loop_turned", HostLoop::turned)
+    with_span("loop_turned", HostLoop::turned)
+}
+
+/// The end path of a returned result starts: its time is not charged to the
+/// block until `endPathLeave`.
+#[napi(ts_return_type = "NativeEnvelope<undefined>")]
+pub fn end_path_enter() -> Envelope<()> {
+    with_span("end_path_enter", HostLoop::enter_end_path)
+}
+
+/// The end path that `endPathEnter` started ends.
+#[napi(ts_return_type = "NativeEnvelope<undefined>")]
+pub fn end_path_leave() -> Envelope<()> {
+    with_span("end_path_leave", HostLoop::leave_end_path)
+}
+
+/// A user callback starts (task code): its time is charged until
+/// `userCodeLeave`, also inside an end path.
+#[napi(ts_return_type = "NativeEnvelope<undefined>")]
+pub fn user_code_enter() -> Envelope<()> {
+    with_span("user_code_enter", HostLoop::enter_user_code)
+}
+
+/// The user callback that `userCodeEnter` started ends.
+#[napi(ts_return_type = "NativeEnvelope<undefined>")]
+pub fn user_code_leave() -> Envelope<()> {
+    with_span("user_code_leave", HostLoop::leave_user_code)
 }
 
 /// The loop runs code of the run of task `taskId` now. A task id that is not

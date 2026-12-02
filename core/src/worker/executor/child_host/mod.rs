@@ -22,7 +22,9 @@
 //! keeps its seat until the host ends it. A host that runs that code on an
 //! event loop of its own gives the child its [`HostLoop`]
 //! ([`EventLoopWatch::Host`]): a block of that loop is reported with
-//! `loop_blocked`, as a blocked poll of a Rust future is.
+//! `loop_blocked`, as a blocked poll of a Rust future is. The host brackets
+//! the end path of a returned result, so that its time is not charged to the
+//! block (`HostLoop::enter_end_path`).
 //!
 //! A client that traces its task bodies gives the host a [`BodySpans`]: the
 //! host runs each body inside the `tracing` span that it opens for the run
@@ -103,7 +105,7 @@ pub use ended_spans::{
     EndedAttempt, EndedSpanMaker, EndedSpanScope, EndedWorkflow, NODE_READER_STOP_BOUND,
     NODE_READ_QUEUE_SPANS,
 };
-pub use event_loop::{EventLoopWatch, HostLoop, HOST_LOOP_TURN_TICK};
+pub use event_loop::{EventLoopWatch, HostLoop, LoopSpanDefect, HOST_LOOP_TURN_TICK};
 pub use handle_setup::{child_handle_setup, ChildHandleSetup, HandlerChildHasNoHandle};
 pub use handlers::{
     EventHandlerRefused, EventHandlerSet, HandlerChildApp, HandlerError, HANDLER_DRAIN,

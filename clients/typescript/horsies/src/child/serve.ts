@@ -234,7 +234,8 @@ export function settleRun(serve: ChildServe, runKey: bigint, taskName: string, o
   try {
     switch (outcome.kind) {
       case "value":
-        settledOnce(serve.native.settleBodyValue(runKey, outcome.json));
+        // The copy of the stored text into the core is work of the library: the loop watch does not charge it.
+        settledOnce(serve.marks.endPath(() => serve.native.settleBodyValue(runKey, outcome.json)));
 
         return;
       case "error":

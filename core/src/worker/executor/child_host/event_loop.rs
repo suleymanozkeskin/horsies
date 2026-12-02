@@ -16,6 +16,19 @@
 //! [`CULPRIT_SAMPLE_AFTER`], and the read at the report is a sample too.
 //! Samples that saw two runs, or no held run, give an unknown culprit.
 //!
+//! Time that the host spends on the end path of a returned result is not
+//! charged to the block: the encode, the read-back and the copy of the
+//! result text are work of the library, not of the task. The host brackets
+//! that work with [`HostLoop::enter_end_path`] and
+//! [`HostLoop::leave_end_path`]. A user callback inside the end path (a
+//! conversion, a check, a default function) is task code: the host brackets
+//! it with [`HostLoop::enter_user_code`] and [`HostLoop::leave_user_code`],
+//! and its time stays charged. The brackets nest as a stack of modes. A
+//! pass of the watch charges `now - last turn - excluded time`, and it takes
+//! no sample while an end-path span is open. A turn that comes while a span
+//! is open is a defect of the host ([`LoopSpanDefect`]): a span is
+//! synchronous and closes inside one step of the loop.
+//!
 //! The watch runs in a shared async child, next to the poll watch of its
 //! Rust futures, and in a shared thread child, for its main thread. An
 //! isolated child has no watch: the parent holds the deadline.
@@ -31,6 +44,7 @@
 //!   kills the child at the first frame and takes no action at the second
 //!   (`AlreadyKilled`).
 
+use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -75,15 +89,213 @@ enum LoopHolder {
     Run(Uuid),
 }
 
+/// The most spans that a host loop holds open at once. A user callback
+/// inside the end path may call the codec, which brackets its own callbacks,
+/// so the depth follows the nesting of the codec (at most 200 levels, each
+/// with one callback) plus the end path itself.
+const MAX_OPEN_SPANS: usize = 1_024;
+
+/// What a span charges to the block while it is the innermost open span.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SpanMode {
+    /// End-path work of the library: its time is not charged.
+    Excluded,
+    /// Task code: its time is charged.
+    Measured,
+}
+
+/// One open span, and the start of its current segment. A segment ends when
+/// an inner span opens, and starts again when the inner span closes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct OpenSpan {
+    mode: SpanMode,
+    segment_start_ms: u64,
+}
+
+/// Why a span call of the host is refused. The host is wrong, not the task:
+/// the spans of one run of the host are paired and synchronous.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SpanDefectKind {
+    /// A turn came while `open` spans were open.
+    OpenAtTurn { open: usize },
+    /// A leave with no span open.
+    LeaveWithoutEnter { mode: SpanMode },
+    /// A leave of `mode` while the innermost open span has the mode `open`.
+    LeaveOfOtherMode { mode: SpanMode, open: SpanMode },
+    /// An enter past [`MAX_OPEN_SPANS`].
+    TooDeep,
+}
+
+/// A refused span call: the state of the host loop did not change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoopSpanDefect {
+    kind: SpanDefectKind,
+}
+
+impl fmt::Display for LoopSpanDefect {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.kind {
+            SpanDefectKind::OpenAtTurn { open } => write!(
+                formatter,
+                "the loop turned while {open} end-path or user-code spans were open"
+            ),
+            SpanDefectKind::LeaveWithoutEnter { mode } => {
+                write!(formatter, "a leave of a {mode:?} span with no span open")
+            }
+            SpanDefectKind::LeaveOfOtherMode { mode, open } => write!(
+                formatter,
+                "a leave of a {mode:?} span while the innermost open span is {open:?}"
+            ),
+            SpanDefectKind::TooDeep => {
+                write!(formatter, "more than {MAX_OPEN_SPANS} spans open at once")
+            }
+        }
+    }
+}
+
+impl std::error::Error for LoopSpanDefect {}
+
+/// The spans of one turn of the loop: the time of closed excluded segments,
+/// and the open spans, innermost last.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct SpanRecord {
+    /// Milliseconds of closed excluded segments since the last turn.
+    excluded_ms: u64,
+    open: Vec<OpenSpan>,
+}
+
+impl SpanRecord {
+    /// Open a span of `mode` at `now_ms`. The segment of the span that was
+    /// innermost ends here.
+    fn enter(&mut self, mode: SpanMode, now_ms: u64) -> Result<(), LoopSpanDefect> {
+        if self.open.len() >= MAX_OPEN_SPANS {
+            return Err(LoopSpanDefect {
+                kind: SpanDefectKind::TooDeep,
+            });
+        }
+        self.close_segment(now_ms);
+        self.open.push(OpenSpan {
+            mode,
+            segment_start_ms: now_ms,
+        });
+        Ok(())
+    }
+
+    /// Close the innermost span, which must have `mode`, at `now_ms`. The
+    /// segment of the span below it starts here.
+    fn leave(&mut self, mode: SpanMode, now_ms: u64) -> Result<(), LoopSpanDefect> {
+        match self.open.last() {
+            None => {
+                return Err(LoopSpanDefect {
+                    kind: SpanDefectKind::LeaveWithoutEnter { mode },
+                })
+            }
+            Some(innermost) if innermost.mode != mode => {
+                return Err(LoopSpanDefect {
+                    kind: SpanDefectKind::LeaveOfOtherMode {
+                        mode,
+                        open: innermost.mode,
+                    },
+                })
+            }
+            Some(_) => {}
+        }
+        self.close_segment(now_ms);
+        self.open.pop();
+        if let Some(below) = self.open.last_mut() {
+            below.segment_start_ms = now_ms;
+        }
+        Ok(())
+    }
+
+    /// A turn at `now_ms`: the excluded time of the turn before restarts. An
+    /// open span is a defect and leaves the record as it was.
+    fn turned(&mut self) -> Result<(), LoopSpanDefect> {
+        match self.open.len() {
+            0 => {
+                self.excluded_ms = 0;
+                Ok(())
+            }
+            open => Err(LoopSpanDefect {
+                kind: SpanDefectKind::OpenAtTurn { open },
+            }),
+        }
+    }
+
+    /// Add the segment of the innermost span, up to `now_ms`, to the excluded
+    /// time when that span is excluded.
+    fn close_segment(&mut self, now_ms: u64) {
+        if let Some(innermost) = self.open.last() {
+            match innermost.mode {
+                SpanMode::Excluded => {
+                    self.excluded_ms = self
+                        .excluded_ms
+                        .saturating_add(now_ms.saturating_sub(innermost.segment_start_ms));
+                }
+                SpanMode::Measured => {}
+            }
+        }
+    }
+
+    /// The excluded time since the last turn at `now_ms`, with the segment
+    /// of an open excluded span included, and whether such a span is open.
+    fn excluded_at(&self, now_ms: u64) -> (u64, ExcludedSpan) {
+        match self.open.last() {
+            Some(OpenSpan {
+                mode: SpanMode::Excluded,
+                segment_start_ms,
+            }) => (
+                self.excluded_ms
+                    .saturating_add(now_ms.saturating_sub(*segment_start_ms)),
+                ExcludedSpan::Open,
+            ),
+            Some(OpenSpan {
+                mode: SpanMode::Measured,
+                ..
+            })
+            | None => (self.excluded_ms, ExcludedSpan::NotOpen),
+        }
+    }
+}
+
+/// What a host loop holds under one lock: the holder mark and the spans of
+/// the turn. One lock gives the watch thread a read of both that the loop
+/// thread cannot split.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoopRecord {
+    holder: LoopHolder,
+    spans: SpanRecord,
+}
+
+/// The clock of a host loop, in milliseconds from its creation.
+enum LoopClock {
+    Wall(Instant),
+    /// A clock that a test sets.
+    #[cfg(test)]
+    Manual(Arc<AtomicU64>),
+}
+
+impl LoopClock {
+    fn now_ms(&self) -> u64 {
+        match self {
+            Self::Wall(epoch) => millis_since(*epoch),
+            #[cfg(test)]
+            Self::Manual(now_ms) => now_ms.load(Ordering::Acquire),
+        }
+    }
+}
+
 /// The event loop of a host program, as the host reports it: its last turn,
-/// and the run whose code it runs now. Every method is a short write or
-/// read, safe from any thread.
+/// the run whose code it runs now, and the spans of end-path work that the
+/// block measure leaves out. Every method is a short write or read, safe
+/// from any thread.
 pub struct HostLoop {
-    epoch: Instant,
-    /// Milliseconds from `epoch` to the last turn. The creation of the loop
-    /// counts as its first turn.
+    clock: LoopClock,
+    /// Milliseconds from the creation of the loop to the last turn. The
+    /// creation of the loop counts as its first turn. Written under the lock
+    /// of `record`.
     last_turn_ms: AtomicU64,
-    holder: Mutex<LoopHolder>,
+    record: Mutex<LoopRecord>,
 }
 
 impl Default for HostLoop {
@@ -95,56 +307,112 @@ impl Default for HostLoop {
 impl HostLoop {
     /// A loop that turned now and runs code of no run.
     pub fn new() -> Self {
+        Self::with_clock(LoopClock::Wall(Instant::now()))
+    }
+
+    fn with_clock(clock: LoopClock) -> Self {
         Self {
-            epoch: Instant::now(),
+            clock,
             last_turn_ms: AtomicU64::new(0),
-            holder: Mutex::new(LoopHolder::NoRun),
+            record: Mutex::new(LoopRecord {
+                holder: LoopHolder::NoRun,
+                spans: SpanRecord::default(),
+            }),
         }
     }
 
-    fn lock_holder(&self) -> MutexGuard<'_, LoopHolder> {
-        // A poisoned lock means a panic while it was held; the mark is a
-        // valid value.
-        self.holder.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock_record(&self) -> MutexGuard<'_, LoopRecord> {
+        // A poisoned lock means a panic while it was held; every update of
+        // the record is one step, so it is a valid value.
+        self.record.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The loop turned now. The host's timer calls it every
-    /// [`HOST_LOOP_TURN_TICK`].
-    pub fn turned(&self) {
+    /// [`HOST_LOOP_TURN_TICK`]. The excluded time of the turn before
+    /// restarts. Refused with [`LoopSpanDefect`] while a span is open (a
+    /// span closes inside one step of the loop); the loop is then unchanged.
+    pub fn turned(&self) -> Result<(), LoopSpanDefect> {
+        let mut record = self.lock_record();
+        record.spans.turned()?;
         self.last_turn_ms
-            .store(millis_since(self.epoch), Ordering::Release);
+            .store(self.clock.now_ms(), Ordering::Release);
+        Ok(())
     }
 
     /// The loop runs code of the run of task `task_id` now: for example the
     /// first synchronous part of its body, or of work that it started.
     pub fn hold(&self, task_id: Uuid) {
-        *self.lock_holder() = LoopHolder::Run(task_id);
+        self.lock_record().holder = LoopHolder::Run(task_id);
     }
 
     /// The loop runs code of no run now.
     pub fn release(&self) {
-        *self.lock_holder() = LoopHolder::NoRun;
+        self.lock_record().holder = LoopHolder::NoRun;
+    }
+
+    /// The host starts the end path of a returned result: until the matching
+    /// [`Self::leave_end_path`], its time is not charged to the block, except
+    /// the time of the user-code spans inside it.
+    pub fn enter_end_path(&self) -> Result<(), LoopSpanDefect> {
+        self.enter(SpanMode::Excluded)
+    }
+
+    /// The end path that [`Self::enter_end_path`] started ends. Refused when
+    /// the innermost open span is not an end-path span.
+    pub fn leave_end_path(&self) -> Result<(), LoopSpanDefect> {
+        self.leave(SpanMode::Excluded)
+    }
+
+    /// The host runs a user callback (task code). Its time is charged, also
+    /// inside an end path, until the matching [`Self::leave_user_code`].
+    pub fn enter_user_code(&self) -> Result<(), LoopSpanDefect> {
+        self.enter(SpanMode::Measured)
+    }
+
+    /// The user callback that [`Self::enter_user_code`] started ends.
+    /// Refused when the innermost open span is not a user-code span.
+    pub fn leave_user_code(&self) -> Result<(), LoopSpanDefect> {
+        self.leave(SpanMode::Measured)
+    }
+
+    fn enter(&self, mode: SpanMode) -> Result<(), LoopSpanDefect> {
+        let mut record = self.lock_record();
+        let now_ms = self.clock.now_ms();
+        record.spans.enter(mode, now_ms)
+    }
+
+    fn leave(&self, mode: SpanMode) -> Result<(), LoopSpanDefect> {
+        let mut record = self.lock_record();
+        let now_ms = self.clock.now_ms();
+        record.spans.leave(mode, now_ms)
     }
 
     /// Milliseconds from the loop's epoch to now. Pure read of the clock.
     fn now_ms(&self) -> u64 {
-        millis_since(self.epoch)
+        self.clock.now_ms()
     }
 
     /// One read of the loop by the watch: its last turn, the time of the
-    /// read, and the holder mark, which belongs to the block only when no
-    /// turn came during the read. Pure read.
+    /// read, the excluded time, and the holder mark. The holder and the spans
+    /// belong to the block only when no turn came during the read. The record
+    /// and the time are read under one lock. Pure read.
     fn read(&self) -> LoopRead {
         let last_turn_ms = self.last_turn_ms.load(Ordering::Acquire);
-        let now_ms = self.now_ms();
-        let holder = *self.lock_holder();
-        let holder = match self.last_turn_ms.load(Ordering::Acquire) == last_turn_ms {
-            true => HolderRead::InBlock(holder),
-            false => HolderRead::TurnedDuringRead,
+        let record = self.lock_record();
+        let now_ms = self.clock.now_ms();
+        let holder = record.holder;
+        let (excluded_ms, excluded_span) = record.spans.excluded_at(now_ms);
+        let turned_during_read = self.last_turn_ms.load(Ordering::Acquire) != last_turn_ms;
+        drop(record);
+        let holder = match turned_during_read {
+            false => HolderRead::InBlock(holder),
+            true => HolderRead::TurnedDuringRead,
         };
         LoopRead {
             last_turn_ms,
             now_ms,
+            excluded_ms,
+            excluded_span,
             holder,
         }
     }
@@ -161,12 +429,32 @@ enum HolderRead {
     TurnedDuringRead,
 }
 
+/// Whether an end-path span is the innermost open span of a read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExcludedSpan {
+    Open,
+    NotOpen,
+}
+
 /// One read of a host loop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct LoopRead {
     last_turn_ms: u64,
     now_ms: u64,
+    /// Milliseconds of end-path time since the last turn, up to `now_ms`.
+    excluded_ms: u64,
+    excluded_span: ExcludedSpan,
     holder: HolderRead,
+}
+
+impl LoopRead {
+    /// Milliseconds since `turn_ms` that the block charges: the time since
+    /// the turn without the end-path time. Pure.
+    fn charged_ms(&self, turn_ms: u64) -> u64 {
+        self.now_ms
+            .saturating_sub(turn_ms)
+            .saturating_sub(self.excluded_ms)
+    }
 }
 
 /// What the samples of the current block saw.
@@ -210,7 +498,8 @@ fn culprit_of(samples: BlockSamples) -> HostCulprit {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum HostPass {
     NoReport,
-    /// The loop has not turned for `LOOP_BLOCK_LIMIT`: the one report.
+    /// The loop has not turned for `LOOP_BLOCK_LIMIT`, not counting its
+    /// end-path time: the one report. `blocked_ms` is the time charged.
     Blocked {
         blocked_ms: u64,
         culprit: HostCulprit,
@@ -268,8 +557,9 @@ impl LoopWatchState {
         }
     }
 
-    /// One pass with `read`. A turn since the last sample starts a new
-    /// block. Past the limit, the read is the last sample and the report
+    /// One pass with `read`. While an end-path span is open the pass takes no
+    /// sample and gives no report: the loop runs library work. A turn since
+    /// the last sample starts a new block. Past the limit, the read is the last sample and the report
     /// names the culprit of the block's samples.
     fn pass(&mut self, read: LoopRead) -> HostPass {
         match self.report {
@@ -280,8 +570,12 @@ impl LoopWatchState {
             HolderRead::TurnedDuringRead => return HostPass::NoReport,
             HolderRead::InBlock(holder) => holder,
         };
+        match read.excluded_span {
+            ExcludedSpan::Open => return HostPass::NoReport,
+            ExcludedSpan::NotOpen => {}
+        }
         let turn = read.last_turn_ms.max(self.started_ms);
-        let blocked_ms = read.now_ms.saturating_sub(turn);
+        let blocked_ms = read.charged_ms(turn);
         let stage = stage_of(blocked_ms);
         match stage {
             BlockStage::Turning => return HostPass::NoReport,
@@ -359,6 +653,8 @@ mod tests {
         LoopRead {
             last_turn_ms,
             now_ms,
+            excluded_ms: 0,
+            excluded_span: ExcludedSpan::NotOpen,
             holder: HolderRead::InBlock(holder),
         }
     }
@@ -394,7 +690,7 @@ mod tests {
         let timer = std::thread::spawn(move || {
             while !stop_turning.load(Ordering::Acquire) {
                 std::thread::sleep(HOST_LOOP_TURN_TICK);
-                turning.turned();
+                turning.turned().expect("no span is open");
             }
         });
         let mut watch = HostLoopWatched::Watched(Arc::clone(&host)).start();
@@ -525,6 +821,8 @@ mod tests {
         let turned = LoopRead {
             last_turn_ms: 0,
             now_ms: 6_000,
+            excluded_ms: 0,
+            excluded_span: ExcludedSpan::NotOpen,
             holder: HolderRead::TurnedDuringRead,
         };
         assert_eq!(state.pass(turned), HostPass::NoReport);
@@ -563,5 +861,255 @@ mod tests {
         );
         host.release();
         assert_eq!(host.read().holder, HolderRead::InBlock(LoopHolder::NoRun));
+    }
+
+    /// A host loop on a clock that the test sets, and that clock.
+    fn manual_loop() -> (HostLoop, Arc<AtomicU64>) {
+        let now_ms = Arc::new(AtomicU64::new(0));
+        let host = HostLoop::with_clock(LoopClock::Manual(Arc::clone(&now_ms)));
+        (host, now_ms)
+    }
+
+    fn advance(now_ms: &AtomicU64, by_ms: u64) {
+        now_ms.fetch_add(by_ms, Ordering::AcqRel);
+    }
+
+    /// One pass of `state` over the loop `host`.
+    fn pass_over(state: &mut LoopWatchState, host: &HostLoop) -> HostPass {
+        state.pass(host.read())
+    }
+
+    fn blocked(blocked_ms: u64, task: u128) -> HostPass {
+        HostPass::Blocked {
+            blocked_ms,
+            culprit: HostCulprit::Run(run(task)),
+        }
+    }
+
+    /// An end-path span of 6 s, with a pass every 250 ms inside it and one
+    /// after it: no report.
+    #[test]
+    fn an_end_path_span_longer_than_the_limit_gives_no_report() {
+        let (host, now_ms) = manual_loop();
+        let mut state = LoopWatchState::new(0);
+        host.hold(run(1));
+        host.enter_end_path().expect("enter");
+        for _ in 0..24 {
+            advance(&now_ms, PASS_MS);
+            assert_eq!(pass_over(&mut state, &host), HostPass::NoReport);
+        }
+        host.leave_end_path().expect("leave");
+        assert_eq!(pass_over(&mut state, &host), HostPass::NoReport);
+        assert_eq!(host.read().charged_ms(0), 0);
+    }
+
+    /// A pass inside an open end-path span takes no sample, even when the
+    /// time charged so far is past the sample bound: the holder of that
+    /// moment does not count toward the culprit of the block.
+    #[test]
+    fn a_pass_during_an_open_end_path_span_takes_no_sample() {
+        let (host, now_ms) = manual_loop();
+        let mut state = LoopWatchState::new(0);
+        host.hold(run(1));
+        advance(&now_ms, 300);
+        host.enter_end_path().expect("enter");
+        advance(&now_ms, 100);
+        assert_eq!(host.read().charged_ms(0), 300);
+        assert_eq!(pass_over(&mut state, &host), HostPass::NoReport);
+        assert_eq!(state.samples, BlockSamples::NoSample);
+    }
+
+    /// 3 s of task code and 4 s of end path in one turn: 3 s are charged.
+    #[test]
+    fn task_code_and_end_path_time_in_one_turn_are_charged_apart() {
+        let (host, now_ms) = manual_loop();
+        let mut state = LoopWatchState::new(0);
+        host.hold(run(1));
+        advance(&now_ms, 3_000);
+        host.enter_end_path().expect("enter");
+        advance(&now_ms, 4_000);
+        host.leave_end_path().expect("leave");
+        assert_eq!(host.read().charged_ms(0), 3_000);
+        assert_eq!(pass_over(&mut state, &host), HostPass::NoReport);
+    }
+
+    /// 5.1 s of task code and 0.5 s of end path: a report that names the run
+    /// and charges 5,100 ms.
+    #[test]
+    fn task_code_past_the_limit_is_reported_with_its_charged_time() {
+        let (host, now_ms) = manual_loop();
+        let mut state = LoopWatchState::new(0);
+        host.hold(run(1));
+        advance(&now_ms, 5_100);
+        host.enter_end_path().expect("enter");
+        advance(&now_ms, 500);
+        host.leave_end_path().expect("leave");
+        assert_eq!(pass_over(&mut state, &host), blocked(5_100, 1));
+    }
+
+    /// Eight ends in one turn, each 0.1 s of task code and 0.8 s of end
+    /// path: 0.8 s charged, no report.
+    #[test]
+    fn eight_ends_in_one_turn_give_no_report() {
+        let (host, now_ms) = manual_loop();
+        let mut state = LoopWatchState::new(0);
+        host.hold(run(1));
+        for _ in 0..8 {
+            advance(&now_ms, 100);
+            host.enter_end_path().expect("enter");
+            advance(&now_ms, 800);
+            host.leave_end_path().expect("leave");
+            assert_eq!(pass_over(&mut state, &host), HostPass::NoReport);
+        }
+        assert_eq!(host.read().charged_ms(0), 800);
+    }
+
+    /// The record is one value under one lock. The writer closes a span of
+    /// 6 s (the clock moves only inside the span) again and again; a reader
+    /// reads at the same time. At every read the charged time is 0. A close
+    /// in two steps (the pop, then the add of the segment) shows a charged
+    /// time of 6 s to a read between the steps.
+    #[test]
+    fn a_read_during_the_close_of_a_span_never_sees_half_a_close() {
+        let (host, now_ms) = manual_loop();
+        let host = Arc::new(host);
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reader_host = Arc::clone(&host);
+        let reader_done = Arc::clone(&done);
+        let reader = std::thread::spawn(move || {
+            let mut worst_ms = 0;
+            while !reader_done.load(Ordering::Acquire) {
+                let read = reader_host.read();
+                worst_ms = worst_ms.max(read.charged_ms(read.last_turn_ms));
+            }
+            worst_ms
+        });
+        for _ in 0..20_000 {
+            host.enter_end_path().expect("enter");
+            advance(&now_ms, 6_000);
+            host.leave_end_path().expect("leave");
+        }
+        done.store(true, Ordering::Release);
+        let worst_ms = reader.join().expect("the reader thread ends");
+        assert_eq!(worst_ms, 0);
+    }
+
+    /// A turn while a span is open is a defect of the host, and the loop is
+    /// unchanged.
+    #[test]
+    fn a_turn_with_an_open_span_is_a_defect() {
+        let (host, now_ms) = manual_loop();
+        host.enter_end_path().expect("enter");
+        advance(&now_ms, 100);
+        let refused = host.turned().expect_err("a span is open");
+        assert_eq!(refused.kind, SpanDefectKind::OpenAtTurn { open: 1 });
+        assert_eq!(host.last_turn_ms.load(Ordering::Acquire), 0);
+    }
+
+    /// A callback inside the end path is charged; the end-path time around
+    /// it is not.
+    #[test]
+    fn a_user_callback_inside_the_end_path_is_charged() {
+        let (host, now_ms) = manual_loop();
+        let mut state = LoopWatchState::new(0);
+        host.hold(run(1));
+        host.enter_end_path().expect("enter");
+        advance(&now_ms, 4_000);
+        host.enter_user_code().expect("callback");
+        advance(&now_ms, 5_100);
+        host.leave_user_code().expect("callback ends");
+        advance(&now_ms, 4_000);
+        host.leave_end_path().expect("leave");
+        assert_eq!(pass_over(&mut state, &host), blocked(5_100, 1));
+    }
+
+    /// A callback that calls the codec: the codec brackets its own callbacks
+    /// and does not open another end path, so the time stays charged at
+    /// every depth, and the end-path time after it is excluded again.
+    #[test]
+    fn a_callback_that_calls_the_codec_stays_charged() {
+        let (host, now_ms) = manual_loop();
+        host.enter_end_path().expect("enter");
+        host.enter_user_code().expect("outer callback");
+        advance(&now_ms, 1_000);
+        host.enter_user_code().expect("inner callback");
+        advance(&now_ms, 2_000);
+        host.leave_user_code().expect("inner callback ends");
+        advance(&now_ms, 3_000);
+        host.leave_user_code().expect("outer callback ends");
+        advance(&now_ms, 4_000);
+        host.leave_end_path().expect("leave");
+        assert_eq!(host.read().charged_ms(0), 6_000);
+    }
+
+    /// A user-code span outside an end path is charged like any code.
+    #[test]
+    fn a_user_callback_outside_an_end_path_is_charged() {
+        let (host, now_ms) = manual_loop();
+        let mut state = LoopWatchState::new(0);
+        host.hold(run(1));
+        host.enter_user_code().expect("callback");
+        advance(&now_ms, 5_000);
+        host.leave_user_code().expect("callback ends");
+        assert_eq!(pass_over(&mut state, &host), blocked(5_000, 1));
+    }
+
+    /// A turn restarts the excluded time: end-path time before the turn
+    /// does not reduce the charge of the block after it.
+    #[test]
+    fn a_turn_restarts_the_excluded_time() {
+        let (host, now_ms) = manual_loop();
+        let mut state = LoopWatchState::new(0);
+        host.hold(run(1));
+        host.enter_end_path().expect("enter");
+        advance(&now_ms, 6_000);
+        host.leave_end_path().expect("leave");
+        host.turned().expect("no span is open");
+        advance(&now_ms, 5_000);
+        assert_eq!(pass_over(&mut state, &host), blocked(5_000, 1));
+    }
+
+    /// A leave with no open span is refused.
+    #[test]
+    fn a_leave_with_no_open_span_is_a_defect() {
+        let (host, _now_ms) = manual_loop();
+        let refused = host.leave_end_path().expect_err("no span is open");
+        assert_eq!(
+            refused.kind,
+            SpanDefectKind::LeaveWithoutEnter {
+                mode: SpanMode::Excluded
+            }
+        );
+    }
+
+    /// A leave of the other mode is refused, and the spans stay open.
+    #[test]
+    fn a_leave_of_another_mode_is_a_defect() {
+        let (host, _now_ms) = manual_loop();
+        host.enter_end_path().expect("enter");
+        host.enter_user_code().expect("callback");
+        let refused = host
+            .leave_end_path()
+            .expect_err("the callback is innermost");
+        assert_eq!(
+            refused.kind,
+            SpanDefectKind::LeaveOfOtherMode {
+                mode: SpanMode::Excluded,
+                open: SpanMode::Measured
+            }
+        );
+        host.leave_user_code().expect("the callback is still open");
+        host.leave_end_path().expect("the end path is still open");
+    }
+
+    /// The stack is bounded: the span past the bound is refused.
+    #[test]
+    fn spans_past_the_bound_are_refused() {
+        let (host, _now_ms) = manual_loop();
+        for _ in 0..MAX_OPEN_SPANS {
+            host.enter_user_code().expect("within the bound");
+        }
+        let refused = host.enter_user_code().expect_err("past the bound");
+        assert_eq!(refused.kind, SpanDefectKind::TooDeep);
     }
 }
