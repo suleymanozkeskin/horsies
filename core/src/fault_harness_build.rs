@@ -2,19 +2,23 @@
 //! next to the build under test, so that one fault run holds the builds of
 //! two lines (`faults/tier1`, the release-line rows).
 //!
-//! - The variant is read at compile time from the environment variable
-//!   `HORSIES_FAULT_HARNESS_BUILD`. Unset, the build has the committed
-//!   release line (`core/contract/release_line`) and the embedded migration
-//!   chain: every published build is this one.
+//! - A variant needs two inputs at compile time: the configuration flag
+//!   `--cfg horsies_fault_harness` (in `RUSTFLAGS`) and the environment
+//!   variable `HORSIES_FAULT_HARNESS_BUILD`, which names the variant. With
+//!   neither, the build has the committed release line
+//!   (`core/contract/release_line`) and the embedded migration chain: every
+//!   published build is this one.
+//! - The variable without the flag fails to compile, so a build that sets
+//!   only the variable (for example a downstream crate built from the
+//!   crates.io source) never carries a variant. The flag without the
+//!   variable is the committed build. An unknown or empty value fails to
+//!   compile.
+//! - A build without debug assertions that carries a variant fails to
+//!   compile too. The release workflows fail when the variable is set.
 //! - A variant changes two facts and nothing else: the release line of the
 //!   build ([`crate::broker::release_line::RELEASE_LINE`]), and one migration
 //!   that it appends to the chain (`FAULT_HARNESS_MIGRATION` in
 //!   `broker::migrations`).
-//! - A build without debug assertions that carries a variant fails to
-//!   compile. Every published artifact (the PyPI wheels, the npm addons,
-//!   the binaries) is a release-profile build, so no published build can
-//!   carry a variant; crates.io gets the source, which carries none. An
-//!   unknown value fails to compile.
 
 /// The build variant of this build.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,7 +33,8 @@ pub(crate) enum FaultHarnessBuild {
     /// `Exclusive` migration appended to the chain.
     NextLineExclusiveMigration,
     /// `same-line-online-migration`: the committed line, and one `Online`
-    /// migration appended to the chain. A release that keeps the line.
+    /// migration appended to the chain: a nullable column that the contract
+    /// check classes as no contract change. A release that keeps the line.
     SameLineOnlineMigration,
 }
 
@@ -50,7 +55,8 @@ pub(crate) enum AppendedMigration {
     /// One `Exclusive` migration: a table check validated under ACCESS
     /// EXCLUSIVE.
     Exclusive,
-    /// One `Online` migration: the same check added `NOT VALID`.
+    /// One `Online` migration: a nullable column with no default added to a
+    /// table, a catalog change under ACCESS EXCLUSIVE.
     Online,
 }
 
@@ -116,10 +122,26 @@ const fn same_bytes(left: &[u8], right: &[u8]) -> bool {
     true
 }
 
+/// The value of `HORSIES_FAULT_HARNESS_BUILD` in a build with
+/// `--cfg horsies_fault_harness`.
+#[cfg(horsies_fault_harness)]
+const VARIANT_NAME: Option<&str> = option_env!("HORSIES_FAULT_HARNESS_BUILD");
+
+/// A build without `--cfg horsies_fault_harness` reads no variant: the
+/// variable set without the flag fails the build.
+#[cfg(not(horsies_fault_harness))]
+const VARIANT_NAME: Option<&str> = match option_env!("HORSIES_FAULT_HARNESS_BUILD") {
+    None => None,
+    Some(_) => panic!(
+        "HORSIES_FAULT_HARNESS_BUILD is set in a build without --cfg horsies_fault_harness; \
+         a fault harness build variant needs both (RUSTFLAGS=\"--cfg horsies_fault_harness\")"
+    ),
+};
+
 /// The variant of this build, read at compile time. An unknown value fails
 /// the build.
 pub(crate) const FAULT_HARNESS_BUILD: FaultHarnessBuild =
-    match FaultHarnessBuild::parse(option_env!("HORSIES_FAULT_HARNESS_BUILD")) {
+    match FaultHarnessBuild::parse(VARIANT_NAME) {
         Ok(variant) => variant,
         Err(UnknownVariant) => panic!(
             "HORSIES_FAULT_HARNESS_BUILD names no fault harness build variant; the values are \
@@ -127,8 +149,8 @@ pub(crate) const FAULT_HARNESS_BUILD: FaultHarnessBuild =
         ),
     };
 
-// A variant is never a release-profile build: every published artifact is
-// one, so no published build carries a variant.
+// A second guard: a variant is never a release-profile build, the profile of
+// every published artifact.
 const _: () = assert!(
     matches!(FAULT_HARNESS_BUILD, FaultHarnessBuild::Committed) || cfg!(debug_assertions),
     "HORSIES_FAULT_HARNESS_BUILD is set in a build without debug assertions; a fault harness \

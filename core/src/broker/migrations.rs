@@ -1161,11 +1161,15 @@ const MIGRATION_SOURCES: [MigrationSource; 26] = [
 const FAULT_HARNESS_EXCLUSIVE_SQL: &str = "ALTER TABLE horsies_tasks \
      ADD CONSTRAINT horsies_fault_harness_exclusive CHECK (id IS NOT NULL);\n";
 
-/// The text of the `Online` migration of a fault harness build variant: the
-/// same CHECK added `NOT VALID`, a catalog change under ACCESS EXCLUSIVE that
-/// reads no row. Never in a published build.
-const FAULT_HARNESS_ONLINE_SQL: &str = "ALTER TABLE horsies_tasks \
-     ADD CONSTRAINT horsies_fault_harness_online CHECK (id IS NOT NULL) NOT VALID;\n";
+/// The text of the `Online` migration of a fault harness build variant of
+/// the same line: a nullable column with no default added to
+/// `horsies_tasks`, a catalog change under ACCESS EXCLUSIVE that reads no
+/// row and changes the row type of the table. The contract check classes an
+/// added nullable column as no contract change, so a release with it keeps
+/// the line (`tools/contract-check`, the test of this column). Never in a
+/// published build.
+const FAULT_HARNESS_ONLINE_SQL: &str =
+    "ALTER TABLE horsies_tasks ADD COLUMN horsies_fault_harness_note text;\n";
 
 /// The version of the migration that a fault harness build variant appends:
 /// one above the newest migration of the chain.
