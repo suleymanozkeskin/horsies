@@ -357,3 +357,19 @@ command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_read
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_rbackoff_" }
+
+
+# The writer thread of a shared async child drops its reference to a frame once the frame is
+# written (agent/shared-child-keeps-no-result-copy). The mutation keeps the last frame that the
+# thread wrote while it waits for the next one: the child then holds one result after its write.
+
+[[check]]
+id = "shared-child-writer-keeps-no-written-result"
+file = "clients/python/horsies/core/worker/shared_child.py"
+find = '''                case _:
+                    self._write(item)
+            del item'''
+replace = '''                case _:
+                    self._write(item)'''
+command = "cd clients/python && uv run pytest tests/unit/test_shared_child.py::TestAWrittenResultIsFreed::test_results_written_one_after_another_leave_no_copy -q"
+expect = "fail"
