@@ -74,6 +74,10 @@ export async function startAndRead(workflowId: WorkflowId): Promise<void> {
         // Not retryable for this build: `resendStart` does not take it.
         console.warn(started.error.stored, started.error.ownLine);
         break;
+      case "RELEASE_LINE_MIGRATION_FAILED":
+        // Not retryable: `resendStart` does not take it. Fix the cause, then run `upgrade` with a build of `toLine`.
+        console.warn(started.error.version, started.error.sqlstate, started.error.failure, started.error.toLine);
+        break;
       default:
         assertNever(started.error);
     }

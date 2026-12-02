@@ -102,3 +102,9 @@ class DatabaseErrorCode(StrEnum):
     """An advance away from this build's release line runs; the schema
     install ran nothing. Not retryable for this build.
     """
+
+    RELEASE_LINE_MIGRATION_FAILED = 'RELEASE_LINE_MIGRATION_FAILED'
+    """The stored release line migrates, and records a migration of the
+    advance that failed for good; nothing was written. Not retryable
+    until an operator runs `horsies upgrade` again.
+    """

@@ -42,3 +42,9 @@ class WorkflowStartErrorCode(StrEnum):
     """The database does not admit this build's release line yet; nothing was written.
     Retryable: `resend_start` succeeds after the advance settles.
     """
+
+    RELEASE_LINE_MIGRATION_FAILED = 'RELEASE_LINE_MIGRATION_FAILED'
+    """The stored release line migrates, and records a migration of the advance that failed for
+    good; nothing was written. Not retryable until an operator fixes the cause and runs
+    `horsies upgrade` again. `resend_start` refuses it.
+    """

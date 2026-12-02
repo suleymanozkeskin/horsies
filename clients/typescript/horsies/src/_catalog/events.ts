@@ -249,7 +249,8 @@ export type ReplaceReason =
   | "LOOP_BLOCKED"
   | "LEFTOVER_WORK"
   | "AT_DEADLINE"
-  | "CORE_STOPPED";
+  | "CORE_STOPPED"
+  | "CLAIM_LOST";
 
 export interface SlotDownCauseResourceShortage {
   readonly kind: "resourceShortage";
@@ -1551,6 +1552,7 @@ const REPLACE_REASON_VALUES: ReadonlyArray<ReplaceReason> = [
   "LEFTOVER_WORK",
   "AT_DEADLINE",
   "CORE_STOPPED",
+  "CLAIM_LOST",
 ];
 
 function readReplaceReason(value: WireJson): DecodeResult<ReplaceReason, ValueRefusal> {

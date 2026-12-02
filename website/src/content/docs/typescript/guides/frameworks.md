@@ -114,6 +114,7 @@ function sendErrorStatus(error: TaskSendError<null, "MAILBOX_FULL">): number {
       return 409;
     case "RELEASE_LINE_NOT_YET_ADVANCED":
       return 503;
+    case "RELEASE_LINE_MIGRATION_FAILED":
     case "RELEASE_LINE_ADVANCED":
     case "PAYLOAD_MISMATCH":
     case "SEND_SUPPRESSED":

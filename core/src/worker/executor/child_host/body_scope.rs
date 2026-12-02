@@ -32,6 +32,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use super::run::RunFacts;
+use super::run_work::CancelCause;
 use crate::broker::claims::RunWorkflow;
 use crate::core::task::error::TaskErrorCode;
 use crate::core::task::fn_trait::RawTaskResult;
@@ -161,6 +162,10 @@ pub enum BodyOutcome<'a> {
     /// An operator cancelled the task before the end of the body: the task
     /// is `CANCELLED` (`TASK_CANCELLED`), whatever the body returns.
     Cancelled,
+    /// The claim of the run was lost before the end of the body (recovery
+    /// or another worker took the task), and the worker stopped the run:
+    /// this attempt writes nothing, whatever the body returns.
+    ClaimLost,
 }
 
 impl<'a> BodyOutcome<'a> {
@@ -171,6 +176,17 @@ impl<'a> BodyOutcome<'a> {
             TaskResult::Err(error) => BodyOutcome::Failed {
                 error_code: &error.error_code,
             },
+        }
+    }
+
+    /// How a body ended whose run's cancel signal fired first with
+    /// `cause`: its deadline, an operator cancel, or the stop of its lost
+    /// claim. Pure.
+    pub(super) fn of_parent_stop(cause: CancelCause) -> BodyOutcome<'a> {
+        match cause {
+            CancelCause::Deadline => BodyOutcome::TimedOut,
+            CancelCause::Operator => BodyOutcome::Cancelled,
+            CancelCause::ClaimLost => BodyOutcome::ClaimLost,
         }
     }
 }

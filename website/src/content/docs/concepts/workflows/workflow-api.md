@@ -75,6 +75,7 @@ Returned by `.start()`, `.start_async()`, `start_workflow()`, and `start_workflo
 | `WorkflowStartAsyncContext` | `ASYNC_CONTEXT` | – | `False` | Nothing written |
 | `WorkflowStartReleaseLineAdvanced` | `RELEASE_LINE_ADVANCED` | `stored`, `own_line` | `False` | Nothing written |
 | `WorkflowStartReleaseLineNotYetAdvanced` | `RELEASE_LINE_NOT_YET_ADVANCED` | `stored`, `own_line` | `True` | Nothing written |
+| `WorkflowStartReleaseLineMigrationFailed` | `RELEASE_LINE_MIGRATION_FAILED` | `workflow_name`, `workflow_id`, `from_line`, `to_line`, `own_line`, `version`, `sqlstate`, `failure`, `failed_at` | `False` | Nothing written |
 
 `NoCause()` means that a check refused the input without a Python exception. Match on `cause` before `raise ... from`.
 
@@ -91,6 +92,7 @@ Returned by `.start()`, `.start_async()`, `start_workflow()`, and `start_workflo
 | `ASYNC_CONTEXT` | No | Sync `spec.start()` / `resend_start()` was called on a thread that runs an event loop; nothing was written. Call `await spec.resend_start_async(err)` to complete the start with the error's id |
 | `RELEASE_LINE_ADVANCED` | No | The database admits a newer release line than this build's: the advance migrations run, or the database settled past this build. Nothing was written. A build of the database's line starts it. `stored` is the stored line as text; `own_line` is this build's line |
 | `RELEASE_LINE_NOT_YET_ADVANCED` | Yes | The database does not admit this build's release line yet: it is at an older line, or the advance to this line has not settled. Nothing was written. `resend_start` succeeds after the advance settles |
+| `RELEASE_LINE_MIGRATION_FAILED` | No | `horsies upgrade` recorded an advance migration that the server refused with a permanent SQLSTATE. Nothing was written. Fix the cause that `version`, `sqlstate` and `failure` name, then run `horsies upgrade` with a build of `to_line`. |
 
 `WorkflowStartResendable` is `WorkflowStartEnqueueFailed | WorkflowStartAsyncContext | WorkflowStartReleaseLineNotYetAdvanced`. It is the parameter type of `.resend_start()` and `.resend_start_async()`; another variant is a type error, and at run time it fails an assertion that names the variant. The resend methods start the workflow again with the error's `workflow_id`. An error of another workflow returns `WorkflowStartValidationFailed`.
 

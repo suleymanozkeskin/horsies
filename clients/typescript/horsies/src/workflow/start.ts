@@ -246,6 +246,7 @@ function startErrorWithRetry<R extends BuildReturn>(error: WorkflowStartCoreErro
     case "idConflict":
     case "commandConflict":
     case "releaseLineAdvanced":
+    case "releaseLineMigrationFailed":
       return error;
     default:
       return unreachable(error, "startErrorWithRetry");

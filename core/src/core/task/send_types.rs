@@ -6,7 +6,9 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::broker::release_line::{refused_write_line, RefusedWriteLine, ReleaseLine, StoredLine};
+use crate::broker::release_line::{
+    refused_write_line, RefusedWriteLine, ReleaseLine, ReleaseLineMigrationFailed, StoredLine,
+};
 use crate::broker::{BrokerError, BrokerRefusalCause};
 use crate::core::config::EnqueueRetention;
 use crate::core::history::identity::key_horizon::{KeyHorizon, SendKey};
@@ -14,6 +16,7 @@ use crate::error_catalog::{
     ErrorEnum, ExceptionCause, ExceptionValue, RecordFieldValue, RecordValue,
 };
 use crate::FailureCause;
+use crate::SqlStateCode;
 
 /// Categorized task send failure codes.
 ///
@@ -54,6 +57,11 @@ pub enum TaskSendErrorCode {
     /// line, or the advance migrations run); nothing was written. Retryable:
     /// the send can succeed after the advance settles.
     ReleaseLineNotYetAdvanced,
+    /// The stored release line migrates, and records a migration of the
+    /// advance that failed for good; nothing was written. Non-retryable
+    /// until an operator fixes the cause and runs `horsies upgrade` again.
+    /// The resend methods refuse it.
+    ReleaseLineMigrationFailed,
 }
 
 impl std::fmt::Display for TaskSendErrorCode {
@@ -68,6 +76,7 @@ impl std::fmt::Display for TaskSendErrorCode {
             Self::PayloadTooLarge => write!(f, "PAYLOAD_TOO_LARGE"),
             Self::ReleaseLineAdvanced => write!(f, "RELEASE_LINE_ADVANCED"),
             Self::ReleaseLineNotYetAdvanced => write!(f, "RELEASE_LINE_NOT_YET_ADVANCED"),
+            Self::ReleaseLineMigrationFailed => write!(f, "RELEASE_LINE_MIGRATION_FAILED"),
         }
     }
 }
@@ -352,6 +361,42 @@ pub enum TaskSendError {
         #[error_slot(slot_type = "Int")]
         own_line: ReleaseLine,
     },
+    /// A migration of the advance that the stored release line runs failed for good. Nothing was written.
+    ///
+    /// ``from_line`` and ``to_line`` are the lines of the advance;
+    /// ``own_line`` is the release line of this build. The server refused
+    /// schema migration ``version`` with SQLSTATE ``sqlstate`` and the text
+    /// ``failure``; ``failed_at`` is the time of the record, in UTC, as text.
+    /// The same send is refused again until an operator fixes the cause and
+    /// runs ``horsies upgrade`` with a build of ``to_line``. The resend
+    /// methods refuse this error.
+    #[error_class(
+        class = "TaskSendReleaseLineMigrationFailed",
+        code = "ReleaseLineMigrationFailed",
+        never_retryable
+    )]
+    ReleaseLineMigrationFailed {
+        #[error_slot(slot_type = "Uuid")]
+        task_id: Uuid,
+        #[error_slot(slot_type = "TaskSendPayload", hidden)]
+        payload: Box<TaskSendPayload>,
+        #[error_slot(slot_type = "Str", hidden)]
+        message: String,
+        #[error_slot(slot_type = "Int")]
+        from_line: ReleaseLine,
+        #[error_slot(slot_type = "Int")]
+        to_line: ReleaseLine,
+        #[error_slot(slot_type = "Int")]
+        own_line: ReleaseLine,
+        #[error_slot(slot_type = "Int")]
+        version: i64,
+        #[error_slot(slot_type = "Str", display)]
+        sqlstate: SqlStateCode,
+        #[error_slot(slot_type = "Str")]
+        failure: String,
+        #[error_slot(slot_type = "Str", display)]
+        failed_at: DateTime<Utc>,
+    },
 }
 
 /// What a resend needs: the task id and the payload of the first send.
@@ -379,6 +424,7 @@ impl TaskSendError {
             Self::ReleaseLineNotYetAdvanced { .. } => true,
             Self::AsyncContext { .. }
             | Self::ReleaseLineAdvanced { .. }
+            | Self::ReleaseLineMigrationFailed { .. }
             | Self::IdempotencyKeyConflict { .. }
             | Self::Suppressed { .. }
             | Self::ValidationFailed { .. }
@@ -398,7 +444,8 @@ impl TaskSendError {
             | Self::PayloadTooLarge { message, .. }
             | Self::IdempotencyKeyConflict { message, .. }
             | Self::ReleaseLineAdvanced { message, .. }
-            | Self::ReleaseLineNotYetAdvanced { message, .. } => message.as_str(),
+            | Self::ReleaseLineNotYetAdvanced { message, .. }
+            | Self::ReleaseLineMigrationFailed { message, .. } => message.as_str(),
         }
     }
 
@@ -415,7 +462,8 @@ impl TaskSendError {
             | Self::PayloadTooLarge { .. }
             | Self::IdempotencyKeyConflict { .. }
             | Self::ReleaseLineAdvanced { .. }
-            | Self::ReleaseLineNotYetAdvanced { .. } => FailureCause::PreconditionFailed,
+            | Self::ReleaseLineNotYetAdvanced { .. }
+            | Self::ReleaseLineMigrationFailed { .. } => FailureCause::PreconditionFailed,
         }
     }
 
@@ -427,7 +475,8 @@ impl TaskSendError {
             | Self::PayloadMismatch { task_id, .. }
             | Self::IdempotencyKeyConflict { task_id, .. }
             | Self::ReleaseLineAdvanced { task_id, .. }
-            | Self::ReleaseLineNotYetAdvanced { task_id, .. } => Some(*task_id),
+            | Self::ReleaseLineNotYetAdvanced { task_id, .. }
+            | Self::ReleaseLineMigrationFailed { task_id, .. } => Some(*task_id),
             Self::Suppressed { .. }
             | Self::ValidationFailed { .. }
             | Self::PayloadTooLarge { .. } => None,
@@ -443,7 +492,8 @@ impl TaskSendError {
     /// refusal. A key conflict is a refusal: a repeat of the same send meets
     /// the same conflict, or starts a second task under the key once the
     /// reservation ends. A release line that the database moved past refuses
-    /// every send of this build.
+    /// every send of this build. A recorded migration failure refuses every
+    /// send until an operator's run of `horsies upgrade` settles the advance.
     pub fn resend_target(&self) -> Option<ResendTarget<'_>> {
         match self {
             Self::AsyncContext {
@@ -463,7 +513,8 @@ impl TaskSendError {
             | Self::PayloadMismatch { .. }
             | Self::PayloadTooLarge { .. }
             | Self::IdempotencyKeyConflict { .. }
-            | Self::ReleaseLineAdvanced { .. } => None,
+            | Self::ReleaseLineAdvanced { .. }
+            | Self::ReleaseLineMigrationFailed { .. } => None,
         }
     }
 }
@@ -557,7 +608,9 @@ impl ExceptionCause for EnqueueFailureCause {
 /// - a write that the release line refused is `RELEASE_LINE_ADVANCED` (the
 ///   database moved past this build's line) or
 ///   `RELEASE_LINE_NOT_YET_ADVANCED` (it does not admit the line yet), with
-///   the stored line that the refusal read;
+///   the stored line that the refusal read, or
+///   `RELEASE_LINE_MIGRATION_FAILED` (the stored line records a failed
+///   migration of the advance), with the record;
 /// - every other error is `ENQUEUE_FAILED` with the error's own retryable
 ///   flag; a conflict whose row vanished before the compare and a retention
 ///   class key that no class derives are not retryable.
@@ -606,6 +659,12 @@ pub fn send_error_from_enqueue(
         BrokerError::ReleaseLine(refusal) => {
             release_line_send_error(task_id, payload, message, refused_write_line(refusal))
         }
+        BrokerError::ReleaseLineMigrationFailed(failed) => release_line_send_error(
+            task_id,
+            payload,
+            message,
+            RefusedWriteLine::MigrationFailed(failed.clone()),
+        ),
         BrokerError::EnqueueConflictUnverifiable { .. } => TaskSendError::EnqueueFailed {
             task_id,
             payload: Box::new(payload),
@@ -680,6 +739,29 @@ fn release_line_send_error(
                 message,
                 stored,
                 own_line,
+            }
+        }
+        RefusedWriteLine::MigrationFailed(failed) => {
+            let ReleaseLineMigrationFailed {
+                from,
+                to,
+                own_line,
+                version,
+                sqlstate,
+                failure,
+                failed_at,
+            } = *failed;
+            TaskSendError::ReleaseLineMigrationFailed {
+                task_id,
+                payload: Box::new(payload),
+                message,
+                from_line: from,
+                to_line: to,
+                own_line,
+                version,
+                sqlstate,
+                failure,
+                failed_at,
             }
         }
     }
@@ -779,9 +861,10 @@ mod tests {
 
     /// The fixed `retryable` of a class in the catalog is the value of
     /// `retryable()` for a value of that class: the key conflict, the async
-    /// context and the two release line refusals are the only classes with a
-    /// fixed value. Only the line that is not admitted yet clears (after the
-    /// advance settles).
+    /// context and the three release line refusals are the only classes with
+    /// a fixed value. Only the line that is not admitted yet clears (after
+    /// the advance settles); a recorded migration failure stays until an
+    /// operator's upgrade settles the advance.
     #[test]
     fn the_fixed_retry_slot_of_a_class_is_the_retry_rule_of_its_value() {
         use crate::error_catalog::ErrorSlot;
@@ -814,6 +897,18 @@ mod tests {
             stored: StoredLine::NoSchema,
             own_line: crate::RELEASE_LINE,
         };
+        let migration_failed = TaskSendError::ReleaseLineMigrationFailed {
+            task_id: Uuid::from_u128(6),
+            payload: Box::new(sample_payload()),
+            message: "a migration of the advance was refused".to_owned(),
+            from_line: line(2),
+            to_line: line(3),
+            own_line: line(3),
+            version: 1031,
+            sqlstate: SqlStateCode::parse("23505").expect("a SQLSTATE"),
+            failure: "duplicate key value".to_owned(),
+            failed_at: chrono::DateTime::UNIX_EPOCH,
+        };
         let fixed: Vec<(&str, &ErrorSlot)> = TaskSendError::ERROR_CATALOG
             .classes
             .iter()
@@ -839,12 +934,14 @@ mod tests {
                 (conflict.type_name(), &ErrorSlot::NeverRetryable),
                 (advanced.type_name(), &ErrorSlot::NeverRetryable),
                 (not_yet.type_name(), &ErrorSlot::AlwaysRetryable),
+                (migration_failed.type_name(), &ErrorSlot::NeverRetryable),
             ]
         );
         assert!(!conflict.retryable());
         assert!(!async_context.retryable());
         assert!(!advanced.retryable());
         assert!(not_yet.retryable());
+        assert!(!migration_failed.retryable());
     }
 
     /// A refused input is never replayed: the same input meets the same
@@ -1685,6 +1782,56 @@ mod tests {
                 other => panic!("expected ReleaseLineNotYetAdvanced, got {other:?}"),
             }
         }
+    }
+
+    /// A recorded migration failure of the advance is
+    /// `RELEASE_LINE_MIGRATION_FAILED`, whether the check at the first
+    /// operation or the fence of the write read it: never retryable, the
+    /// resend methods refuse it, and the class shows the lines of the
+    /// advance and the record (`failed_at` as text, in UTC).
+    #[test]
+    fn a_recorded_migration_failure_is_release_line_migration_failed() {
+        let failed_at = chrono::DateTime::parse_from_rfc3339("2026-12-02T08:30:00Z")
+            .expect("a time")
+            .with_timezone(&Utc);
+        let error = BrokerError::ReleaseLineMigrationFailed(Box::new(ReleaseLineMigrationFailed {
+            from: line(2),
+            to: line(3),
+            own_line: line(3),
+            version: 1031,
+            sqlstate: SqlStateCode::parse("23505").expect("a SQLSTATE"),
+            failure: "duplicate key value".to_owned(),
+            failed_at,
+        }));
+        let sent = send_error_from_enqueue(Uuid::from_u128(10), sample_payload(), &error);
+        assert_eq!(sent.code(), TaskSendErrorCode::ReleaseLineMigrationFailed);
+        assert!(!sent.retryable());
+        assert!(!error.is_retryable(), "one retry rule");
+        assert!(sent.resend_target().is_none());
+        assert_eq!(sent.task_id(), Some(Uuid::from_u128(10)));
+        assert_eq!(sent.failure_cause(), FailureCause::PreconditionFailed);
+        assert_eq!(sent.message(), error.to_string());
+        let slots = sent.slot_values();
+        for (name, value) in [
+            ("from_line", SlotData::Int(2)),
+            ("to_line", SlotData::Int(3)),
+            ("own_line", SlotData::Int(3)),
+            ("version", SlotData::Int(1031)),
+            ("sqlstate", SlotData::Text("23505".to_owned())),
+            ("failure", SlotData::Str("duplicate key value")),
+            ("failed_at", SlotData::Text(failed_at.to_string())),
+        ] {
+            assert!(
+                slots
+                    .iter()
+                    .any(|slot| slot.name == name && slot.value == value),
+                "{name}: {slots:?}"
+            );
+        }
+        assert_eq!(
+            TaskSendErrorCode::ReleaseLineMigrationFailed.to_string(),
+            "RELEASE_LINE_MIGRATION_FAILED"
+        );
     }
 
     /// The release line classes show the stored line as the text of its

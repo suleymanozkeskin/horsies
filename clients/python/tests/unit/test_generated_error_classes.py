@@ -70,6 +70,7 @@ SHAPES: Final[tuple[ClassShape, ...]] = (
     ClassShape(result_types.DatabaseReleaseLineAdvanced, broker_errors.DatabaseReleaseLineAdvanced, (('message', False), ('stored', True), ('own_line', True),), 'RELEASE_LINE_ADVANCED', never_retryable=True),
     ClassShape(result_types.DatabaseReleaseLineNewer, broker_errors.DatabaseReleaseLineNewer, (('message', False), ('stored', True), ('own_line', True),), 'RELEASE_LINE_NEWER', never_retryable=True),
     ClassShape(result_types.DatabaseReleaseLineSuperseded, broker_errors.DatabaseReleaseLineSuperseded, (('message', False), ('own_line', True), ('to_line', True),), 'RELEASE_LINE_SUPERSEDED', never_retryable=True),
+    ClassShape(result_types.DatabaseReleaseLineMigrationFailed, broker_errors.DatabaseReleaseLineMigrationFailed, (('message', False), ('from_line', True), ('to_line', True), ('own_line', True), ('version', True), ('sqlstate', True), ('failure', True), ('failed_at', True),), 'RELEASE_LINE_MIGRATION_FAILED', never_retryable=True),
     ClassShape(handle_types.WorkflowHandleNotFound, workflow_handle_errors.WorkflowHandleNotFound, (('message', False), ('workflow_id', True),), 'WORKFLOW_NOT_FOUND', never_retryable=True),
     ClassShape(handle_types.WorkflowHandleDatabaseOperationFailed, workflow_handle_errors.WorkflowHandleDatabaseOperationFailed, (('message', False), ('retryable', True), ('workflow_id', True), ('cause', False),), 'DATABASE_OPERATION_FAILED', never_retryable=False),
     ClassShape(handle_types.WorkflowHandleStoredDataInvalid, workflow_handle_errors.WorkflowHandleStoredDataInvalid, (('message', False), ('workflow_id', True), ('cause', False),), 'STORED_DATA_INVALID', never_retryable=True),
@@ -89,7 +90,9 @@ SHAPES: Final[tuple[ClassShape, ...]] = (
     ClassShape(start_types.WorkflowStartEnqueueFailed, workflow_start_errors.WorkflowStartEnqueueFailed, (('message', False), ('retryable', True), ('workflow_name', True), ('workflow_id', True), ('cause', False),), 'ENQUEUE_FAILED', never_retryable=False),
     ClassShape(start_types.WorkflowStartAsyncContext, workflow_start_errors.WorkflowStartAsyncContext, (('message', False), ('workflow_name', True), ('workflow_id', True),), 'ASYNC_CONTEXT', never_retryable=True),
     ClassShape(start_types.WorkflowStartReleaseLineAdvanced, workflow_start_errors.WorkflowStartReleaseLineAdvanced, (('message', False), ('workflow_name', True), ('workflow_id', True), ('stored', True), ('own_line', True),), 'RELEASE_LINE_ADVANCED', never_retryable=True),
+    ClassShape(start_types.WorkflowStartReleaseLineMigrationFailed, workflow_start_errors.WorkflowStartReleaseLineMigrationFailed, (('message', False), ('workflow_name', True), ('workflow_id', True), ('from_line', True), ('to_line', True), ('own_line', True), ('version', True), ('sqlstate', True), ('failure', True), ('failed_at', True),), 'RELEASE_LINE_MIGRATION_FAILED', never_retryable=True),
     ClassShape(task_send_types.TaskSendReleaseLineAdvanced, task_send_errors.TaskSendReleaseLineAdvanced, (('task_id', True), ('payload', False), ('message', False), ('stored', True), ('own_line', True),), 'RELEASE_LINE_ADVANCED', never_retryable=True),
+    ClassShape(task_send_types.TaskSendReleaseLineMigrationFailed, task_send_errors.TaskSendReleaseLineMigrationFailed, (('task_id', True), ('payload', False), ('message', False), ('from_line', True), ('to_line', True), ('own_line', True), ('version', True), ('sqlstate', True), ('failure', True), ('failed_at', True),), 'RELEASE_LINE_MIGRATION_FAILED', never_retryable=True),
 )
 
 

@@ -10,7 +10,7 @@ from typing import Literal, final
 from horsies._catalog.broker_errors import DatabaseCoreEnqueueError, DatabaseCoreSchemaInstallError, DatabaseInvalidInput, DatabaseInvalidJsonPayload, DatabaseListenerDisabled, DatabaseOperationFailed
 from horsies._catalog.monitoring_errors import MonitoringQueryCoreError, TaskActionCoreError
 from horsies._catalog.workflow_handle_errors import WorkflowHandleDatabaseOperationFailed, WorkflowHandleResumeRecoveryFailed, WorkflowHandleStoredDataInvalid
-from horsies._catalog.workflow_start_errors import WorkflowStartCommandConflict, WorkflowStartEnqueueFailed, WorkflowStartIdConflict, WorkflowStartReleaseLineAdvanced, WorkflowStartReleaseLineNotYetAdvanced
+from horsies._catalog.workflow_start_errors import WorkflowStartCommandConflict, WorkflowStartEnqueueFailed, WorkflowStartIdConflict, WorkflowStartReleaseLineAdvanced, WorkflowStartReleaseLineMigrationFailed, WorkflowStartReleaseLineNotYetAdvanced
 
 
 class CoreError(Exception):
@@ -300,13 +300,13 @@ class CoreHandle:
         on the callback thread for each sub-workflow child that an operation builds. A second
         registration raises RuntimeError. Starts nothing.
         """
-    def start_workflow(self, request: WorkflowStartRequest) -> WorkflowStarted | WorkflowExists | WorkflowStartIdConflict | WorkflowStartCommandConflict | WorkflowStartEnqueueFailed | WorkflowStartReleaseLineAdvanced | WorkflowStartReleaseLineNotYetAdvanced:
+    def start_workflow(self, request: WorkflowStartRequest) -> WorkflowStarted | WorkflowExists | WorkflowStartIdConflict | WorkflowStartCommandConflict | WorkflowStartEnqueueFailed | WorkflowStartReleaseLineAdvanced | WorkflowStartReleaseLineNotYetAdvanced | WorkflowStartReleaseLineMigrationFailed:
         """Start one workflow. Writes; a caller that leaves does not stop it. The children of its
         sub-workflow roots come from the child spec source. A build that raised (KeyboardInterrupt,
         SystemExit, or an Exception such as SerializationError) rolls the start back and raises it
         again. With no child spec source it raises RuntimeError.
         """
-    def start_workflow_async(self, request: WorkflowStartRequest) -> asyncio.Future[WorkflowStarted | WorkflowExists | WorkflowStartIdConflict | WorkflowStartCommandConflict | WorkflowStartEnqueueFailed | WorkflowStartReleaseLineAdvanced | WorkflowStartReleaseLineNotYetAdvanced]:
+    def start_workflow_async(self, request: WorkflowStartRequest) -> asyncio.Future[WorkflowStarted | WorkflowExists | WorkflowStartIdConflict | WorkflowStartCommandConflict | WorkflowStartEnqueueFailed | WorkflowStartReleaseLineAdvanced | WorkflowStartReleaseLineNotYetAdvanced | WorkflowStartReleaseLineMigrationFailed]:
         """The awaitable form of the method above."""
     def resume_workflow(self, workflow_id: uuid.UUID) -> WorkflowResumed | WorkflowNotPaused | WorkflowAbsent | WorkflowHandleDatabaseOperationFailed | WorkflowHandleStoredDataInvalid | WorkflowHandleResumeRecoveryFailed:
         """Resume one workflow tree. Writes; a caller that leaves does not stop it. The child starts
@@ -4017,7 +4017,7 @@ class WorkerBootFailed:
     cause; exit_code is the core's exit code of the end.
     """
     @property
-    def cause(self) -> Literal['SCHEMA_REFUSED', 'CLIENT_FAMILY_REFUSED', 'STATEMENT_POOLED_URL', 'SESSION_NOT_CAPABLE', 'START_TIMED_OUT', 'DATABASE_UNAVAILABLE', 'DATABASE_REFUSED', 'BOOT_ATTEMPTS_EXHAUSTED', 'CHILD_HOOK_FAILED', 'PRELOAD_REFUSED', 'BASELINE_OVER_LIMIT', 'PLACEMENT_REFUSED', 'SPAWNER_START_FAILED', 'CONFIG_REFUSED', 'LISTENER_REFUSED', 'RELEASE_LINE_NEWER', 'RELEASE_LINE_SUPERSEDED', 'RELEASE_LINE_NOT_YET_ADVANCED']: ...
+    def cause(self) -> Literal['SCHEMA_REFUSED', 'CLIENT_FAMILY_REFUSED', 'STATEMENT_POOLED_URL', 'SESSION_NOT_CAPABLE', 'START_TIMED_OUT', 'DATABASE_UNAVAILABLE', 'DATABASE_REFUSED', 'BOOT_ATTEMPTS_EXHAUSTED', 'CHILD_HOOK_FAILED', 'PRELOAD_REFUSED', 'BASELINE_OVER_LIMIT', 'PLACEMENT_REFUSED', 'SPAWNER_START_FAILED', 'CONFIG_REFUSED', 'LISTENER_REFUSED', 'RELEASE_LINE_NEWER', 'RELEASE_LINE_SUPERSEDED', 'RELEASE_LINE_NOT_YET_ADVANCED', 'RELEASE_LINE_MIGRATION_FAILED']: ...
     @property
     def message(self) -> str: ...
     @property

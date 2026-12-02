@@ -10,6 +10,7 @@ export const TaskSendErrorCode = {
   PAYLOAD_TOO_LARGE: "PAYLOAD_TOO_LARGE",
   RELEASE_LINE_ADVANCED: "RELEASE_LINE_ADVANCED",
   RELEASE_LINE_NOT_YET_ADVANCED: "RELEASE_LINE_NOT_YET_ADVANCED",
+  RELEASE_LINE_MIGRATION_FAILED: "RELEASE_LINE_MIGRATION_FAILED",
 } as const;
 
 export type TaskSendErrorCode = (typeof TaskSendErrorCode)[keyof typeof TaskSendErrorCode];

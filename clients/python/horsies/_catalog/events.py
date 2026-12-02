@@ -551,7 +551,7 @@ the recovered-tasks metric, and the `action` of a `TaskRecovered` event).
 """
 
 
-type ReplaceReason = Literal['CHILD_DIED', 'CHANNEL_LOST', 'PROTOCOL_VIOLATION', 'PROTOCOL_MISMATCH', 'KILLED_BY_PARENT', 'SLOT_DEFECT', 'SPAWNER_STOPPED', 'TASK_COUNT', 'MEMORY_LIMIT', 'SECOND_CANCEL', 'LOOP_BLOCKED', 'LEFTOVER_WORK', 'AT_DEADLINE', 'CORE_STOPPED']
+type ReplaceReason = Literal['CHILD_DIED', 'CHANNEL_LOST', 'PROTOCOL_VIOLATION', 'PROTOCOL_MISMATCH', 'KILLED_BY_PARENT', 'SLOT_DEFECT', 'SPAWNER_STOPPED', 'TASK_COUNT', 'MEMORY_LIMIT', 'SECOND_CANCEL', 'LOOP_BLOCKED', 'LEFTOVER_WORK', 'AT_DEADLINE', 'CORE_STOPPED', 'CLAIM_LOST']
 """Why a child ended and was replaced (the `reason` label of
 the children-replaced metric): the loss causes of a child, and the
 reasons why a child retires after a task. The `reason` of a
@@ -584,6 +584,8 @@ reasons why a child retires after a task. The `reason` of a
 `AT_DEADLINE`: A run on the child passed its deadline.
 
 `CORE_STOPPED`: The core of the child stopped, and the child ended itself (exit code 80).
+
+`CLAIM_LOST`: The worker stopped a run on the child whose claim was lost: a thread child closed for it (a thread cannot be stopped), or an isolated child whose run did not end by the grace of the stop was killed.
 """
 
 
@@ -1917,6 +1919,8 @@ def _read_replace_reason(value: object, at: _At) -> Result[ReplaceReason, Malfor
             return Ok('AT_DEADLINE')
         case 'CORE_STOPPED':
             return Ok('CORE_STOPPED')
+        case 'CLAIM_LOST':
+            return Ok('CLAIM_LOST')
         case str():
             return at.refuse(f'ReplaceReason has no value {value[:_MAX_REFUSED_NAME_CHARS]!r}')
         case _:

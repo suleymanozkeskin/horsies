@@ -574,8 +574,11 @@ pub(super) async fn isolated_body(
     match scope.cancel_state() {
         SignalState::NotFired => body.close(&BodyOutcome::of_result(&result)),
         SignalState::Fired {
-            cause: CancelCause::Operator | CancelCause::ClaimLost,
+            cause: CancelCause::Operator,
         } => body.close(&BodyOutcome::Cancelled),
+        SignalState::Fired {
+            cause: CancelCause::ClaimLost,
+        } => body.close(&BodyOutcome::ClaimLost),
         SignalState::Fired {
             cause: CancelCause::Deadline,
         } => unreachable!("{NO_DEADLINE_IN_ISOLATED}"),
@@ -1215,10 +1218,16 @@ async fn async_body(
                     let end = result_end(result);
                     after_return(context, run_ref, &scope, end, grace, started_at).await
                 }
-                SignalState::Fired { cause: CancelCause::Operator | CancelCause::ClaimLost } => {
+                SignalState::Fired { cause: CancelCause::Operator } => {
                     // The body returned after the operator cancel: what it
                     // returned is dropped.
                     open.close(&BodyOutcome::Cancelled);
+                    stop_after_cancel(context, run_ref, &scope, grace).await
+                }
+                SignalState::Fired { cause: CancelCause::ClaimLost } => {
+                    // The body returned after the stop of the lost claim:
+                    // what it returned is dropped.
+                    open.close(&BodyOutcome::ClaimLost);
                     stop_after_cancel(context, run_ref, &scope, grace).await
                 }
                 SignalState::Fired { cause: CancelCause::Deadline } => {
@@ -1236,15 +1245,17 @@ async fn async_body(
                 (SeatEnd::TimedOut, Marker::Skip)
             }
             Fire::AlreadyFired => {
-                // The operator cancel fired first: the deadline adds nothing.
-                open.close(&BodyOutcome::Cancelled);
+                // A stop of the parent fired first: the deadline adds
+                // nothing.
+                let cause = cancel.fired_cause().await;
+                open.close(&BodyOutcome::of_parent_stop(cause));
                 stop_after_cancel(context, run_ref, &scope, grace).await
             }
         },
-        () = cancel.cancelled() => {
-            // Before the deadline branch fires it, only an operator cancel
-            // fires the signal.
-            open.close(&BodyOutcome::Cancelled);
+        cause = cancel.fired_cause() => {
+            // Before the deadline branch fires it, only a stop of the parent
+            // (an operator cancel, or a lost claim) fires the signal.
+            open.close(&BodyOutcome::of_parent_stop(cause));
             stop_after_cancel(context, run_ref, &scope, grace).await
         }
     };
@@ -1551,7 +1562,7 @@ pub(super) async fn serve_shared_thread(
                 target: CancelTarget::Shared(target),
                 cause,
             }) => {
-                cancel_thread_run(&context, &cancels, target, cancel_cause_of(cause)).await;
+                cancel_thread_run(&context, &cancels, target, cause).await;
                 continue;
             }
             Some(
@@ -1615,20 +1626,20 @@ async fn cancel_thread_run(
     context: &HostContext,
     cancels: &InFlightRuns<ThreadSeatCancel>,
     target: RunRef,
-    cause: CancelCause,
+    cause: CancelRunCause,
 ) {
     let RunLookup::InFlight(seat) = cancels.find(target) else {
         log_ignored_cancel(target);
         return;
     };
-    match seat.gate.cancel() {
+    match seat.gate.cancel(cause) {
         GateCancel::BodyRunning => {
-            let _fired = seat.signal.fire(cause);
+            let _fired = seat.signal.fire(cancel_cause_of(cause));
             context.writer.send(ChildFrame::CancelFired(target)).await;
             let _earlier = seat.report.send_replace(CancelReport::Queued);
         }
         GateCancel::BeforeBody => {
-            let _fired = seat.signal.fire(cause);
+            let _fired = seat.signal.fire(cancel_cause_of(cause));
         }
         GateCancel::RunEnded => log_ignored_cancel(target),
     }
@@ -1738,14 +1749,16 @@ const GATE_DEADLINE_FIRED: u8 = 3;
 const GATE_CANCELLED_BEFORE_BODY: u8 = 4;
 /// An operator cancel came first while the body ran.
 const GATE_CANCEL_FIRED: u8 = 5;
+/// The stop of a lost claim came first while the body ran.
+const GATE_CLAIM_LOST_FIRED: u8 = 6;
 
 /// Which came first for a thread run whose body ran: its return, its
-/// deadline, or an operator cancel.
+/// deadline, or a stop of the parent (an operator cancel, or a lost claim).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum GateEnd {
     Returned,
     DeadlineFired,
-    CancelFired,
+    CancelFired { cause: CancelRunCause },
 }
 
 /// Whether the body of a thread run starts.
@@ -1830,13 +1843,18 @@ impl RunGate {
         }
     }
 
-    /// An operator cancel.
-    pub(super) fn cancel(&self) -> GateCancel {
+    /// A stop of the parent for `cause`: an operator cancel, or a lost
+    /// claim.
+    pub(super) fn cancel(&self, cause: CancelRunCause) -> GateCancel {
+        let fired = match cause {
+            CancelRunCause::Operator => GATE_CANCEL_FIRED,
+            CancelRunCause::ClaimLost => GATE_CLAIM_LOST_FIRED,
+        };
         let changed =
             self.0
                 .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| match state {
                     GATE_STARTING => Some(GATE_CANCELLED_BEFORE_BODY),
-                    GATE_RUNNING => Some(GATE_CANCEL_FIRED),
+                    GATE_RUNNING => Some(fired),
                     _ => None,
                 });
         match changed {
@@ -1857,7 +1875,12 @@ impl RunGate {
         ) {
             Ok(_) => GateEnd::Returned,
             Err(GATE_DEADLINE_FIRED) => GateEnd::DeadlineFired,
-            Err(GATE_CANCEL_FIRED) => GateEnd::CancelFired,
+            Err(GATE_CANCEL_FIRED) => GateEnd::CancelFired {
+                cause: CancelRunCause::Operator,
+            },
+            Err(GATE_CLAIM_LOST_FIRED) => GateEnd::CancelFired {
+                cause: CancelRunCause::ClaimLost,
+            },
             Err(other) => unreachable!("the body of a thread run returned in state {other}"),
         }
     }
@@ -1999,11 +2022,12 @@ fn thread_body(seat: &ThreadSeat, body: &ThreadBody<'_>) -> (SeatEnd, Marker) {
             open.close(&BodyOutcome::TimedOut);
             (SeatEnd::TimedOut, Marker::Write)
         }
-        // An operator cancel came first: what the body returned is dropped,
-        // and the row is in history, so no marker is written.
-        GateEnd::CancelFired => {
+        // A stop of the parent came first: what the body returned is
+        // dropped, and no marker is written (an operator cancel moved the
+        // row to history; the claim of a lost one is another's).
+        GateEnd::CancelFired { cause } => {
             timer.abort();
-            open.close(&BodyOutcome::Cancelled);
+            open.close(&BodyOutcome::of_parent_stop(cancel_cause_of(cause)));
             wait_for_cancel_report(runtime, &cancel.report, run_ref);
             (SeatEnd::Cancelled(CancelledBody::Ran), Marker::Skip)
         }

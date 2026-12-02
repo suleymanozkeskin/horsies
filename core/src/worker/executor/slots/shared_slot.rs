@@ -328,11 +328,8 @@ fn leave_at_close(reason: CloseReason) -> ChildLeave {
         CloseReason::SecondCancel => ChildLeave::For(ReplaceReason::SecondCancel),
         CloseReason::LoopBlocked => ChildLeave::For(ReplaceReason::LoopBlocked),
         CloseReason::LeftoverWork => ChildLeave::For(ReplaceReason::LeftoverWork),
-        // A thread child closed at a lost claim ends as at a deadline: the
-        // replace reasons name no lost claim of their own.
-        CloseReason::ClaimLost { .. } | CloseReason::AtDeadline { .. } => {
-            ChildLeave::For(ReplaceReason::AtDeadline)
-        }
+        CloseReason::ClaimLost { .. } => ChildLeave::For(ReplaceReason::ClaimLost),
+        CloseReason::AtDeadline { .. } => ChildLeave::For(ReplaceReason::AtDeadline),
     }
 }
 
@@ -1278,6 +1275,10 @@ mod replace_reason_tests {
             (
                 CloseReason::AtDeadline { culprit: run() },
                 ChildLeave::For(ReplaceReason::AtDeadline),
+            ),
+            (
+                CloseReason::ClaimLost { run: run() },
+                ChildLeave::For(ReplaceReason::ClaimLost),
             ),
         ];
         for (reason, leave) in cases {

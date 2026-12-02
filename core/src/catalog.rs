@@ -448,6 +448,7 @@ mod tests {
             "RELEASE_LINE_NOT_YET_ADVANCED",
             "RELEASE_LINE_NEWER",
             "RELEASE_LINE_SUPERSEDED",
+            "RELEASE_LINE_MIGRATION_FAILED",
         ]);
         // clients/python/horsies/core/models/task_send_types.py
         assert_python_members::<TaskSendErrorCode>(&[
@@ -460,6 +461,7 @@ mod tests {
             "PAYLOAD_TOO_LARGE",
             "RELEASE_LINE_ADVANCED",
             "RELEASE_LINE_NOT_YET_ADVANCED",
+            "RELEASE_LINE_MIGRATION_FAILED",
         ]);
         // clients/python/horsies/core/workflows/start_types.py
         assert_python_members::<WorkflowStartErrorCode>(&[
@@ -471,6 +473,7 @@ mod tests {
             "ASYNC_CONTEXT",
             "RELEASE_LINE_ADVANCED",
             "RELEASE_LINE_NOT_YET_ADVANCED",
+            "RELEASE_LINE_MIGRATION_FAILED",
         ]);
         // clients/python/horsies/monitoring/errors.py
         assert_python_members::<MonitoringQueryErrorCode>(&[

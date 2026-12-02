@@ -523,7 +523,8 @@ const TASK_ROW_END_OUTCOME: &str = "TaskRowEnded | AttemptAlreadyApplied | Attem
 const START_WORKFLOW_OUTCOME: &str =
     "WorkflowStarted | WorkflowExists | WorkflowStartIdConflict | \
      WorkflowStartCommandConflict | WorkflowStartEnqueueFailed | \
-     WorkflowStartReleaseLineAdvanced | WorkflowStartReleaseLineNotYetAdvanced";
+     WorkflowStartReleaseLineAdvanced | WorkflowStartReleaseLineNotYetAdvanced | \
+     WorkflowStartReleaseLineMigrationFailed";
 const START_WORKFLOW_PARAMETERS: &[StubParameter] =
     &[positional("request", "WorkflowStartRequest")];
 const REGISTER_CHILD_SPEC_SOURCE_PARAMETERS: &[StubParameter] = &[positional(
@@ -4331,7 +4332,7 @@ const WORKER_BOOT_CAUSE: &str = "Literal['SCHEMA_REFUSED', 'CLIENT_FAMILY_REFUSE
      'DATABASE_REFUSED', 'BOOT_ATTEMPTS_EXHAUSTED', 'CHILD_HOOK_FAILED', 'PRELOAD_REFUSED', \
      'BASELINE_OVER_LIMIT', 'PLACEMENT_REFUSED', 'SPAWNER_START_FAILED', 'CONFIG_REFUSED', \
      'LISTENER_REFUSED', 'RELEASE_LINE_NEWER', 'RELEASE_LINE_SUPERSEDED', \
-     'RELEASE_LINE_NOT_YET_ADVANCED']";
+     'RELEASE_LINE_NOT_YET_ADVANCED', 'RELEASE_LINE_MIGRATION_FAILED']";
 const WORKER_FAIL_CAUSE: &str = "Literal['SERVICE_LOOP_DIED', 'RUNNER_HEARTBEAT_LOST', \
      'POOL_FAILED', 'BASELINE_OVER_LIMIT', 'CLAIM_FAILED', 'RELEASE_LINE_NOT_YET_ADVANCED']";
 const SUPERSEDED_REASON: &str = "Literal['ADVANCE_REQUESTED', 'ADVANCED_WHILE_RUNNING']";
@@ -4724,6 +4725,7 @@ const IMPORTS: &[StubImport] = &[
             "WorkflowStartEnqueueFailed",
             "WorkflowStartIdConflict",
             "WorkflowStartReleaseLineAdvanced",
+            "WorkflowStartReleaseLineMigrationFailed",
             "WorkflowStartReleaseLineNotYetAdvanced",
         ],
     },

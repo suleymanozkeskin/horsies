@@ -414,6 +414,7 @@ function preparedRefusal(error: SendFailure): TaskSendInError {
     case "idempotencyKeyConflict":
     case "releaseLineAdvanced":
     case "releaseLineNotYetAdvanced":
+    case "releaseLineMigrationFailed":
       throw new TypeError(`sendIn: the checks of a send gave ${error.code}, which only an enqueue gives`);
     default:
       return unreachable(error, "send-in prepared refusal");

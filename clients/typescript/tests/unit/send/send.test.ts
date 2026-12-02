@@ -140,6 +140,7 @@ function retryable(raw: Parameters<typeof sendErrorOfRaw>[0]): RetryableSendErro
     case "RELEASE_LINE_NOT_YET_ADVANCED":
       return error;
     case "RELEASE_LINE_ADVANCED":
+    case "RELEASE_LINE_MIGRATION_FAILED":
     case "IDEMPOTENCY_KEY_CONFLICT":
     case "SEND_SUPPRESSED":
     case "VALIDATION_FAILED":

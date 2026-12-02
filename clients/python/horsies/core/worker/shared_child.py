@@ -161,6 +161,7 @@ from horsies.core.worker.run_cancel import (
     CancelToBody,
     EndCancelled,
     EndNotCancelled,
+    NoParentStop,
     RunCancel,
     parent_stop_cause,
 )
@@ -829,11 +830,12 @@ class SeatLoop:
         (``_end_of``). The seat task ends in the same step of the loop as
         its steps, so ``_fire`` cannot come between the two: a deadline
         that fires later finds the task done and keeps what it returned."""
-        match self._seats[dispatch].stop:
+        seat = self._seats[dispatch]
+        match seat.stop:
             case _Stop.CANCELLED | _Stop.SECOND_CANCEL | _Stop.STUCK:
                 return DeadlineFirst()
             case _Cancelled():
-                return ParentStopFirst()
+                return _parent_stop_first(dispatch, seat.cancel)
             case (
                 _Stop.NO_DEADLINE
                 | _Stop.BEFORE_DEADLINE
@@ -1246,6 +1248,20 @@ async def _next_frame(
                 return frame
             case _ as unreachable:
                 assert_never(unreachable)
+
+
+def _parent_stop_first(dispatch: int, cancel: RunCancel) -> ParentStopFirst:
+    """The order of run ``dispatch``, whose stop step says that the parent
+    stopped it: the stop that its cancel records came first. The step is
+    set only after the cancel recorded the stop, so a cancel with none is a
+    defect."""
+    match cancel.parent_stop():
+        case NoParentStop():
+            raise AssertionError(
+                f'run {dispatch} was stopped by the parent, and its cancel records no such stop',
+            )
+        case cause:
+            return ParentStopFirst(cause=cause)
 
 
 def _stuck_after(stop: _RunStop) -> _RunStop:

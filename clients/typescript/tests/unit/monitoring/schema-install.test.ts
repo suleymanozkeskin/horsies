@@ -94,6 +94,23 @@ describe("installSchema", () => {
     });
   });
 
+  test("a recorded failed migration of the advance is releaseLineMigrationFailed with its record, not retryable", async () => {
+    const error = await failureOf(brokerReleaseLineRefused("DatabaseReleaseLineMigrationFailed"));
+
+    assert.deepEqual(error, {
+      kind: "releaseLineMigrationFailed",
+      code: "RELEASE_LINE_MIGRATION_FAILED",
+      retryable: false,
+      fromLine: 1,
+      toLine: 2,
+      ownLine: 2,
+      version: 1_031n,
+      sqlstate: "23505",
+      failure: "duplicate key value",
+      failedAt: "2026-12-02 08:30:00 UTC",
+    });
+  });
+
   test("every other failure is schemaInitFailed with the retry rule and the cause of the core", async () => {
     const error = await failureOf(brokerOperationFailed("SCHEMA_INIT_FAILED", "install_schema"));
 

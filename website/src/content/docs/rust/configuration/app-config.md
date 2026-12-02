@@ -46,6 +46,9 @@ async fn install_at_startup(app: &Horsies) -> Result<SchemaInstall, String> {
             DatabaseOperationError::ReleaseLineNotYetAdvanced { .. } => {
                 "run `upgrade` with this build"
             }
+            DatabaseOperationError::ReleaseLineMigrationFailed { .. } => {
+                "fix the failed migration, then run `upgrade` with a build of `to_line`"
+            }
             DatabaseOperationError::ReleaseLineNewer { .. }
             | DatabaseOperationError::ReleaseLineSuperseded { .. } => {
                 "run a build of the database's release line"
@@ -64,6 +67,7 @@ async fn install_at_startup(app: &Horsies) -> Result<SchemaInstall, String> {
 | `Err(ReleaseLineNotYetAdvanced { stored, own_line, .. })` | The database does not admit this build's line yet: an older line, an advance to it that has not settled, or a schema from before the release line. In `ObserveOnly` and `AssumeInitialized`, also a database with no horsies schema. Retryable | Nothing was written. Run `upgrade` with this build |
 | `Err(ReleaseLineNewer { stored, own_line, .. })` | The database is at a newer release line. Not retryable | Nothing was written. Run a build of the database's line |
 | `Err(ReleaseLineSuperseded { own_line, to_line, .. })` | An advance away from this build's line runs. Not retryable | Nothing was written. Run a build of `to_line` |
+| `Err(ReleaseLineMigrationFailed { from_line, to_line, own_line, version, sqlstate, failure, failed_at, .. })` | `upgrade` recorded an advance migration that the server refused with a permanent SQLSTATE. Not retryable | Nothing was written. Fix the cause that `version`, `sqlstate` and `failure` name, then run `upgrade` with a build of `to_line`. |
 | `Err(OperationFailed { .. })` with `SCHEMA_INIT_FAILED` | Every other failure: the database cannot be reached, the fleet schema lock did not come within its wait, the schema or the client family is refused. The retry rule is the cause's | Migrations that committed before the failure stay committed |
 | `Err(AsyncContext { .. })` | The blocking form on a thread that runs a tokio runtime | Nothing ran |
 
@@ -71,7 +75,7 @@ async fn install_at_startup(app: &Horsies) -> Result<SchemaInstall, String> {
 - A success is kept for the app's handle: a later call runs nothing and gives the same answer. A failure is not kept: the next call, or the next send, runs the step again.
 - In a worker child the call runs on the child's producer handle, as a send does.
 - `app.ping_database()` is a probe: it connects the app's handle and runs one `SELECT 1`, with no schema statement.
-- A send and a workflow start give one variant, `ReleaseLineAdvanced` (`RELEASE_LINE_ADVANCED`), for the two states that this call gives as `ReleaseLineNewer` and `ReleaseLineSuperseded`. `ReleaseLineNotYetAdvanced` is the same on every call. The table is on [Error Types](/horsies/tasks/error-types/).
+- A send and a workflow start give one variant, `ReleaseLineAdvanced` (`RELEASE_LINE_ADVANCED`), for the two states that this call gives as `ReleaseLineNewer` and `ReleaseLineSuperseded`. `ReleaseLineNotYetAdvanced` and `ReleaseLineMigrationFailed` are the same on every call. The table is on [Error Types](/horsies/tasks/error-types/).
 
 ## AppConfig
 

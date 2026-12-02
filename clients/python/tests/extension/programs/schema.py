@@ -11,6 +11,7 @@ def install() -> Report:
     import horsies._core as core
     from horsies._catalog.broker_errors import (
         DatabaseOperationFailed,
+        DatabaseReleaseLineMigrationFailed,
         DatabaseReleaseLineNewer,
         DatabaseReleaseLineNotYetAdvanced,
         DatabaseReleaseLineSuperseded,
@@ -32,6 +33,7 @@ def install() -> Report:
             DatabaseReleaseLineNewer(code=code, message=message)
             | DatabaseReleaseLineNotYetAdvanced(code=code, message=message)
             | DatabaseReleaseLineSuperseded(code=code, message=message)
+            | DatabaseReleaseLineMigrationFailed(code=code, message=message)
         ):
             return {'outcome': 'ReleaseLineRefused', 'code': code.value, 'message': message}
 

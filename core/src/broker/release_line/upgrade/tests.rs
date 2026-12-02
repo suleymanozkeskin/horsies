@@ -1530,7 +1530,11 @@ async fn a_request_withdrawn_before_the_run_holds_it_again_is_requested_again_an
 
 /// A refused migration of a test: migration 1024, unique violation.
 fn refused_migration() -> MigrationFailure {
-    MigrationFailure::of_stored(1024, "23505".to_owned(), "a test refusal".to_owned())
+    MigrationFailure::of_stored(
+        1024,
+        crate::SqlStateCode::parse("23505").expect("a SQLSTATE"),
+        "a test refusal".to_owned(),
+    )
 }
 
 /// An install that the server refused for good: the error of the install.
@@ -1594,15 +1598,13 @@ fn each_record_answer_text_is_its_answer() {
 }
 
 /// The text of a refusal is cut to the column bound, by characters.
-#[tokio::test]
-async fn a_refused_migration_keeps_its_sqlstate_and_at_most_the_column_bound_of_text() {
-    let cause = crate::db::RefusalCause::Server(Box::new(
-        crate::test_support::raised_server_error("23505", "test refusal").await,
-    ));
+#[test]
+fn a_refused_migration_keeps_its_sqlstate_and_at_most_the_column_bound_of_text() {
+    let sqlstate = crate::SqlStateCode::parse("23505").expect("a SQLSTATE");
     let long = "é".repeat(MIGRATION_FAILURE_TEXT_MAX_CHARS + 10);
-    let failure = MigrationFailure::of_refusal(1024, &cause, &long);
+    let failure = MigrationFailure::of_refusal(1024, sqlstate, &long);
     assert_eq!(failure.version(), 1024);
-    assert_eq!(failure.sqlstate(), "23505");
+    assert_eq!(failure.sqlstate(), sqlstate);
     assert_eq!(
         failure.failure().chars().count(),
         MIGRATION_FAILURE_TEXT_MAX_CHARS
@@ -1952,7 +1954,7 @@ async fn an_install_refused_in_a_migration_transaction_for_good_is_a_refused_mig
     match super::database::install_failure(in_migration(&unique)) {
         InstallFailure::MigrationRefused { failure, .. } => {
             assert_eq!(failure.version(), 1024);
-            assert_eq!(failure.sqlstate(), "23505");
+            assert_eq!(failure.sqlstate().as_str(), "23505");
             assert!(failure.failure().contains("test refusal"), "{failure}");
         }
         other => panic!("expected a refused migration, got {other:?}"),

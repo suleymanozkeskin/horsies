@@ -589,6 +589,7 @@ type TaskSendError = (
     | TaskSendIdempotencyKeyConflict # task_id, payload, message, owner_task_id; retryable is False
     | TaskSendReleaseLineAdvanced    # task_id, payload, message, stored, own_line; retryable is False
     | TaskSendReleaseLineNotYetAdvanced  # task_id, payload, message, stored, own_line; retryable is True
+    | TaskSendReleaseLineMigrationFailed  # task_id, payload, message, from_line, to_line, own_line, version, sqlstate, failure, failed_at; retryable is False
 )
 type TaskSendResendable = (
     TaskSendEnqueueFailed
@@ -615,6 +616,7 @@ Validation failure text never contains the refused value: each failure is `<loc>
 | `PAYLOAD_TOO_LARGE` | Refused | The serialized input exceeded `payload.reject_bytes` bytes of UTF-8 text (off by default); nothing was enqueued — shrink the payload (pass a reference to external storage) or raise the limit |
 | `RELEASE_LINE_ADVANCED` | Refused | The database admits a newer release line than this build's; nothing was enqueued. `retryable` is `False`: a build of the database's line sends. `stored` is the stored line as text, `own_line` this build's line |
 | `RELEASE_LINE_NOT_YET_ADVANCED` | Accepted | The database does not admit this build's release line yet (an older line, or an advance that has not settled); nothing was enqueued. `retryable` is `True`: the resend succeeds after the advance settles |
+| `RELEASE_LINE_MIGRATION_FAILED` | Refused | An advance migration failed with a permanent SQLSTATE, and `horsies upgrade` recorded it; nothing was enqueued. `retryable` is `False`: fix the cause that `version`, `sqlstate` and `failure` name, then run `horsies upgrade` with a build of `to_line`. The error has `from_line`, `to_line`, `own_line`, `version`, `sqlstate`, `failure`, `failed_at` |
 
 ### `TaskSendPayload`
 

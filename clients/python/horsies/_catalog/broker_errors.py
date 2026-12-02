@@ -10,7 +10,7 @@ from typing import ClassVar, Literal
 from horsies._catalog.broker import DatabaseErrorCode
 from horsies._catalog.error_detail import NoCause
 
-__all__ = ['DatabaseOperationFailedCode', 'DatabaseOperationFailed', 'DatabaseEnqueueFailed', 'DatabasePayloadMismatch', 'DatabaseIdempotencyKeyConflict', 'DatabaseInvalidJsonPayload', 'DatabaseInvalidTaskOptions', 'DatabaseInvalidInput', 'DatabaseAsyncContext', 'DatabaseListenerDisabled', 'DatabaseWaitInsideTask', 'DatabaseReleaseLineAdvanced', 'DatabaseReleaseLineNotYetAdvanced', 'DatabaseReleaseLineNewer', 'DatabaseReleaseLineSuperseded', 'DatabaseCoreError', 'DatabaseCoreEnqueueError', 'DatabaseCoreSchemaInstallError']
+__all__ = ['DatabaseOperationFailedCode', 'DatabaseOperationFailed', 'DatabaseEnqueueFailed', 'DatabasePayloadMismatch', 'DatabaseIdempotencyKeyConflict', 'DatabaseInvalidJsonPayload', 'DatabaseInvalidTaskOptions', 'DatabaseInvalidInput', 'DatabaseAsyncContext', 'DatabaseListenerDisabled', 'DatabaseWaitInsideTask', 'DatabaseReleaseLineAdvanced', 'DatabaseReleaseLineNotYetAdvanced', 'DatabaseReleaseLineNewer', 'DatabaseReleaseLineSuperseded', 'DatabaseReleaseLineMigrationFailed', 'DatabaseCoreError', 'DatabaseCoreEnqueueError', 'DatabaseCoreSchemaInstallError']
 
 
 type DatabaseOperationFailedCode = Literal[
@@ -349,6 +349,40 @@ class DatabaseReleaseLineSuperseded:
         return NoCause()
 
 
+@dataclass(slots=True, frozen=True)
+class DatabaseReleaseLineMigrationFailed:
+    """A migration of the advance that the stored release line runs failed for good. Nothing was written.
+
+    ``from_line`` and ``to_line`` are the lines of the advance;
+    ``own_line`` is the release line of this build. The server refused
+    schema migration ``version`` with SQLSTATE ``sqlstate`` and the text
+    ``failure``; ``failed_at`` is the time of the record, in UTC, as text.
+    No worker tries the advance again while the record stands. The same
+    call is refused again until an operator fixes the cause and runs
+    ``horsies upgrade`` with a build of ``to_line``: its settle clears
+    the record.
+    """
+
+    code: ClassVar[DatabaseErrorCode] = DatabaseErrorCode.RELEASE_LINE_MIGRATION_FAILED
+    retryable: ClassVar[bool] = False
+    message: str = field(repr=False)
+    from_line: int
+    to_line: int
+    own_line: int
+    version: int
+    sqlstate: str
+    failure: str
+    failed_at: str
+
+    def failure_cause(self) -> BaseException | NoCause:
+        """The exception of the cause, or ``NoCause()`` when no exception caused it.
+
+        Use it before ``raise ... from``, an ``exc_info=`` or an error tracker
+        call. It does not change the error.
+        """
+        return NoCause()
+
+
 type DatabaseCoreError = (
     DatabaseOperationFailed
     | DatabaseEnqueueFailed
@@ -364,6 +398,7 @@ type DatabaseCoreError = (
     | DatabaseReleaseLineNotYetAdvanced
     | DatabaseReleaseLineNewer
     | DatabaseReleaseLineSuperseded
+    | DatabaseReleaseLineMigrationFailed
 )
 """Every failure of a broker operation that the core gives: one class per state."""
 
@@ -376,6 +411,7 @@ type DatabaseCoreEnqueueError = (
     | DatabaseInvalidInput
     | DatabaseReleaseLineAdvanced
     | DatabaseReleaseLineNotYetAdvanced
+    | DatabaseReleaseLineMigrationFailed
 )
 """Every failure of an enqueue that the core gives."""
 
@@ -385,5 +421,6 @@ type DatabaseCoreSchemaInstallError = (
     | DatabaseReleaseLineNewer
     | DatabaseReleaseLineNotYetAdvanced
     | DatabaseReleaseLineSuperseded
+    | DatabaseReleaseLineMigrationFailed
 )
 """Every failure of a schema install that the core gives."""

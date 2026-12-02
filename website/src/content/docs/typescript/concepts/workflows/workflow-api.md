@@ -506,6 +506,7 @@ The workflow id comes from the task's input, so the workflow starts once: after 
 | `enqueueFailed` | `ENQUEUE_FAILED` | The classification of the cause | `cause` | The connect, the schema install or the start failed. When the commit reply was lost, the workflow may exist |
 | `releaseLineAdvanced` | `RELEASE_LINE_ADVANCED` | `false` | `stored`, `ownLine` (`number`, 1 to 65535) | The database admits a newer release line than the line of this build (`ownLine`); `stored` is the stored line as text. Nothing was written. A build of the database's line starts it |
 | `releaseLineNotYetAdvanced` | `RELEASE_LINE_NOT_YET_ADVANCED` | `true` | `stored`, `ownLine` (`number`, 1 to 65535) | The database does not admit the release line of this build yet. Nothing was written. `resendStart` succeeds after the advance settles |
+| `releaseLineMigrationFailed` | `RELEASE_LINE_MIGRATION_FAILED` | `false` | `fromLine`, `toLine`, `ownLine` (`number`, 1 to 65535), `version` (`bigint`), `sqlstate`, `failure`, `failedAt` | `horsies upgrade` recorded an advance migration that the server refused with a permanent SQLSTATE. Nothing was written. `resendStart` refuses it. Fix the cause that `version`, `sqlstate` and `failure` name, then run `horsies upgrade` with a build of `toLine`. |
 | `seatRelayFull` | `SEAT_RELAY_FULL` | `true` | `cause` | A `SHARED_THREAD` body only: the seat relay holds its bound of waiting calls. Nothing was written |
 
 `app.resendStart(error)` takes only an `ENQUEUE_FAILED` or a `RELEASE_LINE_NOT_YET_ADVANCED` error (`RetryableStartError<R>`); another code is a type error. It sends the same spec again, with the same workflow id and the same sent instant. A workflow that the failed attempt wrote comes back as the handle of that workflow. The meaning of each code is on the [Errors Reference](/horsies/tasks/errors/#workflow-start-error-codes).
@@ -532,6 +533,7 @@ export async function startWithRetry(): Promise<void> {
 
       break;
     case "releaseLineNotYetAdvanced":
+    case "releaseLineMigrationFailed":
     case "validationFailed":
     case "idConflict":
     case "commandConflict":

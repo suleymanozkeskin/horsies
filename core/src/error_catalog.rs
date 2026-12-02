@@ -702,6 +702,7 @@ pub const ERROR_UNIONS: &[ErrorUnion] = &[
             "DatabaseInvalidInput",
             "DatabaseReleaseLineAdvanced",
             "DatabaseReleaseLineNotYetAdvanced",
+            "DatabaseReleaseLineMigrationFailed",
         ],
     },
     ErrorUnion {
@@ -713,6 +714,7 @@ pub const ERROR_UNIONS: &[ErrorUnion] = &[
             "DatabaseReleaseLineNewer",
             "DatabaseReleaseLineNotYetAdvanced",
             "DatabaseReleaseLineSuperseded",
+            "DatabaseReleaseLineMigrationFailed",
         ],
     },
 ];
@@ -995,6 +997,7 @@ mod tests {
                 "TaskSendIdempotencyKeyConflict",
                 "TaskSendReleaseLineAdvanced",
                 "TaskSendReleaseLineNotYetAdvanced",
+                "TaskSendReleaseLineMigrationFailed",
             ]
         );
     }
@@ -1714,6 +1717,23 @@ mod tests {
 
     /// A stored line above this build's line: the database admits a newer
     /// line.
+    /// A recorded failure of migration 1031 of the advance from the line
+    /// before this build's line to this build's line.
+    fn migration_failure() -> crate::broker::release_line::ReleaseLineMigrationFailed {
+        crate::broker::release_line::ReleaseLineMigrationFailed {
+            from: crate::broker::release_line::ReleaseLine::from_stored(
+                crate::RELEASE_LINE.as_sql() - 1,
+            )
+            .expect("the line before this build's line is a release line"),
+            to: crate::RELEASE_LINE,
+            own_line: crate::RELEASE_LINE,
+            version: 1031,
+            sqlstate: crate::SqlStateCode::parse("23505").expect("a SQLSTATE"),
+            failure: "duplicate key value".to_owned(),
+            failed_at: chrono::DateTime::UNIX_EPOCH,
+        }
+    }
+
     fn newer_stored_line() -> crate::broker::release_line::StoredLine {
         crate::broker::release_line::StoredLine::Stage(
             crate::broker::release_line::LineStage::Settled {
@@ -1785,6 +1805,19 @@ mod tests {
                     crate::RELEASE_LINE.as_sql() + 1,
                 )
                 .expect("the next line is a release line"),
+            },
+            {
+                let failed = migration_failure();
+                DatabaseOperationError::ReleaseLineMigrationFailed {
+                    message: failed.to_string(),
+                    from_line: failed.from,
+                    to_line: failed.to,
+                    own_line: failed.own_line,
+                    version: failed.version,
+                    sqlstate: failed.sqlstate,
+                    failure: failed.failure,
+                    failed_at: failed.failed_at,
+                }
             },
         ]
     }
@@ -2330,6 +2363,21 @@ mod tests {
                 stored: crate::broker::release_line::StoredLine::NoSchema,
                 own_line: crate::RELEASE_LINE,
             },
+            {
+                let failed = migration_failure();
+                TaskSendError::ReleaseLineMigrationFailed {
+                    task_id: TASK,
+                    payload: payload(),
+                    message: failed.to_string(),
+                    from_line: failed.from,
+                    to_line: failed.to,
+                    own_line: failed.own_line,
+                    version: failed.version,
+                    sqlstate: failed.sqlstate,
+                    failure: failed.failure,
+                    failed_at: failed.failed_at,
+                }
+            },
         ]
     }
 
@@ -2374,6 +2422,21 @@ mod tests {
                 workflow_id: WORKFLOW,
                 stored: crate::broker::release_line::StoredLine::NoSchema,
                 own_line: crate::RELEASE_LINE,
+            },
+            {
+                let failed = migration_failure();
+                WorkflowStartError::ReleaseLineMigrationFailed {
+                    message: failed.to_string(),
+                    workflow_name: name(),
+                    workflow_id: WORKFLOW,
+                    from_line: failed.from,
+                    to_line: failed.to,
+                    own_line: failed.own_line,
+                    version: failed.version,
+                    sqlstate: failed.sqlstate,
+                    failure: failed.failure,
+                    failed_at: failed.failed_at,
+                }
             },
         ]
     }
@@ -2443,6 +2506,6 @@ mod tests {
                 checked += 1;
             }
         }
-        assert_eq!(checked, 31);
+        assert_eq!(checked, 34);
     }
 }

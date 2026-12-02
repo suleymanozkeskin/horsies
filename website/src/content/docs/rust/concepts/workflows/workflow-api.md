@@ -248,6 +248,7 @@ async fn start_report(rt: TaskRuntime, region: String) -> Result<Uuid, TaskError
 | `AsyncContext` | `AsyncContext` | `workflow_id` |
 | `ReleaseLineAdvanced` | `ReleaseLineAdvanced` | `workflow_id`, `stored`, `own_line` |
 | `ReleaseLineNotYetAdvanced` | `ReleaseLineNotYetAdvanced` | `workflow_id`, `stored`, `own_line` |
+| `ReleaseLineMigrationFailed` | `ReleaseLineMigrationFailed` | `workflow_id`, `from_line`, `to_line`, `own_line`, `version`, `sqlstate`, `failure`, `failed_at` |
 
 `retryable()` is `false` for every variant but `EnqueueFailed` (the classification of its cause) and `ReleaseLineNotYetAdvanced` (always `true`).
 
@@ -260,6 +261,7 @@ async fn start_report(rt: TaskRuntime, region: String) -> Result<Uuid, TaskError
 | `AsyncContext` | A blocking start of `horsies::blocking` on a thread that runs a tokio runtime. Nothing was written; `workflow_id` is the id of the start. Not retryable. See [Blocking API](/horsies/rust/tasks/blocking-api/) |
 | `ReleaseLineAdvanced` | The database admits a newer release line than this build's. Nothing was written. Not retryable for this build |
 | `ReleaseLineNotYetAdvanced` | The database does not admit this build's release line yet. Nothing was written. `resend_start` succeeds after the advance settles |
+| `ReleaseLineMigrationFailed` | `horsies upgrade` recorded an advance migration that the server refused with a permanent SQLSTATE. Nothing was written. Not retryable: `resend_start` refuses it. Fix the cause that `version`, `sqlstate` and `failure` name, then run `horsies upgrade` with a build of `to_line`. |
 
 `WorkflowFunction::resend_start(&error)` starts again with the error's `workflow_id`. It takes an `EnqueueFailed`, an `AsyncContext` or a `ReleaseLineNotYetAdvanced` error. It refuses with `ValidationFailed` an error with another code and an error of another workflow name. For a template, call `start_with_id(parameters, workflow_id)` with the error's id. The meaning of each code is on the [Errors Reference](/horsies/tasks/errors/#workflow-start-error-codes).
 

@@ -123,6 +123,7 @@ from .core.workflows.start_types import (
     WorkflowStartErrorCode,
     WorkflowStartIdConflict,
     WorkflowStartReleaseLineAdvanced,
+    WorkflowStartReleaseLineMigrationFailed,
     WorkflowStartReleaseLineNotYetAdvanced,
     WorkflowStartResult,
     WorkflowStartResendable,
@@ -228,6 +229,7 @@ from .core.models.task_send_types import (
     TaskSendPayloadTooLarge,
     TaskSendIdempotencyKeyConflict,
     TaskSendReleaseLineAdvanced,
+    TaskSendReleaseLineMigrationFailed,
     TaskSendReleaseLineNotYetAdvanced,
 )
 from .core.brokers.enqueue_task import SendKind
@@ -262,6 +264,7 @@ from .core.brokers.result_types import (
     DatabaseAsyncContext,
     DatabaseListenerDisabled,
     DatabaseReleaseLineAdvanced,
+    DatabaseReleaseLineMigrationFailed,
     DatabaseReleaseLineNewer,
     DatabaseReleaseLineNotYetAdvanced,
     DatabaseReleaseLineSuperseded,
@@ -580,6 +583,7 @@ __all__ = [
     'WorkflowStartErrorCode',
     'WorkflowStartIdConflict',
     'WorkflowStartReleaseLineAdvanced',
+    'WorkflowStartReleaseLineMigrationFailed',
     'WorkflowStartReleaseLineNotYetAdvanced',
     'WorkflowStartResult',
     'WorkflowStartResendable',
@@ -673,6 +677,7 @@ __all__ = [
     'TaskSendPayloadTooLarge',
     'TaskSendIdempotencyKeyConflict',
     'TaskSendReleaseLineAdvanced',
+    'TaskSendReleaseLineMigrationFailed',
     'TaskSendReleaseLineNotYetAdvanced',
     'NoCause',
     # Broker result types
@@ -695,6 +700,7 @@ __all__ = [
     'DatabaseAsyncContext',
     'DatabaseListenerDisabled',
     'DatabaseReleaseLineAdvanced',
+    'DatabaseReleaseLineMigrationFailed',
     'DatabaseReleaseLineNewer',
     'DatabaseReleaseLineNotYetAdvanced',
     'DatabaseReleaseLineSuperseded',

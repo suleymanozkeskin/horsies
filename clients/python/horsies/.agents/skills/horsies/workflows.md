@@ -276,6 +276,7 @@ match spec.start():
 | `ASYNC_CONTEXT` | No | Sync `spec.start()` / `resend_start()` called on a thread that runs an event loop; nothing was written — call `await spec.resend_start_async(err)` |
 | `RELEASE_LINE_ADVANCED` | No | The database admits a newer release line than this build's; nothing was written — a build of the database's line starts it |
 | `RELEASE_LINE_NOT_YET_ADVANCED` | Yes | The database does not admit this build's release line yet; nothing was written — `resend_start` succeeds after the advance settles |
+| `RELEASE_LINE_MIGRATION_FAILED` | No | An advance migration failed with a permanent SQLSTATE, and `horsies upgrade` recorded it; nothing was written — fix the cause that `version`, `sqlstate` and `failure` name, then run `horsies upgrade` with a build of `to_line` |
 
 ### Retry
 

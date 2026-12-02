@@ -146,6 +146,7 @@ from horsies.core.brokers.result_types import (
     DatabaseNotAttached,
     DatabasePayloadMismatch,
     DatabaseReleaseLineAdvanced,
+    DatabaseReleaseLineMigrationFailed,
     DatabaseReleaseLineNotYetAdvanced,
     DatabaseResult,
     DatabaseSyncCallError,
@@ -158,6 +159,7 @@ from horsies.core.models.task_send_types import (
     TaskSendPayloadMismatch,
     TaskSendPayloadTooLarge,
     TaskSendReleaseLineAdvanced,
+    TaskSendReleaseLineMigrationFailed,
     TaskSendReleaseLineNotYetAdvanced,
     TaskSendResendable,
     TaskSendResult,
@@ -310,6 +312,7 @@ type _BrokerSendError = (
     | TaskSendAsyncContext
     | TaskSendReleaseLineAdvanced
     | TaskSendReleaseLineNotYetAdvanced
+    | TaskSendReleaseLineMigrationFailed
 )
 
 
@@ -1283,6 +1286,29 @@ def _map_broker_err(
                 message=message,
                 stored=stored,
                 own_line=own_line,
+            )
+        case DatabaseReleaseLineMigrationFailed(
+            message=message,
+            from_line=from_line,
+            to_line=to_line,
+            own_line=own_line,
+            version=version,
+            sqlstate=sqlstate,
+            failure=failure,
+            failed_at=failed_at,
+        ):
+            # Refused for good: the resend methods must not accept it.
+            return TaskSendReleaseLineMigrationFailed(
+                task_id=task_id,
+                payload=payload,
+                message=message,
+                from_line=from_line,
+                to_line=to_line,
+                own_line=own_line,
+                version=version,
+                sqlstate=sqlstate,
+                failure=failure,
+                failed_at=failed_at,
             )
         case _ as unreachable:
             assert_never(unreachable)

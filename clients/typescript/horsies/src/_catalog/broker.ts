@@ -25,6 +25,7 @@ export const DatabaseErrorCode = {
   RELEASE_LINE_NOT_YET_ADVANCED: "RELEASE_LINE_NOT_YET_ADVANCED",
   RELEASE_LINE_NEWER: "RELEASE_LINE_NEWER",
   RELEASE_LINE_SUPERSEDED: "RELEASE_LINE_SUPERSEDED",
+  RELEASE_LINE_MIGRATION_FAILED: "RELEASE_LINE_MIGRATION_FAILED",
 } as const;
 
 export type DatabaseErrorCode = (typeof DatabaseErrorCode)[keyof typeof DatabaseErrorCode];

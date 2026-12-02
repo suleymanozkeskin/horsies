@@ -328,6 +328,19 @@ pub enum BrokerError {
     #[error("{0}")]
     ReleaseLine(crate::broker::release_line::ReleaseLineRefusal),
 
+    /// The stored release line migrates, and records a migration of the
+    /// advance that the server refused for good
+    /// ([`crate::broker::release_line::ReleaseLineMigrationFailed`]): the
+    /// check at the first operation, a worker's finish of the advance, or a
+    /// producer write that the fence refused read the record. No line is
+    /// admitted for writes; nothing was written. Not retryable: no worker
+    /// tries the advance again while the record stands; it ends when an
+    /// operator fixes the cause and runs `horsies upgrade` with a build of
+    /// the target line, whose settle clears the record. Boxed: the record
+    /// holds its texts.
+    #[error("{0}")]
+    ReleaseLineMigrationFailed(Box<crate::broker::release_line::ReleaseLineMigrationFailed>),
+
     /// The stored release line changed while the release line check of the
     /// first operation ran: each of its reads (at most two) found an
     /// abandoned advance request that the withdraw then did not find, or the
@@ -407,7 +420,8 @@ impl BrokerError {
             | Self::ClaimContract(_)
             | Self::PoolSettings(_)
             | Self::RowDecode(_)
-            | Self::ReleaseLineAdvanced { .. } => false,
+            | Self::ReleaseLineAdvanced { .. }
+            | Self::ReleaseLineMigrationFailed(_) => false,
         }
     }
 }
