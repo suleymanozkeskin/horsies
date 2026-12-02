@@ -64,6 +64,41 @@ and there is no migration contract between pre-1.0 versions.
   and the start check of a capped queue): the bound of the longest step of
   a pass plus 30 seconds. A step that has not ended by then still turns
   `/livez` to 503.
+- **A schedule slot that the database refuses stays due until its third
+  refused fire (Python, Rust, TypeScript; migration 1029).** When the
+  database refused the fire of a schedule slot with a permanent error (for
+  example a CHECK violation of the task row), the scheduler moved the
+  schedule past the slot at the first refusal, and the slot was lost with no
+  run recorded. Now the scheduler counts each refused fire of a slot in the
+  state row of the schedule: migration 1029 adds the nullable columns
+  `refused_slot_at` (the slot) and `refused_fires` (the count) to
+  `horsies_schedule_state`. Every scheduler counts on the same row, and the
+  count stays after a restart. The slot stays due and fires again at the
+  next tick; at the third refused fire of the same slot the scheduler moves
+  the row past the slot and records no run, as before. A count belongs to
+  its slot: a refusal of a later slot starts again at 1. A refusal of the
+  release line, and a failure whose cause may clear, are not counted and
+  keep the schedule due.
+- **A send in the caller's transaction after an installation reset sends
+  once more on the new id (Python, Rust, TypeScript).** A process keeps the
+  installation id that its app's handle read. After `horsies installation
+  reset` (Rust: `<binary> installation reset`), the statement of each send
+  in a caller's transaction found the new id, wrote nothing, and the send
+  ended with `TransactionOnOtherDatabase` (retry `NEVER`) until the process
+  restarted. Now, after such a statement, the handle reads its own id again.
+  When the handle's database stores the id that the statement found, the
+  handle keeps that id, and the send runs its statement once more, on the
+  new id, in the same caller's transaction; the answer of that second
+  statement is final. The send still ends with `TransactionOnOtherDatabase`
+  when the handle's database stores another id (the transaction is on
+  another database), or when a second reset came between the two
+  statements. When the second read fails, the send ends with
+  `HandleConnectFailed` (nothing written; the retry rule of its cause). The
+  core adds `PostgresBroker::recheck_installation` and
+  `InstallationRecheck`. The reset command now prints that a process keeps
+  its id until a send in a caller's transaction finds the new id. A rerun in
+  the caller's transaction does not read the id again: it uses the new id
+  after a send of the same process found it, or after a restart.
 - **An older build of a release line starts beside the newer migrations of
   its line (Python, Rust, TypeScript).** A release that keeps the release
   line may add `Online` migrations. A process of an older build of the same

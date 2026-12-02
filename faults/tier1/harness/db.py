@@ -517,6 +517,8 @@ REWIND_DROP_COLUMNS: Final[tuple[tuple[int, str, str], ...]] = (
     (1024, 'horsies_release_line', 'migration_failed_version'),
     (1024, 'horsies_release_line', 'migration_failed_sqlstate'),
     (1024, 'horsies_release_line', 'migration_failure'),
+    (1029, 'horsies_schedule_state', 'refused_slot_at'),
+    (1029, 'horsies_schedule_state', 'refused_fires'),
 )
 REWIND_DROP_FUNCTIONS: Final[tuple[tuple[int, str], ...]] = (
     (1016, 'horsies_release_unstarted_attempt'),

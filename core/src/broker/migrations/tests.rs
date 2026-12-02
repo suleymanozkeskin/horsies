@@ -6179,23 +6179,20 @@ fn function_names<'t>(text: &'t str, prefix: &str) -> Vec<&'t str> {
         .collect()
 }
 
-/// Migration 1027 is the newest link of the chain: it publishes no reader,
-/// declares no index step, admits no client family, locks no table
+/// Migration 1027 is the twenty-eighth link of the chain: it publishes no
+/// reader, declares no index step, admits no client family, locks no table
 /// (`Online`), and its checksum is SHA-384 of its file. Its text names no
 /// schema, holds no transaction control, drops and alters nothing, builds
 /// no index and writes no row at the top level: it creates
 /// `horsies_commit_waits_for_replication` and replaces ten functions in
-/// place, each with its argument list and result. The file list of the
-/// harnesses ends with this file.
+/// place, each with its argument list and result. Migration 1029 follows it.
 #[test]
-fn the_commit_waits_for_replication_is_the_newest_migration() {
+fn the_commit_waits_for_replication_is_the_twenty_eighth_migration() {
     let chain = embedded_migrations();
-    let (version, name, text) = *LATER_MIGRATION_FILES
-        .last()
-        .expect("the chain has migrations after the baseline");
-    let migration = chain.last().expect("the chain is not empty");
-    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
-    assert_eq!(chain.len() - 1, advance_self_healing_position() + 3);
+    let (version, name, text) = LATER_MIGRATION_FILES[26];
+    let position = advance_self_healing_position() + 3;
+    let migration = &chain[position];
+    assert_eq!(position, 27);
     assert_eq!(version, COMMIT_WAITS_FOR_REPLICATION_MIGRATION_VERSION);
     assert_eq!(migration.version, 1027);
     assert_eq!(migration.description, "commit waits for replication");
@@ -6206,10 +6203,7 @@ fn the_commit_waits_for_replication_is_the_newest_migration() {
         ClientFamily::Rust,
         ClientFamily::TypeScript,
     ] {
-        assert_eq!(
-            family_row_at(chain, chain.len() - 1, own),
-            FamilyRow::NotWritten
-        );
+        assert_eq!(family_row_at(chain, position, own), FamilyRow::NotWritten);
     }
     assert_eq!(migration.readers, ReaderPublication::NotPublished);
     assert!(migration.exact_indexes.is_empty());
@@ -6218,10 +6212,6 @@ fn the_commit_waits_for_replication_is_the_newest_migration() {
     assert_eq!(
         migration.checksum.as_slice(),
         Sha384::digest(text.as_bytes()).as_slice()
-    );
-    assert_eq!(
-        expected_schema_version(),
-        COMMIT_WAITS_FOR_REPLICATION_MIGRATION_VERSION
     );
     assert!(
         !text.contains("public."),
@@ -6268,6 +6258,87 @@ fn the_commit_waits_for_replication_is_the_newest_migration() {
             "horsies_workflow_resume",
         ]
     );
+    let files = migration_sql_file_texts();
+    assert_eq!(
+        files[BASELINE_SQL_FILE_TEXTS.len() + 26],
+        (version, name, text)
+    );
+}
+
+/// Migration 1029 is the newest link of the chain: it publishes no reader,
+/// declares no index step, admits no client family, locks no table beyond a
+/// catalog change (`Online`), and its checksum is SHA-384 of its file. Its
+/// text names no schema, holds no transaction control, builds no index and
+/// writes no row. It alters only `horsies_schedule_state`: two nullable
+/// columns with no default and no CHECK. The file list of the harnesses ends
+/// with this file.
+#[test]
+fn the_schedule_refused_fires_is_the_newest_migration() {
+    let chain = embedded_migrations();
+    let (version, name, text) = *LATER_MIGRATION_FILES
+        .last()
+        .expect("the chain has migrations after the baseline");
+    let migration = chain.last().expect("the chain is not empty");
+    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
+    assert_eq!(chain.len() - 1, advance_self_healing_position() + 4);
+    assert_eq!(version, SCHEDULE_REFUSED_FIRES_MIGRATION_VERSION);
+    assert_eq!(migration.version, 1029);
+    assert_eq!(migration.description, "schedule refused fires");
+    assert_eq!(migration.locking, MigrationLocking::Online);
+    assert!(migration.admitted_families.is_empty());
+    for own in [
+        ClientFamily::Python,
+        ClientFamily::Rust,
+        ClientFamily::TypeScript,
+    ] {
+        assert_eq!(
+            family_row_at(chain, chain.len() - 1, own),
+            FamilyRow::NotWritten
+        );
+    }
+    assert_eq!(migration.readers, ReaderPublication::NotPublished);
+    assert!(migration.exact_indexes.is_empty());
+    assert!(migration.retired_indexes.is_empty());
+    assert_eq!(migration.script.sql(), text);
+    assert_eq!(
+        migration.checksum.as_slice(),
+        Sha384::digest(text.as_bytes()).as_slice()
+    );
+    assert_eq!(
+        expected_schema_version(),
+        SCHEDULE_REFUSED_FIRES_MIGRATION_VERSION
+    );
+    assert!(
+        !text.contains("public."),
+        "the migration names the public schema"
+    );
+    let statements = top_level_lines(text);
+    for statement in &statements {
+        let upper = statement.to_uppercase();
+        assert!(
+            !["BEGIN;", "COMMIT;", "ROLLBACK;", "START TRANSACTION;"].contains(&upper.as_str()),
+            "the migration holds transaction control: {statement}"
+        );
+        for refused in ["CREATE ", "DROP ", "INSERT ", "UPDATE ", "DELETE "] {
+            assert!(
+                !upper.starts_with(refused),
+                "the migration does more than add two columns: {statement}"
+            );
+        }
+    }
+    assert!(
+        statements
+            .iter()
+            .any(|statement| statement.starts_with("ALTER TABLE horsies_schedule_state")),
+        "the migration alters horsies_schedule_state"
+    );
+    for line in text.lines().filter(|line| !line.starts_with('-')) {
+        let upper = line.to_uppercase();
+        assert!(
+            !upper.contains("CONSTRAINT") && !upper.contains("CHECK") && !upper.contains("DEFAULT"),
+            "a constraint on an existing table is a contract change: {line}"
+        );
+    }
     let files = migration_sql_file_texts();
     assert_eq!(
         files.len(),
@@ -8440,6 +8511,7 @@ fn each_migration_declares_how_it_locks() {
             (1025, online),
             (1026, online),
             (1027, online),
+            (1029, online),
         ]
     );
     assert_eq!(

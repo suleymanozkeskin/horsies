@@ -362,6 +362,7 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<operations::send_in::AppDatabaseNotDeclaredRecord>()?;
     module.add_class::<operations::send_in::SendInPrepared>()?;
     module.add_class::<operations::send_in::SendInHandleFailed>()?;
+    module.add_class::<operations::send_in::SendInRefusalStands>()?;
     module.add_class::<operations::send_in::SendInQueued>()?;
     module.add_class::<operations::send_in::SendInKeyConflict>()?;
     module.add_class::<operations::send_in::SendInClassNotRegistered>()?;

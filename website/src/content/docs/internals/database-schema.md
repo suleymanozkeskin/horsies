@@ -1,7 +1,7 @@
 ---
 title: Database Schema
 section: shared
-summary: PostgreSQL tables for live tasks, the task-history archive, workflows, heartbeats, worker states, and schedules (migration chain 1000 to 1027).
+summary: PostgreSQL tables for live tasks, the task-history archive, workflows, heartbeats, worker states, and schedules (migration chain 1000 to 1029).
 related: [../../configuration/broker-config]
 tags: [internals, database, schema, PostgreSQL, task-history]
 ---
@@ -40,6 +40,7 @@ The schema is a chain of migrations. Each migration runs in its own transaction,
 | 1025 | `core/migrations/1025_advance_self_healing_validate.sql` | Validates the CHECK `horsies_release_line_advance_records` of 1024, in its own transaction |
 | 1026 | `core/migrations/1026_claim_local_taken.sql` | What is taken on the claiming worker, in the claim: `horsies_claim` takes `p_local_taken`, the slots or seats of each budget that are taken on the worker, and counts a budget as taken by the greater of it and the worker's rows in flight; `horsies_claim`, `horsies_claim_plan` and `horsies_claim_candidates` take `p_live_task_ids`, the tasks that a child of the worker runs or may still run, whose rows the pass neither plans nor takes |
 | 1027 | `core/migrations/1027_commit_waits_for_replication.sql` | Each answer that reports an earlier commit and writes no row commits with a wait for synchronous replication: `horsies_commit_waits_for_replication` (new) writes one WAL record, a transactional logical decoding message with the prefix `horsies`, which takes the transaction id. PostgreSQL waits for the synchronous standbys at a commit only when the transaction wrote WAL, and WAL is one sequence, so that wait covers the earlier commit. It is called by `horsies_terminalization_miss` and `horsies_cancel_task` (a task with no live row), `horsies_workflow_node_apply` (no phase-2 record), `horsies_enqueue_task` (a repeated send found in history), `horsies_insert_task_rows` (an id that a live row holds), `horsies_command_result` and `horsies_rerun_command_result` (every answer; both are `VOLATILE` now), `horsies_settle_first_line` (`LINE_RECORDED` before the lock), `horsies_workflow_pause` and `horsies_workflow_resume` (the refusal that reports the status) |
+| 1029 | `core/migrations/1029_schedule_refused_fires.sql` | `horsies_schedule_state` gets the nullable columns `refused_slot_at` (the `next_run_at` of the slot whose fires the database refused last) and `refused_fires` (how many fires of that slot were refused). The scheduler moves a row past a slot at the third refused fire |
 
 The files of migration 1000:
 
@@ -594,10 +595,12 @@ The installation id of the database. One row. Migration 1013 writes it; no later
 | `installation_id` | `uuid` | The id of the database |
 | `recorded_at` | `timestamptz` | When the id was written: by the migration, or by the last reset |
 
-A handle reads the id once and keeps it; `check --live` prints it. `horsies_reset_installation(p_current)` writes a
-new id only when the stored id is `p_current` (`RESET`); it answers `CURRENT_DIFFERS` with the stored id, or
-`NOT_RECORDED` for a table with no row, and writes nothing. The command `installation reset` calls it. The row
-replicates, so a promoted standby keeps the id; a database restored from a dump keeps it too, until it is reset.
+A handle reads the id once and keeps it; `check --live` prints it. When a send in a caller's transaction finds
+another id, the handle reads its id again and keeps the new one if its own database stores it.
+`horsies_reset_installation(p_current)` writes a new id only when the stored id is `p_current` (`RESET`); it
+answers `CURRENT_DIFFERS` with the stored id, or `NOT_RECORDED` for a table with no row, and writes nothing. The
+command `installation reset` calls it. The row replicates, so a promoted standby keeps the id; a database restored
+from a dump keeps it too, until it is reset.
 
 ## horsies_command_answers
 
@@ -638,6 +641,8 @@ Scheduler execution tracking.
 | `run_count` | `integer` | Total executions |
 | `config_hash` | `bytea` | Configuration hash, 32 bytes |
 | `updated_at` | `timestamptz` | Last state update |
+| `refused_slot_at` | `timestamptz` | `next_run_at` of the slot whose fires the database refused last; `NULL` until the first refused fire |
+| `refused_fires` | `integer` | How many fires of that slot were refused (1 or more); `NULL` until the first refused fire. At the third refused fire the scheduler moves the row past the slot |
 
 ## Notifications
 

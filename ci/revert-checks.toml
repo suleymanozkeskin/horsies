@@ -502,3 +502,90 @@ command = 'cargo test -p horsies-core --lib --features web -- workflow_engine::p
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_e1count_" }
+
+# A send in the caller's transaction after an installation reset reads the handle's id again and
+# sends once more on the new id (agent/recovery-e-send-schedule).
+
+[[check]]
+id = "send-in-recheck-adopts-the-found-id"
+file = "core/src/broker/installation.rs"
+find = '        RecordedInstallation::Recorded(current) if current == found => {'
+replace = '        RecordedInstallation::Recorded(current) if current != found => {'
+command = 'cargo test -p horsies-core --lib -- broker::installation::tests::a_recheck_after_a_reset_keeps_the_found_id --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "send-in-recheck-keeps-the-new-id"
+file = "core/src/broker/postgres.rs"
+find = '                *self.lock_kept_installation() = KeptInstallation::Read(current);'
+replace = '                let _kept = current;'
+command = 'cargo test -p horsies-core --lib -- broker::installation::tests::a_recheck_after_a_reset_keeps_the_found_id --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "send-in-recheck-no-read-for-no-row"
+file = "core/src/broker/postgres.rs"
+find = '            FoundInstallation::NotRecorded => return Ok(InstallationRecheck::Differs),'
+replace = '            FoundInstallation::NotRecorded => InstallationId::from_uuid(Uuid::nil()),'
+command = 'cargo test -p horsies-core --lib -- broker::installation::tests::a_recheck_of_no_found_row_answers_differs_with_no_read --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "send-in-rust-runs-again-on-the-new-id"
+file = "clients/rust/horsies/src/send/send_in.rs"
+find = '            let again = statement_on(checked, current);'
+replace = '            let again = statement_on(checked, expected);'
+command = 'cargo test -p horsies --features tokio-postgres,sqlx --test send_in_caller_transaction -- a_reset_between_two_sends_in_one_transaction_queues_the_second_send --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "send-in-ts-sends-again-after-a-reset"
+file = "clients/typescript/horsies/src/send-in/send-in.ts"
+find = '      return runSecondStatement(send, transaction, { ...prepared, installationId: rechecked.installationId }, rechecked.statement);'
+replace = '      return err(sendInErrorOf(refusal, undefined, prepared.readForm));'
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/send-in/send-in.test.ts -t "a reset: the same send runs once more in the same transaction on the new id, and is Queued"'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "send-in-ts-rechecks-after-another-installation"
+file = "clients/typescript/horsies/src/send-in/send-in.ts"
+find = '      return answer.error.error.kind === "transactionOnOtherDatabase"'
+replace = '      return false'
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/send-in/send-in.test.ts -t "a handle whose database does not hold the found id: the first error stands, and one statement ran"'''
+expect = "fail"
+timeout_minutes = 45
+
+# A refused schedule slot stays due until its third refused fire; the count is kept in
+# horsies_schedule_state (migration 1029; agent/recovery-e-send-schedule).
+
+[[check]]
+id = "schedule-refused-verdict-moves-at-first-refusal"
+file = "core/src/worker/scheduler/service.rs"
+find = '    match refused_fires >= REFUSED_FIRES_BEFORE_SKIP {'
+replace = '    match refused_fires >= 1 {'
+command = 'cargo test -p horsies-core --lib -- worker::scheduler::service::tests::the_third_refused_fire_of_a_slot_moves_the_row_past_it --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "schedule-refused-count-adds-one-per-slot"
+file = "core/src/worker/scheduler/state.rs"
+find = 'SET refused_fires = CASE WHEN refused_slot_at = $2 THEN refused_fires + 1 ELSE 1 END,'
+replace = 'SET refused_fires = CASE WHEN refused_slot_at = $2 THEN 1 ELSE 1 END,'
+command = 'cargo test -p horsies-core --lib -- worker::scheduler::state::tests::the_second_refused_fire_of_the_same_slot_is_counted_as_two worker::scheduler::service::tests::fire_tests::two_schedulers_share_one_refusal_count'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "schedule-refused-count-survives-a-restart"
+file = "core/src/worker/scheduler/service.rs"
+find = 'const REFUSED_FIRES_BEFORE_SKIP: u32 = 3;'
+replace = 'const REFUSED_FIRES_BEFORE_SKIP: u32 = 1;'
+command = 'cargo test -p horsies-core --lib -- worker::scheduler::service::tests::fire_tests::the_refusal_count_survives_a_scheduler_restart --exact'
+expect = "fail"
+timeout_minutes = 45
