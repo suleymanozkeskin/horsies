@@ -81,6 +81,11 @@ CREATE TABLE IF NOT EXISTS fault_unfenced_writes (
     worker_host text NOT NULL,
     written_at timestamp with time zone NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS fault_send_in_orders (
+    order_key text PRIMARY KEY,
+    created_at timestamp with time zone NOT NULL DEFAULT now()
+);
 """
 
 
@@ -358,10 +363,12 @@ def truncate_all(db_url: str) -> None:
                     horsies_worker_liveness,
                     horsies_worker_capabilities,
                     horsies_key_reservations,
+                    horsies_command_answers,
                     fault_fenced_state,
                     fault_fenced_committed,
                     fault_fenced_refusals,
-                    fault_unfenced_writes
+                    fault_unfenced_writes,
+                    fault_send_in_orders
                 CASCADE
                 """,
             )
@@ -1502,3 +1509,85 @@ def reset_server_tcp_keepalives(db_url: str) -> ServerTcpKeepaliveSettings:
             f'(expected idle_ms >= {DEFAULT_OS_TCP_KEEPALIVE_MIN_IDLE_MS} and user_timeout_ms == 0)',
         )
     return effective
+
+
+APP_BACKENDS_GONE_DEFAULT_TIMEOUT_S: Final = 10.0
+APP_BACKENDS_GONE_POLL_S: Final = 0.05
+
+
+def parse_plpgsql_function_calls_result(
+    setting_row: tuple[Any, ...] | None,
+    calls_row: tuple[Any, ...] | None,
+) -> tuple[bool, int]:
+    """Parse ``SHOW track_functions`` and ``pg_stat_user_functions`` sum rows. Pure."""
+    setting = str(setting_row[0]).strip().lower() if (setting_row is not None and setting_row[0] is not None) else 'none'
+    enabled = setting in ('pl', 'all')
+    calls = int(calls_row[0]) if (calls_row is not None and calls_row[0] is not None) else 0
+    return enabled, calls
+
+
+def fetch_plpgsql_function_calls(
+    db_url: str,
+    *,
+    funcname: str,
+    schemaname: str = 'public',
+) -> tuple[bool, int]:
+    """Read PostgreSQL ``pg_stat_user_functions`` call count for ``schemaname.funcname``.
+
+    Returns ``(tracking_enabled, total_calls)``. Calls ``pg_stat_clear_snapshot()``
+    first so the session reads fresh shared-memory stats without stale caching.
+    """
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute('SHOW track_functions')
+            setting_row = cur.fetchone()
+            cur.execute('SELECT pg_stat_clear_snapshot()')
+            cur.execute(
+                'SELECT COALESCE(SUM(calls), 0)::bigint '
+                'FROM pg_stat_user_functions '
+                'WHERE schemaname = %s AND funcname = %s',
+                (schemaname, funcname),
+            )
+            calls_row = cur.fetchone()
+    return parse_plpgsql_function_calls_result(setting_row, calls_row)
+
+
+def count_send_in_orders(db_url: str, *, order_key: str) -> int:
+    """Count rows in external ``fault_send_in_orders`` matching ``order_key``."""
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                'SELECT count(*) FROM fault_send_in_orders WHERE order_key = %s',
+                (order_key,),
+            )
+            row = cur.fetchone()
+            return int(row[0]) if row else 0
+
+
+def wait_app_backends_gone(
+    db_url: str,
+    *,
+    application_name: str,
+    timeout_s: float = APP_BACKENDS_GONE_DEFAULT_TIMEOUT_S,
+    poll_s: float = APP_BACKENDS_GONE_POLL_S,
+) -> bool:
+    """Wait until PostgreSQL reports zero ``pg_stat_activity`` backends for ``application_name``."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        with psycopg.connect(db_url, autocommit=True) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT count(*)
+                    FROM pg_stat_activity
+                    WHERE datname = current_database()
+                      AND application_name = %s
+                      AND pid <> pg_backend_pid()
+                    """,
+                    (application_name,),
+                )
+                row = cur.fetchone()
+                if row is not None and int(row[0]) == 0:
+                    return True
+        time.sleep(poll_s)
+    return False

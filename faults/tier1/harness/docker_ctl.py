@@ -68,6 +68,13 @@ class ChildProcState(str, Enum):
 
 
 _PROC_STAT_EXIT_CODE_FIELD_INDEX = 49
+DOCKER_PROBE_ERRORS: tuple[type[BaseException], ...] = (
+    OSError,
+    http.client.HTTPException,
+    RuntimeError,
+    TimeoutError,
+    json.JSONDecodeError,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -605,7 +612,7 @@ class DockerCtl:
                 service,
                 ['/bin/sh', '-c', script, '--', str(pid)],
             )
-        except Exception:
+        except DOCKER_PROBE_ERRORS:
             return ChildProcState.PROBE_FAILED
         return classify_proc_state_sample(rc, out)
 
@@ -623,7 +630,7 @@ class DockerCtl:
                 service,
                 ['/bin/sh', '-c', script, '--', str(pid)],
             )
-        except Exception:
+        except DOCKER_PROBE_ERRORS:
             return ProcStatSample(state=ChildProcState.PROBE_FAILED)
         return parse_proc_stat_sample(rc, out)
 
