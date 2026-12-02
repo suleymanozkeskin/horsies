@@ -1624,7 +1624,7 @@ class PostgresBroker:
     async def recheck_send_in_async(
         self, prepared: SendInPrepared, found: UUID | None,
     ) -> SendInRecheckAnswer:
-        """The awaitable form of `recheck_send_in`."""
+        '''The awaitable form of `recheck_send_in`.'''
         try:
             return await self._core_handle.recheck_send_in_async(prepared, found)
         except CoreError as exc:

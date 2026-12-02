@@ -5731,7 +5731,10 @@ fn the_schedule_refused_fires_is_the_newest_migration() {
         migration.checksum.as_slice(),
         Sha384::digest(text.as_bytes()).as_slice()
     );
-    assert_eq!(expected_schema_version(), SCHEDULE_REFUSED_FIRES_MIGRATION_VERSION);
+    assert_eq!(
+        expected_schema_version(),
+        SCHEDULE_REFUSED_FIRES_MIGRATION_VERSION
+    );
     assert!(
         !text.contains("public."),
         "the migration names the public schema"
@@ -5743,13 +5746,7 @@ fn the_schedule_refused_fires_is_the_newest_migration() {
             !["BEGIN;", "COMMIT;", "ROLLBACK;", "START TRANSACTION;"].contains(&upper.as_str()),
             "the migration holds transaction control: {statement}"
         );
-        for refused in [
-            "CREATE ",
-            "DROP ",
-            "INSERT ",
-            "UPDATE ",
-            "DELETE ",
-        ] {
+        for refused in ["CREATE ", "DROP ", "INSERT ", "UPDATE ", "DELETE "] {
             assert!(
                 !upper.starts_with(refused),
                 "the migration does more than add two columns: {statement}"

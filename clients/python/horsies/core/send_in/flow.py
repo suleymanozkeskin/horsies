@@ -519,11 +519,11 @@ def send_in_blocking[T, C](
             pass
     first = _statement_blocking(broker, transaction.connection, prepared, database, answers)
     match first:
-        case Err(err_value=TaskSendInTransactionOnOtherDatabase(found=found) as refused):
+        case Err(err_value=TaskSendInTransactionOnOtherDatabase(found=found) as other_database):
             pass
         case _:
             return first
-    match _rechecked(broker.recheck_send_in(prepared, _found_id(found)), refused):
+    match _rechecked(broker.recheck_send_in(prepared, _found_id(found)), other_database):
         case SendInPrepared() as again:
             return _statement_blocking(broker, transaction.connection, again, database, answers)
         case final:
@@ -554,11 +554,13 @@ async def send_in_async[T, C](
             pass
     first = await _statement_async(broker, transaction.connection, prepared, database, answers)
     match first:
-        case Err(err_value=TaskSendInTransactionOnOtherDatabase(found=found) as refused):
+        case Err(err_value=TaskSendInTransactionOnOtherDatabase(found=found) as other_database):
             pass
         case _:
             return first
-    match _rechecked(await broker.recheck_send_in_async(prepared, _found_id(found)), refused):
+    match _rechecked(
+        await broker.recheck_send_in_async(prepared, _found_id(found)), other_database,
+    ):
         case SendInPrepared() as again:
             return await _statement_async(
                 broker, transaction.connection, again, database, answers,
@@ -594,7 +596,7 @@ async def _statement_async[T, C](
     database: DeclaredAppDatabase,
     answers: TaskSendAnswers[T, C],
 ) -> Result[TaskSendQueued[T, C], TaskSendInStatementError[T, C]]:
-    """`_statement_blocking` on the event loop."""
+    '''`_statement_blocking` on the event loop.'''
     answer = await run_async(connection, prepared.statement)
     match answer:
         case StatementDriverFailed(sql_state=sql_state, connection_lost=connection_lost):

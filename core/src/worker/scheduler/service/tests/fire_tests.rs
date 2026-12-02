@@ -802,7 +802,12 @@ async fn a_skip_that_fails_after_a_refused_fire_is_logged_and_leaves_the_row() {
         .await
         .unwrap();
     assert_eq!(
-        (row.next_run_at, row.run_count, row.refused_slot_at, row.refused_fires),
+        (
+            row.next_run_at,
+            row.run_count,
+            row.refused_slot_at,
+            row.refused_fires
+        ),
         (slot, 0, Some(slot), Some(3))
     );
     assert_eq!(task_count(&pool, &schedule.task_name).await, 0);
@@ -844,7 +849,11 @@ async fn a_refused_slot_stays_due_until_its_third_refusal_then_moves_past() {
         ticked.expect("a refused fire does not fail the tick");
         assert_eq!(
             refusal_of(&pool, &schedule).await,
-            (slot, Some(slot), Some(i32::try_from(expected_count).unwrap())),
+            (
+                slot,
+                Some(slot),
+                Some(i32::try_from(expected_count).unwrap())
+            ),
         );
         let row = state::test_rows::state_row(&pool, &schedule.name)
             .await

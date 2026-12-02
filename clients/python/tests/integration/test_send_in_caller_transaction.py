@@ -760,8 +760,8 @@ the new id."""
 
 
 def _reset_installation() -> UUID:
-    """Reset the installation id of the suite database on a connection of its
-    own (committed at once): the new id."""
+    '''Reset the installation id of the suite database on a connection of its
+    own (committed at once): the new id.'''
     with psycopg.connect(DB_URL) as connection:
         row = connection.execute(RESET_INSTALLATION_SQL).fetchone()
     assert row is not None
@@ -769,7 +769,7 @@ def _reset_installation() -> UUID:
 
 
 def _stored_installation() -> UUID:
-    """The installation id that the suite database stores."""
+    '''The installation id that the suite database stores.'''
     with psycopg.connect(DB_URL) as connection:
         row = connection.execute("SELECT installation_id FROM horsies_installation").fetchone()
     assert row is not None
