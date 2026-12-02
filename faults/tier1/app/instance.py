@@ -1894,17 +1894,22 @@ async def fault_l6_shared_async_echo(
 
 L18_CANCEL_POLL_INTERVAL_S: Final = 0.02
 L18_TASK_CANCEL_GRACE_MS: Final = 2_000
+L18_CANCEL_DB_CONNECT_TIMEOUT_S: Final = 1
 
 
 def _read_pg_clock_epoch_direct() -> float | None:
     """Read PostgreSQL ``clock_timestamp()`` over ``DIRECT_DB_URL`` inside a task body."""
     try:
-        with psycopg.connect(DIRECT_DB_URL, connect_timeout=2, autocommit=True) as conn:
+        with psycopg.connect(
+            DIRECT_DB_URL,
+            connect_timeout=L18_CANCEL_DB_CONNECT_TIMEOUT_S,
+            autocommit=True,
+        ) as conn:
             with conn.cursor() as cur:
                 cur.execute('SELECT EXTRACT(EPOCH FROM clock_timestamp())::double precision')
                 row = cur.fetchone()
                 return float(row[0]) if row is not None and row[0] is not None else None
-    except Exception:
+    except (psycopg.Error, OSError):
         return None
 
 
@@ -2015,6 +2020,8 @@ def fault_l18_kill_after_grace(
                 state = runtime.cancel_state()
                 if isinstance(state, CancelRequested):
                     cancel_recorded = True
+                    cancel_wall_before_db = time.time()
+                    cancel_pg_epoch = _read_pg_clock_epoch_direct()
                     _write_marker(
                         run_id,
                         f'{case_id}_attempt_1_cancel_seen.json',
@@ -2023,7 +2030,8 @@ def fault_l18_kill_after_grace(
                             'attempt': attempt,
                             'pid': os.getpid(),
                             'cause': state.cause.value,
-                            'pg_clock_epoch': _read_pg_clock_epoch_direct(),
+                            'pg_clock_epoch': cancel_pg_epoch,
+                            'ts_wall_before_db': cancel_wall_before_db,
                             'ts_wall': time.time(),
                         },
                     )
