@@ -2961,7 +2961,17 @@ runner = "harness-row"
 id = "L24-no-loss"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Linux Docker host (Docker socket); sync PG16 failover with pg-repl latency toxic D=2.5s + paired async control (synchronous_standby_names='' loses 4/4): proves plain send, keyed send, task end, and workflow advance each committed inside [t_kill-D, t_kill] survive, plus held ends and diamond phase-2 stored once on promoted standby"
+note = "Linux Docker host (Docker socket); sync PG16 failover with profile-derived pg-repl latency toxic D = min(2500ms, end_write_deadline - 350ms) (650ms on fast, 2.5s on default-bounds) + paired async control (synchronous_standby_names='' loses 4/4): proves plain send, keyed send, task end, and workflow advance each independently committed inside [t_kill-D, t_kill] survive, plus held ends and diamond phase-2 stored once on promoted standby"
+
+[[entry]]
+cell = "sync-replication-no-loss/short-failover"
+guarantee = "sync-replication-no-loss"
+client = "python"
+runner = "harness-row"
+id = "L24-deadline-below-rtt"
+requires = ["docker-tier2"]
+kind = "ROW"
+note = "Linux Docker host (Docker socket); sync PG16 failover with pg-repl latency toxic D_above = end_write_deadline + 2500ms (3.5s on fast, 32.5s on default-bounds) strictly above the profile's end-write deadline: proves horsies_complete_tasks_fused WorkDeadline cancel + replay never emits AttemptRecordCompleted for an un-replicated end, keeps the end held across fenced primary SIGKILL before D_above elapses, and completes once with exact result after standby promotion with 0 worker restarts"
 
 [[entry]]
 cell = "sync-replication-no-loss/long-failover"
@@ -2971,7 +2981,7 @@ runner = "harness-row"
 id = "L25-no-loss"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Linux Docker host (Docker socket); sync PG16 failover past exit_upper_bound_s with pg-repl latency toxic D=2.5s + paired async control (synchronous_standby_names='' loses 4/4): proves plain send, keyed send, task end, and workflow advance each committed inside [t_kill-D, t_kill], plus pre-failover workflow, survive with zero lost commits"
+note = "Linux Docker host (Docker socket); sync PG16 failover past exit_upper_bound_s with profile-derived pg-repl latency toxic D = min(2500ms, end_write_deadline - 350ms) (650ms on fast, 2.5s on default-bounds) + paired async control (synchronous_standby_names='' loses 4/4): proves plain send, keyed send, task end, and workflow advance each independently committed inside [t_kill-D, t_kill], plus pre-failover workflow, survive with zero lost commits"
 
 [[entry]]
 cell = "sync-replication-no-loss/frozen-old-primary"
