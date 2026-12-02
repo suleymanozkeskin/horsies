@@ -4461,7 +4461,9 @@ const INSTALL_GATE_WAIT: Duration = Duration::from_secs(40);
 /// Holds the install of the migration at `position` of the embedded chain
 /// at its first DDL command, through an event trigger, until the test opens
 /// the gate ([`open_the_install_gate`]): the install keeps the install lock,
-/// and the migrations before `position` stay committed. The trigger counts
+/// its transaction stays open, and the transactions before it stay
+/// committed (a first install runs migrations 1000 through 1012 in its first
+/// transaction). The trigger counts
 /// its runs for that migration in the sequence `install_gate_reached`
 /// (`nextval` is not transactional, so the test sees it at once), and reads
 /// the gate table `install_gate` again every [`INSTALL_GATE_POLL`] (a
@@ -4583,6 +4585,46 @@ async fn wait_for_a_reader_at_the_lock(
     }
 }
 
+/// Waits until an idle session of `database` other than this test's own
+/// last ran the try of the install lock in exclusive mode: an installing
+/// first operation whose read before the lock admitted it, which now waits
+/// for the lock of the install that holds it. The held install's own session
+/// is active in its migration. Panics with the outcome of `check` when it
+/// ends first.
+async fn wait_for_an_installing_operation_at_the_lock(
+    database: &MigrationTestDatabase,
+    check: &mut tokio::task::JoinHandle<Result<(), BrokerError>>,
+) {
+    let until = tokio::time::Instant::now() + LINE_REFUSAL_WAIT;
+    loop {
+        if check.is_finished() {
+            let ended = check.await.expect("the first operation task joins");
+            panic!("the first operation ended before it waited for the install lock: {ended:?}");
+        }
+        let waiting: i64 = database
+            .client()
+            .query_one(
+                "SELECT count(*) FROM pg_stat_activity
+                 WHERE datname = current_database()
+                   AND pid <> pg_backend_pid()
+                   AND state = 'idle'
+                   AND query = $1",
+                &[&TRY_INSTALL_LOCK.sql()],
+            )
+            .await
+            .expect("read the sessions")
+            .get(0);
+        if waiting > 0 {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < until,
+            "no installing first operation reached the install lock"
+        );
+        sleep(Duration::from_millis(25)).await;
+    }
+}
+
 /// The schema mode of the second first operation of
 /// [`a_first_operation_during_a_first_install_is_admitted`].
 #[derive(Clone, Copy, Debug)]
@@ -4594,14 +4636,18 @@ enum SecondOperation {
 }
 
 /// Two first operations on an empty database. The first installs: it takes
-/// the install lock, commits migrations 1000 to 1011, and is held at the
-/// first DDL command of migration 1012. The second starts then, in `second`
-/// mode: its read before the install lock finds the bookkeeping table and no
-/// release line table, which does not decide, so it waits for the install
-/// lock in share mode. The test checks that it waits, then lets the first
-/// install end: the first install settles this build's line, and the second
-/// reads the settled line under the lock and is admitted. Neither is
-/// refused, and the database holds the whole chain at this build's line.
+/// the install lock, runs migrations 1000 to 1011 in its first transaction,
+/// and is held at the first DDL command of migration 1012, before that
+/// transaction commits, so no other session sees a horsies table. The second
+/// starts then, in `second` mode, and its read before the install lock finds
+/// no horsies schema. A process that does not install is refused by that
+/// reading, which does not decide: it waits for the install lock in share
+/// mode. An installing process is admitted by it, and its install waits for
+/// the install lock in exclusive mode. The test checks that it waits, then
+/// lets the first install end: the first install settles this build's line,
+/// and the second reads the settled line under the lock and is admitted.
+/// Neither is refused, and the database holds the whole chain at this
+/// build's line.
 async fn a_first_operation_during_a_first_install_is_admitted(second: SecondOperation) {
     let database = MigrationTestDatabase::create().await;
     hold_the_install_at(&database, release_line_position()).await;
@@ -4609,7 +4655,7 @@ async fn a_first_operation_during_a_first_install_is_admitted(second: SecondOper
         crate::broker::PostgresBroker::from_test_url(database.url(), ClientFamily::Rust);
     let first = tokio::spawn(async move { first_broker.ensure_schema_initialized().await });
     wait_until_the_install_is_held(&database).await;
-    assert!(relation_exists(&database, MIGRATIONS_TABLE).await);
+    assert!(!relation_exists(&database, MIGRATIONS_TABLE).await);
     assert!(!relation_exists(&database, "horsies_release_line").await);
 
     let second_broker = match second {
@@ -4623,7 +4669,14 @@ async fn a_first_operation_during_a_first_install_is_admitted(second: SecondOper
     };
     let mut second_check =
         tokio::spawn(async move { second_broker.ensure_schema_initialized().await });
-    wait_for_a_reader_at_the_lock(&database, &mut second_check).await;
+    match second {
+        SecondOperation::Installs => {
+            wait_for_an_installing_operation_at_the_lock(&database, &mut second_check).await;
+        }
+        SecondOperation::Observes => {
+            wait_for_a_reader_at_the_lock(&database, &mut second_check).await;
+        }
+    }
     open_the_install_gate(&database).await;
 
     let first_ended = tokio::time::timeout(INSTALL_GATE_WAIT, first)
