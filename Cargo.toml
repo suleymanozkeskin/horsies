@@ -22,6 +22,9 @@ members = [
 
 [workspace.lints.rust]
 unused_must_use = "deny"
+# `--cfg horsies_fault_harness` (in RUSTFLAGS) admits a fault harness build
+# variant of horsies-core: core/src/fault_harness_build.rs.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(horsies_fault_harness)'] }
 
 [workspace.lints.clippy]
 unwrap_used = "deny"

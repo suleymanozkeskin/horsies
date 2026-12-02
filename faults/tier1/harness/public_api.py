@@ -311,13 +311,23 @@ async def list_task_ids_by_name(
     task_name: str,
 ) -> list[str]:
     """Return every live or archived task id for ``task_name`` via public ``list_tasks``."""
+    summaries = await list_task_summaries_by_name(app, task_name=task_name)
+    return sorted({str(row.task_id) for row in summaries})
+
+
+async def list_task_summaries_by_name(
+    app: Horsies,
+    *,
+    task_name: str,
+) -> list[TaskSummary]:
+    """Return every live or archived task row for ``task_name`` via public ``list_tasks``."""
     match resolve_monitoring_window(since=None, until=None):
         case MonitoringWindow() as window:
             pass
         case WindowRefused(reason=reason):
             raise RuntimeError(f'Default monitoring window refused: {reason}')
 
-    collected: list[str] = []
+    collected: list[TaskSummary] = []
     offset = 0
     while True:
         match TaskPage.parse(offset, TASK_LIST_PAGE_LIMIT):
@@ -343,20 +353,23 @@ async def list_task_ids_by_name(
         )
         match result:
             case Ok(ok_value=task_page):
-                for row in task_page.rows:
-                    collected.append(str(row.task_id))
+                collected.extend(task_page.rows)
                 offset += len(task_page.rows)
                 if not task_page.rows or offset >= task_page.total:
                     break
             case Err(err_value=MonitoringQueryDatabaseOperationFailed() as err):
-                raise RuntimeError(f'list_tasks({task_name!r}) database failure: {err.message}')
+                raise MonitoringReadError(
+                    MonitoringReadErrorKind.DATABASE_OPERATION_FAILED,
+                    f'list_tasks({task_name!r}) database failure: {err.message}',
+                )
             case Err(err_value=MonitoringQueryHistoryContractViolation() as err):
-                raise RuntimeError(
+                raise MonitoringReadError(
+                    MonitoringReadErrorKind.HISTORY_CONTRACT_VIOLATION,
                     f'list_tasks({task_name!r}) history contract violation: {err.message}',
                 )
             case _ as unreachable:
                 assert_never(unreachable)
-    return sorted(set(collected))
+    return collected
 
 
 async def read_task_summary(
