@@ -209,8 +209,14 @@ pub(crate) async fn cover_partitions(url: &str) {
 /// closes it ([`CoreHandle::close`]) before the database is dropped, or
 /// leaves it to the forced drop at the end of the test.
 pub(crate) fn core_handle(url: &str) -> CoreHandle {
+    core_handle_with(&PostgresConfig::from_database_url(url))
+}
+
+/// A core handle (producer pools) with `config`, for a test that sets a
+/// pool value. The caller closes it as for [`core_handle`].
+pub(crate) fn core_handle_with(config: &PostgresConfig) -> CoreHandle {
     CoreHandle::open_with_environment(
-        &PostgresConfig::from_database_url(url),
+        config,
         PoolProfile::Producer,
         ConnectionEnvironment::capture().expect("read the connection environment of the test"),
     )

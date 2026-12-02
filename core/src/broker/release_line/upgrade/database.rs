@@ -10,8 +10,11 @@
 //! - Each statement takes the caller work deadline of the pool. The two
 //!   transitions (`MIGRATING`, the settle alone) run in one READ COMMITTED
 //!   transaction each, with `lock_timeout` = the caller work bound (the
-//!   exclusive migration lock wait), whose `BEGIN`, statements and `COMMIT`
-//!   share one deadline.
+//!   exclusive migration lock wait). Its `BEGIN`, statements and `COMMIT`
+//!   or `ROLLBACK` share one deadline: the lock wait plus the caller work
+//!   bound. The server ends a lock wait (55P03) before that deadline, so
+//!   the transaction rolls back on the holder session, which keeps the
+//!   advance holder lock.
 
 use std::time::Duration;
 
@@ -34,7 +37,8 @@ use crate::broker::client_family::ClientFamily;
 use crate::broker::core_rows::{column, one_row, query_in, query_on, RowDecodeError, StatementLog};
 use crate::broker::migrations::{
     exclusive_lock_wait, install_schema_on, is_lock_wait_cause, AdvanceSettle, InstallLineRule,
-    InstallLockPlan, InstallRan, SchemaInstallError, SETTLE_LINE_ADVANCE, SET_LOCAL_LOCK_TIMEOUT,
+    InstallLockPlan, InstallRan, MigrationLockWait, SchemaInstallError, SETTLE_LINE_ADVANCE,
+    SET_LOCAL_LOCK_TIMEOUT,
 };
 use crate::broker::release_line::boot::{WithdrawAnswer, WITHDRAW_LINE_ADVANCE};
 use crate::broker::release_line::{
@@ -43,8 +47,8 @@ use crate::broker::release_line::{
 };
 use crate::broker::BrokerError;
 use crate::db::{
-    CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, PooledConnection, Row,
-    StatementFailure, TypedStatement, WorkDeadline,
+    CheckoutClass, CorePool, DiscardReason, IsolationLevel, NotSentCause, ParameterType,
+    PooledConnection, RollbackOutcome, Row, StatementFailure, TypedStatement, WorkDeadline,
 };
 
 /// `pg_try_advisory_lock` of the advance holder key; it never waits.
@@ -387,11 +391,78 @@ fn run_identity() -> String {
 }
 
 /// How one transition ended.
-enum TransitionEnd {
+#[derive(Debug)]
+pub(super) enum TransitionEnd {
     /// The transaction committed with this answer.
     Answer(String),
-    /// A statement met the lock wait (55P03); the transaction rolled back.
-    LockWaitMet(StatementFailure),
+    /// The statement met its lock wait of `lock_wait` (55P03), and the
+    /// transaction rolled back on the holder session: the session stays
+    /// usable and keeps the advance holder lock.
+    LockWaitMet {
+        failure: StatementFailure,
+        lock_wait: MigrationLockWait,
+    },
+}
+
+/// Whether a failed statement met its `lock_timeout`.
+enum LockWaitRefusal {
+    /// The server refused it with 55P03 (`lock_not_available`).
+    Met,
+    /// Any other failure.
+    NotALockWait,
+}
+
+/// The [`LockWaitRefusal`] of `failure`. Pure.
+fn lock_wait_refusal(failure: &StatementFailure) -> LockWaitRefusal {
+    match failure {
+        StatementFailure::StatementRefused { cause, .. } if is_lock_wait_cause(cause) => {
+            LockWaitRefusal::Met
+        }
+        StatementFailure::StatementRefused { .. }
+        | StatementFailure::NotSent { .. }
+        | StatementFailure::OutcomeUnknown { .. } => LockWaitRefusal::NotALockWait,
+    }
+}
+
+/// How a transition ends whose statement failed with `failure` under the
+/// lock wait `lock_wait`, after its `ROLLBACK` ended with `rolled_back`:
+/// - a lock wait met that rolled back: [`TransitionEnd::LockWaitMet`];
+/// - a lock wait met whose `ROLLBACK` failed: the failure of the
+///   `ROLLBACK`; the session was discarded, and the advance holder lock
+///   ends with it (logged with the lock wait);
+/// - any other failure: `failure`, as the session was left.
+///
+/// Errors: [`PortFailure::Statement`] as above.
+pub(super) fn failed_transition_end(
+    failure: StatementFailure,
+    lock_wait: MigrationLockWait,
+    rolled_back: RollbackOutcome,
+) -> Result<TransitionEnd, PortFailure> {
+    match (lock_wait_refusal(&failure), rolled_back) {
+        (LockWaitRefusal::Met, RollbackOutcome::RolledBack) => {
+            Ok(TransitionEnd::LockWaitMet { failure, lock_wait })
+        }
+        (
+            LockWaitRefusal::Met,
+            RollbackOutcome::ConnectionDiscarded(DiscardReason::RollbackFailed(rollback)),
+        ) => {
+            tracing::warn!(
+                lock_wait_failure = %failure,
+                "statement {} met its lock wait, and its rollback failed: {rollback}; the holder \
+                 session is discarded",
+                failure.statement(),
+            );
+            Err(unavailable(rollback))
+        }
+        (
+            LockWaitRefusal::Met,
+            RollbackOutcome::ConnectionDiscarded(DiscardReason::EarlierFailure),
+        )
+        | (
+            LockWaitRefusal::NotALockWait,
+            RollbackOutcome::RolledBack | RollbackOutcome::ConnectionDiscarded(_),
+        ) => Err(unavailable(failure)),
+    }
 }
 
 fn unavailable(cause: StatementFailure) -> PortFailure {
@@ -443,6 +514,7 @@ pub(crate) async fn read_lineless_workers_on(
             (
                 true,
                 LineReading::SchemaBeforeLine
+                | LineReading::FirstUpgradeStopped { .. }
                 | LineReading::NotSettled
                 | LineReading::Stored { .. },
             )
@@ -483,16 +555,22 @@ impl DatabaseUpgrade<'_> {
 
     /// One transition in its own READ COMMITTED transaction with the
     /// exclusive lock wait: `statement` with the line `to`, one row with
-    /// the text column `column_name`. A lock wait met (55P03) rolls back and
-    /// is [`TransitionEnd::LockWaitMet`].
+    /// the text column `column_name`. The deadline of the transaction is the
+    /// lock wait plus the caller work bound
+    /// ([`WorkDeadline::caller_work_after_lock_wait`]), so the server ends a
+    /// lock wait first; the transaction then rolls back on the holder
+    /// session ([`failed_transition_end`]).
     async fn transition(
         &mut self,
         statement: &'static TypedStatement,
         column_name: &'static str,
         to: ReleaseLine,
     ) -> Result<TransitionEnd, PortFailure> {
-        let deadline = self.deadline();
-        let setting = exclusive_lock_wait(self.pool.caller_work_bound()).setting();
+        let caller_work_bound = self.pool.caller_work_bound();
+        let lock_wait = exclusive_lock_wait(caller_work_bound);
+        let deadline =
+            WorkDeadline::caller_work_after_lock_wait(lock_wait.duration(), caller_work_bound);
+        let setting = lock_wait.setting();
         let line = to.as_sql();
         let log = self.log;
         let mut transaction = self
@@ -525,17 +603,8 @@ impl DatabaseUpgrade<'_> {
                 Ok(TransitionEnd::Answer(answer))
             }
             Err(failure) => {
-                let _rolled_back = transaction.rollback(deadline).await;
-                match &failure {
-                    StatementFailure::StatementRefused { cause, .. }
-                        if is_lock_wait_cause(cause) =>
-                    {
-                        Ok(TransitionEnd::LockWaitMet(failure))
-                    }
-                    StatementFailure::StatementRefused { .. }
-                    | StatementFailure::NotSent { .. }
-                    | StatementFailure::OutcomeUnknown { .. } => Err(unavailable(failure)),
-                }
+                let rolled_back = transaction.rollback(deadline).await;
+                failed_transition_end(failure, lock_wait, rolled_back)
             }
         }
     }
@@ -669,13 +738,13 @@ impl UpgradePort for DatabaseUpgrade<'_> {
             TransitionEnd::Answer(answer) => {
                 BeginAnswer::decode(&answer).map_err(|reason| shape(statement, reason))
             }
-            TransitionEnd::LockWaitMet(failure) => {
+            TransitionEnd::LockWaitMet { failure, lock_wait } => {
                 tracing::warn!(
                     %failure,
                     "the step that writes MIGRATING met its lock wait; the drain reads again",
                 );
                 Ok(BeginAnswer::LockWaitMet {
-                    lock_wait: exclusive_lock_wait(self.pool.caller_work_bound()).duration(),
+                    lock_wait: lock_wait.duration(),
                 })
             }
         }
@@ -744,7 +813,7 @@ impl UpgradePort for DatabaseUpgrade<'_> {
             }
             // The state stays MIGRATING with the chain installed; a rerun
             // settles. SQLSTATE 55P03 is transient by the class rule.
-            TransitionEnd::LockWaitMet(failure) => Err(unavailable(failure)),
+            TransitionEnd::LockWaitMet { failure, .. } => Err(unavailable(failure)),
         }
     }
 }

@@ -1,20 +1,35 @@
-"""Pure verdict decision functions and bound derivations for Tier 2 failover rows (L24, L25)."""
+"""Pure verdict decision functions and bound derivations for Tier 2 rows (L19, L24, L25, L26, L27, L28)."""
 
 from __future__ import annotations
 
+import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
-from typing import Final
+from typing import Final, assert_never
 
 from faults.tier1.app.config import (
+    CANCEL_GRACE_MS,
+    CANCEL_REQUEST_BOUND_MS,
+    END_SEND_LONGEST_WAIT_MS,
+    FINALIZING_MARKER_BOUND_MS,
+    FINALIZING_MARKER_END_MS,
+    FINALIZING_MARKER_END_S,
+    L18_CANCEL_GRACE_MS,
     LIVENESS_LOCK_LOST_EXIT_CODE,
     LIVENESS_PROBE_INTERVAL_MS,
     LIVENESS_WATCH_INTERVAL_MS,
+    RUN_CLAIM_STATES_CHECKOUT_WAIT_MS,
+    RUN_CLAIM_STATES_STATEMENT_BOUND_MS,
+    WORKER_ISOLATED_COUNT,
+    WORST_END_AFTER_DEADLINE_MS,
     ProfileTiming,
+    end_send_wait_s,
 )
 from faults.tier1.harness.docker_ctl import ContainerState
 from faults.tier1.harness.report import Verdict
 from faults.tier1.harness.verdicts import RecoveryEvidenceKind
+from faults.tier2.harness.faketime import L19_SCHEDULE_INTERVAL_S
 
 # Named margins for L24 outage derivation from profile O (regain_overhead_s), T (outage_tolerance_s),
 # and reaper check_interval_s.
@@ -66,6 +81,46 @@ ASYNC_MAX_ACK_WAIT_S: Final = round(SYNC_REPL_LATENCY_S * ASYNC_MAX_ACK_WAIT_RAT
 DEADLINE_BELOW_RTT_EXTRA_MS: Final = 2_500
 DEADLINE_BELOW_RTT_OBSERVE_EXTRA_S: Final = 1.1
 
+# Named harness parameters and margins for L27 (standby stopped at commit -> ReplicationWaitCancelled).
+# Core constants (end_send_wait_s, END_SEND_LONGEST_WAIT_MS, WORST_END_AFTER_DEADLINE_MS,
+# FINALIZING_MARKER_END_S, held_span_s, fail_closed_window_s, liveness_regain_bound_s) are imported
+# from faults/tier1/app/config.py where they are pinned against core/src.
+L27_END_TASK_COUNT: Final = 2
+L27_PRODUCER_SEND_COUNT: Final = 3
+L27_PRODUCER_POOL_TIMEOUT_S: Final = 1
+L27_PROBE_ENQUEUE_DELAY_S: Final = 3_600
+L27_WAITER_POLL_S: Final = 0.05
+L27_WAITER_CHECKOUT_ALLOWANCE_S: Final = 0.35
+L27_TASK_END_OBSERVE_SLACK_S: Final = 4.0
+L27_FAILOVER_OBSERVE_SLACK_S: Final = 1.0
+L27_STANDBY_RESTART_ALLOWANCE_S: Final = 10.0
+L27_SYNCREP_WAIT_MARGIN_S: Final = 15.0
+L27_STANDBY_RETURN_SETTLE_S: Final = 15.0
+L27_EVENT_DELIVERY_MARGIN_S: Final = 10.0
+L27_STUCK_WAITER_EXTENSION_MARGIN_S: Final = 0.5
+L27_FAILOVER_KILL_RESERVE_S: Final = 5.0
+
+# Named product & harness bounds for L26 (frozen old primary via docker pause, TCP kept alive).
+# All product constants are derived from faults.tier1.app.config (pinned against core/src).
+L26_CANCEL_GRACE_S: Final = CANCEL_GRACE_MS / 1_000.0
+L26_CANCELLED_WRITE_END_S: Final = WORST_END_AFTER_DEADLINE_MS / 1_000.0
+L26_FINALIZING_MARKER_BOUND_S: Final = FINALIZING_MARKER_BOUND_MS / 1_000.0
+L26_FINALIZING_MARKER_END_S: Final = FINALIZING_MARKER_END_MS / 1_000.0
+L26_PROBE_TIMEOUT_MIN_S: Final = 1
+L26_PROBE_TIMEOUT_CAP_S: Final = 5
+L26_STMT_LOWER_SLACK_S: Final = 0.25
+L26_STMT_UPPER_SLACK_S: Final = 2.0
+# Margin below P + CANCEL_GRACE separating a discarded connection (reconnect times out near P)
+# from a kept dead connection (statement hits P + cancel + CANCEL_GRACE >= P + 5 s).
+L26_DISCARD_PROBE_GRACE_MARGIN_S: Final = 1.5
+# Time from the end of the finalizing marker to the parent's read of the end (the read reserves
+# the end in the held ends), plus the gate poll and the returning-marker file write before the
+# marker: in-process steps; 2 s absorbs CPU contention on a 2-vCPU host.
+L26_HELD_END_REPORT_SLACK_S: Final = 2.0
+L26_HELD_TASK_COUNT: Final = 2
+L26_WF_NODE_COUNT: Final = 2
+L26_TOTAL_HELD_ENDS: Final = L26_HELD_TASK_COUNT + 1  # 2 held tasks + 1 workflow step_b end
+
 
 class Tier2VerdictReason(str, Enum):
     """Closed reason vocabulary for Tier 2 failover row verdicts."""
@@ -79,12 +134,31 @@ class Tier2VerdictReason(str, Enum):
     ASYNC_CONTROL_NOT_PROVEN = 'async_control_not_proven'
     PRIMARY_FENCE_BROKEN = 'primary_fence_broken'
     STANDBY_PROMOTION_NOT_PROVEN = 'standby_promotion_not_proven'
+    STANDBY_LOSS_NOT_PROVEN = 'standby_loss_not_proven'
+    STANDBY_RETURN_NOT_PROVEN = 'standby_return_not_proven'
+    PRIMARY_LOCAL_COMMIT_NOT_PROVEN = 'primary_local_commit_not_proven'
     PROXY_TRANSITION_NOT_PROVEN = 'proxy_transition_not_proven'
     HELD_ENDS_NOT_PROVEN = 'held_ends_not_proven'
+    WAITER_SAMPLE_NOT_PROVEN = 'waiter_sample_not_proven'
+    EVENT_FILE_READ_FAILED = 'event_file_read_failed'
+    POST_FAULT_METRICS_NOT_PROVEN = 'post_fault_metrics_not_proven'
     OUTAGE_WINDOW_NOT_IN_BOUNDS = 'outage_window_not_in_bounds'
     REAPER_UNHELD_PROBE_NOT_PROVEN = 'reaper_unheld_probe_not_proven'
     EXIT_OR_TERMINAL_CLOCK_NOT_PROVEN = 'exit_or_terminal_clock_not_proven'
+    FROZEN_SOCKET_NOT_PROVEN = 'frozen_socket_not_proven'
+    FROZEN_SOCKET_PROBE_SUCCEEDED = 'frozen_socket_probe_succeeded'
     PROFILE_CANNOT_SEPARATE_TOLERANCE_FROM_OVERHEAD = 'profile_cannot_separate_tolerance_from_overhead'
+    PGBOUNCER_CONFIG_NOT_PROVEN = 'pgbouncer_config_not_proven'
+    LOCK_CONTENTION_NOT_PROVEN = 'lock_contention_not_proven'
+    CANCEL_ROUTING_NOT_PROVEN = 'cancel_routing_not_proven'
+    CONNECTION_REUSE_NOT_PROVEN = 'connection_reuse_not_proven'
+    CLOCK_JUMP_NOT_PROVEN = 'clock_jump_not_proven'
+    RECOVERY_NOT_TRIGGERED = 'recovery_not_triggered'
+    METRICS_SCRAPE_FAILED = 'metrics_scrape_failed'
+    PROC_SAMPLE_NOT_PROVEN = 'proc_sample_not_proven'
+    SCHEDULE_PRECONDITION_NOT_MET = 'schedule_precondition_not_met'
+    SCHEDULE_DRAIN_TIMED_OUT = 'schedule_drain_timed_out'
+    PROFILE_CANNOT_PROVE_HELD_ENDS_BELOW_TOLERANCE = 'profile_cannot_prove_held_ends_below_tolerance'
     PRODUCT_DEFECT = 'product_defect'
     ALL_CHECKS_PASSED = 'all_checks_passed'
 
@@ -1184,6 +1258,11 @@ def decide_l24_deadline_below_rtt_verdict(
     """
     if obs.setup_failed:
         return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
+    if obs.post_fault_error is not None:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value,
+        )
     if not obs.pre_sync_primary_ready:
         return Tier2VerdictDecision(
             Verdict.INCONCLUSIVE,
@@ -1208,11 +1287,6 @@ def decide_l24_deadline_below_rtt_verdict(
         return Tier2VerdictDecision(
             Verdict.INCONCLUSIVE,
             Tier2VerdictReason.STANDBY_PROMOTION_NOT_PROVEN.value,
-        )
-    if obs.post_fault_error is not None:
-        return Tier2VerdictDecision(
-            Verdict.INCONCLUSIVE,
-            Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value,
         )
 
     repl_latency_s = obs.repl_latency_ms / 1_000.0
@@ -1281,5 +1355,2045 @@ def decide_l24_deadline_below_rtt_verdict(
     return Tier2VerdictDecision(
         Verdict.RED,
         Tier2VerdictReason.PRODUCT_DEFECT.value,
+        fault_proof=proof,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# L27: synchronous standby stopped at commit (ReplicationWaitCancelled)
+# --------------------------------------------------------------------------- #
+
+
+@dataclass(frozen=True, slots=True)
+class L27StandbyLostBounds:
+    """Profile-derived observation, waiter-timing, and recovery bounds for L27."""
+
+    end_write_deadline_ms: int
+    end_write_deadline_s: float
+    worst_end_after_deadline_s: float
+    end_send_longest_wait_s: float
+    held_span_s: float
+    fail_closed_window_s: float
+    liveness_regain_bound_s: float
+    max_child_unbeat_span_s: float
+    waiter_poll_s: float
+    waiter_deadline_lower_tolerance_s: float
+    end_waiter_min_s: float
+    end_waiter_max_s: float
+    producer_deadline_s: float
+    producer_waiter_min_s: float
+    producer_waiter_max_s: float
+    min_span_headroom_s: float
+    task_end_observe_s: float
+    failover_end_observe_s: float
+    syncrep_wait_timeout_s: float
+    primary_local_commit_poll_timeout_s: float
+    terminal_wait_s: float
+    ack_poll_timeout_s: float
+    held_zero_wait_timeout_s: float
+    stuck_waiter_extension_cap_s: float
+
+
+def derive_l27_standby_lost_bounds(timing: ProfileTiming) -> L27StandbyLostBounds:
+    """Derive L27 standby-down, waiter-timing, and post-recovery bounds from ``ProfileTiming``. Pure."""
+    end_write_deadline_ms = timing.runner_heartbeat_interval_ms
+    end_write_deadline_s = timing.runner_heartbeat_s
+    worst_end_after_deadline_s = WORST_END_AFTER_DEADLINE_MS / 1_000.0
+    end_send_longest_wait_s = END_SEND_LONGEST_WAIT_MS / 1_000.0
+    held_span_s = timing.held_span_s
+    fail_closed_window_s = timing.fail_closed_window_s
+    liveness_regain_bound_s = timing.liveness_regain_bound_s
+    # Last successful runner beat may precede standby stop by up to one heartbeat interval I.
+    max_child_unbeat_span_s = round(fail_closed_window_s - end_write_deadline_s, 3)
+
+    waiter_poll_s = L27_WAITER_POLL_S
+    waiter_deadline_lower_tolerance_s = round(
+        L27_WAITER_POLL_S + L27_WAITER_CHECKOUT_ALLOWANCE_S,
+        3,
+    )
+    end_waiter_min_s = round(end_write_deadline_s - waiter_deadline_lower_tolerance_s, 3)
+    end_waiter_max_s = round(end_write_deadline_s + worst_end_after_deadline_s, 3)
+    producer_deadline_s = float(L27_PRODUCER_POOL_TIMEOUT_S)
+    producer_waiter_min_s = round(producer_deadline_s - waiter_deadline_lower_tolerance_s, 3)
+    producer_waiter_max_s = round(producer_deadline_s + worst_end_after_deadline_s, 3)
+    if end_waiter_min_s <= 0.0:
+        raise ValueError(
+            f'Profile {timing.name!r} end_waiter_min_s={end_waiter_min_s}s must be > 0',
+        )
+    if producer_waiter_min_s <= 0.0:
+        raise ValueError(
+            f'Profile {timing.name!r} producer_waiter_min_s={producer_waiter_min_s}s must be > 0',
+        )
+
+    # Two full end-write deadline cancellations + first/second retry waits + slack cover both the
+    # initial commit and at least one replay commit while leaving headroom for pg-standby restart.
+    first_wait_s = end_send_wait_s(1)
+    second_wait_s = end_send_wait_s(2)
+    task_end_observe_s = round(
+        2.0 * end_write_deadline_s
+        + first_wait_s
+        + second_wait_s
+        + L27_TASK_END_OBSERVE_SLACK_S,
+        3,
+    )
+    failover_end_observe_s = round(
+        end_write_deadline_s + first_wait_s + L27_FAILOVER_OBSERVE_SLACK_S,
+        3,
+    )
+    min_span_headroom_s = round(end_send_longest_wait_s + L27_STANDBY_RESTART_ALLOWANCE_S, 3)
+    max_safe_observe_s = round(held_span_s - min_span_headroom_s, 3)
+    if task_end_observe_s > max_safe_observe_s:
+        raise ValueError(
+            f'Profile {timing.name!r} task_end_observe_s={task_end_observe_s}s exceeds '
+            f'held_span_s - min_span_headroom_s = {max_safe_observe_s}s',
+        )
+    if failover_end_observe_s > max_safe_observe_s:
+        raise ValueError(
+            f'Profile {timing.name!r} failover_end_observe_s={failover_end_observe_s}s exceeds '
+            f'held_span_s - min_span_headroom_s = {max_safe_observe_s}s',
+        )
+    if max_child_unbeat_span_s <= 0.0:
+        raise ValueError(
+            f'Profile {timing.name!r} max_child_unbeat_span_s={max_child_unbeat_span_s}s must be > 0',
+        )
+
+    syncrep_wait_timeout_s = round(FINALIZING_MARKER_END_S + L27_SYNCREP_WAIT_MARGIN_S, 3)
+    primary_local_commit_poll_timeout_s = round(
+        end_write_deadline_s + worst_end_after_deadline_s + first_wait_s,
+        3,
+    )
+    terminal_wait_s = round(
+        end_write_deadline_s
+        + worst_end_after_deadline_s
+        + end_send_longest_wait_s
+        + L27_STANDBY_RETURN_SETTLE_S,
+        3,
+    )
+    ack_poll_timeout_s = round(end_send_longest_wait_s + L27_EVENT_DELIVERY_MARGIN_S, 3)
+    held_zero_wait_timeout_s = round(end_send_longest_wait_s + L27_EVENT_DELIVERY_MARGIN_S, 3)
+    stuck_waiter_extension_cap_s = round(
+        min(
+            end_waiter_max_s + L27_STUCK_WAITER_EXTENSION_MARGIN_S,
+            held_span_s - L27_FAILOVER_KILL_RESERVE_S,
+        ),
+        3,
+    )
+
+    return L27StandbyLostBounds(
+        end_write_deadline_ms=end_write_deadline_ms,
+        end_write_deadline_s=end_write_deadline_s,
+        worst_end_after_deadline_s=worst_end_after_deadline_s,
+        end_send_longest_wait_s=end_send_longest_wait_s,
+        held_span_s=held_span_s,
+        fail_closed_window_s=fail_closed_window_s,
+        liveness_regain_bound_s=liveness_regain_bound_s,
+        max_child_unbeat_span_s=max_child_unbeat_span_s,
+        waiter_poll_s=waiter_poll_s,
+        waiter_deadline_lower_tolerance_s=waiter_deadline_lower_tolerance_s,
+        end_waiter_min_s=end_waiter_min_s,
+        end_waiter_max_s=end_waiter_max_s,
+        producer_deadline_s=producer_deadline_s,
+        producer_waiter_min_s=producer_waiter_min_s,
+        producer_waiter_max_s=producer_waiter_max_s,
+        min_span_headroom_s=min_span_headroom_s,
+        task_end_observe_s=task_end_observe_s,
+        failover_end_observe_s=failover_end_observe_s,
+        syncrep_wait_timeout_s=syncrep_wait_timeout_s,
+        primary_local_commit_poll_timeout_s=primary_local_commit_poll_timeout_s,
+        terminal_wait_s=terminal_wait_s,
+        ack_poll_timeout_s=ack_poll_timeout_s,
+        held_zero_wait_timeout_s=held_zero_wait_timeout_s,
+        stuck_waiter_extension_cap_s=stuck_waiter_extension_cap_s,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class L27TaskEndObservation:
+    """Observed public state of ``L27-task-end`` (``task-end-survives-outage/standby-lost``)."""
+
+    setup_failed: bool
+    post_fault_error: str | None
+    pre_sync_primary_ready: bool
+    expected_tasks: int
+    end_write_deadline_ms: int
+    standby_stopped_proven: bool
+    syncrep_wait_observed: bool
+    standby_absent_during_observe: bool
+    waiter_sample_count: int
+    waiter_sample_failed: bool
+    cancelled_waiters_count: int
+    bounded_cancelled_waiters_count: int
+    waiters_ended_too_early_count: int
+    waiters_exceeded_deadline_plus_e_count: int
+    cancel_to_reply_samples_s: tuple[float, ...]
+    primary_locally_committed_count: int
+    end_window_metrics_scraped: bool
+    finalize_retries_delta: int
+    held_ends_while_stopped: int
+    span_ended_delta: int
+    event_read_failed_while_stopped: bool
+    ack_while_standby_stopped: int
+    standby_returned_sync: bool
+    child_unbeat_span_s: float | None
+    max_child_unbeat_span_s: float
+    held_outage_span_s: float | None
+    held_span_s: float
+    worker_alive_zero_restarts: bool
+    terminal_wait_timed_out_count: int
+    final_task_statuses: tuple[str, ...]
+    final_completed_count: int
+    final_exact_result_count: int
+    final_single_attempt_count: int
+    final_worker_recorded_count: int
+    event_read_failed_after_return: bool
+    ack_after_return_count: int
+    post_return_metrics_scraped: bool
+    held_ends_after_return: int | None
+
+
+def decide_l27_task_end_verdict(obs: L27TaskEndObservation) -> Tier2VerdictDecision:
+    """Decide ``L27-task-end`` verdict (standby stopped during ISOLATED end writes, then returns). Pure.
+
+    INCONCLUSIVE precedes RED whenever fault preconditions, server waiter samples, event reads,
+    end-of-window / post-return scrapes, or fault-size bounds did not hold. RED if any SyncRep
+    waiter violated ``[deadline - tolerance, deadline + E]``, per-task replay did not occur
+    (``retries_delta < 2 * expected_tasks``), any end was acknowledged while standby was absent,
+    or any task failed to store once with exact result after standby returned.
+    """
+    if obs.setup_failed:
+        return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
+    if obs.post_fault_error is not None:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value,
+        )
+    if not obs.pre_sync_primary_ready:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.SYNC_PRECONDITION_NOT_MET.value,
+        )
+    if not obs.standby_stopped_proven or not obs.standby_absent_during_observe:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.STANDBY_LOSS_NOT_PROVEN.value,
+        )
+    if obs.waiter_sample_count == 0 or obs.waiter_sample_failed:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.WAITER_SAMPLE_NOT_PROVEN.value,
+        )
+    if not obs.syncrep_wait_observed:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.SYNC_BURST_NOT_PROVEN.value,
+        )
+    if obs.event_read_failed_while_stopped or obs.event_read_failed_after_return:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.EVENT_FILE_READ_FAILED.value,
+        )
+    if obs.primary_locally_committed_count < obs.expected_tasks:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PRIMARY_LOCAL_COMMIT_NOT_PROVEN.value,
+        )
+    if not obs.end_window_metrics_scraped:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.HELD_ENDS_NOT_PROVEN.value,
+        )
+    if not obs.standby_returned_sync:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.STANDBY_RETURN_NOT_PROVEN.value,
+        )
+    if not obs.post_return_metrics_scraped or obs.held_ends_after_return is None:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.POST_FAULT_METRICS_NOT_PROVEN.value,
+        )
+    if (
+        obs.child_unbeat_span_s is None
+        or obs.child_unbeat_span_s < 0.0
+        or obs.child_unbeat_span_s >= obs.max_child_unbeat_span_s
+        or obs.held_outage_span_s is None
+        or obs.held_outage_span_s <= 0.0
+        or obs.held_outage_span_s >= obs.held_span_s
+    ):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS.value,
+        )
+
+    required_retries = 2 * obs.expected_tasks
+    proof = (
+        f'standby_stopped=True, syncrep_wait=True, '
+        f'waiters(samples={obs.waiter_sample_count},cancelled={obs.cancelled_waiters_count},'
+        f'bounded={obs.bounded_cancelled_waiters_count},early={obs.waiters_ended_too_early_count},'
+        f'over_deadline_plus_e={obs.waiters_exceeded_deadline_plus_e_count},'
+        f'c2r_s={list(obs.cancel_to_reply_samples_s)}), '
+        f'primary_local_commits={obs.primary_locally_committed_count}/{obs.expected_tasks}, '
+        f'deadline={obs.end_write_deadline_ms}ms, retries_delta={obs.finalize_retries_delta} '
+        f'(min={required_retries}), held_while_stopped={obs.held_ends_while_stopped}, '
+        f'ack_while_stopped={obs.ack_while_standby_stopped}, '
+        f'spans(child_unbeat={obs.child_unbeat_span_s}s<{obs.max_child_unbeat_span_s}s,'
+        f'held_outage={obs.held_outage_span_s}s<{obs.held_span_s}s), '
+        f'standby_returned=True, timed_out={obs.terminal_wait_timed_out_count}'
+        f'(statuses={list(obs.final_task_statuses)}), '
+        f'completed={obs.final_completed_count}/{obs.expected_tasks}, '
+        f'ack_after_return={obs.ack_after_return_count}/{obs.expected_tasks}, '
+        f'held_after={obs.held_ends_after_return}, worker_alive={obs.worker_alive_zero_restarts}'
+    )
+
+    product_ok = (
+        obs.waiters_exceeded_deadline_plus_e_count == 0
+        and obs.waiters_ended_too_early_count == 0
+        and obs.bounded_cancelled_waiters_count >= 2
+        and obs.finalize_retries_delta >= required_retries
+        and obs.ack_while_standby_stopped == 0
+        and obs.held_ends_while_stopped >= obs.expected_tasks
+        and obs.span_ended_delta == 0
+        and obs.worker_alive_zero_restarts
+        and obs.terminal_wait_timed_out_count == 0
+        and obs.final_completed_count == obs.expected_tasks
+        and obs.final_exact_result_count == obs.expected_tasks
+        and obs.final_single_attempt_count == obs.expected_tasks
+        and obs.final_worker_recorded_count == obs.expected_tasks
+        and obs.ack_after_return_count == obs.expected_tasks
+        and obs.held_ends_after_return == 0
+    )
+    if product_ok:
+        return Tier2VerdictDecision(
+            Verdict.GREEN,
+            Tier2VerdictReason.ALL_CHECKS_PASSED.value,
+            fault_proof=proof,
+        )
+    return Tier2VerdictDecision(
+        Verdict.RED,
+        Tier2VerdictReason.PRODUCT_DEFECT.value,
+        fault_proof=proof,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class L27StandbyLostObservation:
+    """Observed public state of ``L27-standby-lost`` (``sync-replication-no-loss/standby-lost``)."""
+
+    setup_failed: bool
+    post_fault_error: str | None
+    pre_sync_primary_ready: bool
+    expected_producer_sends: int
+    end_write_deadline_ms: int
+    standby_stopped_proven: bool
+    standby_absent_during_observe: bool
+    syncrep_wait_observed: bool
+    end_waiter_sample_count: int
+    end_waiter_sample_failed: bool
+    end_cancelled_waiters_count: int
+    end_bounded_cancelled_waiters_count: int
+    end_waiters_ended_too_early_count: int
+    end_waiters_exceeded_deadline_plus_e_count: int
+    end_cancel_to_reply_samples_s: tuple[float, ...]
+    producer_waiter_sample_count: int
+    producer_waiter_sample_failed: bool
+    producer_cancelled_waiters_count: int
+    producer_bounded_cancelled_waiters_count: int
+    producer_waiters_ended_too_early_count: int
+    producer_waiters_exceeded_deadline_plus_e_count: int
+    producer_cancel_to_reply_samples_s: tuple[float, ...]
+    producer_sends_attempted: int
+    producer_sends_succeeded: int
+    producer_sends_retryable_errors: int
+    producer_sends_non_retryable_errors: int
+    producer_sends_other_errors: int
+    producer_error_causes: tuple[str, ...]
+    producer_primary_committed_count: int
+    end_primary_committed_locally: bool
+    end_window_metrics_scraped: bool
+    finalize_retries_delta: int
+    held_ends_pre_kill: int
+    span_ended_delta: int
+    event_read_failed_pre_kill: bool
+    end_ack_before_kill: bool
+    primary_killed_fenced: bool
+    primary_remained_fenced: bool
+    standby_promoted_new_timeline: bool
+    pre_primary_timeline: int
+    post_standby_timeline: int
+    standby_had_unacked_send_count: int
+    pre_repoint_end_completed: bool
+    proxy_repoint_verified: bool
+    child_unbeat_span_s: float | None
+    max_child_unbeat_span_s: float
+    proxy_outage_s: float | None
+    liveness_regain_bound_s: float
+    end_held_total_s: float | None
+    held_span_s: float
+    worker_alive_zero_restarts: bool
+    terminal_wait_timed_out: bool
+    final_task_status: str
+    final_completed: bool
+    final_result_exact: bool
+    final_attempt_count: int
+    final_recorded_by_recovery: bool
+    event_read_failed_after_promotion: bool
+    end_ack_after_promotion: bool
+    post_promotion_metrics_scraped: bool
+    held_ends_after_promotion: int | None
+
+
+def decide_l27_standby_lost_verdict(obs: L27StandbyLostObservation) -> Tier2VerdictDecision:
+    """Decide ``L27-standby-lost`` verdict (standby stopped -> no commit acknowledged -> primary SIGKILL -> standby promoted). Pure.
+
+    INCONCLUSIVE precedes RED for every operational failure, missing sample, fault precondition,
+    and fault-size bound. RED if an acknowledged write is missing on the promoted standby, any
+    write returns success without the standby, any SyncRep waiter violates
+    ``[deadline - tolerance, deadline + E]``, or the held end fails to store once on timeline 2.
+    """
+    if obs.setup_failed:
+        return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
+    if obs.post_fault_error is not None:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value,
+        )
+    if not obs.pre_sync_primary_ready:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.SYNC_PRECONDITION_NOT_MET.value,
+        )
+    if not obs.standby_stopped_proven or not obs.standby_absent_during_observe:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.STANDBY_LOSS_NOT_PROVEN.value,
+        )
+    if not obs.primary_killed_fenced or not obs.primary_remained_fenced:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PRIMARY_FENCE_BROKEN.value,
+        )
+    if not obs.standby_promoted_new_timeline:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.STANDBY_PROMOTION_NOT_PROVEN.value,
+        )
+    if obs.event_read_failed_pre_kill or obs.event_read_failed_after_promotion:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.EVENT_FILE_READ_FAILED.value,
+        )
+
+    proof = (
+        f'standby_stopped=True, primary_fenced=True, '
+        f'timeline={obs.pre_primary_timeline}->{obs.post_standby_timeline}, '
+        f'producer_sends(local={obs.producer_primary_committed_count}/{obs.expected_producer_sends},'
+        f'ok={obs.producer_sends_succeeded},retryable={obs.producer_sends_retryable_errors},'
+        f'non_retryable={obs.producer_sends_non_retryable_errors},other={obs.producer_sends_other_errors},'
+        f'causes={list(obs.producer_error_causes)},'
+        f'waiters_bounded={obs.producer_bounded_cancelled_waiters_count}/{obs.producer_cancelled_waiters_count},'
+        f'waiters_over={obs.producer_waiters_exceeded_deadline_plus_e_count},'
+        f'c2r_s={list(obs.producer_cancel_to_reply_samples_s)},'
+        f'on_standby={obs.standby_had_unacked_send_count}), '
+        f'end(syncrep={obs.syncrep_wait_observed},local={obs.end_primary_committed_locally},'
+        f'waiters_bounded={obs.end_bounded_cancelled_waiters_count}/{obs.end_cancelled_waiters_count},'
+        f'waiters_over={obs.end_waiters_exceeded_deadline_plus_e_count},'
+        f'c2r_s={list(obs.end_cancel_to_reply_samples_s)},'
+        f'retries={obs.finalize_retries_delta},held={obs.held_ends_pre_kill},'
+        f'ack_pre={obs.end_ack_before_kill},pre_repoint={obs.pre_repoint_end_completed},'
+        f'timed_out={obs.terminal_wait_timed_out}(status={obs.final_task_status}),'
+        f'final={obs.final_completed},att={obs.final_attempt_count},'
+        f'exact={obs.final_result_exact},ack_post={obs.end_ack_after_promotion},'
+        f'held_post={obs.held_ends_after_promotion}), '
+        f'spans(child_unbeat={obs.child_unbeat_span_s}s<{obs.max_child_unbeat_span_s}s,'
+        f'proxy_outage={obs.proxy_outage_s}s<{obs.liveness_regain_bound_s}s,'
+        f'end_held={obs.end_held_total_s}s<{obs.held_span_s}s), '
+        f'worker_alive={obs.worker_alive_zero_restarts}'
+    )
+
+    # Primary durability invariant: any acknowledged write missing on promoted standby is RED.
+    if (obs.end_ack_before_kill and not obs.pre_repoint_end_completed) or (
+        obs.producer_sends_succeeded > 0
+        and obs.standby_had_unacked_send_count < obs.producer_sends_succeeded
+    ):
+        return Tier2VerdictDecision(
+            Verdict.RED,
+            Tier2VerdictReason.PRODUCT_DEFECT.value,
+            fault_proof=proof,
+        )
+
+    # Fault proof: primary-only unacknowledged commits must not have reached the stopped standby.
+    if obs.pre_repoint_end_completed or obs.standby_had_unacked_send_count > 0:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.SYNC_BURST_NOT_PROVEN.value,
+        )
+    if (
+        obs.end_waiter_sample_count == 0
+        or obs.end_waiter_sample_failed
+        or obs.producer_waiter_sample_count == 0
+        or obs.producer_waiter_sample_failed
+    ):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.WAITER_SAMPLE_NOT_PROVEN.value,
+        )
+    if (
+        obs.producer_sends_attempted < obs.expected_producer_sends
+        or obs.producer_primary_committed_count < obs.expected_producer_sends
+    ):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PRIMARY_LOCAL_COMMIT_NOT_PROVEN.value,
+        )
+    if not obs.syncrep_wait_observed or not obs.end_primary_committed_locally:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PRIMARY_LOCAL_COMMIT_NOT_PROVEN.value,
+        )
+    if not obs.end_window_metrics_scraped:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.HELD_ENDS_NOT_PROVEN.value,
+        )
+    if not obs.proxy_repoint_verified:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PROXY_TRANSITION_NOT_PROVEN.value,
+        )
+    if not obs.post_promotion_metrics_scraped or obs.held_ends_after_promotion is None:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.POST_FAULT_METRICS_NOT_PROVEN.value,
+        )
+    if (
+        obs.child_unbeat_span_s is None
+        or obs.child_unbeat_span_s < 0.0
+        or obs.child_unbeat_span_s >= obs.max_child_unbeat_span_s
+        or obs.proxy_outage_s is None
+        or obs.proxy_outage_s <= 0.0
+        or obs.proxy_outage_s >= obs.liveness_regain_bound_s
+        or obs.end_held_total_s is None
+        or obs.end_held_total_s <= 0.0
+        or obs.end_held_total_s >= obs.held_span_s
+    ):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS.value,
+        )
+
+    product_ok = (
+        obs.producer_sends_succeeded == 0
+        and obs.producer_sends_retryable_errors == obs.expected_producer_sends
+        and obs.producer_sends_non_retryable_errors == 0
+        and obs.producer_sends_other_errors == 0
+        and obs.producer_waiters_exceeded_deadline_plus_e_count == 0
+        and obs.producer_waiters_ended_too_early_count == 0
+        and obs.producer_bounded_cancelled_waiters_count >= obs.expected_producer_sends
+        and not obs.end_ack_before_kill
+        and obs.end_waiters_exceeded_deadline_plus_e_count == 0
+        and obs.end_waiters_ended_too_early_count == 0
+        and obs.end_bounded_cancelled_waiters_count >= 1
+        and obs.finalize_retries_delta >= 1
+        and obs.held_ends_pre_kill >= 1
+        and obs.span_ended_delta == 0
+        and obs.worker_alive_zero_restarts
+        and not obs.terminal_wait_timed_out
+        and obs.final_completed
+        and obs.final_result_exact
+        and obs.final_attempt_count == 1
+        and not obs.final_recorded_by_recovery
+        and obs.end_ack_after_promotion
+        and obs.held_ends_after_promotion == 0
+    )
+    if product_ok:
+        return Tier2VerdictDecision(
+            Verdict.GREEN,
+            Tier2VerdictReason.ALL_CHECKS_PASSED.value,
+            fault_proof=proof,
+        )
+    return Tier2VerdictDecision(
+        Verdict.RED,
+        Tier2VerdictReason.PRODUCT_DEFECT.value,
+        fault_proof=proof,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# L28: statement cancel through PgBouncer transaction mode (with & without peering)
+# --------------------------------------------------------------------------- #
+
+# Core cancel bounds imported from faults/tier1/app/config.py (pinned against core/src).
+L28_CANCEL_REQUEST_BOUND_S: Final = CANCEL_REQUEST_BOUND_MS / 1_000.0
+L28_CANCEL_GRACE_S: Final = CANCEL_GRACE_MS / 1_000.0
+L28_CANCELLED_WRITE_END_S: Final = WORST_END_AFTER_DEADLINE_MS / 1_000.0
+# Producer send deadline P (pool_timeout_seconds) per profile.
+L28_FAST_SEND_DEADLINE_S: Final = 2
+L28_DEFAULT_SEND_DEADLINE_S: Final = 5
+# Named timing margins around P and P + CANCEL_GRACE / P + WORST_END_AFTER_DEADLINE.
+L28_TIMING_LOWER_SLACK_S: Final = 0.25
+L28_PEERED_UPPER_MARGIN_S: Final = 1.0
+L28_UNPEERED_UPPER_SLACK_S: Final = 2.0
+L28_PG_QUERY_CANCELED_SQLSTATE: Final = '57014'
+
+
+class L28SendErrorKind(str, Enum):
+    """Typed public classification of a blocked send outcome (no English text parsing)."""
+
+    SERVER_57014 = 'server_57014'
+    CONNECTION_ERROR = 'connection_error'
+    OTHER_SERVER_ERROR = 'other_server_error'
+    OTHER_ENQUEUE_ERROR = 'other_enqueue_error'
+    OTHER_SEND_ERROR = 'other_send_error'
+    NOT_AN_ERROR = 'not_an_error'
+
+
+@dataclass(frozen=True, slots=True)
+class L28SendErrorClassification:
+    """Closed classification of ``TaskSendEnqueueFailed.cause`` via public core error types."""
+
+    kind: L28SendErrorKind
+    retryable: bool
+    cause_class: str | None = None
+    cause_sqlstate: str | None = None
+
+
+def classify_l28_send_error(
+    *,
+    is_enqueue_failed: bool,
+    retryable: bool,
+    cause: object,
+) -> L28SendErrorClassification:
+    """Classify a ``TaskSendError`` using public ``CoreServerError`` / ``CoreConnectionError`` types. Pure.
+
+    Separates ``CancelledAfterBound`` (``CoreServerError`` with ``sqlstate == '57014'``) from
+    ``NoReplyWithinBound`` / ``OutcomeUnknown`` (``CoreConnectionError``) without parsing
+    English error text.
+    """
+    from horsies import CoreConnectionError, CoreServerError
+
+    if not is_enqueue_failed:
+        return L28SendErrorClassification(
+            kind=L28SendErrorKind.OTHER_SEND_ERROR,
+            retryable=False,
+            cause_class=type(cause).__name__ if cause is not None else None,
+        )
+    cause_cls = type(cause).__name__
+    if isinstance(cause, CoreServerError):
+        sqlstate = str(cause.sqlstate)
+        kind = (
+            L28SendErrorKind.SERVER_57014
+            if sqlstate == L28_PG_QUERY_CANCELED_SQLSTATE
+            else L28SendErrorKind.OTHER_SERVER_ERROR
+        )
+        return L28SendErrorClassification(
+            kind=kind,
+            retryable=retryable,
+            cause_class=cause_cls,
+            cause_sqlstate=sqlstate,
+        )
+    if isinstance(cause, CoreConnectionError):
+        return L28SendErrorClassification(
+            kind=L28SendErrorKind.CONNECTION_ERROR,
+            retryable=retryable,
+            cause_class=cause_cls,
+        )
+    return L28SendErrorClassification(
+        kind=L28SendErrorKind.OTHER_ENQUEUE_ERROR,
+        retryable=retryable,
+        cause_class=cause_cls,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class L28CancelBounds:
+    """Profile-derived timing bounds for L28 peered (57014) vs unpeered (OutcomeUnknown) cancel."""
+
+    send_deadline_s: int
+    cancel_request_bound_s: float
+    cancel_grace_s: float
+    cancelled_write_end_s: float
+    peered_lower_s: float
+    peered_upper_s: float
+    unpeered_lower_s: float
+    unpeered_upper_s: float
+
+
+def derive_l28_cancel_bounds(timing: ProfileTiming) -> L28CancelBounds:
+    """Derive L28 peered and unpeered statement-cancel timing bounds strictly from named constants. Pure."""
+    send_deadline_s = (
+        L28_FAST_SEND_DEADLINE_S if timing.name == 'fast' else L28_DEFAULT_SEND_DEADLINE_S
+    )
+    peered_lower_s = round(max(0.0, send_deadline_s - L28_TIMING_LOWER_SLACK_S), 3)
+    peered_upper_s = round(send_deadline_s + L28_CANCEL_GRACE_S - L28_PEERED_UPPER_MARGIN_S, 3)
+    unpeered_lower_s = round(send_deadline_s + L28_CANCEL_GRACE_S - L28_TIMING_LOWER_SLACK_S, 3)
+    unpeered_upper_s = round(
+        send_deadline_s + L28_CANCELLED_WRITE_END_S + L28_UNPEERED_UPPER_SLACK_S,
+        3,
+    )
+    if not (peered_lower_s < peered_upper_s < unpeered_lower_s < unpeered_upper_s):
+        raise ValueError(
+            f'L28 peered [{peered_lower_s}, {peered_upper_s}] and unpeered '
+            f'[{unpeered_lower_s}, {unpeered_upper_s}] bounds must stay disjoint',
+        )
+    return L28CancelBounds(
+        send_deadline_s=send_deadline_s,
+        cancel_request_bound_s=L28_CANCEL_REQUEST_BOUND_S,
+        cancel_grace_s=L28_CANCEL_GRACE_S,
+        cancelled_write_end_s=L28_CANCELLED_WRITE_END_S,
+        peered_lower_s=peered_lower_s,
+        peered_upper_s=peered_upper_s,
+        unpeered_lower_s=unpeered_lower_s,
+        unpeered_upper_s=unpeered_upper_s,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class L28PeeredObservation:
+    """Observed public state for ``L28-peered`` (``pooler-support/cancel`` with PgBouncer peering)."""
+
+    bounds: L28CancelBounds
+    setup_failed: bool
+    post_fault_error: str | None
+    pgbouncer_config_verified: bool
+    warmup_send_ok: bool
+    lock_waiter_observed: bool
+    blocked_send_new_connections: int
+    cancel_packets_routed_to_peer2: int
+    lock_waiter_cleared_while_locked: bool
+    send_timed_out_past_safety: bool
+    send_returned_error: bool
+    error_retryable: bool
+    send_error_kind: L28SendErrorKind
+    cause_class: str | None
+    cause_sqlstate: str | None
+    elapsed_s: float | None
+    committed_rows_for_cancelled_task: int
+    followup_send_ok: bool
+    followup_task_completed_ok: bool
+    followup_new_connections: int
+    worker_alive_zero_restarts: bool
+    all_committed_tasks_drained: bool
+
+
+@dataclass(frozen=True, slots=True)
+class L28UnpeeredObservation:
+    """Observed public state for ``L28-unpeered`` (``pooler-support/cancel`` without PgBouncer peering)."""
+
+    bounds: L28CancelBounds
+    setup_failed: bool
+    post_fault_error: str | None
+    pgbouncer_config_verified: bool
+    warmup_send_ok: bool
+    lock_waiter_observed: bool
+    blocked_send_new_connections: int
+    cancel_packets_routed_to_peer2: int
+    lock_waiter_persisted_after_cancel: bool
+    send_timed_out_past_safety: bool
+    send_returned_error: bool
+    error_retryable: bool
+    send_error_kind: L28SendErrorKind
+    cause_class: str | None
+    cause_sqlstate: str | None
+    elapsed_s: float | None
+    followup_send_ok: bool
+    followup_task_completed_ok: bool
+    followup_new_connections: int
+    worker_alive_zero_restarts: bool
+    all_committed_tasks_drained: bool
+
+
+def decide_l28_peered_verdict(obs: L28PeeredObservation) -> Tier2VerdictDecision:
+    """Decide ``L28-peered`` verdict (cross-peer PgBouncer cancel -> 57014, 0 rows, discard). Pure.
+
+    SETUP_FAILED and INCONCLUSIVE gates precede RED. A send that hangs past the safety bound
+    goes directly to RED with its elapsed time as proof.
+    """
+    if obs.setup_failed:
+        return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
+    if obs.post_fault_error is not None:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value,
+        )
+    if not obs.pgbouncer_config_verified or not obs.warmup_send_ok:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PGBOUNCER_CONFIG_NOT_PROVEN.value,
+        )
+    if not obs.lock_waiter_observed:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.LOCK_CONTENTION_NOT_PROVEN.value,
+        )
+    if obs.blocked_send_new_connections != 0:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.CONNECTION_REUSE_NOT_PROVEN.value,
+        )
+    if not obs.send_timed_out_past_safety:
+        if not obs.send_returned_error:
+            return Tier2VerdictDecision(
+                Verdict.INCONCLUSIVE,
+                Tier2VerdictReason.LOCK_CONTENTION_NOT_PROVEN.value,
+            )
+        if obs.elapsed_s is None or obs.elapsed_s < obs.bounds.peered_lower_s:
+            return Tier2VerdictDecision(
+                Verdict.INCONCLUSIVE,
+                Tier2VerdictReason.LOCK_CONTENTION_NOT_PROVEN.value,
+            )
+        if obs.cancel_packets_routed_to_peer2 < 1:
+            return Tier2VerdictDecision(
+                Verdict.INCONCLUSIVE,
+                Tier2VerdictReason.CANCEL_ROUTING_NOT_PROVEN.value,
+            )
+
+    proof = (
+        f'P={obs.bounds.send_deadline_s}s, peered=('
+        f'reused_warm_conn={obs.blocked_send_new_connections == 0},'
+        f'cancel_peer2={obs.cancel_packets_routed_to_peer2},'
+        f'cleared_locked={obs.lock_waiter_cleared_while_locked},'
+        f'hung={obs.send_timed_out_past_safety},elapsed={obs.elapsed_s}s,'
+        f'kind={obs.send_error_kind.value},cause={obs.cause_class},sqlstate={obs.cause_sqlstate},'
+        f'retryable={obs.error_retryable},committed={obs.committed_rows_for_cancelled_task},'
+        f'followup_ok={obs.followup_send_ok},followup_done={obs.followup_task_completed_ok},'
+        f'followup_new_conns={obs.followup_new_connections},'
+        f'worker_alive={obs.worker_alive_zero_restarts},drained={obs.all_committed_tasks_drained})'
+    )
+
+    peered_ok = (
+        not obs.send_timed_out_past_safety
+        and obs.cancel_packets_routed_to_peer2 >= 1
+        and obs.lock_waiter_cleared_while_locked
+        and obs.send_returned_error
+        and obs.error_retryable
+        and obs.send_error_kind is L28SendErrorKind.SERVER_57014
+        and obs.elapsed_s is not None
+        and obs.bounds.peered_lower_s <= obs.elapsed_s <= obs.bounds.peered_upper_s
+        and obs.committed_rows_for_cancelled_task == 0
+        and obs.followup_send_ok
+        and obs.followup_task_completed_ok
+        and obs.followup_new_connections >= 1
+        and obs.worker_alive_zero_restarts
+        and obs.all_committed_tasks_drained
+    )
+    if peered_ok:
+        return Tier2VerdictDecision(
+            Verdict.GREEN,
+            Tier2VerdictReason.ALL_CHECKS_PASSED.value,
+            fault_proof=proof,
+        )
+    return Tier2VerdictDecision(
+        Verdict.RED,
+        Tier2VerdictReason.PRODUCT_DEFECT.value,
+        fault_proof=proof,
+    )
+
+
+def decide_l28_unpeered_verdict(obs: L28UnpeeredObservation) -> Tier2VerdictDecision:
+    """Decide ``L28-unpeered`` verdict (unpeered PgBouncer cancel drop -> OutcomeUnknown, discard). Pure.
+
+    SETUP_FAILED and INCONCLUSIVE gates precede RED. A send that hangs past the safety bound
+    goes directly to RED with its elapsed time as proof.
+    """
+    if obs.setup_failed:
+        return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
+    if obs.post_fault_error is not None:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value,
+        )
+    if not obs.pgbouncer_config_verified or not obs.warmup_send_ok:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PGBOUNCER_CONFIG_NOT_PROVEN.value,
+        )
+    if not obs.lock_waiter_observed:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.LOCK_CONTENTION_NOT_PROVEN.value,
+        )
+    if obs.blocked_send_new_connections != 0:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.CONNECTION_REUSE_NOT_PROVEN.value,
+        )
+    if not obs.send_timed_out_past_safety:
+        if not obs.send_returned_error:
+            return Tier2VerdictDecision(
+                Verdict.INCONCLUSIVE,
+                Tier2VerdictReason.LOCK_CONTENTION_NOT_PROVEN.value,
+            )
+        if obs.elapsed_s is None or obs.elapsed_s < obs.bounds.peered_lower_s:
+            return Tier2VerdictDecision(
+                Verdict.INCONCLUSIVE,
+                Tier2VerdictReason.LOCK_CONTENTION_NOT_PROVEN.value,
+            )
+        if obs.cancel_packets_routed_to_peer2 < 1:
+            return Tier2VerdictDecision(
+                Verdict.INCONCLUSIVE,
+                Tier2VerdictReason.CANCEL_ROUTING_NOT_PROVEN.value,
+            )
+        if not obs.lock_waiter_persisted_after_cancel:
+            return Tier2VerdictDecision(
+                Verdict.INCONCLUSIVE,
+                Tier2VerdictReason.LOCK_CONTENTION_NOT_PROVEN.value,
+            )
+
+    proof = (
+        f'P={obs.bounds.send_deadline_s}s, unpeered=('
+        f'reused_warm_conn={obs.blocked_send_new_connections == 0},'
+        f'cancel_peer2={obs.cancel_packets_routed_to_peer2},'
+        f'persisted_locked={obs.lock_waiter_persisted_after_cancel},'
+        f'hung={obs.send_timed_out_past_safety},elapsed={obs.elapsed_s}s,'
+        f'kind={obs.send_error_kind.value},cause={obs.cause_class},sqlstate={obs.cause_sqlstate},'
+        f'retryable={obs.error_retryable},followup_ok={obs.followup_send_ok},'
+        f'followup_done={obs.followup_task_completed_ok},'
+        f'followup_new_conns={obs.followup_new_connections},'
+        f'worker_alive={obs.worker_alive_zero_restarts},drained={obs.all_committed_tasks_drained})'
+    )
+
+    unpeered_ok = (
+        not obs.send_timed_out_past_safety
+        and obs.cancel_packets_routed_to_peer2 >= 1
+        and obs.lock_waiter_persisted_after_cancel
+        and obs.send_returned_error
+        and obs.error_retryable
+        and obs.send_error_kind is L28SendErrorKind.CONNECTION_ERROR
+        and obs.elapsed_s is not None
+        and obs.bounds.unpeered_lower_s <= obs.elapsed_s <= obs.bounds.unpeered_upper_s
+        and obs.followup_new_connections >= 1
+        and obs.followup_send_ok
+        and obs.followup_task_completed_ok
+        and obs.worker_alive_zero_restarts
+        and obs.all_committed_tasks_drained
+    )
+    if unpeered_ok:
+        return Tier2VerdictDecision(
+            Verdict.GREEN,
+            Tier2VerdictReason.ALL_CHECKS_PASSED.value,
+            fault_proof=proof,
+        )
+    return Tier2VerdictDecision(
+        Verdict.RED,
+        Tier2VerdictReason.PRODUCT_DEFECT.value,
+        fault_proof=proof,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# L19: libfaketime DB clock forward jump past running_stale_threshold_ms
+# --------------------------------------------------------------------------- #
+
+L19_MS_PER_SECOND: Final = 1_000.0
+L19_CLOCK_JUMP_FAST_MARGIN_S: Final = 40
+L19_CLOCK_JUMP_DEFAULT_MARGIN_S: Final = 60
+L19_MIN_PROVEN_JUMP_MARGIN_S: Final = 10.0
+L19_MAX_JUMP_WALL_S: Final = 5.0
+L19_STOP_POLL_S: Final = 0.1
+L19_STOP_SLACK_S: Final = 3.0
+# Tolerance for single-clock gone_before >= recovery - tolerance (covers one proc-stat exec bracket).
+L19_KILL_BEFORE_RECOVERY_TOLERANCE_S: Final = 0.25
+L19_CANCEL_GRACE_S: Final = L18_CANCEL_GRACE_MS / L19_MS_PER_SECOND
+L19_CANCEL_POLL_INTERVAL_S: Final = 0.02
+L19_CANCEL_DB_READ_ALLOWANCE_S: Final = 0.23
+L19_PROC_STAT_LATENCY_ALLOWANCE_S: Final = 0.4
+L19_SIGKILL_REAP_ALLOWANCE_S: Final = 0.5
+L19_SCHEDULE_MIN_PRE_JUMP_RUNS: Final = 2
+L19_SCHEDULE_MIN_POST_JUMP_SLOTS: Final = 2
+L19_SCHED_DRAIN_BASE_S: Final = 30.0
+L19_SCHED_DRAIN_PER_WAVE_S: Final = 3.0
+
+
+def derive_l19_schedule_drain_timeout_s(
+    pending_rows: int,
+    *,
+    worker_seats: int = WORKER_ISOLATED_COUNT,
+) -> float:
+    """Derive scheduled-task drain timeout from backlog row count and ISOLATED seat count. Pure."""
+    if pending_rows < 0:
+        raise ValueError(f'pending_rows must be >= 0, got {pending_rows}')
+    if worker_seats < 1:
+        raise ValueError(f'worker_seats must be >= 1, got {worker_seats}')
+    waves = max(1, math.ceil(pending_rows / worker_seats))
+    return round(L19_SCHED_DRAIN_BASE_S + waves * L19_SCHED_DRAIN_PER_WAVE_S, 3)
+
+
+@dataclass(frozen=True, slots=True)
+class L19ClockForwardBounds:
+    """Profile-derived clock jump, lost-claim stop, and overlap bounds for L19."""
+
+    running_stale_s: float
+    step_jump_s: int
+    min_proven_jump_s: float
+    max_jump_wall_s: float
+    detection_bound_s: float
+    kill_before_recovery_tolerance_s: float
+    immediate_kill_upper_s: float
+    grace_kill_upper_s: float
+    overlap_upper_s: float
+    grace_cancel_to_kill_lower_s: float
+    grace_cancel_to_kill_upper_s: float
+
+
+def derive_l19_clock_forward_bounds(timing: ProfileTiming) -> L19ClockForwardBounds:
+    """Derive L19 DB clock-jump and lost-claim stop bounds strictly from named constants. Pure."""
+    running_stale_s = timing.running_stale_s
+    jump_margin_s = (
+        L19_CLOCK_JUMP_FAST_MARGIN_S
+        if timing.name == 'fast'
+        else L19_CLOCK_JUMP_DEFAULT_MARGIN_S
+    )
+    step_jump_s = int(round(running_stale_s)) + jump_margin_s
+    min_proven_jump_s = round(running_stale_s + L19_MIN_PROVEN_JUMP_MARGIN_S, 3)
+
+    worst_beat_s = timing.runner_heartbeat_s + WORST_END_AFTER_DEADLINE_MS / L19_MS_PER_SECOND
+    claim_read_s = (
+        RUN_CLAIM_STATES_CHECKOUT_WAIT_MS + RUN_CLAIM_STATES_STATEMENT_BOUND_MS
+    ) / L19_MS_PER_SECOND
+    detection_bound_s = round(timing.runner_heartbeat_s + worst_beat_s + claim_read_s, 3)
+
+    immediate_kill_upper_s = round(detection_bound_s + L19_STOP_POLL_S + L19_STOP_SLACK_S, 3)
+    grace_kill_upper_s = round(
+        detection_bound_s + L19_CANCEL_GRACE_S + L19_STOP_POLL_S + L19_STOP_SLACK_S,
+        3,
+    )
+    overlap_upper_s = round(detection_bound_s + L19_CANCEL_GRACE_S, 3)
+    grace_lower = round(
+        L19_CANCEL_GRACE_S - (L19_CANCEL_POLL_INTERVAL_S + L19_CANCEL_DB_READ_ALLOWANCE_S),
+        3,
+    )
+    grace_upper = round(
+        L19_CANCEL_GRACE_S
+        + L19_STOP_POLL_S
+        + L19_PROC_STAT_LATENCY_ALLOWANCE_S
+        + L19_SIGKILL_REAP_ALLOWANCE_S,
+        3,
+    )
+    return L19ClockForwardBounds(
+        running_stale_s=running_stale_s,
+        step_jump_s=step_jump_s,
+        min_proven_jump_s=min_proven_jump_s,
+        max_jump_wall_s=L19_MAX_JUMP_WALL_S,
+        detection_bound_s=detection_bound_s,
+        kill_before_recovery_tolerance_s=L19_KILL_BEFORE_RECOVERY_TOLERANCE_S,
+        immediate_kill_upper_s=immediate_kill_upper_s,
+        grace_kill_upper_s=grace_kill_upper_s,
+        overlap_upper_s=overlap_upper_s,
+        grace_cancel_to_kill_lower_s=grace_lower,
+        grace_cancel_to_kill_upper_s=grace_upper,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class L19ClockJumpProof:
+    """Shared source-level proof that ``pg-faketime`` stepped forward without restarting."""
+
+    faketime_pg_no_restart: bool
+    pg_jump_observed_s: float | None
+    jump_wall_elapsed_s: float | None
+    step_count: int
+    total_offset_s: int
+
+
+def _is_l19_clock_jump_proven(
+    jump: L19ClockJumpProof,
+    bounds: L19ClockForwardBounds,
+) -> bool:
+    """Return True iff PostgreSQL's clock stepped >= ``min_proven_jump_s`` without restart. Pure."""
+    if not jump.faketime_pg_no_restart or jump.step_count < 1:
+        return False
+    if jump.pg_jump_observed_s is None or jump.jump_wall_elapsed_s is None:
+        return False
+    net_jump_s = jump.pg_jump_observed_s - jump.jump_wall_elapsed_s
+    return (
+        net_jump_s >= bounds.min_proven_jump_s
+        and jump.jump_wall_elapsed_s <= bounds.max_jump_wall_s
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class L19ClaimLossObservation:
+    """Observables for ``L19-claim-loss`` (``no-overlapping-attempts/db-clock-forward``)."""
+
+    bounds: L19ClockForwardBounds
+    jump: L19ClockJumpProof
+    pre_tasks_running_and_beating: bool
+    pre_all_pids_distinct_running: bool
+
+    # Recovery proof on pg-faketime
+    recovery_metrics_scraped: bool
+    imm_recovered_failed_crashed: bool
+    imm_attempt_count: int
+    imm_recorded_by_recovery: bool
+    grace_attempt2_started: bool
+    grace_attempt2_completed_exact: bool
+    grace_attempt_count: int
+    recovery_metric_failed_delta: int
+    recovery_metric_retried_delta: int
+
+    # Immediate (no-grace) lost-claim stop observables on pg-faketime's clock
+    imm_child_gone_proven: bool
+    imm_child_running_after_bound: bool
+    imm_kill_lower_s: float | None
+    imm_kill_upper_s: float | None
+    imm_attempt1_external_writes: int
+
+    # Grace (2s) lost-claim stop & bounded-overlap observables on pg-faketime's clock
+    grace_cancel_cause_claim_lost: bool
+    grace_child_gone_proven: bool
+    grace_child_running_after_bound: bool
+    grace_kill_lower_s: float | None
+    grace_kill_upper_s: float | None
+    grace_cancel_to_kill_lower_s: float | None
+    grace_cancel_to_kill_upper_s: float | None
+    grace_overlap_gone_minus_att2_start_s: float | None
+    grace_attempt1_external_writes: int
+    grace_attempt2_fenced_committed: int
+
+    # All 4 load attempt-1 children stopped
+    all_load_attempt1_children_gone: bool
+    any_load_child_running_after_bound: bool
+
+    # Owner & reaper survival
+    worker_alive_zero_restarts: bool
+    reaper_alive_zero_restarts: bool
+
+    setup_failed: bool
+    post_fault_error: str | None
+
+
+def decide_l19_claim_loss_verdict(obs: L19ClaimLossObservation) -> Tier2VerdictDecision:
+    """Decide ``L19-claim-loss`` (``no-overlapping-attempts/db-clock-forward``). Pure.
+
+    Missing samples (failed metrics scrape, or a child with neither a ``GONE`` sample nor a
+    conclusive ``RUNNING`` sample after the kill bound) yield ``INCONCLUSIVE``. A child that
+    was gone strictly before ``recovery - tolerance`` or conclusively ``RUNNING`` after the
+    kill bound yields ``RED`` with its single-clock database timestamps in ``fault_proof``.
+    """
+    if obs.setup_failed:
+        return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
+    if obs.post_fault_error is not None:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value,
+        )
+    if not obs.pre_tasks_running_and_beating or not obs.pre_all_pids_distinct_running:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PRE_WORKLOAD_NOT_READY.value,
+        )
+    if not _is_l19_clock_jump_proven(obs.jump, obs.bounds):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.CLOCK_JUMP_NOT_PROVEN.value,
+        )
+    if not obs.recovery_metrics_scraped:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.METRICS_SCRAPE_FAILED.value,
+        )
+    if (
+        not obs.imm_recovered_failed_crashed
+        or not obs.grace_attempt2_started
+        or obs.recovery_metric_failed_delta < 1
+        or obs.recovery_metric_retried_delta < 1
+    ):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.RECOVERY_NOT_TRIGGERED.value,
+        )
+
+    # Missing/unproven /proc or DB clock samples -> INCONCLUSIVE (RED requires conclusive RUNNING
+    # after the bound or an out-of-bounds conclusive GONE timestamp).
+    imm_missing_sample = (
+        not obs.imm_child_gone_proven and not obs.imm_child_running_after_bound
+    ) or (
+        obs.imm_child_gone_proven
+        and (obs.imm_kill_lower_s is None or obs.imm_kill_upper_s is None)
+    )
+    grace_missing_sample = (
+        not obs.grace_child_gone_proven and not obs.grace_child_running_after_bound
+    ) or (
+        obs.grace_child_gone_proven
+        and (
+            obs.grace_kill_lower_s is None
+            or obs.grace_kill_upper_s is None
+            or obs.grace_overlap_gone_minus_att2_start_s is None
+        )
+    )
+    load_missing_sample = (
+        not obs.all_load_attempt1_children_gone and not obs.any_load_child_running_after_bound
+    )
+    if imm_missing_sample or grace_missing_sample or load_missing_sample:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PROC_SAMPLE_NOT_PROVEN.value,
+        )
+
+    proof = (
+        f'pg_jump={obs.jump.pg_jump_observed_s}s(wall={obs.jump.jump_wall_elapsed_s}s,'
+        f'steps={obs.jump.step_count},offset=+{obs.jump.total_offset_s}s,'
+        f'stale={obs.bounds.running_stale_s:g}s), '
+        f'rec_delta=(fail={obs.recovery_metric_failed_delta},retry={obs.recovery_metric_retried_delta}), '
+        f'imm=(gone={obs.imm_child_gone_proven},run_past={obs.imm_child_running_after_bound},'
+        f'kill=[{obs.imm_kill_lower_s},{obs.imm_kill_upper_s}]s in '
+        f'[{-obs.bounds.kill_before_recovery_tolerance_s},{obs.bounds.immediate_kill_upper_s}]s,'
+        f'ext1={obs.imm_attempt1_external_writes}), '
+        f'grace=(claim_lost={obs.grace_cancel_cause_claim_lost},'
+        f'gone={obs.grace_child_gone_proven},run_past={obs.grace_child_running_after_bound},'
+        f'kill=[{obs.grace_kill_lower_s},{obs.grace_kill_upper_s}]s in '
+        f'[{-obs.bounds.kill_before_recovery_tolerance_s},{obs.bounds.grace_kill_upper_s}]s,'
+        f'cancel_to_kill=[{obs.grace_cancel_to_kill_lower_s},{obs.grace_cancel_to_kill_upper_s}]s,'
+        f'overlap={obs.grace_overlap_gone_minus_att2_start_s}s<={obs.bounds.overlap_upper_s}s,'
+        f'ext1={obs.grace_attempt1_external_writes},fenced2={obs.grace_attempt2_fenced_committed})'
+    )
+
+    min_kill_s = -obs.bounds.kill_before_recovery_tolerance_s
+    imm_ok = (
+        obs.imm_attempt_count == 1
+        and obs.imm_recorded_by_recovery
+        and obs.imm_child_gone_proven
+        and obs.imm_kill_lower_s is not None
+        and obs.imm_kill_upper_s is not None
+        and obs.imm_kill_lower_s >= min_kill_s
+        and obs.imm_kill_upper_s <= obs.bounds.immediate_kill_upper_s
+        and obs.imm_attempt1_external_writes == 0
+    )
+    grace_ok = (
+        obs.grace_attempt_count == 2
+        and obs.grace_attempt2_completed_exact
+        and obs.grace_cancel_cause_claim_lost
+        and obs.grace_child_gone_proven
+        and obs.grace_kill_lower_s is not None
+        and obs.grace_kill_upper_s is not None
+        and obs.grace_kill_lower_s >= min_kill_s
+        and obs.grace_kill_upper_s <= obs.bounds.grace_kill_upper_s
+        and obs.grace_cancel_to_kill_lower_s is not None
+        and obs.grace_cancel_to_kill_upper_s is not None
+        and obs.grace_cancel_to_kill_lower_s >= obs.bounds.grace_cancel_to_kill_lower_s
+        and obs.grace_cancel_to_kill_upper_s <= obs.bounds.grace_cancel_to_kill_upper_s
+        and obs.grace_overlap_gone_minus_att2_start_s is not None
+        and obs.grace_overlap_gone_minus_att2_start_s <= obs.bounds.overlap_upper_s
+        and obs.grace_attempt1_external_writes == 0
+        and obs.grace_attempt2_fenced_committed == 1
+    )
+    workers_ok = (
+        obs.all_load_attempt1_children_gone
+        and obs.worker_alive_zero_restarts
+        and obs.reaper_alive_zero_restarts
+    )
+
+    if imm_ok and grace_ok and workers_ok:
+        return Tier2VerdictDecision(
+            Verdict.GREEN,
+            Tier2VerdictReason.ALL_CHECKS_PASSED.value,
+            fault_proof=proof,
+        )
+    return Tier2VerdictDecision(
+        Verdict.RED,
+        Tier2VerdictReason.PRODUCT_DEFECT.value,
+        fault_proof=proof,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class L19DbForwardObservation:
+    """Observables for ``L19-db-forward`` (``db-clock/db-forward``)."""
+
+    bounds: L19ClockForwardBounds
+    jump: L19ClockJumpProof
+    pre_worker_livez_ok: bool
+    during_worker_livez_all_ok: bool
+    during_worker_livez_samples: int
+    post_worker_livez_ok: bool
+    post_worker_readyz_ok: bool
+    worker_alive_zero_restarts: bool
+    reaper_alive_zero_restarts: bool
+    followup_task_completed_exact: bool
+    followup_started_on_jumped_clock: bool
+    setup_failed: bool
+    post_fault_error: str | None
+
+
+def decide_l19_db_forward_verdict(obs: L19DbForwardObservation) -> Tier2VerdictDecision:
+    """Decide ``L19-db-forward`` (``db-clock/db-forward``). Pure."""
+    if obs.setup_failed:
+        return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
+    if obs.post_fault_error is not None:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value,
+        )
+    if not obs.pre_worker_livez_ok:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PRE_WORKLOAD_NOT_READY.value,
+        )
+    if not _is_l19_clock_jump_proven(obs.jump, obs.bounds):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.CLOCK_JUMP_NOT_PROVEN.value,
+        )
+    if obs.during_worker_livez_samples < 1:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value,
+        )
+
+    proof = (
+        f'pg_jump={obs.jump.pg_jump_observed_s}s(wall={obs.jump.jump_wall_elapsed_s}s,'
+        f'offset=+{obs.jump.total_offset_s}s), '
+        f'worker_alive={obs.worker_alive_zero_restarts}, '
+        f'reaper_alive={obs.reaper_alive_zero_restarts}, '
+        f'livez_samples={obs.during_worker_livez_samples}(all_ok={obs.during_worker_livez_all_ok}), '
+        f'followup_ok={obs.followup_task_completed_exact}(jumped_clock={obs.followup_started_on_jumped_clock})'
+    )
+
+    product_ok = (
+        obs.worker_alive_zero_restarts
+        and obs.reaper_alive_zero_restarts
+        and obs.during_worker_livez_all_ok
+        and obs.post_worker_livez_ok
+        and obs.post_worker_readyz_ok
+        and obs.followup_task_completed_exact
+        and obs.followup_started_on_jumped_clock
+    )
+    if product_ok:
+        return Tier2VerdictDecision(
+            Verdict.GREEN,
+            Tier2VerdictReason.ALL_CHECKS_PASSED.value,
+            fault_proof=proof,
+        )
+    return Tier2VerdictDecision(
+        Verdict.RED,
+        Tier2VerdictReason.PRODUCT_DEFECT.value,
+        fault_proof=proof,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class L19ScheduleSlotObservation:
+    """Observables for ``L19-schedule-slot`` (``schedule-slot-once/clock``)."""
+
+    bounds: L19ClockForwardBounds
+    jump: L19ClockJumpProof
+    pre_latest_runs: int
+    pre_catchup_runs: int
+    post_latest_runs: int
+    post_catchup_runs: int
+    post_jump_wait_timed_out: bool
+    latest_last_run_epoch: float | None
+    catchup_last_run_epoch: float | None
+    latest_total_rows: int
+    latest_duplicate_slots: int
+    latest_duplicate_ids: int
+    latest_mismatched_slot_ids: int
+    latest_failed_or_aborted_rows: int
+    latest_pending_or_active_rows: int
+    latest_post_jump_slots: int
+    latest_missed_gap_slots: int
+    gap_window_measured: bool
+    latest_last_run_advanced_past_jump: bool
+    catchup_total_rows: int
+    catchup_duplicate_slots: int
+    catchup_duplicate_ids: int
+    catchup_mismatched_slot_ids: int
+    catchup_failed_or_aborted_rows: int
+    catchup_pending_or_active_rows: int
+    catchup_post_jump_slots: int
+    catchup_last_run_advanced_past_jump: bool
+    scheduler_alive_zero_restarts: bool
+    setup_failed: bool
+    post_fault_error: str | None
+
+
+def decide_l19_schedule_slot_verdict(obs: L19ScheduleSlotObservation) -> Tier2VerdictDecision:
+    """Decide ``L19-schedule-slot`` (``schedule-slot-once/clock``). Pure.
+
+    A scheduler that stops firing after the forward jump, fires duplicate slots/IDs, emits
+    latest-only rows inside the skipped gap (``latest_missed_gap_slots > 0``), or leaves
+    ``FAILED``/aborted scheduled tasks returns ``RED`` with run counts and ``last_run_at``
+    epochs in ``fault_proof``. Rows still ``PENDING``/active after the derived drain bound
+    with zero product defects yield ``INCONCLUSIVE`` (``schedule_drain_timed_out``). A jump
+    bracket too loose to name a gap window (``gap_window_measured`` False) yields
+    ``INCONCLUSIVE`` (``clock_jump_not_proven``).
+    """
+    if obs.setup_failed:
+        return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
+    if obs.post_fault_error is not None:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value,
+        )
+    if (
+        obs.pre_latest_runs < L19_SCHEDULE_MIN_PRE_JUMP_RUNS
+        or obs.pre_catchup_runs < L19_SCHEDULE_MIN_PRE_JUMP_RUNS
+    ):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.SCHEDULE_PRECONDITION_NOT_MET.value,
+        )
+    if not _is_l19_clock_jump_proven(obs.jump, obs.bounds) or not obs.gap_window_measured:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.CLOCK_JUMP_NOT_PROVEN.value,
+        )
+
+    jumped_intervals = max(1, obs.jump.total_offset_s // L19_SCHEDULE_INTERVAL_S)
+    proof = (
+        f'pg_jump={obs.jump.pg_jump_observed_s}s(offset=+{obs.jump.total_offset_s}s,'
+        f'gap_intervals={jumped_intervals},wait_timed_out={obs.post_jump_wait_timed_out}), '
+        f'latest=(runs={obs.pre_latest_runs}->{obs.post_latest_runs},'
+        f'last_run={obs.latest_last_run_epoch},rows={obs.latest_total_rows},'
+        f'post={obs.latest_post_jump_slots},gap_slots={obs.latest_missed_gap_slots},'
+        f'dups={obs.latest_duplicate_slots}/{obs.latest_duplicate_ids},'
+        f'failed={obs.latest_failed_or_aborted_rows},pending={obs.latest_pending_or_active_rows}), '
+        f'catchup=(runs={obs.pre_catchup_runs}->{obs.post_catchup_runs},'
+        f'last_run={obs.catchup_last_run_epoch},rows={obs.catchup_total_rows},'
+        f'post={obs.catchup_post_jump_slots},'
+        f'dups={obs.catchup_duplicate_slots}/{obs.catchup_duplicate_ids},'
+        f'failed={obs.catchup_failed_or_aborted_rows},pending={obs.catchup_pending_or_active_rows})'
+    )
+
+    latest_product_ok = (
+        obs.post_latest_runs >= obs.pre_latest_runs + L19_SCHEDULE_MIN_POST_JUMP_SLOTS
+        and obs.latest_total_rows >= obs.post_latest_runs
+        and obs.latest_duplicate_slots == 0
+        and obs.latest_duplicate_ids == 0
+        and obs.latest_mismatched_slot_ids == 0
+        and obs.latest_failed_or_aborted_rows == 0
+        and obs.latest_post_jump_slots >= L19_SCHEDULE_MIN_POST_JUMP_SLOTS
+        and obs.latest_missed_gap_slots == 0
+        and obs.latest_last_run_advanced_past_jump
+    )
+    catchup_product_ok = (
+        obs.post_catchup_runs >= obs.pre_catchup_runs + L19_SCHEDULE_MIN_POST_JUMP_SLOTS
+        and obs.catchup_total_rows >= obs.post_catchup_runs
+        and obs.catchup_duplicate_slots == 0
+        and obs.catchup_duplicate_ids == 0
+        and obs.catchup_mismatched_slot_ids == 0
+        and obs.catchup_failed_or_aborted_rows == 0
+        and obs.catchup_post_jump_slots >= L19_SCHEDULE_MIN_POST_JUMP_SLOTS
+        and obs.catchup_last_run_advanced_past_jump
+    )
+    if not (latest_product_ok and catchup_product_ok and obs.scheduler_alive_zero_restarts):
+        return Tier2VerdictDecision(
+            Verdict.RED,
+            Tier2VerdictReason.PRODUCT_DEFECT.value,
+            fault_proof=proof,
+        )
+    if obs.latest_pending_or_active_rows > 0 or obs.catchup_pending_or_active_rows > 0:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.SCHEDULE_DRAIN_TIMED_OUT.value,
+        )
+    return Tier2VerdictDecision(
+        Verdict.GREEN,
+        Tier2VerdictReason.ALL_CHECKS_PASSED.value,
+        fault_proof=proof,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# L26: frozen old primary (docker pause, TCP alive) during failover
+# --------------------------------------------------------------------------- #
+
+
+class L26FrozenStmtOutcomeKind(str, Enum):
+    """Typed core outcome classification for an L26 frozen-primary probe send error."""
+
+    REFUSED_AFTER_CANCEL = 'refused_after_cancel'
+    OUTCOME_UNKNOWN = 'outcome_unknown'
+    OTHER_SERVER_ERROR = 'other_server_error'
+    OTHER_ENQUEUE_ERROR = 'other_enqueue_error'
+    OTHER_SEND_ERROR = 'other_send_error'
+
+
+@dataclass(frozen=True, slots=True)
+class L26SendErrorClassification:
+    """Closed typed classification of an L26 send error cause."""
+
+    kind: L26FrozenStmtOutcomeKind
+    retryable: bool
+    cause_class: str
+    cause_sqlstate: str | None = None
+
+
+def classify_l26_send_error(
+    *,
+    is_enqueue_failed: bool,
+    retryable: bool,
+    cause: object,
+) -> L26SendErrorClassification:
+    """Classify an L26 probe send error using typed ``horsies`` core causes. Pure.
+
+    Separates refusal after cancel (``CoreServerError`` with SQLSTATE ``57014``) from
+    ``OutcomeUnknown`` / no-reply / connect timeout (``CoreConnectionError``) without
+    reading error text or falling back to ``getattr``.
+    """
+    from horsies import CoreConnectionError, CoreServerError
+
+    cause_class = type(cause).__name__
+    if not is_enqueue_failed:
+        return L26SendErrorClassification(
+            kind=L26FrozenStmtOutcomeKind.OTHER_SEND_ERROR,
+            retryable=False,
+            cause_class=cause_class,
+        )
+    if isinstance(cause, CoreServerError):
+        sqlstate = str(cause.sqlstate)
+        kind = (
+            L26FrozenStmtOutcomeKind.REFUSED_AFTER_CANCEL
+            if sqlstate == '57014'
+            else L26FrozenStmtOutcomeKind.OTHER_SERVER_ERROR
+        )
+        return L26SendErrorClassification(
+            kind=kind,
+            retryable=retryable,
+            cause_class=cause_class,
+            cause_sqlstate=sqlstate,
+        )
+    if isinstance(cause, CoreConnectionError):
+        return L26SendErrorClassification(
+            kind=L26FrozenStmtOutcomeKind.OUTCOME_UNKNOWN,
+            retryable=retryable,
+            cause_class=cause_class,
+        )
+    return L26SendErrorClassification(
+        kind=L26FrozenStmtOutcomeKind.OTHER_ENQUEUE_ERROR,
+        retryable=retryable,
+        cause_class=cause_class,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class L26FrozenPrimaryBounds:
+    """Profile-derived bounds for L26 (frozen old primary with live TCP sockets)."""
+
+    probe_pool_timeout_s: int
+    stmt_min_elapsed_s: float
+    stmt_max_elapsed_s: float
+    discard_probe_min_elapsed_s: float
+    discard_probe_max_elapsed_s: float
+    target_worker_outage_s: float
+    outage_lower_bound_s: float
+    outage_upper_bound_s: float
+    regain_bound_s: float
+    finalizing_marker_bound_s: float
+    finalizing_marker_end_s: float
+    held_ends_due_after_gates_s: float
+    held_ends_sample_before_s: float
+    held_ends_reachable_below_tolerance: bool
+
+
+def derive_l26_frozen_primary_bounds(timing: ProfileTiming) -> L26FrozenPrimaryBounds:
+    """Derive L26 statement-termination, discard-separation, and outage bounds. Pure.
+
+    ``probe_pool_timeout_s`` (``P``) follows ``timing.runner_heartbeat_interval_ms // 1000``
+    clamped to ``[L26_PROBE_TIMEOUT_MIN_S, L26_PROBE_TIMEOUT_CAP_S]`` (1 s on ``fast``,
+    5 s on ``default-bounds``): tracking ``I`` keeps the probe deadline aligned with the
+    profile's statement-deadline scale while capping at 5 s so both sequential frozen-primary
+    probes (deadline + ``E``, then pre-repoint discard check near ``P``) finish comfortably
+    inside the failover window.
+
+    Held-end sample window, measured from the pause on the runner's monotonic clock:
+    - ``held_ends_due_after_gates_s`` = ``FINALIZING_MARKER_END`` (20 s: the longest finalizing
+      marker written through the core, ``FINALIZING_MARKER_BOUND`` plus the cancel request and
+      its grace, ``core/src/broker/child_writes.rs``) + ``L26_HELD_END_REPORT_SLACK_S``. A
+      ``SHARED_ASYNC`` body released by its gate writes the marker on the frozen primary; the
+      seat stops waiting for it at ``FINALIZING_MARKER_TIMEOUT_S`` (10 s, within the core
+      bound), the run reports its end, and the parent's read of the end reserves it in the
+      held ends. The gauge
+      ``horsies_finalize_held_ends`` is set in the same critical section as the reservation and
+      ``/metrics`` renders the registry at each scrape, so a scrape that starts at or after
+      ``gates_written + held_ends_due_after_gates_s`` reads every held end.
+    - ``held_ends_sample_before_s`` = ``target_worker_outage_s``: the worker and reaper proxies
+      move to the promoted standby at this time, after which the ends may be stored.
+
+    On ``fast``, the repoint (6 s) comes before the due time (22 s), so held ends cannot be
+    read during the pause within ``T`` (``held_ends_reachable_below_tolerance=False``). On
+    ``default-bounds``, due (22 s) < repoint (47.5 s) < ``T`` (60 s).
+    """
+    probe_pool_timeout_s = min(
+        L26_PROBE_TIMEOUT_CAP_S,
+        max(L26_PROBE_TIMEOUT_MIN_S, timing.runner_heartbeat_interval_ms // 1_000),
+    )
+    stmt_min_elapsed_s = round(probe_pool_timeout_s - L26_STMT_LOWER_SLACK_S, 3)
+    stmt_max_elapsed_s = round(
+        probe_pool_timeout_s + L26_CANCELLED_WRITE_END_S + L26_STMT_UPPER_SLACK_S,
+        3,
+    )
+    discard_probe_min_elapsed_s = stmt_min_elapsed_s
+    discard_probe_max_elapsed_s = round(
+        probe_pool_timeout_s + L26_CANCEL_GRACE_S - L26_DISCARD_PROBE_GRACE_MARGIN_S,
+        3,
+    )
+    outage = derive_l24_outage_window(timing)
+    held_ends_due_after_gates_s = round(
+        L26_FINALIZING_MARKER_END_S + L26_HELD_END_REPORT_SLACK_S,
+        3,
+    )
+    held_ends_sample_before_s = outage.nominal_outage_s
+    # A separable outage window keeps nominal_outage_s below T (derive_l24_outage_window).
+    held_ends_reachable = (
+        outage.tolerance_separable
+        and held_ends_due_after_gates_s < held_ends_sample_before_s
+    )
+    return L26FrozenPrimaryBounds(
+        probe_pool_timeout_s=probe_pool_timeout_s,
+        stmt_min_elapsed_s=stmt_min_elapsed_s,
+        stmt_max_elapsed_s=stmt_max_elapsed_s,
+        discard_probe_min_elapsed_s=discard_probe_min_elapsed_s,
+        discard_probe_max_elapsed_s=discard_probe_max_elapsed_s,
+        target_worker_outage_s=outage.nominal_outage_s,
+        outage_lower_bound_s=outage.outage_lower_bound_s,
+        outage_upper_bound_s=outage.outage_upper_bound_s,
+        regain_bound_s=outage.regain_bound_s,
+        finalizing_marker_bound_s=L26_FINALIZING_MARKER_BOUND_S,
+        finalizing_marker_end_s=L26_FINALIZING_MARKER_END_S,
+        held_ends_due_after_gates_s=held_ends_due_after_gates_s,
+        held_ends_sample_before_s=held_ends_sample_before_s,
+        held_ends_reachable_below_tolerance=held_ends_reachable,
+    )
+
+
+def derive_l26_held_ends_due_s(
+    bounds: L26FrozenPrimaryBounds,
+    *,
+    gates_written_s: float,
+) -> float:
+    """Seconds after the pause from which every held end reads held, for a run whose gates were
+    written ``gates_written_s`` after the pause (``held_ends_due_after_gates_s`` later). Pure."""
+    return round(gates_written_s + bounds.held_ends_due_after_gates_s, 3)
+
+
+@dataclass(frozen=True, slots=True)
+class L26HeldEndsSample:
+    """One read of ``horsies_finalize_held_ends`` on the ``worker`` and on the ``reaper``
+    container, started ``started_s`` after the pause (runner monotonic clock).
+
+    Both containers run ``horsies worker`` on the row's queue, so either may claim a held run
+    and hold its end. A sample holds both reads; a failed read of either is no sample.
+    """
+
+    started_s: float
+    worker_held_ends: int
+    reaper_held_ends: int
+
+    @property
+    def total(self) -> int:
+        """The held ends of both containers."""
+        return self.worker_held_ends + self.reaper_held_ends
+
+
+@dataclass(frozen=True, slots=True)
+class L26HeldEndsGatesNotWritten:
+    """The run ended before the gates of the held runs were written: no end was due."""
+
+
+@dataclass(frozen=True, slots=True)
+class L26HeldEndsNotSampledAfterDue:
+    """No sample started between the due time and the repoint of the worker and reaper proxies."""
+
+    due_s: float
+    samples_before_due: int
+    failed_scrapes: int
+
+
+@dataclass(frozen=True, slots=True)
+class L26HeldEndsBelowExpected:
+    """The first sample after the due time that read fewer held ends than expected."""
+
+    sample: L26HeldEndsSample
+    expected: int
+    due_s: float
+
+
+@dataclass(frozen=True, slots=True)
+class L26HeldEndsHeldThroughPause:
+    """Every sample from the due time to the repoint read at least the expected held ends."""
+
+    first: L26HeldEndsSample
+    last: L26HeldEndsSample
+    samples_after_due: int
+    least_total: int
+    due_s: float
+
+
+L26HeldEndsDuringPause = (
+    L26HeldEndsGatesNotWritten
+    | L26HeldEndsNotSampledAfterDue
+    | L26HeldEndsBelowExpected
+    | L26HeldEndsHeldThroughPause
+)
+
+
+def summarize_l26_held_ends_during_pause(
+    samples: Sequence[L26HeldEndsSample],
+    *,
+    failed_scrapes: int,
+    due_s: float,
+    expected: int,
+) -> L26HeldEndsDuringPause:
+    """Fold the samples of the pause into one held-ends outcome. Pure.
+
+    ``samples`` are in time order, all taken before the repoint of the worker and reaper proxies.
+    Only samples that started at or after ``due_s`` count: before it, an end may still be in its
+    finalizing marker. Returns ``L26HeldEndsBelowExpected`` for the first counted sample below
+    ``expected``, ``L26HeldEndsNotSampledAfterDue`` when no sample counts, else
+    ``L26HeldEndsHeldThroughPause``.
+    """
+    after_due = tuple(sample for sample in samples if sample.started_s >= due_s)
+    if not after_due:
+        return L26HeldEndsNotSampledAfterDue(
+            due_s=due_s,
+            samples_before_due=len(samples),
+            failed_scrapes=failed_scrapes,
+        )
+    for sample in after_due:
+        if sample.total < expected:
+            return L26HeldEndsBelowExpected(sample=sample, expected=expected, due_s=due_s)
+    return L26HeldEndsHeldThroughPause(
+        first=after_due[0],
+        last=after_due[-1],
+        samples_after_due=len(after_due),
+        least_total=min(sample.total for sample in after_due),
+        due_s=due_s,
+    )
+
+
+def _describe_l26_held_end_sample(sample: L26HeldEndsSample) -> str:
+    return (
+        f'{sample.total}(worker={sample.worker_held_ends},reaper={sample.reaper_held_ends})'
+        f'@{sample.started_s:g}s'
+    )
+
+
+def describe_l26_held_ends_during_pause(evidence: L26HeldEndsDuringPause) -> str:
+    """One-line proof text of a held-ends outcome. Pure."""
+    match evidence:
+        case L26HeldEndsGatesNotWritten():
+            return 'gates_not_written'
+        case L26HeldEndsNotSampledAfterDue():
+            return (
+                f'not_sampled_after_due(due={evidence.due_s:g}s,'
+                f'before_due={evidence.samples_before_due},failed={evidence.failed_scrapes})'
+            )
+        case L26HeldEndsBelowExpected():
+            return (
+                f'below_expected({_describe_l26_held_end_sample(evidence.sample)}'
+                f'<{evidence.expected},due={evidence.due_s:g}s)'
+            )
+        case L26HeldEndsHeldThroughPause():
+            return (
+                f'held_through_pause(first={_describe_l26_held_end_sample(evidence.first)},'
+                f'last={_describe_l26_held_end_sample(evidence.last)},'
+                f'samples={evidence.samples_after_due},least={evidence.least_total},'
+                f'due={evidence.due_s:g}s)'
+            )
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def _l26_held_ends_proven(evidence: L26HeldEndsDuringPause) -> bool:
+    match evidence:
+        case L26HeldEndsHeldThroughPause():
+            return True
+        case L26HeldEndsBelowExpected():
+            return False
+        case L26HeldEndsNotSampledAfterDue():
+            return False
+        case L26HeldEndsGatesNotWritten():
+            return False
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+@dataclass(frozen=True, slots=True)
+class L26FrozenPrimaryObservation:
+    """Observed public state of ``L26`` (``sync-replication-no-loss/frozen-old-primary``)."""
+
+    setup_failed: bool
+    post_fault_error: str | None
+    pre_sync_primary_ready: bool
+    pre_standby_flushed_to_primary: bool
+    pre_worker_lock_held: bool
+    pre_reaper_lock_held: bool
+    pre_worker_generation: int | None
+    pre_reaper_generation: int | None
+    pre_completed_task_ok: bool
+    pre_keyed_send_ok: bool
+    pre_completed_workflow_ok: bool
+    held_tasks_started_before_fault: bool
+    inflight_wf_started_before_fault: bool
+    primary_paused_proven: bool
+    primary_remained_paused: bool
+    standby_promoted_new_timeline: bool
+    pre_primary_timeline: int
+    post_standby_timeline: int
+    proxies_repointed_verified: bool
+    held_ends_during_pause: L26HeldEndsDuringPause
+    held_ends_reachable_below_tolerance: bool
+    actual_worker_outage_s: float | None
+    target_worker_outage_s: float
+    outage_lower_bound_s: float
+    outage_upper_bound_s: float
+    regain_bound_s: float
+    stmt_min_elapsed_s: float
+    stmt_max_elapsed_s: float
+    frozen_stmt_elapsed_s: float | None
+    frozen_stmt_timed_out: bool
+    frozen_stmt_succeeded: bool
+    frozen_stmt_failed_retryable: bool
+    frozen_stmt_outcome_kind: L26FrozenStmtOutcomeKind | None
+    frozen_stmt_cause_class: str | None
+    discard_probe_min_elapsed_s: float
+    discard_probe_max_elapsed_s: float
+    discard_probe_elapsed_s: float | None
+    discard_probe_timed_out: bool
+    discard_probe_succeeded: bool
+    discard_probe_failed_retryable: bool
+    discard_probe_outcome_kind: L26FrozenStmtOutcomeKind | None
+    discard_probe_cause_class: str | None
+    post_repoint_same_handle_send_ok: bool
+    post_repoint_task_completed: bool
+    post_repoint_task_exact: bool
+    pre_completed_task_preserved: bool
+    pre_keyed_send_preserved: bool
+    pre_completed_workflow_preserved: bool
+    expected_held_tasks: int
+    held_tasks_completed_count: int
+    held_tasks_exact_result_count: int
+    held_tasks_single_attempt_count: int
+    held_tasks_worker_recorded_count: int
+    inflight_wf_completed: bool
+    inflight_wf_completed_nodes: int
+    inflight_wf_duplicate_node_runs: int
+    inflight_wf_output_exact: bool
+    worker_stayed_running: bool
+    worker_restart_count: int
+    reaper_stayed_running: bool
+    reaper_restart_count: int
+    post_worker_lock_held: bool
+    post_reaper_lock_held: bool
+    post_worker_generation: int | None
+    post_reaper_generation: int | None
+    liveness_regain_elapsed_s: float | None
+
+
+def decide_l26_frozen_primary_verdict(obs: L26FrozenPrimaryObservation) -> Tier2VerdictDecision:
+    """Decide ``L26`` verdict (``docker pause`` old primary with live TCP -> promote standby). Pure.
+
+    INCONCLUSIVE precedes RED for every harness/fault-injection precondition, including:
+    - either frozen-primary probe succeeding while ``producer-pg`` points at the paused primary
+      (``FROZEN_SOCKET_PROBE_SUCCEEDED``);
+    - either frozen-primary probe returning earlier than ``P - 0.25 s`` without hanging
+      (``FROZEN_SOCKET_NOT_PROVEN``);
+    - worker outage outside ``[outage_lower_bound_s, T)`` (``OUTAGE_WINDOW_NOT_IN_BOUNDS``);
+    - on a profile that can read held ends in the pause, no ``L26HeldEndsHeldThroughPause``
+      (worker + reaper held ends below the expected count, or no sample, between the due time
+      and the repoint) (``HELD_ENDS_NOT_PROVEN``).
+
+    RED if Probe 1 hung past the safety timeout or outlived ``P + E + 2 s`` or returned a
+    non-retryable/unrecognized error, if Probe 2 (sent before repoint on the same handle with
+    ``pool_pre_ping=False``) hung or exceeded ``P + CANCEL_GRACE - 1.5 s`` (proving the dead
+    connection was kept instead of discarded), if the same handle failed to reach the promoted
+    standby after repoint, if any pre-failover or held commit was lost, or if worker/reaper
+    failed to regain within ``RB`` with zero restarts.
+
+    When all product checks pass on ``fast`` (``held_ends_reachable_below_tolerance=False``),
+    returns ``INCONCLUSIVE`` with ``PROFILE_CANNOT_PROVE_HELD_ENDS_BELOW_TOLERANCE`` (while
+    still returning ``RED`` for any product defect observed on ``fast``).
+    """
+    if obs.setup_failed:
+        return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
+    if obs.post_fault_error is not None:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value,
+        )
+    if not obs.pre_sync_primary_ready or not obs.pre_standby_flushed_to_primary:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.SYNC_PRECONDITION_NOT_MET.value,
+        )
+    if (
+        not obs.pre_worker_lock_held
+        or not obs.pre_reaper_lock_held
+        or obs.pre_worker_generation is None
+        or obs.pre_reaper_generation is None
+    ):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PRE_LIVENESS_NOT_HELD.value,
+        )
+    if (
+        not obs.pre_completed_task_ok
+        or not obs.pre_keyed_send_ok
+        or not obs.pre_completed_workflow_ok
+        or not obs.held_tasks_started_before_fault
+        or not obs.inflight_wf_started_before_fault
+    ):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PRE_WORKLOAD_NOT_READY.value,
+        )
+    if not obs.primary_paused_proven or not obs.primary_remained_paused:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PRIMARY_FENCE_BROKEN.value,
+        )
+    if not obs.standby_promoted_new_timeline:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.STANDBY_PROMOTION_NOT_PROVEN.value,
+        )
+    if not obs.proxies_repointed_verified:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PROXY_TRANSITION_NOT_PROVEN.value,
+        )
+    if obs.held_ends_reachable_below_tolerance and not _l26_held_ends_proven(
+        obs.held_ends_during_pause,
+    ):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.HELD_ENDS_NOT_PROVEN.value,
+        )
+    if (
+        obs.actual_worker_outage_s is None
+        or obs.actual_worker_outage_s < obs.outage_lower_bound_s
+        or obs.actual_worker_outage_s >= obs.outage_upper_bound_s
+    ):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.OUTAGE_WINDOW_NOT_IN_BOUNDS.value,
+        )
+    if obs.frozen_stmt_succeeded or obs.discard_probe_succeeded:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.FROZEN_SOCKET_PROBE_SUCCEEDED.value,
+        )
+    # If Probe 1 returned before stmt_min_elapsed_s without hanging, TCP did not stay open/frozen.
+    if not obs.frozen_stmt_timed_out and (
+        obs.frozen_stmt_elapsed_s is None
+        or obs.frozen_stmt_elapsed_s < obs.stmt_min_elapsed_s
+    ):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.FROZEN_SOCKET_NOT_PROVEN.value,
+        )
+    # If Probe 1 completed without hanging and Probe 2 returned before discard_probe_min_elapsed_s
+    # without hanging, TCP did not stay frozen during the pre-repoint discard probe.
+    if (
+        not obs.frozen_stmt_timed_out
+        and not obs.discard_probe_timed_out
+        and (
+            obs.discard_probe_elapsed_s is None
+            or obs.discard_probe_elapsed_s < obs.discard_probe_min_elapsed_s
+        )
+    ):
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.FROZEN_SOCKET_NOT_PROVEN.value,
+        )
+
+    probe1_kind = (
+        obs.frozen_stmt_outcome_kind.value
+        if obs.frozen_stmt_outcome_kind is not None
+        else 'none'
+    )
+    probe2_kind = (
+        obs.discard_probe_outcome_kind.value
+        if obs.discard_probe_outcome_kind is not None
+        else 'none'
+    )
+    proof = (
+        f'primary_paused=True, timeline={obs.pre_primary_timeline}->{obs.post_standby_timeline}, '
+        f'worker_outage={obs.actual_worker_outage_s:.2f}s(<T={obs.outage_upper_bound_s:g}s), '
+        f'frozen_stmt={obs.frozen_stmt_elapsed_s}s(bound=[{obs.stmt_min_elapsed_s:g},'
+        f'{obs.stmt_max_elapsed_s:g}]s,timed_out={obs.frozen_stmt_timed_out},'
+        f'outcome={probe1_kind},cause={obs.frozen_stmt_cause_class},'
+        f'retryable={obs.frozen_stmt_failed_retryable}), '
+        f'discard_probe={obs.discard_probe_elapsed_s}s(bound=[{obs.discard_probe_min_elapsed_s:g},'
+        f'{obs.discard_probe_max_elapsed_s:g}]s,timed_out={obs.discard_probe_timed_out},'
+        f'outcome={probe2_kind},cause={obs.discard_probe_cause_class},'
+        f'retryable={obs.discard_probe_failed_retryable}), '
+        f'same_handle_new_primary=(send={obs.post_repoint_same_handle_send_ok},'
+        f'done={obs.post_repoint_task_completed},exact={obs.post_repoint_task_exact}), '
+        f'held={obs.held_tasks_completed_count}/{obs.expected_held_tasks}, '
+        f'held_ends_in_pause={describe_l26_held_ends_during_pause(obs.held_ends_during_pause)}, '
+        f'wf={obs.inflight_wf_completed}({obs.inflight_wf_completed_nodes}/{L26_WF_NODE_COUNT},'
+        f'dup={obs.inflight_wf_duplicate_node_runs}), '
+        f'worker_gen={obs.pre_worker_generation}->{obs.post_worker_generation}, '
+        f'reaper_gen={obs.pre_reaper_generation}->{obs.post_reaper_generation}'
+    )
+
+    valid_outcomes = (
+        L26FrozenStmtOutcomeKind.REFUSED_AFTER_CANCEL,
+        L26FrozenStmtOutcomeKind.OUTCOME_UNKNOWN,
+    )
+    frozen_stmt_ok = (
+        not obs.frozen_stmt_timed_out
+        and not obs.frozen_stmt_succeeded
+        and obs.frozen_stmt_failed_retryable
+        and obs.frozen_stmt_outcome_kind in valid_outcomes
+        and obs.frozen_stmt_elapsed_s is not None
+        and obs.stmt_min_elapsed_s <= obs.frozen_stmt_elapsed_s <= obs.stmt_max_elapsed_s
+    )
+    discard_probe_ok = (
+        not obs.discard_probe_timed_out
+        and not obs.discard_probe_succeeded
+        and obs.discard_probe_failed_retryable
+        and obs.discard_probe_outcome_kind in valid_outcomes
+        and obs.discard_probe_elapsed_s is not None
+        and obs.discard_probe_min_elapsed_s <= obs.discard_probe_elapsed_s <= obs.discard_probe_max_elapsed_s
+    )
+    new_primary_ok = (
+        obs.post_repoint_same_handle_send_ok
+        and obs.post_repoint_task_completed
+        and obs.post_repoint_task_exact
+    )
+    durable_ok = (
+        obs.pre_completed_task_preserved
+        and obs.pre_keyed_send_preserved
+        and obs.pre_completed_workflow_preserved
+        and obs.held_tasks_completed_count == obs.expected_held_tasks
+        and obs.held_tasks_exact_result_count == obs.expected_held_tasks
+        and obs.held_tasks_single_attempt_count == obs.expected_held_tasks
+        and obs.held_tasks_worker_recorded_count == obs.expected_held_tasks
+        and obs.inflight_wf_completed
+        and obs.inflight_wf_completed_nodes == L26_WF_NODE_COUNT
+        and obs.inflight_wf_duplicate_node_runs == 0
+        and obs.inflight_wf_output_exact
+    )
+    liveness_ok = (
+        obs.worker_stayed_running
+        and obs.worker_restart_count == 0
+        and obs.reaper_stayed_running
+        and obs.reaper_restart_count == 0
+        and obs.post_worker_lock_held
+        and obs.post_reaper_lock_held
+        and obs.post_worker_generation is not None
+        and obs.post_worker_generation > obs.pre_worker_generation
+        and obs.post_reaper_generation is not None
+        and obs.post_reaper_generation > obs.pre_reaper_generation
+        and obs.liveness_regain_elapsed_s is not None
+        and obs.liveness_regain_elapsed_s <= obs.regain_bound_s
+    )
+    if not (frozen_stmt_ok and discard_probe_ok and new_primary_ok and durable_ok and liveness_ok):
+        return Tier2VerdictDecision(
+            Verdict.RED,
+            Tier2VerdictReason.PRODUCT_DEFECT.value,
+            fault_proof=proof,
+        )
+    if not obs.held_ends_reachable_below_tolerance:
+        return Tier2VerdictDecision(
+            Verdict.INCONCLUSIVE,
+            Tier2VerdictReason.PROFILE_CANNOT_PROVE_HELD_ENDS_BELOW_TOLERANCE.value,
+        )
+    return Tier2VerdictDecision(
+        Verdict.GREEN,
+        Tier2VerdictReason.ALL_CHECKS_PASSED.value,
         fault_proof=proof,
     )

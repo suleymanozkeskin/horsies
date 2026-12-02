@@ -650,8 +650,9 @@ mod tests {
         database
             .client()
             .batch_execute(
-                "CREATE TABLE horsies_migrations (version bigint PRIMARY KEY);
-                 INSERT INTO horsies_migrations VALUES (1000);",
+                "CREATE TABLE horsies_migrations \
+                 (version bigint PRIMARY KEY, success boolean NOT NULL);
+                 INSERT INTO horsies_migrations VALUES (1000, true);",
             )
             .await
             .expect("a bookkeeping table of a chain before the release line");

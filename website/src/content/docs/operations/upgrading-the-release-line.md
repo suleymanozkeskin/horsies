@@ -1,7 +1,7 @@
 ---
 title: Upgrading the Release Line
 section: shared
-summary: How to deploy a release that changes the release line - the horsies upgrade command in the Python, Rust and TypeScript CLIs, the deploy order, a Kubernetes Job with retries, the one-time stop for the first upgrade, exit code 82 and its restart rule, and the two ways out of an abandoned drain.
+summary: How to deploy a release that changes the release line - the horsies upgrade command in the Python, Rust and TypeScript CLIs, the deploy order, a Kubernetes Job with retries, the one-time stop for the first upgrade and what a stopped first upgrade leaves, exit code 82 and its restart rule, and the two ways out of an abandoned drain.
 related: [deployment-topology, deploying-code-changes, ../workers/worker-architecture, ../workers/heartbeats-recovery, ../cli, ../rust/cli, ../typescript/cli, ../tasks/errors]
 tags: [operations, upgrade, release line, horsies upgrade, exit code 82, kubernetes job, deploy order, supervisor]
 ---
@@ -28,14 +28,15 @@ The release notes of a release state its line. `horsies upgrade` of a build that
 
 A release that keeps the line can add migrations. These migrations are `Online`: they run beside live workers, and they keep the contract of the line. The contract check of CI proves this for each release of a line.
 
-A process of an older build of the line starts on a database that holds these newer migrations, in every schema mode. For example, a pod of the old build restarts during a rolling deploy, before the rollout replaces it. With `MIGRATE_AND_VALIDATE`, the old build starts when both conditions are true:
+A process of an older build of the line starts on a database that holds these newer migrations, in every schema mode. For example, a pod of the old build restarts during a rolling deploy, before the rollout replaces it. With `MIGRATE_AND_VALIDATE`, the old build starts when all three conditions are true:
 
 - The stored release line is the line of the build, and it does not migrate: it is settled at that line, or an advance from that line is requested (a drain).
 - The migrations up to the newest version of the build are its own chain, each recorded as succeeded with its checksum.
+- No newer migration is recorded as failed.
 
 `OBSERVE_ONLY` and `ASSUME_INITIALIZED` run no schema statement, so only the release line decides.
 
-The old build does not apply, change or check the newer migrations. Its install applies no migration. On a settled line its `horsies upgrade` ends `ALREADY_SETTLED`. The web UI of the old build serves reads and actions, as the web UI of the newest build does.
+The old build does not apply or change the newer migrations, and does not compare their checksums. Its install applies no migration. On a settled line its `horsies upgrade` ends `ALREADY_SETTLED`. The web UI of the old build serves reads and actions, as the web UI of the newest build does.
 
 During a drain the release line decides first, as in [What Each Process Sees](#what-each-process-sees): a producer of the old build starts, and a worker of the old build exits 82 (`RELEASE_LINE_SUPERSEDED`) while `horsies upgrade` holds the advance.
 
@@ -43,6 +44,7 @@ The old build is refused in these cases:
 
 - The stored line is another line, or an advance migrates. The first operation is refused at once by the release line check: `RELEASE_LINE_NEWER` (a line above the build's), `RELEASE_LINE_NOT_YET_ADVANCED` (a line below it), or `RELEASE_LINE_SUPERSEDED` (an advance away from its line migrates).
 - No line is settled, or the migrations up to the newest version of the build are not its own chain. A process whose schema mode installs is refused by its schema install with `database schema version N is newer than this build supports (M)`.
+- A newer migration is recorded as failed. A process whose schema mode installs is refused by its schema install with `schema migration N is recorded as failed`, as a process of the build that ships that migration is.
 
 ## What an Advance Does
 
@@ -52,7 +54,7 @@ The old build is refused in these cases:
 2. It reads the stored line and decides. The table in [Outcomes](#outcomes) lists each case.
 3. It writes the advance request. Workers of the older line see it within 5 seconds. Each stops claiming, drains its running tasks, ends its liveness row, releases its lock, and exits with code 82.
 4. It waits until no worker of the older line holds its liveness lock. It reads the workers every 5 seconds.
-5. It writes `MIGRATING`. From now on the database admits no line for writes.
+5. It writes `MIGRATING`. From now on the database admits no line for writes. This step first waits until every open transaction in which a producer wrote through horsies has ended, at most `pool_timeout_seconds`. When a transaction stays open longer, the step rolls back, reads the workers again after 5 seconds and tries again. After 3 such tries the run ends `LINE_TABLE_LOCK_WAIT_EXHAUSTED`.
 6. It runs the pending migrations under the install lock. The last migration settles the new line in its own transaction.
 
 The command starts, stops and kills no process. The older workers stop by themselves, and your orchestrator starts the new ones. The command does not wait for your producers.
@@ -244,6 +246,35 @@ Workers and producers of a build before the release line do not record a line an
 While a worker of an earlier build is live, the command ends `WORKERS_WITHOUT_RELEASE_LINE` and names each worker id. It installs nothing, and the report names what stays. A producer of an earlier build cannot be found. Its sends fail after the migration that changes the signatures that it calls.
 
 Later changes of the line need only the steps of [Deploy Order](#deploy-order).
+
+### A First Upgrade That Stops
+
+The first upgrade runs each pending migration in a transaction of its own. When the command stops (the process dies, its connection is cut, or a migration fails), the migrations that committed stay. Where it stopped decides what comes next:
+
+| Newest migration that committed | Release line table | What happens next |
+| ------------------------------- | ------------------ | ----------------- |
+| 1009 or lower | No | No stored fact tells this database from a database of a release before the release line: 0.8.2 ends at migration 1009, 0.8.1 at 1006, 0.8.0 at 1000. Every process of the new build is refused with `RELEASE_LINE_NOT_YET_ADVANCED`. Run `horsies upgrade` again: it continues from the first pending migration |
+| 1010 or 1011 | No | No release applies these migrations, so only a stopped first upgrade leaves them. The next process whose schema mode installs (`MIGRATE_AND_VALIDATE`: its first operation, or the install call `install_schema` / `installSchema`) completes the chain under the install lock and settles the line of its build. No command is needed |
+| 1012 or later | Yes, with no row | The next process whose schema mode installs applies the rest of the chain and settles the line of its build. No command is needed |
+
+A process that completes a stopped upgrade does what the install step of `horsies upgrade` does on a database with no release line. Under the install lock, it reads the stored line again, reads the live workers of a build before the release line, runs the pending migrations, and settles the line in the transaction of the last one. The command has no drain for a database with no release line, so this process has none either.
+
+A worker of a build before the release line that holds its liveness lock stops the completion: the process is refused with `RELEASE_LINE_NOT_YET_ADVANCED`, and nothing is written. Stop that worker; the next start of a process of the new build completes the chain. A worker of 0.8.0, 0.8.1 or 0.8.2 that starts on the stopped database is refused at its start, before its first claim: its install finds a migration newer than its own chain (`database schema version N is newer than this build supports (M)`).
+
+A process that does not install (`OBSERVE_ONLY`, `ASSUME_INITIALIZED`) never completes a stopped upgrade. It is refused with `RELEASE_LINE_NOT_YET_ADVANCED` until a process that installs settles the line.
+
+## A First Install That Stops
+
+A first install is the install into an empty database: the first start of a process whose schema mode installs (`MIGRATE_AND_VALIDATE`), or `horsies upgrade` on an empty database. It runs migrations 1000 through 1012 in one transaction. Migration 1012 creates the release line table.
+
+| Where the first install stops | What stays | What happens next |
+| ----------------------------- | ---------- | ----------------- |
+| Before that transaction commits: the process dies, its connection is cut, or a statement fails | Nothing. The database is empty | The next process whose schema mode installs installs the chain and settles the line of its build |
+| After that transaction, before the last migration | The migrations up to the stop, and the release line table with no row | The next process whose schema mode installs applies the rest of the chain and settles the line of its build |
+
+No command is needed in either case. A process that does not install (`OBSERVE_ONLY`, `ASSUME_INITIALIZED`) does not complete the install: it starts after an installing process settled the line.
+
+A first install never leaves the bookkeeping table `horsies_migrations` without the release line table. A database in that state is a database of a build before the release line, or one whose first upgrade from such a build stopped. See [The First Upgrade](#the-first-upgrade) and [A First Upgrade That Stops](#a-first-upgrade-that-stops).
 
 ## Things to Avoid
 

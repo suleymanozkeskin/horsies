@@ -497,6 +497,191 @@ async fn a_transaction_on_another_installation_is_refused_with_the_stored_id() {
     horsies_database.drop().await;
 }
 
+/// Reset the installation id of the database of `pool`, on a connection of
+/// its own (committed at once): the new id.
+async fn reset_installation(pool: &PgPool) -> Uuid {
+    let reset: (String, Uuid) = sqlx::query_as(
+        "SELECT outcome, installation_id FROM horsies_reset_installation(\
+         (SELECT installation_id FROM horsies_installation))",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(reset.0, "RESET");
+    reset.1
+}
+
+/// When the sqlx adapter of [`ResettingCaller`] resets the installation id.
+#[derive(Clone, Copy)]
+enum ResetBefore {
+    /// It never resets.
+    Never,
+    /// It resets before its statement of this number (from 1).
+    Statement(u32),
+}
+
+/// The sqlx adapter, counting its statements. Before the statement that
+/// `reset_before` names, it resets the installation id on `pool`, outside
+/// the caller's transaction.
+struct ResettingCaller<'a, 'c> {
+    inner: SqlxCaller<'a, 'c>,
+    pool: PgPool,
+    reset_before: ResetBefore,
+    statements: u32,
+}
+
+impl CallerTransaction for ResettingCaller<'_, '_> {
+    type Error = sqlx::Error;
+
+    async fn query_one(&mut self, statement: &CallerStatement) -> Result<CallerRow, sqlx::Error> {
+        self.statements += 1;
+        match self.reset_before {
+            ResetBefore::Statement(number) if number == self.statements => {
+                let _reset = reset_installation(&self.pool).await;
+            }
+            ResetBefore::Statement(_) | ResetBefore::Never => {}
+        }
+        self.inner.query_one(statement).await
+    }
+
+    fn sql_state(error: &sqlx::Error) -> SqlStateOf {
+        <SqlxCaller<'_, '_> as CallerTransaction>::sql_state(error)
+    }
+}
+
+/// Send `order_id` in `transaction` through the adapter that resets as
+/// `reset_before` says: the answer and the statements that ran.
+async fn send_in_resetting(
+    function: &ReceiptFunction,
+    transaction: &mut sqlx::Transaction<'_, Postgres>,
+    core: &DeclaredAppDatabase,
+    pool: &PgPool,
+    reset_before: ResetBefore,
+    order_id: u32,
+) -> (Result<ReceiptQueued, ReceiptSendInError<sqlx::Error>>, u32) {
+    let mut caller = ResettingCaller {
+        inner: SqlxCaller::new(transaction),
+        pool: pool.clone(),
+        reset_before,
+        statements: 0,
+    };
+    let sent = function
+        .send_in(
+            &mut AppTransaction::new(&mut caller, core),
+            send_receipt::Input { order_id },
+        )
+        .await;
+    (sent, caller.statements)
+}
+
+/// An installation reset between two sends of one caller's transaction:
+/// the second statement finds the new id, the handle reads its own id
+/// again, and the send runs once more on the new id in the same
+/// transaction. Both tasks commit; a later send carries the new id at its
+/// first statement.
+#[tokio::test]
+async fn a_reset_between_two_sends_in_one_transaction_queues_the_second_send() {
+    let database = TestDatabase::create().await;
+    let pool = pool_of(database.url()).await;
+    let (_app, function, core) = app_on(database.url());
+
+    let mut transaction = pool.begin().await.unwrap();
+    let first = send_in_sqlx(
+        &function,
+        &mut transaction,
+        &core,
+        TaskSendOptions::new(),
+        1,
+    )
+    .await
+    .unwrap();
+    let _reset = reset_installation(&pool).await;
+    let (second, statements) = send_in_resetting(
+        &function,
+        &mut transaction,
+        &core,
+        &pool,
+        ResetBefore::Never,
+        2,
+    )
+    .await;
+    let second = second.unwrap();
+    assert_eq!(
+        statements, 2,
+        "the refused statement and the one on the new id"
+    );
+    transaction.commit().await.unwrap();
+
+    assert!(task_exists(&pool, first.command_id().as_uuid()).await);
+    assert!(task_exists(&pool, second.command_id().as_uuid()).await);
+    let mut later = pool.begin().await.unwrap();
+    let (third, statements) =
+        send_in_resetting(&function, &mut later, &core, &pool, ResetBefore::Never, 3).await;
+    let _third = third.unwrap();
+    assert_eq!(statements, 1, "the handle keeps the new id");
+    later.rollback().await.unwrap();
+    pool.close().await;
+    database.drop().await;
+}
+
+/// A second reset in the same send: the handle keeps the id of the first
+/// reset, and the statement on it finds the id of the second. The send
+/// ends with the refusal of that second statement; nothing is written and
+/// the transaction stays usable.
+#[tokio::test]
+async fn a_second_reset_in_the_same_send_is_a_transaction_on_another_database() {
+    let database = TestDatabase::create().await;
+    let pool = pool_of(database.url()).await;
+    let (_app, function, core) = app_on(database.url());
+    warm_up(&function, &pool, &core).await;
+    let first_reset = reset_installation(&pool).await;
+
+    let mut transaction = pool.begin().await.unwrap();
+    let (refused, statements) = send_in_resetting(
+        &function,
+        &mut transaction,
+        &core,
+        &pool,
+        ResetBefore::Statement(2),
+        7,
+    )
+    .await;
+    let refused = refused.unwrap_err();
+    let second_reset: Uuid = sqlx::query_scalar("SELECT installation_id FROM horsies_installation")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_ne!(second_reset, first_reset);
+    assert_eq!(
+        statements, 2,
+        "one statement more after the recheck, and no third"
+    );
+    match &refused {
+        TaskSendInError::TransactionOnOtherDatabase {
+            expected,
+            found: FoundInstallation::Recorded(found),
+            ..
+        } => {
+            assert_eq!(expected.as_uuid(), first_reset);
+            assert_eq!(found.as_uuid(), second_reset);
+        }
+        other => panic!("expected TransactionOnOtherDatabase, got {other:?}"),
+    }
+    assert_eq!(
+        refused.transaction_after(),
+        CallerTransactionAfter::UsableNothingWritten
+    );
+    assert_usable(&mut transaction).await;
+    transaction.commit().await.unwrap();
+    let tasks: i64 = sqlx::query_scalar("SELECT count(*) FROM horsies_tasks")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(tasks, 0);
+    pool.close().await;
+    database.drop().await;
+}
+
 /// A caller's transaction on a database with no horsies schema fails with
 /// `42883`; the app's database holds this build's line, so the error is
 /// `HorsiesSchemaMissing` and the server aborted the transaction.

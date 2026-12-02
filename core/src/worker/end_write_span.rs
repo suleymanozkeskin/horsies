@@ -17,7 +17,9 @@
 //! - [`send_within_span`] is the one send loop. Each send has the end-write
 //!   deadline `min(I, time left in the span)`. Between two sends it waits
 //!   [`END_SEND_FIRST_WAIT`], doubled after each failed send, at most
-//!   [`END_SEND_LONGEST_WAIT`], and wakes early when the liveness lock is
+//!   [`END_SEND_LONGEST_WAIT`], at most half of the time left in the span
+//!   while twice [`END_SEND_FIRST_WAIT`] or more is left
+//!   ([`wait_within_span`]), and wakes early when the liveness lock is
 //!   confirmed again after a loss; a woken end then waits its reconnect
 //!   jitter, a random time in `[0, min(J, left / 2)]`
 //!   ([`reconnect_jitter`]), before its send. Such a confirmation also
@@ -356,6 +358,21 @@ pub(crate) fn wait_after(sends: u32) -> Duration {
         .min(END_SEND_LONGEST_WAIT)
 }
 
+/// The wait before the next send, given the wait of the backoff
+/// ([`wait_after`]) and the `time_left` in the span. Pure.
+///
+/// With at least twice [`END_SEND_FIRST_WAIT`] left, the wait is at most
+/// half of the time left, so a send follows inside the span whatever the
+/// backoff is. With less left, a timed send has no room: the wait is at
+/// most the time left, and the end waits to the span end unless a
+/// confirmation of the liveness lock wakes it.
+pub(crate) fn wait_within_span(backoff: Duration, time_left: Duration) -> Duration {
+    match time_left >= END_SEND_FIRST_WAIT.saturating_mul(2) {
+        true => backoff.min(time_left / 2),
+        false => backoff.min(time_left),
+    }
+}
+
 /// The failed sends of a stage since the last confirmation of the liveness
 /// lock after a loss: the count that sets the next wait ([`wait_after`]).
 ///
@@ -457,7 +474,8 @@ async fn wait_reconnect_jitter(hold: &EndHold, sends_done: u32, wake: &HeldEnds)
 /// [`LockRegains::note`]: crate::worker::reconnect_flush::LockRegains::note
 struct WaitBeforeNextSend<'a> {
     since_regain: FailedSinceRegain,
-    /// [`FailedSinceRegain::wait`], at most the time left in the span.
+    /// [`FailedSinceRegain::wait`] within the time left in the span
+    /// ([`wait_within_span`]).
     wait: Duration,
     /// Completes at the first wake of a confirmation after a loss after the
     /// listener was made, before the read.
@@ -479,7 +497,7 @@ impl<'a> WaitBeforeNextSend<'a> {
         let since_regain = since_regain.after_failed_send(wake.last_lock_regain());
         WaitBeforeNextSend {
             since_regain,
-            wait: since_regain.wait().min(time_left),
+            wait: wait_within_span(since_regain.wait(), time_left),
             woken,
             wake,
         }

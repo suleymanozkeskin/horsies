@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use super::*;
 use crate::core::config::{HeldResultsBudget, ResolvedHeldResults};
+use crate::db::WorkDeadline;
 use crate::telemetry::catalog::MetricId;
 use crate::telemetry::registry::SampleValue;
 use crate::test_support::telemetry::{series_of, WatchedTelemetry};
@@ -273,8 +274,9 @@ async fn a_send_that_answers_is_the_outcome() {
     assert_eq!(sends.len(), 1);
 }
 
-/// Failures that may clear are sent again after 0.5 s, 1 s and 2 s until
-/// the span ends; then the span ends with the row unchanged. Each send has
+/// Failures that may clear are sent again after 0.5 s, 1 s and half of the
+/// time left (1.25 s, 0.625 s) until the span ends; then the span ends
+/// with the row unchanged. Each send has
 /// at most the time left in the span; no send starts after the span.
 #[tokio::test(start_paused = true)]
 async fn sends_are_bounded_by_the_span_and_end_with_the_row_unchanged() {
@@ -288,7 +290,7 @@ async fn sends_are_bounded_by_the_span_and_end_with_the_row_unchanged() {
     match outcome {
         StageOutcome::SpanEnded(FailedSends { left, sends, .. }) => {
             assert_eq!(left, SpanEndState::RowUnchanged);
-            assert_eq!(sends, 4);
+            assert_eq!(sends, 5);
         }
         other => panic!("the span did not end: {other:?}"),
     }
@@ -299,7 +301,8 @@ async fn sends_are_bounded_by_the_span_and_end_with_the_row_unchanged() {
             Duration::ZERO,
             Duration::from_millis(500),
             Duration::from_millis(1_500),
-            Duration::from_millis(3_500),
+            Duration::from_millis(2_750),
+            Duration::from_millis(3_375),
         ]
     );
     for (at, left) in &sends {
@@ -349,13 +352,13 @@ async fn a_send_that_may_have_committed_keeps_the_commit_unknown_to_the_span_end
         },
     )
     .await;
-    assert_eq!(sends.len(), 4);
+    assert_eq!(sends.len(), 5);
     assert!(
         matches!(
             outcome,
             StageOutcome::SpanEnded(FailedSends {
                 left: SpanEndState::CommitUnknown,
-                sends: 4,
+                sends: 5,
                 ..
             })
         ),
@@ -804,7 +807,12 @@ async fn a_regain_between_the_read_and_the_wait_wakes_the_wait() {
     let hold = held_for_regain_span(&ends);
     let regain_after_the_read = |again: SendAgain<'_>| {
         if again.sends == OUTAGE_SENDS {
-            assert_eq!(again.wait, END_SEND_LONGEST_WAIT, "the read saw no regain");
+            // The backoff is 5 s; half of the 8.5 s left is shorter.
+            assert_eq!(
+                again.wait,
+                Duration::from_millis(4_250),
+                "the read saw no regain"
+            );
             ends.note_lock_regained();
         }
     };
@@ -840,14 +848,17 @@ async fn assert_the_waits_of_an_outage_grow(ends: &HeldEnds) {
     let started = Instant::now();
     let (outcome, starts) = run_timed_stage(&hold, ends, |_| fails_at_once()).await;
     let mut expected = outage_starts();
-    expected.push(Duration::from_millis(17_500));
+    // After the sixth send (8.5 s left) the wait is half of the time left:
+    // 4.25 s, 2.125 s, 1.0625 s, 0.53125 s, then the span end (the paused
+    // clock rounds a timer up to a millisecond).
+    expected.extend([16_750, 18_875, 19_938, 20_469].map(Duration::from_millis));
     assert_eq!(starts, expected);
     assert!(
         matches!(
             outcome,
             StageOutcome::SpanEnded(FailedSends {
                 left: SpanEndState::RowUnchanged,
-                sends: 7,
+                sends: 10,
                 ..
             })
         ),
@@ -876,8 +887,9 @@ async fn without_a_regain_the_waits_of_an_outage_keep_growing() {
 /// still caps them. Span 21 s; the sends of the outage fail at once until
 /// 15 s; the lock is confirmed at 15.5 s and wakes the end (jitter 0); its
 /// send takes 1 s and fails at 16.5 s; every later send fails at once. The
-/// waits after the confirmation are 0.5 s, 1 s, 2 s, then 1 s (4 s, capped
-/// by the span left at 20 s); the span ends at 21 s after 10 sends.
+/// waits after the confirmation are 0.5 s, 1 s, then half of the time left
+/// (1.5 s at 18 s, 0.75 s at 19.5 s); the end waits 0.75 s to the span end
+/// at 21 s after 11 sends.
 #[tokio::test(start_paused = true)]
 async fn the_waits_after_a_regain_double_until_the_span_ends() {
     let ends = ends_with_jitter(2, 0.0);
@@ -898,19 +910,19 @@ async fn the_waits_after_a_regain_double_until_the_span_ends() {
     regain.await.expect("the regain ends");
 
     let mut expected = outage_starts();
-    expected.extend([15_500, 17_000, 18_000, 20_000].map(Duration::from_millis));
+    expected.extend([15_500, 17_000, 18_000, 19_500, 20_250].map(Duration::from_millis));
     assert_eq!(starts, expected);
-    let after_the_regain = waits.get(6..).expect("ten failed sends were told");
+    let after_the_regain = waits.get(6..).expect("eleven failed sends were told");
     assert_eq!(
         after_the_regain,
-        [500, 1_000, 2_000, 1_000].map(Duration::from_millis),
+        [500, 1_000, 1_500, 750, 750].map(Duration::from_millis),
     );
     assert!(
         matches!(
             outcome,
             StageOutcome::SpanEnded(FailedSends {
                 left: SpanEndState::RowUnchanged,
-                sends: 10,
+                sends: 11,
                 ..
             })
         ),
@@ -1056,4 +1068,171 @@ async fn every_send_of_an_end_gets_the_one_envelope_of_its_read() {
         .iter()
         .all(|pointer| std::ptr::addr_eq(*pointer, Arc::as_ptr(&envelope))));
     assert_eq!(Arc::strong_count(&envelope), 1);
+}
+
+/// A held end of `ends` with the span `span`, read now.
+fn held_for_span(ends: &HeldEnds, span: Duration) -> EndHold {
+    EndHolding::new(
+        ends.clone(),
+        HeldSpan::of_config(span, span),
+        SingleSendSpan::of_config(SINGLE_SEND_BOUND, SINGLE_SEND_BOUND),
+    )
+    .hold(ByteSize::from_bytes(1), &WorkerTelemetry::Off)
+}
+
+/// The wait within the span: the backoff, at most half of the time left
+/// while twice the first wait is left, else at most the time left.
+#[test]
+fn the_wait_within_the_span_is_at_most_half_the_time_left_until_two_first_waits_remain() {
+    let first = END_SEND_FIRST_WAIT;
+    let longest = END_SEND_LONGEST_WAIT;
+    assert_eq!(wait_within_span(longest, 60 * SECOND), longest);
+    assert_eq!(wait_within_span(longest, 10 * SECOND), longest);
+    assert_eq!(wait_within_span(longest, 4 * SECOND), 2 * SECOND);
+    assert_eq!(wait_within_span(longest, 2 * first), first);
+    assert_eq!(wait_within_span(first, 2 * first), first);
+    assert_eq!(
+        wait_within_span(longest, 2 * first - Duration::from_nanos(1)),
+        2 * first - Duration::from_nanos(1)
+    );
+    assert_eq!(wait_within_span(first, first), first);
+    assert_eq!(wait_within_span(longest, Duration::ZERO), Duration::ZERO);
+}
+
+/// A database that answers 4.3 s before the span ends, while the backoff
+/// is 5 s: the end sends again inside the span and the stage applies. The
+/// sixth send fails when the database answers again (the sends before it
+/// fail at once, so the backoff is at its longest); the wait after it is
+/// half of the 4.3 s left. A wait of the backoff capped at the time left
+/// would sleep to the span end with no send.
+#[tokio::test(start_paused = true)]
+async fn a_database_that_answers_in_the_tail_of_the_span_gets_a_send_inside_the_span() {
+    let tail = Duration::from_millis(4_300);
+    let sixth_send_starts = Duration::from_millis(12_500);
+    for span in [95 * SECOND, 25 * SECOND] {
+        let ends = ends_with_jitter(2, 0.0);
+        let hold = held_for_span(&ends, span);
+        let answers_again_at = span - tail;
+        let (outcome, starts) = run_timed_stage(&hold, &ends, |number| match number {
+            0..=4 => fails_at_once(),
+            5 => (
+                answers_again_at - sixth_send_starts,
+                Err(error(WriteFailure::RowUnchanged)),
+            ),
+            _ => (Duration::ZERO, Ok(number)),
+        })
+        .await;
+
+        assert_eq!(
+            starts.last().copied(),
+            Some(answers_again_at + tail / 2),
+            "span {span:?}"
+        );
+        assert!(
+            starts.last().is_some_and(|last| *last < span),
+            "span {span:?}"
+        );
+        assert!(matches!(outcome, StageOutcome::Applied(6)), "{outcome:?}");
+    }
+}
+
+/// A database that never answers: for each send bound `I`, every gap
+/// between two sends is at least the first wait, at most five sends start
+/// in the last 10 s, every send starts with span left and a statement
+/// deadline inside the span, and the stage ends as the span ended, exactly
+/// at the span end. A send that starts while 10 s or more of the span is
+/// left (after it) waits the backoff, as before the tail rule.
+#[tokio::test(start_paused = true)]
+async fn a_database_that_never_answers_gets_spaced_sends_and_ends_at_the_span_end() {
+    let span = 95 * SECOND;
+    let tail = 10 * SECOND;
+    for send_bound in [SECOND, 30 * SECOND] {
+        let ends = ends_with_jitter(2, 0.0);
+        let hold = held_for_span(&ends, span);
+        let started = Instant::now();
+        let sends = Mutex::new(Vec::new());
+        let outcome = send_within_span(
+            &hold,
+            StageStart::First,
+            StageSends::WithinSpan,
+            &ends,
+            |send: EndSend| {
+                let start = started.elapsed();
+                let deadline = WorkDeadline::end_write(send_bound, send.span_left);
+                let takes = deadline.left().expect("the deadline starts with time left");
+                sends.lock().expect("the sends lock is not poisoned").push((
+                    start,
+                    send.span_left,
+                    takes,
+                ));
+                async move {
+                    tokio::time::sleep(takes).await;
+                    Err::<u32, _>(error(WriteFailure::RowUnchanged))
+                }
+            },
+            |_again: SendAgain<'_>| {},
+        )
+        .await;
+        let sends = sends.into_inner().expect("the sends lock is not poisoned");
+
+        assert!(
+            matches!(outcome, StageOutcome::SpanEnded(_)),
+            "I {send_bound:?}: {outcome:?}"
+        );
+        assert_eq!(started.elapsed(), span, "I {send_bound:?}");
+        for (start, span_left, takes) in &sends {
+            assert!(!span_left.is_zero(), "I {send_bound:?}");
+            assert_eq!(*span_left, span - *start, "I {send_bound:?}");
+            assert!(*takes <= *span_left, "I {send_bound:?}");
+        }
+        for (number, pair) in sends.windows(2).enumerate() {
+            let [(start, _, takes), (next_start, ..)] = pair else {
+                continue;
+            };
+            let failed_at = *start + *takes;
+            assert!(
+                *next_start - failed_at >= END_SEND_FIRST_WAIT,
+                "I {send_bound:?}: gap after send {number}"
+            );
+            let backoff = wait_after(u32::try_from(number + 1).expect("few sends"));
+            let left_after_failure = span - failed_at;
+            if left_after_failure >= 2 * END_SEND_LONGEST_WAIT {
+                assert_eq!(
+                    *next_start - failed_at,
+                    backoff,
+                    "I {send_bound:?}: the wait after send {number} is the backoff"
+                );
+            }
+        }
+        let in_the_tail = sends
+            .iter()
+            .filter(|(_, span_left, _)| *span_left <= tail)
+            .count();
+        assert!(in_the_tail <= 5, "I {send_bound:?}: {in_the_tail} sends");
+    }
+}
+
+/// A confirmation of the liveness lock after a loss in the last second of
+/// the span wakes the end, and its send applies. Span 25 s; the sends fail
+/// at once; the end waits to the span end after its send at 24.0625 s
+/// (0.9375 s left); the lock is confirmed at 24.2 s and wakes it (jitter 0).
+#[tokio::test(start_paused = true)]
+async fn a_regain_in_the_last_second_wakes_the_end_and_its_send_applies() {
+    let span = 25 * SECOND;
+    let regain_at = span - Duration::from_millis(800);
+    let ends = ends_with_jitter(2, 0.0);
+    let hold = held_for_span(&ends, span);
+    let regain = regain_lock_at(&ends, regain_at);
+    let (outcome, starts) = run_timed_stage(&hold, &ends, |number| match number {
+        0..=9 => fails_at_once(),
+        _ => (Duration::ZERO, Ok(number)),
+    })
+    .await;
+    regain.await.expect("the regain ends");
+
+    assert!(starts
+        .get(9)
+        .is_some_and(|last_timed| *last_timed > 24 * SECOND && *last_timed < regain_at));
+    assert_eq!(starts.last().copied(), Some(regain_at));
+    assert!(matches!(outcome, StageOutcome::Applied(10)), "{outcome:?}");
 }

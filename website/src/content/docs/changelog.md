@@ -13,6 +13,8 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
+- **Core: a held end sends again inside the last seconds of its span.** A held end is sent again within its end-write span. Before, the wait after a failed send was the backoff (up to 5 s) capped at the time left in the span: with a backoff at or above the time left, the end slept to the span end and gave up with no further send, even when the database returned during that sleep. Now, with at least 1 s left after a failed send, the wait is at most half of the time left, so a send follows inside the span. With less than 1 s left the end still waits to the span end, and a confirmation of the liveness lock after a loss still wakes it. A database that never answers gets at most 5 sends in the last 10 s, each with a statement deadline inside the span. Waits while 10 s or more of the span is left are unchanged.
+
 - **Core: the waits between the sends of a held end start again after the
   liveness lock is confirmed after a loss.** A held end is sent again within
   its end-write span. The wait between two sends starts at 0.5 s and doubles
@@ -33,6 +35,66 @@ there is no migration contract between pre-1.0 versions.
   wait starts wakes that wait. In the example, the next send starts at
   17 s. With no confirmation during the sends of an end, the waits are
   unchanged. The deadline of each send is unchanged.
+- **A first `horsies upgrade` from 0.8.x that stops after migration 1010 or
+  1011 is completed by the next installing process (Python, Rust,
+  TypeScript).** The first upgrade from a build before the release line
+  runs each migration in its own transaction. A stop after migration 1010
+  or 1011 committed left no release line table and a newest migration that
+  no release applies. Every process of the new build read it as a schema of
+  a build before the release line and was refused with
+  `RELEASE_LINE_NOT_YET_ADVANCED`. The 0.8.x workers refuse the newer
+  schema at their start. So no worker ran until `horsies upgrade` ran
+  again. Now the next process whose schema mode installs
+  (`MIGRATE_AND_VALIDATE` at its first operation, or the install call)
+  completes the chain under the install lock and settles the line of its
+  build. It runs the steps of the install of `horsies upgrade` on a
+  database with no release line: the read of the stored line under the
+  lock, the read of the live workers of a build before the release line,
+  the pending migrations, and the settle in the transaction of the last
+  migration. A live worker of a build before the release line refuses it
+  with `RELEASE_LINE_NOT_YET_ADVANCED`, and nothing is written. A stop
+  whose newest migration is 1009 or lower looks like a database of a
+  release before the release line: it is still refused, and a rerun of
+  `horsies upgrade` completes it. A process that does not install is
+  refused as before.
+- **A first install that stops before migration 1012 commits no longer needs
+  `horsies upgrade` (Python, Rust, TypeScript).** A first install into an
+  empty database ran each migration in its own transaction. A first install
+  that stopped between migrations 1000 and 1012 (the process died, its
+  connection was cut, or a statement failed) left the bookkeeping table
+  `horsies_migrations` without the release line table. Every later process
+  read it as a schema of a build before the release line and was refused
+  with `RELEASE_LINE_NOT_YET_ADVANCED`, and only `horsies upgrade`
+  completed it. Now the first transaction of a first install runs
+  migrations 1000 through 1012, each with its bookkeeping row. A stop
+  before that transaction commits leaves the database empty; a stop after
+  it leaves the release line table with no row. In both cases the next
+  process whose schema mode installs completes the install at its first
+  operation. A database with the bookkeeping table and no release line
+  table is a database of a build before the release line (or of a first
+  upgrade from one that stopped), and it is refused as before, except a
+  first upgrade that stopped after migration 1010 or 1011. An install
+  into a database that holds migrations runs each pending migration in its
+  own transaction, as before.
+- **Core: `horsies upgrade` tries the step that writes `MIGRATING` again
+  after a lock wait.** The step takes the lock on `horsies_release_line`
+  after every open transaction of a producer that called the write fence.
+  Its transaction waits for that lock at most `pool_timeout_seconds`
+  (`lock_timeout`), and now has a deadline of that lock wait plus
+  `pool_timeout_seconds`. The server ends the wait first (SQLSTATE
+  `55P03`), the transaction rolls back on the holder session, which keeps
+  the advance holder lock, and the run reads the drain again 5 s later and
+  tries again, at most 3 tries; then it ends
+  `LINE_TABLE_LOCK_WAIT_EXHAUSTED` and the request stays. Before, the
+  deadline was the lock wait itself and started before `BEGIN`, so it
+  ended first: the session was cancelled or its `ROLLBACK` was not sent,
+  and the run ended `DATABASE_UNAVAILABLE` at its next read. The advance
+  wait no longer ends the run during these tries (before, a run with no
+  older worker seen ended `OLDER_LINE_WORKERS_LIVE` with no worker after
+  its second try): the drain had ended. A `ROLLBACK` that fails after a
+  lock wait still discards the holder session; the run then ends
+  `DATABASE_UNAVAILABLE` at that step, with the failure of the
+  `ROLLBACK`. The settle that runs alone takes the same deadline.
 
 - **Core: a first operation that meets an install in progress waits for
   it.** A first install holds the install lock from migration 1000, which
@@ -66,6 +128,88 @@ there is no migration contract between pre-1.0 versions.
     process; `horsies upgrade` installs into it) and a line table with no
     row (a process that does not install).
   - A stored stage still refuses at once.
+- **A workflow's recovery count resets after a pass that recovers it
+  (Python, Rust, TypeScript).** A workflow fails with
+  `WORKFLOW_RECOVERY_LIMIT_REACHED` after `workflow_recovery_failure_limit`
+  reaper passes (default 25) in which its recovery raised a persistent
+  error. The count had no reset: a workflow that raised in some passes, was
+  repaired, and raised again much later reached the limit with fewer raises
+  in a row. Now a reaper pass in which a repair of the workflow finished and
+  no repair of it raised a persistent error deletes its count, so only
+  raises in passes with no recovery between them reach the limit. A pass
+  that does not select the workflow, or whose repairs of it raised only
+  transient errors, keeps the count. A workflow that raises on every pass
+  still reaches the limit, also when another of its nodes recovers in the
+  same pass.
+- **A slow claim statement no longer fails the worker liveness probe
+  (Python, Rust, TypeScript).** `GET /livez` answered 503 when one claim
+  pass took longer than 30 seconds. One statement of a pass on a slow
+  database may run to its deadline, one runner heartbeat interval (default
+  30 seconds), plus 10 seconds of cancel grace, and a pass runs up to five
+  such steps. A liveness probe could then restart a worker whose loop was
+  slow, not stuck, and kill its running tasks. Now the loop sets the deadline again before each database
+  step of a pass (the claim, the workflow filter, the two returns of claims
+  and the start check of a capped queue): the bound of the longest step of
+  a pass plus 30 seconds. A step that has not ended by then still turns
+  `/livez` to 503.
+- **A schedule slot that the database refuses stays due until its third
+  refused fire (Python, Rust, TypeScript; migration 1028).** When the
+  database refused the fire of a schedule slot with a permanent error (for
+  example a CHECK violation of the task row), the scheduler moved the
+  schedule past the slot at the first refusal, and the slot was lost with no
+  run recorded. Now the scheduler counts each refused fire of a slot in the
+  state row of the schedule: migration 1028 adds the nullable columns
+  `refused_slot_at` (the slot) and `refused_fires` (the count) to
+  `horsies_schedule_state`. Every scheduler counts on the same row, and the
+  count stays after a restart. The slot stays due and fires again at the
+  next tick; at the third refused fire of the same slot the scheduler moves
+  the row past the slot and records no run, as before. A count belongs to
+  its slot: a refusal of a later slot starts again at 1. A refusal of the
+  release line, and a failure whose cause may clear, are not counted and
+  keep the schedule due.
+- **A send in the caller's transaction after an installation reset sends
+  once more on the new id (Python, Rust, TypeScript).** A process keeps the
+  installation id that its app's handle read. After `horsies installation
+  reset` (Rust: `<binary> installation reset`), the statement of each send
+  in a caller's transaction found the new id, wrote nothing, and the send
+  ended with `TransactionOnOtherDatabase` (retry `NEVER`) until the process
+  restarted. Now, after such a statement, the handle reads its own id again.
+  When the handle's database stores the id that the statement found, the
+  handle keeps that id, and the send runs its statement once more, on the
+  new id, in the same caller's transaction; the answer of that second
+  statement is final. The send still ends with `TransactionOnOtherDatabase`
+  when the handle's database stores another id (the transaction is on
+  another database), or when a second reset came between the two
+  statements. When the second read fails, the send ends with
+  `HandleConnectFailed` (nothing written; the retry rule of its cause). The
+  core adds `PostgresBroker::recheck_installation` and
+  `InstallationRecheck`. The reset command now prints that a process keeps
+  its id until a send in a caller's transaction finds the new id. A rerun in
+  the caller's transaction does not read the id again: it uses the new id
+  after a send of the same process found it, or after a restart.
+- **Core: a command read that finds no answer and no task writes nothing
+  (migration 1029).** Migration 1027 made each answer of
+  `horsies_command_result` and `horsies_rerun_command_result` commit with a
+  wait for synchronous replication, `NOT_RECORDED` included. That answer
+  reports no commit, so it has nothing to wait for, yet each read of a
+  command id that no source holds took a transaction id, wrote one WAL
+  record and waited one round trip to the synchronous standby. Migration
+  1029 calls `horsies_commit_waits_for_replication()` only in the answers
+  that found a commit (`ANSWER` and `TASK`), after the read that found it.
+  `NOT_RECORDED` takes no transaction id and writes no WAL. Both functions
+  keep their arguments and results, and stay `VOLATILE`.
+- **An older build of a release line is refused beside a newer migration of
+  its line that is recorded as failed (Python, Rust, TypeScript).** The
+  schema install admitted an older build beside the newer migrations of its
+  line also when a bookkeeping row above the build's chain was recorded as
+  failed (`success` false), while the build that ships that migration
+  refuses the database. Now the install of the older build refuses it in
+  the same way: `schema migration N is recorded as failed`
+  (`MigrationIncomplete`), with the oldest failed version, and nothing
+  changes. The schema probe of the web UI applies the same rule when its
+  highest successful version is above the expected one, and answers
+  `MISMATCH`. `OBSERVE_ONLY` and `ASSUME_INITIALIZED` read no bookkeeping
+  row and do not change.
 - **An older build of a release line starts beside the newer migrations of
   its line (Python, Rust, TypeScript).** A release that keeps the release
   line may add `Online` migrations. A process of an older build of the same
@@ -137,6 +281,19 @@ there is no migration contract between pre-1.0 versions.
   systemd set `OOMPolicy=continue`; on Kubernetes nodes with cgroup v2 set
   `singleProcessOOMKill: true` in the kubelet configuration, else one kill
   ends every process of the container.
+- **Core (Linux): the worker warns at start when its own `oom_score_adj`
+  weakens the preference for its children.** The worker reads
+  `/proc/self/oom_score_adj` once, and logs one warning that starts with
+  `The worker has oom_score_adj` when the value is above 500: a child at 1000
+  then outranks the worker by under half of the memory limit. A Kubernetes
+  `Burstable` pod gets a value that nears 1000 (992 for a request of 512 MiB
+  on a node with 64 GiB), a `BestEffort` pod gets 1000, and a `Guaranteed`
+  pod gets -997. Set `requests.memory` equal to `limits.memory` for the
+  worker pod. The worker logs a warning that starts with `The worker could
+  not read its own oom_score_adj` when it cannot read the file. The docs
+  state the `Guaranteed` QoS precondition, and that the beat writer thread
+  protects the database heartbeat only: the claim-lease renewals of the
+  children run on the worker runtime.
 
 - **Core: a claim counts the children and seats that are taken on the
   worker, and never takes a task that a child of the worker runs or may

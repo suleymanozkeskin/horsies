@@ -125,6 +125,14 @@
 //!   writes one WAL record, and the miss classifier, the admin cancel, the
 //!   node apply, the send, the task row insert, the two command reads, the
 //!   first line settle, the pause and the resume call it in those answers.
+//!   Version 1028 (`1028_schedule_refused_fires.sql`) adds the nullable
+//!   columns `refused_slot_at` and `refused_fires` to `horsies_schedule_state`:
+//!   the slot whose fires the database refused last, and how many fires of it
+//!   were refused.
+//!   Version 1029 (`1029_command_read_waits_for_a_found_commit.sql`) makes
+//!   the two command reads call it only in the answers that found a commit
+//!   (`ANSWER`, `TASK`): `NOT_RECORDED` takes no transaction id and writes
+//!   no WAL.
 //!
 //! The released text of a migration never changes: a database that applied
 //! another text of it is refused ([`SchemaRefusal::MigrationEdited`]), so a
@@ -158,9 +166,19 @@
 //!    (another installer may have finished during the wait), and act until
 //!    the state is current or refused:
 //!    - each pending migration runs in its own READ COMMITTED transaction
-//!      with its bookkeeping row; the transaction of migration 1000 also
-//!      publishes the history readers (`horsies_publish_history_readers`),
-//!      and the transaction of the first migration that admits this
+//!      with its bookkeeping row, except on an empty database: there one
+//!      transaction runs migrations 1000 through 1012, each with its
+//!      bookkeeping row ([`chain_transactions`]). So a first install that
+//!      stops leaves an empty database, or the release line table, and never
+//!      a horsies schema without it: only a build before the release line
+//!      leaves that, or a first `horsies upgrade` from such a build that
+//!      stopped. A stop after migration 1010 or 1011 is the only one that
+//!      no release leaves ([`schema_end_before_the_line`]): the install of a
+//!      first operation completes it, as the upgrade would
+//!      ([`pre_line_worker_read`]). After the text of migration 1000 its
+//!      transaction also publishes the history readers
+//!      (`horsies_publish_history_readers`), and the transaction of the
+//!      first migration that admits this
 //!      client's family also writes this client's family row when the
 //!      database has none ([`family_row_at`]). The transaction of the last
 //!      migration that the install applies, when the release line table
@@ -213,6 +231,7 @@
 //! line is a defect of the release: the install panics before the
 //! migration runs ([`ExclusiveAdmission::ReleaseDefect`]).
 
+use std::ops::Range;
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -350,6 +369,18 @@ pub(crate) const RUN_CLAIM_STATES_MIGRATION_VERSION: i64 = 1011;
 /// (`core/migrations/1012_release_line.sql`).
 pub(crate) const RELEASE_LINE_MIGRATION_VERSION: i64 = 1012;
 
+/// The newest migration of the newest release before the release line:
+/// migration 1009, horsies 0.8.2. Horsies 0.8.0 ends at migration 1000 and
+/// 0.8.1 at migration 1006. A release applies every migration of the chain
+/// up to its newest one, so a schema with no release line table whose newest
+/// migration is at or below this version can be a database of a release
+/// ([`schema_end_before_the_line`]).
+pub(crate) const NEWEST_MIGRATION_OF_A_RELEASE_BEFORE_THE_LINE: i64 =
+    OUTPUTLESS_PLAIN_RESULT_MIGRATION_VERSION;
+
+const _: () =
+    assert!(NEWEST_MIGRATION_OF_A_RELEASE_BEFORE_THE_LINE < RELEASE_LINE_MIGRATION_VERSION);
+
 /// Version of the migration that adds the installation id of the database
 /// and its reset (`core/migrations/1013_installation.sql`).
 pub(crate) const INSTALLATION_MIGRATION_VERSION: i64 = 1013;
@@ -405,13 +436,21 @@ pub(crate) const CLAIM_LOCAL_TAKEN_MIGRATION_VERSION: i64 = 1026;
 /// commit wait for synchronous replication at its own commit
 /// (`core/migrations/1027_commit_waits_for_replication.sql`).
 pub(crate) const COMMIT_WAITS_FOR_REPLICATION_MIGRATION_VERSION: i64 = 1027;
+/// Version of the migration that adds the count of refused fires of a
+/// schedule slot to `horsies_schedule_state`
+/// (`core/migrations/1028_schedule_refused_fires.sql`).
+pub(crate) const SCHEDULE_REFUSED_FIRES_MIGRATION_VERSION: i64 = 1028;
+/// Version of the migration that makes the command reads wait for
+/// synchronous replication only in the answers that found a commit
+/// (`core/migrations/1029_command_read_waits_for_a_found_commit.sql`).
+pub(crate) const COMMAND_READ_WAITS_FOR_A_FOUND_COMMIT_MIGRATION_VERSION: i64 = 1029;
 
 /// The files of `core/migrations/`, one per migration after the baseline,
 /// in apply order: the version of the migration, the file name and the text.
 /// The core includes them by relative path and keeps no copy. A file added to
 /// the folder without a line here fails
 /// `later_migration_list_is_the_whole_folder`.
-pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 27] = [
+pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 29] = [
     (
         LIFECYCLE_RECORD_MIGRATION_VERSION,
         "1001_lifecycle_record.sql",
@@ -546,6 +585,16 @@ pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 27] = [
         COMMIT_WAITS_FOR_REPLICATION_MIGRATION_VERSION,
         "1027_commit_waits_for_replication.sql",
         include_str!("../../migrations/1027_commit_waits_for_replication.sql"),
+    ),
+    (
+        SCHEDULE_REFUSED_FIRES_MIGRATION_VERSION,
+        "1028_schedule_refused_fires.sql",
+        include_str!("../../migrations/1028_schedule_refused_fires.sql"),
+    ),
+    (
+        COMMAND_READ_WAITS_FOR_A_FOUND_COMMIT_MIGRATION_VERSION,
+        "1029_command_read_waits_for_a_found_commit.sql",
+        include_str!("../../migrations/1029_command_read_waits_for_a_found_commit.sql"),
     ),
 ];
 
@@ -693,6 +742,142 @@ fn line_settle_at(chain: &[EmbeddedMigration], position: usize, settle: ChainSet
     }
 }
 
+/// The first transaction of an apply of the chain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FirstTransaction {
+    /// The apply starts at migration 1000 (position 0), so the database has
+    /// no bookkeeping table: a first install. Its first transaction runs the
+    /// positions `0..end`, migrations 1000 through 1012, which creates the
+    /// release line table. A first install that stops leaves an empty
+    /// database, or the release line table, and never a horsies schema
+    /// without it: the stored state of a build before the release line,
+    /// or of a first `horsies upgrade` from one that stopped.
+    ThroughReleaseLine { end: usize },
+    /// The apply starts after migration 1000, or the chain does not hold
+    /// migration 1012 (the chain of a build before the release line): each
+    /// migration runs in a transaction of its own.
+    OneMigration,
+}
+
+/// The [`FirstTransaction`] of an apply of `chain` from position `first`.
+/// Pure.
+fn first_transaction(chain: &[EmbeddedMigration], first: usize) -> FirstTransaction {
+    let creating = chain
+        .iter()
+        .position(|migration| migration.version == RELEASE_LINE_MIGRATION_VERSION);
+    match (first, creating) {
+        (0, Some(creating)) => FirstTransaction::ThroughReleaseLine { end: creating + 1 },
+        (_, Some(_) | None) => FirstTransaction::OneMigration,
+    }
+}
+
+/// The transactions of an apply of `chain` from position `first`, in
+/// order: one range of chain positions per transaction. The first is
+/// [`first_transaction`]; each later migration runs in a transaction of its
+/// own. No range when `first` is at or after the end of `chain`. Pure.
+///
+/// # Panics
+///
+/// When a migration of a transaction that runs more than one migration
+/// declares index steps: they run outside a transaction, before and after
+/// the transaction of their migration. The migrations of the embedded chain
+/// through 1012 declare none (the assertion after this function).
+fn chain_transactions(chain: &[EmbeddedMigration], first: usize) -> Vec<Range<usize>> {
+    match first_transaction(chain, first) {
+        FirstTransaction::ThroughReleaseLine { end } => {
+            let shared = &chain[..end];
+            assert!(
+                shared.iter().all(declares_no_index_step),
+                "a migration of the first transaction of a first install (migrations 1000 \
+                 through 1012) declares index steps, which run outside a transaction",
+            );
+            std::iter::once(0..end)
+                .chain(one_migration_each(end, chain.len()))
+                .collect()
+        }
+        FirstTransaction::OneMigration => one_migration_each(first, chain.len()).collect(),
+    }
+}
+
+/// One transaction for each position from `from` up to `to` (not
+/// included). Pure.
+fn one_migration_each(from: usize, to: usize) -> impl Iterator<Item = Range<usize>> {
+    (from..to).map(|position| position..position + 1)
+}
+
+/// Whether `migration` declares no exact and no retired index. Pure.
+fn declares_no_index_step(migration: &EmbeddedMigration) -> bool {
+    migration.exact_indexes.is_empty() && migration.retired_indexes.is_empty()
+}
+
+/// Whether the migrations of [`MIGRATION_SOURCES`] from 1000 through 1012
+/// declare no index step, and 1012 is in the chain: the first transaction
+/// of a first install runs them ([`FirstTransaction::ThroughReleaseLine`]).
+const fn first_install_declares_no_index_step() -> bool {
+    let mut position = 0;
+    while position < MIGRATION_SOURCES.len() {
+        let source = &MIGRATION_SOURCES[position];
+        let steps = !source.exact_indexes.is_empty() || !source.retired_indexes.is_empty();
+        match (steps, source.version == RELEASE_LINE_MIGRATION_VERSION) {
+            (true, _) => return false,
+            (false, true) => return true,
+            (false, false) => position += 1,
+        }
+    }
+    false
+}
+
+const _: () = assert!(first_install_declares_no_index_step());
+
+/// What the newest migration of a schema with the migration bookkeeping
+/// table and no release line table says about the install that left it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SchemaEndBeforeTheLine {
+    /// A release before the release line applies the migration, or this
+    /// build's chain does not hold it before migration 1012: a database of
+    /// a release, or one that no install of this build's chain explains.
+    /// Only `horsies upgrade` installs into it.
+    AReleaseApplies,
+    /// A migration of this build's chain after
+    /// [`NEWEST_MIGRATION_OF_A_RELEASE_BEFORE_THE_LINE`] and before migration
+    /// 1012 ([`migrations_only_a_chain_with_the_line_applies`]): no release
+    /// applies it. A first install of this build commits migrations 1000
+    /// through 1012 in one transaction ([`chain_transactions`]), so the
+    /// schema is a first `horsies upgrade` from a release before the release
+    /// line that stopped after this migration committed.
+    FirstUpgradeStopped,
+}
+
+/// The migrations of `chain` that no release before the release line
+/// applies and that run before the release line table exists: after
+/// [`NEWEST_MIGRATION_OF_A_RELEASE_BEFORE_THE_LINE`] and before
+/// [`RELEASE_LINE_MIGRATION_VERSION`], in chain order. Migrations 1010 and
+/// 1011 of the embedded chain. Pure.
+pub(crate) fn migrations_only_a_chain_with_the_line_applies(
+    chain: &[EmbeddedMigration],
+) -> impl Iterator<Item = i64> + '_ {
+    chain
+        .iter()
+        .map(|migration| migration.version)
+        .filter(|version| {
+            *version > NEWEST_MIGRATION_OF_A_RELEASE_BEFORE_THE_LINE
+                && *version < RELEASE_LINE_MIGRATION_VERSION
+        })
+}
+
+/// The [`SchemaEndBeforeTheLine`] of a schema with no release line table
+/// whose newest migration recorded as succeeded is `newest`, for this
+/// build's `chain`. Pure.
+pub(crate) fn schema_end_before_the_line(
+    chain: &[EmbeddedMigration],
+    newest: i64,
+) -> SchemaEndBeforeTheLine {
+    match migrations_only_a_chain_with_the_line_applies(chain).any(|version| version == newest) {
+        true => SchemaEndBeforeTheLine::FirstUpgradeStopped,
+        false => SchemaEndBeforeTheLine::AReleaseApplies,
+    }
+}
+
 /// Whether the transaction of a migration publishes the history readers
 /// (`horsies_publish_history_readers`, baseline `0008`) after its text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -761,7 +946,7 @@ struct MigrationSource {
 /// The embedded chain, in apply order: the baseline, then the migrations of
 /// [`LATER_MIGRATION_FILES`]. The Python client installs through the core,
 /// so both clients apply the same chain.
-const MIGRATION_SOURCES: [MigrationSource; 28] = [
+const MIGRATION_SOURCES: [MigrationSource; 30] = [
     // The baseline creates horsies_client_family with the CHECK
     // horsies_client_family_family_known: family IN ('PYTHON', 'RUST')
     // (baseline `0001_tables.sql`). Online: it runs on an empty database
@@ -1237,6 +1422,41 @@ const MIGRATION_SOURCES: [MigrationSource; 28] = [
         exact_indexes: &[],
         retired_indexes: &[],
     },
+    // The migration adds two nullable columns with no default and no CHECK
+    // to horsies_schedule_state; it builds no index, publishes no reader,
+    // writes no row and changes no function. Online: ADD COLUMN of a
+    // nullable column with no default is a catalog change with no scan.
+    MigrationSource {
+        version: LATER_MIGRATION_FILES[27].0,
+        description: "schedule refused fires",
+        script: SqlScript::new(
+            "migration_1028_schedule_refused_fires",
+            LATER_MIGRATION_FILES[27].2,
+        ),
+        admitted_families: &[],
+        readers: ReaderPublication::NotPublished,
+        locking: MigrationLocking::Online,
+        exact_indexes: &[],
+        retired_indexes: &[],
+    },
+    // The migration changes no table, builds no index, publishes no reader
+    // and writes no row. It replaces horsies_command_result and
+    // horsies_rerun_command_result in place (CREATE OR REPLACE, same
+    // arguments and result). Online: a function replacement locks only
+    // catalog rows.
+    MigrationSource {
+        version: LATER_MIGRATION_FILES[28].0,
+        description: "command read waits for a found commit",
+        script: SqlScript::new(
+            "migration_1029_command_read_waits_for_a_found_commit",
+            LATER_MIGRATION_FILES[28].2,
+        ),
+        admitted_families: &[],
+        readers: ReaderPublication::NotPublished,
+        locking: MigrationLocking::Online,
+        exact_indexes: &[],
+        retired_indexes: &[],
+    },
 ];
 
 /// The text of the `Exclusive` migration of a fault harness build variant
@@ -1692,15 +1912,18 @@ static READ_BOOKKEEPING: TypedStatement = TypedStatement::new(
 );
 
 /// The bookkeeping rows at or below version `$1` (the newest version of
-/// this build's chain), oldest first, at most `$2`
-/// ([`CATALOG_ROW_LIMIT`]). Read only when the bookkeeping records a
-/// version above the chain ([`Classification::AboveChain`], and the schema
-/// probe of the monitoring app): the rows above it are not read.
-pub(crate) static READ_BOOKKEEPING_UP_TO: TypedStatement = TypedStatement::new(
-    "read_bookkeeping_up_to",
+/// this build's chain), and the rows above it that are recorded as failed,
+/// oldest first, at most `$2` ([`CATALOG_ROW_LIMIT`]). Read only when the
+/// bookkeeping records a version above the chain
+/// ([`Classification::AboveChain`], and the schema probe of the monitoring
+/// app). The rows above the chain that succeeded are not read. A chain has
+/// fewer rows than the limit, so the read holds every row of a chain and,
+/// after them, a failed row above it whenever one exists.
+pub(crate) static READ_CHAIN_ROWS_AND_LATER_FAILURES: TypedStatement = TypedStatement::new(
+    "read_chain_rows_and_later_failures",
     "SELECT m.version, m.success, m.checksum
      FROM horsies_migrations m
-     WHERE m.version <= $1
+     WHERE m.version <= $1 OR NOT m.success
      ORDER BY m.version
      LIMIT $2",
     &[ParameterType::Int8, ParameterType::Int8],
@@ -1913,10 +2136,11 @@ enum Classification {
     ChainCurrent { family: RecordedFamily },
     /// The newest bookkeeping row, `stored`, is above the newest version of
     /// this build's chain. The stored release line is read next, and on this
-    /// build's own line the rows at or below this build's newest version
-    /// ([`READ_BOOKKEEPING_UP_TO`]): they decide between
-    /// [`DatabaseState::Current`] with [`LaterMigrations::OfOwnLine`] and
-    /// [`SchemaRefusal::SchemaNewer`] ([`state_above_chain`]).
+    /// build's own line the rows at or below this build's newest version and
+    /// the failed rows above it ([`READ_CHAIN_ROWS_AND_LATER_FAILURES`]):
+    /// they decide between [`DatabaseState::Current`] with
+    /// [`LaterMigrations::OfOwnLine`], [`SchemaRefusal::SchemaNewer`] and
+    /// [`SchemaRefusal::MigrationIncomplete`] ([`state_above_chain`]).
     AboveChain { stored: i64, family: RecordedFamily },
 }
 
@@ -1927,12 +2151,13 @@ pub(crate) enum LaterMigrations {
     /// chain.
     NotRecorded,
     /// The bookkeeping records versions above this build's chain, up to
-    /// `newest`, and the stored release line is this build's line and does
-    /// not migrate ([`LaterMigrationsAdmission::OwnLine`]): they are
-    /// migrations of a later build of the same line. A
-    /// migration that keeps the line is `Online`, and the contract check
-    /// proves that two builds of one line share the contract, so this build
-    /// runs beside them. The install does not apply, change or check them.
+    /// `newest`, the stored release line is this build's line and does not
+    /// migrate ([`LaterMigrationsAdmission::OwnLine`]), and none of them is
+    /// recorded as failed: they are migrations of a later build of the same
+    /// line. A migration that keeps the line is `Online`, and the contract
+    /// check proves that two builds of one line share the contract, so this
+    /// build runs beside them. The install does not apply or change them,
+    /// and does not compare their checksums.
     OfOwnLine { newest: i64 },
 }
 
@@ -2005,7 +2230,8 @@ pub enum SchemaRefusal {
     /// recorded as succeeded with this build's checksum. A database at this
     /// build's line (`SETTLED` at it, or an advance requested from it) whose
     /// rows are its chain followed by later versions admits this build: the
-    /// later versions are migrations of a later build of the same line.
+    /// later versions are migrations of a later build of the same line. A
+    /// later version recorded as failed is [`Self::MigrationIncomplete`].
     #[error("database schema version {stored} is newer than this build supports ({own})")]
     SchemaNewer { stored: i64, own: i64 },
     /// The bookkeeping is not a start of this build's chain: it has no
@@ -2018,7 +2244,9 @@ pub enum SchemaRefusal {
         listed(&shipped_versions())
     )]
     ForeignMigrations { versions: Vec<i64> },
-    /// A bookkeeping row is recorded as failed.
+    /// A bookkeeping row is recorded as failed: a row of this build's chain,
+    /// or a row above it on a database that otherwise admits this build
+    /// beside the later migrations of its line ([`LaterMigrations::OfOwnLine`]).
     #[error("schema migration {version} is recorded as failed")]
     MigrationIncomplete { version: i64 },
     /// The name of an index that migration `version` declares (exact or
@@ -2138,9 +2366,12 @@ pub enum SchemaInstallError {
     /// A statement of the transaction of migration `version` failed: its
     /// text, a statement that the install runs in the same transaction (the
     /// reader publication, the bookkeeping row, the family row, the line
-    /// row) or its `COMMIT`. The migration rolled back, except after
+    /// row) or its `COMMIT`. The transaction rolled back, except after
     /// `OutcomeUnknown` at `COMMIT`; the migrations before it stay
-    /// committed. Retryable when `failure` is. A lock wait met in the
+    /// committed. On an empty database one transaction runs migrations 1000
+    /// through 1012: a failure in it leaves the database empty, and
+    /// `version` names the migration whose statement failed (1012 for its
+    /// `COMMIT`). Retryable when `failure` is. A lock wait met in the
     /// transaction is [`SchemaInstallError::LockWaitExhausted`] after the last
     /// run, and a failure of the index steps outside the transaction is
     /// [`SchemaInstallError::Statement`].
@@ -2152,8 +2383,8 @@ pub enum SchemaInstallError {
     /// The transaction of migration `version` met its lock wait (SQLSTATE
     /// 55P03) on each of the [`INSTALL_MAX_ATTEMPTS`] runs of the install;
     /// `lock_wait` is the wait of the last run and `failure` its refusal,
-    /// which names the statement. That migration rolled back each time; the
-    /// migrations before it stay committed. Retryable: the session that
+    /// which names the statement. Its transaction rolled back each time; the
+    /// transactions before it stay committed. Retryable: the session that
     /// holds the lock ends its transaction.
     #[error(
         "schema migration {version} waited for a lock longer than its lock wait of {} ms on \
@@ -2180,9 +2411,11 @@ pub enum SchemaInstallError {
     )]
     ReleaseLineChanged,
     /// The install of `horsies upgrade` into a database with no release
-    /// line (`stored`) found, under the install lock, workers of a build
-    /// before the release line that hold their liveness lock. Nothing was
-    /// changed. Retryable after they stop.
+    /// line (`stored`), or the install of a first operation that completes
+    /// a first upgrade that stopped before the release line table, found,
+    /// under the install lock, workers of a build before the release line
+    /// that hold their liveness lock. Nothing was changed. Retryable after
+    /// they stop.
     #[error(
         "schema install refused: the database is at {stored}, and workers of a build before the \
          release line are live: {}; nothing was written",
@@ -2323,10 +2556,18 @@ impl From<SchemaInstallError> for BrokerError {
             }
             SchemaInstallError::ReleaseLine(refusal) => BrokerError::ReleaseLine(refusal),
             SchemaInstallError::ReleaseLineChanged => BrokerError::ReleaseLineChanged,
-            // Only the install of `horsies upgrade` meets live workers of
-            // an earlier build; the database does not admit this build's
-            // line yet.
-            SchemaInstallError::PreLineWorkersLive { stored, .. } => {
+            // Only the install of `horsies upgrade` and the completion of a
+            // stopped first upgrade meet live workers of an earlier build;
+            // the database does not admit this build's line yet. The
+            // refusal has no field for the workers; they are logged here.
+            SchemaInstallError::PreLineWorkersLive {
+                stored, workers, ..
+            } => {
+                tracing::warn!(
+                    workers = %workers.join(", "),
+                    "workers of a build before the release line are live; the schema install \
+                     did not run",
+                );
                 BrokerError::ReleaseLine(ReleaseLineRefusal::NotYetAdvanced {
                     stored,
                     own_line: RELEASE_LINE,
@@ -2436,25 +2677,73 @@ fn holds_exactly_the_chain(applied: &[AppliedMigration], chain: &[EmbeddedMigrat
         && first_broken_row(applied, chain).is_none()
 }
 
-/// Whether `rows` of [`READ_BOOKKEEPING_UP_TO`] are exactly the embedded
-/// chain, each recorded as succeeded with this build's checksum: the test
-/// of the schema probe of the monitoring app, the same as the install's
-/// ([`state_above_chain`]). Pure.
+/// What the rows of [`READ_CHAIN_ROWS_AND_LATER_FAILURES`] say about a
+/// database whose bookkeeping records versions above the chain of a build.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ChainBesideLaterRows {
+    /// The rows at or below the newest version of the chain are exactly the
+    /// chain, each recorded as succeeded with this build's checksum, and no
+    /// row above it is recorded as failed.
+    ChainWithNoFailedLater,
+    /// The rows at or below the newest version of the chain are not exactly
+    /// the chain.
+    NotTheChain,
+    /// The rows at or below the newest version of the chain are exactly the
+    /// chain, and a row above it is recorded as failed: `version` is the
+    /// oldest such row.
+    LaterMigrationFailed { version: i64 },
+}
+
+/// Classifies `applied`, the rows of [`READ_CHAIN_ROWS_AND_LATER_FAILURES`]
+/// in ascending version order, against `chain`: the rows at or below the
+/// newest version of `chain` must be exactly `chain`
+/// ([`holds_exactly_the_chain`]), and no row above it may be recorded as
+/// failed. Pure.
+fn chain_beside_later_rows(
+    applied: &[AppliedMigration],
+    chain: &[EmbeddedMigration],
+) -> ChainBesideLaterRows {
+    let own = newest_version(chain);
+    let (own_rows, later_rows): (Vec<AppliedMigration>, Vec<AppliedMigration>) =
+        applied.iter().cloned().partition(|row| row.version <= own);
+    match holds_exactly_the_chain(&own_rows, chain) {
+        false => ChainBesideLaterRows::NotTheChain,
+        true => match oldest_failed_version(&later_rows) {
+            Some(version) => ChainBesideLaterRows::LaterMigrationFailed { version },
+            None => ChainBesideLaterRows::ChainWithNoFailedLater,
+        },
+    }
+}
+
+/// The version of the first row of `rows` that is recorded as failed. Pure.
+fn oldest_failed_version(rows: &[AppliedMigration]) -> Option<i64> {
+    rows.iter().find_map(|row| match row.run {
+        RecordedRun::Failed => Some(row.version),
+        RecordedRun::Succeeded => None,
+    })
+}
+
+/// [`chain_beside_later_rows`] of `rows` of
+/// [`READ_CHAIN_ROWS_AND_LATER_FAILURES`] against the embedded chain: the
+/// test of the schema probe of the monitoring app, the same as the
+/// install's ([`state_above_chain`]). Pure.
 ///
 /// Errors: a row that does not decode.
 #[cfg(feature = "web")]
-pub(crate) fn rows_hold_the_embedded_chain(rows: &[Row]) -> Result<bool, RowDecodeError> {
-    let applied = applied_migrations_up_to(rows)?;
-    Ok(holds_exactly_the_chain(&applied, embedded_migrations()))
+pub(crate) fn rows_beside_the_embedded_chain(
+    rows: &[Row],
+) -> Result<ChainBesideLaterRows, RowDecodeError> {
+    let applied = applied_migrations_of_chain_read(rows)?;
+    Ok(chain_beside_later_rows(&applied, embedded_migrations()))
 }
 
-/// The rows of [`READ_BOOKKEEPING_UP_TO`] as applied migrations, in the
-/// order of the read. Pure.
+/// The rows of [`READ_CHAIN_ROWS_AND_LATER_FAILURES`] as applied
+/// migrations, in the order of the read. Pure.
 ///
 /// Errors: a row that does not decode.
-fn applied_migrations_up_to(rows: &[Row]) -> Result<Vec<AppliedMigration>, RowDecodeError> {
+fn applied_migrations_of_chain_read(rows: &[Row]) -> Result<Vec<AppliedMigration>, RowDecodeError> {
     rows.iter()
-        .map(|row| applied_migration(row, &READ_BOOKKEEPING_UP_TO))
+        .map(|row| applied_migration(row, &READ_CHAIN_ROWS_AND_LATER_FAILURES))
         .collect()
 }
 
@@ -2487,6 +2776,7 @@ pub(crate) fn later_migrations_admission(
         }
         | LineReading::NoSchema
         | LineReading::SchemaBeforeLine
+        | LineReading::FirstUpgradeStopped { .. }
         | LineReading::NotSettled => LaterMigrationsAdmission::NotAdmitted,
     }
 }
@@ -3249,8 +3539,10 @@ async fn claim_in(
 /// the steps of the module documentation.
 ///
 /// Writes only under the install lock; each migration commits with its
-/// bookkeeping row, and the first migration that admits this client's
-/// family also with this client's family row ([`family_row_at`]). Does not
+/// bookkeeping row (on an empty database, migrations 1000 through 1012 in
+/// one transaction: [`chain_transactions`]), and the first migration that
+/// admits this client's family also with this client's family row
+/// ([`family_row_at`]). Does not
 /// check the family before the writes of other operations
 /// (`PostgresBroker::ensure_client_family_for_write` does).
 ///
@@ -3268,7 +3560,8 @@ async fn claim_in(
 ///   state read, the lock, the index steps).
 /// - `InMigration`: a statement of the transaction of migration `version`
 ///   failed, a deadlock on the last run included. Migrations committed
-///   before the failure stay. On a database with no family row, a failure
+///   before the failure stay; on an empty database a failure at or before
+///   migration 1012 leaves it empty. On a database with no family row, a failure
 ///   before the migration that admits this client's family commits leaves
 ///   none; the next install, of any client family, applies the rest of the
 ///   chain and writes its own row.
@@ -3278,6 +3571,12 @@ async fn claim_in(
 /// - `ReleaseLine`: the stored release line, read again under the install
 ///   lock before any migration, refuses a process of this build under
 ///   `rule`; nothing was changed; not retryable.
+/// - `PreLineWorkersLive`: the install continues into a database with no
+///   release line under [`InstallLineRule::Upgrade`], or into a first
+///   upgrade that stopped before the release line table
+///   ([`LineReading::FirstUpgradeStopped`]), and workers of a build before
+///   the release line hold their liveness lock; nothing was changed;
+///   retryable after they stop.
 /// - `ReleaseLineChanged`: that read found an abandoned advance request of
 ///   a worker's line that the check before the lock had not found, or,
 ///   under [`InstallLineRule::Upgrade`], a line that the upgrade does not
@@ -3615,11 +3914,15 @@ async fn install_under_lock(
 /// Reads the stored release line once on `connection`, which holds the
 /// install lock, before `deadline`, and applies the decision of `rule` for
 /// this build: for [`InstallLineRule::FirstOperation`] the decision of the
-/// first operation ([`line_verdict_under_install_lock`]: an empty database
-/// and a table with no row admit the install, a schema before the release
+/// first operation ([`line_verdict_under_install_lock`]: an empty database,
+/// a table with no row and a first `horsies upgrade` that stopped before
+/// the release line table admit the install, a schema before the release
 /// line refuses it); for [`InstallLineRule::Upgrade`] the upgrade's
-/// decision ([`upgrade_settle_under_install_lock`]). Returns the settle of
-/// the last migration. Writes nothing.
+/// decision ([`upgrade_settle_under_install_lock`]). An install that the
+/// decision admits into a database with no release line then reads the
+/// live workers of a build before the release line, by
+/// [`pre_line_worker_read`]. Returns the settle of the last migration.
+/// Writes nothing.
 ///
 /// The check before the lock ran on another connection, and this install
 /// may have waited for the lock since: another installer can have settled
@@ -3627,8 +3930,8 @@ async fn install_under_lock(
 /// this build's migrations to a database settled at that line.
 ///
 /// Errors: `ReleaseLine` and `ReleaseLineChanged` from the decision;
-/// `Statement` (every failure other than a missing function or table);
-/// `RowDecode`.
+/// `PreLineWorkersLive`; `Statement` (every failure other than a missing
+/// function or table); `RowDecode`.
 async fn check_line_under_lock(
     connection: &mut PooledConnection,
     rule: InstallLineRule,
@@ -3648,12 +3951,25 @@ async fn check_line_under_lock(
                 LockedLineVerdict::Changed => InstallLineVerdict::Changed,
             }
         }
-        InstallLineRule::Upgrade => {
-            let verdict = upgrade_settle_under_install_lock(reading, RELEASE_LINE);
-            check_no_pre_line_workers(connection, verdict, reading, log, deadline).await?;
-            verdict
-        }
+        InstallLineRule::Upgrade => upgrade_settle_under_install_lock(reading, RELEASE_LINE),
     };
+    match pre_line_worker_read(rule, verdict, reading) {
+        PreLineWorkerRead::NotRead => {}
+        PreLineWorkerRead::Upgrade => {
+            check_no_pre_line_workers(connection, reading, log, deadline).await?;
+        }
+        PreLineWorkerRead::StoppedFirstUpgrade { newest } => {
+            check_no_pre_line_workers(connection, reading, log, deadline).await?;
+            tracing::warn!(
+                newest_version = newest,
+                release_line = %RELEASE_LINE,
+                "the database has no release line table, and its newest migration {newest} is \
+                 one that no release before the release line applies: a first horsies upgrade \
+                 stopped after it; no worker of a build before the release line is live, and \
+                 this install completes the chain and settles release line {RELEASE_LINE}",
+            );
+        }
+    }
     match verdict {
         InstallLineVerdict::Continue(settle) => Ok(settle),
         InstallLineVerdict::Refuse(refusal) => Err(SchemaInstallError::ReleaseLine(refusal)),
@@ -3661,30 +3977,89 @@ async fn check_line_under_lock(
     }
 }
 
-/// For the install of `horsies upgrade` that continues into a database
-/// with no release line (`reading`), one read of the live workers on
-/// `connection`, which holds the install lock: a worker of an earlier build
-/// that started after the run's own read refuses the install. A pre-line
-/// worker that takes its lock after this read, before migration 1012
-/// commits, is not seen: the one-time stop of every older worker stays the
-/// documented rule. Reads only.
+/// Whether an install reads the live workers of a build before the release
+/// line under the install lock, before its first migration
+/// ([`check_no_pre_line_workers`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PreLineWorkerRead {
+    /// No read: the decision refused the install; the database has a stored
+    /// line; or the install of a first operation continues into an empty
+    /// database (it has no liveness table) or into a release line table
+    /// with no row.
+    NotRead,
+    /// The install of `horsies upgrade` continues into a database with no
+    /// release line: the read of its first-line path, again under the lock.
+    Upgrade,
+    /// The install of a first operation continues into a first `horsies
+    /// upgrade` that stopped after migration `newest` committed
+    /// ([`LineReading::FirstUpgradeStopped`]). It completes that upgrade
+    /// under the install lock, so it repeats the read of the upgrade's
+    /// install: the read of the line under the lock (done), this read, the
+    /// pending migrations, and the first line in the transaction of the last
+    /// one.
+    StoppedFirstUpgrade { newest: i64 },
+}
+
+/// The [`PreLineWorkerRead`] of an install by `rule` whose read under the
+/// install lock found `reading` and decided `verdict`. Pure.
+///
+/// The upgrade of a database with no release line has no drain: there is no
+/// line table to write a request into, and the workers of a build before the
+/// release line never watch for one. It refuses while such a worker holds
+/// its liveness lock (`WORKERS_WITHOUT_RELEASE_LINE`), and so does the
+/// completion of a stopped upgrade (`PreLineWorkersLive`). A worker of a
+/// release before the release line that starts on the stopped schema is
+/// refused by its own install before its first claim: the worker of each
+/// of those releases installs at its start (its broker is
+/// `MigrateAndValidate` in every schema mode of the app), and the install
+/// refuses a newest migration above its chain (1010 or 1011 above 1009, 1006
+/// or 1000: `SchemaNewer`). The read finds a worker of such a release that
+/// started before the stopped upgrade committed its first migration.
+fn pre_line_worker_read(
+    rule: InstallLineRule,
+    verdict: InstallLineVerdict,
+    reading: LineReading,
+) -> PreLineWorkerRead {
+    match verdict {
+        InstallLineVerdict::Continue(_) => {}
+        InstallLineVerdict::Refuse(_) | InstallLineVerdict::Changed => {
+            return PreLineWorkerRead::NotRead;
+        }
+    }
+    match (rule, reading) {
+        (_, LineReading::Stored { .. }) => PreLineWorkerRead::NotRead,
+        (
+            InstallLineRule::Upgrade,
+            LineReading::NoSchema
+            | LineReading::SchemaBeforeLine
+            | LineReading::FirstUpgradeStopped { .. }
+            | LineReading::NotSettled,
+        ) => PreLineWorkerRead::Upgrade,
+        (InstallLineRule::FirstOperation(_), LineReading::FirstUpgradeStopped { newest }) => {
+            PreLineWorkerRead::StoppedFirstUpgrade { newest }
+        }
+        (
+            InstallLineRule::FirstOperation(_),
+            LineReading::NoSchema | LineReading::SchemaBeforeLine | LineReading::NotSettled,
+        ) => PreLineWorkerRead::NotRead,
+    }
+}
+
+/// One read of the live workers on `connection`, which holds the install
+/// lock, for an install that continues into a database with no release
+/// line (`reading`; [`pre_line_worker_read`]): a worker of an earlier build
+/// that holds its liveness lock refuses the install. A pre-line worker that
+/// takes its lock after this read, before migration 1012 commits, is not
+/// seen: the one-time stop of every older worker stays the documented rule.
+/// Reads only.
 ///
 /// Errors: `PreLineWorkersLive`; `Statement`; `RowDecode`.
 async fn check_no_pre_line_workers(
     connection: &mut PooledConnection,
-    verdict: InstallLineVerdict,
     reading: LineReading,
     log: StatementLog,
     deadline: WorkDeadline,
 ) -> Result<(), SchemaInstallError> {
-    match (verdict, reading) {
-        (
-            InstallLineVerdict::Continue(_),
-            LineReading::NoSchema | LineReading::SchemaBeforeLine | LineReading::NotSettled,
-        ) => {}
-        (InstallLineVerdict::Continue(_), LineReading::Stored { .. })
-        | (InstallLineVerdict::Refuse(_) | InstallLineVerdict::Changed, _) => return Ok(()),
-    }
     let live = read_lineless_workers_on(connection, log, deadline, reading)
         .await
         .map_err(|failure| match failure {
@@ -3751,16 +4126,20 @@ async fn read_state(
 /// 1. one read of the stored release line ([`read_line_on`]);
 /// 2. when it is this build's line ([`RELEASE_LINE`]) and does not migrate
 ///    ([`later_migrations_admission`]), one read of the bookkeeping rows at
-///    or below the newest version of `chain` ([`READ_BOOKKEEPING_UP_TO`]);
-/// 3. when they are exactly `chain`, each recorded as succeeded with this
-///    build's checksum, one read of the history readers.
+///    or below the newest version of `chain` and of the failed rows above it
+///    ([`READ_CHAIN_ROWS_AND_LATER_FAILURES`]);
+/// 3. when the rows at or below it are exactly `chain`, each recorded as
+///    succeeded with this build's checksum, and no row above it is recorded
+///    as failed, one read of the history readers.
 ///
 /// Then the database is [`DatabaseState::Current`] with
 /// [`LaterMigrations::OfOwnLine`]: migrations of a later build of this
-/// build's line, which the install leaves as they are. Every other case is
-/// [`SchemaRefusal::SchemaNewer`], as for a database of another line. The
-/// rows above the chain are not read, so their count is not bounded by
-/// [`CATALOG_ROW_LIMIT`]. Changes nothing.
+/// build's line, which the install leaves as they are. A failed row above
+/// the chain is [`SchemaRefusal::MigrationIncomplete`] with the oldest
+/// failed version, as a build whose chain holds it answers. Every other
+/// case is [`SchemaRefusal::SchemaNewer`], as for a database of another
+/// line. The rows above the chain that succeeded are not read, so their
+/// count is not bounded by [`CATALOG_ROW_LIMIT`]. Changes nothing.
 ///
 /// Errors: `Statement` (every failure of the line read other than a
 /// missing function or table, and every failure of the other reads);
@@ -3782,19 +4161,24 @@ async fn state_above_chain(
         LaterMigrationsAdmission::OwnLine => {}
         LaterMigrationsAdmission::NotAdmitted => return Ok(newer),
     }
-    let own_rows = read_bookkeeping_up_to(connection, log, own, deadline).await?;
-    match holds_exactly_the_chain(&own_rows, chain) {
-        true => {}
-        false => return Ok(newer),
+    let rows = read_chain_rows_and_later_failures(connection, log, own, deadline).await?;
+    match chain_beside_later_rows(&rows, chain) {
+        ChainBesideLaterRows::ChainWithNoFailedLater => {}
+        ChainBesideLaterRows::NotTheChain => return Ok(newer),
+        ChainBesideLaterRows::LaterMigrationFailed { version } => {
+            return Ok(DatabaseState::Unsupported(
+                SchemaRefusal::MigrationIncomplete { version },
+            ));
+        }
     }
     tracing::info!(
         release_line = %RELEASE_LINE,
         own_version = own,
         stored_version = stored,
         "the database holds this build's migration chain (up to version {own}) and later \
-         migrations up to version {stored}, at release line {RELEASE_LINE}: they belong to a \
-         later build of this release line, and this build runs beside them without applying or \
-         checking them",
+         migrations up to version {stored}, none recorded as failed, at release line \
+         {RELEASE_LINE}: they belong to a later build of this release line, and this build runs \
+         beside them without applying or changing them",
     );
     Ok(DatabaseState::Current {
         family,
@@ -3803,11 +4187,13 @@ async fn state_above_chain(
     })
 }
 
-/// Reads the bookkeeping rows at or below version `up_to`, in ascending
-/// version order, at most [`CATALOG_ROW_LIMIT`] of them
-/// ([`READ_BOOKKEEPING_UP_TO`]). A chain is shorter than the limit, so a
-/// read of the limit is never taken for a chain. Changes nothing.
-async fn read_bookkeeping_up_to(
+/// Reads the bookkeeping rows at or below version `up_to` and the rows
+/// above it that are recorded as failed, in ascending version order, at
+/// most [`CATALOG_ROW_LIMIT`] of them
+/// ([`READ_CHAIN_ROWS_AND_LATER_FAILURES`]). A chain is shorter than the
+/// limit, so a read of the limit always holds the rows of a chain. Changes
+/// nothing.
+async fn read_chain_rows_and_later_failures(
     connection: &mut PooledConnection,
     log: StatementLog,
     up_to: i64,
@@ -3817,7 +4203,7 @@ async fn read_bookkeeping_up_to(
     let rows = query_on(
         connection,
         log,
-        &READ_BOOKKEEPING_UP_TO
+        &READ_CHAIN_ROWS_AND_LATER_FAILURES
             .bind()
             .value(&up_to)
             .value(&limit)
@@ -3825,7 +4211,7 @@ async fn read_bookkeeping_up_to(
         deadline,
     )
     .await?;
-    Ok(applied_migrations_up_to(&rows)?)
+    Ok(applied_migrations_of_chain_read(&rows)?)
 }
 
 /// Reads whether every history reader exists ([`READ_READERS_PUBLISHED`]).
@@ -3900,27 +4286,34 @@ fn applied_migration(
 }
 
 /// Applies the migrations of `chain` from index `first` on, in order
-/// (Python 0.7.0 `_run_schema_upgrade`). For each migration:
-/// 1. for an `Exclusive` migration after migration 1012, the check of the
-///    stored release line ([`admit_exclusive`]);
-/// 2. its exact indexes, outside a transaction ([`install_exact_indexes`]);
-/// 3. its transaction with its lock wait and its bookkeeping row, for the
-///    first migration of `chain` that admits `own` this client's family row
-///    ([`apply_migration`], [`family_row_at`]), and for the last migration of
-///    `chain` the release line row of `settle`: the first row, settled at
-///    [`RELEASE_LINE`], or the settle of the advance ([`line_settle_at`]);
-/// 4. after that commit, the retired indexes of every migration of `chain`
-///    up to it, outside a transaction ([`remove_retired_indexes`]). A
-///    removal that a failure stopped runs again with the next migration that
-///    an install applies.
+/// (Python 0.7.0 `_run_schema_upgrade`), in the transactions of
+/// [`chain_transactions`]: on an empty database (`first` is 0) one
+/// transaction runs migrations 1000 through 1012, and each later migration
+/// runs in a transaction of its own. For each transaction:
+/// 1. for each of its migrations, in order: for an `Exclusive` migration
+///    after migration 1012, the check of the stored release line
+///    ([`admit_exclusive`]); its exact indexes, outside a transaction
+///    ([`install_exact_indexes`]; a transaction of more than one migration
+///    holds none);
+/// 2. the transaction, with the lock wait and the bookkeeping row of each
+///    of its migrations, for the first migration of `chain` that admits
+///    `own` this client's family row ([`apply_transaction`],
+///    [`family_row_at`]), and for the last migration of `chain` the release
+///    line row of `settle`: the first row, settled at [`RELEASE_LINE`], or
+///    the settle of the advance ([`line_settle_at`]);
+/// 3. after that commit, the retired indexes of every migration of `chain`
+///    up to its last migration, outside a transaction
+///    ([`remove_retired_indexes`]). A removal that a failure stopped runs
+///    again with the next migration that an install applies.
 ///
-/// Errors: the first error of a step; the migrations before it stay
-/// committed. A failure in step 2 or 3 leaves the bookkeeping row of the
-/// migration unwritten, so the next install applies it again: an exact
-/// index that matches is kept, and the build and claim indexes that the
-/// failure left are dropped. A failure before the transaction of the
-/// migration that admits `own` commits writes no family row. A transaction
-/// that met its lock wait is [`RunFailure::LockWaitMet`].
+/// Errors: the first error of a step; the transactions before it stay
+/// committed. A failure in step 1 or 2 leaves the bookkeeping rows of the
+/// migrations of the transaction unwritten, so the next install applies
+/// them again: on an empty database the next install starts from migration
+/// 1000. An exact index that matches is kept, and the build and claim
+/// indexes that the failure left are dropped. A failure before the
+/// transaction of the migration that admits `own` commits writes no family
+/// row. A transaction that met its lock wait is [`RunFailure::LockWaitMet`].
 ///
 /// # Panics
 ///
@@ -3934,25 +4327,46 @@ async fn apply_chain(
     settle: ChainSettle,
     log: StatementLog,
 ) -> Result<(), RunFailure> {
-    for (position, migration) in chain.iter().enumerate().skip(first) {
-        tracing::info!(
-            version = migration.version,
-            description = migration.description,
-            "installing schema migration",
-        );
-        admit_exclusive(connection, lock, chain, position, RELEASE_LINE, log).await?;
-        install_exact_indexes(connection, lock, migration, log).await?;
-        let plan = TransactionPlan {
-            rows: TransactionRows {
-                family: family_row_at(chain, position, own),
-                line: line_settle_at(chain, position, settle),
-            },
-            liveness: liveness_shape_at(chain, position),
-        };
-        apply_migration(connection, lock, migration, plan, log).await?;
-        remove_retired_indexes(connection, lock, &chain[..=position], log).await?;
+    for positions in chain_transactions(chain, first) {
+        for position in positions.clone() {
+            let migration = &chain[position];
+            tracing::info!(
+                version = migration.version,
+                description = migration.description,
+                "installing schema migration",
+            );
+            admit_exclusive(connection, lock, chain, position, RELEASE_LINE, log).await?;
+            install_exact_indexes(connection, lock, migration, log).await?;
+        }
+        let applied = ChainApply { chain, own, settle };
+        apply_transaction(connection, lock, applied, positions.clone(), log).await?;
+        remove_retired_indexes(connection, lock, &chain[..positions.end], log).await?;
     }
     Ok(())
+}
+
+/// What an apply of the chain writes besides the text of each migration:
+/// the chain, the family of the installing client, and the settle of the
+/// release line in the transaction of the last migration of `chain`.
+#[derive(Clone, Copy)]
+struct ChainApply<'a> {
+    chain: &'a [EmbeddedMigration],
+    own: ClientFamily,
+    settle: ChainSettle,
+}
+
+impl ChainApply<'_> {
+    /// What the transaction reads and writes besides the text of the
+    /// migration at `position` of the chain. Pure.
+    fn plan_at(&self, position: usize) -> TransactionPlan {
+        TransactionPlan {
+            rows: TransactionRows {
+                family: family_row_at(self.chain, position, self.own),
+                line: line_settle_at(self.chain, position, self.settle),
+            },
+            liveness: liveness_shape_at(self.chain, position),
+        }
+    }
 }
 
 /// Checks that the migration at `position` of `chain` may run: an `Online`
@@ -4018,63 +4432,114 @@ struct TransactionPlan {
     liveness: LivenessShape,
 }
 
-/// Runs one migration in one READ COMMITTED transaction (Python
-/// `install_baseline`): its lock wait ([`set_lock_wait`]), its text, then
-/// for migration 1000 the publication of the history readers, then its
-/// bookkeeping row, then, for `FamilyRow::Written`, the family row when the
-/// table has none, then, for `LineSettle::FirstLine`, the first release line
-/// row, for `LineSettle::Advance` the settle of the advance. READ COMMITTED
-/// is named, not taken from the server default, because
-/// the publication refuses any other isolation. On a failure nothing of the
-/// migration stays; the failure is returned, as
+/// Runs the migrations at `positions` of the chain of `applied` in one READ
+/// COMMITTED transaction (Python `install_baseline`), each in order
+/// ([`migration_in_transaction`]), and one `COMMIT`. READ COMMITTED is
+/// named, not taken from the server default, because the publication of the
+/// history readers refuses any other isolation. On a failure nothing of the
+/// transaction stays; the failure is returned with the version of the
+/// migration whose statement failed (the first migration of `positions` for
+/// the `BEGIN`, the last for the `COMMIT`), as
 /// [`RunFailure::LockWaitMet`] when a statement after the lock wait met it.
-async fn apply_migration(
+///
+/// # Panics
+///
+/// When `positions` is empty: [`chain_transactions`] makes no empty range.
+async fn apply_transaction(
     connection: &mut PooledConnection,
     lock: &InstallLockHeld,
-    migration: &EmbeddedMigration,
-    plan: TransactionPlan,
+    applied: ChainApply<'_>,
+    positions: Range<usize>,
     log: StatementLog,
 ) -> Result<(), RunFailure> {
-    let deadline = lock.step_deadline();
+    let migrations = &applied.chain[positions.clone()];
+    let (Some(opening), Some(closing)) = (migrations.first(), migrations.last()) else {
+        panic!("a migration transaction runs at least one migration: positions {positions:?}");
+    };
     let mut transaction = match connection
-        .begin(IsolationLevel::ReadCommitted, deadline)
+        .begin(IsolationLevel::ReadCommitted, lock.step_deadline())
         .await
     {
         Ok(transaction) => transaction,
-        Err(failure) => return Err(in_migration(failure.into(), migration.version)),
+        Err(failure) => return Err(in_migration(failure.into(), opening.version)),
     };
-    let ran = match set_lock_wait(
-        &mut transaction,
-        lock,
-        migration,
-        plan.liveness,
-        log,
-        deadline,
-    )
-    .await
-    {
-        Ok(lock_wait) => migration_statements(&mut transaction, lock, migration, plan.rows, log)
-            .await
-            .map_err(|error| lock_wait_met(error, migration, lock_wait)),
-        Err(error) => Err(RunFailure::Install(error)),
-    };
-    let ended = match ran {
-        // The bookkeeping after the migration text and the COMMIT share one
-        // deadline.
+    let ran = transaction_statements(&mut transaction, lock, applied, positions, log).await;
+    match ran {
+        // The bookkeeping after the text of the last migration and the
+        // COMMIT share one deadline.
         Ok(bookkeeping) => transaction
             .commit(bookkeeping)
             .await
-            .map_err(RunFailure::from),
+            .map_err(|failure| in_migration(failure.into(), closing.version)),
         Err(failure) => {
             // The failure is the answer. A failed ROLLBACK discards the
             // connection, and the server rolls the transaction back when the
-            // socket closes. The failure may come from the migration text,
+            // socket closes. The failure may come from a migration text,
             // which ran with no deadline: the rollback is a new step.
             let _rolled_back: RollbackOutcome = transaction.rollback(lock.step_deadline()).await;
             Err(failure)
         }
+    }
+}
+
+/// The migrations at `positions` (not empty) in `transaction`, in order
+/// ([`migration_in_transaction`]). Returns the deadline of the bookkeeping
+/// of the last one, which the `COMMIT` shares.
+///
+/// Errors: the failure of the first migration that fails; the caller rolls
+/// the transaction back.
+async fn transaction_statements(
+    transaction: &mut Transaction<'_>,
+    lock: &InstallLockHeld,
+    applied: ChainApply<'_>,
+    positions: Range<usize>,
+    log: StatementLog,
+) -> Result<WorkDeadline, RunFailure> {
+    let mut bookkeeping =
+        migration_in_transaction(transaction, lock, applied, positions.start, log).await?;
+    for position in positions.start + 1..positions.end {
+        bookkeeping = migration_in_transaction(transaction, lock, applied, position, log).await?;
+    }
+    Ok(bookkeeping)
+}
+
+/// Runs the migration at `position` of the chain of `applied` in
+/// `transaction`: its lock wait within a step deadline of its own
+/// ([`set_lock_wait`]), its text, then for migration 1000 the publication of
+/// the history readers, then its bookkeeping row, then, for
+/// `FamilyRow::Written`, the family row when the table has none, then, for
+/// `LineSettle::FirstLine`, the first release line row, for
+/// `LineSettle::Advance` the settle of the advance
+/// ([`migration_statements`]). Returns the deadline of its bookkeeping.
+///
+/// Errors: the failure of a statement, with the version of this migration
+/// ([`in_migration`]), as [`RunFailure::LockWaitMet`] when a statement
+/// after the lock wait met it ([`lock_wait_met`]).
+async fn migration_in_transaction(
+    transaction: &mut Transaction<'_>,
+    lock: &InstallLockHeld,
+    applied: ChainApply<'_>,
+    position: usize,
+    log: StatementLog,
+) -> Result<WorkDeadline, RunFailure> {
+    let migration = &applied.chain[position];
+    let plan = applied.plan_at(position);
+    let lock_wait = set_lock_wait(
+        transaction,
+        lock,
+        migration,
+        plan.liveness,
+        log,
+        lock.step_deadline(),
+    )
+    .await;
+    let ran = match lock_wait {
+        Ok(lock_wait) => migration_statements(transaction, lock, migration, plan.rows, log)
+            .await
+            .map_err(|error| lock_wait_met(error, migration, lock_wait)),
+        Err(error) => Err(RunFailure::Install(error)),
     };
-    ended.map_err(|failure| in_migration(failure, migration.version))
+    ran.map_err(|failure| in_migration(failure, migration.version))
 }
 
 /// The failure of the transaction of migration `version`: a statement
@@ -4453,7 +4918,7 @@ async fn complete_install(
             );
         }
         Err(failure) => {
-            // The failure is the answer, as in `apply_migration`.
+            // The failure is the answer, as in `apply_transaction`.
             let _rolled_back: RollbackOutcome = transaction.rollback(deadline).await;
             return Err(failure);
         }

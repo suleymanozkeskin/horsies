@@ -1,4 +1,4 @@
-use super::test_rows::{delete_state, record_run, seed_state, state_row};
+use super::test_rows::{delete_state, record_run, seed_refusals, seed_state, state_row};
 use super::*;
 use crate::broker::PostgresBroker;
 use crate::core::EnqueueRetention;
@@ -450,4 +450,99 @@ fn a_release_line_refusal_of_a_fire_is_its_own_variant() {
         ),
         ScheduleFireError::ReleaseLineNotYetAdvanced { own_line, .. } if own_line == RELEASE_LINE
     ));
+}
+
+/// The record of a refused fire on a row that is due at the slot: the first
+/// refusal is the count 1, and the row keeps its `next_run_at`.
+#[tokio::test]
+async fn the_first_refused_fire_of_a_slot_is_counted_as_one() {
+    let pool = crate::test_support::migrated_pool().await;
+    let core = crate::broker::pools::core_pool_for_test_url(pool.url());
+    let name = format!("qw_refused_first_{}", uuid::Uuid::new_v4().simple());
+    let slot = database_time(&pool).await - chrono::Duration::seconds(1);
+    seed_state(&pool, &name, slot).await;
+
+    let record = record_refused_fire(&core, StatementLog::Off, &name, slot)
+        .await
+        .expect("record the refused fire");
+
+    assert_eq!(record, RefusedFireRecord::Counted { refused_fires: 1 });
+    let row = state_row(&pool, &name).await.unwrap();
+    assert_eq!(
+        (row.next_run_at, row.refused_slot_at, row.refused_fires),
+        (slot, Some(slot), Some(1))
+    );
+    assert_eq!((row.run_count, row.last_task_id), (0, None));
+    delete_state(&pool, &name).await;
+    core.close();
+}
+
+/// A second refused fire of the same slot is the count 2.
+#[tokio::test]
+async fn the_second_refused_fire_of_the_same_slot_is_counted_as_two() {
+    let pool = crate::test_support::migrated_pool().await;
+    let core = crate::broker::pools::core_pool_for_test_url(pool.url());
+    let name = format!("qw_refused_second_{}", uuid::Uuid::new_v4().simple());
+    let slot = database_time(&pool).await - chrono::Duration::seconds(1);
+    seed_state(&pool, &name, slot).await;
+
+    let first = record_refused_fire(&core, StatementLog::Off, &name, slot)
+        .await
+        .expect("record the first refused fire");
+    let second = record_refused_fire(&core, StatementLog::Off, &name, slot)
+        .await
+        .expect("record the second refused fire");
+
+    assert_eq!(first, RefusedFireRecord::Counted { refused_fires: 1 });
+    assert_eq!(second, RefusedFireRecord::Counted { refused_fires: 2 });
+    let row = state_row(&pool, &name).await.unwrap();
+    assert_eq!(
+        (row.next_run_at, row.refused_slot_at, row.refused_fires),
+        (slot, Some(slot), Some(2))
+    );
+    delete_state(&pool, &name).await;
+    core.close();
+}
+
+/// A row that is due at another slot than the refused one is not written:
+/// another scheduler moved it.
+#[tokio::test]
+async fn a_refused_fire_of_a_slot_that_the_row_left_writes_nothing() {
+    let pool = crate::test_support::migrated_pool().await;
+    let core = crate::broker::pools::core_pool_for_test_url(pool.url());
+    let name = format!("qw_refused_moved_{}", uuid::Uuid::new_v4().simple());
+    let refused_slot = database_time(&pool).await - chrono::Duration::seconds(2);
+    let row_slot = refused_slot + chrono::Duration::seconds(60);
+    seed_state(&pool, &name, row_slot).await;
+    seed_refusals(&pool, &name, refused_slot, 2).await;
+
+    let record = record_refused_fire(&core, StatementLog::Off, &name, refused_slot)
+        .await
+        .expect("record the refused fire");
+
+    assert_eq!(record, RefusedFireRecord::SlotMoved);
+    let row = state_row(&pool, &name).await.unwrap();
+    assert_eq!(
+        (row.next_run_at, row.refused_slot_at, row.refused_fires),
+        (row_slot, Some(refused_slot), Some(2))
+    );
+    delete_state(&pool, &name).await;
+    core.close();
+}
+
+/// A schedule with no state row answers `SlotMoved`.
+#[tokio::test]
+async fn a_refused_fire_of_a_schedule_with_no_row_writes_nothing() {
+    let pool = crate::test_support::migrated_pool().await;
+    let core = crate::broker::pools::core_pool_for_test_url(pool.url());
+    let name = format!("qw_refused_no_row_{}", uuid::Uuid::new_v4().simple());
+    let slot = database_time(&pool).await - chrono::Duration::seconds(1);
+
+    let record = record_refused_fire(&core, StatementLog::Off, &name, slot)
+        .await
+        .expect("record the refused fire");
+
+    assert_eq!(record, RefusedFireRecord::SlotMoved);
+    assert!(state_row(&pool, &name).await.is_none());
+    core.close();
 }

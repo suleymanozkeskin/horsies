@@ -9,8 +9,8 @@ use tokio::sync::{Mutex, RwLock};
 
 use crate::broker::core_rows::{column, one_row};
 use crate::broker::migrations::{
-    later_migrations_admission, rows_hold_the_embedded_chain, LaterMigrationsAdmission,
-    CATALOG_ROW_LIMIT, READ_BOOKKEEPING_UP_TO,
+    later_migrations_admission, rows_beside_the_embedded_chain, ChainBesideLaterRows,
+    LaterMigrationsAdmission, CATALOG_ROW_LIMIT, READ_CHAIN_ROWS_AND_LATER_FAILURES,
 };
 use crate::broker::release_line::RELEASE_LINE;
 use crate::broker::{expected_schema_version, BrokerError, PostgresBroker, MIGRATIONS_TABLE};
@@ -56,8 +56,9 @@ pub enum SchemaState {
     /// The database holds the schema of this build: the stored version is
     /// the version this build expects, or the database holds this build's
     /// chain followed by later migrations of this build's release line (the
-    /// stored line is this build's line and does not migrate). The status
-    /// reports the stored version.
+    /// stored line is this build's line and does not migrate, and no later
+    /// migration is recorded as failed). The status reports the stored
+    /// version.
     Match,
     /// The stored version differs from the version this build expects, and
     /// the database is not this build's chain with later migrations of its
@@ -248,11 +249,12 @@ impl BrokerSchemaReader {
     /// `expected_version`, before `deadline`: the decision of the schema
     /// install ([`crate::broker::migrations`]). One read of the stored
     /// release line; when it is this build's line and does not migrate, one
-    /// read of the bookkeeping rows at or below `expected_version`. When
-    /// they are exactly this build's chain, the later versions are
-    /// migrations of a later build of this build's line: [`SchemaState::Match`],
-    /// with the line verdict of the same read. Every other case is
-    /// [`SchemaState::Mismatch`], with the line unread.
+    /// read of the bookkeeping rows at or below `expected_version` and of
+    /// the failed rows above it. When the rows at or below it are exactly
+    /// this build's chain and no row above it is recorded as failed, the
+    /// later versions are migrations of a later build of this build's line:
+    /// [`SchemaState::Match`], with the line verdict of the same read. Every
+    /// other case is [`SchemaState::Mismatch`], with the line unread.
     ///
     /// Errors: the broker errors of a failed read. A failed line read is an
     /// error here, not an unread line: the schema verdict needs it.
@@ -280,7 +282,7 @@ impl BrokerSchemaReader {
         let rows = self
             .broker
             .query_main_within(
-                &READ_BOOKKEEPING_UP_TO
+                &READ_CHAIN_ROWS_AND_LATER_FAILURES
                     .bind()
                     .value(&expected_version)
                     .value(&limit)
@@ -288,12 +290,13 @@ impl BrokerSchemaReader {
                 deadline,
             )
             .await?;
-        match rows_hold_the_embedded_chain(&rows)? {
-            true => Ok(ProbeReading {
+        match rows_beside_the_embedded_chain(&rows)? {
+            ChainBesideLaterRows::ChainWithNoFailedLater => Ok(ProbeReading {
                 status: status(SchemaState::Match),
                 line: web_line_verdict(reading, RELEASE_LINE),
             }),
-            false => Ok(mismatch),
+            ChainBesideLaterRows::NotTheChain
+            | ChainBesideLaterRows::LaterMigrationFailed { .. } => Ok(mismatch),
         }
     }
 }

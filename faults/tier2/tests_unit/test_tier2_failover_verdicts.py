@@ -912,6 +912,11 @@ def test_decide_l24_deadline_below_rtt_verdict_all_paths() -> None:
 
     # Pre-failover and failover-mechanics INCONCLUSIVE gates (even paired with ack_before_kill=True).
     for overrides, expected_reason in (
+        ({'post_fault_error': 'RuntimeError: broken pipe'}, Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value),
+        (
+            {'post_fault_error': 'RuntimeError: early failure', 'primary_killed_fenced': False},
+            Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value,
+        ),
         ({'pre_sync_primary_ready': False}, Tier2VerdictReason.SYNC_PRECONDITION_NOT_MET.value),
         ({'repl_latency_toxic_verified': False}, Tier2VerdictReason.SYNC_BURST_NOT_PROVEN.value),
         ({'repl_latency_ms': 1_000}, Tier2VerdictReason.SYNC_BURST_NOT_PROVEN.value),
@@ -919,7 +924,6 @@ def test_decide_l24_deadline_below_rtt_verdict_all_paths() -> None:
         ({'primary_killed_fenced': False}, Tier2VerdictReason.PRIMARY_FENCE_BROKEN.value),
         ({'primary_remained_fenced': False}, Tier2VerdictReason.PRIMARY_FENCE_BROKEN.value),
         ({'standby_promoted_new_timeline': False}, Tier2VerdictReason.STANDBY_PROMOTION_NOT_PROVEN.value),
-        ({'post_fault_error': 'RuntimeError: broken pipe'}, Tier2VerdictReason.POST_FAULT_HARNESS_ERROR.value),
     ):
         res = decide_l24_deadline_below_rtt_verdict(replace(clean, ack_before_kill=True, **overrides))
         assert res.verdict is Verdict.INCONCLUSIVE, overrides
@@ -1270,7 +1274,7 @@ def test_tier2_compose_workflow_manifest_and_readme_contracts() -> None:
     assert 'synchronous_commit=on' in compose_text
     assert compose_text.count('- track_functions=pl') == 2
     assert 'ghcr.io/shopify/toxiproxy:2.12.0@sha256:' in compose_text
-    assert 'pgbouncer:' not in compose_text
+    assert 'docker.io/edoburu/pgbouncer:v1.24.1-p1@sha256:' in compose_text
     assert 'pg_isready -h 127.0.0.1 -p 5432' in compose_text
 
     primary_init_text = (REPO_ROOT / 'faults' / 'tier2' / 'postgres' / 'primary-init.sh').read_text(
@@ -1307,7 +1311,11 @@ def test_tier2_compose_workflow_manifest_and_readme_contracts() -> None:
                 gv_mod.FaultProfileChoice.BOTH,
             )
             assert isinstance(planned, gv_mod.Ok), planned
-            entries = planned.value.entries
+            entries = [
+                e
+                for e in planned.value.entries
+                if e.targets == ('faults/tier2/tests/test_l24_l25_sync_failover.py',)
+            ]
             assert len(entries) == 2
             assert {e.profile for e in entries} == {
                 gv_mod.FaultProfile.FAST,
@@ -1315,7 +1323,6 @@ def test_tier2_compose_workflow_manifest_and_readme_contracts() -> None:
             }
             for entry in entries:
                 assert entry.tier is gv_mod.FaultTier.TIER2
-                assert entry.targets == ('faults/tier2/tests/test_l24_l25_sync_failover.py',)
                 assert set(entry.rows) == {
                     'L24-no-loss',
                     'L24-deadline-below-rtt',
@@ -1324,7 +1331,13 @@ def test_tier2_compose_workflow_manifest_and_readme_contracts() -> None:
                     'L25-no-loss',
                     'L25-past-bound',
                 }
-                assert set(entry.default_bounds_rows) == {'L24-owner-gone', 'L24-regain'}
+                profile_limit = gv_mod.DefaultBoundsOnly(
+                    frozenset({Tier2VerdictReason.PROFILE_CANNOT_SEPARATE_TOLERANCE_FROM_OVERHEAD.value}),
+                )
+                assert entry.row_judges == {
+                    'L24-regain': gv_mod.RowJudgePolicy(profile_limit, gv_mod.AmberRefused()),
+                    'L24-owner-gone': gv_mod.RowJudgePolicy(profile_limit, gv_mod.AmberRefused()),
+                }
         finally:
             sys.modules.pop(mod_name, None)
 
@@ -1368,3 +1381,16 @@ def test_tier2_compose_workflow_manifest_and_readme_contracts() -> None:
     assert 'read_sync_replication_snapshot' not in readme_text
     assert 'replacement worker resumes cleanly' not in readme_text
     assert 'fresh `reaper`' not in readme_text
+
+
+def test_l24_default_bounds_rows_declare_the_profile_limit_reason_of_their_verdicts() -> None:
+    import tomllib
+
+    document = tomllib.loads((REPO_ROOT / 'faults' / 'manifest.toml').read_text(encoding='utf-8'))
+    declared = {
+        entry['id']: entry.get('fast_inconclusive_reasons')
+        for entry in document['entry']
+        if entry['id'] in ('L24-regain', 'L24-owner-gone')
+    }
+    profile_limit = Tier2VerdictReason.PROFILE_CANNOT_SEPARATE_TOLERANCE_FROM_OVERHEAD.value
+    assert declared == {'L24-regain': [profile_limit], 'L24-owner-gone': [profile_limit]}

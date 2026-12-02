@@ -471,6 +471,8 @@ impl Spawner {
     /// Panics: when the load-time constructor of the core did not run, a
     /// defect of the build.
     pub fn start() -> Result<Self, SpawnerStartError> {
+        #[cfg(target_os = "linux")]
+        oom_score::warn_when_worker_score_weakens_children();
         let outputs = ChildOutputs::hold().map_err(SpawnerStartError::StandardOutputs)?;
         outputs.log_lost_streams();
         let waker = Waker::new().map_err(SpawnerStartError::Waker)?;

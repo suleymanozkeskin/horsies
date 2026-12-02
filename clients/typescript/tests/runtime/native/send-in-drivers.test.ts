@@ -460,3 +460,152 @@ describe("app.sendIn on a database that is not the app's horsies database", () =
     });
   }
 });
+
+/** The stored installation id of the database that `client` is connected to, as text. */
+async function storedInstallation(client: PgTestClient): Promise<string> {
+  const result = await client.query({ text: "SELECT installation_id::text FROM horsies_installation", rowMode: "array" });
+  const id = result.rows[0]?.[0];
+
+  assert.ok(id !== undefined && id !== null, "the database holds an installation id");
+
+  return id;
+}
+
+/**
+ * Reset the installation id of the database at `url` from another connection, and commit at once (the autocommit of
+ * the connection). Gives the new id.
+ */
+async function resetInstallation(url: string): Promise<string> {
+  const client = new (await pg()).Client({ connectionString: url });
+
+  await client.connect();
+
+  try {
+    const current = await storedInstallation(client);
+
+    const reset = await client.query({
+      text: `SELECT outcome, installation_id::text FROM horsies_reset_installation('${current}'::uuid)`,
+      rowMode: "array",
+    });
+
+    assert.equal(reset.rows[0]?.[0], "RESET");
+
+    const fresh = reset.rows[0]?.[1];
+
+    assert.ok(fresh !== undefined && fresh !== null, "the reset gives the new id");
+
+    return fresh;
+  } finally {
+    await client.end();
+  }
+}
+
+/** The count of the task rows of the probe task in the database at `url`, as text. */
+async function taskRowsOn(url: string): Promise<string | null | undefined> {
+  const client = new (await pg()).Client({ connectionString: url });
+
+  await client.connect();
+
+  try {
+    const result = await client.query({
+      text: `SELECT count(*)::text FROM horsies_tasks WHERE task_name = '${receipt.name}'`,
+      rowMode: "array",
+    });
+
+    return result.rows[0]?.[0];
+  } finally {
+    await client.end();
+  }
+}
+
+/** A transaction that runs `beforeSecondQuery` when its second statement starts, then delegates every statement to `inner`. */
+function withActionBeforeSecondQuery(inner: CallerTransaction, beforeSecondQuery: () => Promise<void>): CallerTransaction {
+  let statements = 0;
+
+  return {
+    queryOne: async (statement) => {
+      statements += 1;
+
+      if (statements === 2) {
+        await beforeSecondQuery();
+      }
+
+      return inner.queryOne(statement);
+    },
+  };
+}
+
+describe("app.sendIn after an installation reset", () => {
+  let fresh: FreshDatabase;
+  let app: Horsies;
+
+  before(async () => {
+    fresh = await createFreshDatabase();
+    app = sendInApp(fresh.url);
+    // The first send installs the horsies schema in the database `fresh`.
+    assert.ok((await app.send(receipt, { orderId: 0 })).ok);
+  });
+
+  after(async () => {
+    await closeApp(app);
+    await fresh.drop();
+  });
+
+  for (const driver of DRIVERS) {
+    test(`${driver.name}: a reset between two sends in one transaction: the second send is queued`, async () => {
+      const rowsBefore = Number(await taskRowsOn(fresh.url));
+
+      const sent = await driver.run(fresh.url, "commit", async (transaction) => {
+        const first = await app.sendIn({ transaction, database: "core" }, receipt, { orderId: 30 });
+
+        await resetInstallation(fresh.url);
+
+        const second = await app.sendIn({ transaction, database: "core" }, receipt, { orderId: 31 });
+
+        return { first, second };
+      });
+
+      const firstId = queued(sent.first);
+      const secondId = queued(sent.second);
+
+      for (const commandId of [firstId, secondId]) {
+        const answer = await app.commandResult(commandId);
+
+        assert.ok(answer.ok && answer.value.kind === "commandApplied", JSON.stringify(answer));
+      }
+
+      assert.equal(Number(await taskRowsOn(fresh.url)), rowsBefore + 2);
+    });
+
+    test(`${driver.name}: a second reset in the same call is TRANSACTION_ON_OTHER_DATABASE, and nothing is written`, async () => {
+      // A committed send, so that the handle has read the installation id that the next reset replaces.
+      queued(await driver.run(fresh.url, "commit", async (transaction) =>
+        app.sendIn({ transaction, database: "core" }, receipt, { orderId: 32 }),
+      ));
+
+      await resetInstallation(fresh.url);
+
+      const rowsBefore = Number(await taskRowsOn(fresh.url));
+      let secondReset: string | undefined;
+
+      const outcome = await driver.run(fresh.url, "commit", async (transaction) =>
+        app.sendIn(
+          {
+            transaction: withActionBeforeSecondQuery(transaction, async () => {
+              secondReset = await resetInstallation(fresh.url);
+            }),
+            database: "core",
+          },
+          receipt,
+          { orderId: 33 },
+        ),
+      );
+
+      assert.ok(secondReset !== undefined, "the second statement ran");
+      assert.ok(!outcome.ok && outcome.error.kind === "transactionOnOtherDatabase", JSON.stringify(outcome));
+      assert.deepEqual(outcome.error.found, { kind: "recorded", installationId: secondReset });
+      assert.equal(outcome.error.transactionAfter, "USABLE_NOTHING_WRITTEN");
+      assert.equal(Number(await taskRowsOn(fresh.url)), rowsBefore);
+    });
+  }
+});

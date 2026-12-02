@@ -285,7 +285,10 @@ async fn hold_for<P: UpgradePort>(
         (Holder::Held, _)
         | (
             Holder::NotTaken,
-            LineReading::NoSchema | LineReading::SchemaBeforeLine | LineReading::NotSettled,
+            LineReading::NoSchema
+            | LineReading::SchemaBeforeLine
+            | LineReading::FirstUpgradeStopped { .. }
+            | LineReading::NotSettled,
         ) => Ok(holder),
         (Holder::NotTaken, LineReading::Stored { .. }) => {
             let nothing = AdvanceState::NothingWritten;
@@ -379,15 +382,30 @@ async fn first_line<P: UpgradePort>(
         } if line == own => Ok(UpgradeOutcome::FirstLineSettled { line }),
         LineReading::NoSchema
         | LineReading::SchemaBeforeLine
+        | LineReading::FirstUpgradeStopped { .. }
         | LineReading::NotSettled
         | LineReading::Stored { .. } => Err(UpgradeError::LineChanged),
     }
 }
 
+/// What the drain does before its next read.
+enum DrainNext {
+    /// A worker of an older line may hold its lock (the read waits for one,
+    /// or the step that writes `MIGRATING` found one live): the advance
+    /// wait applies.
+    WithinAdvanceWait,
+    /// The read found the drain ended, and the step that writes `MIGRATING`
+    /// met its lock wait on the line table: no worker of an older line
+    /// holds its lock, so the advance wait does not end the run;
+    /// [`MIGRATING_LOCK_WAIT_TRIES`] bounds the tries.
+    AfterLockWait,
+}
+
 /// Step 3 and step 4: the drain of the workers below `own`, then
 /// `MIGRATING` (at most [`MIGRATING_LOCK_WAIT_TRIES`] tries that meet the
 /// lock wait), then step 5. The advance wait is the largest bound of every
-/// waited worker seen, plus `slack`.
+/// waited worker seen, plus `slack`; it ends the run only while a worker of
+/// an older line may hold its lock ([`DrainNext`]).
 async fn drain_then_migrate<P: UpgradePort>(
     port: &mut P,
     from: ReleaseLine,
@@ -410,7 +428,7 @@ async fn drain_then_migrate<P: UpgradePort>(
         let read_ended = Instant::now();
         worker_bound = advance_wait_bound(worker_bound, &read.workers);
         log_waited(&read);
-        match ledger.judge(&read, read_started, read_ended) {
+        let next = match ledger.judge(&read, read_started, read_ended) {
             DrainVerdict::WorkersWithoutLine { workers } => {
                 return Err(UpgradeError::WorkersWithoutReleaseLine {
                     workers,
@@ -428,7 +446,7 @@ async fn drain_then_migrate<P: UpgradePort>(
                     BeginAnswer::Migrating => {
                         return migrate_in_run(port, from, own, cancel).await;
                     }
-                    BeginAnswer::WorkersLive => {}
+                    BeginAnswer::WorkersLive => DrainNext::WithinAdvanceWait,
                     BeginAnswer::LockWaitMet { lock_wait } => {
                         lock_waits_met = lock_waits_met.saturating_add(1);
                         if lock_waits_met >= MIGRATING_LOCK_WAIT_TRIES {
@@ -439,23 +457,20 @@ async fn drain_then_migrate<P: UpgradePort>(
                                 to: own,
                             });
                         }
+                        DrainNext::AfterLockWait
                     }
                     BeginAnswer::NotRequested | BeginAnswer::OtherTarget => {
                         return Err(UpgradeError::LineChanged);
                     }
                 }
             }
-            DrainVerdict::Waiting => {}
-        }
-        let waited = started.elapsed();
-        if waited.saturating_add(LIVENESS_PROBE_INTERVAL) > worker_bound.saturating_add(slack) {
-            return Err(UpgradeError::OlderLineWorkersLive {
-                workers: read.workers,
-                reach: read.reach,
-                waited,
-                from,
-                to: own,
-            });
+            DrainVerdict::Waiting => DrainNext::WithinAdvanceWait,
+        };
+        match next {
+            DrainNext::WithinAdvanceWait => {
+                within_advance_wait(read, started, worker_bound.saturating_add(slack), from, own)?;
+            }
+            DrainNext::AfterLockWait => {}
         }
         tokio::select! {
             () = cancel.cancelled() => {
@@ -463,6 +478,32 @@ async fn drain_then_migrate<P: UpgradePort>(
             }
             () = sleep(LIVENESS_PROBE_INTERVAL) => {}
         }
+    }
+}
+
+/// Whether the drain that started at `started` may read again within
+/// `advance_wait`: the next read starts one probe interval from now.
+///
+/// Errors: [`UpgradeError::OlderLineWorkersLive`] with the workers of
+/// `read`, the last read, when that next read would start past
+/// `advance_wait`.
+fn within_advance_wait(
+    read: WaitedRead,
+    started: Instant,
+    advance_wait: Duration,
+    from: ReleaseLine,
+    to: ReleaseLine,
+) -> Result<(), UpgradeError> {
+    let waited = started.elapsed();
+    match waited.saturating_add(LIVENESS_PROBE_INTERVAL) > advance_wait {
+        true => Err(UpgradeError::OlderLineWorkersLive {
+            workers: read.workers,
+            reach: read.reach,
+            waited,
+            from,
+            to,
+        }),
+        false => Ok(()),
     }
 }
 
@@ -561,6 +602,7 @@ async fn migrate<P: UpgradePort>(port: &mut P, own: ReleaseLine) -> Result<(), M
         (
             LineReading::NoSchema
             | LineReading::SchemaBeforeLine
+            | LineReading::FirstUpgradeStopped { .. }
             | LineReading::NotSettled
             | LineReading::Stored { .. },
             _,
@@ -642,6 +684,7 @@ pub(crate) async fn finish_advance<P: UpgradePort>(
         } if line == own => return Ok(FinishEnd::SettledBefore),
         LineReading::NoSchema
         | LineReading::SchemaBeforeLine
+        | LineReading::FirstUpgradeStopped { .. }
         | LineReading::NotSettled
         | LineReading::Stored { .. } => return Err(FinishError::LineChanged),
     }
@@ -716,6 +759,7 @@ pub(crate) async fn withdraw_advance<P: UpgradePort>(
         } => return Err(WithdrawError::MigrationStarted { from, to }),
         reading @ (LineReading::NoSchema
         | LineReading::SchemaBeforeLine
+        | LineReading::FirstUpgradeStopped { .. }
         | LineReading::NotSettled
         | LineReading::Stored { .. }) => {
             return Err(WithdrawError::NotRequested {
