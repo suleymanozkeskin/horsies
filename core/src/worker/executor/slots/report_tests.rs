@@ -1153,6 +1153,54 @@ async fn a_lost_child_stores_its_reason_on_the_attempt() {
     );
 }
 
+/// The end that a fail-closed worker (exit 79 or 1) gives a child that holds
+/// a task: the worker marks the child, kills it, and the slot reads the
+/// loss as `KILLED_BY_PARENT`
+/// (`runner_beats::fail_closed_tests::a_fail_closed_kill_reads_as_a_kill_by_the_worker`).
+/// While the database accepts the write of that slot, the worker ends
+/// attempt 1 of the task as `FAILED` with `WORKER_CRASHED`, and the attempt
+/// records the worker as its writer (`recorded_by` is `worker`), not stale
+/// recovery. This pins the write; it does not pin that the write lands
+/// before the process ends.
+#[tokio::test]
+async fn a_task_of_a_child_killed_at_fail_closed_is_recorded_as_crashed_by_the_worker() {
+    let killed_at_fail_closed = ChildLost {
+        cause: LossCause::KilledByParent,
+        exit: ChildExit::Reaped(ReapedExit::KilledBySignal(libc::SIGKILL)),
+        partial: PartialFrame::NoneAtHand,
+        ..child_died_with_exit_code_9()
+    };
+    let pool = migrated_pool().await;
+    let queue = test_queue();
+    let (task_id, generation) = seed_task(&pool, &queue, RUNNING_PLAIN).await;
+
+    let settled = writer(&pool)
+        .settle(
+            &claimed(task_id, &queue, generation, TaskKind::Plain),
+            AttemptEnd::of_lost_child(&killed_at_fail_closed),
+        )
+        .await;
+
+    let attempts = archived_attempts(&pool, task_id).await;
+    let recorder = archived_recorder(&pool, task_id).await;
+    remove_task(&pool, task_id).await;
+    assert!(matches!(settled, Settlement::Written(_)), "{settled:?}");
+    let [attempt] = attempts.as_slice() else {
+        panic!("one attempt, got {}", attempts.len());
+    };
+    assert_eq!(attempt.outcome(), "FAILED");
+    assert_eq!(attempt.error_code(), Some("WORKER_CRASHED"));
+    assert_eq!(
+        recorder,
+        (
+            generation,
+            RecordedBy::Worker {
+                placement: Placement::NotObserved,
+            },
+        )
+    );
+}
+
 /// Python `_kill_at_deadline` and `_finalize_child_loss`: the drain
 /// deadline kills the child with the worker's kill, so the loss is
 /// `KILLED_BY_PARENT` with the exit `signal 9 (SIGKILL)`; the running task
