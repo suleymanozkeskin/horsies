@@ -1050,3 +1050,106 @@ fn the_protocol_numbers_give_the_bounds_of_a_handler_child() {
     })
     .expect("the checks pass");
 }
+
+/// The characters of the result envelope of each frame of the memory test:
+/// one copy that the encoder keeps is 64 times `ENCODER_HELD_BOUND_BYTES`.
+#[cfg(not(target_env = "musl"))]
+const PAYLOAD_CHARS: usize = 4 * 1024 * 1024;
+
+/// The encodes of the memory test after its first, small encode.
+#[cfg(not(target_env = "musl"))]
+const PAYLOAD_ENCODES: usize = 8;
+
+/// The most heap bytes that the thread of the memory test may hold after
+/// its encodes, above the reading before them. An encode allocates the head
+/// of its frame (the header and the metadata) and frees it before it
+/// returns; one kept payload is `PAYLOAD_CHARS` bytes.
+#[cfg(not(target_env = "musl"))]
+const ENCODER_HELD_BOUND_BYTES: isize = 64 * 1024;
+
+/// The frame class and the encode call of the child, as the writer thread of
+/// a shared async child calls them: `result_frame` builds a result frame
+/// with an envelope of `chars` characters; `encode_and_drop` encodes one,
+/// checks that the encoder holds no reference to the bytes it returned, and
+/// drops both.
+#[cfg(not(target_env = "musl"))]
+const MEMORY_TEST_HELPERS: &CStr = c"import sys
+task_id = uuid.UUID('0190f2d8-7c1e-7a3b-9f00-000000000001')
+started_at = datetime.datetime(2026, 11, 17, 10, 0, 1, tzinfo=datetime.UTC)
+
+def result_frame(chars):
+    return core.SharedResultFrame(
+        dispatch=3,
+        task_id=task_id,
+        end=core.TaskResult(envelope='x' * chars),
+        started_at=started_at,
+        rss_mb=12.0,
+        child='SERVES_ON',
+    )
+
+def encode_and_drop(chars):
+    encoded = core.encode_child_frame(result_frame(chars))
+    assert isinstance(encoded, bytes), encoded
+    copy = memoryview(encoded).tobytes()
+    assert sys.getrefcount(encoded) == sys.getrefcount(copy), (
+        'the encoder holds a reference to the bytes that it returned'
+    )
+    return len(encoded)
+";
+
+/// The encode of a child frame keeps nothing of its payload once it
+/// returns. The heap count of the test thread (`test_allocator`) sees the
+/// Rust copy of the envelope that a frame class holds, and comes back within
+/// `ENCODER_HELD_BOUND_BYTES` after `PAYLOAD_ENCODES` encodes of a frame
+/// with a `PAYLOAD_CHARS` character envelope, each dropped after its encode.
+/// A buffer, a frame or a payload that the encode path kept after its
+/// return would stay in that count; bytes that it kept for Python would
+/// fail the reference count check of `encode_and_drop`.
+#[cfg(not(target_env = "musl"))]
+#[test]
+fn the_child_frame_encoder_keeps_no_payload_once_it_returns() {
+    use crate::test_allocator::held_bytes_of_this_thread;
+
+    let payload_bytes = isize::try_from(PAYLOAD_CHARS).expect("the payload size fits an isize");
+    Python::initialize();
+    Python::attach(|py| {
+        let globals = run_python(py, MEMORY_TEST_HELPERS, &[])?;
+        let result_frame = globals
+            .get_item("result_frame")?
+            .expect("the helpers define result_frame");
+        let encode_and_drop = globals
+            .get_item("encode_and_drop")?
+            .expect("the helpers define encode_and_drop");
+        // The one-time allocations of the path (the classes, the converters)
+        // come before the readings.
+        let _small: usize = encode_and_drop.call1((1_usize,))?.extract()?;
+
+        let before_frame = held_bytes_of_this_thread();
+        let frame = result_frame.call1((PAYLOAD_CHARS,))?;
+        let held_by_frame = held_bytes_of_this_thread() - before_frame;
+        assert!(
+            held_by_frame >= payload_bytes - ENCODER_HELD_BOUND_BYTES,
+            "a frame class holds its envelope on the Rust heap, but the count of \
+             the thread rose by {held_by_frame} bytes for a {PAYLOAD_CHARS} byte envelope"
+        );
+        drop(frame);
+
+        let before_encodes = held_bytes_of_this_thread();
+        for _ in 0..PAYLOAD_ENCODES {
+            let encoded_bytes: usize = encode_and_drop.call1((PAYLOAD_CHARS,))?.extract()?;
+            assert!(
+                encoded_bytes > PAYLOAD_CHARS,
+                "an encoded frame of a {PAYLOAD_CHARS} byte envelope has {encoded_bytes} bytes"
+            );
+        }
+        let held = held_bytes_of_this_thread() - before_encodes;
+        assert!(
+            held <= ENCODER_HELD_BOUND_BYTES,
+            "the thread holds {held} heap bytes after {PAYLOAD_ENCODES} encodes of a \
+             frame with a {PAYLOAD_CHARS} byte envelope; the bound is \
+             {ENCODER_HELD_BOUND_BYTES} bytes"
+        );
+        Ok::<(), PyErr>(())
+    })
+    .expect("the frames build and encode");
+}
