@@ -373,7 +373,7 @@ async def _build_send_in_app(
         retain_rerun_input_default=retain_rerun_input_default,
     )
     caller_app = Horsies(cfg)
-    schema = await caller_app.get_broker().ensure_schema_initialized()
+    schema = await caller_app.install_schema_async()
     if not is_ok(schema):
         raise RuntimeError(f'Failed to initialize caller app broker handle: {schema!r}')
     return caller_app
