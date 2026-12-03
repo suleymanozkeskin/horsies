@@ -24,14 +24,17 @@ there is no migration contract between pre-1.0 versions.
   kept tail. The Python client keeps the tail of a traceback, which holds the
   final exception and the newest frames; the Rust and TypeScript clients keep
   the head, which prints the newest frame first. The cut applies in the Python
-  child and wherever a `TaskError` with a live exception is serialized, and to
-  the exception text and the type name in the message and in
-  `data.exception_type` of an unhandled exception. A text that was whole is
-  unchanged. New public names: `MAX_EXCEPTION_TEXT_BYTES`,
+  child and wherever a `TaskError` with a live exception is serialized, to the
+  exception text and the type name in the message and in
+  `data.exception_type` of an unhandled exception, and to the function name in
+  that message. A text that was whole is unchanged. New public names, in the
+  `horsies-core` crate (`core::task`): `MAX_EXCEPTION_TEXT_BYTES`,
   `MAX_TRACEBACK_BYTES`, `EXCEPTION_CUT_MARK` and `MIN_STORED_SIZE` (2 MiB,
   the least bound of a stored result envelope: it holds the largest error
-  envelope that the library writes under these cuts), in the core, the Python
-  `horsies._catalog.exception_bounds` and the TypeScript `_catalog`.
+  envelope that the library writes under these cuts). The Python and
+  TypeScript clients render these constants into internal modules
+  (`horsies._catalog.exception_bounds`, `_catalog/codec_bounds.ts`) that are
+  not part of their public API.
 
 - **An error above the result bound keeps its code.** An error envelope above
   the frame body bound is stored as `WORKER_SERIALIZATION_ERROR` as before, and
@@ -39,11 +42,15 @@ there is no migration contract between pre-1.0 versions.
   `"error"`, `refused_error_code`, the stored code of the refused error. The
   over-bound error of an ok value has `refused_outcome` = `"value"`. The
   retry rule reads the stored code, so a run with this error is not retried
-  for the refused code. New public names: `REFUSED_OUTCOME_KEY`,
-  `REFUSED_ERROR_CODE_KEY`, `REFUSED_OUTCOME_VALUE`, `REFUSED_OUTCOME_ERROR`,
-  `RefusedOutcome` and the second argument of
-  `result_over_bound_envelope_text` in the core; the Python function
-  `horsies._core.error_over_bound_envelope_text`.
+  for the refused code. In the Python client, the attempt span of a run whose
+  envelope is above the bound now ends with the stored code,
+  `WORKER_SERIALIZATION_ERROR`; before, it ended with the outcome of the
+  refused envelope (a success for a value, the error code for an error). New
+  public names, in the `horsies-core` crate (`core::task`):
+  `REFUSED_OUTCOME_KEY`, `REFUSED_ERROR_CODE_KEY`, `REFUSED_OUTCOME_VALUE`,
+  `REFUSED_OUTCOME_ERROR`, `RefusedOutcome` and the second argument of
+  `result_over_bound_envelope_text`. The Python bridge function
+  `horsies._core.error_over_bound_envelope_text` is internal.
 
 - **Web UI: run states and task origin.** The run list filter and the run views
   use the run states `ACTIVE`, `PAUSED`, `BLOCKED`,
