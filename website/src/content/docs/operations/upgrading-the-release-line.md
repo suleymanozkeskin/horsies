@@ -189,7 +189,7 @@ The fingerprint of a send holds its task options, with `retry_for`. The advance 
 
 ## Stored Keys in the Advance to Line 3
 
-Line 3 also renames the keys that the engine writes into stored values, for example `sub_workflow_id` to `child_run_id` in the error of a failed child, and two recovery case texts. The [changelog](/horsies/changelog/) lists all of them. The run-table migration writes the new keys at the places of the codes: the result and the error of a run, the result of a graph node, and the payload of a phase-2 quarantine record, with its digest and the digest of the pending record that names it. It also writes the new case of each stored recovery failure.
+Line 3 also renames the keys that the engine writes into stored values, for example `sub_workflow_id` to `child_run_id` in the error of a failed child, and two recovery case texts. The [changelog](/horsies/changelog/) lists all of them. The run-table migration writes the new keys at the places of the codes: the result and the error of a run, the result of a graph node, and the payload of a phase-2 quarantine record, with its digest and the digest of the pending record that names it. It also writes the new case of each stored recovery failure. The task-origin migration (1032) writes the new keys of each live task input and each history result, with the digest of the result and of a pending record that names it.
 
 The migration changes a key only where the engine writes it:
 
@@ -197,7 +197,7 @@ The migration changes a key only where the engine writes it:
 - a data key in the data of an error whose built-in code the engine writes with that key, when the data has the members that the engine writes, in their order;
 - the `policy` of a `RUN_EXPIRED` error and the `case` of a `RUN_RECOVERY_LIMIT_REACHED` error, in the same data.
 
-An `ok` value, the data of a custom code and data with other members keep their keys and values. The migration rebuilds each object that it changes from its members, and every value keeps its text. A value in another form makes the migration roll back, and the server error names each place with its row count:
+An `ok` value, the data of a custom code and data with other members keep their keys and values. The migration rebuilds each object that it changes from its members, and every value keeps its text. A value in another form makes the migration roll back. The server error of the run-table migration names each place with its row count; the server error of the task-origin migration names the place and the task (`horsies_tasks.input of the task <id>`, `horsies_task_history.result_payload of the task <id>`):
 
 - before any write, an object that must change and is not in the compact JSON form that horsies writes: `stored values that the key rewrite cannot read in the form of the writers`;
 - after the rewrite, an old engine key (`__h_workflow_ctx__`, `__h_workflow_meta__`) in one of these values, or a value that the rewrite would change again: `a stored key with its old text is left after the key rewrite`.

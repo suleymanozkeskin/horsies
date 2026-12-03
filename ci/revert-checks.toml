@@ -1351,10 +1351,8 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
 [[check]]
 id = "task-origin-stored-codes-of-the-task-inputs"
 file = "core/migrations/1032_task_origin.sql"
-find = '''    ALTER COLUMN input TYPE text USING horsies_stored_code_tags_renamed(
-        input, 'horsies_tasks.input of the task ' || id::text
-    ),'''
-replace = '''    ALTER COLUMN input TYPE text USING input,'''
+find = '''        horsies_stored_code_tags_renamed(input, 'horsies_tasks.input of the task ' || id::text),'''
+replace = '''        input,'''
 command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_task_origin_migration_writes_the_new_code_texts_of_the_live_tasks --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -1387,10 +1385,8 @@ env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
 [[check]]
 id = "task-origin-stored-codes-of-the-history-results"
 file = "core/migrations/1032_task_origin.sql"
-find = '''    ALTER COLUMN result_payload TYPE bytea USING horsies_stored_code_payload_renamed(
-        result_payload, 'horsies_task_history.result_payload of the task ' || task_id::text
-    ),'''
-replace = '''    ALTER COLUMN result_payload TYPE bytea USING result_payload,'''
+find = '''    v_coded bytea := horsies_stored_code_payload_renamed(p_payload, p_subject);'''
+replace = '''    v_coded bytea := p_payload;'''
 command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_task_origin_migration_writes_the_new_code_texts_of_the_history_results_and_their_digests --exact'
 expect = "fail"
 timeout_minutes = 45
@@ -1529,6 +1525,67 @@ replace = '''            v_registered, v_family, 'ABSENT'::text, horsies_task_ab
             NULL::uuid, NULL::text, NULL::text, NULL::integer, NULL::integer, NULL::text, NULL::text,
             NULL::timestamptz, NULL::boolean,'''
 command = 'cargo test -p horsies-core --lib -- sql_tests::history_functions_sql::history_function_cases_pass --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+# ---- Task origin: the stored keys of the task tables take their new texts ----
+# Each mutation removes one rule of the key rewrite of 1032: the rewrite of a live task input, the rewrite of a
+# history result, the pending digest that follows its rewritten history result, the form check and the end check.
+
+[[check]]
+id = "task-origin-stored-keys-of-the-task-inputs"
+file = "core/migrations/1032_task_origin.sql"
+find = '''    ALTER COLUMN input TYPE text USING horsies_stored_document_renamed(
+        horsies_stored_code_tags_renamed(input, 'horsies_tasks.input of the task ' || id::text),
+        'horsies_tasks.input of the task ' || id::text
+    ),'''
+replace = '''    ALTER COLUMN input TYPE text USING horsies_stored_code_tags_renamed(
+        input, 'horsies_tasks.input of the task ' || id::text
+    ),'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_task_origin_migration_writes_the_new_keys_of_the_live_tasks --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-stored-keys-of-the-history-results"
+file = "core/migrations/1032_task_origin.sql"
+find = '''    IF NOT horsies_stored_key_candidate(v_text) THEN'''
+replace = '''    IF TRUE THEN'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_task_origin_migration_writes_the_new_keys_of_the_history_results_and_their_digests --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-stored-keys-pending-digest-follows-history"
+file = "core/migrations/1032_task_origin.sql"
+find = '''        horsies_stored_result_renamed(
+            h.result_payload,'''
+replace = '''        horsies_stored_code_payload_renamed(
+            h.result_payload,'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_task_origin_migration_writes_the_new_keys_of_the_history_results_and_their_digests --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-stored-keys-form-check"
+file = "core/migrations/1032_task_origin.sql"
+find = '''    IF v_first.form_broken THEN'''
+replace = '''    IF FALSE THEN'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_stored_key_not_in_the_form_of_the_writers_stops_the_task_origin_migration --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-stored-keys-end-check"
+file = "core/migrations/1032_task_origin.sql"
+find = '''    IF v_first.renamed ~ horsies_stored_old_engine_key_pattern()'''
+replace = '''    IF FALSE'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::an_old_engine_key_that_the_rewrite_leaves_stops_the_task_origin_migration --exact'
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }

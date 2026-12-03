@@ -751,8 +751,8 @@ const LATER_MIGRATION_OBJECTS: [MigrationObjects; LATER_MIGRATION_FILES.len()] =
     },
     // The task origin: each function whose result columns or parameters
     // change is dropped and created again under its name, and the functions
-    // of the stored-code rewrite are created and dropped inside the
-    // migration, so none is in either list.
+    // of the stored-code and stored-key rewrites are created and dropped
+    // inside the migration, so none is in either list.
     MigrationObjects {
         version: TASK_ORIGIN_MIGRATION_VERSION,
         added_tables: &[],

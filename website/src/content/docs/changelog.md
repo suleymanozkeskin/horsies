@@ -55,7 +55,14 @@ there is no migration contract between pre-1.0 versions.
   result takes its new digest; a digest that did not match its value
   stays as it was. A stored value that holds an old code in a form that no
   writer writes stops the migration (SQLSTATE 22000) with the task and the
-  place. **Breaking:** the error code of the two orphan cancels
+  place. After the codes, the same pass writes the new stored keys of a
+  live task input and of a history result (the engine keys of a graph node
+  task input and the keys in them, the keys of a child failure, and the
+  keys and values of the error data of an engine code), with the digests as
+  for the codes. A value that must change and is not in the compact form
+  that horsies writes, or an old engine key that the rewrite leaves, stops
+  the migration (SQLSTATE 22000) with the task and the place. **Breaking:**
+  the error code of the two orphan cancels
   (`CANCEL_ORPHAN`, `CANCEL_ORPHAN_SWEEP`) is `RUN_CHECK_FAILED` (was
   `WORKFLOW_CHECK_FAILED`), in new rows and in the history rows of these
   two kinds; the same text on another kind is a custom code and stays.
