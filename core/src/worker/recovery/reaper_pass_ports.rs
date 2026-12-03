@@ -1063,6 +1063,12 @@ async fn reaper_pass_with_coverage_due(pool: &TestPool, health: &ReaperHealth) {
 /// count of created history leaves leaves it out, no cataloged leaf stays
 /// absent, and the loss table keeps one row for it. A first pass covers the
 /// horizon of the reaper, so the second pass creates no other leaf.
+///
+/// The published readers name the dropped leaf, so the second pass runs
+/// the early coverage pass before its recovery steps, and that pass creates
+/// the leaf again. Its partition maintenance is also due: it runs its
+/// pruning, but no second coverage pass, so the coverage health stays the
+/// health of the early pass.
 #[tokio::test]
 async fn a_reaper_pass_creates_a_lost_leaf_again_and_names_it_in_the_health_payload() {
     let pool = migrated_pool().await;
@@ -1087,6 +1093,10 @@ async fn a_reaper_pass_creates_a_lost_leaf_again_and_names_it_in_the_health_payl
         .partition_coverage
         .clone()
         .expect("the pass wrote the coverage health");
+    assert!(
+        health.read().await.partition_pruning.is_some(),
+        "the due partition maintenance ran its pruning"
+    );
     assert_eq!(coverage["state"], "ensured", "{coverage}");
     assert_eq!(
         coverage["recreated_lost_leaves"],

@@ -1164,28 +1164,34 @@ async fn run_early_coverage_pass<F: PassFence>(
 /// recovery steps of the pass, so that their moves meet current readers. A
 /// pass that is not due yet runs in the wait after this pass. A failed read
 /// is a failure of the coverage step in the failures of `state`, and
-/// requests nothing.
+/// requests nothing. Returns whether the early pass ran.
 ///
 /// Errors: the end of the pass when the fence refused a unit.
 async fn early_pass_on_readers_not_current<F: PassFence>(
     reaper: &ReaperLoop<'_>,
     state: &mut PassState,
     fence: &F,
-) -> Result<(), PassEnd<F::Refusal>> {
+) -> Result<CoverageBeforeTheSteps, PassEnd<F::Refusal>> {
     let place = PassPlace::Step(RecoveryStep::PartitionCoverage);
     fence.enter(place);
     stopped_in(place, admitted(fence, PassUnit::WorkerParentWork))?;
     match reaper.broker.history_readers_currency().await {
-        Ok(ReadersCurrency::Current) => Ok(()),
+        Ok(ReadersCurrency::Current) => Ok(CoverageBeforeTheSteps::NotRun),
         Ok(ReadersCurrency::NotCurrent) => {
             let now = tokio::time::Instant::now();
             let due = state.early_coverage.request(now);
             match due <= now {
                 true => {
-                    run_early_coverage_pass(reaper, state, EarlyPassCause::ReadersNotCurrent, fence)
-                        .await
+                    run_early_coverage_pass(
+                        reaper,
+                        state,
+                        EarlyPassCause::ReadersNotCurrent,
+                        fence,
+                    )
+                    .await?;
+                    Ok(CoverageBeforeTheSteps::Ran)
                 }
-                false => Ok(()),
+                false => Ok(CoverageBeforeTheSteps::NotRun),
             }
         }
         Err(error) => {
@@ -1193,9 +1199,24 @@ async fn early_pass_on_readers_not_current<F: PassFence>(
                 RecoveryStep::PartitionCoverage,
                 &format_args!("the read of the published history readers failed: {error}"),
             );
-            Ok(())
+            Ok(CoverageBeforeTheSteps::NotRun)
         }
     }
+}
+
+/// Whether a reaper pass ran an early coverage pass before its recovery
+/// steps ([`early_pass_on_readers_not_current`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CoverageBeforeTheSteps {
+    /// No coverage pass ran: the readers were current, their read failed,
+    /// or the early pass was not due yet. A due partition maintenance of the
+    /// pass runs its coverage pass.
+    NotRun,
+    /// An early coverage pass ran and wrote the coverage health. A due
+    /// partition maintenance of the same pass runs no second coverage pass,
+    /// so the health keeps the outcome of the early pass (for example the
+    /// lost leaves that it created again).
+    Ran,
 }
 
 /// The facts of a reaper loop that every pass reads.
@@ -1417,7 +1438,9 @@ async fn reaper_pass<F: PassFence>(
 /// Python's order: stale-CLAIMED requeue, orphan audit, stale-RUNNING
 /// recovery, PENDING expiry, workflow recovery, then periodic retention
 /// cleanup (with the liveness rows of ended workers) and partition
-/// maintenance.
+/// maintenance. A pass runs at most one coverage pass: after an early
+/// coverage pass, the partition maintenance runs no coverage pass of its
+/// own ([`CoverageBeforeTheSteps`]).
 ///
 /// No step stops for the life of the process: a step that keeps failing
 /// runs again on later passes, its health keeps reporting the failure, and
@@ -1434,7 +1457,7 @@ async fn run_recovery_steps<F: PassFence>(
     // The readers first: readers that are not current run the coverage pass
     // here when it is due, so the moves of the steps below meet current
     // readers.
-    early_pass_on_readers_not_current(reaper, state, fence).await?;
+    let coverage_before = early_pass_on_readers_not_current(reaper, state, fence).await?;
     owner_gone_part(reaper, state, fence).await?;
     stale_claimed_part(reaper, state, fence).await?;
     orphan_audit_part(reaper, state, fence).await?;
@@ -1444,7 +1467,7 @@ async fn run_recovery_steps<F: PassFence>(
     phase2_recovery_part(reaper, state, fence).await?;
     retention_part(reaper, state, fence).await?;
     paused_workflow_expiry_part(reaper, state, fence).await?;
-    partition_maintenance_part(reaper, state, fence).await
+    partition_maintenance_part(reaper, state, coverage_before, fence).await
 }
 
 /// The recovery steps of one reaper pass with no gate, on the state that
@@ -1965,19 +1988,26 @@ async fn paused_workflow_expiry_part<F: PassFence>(
 /// The partition maintenance, when due: the coverage pass, the pruning
 /// pass, then the cleanup of expired key reservations and command answers.
 /// Coverage and pruning are independently contained: either half runs and
-/// publishes health even when the other refuses.
+/// publishes health even when the other refuses. After an early coverage
+/// pass in the same reaper pass (`coverage_before` is
+/// [`CoverageBeforeTheSteps::Ran`]), the maintenance runs no coverage pass:
+/// the coverage health stays the health of the early pass.
 ///
 /// Errors: the end of the pass when the fence refused a unit; the
 /// maintenance stays due.
 async fn partition_maintenance_part<F: PassFence>(
     reaper: &ReaperLoop<'_>,
     state: &mut PassState,
+    coverage_before: CoverageBeforeTheSteps,
     fence: &F,
 ) -> Result<(), PassEnd<F::Refusal>> {
     if !state.next_partition_maintenance.is_due() {
         return Ok(());
     }
-    partition_coverage_part(reaper, state, fence).await?;
+    match coverage_before {
+        CoverageBeforeTheSteps::NotRun => partition_coverage_part(reaper, state, fence).await?,
+        CoverageBeforeTheSteps::Ran => {}
+    }
     let place = PassPlace::Step(RecoveryStep::PartitionPruning);
     fence.enter(place);
     let prune = stopped_in(
