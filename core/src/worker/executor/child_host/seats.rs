@@ -596,7 +596,7 @@ pub(super) async fn isolated_body(
     };
     match scope.cancel_state() {
         SignalState::NotFired | SignalState::EndPath => {
-            body.close(&BodyOutcome::of_result(&result))
+            body.close(&BodyOutcome::of_result(&result));
         }
         SignalState::Fired {
             cause: CancelCause::Operator,

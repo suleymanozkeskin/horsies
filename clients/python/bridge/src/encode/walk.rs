@@ -688,9 +688,9 @@ impl<'a, 'py> Stepper<'a, 'py> {
                 .as_ref()
                 .map(|key| Segment::Key(key_label(key.bind(self.py)))),
             Frame::Fields { node, current, .. } => {
-                let record = match self.plan.nodes.get(*node).map(|held| &held.kind) {
-                    Some(Kind::Record(record)) => record,
-                    Some(_) | None => return None,
+                let Some(Kind::Record(record)) = self.plan.nodes.get(*node).map(|held| &held.kind)
+                else {
+                    return None;
                 };
                 // The fields are read in declaration order, so the position
                 // of the current one is the count of those begun.
@@ -862,13 +862,11 @@ impl<'a, 'py> Stepper<'a, 'py> {
                 let Some(value) = values.pop() else {
                     return Ok(Action::Close(b'}'));
                 };
-                let record = match plan.nodes.get(*node).map(|held| &held.kind) {
-                    Some(Kind::Record(record)) => record,
-                    Some(_) | None => {
-                        return Err(Stop::Python(PyRuntimeError::new_err(
-                            "a record frame names a node that is no record",
-                        )))
-                    }
+                let Some(Kind::Record(record)) = plan.nodes.get(*node).map(|held| &held.kind)
+                else {
+                    return Err(Stop::Python(PyRuntimeError::new_err(
+                        "a record frame names a node that is no record",
+                    )));
                 };
                 let Some(field) = record.fields.get(*next) else {
                     return Err(Stop::Python(PyRuntimeError::new_err(

@@ -855,6 +855,7 @@ pub(crate) fn token_form() -> TokenForm {
 }
 
 /// A checked number token and how it is written.
+#[derive(Debug, Clone, Copy)]
 enum CheckedNumber {
     /// A float: written with `serialize_f64`.
     Float(f64),

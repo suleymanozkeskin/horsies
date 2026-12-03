@@ -597,9 +597,8 @@ async fn a_progress_count_that_does_not_grow_is_refused_by_the_slot_as_out_of_tu
     assert_eq!(end_work(&slot.report_of(1)), Some(10));
 
     slot.send_frames(&[progress(1, 10)]).await;
-    let lost = match slot.step().await {
-        Flow::Lost(lost) => lost,
-        _ => panic!("the slot did not refuse the frame"),
+    let Flow::Lost(lost) = slot.step().await else {
+        panic!("the slot did not refuse the frame")
     };
     assert_eq!(lost.cause, LossCause::ProtocolViolation);
     assert_eq!(end_work(&slot.report_of(1)), Some(10));
@@ -613,9 +612,8 @@ async fn a_progress_frame_of_a_run_that_is_not_in_flight_is_refused_by_the_slot(
     let mut slot = Slot::start(1).await;
     let _answer = slot.add_run(1, Duration::ZERO);
     slot.send_frames(&[progress(2, 10)]).await;
-    let lost = match slot.step().await {
-        Flow::Lost(lost) => lost,
-        _ => panic!("the slot did not refuse the frame"),
+    let Flow::Lost(lost) = slot.step().await else {
+        panic!("the slot did not refuse the frame")
     };
     assert_eq!(lost.cause, LossCause::ProtocolViolation);
     assert_eq!(slot.report_of(1), RunStopReport::NotReported);

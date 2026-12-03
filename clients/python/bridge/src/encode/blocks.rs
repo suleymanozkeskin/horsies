@@ -148,7 +148,7 @@ mod tests {
         blocks
             .push(&vec![b'x'; BLOCK_BYTES - 1])
             .expect("under the bound");
-        blocks.push(&vec![b'y'; 3]).expect("under the bound");
+        blocks.push(&[b'y'; 3]).expect("under the bound");
 
         assert!(blocks
             .full

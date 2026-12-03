@@ -483,7 +483,9 @@ impl Sequence {
 
     fn run(&mut self) -> RandomRun {
         let intervals = self.draw() % (MOST_INTERVALS + 1);
-        let grows = (0..intervals).map(|_| self.draw() % 3 != 0).collect();
+        let grows = (0..intervals)
+            .map(|_| !self.draw().is_multiple_of(3))
+            .collect();
         let stop_after = match self.draw() % 3 {
             0 => Some(self.draw() % (intervals + 1)),
             _ => None,

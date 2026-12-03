@@ -18,6 +18,9 @@ const INTEGER_DIGITS_BOUND: usize = 4300;
 
 /// What the end path of a blocking body stores for `returned`, selected the
 /// way the task macros select it. `Err` holds the message of the error.
+// The call has the form of the task macros, `(&OutputProbe::new(value))`,
+// so the encode is the one that the macros select.
+#[allow(clippy::needless_borrow)]
 fn stored(returned: Value) -> Result<Vec<u8>, String> {
     let result = blocking_end_path(
         Ok::<Value, TaskError<Infallible>>(returned),
@@ -97,6 +100,9 @@ fn a_negative_zero_integer_is_written_as_zero() {
 /// `f64`: the notation of Python's `json.dumps`, whatever text the number
 /// carries under the flag.
 #[test]
+// The call has the form of the task macros, `(&OutputProbe::new(value))`,
+// so the encode is the one that the macros select.
+#[allow(clippy::needless_borrow)]
 fn a_float_is_written_in_python_notation_as_the_plain_path_writes_it() {
     let table = [
         ("1e-05", "1e-05"),

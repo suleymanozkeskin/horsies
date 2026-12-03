@@ -632,6 +632,9 @@ mod latch {
     /// A run that no stop reached keeps its result, in an async body and in a
     /// blocking body: the latch answers `Latched` and the encode runs.
     #[tokio::test]
+    // The call has the form of the task macros, `(&OutputProbe::new(value))`,
+    // so the encode is the one that the macros select.
+    #[allow(clippy::needless_borrow)]
     async fn a_run_that_returned_first_keeps_its_result() {
         let result = horsies_core::with_test_run_scope(facts(TestRunCancel::NotRequested), async {
             async_end_path::<_, Infallible, _>(Ok(7_u8), |value, path| {
@@ -652,6 +655,9 @@ mod latch {
     /// A returned error is the stored error, whether the latch answered or
     /// not, and the latch is asked for it too.
     #[tokio::test]
+    // The call has the form of the task macros, `(&OutputProbe::new(value))`,
+    // so the encode is the one that the macros select.
+    #[allow(clippy::needless_borrow)]
     async fn a_returned_error_is_stored_after_the_latch() {
         let result = horsies_core::with_test_run_scope(facts(TestRunCancel::NotRequested), async {
             async_end_path::<u8, Infallible, _>(
@@ -683,6 +689,9 @@ mod memory {
     /// bytes kept are the text and one block more than the value, not the
     /// doubling of one buffer. The value (`V`) is built before the reading.
     #[test]
+    // The call has the form of the task macros, `(&OutputProbe::new(value))`,
+    // so the encode is the one that the macros select.
+    #[allow(clippy::needless_borrow)]
     fn a_64_mib_string_peaks_at_its_text_and_one_block() {
         const TEXT_BYTES: usize = 64 << 20;
         let value = "a".repeat(TEXT_BYTES);

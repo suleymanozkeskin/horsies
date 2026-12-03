@@ -22,7 +22,7 @@ fn a_version_eight_ready_frame_is_a_protocol_mismatch() {
     );
 }
 
-fn end_progress_meta(work: serde_json::Value) -> String {
+fn end_progress_meta(work: &serde_json::Value) -> String {
     json!({"kind": "end_progress", "dispatch": 7, "task_id": T2, "work": work}).to_string()
 }
 
@@ -47,7 +47,7 @@ fn the_end_progress_frame_has_its_pinned_bytes() {
 #[test]
 fn a_count_of_zero_and_a_count_at_the_bound_are_valid() {
     for work in [0, END_WORK_BOUND] {
-        let decoded = decode_child_bytes(&framed(&end_progress_meta(json!(work)), b""));
+        let decoded = decode_child_bytes(&framed(&end_progress_meta(&json!(work)), b""));
         assert_eq!(
             decoded,
             Ok(ChildFrame::EndProgress(EndProgressFrame {
@@ -69,7 +69,7 @@ fn the_bound_of_the_count_is_sixteen_per_byte_of_the_largest_body_plus_one() {
 /// A count above the bound is a malformed frame.
 #[test]
 fn a_count_above_the_bound_is_malformed() {
-    let over = framed(&end_progress_meta(json!(END_WORK_BOUND + 1)), b"");
+    let over = framed(&end_progress_meta(&json!(END_WORK_BOUND + 1)), b"");
     assert_eq!(
         malformed_child(&over),
         MalformedFrame::OutOfBounds {
@@ -81,7 +81,7 @@ fn a_count_above_the_bound_is_malformed() {
 #[test]
 fn a_count_that_is_not_a_whole_number_is_malformed() {
     for work in [json!(-1), json!(1.5), json!("12")] {
-        let bytes = framed(&end_progress_meta(work.clone()), b"");
+        let bytes = framed(&end_progress_meta(&work), b"");
         assert!(
             matches!(
                 decode_child_bytes(&bytes),
@@ -122,7 +122,7 @@ fn an_end_progress_frame_with_another_field_is_malformed() {
 
 #[test]
 fn an_end_progress_frame_with_a_body_is_malformed() {
-    let bytes = framed(&end_progress_meta(json!(5)), b"x");
+    let bytes = framed(&end_progress_meta(&json!(5)), b"x");
     assert_eq!(
         malformed_child(&bytes),
         MalformedFrame::UnexpectedBody {

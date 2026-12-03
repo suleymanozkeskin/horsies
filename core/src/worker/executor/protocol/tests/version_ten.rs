@@ -30,7 +30,7 @@ fn a_ready_frame_of_the_version_before_this_build_is_a_protocol_mismatch() {
     );
 }
 
-fn isolated_end_path_meta(work: serde_json::Value) -> String {
+fn isolated_end_path_meta(work: &serde_json::Value) -> String {
     json!({"kind": "isolated_end_path", "task_id": T2, "work": work}).to_string()
 }
 
@@ -57,7 +57,7 @@ fn the_isolated_end_path_frame_has_its_pinned_bytes() {
 #[test]
 fn a_count_of_zero_and_a_count_at_the_bound_are_valid() {
     for work in [0, END_WORK_BOUND] {
-        let decoded = decode_child_bytes(&framed(&isolated_end_path_meta(json!(work)), b""));
+        let decoded = decode_child_bytes(&framed(&isolated_end_path_meta(&json!(work)), b""));
         assert_eq!(
             decoded,
             Ok(ChildFrame::IsolatedEndPath(IsolatedEndPathFrame {
@@ -70,7 +70,7 @@ fn a_count_of_zero_and_a_count_at_the_bound_are_valid() {
 
 #[test]
 fn a_count_above_the_bound_is_malformed() {
-    let over = framed(&isolated_end_path_meta(json!(END_WORK_BOUND + 1)), b"");
+    let over = framed(&isolated_end_path_meta(&json!(END_WORK_BOUND + 1)), b"");
     assert_eq!(
         malformed_child(&over),
         MalformedFrame::OutOfBounds {
@@ -104,7 +104,7 @@ fn a_frame_with_a_dispatch_is_malformed() {
 
 #[test]
 fn a_frame_with_a_body_is_malformed() {
-    let bytes = framed(&isolated_end_path_meta(json!(5)), b"x");
+    let bytes = framed(&isolated_end_path_meta(&json!(5)), b"x");
     assert_eq!(
         malformed_child(&bytes),
         MalformedFrame::UnexpectedBody {

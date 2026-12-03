@@ -245,11 +245,8 @@ struct ThreadSeesTheStopInItsEndPath {
 impl BlockingTaskFn for ThreadSeesTheStopInItsEndPath {
     fn execute(&self, _args: &[u8]) -> RawTaskResult {
         let _entry = self.log.enter();
-        loop {
-            match self.log.step() {
-                EndPathStep::Continue => std::thread::sleep(STEP_PAUSE),
-                EndPathStep::Stopped { .. } => break,
-            }
+        while let EndPathStep::Continue = self.log.step() {
+            std::thread::sleep(STEP_PAUSE);
         }
         thread_released(&self.release);
         returns_one()
@@ -418,11 +415,11 @@ fn finished_with_a_result(frame: ChildFrame, run: RunRef) {
 }
 
 /// The end of the run, which `frame` must be, with `end`.
-fn ended_with(frame: ChildFrame, run: RunRef, end: SeatEnd) {
+fn ended_with(frame: ChildFrame, run: RunRef, end: &SeatEnd) {
     match frame {
         ChildFrame::SharedResult(result) => {
             assert_eq!(result.run, run);
-            assert_eq!(result.end, end);
+            assert_eq!(&result.end, end);
         }
         other => panic!("expected the end of the run, got {other:?}"),
     }
@@ -503,7 +500,7 @@ async fn an_async_body_that_the_deadline_beat_to_the_latch_does_not_encode() {
     with_seat(task, kind, SHORT_TIMEOUT_MS, |mut seat| async move {
         assert_eq!(seat.child.next().await, ChildFrame::DeadlineFired(seat.run));
         release.send(()).expect("the body waits for the release");
-        ended_with(seat.child.next().await, seat.run, SeatEnd::TimedOut);
+        ended_with(seat.child.next().await, seat.run, &SeatEnd::TimedOut);
     })
     .await;
     assert_eq!(
@@ -528,7 +525,7 @@ async fn an_async_body_that_an_operator_cancel_beat_to_the_latch_does_not_encode
     let kind = SeatKind::Async {
         grace_ms: LONG_GRACE_MS,
     };
-    let started = log.started.clone();
+    let started = Arc::clone(&log.started);
     with_seat(task, kind, 600_000, |mut seat| async move {
         started.notified().await;
         seat.cancel(CancelRunCause::Operator).await;
@@ -537,7 +534,7 @@ async fn an_async_body_that_an_operator_cancel_beat_to_the_latch_does_not_encode
         ended_with(
             seat.child.next().await,
             seat.run,
-            SeatEnd::Cancelled(CancelledBody::Ran),
+            &SeatEnd::Cancelled(CancelledBody::Ran),
         );
     })
     .await;
@@ -562,7 +559,7 @@ async fn an_async_body_that_a_lost_claim_beat_to_the_latch_does_not_encode() {
     let kind = SeatKind::Async {
         grace_ms: LONG_GRACE_MS,
     };
-    let started = log.started.clone();
+    let started = Arc::clone(&log.started);
     with_seat(task, kind, 600_000, |mut seat| async move {
         started.notified().await;
         seat.cancel(CancelRunCause::ClaimLost).await;
@@ -571,7 +568,7 @@ async fn an_async_body_that_a_lost_claim_beat_to_the_latch_does_not_encode() {
         ended_with(
             seat.child.next().await,
             seat.run,
-            SeatEnd::Cancelled(CancelledBody::Ran),
+            &SeatEnd::Cancelled(CancelledBody::Ran),
         );
     })
     .await;
@@ -601,7 +598,7 @@ async fn a_thread_body_that_the_deadline_beat_to_the_latch_does_not_encode() {
         |mut seat| async move {
             assert_eq!(seat.child.next().await, ChildFrame::DeadlineFired(seat.run));
             release.send(()).expect("the body waits for the release");
-            ended_with(seat.child.next().await, seat.run, SeatEnd::TimedOut);
+            ended_with(seat.child.next().await, seat.run, &SeatEnd::TimedOut);
         },
     )
     .await;
@@ -632,8 +629,8 @@ async fn a_thread_run_whose_deadline_frame_is_not_queued_yet_ends_after_that_fra
         release: release_receiver,
     });
     let spans = Arc::new(RecordedSpanEnds::default());
-    let scope = BodyScope::Spans(spans.clone());
-    let script_spans = spans.clone();
+    let scope = BodyScope::Spans(Arc::<RecordedSpanEnds>::clone(&spans));
+    let script_spans = Arc::clone(&spans);
     with_seat_prepared(
         task,
         SeatKind::Thread,
@@ -652,7 +649,7 @@ async fn a_thread_run_whose_deadline_frame_is_not_queued_yet_ends_after_that_fra
             );
             hold.release();
             assert_eq!(seat.child.next().await, ChildFrame::DeadlineFired(seat.run));
-            ended_with(seat.child.next().await, seat.run, SeatEnd::TimedOut);
+            ended_with(seat.child.next().await, seat.run, &SeatEnd::TimedOut);
         },
     )
     .await;
@@ -674,7 +671,7 @@ async fn a_thread_body_that_an_operator_cancel_beat_to_the_latch_does_not_encode
         log: log.clone(),
         release: release_receiver,
     });
-    let started = log.started.clone();
+    let started = Arc::clone(&log.started);
     with_seat(task, SeatKind::Thread, 600_000, |mut seat| async move {
         started.notified().await;
         seat.cancel(CancelRunCause::Operator).await;
@@ -683,7 +680,7 @@ async fn a_thread_body_that_an_operator_cancel_beat_to_the_latch_does_not_encode
         ended_with(
             seat.child.next().await,
             seat.run,
-            SeatEnd::Cancelled(CancelledBody::Ran),
+            &SeatEnd::Cancelled(CancelledBody::Ran),
         );
     })
     .await;
@@ -705,7 +702,7 @@ async fn a_thread_body_that_a_lost_claim_beat_to_the_latch_does_not_encode() {
         log: log.clone(),
         release: release_receiver,
     });
-    let started = log.started.clone();
+    let started = Arc::clone(&log.started);
     with_seat(task, SeatKind::Thread, 600_000, |mut seat| async move {
         started.notified().await;
         seat.cancel(CancelRunCause::ClaimLost).await;
@@ -714,7 +711,7 @@ async fn a_thread_body_that_a_lost_claim_beat_to_the_latch_does_not_encode() {
         ended_with(
             seat.child.next().await,
             seat.run,
-            SeatEnd::Cancelled(CancelledBody::Ran),
+            &SeatEnd::Cancelled(CancelledBody::Ran),
         );
     })
     .await;
@@ -736,7 +733,7 @@ async fn an_operator_cancel_in_an_async_end_path_reports_at_once_and_stops_the_n
     let kind = SeatKind::Async {
         grace_ms: LONG_GRACE_MS,
     };
-    let entered = log.entered.clone();
+    let entered = Arc::clone(&log.entered);
     with_seat(task, kind, 600_000, |mut seat| async move {
         entered.notified().await;
         seat.cancel(CancelRunCause::Operator).await;
@@ -744,7 +741,7 @@ async fn an_operator_cancel_in_an_async_end_path_reports_at_once_and_stops_the_n
         ended_with(
             seat.child.next().await,
             seat.run,
-            SeatEnd::Cancelled(CancelledBody::Ran),
+            &SeatEnd::Cancelled(CancelledBody::Ran),
         );
     })
     .await;
@@ -769,7 +766,7 @@ async fn a_lost_claim_in_a_thread_end_path_reports_after_the_end_path_stopped() 
         log: log.clone(),
         release: release_receiver,
     });
-    let entered = log.entered.clone();
+    let entered = Arc::clone(&log.entered);
     with_seat(task, SeatKind::Thread, 600_000, |mut seat| async move {
         entered.notified().await;
         seat.cancel(CancelRunCause::ClaimLost).await;
@@ -780,7 +777,7 @@ async fn a_lost_claim_in_a_thread_end_path_reports_after_the_end_path_stopped() 
         ended_with(
             seat.child.next().await,
             seat.run,
-            SeatEnd::Cancelled(CancelledBody::Ran),
+            &SeatEnd::Cancelled(CancelledBody::Ran),
         );
     })
     .await;
@@ -837,8 +834,8 @@ async fn a_lost_claim_in_a_thread_end_path_ends_the_attempt_with_claim_lost() {
         release: release_receiver,
     });
     let spans = Arc::new(RecordedSpanEnds::default());
-    let scope = BodyScope::Spans(spans.clone());
-    let entered = log.entered.clone();
+    let scope = BodyScope::Spans(Arc::<RecordedSpanEnds>::clone(&spans));
+    let entered = Arc::clone(&log.entered);
     with_seat_in_scope(
         task,
         SeatKind::Thread,
@@ -853,7 +850,7 @@ async fn a_lost_claim_in_a_thread_end_path_ends_the_attempt_with_claim_lost() {
             ended_with(
                 seat.child.next().await,
                 seat.run,
-                SeatEnd::Cancelled(CancelledBody::Ran),
+                &SeatEnd::Cancelled(CancelledBody::Ran),
             );
         },
     )

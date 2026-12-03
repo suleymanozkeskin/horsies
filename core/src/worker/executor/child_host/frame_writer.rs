@@ -165,7 +165,7 @@ enum Sent {
 }
 
 /// How one queue attempt under the lock ended.
-enum Queued {
+enum QueueAttempt {
     Queued,
     /// The lanes hold `bound` frames; the item comes back.
     Full(Routed),
@@ -197,9 +197,9 @@ impl WriterState {
 
     /// Queue `routed` in its lane when there is room, and remove the
     /// progress entry of its run.
-    fn try_queue(&mut self, routed: Routed) -> Queued {
+    fn try_queue(&mut self, routed: Routed) -> QueueAttempt {
         match self.life {
-            WriterLife::WriterEnded => return Queued::WriterGone,
+            WriterLife::WriterEnded => return QueueAttempt::WriterGone,
             WriterLife::Open | WriterLife::SendersGone => {}
         }
         match routed {
@@ -207,25 +207,25 @@ impl WriterState {
                 // A progress entry is set through `set_progress`; one that
                 // arrives as a frame takes the same path.
                 let _set = self.set_progress(progress);
-                Queued::Queued
+                QueueAttempt::Queued
             }
             Routed::IsolatedEndPath(end_path) => {
                 // As an entry of the slot: set through
                 // `set_isolated_progress`; one that arrives as a frame
                 // takes the same path.
                 let _set = self.set_isolated_progress(end_path);
-                Queued::Queued
+                QueueAttempt::Queued
             }
             Routed::Body { item, of } => match self.lanes_full() {
-                true => Queued::Full(Routed::Body { item, of }),
+                true => QueueAttempt::Full(Routed::Body { item, of }),
                 false => {
                     self.drop_progress_of(of);
                     self.body.push_back(BodyQueued { item, of });
-                    Queued::Queued
+                    QueueAttempt::Queued
                 }
             },
             Routed::Control { frame, run } => match self.lanes_full() {
-                true => Queued::Full(Routed::Control { frame, run }),
+                true => QueueAttempt::Full(Routed::Control { frame, run }),
                 false => {
                     self.drop_progress_of(FrameOf::Run(run));
                     match self.body_holds_frame_of(run) {
@@ -235,7 +235,7 @@ impl WriterState {
                         }),
                         false => self.control.push_back(frame),
                     }
-                    Queued::Queued
+                    QueueAttempt::Queued
                 }
             },
         }
@@ -350,13 +350,13 @@ impl Shared {
         let mut state = self.lock();
         loop {
             match state.try_queue(routed) {
-                Queued::Queued => {
+                QueueAttempt::Queued => {
                     drop(state);
                     self.after_queue();
                     return Sent::Queued;
                 }
-                Queued::WriterGone => return Sent::WriterGone,
-                Queued::Full(back) => {
+                QueueAttempt::WriterGone => return Sent::WriterGone,
+                QueueAttempt::Full(back) => {
                     routed = back;
                     state = self
                         .room_for_thread
@@ -377,12 +377,12 @@ impl Shared {
             room.as_mut().enable();
             let attempt = self.lock().try_queue(routed);
             match attempt {
-                Queued::Queued => {
+                QueueAttempt::Queued => {
                     self.after_queue();
                     return Sent::Queued;
                 }
-                Queued::WriterGone => return Sent::WriterGone,
-                Queued::Full(back) => {
+                QueueAttempt::WriterGone => return Sent::WriterGone,
+                QueueAttempt::Full(back) => {
                     routed = back;
                     room.await;
                 }

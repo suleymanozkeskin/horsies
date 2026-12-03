@@ -719,7 +719,7 @@ fn a_run_whose_own_backstop_killed_the_child_in_its_end_path_times_out_and_retri
         let past = seat(1, work, t0, RunStopReport::NotReported);
         match end_at_loss(&past, &kill, CloseCulprit::NotNamed, killed, t0 + secs(30)) {
             AttemptEnd::TimedOut { retry, .. } => {
-                assert_eq!(retry, RetryPlacement::SameClass, "{work:?}")
+                assert_eq!(retry, RetryPlacement::SameClass, "{work:?}");
             }
             other => panic!("expected a timeout, got {other:?}"),
         }
@@ -743,7 +743,7 @@ fn a_late_exit_after_the_own_backstop_in_the_end_path_retries_isolated() {
         for report in others {
             match end_at_late_backstop_exit(work, run_ref(1), &report, killed) {
                 AttemptEnd::TimedOut { retry, .. } => {
-                    assert_eq!(retry, RetryPlacement::SameClass, "{work:?} {report:?}")
+                    assert_eq!(retry, RetryPlacement::SameClass, "{work:?} {report:?}");
                 }
                 other => panic!("expected a timeout, got {other:?}"),
             }
