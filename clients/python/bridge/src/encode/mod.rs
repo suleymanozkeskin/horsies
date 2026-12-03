@@ -96,7 +96,7 @@ impl EncodedText {
 pub struct WalkRefused {
     /// Why: `'TOO_DEEP'`, `'NON_FINITE_FLOAT'`, `'LONE_SURROGATE'`,
     /// `'RESERVED_KEY'`, `'INTEGER_DIGITS'`, `'NOT_JSON_NATIVE'`,
-    /// `'MISSING_FIELD'`, `'CHANGED_WHILE_WALKED'`, or `'NO_CODEC'`.
+    /// `'MISSING_FIELD'`, or `'CHANGED_WHILE_WALKED'`.
     #[pyo3(get)]
     reason: String,
     /// Where: the path from the result to the first value that fails, as

@@ -13,8 +13,8 @@ use horsies_core::core::codec::to_json_bytes_strict;
 
 use super::blocks::{OutputBlocks, OverBound};
 
-/// Why the encoder gave up on a value. The caller runs the whole encode of
-/// the Python codec on the value, which names the cause itself.
+/// Why the encoder refused a value. The refusal is the outcome of the run:
+/// the caller reports it with the position and runs no other path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum WalkRefusal {
     /// A list or a record or a dict is nested deeper than the bound.
@@ -33,8 +33,6 @@ pub(super) enum WalkRefusal {
     MissingField,
     /// A list changed its length while the encoder walked it.
     ChangedWhileWalked,
-    /// A value that the node does not write has no codec to give it to.
-    NoCodec,
 }
 
 impl WalkRefusal {
@@ -49,7 +47,6 @@ impl WalkRefusal {
             Self::NotJsonNative => "NOT_JSON_NATIVE",
             Self::MissingField => "MISSING_FIELD",
             Self::ChangedWhileWalked => "CHANGED_WHILE_WALKED",
-            Self::NoCodec => "NO_CODEC",
         }
     }
 }

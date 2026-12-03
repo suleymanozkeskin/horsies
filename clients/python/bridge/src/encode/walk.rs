@@ -4,8 +4,9 @@
 //! A node writes a value only when the type of the value is exactly the
 //! type of the node (`type(value) is str`). Any other value of the position
 //! goes to the codec of the node: pydantic, with the checks of the Python
-//! codec. A value that the walk cannot write and that no codec can take is
-//! a `WalkRefusal`: the caller refuses the result with the position.
+//! codec. A value that the walk refuses (a non-finite float, a reserved key,
+//! a missing field) is a `WalkRefusal`: the refusal is the outcome, and the
+//! caller runs no other path on the value.
 //!
 //! The walk runs in steps (`Walk::step`). A step spends a budget of value
 //! credits and bytes, and then gives the thread back with the state of the
@@ -36,7 +37,7 @@ use super::text::{
 
 /// The deepest nesting of lists, tuples, dicts and records that the walk
 /// writes: `MAX_TYPED_JSON_DEPTH` of the Python codec. A value nested deeper
-/// is refused with its position.
+/// is refused (`WalkRefusal::TooDeep`).
 const MAX_NESTING: usize = 200;
 
 /// The characters of a non-ASCII string that the walk converts to UTF-8 in
@@ -63,12 +64,23 @@ pub(super) enum Segment {
     Field(String),
     /// A position of a list or a tuple.
     Index(usize),
-    /// A key of a dict: its first `KEY_LABEL_CHARS` characters.
+    /// A key of a dict: its first `MAX_SEGMENT_CHARS + 1` characters.
     Key(String),
 }
 
-/// The characters of a dict key that a position keeps.
-const KEY_LABEL_CHARS: usize = 40;
+/// The characters of one step of a position (a dict key or a field name)
+/// that the text of the position keeps, counted after the escapes of
+/// `escaped_character`. A longer step is cut and ends with `CUT_MARKER`.
+const MAX_SEGMENT_CHARS: usize = 40;
+
+/// The characters of the whole text of a position. A longer path drops its
+/// outermost steps and starts with `$` and `CUT_MARKER`: the steps nearest
+/// the value that failed stay.
+const MAX_POSITION_CHARS: usize = 256;
+
+/// The mark of a cut: at the end of a cut step, and after `$` when outer
+/// steps were dropped.
+const CUT_MARKER: &str = "...";
 
 /// The path from the result to a value, innermost step first: a stop adds
 /// one step at each level that it leaves.
@@ -77,20 +89,77 @@ pub(super) struct Position(Vec<Segment>);
 
 impl Position {
     /// The path as text: `$` for the result itself, then `.field`,
-    /// `[index]` and `['key']` from the outside in.
+    /// `[index]` and `['key']` from the outside in. A path of more than
+    /// `MAX_POSITION_CHARS` characters drops its outermost steps (the text
+    /// is `$...` and the rest), so the last step, the field that failed,
+    /// always shows. A field name is cut at `MAX_SEGMENT_CHARS`.
     pub(super) fn text(&self) -> String {
-        let mut text = String::from("$");
-        for segment in self.0.iter().rev() {
-            match segment {
-                Segment::Field(name) => {
-                    text.push('.');
-                    text.push_str(name);
-                }
-                Segment::Index(index) => text.push_str(&format!("[{index}]")),
-                Segment::Key(key) => text.push_str(&format!("['{key}']")),
+        let steps: Vec<String> = self.0.iter().rev().map(Segment::text).collect();
+        let lengths: Vec<usize> = steps.iter().map(|step| step.chars().count()).collect();
+        let whole = 1 + lengths.iter().sum::<usize>();
+        let mut dropped = 0;
+        let mut kept = whole;
+        if whole > MAX_POSITION_CHARS {
+            kept += CUT_MARKER.len();
+            while kept > MAX_POSITION_CHARS && dropped + 1 < steps.len() {
+                kept -= lengths[dropped];
+                dropped += 1;
             }
         }
+        let mut text = String::from("$");
+        if dropped > 0 {
+            text.push_str(CUT_MARKER);
+        }
+        steps[dropped..].iter().for_each(|step| text.push_str(step));
         text
+    }
+}
+
+impl Segment {
+    /// This step as it reads in a path.
+    fn text(&self) -> String {
+        match self {
+            Self::Field(name) => format!(".{}", cut_to_segment(name)),
+            Self::Index(index) => format!("[{index}]"),
+            Self::Key(key) => format!("['{}']", cut_to_segment(key)),
+        }
+    }
+}
+
+/// `text` as a step of a position: control characters, `"`, `\` and `'`
+/// are written as JSON string escapes, and the result has at most
+/// `MAX_SEGMENT_CHARS` characters, counted after the escapes. A text that
+/// does not fit is cut at a whole character or escape and ends with
+/// `CUT_MARKER`.
+fn cut_to_segment(text: &str) -> String {
+    let mut shown = String::new();
+    let mut shown_chars = 0;
+    for character in text.chars() {
+        let piece = escaped_character(character);
+        let piece_chars = piece.chars().count();
+        if shown_chars + piece_chars > MAX_SEGMENT_CHARS {
+            shown.push_str(CUT_MARKER);
+            return shown;
+        }
+        shown.push_str(&piece);
+        shown_chars += piece_chars;
+    }
+    shown
+}
+
+/// One character as it reads in a step of a position.
+fn escaped_character(character: char) -> String {
+    match character {
+        '"' => String::from("\\\""),
+        '\\' => String::from("\\\\"),
+        '\'' => String::from("\\u0027"),
+        '\n' => String::from("\\n"),
+        '\r' => String::from("\\r"),
+        '\t' => String::from("\\t"),
+        '\u{8}' => String::from("\\b"),
+        '\u{c}' => String::from("\\f"),
+        control if control.is_control() => format!("\\u{:04x}", u32::from(control)),
+        plain => String::from(plain),
     }
 }
 
@@ -230,10 +299,11 @@ pub(super) fn str_keyed_entries(dict: &Bound<'_, PyDict>, rule: KeyRule) -> Opti
     Some(entries)
 }
 
-/// The first characters of a dict key, for a position. Only the head is
-/// converted, so a long key is not copied whole.
+/// The first `MAX_SEGMENT_CHARS + 1` characters of a dict key, for a
+/// position (one more than a step shows, so a longer key is known to be cut).
+/// Only the head is converted, so a long key is not copied whole.
 fn key_label(key: &Bound<'_, PyString>) -> String {
-    let length = key.len().unwrap_or(0).min(KEY_LABEL_CHARS);
+    let length = key.len().unwrap_or(0).min(MAX_SEGMENT_CHARS + 1);
     let Ok(count) = ssize(length) else {
         return String::new();
     };
@@ -690,15 +760,16 @@ impl<'a, 'py> Stepper<'a, 'py> {
                 current,
             } => {
                 *current = None;
-                if *next == *count {
-                    return Ok(Action::Close(b']'));
-                }
                 let list = list.bind(py);
-                // Code that ran between two steps can have changed the list.
-                // Items that were read stay valid: the walk holds a
+                // Code that ran between two steps can have changed the list,
+                // also while an item yielded and this frame waited for its
+                // close. Items that were read stay valid: the walk holds a
                 // reference to each one it took.
                 if list.len() != *count {
                     return Err(refused(WalkRefusal::ChangedWhileWalked));
+                }
+                if *next == *count {
+                    return Ok(Action::Close(b']'));
                 }
                 if *next > 0 {
                     walk.out.push_byte(b',')?;
@@ -856,7 +927,10 @@ impl<'a, 'py> Stepper<'a, 'py> {
                 Ok(())
             }
             Action::Typed { node, value, depth } => self.begin(node, &value, depth),
-            Action::Json { value, depth } => self.begin_json(&value, depth),
+            Action::Json { value, depth } => {
+                self.count_value();
+                self.begin_json(&value, depth)
+            }
             Action::Wrote => Ok(()),
         }
     }
@@ -871,6 +945,12 @@ impl<'a, 'py> Stepper<'a, 'py> {
     /// container that holds it.
     fn begin(&mut self, index: usize, value: &Bound<'py, PyAny>, depth: usize) -> Walked {
         self.count_value();
+        self.begin_node(index, value, depth)
+    }
+
+    /// Begin the value of node `index` without counting it: the caller
+    /// counted it already.
+    fn begin_node(&mut self, index: usize, value: &Bound<'py, PyAny>, depth: usize) -> Walked {
         let plan = self.plan;
         let Some(node) = plan.nodes.get(index) else {
             return Err(Stop::Python(PyRuntimeError::new_err(
@@ -921,7 +1001,7 @@ impl<'a, 'py> Stepper<'a, 'py> {
             },
             Kind::Nullable(inner) => match value.is_none() {
                 true => Ok(self.walk.out.push(b"null")?),
-                false => self.begin(*inner, value, depth),
+                false => self.begin_node(*inner, value, depth),
             },
             Kind::Literal(values) => match literal_matches(values, value)? {
                 true => self.write_scalar(value),
@@ -944,7 +1024,11 @@ impl<'a, 'py> Stepper<'a, 'py> {
     fn fallback(&mut self, index: usize, value: &Bound<'py, PyAny>, depth: usize) -> Walked {
         let plan = self.plan;
         let Some(codec) = plan.nodes.get(index).and_then(|node| node.codec.as_ref()) else {
-            return Err(refused(WalkRefusal::NoCodec));
+            // `Plan::from_description` gives every node that reaches this
+            // call a codec, so this is a defect of the plan.
+            return Err(Stop::Python(PyRuntimeError::new_err(
+                "the plan has no codec for a node that needs one",
+            )));
         };
         let codec = codec.bind(self.py);
         let measured: bool = codec.getattr("measured")?.extract()?;
@@ -1001,7 +1085,7 @@ impl<'a, 'py> Stepper<'a, 'py> {
         if length <= WIDE_CHUNK_CHARS {
             return write_text_whole(self.py, &mut self.walk.out, text);
         }
-        let ascii: bool = text.call_method0("isascii")?.extract()?;
+        let ascii = is_ascii(self.py, text)?;
         self.walk.out.push_byte(b'"')?;
         self.walk.stack.push(Frame::Text {
             string: text.clone().unbind(),
@@ -1144,9 +1228,10 @@ impl<'a, 'py> Stepper<'a, 'py> {
         Ok(fields)
     }
 
-    /// A tagged union: the record of the class of the value, when its
-    /// discriminator holds a tag of that class. Any other value is the
-    /// codec's, so a wrong tag is refused as pydantic refuses it.
+    /// A tagged union: the record of the exact class of the value. Any other
+    /// value is the codec's. The tag is not read here: the node of the
+    /// discriminator field of the record is a `Literal` (the compile allows
+    /// no other), and it refuses a tag that is not its own.
     fn begin_tagged(
         &mut self,
         index: usize,
@@ -1168,19 +1253,7 @@ impl<'a, 'py> Stepper<'a, 'py> {
             return self.fallback(index, value, depth);
         };
         let fields = self.read_fields(record, value)?;
-        // The vector holds the last field first.
-        let tag_at = record
-            .fields
-            .len()
-            .checked_sub(1 + choice.discriminator_field);
-        let tag_holds = match tag_at.and_then(|at| fields.get(at)) {
-            Some(tag) => literal_matches(&choice.tags, tag.bind(self.py))?,
-            None => false,
-        };
-        match tag_holds {
-            true => self.open_fields(choice.record, fields, depth),
-            false => self.fallback(index, value, depth),
-        }
+        self.open_fields(choice.record, fields, depth)
     }
 
     /// Begin a value shaped like JSON: what a position of `JsonValue` holds,
@@ -1240,12 +1313,20 @@ fn is_exhausted(frame: &Frame) -> bool {
     }
 }
 
+/// Whether `text` is ASCII, by `str.isascii` of the base type: a `str`
+/// subclass cannot run its own code here.
+fn is_ascii(py: Python<'_>, text: &Bound<'_, PyString>) -> PyResult<bool> {
+    py.get_type::<PyString>()
+        .call_method1("isascii", (text,))?
+        .extract()
+}
+
 /// Write a string whole, between quotes. A wide string is converted piece by
 /// piece (`write_wide_piece`).
 fn write_text_whole(py: Python<'_>, out: &mut OutputBlocks, text: &Bound<'_, PyString>) -> Walked {
     out.push_byte(b'"')?;
     let length = text.len()?;
-    let whole = length <= WIDE_CHUNK_CHARS || text.call_method0("isascii")?.extract()?;
+    let whole = length <= WIDE_CHUNK_CHARS || is_ascii(py, text)?;
     match whole {
         true => {
             let content = text
@@ -1295,4 +1376,75 @@ fn write_key(py: Python<'_>, out: &mut OutputBlocks, key: &Bound<'_, PyString>) 
     }
     write_text_whole(py, out, key)?;
     Ok(out.push_byte(b':')?)
+}
+
+#[cfg(test)]
+mod position_tests {
+    use super::{Position, Segment, CUT_MARKER, MAX_POSITION_CHARS, MAX_SEGMENT_CHARS};
+
+    /// A position from the outside in (the order of a path), stored
+    /// innermost first as a stop collects it.
+    fn position_of(outer_to_inner: Vec<Segment>) -> Position {
+        Position(outer_to_inner.into_iter().rev().collect())
+    }
+
+    #[test]
+    fn a_path_that_fits_is_written_whole() {
+        let position = position_of(vec![
+            Segment::Field("rows".into()),
+            Segment::Index(3),
+            Segment::Key("k".into()),
+            Segment::Field("price".into()),
+        ]);
+
+        assert_eq!(position.text(), "$.rows[3]['k'].price");
+    }
+
+    #[test]
+    fn a_field_name_over_the_segment_bound_is_cut_with_the_marker() {
+        let name = "f".repeat(MAX_SEGMENT_CHARS + 1);
+
+        let text = position_of(vec![Segment::Field(name)]).text();
+
+        assert_eq!(
+            text,
+            format!("$.{}{CUT_MARKER}", "f".repeat(MAX_SEGMENT_CHARS))
+        );
+    }
+
+    #[test]
+    fn a_field_name_at_the_segment_bound_is_not_cut() {
+        let name = "f".repeat(MAX_SEGMENT_CHARS);
+
+        let text = position_of(vec![Segment::Field(name.clone())]).text();
+
+        assert_eq!(text, format!("$.{name}"));
+    }
+
+    #[test]
+    fn a_path_over_the_total_bound_drops_the_outer_steps_and_keeps_the_last() {
+        let mut steps: Vec<Segment> = (0..200)
+            .map(|number| Segment::Key(format!("{number:0>40}")))
+            .collect();
+        steps.push(Segment::Field("price".into()));
+
+        let text = position_of(steps).text();
+
+        assert!(text.chars().count() <= MAX_POSITION_CHARS, "{}", text.len());
+        assert!(text.starts_with(&format!("${CUT_MARKER}[")), "{text}");
+        assert!(text.ends_with(".price"), "{text}");
+    }
+
+    #[test]
+    fn a_path_at_the_total_bound_is_not_cut() {
+        // `$` and four steps of `['` + 58 characters + `']` would pass the
+        // bound; build steps that total it exactly.
+        let step = Segment::Index(1);
+        let steps = vec![step; (MAX_POSITION_CHARS - 1) / 3];
+
+        let text = position_of(steps).text();
+
+        assert_eq!(text.chars().count(), 1 + 3 * ((MAX_POSITION_CHARS - 1) / 3));
+        assert!(!text.contains(CUT_MARKER), "{text}");
+    }
 }

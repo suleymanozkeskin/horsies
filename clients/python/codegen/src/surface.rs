@@ -4093,7 +4093,7 @@ const FRAME_CLASSES: &[StubClass] = &[
         name: "WalkRefused",
         doc: "The encoder did not write the value. The caller refuses the result with the position\nand the reason; the encoder ran no other path on the value.",
         constructor: Constructor::NoConstructor,
-        properties: &[property("reason", "Literal['TOO_DEEP', 'NON_FINITE_FLOAT', 'LONE_SURROGATE', 'RESERVED_KEY', 'INTEGER_DIGITS', 'NOT_JSON_NATIVE', 'MISSING_FIELD', 'CHANGED_WHILE_WALKED', 'NO_CODEC']"), property("position", "str")],
+        properties: &[property("reason", "Literal['TOO_DEEP', 'NON_FINITE_FLOAT', 'LONE_SURROGATE', 'RESERVED_KEY', 'INTEGER_DIGITS', 'NOT_JSON_NATIVE', 'MISSING_FIELD', 'CHANGED_WHILE_WALKED']"), property("position", "str")],
         methods: &[],
     },
     StubClass {
