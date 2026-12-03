@@ -205,6 +205,106 @@ def test_a_valid_file_plans_every_id(
     )
 
 
+def _write_plan_checks(repository: Path, finds: Mapping[str, tuple[str, str]]) -> Path:
+    """A check file with one check per id; `finds` maps id -> (file, find)."""
+    text = ''
+    for identifier, (file, find) in finds.items():
+        text += (
+            VALID_FILE.replace('guard-line', identifier)
+            .replace('guarded.txt', file)
+            .replace('find = "guard = on"', f'find = "{find}"')
+            .replace('replace = "guard = off"', f'replace = "{find}x"')
+        )
+    check_file = repository / 'checks.toml'
+    check_file.write_text(text, encoding='utf-8')
+    return check_file
+
+
+def test_matches_plans_when_every_find_matches_once(
+    repository: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (repository / 'twice.txt').write_text('a\nb\n', encoding='utf-8')
+    check_file = _write_plan_checks(
+        repository,
+        {'one': ('guarded.txt', 'guard = on'), 'two': ('twice.txt', 'a')},
+    )
+    output = repository / 'github_output'
+    monkeypatch.setenv('GITHUB_OUTPUT', str(output))
+    assert group_verify.command_plan(check_file, repository, matches=True) == 0
+    assert output.read_text(encoding='utf-8') == 'ids=["one", "two"]\ncount=2\n'
+
+
+def test_matches_names_a_check_whose_find_matches_nowhere(
+    repository: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    output = repository / 'github_output'
+    monkeypatch.setenv('GITHUB_OUTPUT', str(output))
+    check_file = _write_plan_checks(
+        repository, {'moved': ('guarded.txt', 'absent text')}
+    )
+    assert group_verify.command_plan(check_file, repository, matches=True) == 1
+    assert (
+        '::error::moved: guarded.txt: `find` matches nowhere\n'
+        in capsys.readouterr().out
+    )
+    assert not output.exists()
+
+
+def test_matches_names_a_check_whose_find_matches_twice(
+    repository: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (repository / 'twice.txt').write_text('a\nb\na\n', encoding='utf-8')
+    check_file = _write_plan_checks(repository, {'dup': ('twice.txt', 'a')})
+    assert group_verify.command_plan(check_file, repository, matches=True) == 1
+    assert (
+        '::error::dup: twice.txt: `find` matches 2 times, at lines [1, 3]\n'
+        in capsys.readouterr().out
+    )
+
+
+def test_matches_names_a_check_whose_file_is_missing(
+    repository: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    check_file = _write_plan_checks(repository, {'gone': ('missing.txt', 'a')})
+    assert group_verify.command_plan(check_file, repository, matches=True) == 1
+    assert (
+        '::error::gone: missing.txt: not a file in the tested tree\n'
+        in capsys.readouterr().out
+    )
+
+
+def test_matches_prints_every_failing_check(
+    repository: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    check_file = _write_plan_checks(
+        repository,
+        {
+            'first': ('guarded.txt', 'absent text'),
+            'fine': ('guarded.txt', 'guard = on'),
+            'second': ('missing.txt', 'a'),
+        },
+    )
+    assert group_verify.command_plan(check_file, repository, matches=True) == 1
+    printed = capsys.readouterr().out
+    assert '::error::first: guarded.txt:' in printed
+    assert '::error::second: missing.txt:' in printed
+    assert 'fine' not in printed
+
+
+def test_without_matches_a_find_that_matches_nowhere_still_plans(
+    repository: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    output = repository / 'github_output'
+    monkeypatch.setenv('GITHUB_OUTPUT', str(output))
+    check_file = _write_plan_checks(
+        repository, {'moved': ('guarded.txt', 'absent text')}
+    )
+    assert group_verify.command_plan(check_file, repository) == 0
+    assert output.read_text(encoding='utf-8') == 'ids=["moved"]\ncount=1\n'
+
+
 def test_an_empty_file_plans_no_check(tmp_path: Path) -> None:
     check_file = tmp_path / 'checks.toml'
     check_file.write_text('', encoding='utf-8')
