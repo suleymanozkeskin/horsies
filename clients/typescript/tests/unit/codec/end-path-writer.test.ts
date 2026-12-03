@@ -484,6 +484,15 @@ describe("the slices of a long string and of a large unit", () => {
     assert(lengths.every((length) => length <= END_SLICE_BYTES + 1), `lengths ${lengths.join(",")}`);
   });
 
+  test("a dense unit under 1 MiB yields inside its read-back parse", () => {
+    const zeros = Array.from({ length: 500_000 }, () => 0);
+    const run = walk(checkedKind(kindOf(h.array(h.int())), () => ok(true)), zeros);
+
+    assert(run.walked.ok);
+    assert(zeros.length * 2 < END_SLICE_BYTES);
+    assert(run.yields >= 40, `yields ${String(run.yields)}`);
+  });
+
   test("each pass over a unit of 3 MiB is a slice of its own", () => {
     const big = "z".repeat(3 * END_SLICE_BYTES);
     const run = walk(checkedKind(kindOf(h.string()), () => ok(true)), big);

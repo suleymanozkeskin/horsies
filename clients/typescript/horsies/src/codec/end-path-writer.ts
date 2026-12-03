@@ -19,7 +19,7 @@ import { err, ok, type Result } from "../wire/result.ts";
 import { END_SLICE_BYTES, END_SLICE_UNIT_WEIGHT } from "./end-path-bounds.ts";
 import { classify } from "./end-path-plan.ts";
 import { pieceEnd } from "./end-path-pieces.ts";
-import { readTree, readTreeInSlices } from "./number-text.ts";
+import { readTreeInSlices } from "./number-text.ts";
 import { decodeNode } from "./reader.ts";
 import { firstDifference, readBackChanged, readBackRefused } from "./read-back.ts";
 import {
@@ -343,16 +343,14 @@ function* readBackUnit(
 ): Generator<void, ReadBackEnd> {
   const json = writtenTextOf([text]);
   const large = text.length > END_SLICE_BYTES;
-  let tree;
+
+  // Our own parse follows both slice bounds at any size; it yields only when one is reached.
+  const tree = yield* readTreeInSlices(json, (characters) => {
+    buffer.addWork(characters);
+  });
 
   if (large) {
-    tree = yield* readTreeInSlices(json, (characters) => {
-      buffer.addWork(characters);
-    });
     yield;
-  } else {
-    tree = readTree(json);
-    buffer.addWork(text.length);
   }
 
   const worker = decodeNode(kind, tree, path, depth, "worker");
