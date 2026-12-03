@@ -4,6 +4,8 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
+import { z } from "zod";
+
 import {
   addonEndPathPort,
   type EndPathHost,
@@ -292,6 +294,84 @@ describe("the brackets and the turns", () => {
 
     await assert.rejects(walkInSlices({ marks, port, kind, value: "a", bound: BOUND }), /planned/u);
     assert.equal(open(), 0);
+  });
+});
+
+describe("a failure after the first slice", () => {
+  const throwingAt = (length: number, index: number): number[] => {
+    const items = ints(length);
+
+    Object.defineProperty(items, index, {
+      get: () => {
+        throw new Error("planned getter");
+      },
+    });
+
+    return items;
+  };
+
+  test("a getter that throws at the second slice ends the run with its error and leaves no bracket open", async () => {
+    const port = new FakePort();
+    const run = await adapterRun(listBody(throwingAt(25_000, 15_000)), "{}", undefined, undefined, sliced(port));
+    const parts = errorParts(run.outcome);
+
+    assert.deepEqual(parts.code, { kind: "builtIn", code: "UNHANDLED_EXCEPTION" });
+    assert.equal(port.works.length, 1);
+    assert.equal(port.turns, 1);
+    assert.deepEqual(run.marks.spans.filter((span) => span === "endPathEnter").length, run.marks.spans.filter((span) => span === "endPathLeave").length);
+    assert.deepEqual(run.observation.ends, [{ kind: "failed", code: "UNHANDLED_EXCEPTION" }]);
+  });
+
+  test("a checked callback that throws at the second slice ends the run with its error", async () => {
+    const port = new FakePort();
+    let calls = 0;
+
+    const task = defineTask({
+      name: "checked_list",
+      input: {},
+      output: z.array(
+        z.number().int().refine(() => {
+          calls += 1;
+
+          if (calls === 3_000) {
+            throw new Error("planned check");
+          }
+
+          return true;
+        }),
+      ),
+    });
+
+    const body = implementationParts(implementationOf(task, (_input, { ok: value }) => value(ints(1_000)), []));
+    const run = await adapterRun(body, "{}", undefined, undefined, sliced(port));
+
+    assert.deepEqual(errorParts(run.outcome).code, { kind: "builtIn", code: "UNHANDLED_EXCEPTION" });
+    assert(port.works.length >= 1, `work calls ${String(port.works.length)}`);
+    assert.equal(run.marks.spans.filter((span) => span === "endPathEnter").length, run.marks.spans.filter((span) => span === "endPathLeave").length);
+    assert.deepEqual(run.observation.ends, [{ kind: "failed", code: "UNHANDLED_EXCEPTION" }]);
+  });
+
+  test("a refusal in a slice that the core stopped is the stop, not the refusal", async () => {
+    const port = new FakePort();
+
+    port.stopAtWork = 2;
+    const value: unknown[] = ints(15_000);
+
+    value[12_000] = 1.5;
+    const end = await walkInSlices({ marks: new RecordingMarks(), port, kind: kindOf(h.array(h.int())), value, bound: BOUND });
+
+    assert.deepEqual(end, { kind: "stopped", cause: "OPERATOR" });
+    assert.equal(port.works.length, 2);
+  });
+
+  test("a refusal that no stop met stays the refusal", async () => {
+    const port = new FakePort();
+    const value: unknown[] = ints(15_000);
+
+    value[12_000] = 1.5;
+    const end = await walkInSlices({ marks: new RecordingMarks(), port, kind: kindOf(h.array(h.int())), value, bound: BOUND });
+
+    assert.equal(end.kind, "refused");
   });
 });
 

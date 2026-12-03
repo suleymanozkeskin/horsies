@@ -135,7 +135,8 @@ function* walkString(buffer: SliceBuffer, value: unknown, path: string, depth: n
     buffer.writeFraming(escaped.value.slice(1, -1));
     start = end;
 
-    if (start < value.length && buffer.spent()) {
+    // Each chunk is `END_SLICE_BYTES` characters of input: the slice is spent after it.
+    if (start < value.length) {
       yield;
     }
   }
@@ -174,7 +175,7 @@ function* walkArray(buffer: SliceBuffer, kind: ArrayKind, value: unknown, path: 
 
   const length = value.length;
 
-  buffer.writeFraming("[");
+  buffer.writeOpening("[");
 
   for (let index = 0; index < length; index += 1) {
     if (buffer.spent()) {
@@ -217,7 +218,7 @@ function* walkRecord(buffer: SliceBuffer, kind: RecordKind, value: unknown, path
   const keys = Object.keys(value);
   const at = entryPath(path);
 
-  buffer.writeFraming("{");
+  buffer.writeOpening("{");
 
   for (const [index, key] of keys.entries()) {
     if (buffer.spent()) {
@@ -261,7 +262,7 @@ function* walkObject(buffer: SliceBuffer, kind: ObjectKind, value: unknown, path
     return level;
   }
 
-  buffer.writeFraming("{");
+  buffer.writeOpening("{");
   let first = true;
 
   for (const member of kind.members) {
@@ -269,6 +270,7 @@ function* walkObject(buffer: SliceBuffer, kind: ObjectKind, value: unknown, path
       yield;
     }
 
+    buffer.spendExamined();
     const at = memberPath(path, member.name);
 
     if (!Object.hasOwn(value, member.name)) {
@@ -277,7 +279,7 @@ function* walkObject(buffer: SliceBuffer, kind: ObjectKind, value: unknown, path
           return refuse("MissingMember", at, "a required member is missing");
         case "optional":
         case "defaulted":
-          // An absent member writes nothing and costs nothing.
+          // An absent member writes nothing and adds no work; it cost one credit above.
           continue;
         default:
           return unreachable(member.presence, "walkObject");
@@ -305,6 +307,12 @@ function* walkUnit(buffer: SliceBuffer, kind: Kind, value: unknown, path: string
 
   if (!written.ok) {
     return written;
+  }
+
+  if (sink.text.length > END_SLICE_BYTES) {
+    // The pass that wrote the text is a slice of its own.
+    buffer.addWork(sink.text.length);
+    yield;
   }
 
   const readBack = yield* readBackUnit(buffer, kind, sink.text, path, depth);
@@ -341,6 +349,7 @@ function* readBackUnit(
     tree = yield* readTreeInSlices(json, (characters) => {
       buffer.addWork(characters);
     });
+    yield;
   } else {
     tree = readTree(json);
     buffer.addWork(text.length);
@@ -377,6 +386,10 @@ function* readBackUnit(
 
   if (!rewritten.ok) {
     return err(readBackChanged(`the read value does not write again: ${refusalText(rewritten.error)}`, path));
+  }
+
+  if (large) {
+    yield;
   }
 
   const same = large ? yield* equalInSlices(buffer, text, again.text) : text === again.text;

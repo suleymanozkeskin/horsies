@@ -151,6 +151,43 @@ describe("the sliced walker yields when its slice is spent", () => {
     assert.equal(run.works[0], 2);
   });
 
+  test("200,000 empty arrays yield once per END_SLICE_VALUES credits", () => {
+    const run = walk(kindOf(h.array(h.array(h.int()))), Array.from({ length: 200_000 }, () => []));
+
+    assert(run.walked.ok);
+    assert(run.yields >= Math.floor(200_000 / END_SLICE_VALUES), `yields ${String(run.yields)}`);
+  });
+
+  test("200,000 empty records yield once per END_SLICE_VALUES credits", () => {
+    const run = walk(kindOf(h.array(h.record(h.int()))), Array.from({ length: 200_000 }, () => ({})));
+
+    assert(run.walked.ok);
+    assert(run.yields >= Math.floor(200_000 / END_SLICE_VALUES), `yields ${String(run.yields)}`);
+  });
+
+  test("200,000 objects with no member yield once per END_SLICE_VALUES credits", () => {
+    const run = walk(kindOf(h.array(h.object({}))), Array.from({ length: 200_000 }, () => ({})));
+
+    assert(run.walked.ok);
+    assert(run.yields >= Math.floor(200_000 / END_SLICE_VALUES), `yields ${String(run.yields)}`);
+  });
+
+  test("200,000 objects of 50 absent optional members yield once per END_SLICE_VALUES credits", () => {
+    const wire = h.object(Object.fromEntries(Array.from({ length: 50 }, (_, index) => [`m${String(index)}`, h.int().optional()])));
+    const run = walk(kindOf(h.array(wire)), Array.from({ length: 200_000 }, () => ({})));
+
+    assert(run.walked.ok);
+    // 51 credits per object (the object and its 50 examined members).
+    assert(run.yields >= Math.floor((200_000 * 51) / END_SLICE_VALUES), `yields ${String(run.yields)}`);
+  });
+
+  test("an absent optional member adds no work, however many the type declares", () => {
+    const none = h.object({});
+    const many = h.object(Object.fromEntries(Array.from({ length: 100 }, (_, index) => [`m${String(index)}`, h.int().optional()])));
+
+    assert.equal(walk(kindOf(many), {}).works[0], walk(kindOf(none), {}).works[0]);
+  });
+
   test("an array that grows after its first slice ends the walk", () => {
     const items: number[] = Array.from({ length: END_SLICE_VALUES + 5 }, (_, index) => index);
     const buffer = new SliceBuffer();
@@ -368,12 +405,100 @@ describe("the sliced reader gives the tree of readTree", () => {
     assert.deepEqual(step.value, readTree(json));
   });
 
+  test("25,000 integers (under 1 MiB) yield on the value bound", () => {
+    const source = JSON.stringify(Array.from({ length: 25_000 }, () => 0));
+    let yields = 0;
+    const steps = readTreeInSlices(jsonTextCheckedByCore(source), () => undefined);
+    let step = steps.next();
+
+    assert(source.length < END_SLICE_BYTES);
+
+    while (step.done !== true) {
+      yields += 1;
+      step = steps.next();
+    }
+
+    assert.equal(yields, 2);
+  });
+
+  test("a string literal of 3 MiB yields inside the string and reads back the same string", () => {
+    const big = "z".repeat(3 * END_SLICE_BYTES);
+    const json = jsonTextCheckedByCore(JSON.stringify(big));
+    let work = 0;
+    let yields = 0;
+
+    const steps = readTreeInSlices(json, (characters) => {
+      work += characters;
+    });
+
+    let step = steps.next();
+
+    while (step.done !== true) {
+      yields += 1;
+      step = steps.next();
+    }
+
+    assert(yields >= 3, `yields ${String(yields)}`);
+    assert.equal(work, json.length);
+    assert.equal(step.value, big);
+  });
+
+  test("a long string with escapes and a long key keep their scan state across yields", () => {
+    const value = 'a\n\u00e9"\\'.repeat(400_000);
+    const source = JSON.stringify({ [value]: [value, 1] });
+    const json = jsonTextCheckedByCore(source);
+    let yields = 0;
+
+    const steps = readTreeInSlices(json, () => undefined);
+
+    let step = steps.next();
+
+    while (step.done !== true) {
+      yields += 1;
+      step = steps.next();
+    }
+
+    assert(yields >= 2, `yields ${String(yields)}`);
+    assert.deepEqual(step.value, readTree(json));
+  });
+
   test("a text nested past the bound is refused as readTree refuses it", () => {
     const source = "[".repeat(400) + "]".repeat(400);
     const steps = readTreeInSlices(jsonTextCheckedByCore(source), () => undefined);
 
     assert.throws(() => steps.next(), /more than 300 levels/u);
     assert.throws(() => readTree(jsonTextCheckedByCore(source)), /more than 300 levels/u);
+  });
+});
+
+describe("the slices of a long string and of a large unit", () => {
+  test("a surrogate pair on a chunk edge does not let a slice grow past one chunk", () => {
+    // The first chunk ends between two pairs; the second chunk ends inside a pair and backs up by one character.
+    const pair = "\u{1F600}";
+    const value = `${pair.repeat(END_SLICE_BYTES / 2)}x${pair.repeat(1_000_000)}`;
+    const buffer = new SliceBuffer();
+    const steps = walkResult(kindOf(h.string()), value, buffer);
+    const lengths: number[] = [];
+
+    for (let step = steps.next(); ; step = steps.next()) {
+      lengths.push(buffer.take().text.length);
+
+      if (step.done === true) {
+        break;
+      }
+    }
+
+    assert(lengths.length >= 3, `slices ${String(lengths.length)}`);
+    assert(lengths.every((length) => length <= END_SLICE_BYTES + 1), `lengths ${lengths.join(",")}`);
+  });
+
+  test("each pass over a unit of 3 MiB is a slice of its own", () => {
+    const big = "z".repeat(3 * END_SLICE_BYTES);
+    const run = walk(checkedKind(kindOf(h.string()), () => ok(true)), big);
+
+    assert(run.walked.ok);
+    // The write, the parse (at least 3 parts and one after it), two decodes, the second write, the comparison (3 parts).
+    assert(run.yields >= 11, `yields ${String(run.yields)}`);
   });
 });
 
@@ -388,7 +513,7 @@ describe("a record of 1,000,000 keys", () => {
     const run = walk(kindOf(h.record(h.int())), record);
 
     assert(run.walked.ok);
-    assert.equal(run.yields, 99);
+    assert.equal(run.yields, 100);
     assert.equal(run.text, JSON.stringify(record));
   });
 });
