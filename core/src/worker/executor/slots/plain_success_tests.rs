@@ -507,6 +507,11 @@ async fn a_result_that_is_not_held_is_written_by_its_one_send() {
 /// its reply is lost, and no send follows. The end settles as a span that
 /// ended with the commit unknown; history holds the result the one send
 /// carried.
+///
+/// The sends of the write are the requests that carry its task id. The end
+/// of the write pokes the drain of the owed notices, which opens a new
+/// connection after the lost one, so the round trips at the proxy also hold
+/// that connection's setup; the drain carries no task id.
 #[tokio::test]
 #[serial_test::serial(timing)]
 async fn a_result_that_is_not_held_takes_one_send_and_its_lost_reply_ends_the_span() {
@@ -526,14 +531,14 @@ async fn a_result_that_is_not_held_takes_one_send_and_its_lost_reply_ends_the_sp
     seed_running(&pool, task.task_id, WORKER, task.claimed_at).await;
 
     proxy.drop_reply_to_request_carrying(task.task_id.as_bytes());
-    proxy.reset_round_trips();
+    proxy.count_requests_carrying(task.task_id.as_bytes());
     let settled = writer.settle(&task, reported_value()).await;
 
     assert_eq!(
         settled,
         Settlement::EndWriteSpanEnded(crate::events::SpanEndState::CommitUnknown)
     );
-    assert_eq!(proxy.round_trips(), 1, "one send, no second");
+    assert_eq!(proxy.requests_carrying_marker(), 1, "one send, no second");
     assert_eq!(
         history_status(&pool, task.task_id).await.as_deref(),
         Some("COMPLETED")
