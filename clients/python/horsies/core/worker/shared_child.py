@@ -523,8 +523,8 @@ class FrameWriter:
 
     def _run(self) -> None:
         """Write what the lanes hold, in the order of the class doc, until
-        close. ``item`` is the only local that refers to a frame, and it is
-        deleted after the write."""
+        close. ``body`` is the only local that refers to a frame of the body
+        lane, and it is deleted after the write."""
         while True:
             with self._wake:
                 while not (

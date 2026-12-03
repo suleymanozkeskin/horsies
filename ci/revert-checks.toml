@@ -219,11 +219,9 @@ timeout_minutes = 45
 [[check]]
 id = "shared-child-writer-keeps-no-written-result"
 file = "clients/python/horsies/core/worker/shared_child.py"
-find = '''                case _:
-                    self._write(item)
-            del item'''
-replace = '''                case _:
-                    self._write(item)'''
+find = '''            self._write_body(body)
+            del body'''
+replace = '''            self._write_body(body)'''
 command = "cd clients/python && uv run pytest tests/unit/test_shared_child.py::TestAWrittenResultIsFreed::test_results_written_one_after_another_leave_no_copy -q"
 expect = "fail"
 
@@ -1277,20 +1275,8 @@ expect = "fail"
 [[check]]
 id = "encoder-dict-walked-live"
 file = "clients/python/bridge/src/encode/walk.rs"
-find = '''                    Some(entries) => self.write_dict(*item, &entries, depth),'''
-replace = '''                    Some(_) => {
-                        let depth = enter(depth)?;
-                        self.out.push_byte(b'{')?;
-                        for (position, (key, element)) in dict.iter().enumerate() {
-                            if position > 0 {
-                                self.out.push_byte(b',')?;
-                            }
-                            let key = key.cast_into::<PyString>().map_err(PyErr::from)?;
-                            self.write_key(&key)?;
-                            self.walk(*item, &element, depth)?;
-                        }
-                        Ok(self.out.push_byte(b'}')?)
-                    }'''
+find = '''                    Some(entries) => self.open_dict(entries, Items::Typed(*item), depth),'''
+replace = '''                    Some(_) => self.fallback(index, value, depth),'''
 command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "hook_that_resizes_the_dict" -q'''
 expect = "fail"
 
@@ -1357,9 +1343,9 @@ expect = "fail"
 [[check]]
 id = "encoder-isascii-of-a-subclass-runs-its-own-code"
 file = "clients/python/bridge/src/encode/walk.rs"
-find = '''            .call_method1("isascii", (text,))?'''
-replace = '''            .call_method1("__len__", (text,))
-            .and_then(|_| text.call_method0("isascii"))?'''
+find = '''        .call_method1("isascii", (text,))?'''
+replace = '''        .call_method1("__len__", (text,))
+        .and_then(|_| text.call_method0("isascii"))?'''
 command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "str_subclass_cannot_run_its_own_isascii" -q'''
 expect = "fail"
 
