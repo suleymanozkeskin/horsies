@@ -50,6 +50,7 @@ from horsies.core.worker.child_frames import (
     ChildFrame,
     MAX_LEFTOVER_TASK_NAMES,
     DeadlineFiredFrame,
+    EndProgressFrame,
     LeftoverCancelFrame,
     LeftoverStuckFrame,
     ReadyFrame,
@@ -65,6 +66,7 @@ from horsies.core.worker.child_frames import (
 )
 from horsies import CancelCause, CancelNotRequested, CancelRequested, RunCancelState
 from horsies.core.worker.child_runner import CHILD_HOOK_FAILURE_EXIT_CODE
+from horsies.core.worker.end_path import EndPath, NoEndPath
 from horsies.core.worker.run_cancel import RunCancel, SkipTheBody, StartTheBody
 from horsies.core.worker.run_return import (
     CancelledBody,
@@ -99,7 +101,7 @@ from tests.fixtures.core_frames import (
     stop_frame,
 )
 from tests.fixtures.run_count import CountedRuns
-from tests.fixtures.run_return import STARTED_AT, set_running
+from tests.fixtures.run_return import STARTED_AT, set_running, text_of_envelope
 
 EXECUTOR_THREADS = 4
 """The size of the default executor of a test child."""
@@ -156,6 +158,12 @@ class _RecordingWriter:
     def send_result(self, task_name: str, frame: FrameWithResult) -> None:
         self.frames.append(frame)
 
+    def set_progress(self, frame: EndProgressFrame) -> None:
+        _ = frame
+
+    def clear_progress(self, dispatch: int) -> None:
+        _ = dispatch
+
 
 class _ScriptedSeats:
     """Each run awaits the behavior registered for its task name, and sets
@@ -184,6 +192,7 @@ class _ScriptedSeats:
         body_end: Callable[[], BodyEndOrder],
         cancel: RunCancel,
         spans: ExcludedSpans,
+        end_path: EndPath | NoEndPath,
     ) -> SeatReturn:
         """A task named in ``starts`` awaits that start write first. The
         body begins with ``cancel`` as the real runner does, and a cancel
@@ -2210,9 +2219,9 @@ class TestFrameWriter:
         writer.close(RUN_TIMEOUT_S)
 
         match written:
-            case [SharedResultFrame(end=ResultEnvelope(text=str() as text))]:
-                assert 'result of task fetch is 11 bytes' in text
-                assert 'WORKER_SERIALIZATION_ERROR' in text
+            case [SharedResultFrame(end=ResultEnvelope(text=text))]:
+                assert 'result of task fetch is 11 bytes' in text_of_envelope(text)
+                assert 'WORKER_SERIALIZATION_ERROR' in text_of_envelope(text)
             case _:
                 raise AssertionError(written)
 
@@ -2233,9 +2242,8 @@ class TestBoundedResultFrame:
         bounded = bounded_result_frame('fetch', frame)
 
         assert isinstance(bounded, LeftoverCancelFrame)
-        assert isinstance(bounded.returned.text, str)
-        assert 'result of task fetch is 11 bytes' in bounded.returned.text
-        assert 'WORKER_SERIALIZATION_ERROR' in bounded.returned.text
+        assert 'result of task fetch is 11 bytes' in text_of_envelope(bounded.returned.text)
+        assert 'WORKER_SERIALIZATION_ERROR' in text_of_envelope(bounded.returned.text)
 
     def test_a_timed_out_end_passes_unchanged(self) -> None:
         frame = SharedResultFrame(

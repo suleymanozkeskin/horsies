@@ -4125,6 +4125,33 @@ const FRAME_CLASSES: &[StubClass] = &[
         methods: &[],
     },
     StubClass {
+        name: "EncodeYielded",
+        doc: "A walk that gave the thread back with more to write. work is the count of the walk so far:\nthe values that it begun, the bytes that it wrote and the bytes that its codecs read back. It\ngrows at every step.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("work", "int")],
+        methods: &[],
+    },
+    StubClass {
+        name: "EncodeRun",
+        doc: "The walk of one result, in steps. step writes until its budget is spent and then gives\nthe thread back, so the caller runs other work between two steps. The walk keeps the value\nand what it has not written yet. After step gave a result other than EncodeYielded, or\nraised, the walk is over: release drops what it still holds.",
+        constructor: Constructor::Parameters(&[positional("plan", "EncodePlan"), positional("value", "object"), positional("spans", "object")]),
+        properties: &[property("work", "int")],
+        methods: &[
+            StubFunction {
+                name: "step",
+                parameters: &[positional("values", "int"), positional("bytes", "int"), positional("unit_weight", "int")],
+                returns: TypeText::Plain("EncodeYielded | EncodedText | WalkRefused | UnitRaised | ResultOverBound"),
+                doc: "Write until values credits or bytes bytes are spent, or the result is whole. A value\ncosts one credit, and a position that goes to a codec costs unit_weight more. Raises what a\ncall of the walk itself raises (not what a codec raises), and RuntimeError for a step after\nthe walk was over.",
+            },
+            StubFunction {
+                name: "release",
+                parameters: &[positional("values", "int")],
+                returns: TypeText::Plain("bool"),
+                doc: "Drop at most values of the entries that the walk still holds. True when it holds\nnothing. Call it after the walk is over and its result is not used.",
+            },
+        ],
+    },
+    StubClass {
         name: "FrameWriteFailed",
         doc: "A write of a child frame that failed with an error of the operating system that no other\noutcome of write_child_frame names. Part of the frame may have reached the channel.",
         constructor: Constructor::NoConstructor,
@@ -4135,7 +4162,7 @@ const FRAME_CLASSES: &[StubClass] = &[
         name: "ProtocolNumbers",
         doc: "The protocol version, the exit codes of a child, the spawn request byte, and the bounds\nthat a child applies before it builds a frame: the names of a report of left work, the\nbytes of a body, the handlers of a handler child and the characters of a handler name.",
         constructor: Constructor::NoConstructor,
-        properties: &[property("protocol_version", "int"), property("parent_gone_exit_code", "int"), property("bad_parent_frame_exit_code", "int"), property("bad_arguments_exit_code", "int"), property("stopped_with_executor_threads_exit_code", "int"), property("boot_failed_exit_code", "int"), property("reparent_failed_exit_code", "int"), property("protocol_mismatch_exit_code", "int"), property("core_stopped_exit_code", "int"), property("run_lease_ended_exit_code", "int"), property("child_hook_failed_exit_code", "int"), property("spawn_request_byte", "int"), property("max_leftover_task_names", "int"), property("max_body_bytes", "int"), property("max_event_handlers", "int"), property("max_handler_name_chars", "int")],
+        properties: &[property("protocol_version", "int"), property("parent_gone_exit_code", "int"), property("bad_parent_frame_exit_code", "int"), property("bad_arguments_exit_code", "int"), property("stopped_with_executor_threads_exit_code", "int"), property("boot_failed_exit_code", "int"), property("reparent_failed_exit_code", "int"), property("protocol_mismatch_exit_code", "int"), property("core_stopped_exit_code", "int"), property("run_lease_ended_exit_code", "int"), property("child_hook_failed_exit_code", "int"), property("spawn_request_byte", "int"), property("max_leftover_task_names", "int"), property("max_body_bytes", "int"), property("max_event_handlers", "int"), property("max_handler_name_chars", "int"), property("end_progress_interval_ms", "int"), property("end_work_bound", "int")],
         methods: &[],
     },
     StubClass {
@@ -4341,6 +4368,13 @@ const FRAME_CLASSES: &[StubClass] = &[
         name: "LeftoverStuckFrame",
         doc: "The work a run left after its return did not stop after its cancel rounds.",
         constructor: Constructor::Parameters(&[keyword("dispatch", "int"), keyword("task_id", "uuid.UUID"), keyword("work", "StuckWork"), keyword("returned", "TaskResult | WorkerFailure"), keyword("started_at", "datetime.datetime")]),
+        properties: &[],
+        methods: &[],
+    },
+    StubClass {
+        name: "EndProgressFrame",
+        doc: "The body of a run returned before its deadline, and its end path still works: work is the\ncount of that end path so far, from 0 to the end_work_bound of protocol_numbers.",
+        constructor: Constructor::Parameters(&[keyword("dispatch", "int"), keyword("task_id", "uuid.UUID"), keyword("work", "int")]),
         properties: &[],
         methods: &[],
     },
@@ -4631,7 +4665,7 @@ const FUNCTIONS: &[StubFunction] = &[
     },
     StubFunction {
         name: "encode_child_frame",
-        parameters: &[positional("frame", "ReadyFrame | BootFailedFrame | ResultFrame | BodyReturnedFrame | LeftWorkEndedFrame | LeftWorkStuckFrame | SharedResultFrame | DeadlineFiredFrame | SecondCancelFrame | CancelFiredFrame | RunCancelledFrame | RunStuckFrame | LeftoverCancelFrame | LeftoverStuckFrame | LoopBlockedFrame | HandlerStatsFrame")],
+        parameters: &[positional("frame", "ReadyFrame | BootFailedFrame | ResultFrame | BodyReturnedFrame | LeftWorkEndedFrame | LeftWorkStuckFrame | SharedResultFrame | DeadlineFiredFrame | SecondCancelFrame | CancelFiredFrame | RunCancelledFrame | RunStuckFrame | LeftoverCancelFrame | LeftoverStuckFrame | EndProgressFrame | LoopBlockedFrame | HandlerStatsFrame")],
         returns: TypeText::Plain("bytes | FrameTooLarge"),
         doc: "Encode a child frame: its bytes, or FrameTooLarge when it is over a bound of the\nheader. Pure.",
     },
@@ -4643,7 +4677,7 @@ const FUNCTIONS: &[StubFunction] = &[
     },
     StubFunction {
         name: "write_child_frame",
-        parameters: &[positional("fd", "int"), positional("frame", "ReadyFrame | BootFailedFrame | ResultFrame | BodyReturnedFrame | LeftWorkEndedFrame | LeftWorkStuckFrame | SharedResultFrame | DeadlineFiredFrame | SecondCancelFrame | CancelFiredFrame | RunCancelledFrame | RunStuckFrame | LeftoverCancelFrame | LeftoverStuckFrame | LoopBlockedFrame | HandlerStatsFrame")],
+        parameters: &[positional("fd", "int"), positional("frame", "ReadyFrame | BootFailedFrame | ResultFrame | BodyReturnedFrame | LeftWorkEndedFrame | LeftWorkStuckFrame | SharedResultFrame | DeadlineFiredFrame | SecondCancelFrame | CancelFiredFrame | RunCancelledFrame | RunStuckFrame | LeftoverCancelFrame | LeftoverStuckFrame | EndProgressFrame | LoopBlockedFrame | HandlerStatsFrame")],
         returns: TypeText::Plain("Literal['WRITTEN', 'PARENT_GONE', 'CHANNEL_NOT_BLOCKING'] | FrameWriteFailed | FrameTooLarge"),
         doc: "Write a child frame to the descriptor fd of the channel to the worker parent, with the GIL\nreleased: 'WRITTEN'; 'PARENT_GONE' when the worker closed its end (broken pipe, reset\nconnection, zero write); 'CHANNEL_NOT_BLOCKING' when the write found no room, so fd is\nnot blocking (a defect of the caller); FrameWriteFailed with the errno of any other failed\nwrite; or FrameTooLarge when the frame is over a bound of the header (nothing is written\nthen). A failed write may have written part of the frame. fd must be an open, blocking\ndescriptor that the caller keeps open; the call never closes it. The text of a result is\nwritten from the memory that holds it, with no copy: the blocks of an EncodedText, or the\nstr of the task (an ASCII str is read in place, any other str has one UTF-8 copy that the\nstr keeps). Raises ValueError for a negative fd.",
     },

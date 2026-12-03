@@ -219,11 +219,9 @@ timeout_minutes = 45
 [[check]]
 id = "shared-child-writer-keeps-no-written-result"
 file = "clients/python/horsies/core/worker/shared_child.py"
-find = '''                case _:
-                    self._write(item)
-            del item'''
-replace = '''                case _:
-                    self._write(item)'''
+find = '''            self._write_body(body)
+            del body'''
+replace = '''            self._write_body(body)'''
 command = "cd clients/python && uv run pytest tests/unit/test_shared_child.py::TestAWrittenResultIsFreed::test_results_written_one_after_another_leave_no_copy -q"
 expect = "fail"
 
@@ -886,8 +884,8 @@ expect = "fail"
 [[check]]
 id = "encoder-no-reserved-key-check"
 file = "clients/python/bridge/src/encode/walk.rs"
-find = '''        if is_reserved_key(key)? {'''
-replace = '''        if false {'''
+find = '''    if is_reserved_key(key)? {'''
+replace = '''    if false {'''
 command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "python_codec" -q'''
 expect = "fail"
 
@@ -902,8 +900,8 @@ expect = "fail"
 [[check]]
 id = "encoder-utf8-copy-of-whole-string"
 file = "clients/python/bridge/src/encode/walk.rs"
-find = '''        let whole = length <= WIDE_CHUNK_CHARS || self.is_ascii(text)?;'''
-replace = '''        let whole = true;'''
+find = '''        let ascii = is_ascii(self.py, text)?;'''
+replace = '''        let ascii = text.to_str().is_ok() && is_ascii(self.py, text)?;'''
 command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "keeps_no_utf8_copy" -q'''
 expect = "fail"
 
@@ -1807,9 +1805,9 @@ expect = "fail"
 [[check]]
 id = "encoder-isascii-of-a-subclass-runs-its-own-code"
 file = "clients/python/bridge/src/encode/walk.rs"
-find = '''            .call_method1("isascii", (text,))?'''
-replace = '''            .call_method1("__len__", (text,))
-            .and_then(|_| text.call_method0("isascii"))?'''
+find = '''        .call_method1("isascii", (text,))?'''
+replace = '''        .call_method1("__len__", (text,))
+        .and_then(|_| text.call_method0("isascii"))?'''
 command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "str_subclass_cannot_run_its_own_isascii" -q'''
 expect = "fail"
 
@@ -2901,6 +2899,7 @@ find = '''        (ReceptionHold::HeldForGap { .. }, _) => HoldVerdict::Spent,''
 replace = '''        (ReceptionHold::HeldForGap { .. }, _) => HoldVerdict::Hold(hold),'''
 command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_slot::end_path_slot_tests::a_due_backstop_whose_gap_ended_kills_the_child_though_a_frame_is_in_reception --exact'
 expect = "fail"
+timeout_minutes = 45
 
 [[check]]
 id = "end-path-result-end-builds-one-text"
@@ -3106,3 +3105,212 @@ replace = '''    let _unchecked = check_number_token(text);
 command = 'cargo test -p horsies-core --lib -- core::codec::strict::tests::user_value_rules::a_number_token_opens_no_level_and_holds_a_number --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "end-path-no-yield-between-slices"
+file = "clients/python/horsies/core/worker/end_path.py"
+find = '''        await asyncio.sleep(0)
+'''
+replace = '''        pass
+'''
+command = "cd clients/python && uv run pytest tests/unit/test_end_path.py::TestTheSlices::test_n_plain_values_yield_one_slice_per_budget_and_a_task_runs_between_slices tests/unit/test_end_path.py::TestADeadlineDuringTheEncode::test_another_runs_deadline_goes_out_within_one_slice -q"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-no-latch-state"
+file = "clients/python/horsies/core/worker/shared_child.py"
+find = '''        seat = self._seats[dispatch]
+        assert seat.stop is _Stop.BEFORE_DEADLINE, (
+            f'run {dispatch} latched at step {seat.stop}'
+        )
+        _cancel_timer(seat)
+        seat.stop = _Stop.END_PATH
+'''
+replace = '''        return
+'''
+command = "cd clients/python && uv run pytest tests/unit/test_end_path.py::TestADeadlineDuringTheEncode::test_the_own_deadline_during_the_encode_keeps_the_result_and_writes_no_marker -q"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-stops-ignored-in-the-end-path"
+file = "clients/python/horsies/core/worker/end_path.py"
+find = '''        match end_path.stop():
+'''
+replace = '''        match NotStopped():
+'''
+command = "cd clients/python && uv run pytest tests/unit/test_end_path.py::TestAnOperatorCancelDuringTheEncode::test_the_report_goes_out_at_once_and_the_walk_stops_at_the_next_slice tests/unit/test_end_path.py::TestAStopOfAThreadRunDuringTheEncode::test_a_lost_claim_reports_after_the_walk_stopped_then_the_cancelled_end -q"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-thread-cancel-fired-at-once"
+file = "clients/python/horsies/core/worker/thread_child.py"
+find = '''                run.state = _EndPathStopped(cause=cause)
+                self._writer.clear_progress(run.frame.dispatch)
+'''
+replace = '''                run.state = _EndPathStopped(cause=cause)
+                self._writer.clear_progress(run.frame.dispatch)
+                self._send_cancel_fired(run)
+'''
+command = "cd clients/python && uv run pytest tests/unit/test_end_path.py::TestAStopOfAThreadRunDuringTheEncode::test_a_lost_claim_reports_after_the_walk_stopped_then_the_cancelled_end -q"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-no-list-length-check"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''                if list.len() != *count {
+'''
+replace = '''                if false {
+'''
+command = '''cd clients/python && uv run pytest tests/unit/test_end_path.py::TestALeftoverTaskThatChangesTheResult::test_an_appended_element_between_slices_is_a_serialization_error -q'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-list-length-checked-after-the-close"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''                if list.len() != *count {
+'''
+replace = '''                if *next != *count && list.len() != *count {
+'''
+command = '''cd clients/python && uv run pytest tests/unit/test_end_path.py::TestAnOuterListThatChangesWhileAnItemYields -q'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-json-items-cost-no-credit"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''            Action::Json { value, depth } => {
+                self.count_value();
+'''
+replace = '''            Action::Json { value, depth } => {
+'''
+command = '''cd clients/python && uv run pytest tests/unit/test_end_path.py::TestEveryValueCostsACredit -q'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-optional-value-costs-two-credits"
+file = "clients/python/bridge/src/encode/walk.rs"
+find = '''                false => self.begin_node(*inner, value, depth),'''
+replace = '''                false => self.begin(*inner, value, depth),'''
+command = '''cd clients/python && uv run pytest tests/unit/test_end_path.py::TestEveryValueCostsACredit::test_an_optional_value_costs_one_credit -q'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-latch-only-for-a-walk-in-slices"
+file = "clients/python/horsies/core/worker/end_path.py"
+find = '''    match end_path.latch():
+        case AlreadyStopped(cause=cause):
+            return stopped_end_path_result(cause)
+        case Latched():
+            pass
+        case _ as unreachable:
+            assert_never(unreachable)
+    return open_one_pass_walk(task_name, task, out, spans)
+'''
+replace = '''    walk = open_one_pass_walk(task_name, task, out, spans)
+    if isinstance(walk, NoOnePassWalk):
+        return walk
+    match end_path.latch():
+        case AlreadyStopped(cause=cause):
+            return stopped_end_path_result(cause)
+        case Latched():
+            return walk
+        case _ as unreachable:
+            assert_never(unreachable)
+'''
+command = '''cd clients/python && uv run pytest tests/unit/test_end_path.py::TestEveryOutcomeTakesTheLatch -q'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-no-drain-after-a-raise"
+file = "clients/python/horsies/core/worker/end_path.py"
+find = '''        except BaseException:
+            while not walk.run.release(END_SLICE_VALUES):
+                yield
+            raise
+'''
+replace = '''        except BaseException:
+            raise
+'''
+command = '''cd clients/python && uv run pytest tests/unit/test_end_path.py::TestAWalkThatRaises -q'''
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-unit-weight-is-one"
+file = "clients/python/horsies/core/codec/encode_plan.py"
+find = '''END_SLICE_UNIT_WEIGHT: Final = 50
+'''
+replace = '''END_SLICE_UNIT_WEIGHT: Final = 1
+'''
+command = "cd clients/python && uv run pytest tests/unit/test_end_path.py::TestUnits::test_units_cost_their_weight_so_a_list_of_records_yields_every_budget_over_the_weight -q"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-body-end-read-before-the-encode"
+file = "clients/python/horsies/core/worker/shared_runner.py"
+find = '''        lambda: _seat_steps(frame, cancel, spans, end_path),
+        body_end,
+'''
+replace = '''        lambda: _seat_steps(frame, cancel, spans, end_path),
+        (lambda order: lambda: order)(body_end()),
+'''
+command = "cd clients/python && uv run pytest tests/unit/test_end_path.py::TestTheSpanOfTheEndPath::test_an_operator_cancel_during_the_encode_ends_the_span_with_the_cancel tests/unit/test_end_path.py::TestTheSpanOfTheEndPath::test_a_lost_claim_during_the_encode_ends_the_span_with_the_lost_claim -q"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-no-already-stopped-answer"
+file = "clients/python/horsies/core/worker/run_cancel.py"
+find = '''                case CancelRequested(cause=cause):
+                    return AlreadyStopped(cause=cause)
+'''
+replace = '''                case CancelRequested():
+                    self._phase = BodyPhase.END_PATH
+                    return Latched()
+'''
+command = "cd clients/python && uv run pytest tests/unit/test_end_path.py::TestTheLatchLost::test_a_body_that_catches_the_cancel_of_its_deadline_and_returns_is_not_encoded tests/unit/test_end_path.py::TestTheLatchLost::test_the_latch_answers_by_what_came_first -q"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-body-ended-is-the-latch"
+file = "clients/python/horsies/core/worker/thread_child.py"
+find = '''                            run.state = _EndPath()
+'''
+replace = '''                            run.state = _BodyEnded()
+'''
+command = "cd clients/python && uv run pytest tests/unit/test_end_path.py::TestAStopOfAThreadRunDuringTheEncode::test_a_stop_in_the_end_path_is_not_lost -q"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-progress-through-the-queue"
+file = "clients/python/horsies/core/worker/shared_child.py"
+find = '''            self._progress[frame.dispatch] = frame
+'''
+replace = '''            self._body.append(frame)
+'''
+command = "cd clients/python && uv run pytest tests/unit/test_end_path.py::TestTheProgress::test_the_slot_holds_one_entry_per_run_and_a_later_frame_clears_it tests/unit/test_end_path.py::TestTheWriterLanes::test_a_writer_held_in_one_frame_takes_every_progress_entry_and_control_frame_without_waiting -q"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-writer-has-one-lane"
+file = "clients/python/horsies/core/worker/shared_child.py"
+find = '''            return _Lane.CONTROL
+'''
+replace = '''            return _Lane.BODY
+'''
+command = "cd clients/python && uv run pytest tests/unit/test_end_path.py::TestTheWriterLanes::test_a_writer_held_in_one_frame_takes_every_progress_entry_and_control_frame_without_waiting -q"
+expect = "fail"
+timeout_minutes = 45
+

@@ -73,6 +73,9 @@ from horsies.core.codec.typed import (
 
 
 __all__ = [
+    'END_SLICE_BYTES',
+    'END_SLICE_UNIT_WEIGHT',
+    'END_SLICE_VALUES',
     'EncodePlanCompiled',
     'NoEncodePlan',
     'NodeCodec',
@@ -80,6 +83,21 @@ __all__ = [
     'encode_plan_of',
     'walk_refusal_text',
 ]
+
+
+END_SLICE_VALUES: Final = 10_000
+"""The value credits that one slice of the walk of a result spends. A value
+that the walk writes costs one, so a slice writes on the order of a
+millisecond of work."""
+
+END_SLICE_BYTES: Final = 1 << 20
+"""The bytes of text that one slice of the walk writes at most (a long
+string is escaped in pieces of this size)."""
+
+END_SLICE_UNIT_WEIGHT: Final = 50
+"""The credits that a position handed to pydantic costs besides its own: a
+unit is validated, dumped and read back, on the order of fifty times the work
+of a plain value."""
 
 
 type SchemaNode = dict[str, Any]

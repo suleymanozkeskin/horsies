@@ -31,7 +31,7 @@ use pyo3::types::PyList;
 use pyo3::IntoPyObjectExt;
 
 use self::plan::Plan;
-use self::walk::{Stop, Walker};
+use self::walk::{Budget, StepEnd, Stepper, Stop, Walk, Written};
 
 /// The most bytes that an encoded result holds: the largest body of a frame.
 fn output_bound() -> usize {
@@ -141,7 +141,143 @@ fn build_encode_plan(
     })
 }
 
-/// Write the envelope of the ok `value` by `plan`: `EncodedText`,
+/// The result of a step of an `EncodeRun`, or of `encode_ok_value`, as the
+/// Python object that the caller matches on.
+fn stopped_object(py: Python<'_>, stop: Stop) -> PyResult<Py<PyAny>> {
+    match stop {
+        Stop::Python(error) => Err(error),
+        Stop::Refused { reason, position } => WalkRefused {
+            reason: reason.name().to_owned(),
+            position: position.text(),
+        }
+        .into_py_any(py),
+        Stop::Unit { error, position } => UnitRaised {
+            error: error.into_value(py).into_any(),
+            position: position.text(),
+        }
+        .into_py_any(py),
+        Stop::OverBound => ResultOverBound {
+            bytes_above: MAX_BODY_BYTES,
+        }
+        .into_py_any(py),
+    }
+}
+
+fn written_object(py: Python<'_>, written: Written) -> PyResult<Py<PyAny>> {
+    EncodedText {
+        blocks: written.blocks,
+        byte_count: written.byte_count,
+        unit_calls: written.unit_calls,
+    }
+    .into_py_any(py)
+}
+
+/// A walk that gave the thread back with more to write. `work` is the count
+/// of the walk so far: the values that it begun, the bytes that it wrote and
+/// the bytes that its codecs read back. It grows at every step.
+#[pyclass(module = "horsies._core", frozen)]
+pub struct EncodeYielded {
+    #[pyo3(get)]
+    work: u64,
+}
+
+/// The walk of one result, in steps. `step` writes until its budget is spent
+/// and then gives the thread back, so the caller runs other work between two
+/// steps. The walk keeps the value and what it has not written yet. After
+/// `step` gave a result other than `EncodeYielded`, or raised, the walk is
+/// over: `release` drops what it still holds.
+#[pyclass(module = "horsies._core")]
+pub struct EncodeRun {
+    plan: Py<EncodePlan>,
+    spans: Py<PyAny>,
+    walk: Walk,
+    over: bool,
+}
+
+#[pymethods]
+impl EncodeRun {
+    /// A walk of the ok `value` by `plan`. `spans` is the `ExcludedSpans` of
+    /// the run: each step keeps its span open, and shuts it around a codec
+    /// that can run task code.
+    #[new]
+    fn new(
+        plan: &Bound<'_, EncodePlan>,
+        value: &Bound<'_, PyAny>,
+        spans: &Bound<'_, PyAny>,
+    ) -> Self {
+        Self {
+            plan: plan.clone().unbind(),
+            spans: spans.clone().unbind(),
+            walk: Walk::new(value.clone().unbind(), output_bound()),
+            over: false,
+        }
+    }
+
+    /// Write until `values` credits or `bytes` bytes are spent, or the result
+    /// is whole: `EncodeYielded` (more to write), `EncodedText`,
+    /// `WalkRefused`, `UnitRaised` or `ResultOverBound`. A value costs one
+    /// credit, and a position that goes to a codec costs `unit_weight`
+    /// more. Raises what a call of the walk itself raises (not what a codec
+    /// raises), and `RuntimeError` for a step after the walk was over.
+    fn step(
+        &mut self,
+        py: Python<'_>,
+        values: u64,
+        bytes: usize,
+        unit_weight: u64,
+    ) -> PyResult<Py<PyAny>> {
+        if self.over {
+            return Err(PyRuntimeError::new_err(
+                "the walk was stepped after it ended",
+            ));
+        }
+        let budget = Budget {
+            values: values.max(1),
+            bytes: bytes.max(1),
+            unit_weight,
+        };
+        self.run_step(py, budget)
+    }
+
+    /// Drop at most `values` of the entries that the walk still holds. True
+    /// when it holds nothing. Call it after the walk is over and its result
+    /// is not used (a stop, a refusal), with a turn of the loop between two
+    /// calls.
+    fn release(&mut self, values: usize) -> bool {
+        self.over = true;
+        self.walk.release(values)
+    }
+
+    /// The work of the walk so far.
+    #[getter]
+    fn work(&self) -> u64 {
+        self.walk.work()
+    }
+}
+
+impl EncodeRun {
+    fn run_step(&mut self, py: Python<'_>, budget: Budget) -> PyResult<Py<PyAny>> {
+        let plan = self.plan.clone_ref(py);
+        let spans = self.spans.bind(py).clone();
+        let stepper = Stepper::new(py, &plan.get().plan, &mut self.walk, spans, budget);
+        match stepper.run() {
+            Ok(StepEnd::Yielded) => EncodeYielded {
+                work: self.walk.work(),
+            }
+            .into_py_any(py),
+            Ok(StepEnd::Done(written)) => {
+                self.over = true;
+                written_object(py, written)
+            }
+            Err(stop) => {
+                self.over = true;
+                stopped_object(py, stop)
+            }
+        }
+    }
+}
+
+/// Write the envelope of the ok `value` by `plan` in one step: `EncodedText`,
 /// `WalkRefused`, `UnitRaised` (a codec of the plan raised) or
 /// `ResultOverBound`. Raises what a call of the walk itself raises (not
 /// what a codec raises). `spans` is the `ExcludedSpans` of the run: the walk
@@ -153,29 +289,12 @@ fn encode_ok_value(
     value: &Bound<'_, PyAny>,
     spans: &Bound<'_, PyAny>,
 ) -> PyResult<Py<PyAny>> {
-    let walker = Walker::new(py, &plan.get().plan, spans.clone(), output_bound());
-    match walker.encode(value) {
-        Ok(written) => EncodedText {
-            blocks: written.blocks,
-            byte_count: written.byte_count,
-            unit_calls: written.unit_calls,
-        }
-        .into_py_any(py),
-        Err(Stop::Python(error)) => Err(error),
-        Err(Stop::Refused { reason, position }) => WalkRefused {
-            reason: reason.name().to_owned(),
-            position: position.text(),
-        }
-        .into_py_any(py),
-        Err(Stop::Unit { error, position }) => UnitRaised {
-            error: error.into_value(py).into_any(),
-            position: position.text(),
-        }
-        .into_py_any(py),
-        Err(Stop::OverBound) => ResultOverBound {
-            bytes_above: MAX_BODY_BYTES,
-        }
-        .into_py_any(py),
+    let mut run = EncodeRun::new(plan, value, spans);
+    match run.run_step(py, Budget::UNLIMITED)? {
+        stepped if stepped.bind(py).is_instance_of::<EncodeYielded>() => Err(
+            PyRuntimeError::new_err("a walk with no budget bound gave the thread back"),
+        ),
+        done => Ok(done),
     }
 }
 
@@ -185,6 +304,8 @@ pub fn add_encode(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<WalkRefused>()?;
     module.add_class::<UnitRaised>()?;
     module.add_class::<ResultOverBound>()?;
+    module.add_class::<EncodeRun>()?;
+    module.add_class::<EncodeYielded>()?;
     module.add_function(wrap_pyfunction!(build_encode_plan, module)?)?;
     module.add_function(wrap_pyfunction!(encode_ok_value, module)?)?;
     Ok(())

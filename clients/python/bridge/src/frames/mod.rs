@@ -40,9 +40,10 @@ use horsies_core::frame_protocol::{
     encode_preload_frame as core_encode_preload_frame, ChildFrame, EncodedFrame, FrameEncodeError,
     FrameOverBound, FrameReader, ParentFrame, ParentFrameRefusal, BAD_ARGUMENTS_EXIT_CODE,
     BAD_PARENT_FRAME_EXIT_CODE, BOOT_FAILED_EXIT_CODE, CHILD_HOOK_FAILED_EXIT_CODE,
-    CORE_STOPPED_EXIT_CODE, MAX_BODY_BYTES, MAX_EVENT_HANDLERS, MAX_HANDLER_NAME_CHARS,
-    MAX_LEFTOVER_TASK_NAMES, MAX_META_BYTES, PARENT_GONE_EXIT_CODE, PROTOCOL_MISMATCH_EXIT_CODE,
-    PROTOCOL_VERSION, REPARENT_FAILED_EXIT_CODE, RUN_LEASE_ENDED_EXIT_CODE, SPAWN_REQUEST_BYTE,
+    CORE_STOPPED_EXIT_CODE, END_PROGRESS_INTERVAL, END_WORK_BOUND, MAX_BODY_BYTES,
+    MAX_EVENT_HANDLERS, MAX_HANDLER_NAME_CHARS, MAX_LEFTOVER_TASK_NAMES, MAX_META_BYTES,
+    PARENT_GONE_EXIT_CODE, PROTOCOL_MISMATCH_EXIT_CODE, PROTOCOL_VERSION,
+    REPARENT_FAILED_EXIT_CODE, RUN_LEASE_ENDED_EXIT_CODE, SPAWN_REQUEST_BYTE,
     STOPPED_WITH_EXECUTOR_THREADS_EXIT_CODE,
 };
 use pyo3::exceptions::PyValueError;
@@ -89,6 +90,11 @@ pub struct ProtocolNumbers {
     max_event_handlers: usize,
     /// The most characters of the name of an event handler.
     max_handler_name_chars: usize,
+    /// The least time between two `end_progress` frames of one run, in
+    /// milliseconds.
+    end_progress_interval_ms: u64,
+    /// The largest `work` of an `end_progress` frame.
+    end_work_bound: u64,
 }
 
 /// A header over the bounds: nothing was allocated for its frame, and the
@@ -185,6 +191,9 @@ fn protocol_numbers() -> ProtocolNumbers {
         max_body_bytes: MAX_BODY_BYTES,
         max_event_handlers: MAX_EVENT_HANDLERS,
         max_handler_name_chars: MAX_HANDLER_NAME_CHARS,
+        end_progress_interval_ms: u64::try_from(END_PROGRESS_INTERVAL.as_millis())
+            .unwrap_or(u64::MAX),
+        end_work_bound: END_WORK_BOUND,
     }
 }
 
