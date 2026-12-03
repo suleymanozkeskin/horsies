@@ -153,9 +153,58 @@ pub(crate) fn stopped_in<T, R>(place: PassPlace, fenced: Fenced<T, R>) -> Result
     }
 }
 
+/// A fence of the tests that admits its first `admitted` units and refuses
+/// every later one with `()`. It counts the units that it was asked to
+/// admit.
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct AdmitFirstUnits {
+    admitted: usize,
+    asked: std::sync::atomic::AtomicUsize,
+}
+
+#[cfg(test)]
+impl AdmitFirstUnits {
+    /// A fence that admits `admitted` units, then refuses.
+    pub(crate) fn new(admitted: usize) -> AdmitFirstUnits {
+        AdmitFirstUnits {
+            admitted,
+            asked: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    /// The count of units that the fence was asked to admit.
+    pub(crate) fn asked(&self) -> usize {
+        self.asked.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[cfg(test)]
+impl PassFence for AdmitFirstUnits {
+    type Refusal = ();
+
+    fn enter(&self, _place: PassPlace) {}
+
+    fn admit(&self, _unit: PassUnit) -> Result<(), ()> {
+        let asked = self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        match asked <= self.admitted {
+            true => Ok(()),
+            false => Err(()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fence_of_the_tests_admits_its_first_units_and_counts_each_ask() {
+        let fence = AdmitFirstUnits::new(1);
+        assert_eq!(fence.admit(PassUnit::WorkerParentWork), Ok(()));
+        assert_eq!(fence.admit(PassUnit::WorkerParentWork), Err(()));
+        assert_eq!(fence.asked(), 2);
+    }
 
     #[test]
     fn an_unfenced_pass_admits_every_unit() {

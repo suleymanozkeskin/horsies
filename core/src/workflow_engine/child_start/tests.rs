@@ -12,7 +12,8 @@
 //!   commit and the recovery that follows, the answers of a deferred chunk
 //!   (STALE, NOT_RUNNING, NOT_FOUND, a chunk taken in part), the bound of a
 //!   drive, the time budget of a drive in recovery (a drive alone, phase-2
-//!   recovery, workflow recovery case 1.6), and the deferral function.
+//!   recovery, workflow recovery case 1.6), the deferral function, and the
+//!   fence of a drive in a fenced pass.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -27,11 +28,14 @@ use crate::db::CheckoutClass;
 use crate::test_support::child_specs::{TestBuildRefused, TestChildBuild, TestChildSpecs};
 use crate::test_support::sql::{self, TestPool};
 use crate::test_support::terminal_writes;
+use crate::worker::recovery::fence::{AdmitFirstUnits, Fenced, Unfenced};
 use crate::workflow_engine::child_spec::{
     ChildSpecFuture, ChildSpecRequest, ChildSpecSource, ChildSpecUnavailable,
 };
 use crate::workflow_engine::lifecycle::{pause_workflow, resume_client_workflow};
-use crate::workflow_engine::phase2_recovery::drive_phase2_recovery_with;
+use crate::workflow_engine::phase2_recovery::{
+    drive_phase2_recovery_under, drive_phase2_recovery_with,
+};
 use crate::workflow_engine::recovery::{
     recover_stuck_workflows_observed_with, recover_workflow_tree, GLOBAL_SCAN_ROW_CAP,
 };
@@ -1401,6 +1405,7 @@ async fn a_failed_unit_after_the_commit_leaves_its_nodes_ready_for_recovery() {
         &children,
         MAX_DEFERRED_CHILD_START_UNITS,
         DriveBudget::UnitCountOnly,
+        &Unfenced,
     )
     .await;
 
@@ -1468,6 +1473,7 @@ async fn a_deferred_chunk_that_another_unit_started_is_done() {
         &children_with_child(),
         MAX_DEFERRED_CHILD_START_UNITS,
         DriveBudget::UnitCountOnly,
+        &Unfenced,
     )
     .await;
 
@@ -1509,6 +1515,7 @@ async fn a_deferred_chunk_of_a_paused_workflow_is_left_to_the_resume() {
         &children_with_child(),
         MAX_DEFERRED_CHILD_START_UNITS,
         DriveBudget::UnitCountOnly,
+        &Unfenced,
     )
     .await;
 
@@ -1547,6 +1554,7 @@ async fn a_deferred_chunk_of_a_missing_workflow_is_done() {
         &children_with_child(),
         MAX_DEFERRED_CHILD_START_UNITS,
         DriveBudget::UnitCountOnly,
+        &Unfenced,
     )
     .await;
 
@@ -1586,6 +1594,7 @@ async fn a_drive_at_its_unit_bound_leaves_the_rest_ready() {
         &children_with_child(),
         1,
         DriveBudget::UnitCountOnly,
+        &Unfenced,
     )
     .await;
 
@@ -1615,6 +1624,7 @@ async fn a_drive_at_its_unit_bound_leaves_the_rest_ready() {
         &children_with_child(),
         MAX_DEFERRED_CHILD_START_UNITS,
         DriveBudget::UnitCountOnly,
+        &Unfenced,
     )
     .await;
 
@@ -1635,6 +1645,7 @@ async fn a_drive_at_its_unit_bound_leaves_the_rest_ready() {
         &children_with_child(),
         MAX_DEFERRED_CHILD_START_UNITS,
         DriveBudget::UnitCountOnly,
+        &Unfenced,
     )
     .await;
     assert!(
@@ -1679,6 +1690,7 @@ async fn a_deferred_chunk_that_recovery_took_in_part_starts_the_rest() {
         &children_with_child(),
         MAX_DEFERRED_CHILD_START_UNITS,
         DriveBudget::UnitCountOnly,
+        &Unfenced,
     )
     .await;
 
@@ -1787,6 +1799,7 @@ async fn a_drive_with_a_time_budget_stops_at_it_and_leaves_the_rest_ready() {
         &budget_slow_builds(),
         MAX_DEFERRED_CHILD_START_UNITS,
         DriveBudget::OneUnitDeadline,
+        &Unfenced,
     )
     .await;
 
@@ -2043,5 +2056,71 @@ async fn the_deferral_refuses_bad_arguments() {
             .await
             .expect_err("the deferral refuses the arguments");
         assert_eq!(refused.sqlstate(), Some("22023"), "{call}: {refused:?}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The fence of a drive in a fenced pass
+// ---------------------------------------------------------------------------
+
+/// A fenced phase-2 recovery pass whose fence admits three units (the
+/// discovery read, the count read and the main unit of the record) and
+/// refuses the next one. The record's step owes two child starts more than
+/// its main unit takes, so the drive after its commit asks the fence before
+/// its first unit, and the refused unit does not run. The step and the
+/// children of the main unit stay committed. The two deferred nodes stay
+/// READY with no child, and the next workflow recovery pass starts them
+/// (case 1.5).
+#[tokio::test]
+async fn a_fenced_pass_whose_fence_refuses_after_the_main_unit_leaves_the_deferred_nodes_ready() {
+    let broker = test_broker().await;
+    let pool = crate::test_support::migrated_pool().await;
+    let count = unit_count() + 2;
+    let (workflow_id, _task_id) = seed_fan_out(&pool, count).await;
+    let fence = AdmitFirstUnits::new(3);
+
+    let pass = drive_phase2_recovery_under(
+        &broker,
+        &children_with_child(),
+        0,
+        GLOBAL_SCAN_ROW_CAP,
+        3,
+        &fence,
+    )
+    .await
+    .expect("the fenced phase-2 recovery pass");
+
+    let summary = match pass {
+        Fenced::Ran(summary) => summary,
+        Fenced::Stopped(refusal) => panic!(
+            "the pass has no unit after the drive of its only record; it stopped with {refusal:?}"
+        ),
+    };
+    assert_eq!(
+        (summary.considered, summary.applied, summary.failed),
+        (1, 1, 0),
+        "{summary:?}"
+    );
+    assert_eq!(
+        fence.asked(),
+        4,
+        "the drive asks the fence before its first unit"
+    );
+    assert_eq!(node(&pool, workflow_id, 0).await.0, "COMPLETED");
+    for index in 1..=unit_count() {
+        assert_child_started(&pool, workflow_id, index, 0).await;
+    }
+    assert_eq!(
+        ready_unstarted_nodes(&pool, workflow_id).await,
+        vec![count - 1, count]
+    );
+
+    let report = recover_stuck_workflows_observed_with(&broker, &children_with_child(), 3)
+        .await
+        .expect("the workflow recovery pass");
+
+    assert_eq!(report.case1_5_subworkflow_started, 2, "{report:?}");
+    for index in 1..=count {
+        assert_child_started(&pool, workflow_id, index, 0).await;
     }
 }

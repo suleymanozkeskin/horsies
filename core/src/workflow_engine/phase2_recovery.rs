@@ -25,8 +25,8 @@ use crate::workflow_engine::recovery_limit::{
     FailureClass, RecoveryCase,
 };
 use crate::workflow_engine::steps::{
-    advance_parents, phase2_recover, run_alone, CommittedStep, DriveBudget, NodeFinishDisposition,
-    StepContractError,
+    advance_parents_under, phase2_recover, run_alone, CommittedStep, DriveBudget,
+    NodeFinishDisposition, StepContractError,
 };
 
 use super::WorkflowError;
@@ -223,8 +223,8 @@ pub enum Phase2Wake {
 /// - Each record runs [`phase2_recover`] in its own transaction on the main
 ///   core pool of `broker` with the reserve, with the child starts it owes.
 ///   The parent advances that it owes run after its commit
-///   ([`advance_parents`]); a failed advance is logged and left to workflow
-///   recovery (case 1.6).
+///   ([`advance_parents_under`]); a failed advance is logged and left to
+///   workflow recovery (case 1.6).
 /// - A record whose recovery fails (an error, or a panic caught at the
 ///   record) counts in `failed` and is logged. A persistent failure is
 ///   counted on the record ([`record_raise`]); a transient one (a retryable
@@ -258,9 +258,12 @@ pub(crate) async fn drive_phase2_recovery_with(
 
 /// [`drive_phase2_recovery_with`] under `fence`. Admits
 /// [`PassUnit::WorkerParentWork`] before the discovery read, before the
-/// count read, before each record's [`phase2_recover`], before the parent
-/// advance chain of a record (one admit for the whole chain), and before
-/// each of the two statements that count a persistent raise.
+/// count read, before each record's [`phase2_recover`], before each unit of
+/// the drive of the child starts that a record deferred, before each level
+/// of the parent advances that a record owes, and before each of the two
+/// statements that count a persistent raise. A refused unit of a drive ends
+/// that drive only: its nodes stay READY with no child for workflow
+/// recovery (case 1.5), and the pass asks the fence again at its next unit.
 ///
 /// After a refusal, [`Fenced::Stopped`] carries it: the units before it keep
 /// their effects, the refused unit and the records behind it did not run,
@@ -371,7 +374,7 @@ async fn recover_record<F: PassFence>(
     summary: &mut Phase2RecoverySummary,
 ) -> Result<(), F::Refusal> {
     fence.admit(PassUnit::WorkerParentWork)?;
-    match run_catching_panic(phase2_recover(broker, task_id, attempt_bound, build)).await {
+    match run_catching_panic(phase2_recover(broker, task_id, attempt_bound, build, fence)).await {
         Ok(committed) => {
             count_recovered(summary, task_id, &committed);
             advance_after_recovery(broker, task_id, committed, build, fence).await
@@ -474,11 +477,13 @@ fn quarantine_result(verdict_text: &str) -> QuarantineResult {
 /// A failure or a panic is logged; workflow recovery (case 1.6) advances
 /// the parent node later. Nothing is counted on the record: it committed.
 ///
-/// Admits once before the advance chain; the chain runs its own units,
-/// which the fence does not see.
+/// `fence` admits each level of the chain before it runs, and each unit of
+/// the drive of the child starts that a level deferred
+/// ([`advance_parents_under`]).
 ///
-/// Errors: `F::Refusal` when the fence refuses the chain; the record stays
-/// committed and workflow recovery advances its parent later.
+/// Errors: `F::Refusal` when the fence refuses a level; the record and the
+/// levels before it stay committed, and workflow recovery (case 1.6)
+/// advances the parent of the refused level later.
 async fn advance_after_recovery<F: PassFence>(
     broker: &PostgresBroker,
     task_id: Uuid,
@@ -489,31 +494,35 @@ async fn advance_after_recovery<F: PassFence>(
     if committed.parent_advances.is_empty() {
         return Ok(());
     }
-    fence.admit(PassUnit::WorkerParentWork)?;
     let advanced = run_catching_panic(async {
-        advance_parents(
+        advance_parents_under(
             broker,
             CheckoutClass::Reserved,
             committed.parent_advances,
             build,
             DriveBudget::OneUnitDeadline,
+            fence,
         )
         .await
         .map_err(|failure| *failure.error)
     })
     .await;
-    if let Err(failure) = advanced {
-        tracing::error!(
-            task_id = %task_id,
-            error_type = failure.error_type(),
-            error = %failure.detail(),
-            "Phase-2 recovery of task {task_id}: the parent advance failed: {}: {}; workflow \
-             recovery advances it",
-            failure.error_type(),
-            failure.detail(),
-        );
+    match advanced {
+        Ok(Fenced::Ran(())) => Ok(()),
+        Ok(Fenced::Stopped(refusal)) => Err(refusal),
+        Err(failure) => {
+            tracing::error!(
+                task_id = %task_id,
+                error_type = failure.error_type(),
+                error = %failure.detail(),
+                "Phase-2 recovery of task {task_id}: the parent advance failed: {}: {}; workflow \
+                 recovery advances it",
+                failure.error_type(),
+                failure.detail(),
+            );
+            Ok(())
+        }
     }
-    Ok(())
 }
 
 /// Counts one persistent raise of a record: the context read (the workflow

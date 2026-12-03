@@ -14,8 +14,8 @@
 //!   resumed, so the tree pass has no case 5.
 //!
 //! A candidate commits or rolls back as one transaction. The parent advance of a child workflow that a
-//! candidate ended is its own step after the commit ([`advance_parents`]); a failure there is logged, the child
-//! stays terminal, and the next pass selects the pair as case 1.6, which counts a persistent failure on the
+//! candidate ended is its own step after the commit ([`advance_parents_under`]); a failure there is logged, the
+//! child stays terminal, and the next pass selects the pair as case 1.6, which counts a persistent failure on the
 //! parent workflow (Python `_propagation_candidate`).
 
 #[cfg(test)]
@@ -38,7 +38,7 @@ use crate::workflow_engine::recovery_limit::{
     RecoveryFailurePolicy,
 };
 use crate::workflow_engine::steps::{
-    advance_parents, checkout, run_alone, run_in_transaction, step_row_select,
+    advance_parents_under, checkout, run_alone, run_in_transaction_under, step_row_select,
     ChildFinishDisposition, DriveBudget, OwedParentAdvances, ParentAdvance, StepContractError,
     StepDisposition, CHILD_FINISH,
 };
@@ -741,9 +741,11 @@ pub(crate) async fn recover_stuck_workflows_observed_with(
 }
 
 /// [`recover_stuck_workflows_observed_with`] under `fence`. Admits [`PassUnit::WorkerParentWork`] before each
-/// unit: each discovery read, each candidate, each parent advance that a candidate owes (one admit for the
-/// whole advance chain), the audit page, the release of the audit claim, the reset of the counts, the count
-/// over the limit, and each case 5 read and candidate.
+/// unit: each discovery read, each candidate, each unit of the drive of the child starts that a candidate
+/// deferred, each level of the parent advances that a candidate owes, the audit page, the release of the audit
+/// claim, the reset of the counts, the count over the limit, and each case 5 read and candidate. A refused unit
+/// of a drive ends that drive only: its nodes stay READY with no child for case 1.5 of a later pass, and the
+/// pass asks the fence again at its next unit.
 ///
 /// After a refusal, [`Fenced::Stopped`] carries it: the units before it keep their effects, the refused unit and
 /// the rest of the pass did not run, and the partial report is dropped. An audit claim that the pass held stays
@@ -1084,10 +1086,11 @@ async fn discover<F: PassFence>(
 /// selects the pair next pass and counts a persistent failure on the parent (Python `_propagation_candidate`
 /// with `LogFailuresOnly`).
 ///
-/// Admits once before the advance chain; the chain runs its own units, which the fence does not see.
+/// The fence of the pass admits each level of the chain before it runs, and each unit of the drive of the child
+/// starts that a level deferred ([`advance_parents_under`]).
 ///
-/// Errors: [`CaseStop::Refused`] when the fence refuses the advance; the child stays terminal and recovery case
-/// 1.6 advances its parent in a later pass.
+/// Errors: [`CaseStop::Refused`] when the fence refuses a level; the levels before it committed, the child of the
+/// refused level stays terminal, and recovery case 1.6 advances its parent in a later pass.
 async fn advance_after_candidate<F: PassFence>(
     pass: &PassContext<'_, F>,
     workflow_id: Uuid,
@@ -1096,32 +1099,36 @@ async fn advance_after_candidate<F: PassFence>(
     if owed.is_empty() {
         return Ok(());
     }
-    admit_unit(pass)?;
     let advanced = run_catching_panic(async {
-        Box::pin(advance_parents(
+        Box::pin(advance_parents_under(
             pass.broker,
             CheckoutClass::Reserved,
             owed,
             pass.build,
             pass.budget,
+            pass.fence,
         ))
         .await
         .map_err(|failure| *failure.error)
     })
     .await;
-    if let Err(failure) = advanced {
-        tracing::error!(
-            workflow_id = %workflow_id,
-            error_type = failure.error_type(),
-            error = %failure.detail(),
-            "Parent advance after a workflow recovery candidate failed: \
-             workflow_id={workflow_id} exception_type={} exception={}; recovery case 1.6 \
-             advances it",
-            failure.error_type(),
-            failure.detail(),
-        );
+    match advanced {
+        Ok(Fenced::Ran(())) => Ok(()),
+        Ok(Fenced::Stopped(refusal)) => Err(CaseStop::Refused(refusal)),
+        Err(failure) => {
+            tracing::error!(
+                workflow_id = %workflow_id,
+                error_type = failure.error_type(),
+                error = %failure.detail(),
+                "Parent advance after a workflow recovery candidate failed: \
+                 workflow_id={workflow_id} exception_type={} exception={}; recovery case 1.6 \
+                 advances it",
+                failure.error_type(),
+                failure.detail(),
+            );
+            Ok(())
+        }
     }
-    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1169,7 +1176,7 @@ async fn recover_case0<F: PassFence>(
             task_index: row.task_index,
         };
         let candidate = Box::pin(async {
-            run_in_transaction::<ReevaluateDisposition>(
+            run_in_transaction_under::<ReevaluateDisposition, F>(
                 pass.broker,
                 CheckoutClass::Reserved,
                 &NODE_REEVALUATE
@@ -1179,6 +1186,7 @@ async fn recover_case0<F: PassFence>(
                     .finish(),
                 pass.build,
                 pass.budget,
+                pass.fence,
             )
             .await
         });
@@ -1307,7 +1315,7 @@ async fn recover_ready_nodes<F: PassFence>(
         admit_unit(pass)?;
         let task_indexes = vec![row.task_index];
         let candidate = Box::pin(async {
-            run_in_transaction::<EnqueueReadyDisposition>(
+            run_in_transaction_under::<EnqueueReadyDisposition, F>(
                 pass.broker,
                 CheckoutClass::Reserved,
                 &NODES_ENQUEUE_READY
@@ -1317,6 +1325,7 @@ async fn recover_ready_nodes<F: PassFence>(
                     .finish(),
                 pass.build,
                 pass.budget,
+                pass.fence,
             )
             .await
         });
@@ -1404,12 +1413,13 @@ async fn recover_case1_6<F: PassFence>(
             parent_task_index: row.task_index,
         };
         let candidate = Box::pin(async {
-            run_in_transaction::<ChildFinishDisposition>(
+            run_in_transaction_under::<ChildFinishDisposition, F>(
                 pass.broker,
                 CheckoutClass::Reserved,
                 &CHILD_FINISH.bind().value(&row.sub_workflow_id).finish(),
                 pass.build,
                 pass.budget,
+                pass.fence,
             )
             .await
         });
@@ -2324,7 +2334,7 @@ mod cap_tests {
     use super::*;
     use crate::test_support::child_specs::TestChildSpecs;
     use crate::test_support::sql::{self, TestPool, TestPoolOptions};
-    use crate::workflow_engine::steps::CommittedStep;
+    use crate::workflow_engine::steps::{run_in_transaction, CommittedStep};
     use serial_test::serial;
     use uuid::Uuid;
 

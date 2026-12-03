@@ -6,7 +6,9 @@
 //! - The operation tests call the step functions of `0005_workflow_functions.sql`
 //!   through the public lifecycle functions.
 //! - The time budget of a drive of deferred child starts (pure): the room
-//!   of a drive and its next unit.
+//!   of a drive and its next unit, and the fence that admits that unit.
+
+use std::convert::Infallible;
 
 use tokio_postgres::Row;
 use uuid::Uuid;
@@ -903,20 +905,20 @@ async fn a_drive_with_a_budget_cuts_each_unit_and_stops_at_half_its_budget() {
 
     assert!(
         matches!(
-            next_unit(0, bound, clock),
+            next_unit::<Infallible>(0, bound, clock),
             NextUnit::Run(UnitDeadline::WithinBudget { budget_left }) if budget_left == DRIVE_BUDGET
         ),
         "{:?}",
-        next_unit(0, bound, clock)
+        next_unit::<Infallible>(0, bound, clock)
     );
     tokio::time::advance(DRIVE_BUDGET / CHILD_START_WINDOW_DIVISOR).await;
     assert!(
         matches!(
-            next_unit(1, bound, clock),
+            next_unit::<Infallible>(1, bound, clock),
             NextUnit::Stop(LeftReadyCause::BudgetUsed { budget }) if budget == DRIVE_BUDGET
         ),
         "{:?}",
-        next_unit(1, bound, clock)
+        next_unit::<Infallible>(1, bound, clock)
     );
 }
 
@@ -926,16 +928,37 @@ async fn a_drive_with_a_budget_cuts_each_unit_and_stops_at_half_its_budget() {
 #[tokio::test(start_paused = true)]
 async fn a_drive_with_no_budget_gives_each_unit_a_whole_deadline_up_to_its_count() {
     assert!(matches!(
-        next_unit(0, 1, DriveClock::UnitCountOnly),
+        next_unit::<Infallible>(0, 1, DriveClock::UnitCountOnly),
         NextUnit::Run(UnitDeadline::Whole)
     ));
     assert!(matches!(
-        next_unit(1, 1, DriveClock::UnitCountOnly),
+        next_unit::<Infallible>(1, 1, DriveClock::UnitCountOnly),
         NextUnit::Stop(LeftReadyCause::DriveBound { bound: 1 })
     ));
     let budget = DriveClock::Budget(WorkDeadline::worker_parent_work(DRIVE_BUDGET));
     assert!(matches!(
-        next_unit(1, 1, budget),
+        next_unit::<Infallible>(1, 1, budget),
         NextUnit::Stop(LeftReadyCause::DriveBound { bound: 1 })
     ));
+}
+
+/// A drive asks its fence before each unit that it would run: an admitted
+/// unit runs, and a refused unit stops the drive with the refusal
+/// (`FenceRefused`). A drive at its bound of units stops without asking.
+#[test]
+fn a_drive_runs_a_unit_only_when_its_fence_admits_it() {
+    let fence = crate::worker::recovery::fence::AdmitFirstUnits::new(1);
+    assert!(matches!(
+        next_admitted_unit(0, 2, DriveClock::UnitCountOnly, &fence),
+        NextUnit::Run(UnitDeadline::Whole)
+    ));
+    assert!(matches!(
+        next_admitted_unit(1, 2, DriveClock::UnitCountOnly, &fence),
+        NextUnit::Stop(LeftReadyCause::FenceRefused(()))
+    ));
+    assert!(matches!(
+        next_admitted_unit(2, 2, DriveClock::UnitCountOnly, &fence),
+        NextUnit::Stop(LeftReadyCause::DriveBound { bound: 2 })
+    ));
+    assert_eq!(fence.asked(), 2);
 }
