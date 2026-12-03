@@ -22,7 +22,7 @@ use serde::ser::{
     SerializeTuple, SerializeTupleStruct, SerializeTupleVariant, Serializer,
 };
 
-use super::strict_read::{check_number_token, NumberTokenRefused};
+use super::strict_read::{check_number_token, NumberKind, NumberTokenRefused};
 use super::user_value::{is_engine_key, MAX_VALUE_JSON_DEPTH};
 
 /// Serialize `value` to JSON bytes, rejecting any non-finite float.
@@ -304,7 +304,7 @@ impl<'c> Checks<'c> {
     fn written_key<E: ser::Error, K: ?Sized + Serialize>(self, key: &K) -> Result<(), E> {
         match self {
             Self::NonFinite => Ok(()),
-            Self::UserValue(user) => match key.serialize(TextProbe(engine_key_text)) {
+            Self::UserValue(user) => match key.serialize(TextProbe(&mut engine_key_text)) {
                 Ok(()) | Err(ProbeStop::NotText | ProbeStop::NumberToken(_)) => Ok(()),
                 Err(ProbeStop::EngineKey) => Err(user.refuse(ValueRuleRefused::EngineKey)),
             },
@@ -354,7 +354,7 @@ impl ser::Error for ProbeStop {
 
 /// A serializer that reads the text of a value and writes nothing: it gives
 /// the text to its rule. A value that is not text is [`ProbeStop::NotText`].
-struct TextProbe(fn(&str) -> Result<(), ProbeStop>);
+struct TextProbe<'rule>(&'rule mut dyn FnMut(&str) -> Result<(), ProbeStop>);
 
 /// The rule of the probe of a map key: it stops with
 /// [`ProbeStop::EngineKey`] for a key that only the engine writes.
@@ -375,7 +375,7 @@ macro_rules! probe_not_text {
     };
 }
 
-impl Serializer for TextProbe {
+impl Serializer for TextProbe<'_> {
     type Ok = ();
     type Error = ProbeStop;
     type SerializeSeq = ser::Impossible<(), ProbeStop>;
@@ -532,7 +532,7 @@ impl<'c, S: Serializer> Serializer for RejectNonFinite<'c, S> {
     type SerializeTupleStruct = RejectNonFinite<'c, S::SerializeTupleStruct>;
     type SerializeTupleVariant = RejectNonFinite<'c, S::SerializeTupleVariant>;
     type SerializeMap = RejectNonFinite<'c, S::SerializeMap>;
-    type SerializeStruct = RejectNonFiniteStruct<'c, S::SerializeStruct>;
+    type SerializeStruct = RejectNonFiniteStruct<'c, S>;
     type SerializeStructVariant = RejectNonFinite<'c, S::SerializeStructVariant>;
 
     fn serialize_f32(self, v: f32) -> Result<Self::Ok, Self::Error> {
@@ -687,19 +687,17 @@ impl<'c, S: Serializer> Serializer for RejectNonFinite<'c, S> {
     ) -> Result<Self::SerializeStruct, Self::Error> {
         match name == NUMBER_TOKEN {
             // `serde_json::Number` under `arbitrary_precision`: the text of
-            // one number, not an object. It opens no level; its text is
-            // checked as the text of a number.
-            true => Ok(RejectNonFiniteStruct {
-                inner: self.0.serialize_struct(name, len)?,
-                checks: self.1,
-                shape: StructShape::NumberToken,
+            // one number, not an object. It opens no level; the field is
+            // checked and written by `RejectNonFiniteStruct`.
+            true => Ok(RejectNonFiniteStruct::NumberToken {
+                serializer: Some(self.0),
+                written: None,
             }),
             false => {
                 let inside = self.1.opened::<Self::Error>(1)?;
-                Ok(RejectNonFiniteStruct {
+                Ok(RejectNonFiniteStruct::Fields {
                     inner: self.0.serialize_struct(name, len)?,
                     checks: inside,
-                    shape: StructShape::Fields,
                 })
             }
         }
@@ -808,23 +806,24 @@ impl<S: SerializeMap> SerializeMap for RejectNonFinite<'_, S> {
 /// so the encode treats the name the same in every build.
 const NUMBER_TOKEN: &str = "$serde_json::private::Number";
 
-/// What a struct that [`RejectNonFinite`] serializes holds.
-#[derive(Clone, Copy)]
-enum StructShape {
-    /// Named fields: an object, one level.
-    Fields,
-    /// The text of one number, in the field [`NUMBER_TOKEN`].
-    NumberToken,
-}
-
 /// The sub-serializer of a struct under [`RejectNonFinite`].
-struct RejectNonFiniteStruct<'c, S> {
-    inner: S,
-    checks: Checks<'c>,
-    shape: StructShape,
+enum RejectNonFiniteStruct<'c, S: Serializer> {
+    /// Named fields: an object, one level.
+    Fields {
+        inner: S::SerializeStruct,
+        checks: Checks<'c>,
+    },
+    /// The text of one number, in the field [`NUMBER_TOKEN`]. The serializer
+    /// is held until the field arrives: a float is written as a float, so
+    /// that its bytes do not depend on whether `serde_json` writes a number
+    /// as its text.
+    NumberToken {
+        serializer: Option<S>,
+        written: Option<S::Ok>,
+    },
 }
 
-impl<S: SerializeStruct> SerializeStruct for RejectNonFiniteStruct<'_, S> {
+impl<S: Serializer> SerializeStruct for RejectNonFiniteStruct<'_, S> {
     type Ok = S::Ok;
     type Error = S::Error;
     fn serialize_field<T: ?Sized + Serialize>(
@@ -832,35 +831,82 @@ impl<S: SerializeStruct> SerializeStruct for RejectNonFiniteStruct<'_, S> {
         key: &'static str,
         value: &T,
     ) -> Result<(), Self::Error> {
-        match self.shape {
-            StructShape::Fields => {
-                self.checks.key::<Self::Error>(key)?;
-                self.inner.serialize_field(key, &Wrap(value, self.checks))
+        match self {
+            Self::Fields { inner, checks } => {
+                checks.key::<Self::Error>(key)?;
+                inner.serialize_field(key, &Wrap(value, *checks))
             }
-            StructShape::NumberToken => {
-                number_token_field::<Self::Error, T>(key, value)?;
-                self.inner.serialize_field(key, value)
+            Self::NumberToken {
+                serializer,
+                written,
+            } => {
+                let kind = number_token_field::<Self::Error, T>(key, value)?;
+                let Some(serializer) = serializer.take() else {
+                    return Err(ser::Error::custom("a number token holds one field"));
+                };
+                *written = Some(write_number_token(serializer, kind, key, value)?);
+                Ok(())
             }
         }
     }
     fn skip_field(&mut self, key: &'static str) -> Result<(), Self::Error> {
-        self.inner.skip_field(key)
+        match self {
+            Self::Fields { inner, .. } => inner.skip_field(key),
+            Self::NumberToken { .. } => Ok(()),
+        }
     }
     fn end(self) -> Result<Self::Ok, Self::Error> {
-        self.inner.end()
+        match self {
+            Self::Fields { inner, .. } => inner.end(),
+            Self::NumberToken { written, .. } => written.ok_or_else(|| {
+                ser::Error::custom("a number token holds the field it is named for")
+            }),
+        }
+    }
+}
+
+/// Write the number of a checked token. A float goes through `serialize_f64`,
+/// the writer of every other float. An integer keeps its digits: the token
+/// goes on to the serializer, which writes the text of a number that it holds
+/// as text and an exact integer of any length.
+fn write_number_token<S: Serializer, T: ?Sized + Serialize>(
+    serializer: S,
+    kind: NumberKind,
+    key: &'static str,
+    value: &T,
+) -> Result<S::Ok, S::Error> {
+    match kind {
+        NumberKind::Float(float) => serializer.serialize_f64(float),
+        NumberKind::Integer => {
+            let mut token = serializer.serialize_struct(NUMBER_TOKEN, 1)?;
+            token.serialize_field(key, value)?;
+            token.end()
+        }
     }
 }
 
 /// Check the one field of a number token: its name is [`NUMBER_TOKEN`] and
-/// its value is the text of a number that a stored value may hold.
-fn number_token_field<E: ser::Error, T: ?Sized + Serialize>(key: &str, value: &T) -> Result<(), E> {
+/// its value is the text of a number that a stored value may hold. Gives the
+/// kind of the number.
+fn number_token_field<E: ser::Error, T: ?Sized + Serialize>(
+    key: &str,
+    value: &T,
+) -> Result<NumberKind, E> {
     if key != NUMBER_TOKEN {
         return Err(E::custom(format!(
             "a number token holds the field {NUMBER_TOKEN}, not {key}"
         )));
     }
-    match value.serialize(TextProbe(number_token_text)) {
-        Ok(()) => Ok(()),
+    let mut found: Option<NumberKind> = None;
+    let mut rule = |text: &str| match check_number_token(text) {
+        Ok(kind) => {
+            found = Some(kind);
+            Ok(())
+        }
+        Err(refused) => Err(ProbeStop::NumberToken(refused)),
+    };
+    match value.serialize(TextProbe(&mut rule)) {
+        Ok(()) => found.ok_or_else(|| E::custom("a number token does not hold text")),
         Err(ProbeStop::NumberToken(refused)) => {
             Err(E::custom(format!("a number is refused: {refused}")))
         }
@@ -868,11 +914,6 @@ fn number_token_field<E: ser::Error, T: ?Sized + Serialize>(key: &str, value: &T
             Err(E::custom("a number token does not hold text"))
         }
     }
-}
-
-/// The rule of the probe of a number token.
-fn number_token_text(text: &str) -> Result<(), ProbeStop> {
-    check_number_token(text).map_err(ProbeStop::NumberToken)
 }
 
 impl<S: SerializeStructVariant> SerializeStructVariant for RejectNonFinite<'_, S> {
@@ -1390,6 +1431,107 @@ mod tests {
                 encoded(&value).unwrap(),
                 to_json_bytes_strict(&value).unwrap()
             );
+        }
+
+        /// A token whose text has a fraction or an exponent is written as the
+        /// float it reads as, in the notation of every other float, in every
+        /// build: the stored bytes do not depend on a feature that another
+        /// crate of the build turns on.
+        #[test]
+        fn a_float_token_is_written_in_python_notation() {
+            let table = [
+                ("1e-05", "1e-05"),
+                ("0.00001", "1e-05"),
+                ("1E5", "100000.0"),
+                ("0.1", "0.1"),
+                ("1.0", "1.0"),
+                ("-0.0", "-0.0"),
+                ("1e16", "1e+16"),
+                ("1.5E-7", "1.5e-07"),
+                ("12345678901234567890.5", "1.2345678901234567e+19"),
+            ];
+            for (text, expected) in table {
+                let written = encoded(&NumberToken(text)).expect(text);
+                assert_eq!(String::from_utf8(written).unwrap(), expected, "{text}");
+                let strict = to_json_bytes_strict(&NumberToken(text)).expect(text);
+                assert_eq!(String::from_utf8(strict).unwrap(), expected, "{text}");
+            }
+        }
+
+        /// Text that is not a JSON number is refused, also where Rust's float
+        /// parser reads it.
+        #[test]
+        fn a_number_token_holds_the_json_number_grammar() {
+            let refused = [
+                "5.", ".5", "+1", "01", "-01", "1e", "1e+", "1.e5", "-", "", "1 ", "0x10", "inf",
+                "NaN", "1_0", "1.5.5", "--1",
+            ];
+            for text in refused {
+                match encoded(&NumberToken(text)) {
+                    Err(UserValueEncodeError::Encode(error)) => {
+                        assert!(error.to_string().contains("a number is refused"), "{text}");
+                    }
+                    other => panic!("`{text}` was not refused: {other:?}"),
+                }
+            }
+        }
+
+        /// Without `arbitrary_precision`, a `serde_json::Value` parsed from a
+        /// text holds an `i64`, a `u64` or an `f64`: an integer above `u64::MAX`
+        /// becomes the nearest `f64`, `-0` becomes a float, and a text that
+        /// no `f64` holds is a read error. The bytes of the plain path.
+        #[cfg(not(feature = "arbitrary-precision"))]
+        #[test]
+        fn a_value_without_the_feature_writes_what_the_float_holds() {
+            let table = [
+                ("-0", "-0.0"),
+                ("0", "0"),
+                ("1E5", "100000.0"),
+                ("1e-05", "1e-05"),
+                ("0.1", "0.1"),
+                ("1.0", "1.0"),
+                ("18446744073709551615", "18446744073709551615"),
+                ("18446744073709551616", "1.8446744073709552e+19"),
+            ];
+            for (text, expected) in table {
+                let value: serde_json::Value = serde_json::from_str(text).expect(text);
+                let written = encoded(&value).expect(text);
+                assert_eq!(String::from_utf8(written).unwrap(), expected, "{text}");
+            }
+            for text in ["1e400".to_owned(), "9".repeat(MAX_INT_DIGITS + 1)] {
+                assert!(serde_json::from_str::<serde_json::Value>(&text).is_err());
+            }
+        }
+
+        /// With `arbitrary_precision` on, a `serde_json::Value` parsed from
+        /// a text is written with the float notation of the plain path, and
+        /// an integer keeps its digits.
+        #[cfg(feature = "arbitrary-precision")]
+        #[test]
+        fn a_value_with_the_feature_on_keeps_integer_digits_and_writes_floats_in_python_notation() {
+            let big = "18446744073709551616";
+            let digits_4300: &'static str = "9".repeat(MAX_INT_DIGITS).leak();
+            let table: [(&str, &str); 9] = [
+                ("-0", "-0"),
+                ("0", "0"),
+                ("1E5", "100000.0"),
+                ("1e-05", "1e-05"),
+                ("0.1", "0.1"),
+                ("1.0", "1.0"),
+                (big, big),
+                ("-18446744073709551616", "-18446744073709551616"),
+                (digits_4300, digits_4300),
+            ];
+            for (text, expected) in table {
+                let value: serde_json::Value = serde_json::from_str(text).expect(text);
+                let written = encoded(&value).expect(text);
+                assert_eq!(String::from_utf8(written).unwrap(), expected, "{text}");
+            }
+            let over = "9".repeat(MAX_INT_DIGITS + 1);
+            let refused: Result<serde_json::Value, _> = serde_json::from_str(&over);
+            assert!(encoded(&refused.expect("parses")).is_err());
+            let huge: Result<serde_json::Value, _> = serde_json::from_str("1e400");
+            assert!(encoded(&huge.expect("parses")).is_err());
         }
 
         /// A struct of the token name that is not a number token is refused.
