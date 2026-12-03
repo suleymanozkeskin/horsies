@@ -433,7 +433,7 @@ async fn handoff_preserves_link_states_and_observes_terminal_nodes() {
 
 /// With the orphan self-heal of the run on, the start of a workflow task
 /// that no node links ends `ORPHAN_CANCELLED`, and the stop before start
-/// moved the row to history as CANCELLED with `WORKFLOW_CHECK_FAILED`, in
+/// moved the row to history as CANCELLED with `RUN_CHECK_FAILED`, in
 /// the child.
 #[tokio::test]
 async fn an_unlinked_task_is_cancelled_in_the_child_when_the_self_heal_is_on() {
@@ -460,7 +460,7 @@ async fn an_unlinked_task_is_cancelled_in_the_child_when_the_self_heal_is_on() {
     .await
     .expect("read the history row");
     assert_eq!(status, "CANCELLED");
-    assert_eq!(error_code.as_deref(), Some("WORKFLOW_CHECK_FAILED"));
+    assert_eq!(error_code.as_deref(), Some("RUN_CHECK_FAILED"));
     remove_case(&pool, None, task_id).await;
 }
 

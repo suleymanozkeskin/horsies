@@ -2662,10 +2662,10 @@ SELECT lc_expect(
     'APPLIED|CANCEL_ORPHAN|CLAIMED|w1|text'
 );
 SELECT lc_expect(
-    'cancel orphan: the row is in history as CANCELLED with WORKFLOW_CHECK_FAILED',
+    'cancel orphan: the row is in history as CANCELLED with RUN_CHECK_FAILED',
     (SELECT h.status || ':' || h.error_code FROM horsies_task_history h
      WHERE h.task_id = '00000000-0000-7000-8000-000000009021'),
-    'CANCELLED:WORKFLOW_CHECK_FAILED'
+    'CANCELLED:RUN_CHECK_FAILED'
 );
 SELECT lc_workflow('00000000-0000-7000-8000-000000009e01', 'ACTIVE');
 SELECT lc_task('00000000-0000-7000-8000-000000009022', 'CLAIMED', 'w1', TRUE);

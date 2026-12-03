@@ -1251,3 +1251,155 @@ command = 'cargo test -p horsies-core --lib --features web -- web::tests::the_ta
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+# ---- Task origin: the stored built-in codes of the task tables take their new texts ----
+# Each mutation removes one rule of the stored-code rewrite of the task origin migration: the rewrite of a live task
+# input, of a live task retry list, of an attempt code, of a history result, of a history error code (the orphan
+# code on the two orphan kinds only), of the code of an archived attempt, of a rerun retry list; the pending digest
+# that follows its history result; the kept digest mismatch; the end check of a code object in another form; the form
+# assertions of an attempt archive and of a rerun input; and the new orphan code of the orphan cancel.
+
+[[check]]
+id = "task-origin-stored-codes-of-the-task-inputs"
+file = "core/migrations/1032_task_origin.sql"
+find = '''    ALTER COLUMN input TYPE text USING horsies_stored_code_tags_renamed(
+        input, 'horsies_tasks.input of the task ' || id::text
+    ),'''
+replace = '''    ALTER COLUMN input TYPE text USING input,'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_task_origin_migration_writes_the_new_code_texts_of_the_live_tasks --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-stored-codes-of-the-task-retry-lists"
+file = "core/migrations/1032_task_origin.sql"
+find = '''    ALTER COLUMN task_options TYPE text USING horsies_stored_retry_codes_renamed(
+        task_options, 'the task ' || id::text
+    ),'''
+replace = '''    ALTER COLUMN task_options TYPE text USING task_options,'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_task_origin_migration_writes_the_new_code_texts_of_the_live_tasks --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-stored-codes-of-the-attempt-rows"
+file = "core/migrations/1032_task_origin.sql"
+find = '''UPDATE horsies_task_attempts AS a
+SET error_code = r.new_code'''
+replace = '''UPDATE horsies_task_attempts AS a
+SET error_code = a.error_code'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_task_origin_migration_writes_the_new_code_texts_of_the_attempt_rows --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-stored-codes-of-the-history-results"
+file = "core/migrations/1032_task_origin.sql"
+find = '''    ALTER COLUMN result_payload TYPE bytea USING horsies_stored_code_payload_renamed(
+        result_payload, 'horsies_task_history.result_payload of the task ' || task_id::text
+    ),'''
+replace = '''    ALTER COLUMN result_payload TYPE bytea USING result_payload,'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_task_origin_migration_writes_the_new_code_texts_of_the_history_results_and_their_digests --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-stored-codes-pending-digest-follows-history"
+file = "core/migrations/1032_task_origin.sql"
+find = '''UPDATE horsies_run_phase2_pending AS p
+SET result_digest = c.new_digest'''
+replace = '''UPDATE horsies_run_phase2_pending AS p
+SET result_digest = p.result_digest'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_task_origin_migration_writes_the_new_code_texts_of_the_history_results_and_their_digests --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-stored-codes-digest-mismatch-stays"
+file = "core/migrations/1032_task_origin.sql"
+find = '''        WHEN p_digest IS DISTINCT FROM sha256(p_old) THEN p_digest
+'''
+replace = ''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_task_origin_migration_writes_the_new_code_texts_of_the_history_attempt_archives --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-stored-codes-orphan-code-only-on-the-orphan-kinds"
+file = "core/migrations/1032_task_origin.sql"
+find = '''        WHEN p_code = 'WORKFLOW_CHECK_FAILED' AND p_kind IN ('CANCEL_ORPHAN', 'CANCEL_ORPHAN_SWEEP')'''
+replace = '''        WHEN p_code = 'WORKFLOW_CHECK_FAILED''''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_task_origin_migration_writes_the_new_code_texts_of_the_history_error_codes --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-stored-codes-of-the-archived-attempts"
+file = "core/migrations/1032_task_origin.sql"
+find = '''            ON e.position = 6 AND json_typeof(e.value) = 'string' AND to_json(r.old_code)::text = e.value::text'''
+replace = '''            ON e.position = 7 AND json_typeof(e.value) = 'string' AND to_json(r.old_code)::text = e.value::text'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_task_origin_migration_writes_the_new_code_texts_of_the_history_attempt_archives --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-stored-codes-archive-form-assertion"
+file = "core/migrations/1032_task_origin.sql"
+find = '''    IF v_kept IS DISTINCT FROM v_text THEN
+        RAISE EXCEPTION 'the attempt archive of % (version %) is not in the form that the code rewrite reads','''
+replace = '''    IF FALSE THEN
+        RAISE EXCEPTION 'the attempt archive of % (version %) is not in the form that the code rewrite reads','''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::an_attempt_archive_not_in_the_form_of_its_writer_stops_the_task_origin_migration --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-stored-codes-of-the-rerun-retry-lists"
+file = "core/migrations/1032_task_origin.sql"
+find = '''        WHEN 'object' THEN horsies_stored_retry_codes_renamed(v_options, 'the rerun input of ' || p_subject)'''
+replace = '''        WHEN 'object' THEN v_options'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::the_task_origin_migration_writes_the_new_code_texts_of_the_history_rerun_inputs --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-stored-codes-rerun-form-assertion"
+file = "core/migrations/1032_task_origin.sql"
+find = '''    IF ('{"input":' || v_input || ',"options":' || v_options || '}') IS DISTINCT FROM v_text THEN'''
+replace = '''    IF FALSE THEN'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_rerun_input_not_in_the_form_of_its_writer_stops_the_task_origin_migration --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-stored-codes-end-check-finds-another-form"
+file = "core/migrations/1032_task_origin.sql"
+find = '''    IF v_text ~ v_old_object THEN'''
+replace = '''    IF FALSE THEN'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::an_old_code_text_that_the_rewrite_leaves_stops_the_task_origin_migration --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-orphan-cancel-writes-the-run-check-code"
+file = "core/migrations/1032_task_origin.sql"
+find = '''                v_task, 'CANCELLED', 'CANCEL_ORPHAN', v_terminal_at,
+                NULL, 'RUN_CHECK_FAILED','''
+replace = '''                v_task, 'CANCELLED', 'CANCEL_ORPHAN', v_terminal_at,
+                NULL, 'WORKFLOW_CHECK_FAILED','''
+command = 'cargo test -p horsies-core --lib -- broker::terminalization_matrix::cancel_owned_orphan_applies_only_without_runnable_linkage --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }

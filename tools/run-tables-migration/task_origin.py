@@ -12,6 +12,9 @@
   every other origin copied from the live run link.
 - The phase-2 records copy the origin of the task.
 - Four terminalization kinds and the value `WORKFLOW_TASK` take their run names (`KIND_RENAMES`, `VALUE_RENAMES`).
+- The error code of the two orphan cancels, `WORKFLOW_CHECK_FAILED`, is `RUN_CHECK_FAILED` (`ORPHAN_CHECK_CODE`). It is
+  not a built-in code, so it is not in `edits.CODE_RENAMES`; the migration rewrites it in history on the two orphan
+  kinds only.
 """
 
 from __future__ import annotations
@@ -31,6 +34,9 @@ KIND_RENAMES: Final[dict[str, str]] = {
 VALUE_RENAMES: Final[dict[str, str]] = {
     "WORKFLOW_TASK": "NOT_A_PLAIN_TASK",
 }
+
+# The error code that the two orphan cancels store in history.
+ORPHAN_CHECK_CODE: Final = Edit("'WORKFLOW_CHECK_FAILED'", "'RUN_CHECK_FAILED'")
 
 OLD_COLUMN: Final = "is_workflow_task"
 
@@ -62,10 +68,10 @@ HISTORY_COLUMNS: Final = Edit(
 
 FUNCTION_EDITS: Final[dict[str, FunctionEdits]] = {
     "horsies_cancel_orphaned_tasks": FunctionEdits(
-        edits=(Edit("t.is_workflow_task = TRUE", f"t.{GRAPH_NODE}", count=4),),
+        edits=(Edit("t.is_workflow_task = TRUE", f"t.{GRAPH_NODE}", count=4), ORPHAN_CHECK_CODE),
     ),
     "horsies_cancel_owned_orphan": FunctionEdits(
-        edits=(Edit("AND v_task.is_workflow_task THEN", f"AND v_task.{GRAPH_NODE} THEN"),),
+        edits=(Edit("AND v_task.is_workflow_task THEN", f"AND v_task.{GRAPH_NODE} THEN"), ORPHAN_CHECK_CODE),
     ),
     "horsies_cancel_task": FunctionEdits(
         edits=(

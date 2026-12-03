@@ -378,7 +378,7 @@ SELECT fixture_check(
 SELECT fixture_task((SELECT id FROM ids WHERE name = 'orphan'), 'CLAIMED', 'forever', TRUE, TRUE, '{"a":6}',
     NULL, NULL);
 SELECT fixture_move((SELECT id FROM ids WHERE name = 'orphan'), 'CANCELLED', 'CANCEL_ORPHAN', now(), NULL,
-    'WORKFLOW_CHECK_FAILED', 'orphan');
+    'RUN_CHECK_FAILED', 'orphan');
 SELECT fixture_check(
     'move: an orphan kind moves a workflow task with no node row, with no workflow id and no pending row',
     (SELECT h.run_id IS NULL AND h.result_payload IS NULL
@@ -685,7 +685,7 @@ SELECT fixture_task((SELECT id FROM ids WHERE name = 'sweep_orphan'), 'CLAIMED',
     NULL, NULL);
 SELECT horsies_move_tasks_to_history(
     ARRAY[(SELECT id FROM ids WHERE name = 'sweep_orphan')], 'CANCELLED', 'CANCEL_ORPHAN_SWEEP', now(), NULL,
-    'WORKFLOW_CHECK_FAILED', 'Workflow task orphaned: no live workflow_task linkage'
+    'RUN_CHECK_FAILED', 'Workflow task orphaned: no live workflow_task linkage'
 );
 SELECT fixture_check(
     'batch: a non-deferred kind moves a workflow task with no node row and writes no pending row',

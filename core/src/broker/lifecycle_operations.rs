@@ -610,7 +610,7 @@ impl PostgresBroker {
     /// runnable node links (the orphan self-heal of Python's finalize):
     /// `horsies_cancel_owned_orphan`, one statement in autocommit on the main
     /// core pool, checked out as reserved work. The task moves to history as
-    /// CANCELLED (`CANCEL_ORPHAN`, `WORKFLOW_CHECK_FAILED`)
+    /// CANCELLED (`CANCEL_ORPHAN`, `RUN_CHECK_FAILED`)
     /// ([`TaskRowEnd::Ended`]); a task with a runnable node link, or that the
     /// fence does not hold, is refused with no write.
     ///

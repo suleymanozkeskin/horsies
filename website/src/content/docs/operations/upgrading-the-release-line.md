@@ -152,10 +152,19 @@ Line 3 renames 14 built-in error codes, for example `WORKFLOW_FAILED` to `RUN_FA
 - the result and each `retry_for` element of the task options of a graph node;
 - the payload of a phase-2 quarantine record, with its digest, and the digest of the pending record that names it.
 
+The task-origin migration of the same advance writes them in the task tables:
+
+- the input and each `retry_for` element of the task options of a live task;
+- the code of each attempt row;
+- in the history: the error code, the result, the code of each attempt in the attempt archive, and each `retry_for` element of a stored rerun input, each with its digest; and the digest of a phase-2 pending record that names a rewritten result.
+
+A digest that did not match its value before the advance stays as it was. The error code of an orphan cancel (`CANCEL_ORPHAN`, `CANCEL_ORPHAN_SWEEP`) is `RUN_CHECK_FAILED` (was `WORKFLOW_CHECK_FAILED`), in the history rows of these two kinds too.
+
 Every other byte of these values stays. horsies writes each value in compact JSON. A value in another form makes the migration roll back, and the server error names the place:
 
 - a built-in code object with white space inside it: `a stored built-in code with its old text is left after the code rewrite`;
-- a `retry_for` list with white space: `the retry_for list of the node <id> is not in the compact form that the code rewrite reads`.
+- a `retry_for` list with white space: `the retry_for list of the node <id> is not in the compact form that the code rewrite reads` (`of the task <id>` for a live task, `of the rerun input of the task <id>` for a stored rerun input);
+- an attempt archive or a rerun input that holds an old code and is not in the form of its writer: `the attempt archive of the task <id> (version <n>) is not in the form that the code rewrite reads`, `the rerun input of the task <id> (version 1) is not in the form that the code rewrite reads`.
 
 ### The Custom-Code Check
 

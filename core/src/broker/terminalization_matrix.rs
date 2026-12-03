@@ -1420,7 +1420,7 @@ async fn cancel_owned_orphan_applies_only_without_runnable_linkage() {
     ));
     let image = post_image(&pool, &orphan).await;
     assert_eq!(image.status, "CANCELLED");
-    assert_eq!(image.error_code.as_deref(), Some("WORKFLOW_CHECK_FAILED"));
+    assert_eq!(image.error_code.as_deref(), Some("RUN_CHECK_FAILED"));
     assert_phase2_presence(&pool, &orphan, false).await;
 
     // Revert-proof: the runnable-link guard retains linked tasks, and names

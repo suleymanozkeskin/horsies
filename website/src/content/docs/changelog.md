@@ -45,7 +45,20 @@ there is no migration contract between pre-1.0 versions.
   place of `is_workflow_task`. The migration is `Exclusive`: it rewrites
   `horsies_tasks` and every history leaf under an ACCESS EXCLUSIVE lock,
   and it runs in the advance to release line 3, with migrations 1030 and
-  1031.
+  1031. In the same pass it writes the new text of each of the 14 renamed
+  built-in codes stored in the task tables: the code objects of a live
+  task input and of a history result, each `retry_for` element of the live
+  task options and of a stored rerun input, the code of each attempt row
+  and of each attempt in a history attempt archive, and the history
+  `error_code`. A digest of a rewritten value is the digest of the new
+  value, and a phase-2 pending record that named a rewritten history
+  result takes its new digest; a digest that did not match its value
+  stays as it was. A stored value that holds an old code in a form that no
+  writer writes stops the migration (SQLSTATE 22000) with the task and the
+  place. **Breaking:** the error code of the two orphan cancels
+  (`CANCEL_ORPHAN`, `CANCEL_ORPHAN_SWEEP`) is `RUN_CHECK_FAILED` (was
+  `WORKFLOW_CHECK_FAILED`), in new rows and in the history rows of these
+  two kinds; the same text on another kind is a custom code and stays.
 
 - **Breaking: the SQL functions, their row type and the notify channels of
   workflows take run names (migration 1031).** Each function
