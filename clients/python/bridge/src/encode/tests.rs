@@ -61,9 +61,11 @@ fn run_python<'py>(
 }
 
 /// A 64 MiB result holds, on the Rust heap, the bytes of its text and at most
-/// one block more, at its peak and when the encode ends. A join of the blocks
-/// would peak at twice the text, and a block that grows by doubling would end
-/// with the next power of two.
+/// one block more, at its peak and when the encode ends, in blocks of
+/// `BLOCK_BYTES`. A join of the blocks would peak at twice the text. One
+/// buffer that grows by doubling holds the text in one block. The walk writes
+/// a long string in pieces of one block, so the capacity of that buffer can
+/// stay under the heap bound of this test: the block count catches it.
 #[cfg(not(target_env = "musl"))]
 #[test]
 fn a_64_mib_result_peaks_at_the_text_and_one_block() {
@@ -93,6 +95,12 @@ fn a_64_mib_result_peaks_at_the_text_and_one_block() {
             byte_count,
             LONG_RESULT_CHARS + ENVELOPE_AND_QUOTES_BYTES,
             "the encode wrote the whole result"
+        );
+        let block_count: usize = written.getattr("block_count")?.extract()?;
+        assert_eq!(
+            block_count,
+            byte_count.div_ceil(BLOCK_BYTES),
+            "the encode holds the text in blocks of {BLOCK_BYTES} bytes"
         );
         assert!(
             peak <= text_bytes + one_block,
