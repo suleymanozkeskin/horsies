@@ -47,7 +47,9 @@ PG_IMAGE: Final = 'docker.io/library/postgres:18'
 PG_MEMORY: Final = os.environ.get('BENCH_PG_MEMORY', '2816m')
 WORKER_MEMORY: Final = os.environ.get('BENCH_WORKER_MEMORY', '4g')
 BURN_MEMORY: Final = '64m'
-BURNERS_AT_TWO_PER_VCPU: Final = 3
+# With the worker, 2 runnable processes per vCPU on the 2-vCPU lab host:
+# 3 busy loops plus the worker process.
+BURNERS_WITH_WORKER_AT_TWO_PER_VCPU: Final = 3
 NODE_HEAP_MB: Final = 3584
 IMAGES: Final = {'py': 'end-path-bench-py:bench', 'rs': 'end-path-bench-rs:bench', 'ts': 'end-path-bench-ts:bench'}
 CELL_DB: Final = 'bench_cell'
@@ -309,7 +311,7 @@ def set_load(load: str) -> None:
         case 'idle':
             return
         case 'busy':
-            loops = ' '.join(['(while :; do :; done) &'] * BURNERS_AT_TWO_PER_VCPU)
+            loops = ' '.join(['(while :; do :; done) &'] * BURNERS_WITH_WORKER_AT_TWO_PER_VCPU)
             sh([
                 'docker', 'run', '-d', '--name', BURN, '--memory', BURN_MEMORY, '--entrypoint', 'sh',
                 PG_IMAGE, '-c', f'{loops} wait',
