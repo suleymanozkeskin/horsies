@@ -60,7 +60,7 @@ check_disk() {
 }
 
 in_build_container() {
-    nice -n 19 docker run --rm --name prj-build --cpus 1 --cpu-shares 128 --memory 6g \
+    nice -n 19 docker run --rm --name end-path-bench-build --cpus 1 --cpu-shares 128 --memory 6g \
         -v "$BENCH_HOME:/work" -w /work/repo \
         -e CARGO_TARGET_DIR=/work/target -e CARGO_HOME=/work/cargo-home \
         -e CARGO_BUILD_JOBS=1 -e CARGO_INCREMENTAL=0 -e CARGO_PROFILE_DEV_DEBUG=0 \
@@ -94,9 +94,9 @@ build() {
     cp "$REPO/clients/typescript/horsies/package.json" "$ctx/ts/horsies/package.json"
     cp "$BENCH_HOME/target/release/libhorsies_native.so" "$ctx/ts/horsies.linux-x64-gnu.node"
     cp "$bench/typescript/bench.ts" "$bench/typescript/package.json" "$bench/typescript/Dockerfile" "$ctx/ts/"
-    docker build -q -t prj-py:bench "$ctx/py"
-    docker build -q -t prj-rs:bench "$ctx/rs"
-    docker build -q -t prj-ts:bench "$ctx/ts"
+    docker build -q -t end-path-bench-py:bench "$ctx/py"
+    docker build -q -t end-path-bench-rs:bench "$ctx/rs"
+    docker build -q -t end-path-bench-ts:bench "$ctx/ts"
     check_disk
     echo "build done $(date -u +%T)"
 }
@@ -109,9 +109,9 @@ run() {
 
 clean() {
     require_hold
-    docker rm -f -v prj-w prj-burn prj-pg prj-build 2>/dev/null || true
-    docker network rm prj-net 2>/dev/null || true
-    docker image rm prj-py:bench prj-rs:bench prj-ts:bench 2>/dev/null || true
+    docker rm -f -v end-path-bench-worker end-path-bench-burn end-path-bench-pg end-path-bench-build 2>/dev/null || true
+    docker network rm end-path-bench-net 2>/dev/null || true
+    docker image rm end-path-bench-py:bench end-path-bench-rs:bench end-path-bench-ts:bench 2>/dev/null || true
     rm -rf "$BENCH_HOME/target" "$BENCH_HOME/ctx" "$BENCH_HOME/cargo-home" "$BENCH_HOME/uv-cache" \
         "$BENCH_HOME/uv-python" "$BENCH_HOME/uv-bin" "$BENCH_HOME/dist"
     df -h / | tail -1

@@ -388,7 +388,7 @@ macro_rules! all_big {
 
 fn build_app() -> Result<Horsies, String> {
     let url = std::env::var("BENCH_DB_URL")
-        .unwrap_or_else(|_| "postgresql://postgres@prj-pg:5432/bench_rs".to_owned());
+        .unwrap_or_else(|_| "postgresql://postgres@end-path-bench-pg:5432/bench_rs".to_owned());
     let horizon = KeyHorizon::from_days(1).map_err(|e| e.to_string())?;
     let mut config = AppConfig::from_database_url(url, OutageTolerance::none(), horizon);
     config.worker_profiles = [

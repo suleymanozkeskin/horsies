@@ -319,7 +319,7 @@ def wrap_slices(probe: Probe) -> None:
 
 
 def database_url() -> str:
-    return os.environ.get('BENCH_DB_URL', 'postgresql://postgres@prj-pg:5432/bench_py')
+    return os.environ.get('BENCH_DB_URL', 'postgresql://postgres@end-path-bench-pg:5432/bench_py')
 
 
 app = Horsies(AppConfig(

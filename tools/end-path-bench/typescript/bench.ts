@@ -300,7 +300,7 @@ const TASKS = new Map<string, unknown>([...BIG.entries(), ["short_async", shortA
 const config: HorsiesConfig = {
   databaseOutageTolerance: OutageTolerance.none(),
   idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
-  database: { databaseUrl: { kind: "value", value: process.env["BENCH_DB_URL"] ?? "postgresql://postgres@prj-pg:5432/bench_ts" } },
+  database: { databaseUrl: { kind: "value", value: process.env["BENCH_DB_URL"] ?? "postgresql://postgres@end-path-bench-pg:5432/bench_ts" } },
   logFormat: { kind: "jsonLogs" },
   workerProfiles: {
     async: { sharedAsync: { kind: "sharedAsyncChildren", count: 1, seats: SEATS } },

@@ -18,7 +18,7 @@ A cell is one client (``py``, ``rs``, ``ts``), one execution class
 has one child (16 seats in a shared class). The big tasks of the scenario
 return values that the child start hook built, at a set time. In a shared
 class, short tasks with a 1,000 ms timeout run on the other seats during the
-ends. The images ``prj-py``, ``prj-rs`` and ``prj-ts`` must exist
+ends. The images ``end-path-bench-py``, ``end-path-bench-rs`` and ``end-path-bench-ts`` must exist
 (``lab.sh`` builds them).
 """
 
@@ -39,17 +39,17 @@ MIB: Final = 1 << 20
 KIB: Final = 1 << 10
 BOUND_TEXT_BYTES: Final = (1 << 30) - KIB
 SEATS: Final = 16
-NETWORK: Final = 'prj-net'
-PG: Final = 'prj-pg'
-BURN: Final = 'prj-burn'
-WORKER: Final = 'prj-w'
+NETWORK: Final = 'end-path-bench-net'
+PG: Final = 'end-path-bench-pg'
+BURN: Final = 'end-path-bench-burn'
+WORKER: Final = 'end-path-bench-worker'
 PG_IMAGE: Final = 'docker.io/library/postgres:18'
 PG_MEMORY: Final = os.environ.get('BENCH_PG_MEMORY', '2816m')
 WORKER_MEMORY: Final = os.environ.get('BENCH_WORKER_MEMORY', '4g')
 BURN_MEMORY: Final = '64m'
 BURNERS_AT_TWO_PER_VCPU: Final = 3
 NODE_HEAP_MB: Final = 3584
-IMAGES: Final = {'py': 'prj-py:bench', 'rs': 'prj-rs:bench', 'ts': 'prj-ts:bench'}
+IMAGES: Final = {'py': 'end-path-bench-py:bench', 'rs': 'end-path-bench-rs:bench', 'ts': 'end-path-bench-ts:bench'}
 CELL_DB: Final = 'bench_cell'
 LEAD_S: Final = 4.0
 RETURN_AFTER_SEND_S: Final = 6.0
