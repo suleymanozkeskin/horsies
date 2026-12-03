@@ -325,7 +325,10 @@ async fn a_run_reaction_history_row_keeps_a_rerun_input_and_a_run_action_row_doe
         )
         .await
         .unwrap_or_else(|error| {
-            panic!("an INLINE rerun input on a RUN_REACTION row: {}", describe(&error))
+            panic!(
+                "an INLINE rerun input on a RUN_REACTION row: {}",
+                describe(&error)
+            )
         });
     assert_eq!(reaction, 1);
     assert_check_refused(

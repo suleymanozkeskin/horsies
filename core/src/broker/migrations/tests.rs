@@ -447,9 +447,7 @@ fn the_chain_ascends_and_the_baseline_1031_and_the_task_origin_publish_the_reade
         let readers = match migration.version {
             BASELINE_MIGRATION_VERSION
             | HISTORY_READERS_REFUSE_A_MISSING_LEAF_MIGRATION_VERSION
-            | TASK_ORIGIN_MIGRATION_VERSION => {
-                ReaderPublication::PublishedWithMigration
-            }
+            | TASK_ORIGIN_MIGRATION_VERSION => ReaderPublication::PublishedWithMigration,
             _ => ReaderPublication::NotPublished,
         };
         assert_eq!(migration.readers, readers, "{}", migration.version);
@@ -14803,7 +14801,9 @@ async fn the_install_through_a_version_reads_the_state_under_the_lock() {
     };
     // The waiting installer holds no lock yet; the database is filled by
     // another installer before the lock is released.
-    database.execute("CREATE TABLE horsies_tasks (id int)").await;
+    database
+        .execute("CREATE TABLE horsies_tasks (id int)")
+        .await;
     drop(holder);
 
     match waiting.await.expect("the waiting installer ends") {

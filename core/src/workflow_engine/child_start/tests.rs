@@ -2031,12 +2031,11 @@ async fn the_deferral_writes_ready_only_for_an_owed_child_start() {
         ("ENQUEUED", Some(enqueued_task_id), true),
         "a task node is not a child start, also when it is ENQUEUED"
     );
-    let again: Vec<i32> =
-        sql::query_scalar("SELECT horsies_run_child_starts_defer($1, ARRAY[1])")
-            .bind(workflow_id)
-            .fetch_one(&pool)
-            .await
-            .expect("the deferral again");
+    let again: Vec<i32> = sql::query_scalar("SELECT horsies_run_child_starts_defer($1, ARRAY[1])")
+        .bind(workflow_id)
+        .fetch_one(&pool)
+        .await
+        .expect("the deferral again");
     assert!(again.is_empty(), "a READY node is not owed: {again:?}");
 }
 

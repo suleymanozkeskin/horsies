@@ -2585,9 +2585,14 @@ mod cap_tests {
         for shape in [NodelessRun::GraphAwaitingBuild, NodelessRun::Durable] {
             let id = Uuid::new_v4();
             insert_nodeless_run(&pool, id, shape).await;
-            let report = recover_workflow_tree(&broker_of(&pool), &TestChildSpecs::empty(), id)
-                .await
-                .unwrap();
+            let report = recover_workflow_tree(
+                &broker_of(&pool),
+                &TestChildSpecs::empty(),
+                id,
+                DriveBudget::OneUnitDeadline,
+            )
+            .await
+            .unwrap();
             assert_eq!(report.metrics.case4.candidates_returned, 0, "{report:?}");
             assert_eq!(report.case4_orphaned_failed, 0, "{report:?}");
             assert_eq!(report.case2_3_workflow_completed, 0, "{report:?}");
@@ -2595,9 +2600,14 @@ mod cap_tests {
         }
         let built = Uuid::new_v4();
         insert_nodeless_run(&pool, built, NodelessRun::GraphBuilt).await;
-        let report = recover_workflow_tree(&broker_of(&pool), &TestChildSpecs::empty(), built)
-            .await
-            .unwrap();
+        let report = recover_workflow_tree(
+            &broker_of(&pool),
+            &TestChildSpecs::empty(),
+            built,
+            DriveBudget::OneUnitDeadline,
+        )
+        .await
+        .unwrap();
         assert_eq!(report.case4_orphaned_failed, 1, "{report:?}");
         assert_eq!(run_status(&pool, built).await, "FAILED");
     }
@@ -2644,6 +2654,7 @@ mod cap_tests {
                 max_rows: GLOBAL_SCAN_ROW_CAP,
             },
             RecoveryFailurePolicy::LogOnly,
+            DriveBudget::OneUnitDeadline,
         )
         .await
         .map_err(|failure| failure.error)
