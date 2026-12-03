@@ -1228,3 +1228,19 @@ replace = '''
 command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_function_dropped_in_its_own_migration_is_accepted .github/scripts/test_group_verify.py::test_a_drop_in_a_target_list_is_read_by_name'
 expect = "fail"
 timeout_minutes = 10
+# ---- Contract check: a program commit compares with its checkpoint tag ----
+# The mutation removes the checkpoint base, so a program commit compares with the merge base on main again.
+[[check]]
+id = "contract-check-base-is-the-program-checkpoint"
+file = ".github/workflows/group-verify.yml"
+find = '''
+          if checkpoint="$(git describe --tags --match 'durable-execution-checkpoint-*' --abbrev=0 HEAD 2>/dev/null)" \
+            && ! git merge-base --is-ancestor "$checkpoint" origin/main; then
+            base="$checkpoint"
+          fi
+'''
+replace = '''
+'''
+command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_the_contract_check_of_a_program_commit_compares_with_its_checkpoint'
+expect = "fail"
+timeout_minutes = 10

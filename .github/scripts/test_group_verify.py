@@ -2526,3 +2526,13 @@ def test_a_drop_in_a_later_migration_keeps_the_older_definition_stale(
     assert len(failures) == 1
     assert '`f`' in failures[0]
     assert '2_b.sql' in failures[0]
+
+
+def test_the_contract_check_of_a_program_commit_compares_with_its_checkpoint() -> None:
+    jobs = _workflow_jobs()
+    step = next(s for s in jobs['static-checks']['steps'] if s.get('id') == 'contract-check')
+    run = step['run']
+    assert "--match 'durable-execution-checkpoint-*'" in run
+    assert '--is-ancestor "$checkpoint" origin/main' in run
+    assert 'base="$checkpoint"' in run
+    assert 'base="$(git merge-base origin/main HEAD)"' in run
