@@ -23,6 +23,7 @@ use crate::broker::attempt_writes::{
 use crate::broker::lifecycle_tests::support::{single_session_pool, WireProxy};
 use crate::broker::workflow_start::{ClientStartError, ClientStartOutcome};
 use crate::broker::PostgresBroker;
+use crate::core::config::PostgresConfig;
 use crate::core::history::maintenance::coverage::{
     ensure_partition_coverage_in_pool, CoverageOutcome,
 };
@@ -1031,6 +1032,24 @@ pub(super) fn handle(pool: &TestPool, workflow_id: Uuid) -> WorkflowOps {
     WorkflowOps {
         workflow_id,
         broker: broker(pool),
+    }
+}
+
+/// The reads and operations of `workflow_id` on a broker of the database of
+/// `pool` whose main core pool holds one connection (`pool_size` 1,
+/// `max_overflow` 0). Every statement of the handle runs on that connection,
+/// one at a time: the drain of the owed notices too, which the pump of the
+/// handle runs on the main pool after each write (migration 1034).
+pub(super) async fn one_connection_handle(pool: &TestPool, workflow_id: Uuid) -> WorkflowOps {
+    let mut config = PostgresConfig::from_database_url(pool.url());
+    config.pool_size = 1;
+    config.max_overflow = 0;
+    let broker = PostgresBroker::connect_with(&config, crate::ClientFamily::Rust)
+        .await
+        .expect("a broker of one connection on the test database");
+    WorkflowOps {
+        workflow_id,
+        broker: Arc::new(broker),
     }
 }
 
