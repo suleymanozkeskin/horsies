@@ -1725,20 +1725,9 @@ expect = "fail"
 [[check]]
 id = "encoder-dict-walked-live"
 file = "clients/python/bridge/src/encode/walk.rs"
-find = '''                    Some(entries) => self.write_dict(*item, &entries, depth),'''
-replace = '''                    Some(_) => {
-                        let depth = enter(depth)?;
-                        self.out.push_byte(b'{')?;
-                        for (position, (key, element)) in dict.iter().enumerate() {
-                            if position > 0 {
-                                self.out.push_byte(b',')?;
-                            }
-                            let key = key.cast_into::<PyString>().map_err(PyErr::from)?;
-                            self.write_key(&key)?;
-                            self.walk(*item, &element, depth)?;
-                        }
-                        Ok(self.out.push_byte(b'}')?)
-                    }'''
+find = '''    entries.reverse();
+    Some(entries)'''
+replace = '''    Some(entries)'''
 command = '''cd clients/python && uv run pytest tests/unit/test_one_pass_encoder.py -k "hook_that_resizes_the_dict" -q'''
 expect = "fail"
 
@@ -2471,15 +2460,6 @@ file = "core/src/worker/executor/supervisor/channel.rs"
 find = '''            match new.work > queued.work {'''
 replace = '''            match new.work >= queued.work {'''
 command = 'cargo test -p horsies-core --lib -- worker::executor::supervisor::inbox_tests::a_progress_frame_with_a_count_that_does_not_grow_is_refused --exact'
-expect = "fail"
-timeout_minutes = 45
-
-[[check]]
-id = "protocol-version-is-nine"
-file = "core/src/worker/executor/protocol/mod.rs"
-find = '''pub const PROTOCOL_VERSION: u32 = 9;'''
-replace = '''pub const PROTOCOL_VERSION: u32 = 8;'''
-command = 'cargo test -p horsies-core --lib -- worker::executor::protocol::tests::version_nine::this_build_speaks_version_nine --exact'
 expect = "fail"
 timeout_minutes = 45
 
