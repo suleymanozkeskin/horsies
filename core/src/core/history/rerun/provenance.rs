@@ -61,6 +61,10 @@ pub const RERUN_FIELD_PROVENANCE: &[(&str, FieldProvenance)] = &[
     // insert (`horsies_insert_task_rows`), never the source's.
     ("attempt_claims", FieldProvenance::FreshRuntimeState),
     ("first_claimed_at", FieldProvenance::FreshRuntimeState),
+    // The start of the row's wait for a capable worker (migration 1033):
+    // NULL at the insert, set only by `horsies_release_unregistered_claims`,
+    // never the source's.
+    ("no_capable_worker_since", FieldProvenance::FreshRuntimeState),
 ];
 
 pub fn field_provenance(field: &str) -> Option<FieldProvenance> {
