@@ -1879,6 +1879,7 @@ fn coverage_health(
                 "history_covered_through": ensured.history_covered_through,
                 "heartbeats_covered_through": ensured.heartbeats_covered_through,
                 "absent_leaves": ensured.absent_leaves,
+                "recreated_lost_leaves": ensured.recreated_lost_leaves,
             })
         }
         Ok(CoverageOutcome::Failed(failed)) => {
@@ -1897,6 +1898,7 @@ fn coverage_health(
                 "refusal": failed.refusal,
                 "heartbeat_covered_now": failed.heartbeat_covered_now,
                 "absent_leaves": failed.absent_leaves,
+                "recreated_lost_leaves": failed.recreated_lost_leaves,
             })
         }
         Err(error) => {

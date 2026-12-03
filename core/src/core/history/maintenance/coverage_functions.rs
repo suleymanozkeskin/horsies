@@ -492,8 +492,10 @@ pub(crate) enum CreatedLeafKind {
 
 /// Creates, verifies or repairs one expected history leaf in the caller's
 /// transaction: one call of `horsies_create_history_leaf`. A created leaf
-/// is published inside the call. The static forever leaf (`Open` lower
-/// bound) is verified, never created or repaired.
+/// is published inside the call. A cataloged leaf whose relation is gone is
+/// created again (`RecreatedAfterLoss`), with its old catalog row moved to
+/// `horsies_task_history_leaf_losses`. The static forever leaf (`Open`
+/// lower bound) is verified, never created or repaired.
 ///
 /// Errors: `HistoryError::Statement` for a failed or refused call (`22023`,
 /// `25000`, `42P17`); `HistoryError::RowDecode` for no row or a column that
@@ -587,6 +589,10 @@ pub(crate) fn leaf_creation_of(
             id_index_name: id_index_name(kind, &leaf_name)?,
             leaf_name,
         }),
+        ("RECREATED_AFTER_LOSS", Some(leaf_name)) => Ok(LeafCreation::RecreatedAfterLoss {
+            id_index_name: id_index_name(kind, &leaf_name)?,
+            leaf_name,
+        }),
         ("ALREADY_CONFORMANT", Some(leaf_name)) => {
             Ok(LeafCreation::AlreadyConformant { leaf_name })
         }
@@ -663,6 +669,13 @@ mod tests {
             }
         );
         assert_eq!(
+            history("RECREATED_AFTER_LOSS", None),
+            LeafCreation::RecreatedAfterLoss {
+                leaf_name: LEAF.to_owned(),
+                id_index_name: format!("{LEAF}_task_idx"),
+            }
+        );
+        assert_eq!(
             history("ALREADY_CONFORMANT", None),
             LeafCreation::AlreadyConformant {
                 leaf_name: LEAF.to_owned(),
@@ -708,6 +721,18 @@ mod tests {
             )
             .unwrap(),
             LeafCreation::Created {
+                leaf_name: HEARTBEAT_LEAF.to_owned(),
+                id_index_name: format!("{HEARTBEAT_LEAF}_probe_idx"),
+            }
+        );
+        assert_eq!(
+            leaf_creation_of(
+                CreatedLeafKind::Heartbeat,
+                HEARTBEAT_CLASS_KEY,
+                row("RECREATED_AFTER_LOSS", Some(HEARTBEAT_LEAF), None)
+            )
+            .unwrap(),
+            LeafCreation::RecreatedAfterLoss {
                 leaf_name: HEARTBEAT_LEAF.to_owned(),
                 id_index_name: format!("{HEARTBEAT_LEAF}_probe_idx"),
             }

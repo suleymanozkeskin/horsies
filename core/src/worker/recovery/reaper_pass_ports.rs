@@ -1029,3 +1029,76 @@ async fn a_reaper_pass_tells_each_expired_and_cancelled_row_once() {
         "{counted:?}"
     );
 }
+
+/// One reaper pass with partition maintenance due now, on the default
+/// recovery and retention configuration, that writes into `health`.
+async fn reaper_pass_with_coverage_due(pool: &TestPool, health: &ReaperHealth) {
+    let mut next_retention_cleanup = tokio::time::Instant::now() + Duration::from_secs(3_600);
+    let mut next_partition_maintenance = MaintenanceDue::now();
+    run_reaper_pass(
+        &PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust),
+        crate::test_support::child_specs::no_child_specs().as_ref(),
+        &RecoveryConfig::default(),
+        &RetentionConfig::default(),
+        health,
+        &mut next_retention_cleanup,
+        &mut next_partition_maintenance,
+        &mut OrphanSweepState::default(),
+        &mut UnheldOwners::default(),
+        &mut RecoveryFailures::new(crate::telemetry::registry::OptionalCounter::NotRecorded),
+        &WorkerTelemetry::Off,
+    )
+    .await;
+}
+
+/// A reaper pass whose coverage finds today's leaf of the default class
+/// dropped out of band, with its catalog row kept, creates the leaf again:
+/// the coverage health payload names it under `recreated_lost_leaves`, the
+/// count of created history leaves leaves it out, no cataloged leaf stays
+/// absent, and the loss table keeps one row for it. A first pass covers the
+/// horizon of the reaper, so the second pass creates no other leaf.
+#[tokio::test]
+async fn a_reaper_pass_creates_a_lost_leaf_again_and_names_it_in_the_health_payload() {
+    let pool = migrated_pool().await;
+    reaper_pass_with_coverage_due(&pool, &new_reaper_health()).await;
+    let leaf: String = sql::query_scalar(
+        "SELECT horsies_history_leaf_name('standard_30d', date_trunc('day', now(), 'UTC'))",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("the name of today's leaf");
+    sql::query(&format!("DROP TABLE {leaf}"))
+        .execute(&pool)
+        .await
+        .expect("drop today's leaf out of band");
+    let health = new_reaper_health();
+
+    reaper_pass_with_coverage_due(&pool, &health).await;
+
+    let coverage = health
+        .read()
+        .await
+        .partition_coverage
+        .clone()
+        .expect("the pass wrote the coverage health");
+    assert_eq!(coverage["state"], "ensured", "{coverage}");
+    assert_eq!(
+        coverage["recreated_lost_leaves"],
+        serde_json::json!([leaf]),
+        "{coverage}"
+    );
+    assert_eq!(coverage["created_history_leaves"], 0, "{coverage}");
+    assert_eq!(
+        coverage["absent_leaves"],
+        serde_json::json!([]),
+        "{coverage}"
+    );
+    let losses: i64 = sql::query_scalar(
+        "SELECT count(*) FROM horsies_task_history_leaf_losses WHERE leaf_name = $1",
+    )
+    .bind(leaf.as_str())
+    .fetch_one(&pool)
+    .await
+    .expect("count the loss rows");
+    assert_eq!(losses, 1);
+}

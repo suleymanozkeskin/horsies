@@ -193,6 +193,13 @@ column horsies_task_history_leaf_catalog.leaf_name text NOT NULL NO DEFAULT
 column horsies_task_history_leaf_catalog.lower_anchor timestamp with time zone NULL NO DEFAULT
 column horsies_task_history_leaf_catalog.lower_bound_kind character varying(4) NOT NULL NO DEFAULT
 column horsies_task_history_leaf_catalog.upper_anchor timestamp with time zone NOT NULL NO DEFAULT
+column horsies_task_history_leaf_losses.class_key character varying(64) NOT NULL NO DEFAULT
+column horsies_task_history_leaf_losses.found_at timestamp with time zone NOT NULL NO DEFAULT
+column horsies_task_history_leaf_losses.index_schema_version smallint NOT NULL NO DEFAULT
+column horsies_task_history_leaf_losses.leaf_created_at timestamp with time zone NOT NULL NO DEFAULT
+column horsies_task_history_leaf_losses.leaf_name text NOT NULL NO DEFAULT
+column horsies_task_history_leaf_losses.lower_anchor timestamp with time zone NOT NULL NO DEFAULT
+column horsies_task_history_leaf_losses.upper_anchor timestamp with time zone NOT NULL NO DEFAULT
 column horsies_task_lookup_manifest.leaf_name text NOT NULL NO DEFAULT
 column horsies_task_lookup_manifest.lower_anchor timestamp with time zone NULL NO DEFAULT
 column horsies_task_lookup_manifest.lower_bound_kind character varying(4) NOT NULL NO DEFAULT
@@ -423,6 +430,8 @@ constraint horsies_task_history_leaf_catalog.horsies_task_history_leaf_catalog_d
 constraint horsies_task_history_leaf_catalog.horsies_task_history_leaf_catalog_interval_unique UNIQUE (class_key, lower_anchor, upper_anchor)
 constraint horsies_task_history_leaf_catalog.horsies_task_history_leaf_catalog_lower_bound_pair CHECK (((((lower_bound_kind)::text = 'OPEN'::text) AND (lower_anchor IS NULL)) OR (((lower_bound_kind)::text = 'AT'::text) AND (lower_anchor IS NOT NULL))))
 constraint horsies_task_history_leaf_catalog.horsies_task_history_leaf_catalog_pkey PRIMARY KEY (leaf_name)
+constraint horsies_task_history_leaf_losses.horsies_task_history_leaf_losses_bounds_ordered CHECK ((lower_anchor < upper_anchor))
+constraint horsies_task_history_leaf_losses.horsies_task_history_leaf_losses_pkey PRIMARY KEY (leaf_name, found_at)
 constraint horsies_task_lookup_manifest.horsies_task_lookup_manifest_bounds_ordered CHECK (((lower_anchor IS NULL) OR (lower_anchor < upper_anchor)))
 constraint horsies_task_lookup_manifest.horsies_task_lookup_manifest_lower_bound_pair CHECK (((((lower_bound_kind)::text = 'OPEN'::text) AND (lower_anchor IS NULL)) OR (((lower_bound_kind)::text = 'AT'::text) AND (lower_anchor IS NOT NULL))))
 constraint horsies_task_lookup_manifest.horsies_task_lookup_manifest_pkey PRIMARY KEY (leaf_name)

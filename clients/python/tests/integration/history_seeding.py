@@ -97,6 +97,8 @@ _PUBLISH_READERS_SQL = text(
     'SELECT outcome, absent_leaves FROM horsies_publish_history_readers()'
 )
 _PUBLICATION_OUTCOMES: Final = frozenset({'PUBLISHED', 'ALREADY_CURRENT'})
+# Seeding starts on fresh databases and never meets a lost leaf, so RECREATED_AFTER_LOSS
+# is left out on purpose: it must fail closed here.
 _COVERED_OUTCOMES: Final = frozenset({'CREATED', 'ALREADY_CONFORMANT', 'INDEX_REPAIRED'})
 
 

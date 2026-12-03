@@ -507,6 +507,7 @@ def fetch_migration_max_version(db_url: str) -> int:
 REWIND_DROP_TABLES: Final[tuple[tuple[int, str], ...]] = (
     (1019, 'horsies_command_answers'),
     (1020, 'horsies_worker_capabilities'),
+    (1030, 'horsies_task_history_leaf_losses'),
 )
 REWIND_DROP_COLUMNS: Final[tuple[tuple[int, str, str], ...]] = (
     (1020, 'horsies_worker_liveness', 'capability_hash'),

@@ -2752,7 +2752,8 @@ class CoveredUntilRecord:
 class CoverageEnsuredRecord:
     """The pass ended with the expected leaves conformant: what it created, whether it published
     the readers, and how far coverage reaches. absent_leaves names cataloged leaves whose
-    relation is gone.
+    relation is gone. recreated_lost_leaves names the leaves whose relation was gone and that
+    the pass created again; the rows that they held are lost.
     """
     @property
     def created_history_leaves(self) -> int: ...
@@ -2768,11 +2769,15 @@ class CoverageEnsuredRecord:
     def heartbeats_covered_through(self) -> datetime.datetime: ...
     @property
     def absent_leaves(self) -> list[str]: ...
+    @property
+    def recreated_lost_leaves(self) -> list[str]: ...
 
 
 @final
 class CoverageEnsureFailedRecord:
-    """The pass stopped at a refusal; stage, class_key and refusal name where and why."""
+    """The pass stopped at a refusal; stage, class_key and refusal name where and why.
+    recreated_lost_leaves names the lost leaves that the pass created again before it stopped.
+    """
     @property
     def stage(self) -> str: ...
     @property
@@ -2783,6 +2788,8 @@ class CoverageEnsureFailedRecord:
     def heartbeat_covered_now(self) -> bool: ...
     @property
     def absent_leaves(self) -> list[str]: ...
+    @property
+    def recreated_lost_leaves(self) -> list[str]: ...
 
 
 @final

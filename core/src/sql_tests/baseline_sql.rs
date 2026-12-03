@@ -22,8 +22,8 @@ use crate::broker::migrations::{
     CLAIM_GENERATION_BY_STATUS_MIGRATION_VERSION, CLAIM_LOCAL_TAKEN_MIGRATION_VERSION,
     COMMAND_READ_WAITS_FOR_A_FOUND_COMMIT_MIGRATION_VERSION,
     COMMIT_WAITS_FOR_REPLICATION_MIGRATION_VERSION, HISTORY_LEAF_DETACHED_MIGRATION_VERSION,
-    INSTALLATION_MIGRATION_VERSION, KEY_HORIZON_MIGRATION_VERSION,
-    KEY_HORIZON_VALIDATE_MIGRATION_VERSION, LATER_MIGRATION_FILES,
+    HISTORY_LEAF_LOSSES_MIGRATION_VERSION, INSTALLATION_MIGRATION_VERSION,
+    KEY_HORIZON_MIGRATION_VERSION, KEY_HORIZON_VALIDATE_MIGRATION_VERSION, LATER_MIGRATION_FILES,
     LIFECYCLE_RECORD_MIGRATION_VERSION, OUTPUTLESS_PLAIN_RESULT_MIGRATION_VERSION,
     RELEASE_LINE_MIGRATION_VERSION, RELEASE_UNSTARTED_ATTEMPT_MIGRATION_VERSION,
     RERUN_IN_MIGRATION_VERSION, RERUN_IN_VALIDATE_MIGRATION_VERSION,
@@ -544,6 +544,16 @@ const LATER_MIGRATION_OBJECTS: [MigrationObjects; LATER_MIGRATION_FILES.len()] =
     MigrationObjects {
         version: COMMAND_READ_WAITS_FOR_A_FOUND_COMMIT_MIGRATION_VERSION,
         added_tables: &[],
+        dropped_tables: &[],
+        added_functions: &[],
+        dropped_functions: &[],
+    },
+    // A cataloged leaf whose relation is gone is created again: the record
+    // of each loss is a new table, and horsies_create_partition_leaf is
+    // replaced in place under its name.
+    MigrationObjects {
+        version: HISTORY_LEAF_LOSSES_MIGRATION_VERSION,
+        added_tables: &["horsies_task_history_leaf_losses"],
         dropped_tables: &[],
         added_functions: &[],
         dropped_functions: &[],

@@ -455,12 +455,49 @@ SELECT fixture_check(
     'create history leaf: a catalog row with other metadata is METADATA_MISMATCH',
     fixture_create('standard_7d', '2001-01-03 00:00:00+00') = 'CATALOG_CONFLICT/METADATA_MISMATCH'
 );
+-- A cataloged leaf whose relation is gone (CATALOG_WITHOUT_RELATION) is the one conflict that the function repairs:
+-- the catalog row moves to the loss table and the leaf is created again.
 SELECT fixture_create('standard_7d', '2001-01-04 00:00:00+00');
+SELECT set_config('fixture.lost_created_at', (SELECT created_at::text FROM horsies_task_history_leaf_catalog
+                                              WHERE leaf_name = 'horsies_task_history_standard_7d_2001_01_04'), true);
 DROP TABLE horsies_task_history_standard_7d_2001_01_04;
 SELECT fixture_check(
-    'create history leaf: a cataloged leaf whose relation is gone is CATALOG_WITHOUT_RELATION',
-    fixture_create('standard_7d', '2001-01-04 00:00:00+00') = 'CATALOG_CONFLICT/CATALOG_WITHOUT_RELATION'
-    AND to_regclass('horsies_task_history_standard_7d_2001_01_04') IS NULL
+    'leaf state: a cataloged leaf whose relation is gone is CATALOG_WITHOUT_RELATION',
+    (SELECT state || '/' || conflict_kind FROM horsies_history_leaf_state(
+        'HISTORY', 'standard_7d', 'horsies_task_history_standard_7d', 'horsies_task_history_standard_7d_2001_01_04',
+        'AT', '2001-01-04 00:00:00+00', '2001-01-05 00:00:00+00')) = 'CATALOG_CONFLICT/CATALOG_WITHOUT_RELATION'
+);
+SELECT set_config('fixture.outcome', fixture_create('standard_7d', '2001-01-04 00:00:00+00'), true);
+SELECT fixture_check(
+    'create history leaf: a cataloged leaf whose relation is gone is RECREATED_AFTER_LOSS, conformant, with a new '
+    'catalog row, one loss row that keeps the old catalog facts, and readers that probe it',
+    current_setting('fixture.outcome') = 'RECREATED_AFTER_LOSS'
+    AND (SELECT state FROM horsies_history_leaf_state(
+        'HISTORY', 'standard_7d', 'horsies_task_history_standard_7d', 'horsies_task_history_standard_7d_2001_01_04',
+        'AT', '2001-01-04 00:00:00+00', '2001-01-05 00:00:00+00')) = 'CONFORMANT'
+    AND (SELECT count(*) FROM horsies_task_history_leaf_losses
+         WHERE leaf_name = 'horsies_task_history_standard_7d_2001_01_04') = 1
+    AND EXISTS (
+        SELECT 1 FROM horsies_task_history_leaf_losses AS l
+        WHERE l.leaf_name = 'horsies_task_history_standard_7d_2001_01_04' AND l.class_key = 'standard_7d'
+          AND l.lower_anchor = '2001-01-04 00:00:00+00' AND l.upper_anchor = '2001-01-05 00:00:00+00'
+          AND l.index_schema_version = 1
+          AND l.leaf_created_at = current_setting('fixture.lost_created_at')::timestamptz
+          AND l.found_at >= l.leaf_created_at
+    )
+    AND horsies_history_readers_current()
+    AND fixture_reader_names('horsies_task_history_duplicate_staged(uuid)',
+                             'horsies_task_history_standard_7d_2001_01_04')
+    AND fixture_create('standard_7d', '2001-01-04 00:00:00+00') = 'ALREADY_CONFORMANT'
+);
+DROP TABLE horsies_task_history_standard_7d_2001_01_04;
+SELECT set_config('fixture.outcome', fixture_create('standard_7d', '2001-01-04 00:00:00+00'), true);
+SELECT fixture_check(
+    'create history leaf: a leaf lost a second time is RECREATED_AFTER_LOSS again, with a second loss row',
+    current_setting('fixture.outcome') = 'RECREATED_AFTER_LOSS'
+    AND (SELECT count(DISTINCT found_at) FROM horsies_task_history_leaf_losses
+         WHERE leaf_name = 'horsies_task_history_standard_7d_2001_01_04') = 2
+    AND to_regclass('horsies_task_history_standard_7d_2001_01_04') IS NOT NULL
 );
 SELECT fixture_create('standard_7d', '2001-01-05 00:00:00+00');
 ALTER TABLE horsies_task_history_standard_7d DETACH PARTITION horsies_task_history_standard_7d_2001_01_05;
@@ -485,11 +522,39 @@ SELECT fixture_check(
     AND (SELECT indrelid = 'fixture_other_table'::regclass FROM pg_index
          WHERE indexrelid = 'horsies_task_history_standard_7d_2001_01_06_enqueued_idx'::regclass)
 );
+SELECT fixture_create('standard_7d', '2001-01-10 00:00:00+00');
+DROP TABLE horsies_task_history_standard_7d_2001_01_10;
+CREATE INDEX horsies_task_history_standard_7d_2001_01_10_task_idx ON fixture_other_table (task_id);
+SELECT set_config('fixture.outcome', fixture_create('standard_7d', '2001-01-10 00:00:00+00'), true);
+SELECT fixture_check(
+    'create history leaf: a lost leaf whose index name another table holds is FOREIGN_INDEX; the catalog row '
+    'stays, no loss row, nothing is created',
+    current_setting('fixture.outcome') = 'CATALOG_CONFLICT/FOREIGN_INDEX'
+    AND EXISTS (SELECT 1 FROM horsies_task_history_leaf_catalog
+                WHERE leaf_name = 'horsies_task_history_standard_7d_2001_01_10')
+    AND NOT EXISTS (SELECT 1 FROM horsies_task_history_leaf_losses
+                    WHERE leaf_name = 'horsies_task_history_standard_7d_2001_01_10')
+    AND to_regclass('horsies_task_history_standard_7d_2001_01_10') IS NULL
+    AND (SELECT indrelid = 'fixture_other_table'::regclass FROM pg_index
+         WHERE indexrelid = 'horsies_task_history_standard_7d_2001_01_10_task_idx'::regclass)
+);
+SELECT fixture_create('standard_7d', '2001-01-11 00:00:00+00');
+UPDATE horsies_task_history_leaf_catalog SET detached_at = now()
+WHERE leaf_name = 'horsies_task_history_standard_7d_2001_01_11';
+DROP TABLE horsies_task_history_standard_7d_2001_01_11;
+SELECT set_config('fixture.outcome', fixture_create('standard_7d', '2001-01-11 00:00:00+00'), true);
+SELECT fixture_check(
+    'create history leaf: a relation gone whose catalog row records a detach is METADATA_MISMATCH; no loss row',
+    current_setting('fixture.outcome') = 'CATALOG_CONFLICT/METADATA_MISMATCH'
+    AND NOT EXISTS (SELECT 1 FROM horsies_task_history_leaf_losses
+                    WHERE leaf_name = 'horsies_task_history_standard_7d_2001_01_11')
+    AND to_regclass('horsies_task_history_standard_7d_2001_01_11') IS NULL
+);
 -- Remove the conflict fixtures, so that the probe cases below see only leaves that the functions made.
 DELETE FROM horsies_task_history_leaf_catalog WHERE leaf_name LIKE 'horsies\_task\_history\_standard\_7d\_2001\_%';
 DROP TABLE horsies_task_history_standard_7d_2001_01_01, horsies_task_history_standard_7d_2001_01_03,
-    horsies_task_history_standard_7d_2001_01_05, horsies_task_history_standard_7d_2001_01_06,
-    horsies_task_history_standard_7d_2001_01_07, fixture_other_table;
+    horsies_task_history_standard_7d_2001_01_04, horsies_task_history_standard_7d_2001_01_05,
+    horsies_task_history_standard_7d_2001_01_06, horsies_task_history_standard_7d_2001_01_07, fixture_other_table;
 SELECT outcome FROM horsies_publish_history_readers();
 
 INSERT INTO horsies_retention_classes (class_key, class_kind, retention_days, heartbeat_horizon_hours, created_at)
@@ -621,6 +686,28 @@ SELECT fixture_check(
     AND pg_get_indexdef(to_regclass(
             horsies_heartbeat_leaf_name(current_setting('fixture.hour')::timestamptz + interval '1 hour') || '_probe_idx'))
         LIKE '% USING btree (task_id, role, sent_at DESC)'
+);
+SELECT set_config('fixture.manifest_before', (SELECT string_agg(leaf_name, ',' ORDER BY probe_position)
+                                              FROM horsies_task_lookup_manifest), true);
+DO $$
+BEGIN
+    EXECUTE format('DROP TABLE %I', horsies_heartbeat_leaf_name(current_setting('fixture.hour')::timestamptz));
+END
+$$;
+SELECT set_config('fixture.outcome', fixture_create_heartbeat(current_setting('fixture.hour')::timestamptz), true);
+SELECT fixture_check(
+    'create heartbeat leaf: a cataloged heartbeat leaf whose relation is gone is RECREATED_AFTER_LOSS with one loss '
+    'row; it is not published',
+    current_setting('fixture.outcome') = 'RECREATED_AFTER_LOSS'
+    AND fixture_create_heartbeat(current_setting('fixture.hour')::timestamptz) = 'ALREADY_CONFORMANT'
+    AND (SELECT count(*) FROM horsies_task_history_leaf_losses AS l
+         WHERE l.leaf_name = horsies_heartbeat_leaf_name(current_setting('fixture.hour')::timestamptz)
+           AND l.class_key = 'heartbeats'
+           AND l.lower_anchor = current_setting('fixture.hour')::timestamptz
+           AND l.upper_anchor = current_setting('fixture.hour')::timestamptz + interval '1 hour') = 1
+    AND (SELECT string_agg(leaf_name, ',' ORDER BY probe_position) FROM horsies_task_lookup_manifest)
+        = current_setting('fixture.manifest_before')
+    AND horsies_history_readers_current()
 );
 SELECT fixture_expect_error('create heartbeat leaf: a NULL anchor is refused',
     'SELECT * FROM horsies_create_heartbeat_leaf(NULL)', '22023');
@@ -768,9 +855,20 @@ SELECT fixture_check(
                                  horsies_history_leaf_name('standard_7d', fixture_today() + interval '3 days'))
     AND horsies_task_history_duplicate_staged(gen_random_uuid()) = FALSE
 );
+SELECT set_config('fixture.outcome', fixture_create('standard_7d', fixture_today() + interval '3 days'), true);
 SELECT fixture_check(
-    'create history leaf: the leaf removed out of band is CATALOG_WITHOUT_RELATION, for an operator',
-    fixture_create('standard_7d', fixture_today() + interval '3 days') = 'CATALOG_CONFLICT/CATALOG_WITHOUT_RELATION'
+    'create history leaf: the leaf removed out of band is RECREATED_AFTER_LOSS; the manifest and the readers name it '
+    'again, and the probe finds the set healthy',
+    current_setting('fixture.outcome') = 'RECREATED_AFTER_LOSS'
+    AND EXISTS (SELECT 1 FROM horsies_task_history_leaf_losses
+                WHERE leaf_name = horsies_history_leaf_name('standard_7d', fixture_today() + interval '3 days'))
+    AND EXISTS (SELECT 1 FROM horsies_task_lookup_manifest
+                WHERE leaf_name = horsies_history_leaf_name('standard_7d', fixture_today() + interval '3 days'))
+    AND fixture_reader_names('horsies_task_history_duplicate_staged(uuid)',
+                             horsies_history_leaf_name('standard_7d', fixture_today() + interval '3 days'))
+    AND horsies_history_readers_current()
+    AND (SELECT bool_and(conformant AND registration_healthy AND publication_healthy AND absent_leaves = '{}')
+         FROM horsies_coverage_probe('{7}', 7::smallint, 6::smallint))
 );
 
 ------------------------------------------------------------------------------------------------------------------------
