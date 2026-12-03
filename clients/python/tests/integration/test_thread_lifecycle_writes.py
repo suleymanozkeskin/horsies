@@ -65,6 +65,7 @@ from tests.fixtures.child_core import (
     wait_for_start_statements_to_end,
 )
 from tests.fixtures.core_frames import refusal, shared_run_frame, thread_work
+from tests.fixtures.run_return import text_of_envelope
 from tests.integration.conftest import compute_test_command_fingerprint
 
 pytestmark = [pytest.mark.integration]
@@ -285,7 +286,7 @@ async def test_seat_threads_share_a_pool_smaller_than_the_seats(
 
     spans: list[tuple[float, float]] = []
     for end in ends:
-        started, ended = _succeeded_value(_envelope(end).text).split(':')
+        started, ended = _succeeded_value(text_of_envelope(_envelope(end).text)).split(':')
         spans.append((float(started), float(ended)))
     assert max(start for start, _end in spans) < min(end for _start, end in spans)
     for task_id in task_ids:
@@ -322,7 +323,7 @@ async def test_a_refusal_sets_the_row_running_and_fails_before_resolve(
     task_id = await _seed_claimed_task(session, claimed_at=claimed_at)
     [end] = _run_on_seats([(task_id, claimed_at, REFUSAL)])
 
-    error = _failed_error(_envelope(end).text)
+    error = _failed_error(text_of_envelope(_envelope(end).text))
     assert error.code == OperationalCode.WORKER_SERIALIZATION_ERROR
     row = await _row(session, task_id)
     assert row.status == 'RUNNING'

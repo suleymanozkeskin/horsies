@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from typing import Any, Final, NoReturn
 
 import pytest
@@ -250,10 +251,6 @@ class _TaskType:
         self.task_ok_type = ok_type
 
 
-class _Row(BaseModel):
-    text: str
-
-
 def _validator_row(clock: _Clock, seconds: float) -> type[BaseModel]:
     """A model whose field validator takes ``seconds`` of the clock."""
 
@@ -324,22 +321,30 @@ class TestTheEncodeOfAResultOnTheSeat:
         measured: _Measured,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """A model of plain fields: the encode takes 6 s of the clock inside
-        one span, and nothing is charged."""
+        """A ``datetime`` runs no task code, and the one-pass encoder has no
+        plan for it (its root is a unit), so the encode by pydantic writes
+        it: the encode takes 6 s of the clock inside one span, and nothing
+        is charged."""
+        calls: list[Any] = []
 
         def slow_encode(
             result: Any, ok_type: Any, *, spans: Any = NO_EXCLUDED_SPANS
         ) -> dict[str, Any]:
+            calls.append(ok_type)
             measured.clock.advance(6.0)
-            return {'__h_task_result__': True, 'ok': {'text': 'a'}, 'err': None}
+            return {'__h_task_result__': True, 'ok': '2026-12-03T00:00:00Z', 'err': None}
 
         monkeypatch.setattr(child_runner, 'encode_returned_result', slow_encode)
 
         ended = child_runner.encoded_body_end(
-            'task', _TaskType(_Row), Ok(_Row(text='a')), measured.watchdog,
+            'task',
+            _TaskType(datetime),
+            Ok(datetime(2026, 12, 3, tzinfo=UTC)),
+            measured.watchdog,
         )
 
         assert isinstance(ended, EncodedResult)
+        assert calls == [datetime]
         assert measured.poll() == NO_BLOCK
 
     def test_the_json_text_of_a_result_is_excluded(
