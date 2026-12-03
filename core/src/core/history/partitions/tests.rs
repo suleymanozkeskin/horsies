@@ -2773,8 +2773,9 @@ async fn guard_probe_set_is_standard_horizon_plus_the_static_forever_leaf() {
 
 /// A history leaf removed out of band keeps its attached catalog row, is left
 /// out of the reader manifest and is the one absent leaf. A heartbeat leaf
-/// removed out of band is in neither list. The next coverage pass fails the
-/// class of the removed history leaf and names the leaf.
+/// removed out of band is in neither list. The next coverage pass creates
+/// the removed in-horizon history leaf again and names it, and the manifest
+/// probes it again.
 #[tokio::test]
 async fn manifest_excludes_absent_probes_and_keeps_the_complete_attached_set() {
     let database = TestDatabase::create_with_connections(4).await;
@@ -2846,14 +2847,24 @@ async fn manifest_excludes_absent_probes_and_keeps_the_complete_attached_set() {
     .await
     .expect("coverage pass");
     match coverage {
-        CoverageOutcome::Failed(failure) => {
-            assert_eq!(failure.stage, CoverageFailureStage::EnsureLeafCoverage);
-            assert_eq!(failure.class_key.as_deref(), Some(class_key));
-            assert!(failure.refusal.contains(gone.leaf_name()), "{failure:?}");
-            assert_eq!(failure.absent_leaves, vec![gone.leaf_name().to_owned()]);
+        CoverageOutcome::Ensured(report) => {
+            assert_eq!(
+                report.recreated_lost_leaves,
+                vec![gone.leaf_name().to_owned()]
+            );
+            assert!(report.absent_leaves.is_empty(), "{report:?}");
         }
-        other => panic!("a removed in-horizon leaf fails its class: {other:?}"),
+        other => panic!("a removed in-horizon leaf is created again: {other:?}"),
     }
+    let manifest: Vec<String> =
+        sql::query_scalar("SELECT leaf_name FROM horsies_history_reader_manifest()")
+            .fetch_all(&database.pool)
+            .await
+            .expect("read the reader manifest after the pass");
+    assert!(
+        manifest.iter().any(|name| name == gone.leaf_name()),
+        "{manifest:?}"
+    );
     database.drop().await;
 }
 

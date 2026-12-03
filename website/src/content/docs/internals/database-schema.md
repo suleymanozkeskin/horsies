@@ -1,7 +1,7 @@
 ---
 title: Database Schema
 section: shared
-summary: PostgreSQL tables for live tasks, the task-history archive, workflows, heartbeats, worker states, and schedules (migration chain 1000 to 1029).
+summary: PostgreSQL tables for live tasks, the task-history archive, workflows, heartbeats, worker states, and schedules (migration chain 1000 to 1030).
 related: [../../configuration/broker-config]
 tags: [internals, database, schema, PostgreSQL, task-history]
 ---
@@ -43,6 +43,7 @@ install into an empty database runs migrations 1000 through 1012 in one transact
 | 1027 | `core/migrations/1027_commit_waits_for_replication.sql` | Each answer that reports an earlier commit and writes no row commits with a wait for synchronous replication: `horsies_commit_waits_for_replication` (new) writes one WAL record, a transactional logical decoding message with the prefix `horsies`, which takes the transaction id. PostgreSQL waits for the synchronous standbys at a commit only when the transaction wrote WAL, and WAL is one sequence, so that wait covers the earlier commit. It is called by `horsies_terminalization_miss` and `horsies_cancel_task` (a task with no live row), `horsies_workflow_node_apply` (no phase-2 record), `horsies_enqueue_task` (a repeated send found in history), `horsies_insert_task_rows` (an id that a live row holds), `horsies_command_result` and `horsies_rerun_command_result` (every answer; both are `VOLATILE` now), `horsies_settle_first_line` (`LINE_RECORDED` before the lock), `horsies_workflow_pause` and `horsies_workflow_resume` (the refusal that reports the status) |
 | 1028 | `core/migrations/1028_schedule_refused_fires.sql` | `horsies_schedule_state` gets the nullable columns `refused_slot_at` (the `next_run_at` of the slot whose fires the database refused last) and `refused_fires` (how many fires of that slot were refused). The scheduler moves a row past a slot at the third refused fire |
 | 1029 | `core/migrations/1029_command_read_waits_for_a_found_commit.sql` | `horsies_command_result` and `horsies_rerun_command_result` call `horsies_commit_waits_for_replication` only in the answers that found a commit (`ANSWER`, `TASK`), after the read that found it. `NOT_RECORDED` reports no commit: it takes no transaction id and writes no WAL. Both stay `VOLATILE`. Replaced in place, same arguments and results |
+| 1030 | `core/migrations/1030_history_leaf_losses.sql` | A cataloged leaf whose relation is gone is created again. New table `horsies_task_history_leaf_losses`: one row per leaf relation that a leaf creation found gone (`leaf_name`, `class_key`, `lower_anchor`, `upper_anchor`, `index_schema_version`, `leaf_created_at` from the catalog row, and `found_at`); no function of the library deletes or changes a row. `horsies_create_partition_leaf` is replaced in place, same arguments and result: the leaf state `CATALOG_CONFLICT` / `CATALOG_WITHOUT_RELATION` takes the locks of a creation, then the catalog row moves to the loss table and the leaf, its catalog row and its indexes are created in the same subtransaction; a history leaf is analyzed and the readers are published. New outcome `RECREATED_AFTER_LOSS` of `horsies_create_history_leaf` and `horsies_create_heartbeat_leaf`. A lost leaf whose canonical index name another relation holds answers `CATALOG_CONFLICT` / `FOREIGN_INDEX` and changes nothing; every other conflict kind is answered as before |
 
 The files of migration 1000:
 
@@ -333,7 +334,9 @@ default sort.
 
 Supporting tables: `horsies_retention_classes` (`class_kind` `FOREVER`, `PERIOD` with `retention_days`, or
 `HEARTBEAT` with `heartbeat_horizon_hours`), `horsies_task_history_leaf_catalog` (which leaves exist, their
-bounds, when they were detached and dropped), `horsies_task_lookup_manifest` (the leaves the published readers
+bounds, when they were detached and dropped), `horsies_task_history_leaf_losses` (the leaves whose relation was
+found gone while their catalog row recorded them as attached, and that coverage created again; one row per loss,
+kept until an operator deletes it), `horsies_task_lookup_manifest` (the leaves the published readers
 probe), `horsies_key_reservations` (the scoped idempotency-key registry) and
 `horsies_task_history_clock_exceptions` (task ids whose UUIDv7 time is later than their terminal time).
 

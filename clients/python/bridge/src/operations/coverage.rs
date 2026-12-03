@@ -201,6 +201,8 @@ impl From<HistoryCoverage> for HistoryCoverageRecord {
 /// The pass ended with the expected leaves conformant: what it created,
 /// whether it published the readers, and how far coverage reaches.
 /// `absent_leaves` names cataloged leaves whose relation is gone.
+/// `recreated_lost_leaves` names the leaves whose relation was gone and that
+/// the pass created again; the rows that they held are lost.
 #[pyclass(module = "horsies._core", frozen)]
 pub struct CoverageEnsuredRecord {
     created_history_leaves: u64,
@@ -210,6 +212,7 @@ pub struct CoverageEnsuredRecord {
     history_covered_through: HistoryCoverageRecord,
     heartbeats_covered_through: DateTime<Utc>,
     absent_leaves: Vec<String>,
+    recreated_lost_leaves: Vec<String>,
 }
 
 #[pymethods]
@@ -252,6 +255,11 @@ impl CoverageEnsuredRecord {
     fn absent_leaves(&self) -> Vec<String> {
         self.absent_leaves.clone()
     }
+
+    #[getter]
+    fn recreated_lost_leaves(&self) -> Vec<String> {
+        self.recreated_lost_leaves.clone()
+    }
 }
 
 impl From<CoverageEnsured> for CoverageEnsuredRecord {
@@ -264,13 +272,15 @@ impl From<CoverageEnsured> for CoverageEnsuredRecord {
             history_covered_through: ensured.history_covered_through.into(),
             heartbeats_covered_through: ensured.heartbeats_covered_through,
             absent_leaves: ensured.absent_leaves,
+            recreated_lost_leaves: ensured.recreated_lost_leaves,
         }
     }
 }
 
 /// The pass stopped at a refusal; `stage`, `class_key` and `refusal` name
 /// where and why. `absent_leaves` names cataloged leaves whose relation is
-/// gone, as far as the pass observed them.
+/// gone, as far as the pass observed them. `recreated_lost_leaves` names the
+/// lost leaves that the pass created again before it stopped.
 #[pyclass(module = "horsies._core", frozen, get_all)]
 #[derive(Clone, Debug)]
 pub struct CoverageEnsureFailedRecord {
@@ -279,6 +289,7 @@ pub struct CoverageEnsureFailedRecord {
     pub refusal: String,
     pub heartbeat_covered_now: bool,
     pub absent_leaves: Vec<String>,
+    pub recreated_lost_leaves: Vec<String>,
 }
 
 impl From<CoverageEnsureFailed> for CoverageEnsureFailedRecord {
@@ -289,6 +300,7 @@ impl From<CoverageEnsureFailed> for CoverageEnsureFailedRecord {
             refusal: failed.refusal,
             heartbeat_covered_now: failed.heartbeat_covered_now,
             absent_leaves: failed.absent_leaves,
+            recreated_lost_leaves: failed.recreated_lost_leaves,
         }
     }
 }
@@ -442,6 +454,7 @@ mod tests {
             },
             heartbeats_covered_through: at("2026-11-17T16:00:00Z"),
             absent_leaves: vec!["gone_leaf".to_owned()],
+            recreated_lost_leaves: vec!["recreated_leaf".to_owned()],
         })));
         let CoverageOutcomeRecord::Ensured(record) = ensured else {
             panic!("an ensured pass gives CoverageEnsuredRecord");
@@ -455,6 +468,10 @@ mod tests {
                 if until == at("2026-11-20T00:00:00Z")
         ));
         assert_eq!(record.absent_leaves, vec!["gone_leaf".to_owned()]);
+        assert_eq!(
+            record.recreated_lost_leaves,
+            vec!["recreated_leaf".to_owned()]
+        );
 
         let failed = outcome_record(Ok(CoverageOutcome::Failed(CoverageEnsureFailed {
             stage: CoverageFailureStage::CoverageGateBusy,
@@ -462,6 +479,7 @@ mod tests {
             refusal: "another worker owns the partition coverage gate".to_owned(),
             heartbeat_covered_now: false,
             absent_leaves: Vec::new(),
+            recreated_lost_leaves: vec!["recreated_heartbeat_leaf".to_owned()],
         })));
         let CoverageOutcomeRecord::EnsureFailed(record) = failed else {
             panic!("a contained refusal gives CoverageEnsureFailedRecord");
@@ -469,6 +487,10 @@ mod tests {
         assert_eq!(record.stage, "coverage_gate_busy");
         assert_eq!(record.class_key.as_deref(), Some("standard_30d"));
         assert!(!record.heartbeat_covered_now);
+        assert_eq!(
+            record.recreated_lost_leaves,
+            vec!["recreated_heartbeat_leaf".to_owned()]
+        );
     }
 
     #[test]

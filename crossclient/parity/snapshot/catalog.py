@@ -514,6 +514,23 @@ _LEAF_CATALOG: Final = TableRules(
     identity=('leaf_name',),
 )
 
+_LEAF_LOSSES: Final = TableRules(
+    name='horsies_task_history_leaf_losses',
+    columns=_columns(
+        ('leaf_name', LEAF_NAME),
+        ('class_key', EXACT),
+        ('lower_anchor', ORDER),
+        ('upper_anchor', ORDER),
+        ('index_schema_version', EXACT),
+        ('leaf_created_at', RUN_CLOCK),
+        ('found_at', RUN_CLOCK),
+    ),
+    order_by=('class_key', 'lower_anchor', 'upper_anchor', 'found_at'),
+    identity=('leaf_name', 'found_at'),
+)
+"""Migration 1030: one row per cataloged leaf whose relation a leaf creation
+found gone; the leaf creation then created the leaf again."""
+
 _LOOKUP_MANIFEST: Final = TableRules(
     name='horsies_task_lookup_manifest',
     columns=_columns(
@@ -1042,6 +1059,7 @@ BASELINE_CATALOG: Final = SnapshotCatalog(
         _INSTALLATION,
         _RETENTION_CLASSES,
         _LEAF_CATALOG,
+        _LEAF_LOSSES,
         _LOOKUP_MANIFEST,
         _WORKFLOWS,
         _WORKFLOW_TASKS,
@@ -1063,7 +1081,7 @@ BASELINE_CATALOG: Final = SnapshotCatalog(
         _SCHEDULE_STATE,
     ),
 )
-"""The rules of the 26 tables of the migration chain, in labelling order."""
+"""The rules of the 27 tables of the migration chain, in labelling order."""
 
 
 # ---- Notifications ----

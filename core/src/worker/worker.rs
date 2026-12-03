@@ -2015,7 +2015,7 @@ impl Worker {
     /// - The coverage pass: one worker parent unit for each probe, the gate,
     ///   the registration and the final publication; for each damaged leaf at
     ///   most `LEAF_BUSY_ATTEMPTS` (3) tries of one leaf creation deadline
-    ///   (`LEAF_CREATE_LOCK_STEPS` (4) lock waits of `LEAF_CREATE_LOCK_WAIT`
+    ///   (`LEAF_CREATE_LOCK_STEPS` (5) lock waits of `LEAF_CREATE_LOCK_WAIT`
     ///   (2 s), then one unit of work); at most `LEAF_REPAIR_ROUNDS` (2)
     ///   rounds.
     ///

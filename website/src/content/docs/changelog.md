@@ -13,6 +13,34 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
+- **Core: a history or heartbeat partition dropped outside the library is
+  created again by the next coverage pass (migration 1030).** A leaf whose
+  relation is gone while its catalog row records it as attached stopped
+  coverage until an operator deleted the catalog row: each terminal write of
+  that class and day failed with `55H01`, the class gained no new partition,
+  and a lost heartbeat partition stopped the heartbeat partitions after it
+  (a worker start with no heartbeat partition for the present hour was
+  refused). Now the coverage pass (worker start, reaper, schema install)
+  creates the partition again when it is inside the coverage horizon: under
+  the leaf lock and the lock of the class partition, the catalog row moves to
+  the new table `horsies_task_history_leaf_losses` (one row per loss, with
+  `found_at`), and the partition, its catalog row and its indexes are created
+  in the same transaction; a history partition is analyzed and the readers
+  are published. A lock that is not granted rolls back all of it. The rows
+  that the dropped relation held are not recovered. The pass logs a warning
+  for each such partition and names it under `recreated_lost_leaves` in the
+  coverage health payload (`partition_coverage`) and in the Python records
+  `CoverageEnsuredRecord` and `CoverageEnsureFailedRecord`; the created
+  partition counts leave it out. `horsies_create_history_leaf` and
+  `horsies_create_heartbeat_leaf` have the new outcome `RECREATED_AFTER_LOSS`.
+  The library never deletes or changes a row of the loss table. Every other
+  disagreement between the catalog and the database is still reported and
+  left for an operator, also a lost partition whose index name another
+  relation holds (`FOREIGN_INDEX`). A partition older than the horizon stays
+  under `absent_leaves`. Migration 1030 is `Online`. A build before it that
+  meets a lost partition after the migration refuses the outcome and commits
+  nothing; a build with it creates the partition again.
+
 - **Breaking: `RELEASE_LINE_ADVANCED` is removed; every call gives
   `RELEASE_LINE_NEWER` or `RELEASE_LINE_SUPERSEDED` (Python, Rust,
   TypeScript).** A send, a workflow start, a send in the caller's

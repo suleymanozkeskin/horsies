@@ -250,7 +250,9 @@ list_schedules(app)                                  # next run, then name; at m
   `wait_seconds` and `live_window_seconds` and no `free`.
 - A snapshot's `recovery_config` embeds three health payloads:
   `partition_coverage` (coverage-ensure outcome; fails before fewer than two
-  future partitions remain), `partition_pruning`
+  future partitions remain; `recreated_lost_leaves` names the partitions
+  whose relation was gone and that the pass created again, with their
+  records lost), `partition_pruning`
   (`{"finalized", "detached", "dropped", "refusals", "errors"}` — the last
   two are reason-carrying lists, not counts; a refused partition is retried
   every pass), `phase2_recovery` (pass summary with quarantined counts,
