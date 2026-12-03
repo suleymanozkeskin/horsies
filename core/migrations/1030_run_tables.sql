@@ -78,7 +78,7 @@ WITH built_in(code) AS (
         ('RUN_RECOVERY_LIMIT_REACHED'),
         ('CHILD_GRAPH_DEPTH_LIMIT_REACHED'),
         ('RUN_START_INCOMPLETE'),
-        ('RUN_CONTEXT_MISSING_ID'),
+        ('GRAPH_CONTEXT_MISSING_ID'),
         ('RUN_NOT_FOUND'),
         ('RUN_PAUSED'),
         ('RUN_EXPIRED'),
@@ -99,6 +99,7 @@ held(place, row_key, code) AS (
         ) AS c
         WHERE strpos(w.result, '"RUN_') > 0
            OR strpos(w.result, '"CHILD_') > 0
+           OR strpos(w.result, '"GRAPH_') > 0
         UNION ALL
         SELECT 'horsies_workflows.error', c #>> '{}'
         FROM jsonb_path_query(
@@ -107,6 +108,7 @@ held(place, row_key, code) AS (
         ) AS c
         WHERE strpos(w.error, '"RUN_') > 0
            OR strpos(w.error, '"CHILD_') > 0
+           OR strpos(w.error, '"GRAPH_') > 0
     ) AS p(place, code)
     UNION ALL
     SELECT p.place, t.id::text, p.code
@@ -119,6 +121,7 @@ held(place, row_key, code) AS (
         ) AS c
         WHERE strpos(t.result, '"RUN_') > 0
            OR strpos(t.result, '"CHILD_') > 0
+           OR strpos(t.result, '"GRAPH_') > 0
         UNION ALL
         SELECT 'horsies_workflow_tasks.task_options', c #>> '{}'
         FROM jsonb_path_query(
@@ -127,6 +130,7 @@ held(place, row_key, code) AS (
         ) AS c
         WHERE strpos(t.task_options, '"RUN_') > 0
            OR strpos(t.task_options, '"CHILD_') > 0
+           OR strpos(t.task_options, '"GRAPH_') > 0
     ) AS p(place, code)
     UNION ALL
     SELECT p.place, t.id::text, p.code
@@ -139,6 +143,7 @@ held(place, row_key, code) AS (
         ) AS c
         WHERE strpos(t.input, '"RUN_') > 0
            OR strpos(t.input, '"CHILD_') > 0
+           OR strpos(t.input, '"GRAPH_') > 0
         UNION ALL
         SELECT 'horsies_tasks.task_options', c #>> '{}'
         FROM jsonb_path_query(
@@ -147,6 +152,7 @@ held(place, row_key, code) AS (
         ) AS c
         WHERE strpos(t.task_options, '"RUN_') > 0
            OR strpos(t.task_options, '"CHILD_') > 0
+           OR strpos(t.task_options, '"GRAPH_') > 0
     ) AS p(place, code)
     UNION ALL
     SELECT 'horsies_task_attempts.error_code', a.task_id::text || ' ' || a.attempt::text, a.error_code
@@ -161,6 +167,7 @@ held(place, row_key, code) AS (
     ) AS c
     WHERE position('"RUN_'::bytea IN q.result_payload) > 0
        OR position('"CHILD_'::bytea IN q.result_payload) > 0
+       OR position('"GRAPH_'::bytea IN q.result_payload) > 0
     UNION ALL
     SELECT p.place, h.task_id::text, p.code
     FROM horsies_task_history AS h
@@ -175,6 +182,7 @@ held(place, row_key, code) AS (
         ) AS c
         WHERE position('"RUN_'::bytea IN h.result_payload) > 0
            OR position('"CHILD_'::bytea IN h.result_payload) > 0
+           OR position('"GRAPH_'::bytea IN h.result_payload) > 0
         UNION ALL
         SELECT 'horsies_task_history.attempt_snapshot', c #>> '{}'
         FROM jsonb_path_query(
@@ -186,6 +194,7 @@ held(place, row_key, code) AS (
         ) AS c
         WHERE position('"RUN_'::bytea IN h.attempt_snapshot) > 0
            OR position('"CHILD_'::bytea IN h.attempt_snapshot) > 0
+           OR position('"GRAPH_'::bytea IN h.attempt_snapshot) > 0
         UNION ALL
         SELECT 'horsies_task_history.rerun_input_inline', c #>> '{}'
         FROM jsonb_path_query(
@@ -194,6 +203,7 @@ held(place, row_key, code) AS (
         ) AS c
         WHERE position('"RUN_'::bytea IN h.rerun_input_inline) > 0
            OR position('"CHILD_'::bytea IN h.rerun_input_inline) > 0
+           OR position('"GRAPH_'::bytea IN h.rerun_input_inline) > 0
     ) AS p(place, code)
 )
 SELECT held.place, held.code, count(DISTINCT held.row_key) AS row_count
@@ -221,7 +231,7 @@ AS $$
         ('WORKFLOW_RECOVERY_LIMIT_REACHED', 'RUN_RECOVERY_LIMIT_REACHED'),
         ('SUBWORKFLOW_DEPTH_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED'),
         ('WORKFLOW_START_INCOMPLETE', 'RUN_START_INCOMPLETE'),
-        ('WORKFLOW_CONTEXT_MISSING_ID', 'RUN_CONTEXT_MISSING_ID'),
+        ('WORKFLOW_CONTEXT_MISSING_ID', 'GRAPH_CONTEXT_MISSING_ID'),
         ('WORKFLOW_NOT_FOUND', 'RUN_NOT_FOUND'),
         ('WORKFLOW_PAUSED', 'RUN_PAUSED'),
         ('WORKFLOW_EXPIRED', 'RUN_EXPIRED'),

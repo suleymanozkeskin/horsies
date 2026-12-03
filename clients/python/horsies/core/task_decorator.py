@@ -196,7 +196,7 @@ from horsies.core.models.tasks import (
     ContractCode,
     custom_code_type_of,
 )
-from horsies.core.models.workflow import WorkflowContextMissingId
+from horsies.core.models.workflow import GraphContextMissingId
 from horsies.core.telemetry.send_telemetry import (
     NO_TRACE_CARRIER,
     current_context_trace,
@@ -2222,10 +2222,10 @@ def create_task_wrapper(
         states.
         """
         match exc:
-            case WorkflowContextMissingId():
+            case GraphContextMissingId():
                 return Err(TaskError(
                     exception=exc,
-                    code=ContractCode.RUN_CONTEXT_MISSING_ID,
+                    code=ContractCode.GRAPH_CONTEXT_MISSING_ID,
                     message=str(exc),
                     data={'task_name': task_name},
                 ))

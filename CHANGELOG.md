@@ -8,22 +8,24 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
-- **Breaking: 14 built-in error codes that name the run take run names,
-  and the advance to release line 3 rewrites the stored codes (Python,
-  Rust, TypeScript).** The new texts: `WORKFLOW_ENQUEUE_FAILED` is
+- **Breaking: 14 built-in error codes that name the workflow take new
+  names, and the advance to release line 3 rewrites the stored codes
+  (Python, Rust, TypeScript).** The new texts: `WORKFLOW_ENQUEUE_FAILED` is
   `RUN_ENQUEUE_FAILED`, `SUBWORKFLOW_LOAD_FAILED` is
   `CHILD_GRAPH_LOAD_FAILED`, `WORKFLOW_RECOVERY_LIMIT_REACHED` is
   `RUN_RECOVERY_LIMIT_REACHED`, `SUBWORKFLOW_DEPTH_LIMIT_REACHED` is
   `CHILD_GRAPH_DEPTH_LIMIT_REACHED`, `WORKFLOW_START_INCOMPLETE` is
   `RUN_START_INCOMPLETE`, `WORKFLOW_CONTEXT_MISSING_ID` is
-  `RUN_CONTEXT_MISSING_ID`, `WORKFLOW_NOT_FOUND` (the retrieval code) is
+  `GRAPH_CONTEXT_MISSING_ID`, `WORKFLOW_NOT_FOUND` (the retrieval code) is
   `RUN_NOT_FOUND`, `WORKFLOW_PAUSED` is `RUN_PAUSED`, `WORKFLOW_EXPIRED` is
   `RUN_EXPIRED`, `WORKFLOW_FAILED` is `RUN_FAILED`, `WORKFLOW_CANCELLED` is
   `RUN_CANCELLED`, `SUB_WORKFLOW_FAILED` is `CHILD_RUN_FAILED`,
   `WORKFLOW_SUCCESS_CASE_NOT_MET` is `RUN_SUCCESS_CASE_NOT_MET`, and
   `WORKFLOW_OUTPUT_SKIPPED` is `RUN_OUTPUT_SKIPPED`. The catalog members
   take the same names (Python and TypeScript `RUN_ENQUEUE_FAILED`, ...;
-  Rust `RunEnqueueFailed`, ...). The start-miss reasons of a paused,
+  Rust `RunEnqueueFailed`, ...). The Python exception
+  `WorkflowContextMissingId` is `GraphContextMissingId`. The start-miss
+  reasons of a paused,
   cancelled or expired run are `RUN_PAUSED`, `RUN_CANCELLED` and
   `RUN_EXPIRED`. The handle error code `WORKFLOW_NOT_FOUND` and the
   monitoring event kinds do not change. Upgrade: the run-table migration

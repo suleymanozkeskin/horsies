@@ -184,7 +184,7 @@ def summarize_rows(
 ```
 
 - The key's type argument (`list[int]`) is not checked against the node. Keep it equal to the node's `TaskNode[T]`.
-- The node must be in `workflow_context_from`. A node with an id that is not in the context raises `NodeNotInContext` (`ContractCode.NODE_NOT_IN_CONTEXT`); a node with no `node_id` raises `WorkflowContextMissingId` (`ContractCode.RUN_CONTEXT_MISSING_ID`).
+- The node must be in `workflow_context_from`. A node with an id that is not in the context raises `NodeNotInContext` (`ContractCode.NODE_NOT_IN_CONTEXT`); a node with no `node_id` raises `GraphContextMissingId` (`ContractCode.GRAPH_CONTEXT_MISSING_ID`).
 - `NodeKey("fetch")` for an id that no node has also raises `NodeNotInContext`. Keep the id in one shared constant.
 
 ## SubWorkflowNode

@@ -62,7 +62,7 @@ class TestTaggedSerialization:
         'code',
         [
             OperationalCode.WORKER_CRASHED,
-            ContractCode.RUN_CONTEXT_MISSING_ID,
+            ContractCode.GRAPH_CONTEXT_MISSING_ID,
             RetrievalCode.WAIT_TIMEOUT,
             OutcomeCode.RUN_PAUSED,
         ],
