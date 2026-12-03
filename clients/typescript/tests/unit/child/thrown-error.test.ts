@@ -7,13 +7,12 @@ import { describe, test } from "node:test";
 import { z } from "zod";
 
 import {
-  CAUSE_SEPARATOR,
-  cutAtCharacter,
-  MAX_CAUSE_LINKS,
-  MESSAGE_CUT_BYTES,
-  thrownRecord,
-  TRACEBACK_CUT_BYTES,
-} from "../../../horsies/src/child/thrown-error.ts";
+  EXCEPTION_CUT_MARK,
+  MAX_EXCEPTION_TEXT_BYTES,
+  MAX_TRACEBACK_BYTES,
+  MIN_STORED_SIZE,
+} from "../../../horsies/src/_catalog/codec_bounds.ts";
+import { CAUSE_SEPARATOR, cutExceptionText, MAX_CAUSE_LINKS, thrownRecord } from "../../../horsies/src/child/thrown-error.ts";
 
 class MyFailure {
   readonly reason = "declined";
@@ -61,18 +60,63 @@ describe("the record of a thrown Error", () => {
     assert.equal(thrownRecord(second).traceback.split(CAUSE_SEPARATOR).length, 2);
   });
 
-  test("the message is cut at 16 KiB and the traceback at 64 KiB, at a character boundary", () => {
-    const error = new Error("é".repeat(MESSAGE_CUT_BYTES));
+  test("a text at its bound is kept whole", () => {
+    const error = new Error("é".repeat(MAX_EXCEPTION_TEXT_BYTES / 2));
 
-    error.stack = "ğ".repeat(TRACEBACK_CUT_BYTES);
+    error.stack = "ğ".repeat(MAX_TRACEBACK_BYTES / 2);
 
     const record = thrownRecord(error);
 
-    assert.equal(utf8Length(record.message), MESSAGE_CUT_BYTES);
-    assert.equal(record.message, "é".repeat(MESSAGE_CUT_BYTES / 2));
-    assert.equal(utf8Length(record.traceback), TRACEBACK_CUT_BYTES);
-    assert.equal(cutAtCharacter("a✓", 3), "a");
-    assert.equal(cutAtCharacter("a✓", 4), "a✓");
+    assert.equal(record.message, "é".repeat(MAX_EXCEPTION_TEXT_BYTES / 2));
+    assert.equal(record.traceback, "ğ".repeat(MAX_TRACEBACK_BYTES / 2));
+  });
+
+  test("a text one byte over its bound is cut, with the mark inside the bound", () => {
+    const error = new Error("x".repeat(MAX_EXCEPTION_TEXT_BYTES + 1));
+
+    error.stack = "y".repeat(MAX_TRACEBACK_BYTES + 1);
+
+    const record = thrownRecord(error);
+
+    assert.equal(utf8Length(record.message), MAX_EXCEPTION_TEXT_BYTES);
+    assert.equal(record.message, `${"x".repeat(MAX_EXCEPTION_TEXT_BYTES - EXCEPTION_CUT_MARK.length)}${EXCEPTION_CUT_MARK}`);
+    assert.equal(record.repr, record.message);
+    assert.equal(utf8Length(record.traceback), MAX_TRACEBACK_BYTES);
+    assert.ok(record.traceback.endsWith(EXCEPTION_CUT_MARK));
+  });
+
+  test("a cut falls on a character boundary, and a four-byte character is not split", () => {
+    const mark = EXCEPTION_CUT_MARK.length;
+
+    assert.equal(cutExceptionText("a✓✓✓", 9), `a✓${EXCEPTION_CUT_MARK}`);
+    assert.equal(cutExceptionText("a✓✓✓", 8), `a${EXCEPTION_CUT_MARK}`);
+    assert.equal(cutExceptionText("😀😀😀😀", 8 + mark), `😀😀${EXCEPTION_CUT_MARK}`);
+    assert.equal(cutExceptionText("😀😀😀😀", 7 + mark), `😀${EXCEPTION_CUT_MARK}`);
+  });
+
+  test("the largest thrown-error envelope fits the least stored size", () => {
+    const control = "\u0001";
+    const error = new Error(control.repeat(MAX_EXCEPTION_TEXT_BYTES + 1), { cause: new Error("c") });
+
+    error.name = control.repeat(MAX_EXCEPTION_TEXT_BYTES + 1);
+    error.stack = control.repeat(MAX_TRACEBACK_BYTES + 1);
+
+    const record = thrownRecord(error);
+
+    const taskName = control.repeat(255);
+
+    const envelope = JSON.stringify({
+      __h_task_result__: true,
+      ok: null,
+      err: {
+        exception: { type: record.type, module: "", message: record.message, repr: record.repr, traceback: record.traceback },
+        error_code: { __builtin_task_code__: "UNHANDLED_EXCEPTION" },
+        data: { exception_type: record.type, task_name: taskName },
+        message: `Unhandled exception in task ${taskName}: ${record.type}: ${record.message}`,
+      },
+    });
+
+    assert.ok(utf8Length(envelope) <= MIN_STORED_SIZE, `${String(utf8Length(envelope))} bytes`);
   });
 
   test("a ZodError stores the paths and codes of its issues, never a value", () => {
