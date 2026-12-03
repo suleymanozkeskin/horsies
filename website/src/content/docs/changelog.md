@@ -67,7 +67,7 @@ there is no migration contract between pre-1.0 versions.
   `the result is above the 1073741780 byte bound` and the error data
   `task_name` and `result_bytes_above`, the text that the Rust and TypeScript
   clients store. The error data of Python no longer holds `result_bytes`. New
-  public name: `horsies_core::result_over_bound_envelope_text`.
+  public name: `horsies_core::core::task::result_over_bound_envelope_text`.
 
 - **Rust and TypeScript: the text of a result goes into result blocks in the
   core, and the core writes the over-bound error.** A task body gave the core

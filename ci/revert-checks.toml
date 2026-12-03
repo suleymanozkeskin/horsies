@@ -2917,7 +2917,7 @@ expect = "fail"
 timeout_minutes = 45
 [[check]]
 id = "end-path-result-over-the-bound-names-no-task"
-file = "core/src/worker/executor/child_host/run.rs"
+file = "core/src/core/task/result_blocks.rs"
 find = '''    let _no_earlier_name = data.insert(
         RESULT_OVER_BOUND_TASK_NAME_KEY.to_owned(),
         serde_json::Value::from(task_name),
@@ -3360,7 +3360,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "end-path-over-bound-reports-the-frame-bound"
-file = "core/src/worker/executor/child_host/run.rs"
+file = "core/src/core/task/result_blocks.rs"
 find = '        serde_json::Value::from(MAX_RESULT_VALUE_BYTES),'
 replace = '        serde_json::Value::from(MAX_BODY_BYTES),'
 command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::tests::an_over_bound_outcome_is_a_serialization_error_with_the_task_name_of_the_host --exact'

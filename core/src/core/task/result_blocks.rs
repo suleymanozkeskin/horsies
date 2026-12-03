@@ -11,6 +11,9 @@ use std::ops::Range;
 use serde::de::IgnoredAny;
 use serde::Deserialize;
 
+use crate::core::codec::{task_result_to_json_string, JsonText};
+use crate::core::task::error::{OperationalCode, TaskError};
+use crate::core::task::result::TaskResult;
 use crate::worker::executor::protocol::MAX_BODY_BYTES;
 
 /// The size of a block: a block is full at this many bytes, and the next
@@ -41,6 +44,43 @@ pub const RESULT_OVER_BOUND_BYTES_KEY: &str = "result_bytes_above";
 /// [`MAX_RESULT_VALUE_BYTES`]. Pure.
 pub fn result_over_bound_message() -> String {
     format!("the result is above the {MAX_RESULT_VALUE_BYTES} byte bound")
+}
+
+/// The task error of a result above [`MAX_RESULT_VALUE_BYTES`]:
+/// `WORKER_SERIALIZATION_ERROR` with [`result_over_bound_message`], and `data`
+/// with the `task_name` and `result_bytes_above` ([`MAX_RESULT_VALUE_BYTES`], a
+/// lower bound of the size of the result, not its size). The one writer of
+/// its message and data. Pure.
+fn result_over_bound_error(task_name: &str) -> TaskError {
+    let mut error = TaskError::built_in(
+        OperationalCode::WorkerSerializationError,
+        result_over_bound_message(),
+    );
+    let mut data = serde_json::Map::new();
+    let _no_earlier_name = data.insert(
+        RESULT_OVER_BOUND_TASK_NAME_KEY.to_owned(),
+        serde_json::Value::from(task_name),
+    );
+    let _no_earlier_bound = data.insert(
+        RESULT_OVER_BOUND_BYTES_KEY.to_owned(),
+        serde_json::Value::from(MAX_RESULT_VALUE_BYTES),
+    );
+    error.data = Some(JsonText::of_engine_value(&serde_json::Value::Object(data)));
+    error
+}
+
+/// The text of the stored envelope of a result of task `task_name` above
+/// [`MAX_RESULT_VALUE_BYTES`]: the text that the child host stores for it,
+/// and the text that a client that frames its own result (the Python child)
+/// sends for it. Nothing that a client gives changes the text or the number.
+/// Pure.
+pub fn result_over_bound_envelope_text(task_name: &str) -> String {
+    // The codec's encoder writes each float of `data` as Python's
+    // `json.dumps` does.
+    task_result_to_json_string(&TaskResult::<serde_json::Value>::Err(
+        result_over_bound_error(task_name),
+    ))
+    .expect("a task error holds only JSON values, so its envelope encodes")
 }
 
 /// The output would pass the bound of its blocks. It carries no number: the

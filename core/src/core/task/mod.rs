@@ -29,8 +29,8 @@ pub use options::{
 };
 pub use result::TaskResult;
 pub use result_blocks::{
-    result_over_bound_message, ResultBlocks, ResultOverBound, MAX_RESULT_VALUE_BYTES,
-    RESULT_OVER_BOUND_BYTES_KEY, RESULT_OVER_BOUND_TASK_NAME_KEY,
+    result_over_bound_envelope_text, result_over_bound_message, ResultBlocks, ResultOverBound,
+    MAX_RESULT_VALUE_BYTES, RESULT_OVER_BOUND_BYTES_KEY, RESULT_OVER_BOUND_TASK_NAME_KEY,
 };
 pub use seat_relay::SeatRelayCode;
 pub use send_types::{

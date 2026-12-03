@@ -34,10 +34,7 @@ use crate::core::task::execution::{MAX_CANCEL_GRACE_MS, MIN_CANCEL_GRACE_MS};
 use crate::core::task::fencing::TaskAttempt;
 use crate::core::task::fn_trait::{RawTaskResult, RegisteredTask, TaskModule};
 use crate::core::task::result::TaskResult;
-use crate::core::task::result_blocks::{
-    result_over_bound_message, ResultBlocks, MAX_RESULT_VALUE_BYTES, RESULT_OVER_BOUND_BYTES_KEY,
-    RESULT_OVER_BOUND_TASK_NAME_KEY,
-};
+use crate::core::task::result_blocks::{result_over_bound_envelope_text, ResultBlocks};
 use crate::db::WorkDeadline;
 use crate::events::{AttemptNumber, MaxRetries, QueueName};
 use crate::worker::execution::{build_task_input, mark_task_finalizing, FinalizingMark};
@@ -563,47 +560,27 @@ fn exceeds_body_bound(bytes: usize) -> bool {
 }
 
 /// The end of a run whose result is above the bound of a result:
-/// `WORKER_SERIALIZATION_ERROR`, with the message of
-/// [`result_over_bound_message`]. `data` holds the `task_name` and
-/// `result_bytes_above`: [`MAX_RESULT_VALUE_BYTES`], the bound of this host,
-/// a lower bound of the size of the result, not its size. Nothing that a
+/// `WORKER_SERIALIZATION_ERROR`, with the text of
+/// [`result_over_bound_envelope_text`]: the message of
+/// [`result_over_bound_message`], and `data` with the `task_name` and
+/// `result_bytes_above` ([`MAX_RESULT_VALUE_BYTES`], the bound of this host,
+/// a lower bound of the size of the result, not its size). Nothing that a
 /// client gives changes the text or the number. Pure.
+///
+/// [`MAX_RESULT_VALUE_BYTES`]: crate::core::task::MAX_RESULT_VALUE_BYTES
+/// [`result_over_bound_message`]: crate::core::task::result_over_bound_message
 fn result_over_bound_end(task_name: &str) -> RunEnd {
-    error_envelope(result_over_bound_error(task_name))
-}
-
-/// The task error of a result above [`MAX_RESULT_VALUE_BYTES`]: the one
-/// writer of its message and data.
-fn result_over_bound_error(task_name: &str) -> TaskError {
-    let mut error = TaskError::built_in(
-        OperationalCode::WorkerSerializationError,
-        result_over_bound_message(),
-    );
-    let mut data = serde_json::Map::new();
-    let _no_earlier_name = data.insert(
-        RESULT_OVER_BOUND_TASK_NAME_KEY.to_owned(),
-        serde_json::Value::from(task_name),
-    );
-    let _no_earlier_bound = data.insert(
-        RESULT_OVER_BOUND_BYTES_KEY.to_owned(),
-        serde_json::Value::from(MAX_RESULT_VALUE_BYTES),
-    );
-    error.data = Some(JsonText::of_engine_value(&serde_json::Value::Object(data)));
-    error
-}
-
-/// The text of the stored envelope of a result of task `task_name` that is
-/// above the bound of a result: the text that `result_end` writes for it.
-/// For a client that frames its own result (the Python child) and so does not
-/// pass through `result_end`. Pure.
-pub fn result_over_bound_envelope_text(task_name: &str) -> String {
-    error_envelope_text(result_over_bound_error(task_name))
+    RunEnd::Result(ResultEnvelopeText::new(result_over_bound_envelope_text(
+        task_name,
+    )))
 }
 
 /// The end of a body's ok value: the envelope in blocks. A value above
 /// [`MAX_RESULT_VALUE_BYTES`] is the over-bound error, refused by its length
 /// before a byte is read; a value that is not JSON is
 /// `WORKER_SERIALIZATION_ERROR`.
+///
+/// [`MAX_RESULT_VALUE_BYTES`]: crate::core::task::MAX_RESULT_VALUE_BYTES
 fn ok_value_end(task_name: &str, output: ResultBlocks) -> RunEnd {
     if output.is_above_the_result_bound() {
         return result_over_bound_end(task_name);
@@ -629,6 +606,8 @@ fn ok_value_end(task_name: &str, output: ResultBlocks) -> RunEnd {
 /// not copied: the envelope holds the blocks that the body returned. An ok
 /// envelope is never above the frame body bound: its value is at most
 /// [`MAX_RESULT_VALUE_BYTES`].
+///
+/// [`MAX_RESULT_VALUE_BYTES`]: crate::core::task::MAX_RESULT_VALUE_BYTES
 pub(super) fn result_end(task_name: &str, result: RawTaskResult) -> RunEnd {
     let end = match result {
         RawTaskResult::Ok(blocks) => ok_value_end(task_name, blocks),
