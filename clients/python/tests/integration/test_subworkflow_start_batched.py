@@ -187,7 +187,7 @@ class TestBulkChildStart:
         assert root.task_status == 'PENDING'  # claimable
         assert root.command_fingerprint is None  # workflow tasks carry none
         # dumps_json uses compact separators — assert the exact wire form.
-        assert f'"workflow_id":"{child_id}"' in root.input
+        assert f'"run_id":"{child_id}"' in root.input
 
         for dep in rows[1:]:
             assert dep.status == 'PENDING'
