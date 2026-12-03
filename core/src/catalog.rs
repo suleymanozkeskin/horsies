@@ -517,7 +517,7 @@ mod tests {
         ]);
         assert_python_members::<ContractCode>(&[
             "RETURN_TYPE_MISMATCH",
-            "RUN_CONTEXT_MISSING_ID",
+            "GRAPH_CONTEXT_MISSING_ID",
             "NODE_NOT_IN_CONTEXT",
             "NO_TYPE_AVAILABLE",
         ]);

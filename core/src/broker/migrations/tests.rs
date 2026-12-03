@@ -7322,7 +7322,7 @@ SELECT ('00000000-0000-4000-8000-00000000e1' || lpad(n.position::text, 2, '0')):
        FALSE, NULL, NULL, NULL, NULL, NULL, n.result, NULL, now(), NULL, NULL
 FROM (VALUES
     (0, 'FAILED', NULL,
-     '{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"SUB_WORKFLOW_FAILED"},"data":null,"message":"m","sub_workflow_id":"x","sub_workflow_summary":{"error_summary":{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"WORKFLOW_ENQUEUE_FAILED"},"data":null,"message":"m"}}}}}'),
+     '{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"SUB_WORKFLOW_FAILED"},"data":null,"message":"m","sub_workflow_id":"00000000-0000-4000-8000-00000000e00a","sub_workflow_summary":{"status":"FAILED","output":null,"total_nodes":1,"completed_nodes":0,"failed_nodes":1,"skipped_nodes":0,"error_summary":"m"}}}'),
     (1, 'PENDING', '{"retry_policy":{"max_retries":1,"intervals_seconds":[1],"retry_for":["WORKFLOW_FAILED","TASK_EXCEPTION","SUBWORKFLOW_LOAD_FAILED"]},"timeout_ms":null}', NULL),
     (2, 'PENDING', '{"retry_policy":{"max_retries":1,"intervals_seconds":[1],"retry_for":["TASK_EXCEPTION"]},"note":"WORKFLOW_FAILED"}', NULL),
     (3, 'FAILED', NULL,
@@ -7357,10 +7357,12 @@ FROM horsies_workflow_phase2_quarantine AS q;
 /// a run error, a node result (inside the ok value), a node retry list, a
 /// task input, a task retry list, an attempt, a quarantine record, and in
 /// the history the code column, the result, an attempt archive of version 1
-/// and of version 2, and the retry list of a stored rerun input. Beside
+/// and of version 2, and the retry list of a stored rerun input; and an
+/// attempt archive of version 3, which the check does not read. Beside
 /// them: a built-in code object with an old text, a new code text in a
 /// message and as a plain value, a data key named error_code, and an
-/// escaped NUL in a stored JSON text.
+/// escaped NUL in a stored JSON text. The rows hold only the columns of
+/// migration 1009, the end of the chain of 0.8.2.
 const CUSTOM_CODES_BEFORE_THE_RUN_TABLES: &str = r#"
 INSERT INTO horsies_workflows (
     id, name, definition_key, status, on_error, output_task_index, success_policy, result, error,
@@ -7399,7 +7401,7 @@ INSERT INTO horsies_tasks (
     rerun_root_task_id, trace_carrier, trace_id
 ) VALUES (
     '00000000-0000-4000-8000-00000000d201', 'custom.task', 'default', 100,
-    '{"dep":{"__h_taskresult_envelope__":{"inner":{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":"RUN_CANCELLED","data":null,"message":"m"}}}}}',
+    '{"dep":{"__h_taskresult_envelope__":true,"source_task_name":"custom.dep","source_definition_key":null,"inner":{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":"RUN_CANCELLED","data":null,"message":"m"}}}}',
     '{"retry_policy":{"max_retries":2,"intervals_seconds":[1,1],"retry_for":["CHILD_GRAPH_LOAD_FAILED"]}}',
     'ISOLATED', 'forever', now(), now(), 1, sha256('custom'::bytea), NULL, 'PENDING',
     now(), NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 2, 2,
@@ -7448,45 +7450,51 @@ FROM (VALUES
      convert_to('{"__h_task_result__":true,"ok":"RUN_FAILED","err":null}', 'UTF8'),
      1::smallint,
      convert_to('[[1,"FAILED",true,1,2,"CHILD_GRAPH_DEPTH_LIMIT_REACHED","m",null,"w","h",1,"p"],[2,"COMPLETED",false,1,2,null,null,null,"w","h",1,"p"]]', 'UTF8'),
+     'NEVER_ELIGIBLE', NULL::smallint, NULL::bytea),
+    ('00000000-0000-4000-8000-00000000d303', 'COMPLETED', 'COMPLETE_LOCKED', NULL,
+     convert_to('{"__h_task_result__":true,"ok":1,"err":null}', 'UTF8'),
+     3::smallint,
+     convert_to('{"attempts":[[1,"FAILED",true,1,2,"RUN_FAILED","m"]]}', 'UTF8'),
      'NEVER_ELIGIBLE', NULL::smallint, NULL::bytea)
 ) AS h(id, status, kind, error_code, payload, archive_version, snapshot, disposition, rerun_version, rerun);
 "#;
 
-/// Each place, code and row count that the custom-code check finds in
-/// [`CUSTOM_CODES_BEFORE_THE_RUN_TABLES`], in its order.
-const CUSTOM_CODES_HELD: [(&str, &str); 13] = [
-    ("horsies_task_attempts.error_code", "RUN_START_INCOMPLETE"),
-    (
-        "horsies_task_history.attempt_snapshot",
-        "CHILD_GRAPH_DEPTH_LIMIT_REACHED",
-    ),
-    (
-        "horsies_task_history.attempt_snapshot",
-        "RUN_OUTPUT_SKIPPED",
-    ),
-    (
-        "horsies_task_history.error_code",
-        "RUN_SUCCESS_CASE_NOT_MET",
-    ),
-    (
-        "horsies_task_history.rerun_input_inline",
-        "RUN_RECOVERY_LIMIT_REACHED",
-    ),
-    (
-        "horsies_task_history.result_payload",
-        "RUN_SUCCESS_CASE_NOT_MET",
-    ),
-    ("horsies_tasks.input", "RUN_CANCELLED"),
-    ("horsies_tasks.task_options", "CHILD_GRAPH_LOAD_FAILED"),
-    (
-        "horsies_workflow_phase2_quarantine.result_payload",
-        "RUN_NOT_FOUND",
-    ),
-    ("horsies_workflow_tasks.result", "CHILD_RUN_FAILED"),
-    ("horsies_workflow_tasks.task_options", "RUN_EXPIRED"),
-    ("horsies_workflows.error", "RUN_FAILED"),
-    ("horsies_workflows.result", "RUN_PAUSED"),
+/// Each finding of the custom-code check in
+/// [`CUSTOM_CODES_BEFORE_THE_RUN_TABLES`], in its order, as the refusal of
+/// the run-table migration and the error of `horsies upgrade` write it.
+const CUSTOM_CODES_FOUND: [&str; 14] = [
+    "RUN_START_INCOMPLETE in horsies_task_attempts.error_code (1 rows)",
+    "CHILD_GRAPH_DEPTH_LIMIT_REACHED in horsies_task_history.attempt_snapshot (1 rows)",
+    "RUN_OUTPUT_SKIPPED in horsies_task_history.attempt_snapshot (1 rows)",
+    "attempt archive version 3, which the check does not read, in \
+     horsies_task_history.attempt_snapshot (1 rows)",
+    "RUN_SUCCESS_CASE_NOT_MET in horsies_task_history.error_code (1 rows)",
+    "RUN_RECOVERY_LIMIT_REACHED in horsies_task_history.rerun_input_inline (1 rows)",
+    "RUN_SUCCESS_CASE_NOT_MET in horsies_task_history.result_payload (1 rows)",
+    "RUN_CANCELLED in horsies_tasks.input (1 rows)",
+    "CHILD_GRAPH_LOAD_FAILED in horsies_tasks.task_options (1 rows)",
+    "RUN_NOT_FOUND in horsies_workflow_phase2_quarantine.result_payload (1 rows)",
+    "CHILD_RUN_FAILED in horsies_workflow_tasks.result (1 rows)",
+    "RUN_EXPIRED in horsies_workflow_tasks.task_options (1 rows)",
+    "RUN_FAILED in horsies_workflows.error (1 rows)",
+    "RUN_PAUSED in horsies_workflows.result (1 rows)",
 ];
+
+/// The findings of an upgrade that the custom-code check ended, each as
+/// its error text. Panics on any other end.
+fn custom_code_findings_of(
+    ended: Result<
+        crate::broker::release_line::UpgradeOutcome,
+        crate::broker::release_line::UpgradeError,
+    >,
+) -> Vec<String> {
+    match ended {
+        Err(crate::broker::release_line::UpgradeError::CustomCodeCheckRefused { findings }) => {
+            findings.iter().map(ToString::to_string).collect()
+        }
+        other => panic!("expected the custom-code refusal, got {other:?}"),
+    }
+}
 
 /// A database settled at the line before this build's, at the migration
 /// before the run tables, that holds `rows`.
@@ -7558,8 +7566,8 @@ async fn the_run_tables_migration_writes_the_new_code_texts_of_the_runs() {
 }
 
 /// The run-table migration writes the new text of each renamed built-in
-/// code object of a node result (the child summary inside it included) and
-/// of each retry_for element of the node task options, in place. A retry
+/// code object of a node result (a child failure included) and of each
+/// retry_for element of the node task options, in place. A retry
 /// list with no old code, an old code text outside the retry list and an
 /// old code text that is a plain value stay as they were.
 #[tokio::test]
@@ -7579,7 +7587,7 @@ async fn the_run_tables_migration_writes_the_new_code_texts_of_the_nodes() {
         )
         .await,
         [
-            r#"0 {"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"CHILD_RUN_FAILED"},"data":null,"message":"m","sub_workflow_id":"x","sub_workflow_summary":{"error_summary":{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"RUN_ENQUEUE_FAILED"},"data":null,"message":"m"}}}}} -"#,
+            r#"0 {"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"CHILD_RUN_FAILED"},"data":null,"message":"m","sub_workflow_id":"00000000-0000-4000-8000-00000000e00a","sub_workflow_summary":{"status":"FAILED","output":null,"total_nodes":1,"completed_nodes":0,"failed_nodes":1,"skipped_nodes":0,"error_summary":"m"}}} -"#,
             r#"1 - {"retry_policy":{"max_retries":1,"intervals_seconds":[1],"retry_for":["RUN_FAILED","TASK_EXCEPTION","CHILD_GRAPH_LOAD_FAILED"]},"timeout_ms":null}"#,
             r#"2 - {"retry_policy":{"max_retries":1,"intervals_seconds":[1],"retry_for":["TASK_EXCEPTION"]},"note":"WORKFLOW_FAILED"}"#,
             r#"3 {"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"RUN_RECOVERY_LIMIT_REACHED"},"data":{"case":"x"},"message":"m"}} -"#,
@@ -7686,10 +7694,38 @@ async fn a_retry_list_not_in_the_compact_form_stops_the_run_tables_migration() {
     database.drop().await;
 }
 
+/// A node retry list with an old code text and white space inside the
+/// list, after a compact `"retry_for":`, stops the run-table migration: the
+/// rebuild of the list with no change differs from the stored list, so a
+/// rewrite would change bytes other than the code. The migration rolls
+/// back.
+#[tokio::test]
+async fn a_retry_list_with_white_space_inside_it_stops_the_run_tables_migration() {
+    let database = database_before_the_run_tables_with(STORED_CODES_BEFORE_THE_RUN_TABLES).await;
+    database
+        .execute(
+            r#"UPDATE horsies_workflow_tasks
+               SET task_options = '{"retry_policy":{"retry_for":["WORKFLOW_FAILED", "TASK_EXCEPTION"]}}'
+               WHERE task_index = 2"#,
+        )
+        .await;
+
+    let stopped = database.advance_install(ClientFamily::Rust).await;
+
+    let refusal = run_tables_refusal(&database, stopped).await;
+    assert_eq!(refusal.code(), &SqlState::DATA_EXCEPTION, "{refusal}");
+    assert_eq!(
+        refusal.message(),
+        r#"the retry_for list of the node 00000000-0000-4000-8000-00000000e102 is not in the compact form that the code rewrite reads: ["WORKFLOW_FAILED", "TASK_EXCEPTION"]"#,
+    );
+    database.drop().await;
+}
+
 /// A stored custom code with the new text of a renamed built-in code, at
-/// each place that the custom-code check reads, stops the run-table
-/// migration at its first step: the refusal names each code, its place
-/// and its row count, and the migration rolls back.
+/// each place that the custom-code check reads, and an attempt archive of a
+/// version that the check does not read, stop the run-table migration at
+/// its first step: the refusal names each code or archive version, its
+/// place and its row count, and the migration rolls back.
 #[tokio::test]
 async fn a_custom_code_named_as_a_built_in_code_stops_the_run_tables_migration() {
     let database = database_before_the_run_tables_with(CUSTOM_CODES_BEFORE_THE_RUN_TABLES).await;
@@ -7698,15 +7734,12 @@ async fn a_custom_code_named_as_a_built_in_code_stops_the_run_tables_migration()
 
     let refusal = run_tables_refusal(&database, stopped).await;
     assert_eq!(refusal.code(), &SqlState::CHECK_VIOLATION, "{refusal}");
-    let held: Vec<String> = CUSTOM_CODES_HELD
-        .iter()
-        .map(|(place, code)| format!("{code} in {place} (1 rows)"))
-        .collect();
     assert_eq!(
         refusal.message(),
         format!(
-            "custom error codes have the text of a built-in code of this release: {}",
-            held.join("; ")
+            "custom error codes have the text of a built-in code of this release, or the check \
+             cannot read their place: {}",
+            CUSTOM_CODES_FOUND.join("; ")
         ),
     );
     database.drop().await;
@@ -7714,8 +7747,9 @@ async fn a_custom_code_named_as_a_built_in_code_stops_the_run_tables_migration()
 
 /// `horsies upgrade` runs the custom-code check of the run-table migration
 /// read-only before any write: on a database that holds a custom code with
-/// the new text of a renamed built-in code at each place, the run ends with
-/// each code, its place and its row count, and the stored line and the
+/// the new text of a renamed built-in code at each place and an attempt
+/// archive of a version that the check does not read, the run ends with
+/// each finding, its place and its row count, and the stored line and the
 /// applied migrations stay as they were.
 #[tokio::test]
 async fn an_upgrade_over_a_custom_code_named_as_a_built_in_code_writes_nothing() {
@@ -7724,19 +7758,7 @@ async fn an_upgrade_over_a_custom_code_named_as_a_built_in_code_writes_nothing()
 
     let ended = run_upgrade_on(database.url(), &tokio_util::sync::CancellationToken::new()).await;
 
-    let held = match ended {
-        Err(crate::broker::release_line::UpgradeError::CustomCodesNamedAsBuiltIn { held }) => held,
-        other => panic!("expected the custom-code refusal, got {other:?}"),
-    };
-    assert_eq!(
-        held.iter()
-            .map(|code| (code.place.as_str(), code.code.as_str(), code.rows))
-            .collect::<Vec<_>>(),
-        CUSTOM_CODES_HELD
-            .iter()
-            .map(|(place, code)| (*place, *code, 1))
-            .collect::<Vec<_>>(),
-    );
+    assert_eq!(custom_code_findings_of(ended), CUSTOM_CODES_FOUND);
     assert_eq!(stored_release_line(&database).await, line_before);
     assert_eq!(
         bookkeeping_rows(&database).await,
@@ -8380,6 +8402,80 @@ async fn a_task_retry_list_not_in_the_compact_form_stops_the_task_origin_migrati
     assert_eq!(
         refusal.message(),
         r#"the retry_for list of the task 00000000-0000-4000-8000-00000000f203 is not in the compact form that the code rewrite reads: ["WORKFLOW_FAILED"]"#,
+    );
+    database.drop().await;
+}
+
+/// A database that 0.8.2 installed: its chain to migration 1009, no line
+/// table, and `rows`.
+async fn database_of_0_8_2_with(rows: &str) -> MigrationTestDatabase {
+    let database = MigrationTestDatabase::create().await;
+    database
+        .install_first_migrations(
+            ClientFamily::Rust,
+            position_of_version(OUTPUTLESS_PLAIN_RESULT_MIGRATION_VERSION) + 1,
+        )
+        .await;
+    database.execute(rows).await;
+    database
+}
+
+/// The first upgrade of a 0.8.2 database (chain end 1009, no line table)
+/// runs the custom-code check read-only before any write: over a custom
+/// code with the new text of a renamed built-in code at each place and an
+/// attempt archive of a version that the check does not read, the run ends
+/// with each finding, no migration is applied and no line table is made.
+#[tokio::test]
+async fn a_first_upgrade_of_a_0_8_2_database_over_a_custom_code_named_as_a_built_in_code_writes_nothing(
+) {
+    let database = database_of_0_8_2_with(CUSTOM_CODES_BEFORE_THE_RUN_TABLES).await;
+
+    let ended = run_upgrade_on(database.url(), &tokio_util::sync::CancellationToken::new()).await;
+
+    assert_eq!(custom_code_findings_of(ended), CUSTOM_CODES_FOUND);
+    assert_eq!(
+        bookkeeping_rows(&database).await,
+        chain_rows(position_of_version(OUTPUTLESS_PLAIN_RESULT_MIGRATION_VERSION) + 1)
+    );
+    assert!(!relation_exists(&database, "horsies_release_line").await);
+    database.drop().await;
+}
+
+/// The first upgrade of a 0.8.2 database (chain end 1009, no line table)
+/// that holds built-in codes with their old texts and no custom code with
+/// a new text: the custom-code check finds nothing, the run applies the
+/// chain and settles the first line, and the run-table migration writes
+/// the new code texts.
+#[tokio::test]
+async fn a_first_upgrade_of_a_0_8_2_database_with_old_built_in_code_texts_settles_and_writes_the_new_texts(
+) {
+    let database = database_of_0_8_2_with(STORED_CODES_BEFORE_THE_RUN_TABLES).await;
+
+    let ended = run_upgrade_on(database.url(), &tokio_util::sync::CancellationToken::new()).await;
+
+    assert!(
+        matches!(
+            ended,
+            Ok(crate::broker::release_line::UpgradeOutcome::FirstLineSettled { line })
+                if line == RELEASE_LINE
+        ),
+        "{ended:?}"
+    );
+    assert_eq!(
+        bookkeeping_rows(&database).await,
+        chain_rows(embedded_migrations().len())
+    );
+    assert_eq!(
+        first_column_texts(
+            &database,
+            "SELECT r.name || ' ' || coalesce(r.error, '-') FROM horsies_runs AS r
+             WHERE r.name IN ('codes.expired', 'codes.failed') ORDER BY r.name",
+        )
+        .await,
+        [
+            r#"codes.expired {"error_code":{"__builtin_task_code__":"RUN_EXPIRED"},"message":"m","data":{"policy":"p"}}"#,
+            r#"codes.failed {"error_code":{"__builtin_task_code__":"RUN_SUCCESS_CASE_NOT_MET"},"message":"m","data":null}"#,
+        ],
     );
     database.drop().await;
 }

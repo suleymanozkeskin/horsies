@@ -55,6 +55,9 @@ RETRY_FOR: Final = 'lax $.retry_policy.retry_for[*] ? (@.type() == "string")'
 RERUN_RETRY_FOR: Final = 'lax $.options.retry_policy.retry_for[*] ? (@.type() == "string")'
 ARCHIVE_V1_CODES: Final = 'lax $[*][5] ? (@.type() == "string")'
 ARCHIVE_V2_CODES: Final = 'lax $[0][*][5] ? (@.type() == "string")'
+# The attempt archive versions that the check reads (`ARCHIVE_V1_CODES`, `ARCHIVE_V2_CODES`): the versions of the
+# writers. The check reports every history row of another version.
+READ_ARCHIVE_VERSIONS: Final = (1, 2)
 
 
 class SectionForm(Enum):
@@ -128,9 +131,13 @@ def path_query(document: str, path: str, indent: str) -> str:
 def custom_code_query(pairs: Sequence[tuple[str, str]]) -> str:
     """The read-only query of the custom-code check, on the table names before the migration.
 
-    One row per place and new text: the place (table.column), the code and the number of rows that hold it.
+    One row per place and new text: the place (table.column), the code, a NULL archive version and the number of
+    rows that hold the code. One row per attempt archive version other than the versions that the check reads
+    (`READ_ARCHIVE_VERSIONS`): the attempt snapshot place, a NULL code, the version and its number of history rows.
+    The archive of another version is not text-filtered: its form is not known.
     """
     prefixes = new_text_prefixes(pairs)
+    read_versions = ", ".join(str(version) for version in READ_ARCHIVE_VERSIONS)
     built_in_rows = ",\n".join(f"        ('{new}')" for _old, new in pairs)
     lateral = " " * 8  # the indent of a statement inside a lateral subquery
     outer = " " * 4  # the indent of a statement of the held list
@@ -209,11 +216,19 @@ held(place, row_key, code) AS (
         WHERE {bytes_filter("h.rerun_input_inline", prefixes, lateral + "   ")}
     ) AS p(place, code)
 )
-SELECT held.place, held.code, count(DISTINCT held.row_key) AS row_count
-FROM held
-JOIN built_in USING (code)
-GROUP BY held.place, held.code
-ORDER BY held.place COLLATE "C", held.code COLLATE "C\""""
+SELECT found.place, found.code, found.archive_version, found.row_count
+FROM (
+    SELECT held.place, held.code, NULL::smallint AS archive_version, count(DISTINCT held.row_key) AS row_count
+    FROM held
+    JOIN built_in USING (code)
+    GROUP BY held.place, held.code
+    UNION ALL
+    SELECT 'horsies_task_history.attempt_snapshot', NULL::text, h.attempt_archive_version, count(*)
+    FROM horsies_task_history AS h
+    WHERE h.attempt_archive_version NOT IN ({read_versions})
+    GROUP BY h.attempt_archive_version
+) AS found
+ORDER BY found.place COLLATE "C", found.code COLLATE "C", found.archive_version"""
 
 
 def map_function_text(pairs: Sequence[tuple[str, str]]) -> str:
@@ -237,8 +252,9 @@ def custom_code_check_text(pairs: Sequence[tuple[str, str]]) -> str:
 -- reserved code. A stored custom code whose text is the new text of a renamed built-in code would read as that
 -- built-in code after this migration. The check reads each code at its place, never by a text search: the plain
 -- error_code of each task result envelope and of each run error, the flat code columns, each retry_for element,
--- and the code of each attempt of an attempt archive (versions 1 and 2, the versions of the writers). On a hit it
--- raises 23514 with each code, its place and its row count, and nothing of this migration is written.
+-- and the code of each attempt of an attempt archive (versions 1 and 2, the versions of the writers). It also finds
+-- each attempt archive of another version, which it cannot read. On a finding it raises 23514 with each code or
+-- archive version, its place and its row count, and nothing of this migration is written.
 -- `horsies upgrade` runs the same query read-only before the first pending migration; it reads the query between
 -- the two query marker lines.
 DO $custom_code_check$
@@ -246,8 +262,15 @@ DECLARE
     v_held text;
 BEGIN
     SELECT string_agg(
-        format('%s in %s (%s rows)', held.code, held.place, held.row_count), '; '
-        ORDER BY held.place COLLATE "C", held.code COLLATE "C"
+        CASE
+            WHEN held.code IS NULL THEN format(
+                'attempt archive version %s, which the check does not read, in %s (%s rows)',
+                held.archive_version, held.place, held.row_count
+            )
+            ELSE format('%s in %s (%s rows)', held.code, held.place, held.row_count)
+        END,
+        '; '
+        ORDER BY held.place COLLATE "C", held.code COLLATE "C", held.archive_version
     )
     INTO v_held
     FROM (
@@ -256,7 +279,8 @@ BEGIN
 {QUERY_END_MARKER}
     ) AS held;
     IF v_held IS NOT NULL THEN
-        RAISE EXCEPTION 'custom error codes have the text of a built-in code of this release: %', v_held
+        RAISE EXCEPTION 'custom error codes have the text of a built-in code of this release, or the check cannot read their place: %',
+            v_held
             USING ERRCODE = 'check_violation';
     END IF;
 END

@@ -48,7 +48,7 @@ from horsies.core.models.tasks import (
     TaskError,
     TaskOptions,
 )
-from horsies.core.models.workflow import WorkflowContextMissingId
+from horsies.core.models.workflow import GraphContextMissingId
 from horsies.core.task_decorator import (
     BoundTaskNode,
     FromNodeMarker,
@@ -1373,9 +1373,9 @@ class TestCreateTaskWrapperExecution:
             wrapper(x=1)
 
     def test_workflow_context_missing_id_error(self) -> None:
-        """WorkflowContextMissingId produces RUN_CONTEXT_MISSING_ID."""
+        """GraphContextMissingId produces GRAPH_CONTEXT_MISSING_ID."""
         def ctx_fn(*, x: int) -> Result[int, TaskError]:
-            raise WorkflowContextMissingId('missing node id')
+            raise GraphContextMissingId('missing node id')
 
         app = _make_app()
         wrapper = create_task_wrapper(ctx_fn, app, 'test.ctx_fn')
@@ -1383,7 +1383,7 @@ class TestCreateTaskWrapperExecution:
         result = wrapper(x=1)
 
         assert isinstance(result, Err)
-        assert result.err_value.code == ContractCode.RUN_CONTEXT_MISSING_ID
+        assert result.err_value.code == ContractCode.GRAPH_CONTEXT_MISSING_ID
 
     def test_generic_exception_uses_exception_mapper(self) -> None:
         """Unhandled exception resolved via exception_mapper chain."""

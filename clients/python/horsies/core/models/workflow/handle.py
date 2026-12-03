@@ -41,6 +41,7 @@ from horsies.core.models.outcome import (
     ReadAsyncContext,
     ReadDatabaseError,
     ReadError,
+    ReadGraphContextMissingId,
     ReadInvalidInput,
     ReadNoTypeAvailable,
     ReadNodeNotFound,
@@ -50,7 +51,6 @@ from horsies.core.models.outcome import (
     ReadUnknownCustomCode,
     ReadWaitInsideTask,
     ReadWaitTimeout,
-    ReadWorkflowContextMissingId,
     ReadWorkflowNotFound,
     Succeeded,
     TaskOutcome,
@@ -943,7 +943,7 @@ class WorkflowHandle(Generic[OutT]):
             - If the workflow has no node of the node id:
               ``Err(ReadNodeNotFound)``
             - If the node exists and has not completed: ``Err(ReadResultNotReady)``
-            - If node has no node_id: ``Err(ReadWorkflowContextMissingId)``
+            - If node has no node_id: ``Err(ReadGraphContextMissingId)``
             - If the stored result does not read:
               ``Err(ReadResultDeserializationError)``
 
@@ -1000,9 +1000,9 @@ class WorkflowHandle(Generic[OutT]):
 
     def _node_result_key(
         self, node: TaskNode[Any, Any] | NodeKey[Any, Any],
-    ) -> Result[tuple[UUID, str], ReadWorkflowContextMissingId]:
+    ) -> Result[tuple[UUID, str], ReadGraphContextMissingId]:
         """The workflow id and the node id of a result read, or the refusal
-        of the read before any read: ``ReadWorkflowContextMissingId`` for a node
+        of the read before any read: ``ReadGraphContextMissingId`` for a node
         with no node_id. Pure.
         """
         node_id: str | None
@@ -1012,7 +1012,7 @@ class WorkflowHandle(Generic[OutT]):
             node_id = node.node_id
 
         if node_id is None:
-            return Err(ReadWorkflowContextMissingId(message=(
+            return Err(ReadGraphContextMissingId(message=(
                 'TaskNode node_id is not set. Ensure WorkflowSpec assigns '
                 'node_id or provide an explicit node_id.'
             )))

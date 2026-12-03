@@ -25,10 +25,10 @@ from horsies.core.models.schema_mode import SchemaMode
 from horsies.core.models.outcome import (
     Failed,
     ReadDatabaseError,
+    ReadGraphContextMissingId,
     ReadNodeNotFound,
     ReadResultNotReady,
     ReadWaitTimeout,
-    ReadWorkflowContextMissingId,
     ReadWorkflowNotFound,
     Succeeded,
 )
@@ -366,7 +366,7 @@ class TestWorkflowHandleResults:
         broker: PostgresBroker,
         app: Horsies,
     ) -> None:
-        """result_for_async() returns RUN_CONTEXT_MISSING_ID when node_id is None."""
+        """result_for_async() returns GRAPH_CONTEXT_MISSING_ID when node_id is None."""
         task_a = make_simple_task(app, 'result_for_no_id_a')
 
         node_a = TaskNode(function=task_a, kwargs={'value': 1})
@@ -383,10 +383,10 @@ class TestWorkflowHandleResults:
 
         result = await handle.result_for_async(orphan_node)
         match result:
-            case Err(ReadWorkflowContextMissingId(message=message)):
+            case Err(ReadGraphContextMissingId(message=message)):
                 assert 'node_id is not set' in message
             case _:
-                pytest.fail(f'expected Err(ReadWorkflowContextMissingId), got {result!r}')
+                pytest.fail(f'expected Err(ReadGraphContextMissingId), got {result!r}')
 
     async def test_results_empty_when_no_tasks_completed(
         self,

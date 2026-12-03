@@ -120,7 +120,7 @@ AS $$
         ('WORKFLOW_RECOVERY_LIMIT_REACHED', 'RUN_RECOVERY_LIMIT_REACHED'),
         ('SUBWORKFLOW_DEPTH_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED'),
         ('WORKFLOW_START_INCOMPLETE', 'RUN_START_INCOMPLETE'),
-        ('WORKFLOW_CONTEXT_MISSING_ID', 'RUN_CONTEXT_MISSING_ID'),
+        ('WORKFLOW_CONTEXT_MISSING_ID', 'GRAPH_CONTEXT_MISSING_ID'),
         ('WORKFLOW_NOT_FOUND', 'RUN_NOT_FOUND'),
         ('WORKFLOW_PAUSED', 'RUN_PAUSED'),
         ('WORKFLOW_EXPIRED', 'RUN_EXPIRED'),
@@ -2256,7 +2256,7 @@ BEGIN
 END
 $$;
 
--- horsies_requeue_stale_claims: newest text core/migrations/1030_run_tables.sql:1688
+-- horsies_requeue_stale_claims: newest text core/migrations/1030_run_tables.sql:1715
 CREATE OR REPLACE FUNCTION horsies_requeue_stale_claims(
     p_evidence text,
     p_stale_after_ms integer,
@@ -2361,7 +2361,7 @@ BEGIN
 END
 $$;
 
--- horsies_cancel_owned_orphan: newest text core/migrations/1030_run_tables.sql:1793
+-- horsies_cancel_owned_orphan: newest text core/migrations/1030_run_tables.sql:1820
 CREATE OR REPLACE FUNCTION horsies_cancel_owned_orphan(
     p_task_id uuid,
     p_worker_id text,
@@ -2444,7 +2444,7 @@ BEGIN
 END
 $$;
 
--- horsies_cancel_orphaned_tasks: newest text core/migrations/1030_run_tables.sql:1876
+-- horsies_cancel_orphaned_tasks: newest text core/migrations/1030_run_tables.sql:1903
 CREATE OR REPLACE FUNCTION horsies_cancel_orphaned_tasks(p_batch_size integer) RETURNS TABLE(
     task_id uuid,
     ordinality bigint,
@@ -2592,7 +2592,7 @@ BEGIN
 END
 $$;
 
--- horsies_move_task_to_history: newest text core/migrations/1030_run_tables.sql:3846
+-- horsies_move_task_to_history: newest text core/migrations/1030_run_tables.sql:3873
 CREATE OR REPLACE FUNCTION horsies_move_task_to_history(p_task horsies_tasks, p_terminal_status text, p_terminalization_kind text, p_terminal_at timestamp with time zone, p_result text, p_error_code text, p_failed_reason text) RETURNS void
     LANGUAGE plpgsql
     AS $$
@@ -2831,7 +2831,7 @@ BEGIN
 END
 $$;
 
--- horsies_move_tasks_to_history: newest text core/migrations/1030_run_tables.sql:4085
+-- horsies_move_tasks_to_history: newest text core/migrations/1030_run_tables.sql:4112
 CREATE OR REPLACE FUNCTION horsies_move_tasks_to_history(p_task_ids uuid[], p_terminal_status text, p_terminalization_kind text, p_terminal_at timestamp with time zone, p_result text, p_error_code text, p_failed_reason text) RETURNS void
     LANGUAGE plpgsql
     AS $$
@@ -3060,7 +3060,7 @@ BEGIN
 END
 $$;
 
--- horsies_monitoring_task_detail: newest text core/migrations/1030_run_tables.sql:4314
+-- horsies_monitoring_task_detail: newest text core/migrations/1030_run_tables.sql:4341
 CREATE OR REPLACE FUNCTION horsies_monitoring_task_detail(
     p_task_id uuid,
     p_with_result boolean,
@@ -3171,7 +3171,7 @@ BEGIN
 END;
 $$;
 
--- horsies_start_attempt: newest text core/migrations/1030_run_tables.sql:5604
+-- horsies_start_attempt: newest text core/migrations/1030_run_tables.sql:5631
 CREATE OR REPLACE FUNCTION horsies_start_attempt(
     p_task_id uuid,
     p_worker_id text,

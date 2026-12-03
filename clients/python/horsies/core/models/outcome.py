@@ -40,6 +40,7 @@ __all__ = [
     'ReadAsyncContext',
     'ReadDatabaseError',
     'ReadError',
+    'ReadGraphContextMissingId',
     'ReadInvalidInput',
     'ReadNoTypeAvailable',
     'ReadNodeNotFound',
@@ -51,7 +52,6 @@ __all__ = [
     'ReadUnknownCustomCode',
     'ReadWaitInsideTask',
     'ReadWaitTimeout',
-    'ReadWorkflowContextMissingId',
     'ReadWorkflowNotFound',
     'Succeeded',
     'TaskOutcome',
@@ -240,11 +240,11 @@ class ReadNoTypeAvailable:
 
 
 @dataclass(slots=True, frozen=True)
-class ReadWorkflowContextMissingId:
+class ReadGraphContextMissingId:
     """``result_for`` got a node with no ``node_id``. Nothing was read."""
 
-    code: ClassVar[Literal[ContractCode.RUN_CONTEXT_MISSING_ID]] = (
-        ContractCode.RUN_CONTEXT_MISSING_ID
+    code: ClassVar[Literal[ContractCode.GRAPH_CONTEXT_MISSING_ID]] = (
+        ContractCode.GRAPH_CONTEXT_MISSING_ID
     )
     message: str
 
@@ -263,7 +263,7 @@ type ReadError = (
     | ReadUnknownCustomCode
     | ReadDatabaseError
     | ReadNoTypeAvailable
-    | ReadWorkflowContextMissingId
+    | ReadGraphContextMissingId
 )
 """Why a read gave no outcome: one class per catalog code."""
 
