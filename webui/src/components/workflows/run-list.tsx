@@ -6,14 +6,13 @@ import {
 } from '@/components/ui/select-combobox';
 import { StatusChip } from '@/components/ui/status-chip';
 import { useWorkflowNames, useWorkflowRuns } from '@/hooks/use-workflow-runs';
-import { assertNever } from '@/lib/exhaustive';
 import { formatDuration } from '@/lib/format-duration';
 import { statusColorVar, statusLabel } from '@/lib/status-utils';
 import { cn } from '@/lib/utils';
 import type { CoreRunState, WorkflowRunSummary } from '@/types/workflows';
 
 import { ErrorState } from '@/components/monitoring/states';
-import { parseRunStatusFilter, RUN_STATUS_FILTERS } from './status';
+import { parseRunStatusFilter, RUN_STATUS_FILTERS, runStatusFilterOf } from './status';
 
 const STATUS_OPTIONS: SelectOption[] = RUN_STATUS_FILTERS.map(status => ({
   value: status,
@@ -66,23 +65,7 @@ export function RunList({ selectedRunId, onSelect }: RunListProps) {
           placeholder="Search statuses…"
           options={STATUS_OPTIONS}
           value={status}
-          onChange={next => {
-            const parsed = parseRunStatusFilter(next);
-            switch (parsed.kind) {
-              case 'any':
-                setStatus(null);
-                return;
-              case 'state':
-                setStatus(parsed.state);
-                return;
-              case 'unknown':
-                throw new Error(
-                  `run status filter: the select gave '${parsed.value}', which is no core run state`
-                );
-              default:
-                return assertNever(parsed, 'run status filter');
-            }
-          }}
+          onChange={next => setStatus(runStatusFilterOf(parseRunStatusFilter(next)))}
         />
       </div>
 

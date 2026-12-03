@@ -5,7 +5,7 @@ import { statusColorVar } from '@/lib/status-utils';
 import { TASK_ORIGINS } from '@/types/tasks';
 import { WORKFLOW_RUN_STATES } from '@/types/workflows';
 
-import { parseRunStatusFilter, RUN_STATUS_FILTERS } from './status';
+import { parseRunStatusFilter, RUN_STATUS_FILTERS, runStatusFilterOf } from './status';
 
 describe('run states', () => {
   it('offers exactly the core run states as filter entries, once', () => {
@@ -33,6 +33,17 @@ describe('run states', () => {
     expect(new Set(colors).size).toBeGreaterThanOrEqual(6);
     expect(statusColorVar('BLOCKED')).not.toBe(statusColorVar('FAILED'));
     expect(statusColorVar('ACTIVE')).not.toBe(statusColorVar('RUNNING_IF_NOT_COMPLETE_ACTIONS'));
+  });
+});
+
+describe('run status filter selection', () => {
+  it('selects no filter for any status and the state for a state', () => {
+    expect(runStatusFilterOf({ kind: 'any' })).toBeNull();
+    expect(runStatusFilterOf({ kind: 'state', state: 'PAUSED' })).toBe('PAUSED');
+  });
+
+  it('throws an Error that names the refused text for an unknown value', () => {
+    expect(() => runStatusFilterOf({ kind: 'unknown', value: 'bogus' })).toThrow(/'bogus'/);
   });
 });
 
