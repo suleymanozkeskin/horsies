@@ -5,7 +5,8 @@
 //! report, which the Rust and TypeScript CLIs print too.
 
 use horsies_core::{
-    upgrade_connect_failed_report, upgrade_report, withdraw_report, UpgradeCancel, UpgradeReport,
+    upgrade_connect_failed_report, upgrade_report, withdraw_report, InstallThroughError,
+    UpgradeCancel, UpgradeReport,
 };
 use pyo3::prelude::*;
 use pyo3::IntoPyObjectExt;
@@ -82,6 +83,44 @@ pub async fn withdraw_operation(connection: BrokerConnection) -> UpgradeEnd {
     }
 }
 
+/// The record of an install through a version. Pure.
+///
+/// The outcome is `INSTALLED_THROUGH` for a done record; a refusal names its
+/// cause: `BELOW_CHAIN`, `ABOVE_CHAIN`, `NOT_IN_CHAIN`, `DATABASE_NOT_EMPTY`,
+/// `POOLS_REFUSED` or `INSTALL_FAILED`.
+pub fn install_through_record(through: i64, ended: Result<(), InstallThroughError>) -> UpgradeEnd {
+    match ended {
+        Ok(()) => UpgradeEnd::Done(UpgradeDone {
+            outcome: "INSTALLED_THROUGH".to_owned(),
+            text: format!("the chain is installed through migration {through}"),
+        }),
+        Err(error) => {
+            let outcome = match &error {
+                InstallThroughError::BelowChain { .. } => "BELOW_CHAIN",
+                InstallThroughError::AboveChain { .. } => "ABOVE_CHAIN",
+                InstallThroughError::NotInChain { .. } => "NOT_IN_CHAIN",
+                InstallThroughError::DatabaseNotEmpty { .. } => "DATABASE_NOT_EMPTY",
+                InstallThroughError::PoolSettingsRefused { .. } => "POOLS_REFUSED",
+                InstallThroughError::Install { .. } => "INSTALL_FAILED",
+            };
+            UpgradeEnd::Refused(UpgradeRefused {
+                outcome: outcome.to_owned(),
+                text: error.to_string(),
+            })
+        }
+    }
+}
+
+/// Connect the handle's broker and install the chain through migration
+/// `through` on an empty database ([`horsies_core::PostgresBroker::install_chain_through`]).
+/// The only caller is the fault harness.
+pub async fn install_through_operation(connection: BrokerConnection, through: i64) -> UpgradeEnd {
+    match connection.broker().await {
+        Ok(broker) => install_through_record(through, broker.install_chain_through(through).await),
+        Err(error) => end_record(upgrade_connect_failed_report(&error)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use horsies_core::{AdvanceState, UpgradeError, WithdrawError};
@@ -130,6 +169,29 @@ mod tests {
             UpgradeEnd::Done(UpgradeDone {
                 outcome: "ALREADY_SETTLED".to_owned(),
                 text: "settled".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn an_install_through_a_version_names_each_refusal() {
+        let above = install_through_record(
+            1999,
+            Err(InstallThroughError::AboveChain {
+                version: 1999,
+                newest: 1030,
+            }),
+        );
+        let UpgradeEnd::Refused(refused) = above else {
+            panic!("a version above the chain is refused");
+        };
+        assert_eq!(refused.outcome, "ABOVE_CHAIN");
+        let done = install_through_record(1029, Ok(()));
+        assert_eq!(
+            done,
+            UpgradeEnd::Done(UpgradeDone {
+                outcome: "INSTALLED_THROUGH".to_owned(),
+                text: "the chain is installed through migration 1029".to_owned(),
             })
         );
     }

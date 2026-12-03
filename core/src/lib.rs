@@ -123,7 +123,8 @@ pub use crate::core::history::periods::RetentionDays;
 // versions of the migrations that run only in an advance, for the contract
 // snapshot.
 pub use crate::broker::migrations::{
-    advance_migration_versions, migration_sql_file_texts, BASELINE_SQL_FILE_TEXTS,
+    advance_migration_versions, migration_sql_file_texts, InstallThroughError,
+    BASELINE_SQL_FILE_TEXTS,
 };
 // The payload of the gap notice of a channel, for the contract check, which
 // ties it to its protocol item.

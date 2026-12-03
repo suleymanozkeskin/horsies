@@ -131,7 +131,7 @@ impl MigrationTestDatabase {
     /// to `end` (not included), in order, with `own` as the family
     /// ([`apply_chain`] on the first `end` migrations, from `first`). The
     /// first line it settles is the line of a build whose chain is those
-    /// `end` migrations ([`line_of_a_chain_of`]).
+    /// `end` migrations ([`release_line_of_chain_of`]).
     async fn apply_embedded(&self, own: ClientFamily, first: usize, end: usize) {
         let handle = core_handle(self.database.url());
         let open = handle
@@ -143,13 +143,12 @@ impl MigrationTestDatabase {
             .checkout(CheckoutClass::Batch)
             .await
             .expect("check out a connection");
-        apply_chain(
+        apply_embedded_prefix(
             &mut connection,
             &InstallLockHeld::acquired(crate::test_support::TEST_WORK_BOUND),
-            &embedded_migrations()[..end],
-            first,
             own,
-            ChainSettle::FirstLine(line_of_a_chain_of(end)),
+            first,
+            end,
             StatementLog::Off,
         )
         .await
@@ -196,18 +195,6 @@ impl MigrationTestDatabase {
 
     async fn drop(self) {
         self.database.drop().await;
-    }
-}
-
-/// The release line of a build whose chain is the first `end` migrations
-/// of the embedded chain: this build's line when that chain holds the
-/// run-tables migration, the first migration of this build's line; the
-/// line before this build's otherwise.
-fn line_of_a_chain_of(end: usize) -> ReleaseLine {
-    match end > position_of_version(RUN_TABLES_MIGRATION_VERSION) {
-        true => RELEASE_LINE,
-        false => ReleaseLine::from_stored(line_before_this_build())
-            .unwrap_or_else(|cause| panic!("the line before this build's: {cause}")),
     }
 }
 
@@ -14596,5 +14583,258 @@ async fn a_first_install_confirms_the_ready_schema_once() {
         1,
         "{statements:?}"
     );
+    database.drop().await;
+}
+
+// ---- The install through a version ----
+
+/// The version of the migration just before the run-tables migration: the
+/// last migration of the line before this build's.
+const THROUGH_THE_LINE_BEFORE: i64 = RUN_TABLES_MIGRATION_VERSION - 1;
+
+impl MigrationTestDatabase {
+    /// Runs the install through migration `through` for `own` with the fleet
+    /// lock, through a new core handle, and closes the handle.
+    async fn install_through(
+        &self,
+        own: ClientFamily,
+        through: i64,
+    ) -> Result<(), InstallThroughError> {
+        let handle = core_handle(self.database.url());
+        let open = handle
+            .pools()
+            .expect("the statement layer accepts the test URL");
+        let installed = install_chain_through_on(
+            open.pools().session_work(),
+            own,
+            through,
+            InstallLockPlan::fleet(),
+            StatementLog::Off,
+        )
+        .await;
+        drop(open);
+        let _closed = handle.close().await;
+        installed
+    }
+}
+
+/// An install through the migration before the run-tables migration writes
+/// the version rows up to it, the family row and the line before this
+/// build's, and leaves the tables under their old names.
+#[tokio::test]
+async fn the_install_through_the_line_before_writes_the_chain_up_to_it() {
+    let database = MigrationTestDatabase::create().await;
+    database
+        .install_through(ClientFamily::Rust, THROUGH_THE_LINE_BEFORE)
+        .await
+        .expect("the install through the last migration of the line before");
+
+    let versions: Vec<i64> = bookkeeping_rows(&database)
+        .await
+        .iter()
+        .map(|(version, ..)| *version)
+        .collect();
+    assert_eq!(versions.last(), Some(&THROUGH_THE_LINE_BEFORE));
+    assert_eq!(
+        versions.len(),
+        position_of_version(THROUGH_THE_LINE_BEFORE) + 1
+    );
+    assert_eq!(family_row(&database).await.as_deref(), Some("RUST"));
+    let (state, settled) = stored_release_line(&database).await;
+    assert_eq!(
+        (state.as_str(), settled),
+        ("SETTLED", line_before_this_build())
+    );
+    assert!(relation_exists(&database, "horsies_workflows").await);
+    assert!(!relation_exists(&database, "horsies_runs").await);
+    database.drop().await;
+}
+
+/// An install through the newest migration is the whole chain, settled at
+/// this build's line.
+#[tokio::test]
+async fn the_install_through_the_newest_migration_settles_this_builds_line() {
+    let database = MigrationTestDatabase::create().await;
+    database
+        .install_through(ClientFamily::Rust, expected_schema_version())
+        .await
+        .expect("the install through the newest migration");
+
+    assert_eq!(
+        bookkeeping_rows(&database).await.len(),
+        embedded_migrations().len()
+    );
+    let (state, settled) = stored_release_line(&database).await;
+    assert_eq!(
+        (state.as_str(), settled),
+        ("SETTLED", RELEASE_LINE.as_sql())
+    );
+    assert!(relation_exists(&database, "horsies_runs").await);
+    database.drop().await;
+}
+
+/// A version above the chain refuses the install and writes nothing.
+#[tokio::test]
+async fn the_install_through_a_version_above_the_chain_changes_nothing() {
+    let database = MigrationTestDatabase::create().await;
+    let above = expected_schema_version() + 1;
+    let refused = database.install_through(ClientFamily::Rust, above).await;
+
+    match refused {
+        Err(InstallThroughError::AboveChain { version, newest }) => {
+            assert_eq!((version, newest), (above, expected_schema_version()));
+        }
+        other => panic!("expected AboveChain, got {other:?}"),
+    }
+    assert_empty(&database, "after the refusal").await;
+    database.drop().await;
+}
+
+/// A version below the chain is not a migration.
+#[tokio::test]
+async fn the_install_through_a_version_below_the_chain_changes_nothing() {
+    let database = MigrationTestDatabase::create().await;
+    let refused = database.install_through(ClientFamily::Rust, 7).await;
+
+    match refused {
+        Err(InstallThroughError::BelowChain { version, first }) => {
+            assert_eq!((version, first), (7, BASELINE_MIGRATION_VERSION));
+        }
+        other => panic!("expected BelowChain, got {other:?}"),
+    }
+    assert_empty(&database, "after the refusal").await;
+    database.drop().await;
+}
+
+/// A version inside the chain that no migration has is refused: a chain
+/// with a gap in its versions.
+#[test]
+fn a_version_inside_the_chain_with_no_migration_is_not_in_the_chain() {
+    let versions = [1000, 1001, 1003, 1004];
+    assert!(matches!(
+        end_of_chain_through(&versions, 1002),
+        Err(InstallThroughError::NotInChain { version: 1002 })
+    ));
+    assert_eq!(end_of_chain_through(&versions, 1003).ok(), Some(3));
+}
+
+/// A statement of a migration that fails names that migration in the
+/// error; the migrations before it stay, and nothing of it remains.
+#[tokio::test]
+async fn the_install_through_a_version_names_the_migration_whose_statement_failed() {
+    let database = MigrationTestDatabase::create().await;
+    // A view is not a table, so the state read sees an empty schema; the
+    // baseline's CREATE TABLE horsies_tasks then fails.
+    database
+        .execute("CREATE VIEW horsies_tasks AS SELECT 1 AS id")
+        .await;
+
+    let failed = database
+        .install_through(ClientFamily::Rust, THROUGH_THE_LINE_BEFORE)
+        .await;
+
+    match failed {
+        Err(InstallThroughError::Install {
+            version,
+            cause:
+                SchemaInstallError::InMigration {
+                    version: failed_version,
+                    ..
+                },
+        }) => assert_eq!(
+            (version, failed_version),
+            (THROUGH_THE_LINE_BEFORE, BASELINE_MIGRATION_VERSION)
+        ),
+        other => panic!("expected Install with the failed migration, got {other:?}"),
+    }
+    assert!(!relation_exists(&database, MIGRATIONS_TABLE).await);
+    database.drop().await;
+}
+
+/// A met lock wait is the exhausted lock wait of its migration (the install
+/// through a version runs once); any other failure stays as it is.
+#[test]
+fn the_failure_cause_of_an_install_through_a_version_keeps_the_lock_wait_and_the_failure() {
+    match run_failure_cause(met_lock_wait()) {
+        SchemaInstallError::LockWaitExhausted {
+            version,
+            lock_wait,
+            failure,
+        } => {
+            assert_eq!(version, 1014);
+            assert_eq!(lock_wait, LOCK_WAIT_FLOOR);
+            assert_eq!(failure.statement(), "migration_1014_test");
+        }
+        other => panic!("expected LockWaitExhausted, got {other:?}"),
+    }
+    match run_failure_cause(RunFailure::Install(SchemaInstallError::Statement(
+        carried_failure(),
+    ))) {
+        SchemaInstallError::Statement(failure) => {
+            assert_eq!(failure.statement(), carried_failure().statement());
+        }
+        other => panic!("expected the statement failure, got {other:?}"),
+    }
+}
+
+/// A second installer that waited for the lock reads the state under it: the
+/// database the first one filled is refused, not installed again.
+#[tokio::test]
+async fn the_install_through_a_version_reads_the_state_under_the_lock() {
+    let database = MigrationTestDatabase::create().await;
+    let holder = database.hold_lock(InstallLockPlan::fleet().key).await;
+    let waiting = {
+        let database_url = database.url().to_owned();
+        tokio::spawn(async move {
+            let handle = core_handle(&database_url);
+            let open = handle.pools().expect("the test URL is accepted");
+            let ended = install_chain_through_on(
+                open.pools().session_work(),
+                ClientFamily::Rust,
+                THROUGH_THE_LINE_BEFORE,
+                InstallLockPlan::fleet(),
+                StatementLog::Off,
+            )
+            .await;
+            drop(open);
+            let _closed = handle.close().await;
+            ended
+        })
+    };
+    // The waiting installer holds no lock yet; the database is filled by
+    // another installer before the lock is released.
+    database.execute("CREATE TABLE horsies_tasks (id int)").await;
+    drop(holder);
+
+    match waiting.await.expect("the waiting installer ends") {
+        Err(InstallThroughError::DatabaseNotEmpty { version }) => {
+            assert_eq!(version, THROUGH_THE_LINE_BEFORE);
+        }
+        other => panic!("expected DatabaseNotEmpty, got {other:?}"),
+    }
+    database.drop().await;
+}
+
+/// A database that holds horsies tables is refused and keeps them.
+#[tokio::test]
+async fn the_install_through_a_version_refuses_a_database_that_is_not_empty() {
+    let database = MigrationTestDatabase::create().await;
+    database
+        .install_through(ClientFamily::Rust, THROUGH_THE_LINE_BEFORE)
+        .await
+        .expect("the first install");
+    let rows_before = bookkeeping_rows(&database).await;
+
+    let refused = database
+        .install_through(ClientFamily::Rust, THROUGH_THE_LINE_BEFORE)
+        .await;
+
+    match refused {
+        Err(InstallThroughError::DatabaseNotEmpty { version }) => {
+            assert_eq!(version, THROUGH_THE_LINE_BEFORE);
+        }
+        other => panic!("expected DatabaseNotEmpty, got {other:?}"),
+    }
+    assert_eq!(bookkeeping_rows(&database).await, rows_before);
     database.drop().await;
 }

@@ -37,6 +37,7 @@ use crate::broker::health::{
     WorkerPongPayload, WorkerStateSnapshot, WORKER_PING_CHANNEL,
 };
 use crate::broker::history_reads::{read_history_detail, read_task_result, ResultReaderSeen};
+use crate::broker::migrations::InstallThroughError;
 use crate::broker::release_line::{
     check_line_at_first_operation, classify_missing_function, classify_producer_failure,
     migrating_advance_of, refused_with_record_on_pool, AdvanceWithdrawn, LineAdmission,
@@ -1503,6 +1504,35 @@ impl PostgresBroker {
             self.client_family,
             self.statement_log,
             cancel.token(),
+        )
+        .await
+    }
+
+    /// Installs the embedded chain on an empty database through migration
+    /// `through` (included), as a build whose chain ends there leaves it
+    /// ([`crate::broker::migrations::install_chain_through_on`]): the version
+    /// rows, this handle's family row and the first release line row (the
+    /// line before this build's when the migrations stop before this build's
+    /// line). It runs no advance and no later migration. Only the fault
+    /// harness calls it, to build the database of a row at a version before
+    /// a migration that cannot be undone. Writes under the fleet install
+    /// lock.
+    ///
+    /// Errors: [`InstallThroughError`]; each variant states what remains
+    /// true.
+    pub async fn install_chain_through(&self, through: i64) -> Result<(), InstallThroughError> {
+        let (open, _write) = self.core.pools_for_write().map_err(|cause| {
+            InstallThroughError::PoolSettingsRefused {
+                version: through,
+                cause,
+            }
+        })?;
+        crate::broker::migrations::install_chain_through_on(
+            open.pools().session_work(),
+            self.client_family,
+            through,
+            crate::broker::migrations::InstallLockPlan::fleet(),
+            self.statement_log,
         )
         .await
     }
@@ -5186,6 +5216,50 @@ mod broker_operation_error_tests {
                 );
             }
             other => panic!("expected POOL_SETTINGS_REFUSED, got {other:?}"),
+        }
+    }
+
+    /// `install_chain_through` on a broker whose pools were closed opens new
+    /// pools first. A connection plan that no longer loads (here `~/.pgpass`
+    /// became a directory after the first open) ends it with
+    /// `PoolSettingsRefused`, before any statement.
+    #[tokio::test]
+    async fn an_install_through_whose_pools_do_not_open_again_is_pool_settings_refused() {
+        use crate::broker::migrations::InstallThroughError;
+        use crate::db::{ConnectionEnvironment, EnvironmentPassword, HomeDirectory};
+        let home = std::env::temp_dir().join(format!("horsies_install_home_{}", Uuid::new_v4()));
+        std::fs::create_dir(&home).expect("create the test home directory");
+        let core = crate::broker::pools::CoreHandle::open_with_environment(
+            &PostgresConfig::from_database_url(UNREACHABLE_URL),
+            crate::broker::pools::PoolProfile::Producer,
+            ConnectionEnvironment::new(
+                EnvironmentPassword::NotSet,
+                Vec::new(),
+                HomeDirectory::Known(home.clone()),
+            ),
+        )
+        .expect("with no password file the plans load");
+        let broker = PostgresBroker::from_test_core_handle(
+            core,
+            SchemaInitializationMode::MigrateAndValidate,
+            ProcessListener::without_session_url(),
+            crate::ClientFamily::Rust,
+        );
+        broker.close().await;
+        std::fs::create_dir(home.join(crate::db::PASSWORD_FILE_NAME))
+            .expect("a directory in place of the password file");
+
+        let ended = broker.install_chain_through(1000).await;
+
+        std::fs::remove_dir_all(&home).expect("remove the test home directory");
+        match ended {
+            Err(refused @ InstallThroughError::PoolSettingsRefused { .. }) => {
+                assert!(
+                    refused.to_string().contains("not a regular file"),
+                    "{refused}"
+                );
+            }
+            other => panic!("expected PoolSettingsRefused, got {other:?}"),
         }
     }
 

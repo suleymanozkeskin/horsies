@@ -77,7 +77,9 @@ use crate::operations::task_lists::{
     expired_tasks_operation, stale_tasks_operation, stale_threshold,
 };
 use crate::operations::task_workflow_node::task_workflow_node_operation;
-use crate::operations::upgrade::{upgrade_operation, withdraw_operation};
+use crate::operations::upgrade::{
+    install_through_operation, upgrade_operation, withdraw_operation,
+};
 use crate::operations::worker_connections::check_worker_connections_operation;
 use crate::operations::worker_ping::{ping_request, ping_wait_bound, ping_workers_operation};
 use crate::operations::worker_reads::{
@@ -444,6 +446,30 @@ impl CoreHandle {
             "CoreHandle.withdraw_advance",
             CallKind::Write,
             withdraw_operation(self.connection()),
+        )
+    }
+
+    /// Fault harness only: install the migration chain of this build on an
+    /// empty database through migration `version` (included), with the
+    /// bookkeeping of an install and no advance
+    /// (`PostgresBroker::install_chain_through`). Answers `UpgradeDone`
+    /// (outcome `INSTALLED_THROUGH`) or `UpgradeRefused` (outcomes
+    /// `BELOW_CHAIN`, `ABOVE_CHAIN`, `NOT_IN_CHAIN`, `DATABASE_NOT_EMPTY`,
+    /// `POOLS_REFUSED`, `INSTALL_FAILED`). Writes. Blocking only. Its only
+    /// caller is the L23 row of `faults/tier1`, which needs a database before
+    /// a migration that cannot be undone. Not a public name.
+    fn fault_harness_install_chain_through(
+        &self,
+        py: Python<'_>,
+        version: i64,
+    ) -> PyResult<Py<PyAny>> {
+        let core = checked_core(py)?;
+        call_blocking(
+            py,
+            core,
+            "CoreHandle.fault_harness_install_chain_through",
+            CallKind::Write,
+            install_through_operation(self.connection(), version),
         )
     }
 

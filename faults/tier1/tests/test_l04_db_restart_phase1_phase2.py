@@ -2,7 +2,7 @@
 
 Launches 8 four-node diamond workflows (A -> B, A -> C, B+C -> D), waits until
 phase-1/phase-2 work is provably in flight (observed via public
-``horsies.monitoring.get_workflow_run`` plus ``horsies_workflow_phase2_pending``),
+``horsies.monitoring.get_workflow_run`` plus ``horsies_run_phase2_pending``),
 then restarts the ``postgres`` container mid-flight.
 Records ``NOT_EXERCISED`` if the mid-flight trigger is never reached (no DB
 restart was executed), and explicitly checks whether ``worker`` or ``reaper``
@@ -109,7 +109,7 @@ async def _snapshot_workflow_progress(
     for detail in details:
         if detail is None:
             continue
-        if detail.run.status == 'RUNNING':
+        if detail.run.status == 'ACTIVE':
             running_workflows += 1
         for node in detail.nodes:
             if node.node_status == 'COMPLETED':

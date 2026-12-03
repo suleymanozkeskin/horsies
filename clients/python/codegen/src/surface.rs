@@ -729,6 +729,12 @@ const CORE_HANDLE_METHODS: &[StubFunction] = &[
         doc: "horsies upgrade --withdraw: withdraw an advance request that no running horsies upgrade\nholds, at once (outcome WITHDRAWN). It never withdraws a held request, nor one whose\nmigrations started.",
     },
     StubFunction {
+        name: "fault_harness_install_chain_through",
+        parameters: &[positional("version", "int")],
+        returns: TypeText::Plain("UpgradeDone | UpgradeRefused"),
+        doc: "Fault harness only: install the migration chain of this build on an empty database\nthrough migration version (included), with the bookkeeping of an install and no advance.\nOutcome INSTALLED_THROUGH, or a refusal: BELOW_CHAIN, ABOVE_CHAIN, NOT_IN_CHAIN,\nDATABASE_NOT_EMPTY, POOLS_REFUSED, INSTALL_FAILED. Its only caller is the L23 row of\nfaults/tier1. Not a public name.",
+    },
+    StubFunction {
         name: "check_worker_connections",
         parameters: &[positional("profiles_json", "str")],
         returns: TypeText::Plain("list[WorkerConnectionError]"),
