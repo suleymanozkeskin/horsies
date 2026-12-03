@@ -1361,6 +1361,33 @@ class TestCreateTaskWrapperExecution:
         assert isinstance(result, Err)
         assert result.err_value.code == ContractCode.RETURN_TYPE_MISMATCH
 
+    def test_a_long_exception_text_and_type_name_are_cut_in_the_message_and_data(self) -> None:
+        from horsies._catalog.exception_bounds import (
+            EXCEPTION_CUT_MARK,
+            MAX_EXCEPTION_TEXT_BYTES,
+        )
+
+        class LongName(Exception):
+            pass
+
+        LongName.__name__ = 'N' * (MAX_EXCEPTION_TEXT_BYTES + 1)
+
+        async def failing_fn(*, x: int) -> Result[int, TaskError]:
+            raise LongName('y' * (MAX_EXCEPTION_TEXT_BYTES + 1))
+
+        wrapper = create_task_wrapper(failing_fn, _make_app(), 'test.failing_fn')
+
+        result = asyncio.run(wrapper(x=1))
+        assert isinstance(result, Err)
+        err = result.err_value
+        assert err.message is not None
+        assert err.data is not None
+        exception_type = err.data['exception_type']
+        assert len(exception_type) == MAX_EXCEPTION_TEXT_BYTES
+        assert exception_type.endswith(EXCEPTION_CUT_MARK)
+        assert err.message.count(EXCEPTION_CUT_MARK) == 2
+        assert len(err.message) <= len('Unhandled exception in task failing_fn: : ') + 2 * MAX_EXCEPTION_TEXT_BYTES
+
     def test_keyboard_interrupt_propagates(self) -> None:
         """KeyboardInterrupt re-raises for graceful worker shutdown."""
         def interrupting_fn(*, x: int) -> Result[int, TaskError]:

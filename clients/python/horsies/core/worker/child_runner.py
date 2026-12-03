@@ -67,7 +67,11 @@ from horsies.core.codec.json_io import (
     dumps_json,
     SerializationError,
 )
-from horsies.core.codec.error_payload import serialize_error_payload
+from horsies.core.codec.error_payload import (
+    bounded_exception_text,
+    bounded_exception_type_name,
+    serialize_error_payload,
+)
 from horsies.core.codec.typed import (
     Json,
     conform_to_target,
@@ -132,6 +136,7 @@ from horsies.core.worker.run_return import (
     SetRunning,
     StartedRunning,
     StoppedBeforeRunning,
+    refused_of,
     run_workflow_of,
 )
 from horsies.core.worker.run_cancel import (
@@ -286,9 +291,10 @@ def result_outcome_of(out: Result[Any, TaskError]) -> ResultOutcome:
 
 def _encoded_error(error: TaskError) -> EncodedResult:
     """The envelope of an error that the run built itself, and its outcome."""
+    outcome = result_outcome_of(Err(error))
     return EncodedResult(
-        ResultEnvelope(serialize_error_payload(error)),
-        result_outcome_of(Err(error)),
+        ResultEnvelope(serialize_error_payload(error), refused_of(outcome)),
+        outcome,
     )
 
 
@@ -1774,7 +1780,7 @@ def _task_exception_response(task_name: str, e: BaseException) -> EncodedResult:
     # If the task raised an exception, we wrap it in a TaskError
     task_error = TaskError(
         code=OperationalCode.TASK_EXCEPTION,
-        message=f'{type(e).__name__}: {exception_text(e)}',
+        message=f'{bounded_exception_type_name(e)}: {bounded_exception_text(e)}',
         data={'task_name': task_name},
         exception=e,  # pydantic will accept and we flatten on serialization if needed elsewhere
     )
@@ -1844,7 +1850,8 @@ def _encode_task_outcome(
         ser = dumps_json(envelope)
     if is_err(ser):
         return _serialization_error_response(task_name, ser.err_value)
-    return EncodedResult(ResultEnvelope(ser.ok_value), result_outcome_of(out))
+    outcome = result_outcome_of(out)
+    return EncodedResult(ResultEnvelope(ser.ok_value, refused_of(outcome)), outcome)
 
 
 def _result_over_bound_response(task_name: str) -> EncodedResult:
@@ -1853,12 +1860,16 @@ def _result_over_bound_response(task_name: str) -> EncodedResult:
     core (``result_over_bound_envelope_text``), the text that every client
     stores for it. Logs it."""
     logger.error(f'result of task {task_name} is above the frame body bound')
+    outcome = ResultFailed(
+        error_code_text(OperationalCode.WORKER_SERIALIZATION_ERROR),
+        NothingRaised(),
+    )
     return EncodedResult(
-        ResultEnvelope(core.result_over_bound_envelope_text(task_name)),
-        ResultFailed(
-            error_code_text(OperationalCode.WORKER_SERIALIZATION_ERROR),
-            NothingRaised(),
+        ResultEnvelope(
+            core.result_over_bound_envelope_text(task_name),
+            refused_of(outcome),
         ),
+        outcome,
     )
 
 
@@ -1908,7 +1919,7 @@ def encoded_of_walk(
     not a refusal of the codec is raised as it was."""
     match written:
         case core.EncodedText():
-            return EncodedResult(ResultEnvelope(written), outcome)
+            return EncodedResult(ResultEnvelope(written, refused_of(outcome)), outcome)
         case core.ResultOverBound():
             return _result_over_bound_response(task_name)
         case core.WalkRefused():

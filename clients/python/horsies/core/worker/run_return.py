@@ -66,11 +66,47 @@ the encoder of the core wrote (``encode_ok_value``), which Python holds no
 
 
 @dataclass(frozen=True, slots=True)
+class RefusedValue:
+    """What an envelope above the bound holds: the task's ok value."""
+
+
+@dataclass(frozen=True, slots=True)
+class RefusedError:
+    """What an envelope above the bound holds: a task error. ``error_code``
+    is the text of its code, as ``ResultFailed.error_code``."""
+
+    error_code: str
+
+
+type RefusedOutcome = RefusedValue | RefusedError
+"""What a result envelope holds, as the over-bound error names it when the
+envelope is above the bound (``refused_outcome`` in its data)."""
+
+
+@dataclass(frozen=True, slots=True)
 class ResultEnvelope:
     """The run produced its result envelope: the task's value or its task
-    error, as the JSON text that the worker stores."""
+    error, as the JSON text that the worker stores.
+
+    ``refused`` says what the envelope holds. Only a refusal reads it
+    (``bounded_envelope``); a constructor of an error envelope names it, and
+    the default is a value.
+    """
 
     text: ResultText
+    refused: RefusedOutcome = RefusedValue()
+
+
+def refused_of(outcome: ResultOutcome) -> RefusedOutcome:
+    """What an envelope that holds ``outcome`` refuses when it is above the
+    bound. Pure."""
+    match outcome:
+        case ResultSucceeded():
+            return RefusedValue()
+        case ResultFailed(error_code=error_code):
+            return RefusedError(error_code)
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 @dataclass(frozen=True, slots=True)

@@ -106,6 +106,7 @@ from horsies.core.worker.child_frames import (
     encode_child_frame,
     run_trace_of,
 )
+from horsies.core.models.tasks import OperationalCode
 from horsies.core.worker.child_inbox import ParentFrameInbox
 from horsies.core.worker.run_lease import RunCount
 from horsies.core.worker.run_return import (
@@ -113,6 +114,8 @@ from horsies.core.worker.run_return import (
     CoreStoppedAfterBody,
     CoreStoppedBeforeStart,
     MarkerEnd,
+    RefusedError,
+    RefusedValue,
     ResultEnvelope,
     ResultText,
     RunCancelled,
@@ -677,13 +680,25 @@ def envelope_bytes(text: ResultText) -> int:
 def bounded_envelope(task_name: str, result: ResultEnvelope) -> ResultEnvelope:
     """Make a result envelope safe to frame: an envelope too large to ever
     be stored (over ``MAX_BODY_BYTES``) becomes ``WORKER_SERIALIZATION_ERROR``.
-    Logs that case. The size is that of ``envelope_bytes``. The encoder of the
-    core stops at the bound itself, so its text is never over it."""
+    The over-bound error names what the envelope held: a value, or an error
+    with its code (``result.refused``). Logs that case. The size is that of
+    ``envelope_bytes``. The encoder of the core stops at the bound itself, so
+    its text is never over it."""
     size = envelope_bytes(result.text)
     if size <= MAX_BODY_BYTES:
         return result
     logger.error(f'result of task {task_name} is {size} bytes, above the frame body bound')
-    return ResultEnvelope(core.result_over_bound_envelope_text(task_name))
+    match result.refused:
+        case RefusedValue():
+            text = core.result_over_bound_envelope_text(task_name)
+        case RefusedError(error_code=error_code):
+            text = core.error_over_bound_envelope_text(task_name, error_code)
+        case _ as unreachable:
+            assert_never(unreachable)
+    return ResultEnvelope(
+        text,
+        RefusedError(OperationalCode.WORKER_SERIALIZATION_ERROR.value),
+    )
 
 
 def bounded_end(task_name: str, end: RunEnd) -> RunEnd:
