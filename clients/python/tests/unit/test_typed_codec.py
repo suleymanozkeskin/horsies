@@ -491,7 +491,7 @@ class TestReservedKeyScan:
     def test_legacy_horsies_prefix_rejected_nested(self) -> None:
         with pytest.raises(StrictJsonError, match='reserved key'):
             encode_value(
-                {'metadata': {'__h_workflow_ctx__': 'oops'}},
+                {'metadata': {'__h_graph_context__': 'oops'}},
                 dict[str, JsonValue],
             )
 
@@ -1415,7 +1415,7 @@ class TestScanReservedKeysDirect:
 
     def test_rejects_h_prefix(self) -> None:
         with pytest.raises(StrictJsonError, match='reserved key'):
-            _scan_reserved_keys({'__h_workflow_ctx__': True})
+            _scan_reserved_keys({'__h_graph_context__': True})
 
     def test_rejects_builtin_task_code(self) -> None:
         with pytest.raises(StrictJsonError, match='reserved key'):
@@ -1783,8 +1783,8 @@ class TestDecodeTaskErrorPolymorphic:
                 'error_code': {'__builtin_task_code__': 'UNHANDLED_EXCEPTION'},
                 'data': None,
                 'message': 'boom',
-                'sub_workflow_id': 'wf-xyz',
-                'sub_workflow_summary': {
+                'child_run_id': 'wf-xyz',
+                'child_run_summary': {
                     'status': 'FAILED',
                     'output': None,
                     'total_nodes': 1,

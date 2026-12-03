@@ -856,7 +856,7 @@ mod wait_tests {
             exception: None,
             data: Some(crate::core::codec::JsonText::of_engine_value(
                 &serde_json::json!({
-                    "policy": "paused_workflow_cancel_after",
+                    "policy": "paused_run_cancel_after",
                     "older_than_seconds": 3600.0,
                 }),
             )),

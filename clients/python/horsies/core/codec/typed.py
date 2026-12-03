@@ -1039,10 +1039,27 @@ reads it. The Python field is ``code``, so ``encode_task_error`` and
 _MODEL_CODE_FIELD: Final = 'code'
 """The field of the code on the Python ``TaskError``."""
 
+_STORED_KEY_OF_FIELD: Final[types.MappingProxyType[str, str]] = types.MappingProxyType(
+    {
+        _MODEL_CODE_FIELD: _STORED_CODE_KEY,
+        'sub_workflow_id': 'child_run_id',
+        'sub_workflow_summary': 'child_run_summary',
+    }
+)
+"""The stored key of each field of a ``TaskError`` or ``SubWorkflowFailure``
+whose stored key differs from the field name. The core writes and reads the
+same keys (``core/src/core/task/error.rs``). Every other field is stored
+under its own name."""
+
+_FIELD_OF_STORED_KEY: Final[types.MappingProxyType[str, str]] = types.MappingProxyType(
+    {stored: field for field, stored in _STORED_KEY_OF_FIELD.items()}
+)
+
 
 def _stored_error_form(model_form: Json) -> Json:
-    """The stored form of an encoded ``TaskError``: the key ``code`` becomes
-    ``error_code`` at the same place, so the key order stays. Pure.
+    """The stored form of an encoded ``TaskError``: each field of
+    ``_STORED_KEY_OF_FIELD`` takes its stored key at the same place, so the
+    key order stays. Pure.
 
     Raises:
         AssertionError: ``model_form`` is not a JSON object. The dump of a
@@ -1052,7 +1069,7 @@ def _stored_error_form(model_form: Json) -> Json:
         case dict():
             members = cast('dict[str, Json]', model_form)
             return {
-                (_STORED_CODE_KEY if key == _MODEL_CODE_FIELD else key): value
+                _STORED_KEY_OF_FIELD.get(key, key): value
                 for key, value in members.items()
             }
         case _:
@@ -1063,24 +1080,28 @@ def _stored_error_form(model_form: Json) -> Json:
 
 
 def _model_error_form(err_slot: Json) -> Json:
-    """The model form of a stored task error: the key ``error_code`` becomes
-    ``code`` at the same place. A value that is not a JSON object is given
-    back as it is, and the decode refuses it. Pure.
+    """The model form of a stored task error: each stored key of
+    ``_STORED_KEY_OF_FIELD`` becomes its field at the same place. A value
+    that is not a JSON object is given back as it is, and the decode refuses
+    it. Pure.
 
     Raises:
-        ValueValidationError: the object holds the key ``code``. A stored task
-            error has no such key, so the read does not take it as the code.
+        ValueValidationError: the object holds a field name of
+            ``_STORED_KEY_OF_FIELD`` as a key (for example ``code`` or
+            ``sub_workflow_id``). A stored task error has no such key, so the
+            read does not take it as that field.
     """
     match err_slot:
         case dict():
             members = cast('dict[str, Json]', err_slot)
-            if _MODEL_CODE_FIELD in members:
-                raise ValueValidationError(
-                    f'unexpected key {_MODEL_CODE_FIELD!r} in a stored task '
-                    f'error; the stored key of the code is {_STORED_CODE_KEY!r}',
-                )
+            for field, stored in _STORED_KEY_OF_FIELD.items():
+                if field in members:
+                    raise ValueValidationError(
+                        f'unexpected key {field!r} in a stored task error; '
+                        f'the stored key of this field is {stored!r}',
+                    )
             return {
-                (_MODEL_CODE_FIELD if key == _STORED_CODE_KEY else key): value
+                _FIELD_OF_STORED_KEY.get(key, key): value
                 for key, value in members.items()
             }
         case _:
@@ -1097,7 +1118,9 @@ def encode_task_error(err: TaskError) -> Json:
     silently strip them.
 
     The stored key of the code is ``error_code`` (``_STORED_CODE_KEY``), at
-    the place of the field ``code``.
+    the place of the field ``code``; the stored keys of the two
+    ``SubWorkflowFailure`` fields are ``child_run_id`` and
+    ``child_run_summary`` (``_STORED_KEY_OF_FIELD``).
 
     Args:
         err: A ``TaskError`` instance — may be the base class or any
@@ -1131,12 +1154,14 @@ def decode_task_error(err_slot: Json) -> TaskError:
     silently lost when downstream consumers read the parent node's
     outcome.
 
-    The stored key ``error_code`` becomes the field ``code``. A stored
-    object with the key ``code`` is refused: the read takes the code only
-    from ``error_code``.
+    The stored key ``error_code`` becomes the field ``code``, and the
+    stored keys ``child_run_id`` and ``child_run_summary`` become the fields
+    ``sub_workflow_id`` and ``sub_workflow_summary``. A stored object with a
+    field name of them as a key (for example ``code``) is refused: the read
+    takes each field only from its stored key.
 
     Discriminator: inspect the payload's keys. SubWorkflowFailure-specific
-    fields (``sub_workflow_id``) identify the subclass; everything else
+    fields (stored key ``child_run_id``) identify the subclass; everything else
     decodes as plain ``TaskError``. The reserved-key scan
     (``_scan_task_error_user_fields``) still applies in both branches
     via ``decode_value``.
@@ -1151,7 +1176,8 @@ def decode_task_error(err_slot: Json) -> TaskError:
         StrictJsonError: on reserved-key smuggling inside the err
             payload.
         ValueValidationError: when the payload doesn't satisfy the
-            chosen concrete class, or it holds the key ``code``.
+            chosen concrete class, or it holds a field name of
+            ``_STORED_KEY_OF_FIELD`` as a key.
     """
     model_form = _model_error_form(err_slot)
     if (

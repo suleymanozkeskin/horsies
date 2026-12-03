@@ -304,8 +304,8 @@ impl ArgsFromConflict {
         TaskError {
             data: Some(crate::core::codec::JsonText::of_engine_value(
                 &serde_json::json!({
-                    "workflow_id": workflow_id.to_string(),
-                    "task_index": task_index,
+                    "run_id": workflow_id.to_string(),
+                    "node_index": task_index,
                 }),
             )),
             ..TaskError::built_in(
@@ -887,7 +887,7 @@ mod tests {
         );
         assert_eq!(
             task.data_value(),
-            Some(json!({"workflow_id": workflow_id.to_string(), "task_index": 3}))
+            Some(json!({"run_id": workflow_id.to_string(), "node_index": 3}))
         );
         let child = conflict.node_error(workflow_id, 4, MergedNodeKind::SubWorkflow);
         assert_eq!(

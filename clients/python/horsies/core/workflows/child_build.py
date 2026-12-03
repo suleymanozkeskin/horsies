@@ -200,7 +200,7 @@ def node_error(
     return TaskError(
         code=error_code,
         message=escape_lone_surrogates(message),
-        data={'workflow_id': workflow_id, 'task_index': task_index},
+        data={'run_id': workflow_id, 'node_index': task_index},
     )
 
 

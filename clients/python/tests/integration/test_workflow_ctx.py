@@ -127,9 +127,9 @@ class TestWorkflowCtx:
     def _build_ctx_from_kwargs(self, kwargs: dict[str, Any]) -> WorkflowContext:
         """Reconstruct WorkflowContext from injected kwargs.
 
-        Phase 6+ shape under ``__h_workflow_ctx__``:
-            { 'workflow_id': str,
-              'task_index': int,
+        The shape under ``__h_graph_context__``:
+            { 'run_id': str,
+              'node_index': int,
               'task_name': str,
               'results_by_id': { node_id: <__h_task_result__ envelope> | None },
               'task_name_by_id': { node_id: str },
@@ -138,7 +138,7 @@ class TestWorkflowCtx:
         source-task ``task_ok_type`` at encode time; surface that as a
         sentinel ``TaskError`` so the context still holds a typed value.
         """
-        ctx_data_raw = kwargs.get('__h_workflow_ctx__')
+        ctx_data_raw = kwargs.get('__h_graph_context__')
         if not _is_str_keyed_dict(ctx_data_raw):
             raise AssertionError('workflow_context data missing or invalid')
 
@@ -163,8 +163,8 @@ class TestWorkflowCtx:
                 results_by_id[node_id] = decode_task_result(envelope, Any)
 
         return WorkflowContext.from_serialized(
-            workflow_id=typed_ctx_data.get('workflow_id', ''),
-            node_index=typed_ctx_data.get('task_index', 0),
+            workflow_id=typed_ctx_data.get('run_id', ''),
+            node_index=typed_ctx_data.get('node_index', 0),
             task_name=typed_ctx_data.get('task_name', ''),
             results_by_node_id=results_by_id,
         )
@@ -245,7 +245,7 @@ class TestWorkflowCtx:
         await finish_task(session, broker, str(handle.workflow_id), 0, Ok(10))
 
         kwargs = await self._get_task_kwargs(session, str(handle.workflow_id), 1)
-        assert '__h_workflow_ctx__' not in kwargs
+        assert '__h_graph_context__' not in kwargs
 
     async def test_workflow_meta_injected_without_ctx_from(
         self,
@@ -276,10 +276,10 @@ class TestWorkflowCtx:
         await finish_task(session, broker, str(handle.workflow_id), 0, Ok(10))
 
         kwargs = await self._get_task_kwargs(session, str(handle.workflow_id), 1)
-        meta_raw = kwargs.get('__h_workflow_meta__')
+        meta_raw = kwargs.get('__h_graph_meta__')
         assert isinstance(meta_raw, dict)
-        assert meta_raw['workflow_id'] == str(handle.workflow_id)
-        assert meta_raw['task_index'] == 1
+        assert meta_raw['run_id'] == str(handle.workflow_id)
+        assert meta_raw['node_index'] == 1
         assert meta_raw['task_name'] == 'meta_only_b'
 
     async def test_ctx_multiple_deps_result_for_each(
@@ -903,7 +903,7 @@ class TestWorkflowCtx:
         await finish_task(session, broker, str(handle.workflow_id), 0, Ok(10))
 
         kwargs = await self._get_task_kwargs(session, str(handle.workflow_id), 1)
-        assert '__h_workflow_ctx__' not in kwargs
+        assert '__h_graph_context__' not in kwargs
 
     async def test_worker_skips_ctx_when_function_lacks_param(
         self,
@@ -920,7 +920,7 @@ class TestWorkflowCtx:
         # Build a workflow where node_b has workflow_context_from but the function
         # does NOT declare workflow_context. Normally WorkflowSpec validation rejects
         # this (HRS-010), so we bypass validation by manually injecting
-        # __h_workflow_ctx__ into the task's kwargs at the DB level.
+        # __h_graph_context__ into the task's kwargs at the DB level.
         node_a: TaskNode[int] = TaskNode(function=task_a, kwargs={'value': 1})
         node_b: TaskNode[int] = TaskNode(
             function=no_ctx_task,
@@ -934,7 +934,7 @@ class TestWorkflowCtx:
         handle = await start_ok(spec, broker)
         await finish_task(session, broker, str(handle.workflow_id), 0, Ok(5))
 
-        # Fetch task B's row and manually inject __h_workflow_ctx__ into kwargs
+        # Fetch task B's row and manually inject __h_graph_context__ into kwargs
         task_row_result = await session.execute(
             text("""
                 SELECT t.id, t.task_name, t.input
@@ -955,9 +955,9 @@ class TestWorkflowCtx:
         # Inject ctx data into kwargs to simulate the engine path
         original_kwargs = loads_json(input_json).unwrap()
         assert isinstance(original_kwargs, dict)
-        original_kwargs['__h_workflow_ctx__'] = {
-            'workflow_id': str(handle.workflow_id),
-            'task_index': 1,
+        original_kwargs['__h_graph_context__'] = {
+            'run_id': str(handle.workflow_id),
+            'node_index': 1,
             'task_name': 'skip_ctx_b',
             'results_by_id': {},
         }

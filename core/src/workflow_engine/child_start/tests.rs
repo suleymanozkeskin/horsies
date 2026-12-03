@@ -415,7 +415,7 @@ fn a_child_that_cannot_load_or_is_too_deep_fails_its_node() {
     );
     assert_eq!(
         too_deep.data_value(),
-        Some(serde_json::json!({"workflow_id": workflow_id.to_string(), "task_index": 1}))
+        Some(serde_json::json!({"run_id": workflow_id.to_string(), "node_index": 1}))
     );
 }
 
@@ -518,7 +518,7 @@ fn the_builder_takes_the_merged_input_and_a_failing_builder_fails_the_node() {
     );
     assert_eq!(
         error.data_value(),
-        Some(serde_json::json!({"workflow_id": workflow_id.to_string(), "task_index": 1}))
+        Some(serde_json::json!({"run_id": workflow_id.to_string(), "node_index": 1}))
     );
 }
 
@@ -560,7 +560,7 @@ fn a_static_member_that_the_builder_refuses_fails_the_node_as_a_serialization_er
     );
     assert_eq!(
         error.data_value(),
-        Some(serde_json::json!({"workflow_id": workflow_id.to_string(), "task_index": 1}))
+        Some(serde_json::json!({"run_id": workflow_id.to_string(), "node_index": 1}))
     );
 }
 
@@ -612,7 +612,7 @@ fn an_args_from_value_that_the_builder_refuses_fails_the_node_as_a_serialization
     );
     assert_eq!(
         error.data_value(),
-        Some(serde_json::json!({"workflow_id": workflow_id.to_string(), "task_index": 1}))
+        Some(serde_json::json!({"run_id": workflow_id.to_string(), "node_index": 1}))
     );
 }
 
@@ -679,7 +679,7 @@ fn an_args_from_text_that_does_not_parse_fails_the_node() {
     );
     assert_eq!(
         error.data_value(),
-        Some(serde_json::json!({"workflow_id": workflow_id.to_string(), "task_index": 1}))
+        Some(serde_json::json!({"run_id": workflow_id.to_string(), "node_index": 1}))
     );
 }
 
@@ -734,7 +734,7 @@ fn a_stored_input_that_does_not_read_fails_the_node() {
         );
         assert_eq!(
             error.data_value(),
-            Some(serde_json::json!({"workflow_id": workflow_id.to_string(), "task_index": 1})),
+            Some(serde_json::json!({"run_id": workflow_id.to_string(), "node_index": 1})),
             "{input}"
         );
     }
@@ -792,7 +792,7 @@ fn an_args_from_value_that_is_not_an_index_fails_the_node() {
         assert_eq!(error.message.as_deref(), Some(expected), "{args_from}");
         assert_eq!(
             error.data_value(),
-            Some(serde_json::json!({"workflow_id": workflow_id.to_string(), "task_index": 1})),
+            Some(serde_json::json!({"run_id": workflow_id.to_string(), "node_index": 1})),
             "{args_from}"
         );
     }

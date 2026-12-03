@@ -607,8 +607,8 @@ fn child_input_error(request: &ChildSpecRequest, message: String) -> TaskError {
     TaskError {
         data: Some(crate::core::codec::JsonText::of_engine_value(
             &serde_json::json!({
-                "workflow_id": request.parent_workflow_id.to_string(),
-                "task_index": request.task_index,
+                "run_id": request.parent_workflow_id.to_string(),
+                "node_index": request.task_index,
             }),
         )),
         ..TaskError::built_in(OperationalCode::WorkerSerializationError, message)
@@ -684,8 +684,8 @@ pub fn params_refused_error(
     TaskError {
         data: Some(crate::core::codec::JsonText::of_engine_value(
             &serde_json::json!({
-                "workflow_id": workflow_id.to_string(),
-                "task_index": task_index,
+                "run_id": workflow_id.to_string(),
+                "node_index": task_index,
             }),
         )),
         ..TaskError::built_in(OperationalCode::WorkerSerializationError, message)
@@ -745,8 +745,8 @@ fn child_build_failure(
     TaskError {
         data: Some(crate::core::codec::JsonText::of_engine_value(
             &serde_json::json!({
-                "workflow_id": workflow_id.to_string(),
-                "task_index": task_index,
+                "run_id": workflow_id.to_string(),
+                "node_index": task_index,
             }),
         )),
         ..TaskError::built_in(

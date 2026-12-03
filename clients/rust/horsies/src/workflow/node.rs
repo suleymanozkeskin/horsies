@@ -882,7 +882,7 @@ pub(crate) mod tests {
     #[test]
     fn an_engine_member_name_is_refused() {
         let refused = task_node::<u32, ChargeInput>("charge")
-            .input_json(r#"{"__h_workflow_meta__": {}}"#)
+            .input_json(r#"{"__h_graph_meta__": {}}"#)
             .unwrap_err();
         assert_eq!(
             refused.code,

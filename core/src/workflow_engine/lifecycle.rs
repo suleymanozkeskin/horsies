@@ -304,7 +304,7 @@ fn paused_expiry_error(older_than: PausedWorkflowAge) -> Result<String, Workflow
         error_code: crate::core::OutcomeCode::RunExpired.into(),
         data: Some(crate::core::codec::JsonText::of_engine_value(
             &serde_json::json!({
-                "policy": "paused_workflow_cancel_after",
+                "policy": "paused_run_cancel_after",
                 "older_than_seconds": micros as f64 / 1_000_000.0,
             }),
         )),
@@ -931,7 +931,7 @@ mod p7_lifecycle_tests {
         assert_eq!(
             error.data_value(),
             Some(serde_json::json!({
-                "policy": "paused_workflow_cancel_after",
+                "policy": "paused_run_cancel_after",
                 "older_than_seconds": 3_600.000_25,
             })),
         );

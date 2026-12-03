@@ -25,8 +25,8 @@ use crate::{CustomErrorCode, TaskError, TaskOutcome, UnknownCustomCode};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkflowContext {
     workflow_id: Uuid,
-    /// The index of the node. The stored key keeps the schema name
-    /// `task_index`: the SQL function that writes the context writes it.
+    /// The index of the node. The `workflow_context` field that the worker
+    /// writes for the task names it `task_index`.
     #[serde(rename = "task_index")]
     node_index: i32,
     task_name: String,

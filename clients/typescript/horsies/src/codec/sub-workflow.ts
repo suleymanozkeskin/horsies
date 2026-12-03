@@ -1,4 +1,4 @@
-// The two fields of a stored sub-workflow error: `sub_workflow_id` and `sub_workflow_summary` (the core's
+// The two fields of a stored sub-workflow error: `child_run_id` and `child_run_summary` (the core's
 // `SubWorkflowFailure` and `SubWorkflowSummary`, `core/src/core/workflow/summary.rs`). A summary key that the core
 // does not name is ignored, as the core ignores it.
 
@@ -22,8 +22,8 @@ import {
 } from "./refusal.ts";
 import { isNumber, isString } from "./values.ts";
 
-const SUB_WORKFLOW_ID_KEY = "sub_workflow_id";
-const SUB_WORKFLOW_SUMMARY_KEY = "sub_workflow_summary";
+const SUB_WORKFLOW_ID_KEY = "child_run_id";
+const SUB_WORKFLOW_SUMMARY_KEY = "child_run_summary";
 const COUNT_KEYS = ["total_nodes", "completed_nodes", "failed_nodes", "skipped_nodes"] as const;
 
 const STATUSES: ReadonlySet<string> = new Set(WORKFLOW_STATUSES);

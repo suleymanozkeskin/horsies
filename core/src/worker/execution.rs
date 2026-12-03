@@ -1659,12 +1659,14 @@ mod parse {
     use crate::core::task::result::TaskResult;
     use crate::core::workflow::SubWorkflowSummary;
 
-    /// The context payload in Python's shape (`core/workflows/engine.py:1700-1721`), each result
+    /// The context payload in its stored shape (`horsies_workflow_task_input`), each result
     /// envelope as its text. `definition_key_by_id` is not read: the receiving task decodes each
     /// result with its own type.
     #[derive(Debug, Deserialize)]
     struct WorkflowCtxPayload {
+        #[serde(rename = "run_id")]
         workflow_id: Uuid,
+        #[serde(rename = "node_index")]
         task_index: i32,
         task_name: String,
         #[serde(default)]
@@ -1676,7 +1678,8 @@ mod parse {
     }
 
     /// The `workflow_context` field that the task reads, in the form of the core's `WorkflowContext`
-    /// (`crate::core::workflow::context`).
+    /// (`crate::core::workflow::context`): its keys `workflow_id` and `task_index` are the field form, not the
+    /// stored keys of the payload.
     #[derive(Serialize)]
     struct WorkflowCtxField {
         workflow_id: Uuid,
@@ -1946,7 +1949,7 @@ mod task_input_tests {
     /// Python's child removes the metadata kwarg before the call (`core/worker/child_runner.py:1641-1642`).
     #[test]
     fn the_workflow_meta_kwarg_is_removed() {
-        let input = r#"{"x": 1, "__h_workflow_meta__": {"workflow_id": "w", "task_index": 0, "task_name": "t"}}"#;
+        let input = r#"{"x": 1, "__h_graph_meta__": {"run_id": "w", "node_index": 0, "task_name": "t"}}"#;
         assert_eq!(task_input_value(input), serde_json::json!({"x": 1}));
     }
 
@@ -1979,9 +1982,9 @@ mod task_input_tests {
     /// The context kwarg is Python's key; at check time (no runtime context) it is dropped.
     #[test]
     fn the_context_kwarg_is_pythons_key() {
-        assert_eq!(WORKFLOW_CTX_KWARG, "__h_workflow_ctx__");
-        let input = r#"{"x": 1, "__h_workflow_ctx__": {"workflow_id": "00000000-0000-0000-0000-000000000000",
-            "task_index": 0, "task_name": "t"}}"#;
+        assert_eq!(WORKFLOW_CTX_KWARG, "__h_graph_context__");
+        let input = r#"{"x": 1, "__h_graph_context__": {"run_id": "00000000-0000-0000-0000-000000000000",
+            "node_index": 0, "task_name": "t"}}"#;
         assert_eq!(task_input_value(input), serde_json::json!({"x": 1}));
     }
 
@@ -2024,7 +2027,7 @@ mod task_input_tests {
     #[test]
     fn a_context_result_keeps_its_stored_text() {
         let input = format!(
-            r#"{{"x":1,"__h_workflow_ctx__":{{"workflow_id":"00000000-0000-0000-0000-000000000000","task_index":2,"task_name":"consume","results_by_id":{{"max":{U128_MAX_ENVELOPE},"below":{BELOW_I64_ENVELOPE}}},"task_name_by_id":{{"max":"produce","below":"produce"}},"definition_key_by_id":{{"max":null,"below":null}},"summaries_by_id":{{}}}}}}"#
+            r#"{{"x":1,"__h_graph_context__":{{"run_id":"00000000-0000-0000-0000-000000000000","node_index":2,"task_name":"consume","results_by_id":{{"max":{U128_MAX_ENVELOPE},"below":{BELOW_I64_ENVELOPE}}},"task_name_by_id":{{"max":"produce","below":"produce"}},"definition_key_by_id":{{"max":null,"below":null}},"summaries_by_id":{{}}}}}}"#
         );
 
         assert_eq!(
@@ -2039,7 +2042,7 @@ mod task_input_tests {
     /// the `i64` and `u64` range and the notation of a float.
     #[test]
     fn a_member_beside_the_workflow_meta_keeps_its_stored_text() {
-        let input = r#"{"max":340282366920938463463374607431768211455,"below":-9223372036854775809,"ratio":1e-05,"__h_workflow_meta__":{"workflow_id":"w","task_index":0,"task_name":"t"}}"#;
+        let input = r#"{"max":340282366920938463463374607431768211455,"below":-9223372036854775809,"ratio":1e-05,"__h_graph_meta__":{"run_id":"w","node_index":0,"task_name":"t"}}"#;
 
         assert_eq!(
             task_input(input),
@@ -2055,11 +2058,11 @@ mod task_input_tests {
         let plain = format!(r#"{{"long":{long},"max":340282366920938463463374607431768211455}}"#);
         assert_eq!(task_input(&plain), plain);
         assert_eq!(task_input(&format!("[{long}]")), format!("[{long}]"));
-        let with_meta = format!(r#"{{"long":{long},"__h_workflow_meta__":{{"workflow_id":"w"}}}}"#);
+        let with_meta = format!(r#"{{"long":{long},"__h_graph_meta__":{{"run_id":"w"}}}}"#);
         assert_eq!(task_input(&with_meta), format!(r#"{{"long":{long}}}"#));
         for refused in [
             format!(r#"{{"long":{long},"x":{{"__h_x":1}}}}"#),
-            format!(r#"{{"long":{long},"x":{{"__h_x":1}},"__h_workflow_meta__":{{}}}}"#),
+            format!(r#"{{"long":{long},"x":{{"__h_x":1}},"__h_graph_meta__":{{}}}}"#),
             r#"{"__h_other__":1}"#.to_owned(),
         ] {
             let error = build_task_input(&refused, false, &TaskRegistry::new()).unwrap_err();
@@ -2130,15 +2133,15 @@ mod task_input_tests {
     /// `kwargs['workflow_context'] = ...`; without one, it comes last.
     #[test]
     fn the_context_takes_the_place_of_a_member_of_its_name() {
-        let payload = r#"{"workflow_id":"00000000-0000-0000-0000-000000000000","task_index":0,"task_name":"t"}"#;
+        let payload = r#"{"run_id":"00000000-0000-0000-0000-000000000000","node_index":0,"task_name":"t"}"#;
         let context = r#"{"workflow_id":"00000000-0000-0000-0000-000000000000","task_index":0,"task_name":"t","results_by_id":{},"summaries_by_id":{}}"#;
         for (input, expected) in [
             (
-                format!(r#"{{"workflow_context":5,"y":2,"__h_workflow_ctx__":{payload}}}"#),
+                format!(r#"{{"workflow_context":5,"y":2,"__h_graph_context__":{payload}}}"#),
                 format!(r#"{{"workflow_context":{context},"y":2}}"#),
             ),
             (
-                format!(r#"{{"__h_workflow_ctx__":{payload},"y":2}}"#),
+                format!(r#"{{"__h_graph_context__":{payload},"y":2}}"#),
                 format!(r#"{{"y":2,"workflow_context":{context}}}"#),
             ),
         ] {
@@ -2172,8 +2175,8 @@ mod workflow_ctx_tests {
     fn pythons_context_payload_reads() {
         let summary = r#"{"status":"COMPLETED","output":5,"total_nodes":1,"completed_nodes":1,"failed_nodes":0,"skipped_nodes":0,"error_summary":null}"#;
         let payload = serde_json::json!({
-            "workflow_id": "00000000-0000-0000-0000-000000000000",
-            "task_index": 2,
+            "run_id": "00000000-0000-0000-0000-000000000000",
+            "node_index": 2,
             "task_name": "consume",
             "results_by_id": {
                 "a": {"__h_task_result__": true, "ok": 41, "err": null},
@@ -2217,8 +2220,8 @@ mod workflow_ctx_tests {
         let wide = "340282366920938463463374607431768211455";
         let below = "-9223372036854775809";
         let payload = serde_json::json!({
-            "workflow_id": "00000000-0000-0000-0000-000000000000",
-            "task_index": 2,
+            "run_id": "00000000-0000-0000-0000-000000000000",
+            "node_index": 2,
             "task_name": "consume",
             "summaries_by_id": {"wide": summary(wide), "below": summary(below)},
         });
@@ -2242,8 +2245,8 @@ mod workflow_ctx_tests {
     #[test]
     fn a_summary_text_that_does_not_parse_fails_the_task() {
         let payload = serde_json::json!({
-            "workflow_id": "00000000-0000-0000-0000-000000000000",
-            "task_index": 0,
+            "run_id": "00000000-0000-0000-0000-000000000000",
+            "node_index": 0,
             "task_name": "t",
             "summaries_by_id": {"sub": "{not json"},
         });
@@ -2256,7 +2259,7 @@ mod workflow_ctx_tests {
     fn a_payload_of_another_shape_fails_the_task() {
         for payload in [
             serde_json::json!([1]),
-            serde_json::json!({"task_index": 0, "task_name": "t"}),
+            serde_json::json!({"node_index": 0, "task_name": "t"}),
         ] {
             let error = refusal(&payload);
             assert_eq!(
@@ -2282,7 +2285,7 @@ mod workflow_ctx_tests {
             r#"{"__h_task_result__":true,"ok":340282366920938463463374607431768211455,"err":null}"#;
         let below = r#"{"__h_task_result__":true,"ok":-9223372036854775809,"err":null}"#;
         let payload = format!(
-            r#"{{"workflow_id":"00000000-0000-0000-0000-000000000000","task_index":2,"task_name":"consume","results_by_id":{{"max":{max},"below":{below}}},"task_name_by_id":{{"max":"produce","below":"produce"}},"definition_key_by_id":{{"max":null,"below":null}},"summaries_by_id":{{}}}}"#
+            r#"{{"run_id":"00000000-0000-0000-0000-000000000000","node_index":2,"task_name":"consume","results_by_id":{{"max":{max},"below":{below}}},"task_name_by_id":{{"max":"produce","below":"produce"}},"definition_key_by_id":{{"max":null,"below":null}},"summaries_by_id":{{}}}}"#
         );
 
         let text = workflow_ctx_text(&payload).unwrap();

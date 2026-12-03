@@ -235,8 +235,8 @@ appears in user data. Pass-through here lets the worker entry point pop
 the engine-injected keys before invoking the user task.
 
 Engine-emitted ``__h_*`` keys after phase 6:
-- ``__h_workflow_ctx__`` (engine → worker, kwarg position)
-- ``__h_workflow_meta__`` (engine → worker, kwarg position)
+- ``__h_graph_context__`` (engine → worker, kwarg position)
+- ``__h_graph_meta__`` (engine → worker, kwarg position)
 - ``__h_taskresult_envelope__`` (args_from wrapper, kwarg position)
 - ``__h_task_result__`` (workflow / task result envelope, not in kwargs)
 """

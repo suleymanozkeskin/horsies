@@ -150,7 +150,7 @@ fn the_child_host_passes_each_envelope_as_stored() {
     for vector in form().vectors {
         let envelope = vector.text.as_str();
         let input = format!(
-            r#"{{"dep":{},"__h_workflow_ctx__":{{"workflow_id":"{workflow_id}","task_index":1,"task_name":"consume","results_by_id":{{"source":{envelope}}},"task_name_by_id":{{"source":"produce"}}}}}}"#,
+            r#"{{"dep":{},"__h_graph_context__":{{"run_id":"{workflow_id}","node_index":1,"task_name":"consume","results_by_id":{{"source":{envelope}}},"task_name_by_id":{{"source":"produce"}}}}}}"#,
             args_from_entry(envelope),
         );
 

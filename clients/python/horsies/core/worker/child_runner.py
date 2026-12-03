@@ -69,8 +69,8 @@ from horsies.core.codec.validation_errors import ValueValidationError, exception
 # Engine transport keys (strict-serde §8). Pinned here so the worker
 # consumer stays in lockstep with the engine emitters in
 # ``clients/python/horsies/core/workflows/engine.py``.
-_ENGINE_KEY_WORKFLOW_CTX = '__h_workflow_ctx__'
-_ENGINE_KEY_WORKFLOW_META = '__h_workflow_meta__'
+_ENGINE_KEY_WORKFLOW_CTX = '__h_graph_context__'
+_ENGINE_KEY_WORKFLOW_META = '__h_graph_meta__'
 _ENGINE_KEY_TASKRESULT_ENVELOPE = '__h_taskresult_envelope__'
 from horsies.core.models.boot_failure import ThreadStartRefusedError
 from horsies.core.models.schema_mode import AppRole
@@ -1420,7 +1420,7 @@ def _prepare_task_call(
 
     # Strict-serde phase 3+4: decode user kwargs using the receiver's
     # declared parameter types. Engine-private transport keys
-    # (`__h_workflow_ctx__`, `__h_workflow_meta__`,
+    # (`__h_graph_context__`, `__h_graph_meta__`,
     # `__h_taskresult_envelope__`) pass through ``decode_kwargs``
     # unchanged because their leading prefix is in the transport
     # allowlist; per-key unpacking happens immediately below.
@@ -1678,12 +1678,12 @@ def _prepare_task_call(
                             task_name, SerializationError(str(summary_exc))
                         )
 
-            # The engine payload keeps its stored keys (`task_index`,
+            # The engine payload keeps its stored keys (`run_id`,
             # `results_by_id`, `summaries_by_id`): SQL writes them. They map
             # here to the API names of the context.
             kwargs['workflow_context'] = WorkflowContext.from_serialized(
-                workflow_id=workflow_ctx_data.get('workflow_id', ''),
-                node_index=workflow_ctx_data.get('task_index', 0),
+                workflow_id=workflow_ctx_data.get('run_id', ''),
+                node_index=workflow_ctx_data.get('node_index', 0),
                 task_name=workflow_ctx_data.get('task_name', ''),
                 results_by_node_id=results_by_id,
                 summaries_by_node_id=summaries_by_id,
@@ -1695,16 +1695,16 @@ def _prepare_task_call(
 
             if isinstance(workflow_meta_data, dict):
                 meta_dict = cast(dict[str, Any], workflow_meta_data)
-                task_index_raw: Any = meta_dict.get('task_index', 0)
+                task_index_raw: Any = meta_dict.get('node_index', 0)
                 try:
                     task_index_value = int(task_index_raw)
                 except (TypeError, ValueError):
                     task_index_value = 0
 
-                # The stored key `task_index` (written by SQL) maps to the
-                # API name `node_index`.
+                # The stored key `run_id` (written by SQL) maps to the API
+                # name `workflow_id`.
                 kwargs['workflow_meta'] = WorkflowMetadata(
-                    workflow_id=str(meta_dict.get('workflow_id', '')),
+                    workflow_id=str(meta_dict.get('run_id', '')),
                     node_index=task_index_value,
                     task_name=str(meta_dict.get('task_name', '')),
                 )
