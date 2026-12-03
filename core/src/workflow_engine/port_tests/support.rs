@@ -832,6 +832,12 @@ impl WorkflowOps {
         self.broker.workflow_status(self.workflow_id).await
     }
 
+    /// Waits until the pump of the owed notices of the broker runs no
+    /// drain, and returns its drains so far ([`settled_drains`]).
+    pub(super) async fn settled_drains(&self) -> u64 {
+        settled_drains(&self.broker).await
+    }
+
     /// The nodes of the workflow that store a result
     /// (`PostgresBroker::workflow_node_results`).
     pub(super) async fn node_results(&self) -> HandleResult<NodeResultsRead> {
