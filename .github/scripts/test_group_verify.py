@@ -200,8 +200,12 @@ def test_a_valid_file_plans_every_id(
     output = tmp_path / 'github_output'
     monkeypatch.setenv('GITHUB_OUTPUT', str(output))
     assert group_verify.command_plan(check_file) == 0
-    assert (
-        output.read_text(encoding='utf-8') == 'ids=["guard-line", "second"]\ncount=2\n'
+    assert output.read_text(encoding='utf-8') == (
+        'ids=["guard-line", "second"]\ncount=2\n'
+        'ids_1=["guard-line", "second"]\ncount_1=2\n'
+        'ids_2=[]\ncount_2=0\n'
+        'ids_3=[]\ncount_3=0\n'
+        'ids_4=[]\ncount_4=0\n'
     )
 
 
@@ -231,7 +235,7 @@ def test_matches_plans_when_every_find_matches_once(
     output = repository / 'github_output'
     monkeypatch.setenv('GITHUB_OUTPUT', str(output))
     assert group_verify.command_plan(check_file, repository, matches=True) == 0
-    assert output.read_text(encoding='utf-8') == 'ids=["one", "two"]\ncount=2\n'
+    assert output.read_text(encoding='utf-8').startswith('ids=["one", "two"]\ncount=2\n')
 
 
 def test_matches_names_a_check_whose_find_matches_nowhere(
@@ -302,7 +306,67 @@ def test_without_matches_a_find_that_matches_nowhere_still_plans(
         repository, {'moved': ('guarded.txt', 'absent text')}
     )
     assert group_verify.command_plan(check_file, repository) == 0
-    assert output.read_text(encoding='utf-8') == 'ids=["moved"]\ncount=1\n'
+    assert output.read_text(encoding='utf-8').startswith('ids=["moved"]\ncount=1\n')
+
+
+def _plan_many(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, total: int
+) -> tuple[int, dict[str, str]]:
+    """Plans a file of `total` entries; returns the exit code and the outputs."""
+    check_file = tmp_path / 'checks.toml'
+    check_file.write_text(
+        ''.join(VALID_FILE.replace('guard-line', f'check-{number}') for number in range(total)),
+        encoding='utf-8',
+    )
+    output = tmp_path / 'github_output'
+    monkeypatch.setenv('GITHUB_OUTPUT', str(output))
+    code = group_verify.command_plan(check_file)
+    written = output.read_text(encoding='utf-8') if output.exists() else ''
+    outputs = dict(line.split('=', 1) for line in written.splitlines())
+    return code, outputs
+
+
+def _part_counts(outputs: Mapping[str, str]) -> list[int]:
+    return [len(json.loads(outputs[f'ids_{n}'])) for n in range(1, 5)]
+
+
+@pytest.mark.parametrize(
+    ('total', 'counts'),
+    [
+        (0, [0, 0, 0, 0]),
+        (256, [256, 0, 0, 0]),
+        (257, [256, 1, 0, 0]),
+        (1024, [256, 256, 256, 256]),
+    ],
+)
+def test_the_plan_fills_the_earlier_parts_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, total: int, counts: list[int]
+) -> None:
+    code, outputs = _plan_many(tmp_path, monkeypatch, total)
+    assert code == 0
+    assert _part_counts(outputs) == counts
+    assert [int(outputs[f'count_{n}']) for n in range(1, 5)] == counts
+    assert int(outputs['count']) == total
+    assert len(json.loads(outputs['ids'])) == total
+
+
+def test_the_plan_keeps_the_file_order_across_the_parts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    code, outputs = _plan_many(tmp_path, monkeypatch, 600)
+    assert code == 0
+    joined = [i for n in range(1, 5) for i in json.loads(outputs[f'ids_{n}'])]
+    assert joined == [f'check-{number}' for number in range(600)]
+    assert joined == json.loads(outputs['ids'])
+
+
+def test_the_plan_refuses_more_entries_than_the_parts_hold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, outputs = _plan_many(tmp_path, monkeypatch, 1025)
+    assert code == 1
+    assert outputs == {}
+    assert '1025 entries; the bound is 1024' in capsys.readouterr().out
 
 
 def test_an_empty_file_plans_no_check(tmp_path: Path) -> None:
@@ -411,7 +475,7 @@ def test_the_summary_lists_failed_steps_and_failing_ids() -> None:
     jobs = {
         'static-checks': JobResult.FAILURE,
         'revert-plan': JobResult.SUCCESS,
-        'revert': JobResult.FAILURE,
+        'revert-1': JobResult.FAILURE,
     }
     steps = {
         'static-checks': [
@@ -1169,7 +1233,7 @@ def test_a_plain_dispatch_requires_every_suite_job() -> None:
         'python-wheel',
         'fault-unit',
         *group_verify.SUITE_JOBS,
-        'revert',
+        'revert-1',
     }
 
 
@@ -1182,6 +1246,33 @@ def test_the_gate_fails_a_skipped_required_job() -> None:
     assert failures == [
         group_verify.GateFailure('python', 'this run requires the job, and it was skipped')
     ]
+
+
+def test_the_gate_fails_a_filled_revert_part_skipped_by_a_cancelled_run() -> None:
+    required = group_verify.required_jobs(PLAIN_DISPATCH, ['a'] * 257)
+    assert {'revert-1', 'revert-2'} <= set(required)
+    assert not {'revert-3', 'revert-4'} & set(required)
+    jobs = {job: JobResult.SUCCESS for job in required}
+    jobs['revert-1'] = JobResult.CANCELLED
+    jobs['revert-2'] = JobResult.SKIPPED
+    failures = group_verify.gate_failures(jobs, required, PLAIN_DISPATCH, {}, [])
+    assert group_verify.GateFailure('revert-1', 'the job ended cancelled') in failures
+    assert (
+        group_verify.GateFailure('revert-2', 'this run requires the job, and it was skipped')
+        in failures
+    )
+
+
+def test_the_revert_parts_run_one_after_another() -> None:
+    jobs = _workflow_jobs()
+    assert _needs(jobs['revert-1']) == ['resolve', 'revert-plan']
+    for number in (2, 3, 4):
+        assert _needs(jobs[f'revert-{number}']) == [
+            'resolve',
+            'revert-plan',
+            f'revert-{number - 1}',
+        ]
+        assert '!cancelled()' in _condition(jobs[f'revert-{number}'])
 
 
 def test_the_gate_passes_a_clean_plain_dispatch_with_skipped_fault_jobs() -> None:
@@ -1450,7 +1541,18 @@ class _DefaultEmpty(dict[str, str]):
 
 
 PLAN_OUTPUTS: dict[str, dict[str, str]] = {
-    'revert-plan': {'count': '1', 'ids': '["retry-count-fence"]'},
+    'revert-plan': {
+        'count': '1',
+        'ids': '["retry-count-fence"]',
+        'count_1': '1',
+        'ids_1': '["retry-count-fence"]',
+        'count_2': '0',
+        'ids_2': '[]',
+        'count_3': '0',
+        'ids_3': '[]',
+        'count_4': '0',
+        'ids_4': '[]',
+    },
     'fault-plan': {
         'count': '2',
         'needs_rust_worker': 'true',
@@ -1466,7 +1568,15 @@ def test_a_plain_dispatch_runs_every_suite_job_and_no_fault_job() -> None:
         PLAN_OUTPUTS,
     )
     skipped = {name for name, result in results.items() if result == 'skipped'}
-    assert skipped == {'fault-plan', 'rust-fault-worker', 'release-line-wheels', 'fault'}
+    assert skipped == {
+        'fault-plan',
+        'rust-fault-worker',
+        'release-line-wheels',
+        'fault',
+        'revert-2',
+        'revert-3',
+        'revert-4',
+    }
     assert set(group_verify.required_jobs(PLAIN_DISPATCH, ['retry-count-fence'])) <= {
         name for name, result in results.items() if result == 'success'
     }
@@ -1496,7 +1606,11 @@ def test_a_full_dispatch_with_fault_rows_runs_every_job() -> None:
         {'ref': 'r', 'fault_rows': 'l1', 'fault_profile': 'fast', 'only_faults': False},
         PLAN_OUTPUTS,
     )
-    assert {name for name, result in results.items() if result == 'skipped'} == set()
+    assert {name for name, result in results.items() if result == 'skipped'} == {
+        'revert-2',
+        'revert-3',
+        'revert-4',
+    }
 
 
 def test_a_job_below_a_conditional_job_states_its_own_status_check() -> None:

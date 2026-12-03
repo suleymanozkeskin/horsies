@@ -41,7 +41,7 @@ gh run download <run-id> --name group-verify-summary
 | `typescript-native` | the native tests on Bun and on Node; PostgreSQL 18 |
 | `crossclient` | the harness unit tests, the dual-run snapshot tests, and the parity runs of Python, Rust and TypeScript; PostgreSQL 16 |
 | `docs-website` | the contrast gate, the link-check tests and `bun run build` (includes `metric-reference.mjs --check`) |
-| `revert-plan`, `revert` | the revert checks (below) |
+| `revert-plan`, `revert-1` .. `revert-4` | the revert checks (below) |
 | `fault-unit` | on every run, against the dev wheel: the fault-harness and runner unit tests (`faults/tests_unit/`, `faults/tier1/tests_unit/`, `faults/tier2/tests_unit/` when `faults/tier2` exists, `.github/scripts/test_group_verify.py`), `pytest --collect-only` of `faults/tier1/tests` and `faults/tier2/tests` (imports every row module), and `faults/run --resolve-only` |
 | `fault-plan`, `rust-fault-worker`, `fault` | the fault rows that `fault_rows` selects (below); skipped when `fault_rows` is empty |
 | `summary` | one table of every job, its steps that did not pass, every revert check and every fault row; fails the run on a gate (below) |
@@ -149,7 +149,7 @@ The `summary` job fails when the run has one of these:
 - a job that ended `failure` or `cancelled`;
 - a skipped job that the run requires: `resolve`, `python-wheel` and
   `fault-unit` always; every suite job and `revert-plan` unless
-  `only_faults`, and `revert` when the plan lists a check; `fault-plan` and
+  `only_faults`, and `revert-N` for each part that the plan fills; `fault-plan` and
   `fault` when `fault_rows` is set, with `rust-fault-worker` and
   `typescript-addon` when a selected row needs them;
 - a revert check that is not CAUGHT;
@@ -159,10 +159,13 @@ The `summary` job fails when the run has one of these:
 
 The integration branch holds the file, with the entries of its group only.
 After a group merges, its entries move to `ci/revert-checks-merged.toml`,
-which no job reads. A GitHub Actions matrix runs at most 256 jobs, and the
-plan step refuses a file with more entries. Each `[[check]]` entry is one
-mutation and one command. The `revert` job runs one matrix job for each entry, with at
-most 16 at the same time:
+which no job reads. A GitHub Actions matrix runs at most 256 jobs. The plan
+step splits the entries, in file order, into four parts of at most 256 entries
+(the earlier parts full first), and refuses a file with more than 1024 entries.
+Each `[[check]]` entry is one mutation and one command. Each of the jobs
+`revert-1` .. `revert-4` runs `group-verify-revert.yml` for one part, with one
+matrix job for each entry and at most 16 at the same time. The parts run one
+after another. A part without entries is skipped:
 
 1. The `find` text must occur in `file` exactly once. Zero or two or more
    matches make the entry fail.
