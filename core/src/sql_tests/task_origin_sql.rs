@@ -343,6 +343,48 @@ async fn a_run_reaction_history_row_keeps_a_rerun_input_and_a_run_action_row_doe
     );
 }
 
+/// The CHECK `horsies_task_history_rerun_input_shape` admits a declined
+/// rerun input (`DECLINED_BY_POLICY`, no stored input) on a `RUN_REACTION`
+/// row, and refuses it on a `RUN_ACTION` row.
+#[tokio::test]
+async fn a_run_reaction_history_row_keeps_a_declined_rerun_input_and_a_run_action_row_does_not() {
+    let database = database_with_a_run().await;
+    let session = database.session().await;
+    let client = session.client();
+    insert_task(client, PLAIN_TASK, "PENDING", "PLAIN", None).await;
+    let moved = client
+        .query(EXPIRE_PENDING_SQL, &[])
+        .await
+        .unwrap_or_else(|error| panic!("move the due row: {}", describe(&error)));
+    assert_eq!(moved.len(), 1);
+    let declined = client
+        .execute(
+            "UPDATE horsies_task_history SET task_origin = 'RUN_REACTION', run_id = $2, \
+             rerun_input_disposition = 'DECLINED_BY_POLICY', rerun_input_version = NULL, \
+             rerun_input_digest = NULL, rerun_input_inline = NULL \
+             WHERE task_id = $1",
+            &[&PLAIN_TASK, &RUN],
+        )
+        .await
+        .unwrap_or_else(|error| {
+            panic!(
+                "a DECLINED_BY_POLICY rerun input on a RUN_REACTION row: {}",
+                describe(&error)
+            )
+        });
+    assert_eq!(declined, 1);
+    assert_check_refused(
+        client
+            .execute(
+                "UPDATE horsies_task_history SET task_origin = 'RUN_ACTION' WHERE task_id = $1",
+                &[&PLAIN_TASK],
+            )
+            .await,
+        &["horsies_task_history_rerun_input_shape"],
+        "a DECLINED_BY_POLICY rerun input on a RUN_ACTION row",
+    );
+}
+
 /// The live run link has one foreign key, to `horsies_runs`, with
 /// `ON DELETE NO ACTION`: a delete of a run that a live row links fails. The
 /// history table has no foreign key.
