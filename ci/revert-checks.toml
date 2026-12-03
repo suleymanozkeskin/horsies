@@ -2247,3 +2247,12 @@ replace = 'return await afterLatch(run, result, { kind: "latched" }, (read) => w
 command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/seats/end-path-transfer.test.ts -t "latch"'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "ts-seat-pool-decodes-the-piece-for-the-core"
+file = "clients/typescript/horsies/src/seats/pool.ts"
+find = 'this.#deps.endPath.append(runKey, new Uint8Array(bytes))'
+replace = 'this.#deps.endPath.append(runKey, new TextEncoder().encode(new TextDecoder().decode(bytes)))'
+command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/seats/pool.test.ts -t "the pool hands a piece to the core as bytes"'
+expect = "fail"
+timeout_minutes = 45

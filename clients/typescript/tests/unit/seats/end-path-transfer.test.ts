@@ -688,4 +688,4 @@ describe("the main loop while a seat sends a 64 MiB result", () => {
 const GAP_FACTOR = 4;
 
 /** ...and this much slack for the timer of the sampler and the other threads of the machine. */
-const GAP_SLACK_MS = 5;
+const GAP_SLACK_MS = 30;

@@ -31,6 +31,11 @@
 //!   answers on its waiting seat thread, which holds the run's latch and
 //!   count: the call hands the question to that thread and waits for its
 //!   answer.
+//! - `appendResultBytes` is `appendResultPiece` for the bytes of a piece: it
+//!   takes a `Uint8Array` and copies it into the blocks before it returns,
+//!   so no decode of the piece to a string is needed. A piece may end inside
+//!   a multi-byte character; the core checks the whole text at the settle. A
+//!   piece over [`RESULT_PIECE_BYTES`] is refused and appends nothing.
 //! - `appendResultPiece` copies one piece of the result text (at most one
 //!   slice of bytes) into the run's result blocks, which the core holds, for
 //!   an async run and for a blocking run alike;
@@ -66,7 +71,7 @@ use horsies_core::{
     run_task_attempt, CancelCause, EndPathEntry, EndPathStep, HostWork, HostWorkRefused, RunCancelSignal, RunCancelState, RunHandle,
     TaskAttempt, WorkStopCause, HOST_LOOP_TURN_TICK, MAX_RUN_WORK,
 };
-use napi::bindgen_prelude::{BigInt, Function};
+use napi::bindgen_prelude::{BigInt, Function, Uint8Array};
 use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
 use napi::Status;
 use napi_derive::napi;
@@ -1077,11 +1082,35 @@ pub enum ResultAppend {
     UnknownRun,
 }
 
+/// What the append of one piece of result bytes found.
+#[napi(string_enum = "camelCase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResultBytesAppend {
+    /// The piece is in the run's result blocks.
+    Appended,
+    /// The result text passed the bound of a frame body: as
+    /// [`ResultAppend::OverBound`].
+    OverBound,
+    /// No run waits under the key: it was settled before.
+    UnknownRun,
+    /// The piece is over [`RESULT_PIECE_BYTES`]. Nothing was appended.
+    PieceTooLarge,
+}
+
+/// The most bytes of one piece: one slice of the end path (1 MiB).
+const RESULT_PIECE_BYTES: usize = 1 << 20;
+
 /// Append `text` to `output`: into its blocks, or nothing once the bound was
 /// passed. Effects: `output`.
 fn append_to(output: &mut ResultOutput, text: &str) -> ResultAppend {
+    append_bytes_to(output, text.as_bytes())
+}
+
+/// Append `bytes` to `output`: into its blocks, or nothing once the bound
+/// was passed. Effects: `output`.
+fn append_bytes_to(output: &mut ResultOutput, bytes: &[u8]) -> ResultAppend {
     let over = match output {
-        ResultOutput::Writing(blocks) => blocks.append(text.as_bytes()).err(),
+        ResultOutput::Writing(blocks) => blocks.append(bytes).err(),
         ResultOutput::OverBound(over) => Some(*over),
     };
     match over {
@@ -1117,6 +1146,45 @@ fn append_piece(run_key: u64, text: &str) -> ResultAppend {
         }
         EndPathRun::Unknown => ResultAppend::UnknownRun,
     }
+}
+
+/// Append `bytes`, a piece of at most [`RESULT_PIECE_BYTES`], to the result
+/// blocks of the run `run_key`. Effects: the run's result blocks.
+fn append_piece_bytes(run_key: u64, bytes: &[u8]) -> ResultBytesAppend {
+    if bytes.len() > RESULT_PIECE_BYTES {
+        return ResultBytesAppend::PieceTooLarge;
+    }
+    match end_path_run(run_key) {
+        EndPathRun::Async(_handle) | EndPathRun::Blocking(_) => {
+            let mut outputs = lock(&OUTPUTS);
+            let output = outputs
+                .entry(run_key)
+                .or_insert_with(|| ResultOutput::Writing(ResultBlocks::new()));
+            match append_bytes_to(output, bytes) {
+                ResultAppend::Appended => ResultBytesAppend::Appended,
+                ResultAppend::OverBound => ResultBytesAppend::OverBound,
+                ResultAppend::UnknownRun => ResultBytesAppend::UnknownRun,
+            }
+        }
+        EndPathRun::Unknown => ResultBytesAppend::UnknownRun,
+    }
+}
+
+/// One piece of the result of the run `runKey` as bytes, of at most one
+/// slice: the call copies it into the run's result blocks before it
+/// returns, on the calling thread. Effects: the run's result blocks.
+#[napi(ts_return_type = "NativeEnvelope<ResultBytesAppend>")]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "napi-rs passes the arguments of a JavaScript call by value"
+)]
+pub fn append_result_bytes(run_key: BigInt, piece: Uint8Array) -> Envelope<ResultBytesAppend> {
+    sync_call("append_result_bytes", || {
+        match u64_of_bigint("runKey", &run_key) {
+            Ok(run_key) => Envelope::Value(append_piece_bytes(run_key, &piece)),
+            Err(refusal) => Envelope::Thrown(refusal.into()),
+        }
+    })
 }
 
 /// One piece of the result text of the run `runKey`, of at most one
@@ -1526,6 +1594,46 @@ mod tests {
         drop(questions);
         assert_eq!(blocking_latch(&waiting), BodyReturnedRecord::UnknownRun);
         assert_eq!(blocking_work(&waiting, 1), EndPathStepRecord::UnknownRun);
+    }
+
+    /// A piece of bytes may end inside a multi-byte character: the pieces
+    /// join into the text, and a piece over the piece bound is refused.
+    #[test]
+    fn bytes_that_split_a_character_join_and_a_big_piece_is_refused() {
+        let (done, _settled) = std::sync::mpsc::sync_channel(1);
+        let run_key = next_key();
+        let _no_earlier_entry = lock(&RUNS).insert(
+            run_key,
+            RunEntry {
+                cancel: Arc::new(CancelSeen::new()),
+                form: RunForm::Blocking { done },
+            },
+        );
+        let text = "a\u{e9}\u{20ac}\u{1F600}z";
+        let bytes = text.as_bytes();
+        // The cuts at 2, 4 and 8 split the 2-, 3- and 4-byte characters.
+        let cuts = [2, 4, 8, bytes.len()];
+        let mut from = 0;
+        for cut in cuts {
+            assert_eq!(
+                append_piece_bytes(run_key, &bytes[from..cut]),
+                ResultBytesAppend::Appended
+            );
+            from = cut;
+        }
+        assert_eq!(
+            append_piece_bytes(run_key, &vec![b'x'; RESULT_PIECE_BYTES + 1]),
+            ResultBytesAppend::PieceTooLarge
+        );
+        match written_result(run_key) {
+            RawTaskResult::Ok(blocks) => assert_eq!(blocks.into_vec(), bytes),
+            other => panic!("expected the blocks of the pieces, got {other:?}"),
+        }
+        assert_eq!(
+            append_piece_bytes(u64::MAX, b"x"),
+            ResultBytesAppend::UnknownRun
+        );
+        let _ended = lock(&RUNS).remove(&run_key);
     }
 
     /// A piece of a blocking run goes into its result blocks as a piece of an

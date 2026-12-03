@@ -20,7 +20,10 @@ and there is no migration contract between pre-1.0 versions.
   of the post, so no buffer is copied and no string of the result is cloned. At
   most 2 pieces are in transit for each seat: the seat waits for an
   acknowledgement before it sends the next. The main thread appends one piece
-  to the core for each turn of its loop. The seat posts its work at most twice
+  to the core for each turn of its loop, as a `Uint8Array` that the new addon
+  call `appendResultBytes` copies into the result blocks before it returns: the
+  main thread decodes nothing, and the core checks the UTF-8 of the whole text
+  at the settle (a piece may end inside a multi-byte character). The seat posts its work at most twice
   per second, which keeps the end path of a long unit alive in the parent, and
   it ends the walk when a stop (an operator cancel or a lost claim) reaches it.
   The deadline does not stop an end path after the latch. The result message
@@ -28,7 +31,8 @@ and there is no migration contract between pre-1.0 versions.
   A blocking run of the TypeScript bridge (a `SHARED_THREAD` run) now answers
   `bodyReturned`, `endPathWork` and `appendResultPiece` on its seat thread of
   the core; the answer `notAnAsyncRun` is removed from these three calls. New
-  public names: in the seat protocol, the messages `latch`, `piece`, `work`,
+  public names: in the addon, `appendResultBytes` and `ResultBytesAppend`; in
+  the seat protocol, the messages `latch`, `piece`, `work`,
   `latchAnswer`, `pieceAck` and `workAck`, and the constants
   `END_PIECES_IN_FLIGHT`, `END_PROGRESS_INTERVAL_MS` and
   `END_WORK_POSTS_PER_INTERVAL`.

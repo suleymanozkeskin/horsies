@@ -31,6 +31,7 @@ import { appInternals } from "../app/internals.ts";
 import { addonSettlement, settlingCallback, type CallbackSettlement } from "../native/call/callback.ts";
 import { reportDefect } from "../native/call/defect.ts";
 import {
+  appendResultBytes,
   appendResultPiece,
   bodyReturned,
   childArguments,
@@ -340,7 +341,7 @@ function seatRouterOf(context: AppContext, serve: ChildServe, deps: ChildModeDep
     endPath: {
       latch: (runKey) => serve.native.bodyReturned(runKey),
       // The copy of one piece into the core is work of the library: the loop watch does not charge it.
-      append: (runKey, text) => serve.marks.endPath(() => serve.native.appendResultPiece(runKey, text)),
+      append: (runKey, piece) => serve.marks.endPath(() => serve.native.appendResultBytes(runKey, piece)),
       work: (runKey, units) => serve.native.endPathWork(runKey, units),
       turn: loopTurn,
     },
@@ -415,6 +416,7 @@ export function processChildNative(): ChildNative {
     settleBodyValue,
     settleBodyError,
     settleBodyBlocks,
+    appendResultBytes,
     appendResultPiece,
     bodyReturned,
     endPathWork,

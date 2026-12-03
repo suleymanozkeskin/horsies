@@ -140,7 +140,7 @@ Each seat isolate runs the app's entry file from its first line, as each child d
   1. The seat asks the main thread for the core's latch and waits for the answer. When the deadline or a stop came first, the seat drops the value and encodes nothing.
   2. The seat walks the value in slices and sends the text as `ArrayBuffer` pieces of at most 1 MiB, in the transfer list of the post. The buffers move: nothing is copied, and no string of the result crosses.
   3. At most 2 pieces of one run are in transit. The seat waits for an acknowledgement before it sends the next piece.
-  4. The main thread appends one piece to the core for each turn of its loop. That copy does not count toward the block limit of the main thread. A result over the bound of a frame body ends the run with `WORKER_SERIALIZATION_ERROR`, written by the core.
+  4. The main thread appends one piece to the core for each turn of its loop. It passes the piece as bytes and decodes nothing; a piece may end inside a multi-byte character, and the core checks the UTF-8 of the whole text when the run ends. That copy does not count toward the block limit of the main thread. A result over the bound of a frame body ends the run with `WORKER_SERIALIZATION_ERROR`, written by the core.
   5. The seat sends its result message after the last acknowledgement.
 - The seat posts the work of its end path at most twice per second. A long unit of the result kind then keeps the run alive in the worker.
 - The deadline stops at the latch. After the latch, an operator cancel or a lost claim stops the walk at its next slice, and the pieces that were sent are dropped.

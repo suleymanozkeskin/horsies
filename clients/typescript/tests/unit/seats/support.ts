@@ -7,7 +7,7 @@ import { createHorsies, type Horsies } from "../../../horsies/src/app.ts";
 import type { AppContext } from "../../../horsies/src/app/context.ts";
 import { appInternals } from "../../../horsies/src/app/internals.ts";
 import { defineTask } from "../../../horsies/src/contract/public.ts";
-import type { BodyFactsRecord, BodyReturnedRecord, CancelCauseName, EndPathStepRecord, ResultAppend } from "../../../horsies/src/native/child/addon.ts";
+import type { BodyFactsRecord, BodyReturnedRecord, CancelCauseName, EndPathStepRecord, ResultBytesAppend } from "../../../horsies/src/native/child/addon.ts";
 import { newCancelCells } from "../../../horsies/src/seats/cancel-cells.ts";
 import { type IsolatePort, SeatChannel } from "../../../horsies/src/seats/channel.ts";
 import type { BodyEnd } from "../../../horsies/src/child/body-observer.ts";
@@ -246,10 +246,12 @@ export class FakeSeatEvents {
  */
 export class FakeEndPathCalls implements SeatEndPathCalls {
   latchAnswer: BodyReturnedRecord = { kind: "latched" };
-  appendAnswer: ResultAppend = "appended";
+  appendAnswer: ResultBytesAppend = "appended";
   workAnswer: EndPathStepRecord = { kind: "continue" };
   readonly latches: bigint[] = [];
   readonly appended: [bigint, string][] = [];
+  /** The bytes of each appended piece, copied. */
+  readonly chunks: [bigint, Uint8Array][] = [];
   readonly works: [bigint, number][] = [];
   /** Runs at each append, with the text of the piece. */
   onAppend: (text: string) => void = () => undefined;
@@ -264,8 +266,12 @@ export class FakeEndPathCalls implements SeatEndPathCalls {
     return this.latchAnswer;
   };
 
-  readonly append = (runKey: bigint, text: string): ResultAppend => {
+  readonly append = (runKey: bigint, piece: Uint8Array): ResultBytesAppend => {
+    // `Buffer` reads the bytes: this fake must not call the TextDecoder, which a test watches.
+    const text = Buffer.from(piece).toString("utf8");
+
     this.appended.push([runKey, text]);
+    this.chunks.push([runKey, Uint8Array.from(piece)]);
     this.onAppend(text);
 
     return this.appendAnswer;
@@ -303,6 +309,6 @@ export class FakeEndPathCalls implements SeatEndPathCalls {
 
   /** The text of the pieces of `runKey`, joined. */
   textOf(runKey: bigint): string {
-    return this.appended.filter(([key]) => key === runKey).map(([, text]) => text).join("");
+    return Buffer.concat(this.chunks.filter(([key]) => key === runKey).map(([, bytes]) => bytes)).toString("utf8");
   }
 }

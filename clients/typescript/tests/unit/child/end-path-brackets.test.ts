@@ -415,7 +415,7 @@ describe("the end path on the span stack of the core", () => {
     const started = startSeatPool(testPoolSize(1), {
       endPath: {
         latch: () => native.bodyReturned(),
-        append: (runKey, text) => serve.marks.endPath(() => native.appendResultPiece(runKey, text)),
+        append: (runKey, piece) => serve.marks.endPath(() => native.appendResultBytes(runKey, piece)),
         work: (runKey, units) => native.endPathWork(runKey, units),
         turn: async () => undefined,
       },

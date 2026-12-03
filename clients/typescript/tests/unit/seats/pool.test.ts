@@ -673,6 +673,38 @@ describe("the end path of a run through the seat pool", () => {
     ]);
   });
 
+  test("the pool hands a piece to the core as bytes, never decoded: pieces that split a 2-, 3- and 4-byte character join intact", async () => {
+    const { pool, fakes } = await bootedPool(1);
+    const bytes = new TextEncoder().encode("a\u00e9\u20ac\u{1F600}z");
+    const decode = TextDecoder.prototype.decode;
+    let decodes = 0;
+
+    TextDecoder.prototype.decode = function counted(this: TextDecoder, ...input: Parameters<TextDecoder["decode"]>): string {
+      decodes += 1;
+
+      return decode.apply(this, input);
+    };
+
+    try {
+      pool.run(runPost(5n));
+
+      // The cuts at 2, 4 and 8 bytes split the 2-, 3- and 4-byte characters.
+      let from = 0;
+
+      for (const cut of [2, 4, 8, bytes.length]) {
+        fakes.send(0, { kind: "piece", protocol: SEAT_PROTOCOL_VERSION, runKey: 5n, bytes: bytes.slice(from, cut).buffer });
+        from = cut;
+        await settled();
+      }
+    } finally {
+      TextDecoder.prototype.decode = decode;
+    }
+
+    assert.equal(decodes, 0);
+    assert.equal(fakes.endPath.chunks.length, 4);
+    assert.equal(fakes.endPath.textOf(5n), "a\u00e9\u20ac\u{1F600}z");
+  });
+
   test("the work goes to the core's count, and the run's stop comes back as workAck", async () => {
     const { pool, fakes } = await bootedPool(1);
 

@@ -22,7 +22,7 @@
 //     `latched`.
 //   - `piece`: an `ArrayBuffer` of result text that moved from the isolate. The pool holds at most `END_PIECES_IN_FLIGHT`
 //     per run, and appends one piece to the core for each turn of its loop (`endPath.turn`, then `endPath.append` in
-//     the loop watch's end-path bracket), then answers `pieceAck`. Each piece is decoded as UTF-8 with no BOM strip.
+//     the loop watch's end-path bracket), then answers `pieceAck`. The bytes go to the core as a `Uint8Array`: the main thread decodes nothing, and the core checks the UTF-8 of the whole text at the settle.
 //   - `work`: the pool adds the work to the run's count and answers `workAck` with the run's stop.
 //   - `result` with `blocks`: the isolate sent it after the last `pieceAck`; the pool settles the run with the core's
 //     blocks. A `result` with a piece still in transit is a defect.
@@ -44,7 +44,7 @@
 // - The pool never calls `worker.terminate()`: the normal stop is the cancel signal, then the end of the child.
 
 import type { BodyEnd } from "../child/body-observer.ts";
-import type { BodyReturnedRecord, CancelCauseName, ChildPost, EndPathStepRecord, ResultAppend } from "../native/child/addon.ts";
+import type { BodyReturnedRecord, CancelCauseName, ChildPost, EndPathStepRecord, ResultBytesAppend } from "../native/child/addon.ts";
 import type { NotMadeSpan } from "../native/logging/addon.ts";
 import type { SeatBounds } from "../native/seats/addon.ts";
 import { CHILD_HOOK_FAILED_EXIT_CODE } from "../_catalog/exit_codes.ts";
@@ -112,7 +112,7 @@ export interface SeatEndPathCalls {
   /** The core's latch of the run (`bodyReturned`). */
   readonly latch: (runKey: bigint) => BodyReturnedRecord;
   /** Copy one piece of the run's result text into the core's blocks, inside the loop watch's end-path bracket. */
-  readonly append: (runKey: bigint, text: string) => ResultAppend;
+  readonly append: (runKey: bigint, piece: Uint8Array) => ResultBytesAppend;
   /** Add `units` of work to the run's count and read its stop (`endPathWork`). */
   readonly work: (runKey: bigint, units: number) => EndPathStepRecord;
   /** One macrotask of the main loop: the pool appends one piece for each. */
@@ -245,9 +245,8 @@ export class SeatPool {
   readonly #cells: Int32Array;
   readonly #seats: SeatState[];
   readonly #waiting: WaitingRun[] = [];
-  /** The pieces in transit, by run key. A piece is UTF-8 text: the decoder keeps a leading BOM and refuses a bad byte. */
+  /** The pieces in transit, by run key. A piece holds UTF-8 bytes; it may end inside a multi-byte character. */
   readonly #pieces = new Map<bigint, RunPieces>();
-  readonly #decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   readonly #boot: PromiseWithResolvers<void>;
   #booting: number;
   #stage: PoolStage = "serving";
@@ -627,7 +626,7 @@ export class SeatPool {
       return;
     }
 
-    const answer = this.#deps.endPath.append(runKey, this.#decoder.decode(bytes));
+    const answer = this.#deps.endPath.append(runKey, new Uint8Array(bytes));
 
     switch (answer) {
       case "appended":
@@ -635,6 +634,8 @@ export class SeatPool {
         isolate.post({ kind: "pieceAck", protocol: SEAT_PROTOCOL_VERSION, runKey, answer });
 
         break;
+      case "pieceTooLarge":
+        throw poolDefect(`the seat isolate ${String(seat)} sent a piece of the run ${String(runKey)} over the piece bound`);
       case "unknownRun":
         throw poolDefect(`the core does not know the run ${String(runKey)}, whose piece the seat isolate ${String(seat)} sent`);
       default:

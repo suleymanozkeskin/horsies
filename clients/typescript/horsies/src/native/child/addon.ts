@@ -115,6 +115,9 @@ export type BodyReturnedRecord =
  */
 export type ResultAppend = "appended" | "overBound" | "unknownRun";
 
+/** What the append of one piece of result bytes found: `pieceTooLarge` appended nothing. */
+export type ResultBytesAppend = "appended" | "overBound" | "unknownRun" | "pieceTooLarge";
+
 /** What one slice of end-path work found: the run goes on, or a stop with `cause` ended it. */
 export type EndPathStepRecord =
   | { readonly kind: "continue" }
@@ -229,6 +232,7 @@ export interface ChildAddon {
   settleBodyError(runKey: bigint, error: NativeTaskError): NativeEnvelope<BodySettle>;
   settleBodyBlocks(runKey: bigint): NativeEnvelope<BodySettle>;
   appendResultPiece(runKey: bigint, text: string): NativeEnvelope<ResultAppend>;
+  appendResultBytes(runKey: bigint, piece: Uint8Array): NativeEnvelope<ResultBytesAppend>;
   runCancelStateOf(runKey: bigint): NativeEnvelope<RunCancelStateRecord>;
   bodyReturned(runKey: bigint): NativeEnvelope<BodyReturnedRecord>;
   endPathWork(runKey: bigint, work: number): NativeEnvelope<EndPathStepRecord>;
