@@ -2462,3 +2462,67 @@ def test_too_many_later_migrations_fail_the_check(
     failures = group_verify.match_failures(root, [check])
     assert len(failures) == 1
     assert 'MAX_MIGRATION_FILES' in failures[0]
+
+
+HELPER_SQL = (
+    'CREATE FUNCTION h(a int) RETURNS int AS $h$ SELECT a + 1; $h$ LANGUAGE sql;\n'
+    'UPDATE t SET n = h(n);\n'
+    'DROP FUNCTION h(int);\n'
+)
+LATER_HELPER_SQL = (
+    'CREATE FUNCTION h(a int) RETURNS int AS $h$ SELECT a + 9; $h$ LANGUAGE sql;\n'
+    'DROP FUNCTION h(int);\n'
+)
+
+
+def test_a_function_dropped_in_its_own_migration_is_accepted(tmp_path: Path) -> None:
+    root = migration_repository(
+        tmp_path, {'1_a.sql': HELPER_SQL, '2_b.sql': LATER_HELPER_SQL}
+    )
+    check = migration_check('core/migrations/1_a.sql', 'SELECT a + 1')
+    assert group_verify.match_failures(root, [check]) == []
+
+
+def test_a_drop_in_a_target_list_is_read_by_name(tmp_path: Path) -> None:
+    helper = (
+        'CREATE FUNCTION h(a int) RETURNS int AS $h$ SELECT a + 1; $h$ LANGUAGE sql;\n'
+        'DROP FUNCTION IF EXISTS other(numeric(10, 2), text), horsies.H(int) CASCADE;\n'
+    )
+    root = migration_repository(
+        tmp_path, {'1_a.sql': helper, '2_b.sql': LATER_HELPER_SQL}
+    )
+    check = migration_check('core/migrations/1_a.sql', 'SELECT a + 1')
+    assert group_verify.match_failures(root, [check]) == []
+
+
+def test_a_drop_inside_a_function_body_does_not_count(tmp_path: Path) -> None:
+    dropper = (
+        'CREATE FUNCTION h(a int) RETURNS int AS $h$ SELECT a + 1; $h$ LANGUAGE sql;\n'
+        'CREATE FUNCTION g() RETURNS void AS $g$ BEGIN DROP FUNCTION h(int); END; '
+        '$g$ LANGUAGE plpgsql;\n'
+    )
+    root = migration_repository(
+        tmp_path, {'1_a.sql': dropper, '2_b.sql': LATER_HELPER_SQL}
+    )
+    check = migration_check('core/migrations/1_a.sql', 'SELECT a + 1')
+    failures = group_verify.match_failures(root, [check])
+    assert len(failures) == 1
+    assert '`h`' in failures[0]
+    assert '2_b.sql' in failures[0]
+
+
+def test_a_drop_in_a_later_migration_keeps_the_older_definition_stale(
+    tmp_path: Path,
+) -> None:
+    root = migration_repository(
+        tmp_path,
+        {
+            '1_a.sql': OLD_FUNCTION_SQL,
+            '2_b.sql': 'DROP FUNCTION f(int);\n' + NEWER_FUNCTION_SQL,
+        },
+    )
+    check = migration_check('core/migrations/1_a.sql', 'SELECT a + 1')
+    failures = group_verify.match_failures(root, [check])
+    assert len(failures) == 1
+    assert '`f`' in failures[0]
+    assert '2_b.sql' in failures[0]

@@ -2836,6 +2836,10 @@ RENAME_FUNCTION = re.compile(
     re.IGNORECASE,
 )
 DOLLAR_QUOTE = re.compile(r'\$(?:[A-Za-z_]\w*)?\$')
+# One `DROP FUNCTION` statement; group 1 is its target list, for example
+# `a(int), s.b(text) CASCADE`.
+DROP_FUNCTION = re.compile(r'\bDROP\s+FUNCTION\s+(?:IF\s+EXISTS\s+)?([^;]*);', re.IGNORECASE)
+DROPPED_NAME = re.compile(rf'\s*{_NAME}')
 
 
 @dataclass(frozen=True)
@@ -2859,7 +2863,8 @@ class RenamedFunction:
 
 @dataclass(frozen=True)
 class NotStale:
-    """The `find` text is outside any function body, or in the newest definition."""
+    """The `find` text is outside any function body, in the newest definition,
+    or in a function that its own migration drops after its body."""
 
 
 @dataclass(frozen=True)
@@ -2947,6 +2952,46 @@ def function_holding(bodies: Sequence[FunctionBody], start: int, end: int) -> st
     return None
 
 
+def dropped_names(targets: str) -> frozenset[str]:
+    """The lowercase function names of the target list of one `DROP FUNCTION`
+    statement. The argument lists are left out, so a comma inside them does not
+    split a target. Pure."""
+    outside: list[str] = []
+    depth = 0
+    for character in targets:
+        match character:
+            case '(':
+                depth += 1
+            case ')':
+                depth -= 1
+            case _ if depth == 0:
+                outside.append(character)
+            case _:
+                pass
+    names: set[str] = set()
+    for part in ''.join(outside).split(','):
+        found = DROPPED_NAME.match(part)
+        if found is not None:
+            names.add(found.group(1).lower())
+    return frozenset(names)
+
+
+def drops_after(
+    text: str, bodies: Sequence[FunctionBody], name: str, position: int
+) -> bool:
+    """Whether `text` drops function `name` in a statement after `position`
+    that is outside every function body: the function then lives only while
+    its migration runs, and a later migration that creates the same name
+    creates another function. Names are compared without argument types.
+    Pure."""
+    for statement in DROP_FUNCTION.finditer(text, position):
+        if function_holding(bodies, statement.start(), statement.end()) is not None:
+            continue
+        if name in dropped_names(statement.group(1)):
+            return True
+    return False
+
+
 def names_after_migration(
     names: frozenset[str], text: str
 ) -> Result[tuple[frozenset[str], str | None], OverBound]:
@@ -2979,7 +3024,9 @@ def stale_function_of(
 ) -> StaleVerdict:
     """Judges a `find` span of `original` (the text of `file`). Stale when the
     span lies inside a function body that a later migration of the same folder
-    creates again, directly or after renames. A file outside core/migrations is
+    creates again, directly or after renames. A function that `original` drops
+    after its body (a helper of the migration) is NotStale: the later function
+    of the same name is another function. A file outside core/migrations is
     NotStale. Reads the later migrations; writes nothing."""
     number = migration_number(file.name)
     if file.parent != MIGRATION_DIRECTORY or number is None:
@@ -2991,6 +3038,8 @@ def stale_function_of(
             pass
     holder = function_holding(bodies, start, end)
     if holder is None:
+        return NotStale()
+    if drops_after(original, bodies, holder, end):
         return NotStale()
     later = sorted(
         (found, path.name)

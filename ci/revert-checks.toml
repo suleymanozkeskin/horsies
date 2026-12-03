@@ -1213,3 +1213,18 @@ command = 'cargo test -p horsies-core --lib -- broker::lifecycle_tests::autocomm
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_owednotice_" }
+# ---- Revert-check gate: a helper function that its own migration drops is not stale ----
+# The mutation removes the rule, so a check on a migration helper is called stale when a later migration creates a
+# helper of the same name.
+[[check]]
+id = "gate-helper-dropped-in-its-own-migration-is-not-stale"
+file = ".github/scripts/group_verify.py"
+find = '''
+    if drops_after(original, bodies, holder, end):
+        return NotStale()
+'''
+replace = '''
+'''
+command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_function_dropped_in_its_own_migration_is_accepted .github/scripts/test_group_verify.py::test_a_drop_in_a_target_list_is_read_by_name'
+expect = "fail"
+timeout_minutes = 10
