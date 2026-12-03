@@ -275,13 +275,13 @@ const CANCEL_TEST_DEADLINE_MS: u64 = 30_000;
 async fn route_cancel_after_the_latch(
     live: &LiveDispatches,
     task: &ClaimedTask,
-    clock_moved: &tokio::sync::Notify,
+    clock_moved: &super::end_path_clock_seen::ClockSeen,
 ) {
     until("the run of the task is held", STATE_WAIT, &[], || {
         live.held_task_ids().contains(&task.task_id)
     })
     .await;
-    if tokio::time::timeout(STATE_WAIT, clock_moved.notified())
+    if tokio::time::timeout(STATE_WAIT, clock_moved.moved())
         .await
         .is_err()
     {
