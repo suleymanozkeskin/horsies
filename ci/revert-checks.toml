@@ -3713,9 +3713,9 @@ timeout_minutes = 45
 
 [[check]]
 id = "core-over-bound-message-differs-from-the-vector"
-file = "core/src/worker/executor/child_host/run.rs"
-find = '''        format!("the result is above the {} byte bound", over.bytes_above),'''
-replace = '''        format!("result is above the {} byte bound", over.bytes_above),'''
+file = "core/src/core/task/result_blocks.rs"
+find = '''    format!("the result is above the {MAX_RESULT_VALUE_BYTES} byte bound")'''
+replace = '''    format!("result is above the {MAX_RESULT_VALUE_BYTES} byte bound")'''
 command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::stored_form_vector_tests::every_writer_of_the_over_bound_error_writes_the_vector_text --exact'
 expect = "fail"
 timeout_minutes = 45
