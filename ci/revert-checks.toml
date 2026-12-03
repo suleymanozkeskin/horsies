@@ -2513,3 +2513,41 @@ replace = '  for (const piece of [slice.text]) {'
 command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/child/end-path-slices.test.ts -t "a 300 MiB string goes to the core in pieces"'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "result-blocks-over-bound-reports-the-default-bound"
+file = "core/src/core/task/result_blocks.rs"
+find = '            bytes_above: u64::try_from(self.bound).unwrap_or(u64::MAX),'
+replace = '            bytes_above: MAX_BODY_BYTES,'
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::result_blocks_tests::an_append_above_the_bound_is_refused_and_appends_nothing --exact'
+expect = "fail"
+timeout_minutes = 45
+
+# ---- TypeScript shared thread: the seat sends its result by transfer, after the core's latch ----
+
+[[check]]
+id = "ts-seat-sends-the-result-as-one-piece"
+file = "clients/typescript/horsies/src/codec/end-path-bounds.ts"
+find = 'export const END_SLICE_BYTES = 1_048_576;'
+replace = 'export const END_SLICE_BYTES = 1_073_741_824;'
+command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/seats/end-path-transfer.test.ts -t "each append to the core is its own macrotask"'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-seat-encodes-before-the-latch-answer"
+file = "clients/typescript/horsies/src/child/body.ts"
+find = 'return await afterLatch(run, result, await port.latch(), (read) => walkTransferred('
+replace = 'return await afterLatch(run, result, { kind: "latched" }, (read) => walkTransferred('
+command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/seats/end-path-transfer.test.ts -t "latch"'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-seat-pool-decodes-the-piece-for-the-core"
+file = "clients/typescript/horsies/src/seats/pool.ts"
+find = 'this.#deps.endPath.append(runKey, new Uint8Array(bytes))'
+replace = 'this.#deps.endPath.append(runKey, new TextEncoder().encode(new TextDecoder().decode(bytes)))'
+command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/seats/pool.test.ts -t "the pool hands a piece to the core as bytes"'
+expect = "fail"
+timeout_minutes = 45

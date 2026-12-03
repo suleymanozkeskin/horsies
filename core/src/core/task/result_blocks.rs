@@ -17,19 +17,20 @@ use crate::worker::executor::protocol::MAX_BODY_BYTES;
 /// append starts a new block. A full block is never written again.
 pub(crate) const RESULT_BLOCK_BYTES: usize = 1 << 20;
 
-/// The output would pass the bound of a frame body. `bytes_above` is the
-/// bound: a lower bound of the size of the output, not its size.
+/// The output would pass the bound of its blocks. `bytes_above` is the bound
+/// that was hit (the bound of a frame body for the default builder): a lower
+/// bound of the size of the output, not its size.
 ///
 /// The child host turns it into the `WORKER_SERIALIZATION_ERROR` of the run;
 /// a client only passes it on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("the output is above the {bytes_above} byte bound of a frame body")]
+#[error("the output is above the {bytes_above} byte bound")]
 pub struct ResultOverBound {
     pub(crate) bytes_above: u64,
 }
 
 impl ResultOverBound {
-    /// The output is above the bound of a frame body.
+    /// The output is above the bound of a frame body: the default bound.
     pub(crate) const OF_FRAME_BODY: Self = Self {
         bytes_above: MAX_BODY_BYTES,
     };
@@ -49,7 +50,9 @@ impl ResultBlocks {
         Self::with_bound(usize::try_from(MAX_BODY_BYTES).unwrap_or(usize::MAX))
     }
 
-    /// No byte yet; at most `bound` bytes.
+    /// No byte yet; at most `bound` bytes. The over-bound outcome reports
+    /// `bound`. For tests.
+    #[doc(hidden)]
     pub fn with_bound(bound: usize) -> Self {
         Self {
             blocks: Vec::new(),
@@ -79,10 +82,17 @@ impl ResultBlocks {
         self.len == 0
     }
 
+    /// The outcome of a refused append: this builder's own bound.
+    fn over_bound(&self) -> ResultOverBound {
+        ResultOverBound {
+            bytes_above: u64::try_from(self.bound).unwrap_or(u64::MAX),
+        }
+    }
+
     /// `Err` when the bytes are above the bound. Reads no byte.
     pub(crate) fn refuse_above_bound(&self) -> Result<(), ResultOverBound> {
         match self.len > self.bound {
-            true => Err(ResultOverBound::OF_FRAME_BODY),
+            true => Err(self.over_bound()),
             false => Ok(()),
         }
     }
@@ -94,7 +104,7 @@ impl ResultBlocks {
         let total = self.len.checked_add(bytes.len());
         match total {
             Some(total) if total <= self.bound => {}
-            Some(_) | None => return Err(ResultOverBound::OF_FRAME_BODY),
+            Some(_) | None => return Err(self.over_bound()),
         }
         while !bytes.is_empty() {
             let room = match self.blocks.last() {

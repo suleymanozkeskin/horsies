@@ -3,7 +3,7 @@
 
 use super::result_blocks::OkEnvelopeBlocks;
 use crate::core::task::result_blocks::{ResultBlocks, ResultOverBound, RESULT_BLOCK_BYTES};
-use crate::worker::executor::protocol::{ResultEnvelopeText, MAX_BODY_BYTES};
+use crate::worker::executor::protocol::ResultEnvelopeText;
 use std::sync::Arc;
 
 const PREFIX: &str = r#"{"__h_task_result__":true,"ok":"#;
@@ -33,7 +33,8 @@ fn an_append_fills_a_block_and_starts_the_next_without_moving_a_full_block() {
     assert!(output.block(3).is_none());
 }
 
-/// An append that would pass the bound appends nothing and says the bound.
+/// An append that would pass the bound appends nothing and reports the bound
+/// of its own builder, not the bound of a frame body.
 #[test]
 fn an_append_above_the_bound_is_refused_and_appends_nothing() {
     let mut output = ResultBlocks::with_bound(10);
@@ -41,12 +42,7 @@ fn an_append_above_the_bound_is_refused_and_appends_nothing() {
 
     let refused = output.append(b"x").unwrap_err();
 
-    assert_eq!(
-        refused,
-        ResultOverBound {
-            bytes_above: MAX_BODY_BYTES
-        }
-    );
+    assert_eq!(refused, ResultOverBound { bytes_above: 10 });
     assert_eq!(output.len(), 10);
 }
 

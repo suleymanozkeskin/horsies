@@ -108,6 +108,8 @@ class FixtureIsolate {
   readonly errors: unknown[] = [];
   readonly #worker: Worker;
   readonly #messages: SeatToMain[] = [];
+  /** The text of the pieces that each run sent: this thread plays a core that keeps them all. */
+  readonly #texts = new Map<bigint, string>();
 
   constructor() {
     this.#worker = new Worker(new URL("fixtures/seat-entry.ts", import.meta.url), {
@@ -123,6 +125,11 @@ class FixtureIsolate {
 
   post(message: MainToSeat): void {
     this.#worker.postMessage(message);
+  }
+
+  /** The value text of the run `runKey` that its pieces wrote. */
+  textOf(runKey: bigint): string {
+    return this.#texts.get(runKey) ?? "";
   }
 
   /** The next message of `kind`, at most `MESSAGE_BOUND_MS` from now. */
@@ -171,7 +178,23 @@ class FixtureIsolate {
       return;
     }
 
-    this.#messages.push(message);
+    switch (message.kind) {
+      case "latch":
+        this.post({ kind: "latchAnswer", protocol: SEAT_PROTOCOL_VERSION, runKey: message.runKey, answer: { kind: "latched" } });
+
+        return;
+      case "piece":
+        this.#texts.set(message.runKey, `${this.textOf(message.runKey)}${new TextDecoder().decode(message.bytes)}`);
+        this.post({ kind: "pieceAck", protocol: SEAT_PROTOCOL_VERSION, runKey: message.runKey, answer: "appended" });
+
+        return;
+      case "work":
+        this.post({ kind: "workAck", protocol: SEAT_PROTOCOL_VERSION, runKey: message.runKey, progress: { kind: "continue" } });
+
+        return;
+      default:
+        this.#messages.push(message);
+    }
   }
 }
 
@@ -191,7 +214,8 @@ describe("a seat isolate in a worker thread", () => {
   });
 
   test("an isolate loads no .node file", async () => {
-    assert.deepEqual((await isolate.result(1n, "probe")).outcome, { kind: "value", json: "0" });
+    assert.deepEqual((await isolate.result(1n, "probe")).outcome, { kind: "blocks" });
+    assert.equal(isolate.textOf(1n), "0");
   });
 
   test("a sync body that holds its isolate reads the cancel cell that the main thread writes", async () => {
@@ -201,27 +225,30 @@ describe("a seat isolate in a worker thread", () => {
     await new Promise((resolve) => setTimeout(resolve, 100));
     requestCancel(isolate.cells, 0, "DEADLINE");
     isolate.post(cancelMessage(2n, "DEADLINE"));
-    assert.deepEqual((await isolate.next("result")).outcome, { kind: "value", json: "1" });
+    assert.deepEqual((await isolate.next("result")).outcome, { kind: "blocks" });
+    assert.equal(isolate.textOf(2n), "1");
     isolate.post(bodyEndedMessage(2n, { kind: "timedOut" }));
   });
 
   test("a send goes through the relay, and a result wait in the isolate is refused with no operation", async () => {
-    const result = await isolate.result(3n, "send_and_wait");
+    await isolate.result(3n, "send_and_wait");
 
     assert.deepEqual(isolate.operations.splice(0), ["sends prepareSend", "sends enqueue"]);
     assert.equal(
-      result.outcome.kind === "value" ? JSON.parse(result.outcome.json) : "",
+      JSON.parse(isolate.textOf(3n)),
       `sent ${ENQUEUED.kind === "enqueued" ? ENQUEUED.taskId : ""}; read error waitInsideTask`,
     );
   });
 
   nodeOnly("an unawaited rejected Promise is logged, and the run keeps its value", async () => {
-    assert.deepEqual((await isolate.result(4n, "reject_unawaited")).outcome, { kind: "value", json: "7" });
+    assert.deepEqual((await isolate.result(4n, "reject_unawaited")).outcome, { kind: "blocks" });
+    assert.equal(isolate.textOf(4n), "7");
     assert.match((await isolate.next("log")).line, /a Promise that no body awaits rejected.*TypeError: not awaited/s);
   });
 
   nodeOnly("a detached throw in code of a run is logged, and the run keeps its value", async () => {
-    assert.deepEqual((await isolate.result(5n, "throw_later")).outcome, { kind: "value", json: "5" });
+    assert.deepEqual((await isolate.result(5n, "throw_later")).outcome, { kind: "blocks" });
+    assert.equal(isolate.textOf(5n), "5");
     assert.match((await isolate.next("log")).line, /a callback threw in the run of task throw_later.*RangeError: a late throw/s);
   });
 
@@ -240,7 +267,8 @@ describe("a seat isolate in a worker thread", () => {
       "facades database installSchema",
       "facades cancel cancelTask",
     ]);
-    assert.deepEqual(result.outcome, { kind: "value", json: JSON.stringify("ping 3; install notRun; cancel TASK_NOT_FOUND") });
+    assert.deepEqual(result.outcome, { kind: "blocks" });
+    assert.equal(isolate.textOf(7n), JSON.stringify("ping 3; install notRun; cancel TASK_NOT_FOUND"));
   });
 
   test("the flush of the child's stop: the isolate answers flushed", async () => {

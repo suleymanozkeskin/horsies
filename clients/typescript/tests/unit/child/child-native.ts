@@ -10,6 +10,7 @@ import type {
   ChildServeEnd,
   EndPathStepRecord,
   ResultAppend,
+  ResultBytesAppend,
   RunCancelStateRecord,
   SpawnEnd,
   SpawnRegistration,
@@ -129,6 +130,8 @@ export class FakeChildNative implements ChildNative {
     return this.step;
   }
 
+  /** Runs at each `appendResultPiece`, with the text of the piece. */
+  onAppend: (text: string) => void = () => undefined;
   /** The answer of each `appendResultPiece`. */
   append: ResultAppend = "appended";
   /** The run key and text of each `appendResultPiece` call, in order. */
@@ -136,9 +139,21 @@ export class FakeChildNative implements ChildNative {
   /** The run key of each `settleBodyBlocks` call, in order. */
   readonly blocksSettled: bigint[] = [];
 
+  appendResultBytes(runKey: bigint, piece: Uint8Array): ResultBytesAppend {
+    this.calls.push("appendResultBytes");
+
+    const text = Buffer.from(piece).toString("utf8");
+
+    this.appended.push([runKey, text]);
+    this.onAppend(text);
+
+    return this.append;
+  }
+
   appendResultPiece(runKey: bigint, text: string): ResultAppend {
     this.calls.push("appendResultPiece");
     this.appended.push([runKey, text]);
+    this.onAppend(text);
 
     return this.append;
   }

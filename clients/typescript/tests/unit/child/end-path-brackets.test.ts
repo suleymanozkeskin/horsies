@@ -28,7 +28,7 @@ import { checkedKind, conversionKind, INT_KIND } from "../../../horsies/src/wire
 import { err, ok } from "../../../horsies/src/wire/result.ts";
 import { kindOf } from "../../../horsies/src/wire/wire-type.ts";
 import { TASK_ID } from "../app/support.ts";
-import { TEST_SEAT_BOUNDS, testPoolSize, UNREAD_MEMORY } from "../seats/support.ts";
+import { settled, TEST_SEAT_BOUNDS, testPoolSize, UNREAD_MEMORY } from "../seats/support.ts";
 import { FakeChildNative } from "./child-native.ts";
 import { adapterRun, FakeRunNative, RecordingMarks } from "./support.ts";
 
@@ -377,13 +377,13 @@ describe("the end path on the span stack of the core", () => {
       model.busy(6000);
     };
 
-    settleRun(serveOn(native, model), 5n, "double", { kind: "value", json: "1" });
+    settleRun(serveOn(native, model), 5n, "double", { kind: "value", json: jsonTextCheckedByCore("1") });
     assert.equal(model.depth, 0);
     assert.equal(model.charged, 0);
     assert.ok(model.charged < LOOP_BLOCK_LIMIT_MS);
   });
 
-  test("a settle of a 64 MiB text from a seat isolate goes through the same bracket", () => {
+  test("a settle of a 64 MiB text goes through the same bracket", () => {
     const model = new SpanModel();
     const native = new FakeChildNative();
     const seen: number[] = [];
@@ -393,23 +393,32 @@ describe("the end path on the span stack of the core", () => {
       model.busy(6000);
     };
 
-    settleRun(serveOn(native, model), 5n, "big", { kind: "value", json: `"${"x".repeat(64 * 1024 * 1024)}"` });
+    settleRun(serveOn(native, model), 5n, "big", {
+      kind: "value",
+      json: jsonTextCheckedByCore(`"${"x".repeat(64 * 1024 * 1024)}"`),
+    });
     assert.deepEqual(seen, [64 * 1024 * 1024 + 2]);
     assert.equal(model.charged, 0);
   });
 
-  test("a result that a seat isolate posts to the pool is settled inside the end path", async () => {
+  test("a piece that a seat isolate posts to the pool is copied into the core inside the end path", async () => {
     const model = new SpanModel();
     const native = new FakeChildNative();
     const serve = serveOn(native, model);
     const sent: IsolateEvents[] = [];
 
-    native.onSettleValue = () => {
+    native.onAppend = () => {
       model.busy(6000);
     };
 
-    // The settle of the pool is the one of the child's host: `settleRun` on the serve of the child.
+    // The calls of the pool are the ones of the child's host: the append is bracketed on the marks of the serve.
     const started = startSeatPool(testPoolSize(1), {
+      endPath: {
+        latch: () => native.bodyReturned(),
+        append: (runKey, piece) => serve.marks.endPath(() => native.appendResultBytes(runKey, piece)),
+        work: (runKey, units) => native.endPathWork(runKey, units),
+        turn: async () => undefined,
+      },
       start: (_marker, events) => {
         sent.push(events);
 
@@ -447,7 +456,9 @@ describe("the end path on the span stack of the core", () => {
       maxRetries: 0,
       facts: { kind: "notRecorded" },
     });
-    events.message({ kind: "result", protocol: SEAT_PROTOCOL_VERSION, runKey: 9n, outcome: { kind: "value", json: "1" } });
+    events.message({ kind: "piece", protocol: SEAT_PROTOCOL_VERSION, runKey: 9n, bytes: new TextEncoder().encode("1").buffer });
+    await settled();
+    assert.deepEqual(native.appended, [[9n, "1"]]);
     assert.equal(model.depth, 0);
     assert.equal(model.charged, 0);
   });

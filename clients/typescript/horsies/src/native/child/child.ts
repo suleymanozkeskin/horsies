@@ -13,6 +13,7 @@ import type {
   ChildServeEnd,
   EndPathStepRecord,
   ResultAppend,
+  ResultBytesAppend,
   RunCancelStateRecord,
   SpawnEnd,
   SpawnRegistration,
@@ -54,6 +55,11 @@ export function settleBodyBlocks(runKey: bigint): BodySettle {
 /** Append `text`, a piece of at most one slice of bytes, to the result blocks of the async run `runKey`. */
 export function appendResultPiece(runKey: bigint, text: string): ResultAppend {
   return nativeValue("appendResultPiece", () => childAddon().appendResultPiece(runKey, text));
+}
+
+/** Append `piece`, at most one slice of bytes, to the result blocks of the run `runKey`. The call copies the bytes before it returns. */
+export function appendResultBytes(runKey: bigint, piece: Uint8Array): ResultBytesAppend {
+  return nativeValue("appendResultBytes", () => childAddon().appendResultBytes(runKey, piece));
 }
 
 /** The cancel state of the run `runKey`, read while the JavaScript thread runs a sync body. */
