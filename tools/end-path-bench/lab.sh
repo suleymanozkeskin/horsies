@@ -15,21 +15,36 @@ BENCH_HOME="${BENCH_HOME:-/root/work/end-path-bench}"
 REPO="$BENCH_HOME/repo"
 LOCK=/root/.horsies-lab-build.lock
 HELD="$BENCH_HOME/lock-held"
+HOLDER_PID="$BENCH_HOME/lock-holder-pid"
 RELEASE="$BENCH_HOME/lock-release"
 MIN_FREE_KB=$((9 * 1024 * 1024))
 BUILD_IMAGE=docker.io/library/rust:1.95-bookworm
 UV_VERSION=0.11.14
 
+# The marker files alone do not prove the hold: after a reboot they stay. The hold
+# is proved by the flock process whose pid the holder wrote: it must be alive and
+# hold this lock file.
 require_hold() {
-    if [ ! -f "$HELD" ]; then
+    if [ ! -f "$HELD" ] || [ ! -f "$HOLDER_PID" ]; then
         echo "lab.sh: the lab lock is not held; run 'lab.sh hold' first" >&2
+        exit 1
+    fi
+    pid=$(cat "$HOLDER_PID")
+    case "$pid" in
+        ''|*[!0-9]*)
+            echo "lab.sh: the holder pid file does not hold a pid: '$pid'" >&2
+            exit 1
+            ;;
+    esac
+    if [ ! -r "/proc/$pid/cmdline" ] || ! tr '\0' ' ' < "/proc/$pid/cmdline" | grep -q -F "flock $LOCK"; then
+        echo "lab.sh: process $pid does not hold $LOCK (a stale marker); run 'lab.sh hold' again" >&2
         exit 1
     fi
 }
 
 hold() {
-    rm -f "$HELD" "$RELEASE"
-    nohup flock "$LOCK" bash -c "date -u +%FT%TZ > '$HELD'; while [ ! -f '$RELEASE' ]; do sleep 2; done; rm -f '$HELD'" \
+    rm -f "$HELD" "$HOLDER_PID" "$RELEASE"
+    nohup flock "$LOCK" bash -c "echo \$PPID > '$HOLDER_PID'; date -u +%FT%TZ > '$HELD'; while [ ! -f '$RELEASE' ]; do sleep 2; done; rm -f '$HELD' '$HOLDER_PID'" \
         > "$BENCH_HOME/lock.log" 2>&1 &
     for _ in $(seq 1 1800); do
         [ -f "$HELD" ] && { echo "lock held since $(cat "$HELD")"; return 0; }
