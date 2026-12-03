@@ -112,3 +112,9 @@ CHANNEL_RENAMES: Final[dict[str, str]] = {
     "workflow_done": "horsies_run_done",
     "horsies_workflow_status": "horsies_run_status",
 }
+
+# Values that callers pass to a function: `p_lineage_kind` of `horsies_enqueue_task` names a send that is not a rerun
+# `ORIGINAL`. No column and no CHECK stores the value; the function reads it in a CASE.
+VALUE_RENAMES: Final[dict[str, str]] = {
+    "FIRST_RUN": "ORIGINAL",
+}

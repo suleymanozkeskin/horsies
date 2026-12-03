@@ -47,7 +47,7 @@ const SEND_SQL: &str = "
     FROM horsies_enqueue_task(
         CAST($1 AS uuid), 'commit.waits.test', 'default', 100, '{}', NULL, 'ISOLATED', CAST($7 AS text), TRUE, 0,
         NULL, CAST($2 AS timestamptz), 'NOW', NULL, NULL, 1::smallint, sha256(convert_to(CAST($3 AS text), 'UTF8')),
-        'FIRST_RUN', NULL, NULL,
+        'ORIGINAL', NULL, NULL,
         CASE WHEN CAST($4 AS text) IS NULL THEN 'UNKEYED' ELSE 'KEYED' END,
         CASE WHEN CAST($4 AS text) IS NOT NULL THEN sha256(convert_to(CAST($4 AS text), 'UTF8')) END,
         CASE WHEN CAST($4 AS text) IS NOT NULL THEN 1::smallint END,

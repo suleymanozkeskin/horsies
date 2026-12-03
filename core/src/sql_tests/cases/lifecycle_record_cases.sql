@@ -161,7 +161,7 @@ RETURNS void LANGUAGE sql AS $$
     )
 $$;
 
--- One unkeyed first send of lr.task to p_queue; p_lineage is FIRST_RUN or RERUN.
+-- One unkeyed first send of lr.task to p_queue; p_lineage is ORIGINAL or RERUN.
 CREATE FUNCTION lr_send(p_id uuid, p_queue text, p_lineage text) RETURNS text LANGUAGE sql AS $$
     SELECT outcome FROM horsies_enqueue_task(
         p_id, 'lr.task', p_queue, 100, '{"x":1}', NULL, 'ISOLATED', 'forever', TRUE, 3, NULL,
@@ -345,7 +345,7 @@ SELECT lr_check(
 ------------------------------------------------------------------------------------------------------------------------
 
 -- Every insert path: a send, a rerun, a schedule fire (the workflow start is in baseline_workflow_functions.sql).
-SELECT lr_send('00000000-0000-7000-8000-0000000e0101', 'q_lr_send', 'FIRST_RUN');
+SELECT lr_send('00000000-0000-7000-8000-0000000e0101', 'q_lr_send', 'ORIGINAL');
 SELECT lr_send('00000000-0000-7000-8000-0000000e0102', 'q_lr_send', 'RERUN');
 INSERT INTO horsies_schedule_state (
     schedule_name, next_run_at, last_run_at, last_task_id, run_count, config_hash, updated_at
@@ -366,7 +366,7 @@ SELECT lr_check(
 );
 
 -- One row through its claims: claimed, lease lost and claimed again, released, claimed, requeued as stale, claimed.
-SELECT lr_send('00000000-0000-7000-8000-0000000e0111', 'q_lr_claim', 'FIRST_RUN');
+SELECT lr_send('00000000-0000-7000-8000-0000000e0111', 'q_lr_claim', 'ORIGINAL');
 UPDATE horsies_tasks SET enqueued_at = now() - interval '1 minute' WHERE id = '00000000-0000-7000-8000-0000000e0111';
 SELECT lr_check(
     'claim: the first claim takes the row',

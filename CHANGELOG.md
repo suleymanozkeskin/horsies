@@ -35,9 +35,12 @@ and there is no migration contract between pre-1.0 versions.
   `workflow_done` and `horsies_workflow_status` are `horsies_run_done` and
   `horsies_run_status`: a `LISTEN` on an old channel gets no notification.
   The Rust constant `horsies_core::web::CHANNEL_TOPICS` names
-  `horsies_run_status`. The migration is online: it renames each function
-  in place, creates again each function whose text names a renamed
-  function, the type or a channel, and reads and writes no table row.
+  `horsies_run_status`. The lineage kind of a send that is not a rerun
+  (`p_lineage_kind` of `horsies_enqueue_task`) is `ORIGINAL` in place of
+  `FIRST_RUN`; the function refuses `FIRST_RUN` as an unknown lineage
+  kind. The migration is online: it renames each function in place,
+  creates again each function whose text names a renamed function, the
+  type, a channel or the lineage kind, and reads and writes no table row.
 
 - **Breaking: `RELEASE_LINE_ADVANCED` is removed; every call gives
   `RELEASE_LINE_NEWER` or `RELEASE_LINE_SUPERSEDED` (Python, Rust,

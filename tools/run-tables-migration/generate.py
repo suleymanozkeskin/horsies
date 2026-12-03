@@ -12,9 +12,10 @@ lines. Its data module names its renames:
   the run states and `is_subworkflow` change. Every SQL function whose body names a renamed table or
   column, or reads a changed run state or node kind, is created again under its own name.
 - `1031_run_function_names.sql` (`function_names.py`): the SQL functions, their row type and the
-  notify channels take their run names. The section renames the type and each function
-  (`ALTER ... RENAME`: the object id stays, so triggers keep their function), then creates again
-  every renamed function and every function whose text names a renamed function, type or channel.
+  notify channels take their run names, and the lineage value `FIRST_RUN` is `ORIGINAL`. The section
+  renames the type and each function (`ALTER ... RENAME`: the object id stays, so triggers keep their
+  function), then creates again every renamed function and every function whose text names a renamed
+  function, type, channel or value.
 
 This script makes each text from the newest text of the function in the chain before the target,
 so the reviewer reads one diff per function against its newest text:
@@ -224,14 +225,22 @@ TARGETS: Final[tuple[Target, ...]] = (
         migration=Path("core/migrations/1031_run_function_names.sql"),
         section_label="RENAMES AND FUNCTIONS",
         renames=Renames(
-            head={**FUNCTION_NAME_RENAMES, **function_names.CHANNEL_RENAMES},
+            head={**FUNCTION_NAME_RENAMES, **function_names.CHANNEL_RENAMES, **function_names.VALUE_RENAMES},
             identifiers=FUNCTION_NAME_RENAMES,
             # A whole literal that names a function is the label of that function (the release line fence).
-            literals={**function_names.FUNCTION_RENAMES, **function_names.CHANNEL_RENAMES},
+            literals={
+                **function_names.FUNCTION_RENAMES,
+                **function_names.CHANNEL_RENAMES,
+                **function_names.VALUE_RENAMES,
+            },
             # A function name inside a message names the function that raises it.
             literal_tokens=function_names.FUNCTION_RENAMES,
             residue=tuple(FUNCTION_NAME_RENAMES),
-            literal_residue=(*function_names.FUNCTION_RENAMES, *function_names.CHANNEL_RENAMES),
+            literal_residue=(
+                *function_names.FUNCTION_RENAMES,
+                *function_names.CHANNEL_RENAMES,
+                *function_names.VALUE_RENAMES,
+            ),
             function_edits={},
         ),
         objects=ObjectRenames(

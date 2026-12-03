@@ -2,8 +2,8 @@
 --
 -- The install applies this text after the migration before it in the chain (MIGRATION_SOURCES,
 -- core/src/broker/migrations.rs), in one READ COMMITTED transaction with its bookkeeping row. A database that applied
--- an older text of migration 1031 is refused by the checksum. The migration changes the contract (function names and
--- notify channels), so it belongs to release line 3, after the run tables.
+-- an older text of migration 1031 is refused by the checksum. The migration changes the contract (function names,
+-- notify channels and one call value), so it belongs to release line 3, after the run tables.
 --
 -- Changes (tools/run-tables-migration/function_names.py holds the names; generate.py writes the section below):
 -- - The row type horsies_workflow_step_row is horsies_run_advance_row.
@@ -15,9 +15,12 @@
 -- - ALTER ... RENAME keeps the object id of each type and function: the triggers of horsies_runs call the renamed
 --   notify function, and every signature that names the row type follows it.
 -- - The notify channels: workflow_done is horsies_run_done, horsies_workflow_status is horsies_run_status.
+-- - The lineage kind of a send that is not a rerun (p_lineage_kind of horsies_enqueue_task): FIRST_RUN is ORIGINAL.
+--   No column stores the value: horsies_enqueue_task reads it and horsies_send_in passes it.
 -- - Each renamed function, and each function whose text calls a renamed function, names the row type, sends a
---   renamed channel or passes a function name to the release line fence, is created again from its newest text with
---   the new names. No other text of a body changes: parameters, result columns, values and logic stay.
+--   renamed channel, passes a function name to the release line fence or names the lineage value, is created again
+--   from its newest text with the new names. No other text of a body changes: parameters, result columns, other
+--   values and logic stay.
 --
 -- Rules of the file, as migration 1000: no database default (every insert names every value), objects in the current
 -- schema, no transaction control.
@@ -1746,6 +1749,365 @@ BEGIN
         v_ctx.is_workflow_task, v_ctx.queue_name::text, v_ctx.task_name::text,
         CASE WHEN v_ctx.is_workflow_task THEN horsies_node_has_dependents(p_task_id) END,
         CASE WHEN v_ctx.is_workflow_task THEN horsies_node_downstream_child_graph(p_task_id) END;
+END
+$$;
+
+-- horsies_send_in: newest text core/migrations/1019_send_in.sql:137
+CREATE OR REPLACE FUNCTION horsies_send_in(
+    p_release_line integer,
+    p_installation_id uuid,
+    p_command_id uuid,
+    p_task_name text,
+    p_queue_name text,
+    p_priority integer,
+    p_input text,
+    p_task_options text,
+    p_execution text,
+    p_retention_class_key text,
+    p_retain_rerun_input boolean,
+    p_max_retries integer,
+    p_good_until timestamp with time zone,
+    p_sent_at timestamp with time zone,
+    p_start_kind text,
+    p_start_at timestamp with time zone,
+    p_start_delay_s integer,
+    p_fingerprint_version smallint,
+    p_fingerprint bytea,
+    p_key_kind text,
+    p_key_digest bytea,
+    p_key_scope_version smallint,
+    p_key_window interval,
+    p_trace_kind text,
+    p_trace_carrier text,
+    p_trace_id bytea
+) RETURNS TABLE(
+    outcome text,
+    holder_task_id uuid,
+    class_key text,
+    found_installation_id uuid,
+    stored_state text,
+    stored_settled_line integer,
+    stored_target_line integer
+)
+    LANGUAGE plpgsql VOLATILE
+    AS $$
+#variable_conflict use_column
+DECLARE
+    v_fence text;
+    v_line horsies_release_line;
+    v_stored_installation uuid;
+    v_class_kind text;
+    v_class_days integer;
+    v_expires_at timestamptz;
+    v_send_outcome text;
+    v_send_task_id uuid;
+BEGIN
+    -- 1. The write fence, before any other check.
+    v_fence := horsies_release_line_fence(p_release_line);
+    IF v_fence IN ('LINE_ADVANCED', 'LINE_NOT_YET_ADVANCED') THEN
+        SELECT r.* INTO v_line FROM horsies_release_line r WHERE r.only_row;
+        RETURN QUERY SELECT
+            CASE
+                WHEN v_fence = 'LINE_ADVANCED' AND v_line.state = 'MIGRATING'
+                     AND v_line.settled_line = p_release_line THEN 'RELEASE_LINE_SUPERSEDED'
+                WHEN v_fence = 'LINE_ADVANCED' THEN 'RELEASE_LINE_NEWER'
+                ELSE 'RELEASE_LINE_NOT_YET_ADVANCED'
+            END::text,
+            NULL::uuid, NULL::text, NULL::uuid,
+            v_line.state::text, v_line.settled_line, v_line.target_line;
+        RETURN;
+    END IF;
+    IF num_nulls(p_installation_id, p_command_id, p_retention_class_key) <> 0 THEN
+        RAISE EXCEPTION 'horsies_send_in: the installation id, the command id and the retention class key are required'
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+
+    -- 2. The installation of the caller's handle.
+    SELECT i.installation_id INTO v_stored_installation FROM horsies_installation i WHERE i.only_row;
+    IF v_stored_installation IS DISTINCT FROM p_installation_id THEN
+        RETURN QUERY SELECT 'OTHER_INSTALLATION'::text, NULL::uuid, NULL::text, v_stored_installation,
+            NULL::text, NULL::integer, NULL::integer;
+        RETURN;
+    END IF;
+
+    -- 3. The command id is new.
+    IF EXISTS (SELECT 1 FROM horsies_command_answers a WHERE a.command_id = p_command_id)
+       OR EXISTS (SELECT 1 FROM horsies_tasks t WHERE t.id = p_command_id)
+       OR EXISTS (SELECT 1 FROM horsies_task_provenance_staged(p_command_id)) THEN
+        RAISE EXCEPTION 'horsies_send_in: the command id % is used already', p_command_id
+            USING ERRCODE = 'unique_violation',
+                HINT = 'Mint a new command id for every send.';
+    END IF;
+
+    -- 4. The retention class, and the expiry of an answer of this send.
+    SELECT c.class_kind, c.retention_days INTO v_class_kind, v_class_days
+    FROM horsies_retention_classes c
+    WHERE c.class_key = p_retention_class_key;
+    IF NOT FOUND THEN
+        IF p_retention_class_key <> 'forever'
+           AND p_retention_class_key !~ '^standard_([1-9][0-9]{0,2}|1[0-7][0-9]{2}|18[01][0-9]|182[0-5])d$' THEN
+            RAISE EXCEPTION 'horsies_send_in: the retention class key has no form of a task class'
+                USING ERRCODE = 'invalid_parameter_value';
+        END IF;
+        RETURN QUERY SELECT 'REFUSED_RETENTION_CLASS_NOT_REGISTERED'::text, NULL::uuid, p_retention_class_key,
+            NULL::uuid, NULL::text, NULL::integer, NULL::integer;
+        RETURN;
+    END IF;
+    CASE v_class_kind
+        WHEN 'FOREVER' THEN
+            v_expires_at := NULL;
+        WHEN 'PERIOD' THEN
+            v_expires_at := statement_timestamp() + make_interval(hours => 24 * v_class_days);
+        ELSE
+            RAISE EXCEPTION 'horsies_send_in: the retention class is of kind %, not a task class', v_class_kind
+                USING ERRCODE = 'invalid_parameter_value';
+    END CASE;
+
+    -- 5. The send. horsies_enqueue_task calls the fence again: this transaction holds ACCESS SHARE on
+    -- horsies_release_line since step 1, so no transition committed in between and the answer is ADMITTED again.
+    SELECT e.outcome, e.task_id INTO STRICT v_send_outcome, v_send_task_id
+    FROM horsies_enqueue_task(
+        p_command_id, p_task_name, p_queue_name, p_priority, p_input, p_task_options, p_execution,
+        p_retention_class_key, p_retain_rerun_input, p_max_retries, p_good_until, p_sent_at, p_start_kind,
+        p_start_at, p_start_delay_s, p_fingerprint_version, p_fingerprint, 'ORIGINAL', NULL, NULL, p_key_kind,
+        p_key_digest, p_key_scope_version, p_key_window, 'FIRST', p_trace_kind, p_trace_carrier, p_trace_id,
+        p_release_line
+    ) AS e;
+    CASE v_send_outcome
+        WHEN 'INSERTED' THEN
+            RETURN QUERY SELECT 'ENQUEUED'::text, NULL::uuid, NULL::text, NULL::uuid,
+                NULL::text, NULL::integer, NULL::integer;
+        WHEN 'KEY_REPLAY' THEN
+            INSERT INTO horsies_command_answers (
+                command_id, command_kind, answer, subject_task_id, recorded_at, expires_at
+            ) VALUES (
+                p_command_id, 'TASK_SEND', 'KEY_REPLAYED', v_send_task_id, statement_timestamp(), v_expires_at
+            );
+            RETURN QUERY SELECT 'KEY_REPLAYED'::text, v_send_task_id, NULL::text, NULL::uuid,
+                NULL::text, NULL::integer, NULL::integer;
+        WHEN 'KEY_CONFLICT' THEN
+            INSERT INTO horsies_command_answers (
+                command_id, command_kind, answer, subject_task_id, recorded_at, expires_at
+            ) VALUES (
+                p_command_id, 'TASK_SEND', 'KEY_CONFLICT', v_send_task_id, statement_timestamp(), v_expires_at
+            );
+            RETURN QUERY SELECT 'REFUSED_KEY_CONFLICT'::text, v_send_task_id, NULL::text, NULL::uuid,
+                NULL::text, NULL::integer, NULL::integer;
+        ELSE
+            RAISE EXCEPTION 'horsies_send_in: a task already holds the command id (send outcome %)', v_send_outcome
+                USING ERRCODE = 'unique_violation';
+    END CASE;
+END
+$$;
+
+-- horsies_enqueue_task: newest text core/migrations/1027_commit_waits_for_replication.sql:409
+CREATE OR REPLACE FUNCTION horsies_enqueue_task(
+    p_task_id uuid,
+    p_task_name text,
+    p_queue_name text,
+    p_priority integer,
+    p_input text,
+    p_task_options text,
+    p_execution text,
+    p_retention_class_key text,
+    p_retain_rerun_input boolean,
+    p_max_retries integer,
+    p_good_until timestamp with time zone,
+    p_sent_at timestamp with time zone,
+    p_start_kind text,
+    p_start_at timestamp with time zone,
+    p_start_delay_s integer,
+    p_fingerprint_version smallint,
+    p_fingerprint bytea,
+    p_lineage_kind text,
+    p_rerun_of_task_id uuid,
+    p_rerun_root_task_id uuid,
+    p_key_kind text,
+    p_key_digest bytea,
+    p_key_scope_version smallint,
+    p_key_window interval,
+    p_send_kind text,
+    p_trace_kind text,
+    p_trace_carrier text,
+    p_trace_id bytea,
+    p_release_line integer
+) RETURNS TABLE(outcome text, task_id uuid)
+    LANGUAGE plpgsql
+    AS $$
+#variable_conflict use_column
+DECLARE
+    v_enqueued_at timestamptz;
+    v_keyed boolean;
+    v_claim horsies_key_reservation_outcome;
+    v_provenance record;
+    v_outcome text;
+    v_bound_digest bytea;
+BEGIN
+    PERFORM horsies_release_line_admit_write(p_release_line, 'horsies_enqueue_task');
+    IF num_nulls(
+        p_task_id, p_task_name, p_queue_name, p_priority, p_input, p_execution, p_retention_class_key,
+        p_retain_rerun_input, p_max_retries, p_sent_at, p_start_kind, p_fingerprint_version, p_fingerprint,
+        p_lineage_kind, p_key_kind, p_send_kind, p_trace_kind
+    ) <> 0 THEN
+        RAISE EXCEPTION 'horsies_enqueue_task: a required argument is NULL'
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    IF octet_length(p_fingerprint) <> 32 OR p_fingerprint_version <= 0 THEN
+        RAISE EXCEPTION 'horsies_enqueue_task: the fingerprint must be 32 bytes with a positive version'
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    CASE p_start_kind
+        WHEN 'NOW' THEN
+            IF num_nulls(p_start_at, p_start_delay_s) <> 2 THEN
+                RAISE EXCEPTION 'horsies_enqueue_task: start NOW takes no time and no delay'
+                    USING ERRCODE = 'invalid_parameter_value';
+            END IF;
+            v_enqueued_at := statement_timestamp();
+        WHEN 'AT' THEN
+            IF p_start_at IS NULL OR p_start_delay_s IS NOT NULL THEN
+                RAISE EXCEPTION 'horsies_enqueue_task: start AT takes a time and no delay'
+                    USING ERRCODE = 'invalid_parameter_value';
+            END IF;
+            v_enqueued_at := p_start_at;
+        WHEN 'AFTER_DELAY' THEN
+            IF p_start_delay_s IS NULL OR p_start_at IS NOT NULL OR p_start_delay_s < 0 THEN
+                RAISE EXCEPTION 'horsies_enqueue_task: start AFTER_DELAY takes a delay of 0 s or more and no time'
+                    USING ERRCODE = 'invalid_parameter_value';
+            END IF;
+            v_enqueued_at := statement_timestamp() + make_interval(secs => p_start_delay_s);
+        ELSE
+            RAISE EXCEPTION 'horsies_enqueue_task: unknown start kind'
+                USING ERRCODE = 'invalid_parameter_value';
+    END CASE;
+    CASE p_lineage_kind
+        WHEN 'ORIGINAL' THEN
+            IF num_nulls(p_rerun_of_task_id, p_rerun_root_task_id) <> 2 THEN
+                RAISE EXCEPTION 'horsies_enqueue_task: a first run has no lineage'
+                    USING ERRCODE = 'invalid_parameter_value';
+            END IF;
+        WHEN 'RERUN' THEN
+            IF num_nulls(p_rerun_of_task_id, p_rerun_root_task_id) <> 0 THEN
+                RAISE EXCEPTION 'horsies_enqueue_task: a rerun names its source and its root'
+                    USING ERRCODE = 'invalid_parameter_value';
+            END IF;
+        ELSE
+            RAISE EXCEPTION 'horsies_enqueue_task: unknown lineage kind'
+                USING ERRCODE = 'invalid_parameter_value';
+    END CASE;
+    CASE p_key_kind
+        WHEN 'UNKEYED' THEN
+            IF num_nulls(p_key_digest, p_key_scope_version, p_key_window) <> 3 THEN
+                RAISE EXCEPTION 'horsies_enqueue_task: an unkeyed send has no key values'
+                    USING ERRCODE = 'invalid_parameter_value';
+            END IF;
+            v_keyed := FALSE;
+        WHEN 'KEYED' THEN
+            IF num_nulls(p_key_digest, p_key_scope_version, p_key_window) <> 0 THEN
+                RAISE EXCEPTION 'horsies_enqueue_task: a keyed send names its digest, scope version and window'
+                    USING ERRCODE = 'invalid_parameter_value';
+            END IF;
+            v_keyed := TRUE;
+        ELSE
+            RAISE EXCEPTION 'horsies_enqueue_task: unknown key kind'
+                USING ERRCODE = 'invalid_parameter_value';
+    END CASE;
+    IF p_send_kind NOT IN ('FIRST', 'REPEAT') THEN
+        RAISE EXCEPTION 'horsies_enqueue_task: unknown send kind'
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    CASE p_trace_kind
+        WHEN 'NO_CARRIER' THEN
+            IF num_nulls(p_trace_carrier, p_trace_id) <> 2 THEN
+                RAISE EXCEPTION 'horsies_enqueue_task: a send with no carrier has no trace values'
+                    USING ERRCODE = 'invalid_parameter_value';
+            END IF;
+        WHEN 'CARRIER' THEN
+            IF num_nulls(p_trace_carrier, p_trace_id) <> 0 OR octet_length(p_trace_id) <> 16 THEN
+                RAISE EXCEPTION 'horsies_enqueue_task: a send with a carrier names its text and its 16-byte trace id'
+                    USING ERRCODE = 'invalid_parameter_value';
+            END IF;
+        ELSE
+            RAISE EXCEPTION 'horsies_enqueue_task: unknown trace kind'
+                USING ERRCODE = 'invalid_parameter_value';
+    END CASE;
+
+    -- 1. The key reservation. The claim refuses a digest that is not 32 bytes and a window outside 0..30 days.
+    IF v_keyed THEN
+        SELECT * INTO STRICT v_claim
+        FROM horsies_key_reservation_claim(
+            p_key_digest, p_key_scope_version, p_key_window,
+            p_fingerprint_version, p_fingerprint, p_task_id
+        );
+        CASE v_claim.outcome
+            WHEN 'REPLAY' THEN
+                RETURN QUERY SELECT 'KEY_REPLAY'::text, v_claim.task_id;
+                RETURN;
+            WHEN 'CONFLICT' THEN
+                RETURN QUERY SELECT 'KEY_CONFLICT'::text, v_claim.task_id;
+                RETURN;
+            WHEN 'APPLIED' THEN
+                NULL;
+        END CASE;
+    END IF;
+
+    -- 2. A repeat probes history under the task advisory lock.
+    IF p_send_kind = 'REPEAT' THEN
+        PERFORM pg_advisory_xact_lock(hashtextextended(p_task_id::text, 731));
+        SELECT p.* INTO v_provenance FROM horsies_task_provenance_staged(p_task_id) AS p;
+        IF FOUND THEN
+            PERFORM horsies_commit_waits_for_replication();
+            v_outcome := CASE
+                WHEN v_provenance.command_fingerprint_version = p_fingerprint_version
+                     AND v_provenance.command_fingerprint = p_fingerprint
+                     AND v_provenance.sent_at = p_sent_at THEN 'SAME_COMMAND'
+                ELSE 'PAYLOAD_MISMATCH'
+            END;
+            IF v_keyed THEN
+                DELETE FROM horsies_key_reservations r
+                WHERE r.idempotency_key_digest = p_key_digest
+                  AND r.task_id = p_task_id
+                  AND r.disposition = 'LIVE';
+            END IF;
+            RETURN QUERY SELECT v_outcome, p_task_id;
+            RETURN;
+        END IF;
+    END IF;
+
+    -- 3. The insert, or the classified conflict.
+    SELECT i.outcome INTO STRICT v_outcome
+    FROM horsies_insert_task_rows(
+        ARRAY[p_task_id], ARRAY[p_task_name], ARRAY[p_queue_name], ARRAY[p_priority], ARRAY[p_input],
+        ARRAY[p_task_options], ARRAY[p_execution], ARRAY[p_retention_class_key], ARRAY[p_retain_rerun_input],
+        ARRAY[p_max_retries], ARRAY[p_good_until], ARRAY[p_sent_at], ARRAY[v_enqueued_at], ARRAY[FALSE],
+        ARRAY[p_fingerprint_version], ARRAY[p_fingerprint],
+        ARRAY[CASE WHEN v_keyed THEN p_key_digest END], ARRAY[p_rerun_of_task_id], ARRAY[p_rerun_root_task_id],
+        ARRAY[p_trace_carrier], ARRAY[p_trace_id], statement_timestamp(),
+        CASE WHEN v_keyed THEN 'FOR_UPDATE' ELSE 'NONE' END
+    ) AS i;
+
+    -- 4. A keyed send on a live row of the same command binds its key; the row is locked by the read in step 3.
+    IF v_keyed AND v_outcome = 'SAME_COMMAND' THEN
+        SELECT t.idempotency_key_digest INTO STRICT v_bound_digest
+        FROM horsies_tasks t
+        WHERE t.id = p_task_id;
+        IF v_bound_digest IS NULL THEN
+            UPDATE horsies_tasks t
+            SET idempotency_key_digest = p_key_digest
+            WHERE t.id = p_task_id;
+        ELSIF v_bound_digest <> p_key_digest THEN
+            v_outcome := 'PAYLOAD_MISMATCH';
+        END IF;
+    END IF;
+
+    -- 5. A keyed send that wrote no row and bound no key leaves no reservation.
+    IF v_keyed AND v_outcome NOT IN ('INSERTED', 'SAME_COMMAND') THEN
+        DELETE FROM horsies_key_reservations r
+        WHERE r.idempotency_key_digest = p_key_digest
+          AND r.task_id = p_task_id
+          AND r.disposition = 'LIVE';
+    END IF;
+
+    RETURN QUERY SELECT v_outcome, p_task_id;
 END
 $$;
 
