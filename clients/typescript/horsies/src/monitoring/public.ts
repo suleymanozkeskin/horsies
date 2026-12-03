@@ -168,6 +168,7 @@ export type {
   TaskAttemptDetail,
   TaskDetail,
   TaskListPage,
+  TaskOrigin,
   TaskRowInfo,
   TaskSummary,
   TerminalNodeStatus,
