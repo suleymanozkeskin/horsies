@@ -970,8 +970,14 @@ fn on_end_progress(
         .note_end_progress(progress)
         .map_err(BadFrame::OutOfTurn)?;
     rearm_first_backstop(generation, progress.run, rearm);
+    let log = generation
+        .runs
+        .get(progress.run.dispatch)
+        .map(|seat| seat.attached.log);
     tracing::debug!(
         task_id = %progress.run.task_id,
+        attempt = log.map(|log| log.attempt.get()),
+        trace_id = log.and_then(|log| log.trace_id.log_field()),
         pid = generation.channel.pid().get(),
         work = progress.work.get(),
         "the end path of a task reported its work",
