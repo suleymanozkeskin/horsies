@@ -11,6 +11,7 @@ from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.queues import QueueMode
+from horsies.core.models.recovery import RecoveryConfig
 
 from tests.e2e.helpers.env import e2e_database_url
 from tests.e2e.tasks.profiles import E2E_WORKER_PROFILES
@@ -27,6 +28,9 @@ config = AppConfig(
         max_overflow=5,
     ),
     worker_profiles=E2E_WORKER_PROFILES,
+    # A task that no worker registers fails at its first claim, with no wait
+    # for a capable worker (test_worker_resolution_error).
+    recovery=RecoveryConfig(no_capable_worker_grace_ms=0),
 )
 
 app = Horsies(config)

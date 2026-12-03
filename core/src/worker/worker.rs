@@ -89,6 +89,7 @@ use crate::worker::liveness::{
     WorkerCapability, RELEASE_LINE_SUPERSEDED_EXIT_CODE,
 };
 use crate::worker::metrics_endpoint::WorkerEndpoint;
+use crate::worker::name_waits::{log_waits_learned, NameWaits};
 use crate::worker::profile_fit::{log_connection_fit_at_boot, log_memory_fit_at_boot};
 use crate::worker::queue_cap_hold::{admit_held_rows, QueueCapHold, StartCheckCaps, StartCount};
 use crate::worker::recovery::early_coverage::EarlyCoverageWake;
@@ -2461,6 +2462,7 @@ impl Worker {
         writes: &mut JoinSet<()>,
         hold: &mut QueueCapHold,
         skips: &mut LearnedSkips,
+        waits: &mut NameWaits,
         turn: &EndpointStepTurn<'_>,
     ) -> Result<ClaimTurn, WorkerError> {
         let service = children.service();
@@ -2481,6 +2483,11 @@ impl Worker {
         match end {
             ClaimPassEnd::Ran(claimed) => {
                 learn_skips(skips, &claimed.learned);
+                log_waits_learned(&waits.learn(
+                    &claimed.learned,
+                    tokio::time::Instant::now(),
+                    Utc::now(),
+                ));
                 self.dispatch_claimed(children, writer, writes, hold, claimed.rows, turn)
                     .await?;
                 Ok(ClaimTurn::Passed(claimed.counts))
@@ -2610,9 +2617,14 @@ impl Worker {
         step_bound: ClaimPassBound,
     ) -> Option<WorkerError> {
         let ClaimGateInputs { lock, held_ends } = gate_inputs;
-        let steps = BrokerClaimSteps::new(Arc::clone(&self.broker), self.worker_id.clone());
+        let steps = BrokerClaimSteps::new(
+            Arc::clone(&self.broker),
+            self.worker_id.clone(),
+            self.app_config.recovery.no_capable_worker_grace_ms,
+        );
         let turn = EndpointStepTurn::new(&self.endpoint, step_bound);
         let mut skips = LearnedSkips::new();
+        let mut waits = NameWaits::new(self.app_config.recovery.no_capable_worker_grace_ms);
         let mut claim_backoff = RetryBackoff::from_config(&self.app_config.resilience);
         let mut short_passes: u32 = 0;
         let poll_interval =
@@ -2630,7 +2642,7 @@ impl Worker {
                 ClaimGate::Open => {
                     let pass = self
                         .claim_and_dispatch(
-                            &steps, children, writer, writes, hold, &mut skips, &turn,
+                            &steps, children, writer, writes, hold, &mut skips, &mut waits, &turn,
                         )
                         .await;
                     self.telemetry.claim_pass(match &pass {
@@ -5282,8 +5294,9 @@ mod tests {
     }
 
     /// Each claim pass sends the task names that the worker skips at its
-    /// start, and the answers of a pass that ran go into the skip list after
-    /// its claim; the claim loop keeps one list for all its passes.
+    /// start, and the answers of a pass that ran go into the skip list and
+    /// the list of waiting names after its claim; the claim loop keeps one of
+    /// each list for all its passes, the second with the worker's grace.
     #[test]
     fn each_claim_pass_skips_the_learned_names_and_learns_from_its_answers() {
         let source = include_str!("worker.rs");
@@ -5303,15 +5316,24 @@ mod tests {
         let request = at("skips.current(tokio::time::Instant::now())");
         let claim = at("claim_for_dispatch(");
         let learn = at("learn_skips(skips, &claimed.learned);");
+        let waits = at("log_waits_learned(&waits.learn(");
         assert!(request < claim);
         assert!(claim < learn);
+        assert!(claim < waits);
         let claim_loop = section("async fn claim_loop(", "async fn serve(");
         let list = claim_loop
             .find("let mut skips = LearnedSkips::new();")
             .expect("the claim loop holds one skip list");
+        let wait_list = claim_loop
+            .find(
+                "let mut waits = NameWaits::new(self.app_config.recovery.no_capable_worker_grace_ms);",
+            )
+            .expect("the claim loop holds one list of waiting names, with the worker's grace");
         let turn = claim_loop.find("loop {").expect("the loop of the turns");
         assert!(list < turn);
-        assert!(claim_loop.contains("&steps, children, writer, writes, hold, &mut skips, &turn,"));
+        assert!(wait_list < turn);
+        assert!(claim_loop
+            .contains("&steps, children, writer, writes, hold, &mut skips, &mut waits, &turn,"));
     }
 
     /// Each claim pass sends what is taken on the worker at its start: the

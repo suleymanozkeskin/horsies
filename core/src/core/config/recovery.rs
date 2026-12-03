@@ -2,6 +2,7 @@ use serde::{de::Error as _, Deserialize, Deserializer, Serialize};
 
 use std::time::Duration;
 
+use super::bounded::BoundedU32;
 use super::outage_tolerance::OutageLimit;
 use crate::core::defaults::WORKER_STATE_LIVE_WINDOW_SECONDS;
 
@@ -39,6 +40,19 @@ pub fn fail_closed_threshold_floor_ms(runner_heartbeat_interval_ms: u64) -> u64 
         runner_heartbeat_interval_ms.saturating_add(RUNNER_BEAT_LANDING_ALLOWANCE_MS),
     )
 }
+
+/// Largest `no_capable_worker_grace_ms`: one day.
+pub const MAX_NO_CAPABLE_WORKER_GRACE_MS: u32 = 86_400_000;
+
+/// How long a claimed row that no live worker can run waits for one, in
+/// milliseconds, from 0 to [`MAX_NO_CAPABLE_WORKER_GRACE_MS`]. The config
+/// parser refuses a value outside these bounds.
+pub type NoCapableWorkerGraceMs = BoundedU32<0, MAX_NO_CAPABLE_WORKER_GRACE_MS>;
+
+/// The default `no_capable_worker_grace_ms`: 15 minutes, a deploy in which
+/// the producers start before the workers.
+pub const DEFAULT_NO_CAPABLE_WORKER_GRACE_MS: NoCapableWorkerGraceMs =
+    NoCapableWorkerGraceMs::from_constant(900_000);
 
 /// Configuration for automatic stale task detection and crash recovery.
 ///
@@ -106,6 +120,18 @@ pub struct RecoveryConfig {
     #[serde(default = "default_workflow_recovery_failure_limit")]
     pub workflow_recovery_failure_limit: u32,
 
+    /// How long a claimed task that no live worker can run waits for one, in
+    /// milliseconds (0 to one day). A worker can run a task when it is not
+    /// stopping, registers the task name, claims the task's queue and serves
+    /// its execution class. A worker that claims such a task and does not
+    /// register its name sends it back to its queue; the grace counts from
+    /// the first such return of the current wait, and the start of the task
+    /// ends the wait. After the grace the claiming worker runs the task and
+    /// it fails with `WORKER_RESOLUTION_ERROR`. `0` fails it at its first
+    /// such claim.
+    #[serde(default = "default_no_capable_worker_grace")]
+    pub no_capable_worker_grace_ms: NoCapableWorkerGraceMs,
+
     /// How often the reaper checks for stale tasks (1s–10min).
     #[serde(default = "default_check_interval")]
     pub check_interval_ms: u64,
@@ -162,6 +188,8 @@ struct RecoveryConfigWire {
     finalization_quarantine_after_attempts: u32,
     #[serde(default = "default_workflow_recovery_failure_limit")]
     workflow_recovery_failure_limit: u32,
+    #[serde(default = "default_no_capable_worker_grace")]
+    no_capable_worker_grace_ms: NoCapableWorkerGraceMs,
     #[serde(default = "default_check_interval")]
     check_interval_ms: u64,
     #[serde(default = "default_heartbeat_interval")]
@@ -211,6 +239,7 @@ impl<'de> Deserialize<'de> for RecoveryConfig {
             crashed_worker_recovery_grace_ms: wire.crashed_worker_recovery_grace_ms,
             finalization_quarantine_after_attempts: wire.finalization_quarantine_after_attempts,
             workflow_recovery_failure_limit: wire.workflow_recovery_failure_limit,
+            no_capable_worker_grace_ms: wire.no_capable_worker_grace_ms,
             check_interval_ms: wire.check_interval_ms,
             runner_heartbeat_interval_ms: wire.runner_heartbeat_interval_ms,
             claimer_heartbeat_interval_ms: wire.claimer_heartbeat_interval_ms,
@@ -240,6 +269,9 @@ fn default_finalization_quarantine_after_attempts() -> u32 {
 fn default_workflow_recovery_failure_limit() -> u32 {
     25
 }
+fn default_no_capable_worker_grace() -> NoCapableWorkerGraceMs {
+    DEFAULT_NO_CAPABLE_WORKER_GRACE_MS
+}
 fn default_orphan_task_audit_interval() -> u64 {
     60_000
 }
@@ -265,6 +297,7 @@ impl Default for RecoveryConfig {
             crashed_worker_recovery_grace_ms: 10_000,
             finalization_quarantine_after_attempts: 25,
             workflow_recovery_failure_limit: 25,
+            no_capable_worker_grace_ms: DEFAULT_NO_CAPABLE_WORKER_GRACE_MS,
             check_interval_ms: 30_000,
             runner_heartbeat_interval_ms: 30_000,
             claimer_heartbeat_interval_ms: 30_000,
@@ -1041,6 +1074,40 @@ mod tests {
                 }
             ));
         }
+    }
+
+    #[test]
+    fn no_capable_worker_grace_default_and_bounds_are_exact() {
+        let from_empty: RecoveryConfig = serde_json::from_str("{}").expect("defaults deserialize");
+        assert_eq!(from_empty.no_capable_worker_grace_ms.get(), 900_000);
+        assert_eq!(
+            RecoveryConfig::default().no_capable_worker_grace_ms,
+            DEFAULT_NO_CAPABLE_WORKER_GRACE_MS,
+        );
+
+        for value in [0, MAX_NO_CAPABLE_WORKER_GRACE_MS] {
+            let json = format!(r#"{{"no_capable_worker_grace_ms": {value}}}"#);
+            let config: RecoveryConfig =
+                serde_json::from_str(&json).expect("a grace inside the bounds parses");
+            assert_eq!(config.no_capable_worker_grace_ms.get(), value);
+            assert!(config.validate().is_empty());
+        }
+        let above = format!(
+            r#"{{"no_capable_worker_grace_ms": {}}}"#,
+            u64::from(MAX_NO_CAPABLE_WORKER_GRACE_MS) + 1,
+        );
+        let error = serde_json::from_str::<RecoveryConfig>(&above)
+            .expect_err("a grace above one day is refused");
+        assert!(
+            error
+                .to_string()
+                .contains("86400001 is outside 0..=86400000"),
+            "{error}",
+        );
+        assert!(
+            serde_json::from_str::<RecoveryConfig>(r#"{"no_capable_worker_grace_ms": -1}"#)
+                .is_err()
+        );
     }
 
     #[test]

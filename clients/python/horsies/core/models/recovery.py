@@ -3,6 +3,10 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from typing import Annotated, ClassVar, Final, Self, cast
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from horsies._catalog.worker_manifest import (
+    NO_CAPABLE_WORKER_GRACE_MS_MAX,
+    NO_CAPABLE_WORKER_GRACE_MS_MIN,
+)
 from horsies.core.defaults import WORKER_STATE_LIVE_WINDOW_SECONDS
 from horsies.core.errors import (
     ConfigurationError,
@@ -14,6 +18,11 @@ from horsies.core.errors import (
 
 DEFAULT_WORKFLOW_RECOVERY_FAILURE_LIMIT: Final = 25
 """Reaper passes with a persistent recovery raise before a workflow fails."""
+
+
+DEFAULT_NO_CAPABLE_WORKER_GRACE_MS: Final = 900_000
+"""The default `no_capable_worker_grace_ms`: 15 minutes, a deploy in which
+the producers start before the workers."""
 
 
 WORKER_STATE_SNAPSHOT_INTERVAL_MAX_MS: Final = WORKER_STATE_LIVE_WINDOW_SECONDS * 1_000 // 2
@@ -135,6 +144,7 @@ class RecoveryConfig(BaseModel):
     - crashed_worker_recovery_grace_ms: Grace before recovering a terminal task whose workflow progression was not applied
     - finalization_quarantine_after_attempts: Recovery passes an unresolvable pending finalization row may retain before it is quarantined
     - workflow_recovery_failure_limit: Reaper passes with a persistent recovery raise before a workflow fails closed
+    - no_capable_worker_grace_ms: How long a claimed task that no live worker can run waits for one
     - check_interval_ms: How often the reaper checks for stale tasks
     - orphan_task_audit_interval_ms: How often the orphan cursor scans one page
     - runner_heartbeat_interval_ms: How often the worker process writes the heartbeats of its RUNNING tasks
@@ -243,6 +253,24 @@ class RecoveryConfig(BaseModel):
             'The count is stored, so a worker '
             'restart keeps it. A pass that recovers the workflow with no '
             'persistent raise resets it (3-1000).'
+        ),
+    )
+
+    no_capable_worker_grace_ms: Annotated[
+        int,
+        Field(ge=NO_CAPABLE_WORKER_GRACE_MS_MIN, le=NO_CAPABLE_WORKER_GRACE_MS_MAX),
+    ] = Field(
+        default=DEFAULT_NO_CAPABLE_WORKER_GRACE_MS,
+        description=(
+            'How long a claimed task that no live worker can run waits for one, '
+            'in milliseconds (0 to one day). A worker can run a task when it is '
+            'not stopping, registers the task name, claims the task queue and '
+            'serves its execution class. A worker that claims such a task and '
+            'does not register its name sends it back to its queue; the grace '
+            'counts from the first such return of the current wait, and the '
+            'start of the task ends the wait. After the grace the claiming '
+            'worker runs the task and it fails with WORKER_RESOLUTION_ERROR. '
+            '0 fails it at its first such claim.'
         ),
     )
 

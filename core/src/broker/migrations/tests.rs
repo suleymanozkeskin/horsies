@@ -6848,22 +6848,20 @@ fn the_history_readers_refuse_a_missing_leaf_is_the_thirty_second_migration() {
     );
 }
 
-/// Migration 1032 is the newest link of the chain: it publishes no reader,
-/// declares no index step, admits no client family, locks no table
+/// Migration 1032 is the thirty-third link of the chain: it publishes no
+/// reader, declares no index step, admits no client family, locks no table
 /// (`Online`), and its checksum is SHA-384 of its file. Its text names no
 /// schema, holds no transaction control, replaces, drops and alters
 /// nothing, builds no index and writes no row at the top level: it creates
-/// one function, `horsies_workflow_child_starts_defer`. The file list of the
-/// harnesses ends with this file.
+/// one function, `horsies_workflow_child_starts_defer`. Migration 1033
+/// follows it.
 #[test]
-fn the_workflow_child_starts_defer_is_the_newest_migration() {
+fn the_workflow_child_starts_defer_is_the_thirty_third_migration() {
     let chain = embedded_migrations();
-    let (version, name, text) = *LATER_MIGRATION_FILES
-        .last()
-        .expect("the chain has migrations after the baseline");
-    let migration = chain.last().expect("the chain is not empty");
-    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
-    assert_eq!(chain.len() - 1, advance_self_healing_position() + 8);
+    let (version, name, text) = LATER_MIGRATION_FILES[31];
+    let position = advance_self_healing_position() + 8;
+    let migration = &chain[position];
+    assert_eq!(position, 32);
     assert_eq!(version, WORKFLOW_CHILD_STARTS_DEFER_MIGRATION_VERSION);
     assert_eq!(migration.version, 1032);
     assert_eq!(migration.description, "workflow child starts defer");
@@ -6874,10 +6872,7 @@ fn the_workflow_child_starts_defer_is_the_newest_migration() {
         ClientFamily::Rust,
         ClientFamily::TypeScript,
     ] {
-        assert_eq!(
-            family_row_at(chain, chain.len() - 1, own),
-            FamilyRow::NotWritten
-        );
+        assert_eq!(family_row_at(chain, position, own), FamilyRow::NotWritten);
     }
     assert_eq!(migration.readers, ReaderPublication::NotPublished);
     assert!(migration.exact_indexes.is_empty());
@@ -6886,10 +6881,6 @@ fn the_workflow_child_starts_defer_is_the_newest_migration() {
     assert_eq!(
         migration.checksum.as_slice(),
         Sha384::digest(text.as_bytes()).as_slice()
-    );
-    assert_eq!(
-        expected_schema_version(),
-        WORKFLOW_CHILD_STARTS_DEFER_MIGRATION_VERSION
     );
     assert!(
         !text.contains("public."),
@@ -6922,6 +6913,108 @@ fn the_workflow_child_starts_defer_is_the_newest_migration() {
         function_names(text, "CREATE FUNCTION "),
         ["horsies_workflow_child_starts_defer"]
     );
+    let files = migration_sql_file_texts();
+    assert_eq!(
+        files[BASELINE_SQL_FILE_TEXTS.len() + 31],
+        (version, name, text)
+    );
+}
+
+/// Migration 1033 is the newest link of the chain: it publishes no reader,
+/// declares no index step, admits no client family, locks no table beyond a
+/// catalog change (`Online`), and its checksum is SHA-384 of its file. Its
+/// text names no schema, holds no transaction control, builds no index and
+/// writes no row at the top level. It adds one nullable column with no
+/// default and no CHECK to `horsies_tasks`, drops and creates the return of
+/// unregistered claims, and replaces the start in place. The file list of
+/// the harnesses ends with this file.
+#[test]
+fn the_no_capable_worker_grace_is_the_newest_migration() {
+    let chain = embedded_migrations();
+    let (version, name, text) = *LATER_MIGRATION_FILES
+        .last()
+        .expect("the chain has migrations after the baseline");
+    let migration = chain.last().expect("the chain is not empty");
+    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
+    assert_eq!(chain.len() - 1, advance_self_healing_position() + 9);
+    assert_eq!(version, NO_CAPABLE_WORKER_GRACE_MIGRATION_VERSION);
+    assert_eq!(migration.version, 1033);
+    assert_eq!(migration.description, "no capable worker grace");
+    assert_eq!(migration.locking, MigrationLocking::Online);
+    assert!(migration.admitted_families.is_empty());
+    for own in [
+        ClientFamily::Python,
+        ClientFamily::Rust,
+        ClientFamily::TypeScript,
+    ] {
+        assert_eq!(
+            family_row_at(chain, chain.len() - 1, own),
+            FamilyRow::NotWritten
+        );
+    }
+    assert_eq!(migration.readers, ReaderPublication::NotPublished);
+    assert!(migration.exact_indexes.is_empty());
+    assert!(migration.retired_indexes.is_empty());
+    assert_eq!(migration.script.sql(), text);
+    assert_eq!(
+        migration.checksum.as_slice(),
+        Sha384::digest(text.as_bytes()).as_slice()
+    );
+    assert_eq!(
+        expected_schema_version(),
+        NO_CAPABLE_WORKER_GRACE_MIGRATION_VERSION
+    );
+    assert!(
+        !text.contains("public."),
+        "the migration names the public schema"
+    );
+    let statements = top_level_lines(text);
+    for statement in &statements {
+        let upper = statement.to_uppercase();
+        assert!(
+            !["BEGIN;", "COMMIT;", "ROLLBACK;", "START TRANSACTION;"].contains(&upper.as_str()),
+            "the migration holds transaction control: {statement}"
+        );
+        for refused in [
+            "CREATE INDEX",
+            "CREATE UNIQUE INDEX",
+            "CREATE TABLE",
+            "INSERT ",
+            "UPDATE ",
+            "DELETE ",
+        ] {
+            assert!(
+                !upper.starts_with(refused),
+                "the migration does more than add a column and change two functions: {statement}"
+            );
+        }
+    }
+    assert_eq!(
+        statements
+            .iter()
+            .filter(|statement| statement.starts_with("ALTER TABLE "))
+            .copied()
+            .collect::<Vec<_>>(),
+        ["ALTER TABLE horsies_tasks"]
+    );
+    assert_eq!(
+        function_names(text, "CREATE FUNCTION "),
+        ["horsies_release_unregistered_claims"]
+    );
+    assert_eq!(
+        function_names(text, "CREATE OR REPLACE FUNCTION "),
+        ["horsies_start_attempt"]
+    );
+    for line in text
+        .lines()
+        .filter(|line| line.starts_with("ALTER TABLE") || line.starts_with("    ADD COLUMN"))
+    {
+        let upper = line.to_uppercase();
+        assert!(
+            !upper.contains("CONSTRAINT") && !upper.contains("CHECK") && !upper.contains("DEFAULT"),
+            "a constraint on an existing table is a contract change: {line}"
+        );
+    }
     let files = migration_sql_file_texts();
     assert_eq!(
         files.len(),
@@ -9990,6 +10083,7 @@ fn each_migration_declares_how_it_locks() {
             (1030, online),
             (1031, online),
             (1032, online),
+            (1033, online),
         ]
     );
     assert_eq!(

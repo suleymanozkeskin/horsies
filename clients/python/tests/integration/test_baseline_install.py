@@ -87,6 +87,7 @@ _MIGRATION_DESCRIPTIONS: Final[dict[int, str]] = {
     1030: 'history leaf losses',
     1031: 'history readers refuse a missing leaf',
     1032: 'workflow child starts defer',
+    1033: 'no capable worker grace',
 }
 """The description that the bookkeeping row of each migration of the chain
 stores (``MIGRATION_SOURCES``, ``core/src/broker/migrations.rs``)."""

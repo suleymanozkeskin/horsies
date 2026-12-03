@@ -84,16 +84,26 @@ A claim selects rows by queue, execution class and due time, not by task name. S
 Each worker publishes what it can run when it takes its liveness lock, before its first claim: the task names it registers, the queues it claims and the execution classes it serves. A worker that claims a row of a name that it does not register does this:
 
 - A live worker that is not stopping registers the name, claims the row's queue and serves the row's class: the row goes back to its queue with no attempt charged, and no worker claims it for one to two seconds. The returning worker then leaves that task name out of its claims for 30 seconds. So each worker that cannot run the name claims and returns its rows at most once per 30 seconds, and the rows go to the workers that can run them. The release counts in `horsies_task_claims_released_total{reason="registered_elsewhere"}`.
-- No such worker exists: the claiming worker runs the row, and it fails with `WORKER_RESOLUTION_ERROR`, as a name that no build registers.
+- No such worker exists, and the row is in its grace (`no_capable_worker_grace_ms` of the recovery config of the claiming worker, default 15 minutes): the row goes back to its queue with no attempt charged, and the returning worker leaves the name out of its claims for 30 seconds. The grace counts from the first such return of the row. Each wait of the row is as long as the time it waited so far, at least one to two seconds and at most 30 seconds (1, 1, 2, 4, 8, 16, 30, 30, ... seconds). So a row is claimed and returned at most about 35 times in a 15-minute grace. When a worker that can run the row takes its liveness lock, the row goes to that worker at its next claim after its current wait. The release counts in `horsies_task_claims_released_total{reason="awaiting_capable_worker"}`. Each worker logs one warning when a task name starts to wait, with the task name, the queue and the grace that is left. It logs no warning for the other rows of the name or for the later passes of the same wait. A return to a capable worker, or the end of the grace, ends the wait, so the next wait of the name warns again.
+- No such worker exists, and the grace of the row passed (or the grace is 0): the claiming worker runs the row, and it fails with `WORKER_RESOLUTION_ERROR`, as a name that no build registers.
+
+The grace protects a deploy in which producers or schedules start to send a new task name before the first worker that registers it is live. Set it to cover the time from the first new producer to the first new worker.
+
+The worker that returns a row applies its own grace. In the deploy that needs the grace, the workers that claim and return the rows of the new name are the old workers, because no new worker is live yet. So the `no_capable_worker_grace_ms` of the old workers decides the grace:
+
+- Set the grace on the workers one deploy before the deploy that needs it.
+- A worker of a release before this setting has no grace: it runs the row, and the row fails with `WORKER_RESOLUTION_ERROR`. The first deploy onto a release with the grace is not protected by it.
+
+A name that no build registers fails at most the grace plus about one minute after its first claim, while a worker claims its queue. The start of a row ends its wait, so a retry of the row gets a full grace.
 
 The wait of a returned row is not bounded by the one to two seconds. It ends when a worker that can run the row claims it: at the next claim pass of such a worker after the wait, and that pass comes at its next wake (a new row, a freed slot, or the poll interval).
 
-A worker that is stopping (from SIGTERM or SIGINT on) does not count. A worker whose liveness lock is lost for a short time still counts, for its regain bound from the first claim or sweep that found the lock free: the worker takes its lock again within that bound, or it stops. After the last worker that registers a name stopped, a row of that name fails at its next claim; a worker that skips the name claims it again at most 30 seconds later.
+A worker that is stopping (from SIGTERM or SIGINT on) does not count. A worker whose liveness lock is lost for a short time still counts, for its regain bound from the first claim or sweep that found the lock free: the worker takes its lock again within that bound, or it stops. After the last worker that registers a name stopped, a row of that name waits for its grace and then fails at its next claim; a worker that skips the name claims it again at most 30 seconds later.
 
 Costs, per row of a name that the claiming worker does not register:
 
 - Each return writes two row versions of the task and sends two task status notifications, once per 30 seconds per worker that cannot run the name.
-- A returned row keeps its place in the claim order. During its wait the claim scan of every worker reads it and passes over it.
+- A returned row keeps its place in the claim order. During its wait the claim scan of every worker reads it and passes over it. A row that waits for a capable worker does so for up to its grace, so many such rows at the head of a queue add reads to each claim pass of that queue until a capable worker runs them or their grace ends.
 - A worker that skips names filters out the rows of those names in its own claim scan, and reads them before it reaches the rows behind them.
 - A worker skips at most 256 names. Past that, the rows of more names are claimed and returned at each of its claim passes, and the worker logs a warning.
 

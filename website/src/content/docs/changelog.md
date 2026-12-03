@@ -13,6 +13,41 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
+- **Core: a claimed task that no live worker can run waits for one for a
+  grace (Python, Rust, TypeScript).** A claim selects rows by queue,
+  execution class and due time, not by task name. Before, a worker that
+  claimed a row of a task name that no live, not stopping worker registers
+  (with its queue and class) ran it, and the row failed with
+  `WORKER_RESOLUTION_ERROR`: when producers or schedules sent a new task
+  name before the first worker of the new build was live, each such row
+  failed. Now the row goes back to its queue with no attempt charged for
+  the grace `RecoveryConfig.no_capable_worker_grace_ms` (0 to 86,400,000
+  ms; default 900,000, 15 minutes), counted from its first such return; the
+  start of the row ends its wait, so a retry gets a full grace. Each wait
+  of the row is as long as the time that it waited so far, at least its
+  reclaim delay of 1 to 2 s and at most 30 s, so a row is claimed and
+  returned at most about 35 times in a 15-minute grace. After the grace the
+  row fails with `WORKER_RESOLUTION_ERROR`, as before. `0` keeps the
+  behaviour before this change. The release counts under the new reason
+  `awaiting_capable_worker` of `horsies_task_claims_released_total`, and
+  the `ClaimReleased` event has the reason `AWAITING_CAPABLE_WORKER`
+  (event contract version 16). Rust: `NoCapableWorkerGraceMs` (a
+  `BoundedU32`), `DEFAULT_NO_CAPABLE_WORKER_GRACE_MS`,
+  `MAX_NO_CAPABLE_WORKER_GRACE_MS` and `OutOfBounds`. TypeScript:
+  `recovery.noCapableWorkerGraceMs`. Migration 1033 adds the nullable
+  column `horsies_tasks.no_capable_worker_since`, gives
+  `horsies_release_unregistered_claims` the arguments
+  `p_no_capable_worker_grace_ms` and `p_awaiting_delay_cap_ms`, the outcome
+  `AWAITING_CAPABLE_WORKER` and the result column `awaiting_since`, and
+  makes `horsies_start_attempt` clear the column. Breaking: an exhaustive
+  `match` or `switch` on `ReleaseReason` needs the new arm. Each worker
+  logs one warning when a task name starts to wait, with the task name,
+  the queue and the grace that is left, and no warning for the other rows
+  or passes of the same wait. The worker that returns a row applies its own
+  grace: in the deploy that needs the grace, the returning workers are the
+  old workers, so their setting decides it, and a worker of a release
+  before this change has no grace.
+
 - **A step that starts many child workflows commits them in units (Python,
   Rust, TypeScript).** A step that promotes sub-workflow nodes started every
   owed child in its own transaction, under one deadline

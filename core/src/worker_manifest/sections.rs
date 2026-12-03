@@ -17,7 +17,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::config::bounded::BoundedU32;
 use crate::core::config::no_member_after_the_tag;
-use crate::core::config::recovery::WORKER_STATE_SNAPSHOT_INTERVAL_MAX_MS;
+use crate::core::config::recovery::{
+    NoCapableWorkerGraceMs, WORKER_STATE_SNAPSHOT_INTERVAL_MAX_MS,
+};
 use crate::core::config::{
     HeldResultsBudget, HeldResultsBudgetOverride, OutageDuration, OutageTolerance,
     PausedWorkflowAge, PayloadPolicy, RecoveryConfig, RetentionConfig, WorkerResilienceConfig,
@@ -56,6 +58,11 @@ bounded_count!(
     /// Milliseconds the reaper waits before it recovers a workflow task
     /// whose workflow progression was not applied; 0 waits not at all.
     RecoveryGraceMs(BoundedU32<0, 3_600_000>) as "RECOVERY_GRACE_MS"
+);
+bounded_count!(
+    /// Milliseconds that a claimed task which no live worker can run waits
+    /// for one; 0 waits not at all.
+    CapableWorkerGraceMs(NoCapableWorkerGraceMs) as "NO_CAPABLE_WORKER_GRACE_MS"
 );
 bounded_count!(
     /// Reaper passes that a recovery may fail before it stops retrying.
@@ -247,6 +254,7 @@ pub struct RecoveryManifest {
     pub crashed_worker_recovery_grace_ms: RecoveryGraceMs,
     pub finalization_quarantine_after_attempts: RecoveryPassLimit,
     pub workflow_recovery_failure_limit: RecoveryPassLimit,
+    pub no_capable_worker_grace_ms: CapableWorkerGraceMs,
     pub check_interval_ms: CheckIntervalMs,
     pub orphan_task_audit_interval_ms: AuditIntervalMs,
     pub runner_heartbeat_interval_ms: HeartbeatIntervalMs,
@@ -391,6 +399,7 @@ impl RecoveryManifest {
                 .0
                 .get(),
             workflow_recovery_failure_limit: self.workflow_recovery_failure_limit.0.get(),
+            no_capable_worker_grace_ms: self.no_capable_worker_grace_ms.0,
             check_interval_ms: u64::from(self.check_interval_ms.0.get()),
             runner_heartbeat_interval_ms: u64::from(self.runner_heartbeat_interval_ms.0.get()),
             claimer_heartbeat_interval_ms: u64::from(self.claimer_heartbeat_interval_ms.0.get()),

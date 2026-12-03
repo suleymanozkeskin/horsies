@@ -176,6 +176,8 @@ __all__ = [
     'RECOVERY_GRACE_MS_MAX',
     'RECOVERY_PASS_LIMIT_MIN',
     'RECOVERY_PASS_LIMIT_MAX',
+    'NO_CAPABLE_WORKER_GRACE_MS_MIN',
+    'NO_CAPABLE_WORKER_GRACE_MS_MAX',
     'CHECK_INTERVAL_MS_MIN',
     'CHECK_INTERVAL_MS_MAX',
     'AUDIT_INTERVAL_MS_MIN',
@@ -297,6 +299,9 @@ RECOVERY_GRACE_MS_MAX: Final = 3600000
 
 RECOVERY_PASS_LIMIT_MIN: Final = 3
 RECOVERY_PASS_LIMIT_MAX: Final = 1000
+
+NO_CAPABLE_WORKER_GRACE_MS_MIN: Final = 0
+NO_CAPABLE_WORKER_GRACE_MS_MAX: Final = 86400000
 
 CHECK_INTERVAL_MS_MIN: Final = 1000
 CHECK_INTERVAL_MS_MAX: Final = 600000
@@ -990,6 +995,8 @@ class RecoveryManifest:
     finalization_quarantine_after_attempts: int
 
     workflow_recovery_failure_limit: int
+
+    no_capable_worker_grace_ms: int
 
     check_interval_ms: int
 

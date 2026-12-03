@@ -80,6 +80,9 @@ export const RECOVERY_GRACE_MS_MAX = 3_600_000;
 export const RECOVERY_PASS_LIMIT_MIN = 3;
 export const RECOVERY_PASS_LIMIT_MAX = 1000;
 
+export const NO_CAPABLE_WORKER_GRACE_MS_MIN = 0;
+export const NO_CAPABLE_WORKER_GRACE_MS_MAX = 86_400_000;
+
 export const CHECK_INTERVAL_MS_MIN = 1000;
 export const CHECK_INTERVAL_MS_MAX = 600_000;
 
@@ -485,6 +488,7 @@ export interface RecoveryManifest {
   readonly crashed_worker_recovery_grace_ms: number;
   readonly finalization_quarantine_after_attempts: number;
   readonly workflow_recovery_failure_limit: number;
+  readonly no_capable_worker_grace_ms: number;
   readonly check_interval_ms: number;
   readonly orphan_task_audit_interval_ms: number;
   readonly runner_heartbeat_interval_ms: number;
@@ -1150,6 +1154,7 @@ export function recoveryManifestToWire(value: RecoveryManifest): ReadonlyMap<str
     ["crashed_worker_recovery_grace_ms", integerToWire(value.crashed_worker_recovery_grace_ms, "RecoveryManifest.crashed_worker_recovery_grace_ms")],
     ["finalization_quarantine_after_attempts", integerToWire(value.finalization_quarantine_after_attempts, "RecoveryManifest.finalization_quarantine_after_attempts")],
     ["workflow_recovery_failure_limit", integerToWire(value.workflow_recovery_failure_limit, "RecoveryManifest.workflow_recovery_failure_limit")],
+    ["no_capable_worker_grace_ms", integerToWire(value.no_capable_worker_grace_ms, "RecoveryManifest.no_capable_worker_grace_ms")],
     ["check_interval_ms", integerToWire(value.check_interval_ms, "RecoveryManifest.check_interval_ms")],
     ["orphan_task_audit_interval_ms", integerToWire(value.orphan_task_audit_interval_ms, "RecoveryManifest.orphan_task_audit_interval_ms")],
     ["runner_heartbeat_interval_ms", integerToWire(value.runner_heartbeat_interval_ms, "RecoveryManifest.runner_heartbeat_interval_ms")],

@@ -208,11 +208,11 @@ Claimed tasks that the worker released before they ran, by reason.
 | Prometheus name | `horsies_task_claims_released_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
-| Series | At most 9 |
+| Series | At most 10 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `reason` / `horsies.reason` | `pool_stopping`, `pool_failed`, `queue_full`, `no_child_of_its_kind`, `runner_beats_failed_closed`, `held_for_queue_cap`, `workflow_not_runnable`, `returned_as_isolated`, `registered_elsewhere` |
+| `reason` / `horsies.reason` | `pool_stopping`, `pool_failed`, `queue_full`, `no_child_of_its_kind`, `runner_beats_failed_closed`, `held_for_queue_cap`, `workflow_not_runnable`, `returned_as_isolated`, `registered_elsewhere`, `awaiting_capable_worker` |
 
 ### horsies.task.starts.refused
 

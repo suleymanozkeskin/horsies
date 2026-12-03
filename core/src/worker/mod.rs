@@ -20,6 +20,7 @@ pub(crate) mod held_ends;
 pub mod liveness;
 pub mod memory_fit;
 pub(crate) mod metrics_endpoint;
+pub(crate) mod name_waits;
 #[cfg(feature = "metrics-endpoint")]
 pub(crate) mod probes;
 pub mod profile_fit;

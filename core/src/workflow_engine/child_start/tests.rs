@@ -7,7 +7,7 @@
 //!   record, and the resume. Each checks the parent node RUNNING with its
 //!   `sub_workflow_id` and the child rows present.
 //! - The room of one unit (pure), and the owed child starts past one unit
-//!   (database, needs migration 1030): each unit commits before the next
+//!   (database, needs migration 1032): each unit commits before the next
 //!   builds, slow builds past one unit's bound, a failed unit after the
 //!   commit and the recovery that follows, the answers of a deferred chunk
 //!   (STALE, NOT_RUNNING, NOT_FOUND, a chunk taken in part), the bound of a

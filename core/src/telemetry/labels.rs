@@ -393,10 +393,13 @@ pub enum ReleaseReason {
     /// The claim pass returned a row of a task name that this worker does
     /// not register, while another worker can run it.
     RegisteredElsewhere,
+    /// The claim pass returned a row of a task name that no live worker can
+    /// run, while the grace of the row runs.
+    AwaitingCapableWorker,
 }
 
 impl ReleaseReason {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::PoolStopping,
         Self::PoolFailed,
         Self::QueueFull,
@@ -406,6 +409,7 @@ impl ReleaseReason {
         Self::WorkflowNotRunnable,
         Self::ReturnedAsIsolated,
         Self::RegisteredElsewhere,
+        Self::AwaitingCapableWorker,
     ];
 }
 
@@ -420,6 +424,7 @@ impl LabelValue for ReleaseReason {
         "workflow_not_runnable",
         "returned_as_isolated",
         "registered_elsewhere",
+        "awaiting_capable_worker",
     ])]);
 
     fn position(self) -> u32 {
@@ -433,6 +438,7 @@ impl LabelValue for ReleaseReason {
             Self::WorkflowNotRunnable => 6,
             Self::ReturnedAsIsolated => 7,
             Self::RegisteredElsewhere => 8,
+            Self::AwaitingCapableWorker => 9,
         }
     }
 }

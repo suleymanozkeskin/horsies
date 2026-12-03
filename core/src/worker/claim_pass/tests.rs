@@ -635,6 +635,163 @@ async fn the_pass_answers_each_returned_task_name_once() {
     );
 }
 
+fn awaiting_since() -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 12, 3, 9, 0, 0)
+        .single()
+        .expect("a valid test instant")
+}
+
+/// The answer of a name whose row of queue `q` waits since
+/// [`awaiting_since`] + `seconds`.
+fn waits_since(seconds: i64) -> NameAnswer {
+    NameAnswer::AwaitingCapableWorker(NameWait {
+        queue: "q".to_owned(),
+        since: awaiting_since() + Duration::seconds(seconds),
+    })
+}
+
+/// A row that waits for a capable worker is not dispatched, counts as
+/// returned, is released once with the reason `AwaitingCapableWorker`
+/// (metric label `awaiting_capable_worker`), and its name is learned as
+/// awaiting, with the row's queue and mark.
+#[tokio::test]
+async fn an_awaiting_row_is_returned_released_once_and_learned() {
+    use crate::telemetry::catalog::MetricId;
+    use crate::telemetry::registry::SampleValue;
+
+    let mut steps = ScriptedSteps::new(
+        vec![row("t1", "new_name", ISOLATED), row("t2", "here", ISOLATED)],
+        ClaimTake::Full,
+    );
+    steps.unregistered = HashMap::from([(
+        task("t1"),
+        UnregisteredReturn::AwaitingCapableWorker {
+            since: awaiting_since(),
+        },
+    )]);
+    let mut watched = crate::test_support::telemetry::WatchedTelemetry::new();
+
+    let claimed = claim_for_dispatch(
+        &steps,
+        &request(one_isolated_child()),
+        &registered(&[("here", ISOLATED)]),
+        &watched.telemetry,
+    )
+    .await
+    .expect("the scripted pass");
+
+    assert_eq!(ids(&claimed.rows), vec![task("t2")]);
+    assert_eq!(claimed.counts.returned_unregistered, 1);
+    assert_eq!(claimed.counts.dropped, 0);
+    assert_eq!(
+        claimed.learned,
+        vec![("new_name".to_owned(), waits_since(0))]
+    );
+    assert_eq!(
+        claim_events(&watched.events()),
+        vec![
+            ("claimed".to_owned(), task("t1")),
+            ("claimed".to_owned(), task("t2")),
+            ("released AwaitingCapableWorker".to_owned(), task("t1")),
+        ]
+    );
+    assert_eq!(
+        watched.series(MetricId::TaskClaimsReleased),
+        vec![(
+            vec!["awaiting_capable_worker".to_owned()],
+            SampleValue::Counter(1)
+        )]
+    );
+}
+
+/// The answers of the rows of one name merge: a row that runs elsewhere
+/// decides the name, then a row that waits, then a row that runs nowhere;
+/// the order of the rows does not change the answer. Two rows that wait
+/// merge to the wait with the earlier mark.
+#[tokio::test]
+async fn the_answers_of_one_name_merge_by_their_rank() {
+    let waiting = UnregisteredReturn::AwaitingCapableWorker {
+        since: awaiting_since(),
+    };
+    let waiting_later = UnregisteredReturn::AwaitingCapableWorker {
+        since: awaiting_since() + Duration::seconds(5),
+    };
+    let mut steps = ScriptedSteps::new(
+        vec![
+            row("t1", "waits_then_elsewhere", ISOLATED),
+            row("t2", "waits_then_elsewhere", ISOLATED),
+            row("t3", "nowhere_then_waits", ISOLATED),
+            row("t4", "nowhere_then_waits", ISOLATED),
+            row("t5", "waits_then_nowhere", ISOLATED),
+            row("t6", "waits_then_nowhere", ISOLATED),
+            row("t7", "waits_later_then_earlier", ISOLATED),
+            row("t8", "waits_later_then_earlier", ISOLATED),
+        ],
+        ClaimTake::Full,
+    );
+    steps.unregistered = HashMap::from([
+        (task("t1"), waiting),
+        (task("t2"), UnregisteredReturn::Released),
+        (task("t3"), UnregisteredReturn::NoCapableWorker),
+        (task("t4"), waiting),
+        (task("t5"), waiting),
+        (task("t6"), UnregisteredReturn::NoCapableWorker),
+        (task("t7"), waiting_later),
+        (task("t8"), waiting),
+    ]);
+
+    let claimed = claim_for_dispatch(
+        &steps,
+        &request(one_isolated_child()),
+        &RegisteredClasses::default(),
+        &WorkerTelemetry::Off,
+    )
+    .await
+    .expect("the scripted pass");
+
+    let mut learned = claimed.learned.clone();
+    learned.sort_by(|left, right| left.0.cmp(&right.0));
+    assert_eq!(
+        learned,
+        vec![
+            ("nowhere_then_waits".to_owned(), waits_since(0)),
+            ("waits_later_then_earlier".to_owned(), waits_since(0)),
+            ("waits_then_elsewhere".to_owned(), NameAnswer::RunsElsewhere),
+            ("waits_then_nowhere".to_owned(), waits_since(0)),
+        ]
+    );
+    assert_eq!(ids(&claimed.rows), vec![task("t3"), task("t6")]);
+    assert_eq!(claimed.counts.returned_unregistered, 6);
+}
+
+/// The merge of two answers is the answer of higher rank, in both orders;
+/// two waits merge to the one with the earlier mark.
+#[test]
+fn the_merge_of_two_answers_takes_the_higher_rank() {
+    use crate::worker::claim_pass::NameAnswer::{RunsElsewhere, RunsNowhere};
+    let cases = [
+        (RunsElsewhere, RunsElsewhere, RunsElsewhere),
+        (RunsElsewhere, waits_since(0), RunsElsewhere),
+        (RunsElsewhere, RunsNowhere, RunsElsewhere),
+        (waits_since(0), waits_since(0), waits_since(0)),
+        (waits_since(5), waits_since(0), waits_since(0)),
+        (waits_since(0), RunsNowhere, waits_since(0)),
+        (RunsNowhere, RunsNowhere, RunsNowhere),
+    ];
+    for (left, right, merged) in cases {
+        assert_eq!(
+            left.clone().merged(right.clone()),
+            merged,
+            "{left:?} with {right:?}"
+        );
+        assert_eq!(
+            right.clone().merged(left.clone()),
+            merged,
+            "{right:?} with {left:?}"
+        );
+    }
+}
+
 /// A pass of registered rows only learns nothing.
 #[tokio::test]
 async fn a_pass_of_registered_rows_learns_no_name() {

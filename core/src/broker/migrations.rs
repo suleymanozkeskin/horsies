@@ -151,6 +151,12 @@
 //!   owed child starts of one workflow that the unit does not take go back
 //!   to READY with no child, so a later unit, workflow recovery (case 1.5)
 //!   or a resume starts them.
+//!   Version 1033 (`1033_no_capable_worker_grace.sql`) adds the nullable
+//!   column `no_capable_worker_since` to `horsies_tasks`; the return of
+//!   unregistered claims (`horsies_release_unregistered_claims`, two more
+//!   arguments) sends a row that no live worker can run back to its queue
+//!   for a declared grace (`AWAITING_CAPABLE_WORKER`), with a wait that grows
+//!   to a cap, and the start (`horsies_start_attempt`) ends that wait.
 //!
 //! The released text of a migration never changes: a database that applied
 //! another text of it is refused ([`SchemaRefusal::MigrationEdited`]), so a
@@ -473,13 +479,17 @@ pub(crate) const HISTORY_READERS_REFUSE_A_MISSING_LEAF_MIGRATION_VERSION: i64 = 
 /// Version of the migration that adds the deferral of owed child starts to
 /// a later unit (`core/migrations/1032_workflow_child_starts_defer.sql`).
 pub(crate) const WORKFLOW_CHILD_STARTS_DEFER_MIGRATION_VERSION: i64 = 1032;
+/// Version of the migration that lets a claimed row that no live worker can
+/// run wait for one for a declared grace
+/// (`core/migrations/1033_no_capable_worker_grace.sql`).
+pub(crate) const NO_CAPABLE_WORKER_GRACE_MIGRATION_VERSION: i64 = 1033;
 
 /// The files of `core/migrations/`, one per migration after the baseline,
 /// in apply order: the version of the migration, the file name and the text.
 /// The core includes them by relative path and keeps no copy. A file added to
 /// the folder without a line here fails
 /// `later_migration_list_is_the_whole_folder`.
-pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 32] = [
+pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 33] = [
     (
         LIFECYCLE_RECORD_MIGRATION_VERSION,
         "1001_lifecycle_record.sql",
@@ -639,6 +649,11 @@ pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 32] = [
         WORKFLOW_CHILD_STARTS_DEFER_MIGRATION_VERSION,
         "1032_workflow_child_starts_defer.sql",
         include_str!("../../migrations/1032_workflow_child_starts_defer.sql"),
+    ),
+    (
+        NO_CAPABLE_WORKER_GRACE_MIGRATION_VERSION,
+        "1033_no_capable_worker_grace.sql",
+        include_str!("../../migrations/1033_no_capable_worker_grace.sql"),
     ),
 ];
 
@@ -993,7 +1008,7 @@ struct MigrationSource {
 /// The embedded chain, in apply order: the baseline, then the migrations of
 /// [`LATER_MIGRATION_FILES`]. The Python client installs through the core,
 /// so both clients apply the same chain.
-const MIGRATION_SOURCES: [MigrationSource; 33] = [
+const MIGRATION_SOURCES: [MigrationSource; 34] = [
     // The baseline creates horsies_client_family with the CHECK
     // horsies_client_family_family_known: family IN ('PYTHON', 'RUST')
     // (baseline `0001_tables.sql`). Online: it runs on an empty database
@@ -1553,6 +1568,26 @@ const MIGRATION_SOURCES: [MigrationSource; 33] = [
         script: SqlScript::new(
             "migration_1032_workflow_child_starts_defer",
             LATER_MIGRATION_FILES[31].2,
+        ),
+        admitted_families: &[],
+        readers: ReaderPublication::NotPublished,
+        locking: MigrationLocking::Online,
+        exact_indexes: &[],
+        retired_indexes: &[],
+    },
+    // The migration adds one nullable column with no default and no CHECK
+    // to horsies_tasks, replaces horsies_release_unregistered_claims (DROP
+    // and CREATE: two more arguments, one more result column) and
+    // horsies_start_attempt (CREATE OR REPLACE, same arguments and result);
+    // it builds no index, publishes no reader and writes no row. Online: ADD
+    // COLUMN of a nullable column with no default is a catalog change with
+    // no scan, and a function change locks only catalog rows.
+    MigrationSource {
+        version: LATER_MIGRATION_FILES[32].0,
+        description: "no capable worker grace",
+        script: SqlScript::new(
+            "migration_1033_no_capable_worker_grace",
+            LATER_MIGRATION_FILES[32].2,
         ),
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,

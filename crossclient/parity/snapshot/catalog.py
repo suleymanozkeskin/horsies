@@ -667,6 +667,7 @@ _TASKS: Final = TableRules(
         ('trace_id', TRACE),
         ('attempt_claims', EXACT),
         ('first_claimed_at', RUN_CLOCK),
+        ('no_capable_worker_since', RUN_CLOCK),
     ),
     order_by=(
         'id',
