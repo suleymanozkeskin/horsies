@@ -636,6 +636,8 @@ export class SeatPool {
         break;
       case "pieceTooLarge":
         throw poolDefect(`the seat isolate ${String(seat)} sent a piece of the run ${String(runKey)} over the piece bound`);
+      case "notLatched":
+        throw poolDefect(`the core has no result blocks for the run ${String(runKey)}: the seat isolate ${String(seat)} sent a piece before the latch`);
       case "unknownRun":
         throw poolDefect(`the core does not know the run ${String(runKey)}, whose piece the seat isolate ${String(seat)} sent`);
       default:
