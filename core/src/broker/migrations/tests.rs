@@ -7225,7 +7225,7 @@ SELECT ('00000000-0000-4000-8000-00000000e1' || lpad(n.position::text, 2, '0')):
        FALSE, NULL, NULL, NULL, NULL, NULL, n.result, NULL, now(), NULL, NULL
 FROM (VALUES
     (0, 'FAILED', NULL,
-     '{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"SUB_WORKFLOW_FAILED"},"data":null,"message":"m","sub_workflow_id":"x","sub_workflow_summary":{"error_summary":{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"WORKFLOW_ENQUEUE_FAILED"},"data":null,"message":"m"}}}}}'),
+     '{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"SUB_WORKFLOW_FAILED"},"data":null,"message":"m","sub_workflow_id":"00000000-0000-4000-8000-00000000e00a","sub_workflow_summary":{"status":"FAILED","output":null,"total_nodes":1,"completed_nodes":0,"failed_nodes":1,"skipped_nodes":0,"error_summary":"m"}}}'),
     (1, 'PENDING', '{"retry_policy":{"max_retries":1,"intervals_seconds":[1],"retry_for":["WORKFLOW_FAILED","TASK_EXCEPTION","SUBWORKFLOW_LOAD_FAILED"]},"timeout_ms":null}', NULL),
     (2, 'PENDING', '{"retry_policy":{"max_retries":1,"intervals_seconds":[1],"retry_for":["TASK_EXCEPTION"]},"note":"WORKFLOW_FAILED"}', NULL),
     (3, 'FAILED', NULL,
@@ -7302,7 +7302,7 @@ INSERT INTO horsies_tasks (
     rerun_root_task_id, trace_carrier, trace_id
 ) VALUES (
     '00000000-0000-4000-8000-00000000d201', 'custom.task', 'default', 100,
-    '{"dep":{"__h_taskresult_envelope__":{"inner":{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":"RUN_CANCELLED","data":null,"message":"m"}}}}}',
+    '{"dep":{"__h_taskresult_envelope__":true,"source_task_name":"custom.dep","source_definition_key":null,"inner":{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":"RUN_CANCELLED","data":null,"message":"m"}}}}',
     '{"retry_policy":{"max_retries":2,"intervals_seconds":[1,1],"retry_for":["CHILD_GRAPH_LOAD_FAILED"]}}',
     'ISOLATED', 'forever', now(), now(), 1, sha256('custom'::bytea), NULL, 'PENDING',
     now(), NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 2, 2,
@@ -7461,8 +7461,8 @@ async fn the_run_tables_migration_writes_the_new_code_texts_of_the_runs() {
 }
 
 /// The run-table migration writes the new text of each renamed built-in
-/// code object of a node result (the child summary inside it included) and
-/// of each retry_for element of the node task options, in place. A retry
+/// code object of a node result (a child failure included) and of each
+/// retry_for element of the node task options, in place. A retry
 /// list with no old code, an old code text outside the retry list and an
 /// old code text that is a plain value stay as they were.
 #[tokio::test]
@@ -7482,7 +7482,7 @@ async fn the_run_tables_migration_writes_the_new_code_texts_of_the_nodes() {
         )
         .await,
         [
-            r#"0 {"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"CHILD_RUN_FAILED"},"data":null,"message":"m","sub_workflow_id":"x","sub_workflow_summary":{"error_summary":{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"RUN_ENQUEUE_FAILED"},"data":null,"message":"m"}}}}} -"#,
+            r#"0 {"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"CHILD_RUN_FAILED"},"data":null,"message":"m","sub_workflow_id":"00000000-0000-4000-8000-00000000e00a","sub_workflow_summary":{"status":"FAILED","output":null,"total_nodes":1,"completed_nodes":0,"failed_nodes":1,"skipped_nodes":0,"error_summary":"m"}}} -"#,
             r#"1 - {"retry_policy":{"max_retries":1,"intervals_seconds":[1],"retry_for":["RUN_FAILED","TASK_EXCEPTION","CHILD_GRAPH_LOAD_FAILED"]},"timeout_ms":null}"#,
             r#"2 - {"retry_policy":{"max_retries":1,"intervals_seconds":[1],"retry_for":["TASK_EXCEPTION"]},"note":"WORKFLOW_FAILED"}"#,
             r#"3 {"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":{"__builtin_task_code__":"RUN_RECOVERY_LIMIT_REACHED"},"data":{"case":"x"},"message":"m"}} -"#,
