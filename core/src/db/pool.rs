@@ -372,17 +372,19 @@ impl PoolDeadlines {
     }
 
     fn leaf_creation_deadline(&self, lock_wait: Duration, lock_steps: NonZeroU32) -> WorkDeadline {
-        let work = match self.loop_work {
-            LoopWork::NoLoops => self.checkout_wait,
-            LoopWork::WorkerParent {
-                runner_heartbeat_interval,
-            } => runner_heartbeat_interval,
-        };
-        WorkDeadline::partition_ddl(PartitionDdlBound::LeafCreation {
+        WorkDeadline::partition_ddl(self.leaf_creation_bound(lock_wait, lock_steps))
+    }
+
+    fn leaf_creation_bound(
+        &self,
+        lock_wait: Duration,
+        lock_steps: NonZeroU32,
+    ) -> PartitionDdlBound {
+        PartitionDdlBound::LeafCreation {
             lock_wait,
             lock_steps,
-            work,
-        })
+            work: self.worker_parent_work_bound(),
+        }
     }
 }
 
@@ -874,6 +876,12 @@ impl CorePool {
         self.deadlines.caller_work_deadline()
     }
 
+    /// The bound of [`CorePool::caller_work_deadline`]: the declared
+    /// `pool_timeout_seconds`.
+    pub(crate) fn caller_work_bound(&self) -> Duration {
+        self.deadlines.checkout_wait
+    }
+
     /// The deadline of a unit of the worker parent that starts now, before
     /// its checkout: one runner heartbeat interval on a worker pool, the
     /// caller-work deadline on a pool without worker loops
@@ -928,10 +936,16 @@ impl CorePool {
         self.deadlines.leaf_creation_deadline(lock_wait, lock_steps)
     }
 
-    /// The declared `pool_timeout_seconds` of the pool: the bound of a unit
-    /// of caller work ([`CorePool::caller_work_deadline`]).
-    pub(crate) fn caller_work_bound(&self) -> Duration {
-        self.deadlines.checkout_wait
+    /// The bound of [`CorePool::leaf_creation_deadline`]: `lock_steps` lock
+    /// waits of `lock_wait` each, then the work bound of the pool.
+    pub(crate) fn leaf_creation_bound(
+        &self,
+        lock_wait: Duration,
+        lock_steps: NonZeroU32,
+    ) -> Duration {
+        self.deadlines
+            .leaf_creation_bound(lock_wait, lock_steps)
+            .unit()
     }
 
     /// The size of the pool and its reserve.

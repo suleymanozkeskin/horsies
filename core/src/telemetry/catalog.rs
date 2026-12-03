@@ -215,6 +215,8 @@ pub enum MetricId {
     FinalizeUnstartedReleased,
     RecoveryTasks,
     RecoveryPassFailures,
+    RecoveryGateLost,
+    RecoveryGateBusyPastBound,
     ChildrenStarted,
     ChildrenReplaced,
     ChildBootDuration,
@@ -250,7 +252,7 @@ pub enum MetricId {
 
 impl MetricId {
     /// Every metric, in declaration order.
-    pub const ALL: [Self; 49] = [
+    pub const ALL: [Self; 51] = [
         Self::TaskAttempts,
         Self::TaskAttemptsEndNotKnown,
         Self::TaskRunDuration,
@@ -269,6 +271,8 @@ impl MetricId {
         Self::FinalizeUnstartedReleased,
         Self::RecoveryTasks,
         Self::RecoveryPassFailures,
+        Self::RecoveryGateLost,
+        Self::RecoveryGateBusyPastBound,
         Self::ChildrenStarted,
         Self::ChildrenReplaced,
         Self::ChildBootDuration,
@@ -323,6 +327,8 @@ impl MetricId {
             Self::FinalizeUnstartedReleased => &FINALIZE_UNSTARTED_RELEASED,
             Self::RecoveryTasks => &RECOVERY_TASKS,
             Self::RecoveryPassFailures => &RECOVERY_PASS_FAILURES,
+            Self::RecoveryGateLost => &RECOVERY_GATE_LOST,
+            Self::RecoveryGateBusyPastBound => &RECOVERY_GATE_BUSY_PAST_BOUND,
             Self::ChildrenStarted => &CHILDREN_STARTED,
             Self::ChildrenReplaced => &CHILDREN_REPLACED,
             Self::ChildBootDuration => &CHILD_BOOT_DURATION,
@@ -577,6 +583,24 @@ static RECOVERY_PASS_FAILURES: MetricSpec = MetricSpec {
         name: LabelName::Step,
         values: <RecoveryStep as LabelValue>::VALUES,
     }],
+};
+
+static RECOVERY_GATE_LOST: MetricSpec = MetricSpec {
+    name: "horsies.recovery.gate.lost",
+    kind: MetricKind::Counter,
+    unit: MetricUnit::Count,
+    recorder: Recorder::Worker,
+    help: "Reaper passes that lost the cluster-wide reaper gate and stopped or ended without it.",
+    labels: &[],
+};
+
+static RECOVERY_GATE_BUSY_PAST_BOUND: MetricSpec = MetricSpec {
+    name: "horsies.recovery.gate.busy_past_bound",
+    kind: MetricKind::Counter,
+    unit: MetricUnit::Count,
+    recorder: Recorder::Worker,
+    help: "Runs of reaper intervals in which another session held the cluster-wide reaper gate past the idle bound of the gate plus one check interval; one per run.",
+    labels: &[],
 };
 
 static CHILDREN_STARTED: MetricSpec = MetricSpec {

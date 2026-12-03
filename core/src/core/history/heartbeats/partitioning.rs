@@ -5,14 +5,17 @@ use chrono::{DateTime, Duration, Utc};
 use crate::broker::core_rows::StatementLog;
 use crate::core::history::commands::{is_safe_identifier, LeafBounds, LeafRef};
 use crate::core::history::errors::HistoryError;
+use crate::core::history::maintenance::coverage::Halt;
 use crate::core::history::maintenance::pruning::{
-    pass_candidates, sweep_counts_toward_bound, sweep_retention_leaf, LeafSweep, PruneReach,
+    never_refused, pass_candidates, sweep_counts_toward_bound, sweep_retention_leaf_under,
+    LeafSweep, PruneReach,
 };
 use crate::core::history::names::{HEARTBEATS_TABLE, HEARTBEAT_CLASS_KEY};
 use crate::core::history::outcomes::LeafDrop;
 use crate::core::history::partitions::manager::DetachExpiredLeafOutcome;
 use crate::core::history::partitions::retirement::RetiredClassKind;
 use crate::db::CorePool;
+use crate::worker::recovery::fence::{PassFence, Unfenced};
 
 const HOURLY: Duration = Duration::hours(1);
 const HORIZON_FLOOR: Duration = Duration::hours(1);
@@ -103,16 +106,23 @@ pub struct HeartbeatLeafSwept {
 /// Detach and drop the given expired heartbeat leaves, in the given order,
 /// until `max_acted_leaves` leaves count toward the bound
 /// (`sweep_counts_toward_bound`). Each leaf is swept as a period leaf is
-/// (`pruning::sweep_retention_leaf`). A leaf whose sweep fails counts, since
+/// (`pruning::sweep_retention_leaf_under`). A leaf whose sweep fails counts, since
 /// its effects are unknown; its error goes to the error list and the sweep
 /// goes on with the next leaf. `Truncated` when the bound left leaves for the
 /// next pass.
-pub(crate) async fn sweep_heartbeat_leaves(
+///
+/// The fence admits each unit of each leaf's sweep
+/// ([`sweep_retention_leaf_under`]).
+///
+/// Errors: the refusal of the fence, which stops the sweep at once; the
+/// leaves before it stay committed and the sweep is not reported.
+pub(crate) async fn sweep_heartbeat_leaves_under<F: PassFence>(
     pool: &CorePool,
     log: StatementLog,
     leaves: &[LeafRef],
     max_acted_leaves: usize,
-) -> LeafSweep<HeartbeatLeafSwept> {
+    fence: &F,
+) -> Result<LeafSweep<HeartbeatLeafSwept>, F::Refusal> {
     let mut swept = Vec::new();
     let mut errors = Vec::new();
     let mut acted = 0;
@@ -122,7 +132,7 @@ pub(crate) async fn sweep_heartbeat_leaves(
             reach = PruneReach::Truncated;
             break;
         }
-        match sweep_retention_leaf(pool, log, leaf).await {
+        match sweep_retention_leaf_under(pool, log, leaf, fence).await {
             Ok((detach, drop)) => {
                 acted += usize::from(sweep_counts_toward_bound(&detach, drop.as_ref()));
                 swept.push(HeartbeatLeafSwept {
@@ -131,24 +141,25 @@ pub(crate) async fn sweep_heartbeat_leaves(
                     drop,
                 });
             }
-            Err(error) => {
+            Err(Halt::Refused(refusal)) => return Err(refusal),
+            Err(Halt::Failed(error)) => {
                 acted += 1;
                 errors.push(format!("{}: {error}", leaf.leaf_name()));
             }
         }
     }
-    LeafSweep {
+    Ok(LeafSweep {
         swept,
         errors,
         acted,
         reach,
-    }
+    })
 }
 
 /// Sweep expired heartbeat leaves, oldest first, on a direct or
 /// session-capable core pool: one candidate read (`horsies_prune_candidates`,
 /// at most `MAX_PRUNE_CANDIDATES_PER_PASS` leaves), then
-/// `sweep_heartbeat_leaves` over its heartbeat leaves. `Truncated` when the
+/// `sweep_heartbeat_leaves_under` over its heartbeat leaves. `Truncated` when the
 /// candidate read or the leaf bound left expired leaves for the next pass.
 ///
 /// Errors: the failed candidate read, which sweeps nothing.
@@ -158,13 +169,16 @@ pub(crate) async fn sweep_expired_heartbeat_leaves(
     max_acted_leaves: usize,
 ) -> Result<LeafSweep<HeartbeatLeafSwept>, HistoryError> {
     let candidates = pass_candidates(pool, log).await?;
-    let sweep = sweep_heartbeat_leaves(
-        pool,
-        log,
-        &candidates.of_kind(RetiredClassKind::Heartbeat),
-        max_acted_leaves,
-    )
-    .await;
+    let sweep = never_refused(
+        sweep_heartbeat_leaves_under(
+            pool,
+            log,
+            &candidates.of_kind(RetiredClassKind::Heartbeat),
+            max_acted_leaves,
+            &Unfenced,
+        )
+        .await,
+    );
     let reach = match (candidates.reach, sweep.reach) {
         (PruneReach::WithinBounds, PruneReach::WithinBounds) => PruneReach::WithinBounds,
         _ => PruneReach::Truncated,

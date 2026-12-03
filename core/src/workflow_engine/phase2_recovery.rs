@@ -18,6 +18,7 @@ use crate::core::lifecycle::TerminalizationKind;
 #[cfg(test)]
 use crate::core::types::status::TaskStatus;
 use crate::db::{CheckoutClass, ParameterType, Row, TypedStatement};
+use crate::worker::recovery::fence::{Fenced, PassFence, PassUnit, Unfenced};
 use crate::workflow_engine::child_spec::ChildSpecSource;
 use crate::workflow_engine::recovery_limit::{
     recovery_limit_error, recovery_limit_payloads, run_catching_panic, CandidateFailure,
@@ -243,6 +244,37 @@ pub(crate) async fn drive_phase2_recovery_with(
     max_rows: i64,
     quarantine_after_attempts: u32,
 ) -> Result<Phase2RecoverySummary, WorkflowError> {
+    drive_phase2_recovery_under(
+        broker,
+        build,
+        grace_ms,
+        max_rows,
+        quarantine_after_attempts,
+        &Unfenced,
+    )
+    .await
+    .map(Fenced::ran)
+}
+
+/// [`drive_phase2_recovery_with`] under `fence`. Admits
+/// [`PassUnit::WorkerParentWork`] before the discovery read, before the
+/// count read, before each record's [`phase2_recover`], before the parent
+/// advance chain of a record (one admit for the whole chain), and before
+/// each of the two statements that count a persistent raise.
+///
+/// After a refusal, [`Fenced::Stopped`] carries it: the units before it keep
+/// their effects, the refused unit and the records behind it did not run,
+/// and the summary is dropped.
+///
+/// Errors: as [`drive_phase2_recovery_with`].
+pub(crate) async fn drive_phase2_recovery_under<F: PassFence>(
+    broker: &PostgresBroker,
+    build: &dyn ChildSpecSource,
+    grace_ms: u64,
+    max_rows: i64,
+    quarantine_after_attempts: u32,
+    fence: &F,
+) -> Result<Fenced<Phase2RecoverySummary, F::Refusal>, WorkflowError> {
     let grace_ms = i64::try_from(grace_ms).map_err(|_| {
         WorkflowError::Validation(format!(
             "phase-2 grace of {grace_ms} ms is above the integer range"
@@ -253,6 +285,43 @@ pub(crate) async fn drive_phase2_recovery_with(
             "phase-2 attempt bound {quarantine_after_attempts} is above the integer range"
         ))
     })?;
+    let (candidates, over_attempt_bound) =
+        match read_pending(broker, grace_ms, attempt_bound, max_rows, fence).await? {
+            Fenced::Ran(read) => read,
+            Fenced::Stopped(refusal) => return Ok(Fenced::Stopped(refusal)),
+        };
+    let mut summary = Phase2RecoverySummary {
+        over_attempt_bound,
+        ..Phase2RecoverySummary::default()
+    };
+    for task_id in candidates {
+        summary.considered += 1;
+        let recovered =
+            recover_record(broker, task_id, attempt_bound, build, fence, &mut summary).await;
+        if let Err(refusal) = recovered {
+            return Ok(Fenced::Stopped(refusal));
+        }
+    }
+    Ok(Fenced::Ran(summary))
+}
+
+/// The discovery read and the count read of a pass: the task ids of the
+/// records to recover, and the count of the records at or over the bound.
+/// Each read is one unit under `fence`.
+///
+/// Errors: [`WorkflowError::Broker`] when a read fails;
+/// [`WorkflowError::StepContract`] for a row that does not decode. A refusal
+/// is [`Fenced::Stopped`].
+async fn read_pending<F: PassFence>(
+    broker: &PostgresBroker,
+    grace_ms: i64,
+    attempt_bound: i32,
+    max_rows: i64,
+    fence: &F,
+) -> Result<Fenced<(Vec<Uuid>, i64), F::Refusal>, WorkflowError> {
+    if let Err(refusal) = fence.admit(PassUnit::WorkerParentWork) {
+        return Ok(Fenced::Stopped(refusal));
+    }
     let candidate_rows = run_alone(
         broker,
         CheckoutClass::Reserved,
@@ -269,6 +338,9 @@ pub(crate) async fn drive_phase2_recovery_with(
         .map(|row| column::<Uuid>(row, &DISCOVER_PENDING, "task_id"))
         .collect::<Result<Vec<Uuid>, RowDecodeError>>()
         .map_err(StepContractError::from)?;
+    if let Err(refusal) = fence.admit(PassUnit::WorkerParentWork) {
+        return Ok(Fenced::Stopped(refusal));
+    }
     let count_rows = run_alone(
         broker,
         CheckoutClass::Reserved,
@@ -281,38 +353,53 @@ pub(crate) async fn drive_phase2_recovery_with(
     let over_attempt_bound: i64 = one_row(count_rows, &COUNT_OVER_ATTEMPT_BOUND)
         .and_then(|row| column(&row, &COUNT_OVER_ATTEMPT_BOUND, "over_attempt_bound"))
         .map_err(StepContractError::from)?;
-    let mut summary = Phase2RecoverySummary {
-        over_attempt_bound,
-        ..Phase2RecoverySummary::default()
-    };
-    for task_id in candidates {
-        summary.considered += 1;
-        match run_catching_panic(phase2_recover(broker, task_id, attempt_bound, build)).await {
-            Ok(committed) => {
-                count_recovered(&mut summary, task_id, &committed);
-                advance_after_recovery(broker, task_id, committed, build).await;
-            }
-            Err(failure) => {
-                summary.failed += 1;
-                tracing::error!(
-                    task_id = %task_id,
-                    error_type = failure.error_type(),
-                    error = %failure.detail(),
-                    "Phase-2 recovery failed for task {task_id}: {}: {}",
-                    failure.error_type(),
-                    failure.detail(),
-                );
-                match failure.class() {
-                    FailureClass::Transient => {}
-                    FailureClass::Persistent => {
-                        let record = record_raise(broker, task_id, attempt_bound, &failure).await;
-                        count_raise(&mut summary, task_id, record);
+    Ok(Fenced::Ran((candidates, over_attempt_bound)))
+}
+
+/// Recovers one record into `summary`: its transaction, then the parent
+/// advance it owes, or the count of its persistent raise. A failure of the
+/// record is logged and counted in `summary`, never returned.
+///
+/// Errors: `F::Refusal` when the fence refuses a unit of the record; the
+/// units before it keep their effects.
+async fn recover_record<F: PassFence>(
+    broker: &PostgresBroker,
+    task_id: Uuid,
+    attempt_bound: i32,
+    build: &dyn ChildSpecSource,
+    fence: &F,
+    summary: &mut Phase2RecoverySummary,
+) -> Result<(), F::Refusal> {
+    fence.admit(PassUnit::WorkerParentWork)?;
+    match run_catching_panic(phase2_recover(broker, task_id, attempt_bound, build)).await {
+        Ok(committed) => {
+            count_recovered(summary, task_id, &committed);
+            advance_after_recovery(broker, task_id, committed, build, fence).await
+        }
+        Err(failure) => {
+            summary.failed += 1;
+            tracing::error!(
+                task_id = %task_id,
+                error_type = failure.error_type(),
+                error = %failure.detail(),
+                "Phase-2 recovery failed for task {task_id}: {}: {}",
+                failure.error_type(),
+                failure.detail(),
+            );
+            match failure.class() {
+                FailureClass::Transient => Ok(()),
+                FailureClass::Persistent => {
+                    match record_raise_under(broker, task_id, attempt_bound, &failure, fence).await
+                    {
+                        Ok(Fenced::Ran(record)) => count_raise(summary, task_id, Ok(record)),
+                        Ok(Fenced::Stopped(refusal)) => return Err(refusal),
+                        Err(error) => count_raise(summary, task_id, Err(error)),
                     }
+                    Ok(())
                 }
             }
         }
     }
-    Ok(summary)
 }
 
 /// Counts one committed record into the summary, and logs a retained record
@@ -386,15 +473,23 @@ fn quarantine_result(verdict_text: &str) -> QuarantineResult {
 /// Runs the parent advances that a committed record owes, on the reserve.
 /// A failure or a panic is logged; workflow recovery (case 1.6) advances
 /// the parent node later. Nothing is counted on the record: it committed.
-async fn advance_after_recovery(
+///
+/// Admits once before the advance chain; the chain runs its own units,
+/// which the fence does not see.
+///
+/// Errors: `F::Refusal` when the fence refuses the chain; the record stays
+/// committed and workflow recovery advances its parent later.
+async fn advance_after_recovery<F: PassFence>(
     broker: &PostgresBroker,
     task_id: Uuid,
     committed: CommittedStep<NodeFinishDisposition>,
     build: &dyn ChildSpecSource,
-) {
+    fence: &F,
+) -> Result<(), F::Refusal> {
     if committed.parent_advances.is_empty() {
-        return;
+        return Ok(());
     }
+    fence.admit(PassUnit::WorkerParentWork)?;
     let advanced = run_catching_panic(async {
         advance_parents(
             broker,
@@ -417,6 +512,7 @@ async fn advance_after_recovery(
             failure.detail(),
         );
     }
+    Ok(())
 }
 
 /// Counts one persistent raise of a record: the context read (the workflow
@@ -433,12 +529,33 @@ async fn advance_after_recovery(
 /// recorded, or its outcome is unknown); [`WorkflowError::StepContract`] for
 /// a row outside the contract; [`WorkflowError::Serialization`] when the
 /// limit error does not encode.
+#[cfg(test)]
 async fn record_raise(
     broker: &PostgresBroker,
     task_id: Uuid,
     attempt_bound: i32,
     failure: &CandidateFailure,
 ) -> Result<RaiseRecord, WorkflowError> {
+    record_raise_under(broker, task_id, attempt_bound, failure, &Unfenced)
+        .await
+        .map(Fenced::ran)
+}
+
+/// The count of a persistent raise (see `record_raise`) under `fence`: admits [`PassUnit::WorkerParentWork`]
+/// before the context read and before the count statement. After a refusal
+/// the context read, if it ran, changed nothing, and nothing is counted.
+///
+/// Errors: as the count of a persistent raise. A refusal is [`Fenced::Stopped`].
+async fn record_raise_under<F: PassFence>(
+    broker: &PostgresBroker,
+    task_id: Uuid,
+    attempt_bound: i32,
+    failure: &CandidateFailure,
+    fence: &F,
+) -> Result<Fenced<RaiseRecord, F::Refusal>, WorkflowError> {
+    if let Err(refusal) = fence.admit(PassUnit::WorkerParentWork) {
+        return Ok(Fenced::Stopped(refusal));
+    }
     let rows = run_alone(
         broker,
         CheckoutClass::Reserved,
@@ -446,7 +563,7 @@ async fn record_raise(
     )
     .await?;
     let Some(row) = first_row(rows) else {
-        return Ok(RaiseRecord::PendingAbsent);
+        return Ok(Fenced::Ran(RaiseRecord::PendingAbsent));
     };
     let workflow_id: Uuid =
         column(&row, &RAISED_RECORD_CONTEXT, "workflow_id").map_err(StepContractError::from)?;
@@ -458,6 +575,9 @@ async fn record_raise(
         failure,
         attempt_bound,
     ))?;
+    if let Err(refusal) = fence.admit(PassUnit::WorkerParentWork) {
+        return Ok(Fenced::Stopped(refusal));
+    }
     let rows = run_alone(
         broker,
         CheckoutClass::Reserved,
@@ -470,7 +590,7 @@ async fn record_raise(
             .finish(),
     )
     .await?;
-    Ok(raise_record(rows)?)
+    Ok(Fenced::Ran(raise_record(rows)?))
 }
 
 /// Decodes the one row of `horsies_workflow_phase2_record_raise`. Pure.

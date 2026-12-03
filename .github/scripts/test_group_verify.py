@@ -11,7 +11,9 @@ build runs.
 from __future__ import annotations
 
 import json
+import os
 import re
+import subprocess
 from collections.abc import Mapping
 from datetime import timedelta
 from pathlib import Path
@@ -1219,19 +1221,27 @@ def _entry(profile: FaultProfile, rows: tuple[str, ...]) -> FaultMatrixEntry:
     )
 
 
+FAULTS_ONLY_JOBS = ('python-wheel', 'fault-unit')
+
+
 def _scope_with(*entries: FaultMatrixEntry) -> RunScope:
-    return RunScope(group_verify.SuiteScope.FAULTS_ONLY, group_verify.FaultRowsPlanned(entries))
+    return RunScope(
+        group_verify.SuiteScope.FAULTS_ONLY,
+        group_verify.FaultRowsPlanned(entries),
+        FAULTS_ONLY_JOBS,
+    )
 
 
-PLAIN_DISPATCH = RunScope(group_verify.SuiteScope.ALL_SUITES, group_verify.NoFaultRows())
+PLAIN_DISPATCH = RunScope(
+    group_verify.SuiteScope.ALL_SUITES, group_verify.NoFaultRows(), group_verify.SCOPED_JOBS
+)
 
 
 def test_a_plain_dispatch_requires_every_suite_job() -> None:
     required = group_verify.required_jobs(PLAIN_DISPATCH, ['retry-count-fence'])
     assert set(required) == {
         'resolve',
-        'python-wheel',
-        'fault-unit',
+        *group_verify.SCOPED_JOBS,
         *group_verify.SUITE_JOBS,
         'revert-1',
     }
@@ -1283,11 +1293,11 @@ def test_the_gate_passes_a_clean_plain_dispatch_with_skipped_fault_jobs() -> Non
 
 
 def test_the_run_scope_refuses_an_unknown_only_faults_value() -> None:
-    assert isinstance(group_verify.read_run_scope('yes', '', ''), Err)
+    assert isinstance(group_verify.read_run_scope('yes', '', '', '[]'), Err)
 
 
 def test_a_fault_selector_without_a_matrix_fails_the_gate() -> None:
-    match group_verify.read_run_scope('true', 'l1', ''):
+    match group_verify.read_run_scope('true', 'l1', '', '["python-wheel", "fault-unit"]'):
         case Ok(value=scope):
             pass
         case Err(error=cause):
@@ -1338,6 +1348,10 @@ def test_the_summary_command_exits_one_on_a_malformed_report(
     monkeypatch.setenv('FAULT_ROWS', 'l1')
     monkeypatch.setenv('PLANNED_FAULT_MATRIX', matrix)
     monkeypatch.setenv('TESTED_SHA', SHA)
+    monkeypatch.setenv('SCOPE_JOBS', json.dumps(list(FAULTS_ONLY_JOBS)))
+    monkeypatch.setenv('SCOPE_MODE', 'changed')
+    monkeypatch.setenv('SCOPE_BASE', 'abc')
+    monkeypatch.setenv('SCOPE_CHANGED_COUNT', '2')
     monkeypatch.delenv('GITHUB_STEP_SUMMARY', raising=False)
     out = tmp_path / 'summary.md'
     assert group_verify.command_summary(tmp_path, out) == 1
@@ -1361,6 +1375,511 @@ def test_a_skipped_step_is_listed_beside_failed_steps(tmp_path: Path) -> None:
         '| fault-unit | failure | `fault-folders` (skipped: the tested commit has no faults/ folder), '
         '`fault-unit-tests` (exit 1) |'
     ) in text
+
+
+# ---------------------------------------------------------------- the scope
+
+
+def _changed(*paths: str) -> group_verify.ChangedSince:
+    return group_verify.ChangedSince('base', tuple(paths))
+
+
+def _jobs_of(*paths: str) -> group_verify.ScopedJobs:
+    return group_verify.select_jobs(_changed(*paths))
+
+
+ALL_JOBS = group_verify.SCOPED_JOBS
+
+
+def test_scope_full_selects_every_job() -> None:
+    assert group_verify.select_jobs(group_verify.EveryPath()) == group_verify.ScopedJobs(ALL_JOBS, ())
+
+
+@pytest.mark.parametrize(
+    'path',
+    [
+        'core/src/lib.rs',
+        'Cargo.toml',
+        'Cargo.lock',
+        'rust-toolchain.toml',
+        '.github/workflows/group-verify.yml',
+        '.github/scripts/group_verify.py',
+        'ci/README.md',
+    ],
+)
+def test_a_core_toolchain_or_ci_path_selects_every_job(path: str) -> None:
+    assert _jobs_of(path) == group_verify.ScopedJobs(ALL_JOBS, ())
+
+
+def test_the_two_revert_check_files_select_no_job() -> None:
+    assert _jobs_of('ci/revert-checks.toml', 'ci/revert-checks-merged.toml') == group_verify.ScopedJobs((), ())
+
+
+def test_a_rust_client_path_selects_the_rust_jobs_and_crossclient() -> None:
+    assert _jobs_of('clients/rust/horsies/src/lib.rs').jobs == (
+        'static-checks',
+        'rust-client',
+        'rust-e2e',
+        'python-wheel',
+        'typescript-addon',
+        'crossclient',
+    )
+
+
+def test_a_python_client_path_selects_the_python_jobs() -> None:
+    assert _jobs_of('clients/python/horsies/app.py').jobs == (
+        'static-checks',
+        'python-wheel',
+        'python',
+        'typescript-addon',
+        'crossclient',
+        'fault-unit',
+    )
+
+
+def test_a_python_bridge_path_also_selects_rust_core() -> None:
+    assert 'rust-core' in _jobs_of('clients/python/bridge/src/lib.rs').jobs
+    assert 'rust-core' in _jobs_of('clients/python/codegen/src/main.rs').jobs
+    assert 'rust-core' not in _jobs_of('clients/python/tests/unit/test_x.py').jobs
+
+
+def test_a_typescript_client_path_selects_the_typescript_jobs() -> None:
+    assert _jobs_of('clients/typescript/horsies/src/index.ts').jobs == (
+        'static-checks',
+        'python-wheel',
+        'typescript-unit',
+        'typescript-addon',
+        'typescript-native',
+        'crossclient',
+    )
+
+
+def test_a_typescript_bridge_path_also_selects_rust_core() -> None:
+    assert 'rust-core' in _jobs_of('clients/typescript/bridge/src/lib.rs').jobs
+    assert 'rust-core' in _jobs_of('clients/typescript/codegen/src/main.rs').jobs
+    assert 'rust-core' not in _jobs_of('clients/typescript/tests/x.test.ts').jobs
+
+
+def test_a_crossclient_path_selects_crossclient_and_its_needs() -> None:
+    assert _jobs_of('crossclient/parity/run.py').jobs == (
+        'python-wheel',
+        'typescript-addon',
+        'crossclient',
+    )
+
+
+def test_a_faults_path_selects_fault_unit_and_the_wheel() -> None:
+    assert _jobs_of('faults/tier1/tests/test_l1_outage.py').jobs == ('python-wheel', 'fault-unit')
+
+
+def test_a_docs_page_selects_the_site_build_and_the_jobs_that_build_its_code_blocks() -> None:
+    assert _jobs_of('website/src/content/docs/rust/tasks.md').jobs == (
+        'static-checks',
+        'python-wheel',
+        'python',
+        'docs-website',
+    )
+    assert _jobs_of('website/src/content/docs/typescript/tasks.md').jobs == (
+        'python-wheel',
+        'python',
+        'typescript-unit',
+        'docs-website',
+    )
+    assert _jobs_of('website/src/content/docs/tasks/errors.md').jobs == (
+        'python-wheel',
+        'python',
+        'docs-website',
+    )
+
+
+def test_a_website_path_outside_the_docs_selects_the_site_build_only() -> None:
+    assert _jobs_of('website/src/components/Header.astro').jobs == ('docs-website',)
+
+
+def test_a_root_text_file_selects_the_site_build() -> None:
+    for path in ('CHANGELOG.md', 'README.md', 'CONTRIBUTING.md', 'LICENSE', '.gitignore'):
+        assert _jobs_of(path).jobs == ('docs-website',), path
+
+
+def test_a_formatter_or_tool_path_selects_static_checks() -> None:
+    for path in ('rustfmt.toml', 'clippy.toml', 'tools/contract-check/src/main.rs'):
+        assert _jobs_of(path).jobs == ('static-checks',), path
+
+
+def test_a_path_that_no_rule_names_selects_every_job_and_is_named() -> None:
+    selected = _jobs_of('webui/src/main.ts', 'faults/run')
+    assert selected == group_verify.ScopedJobs(ALL_JOBS, ('webui/src/main.ts',))
+
+
+def test_a_folder_rule_does_not_match_a_file_that_only_starts_with_its_name() -> None:
+    assert _jobs_of('core.md').unmatched == ('core.md',)
+    assert _jobs_of('faultsx/a.py').unmatched == ('faultsx/a.py',)
+
+
+def test_the_jobs_of_several_paths_are_joined_in_workflow_order() -> None:
+    assert _jobs_of('faults/run', 'website/src/components/a.astro').jobs == (
+        'python-wheel',
+        'docs-website',
+        'fault-unit',
+    )
+
+
+def test_a_selected_job_pulls_in_the_jobs_that_it_needs() -> None:
+    assert group_verify.close_over_needs(['crossclient']) == (
+        'python-wheel',
+        'typescript-addon',
+        'crossclient',
+    )
+    assert group_verify.close_over_needs(['typescript-native']) == (
+        'typescript-addon',
+        'typescript-native',
+    )
+    assert group_verify.close_over_needs([]) == ()
+
+
+def test_only_faults_runs_fault_unit_and_the_wheel_whatever_the_paths() -> None:
+    assert group_verify.jobs_of_run(_jobs_of('core/src/lib.rs'), True, True) == (
+        'python-wheel',
+        'fault-unit',
+    )
+
+
+def test_fault_rows_add_the_wheel_to_a_changed_scope() -> None:
+    assert group_verify.jobs_of_run(_jobs_of('website/src/components/a.astro'), False, True) == (
+        'python-wheel',
+        'docs-website',
+    )
+    assert group_verify.jobs_of_run(_jobs_of('website/src/components/a.astro'), False, False) == (
+        'docs-website',
+    )
+
+
+def test_the_scope_outputs_name_each_job_and_the_base() -> None:
+    selected = _jobs_of('faults/run')
+    outputs = group_verify.scope_outputs(
+        group_verify.ScopeMode.CHANGED, _changed('faults/run'), selected, selected.jobs
+    )
+    assert outputs['scope_mode'] == 'changed'
+    assert outputs['scope_base'] == 'base'
+    assert outputs['changed_count'] == '1'
+    assert json.loads(outputs['scope_jobs']) == ['python-wheel', 'fault-unit']
+    assert outputs['run_fault_unit'] == 'true'
+    assert outputs['run_static_checks'] == 'false'
+    full = group_verify.scope_outputs(
+        group_verify.ScopeMode.FULL,
+        group_verify.EveryPath(),
+        group_verify.select_jobs(group_verify.EveryPath()),
+        ALL_JOBS,
+    )
+    assert full['scope_mode'] == 'full'
+    assert set(full[group_verify.scope_output_name(job)] for job in ALL_JOBS) == {'true'}
+
+
+# The revert selection. One entry of a repository file, changed or not.
+
+
+def _revert_entry(identifier: str, file: str = 'core/a.rs', find: str = 'x') -> RevertCheck:
+    return RevertCheck(
+        id=identifier,
+        file=Path(file),
+        find=find,
+        replace='y',
+        command='true',
+        timeout=SHORT_TIMEOUT,
+        env={},
+    )
+
+
+def test_a_revert_check_of_a_changed_file_is_selected() -> None:
+    check = _revert_entry('a', 'core/a.rs')
+    chosen = group_verify.select_revert_checks([check], _changed('core/a.rs'), {'a': check})
+    assert chosen == [check]
+
+
+def test_a_revert_check_with_a_new_entry_is_selected() -> None:
+    check = _revert_entry('new', 'core/b.rs')
+    assert group_verify.select_revert_checks([check], _changed('core/a.rs'), {}) == [check]
+
+
+def test_a_revert_check_with_a_changed_entry_is_selected() -> None:
+    before = _revert_entry('a', 'core/b.rs', find='x')
+    after = _revert_entry('a', 'core/b.rs', find='z')
+    assert group_verify.select_revert_checks([after], _changed('other.rs'), {'a': before}) == [after]
+
+
+def test_a_revert_check_with_an_unchanged_entry_and_file_is_not_selected() -> None:
+    check = _revert_entry('a', 'core/b.rs')
+    assert group_verify.select_revert_checks([check], _changed('core/a.rs'), {'a': check}) == []
+
+
+def test_a_change_under_github_or_ci_selects_every_revert_check() -> None:
+    checks = [_revert_entry('a', 'core/a.rs'), _revert_entry('b', 'core/b.rs')]
+    base = {check.id: check for check in checks}
+    for path in ('.github/workflows/group-verify-revert.yml', '.github/scripts/group_verify.py', 'ci/unit.sh'):
+        assert group_verify.select_revert_checks(checks, _changed(path), base) == checks
+
+
+def test_a_change_of_only_the_revert_check_files_selects_no_unchanged_check() -> None:
+    check = _revert_entry('a', 'core/a.rs')
+    chosen = group_verify.select_revert_checks(
+        [check], _changed('ci/revert-checks.toml', 'ci/revert-checks-merged.toml'), {'a': check}
+    )
+    assert chosen == []
+
+
+def test_scope_full_selects_every_revert_check() -> None:
+    checks = [_revert_entry('a'), _revert_entry('b', 'core/b.rs')]
+    assert group_verify.select_revert_checks(checks, group_verify.EveryPath(), {'a': checks[0]}) == checks
+
+
+def test_the_selected_revert_checks_keep_the_file_order() -> None:
+    checks = [_revert_entry('c', 'core/c.rs'), _revert_entry('a', 'core/a.rs'), _revert_entry('b', 'core/b.rs')]
+    chosen = group_verify.select_revert_checks(
+        checks, _changed('core/b.rs', 'core/c.rs'), {check.id: check for check in checks}
+    )
+    assert [check.id for check in chosen] == ['c', 'b']
+
+
+# The git side of the scope, on a repository in a temporary folder.
+
+
+def _git(repository: Path, *arguments: str) -> str:
+    finished = subprocess.run(
+        ['git', '-C', str(repository), *arguments],
+        capture_output=True,
+        text=True,
+        check=True,
+        env={**os.environ, 'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@t', 'GIT_COMMITTER_NAME': 't', 'GIT_COMMITTER_EMAIL': 't@t'},
+    )
+    return finished.stdout.strip()
+
+
+def _commit(repository: Path, files: Mapping[str, str | None], message: str) -> str:
+    for name, text in files.items():
+        path = repository / name
+        if text is None:
+            path.unlink()
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding='utf-8')
+    _git(repository, 'add', '-A')
+    _git(repository, 'commit', '-q', '-m', message)
+    return _git(repository, 'rev-parse', 'HEAD')
+
+
+CHECK_TOML = """[[check]]
+id = "a"
+file = "core/a.rs"
+find = "x"
+replace = "y"
+command = "true"
+expect = "fail"
+"""
+
+
+@pytest.fixture
+def scoped_repository(tmp_path: Path) -> tuple[Path, str, str]:
+    repository = tmp_path / 'repo'
+    repository.mkdir()
+    _git(repository, 'init', '-q', '-b', 'main')
+    first = _commit(repository, {'core/a.rs': 'x', 'faults/run': '1', 'ci/revert-checks.toml': CHECK_TOML}, 'one')
+    second = _commit(
+        repository,
+        {'core/a.rs': 'xx', 'faults/run': None, 'faults/new': '2'},
+        'two',
+    )
+    return repository, first, second
+
+
+def test_the_changed_paths_list_both_sides_of_a_delete_and_an_add(
+    scoped_repository: tuple[Path, str, str],
+) -> None:
+    repository, first, second = scoped_repository
+    match group_verify.changed_paths(repository, first, second):
+        case Ok(value=changed):
+            assert changed == group_verify.ChangedSince(first, ('core/a.rs', 'faults/new', 'faults/run'))
+        case Err(error=error):
+            pytest.fail(error.cause)
+
+
+def test_the_base_is_the_merge_base_of_since_and_the_tested_commit(
+    scoped_repository: tuple[Path, str, str],
+) -> None:
+    repository, first, second = scoped_repository
+    match group_verify.resolve_base(repository, second, first):
+        case Ok(value=base):
+            assert base == first
+        case Err(error=error):
+            pytest.fail(error.cause)
+
+
+def test_a_since_that_is_a_branch_of_origin_resolves(scoped_repository: tuple[Path, str, str]) -> None:
+    repository, first, second = scoped_repository
+    _git(repository, 'update-ref', 'refs/remotes/origin/integration/g', first)
+    match group_verify.resolve_base(repository, 'integration/g', second):
+        case Ok(value=base):
+            assert base == first
+        case Err(error=error):
+            pytest.fail(error.cause)
+
+
+def test_an_empty_since_uses_the_program_branch(scoped_repository: tuple[Path, str, str]) -> None:
+    repository, first, second = scoped_repository
+    _git(repository, 'update-ref', 'refs/remotes/origin/program/durable-execution', first)
+    assert group_verify.resolve_base(repository, '', second) == Ok(first)
+
+
+def test_a_since_that_does_not_resolve_fails_with_its_name(
+    scoped_repository: tuple[Path, str, str],
+) -> None:
+    repository, _, second = scoped_repository
+    match group_verify.resolve_base(repository, 'no-such-ref', second):
+        case Err(error=error):
+            assert error.subject == 'since no-such-ref'
+            assert 'does not resolve' in error.cause
+        case Ok():
+            pytest.fail('an unknown ref resolved')
+
+
+def test_an_empty_since_without_the_program_branch_fails(
+    scoped_repository: tuple[Path, str, str],
+) -> None:
+    repository, _, second = scoped_repository
+    match group_verify.resolve_base(repository, '', second):
+        case Err(error=error):
+            assert error.subject == 'since origin/program/durable-execution'
+        case Ok():
+            pytest.fail('a missing program branch resolved')
+
+
+def test_scope_full_reads_no_git_data(tmp_path: Path) -> None:
+    assert group_verify.read_scope_basis(tmp_path, group_verify.ScopeMode.FULL, 'none', 'none') == Ok(
+        group_verify.EveryPath()
+    )
+
+
+def test_the_base_entries_are_read_from_the_base_commit(
+    scoped_repository: tuple[Path, str, str],
+) -> None:
+    repository, first, _ = scoped_repository
+    entries = group_verify.read_base_checks(repository, first, Path('ci/revert-checks.toml'))
+    assert list(entries) == ['a']
+
+
+def test_a_base_without_the_check_file_has_no_entry(scoped_repository: tuple[Path, str, str]) -> None:
+    repository, first, _ = scoped_repository
+    assert group_verify.read_base_checks(repository, first, Path('ci/missing.toml')) == {}
+
+
+def test_the_plan_command_keeps_the_checks_of_the_scope(
+    scoped_repository: tuple[Path, str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    repository, first, second = scoped_repository
+    output = tmp_path / 'github-output'
+    monkeypatch.setenv('GITHUB_OUTPUT', str(output))
+    _commit(repository, {'docs/unrelated.md': 'text'}, 'unrelated file')
+    third = _git(repository, 'rev-parse', 'HEAD')
+    check_file = repository / 'ci' / 'revert-checks.toml'
+    arguments = ['plan', '--file', str(check_file), '--repository', str(repository)]
+    assert group_verify.main([*arguments, '--scope', 'changed', '--base', first, '--sha', third]) == 0
+    assert 'ids=["a"]' in output.read_text(encoding='utf-8')
+    output.write_text('', encoding='utf-8')
+    assert group_verify.main([*arguments, '--scope', 'changed', '--base', second, '--sha', third]) == 0
+    assert 'ids=[]' in output.read_text(encoding='utf-8')
+    output.write_text('', encoding='utf-8')
+    assert group_verify.main([*arguments, '--scope', 'full']) == 0
+    assert 'ids=["a"]' in output.read_text(encoding='utf-8')
+
+
+def test_the_plan_command_fails_when_the_base_does_not_resolve(
+    scoped_repository: tuple[Path, str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repository, _, second = scoped_repository
+    monkeypatch.delenv('GITHUB_OUTPUT', raising=False)
+    check_file = repository / 'ci' / 'revert-checks.toml'
+    exit_code = group_verify.main(
+        ['plan', '--file', str(check_file), '--repository', str(repository),
+         '--scope', 'changed', '--base', 'deadbeef', '--sha', second]
+    )
+    assert exit_code == 1
+
+
+def test_the_scope_command_fails_when_since_does_not_resolve(
+    scoped_repository: tuple[Path, str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repository, _, second = scoped_repository
+    monkeypatch.delenv('GITHUB_OUTPUT', raising=False)
+    exit_code = group_verify.main(
+        ['scope', '--repository', str(repository), '--scope', 'changed', '--since', 'nope',
+         '--sha', second, '--only-faults', 'false']
+    )
+    assert exit_code == 1
+
+
+# The scope in the summary.
+
+
+def test_the_summary_reads_the_scoped_jobs_and_refuses_an_unknown_job() -> None:
+    assert group_verify.read_scoped_jobs('["fault-unit", "python-wheel"]') == Ok(
+        ('python-wheel', 'fault-unit')
+    )
+    assert isinstance(group_verify.read_scoped_jobs('["static-checks", "nope"]'), Err)
+    assert isinstance(group_verify.read_scoped_jobs(''), Err)
+    assert isinstance(group_verify.read_scoped_jobs('{"a": 1}'), Err)
+
+
+def test_the_summary_reads_the_scope_note() -> None:
+    assert group_verify.read_scope_note('full', '', '0') == Ok(group_verify.FullScopeNote())
+    assert group_verify.read_scope_note('changed', 'abc', '7') == Ok(
+        group_verify.ChangedScopeNote('abc', 7)
+    )
+    assert isinstance(group_verify.read_scope_note('changed', 'abc', ''), Err)
+    assert isinstance(group_verify.read_scope_note('both', '', ''), Err)
+
+
+def test_a_skipped_job_that_the_scope_leaves_out_is_not_a_gate_failure() -> None:
+    scope = RunScope(group_verify.SuiteScope.ALL_SUITES, group_verify.NoFaultRows(), ('python-wheel', 'fault-unit'))
+    required = group_verify.required_jobs(scope, [])
+    assert 'python' not in required
+    jobs = {job: JobResult.SUCCESS for job in required}
+    jobs['python'] = JobResult.SKIPPED
+    assert group_verify.gate_failures(jobs, required, scope, {}, []) == []
+
+
+def test_a_skipped_job_that_the_scope_requires_fails_the_gate() -> None:
+    scope = RunScope(group_verify.SuiteScope.ALL_SUITES, group_verify.NoFaultRows(), ('python-wheel', 'python'))
+    required = group_verify.required_jobs(scope, [])
+    jobs = {job: JobResult.SUCCESS for job in required}
+    jobs['python'] = JobResult.SKIPPED
+    assert group_verify.gate_failures(jobs, required, scope, {}, []) == [
+        group_verify.GateFailure('python', 'this run requires the job, and it was skipped')
+    ]
+
+
+def test_the_summary_table_marks_out_of_scope_jobs_and_prints_the_scope() -> None:
+    jobs = {'resolve': JobResult.SUCCESS, 'python': JobResult.SKIPPED, 'fault-plan': JobResult.SKIPPED}
+    text = group_verify.render_summary(
+        jobs,
+        {},
+        {},
+        'ref',
+        'sha',
+        scope_note=group_verify.ChangedScopeNote('abc123', 3),
+        out_of_scope=frozenset({'python'}),
+    )
+    assert 'Scope: changed' in text
+    assert 'Since: `abc123`' in text
+    assert 'Changed paths: 3' in text
+    assert '| python | out of scope |' in text
+    assert '| fault-plan | skipped |' in text
+    assert 'Scope: full' in group_verify.render_summary({}, {}, {}, 'ref', 'sha')
+
+
+def test_the_out_of_scope_jobs_are_empty_in_a_faults_only_run() -> None:
+    scope = RunScope(group_verify.SuiteScope.FAULTS_ONLY, group_verify.NoFaultRows(), FAULTS_ONLY_JOBS)
+    assert group_verify.out_of_scope_jobs(scope, group_verify.required_jobs(scope, [])) == frozenset()
 
 
 # ---------------------------------------------------------------- the workflow graph
@@ -1540,7 +2059,16 @@ class _DefaultEmpty(dict[str, str]):
         return ''
 
 
+def _resolve_outputs(run_jobs: tuple[str, ...]) -> dict[str, str]:
+    """The `run_<job>` outputs of resolve for a run that starts `run_jobs`."""
+    return {
+        group_verify.scope_output_name(job): 'true' if job in run_jobs else 'false'
+        for job in group_verify.SCOPED_JOBS
+    }
+
+
 PLAN_OUTPUTS: dict[str, dict[str, str]] = {
+    'resolve': _resolve_outputs(group_verify.SCOPED_JOBS),
     'revert-plan': {
         'count': '1',
         'ids': '["retry-count-fence"]',
@@ -1585,7 +2113,7 @@ def test_a_plain_dispatch_runs_every_suite_job_and_no_fault_job() -> None:
 def test_a_faults_only_dispatch_runs_the_fault_jobs_and_no_suite() -> None:
     results = _simulate(
         {'ref': 'r', 'fault_rows': 'all', 'fault_profile': 'both', 'only_faults': True},
-        PLAN_OUTPUTS,
+        {**PLAN_OUTPUTS, 'resolve': _resolve_outputs(FAULTS_ONLY_JOBS)},
     )
     ran = {name for name, result in results.items() if result == 'success'}
     assert ran == {
@@ -1599,6 +2127,73 @@ def test_a_faults_only_dispatch_runs_the_fault_jobs_and_no_suite() -> None:
         'fault',
         'summary',
     }
+
+
+def test_a_changed_scope_skips_the_jobs_that_read_no_changed_path() -> None:
+    selected = group_verify.select_jobs(
+        group_verify.ChangedSince('b', ('faults/tier1/tests/test_l1_outage.py',))
+    )
+    run_jobs = group_verify.jobs_of_run(selected, only_faults=False, has_fault_rows=False)
+    results = _simulate(
+        {'ref': 'r', 'fault_rows': '', 'fault_profile': 'fast', 'only_faults': False},
+        {**PLAN_OUTPUTS, 'resolve': _resolve_outputs(run_jobs)},
+    )
+    ran = {name for name, result in results.items() if result == 'success'}
+    assert ran == {'resolve', 'python-wheel', 'fault-unit', 'revert-plan', 'revert-1', 'summary'}
+    scope = RunScope(group_verify.SuiteScope.ALL_SUITES, group_verify.NoFaultRows(), run_jobs)
+    required = group_verify.required_jobs(scope, ['retry-count-fence'])
+    assert set(required) <= ran
+    assert group_verify.out_of_scope_jobs(scope, required) == set(group_verify.SCOPED_JOBS) - ran
+
+
+def test_every_scoped_job_of_the_workflow_follows_its_run_output() -> None:
+    for job in group_verify.SCOPED_JOBS:
+        for selected_jobs in (group_verify.SCOPED_JOBS, ()):
+            results = _simulate(
+                {'ref': 'r', 'fault_rows': '', 'fault_profile': 'fast', 'only_faults': False},
+                {**PLAN_OUTPUTS, 'resolve': _resolve_outputs(selected_jobs)},
+            )
+            expected = 'success' if job in selected_jobs else 'skipped'
+            assert results[job] == expected, f'{job} with the jobs {selected_jobs}'
+
+
+def test_the_needs_of_the_scoped_jobs_are_the_needs_of_the_workflow() -> None:
+    jobs = _workflow_jobs()
+    scoped = set(group_verify.SCOPED_JOBS)
+    for job in group_verify.SCOPED_JOBS:
+        assert set(_needs(jobs[job])) & scoped == set(group_verify.SCOPED_JOB_NEEDS.get(job, ()))
+        assert group_verify.SCOPED_JOBS.index(job) > max(
+            (group_verify.SCOPED_JOBS.index(need) for need in group_verify.SCOPED_JOB_NEEDS.get(job, ())),
+            default=-1,
+        )
+
+
+def test_resolve_publishes_one_output_per_scoped_job_and_the_summary_reads_them() -> None:
+    jobs = _workflow_jobs()
+    outputs = jobs['resolve']['outputs']
+    for job in group_verify.SCOPED_JOBS:
+        name = group_verify.scope_output_name(job)
+        assert outputs[name] == f'${{{{ steps.scope.outputs.{name} }}}}'
+    env = next(s for s in jobs['summary']['steps'] if s.get('name') == 'Write the summary')['env']
+    assert env['SCOPE_JOBS'] == '${{ needs.resolve.outputs.scope_jobs }}'
+    assert env['SCOPE_MODE'] == '${{ needs.resolve.outputs.scope_mode }}'
+    assert env['SCOPE_BASE'] == '${{ needs.resolve.outputs.scope_base }}'
+    assert env['SCOPE_CHANGED_COUNT'] == '${{ needs.resolve.outputs.changed_count }}'
+
+
+def test_revert_plan_runs_the_script_of_the_workflow_commit() -> None:
+    steps = _workflow_jobs()['revert-plan']['steps']
+    plan = next(step for step in steps if step.get('id') == 'plan')
+    assert plan['run'].lstrip().startswith('python workflow-scripts/.github/scripts/group_verify.py plan')
+    assert 'tested/ci/revert-checks.toml' in plan['run']
+
+
+def test_the_scope_inputs_default_to_changed_and_empty() -> None:
+    document: Any = yaml.safe_load(WORKFLOW_PATH.read_text(encoding='utf-8'))
+    inputs = document[True]['workflow_dispatch']['inputs']
+    assert inputs['scope']['default'] == 'changed'
+    assert inputs['scope']['options'] == ['changed', 'full']
+    assert inputs['since']['default'] == ''
 
 
 def test_a_full_dispatch_with_fault_rows_runs_every_job() -> None:
@@ -1761,3 +2356,109 @@ def test_fault_plan_needs_faketime_only_when_l19_is_selected(tmp_path: Path) -> 
     assert 'mapfile -t tier2_services' in build_step['run']
     assert 'grep -qx' not in build_step['run']
     assert 'NEEDS_FAKETIME' in build_step['run']
+
+
+# ---------------------------------------------------------------- stale functions
+
+OLD_FUNCTION_SQL = (
+    'CREATE OR REPLACE FUNCTION horsies.f(a int) RETURNS int AS $body$\n'
+    '  SELECT a + 1;\n$body$ LANGUAGE sql;\n'
+    'CREATE TABLE t (note text);\n'
+)
+NEWER_FUNCTION_SQL = (
+    'CREATE OR REPLACE FUNCTION f(a int) RETURNS int AS $$ SELECT a + 2; $$ LANGUAGE sql;\n'
+)
+
+
+def migration_repository(tmp_path: Path, files: dict[str, str]) -> Path:
+    folder = tmp_path / 'core' / 'migrations'
+    folder.mkdir(parents=True)
+    for name, text in files.items():
+        (folder / name).write_text(text, encoding='utf-8')
+    return tmp_path
+
+
+def migration_check(file: str, find: str) -> RevertCheck:
+    return RevertCheck('stale', Path(file), find, 'X', 'true', SHORT_TIMEOUT, {})
+
+
+def test_the_newest_definition_is_accepted(tmp_path: Path) -> None:
+    root = migration_repository(
+        tmp_path, {'1_a.sql': 'SELECT 1;', '2_b.sql': OLD_FUNCTION_SQL}
+    )
+    check = migration_check('core/migrations/2_b.sql', 'SELECT a + 1')
+    assert group_verify.match_failures(root, [check]) == []
+
+
+def test_an_older_definition_is_refused_and_names_the_newer_file(
+    tmp_path: Path,
+) -> None:
+    root = migration_repository(
+        tmp_path, {'1_a.sql': OLD_FUNCTION_SQL, '2_b.sql': NEWER_FUNCTION_SQL}
+    )
+    check = migration_check('core/migrations/1_a.sql', 'SELECT a + 1')
+    failures = group_verify.match_failures(root, [check])
+    assert len(failures) == 1
+    assert 'stale' in failures[0]
+    assert '`f`' in failures[0]
+    assert '2_b.sql' in failures[0]
+
+
+def test_a_function_renamed_and_created_again_is_refused(tmp_path: Path) -> None:
+    root = migration_repository(
+        tmp_path,
+        {
+            '1_a.sql': OLD_FUNCTION_SQL,
+            '2_b.sql': 'ALTER FUNCTION horsies.f(int) RENAME TO g;\n',
+            '3_c.sql': 'CREATE FUNCTION g(a int) RETURNS int AS $x$ SELECT 0; $x$ LANGUAGE sql;\n',
+        },
+    )
+    check = migration_check('core/migrations/1_a.sql', 'SELECT a + 1')
+    failures = group_verify.match_failures(root, [check])
+    assert len(failures) == 1
+    assert '`f`' in failures[0]
+    assert '3_c.sql' in failures[0]
+
+
+def test_a_find_outside_any_function_is_accepted(tmp_path: Path) -> None:
+    root = migration_repository(
+        tmp_path, {'1_a.sql': OLD_FUNCTION_SQL, '2_b.sql': NEWER_FUNCTION_SQL}
+    )
+    check = migration_check('core/migrations/1_a.sql', 'CREATE TABLE t')
+    assert group_verify.match_failures(root, [check]) == []
+
+
+def test_a_file_outside_the_migration_folder_is_untouched(tmp_path: Path) -> None:
+    root = migration_repository(tmp_path, {'2_b.sql': NEWER_FUNCTION_SQL})
+    (tmp_path / 'other').mkdir()
+    (tmp_path / 'other' / '1_a.sql').write_text(OLD_FUNCTION_SQL, encoding='utf-8')
+    check = migration_check('other/1_a.sql', 'SELECT a + 1')
+    assert group_verify.match_failures(root, [check]) == []
+
+
+def test_a_bound_that_is_hit_fails_the_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = migration_repository(
+        tmp_path, {'1_a.sql': OLD_FUNCTION_SQL, '2_b.sql': NEWER_FUNCTION_SQL * 3}
+    )
+    monkeypatch.setattr(group_verify, 'MAX_FUNCTIONS_PER_MIGRATION', 2)
+    check = migration_check('core/migrations/1_a.sql', 'SELECT a + 1')
+    failures = group_verify.match_failures(root, [check])
+    assert len(failures) == 1
+    assert 'MAX_FUNCTIONS_PER_MIGRATION' in failures[0]
+    assert '2_b.sql' in failures[0]
+
+
+def test_too_many_later_migrations_fail_the_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = migration_repository(
+        tmp_path,
+        {'1_a.sql': OLD_FUNCTION_SQL, '2_b.sql': 'SELECT 1;', '3_c.sql': 'SELECT 2;'},
+    )
+    monkeypatch.setattr(group_verify, 'MAX_MIGRATION_FILES', 1)
+    check = migration_check('core/migrations/1_a.sql', 'SELECT a + 1')
+    failures = group_verify.match_failures(root, [check])
+    assert len(failures) == 1
+    assert 'MAX_MIGRATION_FILES' in failures[0]

@@ -4,6 +4,8 @@
 //! | Point | Event | Metrics |
 //! |---|---|---|
 //! | [`WorkerTelemetry::task_recovered`], [`WorkerTelemetry::tasks_recovered`] | `TaskRecovered` per row | `horsies.recovery.tasks{action}` |
+//! | [`WorkerTelemetry::gate_lost`] | none | `horsies.recovery.gate.lost` |
+//! | [`WorkerTelemetry::gate_busy_past_bound`] | none | `horsies.recovery.gate.busy_past_bound` |
 
 use chrono::Utc;
 use uuid::Uuid;
@@ -14,6 +16,27 @@ use crate::events::{self, TaskRecovered};
 use crate::telemetry::labels::RecoveryAction;
 
 impl WorkerTelemetry {
+    /// A reaper pass of this worker lost the cluster-wide reaper gate.
+    pub(crate) fn gate_lost(&self) {
+        match self {
+            Self::Off => {}
+            Self::On(on) => {
+                let _recorded = on.metrics.recovery_gate_lost.add((), 1);
+            }
+        }
+    }
+
+    /// A run of reaper intervals of this worker in which another session
+    /// held the cluster-wide reaper gate passed its report bound.
+    pub(crate) fn gate_busy_past_bound(&self) {
+        match self {
+            Self::Off => {}
+            Self::On(on) => {
+                let _recorded = on.metrics.recovery_gate_busy_past_bound.add((), 1);
+            }
+        }
+    }
+
     /// A reaper pass changed task `task_id` (`task_name` on `queue_name`)
     /// with `action`: one `TaskRecovered` and one count of `action`.
     pub(crate) fn task_recovered(

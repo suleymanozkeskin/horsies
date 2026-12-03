@@ -5,7 +5,8 @@
 //! Each read is one autocommit statement, so its parts read one snapshot and
 //! one `now()`.
 //! Both reads run on the main core pool; the reaper's fleet check
-//! ([`read_class_coverage`]) runs the same statement there as reserved work.
+//! ([`read_class_coverage`]) runs the same statement there as reserved work
+//! within the runner heartbeat interval.
 //! The fleet state read (`crate::monitoring::fleet`) runs the fleet check
 //! statement ([`class_coverage_statement`]) with its own time bound, and
 //! decodes its reads of the live snapshots, the rows in flight and the
@@ -31,13 +32,13 @@ use crate::broker::class_coverage::{
     class_coverage, class_report, live_worker, refused, ClassReadRefused, ExecutionClassCoverage,
     ExecutionClassReport, LiveWorker, StreamHead,
 };
-use crate::broker::core_rows::{column, one_row, RowDecodeError};
+use crate::broker::core_rows::{column, one_row, ReadUnit, RowDecodeError};
 use crate::broker::error::BrokerError;
 use crate::broker::postgres::PostgresBroker;
 use crate::broker::result_types::{BrokerOperationSource, DatabaseOperationError, DatabaseResult};
 use crate::core::defaults::WORKER_STATE_LIVE_WINDOW_SECONDS;
 use crate::core::task::Execution;
-use crate::db::{BoundStatement, CheckoutClass, ParameterType, Row, TypedStatement};
+use crate::db::{BoundStatement, ParameterType, Row, TypedStatement};
 
 /// The most snapshot rows inside the live window that a read takes. A worker
 /// writes `WORKER_STATE_LIVE_WINDOW_SECONDS` / snapshot interval rows into the
@@ -256,7 +257,7 @@ impl PostgresBroker {
     ///   the same answer.
     pub async fn get_execution_class_coverage(&self) -> DatabaseResult<ExecutionClassCoverage> {
         let row = self
-            .coverage_row(CheckoutClass::Batch)
+            .coverage_row(ReadUnit::Caller)
             .await
             .map_err(|error| class_statement_failed("get_execution_class_coverage", error))?;
         coverage_from_row(row)
@@ -284,19 +285,19 @@ impl PostgresBroker {
             .map_err(|cause| class_read_refused("get_execution_class_report", &cause))
     }
 
-    /// The row of [`CLASS_COVERAGE_SQL`], read on the main core pool with a
-    /// checkout of `class`: [`CheckoutClass::Batch`] for a caller of the
-    /// handle, [`CheckoutClass::Reserved`] for the reaper. Reads only.
+    /// The row of [`CLASS_COVERAGE_SQL`], read on the main core pool as a
+    /// read of `unit`: [`ReadUnit::Caller`] for a caller of the handle,
+    /// [`ReadUnit::Reaper`] for the reaper. Reads only.
     ///
     /// Errors: [`BrokerError::PoolSettings`], [`BrokerError::Statement`],
     /// [`BrokerError::RowDecode`].
-    async fn coverage_row(&self, class: CheckoutClass) -> Result<CoverageRow, BrokerError> {
+    async fn coverage_row(&self, unit: ReadUnit) -> Result<CoverageRow, BrokerError> {
         let bound = class_coverage_statement();
         let open = self.core_pools_for_read()?;
         self.statement_log().log(&CLASS_COVERAGE);
         let rows = open
             .main()
-            .query(class, &bound, open.main().caller_work_deadline())
+            .query(unit.checkout_class(), &bound, unit.deadline(open.main()))
             .await?;
         Ok(coverage_row_from(rows)?)
     }
@@ -353,14 +354,15 @@ pub(crate) fn coverage_row_from(rows: Vec<Row>) -> Result<CoverageRow, RowDecode
 }
 
 /// The fleet check of [`PostgresBroker::get_execution_class_coverage`] for the reaper,
-/// after each pass: the same statement on the main core pool, checked out as
-/// reserved work ([`CheckoutClass::Reserved`]) as the reaper's other steps.
-/// Same answers and errors; reads only.
+/// after each pass: the same statement on the main core pool, as a read of
+/// the reaper ([`ReadUnit::Reaper`]: reserved work within the runner
+/// heartbeat interval, as the reaper's other steps). Same answers and
+/// errors; reads only.
 pub(crate) async fn read_class_coverage(
     broker: &PostgresBroker,
 ) -> DatabaseResult<ExecutionClassCoverage> {
     let row = broker
-        .coverage_row(CheckoutClass::Reserved)
+        .coverage_row(ReadUnit::Reaper)
         .await
         .map_err(|error| class_statement_failed("get_execution_class_coverage", error))?;
     coverage_from_row(row)

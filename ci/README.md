@@ -1,8 +1,9 @@
 # Group verify
 
-`.github/workflows/group-verify.yml` runs the full verification of one
+`.github/workflows/group-verify.yml` runs the verification of one
 integration branch on GitHub-hosted runners. It has only a
-`workflow_dispatch` trigger. No push or pull request starts it.
+`workflow_dispatch` trigger. No push or pull request starts it. The `scope`
+input selects the jobs and the revert checks (see "Scope").
 
 ## Start a run
 
@@ -12,8 +13,12 @@ gh workflow run group-verify.yml --ref program/durable-execution -f ref=integrat
 
 - `-f ref=...` is the branch, tag or commit to verify. The `resolve` job reads
   its commit once, and every other job checks out that commit.
-- `--ref` selects the version of the workflow file that runs. The scripts and
-  `ci/revert-checks.toml` always come from the tested commit.
+- `--ref` selects the version of the workflow file that runs. The scope
+  script, the revert-check plan and the summary script come from this
+  version. `ci/revert-checks.toml` and the scripts of the suite jobs come from
+  the tested commit.
+- `-f scope=changed|full` and `-f since=<commit or branch>` select what runs
+  (see "Scope"). The default is `scope=changed`.
 - GitHub dispatches a workflow only when the workflow file exists on the
   default branch, or after the workflow has run once. Until then,
   `gh workflow run` answers that it cannot find the workflow.
@@ -25,6 +30,88 @@ gh run list --workflow group-verify.yml --limit 5
 gh run watch <run-id>
 gh run download <run-id> --name group-verify-summary
 ```
+
+## Scope
+
+The `scope` input selects the jobs and the revert checks of the run.
+
+| Input | Values | Effect |
+|---|---|---|
+| `scope` | `changed` (default), `full` | `changed` runs the jobs that read a changed path and the revert checks of a changed file or entry. `full` runs every job and every revert check. |
+| `since` | a commit id, a branch name, or empty (default) | The start of the change. Empty means the merge base of the tested commit and `origin/program/durable-execution`. A branch name is read as a branch of the repository. |
+
+When to use each scope:
+
+- Use `scope=changed` for each change and for each fix round. For a fix
+  round, set `since` to the commit of the last green run of that branch.
+- Use `scope=full` at a phase exit and before a release.
+
+The `resolve` job reads the changed paths: `git diff --name-only` between the
+merge base of `since` and the tested commit. It fails when `since` does not
+resolve to a commit. `group_verify.py scope` maps the paths to jobs with the
+first rule below that matches a path. A job in scope also starts the jobs that
+it needs. The `summary` lists every job that is out of scope as
+`out of scope`, and prints the scope, the base commit and the count of
+changed paths. A job that is out of scope is not a failure. A job that is in
+scope and is skipped fails the run.
+
+| Changed path | Jobs in scope |
+|---|---|
+| `ci/revert-checks.toml`, `ci/revert-checks-merged.toml` | none (the revert-check plan reads them) |
+| `core/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain`, `rust-toolchain.toml`, any other path under `.github/` or `ci/` | every job below |
+| `clients/rust/` | `static-checks`, `rust-client`, `rust-e2e`, `crossclient` |
+| `clients/python/bridge/`, `clients/python/codegen/` | `static-checks`, `rust-core`, `python-wheel`, `python`, `crossclient`, `fault-unit` |
+| `clients/python/` (other paths) | `static-checks`, `python-wheel`, `python`, `crossclient`, `fault-unit` |
+| `clients/typescript/bridge/`, `clients/typescript/codegen/` | `static-checks`, `rust-core`, `typescript-unit`, `typescript-addon`, `typescript-native`, `crossclient` |
+| `clients/typescript/` (other paths) | `static-checks`, `typescript-unit`, `typescript-addon`, `typescript-native`, `crossclient` |
+| `crossclient/` | `crossclient` |
+| `faults/` | `fault-unit` |
+| `website/src/content/docs/rust/` | `docs-website`, `static-checks`, `python` |
+| `website/src/content/docs/typescript/` | `docs-website`, `typescript-unit`, `python` |
+| `website/src/content/docs/` (other pages) | `docs-website`, `python` |
+| `website/` (other paths) | `docs-website` |
+| `tools/`, `rustfmt.toml`, `clippy.toml` | `static-checks` |
+| `CHANGELOG.md`, `CONTRIBUTING.md`, `README.md`, `LICENSE`, `.gitignore` | `docs-website` |
+| any other path | every job below; the `resolve` job prints the path |
+
+"Every job below" is `static-checks`, `rust-core`, `rust-client`, `rust-e2e`,
+`python-wheel`, `python`, `typescript-unit`, `typescript-addon`,
+`typescript-native`, `crossclient`, `docs-website` and `fault-unit`.
+
+The jobs that a job needs:
+
+| Job | Also starts |
+|---|---|
+| `python` | `python-wheel` |
+| `typescript-native` | `typescript-addon` |
+| `crossclient` | `python-wheel`, `typescript-addon` |
+| `fault-unit` | `python-wheel` |
+
+Reasons for the rules that the table does not show:
+
+- The bridge crates and the generators of the clients are members of the
+  Cargo workspace. `static-checks` builds all of them, and `rust-core` tests
+  `horsies-python` and both generators.
+- The Python extractor reads the `python` blocks of every docs page. The Rust
+  docs check reads `website/src/content/docs/rust/` and the Rust skill files.
+  The TypeScript docs check reads `website/src/content/docs/typescript/` and
+  the TypeScript skill files.
+- A run with `fault_rows` also starts `python-wheel`, which the `fault` jobs
+  install. A run with `only_faults` starts only `python-wheel` and
+  `fault-unit`, and ignores the paths.
+- The `revert-plan` job always runs, unless `only_faults` is set.
+
+The revert checks follow their own rule. With `scope=changed`, every check is
+in scope when a changed path is under `.github/` or `ci/` (other than
+`ci/revert-checks.toml` and `ci/revert-checks-merged.toml`), because such a
+change can change how a check runs. Otherwise a check is in scope when its
+`file` is a changed path, or when its entry is new or differs from the entry
+with the same `id` in `ci/revert-checks.toml` at the base. A check whose test
+changed but whose `file` did not is out of scope; the `scope=full` run of a
+milestone runs it. A
+base without the file has no entry, so every check is in scope. With
+`scope=full`, every check is in scope. A run of `scope=changed` plans only
+the checks in scope. The `summary` gate checks only those checks.
 
 ## Jobs
 
@@ -41,8 +128,8 @@ gh run download <run-id> --name group-verify-summary
 | `typescript-native` | the native tests on Bun and on Node; PostgreSQL 18 |
 | `crossclient` | the harness unit tests, the dual-run snapshot tests, and the parity runs of Python, Rust and TypeScript; PostgreSQL 16 |
 | `docs-website` | the contrast gate, the link-check tests and `bun run build` (includes `metric-reference.mjs --check`) |
-| `revert-plan`, `revert-1` .. `revert-4` | the revert checks (below) |
-| `fault-unit` | on every run, against the dev wheel: the fault-harness and runner unit tests (`faults/tests_unit/`, `faults/tier1/tests_unit/`, `faults/tier2/tests_unit/` when `faults/tier2` exists, `.github/scripts/test_group_verify.py`), `pytest --collect-only` of `faults/tier1/tests` and `faults/tier2/tests` (imports every row module), and `faults/run --resolve-only` |
+| `revert-plan`, `revert-1` .. `revert-4` | the revert checks in scope (below) |
+| `fault-unit` | on every run of `scope=full`, and when a path in its scope row changed, against the dev wheel: the fault-harness and runner unit tests (`faults/tests_unit/`, `faults/tier1/tests_unit/`, `faults/tier2/tests_unit/` when `faults/tier2` exists, `.github/scripts/test_group_verify.py`), `pytest --collect-only` of `faults/tier1/tests` and `faults/tier2/tests` (imports every row module), and `faults/run --resolve-only` |
 | `fault-plan`, `rust-fault-worker`, `fault` | the fault rows that `fault_rows` selects (below); skipped when `fault_rows` is empty |
 | `summary` | one table of every job, its steps that did not pass, every revert check and every fault row; fails the run on a gate (below) |
 
@@ -147,9 +234,10 @@ do not fail. A second run at the same time makes all of them wait longer.
 The `summary` job fails when the run has one of these:
 
 - a job that ended `failure` or `cancelled`;
-- a skipped job that the run requires: `resolve`, `python-wheel` and
-  `fault-unit` always; every suite job and `revert-plan` unless
-  `only_faults`, and `revert-N` for each part that the plan fills; `fault-plan` and
+- a skipped job that the run requires: `resolve` always; every job that the
+  scope selects (`python-wheel` and `fault-unit` when `only_faults`);
+  `revert-plan` unless `only_faults`, and `revert-N` for each part that the
+  plan fills; `fault-plan` and
   `fault` when `fault_rows` is set, with `rust-fault-worker` and
   `typescript-addon` when a selected row needs them;
 - a revert check that is not CAUGHT;

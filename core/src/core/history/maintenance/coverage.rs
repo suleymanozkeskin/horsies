@@ -18,6 +18,8 @@ use crate::db::{
     StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
 
+use crate::worker::recovery::fence::{Fenced, PassFence, PassUnit, Unfenced};
+
 pub use super::coverage_functions::CoverageRequest;
 use super::coverage_functions::{
     create_heartbeat_leaf, create_history_leaf, probe_coverage, register_retention_classes,
@@ -203,7 +205,7 @@ const LEAF_BUSY_BACKOFF_MS: u64 = 25;
 /// `horsies_create_partition_leaf` runs with `SET lock_timeout TO '2s'`
 /// (0008_history_maintenance_functions.sql), which applies to each lock it
 /// waits for, and answers `BUSY` at the first one that is not granted.
-const LEAF_CREATE_LOCK_WAIT: Duration = Duration::from_secs(2);
+pub(crate) const LEAF_CREATE_LOCK_WAIT: Duration = Duration::from_secs(2);
 
 /// The most locks that one call of `horsies_create_partition_leaf` waits for
 /// in sequence. The create path waits for three: `CREATE TABLE ... PARTITION
@@ -212,7 +214,7 @@ const LEAF_CREATE_LOCK_WAIT: Duration = Duration::from_secs(2);
 /// damaged index (the `ALTER INDEX ... RENAME` and the `DROP INDEX`), and a
 /// history leaf has two indexes: four, the larger count. The unit tests pin
 /// each number to the SQL text.
-const LEAF_CREATE_LOCK_STEPS: NonZeroU32 = match NonZeroU32::new(4) {
+pub(crate) const LEAF_CREATE_LOCK_STEPS: NonZeroU32 = match NonZeroU32::new(4) {
     Some(steps) => steps,
     None => panic!("the lock steps of a leaf creation are non-zero"),
 };
@@ -229,6 +231,49 @@ static COVERAGE_GATE_TRY_LOCK: TypedStatement = TypedStatement::new(
     "SELECT pg_try_advisory_xact_lock(hashtextextended('horsies:partition-coverage:v1', 1601))",
     &[],
 );
+
+/// Why a fenced run stopped before its value: the fence refused a unit, or
+/// a unit failed. Internal to the fenced runs of maintenance.
+#[derive(Debug)]
+pub(crate) enum Halt<R> {
+    /// The fence refused a unit with `R`; the unit did not run.
+    Refused(R),
+    /// A unit failed.
+    Failed(HistoryError),
+}
+
+impl<R> From<HistoryError> for Halt<R> {
+    fn from(error: HistoryError) -> Self {
+        Self::Failed(error)
+    }
+}
+
+/// Asks `fence` to admit a unit of the class `unit`, to run next. Reads the
+/// monotonic clock.
+///
+/// Errors: [`Halt::Refused`] when the fence refuses the unit.
+pub(crate) fn admit_unit<F: PassFence>(fence: &F, unit: PassUnit) -> Result<(), Halt<F::Refusal>> {
+    fence.admit(unit).map_err(Halt::Refused)
+}
+
+/// The end of a fenced run as the result of its public form: a refusal is
+/// [`Fenced::Stopped`], a failure is the error. Pure.
+pub(crate) fn into_fenced<T, R>(result: Result<T, Halt<R>>) -> Result<Fenced<T, R>, HistoryError> {
+    match result {
+        Ok(value) => Ok(Fenced::Ran(value)),
+        Err(Halt::Refused(refusal)) => Ok(Fenced::Stopped(refusal)),
+        Err(Halt::Failed(error)) => Err(error),
+    }
+}
+
+/// The reverse of [`into_fenced`]. Pure.
+pub(crate) fn from_fenced<T, R>(result: Result<Fenced<T, R>, HistoryError>) -> Result<T, Halt<R>> {
+    match result {
+        Ok(Fenced::Ran(value)) => Ok(value),
+        Ok(Fenced::Stopped(refusal)) => Err(Halt::Refused(refusal)),
+        Err(error) => Err(Halt::Failed(error)),
+    }
+}
 
 async fn retry_busy_leaf(attempt: u32) {
     let jitter_ms = rand::random::<u64>() % LEAF_BUSY_BACKOFF_MS;
@@ -274,41 +319,25 @@ enum DamagedLeaf<'a> {
 /// of partition DDL: its checkout, `BEGIN`, the call and `COMMIT` share the
 /// deadline of a leaf creation ([`LEAF_CREATE_LOCK_STEPS`] lock waits of
 /// [`LEAF_CREATE_LOCK_WAIT`] each, and the work bound of the pool), so the
-/// server answers `BUSY` before the client deadline.
+/// server answers `BUSY` before the client deadline. The fence admits each
+/// attempt ([`PassUnit::LeafCreation`]) after the retry delay, so a refused
+/// attempt leaves no connection held.
 ///
-/// Errors: the checkout, `BEGIN`, the call or `COMMIT` failed
-/// ([`HistoryError::Statement`]; nothing of this leaf committed, except
-/// after `OutcomeUnknown` at `COMMIT`), or the row breaks the function's
-/// contract.
-async fn maintain_leaf(
+/// Errors: [`Halt::Refused`] when the fence refuses an attempt; the
+/// attempts before it ended. [`Halt::Failed`] when the checkout, `BEGIN`,
+/// the call or `COMMIT` failed ([`HistoryError::Statement`]; nothing of
+/// this leaf committed, except after `OutcomeUnknown` at `COMMIT`), or the
+/// row breaks the function's contract.
+async fn maintain_leaf_under<F: PassFence>(
     pool: &CorePool,
     log: StatementLog,
     leaf: DamagedLeaf<'_>,
-) -> Result<LeafCreation, HistoryError> {
-    let first = match leaf {
-        DamagedLeaf::History(_) => &CREATE_HISTORY_LEAF,
-        DamagedLeaf::Heartbeat(_) => &CREATE_HEARTBEAT_LEAF,
-    };
+    fence: &F,
+) -> Result<LeafCreation, Halt<F::Refusal>> {
     let mut attempt: u32 = 1;
     loop {
-        let outcome = {
-            let deadline =
-                pool.leaf_creation_deadline(LEAF_CREATE_LOCK_WAIT, LEAF_CREATE_LOCK_STEPS);
-            let mut connection = maintenance_connection(pool, first, deadline).await?;
-            let mut transaction = connection
-                .begin(IsolationLevel::ServerDefault, deadline)
-                .await?;
-            let outcome = match leaf {
-                DamagedLeaf::History(leaf) => {
-                    create_history_leaf(&mut transaction, log, leaf, deadline).await?
-                }
-                DamagedLeaf::Heartbeat(leaf) => {
-                    create_heartbeat_leaf(&mut transaction, log, leaf, deadline).await?
-                }
-            };
-            transaction.commit(deadline).await?;
-            outcome
-        };
+        admit_unit(fence, PassUnit::LeafCreation)?;
+        let outcome = leaf_creation_attempt(pool, log, leaf).await?;
         match outcome {
             LeafCreation::Busy { .. } if attempt < LEAF_BUSY_ATTEMPTS => {
                 retry_busy_leaf(attempt).await;
@@ -317,6 +346,36 @@ async fn maintain_leaf(
             outcome => return Ok(outcome),
         }
     }
+}
+
+/// One attempt of [`maintain_leaf_under`]: one unit of partition DDL on its
+/// own connection, which goes back to the pool when the attempt ends.
+///
+/// Errors: as [`maintain_leaf_under`], without the refusal.
+async fn leaf_creation_attempt(
+    pool: &CorePool,
+    log: StatementLog,
+    leaf: DamagedLeaf<'_>,
+) -> Result<LeafCreation, HistoryError> {
+    let first = match leaf {
+        DamagedLeaf::History(_) => &CREATE_HISTORY_LEAF,
+        DamagedLeaf::Heartbeat(_) => &CREATE_HEARTBEAT_LEAF,
+    };
+    let deadline = pool.leaf_creation_deadline(LEAF_CREATE_LOCK_WAIT, LEAF_CREATE_LOCK_STEPS);
+    let mut connection = maintenance_connection(pool, first, deadline).await?;
+    let mut transaction = connection
+        .begin(IsolationLevel::ServerDefault, deadline)
+        .await?;
+    let outcome = match leaf {
+        DamagedLeaf::History(leaf) => {
+            create_history_leaf(&mut transaction, log, leaf, deadline).await?
+        }
+        DamagedLeaf::Heartbeat(leaf) => {
+            create_heartbeat_leaf(&mut transaction, log, leaf, deadline).await?
+        }
+    };
+    transaction.commit(deadline).await?;
+    Ok(outcome)
 }
 
 /// One probe statement on a connection of `pool`. Reads only.
@@ -434,9 +493,26 @@ pub(crate) async fn run_coverage_pass(
     request: &CoverageRequest,
     serialization: CoverageSerialization,
 ) -> Result<CoverageOutcome, HistoryError> {
-    Ok(coverage_pass(pool, log, request, serialization)
-        .await?
-        .outcome)
+    run_coverage_pass_under(pool, log, request, serialization, &Unfenced)
+        .await
+        .map(Fenced::ran)
+}
+
+/// [`run_coverage_pass`] under `fence`: the fence admits each unit of the
+/// pass before it starts. When the fence refuses a unit, the pass stops
+/// there: the units before it keep their effects (each leaf commits alone,
+/// and the gate is released), and the result is [`Fenced::Stopped`].
+///
+/// Errors: as [`run_coverage_pass`].
+pub(crate) async fn run_coverage_pass_under<F: PassFence>(
+    pool: &CorePool,
+    log: StatementLog,
+    request: &CoverageRequest,
+    serialization: CoverageSerialization,
+    fence: &F,
+) -> Result<Fenced<CoverageOutcome, F::Refusal>, HistoryError> {
+    let pass = coverage_pass_under(pool, log, request, serialization, fence).await;
+    into_fenced(pass).map(|fenced| fenced.map(|pass| pass.outcome))
 }
 
 /// The startup coverage pass of a worker: the gated pass of `request` on
@@ -451,20 +527,24 @@ pub(crate) async fn run_startup_coverage_pass(
     log: StatementLog,
     request: &CoverageRequest,
 ) -> Result<StartupCoverageOutcome, HistoryError> {
-    let pass = coverage_pass(pool, log, request, CoverageSerialization::Gated).await?;
-    startup_verdict(pass)
+    let pass =
+        coverage_pass_under(pool, log, request, CoverageSerialization::Gated, &Unfenced).await;
+    startup_verdict(into_fenced(pass)?.ran())
 }
 
 /// The steps of [`run_coverage_pass`], with how the heartbeat leaves of the
-/// pass ended.
+/// pass ended. The fence admits the first probe and each unit after it.
 ///
-/// Errors: as [`run_coverage_pass`].
-async fn coverage_pass(
+/// Errors: [`Halt::Refused`] when the fence refuses a unit; else as
+/// [`run_coverage_pass`].
+async fn coverage_pass_under<F: PassFence>(
     pool: &CorePool,
     log: StatementLog,
     request: &CoverageRequest,
     serialization: CoverageSerialization,
-) -> Result<CoveragePass, HistoryError> {
+    fence: &F,
+) -> Result<CoveragePass, Halt<F::Refusal>> {
+    admit_unit(fence, PassUnit::WorkerParentWork)?;
     let probe = probe_in_pool(pool, log, request).await?;
     if probe.is_healthy() {
         return Ok(CoveragePass::without_heartbeat_stop(ensured_from_probe(
@@ -472,33 +552,35 @@ async fn coverage_pass(
         )));
     }
     match takes_coverage_gate(serialization, pool.sizing().size()) {
-        false => repair_partition_coverage(pool, log, request, probe).await,
-        true => repair_under_coverage_gate(pool, log, request).await,
+        false => repair_partition_coverage_under(pool, log, request, probe, fence).await,
+        true => repair_under_coverage_gate(pool, log, request, fence).await,
     }
 }
 
 /// Take the coverage gate, then probe and repair under it. A gate that
 /// another pass holds repairs nothing: a probe that is healthy by then is
 /// `Ensured`, else the pass is `Failed` at the stage `coverage_gate_busy`.
-async fn repair_under_coverage_gate(
+///
+/// The fence admits the unit that takes the gate and each unit after it.
+/// The release of a held gate is not admitted: it runs on every way out, so
+/// a refusal inside the repair still releases the gate.
+async fn repair_under_coverage_gate<F: PassFence>(
     pool: &CorePool,
     log: StatementLog,
     request: &CoverageRequest,
-) -> Result<CoveragePass, HistoryError> {
+    fence: &F,
+) -> Result<CoveragePass, Halt<F::Refusal>> {
     // One unit takes the gate: the checkout, BEGIN, the try-lock, and the
     // rollback when the gate is busy.
+    admit_unit(fence, PassUnit::WorkerParentWork)?;
     let deadline = pool.worker_parent_work_deadline();
     let mut gate_connection =
         maintenance_connection(pool, &COVERAGE_GATE_TRY_LOCK, deadline).await?;
-    let mut gate = gate_connection
-        .begin(IsolationLevel::ServerDefault, deadline)
-        .await?;
-    let statement = &COVERAGE_GATE_TRY_LOCK;
-    let rows = query_in(&mut gate, log, &statement.bind().finish(), deadline).await?;
-    let acquired: bool = scalar(&one_row(rows, statement)?, statement)?;
+    let (gate, acquired) = try_take_gate(&mut gate_connection, log, deadline).await?;
     if !acquired {
         end_gate(gate, deadline).await;
         drop(gate_connection);
+        admit_unit(fence, PassUnit::WorkerParentWork)?;
         let busy_probe = probe_in_pool(pool, log, request).await?;
         if busy_probe.is_healthy() {
             return Ok(CoveragePass::without_heartbeat_stop(ensured_from_probe(
@@ -515,19 +597,49 @@ async fn repair_under_coverage_gate(
             }),
         ));
     }
-    // Under the gate the probe runs again: another pass may have repaired the
-    // set before the gate was granted.
-    let outcome = match probe_in_pool(pool, log, request).await {
-        Ok(locked_probe) if locked_probe.is_healthy() => Ok(CoveragePass::without_heartbeat_stop(
-            ensured_from_probe(locked_probe),
-        )),
-        Ok(locked_probe) => repair_partition_coverage(pool, log, request, locked_probe).await,
-        Err(error) => Err(error),
-    };
+    let outcome = repair_held_gate(pool, log, request, fence).await;
     // The repair held the gate for as long as it ran. The release is a unit
     // of its own on the held connection: its deadline starts now.
     end_gate(gate, pool.worker_parent_work_deadline()).await;
     outcome
+}
+
+/// `BEGIN` and the try-lock of the coverage gate on `connection`. Returns
+/// the open gate transaction and whether the lock was granted; the caller
+/// ends the transaction ([`end_gate`]).
+///
+/// Errors: `BEGIN` or the try-lock failed, or the row breaks the contract.
+async fn try_take_gate<'connection>(
+    connection: &'connection mut PooledConnection,
+    log: StatementLog,
+    deadline: WorkDeadline,
+) -> Result<(Transaction<'connection>, bool), HistoryError> {
+    let mut gate = connection
+        .begin(IsolationLevel::ServerDefault, deadline)
+        .await?;
+    let statement = &COVERAGE_GATE_TRY_LOCK;
+    let rows = query_in(&mut gate, log, &statement.bind().finish(), deadline).await?;
+    let acquired: bool = scalar(&one_row(rows, statement)?, statement)?;
+    Ok((gate, acquired))
+}
+
+/// The probe and the repair of a pass that holds the coverage gate. Under
+/// the gate the probe runs again: another pass may have repaired the set
+/// before the gate was granted.
+async fn repair_held_gate<F: PassFence>(
+    pool: &CorePool,
+    log: StatementLog,
+    request: &CoverageRequest,
+    fence: &F,
+) -> Result<CoveragePass, Halt<F::Refusal>> {
+    admit_unit(fence, PassUnit::WorkerParentWork)?;
+    let locked_probe = probe_in_pool(pool, log, request).await?;
+    match locked_probe.is_healthy() {
+        true => Ok(CoveragePass::without_heartbeat_stop(ensured_from_probe(
+            locked_probe,
+        ))),
+        false => repair_partition_coverage_under(pool, log, request, locked_probe, fence).await,
+    }
 }
 
 /// Ends the gate transaction within `deadline`, which releases the gate. A
@@ -603,13 +715,17 @@ fn after_repair_round(
 /// [`LEAF_REPAIR_ROUNDS`] rounds of leaf repair, each ended by the final
 /// probe ([`final_coverage_probe`]). A leaf that fails stops its class; the
 /// other classes and the heartbeat leaves are still served.
-async fn repair_partition_coverage(
+///
+/// The fence admits each unit of the repair. A refusal stops the repair
+/// there; the leaves created before it stay committed.
+async fn repair_partition_coverage_under<F: PassFence>(
     pool: &CorePool,
     log: StatementLog,
     request: &CoverageRequest,
     probe: CoverageProbe,
-) -> Result<CoveragePass, HistoryError> {
-    let mut repaired = match repair_registration(pool, log, request, probe).await? {
+    fence: &F,
+) -> Result<CoveragePass, Halt<F::Refusal>> {
+    let mut repaired = match repair_registration_under(pool, log, request, probe, fence).await? {
         RegistrationStep::Healthy(probe) => probe,
         RegistrationStep::Refused(failed) => {
             return Ok(CoveragePass::without_heartbeat_stop(
@@ -622,7 +738,10 @@ async fn repair_partition_coverage(
     let mut republished = false;
     let mut round: u32 = 1;
     loop {
-        let repair = repair_damaged_leaves(pool, log, &repaired).await;
+        let repair = repair_damaged_leaves_under(pool, log, &repaired, fence)
+            .await
+            .map_err(Halt::Refused)?;
+        admit_unit(fence, PassUnit::WorkerParentWork)?;
         let (final_probe, published) = final_coverage_probe(pool, log, request).await?;
         created_history += repair.created_history;
         created_heartbeats += repair.created_heartbeats;
@@ -667,29 +786,26 @@ enum RegistrationStep {
 
 /// The registration step of a repair: nothing when `probe` finds the
 /// registration healthy; else one registration transaction
-/// (`horsies_register_retention_classes`) and a new probe.
+/// (`horsies_register_retention_classes`) and a new probe. The fence admits
+/// each of the two units.
 ///
-/// Errors: the checkout, the registration or the probe failed
+/// Errors: [`Halt::Refused`] when the fence refuses a unit. [`Halt::Failed`]
+/// when the checkout, the registration or the probe failed
 /// ([`HistoryError::Statement`]); nothing of the registration committed,
 /// except after `OutcomeUnknown` at `COMMIT`.
-async fn repair_registration(
+async fn repair_registration_under<F: PassFence>(
     pool: &CorePool,
     log: StatementLog,
     request: &CoverageRequest,
     probe: CoverageProbe,
-) -> Result<RegistrationStep, HistoryError> {
+    fence: &F,
+) -> Result<RegistrationStep, Halt<F::Refusal>> {
     if probe.registration_healthy {
         return Ok(RegistrationStep::Healthy(probe));
     }
-    {
-        let deadline = pool.worker_parent_work_deadline();
-        let mut connection = maintenance_connection(pool, &REGISTER_CLASSES, deadline).await?;
-        let mut transaction = connection
-            .begin(IsolationLevel::ServerDefault, deadline)
-            .await?;
-        register_retention_classes(&mut transaction, log, request, deadline).await?;
-        transaction.commit(deadline).await?;
-    }
+    admit_unit(fence, PassUnit::WorkerParentWork)?;
+    register_classes_unit(pool, log, request).await?;
+    admit_unit(fence, PassUnit::WorkerParentWork)?;
     let probe = probe_in_pool(pool, log, request).await?;
     if probe.registration_healthy {
         return Ok(RegistrationStep::Healthy(probe));
@@ -703,23 +819,44 @@ async fn repair_registration(
     }))
 }
 
+/// The registration transaction of [`repair_registration_under`]: one unit
+/// of work on its own connection.
+async fn register_classes_unit(
+    pool: &CorePool,
+    log: StatementLog,
+    request: &CoverageRequest,
+) -> Result<(), HistoryError> {
+    let deadline = pool.worker_parent_work_deadline();
+    let mut connection = maintenance_connection(pool, &REGISTER_CLASSES, deadline).await?;
+    let mut transaction = connection
+        .begin(IsolationLevel::ServerDefault, deadline)
+        .await?;
+    register_retention_classes(&mut transaction, log, request, deadline).await?;
+    transaction.commit(deadline).await?;
+    Ok(())
+}
+
 /// One round of leaf repair: one transaction per damaged leaf of `probe`
-/// ([`maintain_leaf`]), the history leaves first. An error or a refusal of
+/// ([`maintain_leaf_under`]), the history leaves first. An error or a refusal of
 /// a history leaf stops its class; one of a heartbeat leaf stops the
 /// heartbeat leaves, and [`LeafRepair::heartbeats`] keeps why. Each is
 /// recorded in [`LeafRepair::failures`], so the round itself does not fail.
-async fn repair_damaged_leaves(
+/// The fence admits each attempt of each leaf ([`maintain_leaf_under`]).
+///
+/// Errors: the refusal of the fence; the leaves before it stay committed.
+async fn repair_damaged_leaves_under<F: PassFence>(
     pool: &CorePool,
     log: StatementLog,
     probe: &CoverageProbe,
-) -> LeafRepair {
+    fence: &F,
+) -> Result<LeafRepair, F::Refusal> {
     let mut repair = LeafRepair::default();
     let mut failed_classes: Vec<String> = Vec::new();
     for leaf in &probe.damaged_history {
         if failed_classes.contains(&leaf.class_key) {
             continue;
         }
-        match maintain_leaf(pool, log, DamagedLeaf::History(leaf)).await {
+        match maintain_leaf_under(pool, log, DamagedLeaf::History(leaf), fence).await {
             Ok(LeafCreation::Created { .. }) => repair.created_history += 1,
             Ok(
                 LeafCreation::AlreadyConformant { .. }
@@ -732,14 +869,15 @@ async fn repair_damaged_leaves(
                     .push(format!("{}: {refusal:?}", leaf.class_key));
                 failed_classes.push(leaf.class_key.clone());
             }
-            Err(error) => {
+            Err(Halt::Refused(refusal)) => return Err(refusal),
+            Err(Halt::Failed(error)) => {
                 repair.failures.push(format!("{}: {error}", leaf.class_key));
                 failed_classes.push(leaf.class_key.clone());
             }
         }
     }
     for leaf in &probe.damaged_heartbeats {
-        let stop = match maintain_leaf(pool, log, DamagedLeaf::Heartbeat(leaf)).await {
+        let stop = match maintain_leaf_under(pool, log, DamagedLeaf::Heartbeat(leaf), fence).await {
             Ok(LeafCreation::Created { .. }) => {
                 repair.created_heartbeats += 1;
                 continue;
@@ -755,12 +893,13 @@ async fn repair_damaged_leaves(
                 | LeafCreation::ClassIntervalMismatch { .. }
                 | LeafCreation::CatalogConflict { .. }),
             ) => HeartbeatLeafStop::Refused(refused),
-            Err(error) => HeartbeatLeafStop::Failed(error),
+            Err(Halt::Refused(refusal)) => return Err(refusal),
+            Err(Halt::Failed(error)) => HeartbeatLeafStop::Failed(error),
         };
         repair.stop_heartbeats(stop);
         break;
     }
-    repair
+    Ok(repair)
 }
 
 /// The failed outcome of a repair whose last round ended with the unhealthy
@@ -1319,10 +1458,16 @@ mod repair_round_database_tests {
             "the repaired probe keeps a damaged heartbeat leaf: {repaired:?}"
         );
 
-        let outcome = repair_partition_coverage(&core, StatementLog::Off, &request, repaired)
-            .await
-            .expect("repair")
-            .outcome;
+        let outcome = repair_partition_coverage_under(
+            &core,
+            StatementLog::Off,
+            &request,
+            repaired,
+            &Unfenced,
+        )
+        .await
+        .expect("repair")
+        .outcome;
         core.close();
 
         match outcome {

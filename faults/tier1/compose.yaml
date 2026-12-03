@@ -251,6 +251,10 @@ services:
       FAULT_SESSION_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults_rust?application_name=fault_reaper_rust_session
       FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults_rust?application_name=fault_ext_reaper_rust
       FAULT_SHARED_DIR: /fault-shared
+      # The reaper loop's records at DEBUG (the recovery module only), so a
+      # run of intervals in which another worker holds the reaper gate shows
+      # in the reaper's log.
+      RUST_LOG: info,horsies_core::worker::recovery=debug
     volumes:
       - fault_shared:/fault-shared
     command:

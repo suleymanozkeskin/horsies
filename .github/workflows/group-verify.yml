@@ -1,12 +1,16 @@
 name: Group Verify
 
-# The full verification of one integration branch: the static checks, the
+# The verification of one integration branch: the static checks, the
 # suites of the three clients and the core, the cross-client runs, the docs
 # and the website build, the revert checks of ci/revert-checks.toml in the
 # tested ref, the fault-harness unit tests, and on request the fault rows of
 # faults/tier1 and faults/tier2. Started by hand only (ci/README.md):
 #
 #   gh workflow run group-verify.yml --ref program/durable-execution -f ref=integration/group-N
+#
+# Scope `changed` (the default) runs the jobs that read a changed path and the
+# revert checks of a changed file or a changed entry; scope `full` runs every
+# job and every revert check. `resolve` selects the jobs (group_verify.py scope).
 #
 # Every job checks out the commit that `resolve` reads from `ref` at the start
 # of the run, so a push to the branch during the run changes nothing.
@@ -33,9 +37,20 @@ on:
         description: Run only resolve, the builds the fault rows need, fault-unit, the fault rows and summary (needs fault_rows)
         type: boolean
         default: false
+      scope:
+        description: "changed runs the jobs and the revert checks that the paths changed since `since` select; full runs every job and every revert check"
+        type: choice
+        default: changed
+        options:
+          - changed
+          - full
+      since:
+        description: The commit or branch that scope changed compares with; empty means the merge base of the tested commit and origin/program/durable-execution
+        type: string
+        default: ''
 
 concurrency:
-  group: group-verify-${{ inputs.ref }}-${{ inputs.only_faults && 'faults-only' || 'full' }}-${{ inputs.fault_rows != '' && inputs.fault_profile || 'std' }}
+  group: group-verify-${{ inputs.ref }}-${{ inputs.scope }}-${{ inputs.only_faults && 'faults-only' || 'full' }}-${{ inputs.fault_rows != '' && inputs.fault_profile || 'std' }}
   cancel-in-progress: true
 
 permissions: {}
@@ -56,7 +71,7 @@ jobs:
   # The commit of `ref`, read once. Every other job checks out this commit.
   resolve:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: read
     outputs:
@@ -64,11 +79,41 @@ jobs:
       uv_version: ${{ env.UV_VERSION }}
       typescript_node_version: ${{ env.TYPESCRIPT_NODE_VERSION }}
       typescript_bun_version: ${{ env.TYPESCRIPT_BUN_VERSION }}
+      scope_mode: ${{ steps.scope.outputs.scope_mode }}
+      scope_base: ${{ steps.scope.outputs.scope_base }}
+      changed_count: ${{ steps.scope.outputs.changed_count }}
+      scope_jobs: ${{ steps.scope.outputs.scope_jobs }}
+      run_static_checks: ${{ steps.scope.outputs.run_static_checks }}
+      run_rust_core: ${{ steps.scope.outputs.run_rust_core }}
+      run_rust_client: ${{ steps.scope.outputs.run_rust_client }}
+      run_rust_e2e: ${{ steps.scope.outputs.run_rust_e2e }}
+      run_python_wheel: ${{ steps.scope.outputs.run_python_wheel }}
+      run_python: ${{ steps.scope.outputs.run_python }}
+      run_typescript_unit: ${{ steps.scope.outputs.run_typescript_unit }}
+      run_typescript_addon: ${{ steps.scope.outputs.run_typescript_addon }}
+      run_typescript_native: ${{ steps.scope.outputs.run_typescript_native }}
+      run_crossclient: ${{ steps.scope.outputs.run_crossclient }}
+      run_docs_website: ${{ steps.scope.outputs.run_docs_website }}
+      run_fault_unit: ${{ steps.scope.outputs.run_fault_unit }}
     steps:
+      # The whole history: scope changed reads the merge base and the diff.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
+          fetch-depth: 0
           persist-credentials: false
+
+      # The scope script comes from the workflow's commit, as in fault-plan.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: workflow-scripts
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
 
       - name: Validate fault dispatch inputs
         env:
@@ -88,6 +133,21 @@ jobs:
           sha="$(git rev-parse --verify HEAD)"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "$TESTED_REF is $sha"
+
+      # The jobs that read a changed path (ci/README.md, "Scope"). The step
+      # fails when `since` does not resolve.
+      - name: Select the jobs of the run
+        id: scope
+        env:
+          SCOPE: ${{ inputs.scope }}
+          SINCE: ${{ inputs.since }}
+          TESTED_SHA: ${{ steps.sha.outputs.sha }}
+          ONLY_FAULTS: ${{ inputs.only_faults && 'true' || 'false' }}
+          FAULT_ROWS: ${{ inputs.fault_rows }}
+        run: |
+          python workflow-scripts/.github/scripts/group_verify.py scope \
+            --scope "$SCOPE" --since "$SINCE" --sha "$TESTED_SHA" \
+            --only-faults "$ONLY_FAULTS" --fault-rows "$FAULT_ROWS"
 
   # Resolves `fault_rows` across faults/tier1/tests and faults/tier2/tests into
   # one `fault` matrix job per selected file and profile, with the rows each
@@ -137,7 +197,7 @@ jobs:
   # tool. The runner is Linux, so the Linux-only code of the core is built.
   static-checks:
     needs: resolve
-    if: ${{ !inputs.only_faults }}
+    if: ${{ !inputs.only_faults && needs.resolve.outputs.run_static_checks == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -282,7 +342,7 @@ jobs:
   # both generators, on PostgreSQL 16.
   rust-core:
     needs: resolve
-    if: ${{ !inputs.only_faults }}
+    if: ${{ !inputs.only_faults && needs.resolve.outputs.run_rust_core == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
@@ -406,7 +466,7 @@ jobs:
   # (trybuild), and the client with default and with every feature.
   rust-client:
     needs: resolve
-    if: ${{ !inputs.only_faults }}
+    if: ${{ !inputs.only_faults && needs.resolve.outputs.run_rust_client == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
@@ -492,7 +552,7 @@ jobs:
   # support and queue_mismatch), on PostgreSQL 16 (tests-full.yml rust-e2e).
   rust-e2e:
     needs: resolve
-    if: ${{ !inputs.only_faults }}
+    if: ${{ !inputs.only_faults && needs.resolve.outputs.run_rust_e2e == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -556,6 +616,7 @@ jobs:
   # 2.39, the glibc of the fault harness image (faults/tier1/Dockerfile).
   python-wheel:
     needs: resolve
+    if: ${{ needs.resolve.outputs.run_python_wheel == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -617,7 +678,14 @@ jobs:
   # and an integration branch carries changes not yet signed.
   python:
     needs: [resolve, python-wheel]
-    if: ${{ !inputs.only_faults }}
+    if: >-
+      ${{
+        !cancelled()
+        && !inputs.only_faults
+        && needs.resolve.outputs.run_python == 'true'
+        && needs.resolve.result == 'success'
+        && needs.python-wheel.result == 'success'
+      }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -721,7 +789,7 @@ jobs:
   # compiler lane.
   typescript-unit:
     needs: resolve
-    if: ${{ !inputs.only_faults }}
+    if: ${{ !inputs.only_faults && needs.resolve.outputs.run_typescript_unit == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -768,7 +836,11 @@ jobs:
         !cancelled()
         && needs.resolve.result == 'success'
         && (
-          (!inputs.only_faults && needs.fault-plan.result != 'failure')
+          (
+            !inputs.only_faults
+            && needs.resolve.outputs.run_typescript_addon == 'true'
+            && needs.fault-plan.result != 'failure'
+          )
           || (needs.fault-plan.result == 'success' && needs.fault-plan.outputs.needs_ts_addon == 'true')
         )
       }}
@@ -849,6 +921,7 @@ jobs:
       ${{
         !cancelled()
         && !inputs.only_faults
+        && needs.resolve.outputs.run_typescript_native == 'true'
         && needs.resolve.result == 'success'
         && needs.typescript-addon.result == 'success'
       }}
@@ -945,6 +1018,7 @@ jobs:
       ${{
         !cancelled()
         && !inputs.only_faults
+        && needs.resolve.outputs.run_crossclient == 'true'
         && needs.resolve.result == 'success'
         && needs.python-wheel.result == 'success'
         && needs.typescript-addon.result == 'success'
@@ -1063,7 +1137,7 @@ jobs:
   # starts with `metric-reference.mjs --check` (deploy-docs.yml docs-build).
   docs-website:
     needs: resolve
-    if: ${{ !inputs.only_faults }}
+    if: ${{ !inputs.only_faults && needs.resolve.outputs.run_docs_website == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -1117,8 +1191,12 @@ jobs:
           retention-days: 14
 
   # Reads ci/revert-checks.toml of the tested commit and checks every entry
-  # (.github/scripts/group_verify.py plan). An invalid file fails this job
-  # and skips the revert checks; the suites do not wait for it.
+  # (.github/scripts/group_verify.py plan). Scope changed keeps the checks
+  # whose file is a changed path and the checks whose entry is new or differs
+  # from the entry at the base of the scope. The script comes from the
+  # workflow's commit, as in fault-plan, so a tested commit without the scope
+  # code still plans. An invalid file fails this job and skips the revert
+  # checks; the suites do not wait for it.
   revert-plan:
     needs: resolve
     if: ${{ !inputs.only_faults }}
@@ -1138,9 +1216,19 @@ jobs:
       ids_4: ${{ steps.plan.outputs.ids_4 }}
       count_4: ${{ steps.plan.outputs.count_4 }}
     steps:
+      # The whole history: scope changed reads the file at the base.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.resolve.outputs.sha }}
+          path: tested
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: workflow-scripts
+          sparse-checkout: .github/scripts
           persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -1149,7 +1237,14 @@ jobs:
 
       - name: Plan the revert checks
         id: plan
-        run: python .github/scripts/group_verify.py plan --file ci/revert-checks.toml
+        env:
+          SCOPE: ${{ needs.resolve.outputs.scope_mode }}
+          SCOPE_BASE: ${{ needs.resolve.outputs.scope_base }}
+          TESTED_SHA: ${{ needs.resolve.outputs.sha }}
+        run: |
+          python workflow-scripts/.github/scripts/group_verify.py plan \
+            --file tested/ci/revert-checks.toml --repository tested \
+            --scope "$SCOPE" --base "$SCOPE_BASE" --sha "$TESTED_SHA"
 
   # The revert checks of ci/revert-checks.toml run as four jobs, revert-1 ..
   # revert-4, one per part of the plan (ids_N, at most 256 ids each, in file
@@ -1345,7 +1440,9 @@ jobs:
   # The fault-harness and runner unit tests, a pytest collection of every fault
   # row module (imports each module and conftest; needs no Docker and no
   # database), and `faults/run --resolve-only`, against the dev wheel. Runs on
-  # every run, so a removed client name or manifest drift fails before a merge.
+  # every run of scope full, so a removed client name or manifest drift fails
+  # before a merge; scope changed runs it when a path of faults/, the Python
+  # client, the core or the CI changed.
   # A tested commit with no faults/ folder records its steps as skipped; a
   # commit with faults/ and without one of the folders or files the steps use
   # fails. `--resolve-only` builds the cargo test targets that the manifest
@@ -1356,6 +1453,7 @@ jobs:
     if: >-
       ${{
         !cancelled()
+        && needs.resolve.outputs.run_fault_unit == 'true'
         && needs.resolve.result == 'success'
         && needs.fault-plan.result != 'failure'
         && needs.python-wheel.result == 'success'
@@ -1798,6 +1896,10 @@ jobs:
           PLANNED_FAULT_MATRIX: ${{ needs.fault-plan.outputs.matrix }}
           TESTED_REF: ${{ inputs.ref }}
           TESTED_SHA: ${{ needs.resolve.outputs.sha }}
+          SCOPE_MODE: ${{ needs.resolve.outputs.scope_mode }}
+          SCOPE_BASE: ${{ needs.resolve.outputs.scope_base }}
+          SCOPE_CHANGED_COUNT: ${{ needs.resolve.outputs.changed_count }}
+          SCOPE_JOBS: ${{ needs.resolve.outputs.scope_jobs }}
         run: |
           mkdir -p "$RUNNER_TEMP/summary"
           python .github/scripts/group_verify.py summary --artifacts "$RUNNER_TEMP/artifacts" --out "$RUNNER_TEMP/summary/summary.md"

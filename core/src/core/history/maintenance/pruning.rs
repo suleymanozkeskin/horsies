@@ -9,17 +9,22 @@ use crate::core::history::commands::{
     InspectHistoryLeaf, LeafRef, DETACH_STATEMENT_TIMEOUT_MS,
 };
 use crate::core::history::errors::HistoryError;
-use crate::core::history::heartbeats::partitioning::{sweep_heartbeat_leaves, HeartbeatLeafSwept};
-use crate::core::history::maintenance::coverage::maintenance_connection;
+use crate::core::history::heartbeats::partitioning::{
+    sweep_heartbeat_leaves_under, HeartbeatLeafSwept,
+};
+use crate::core::history::maintenance::coverage::{
+    admit_unit, from_fenced, into_fenced, maintenance_connection, Halt,
+};
 use crate::core::history::outcomes::{LeafDrop, LeafInspection};
 use crate::core::history::partitions::manager::{
-    detach_expired_leaf, drop_detached_leaf_in_pool, finalize_interrupted_detach,
-    inspect_leaf_in_pool, DetachExpiredLeafOutcome, FinalizeInterruptedLeafOutcome,
+    detach_expired_leaf_under, drop_detached_leaf_in_pool_under, finalize_interrupted_detach_under,
+    inspect_leaf_in_pool_under, DetachExpiredLeafOutcome, FinalizeInterruptedLeafOutcome,
 };
 use crate::core::history::partitions::retirement::{
     read_prune_candidates, CandidateAttachment, PruneCandidates, RetiredClassKind, PRUNE_CANDIDATES,
 };
 use crate::db::CorePool;
+use crate::worker::recovery::fence::{Fenced, PassFence, PassUnit, Unfenced};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryLeafSwept {
@@ -152,6 +157,28 @@ pub(crate) async fn pass_candidates(
     .await
 }
 
+/// [`pass_candidates`] as a unit of a fenced pass: the fence admits the
+/// read ([`PassUnit::WorkerParentWork`]), and a refused read does not run.
+///
+/// Errors: [`Halt::Refused`] when the fence refuses the read; else as
+/// [`pass_candidates`].
+pub(crate) async fn pass_candidates_under<F: PassFence>(
+    pool: &CorePool,
+    log: StatementLog,
+    fence: &F,
+) -> Result<PruneCandidates, Halt<F::Refusal>> {
+    admit_unit(fence, PassUnit::WorkerParentWork)?;
+    Ok(pass_candidates(pool, log).await?)
+}
+
+/// The value of a result whose refusal type has no value. Pure.
+pub(crate) fn never_refused<T>(result: Result<T, std::convert::Infallible>) -> T {
+    match result {
+        Ok(value) => value,
+        Err(never) => match never {},
+    }
+}
+
 /// `Truncated` when any part of a pass was truncated.
 fn combined_reach(reaches: &[PruneReach]) -> PruneReach {
     match reaches
@@ -177,11 +204,15 @@ struct Finalized {
 /// blocked leaf that stays pending until its blockers drain. A database
 /// error of one leaf is reported as `finalize leaf: cause`. Finalizations do
 /// not count toward the acted-leaf bound.
-async fn finalize_interrupted_detaches(
+///
+/// Errors: the refusal of the fence, which stops the phase at once; the
+/// finalizations before it stay.
+async fn finalize_interrupted_detaches_under<F: PassFence>(
     pool: &CorePool,
     log: StatementLog,
     candidates: &PruneCandidates,
-) -> Finalized {
+    fence: &F,
+) -> Result<Finalized, F::Refusal> {
     let mut finalized = Finalized {
         leaves: Vec::new(),
         refusals: Vec::new(),
@@ -207,21 +238,24 @@ async fn finalize_interrupted_detaches(
                 continue;
             }
         };
-        match finalize_interrupted_detach(pool, log, &command).await {
-            Ok(FinalizeInterruptedLeafOutcome::Inspection(LeafInspection::Detached { .. })) => {
+        match finalize_interrupted_detach_under(pool, log, &command, fence).await {
+            Ok(Fenced::Ran(FinalizeInterruptedLeafOutcome::Inspection(
+                LeafInspection::Detached { .. },
+            ))) => {
                 finalized.leaves.push(leaf.leaf_name().to_owned());
             }
-            Ok(outcome) => finalized.refusals.push(format!(
+            Ok(Fenced::Ran(outcome)) => finalized.refusals.push(format!(
                 "finalize {}: {}",
                 leaf.leaf_name(),
                 outcome.outcome_name()
             )),
+            Ok(Fenced::Stopped(refusal)) => return Err(refusal),
             Err(error) => finalized
                 .errors
                 .push(format!("finalize {}: {error}", leaf.leaf_name())),
         }
     }
-    finalized
+    Ok(finalized)
 }
 
 /// Detach one expired PERIOD or HEARTBEAT leaf and drop it once detached
@@ -230,31 +264,50 @@ async fn finalize_interrupted_detaches(
 /// the drop each run on their own connection of `pool`; the drop commits
 /// alone.
 ///
-/// Errors: the first failed step's `HistoryError`; the steps before it stay
+/// The fence admits each unit of the sweep (the detach, the inspection and
+/// the drop). A refused unit does not run, and the steps before it stay
 /// committed.
-pub(crate) async fn sweep_retention_leaf(
+///
+/// Errors: [`Halt::Refused`] when the fence refuses a unit;
+/// [`Halt::Failed`] with the first failed step's `HistoryError`, and the
+/// steps before it stay committed.
+pub(crate) async fn sweep_retention_leaf_under<F: PassFence>(
     pool: &CorePool,
     log: StatementLog,
     leaf: &LeafRef,
-) -> Result<(DetachExpiredLeafOutcome, Option<LeafDrop>), HistoryError> {
+    fence: &F,
+) -> Result<(DetachExpiredLeafOutcome, Option<LeafDrop>), Halt<F::Refusal>> {
     let detach_command =
         DetachExpiredHistoryLeaf::new(leaf.clone(), Some(DETACH_STATEMENT_TIMEOUT_MS))
             .map_err(|error| HistoryError::contract(error.to_string()))?;
-    let detach = detach_expired_leaf(pool, log, &detach_command).await?;
+    let detach = from_fenced(detach_expired_leaf_under(pool, log, &detach_command, fence).await)?;
     let detached = match detach.left_detached() {
         true => true,
         // A crash between detach and drop leaves a detached leaf that this
         // sweep must still drop: inspect again for that state.
         false => matches!(
-            inspect_leaf_in_pool(pool, log, &InspectHistoryLeaf::new(leaf.clone())).await?,
+            from_fenced(
+                inspect_leaf_in_pool_under(
+                    pool,
+                    log,
+                    &InspectHistoryLeaf::new(leaf.clone()),
+                    fence,
+                )
+                .await
+            )?,
             LeafInspection::Detached { .. }
         ),
     };
     let drop = match detached {
-        true => Some(
-            drop_detached_leaf_in_pool(pool, log, &DropDetachedHistoryLeaf::new(leaf.clone()))
-                .await?,
-        ),
+        true => Some(from_fenced(
+            drop_detached_leaf_in_pool_under(
+                pool,
+                log,
+                &DropDetachedHistoryLeaf::new(leaf.clone()),
+                fence,
+            )
+            .await,
+        )?),
         false => None,
     };
     Ok((detach, drop))
@@ -265,12 +318,16 @@ pub(crate) async fn sweep_retention_leaf(
 /// whose sweep fails counts, since its effects are unknown; its error goes to
 /// the error list and the sweep goes on with the next leaf. `Truncated` when
 /// the bound left leaves for the next pass.
-pub(crate) async fn sweep_history_leaves(
+///
+/// Errors: the refusal of the fence, which stops the sweep at once; the
+/// leaves before it stay committed and the sweep is not reported.
+pub(crate) async fn sweep_history_leaves_under<F: PassFence>(
     pool: &CorePool,
     log: StatementLog,
     leaves: &[LeafRef],
     max_acted_leaves: usize,
-) -> LeafSweep<HistoryLeafSwept> {
+    fence: &F,
+) -> Result<LeafSweep<HistoryLeafSwept>, F::Refusal> {
     let mut swept = Vec::new();
     let mut errors = Vec::new();
     let mut acted = 0;
@@ -280,7 +337,7 @@ pub(crate) async fn sweep_history_leaves(
             reach = PruneReach::Truncated;
             break;
         }
-        match sweep_retention_leaf(pool, log, leaf).await {
+        match sweep_retention_leaf_under(pool, log, leaf, fence).await {
             Ok((detach, drop)) => {
                 acted += usize::from(sweep_counts_toward_bound(&detach, drop.as_ref()));
                 swept.push(HistoryLeafSwept {
@@ -290,18 +347,19 @@ pub(crate) async fn sweep_history_leaves(
                     drop,
                 });
             }
-            Err(error) => {
+            Err(Halt::Refused(refusal)) => return Err(refusal),
+            Err(Halt::Failed(error)) => {
                 acted += 1;
                 errors.push(format!("{}: {error}", leaf.leaf_name()));
             }
         }
     }
-    LeafSweep {
+    Ok(LeafSweep {
         swept,
         errors,
         acted,
         reach,
-    }
+    })
 }
 
 /// Read the candidates of one pass and sweep its period-class leaves, oldest
@@ -316,13 +374,16 @@ pub(crate) async fn sweep_expired_history_leaves(
     max_acted_leaves: usize,
 ) -> Result<LeafSweep<HistoryLeafSwept>, HistoryError> {
     let candidates = pass_candidates(pool, log).await?;
-    let sweep = sweep_history_leaves(
-        pool,
-        log,
-        &candidates.of_kind(RetiredClassKind::Period),
-        max_acted_leaves,
-    )
-    .await;
+    let sweep = never_refused(
+        sweep_history_leaves_under(
+            pool,
+            log,
+            &candidates.of_kind(RetiredClassKind::Period),
+            max_acted_leaves,
+            &Unfenced,
+        )
+        .await,
+    );
     Ok(LeafSweep {
         reach: combined_reach(&[candidates.reach, sweep.reach]),
         ..sweep
@@ -361,22 +422,58 @@ pub(crate) async fn prune_expired_partitions_within(
     log: StatementLog,
     max_acted_leaves: usize,
 ) -> Result<PrunePass, HistoryError> {
-    let candidates = pass_candidates(pool, log).await?;
-    let finalized = finalize_interrupted_detaches(pool, log, &candidates).await;
-    let heartbeat = sweep_heartbeat_leaves(
+    let pass = prune_expired_partitions_within_under(pool, log, max_acted_leaves, &Unfenced).await;
+    into_fenced(pass).map(Fenced::ran)
+}
+
+/// [`prune_expired_partitions`] under `fence`: the fence admits each unit of
+/// the pass before it starts. When it refuses a unit, the pass stops there:
+/// the units before it keep their effects, the pass is not reported, and the
+/// result is [`Fenced::Stopped`].
+///
+/// Errors: as [`prune_expired_partitions`].
+pub(crate) async fn prune_expired_partitions_under<F: PassFence>(
+    pool: &CorePool,
+    log: StatementLog,
+    fence: &F,
+) -> Result<Fenced<PrunePass, F::Refusal>, HistoryError> {
+    let pass =
+        prune_expired_partitions_within_under(pool, log, MAX_PRUNE_LEAVES_PER_PASS, fence).await;
+    into_fenced(pass)
+}
+
+/// The steps of [`prune_expired_partitions_within`] under `fence`.
+///
+/// Errors: [`Halt::Refused`] when the fence refuses a unit; else as
+/// [`prune_expired_partitions_within`].
+async fn prune_expired_partitions_within_under<F: PassFence>(
+    pool: &CorePool,
+    log: StatementLog,
+    max_acted_leaves: usize,
+    fence: &F,
+) -> Result<PrunePass, Halt<F::Refusal>> {
+    let candidates = pass_candidates_under(pool, log, fence).await?;
+    let finalized = finalize_interrupted_detaches_under(pool, log, &candidates, fence)
+        .await
+        .map_err(Halt::Refused)?;
+    let heartbeat = sweep_heartbeat_leaves_under(
         pool,
         log,
         &candidates.of_kind(RetiredClassKind::Heartbeat),
         max_acted_leaves,
+        fence,
     )
-    .await;
-    let history = sweep_history_leaves(
+    .await
+    .map_err(Halt::Refused)?;
+    let history = sweep_history_leaves_under(
         pool,
         log,
         &candidates.of_kind(RetiredClassKind::Period),
         max_acted_leaves.saturating_sub(heartbeat.acted),
+        fence,
     )
-    .await;
+    .await
+    .map_err(Halt::Refused)?;
     let mut refusals = finalized.refusals;
     for entry in heartbeat
         .swept

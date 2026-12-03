@@ -46,6 +46,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 
+use super::fence::{Fenced, PassFence, PassUnit, Unfenced};
 use super::{after_stale_attempt, candidate_log, stale_retry, StaleRecovery};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::stale_recovery::{
@@ -256,6 +257,7 @@ pub(crate) struct OwnerGoneStep {
 /// Errors: the [`BrokerError`] of the liveness read (the memory is
 /// unchanged) or of the read of the generations (the memory holds the
 /// liveness read; the next pass judges again). Nothing was written.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) async fn owner_gone_step(
     pool: &CorePool,
     log: StatementLog,
@@ -264,18 +266,29 @@ pub(crate) async fn owner_gone_step(
     margin: Duration,
     telemetry: &WorkerTelemetry,
 ) -> Result<OwnerGoneStep, BrokerError> {
-    let started = Instant::now();
-    let read = read_unheld_owners(pool, log, UNHELD_OWNER_BATCH).await?;
-    let ended = Instant::now();
-    let judged = memory.record(&read, started, ended, margin);
-    let gone = match judged.is_empty() {
-        true => Vec::new(),
-        false => {
-            let worker_ids: Vec<String> =
-                judged.iter().map(|owner| owner.worker_id.clone()).collect();
-            let current = read_liveness_generations(pool, log, &worker_ids).await?;
-            memory.confirm(judged, &current)
-        }
+    owner_gone_step_under(pool, log, config, memory, margin, telemetry, &Unfenced)
+        .await
+        .map(Fenced::ran)
+}
+
+/// [`owner_gone_step`] under `fence`: each read, each scan, each candidate,
+/// each wake and each requeue batch is admitted as a unit of the worker
+/// parent. A refused unit stops the step; the units before it keep their
+/// effects, and the memory holds the liveness read.
+///
+/// Errors: as [`owner_gone_step`].
+pub(crate) async fn owner_gone_step_under<F: PassFence>(
+    pool: &CorePool,
+    log: StatementLog,
+    config: &RecoveryConfig,
+    memory: &mut UnheldOwners,
+    margin: Duration,
+    telemetry: &WorkerTelemetry,
+    fence: &F,
+) -> Result<Fenced<OwnerGoneStep, F::Refusal>, BrokerError> {
+    let gone = match judge_gone_owners(pool, log, memory, margin, fence).await? {
+        Fenced::Ran(gone) => gone,
+        Fenced::Stopped(refusal) => return Ok(Fenced::Stopped(refusal)),
     };
     let mut step = OwnerGoneStep {
         gone_owners: u64::try_from(gone.len()).unwrap_or(u64::MAX),
@@ -283,24 +296,87 @@ pub(crate) async fn owner_gone_step(
         claims_requeued: 0,
     };
     for owner in &gone {
-        tracing::warn!(
-            target: STALE_RUNNING_PASS,
-            worker_id = %owner.worker_id,
-            generation = %owner.generation,
-            unheld_since = %owner.unheld_since,
-            "worker {} is gone: its liveness lock is free since {}, at generation {}",
-            owner.worker_id,
-            owner.unheld_since,
-            owner.generation,
-        );
-        if config.fail_stale_running {
-            step.running_recovered += recover_gone_owner_running(pool, log, owner, telemetry).await;
-        }
-        if config.requeue_stale_claimed {
-            step.claims_requeued += requeue_gone_owner_claims(pool, log, owner, telemetry).await;
+        match recover_gone_owner(pool, log, config, owner, telemetry, fence).await {
+            Fenced::Ran((running, claims)) => {
+                step.running_recovered += running;
+                step.claims_requeued += claims;
+            }
+            Fenced::Stopped(refusal) => return Ok(Fenced::Stopped(refusal)),
         }
     }
-    Ok(step)
+    Ok(Fenced::Ran(step))
+}
+
+/// The liveness read and, when it judged an owner, the read of the
+/// generations: the owners that `memory` confirms gone. Each read is a unit
+/// that `fence` admits.
+///
+/// Errors: as [`owner_gone_step`].
+async fn judge_gone_owners<F: PassFence>(
+    pool: &CorePool,
+    log: StatementLog,
+    memory: &mut UnheldOwners,
+    margin: Duration,
+    fence: &F,
+) -> Result<Fenced<Vec<GoneOwner>, F::Refusal>, BrokerError> {
+    if let Err(refusal) = fence.admit(PassUnit::WorkerParentWork) {
+        return Ok(Fenced::Stopped(refusal));
+    }
+    let started = Instant::now();
+    let read = read_unheld_owners(pool, log, UNHELD_OWNER_BATCH).await?;
+    let ended = Instant::now();
+    let judged = memory.record(&read, started, ended, margin);
+    match judged.is_empty() {
+        true => Ok(Fenced::Ran(Vec::new())),
+        false => {
+            if let Err(refusal) = fence.admit(PassUnit::WorkerParentWork) {
+                return Ok(Fenced::Stopped(refusal));
+            }
+            let worker_ids: Vec<String> =
+                judged.iter().map(|owner| owner.worker_id.clone()).collect();
+            let current = read_liveness_generations(pool, log, &worker_ids).await?;
+            Ok(Fenced::Ran(memory.confirm(judged, &current)))
+        }
+    }
+}
+
+/// The recovery of one gone owner: its RUNNING rows (with
+/// `fail_stale_running`), then its CLAIMED rows (with
+/// `requeue_stale_claimed`). Returns the rows recovered and the claims
+/// requeued.
+async fn recover_gone_owner<F: PassFence>(
+    pool: &CorePool,
+    log: StatementLog,
+    config: &RecoveryConfig,
+    owner: &GoneOwner,
+    telemetry: &WorkerTelemetry,
+    fence: &F,
+) -> Fenced<(u64, u64), F::Refusal> {
+    tracing::warn!(
+        target: STALE_RUNNING_PASS,
+        worker_id = %owner.worker_id,
+        generation = %owner.generation,
+        unheld_since = %owner.unheld_since,
+        "worker {} is gone: its liveness lock is free since {}, at generation {}",
+        owner.worker_id,
+        owner.unheld_since,
+        owner.generation,
+    );
+    let running = match config.fail_stale_running {
+        true => match recover_gone_owner_running(pool, log, owner, telemetry, fence).await {
+            Fenced::Ran(recovered) => recovered,
+            Fenced::Stopped(refusal) => return Fenced::Stopped(refusal),
+        },
+        false => 0,
+    };
+    let claims = match config.requeue_stale_claimed {
+        true => match requeue_gone_owner_claims(pool, log, owner, telemetry, fence).await {
+            Fenced::Ran(requeued) => requeued,
+            Fenced::Stopped(refusal) => return Fenced::Stopped(refusal),
+        },
+        false => 0,
+    };
+    Fenced::Ran((running, claims))
 }
 
 /// Delete one batch of liveness rows of ended workers on `pool`
@@ -326,13 +402,18 @@ pub(crate) async fn forget_ended_workers(
 /// Recover the RUNNING rows of a gone owner: at most one scan batch per
 /// step; the rest is read again at the next pass, where the owner is still
 /// gone. Returns the rows whose crash retry or failure committed, each
-/// told to `telemetry`.
-async fn recover_gone_owner_running(
+/// told to `telemetry`. The scan and each candidate are units that `fence`
+/// admits.
+async fn recover_gone_owner_running<F: PassFence>(
     pool: &CorePool,
     log: StatementLog,
     owner: &GoneOwner,
     telemetry: &WorkerTelemetry,
-) -> u64 {
+    fence: &F,
+) -> Fenced<u64, F::Refusal> {
+    if let Err(refusal) = fence.admit(PassUnit::WorkerParentWork) {
+        return Fenced::Stopped(refusal);
+    }
     let candidates = match scan_gone_owner_running(pool, log, owner, STALE_RUNNING_SCAN_BATCH).await
     {
         Ok(candidates) => candidates,
@@ -344,11 +425,14 @@ async fn recover_gone_owner_running(
                 "Reaper failed to read the RUNNING tasks of gone worker {}: {error}",
                 owner.worker_id,
             );
-            return 0;
+            return Fenced::Ran(0);
         }
     };
     let mut recovered: u64 = 0;
     for candidate in &candidates {
+        if let Err(refusal) = fence.admit(PassUnit::WorkerParentWork) {
+            return Fenced::Stopped(refusal);
+        }
         let attempt = candidate_log(&candidate.facts);
         let command = match gone_owner_attempt_command(candidate, owner) {
             Ok(command) => command,
@@ -366,19 +450,21 @@ async fn recover_gone_owner_running(
             }
         };
         match finish_stale_attempt(pool, log, &command).await {
-            Ok(outcome) => match after_stale_attempt(pool, log, &command, attempt, outcome).await {
-                StaleRecovery::Recovered(action) => {
-                    recovered += 1;
-                    let facts = &candidate.facts;
-                    telemetry.task_recovered(
-                        facts.task_id,
-                        &facts.task_name,
-                        &facts.queue_name,
-                        action,
-                    );
+            Ok(outcome) => {
+                match after_stale_attempt(pool, log, &command, attempt, outcome, fence).await {
+                    StaleRecovery::Recovered(action) => {
+                        recovered += 1;
+                        let facts = &candidate.facts;
+                        telemetry.task_recovered(
+                            facts.task_id,
+                            &facts.task_name,
+                            &facts.queue_name,
+                            action,
+                        );
+                    }
+                    StaleRecovery::NotRecovered => {}
                 }
-                StaleRecovery::NotRecovered => {}
-            },
+            }
             Err(error) => {
                 tracing::error!(
                     target: STALE_RUNNING_PASS,
@@ -394,24 +480,27 @@ async fn recover_gone_owner_running(
             }
         }
     }
-    recovered
+    Fenced::Ran(recovered)
 }
 
 /// Requeue the CLAIMED rows of a gone owner; returns the rows requeued,
 /// with those of the batches before a failure. Each row of each committed
-/// batch is told to `telemetry` as `ClaimRequeued`.
-async fn requeue_gone_owner_claims(
+/// batch is told to `telemetry` as `ClaimRequeued`. Each batch is a unit
+/// that `fence` admits.
+async fn requeue_gone_owner_claims<F: PassFence>(
     pool: &CorePool,
     log: StatementLog,
     owner: &GoneOwner,
     telemetry: &WorkerTelemetry,
-) -> u64 {
+    fence: &F,
+) -> Fenced<u64, F::Refusal> {
     let told = |requeued: &[RecoveredTask]| {
         telemetry.tasks_recovered(requeued, RecoveryAction::ClaimRequeued);
     };
-    match requeue_gone_owner_pass(pool, log, owner, told).await {
-        Ok(StaleClaimsRequeuePass::Drained { requeued }) => requeued,
-        Ok(StaleClaimsRequeuePass::BoundReached { requeued }) => {
+    match requeue_gone_owner_pass(pool, log, owner, told, fence).await {
+        Ok(Fenced::Stopped(refusal)) => Fenced::Stopped(refusal),
+        Ok(Fenced::Ran(StaleClaimsRequeuePass::Drained { requeued })) => Fenced::Ran(requeued),
+        Ok(Fenced::Ran(StaleClaimsRequeuePass::BoundReached { requeued })) => {
             tracing::warn!(
                 worker_id = %owner.worker_id,
                 requeued,
@@ -419,7 +508,7 @@ async fn requeue_gone_owner_claims(
                 "the requeue of a gone worker's claims reached its per-pass bound; the next pass \
                  goes on",
             );
-            requeued
+            Fenced::Ran(requeued)
         }
         Err(failed) => {
             tracing::error!(
@@ -428,7 +517,7 @@ async fn requeue_gone_owner_claims(
                 "Reaper failed to requeue the claims of gone worker {}: {failed}",
                 owner.worker_id,
             );
-            failed.requeued_before
+            Fenced::Ran(failed.requeued_before)
         }
     }
 }
