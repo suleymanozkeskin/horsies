@@ -16,7 +16,7 @@ use super::host::ChildApp;
 use super::host_core::CORE_STOPPED_FLUSH_BOUND;
 use super::link::{Flushed, FrameWriter};
 use super::panic::{catch_body_panic, panic_error, CatchPanic};
-use super::result_blocks::{ResultBlocks, ResultOverBound};
+use super::result_blocks::OkEnvelopeBlocks;
 use super::role::as_blocking_body;
 use super::run_lease::HeldRuns;
 use super::run_work::{in_blocking_run, RunCancelSignal};
@@ -34,6 +34,7 @@ use crate::core::task::execution::{MAX_CANCEL_GRACE_MS, MIN_CANCEL_GRACE_MS};
 use crate::core::task::fencing::TaskAttempt;
 use crate::core::task::fn_trait::{RawTaskResult, RegisteredTask, TaskModule};
 use crate::core::task::result::TaskResult;
+use crate::core::task::result_blocks::{ResultBlocks, ResultOverBound};
 use crate::db::WorkDeadline;
 use crate::events::{AttemptNumber, MaxRetries, QueueName};
 use crate::worker::execution::{build_task_input, mark_task_finalizing, FinalizingMark};
@@ -563,7 +564,7 @@ fn exceeds_body_bound(bytes: usize) -> bool {
 fn result_over_bound_end(task_name: &str, over: ResultOverBound) -> RunEnd {
     let mut error = TaskError::built_in(
         OperationalCode::WorkerSerializationError,
-        format!("the result is above the {MAX_BODY_BYTES} byte bound of a frame body"),
+        format!("the result is above the {} byte bound", over.bytes_above),
     );
     error.data = Some(JsonText::of_engine_value(&serde_json::json!({
         "task_name": task_name,
@@ -581,9 +582,9 @@ fn ok_value_end(task_name: &str, output: ResultBlocks) -> RunEnd {
         return result_over_bound_end(task_name, over);
     }
     match output.check_json() {
-        Ok(()) => RunEnd::Result(ResultEnvelopeText::held(Arc::new(
-            output.into_ok_envelope(),
-        ))),
+        Ok(()) => RunEnd::Result(ResultEnvelopeText::held(Arc::new(OkEnvelopeBlocks::of(
+            output,
+        )))),
         Err(error) => error_envelope(TaskError::built_in(
             OperationalCode::WorkerSerializationError,
             format!("failed to parse task result JSON: {error}"),
@@ -597,11 +598,14 @@ fn ok_value_end(task_name: &str, output: ResultBlocks) -> RunEnd {
 /// bound is `WORKER_SERIALIZATION_ERROR` with `task_name` and
 /// `result_bytes_above` in its data: an ok value above the bound is refused
 /// before it is read. An ok value is not copied: the envelope holds the
-/// bytes that the body returned as blocks.
-pub(super) fn result_end(task_name: &str, result: TaskResult<Vec<u8>>) -> RunEnd {
+/// blocks that the body returned. A result that the body ended at the bound
+/// ([`RawTaskResult::OverBound`]) is that error too, with `task_name` from
+/// here.
+pub(super) fn result_end(task_name: &str, result: RawTaskResult) -> RunEnd {
     let end = match result {
-        TaskResult::Ok(bytes) => ok_value_end(task_name, ResultBlocks::from_vec(bytes)),
-        TaskResult::Err(error) => error_envelope(error),
+        RawTaskResult::Ok(blocks) => ok_value_end(task_name, blocks),
+        RawTaskResult::OverBound(over) => result_over_bound_end(task_name, over),
+        RawTaskResult::Err(error) => error_envelope(error),
     };
     let envelope_bytes = match &end {
         RunEnd::Result(envelope) => Some(envelope.byte_len()),
@@ -631,7 +635,7 @@ pub(super) fn run_blocking_body(
     attempt: TaskAttempt,
     cancel: RunCancelSignal,
     latch: BlockingLatch,
-) -> TaskResult<Vec<u8>> {
+) -> RawTaskResult {
     let body = || {
         in_blocking_run(attempt, cancel, latch, || {
             as_blocking_body(|| task.execute(input))
@@ -639,7 +643,7 @@ pub(super) fn run_blocking_body(
     };
     match span.in_scope(|| catch_body_panic(body)) {
         Ok(result) => result,
-        Err(record) => TaskResult::Err(panic_error(task_name, module, record)),
+        Err(record) => RawTaskResult::Err(panic_error(task_name, module, record)),
     }
 }
 

@@ -2654,9 +2654,9 @@ expect = "fail"
 [[check]]
 id = "end-path-ts-one-bracket-for-all-slices"
 file = "clients/typescript/horsies/src/child/end-path.ts"
-find = '''    const step = walk.marks.endPath(() => steps.next());'''
-replace = '''    const step = steps.next();'''
-command = '''cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/child/end-path-slices.test.ts -t "a root checked unit of more than one slice"'''
+find = '    const done = walk.marks.endPath(() => sliceDone(walk.port, steps, buffer));'
+replace = '    const done = sliceDone(walk.port, steps, buffer);'
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/child/end-path-slices.test.ts -t "a root checked unit of more than one slice"'''
 expect = "fail"
 
 [[check]]
@@ -2904,9 +2904,9 @@ timeout_minutes = 45
 [[check]]
 id = "end-path-result-end-builds-one-text"
 file = "core/src/worker/executor/child_host/run.rs"
-find = '''        Ok(()) => RunEnd::Result(ResultEnvelopeText::held(Arc::new(
-            output.into_ok_envelope(),
-        ))),'''
+find = '''        Ok(()) => RunEnd::Result(ResultEnvelopeText::held(Arc::new(OkEnvelopeBlocks::of(
+            output,
+        )))),'''
 replace = '''        Ok(()) => RunEnd::Result(ResultEnvelopeText::new(
             serde_json::to_string(&TaskResult::Ok(
                 serde_json::from_slice::<&serde_json::value::RawValue>(
@@ -2931,7 +2931,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "end-path-ok-value-block-keeps-the-white-space"
-file = "core/src/worker/executor/child_host/result_blocks.rs"
+file = "core/src/core/task/result_blocks.rs"
 find = '''        start..end
     }'''
 replace = '''        0..self.len
@@ -2992,7 +2992,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "end-path-result-block-grows-past-the-block-size"
-file = "core/src/worker/executor/child_host/result_blocks.rs"
+file = "core/src/core/task/result_blocks.rs"
 find = '''                block.reserve_exact(wanted.saturating_sub(block.len()));'''
 replace = '''                let _unused = wanted;'''
 command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::result_blocks_tests::an_append_never_grows_a_block_past_the_block_size --exact'
@@ -3311,6 +3311,64 @@ find = '''            return _Lane.CONTROL
 replace = '''            return _Lane.BODY
 '''
 command = "cd clients/python && uv run pytest tests/unit/test_end_path.py::TestTheWriterLanes::test_a_writer_held_in_one_frame_takes_every_progress_entry_and_control_frame_without_waiting -q"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "rust-end-output-writer-grows-one-vec"
+file = "clients/rust/horsies/src/task/end_path.rs"
+find = '        if let Err(over) = self.blocks.append(buffer) {'
+replace = '''        thread_local! {
+            static GROWING: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        GROWING.with(|growing| growing.borrow_mut().extend_from_slice(buffer));
+        if let Err(over) = self.blocks.append(buffer) {'''
+command = 'cargo test -p horsies --lib -- task::end_path_encode_tests::memory::a_64_mib_string_peaks_at_its_text_and_one_block --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "rust-end-over-bound-builds-an-error-in-the-client"
+file = "clients/rust/horsies/src/task/end_path.rs"
+find = '        EndFailure::OverBound(over) => RawTaskResult::OverBound(over),'
+replace = '        EndFailure::OverBound(_over) => RawTaskResult::Err(serialization_error::<T>("over the bound".to_owned())),'
+command = 'cargo test -p horsies --lib -- task::end_path_encode_tests::bound_and_work::an_encode_ended_at_the_bound_is_the_over_bound_outcome --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "end-path-over-bound-outcome-takes-the-task-name-of-no-host"
+file = "core/src/worker/executor/child_host/run.rs"
+find = '        RawTaskResult::OverBound(over) => result_over_bound_end(task_name, over),'
+replace = '        RawTaskResult::OverBound(over) => result_over_bound_end("", over),'
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::tests::an_over_bound_outcome_is_a_serialization_error_with_the_task_name_of_the_host --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-bridge-piece-past-the-bound-is-kept"
+file = "clients/typescript/bridge/src/child/body.rs"
+find = '        ResultOutput::Writing(blocks) => blocks.append(text.as_bytes()).err(),'
+replace = '        ResultOutput::Writing(blocks) => blocks.append(text.as_bytes()).err().and(None::<ResultOverBound>),'
+command = 'cargo test -p horsies-typescript --lib -- child::body::tests::a_piece_past_the_bound_ends_the_run_over_bound --exact'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "ts-end-path-sends-one-full-string-again"
+file = "clients/typescript/horsies/src/child/end-path.ts"
+find = '  for (const piece of splitPieces(slice.text)) {'
+replace = '  for (const piece of [slice.text]) {'
+command = 'cd clients/typescript && bun install --frozen-lockfile --ignore-scripts && bun test tests/unit/child/end-path-slices.test.ts -t "a 300 MiB string goes to the core in pieces"'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "result-blocks-over-bound-reports-the-default-bound"
+file = "core/src/core/task/result_blocks.rs"
+find = '            bytes_above: u64::try_from(self.bound).unwrap_or(u64::MAX),'
+replace = '            bytes_above: MAX_BODY_BYTES,'
+command = 'cargo test -p horsies-core --lib -- worker::executor::child_host::result_blocks_tests::an_append_above_the_bound_is_refused_and_appends_nothing --exact'
 expect = "fail"
 timeout_minutes = 45
 

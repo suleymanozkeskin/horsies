@@ -1855,7 +1855,6 @@ mod task_input_tests {
     use crate::core::task::fn_trait::{
         BlockingTaskFn, RawTaskResult, RegisteredTask, TaskMetadata,
     };
-    use crate::core::task::result::TaskResult;
     use crate::core::workflow::context::WORKFLOW_CTX_KWARG;
     use crate::core::TaskRegistry;
 
@@ -2075,7 +2074,7 @@ mod task_input_tests {
 
     impl BlockingTaskFn for EchoTask {
         fn execute(&self, input: &[u8]) -> RawTaskResult {
-            TaskResult::Ok(input.to_vec())
+            RawTaskResult::Ok(crate::core::task::ResultBlocks::from_vec(input.to_vec()))
         }
     }
 

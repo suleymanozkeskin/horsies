@@ -532,7 +532,7 @@ fn decode_statement(signature: &Signature, input_type: &Type) -> TokenStream {
         let #pattern = match #decode {
             ::std::result::Result::Ok(decoded) => decoded,
             ::std::result::Result::Err(refused) => {
-                return ::horsies::__private::TaskResult::Err(refused);
+                return ::horsies::__private::RawTaskResult::Err(refused);
             }
         };
     }

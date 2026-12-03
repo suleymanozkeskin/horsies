@@ -7,6 +7,7 @@ pub mod fn_trait;
 pub mod info;
 pub mod options;
 pub mod result;
+pub(crate) mod result_blocks;
 pub mod seat_relay;
 pub mod send_in;
 pub mod send_types;
@@ -27,6 +28,7 @@ pub use options::{
     TaskOptions, DEFAULT_CANCEL_GRACE_MS,
 };
 pub use result::TaskResult;
+pub use result_blocks::{ResultBlocks, ResultOverBound};
 pub use seat_relay::SeatRelayCode;
 pub use send_types::{
     EnqueueFailureCause, SentKey, TaskSendError, TaskSendErrorCode, TaskSendPayload, TaskSendResult,

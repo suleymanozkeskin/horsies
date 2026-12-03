@@ -1,5 +1,5 @@
-// The text of an end path in pieces: the walker writes text per slice; the pieces go to the core one at a time, each
-// of at most `END_SLICE_BYTES` bytes of UTF-8 and with no surrogate pair cut in two.
+// The text of an end path in pieces: the walker writes text per slice; the pieces go to the result blocks of the core
+// one at a time, each of at most `END_SLICE_BYTES` bytes of UTF-8 and with no surrogate pair cut in two.
 
 import { END_SLICE_BYTES } from "./end-path-bounds.ts";
 
@@ -56,46 +56,4 @@ export function splitPieces(text: string, maxBytes: number = END_SLICE_BYTES): r
   }
 
   return pieces;
-}
-
-/** The result of appending a slice's text to the pieces of a result. */
-export type PieceAppend = { readonly kind: "kept" } | { readonly kind: "overBound" };
-
-/**
- * The pieces of one result, with the bytes they hold. It holds no more than `bound` bytes: an append that would pass
- * the bound keeps nothing and answers `overBound`, so a result over the bound stops early.
- */
-export class ResultPieces {
-  readonly #bound: number;
-  readonly #pieces: string[] = [];
-  #bytes = 0;
-
-  constructor(bound: number) {
-    this.#bound = bound;
-  }
-
-  /** Append `text` as pieces. Effects: this object. */
-  append(text: string): PieceAppend {
-    const bytes = Buffer.byteLength(text, "utf8");
-
-    if (this.#bytes + bytes > this.#bound) {
-      return { kind: "overBound" };
-    }
-
-    this.#bytes += bytes;
-
-    for (const piece of splitPieces(text)) {
-      this.#pieces.push(piece);
-    }
-
-    return { kind: "kept" };
-  }
-
-  get bytes(): number {
-    return this.#bytes;
-  }
-
-  get pieces(): readonly string[] {
-    return this.#pieces;
-  }
 }

@@ -32,6 +32,8 @@ mod reads;
 mod scheduler;
 mod send;
 mod task;
+#[cfg(test)]
+mod test_allocator;
 // The spans and producer metrics of the sends, the starts and the task
 // bodies: `otel` with the feature, nothing without it.
 mod telemetry;
@@ -99,7 +101,7 @@ pub mod __private {
     };
     pub use horsies_core::core::task::fn_trait::TaskMetadata;
     pub use horsies_core::core::task::{AsyncTaskFn, BlockingTaskFn, RawTaskResult};
-    pub use horsies_core::{RegisteredTask, TaskResult};
+    pub use horsies_core::RegisteredTask;
     /// The generated `Input` struct of a task derives serde through this
     /// path, so the user's crate needs no serde name of its own for it.
     pub use serde;

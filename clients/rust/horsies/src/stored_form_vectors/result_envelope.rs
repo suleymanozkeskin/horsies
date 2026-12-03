@@ -28,7 +28,7 @@ use super::{
 };
 use crate::handle::outcome_of_record;
 use crate::task::body::{body_result, decode_input, encode_output};
-use crate::task::end_path::{encode_plain, NoRunSteps, PlainOutput};
+use crate::task::end_path::{encode_plain, plain_result, NoRunSteps, PlainOutput};
 use crate::{NodeKey, TaskError, TaskOutcome, WorkflowContext};
 
 #[derive(Deserialize)]
@@ -112,7 +112,7 @@ impl TypedCheck for OkValue<'_> {
         T: Serialize + DeserializeOwned + PartialEq + Debug,
     {
         let name = self.name;
-        let written = match encode_output(&value) {
+        let written = match plain_result(encode_output(&value)) {
             TaskResult::Ok(bytes) => envelope_of_value(name, &bytes),
             TaskResult::Err(error) => panic!("{name}: the client refused the value: {error}"),
         };
@@ -171,7 +171,7 @@ fn body_error(name: &str, notation: &Value) -> Option<TaskError<CustomCode>> {
 fn check_error(vector: &VectorRow, notation: &Value, expected: &str) {
     let name = vector.name.as_str();
     if let Some(error) = body_error(name, notation) {
-        let written = match body_result::<(), CustomCode>(Err(error)) {
+        let written = match plain_result(body_result::<(), CustomCode>(Err(error))) {
             TaskResult::Err(stored) => {
                 task_result_to_json_string(&TaskResult::<Value>::Err(stored))
                     .expect("a stored error encodes")

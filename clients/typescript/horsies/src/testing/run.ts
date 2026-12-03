@@ -95,6 +95,9 @@ function outcomeOf(compiled: CompiledContract, outcome: StoredBodyOutcome): Task
 
     case "error":
       return failed(storedError(outcome));
+    case "blocks":
+      // A test run uses the whole end path: only a child with the core's latch writes result blocks.
+      throw new ClientDefect({ subject: "implementation.run", rule: "a test run ended a body with result blocks" });
     default:
       return unreachable(outcome, "outcomeOf");
   }

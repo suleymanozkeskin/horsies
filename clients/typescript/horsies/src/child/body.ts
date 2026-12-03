@@ -45,9 +45,15 @@ import { thrownRecord } from "./thrown-error.ts";
 import { type EndPathHost, type EndPathPort, walkInSlices } from "./end-path.ts";
 import { workflowInputOf } from "./workflow-input.ts";
 
-/** The stored outcome of a body: the text of its value, or the parts of its task error and the text of its data. */
+/**
+ * The stored outcome of a body: the text of its value, the parts of its task error and the text of its data, or the
+ * value's text in the run's result blocks of the core. `blocks` is the outcome of a sliced end path: the pieces of the
+ * text went to the core as the walk wrote them, and the core holds the text, or its over-bound ending (the core
+ * builds that error; this package does not).
+ */
 export type StoredBodyOutcome =
   | { readonly kind: "value"; readonly json: JsonText }
+  | { readonly kind: "blocks" }
   | { readonly kind: "error"; readonly parts: TaskErrorParts; readonly data: JsonText };
 
 /** Where the input and the runtime of a run come from. */
@@ -220,7 +226,7 @@ function bodyEnd(run: BodyRun, finished: Ended): BodyEnd {
     case "requested":
       return endOfCancelCause(state.cause);
     case "notRequested":
-      return outcome.kind === "value" ? { kind: "returned" } : { kind: "failed", code: outcome.parts.code.code };
+      return outcome.kind === "error" ? { kind: "failed", code: outcome.parts.code.code } : { kind: "returned" };
     default:
       return unreachable(state, "bodyEnd");
   }
@@ -290,7 +296,7 @@ async function latchedOutcome(run: BodyRun, result: Exclude<ResultRead, { kind: 
         case "alreadyStopped":
           return stoppedEnd(run, latch.cause);
         case "latched":
-          return await slicedOutcome(run, host.port, result, latch.resultBytesBound);
+          return await slicedOutcome(run, host.port, result);
         default:
           return unreachable(latch, "latchedOutcome");
       }
@@ -306,7 +312,6 @@ async function slicedOutcome(
   run: BodyRun,
   port: EndPathPort,
   result: Exclude<ResultRead, { kind: "notAResult" }>,
-  bound: number,
 ): Promise<Ended> {
   const taskName = run.mark.taskName;
 
@@ -314,15 +319,14 @@ async function slicedOutcome(
     case "err":
       return notStopped(run.marks.endPath(() => customFailureOutcome(result.failure)));
     case "ok": {
-      const end = await walkInSlices({ marks: run.marks, port, kind: run.compiled.output, value: result.value, bound });
+      const end = await walkInSlices({ marks: run.marks, port, kind: run.compiled.output, value: result.value });
 
       switch (end.kind) {
         case "written":
-          return notStopped({ kind: "value", json: end.text });
+        case "overBound":
+          return notStopped({ kind: "blocks" });
         case "refused":
           return notStopped(walkRefusedOutcome(taskName, end.refused));
-        case "overBound":
-          return notStopped(overBoundOutcome(taskName, bound));
         case "stopped":
           return stoppedEnd(run, end.cause);
         default:
@@ -353,20 +357,6 @@ function stoppedEnd(run: BodyRun, cause: CancelCause): Ended {
     ),
     stop: { kind: "stopped", cause },
   };
-}
-
-/** `WORKER_SERIALIZATION_ERROR` for a result whose text passed `bound` bytes: the data names the task and the bound. */
-function overBoundOutcome(taskName: string, bound: number): StoredBodyOutcome {
-  const message = `result of task ${taskName} is above the ${bound} byte bound`;
-
-  return errorOutcome(
-    {
-      code: { kind: "builtIn", code: "WORKER_SERIALIZATION_ERROR" },
-      message: { kind: "text", text: message },
-      exception: { kind: "noException" },
-    },
-    storedErrorData({ task_name: taskName, result_bytes_above: bound }),
-  );
 }
 
 /** `WORKER_SERIALIZATION_ERROR` for a refusal of the walk of the output. */

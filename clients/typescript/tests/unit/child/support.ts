@@ -183,7 +183,7 @@ export async function adapterRun(
 /** The stored error parts of an outcome; a value fails the test. */
 export function errorParts(outcome: StoredBodyOutcome): Extract<StoredBodyOutcome, { kind: "error" }>["parts"] {
   if (outcome.kind !== "error") {
-    return assert.fail(`the outcome is a value: ${outcome.json}`);
+    return assert.fail(`the outcome is not an error: ${outcome.kind}`);
   }
 
   return outcome.parts;

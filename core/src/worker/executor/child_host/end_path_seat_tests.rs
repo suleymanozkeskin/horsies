@@ -33,7 +33,7 @@ use super::run_work::{end_path_step, enter_end_path, run_cancel_signal, CancelCa
 use super::seats::{serve_shared_async, serve_shared_thread, PollWatch, TaskServeEnd};
 use super::start_tests::{remove_task, seed_claimed};
 use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, RawTaskResult, RegisteredTask};
-use crate::core::task::result::TaskResult;
+use crate::core::task::ResultBlocks;
 use crate::test_support::migrated_pool;
 use crate::worker::executor::protocol::{
     CancelRunCause, CancelTarget, CancelledBody, ChildFrame, ParentFrame, RunEnd, RunLease, RunRef,
@@ -103,7 +103,7 @@ impl EndPathLog {
 }
 
 fn returns_one() -> RawTaskResult {
-    TaskResult::Ok(b"1".to_vec())
+    RawTaskResult::Ok(ResultBlocks::from_vec(b"1".to_vec()))
 }
 
 /// The release points of an async body: the test sends one unit to let the

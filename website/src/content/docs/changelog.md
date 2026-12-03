@@ -13,6 +13,25 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
+- **Rust and TypeScript: the text of a result goes into result blocks in the
+  core, and the core writes the over-bound error.** A task body gave the core
+  its result as one `Vec<u8>`. Now `RawTaskResult` is an enum: `Ok` holds the
+  text in `ResultBlocks` (an append-only sequence of blocks of 1 MiB, bounded
+  by `MAX_BODY_BYTES`), `OverBound` holds `ResultOverBound` (the text passed
+  the bound), and `Err` holds the task error. The Rust client writes its
+  output into the blocks as the encode runs, so no buffer doubles: the peak
+  memory of a plain 64 MiB `String` is its text plus one block. The
+  TypeScript child copies each slice of the result into the blocks in pieces
+  of at most 1 MiB, with one copy for each piece, and no longer joins the
+  pieces into one string. A result that passes `MAX_BODY_BYTES` stops the
+  encode at the bound. The core ends the run with `WORKER_SERIALIZATION_ERROR`
+  and the error data `task_name` and `result_bytes_above`; a client does not
+  build this error. The Rust error data no longer holds `expected_type`. New
+  public names: `ResultBlocks`, `ResultOverBound`, the variants of
+  `RawTaskResult`, and, in the TypeScript addon, `appendResultPiece`,
+  `settleBodyBlocks` and `ResultAppend`. The answer `latched` of
+  `bodyReturned` no longer holds `resultBytesBound`.
+
 - **Rust: a plain result is encoded once, and each pass of the end path
   counts its work and reads the stop.** The output types `bool`, the integer
   types up to 64 bits, `f32`, `f64`, `String`, `()`, `serde_json::Value`,

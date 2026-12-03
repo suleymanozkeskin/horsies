@@ -31,6 +31,7 @@ import { appInternals } from "../app/internals.ts";
 import { addonSettlement, settlingCallback, type CallbackSettlement } from "../native/call/callback.ts";
 import { reportDefect } from "../native/call/defect.ts";
 import {
+  appendResultPiece,
   bodyReturned,
   childArguments,
   endPathEnter,
@@ -43,6 +44,7 @@ import {
   registerSpawn,
   runCancelStateOf,
   serveChild,
+  settleBodyBlocks,
   settleBodyError,
   settleBodyValue,
   userCodeEnter,
@@ -404,6 +406,8 @@ export function processChildNative(): ChildNative {
     serveChild,
     settleBodyValue,
     settleBodyError,
+    settleBodyBlocks,
+    appendResultPiece,
     bodyReturned,
     endPathWork,
     runCancelStateOf,

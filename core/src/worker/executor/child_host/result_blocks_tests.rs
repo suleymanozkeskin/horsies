@@ -1,15 +1,16 @@
 //! The output blocks of a result: append, the bound, the JSON check over
 //! blocks, and the ok envelope that wraps them.
 
-use super::result_blocks::{ResultBlocks, ResultOverBound, RESULT_BLOCK_BYTES};
-use crate::worker::executor::protocol::{ResultEnvelopeText, MAX_BODY_BYTES};
+use super::result_blocks::OkEnvelopeBlocks;
+use crate::core::task::result_blocks::{ResultBlocks, ResultOverBound, RESULT_BLOCK_BYTES};
+use crate::worker::executor::protocol::ResultEnvelopeText;
 use std::sync::Arc;
 
 const PREFIX: &str = r#"{"__h_task_result__":true,"ok":"#;
 const SUFFIX: &str = r#","err":null}"#;
 
 fn envelope_text_of(output: ResultBlocks) -> String {
-    ResultEnvelopeText::held(Arc::new(output.into_ok_envelope()))
+    ResultEnvelopeText::held(Arc::new(OkEnvelopeBlocks::of(output)))
         .to_text()
         .into_owned()
 }
@@ -50,7 +51,8 @@ fn an_append_never_grows_a_block_past_the_block_size() {
     assert_eq!(output.block_capacity(1), None);
 }
 
-/// An append that would pass the bound appends nothing and says the bound.
+/// An append that would pass the bound appends nothing and reports the bound
+/// of its own builder, not the bound of a frame body.
 #[test]
 fn an_append_above_the_bound_is_refused_and_appends_nothing() {
     let mut output = ResultBlocks::with_bound(10);
@@ -58,12 +60,7 @@ fn an_append_above_the_bound_is_refused_and_appends_nothing() {
 
     let refused = output.append(b"x").unwrap_err();
 
-    assert_eq!(
-        refused,
-        ResultOverBound {
-            bytes_above: MAX_BODY_BYTES
-        }
-    );
+    assert_eq!(refused, ResultOverBound { bytes_above: 10 });
     assert_eq!(output.len(), 10);
 }
 

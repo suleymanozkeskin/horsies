@@ -12,6 +12,7 @@ import type {
   ChildPost,
   ChildServeEnd,
   EndPathStepRecord,
+  ResultAppend,
   RunCancelStateRecord,
   SpawnEnd,
   SpawnRegistration,
@@ -43,6 +44,16 @@ export function settleBodyValue(runKey: bigint, json: string): BodySettle {
 /** End the run `runKey` with the task error `error`. */
 export function settleBodyError(runKey: bigint, error: NativeTaskError): BodySettle {
   return nativeValue("settleBodyError", () => childAddon().settleBodyError(runKey, error));
+}
+
+/** End the run `runKey` with the result text that its pieces wrote into the run's blocks (`appendResultPiece`). */
+export function settleBodyBlocks(runKey: bigint): BodySettle {
+  return nativeValue("settleBodyBlocks", () => childAddon().settleBodyBlocks(runKey));
+}
+
+/** Append `text`, a piece of at most one slice of bytes, to the result blocks of the async run `runKey`. */
+export function appendResultPiece(runKey: bigint, text: string): ResultAppend {
+  return nativeValue("appendResultPiece", () => childAddon().appendResultPiece(runKey, text));
 }
 
 /** The cancel state of the run `runKey`, read while the JavaScript thread runs a sync body. */

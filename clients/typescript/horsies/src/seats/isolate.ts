@@ -335,6 +335,9 @@ function seatOutcomeOf(outcome: StoredBodyOutcome): SeatOutcome {
       return { kind: "value", json: outcome.json };
     case "error":
       return { kind: "error", parts: outcome.parts };
+    case "blocks":
+      // A seat isolate runs the whole end path: only a child with the core's latch writes result blocks.
+      throw new ClientDefect({ subject: "seat run", rule: "a seat isolate ended a body with result blocks" });
     default:
       return unreachable(outcome, "seatOutcomeOf");
   }

@@ -257,7 +257,7 @@ mod tests {
     use std::sync::Arc;
 
     use horsies_core::core::task::fn_trait::{BlockingTaskFn, RawTaskResult, TaskMetadata};
-    use horsies_core::core::task::result::TaskResult;
+    use horsies_core::core::task::ResultBlocks;
     use horsies_core::TaskOptions;
 
     use super::*;
@@ -267,7 +267,7 @@ mod tests {
 
     impl BlockingTaskFn for EchoTask {
         fn execute(&self, input: &[u8]) -> RawTaskResult {
-            TaskResult::Ok(input.to_vec())
+            RawTaskResult::Ok(ResultBlocks::from_vec(input.to_vec()))
         }
     }
 
