@@ -2869,13 +2869,13 @@ mod cap_tests {
                      cycle_upper_created_at = NULL, cycle_upper_id = NULL,
                      claim_token = NULL, claim_expires_at = NULL;
                  INSERT INTO horsies_runs (
-                     id, name, status, on_error, depth, root_workflow_id, sent_at, created_at, updated_at, form, build_stage
+                     id, name, status, on_error, depth, root_run_id, sent_at, created_at, updated_at, form, build_stage
                  )
                  SELECT md5('partial-' || n)::uuid, 'partial_index', 'ACTIVE', 'fail', 0,
                         md5('partial-' || n)::uuid, NOW(), NOW(), NOW(), 'GRAPH', 'BUILT'
                  FROM generate_series(1, 200) n;
                  INSERT INTO horsies_graph_nodes (
-                     downstream_subworkflow, id, workflow_id, task_index, task_name, input, queue_name,
+                     downstream_child_graph, id, run_id, node_index, task_name, input, queue_name,
                      priority, dependencies, allow_failed_dependencies, join_type, status, node_kind,
                      max_retries, execution, retention_class_key, created_at
                  )

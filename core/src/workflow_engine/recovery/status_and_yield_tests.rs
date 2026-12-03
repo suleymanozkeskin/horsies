@@ -15,8 +15,8 @@ use crate::test_support::TestDatabase;
 impl sql::FromTestRow for StuckPendingRow {
     fn from_row(row: &tokio_postgres::Row) -> Result<Self, sql::Error> {
         Ok(Self {
-            workflow_id: sql::named(row, "workflow_id")?,
-            task_index: sql::named(row, "task_index")?,
+            workflow_id: sql::named(row, "run_id")?,
+            task_index: sql::named(row, "node_index")?,
         })
     }
 }

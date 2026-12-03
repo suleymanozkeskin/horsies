@@ -1656,7 +1656,7 @@ class TestTaskResultEnvelopeRoundTrip:
         Regression: ``task_decorator`` builds
         ``Err(TaskError(exception=<live exc>, ...))`` for
         unhandled exceptions (and specifically for
-        ``WorkflowContextMissingId``). The worker hands that
+        ``GraphContextMissingId``). The worker hands that
         result to ``encode_task_result`` directly; without the
         in-encoder flatten the pydantic serializer rejects the live
         exception with ``PydanticSerializationError`` and the wrapper

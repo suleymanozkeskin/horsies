@@ -74,7 +74,7 @@ class ContractCode(StrEnum):
 
     RETURN_TYPE_MISMATCH = 'RETURN_TYPE_MISMATCH'
 
-    RUN_CONTEXT_MISSING_ID = 'RUN_CONTEXT_MISSING_ID'
+    GRAPH_CONTEXT_MISSING_ID = 'GRAPH_CONTEXT_MISSING_ID'
     """A workflow context read was asked for a node that has no `node_id`."""
 
     NODE_NOT_IN_CONTEXT = 'NODE_NOT_IN_CONTEXT'

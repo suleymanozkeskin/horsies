@@ -366,7 +366,7 @@ class TestWorkflowHandleResults:
         broker: PostgresBroker,
         app: Horsies,
     ) -> None:
-        """result_for_async() returns RUN_CONTEXT_MISSING_ID when node_id is None."""
+        """result_for_async() returns GRAPH_CONTEXT_MISSING_ID when node_id is None."""
         task_a = make_simple_task(app, 'result_for_no_id_a')
 
         node_a = TaskNode(function=task_a, kwargs={'value': 1})

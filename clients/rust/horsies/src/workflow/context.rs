@@ -60,7 +60,7 @@ pub enum WorkflowContextError {
     /// task node's `workflow_context_from`, or the dependency did not end
     /// (Python `NodeNotInContext`; the core's `NODE_NOT_IN_CONTEXT`). A
     /// `NodeKey` always has a node id, so this client has no read of a node
-    /// without an id (`RUN_CONTEXT_MISSING_ID`).
+    /// without an id (`GRAPH_CONTEXT_MISSING_ID`).
     #[error("node '{node_id}' is not in the workflow context; name it in workflow_context_from")]
     NodeNotInContext { node_id: String },
     /// The stored value does not read as the asked type

@@ -64,8 +64,9 @@ pub(crate) use boot::{producer_line_verdict, read_line_reading, ProducerLineVerd
 pub use boot::{ReleaseLineMigrationFailed, ReleaseLineRefusal, StoredLine};
 pub use upgrade::{
     upgrade_connect_failed_report, upgrade_report, withdraw_report, AdvanceRequester, AdvanceState,
-    AdvanceWithdrawn, HeldCustomCode, LivenessLock, UpgradeCancel, UpgradeError, UpgradeOutcome,
-    UpgradeReport, WaitedRecord, WaitedWorker, WithdrawError, WorkerListReach,
+    AdvanceWithdrawn, CustomCodeFinding, CustomCodeFindings, CustomCodePlace, HeldCustomCode,
+    LivenessLock, UnreadAttemptArchive, UpgradeCancel, UpgradeError, UpgradeOutcome, UpgradeReport,
+    WaitedRecord, WaitedWorker, WithdrawError, WorkerListReach,
 };
 pub(crate) use upgrade::{upgrade_settle_under_install_lock, InstallLineVerdict};
 

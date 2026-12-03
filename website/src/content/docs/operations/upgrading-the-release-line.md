@@ -112,7 +112,7 @@ The report is one line: `horsies upgrade: <OUTCOME>: <text>`. The text names wha
 | `LOCK_WAIT_EXHAUSTED` | A migration waited for a lock longer than its lock wait on every run of the install. It rolled back each time. The migrations before it stay | Yes. A rerun continues |
 | `INSTALL_FAILED` | A migration transaction rolled back, the install lock was not taken, or the stored schema refused the build. The migrations before it stay | When the named cause is transient. A rerun continues |
 | `LINE_CHANGED` | The stored line changed while the run held the advance | Yes. A rerun reads the line again |
-| `CUSTOM_CODES_NAMED_AS_BUILT_IN` | Stored custom error codes have the text of a built-in code of the build. The report names each code, its place and its row count. Nothing was written | After no stored row holds such a code. See [Stored Error Codes in the Advance to Line 3](#stored-error-codes-in-the-advance-to-line-3) |
+| `CUSTOM_CODES_NAMED_AS_BUILT_IN` | Stored custom error codes have the text of a built-in code of the build, or an attempt archive has a version that the check does not read. The report names each code or archive version, its place and its row count. Nothing was written | After no stored row holds such a code or such an archive. See [Stored Error Codes in the Advance to Line 3](#stored-error-codes-in-the-advance-to-line-3) |
 | `DATABASE_UNAVAILABLE` | A statement of the run failed. The report names what stays | When the named cause is transient |
 | `INTERRUPTED` | `SIGTERM` or `SIGINT` cancelled the run. The report names what stays | Yes. A rerun continues |
 | `LEFT` (Python) | A second signal left the run. The process ends, and its session with it. The report is on stderr | Yes. A rerun continues from the stored state |
@@ -161,7 +161,16 @@ Every other byte of these values stays. horsies writes each value in compact JSO
 
 A custom error code whose text is one of the 14 new texts would read as that built-in code after the advance. `horsies upgrade` checks for such codes before it writes anything, and the migration checks again as its first step. The check reads each code at its place: the error code of each stored task result and run error, the code columns of the attempts and of the history, the code of each attempt in an attempt archive, and each `retry_for` element of the task options and of a stored rerun input. It does not search free text: a message or a data value with such a text is not a code.
 
-When the check finds such a code, the run ends `CUSTOM_CODES_NAMED_AS_BUILT_IN`. The report names each code, its place (the table and the column, by their names before the advance) and its row count, for example `RUN_FAILED in horsies_task_attempts.error_code (3 rows)`. Nothing is written, and the older workers keep running. Change the custom code in your task code, remove the rows that hold it or let their retention delete them, then run `horsies upgrade` again.
+The check reads the attempt archives of versions 1 and 2, the versions that horsies writes. It cannot read an archive of another version, so it reports each such version too, for example `attempt archive version 3, which the check does not read, in horsies_task_history.attempt_snapshot (1 rows)`.
+
+When the check finds such a code or such an archive, the run ends `CUSTOM_CODES_NAMED_AS_BUILT_IN`. The report names each code or archive version, its place (the table and the column, by their names before the advance) and its row count, for example `RUN_FAILED in horsies_task_attempts.error_code (3 rows)`. Nothing is written, and the older workers keep running. Change the custom code in your task code, remove the rows that hold it or let their retention delete them, then run `horsies upgrade` again.
+
+A process of the older build can write such a code after the check of the command and before the migration starts: a producer or a worker during the drain, or a producer that still sends during a first upgrade. The migration then refuses with SQLSTATE 23514 (`check_violation`), its server error names each finding, and the run ends `INSTALL_FAILED`:
+
+- In the advance from line 2, the failure is recorded and the line stays `MIGRATING`. Both lines are refused until a run settles the advance: see [A Failed Advance Migration](#a-failed-advance-migration).
+- In the first upgrade of a 0.8.2 database, migrations 1010 to 1029 stay applied: see [A First Upgrade That Stops](#a-first-upgrade-that-stops).
+
+In both cases, change or remove the rows that the error names, then run `horsies upgrade` again.
 
 The check reads every row of the run, node, task, attempt and quarantine tables and of the history once, and locks no row. In `horsies upgrade` it is one statement, bounded by `pool_timeout_seconds`. For a large history, run the command with a larger `pool_timeout_seconds`.
 

@@ -88,7 +88,7 @@ impl OperationalCode {
 pub enum ContractCode {
     ReturnTypeMismatch,
     /// A workflow context read was asked for a node that has no `node_id`.
-    RunContextMissingId,
+    GraphContextMissingId,
     /// A workflow context read was asked for a node that has an id, but the
     /// context holds no entry for it: the node is not named in the task
     /// node's `workflow_context_from`, or its dependency did not finish.
@@ -102,7 +102,7 @@ pub enum ContractCode {
 impl ContractCode {
     pub const ALL: [Self; 4] = [
         Self::ReturnTypeMismatch,
-        Self::RunContextMissingId,
+        Self::GraphContextMissingId,
         Self::NodeNotInContext,
         Self::NoTypeAvailable,
     ];
@@ -997,7 +997,7 @@ mod tests {
     /// construction, also when the text is built at run time.
     #[test]
     fn a_custom_code_with_a_built_in_name_is_refused() {
-        let dynamic = format!("{}_{}", "WORKFLOW", "PAUSED");
+        let dynamic = format!("{}_{}", "RUN", "PAUSED");
         for text in [
             "RUN_PAUSED",
             "DATABASE_ERROR",

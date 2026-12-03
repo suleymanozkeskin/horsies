@@ -62,7 +62,7 @@ class TestTaggedSerialization:
         'code',
         [
             OperationalCode.WORKER_CRASHED,
-            ContractCode.RUN_CONTEXT_MISSING_ID,
+            ContractCode.GRAPH_CONTEXT_MISSING_ID,
             RetrievalCode.WAIT_TIMEOUT,
             OutcomeCode.RUN_PAUSED,
         ],
@@ -226,7 +226,7 @@ class TestStrictConstruction:
             )
 
     def test_dynamically_constructed_reserved_string_rejected(self) -> None:
-        code = 'WORKFLOW' + '_' + 'PAUSED'
+        code = 'RUN' + '_' + 'PAUSED'
         with pytest.raises(ValueError, match='reserved built-in error code'):
             TaskError(code=code)
 
