@@ -2618,3 +2618,27 @@ def test_a_drop_inside_a_do_block_does_not_count(tmp_path: Path) -> None:
         tmp_path, {'1_a.sql': conditional, '2_b.sql': LATER_HELPER_SQL}, '1_a.sql'
     )
     assert len(failures) == 1
+
+
+def test_a_helper_name_created_and_dropped_earlier_is_not_live(tmp_path: Path) -> None:
+    failures = _stale_failures_of(
+        tmp_path,
+        {'1_a.sql': LATER_HELPER_SQL, '2_b.sql': HELPER_SQL, '3_c.sql': LATER_HELPER_SQL},
+        '2_b.sql',
+    )
+    assert failures == []
+
+
+def test_a_name_renamed_into_earlier_is_live(tmp_path: Path) -> None:
+    failures = _stale_failures_of(
+        tmp_path,
+        {
+            '1_a.sql': NEWER_FUNCTION_SQL.replace('f(', 'g('),
+            '2_b.sql': 'ALTER FUNCTION g(int) RENAME TO h;\n',
+            '3_c.sql': HELPER_SQL,
+            '4_d.sql': LATER_HELPER_SQL,
+        },
+        '3_c.sql',
+    )
+    assert len(failures) == 1
+    assert '4_d.sql' in failures[0]

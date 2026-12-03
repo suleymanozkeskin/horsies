@@ -2249,6 +2249,33 @@ replace = '''
 command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_drop_in_a_comment_does_not_count .github/scripts/test_group_verify.py::test_a_drop_inside_a_do_block_does_not_count'
 expect = "fail"
 timeout_minutes = 10
+[[check]]
+id = "gate-helper-live-walk-applies-drops"
+file = ".github/scripts/group_verify.py"
+find = '''
+            case DroppedFunctions(names=dropped):
+                live = live - dropped
+'''
+replace = '''
+            case DroppedFunctions():
+                pass
+'''
+command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_helper_name_created_and_dropped_earlier_is_not_live'
+expect = "fail"
+timeout_minutes = 10
+[[check]]
+id = "gate-helper-live-walk-follows-renames"
+file = ".github/scripts/group_verify.py"
+find = '''
+                if old_name in live:
+                    live = (live - {old_name}) | {new_name}
+'''
+replace = '''
+                pass
+'''
+command = 'uvx --with pyyaml pytest .github/scripts/test_group_verify.py::test_a_name_renamed_into_earlier_is_live'
+expect = "fail"
+timeout_minutes = 10
 # ---- Contract check: a program commit compares with its checkpoint tag ----
 # The mutation removes the checkpoint base, so a program commit compares with the merge base on main again.
 [[check]]
