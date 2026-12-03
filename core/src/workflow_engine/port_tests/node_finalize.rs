@@ -782,7 +782,7 @@ async fn a_phase_two_lost_after_its_step_ran_commits_neither_the_wake_nor_the_no
         task_id,
         crate::worker::executor::slots::AttemptLog::FIRST_UNTRACED,
         SEEDED_NODE_QUEUE,
-        true,
+        TaskOrigin::GraphNode,
         false,
         PhaseTwoForm::NotKnown,
     )

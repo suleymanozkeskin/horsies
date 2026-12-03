@@ -25,6 +25,7 @@ use crate::core::lifecycle::{
     OwnedClaim, TerminalizationCommand, TerminalizationKind, TerminalizationOutcome,
 };
 use crate::db::StatementFailure;
+use crate::worker::executor::protocol::TaskOrigin;
 use crate::test_support::sql::{self, TestPool};
 use crate::worker::execution::{
     finalize_workflow_phase, FinalizeError, FinalizeStage, PhaseTwoForm,
@@ -252,7 +253,7 @@ async fn plain_phase_two(broker: &PostgresBroker) -> Result<(), FinalizeError> {
         Uuid::new_v4(),
         crate::worker::executor::slots::AttemptLog::FIRST_UNTRACED,
         QUEUE,
-        false,
+        TaskOrigin::Plain,
         false,
         PhaseTwoForm::NotKnown,
     )

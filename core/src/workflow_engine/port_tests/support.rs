@@ -27,6 +27,7 @@ use crate::core::history::maintenance::coverage::{
     ensure_partition_coverage_in_pool, CoverageOutcome,
 };
 use crate::core::lifecycle::{OwnedClaim, TerminalizationOutcome};
+use crate::worker::executor::protocol::TaskOrigin;
 use crate::core::workflow::context::WORKFLOW_CTX_KWARG;
 use crate::core::workflow::handle_types::HandleResult;
 use crate::core::workflow::node::{JoinType, SubWorkflowParameters};
@@ -1306,7 +1307,7 @@ pub(super) async fn worker_phase_one(
                 AttemptLog::FIRST_UNTRACED,
                 b"1",
                 fence,
-                true,
+                TaskOrigin::GraphNode,
                 crate::core::lifecycle::AttemptPlacement::NotObserved,
                 crate::worker::execution::test_end_write_deadline(broker),
             )
@@ -1332,7 +1333,7 @@ pub(super) async fn worker_phase_one(
                 broker,
                 &failure,
                 AttemptLog::FIRST_UNTRACED,
-                true,
+                TaskOrigin::GraphNode,
                 crate::worker::execution::test_end_write_deadline(broker),
             )
             .await
@@ -1372,7 +1373,7 @@ pub(super) async fn worker_phase_two(
         task.task_id,
         AttemptLog::FIRST_UNTRACED,
         &task.queue_name,
-        true,
+        TaskOrigin::GraphNode,
         done.capacity_notified,
         done.phase_two,
     )

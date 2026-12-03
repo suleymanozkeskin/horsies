@@ -899,7 +899,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "run-tables-skipped-action-needs-operator-reason"
-file = "core/migrations/1030_run_tables.sql"
+file = "core/migrations/1032_task_origin.sql"
 find = '''                    event_kind = 'ACTION_SKIPPED'
                     AND task_id IS NOT NULL AND operator_reason IS NOT NULL'''
 replace = '''                    event_kind = 'ACTION_SKIPPED'
@@ -1017,7 +1017,7 @@ timeout_minutes = 45
 
 [[check]]
 id = "run-names-enqueue-takes-the-original-lineage"
-file = "core/migrations/1031_run_function_names.sql"
+file = "core/migrations/1032_task_origin.sql"
 find = '''        WHEN 'ORIGINAL' THEN'''
 replace = '''        WHEN 'FIRST_RUN' THEN'''
 command = 'cargo test -p horsies-core --lib -- sql_tests::run_function_names_sql::the_enqueue_refuses_first_run_and_takes_original --exact'
@@ -1034,3 +1034,119 @@ command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_need
 expect = "fail"
 timeout_minutes = 45
 env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_runnames_" }
+
+# ---- Task origin: the closed origin, the run link and the renamed kinds ----
+# Each mutation removes one rule of the task origin: the live and the history run link CHECKs, the NO ACTION of the
+# run link key, the stale requeue of a claimed row that is not a graph node, the run link that each move copies to
+# history, the run name of a renamed kind on an upgraded history row, the validated answer CHECK, and the origin name
+# that the task route answers.
+
+[[check]]
+id = "task-origin-live-run-link-by-origin"
+file = "core/migrations/1032_task_origin.sql"
+find = '''        (task_origin IN ('RUN_ACTION', 'RUN_REACTION', 'DURABLE_TURN', 'QUEUED_STEP')) = (run_id IS NOT NULL)'''
+replace = '''        task_origin IS NOT NULL'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::task_origin_sql::each_live_origin_check_refuses_its_forbidden_combination --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-history-run-link-by-origin"
+file = "core/migrations/1032_task_origin.sql"
+find = '''        OR (task_origin IN ('RUN_ACTION', 'RUN_REACTION', 'QUEUED_STEP') AND run_id IS NOT NULL)'''
+replace = '''        OR task_origin IN ('RUN_ACTION', 'RUN_REACTION', 'QUEUED_STEP')'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::task_origin_sql::each_history_origin_check_refuses_its_forbidden_combination --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-run-link-key-takes-no-action"
+file = "core/migrations/1032_task_origin.sql"
+find = '''REFERENCES horsies_runs (id) ON DELETE NO ACTION;'''
+replace = '''REFERENCES horsies_runs (id) ON DELETE CASCADE;'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::task_origin_sql::the_live_run_link_has_a_no_action_foreign_key_and_the_history_link_has_none --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-stale-requeue-reads-the-node-only-for-graph-nodes"
+file = "core/migrations/1032_task_origin.sql"
+find = '''                  ) IS NULL
+                  AND (
+                      t.task_origin <> 'GRAPH_NODE''''
+replace = '''                  ) IS NULL
+                  AND (
+                      t.task_origin = 'PLAIN''''
+command = 'cargo test -p horsies-core --lib -- sql_tests::task_origin_sql::a_stale_claimed_run_action_row_is_requeued_under_both_evidence_arms --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-batch-move-keeps-the-run-link"
+file = "core/migrations/1032_task_origin.sql"
+find = '''CASE WHEN t.task_origin = 'GRAPH_NODE' THEN n.run_id ELSE t.run_id END, t.task_origin,'''
+replace = '''CASE WHEN t.task_origin = 'GRAPH_NODE' THEN n.run_id ELSE NULL END, t.task_origin,'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::task_origin_sql::a_move_keeps_the_origin_and_the_run_link_and_does_not_wait_for_the_run_row --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-single-move-keeps-the-run-link"
+file = "core/migrations/1032_task_origin.sql"
+find = '''CASE WHEN p_task.task_origin = 'GRAPH_NODE' THEN v_workflow_id ELSE p_task.run_id END, p_task.task_origin,'''
+replace = '''CASE WHEN p_task.task_origin = 'GRAPH_NODE' THEN v_workflow_id ELSE NULL END, p_task.task_origin,'''
+command = 'cargo test -p horsies-core --lib -- sql_tests::task_origin_sql::a_move_keeps_the_origin_and_the_run_link_and_does_not_wait_for_the_run_row --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-sweep-kind-takes-its-run-name"
+file = "core/migrations/1032_task_origin.sql"
+find = '''            WHEN 'WORKFLOW_CANCEL_WORKFLOW' THEN 'RUN_CANCEL_SWEEP'
+            ELSE terminalization_kind'''
+replace = '''            WHEN 'WORKFLOW_CANCEL_WORKFLOW' THEN 'RUN_CANCEL_CLAIM'
+            ELSE terminalization_kind'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_database_before_the_task_origin_gets_its_rows_mapped_to_the_origin --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-answer-check-is-validated"
+file = "core/migrations/1032_task_origin.sql"
+find = '''                        OR (answer IN ('SOURCE_CORRUPT', 'INPUT_CORRUPT') AND answer_detail IS NOT NULL)
+                    )
+                )
+            )
+        )
+    )
+);'''
+replace = '''                        OR (answer IN ('SOURCE_CORRUPT', 'INPUT_CORRUPT') AND answer_detail IS NOT NULL)
+                    )
+                )
+            )
+        )
+    )
+) NOT VALID;'''
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_database_before_the_task_origin_gets_its_rows_mapped_to_the_origin --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }
+
+[[check]]
+id = "task-origin-route-answers-the-origin-name"
+file = "core/src/worker/executor/protocol/parent_frames.rs"
+find = '''#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum TaskOrigin {'''
+replace = '''#[serde(rename_all = "snake_case")]
+pub enum TaskOrigin {'''
+command = 'cargo test -p horsies-core --lib --features web -- web::tests::the_task_route_answers_the_task_origin --exact'
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_taskorigin_" }

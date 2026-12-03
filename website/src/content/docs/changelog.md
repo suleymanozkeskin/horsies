@@ -13,6 +13,40 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
+- **Breaking: a task row stores its origin in place of a boolean
+  (migration 1032).** The column `is_workflow_task` of `horsies_tasks` and
+  `horsies_task_history` is `task_origin`, a text: `PLAIN` (was false) or
+  `GRAPH_NODE` (was true); the CHECK of the live table also admits
+  `RUN_ACTION`, `RUN_REACTION`, `DURABLE_TURN` and `QUEUED_STEP`, and the
+  CHECK of the history table admits the same values except `DURABLE_TURN`.
+  The column `workflow_id` of `horsies_task_history` is `run_id`. New
+  columns of `horsies_tasks`: `run_id` (the run of a task of these four
+  origins, with a foreign key to `horsies_runs` that refuses the delete of
+  a run that a live task names), and the pair `schedule_name` and
+  `scheduled_for` (both set or both NULL). `input` is NULL exactly on a
+  `DURABLE_TURN` row. The send fingerprint is set exactly on a `PLAIN` row,
+  and the rerun input is kept only on a `PLAIN` row. The terminalization
+  kinds `PAUSE_ABANDON_WORKFLOW`, `WORKFLOW_CANCEL_CLAIM`,
+  `WORKFLOW_CANCEL_CLAIM_BATCH` and `WORKFLOW_CANCEL_WORKFLOW` are
+  `PAUSE_ABANDON_SWEEP`, `RUN_CANCEL_CLAIM`, `RUN_CANCEL_CLAIM_BATCH` and
+  `RUN_CANCEL_SWEEP`, in every history row and every `TASK_MOVED` event;
+  the history kind CHECK also admits `RUN_CANCEL_RUNNING`. The answer
+  `WORKFLOW_TASK` of a refused rerun or cancel is `NOT_A_PLAIN_TASK`, also
+  in every stored rerun answer. Client names: Python
+  `NotEligibleReason.NOT_A_PLAIN_TASK`, `GuardKind.NOT_A_PLAIN_TASK`, the
+  four `TerminalizationKind` members, and `task_origin` (`'PLAIN'` or
+  `'GRAPH_NODE'`) on `TaskSummary`, `TaskDetail` and `ClaimedRowRecord` in
+  place of `is_workflow_task`; Rust `horsies_core::TaskOrigin` (`Plain`,
+  `GraphNode`), `UnknownTaskOrigin`, `NotEligibleReason::NotAPlainTask`,
+  `GuardKind::NotAPlainTask` and the four `TerminalizationKind` variants;
+  TypeScript `TaskOrigin`, `taskOrigin` on the task summary and detail in
+  place of `isWorkflowTask`, and `"NOT_A_PLAIN_TASK"` in
+  `RerunNotEligibleReason`. The monitoring routes answer `task_origin` in
+  place of `is_workflow_task`. The migration is `Exclusive`: it rewrites
+  `horsies_tasks` and every history leaf under an ACCESS EXCLUSIVE lock,
+  and it runs in the advance to release line 3, with migrations 1030 and
+  1031.
+
 - **Breaking: the SQL functions, their row type and the notify channels of
   workflows take run names (migration 1031).** Each function
   `horsies_workflow_<rest>` is `horsies_run_<rest>` (for example

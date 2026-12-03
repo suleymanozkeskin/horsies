@@ -30,7 +30,7 @@ use crate::worker::executor::protocol::{
 use crate::worker::executor::slots::{
     AttemptEnd, ChildLayout, ClaimedTask, ExecutionClass, ExitNotSeen, IsolatedDeadline,
     IsolatedPool, IsolatedPoolConfig, MemoryLimit, NotRunCause, PoolBoard, RetryFacts, Submitted,
-    TaskOrigin, TaskLimit, TimeoutCancel,
+    TaskLimit, TaskOrigin, TimeoutCancel,
 };
 use crate::worker::executor::supervisor::channel::KillMark;
 use crate::worker::executor::supervisor::{

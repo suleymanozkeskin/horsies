@@ -7,12 +7,12 @@ use uuid::Uuid;
 
 use crate::broker::terminalization::on_test_pool::terminalize;
 use crate::broker::PostgresBroker;
-use crate::worker::executor::protocol::TaskOrigin;
 use crate::core::lifecycle::{TerminalizationCommand, TerminalizationOutcome, WorkerOwned};
 use crate::test_support::history::{covered_history_instant, stored_class_key, SeedInstant};
 use crate::test_support::migrated_pool;
 use crate::test_support::sql::{self, TestPool, TestPoolOptions};
 use crate::test_support::terminal_writes::{self, TerminalFailure};
+use crate::worker::executor::protocol::TaskOrigin;
 
 use super::*;
 

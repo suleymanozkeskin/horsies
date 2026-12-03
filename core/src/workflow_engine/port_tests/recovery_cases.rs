@@ -20,6 +20,7 @@ use crate::core::{OperationalCode, TaskError, TaskResult, WorkflowSpec};
 use crate::test_support::child_specs::TestChildSpecs;
 use crate::test_support::sql::{self, TestPool};
 use crate::worker::execution::{persist_failed_attempt, FinalizeOutcome};
+use crate::worker::executor::protocol::TaskOrigin;
 use crate::worker::executor::slots::AttemptLog;
 use crate::workflow_engine::phase2_recovery::drive_phase2_recovery_with;
 use crate::workflow_engine::recovery::{
@@ -760,7 +761,7 @@ async fn claimed_retry_of_a_draining_node_ended_by(
             placement: crate::core::lifecycle::AttemptPlacement::NotObserved,
         },
         AttemptLog::FIRST_UNTRACED,
-        true,
+        TaskOrigin::GraphNode,
         crate::worker::execution::test_end_write_deadline(&broker),
     )
     .await
@@ -859,13 +860,8 @@ async fn a_draining_node_whose_retry_the_stop_before_start_cancels_is_skipped_by
 
     assert_eq!(stopped, StopBeforeStart::Cancelled(StopMove::Applied));
     assert_eq!(live_status(&db.pool, task_id).await, None);
-    assert_one_pass_skips_the_draining_node(
-        &db.pool,
-        workflow_id,
-        task_id,
-        "RUN_CANCEL_CLAIM",
-    )
-    .await;
+    assert_one_pass_skips_the_draining_node(&db.pool, workflow_id, task_id, "RUN_CANCEL_CLAIM")
+        .await;
     db.drop().await;
 }
 
@@ -1454,13 +1450,8 @@ async fn a_retry_of_a_draining_node_of_an_expired_workflow_is_cancelled_before_i
 
     assert_eq!(stopped, StopBeforeStart::Cancelled(StopMove::Applied));
     assert_eq!(live_status(&db.pool, task_id).await, None);
-    assert_one_pass_skips_the_draining_node(
-        &db.pool,
-        workflow_id,
-        task_id,
-        "RUN_CANCEL_CLAIM",
-    )
-    .await;
+    assert_one_pass_skips_the_draining_node(&db.pool, workflow_id, task_id, "RUN_CANCEL_CLAIM")
+        .await;
     db.drop().await;
 }
 

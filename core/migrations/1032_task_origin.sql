@@ -42,7 +42,8 @@
 -- Locks: ACCESS EXCLUSIVE on horsies_tasks, every history leaf, horsies_run_events, horsies_command_answers and
 -- horsies_runs (the foreign key) until the migration commits. One statement rewrites horsies_tasks and its indexes;
 -- one statement rewrites every history leaf and its indexes; the new CHECKs are read in the same pass. The two
--- UPDATEs write one row version per TASK_MOVED event with a renamed kind and per answer WORKFLOW_TASK.
+-- UPDATEs write one row version per TASK_MOVED event with a renamed kind and per answer WORKFLOW_TASK. The new CHECKs
+-- of horsies_run_events and horsies_command_answers read every row of their table.
 
 ------------------------------------------------------------------------------------------------------------------------
 -- Functions whose parameters or result columns change: dropped here, created again in the function section
@@ -351,7 +352,7 @@ ALTER TABLE horsies_command_answers ADD CONSTRAINT horsies_command_answers_answe
             )
         )
     )
-) NOT VALID;
+);
 
 ------------------------------------------------------------------------------------------------------------------------
 -- Functions created again

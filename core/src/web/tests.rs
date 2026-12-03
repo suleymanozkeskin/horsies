@@ -3012,6 +3012,69 @@ async fn the_task_route_answers_the_phase_record_of_each_attempt() {
     );
 }
 
+/// The task route answers the origin of the row under the key
+/// `task_origin`: `PLAIN` for a plain task and `GRAPH_NODE` for a graph
+/// node task. The old key `is_workflow_task` is gone.
+#[tokio::test]
+async fn the_task_route_answers_the_task_origin() {
+    let state = migrated_state().await;
+    let pool = migrated_pool().await;
+    let plain_task = Uuid::new_v4();
+    let graph_node_task = Uuid::new_v4();
+    for (task_id, origin) in [(plain_task, "PLAIN"), (graph_node_task, "GRAPH_NODE")] {
+        sql::query(
+            "INSERT INTO horsies_tasks (
+                id, task_name, queue_name, priority, input, task_options, execution,
+                retention_class_key, sent_at, created_at,
+                command_fingerprint_version, command_fingerprint, idempotency_key_digest,
+                status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
+                started_at, finalizing_at, finalizing_by_worker_id,
+                worker_pid, worker_hostname, worker_process_name,
+                retry_count, max_retries, next_retry_at, good_until, task_origin,
+                updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
+            ) VALUES (
+                $1, 'web_origin_task', 'default', 100, '{}', NULL, 'ISOLATED',
+                'forever', NOW(), NOW(),
+                CASE WHEN $2 = 'PLAIN' THEN 1::smallint END,
+                CASE WHEN $2 = 'PLAIN' THEN decode(repeat('0f', 32), 'hex') END, NULL,
+                'PENDING', NOW(), NULL, NULL, NULL,
+                NULL, NULL, NULL,
+                NULL, NULL, NULL,
+                0, 0, NULL, NULL, $2,
+                NOW(), FALSE, NULL, NULL
+            )",
+        )
+        .bind(task_id)
+        .bind(origin)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    let router = build_router(state);
+    let mut answers = Vec::new();
+    for task_id in [plain_task, graph_node_task] {
+        let response = router
+            .clone()
+            .oneshot(request(Method::GET, &format!("/api/tasks/{task_id}")))
+            .await
+            .unwrap();
+        let status = response.status();
+        answers.push((status, json(response).await));
+    }
+    sql::query("DELETE FROM horsies_tasks WHERE id = ANY($1)")
+        .bind(vec![plain_task, graph_node_task])
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    for ((status, body), origin) in answers.iter().zip(["PLAIN", "GRAPH_NODE"]) {
+        assert_eq!(*status, StatusCode::OK, "{body}");
+        assert_eq!(body["task_origin"], origin, "{body}");
+        assert!(body.get("is_workflow_task").is_none(), "{body}");
+    }
+}
+
 /// Python `test_web_api.py::TestTaskActionMapping::test_stored_data_that_does_not_parse_is_a_server_error`,
 /// the cancel: a history status that is not a task status makes the cancel
 /// route answer 500 with the stored value in the detail. The detail route

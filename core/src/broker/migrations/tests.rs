@@ -441,10 +441,11 @@ fn the_baseline_text_names_no_schema_and_holds_no_transaction_control() {
     }
 }
 
-/// The chain starts at the baseline and ascends; only the baseline publishes
-/// the history readers; each checksum is SHA-384 of its text.
+/// The chain starts at the baseline and ascends; the baseline and the task
+/// origin (its provenance reader returns the origin) publish the history
+/// readers; each checksum is SHA-384 of its text.
 #[test]
-fn the_chain_ascends_from_the_baseline_and_only_the_baseline_publishes_the_readers() {
+fn the_chain_ascends_and_the_baseline_and_the_task_origin_publish_the_readers() {
     let chain = embedded_migrations();
     let versions: Vec<i64> = chain.iter().map(EmbeddedMigration::version).collect();
     let mut sorted = versions.clone();
@@ -454,7 +455,7 @@ fn the_chain_ascends_from_the_baseline_and_only_the_baseline_publishes_the_reade
     assert_eq!(versions.first(), Some(&BASELINE_MIGRATION_VERSION));
     assert_eq!(versions.last(), Some(&expected_schema_version()));
     assert_eq!(shipped_versions(), versions);
-    for (index, migration) in chain.iter().enumerate() {
+    for migration in &chain {
         let readers = match migration.version {
             BASELINE_MIGRATION_VERSION | TASK_ORIGIN_MIGRATION_VERSION => {
                 ReaderPublication::PublishedWithMigration
@@ -6934,6 +6935,7 @@ fn the_task_origin_is_the_newest_migration() {
     assert_eq!(migration.version, 1032);
     assert_eq!(migration.description, "task origin");
     assert_eq!(migration.locking, MigrationLocking::Exclusive);
+    assert_eq!(migration.contract, ContractChange::NeedsAdvance);
     assert!(migration.admitted_families.is_empty());
     for own in [
         ClientFamily::Python,
@@ -7257,6 +7259,183 @@ async fn a_database_before_the_run_tables_gets_its_rows_mapped_to_the_run_facts(
             "horsies_run_phase2_quarantine horsies_graph_nodes",
         ],
         "a phase-2 record with no node row has no key to the run row",
+    );
+    database.drop().await;
+}
+
+/// Rows of a database before the task origin, on top of
+/// [`RUN_ROWS_BEFORE_THE_RUN_TABLES`]: a plain and a graph node live task,
+/// history rows of a plain task, of graph node tasks of run `c002` with each
+/// renamed terminalization kind, and of an orphan graph node task with no
+/// run link; two TASK_MOVED events with a renamed kind; and a refused rerun
+/// answer with the detail `WORKFLOW_TASK`.
+const TASK_ROWS_BEFORE_THE_TASK_ORIGIN: &str = "
+INSERT INTO horsies_tasks (
+    id, task_name, queue_name, priority, input, task_options, execution, retention_class_key, sent_at,
+    created_at, command_fingerprint_version, command_fingerprint, idempotency_key_digest, status,
+    enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at, started_at, finalizing_at,
+    finalizing_by_worker_id, worker_pid, worker_hostname, worker_process_name, retry_count, max_retries,
+    next_retry_at, good_until, is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id,
+    rerun_root_task_id, trace_carrier, trace_id
+)
+SELECT t.id::uuid, 'origin.' || t.label, 'default', 100, '{}', NULL, 'ISOLATED', 'forever', now(), now(),
+       CASE WHEN t.workflow THEN NULL ELSE 1 END,
+       CASE WHEN t.workflow THEN NULL ELSE sha256(t.label::bytea) END,
+       NULL, 'PENDING', now(), NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, 0, NULL, NULL,
+       t.workflow, now(), TRUE, NULL, NULL, NULL, NULL
+FROM (VALUES
+    ('00000000-0000-4000-8000-00000000d001', 'plain', FALSE),
+    ('00000000-0000-4000-8000-00000000d002', 'node', TRUE)
+) AS t(id, label, workflow);
+INSERT INTO horsies_task_history (
+    task_id, task_name, queue_name, priority, command_fingerprint_version, command_fingerprint,
+    retention_class_key, is_workflow_task, workflow_id, rerun_of_task_id, rerun_root_task_id,
+    sent_at, created_at, enqueued_at, claimed_at, started_at, good_until, terminal_at, status,
+    terminalization_kind, retry_count, max_retries, last_claimed_worker_id, last_worker_hostname,
+    last_worker_pid, last_worker_process_name, error_code, final_failed_reason, result_envelope_version,
+    result_payload, result_digest, history_schema_version, attempt_archive_version, attempt_snapshot,
+    attempt_snapshot_digest, rerun_input_disposition, rerun_input_version, rerun_input_digest,
+    rerun_input_inline
+)
+SELECT h.id::uuid, 'origin.' || h.label, 'default', 100,
+       CASE WHEN h.workflow THEN NULL ELSE 1 END,
+       CASE WHEN h.workflow THEN NULL ELSE sha256(h.label::bytea) END,
+       'forever', h.workflow, h.workflow_id::uuid, NULL, NULL,
+       now(), now(), now(), NULL, NULL, NULL, now(), 'CANCELLED',
+       h.kind, 0, 0, NULL, NULL, NULL, NULL, 'TASK_CANCELLED', NULL, 1,
+       NULL, NULL, 1, 2, convert_to('[[],[null,null,null]]', 'UTF8'),
+       sha256(convert_to('[[],[null,null,null]]', 'UTF8')), h.disposition, NULL, NULL, NULL
+FROM (VALUES
+    ('00000000-0000-4000-8000-00000000d101', 'plain', FALSE, NULL, 'CANCEL_ADMIN', 'DECLINED_BY_POLICY'),
+    ('00000000-0000-4000-8000-00000000d102', 'sweep', TRUE, '00000000-0000-4000-8000-00000000c002',
+     'WORKFLOW_CANCEL_WORKFLOW', 'NEVER_ELIGIBLE'),
+    ('00000000-0000-4000-8000-00000000d103', 'claim', TRUE, '00000000-0000-4000-8000-00000000c002',
+     'WORKFLOW_CANCEL_CLAIM', 'NEVER_ELIGIBLE'),
+    ('00000000-0000-4000-8000-00000000d104', 'batch', TRUE, '00000000-0000-4000-8000-00000000c002',
+     'WORKFLOW_CANCEL_CLAIM_BATCH', 'NEVER_ELIGIBLE'),
+    ('00000000-0000-4000-8000-00000000d105', 'pause', TRUE, '00000000-0000-4000-8000-00000000c002',
+     'PAUSE_ABANDON_WORKFLOW', 'NEVER_ELIGIBLE'),
+    ('00000000-0000-4000-8000-00000000d106', 'orphan', TRUE, NULL, 'CANCEL_ORPHAN', 'NEVER_ELIGIBLE')
+) AS h(id, label, workflow, workflow_id, kind, disposition);
+INSERT INTO horsies_workflow_events (
+    workflow_id, event_id, event_kind, occurred_at, workflow_node_row_id, task_id, history_class,
+    terminalization_kind
+) VALUES
+    ('00000000-0000-4000-8000-00000000c002', nextval('horsies_workflow_event_id'), 'TASK_MOVED', now(),
+     '00000000-0000-4000-8000-00000000c106', '00000000-0000-4000-8000-00000000d102', 'forever',
+     'WORKFLOW_CANCEL_WORKFLOW'),
+    ('00000000-0000-4000-8000-00000000c002', nextval('horsies_workflow_event_id'), 'TASK_MOVED', now(),
+     '00000000-0000-4000-8000-00000000c107', '00000000-0000-4000-8000-00000000d105', 'forever',
+     'PAUSE_ABANDON_WORKFLOW');
+INSERT INTO horsies_command_answers (
+    command_id, command_kind, answer, subject_task_id, recorded_at, expires_at, answer_detail, source_task_id
+) VALUES (
+    '00000000-0000-4000-8000-00000000d201', 'TASK_RERUN', 'NOT_ELIGIBLE', NULL, now(), NULL, 'WORKFLOW_TASK',
+    '00000000-0000-4000-8000-00000000d102'
+);
+";
+
+/// A database before the run tables that holds task rows gets the task
+/// origin through the advance (1030, 1031 and 1032). The boolean maps true
+/// to GRAPH_NODE and false to PLAIN; no live row gets a run link, a schedule
+/// slot or a NULL input. A history row keeps its run link (`workflow_id` is
+/// `run_id`), and each renamed kind takes its run name, in history and in
+/// the TASK_MOVED events. The answer detail `WORKFLOW_TASK` is
+/// `NOT_A_PLAIN_TASK`. Every CHECK and foreign key of the four tables is
+/// validated, and the orphan scan index reads `task_origin`.
+#[tokio::test]
+async fn a_database_before_the_task_origin_gets_its_rows_mapped_to_the_origin() {
+    let database = MigrationTestDatabase::create().await;
+    database
+        .install_first_migrations(
+            ClientFamily::Rust,
+            position_of_version(RUN_TABLES_MIGRATION_VERSION),
+        )
+        .await;
+    database.execute(RUN_ROWS_BEFORE_THE_RUN_TABLES).await;
+    database.execute(TASK_ROWS_BEFORE_THE_TASK_ORIGIN).await;
+
+    database
+        .advance_install(ClientFamily::Rust)
+        .await
+        .expect("apply the task origin migration over the task rows");
+
+    assert_eq!(
+        first_column_texts(
+            &database,
+            "SELECT task_name || ' ' || task_origin || ' '
+                 || num_nonnulls(run_id, schedule_name, scheduled_for) || ' ' || num_nulls(input) || ' '
+                 || num_nonnulls(command_fingerprint, command_fingerprint_version)
+             FROM horsies_tasks WHERE task_name LIKE 'origin.%' ORDER BY task_name",
+        )
+        .await,
+        ["origin.node GRAPH_NODE 0 0 0", "origin.plain PLAIN 0 0 2"],
+    );
+    assert_eq!(
+        first_column_texts(
+            &database,
+            "SELECT task_name || ' ' || task_origin || ' ' || coalesce(run_id::text, 'none') || ' '
+                 || terminalization_kind || ' ' || rerun_input_disposition
+             FROM horsies_task_history ORDER BY task_name",
+        )
+        .await,
+        [
+            "origin.batch GRAPH_NODE 00000000-0000-4000-8000-00000000c002 RUN_CANCEL_CLAIM_BATCH NEVER_ELIGIBLE",
+            "origin.claim GRAPH_NODE 00000000-0000-4000-8000-00000000c002 RUN_CANCEL_CLAIM NEVER_ELIGIBLE",
+            "origin.orphan GRAPH_NODE none CANCEL_ORPHAN NEVER_ELIGIBLE",
+            "origin.pause GRAPH_NODE 00000000-0000-4000-8000-00000000c002 PAUSE_ABANDON_SWEEP NEVER_ELIGIBLE",
+            "origin.plain PLAIN none CANCEL_ADMIN DECLINED_BY_POLICY",
+            "origin.sweep GRAPH_NODE 00000000-0000-4000-8000-00000000c002 RUN_CANCEL_SWEEP NEVER_ELIGIBLE",
+        ],
+    );
+    assert_eq!(
+        first_column_texts(
+            &database,
+            "SELECT coalesce(task_id::text, 'none') || ' ' || terminalization_kind
+             FROM horsies_run_events WHERE event_kind = 'TASK_MOVED' ORDER BY event_id",
+        )
+        .await,
+        [
+            "00000000-0000-4000-8000-00000000c204 COMPLETE_LOCKED",
+            "00000000-0000-4000-8000-00000000d102 RUN_CANCEL_SWEEP",
+            "00000000-0000-4000-8000-00000000d105 PAUSE_ABANDON_SWEEP",
+        ],
+    );
+    assert_eq!(
+        first_column_texts(
+            &database,
+            "SELECT answer || ' ' || answer_detail FROM horsies_command_answers",
+        )
+        .await,
+        ["NOT_ELIGIBLE NOT_A_PLAIN_TASK"],
+    );
+    assert_eq!(
+        first_column_texts(
+            &database,
+            "SELECT conrelid::regclass::text || ' ' || conname FROM pg_constraint
+             WHERE (
+                 conrelid IN (
+                     'horsies_tasks'::regclass, 'horsies_run_events'::regclass,
+                     'horsies_command_answers'::regclass
+                 )
+                 OR conrelid IN (SELECT relid FROM pg_partition_tree('horsies_task_history'))
+             )
+               AND contype IN ('c', 'f') AND NOT convalidated
+             ORDER BY 1",
+        )
+        .await,
+        Vec::<String>::new(),
+        "every CHECK and foreign key of the four tables is validated",
+    );
+    assert_eq!(
+        first_column_texts(
+            &database,
+            "SELECT (position('task_origin = ''GRAPH_NODE''' IN pg_get_expr(i.indpred, i.indrelid)) > 0)::text
+             FROM pg_index AS i
+             WHERE i.indexrelid = 'idx_horsies_tasks_orphan_recovery_scan'::regclass",
+        )
+        .await,
+        ["true"],
     );
     database.drop().await;
 }
@@ -10080,8 +10259,8 @@ fn each_migration_declares_how_it_locks() {
 /// version: the migrations of 0.8.1 and 0.8.2 (released as stop-all
 /// upgrades); the release line (1012); a constraint added to an existing
 /// table (1014, 1021, 1024); a function form that an earlier build calls
-/// dropped (1018, 1020, 1026); the run tables and the run names (1030,
-/// 1031). A new migration adds its line.
+/// dropped (1018, 1020, 1026); the run tables, the run names and the task
+/// origin (1030, 1031, 1032). A new migration adds its line.
 #[test]
 fn each_migration_declares_its_contract_change() {
     let needs_advance: Vec<i64> = embedded_migrations()
@@ -10096,7 +10275,7 @@ fn each_migration_declares_its_contract_change() {
         needs_advance,
         vec![
             1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1012, 1014, 1018, 1020, 1021,
-            1024, 1026, 1030, 1031,
+            1024, 1026, 1030, 1031, 1032,
         ]
     );
 }

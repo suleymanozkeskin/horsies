@@ -675,7 +675,11 @@ async fn heartbeat(
 /// A RUNNING workflow task of [`WORKER`] with its RUNNING node in a RUNNING
 /// workflow. Returns the task id.
 async fn workflow_task(session: &Session) -> Uuid {
-    let task_id = seed(session, &Seed::claimed_by_this_worker("RUNNING", "GRAPH_NODE")).await;
+    let task_id = seed(
+        session,
+        &Seed::claimed_by_this_worker("RUNNING", "GRAPH_NODE"),
+    )
+    .await;
     let workflow_id = Uuid::new_v4();
     let node_id = Uuid::new_v4();
     session.run_script("BEGIN", "BEGIN").await;
@@ -933,7 +937,11 @@ mod cancel_orphaned_tasks {
     async fn an_invalid_bound_raises_before_mutation() {
         for batch_size in INVALID_BATCH_SIZES {
             let (_database, session) = installed().await;
-            let task_id = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", "GRAPH_NODE")).await;
+            let task_id = seed(
+                &session,
+                &Seed::claimed_by_this_worker("CLAIMED", "GRAPH_NODE"),
+            )
+            .await;
 
             let cancelled = session
                 .client()
@@ -987,7 +995,11 @@ mod id_keyed_workflow_batches {
             for (ids_sql, generations_sql, message) in INVALID_ARRAYS {
                 let case = format!("{function_name} {ids_sql} {generations_sql}");
                 let (_database, session) = installed().await;
-                let task_id = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", "GRAPH_NODE")).await;
+                let task_id = seed(
+                    &session,
+                    &Seed::claimed_by_this_worker("CLAIMED", "GRAPH_NODE"),
+                )
+                .await;
                 let ids = ids_sql.replace("one", &task_id.to_string());
 
                 let refused = session

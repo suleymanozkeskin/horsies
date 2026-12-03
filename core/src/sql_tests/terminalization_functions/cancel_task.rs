@@ -199,7 +199,11 @@ async fn running_requires_explicit_permission() {
 #[tokio::test]
 async fn a_workflow_backing_task_is_never_administratively_cancelled() {
     let session = covered().await;
-    let task_id = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", "GRAPH_NODE")).await;
+    let task_id = seed(
+        &session,
+        &Seed::claimed_by_this_worker("CLAIMED", "GRAPH_NODE"),
+    )
+    .await;
 
     let outcome = cancel_admin(&session, task_id, false).await;
     assert!(

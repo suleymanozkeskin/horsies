@@ -563,7 +563,12 @@ async fn seed_workflow(pool: &TestPool, task_id: Uuid, queue: &str, node_status:
 }
 
 /// The claimed task of a seeded row, as the claim returns it.
-fn claimed(task_id: Uuid, queue: &str, generation: DateTime<Utc>, task_origin: TaskOrigin) -> ClaimedTask {
+fn claimed(
+    task_id: Uuid,
+    queue: &str,
+    generation: DateTime<Utc>,
+    task_origin: TaskOrigin,
+) -> ClaimedTask {
     ClaimedTask {
         task_id,
         task_name: TASK_NAME.to_owned(),
@@ -1103,7 +1108,10 @@ async fn settle_on_a_running_row(end: AttemptEnd) -> (HistoryFacts, Vec<AttemptR
     let (task_id, generation) = seed_task(&pool, &queue, RUNNING_PLAIN).await;
 
     let settled = writer(&pool)
-        .settle(&claimed(task_id, &queue, generation, TaskOrigin::Plain), end)
+        .settle(
+            &claimed(task_id, &queue, generation, TaskOrigin::Plain),
+            end,
+        )
         .await;
 
     let facts = history_facts(&pool, task_id).await;
@@ -1322,7 +1330,10 @@ async fn a_crash_write_sent_again_stores_python_s_retry_text() {
     let end = AttemptEnd::of_lost_child(&child_died_with_exit_code_9());
 
     let settled = writer(&pool)
-        .settle(&claimed(task_id, &queue, generation, TaskOrigin::Plain), end)
+        .settle(
+            &claimed(task_id, &queue, generation, TaskOrigin::Plain),
+            end,
+        )
         .await;
 
     let facts = history_facts(&pool, task_id).await;

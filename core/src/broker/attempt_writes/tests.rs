@@ -66,7 +66,10 @@ async fn seed_running(
     .bind(retry_count)
     .bind(max_retries)
     .bind(good_until)
-    .bind(match is_workflow_task { true => "GRAPH_NODE", false => "PLAIN" })
+    .bind(match is_workflow_task {
+        true => "GRAPH_NODE",
+        false => "PLAIN",
+    })
     .fetch_one(pool)
     .await
     .expect("seed RUNNING task");

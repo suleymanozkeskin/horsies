@@ -566,7 +566,7 @@ fn an_end_that_the_worker_decided_carries_the_facts_of_its_span() {
 
         match watched.events().as_slice() {
             [AnyEvent::AttemptEnded(ended)] => {
-                assert_eq!(ended.execution, Execution::SharedThread, "{kind:?}");
+                assert_eq!(ended.execution, Execution::SharedThread, "{task_origin:?}");
                 assert_eq!(
                     ended.end,
                     events::AttemptEnd::DecidedByWorker {
@@ -578,10 +578,10 @@ fn an_end_that_the_worker_decided_carries_the_facts_of_its_span() {
                         worker_id: WorkerIdText::cut("worker-1"),
                         workflow,
                     },
-                    "{kind:?}"
+                    "{task_origin:?}"
                 );
             }
-            other => panic!("{kind:?} gives one AttemptEnded, not {other:?}"),
+            other => panic!("{task_origin:?} gives one AttemptEnded, not {other:?}"),
         }
     }
 }

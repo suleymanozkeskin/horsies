@@ -6275,6 +6275,7 @@ mod task_info_code_tests {
     use super::*;
     use crate::broker::result_types::DatabaseErrorCode;
     use crate::db::StatementFailure;
+    use crate::worker::executor::protocol::TaskOrigin;
 
     /// The task of the reads in these tests.
     const TASK_INFO_TEST_ID: Uuid = Uuid::from_u128(0x0192_b3a4_0000_7000_8000_0000_0000_0002);
@@ -6391,7 +6392,7 @@ mod task_info_code_tests {
             rerun_of_task_id: None,
             rerun_root_task_id: None,
             workflow_id: None,
-            task_origin: "PLAIN".to_owned(),
+            task_origin: TaskOrigin::Plain,
             rerun_input_disposition: "NOT_REQUESTED".to_owned(),
             rerun_input_version: None,
             rerun_input_codec: None,

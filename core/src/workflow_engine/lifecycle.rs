@@ -1156,10 +1156,7 @@ mod p7_lifecycle_tests {
         .unwrap();
         assert_eq!(
             archived,
-            (
-                "CANCELLED".to_owned(),
-                "RUN_CANCEL_SWEEP".to_owned(),
-            )
+            ("CANCELLED".to_owned(), "RUN_CANCEL_SWEEP".to_owned(),)
         );
     }
 

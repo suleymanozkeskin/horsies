@@ -8,9 +8,9 @@ use crate::core::history::archive::versions::{JSON_CONTENT_TYPE, JSON_UTF8_CODEC
 use crate::core::history::errors::HistoryError;
 use crate::core::history::names::TASK_DETAIL_FUNCTION;
 use crate::core::types::status::TaskStatus;
-use crate::worker::executor::protocol::TaskOrigin;
 #[cfg(test)]
 use crate::test_support::sql::{self, CallError, TestConnection};
+use crate::worker::executor::protocol::TaskOrigin;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryTaskDetail {

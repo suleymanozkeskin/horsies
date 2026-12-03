@@ -1642,6 +1642,7 @@ const MIGRATION_SOURCES: [MigrationSource; 33] = [
         admitted_families: &[],
         readers: ReaderPublication::PublishedWithMigration,
         locking: MigrationLocking::Exclusive,
+        contract: ContractChange::NeedsAdvance,
         exact_indexes: &[],
         retired_indexes: &[],
     },

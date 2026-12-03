@@ -1064,7 +1064,13 @@ async fn the_node_finish_wakes_the_queue_of_the_node_row() {
     );
     let mut listener = listen_on_queue(&pool, &queue).await;
 
-    let result = phase_two(&pool, seeded.task_id, &too_long_queue(), TaskOrigin::GraphNode).await;
+    let result = phase_two(
+        &pool,
+        seeded.task_id,
+        &too_long_queue(),
+        TaskOrigin::GraphNode,
+    )
+    .await;
 
     assert!(result.is_ok(), "{result:?}");
     assert_eq!(
@@ -1159,7 +1165,12 @@ async fn a_transient_error_at_the_consume_is_a_retryable_phase_two_error() {
 
     let bounded = tokio::time::timeout(
         CONSUME_WAIT_BOUND,
-        phase_two_on(&timeout_broker, seeded.task_id, &queue, TaskOrigin::GraphNode),
+        phase_two_on(
+            &timeout_broker,
+            seeded.task_id,
+            &queue,
+            TaskOrigin::GraphNode,
+        ),
     )
     .await;
 

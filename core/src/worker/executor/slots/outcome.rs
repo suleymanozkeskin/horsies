@@ -2123,11 +2123,13 @@ impl<W: crate::worker::finalize_batch::SuccessBatchWrite> OutcomeWriter<W> {
                 self.phase_two(task, false, PhaseTwoForm::NotKnown).await;
                 Settlement::NothingOwed
             }
-            (StopReason::OwnershipUnconfirmed, TaskOrigin::Plain | TaskOrigin::GraphNode) => unreachable!(
+            (StopReason::OwnershipUnconfirmed, TaskOrigin::Plain | TaskOrigin::GraphNode) => {
+                unreachable!(
                 "the read of task {} gives an unconfirmed start the end StartNotConfirmed, never \
                  StoppedBeforeRunning",
                 task.task_id,
-            ),
+            )
+            }
             (StopReason::StartRefused, TaskOrigin::Plain | TaskOrigin::GraphNode) => unreachable!(
                 "the read of task {} gives a refused start the end StartRefused, never \
                  StoppedBeforeRunning",
@@ -2144,9 +2146,7 @@ impl<W: crate::worker::finalize_batch::SuccessBatchWrite> OutcomeWriter<W> {
                 Settlement::NothingOwed
             }
             (
-                StopReason::ClaimLost
-                | StopReason::WorkflowStopped
-                | StopReason::OrphanCancelled,
+                StopReason::ClaimLost | StopReason::WorkflowStopped | StopReason::OrphanCancelled,
                 TaskOrigin::Plain | TaskOrigin::GraphNode,
             )
             | (StopReason::TaskExpired, TaskOrigin::Plain) => Settlement::NothingOwed,

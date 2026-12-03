@@ -16,6 +16,11 @@ lines. Its data module names its renames:
   renames the type and each function (`ALTER ... RENAME`: the object id stays, so triggers keep their
   function), then creates again every renamed function and every function whose text names a renamed
   function, type, channel or value.
+- `1032_task_origin.sql` (`task_origin.py`): the boolean `is_workflow_task` is the text
+  `task_origin`, the history column `workflow_id` is `run_id`, four terminalization kinds take
+  their run names, and the value `WORKFLOW_TASK` is `NOT_A_PLAIN_TASK`. Each test of the boolean
+  names the origin that it means (`FUNCTION_EDITS`). The functions whose parameters or result
+  columns change are dropped by hand-written lines before the section.
 
 This script makes each text from the newest text of the function in the chain before the target,
 so the reviewer reads one diff per function against its newest text:

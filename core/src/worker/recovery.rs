@@ -80,7 +80,6 @@ mod p7_maintenance_tests {
     };
     use crate::test_support::sql::{self, TestPool};
     use crate::test_support::terminal_writes;
-    use crate::worker::executor::protocol::TaskOrigin;
     use chrono::Timelike;
     use uuid::Uuid;
 
@@ -2422,6 +2421,7 @@ mod tests {
     };
     use crate::telemetry::registry::OptionalCounter;
     use crate::test_support::sql::{self, TestPool, TestPoolOptions};
+    use crate::worker::executor::protocol::TaskOrigin;
     use uuid::Uuid;
 
     /// The scan limit of a reaper pass, as the test helper takes it.
@@ -3586,7 +3586,15 @@ mod tests {
             }
         })
         .to_string();
-        seed_baseline_task(&pool, task_id, "RUNNING", TaskOrigin::Plain, 1, Some(&task_options)).await;
+        seed_baseline_task(
+            &pool,
+            task_id,
+            "RUNNING",
+            TaskOrigin::Plain,
+            1,
+            Some(&task_options),
+        )
+        .await;
 
         let processed = mark_stale_running_as_failed(&pool, 1.0, 300.0, STALE_RUNNING_SCAN_LIMIT)
             .await

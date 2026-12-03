@@ -745,7 +745,7 @@ pub(crate) async fn persist_workflow_success(
             phase_two: PhaseTwoForm::Step(phase_two.step),
         }),
         WorkflowSuccessOutcome::Refused(AttemptWriteRefusal::AlreadyApplied { .. }) => {
-            replay_of_committed_write(broker, task_id, true).await
+            replay_of_committed_write(broker, task_id, TaskOrigin::GraphNode).await
         }
         WorkflowSuccessOutcome::Refused(
             AttemptWriteRefusal::LostClaim { .. }

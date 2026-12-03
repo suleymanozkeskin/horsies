@@ -194,9 +194,7 @@ pub fn kind_of(command: &TerminalizationCommand) -> TerminalizationKind {
             TerminalizationKind::PauseAbandonSweep
         }
         TerminalizationCommand::CancelOwnedNode { .. } => TerminalizationKind::RunCancelClaim,
-        TerminalizationCommand::CancelOwnedNodes { .. } => {
-            TerminalizationKind::RunCancelClaimBatch
-        }
+        TerminalizationCommand::CancelOwnedNodes { .. } => TerminalizationKind::RunCancelClaimBatch,
         TerminalizationCommand::CancelNodesOfCancelledWorkflow { .. } => {
             TerminalizationKind::RunCancelSweep
         }

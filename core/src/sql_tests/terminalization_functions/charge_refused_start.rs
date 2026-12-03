@@ -207,7 +207,10 @@ async fn a_claimed_row_with_no_retry_is_charged_and_fails() {
 
     assert_eq!(row.get::<_, String>("outcome"), "APPLIED");
     assert_eq!(row.get::<_, String>("observed_status"), "CLAIMED");
-    assert_eq!(row.get::<_, Option<String>>("task_origin").as_deref(), Some("PLAIN"));
+    assert_eq!(
+        row.get::<_, Option<String>>("task_origin").as_deref(),
+        Some("PLAIN")
+    );
     assert_eq!(status_of(&session, task_id).await, "FAILED");
     let history = session
         .client()
@@ -341,7 +344,10 @@ async fn a_claimed_workflow_task_is_charged_and_owes_phase_two() {
 
     assert_eq!(row.get::<_, String>("outcome"), "APPLIED");
     assert_eq!(row.get::<_, String>("observed_status"), "CLAIMED");
-    assert_eq!(row.get::<_, Option<String>>("task_origin").as_deref(), Some("GRAPH_NODE"));
+    assert_eq!(
+        row.get::<_, Option<String>>("task_origin").as_deref(),
+        Some("GRAPH_NODE")
+    );
     assert!(row.get::<_, Option<bool>>("node_has_dependents").is_some());
     assert_eq!(status_of(&session, task_id).await, "FAILED");
 }

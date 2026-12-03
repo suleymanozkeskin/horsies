@@ -5,6 +5,7 @@ use crate::test_support::history::{
     SeedInstant,
 };
 use crate::test_support::sql::{self, CallError, TestConnection, TestPool, TestPoolOptions};
+use crate::worker::executor::protocol::TaskOrigin;
 use chrono::{DateTime, Duration, Utc};
 use uuid::Uuid;
 
