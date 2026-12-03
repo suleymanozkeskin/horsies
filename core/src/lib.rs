@@ -121,7 +121,8 @@ pub use crate::core::history::periods::RetentionDays;
 // and every SQL file of the migration chain, for the test harnesses. The
 // versions of the Exclusive migrations, for the contract snapshot.
 pub use crate::broker::migrations::{
-    exclusive_migration_versions, migration_sql_file_texts, BASELINE_SQL_FILE_TEXTS,
+    exclusive_migration_versions, migration_sql_file_texts, InstallThroughError,
+    BASELINE_SQL_FILE_TEXTS,
 };
 
 // lifecycle operations of a client handle (`PostgresBroker::release_claims`,

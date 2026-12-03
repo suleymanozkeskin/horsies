@@ -37,6 +37,7 @@ use crate::broker::health::{
     WorkerPongPayload, WorkerStateSnapshot, WORKER_PING_CHANNEL,
 };
 use crate::broker::history_reads::{read_history_detail, read_task_result, ResultReaderSeen};
+use crate::broker::migrations::InstallThroughError;
 use crate::broker::release_line::{
     check_line_at_first_operation, classify_missing_function, classify_producer_failure,
     refused_with_record_on_pool, AdvanceWithdrawn, LineAdmission, LineCheckError, LineCheckMode,
@@ -1496,6 +1497,35 @@ impl PostgresBroker {
             self.client_family,
             self.statement_log,
             cancel.token(),
+        )
+        .await
+    }
+
+    /// Installs the embedded chain on an empty database through migration
+    /// `through` (included), as a build whose chain ends there leaves it
+    /// ([`crate::broker::migrations::install_chain_through_on`]): the version
+    /// rows, this handle's family row and the first release line row (the
+    /// line before this build's when the migrations stop before this build's
+    /// line). It runs no advance and no later migration. Only the fault
+    /// harness calls it, to build the database of a row at a version before
+    /// a migration that cannot be undone. Writes under the fleet install
+    /// lock.
+    ///
+    /// Errors: [`InstallThroughError`]; each variant states what remains
+    /// true.
+    pub async fn install_chain_through(&self, through: i64) -> Result<(), InstallThroughError> {
+        let (open, _write) = self.core.pools_for_write().map_err(|cause| {
+            InstallThroughError::PoolSettingsRefused {
+                version: through,
+                cause,
+            }
+        })?;
+        crate::broker::migrations::install_chain_through_on(
+            open.pools().session_work(),
+            self.client_family,
+            through,
+            crate::broker::migrations::InstallLockPlan::fleet(),
+            self.statement_log,
         )
         .await
     }

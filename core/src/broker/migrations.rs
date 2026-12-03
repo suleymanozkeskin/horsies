@@ -3631,6 +3631,195 @@ pub(crate) async fn install_schema_on(
     install_chain_on(pool, embedded_migrations(), own, rule, lock, log).await
 }
 
+/// Why [`install_chain_through_on`] installed nothing, or stopped part way.
+#[derive(Debug, thiserror::Error)]
+pub enum InstallThroughError {
+    /// `version` is below the first migration of the chain (the baseline,
+    /// 1000): it names no migration. Nothing was changed. Not retryable.
+    #[error("install through {version}: the chain starts at migration {first}")]
+    BelowChain { version: i64, first: i64 },
+    /// `version` is above the newest migration of the chain. Nothing was
+    /// changed. Not retryable.
+    #[error("install through {version}: the chain ends at migration {newest}")]
+    AboveChain { version: i64, newest: i64 },
+    /// `version` lies inside the chain, and no migration has it. Nothing
+    /// was changed. Not retryable.
+    #[error("install through {version}: no migration of the chain has this version")]
+    NotInChain { version: i64 },
+    /// The database holds a `horsies_` table: the install through a version
+    /// starts on an empty database only. Nothing was changed. Not
+    /// retryable.
+    #[error("install through {version}: the database is not empty")]
+    DatabaseNotEmpty { version: i64 },
+    /// The pools of the handle could not open. Nothing was written.
+    #[error("install through {version}: the pools of the handle did not open: {cause}")]
+    PoolSettingsRefused {
+        version: i64,
+        cause: crate::broker::PoolSettingsError,
+    },
+    /// The connection, the state read, the install lock or a statement of
+    /// the install failed, as the install of the whole chain reports it:
+    /// [`SchemaInstallError::InMigration`] names the migration whose
+    /// transaction failed. The migrations committed before the failure stay
+    /// committed; the database is then not empty, and a second call refuses
+    /// it.
+    #[error("install through {version}: {cause}")]
+    Install {
+        version: i64,
+        cause: SchemaInstallError,
+    },
+}
+
+/// The end position (not included) of the chain with `versions`, in apply
+/// order, through migration `through`. Pure.
+///
+/// Errors: `BelowChain`, `AboveChain` or `NotInChain`.
+fn end_of_chain_through(versions: &[i64], through: i64) -> Result<usize, InstallThroughError> {
+    let (Some(&first), Some(&newest)) = (versions.first(), versions.last()) else {
+        panic!("the embedded horsies migration chain is non-empty");
+    };
+    match versions.iter().position(|&version| version == through) {
+        Some(position) => Ok(position + 1),
+        None if through < first => Err(InstallThroughError::BelowChain {
+            version: through,
+            first,
+        }),
+        None if through > newest => Err(InstallThroughError::AboveChain {
+            version: through,
+            newest,
+        }),
+        None => Err(InstallThroughError::NotInChain { version: through }),
+    }
+}
+
+/// The release line of a database that holds the first `end` migrations of
+/// the embedded chain: this build's line when they include the run-tables
+/// migration, the first migration of this build's line; the line before
+/// this build's otherwise. Pure.
+///
+/// # Panics
+///
+/// When this build's line is 1, which has no line before it.
+fn release_line_of_chain_of(end: usize) -> ReleaseLine {
+    let first_of_this_line = embedded_migrations()
+        .iter()
+        .position(|migration| migration.version == RUN_TABLES_MIGRATION_VERSION)
+        .expect("the run-tables migration is a link of the chain");
+    match end > first_of_this_line {
+        true => RELEASE_LINE,
+        false => ReleaseLine::from_stored(RELEASE_LINE.as_sql() - 1)
+            .unwrap_or_else(|cause| panic!("the line before this build's: {cause}")),
+    }
+}
+
+/// Applies the migrations at positions `first` up to `end` (not included) of
+/// the embedded chain, with the bookkeeping of an install: the version rows,
+/// the family row of `own`, and the first release line row, settled at
+/// [`release_line_of_chain_of`]`(end)`. The one implementation of an install
+/// through a version. Does not run an advance.
+///
+/// The caller holds the install lock (`lock`) on `connection`.
+///
+/// Errors: as [`apply_chain`].
+async fn apply_embedded_prefix(
+    connection: &mut PooledConnection,
+    lock: &InstallLockHeld,
+    own: ClientFamily,
+    first: usize,
+    end: usize,
+    log: StatementLog,
+) -> Result<(), RunFailure> {
+    apply_chain(
+        connection,
+        lock,
+        &embedded_migrations()[..end],
+        first,
+        own,
+        ChainSettle::FirstLine(release_line_of_chain_of(end)),
+        log,
+    )
+    .await
+}
+
+/// Installs the embedded chain on an empty database through migration
+/// `through` (included) for a client of family `own`, under the fleet
+/// install lock `lock`: a database as a build whose chain ends at that
+/// migration leaves it. It writes what an install writes: the bookkeeping
+/// row of each migration, the family row of `own` and the first release
+/// line row, which is this build's line when the migrations include the
+/// first one of this build's line and the line before it otherwise. It runs
+/// no advance, no coverage pass and no later migration. Its only caller is
+/// the fault harness, which builds the database of a row at a version
+/// before a migration that cannot be undone.
+///
+/// Errors ([`InstallThroughError`]): `BelowChain`, `AboveChain`, `NotInChain`
+/// and `DatabaseNotEmpty` changed nothing. `Install` carries the failure of
+/// the connection, the state read, the lock or a statement; the migrations
+/// that committed before it stay.
+pub(crate) async fn install_chain_through_on(
+    pool: &CorePool,
+    own: ClientFamily,
+    through: i64,
+    lock: InstallLockPlan,
+    log: StatementLog,
+) -> Result<(), InstallThroughError> {
+    let install = |cause: SchemaInstallError| InstallThroughError::Install {
+        version: through,
+        cause,
+    };
+    let end = end_of_chain_through(&shipped_versions(), through)?;
+    let state = read_state_unlocked(pool, &embedded_migrations()[..end], log)
+        .await
+        .map_err(install)?;
+    match state {
+        DatabaseState::Empty => {}
+        _ => return Err(InstallThroughError::DatabaseNotEmpty { version: through }),
+    }
+    let mut session = LockSession::acquire(pool, lock, log)
+        .await
+        .map_err(install)?;
+    let applied = apply_embedded_prefix(
+        &mut session.attempt.connection,
+        &session.held,
+        own,
+        0,
+        end,
+        log,
+    )
+    .await;
+    let released = session.release(lock.key, log).await;
+    match (applied, released) {
+        (Ok(()), released) => released.map_err(install),
+        (Err(failure), released) => {
+            if let Err(lost) = released {
+                tracing::warn!(
+                    error = %lost,
+                    "the schema install lock was not released cleanly after a failed install \
+                     through a version: {lost}",
+                );
+            }
+            Err(install(run_failure_cause(failure)))
+        }
+    }
+}
+
+/// The install error of a failed run: a met lock wait is the exhausted
+/// lock wait of its migration, since this install runs once. Pure.
+fn run_failure_cause(failure: RunFailure) -> SchemaInstallError {
+    match failure {
+        RunFailure::LockWaitMet {
+            version,
+            lock_wait,
+            failure,
+        } => SchemaInstallError::LockWaitExhausted {
+            version,
+            lock_wait: lock_wait.duration(),
+            failure,
+        },
+        RunFailure::Install(error) => error,
+    }
+}
+
 /// Whether an install applied migrations: a run of the install that reached
 /// the end of the chain from a pending migration. A run that failed after
 /// some commits and a later run that applied nothing cannot both happen
