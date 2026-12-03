@@ -14,7 +14,6 @@ import type { CallerStatementRecord } from "../../../horsies/src/native/facades/
 import type { EnqueueRequest } from "../../../horsies/src/native/sends/addon.ts";
 import type {
   CommandRead,
-  ReleaseLineStageRecord,
   SendInAnswerRecord,
   SendInErrorRecord,
   SendInPreparation,

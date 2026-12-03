@@ -950,6 +950,16 @@ async fn a_line_not_yet_admitted_is_refused_and_the_transaction_stays_usable() {
     .execute(&pool)
     .await
     .unwrap();
+    // The stage of that body: no line has settled, so the stage has no row.
+    sqlx::query(
+        "CREATE OR REPLACE FUNCTION horsies_release_line_fence_stage() \
+         RETURNS TABLE(state text, settled_line integer, target_line integer) \
+         LANGUAGE plpgsql VOLATILE AS $$ \
+         BEGIN RETURN; END $$",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
 
     let mut transaction = pool.begin().await.unwrap();
     let refused = rerun_sqlx(&app, &mut transaction, &core, &command, &policy())
